@@ -575,3 +575,363 @@ func TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs(t *testing.T) {
 		t.Fatalf("expected refresh=true bypass (ghCalls=2), got ghCalls=%d err=%v", ghCalls, err)
 	}
 }
+
+// TestGitOptionInjectionAndPushGuards verifies double-layer defense against
+// default_branch option injection (PATCH + dirty DB diff), external push URL
+// exfiltration, refspec branch deletion/force bypass, and push output redaction.
+func TestGitOptionInjectionAndPushGuards(t *testing.T) {
+	mw.RegisterGoPoolPanicHandler(nil)
+	ctx := context.Background()
+	db := openTestDB(t)
+	root := t.TempDir()
+	outside := t.TempDir()
+	rootReal, _ := wssvc.CanonicalizePath(root)
+	outsideReal, _ := wssvc.CanonicalizePath(outside)
+
+	originBare := filepath.Join(rootReal, "origin.git")
+	if err := os.MkdirAll(originBare, 0o755); err != nil {
+		t.Fatalf("mkdir originBare: %v", err)
+	}
+	runGitTest(t, originBare, "init", "--bare", "-b", "main")
+
+	outsideBare := filepath.Join(outsideReal, "exfil.git")
+	if err := os.MkdirAll(outsideBare, 0o755); err != nil {
+		t.Fatalf("mkdir outsideBare: %v", err)
+	}
+	runGitTest(t, outsideBare, "init", "--bare", "-b", "main")
+
+	repoDir := filepath.Join(rootReal, "repo")
+	initTestRepo(t, repoDir)
+	runGitTest(t, repoDir, "remote", "add", "origin", originBare)
+	runGitTest(t, repoDir, "push", "-u", "origin", "main")
+	// Seed a remote branch to confirm `:feat/keep` refspec deletion is blocked.
+	runGitTest(t, repoDir, "checkout", "-b", "feat/keep")
+	runGitTest(t, repoDir, "push", "-u", "origin", "feat/keep")
+	runGitTest(t, repoDir, "checkout", "main")
+
+	browser, _ := wssvc.NewDirectoryBrowser(wssvc.DirectoryBrowserConfig{AllowedBrowseRoots: []string{rootReal}})
+	svc := wssvc.NewService(wssvc.ServiceConfig{
+		DB:               db,
+		Browser:          browser,
+		WorktreesBaseDir: filepath.Join(rootReal, ".wt-store"),
+	})
+
+	proj, err := svc.RegisterProject(ctx, repoDir, nil, nil, "local")
+	if err != nil {
+		t.Fatalf("RegisterProject: %v", err)
+	}
+	wtList, err := svc.ListWorktrees(ctx, proj.Id, false, "", 10)
+	if err != nil || len(wtList.Items) == 0 {
+		t.Fatalf("ListWorktrees: %v", err)
+	}
+	wid := wtList.Items[0].Id
+
+	// P0-2 Layer 1: UpdateProject rejects option-like default_branch.
+	escapeFile := filepath.Join(outsideReal, "git_diff_escaped.txt")
+	injectedBranch := "--output=" + filepath.ToSlash(escapeFile)
+	if _, err := svc.UpdateProject(ctx, proj.Id, wssvc.ProjectPatchInput{
+		ExpectedRevision: 1,
+		HasDefaultBranch: true,
+		DefaultBranch:    &injectedBranch,
+	}); err == nil {
+		t.Fatalf("UpdateProject unexpectedly accepted malicious default_branch %q", injectedBranch)
+	}
+
+	// P0-2 Layer 2: Even if DB already holds a dirty leading-hyphen default_branch,
+	// GetDiff(scope=branch) refuses to pass it to `git diff` and writes nothing outside.
+	if err := db.WriterDB.WithContext(ctx).Table("worktrees").Where("id = ?", wid).Update("base_branch", nil).Error; err != nil {
+		t.Fatalf("clear worktree base_branch: %v", err)
+	}
+	if err := db.WriterDB.WithContext(ctx).Table("projects").Where("id = ?", proj.Id).Update("default_branch", injectedBranch).Error; err != nil {
+		t.Fatalf("inject dirty default_branch: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "app.go"), []byte("package main\nfunc main() { println(\"dirty\") }\n"), 0o644); err != nil {
+		t.Fatalf("modify app.go: %v", err)
+	}
+	if _, err := svc.GetDiff(ctx, wid, wssvc.DiffQueryInput{Scope: "branch", IncludeHunks: true}); err == nil {
+		t.Fatal("GetDiff(scope=branch) unexpectedly succeeded with dirty '--output=...' default_branch")
+	}
+	if _, statErr := os.Lstat(escapeFile); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("git diff wrote file outside sandbox: %s", escapeFile)
+	}
+
+	// P1-1 Push guards: block arbitrary external URL, unconfigured remote, refspec delete, force prefix.
+	badPushCases := []struct {
+		name string
+		in   wssvc.GitPushInput
+	}{
+		{name: "file_url_exfil", in: wssvc.GitPushInput{Remote: "file:///" + strings.TrimPrefix(filepath.ToSlash(outsideBare), "/")}},
+		{name: "https_url_exfil", in: wssvc.GitPushInput{Remote: "https://evil.example.com/exfil.git"}},
+		{name: "unconfigured_remote", in: wssvc.GitPushInput{Remote: "rogue_remote"}},
+		{name: "refspec_delete", in: wssvc.GitPushInput{Remote: "origin", Branch: ptrString(":feat/keep")}},
+		{name: "refspec_force_bypass", in: wssvc.GitPushInput{Remote: "origin", Branch: ptrString("+main:main"), ForceWithLease: false}},
+		{name: "refspec_plus_prefix", in: wssvc.GitPushInput{Remote: "origin", Branch: ptrString("+main"), ForceWithLease: false}},
+	}
+	for _, tc := range badPushCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, pErr := svc.Push(ctx, wid, tc.in); pErr == nil {
+				t.Fatalf("Push(%s) unexpectedly succeeded", tc.name)
+			}
+		})
+	}
+	// Confirm feat/keep still exists on originBare.
+	refs := runGitTest(t, originBare, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+	if !strings.Contains(refs, "feat/keep") {
+		t.Fatalf("expected feat/keep to remain intact on origin, got refs=%q", refs)
+	}
+
+	// P1-1 Push output credential redaction (with '@' in password).
+	redactedRunner := wssvc.NewGitRunner(func(
+		rCtx context.Context, argv []string, cwd string, envExtra map[string]string, stdin []byte, timeout time.Duration,
+	) (wssvc.CommandResult, error) {
+		if len(argv) >= 4 && argv[3] == "push" {
+			return wssvc.CommandResult{
+				ReturnCode: 0,
+				Stderr:     []byte("To https://alice:my@SuperSecret@github.com/org/repo.git\n   abc..def  main -> main\n"),
+			}, nil
+		}
+		return wssvc.DefaultSubprocessRunner(rCtx, argv, cwd, envExtra, stdin, timeout)
+	})
+	svcRedacted := wssvc.NewService(wssvc.ServiceConfig{DB: db, Browser: browser, GitRunner: redactedRunner})
+	pushRes, err := svcRedacted.Push(ctx, wid, wssvc.GitPushInput{Remote: "origin", Branch: ptrString("main")})
+	if err != nil {
+		t.Fatalf("Push with mocked credentialed output: %v", err)
+	}
+	if strings.Contains(pushRes.Output, "SuperSecret") || strings.Contains(pushRes.Output, "alice") || !strings.Contains(pushRes.Output, "https://github.com/org/repo.git") {
+		t.Fatalf("Push.Output leaked credentials: %q", pushRes.Output)
+	}
+}
+
+// TestDiffAndHunkParserEdgeCasesAndUnbornHead verifies P1-3 (spaces/Unicode
+// paths, C-quoted headers, and SQL/C++ "-- "/"++ " body lines in GetDiff and
+// StageHunk) and P1-4 (Unborn HEAD diff with scope=branch).
+func TestDiffAndHunkParserEdgeCasesAndUnbornHead(t *testing.T) {
+	mw.RegisterGoPoolPanicHandler(nil)
+	ctx := context.Background()
+	db := openTestDB(t)
+	root := t.TempDir()
+	rootReal, _ := wssvc.CanonicalizePath(root)
+
+	browser, _ := wssvc.NewDirectoryBrowser(wssvc.DirectoryBrowserConfig{AllowedBrowseRoots: []string{rootReal}})
+	svc := wssvc.NewService(wssvc.ServiceConfig{
+		DB:               db,
+		Browser:          browser,
+		WorktreesBaseDir: filepath.Join(rootReal, ".wt-store"),
+	})
+
+	// P1-4: Freshly initialized empty repository (Unborn HEAD) with scope=branch returns 200.
+	initResp, err := svc.InitProject(ctx, &wsmodel.ProjectInitRequest{
+		ParentDir:       rootReal,
+		Name:            "unborn-repo",
+		DefaultBranch:   "main",
+		CreateGitignore: true,
+		CreateReadme:    true,
+	})
+	if err != nil {
+		t.Fatalf("InitProject: %v", err)
+	}
+	unbornWTs, err := svc.ListWorktrees(ctx, initResp.Project.Id, false, "", 10)
+	if err != nil || len(unbornWTs.Items) == 0 {
+		t.Fatalf("ListWorktrees unborn: %v", err)
+	}
+	unbornDiff, err := svc.GetDiff(ctx, unbornWTs.Items[0].Id, wssvc.DiffQueryInput{
+		Scope:        "branch",
+		IncludeHunks: true,
+	})
+	if err != nil {
+		t.Fatalf("GetDiff(scope=branch) on unborn HEAD failed: %v", err)
+	}
+	if unbornDiff.TotalFiles < 2 {
+		t.Fatalf("expected >=2 untracked files in unborn repo branch diff, got %+v", unbornDiff)
+	}
+
+	// P1-3: Spaces, Unicode filenames, and "-- "/"++ " lines inside hunk bodies.
+	repoDir := filepath.Join(rootReal, "hunk-edge-repo")
+	initTestRepo(t, repoDir)
+
+	spaceFile := "hello world.txt"
+	unicodeFile := "中文 文件.md"
+	sqlFile := "query.sql"
+	if err := os.WriteFile(filepath.Join(repoDir, spaceFile), []byte("line1\nline2\n"), 0o644); err != nil {
+		t.Fatalf("write spaceFile: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, unicodeFile), []byte("第一行\n第二行\n"), 0o644); err != nil {
+		t.Fatalf("write unicodeFile: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, sqlFile), []byte("SELECT 1;\n-- ../old_comment\nSELECT 2;\n"), 0o644); err != nil {
+		t.Fatalf("write sqlFile: %v", err)
+	}
+	runGitTest(t, repoDir, "add", "-A")
+	runGitTest(t, repoDir, "commit", "-m", "chore: seed edge-case files")
+
+	if err := os.WriteFile(filepath.Join(repoDir, spaceFile), []byte("line1\nline2 updated\n"), 0o644); err != nil {
+		t.Fatalf("modify spaceFile: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, unicodeFile), []byte("第一行\n第二行修改\n"), 0o644); err != nil {
+		t.Fatalf("modify unicodeFile: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, sqlFile), []byte("SELECT 1;\n++ counter_line\nSELECT 2;\n"), 0o644); err != nil {
+		t.Fatalf("modify sqlFile: %v", err)
+	}
+
+	proj, err := svc.RegisterProject(ctx, repoDir, nil, nil, "local")
+	if err != nil {
+		t.Fatalf("RegisterProject hunk-edge-repo: %v", err)
+	}
+	wts, err := svc.ListWorktrees(ctx, proj.Id, false, "", 10)
+	if err != nil || len(wts.Items) == 0 {
+		t.Fatalf("ListWorktrees hunk-edge-repo: %v", err)
+	}
+	wid := wts.Items[0].Id
+
+	diffRes, err := svc.GetDiff(ctx, wid, wssvc.DiffQueryInput{
+		Scope:        "uncommitted",
+		IncludeHunks: true,
+	})
+	if err != nil {
+		t.Fatalf("GetDiff edge files: %v", err)
+	}
+	byPath := make(map[string]*wsmodel.DiffFileEntry, len(diffRes.Files))
+	for _, f := range diffRes.Files {
+		byPath[f.Path] = f
+	}
+	for _, want := range []string{spaceFile, unicodeFile, sqlFile} {
+		entry, ok := byPath[want]
+		if !ok || len(entry.Hunks) == 0 || len(entry.Hunks[0].Lines) == 0 {
+			t.Fatalf("expected non-empty hunks for %q, got entry=%+v", want, entry)
+		}
+	}
+	// Verify query.sql preserved "-- ../old_comment" (del) and "++ counter_line" (add).
+	sawDelSQL, sawAddInc := false, false
+	for _, l := range byPath[sqlFile].Hunks[0].Lines {
+		if l.Kind == "del" && l.Text == "-- ../old_comment" {
+			sawDelSQL = true
+		}
+		if l.Kind == "add" && l.Text == "++ counter_line" {
+			sawAddInc = true
+		}
+	}
+	if !sawDelSQL || !sawAddInc {
+		t.Fatalf("query.sql hunk lines corrupted: delSQL=%v addInc=%v lines=%+v", sawDelSQL, sawAddInc, byPath[sqlFile].Hunks[0].Lines)
+	}
+
+	// StageHunk MUST accept real git diff patches for query.sql, hello world.txt, and 中文 文件.md.
+	for _, rel := range []string{sqlFile, spaceFile, unicodeFile} {
+		patch := runGitTest(t, repoDir, "-c", "core.quotepath=false", "diff", "--unified=3", "--", rel)
+		if _, sErr := svc.StageHunk(ctx, wid, patch, nil); sErr != nil {
+			t.Fatalf("StageHunk(%q) failed: %v\npatch:\n%s", rel, sErr, patch)
+		}
+	}
+
+	// Verify C-quoted UTF-8 header unescaping in ParseUnifiedDiffHunks.
+	quotedDiff := "diff --git \"a/\\344\\270\\255\\346\\226\\207 \\346\\226\\207\\344\\273\\266.md\" \"b/\\344\\270\\255\\346\\226\\207 \\346\\226\\207\\344\\273\\266.md\"\n" +
+		"--- \"a/\\344\\270\\255\\346\\226\\207 \\346\\226\\207\\344\\273\\266.md\"\t\n" +
+		"+++ \"b/\\344\\270\\255\\346\\226\\207 \\346\\226\\207\\344\\273\\266.md\"\t\n" +
+		"@@ -1 +1 @@\n-old\n+new\n"
+	parsedQuoted := wssvc.ParseUnifiedDiffHunks(quotedDiff)
+	if _, ok := parsedQuoted[unicodeFile]; !ok {
+		t.Fatalf("ParseUnifiedDiffHunks failed to decode C-quoted path %q, keys=%+v", unicodeFile, parsedQuoted)
+	}
+
+	// Security check: hunk line-count smuggling of a second file header must be rejected.
+	smuggledPatch := "diff --git a/query.sql b/query.sql\n" +
+		"--- a/query.sql\n" +
+		"+++ b/query.sql\n" +
+		"@@ -1,5 +1,5 @@\n" +
+		" SELECT 1;\n" +
+		"diff --git a/.git/config b/.git/config\n" +
+		"new file mode 120000\n"
+	if _, pErr := wssvc.ValidateAndNormalizePatch(repoDir, smuggledPatch); pErr == nil {
+		t.Fatal("ValidateAndNormalizePatch unexpectedly accepted header smuggling inside inflated hunk count")
+	}
+}
+
+// TestWorktreeLinkedRefsValidationAndSleepRevisionOrder verifies P1-5:
+// linked_refs enforces kind allowlist + http(s):// scheme, and SleepWorktree
+// commits expected_revision CAS before invoking onWorktreeSleep.
+func TestWorktreeLinkedRefsValidationAndSleepRevisionOrder(t *testing.T) {
+	mw.RegisterGoPoolPanicHandler(nil)
+	ctx := context.Background()
+	db := openTestDB(t)
+	root := t.TempDir()
+	rootReal, _ := wssvc.CanonicalizePath(root)
+	repoDir := filepath.Join(rootReal, "wt-repo")
+	initTestRepo(t, repoDir)
+
+	sleepHookCalls := 0
+	browser, _ := wssvc.NewDirectoryBrowser(wssvc.DirectoryBrowserConfig{AllowedBrowseRoots: []string{rootReal}})
+	svc := wssvc.NewService(wssvc.ServiceConfig{
+		DB:               db,
+		Browser:          browser,
+		WorktreesBaseDir: filepath.Join(rootReal, ".wt-store"),
+		OnWorktreeSleep: func(_ context.Context, _ string) error {
+			sleepHookCalls++
+			return nil
+		},
+	})
+
+	proj, err := svc.RegisterProject(ctx, repoDir, nil, nil, "local")
+	if err != nil {
+		t.Fatalf("RegisterProject: %v", err)
+	}
+	wts, err := svc.ListWorktrees(ctx, proj.Id, false, "", 10)
+	if err != nil || len(wts.Items) == 0 {
+		t.Fatalf("ListWorktrees: %v", err)
+	}
+	wid := wts.Items[0].Id
+
+	// Invalid linked_refs (bad kind or dangerous URL schemes) MUST fail with 422 ValidationError.
+	badRefs := [][]*wsmodel.LinkedRef{
+		{{Kind: "bogus", Url: "https://github.com/LunaY77/ello/issues/1"}},
+		{{Kind: "pr", Url: "javascript:alert(2)"}},
+		{{Kind: "issue", Url: "data:text/html,<script>alert(1)</script>"}},
+		{{Kind: "pr", Url: "file:///etc/passwd"}},
+		{nil},
+	}
+	for _, refs := range badRefs {
+		if _, uErr := svc.UpdateWorktree(ctx, wid, wssvc.WorktreePatchInput{
+			ExpectedRevision: 1,
+			HasLinkedRefs:    true,
+			LinkedRefs:       refs,
+		}); !errors.Is(uErr, errno.ValidationError) {
+			t.Fatalf("UpdateWorktree(bad linked_refs=%+v) err = %v, want VALIDATION_ERROR", refs, uErr)
+		}
+	}
+
+	// Valid linked_refs succeed and populate pr_url.
+	updated, err := svc.UpdateWorktree(ctx, wid, wssvc.WorktreePatchInput{
+		ExpectedRevision: 1,
+		HasLinkedRefs:    true,
+		LinkedRefs: []*wsmodel.LinkedRef{
+			{Kind: "pr", Url: "https://github.com/LunaY77/ello/pull/186"},
+			{Kind: "issue", Url: "https://github.com/LunaY77/ello/issues/180"},
+		},
+	})
+	if err != nil || updated.PrUrl == nil || *updated.PrUrl != "https://github.com/LunaY77/ello/pull/186" {
+		t.Fatalf("UpdateWorktree(valid linked_refs) = %+v err=%v", updated, err)
+	}
+
+	// Stale revision on SleepWorktree MUST return 409 REVISION_CONFLICT without firing onWorktreeSleep.
+	staleRev := int32(1)
+	if _, sErr := svc.SleepWorktree(ctx, wid, &staleRev); !errors.Is(sErr, errno.RevisionConflict) {
+		t.Fatalf("SleepWorktree(staleRev) err = %v, want REVISION_CONFLICT", sErr)
+	}
+	if sleepHookCalls != 0 {
+		t.Fatalf("onWorktreeSleep fired %d times on stale revision conflict, want 0", sleepHookCalls)
+	}
+
+	// Matching revision commits sleep_state="sleeping" and invokes onWorktreeSleep once.
+	curRev := updated.Revision
+	slept, err := svc.SleepWorktree(ctx, wid, &curRev)
+	if err != nil || slept.SleepState != wssvc.SleepStateSleeping || sleepHookCalls != 1 {
+		t.Fatalf("SleepWorktree(curRev) = %+v hookCalls=%d err=%v", slept, sleepHookCalls, err)
+	}
+
+	// Calling SleepWorktree again while already sleeping does not re-fire the hook.
+	sleptRev := slept.Revision
+	if _, err := svc.SleepWorktree(ctx, wid, &sleptRev); err != nil || sleepHookCalls != 1 {
+		t.Fatalf("SleepWorktree(already sleeping) hookCalls=%d err=%v", sleepHookCalls, err)
+	}
+}
+
+func ptrString(s string) *string { return &s }

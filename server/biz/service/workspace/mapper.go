@@ -1,12 +1,15 @@
 package workspace
 
 import (
+	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/bytedance/sonic"
 
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	wsmodel "github.com/LunaY77/ello/server/biz/model/public/workspace"
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 // Canonical Worktree Kanban column statuses and sleep lifecycle states.
@@ -72,6 +75,63 @@ type linkedRefJSON struct {
 	Title  *string `json:"title,omitempty"`
 }
 
+// ValidateHTTPURL verifies that raw is a non-empty http:// or https:// URL
+// with a non-empty host and no whitespace/control characters.
+func ValidateHTTPURL(raw, field string) (string, error) {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" {
+		return "", errno.ValidationError.WithMessage(
+			fmt.Sprintf("%s must not be empty.", field),
+		).WithDetails(map[string]string{"field": field})
+	}
+	if refControlRe.MatchString(cleaned) {
+		return "", errno.ValidationError.WithMessage(
+			fmt.Sprintf("%s must not contain whitespace or control characters.", field),
+		).WithDetails(map[string]string{"field": field})
+	}
+	parsed, err := url.Parse(cleaned)
+	if err != nil {
+		return "", errno.ValidationError.WithMessage(
+			fmt.Sprintf("%s must be a valid http:// or https:// URL.", field),
+		).WithDetails(map[string]string{"field": field})
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if (scheme != "http" && scheme != "https") || parsed.Host == "" {
+		return "", errno.ValidationError.WithMessage(
+			fmt.Sprintf("%s must start with http:// or https://.", field),
+		).WithDetails(map[string]string{"field": field})
+	}
+	return cleaned, nil
+}
+
+// ValidateLinkedRefs enforces the LinkedRef schema (kind in {"pr","issue"} and
+// http(s):// URL) and returns a sanitized defensive copy.
+func ValidateLinkedRefs(refs []*wsmodel.LinkedRef) ([]*wsmodel.LinkedRef, error) {
+	out := make([]*wsmodel.LinkedRef, 0, len(refs))
+	for _, ref := range refs {
+		if ref == nil {
+			return nil, errno.ValidationError.WithMessage("linked_refs must not contain null entries.").
+				WithDetails(map[string]string{"field": "linked_refs"})
+		}
+		kind := strings.TrimSpace(ref.Kind)
+		if kind != "pr" && kind != "issue" {
+			return nil, errno.ValidationError.WithMessage("linked_refs kind must be 'pr' or 'issue'.").
+				WithDetails(map[string]string{"field": "linked_refs", "kind": kind})
+		}
+		cleanURL, err := ValidateHTTPURL(ref.Url, "linked_refs.url")
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, &wsmodel.LinkedRef{
+			Kind:   kind,
+			Url:    cleanURL,
+			Number: ref.Number,
+			Title:  ref.Title,
+		})
+	}
+	return out, nil
+}
+
 // DecodeLinkedRefs decodes worktrees.linked_refs_json into typed LinkedRef DTOs.
 func DecodeLinkedRefs(raw string) []*wsmodel.LinkedRef {
 	if strings.TrimSpace(raw) == "" {
@@ -83,12 +143,16 @@ func DecodeLinkedRefs(raw string) []*wsmodel.LinkedRef {
 	}
 	out := make([]*wsmodel.LinkedRef, 0, len(rawItems))
 	for _, item := range rawItems {
-		if (item.Kind != "pr" && item.Kind != "issue") || strings.TrimSpace(item.URL) == "" {
+		if item.Kind != "pr" && item.Kind != "issue" {
+			continue
+		}
+		cleanURL, err := ValidateHTTPURL(item.URL, "linked_refs.url")
+		if err != nil {
 			continue
 		}
 		out = append(out, &wsmodel.LinkedRef{
 			Kind:   item.Kind,
-			Url:    item.URL,
+			Url:    cleanURL,
 			Number: item.Number,
 			Title:  item.Title,
 		})

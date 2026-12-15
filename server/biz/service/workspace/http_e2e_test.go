@@ -200,6 +200,13 @@ func TestAll36WorkspaceGitRoutesEndToEnd(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"Demo Renamed"`) {
 		t.Fatalf("PATCH /v1/projects/{pid} = %d %s", resp.StatusCode, string(raw))
 	}
+	resp, raw = doHTTPJSON(t, http.MethodPatch, base+"/v1/projects/"+proj.Id, map[string]any{
+		"expected_revision": 2,
+		"default_branch":    "--output=" + filepath.ToSlash(filepath.Join(rootReal, "pwn.txt")),
+	}, nil)
+	if resp.StatusCode == http.StatusOK {
+		t.Fatalf("PATCH /v1/projects/{pid} with --output default_branch unexpectedly succeeded: %s", string(raw))
+	}
 	resp, raw = doHTTPJSON(t, http.MethodGet, base+"/v1/projects/"+proj.Id+"/repos", nil, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /v1/projects/{pid}/repos = %d %s", resp.StatusCode, string(raw))

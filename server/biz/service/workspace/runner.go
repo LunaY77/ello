@@ -79,6 +79,10 @@ var (
 
 	scpRemoteRe = regexp.MustCompile(`^(?:[^@\s/:]+@)?(?P<host>[^:\s/]+):(?P<path>.+)$`)
 	slugSafeRe  = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+	// urlCredsInTextRe greedily matches embedded userinfo up to the LAST '@' in
+	// a URL's authority component (before '/', '?', '#', whitespace, or quotes)
+	// so passwords containing '@' are fully stripped without leaking suffixes.
+	urlCredsInTextRe = regexp.MustCompile(`(?i)\b(https?|ssh|git)://[^\s/'"><)?#]+@`)
 )
 
 // CommandResult captures stdout, stderr, and exit status from an external subprocess.
@@ -396,8 +400,9 @@ func ClassifyGitError(stderr string) (code string, httpStatus int, retryable boo
 }
 
 func buildClassifiedGitErr(stderr string, args []string, exitCode int) errno.ErrNo {
-	key, status, retryable := ClassifyGitError(stderr)
-	msg := stderr
+	redactedStderr := RedactURLCredentialsInText(stderr)
+	key, status, retryable := ClassifyGitError(redactedStderr)
+	msg := redactedStderr
 	if msg == "" {
 		sub := "git"
 		if len(args) > 0 {
@@ -405,11 +410,21 @@ func buildClassifiedGitErr(stderr string, args []string, exitCode int) errno.Err
 		}
 		msg = fmt.Sprintf("%s failed with exit code %d.", sub, exitCode)
 	}
-	details := map[string]string{"returncode": strconv.Itoa(exitCode), "stderr": stderr}
+	details := map[string]string{"returncode": strconv.Itoa(exitCode), "stderr": redactedStderr}
 	if key == errno.GitError.Key {
 		return errno.GitError.WithMessage(msg).WithDetails(details)
 	}
 	return errno.New(errno.GitError.Code, key, status, retryable, msg).WithDetails(details)
+}
+
+// RedactURLCredentialsInText strips embedded user:pass@ credentials from every
+// HTTP(S)/SSH/Git URL appearing inside arbitrary text (stderr, stdout, errors),
+// correctly handling passwords that themselves contain '@' characters.
+func RedactURLCredentialsInText(text string) string {
+	if !strings.Contains(text, "://") || !strings.Contains(text, "@") {
+		return text
+	}
+	return urlCredsInTextRe.ReplaceAllString(text, "$1://")
 }
 
 // RedactURLCredentials removes embedded user:pass@ credentials from HTTP(S)/SSH URLs.
@@ -418,12 +433,14 @@ func RedactURLCredentials(rawURL string) string {
 	if !strings.Contains(trimmed, "://") {
 		return trimmed
 	}
-	parsed, err := url.Parse(trimmed)
-	if err != nil || parsed.User == nil {
+	if parsed, err := url.Parse(trimmed); err == nil {
+		if parsed.User != nil {
+			parsed.User = nil
+			return parsed.String()
+		}
 		return trimmed
 	}
-	parsed.User = nil
-	return parsed.String()
+	return RedactURLCredentialsInText(trimmed)
 }
 
 // DetectGitProvider infers "github", "gitlab", or "other" from a Git remote URL.

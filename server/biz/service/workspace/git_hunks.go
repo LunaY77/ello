@@ -27,7 +27,7 @@ var (
 			`|^index\s+[0-9a-fA-F]+\.\.[0-9a-fA-F]+\s+120000\b`,
 	)
 	diffGitHeaderRe = regexp.MustCompile(`^diff --git a/(.+) b/(.+)$`)
-	hunkLineMatchRe = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@`)
+	hunkLineMatchRe = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 )
 
 type patchScanState struct {
@@ -35,6 +35,8 @@ type patchScanState struct {
 	hasOld  bool
 	hasNew  bool
 	hasHunk bool
+	oldRem  int
+	newRem  int
 }
 
 // ValidateAndNormalizePatch parses and validates a unified diff hunk patch,
@@ -54,8 +56,9 @@ func ValidateAndNormalizePatch(repoDir, patch string) ([]byte, error) {
 		).WithDetails(map[string]string{"size_bytes": strconv.Itoa(len(rawBytes)), "max_bytes": strconv.Itoa(MaxHunkPatchBytes)})
 	}
 
+	normalizedLines := strings.TrimSuffix(strings.ReplaceAll(patch, "\r\n", "\n"), "\n")
 	var st patchScanState
-	for _, line := range strings.Split(strings.ReplaceAll(patch, "\r\n", "\n"), "\n") {
+	for _, line := range strings.Split(normalizedLines, "\n") {
 		if err := inspectPatchLine(line, &st); err != nil {
 			return nil, err
 		}
@@ -114,6 +117,13 @@ func extractPatchSidePath(rawHeader string) (string, bool, error) {
 }
 
 func inspectPatchLine(line string, st *patchScanState) error {
+	// While inside an active hunk body (remaining old/new line counts > 0), only
+	// diff body lines ('+', '-', ' ', empty context, or '\ No newline...') are
+	// permitted. Code lines starting with "-- " or "++ " are never misclassified
+	// as file headers, and non-diff header smuggling inside fake counts is rejected.
+	if st.oldRem > 0 || st.newRem > 0 {
+		return consumePatchHunkBodyLine(line, st)
+	}
 	if symlinkModeRe.MatchString(line) {
 		return errno.HardBlockedL3.WithMessage("Symlink mode (120000) is forbidden in hunk patches.").
 			WithDetails(map[string]string{"line": line})
@@ -130,10 +140,49 @@ func inspectPatchLine(line string, st *patchScanState) error {
 	if isRenameOrCopyHeader(line) {
 		return inspectRenameCopyHeader(line, st)
 	}
-	if hunkLineMatchRe.MatchString(line) {
+	if m := hunkLineMatchRe.FindStringSubmatch(line); m != nil {
 		st.hasHunk = true
+		oldCount := 1
+		if m[2] != "" {
+			oldCount, _ = strconv.Atoi(m[2])
+		}
+		newCount := 1
+		if m[4] != "" {
+			newCount, _ = strconv.Atoi(m[4])
+		}
+		st.oldRem = oldCount
+		st.newRem = newCount
 	}
 	return nil
+}
+
+func consumePatchHunkBodyLine(line string, st *patchScanState) error {
+	if strings.HasPrefix(line, `\ No newline at end of file`) {
+		return nil
+	}
+	switch {
+	case strings.HasPrefix(line, "+"):
+		if st.newRem <= 0 {
+			return errno.InvalidRequest.WithMessage("Malformed hunk patch: unexpected added line beyond hunk count.")
+		}
+		st.newRem--
+		return nil
+	case strings.HasPrefix(line, "-"):
+		if st.oldRem <= 0 {
+			return errno.InvalidRequest.WithMessage("Malformed hunk patch: unexpected deleted line beyond hunk count.")
+		}
+		st.oldRem--
+		return nil
+	case strings.HasPrefix(line, " "), line == "":
+		if st.oldRem <= 0 || st.newRem <= 0 {
+			return errno.InvalidRequest.WithMessage("Malformed hunk patch: unexpected context line beyond hunk count.")
+		}
+		st.oldRem--
+		st.newRem--
+		return nil
+	default:
+		return errno.InvalidRequest.WithMessage("Malformed hunk patch: unexpected non-diff line inside hunk body.")
+	}
 }
 
 func inspectDiffGitHeader(line string, st *patchScanState) error {

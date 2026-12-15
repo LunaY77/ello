@@ -244,13 +244,13 @@ func (s *Service) CreateWorktree(
 	if err != nil {
 		return nil, err
 	}
-	safeBranch, err := ValidateGitRefArg(in.Branch, "branch")
+	safeBranch, err := ValidateGitBranchArg(in.Branch, "branch")
 	if err != nil {
 		return nil, err
 	}
 	var safeBase *string
 	if in.BaseBranch != nil && strings.TrimSpace(*in.BaseBranch) != "" {
-		sb, bErr := ValidateGitRefArg(*in.BaseBranch, "base_branch")
+		sb, bErr := ValidateGitBranchArg(*in.BaseBranch, "base_branch")
 		if bErr != nil {
 			return nil, bErr
 		}
@@ -630,21 +630,30 @@ func (s *Service) resolvePatchedLinkedRefs(
 	if !in.HasLinkedRefs && !in.HasPRURL {
 		return "", false, nil
 	}
+	var cleanPRURL *string
+	if in.HasPRURL && in.PRURL != nil && strings.TrimSpace(*in.PRURL) != "" {
+		u, err := ValidateHTTPURL(*in.PRURL, "pr_url")
+		if err != nil {
+			return "", false, err
+		}
+		cleanPRURL = &u
+	}
 	var refs []*wsmodel.LinkedRef
 	if in.HasLinkedRefs {
-		refs = in.LinkedRefs
-		if refs == nil {
-			refs = make([]*wsmodel.LinkedRef, 0)
+		validated, err := ValidateLinkedRefs(in.LinkedRefs)
+		if err != nil {
+			return "", false, err
 		}
+		refs = validated
 		if in.HasPRURL {
-			refs = MergePRURLIntoRefs(refs, in.PRURL)
+			refs = MergePRURLIntoRefs(refs, cleanPRURL)
 		}
 	} else {
 		cur, err := s.requireWorktreeRow(ctx, worktreeID)
 		if err != nil {
 			return "", false, err
 		}
-		refs = MergePRURLIntoRefs(DecodeLinkedRefs(cur.LinkedRefsJSON), in.PRURL)
+		refs = MergePRURLIntoRefs(DecodeLinkedRefs(cur.LinkedRefsJSON), cleanPRURL)
 	}
 	encoded, err := marshalCompactJSON(refs)
 	if err != nil {
@@ -873,8 +882,14 @@ func (s *Service) assertNoActiveLeaseOrRun(ctx context.Context, worktreeID strin
 	return nil
 }
 
-// SleepWorktree transitions a Worktree to sleeping while preserving disk files (HTTP-188).
+// SleepWorktree transitions a Worktree to sleeping while preserving disk files
+// (HTTP-188). The optimistic expected_revision CAS and state persistence commit
+// BEFORE onWorktreeSleep runs so stale revisions immediately return 409 without
+// firing shutdown hooks.
 func (s *Service) SleepWorktree(ctx context.Context, worktreeID string, expectedRevision *int32) (*wsmodel.WorktreeInfo, error) {
+	if expectedRevision != nil && *expectedRevision < 1 {
+		return nil, errno.ValidationError.WithMessage("expected_revision must be >= 1.")
+	}
 	wt, err := s.requireWorktreeRow(ctx, worktreeID)
 	if err != nil {
 		return nil, err
@@ -883,16 +898,23 @@ func (s *Service) SleepWorktree(ctx context.Context, worktreeID string, expected
 	if expectedRevision != nil {
 		rev = int64(*expectedRevision)
 	}
-	if wt.SleepState != SleepStateSleeping && s.onWorktreeSleep != nil {
-		if err := s.onWorktreeSleep(ctx, worktreeID); err != nil {
-			return nil, err
+	updated, prevState, err := s.setWorktreeSleepState(ctx, worktreeID, rev, SleepStateSleeping)
+	if err != nil {
+		return nil, err
+	}
+	if prevState != SleepStateSleeping && s.onWorktreeSleep != nil {
+		if hookErr := s.onWorktreeSleep(ctx, worktreeID); hookErr != nil {
+			return nil, hookErr
 		}
 	}
-	return s.setWorktreeSleepState(ctx, worktreeID, rev, SleepStateSleeping)
+	return updated, nil
 }
 
 // WakeWorktree transitions a sleeping Worktree back to active (HTTP-191).
 func (s *Service) WakeWorktree(ctx context.Context, worktreeID string, expectedRevision *int32) (*wsmodel.WorktreeInfo, error) {
+	if expectedRevision != nil && *expectedRevision < 1 {
+		return nil, errno.ValidationError.WithMessage("expected_revision must be >= 1.")
+	}
 	wt, err := s.requireWorktreeRow(ctx, worktreeID)
 	if err != nil {
 		return nil, err
@@ -901,7 +923,11 @@ func (s *Service) WakeWorktree(ctx context.Context, worktreeID string, expectedR
 	if expectedRevision != nil {
 		rev = int64(*expectedRevision)
 	}
-	return s.setWorktreeSleepState(ctx, worktreeID, rev, SleepStateActive)
+	updated, _, err := s.setWorktreeSleepState(ctx, worktreeID, rev, SleepStateActive)
+	if err != nil {
+		return nil, err
+	}
+	return updated, nil
 }
 
 func (s *Service) setWorktreeSleepState(
@@ -909,11 +935,30 @@ func (s *Service) setWorktreeSleepState(
 	worktreeID string,
 	expectedRev int64,
 	targetState string,
-) (*wsmodel.WorktreeInfo, error) {
+) (*wsmodel.WorktreeInfo, string, error) {
 	var updated *model.Worktree
+	var prevState string
 	nextRev := expectedRev + 1
 	committed, txErr := s.db.WriteTxWithEvents(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		w := tx.Worktree
+		cur, cErr := w.WithContext(ctx).Where(w.ID.Eq(worktreeID)).First()
+		if cErr != nil {
+			if errors.Is(cErr, gorm.ErrRecordNotFound) {
+				return nil, errno.ResourceNotFound.WithMessage("Worktree not found.").
+					WithDetails(map[string]string{"entity": "worktree", "entity_id": worktreeID})
+			}
+			return nil, fmt.Errorf("load worktree %q for sleep state: %w", worktreeID, cErr)
+		}
+		if cur.Revision != expectedRev {
+			return nil, errno.RevisionConflict.WithDetails(map[string]string{
+				"entity":            "worktree",
+				"entity_id":         worktreeID,
+				"expected_revision": strconv.FormatInt(expectedRev, 10),
+				"current_revision":  strconv.FormatInt(cur.Revision, 10),
+			})
+		}
+		prevState = cur.SleepState
+
 		res, uErr := w.WithContext(ctx).
 			Where(w.ID.Eq(worktreeID), w.Revision.Eq(expectedRev)).
 			Updates(map[string]any{
@@ -944,10 +989,10 @@ func (s *Service) setWorktreeSleepState(
 		}, nil
 	})
 	if txErr != nil {
-		return nil, txErr
+		return nil, "", txErr
 	}
 	s.notifyCommittedEvents(committed)
-	return WorktreeRowToInfo(updated), nil
+	return WorktreeRowToInfo(updated), prevState, nil
 }
 
 // HandoverWorktree atomically transfers Worktree ownership and active non-home

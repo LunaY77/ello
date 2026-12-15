@@ -329,43 +329,71 @@ func (s *Service) resolveBranchScope(
 	repoDir string,
 	baseRef *string,
 ) (diffScopeResolution, error) {
-	var effectiveBase string
 	if baseRef != nil && strings.TrimSpace(*baseRef) != "" {
 		safeBase, err := ValidateGitRefArg(*baseRef, "base_ref")
 		if err != nil {
 			return diffScopeResolution{}, err
 		}
-		verify, _ := s.git.RunGit(ctx, repoDir, []string{"rev-parse", "--verify", safeBase + "^{commit}"}, nil, DefaultShortGitTimeout, false)
+		verify, _ := s.git.RunGit(ctx, repoDir, []string{"rev-parse", "--verify", "--end-of-options", safeBase + "^{commit}"}, nil, DefaultShortGitTimeout, false)
 		if verify.ReturnCode != 0 {
 			return diffScopeResolution{}, errno.New(
 				errno.GitError.Code, "GIT_INVALID_REF", http.StatusBadRequest, false,
 				fmt.Sprintf("Unknown base_ref: %s", safeBase),
 			).WithDetails(map[string]string{"base_ref": safeBase})
 		}
-		effectiveBase = safeBase
-	} else {
-		switch {
-		case wt.BaseBranch != nil && *wt.BaseBranch != "":
-			effectiveBase = *wt.BaseBranch
-		case project.DefaultBranch != nil && *project.DefaultBranch != "":
-			effectiveBase = *project.DefaultBranch
-		default:
-			if detected := s.detectDefaultBranch(ctx, repoDir, nil); detected != nil {
-				effectiveBase = *detected
-			}
+		resolvedBase := strings.TrimSpace(verify.StdoutText())
+		if sha, ok := s.resolveMergeBaseWithHEAD(ctx, repoDir, resolvedBase); ok {
+			return diffScopeResolution{baseRef: &sha, includeUntracked: true}, nil
+		}
+		return diffScopeResolution{baseRef: &resolvedBase, includeUntracked: true}, nil
+	}
+
+	var candidate string
+	switch {
+	case wt.BaseBranch != nil && strings.TrimSpace(*wt.BaseBranch) != "":
+		candidate = *wt.BaseBranch
+	case project.DefaultBranch != nil && strings.TrimSpace(*project.DefaultBranch) != "":
+		candidate = *project.DefaultBranch
+	default:
+		if detected := s.detectDefaultBranch(ctx, repoDir, nil); detected != nil {
+			candidate = *detected
 		}
 	}
-	if effectiveBase == "" {
+	if candidate == "" {
 		empty := EmptyTreeSHA
 		return diffScopeResolution{baseRef: &empty, includeUntracked: true}, nil
 	}
-	mb, _ := s.git.RunGit(ctx, repoDir, []string{"merge-base", effectiveBase, "HEAD"}, nil, DefaultShortGitTimeout, false)
-	if mb.ReturnCode == 0 {
-		if sha := strings.TrimSpace(mb.StdoutText()); sha != "" {
-			return diffScopeResolution{baseRef: &sha, includeUntracked: true}, nil
-		}
+	// Defense-in-depth: validate persisted branch names before invoking any git command.
+	safeBase, err := ValidateGitRefArg(candidate, "base_ref")
+	if err != nil {
+		return diffScopeResolution{}, err
 	}
-	return diffScopeResolution{baseRef: &effectiveBase, includeUntracked: true}, nil
+
+	// Unborn HEAD (fresh repository with no commits yet) safely falls back to EmptyTreeSHA.
+	headChk, _ := s.git.RunGit(ctx, repoDir, []string{"rev-parse", "--verify", "HEAD"}, nil, DefaultShortGitTimeout, false)
+	if headChk.ReturnCode != 0 {
+		empty := EmptyTreeSHA
+		return diffScopeResolution{baseRef: &empty, includeUntracked: true}, nil
+	}
+	verify, _ := s.git.RunGit(ctx, repoDir, []string{"rev-parse", "--verify", "--end-of-options", safeBase + "^{commit}"}, nil, DefaultShortGitTimeout, false)
+	if verify.ReturnCode != 0 {
+		empty := EmptyTreeSHA
+		return diffScopeResolution{baseRef: &empty, includeUntracked: true}, nil
+	}
+	resolvedBase := strings.TrimSpace(verify.StdoutText())
+	if sha, ok := s.resolveMergeBaseWithHEAD(ctx, repoDir, resolvedBase); ok {
+		return diffScopeResolution{baseRef: &sha, includeUntracked: true}, nil
+	}
+	return diffScopeResolution{baseRef: &resolvedBase, includeUntracked: true}, nil
+}
+
+func (s *Service) resolveMergeBaseWithHEAD(ctx context.Context, repoDir, baseCommit string) (string, bool) {
+	mb, _ := s.git.RunGit(ctx, repoDir, []string{"merge-base", "--end-of-options", baseCommit, "HEAD"}, nil, DefaultShortGitTimeout, false)
+	if mb.ReturnCode != 0 {
+		return "", false
+	}
+	sha := strings.TrimSpace(mb.StdoutText())
+	return sha, sha != ""
 }
 
 func (s *Service) resolveLatestTurnScope(ctx context.Context, worktreeID string) (diffScopeResolution, error) {
@@ -446,7 +474,7 @@ func (s *Service) resolveCommitScope(ctx context.Context, repoDir, rawSHA string
 	if err != nil {
 		return diffScopeResolution{}, err
 	}
-	verify, _ := s.git.RunGit(ctx, repoDir, []string{"rev-parse", "--verify", safeSHA + "^{commit}"}, nil, DefaultShortGitTimeout, false)
+	verify, _ := s.git.RunGit(ctx, repoDir, []string{"rev-parse", "--verify", "--end-of-options", safeSHA + "^{commit}"}, nil, DefaultShortGitTimeout, false)
 	if verify.ReturnCode != 0 {
 		return diffScopeResolution{}, errno.ResourceNotFound.WithMessage("Commit not found.").
 			WithDetails(map[string]string{"entity": "commit", "entity_id": safeSHA})
@@ -485,6 +513,18 @@ type nameStatusItem struct {
 	oldPath *string
 }
 
+func validateDiffRefArgs(diffRefs []string) ([]string, error) {
+	safe := make([]string, 0, len(diffRefs))
+	for _, ref := range diffRefs {
+		cleaned, err := ValidateGitRefArg(ref, "diff_ref")
+		if err != nil {
+			return nil, err
+		}
+		safe = append(safe, cleaned)
+	}
+	return safe, nil
+}
+
 func (s *Service) collectTrackedDiffEntries(
 	ctx context.Context,
 	repoDir string,
@@ -494,11 +534,18 @@ func (s *Service) collectTrackedDiffEntries(
 	filterPath *string,
 	wantHunks bool,
 ) ([]*wsmodel.DiffFileEntry, int, error) {
-	numstatArgs := append([]string{"diff", "--numstat", "-z"}, diffRefs...)
-	statusArgs := append([]string{"diff", "--name-status", "-z"}, diffRefs...)
+	safeRefs, err := validateDiffRefArgs(diffRefs)
+	if err != nil {
+		return nil, 0, err
+	}
+	numstatArgs := append([]string{"diff", "--numstat", "-z", "--end-of-options"}, safeRefs...)
+	statusArgs := append([]string{"diff", "--name-status", "-z", "--end-of-options"}, safeRefs...)
 	if filterPath != nil {
 		numstatArgs = append(numstatArgs, "--", *filterPath)
 		statusArgs = append(statusArgs, "--", *filterPath)
+	} else {
+		numstatArgs = append(numstatArgs, "--")
+		statusArgs = append(statusArgs, "--")
 	}
 	numstatRes, err := s.git.RunGit(ctx, repoDir, numstatArgs, nil, DefaultGitTimeout, true)
 	if err != nil {
@@ -516,7 +563,7 @@ func (s *Service) collectTrackedDiffEntries(
 	)
 
 	if wantHunks && len(hunkPaths) > 0 {
-		if err := s.attachTrackedHunks(ctx, repoDir, diffRefs, hunkPaths, candidates); err != nil {
+		if err := s.attachTrackedHunks(ctx, repoDir, safeRefs, hunkPaths, candidates); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -577,7 +624,7 @@ func (s *Service) attachTrackedHunks(
 	diffRefs, hunkPaths []string,
 	candidates []*wsmodel.DiffFileEntry,
 ) error {
-	patchArgs := append([]string{"diff", "--unified=3", "--no-ext-diff", "--no-color"}, diffRefs...)
+	patchArgs := append([]string{"diff", "--unified=3", "--no-ext-diff", "--no-color", "--end-of-options"}, diffRefs...)
 	patchArgs = append(patchArgs, "--")
 	patchArgs = append(patchArgs, hunkPaths...)
 	patchRes, err := s.git.RunGit(ctx, repoDir, patchArgs, nil, DefaultGitTimeout, true)
@@ -783,6 +830,8 @@ type unifiedDiffParser struct {
 	curHunk   *wsmodel.DiffHunk
 	oldLine   int32
 	newLine   int32
+	oldRem    int32
+	newRem    int32
 	fileBytes int
 	truncated bool
 }
@@ -791,7 +840,11 @@ type unifiedDiffParser struct {
 // per-file hunks while enforcing the 2 MiB per-file truncation guard.
 func ParseUnifiedDiffHunks(rawDiff string) map[string]parsedFileHunks {
 	p := &unifiedDiffParser{result: make(map[string]parsedFileHunks)}
-	for _, line := range strings.Split(strings.ReplaceAll(rawDiff, "\r\n", "\n"), "\n") {
+	normalized := strings.TrimSuffix(strings.ReplaceAll(rawDiff, "\r\n", "\n"), "\n")
+	if normalized == "" {
+		return p.result
+	}
+	for _, line := range strings.Split(normalized, "\n") {
 		p.feed(line)
 	}
 	p.flushFile()
@@ -803,6 +856,8 @@ func (p *unifiedDiffParser) flushHunk() {
 		p.hunks = append(p.hunks, p.curHunk)
 		p.curHunk = nil
 	}
+	p.oldRem = 0
+	p.newRem = 0
 }
 
 func (p *unifiedDiffParser) flushFile() {
@@ -821,35 +876,105 @@ func (p *unifiedDiffParser) flushFile() {
 }
 
 func (p *unifiedDiffParser) feed(line string) {
+	// While inside an active hunk body (remaining old/new line counts > 0), every
+	// line is strictly hunk content — never treat "-- " or "++ " code lines as
+	// file headers.
+	if p.oldRem > 0 || p.newRem > 0 {
+		p.handleBodyLine(line)
+		return
+	}
 	switch {
 	case strings.HasPrefix(line, "diff --git "):
 		p.flushFile()
 	case strings.HasPrefix(line, "+++ "):
-		target := line[4:]
-		if target != "/dev/null" {
-			p.curPath = strings.TrimPrefix(target, "b/")
+		if parsed := parseDiffHeaderPath(line[4:], "b/"); parsed != "" {
+			p.curPath = parsed
 		}
 	case strings.HasPrefix(line, "--- "):
-		source := line[4:]
-		if p.curPath == "" && source != "/dev/null" {
-			p.curPath = strings.TrimPrefix(source, "a/")
+		if p.curPath == "" {
+			if parsed := parseDiffHeaderPath(line[4:], "a/"); parsed != "" {
+				p.curPath = parsed
+			}
 		}
 	case p.curPath == "":
 		return
 	default:
 		if m := hunkHeaderRe.FindStringSubmatch(line); m != nil {
 			p.handleHunkHeader(m, line)
-			return
 		}
-		p.handleBodyLine(line)
 	}
+}
+
+func parseDiffHeaderPath(raw, stripPrefix string) string {
+	cleaned := raw
+	if strings.HasPrefix(cleaned, `"`) {
+		if unquoted, ok := unquoteGitPath(cleaned); ok {
+			cleaned = unquoted
+		}
+	} else if tab := strings.IndexByte(cleaned, '\t'); tab >= 0 {
+		cleaned = cleaned[:tab]
+	}
+	if cleaned == "" || cleaned == "/dev/null" {
+		return ""
+	}
+	return strings.TrimPrefix(cleaned, stripPrefix)
+}
+
+// unquoteGitPath decodes a Git C-quoted header path (e.g. `"b/\344\270\255.md"\t`),
+// stopping at the closing unescaped quote and preserving raw UTF-8 octal bytes.
+func unquoteGitPath(raw string) (string, bool) {
+	if len(raw) < 2 || raw[0] != '"' {
+		return "", false
+	}
+	out := make([]byte, 0, len(raw))
+	for i := 1; i < len(raw); i++ {
+		ch := raw[i]
+		if ch == '"' {
+			return string(out), true
+		}
+		if ch != '\\' {
+			out = append(out, ch)
+			continue
+		}
+		i++
+		if i >= len(raw) {
+			return "", false
+		}
+		esc := raw[i]
+		switch esc {
+		case 'a':
+			out = append(out, '\a')
+		case 'b':
+			out = append(out, '\b')
+		case 'f':
+			out = append(out, '\f')
+		case 'n':
+			out = append(out, '\n')
+		case 'r':
+			out = append(out, '\r')
+		case 't':
+			out = append(out, '\t')
+		case 'v':
+			out = append(out, '\v')
+		case '\\', '"':
+			out = append(out, esc)
+		default:
+			if esc >= '0' && esc <= '7' && i+2 < len(raw) &&
+				raw[i+1] >= '0' && raw[i+1] <= '7' &&
+				raw[i+2] >= '0' && raw[i+2] <= '7' {
+				v := (esc-'0')*64 + (raw[i+1]-'0')*8 + (raw[i+2] - '0')
+				out = append(out, v)
+				i += 2
+			} else {
+				out = append(out, esc)
+			}
+		}
+	}
+	return "", false
 }
 
 func (p *unifiedDiffParser) handleHunkHeader(m []string, line string) {
 	p.flushHunk()
-	if p.truncated {
-		return
-	}
 	oldStart, _ := strconv.Atoi(m[1])
 	oldCount := 1
 	if m[2] != "" {
@@ -862,6 +987,11 @@ func (p *unifiedDiffParser) handleHunkHeader(m []string, line string) {
 	}
 	p.oldLine = int32(oldStart)
 	p.newLine = int32(newStart)
+	p.oldRem = int32(oldCount)
+	p.newRem = int32(newCount)
+	if p.truncated {
+		return
+	}
 	p.curHunk = &wsmodel.DiffHunk{
 		Header:   line,
 		OldStart: int32(oldStart),
@@ -873,7 +1003,42 @@ func (p *unifiedDiffParser) handleHunkHeader(m []string, line string) {
 }
 
 func (p *unifiedDiffParser) handleBodyLine(line string) {
-	if p.curHunk == nil || p.truncated || strings.HasPrefix(line, `\ No newline at end of file`) {
+	if strings.HasPrefix(line, `\ No newline at end of file`) {
+		return
+	}
+	var kind, text string
+	switch {
+	case strings.HasPrefix(line, "+"):
+		if p.newRem > 0 {
+			p.newRem--
+		}
+		kind = "add"
+		text = line[1:]
+	case strings.HasPrefix(line, "-"):
+		if p.oldRem > 0 {
+			p.oldRem--
+		}
+		kind = "del"
+		text = line[1:]
+	case strings.HasPrefix(line, " "):
+		if p.oldRem > 0 {
+			p.oldRem--
+		}
+		if p.newRem > 0 {
+			p.newRem--
+		}
+		kind = "ctx"
+		text = line[1:]
+	case line == "" && p.oldRem > 0 && p.newRem > 0:
+		p.oldRem--
+		p.newRem--
+		kind = "ctx"
+		text = ""
+	default:
+		return
+	}
+
+	if p.truncated || p.curHunk == nil {
 		return
 	}
 	lineSize := len(line) + 1
@@ -882,18 +1047,18 @@ func (p *unifiedDiffParser) handleBodyLine(line string) {
 		return
 	}
 	p.fileBytes += lineSize
-	switch {
-	case strings.HasPrefix(line, "+"):
+	switch kind {
+	case "add":
 		nl := p.newLine
-		p.curHunk.Lines = append(p.curHunk.Lines, &wsmodel.DiffLine{Kind: "add", NewLine: &nl, Text: line[1:]})
+		p.curHunk.Lines = append(p.curHunk.Lines, &wsmodel.DiffLine{Kind: "add", NewLine: &nl, Text: text})
 		p.newLine++
-	case strings.HasPrefix(line, "-"):
+	case "del":
 		ol := p.oldLine
-		p.curHunk.Lines = append(p.curHunk.Lines, &wsmodel.DiffLine{Kind: "del", OldLine: &ol, Text: line[1:]})
+		p.curHunk.Lines = append(p.curHunk.Lines, &wsmodel.DiffLine{Kind: "del", OldLine: &ol, Text: text})
 		p.oldLine++
-	case strings.HasPrefix(line, " "):
+	case "ctx":
 		ol, nl := p.oldLine, p.newLine
-		p.curHunk.Lines = append(p.curHunk.Lines, &wsmodel.DiffLine{Kind: "ctx", OldLine: &ol, NewLine: &nl, Text: line[1:]})
+		p.curHunk.Lines = append(p.curHunk.Lines, &wsmodel.DiffLine{Kind: "ctx", OldLine: &ol, NewLine: &nl, Text: text})
 		p.oldLine++
 		p.newLine++
 	}

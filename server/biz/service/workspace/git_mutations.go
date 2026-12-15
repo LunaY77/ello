@@ -411,7 +411,8 @@ type GitPushInput struct {
 	RepoPath       *string
 }
 
-// Push explicitly executes `git push` with option injection guards (HTTP-180).
+// Push explicitly executes `git push` with remote-config allowlisting, refspec
+// injection guards, and URL credential redaction (HTTP-180).
 func (s *Service) Push(ctx context.Context, worktreeID string, in GitPushInput) (*wsmodel.GitPushResult, error) {
 	repoDir, normRel, _, err := s.resolveWorktreeRepoDir(ctx, worktreeID, in.RepoPath)
 	if err != nil {
@@ -421,13 +422,24 @@ func (s *Service) Push(ctx context.Context, worktreeID string, in GitPushInput) 
 	if remote == "" {
 		remote = "origin"
 	}
-	safeRemote, err := ValidateGitRefArg(remote, "remote")
+	safeRemote, err := ValidateGitRemoteName(remote, "remote")
 	if err != nil {
 		return nil, err
 	}
+	// Verify remote exists in the repository's git config (blocks arbitrary external URLs).
+	remoteChk, rErr := s.git.RunGit(ctx, repoDir, []string{"remote", "get-url", "--", safeRemote}, nil, DefaultShortGitTimeout, false)
+	if rErr != nil {
+		return nil, rErr
+	}
+	if remoteChk.ReturnCode != 0 {
+		return nil, errno.InvalidWorkspacePath.WithMessage(
+			fmt.Sprintf("Unknown or unconfigured git remote: %s", safeRemote),
+		).WithDetails(map[string]string{"field": "remote", "remote": safeRemote})
+	}
+
 	var safeBranch string
 	if in.Branch != nil && strings.TrimSpace(*in.Branch) != "" {
-		safeBranch, err = ValidateGitRefArg(*in.Branch, "branch")
+		safeBranch, err = ValidateGitBranchArg(*in.Branch, "branch")
 		if err != nil {
 			return nil, err
 		}
@@ -436,7 +448,10 @@ func (s *Service) Push(ctx context.Context, worktreeID string, in GitPushInput) 
 		if symErr != nil {
 			return nil, symErr
 		}
-		safeBranch = strings.TrimSpace(sym.StdoutText())
+		safeBranch, err = ValidateGitBranchArg(sym.StdoutText(), "branch")
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	args := []string{"push"}
@@ -459,7 +474,7 @@ func (s *Service) Push(ctx context.Context, worktreeID string, in GitPushInput) 
 		RepoPath:   normRel,
 		Remote:     safeRemote,
 		Branch:     safeBranch,
-		Output:     strings.TrimSpace(res.StdoutText() + res.StderrText()),
+		Output:     RedactURLCredentialsInText(strings.TrimSpace(res.StdoutText() + res.StderrText())),
 	}, nil
 }
 

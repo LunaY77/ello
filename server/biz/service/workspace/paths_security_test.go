@@ -3,11 +3,14 @@ package workspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
+	wsmodel "github.com/LunaY77/ello/server/biz/model/public/workspace"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -53,6 +56,12 @@ func TestSEC001PathSandboxAndExtendedPrefix(t *testing.T) {
 		`\\?\C:\Windows`,
 		`\\.\PhysicalDrive0`,
 		`\\?\UNC\evil\share`,
+		`\\./pipe/foo`,
+		`\\?/UNC/127.0.0.1/c$`,
+		`\??\C:\Windows`,
+		`/??/C:/Windows`,
+		`\\127.0.0.1\c$\Windows`,
+		`//127.0.0.1/c$/Windows`,
 		`C:relative.txt`,
 		`C:`,
 		filepath.Join(rootReal, "bad\x00name"),
@@ -105,6 +114,10 @@ func TestSEC002NTFSADSReservedNamesAndTrailingDotSpace(t *testing.T) {
 		{name: "reserved_prn", rel: "prn"},
 		{name: "reserved_com1", rel: "COM1.dat"},
 		{name: "reserved_lpt9", rel: "LPT9"},
+		{name: "reserved_con_space_ext", rel: "CON .txt"},
+		{name: "reserved_nul_space_ext", rel: "sub/NUL .log"},
+		{name: "reserved_prn_space_ext", rel: "PRN   .md"},
+		{name: "reserved_lpt1_space_ext", rel: "LPT1 .md"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -238,6 +251,14 @@ func TestGitInjectionAndCloneURLSecurity(t *testing.T) {
 		"fd::0/repo",
 		"file://evil.example.com/share/repo.git",
 		"file:///%252e%252e/%252e%252e/etc/passwd",
+		"file://localhost//127.0.0.1/share/repo",
+		"file:////127.0.0.1/share/repo",
+		"file://localhost/%5c%5c127.0.0.1/share/repo",
+		"ssh://-oProxyCommand=calc/org/repo.git",
+		"ssh://git@-oProxyCommand=calc/org/repo.git",
+		"ssh://-u@github.com/org/repo.git",
+		"git@-oProxyCommand:org/repo.git",
+		"-git@github.com:org/repo.git",
 		"ftp://example.com/repo.git",
 		"https://",
 		"https://example.com/repo with spaces.git",
@@ -258,6 +279,30 @@ func TestGitInjectionAndCloneURLSecurity(t *testing.T) {
 	}
 	if redactedURL != "https://github.com/org/repo.git" {
 		t.Fatalf("expected redacted credentials, got %q", redactedURL)
+	}
+
+	// Credential redaction when password contains '@' (ClassifyCloneError, buildClassifiedGitErr, RedactURLCredentials).
+	_, cloneSummary := ClassifyCloneError("fatal: repository 'https://alice:my@SuperSecret@github.com/org/repo.git/' not found")
+	if strings.Contains(cloneSummary, "SuperSecret") || strings.Contains(cloneSummary, "alice") || !strings.Contains(cloneSummary, "https://github.com/org/repo.git/") {
+		t.Fatalf("ClassifyCloneError leaked password with '@': %q", cloneSummary)
+	}
+	gitErr := buildClassifiedGitErr("remote: Invalid credentials for https://bob:p@ss@word@github.com/org/repo.git", []string{"push"}, 128)
+	if strings.Contains(gitErr.Message, "p@ss") || strings.Contains(gitErr.Message, "word") || strings.Contains(gitErr.Details["stderr"], "word") {
+		t.Fatalf("buildClassifiedGitErr leaked embedded credentials: msg=%q details=%+v", gitErr.Message, gitErr.Details)
+	}
+	if got := RedactURLCredentialsInText("keep https://github.com/org/@scope/pkg.git intact"); got != "keep https://github.com/org/@scope/pkg.git intact" {
+		t.Fatalf("RedactURLCredentialsInText corrupted '@' in URL path: %q", got)
+	}
+
+	// FileCloneURLToLocalPath MUST reject UNC paths before CanonicalizePath.
+	for _, uncURL := range []string{
+		"file://localhost//127.0.0.1/share/repo",
+		"file:////127.0.0.1/share/repo",
+		"file://localhost/%5c%5c127.0.0.1/share/repo",
+	} {
+		if p, fErr := FileCloneURLToLocalPath(uncURL); fErr == nil {
+			t.Fatalf("FileCloneURLToLocalPath(%q) unexpectedly returned %q", uncURL, p)
+		}
 	}
 
 	// Hunk patch hard L3 blocks: symlink mode 120000, C-quoting, .git/config, binary patch.
@@ -288,5 +333,39 @@ func TestGitInjectionAndCloneURLSecurity(t *testing.T) {
 				t.Fatalf("ValidateAndNormalizePatch(%s) unexpectedly succeeded", tc.name)
 			}
 		})
+	}
+}
+
+// TestCloneJobEvictionSkipsActiveHeadOfLine verifies that an active running
+// CloneJob at jobOrder[0] does not block eviction of completed jobs behind it.
+func TestCloneJobEvictionSkipsActiveHeadOfLine(t *testing.T) {
+	root := t.TempDir()
+	browser, err := NewDirectoryBrowser(DirectoryBrowserConfig{
+		AllowedBrowseRoots: []string{root},
+		MaxRetainedJobs:    2,
+	})
+	if err != nil {
+		t.Fatalf("NewDirectoryBrowser: %v", err)
+	}
+
+	browser.mu.Lock()
+	browser.activeCancels["clone_active"] = func() {}
+	browser.storeJobLocked(&wsmodel.CloneJob{JobId: "clone_active", Status: "running", Stage: "cloning"})
+	for i := range 10 {
+		browser.storeJobLocked(&wsmodel.CloneJob{
+			JobId:  fmt.Sprintf("clone_done_%02d", i),
+			Status: "completed",
+			Stage:  "completed",
+		})
+	}
+	retainedCount := len(browser.jobs)
+	_, hasActive := browser.jobs["clone_active"]
+	_, hasNewest := browser.jobs["clone_done_09"]
+	_, hasOldest := browser.jobs["clone_done_00"]
+	browser.mu.Unlock()
+
+	if retainedCount != 2 || !hasActive || !hasNewest || hasOldest {
+		t.Fatalf("unexpected eviction state: count=%d active=%v newest=%v oldest=%v",
+			retainedCount, hasActive, hasNewest, hasOldest)
 	}
 }

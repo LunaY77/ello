@@ -44,9 +44,8 @@ var (
 	allowedCloneSchemes = map[string]struct{}{
 		"https": {}, "http": {}, "ssh": {}, "git": {}, "file": {},
 	}
-	scpCloneURLRe   = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:[A-Za-z0-9._/~-]+$`)
+	scpCloneURLRe   = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._-]*@[A-Za-z0-9._][A-Za-z0-9._-]*:[A-Za-z0-9._/~-]+$`)
 	cloneProgressRe = regexp.MustCompile(`(?i)(Counting objects|Compressing objects|Receiving objects|Resolving deltas|Updating files):\s+(\d{1,3})%`)
-	urlCredStripRe  = regexp.MustCompile(`(?i)(https?|ssh|git)://[^/\s@]+@`)
 )
 
 // OnClonedFunc registers a freshly cloned directory as a managed Project and
@@ -262,24 +261,9 @@ func scanDirCandidates(realDir string, allowedRoots []string, includeHidden bool
 // resolveAllowedChildDir checks whether fullPath resolves to a directory inside
 // allowedRoots while safely inspecting symlinks and Windows NTFS Directory Junctions.
 func resolveAllowedChildDir(fullPath string, allowedRoots []string) (string, bool) {
-	isLink, lErr := IsSymlinkOrReparsePoint(fullPath)
-	if lErr != nil {
+	realChild, err := CanonicalizePath(fullPath)
+	if err != nil {
 		return "", false
-	}
-	var realChild string
-	if isLink {
-		target, rErr := ResolveLinkOrJunctionTarget(fullPath)
-		if rErr != nil {
-			return "", false
-		}
-		realChild = target
-	} else {
-		evaluated, rErr := filepath.EvalSymlinks(fullPath)
-		if rErr == nil {
-			realChild = filepath.Clean(StripWindowsExtendedPrefix(evaluated))
-		} else {
-			realChild = filepath.Clean(StripWindowsExtendedPrefix(fullPath))
-		}
 	}
 	fi, sErr := os.Stat(realChild)
 	if sErr != nil || !fi.IsDir() {
@@ -422,8 +406,10 @@ func (b *DirectoryBrowser) prepareInitDir(parentReal, safeName string) (string, 
 		return "", errno.InvalidWorkspacePath.WithMessage(err.Error())
 	}
 	finalReal, err := CanonicalizePath(targetJoined)
-	if err != nil {
-		return targetJoined, nil
+	if err != nil || !IsWithinRoots(finalReal, b.allowedRoots) {
+		removeAllWithRetry(targetJoined)
+		return "", errno.PathAccessDenied.WithMessage("Target directory is outside allowed browse roots.").
+			WithDetails(map[string]string{"path": targetJoined})
 	}
 	return finalReal, nil
 }
@@ -657,6 +643,7 @@ func (b *DirectoryBrowser) StartClone(
 			delete(b.pendingTargets, targetKey)
 			delete(b.activeCancels, jobID)
 			delete(b.activeDone, jobID)
+			b.evictTerminalJobsLocked()
 			b.mu.Unlock()
 			close(doneCh)
 		}()
@@ -671,16 +658,30 @@ func (b *DirectoryBrowser) storeJobLocked(job *wsmodel.CloneJob) {
 		b.jobOrder = append(b.jobOrder, job.JobId)
 	}
 	b.jobs[job.JobId] = cloneJobCopy(job)
-	for len(b.jobs) > b.maxRetainedJobs && len(b.jobOrder) > 0 {
-		oldest := b.jobOrder[0]
-		oldJob := b.jobs[oldest]
-		if _, active := b.activeCancels[oldest]; active ||
-			(oldJob != nil && (oldJob.Status == "queued" || oldJob.Status == "running")) {
-			break
-		}
-		delete(b.jobs, oldest)
-		b.jobOrder = b.jobOrder[1:]
+	b.evictTerminalJobsLocked()
+}
+
+func (b *DirectoryBrowser) evictTerminalJobsLocked() {
+	if len(b.jobs) <= b.maxRetainedJobs {
+		return
 	}
+	kept := make([]string, 0, len(b.jobOrder))
+	for _, id := range b.jobOrder {
+		if len(b.jobs) > b.maxRetainedJobs && !b.isJobActiveLocked(id) {
+			delete(b.jobs, id)
+			continue
+		}
+		kept = append(kept, id)
+	}
+	b.jobOrder = kept
+}
+
+func (b *DirectoryBrowser) isJobActiveLocked(jobID string) bool {
+	if _, active := b.activeCancels[jobID]; active {
+		return true
+	}
+	oldJob := b.jobs[jobID]
+	return oldJob != nil && (oldJob.Status == "queued" || oldJob.Status == "running")
 }
 
 func (b *DirectoryBrowser) updateJob(jobID string, mutate func(j *wsmodel.CloneJob), eventName string) *wsmodel.CloneJob {
@@ -881,7 +882,7 @@ func (b *DirectoryBrowser) finalizeCloneSuccess(
 }
 
 func (b *DirectoryBrowser) recordCloneFailure(jobID, reason, message string) {
-	r, m := reason, message
+	r, m := reason, RedactURLCredentialsInText(message)
 	b.updateJob(jobID, func(j *wsmodel.CloneJob) {
 		j.Status = "failed"
 		j.Stage = "failed"
@@ -961,8 +962,17 @@ func validateSchemeCloneURL(cleaned string, allowedRoots []string) (string, stri
 		}
 		return localReal, localReal, nil
 	}
-	if parsed.Hostname() == "" {
+	host := parsed.Hostname()
+	if host == "" {
 		return "", "", errno.InvalidWorkspacePath.WithMessage("git_url is missing a host.").
+			WithDetails(map[string]string{"field": "git_url"})
+	}
+	if strings.HasPrefix(host, "-") {
+		return "", "", errno.InvalidWorkspacePath.WithMessage("git_url host must not start with '-'.").
+			WithDetails(map[string]string{"field": "git_url"})
+	}
+	if parsed.User != nil && strings.HasPrefix(parsed.User.Username(), "-") {
+		return "", "", errno.InvalidWorkspacePath.WithMessage("git_url username must not start with '-'.").
 			WithDetails(map[string]string{"field": "git_url"})
 	}
 	return cleaned, RedactURLCredentials(cleaned), nil
@@ -1004,6 +1014,7 @@ func FileCloneURLToLocalPath(rawURL string) (string, error) {
 
 	if strings.ContainsRune(localPath, '\x00') ||
 		HasWindowsExtendedPrefix(localPath) ||
+		IsWindowsUNCPath(localPath) ||
 		IsWindowsDriveRelative(localPath) ||
 		IsWindowsRootRelative(localPath) ||
 		HasNTFSADSSyntax(localPath) {
@@ -1082,7 +1093,7 @@ func ClassifyCloneError(stderrText string) (reason, summary string) {
 			break
 		}
 	}
-	summary = urlCredStripRe.ReplaceAllString(summary, "$1://")
+	summary = RedactURLCredentialsInText(summary)
 	if len(summary) > 300 {
 		summary = summary[:297] + "..."
 	}

@@ -168,6 +168,18 @@ func TestWorkspaceHandlerValidationAndOpenAPIContract(t *testing.T) {
 		{http.MethodPatch, "/v1/projects/proj_missing", map[string]any{"pid": "leaked", "expected_revision": 1}},
 		{http.MethodPatch, "/v1/worktrees/wt_missing", map[string]any{"expected_revision": 1, "notes": "a", "notes_md": "b"}},
 		{http.MethodPatch, "/v1/worktrees/wt_missing", map[string]any{"expected_revision": 1, "pr_url": "ftp://invalid"}},
+		{http.MethodPatch, "/v1/worktrees/wt_missing", map[string]any{
+			"expected_revision": 1,
+			"linked_refs":       []map[string]any{{"kind": "bogus", "url": "javascript:alert(1)"}},
+		}},
+		{http.MethodPatch, "/v1/worktrees/wt_missing", map[string]any{
+			"expected_revision": 1,
+			"linked_refs":       []map[string]any{{"kind": "pr", "url": "javascript:alert(2)"}},
+		}},
+		{http.MethodPatch, "/v1/worktrees/wt_missing", map[string]any{
+			"expected_revision": 1,
+			"linked_refs":       []map[string]any{{"kind": "issue", "url": "file:///etc/passwd"}},
+		}},
 		{http.MethodPost, "/v1/worktrees/wt_missing/git/stage", map[string]any{"all_files": false}},
 		{http.MethodPost, "/v1/worktrees/wt_missing/git/discard", map[string]any{"all_files": false}},
 		{http.MethodPost, "/v1/worktrees/wt_missing/git/commit", map[string]any{"message": "   "}},

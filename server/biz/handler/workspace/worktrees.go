@@ -79,6 +79,16 @@ func (h *Handler) PatchWorktree(ctx context.Context, c *app.RequestContext) {
 	_, hasRefs := raw["linked_refs"]
 	_, hasParent := raw["parent_worktree_id"]
 
+	var validatedRefs []*wsmodel.LinkedRef
+	if hasRefs && body.LinkedRefs != nil {
+		var rErr error
+		validatedRefs, rErr = wssvc.ValidateLinkedRefs(body.LinkedRefs)
+		if rErr != nil {
+			mw.WriteError(c, rErr)
+			return
+		}
+	}
+
 	resp, err := h.svc.UpdateWorktree(ctx, c.Param("wid"), wssvc.WorktreePatchInput{
 		ExpectedRevision:    body.ExpectedRevision,
 		HasDisplayName:      hasDisplay,
@@ -92,7 +102,7 @@ func (h *Handler) PatchWorktree(ctx context.Context, c *app.RequestContext) {
 		HasPRURL:            hasPRURL,
 		PRURL:               prURL,
 		HasLinkedRefs:       hasRefs && body.LinkedRefs != nil,
-		LinkedRefs:          body.LinkedRefs,
+		LinkedRefs:          validatedRefs,
 		HasParentWorktreeID: hasParent,
 		ParentWorktreeID:    body.ParentWorktreeID,
 	})
@@ -121,10 +131,11 @@ func validateOptionalPRURL(raw *string) (*string, error) {
 	if cleaned == "" {
 		return nil, nil
 	}
-	if !strings.HasPrefix(cleaned, "https://") && !strings.HasPrefix(cleaned, "http://") {
-		return nil, errno.ValidationError.WithMessage("pr_url must start with http:// or https://.")
+	validated, err := wssvc.ValidateHTTPURL(cleaned, "pr_url")
+	if err != nil {
+		return nil, err
 	}
-	return &cleaned, nil
+	return &validated, nil
 }
 
 // DeleteWorktree handles DELETE /v1/worktrees/:wid (HTTP-168, 204 No Content).

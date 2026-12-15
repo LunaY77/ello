@@ -32,47 +32,59 @@ var (
 	}
 )
 
-// HasWindowsExtendedPrefix reports whether raw begins with \\?\, \\.\, //?/, or //./.
+const maxLinkResolutionDepth = 40
+
+// HasWindowsExtendedPrefix reports whether raw begins with Windows extended or
+// NT device prefixes (\\?\, \\.\, \??\, or any forward/mixed-slash variant).
 func HasWindowsExtendedPrefix(raw string) bool {
 	if len(raw) < 4 {
 		return false
 	}
-	p := raw[:4]
-	return p == `\\?\` || p == `\\.\` || p == `//?/` || p == `//./`
+	p := strings.ReplaceAll(raw[:4], `\`, "/")
+	return p == "//?/" || p == "//./" || p == "/??/"
 }
 
-// StripWindowsExtendedPrefix removes Windows extended device prefixes
-// (\??\, \\?\UNC\, \\?\, \\.\ and slash variants) before root/sandbox comparisons.
+// IsWindowsUNCPath reports whether raw is a UNC network share path
+// (\\host\share, //host/share, or mixed-slash variant), excluding extended
+// device prefixes handled by HasWindowsExtendedPrefix.
+func IsWindowsUNCPath(raw string) bool {
+	if len(raw) < 2 || HasWindowsExtendedPrefix(raw) {
+		return false
+	}
+	return (raw[0] == '\\' || raw[0] == '/') && (raw[1] == '\\' || raw[1] == '/')
+}
+
+// StripWindowsExtendedPrefix removes Windows extended/NT device prefixes
+// (\??\, \\?\UNC\, \\?\, \\.\ and mixed/forward-slash variants) before
+// root/sandbox comparisons.
 func StripWindowsExtendedPrefix(raw string) string {
-	if len(raw) >= 4 && (raw[:4] == `\??\` || raw[:4] == `/??/`) {
-		raw = raw[4:]
-	}
-	if len(raw) >= 8 && (raw[:4] == `\\?\` || raw[:4] == `//?/`) {
-		upper := strings.ToUpper(raw[4:8])
-		if upper == `UNC\` || upper == `UNC/` {
-			return `\\` + raw[8:]
+	for len(raw) >= 4 {
+		p := strings.ReplaceAll(raw[:4], `\`, "/")
+		if (p == "//?/" || p == "/??/") && len(raw) >= 8 {
+			unc := strings.ToUpper(strings.ReplaceAll(raw[4:8], `\`, "/"))
+			if unc == "UNC/" {
+				return `\\` + raw[8:]
+			}
 		}
-	}
-	if HasWindowsExtendedPrefix(raw) {
-		return raw[4:]
+		if p == "/??/" {
+			raw = raw[4:]
+			continue
+		}
+		if p == "//?/" || p == "//./" {
+			return raw[4:]
+		}
+		break
 	}
 	return raw
 }
 
 // ResolveLinkOrJunctionTarget resolves the real destination of a symlink or
-// Windows NTFS Directory Junction via os.Readlink (fail-closed on any error).
+// Windows NTFS Directory Junction via os.Readlink (fail-closed on any error or
+// dangling target).
 func ResolveLinkOrJunctionTarget(linkPath string) (string, error) {
-	target, err := os.Readlink(linkPath)
+	resolved, err := resolveSingleLinkTarget(linkPath, filepath.Dir(linkPath), 1)
 	if err != nil {
 		return "", err
-	}
-	target = StripWindowsExtendedPrefix(target)
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(filepath.Dir(linkPath), target)
-	}
-	resolved, cErr := CanonicalizePath(target)
-	if cErr != nil {
-		return "", cErr
 	}
 	return filepath.Clean(StripWindowsExtendedPrefix(resolved)), nil
 }
@@ -116,7 +128,7 @@ func HasTrailingDotOrSpace(seg string) bool {
 }
 
 // IsWindowsReservedDeviceName reports whether seg matches CON/PRN/AUX/NUL/COM1-9/LPT1-9
-// (including variants with extensions such as "CON.txt").
+// (including variants with extensions and trailing spaces before '.', such as "CON .txt").
 func IsWindowsReservedDeviceName(seg string) bool {
 	if seg == "" {
 		return false
@@ -125,6 +137,7 @@ func IsWindowsReservedDeviceName(seg string) bool {
 	if dot := strings.IndexByte(base, '.'); dot >= 0 {
 		base = base[:dot]
 	}
+	base = strings.TrimRight(base, " ")
 	_, reserved := windowsReservedDeviceNames[strings.ToUpper(base)]
 	return reserved
 }
@@ -178,36 +191,120 @@ func ExpandHome(raw string) (string, error) {
 	return raw, nil
 }
 
-// CanonicalizePath resolves symlinks when the path exists, or resolves the
-// deepest existing ancestor and appends remaining segments, stripping Windows
-// extended prefixes.
+// CanonicalizePath resolves every symlink and Windows NTFS Directory Junction
+// component iteratively (never trusting filepath.EvalSymlinks alone on Windows,
+// which leaves IO_REPARSE_TAG_MOUNT_POINT unexpanded). Existing ancestors are
+// canonicalized and remaining non-existent leaf segments are appended; dangling
+// symlinks/junctions, cycles, and unreadable reparse points fail closed.
 func CanonicalizePath(raw string) (string, error) {
 	cleaned := StripWindowsExtendedPrefix(raw)
 	abs, err := filepath.Abs(cleaned)
 	if err != nil {
 		return "", err
 	}
-	if realPath, err := filepath.EvalSymlinks(abs); err == nil {
-		return filepath.Clean(StripWindowsExtendedPrefix(realPath)), nil
+	return canonicalizeAbs(abs, 0, false)
+}
+
+func canonicalizeAbs(abs string, depth int, mustExist bool) (string, error) {
+	if depth > maxLinkResolutionDepth {
+		return "", errno.PathAccessDenied.WithMessage("Too many levels of symlinks or NTFS junctions.")
 	}
-	// Resolve deepest existing ancestor so non-existent leaf targets stay canonical.
-	cur := abs
-	var tail []string
-	for {
-		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
-			out := filepath.Clean(StripWindowsExtendedPrefix(resolved))
-			for i := len(tail) - 1; i >= 0; i-- {
-				out = filepath.Join(out, tail[i])
+	cur, parts := splitAbsPath(abs)
+	for i := 0; i < len(parts); i++ {
+		seg := parts[i]
+		candidate := filepath.Join(cur, seg)
+		isLink, lErr := IsSymlinkOrReparsePoint(candidate)
+		if lErr != nil {
+			if errors.Is(lErr, os.ErrNotExist) {
+				if mustExist {
+					return "", errno.PathAccessDenied.WithMessage(
+						"Dangling symlink or NTFS junction target does not exist.",
+					)
+				}
+				base := evalExistingNonLinkPrefix(cur)
+				rem := make([]string, 0, len(parts)-i+1)
+				rem = append(rem, base)
+				rem = append(rem, parts[i:]...)
+				return filepath.Clean(filepath.Join(rem...)), nil
 			}
-			return out, nil
+			return "", errno.PathAccessDenied.WithMessage(
+				"Failed to inspect path component.",
+			).WithCause(lErr)
 		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return filepath.Clean(abs), nil
+		if isLink {
+			targetReal, rErr := resolveSingleLinkTarget(candidate, cur, depth+1)
+			if rErr != nil {
+				return "", rErr
+			}
+			cur = targetReal
+			continue
 		}
-		tail = append(tail, filepath.Base(cur))
-		cur = parent
+		cur = candidate
 	}
+	return evalExistingNonLinkPrefix(cur), nil
+}
+
+func resolveSingleLinkTarget(linkPath, parentReal string, nextDepth int) (string, error) {
+	if nextDepth > maxLinkResolutionDepth {
+		return "", errno.PathAccessDenied.WithMessage("Too many levels of symlinks or NTFS junctions.")
+	}
+	rawTarget, err := os.Readlink(linkPath)
+	if err != nil {
+		return "", errno.PathAccessDenied.WithMessage(
+			"Failed to resolve symlink or NTFS junction target.",
+		).WithCause(err)
+	}
+	target := StripWindowsExtendedPrefix(strings.TrimSpace(rawTarget))
+	if target == "" || strings.HasPrefix(strings.ToLower(target), "volume{") {
+		return "", errno.PathAccessDenied.WithMessage(
+			"Unsupported or unresolvable symlink or NTFS junction target.",
+		)
+	}
+	if runtime.GOOS == "windows" && !IsWindowsUNCPath(target) &&
+		(strings.HasPrefix(target, `\`) || strings.HasPrefix(target, "/")) {
+		if vol := filepath.VolumeName(parentReal); vol != "" {
+			target = vol + target
+		}
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(parentReal, target)
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return "", errno.PathAccessDenied.WithMessage("Invalid symlink or NTFS junction target.").WithCause(err)
+	}
+	return canonicalizeAbs(absTarget, nextDepth, true)
+}
+
+func splitAbsPath(abs string) (root string, parts []string) {
+	cleaned := filepath.Clean(StripWindowsExtendedPrefix(abs))
+	vol := filepath.VolumeName(cleaned)
+	rest := strings.TrimPrefix(cleaned, vol)
+	if vol != "" {
+		root = vol + string(filepath.Separator)
+	} else {
+		root = string(filepath.Separator)
+	}
+	normRest := strings.Trim(strings.ReplaceAll(rest, `\`, "/"), "/")
+	if normRest == "" {
+		return root, nil
+	}
+	rawParts := strings.Split(normRest, "/")
+	parts = make([]string, 0, len(rawParts))
+	for _, p := range rawParts {
+		if p != "" && p != "." {
+			parts = append(parts, p)
+		}
+	}
+	return root, parts
+}
+
+func evalExistingNonLinkPrefix(cur string) string {
+	cleaned := filepath.Clean(StripWindowsExtendedPrefix(cur))
+	if evaled, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return filepath.Clean(StripWindowsExtendedPrefix(evaled))
+	}
+	return cleaned
 }
 
 func normPathKey(p string) string {
@@ -332,14 +429,19 @@ func ValidateAbsolutePathSyntax(raw, label string) (string, error) {
 	if err := RejectNullBytes(raw, label); err != nil {
 		return "", err
 	}
-	if err := checkPathSegmentsSafety(raw, label); err != nil {
-		return "", err
-	}
 	stripped := strings.TrimSpace(raw)
-	if HasWindowsExtendedPrefix(stripped) {
+	if HasWindowsExtendedPrefix(raw) || HasWindowsExtendedPrefix(stripped) {
 		return "", errno.PathAccessDenied.WithMessage(
 			"Windows extended device prefix is forbidden.",
 		).WithDetails(map[string]string{"field": label, "path": stripped})
+	}
+	if IsWindowsUNCPath(raw) || IsWindowsUNCPath(stripped) {
+		return "", errno.PathAccessDenied.WithMessage(
+			"UNC network path is forbidden.",
+		).WithDetails(map[string]string{"field": label, "path": stripped})
+	}
+	if err := checkPathSegmentsSafety(raw, label); err != nil {
+		return "", err
 	}
 	if IsWindowsDriveRelative(stripped) || IsWindowsRootRelative(stripped) {
 		return "", errno.PathAccessDenied.WithMessage(
@@ -406,6 +508,9 @@ func ResolveBrowsePath(rawPath string, allowedRoots []string) (string, error) {
 	}
 	realPath, err := CanonicalizePath(expanded)
 	if err != nil {
+		if errors.Is(err, errno.PathAccessDenied) {
+			return "", err
+		}
 		return "", errno.InvalidWorkspacePath.WithMessage(err.Error())
 	}
 	if !IsWithinRoots(realPath, allowedRoots) {
@@ -623,6 +728,37 @@ func ValidateGitRefArg(value, label string) (string, error) {
 		strings.HasSuffix(cleaned, "/") || strings.HasSuffix(cleaned, ".lock") {
 		return "", errno.InvalidWorkspacePath.WithMessage(
 			fmt.Sprintf("Invalid %s: malformed git reference.", label),
+		).WithDetails(map[string]string{"field": label})
+	}
+	return cleaned, nil
+}
+
+// ValidateGitBranchArg validates a single Git branch name, forbidding refspec
+// syntax (':' deletion/remapping and leading '+' force-push prefix) in addition
+// to ValidateGitRefArg checks.
+func ValidateGitBranchArg(value, label string) (string, error) {
+	cleaned, err := ValidateGitRefArg(value, label)
+	if err != nil {
+		return "", err
+	}
+	if strings.ContainsRune(cleaned, ':') || strings.HasPrefix(cleaned, "+") {
+		return "", errno.InvalidWorkspacePath.WithMessage(
+			fmt.Sprintf("Invalid %s: refspec syntax (':' or leading '+') is forbidden.", label),
+		).WithDetails(map[string]string{"field": label})
+	}
+	return cleaned, nil
+}
+
+// ValidateGitRemoteName validates a named Git remote (e.g. "origin"), forbidding
+// raw URLs, transport prefixes, path separators, and leading hyphens.
+func ValidateGitRemoteName(value, label string) (string, error) {
+	cleaned, err := ValidateGitRefArg(value, label)
+	if err != nil {
+		return "", err
+	}
+	if strings.Contains(cleaned, "://") || strings.ContainsAny(cleaned, `/\:`) {
+		return "", errno.InvalidWorkspacePath.WithMessage(
+			fmt.Sprintf("Invalid %s: must be a configured remote name, not a URL or path.", label),
 		).WithDetails(map[string]string{"field": label})
 	}
 	return cleaned, nil

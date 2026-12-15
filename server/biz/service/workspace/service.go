@@ -688,6 +688,9 @@ func (s *Service) resolveProjectRootForRegister(rootPath string) (string, error)
 	}
 	realRoot, err := CanonicalizePath(expanded)
 	if err != nil {
+		if errors.Is(err, errno.PathAccessDenied) {
+			return "", err
+		}
 		return "", errno.InvalidWorkspacePath.WithMessage(err.Error())
 	}
 	fi, statErr := os.Stat(realRoot)
@@ -889,27 +892,52 @@ func buildProjectPatchMap(in ProjectPatchInput, nowISO string) (values, patch ma
 		values["default_bot_id"] = in.DefaultBotID
 		patch["default_bot_id"] = in.DefaultBotID
 	}
-	if in.HasDefaultBranch {
-		values["default_branch"] = in.DefaultBranch
-		patch["default_branch"] = in.DefaultBranch
+	if err := applyProjectDefaultBranchPatch(in, values, patch); err != nil {
+		return nil, nil, err
 	}
-	if in.HasGHAccount {
-		if in.GHAccount == nil {
-			values["gh_account_json"] = nil
-			patch["gh_account_json"] = nil
-		} else {
-			if err := validateGHAccountBinding(in.GHAccount); err != nil {
-				return nil, nil, err
-			}
-			encoded, mErr := marshalCompactJSON(in.GHAccount)
-			if mErr != nil {
-				return nil, nil, fmt.Errorf("marshal gh_account: %w", mErr)
-			}
-			values["gh_account_json"] = encoded
-			patch["gh_account_json"] = encoded
-		}
+	if err := applyProjectGHAccountPatch(in, values, patch); err != nil {
+		return nil, nil, err
 	}
 	return values, patch, nil
+}
+
+func applyProjectDefaultBranchPatch(in ProjectPatchInput, values, patch map[string]any) error {
+	if !in.HasDefaultBranch {
+		return nil
+	}
+	if in.DefaultBranch == nil {
+		values["default_branch"] = nil
+		patch["default_branch"] = nil
+		return nil
+	}
+	safeBranch, err := ValidateGitBranchArg(*in.DefaultBranch, "default_branch")
+	if err != nil {
+		return err
+	}
+	values["default_branch"] = &safeBranch
+	patch["default_branch"] = &safeBranch
+	return nil
+}
+
+func applyProjectGHAccountPatch(in ProjectPatchInput, values, patch map[string]any) error {
+	if !in.HasGHAccount {
+		return nil
+	}
+	if in.GHAccount == nil {
+		values["gh_account_json"] = nil
+		patch["gh_account_json"] = nil
+		return nil
+	}
+	if err := validateGHAccountBinding(in.GHAccount); err != nil {
+		return err
+	}
+	encoded, err := marshalCompactJSON(in.GHAccount)
+	if err != nil {
+		return fmt.Errorf("marshal gh_account: %w", err)
+	}
+	values["gh_account_json"] = encoded
+	patch["gh_account_json"] = encoded
+	return nil
 }
 
 func validateGHAccountBinding(b *wsmodel.GitHubAccountBinding) error {
