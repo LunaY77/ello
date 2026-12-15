@@ -325,6 +325,24 @@ func TestShellASTHardensWrappersQuotesBOMAndDepthUnderFullAccess(t *testing.T) {
 		{"xargs_eof_l3", `xargs --eof EOF op item get secret`, false},
 		{"xargs_arg_file_l3", `xargs --arg-file list.txt op item get secret`, false},
 		{"deep_env_nesting_6_l3", `env env env env env env op item get secret`, true},
+		{"cmd_apostrophe_double_env_l3", `cmd /c "echo it's && env env op item get secret"`, true},
+		{"cmd_apostrophe_pwsh_enc_l3", `cmd /c "echo it's && pwsh -enc bwBwACAAaQB0AGUAbQAgAGcAZQB0ACAAcwBlAGMAcgBlAHQA"`, true},
+		{"cmd_apostrophe_find_exec_l3", `cmd /c "echo it's && find . -exec op item get secret ;"`, true},
+		{"cmd_apostrophe_nested_cmd_l3", `cmd /c "echo it's && cmd /c op item get secret"`, true},
+		{"cmd_apostrophe_deep_env_l3", `cmd /c "echo it's && env env env env env env op item get secret"`, true},
+		{"raw_unclosed_deep_env_l3", `env env env env env env op item get 'unclosed`, false},
+		{"cmd_apostrophe_unclosed_env_l3", `cmd /c "echo it's && env env op item get 'unclosed"`, true},
+		{"cmd_paired_apostrophe_l3", `cmd /c "echo it's && op item get secret && echo don't"`, true},
+		{"env_split_string_space_l3", `env --split-string "op item get secret"`, false},
+		{"env_split_string_space_win_l3", `env --split-string "op item get secret"`, true},
+		{"env_short_split_string_space_l3", `env -S "op item get secret"`, false},
+		{"env_combined_iS_split_string_l3", `env -iS "op item get secret"`, false},
+		{"env_split_string_nested_flags_l3", `env --split-string "-i -- FOO=1 op item get secret"`, false},
+		{"env_split_string_with_tail_args_l3", `env --split-string "op" item get secret`, false},
+		{"env_dashdash_assign_l3", `env -- FOO=1 op item get secret`, false},
+		{"sudo_dashdash_assign_l3", `sudo -- FOO=1 op item get secret`, false},
+		{"env_i_dashdash_multi_assign_l3", `env -i -- FOO=1 BAR=2 op item get secret`, false},
+		{"env_legacy_dash_assign_l3", `env - FOO=1 op item get secret`, false},
 	}
 
 	for _, tc := range cases {
@@ -345,6 +363,19 @@ func TestShellASTHardensWrappersQuotesBOMAndDepthUnderFullAccess(t *testing.T) {
 				t.Fatalf("cmd=%q: expected L3/HARD_BLOCKED_L3, got %+v", tc.cmd, decision)
 			}
 		})
+	}
+
+	// Benign apostrophe compound commands must remain L2 (no false-positive L3).
+	benignPolicy := basePolicy
+	benignPolicy.PreserveWinBackslash = boolPtr(true)
+	for _, benignCmd := range []string{
+		`cmd /c "echo it's && echo hello"`,
+		`cmd /c "echo it's && echo don't"`,
+	} {
+		benignRes := NewShellCommandAnalyzer().Analyze(ctx, benignCmd, &benignPolicy)
+		if benignRes.RiskLevel != RiskL2 || benignRes.IsSafeL1 {
+			t.Fatalf("benign cmd %q: expected L2, got risk=%s reasons=%v", benignCmd, benignRes.RiskLevel, benignRes.Reasons)
+		}
 	}
 }
 

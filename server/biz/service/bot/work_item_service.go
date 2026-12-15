@@ -2,7 +2,6 @@ package bot
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -398,7 +397,7 @@ func prepareNeedsYouArtifacts(in AskNeedsYouInput) (payloadBytes []byte, digest,
 	if err != nil {
 		return nil, "", "", "", err
 	}
-	payloadBytes, err = json.Marshal(normPayload)
+	payloadBytes, err = marshalCanonicalJSON(normPayload)
 	if err != nil {
 		return nil, "", "", "", err
 	}

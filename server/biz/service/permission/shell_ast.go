@@ -50,11 +50,11 @@ func (a *ShellCommandAnalyzer) analyzeDepth(command string, policy *Policy, dept
 	}
 	tokens, err := TokenizePOSIX(command, preserveWin)
 	if err != nil {
-		return parseFailureResult(command, err, policy)
+		return a.parseFailureResult(command, err, policy, depth)
 	}
 	parsedCmds, operators, hasSubshell, err := ParseTokens(tokens)
 	if err != nil {
-		return parseFailureResult(command, err, policy)
+		return a.parseFailureResult(command, err, policy, depth)
 	}
 	if len(parsedCmds) == 0 {
 		return ShellAnalysisResult{
@@ -68,8 +68,13 @@ func (a *ShellCommandAnalyzer) analyzeDepth(command string, policy *Policy, dept
 	return a.evaluateAST(command, parsedCmds, operators, hasSubshell, policy, depth)
 }
 
-func parseFailureResult(command string, err error, policy *Policy) ShellAnalysisResult {
-	if l3Reasons := scanRawCommandForL3(command, policy); len(l3Reasons) > 0 {
+func (a *ShellCommandAnalyzer) parseFailureResult(
+	command string,
+	err error,
+	policy *Policy,
+	depth int,
+) ShellAnalysisResult {
+	if l3Reasons := a.scanRawCommandForL3(command, policy, depth); len(l3Reasons) > 0 {
 		return ShellAnalysisResult{
 			RawCommand: command,
 			ParseError: err.Error(),
@@ -90,21 +95,59 @@ func parseFailureResult(command string, err error, policy *Policy) ShellAnalysis
 // scanRawCommandForL3 performs a best-effort fail-closed L3 scan on shell text
 // that failed strict POSIX tokenization (for example an apostrophe inside a
 // cmd/bash snippet such as `echo it's && op item get secret`) so syntax
-// mismatches can never downgrade an embedded L3 CLI or protected path to L2.
-func scanRawCommandForL3(command string, policy *Policy) []string {
+// mismatches can never downgrade an embedded L3 CLI, nested shell, wrapper, or
+// protected path to L2.
+func (a *ShellCommandAnalyzer) scanRawCommandForL3(command string, policy *Policy, depth int) []string {
 	effectivePolicy := Policy{}
 	if policy != nil {
 		effectivePolicy = *policy
 	}
 	scanCWD := ResolveCWDForScan(&effectivePolicy)
+	trimmedCommand := strings.TrimSpace(command)
 	var reasons []string
 	for _, seg := range splitRawShellSegments(command) {
-		reasons = append(reasons, scanRawSegmentForL3(seg, scanCWD, effectivePolicy)...)
+		reasons = append(reasons, a.scanRawSegmentForL3(seg, trimmedCommand, scanCWD, effectivePolicy, depth)...)
 	}
 	return reasons
 }
 
-func scanRawSegmentForL3(seg, scanCWD string, effectivePolicy Policy) []string {
+func (a *ShellCommandAnalyzer) tryStrictSegmentL3(
+	seg string,
+	effectivePolicy *Policy,
+	depth int,
+) ([]string, bool) {
+	if depth >= maxNestedShellDepth {
+		return []string{"Nested shell/wrapper recursion depth exceeded maximum limit; hard-blocked (L3)."}, true
+	}
+	tokens, tokErr := TokenizePOSIX(seg, effectivePolicy.PreserveWinBackslash)
+	if tokErr != nil {
+		return nil, false
+	}
+	parsedCmds, operators, hasSubshell, parseErr := ParseTokens(tokens)
+	if parseErr != nil || len(parsedCmds) == 0 {
+		return nil, false
+	}
+	res := a.evaluateAST(seg, parsedCmds, operators, hasSubshell, effectivePolicy, depth+1)
+	if res.RiskLevel == RiskL3 {
+		return res.Reasons, true
+	}
+	return nil, true
+}
+
+func (a *ShellCommandAnalyzer) scanRawSegmentForL3(
+	seg, trimmedCommand, scanCWD string,
+	effectivePolicy Policy,
+	depth int,
+) []string {
+	// If the split segment is strictly smaller than the failing input and parses
+	// cleanly, delegate to the full AST/nested analyzer so multi-layer wrappers,
+	// -enc payloads, find -exec, and nested shells cannot bypass L3.
+	if seg != trimmedCommand {
+		if strictReasons, parsed := a.tryStrictSegmentL3(seg, &effectivePolicy, depth); parsed {
+			return strictReasons
+		}
+	}
+
 	words := stripLeadingEnvAssignments(lenientSplitWords(seg))
 	if len(words) == 0 {
 		return nil
@@ -113,11 +156,6 @@ func scanRawSegmentForL3(seg, scanCWD string, effectivePolicy Policy) []string {
 	if reason, hit := IsL3ShellCommand(words[0], words[1:]); hit {
 		reasons = append(reasons, reason)
 	}
-	if unwrapped, ok := unwrapRawSegmentWrapper(words); ok {
-		if reason, hit := IsL3ShellCommand(unwrapped[0], unwrapped[1:]); hit {
-			reasons = append(reasons, reason)
-		}
-	}
 	for _, w := range words {
 		if !looksLikePath(w, scanCWD) {
 			continue
@@ -125,6 +163,10 @@ func scanRawSegmentForL3(seg, scanCWD string, effectivePolicy Policy) []string {
 		if chk := InspectPath(w, effectivePolicy, false); chk.RiskLevel == RiskL3 {
 			reasons = append(reasons, chk.Reason)
 		}
+	}
+	var nestedReasons []string
+	if a.checkNestedScripts(ParsedCommand{Argv: words}, &effectivePolicy, depth, RiskL2, &nestedReasons) == RiskL3 {
+		reasons = append(reasons, nestedReasons...)
 	}
 	return reasons
 }
@@ -168,18 +210,6 @@ func stripLeadingEnvAssignments(words []string) []string {
 		idx++
 	}
 	return words[idx:]
-}
-
-func unwrapRawSegmentWrapper(words []string) ([]string, bool) {
-	if len(words) < 2 {
-		return nil, false
-	}
-	exe := NormalizeExecutableName(words[0], true)
-	if _, isWrap := WrapperExecutables[exe]; !isWrap {
-		return nil, false
-	}
-	wrapped, _ := unwrapWrapperArgv(exe, words[1:])
-	return wrapped, len(wrapped) > 0
 }
 
 type structuralFlags struct {
@@ -434,7 +464,7 @@ func (a *ShellCommandAnalyzer) checkNestedScripts(
 	reasons *[]string,
 ) RiskLevel {
 	targets := extractNestedTargets(cmd)
-	if len(targets.scripts) == 0 && len(targets.argvs) == 0 {
+	if len(targets.scripts) == 0 && len(targets.cmdScripts) == 0 && len(targets.argvs) == 0 {
 		return current
 	}
 	// Fail-closed when wrapper/shell nesting exceeds the recursion budget so
@@ -449,6 +479,23 @@ func (a *ShellCommandAnalyzer) checkNestedScripts(
 		if res.RiskLevel == RiskL3 {
 			highest = RiskL3
 			*reasons = append(*reasons, res.Reasons...)
+		}
+	}
+	for _, nested := range targets.cmdScripts {
+		res := a.analyzeDepth(nested, effectivePolicy, depth+1)
+		if res.RiskLevel == RiskL3 {
+			highest = RiskL3
+			*reasons = append(*reasons, res.Reasons...)
+			continue
+		}
+		// Windows cmd.exe does not treat single quotes as quote delimiters, so
+		// paired apostrophes (e.g. `echo it's && op item get secret && echo don't`)
+		// can hide compound commands from POSIX lexing while cmd.exe runs them.
+		if strings.ContainsRune(nested, '\'') {
+			if rawReasons := a.scanRawCommandForL3(nested, effectivePolicy, depth+1); len(rawReasons) > 0 {
+				highest = RiskL3
+				*reasons = append(*reasons, rawReasons...)
+			}
 		}
 	}
 	for _, argv := range targets.argvs {

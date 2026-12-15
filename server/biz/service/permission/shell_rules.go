@@ -684,17 +684,44 @@ func ResolveCWDForScan(policy *Policy) string {
 
 func extractEnvSplitString(args []string, idx int) (string, int, bool) {
 	arg := args[idx]
-	if arg == "-S" && idx+1 < len(args) {
+	if (arg == "-S" || arg == "--split-string") && idx+1 < len(args) {
 		return args[idx+1], idx + 2, true
-	}
-	if strings.HasPrefix(arg, "-S") && len(arg) > 2 {
-		return arg[2:], idx + 1, true
 	}
 	if strings.HasPrefix(arg, "--split-string=") {
 		_, val, _ := strings.Cut(arg, "=")
 		return val, idx + 1, true
 	}
+	if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && len(arg) > 2 {
+		return extractCombinedEnvSplitString(args, idx)
+	}
 	return "", idx, false
+}
+
+func extractCombinedEnvSplitString(args []string, idx int) (string, int, bool) {
+	arg := args[idx]
+	for i := 1; i < len(arg); i++ {
+		switch arg[i] {
+		case 'u', 'C', 'P':
+			return "", idx, false
+		case 'S':
+			if i+1 < len(arg) {
+				return arg[i+1:], idx + 1, true
+			}
+			if idx+1 < len(args) {
+				return args[idx+1], idx + 2, true
+			}
+			return "", idx, false
+		}
+	}
+	return "", idx, false
+}
+
+func normalizeEnvSplitScript(split string) string {
+	trimmed := strings.TrimSpace(split)
+	if strings.HasPrefix(trimmed, "-") {
+		return "env " + trimmed
+	}
+	return split
 }
 
 func isLikelyWrapperOrL3Command(token string) bool {
@@ -731,35 +758,63 @@ func consumeWrapperFlag(exe string, args []string, idx int, valFlags map[string]
 	return idx + 1, ""
 }
 
-func unwrapWrapperArgv(exe string, args []string) (wrapped []string, extraScripts []string) {
-	valFlags := wrapperValueFlags[exe]
-	skipEnv := exe == "env" || exe == "sudo"
-	idx := 0
+func appendEnvSplitTailScripts(extraScripts, wrapped []string) []string {
+	if len(extraScripts) == 0 || len(wrapped) == 0 {
+		return extraScripts
+	}
+	tail := shellQuoteJoin(wrapped)
+	baseCount := len(extraScripts)
+	for i := 0; i < baseCount; i++ {
+		extraScripts = append(extraScripts, extraScripts[i]+" "+tail)
+	}
+	return extraScripts
+}
+
+func skipWrapperEnvAssignments(args []string, idx int) int {
+	for idx < len(args) && EnvAssignRe.MatchString(args[idx]) {
+		idx++
+	}
+	return idx
+}
+
+func consumeWrapperLeadingOptions(exe string, args []string, valFlags map[string]struct{}, skipEnv bool) (idx int, extraScripts []string) {
 	for idx < len(args) {
 		arg := args[idx]
-		if arg == "--" {
+		switch {
+		case arg == "--":
+			return idx + 1, extraScripts
+		case exe == "env" && arg == "-":
 			idx++
-			break
-		}
-		if strings.HasPrefix(arg, "-") && arg != "-" {
+		case strings.HasPrefix(arg, "-") && arg != "-":
 			nextIdx, extra := consumeWrapperFlag(exe, args, idx, valFlags)
 			if extra != "" {
-				extraScripts = append(extraScripts, extra)
+				extraScripts = append(extraScripts, normalizeEnvSplitScript(extra))
 			}
 			idx = nextIdx
-			continue
-		}
-		if skipEnv && EnvAssignRe.MatchString(arg) {
+		case skipEnv && EnvAssignRe.MatchString(arg):
 			idx++
-			continue
+		default:
+			return idx, extraScripts
 		}
-		break
+	}
+	return idx, extraScripts
+}
+
+func unwrapWrapperArgv(exe string, args []string) (wrapped []string, extraScripts []string) {
+	skipEnv := exe == "env" || exe == "sudo"
+	idx, extraScripts := consumeWrapperLeadingOptions(exe, args, wrapperValueFlags[exe], skipEnv)
+	// GNU/POSIX env and sudo continue parsing NAME=VALUE assignments after `--`.
+	if skipEnv {
+		idx = skipWrapperEnvAssignments(args, idx)
 	}
 	if exe == "timeout" && idx < len(args) && !strings.HasPrefix(args[idx], "-") {
 		idx++
 	}
 	if idx < len(args) {
 		wrapped = args[idx:]
+	}
+	if exe == "env" {
+		extraScripts = appendEnvSplitTailScripts(extraScripts, wrapped)
 	}
 	return wrapped, extraScripts
 }
@@ -971,8 +1026,9 @@ func shellQuoteJoin(argv []string) string {
 // from pre-tokenized argv slices (which are evaluated directly without
 // shellQuoteJoin round-tripping across POSIX/Windows quote semantics).
 type nestedExecTargets struct {
-	scripts []string
-	argvs   [][]string
+	scripts    []string
+	cmdScripts []string
+	argvs      [][]string
 }
 
 var findExecFlags = map[string]struct{}{
@@ -1114,7 +1170,7 @@ func extractNestedTargets(cmd ParsedCommand) nestedExecTargets {
 		targets.scripts = append(targets.scripts, extractShellDashC(args)...)
 		return targets
 	case "cmd":
-		targets.scripts = append(targets.scripts, extractCmdNestedScripts(args)...)
+		targets.cmdScripts = append(targets.cmdScripts, extractCmdNestedScripts(args)...)
 		return targets
 	case "powershell", "pwsh":
 		targets.scripts = append(targets.scripts, extractPowerShellNestedScripts(args)...)
@@ -1147,8 +1203,9 @@ func extractNestedTargets(cmd ParsedCommand) nestedExecTargets {
 // find -exec / fd -x / rg --pre, and wrapper executables (env, sudo, timeout, xargs, etc.).
 func ExtractNestedScripts(cmd ParsedCommand) []string {
 	targets := extractNestedTargets(cmd)
-	nested := make([]string, 0, len(targets.scripts)+len(targets.argvs))
+	nested := make([]string, 0, len(targets.scripts)+len(targets.cmdScripts)+len(targets.argvs))
 	nested = append(nested, targets.scripts...)
+	nested = append(nested, targets.cmdScripts...)
 	for _, argv := range targets.argvs {
 		nested = append(nested, shellQuoteJoin(argv))
 	}
