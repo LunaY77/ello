@@ -1,9 +1,9 @@
-import { fireEvent, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { SimpleDiffHunk } from './diff-model';
-import { PierreDiffViewer } from './PierreDiffViewer';
+import { DiffRenderErrorBoundary, PierreDiffViewer } from './PierreDiffViewer';
 
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
@@ -149,5 +149,104 @@ describe('PierreDiffViewer', () => {
       end: 11,
       side: 'additions',
     });
+  });
+
+  it('refreshes immediately when switching between equal-length, equal-stat diffs on the same path', () => {
+    const hunksA: SimpleDiffHunk[] = [
+      {
+        old_start: 1,
+        old_lines: 1,
+        new_start: 1,
+        new_lines: 1,
+        lines: ['-const port = 8080;', '+const port = 9090;'],
+      },
+    ];
+    const hunksB: SimpleDiffHunk[] = [
+      {
+        old_start: 1,
+        old_lines: 1,
+        new_start: 1,
+        new_lines: 1,
+        lines: ['-const host = 1111;', '+const host = 2222;'],
+      },
+    ];
+
+    const { rerender } = render(
+      <PierreDiffViewer path="src/config.ts" hunks={hunksA} />,
+    );
+    expect(screen.getByTestId('diff-view').textContent).toContain('9090');
+
+    rerender(<PierreDiffViewer path="src/config.ts" hunks={hunksB} />);
+    const updatedText = screen.getByTestId('diff-view').textContent;
+    expect(updatedText).toContain('2222');
+    expect(updatedText).not.toContain('9090');
+  });
+
+  it('catches child mount/ShadowDOM errors on the first pass without double-throwing and recovers when resetKey changes', () => {
+    let crashMountCount = 0;
+    function ConditionalRefCrash({ shouldCrash }: { shouldCrash: boolean }) {
+      if (!shouldCrash) {
+        return <div data-testid="healthy-child">recovered</div>;
+      }
+      return (
+        <div
+          ref={(node) => {
+            if (node !== null) {
+              crashMountCount += 1;
+              throw new Error('Simulated ShadowDOM render failure');
+            }
+          }}
+        />
+      );
+    }
+
+    const catchSpy = vi.spyOn(
+      DiffRenderErrorBoundary.prototype,
+      'componentDidCatch',
+    );
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { rerender } = render(
+        <DiffRenderErrorBoundary
+          resetKey="key-a"
+          fallback={<div data-testid="boundary-fallback">fallback</div>}
+        >
+          <ConditionalRefCrash shouldCrash />
+        </DiffRenderErrorBoundary>,
+      );
+
+      expect(screen.getByTestId('boundary-fallback')).toBeInTheDocument();
+      // 严禁首轮恢复渲染因 failedKey 不匹配而二次挂载出错子组件
+      expect(crashMountCount).toBe(1);
+      expect(catchSpy).toHaveBeenCalledTimes(1);
+
+      // 同一 resetKey 下继续重绘仍保持降级，不重复触发子组件
+      rerender(
+        <DiffRenderErrorBoundary
+          resetKey="key-a"
+          fallback={<div data-testid="boundary-fallback">fallback</div>}
+        >
+          <ConditionalRefCrash shouldCrash />
+        </DiffRenderErrorBoundary>,
+      );
+      expect(screen.getByTestId('boundary-fallback')).toBeInTheDocument();
+      expect(crashMountCount).toBe(1);
+
+      // 切换新 resetKey 后自动恢复并渲染正常子组件
+      rerender(
+        <DiffRenderErrorBoundary
+          resetKey="key-b"
+          fallback={<div data-testid="boundary-fallback">fallback</div>}
+        >
+          <ConditionalRefCrash shouldCrash={false} />
+        </DiffRenderErrorBoundary>,
+      );
+      expect(screen.getByTestId('healthy-child')).toHaveTextContent(
+        'recovered',
+      );
+    } finally {
+      catchSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
   });
 });

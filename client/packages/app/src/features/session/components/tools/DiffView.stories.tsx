@@ -5,9 +5,9 @@ import { DiffView } from './DiffView';
 const LARGE_VIRTUALIZED_HUNKS = [
   {
     old_start: 1,
-    old_lines: 600,
+    old_lines: 578,
     new_start: 1,
-    new_lines: 620,
+    new_lines: 578,
     lines: Array.from({ length: 620 }, (_, idx) => {
       if (idx % 15 === 3) {
         return `-export function dispatch_${idx}(input: string) { return input.trim(); }`;
@@ -74,9 +74,9 @@ export const TenThousandLinesWorstCase: Story = {
     hunks: [
       {
         old_start: 10240,
-        old_lines: 4,
+        old_lines: 3,
         new_start: 10240,
-        new_lines: 5,
+        new_lines: 4,
         lines: [
           '   const maxLineNo = computeMaxLineNumberFromAllParsedHunks(parsedHunks);',
           '-  const gutterClass = "w-[4ch] min-w-[4ch] px-1 text-right";',

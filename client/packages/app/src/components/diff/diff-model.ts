@@ -46,7 +46,60 @@ export function normalizePatchPath(path: string): string {
   return cleaned || 'untitled';
 }
 
-/** 将后端 OpenAPI `DiffHunk[]` 转换为统一的 `SimpleDiffHunk[]`。 */
+/**
+ * 计算文本的快速确定性 64-bit 内容指纹（双 32-bit 混合哈希，纯同步微秒级），
+ * 用于 `@pierre/diffs` `cacheKeyPrefix` 与 ErrorBoundary `resetKey`，
+ * 避免同路径、同长度、同增删行数的 Diff 碰撞导致视图卡死旧内容。
+ */
+export function hashDiffContent(input: string): string {
+  let h1 = 0xdeadbeef ^ input.length;
+  let h2 = 0x41c6ce57 ^ input.length;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 =
+    Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^
+    Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 =
+    Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^
+    Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+/** 构造含全量内容指纹的 `@pierre/diffs` `cacheKeyPrefix`，确保任意 1 字符差异都生成独立键。 */
+export function buildDiffCacheKeyPrefix(
+  path: string,
+  unifiedPatch: string,
+  stats: { added: number; removed: number },
+  contentHash: string = hashDiffContent(unifiedPatch),
+): string {
+  return `${path}:${unifiedPatch.length}:${stats.added}:${stats.removed}:${contentHash}`;
+}
+
+/** 统计 Hunk 正文实际的旧文件行数（上下文 + 删除）与新文件行数（上下文 + 新增），跳过 `\ No newline` 标记行。 */
+export function countHunkBodyLines(lines: readonly string[]): {
+  oldCount: number;
+  newCount: number;
+} {
+  let oldCount = 0;
+  let newCount = 0;
+  for (const line of lines) {
+    if (line.startsWith('\\')) continue;
+    if (line.startsWith('+')) {
+      newCount += 1;
+    } else if (line.startsWith('-')) {
+      oldCount += 1;
+    } else {
+      oldCount += 1;
+      newCount += 1;
+    }
+  }
+  return { oldCount, newCount };
+}
+
+/** 将后端 OpenAPI `DiffHunk[]` 转换为统一的 `SimpleDiffHunk[]`（以实际正文行校准计数）。 */
 export function apiHunksToSimpleHunks(
   apiHunks: readonly ApiDiffHunk[] | null | undefined,
 ): SimpleDiffHunk[] {
@@ -57,35 +110,45 @@ export function apiHunksToSimpleHunks(
         line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' ';
       return `${prefix}${line.text}`;
     });
-    const oldLinesCount = rawLines.filter(
-      (l) => l.startsWith('-') || l.startsWith(' '),
-    ).length;
-    const newLinesCount = rawLines.filter(
-      (l) => l.startsWith('+') || l.startsWith(' '),
-    ).length;
+    const { oldCount, newCount } = countHunkBodyLines(rawLines);
     return {
       old_start: hunk.old_start,
-      old_lines: hunk.old_count > 0 ? hunk.old_count : oldLinesCount,
+      old_lines: rawLines.length > 0 ? oldCount : hunk.old_count,
       new_start: hunk.new_start,
-      new_lines: hunk.new_count > 0 ? hunk.new_count : newLinesCount,
+      new_lines: rawLines.length > 0 ? newCount : hunk.new_count,
       lines: rawLines,
       header: hunk.header,
     };
   });
 }
 
-/** 构造单个 Hunk 的 `@@ -a,b +c,d @@` 头部。 */
+const HUNK_HEADER_SUFFIX_RE = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@(.*)$/;
+
+/**
+ * 构造计数严格校准的 `@@ -a,b +c,d @@` 头部（保留原始 `@@` 后的函数上下文后缀）：
+ * 防止截断 Diff 或失真 Hunk 计数触发 `@pierre/diffs` `hunk line count mismatch` 静默降级。
+ */
 export function formatHunkHeader(hunk: SimpleDiffHunk): string {
+  const { oldCount, newCount } =
+    hunk.lines.length > 0
+      ? countHunkBodyLines(hunk.lines)
+      : { oldCount: hunk.old_lines, newCount: hunk.new_lines };
   const trimmedHeader = hunk.header?.trim();
-  if (trimmedHeader && trimmedHeader.startsWith('@@ ')) {
-    return trimmedHeader;
+  let suffix = '';
+  if (trimmedHeader) {
+    const match = HUNK_HEADER_SUFFIX_RE.exec(trimmedHeader);
+    if (match?.[1]) {
+      suffix = match[1];
+    }
   }
-  return `@@ -${hunk.old_start},${hunk.old_lines} +${hunk.new_start},${hunk.new_lines} @@`;
+  return `@@ -${hunk.old_start},${oldCount} +${hunk.new_start},${newCount} @@${suffix}`;
 }
 
 /**
  * 将 `SimpleDiffHunk[]` 序列化为标准 Git Unified Diff 字符串，
  * 供 `@pierre/diffs` 解析渲染与后端 Hunk 级暂存/取消暂存/丢弃使用。
+ * 对纯新建文件（`old_start === 0 && oldCount === 0`）生成 `--- /dev/null`，
+ * 对纯删除文件（`new_start === 0 && newCount === 0`）生成 `+++ /dev/null`。
  */
 export function hunksToUnifiedPatch(
   path: string,
@@ -95,12 +158,29 @@ export function hunksToUnifiedPatch(
   if (hunks.length === 0) return '';
   const newName = normalizePatchPath(path);
   const oldName = prevPath ? normalizePatchPath(prevPath) : newName;
+  const calibrated = hunks.map((hunk) => ({
+    hunk,
+    counts:
+      hunk.lines.length > 0
+        ? countHunkBodyLines(hunk.lines)
+        : { oldCount: hunk.old_lines, newCount: hunk.new_lines },
+  }));
+  const isNewFile =
+    !prevPath &&
+    calibrated.every(
+      ({ hunk, counts }) => hunk.old_start === 0 && counts.oldCount === 0,
+    );
+  const isDeletedFile =
+    !isNewFile &&
+    calibrated.every(
+      ({ hunk, counts }) => hunk.new_start === 0 && counts.newCount === 0,
+    );
   const out: string[] = [
     `diff --git a/${oldName} b/${newName}`,
-    `--- a/${oldName}`,
-    `+++ b/${newName}`,
+    isNewFile ? '--- /dev/null' : `--- a/${oldName}`,
+    isDeletedFile ? '+++ /dev/null' : `+++ b/${newName}`,
   ];
-  for (const hunk of hunks) {
+  for (const { hunk } of calibrated) {
     out.push(formatHunkHeader(hunk));
     for (const line of hunk.lines) {
       if (
@@ -131,7 +211,8 @@ const SIMPLE_HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
 /**
  * 将原始 Unified Diff 补丁字符串解析为 `SimpleDiffHunk[]`：
- * 供仅传入 `patch` 字符串时的统计、行号宽度计算与降级语义表格复用。
+ * - 通过剩余旧/新行计数状态机精准区分新文件头与正文内以 `-- ` / `++ ` 开头的真实增删代码行；
+ * - 供仅传入 `patch` 字符串时的统计、行号宽度计算、计数校准与降级语义表格复用。
  */
 export function parsePatchToSimpleHunks(patch: string): SimpleDiffHunk[] {
   if (!patch.trim()) return [];
@@ -142,19 +223,60 @@ export function parsePatchToSimpleHunks(patch: string): SimpleDiffHunk[] {
     old_lines: number;
     new_start: number;
     new_lines: number;
+    oldRemaining: number;
+    newRemaining: number;
+    hasExplicitCounts: boolean;
     header?: string;
     lines: string[];
   } | null = null;
 
-  for (const line of rawLines) {
+  const isSubsequentFileHeader = (index: number): boolean => {
+    const line = rawLines[index] ?? '';
+    if (line.startsWith('diff --git ') || line.startsWith('index ')) {
+      return true;
+    }
+    const nextLine = rawLines[index + 1];
+    const nextNextLine = rawLines[index + 2];
+    const hunkExhausted =
+      current !== null &&
+      current.hasExplicitCounts &&
+      current.oldRemaining <= 0 &&
+      current.newRemaining <= 0;
+
+    if (line.startsWith('--- ')) {
+      if (hunkExhausted) return true;
+      if (
+        nextLine !== undefined &&
+        nextLine.startsWith('+++ ') &&
+        (nextNextLine === undefined || SIMPLE_HUNK_HEADER_RE.test(nextNextLine))
+      ) {
+        return true;
+      }
+    }
+    if (line.startsWith('+++ ')) {
+      if (hunkExhausted) return true;
+      if (nextLine !== undefined && SIMPLE_HUNK_HEADER_RE.test(nextLine)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i] ?? '';
     const match = SIMPLE_HUNK_HEADER_RE.exec(line);
     if (match) {
       if (current) hunks.push(current);
+      const oldLines = match[2] !== undefined ? Number(match[2]) : 1;
+      const newLines = match[4] !== undefined ? Number(match[4]) : 1;
       current = {
         old_start: Number(match[1] ?? 1),
-        old_lines: match[2] !== undefined ? Number(match[2]) : 1,
+        old_lines: oldLines,
         new_start: Number(match[3] ?? 1),
-        new_lines: match[4] !== undefined ? Number(match[4]) : 1,
+        new_lines: newLines,
+        oldRemaining: oldLines,
+        newRemaining: newLines,
+        hasExplicitCounts: true,
         header: line,
         lines: [],
       };
@@ -179,16 +301,15 @@ export function parsePatchToSimpleHunks(patch: string): SimpleDiffHunk[] {
           old_lines: 0,
           new_start: 1,
           new_lines: 0,
+          oldRemaining: 0,
+          newRemaining: 0,
+          hasExplicitCounts: false,
           lines: [line],
         };
       }
       continue;
     }
-    if (
-      line.startsWith('diff --git ') ||
-      line.startsWith('--- ') ||
-      line.startsWith('+++ ')
-    ) {
+    if (isSubsequentFileHeader(i)) {
       hunks.push(current);
       current = null;
       continue;
@@ -200,22 +321,27 @@ export function parsePatchToSimpleHunks(patch: string): SimpleDiffHunk[] {
       line.startsWith('\\')
     ) {
       current.lines.push(line);
+      if (current.hasExplicitCounts) {
+        if (line.startsWith('-')) {
+          current.oldRemaining -= 1;
+        } else if (line.startsWith('+')) {
+          current.newRemaining -= 1;
+        } else if (line.startsWith(' ')) {
+          current.oldRemaining -= 1;
+          current.newRemaining -= 1;
+        }
+      }
     }
   }
   if (current) hunks.push(current);
 
   return hunks.map((hunk) => {
-    const oldCount = hunk.lines.filter(
-      (l) => l.startsWith('-') || l.startsWith(' '),
-    ).length;
-    const newCount = hunk.lines.filter(
-      (l) => l.startsWith('+') || l.startsWith(' '),
-    ).length;
+    const { oldCount, newCount } = countHunkBodyLines(hunk.lines);
     return {
       old_start: hunk.old_start,
-      old_lines: hunk.old_lines > 0 ? hunk.old_lines : oldCount,
+      old_lines: hunk.lines.length > 0 ? oldCount : hunk.old_lines,
       new_start: hunk.new_start,
-      new_lines: hunk.new_lines > 0 ? hunk.new_lines : newCount,
+      new_lines: hunk.lines.length > 0 ? newCount : hunk.new_lines,
       header: hunk.header,
       lines: hunk.lines,
     };

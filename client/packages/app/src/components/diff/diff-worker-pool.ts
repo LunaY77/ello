@@ -20,6 +20,7 @@ let activeRefCount = 0;
 let workerPoolDegraded = false;
 let idleTerminateTimer: ReturnType<typeof setTimeout> | null = null;
 let cachedManager: WorkerPoolManager | null = null;
+let pendingPrewarmedWorker: Worker | null = null;
 
 /**
  * 检测当前环境是否具备 `@pierre/diffs` Web Component + Shadow DOM + AdoptedStyleSheets 渲染能力。
@@ -72,29 +73,83 @@ function cancelScheduledTermination(): void {
   }
 }
 
-/**
- * 获取或复用共享 Shiki Worker Pool 单例并递增引用计数。
- * 若环境不支持 Worker 或受 CSP 限制，则返回 `undefined`，由 `@pierre/diffs` 静默降级至主线程高亮。
- */
-export function acquireDiffWorkerPool(
-  workerFactory: () => Worker = createDiffHighlightWorker,
-): WorkerPoolManager | undefined {
-  cancelScheduledTermination();
-  activeRefCount += 1;
+function terminatePendingPrewarmedWorker(): void {
+  if (pendingPrewarmedWorker === null) return;
+  const worker = pendingPrewarmedWorker;
+  pendingPrewarmedWorker = null;
+  try {
+    worker.terminate();
+  } catch {
+    // 静默忽略已关闭或非标准 Worker 的终止异常
+  }
+}
 
+function cleanupWorkerPool(): void {
+  idleTerminateTimer = null;
+  if (activeRefCount > 0) return;
+  cachedManager = null;
+  terminatePendingPrewarmedWorker();
+  try {
+    terminateWorkerPoolSingleton();
+  } catch {
+    // 环境已卸载或无 rAF 时静默忽略清理错误
+  }
+}
+
+function scheduleIdleTermination(): void {
+  cancelScheduledTermination();
+  idleTerminateTimer = setTimeout(cleanupWorkerPool, IDLE_TERMINATE_DELAY_MS);
+}
+
+/**
+ * 内部单点初始化共享 `WorkerPoolManager`：
+ * - 先同步探活并预构造首枚 Worker，若受 CSP / 环境策略拦截同步抛错，立即置位 `workerPoolDegraded`
+ *   并静默返回 `undefined` 降级主线程，防止底层池在异步重试后打印 `console.error`；
+ * - 探活成功的 Worker 直接由首槽复用，零额外 Worker 开销。
+ */
+function ensureWorkerPoolManager(
+  workerFactory: () => Worker,
+): WorkerPoolManager | undefined {
   if (!canUseDiffWorkerPool()) {
     return undefined;
   }
 
   if (cachedManager && !cachedManager.isWorkingPool()) {
     cachedManager = null;
+    terminatePendingPrewarmedWorker();
+    try {
+      terminateWorkerPoolSingleton();
+    } catch {
+      // 忽略异常池清理错误
+    }
   }
 
   if (!cachedManager) {
+    let firstWorker: Worker;
+    try {
+      firstWorker = workerFactory();
+    } catch {
+      workerPoolDegraded = true;
+      cachedManager = null;
+      return undefined;
+    }
+
+    terminatePendingPrewarmedWorker();
+    pendingPrewarmedWorker = firstWorker;
+
+    const wrappedWorkerFactory = (): Worker => {
+      if (pendingPrewarmedWorker !== null) {
+        const worker = pendingPrewarmedWorker;
+        pendingPrewarmedWorker = null;
+        return worker;
+      }
+      return workerFactory();
+    };
+
     try {
       cachedManager = getOrCreateWorkerPoolSingleton({
         poolOptions: {
-          workerFactory,
+          workerFactory: wrappedWorkerFactory,
           poolSize: resolveWorkerPoolSize(),
           totalASTLRUCacheSize: 120,
           // 小型 Diff 直接主线程瞬时高亮，避免首帧闪烁；中大型 Diff 卸载至 Shiki Worker Pool
@@ -115,6 +170,7 @@ export function acquireDiffWorkerPool(
         },
       });
     } catch {
+      terminatePendingPrewarmedWorker();
       workerPoolDegraded = true;
       cachedManager = null;
       return undefined;
@@ -122,6 +178,34 @@ export function acquireDiffWorkerPool(
   }
 
   return cachedManager;
+}
+
+/**
+ * 供 React 首帧渲染期同步读取或预热共享 Shiki Worker Pool 单例（不直接递增引用计数）：
+ * - 确保 `@pierre/diffs` 的 `<FileDiff>` 在首帧 `ref` 挂载时即可绑定有效 `workerManager`；
+ * - 若当前尚无已提交组件持有引用（`activeRefCount === 0`），自动挂接空闲回收兜底定时器，
+ *   避免并发渲染被中断未执行 `useEffect` 时泄漏 Worker。
+ */
+export function peekOrCreateDiffWorkerPool(
+  workerFactory: () => Worker = createDiffHighlightWorker,
+): WorkerPoolManager | undefined {
+  const manager = ensureWorkerPoolManager(workerFactory);
+  if (manager && activeRefCount === 0) {
+    scheduleIdleTermination();
+  }
+  return manager;
+}
+
+/**
+ * 获取或复用共享 Shiki Worker Pool 单例并递增引用计数。
+ * 若环境不支持 Worker 或受 CSP 限制，则返回 `undefined`，由 `@pierre/diffs` 静默降级至主线程高亮。
+ */
+export function acquireDiffWorkerPool(
+  workerFactory: () => Worker = createDiffHighlightWorker,
+): WorkerPoolManager | undefined {
+  cancelScheduledTermination();
+  activeRefCount += 1;
+  return ensureWorkerPoolManager(workerFactory);
 }
 
 /**
@@ -134,23 +218,12 @@ export function releaseDiffWorkerPool(options?: { immediate?: boolean }): void {
 
   cancelScheduledTermination();
 
-  const cleanup = () => {
-    idleTerminateTimer = null;
-    if (activeRefCount > 0) return;
-    cachedManager = null;
-    try {
-      terminateWorkerPoolSingleton();
-    } catch {
-      // 环境已卸载或无 rAF 时静默忽略清理错误
-    }
-  };
-
   if (options?.immediate) {
-    cleanup();
+    cleanupWorkerPool();
     return;
   }
 
-  idleTerminateTimer = setTimeout(cleanup, IDLE_TERMINATE_DELAY_MS);
+  scheduleIdleTermination();
 }
 
 /** 立即销毁共享 Worker Pool 并重置退化状态（供测试清理或极端错误恢复使用）。 */
@@ -159,6 +232,7 @@ export function resetDiffWorkerPool(): void {
   activeRefCount = 0;
   workerPoolDegraded = false;
   cachedManager = null;
+  terminatePendingPrewarmedWorker();
   try {
     terminateWorkerPoolSingleton();
   } catch {
@@ -181,11 +255,16 @@ export function getDiffWorkerPoolSnapshot(): {
   };
 }
 
-/** React Hook：在组件挂载期间自动持有共享 Shiki Worker Pool 引用，卸载时安全归还。 */
+/**
+ * React Hook：首帧同步获取共享 Shiki Worker Pool 单例供 `<FileDiff>` 首次 `ref` 绑定，
+ * 并在组件提交后的 `useEffect` 中对称维护引用计数与空闲回收。
+ */
 export function useDiffWorkerPool(
   enabled: boolean,
 ): WorkerPoolManager | undefined {
-  const [pool, setPool] = useState<WorkerPoolManager | undefined>(undefined);
+  const [pool, setPool] = useState<WorkerPoolManager | undefined>(() =>
+    enabled ? peekOrCreateDiffWorkerPool() : undefined,
+  );
 
   useEffect(() => {
     if (!enabled) {

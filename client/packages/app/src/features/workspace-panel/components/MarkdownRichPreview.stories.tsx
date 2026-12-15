@@ -40,7 +40,7 @@ flowchart LR
 主浏览器继续严格禁止 \`file:\` 协议，本地 HTML 走隔离沙箱。
 `;
 
-const SAMPLE_DIFF = `@@ -1,4 +1,5 @@
+const SAMPLE_DIFF = `@@ -1,2 +1,3 @@
  # RFC-1D 主动铺场式原生体验
 -旧实现：点击打开旧右栏
 +新实现：直驱 Bot Spaces v2 右分屏富预览

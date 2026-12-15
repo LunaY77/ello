@@ -512,6 +512,26 @@ describe('CodeBrowserPanel', () => {
 
     expect(await screen.findByText('Diff 行内审阅意见')).toBeInTheDocument();
 
+    // Select a deletion line in Diff mode, open inline comment editor on deletions side, and save
+    const delRow = diffViewer.querySelector<HTMLElement>(
+      'tr[data-diff-line="del"]',
+    );
+    if (!delRow) throw new Error('missing diff del row');
+    fireEvent.click(delRow);
+
+    await user.click(screen.getByRole('button', { name: '批注' }));
+    const delEditor = await screen.findByPlaceholderText('写下批注…');
+    expect(delEditor).toBeVisible();
+    await user.type(delEditor, '删除行批注回显验证');
+    await user.click(screen.getByRole('button', { name: '保存' }));
+
+    expect(await screen.findByText('删除行批注回显验证')).toBeInTheDocument();
+    expect(
+      backend.codeComments.some(
+        (c) => c.body === '删除行批注回显验证' && c.side === 'old',
+      ),
+    ).toBe(true);
+
     // Hunk-level Stage -> Unstage -> Discard against FakeBackend
     await user.click(
       within(diffViewer).getByRole('button', { name: '暂存变更块 #1' }),

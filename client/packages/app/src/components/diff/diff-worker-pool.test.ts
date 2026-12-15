@@ -5,6 +5,7 @@ import {
   canUseDiffWorkerPool,
   getDiffWorkerPoolSnapshot,
   isPierreDiffsRuntimeSupported,
+  peekOrCreateDiffWorkerPool,
   releaseDiffWorkerPool,
   resetDiffWorkerPool,
 } from './diff-worker-pool';
@@ -68,13 +69,16 @@ describe('diff-worker-pool lifecycle & fallback', () => {
     });
   });
 
-  it('latches degraded mode cleanly when Worker construction throws under CSP restrictions', () => {
+  it('latches degraded mode immediately when Worker construction throws under CSP restrictions with zero console.error', async () => {
     class FakeCSSStyleSheet {
       replaceSync() {}
     }
     const FakeShadowRoot = function FakeShadowRoot() {};
     const BlockedWorker = function BlockedWorker() {
-      throw new Error('CSP blocked Worker');
+      throw new DOMException(
+        'Failed to construct Worker: CSP blocked',
+        'SecurityError',
+      );
     };
 
     vi.stubGlobal('window', {});
@@ -92,24 +96,103 @@ describe('diff-worker-pool lifecycle & fallback', () => {
     });
     vi.stubGlobal('Worker', BlockedWorker);
 
+    const workerFactory = vi.fn<() => Worker>(() => {
+      throw new DOMException(
+        'Failed to construct Worker: CSP blocked',
+        'SecurityError',
+      );
+    });
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       expect(isPierreDiffsRuntimeSupported()).toBe(true);
       expect(canUseDiffWorkerPool()).toBe(true);
 
-      const pool = acquireDiffWorkerPool(() => {
-        throw new Error('CSP blocked Worker');
+      const pool = acquireDiffWorkerPool(workerFactory);
+      // 同步探活必须立即捕获抛错、置位 degraded 并返回 undefined
+      expect(workerFactory).toHaveBeenCalledTimes(1);
+      expect(pool).toBeUndefined();
+      expect(getDiffWorkerPoolSnapshot()).toEqual({
+        refCount: 1,
+        degraded: true,
+        hasManager: false,
+        stats: null,
       });
-      // WorkerPoolManager catches workerFactory failures asynchronously or synchronously;
-      // either way zero console.error should be emitted.
+      expect(canUseDiffWorkerPool()).toBe(false);
+
+      // 等待异步微任务与宏任务刷新，确保底层池绝不异步打印 console.error
+      await new Promise((resolve) => setTimeout(resolve, 25));
       expect(errorSpy).not.toHaveBeenCalled();
-      if (pool) {
-        expect(getDiffWorkerPoolSnapshot().hasManager).toBe(true);
-      }
+
+      // 再次获取直接命中 degraded 快速路径，不再重试 workerFactory
+      expect(acquireDiffWorkerPool(workerFactory)).toBeUndefined();
+      expect(workerFactory).toHaveBeenCalledTimes(1);
+
+      releaseDiffWorkerPool({ immediate: true });
       releaseDiffWorkerPool({ immediate: true });
       expect(getDiffWorkerPoolSnapshot().hasManager).toBe(false);
     } finally {
       errorSpy.mockRestore();
     }
+  });
+
+  it('synchronously prewarms singleton for first-frame binding and reuses prewarmed worker without leaks', () => {
+    vi.useFakeTimers();
+
+    class FakeCSSStyleSheet {
+      replaceSync() {}
+    }
+    const FakeShadowRoot = function FakeShadowRoot() {};
+    const terminatedWorkers: number[] = [];
+    let workerSeq = 0;
+
+    const createFakeWorker = (): Worker => {
+      const id = ++workerSeq;
+      return {
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        postMessage: vi.fn(),
+        terminate: vi.fn(() => {
+          terminatedWorkers.push(id);
+        }),
+      } as unknown as Worker;
+    };
+
+    vi.stubGlobal('window', {});
+    vi.stubGlobal('document', {});
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0 Chrome/130.0.0.0',
+      hardwareConcurrency: 4,
+    });
+    vi.stubGlobal('customElements', { get: () => undefined });
+    vi.stubGlobal('ShadowRoot', FakeShadowRoot);
+    vi.stubGlobal('CSSStyleSheet', FakeCSSStyleSheet);
+    vi.stubGlobal('requestAnimationFrame', () => 1);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    vi.stubGlobal('Worker', vi.fn());
+
+    const workerFactory = vi.fn(createFakeWorker);
+
+    // 1. 首帧 peekOrCreateDiffWorkerPool 同步返回有效 manager，不递增 refCount
+    const peeked = peekOrCreateDiffWorkerPool(workerFactory);
+    expect(peeked).toBeDefined();
+    expect(workerFactory).toHaveBeenCalledTimes(1);
+    expect(getDiffWorkerPoolSnapshot().refCount).toBe(0);
+    expect(getDiffWorkerPoolSnapshot().hasManager).toBe(true);
+
+    // 2. useEffect 提交后 acquireDiffWorkerPool 复用同一单例且不重复构造首枚 Worker
+    const acquired = acquireDiffWorkerPool(workerFactory);
+    expect(acquired).toBe(peeked);
+    expect(workerFactory).toHaveBeenCalledTimes(1);
+    expect(getDiffWorkerPoolSnapshot().refCount).toBe(1);
+
+    // 3. 超过空闲时间但仍有引用时绝不销毁
+    vi.advanceTimersByTime(10_000);
+    expect(getDiffWorkerPoolSnapshot().hasManager).toBe(true);
+
+    // 4. 释放归零并度过宽限期后干净销毁（含未消费的预热 Worker）
+    releaseDiffWorkerPool();
+    vi.advanceTimersByTime(5_500);
+    expect(getDiffWorkerPoolSnapshot().hasManager).toBe(false);
+    expect(terminatedWorkers).toContain(1);
   });
 });

@@ -31,6 +31,7 @@ import {
 } from 'react';
 
 import {
+  buildDiffCacheKeyPrefix,
   buildFallbackHunkLines,
   buildFallbackSplitRows,
   computeDiffStats,
@@ -38,6 +39,7 @@ import {
   countDiffRenderedLines,
   ELLO_PIERRE_UNSAFE_CSS,
   formatHunkHeader,
+  hashDiffContent,
   hunksToUnifiedPatch,
   LARGE_DIFF_VIRTUALIZE_THRESHOLD,
   parsePatchToSimpleHunks,
@@ -124,29 +126,42 @@ interface DiffErrorBoundaryProps {
 
 interface DiffErrorBoundaryState {
   hasError: boolean;
-  failedKey: string;
+  lastResetKey: string;
 }
 
-/** 隔离 `@pierre/diffs` 运行时异常：遇 Shadow DOM/Worker 异常时静默切换语义表格降级，零未捕获报错。 */
-class DiffRenderErrorBoundary extends Component<
+/** 隔离 `@pierre/diffs` 运行时异常：首轮报错即切入降级表格且零二次抛错，切换 `resetKey` 后自动恢复。 */
+export class DiffRenderErrorBoundary extends Component<
   DiffErrorBoundaryProps,
   DiffErrorBoundaryState
 > {
-  override state: DiffErrorBoundaryState = {
-    hasError: false,
-    failedKey: '',
-  };
+  constructor(props: DiffErrorBoundaryProps) {
+    super(props);
+    this.state = {
+      hasError: false,
+      lastResetKey: props.resetKey,
+    };
+  }
+
+  static getDerivedStateFromProps(
+    props: DiffErrorBoundaryProps,
+    state: DiffErrorBoundaryState,
+  ): DiffErrorBoundaryState | null {
+    if (props.resetKey !== state.lastResetKey) {
+      return { hasError: false, lastResetKey: props.resetKey };
+    }
+    return null;
+  }
 
   static getDerivedStateFromError(): Partial<DiffErrorBoundaryState> {
     return { hasError: true };
   }
 
   override componentDidCatch(_error: Error, _info: ErrorInfo): void {
-    this.setState({ hasError: true, failedKey: this.props.resetKey });
+    // 异常已通过 `getDerivedStateFromError` 在首轮恢复渲染切入降级表格，无需二次 setState
   }
 
   override render(): ReactNode {
-    if (this.state.hasError && this.state.failedKey === this.props.resetKey) {
+    if (this.state.hasError) {
       return this.props.fallback;
     }
     return this.props.children;
@@ -182,12 +197,79 @@ function FocusableVirtualizer({
       <div
         ref={containerRef}
         tabIndex={0}
-        data-diff-virtualized="true"
+        data-diff-scroll-container="true"
         className={className}
       >
         <div>{children}</div>
       </div>
     </VirtualizerContext.Provider>
+  );
+}
+
+/**
+ * 仅在 `@pierre/diffs` 引擎激活时挂载的渲染表面：
+ * 首帧通过 `useDiffWorkerPool(true)` 同步获取共享 `WorkerPoolManager`，确保 `<FileDiff>` 首次 `ref`
+ * 挂载即直接绑定 Worker Pool，并以 `key` 兜底任何降级/恢复切换。
+ */
+function PierreFileDiffSurface<LAnnotation = unknown>({
+  fileDiff,
+  options,
+  style,
+  scrollClassName,
+  shouldVirtualize,
+  lineAnnotations,
+  renderAnnotation,
+  selectedLines,
+}: {
+  fileDiff: FileDiffMetadata;
+  options: FileDiffOptions<LAnnotation, undefined>;
+  style: CSSProperties;
+  scrollClassName: string;
+  shouldVirtualize: boolean;
+  lineAnnotations?: DiffLineAnnotation<LAnnotation>[];
+  renderAnnotation?: (
+    annotation: DiffLineAnnotation<LAnnotation>,
+    fileDiff: FileDiffMetadata,
+  ) => ReactNode;
+  selectedLines?: SelectedLineRange | null;
+}) {
+  const workerPool = useDiffWorkerPool(true);
+  const poolBindingKey = workerPool ? 'worker-pool' : 'main-thread';
+
+  return (
+    <WorkerPoolContext.Provider value={workerPool}>
+      {shouldVirtualize ? (
+        <FocusableVirtualizer className={scrollClassName}>
+          <FileDiff<LAnnotation>
+            key={poolBindingKey}
+            fileDiff={fileDiff}
+            options={options}
+            style={style}
+            lineAnnotations={lineAnnotations}
+            renderAnnotation={renderAnnotation}
+            selectedLines={selectedLines}
+            disableWorkerPool={workerPool === undefined}
+          />
+        </FocusableVirtualizer>
+      ) : (
+        <div
+          tabIndex={0}
+          data-diff-scroll-container="true"
+          className={scrollClassName}
+        >
+          <FileDiff<LAnnotation>
+            key={poolBindingKey}
+            fileDiff={fileDiff}
+            options={options}
+            style={style}
+            lineAnnotations={lineAnnotations}
+            renderAnnotation={renderAnnotation}
+            selectedLines={selectedLines}
+            disableWorkerPool={workerPool === undefined}
+          />
+        </div>
+      )}
+    </WorkerPoolContext.Provider>
   );
 }
 
@@ -374,7 +456,8 @@ function FallbackDiffTable({
     if (
       selectedLines &&
       selectedLines.start === lineNo &&
-      selectedLines.end === lineNo
+      selectedLines.end === lineNo &&
+      (selectedLines.side ?? 'additions') === side
     ) {
       onLineSelected(null);
       return;
@@ -413,6 +496,12 @@ function FallbackDiffTable({
                 ? splitRows.map((row, rowIndex) => {
                     const left = row.left;
                     const right = row.right;
+                    const leftAnnotation =
+                      left?.kind === 'del' &&
+                      left.oldNo != null &&
+                      renderFallbackAnnotation
+                        ? renderFallbackAnnotation(left.oldNo, 'deletions')
+                        : null;
                     const rightAnnotation =
                       right?.newNo != null && renderFallbackAnnotation
                         ? renderFallbackAnnotation(right.newNo, 'additions')
@@ -435,8 +524,21 @@ function FallbackDiffTable({
                           </td>
                           <td
                             data-diff-line={left?.kind ?? 'empty'}
+                            onClick={(event) => {
+                              if (left?.kind === 'del') {
+                                handleSelectLine(
+                                  left.oldNo,
+                                  'deletions',
+                                  event.shiftKey,
+                                );
+                              }
+                            }}
                             className={cn(
                               'w-1/2 border-r border-border/70 pr-3 pl-1.5 whitespace-pre',
+                              enableLineSelection &&
+                                left?.kind === 'del' &&
+                                left.oldNo != null &&
+                                'cursor-pointer',
                               left?.kind === 'del' &&
                                 'bg-diff-del-bg text-foreground',
                               left?.kind === 'context' &&
@@ -511,6 +613,13 @@ function FallbackDiffTable({
                             ) : null}
                           </td>
                         </tr>
+                        {leftAnnotation ? (
+                          <tr>
+                            <td colSpan={4} className="bg-card p-0">
+                              {leftAnnotation}
+                            </td>
+                          </tr>
+                        ) : null}
                         {rightAnnotation ? (
                           <tr>
                             <td colSpan={4} className="bg-card p-0">
@@ -745,25 +854,48 @@ function PierreDiffViewerInner<LAnnotation = unknown>({
     return isPierreDiffsRuntimeSupported();
   }, [forceEngine]);
 
+  const diffContentHash = useMemo(
+    () => hashDiffContent(unifiedPatch),
+    [unifiedPatch],
+  );
+
   const pierreFileDiff = useMemo(() => {
     if (!runtimeSupportsPierre || isBinary) return null;
     if (!unifiedPatch.trim()) return null;
-    return safeParsePierreFileDiff(
+    const cacheKeyPrefix = buildDiffCacheKeyPrefix(
+      path,
       unifiedPatch,
-      `${path}:${unifiedPatch.length}:${stats.added}:${stats.removed}`,
+      stats,
+      diffContentHash,
     );
+    const parsed = safeParsePierreFileDiff(unifiedPatch, cacheKeyPrefix);
+    if (parsed) return parsed;
+    if (!hunks && effectiveHunks.length > 0) {
+      const calibratedPatch = hunksToUnifiedPatch(
+        path,
+        effectiveHunks,
+        prevPath,
+      );
+      return safeParsePierreFileDiff(
+        calibratedPatch,
+        buildDiffCacheKeyPrefix(path, calibratedPatch, stats),
+      );
+    }
+    return null;
   }, [
+    diffContentHash,
+    effectiveHunks,
+    hunks,
     isBinary,
     path,
+    prevPath,
     runtimeSupportsPierre,
-    stats.added,
-    stats.removed,
+    stats,
     unifiedPatch,
   ]);
 
   const usePierreEngine = pierreFileDiff !== null;
   const shouldVirtualize = renderedLineCount > LARGE_DIFF_VIRTUALIZE_THRESHOLD;
-  const workerPool = useDiffWorkerPool(usePierreEngine);
 
   const handlePierreLineSelected = useCallback(
     (range: SelectedLineRange | null) => {
@@ -925,36 +1057,19 @@ function PierreDiffViewerInner<LAnnotation = unknown>({
         </div>
       ) : usePierreEngine ? (
         <DiffRenderErrorBoundary
-          resetKey={`${path}:${activeDiffStyle}:${domTheme}:${unifiedPatch.length}`}
+          resetKey={`${path}:${activeDiffStyle}:${domTheme}:${unifiedPatch.length}:${diffContentHash}`}
           fallback={fallbackNode}
         >
-          <WorkerPoolContext.Provider value={workerPool}>
-            {shouldVirtualize ? (
-              <FocusableVirtualizer className={scrollClassName}>
-                <FileDiff<LAnnotation>
-                  fileDiff={pierreFileDiff}
-                  options={pierreOptions}
-                  style={pierreHostStyle}
-                  lineAnnotations={lineAnnotations}
-                  renderAnnotation={renderAnnotation}
-                  selectedLines={selectedLines}
-                  disableWorkerPool={workerPool === undefined}
-                />
-              </FocusableVirtualizer>
-            ) : (
-              <div tabIndex={0} className={scrollClassName}>
-                <FileDiff<LAnnotation>
-                  fileDiff={pierreFileDiff}
-                  options={pierreOptions}
-                  style={pierreHostStyle}
-                  lineAnnotations={lineAnnotations}
-                  renderAnnotation={renderAnnotation}
-                  selectedLines={selectedLines}
-                  disableWorkerPool={workerPool === undefined}
-                />
-              </div>
-            )}
-          </WorkerPoolContext.Provider>
+          <PierreFileDiffSurface<LAnnotation>
+            fileDiff={pierreFileDiff}
+            options={pierreOptions}
+            style={pierreHostStyle}
+            scrollClassName={scrollClassName}
+            shouldVirtualize={shouldVirtualize}
+            lineAnnotations={lineAnnotations}
+            renderAnnotation={renderAnnotation}
+            selectedLines={selectedLines}
+          />
         </DiffRenderErrorBoundary>
       ) : (
         fallbackNode

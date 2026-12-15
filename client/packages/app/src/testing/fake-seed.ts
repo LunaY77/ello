@@ -1043,15 +1043,15 @@ export function createDefaultDiffs(): DiffFileEntry[] {
       status: 'modified',
       is_binary: false,
       truncated: false,
-      added: 6,
+      added: 3,
       deleted: 2,
       hunks: [
         {
-          header: '@@ -42,8 +42,12 @@ class AgentCatalog:',
+          header: '@@ -42,5 +42,6 @@ class AgentCatalog:',
           old_start: 42,
-          old_count: 8,
+          old_count: 5,
           new_start: 42,
-          new_count: 12,
+          new_count: 6,
           lines: [
             {
               kind: 'ctx',
@@ -1111,15 +1111,15 @@ export function createDefaultDiffs(): DiffFileEntry[] {
       status: 'modified',
       is_binary: false,
       truncated: false,
-      added: 4,
+      added: 3,
       deleted: 1,
       hunks: [
         {
-          header: '@@ -15,6 +15,9 @@ class Permission:',
+          header: '@@ -15,3 +15,5 @@ class Permission:',
           old_start: 15,
-          old_count: 6,
+          old_count: 3,
           new_start: 15,
-          new_count: 9,
+          new_count: 5,
           lines: [
             {
               kind: 'ctx',

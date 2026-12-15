@@ -88,6 +88,8 @@ const TOKEN_CLASSES: Record<TokenKind, string> = {
   num: 'text-hl-num',
 };
 
+type DiffAnnotationSide = 'additions' | 'deletions';
+
 interface LineSelection {
   anchor: number;
   focus: number;
@@ -96,6 +98,8 @@ interface LineSelection {
 interface EditingRange {
   start: number;
   end: number;
+  /** 仅 Diff 视图存在：标明批注挂载在新增/上下文侧还是删除侧。 */
+  diffSide?: DiffAnnotationSide;
 }
 
 type DiffAnnotationPayload =
@@ -442,11 +446,26 @@ export function CodeBrowserPanel({
     for (const comment of commentsQuery.comments) {
       if (comment.file_path !== file) continue;
       if (sessionId && comment.session_id !== sessionId) continue;
+      if (comment.side === 'old') continue;
       const bucket = map.get(comment.end_line) ?? [];
       bucket.push(comment);
       map.set(comment.end_line, bucket);
     }
     return map;
+  }, [commentsQuery.comments, file, sessionId]);
+
+  const diffCommentsBySide = useMemo(() => {
+    const additions = new Map<number, CodeComment[]>();
+    const deletions = new Map<number, CodeComment[]>();
+    for (const comment of commentsQuery.comments) {
+      if (comment.file_path !== file) continue;
+      if (sessionId && comment.session_id !== sessionId) continue;
+      const target = comment.side === 'old' ? deletions : additions;
+      const bucket = target.get(comment.end_line) ?? [];
+      bucket.push(comment);
+      target.set(comment.end_line, bucket);
+    }
+    return { additions, deletions };
   }, [commentsQuery.comments, file, sessionId]);
 
   const selBounds = useMemo(() => {
@@ -507,20 +526,38 @@ export function CodeBrowserPanel({
     toast.success(t('cmt.quoted'));
   }, [activeSessionKey, file, selBounds, t]);
 
+  const activeDiffSide = useMemo<DiffAnnotationSide | undefined>(() => {
+    if (viewMode !== 'diff' || !diffSelection) return undefined;
+    if (diffSelection.start <= diffSelection.end) {
+      return diffSelection.endSide ?? diffSelection.side ?? 'additions';
+    }
+    return diffSelection.side ?? diffSelection.endSide ?? 'additions';
+  }, [diffSelection, viewMode]);
+
   const handleStartComment = useCallback(() => {
     if (!selBounds) return;
-    setEditing({ start: selBounds.lo, end: selBounds.hi });
-  }, [selBounds]);
+    setEditing({
+      start: selBounds.lo,
+      end: selBounds.hi,
+      diffSide: activeDiffSide,
+    });
+  }, [activeDiffSide, selBounds]);
 
   const handleSaveComment = useCallback(
     async (text: string) => {
       if (!editing || !shell || !effectiveWorktreeId || submitting) return;
+      const commentSide: CodeComment['side'] =
+        editing.diffSide === 'deletions'
+          ? 'old'
+          : editing.diffSide === 'additions'
+            ? 'new'
+            : 'file';
       const commentPayload = {
         session_id: sessionId ?? activeSessionKey,
         worktree_id: effectiveWorktreeId,
         project_id: sessionProjectId ?? null,
         file_path: file,
-        side: 'file' as const,
+        side: commentSide,
         start_line: editing.start,
         end_line: editing.end,
         body: text,
@@ -539,6 +576,7 @@ export function CodeBrowserPanel({
         });
         setEditing(null);
         setSelection(null);
+        setDiffSelection(null);
         toast.success(t('cmt.saved'));
       } catch (err) {
         toast.error(describeError(err).text);
@@ -667,7 +705,14 @@ export function CodeBrowserPanel({
     DiffLineAnnotation<DiffAnnotationPayload>[]
   >(() => {
     const out: DiffLineAnnotation<DiffAnnotationPayload>[] = [];
-    for (const [endLine, comments] of commentsByEndLine.entries()) {
+    for (const [endLine, comments] of diffCommentsBySide.deletions.entries()) {
+      out.push({
+        side: 'deletions',
+        lineNumber: endLine,
+        metadata: { kind: 'comments', comments },
+      });
+    }
+    for (const [endLine, comments] of diffCommentsBySide.additions.entries()) {
       out.push({
         side: 'additions',
         lineNumber: endLine,
@@ -676,7 +721,7 @@ export function CodeBrowserPanel({
     }
     if (editing) {
       out.push({
-        side: 'additions',
+        side: editing.diffSide ?? 'additions',
         lineNumber: editing.end,
         metadata: {
           kind: 'editor',
@@ -686,7 +731,7 @@ export function CodeBrowserPanel({
       });
     }
     return out;
-  }, [commentsByEndLine, editing]);
+  }, [diffCommentsBySide, editing]);
 
   const renderDiffAnnotation = useCallback(
     (annotation: DiffLineAnnotation<DiffAnnotationPayload>) => {
@@ -727,10 +772,12 @@ export function CodeBrowserPanel({
   );
 
   const renderFallbackDiffAnnotation = useCallback(
-    (lineNumber: number, side: 'additions' | 'deletions') => {
-      if (side !== 'additions') return null;
-      const lineComments = commentsByEndLine.get(lineNumber) ?? [];
-      const showEditor = editing !== null && editing.end === lineNumber;
+    (lineNumber: number, side: DiffAnnotationSide) => {
+      const lineComments = diffCommentsBySide[side].get(lineNumber) ?? [];
+      const showEditor =
+        editing !== null &&
+        (editing.diffSide ?? 'additions') === side &&
+        editing.end === lineNumber;
       if (lineComments.length === 0 && !showEditor) return null;
       return (
         <div className="bg-card py-0.5">
@@ -761,8 +808,8 @@ export function CodeBrowserPanel({
       );
     },
     [
-      commentsByEndLine,
       deletingId,
+      diffCommentsBySide,
       editing,
       handleDeleteComment,
       handleSaveComment,
