@@ -762,7 +762,20 @@ export class WindowManager implements CdpTargetResolver {
       ? normalizeAllowedLocalRoot(options.allowedLocalRoot, this.homeDirectory)
       : null;
 
+    if (this.quitting) {
+      throw new Error('WindowManager is quitting');
+    }
+    const startEpoch = this.disposeEpoch;
+
     return await this.serializeTabOp(browserTabId, async () => {
+      if (this.isQuittingOrDisposed(startEpoch)) {
+        throw new Error(
+          this.quitting
+            ? 'WindowManager is quitting'
+            : 'WindowManager was disposed while creating tab',
+        );
+      }
+
       const existing = this.tabs.get(browserTabId);
       if (existing) {
         this.touchTab(existing);
@@ -793,10 +806,6 @@ export class WindowManager implements CdpTargetResolver {
         return this.snapshotTab(existing);
       }
 
-      if (this.quitting) {
-        throw new Error('WindowManager is quitting');
-      }
-
       const { profileId, partitionKey } = buildProfilePartitionKey(
         options?.profileId ?? DEFAULT_PROFILE_ID,
       );
@@ -809,7 +818,6 @@ export class WindowManager implements CdpTargetResolver {
         : '';
       const session = this.runtime.session.fromPartition(partitionKey);
       this.ensurePartitionFileGuard(partitionKey, session);
-      const startEpoch = this.disposeEpoch;
       const { view, needsHistoryTrim } = await this.webContentsPool.acquire(
         partitionKey,
         session,
@@ -1007,15 +1015,25 @@ export class WindowManager implements CdpTargetResolver {
     browserTabId: string,
     nextProfileId: string,
   ): Promise<BrowserTabSnapshot> {
+    if (this.quitting) {
+      throw new Error('WindowManager is quitting');
+    }
+    const startEpoch = this.disposeEpoch;
+
     return await this.serializeTabOp(browserTabId, async () => {
+      if (this.isQuittingOrDisposed(startEpoch)) {
+        throw new Error(
+          this.quitting
+            ? 'WindowManager is quitting'
+            : 'WindowManager was disposed while switching profile',
+        );
+      }
+
       const existing = this.requireTab(browserTabId);
       const { profileId, partitionKey } =
         buildProfilePartitionKey(nextProfileId);
       if (existing.profileId === profileId) {
         return this.snapshotTab(existing);
-      }
-      if (this.quitting) {
-        throw new Error('WindowManager is quitting');
       }
 
       const initialUrl =
@@ -1030,7 +1048,6 @@ export class WindowManager implements CdpTargetResolver {
 
       const session = this.runtime.session.fromPartition(partitionKey);
       this.ensurePartitionFileGuard(partitionKey, session);
-      const startEpoch = this.disposeEpoch;
       const { view: nextView, needsHistoryTrim } =
         await this.webContentsPool.acquire(partitionKey, session);
 
@@ -1040,10 +1057,14 @@ export class WindowManager implements CdpTargetResolver {
         this.tabs.get(browserTabId) !== existing
       ) {
         disposeWebContentsView(nextView);
-        if (this.tabs.get(browserTabId) !== existing) {
-          throw new Error(`Unknown browser_tab_id: "${browserTabId}"`);
+        if (this.isQuittingOrDisposed(startEpoch)) {
+          throw new Error(
+            this.quitting
+              ? 'WindowManager is quitting'
+              : 'WindowManager was disposed while switching profile',
+          );
         }
-        throw new Error('WindowManager was disposed while switching profile');
+        throw new Error(`Unknown browser_tab_id: "${browserTabId}"`);
       }
 
       const nextWc = getWebContentsSafe(nextView);
