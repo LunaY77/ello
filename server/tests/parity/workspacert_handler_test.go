@@ -15,6 +15,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	wsrthandler "github.com/LunaY77/ello/server/biz/handler/workspacert"
+	"github.com/LunaY77/ello/server/biz/pack"
 	wsrtrouter "github.com/LunaY77/ello/server/biz/router/workspacert"
 	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
 )
@@ -33,6 +34,8 @@ func setupWorkspaceRTEnv(t *testing.T) *testWorkspaceRTEnv {
 	t.Helper()
 	ctx := context.Background()
 	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
 	db, err := dal.Open(ctx, dal.Options{Path: filepath.Join(tmp, "wsrt.db")})
 	if err != nil {
 		t.Fatalf("dal.Open: %v", err)
@@ -85,10 +88,8 @@ func setupWorkspaceRTEnv(t *testing.T) *testWorkspaceRTEnv {
 	ports.AddPIDProvider(terms)
 	wb := wsrt.NewWorkbenchService(wsrt.WorkbenchServiceConfig{DB: db, ElloHome: tmp, Terminals: terms})
 
-	wsrthandler.ConfigureDefault(wsrthandler.NewHandler(comments, files, search, terms, ports, wb))
-	wsrtrouter.ConfigureMiddleware(wsrtrouter.MiddlewareConfig{})
-	h := server.New()
-	wsrtrouter.Register(h)
+	h := server.New(server.WithCustomBinder(pack.NewStrictBinder()))
+	wsrtrouter.Register(h, wsrthandler.NewHandler(comments, files, search, terms, ports, wb))
 
 	return &testWorkspaceRTEnv{
 		engine:     h,

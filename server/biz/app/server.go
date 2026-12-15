@@ -99,13 +99,22 @@ func buildPublicServer(
 		mw.BodyLimit(mw.BodyLimitConfig{DefaultMaxBytes: maxBody}),
 	)
 
-	// Mount auth via explicit DI router; NEVER mount /internal/v1/* on the public listener.
+	// Mount DI-migrated domains via explicit constructor injection; NEVER mount /internal/v1/* on the public listener.
 	authHandler := authhandler.NewHandler(deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, hub)
 	authrouter.RegisterProtected(h, authHandler, authrouter.MiddlewareConfig{
 		Verifier:    deviceSvc,
 		DrainCheck:  drain,
 		Idempotency: idemStore,
 	})
+	cpMW := controlPlaneMiddleware(deviceSvc, drain, idemStore)
+	wsHandler := workspacehandler.NewHandler(domains.dirBrowser, domains.workspaceSvc, domains.prSvc)
+	workspacerouter.RegisterWithMiddleware(h, wsHandler, nil, cpMW...)
+	wsrtHandler := wsrthandler.NewHandler(
+		domains.codeComments, domains.fileSvc, domains.searchSvc, domains.terminalSvc, domains.portScanner, domains.workbenchSvc,
+	)
+	wsrtrouter.RegisterWithMiddleware(h, wsrtHandler, nil, cpMW...)
+	hHandler := harnesshandler.NewHandler(domains.harnessRegistry)
+	harnessrouter.RegisterWithMiddleware(h, hHandler, nil, cpMW...)
 	registerLegacyPublicRouters(h, domains, deviceSvc, drain, idemStore, hub)
 
 	h.GET("/healthz", func(_ context.Context, c *hertzapp.RequestContext) {
@@ -122,6 +131,31 @@ func buildPublicServer(
 	return h
 }
 
+func controlPlaneMiddleware(
+	verifier mw.TokenVerifier,
+	drain mw.DrainChecker,
+	idemStore mw.IdempotencyStore,
+) []hertzapp.HandlerFunc {
+	if verifier == nil {
+		if idemStore != nil {
+			return []hertzapp.HandlerFunc{mw.Idempotency(idemStore)}
+		}
+		return nil
+	}
+	var opts []mw.AuthOption
+	if drain != nil {
+		opts = append(opts, mw.WithDrainChecker(drain))
+	}
+	chain := []hertzapp.HandlerFunc{
+		mw.Auth(verifier, opts...),
+		mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient),
+	}
+	if idemStore != nil {
+		chain = append(chain, mw.Idempotency(idemStore))
+	}
+	return chain
+}
+
 func registerLegacyPublicRouters(
 	h *server.Hertz,
 	b *domainBundle,
@@ -130,22 +164,6 @@ func registerLegacyPublicRouters(
 	idemStore mw.IdempotencyStore,
 	hub *realtime.Hub,
 ) {
-	wsHandler := workspacehandler.NewHandler(b.dirBrowser, b.workspaceSvc, b.prSvc)
-	workspacehandler.ConfigureDefault(wsHandler)
-	workspacerouter.ConfigureMiddleware(workspacerouter.MiddlewareConfig{
-		Verifier: deviceSvc, DrainCheck: drain, Idempotency: idemStore,
-	})
-	workspacerouter.Register(h)
-
-	wsrtHandler := wsrthandler.NewHandler(
-		b.codeComments, b.fileSvc, b.searchSvc, b.terminalSvc, b.portScanner, b.workbenchSvc,
-	)
-	wsrthandler.ConfigureDefault(wsrtHandler)
-	wsrtrouter.ConfigureMiddleware(wsrtrouter.MiddlewareConfig{
-		Verifier: deviceSvc, DrainCheck: drain, Idempotency: idemStore,
-	})
-	wsrtrouter.Register(h)
-
 	botHandler := bothandler.NewHandler(b.botSvc, b.folderSvc, b.memorySvc, b.workItemSvc, b.inboxSvc, b.askWaiters)
 	bothandler.ConfigureDefault(botHandler)
 	botrouter.ConfigureMiddleware(botrouter.MiddlewareConfig{
@@ -158,13 +176,6 @@ func registerLegacyPublicRouters(
 		Verifier: deviceSvc, DrainCheck: drain, Idempotency: idemStore,
 	})
 	sessionrouter.Register(h)
-
-	hHandler := harnesshandler.NewHandler(b.harnessRegistry)
-	harnesshandler.ConfigureDefault(hHandler)
-	harnessrouter.ConfigureMiddleware(harnessrouter.MiddlewareConfig{
-		Verifier: deviceSvc, DrainCheck: drain, Idempotency: idemStore,
-	})
-	harnessrouter.Register(h)
 
 	b.ptyWSGateway = realtime.NewPTYWSGateway(realtime.PTYWSGatewayConfig{
 		Hub: hub,

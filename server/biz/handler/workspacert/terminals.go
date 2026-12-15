@@ -5,177 +5,148 @@ import (
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/cloudwego/hertz/pkg/protocol/consts"
 
-	"github.com/LunaY77/ello/server/biz/mw"
+	wsrtmodel "github.com/LunaY77/ello/server/biz/model/public/workspacert"
+	"github.com/LunaY77/ello/server/biz/pack"
 	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// ListTerminals handles GET /v1/worktrees/:wid/terminals (HTTP-189).
+const maxAckDetailLength = 500
+
+// ListTerminals handles GET /v1/worktrees/:wid/terminals.
 func (h *Handler) ListTerminals(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.terminals != nil, "TerminalService") {
+	var req wsrtmodel.ListTerminalsRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	includeExited, err := parseBoolQuery(c, "include_exited", false)
+	resp, err := h.terminals.ListTerminals(ctx, req.GetWid(), req.GetIncludeExited())
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	resp, err := h.terminals.ListTerminals(ctx, c.Param("wid"), includeExited)
-	if err != nil {
-		mw.WriteError(c, err)
-		return
-	}
-	writeJSON(c, consts.StatusOK, resp)
+	pack.OK(c, resp)
 }
 
-// CreateTerminal handles POST /v1/worktrees/:wid/terminals (HTTP-190).
+// CreateTerminal handles POST /v1/worktrees/:wid/terminals (HTTP 201 Created).
 func (h *Handler) CreateTerminal(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.terminals != nil, "TerminalService") {
+	var req wsrtmodel.CreateTerminalRequest
+	if _, err := pack.BindOptional(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	var body struct {
-		Cwd   string `json:"cwd"`
-		Cols  int    `json:"cols"`
-		Rows  int    `json:"rows"`
-		Shell string `json:"shell"`
-		Title string `json:"title"`
-	}
-	if _, err := decodeOptionalStrictJSON(c.Request.Body(), &body); err != nil {
-		mw.WriteError(c, err)
-		return
-	}
-	wid := c.Param("wid")
+	wid := req.GetWid()
 	snap, err := h.terminals.CreateTerminal(ctx, wsrt.CreateTerminalInput{
 		WorktreeID: wid,
-		Cwd:        body.Cwd,
-		Cols:       body.Cols,
-		Rows:       body.Rows,
-		Shell:      body.Shell,
-		Title:      body.Title,
+		Cwd:        req.GetCwd(),
+		Cols:       int(req.GetCols()),
+		Rows:       int(req.GetRows()),
+		Shell:      req.GetShell(),
+		Title:      req.GetTitle(),
 	})
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
 	if h.ports != nil {
 		h.ports.Invalidate(wid)
 	}
-	writeJSON(c, consts.StatusCreated, snap)
+	pack.Created(c, snap)
 }
 
-// DeleteTerminal handles DELETE /v1/terminals/:tid (HTTP-155).
+// DeleteTerminal handles DELETE /v1/terminals/:tid.
 func (h *Handler) DeleteTerminal(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.terminals != nil, "TerminalService") {
+	var req wsrtmodel.DeleteTerminalRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	resp, err := h.terminals.DeleteTerminal(ctx, c.Param("tid"))
+	resp, err := h.terminals.DeleteTerminal(ctx, req.GetTid())
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
 	if h.ports != nil && resp != nil && resp.Terminal != nil {
 		h.ports.Invalidate(resp.Terminal.WorktreeID)
 	}
-	writeJSON(c, consts.StatusOK, resp)
+	pack.OK(c, resp)
 }
 
-// ResizeTerminal handles POST /v1/terminals/:tid/resize (HTTP-156).
+// ResizeTerminal handles POST /v1/terminals/:tid/resize.
 func (h *Handler) ResizeTerminal(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.terminals != nil, "TerminalService") {
-		return
-	}
-	var body struct {
-		Cols int `json:"cols"`
-		Rows int `json:"rows"`
-	}
-	raw, err := decodeStrictJSON(c.Request.Body(), &body)
+	var req wsrtmodel.ResizeTerminalRequest
+	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	if !hasRawField(raw, "cols") || !hasRawField(raw, "rows") {
-		mw.WriteError(c, errno.ValidationError.WithMessage("cols and rows are required."))
+	if !fields.Has("cols") || !fields.Has("rows") {
+		pack.Error(c, errno.ValidationError.WithMessage("cols and rows are required."))
 		return
 	}
-	snap, err := h.terminals.ResizeTerminal(ctx, c.Param("tid"), body.Cols, body.Rows)
+	snap, err := h.terminals.ResizeTerminal(ctx, req.GetTid(), int(req.GetCols()), int(req.GetRows()))
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, snap)
+	pack.OK(c, snap)
 }
 
-// SignalTerminal handles POST /v1/terminals/:tid/signal (HTTP-157).
+// SignalTerminal handles POST /v1/terminals/:tid/signal.
 func (h *Handler) SignalTerminal(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.terminals != nil, "TerminalService") {
-		return
-	}
-	var body struct {
-		Signal string `json:"signal"`
-	}
-	raw, err := decodeStrictJSON(c.Request.Body(), &body)
+	var req wsrtmodel.SignalTerminalRequest
+	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	if !hasRawField(raw, "signal") || strings.TrimSpace(body.Signal) == "" {
-		mw.WriteError(c, errno.ValidationError.WithMessage("signal is required."))
+	if !fields.Has("signal") || strings.TrimSpace(req.GetSignal()) == "" {
+		pack.Error(c, errno.ValidationError.WithMessage("signal is required."))
 		return
 	}
-	resp, err := h.terminals.SignalTerminal(ctx, c.Param("tid"), body.Signal)
+	resp, err := h.terminals.SignalTerminal(ctx, req.GetTid(), req.GetSignal())
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, resp)
+	pack.OK(c, resp)
 }
 
-// ListWorktreePorts handles GET /v1/worktrees/:wid/ports (HTTP-186).
+// ListWorktreePorts handles GET /v1/worktrees/:wid/ports.
 func (h *Handler) ListWorktreePorts(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.ports != nil, "PortScanner") {
+	var req wsrtmodel.ListWorktreePortsRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	refresh, err := parseBoolQuery(c, "refresh", false)
+	resp, err := h.ports.ListWorktreePorts(ctx, req.GetWid(), req.GetRefresh())
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	resp, err := h.ports.ListWorktreePorts(ctx, c.Param("wid"), refresh)
-	if err != nil {
-		mw.WriteError(c, err)
-		return
-	}
-	writeJSON(c, consts.StatusOK, resp)
+	pack.OK(c, resp)
 }
 
-// AckWorkbenchCommand handles POST /v1/workbench/ack (HTTP-159).
+// AckWorkbenchCommand handles POST /v1/workbench/ack.
 func (h *Handler) AckWorkbenchCommand(_ context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.workbench != nil, "WorkbenchService") {
-		return
-	}
-	var body struct {
-		CommandID string  `json:"command_id"`
-		Status    string  `json:"status"`
-		Detail    *string `json:"detail"`
-	}
-	raw, err := decodeStrictJSON(c.Request.Body(), &body)
+	var req wsrtmodel.WorkbenchAckRequest
+	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	if !hasRawField(raw, "command_id") || !hasRawField(raw, "status") {
-		mw.WriteError(c, errno.ValidationError.WithMessage("command_id and status are required."))
+	if !fields.Has("command_id") || !fields.Has("status") {
+		pack.Error(c, errno.ValidationError.WithMessage("command_id and status are required."))
 		return
 	}
-	if body.Detail != nil && len(*body.Detail) > 500 {
-		mw.WriteError(c, errno.ValidationError.WithMessage("detail must not exceed 500 characters."))
+	if req.Detail != nil && len(*req.Detail) > maxAckDetailLength {
+		pack.Error(c, errno.ValidationError.WithMessage("detail must not exceed 500 characters."))
 		return
 	}
-	if _, err := h.workbench.RecordAck(body.CommandID, body.Status, body.Detail); err != nil {
-		mw.WriteError(c, err)
+	if _, err := h.workbench.RecordAck(req.GetCommandId(), req.GetStatus(), req.Detail); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, map[string]any{"ok": true})
+	pack.OK(c, &wsrtmodel.WorkbenchAckResponse{Ok: true})
 }

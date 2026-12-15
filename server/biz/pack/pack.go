@@ -75,11 +75,7 @@ func (b *strictBinder) Bind(req *protocol.Request, v any, params param.Params) e
 // Bind invokes Hertz native c.BindAndValidate and normalizes errors to 422.
 func Bind(c *app.RequestContext, req any) error {
 	if err := c.BindAndValidate(req); err != nil {
-		var appErr errno.ErrNo
-		if errors.As(err, &appErr) {
-			return appErr
-		}
-		return errno.ValidationError.WithMessage(err.Error())
+		return normalizeBindErr(err)
 	}
 	return nil
 }
@@ -90,6 +86,28 @@ func BindPatch(c *app.RequestContext, req any) (FieldSet, error) {
 		return nil, err
 	}
 	return parseFieldSet(c.Request.Body())
+}
+
+// BindOptional binds path, query, and header fields and, when a non-empty JSON
+// body (other than literal null) is provided, runs strict JSON body decoding
+// and returns the explicit top-level JSON key set.
+func BindOptional(c *app.RequestContext, req any) (FieldSet, error) {
+	trimmed := bytes.TrimSpace(c.Request.Body())
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		if err := errors.Join(c.BindPath(req), c.BindQuery(req), c.BindHeader(req), c.Validate(req)); err != nil {
+			return nil, normalizeBindErr(err)
+		}
+		return FieldSet{}, nil
+	}
+	return BindPatch(c, req)
+}
+
+func normalizeBindErr(err error) error {
+	var appErr errno.ErrNo
+	if errors.As(err, &appErr) {
+		return appErr
+	}
+	return errno.ValidationError.WithMessage(err.Error())
 }
 
 func decodeStrictJSON(raw []byte, dst any, allowed, forbidden FieldSet) error {

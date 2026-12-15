@@ -19,6 +19,7 @@ import (
 
 	authhandler "github.com/LunaY77/ello/server/biz/handler/auth"
 	bothandler "github.com/LunaY77/ello/server/biz/handler/bot"
+	wshandler "github.com/LunaY77/ello/server/biz/handler/workspace"
 	"github.com/LunaY77/ello/server/biz/mw"
 	authrouter "github.com/LunaY77/ello/server/biz/router/auth"
 	botrouter "github.com/LunaY77/ello/server/biz/router/bot"
@@ -828,7 +829,7 @@ func TestPublicRoutesOpenAPIContractAndIsolation(t *testing.T) {
 		server.WithExitWaitTime(300*time.Millisecond),
 	)
 	authrouter.Register(h, &authhandler.Handler{})
-	wsrouter.Register(h)
+	wsrouter.Register(h, &wshandler.Handler{})
 	botrouter.Register(h)
 	go func() { _ = h.Run() }()
 	defer func() {

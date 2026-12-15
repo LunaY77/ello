@@ -24,6 +24,18 @@ var diMigratedProtos = map[string]diRouterTarget{
 		routerDir: "biz/router/auth",
 		pkgName:   "auth",
 	},
+	"public/workspace_git.proto": {
+		routerDir: "biz/router/workspace",
+		pkgName:   "workspace",
+	},
+	"public/workspace_runtime.proto": {
+		routerDir: "biz/router/workspacert",
+		pkgName:   "workspacert",
+	},
+	"public/harness.proto": {
+		routerDir: "biz/router/harness",
+		pkgName:   "harness",
+	},
 }
 
 type diRouteEntry struct {

@@ -105,7 +105,7 @@ func countBindCalls(f *ast.File) int {
 		switch sel.Sel.Name {
 		case "BindAndValidate":
 			count++
-		case "Bind", "BindPatch":
+		case "Bind", "BindPatch", "BindOptional":
 			if id, ok := sel.X.(*ast.Ident); ok && id.Name == "pack" {
 				count++
 			}

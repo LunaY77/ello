@@ -19,6 +19,7 @@ import (
 
 	wshandler "github.com/LunaY77/ello/server/biz/handler/workspace"
 	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/pack"
 	wsrouter "github.com/LunaY77/ello/server/biz/router/workspace"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -52,12 +53,7 @@ func startHandlerTestServer(t *testing.T, rootReal string) (string, func()) {
 		t.Fatalf("OpenSQLiteBundle: %v", err)
 	}
 
-	wshandler.ConfigureDefault(wshandler.NewHandler(bundle.Browser, bundle.Service, bundle.PRs))
-	wsrouter.ConfigureMiddleware(wsrouter.MiddlewareConfig{
-		Verifier:    staticVerifier{token: "ws-admin-token"},
-		Idempotency: mw.NewMemoryIdempotencyStore(),
-	})
-
+	handler := wshandler.NewHandler(bundle.Browser, bundle.Service, bundle.PRs)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen 127.0.0.1:0: %v", err)
@@ -66,10 +62,18 @@ func startHandlerTestServer(t *testing.T, rootReal string) (string, func()) {
 	h := server.New(
 		server.WithListener(ln),
 		server.WithTransport(standard.NewTransporter),
+		server.WithCustomBinder(pack.NewStrictBinder()),
 		server.WithExitWaitTime(500*time.Millisecond),
 	)
 	h.Use(mw.Recovery(), mw.RequestID())
-	wsrouter.Register(h)
+	wsrouter.RegisterWithMiddleware(
+		h,
+		handler,
+		nil,
+		mw.Auth(staticVerifier{token: "ws-admin-token"}),
+		mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient),
+		mw.Idempotency(mw.NewMemoryIdempotencyStore()),
+	)
 
 	go func() { _ = h.Run() }()
 	deadline := time.Now().Add(5 * time.Second)
@@ -87,8 +91,6 @@ func startHandlerTestServer(t *testing.T, rootReal string) (string, func()) {
 		defer cancel()
 		_ = h.Shutdown(ctx)
 		_ = bundle.Close()
-		wshandler.ConfigureDefault(nil)
-		wsrouter.ConfigureMiddleware(wsrouter.MiddlewareConfig{})
 	}
 }
 
@@ -129,6 +131,8 @@ func doReq(t *testing.T, method, url, token string, body any) (*http.Response, [
 // poc-openapi.json 36-route & non-body path-param stripping parity.
 func TestWorkspaceHandlerValidationAndOpenAPIContract(t *testing.T) {
 	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
 	rootReal, _ := wssvc.CanonicalizePath(root)
 	addr, cleanup := startHandlerTestServer(t, rootReal)
 	defer cleanup()

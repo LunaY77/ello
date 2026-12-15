@@ -22,6 +22,7 @@ import (
 	wshandler "github.com/LunaY77/ello/server/biz/handler/workspace"
 	wsmodel "github.com/LunaY77/ello/server/biz/model/public/workspace"
 	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/pack"
 	wsrouter "github.com/LunaY77/ello/server/biz/router/workspace"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -58,12 +59,9 @@ func startFullWorkspaceHTTPServer(t *testing.T, rootReal string) (addr string, d
 	})
 	prSvc := wssvc.NewPrService(wssvc.PrServiceConfig{Workspace: svc})
 
-	wshandler.ConfigureDefault(wshandler.NewHandler(br, svc, prSvc))
-	wsrouter.ConfigureMiddleware(wsrouter.MiddlewareConfig{
-		Verifier:    staticAdminVerifier{token: "ws-admin-token"},
-		Idempotency: mw.NewMemoryIdempotencyStore(),
-	})
-
+	t.Setenv("HOME", rootReal)
+	t.Setenv("USERPROFILE", rootReal)
+	handler := wshandler.NewHandler(br, svc, prSvc)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen 127.0.0.1:0: %v", err)
@@ -72,10 +70,18 @@ func startFullWorkspaceHTTPServer(t *testing.T, rootReal string) (addr string, d
 	h := server.New(
 		server.WithListener(ln),
 		server.WithTransport(standard.NewTransporter),
+		server.WithCustomBinder(pack.NewStrictBinder()),
 		server.WithExitWaitTime(500*time.Millisecond),
 	)
 	h.Use(mw.Recovery(), mw.RequestID())
-	wsrouter.Register(h)
+	wsrouter.RegisterWithMiddleware(
+		h,
+		handler,
+		nil,
+		mw.Auth(staticAdminVerifier{token: "ws-admin-token"}),
+		mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient),
+		mw.Idempotency(mw.NewMemoryIdempotencyStore()),
+	)
 
 	go func() { _ = h.Run() }()
 	deadline := time.Now().Add(5 * time.Second)
@@ -93,8 +99,6 @@ func startFullWorkspaceHTTPServer(t *testing.T, rootReal string) (addr string, d
 		defer cancel()
 		_ = h.Shutdown(ctx)
 		br.Close()
-		wshandler.ConfigureDefault(nil)
-		wsrouter.ConfigureMiddleware(wsrouter.MiddlewareConfig{})
 	}
 }
 
@@ -138,6 +142,8 @@ func doHTTPJSON(t *testing.T, method, url string, body any, headers map[string]s
 func TestAll36WorkspaceGitRoutesEndToEnd(t *testing.T) {
 	root := t.TempDir()
 	rootReal, _ := wssvc.CanonicalizePath(root)
+	t.Setenv("HOME", rootReal)
+	t.Setenv("USERPROFILE", rootReal)
 
 	bareRemote := filepath.Join(rootReal, "origin.git")
 	if err := os.MkdirAll(bareRemote, 0o755); err != nil {
