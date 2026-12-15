@@ -1,6 +1,383 @@
 {
   "components": {
     "schemas": {
+      "AppSettingsPatchRequest": {
+        "description": "AppSettingsPatchRequest atomically updates global preferences using expected_revision.",
+        "properties": {
+          "continue_threads_after_restart": {
+            "type": "boolean"
+          },
+          "default_delivery_mode": {
+            "type": "string"
+          },
+          "default_permission_mode": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "fallback_model": {
+            "type": "string"
+          },
+          "ghost_suggestions_enabled": {
+            "type": "boolean"
+          },
+          "keep_awake": {
+            "type": "boolean"
+          },
+          "max_background_runs": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "max_global_runs": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "max_runs_per_bot": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "noise_reduction_mode": {
+            "type": "string"
+          },
+          "quit_hold": {
+            "type": "boolean"
+          },
+          "strip_agent_coauthors": {
+            "type": "boolean"
+          },
+          "suppress_notifications_while_focused": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "AppSettingsView": {
+        "description": "AppSettingsView represents global control-plane settings and optimistic revision.",
+        "properties": {
+          "continue_threads_after_restart": {
+            "type": "boolean"
+          },
+          "default_delivery_mode": {
+            "type": "string"
+          },
+          "default_permission_mode": {
+            "type": "string"
+          },
+          "fallback_model": {
+            "type": "string"
+          },
+          "ghost_suggestions_enabled": {
+            "type": "boolean"
+          },
+          "keep_awake": {
+            "type": "boolean"
+          },
+          "max_background_runs": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "max_global_runs": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "max_runs_per_bot": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "noise_reduction_mode": {
+            "type": "string"
+          },
+          "quit_hold": {
+            "type": "boolean"
+          },
+          "revision": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "strip_agent_coauthors": {
+            "type": "boolean"
+          },
+          "suppress_notifications_while_focused": {
+            "type": "boolean"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "BootstrapBotSummary": {
+        "description": "BootstrapBotSummary is a lightweight Bot summary returned by GET /v1/bootstrap.",
+        "properties": {
+          "active_run_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "color": {
+            "type": "string"
+          },
+          "default_harness_id": {
+            "type": "string"
+          },
+          "default_model": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "folder_id": {
+            "type": "string"
+          },
+          "folder_position": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "icon": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "muted": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "pending_inbox_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "revision": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "role": {
+            "type": "string"
+          },
+          "unread_session_count": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "BootstrapHarnessSummary": {
+        "description": "BootstrapHarnessSummary reports cached harness availability and model count.",
+        "properties": {
+          "cli_version": {
+            "type": "string"
+          },
+          "harness_id": {
+            "type": "string"
+          },
+          "healthy": {
+            "type": "boolean"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "model_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "upgrade_available": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "BootstrapObservabilitySummary": {
+        "description": "BootstrapObservabilitySummary carries redacted tracing/Langfuse status.",
+        "properties": {
+          "content_policy": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "exported_spans": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "exporter": {
+            "type": "string"
+          },
+          "failed_exports": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "langfuse_base_url": {
+            "type": "string"
+          },
+          "langfuse_configured": {
+            "type": "boolean"
+          },
+          "trace_url_template": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "BootstrapProjectSummary": {
+        "description": "BootstrapProjectSummary is a lightweight Project summary with its worktrees.",
+        "properties": {
+          "default_bot_id": {
+            "type": "string"
+          },
+          "default_branch": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_git_repo": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "root_path": {
+            "type": "string"
+          },
+          "worktrees": {
+            "items": {
+              "$ref": "#/components/schemas/BootstrapWorktreeSummary"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "BootstrapResponse": {
+        "description": "BootstrapResponse is returned by GET /v1/bootstrap.",
+        "properties": {
+          "api_schema_version": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "bot_folders": {
+            "items": {
+              "$ref": "#/components/schemas/BotFolderView"
+            },
+            "type": "array"
+          },
+          "bots": {
+            "items": {
+              "$ref": "#/components/schemas/BootstrapBotSummary"
+            },
+            "type": "array"
+          },
+          "harnesses": {
+            "items": {
+              "$ref": "#/components/schemas/BootstrapHarnessSummary"
+            },
+            "type": "array"
+          },
+          "inbox_pending_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "latest_change_seq": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "observability": {
+            "$ref": "#/components/schemas/BootstrapObservabilitySummary"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/BootstrapProjectSummary"
+            },
+            "type": "array"
+          },
+          "server_time": {
+            "type": "string"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/AppSettingsView"
+          }
+        },
+        "type": "object"
+      },
+      "BootstrapWorktreeSummary": {
+        "description": "BootstrapWorktreeSummary is a lightweight Worktree summary for GET /v1/bootstrap.",
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "emoji": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_primary": {
+            "type": "boolean"
+          },
+          "kanban_status": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner_bot_id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "sleep_state": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "BotFolderView": {
+        "description": "BotFolderView is a read-only Bot sidebar folder summary.",
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "position": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "revision": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "BotSummary": {
         "description": "BotSummary represents a single Bot control-plane resource returned to clients.",
         "properties": {
@@ -24,6 +401,66 @@
           },
           "updated_at": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ChangeEventItem": {
+        "description": "ChangeEventItem represents one incremental control-plane delta record.",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "entity": {
+            "type": "string"
+          },
+          "entity_id": {
+            "type": "string"
+          },
+          "patch": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "revision": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "scope": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "seq": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ChangeEventsResponse": {
+        "description": "ChangeEventsResponse is returned by GET /v1/events/changes.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeEventItem"
+            },
+            "type": "array"
+          },
+          "latest_seq": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "resync_required": {
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -52,11 +489,140 @@
         },
         "type": "object"
       },
+      "CreatePairingCodeRequest": {
+        "description": "CreatePairingCodeRequest creates a one-time pairing session via POST /v1/pairing/codes.",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "transport_hint": {
+            "type": "string"
+          },
+          "ttl_seconds": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "DeviceListResponse": {
+        "description": "DeviceListResponse is returned by GET /v1/devices.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DeviceView"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "DeviceView": {
+        "description": "DeviceView exposes paired device metadata without token hashes or secrets.",
+        "properties": {
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "host_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_ip": {
+            "type": "string"
+          },
+          "last_seen_at": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          },
+          "revoked_at": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "token_prefix": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "EmptyResponse": {
+        "description": "EmptyResponse represents an empty HTTP 204 No Content response.",
+        "properties": {},
+        "type": "object"
+      },
       "GetBotResponse": {
         "description": "GetBotResponse returns a single Bot summary.",
         "properties": {
           "bot": {
             "$ref": "#/components/schemas/BotSummary"
+          }
+        },
+        "type": "object"
+      },
+      "HealthResponse": {
+        "description": "HealthResponse is returned by GET /v1/health.",
+        "properties": {
+          "active_runs": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "api_schema_version": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "connectors_connected": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "db_ok": {
+            "type": "boolean"
+          },
+          "desktop_host_online": {
+            "type": "boolean"
+          },
+          "draining": {
+            "type": "boolean"
+          },
+          "observability": {
+            "$ref": "#/components/schemas/BootstrapObservabilitySummary"
+          },
+          "server_time": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -91,6 +657,123 @@
           }
         },
         "type": "object"
+      },
+      "PairingCodeResponse": {
+        "description": "PairingCodeResponse is returned by POST /v1/pairing/codes.",
+        "properties": {
+          "code_preview": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "pair_id": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "transport_hint": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PairingExchangeRequest": {
+        "description": "PairingExchangeRequest exchanges a one-time pairing code for a device token and Ed25519 challenge proof.",
+        "properties": {
+          "challenge": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "device_name": {
+            "type": "string"
+          },
+          "host_id": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PairingExchangeResponse": {
+        "description": "PairingExchangeResponse is returned by POST /v1/pairing/exchange.",
+        "properties": {
+          "challenge_signature": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "device_token": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "server_fingerprint": {
+            "type": "string"
+          },
+          "server_id": {
+            "type": "string"
+          },
+          "server_name": {
+            "type": "string"
+          },
+          "server_public_key": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RenameDeviceRequest": {
+        "description": "RenameDeviceRequest updates a paired device display name via PATCH /v1/devices/:device_id.",
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StreamEventsResponse": {
+        "description": "StreamEventsResponse represents the text/event-stream response body of GET /v1/events/stream.",
+        "properties": {},
+        "type": "object"
+      },
+      "StreamTicketResponse": {
+        "description": "StreamTicketResponse is returned by POST /v1/auth/stream-ticket.",
+        "properties": {
+          "expires_at": {
+            "type": "string"
+          },
+          "ticket": {
+            "type": "string"
+          },
+          "ttl_seconds": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "type": "object"
       }
     }
   },
@@ -100,6 +783,55 @@
   },
   "openapi": "3.0.3",
   "paths": {
+    "/v1/auth/stream-ticket": {
+      "post": {
+        "operationId": "AuthControlPlaneService_IssueStreamTicket",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "channel",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StreamTicketResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AuthControlPlaneService"
+        ]
+      }
+    },
+    "/v1/bootstrap": {
+      "get": {
+        "operationId": "AuthControlPlaneService_GetBootstrap",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BootstrapResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AuthControlPlaneService"
+        ]
+      }
+    },
     "/v1/bots": {
       "get": {
         "operationId": "BotService_ListBots",
@@ -201,10 +933,352 @@
           "BotService"
         ]
       }
+    },
+    "/v1/devices": {
+      "get": {
+        "operationId": "AuthControlPlaneService_ListDevices",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_revoked",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AuthControlPlaneService"
+        ]
+      }
+    },
+    "/v1/devices/{device_id}": {
+      "delete": {
+        "operationId": "AuthControlPlaneService_RevokeDevice",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AuthControlPlaneService"
+        ]
+      },
+      "patch": {
+        "operationId": "AuthControlPlaneService_RenameDevice",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameDeviceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AuthControlPlaneService"
+        ]
+      }
+    },
+    "/v1/events/changes": {
+      "get": {
+        "operationId": "AuthControlPlaneService_ListChanges",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeEventsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AuthControlPlaneService"
+        ]
+      }
+    },
+    "/v1/events/stream": {
+      "get": {
+        "operationId": "AuthControlPlaneService_StreamEvents",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "ticket",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "last_event_id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StreamEventsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AuthControlPlaneService"
+        ]
+      }
+    },
+    "/v1/health": {
+      "get": {
+        "operationId": "AuthControlPlaneService_GetHealth",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AuthControlPlaneService"
+        ]
+      }
+    },
+    "/v1/pairing/codes": {
+      "post": {
+        "operationId": "AuthControlPlaneService_CreatePairingCode",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePairingCodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingCodeResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AuthControlPlaneService"
+        ]
+      }
+    },
+    "/v1/pairing/codes/{pair_id}": {
+      "delete": {
+        "operationId": "AuthControlPlaneService_RevokePairingCode",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pair_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AuthControlPlaneService"
+        ]
+      }
+    },
+    "/v1/pairing/exchange": {
+      "post": {
+        "operationId": "AuthControlPlaneService_ExchangePairingCode",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingExchangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingExchangeResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AuthControlPlaneService"
+        ]
+      }
+    },
+    "/v1/settings": {
+      "get": {
+        "operationId": "AuthControlPlaneService_GetSettings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppSettingsView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AuthControlPlaneService"
+        ]
+      },
+      "patch": {
+        "operationId": "AuthControlPlaneService_PatchSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppSettingsPatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppSettingsView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AuthControlPlaneService"
+        ]
+      }
     }
   },
   "tags": [
     {
+      "description": "AuthControlPlaneService exposes the 13 M1-A public control-plane routes for\n health, bootstrap, stream tickets, paired devices, Ed25519 pairing, global\n change events, and global settings.",
+      "name": "AuthControlPlaneService"
+    },
+    {
+      "description": "BotService exposes public Bot management endpoints under /v1/bots.",
       "name": "BotService"
     }
   ]

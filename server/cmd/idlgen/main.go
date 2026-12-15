@@ -22,9 +22,10 @@ import (
 )
 
 const (
-	extFieldQuery = 50102
-	extFieldBody  = 50105
-	extFieldPath  = 50106
+	extFieldQuery  = 50102
+	extFieldHeader = 50103
+	extFieldBody   = 50105
+	extFieldPath   = 50106
 
 	extMethodGet    = 50201
 	extMethodPost   = 50202
@@ -234,6 +235,11 @@ func generatePublicOpenAPI(repoRoot, idlDir, thirdPartyDir string, publicProtos 
 	if err := yaml.Unmarshal(rawYAML, &doc); err != nil {
 		return fmt.Errorf("parse generated openapi.yaml: %w", err)
 	}
+	publicFDS, err := loadFileDescriptorSet(idlDir, thirdPartyDir, publicProtos)
+	if err != nil {
+		return err
+	}
+	stripNonBodyFieldsFromOpenAPISchemas(doc, publicFDS)
 	if err := validatePublicOpenAPIDoc(doc); err != nil {
 		return err
 	}
@@ -290,6 +296,7 @@ type cliField struct {
 	GoType    string
 	IsInt     bool
 	IsBool    bool
+	IsNonBody bool
 }
 
 type cliMessage struct {
@@ -297,10 +304,10 @@ type cliMessage struct {
 	Fields []cliField
 }
 
-func generateCLIClient(repoRoot, idlDir, thirdPartyDir string, protos []string) error {
+func loadFileDescriptorSet(idlDir, thirdPartyDir string, protos []string) (*descriptorpb.FileDescriptorSet, error) {
 	tmpFile, err := os.CreateTemp("", "ello-fds-*.pb")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	fdsPath := tmpFile.Name()
 	_ = tmpFile.Close()
@@ -317,26 +324,105 @@ func generateCLIClient(repoRoot, idlDir, thirdPartyDir string, protos []string) 
 	for _, p := range protos {
 		rel, err := filepath.Rel(idlDir, p)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		args = append(args, filepath.ToSlash(rel))
 	}
 	cmd := exec.Command("protoc", args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("protoc descriptor_set_out failed: %w\n%s", err, string(out))
+		return nil, fmt.Errorf("protoc descriptor_set_out failed: %w\n%s", err, string(out))
 	}
 
 	raw, err := os.ReadFile(fdsPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var fds descriptorpb.FileDescriptorSet
 	if err := proto.Unmarshal(raw, &fds); err != nil {
+		return nil, err
+	}
+	return &fds, nil
+}
+
+func isNonBodyField(opts *descriptorpb.FieldOptions) bool {
+	return readStringExt(opts, extFieldPath) != "" ||
+		readStringExt(opts, extFieldQuery) != "" ||
+		readStringExt(opts, extFieldHeader) != ""
+}
+
+func collectNonBodyFieldsByMessage(fds *descriptorpb.FileDescriptorSet) map[string]map[string]struct{} {
+	result := make(map[string]map[string]struct{})
+	for _, f := range fds.GetFile() {
+		if !strings.HasPrefix(f.GetPackage(), "ello.") {
+			continue
+		}
+		for _, m := range f.GetMessageType() {
+			for _, fld := range m.GetField() {
+				if !isNonBodyField(fld.GetOptions()) {
+					continue
+				}
+				if result[m.GetName()] == nil {
+					result[m.GetName()] = make(map[string]struct{})
+				}
+				result[m.GetName()][fld.GetName()] = struct{}{}
+			}
+		}
+	}
+	return result
+}
+
+func stripNonBodyFieldsFromOpenAPISchemas(doc map[string]any, fds *descriptorpb.FileDescriptorSet) {
+	components, ok := doc["components"].(map[string]any)
+	if !ok {
+		return
+	}
+	schemas, ok := components["schemas"].(map[string]any)
+	if !ok {
+		return
+	}
+	for msgName, nonBody := range collectNonBodyFieldsByMessage(fds) {
+		schema, ok := schemas[msgName].(map[string]any)
+		if !ok {
+			continue
+		}
+		stripFieldsFromSchema(schema, nonBody)
+	}
+}
+
+func stripFieldsFromSchema(schema map[string]any, nonBody map[string]struct{}) {
+	if props, ok := schema["properties"].(map[string]any); ok {
+		for fieldName := range nonBody {
+			delete(props, fieldName)
+		}
+	}
+	reqList, ok := schema["required"].([]any)
+	if !ok {
+		return
+	}
+	filtered := make([]any, 0, len(reqList))
+	for _, item := range reqList {
+		if name, isStr := item.(string); isStr {
+			if _, drop := nonBody[name]; drop {
+				continue
+			}
+		}
+		filtered = append(filtered, item)
+	}
+	if len(filtered) == 0 {
+		delete(schema, "required")
+	} else {
+		schema["required"] = filtered
+	}
+}
+
+func generateCLIClient(repoRoot, idlDir, thirdPartyDir string, protos []string) error {
+	fds, err := loadFileDescriptorSet(idlDir, thirdPartyDir, protos)
+	if err != nil {
 		return err
 	}
 
-	messages, methods, err := extractCLISchema(&fds)
+	messages, methods, err := extractCLISchema(fds)
 	if err != nil {
 		return err
 	}
@@ -463,11 +549,12 @@ func toCLIField(f *descriptorpb.FieldDescriptorProto, msgByFullName map[string]*
 	goName := camelCase(f.GetName())
 	goType, isInt, isBool := protoToGoType(f, msgByFullName)
 	return cliField{
-		GoName:   goName,
-		JSONName: f.GetName(),
-		GoType:   goType,
-		IsInt:    isInt,
-		IsBool:   isBool,
+		GoName:    goName,
+		JSONName:  f.GetName(),
+		GoType:    goType,
+		IsInt:     isInt,
+		IsBool:    isBool,
+		IsNonBody: isNonBodyField(f.GetOptions()),
 	}
 }
 
@@ -673,6 +760,10 @@ func writeCLIMessage(b *strings.Builder, msg cliMessage) {
 	fmt.Fprintf(b, "// %s is an IDL-generated DTO for the Ello CLI.\n", msg.GoName)
 	fmt.Fprintf(b, "type %s struct {\n", msg.GoName)
 	for _, f := range msg.Fields {
+		if f.IsNonBody {
+			fmt.Fprintf(b, "\t%s %s `json:\"-\"`\n", f.GoName, f.GoType)
+			continue
+		}
 		fmt.Fprintf(b, "\t%s %s `json:\"%s,omitempty\"`\n", f.GoName, f.GoType, f.JSONName)
 	}
 	b.WriteString("}\n\n")

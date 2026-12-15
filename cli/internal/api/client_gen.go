@@ -12,6 +12,43 @@ import (
 	"github.com/LunaY77/ello/cli/internal/transport"
 )
 
+// AppSettingsPatchRequest is an IDL-generated DTO for the Ello CLI.
+type AppSettingsPatchRequest struct {
+	ExpectedRevision                  int32  `json:"expected_revision,omitempty"`
+	ContinueThreadsAfterRestart       bool   `json:"continue_threads_after_restart,omitempty"`
+	GhostSuggestionsEnabled           bool   `json:"ghost_suggestions_enabled,omitempty"`
+	SuppressNotificationsWhileFocused bool   `json:"suppress_notifications_while_focused,omitempty"`
+	DefaultDeliveryMode               string `json:"default_delivery_mode,omitempty"`
+	NoiseReductionMode                string `json:"noise_reduction_mode,omitempty"`
+	KeepAwake                         bool   `json:"keep_awake,omitempty"`
+	QuitHold                          bool   `json:"quit_hold,omitempty"`
+	StripAgentCoauthors               bool   `json:"strip_agent_coauthors,omitempty"`
+	FallbackModel                     string `json:"fallback_model,omitempty"`
+	DefaultPermissionMode             string `json:"default_permission_mode,omitempty"`
+	MaxGlobalRuns                     int32  `json:"max_global_runs,omitempty"`
+	MaxRunsPerBot                     int32  `json:"max_runs_per_bot,omitempty"`
+	MaxBackgroundRuns                 int32  `json:"max_background_runs,omitempty"`
+}
+
+// AppSettingsView is an IDL-generated DTO for the Ello CLI.
+type AppSettingsView struct {
+	ContinueThreadsAfterRestart       bool   `json:"continue_threads_after_restart,omitempty"`
+	GhostSuggestionsEnabled           bool   `json:"ghost_suggestions_enabled,omitempty"`
+	SuppressNotificationsWhileFocused bool   `json:"suppress_notifications_while_focused,omitempty"`
+	DefaultDeliveryMode               string `json:"default_delivery_mode,omitempty"`
+	NoiseReductionMode                string `json:"noise_reduction_mode,omitempty"`
+	KeepAwake                         bool   `json:"keep_awake,omitempty"`
+	QuitHold                          bool   `json:"quit_hold,omitempty"`
+	StripAgentCoauthors               bool   `json:"strip_agent_coauthors,omitempty"`
+	FallbackModel                     string `json:"fallback_model,omitempty"`
+	DefaultPermissionMode             string `json:"default_permission_mode,omitempty"`
+	MaxGlobalRuns                     int32  `json:"max_global_runs,omitempty"`
+	MaxRunsPerBot                     int32  `json:"max_runs_per_bot,omitempty"`
+	MaxBackgroundRuns                 int32  `json:"max_background_runs,omitempty"`
+	Revision                          int32  `json:"revision,omitempty"`
+	UpdatedAt                         string `json:"updated_at,omitempty"`
+}
+
 // AskUserRequest is an IDL-generated DTO for the Ello CLI.
 type AskUserRequest struct {
 	Question string   `json:"question,omitempty"`
@@ -22,6 +59,100 @@ type AskUserRequest struct {
 type AskUserResponse struct {
 	InboxItemId string `json:"inbox_item_id,omitempty"`
 	Status      string `json:"status,omitempty"`
+}
+
+// BootstrapBotSummary is an IDL-generated DTO for the Ello CLI.
+type BootstrapBotSummary struct {
+	Id                 string `json:"id,omitempty"`
+	Name               string `json:"name,omitempty"`
+	Role               string `json:"role,omitempty"`
+	Icon               string `json:"icon,omitempty"`
+	Color              string `json:"color,omitempty"`
+	Enabled            bool   `json:"enabled,omitempty"`
+	Paused             bool   `json:"paused,omitempty"`
+	Muted              bool   `json:"muted,omitempty"`
+	DefaultHarnessId   string `json:"default_harness_id,omitempty"`
+	DefaultModel       string `json:"default_model,omitempty"`
+	ActiveRunCount     int32  `json:"active_run_count,omitempty"`
+	PendingInboxCount  int32  `json:"pending_inbox_count,omitempty"`
+	UnreadSessionCount int32  `json:"unread_session_count,omitempty"`
+	FolderId           string `json:"folder_id,omitempty"`
+	FolderPosition     int32  `json:"folder_position,omitempty"`
+	Revision           int32  `json:"revision,omitempty"`
+}
+
+// BootstrapHarnessSummary is an IDL-generated DTO for the Ello CLI.
+type BootstrapHarnessSummary struct {
+	HarnessId        string `json:"harness_id,omitempty"`
+	Installed        bool   `json:"installed,omitempty"`
+	Healthy          bool   `json:"healthy,omitempty"`
+	CliVersion       string `json:"cli_version,omitempty"`
+	UpgradeAvailable bool   `json:"upgrade_available,omitempty"`
+	ModelCount       int32  `json:"model_count,omitempty"`
+}
+
+// BootstrapObservabilitySummary is an IDL-generated DTO for the Ello CLI.
+type BootstrapObservabilitySummary struct {
+	Enabled            bool   `json:"enabled,omitempty"`
+	Exporter           string `json:"exporter,omitempty"`
+	ContentPolicy      string `json:"content_policy,omitempty"`
+	LangfuseConfigured bool   `json:"langfuse_configured,omitempty"`
+	LangfuseBaseUrl    string `json:"langfuse_base_url,omitempty"`
+	TraceUrlTemplate   string `json:"trace_url_template,omitempty"`
+	ExportedSpans      int32  `json:"exported_spans,omitempty"`
+	FailedExports      int32  `json:"failed_exports,omitempty"`
+}
+
+// BootstrapProjectSummary is an IDL-generated DTO for the Ello CLI.
+type BootstrapProjectSummary struct {
+	Id            string                     `json:"id,omitempty"`
+	Name          string                     `json:"name,omitempty"`
+	RootPath      string                     `json:"root_path,omitempty"`
+	IsGitRepo     bool                       `json:"is_git_repo,omitempty"`
+	DefaultBranch string                     `json:"default_branch,omitempty"`
+	DefaultBotId  string                     `json:"default_bot_id,omitempty"`
+	Revision      int32                      `json:"revision,omitempty"`
+	Worktrees     []BootstrapWorktreeSummary `json:"worktrees,omitempty"`
+}
+
+// BootstrapResponse is an IDL-generated DTO for the Ello CLI.
+type BootstrapResponse struct {
+	ApiSchemaVersion  int32                          `json:"api_schema_version,omitempty"`
+	ServerTime        string                         `json:"server_time,omitempty"`
+	LatestChangeSeq   int32                          `json:"latest_change_seq,omitempty"`
+	Bots              []BootstrapBotSummary          `json:"bots,omitempty"`
+	BotFolders        []BotFolderView                `json:"bot_folders,omitempty"`
+	Projects          []BootstrapProjectSummary      `json:"projects,omitempty"`
+	InboxPendingCount int32                          `json:"inbox_pending_count,omitempty"`
+	Settings          *AppSettingsView               `json:"settings,omitempty"`
+	Harnesses         []BootstrapHarnessSummary      `json:"harnesses,omitempty"`
+	Observability     *BootstrapObservabilitySummary `json:"observability,omitempty"`
+}
+
+// BootstrapWorktreeSummary is an IDL-generated DTO for the Ello CLI.
+type BootstrapWorktreeSummary struct {
+	Id           string `json:"id,omitempty"`
+	ProjectId    string `json:"project_id,omitempty"`
+	Name         string `json:"name,omitempty"`
+	DisplayName  string `json:"display_name,omitempty"`
+	Emoji        string `json:"emoji,omitempty"`
+	Branch       string `json:"branch,omitempty"`
+	Path         string `json:"path,omitempty"`
+	IsPrimary    bool   `json:"is_primary,omitempty"`
+	OwnerBotId   string `json:"owner_bot_id,omitempty"`
+	KanbanStatus string `json:"kanban_status,omitempty"`
+	SleepState   string `json:"sleep_state,omitempty"`
+	Revision     int32  `json:"revision,omitempty"`
+}
+
+// BotFolderView is an IDL-generated DTO for the Ello CLI.
+type BotFolderView struct {
+	Id        string `json:"id,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Position  int32  `json:"position,omitempty"`
+	Revision  int32  `json:"revision,omitempty"`
+	CreatedAt string `json:"created_at,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
 // BotSummary is an IDL-generated DTO for the Ello CLI.
@@ -35,6 +166,26 @@ type BotSummary struct {
 	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
+// ChangeEventItem is an IDL-generated DTO for the Ello CLI.
+type ChangeEventItem struct {
+	Seq       int32             `json:"seq,omitempty"`
+	Entity    string            `json:"entity,omitempty"`
+	Action    string            `json:"action,omitempty"`
+	EntityId  string            `json:"entity_id,omitempty"`
+	Scope     map[string]string `json:"scope,omitempty"`
+	Revision  int32             `json:"revision,omitempty"`
+	Patch     map[string]string `json:"patch,omitempty"`
+	CreatedAt string            `json:"created_at,omitempty"`
+}
+
+// ChangeEventsResponse is an IDL-generated DTO for the Ello CLI.
+type ChangeEventsResponse struct {
+	Items          []ChangeEventItem `json:"items,omitempty"`
+	LatestSeq      int32             `json:"latest_seq,omitempty"`
+	HasMore        bool              `json:"has_more,omitempty"`
+	ResyncRequired bool              `json:"resync_required,omitempty"`
+}
+
 // CreateBotRequest is an IDL-generated DTO for the Ello CLI.
 type CreateBotRequest struct {
 	Name     string `json:"name,omitempty"`
@@ -45,6 +196,41 @@ type CreateBotRequest struct {
 // CreateBotResponse is an IDL-generated DTO for the Ello CLI.
 type CreateBotResponse struct {
 	Bot *BotSummary `json:"bot,omitempty"`
+}
+
+// CreatePairingCodeRequest is an IDL-generated DTO for the Ello CLI.
+type CreatePairingCodeRequest struct {
+	Role          string `json:"role,omitempty"`
+	Label         string `json:"label,omitempty"`
+	TtlSeconds    int32  `json:"ttl_seconds,omitempty"`
+	TransportHint string `json:"transport_hint,omitempty"`
+}
+
+// DeviceListResponse is an IDL-generated DTO for the Ello CLI.
+type DeviceListResponse struct {
+	Items []DeviceView `json:"items,omitempty"`
+}
+
+// DeviceView is an IDL-generated DTO for the Ello CLI.
+type DeviceView struct {
+	Id           string   `json:"id,omitempty"`
+	Name         string   `json:"name,omitempty"`
+	Role         string   `json:"role,omitempty"`
+	Scopes       []string `json:"scopes,omitempty"`
+	TokenPrefix  string   `json:"token_prefix,omitempty"`
+	Platform     string   `json:"platform,omitempty"`
+	PublicKey    string   `json:"public_key,omitempty"`
+	HostId       string   `json:"host_id,omitempty"`
+	Online       bool     `json:"online,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
+	CreatedAt    string   `json:"created_at,omitempty"`
+	LastSeenAt   string   `json:"last_seen_at,omitempty"`
+	RevokedAt    string   `json:"revoked_at,omitempty"`
+	LastIp       string   `json:"last_ip,omitempty"`
+}
+
+// EmptyResponse is an IDL-generated DTO for the Ello CLI.
+type EmptyResponse struct {
 }
 
 // ErrorDetail is an IDL-generated DTO for the Ello CLI.
@@ -60,9 +246,13 @@ type ErrorResponse struct {
 	Error *ErrorDetail `json:"error,omitempty"`
 }
 
+// GetBootstrapRequest is an IDL-generated DTO for the Ello CLI.
+type GetBootstrapRequest struct {
+}
+
 // GetBotRequest is an IDL-generated DTO for the Ello CLI.
 type GetBotRequest struct {
-	BotId string `json:"bot_id,omitempty"`
+	BotId string `json:"-"`
 }
 
 // GetBotResponse is an IDL-generated DTO for the Ello CLI.
@@ -70,17 +260,55 @@ type GetBotResponse struct {
 	Bot *BotSummary `json:"bot,omitempty"`
 }
 
+// GetHealthRequest is an IDL-generated DTO for the Ello CLI.
+type GetHealthRequest struct {
+}
+
+// GetSettingsRequest is an IDL-generated DTO for the Ello CLI.
+type GetSettingsRequest struct {
+}
+
+// HealthResponse is an IDL-generated DTO for the Ello CLI.
+type HealthResponse struct {
+	Status              string                         `json:"status,omitempty"`
+	ApiSchemaVersion    int32                          `json:"api_schema_version,omitempty"`
+	Version             string                         `json:"version,omitempty"`
+	ServerTime          string                         `json:"server_time,omitempty"`
+	Draining            bool                           `json:"draining,omitempty"`
+	DbOk                bool                           `json:"db_ok,omitempty"`
+	ActiveRuns          int32                          `json:"active_runs,omitempty"`
+	ConnectorsConnected int32                          `json:"connectors_connected,omitempty"`
+	DesktopHostOnline   bool                           `json:"desktop_host_online,omitempty"`
+	Observability       *BootstrapObservabilitySummary `json:"observability,omitempty"`
+}
+
+// IssueStreamTicketRequest is an IDL-generated DTO for the Ello CLI.
+type IssueStreamTicketRequest struct {
+	Channel string `json:"-"`
+}
+
 // ListBotsRequest is an IDL-generated DTO for the Ello CLI.
 type ListBotsRequest struct {
-	FolderId string `json:"folder_id,omitempty"`
-	Cursor   string `json:"cursor,omitempty"`
-	Limit    int32  `json:"limit,omitempty"`
+	FolderId string `json:"-"`
+	Cursor   string `json:"-"`
+	Limit    int32  `json:"-"`
 }
 
 // ListBotsResponse is an IDL-generated DTO for the Ello CLI.
 type ListBotsResponse struct {
 	Items []BotSummary `json:"items,omitempty"`
 	Page  *PageMeta    `json:"page,omitempty"`
+}
+
+// ListChangesRequest is an IDL-generated DTO for the Ello CLI.
+type ListChangesRequest struct {
+	After int32 `json:"-"`
+	Limit int32 `json:"-"`
+}
+
+// ListDevicesRequest is an IDL-generated DTO for the Ello CLI.
+type ListDevicesRequest struct {
+	IncludeRevoked bool `json:"-"`
 }
 
 // MemoryHit is an IDL-generated DTO for the Ello CLI.
@@ -106,6 +334,74 @@ type PageMeta struct {
 	NextCursor string `json:"next_cursor,omitempty"`
 	HasMore    bool   `json:"has_more,omitempty"`
 	Total      int32  `json:"total,omitempty"`
+}
+
+// PairingCodeResponse is an IDL-generated DTO for the Ello CLI.
+type PairingCodeResponse struct {
+	PairId        string `json:"pair_id,omitempty"`
+	Uri           string `json:"uri,omitempty"`
+	CodePreview   string `json:"code_preview,omitempty"`
+	Role          string `json:"role,omitempty"`
+	Label         string `json:"label,omitempty"`
+	TransportHint string `json:"transport_hint,omitempty"`
+	ExpiresAt     string `json:"expires_at,omitempty"`
+}
+
+// PairingExchangeRequest is an IDL-generated DTO for the Ello CLI.
+type PairingExchangeRequest struct {
+	Code       string `json:"code,omitempty"`
+	Challenge  string `json:"challenge,omitempty"`
+	DeviceName string `json:"device_name,omitempty"`
+	Platform   string `json:"platform,omitempty"`
+	HostId     string `json:"host_id,omitempty"`
+	PublicKey  string `json:"public_key,omitempty"`
+}
+
+// PairingExchangeResponse is an IDL-generated DTO for the Ello CLI.
+type PairingExchangeResponse struct {
+	DeviceId           string   `json:"device_id,omitempty"`
+	DeviceToken        string   `json:"device_token,omitempty"`
+	Role               string   `json:"role,omitempty"`
+	Scopes             []string `json:"scopes,omitempty"`
+	ServerId           string   `json:"server_id,omitempty"`
+	ServerName         string   `json:"server_name,omitempty"`
+	ServerPublicKey    string   `json:"server_public_key,omitempty"`
+	ServerFingerprint  string   `json:"server_fingerprint,omitempty"`
+	ChallengeSignature string   `json:"challenge_signature,omitempty"`
+}
+
+// RenameDeviceRequest is an IDL-generated DTO for the Ello CLI.
+type RenameDeviceRequest struct {
+	DeviceId string `json:"-"`
+	Name     string `json:"name,omitempty"`
+}
+
+// RevokeDeviceRequest is an IDL-generated DTO for the Ello CLI.
+type RevokeDeviceRequest struct {
+	DeviceId string `json:"-"`
+}
+
+// RevokePairingCodeRequest is an IDL-generated DTO for the Ello CLI.
+type RevokePairingCodeRequest struct {
+	PairId string `json:"-"`
+}
+
+// StreamEventsRequest is an IDL-generated DTO for the Ello CLI.
+type StreamEventsRequest struct {
+	After       int32  `json:"-"`
+	Ticket      string `json:"-"`
+	LastEventId string `json:"-"`
+}
+
+// StreamEventsResponse is an IDL-generated DTO for the Ello CLI.
+type StreamEventsResponse struct {
+}
+
+// StreamTicketResponse is an IDL-generated DTO for the Ello CLI.
+type StreamTicketResponse struct {
+	Ticket     string  `json:"ticket,omitempty"`
+	ExpiresAt  string  `json:"expires_at,omitempty"`
+	TtlSeconds float64 `json:"ttl_seconds,omitempty"`
 }
 
 // Client invokes Ello public and internal HTTP/UDS endpoints using pure stdlib.
@@ -166,6 +462,48 @@ func (c *Client) CreateBot(ctx context.Context, req *CreateBotRequest) (*CreateB
 	return &resp, nil
 }
 
+// CreatePairingCode calls POST /v1/pairing/codes.
+func (c *Client) CreatePairingCode(ctx context.Context, req *CreatePairingCodeRequest) (*PairingCodeResponse, error) {
+	routePath := "/v1/pairing/codes"
+	var query url.Values
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp PairingCodeResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("CreatePairingCode: %w", err)
+	}
+	return &resp, nil
+}
+
+// ExchangePairingCode calls POST /v1/pairing/exchange.
+func (c *Client) ExchangePairingCode(ctx context.Context, req *PairingExchangeRequest) (*PairingExchangeResponse, error) {
+	routePath := "/v1/pairing/exchange"
+	var query url.Values
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp PairingExchangeResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("ExchangePairingCode: %w", err)
+	}
+	return &resp, nil
+}
+
+// GetBootstrap calls GET /v1/bootstrap.
+func (c *Client) GetBootstrap(ctx context.Context, req *GetBootstrapRequest) (*BootstrapResponse, error) {
+	routePath := "/v1/bootstrap"
+	var query url.Values
+	var body any
+	var resp BootstrapResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GetBootstrap: %w", err)
+	}
+	return &resp, nil
+}
+
 // GetBot calls GET /v1/bots/:bot_id.
 func (c *Client) GetBot(ctx context.Context, req *GetBotRequest) (*GetBotResponse, error) {
 	routePath := "/v1/bots/:bot_id"
@@ -183,6 +521,48 @@ func (c *Client) GetBot(ctx context.Context, req *GetBotRequest) (*GetBotRespons
 	var resp GetBotResponse
 	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("GetBot: %w", err)
+	}
+	return &resp, nil
+}
+
+// GetHealth calls GET /v1/health.
+func (c *Client) GetHealth(ctx context.Context, req *GetHealthRequest) (*HealthResponse, error) {
+	routePath := "/v1/health"
+	var query url.Values
+	var body any
+	var resp HealthResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GetHealth: %w", err)
+	}
+	return &resp, nil
+}
+
+// GetSettings calls GET /v1/settings.
+func (c *Client) GetSettings(ctx context.Context, req *GetSettingsRequest) (*AppSettingsView, error) {
+	routePath := "/v1/settings"
+	var query url.Values
+	var body any
+	var resp AppSettingsView
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GetSettings: %w", err)
+	}
+	return &resp, nil
+}
+
+// IssueStreamTicket calls POST /v1/auth/stream-ticket.
+func (c *Client) IssueStreamTicket(ctx context.Context, req *IssueStreamTicketRequest) (*StreamTicketResponse, error) {
+	routePath := "/v1/auth/stream-ticket"
+	var query url.Values
+	if req != nil {
+		query = make(url.Values)
+		if req.Channel != "" {
+			query.Set("channel", req.Channel)
+		}
+	}
+	var body any
+	var resp StreamTicketResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("IssueStreamTicket: %w", err)
 	}
 	return &resp, nil
 }
@@ -211,6 +591,126 @@ func (c *Client) ListBots(ctx context.Context, req *ListBotsRequest) (*ListBotsR
 	return &resp, nil
 }
 
+// ListChanges calls GET /v1/events/changes.
+func (c *Client) ListChanges(ctx context.Context, req *ListChangesRequest) (*ChangeEventsResponse, error) {
+	routePath := "/v1/events/changes"
+	var query url.Values
+	if req != nil {
+		query = make(url.Values)
+		if req.After != 0 {
+			query.Set("after", strconv.FormatInt(int64(req.After), 10))
+		}
+		if req.Limit != 0 {
+			query.Set("limit", strconv.FormatInt(int64(req.Limit), 10))
+		}
+	}
+	var body any
+	var resp ChangeEventsResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("ListChanges: %w", err)
+	}
+	return &resp, nil
+}
+
+// ListDevices calls GET /v1/devices.
+func (c *Client) ListDevices(ctx context.Context, req *ListDevicesRequest) (*DeviceListResponse, error) {
+	routePath := "/v1/devices"
+	var query url.Values
+	if req != nil {
+		query = make(url.Values)
+		if req.IncludeRevoked {
+			query.Set("include_revoked", "true")
+		}
+	}
+	var body any
+	var resp DeviceListResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("ListDevices: %w", err)
+	}
+	return &resp, nil
+}
+
+// PatchSettings calls PATCH /v1/settings.
+func (c *Client) PatchSettings(ctx context.Context, req *AppSettingsPatchRequest) (*AppSettingsView, error) {
+	routePath := "/v1/settings"
+	var query url.Values
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp AppSettingsView
+	if err := c.tr.DoJSON(ctx, "PATCH", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("PatchSettings: %w", err)
+	}
+	return &resp, nil
+}
+
+// RenameDevice calls PATCH /v1/devices/:device_id.
+func (c *Client) RenameDevice(ctx context.Context, req *RenameDeviceRequest) (*DeviceView, error) {
+	routePath := "/v1/devices/:device_id"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("RenameDevice: request with required path parameters is nil")
+	}
+	encodedDeviceId, err := encodePathParam("device_id", req.DeviceId)
+	if err != nil {
+		return nil, fmt.Errorf("RenameDevice: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":device_id", encodedDeviceId)
+	routePath = strings.ReplaceAll(routePath, "{device_id}", encodedDeviceId)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp DeviceView
+	if err := c.tr.DoJSON(ctx, "PATCH", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("RenameDevice: %w", err)
+	}
+	return &resp, nil
+}
+
+// RevokeDevice calls DELETE /v1/devices/:device_id.
+func (c *Client) RevokeDevice(ctx context.Context, req *RevokeDeviceRequest) (*EmptyResponse, error) {
+	routePath := "/v1/devices/:device_id"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("RevokeDevice: request with required path parameters is nil")
+	}
+	encodedDeviceId, err := encodePathParam("device_id", req.DeviceId)
+	if err != nil {
+		return nil, fmt.Errorf("RevokeDevice: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":device_id", encodedDeviceId)
+	routePath = strings.ReplaceAll(routePath, "{device_id}", encodedDeviceId)
+	var body any
+	var resp EmptyResponse
+	if err := c.tr.DoJSON(ctx, "DELETE", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("RevokeDevice: %w", err)
+	}
+	return &resp, nil
+}
+
+// RevokePairingCode calls DELETE /v1/pairing/codes/:pair_id.
+func (c *Client) RevokePairingCode(ctx context.Context, req *RevokePairingCodeRequest) (*EmptyResponse, error) {
+	routePath := "/v1/pairing/codes/:pair_id"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("RevokePairingCode: request with required path parameters is nil")
+	}
+	encodedPairId, err := encodePathParam("pair_id", req.PairId)
+	if err != nil {
+		return nil, fmt.Errorf("RevokePairingCode: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":pair_id", encodedPairId)
+	routePath = strings.ReplaceAll(routePath, "{pair_id}", encodedPairId)
+	var body any
+	var resp EmptyResponse
+	if err := c.tr.DoJSON(ctx, "DELETE", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("RevokePairingCode: %w", err)
+	}
+	return &resp, nil
+}
+
 // SearchMemory calls POST /internal/v1/memory/search.
 func (c *Client) SearchMemory(ctx context.Context, req *MemorySearchRequest) (*MemorySearchResponse, error) {
 	routePath := "/internal/v1/memory/search"
@@ -222,6 +722,27 @@ func (c *Client) SearchMemory(ctx context.Context, req *MemorySearchRequest) (*M
 	var resp MemorySearchResponse
 	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("SearchMemory: %w", err)
+	}
+	return &resp, nil
+}
+
+// StreamEvents calls GET /v1/events/stream.
+func (c *Client) StreamEvents(ctx context.Context, req *StreamEventsRequest) (*StreamEventsResponse, error) {
+	routePath := "/v1/events/stream"
+	var query url.Values
+	if req != nil {
+		query = make(url.Values)
+		if req.After != 0 {
+			query.Set("after", strconv.FormatInt(int64(req.After), 10))
+		}
+		if req.Ticket != "" {
+			query.Set("ticket", req.Ticket)
+		}
+	}
+	var body any
+	var resp StreamEventsResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("StreamEvents: %w", err)
 	}
 	return &resp, nil
 }
