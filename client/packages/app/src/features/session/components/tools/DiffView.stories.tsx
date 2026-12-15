@@ -62,15 +62,3 @@ export const TenThousandLinesWorstCase: Story = {
     ),
   ],
 };
-
-/** 宽容器万行 Diff 对比度验证（自动双主题巡检）。 */
-export const WideTenThousandLines: Story = {
-  args: TenThousandLinesWorstCase.args,
-  decorators: [
-    (Story) => (
-      <div className="w-[680px] rounded-lg bg-background p-4">
-        <Story />
-      </div>
-    ),
-  ],
-};

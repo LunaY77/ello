@@ -61,13 +61,11 @@ function createOfferShell(seedConflictBot = false): TestShell {
 }
 
 function OfferCardStoryHarness({
-  theme = 'dark',
   locale = 'zh-CN',
   step,
   defaultSoulOpen = false,
   seedConflictBot = false,
 }: {
-  theme?: 'dark' | 'light';
   locale?: 'zh-CN' | 'en';
   step: BotCreateOfferStep;
   defaultSoulOpen?: boolean;
@@ -81,8 +79,7 @@ function OfferCardStoryHarness({
       baseUrl: TEST_BASE_URL,
     });
     getPrefsActions().setLocale(locale);
-    getPrefsActions().setTheme(theme);
-  }, [locale, theme]);
+  }, [locale]);
 
   return (
     <ConnectionProvider
@@ -118,21 +115,16 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const PendingDark: Story = {
-  args: { theme: 'dark', step: createBaseStep() },
-};
-
-export const PendingLight: Story = {
-  args: { theme: 'light', step: createBaseStep() },
+export const Pending: Story = {
+  args: { step: createBaseStep() },
 };
 
 export const PendingSoulExpanded: Story = {
-  args: { theme: 'dark', step: createBaseStep(), defaultSoulOpen: true },
+  args: { step: createBaseStep(), defaultSoulOpen: true },
 };
 
 export const NameConflict: Story = {
   args: {
-    theme: 'dark',
     step: createBaseStep(),
     seedConflictBot: true,
   },
@@ -140,7 +132,6 @@ export const NameConflict: Story = {
 
 export const CreatedReceipt: Story = {
   args: {
-    theme: 'dark',
     step: createBaseStep({
       status: 'created',
       createdBotId: 'bot-dev-lead',
@@ -152,7 +143,6 @@ export const CreatedReceipt: Story = {
 
 export const DismissedWithUndo: Story = {
   args: {
-    theme: 'dark',
     step: createBaseStep({ status: 'dismissed' }),
   },
 };

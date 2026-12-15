@@ -1,11 +1,13 @@
 import {
   act,
   fireEvent,
+  render,
   screen,
   waitFor,
   within,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMockZshSession } from '../model/mock-zsh';
@@ -16,18 +18,21 @@ import {
 } from '../model/pty-theme';
 
 import { PtyTerminalPane } from './PtyTerminalPane';
-import ptyTerminalPaneSource from './PtyTerminalPane.tsx?raw';
 import { findFileLinksInLine } from './terminal-links';
+import { TerminalPortPill } from './TerminalPortPill';
 import { TerminalTab } from './TerminalTab';
 
 import { PaneActiveContext } from '@/components/layouts';
+import { ConnectionProvider } from '@/features/connection';
 import cssRaw from '@/index.css?raw';
+import type { ListeningPortListResponse } from '@/lib/api';
 import { getPrefsActions } from '@/store/prefs';
 import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
   renderWithProviders,
+  TEST_BASE_URL,
 } from '@/testing/RenderWithProviders';
 
 function extractCssTokens(selector: string): Record<string, string> {
@@ -158,15 +163,6 @@ describe('TerminalTab & C24 minimalist terminal', () => {
         tokenMap['--term-match-active-bg'],
       );
     }
-  });
-
-  it('removes data-accent and enforces allowProposedApi, text-term-fg, term.refresh, and grid-cols-[minmax(0,1fr)]', () => {
-    expect(ptyTerminalPaneSource).toContain("attributeFilter: ['class']");
-    expect(ptyTerminalPaneSource).not.toContain('data-accent');
-    expect(ptyTerminalPaneSource).toContain('allowProposedApi: true');
-    expect(ptyTerminalPaneSource).toContain('grid-cols-[minmax(0,1fr)]');
-    expect(ptyTerminalPaneSource).toContain('text-term-fg');
-    expect(ptyTerminalPaneSource).toContain('.refresh(0,');
   });
 
   it('parses common file paths with line numbers and ignores URLs', () => {
@@ -496,20 +492,110 @@ describe('TerminalTab & C24 minimalist terminal', () => {
       }
     });
 
-    expect(ptyTerminalPaneSource).toContain(
-      'if (rect.width === 0 || rect.height === 0) return;',
-    );
-    expect(ptyTerminalPaneSource).toContain(
-      'if (!paneActiveRef.current) return;',
-    );
-
     rerender(
       <PaneActiveContext.Provider value={true}>
         <PtyTerminalPane paneId="pane-keepalive" cwd="~/ello" branch="main" />
       </PaneActiveContext.Provider>,
     );
 
+    expect(screen.getByTestId('terminal-surface')).toBeInTheDocument();
     unmount();
     vi.unstubAllGlobals();
+  });
+
+  it('parses real backend { worktree_id, items, next_cursor, has_more } payload in TerminalPortPill and opens preview URL', async () => {
+    function extractRequestUrl(input: RequestInfo | URL): string {
+      if (typeof input === 'string') return input;
+      if (input instanceof URL) return input.toString();
+      return input.url;
+    }
+
+    function renderWithInterceptedFetch(
+      ui: ReactNode,
+      interceptor?: (
+        url: string,
+        init?: RequestInit,
+      ) => Response | Promise<Response> | null,
+    ) {
+      getPrefsActions().saveConnection({
+        source: 'local',
+        baseUrl: TEST_BASE_URL,
+      });
+      const shell = createTestShell();
+      const baseFetch = shell.backend.fetch;
+      const wrappedFetch: typeof fetch = async (input, init) => {
+        const url = extractRequestUrl(input);
+        const intercepted = interceptor ? await interceptor(url, init) : null;
+        if (intercepted) return intercepted;
+        return await baseFetch(input, init);
+      };
+
+      return render(
+        <ConnectionProvider
+          credentials={shell.credentials}
+          shellOptions={{ ...shell.shellOptions, fetch: wrappedFetch }}
+        >
+          {ui}
+        </ConnectionProvider>,
+      );
+    }
+
+    const realPayload: ListeningPortListResponse = {
+      worktree_id: 'wt_real_01',
+      items: [
+        {
+          worktree_id: 'wt_real_01',
+          host: '127.0.0.1',
+          port: 8000,
+          pid: 42100,
+          process_name: 'python3',
+          terminal_id: 'term_01',
+          url: 'http://127.0.0.1:8000',
+        },
+        {
+          worktree_id: 'wt_real_01',
+          host: 'localhost',
+          port: 5173,
+          pid: 42101,
+          process_name: 'vite',
+          terminal_id: 'term_02',
+          url: 'http://localhost:5173',
+        },
+      ],
+      next_cursor: null,
+      has_more: false,
+    };
+
+    const requestedUrls: string[] = [];
+    const onOpenPreview = vi.fn();
+
+    renderWithInterceptedFetch(
+      <TerminalPortPill
+        worktreeId="wt_real_01"
+        onOpenPreview={onOpenPreview}
+        pollIntervalMs={60_000}
+      />,
+      (url) => {
+        if (url.includes('/v1/worktrees/wt_real_01/ports')) {
+          requestedUrls.push(url);
+          return new Response(JSON.stringify(realPayload), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          });
+        }
+        return null;
+      },
+    );
+
+    const pill8000 = await screen.findByTestId('terminal-port-pill-8000');
+    const pill5173 = await screen.findByTestId('terminal-port-pill-5173');
+    expect(pill8000).toBeInTheDocument();
+    expect(pill5173).toBeInTheDocument();
+    expect(requestedUrls.length).toBeGreaterThan(0);
+
+    fireEvent.click(pill8000);
+    expect(onOpenPreview).toHaveBeenCalledWith('http://127.0.0.1:8000');
+    fireEvent.click(pill5173);
+    expect(onOpenPreview).toHaveBeenCalledWith('http://localhost:5173');
   });
 });

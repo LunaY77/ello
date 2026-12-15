@@ -56,14 +56,47 @@ const PAIRS: [string, string, number][] = [
   ),
 ];
 
-describe.each([':root', '.dark'])('token contrast in %s', (selector) => {
-  const palette = tokens(selector);
-  it.each(PAIRS)('%s on %s ≥ %s', (front, back, minimum) => {
-    const fg = palette[front];
-    const bg = palette[back];
-    expect(fg, front).toBeDefined();
-    expect(bg, back).toBeDefined();
-    if (!fg || !bg) throw new Error(`missing palette token: ${front}/${back}`);
-    expect(ratio(fg, bg)).toBeGreaterThanOrEqual(minimum);
+describe('token contrast & security-surface palette', () => {
+  it.each([':root', '.dark'])(
+    'meets WCAG contrast ratios for all token pairs in %s',
+    (selector) => {
+      const palette = tokens(selector);
+      const violations: string[] = [];
+      for (const [front, back, minimum] of PAIRS) {
+        const fg = palette[front];
+        const bg = palette[back];
+        if (!fg || !bg) {
+          violations.push(
+            `${selector}: missing palette token (${front}=${fg ?? 'undefined'}, ${back}=${bg ?? 'undefined'})`,
+          );
+          continue;
+        }
+        const actual = ratio(fg, bg);
+        if (actual < minimum) {
+          violations.push(
+            `${selector}: --${front} (${fg}) on --${back} (${bg}) ratio ${actual.toFixed(2)} < ${minimum}`,
+          );
+        }
+      }
+
+      expect(
+        violations,
+        violations.length > 0
+          ? `Contrast violations in ${selector} (${violations.length}):\n${violations.join('\n')}`
+          : undefined,
+      ).toEqual([]);
+    },
+  );
+
+  it('keeps .security-surface inside @layer components with neutral tokens remapping host semantics', () => {
+    expect(css).toMatch(/@layer components\s*\{[\s\S]*\.security-surface\s*\{/);
+    expect(css).toContain('--sec-code-bg:');
+    expect(css).toContain('--sec-option-bg:');
+    expect(css).toContain('--sec-selected-ring:');
+    expect(css).toContain('--sec-dot-amber:');
+    expect(css).toContain('--sec-shadow:');
+    expect(css).toContain('--muted-foreground: var(--sec-muted);');
+    expect(css).toContain('--warning: var(--sec-warning);');
+    expect(css).toContain('--background: var(--sec-bg);');
   });
 });

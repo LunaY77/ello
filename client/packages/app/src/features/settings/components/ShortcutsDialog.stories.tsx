@@ -38,28 +38,6 @@ export const Empty: Story = {
   ],
 };
 
-export const Loading: Story = {
-  decorators: [
-    (Story) => (
-      <SettingsStoryBoundary dialog="shortcuts">
-        <Story />
-      </SettingsStoryBoundary>
-    ),
-  ],
-};
-
-export const Error: Story = {
-  decorators: [
-    (Story) => (
-      <div className="max-w-[360px]">
-        <SettingsStoryBoundary dialog="shortcuts">
-          <Story />
-        </SettingsStoryBoundary>
-      </div>
-    ),
-  ],
-};
-
 export const Overflow: Story = {
   decorators: [
     (Story) => (

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { actionView, headline, toolLabel } from './action';
+import { actionView, headline, toolLabel, type ActionView } from './action';
 
 describe('actionView', () => {
   it('reads a bash command with background and timeout', () => {
@@ -343,5 +343,294 @@ describe('arguments the renderers do not show are listed, never dropped', () => 
       tool: 'Bash',
       text: '{invalid',
     });
+  });
+});
+
+describe('exhaustive standard vs non-standard parameter matrix (all tools × variants)', () => {
+  type MatrixArgs = Record<string, unknown>;
+  type ParamKind = 'string' | 'int' | 'bool' | 'enum';
+
+  interface MatrixParam {
+    kind: ParamKind;
+    standardValues: unknown[];
+    prop?: string;
+    min?: number;
+    max?: number;
+  }
+
+  interface MatrixSpec {
+    tool: string;
+    bases: MatrixArgs[];
+    params: Record<string, MatrixParam>;
+  }
+
+  const strParam = (key: string, prop?: string): MatrixParam => ({
+    kind: 'string',
+    standardValues: [`v-${key}`],
+    prop,
+  });
+
+  const MATRIX_SPECS: MatrixSpec[] = [
+    {
+      tool: 'bash',
+      bases: [{ command: 'ls' }],
+      params: {
+        command: {
+          kind: 'string',
+          standardValues: ['echo hi'],
+          prop: 'command',
+        },
+        timeout: {
+          kind: 'int',
+          min: 1,
+          max: 600,
+          standardValues: [77, 600],
+          prop: 'timeout',
+        },
+        run_in_background: {
+          kind: 'bool',
+          standardValues: [true, false],
+          prop: 'background',
+        },
+      },
+    },
+    {
+      tool: 'edit',
+      bases: [{ file_path: 'a', old_string: 'b', new_string: 'c' }],
+      params: {
+        file_path: {
+          kind: 'string',
+          standardValues: ['/p/v-file'],
+          prop: 'path',
+        },
+        old_string: {
+          kind: 'string',
+          standardValues: ['v-old'],
+          prop: 'before',
+        },
+        new_string: {
+          kind: 'string',
+          standardValues: ['v-new'],
+          prop: 'after',
+        },
+        replace_all: {
+          kind: 'bool',
+          standardValues: [true, false],
+          prop: 'replaceAll',
+        },
+      },
+    },
+    {
+      tool: 'write',
+      bases: [{ file_path: 'a', content: 'b' }],
+      params: {
+        file_path: {
+          kind: 'string',
+          standardValues: ['/p/v-file'],
+          prop: 'path',
+        },
+        content: {
+          kind: 'string',
+          standardValues: ['v-content'],
+          prop: 'content',
+        },
+      },
+    },
+    {
+      tool: 'send_message',
+      bases: [{ text: 'hi' }],
+      params: {
+        text: { kind: 'string', standardValues: ['v-text'], prop: 'text' },
+      },
+    },
+    {
+      tool: 'delegate',
+      bases: [{ action: 'start' }, { action: 'cancel' }, {}],
+      params: {
+        action: { kind: 'enum', standardValues: ['start', 'cancel'] },
+        agent: strParam('agent', 'agent'),
+        task: strParam('task', 'task'),
+        cwd: strParam('cwd', 'cwd'),
+        continue_session: strParam('continue_session', 'continueSession'),
+        session_id: strParam('session_id', 'sessionId'),
+      },
+    },
+    {
+      tool: 'timer',
+      bases: [
+        { action: 'once' },
+        { action: 'recurring' },
+        { action: 'list' },
+        { action: 'cancel' },
+      ],
+      params: {
+        action: {
+          kind: 'enum',
+          standardValues: ['once', 'recurring', 'list', 'cancel'],
+          prop: 'action',
+        },
+        at: strParam('at', 'at'),
+        cron: strParam('cron', 'cron'),
+        name: strParam('name', 'name'),
+        timezone: strParam('timezone', 'timezone'),
+        prompt: strParam('prompt', 'prompt'),
+        timer_id: {
+          kind: 'int',
+          min: 1,
+          standardValues: [77],
+          prop: 'timerId',
+        },
+      },
+    },
+    {
+      tool: 'schedule',
+      bases: [
+        { action: 'followup' },
+        { action: 'schedule' },
+        { action: 'list' },
+        { action: 'cancel' },
+      ],
+      params: {
+        action: {
+          kind: 'enum',
+          standardValues: ['followup', 'schedule', 'list', 'cancel'],
+          prop: 'action',
+        },
+        at: strParam('at', 'at'),
+        cron: strParam('cron', 'cron'),
+        name: strParam('name', 'name'),
+        timezone: strParam('timezone', 'timezone'),
+        prompt: strParam('prompt', 'prompt'),
+        timer_id: {
+          kind: 'int',
+          min: 1,
+          standardValues: [77],
+          prop: 'timerId',
+        },
+      },
+    },
+  ];
+
+  const NONSTANDARD_VARIANTS: unknown[] = [
+    true,
+    false,
+    '1',
+    '1.0',
+    ' true ',
+    'true',
+    1.5,
+    0,
+    1,
+    -1,
+    601,
+    null,
+    '',
+    {},
+    [],
+    { n: 1 },
+    'purge',
+    'once',
+    'recurring',
+    'followup',
+    'schedule',
+  ];
+
+  function isStandard(param: MatrixParam, value: unknown): boolean {
+    switch (param.kind) {
+      case 'string':
+        return typeof value === 'string';
+      case 'enum':
+        return param.standardValues.includes(value);
+      case 'bool':
+        return typeof value === 'boolean';
+      case 'int':
+        return (
+          typeof value === 'number' &&
+          Number.isSafeInteger(value) &&
+          value >= (param.min ?? 1) &&
+          value <= (param.max ?? Number.MAX_SAFE_INTEGER)
+        );
+    }
+  }
+
+  function extraEntries(view: ActionView) {
+    return 'extra' in view ? view.extra : [];
+  }
+
+  it('keeps every standard parameter value in dedicated view fields without spilling to extra', () => {
+    for (const spec of MATRIX_SPECS) {
+      for (const [key, param] of Object.entries(spec.params)) {
+        for (const base of spec.bases) {
+          for (const value of param.standardValues) {
+            const args = { ...base, [key]: value };
+            const where = `${spec.tool} ${JSON.stringify(args)}`;
+            const view = actionView(spec.tool, JSON.stringify(args));
+            expect(view.kind, where).not.toBe('generic');
+            expect(view.kind, where).not.toBe('raw');
+            expect(
+              extraEntries(view).map((e) => e.key),
+              where,
+            ).not.toContain(key);
+            if (param.prop) {
+              expect(
+                (view as Record<string, unknown>)[param.prop],
+                where,
+              ).toEqual(value);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('routes every non-standard writing to extra with nonstandard=true and nulls its dedicated field', () => {
+    for (const spec of MATRIX_SPECS) {
+      for (const [key, param] of Object.entries(spec.params)) {
+        for (const base of spec.bases) {
+          for (const value of NONSTANDARD_VARIANTS) {
+            if (isStandard(param, value)) continue;
+            const args = { ...base, [key]: value };
+            const where = `${spec.tool} ${JSON.stringify(args)}`;
+            const view = actionView(spec.tool, JSON.stringify(args));
+            expect(view.kind, where).not.toBe('generic');
+            expect(view.kind, where).not.toBe('raw');
+            const entry = extraEntries(view).find((e) => e.key === key);
+            expect(entry, where).toBeDefined();
+            expect(entry?.nonstandard, where).toBe(true);
+            const written =
+              typeof value === 'string' ? value : JSON.stringify(value);
+            expect(entry?.value, where).toBe(written);
+            if (param.prop) {
+              expect(
+                (view as Record<string, unknown>)[param.prop],
+                where,
+              ).toBeNull();
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('keeps empty string in dedicated string fields without spilling to extra', () => {
+    for (const spec of MATRIX_SPECS) {
+      for (const [key, param] of Object.entries(spec.params)) {
+        if (param.kind !== 'string') continue;
+        for (const base of spec.bases) {
+          const args = { ...base, [key]: '' };
+          const where = `${spec.tool}.${key}`;
+          const view = actionView(spec.tool, JSON.stringify(args));
+          expect(
+            extraEntries(view).map((e) => e.key),
+            where,
+          ).not.toContain(key);
+          if (param.prop) {
+            expect((view as Record<string, unknown>)[param.prop], where).toBe(
+              '',
+            );
+          }
+        }
+      }
+    }
   });
 });

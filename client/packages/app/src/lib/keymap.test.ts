@@ -8,7 +8,25 @@ import {
   type ShortcutId,
 } from './keymap';
 
-const key = (init: KeyboardEventInit) => new KeyboardEvent('keydown', init);
+const key = (init: KeyboardEventInit): KeyboardEvent => {
+  const evt = {
+    key: init.key ?? '',
+    code: init.code ?? '',
+    metaKey: Boolean(init.metaKey),
+    ctrlKey: Boolean(init.ctrlKey),
+    altKey: Boolean(init.altKey),
+    shiftKey: Boolean(init.shiftKey),
+    repeat: Boolean(init.repeat),
+    isComposing: false,
+    defaultPrevented: false,
+    preventDefault() {
+      if (init.cancelable) {
+        evt.defaultPrevented = true;
+      }
+    },
+  };
+  return evt as unknown as KeyboardEvent;
+};
 
 describe('keymap', () => {
   it('renders platform-specific text and aria-keyshortcuts', () => {
