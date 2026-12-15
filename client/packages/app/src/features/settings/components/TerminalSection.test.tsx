@@ -281,4 +281,35 @@ describe('Settings → Terminal (TerminalSection)', () => {
       }
     }
   });
+
+  it('exposes terminalRenderer feature flag defaulting to xterm with zero gray description sub-line', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    renderWithProviders(
+      <SettingsSearchProvider query="">
+        <TerminalSection isMacOverride={false} isWindowsOverride={true} />
+      </SettingsSearchProvider>,
+      { shell: createTestShell(backend) },
+    );
+
+    expect(getPrefsState().terminal.terminalRenderer).toBe('xterm');
+    const row = screen.getByTestId('terminal-renderer-engine-row');
+    // 严格遵守 Owner 视觉铁律：新增开关行标题列仅含主标题，严禁渲染灰字说明副标题
+    const labelCol = row.firstElementChild;
+    expect(labelCol?.children).toHaveLength(1);
+    expect(labelCol?.querySelector('.text-muted-foreground')).toBeNull();
+
+    const xtermBtn = screen.getByTestId('terminal-renderer-engine-xterm');
+    const ghosttyBtn = screen.getByTestId('terminal-renderer-engine-ghostty');
+    expect(xtermBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(ghosttyBtn).toHaveAttribute('aria-pressed', 'false');
+
+    await user.click(ghosttyBtn);
+    expect(getPrefsState().terminal.terminalRenderer).toBe('ghostty');
+    expect(ghosttyBtn).toHaveAttribute('aria-pressed', 'true');
+
+    await user.click(xtermBtn);
+    expect(getPrefsState().terminal.terminalRenderer).toBe('xterm');
+    expect(xtermBtn).toHaveAttribute('aria-pressed', 'true');
+  });
 });

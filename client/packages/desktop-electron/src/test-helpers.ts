@@ -119,12 +119,17 @@ export interface MockWebContents extends ElectronWebContents {
   readonly sentMessages: { channel: string; args: unknown[] }[];
   readonly executedScripts: string[];
   readonly captureCalls: (ElectronRectangle | undefined)[];
+  readonly loadUrlCalls: string[];
   readonly reloadCount: number;
   readonly stopCount: number;
+  readonly closeCount: number;
+  readonly destroyCount: number;
+  readonly historyClearCount: number;
   userAgent: string;
   setTitle(nextTitle: string): void;
   pushHistoryUrl(nextUrl: string): void;
   emit(event: string, ...args: unknown[]): void;
+  listenerCount(event?: string): number;
   triggerWindowOpen(url: string): { action: 'allow' | 'deny' } | null;
   setLoadUrlHandler(handler: ((url: string) => Promise<void>) | null): void;
 }
@@ -146,12 +151,16 @@ export function createMockWebContents(): MockWebContents {
   let loading = false;
   let reloadCount = 0;
   let stopCount = 0;
+  let closeCount = 0;
+  let destroyCount = 0;
+  let historyClearCount = 0;
   let windowOpenHandler:
     ((details: { url: string }) => { action: 'allow' | 'deny' }) | null = null;
   let customLoadUrlHandler: ((url: string) => Promise<void>) | null = null;
   const sentMessages: { channel: string; args: unknown[] }[] = [];
   const executedScripts: string[] = [];
   const captureCalls: (ElectronRectangle | undefined)[] = [];
+  const loadUrlCalls: string[] = [];
   const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
 
   const goBack = () => {
@@ -170,11 +179,21 @@ export function createMockWebContents(): MockWebContents {
     sentMessages,
     executedScripts,
     captureCalls,
+    loadUrlCalls,
     get reloadCount() {
       return reloadCount;
     },
     get stopCount() {
       return stopCount;
+    },
+    get closeCount() {
+      return closeCount;
+    },
+    get destroyCount() {
+      return destroyCount;
+    },
+    get historyClearCount() {
+      return historyClearCount;
     },
     get userAgent() {
       return userAgent;
@@ -188,8 +207,14 @@ export function createMockWebContents(): MockWebContents {
         historyIndex >= 0 && historyIndex < history.length - 1,
       goBack,
       goForward,
+      clear: () => {
+        historyClearCount += 1;
+        history.length = 0;
+        historyIndex = -1;
+      },
     },
     loadURL: async (url: string) => {
+      loadUrlCalls.push(url);
       if (customLoadUrlHandler) {
         await customLoadUrlHandler(url);
         return;
@@ -224,7 +249,11 @@ export function createMockWebContents(): MockWebContents {
     },
     isDevToolsOpened: () => devToolsOpen,
     isDestroyed: () => destroyed,
+    close: () => {
+      closeCount += 1;
+    },
     destroy: () => {
+      destroyCount += 1;
       destroyed = true;
     },
     setWindowOpenHandler: (handler) => {
@@ -254,6 +283,23 @@ export function createMockWebContents(): MockWebContents {
     },
     removeListener: (event: string, listener: (...args: unknown[]) => void) => {
       listeners.get(event)?.delete(listener);
+    },
+    removeAllListeners: (event?: string) => {
+      if (event) {
+        listeners.delete(event);
+      } else {
+        listeners.clear();
+      }
+    },
+    listenerCount: (event?: string) => {
+      if (event) {
+        return listeners.get(event)?.size ?? 0;
+      }
+      let total = 0;
+      for (const set of listeners.values()) {
+        total += set.size;
+      }
+      return total;
     },
     setTitle: (nextTitle: string) => {
       title = nextTitle;

@@ -23,23 +23,22 @@ import type {
   ElectronWindowCloseEvent,
 } from './electron-types.js';
 import { attachElloVisualFrameGuard } from './visual-frame-guard.js';
-
 import {
-  buildClearPinsScript,
-  buildDisableInspectScript,
-  buildEnableInspectScript,
-  buildSyncPinsScript,
-  clampCaptureRect,
-  generateInspectNonce,
-  normalizeCommentPageKey,
-  parseInspectConsoleMessage,
-  parsePinConsoleMessage,
-  type BrowserElementCommentDeletedPayload,
-  type BrowserElementCommentPayload,
-  type BrowserElementCommentUpdatedPayload,
-  type BrowserSyncedCommentPin,
-  type InspectUiLabels,
+  DEFAULT_MAX_IDLE_VIEWS,
+  WebContentsViewPool,
+  disposeWebContentsView,
+  type WebContentsViewPoolStats,
+} from './webcontents-pool.js';
+
+import type {
+  BrowserElementCommentDeletedPayload,
+  BrowserElementCommentPayload,
+  BrowserElementCommentUpdatedPayload,
+  BrowserSyncedCommentPin,
+  InspectUiLabels,
 } from './inspect-script.js';
+
+type InspectScriptModule = typeof import('./inspect-script.js');
 
 const PROFILE_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 const DEFAULT_PROFILE_ID = 'default';
@@ -470,6 +469,10 @@ export class WindowManager implements CdpTargetResolver {
   private readonly platform: NodeJS.Platform;
   private readonly homeDirectory: string;
   private readonly maxHiddenKeepAliveTabs: number;
+  private readonly webContentsPool: WebContentsViewPool;
+  private inspectScriptModule: InspectScriptModule | null = null;
+  private inspectScriptModulePromise: Promise<InspectScriptModule> | null =
+    null;
   private mainWindow: ElectronBrowserWindow | null = null;
   private quitting = false;
   private accessSeq = 0;
@@ -485,6 +488,8 @@ export class WindowManager implements CdpTargetResolver {
       platform?: NodeJS.Platform;
       homeDirectory?: string;
       maxHiddenKeepAliveTabs?: number;
+      maxIdlePooledViews?: number;
+      webContentsPool?: WebContentsViewPool;
     },
   ) {
     this.runtime = runtime;
@@ -494,6 +499,41 @@ export class WindowManager implements CdpTargetResolver {
       1,
       Math.floor(options?.maxHiddenKeepAliveTabs ?? MAX_HIDDEN_KEEP_ALIVE_TABS),
     );
+    this.webContentsPool =
+      options?.webContentsPool ??
+      new WebContentsViewPool(runtime, {
+        maxIdle: options?.maxIdlePooledViews ?? DEFAULT_MAX_IDLE_VIEWS,
+      });
+  }
+
+  /** 按需懒加载元素拾取与批注脚本模块（36.8 KB），避免 Electron 主进程冷启动同步解析开销。 */
+  private loadInspectScriptModule(): Promise<InspectScriptModule> {
+    if (this.inspectScriptModule) {
+      return Promise.resolve(this.inspectScriptModule);
+    }
+    if (!this.inspectScriptModulePromise) {
+      this.inspectScriptModulePromise = import('./inspect-script.js').then(
+        (mod) => {
+          this.inspectScriptModule = mod;
+          return mod;
+        },
+      );
+    }
+    return this.inspectScriptModulePromise;
+  }
+
+  /** 预热指定 Profile 分区的隐藏 `WebContentsView`（默认 `default` Profile），加速首次打开内嵌浏览器。 */
+  async prewarmPool(profileId: string = DEFAULT_PROFILE_ID): Promise<boolean> {
+    if (this.quitting) return false;
+    const { partitionKey } = buildProfilePartitionKey(profileId);
+    const session = this.runtime.session.fromPartition(partitionKey);
+    this.ensurePartitionFileGuard(partitionKey, session);
+    return await this.webContentsPool.prewarm(partitionKey, session);
+  }
+
+  /** 返回底层 `WebContentsView` 预热复用池统计快照。 */
+  getWebContentsPoolStats(): WebContentsViewPoolStats {
+    return this.webContentsPool.getStats();
   }
 
   /**
@@ -719,7 +759,7 @@ export class WindowManager implements CdpTargetResolver {
       : '';
     const session = this.runtime.session.fromPartition(partitionKey);
     this.ensurePartitionFileGuard(partitionKey, session);
-    const view = this.runtime.createWebContentsView({ session });
+    const { view } = await this.webContentsPool.acquire(partitionKey, session);
     const lease = new ElectronDebuggerLease(view.webContents);
 
     const managed: ManagedBrowserTab = {
@@ -901,11 +941,14 @@ export class WindowManager implements CdpTargetResolver {
       visible: existing.visible,
     };
 
-    this.destroyTabViewOnly(existing);
+    this.releaseOrDestroyTabViewOnly(existing, !this.quitting);
 
     const session = this.runtime.session.fromPartition(partitionKey);
     this.ensurePartitionFileGuard(partitionKey, session);
-    const nextView = this.runtime.createWebContentsView({ session });
+    const { view: nextView } = await this.webContentsPool.acquire(
+      partitionKey,
+      session,
+    );
     const nextLease = new ElectronDebuggerLease(nextView.webContents);
 
     existing.profileId = profileId;
@@ -1004,7 +1047,13 @@ export class WindowManager implements CdpTargetResolver {
     rect?: ElectronRectangle,
   ): Promise<Buffer> {
     const tab = this.requireTab(browserTabId);
-    const clipped = rect ? clampCaptureRect(rect, tab.bounds, 0) : undefined;
+    const clipped = rect
+      ? (await this.loadInspectScriptModule()).clampCaptureRect(
+          rect,
+          tab.bounds,
+          0,
+        )
+      : undefined;
     const { png } = await this.captureTabPngWithFallback(tab, clipped);
     return png;
   }
@@ -1016,7 +1065,13 @@ export class WindowManager implements CdpTargetResolver {
   ): Promise<BrowserScreenshotResult> {
     const tab = this.requireTab(browserTabId);
     const wc = tab.view.webContents;
-    const clipped = rect ? clampCaptureRect(rect, tab.bounds, 0) : undefined;
+    const clipped = rect
+      ? (await this.loadInspectScriptModule()).clampCaptureRect(
+          rect,
+          tab.bounds,
+          0,
+        )
+      : undefined;
     const { png, width, height } = await this.captureTabPngWithFallback(
       tab,
       clipped,
@@ -1040,13 +1095,14 @@ export class WindowManager implements CdpTargetResolver {
   ): Promise<BrowserTabSnapshot> {
     const tab = this.requireTab(browserTabId);
     const wc = tab.view.webContents;
+    const inspectMod = await this.loadInspectScriptModule();
     if (enabled) {
-      const nonce = generateInspectNonce();
+      const nonce = inspectMod.generateInspectNonce();
       tab.inspectMode = true;
       tab.inspectNonce = nonce;
       if (wc.executeJavaScript && !wc.isDestroyed()) {
         await wc.executeJavaScript(
-          buildEnableInspectScript(nonce, labels),
+          inspectMod.buildEnableInspectScript(nonce, labels),
           true,
         );
       }
@@ -1056,7 +1112,10 @@ export class WindowManager implements CdpTargetResolver {
       tab.inspectNonce = null;
       if (wc.executeJavaScript && !wc.isDestroyed()) {
         await wc
-          .executeJavaScript(buildDisableInspectScript(prevNonce), true)
+          .executeJavaScript(
+            inspectMod.buildDisableInspectScript(prevNonce),
+            true,
+          )
           .catch(() => undefined);
       }
     }
@@ -1119,11 +1178,16 @@ export class WindowManager implements CdpTargetResolver {
     if (!wc.executeJavaScript || wc.isDestroyed()) {
       return { syncedCount: 0, focused: false };
     }
+    // 常规页面导航若无任何批注且无活跃 pinNonce，直接早退避免触发懒加载 inspect-script
+    if (tab.syncedComments.length === 0 && !tab.pinNonce) {
+      return { syncedCount: 0, focused: false };
+    }
 
+    const inspectMod = await this.loadInspectScriptModule();
     const currentUrl = wc.getURL() || tab.lastUrl;
-    const currentKey = normalizeCommentPageKey(currentUrl);
+    const currentKey = inspectMod.normalizeCommentPageKey(currentUrl);
     const matching = tab.syncedComments.filter(
-      (item) => normalizeCommentPageKey(item.url) === currentKey,
+      (item) => inspectMod.normalizeCommentPageKey(item.url) === currentKey,
     );
 
     if (matching.length === 0) {
@@ -1131,14 +1195,17 @@ export class WindowManager implements CdpTargetResolver {
         const prevPinNonce = tab.pinNonce;
         tab.pinNonce = null;
         await wc
-          .executeJavaScript(buildClearPinsScript(prevPinNonce), false)
+          .executeJavaScript(
+            inspectMod.buildClearPinsScript(prevPinNonce),
+            false,
+          )
           .catch(() => undefined);
       }
       return { syncedCount: 0, focused: false };
     }
 
     if (!tab.pinNonce) {
-      tab.pinNonce = generateInspectNonce();
+      tab.pinNonce = inspectMod.generateInspectNonce();
     }
     const focusMatch =
       tab.pendingFocusCommentId &&
@@ -1149,7 +1216,7 @@ export class WindowManager implements CdpTargetResolver {
 
     await wc
       .executeJavaScript(
-        buildSyncPinsScript(
+        inspectMod.buildSyncPinsScript(
           tab.pinNonce,
           matching,
           focusMatch,
@@ -1165,22 +1232,29 @@ export class WindowManager implements CdpTargetResolver {
     return { syncedCount: matching.length, focused: Boolean(focusMatch) };
   }
 
-  /** 关闭单个标签页并清理其视图与 debugger 租约。 */
+  /** 关闭单个标签页：正常运行时将视图重置并归还预热池（超出上限则销毁），退出时彻底销毁。 */
   destroyTab(browserTabId: string): boolean {
     const tab = this.tabs.get(browserTabId);
     if (!tab) return false;
     this.tabs.delete(browserTabId);
-    this.destroyTabViewOnly(tab);
+    this.releaseOrDestroyTabViewOnly(tab, !this.quitting);
     for (const cb of this.onTabClosedCallbacks) {
       cb(browserTabId);
     }
     return true;
   }
 
-  /** 清理全部托管的 `WebContentsView` 标签页与租约（退出/关窗时调用）。 */
+  /** 清理全部托管的 `WebContentsView` 标签页、租约与预热隐藏池（退出/关窗时调用）。 */
   disposeAllTabs(): void {
-    for (const browserTabId of [...this.tabs.keys()]) {
-      this.destroyTab(browserTabId);
+    const prevQuitting = this.quitting;
+    this.quitting = true;
+    try {
+      for (const browserTabId of [...this.tabs.keys()]) {
+        this.destroyTab(browserTabId);
+      }
+      this.webContentsPool.dispose();
+    } finally {
+      this.quitting = prevQuitting;
     }
   }
 
@@ -1338,7 +1412,12 @@ export class WindowManager implements CdpTargetResolver {
       if (!rawMessage) return;
 
       // 优先检查右侧边缘 Pin 浮窗的编辑/删除回传（常量时间 Nonce 校验）
-      const parsedPin = parsePinConsoleMessage(rawMessage, tab.pinNonce);
+      const inspectMod = this.inspectScriptModule;
+      if (!inspectMod) return;
+      const parsedPin = inspectMod.parsePinConsoleMessage(
+        rawMessage,
+        tab.pinNonce,
+      );
       if (parsedPin) {
         if (parsedPin.kind === 'focus-closed') {
           tab.pendingFocusCommentId = null;
@@ -1375,7 +1454,10 @@ export class WindowManager implements CdpTargetResolver {
         return;
       }
 
-      const parsed = parseInspectConsoleMessage(rawMessage, tab.inspectNonce);
+      const parsed = inspectMod.parseInspectConsoleMessage(
+        rawMessage,
+        tab.inspectNonce,
+      );
       if (!parsed) return;
 
       if (parsed.kind === 'cancelled') {
@@ -1397,7 +1479,11 @@ export class WindowManager implements CdpTargetResolver {
       tab.inspectNonce = null;
       this.emitTabUpdated(tab);
 
-      const captureRect = clampCaptureRect(parsed.rect, tab.bounds, 12);
+      const captureRect = inspectMod.clampCaptureRect(
+        parsed.rect,
+        tab.bounds,
+        12,
+      );
       void (async () => {
         if (wc.executeJavaScript && !wc.isDestroyed()) {
           await wc
@@ -1530,17 +1616,23 @@ export class WindowManager implements CdpTargetResolver {
     return tab;
   }
 
-  private destroyTabViewOnly(tab: ManagedBrowserTab): void {
-    tab.detachWebContentsListeners();
+  private releaseOrDestroyTabViewOnly(
+    tab: ManagedBrowserTab,
+    allowRecycle: boolean,
+  ): void {
+    const detachListeners = tab.detachWebContentsListeners;
     tab.detachWebContentsListeners = () => undefined;
+    detachListeners();
     tab.lease.forceDetach();
     const mainWindow = this.getMainWindow();
     if (mainWindow && tab.attachedToWindow) {
       mainWindow.contentView.removeChildView(tab.view);
       tab.attachedToWindow = false;
     }
-    if (!tab.view.webContents.isDestroyed()) {
-      tab.view.webContents.destroy?.();
+    if (allowRecycle) {
+      void this.webContentsPool.release(tab.partitionKey, tab.view);
+    } else {
+      disposeWebContentsView(tab.view);
     }
   }
 

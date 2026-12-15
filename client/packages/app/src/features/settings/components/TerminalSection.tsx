@@ -32,6 +32,7 @@ import {
   type TerminalFontPreset,
   type TerminalMacOptionAsMeta,
   type TerminalPrefs,
+  type TerminalRendererBackend,
   type TerminalRendererMode,
   type TerminalShellArgsMode,
   type TerminalShellMode,
@@ -263,6 +264,14 @@ export function TerminalSection({
     { value: 'auto', label: pick({ zh: '自动 Auto', en: 'Auto' }) },
     { value: 'webgl', label: pick({ zh: '开启 On', en: 'On' }) },
     { value: 'dom', label: pick({ zh: '关闭 Off', en: 'Off' }) },
+  ];
+
+  const terminalRendererOptions: readonly {
+    value: TerminalRendererBackend;
+    label: string;
+  }[] = [
+    { value: 'xterm', label: 'xterm.js' },
+    { value: 'ghostty', label: 'ghostty-web' },
   ];
 
   const scrollbackSegmentValue = customScrollbackMode
@@ -697,6 +706,29 @@ export function TerminalSection({
       <SettingsGroup
         title={pick({ zh: '渲染与缓冲', en: 'Rendering & Buffer' })}
       >
+        <SettingsRow
+          data-testid="terminal-renderer-engine-row"
+          title={pick({
+            zh: '终端渲染引擎',
+            en: 'Terminal renderer',
+          })}
+          searchText="terminal renderer engine xterm ghostty wasm 终端 渲染 引擎 实验"
+          control={
+            <SegmentedControl
+              ariaLabel={pick({
+                zh: '终端渲染引擎',
+                en: 'Terminal renderer',
+              })}
+              value={prefs.terminalRenderer}
+              options={terminalRendererOptions}
+              testIdPrefix="terminal-renderer-engine"
+              onChange={(terminalRenderer) => {
+                setTerminalPrefs({ terminalRenderer });
+              }}
+            />
+          }
+        />
+
         <SettingsRow
           title={pick({
             zh: 'GPU 加速渲染 (WebGL)',

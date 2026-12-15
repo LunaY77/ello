@@ -47,6 +47,9 @@ export default defineConfig({
           if (id.includes('/@pierre/')) {
             return undefined;
           }
+          if (id.includes('/ghostty-web/')) {
+            return 'vendor-ghostty';
+          }
           if (
             id.includes('/micromark') ||
             id.includes('/mdast') ||

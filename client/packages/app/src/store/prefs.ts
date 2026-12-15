@@ -160,6 +160,7 @@ export type TerminalLineHeight = 1.25 | 1.45 | 1.65;
 export type TerminalCursorStyle = 'bar' | 'block' | 'underline';
 export type TerminalMacOptionAsMeta = 'off' | 'left' | 'both';
 export type TerminalRendererMode = 'auto' | 'webgl' | 'dom';
+export type TerminalRendererBackend = 'xterm' | 'ghostty';
 export type CustomShellPathError = 'empty' | 'whitespace' | null;
 
 export const TERMINAL_FONT_SIZE = { min: 11, max: 18, default: 13 } as const;
@@ -199,6 +200,8 @@ export interface TerminalPrefs {
   rightClickPaste: boolean;
   macOptionAsMeta: TerminalMacOptionAsMeta;
   renderer: TerminalRendererMode;
+  /** 实验性终端渲染引擎灰度开关：默认保守锁定 `'xterm'`，开启 `'ghostty'` 后按需懒加载 `ghostty-web` WASM。 */
+  terminalRenderer: TerminalRendererBackend;
   drawBoldTextInBrightColors: boolean;
   scrollback: number;
 }
@@ -219,6 +222,7 @@ export const DEFAULT_TERMINAL_PREFS: TerminalPrefs = {
   rightClickPaste: false,
   macOptionAsMeta: 'left',
   renderer: 'auto',
+  terminalRenderer: 'xterm',
   drawBoldTextInBrightColors: true,
   scrollback: TERMINAL_SCROLLBACK.default,
 };
@@ -645,6 +649,10 @@ function sanitizeTerminal(saved: Record<string, unknown>): TerminalPrefs {
       saved.renderer === 'dom'
         ? saved.renderer
         : d.renderer,
+    terminalRenderer:
+      saved.terminalRenderer === 'xterm' || saved.terminalRenderer === 'ghostty'
+        ? saved.terminalRenderer
+        : d.terminalRenderer,
     drawBoldTextInBrightColors: pickBool(
       saved.drawBoldTextInBrightColors,
       d.drawBoldTextInBrightColors,
