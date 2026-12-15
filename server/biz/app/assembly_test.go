@@ -230,6 +230,8 @@ func TestFullM1ServerAssembly153PublicAnd21InternalRoutes(t *testing.T) {
 func TestAppOutboxSingleBroadcastAndSeqAlignment(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
 	projDir := filepath.Join(tmp, "sample-repo")
 	if err := os.MkdirAll(projDir, 0o755); err != nil {
 		t.Fatalf("mkdir sample-repo: %v", err)
