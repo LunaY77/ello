@@ -225,7 +225,7 @@ func (s *Scheduler) checkApproval(
 		hooks.OnApprovalResolved(req, decision)
 	}
 	switch decision.Action {
-	case agent.ApprovalAllow, "":
+	case agent.ApprovalAllow:
 		return rawArgs, agent.Message{}, false
 	case agent.ApprovalModify:
 		if len(decision.ModifiedArguments) > 0 {

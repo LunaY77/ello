@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -14,7 +15,10 @@ import (
 	"github.com/LunaY77/ello/server/pkg/agent"
 )
 
-const defaultAnthropicMaxTokens = 4096
+const (
+	defaultAnthropicMaxTokens = 4096
+	minAnthropicThinkingBudget = 1024
+)
 
 // AnthropicConfig configures the official anthropic-sdk-go/v2 streaming adapter.
 type AnthropicConfig struct {
@@ -240,6 +244,16 @@ func mapAnthropicMessages(
 ) ([]anthropic.TextBlockParam, []anthropic.MessageParam) {
 	var sys []anthropic.TextBlockParam
 	out := make([]anthropic.MessageParam, 0, len(msgs))
+	var pendingUser []anthropic.ContentBlockParamUnion
+
+	flushUser := func() {
+		if len(pendingUser) == 0 {
+			return
+		}
+		out = append(out, anthropic.NewUserMessage(pendingUser...))
+		pendingUser = nil
+	}
+
 	for _, m := range msgs {
 		switch m.Role {
 		case agent.RoleSystem:
@@ -251,15 +265,99 @@ func mapAnthropicMessages(
 				sys = append(sys, block)
 			}
 		case agent.RoleUser:
-			out = append(out, anthropic.NewUserMessage(anthropic.NewTextBlock(m.Text())))
-		case agent.RoleAssistant:
-			out = append(out, mapAnthropicAssistantMessage(m))
+			pendingUser = append(pendingUser, mapAnthropicUserBlocks(m)...)
 		case agent.RoleTool:
-			isErr := m.Outcome == agent.OutcomeFailed || m.Outcome == agent.OutcomeRetry
-			out = append(out, anthropic.NewUserMessage(anthropic.NewToolResultBlock(m.ToolCallID, m.Text(), isErr)))
+			pendingUser = append(pendingUser, mapAnthropicToolResultBlock(m))
+		case agent.RoleAssistant:
+			flushUser()
+			out = append(out, mapAnthropicAssistantMessage(m))
 		}
 	}
+	flushUser()
 	return sys, out
+}
+
+func mapAnthropicUserBlocks(m agent.Message) []anthropic.ContentBlockParamUnion {
+	blocks := make([]anthropic.ContentBlockParamUnion, 0, 1+len(m.Parts))
+	if m.Content != "" && !partsContainText(m.Parts, m.Content) {
+		blocks = append(blocks, anthropic.NewTextBlock(m.Content))
+	}
+	for _, p := range m.Parts {
+		switch p.Type {
+		case agent.PartTypeText:
+			if p.Text != "" {
+				blocks = append(blocks, anthropic.NewTextBlock(p.Text))
+			}
+		case agent.PartTypeImage:
+			if img, ok := buildAnthropicImageBlock(p); ok {
+				blocks = append(blocks, anthropic.ContentBlockParamUnion{OfImage: &img})
+			}
+		}
+	}
+	if len(blocks) == 0 {
+		blocks = append(blocks, anthropic.NewTextBlock(""))
+	}
+	return blocks
+}
+
+func mapAnthropicToolResultBlock(m agent.Message) anthropic.ContentBlockParamUnion {
+	isErr := m.Outcome == agent.OutcomeFailed || m.Outcome == agent.OutcomeRetry
+	if !messageHasImageParts(m) {
+		return anthropic.NewToolResultBlock(m.ToolCallID, m.Text(), isErr)
+	}
+	content := make([]anthropic.ToolResultBlockParamContentUnion, 0, 1+len(m.Parts))
+	if m.Content != "" && !partsContainText(m.Parts, m.Content) {
+		content = append(content, anthropic.ToolResultBlockParamContentUnion{
+			OfText: &anthropic.TextBlockParam{Text: m.Content},
+		})
+	}
+	for _, p := range m.Parts {
+		switch p.Type {
+		case agent.PartTypeText:
+			if p.Text != "" {
+				content = append(content, anthropic.ToolResultBlockParamContentUnion{
+					OfText: &anthropic.TextBlockParam{Text: p.Text},
+				})
+			}
+		case agent.PartTypeImage:
+			if img, ok := buildAnthropicImageBlock(p); ok {
+				content = append(content, anthropic.ToolResultBlockParamContentUnion{OfImage: &img})
+			}
+		}
+	}
+	return anthropic.ContentBlockParamUnion{
+		OfToolResult: &anthropic.ToolResultBlockParam{
+			ToolUseID: m.ToolCallID,
+			IsError:   param.NewOpt(isErr),
+			Content:   content,
+		},
+	}
+}
+
+func buildAnthropicImageBlock(p agent.ContentPart) (anthropic.ImageBlockParam, bool) {
+	if len(p.Data) > 0 {
+		mediaType := p.MediaType
+		if mediaType == "" {
+			mediaType = "image/png"
+		}
+		encoded := base64.StdEncoding.EncodeToString(p.Data)
+		return anthropic.ImageBlockParam{
+			Source: anthropic.ImageBlockParamSourceUnion{
+				OfBase64: &anthropic.Base64ImageSourceParam{
+					Data:      encoded,
+					MediaType: anthropic.Base64ImageSourceMediaType(mediaType),
+				},
+			},
+		}, true
+	}
+	if strings.TrimSpace(p.ImageURL) != "" {
+		return anthropic.ImageBlockParam{
+			Source: anthropic.ImageBlockParamSourceUnion{
+				OfURL: &anthropic.URLImageSourceParam{URL: strings.TrimSpace(p.ImageURL)},
+			},
+		}, true
+	}
+	return anthropic.ImageBlockParam{}, false
 }
 
 func mapAnthropicAssistantMessage(m agent.Message) anthropic.MessageParam {
@@ -332,17 +430,29 @@ func buildAnthropicCacheControl(c *agent.CacheControl) anthropic.CacheControlEph
 	return cc
 }
 
+// thinkingBudgetTokens computes an Anthropic Extended Thinking token budget that
+// strictly satisfies 1024 <= budget < maxTokens. When maxTokens <= 1024, thinking
+// is disabled (returns 0) so the adapter never emits an invalid HTTP 400 request.
 func thinkingBudgetTokens(effort string, maxTokens int) int {
+	if maxTokens <= minAnthropicThinkingBudget {
+		return 0
+	}
+	var target int
 	switch strings.ToLower(strings.TrimSpace(effort)) {
 	case "", "none":
 		return 0
 	case "minimal", "low":
-		return min(1024, max(1024, maxTokens/4))
+		target = min(2048, max(minAnthropicThinkingBudget, maxTokens/4))
 	case "medium":
-		return min(4096, max(1024, maxTokens/2))
+		target = min(4096, max(minAnthropicThinkingBudget, maxTokens/2))
 	default:
-		return min(8192, max(1024, maxTokens-1024))
+		target = min(8192, max(minAnthropicThinkingBudget, maxTokens-minAnthropicThinkingBudget))
 	}
+	budget := min(target, maxTokens-1)
+	if budget < minAnthropicThinkingBudget {
+		return 0
+	}
+	return budget
 }
 
 func mapAnthropicStopReason(reason string) agent.StopReason {

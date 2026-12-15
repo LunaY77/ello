@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"slices"
@@ -17,7 +19,10 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/LunaY77/ello/server/pkg/agent"
+	"github.com/LunaY77/ello/server/pkg/agent/internal/envguard"
+	"github.com/LunaY77/ello/server/pkg/agent/internal/netpolicy"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
+	"github.com/LunaY77/ello/server/pkg/netguard"
 	"github.com/LunaY77/ello/server/pkg/proc"
 )
 
@@ -44,11 +49,12 @@ type managedServer struct {
 // Manager orchestrates connections, tool discovery, namespaced routing,
 // timeout/cancellation handling, and graceful shutdown across multiple MCP servers.
 type Manager struct {
-	mu      sync.RWMutex
-	servers map[string]*managedServer
-	tools   map[string]DiscoveredTool
-	closed  bool
-	impl    *mcpsdk.Implementation
+	mu         sync.RWMutex
+	servers    map[string]*managedServer
+	connecting map[string]struct{}
+	tools      map[string]DiscoveredTool
+	closed     bool
+	impl       *mcpsdk.Implementation
 }
 
 // NewManager creates an empty multi-server MCP Manager.
@@ -60,8 +66,9 @@ func NewManager(clientName, clientVersion string) *Manager {
 		clientVersion = "1.0.0"
 	}
 	return &Manager{
-		servers: make(map[string]*managedServer, 4),
-		tools:   make(map[string]DiscoveredTool, 16),
+		servers:    make(map[string]*managedServer, 4),
+		connecting: make(map[string]struct{}, 4),
+		tools:      make(map[string]DiscoveredTool, 16),
 		impl: &mcpsdk.Implementation{
 			Name:    clientName,
 			Version: clientVersion,
@@ -71,20 +78,36 @@ func NewManager(clientName, clientVersion string) *Manager {
 
 // Connect validates cfg, establishes an MCP client session (binding stdio
 // subprocesses to proc.TreeGuard), discovers tools, and registers the server.
+// Concurrent Connect calls for the same server name are rejected atomically to
+// prevent duplicate subprocesses or TreeGuard leaks.
 func (m *Manager) Connect(ctx context.Context, cfg ServerConfig) ([]DiscoveredTool, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	m.mu.RLock()
+	m.mu.Lock()
 	if m.closed {
-		m.mu.RUnlock()
+		m.mu.Unlock()
 		return nil, agent.NewError(agent.ErrKindMCP, "mcp manager is closed")
 	}
 	if _, exists := m.servers[cfg.Name]; exists {
-		m.mu.RUnlock()
+		m.mu.Unlock()
 		return nil, agent.NewError(agent.ErrKindMCP, fmt.Sprintf("mcp server %q already connected", cfg.Name))
 	}
-	m.mu.RUnlock()
+	if _, busy := m.connecting[cfg.Name]; busy {
+		m.mu.Unlock()
+		return nil, agent.NewError(agent.ErrKindMCP, fmt.Sprintf("mcp server %q is already connecting", cfg.Name))
+	}
+	m.connecting[cfg.Name] = struct{}{}
+	m.mu.Unlock()
+
+	committed := false
+	defer func() {
+		if !committed {
+			m.mu.Lock()
+			delete(m.connecting, cfg.Name)
+			m.mu.Unlock()
+		}
+	}()
 
 	srv, err := m.dialServer(ctx, cfg)
 	if err != nil {
@@ -97,6 +120,8 @@ func (m *Manager) Connect(ctx context.Context, cfg ServerConfig) ([]DiscoveredTo
 	}
 
 	m.mu.Lock()
+	delete(m.connecting, cfg.Name)
+	committed = true
 	if m.closed {
 		m.mu.Unlock()
 		_ = closeManagedServer(ctx, srv)
@@ -284,9 +309,9 @@ func dialStdioServer(ctx context.Context, client *mcpsdk.Client, cfg ServerConfi
 	if cfg.Dir != "" {
 		cmd.Dir = cfg.Dir
 	}
-	if len(cfg.Env) > 0 {
-		cmd.Env = append(os.Environ(), cfg.Env...)
-	}
+	// Always pass a sanitized non-nil environment so host secrets are stripped
+	// even when cfg.Env is empty, while retaining explicit cfg.Env overrides.
+	cmd.Env = envguard.SanitizeEnv(os.Environ(), cfg.Env)
 	guard.ConfigureCmd(cmd)
 
 	stdinPipe, err := cmd.StdinPipe()
@@ -434,27 +459,30 @@ func convertMCPToolResult(name string, res *mcpsdk.CallToolResult) tool.Result {
 }
 
 type headerRoundTripper struct {
-	base    http.RoundTripper
-	headers map[string]string
+	base          http.RoundTripper
+	headers       map[string]string
+	initialOrigin netpolicy.OriginKey
 }
 
-// RoundTrip attaches configured static headers without mutating the caller's request.
+// RoundTrip attaches configured static headers only on requests matching the
+// initial configured server origin, preventing credential re-injection onto
+// cross-origin HTTP 3xx redirect targets.
 func (h *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	cloned := req.Clone(req.Context())
-	for k, v := range h.headers {
-		cloned.Header.Set(k, v)
+	if h.initialOrigin.Host != "" && netpolicy.OriginOf(cloned.URL) == h.initialOrigin {
+		for k, v := range h.headers {
+			cloned.Header.Set(k, v)
+		}
 	}
 	return h.base.RoundTrip(cloned)
 }
 
 func buildHTTPClient(cfg ServerConfig) *http.Client {
-	var baseClient *http.Client
-	if cfg.HTTPClient != nil {
-		cp := *cfg.HTTPClient
-		baseClient = &cp
-	} else {
-		baseClient = &http.Client{Timeout: cfg.EffectiveTimeout()}
-	}
+	baseClient := newBaseHTTPClient(cfg)
+	initialURL, _ := url.Parse(cfg.URL)
+	initialOrigin := netpolicy.OriginOf(initialURL)
+	baseClient.CheckRedirect = buildRedirectPolicy(cfg, initialURL, initialOrigin, baseClient.CheckRedirect)
+
 	if len(cfg.Headers) == 0 {
 		return baseClient
 	}
@@ -466,8 +494,125 @@ func buildHTTPClient(cfg ServerConfig) *http.Client {
 	for k, v := range cfg.Headers {
 		hdrs[k] = v
 	}
-	baseClient.Transport = &headerRoundTripper{base: rt, headers: hdrs}
+	baseClient.Transport = &headerRoundTripper{
+		base:          rt,
+		headers:       hdrs,
+		initialOrigin: initialOrigin,
+	}
 	return baseClient
+}
+
+func newBaseHTTPClient(cfg ServerConfig) *http.Client {
+	if cfg.HTTPClient != nil {
+		cp := *cfg.HTTPClient
+		return &cp
+	}
+	if cfg.Transport == TransportSSE {
+		// SSE streams are long-lived; enforce dial/handshake/header timeouts
+		// without setting http.Client.Timeout so active streams are never killed.
+		dialTimeout := min(cfg.EffectiveTimeout(), 15*time.Second)
+		tr := &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
+			DialContext: (&net.Dialer{
+				Timeout:   dialTimeout,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          16,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: cfg.EffectiveTimeout(),
+		}
+		return &http.Client{Transport: tr, Timeout: 0}
+	}
+	return &http.Client{Timeout: cfg.EffectiveTimeout()}
+}
+
+func buildRedirectPolicy(
+	cfg ServerConfig,
+	initialURL *url.URL,
+	initialOrigin netpolicy.OriginKey,
+	prev func(*http.Request, []*http.Request) error,
+) func(*http.Request, []*http.Request) error {
+	extraHeaderKeys := make([]string, 0, len(cfg.Headers))
+	for k := range cfg.Headers {
+		extraHeaderKeys = append(extraHeaderKeys, k)
+	}
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return netpolicy.ErrRedirectLimit
+		}
+		sameOrigin := isSameOriginRedirect(initialOrigin, req.URL, via)
+		if !sameOrigin {
+			netpolicy.StripSensitiveHeaders(req.Header, extraHeaderKeys...)
+		}
+		hasCreds := (sameOrigin && len(cfg.Headers) > 0) || hasSensitiveRequestHeader(req.Header)
+		if _, err := netguard.ValidateOutboundURL(req.URL.String(), cfg.outboundPolicy(hasCreds)); err != nil {
+			return agent.WrapError(agent.ErrKindSecurity, fmt.Sprintf("mcp server %q redirect blocked", cfg.Name), err)
+		}
+		if !sameOrigin {
+			if err := validateCrossOriginRedirectTarget(initialURL, req.URL); err != nil {
+				return agent.WrapError(agent.ErrKindSecurity, fmt.Sprintf("mcp server %q redirect blocked", cfg.Name), err)
+			}
+		}
+		if prev != nil {
+			return prev(req, via)
+		}
+		return nil
+	}
+}
+
+func isSameOriginRedirect(initialOrigin netpolicy.OriginKey, target *url.URL, via []*http.Request) bool {
+	if initialOrigin.Host == "" || netpolicy.OriginOf(target) != initialOrigin {
+		return false
+	}
+	if len(via) > 0 {
+		return netpolicy.SameOrigin(via[0].URL, target)
+	}
+	return true
+}
+
+func hasSensitiveRequestHeader(h http.Header) bool {
+	for _, k := range netpolicy.SensitiveHeaderNames {
+		if h.Get(k) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// validateCrossOriginRedirectTarget blocks redirects to link-local/cloud
+// metadata IPs unconditionally and prevents public MCP endpoints from
+// redirecting into loopback/private networks even over HTTPS.
+func validateCrossOriginRedirectTarget(initialURL, targetURL *url.URL) error {
+	if targetURL == nil {
+		return netpolicy.ErrSSRFBlocked
+	}
+	targetHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(targetURL.Hostname())), ".")
+	if addr, ok := netguard.NormalizeIP(targetHost); ok {
+		u := addr.Unmap()
+		if u.IsLinkLocalUnicast() || u.IsLinkLocalMulticast() || u.IsUnspecified() || u.IsMulticast() {
+			return fmt.Errorf("%w: link-local/metadata IP %s is forbidden", netpolicy.ErrSSRFBlocked, u)
+		}
+	}
+	if targetHost == "metadata.google.internal" {
+		return fmt.Errorf("%w: metadata hostname %q is forbidden", netpolicy.ErrSSRFBlocked, targetHost)
+	}
+	if initialURL != nil && !isLoopbackHost(initialURL.Hostname()) {
+		if _, err := netpolicy.ValidatePublicHTTPURL(targetURL.String(), false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func isLoopbackHost(rawHost string) bool {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rawHost)), ".")
+	if h == "localhost" {
+		return true
+	}
+	addr, ok := netguard.NormalizeIP(h)
+	return ok && netguard.IsLoopback(addr)
 }
 
 type mcpToolAdapter struct {

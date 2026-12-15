@@ -55,7 +55,12 @@ func ClassifyError(err error, extraSecrets ...string) *agent.RuntimeError {
 	var existing *agent.RuntimeError
 	if errors.As(err, &existing) {
 		cloned := *existing
-		cloned.Message = SanitizeMessage(cloned.Message, extraSecrets...)
+		msg := cloned.Message
+		if msg == "" && cloned.Cause != nil {
+			msg = cloned.Cause.Error()
+		}
+		cloned.Message = SanitizeMessage(msg, extraSecrets...)
+		cloned.Cause = nil
 		return &cloned
 	}
 

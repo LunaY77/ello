@@ -3,6 +3,7 @@ package loop
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -158,5 +159,73 @@ func TestEngineContextCancellationAndReactiveCompaction(t *testing.T) {
 	}
 	if res.Text != "Recovered after compaction" {
 		t.Fatalf("unexpected result text: %q", res.Text)
+	}
+}
+
+func TestRunStateEmitParallelReadOnlyToolsNoRace(t *testing.T) {
+	t.Parallel()
+	const parallelCount = 64
+
+	reg, err := tool.NewRegistry(&fnTool{
+		name:     "fast_read",
+		readOnly: true,
+		fn: func(_ context.Context, raw json.RawMessage) (tool.Result, error) {
+			return tool.Result{Content: string(raw)}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+
+	deltas := make([]agent.StreamDelta, 0, parallelCount+1)
+	for i := range parallelCount {
+		deltas = append(deltas, agent.StreamDelta{
+			ToolCallDelta: &agent.ToolCallDelta{
+				Index:          i,
+				ID:             fmt.Sprintf("call_%d", i),
+				Name:           "fast_read",
+				ArgumentsDelta: `{}`,
+			},
+		})
+	}
+	deltas = append(deltas, agent.StreamDelta{StopReason: agent.StopReasonToolUse, Done: true})
+
+	sp := provider.NewScriptedProvider(
+		provider.ScriptTurn{Deltas: deltas},
+		provider.ScriptTurn{Deltas: []agent.StreamDelta{{TextDelta: "all done", StopReason: agent.StopReasonEndTurn, Done: true}}},
+	)
+
+	// Intentionally unsynchronized slice sink to verify RunState.Emit serializes
+	// sequence assignment and sink delivery without data races under -race.
+	var recorded []Event
+	sink := EventSinkFunc(func(ev Event) {
+		recorded = append(recorded, ev)
+	})
+
+	engine, err := NewEngine(Config{
+		Provider: sp,
+		Model:    "scripted",
+		Tools:    reg,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	state := NewRunState("", nil, nil, 5, 0, sink)
+
+	res, err := engine.Run(context.Background(), state, "run 64 reads")
+	if err != nil {
+		t.Fatalf("Engine.Run failed: %v", err)
+	}
+	if res.Text != "all done" {
+		t.Fatalf("unexpected result: %q", res.Text)
+	}
+	if len(recorded) < parallelCount*2 {
+		t.Fatalf("expected at least %d events, got %d", parallelCount*2, len(recorded))
+	}
+	for i, ev := range recorded {
+		wantSeq := int64(i + 1)
+		if ev.Sequence != wantSeq {
+			t.Fatalf("event[%d] sequence=%d, want %d (duplicate or lost increment)", i, ev.Sequence, wantSeq)
+		}
 	}
 }

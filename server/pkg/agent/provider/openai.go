@@ -2,7 +2,9 @@ package provider
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -245,19 +247,108 @@ func buildOpenAIChatParams(model string, req agent.StreamRequest) openai.ChatCom
 
 func mapOpenAIChatMessages(msgs []agent.Message) []openai.ChatCompletionMessageParamUnion {
 	out := make([]openai.ChatCompletionMessageParamUnion, 0, len(msgs))
+	var pendingToolImages []openai.ChatCompletionContentPartUnionParam
+
+	flushToolImages := func() {
+		if len(pendingToolImages) == 0 {
+			return
+		}
+		out = append(out, openai.UserMessage(pendingToolImages))
+		pendingToolImages = nil
+	}
+
 	for _, m := range msgs {
+		if m.Role != agent.RoleTool {
+			flushToolImages()
+		}
 		switch m.Role {
 		case agent.RoleSystem:
 			out = append(out, openai.SystemMessage(m.Text()))
 		case agent.RoleUser:
-			out = append(out, openai.UserMessage(m.Text()))
+			out = append(out, mapOpenAIChatUserMessage(m))
 		case agent.RoleAssistant:
 			out = append(out, mapOpenAIAssistantMessage(m))
 		case agent.RoleTool:
 			out = append(out, openai.ToolMessage(m.Text(), m.ToolCallID))
+			if messageHasImageParts(m) {
+				pendingToolImages = append(pendingToolImages, extractOpenAIChatImageParts(m)...)
+			}
 		}
 	}
+	flushToolImages()
 	return out
+}
+
+func mapOpenAIChatUserMessage(m agent.Message) openai.ChatCompletionMessageParamUnion {
+	if !messageHasImageParts(m) {
+		return openai.UserMessage(m.Text())
+	}
+	parts := make([]openai.ChatCompletionContentPartUnionParam, 0, 1+len(m.Parts))
+	if m.Content != "" && !partsContainText(m.Parts, m.Content) {
+		parts = append(parts, openai.TextContentPart(m.Content))
+	}
+	for _, p := range m.Parts {
+		switch p.Type {
+		case agent.PartTypeText:
+			if p.Text != "" {
+				parts = append(parts, openai.TextContentPart(p.Text))
+			}
+		case agent.PartTypeImage:
+			if imgURL := partImageDataURL(p); imgURL != "" {
+				parts = append(parts, openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{
+					URL: imgURL,
+				}))
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return openai.UserMessage("")
+	}
+	return openai.UserMessage(parts)
+}
+
+func extractOpenAIChatImageParts(m agent.Message) []openai.ChatCompletionContentPartUnionParam {
+	var parts []openai.ChatCompletionContentPartUnionParam
+	for _, p := range m.Parts {
+		if p.Type != agent.PartTypeImage {
+			continue
+		}
+		if imgURL := partImageDataURL(p); imgURL != "" {
+			parts = append(parts, openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{
+				URL: imgURL,
+			}))
+		}
+	}
+	return parts
+}
+
+func messageHasImageParts(m agent.Message) bool {
+	for _, p := range m.Parts {
+		if p.Type == agent.PartTypeImage && (len(p.Data) > 0 || strings.TrimSpace(p.ImageURL) != "") {
+			return true
+		}
+	}
+	return false
+}
+
+func partsContainText(parts []agent.ContentPart, text string) bool {
+	for _, p := range parts {
+		if p.Type == agent.PartTypeText && p.Text == text {
+			return true
+		}
+	}
+	return false
+}
+
+func partImageDataURL(p agent.ContentPart) string {
+	if len(p.Data) > 0 {
+		mediaType := p.MediaType
+		if mediaType == "" {
+			mediaType = "image/png"
+		}
+		return "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(p.Data)
+	}
+	return strings.TrimSpace(p.ImageURL)
 }
 
 func mapOpenAIAssistantMessage(m agent.Message) openai.ChatCompletionMessageParamUnion {
@@ -360,7 +451,7 @@ func (p *OpenAIProvider) pumpResponsesStream(
 
 	for stream.Next() {
 		ev := stream.Current()
-		if !handleOpenAIResponseEvent(ctx, ev, ch, &respID, &respModel, &lastUsage, &stopReason) {
+		if !handleOpenAIResponseEvent(ctx, ev, p.apiKey, ch, &respID, &respModel, &lastUsage, &stopReason) {
 			return
 		}
 	}
@@ -380,6 +471,7 @@ func (p *OpenAIProvider) pumpResponsesStream(
 func handleOpenAIResponseEvent(
 	ctx context.Context,
 	ev responses.ResponseStreamEventUnion,
+	apiKey string,
 	ch chan<- agent.StreamDelta,
 	respID, respModel *string,
 	lastUsage **agent.Usage,
@@ -413,6 +505,21 @@ func handleOpenAIResponseEvent(
 				},
 			})
 		}
+	case "response.failed":
+		code := string(ev.Response.Error.Code)
+		msg := strings.TrimSpace(ev.Response.Error.Message)
+		if msg == "" {
+			msg = "response failed"
+		}
+		sendDelta(ctx, ch, agent.StreamDelta{Err: classifyResponsesStreamError(code, msg, apiKey)})
+		return false
+	case "error":
+		msg := strings.TrimSpace(ev.Message)
+		if msg == "" {
+			msg = "responses stream error"
+		}
+		sendDelta(ctx, ch, agent.StreamDelta{Err: classifyResponsesStreamError(ev.Code, msg, apiKey)})
+		return false
 	case "response.completed", "response.incomplete":
 		*respID = ev.Response.ID
 		*respModel = string(ev.Response.Model)
@@ -430,32 +537,52 @@ func handleOpenAIResponseEvent(
 	return true
 }
 
-func buildOpenAIResponsesParams(model string, req agent.StreamRequest) responses.ResponseNewParams {
-	var sysParts []string
-	items := make(responses.ResponseInputParam, 0, len(req.Messages))
-	for _, m := range req.Messages {
-		switch m.Role {
-		case agent.RoleSystem:
-			if t := m.Text(); t != "" {
-				sysParts = append(sysParts, t)
-			}
-		case agent.RoleUser:
-			items = append(items, responses.ResponseInputItemParamOfMessage(m.Text(), responses.EasyInputMessageRoleUser))
-		case agent.RoleAssistant:
-			if t := m.Text(); t != "" {
-				items = append(items, responses.ResponseInputItemParamOfMessage(t, responses.EasyInputMessageRoleAssistant))
-			}
-			for _, tc := range m.ToolCalls {
-				items = append(items, responses.ResponseInputItemParamOfFunctionCall(tc.Arguments, tc.ID, tc.Name))
-			}
-		case agent.RoleTool:
-			outItem := responses.ResponseInputItemParamOfFunctionCallOutput(m.Text())
-			if outItem.OfFunctionCallOutput != nil {
-				outItem.OfFunctionCallOutput.CallID = param.NewOpt(m.ToolCallID)
-			}
-			items = append(items, outItem)
+func classifyResponsesStreamError(code, rawMsg, apiKey string) *agent.RuntimeError {
+	full := rawMsg
+	if code != "" && !strings.Contains(rawMsg, code) {
+		full = fmt.Sprintf("%s: %s", code, rawMsg)
+	}
+	safeMsg := SanitizeMessage(full, apiKey)
+	if IsContextOverflow(0, rawMsg) {
+		return &agent.RuntimeError{
+			Kind:      agent.ErrKindContextOverflow,
+			Message:   safeMsg,
+			Retryable: false,
 		}
 	}
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "rate_limit_exceeded":
+		return &agent.RuntimeError{
+			Kind:       agent.ErrKindRateLimited,
+			StatusCode: http.StatusTooManyRequests,
+			Message:    safeMsg,
+			Retryable:  true,
+		}
+	case "server_error", "vector_store_timeout":
+		return &agent.RuntimeError{
+			Kind:       agent.ErrKindProvider,
+			StatusCode: http.StatusInternalServerError,
+			Message:    safeMsg,
+			Retryable:  true,
+		}
+	case "invalid_api_key", "authentication_error":
+		return &agent.RuntimeError{
+			Kind:       agent.ErrKindAuth,
+			StatusCode: http.StatusUnauthorized,
+			Message:    safeMsg,
+			Retryable:  false,
+		}
+	default:
+		return &agent.RuntimeError{
+			Kind:      agent.ErrKindProvider,
+			Message:   safeMsg,
+			Retryable: false,
+		}
+	}
+}
+
+func buildOpenAIResponsesParams(model string, req agent.StreamRequest) responses.ResponseNewParams {
+	sysParts, items := mapOpenAIResponsesMessages(req.Messages)
 	params := responses.ResponseNewParams{
 		Model: shared.ResponsesModel(model),
 		Input: responses.ResponseNewParamsInputUnion{OfInputItemList: items},
@@ -467,13 +594,135 @@ func buildOpenAIResponsesParams(model string, req agent.StreamRequest) responses
 	if req.MaxOutputTokens > 0 {
 		params.MaxOutputTokens = param.NewOpt(int64(req.MaxOutputTokens))
 	}
+	if req.Temperature != nil {
+		params.Temperature = param.NewOpt(*req.Temperature)
+	}
+	if req.TopP != nil {
+		params.TopP = param.NewOpt(*req.TopP)
+	}
+	if req.ReasoningEffort != "" && req.ReasoningEffort != "none" {
+		params.Reasoning = shared.ReasoningParam{
+			Effort: shared.ReasoningEffort(req.ReasoningEffort),
+		}
+	}
 	if req.PromptCacheKey != "" {
 		params.PromptCacheKey = param.NewOpt(req.PromptCacheKey)
 	}
 	if len(req.Tools) > 0 {
 		params.Tools = mapOpenAIResponseTools(req.Tools)
 	}
+	if req.ToolChoice != "" && (len(req.Tools) > 0 || req.ToolChoice == "none") {
+		params.ToolChoice = mapOpenAIResponsesToolChoice(req.ToolChoice)
+	}
 	return params
+}
+
+func mapOpenAIResponsesMessages(msgs []agent.Message) ([]string, responses.ResponseInputParam) {
+	var sysParts []string
+	items := make(responses.ResponseInputParam, 0, len(msgs))
+	for _, m := range msgs {
+		switch m.Role {
+		case agent.RoleSystem:
+			if t := m.Text(); t != "" {
+				sysParts = append(sysParts, t)
+			}
+		case agent.RoleUser:
+			items = append(items, mapOpenAIResponsesUserItem(m))
+		case agent.RoleAssistant:
+			if t := m.Text(); t != "" {
+				items = append(items, responses.ResponseInputItemParamOfMessage(t, responses.EasyInputMessageRoleAssistant))
+			}
+			for _, tc := range m.ToolCalls {
+				items = append(items, responses.ResponseInputItemParamOfFunctionCall(tc.Arguments, tc.ID, tc.Name))
+			}
+		case agent.RoleTool:
+			items = append(items, mapOpenAIResponsesToolOutputItem(m))
+		}
+	}
+	return sysParts, items
+}
+
+func mapOpenAIResponsesUserItem(m agent.Message) responses.ResponseInputItemUnionParam {
+	if !messageHasImageParts(m) {
+		return responses.ResponseInputItemParamOfMessage(m.Text(), responses.EasyInputMessageRoleUser)
+	}
+	parts := make(responses.ResponseInputMessageContentListParam, 0, 1+len(m.Parts))
+	if m.Content != "" && !partsContainText(m.Parts, m.Content) {
+		parts = append(parts, responses.ResponseInputContentParamOfInputText(m.Content))
+	}
+	for _, p := range m.Parts {
+		switch p.Type {
+		case agent.PartTypeText:
+			if p.Text != "" {
+				parts = append(parts, responses.ResponseInputContentParamOfInputText(p.Text))
+			}
+		case agent.PartTypeImage:
+			if imgURL := partImageDataURL(p); imgURL != "" {
+				parts = append(parts, responses.ResponseInputContentUnionParam{
+					OfInputImage: &responses.ResponseInputImageParam{
+						Detail:   responses.ResponseInputImageDetailAuto,
+						ImageURL: param.NewOpt(imgURL),
+					},
+				})
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return responses.ResponseInputItemParamOfMessage("", responses.EasyInputMessageRoleUser)
+	}
+	return responses.ResponseInputItemParamOfMessage(parts, responses.EasyInputMessageRoleUser)
+}
+
+func mapOpenAIResponsesToolOutputItem(m agent.Message) responses.ResponseInputItemUnionParam {
+	if !messageHasImageParts(m) {
+		outItem := responses.ResponseInputItemParamOfFunctionCallOutput(m.Text())
+		if outItem.OfFunctionCallOutput != nil {
+			outItem.OfFunctionCallOutput.CallID = param.NewOpt(m.ToolCallID)
+		}
+		return outItem
+	}
+	items := make(responses.ResponseFunctionCallOutputItemListParam, 0, 1+len(m.Parts))
+	if m.Content != "" && !partsContainText(m.Parts, m.Content) {
+		items = append(items, responses.ResponseFunctionCallOutputItemParamOfInputText(m.Content))
+	}
+	for _, p := range m.Parts {
+		switch p.Type {
+		case agent.PartTypeText:
+			if p.Text != "" {
+				items = append(items, responses.ResponseFunctionCallOutputItemParamOfInputText(p.Text))
+			}
+		case agent.PartTypeImage:
+			if imgURL := partImageDataURL(p); imgURL != "" {
+				items = append(items, responses.ResponseFunctionCallOutputItemUnionParam{
+					OfInputImage: &responses.ResponseInputImageContentParam{
+						Detail:   responses.ResponseInputImageContentDetailAuto,
+						ImageURL: param.NewOpt(imgURL),
+					},
+				})
+			}
+		}
+	}
+	return responses.ResponseInputItemUnionParam{
+		OfFunctionCallOutput: &responses.ResponseInputItemFunctionCallOutputParam{
+			CallID: param.NewOpt(m.ToolCallID),
+			Output: responses.ResponseInputItemFunctionCallOutputOutputUnionParam{
+				OfResponseFunctionCallOutputItemArray: items,
+			},
+		},
+	}
+}
+
+func mapOpenAIResponsesToolChoice(choice string) responses.ResponseNewParamsToolChoiceUnion {
+	switch choice {
+	case "none", "auto", "required":
+		return responses.ResponseNewParamsToolChoiceUnion{
+			OfToolChoiceMode: param.NewOpt(responses.ToolChoiceOptions(choice)),
+		}
+	default:
+		return responses.ResponseNewParamsToolChoiceUnion{
+			OfFunctionTool: &responses.ToolChoiceFunctionParam{Name: choice},
+		}
+	}
 }
 
 func mapOpenAIResponseTools(defs []agent.ToolDefinition) []responses.ToolUnionParam {
@@ -486,7 +735,11 @@ func mapOpenAIResponseTools(defs []agent.ToolDefinition) []responses.ToolUnionPa
 		if schemaMap == nil {
 			schemaMap = map[string]any{"type": "object", "properties": map[string]any{}}
 		}
-		out = append(out, responses.ToolParamOfFunction(def.Name, schemaMap, false))
+		fnTool := responses.ToolParamOfFunction(def.Name, schemaMap, false)
+		if def.Description != "" && fnTool.OfFunction != nil {
+			fnTool.OfFunction.Description = param.NewOpt(def.Description)
+		}
+		out = append(out, fnTool)
 	}
 	return out
 }

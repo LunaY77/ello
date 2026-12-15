@@ -239,11 +239,11 @@ func buildRGArgs(args grepArgs, targetRel string) []string {
 		"--hidden",
 		"--no-follow",
 		"--no-require-git",
-		"--glob", "!.git",
-		"--glob", "!node_modules/**",
-		"--glob", "!.venv/**",
-		"--glob", "!dist/**",
-		"--glob", "!build/**",
+		"--glob=!.git",
+		"--glob=!node_modules/**",
+		"--glob=!.venv/**",
+		"--glob=!dist/**",
+		"--glob=!build/**",
 	}
 	if args.IgnoreCase {
 		opts = append(opts, "-i")
@@ -252,13 +252,13 @@ func buildRGArgs(args grepArgs, targetRel string) []string {
 		opts = append(opts, "-U", "--multiline-dotall")
 	}
 	for _, g := range splitCommaGlobs(args.Glob) {
-		opts = append(opts, "--glob", g)
+		opts = append(opts, "--glob="+g)
 	}
 	switch args.OutputMode {
 	case "count":
 		opts = append(opts, "--count", "--with-filename")
 	case "content":
-		opts = append(opts, "--line-number", "--with-filename", "--no-heading", "--color=never")
+		opts = append(opts, "--json")
 		if args.After > 0 {
 			opts = append(opts, "-A", strconv.Itoa(args.After))
 		}
@@ -324,47 +324,66 @@ func formatGrepCounts(sb *pathguard.Sandbox, rawLines []string, args grepArgs) (
 	return paginateCounts(counts, totalMatches, args)
 }
 
+type rgJSONMessage struct {
+	Type string          `json:"type"`
+	Data json.RawMessage `json:"data"`
+}
+
+type rgJSONLineData struct {
+	Path struct {
+		Text string `json:"text"`
+	} `json:"path"`
+	Lines struct {
+		Text string `json:"text"`
+	} `json:"lines"`
+	LineNumber int `json:"line_number"`
+}
+
 func formatRGContent(sb *pathguard.Sandbox, rawLines []string, args grepArgs) (tool.Result, error) {
-	var items []grepLine
-	for _, line := range rawLines {
-		if line == "--" || line == "" {
-			continue
-		}
-		gl, ok := parseRGContentLine(line)
-		if !ok {
-			continue
-		}
-		if _, _, err := sb.Resolve(gl.Path, false); err != nil {
-			continue
-		}
-		items = append(items, gl)
-	}
+	items := parseRGJSONLines(sb, rawLines)
 	return paginateContent(items, args)
 }
 
-func parseRGContentLine(line string) (grepLine, bool) {
-	for _, sep := range []byte{':', '-'} {
-		first := strings.IndexByte(line, sep)
-		if first <= 0 || first+1 >= len(line) {
+func parseRGJSONLines(sb *pathguard.Sandbox, rawLines []string) []grepLine {
+	var items []grepLine
+	for _, line := range rawLines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
 			continue
 		}
-		rest := line[first+1:]
-		second := strings.IndexByte(rest, sep)
-		if second <= 0 {
+		var env rgJSONMessage
+		if err := json.Unmarshal([]byte(trimmed), &env); err != nil {
 			continue
 		}
-		num, err := strconv.Atoi(rest[:second])
-		if err != nil {
+		if env.Type != "match" && env.Type != "context" {
 			continue
 		}
-		return grepLine{
-			Path:    filepath.ToSlash(strings.TrimPrefix(line[:first], "./")),
-			Line:    num,
-			Text:    clipLine(rest[second+1:], maxGrepMatchChars),
-			IsMatch: sep == ':',
-		}, true
+		var data rgJSONLineData
+		if err := json.Unmarshal(env.Data, &data); err != nil {
+			continue
+		}
+		cleanPath := filepath.ToSlash(strings.TrimPrefix(data.Path.Text, "./"))
+		if cleanPath == "" {
+			continue
+		}
+		if sb != nil {
+			if _, _, err := sb.Resolve(cleanPath, false); err != nil {
+				continue
+			}
+		}
+		isMatch := env.Type == "match"
+		text := strings.TrimRight(data.Lines.Text, "\r\n")
+		subLines := strings.Split(text, "\n")
+		for i, sub := range subLines {
+			items = append(items, grepLine{
+				Path:    cleanPath,
+				Line:    data.LineNumber + i,
+				Text:    clipLine(strings.TrimSuffix(sub, "\r"), maxGrepMatchChars),
+				IsMatch: isMatch,
+			})
+		}
 	}
-	return grepLine{}, false
+	return items
 }
 
 func (t *GrepTool) runPureGo(ctx context.Context, sb *pathguard.Sandbox, targetRel string, args grepArgs) (tool.Result, error) {
@@ -381,7 +400,7 @@ func (t *GrepTool) runPureGo(ctx context.Context, sb *pathguard.Sandbox, targetR
 		var counts []grepCount
 		totalMatches := 0
 		for _, f := range files {
-			if n := countFileMatches(sb, f, re); n > 0 {
+			if n := countFileMatches(sb, f, re, args.Multiline); n > 0 {
 				counts = append(counts, grepCount{Path: f, Count: n})
 				totalMatches += n
 			}
@@ -391,13 +410,13 @@ func (t *GrepTool) runPureGo(ctx context.Context, sb *pathguard.Sandbox, targetR
 	case "content":
 		var lines []grepLine
 		for _, f := range files {
-			lines = append(lines, searchFileLines(sb, f, re, args.Before, args.After)...)
+			lines = append(lines, searchFileLines(sb, f, re, args.Before, args.After, args.Multiline)...)
 		}
 		return paginateContent(lines, args)
 	default:
 		var matched []string
 		for _, f := range files {
-			if countFileMatches(sb, f, re) > 0 {
+			if countFileMatches(sb, f, re, args.Multiline) > 0 {
 				matched = append(matched, f)
 			}
 		}
@@ -450,10 +469,14 @@ func collectGrepFiles(ctx context.Context, sb *pathguard.Sandbox, targetRel, glo
 	return files, err
 }
 
-func countFileMatches(sb *pathguard.Sandbox, relPath string, re *regexp.Regexp) int {
+func countFileMatches(sb *pathguard.Sandbox, relPath string, re *regexp.Regexp, multiline bool) int {
 	data, err := sb.OSRoot().ReadFile(relPath)
 	if err != nil || bytes.IndexByte(data[:min(len(data), binaryProbeSize)], 0) >= 0 {
 		return 0
+	}
+	if multiline {
+		normalized := strings.ReplaceAll(string(data), "\r\n", "\n")
+		return len(re.FindAllStringIndex(normalized, -1))
 	}
 	n := 0
 	for _, line := range splitLines(string(data)) {
@@ -464,10 +487,13 @@ func countFileMatches(sb *pathguard.Sandbox, relPath string, re *regexp.Regexp) 
 	return n
 }
 
-func searchFileLines(sb *pathguard.Sandbox, relPath string, re *regexp.Regexp, before, after int) []grepLine {
+func searchFileLines(sb *pathguard.Sandbox, relPath string, re *regexp.Regexp, before, after int, multiline bool) []grepLine {
 	data, err := sb.OSRoot().ReadFile(relPath)
 	if err != nil || bytes.IndexByte(data[:min(len(data), binaryProbeSize)], 0) >= 0 {
 		return nil
+	}
+	if multiline {
+		return searchFileMultiline(relPath, string(data), re, before, after)
 	}
 	lines := splitLines(string(data))
 	matched := make([]bool, len(lines))
@@ -487,6 +513,70 @@ func searchFileLines(sb *pathguard.Sandbox, relPath string, re *regexp.Regexp, b
 	if !anyHit {
 		return nil
 	}
+	return buildGrepLines(relPath, lines, matched, included)
+}
+
+func searchFileMultiline(relPath, raw string, re *regexp.Regexp, before, after int) []grepLine {
+	content := strings.ReplaceAll(raw, "\r\n", "\n")
+	locs := re.FindAllStringIndex(content, -1)
+	if len(locs) == 0 {
+		return nil
+	}
+	lines := splitLines(content)
+	if len(lines) == 0 {
+		return nil
+	}
+	starts := computeLineStarts(content, len(lines))
+	matched := make([]bool, len(lines))
+	included := make([]bool, len(lines))
+	for _, loc := range locs {
+		startOff := loc[0]
+		endOff := loc[1]
+		if endOff > startOff {
+			endOff--
+		}
+		if endOff > startOff && content[endOff] == '\n' {
+			endOff--
+		}
+		startLine := offsetToLine(starts, startOff)
+		endLine := offsetToLine(starts, endOff)
+		for l := startLine; l <= endLine && l < len(lines); l++ {
+			matched[l] = true
+		}
+		lo := max(0, startLine-before)
+		hi := min(len(lines)-1, endLine+after)
+		for j := lo; j <= hi; j++ {
+			included[j] = true
+		}
+	}
+	return buildGrepLines(relPath, lines, matched, included)
+}
+
+func computeLineStarts(content string, lineCount int) []int {
+	starts := make([]int, 0, lineCount)
+	starts = append(starts, 0)
+	for i := 0; i < len(content); i++ {
+		if content[i] == '\n' && len(starts) < lineCount {
+			starts = append(starts, i+1)
+		}
+	}
+	return starts
+}
+
+func offsetToLine(starts []int, off int) int {
+	lo, hi := 0, len(starts)-1
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if starts[mid] <= off {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return lo
+}
+
+func buildGrepLines(relPath string, lines []string, matched, included []bool) []grepLine {
 	var out []grepLine
 	for i, inc := range included {
 		if inc {
@@ -621,12 +711,25 @@ func splitCommaGlobs(raw string) []string {
 }
 
 func matchesAnyGlob(globs []string, relPath string) bool {
+	hasInclude := false
+	matchedInclude := false
 	for _, g := range globs {
+		if strings.HasPrefix(g, "!") {
+			excl := strings.TrimPrefix(g, "!")
+			if excl != "" && matchGlobPattern(excl, relPath) {
+				return false
+			}
+			continue
+		}
+		hasInclude = true
 		if matchGlobPattern(g, relPath) {
-			return true
+			matchedInclude = true
 		}
 	}
-	return false
+	if !hasInclude {
+		return true
+	}
+	return matchedInclude
 }
 
 func isExitErr(err error, target **exec.ExitError) bool {

@@ -8,7 +8,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/windows"
 
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
 )
@@ -65,4 +70,77 @@ func TestWindowsNTFSJunctionAndDanglingJunctionBlocked(t *testing.T) {
 	if _, err := writeT.Execute(context.Background(), json.RawMessage(`{"file_path":"junc_escape/new.txt","content":"x"}`)); err == nil {
 		t.Fatal("write must fail closed on dangling Windows NTFS Junction")
 	}
+}
+
+func TestWindowsNativeShellReapsGrandchildViaJobObject(t *testing.T) {
+	t.Parallel()
+	shells := NewShellManager()
+	defer func() { _ = shells.Close(context.Background()) }()
+
+	// Spawn a grandchild PowerShell process inside the background shell, print
+	// its PID immediately, and wait so the parent stays alive until Cancel.
+	psCmd := `$p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60' -PassThru -WindowStyle Hidden; Write-Output ("GC_PID=" + $p.Id); Start-Sleep -Seconds 60`
+	taskID, err := shells.Start(context.Background(), t.TempDir(), psCmd)
+	if err != nil {
+		t.Fatalf("ShellManager.Start failed: %v", err)
+	}
+
+	var gcPID int
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		out, _, rErr := shells.ReadNew(context.Background(), taskID, nil, false, 5*time.Second)
+		if rErr != nil {
+			t.Fatalf("ReadNew failed: %v", rErr)
+		}
+		for _, line := range strings.Split(out, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "GC_PID=") {
+				gcPID, _ = strconv.Atoi(strings.TrimPrefix(trimmed, "GC_PID="))
+				break
+			}
+		}
+		if gcPID > 0 {
+			break
+		}
+	}
+	if gcPID <= 0 {
+		t.Fatal("failed to observe grandchild PID from Windows native shell")
+	}
+	if !isWindowsProcessAlive(gcPID) {
+		t.Fatalf("expected grandchild PID %d alive before Cancel", gcPID)
+	}
+
+	if err := shells.Cancel(context.Background(), taskID); err != nil {
+		t.Fatalf("Cancel failed: %v", err)
+	}
+
+	// Wait on the OS process handle directly (zero polling sleep).
+	waitWindowsProcessExit(t, gcPID, 5*time.Second)
+	if isWindowsProcessAlive(gcPID) {
+		t.Fatalf("grandchild PID %d survived Windows Job Object TreeGuard termination", gcPID)
+	}
+}
+
+func isWindowsProcessAlive(pid int) bool {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return false
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	var code uint32
+	if err := windows.GetExitCodeProcess(h, &code); err != nil {
+		return false
+	}
+	const stillActive = 259
+	return code == stillActive
+}
+
+func waitWindowsProcessExit(t *testing.T, pid int, timeout time.Duration) {
+	t.Helper()
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		return
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	_, _ = windows.WaitForSingleObject(h, uint32(timeout.Milliseconds()))
 }

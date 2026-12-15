@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -206,9 +208,9 @@ func scanSourceDir(src SourceDir) ([]LoadedSkill, []Problem) {
 	if _, err := os.Lstat(src.Dir); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
-	isLink, linkErr := pathguard.IsLinkOrReparse(src.Dir)
+	isLink, linkErr := hasLinkInSourceAncestors(src.Dir)
 	if linkErr != nil || isLink {
-		return nil, []Problem{{Path: src.Dir, Message: "skills root directory is a symlink, junction, or unreadable"}}
+		return nil, []Problem{{Path: src.Dir, Message: "skills root directory or ancestor is a symlink, junction, or unreadable"}}
 	}
 	sb, err := pathguard.Open(src.Dir)
 	if err != nil {
@@ -250,9 +252,9 @@ func loadSingleFromSource(src SourceDir, name string) (*LoadedSkill, *Problem) {
 	if _, err := os.Lstat(src.Dir); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
-	isLink, linkErr := pathguard.IsLinkOrReparse(src.Dir)
+	isLink, linkErr := hasLinkInSourceAncestors(src.Dir)
 	if linkErr != nil || isLink {
-		return nil, &Problem{Path: src.Dir, Message: "skills root directory is a symlink, junction, or unreadable"}
+		return nil, &Problem{Path: src.Dir, Message: "skills root directory or ancestor is a symlink, junction, or unreadable"}
 	}
 	sb, err := pathguard.Open(src.Dir)
 	if err != nil {
@@ -260,6 +262,36 @@ func loadSingleFromSource(src SourceDir, name string) (*LoadedSkill, *Problem) {
 	}
 	defer func() { _ = sb.Close() }()
 	return loadInsideSandbox(sb, src.Level, name)
+}
+
+// hasLinkInSourceAncestors inspects rawDir and every ancestor directory up to
+// the filesystem root so symlinked or NTFS-junctioned ancestor paths cannot
+// smuggle an external directory into skill discovery via EvalSymlinks.
+func hasLinkInSourceAncestors(rawDir string) (bool, error) {
+	abs, err := filepath.Abs(strings.TrimSpace(rawDir))
+	if err != nil {
+		return false, err
+	}
+	cur := filepath.Clean(abs)
+	for !isDarwinSystemLinkRoot(cur) {
+		isLink, lErr := pathguard.IsLinkOrReparse(cur)
+		if lErr != nil {
+			return false, lErr
+		}
+		if isLink {
+			return true, nil
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return false, nil
+}
+
+func isDarwinSystemLinkRoot(p string) bool {
+	return runtime.GOOS == "darwin" && (p == "/var" || p == "/tmp" || p == "/etc")
 }
 
 func loadInsideSandbox(sb *pathguard.Sandbox, level Level, dirName string) (*LoadedSkill, *Problem) {
@@ -292,17 +324,47 @@ func loadInsideSandbox(sb *pathguard.Sandbox, level Level, dirName string) (*Loa
 		return nil, nil
 	}
 
-	data, fileInfo, err := sb.ReadFile(skillRel)
+	data, prob := readBoundedSkillFile(sb, skillRel, skillAbs)
+	if prob != nil {
+		return nil, prob
+	}
+	if data == nil {
+		return nil, nil
+	}
+	return parseSkillFile(string(data), dirName, dirAbs, skillAbs, level)
+}
+
+func readBoundedSkillFile(sb *pathguard.Sandbox, skillRel, skillAbs string) ([]byte, *Problem) {
+	if _, _, err := sb.Resolve(skillRel, false); err != nil {
+		return nil, &Problem{Path: skillAbs, Message: err.Error()}
+	}
+	f, err := sb.OSRoot().Open(skillRel)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, &Problem{Path: skillAbs, Message: err.Error()}
 	}
+	defer func() { _ = f.Close() }()
+
+	fileInfo, err := f.Stat()
+	if err != nil {
+		return nil, &Problem{Path: skillAbs, Message: err.Error()}
+	}
+	if fileInfo.IsDir() {
+		return nil, &Problem{Path: skillAbs, Message: "SKILL.md is a directory"}
+	}
 	if fileInfo.Size() > MaxSkillBytes {
 		return nil, &Problem{Path: skillAbs, Message: "SKILL.md exceeds 64 KiB"}
 	}
-	return parseSkillFile(string(data), dirName, dirAbs, skillAbs, level)
+	data, err := io.ReadAll(io.LimitReader(f, MaxSkillBytes+1))
+	if err != nil {
+		return nil, &Problem{Path: skillAbs, Message: err.Error()}
+	}
+	if len(data) > MaxSkillBytes {
+		return nil, &Problem{Path: skillAbs, Message: "SKILL.md exceeds 64 KiB"}
+	}
+	return data, nil
 }
 
 func parseSkillFile(raw, dirName, dirAbs, skillAbs string, level Level) (*LoadedSkill, *Problem) {

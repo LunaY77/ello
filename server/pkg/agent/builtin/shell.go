@@ -1,7 +1,6 @@
 package builtin
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,14 +8,17 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bytedance/gopkg/util/gopool"
 
 	"github.com/LunaY77/ello/server/pkg/agent"
+	"github.com/LunaY77/ello/server/pkg/agent/internal/envguard"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/proc"
@@ -24,12 +26,13 @@ import (
 
 const (
 	// MaxShellOutputBytes caps combined stdout/stderr retention per stream at 30 KB.
-	MaxShellOutputBytes  = 30000
-	defaultBashTimeoutS  = 120
-	maxBashTimeoutS      = 600
-	shellTerminateGrace  = 2 * time.Second
-	shellHeadKeepBytes   = 15000
-	shellTailKeepBytes   = 15000
+	MaxShellOutputBytes      = 30000
+	defaultBashTimeoutS      = 120
+	maxBashTimeoutS          = 600
+	shellTerminateGrace      = 2 * time.Second
+	shellHeadKeepBytes       = 15000
+	shellTailKeepBytes       = 15000
+	maxBackgroundUnreadBytes = MaxShellOutputBytes * 2
 )
 
 var nonInteractiveEnv = []string{
@@ -82,15 +85,15 @@ type bashOutputArgs struct {
 }
 
 type backgroundShell struct {
-	mu       sync.Mutex
-	cmd      *exec.Cmd
-	guard    proc.TreeGuard
-	stdin    io.WriteCloser
-	buf      bytes.Buffer
-	cursor   int
-	done     chan struct{}
-	notify   chan struct{}
-	exitCode *int
+	mu           sync.Mutex
+	cmd          *exec.Cmd
+	guard        proc.TreeGuard
+	stdin        io.WriteCloser
+	unread       []byte
+	droppedBytes int64
+	done         chan struct{}
+	notify       chan struct{}
+	exitCode     *int
 }
 
 // ShellManager owns background shell subprocesses bound to proc.TreeGuard so
@@ -256,7 +259,7 @@ func (s *backgroundShell) drainPipe(r io.Reader) {
 		n, err := r.Read(chunk)
 		if n > 0 {
 			s.mu.Lock()
-			s.buf.Write(chunk[:n])
+			s.appendUnreadLocked(chunk[:n])
 			s.mu.Unlock()
 			s.signal()
 		}
@@ -264,6 +267,34 @@ func (s *backgroundShell) drainPipe(r io.Reader) {
 			return
 		}
 	}
+}
+
+func (s *backgroundShell) appendUnreadLocked(data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	if len(data) >= maxBackgroundUnreadBytes {
+		s.droppedBytes += int64(len(s.unread) + len(data) - maxBackgroundUnreadBytes)
+		s.unread = append(s.unread[:0], data[len(data)-maxBackgroundUnreadBytes:]...)
+		return
+	}
+	total := len(s.unread) + len(data)
+	if total <= maxBackgroundUnreadBytes {
+		s.unread = append(s.unread, data...)
+		return
+	}
+	drop := total - maxBackgroundUnreadBytes
+	s.droppedBytes += int64(drop)
+	if drop >= len(s.unread) {
+		keepFromData := len(data) - maxBackgroundUnreadBytes
+		if keepFromData < 0 {
+			keepFromData = 0
+		}
+		s.unread = append(s.unread[:0], data[keepFromData:]...)
+		return
+	}
+	remaining := copy(s.unread, s.unread[drop:])
+	s.unread = append(s.unread[:remaining], data...)
 }
 
 func (s *backgroundShell) writeStdin(data string) error {
@@ -292,24 +323,24 @@ func (s *backgroundShell) closeStdin() {
 func (s *backgroundShell) hasUnreadOrDone() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.buf.Len() > s.cursor || s.exitCode != nil
+	return len(s.unread) > 0 || s.droppedBytes > 0 || s.exitCode != nil
 }
 
 func (s *backgroundShell) consumeUnread() (string, *int, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	raw := s.buf.Bytes()
-	var fresh string
-	if s.cursor < len(raw) {
-		fresh = string(raw[s.cursor:])
-		s.cursor = len(raw)
-	}
+	raw := s.unread
+	dropped := s.droppedBytes
+	// Reclaim consumed unread memory immediately on every read.
+	s.unread = nil
+	s.droppedBytes = 0
 	var code *int
 	if s.exitCode != nil {
 		c := *s.exitCode
 		code = &c
 	}
-	return truncateTailOutput(fresh, MaxShellOutputBytes), code, nil
+	s.mu.Unlock()
+
+	return truncateTailBytesUTF8(raw, dropped, MaxShellOutputBytes), code, nil
 }
 
 func (s *backgroundShell) signal() {
@@ -408,9 +439,10 @@ func (t *BashTool) runForeground(ctx context.Context, command string, timeout ti
 	cmd := buildShellCommand(cmdCtx, t.workDir, command)
 	guard.ConfigureCmd(cmd)
 
-	var stdoutBuf, stderrBuf bytes.Buffer
-	cmd.Stdout = &stdoutBuf
-	cmd.Stderr = &stderrBuf
+	stdoutCap := newHeadTailCapture(shellHeadKeepBytes, shellTailKeepBytes)
+	stderrCap := newHeadTailCapture(shellHeadKeepBytes, shellTailKeepBytes)
+	cmd.Stdout = stdoutCap
+	cmd.Stderr = stderrCap
 
 	if err := cmd.Start(); err != nil {
 		return tool.Result{}, agent.WrapError(agent.ErrKindTool, "cannot start shell", err)
@@ -432,8 +464,8 @@ func (t *BashTool) runForeground(ctx context.Context, command string, timeout ti
 		waitErr = <-waitCh
 	}
 
-	stdout := t.scrub(capHeadTailOutput(stdoutBuf.String(), MaxShellOutputBytes))
-	stderr := t.scrub(capHeadTailOutput(stderrBuf.String(), MaxShellOutputBytes))
+	stdout := t.scrub(stdoutCap.String())
+	stderr := t.scrub(stderrCap.String())
 	if timedOut {
 		return tool.Result{}, agent.NewError(agent.ErrKindToolTimeout, formatTimeoutOutput(timeout, stdout, stderr))
 	}
@@ -531,25 +563,55 @@ func (t *BashOutputTool) Execute(ctx context.Context, rawArgs json.RawMessage) (
 }
 
 func buildShellCommand(ctx context.Context, workDir, command string) *exec.Cmd {
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		if bashBin, err := exec.LookPath("bash"); err == nil {
-			cmd = exec.CommandContext(ctx, bashBin, "-c", command)
-		} else {
-			cmd = exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command)
-		}
-	} else {
-		shellBin := "/bin/bash"
-		if _, err := os.Stat(shellBin); err != nil {
-			shellBin = "/bin/sh"
-		}
-		cmd = exec.CommandContext(ctx, shellBin, "-c", command)
-	}
+	shellBin, shellArgs := resolveShellBinary(command)
+	cmd := exec.CommandContext(ctx, shellBin, shellArgs...)
 	if workDir != "" {
 		cmd.Dir = workDir
 	}
-	cmd.Env = append(os.Environ(), nonInteractiveEnv...)
+	cmd.Env = envguard.SanitizeEnv(os.Environ(), nonInteractiveEnv)
 	return cmd
+}
+
+// resolveShellBinary selects the native OS shell binary and arguments.
+// On Windows, it follows pwsh -> powershell.exe -> cmd.exe and never selects
+// WSL stub bash.exe binaries (System32\bash.exe / WindowsApps\bash.exe).
+func resolveShellBinary(command string) (string, []string) {
+	if runtime.GOOS == "windows" {
+		if pwsh, err := exec.LookPath("pwsh"); err == nil && !isForbiddenWindowsWSLStub(pwsh) {
+			return pwsh, []string{"-NoProfile", "-NonInteractive", "-Command", command}
+		}
+		if ps, err := exec.LookPath("powershell.exe"); err == nil && !isForbiddenWindowsWSLStub(ps) {
+			return ps, []string{"-NoProfile", "-NonInteractive", "-Command", command}
+		}
+		if cmdExe, err := exec.LookPath("cmd.exe"); err == nil {
+			return cmdExe, []string{"/c", command}
+		}
+		return "cmd.exe", []string{"/c", command}
+	}
+	shellBin := "/bin/bash"
+	if _, err := os.Stat(shellBin); err != nil {
+		shellBin = "/bin/sh"
+	}
+	return shellBin, []string{"-c", command}
+}
+
+// isForbiddenWindowsWSLStub reports whether shellPath points to a Windows WSL
+// bash.exe stub (e.g. C:\Windows\System32\bash.exe or WindowsApps\bash.exe)
+// that would escape Windows Job Object TreeGuard isolation.
+func isForbiddenWindowsWSLStub(shellPath string) bool {
+	norm := strings.ToLower(filepath.ToSlash(strings.TrimSpace(shellPath)))
+	return strings.HasSuffix(norm, "/system32/bash.exe") ||
+		strings.HasSuffix(norm, "/syswow64/bash.exe") ||
+		strings.HasSuffix(norm, "/windowsapps/bash.exe")
+}
+
+// ValidateWindowsShellPath rejects WSL bash.exe stub paths if a caller supplies
+// an explicit shell executable on Windows.
+func ValidateWindowsShellPath(shellPath string) error {
+	if isForbiddenWindowsWSLStub(shellPath) {
+		return agent.NewError(agent.ErrKindSecurity, fmt.Sprintf("WSL stub shell %q is forbidden on Windows", shellPath))
+	}
+	return nil
 }
 
 func extractExitCode(err error) int {
@@ -563,22 +625,146 @@ func extractExitCode(err error) int {
 	return 1
 }
 
-func capHeadTailOutput(text string, limit int) string {
-	if len(text) <= limit {
-		return text
-	}
-	head := text[:min(shellHeadKeepBytes, len(text))]
-	tail := text[max(0, len(text)-shellTailKeepBytes):]
-	omitted := len(text) - len(head) - len(tail)
-	return fmt.Sprintf("%s\n[... %d bytes omitted ...]\n%s", head, max(0, omitted), tail)
+// headTailCapture is a streaming bounded io.Writer that retains at most
+// headLimit leading bytes and tailLimit trailing bytes in memory, never
+// allocating unbounded buffers regardless of child stdout/stderr volume.
+type headTailCapture struct {
+	headLimit  int
+	tailLimit  int
+	head       []byte
+	tail       []byte
+	tailWrite  int
+	tailCount  int
+	totalBytes int64
 }
 
-func truncateTailOutput(text string, limit int) string {
-	if len(text) <= limit {
-		return text
+func newHeadTailCapture(headLimit, tailLimit int) *headTailCapture {
+	if headLimit < 0 {
+		headLimit = 0
 	}
-	omitted := len(text) - limit
-	return fmt.Sprintf("[... %d leading bytes omitted ...]\n%s", omitted, text[len(text)-limit:])
+	if tailLimit < 0 {
+		tailLimit = 0
+	}
+	return &headTailCapture{
+		headLimit: headLimit,
+		tailLimit: tailLimit,
+	}
+}
+
+func (c *headTailCapture) Write(p []byte) (int, error) {
+	n := len(p)
+	if n == 0 {
+		return 0, nil
+	}
+	c.totalBytes += int64(n)
+	rest := p
+
+	if len(c.head) < c.headLimit {
+		need := min(c.headLimit-len(c.head), len(rest))
+		c.head = append(c.head, rest[:need]...)
+		rest = rest[need:]
+	}
+	if len(rest) == 0 || c.tailLimit == 0 {
+		return n, nil
+	}
+	if c.tail == nil {
+		c.tail = make([]byte, c.tailLimit)
+	}
+	if len(rest) >= c.tailLimit {
+		copy(c.tail, rest[len(rest)-c.tailLimit:])
+		c.tailWrite = 0
+		c.tailCount = c.tailLimit
+		return n, nil
+	}
+	first := min(len(rest), c.tailLimit-c.tailWrite)
+	copy(c.tail[c.tailWrite:], rest[:first])
+	if first < len(rest) {
+		copy(c.tail[0:], rest[first:])
+	}
+	c.tailWrite = (c.tailWrite + len(rest)) % c.tailLimit
+	c.tailCount = min(c.tailCount+len(rest), c.tailLimit)
+	return n, nil
+}
+
+func (c *headTailCapture) orderedTail() []byte {
+	if c.tailCount == 0 {
+		return nil
+	}
+	out := make([]byte, c.tailCount)
+	if c.tailCount < c.tailLimit {
+		copy(out, c.tail[:c.tailCount])
+		return out
+	}
+	first := copy(out, c.tail[c.tailWrite:])
+	copy(out[first:], c.tail[:c.tailWrite])
+	return out
+}
+
+func (c *headTailCapture) String() string {
+	tail := c.orderedTail()
+	if c.totalBytes <= int64(len(c.head)+len(tail)) {
+		if len(tail) == 0 {
+			return string(c.head)
+		}
+		combined := make([]byte, 0, len(c.head)+len(tail))
+		combined = append(combined, c.head...)
+		combined = append(combined, tail...)
+		return string(combined)
+	}
+	headValid := trimRightIncompleteUTF8(c.head)
+	tailValid := trimLeftIncompleteUTF8(tail)
+	omitted := c.totalBytes - int64(len(headValid)) - int64(len(tailValid))
+	if omitted < 0 {
+		omitted = 0
+	}
+	return fmt.Sprintf("%s\n[... %d bytes omitted ...]\n%s", string(headValid), omitted, string(tailValid))
+}
+
+func truncateTailBytesUTF8(raw []byte, preDropped int64, limit int) string {
+	if preDropped == 0 && len(raw) <= limit {
+		return string(raw)
+	}
+	kept := raw
+	omitted := preDropped
+	if len(kept) > limit {
+		omitted += int64(len(kept) - limit)
+		kept = kept[len(kept)-limit:]
+	}
+	valid := trimLeftIncompleteUTF8(kept)
+	omitted += int64(len(kept) - len(valid))
+	if omitted <= 0 {
+		return string(valid)
+	}
+	return fmt.Sprintf("[... %d leading bytes omitted ...]\n%s", omitted, string(valid))
+}
+
+// trimRightIncompleteUTF8 removes a trailing partial UTF-8 rune (up to 3 bytes)
+// so truncating at an arbitrary byte offset never splits a multi-byte character.
+func trimRightIncompleteUTF8(b []byte) []byte {
+	if len(b) == 0 {
+		return b
+	}
+	start := max(0, len(b)-4)
+	for i := len(b) - 1; i >= start; i-- {
+		if utf8.RuneStart(b[i]) {
+			if utf8.FullRune(b[i:]) {
+				return b
+			}
+			return b[:i]
+		}
+	}
+	return b
+}
+
+// trimLeftIncompleteUTF8 skips leading UTF-8 continuation bytes left over after
+// slicing from the tail of a byte stream.
+func trimLeftIncompleteUTF8(b []byte) []byte {
+	limit := min(len(b), 3)
+	i := 0
+	for i < limit && !utf8.RuneStart(b[i]) {
+		i++
+	}
+	return b[i:]
 }
 
 func formatTimeoutOutput(timeout time.Duration, stdout, stderr string) string {

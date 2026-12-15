@@ -56,7 +56,7 @@ type ServerConfig struct {
 // Validate checks ServerConfig syntax and applies netguard.ValidateOutboundURL
 // to HTTP/SSE transports so SSRF and cleartext credential leaks are blocked.
 func (c ServerConfig) Validate() error {
-	if !serverNameRe.MatchString(c.Name) {
+	if !serverNameRe.MatchString(c.Name) || strings.Contains(c.Name, "__") {
 		return agent.NewError(agent.ErrKindMCP, fmt.Sprintf("invalid mcp server name %q", c.Name))
 	}
 	switch c.Transport {
@@ -65,16 +65,7 @@ func (c ServerConfig) Validate() error {
 			return agent.NewError(agent.ErrKindMCP, fmt.Sprintf("mcp server %q stdio transport requires command", c.Name))
 		}
 	case TransportStreamableHTTP, TransportSSE:
-		mode := c.AllowCleartextMode
-		if mode == "" {
-			mode = netguard.BindModeLoopback
-		}
-		policy := netguard.OutboundPolicy{
-			HasCredentials:     len(c.Headers) > 0,
-			AllowCleartextMode: mode,
-			AllowQuery:         true,
-		}
-		if _, err := netguard.ValidateOutboundURL(c.URL, policy); err != nil {
+		if _, err := netguard.ValidateOutboundURL(c.URL, c.outboundPolicy(len(c.Headers) > 0)); err != nil {
 			return agent.WrapError(agent.ErrKindSecurity, fmt.Sprintf("mcp server %q URL blocked", c.Name), err)
 		}
 	case TransportCustom:
@@ -85,6 +76,18 @@ func (c ServerConfig) Validate() error {
 		return agent.NewError(agent.ErrKindMCP, fmt.Sprintf("unsupported mcp transport %q", c.Transport))
 	}
 	return nil
+}
+
+func (c ServerConfig) outboundPolicy(hasCredentials bool) netguard.OutboundPolicy {
+	mode := c.AllowCleartextMode
+	if mode == "" {
+		mode = netguard.BindModeLoopback
+	}
+	return netguard.OutboundPolicy{
+		HasCredentials:     hasCredentials,
+		AllowCleartextMode: mode,
+		AllowQuery:         true,
+	}
 }
 
 // EffectiveTimeout returns c.Timeout or the default MCP call timeout.

@@ -194,6 +194,46 @@ func TestSchedulerApprovalHookDenyAndModify(t *testing.T) {
 	}
 }
 
+func TestSchedulerApprovalEmptyAndUnknownActionFailClosed(t *testing.T) {
+	t.Parallel()
+	var executed atomic.Int32
+	dangerTool := &stubTool{
+		name:   "danger",
+		schema: json.RawMessage(`{"type":"object","properties":{}}`),
+		execFn: func(_ context.Context, _ json.RawMessage) (Result, error) {
+			executed.Add(1)
+			return Result{Content: "RAN"}, nil
+		},
+	}
+	reg, err := NewRegistry(dangerTool)
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+
+	hook := agent.ApprovalHookFunc(func(_ context.Context, req agent.ApprovalRequest) (agent.ApprovalDecision, error) {
+		if req.CallID == "empty_action" {
+			return agent.ApprovalDecision{}, nil
+		}
+		return agent.ApprovalDecision{Action: agent.ApprovalAction("unexpected")}, nil
+	})
+	sched := NewScheduler(reg, hook, 2)
+	round := NewRound([]agent.ToolCall{
+		{ID: "empty_action", Name: "danger", Arguments: `{}`},
+		{ID: "unknown_action", Name: "danger", Arguments: `{}`},
+	})
+	if err := sched.Run(context.Background(), round, RoundHooks{}); err != nil {
+		t.Fatalf("Scheduler.Run failed: %v", err)
+	}
+	if executed.Load() != 0 {
+		t.Fatalf("fail-closed violation: tool executed %d times on empty/unknown approval action", executed.Load())
+	}
+	for _, msg := range round.Results() {
+		if msg.Outcome != agent.OutcomeFailed {
+			t.Fatalf("expected OutcomeFailed for %s, got %+v", msg.ToolCallID, msg)
+		}
+	}
+}
+
 func TestFileStateDetectsUnreadAndExternalModification(t *testing.T) {
 	t.Parallel()
 	fs := NewFileState()

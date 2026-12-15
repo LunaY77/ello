@@ -17,7 +17,10 @@ import (
 )
 
 // GlobLimit caps the number of file paths returned by a single glob call.
-const GlobLimit = 100
+const (
+	GlobLimit          = 100
+	maxBraceExpansions = 128
+)
 
 var excludedDirNames = map[string]struct{}{
 	".git":          {},
@@ -257,21 +260,36 @@ func matchSegments(patSegs, pathSegs []string) bool {
 }
 
 func expandBraces(pat string) []string {
-	openIdx := strings.IndexByte(pat, '{')
-	if openIdx < 0 {
-		return []string{pat}
+	work := []string{pat}
+	for {
+		expanded := false
+		next := make([]string, 0, len(work))
+		for _, cur := range work {
+			openIdx := strings.IndexByte(cur, '{')
+			if openIdx < 0 {
+				next = append(next, cur)
+				continue
+			}
+			closeIdx := strings.IndexByte(cur[openIdx:], '}')
+			if closeIdx < 0 {
+				next = append(next, cur)
+				continue
+			}
+			closeIdx += openIdx
+			prefix := cur[:openIdx]
+			suffix := cur[closeIdx+1:]
+			alts := strings.Split(cur[openIdx+1:closeIdx], ",")
+			expanded = true
+			for _, alt := range alts {
+				next = append(next, prefix+alt+suffix)
+				if len(next) >= maxBraceExpansions {
+					return next[:maxBraceExpansions]
+				}
+			}
+		}
+		work = next
+		if !expanded {
+			return work
+		}
 	}
-	closeIdx := strings.IndexByte(pat[openIdx:], '}')
-	if closeIdx < 0 {
-		return []string{pat}
-	}
-	closeIdx += openIdx
-	prefix := pat[:openIdx]
-	suffix := pat[closeIdx+1:]
-	alts := strings.Split(pat[openIdx+1:closeIdx], ",")
-	var out []string
-	for _, alt := range alts {
-		out = append(out, expandBraces(prefix+alt+suffix)...)
-	}
-	return out
 }

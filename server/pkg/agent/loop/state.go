@@ -65,6 +65,7 @@ type RunState struct {
 	History     []agent.Message
 	Steer       *SteerQueue
 	sinks       []EventSink
+	emitMu      sync.Mutex
 	seq         int64
 	toolRetries map[string]int
 }
@@ -87,7 +88,11 @@ func NewRunState(runID string, system, history []agent.Message, maxTurns, maxTok
 }
 
 // Emit stamps ev with RunID, Sequence, and Turn, forwarding it to all sinks.
+// Serialized with emitMu so parallel read-only tool batches produce strictly
+// monotonic sequence numbers without racing or re-entering caller EventSinks.
 func (s *RunState) Emit(ev Event) {
+	s.emitMu.Lock()
+	defer s.emitMu.Unlock()
 	s.seq++
 	ev.RunID = s.RunID
 	ev.Sequence = s.seq

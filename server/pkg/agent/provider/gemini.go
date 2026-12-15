@@ -197,6 +197,16 @@ func buildGeminiRequest(req agent.StreamRequest) ([]*genai.Content, *genai.Gener
 	}
 	var sysParts []string
 	contents := make([]*genai.Content, 0, len(req.Messages))
+	var pendingUser []*genai.Part
+
+	flushUser := func() {
+		if len(pendingUser) == 0 {
+			return
+		}
+		contents = append(contents, genai.NewContentFromParts(pendingUser, genai.RoleUser))
+		pendingUser = nil
+	}
+
 	for _, m := range req.Messages {
 		switch m.Role {
 		case agent.RoleSystem:
@@ -204,17 +214,56 @@ func buildGeminiRequest(req agent.StreamRequest) ([]*genai.Content, *genai.Gener
 				sysParts = append(sysParts, t)
 			}
 		case agent.RoleUser:
-			contents = append(contents, genai.NewContentFromText(m.Text(), genai.RoleUser))
-		case agent.RoleAssistant:
-			contents = append(contents, mapGeminiAssistantContent(m))
+			pendingUser = append(pendingUser, mapGeminiUserParts(m)...)
 		case agent.RoleTool:
-			contents = append(contents, mapGeminiToolContent(m))
+			pendingUser = append(pendingUser, mapGeminiToolPart(m))
+		case agent.RoleAssistant:
+			flushUser()
+			contents = append(contents, mapGeminiAssistantContent(m))
 		}
 	}
+	flushUser()
 	if len(sysParts) > 0 {
 		cfg.SystemInstruction = genai.NewContentFromText(strings.Join(sysParts, "\n\n"), genai.RoleUser)
 	}
 	return contents, cfg
+}
+
+func mapGeminiUserParts(m agent.Message) []*genai.Part {
+	parts := make([]*genai.Part, 0, 1+len(m.Parts))
+	if m.Content != "" && !partsContainText(m.Parts, m.Content) {
+		parts = append(parts, genai.NewPartFromText(m.Content))
+	}
+	for _, p := range m.Parts {
+		switch p.Type {
+		case agent.PartTypeText:
+			if p.Text != "" {
+				parts = append(parts, genai.NewPartFromText(p.Text))
+			}
+		case agent.PartTypeImage:
+			if imgPart := buildGeminiImagePart(p); imgPart != nil {
+				parts = append(parts, imgPart)
+			}
+		}
+	}
+	if len(parts) == 0 {
+		parts = append(parts, genai.NewPartFromText(""))
+	}
+	return parts
+}
+
+func buildGeminiImagePart(p agent.ContentPart) *genai.Part {
+	mediaType := p.MediaType
+	if mediaType == "" {
+		mediaType = "image/png"
+	}
+	if len(p.Data) > 0 {
+		return genai.NewPartFromBytes(p.Data, mediaType)
+	}
+	if strings.TrimSpace(p.ImageURL) != "" {
+		return genai.NewPartFromURI(strings.TrimSpace(p.ImageURL), mediaType)
+	}
+	return nil
 }
 
 func mapGeminiAssistantContent(m agent.Message) *genai.Content {
@@ -237,14 +286,34 @@ func mapGeminiAssistantContent(m agent.Message) *genai.Content {
 	return genai.NewContentFromParts(parts, genai.RoleModel)
 }
 
-func mapGeminiToolContent(m agent.Message) *genai.Content {
+func mapGeminiToolPart(m agent.Message) *genai.Part {
 	name := m.ToolName
 	if name == "" {
 		name = "tool"
 	}
 	part := genai.NewPartFromFunctionResponse(name, map[string]any{"output": m.Text()})
 	part.FunctionResponse.ID = m.ToolCallID
-	return genai.NewContentFromParts([]*genai.Part{part}, genai.RoleUser)
+	for _, p := range m.Parts {
+		if p.Type != agent.PartTypeImage {
+			continue
+		}
+		mediaType := p.MediaType
+		if mediaType == "" {
+			mediaType = "image/png"
+		}
+		if len(p.Data) > 0 {
+			part.FunctionResponse.Parts = append(
+				part.FunctionResponse.Parts,
+				genai.NewFunctionResponsePartFromBytes(p.Data, mediaType),
+			)
+		} else if strings.TrimSpace(p.ImageURL) != "" {
+			part.FunctionResponse.Parts = append(
+				part.FunctionResponse.Parts,
+				genai.NewFunctionResponsePartFromURI(strings.TrimSpace(p.ImageURL), mediaType),
+			)
+		}
+	}
+	return part
 }
 
 func mapGeminiTools(defs []agent.ToolDefinition) []*genai.Tool {

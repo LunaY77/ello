@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"google.golang.org/genai"
 
 	"github.com/LunaY77/ello/server/pkg/agent"
 )
@@ -379,5 +382,317 @@ func TestMapResolverAndContextOverflowClassification(t *testing.T) {
 	}
 	if IsRetryable(&agent.RuntimeError{Kind: agent.ErrKindContextOverflow, StatusCode: 400, Message: "prompt is too long"}) {
 		t.Fatal("context overflow must never be retryable")
+	}
+}
+
+func TestAnthropicAndGeminiCoalesceParallelToolResultsAndAdjacentUsers(t *testing.T) {
+	t.Parallel()
+	msgs := []agent.Message{
+		agent.NewUserMessage("[Compaction Checkpoint] summary"),
+		agent.NewUserMessage("run parallel tools"),
+		agent.NewAssistantMessage("",
+			agent.ToolCall{ID: "tu_1", Name: "read", Arguments: `{"file_path":"a.go"}`},
+			agent.ToolCall{ID: "tu_2", Name: "read", Arguments: `{"file_path":"b.go"}`},
+			agent.ToolCall{ID: "tu_3", Name: "glob", Arguments: `{"pattern":"*.go"}`},
+		),
+		agent.NewToolMessage("tu_1", "read", "content A", agent.OutcomeSuccess, nil),
+		agent.NewToolMessage("tu_2", "read", "content B", agent.OutcomeSuccess, nil),
+		agent.NewToolMessage("tu_3", "glob", "a.go\nb.go", agent.OutcomeSuccess, nil),
+	}
+
+	// Anthropic: expect exactly 3 messages: [user(2 text blocks), assistant(3 tool_use), user(3 tool_result)].
+	_, antMsgs := mapAnthropicMessages(msgs, nil)
+	antRaw, err := json.Marshal(antMsgs)
+	if err != nil {
+		t.Fatalf("marshal anthropic messages: %v", err)
+	}
+	var antDecoded []struct {
+		Role    string           `json:"role"`
+		Content []map[string]any `json:"content"`
+	}
+	if err := json.Unmarshal(antRaw, &antDecoded); err != nil {
+		t.Fatalf("unmarshal anthropic messages: %v", err)
+	}
+	if len(antDecoded) != 3 {
+		t.Fatalf("expected 3 coalesced Anthropic messages, got %d: %s", len(antDecoded), antRaw)
+	}
+	for i := 1; i < len(antDecoded); i++ {
+		if antDecoded[i].Role == antDecoded[i-1].Role {
+			t.Fatalf("Anthropic emitted consecutive same-role messages at %d: %q", i, antDecoded[i].Role)
+		}
+	}
+	if len(antDecoded[0].Content) != 2 {
+		t.Fatalf("expected 2 coalesced user blocks in msg[0], got %d", len(antDecoded[0].Content))
+	}
+	if len(antDecoded[2].Content) != 3 {
+		t.Fatalf("expected 3 coalesced tool_result blocks in msg[2], got %d", len(antDecoded[2].Content))
+	}
+	for i, blk := range antDecoded[2].Content {
+		if blk["type"] != "tool_result" {
+			t.Fatalf("expected tool_result at block[%d], got %+v", i, blk)
+		}
+	}
+
+	// Gemini: expect exactly 3 Contents: [user(2 text), model(3 functionCall), user(3 functionResponse)].
+	gemContents, _ := buildGeminiRequest(agent.StreamRequest{Messages: msgs})
+	if len(gemContents) != 3 {
+		t.Fatalf("expected 3 coalesced Gemini contents, got %d", len(gemContents))
+	}
+	for i := 1; i < len(gemContents); i++ {
+		if gemContents[i].Role == gemContents[i-1].Role {
+			t.Fatalf("Gemini emitted consecutive same-role contents at %d: %q", i, gemContents[i].Role)
+		}
+	}
+	if len(gemContents[0].Parts) != 2 {
+		t.Fatalf("expected 2 coalesced user parts in content[0], got %d", len(gemContents[0].Parts))
+	}
+	if len(gemContents[2].Parts) != 3 {
+		t.Fatalf("expected 3 coalesced functionResponse parts in content[2], got %d", len(gemContents[2].Parts))
+	}
+	for i, part := range gemContents[2].Parts {
+		if part.FunctionResponse == nil {
+			t.Fatalf("expected FunctionResponse at part[%d], got %+v", i, part)
+		}
+	}
+}
+
+func TestAnthropicThinkingBudgetStrictlyLessThanMaxTokens(t *testing.T) {
+	t.Parallel()
+	efforts := []string{"none", "low", "medium", "high"}
+	maxes := []int{512, 1024, 2048, 4096, 8192}
+	for _, maxTok := range maxes {
+		for _, effort := range efforts {
+			budget := thinkingBudgetTokens(effort, maxTok)
+			if maxTok <= 1024 || effort == "none" {
+				if budget != 0 {
+					t.Fatalf("maxTokens=%d effort=%q: expected budget=0, got %d", maxTok, effort, budget)
+				}
+				continue
+			}
+			if budget < 1024 || budget >= maxTok {
+				t.Fatalf("maxTokens=%d effort=%q: invalid thinking budget %d (must be in [1024, %d))", maxTok, effort, budget, maxTok)
+			}
+		}
+	}
+	// Verify serialized Anthropic payload omits thinking when maxTokens <= 1024.
+	params := buildAnthropicParams("claude-sonnet-4", 4096, agent.StreamRequest{
+		MaxOutputTokens: 1024,
+		ReasoningEffort: "low",
+		Messages:        []agent.Message{agent.NewUserMessage("hi")},
+	})
+	raw, err := json.Marshal(params)
+	if err != nil {
+		t.Fatalf("marshal params: %v", err)
+	}
+	if strings.Contains(string(raw), `"thinking"`) {
+		t.Fatalf("expected thinking omitted when max_tokens=1024, got %s", raw)
+	}
+}
+
+func TestOpenAIResponsesFieldsAndFailedErrorSSEEvents(t *testing.T) {
+	t.Parallel()
+	temp := 0.3
+	topP := 0.9
+	params := buildOpenAIResponsesParams("gpt-5", agent.StreamRequest{
+		Messages:        []agent.Message{agent.NewUserMessage("hello")},
+		MaxOutputTokens: 2048,
+		Temperature:     &temp,
+		TopP:            &topP,
+		ReasoningEffort: "high",
+		ToolChoice:      "required",
+		Tools: []agent.ToolDefinition{
+			{
+				Name:        "read",
+				Description: "Read a workspace file",
+				Parameters:  json.RawMessage(`{"type":"object","properties":{"file_path":{"type":"string"}}}`),
+			},
+		},
+	})
+	raw, err := json.Marshal(params)
+	if err != nil {
+		t.Fatalf("marshal responses params: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	if payload["temperature"] != 0.3 || payload["top_p"] != 0.9 {
+		t.Fatalf("missing temperature/top_p in Responses payload: %s", raw)
+	}
+	if payload["tool_choice"] != "required" {
+		t.Fatalf("missing tool_choice in Responses payload: %s", raw)
+	}
+	reasoning, _ := payload["reasoning"].(map[string]any)
+	if reasoning["effort"] != "high" {
+		t.Fatalf("missing reasoning.effort in Responses payload: %s", raw)
+	}
+	toolsList, _ := payload["tools"].([]any)
+	if len(toolsList) != 1 {
+		t.Fatalf("expected 1 tool, got %s", raw)
+	}
+	tool0, _ := toolsList[0].(map[string]any)
+	if tool0["description"] != "Read a workspace file" {
+		t.Fatalf("missing tool description in Responses payload: %s", raw)
+	}
+
+	// Verify both response.failed and error SSE events return sanitized errors (never err=nil).
+	const secretKey = "sk-responses-secret-probe-999999"
+	cases := []struct {
+		name      string
+		sse       string
+		wantKind  agent.ErrorKind
+		retryable bool
+	}{
+		{
+			name:      "response.failed",
+			sse:       fmt.Sprintf("event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_f\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"upstream boom with %s\"}}}\n\n", secretKey),
+			wantKind:  agent.ErrKindProvider,
+			retryable: true,
+		},
+		{
+			name:      "error",
+			sse:       fmt.Sprintf("event: error\ndata: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\",\"message\":\"quota hit for %s\"}\n\n", secretKey),
+			wantKind:  agent.ErrKindRateLimited,
+			retryable: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprint(w, tc.sse)
+			}))
+			defer srv.Close()
+
+			p := NewOpenAIProvider(OpenAIConfig{
+				APIKey:          secretKey,
+				BaseURL:         srv.URL + "/v1",
+				DefaultModel:    "gpt-5",
+				UseResponsesAPI: true,
+				HTTPClient:      srv.Client(),
+			})
+			_, err := CollectStreamWithRetry(
+				context.Background(),
+				p,
+				agent.StreamRequest{Messages: []agent.Message{agent.NewUserMessage("ping")}},
+				RetryPolicy{RequestMaxRetries: 0, StreamMaxRetries: 0},
+				nil,
+				nil,
+			)
+			if err == nil {
+				t.Fatalf("%s: expected structured error, got nil", tc.name)
+			}
+			if !agent.IsKind(err, tc.wantKind) {
+				t.Fatalf("%s: expected kind %s, got %v", tc.name, tc.wantKind, err)
+			}
+			if strings.Contains(err.Error(), secretKey) {
+				t.Fatalf("%s: leaked secret in error: %v", tc.name, err)
+			}
+			var re *agent.RuntimeError
+			if !errors.As(err, &re) || re.Retryable != tc.retryable {
+				t.Fatalf("%s: unexpected retryable flag: %+v", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestClassifyErrorWrappedRuntimeErrorScrubsAndClearsCause(t *testing.T) {
+	t.Parallel()
+	const secret = "sk-secret-probe-999"
+	raw := &agent.RuntimeError{
+		Kind:  agent.ErrKindProvider,
+		Cause: errors.New("raw upstream error with " + secret),
+	}
+	classified := ClassifyError(raw, secret)
+	if strings.Contains(classified.Error(), secret) {
+		t.Fatalf("ClassifyError leaked secret in Error(): %v", classified.Error())
+	}
+	if errors.Unwrap(classified) != nil {
+		t.Fatalf("ClassifyError retained unsanitized Cause: %v", errors.Unwrap(classified))
+	}
+	if !strings.Contains(classified.Message, "[REDACTED]") {
+		t.Fatalf("expected redacted placeholder in Message, got %q", classified.Message)
+	}
+}
+
+func TestMultimodalImagePartsAcrossAllProviders(t *testing.T) {
+	t.Parallel()
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, 0x01}
+	imgPart := agent.ContentPart{Type: agent.PartTypeImage, MediaType: "image/png", Data: pngBytes}
+	userImgMsg := agent.Message{
+		Role:    agent.RoleUser,
+		Content: "inspect this screenshot",
+		Parts:   []agent.ContentPart{imgPart},
+	}
+	toolImgMsg := agent.Message{
+		Role:       agent.RoleTool,
+		ToolCallID: "call_img_1",
+		ToolName:   "read",
+		Content:    "Image shot.png (image/png, 10 bytes)",
+		Parts: []agent.ContentPart{
+			{Type: agent.PartTypeText, Text: "Image shot.png (image/png, 10 bytes)"},
+			imgPart,
+		},
+		Outcome: agent.OutcomeSuccess,
+	}
+	history := []agent.Message{
+		userImgMsg,
+		agent.NewAssistantMessage("", agent.ToolCall{ID: "call_img_1", Name: "read", Arguments: `{"file_path":"shot.png"}`}),
+		toolImgMsg,
+	}
+
+	// 1. Anthropic
+	_, antMsgs := mapAnthropicMessages(history, nil)
+	antRaw, err := json.Marshal(antMsgs)
+	if err != nil {
+		t.Fatalf("marshal anthropic messages: %v", err)
+	}
+	if !strings.Contains(string(antRaw), `"type":"image"`) || !strings.Contains(string(antRaw), `"media_type":"image/png"`) {
+		t.Fatalf("Anthropic payload missing multimodal image block: %s", antRaw)
+	}
+
+	// 2. Gemini
+	gemContents, _ := buildGeminiRequest(agent.StreamRequest{Messages: history})
+	if len(gemContents) != 3 {
+		t.Fatalf("expected 3 Gemini contents, got %d", len(gemContents))
+	}
+	hasUserInline := false
+	for _, p := range gemContents[0].Parts {
+		if p.InlineData != nil && p.InlineData.MIMEType == "image/png" {
+			hasUserInline = true
+		}
+	}
+	if !hasUserInline {
+		t.Fatalf("Gemini user content missing InlineData image: %+v", gemContents[0].Parts)
+	}
+	var toolResp *genai.FunctionResponse
+	for _, p := range gemContents[2].Parts {
+		if p.FunctionResponse != nil {
+			toolResp = p.FunctionResponse
+		}
+	}
+	if toolResp == nil || len(toolResp.Parts) != 1 || toolResp.Parts[0].InlineData == nil {
+		t.Fatalf("Gemini FunctionResponse missing multimodal image part: %+v", toolResp)
+	}
+
+	// 3. OpenAI Chat Completions
+	chatMsgs := mapOpenAIChatMessages(history)
+	chatRaw, err := json.Marshal(chatMsgs)
+	if err != nil {
+		t.Fatalf("marshal openai chat messages: %v", err)
+	}
+	if !strings.Contains(string(chatRaw), `"type":"image_url"`) || !strings.Contains(string(chatRaw), `data:image/png;base64,`) {
+		t.Fatalf("OpenAI Chat payload missing multimodal image_url: %s", chatRaw)
+	}
+
+	// 4. OpenAI Responses API
+	respParams := buildOpenAIResponsesParams("gpt-5", agent.StreamRequest{Messages: history})
+	respRaw, err := json.Marshal(respParams)
+	if err != nil {
+		t.Fatalf("marshal openai responses params: %v", err)
+	}
+	if !strings.Contains(string(respRaw), `"type":"input_image"`) || !strings.Contains(string(respRaw), `data:image/png;base64,`) {
+		t.Fatalf("OpenAI Responses payload missing input_image: %s", respRaw)
 	}
 }

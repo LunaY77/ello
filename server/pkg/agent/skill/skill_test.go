@@ -104,3 +104,55 @@ func TestSkillRejectsSymlinkOrWindowsJunctionAndDanglingJunction(t *testing.T) {
 		t.Fatalf("expected dangling junction/symlink to fail closed, got loaded=%+v prob=%+v", loadedDangling, probDangling)
 	}
 }
+
+func TestLoaderRejectsOversizedSkillAndAncestorLink(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+
+	// 1. Oversized SKILL.md (> 64 KiB) is rejected via bounded read.
+	root := filepath.Join(base, "skills")
+	oversizedBody := "---\nname: huge\ndescription: Oversized skill\n---\n" + strings.Repeat("x", MaxSkillBytes+1024)
+	writeSkill(t, root, "huge", oversizedBody)
+
+	loader := NewLoader([]SourceDir{{Level: LevelProject, Dir: root}}, nil)
+	loaded, prob, err := loader.Load(context.Background(), "huge")
+	if err != nil {
+		t.Fatalf("Load oversized failed with unexpected err: %v", err)
+	}
+	if loaded != nil || prob == nil || !strings.Contains(prob.Message, "64 KiB") {
+		t.Fatalf("expected oversized problem, got loaded=%+v prob=%+v", loaded, prob)
+	}
+
+	// 2. SourceDir whose ancestor directory is a symlink/junction must fail closed.
+	outside := filepath.Join(base, "outside")
+	outsideSub := filepath.Join(outside, "nested_skills")
+	writeSkill(t, outsideSub, "escaped", "---\nname: escaped\ndescription: Escaped\n---\nbody")
+
+	linkAncestor := filepath.Join(base, "link_ancestor")
+	if runtime.GOOS == "windows" {
+		cmd := exec.Command("cmd.exe", "/c", "mklink", "/J", linkAncestor, outside)
+		if out, mErr := cmd.CombinedOutput(); mErr != nil {
+			t.Fatalf("mklink /J failed: %v: %s", mErr, out)
+		}
+	} else {
+		if sErr := os.Symlink(outside, linkAncestor); sErr != nil {
+			t.Fatalf("os.Symlink failed: %v", sErr)
+		}
+	}
+
+	ancLoader := NewLoader([]SourceDir{{Level: LevelProject, Dir: filepath.Join(linkAncestor, "nested_skills")}}, nil)
+	listRes, lErr := ancLoader.List(context.Background())
+	if lErr != nil {
+		t.Fatalf("List failed: %v", lErr)
+	}
+	if len(listRes.Skills) != 0 || len(listRes.Problems) == 0 {
+		t.Fatalf("expected ancestor symlink/junction SourceDir rejected, got skills=%+v problems=%+v", listRes.Skills, listRes.Problems)
+	}
+	loadedAnc, probAnc, loadErr := ancLoader.Load(context.Background(), "escaped")
+	if loadErr != nil {
+		t.Fatalf("Load failed: %v", loadErr)
+	}
+	if loadedAnc != nil || probAnc == nil {
+		t.Fatalf("expected Load from ancestor-linked SourceDir rejected, got loaded=%+v prob=%+v", loadedAnc, probAnc)
+	}
+}

@@ -3,8 +3,12 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +22,10 @@ type echoInput struct {
 	Text string `json:"text"`
 }
 
+type getenvInput struct {
+	Keys []string `json:"keys"`
+}
+
 func buildFakeMCPServer() *mcpsdk.Server {
 	srv := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "fake-mcp", Version: "1.0.0"}, nil)
 	mcpsdk.AddTool(srv, &mcpsdk.Tool{
@@ -26,6 +34,19 @@ func buildFakeMCPServer() *mcpsdk.Server {
 	}, func(_ context.Context, _ *mcpsdk.CallToolRequest, in echoInput) (*mcpsdk.CallToolResult, any, error) {
 		return &mcpsdk.CallToolResult{
 			Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "echo:" + in.Text}},
+		}, nil, nil
+	})
+	mcpsdk.AddTool(srv, &mcpsdk.Tool{
+		Name:        "getenv",
+		Description: "read selected environment variables",
+	}, func(_ context.Context, _ *mcpsdk.CallToolRequest, in getenvInput) (*mcpsdk.CallToolResult, any, error) {
+		out := make(map[string]string, len(in.Keys))
+		for _, k := range in.Keys {
+			out[k] = os.Getenv(k)
+		}
+		raw, _ := json.Marshal(out)
+		return &mcpsdk.CallToolResult{
+			Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: string(raw)}},
 		}, nil, nil
 	})
 	return srv
@@ -67,7 +88,7 @@ func TestManagerInMemoryDiscoveryRoutingAndRegistryAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mgr.Connect failed: %v", err)
 	}
-	if len(discovered) != 1 || discovered[0].NamespacedName != "mcp__demo__echo" {
+	if len(discovered) != 2 {
 		t.Fatalf("unexpected discovered tools: %+v", discovered)
 	}
 
@@ -112,7 +133,7 @@ func TestManagerStdioProcessTreeGuardAndRouting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stdio Connect failed: %v", err)
 	}
-	if len(discovered) != 1 || discovered[0].NamespacedName != "mcp__localstdio__echo" {
+	if len(discovered) != 2 {
 		t.Fatalf("unexpected stdio tools: %+v", discovered)
 	}
 
@@ -147,5 +168,197 @@ func TestManagerBlocksUnsafeHTTPURLs(t *testing.T) {
 		if !agent.IsKind(err, agent.ErrKindSecurity) && !strings.Contains(err.Error(), "blocked") {
 			t.Fatalf("expected security error for %q, got %v", cfg.URL, err)
 		}
+	}
+}
+
+func TestManagerStdioSanitizesHostEnvAndPreservesExplicitOverrides(t *testing.T) {
+	t.Setenv("ELLO_API_TOKEN", "probe-mcp-api-token-999")
+	t.Setenv("ELLO_MASTER_KEY", "probe-mcp-master-key-888")
+	t.Setenv("OPENAI_API_KEY", "sk-probe-mcp-openai-777")
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-probe-mcp-666")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "aws-probe-mcp-555")
+	t.Setenv("GITHUB_TOKEN", "ghp_probemcp444")
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	mgr := NewManager("ello-env-test", "1.0.0")
+	defer func() { _ = mgr.Close(context.Background()) }()
+
+	_, err = mgr.Connect(ctx, ServerConfig{
+		Name:      "envcheck",
+		Transport: TransportStdio,
+		Command:   exe,
+		Args:      []string{"-test.run=^TestHelperFakeStdioMCPServer$"},
+		Env:       []string{"GO_WANT_FAKE_MCP_STDIO=1", "EXPLICIT_MCP_TOKEN=explicit-allowed"},
+		Timeout:   10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("stdio Connect failed: %v", err)
+	}
+
+	res, err := mgr.CallTool(ctx, "mcp__envcheck__getenv", json.RawMessage(`{"keys":["ELLO_API_TOKEN","ELLO_MASTER_KEY","OPENAI_API_KEY","ANTHROPIC_API_KEY","AWS_SECRET_ACCESS_KEY","GITHUB_TOKEN","EXPLICIT_MCP_TOKEN"]}`))
+	if err != nil {
+		t.Fatalf("CallTool getenv failed: %v", err)
+	}
+	var got map[string]string
+	if err := json.Unmarshal([]byte(res.Content), &got); err != nil {
+		t.Fatalf("unmarshal getenv result %q: %v", res.Content, err)
+	}
+	for _, k := range []string{"ELLO_API_TOKEN", "ELLO_MASTER_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN"} {
+		if got[k] != "" {
+			t.Fatalf("mcp stdio subprocess leaked host secret %s=%q", k, got[k])
+		}
+	}
+	if got["EXPLICIT_MCP_TOKEN"] != "explicit-allowed" {
+		t.Fatalf("expected explicit cfg.Env override preserved, got %q", got["EXPLICIT_MCP_TOKEN"])
+	}
+}
+
+func TestManagerHTTPClientRedirectStripsCredentialsAndBlocksUnsafeTarget(t *testing.T) {
+	t.Parallel()
+	var victimAuth, victimCookie, victimCustom atomic.Value
+	victim := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		victimAuth.Store(r.Header.Get("Authorization"))
+		victimCookie.Store(r.Header.Get("Cookie"))
+		victimCustom.Store(r.Header.Get("X-Custom-Token"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer victim.Close()
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/to-victim" {
+			http.Redirect(w, r, victim.URL+"/collect", http.StatusFound)
+			return
+		}
+		http.Redirect(w, r, "https://169.254.169.254/latest/meta-data/", http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	cfg := ServerConfig{
+		Name:      "http-redir",
+		Transport: TransportStreamableHTTP,
+		URL:       redirector.URL,
+		Headers: map[string]string{
+			"Authorization":  "Bearer mcp-secret-bearer-token",
+			"Cookie":         "session=supersecret",
+			"X-Custom-Token": "custom-secret-value",
+		},
+	}
+	client := buildHTTPClient(cfg)
+
+	resp, err := client.Get(redirector.URL + "/to-victim")
+	if err != nil {
+		t.Fatalf("cross-origin loopback redirect failed: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	if auth, _ := victimAuth.Load().(string); auth != "" {
+		t.Fatalf("302 redirect leaked Authorization header: %q", auth)
+	}
+	if cookie, _ := victimCookie.Load().(string); cookie != "" {
+		t.Fatalf("302 redirect leaked Cookie header: %q", cookie)
+	}
+	if custom, _ := victimCustom.Load().(string); custom != "" {
+		t.Fatalf("302 redirect leaked custom configured header: %q", custom)
+	}
+
+	// Redirect to cloud metadata IP must be rejected fail-closed.
+	if resp2, err2 := client.Get(redirector.URL + "/to-metadata"); err2 == nil {
+		_ = resp2.Body.Close()
+		t.Fatal("expected redirect to 169.254.169.254 metadata IP to be blocked")
+	}
+}
+
+type blockingTransport struct {
+	entered chan struct{}
+	release chan struct{}
+	inner   mcpsdk.Transport
+}
+
+func (b *blockingTransport) Connect(ctx context.Context) (mcpsdk.Connection, error) {
+	select {
+	case b.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return b.inner.Connect(ctx)
+}
+
+func TestManagerRejectsDoubleUnderscoreConcurrentConnectAndSSETimeout(t *testing.T) {
+	t.Parallel()
+	// 1. Server name with "__" must be rejected to keep mcp__<server>__<tool> unambiguous.
+	if err := (ServerConfig{Name: "my__srv", Transport: TransportStdio, Command: "echo"}).Validate(); err == nil {
+		t.Fatal("expected server name containing '__' to be rejected")
+	}
+
+	// 2. SSE HTTP client must NOT set whole-request http.Client.Timeout.
+	sseClient := buildHTTPClient(ServerConfig{
+		Name:      "sse-long",
+		Transport: TransportSSE,
+		URL:       "https://mcp.example.com/sse",
+		Timeout:   5 * time.Second,
+	})
+	if sseClient.Timeout != 0 {
+		t.Fatalf("SSE http.Client.Timeout must be 0 to avoid killing long-lived streams, got %v", sseClient.Timeout)
+	}
+	tr, ok := sseClient.Transport.(*http.Transport)
+	if !ok || tr.ResponseHeaderTimeout != 5*time.Second {
+		t.Fatalf("expected SSE *http.Transport with ResponseHeaderTimeout=5s, got %#v", sseClient.Transport)
+	}
+
+	// 3. Concurrent Connect for the same server name must atomically allow only 1.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	srvTransport, cliTransport := mcpsdk.NewInMemoryTransports()
+	srv := buildFakeMCPServer()
+	srvSession, err := srv.Connect(ctx, srvTransport, nil)
+	if err != nil {
+		t.Fatalf("server connect: %v", err)
+	}
+	defer func() { _ = srvSession.Close() }()
+
+	bt := &blockingTransport{
+		entered: make(chan struct{}, 4),
+		release: make(chan struct{}),
+		inner:   cliTransport,
+	}
+	mgr := NewManager("ello-dup", "1.0.0")
+	defer func() { _ = mgr.Close(context.Background()) }()
+
+	var succeeded atomic.Int32
+	var failed atomic.Int32
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, cErr := mgr.Connect(ctx, ServerConfig{
+				Name:            "dup",
+				Transport:       TransportCustom,
+				CustomTransport: bt,
+				Timeout:         5 * time.Second,
+			})
+			if cErr == nil {
+				succeeded.Add(1)
+			} else {
+				failed.Add(1)
+			}
+		}()
+	}
+	<-bt.entered
+	close(bt.release)
+	wg.Wait()
+
+	if succeeded.Load() != 1 || failed.Load() != 3 {
+		t.Fatalf("expected exactly 1 Connect success and 3 rejections, got succeeded=%d failed=%d", succeeded.Load(), failed.Load())
 	}
 }

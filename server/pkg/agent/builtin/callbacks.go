@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/LunaY77/ello/server/pkg/agent"
 	"github.com/LunaY77/ello/server/pkg/agent/compaction"
+	"github.com/LunaY77/ello/server/pkg/agent/internal/netpolicy"
 	"github.com/LunaY77/ello/server/pkg/agent/skill"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
 	"github.com/LunaY77/ello/server/pkg/netguard"
@@ -266,11 +268,19 @@ func (t *MemoryWriteTool) Execute(ctx context.Context, rawArgs json.RawMessage) 
 	if err != nil {
 		return tool.Result{}, err
 	}
-	msg := fmt.Sprintf("%s memory %s (rev %s).", strings.ToUpper(res.Operation[:1])+res.Operation[1:], res.Name, res.Revision)
+	var msg, summary string
 	if res.Unchanged {
 		msg = fmt.Sprintf("Memory %s is unchanged (rev %s).", res.Name, res.Revision)
+		summary = "unchanged " + res.Name
+	} else {
+		op := strings.TrimSpace(res.Operation)
+		if op == "" {
+			op = "updated"
+		}
+		msg = fmt.Sprintf("%s memory %s (rev %s).", strings.ToUpper(op[:1])+op[1:], res.Name, res.Revision)
+		summary = op + " " + res.Name
 	}
-	return tool.Result{Content: msg, Metadata: map[string]any{"result": res}, Summary: res.Operation + " " + res.Name}, nil
+	return tool.Result{Content: msg, Metadata: map[string]any{"result": res}, Summary: summary}, nil
 }
 
 // --- memory_delete ---
@@ -741,7 +751,20 @@ func (t *WebSearchTool) ConcurrentSafe() bool { return true }
 // Timeout returns 25s.
 func (t *WebSearchTool) Timeout() time.Duration { return 25 * time.Second }
 
-// Execute validates any explicit endpoint URL against SSRF, invokes searcher, and filters unsafe URLs.
+// NewSafeWebSearchHTTPClient returns an *http.Client hardened against SSRF and
+// DNS rebinding with DialContext public-IP validation and CheckRedirect
+// re-validation plus cross-origin credential stripping.
+func NewSafeWebSearchHTTPClient(timeout time.Duration, requireHTTPS bool) *http.Client {
+	if timeout <= 0 {
+		timeout = 25 * time.Second
+	}
+	return netpolicy.NewPublicSSRFHTTPClient(timeout, requireHTTPS)
+}
+
+// Execute validates any explicit endpoint URL against public-IP SSRF rules
+// (blocking loopback, localhost, RFC1918, link-local/cloud metadata, CGNAT,
+// ULA, unspecified, and multicast targets on both http and https), invokes
+// searcher, and filters unsafe source URLs.
 func (t *WebSearchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (tool.Result, error) {
 	if t.searcher == nil {
 		return tool.Result{}, agent.NewError(agent.ErrKindTool, "web search provider is not configured")
@@ -751,8 +774,8 @@ func (t *WebSearchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (t
 		return tool.Result{}, agent.WrapError(agent.ErrKindTool, "invalid web_search arguments", err)
 	}
 	if strings.TrimSpace(req.Endpoint) != "" {
-		if _, err := netguard.ValidateOutboundURL(req.Endpoint, t.policy); err != nil {
-			return tool.Result{}, agent.WrapError(agent.ErrKindSecurity, "web_search endpoint URL blocked by netguard", err)
+		if _, err := netpolicy.ValidatePublicHTTPURL(req.Endpoint, t.policy.HasCredentials); err != nil {
+			return tool.Result{}, agent.WrapError(agent.ErrKindSecurity, "web_search endpoint URL blocked by SSRF policy", err)
 		}
 	}
 	resp, err := t.searcher.Search(ctx, req)
@@ -762,11 +785,7 @@ func (t *WebSearchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (t
 
 	safeSources := make([]WebSearchSource, 0, len(resp.Sources))
 	for _, src := range resp.Sources {
-		if _, vErr := netguard.ValidateOutboundURL(src.URL, netguard.OutboundPolicy{
-			HasCredentials:     false,
-			AllowCleartextMode: netguard.BindModePublic,
-			AllowQuery:         true,
-		}); vErr == nil {
+		if _, vErr := netpolicy.ValidatePublicHTTPURL(src.URL, false); vErr == nil {
 			safeSources = append(safeSources, src)
 		}
 	}
