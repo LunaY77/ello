@@ -2,130 +2,107 @@ package bot
 
 import (
 	"context"
-	"net/http"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/cloudwego/hertz/pkg/protocol/consts"
 
-	"github.com/LunaY77/ello/server/biz/mw"
+	botmodel "github.com/LunaY77/ello/server/biz/model/public/bot"
+	"github.com/LunaY77/ello/server/biz/pack"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-type botFolderListResponse struct {
-	Items []botsvc.FolderView `json:"items"`
-}
-
-// ListBotFolders handles GET /v1/bot-folders (HTTP-003).
+// ListBotFolders handles GET /v1/bot-folders.
 func (h *Handler) ListBotFolders(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.folders != nil, "Bot folder service") {
-		return
-	}
 	items, err := h.folders.ListFolders(ctx)
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, botFolderListResponse{Items: items})
+	pack.OK(c, botsvc.FolderListView{Items: items})
 }
 
-// CreateBotFolder handles POST /v1/bot-folders (HTTP-004, HTTP 201 Created).
+// CreateBotFolder handles POST /v1/bot-folders (HTTP 201 Created).
 func (h *Handler) CreateBotFolder(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.folders != nil, "Bot folder service") {
-		return
-	}
-	var body struct {
-		Name     string   `json:"name"`
-		Position *int64   `json:"position"`
-		BotIDs   []string `json:"bot_ids"`
-	}
-	if _, err := decodeStrictJSON(c.Request.Body(), &body); err != nil {
-		mw.WriteError(c, err)
+	var req botmodel.CreateBotFolderInput
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
 	resp, err := h.folders.CreateFolder(ctx, botsvc.CreateBotFolderInput{
-		Name:     body.Name,
-		Position: body.Position,
-		BotIDs:   body.BotIDs,
+		Name:     req.GetName(),
+		Position: req.Position,
+		BotIDs:   req.GetBotIds(),
 	})
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	writeJSON(c, http.StatusCreated, resp)
+	pack.Created(c, resp)
 }
 
-// ReorderBotFolders handles POST /v1/bot-folders/reorder (HTTP-008).
+// ReorderBotFolders handles POST /v1/bot-folders/reorder.
 func (h *Handler) ReorderBotFolders(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.folders != nil, "Bot folder service") {
+	var req botmodel.ReorderBotFoldersInput
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	var body struct {
-		OrderedIDs []string `json:"ordered_ids"`
-	}
-	if _, err := decodeStrictJSON(c.Request.Body(), &body); err != nil {
-		mw.WriteError(c, err)
-		return
-	}
-	items, err := h.folders.ReorderFolders(ctx, body.OrderedIDs)
+	items, err := h.folders.ReorderFolders(ctx, req.GetOrderedIds())
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, botFolderListResponse{Items: items})
+	pack.OK(c, botsvc.FolderListView{Items: items})
 }
 
-// UpdateBotFolder handles PATCH /v1/bot-folders/:folder_id (HTTP-006).
+// UpdateBotFolder handles PATCH /v1/bot-folders/:folder_id.
 func (h *Handler) UpdateBotFolder(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.folders != nil, "Bot folder service") {
+	var req botmodel.UpdateBotFolderRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	var body struct {
-		ExpectedRevision *int64  `json:"expected_revision"`
-		Name             *string `json:"name"`
-		Position         *int64  `json:"position"`
-	}
-	if _, err := decodeStrictJSON(c.Request.Body(), &body); err != nil {
-		mw.WriteError(c, err)
+	if req.ExpectedRevision != nil && *req.ExpectedRevision < 1 {
+		pack.Error(c, errno.ValidationError.WithMessage("expected_revision must be >= 1."))
 		return
 	}
-	if body.ExpectedRevision != nil && *body.ExpectedRevision < 1 {
-		mw.WriteError(c, errno.ValidationError.WithMessage("expected_revision must be >= 1."))
-		return
-	}
-	resp, err := h.folders.UpdateFolder(ctx, c.Param("folder_id"), botsvc.UpdateBotFolderInput{
-		ExpectedRevision: body.ExpectedRevision,
-		Name:             body.Name,
-		Position:         body.Position,
+	resp, err := h.folders.UpdateFolder(ctx, req.GetFolderId(), botsvc.UpdateBotFolderInput{
+		ExpectedRevision: req.ExpectedRevision,
+		Name:             req.Name,
+		Position:         req.Position,
 	})
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, resp)
+	pack.OK(c, resp)
 }
 
-// DeleteBotFolder handles DELETE /v1/bot-folders/:folder_id (HTTP-005, HTTP 204).
+// DeleteBotFolder handles DELETE /v1/bot-folders/:folder_id (HTTP 204).
 func (h *Handler) DeleteBotFolder(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.folders != nil, "Bot folder service") {
+	var req botmodel.DeleteBotFolderRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	if err := h.folders.DeleteFolder(ctx, c.Param("folder_id")); err != nil {
-		mw.WriteError(c, err)
+	if err := h.folders.DeleteFolder(ctx, req.GetFolderId()); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	c.Status(http.StatusNoContent)
+	pack.NoContent(c)
 }
 
-// MarkBotFolderRead handles POST /v1/bot-folders/:folder_id/mark-read (HTTP-007).
+// MarkBotFolderRead handles POST /v1/bot-folders/:folder_id/mark-read.
 func (h *Handler) MarkBotFolderRead(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.folders != nil, "Bot folder service") {
+	var req botmodel.MarkBotFolderReadRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	resp, err := h.folders.MarkAllRead(ctx, c.Param("folder_id"))
+	resp, err := h.folders.MarkAllRead(ctx, req.GetFolderId())
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, resp)
+	pack.OK(c, resp)
 }

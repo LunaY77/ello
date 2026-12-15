@@ -17,7 +17,6 @@ import (
 	"github.com/cloudwego/hertz/pkg/network/standard"
 
 	"github.com/LunaY77/ello/server/biz/dal"
-	"github.com/LunaY77/ello/server/biz/dal/adapters"
 	bridgehandler "github.com/LunaY77/ello/server/biz/handler/agentbridge"
 	"github.com/LunaY77/ello/server/biz/mw"
 	"github.com/LunaY77/ello/server/biz/pack"
@@ -32,7 +31,7 @@ import (
 func MintRunSubprocessEnv(
 	ctx context.Context,
 	pair *dal.DBPair,
-	tokens *adapters.RunTokenStore,
+	tokens *RunTokenStore,
 	internalURL string,
 	req sessionsvc.RunExecRequest,
 ) (map[string]string, map[string]struct{}, func()) {
@@ -50,7 +49,7 @@ func MintRunSubprocessEnv(
 			scope.ProjectID = sRow.ProjectID
 		}
 	}
-	tok, err := tokens.Issue(scope, adapters.DefaultRunTokenTTL)
+	tok, err := tokens.Issue(scope, DefaultRunTokenTTL)
 	if err != nil {
 		return nil, nil, nil
 	}
@@ -122,7 +121,7 @@ func isLoopbackBindHost(host string) bool {
 func buildInternalBridgeServer(
 	opts Options,
 	b *domainBundle,
-	redactor *adapters.SecretRedactorAdapter,
+	redactor *SecretRedactorAdapter,
 	idemStore mw.IdempotencyStore,
 	errWriter io.Writer,
 ) *server.Hertz {
@@ -136,17 +135,12 @@ func buildInternalBridgeServer(
 		bridgehandler.WithWorkbench(b.workbenchSvc),
 		bridgehandler.WithWorktree(b.internalWorktree),
 	)
-	bridgehandler.ConfigureDefault(bh)
-	agentbridgerouter.ConfigureMiddleware(agentbridgerouter.MiddlewareConfig{
-		RunTokens:   b.runTokens,
-		Idempotency: idemStore,
-	})
 
 	maxBody := opts.Config.Server.MaxBodyBytes
 	if maxBody <= 0 {
 		maxBody = mw.DefaultMaxBodyBytes
 	}
-	loopbackOnly := adapters.NewNetGuardPeerClassifier(adapters.PeerClassifierConfig{
+	loopbackOnly := NewNetGuardPeerClassifier(PeerClassifierConfig{
 		Policy: netguard.SourcePolicy{
 			AllowPublic:  false,
 			RefusePublic: true,
@@ -168,6 +162,9 @@ func buildInternalBridgeServer(
 		mw.NetworkBoundary(loopbackOnly),
 		mw.BodyLimit(mw.BodyLimitConfig{DefaultMaxBytes: maxBody}),
 	)
-	agentbridgerouter.Register(ih)
+	agentbridgerouter.RegisterProtected(ih, bh, agentbridgerouter.MiddlewareConfig{
+		RunTokens:   b.runTokens,
+		Idempotency: idemStore,
+	})
 	return ih
 }

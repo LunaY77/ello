@@ -1,43 +1,32 @@
 // Package session implements thin Hertz HTTP handlers for the 26 public
-// Session control-plane routes (HTTP-124..149) and GET /v1/usage (HTTP-158),
-// including the native Hertz pkg/protocol/sse Session SSE gateway (512-frame
-// replay, Last-Event-ID/resync_required, 15s ": ping\n\n" heartbeats) and
-// defense-in-depth Session Visuals headers.
+// Session control-plane routes and GET /v1/usage, including the native Hertz
+// pkg/protocol/sse Session SSE gateway (512-frame replay, Last-Event-ID /
+// resync_required, 15s ": ping\n\n" heartbeats) and defense-in-depth Session
+// Visuals headers.
 package session
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/bytedance/gopkg/util/gopool"
-	"github.com/cloudwego/hertz/pkg/app"
 
-	"github.com/LunaY77/ello/server/biz/mw"
+	sessionmodel "github.com/LunaY77/ello/server/biz/model/public/session"
+	"github.com/LunaY77/ello/server/biz/pack"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-const utf8JSONContentType = "application/json; charset=utf-8"
-
-type activeStream struct {
-	id     uint64
-	cancel context.CancelFunc
-}
-
-// Handler wires the 26 Session routes + GET /v1/usage to biz/service/session.
+// Handler wires the 26 Session routes and GET /v1/usage to biz/service/session
+// via explicit constructor injection.
 type Handler struct {
 	svc *sessionsvc.Service
 
 	streamSeq atomic.Uint64
 	streamMu  sync.Mutex
-	streams   map[uint64]*activeStream
+	streams   map[uint64]context.CancelFunc
 	streamWG  sync.WaitGroup
 }
 
@@ -45,28 +34,8 @@ type Handler struct {
 func NewHandler(svc *sessionsvc.Service) *Handler {
 	return &Handler{
 		svc:     svc,
-		streams: make(map[uint64]*activeStream),
+		streams: make(map[uint64]context.CancelFunc),
 	}
-}
-
-var (
-	defaultHandlerMu sync.RWMutex
-	defaultHandler   *Handler
-)
-
-// ConfigureDefault sets the active Handler invoked by hz-generated package
-// route functions in session_service.go.
-func ConfigureDefault(h *Handler) {
-	defaultHandlerMu.Lock()
-	defaultHandler = h
-	defaultHandlerMu.Unlock()
-}
-
-func currentHandler() *Handler {
-	defaultHandlerMu.RLock()
-	h := defaultHandler
-	defaultHandlerMu.RUnlock()
-	return h
 }
 
 // CancelAllStreams cancels all live Session SSE streams and waits for their
@@ -76,14 +45,14 @@ func (h *Handler) CancelAllStreams(ctx context.Context) {
 		return
 	}
 	h.streamMu.Lock()
-	active := make([]*activeStream, 0, len(h.streams))
-	for _, s := range h.streams {
-		active = append(active, s)
+	active := make([]context.CancelFunc, 0, len(h.streams))
+	for _, cancel := range h.streams {
+		active = append(active, cancel)
 	}
 	h.streamMu.Unlock()
 
-	for _, s := range active {
-		s.cancel()
+	for _, cancel := range active {
+		cancel()
 	}
 
 	done := make(chan struct{})
@@ -100,7 +69,7 @@ func (h *Handler) CancelAllStreams(ctx context.Context) {
 func (h *Handler) registerStream(cancel context.CancelFunc) uint64 {
 	id := h.streamSeq.Add(1)
 	h.streamMu.Lock()
-	h.streams[id] = &activeStream{id: id, cancel: cancel}
+	h.streams[id] = cancel
 	h.streamMu.Unlock()
 	return id
 }
@@ -111,86 +80,12 @@ func (h *Handler) unregisterStream(id uint64) {
 	h.streamMu.Unlock()
 }
 
-func (h *Handler) requireService(c *app.RequestContext) (*sessionsvc.Service, bool) {
-	if h == nil || h.svc == nil {
-		mw.WriteError(c, errno.ServiceUnavailable.WithMessage("SessionService is not configured."))
-		return nil, false
-	}
-	return h.svc, true
-}
-
-func writeJSON(c *app.RequestContext, status int, payload any) {
-	c.Response.Header.Set("Content-Type", utf8JSONContentType)
-	c.JSON(status, payload)
-}
-
-func decodeStrictJSON(body []byte, dst any) (map[string]json.RawMessage, error) {
-	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 {
-		return nil, errno.ValidationError.WithMessage("Request JSON body is required.")
-	}
-	var rawMap map[string]json.RawMessage
-	if err := json.Unmarshal(trimmed, &rawMap); err != nil {
-		return nil, errno.ValidationError.WithMessage("Invalid JSON request body.")
-	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		return nil, errno.ValidationError.WithMessage(err.Error())
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		return nil, errno.ValidationError.WithMessage("Unexpected trailing tokens in JSON body.")
-	}
-	return rawMap, nil
-}
-
-func decodeOptionalStrictJSON(body []byte, dst any) (map[string]json.RawMessage, error) {
-	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return nil, nil
-	}
-	return decodeStrictJSON(trimmed, dst)
-}
-
-func hasRawField(raw map[string]json.RawMessage, key string) bool {
-	_, ok := raw[key]
-	return ok
-}
-
-func parseBoolQuery(c *app.RequestContext, name string, defaultVal bool) (bool, error) {
-	if !c.QueryArgs().Has(name) {
+func boundedInt(name string, raw *int32, defaultVal, minVal, maxVal int) (int, error) {
+	if raw == nil {
 		return defaultVal, nil
 	}
-	raw := strings.TrimSpace(string(c.QueryArgs().Peek(name)))
-	if raw == "" {
-		return false, errno.ValidationError.WithMessage(fmt.Sprintf("%s must be a boolean.", name))
-	}
-	v, err := strconv.ParseBool(raw)
-	if err != nil {
-		return false, errno.ValidationError.WithMessage(fmt.Sprintf("%s must be a boolean.", name))
-	}
-	return v, nil
-}
-
-func parseOptionalBoolQuery(c *app.RequestContext, name string) (*bool, error) {
-	if !c.QueryArgs().Has(name) {
-		return nil, nil
-	}
-	v, err := parseBoolQuery(c, name, false)
-	if err != nil {
-		return nil, err
-	}
-	return &v, nil
-}
-
-func parseIntQuery(c *app.RequestContext, name string, defaultVal, minVal, maxVal int) (int, error) {
-	if !c.QueryArgs().Has(name) {
-		return defaultVal, nil
-	}
-	raw := strings.TrimSpace(string(c.QueryArgs().Peek(name)))
-	v, err := strconv.Atoi(raw)
-	if err != nil || v < minVal || v > maxVal {
+	v := int(*raw)
+	if v < minVal || v > maxVal {
 		return 0, errno.ValidationError.WithMessage(
 			fmt.Sprintf("%s must be an integer between %d and %d.", name, minVal, maxVal),
 		)
@@ -198,26 +93,48 @@ func parseIntQuery(c *app.RequestContext, name string, defaultVal, minVal, maxVa
 	return v, nil
 }
 
-func parseOptionalInt64Query(c *app.RequestContext, name string, minVal int64) (*int64, error) {
-	if !c.QueryArgs().Has(name) {
-		return nil, nil
-	}
-	raw := strings.TrimSpace(string(c.QueryArgs().Peek(name)))
-	if raw == "" {
-		return nil, nil
-	}
-	v, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || v < minVal {
-		return nil, errno.ValidationError.WithMessage(
-			fmt.Sprintf("%s must be an integer >= %d.", name, minVal),
-		)
-	}
-	return &v, nil
-}
-
-func optField[T any](raw map[string]json.RawMessage, key string, val *T) sessionsvc.OptionalField[T] {
-	if !hasRawField(raw, key) {
+func optField[T any](fields pack.FieldSet, key string, val *T) sessionsvc.OptionalField[T] {
+	if !fields.Has(key) {
 		return sessionsvc.OptionalField[T]{}
 	}
 	return sessionsvc.OptionalField[T]{Set: true, Value: val}
+}
+
+func intPtrFromInt32(v *int32) *int {
+	if v == nil {
+		return nil
+	}
+	n := int(*v)
+	return &n
+}
+
+func toServiceSegments(in []*sessionmodel.MessageSegmentInput) []sessionsvc.MessageSegment {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]sessionsvc.MessageSegment, 0, len(in))
+	for _, seg := range in {
+		if seg == nil {
+			out = append(out, sessionsvc.MessageSegment{})
+			continue
+		}
+		out = append(out, sessionsvc.MessageSegment{
+			Type:         seg.GetType(),
+			Text:         seg.GetText(),
+			BotID:        seg.BotId,
+			Name:         seg.Name,
+			Path:         seg.GetPath(),
+			ProjectID:    seg.ProjectId,
+			StartLine:    intPtrFromInt32(seg.StartLine),
+			EndLine:      intPtrFromInt32(seg.EndLine),
+			SessionID:    seg.GetSessionId(),
+			NodeID:       seg.NodeId,
+			Title:        seg.Title,
+			Args:         seg.GetArgs(),
+			Source:       seg.Source,
+			Index:        int(seg.GetIndex()),
+			AttachmentID: seg.GetAttachmentId(),
+		})
+	}
+	return out
 }

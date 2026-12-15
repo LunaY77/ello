@@ -19,6 +19,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	sessionhandler "github.com/LunaY77/ello/server/biz/handler/session"
+	"github.com/LunaY77/ello/server/biz/pack"
 	sessionrouter "github.com/LunaY77/ello/server/biz/router/session"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 )
@@ -140,10 +141,8 @@ func setupSessionHandlerEnv(t *testing.T) (*server.Hertz, *sessionsvc.Service, *
 	}
 
 	sh := sessionhandler.NewHandler(svc)
-	sessionhandler.ConfigureDefault(sh)
-	sessionrouter.ConfigureMiddleware(sessionrouter.MiddlewareConfig{})
-	h := server.New()
-	sessionrouter.Register(h)
+	h := server.New(server.WithCustomBinder(pack.NewStrictBinder()))
+	sessionrouter.RegisterProtected(h, sh, sessionrouter.MiddlewareConfig{})
 	return h, svc, runner, b1, b2, tmp
 }
 

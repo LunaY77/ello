@@ -23,6 +23,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	sessionhandler "github.com/LunaY77/ello/server/biz/handler/session"
+	"github.com/LunaY77/ello/server/biz/pack"
 	sessionrouter "github.com/LunaY77/ello/server/biz/router/session"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/pkg/constants"
@@ -592,10 +593,12 @@ func TestGoldenSessionSSE512ReplayAndResyncOverLiveHertz(t *testing.T) {
 	}
 	addr := ln.Addr().String()
 	sh := sessionhandler.NewHandler(svc)
-	sessionhandler.ConfigureDefault(sh)
-	sessionrouter.ConfigureMiddleware(sessionrouter.MiddlewareConfig{})
-	h := server.New(server.WithListener(ln), server.WithTransport(standard.NewTransporter))
-	sessionrouter.Register(h)
+	h := server.New(
+		server.WithListener(ln),
+		server.WithTransport(standard.NewTransporter),
+		server.WithCustomBinder(pack.NewStrictBinder()),
+	)
+	sessionrouter.RegisterProtected(h, sh, sessionrouter.MiddlewareConfig{})
 	go func() { _ = h.Run() }()
 	t.Cleanup(func() {
 		sh.CancelAllStreams(context.Background())

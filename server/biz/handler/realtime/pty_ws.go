@@ -419,7 +419,7 @@ func (g *PTYWSGateway) streamTerminalSession(ctx context.Context, pc *ptyWSConn,
 		return
 	}
 	if code, exited := sess.ExitCode(); exited {
-		_ = pc.sendJSON(map[string]any{"type": "exit", "code": code}, g.writeTimeout)
+		_ = pc.sendJSON(ptyExitFrame{Type: "exit", Code: code}, g.writeTimeout)
 		return
 	}
 
@@ -439,12 +439,12 @@ func (g *PTYWSGateway) sendReplayAndMeta(pc *ptyWSConn, sess PTYSessionHandle, r
 		}
 	}
 	cols, rows := sess.Size()
-	return pc.sendJSON(map[string]any{
-		"type":        "replay_done",
-		"terminal_id": sess.ID(),
-		"cols":        cols,
-		"rows":        rows,
-		"status":      sess.Status(),
+	return pc.sendJSON(ptyReplayDoneFrame{
+		Type:       "replay_done",
+		TerminalID: sess.ID(),
+		Cols:       cols,
+		Rows:       rows,
+		Status:     sess.Status(),
 	}, g.writeTimeout)
 }
 
@@ -504,7 +504,7 @@ func (g *PTYWSGateway) pumpPTYToWS(ctx context.Context, pc *ptyWSConn, sub *pty.
 				return
 			}
 			if ev.Exited {
-				_ = pc.sendJSON(map[string]any{"type": "exit", "code": ev.ExitCode}, g.writeTimeout)
+				_ = pc.sendJSON(ptyExitFrame{Type: "exit", Code: ev.ExitCode}, g.writeTimeout)
 				return
 			}
 			if len(ev.Output) > 0 {
@@ -538,34 +538,32 @@ func (g *PTYWSGateway) pumpWSToPTY(ctx context.Context, pc *ptyWSConn, sess PTYS
 
 func (g *PTYWSGateway) handleInboundText(pc *ptyWSConn, sess PTYSessionHandle, rawText string) {
 	if strings.HasPrefix(rawText, "{") {
-		var obj map[string]any
-		if err := json.Unmarshal([]byte(rawText), &obj); err == nil {
-			if _, hasType := obj["type"]; hasType {
-				g.handleJSONControlFrame(pc, sess, obj)
-				return
-			}
+		var frame ptyControlFrame
+		if err := json.Unmarshal([]byte(rawText), &frame); err == nil && len(frame.Type) > 0 {
+			g.handleJSONControlFrame(pc, sess, frame)
+			return
 		}
 	}
 	_, _ = sess.Write([]byte(rawText))
 }
 
-func (g *PTYWSGateway) handleJSONControlFrame(pc *ptyWSConn, sess PTYSessionHandle, obj map[string]any) {
-	msgType, _ := obj["type"].(string)
+func (g *PTYWSGateway) handleJSONControlFrame(pc *ptyWSConn, sess PTYSessionHandle, frame ptyControlFrame) {
+	msgType, _ := decodeJSONString(frame.Type)
 	switch msgType {
 	case "ping":
-		_ = pc.sendJSON(map[string]any{"type": "pong"}, g.writeTimeout)
+		_ = pc.sendJSON(ptyPongFrame{Type: "pong"}, g.writeTimeout)
 	case "pong":
 		return
 	case "input":
-		data, ok := obj["data"].(string)
+		data, ok := decodeJSONString(frame.Data)
 		if !ok {
 			g.sendErrorFrame(pc, "INVALID_INPUT", "input frame requires string 'data'.")
 			return
 		}
 		_, _ = sess.Write([]byte(data))
 	case "resize":
-		cols, okC := parsePositiveIntField(obj["cols"])
-		rows, okR := parsePositiveIntField(obj["rows"])
+		cols, okC := decodePositiveIntRaw(frame.Cols)
+		rows, okR := decodePositiveIntRaw(frame.Rows)
 		if !okC || !okR {
 			g.sendErrorFrame(pc, "INVALID_RESIZE", "resize frame requires positive integer 'cols' and 'rows'.")
 			return
@@ -574,7 +572,7 @@ func (g *PTYWSGateway) handleJSONControlFrame(pc *ptyWSConn, sess PTYSessionHand
 			g.sendErrorFrame(pc, "INVALID_RESIZE", err.Error())
 		}
 	case "signal":
-		sig, ok := obj["signal"].(string)
+		sig, ok := decodeJSONString(frame.Signal)
 		if !ok || strings.TrimSpace(sig) == "" {
 			g.sendErrorFrame(pc, "INVALID_SIGNAL", "signal frame requires non-empty string 'signal'.")
 			return
@@ -588,10 +586,10 @@ func (g *PTYWSGateway) handleJSONControlFrame(pc *ptyWSConn, sess PTYSessionHand
 }
 
 func (g *PTYWSGateway) sendErrorFrame(pc *ptyWSConn, code, message string) {
-	_ = pc.sendJSON(map[string]any{
-		"type":    "error",
-		"code":    code,
-		"message": message,
+	_ = pc.sendJSON(ptyErrorFrame{
+		Type:    "error",
+		Code:    code,
+		Message: message,
 	}, g.writeTimeout)
 }
 
@@ -640,30 +638,15 @@ func (g *PTYWSGateway) pumpProcessState(
 	}
 }
 
-func buildProcessFrame(active bool, label string) map[string]any {
-	frame := map[string]any{
-		"type":   "process",
-		"active": active,
+func buildProcessFrame(active bool, label string) ptyProcessFrame {
+	frame := ptyProcessFrame{
+		Type:   "process",
+		Active: active,
 	}
 	if active && label != "" {
-		frame["label"] = label
+		frame.Label = label
 	}
 	return frame
-}
-
-func parsePositiveIntField(raw any) (int, bool) {
-	switch v := raw.(type) {
-	case float64:
-		n := int(v)
-		if float64(n) != v || n < 1 {
-			return 0, false
-		}
-		return n, true
-	case int:
-		return v, v >= 1
-	default:
-		return 0, false
-	}
 }
 
 func closeRawWS(conn *websocket.Conn, code int, reason string) {

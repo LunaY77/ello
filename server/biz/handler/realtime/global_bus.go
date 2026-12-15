@@ -23,7 +23,7 @@ type GlobalDeltaEvent struct {
 	EntityID string            `json:"entity_id"`
 	Op       string            `json:"op"`
 	Revision *int64            `json:"revision,omitempty"`
-	Payload  map[string]any    `json:"payload"`
+	Payload  json.RawMessage   `json:"payload"`
 	Scope    map[string]string `json:"scope"`
 	At       string            `json:"at"`
 }
@@ -166,7 +166,7 @@ func (b *GlobalEventBus) Publish(
 	entityID string,
 	op string,
 	revision *int64,
-	payload map[string]any,
+	payload any,
 	scope map[string]string,
 ) GlobalDeltaEvent {
 	return b.PublishNamed("entity.changed", entity, entityID, op, revision, payload, scope, 0)
@@ -180,16 +180,14 @@ func (b *GlobalEventBus) PublishNamed(
 	entityID string,
 	op string,
 	revision *int64,
-	payload map[string]any,
+	payload any,
 	scope map[string]string,
 	explicitSeq int64,
 ) GlobalDeltaEvent {
 	if eventName == "" {
 		eventName = "entity.changed"
 	}
-	if payload == nil {
-		payload = map[string]any{}
-	}
+	encodedPayload := encodeGlobalEventPayload(payload)
 	if scope == nil {
 		scope = map[string]string{}
 	}
@@ -212,7 +210,7 @@ func (b *GlobalEventBus) PublishNamed(
 		EntityID: entityID,
 		Op:       op,
 		Revision: revision,
-		Payload:  payload,
+		Payload:  encodedPayload,
 		Scope:    scope,
 		At:       b.nowFunc().UTC().Format("2006-01-02T15:04:05.000Z"),
 	}

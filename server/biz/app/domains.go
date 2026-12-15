@@ -11,7 +11,6 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 
 	"github.com/LunaY77/ello/server/biz/dal"
-	"github.com/LunaY77/ello/server/biz/dal/adapters"
 	"github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	sessionhandler "github.com/LunaY77/ello/server/biz/handler/session"
@@ -48,7 +47,7 @@ type domainBundle struct {
 	sessionSvc       *sessionsvc.Service
 	sessionHandler   *sessionhandler.Handler
 	ptyWSGateway     *realtime.PTYWSGateway
-	runTokens        *adapters.RunTokenStore
+	runTokens        *RunTokenStore
 	internalHertz    *server.Hertz
 	internalListener net.Listener
 	internalAddr     string
@@ -63,7 +62,7 @@ func assembleDomains(
 	dataDir string,
 	pair *dal.DBPair,
 	hub *realtime.Hub,
-	redactor *adapters.SecretRedactorAdapter,
+	redactor *SecretRedactorAdapter,
 	idemStore mw.IdempotencyStore,
 	errWriter io.Writer,
 ) (*domainBundle, error) {
@@ -76,7 +75,7 @@ func assembleDomains(
 	b.internalAddr = boundAddr
 	b.internalURL = internalURL
 	b.internalUnixPath = unixPath
-	b.runTokens = adapters.NewRunTokenStore(adapters.WithRunTokenSecretRegistrar(redactor.RegisterSecret))
+	b.runTokens = NewRunTokenStore(WithRunTokenSecretRegistrar(redactor.RegisterSecret))
 
 	if err := initWorkspaceAndRuntime(dataDir, pair, hub, b); err != nil {
 		b.closeAll(context.WithoutCancel(ctx))
@@ -148,7 +147,7 @@ func initBotAndSessionAndHarness(
 	opts Options,
 	dataDir string,
 	pair *dal.DBPair,
-	redactor *adapters.SecretRedactorAdapter,
+	redactor *SecretRedactorAdapter,
 	b *domainBundle,
 ) error {
 	if err := initBotServices(dataDir, pair, b); err != nil {
@@ -178,7 +177,7 @@ func initBotAndSessionAndHarness(
 		ElloHome:         dataDir,
 		Terminals:        b.terminalSvc,
 		Leases:           proc.NewLeaseManager(),
-		SessionPublisher: &adapters.SessionEventBusBridge{Bus: sessBus},
+		SessionPublisher: &SessionEventBusBridge{Bus: sessBus},
 		Redactor:         redactor.Redactor(),
 	})
 
@@ -189,7 +188,7 @@ func initBotAndSessionAndHarness(
 		Runner:        runnerBridge,
 		Bus:           sessBus,
 		Gate:          sessionsvc.NewConcurrencyGate(nil, nil),
-		GitCheckpoint: &adapters.GitCheckpointAdapter{DB: pair, Workspace: b.workspaceSvc},
+		GitCheckpoint: &GitCheckpointAdapter{DB: pair, Workspace: b.workspaceSvc},
 		ElloHome:      dataDir,
 		AgyQuotaProvider: func() *sessionsvc.QuotaSnapshotForUsage {
 			if b.harnessRegistry == nil {

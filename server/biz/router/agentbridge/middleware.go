@@ -4,9 +4,9 @@ import (
 	"context"
 	"net/http"
 	"strings"
-	"sync"
 
 	"github.com/cloudwego/hertz/pkg/app"
+	"github.com/cloudwego/hertz/pkg/app/server"
 
 	bridgehandler "github.com/LunaY77/ello/server/biz/handler/agentbridge"
 	"github.com/LunaY77/ello/server/biz/mw"
@@ -26,27 +26,14 @@ type MiddlewareConfig struct {
 	Idempotency mw.IdempotencyStore
 }
 
-var (
-	mwMu  sync.RWMutex
-	mwCfg MiddlewareConfig
-)
-
-// ConfigureMiddleware sets the middlewares attached when Register(r) runs.
-func ConfigureMiddleware(cfg MiddlewareConfig) {
-	mwMu.Lock()
-	mwCfg = cfg
-	mwMu.Unlock()
+// RegisterProtected mounts all 21 Internal Agent Bridge routes onto r with
+// explicit dependency injection, Run Token authentication, 6-header scope
+// anti-forgery validation, and optional idempotency replay protection.
+func RegisterProtected(r *server.Hertz, h ServiceHandler, cfg MiddlewareConfig) {
+	RegisterWithMiddleware(r, h, nil, cfg.authMw()...)
 }
 
-func currentMwConfig() MiddlewareConfig {
-	mwMu.RLock()
-	cfg := mwCfg
-	mwMu.RUnlock()
-	return cfg
-}
-
-func internalBridgeAuthMw() []app.HandlerFunc {
-	cfg := currentMwConfig()
+func (cfg MiddlewareConfig) authMw() []app.HandlerFunc {
 	chain := []app.HandlerFunc{requireRunTokenMiddleware(cfg.RunTokens)}
 	if cfg.Idempotency != nil {
 		chain = append(chain, mw.Idempotency(cfg.Idempotency))
@@ -111,98 +98,4 @@ func extractBearerToken(raw string) (string, bool) {
 	}
 	tok := strings.TrimSpace(parts[1])
 	return tok, tok != ""
-}
-
-func rootMw() []app.HandlerFunc                        { return nil }
-func _internalMw() []app.HandlerFunc                   { return nil }
-func _v1Mw() []app.HandlerFunc                         { return internalBridgeAuthMw() }
-func _askuserMw() []app.HandlerFunc                    { return nil }
-func _memoryMw() []app.HandlerFunc                     { return nil }
-func _searchmemoryMw() []app.HandlerFunc               { return nil }
-func _internallistworkitemsMw() []app.HandlerFunc      { return nil }
-func _internalcreateworkitemMw() []app.HandlerFunc     { return nil }
-func _botsMw() []app.HandlerFunc                       { return nil }
-func _createbotofferMw() []app.HandlerFunc             { return nil }
-func _itemsMw() []app.HandlerFunc                      { return nil }
-func _internalgetworkitemMw() []app.HandlerFunc        { return nil }
-func _internalupdateworkitemMw() []app.HandlerFunc     { return nil }
-func _item_idMw() []app.HandlerFunc                    { return nil }
-func _internaladdworkitemcommentMw() []app.HandlerFunc { return nil }
-func _internaladdworkitemlinkMw() []app.HandlerFunc    { return nil }
-func _readmemoryMw() []app.HandlerFunc                 { return nil }
-func _writememoryMw() []app.HandlerFunc                { return nil }
-
-func _internallistworktreesMw() []app.HandlerFunc {
-	// your code...
-	return nil
-}
-
-func _workbenchMw() []app.HandlerFunc {
-	// your code...
-	return nil
-}
-
-func _internalworkbenchcleanupMw() []app.HandlerFunc {
-	// your code...
-	return nil
-}
-
-func _internalworkbenchlistMw() []app.HandlerFunc {
-	// your code...
-	return nil
-}
-
-func _internalworkbenchstageMw() []app.HandlerFunc {
-	// your code...
-	return nil
-}
-
-func _browserMw() []app.HandlerFunc {
-	// your code...
-	return nil
-}
-
-func _internalworkbenchbrowseropenMw() []app.HandlerFunc {
-	// your code...
-	return nil
-}
-
-func _fileMw() []app.HandlerFunc {
-	// your code...
-	return nil
-}
-
-func _internalworkbenchfileopenMw() []app.HandlerFunc {
-	// your code...
-	return nil
-}
-
-func _terminalMw() []app.HandlerFunc {
-	// your code...
-	return nil
-}
-
-func _internalworkbenchterminalrunMw() []app.HandlerFunc {
-	// your code...
-	return nil
-}
-
-func _worktreeMw() []app.HandlerFunc {
-	// your code...
-	return nil
-}
-
-func _internalcreateworktreeMw() []app.HandlerFunc {
-	// your code...
-	return nil
-}
-
-func _internalhandoverworktreeMw() []app.HandlerFunc {
-	// your code...
-	return nil
-}
-
-func _internalreleaseworktreeMw() []app.HandlerFunc {
-	// your code...
-	return nil
 }

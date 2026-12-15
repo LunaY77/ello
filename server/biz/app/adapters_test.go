@@ -1,4 +1,4 @@
-package adapters_test
+package app_test
 
 import (
 	"context"
@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LunaY77/ello/server/biz/app"
 	"github.com/LunaY77/ello/server/biz/dal"
-	"github.com/LunaY77/ello/server/biz/dal/adapters"
 	"github.com/LunaY77/ello/server/biz/mw"
 	"github.com/LunaY77/ello/server/pkg/netguard"
 )
@@ -36,7 +36,7 @@ func openAdapterTestDB(t *testing.T) *dal.DBPair {
 func TestIdempotencyStoreAdapterSQLitePersistence(t *testing.T) {
 	ctx := context.Background()
 	pair := openAdapterTestDB(t)
-	store := adapters.NewIdempotencyStoreAdapter(pair, time.Hour)
+	store := app.NewIdempotencyStoreAdapter(pair, time.Hour)
 
 	rec := mw.IdempotencyRecord{
 		Key:         "idem-key-1",
@@ -82,7 +82,7 @@ func TestNetGuardPeerClassifierAndTailscaleWhoIs(t *testing.T) {
 		BaseURL: tsSrv.URL,
 		Timeout: 2 * time.Second,
 	})
-	classifier := adapters.NewNetGuardPeerClassifier(adapters.PeerClassifierConfig{
+	classifier := app.NewNetGuardPeerClassifier(app.PeerClassifierConfig{
 		Policy:                netguard.SourcePolicy{AllowPublic: false, RefusePublic: true},
 		TailscaleClient:       tsClient,
 		RequireTailscaleWhoIs: true,

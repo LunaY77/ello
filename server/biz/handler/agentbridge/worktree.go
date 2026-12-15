@@ -6,8 +6,9 @@ import (
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/cloudwego/hertz/pkg/protocol/consts"
 
+	bridgemodel "github.com/LunaY77/ello/server/biz/model/agentbridge"
+	"github.com/LunaY77/ello/server/biz/pack"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -38,7 +39,7 @@ func (h *Handler) requireWorktreeService(c *app.RequestContext) (*wsrt.InternalW
 	return h.worktrees, true
 }
 
-// InternalListWorktrees handles GET /internal/v1/worktree (INTERNAL-033).
+// InternalListWorktrees handles GET /internal/v1/worktree.
 func (h *Handler) InternalListWorktrees(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireCallerScope(ctx, c)
 	if !ok {
@@ -48,33 +49,30 @@ func (h *Handler) InternalListWorktrees(ctx context.Context, c *app.RequestConte
 	if !ok {
 		return
 	}
-	hideBot, err := parseBoolQuery(c, "hide_bot_workspaces", false)
-	if err != nil {
-		writeDomainError(c, err)
+	var req bridgemodel.InternalListWorktreesRequest
+	if err := pack.Bind(c, &req); err != nil {
+		WriteDomainError(c, err)
 		return
 	}
-	limit, err := parseIntQuery(c, "limit", 50, 1, 200)
+	limit, err := boundedInt("limit", req.Limit, 50, 1, 200)
 	if err != nil {
-		writeDomainError(c, err)
+		WriteDomainError(c, err)
 		return
 	}
 	resp, err := svc.ListWorktrees(ctx, toInternalWorktreeScope(scope), wsrt.InternalWorktreeListInput{
-		ProjectID:         string(c.QueryArgs().Peek("project_id")),
-		HideBotWorkspaces: hideBot,
-		Cursor:            string(c.QueryArgs().Peek("cursor")),
+		ProjectID:         req.GetProjectId(),
+		HideBotWorkspaces: req.GetHideBotWorkspaces(),
+		Cursor:            req.GetCursor(),
 		Limit:             limit,
 	})
 	if err != nil {
-		writeDomainError(c, err)
+		WriteDomainError(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, map[string]any{
-		"ok":   true,
-		"data": resp,
-	})
+	pack.OK(c, WorktreeEnvelope{OK: true, Data: resp})
 }
 
-// InternalCreateWorktree handles POST /internal/v1/worktree/create (INTERNAL-034).
+// InternalCreateWorktree handles POST /internal/v1/worktree/create (HTTP 201 Created).
 func (h *Handler) InternalCreateWorktree(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireCallerScope(ctx, c)
 	if !ok {
@@ -84,50 +82,36 @@ func (h *Handler) InternalCreateWorktree(ctx context.Context, c *app.RequestCont
 	if !ok {
 		return
 	}
-	var body struct {
-		ProjectID        string   `json:"project_id"`
-		Branch           string   `json:"branch"`
-		BaseBranch       *string  `json:"base_branch"`
-		CreateBranch     *bool    `json:"create_branch"`
-		StartFromRemote  bool     `json:"start_from_remote"`
-		RepoRelPaths     []string `json:"repo_rel_paths"`
-		DisplayName      *string  `json:"display_name"`
-		ParentWorktreeID *string  `json:"parent_worktree_id"`
-		AcquireLease     *bool    `json:"acquire_lease"`
-		LeaseMode        string   `json:"lease_mode"`
-	}
-	raw, err := decodeStrictJSON(c.Request.Body(), &body)
+	var req bridgemodel.InternalCreateWorktreeRequest
+	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
-		writeDomainError(c, err)
+		WriteDomainError(c, err)
 		return
 	}
-	if !hasRawField(raw, "branch") || strings.TrimSpace(body.Branch) == "" {
-		writeDomainError(c, errno.ValidationError.WithMessage("branch is required."))
+	if !fields.Has("branch") || strings.TrimSpace(req.GetBranch()) == "" {
+		WriteDomainError(c, errno.ValidationError.WithMessage("branch is required."))
 		return
 	}
 	resp, err := svc.CreateWorktree(ctx, toInternalWorktreeScope(scope), wsrt.InternalCreateWorktreeInput{
-		ProjectID:        body.ProjectID,
-		Branch:           body.Branch,
-		BaseBranch:       body.BaseBranch,
-		CreateBranch:     boolWithDefault(body.CreateBranch, true),
-		StartFromRemote:  body.StartFromRemote,
-		RepoRelPaths:     body.RepoRelPaths,
-		DisplayName:      body.DisplayName,
-		ParentWorktreeID: body.ParentWorktreeID,
-		AcquireLease:     boolWithDefault(body.AcquireLease, true),
-		LeaseMode:        body.LeaseMode,
+		ProjectID:        req.GetProjectId(),
+		Branch:           req.GetBranch(),
+		BaseBranch:       req.BaseBranch,
+		CreateBranch:     boolWithDefault(req.CreateBranch, true),
+		StartFromRemote:  req.GetStartFromRemote(),
+		RepoRelPaths:     req.GetRepoRelPaths(),
+		DisplayName:      req.DisplayName,
+		ParentWorktreeID: req.ParentWorktreeId,
+		AcquireLease:     boolWithDefault(req.AcquireLease, true),
+		LeaseMode:        req.GetLeaseMode(),
 	})
 	if err != nil {
-		writeDomainError(c, err)
+		WriteDomainError(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusCreated, map[string]any{
-		"ok":   true,
-		"data": resp,
-	})
+	pack.Created(c, WorktreeEnvelope{OK: true, Data: resp})
 }
 
-// InternalHandoverWorktree handles POST /internal/v1/worktree/handover (INTERNAL-035).
+// InternalHandoverWorktree handles POST /internal/v1/worktree/handover.
 func (h *Handler) InternalHandoverWorktree(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireCallerScope(ctx, c)
 	if !ok {
@@ -137,44 +121,36 @@ func (h *Handler) InternalHandoverWorktree(ctx context.Context, c *app.RequestCo
 	if !ok {
 		return
 	}
-	var body struct {
-		WorktreeID       string  `json:"worktree_id"`
-		TargetBotID      string  `json:"target_bot_id"`
-		Instruction      *string `json:"instruction"`
-		HarnessPolicy    string  `json:"harness_policy"`
-		ExpectedRevision *int32  `json:"expected_revision"`
-	}
-	raw, err := decodeStrictJSON(c.Request.Body(), &body)
+	var req bridgemodel.InternalHandoverWorktreeRequest
+	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
-		writeDomainError(c, err)
+		WriteDomainError(c, err)
 		return
 	}
-	if !hasRawField(raw, "worktree_id") || strings.TrimSpace(body.WorktreeID) == "" ||
-		!hasRawField(raw, "target_bot_id") || strings.TrimSpace(body.TargetBotID) == "" {
-		writeDomainError(c, errno.ValidationError.WithMessage("worktree_id and target_bot_id are required."))
+	if !fields.Has("worktree_id") || strings.TrimSpace(req.GetWorktreeId()) == "" ||
+		!fields.Has("target_bot_id") || strings.TrimSpace(req.GetTargetBotId()) == "" {
+		WriteDomainError(c, errno.ValidationError.WithMessage("worktree_id and target_bot_id are required."))
 		return
 	}
-	if strings.TrimSpace(body.HarnessPolicy) == "" {
-		body.HarnessPolicy = "keep_current"
+	policy := req.GetHarnessPolicy()
+	if strings.TrimSpace(policy) == "" {
+		policy = "keep_current"
 	}
 	resp, err := svc.HandoverWorktree(ctx, toInternalWorktreeScope(scope), wsrt.InternalHandoverWorktreeInput{
-		WorktreeID:       body.WorktreeID,
-		TargetBotID:      body.TargetBotID,
-		Instruction:      body.Instruction,
-		HarnessPolicy:    body.HarnessPolicy,
-		ExpectedRevision: body.ExpectedRevision,
+		WorktreeID:       req.GetWorktreeId(),
+		TargetBotID:      req.GetTargetBotId(),
+		Instruction:      req.Instruction,
+		HarnessPolicy:    policy,
+		ExpectedRevision: req.ExpectedRevision,
 	})
 	if err != nil {
-		writeDomainError(c, err)
+		WriteDomainError(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, map[string]any{
-		"ok":   true,
-		"data": resp,
-	})
+	pack.OK(c, WorktreeEnvelope{OK: true, Data: resp})
 }
 
-// InternalReleaseWorktree handles POST /internal/v1/worktree/release (INTERNAL-036).
+// InternalReleaseWorktree handles POST /internal/v1/worktree/release.
 func (h *Handler) InternalReleaseWorktree(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireCallerScope(ctx, c)
 	if !ok {
@@ -184,31 +160,24 @@ func (h *Handler) InternalReleaseWorktree(ctx context.Context, c *app.RequestCon
 	if !ok {
 		return
 	}
-	var body struct {
-		WorktreeID     string `json:"worktree_id"`
-		DeleteWorktree bool   `json:"delete_worktree"`
-		DeleteBranch   bool   `json:"delete_branch"`
-	}
-	raw, err := decodeStrictJSON(c.Request.Body(), &body)
+	var req bridgemodel.InternalReleaseWorktreeRequest
+	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
-		writeDomainError(c, err)
+		WriteDomainError(c, err)
 		return
 	}
-	if !hasRawField(raw, "worktree_id") || strings.TrimSpace(body.WorktreeID) == "" {
-		writeDomainError(c, errno.ValidationError.WithMessage("worktree_id is required."))
+	if !fields.Has("worktree_id") || strings.TrimSpace(req.GetWorktreeId()) == "" {
+		WriteDomainError(c, errno.ValidationError.WithMessage("worktree_id is required."))
 		return
 	}
 	resp, err := svc.ReleaseWorktree(ctx, toInternalWorktreeScope(scope), wsrt.InternalReleaseWorktreeInput{
-		WorktreeID:     body.WorktreeID,
-		DeleteWorktree: body.DeleteWorktree,
-		DeleteBranch:   body.DeleteBranch,
+		WorktreeID:     req.GetWorktreeId(),
+		DeleteWorktree: req.GetDeleteWorktree(),
+		DeleteBranch:   req.GetDeleteBranch(),
 	})
 	if err != nil {
-		writeDomainError(c, err)
+		WriteDomainError(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, map[string]any{
-		"ok":   true,
-		"data": resp,
-	})
+	pack.OK(c, WorktreeEnvelope{OK: true, Data: resp})
 }

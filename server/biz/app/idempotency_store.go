@@ -1,4 +1,4 @@
-package adapters
+package app
 
 import (
 	"context"
@@ -21,8 +21,8 @@ type persistedIdempotencyEnvelope struct {
 	BodyB64     string `json:"body_b64,omitempty"`
 }
 
-// IdempotencyStoreAdapter adapts M1-A1's SQLite IdempotencyKeyRepo to the
-// narrow mw.IdempotencyStore interface with full Content-Type and exact body
+// IdempotencyStoreAdapter adapts SQLite IdempotencyKeyRepo to the narrow
+// mw.IdempotencyStore interface with full Content-Type and exact body
 // round-trip preservation across server restarts.
 type IdempotencyStoreAdapter struct {
 	pair *dal.DBPair

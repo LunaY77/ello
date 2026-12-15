@@ -10,32 +10,15 @@ import (
 	"unicode/utf8"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/cloudwego/hertz/pkg/protocol/consts"
 
+	bridgemodel "github.com/LunaY77/ello/server/biz/model/agentbridge"
+	"github.com/LunaY77/ello/server/biz/pack"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-type askRequestBody struct {
-	Question       string   `json:"question"`
-	Options        []string `json:"options"`
-	Recommended    *string  `json:"recommended"`
-	Note           *string  `json:"note"`
-	Wait           bool     `json:"wait"`
-	TimeoutSeconds *float64 `json:"timeout_seconds"`
-}
-
-type askResponseBody struct {
-	OK          bool    `json:"ok"`
-	InboxItemID string  `json:"inbox_item_id"`
-	Status      string  `json:"status"`
-	Approved    *bool   `json:"approved"`
-	Choice      *string `json:"choice"`
-	Note        *string `json:"note"`
-}
-
-// AskUser handles POST /internal/v1/ask (INTERNAL-001).
+// AskUser handles POST /internal/v1/ask.
 func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireCallerScope(ctx, c)
 	if !ok {
@@ -45,14 +28,14 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 		WriteInternalError(c, http.StatusServiceUnavailable, "ASK_PORT_UNAVAILABLE", "Ask inbox port is not configured.", false, nil)
 		return
 	}
-	var body askRequestBody
-	if _, err := decodeStrictJSON(c.Request.Body(), &body); err != nil {
-		writeDomainError(c, err)
+	var req bridgemodel.AskUserRequest
+	if err := pack.Bind(c, &req); err != nil {
+		WriteDomainError(c, err)
 		return
 	}
-	choiceOpts, err := validateAskRequest(body)
+	choiceOpts, err := validateAskRequest(&req)
 	if err != nil {
-		writeDomainError(c, err)
+		WriteDomainError(c, err)
 		return
 	}
 
@@ -60,10 +43,10 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 		preItemID string
 		waitCh    <-chan *botsvc.InboxResolutionResult
 	)
-	if body.Wait {
+	if req.GetWait() {
 		preItemID, err = constants.NewPrefixedID(constants.PrefixInboxItem)
 		if err != nil {
-			writeDomainError(c, err)
+			WriteDomainError(c, err)
 			return
 		}
 		// Pre-register the inline waiter BEFORE persisting the inbox row so
@@ -75,13 +58,13 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 		}
 	}
 
-	item, err := h.createAskInboxItem(ctx, scope, preItemID, body, choiceOpts)
+	item, err := h.createAskInboxItem(ctx, scope, preItemID, &req, choiceOpts)
 	if err != nil {
-		writeDomainError(c, err)
+		WriteDomainError(c, err)
 		return
 	}
-	if !body.Wait {
-		writeJSON(c, consts.StatusOK, askResponseBody{
+	if !req.GetWait() {
+		pack.OK(c, botsvc.AskUserResult{
 			OK:          true,
 			InboxItemID: item.ID,
 			Status:      "pending",
@@ -89,39 +72,39 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	resp := h.waitForAskResolution(ctx, *scope, item, waitCh, body.TimeoutSeconds)
-	writeJSON(c, consts.StatusOK, resp)
+	resp := h.waitForAskResolution(ctx, *scope, item, waitCh, req.TimeoutSeconds)
+	pack.OK(c, resp)
 }
 
-func validateAskRequest(body askRequestBody) ([]botsvc.ChoiceOption, error) {
-	q := strings.TrimSpace(body.Question)
-	if q == "" || utf8.RuneCountInString(body.Question) > 4000 {
+func validateAskRequest(req *bridgemodel.AskUserRequest) ([]botsvc.ChoiceOption, error) {
+	question := req.GetQuestion()
+	if strings.TrimSpace(question) == "" || utf8.RuneCountInString(question) > 4000 {
 		return nil, errno.ValidationError.WithMessage("question length must be between 1 and 4000 characters.")
 	}
-	if len(body.Options) > 16 {
+	options := req.GetOptions()
+	if len(options) > 16 {
 		return nil, errno.ValidationError.WithMessage("options must have at most 16 entries.")
 	}
-	if body.TimeoutSeconds != nil && (*body.TimeoutSeconds <= 0 || *body.TimeoutSeconds > 3600) {
+	if req.TimeoutSeconds != nil && (*req.TimeoutSeconds <= 0 || *req.TimeoutSeconds > 3600) {
 		return nil, errno.ValidationError.WithMessage("timeout_seconds must be > 0 and <= 3600.")
 	}
-	if body.Recommended != nil && strings.TrimSpace(*body.Recommended) == "" {
+	if req.Recommended != nil && strings.TrimSpace(*req.Recommended) == "" {
 		return nil, errno.ValidationError.WithMessage("recommended must not be empty when provided.")
 	}
-	for _, opt := range body.Options {
+	for _, opt := range options {
 		if strings.TrimSpace(opt) == "" {
 			return nil, errno.ValidationError.WithMessage("options must not contain empty strings.")
 		}
 	}
-	if body.Recommended != nil && len(body.Options) > 0 && !slices.Contains(body.Options, *body.Recommended) {
+	if req.Recommended != nil && len(options) > 0 && !slices.Contains(options, *req.Recommended) {
 		return nil, errno.ValidationError.WithMessage("recommended must match one of the provided options.")
 	}
-	opts := body.Options
-	if len(opts) == 0 {
-		opts = []string{"Approve", "Deny"}
+	if len(options) == 0 {
+		options = []string{"Approve", "Deny"}
 	}
-	choiceOpts := make([]botsvc.ChoiceOption, len(opts))
-	for i, label := range opts {
-		rec := body.Recommended != nil && label == *body.Recommended
+	choiceOpts := make([]botsvc.ChoiceOption, len(options))
+	for i, label := range options {
+		rec := req.Recommended != nil && label == *req.Recommended
 		choiceOpts[i] = botsvc.ChoiceOption{
 			ID:          fmt.Sprintf("opt_%d", i+1),
 			Label:       label,
@@ -135,37 +118,26 @@ func (h *Handler) createAskInboxItem(
 	ctx context.Context,
 	scope *botsvc.InternalCallerScope,
 	preItemID string,
-	body askRequestBody,
+	req *bridgemodel.AskUserRequest,
 	choiceOpts []botsvc.ChoiceOption,
 ) (*botsvc.InboxItemView, error) {
-	title := truncateRunes(body.Question, 120)
-	summary := truncateRunes(body.Question, 200)
-	if body.Note != nil && strings.TrimSpace(*body.Note) != "" {
-		summary = *body.Note
+	question := req.GetQuestion()
+	title := truncateRunes(question, 120)
+	summary := truncateRunes(question, 200)
+	if req.Note != nil && strings.TrimSpace(*req.Note) != "" {
+		summary = *req.Note
 	}
-	var sessPtr, runPtr *string
-	if scope.SessionID != "" {
-		s := scope.SessionID
-		sessPtr = &s
-	}
-	if scope.RunID != "" {
-		r := scope.RunID
-		runPtr = &r
-	}
-	return h.inbox.CreateItem(ctx, botsvc.CreateInboxItemInput{
-		ID:        preItemID,
-		Kind:      botsvc.InboxKindChoice,
-		BotID:     scope.BotID,
-		SessionID: sessPtr,
-		RunID:     runPtr,
-		Title:     title,
-		Summary:   summary,
-		Payload: map[string]any{
-			"question":     body.Question,
-			"multi_select": false,
-			"options":      choiceOpts,
-			"allow_note":   true,
-		},
+	return h.inbox.CreateChoiceItem(ctx, botsvc.ChoiceInboxInput{
+		ID:          preItemID,
+		BotID:       scope.BotID,
+		SessionID:   nonEmptyPtr(scope.SessionID),
+		RunID:       nonEmptyPtr(scope.RunID),
+		Title:       title,
+		Summary:     summary,
+		Question:    question,
+		MultiSelect: false,
+		Options:     choiceOpts,
+		AllowNote:   true,
 	})
 }
 
@@ -175,11 +147,11 @@ func (h *Handler) waitForAskResolution(
 	item *botsvc.InboxItemView,
 	ch <-chan *botsvc.InboxResolutionResult,
 	timeoutSeconds *float64,
-) askResponseBody {
+) botsvc.AskUserResult {
 	if ch == nil {
 		approved := false
 		note := "Ask waiter registry is not configured."
-		return askResponseBody{OK: true, InboxItemID: item.ID, Status: "cancelled", Approved: &approved, Note: &note}
+		return botsvc.AskUserResult{OK: true, InboxItemID: item.ID, Status: "cancelled", Approved: &approved, Note: &note}
 	}
 
 	slotReleased := false
@@ -207,36 +179,33 @@ func (h *Handler) waitForAskResolution(
 	case <-waitCtx.Done():
 		approved := false
 		if ctx.Err() != nil {
-			return askResponseBody{OK: true, InboxItemID: item.ID, Status: "cancelled", Approved: &approved}
+			return botsvc.AskUserResult{OK: true, InboxItemID: item.ID, Status: "cancelled", Approved: &approved}
 		}
 		note := "Timed out waiting for user decision."
-		return askResponseBody{OK: true, InboxItemID: item.ID, Status: "timeout", Approved: &approved, Note: &note}
+		return botsvc.AskUserResult{OK: true, InboxItemID: item.ID, Status: "timeout", Approved: &approved, Note: &note}
 	}
 }
 
-func (h *Handler) buildAskResolutionResponse(inboxItemID string, res *botsvc.InboxResolutionResult) askResponseBody {
+func (h *Handler) buildAskResolutionResponse(inboxItemID string, res *botsvc.InboxResolutionResult) botsvc.AskUserResult {
 	if res == nil {
 		approved := false
-		return askResponseBody{OK: true, InboxItemID: inboxItemID, Status: "cancelled", Approved: &approved}
+		return botsvc.AskUserResult{OK: true, InboxItemID: inboxItemID, Status: "cancelled", Approved: &approved}
 	}
-	approved := res.Item.State == botsvc.InboxStateResolved
+	approved, choice, note := botsvc.ExtractChoiceOutcome(res)
 	status := "cancelled"
 	if approved {
 		status = "resolved"
 	}
 	var choicePtr, notePtr *string
-	if sel, ok := res.Resolution["selected_option_ids"].([]any); ok && len(sel) > 0 {
-		if optID, ok2 := sel[0].(string); ok2 && optID != "" {
-			label := resolveChoiceOptionLabel(res.Item.Payload, optID)
-			redacted := h.redactText(label)
-			choicePtr = &redacted
-		}
+	if choice != "" {
+		redacted := h.redactText(choice)
+		choicePtr = &redacted
 	}
-	if rawNote, ok := res.Resolution["note"].(string); ok && rawNote != "" {
-		redacted := h.redactText(rawNote)
+	if note != "" {
+		redacted := h.redactText(note)
 		notePtr = &redacted
 	}
-	return askResponseBody{
+	return botsvc.AskUserResult{
 		OK:          true,
 		InboxItemID: inboxItemID,
 		Status:      status,
@@ -244,23 +213,6 @@ func (h *Handler) buildAskResolutionResponse(inboxItemID string, res *botsvc.Inb
 		Choice:      choicePtr,
 		Note:        notePtr,
 	}
-}
-
-func resolveChoiceOptionLabel(payload map[string]any, optID string) string {
-	rawOpts, ok := payload["options"].([]any)
-	if !ok {
-		return optID
-	}
-	for _, entry := range rawOpts {
-		if m, ok := entry.(map[string]any); ok {
-			if id, _ := m["id"].(string); id == optID {
-				if lbl, _ := m["label"].(string); lbl != "" {
-					return lbl
-				}
-			}
-		}
-	}
-	return optID
 }
 
 func truncateRunes(s string, maxLen int) string {
@@ -271,7 +223,7 @@ func truncateRunes(s string, maxLen int) string {
 	return string(r[:maxLen])
 }
 
-// CreateBotOffer handles POST /internal/v1/bots/offer (INTERNAL-002, HTTP 201 Created).
+// CreateBotOffer handles POST /internal/v1/bots/offer (HTTP 201 Created).
 func (h *Handler) CreateBotOffer(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireCallerScope(ctx, c)
 	if !ok {
@@ -281,49 +233,39 @@ func (h *Handler) CreateBotOffer(ctx context.Context, c *app.RequestContext) {
 		WriteInternalError(c, http.StatusServiceUnavailable, "BOT_OFFER_PORT_UNAVAILABLE", "Bot offer service is not configured on internal bridge.", false, nil)
 		return
 	}
-	var body struct {
-		Name                  string                      `json:"name"`
-		Role                  string                      `json:"role"`
-		AvatarRef             *string                     `json:"avatar_ref"`
-		InitialSoul           string                      `json:"initial_soul"`
-		DefaultHarnessID      *string                     `json:"default_harness_id"`
-		DefaultModel          *string                     `json:"default_model"`
-		DefaultEffort         string                      `json:"default_effort"`
-		DefaultFast           bool                        `json:"default_fast"`
-		DefaultPermissionMode string                      `json:"default_permission_mode"`
-		ProjectIDs            []string                    `json:"project_ids"`
-		ToolsConfig           *botsvc.OfferToolsConfig `json:"tools_config"`
-		ConnectorIDs          []string                    `json:"connector_ids"`
-	}
-	if _, err := decodeStrictJSON(c.Request.Body(), &body); err != nil {
-		writeDomainError(c, err)
+	var req bridgemodel.InternalBotOfferRequest
+	if err := pack.Bind(c, &req); err != nil {
+		WriteDomainError(c, err)
 		return
 	}
-	var runPtr *string
-	if scope.RunID != "" {
-		r := scope.RunID
-		runPtr = &r
+	var toolsCfg *botsvc.OfferToolsConfig
+	if req.ToolsConfig != nil {
+		toolsCfg = &botsvc.OfferToolsConfig{
+			Web:      req.ToolsConfig.GetWeb(),
+			Browser:  req.ToolsConfig.GetBrowser(),
+			Terminal: req.ToolsConfig.GetTerminal(),
+		}
 	}
 	resp, err := h.bots.CreateBotOffer(ctx, botsvc.CreateBotOfferInput{
 		SessionID:             scope.SessionID,
 		ProposerBotID:         scope.BotID,
-		RunID:                 runPtr,
-		Name:                  body.Name,
-		Role:                  body.Role,
-		AvatarRef:             body.AvatarRef,
-		InitialSoul:           body.InitialSoul,
-		DefaultHarnessID:      body.DefaultHarnessID,
-		DefaultModel:          body.DefaultModel,
-		DefaultEffort:         body.DefaultEffort,
-		DefaultFast:           body.DefaultFast,
-		DefaultPermissionMode: body.DefaultPermissionMode,
-		ProjectIDs:            body.ProjectIDs,
-		ToolsConfig:           body.ToolsConfig,
-		ConnectorIDs:          body.ConnectorIDs,
+		RunID:                 nonEmptyPtr(scope.RunID),
+		Name:                  req.GetName(),
+		Role:                  req.GetRole(),
+		AvatarRef:             req.AvatarRef,
+		InitialSoul:           req.GetInitialSoul(),
+		DefaultHarnessID:      req.DefaultHarnessId,
+		DefaultModel:          req.DefaultModel,
+		DefaultEffort:         req.GetDefaultEffort(),
+		DefaultFast:           req.GetDefaultFast(),
+		DefaultPermissionMode: req.GetDefaultPermissionMode(),
+		ProjectIDs:            req.GetProjectIds(),
+		ToolsConfig:           toolsCfg,
+		ConnectorIDs:          req.GetConnectorIds(),
 	})
 	if err != nil {
-		writeDomainError(c, err)
+		WriteDomainError(c, err)
 		return
 	}
-	writeJSON(c, http.StatusCreated, resp)
+	pack.Created(c, resp)
 }

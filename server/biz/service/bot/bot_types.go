@@ -91,6 +91,35 @@ type Page struct {
 	HasMore    bool    `json:"has_more"`
 }
 
+// ToolsConfig defines per-Bot tool capability toggles.
+type ToolsConfig struct {
+	Web         bool `json:"web"`
+	Browser     bool `json:"browser"`
+	Terminal    bool `json:"terminal"`
+	ComputerUse bool `json:"computer_use"`
+}
+
+// PatrolConfig defines scheduled patrol settings for a Bot.
+type PatrolConfig struct {
+	Enabled     bool    `json:"enabled"`
+	EverySec    int32   `json:"every_sec"`
+	PrecheckCmd *string `json:"precheck_cmd,omitempty"`
+}
+
+// MemoryTidyConfig defines automated memory tidy scheduling settings.
+type MemoryTidyConfig struct {
+	Enabled   bool   `json:"enabled"`
+	Cron      string `json:"cron"`
+	StaleDays int32  `json:"stale_days"`
+}
+
+// NotifyPrefs configures system notification preferences for a Bot.
+type NotifyPrefs struct {
+	Ask  bool `json:"ask"`
+	Done bool `json:"done"`
+	Fail bool `json:"fail"`
+}
+
 // CreateBotInput captures parameters for creating a new Bot and its Home Chat.
 type CreateBotInput struct {
 	Name                  string
@@ -109,11 +138,11 @@ type CreateBotInput struct {
 	DefaultPermissionMode string
 	ComputerTarget        string
 	WhoCanAsk             string
-	ToolsConfig           map[string]any
+	ToolsConfig           *ToolsConfig
 	AllowedSkills         []string
-	PatrolConfig          map[string]any
-	MemTidyConfig         map[string]any
-	NotifyPrefs           map[string]any
+	PatrolConfig          *PatrolConfig
+	MemTidyConfig         *MemoryTidyConfig
+	NotifyPrefs           *NotifyPrefs
 	ProjectIDs            []string
 	FolderID              *string
 	FolderPosition        int64
@@ -144,11 +173,11 @@ type UpdateBotInput struct {
 	DefaultPermissionMode *string
 	ComputerTarget        *string
 	WhoCanAsk             *string
-	ToolsConfig           map[string]any
+	ToolsConfig           *ToolsConfig
 	AllowedSkills         *[]string
-	PatrolConfig          map[string]any
-	MemTidyConfig         map[string]any
-	NotifyPrefs           map[string]any
+	PatrolConfig          *PatrolConfig
+	MemTidyConfig         *MemoryTidyConfig
+	NotifyPrefs           *NotifyPrefs
 	ProjectIDs            *[]string
 	SetFolderID           bool
 	FolderID              *string
@@ -218,6 +247,13 @@ type UpdateBotFolderInput struct {
 type MarkBotFolderReadResult struct {
 	FolderID           string `json:"folder_id"`
 	MarkedSessionCount int    `json:"marked_session_count"`
+}
+
+func marshalOptionalJSON[T any](v *T, fallback string) string {
+	if v == nil {
+		return fallback
+	}
+	return marshalJSONOrDefault(v, fallback)
 }
 
 func marshalJSONOrDefault(v any, fallback string) string {

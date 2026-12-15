@@ -113,11 +113,11 @@ message ListSessionsRequest {
   string session_kind = 4 [(api.query) = "session_kind"];
   bool include_ephemeral = 5 [(api.query) = "include_ephemeral"];
   bool include_archived = 6 [(api.query) = "include_archived"];
-  bool include_home = 7 [(api.query) = "include_home"];
+  optional bool include_home = 7 [(api.query) = "include_home"];
   bool unread_only = 8 [(api.query) = "unread_only"];
   string q = 9 [(api.query) = "q"];
   string cursor = 10 [(api.query) = "cursor"];
-  int32 limit = 11 [(api.query) = "limit"];
+  optional int32 limit = 11 [(api.query) = "limit"];
 }
 
 // SessionListResponse returns keyset-paginated sessions.
@@ -179,10 +179,10 @@ message DeleteSessionRequest {
 // ListSessionRecordsRequest paginates DAG JSONL v4 session records.
 message ListSessionRecordsRequest {
   string sid = 1 [(api.path) = "sid"];
-  int64 after_seq = 2 [(api.query) = "after_seq"];
-  int64 before_seq = 3 [(api.query) = "before_seq"];
+  optional int64 after_seq = 2 [(api.query) = "after_seq"];
+  optional int64 before_seq = 3 [(api.query) = "before_seq"];
   string cursor = 4 [(api.query) = "cursor"];
-  int32 limit = 5 [(api.query) = "limit"];
+  optional int32 limit = 5 [(api.query) = "limit"];
   string branch = 6 [(api.query) = "branch"];
 }
 

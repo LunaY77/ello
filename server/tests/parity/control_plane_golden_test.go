@@ -18,7 +18,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/network"
 	"github.com/gorilla/websocket"
 
-	"github.com/LunaY77/ello/server/biz/dal/adapters"
+	bizapp "github.com/LunaY77/ello/server/biz/app"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
 	"github.com/LunaY77/ello/server/biz/mw"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
@@ -605,9 +605,9 @@ func TestGoldenIdempotencyBodyLimitAndNetworkBoundary(t *testing.T) {
 		t.Fatalf("expected public listen host to fail, got err=%v stderr=%q", cliErr, errOut)
 	}
 
-	//    (b) Real adapters.NetGuardPeerClassifier wired into mw.NetworkBoundary rejects public peer IP with 403
+	//    (b) Real bizapp.NetGuardPeerClassifier wired into mw.NetworkBoundary rejects public peer IP with 403
 	//        even when spoofed X-Forwarded-For: 127.0.0.1 header is sent.
-	classifier := adapters.NewNetGuardPeerClassifier(adapters.PeerClassifierConfig{
+	classifier := bizapp.NewNetGuardPeerClassifier(bizapp.PeerClassifierConfig{
 		Policy: netguard.SourcePolicy{AllowPublic: false, RefusePublic: true},
 	})
 	nbMw := mw.NetworkBoundary(classifier)

@@ -14,7 +14,7 @@ option go_package = "agentbridge";
 // MemorySearchRequest carries a loopback/UDS Agent Bridge memory search query.
 message MemorySearchRequest {
   string query = 1 [(api.body) = "query"];
-  int32 limit = 2 [(api.body) = "limit"];
+  optional int32 limit = 2 [(api.body) = "limit"];
   string scope = 3 [(api.body) = "scope"];
 }
 
@@ -267,7 +267,7 @@ message InternalListWorkItemsRequest {
   bool root_only = 3 [(api.query) = "root_only"];
   string q = 4 [(api.query) = "q"];
   string cursor = 5 [(api.query) = "cursor"];
-  int32 limit = 6 [(api.query) = "limit"];
+  optional int32 limit = 6 [(api.query) = "limit"];
 }
 
 // InternalWorkItemListResponse returns keyset-paginated scoped work items.
@@ -345,7 +345,7 @@ message InternalAddWorkItemLinkRequest {
 message InternalWorkbenchTerminalRunRequest {
   string cmd = 1 [(api.body) = "cmd"];
   optional string name = 2 [(api.body) = "name"];
-  bool reuse = 3 [(api.body) = "reuse"];
+  optional bool reuse = 3 [(api.body) = "reuse"];
   optional int32 wait_port = 4 [(api.body) = "wait_port"];
   optional string wait_http = 5 [(api.body) = "wait_http"];
   optional string wait_pattern = 6 [(api.body) = "wait_pattern"];
@@ -353,7 +353,7 @@ message InternalWorkbenchTerminalRunRequest {
   optional string lease = 8 [(api.body) = "lease"];
   optional string lease_id = 9 [(api.body) = "lease_id"];
   optional string item_id = 10 [(api.body) = "item_id"];
-  bool focus = 11 [(api.body) = "focus"];
+  optional bool focus = 11 [(api.body) = "focus"];
   optional string split = 12 [(api.body) = "split"];
   optional string cwd = 13 [(api.body) = "cwd"];
   optional string bot_id = 14 [(api.body) = "bot_id"];
@@ -382,8 +382,8 @@ message InternalWorkbenchTerminalRunResponse {
 message InternalWorkbenchBrowserOpenRequest {
   string url = 1 [(api.body) = "url"];
   optional string split = 2 [(api.body) = "split"];
-  bool reuse_origin = 3 [(api.body) = "reuse_origin"];
-  bool focus = 4 [(api.body) = "focus"];
+  optional bool reuse_origin = 3 [(api.body) = "reuse_origin"];
+  optional bool focus = 4 [(api.body) = "focus"];
   optional string title = 5 [(api.body) = "title"];
   optional string lease_id = 6 [(api.body) = "lease_id"];
   optional string summary = 7 [(api.body) = "summary"];
@@ -410,7 +410,7 @@ message InternalWorkbenchFileOpenRequest {
   optional int32 line = 2 [(api.body) = "line"];
   optional string mode = 3 [(api.body) = "mode"];
   optional string split = 4 [(api.body) = "split"];
-  bool focus = 5 [(api.body) = "focus"];
+  optional bool focus = 5 [(api.body) = "focus"];
   optional string title = 6 [(api.body) = "title"];
   optional string bot_id = 7 [(api.body) = "bot_id"];
   optional string session_id = 8 [(api.body) = "session_id"];
@@ -434,7 +434,7 @@ message InternalWorkbenchFileOpenResponse {
 message InternalWorkbenchStageRequest {
   string cmd = 1 [(api.body) = "cmd"];
   optional string name = 2 [(api.body) = "name"];
-  bool reuse = 3 [(api.body) = "reuse"];
+  optional bool reuse = 3 [(api.body) = "reuse"];
   optional int32 wait_port = 4 [(api.body) = "wait_port"];
   optional string wait_http = 5 [(api.body) = "wait_http"];
   optional string wait_pattern = 6 [(api.body) = "wait_pattern"];
@@ -443,8 +443,8 @@ message InternalWorkbenchStageRequest {
   optional string lease = 9 [(api.body) = "lease"];
   optional string item_id = 10 [(api.body) = "item_id"];
   optional string split = 11 [(api.body) = "split"];
-  bool reuse_origin = 12 [(api.body) = "reuse_origin"];
-  bool focus = 13 [(api.body) = "focus"];
+  optional bool reuse_origin = 12 [(api.body) = "reuse_origin"];
+  optional bool focus = 13 [(api.body) = "focus"];
   optional string title = 14 [(api.body) = "title"];
   optional string summary = 15 [(api.body) = "summary"];
   optional string cwd = 16 [(api.body) = "cwd"];
@@ -520,7 +520,7 @@ message InternalListWorktreesRequest {
   string project_id = 1 [(api.query) = "project_id"];
   bool hide_bot_workspaces = 2 [(api.query) = "hide_bot_workspaces"];
   string cursor = 3 [(api.query) = "cursor"];
-  int32 limit = 4 [(api.query) = "limit"];
+  optional int32 limit = 4 [(api.query) = "limit"];
 }
 
 // InternalCreateWorktreeRequest creates isolated Git worktree(s) with optional lease acquisition.

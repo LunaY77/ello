@@ -21,6 +21,7 @@ import (
 	bothandler "github.com/LunaY77/ello/server/biz/handler/bot"
 	wshandler "github.com/LunaY77/ello/server/biz/handler/workspace"
 	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/pack"
 	authrouter "github.com/LunaY77/ello/server/biz/router/auth"
 	botrouter "github.com/LunaY77/ello/server/biz/router/bot"
 	wsrouter "github.com/LunaY77/ello/server/biz/router/workspace"
@@ -66,13 +67,9 @@ func startBotTestServer(t *testing.T) *botTestEnv {
 		t.Fatalf("OpenSQLiteBundle: %v", err)
 	}
 
-	bothandler.ConfigureDefault(bothandler.NewHandler(
+	botHandler := bothandler.NewHandler(
 		bundle.Bots, bundle.Folders, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters,
-	))
-	botrouter.ConfigureMiddleware(botrouter.MiddlewareConfig{
-		Verifier:    staticVerifier{token: "bot-admin-token"},
-		Idempotency: mw.NewMemoryIdempotencyStore(),
-	})
+	)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -82,11 +79,19 @@ func startBotTestServer(t *testing.T) *botTestEnv {
 	h := server.New(
 		server.WithListener(ln),
 		server.WithTransport(standard.NewTransporter),
+		server.WithCustomBinder(pack.NewStrictBinder()),
 		server.WithStreamBody(true),
 		server.WithExitWaitTime(500*time.Millisecond),
 	)
 	h.Use(mw.Recovery(), mw.RequestID())
-	botrouter.Register(h)
+	botrouter.RegisterWithMiddleware(
+		h,
+		botHandler,
+		nil,
+		mw.Auth(staticVerifier{token: "bot-admin-token"}),
+		mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient),
+		mw.Idempotency(mw.NewMemoryIdempotencyStore()),
+	)
 
 	go func() { _ = h.Run() }()
 	deadline := time.Now().Add(5 * time.Second)
@@ -109,8 +114,6 @@ func startBotTestServer(t *testing.T) *botTestEnv {
 			defer cancel()
 			_ = h.Shutdown(ctx)
 			_ = bundle.Close()
-			bothandler.ConfigureDefault(nil)
-			botrouter.ConfigureMiddleware(botrouter.MiddlewareConfig{})
 		},
 	}
 }
@@ -830,7 +833,7 @@ func TestPublicRoutesOpenAPIContractAndIsolation(t *testing.T) {
 	)
 	authrouter.Register(h, &authhandler.Handler{})
 	wsrouter.Register(h, &wshandler.Handler{})
-	botrouter.Register(h)
+	botrouter.Register(h, &bothandler.Handler{})
 	go func() { _ = h.Run() }()
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -1055,7 +1058,7 @@ func TestAttachmentSafeDispositionAndSVGHTMLDowngrade(t *testing.T) {
 		"evil.html": []byte(`<!doctype html><script>alert(1)</script>`),
 		"evil.xml":  []byte(`<?xml version="1.0"?><root/>`),
 		"evil.js":   []byte(`alert("xss");`),
-		"photo.png": []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, 0x00},
+		"photo.png": {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, 0x00},
 		"notes.txt": []byte("plain text note"),
 	}
 	for name, content := range fixtures {
@@ -1135,6 +1138,35 @@ func TestCreateBotPreservesEnabledPausedMuted(t *testing.T) {
 	mustUnmarshal(t, b, &def)
 	if !def.Enabled || def.Paused || def.Muted {
 		t.Fatalf("default_bot flags = enabled:%v paused:%v muted:%v, want true/false/false", def.Enabled, def.Paused, def.Muted)
+	}
+
+	// Strongly typed config structs bind cleanly via IDL DTOs without map[string]any.
+	r, b = doReq(t, http.MethodPost, env.baseURL+"/v1/bots", env.token, nil, map[string]any{
+		"name": "typed_cfg_bot",
+		"tools_config": map[string]any{
+			"web": true, "browser": false, "terminal": true, "computer_use": false,
+		},
+		"patrol_config": map[string]any{
+			"enabled": true, "every_sec": 300, "precheck_cmd": "git status -s",
+		},
+		"mem_tidy_config": map[string]any{
+			"enabled": true, "cron": "0 3 * * *", "stale_days": 14,
+		},
+		"notify_prefs": map[string]any{
+			"ask": true, "done": false, "fail": true,
+		},
+	})
+	if r.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /v1/bots typed_cfg_bot = %d, want 201 (%s)", r.StatusCode, string(b))
+	}
+	var typed botsvc.View
+	mustUnmarshal(t, b, &typed)
+	if typed.ToolsConfig["web"] != true || typed.ToolsConfig["terminal"] != true ||
+		typed.PatrolConfig["precheck_cmd"] != "git status -s" ||
+		typed.MemTidyConfig["cron"] != "0 3 * * *" ||
+		typed.NotifyPrefs["fail"] != true {
+		t.Fatalf("typed config roundtrip mismatch: tools=%v patrol=%v tidy=%v notify=%v",
+			typed.ToolsConfig, typed.PatrolConfig, typed.MemTidyConfig, typed.NotifyPrefs)
 	}
 }
 
