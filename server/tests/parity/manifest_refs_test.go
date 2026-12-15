@@ -19,8 +19,9 @@ type manifestDoc struct {
 }
 
 // TestParityManifestM1AVerifiedAndAllTestRefsExist mechanically verifies that
-// all 87 M1-A items in server/docs/parity-manifest.json are parity-verified
-// and every referenced test function (path::TestFuncName) exists on disk.
+// all 345 M1 items (87 M1-A + 258 M1-B) in server/docs/parity-manifest.json
+// are parity-verified and every referenced test function (path::TestFuncName)
+// exists on disk.
 func TestParityManifestM1AVerifiedAndAllTestRefsExist(t *testing.T) {
 	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
@@ -38,15 +39,25 @@ func TestParityManifestM1AVerifiedAndAllTestRefsExist(t *testing.T) {
 	fileCache := make(map[string]string)
 	m1aTotal := 0
 	m1aVerified := 0
+	m1bTotal := 0
+	m1bVerified := 0
 
 	for _, item := range doc.Items {
-		if item.Wave == "M1-A" {
+		switch item.Wave {
+		case "M1-A":
 			m1aTotal++
 			if item.Status != "parity-verified" {
 				t.Errorf("M1-A item %s has status %q, want parity-verified", item.ID, item.Status)
 				continue
 			}
 			m1aVerified++
+		case "M1-B":
+			m1bTotal++
+			if item.Status != "parity-verified" {
+				t.Errorf("M1-B item %s has status %q, want parity-verified", item.ID, item.Status)
+				continue
+			}
+			m1bVerified++
 		}
 		if item.Status != "parity-verified" {
 			continue
@@ -81,5 +92,8 @@ func TestParityManifestM1AVerifiedAndAllTestRefsExist(t *testing.T) {
 
 	if m1aTotal != 87 || m1aVerified != 87 {
 		t.Fatalf("expected 87/87 M1-A items parity-verified, got %d/%d", m1aVerified, m1aTotal)
+	}
+	if m1bTotal != 258 || m1bVerified != 258 {
+		t.Fatalf("expected 258/258 M1-B items parity-verified, got %d/%d", m1bVerified, m1bTotal)
 	}
 }

@@ -73,8 +73,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/bot_folders.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestBotFoldersAndBotsLifecycleRoutesE2E",
+        "server/biz/service/bot/bot_folder_test.go::TestFolderServiceCRUDOrderingOptimisticLockAndSafeDissolve",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-004",
@@ -88,8 +92,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/bot_folders.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestBotFoldersAndBotsLifecycleRoutesE2E",
+        "server/biz/service/bot/bot_folder_test.go::TestFolderServiceCRUDOrderingOptimisticLockAndSafeDissolve",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-005",
@@ -103,8 +111,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/bot_folders.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestBotFoldersAndBotsLifecycleRoutesE2E",
+        "server/biz/service/bot/bot_folder_test.go::TestFolderServiceCRUDOrderingOptimisticLockAndSafeDissolve",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-006",
@@ -118,8 +130,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/bot_folders.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestBotFoldersAndBotsLifecycleRoutesE2E",
+        "server/biz/service/bot/bot_folder_test.go::TestFolderServiceCRUDOrderingOptimisticLockAndSafeDissolve",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-007",
@@ -133,8 +149,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/bot_folders.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestBotFoldersAndBotsLifecycleRoutesE2E",
+        "server/biz/service/bot/bot_folder_test.go::TestFolderServiceCRUDOrderingOptimisticLockAndSafeDissolve",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-008",
@@ -148,8 +168,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/bot_folders.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestBotFoldersAndBotsLifecycleRoutesE2E",
+        "server/biz/service/bot/bot_folder_test.go::TestFolderServiceCRUDOrderingOptimisticLockAndSafeDissolve",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-009",
@@ -163,8 +187,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/bots.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestBotFoldersAndBotsLifecycleRoutesE2E",
+        "server/biz/service/bot/bot_folder_test.go::TestBotServiceLifecycleOptimisticLockAndDeletePolicy",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-010",
@@ -178,8 +206,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/bots.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestBotFoldersAndBotsLifecycleRoutesE2E",
+        "server/biz/service/bot/bot_folder_test.go::TestBotServiceLifecycleOptimisticLockAndDeletePolicy",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-011",
@@ -193,8 +225,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/bots.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestBotFoldersAndBotsLifecycleRoutesE2E",
+        "server/biz/service/bot/bot_folder_test.go::TestBotServiceLifecycleOptimisticLockAndDeletePolicy",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-012",
@@ -208,8 +244,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/bots.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestBotFoldersAndBotsLifecycleRoutesE2E",
+        "server/biz/service/bot/bot_folder_test.go::TestBotServiceLifecycleOptimisticLockAndDeletePolicy",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-013",
@@ -223,8 +263,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/bots.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestBotFoldersAndBotsLifecycleRoutesE2E",
+        "server/biz/service/bot/bot_folder_test.go::TestBotServiceLifecycleOptimisticLockAndDeletePolicy",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-014",
@@ -238,8 +282,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/bots.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestBotFoldersAndBotsLifecycleRoutesE2E",
+        "server/biz/service/bot/bot_folder_test.go::TestResetHomeSessionForceStopEmitsRunAndInboxOutboxAndWakesWaiters"
+      ]
     },
     {
       "id": "HTTP-015",
@@ -253,8 +300,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/memory.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestSoulMemoryTidyAndProjectMemoryRoutesE2E",
+        "server/biz/service/bot/memory_test.go::TestMemorySoulTopicsAndSandboxSecurity",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-016",
@@ -268,8 +319,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/memory.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestSoulMemoryTidyAndProjectMemoryRoutesE2E",
+        "server/biz/service/bot/memory_test.go::TestMemorySoulTopicsAndSandboxSecurity",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-017",
@@ -283,8 +338,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/memory.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestSoulMemoryTidyAndProjectMemoryRoutesE2E",
+        "server/biz/service/bot/memory_test.go::TestMemorySoulTopicsAndSandboxSecurity",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-018",
@@ -298,8 +357,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/memory.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestSoulMemoryTidyAndProjectMemoryRoutesE2E",
+        "server/biz/service/bot/memory_test.go::TestMemorySoulTopicsAndSandboxSecurity",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-019",
@@ -313,8 +376,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/memory.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestSoulMemoryTidyAndProjectMemoryRoutesE2E",
+        "server/biz/service/bot/memory_test.go::TestMemoryTidySnapshotDiffAndUndo"
+      ]
     },
     {
       "id": "HTTP-020",
@@ -328,8 +394,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/memory.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestSoulMemoryTidyAndProjectMemoryRoutesE2E",
+        "server/biz/service/bot/memory_test.go::TestMemoryTidySnapshotDiffAndUndo"
+      ]
     },
     {
       "id": "HTTP-021",
@@ -343,8 +412,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/memory.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestSoulMemoryTidyAndProjectMemoryRoutesE2E",
+        "server/biz/service/bot/memory_test.go::TestMemoryTidySnapshotDiffAndUndo"
+      ]
     },
     {
       "id": "HTTP-022",
@@ -358,8 +430,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/memory.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestSoulMemoryTidyAndProjectMemoryRoutesE2E",
+        "server/biz/service/bot/memory_test.go::TestMemoryTidySnapshotDiffAndUndo"
+      ]
     },
     {
       "id": "HTTP-023",
@@ -373,8 +448,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/bots.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestBotFoldersAndBotsLifecycleRoutesE2E",
+        "server/biz/service/bot/bot_folder_test.go::TestBotServiceLifecycleOptimisticLockAndDeletePolicy",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-024",
@@ -388,8 +467,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/bots.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestBotFoldersAndBotsLifecycleRoutesE2E",
+        "server/biz/service/bot/bot_folder_test.go::TestBotServiceLifecycleOptimisticLockAndDeletePolicy",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-025",
@@ -403,8 +486,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/bots.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestBotFoldersAndBotsLifecycleRoutesE2E",
+        "server/biz/service/bot/bot_folder_test.go::TestBotServiceLifecycleOptimisticLockAndDeletePolicy",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-026",
@@ -418,8 +505,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/bots.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestBotFoldersAndBotsLifecycleRoutesE2E",
+        "server/biz/service/bot/bot_folder_test.go::TestBotServiceLifecycleOptimisticLockAndDeletePolicy",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-027",
@@ -433,8 +524,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/bots.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestBotFoldersAndBotsLifecycleRoutesE2E",
+        "server/biz/service/bot/bot_folder_test.go::TestBotServiceLifecycleOptimisticLockAndDeletePolicy",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-028",
@@ -448,8 +543,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/bots.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestBotFoldersAndBotsLifecycleRoutesE2E",
+        "server/biz/service/bot/bot_folder_test.go::TestBotServiceLifecycleOptimisticLockAndDeletePolicy",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-029",
@@ -463,8 +562,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/memory.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestSoulMemoryTidyAndProjectMemoryRoutesE2E",
+        "server/biz/service/bot/memory_test.go::TestMemorySoulTopicsAndSandboxSecurity",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-030",
@@ -478,8 +581,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/memory.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestSoulMemoryTidyAndProjectMemoryRoutesE2E",
+        "server/biz/service/bot/memory_test.go::TestMemorySoulTopicsAndSandboxSecurity",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-031",
@@ -493,8 +600,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/bots.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestBotFoldersAndBotsLifecycleRoutesE2E",
+        "server/biz/service/bot/bot_folder_test.go::TestBotServiceLifecycleOptimisticLockAndDeletePolicy",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-032",
@@ -718,8 +829,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/comments.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/workspacert_handler_test.go::TestWorkspaceRuntime21PublicRoutesEndToEnd",
+        "server/biz/service/workspacert/file_search_test.go::TestCodeCommentServiceCRUDAndBatchSend",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-047",
@@ -733,8 +848,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/comments.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/workspacert_handler_test.go::TestWorkspaceRuntime21PublicRoutesEndToEnd",
+        "server/biz/service/workspacert/file_search_test.go::TestCodeCommentServiceCRUDAndBatchSend",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-048",
@@ -748,8 +867,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/comments.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/workspacert_handler_test.go::TestWorkspaceRuntime21PublicRoutesEndToEnd",
+        "server/biz/service/workspacert/file_search_test.go::TestCodeCommentServiceCRUDAndBatchSend",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-049",
@@ -763,8 +886,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/comments.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/workspacert_handler_test.go::TestWorkspaceRuntime21PublicRoutesEndToEnd",
+        "server/biz/service/workspacert/file_search_test.go::TestCodeCommentServiceCRUDAndBatchSend",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-050",
@@ -778,8 +905,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/comments.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/workspacert_handler_test.go::TestWorkspaceRuntime21PublicRoutesEndToEnd",
+        "server/biz/service/workspacert/file_search_test.go::TestCodeCommentServiceCRUDAndBatchSend",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-051",
@@ -793,8 +924,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/comments.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/workspacert_handler_test.go::TestWorkspaceRuntime21PublicRoutesEndToEnd",
+        "server/biz/service/workspacert/file_search_test.go::TestCodeCommentServiceCRUDAndBatchSend",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-052",
@@ -1172,8 +1307,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/fs.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestDirectoryBrowserListDirsAndInitAndAsyncClone",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-076",
@@ -1187,8 +1326,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/harnesses.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/harness/harness_handler_test.go::TestAll9HarnessRoutesEndToEnd",
+        "server/biz/service/harness/agy_registry_test.go::TestRegistryListProbeResetAndUsageBridge",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinarySessionsSSEVisualsHarnessesAndUsage"
+      ]
     },
     {
       "id": "HTTP-077",
@@ -1202,8 +1345,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/harnesses.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/harness/harness_handler_test.go::TestAll9HarnessRoutesEndToEnd",
+        "server/biz/service/harness/agy_registry_test.go::TestAgyOAuthStateMachineAndExpirySynctest",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinarySessionsSSEVisualsHarnessesAndUsage"
+      ]
     },
     {
       "id": "HTTP-078",
@@ -1217,8 +1364,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/harnesses.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/harness/harness_handler_test.go::TestAll9HarnessRoutesEndToEnd",
+        "server/biz/service/harness/agy_registry_test.go::TestAgyOAuthStateMachineAndExpirySynctest",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinarySessionsSSEVisualsHarnessesAndUsage"
+      ]
     },
     {
       "id": "HTTP-079",
@@ -1232,8 +1383,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/harnesses.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/harness/harness_handler_test.go::TestAll9HarnessRoutesEndToEnd",
+        "server/biz/service/harness/agy_registry_test.go::TestAgyOAuthStateMachineAndExpirySynctest",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinarySessionsSSEVisualsHarnessesAndUsage"
+      ]
     },
     {
       "id": "HTTP-080",
@@ -1247,8 +1402,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/harnesses.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/harness/harness_handler_test.go::TestAll9HarnessRoutesEndToEnd",
+        "server/biz/service/harness/agy_registry_test.go::TestAgyOAuthStateMachineAndExpirySynctest",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinarySessionsSSEVisualsHarnessesAndUsage"
+      ]
     },
     {
       "id": "HTTP-081",
@@ -1262,8 +1421,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/harnesses.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/harness/harness_handler_test.go::TestAll9HarnessRoutesEndToEnd",
+        "server/biz/service/harness/agy_registry_test.go::TestAgyGuardComplianceAndCircuitBreaker"
+      ]
     },
     {
       "id": "HTTP-082",
@@ -1277,8 +1439,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/harnesses.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/harness/harness_handler_test.go::TestAll9HarnessRoutesEndToEnd",
+        "server/biz/service/harness/agy_registry_test.go::TestAgyQuotaPollerDebounceStaleBackoffAndBillingGuardSynctest"
+      ]
     },
     {
       "id": "HTTP-083",
@@ -1292,8 +1457,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/harnesses.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/harness/harness_handler_test.go::TestAll9HarnessRoutesEndToEnd",
+        "server/biz/service/harness/agy_registry_test.go::TestAgyQuotaPollerDebounceStaleBackoffAndBillingGuardSynctest"
+      ]
     },
     {
       "id": "HTTP-084",
@@ -1307,8 +1475,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/harnesses.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/harness/harness_handler_test.go::TestAll9HarnessRoutesEndToEnd",
+        "server/biz/service/harness/agy_registry_test.go::TestRegistryListProbeResetAndUsageBridge",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinarySessionsSSEVisualsHarnessesAndUsage"
+      ]
     },
     {
       "id": "HTTP-085",
@@ -1355,8 +1527,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/inbox.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestWorkItemsAttachmentsRangeAndInboxRoutesE2E",
+        "server/biz/service/bot/work_item_inbox_test.go::TestInboxAll7KindsArgsHashTamperAndOutbox",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-088",
@@ -1370,8 +1546,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/inbox.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestWorkItemsAttachmentsRangeAndInboxRoutesE2E",
+        "server/biz/service/bot/work_item_inbox_test.go::TestInboxAll7KindsArgsHashTamperAndOutbox",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-089",
@@ -1385,8 +1565,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/inbox.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestWorkItemsAttachmentsRangeAndInboxRoutesE2E",
+        "server/biz/service/bot/work_item_inbox_test.go::TestInboxAll7KindsArgsHashTamperAndOutbox",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-090",
@@ -1400,8 +1584,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/items.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestWorkItemsAttachmentsRangeAndInboxRoutesE2E",
+        "server/biz/service/bot/work_item_inbox_test.go::TestWorkItemStateMachineGatesNeedsYouAndDAG",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-091",
@@ -1415,8 +1603,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/items.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestWorkItemsAttachmentsRangeAndInboxRoutesE2E",
+        "server/biz/service/bot/work_item_inbox_test.go::TestWorkItemStateMachineGatesNeedsYouAndDAG",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-092",
@@ -1430,8 +1622,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/items.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestWorkItemsAttachmentsRangeAndInboxRoutesE2E",
+        "server/biz/service/bot/work_item_inbox_test.go::TestWorkItemStateMachineGatesNeedsYouAndDAG",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-093",
@@ -1445,8 +1641,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/items.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestWorkItemsAttachmentsRangeAndInboxRoutesE2E",
+        "server/biz/service/bot/work_item_inbox_test.go::TestWorkItemStateMachineGatesNeedsYouAndDAG",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-094",
@@ -1460,8 +1660,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/items.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestWorkItemsAttachmentsRangeAndInboxRoutesE2E",
+        "server/biz/service/bot/work_item_inbox_test.go::TestWorkItemStateMachineGatesNeedsYouAndDAG",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-095",
@@ -1475,8 +1679,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/items.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestWorkItemsAttachmentsRangeAndInboxRoutesE2E",
+        "server/biz/service/bot/work_item_inbox_test.go::TestWorkItemStateMachineGatesNeedsYouAndDAG",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-096",
@@ -1490,8 +1698,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/items.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestWorkItemsAttachmentsRangeAndInboxRoutesE2E",
+        "server/biz/service/bot/work_item_inbox_test.go::TestWorkItemStateMachineGatesNeedsYouAndDAG",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-097",
@@ -1505,8 +1717,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/items.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestWorkItemsAttachmentsRangeAndInboxRoutesE2E",
+        "server/biz/service/bot/work_item_inbox_test.go::TestWorkItemStateMachineGatesNeedsYouAndDAG",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-098",
@@ -1520,8 +1736,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/items.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestWorkItemsAttachmentsRangeAndInboxRoutesE2E",
+        "server/biz/service/bot/work_item_inbox_test.go::TestWorkItemStateMachineGatesNeedsYouAndDAG",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-099",
@@ -1535,8 +1755,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/items.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestWorkItemsAttachmentsRangeAndInboxRoutesE2E",
+        "server/biz/service/bot/work_item_inbox_test.go::TestWorkItemStateMachineGatesNeedsYouAndDAG",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-100",
@@ -1550,8 +1774,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/items.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestWorkItemsAttachmentsRangeAndInboxRoutesE2E",
+        "server/biz/service/bot/work_item_inbox_test.go::TestWorkItemStateMachineGatesNeedsYouAndDAG",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox"
+      ]
     },
     {
       "id": "HTTP-101",
@@ -1635,8 +1863,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/projects.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestNestedRepoDiscoveryAndWorktreeLifecycle",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-106",
@@ -1650,8 +1882,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/projects.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestNestedRepoDiscoveryAndWorktreeLifecycle",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-107",
@@ -1665,8 +1901,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/projects.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestNestedRepoDiscoveryAndWorktreeLifecycle",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-108",
@@ -1680,8 +1920,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/projects.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestNestedRepoDiscoveryAndWorktreeLifecycle",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-109",
@@ -1695,8 +1939,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/projects.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestNestedRepoDiscoveryAndWorktreeLifecycle",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-110",
@@ -1710,8 +1958,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/projects.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestNestedRepoDiscoveryAndWorktreeLifecycle",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-111",
@@ -1725,8 +1977,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/projects.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestNestedRepoDiscoveryAndWorktreeLifecycle",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-112",
@@ -1741,8 +1997,12 @@
         "python/packages/ello/src/ello/api/v1/projects.py",
         "python/packages/ello/src/ello/api/v1/project_worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestNestedRepoDiscoveryAndWorktreeLifecycle",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-113",
@@ -1757,8 +2017,12 @@
         "python/packages/ello/src/ello/api/v1/projects.py",
         "python/packages/ello/src/ello/api/v1/project_worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestNestedRepoDiscoveryAndWorktreeLifecycle",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-114",
@@ -1773,8 +2037,12 @@
         "python/packages/ello/src/ello/api/v1/projects.py",
         "python/packages/ello/src/ello/api/v1/project_worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestNestedRepoDiscoveryAndWorktreeLifecycle",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-115",
@@ -1789,8 +2057,12 @@
         "python/packages/ello/src/ello/api/v1/projects.py",
         "python/packages/ello/src/ello/api/v1/project_worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestNestedRepoDiscoveryAndWorktreeLifecycle",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-116",
@@ -1804,8 +2076,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/memory.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestSoulMemoryTidyAndProjectMemoryRoutesE2E",
+        "server/biz/service/bot/memory_test.go::TestMemoryProjectConcurrencyLockAndTidyStateGuard"
+      ]
     },
     {
       "id": "HTTP-117",
@@ -1819,8 +2094,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/memory.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestSoulMemoryTidyAndProjectMemoryRoutesE2E",
+        "server/biz/service/bot/memory_test.go::TestMemoryProjectConcurrencyLockAndTidyStateGuard"
+      ]
     },
     {
       "id": "HTTP-118",
@@ -1834,8 +2112,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/memory.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestSoulMemoryTidyAndProjectMemoryRoutesE2E",
+        "server/biz/service/bot/memory_test.go::TestMemoryProjectConcurrencyLockAndTidyStateGuard"
+      ]
     },
     {
       "id": "HTTP-119",
@@ -1849,8 +2130,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/memory.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/bot/bot_handler_test.go::TestSoulMemoryTidyAndProjectMemoryRoutesE2E",
+        "server/biz/service/bot/memory_test.go::TestMemoryProjectConcurrencyLockAndTidyStateGuard"
+      ]
     },
     {
       "id": "HTTP-120",
@@ -1864,8 +2148,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/projects.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestNestedRepoDiscoveryAndWorktreeLifecycle",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-121",
@@ -1879,8 +2167,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/projects.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestNestedRepoDiscoveryAndWorktreeLifecycle",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-122",
@@ -1894,8 +2186,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/projects.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestNestedRepoDiscoveryAndWorktreeLifecycle",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-123",
@@ -1924,8 +2220,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/session_dag_test.go::TestSessionCRUDAndPagination",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinarySessionsSSEVisualsHarnessesAndUsage"
+      ]
     },
     {
       "id": "HTTP-125",
@@ -1939,8 +2239,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/session_dag_test.go::TestSessionCRUDAndPagination",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinarySessionsSSEVisualsHarnessesAndUsage"
+      ]
     },
     {
       "id": "HTTP-126",
@@ -1954,8 +2258,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/session_dag_test.go::TestSessionCRUDAndPagination",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinarySessionsSSEVisualsHarnessesAndUsage"
+      ]
     },
     {
       "id": "HTTP-127",
@@ -1969,8 +2277,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/session_dag_test.go::TestSessionCRUDAndPagination",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinarySessionsSSEVisualsHarnessesAndUsage"
+      ]
     },
     {
       "id": "HTTP-128",
@@ -1984,8 +2296,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/session_dag_test.go::TestSessionCRUDAndPagination",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinarySessionsSSEVisualsHarnessesAndUsage"
+      ]
     },
     {
       "id": "HTTP-129",
@@ -1999,8 +2315,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/session_dag_test.go::TestSessionBotOffersLifecycle"
+      ]
     },
     {
       "id": "HTTP-130",
@@ -2014,8 +2333,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/session_dag_test.go::TestSessionForkBranchesPromoteAndSideChatMerge"
+      ]
     },
     {
       "id": "HTTP-131",
@@ -2029,8 +2351,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/scheduler_test.go::TestSchedulerStopCancelAndResume",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinarySessionsSSEVisualsHarnessesAndUsage"
+      ]
     },
     {
       "id": "HTTP-132",
@@ -2044,8 +2370,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/session_dag_test.go::TestSessionHandoverModesAndCompact"
+      ]
     },
     {
       "id": "HTTP-133",
@@ -2059,8 +2388,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/session_dag_test.go::TestSessionForkBranchesPromoteAndSideChatMerge"
+      ]
     },
     {
       "id": "HTTP-134",
@@ -2074,8 +2406,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/session_dag_test.go::TestSessionHandoverModesAndCompact"
+      ]
     },
     {
       "id": "HTTP-135",
@@ -2089,8 +2424,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/scheduler_test.go::TestSchedulerSerialRunSteerAndQueueOps"
+      ]
     },
     {
       "id": "HTTP-136",
@@ -2104,8 +2442,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/session_dag_test.go::TestSessionForkBranchesPromoteAndSideChatMerge"
+      ]
     },
     {
       "id": "HTTP-137",
@@ -2119,8 +2460,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/scheduler_test.go::TestSchedulerSerialRunSteerAndQueueOps"
+      ]
     },
     {
       "id": "HTTP-138",
@@ -2134,8 +2478,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/scheduler_test.go::TestSchedulerSerialRunSteerAndQueueOps"
+      ]
     },
     {
       "id": "HTTP-139",
@@ -2149,8 +2496,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/scheduler_test.go::TestSchedulerSerialRunSteerAndQueueOps"
+      ]
     },
     {
       "id": "HTTP-140",
@@ -2164,8 +2514,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/scheduler_test.go::TestSchedulerSerialRunSteerAndQueueOps"
+      ]
     },
     {
       "id": "HTTP-141",
@@ -2179,8 +2532,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/session_dag_test.go::TestSessionRecordsPaginationAndActiveFilter"
+      ]
     },
     {
       "id": "HTTP-142",
@@ -2194,8 +2550,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/session_dag_test.go::TestSessionRewindAndRestore"
+      ]
     },
     {
       "id": "HTTP-143",
@@ -2209,8 +2568,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/scheduler_test.go::TestSchedulerStopCancelAndResume"
+      ]
     },
     {
       "id": "HTTP-144",
@@ -2224,8 +2586,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/session_dag_test.go::TestSessionRewindAndRestore"
+      ]
     },
     {
       "id": "HTTP-145",
@@ -2239,8 +2604,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/session_dag_test.go::TestSessionForkBranchesPromoteAndSideChatMerge"
+      ]
     },
     {
       "id": "HTTP-146",
@@ -2254,8 +2622,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/scheduler_test.go::TestSchedulerStopCancelAndResume",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinarySessionsSSEVisualsHarnessesAndUsage"
+      ]
     },
     {
       "id": "HTTP-147",
@@ -2269,8 +2641,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/sessions.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinarySessionsSSEVisualsHarnessesAndUsage",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenSessionSSE512ReplayAndResyncOverLiveHertz",
+        "server/biz/service/session/sse_bus_test.go::TestSSEBusRingReplayAndOverflowResync"
+      ]
     },
     {
       "id": "HTTP-148",
@@ -2284,8 +2660,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/workbench.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/visuals_usage_test.go::TestVisualsHTMLAndImageSecurityDefenses",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinarySessionsSSEVisualsHarnessesAndUsage"
+      ]
     },
     {
       "id": "HTTP-149",
@@ -2299,8 +2679,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/workbench.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/visuals_usage_test.go::TestVisualsHTMLAndImageSecurityDefenses",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinarySessionsSSEVisualsHarnessesAndUsage"
+      ]
     },
     {
       "id": "HTTP-150",
@@ -2396,8 +2780,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/terminals.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/workspacert_handler_test.go::TestWorkspaceRuntime21PublicRoutesEndToEnd",
+        "server/biz/service/workspacert/runtime_services_test.go::TestTerminalServiceLifecycleAndEnvFilter",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-156",
@@ -2411,8 +2799,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/terminals.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/workspacert_handler_test.go::TestWorkspaceRuntime21PublicRoutesEndToEnd",
+        "server/biz/service/workspacert/runtime_services_test.go::TestTerminalServiceLifecycleAndEnvFilter",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-157",
@@ -2426,8 +2818,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/terminals.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/workspacert_handler_test.go::TestWorkspaceRuntime21PublicRoutesEndToEnd",
+        "server/biz/service/workspacert/runtime_services_test.go::TestTerminalServiceLifecycleAndEnvFilter",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-158",
@@ -2441,8 +2837,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/usage.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
+        "server/biz/service/session/visuals_usage_test.go::TestUsageAggregationAndQuotaLimits",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinarySessionsSSEVisualsHarnessesAndUsage"
+      ]
     },
     {
       "id": "HTTP-159",
@@ -2456,8 +2856,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/workbench.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/workspacert_handler_test.go::TestWorkspaceRuntime21PublicRoutesEndToEnd",
+        "server/biz/service/workspacert/runtime_services_test.go::TestWorkbenchServiceAllEndpointsAndRollback",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-160",
@@ -2591,8 +2995,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs"
+      ]
     },
     {
       "id": "HTTP-169",
@@ -2606,8 +3013,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs"
+      ]
     },
     {
       "id": "HTTP-170",
@@ -2621,8 +3031,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs"
+      ]
     },
     {
       "id": "HTTP-171",
@@ -2636,8 +3049,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs"
+      ]
     },
     {
       "id": "HTTP-172",
@@ -2651,8 +3067,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs"
+      ]
     },
     {
       "id": "HTTP-173",
@@ -2666,8 +3085,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs"
+      ]
     },
     {
       "id": "HTTP-174",
@@ -2681,8 +3103,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs"
+      ]
     },
     {
       "id": "HTTP-175",
@@ -2696,8 +3121,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs"
+      ]
     },
     {
       "id": "HTTP-176",
@@ -2711,8 +3139,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs"
+      ]
     },
     {
       "id": "HTTP-177",
@@ -2726,8 +3157,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs"
+      ]
     },
     {
       "id": "HTTP-178",
@@ -2741,8 +3175,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs"
+      ]
     },
     {
       "id": "HTTP-179",
@@ -2756,8 +3193,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs"
+      ]
     },
     {
       "id": "HTTP-180",
@@ -2771,8 +3211,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs"
+      ]
     },
     {
       "id": "HTTP-181",
@@ -2786,8 +3229,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs"
+      ]
     },
     {
       "id": "HTTP-182",
@@ -2801,8 +3247,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs"
+      ]
     },
     {
       "id": "HTTP-183",
@@ -2816,8 +3265,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs"
+      ]
     },
     {
       "id": "HTTP-184",
@@ -2831,8 +3283,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs"
+      ]
     },
     {
       "id": "HTTP-185",
@@ -2846,8 +3301,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestNestedRepoDiscoveryAndWorktreeLifecycle"
+      ]
     },
     {
       "id": "HTTP-186",
@@ -2861,8 +3319,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/terminals.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/workspacert_handler_test.go::TestWorkspaceRuntime21PublicRoutesEndToEnd",
+        "server/biz/service/workspacert/runtime_services_test.go::TestPortScannerDiscoveryAndCacheTTL",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-187",
@@ -2876,8 +3338,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs"
+      ]
     },
     {
       "id": "HTTP-188",
@@ -2891,8 +3356,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs"
+      ]
     },
     {
       "id": "HTTP-189",
@@ -2906,8 +3374,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/terminals.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/workspacert_handler_test.go::TestWorkspaceRuntime21PublicRoutesEndToEnd",
+        "server/biz/service/workspacert/runtime_services_test.go::TestTerminalServiceLifecycleAndEnvFilter",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-190",
@@ -2921,8 +3393,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/terminals.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/workspacert_handler_test.go::TestWorkspaceRuntime21PublicRoutesEndToEnd",
+        "server/biz/service/workspacert/runtime_services_test.go::TestTerminalServiceLifecycleAndEnvFilter",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-191",
@@ -2936,8 +3412,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/worktrees.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs"
+      ]
     },
     {
       "id": "HTTP-192",
@@ -2951,8 +3430,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/workspace_files.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/workspacert_handler_test.go::TestWorkspaceRuntime21PublicRoutesEndToEnd",
+        "server/biz/service/workspacert/file_search_test.go::TestFileServiceTreeCRUDAndETag",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-193",
@@ -2966,8 +3449,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/workspace_files.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/workspacert_handler_test.go::TestWorkspaceRuntime21PublicRoutesEndToEnd",
+        "server/biz/service/workspacert/file_search_test.go::TestFileServiceTreeCRUDAndETag",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-194",
@@ -2981,8 +3468,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/workspace_files.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/workspacert_handler_test.go::TestWorkspaceRuntime21PublicRoutesEndToEnd",
+        "server/biz/service/workspacert/file_search_test.go::TestFileServiceTreeCRUDAndETag",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-195",
@@ -2996,8 +3487,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/workspace_files.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/workspacert_handler_test.go::TestWorkspaceRuntime21PublicRoutesEndToEnd",
+        "server/biz/service/workspacert/file_search_test.go::TestFileServiceTreeCRUDAndETag",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-196",
@@ -3011,8 +3506,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/workspace_files.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/workspacert_handler_test.go::TestWorkspaceRuntime21PublicRoutesEndToEnd",
+        "server/biz/service/workspacert/file_search_test.go::TestFileServiceTreeCRUDAndETag",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-197",
@@ -3026,8 +3525,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/workspace_files.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/workspacert_handler_test.go::TestWorkspaceRuntime21PublicRoutesEndToEnd",
+        "server/biz/service/workspacert/file_search_test.go::TestFileServiceTreeCRUDAndETag",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-198",
@@ -3041,8 +3544,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/workspace_files.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/workspacert_handler_test.go::TestWorkspaceRuntime21PublicRoutesEndToEnd",
+        "server/biz/service/workspacert/file_search_test.go::TestSearchServiceNamesContentsRGAndGoFallback",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "HTTP-199",
@@ -3056,8 +3563,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/workspace_files.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/workspacert_handler_test.go::TestWorkspaceRuntime21PublicRoutesEndToEnd",
+        "server/biz/service/workspacert/file_search_test.go::TestFileServiceTreeCRUDAndETag",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "INTERNAL-001",
@@ -3070,8 +3581,12 @@
         "python/packages/ello/src/ello/api/internal/bridge_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/agentbridge/agentbridge_handler_test.go::TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E",
+        "server/biz/handler/agentbridge/agentbridge_handler_test.go::TestInternalBridgeScopeHeaderAntiSpoofingAllRoutes",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryPublicIsolationAndInternalBridge"
+      ]
     },
     {
       "id": "INTERNAL-002",
@@ -3084,8 +3599,12 @@
         "python/packages/ello/src/ello/api/internal/bot_offer_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/agentbridge/agentbridge_handler_test.go::TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E",
+        "server/biz/handler/agentbridge/agentbridge_handler_test.go::TestInternalBridgeScopeHeaderAntiSpoofingAllRoutes",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryPublicIsolationAndInternalBridge"
+      ]
     },
     {
       "id": "INTERNAL-003",
@@ -3168,8 +3687,12 @@
         "python/packages/ello/src/ello/api/internal/items_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/agentbridge/agentbridge_handler_test.go::TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E",
+        "server/biz/handler/agentbridge/agentbridge_handler_test.go::TestInternalBridgeScopeHeaderAntiSpoofingAllRoutes",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryPublicIsolationAndInternalBridge"
+      ]
     },
     {
       "id": "INTERNAL-009",
@@ -3182,8 +3705,12 @@
         "python/packages/ello/src/ello/api/internal/items_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/agentbridge/agentbridge_handler_test.go::TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E",
+        "server/biz/handler/agentbridge/agentbridge_handler_test.go::TestInternalBridgeScopeHeaderAntiSpoofingAllRoutes",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryPublicIsolationAndInternalBridge"
+      ]
     },
     {
       "id": "INTERNAL-010",
@@ -3196,8 +3723,12 @@
         "python/packages/ello/src/ello/api/internal/items_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/agentbridge/agentbridge_handler_test.go::TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E",
+        "server/biz/handler/agentbridge/agentbridge_handler_test.go::TestInternalBridgeScopeHeaderAntiSpoofingAllRoutes",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryPublicIsolationAndInternalBridge"
+      ]
     },
     {
       "id": "INTERNAL-011",
@@ -3210,8 +3741,12 @@
         "python/packages/ello/src/ello/api/internal/items_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/agentbridge/agentbridge_handler_test.go::TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E",
+        "server/biz/handler/agentbridge/agentbridge_handler_test.go::TestInternalBridgeScopeHeaderAntiSpoofingAllRoutes",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryPublicIsolationAndInternalBridge"
+      ]
     },
     {
       "id": "INTERNAL-012",
@@ -3224,8 +3759,12 @@
         "python/packages/ello/src/ello/api/internal/items_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/agentbridge/agentbridge_handler_test.go::TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E",
+        "server/biz/handler/agentbridge/agentbridge_handler_test.go::TestInternalBridgeScopeHeaderAntiSpoofingAllRoutes",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryPublicIsolationAndInternalBridge"
+      ]
     },
     {
       "id": "INTERNAL-013",
@@ -3238,8 +3777,12 @@
         "python/packages/ello/src/ello/api/internal/items_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/agentbridge/agentbridge_handler_test.go::TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E",
+        "server/biz/handler/agentbridge/agentbridge_handler_test.go::TestInternalBridgeScopeHeaderAntiSpoofingAllRoutes",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryPublicIsolationAndInternalBridge"
+      ]
     },
     {
       "id": "INTERNAL-014",
@@ -3308,8 +3851,12 @@
         "python/packages/ello/src/ello/api/internal/bridge_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/agentbridge/agentbridge_handler_test.go::TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E",
+        "server/biz/handler/agentbridge/agentbridge_handler_test.go::TestInternalBridgeScopeHeaderAntiSpoofingAllRoutes",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryPublicIsolationAndInternalBridge"
+      ]
     },
     {
       "id": "INTERNAL-019",
@@ -3322,8 +3869,12 @@
         "python/packages/ello/src/ello/api/internal/bridge_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/agentbridge/agentbridge_handler_test.go::TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E",
+        "server/biz/handler/agentbridge/agentbridge_handler_test.go::TestInternalBridgeScopeHeaderAntiSpoofingAllRoutes",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryPublicIsolationAndInternalBridge"
+      ]
     },
     {
       "id": "INTERNAL-020",
@@ -3336,8 +3887,12 @@
         "python/packages/ello/src/ello/api/internal/bridge_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/agentbridge/agentbridge_handler_test.go::TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E",
+        "server/biz/handler/agentbridge/agentbridge_handler_test.go::TestInternalBridgeScopeHeaderAntiSpoofingAllRoutes",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryPublicIsolationAndInternalBridge"
+      ]
     },
     {
       "id": "INTERNAL-021",
@@ -3434,8 +3989,12 @@
         "python/packages/ello/src/ello/api/internal/workbench_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/agentbridge_workbench_worktree_test.go::TestInternalWorkbenchAndWorktree10RoutesEndToEnd",
+        "server/biz/service/workspacert/runtime_services_test.go::TestWorkbenchServiceAllEndpointsAndRollback",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryPublicIsolationAndInternalBridge"
+      ]
     },
     {
       "id": "INTERNAL-028",
@@ -3448,8 +4007,12 @@
         "python/packages/ello/src/ello/api/internal/workbench_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/agentbridge_workbench_worktree_test.go::TestInternalWorkbenchAndWorktree10RoutesEndToEnd",
+        "server/biz/service/workspacert/runtime_services_test.go::TestWorkbenchServiceAllEndpointsAndRollback",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryPublicIsolationAndInternalBridge"
+      ]
     },
     {
       "id": "INTERNAL-029",
@@ -3462,8 +4025,12 @@
         "python/packages/ello/src/ello/api/internal/workbench_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/agentbridge_workbench_worktree_test.go::TestInternalWorkbenchAndWorktree10RoutesEndToEnd",
+        "server/biz/service/workspacert/runtime_services_test.go::TestWorkbenchServiceAllEndpointsAndRollback",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryPublicIsolationAndInternalBridge"
+      ]
     },
     {
       "id": "INTERNAL-030",
@@ -3476,8 +4043,12 @@
         "python/packages/ello/src/ello/api/internal/workbench_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/agentbridge_workbench_worktree_test.go::TestInternalWorkbenchAndWorktree10RoutesEndToEnd",
+        "server/biz/service/workspacert/runtime_services_test.go::TestWorkbenchServiceAllEndpointsAndRollback",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryPublicIsolationAndInternalBridge"
+      ]
     },
     {
       "id": "INTERNAL-031",
@@ -3490,8 +4061,12 @@
         "python/packages/ello/src/ello/api/internal/workbench_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/agentbridge_workbench_worktree_test.go::TestInternalWorkbenchAndWorktree10RoutesEndToEnd",
+        "server/biz/service/workspacert/runtime_services_test.go::TestWorkbenchServiceAllEndpointsAndRollback",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryPublicIsolationAndInternalBridge"
+      ]
     },
     {
       "id": "INTERNAL-032",
@@ -3504,8 +4079,12 @@
         "python/packages/ello/src/ello/api/internal/workbench_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/agentbridge_workbench_worktree_test.go::TestInternalWorkbenchAndWorktree10RoutesEndToEnd",
+        "server/biz/service/workspacert/runtime_services_test.go::TestWorkbenchServiceAllEndpointsAndRollback",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryPublicIsolationAndInternalBridge"
+      ]
     },
     {
       "id": "INTERNAL-033",
@@ -3518,8 +4097,12 @@
         "python/packages/ello/src/ello/api/internal/worktree_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/agentbridge_workbench_worktree_test.go::TestInternalWorkbenchAndWorktree10RoutesEndToEnd",
+        "server/biz/service/workspacert/runtime_services_test.go::TestInternalWorktreeServiceAll4Routes",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryPublicIsolationAndInternalBridge"
+      ]
     },
     {
       "id": "INTERNAL-034",
@@ -3532,8 +4115,12 @@
         "python/packages/ello/src/ello/api/internal/worktree_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/agentbridge_workbench_worktree_test.go::TestInternalWorkbenchAndWorktree10RoutesEndToEnd",
+        "server/biz/service/workspacert/runtime_services_test.go::TestInternalWorktreeServiceAll4Routes",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryPublicIsolationAndInternalBridge"
+      ]
     },
     {
       "id": "INTERNAL-035",
@@ -3546,8 +4133,12 @@
         "python/packages/ello/src/ello/api/internal/worktree_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/agentbridge_workbench_worktree_test.go::TestInternalWorkbenchAndWorktree10RoutesEndToEnd",
+        "server/biz/service/workspacert/runtime_services_test.go::TestInternalWorktreeServiceAll4Routes",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryPublicIsolationAndInternalBridge"
+      ]
     },
     {
       "id": "INTERNAL-036",
@@ -3560,8 +4151,12 @@
         "python/packages/ello/src/ello/api/internal/worktree_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/agentbridge_workbench_worktree_test.go::TestInternalWorkbenchAndWorktree10RoutesEndToEnd",
+        "server/biz/service/workspacert/runtime_services_test.go::TestInternalWorktreeServiceAll4Routes",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryPublicIsolationAndInternalBridge"
+      ]
     },
     {
       "id": "DB-001",
@@ -4361,8 +4956,11 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalSSEEntitiesResumeAndResyncRequired",
+        "server/biz/service/bot/bot_folder_test.go::TestBotServiceLifecycleOptimisticLockAndDeletePolicy"
+      ]
     },
     {
       "id": "RT-SSE-G-002",
@@ -4377,8 +4975,11 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalSSEEntitiesResumeAndResyncRequired",
+        "server/biz/service/bot/bot_folder_test.go::TestFolderServiceCRUDOrderingOptimisticLockAndSafeDissolve"
+      ]
     },
     {
       "id": "RT-SSE-G-003",
@@ -4393,8 +4994,11 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalSSEEntitiesResumeAndResyncRequired",
+        "server/biz/service/workspace/workspace_git_test.go::TestNestedRepoDiscoveryAndWorktreeLifecycle"
+      ]
     },
     {
       "id": "RT-SSE-G-004",
@@ -4409,8 +5013,11 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalSSEEntitiesResumeAndResyncRequired",
+        "server/biz/service/workspace/workspace_git_test.go::TestNestedRepoDiscoveryAndWorktreeLifecycle"
+      ]
     },
     {
       "id": "RT-SSE-G-005",
@@ -4425,8 +5032,11 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalSSEEntitiesResumeAndResyncRequired",
+        "server/biz/service/session/session_dag_test.go::TestSessionCRUDAndPagination"
+      ]
     },
     {
       "id": "RT-SSE-G-006",
@@ -4441,8 +5051,11 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalSSEEntitiesResumeAndResyncRequired",
+        "server/biz/service/session/scheduler_test.go::TestSchedulerSerialRunSteerAndQueueOps"
+      ]
     },
     {
       "id": "RT-SSE-G-007",
@@ -4457,8 +5070,11 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalSSEEntitiesResumeAndResyncRequired",
+        "server/biz/service/session/scheduler_test.go::TestSchedulerSerialRunSteerAndQueueOps"
+      ]
     },
     {
       "id": "RT-SSE-G-008",
@@ -4473,8 +5089,11 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalSSEEntitiesResumeAndResyncRequired",
+        "server/biz/service/bot/work_item_inbox_test.go::TestInboxAll7KindsArgsHashTamperAndOutbox"
+      ]
     },
     {
       "id": "RT-SSE-G-009",
@@ -4537,8 +5156,11 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalSSEEntitiesResumeAndResyncRequired",
+        "server/biz/service/bot/work_item_inbox_test.go::TestWorkItemStateMachineGatesNeedsYouAndDAG"
+      ]
     },
     {
       "id": "RT-SSE-G-013",
@@ -4617,8 +5239,11 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalSSEEntitiesResumeAndResyncRequired",
+        "server/biz/service/workspacert/file_search_test.go::TestCodeCommentServiceCRUDAndBatchSend"
+      ]
     },
     {
       "id": "RT-SSE-G-018",
@@ -4633,8 +5258,11 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalSSEEntitiesResumeAndResyncRequired",
+        "server/biz/service/bot/memory_test.go::TestMemorySoulTopicsAndSandboxSecurity"
+      ]
     },
     {
       "id": "RT-SSE-G-019",
@@ -4649,8 +5277,11 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalSSEEntitiesResumeAndResyncRequired",
+        "server/biz/service/bot/memory_test.go::TestMemoryTidySnapshotDiffAndUndo"
+      ]
     },
     {
       "id": "RT-SSE-G-020",
@@ -4665,8 +5296,11 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalSSEEntitiesResumeAndResyncRequired",
+        "server/biz/service/harness/agy_registry_test.go::TestRegistryListProbeResetAndUsageBridge"
+      ]
     },
     {
       "id": "RT-SSE-G-021",
@@ -4681,8 +5315,11 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalSSEEntitiesResumeAndResyncRequired",
+        "server/biz/service/harness/agy_registry_test.go::TestRegistryListProbeResetAndUsageBridge"
+      ]
     },
     {
       "id": "RT-SSE-G-022",
@@ -4697,8 +5334,11 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalSSEEntitiesResumeAndResyncRequired",
+        "server/biz/service/workspacert/runtime_services_test.go::TestWatcherBridgeDebouncedGlobalSSEAndCallbacks"
+      ]
     },
     {
       "id": "RT-SSE-G-023",
@@ -4713,8 +5353,11 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalSSEEntitiesResumeAndResyncRequired",
+        "server/biz/service/workspacert/runtime_services_test.go::TestWatcherBridgeDebouncedGlobalSSEAndCallbacks"
+      ]
     },
     {
       "id": "RT-SSE-G-024",
@@ -4952,8 +5595,11 @@
         "python/packages/ello/src/ello/services/realtime/session_models.py",
         "python/packages/ello/src/ello/services/realtime/session_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/session/sse_bus_test.go::TestSSEBusAll19EventTypesAndBrowserTabIDContract",
+        "server/biz/service/session/scheduler_test.go::TestSchedulerSerialRunSteerAndQueueOps"
+      ]
     },
     {
       "id": "RT-SSE-S-002",
@@ -4967,8 +5613,11 @@
         "python/packages/ello/src/ello/services/realtime/session_models.py",
         "python/packages/ello/src/ello/services/realtime/session_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/session/sse_bus_test.go::TestSSEBusAll19EventTypesAndBrowserTabIDContract",
+        "server/biz/service/harness/claude_codex_test.go::TestClaudeStreamJSONApprovalRedactionAndSteer"
+      ]
     },
     {
       "id": "RT-SSE-S-003",
@@ -4982,8 +5631,11 @@
         "python/packages/ello/src/ello/services/realtime/session_models.py",
         "python/packages/ello/src/ello/services/realtime/session_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/session/sse_bus_test.go::TestSSEBusAll19EventTypesAndBrowserTabIDContract",
+        "server/biz/service/harness/claude_codex_test.go::TestClaudeStreamJSONApprovalRedactionAndSteer"
+      ]
     },
     {
       "id": "RT-SSE-S-004",
@@ -4997,8 +5649,11 @@
         "python/packages/ello/src/ello/services/realtime/session_models.py",
         "python/packages/ello/src/ello/services/realtime/session_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/session/sse_bus_test.go::TestSSEBusAll19EventTypesAndBrowserTabIDContract",
+        "server/biz/service/harness/claude_codex_test.go::TestClaudeStreamJSONApprovalRedactionAndSteer"
+      ]
     },
     {
       "id": "RT-SSE-S-005",
@@ -5012,8 +5667,11 @@
         "python/packages/ello/src/ello/services/realtime/session_models.py",
         "python/packages/ello/src/ello/services/realtime/session_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/session/sse_bus_test.go::TestSSEBusAll19EventTypesAndBrowserTabIDContract",
+        "server/biz/service/harness/claude_codex_test.go::TestClaudeStreamJSONApprovalRedactionAndSteer"
+      ]
     },
     {
       "id": "RT-SSE-S-006",
@@ -5027,8 +5685,11 @@
         "python/packages/ello/src/ello/services/realtime/session_models.py",
         "python/packages/ello/src/ello/services/realtime/session_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/session/sse_bus_test.go::TestSSEBusAll19EventTypesAndBrowserTabIDContract",
+        "server/biz/service/harness/claude_codex_test.go::TestClaudeStreamJSONApprovalRedactionAndSteer"
+      ]
     },
     {
       "id": "RT-SSE-S-007",
@@ -5042,8 +5703,11 @@
         "python/packages/ello/src/ello/services/realtime/session_models.py",
         "python/packages/ello/src/ello/services/realtime/session_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/session/sse_bus_test.go::TestSSEBusAll19EventTypesAndBrowserTabIDContract",
+        "server/biz/service/harness/claude_codex_test.go::TestClaudeStreamJSONApprovalRedactionAndSteer"
+      ]
     },
     {
       "id": "RT-SSE-S-008",
@@ -5057,8 +5721,11 @@
         "python/packages/ello/src/ello/services/realtime/session_models.py",
         "python/packages/ello/src/ello/services/realtime/session_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/session/sse_bus_test.go::TestSSEBusAll19EventTypesAndBrowserTabIDContract",
+        "server/biz/service/harness/claude_codex_test.go::TestClaudeStreamJSONApprovalRedactionAndSteer"
+      ]
     },
     {
       "id": "RT-SSE-S-009",
@@ -5072,8 +5739,11 @@
         "python/packages/ello/src/ello/services/realtime/session_models.py",
         "python/packages/ello/src/ello/services/realtime/session_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/session/sse_bus_test.go::TestSSEBusAll19EventTypesAndBrowserTabIDContract",
+        "server/biz/service/harness/claude_codex_test.go::TestClaudeStreamJSONApprovalRedactionAndSteer"
+      ]
     },
     {
       "id": "RT-SSE-S-010",
@@ -5132,8 +5802,11 @@
         "python/packages/ello/src/ello/services/realtime/session_models.py",
         "python/packages/ello/src/ello/services/realtime/session_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/session/sse_bus_test.go::TestSSEBusAll19EventTypesAndBrowserTabIDContract",
+        "server/biz/service/session/scheduler_test.go::TestSchedulerSerialRunSteerAndQueueOps"
+      ]
     },
     {
       "id": "RT-SSE-S-014",
@@ -5177,8 +5850,11 @@
         "python/packages/ello/src/ello/services/realtime/session_models.py",
         "python/packages/ello/src/ello/services/realtime/session_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/session/sse_bus_test.go::TestSSEBusAll19EventTypesAndBrowserTabIDContract",
+        "server/biz/service/workspacert/runtime_services_test.go::TestWorkbenchServiceAllEndpointsAndRollback"
+      ]
     },
     {
       "id": "RT-SSE-S-017",
@@ -5192,8 +5868,11 @@
         "python/packages/ello/src/ello/services/realtime/session_models.py",
         "python/packages/ello/src/ello/services/realtime/session_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/session/sse_bus_test.go::TestSSEBusAll19EventTypesAndBrowserTabIDContract",
+        "server/biz/service/harness/claude_codex_test.go::TestClaudeStreamJSONApprovalRedactionAndSteer"
+      ]
     },
     {
       "id": "RT-SSE-S-018",
@@ -5207,8 +5886,11 @@
         "python/packages/ello/src/ello/services/realtime/session_models.py",
         "python/packages/ello/src/ello/services/realtime/session_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/session/sse_bus_test.go::TestSSEBusAll19EventTypesAndBrowserTabIDContract",
+        "server/biz/service/harness/claude_codex_test.go::TestClaudeStreamJSONApprovalRedactionAndSteer"
+      ]
     },
     {
       "id": "RT-SSE-S-019",
@@ -5222,8 +5904,11 @@
         "python/packages/ello/src/ello/services/realtime/session_models.py",
         "python/packages/ello/src/ello/services/realtime/session_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/session/sse_bus_test.go::TestSSEBusAll19EventTypesAndBrowserTabIDContract",
+        "server/biz/service/harness/claude_codex_test.go::TestClaudeStreamJSONApprovalRedactionAndSteer"
+      ]
     },
     {
       "id": "RT-SSE-S-020",
@@ -5237,8 +5922,11 @@
         "python/packages/ello/src/ello/services/realtime/session_models.py",
         "python/packages/ello/src/ello/services/realtime/session_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/session/sse_bus_test.go::TestSSEBusRingReplayAndOverflowResync",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenSessionSSE512ReplayAndResyncOverLiveHertz"
+      ]
     },
     {
       "id": "RT-SSE-S-021",
@@ -5252,8 +5940,11 @@
         "python/packages/ello/src/ello/services/realtime/session_models.py",
         "python/packages/ello/src/ello/services/realtime/session_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/session/sse_bus_test.go::TestSSEBusHeartbeat15sSynctest",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinarySessionsSSEVisualsHarnessesAndUsage"
+      ]
     },
     {
       "id": "RT-WS-001",
@@ -5268,8 +5959,11 @@
         "python/packages/ello/src/ello/api/v1/terminals_ws.py",
         "python/packages/ello/src/ello/services/realtime/ws.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/pty_ws_test.go::TestPTYWSAuthRoleIsolationAndMultiConn4401Kick",
+        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts"
+      ]
     },
     {
       "id": "RT-WS-002",
@@ -5283,8 +5977,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/terminals_ws.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/pty_ws_test.go::TestPTYWSDuplexFramesReplayProcessExitAndErrors",
+        "server/biz/handler/realtime/pty_ws_test.go::TestPTYWSRealManagedTerminalAndPongTimeout"
+      ]
     },
     {
       "id": "RT-WS-003",
@@ -5298,8 +5995,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/terminals_ws.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/pty_ws_test.go::TestPTYWSDuplexFramesReplayProcessExitAndErrors",
+        "server/biz/handler/realtime/pty_ws_test.go::TestPTYWSRealManagedTerminalAndPongTimeout"
+      ]
     },
     {
       "id": "RT-WS-004",
@@ -5313,8 +6013,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/terminals_ws.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/pty_ws_test.go::TestPTYWSDuplexFramesReplayProcessExitAndErrors",
+        "server/biz/handler/realtime/pty_ws_test.go::TestPTYWSRealManagedTerminalAndPongTimeout"
+      ]
     },
     {
       "id": "RT-WS-005",
@@ -5328,8 +6031,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/terminals_ws.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/pty_ws_test.go::TestPTYWSDuplexFramesReplayProcessExitAndErrors",
+        "server/biz/handler/realtime/pty_ws_test.go::TestPTYWSRealManagedTerminalAndPongTimeout"
+      ]
     },
     {
       "id": "RT-WS-006",
@@ -5344,8 +6050,10 @@
         "python/packages/ello/src/ello/api/v1/terminals_ws.py",
         "python/packages/ello/src/ello/services/realtime/ws.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/pty_ws_test.go::TestPTYWSRealManagedTerminalAndPongTimeout"
+      ]
     },
     {
       "id": "RT-WS-007",
@@ -5359,8 +6067,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/terminals_ws.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/pty_ws_test.go::TestPTYWSDuplexFramesReplayProcessExitAndErrors",
+        "server/biz/handler/realtime/pty_ws_test.go::TestPTYWSRealManagedTerminalAndPongTimeout"
+      ]
     },
     {
       "id": "RT-WS-008",
@@ -5374,8 +6085,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/terminals_ws.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/pty_ws_test.go::TestPTYWSDuplexFramesReplayProcessExitAndErrors",
+        "server/biz/handler/realtime/pty_ws_test.go::TestPTYWSRealManagedTerminalAndPongTimeout"
+      ]
     },
     {
       "id": "RT-WS-009",
@@ -5389,8 +6103,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/terminals_ws.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/pty_ws_test.go::TestPTYWSDuplexFramesReplayProcessExitAndErrors",
+        "server/biz/handler/realtime/pty_ws_test.go::TestPTYWSRealManagedTerminalAndPongTimeout"
+      ]
     },
     {
       "id": "RT-WS-010",
@@ -6495,8 +7212,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/core/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/workspacert/file_search_test.go::TestFileServiceTreeCRUDAndETag"
+      ]
     },
     {
       "id": "ERR-014",
@@ -6510,8 +7230,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/core/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/session/scheduler_test.go::TestSchedulerStopCancelAndResume"
+      ]
     },
     {
       "id": "ERR-015",
@@ -6525,8 +7248,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/core/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/harness/agy_registry_test.go::TestAgyGuardComplianceAndCircuitBreaker"
+      ]
     },
     {
       "id": "ERR-016",
@@ -6540,8 +7266,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/core/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/permission/engine_test.go::TestPermissionEngineEnforceHardBlocksL3With403"
+      ]
     },
     {
       "id": "ERR-017",
@@ -6574,8 +7303,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/core/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/session/session_dag_test.go::TestSessionRewindAndRestore"
+      ]
     },
     {
       "id": "ERR-019",
@@ -6645,8 +7377,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/bot/memory_test.go::TestMemorySoulTopicsAndSandboxSecurity"
+      ]
     },
     {
       "id": "ERR-023",
@@ -6660,8 +7395,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/bot/memory_test.go::TestMemorySoulTopicsAndSandboxSecurity"
+      ]
     },
     {
       "id": "ERR-024",
@@ -6675,8 +7413,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/bot/memory_test.go::TestMemorySoulTopicsAndSandboxSecurity"
+      ]
     },
     {
       "id": "ERR-025",
@@ -6690,8 +7431,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/bot/memory_test.go::TestMemorySoulTopicsAndSandboxSecurity"
+      ]
     },
     {
       "id": "ERR-026",
@@ -6723,8 +7467,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/bots/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/bot/bot_folder_test.go::TestBotNamingAndMentionMatching"
+      ]
     },
     {
       "id": "ERR-028",
@@ -6738,8 +7485,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/bots/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/bot/bot_folder_test.go::TestBotServiceLifecycleOptimisticLockAndDeletePolicy"
+      ]
     },
     {
       "id": "ERR-029",
@@ -6753,8 +7503,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/bots/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/bot/bot_folder_test.go::TestBotServiceLifecycleOptimisticLockAndDeletePolicy"
+      ]
     },
     {
       "id": "ERR-030",
@@ -6768,8 +7521,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/bots/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/bot/bot_folder_test.go::TestBotServiceLifecycleOptimisticLockAndDeletePolicy"
+      ]
     },
     {
       "id": "ERR-031",
@@ -6783,8 +7539,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/bots/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/bot/bot_folder_test.go::TestBotServiceLifecycleOptimisticLockAndDeletePolicy"
+      ]
     },
     {
       "id": "ERR-032",
@@ -6798,8 +7557,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/bots/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/session/session_dag_test.go::TestSessionCRUDAndPagination"
+      ]
     },
     {
       "id": "ERR-033",
@@ -7053,8 +7815,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/harness/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/harness/agy_registry_test.go::TestAgyOAuthStateMachineAndExpirySynctest"
+      ]
     },
     {
       "id": "ERR-050",
@@ -7068,8 +7833,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/harness/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/harness/agy_registry_test.go::TestAgyQuotaPollerDebounceStaleBackoffAndBillingGuardSynctest"
+      ]
     },
     {
       "id": "ERR-051",
@@ -7083,8 +7851,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/harness/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/harness/agy_registry_test.go::TestAgyGuardComplianceAndCircuitBreaker"
+      ]
     },
     {
       "id": "ERR-052",
@@ -7098,8 +7869,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/harness/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/harness/claude_codex_test.go::TestClaudeTreeGuardReapsGrandchildOnCancel"
+      ]
     },
     {
       "id": "ERR-053",
@@ -7113,8 +7887,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/harness/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/permission/engine_test.go::TestPermissionEngineModeResolutionAndMatrix"
+      ]
     },
     {
       "id": "ERR-054",
@@ -7143,8 +7920,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/inbox/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/bot/work_item_inbox_test.go::TestInboxAll7KindsArgsHashTamperAndOutbox"
+      ]
     },
     {
       "id": "ERR-056",
@@ -7158,8 +7938,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/inbox/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/bot/work_item_inbox_test.go::TestInboxAll7KindsArgsHashTamperAndOutbox"
+      ]
     },
     {
       "id": "ERR-057",
@@ -7173,8 +7956,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/inbox/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/bot/work_item_inbox_test.go::TestInboxArgsHashPythonParityPayloadValidationAndConcurrency"
+      ]
     },
     {
       "id": "ERR-058",
@@ -7188,8 +7974,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/inbox/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/bot/work_item_inbox_test.go::TestInboxAll7KindsArgsHashTamperAndOutbox"
+      ]
     },
     {
       "id": "ERR-059",
@@ -7203,8 +7992,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/items/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/bot/work_item_inbox_test.go::TestWorkItemStateMachineGatesNeedsYouAndDAG"
+      ]
     },
     {
       "id": "ERR-060",
@@ -7218,8 +8010,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/items/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/bot/work_item_inbox_test.go::TestWorkItemStateMachineGatesNeedsYouAndDAG"
+      ]
     },
     {
       "id": "ERR-061",
@@ -7233,8 +8028,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/items/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/bot/work_item_inbox_test.go::TestWorkItemStateMachineGatesNeedsYouAndDAG"
+      ]
     },
     {
       "id": "ERR-062",
@@ -7248,8 +8046,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/items/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/bot/work_item_inbox_test.go::TestWorkItemStateMachineGatesNeedsYouAndDAG"
+      ]
     },
     {
       "id": "ERR-063",
@@ -7263,8 +8064,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/items/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/bot/work_item_inbox_test.go::TestWorkItemStateMachineGatesNeedsYouAndDAG"
+      ]
     },
     {
       "id": "ERR-064",
@@ -7278,8 +8082,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/items/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/bot/work_item_inbox_test.go::TestWorkItemStateMachineGatesNeedsYouAndDAG"
+      ]
     },
     {
       "id": "ERR-065",
@@ -7293,8 +8100,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/memory/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/bot/memory_test.go::TestMemorySoulTopicsAndSandboxSecurity"
+      ]
     },
     {
       "id": "ERR-066",
@@ -7308,8 +8118,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/memory/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/bot/memory_test.go::TestMemorySoulTopicsAndSandboxSecurity"
+      ]
     },
     {
       "id": "ERR-067",
@@ -7323,8 +8136,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/memory/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/bot/memory_test.go::TestMemoryProjectConcurrencyLockAndTidyStateGuard"
+      ]
     },
     {
       "id": "ERR-068",
@@ -7338,8 +8154,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/memory/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/bot/memory_test.go::TestMemoryTidySnapshotDiffAndUndo"
+      ]
     },
     {
       "id": "ERR-069",
@@ -7413,8 +8232,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workbench/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/workspacert/runtime_services_test.go::TestWorkbenchServiceAllEndpointsAndRollback"
+      ]
     },
     {
       "id": "ERR-074",
@@ -7428,8 +8250,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workbench/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/workspacert/runtime_services_test.go::TestWorkbenchServiceAllEndpointsAndRollback"
+      ]
     },
     {
       "id": "ERR-075",
@@ -7443,8 +8268,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workbench/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/workspacert/runtime_services_test.go::TestWorkbenchServiceAllEndpointsAndRollback"
+      ]
     },
     {
       "id": "ERR-076",
@@ -7458,8 +8286,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workbench/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/session/visuals_usage_test.go::TestVisualsHTMLAndImageSecurityDefenses"
+      ]
     },
     {
       "id": "ERR-077",
@@ -7473,8 +8304,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workbench/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/session/visuals_usage_test.go::TestVisualsHTMLAndImageSecurityDefenses"
+      ]
     },
     {
       "id": "ERR-078",
@@ -7488,8 +8322,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workbench/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/session/visuals_usage_test.go::TestVisualsHTMLAndImageSecurityDefenses"
+      ]
     },
     {
       "id": "ERR-079",
@@ -7563,8 +8400,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workspace/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/workspacert/file_search_test.go::TestFileServicePathSandboxSecurity"
+      ]
     },
     {
       "id": "ERR-084",
@@ -7578,8 +8418,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workspace/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/workspace/paths_security_test.go::TestSEC001PathSandboxAndExtendedPrefix"
+      ]
     },
     {
       "id": "ERR-085",
@@ -7593,8 +8436,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workspace/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/workspace/paths_security_test.go::TestSEC002NTFSADSReservedNamesAndTrailingDotSpace"
+      ]
     },
     {
       "id": "ERR-086",
@@ -7608,8 +8454,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workspace/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/workspace/workspace_git_test.go::TestNestedRepoDiscoveryAndWorktreeLifecycle"
+      ]
     },
     {
       "id": "ERR-087",
@@ -7623,8 +8472,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workspace/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/workspace/workspace_git_test.go::TestNestedRepoDiscoveryAndWorktreeLifecycle"
+      ]
     },
     {
       "id": "ERR-088",
@@ -7638,8 +8490,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workspace/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/workspace/workspace_git_test.go::TestDirectoryBrowserListDirsAndInitAndAsyncClone"
+      ]
     },
     {
       "id": "ERR-089",
@@ -7653,8 +8508,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workspace/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/workspace/workspace_git_test.go::TestGitOptionInjectionAndPushGuards"
+      ]
     },
     {
       "id": "ERR-090",
@@ -7668,8 +8526,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workspace/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/workspace/workspace_git_test.go::TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs"
+      ]
     },
     {
       "id": "ERR-091",
@@ -7683,8 +8544,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workspace/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/workspacert/file_search_test.go::TestFileServiceTreeCRUDAndETag"
+      ]
     },
     {
       "id": "ERR-092",
@@ -7698,8 +8562,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workspace/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/workspacert/file_search_test.go::TestFileServiceTreeCRUDAndETag"
+      ]
     },
     {
       "id": "ERR-093",
@@ -7713,8 +8580,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workspace/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/workspacert/file_search_test.go::TestSearchServiceNamesContentsRGAndGoFallback"
+      ]
     },
     {
       "id": "ERR-094",
@@ -7728,8 +8598,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workspace/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/workspacert/file_search_test.go::TestSearchServiceNamesContentsRGAndGoFallback"
+      ]
     },
     {
       "id": "ERR-095",
@@ -7743,8 +8616,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workspace/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/workspacert/file_search_test.go::TestCodeCommentServiceCRUDAndBatchSend"
+      ]
     },
     {
       "id": "ERR-096",
@@ -7777,8 +8653,12 @@
         "python/packages/ello/src/ello/services/workspace/_paths.py",
         "python/packages/ello/src/ello/services/permissions/paths.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/paths_security_test.go::TestSEC001PathSandboxAndExtendedPrefix",
+        "server/biz/service/workspacert/file_search_test.go::TestFileServicePathSandboxSecurity",
+        "server/biz/service/session/visuals_usage_test.go::TestVisualsHTMLAndImageSecurityDefenses"
+      ]
     },
     {
       "id": "SEC-002",
@@ -7796,8 +8676,13 @@
         "python/packages/ello/src/ello/services/workspace/_paths.py",
         "python/packages/ello/src/ello/services/permissions/paths.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/workspace/paths_security_test.go::TestSEC002NTFSADSReservedNamesAndTrailingDotSpace",
+        "server/biz/service/workspace/paths_security_test.go::TestSEC002NTFSJunctionAndSymlinkEscape",
+        "server/biz/service/workspacert/junction_windows_test.go::TestWindowsNTFSJunctionGuardsAcrossServices",
+        "server/biz/service/session/visuals_junction_windows_test.go::TestVisualsRejectsWindowsNTFSJunctionAndDanglingJunction"
+      ]
     },
     {
       "id": "SEC-003",
@@ -7916,8 +8801,12 @@
         "python/packages/ello/src/ello/services/permissions/shell_rules.py",
         "python/packages/ello/src/ello/services/permissions/shell_host_rules.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/permission/engine_test.go::TestPermissionEngineEnforceHardBlocksL3With403",
+        "server/biz/service/permission/shell_ast_test.go::TestShellASTWin32BackslashAndNestedShellL3",
+        "server/biz/service/permission/shell_ast_test.go::TestShellASTBlocksRealNTFSADSAndWindowsSmuggling"
+      ]
     },
     {
       "id": "SEC-008",

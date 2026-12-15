@@ -24,6 +24,7 @@ func Register(r *server.Hertz) {
 			_v1.POST("/ask", append(_askuserMw(), agentbridge.AskUser)...)
 			_v1.GET("/items", append(_internallistworkitemsMw(), agentbridge.InternalListWorkItems)...)
 			_v1.POST("/items", append(_internalcreateworkitemMw(), agentbridge.InternalCreateWorkItem)...)
+			_v1.GET("/worktree", append(_internallistworktreesMw(), agentbridge.InternalListWorktrees)...)
 			{
 				_bots := _v1.Group("/bots", _botsMw()...)
 				_bots.POST("/offer", append(_createbotofferMw(), agentbridge.CreateBotOffer)...)
@@ -43,6 +44,30 @@ func Register(r *server.Hertz) {
 				_memory.POST("/read", append(_readmemoryMw(), agentbridge.ReadMemory)...)
 				_memory.POST("/search", append(_searchmemoryMw(), agentbridge.SearchMemory)...)
 				_memory.POST("/write", append(_writememoryMw(), agentbridge.WriteMemory)...)
+			}
+			{
+				_workbench := _v1.Group("/workbench", _workbenchMw()...)
+				_workbench.POST("/cleanup", append(_internalworkbenchcleanupMw(), agentbridge.InternalWorkbenchCleanup)...)
+				_workbench.GET("/list", append(_internalworkbenchlistMw(), agentbridge.InternalWorkbenchList)...)
+				_workbench.POST("/stage", append(_internalworkbenchstageMw(), agentbridge.InternalWorkbenchStage)...)
+				{
+					_browser := _workbench.Group("/browser", _browserMw()...)
+					_browser.POST("/open", append(_internalworkbenchbrowseropenMw(), agentbridge.InternalWorkbenchBrowserOpen)...)
+				}
+				{
+					_file := _workbench.Group("/file", _fileMw()...)
+					_file.POST("/open", append(_internalworkbenchfileopenMw(), agentbridge.InternalWorkbenchFileOpen)...)
+				}
+				{
+					_terminal := _workbench.Group("/terminal", _terminalMw()...)
+					_terminal.POST("/run", append(_internalworkbenchterminalrunMw(), agentbridge.InternalWorkbenchTerminalRun)...)
+				}
+			}
+			{
+				_worktree := _v1.Group("/worktree", _worktreeMw()...)
+				_worktree.POST("/create", append(_internalcreateworktreeMw(), agentbridge.InternalCreateWorktree)...)
+				_worktree.POST("/handover", append(_internalhandoverworktreeMw(), agentbridge.InternalHandoverWorktree)...)
+				_worktree.POST("/release", append(_internalreleaseworktreeMw(), agentbridge.InternalReleaseWorktree)...)
 			}
 		}
 	}

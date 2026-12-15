@@ -150,7 +150,14 @@ func AssertNotToollessProxyArgv(argv []string) error {
 // SanitizeAgyACPEnv filters both DefaultDeniedEnvNames and AgyStrippedACPEnvNames
 // before starting `agy --acp` or `agy chat`.
 func SanitizeAgyACPEnv(base []string, overrides map[string]string) []string {
-	filtered := FilterSubprocessEnv(base, overrides, nil)
+	return SanitizeAgyACPEnvWithExtraPass(base, overrides, nil)
+}
+
+// SanitizeAgyACPEnvWithExtraPass filters DefaultDeniedEnvNames (honoring
+// extraPass for explicit single-run keys such as ELLO_RUN_TOKEN) and
+// AgyStrippedACPEnvNames before starting `agy --acp` or `agy chat`.
+func SanitizeAgyACPEnvWithExtraPass(base []string, overrides map[string]string, extraPass map[string]struct{}) []string {
+	filtered := FilterSubprocessEnv(base, overrides, extraPass)
 	out := make([]string, 0, len(filtered))
 	for _, kv := range filtered {
 		k, _, ok := strings.Cut(kv, "=")

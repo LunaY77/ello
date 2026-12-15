@@ -16,6 +16,21 @@
         },
         "type": "object"
       },
+      "ActiveRunSummaryView": {
+        "description": "ActiveRunSummaryView summarizes a session's currently active run.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "AddWorkItemCommentRequest": {
         "description": "AddWorkItemCommentRequest appends a comment to a work item.",
         "properties": {
@@ -60,6 +75,182 @@
           },
           "target_ref": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AgyAuthCancelRequest": {
+        "description": "AgyAuthCancelRequest cancels an active Antigravity login flow.",
+        "properties": {
+          "flow_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AgyAuthCompleteRequest": {
+        "description": "AgyAuthCompleteRequest submits a Google OAuth callback URL or authorization code.",
+        "properties": {
+          "code_or_url": {
+            "type": "string"
+          },
+          "flow_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AgyAuthFlowStatusView": {
+        "description": "AgyAuthFlowStatusView reports the secret-free state of an agy acp --login flow.",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "flow_id": {
+            "type": "string"
+          },
+          "intent": {
+            "type": "string"
+          },
+          "opens_host_browser": {
+            "type": "boolean"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AgyAuthLoginRequest": {
+        "description": "AgyAuthLoginRequest starts an Antigravity Google OAuth login flow.",
+        "properties": {
+          "intent": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AgyAuthStatusResponse": {
+        "description": "AgyAuthStatusResponse reports Antigravity authentication status and active flow.",
+        "properties": {
+          "auth_mode": {
+            "type": "string"
+          },
+          "authenticated": {
+            "type": "boolean"
+          },
+          "flow": {
+            "$ref": "#/components/schemas/AgyAuthFlowStatusView"
+          }
+        },
+        "type": "object"
+      },
+      "AgyQuotaBucketView": {
+        "description": "AgyQuotaBucketView describes one Antigravity model-pool quota bucket.",
+        "properties": {
+          "group": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "remaining_fraction": {
+            "format": "double",
+            "type": "number"
+          },
+          "resets_at": {
+            "type": "string"
+          },
+          "used_percent": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "window": {
+            "type": "string"
+          },
+          "window_minutes": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "AgyQuotaSnapshotView": {
+        "description": "AgyQuotaSnapshotView reports Antigravity quota status and per-bucket utilization.",
+        "properties": {
+          "buckets": {
+            "items": {
+              "$ref": "#/components/schemas/AgyQuotaBucketView"
+            },
+            "type": "array"
+          },
+          "error_message": {
+            "type": "string"
+          },
+          "fetched_at": {
+            "type": "string"
+          },
+          "most_constrained_percent": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AnnotationAnchorView": {
+        "description": "AnnotationAnchorView is the canonical ello:// anchor attached to a code comment.",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "quote": {
+            "type": "string"
+          },
+          "rect": {
+            "$ref": "#/components/schemas/AnnotationRectView"
+          },
+          "selector": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AnnotationRectView": {
+        "description": "AnnotationRectView holds optional normalized bounding coordinates for anchors.",
+        "properties": {
+          "height": {
+            "format": "double",
+            "type": "number"
+          },
+          "width": {
+            "format": "double",
+            "type": "number"
+          },
+          "x": {
+            "format": "double",
+            "type": "number"
+          },
+          "y": {
+            "format": "double",
+            "type": "number"
           }
         },
         "type": "object"
@@ -167,6 +358,49 @@
           },
           "updated_at": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "BatchSendCodeCommentsRequest": {
+        "description": "BatchSendCodeCommentsRequest transitions open code comments to sent atomically.",
+        "properties": {
+          "comment_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "session_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "BatchSendCodeCommentsResponse": {
+        "description": "BatchSendCodeCommentsResponse summarizes the atomic batch-send transition.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CodeCommentView"
+            },
+            "type": "array"
+          },
+          "sent_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "skipped_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "updated_count": {
+            "format": "int32",
+            "type": "integer"
           }
         },
         "type": "object"
@@ -893,6 +1127,59 @@
         },
         "type": "object"
       },
+      "BranchGroupView": {
+        "description": "BranchGroupView aggregates sibling branches sharing one forked_at_node_id.",
+        "properties": {
+          "branches": {
+            "items": {
+              "$ref": "#/components/schemas/BranchSummaryView"
+            },
+            "type": "array"
+          },
+          "current_index": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "forked_at_node_id": {
+            "type": "string"
+          },
+          "total": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "BranchSummaryView": {
+        "description": "BranchSummaryView describes one sibling branch at a fork anchor.",
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "forked_at_node_id": {
+            "type": "string"
+          },
+          "forked_from_session_id": {
+            "type": "string"
+          },
+          "is_current": {
+            "type": "boolean"
+          },
+          "latest_seq": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ChangeEventItem": {
         "description": "ChangeEventItem represents one incremental control-plane delta record.",
         "properties": {
@@ -953,6 +1240,31 @@
         },
         "type": "object"
       },
+      "CircuitBreakerSnapshotView": {
+        "description": "CircuitBreakerSnapshotView reports read-only ToS/health circuit breaker state.",
+        "properties": {
+          "appeal_url": {
+            "type": "string"
+          },
+          "blocked_attempts": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "error_code": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "tripped_at": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "CloneJob": {
         "description": "CloneJob captures progress and redacted metadata for an async git clone job.",
         "properties": {
@@ -994,6 +1306,165 @@
             "type": "string"
           },
           "updated_at": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CodeCommentListResponse": {
+        "description": "CodeCommentListResponse returns keyset-paginated code review comments.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CodeCommentView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CodeCommentView": {
+        "description": "CodeCommentView represents a persisted line-level code review comment.",
+        "properties": {
+          "anchor": {
+            "$ref": "#/components/schemas/AnnotationAnchorView"
+          },
+          "body": {
+            "type": "string"
+          },
+          "commit_sha": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "end_line": {
+            "type": "string"
+          },
+          "file_path": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "side": {
+            "type": "string"
+          },
+          "start_line": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CompactSessionRequest": {
+        "description": "CompactSessionRequest triggers manual context compaction on a session.",
+        "properties": {
+          "instructions": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CompactSessionView": {
+        "description": "CompactSessionView summarizes token savings from manual compaction.",
+        "properties": {
+          "checkpoint_node_id": {
+            "type": "string"
+          },
+          "compacted": {
+            "type": "boolean"
+          },
+          "harness_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "saved_tokens": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "summary_preview": {
+            "type": "string"
+          },
+          "tokens_after": {
+            "type": "string"
+          },
+          "tokens_before": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ContextBreakdownView": {
+        "description": "ContextBreakdownView stores the 7-row context window breakdown.",
+        "properties": {
+          "autocompact_buffer": {
+            "type": "string"
+          },
+          "free_space": {
+            "type": "string"
+          },
+          "memory_files": {
+            "type": "string"
+          },
+          "messages": {
+            "type": "string"
+          },
+          "precision": {
+            "type": "string"
+          },
+          "skills": {
+            "type": "string"
+          },
+          "system_prompt": {
+            "type": "string"
+          },
+          "system_tools": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ContextStatsView": {
+        "description": "ContextStatsView reports real-time context window usage stats.",
+        "properties": {
+          "breakdown": {
+            "$ref": "#/components/schemas/ContextBreakdownView"
+          },
+          "prev_tokens": {
+            "type": "string"
+          },
+          "tokens": {
+            "type": "string"
+          },
+          "window": {
             "type": "string"
           }
         },
@@ -1104,6 +1575,39 @@
         },
         "type": "object"
       },
+      "CreateCodeCommentRequest": {
+        "description": "CreateCodeCommentRequest creates a new line-level code comment.",
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "commit_sha": {
+            "type": "string"
+          },
+          "end_line": {
+            "type": "string"
+          },
+          "file_path": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "side": {
+            "type": "string"
+          },
+          "start_line": {
+            "type": "string"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "CreatePairingCodeRequest": {
         "description": "CreatePairingCodeRequest creates a one-time pairing session via POST /v1/pairing/codes.",
         "properties": {
@@ -1119,6 +1623,71 @@
           "ttl_seconds": {
             "format": "int32",
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "CreateSessionRequest": {
+        "description": "CreateSessionRequest creates a new session with optional Idempotency-Key.",
+        "properties": {
+          "bot_id": {
+            "type": "string"
+          },
+          "computer_target_override": {
+            "type": "string"
+          },
+          "effort_override": {
+            "type": "string"
+          },
+          "ephemeral": {
+            "type": "boolean"
+          },
+          "fast_override": {
+            "type": "boolean"
+          },
+          "harness_id": {
+            "type": "string"
+          },
+          "model_override": {
+            "type": "string"
+          },
+          "permission_mode_override": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "session_kind": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CreateTerminalRequest": {
+        "description": "CreateTerminalRequest spawns a new managed PTY terminal in a worktree.",
+        "properties": {
+          "cols": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "rows": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "shell": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -1174,6 +1743,33 @@
         },
         "type": "object"
       },
+      "CreateWorktreeDirRequest": {
+        "description": "CreateWorktreeDirRequest creates a new directory inside a worktree sandbox.",
+        "properties": {
+          "parents": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CreateWorktreeFileRequest": {
+        "description": "CreateWorktreeFileRequest creates a new file inside a worktree sandbox.",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "create_parents": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "DeleteBotResult": {
         "description": "DeleteBotResult summarizes soft archival, hard reassignment, or orphan archival.",
         "properties": {
@@ -1218,6 +1814,18 @@
           },
           "reassigned_worktree_count": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DeleteTerminalResponse": {
+        "description": "DeleteTerminalResponse confirms termination of a managed PTY terminal.",
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
+          "terminal": {
+            "$ref": "#/components/schemas/TerminalSnapshotView"
           }
         },
         "type": "object"
@@ -1377,6 +1985,18 @@
         },
         "type": "object"
       },
+      "DirectoryCreateResponse": {
+        "description": "DirectoryCreateResponse confirms sandboxed directory creation.",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "DirectoryEntry": {
         "description": "DirectoryEntry describes a single subdirectory with Git repository detection.",
         "properties": {
@@ -1425,9 +2045,125 @@
         },
         "type": "object"
       },
+      "EffectiveConfigView": {
+        "description": "EffectiveConfigView reports resolved runtime configuration for a session.",
+        "properties": {
+          "computer_target": {
+            "type": "string"
+          },
+          "effort": {
+            "type": "string"
+          },
+          "fallback_model": {
+            "type": "string"
+          },
+          "fast": {
+            "type": "boolean"
+          },
+          "model": {
+            "type": "string"
+          },
+          "permission_mode": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "EmptyResponse": {
         "description": "EmptyResponse represents an empty HTTP 204 No Content response.",
         "properties": {},
+        "type": "object"
+      },
+      "FileContentResponse": {
+        "description": "FileContentResponse returns file content, language, binary flag, and strong ETag.",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "etag": {
+            "type": "string"
+          },
+          "is_binary": {
+            "type": "boolean"
+          },
+          "language": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "ForegroundProcessView": {
+        "description": "ForegroundProcessView describes an active foreground process inside a PTY.",
+        "properties": {
+          "cmdline": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pid": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ForkSessionRequest": {
+        "description": "ForkSessionRequest creates a forked session from a node or head.",
+        "properties": {
+          "handoff_strategy": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "target_bot_id": {
+            "type": "string"
+          },
+          "target_harness": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "up_to_node_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ForkSessionView": {
+        "description": "ForkSessionView returns the newly created fork session and lineage metadata.",
+        "properties": {
+          "copied_nodes": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "forked_at_node_id": {
+            "type": "string"
+          },
+          "forked_from_session_id": {
+            "type": "string"
+          },
+          "handoff_strategy": {
+            "type": "string"
+          },
+          "handoff_summary": {
+            "type": "string"
+          },
+          "session": {
+            "$ref": "#/components/schemas/SessionView"
+          }
+        },
         "type": "object"
       },
       "GitCheckpointCreateRequest": {
@@ -2009,6 +2745,189 @@
         },
         "type": "object"
       },
+      "HandoverSessionRequest": {
+        "description": "HandoverSessionRequest hands a session over to another Bot or Harness.",
+        "properties": {
+          "auto_start_run": {
+            "type": "boolean"
+          },
+          "expected_revision": {
+            "type": "string"
+          },
+          "handoff_strategy": {
+            "type": "string"
+          },
+          "harness_policy": {
+            "type": "string"
+          },
+          "instruction": {
+            "type": "string"
+          },
+          "target_bot_id": {
+            "type": "string"
+          },
+          "transfer_worktree": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "HandoverSessionView": {
+        "description": "HandoverSessionView summarizes session handover completion.",
+        "properties": {
+          "active_run_interrupted": {
+            "type": "boolean"
+          },
+          "handoff_summary": {
+            "type": "string"
+          },
+          "instruction_queue_item_id": {
+            "type": "string"
+          },
+          "instruction_run_id": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "pending_harness_switch": {
+            "type": "string"
+          },
+          "previous_bot_id": {
+            "type": "string"
+          },
+          "session": {
+            "$ref": "#/components/schemas/SessionView"
+          },
+          "source_session_id": {
+            "type": "string"
+          },
+          "target_bot_id": {
+            "type": "string"
+          },
+          "worktree_owner_updated": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "HarnessCapabilitiesView": {
+        "description": "HarnessCapabilitiesView declares runtime features supported by a harness adapter.",
+        "properties": {
+          "exact_context_breakdown": {
+            "type": "boolean"
+          },
+          "inline_tool_approval": {
+            "type": "boolean"
+          },
+          "live_steer": {
+            "type": "boolean"
+          },
+          "mid_run_model_switch": {
+            "type": "boolean"
+          },
+          "native_compact": {
+            "type": "boolean"
+          },
+          "native_fork_any_node": {
+            "type": "boolean"
+          },
+          "native_fork_at_head": {
+            "type": "boolean"
+          },
+          "native_rewind_any_node": {
+            "type": "boolean"
+          },
+          "prompt_suggestions": {
+            "type": "boolean"
+          },
+          "streaming_reasoning": {
+            "type": "boolean"
+          },
+          "streaming_text": {
+            "type": "boolean"
+          },
+          "streaming_tool_events": {
+            "type": "boolean"
+          },
+          "supports_smart_auto": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "HarnessListResponse": {
+        "description": "HarnessListResponse wraps harness probe results.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/HarnessProbeResultView"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "HarnessProbeResultView": {
+        "description": "HarnessProbeResultView summarizes a harness's install, version, capability, model, and health state.",
+        "properties": {
+          "auth_mode": {
+            "type": "string"
+          },
+          "authenticated": {
+            "type": "boolean"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/HarnessCapabilitiesView"
+          },
+          "circuit_breaker": {
+            "$ref": "#/components/schemas/CircuitBreakerSnapshotView"
+          },
+          "cli_version": {
+            "type": "string"
+          },
+          "harness_id": {
+            "type": "string"
+          },
+          "healthy": {
+            "type": "boolean"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "latest_version": {
+            "type": "string"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/ModelCapabilitySchemaView"
+            },
+            "type": "array"
+          },
+          "probed_at": {
+            "type": "string"
+          },
+          "provider_commands": {
+            "items": {
+              "$ref": "#/components/schemas/SlashCommandSpecView"
+            },
+            "type": "array"
+          },
+          "skill_roots": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "upgrade_available": {
+            "type": "boolean"
+          },
+          "upgrade_hint": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "HealthResponse": {
         "description": "HealthResponse is returned by GET /v1/health.",
         "properties": {
@@ -2103,15 +3022,9 @@
             "type": "string"
           },
           "payload": {
-            "additionalProperties": {
-              "type": "string"
-            },
             "type": "object"
           },
           "resolution": {
-            "additionalProperties": {
-              "type": "string"
-            },
             "type": "object"
           },
           "resolved_at": {
@@ -2166,9 +3079,6 @@
             "type": "string"
           },
           "resolution": {
-            "additionalProperties": {
-              "type": "string"
-            },
             "type": "object"
           },
           "resumed_via": {
@@ -2191,6 +3101,56 @@
             "type": "string"
           },
           "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ListeningPortListResponse": {
+        "description": "ListeningPortListResponse returns discovered listening ports for a worktree.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ListeningPortView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ListeningPortView": {
+        "description": "ListeningPortView describes an active TCP listening socket owned by a worktree.",
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "pid": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "port": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "process_name": {
+            "type": "string"
+          },
+          "terminal_id": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "worktree_id": {
             "type": "string"
           }
         },
@@ -2378,6 +3338,218 @@
         },
         "type": "object"
       },
+      "MergeSideChatRequest": {
+        "description": "MergeSideChatRequest merges a btw side-chat back into its parent session.",
+        "properties": {
+          "conclusion": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "MergeSideChatResponse": {
+        "description": "MergeSideChatResponse summarizes merging a btw side-chat into its parent session.",
+        "properties": {
+          "kv_cache_preserved": {
+            "type": "boolean"
+          },
+          "main_session_id": {
+            "type": "string"
+          },
+          "merged_node_id": {
+            "type": "string"
+          },
+          "merged_seq": {
+            "type": "string"
+          },
+          "side_chat_id": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "turns_merged": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "MessageIngressResponse": {
+        "description": "MessageIngressResponse reports how a submitted message was accepted.",
+        "properties": {
+          "chat_mentions": {
+            "items": {
+              "$ref": "#/components/schemas/ResolvedChatMentionView"
+            },
+            "type": "array"
+          },
+          "commands": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "delivery_mode": {
+            "type": "string"
+          },
+          "disposition": {
+            "type": "string"
+          },
+          "file_mentions": {
+            "items": {
+              "$ref": "#/components/schemas/ResolvedFileMentionView"
+            },
+            "type": "array"
+          },
+          "input_id": {
+            "type": "string"
+          },
+          "mentioned_bots": {
+            "items": {
+              "$ref": "#/components/schemas/ResolvedBotMentionView"
+            },
+            "type": "array"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "queue_item_id": {
+            "type": "string"
+          },
+          "rendered_text": {
+            "type": "string"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "skills": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "MessageSegmentInput": {
+        "description": "MessageSegmentInput represents one order-preserving rich Composer segment.",
+        "properties": {
+          "args": {
+            "type": "string"
+          },
+          "attachment_id": {
+            "type": "string"
+          },
+          "bot_id": {
+            "type": "string"
+          },
+          "end_line": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "index": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "start_line": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ModelCapabilitySchemaView": {
+        "description": "ModelCapabilitySchemaView describes one model's dynamic capability envelope.",
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "cli_version": {
+            "type": "string"
+          },
+          "context_window": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "effort_levels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "fast": {
+            "type": "boolean"
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "pricing_per_mtok_usd": {
+            "additionalProperties": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "object"
+          },
+          "provider_commands": {
+            "items": {
+              "$ref": "#/components/schemas/SlashCommandSpecView"
+            },
+            "type": "array"
+          },
+          "routing_group": {
+            "type": "string"
+          },
+          "supports_vision": {
+            "type": "boolean"
+          },
+          "ultracode": {
+            "type": "boolean"
+          },
+          "upgrade_hint": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "NestedRepoInfo": {
         "description": "NestedRepoInfo describes a discovered Git repository (root or nested).",
         "properties": {
@@ -2495,6 +3667,72 @@
         },
         "type": "object"
       },
+      "PatchSessionQueueItemRequest": {
+        "description": "PatchSessionQueueItemRequest edits a queued message item.",
+        "properties": {
+          "delivery_mode": {
+            "type": "string"
+          },
+          "parts": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/MessageSegmentInput"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "PatchSessionRequest": {
+        "description": "PatchSessionRequest updates session metadata under expected_revision.",
+        "properties": {
+          "archived": {
+            "type": "boolean"
+          },
+          "computer_target_override": {
+            "type": "string"
+          },
+          "effort_override": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "string"
+          },
+          "fast_override": {
+            "type": "boolean"
+          },
+          "mark_read_seq": {
+            "type": "string"
+          },
+          "model_override": {
+            "type": "string"
+          },
+          "muted": {
+            "type": "boolean"
+          },
+          "permission_mode_override": {
+            "type": "string"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "PrCheckItem": {
         "description": "PrCheckItem represents one CI check status entry on a Pull Request.",
         "properties": {
@@ -2568,6 +3806,18 @@
           },
           "reason": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ProbeHarnessesRequest": {
+        "description": "ProbeHarnessesRequest triggers a forced fresh probe of requested (or all) harnesses.",
+        "properties": {
+          "harness_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -2797,6 +4047,18 @@
         },
         "type": "object"
       },
+      "PromoteSessionRequest": {
+        "description": "PromoteSessionRequest promotes an ephemeral btw side-chat into a permanent session.",
+        "properties": {
+          "expected_revision": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "PutBotMemoryTopicRequest": {
         "description": "PutBotMemoryTopicRequest creates or updates a single Bot memory topic.",
         "properties": {
@@ -2851,10 +4113,151 @@
         },
         "type": "object"
       },
+      "QueueItemView": {
+        "description": "QueueItemView represents one queued or steering input item.",
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "delivery_mode": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "input_id": {
+            "type": "string"
+          },
+          "parts": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "position": {
+            "type": "string"
+          },
+          "segments": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "source_kind": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RecordItemView": {
+        "description": "RecordItemView represents one projected DAG JSONL v4 record.",
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object"
+          },
+          "git_checkpoint_ref": {
+            "type": "string"
+          },
+          "has_file_changes": {
+            "type": "boolean"
+          },
+          "has_file_changes_after": {
+            "type": "boolean"
+          },
+          "has_images": {
+            "type": "boolean"
+          },
+          "input_id": {
+            "type": "string"
+          },
+          "is_on_active_branch": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "parent_node_id": {
+            "type": "string"
+          },
+          "reply_to_node_id": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "string"
+          },
+          "source_connector_id": {
+            "type": "string"
+          },
+          "source_kind": {
+            "type": "string"
+          },
+          "token_estimate": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "RenameDeviceRequest": {
         "description": "RenameDeviceRequest updates a paired device display name via PATCH /v1/devices/:device_id.",
         "properties": {
           "name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RenamePathResponse": {
+        "description": "RenamePathResponse confirms a sandboxed rename/move.",
+        "properties": {
+          "dst_path": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "src_path": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RenameWorktreePathRequest": {
+        "description": "RenameWorktreePathRequest renames or moves a worktree file or directory.",
+        "properties": {
+          "dst_path": {
+            "type": "string"
+          },
+          "overwrite": {
+            "type": "boolean"
+          },
+          "src_path": {
             "type": "string"
           }
         },
@@ -2868,6 +4271,71 @@
               "type": "string"
             },
             "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "ResizeTerminalRequest": {
+        "description": "ResizeTerminalRequest updates the cols/rows of a managed PTY terminal.",
+        "properties": {
+          "cols": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "rows": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ResolveBotOfferRequest": {
+        "description": "ResolveBotOfferRequest resolves an inline Bot creation offer card.",
+        "properties": {
+          "created_bot_avatar_ref": {
+            "type": "string"
+          },
+          "created_bot_id": {
+            "type": "string"
+          },
+          "created_bot_name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ResolveBotOfferResponse": {
+        "description": "ResolveBotOfferResponse returns the persisted bot offer resolution metadata.",
+        "properties": {
+          "created_bot_avatar_ref": {
+            "type": "string"
+          },
+          "created_bot_id": {
+            "type": "string"
+          },
+          "created_bot_name": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "offer_id": {
+            "type": "string"
+          },
+          "resolved_at": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -2907,6 +4375,300 @@
               "type": "string"
             },
             "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "ResolvedBotMentionView": {
+        "description": "ResolvedBotMentionView records a resolved @bot mention.",
+        "properties": {
+          "bot_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "position": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ResolvedChatMentionView": {
+        "description": "ResolvedChatMentionView records a resolved @chat mention.",
+        "properties": {
+          "node_id": {
+            "type": "string"
+          },
+          "position": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ResolvedFileMentionView": {
+        "description": "ResolvedFileMentionView records a resolved @file mention.",
+        "properties": {
+          "end_line": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "position": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "start_line": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RestoreSessionRequest": {
+        "description": "RestoreSessionRequest atomically restores a previous rewind checkpoint.",
+        "properties": {
+          "rewind_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RestoreSessionView": {
+        "description": "RestoreSessionView summarizes atomic rewind restoration.",
+        "properties": {
+          "files_restored": {
+            "type": "boolean"
+          },
+          "harness_ref_restored": {
+            "type": "boolean"
+          },
+          "restored_head_node_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "rewind_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ResumeSessionRequest": {
+        "description": "ResumeSessionRequest resumes an interrupted or failed session run.",
+        "properties": {
+          "allow_in_place_handoff": {
+            "type": "boolean"
+          },
+          "fallback_model": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ResumeSessionView": {
+        "description": "ResumeSessionView reports the newly scheduled resume run.",
+        "properties": {
+          "model_override": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RewindSessionRequest": {
+        "description": "RewindSessionRequest non-destructively rewinds a session DAG before a node.",
+        "properties": {
+          "before_node_id": {
+            "type": "string"
+          },
+          "revert_files": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "RewindSessionView": {
+        "description": "RewindSessionView summarizes a non-destructive DAG rewind.",
+        "properties": {
+          "discarded_count": {
+            "type": "string"
+          },
+          "disk_changes_kept": {
+            "type": "boolean"
+          },
+          "harness_context_reset_required": {
+            "type": "boolean"
+          },
+          "new_head_node_id": {
+            "type": "string"
+          },
+          "prefill_attachments": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "prefill_segments": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "prefill_text": {
+            "type": "string"
+          },
+          "rewind_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SearchMatchItemView": {
+        "description": "SearchMatchItemView represents a single file-name or content match.",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "line_number": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "line_text": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "submatches": {
+            "items": {
+              "$ref": "#/components/schemas/SearchSubmatchView"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "SearchResponse": {
+        "description": "SearchResponse returns worktree search matches and engine metadata.",
+        "properties": {
+          "case_sensitive": {
+            "type": "boolean"
+          },
+          "engine": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SearchMatchItemView"
+            },
+            "type": "array"
+          },
+          "limit": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "query": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "whole_word": {
+            "type": "boolean"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SearchSubmatchView": {
+        "description": "SearchSubmatchView represents one rune-indexed match span in a content line.",
+        "properties": {
+          "end": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "start": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SendSessionMessageRequest": {
+        "description": "SendSessionMessageRequest submits a user message to a session.",
+        "properties": {
+          "delivery_mode": {
+            "type": "string"
+          },
+          "parts": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "reply_to_node_id": {
+            "type": "string"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/MessageSegmentInput"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "SessionBranchesResponse": {
+        "description": "SessionBranchesResponse returns sibling branch groups for a session.",
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/BranchGroupView"
+            },
+            "type": "array"
+          },
+          "root_session_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -2960,6 +4722,29 @@
         },
         "type": "object"
       },
+      "SessionEmptyResponse": {
+        "description": "SessionEmptyResponse represents an empty HTTP 204 No Content or binary/SSE response.",
+        "properties": {},
+        "type": "object"
+      },
+      "SessionListResponse": {
+        "description": "SessionListResponse returns keyset-paginated sessions.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SessionView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "SessionOverrides": {
         "description": "SessionOverrides captures per-session overrides returned inside SessionResponse.",
         "properties": {
@@ -2976,6 +4761,57 @@
             "type": "string"
           },
           "permission_mode": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SessionOverridesView": {
+        "description": "SessionOverridesView captures explicit per-session overrides.",
+        "properties": {
+          "computer_target": {
+            "type": "string"
+          },
+          "effort": {
+            "type": "string"
+          },
+          "fast": {
+            "type": "boolean"
+          },
+          "model": {
+            "type": "string"
+          },
+          "permission_mode": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SessionQueueListResponse": {
+        "description": "SessionQueueListResponse returns pending queue entries for a session.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/QueueItemView"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "SessionRecordsResponse": {
+        "description": "SessionRecordsResponse returns paginated session records.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RecordItemView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
             "type": "string"
           }
         },
@@ -3087,6 +4923,135 @@
         },
         "type": "object"
       },
+      "SessionView": {
+        "description": "SessionView is the hydrated control-plane view of a session.",
+        "properties": {
+          "active_run": {
+            "$ref": "#/components/schemas/ActiveRunSummaryView"
+          },
+          "archived_at": {
+            "type": "string"
+          },
+          "bot_id": {
+            "type": "string"
+          },
+          "bot_name": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "cli_resume_command": {
+            "type": "string"
+          },
+          "context": {
+            "$ref": "#/components/schemas/ContextStatsView"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "effective_config": {
+            "$ref": "#/components/schemas/EffectiveConfigView"
+          },
+          "ephemeral": {
+            "type": "boolean"
+          },
+          "forked_at_node_id": {
+            "type": "string"
+          },
+          "forked_from_session_id": {
+            "type": "string"
+          },
+          "harness_id": {
+            "type": "string"
+          },
+          "harness_ref_valid": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_read_seq": {
+            "type": "string"
+          },
+          "last_suggestion": {
+            "type": "string"
+          },
+          "latest_seq": {
+            "type": "string"
+          },
+          "muted": {
+            "type": "boolean"
+          },
+          "overrides": {
+            "$ref": "#/components/schemas/SessionOverridesView"
+          },
+          "parent_call_id": {
+            "type": "string"
+          },
+          "parent_session_id": {
+            "type": "string"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "queued_count": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "session_kind": {
+            "type": "string"
+          },
+          "side_chats": {
+            "items": {
+              "$ref": "#/components/schemas/SideChatSummaryView"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "unread_count": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SessionVisualResponse": {
+        "description": "SessionVisualResponse returns hydrated visual HTML and SHA-256 revision.",
+        "properties": {
+          "filename": {
+            "type": "string"
+          },
+          "has_local_images": {
+            "type": "boolean"
+          },
+          "html": {
+            "type": "string"
+          },
+          "local_images": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "SideChatSummary": {
         "description": "SideChatSummary describes a forked side-chat attached to a session.",
         "properties": {
@@ -3105,6 +5070,45 @@
         },
         "type": "object"
       },
+      "SideChatSummaryView": {
+        "description": "SideChatSummaryView summarizes an ephemeral btw side-chat attached to a session.",
+        "properties": {
+          "forked_at_node_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SignalTerminalRequest": {
+        "description": "SignalTerminalRequest sends a POSIX/ConPTY signal to a managed PTY terminal.",
+        "properties": {
+          "signal": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SignalTerminalResponse": {
+        "description": "SignalTerminalResponse confirms signal delivery to a managed PTY terminal.",
+        "properties": {
+          "signal": {
+            "type": "string"
+          },
+          "terminal": {
+            "$ref": "#/components/schemas/TerminalSnapshotView"
+          }
+        },
+        "type": "object"
+      },
       "SkippedModifiedTopic": {
         "description": "SkippedModifiedTopic identifies a topic skipped during tidy rollback.",
         "properties": {
@@ -3115,6 +5119,24 @@
             "type": "string"
           },
           "uri": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SlashCommandSpecView": {
+        "description": "SlashCommandSpecView describes a provider-level slash command for Composer.",
+        "properties": {
+          "args_hint": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "source": {
             "type": "string"
           }
         },
@@ -3141,6 +5163,24 @@
         },
         "type": "object"
       },
+      "StopSessionView": {
+        "description": "StopSessionView reports the outcome of stopping or cancelling a session run.",
+        "properties": {
+          "run_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "stopped": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "StreamEventsResponse": {
         "description": "StreamEventsResponse represents the text/event-stream response body of GET /v1/events/stream.",
         "properties": {},
@@ -3158,6 +5198,88 @@
           "ttl_seconds": {
             "format": "double",
             "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "TerminalListResponse": {
+        "description": "TerminalListResponse returns managed PTY terminals for a worktree.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TerminalSnapshotView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "TerminalSnapshotView": {
+        "description": "TerminalSnapshotView represents the runtime snapshot of a managed PTY terminal.",
+        "properties": {
+          "active_process_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "attached_clients": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "cols": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "exit_code": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "exited_at": {
+            "type": "string"
+          },
+          "foreground_process": {
+            "$ref": "#/components/schemas/ForegroundProcessView"
+          },
+          "has_active_foreground_process": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "pgid": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "pid": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "rows": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "shell": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "worktree_id": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -3217,6 +5339,67 @@
             "type": "string"
           },
           "uri": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "TreeNodeView": {
+        "description": "TreeNodeView represents one lazy-loaded directory tree node.",
+        "properties": {
+          "children": {
+            "items": {
+              "$ref": "#/components/schemas/TreeNodeView"
+            },
+            "type": "array"
+          },
+          "has_children": {
+            "type": "boolean"
+          },
+          "ignored": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "TreeResponse": {
+        "description": "TreeResponse returns a lazy-loaded worktree directory tree.",
+        "properties": {
+          "depth": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/TreeNodeView"
+            },
+            "type": "array"
+          },
+          "include_ignored": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "worktree_id": {
             "type": "string"
           }
         },
@@ -3384,6 +5567,21 @@
         },
         "type": "object"
       },
+      "UpdateCodeCommentRequest": {
+        "description": "UpdateCodeCommentRequest patches a code comment under optimistic revision CAS.",
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "UpdateWorkItemRequest": {
         "description": "UpdateWorkItemRequest applies optimistic-locked updates to a work item.",
         "properties": {
@@ -3424,6 +5622,291 @@
             "type": "string"
           },
           "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "UsageByBotItemView": {
+        "description": "UsageByBotItemView aggregates FinOps totals for one Bot.",
+        "properties": {
+          "bot_id": {
+            "type": "string"
+          },
+          "bot_name": {
+            "type": "string"
+          },
+          "cache_read_tokens": {
+            "type": "string"
+          },
+          "cache_savings_usd_est": {
+            "format": "double",
+            "type": "number"
+          },
+          "cache_write_tokens": {
+            "type": "string"
+          },
+          "cost_usd_est": {
+            "format": "double",
+            "type": "number"
+          },
+          "input_tokens": {
+            "type": "string"
+          },
+          "output_tokens": {
+            "type": "string"
+          },
+          "run_count": {
+            "type": "string"
+          },
+          "session_count": {
+            "type": "string"
+          },
+          "total_tokens": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "UsageByHarnessItemView": {
+        "description": "UsageByHarnessItemView aggregates FinOps totals and shares for one Harness.",
+        "properties": {
+          "cache_read_tokens": {
+            "type": "string"
+          },
+          "cache_savings_usd_est": {
+            "format": "double",
+            "type": "number"
+          },
+          "cache_write_tokens": {
+            "type": "string"
+          },
+          "cost_share": {
+            "format": "double",
+            "type": "number"
+          },
+          "cost_usd_est": {
+            "format": "double",
+            "type": "number"
+          },
+          "harness": {
+            "type": "string"
+          },
+          "input_tokens": {
+            "type": "string"
+          },
+          "output_tokens": {
+            "type": "string"
+          },
+          "run_count": {
+            "type": "string"
+          },
+          "session_count": {
+            "type": "string"
+          },
+          "token_share": {
+            "format": "double",
+            "type": "number"
+          },
+          "total_tokens": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "UsageDailyPointView": {
+        "description": "UsageDailyPointView represents one UTC calendar day in GET /v1/usage daily_series.",
+        "properties": {
+          "cache_read_tokens": {
+            "type": "string"
+          },
+          "cache_savings_usd_est": {
+            "format": "double",
+            "type": "number"
+          },
+          "cache_write_tokens": {
+            "type": "string"
+          },
+          "cost_by_harness": {
+            "additionalProperties": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "object"
+          },
+          "cost_usd_est": {
+            "format": "double",
+            "type": "number"
+          },
+          "date": {
+            "type": "string"
+          },
+          "input_tokens": {
+            "type": "string"
+          },
+          "output_tokens": {
+            "type": "string"
+          },
+          "run_count": {
+            "type": "string"
+          },
+          "session_count": {
+            "type": "string"
+          },
+          "tokens_by_harness": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "total_tokens": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "UsageHeatmapDayView": {
+        "description": "UsageHeatmapDayView represents one cell in the 308-day activity heatmap.",
+        "properties": {
+          "cost_usd_est": {
+            "format": "double",
+            "type": "number"
+          },
+          "date": {
+            "type": "string"
+          },
+          "level": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "run_count": {
+            "type": "string"
+          },
+          "session_count": {
+            "type": "string"
+          },
+          "total_tokens": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "UsageLimitItemView": {
+        "description": "UsageLimitItemView reports one concurrency or external quota utilization bar.",
+        "properties": {
+          "harness": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "limit": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "resets_at": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "used": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "used_percent": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "UsageReportResponse": {
+        "description": "UsageReportResponse is the complete GET /v1/usage FinOps aggregation payload.",
+        "properties": {
+          "active_days": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "bot_id": {
+            "type": "string"
+          },
+          "by_bot": {
+            "items": {
+              "$ref": "#/components/schemas/UsageByBotItemView"
+            },
+            "type": "array"
+          },
+          "by_harness": {
+            "items": {
+              "$ref": "#/components/schemas/UsageByHarnessItemView"
+            },
+            "type": "array"
+          },
+          "cache_read_tokens": {
+            "type": "string"
+          },
+          "cache_savings_usd_est": {
+            "format": "double",
+            "type": "number"
+          },
+          "cache_write_tokens": {
+            "type": "string"
+          },
+          "cost_usd_est": {
+            "format": "double",
+            "type": "number"
+          },
+          "current_streak": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "daily_series": {
+            "items": {
+              "$ref": "#/components/schemas/UsageDailyPointView"
+            },
+            "type": "array"
+          },
+          "harness": {
+            "type": "string"
+          },
+          "heatmap_days": {
+            "items": {
+              "$ref": "#/components/schemas/UsageHeatmapDayView"
+            },
+            "type": "array"
+          },
+          "input_tokens": {
+            "type": "string"
+          },
+          "limits": {
+            "items": {
+              "$ref": "#/components/schemas/UsageLimitItemView"
+            },
+            "type": "array"
+          },
+          "output_tokens": {
+            "type": "string"
+          },
+          "run_count": {
+            "type": "string"
+          },
+          "session_count": {
+            "type": "string"
+          },
+          "total_tokens": {
+            "type": "string"
+          },
+          "window": {
+            "type": "string"
+          },
+          "window_end": {
+            "type": "string"
+          },
+          "window_start": {
             "type": "string"
           }
         },
@@ -3776,8 +6259,37 @@
         },
         "type": "object"
       },
+      "WorkbenchAckRequest": {
+        "description": "WorkbenchAckRequest confirms frontend application of a workbench.command event.",
+        "properties": {
+          "command_id": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "WorkbenchAckResponse": {
+        "description": "WorkbenchAckResponse confirms receipt of a workbench command acknowledgement.",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "WorkspaceEmptyResponse": {
         "description": "WorkspaceEmptyResponse represents an empty HTTP 204 No Content response.",
+        "properties": {},
+        "type": "object"
+      },
+      "WorkspaceRuntimeEmptyResponse": {
+        "description": "WorkspaceRuntimeEmptyResponse represents an empty HTTP 204 No Content response.",
         "properties": {},
         "type": "object"
       },
@@ -4027,6 +6539,21 @@
           "expected_revision": {
             "format": "int32",
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "WriteWorktreeFileRequest": {
+        "description": "WriteWorktreeFileRequest writes a worktree file under strong expected_etag CAS.",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "expected_etag": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -5209,6 +7736,233 @@
         ]
       }
     },
+    "/v1/code-comments": {
+      "get": {
+        "description": "--- Code Comments (HTTP-046..051) ---",
+        "operationId": "WorkspaceRuntimeService_ListCodeComments",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "session_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "worktree_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "file_path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodeCommentListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceRuntimeService"
+        ]
+      },
+      "post": {
+        "operationId": "WorkspaceRuntimeService_CreateCodeComment",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCodeCommentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodeCommentView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceRuntimeService"
+        ]
+      }
+    },
+    "/v1/code-comments/batch-send": {
+      "post": {
+        "operationId": "WorkspaceRuntimeService_BatchSendCodeComments",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchSendCodeCommentsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchSendCodeCommentsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceRuntimeService"
+        ]
+      }
+    },
+    "/v1/code-comments/{comment_id}": {
+      "delete": {
+        "operationId": "WorkspaceRuntimeService_DeleteCodeComment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "comment_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceRuntimeEmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceRuntimeService"
+        ]
+      },
+      "get": {
+        "operationId": "WorkspaceRuntimeService_GetCodeComment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "comment_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodeCommentView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceRuntimeService"
+        ]
+      },
+      "patch": {
+        "operationId": "WorkspaceRuntimeService_UpdateCodeComment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "comment_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCodeCommentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodeCommentView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceRuntimeService"
+        ]
+      }
+    },
     "/v1/devices": {
       "get": {
         "operationId": "AuthControlPlaneService_ListDevices",
@@ -5430,6 +8184,242 @@
         },
         "tags": [
           "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/harnesses": {
+      "get": {
+        "operationId": "HarnessService_ListHarnesses",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "harness_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "refresh",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HarnessListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "HarnessService"
+        ]
+      }
+    },
+    "/v1/harnesses/agy/auth/cancel": {
+      "post": {
+        "operationId": "HarnessService_CancelAgyAuthLogin",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgyAuthCancelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgyAuthFlowStatusView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "HarnessService"
+        ]
+      }
+    },
+    "/v1/harnesses/agy/auth/complete": {
+      "post": {
+        "operationId": "HarnessService_CompleteAgyAuthLogin",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgyAuthCompleteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgyAuthFlowStatusView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "HarnessService"
+        ]
+      }
+    },
+    "/v1/harnesses/agy/auth/login": {
+      "post": {
+        "operationId": "HarnessService_StartAgyAuthLogin",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgyAuthLoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgyAuthFlowStatusView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "HarnessService"
+        ]
+      }
+    },
+    "/v1/harnesses/agy/auth/status": {
+      "get": {
+        "operationId": "HarnessService_GetAgyAuthStatus",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgyAuthStatusResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "HarnessService"
+        ]
+      }
+    },
+    "/v1/harnesses/agy/circuit-breaker/reset": {
+      "post": {
+        "operationId": "HarnessService_ResetAgyCircuitBreaker",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HarnessProbeResultView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "HarnessService"
+        ]
+      }
+    },
+    "/v1/harnesses/agy/quota": {
+      "get": {
+        "operationId": "HarnessService_GetAgyQuota",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgyQuotaSnapshotView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "HarnessService"
+        ]
+      }
+    },
+    "/v1/harnesses/agy/quota/refresh": {
+      "post": {
+        "operationId": "HarnessService_RefreshAgyQuota",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgyQuotaSnapshotView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "HarnessService"
+        ]
+      }
+    },
+    "/v1/harnesses/probe": {
+      "post": {
+        "operationId": "HarnessService_ProbeHarnesses",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProbeHarnessesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HarnessListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "HarnessService"
         ]
       }
     },
@@ -6847,6 +9837,1073 @@
         ]
       }
     },
+    "/v1/sessions": {
+      "get": {
+        "operationId": "SessionService_ListSessions",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "bot_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "worktree_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "session_kind",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_ephemeral",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_archived",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_home",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "unread_only",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      },
+      "post": {
+        "operationId": "SessionService_CreateSession",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}": {
+      "delete": {
+        "operationId": "SessionService_DeleteSession",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionEmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      },
+      "get": {
+        "operationId": "SessionService_GetSession",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      },
+      "patch": {
+        "operationId": "SessionService_PatchSession",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/bot-offers/{offer_id}": {
+      "post": {
+        "operationId": "SessionService_ResolveBotOffer",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "offer_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveBotOfferRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolveBotOfferResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/branches": {
+      "get": {
+        "operationId": "SessionService_ListSessionBranches",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionBranchesResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/cancel": {
+      "post": {
+        "operationId": "SessionService_CancelSession",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StopSessionView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/compact": {
+      "post": {
+        "operationId": "SessionService_CompactSession",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompactSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompactSessionView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/fork": {
+      "post": {
+        "operationId": "SessionService_ForkSession",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ForkSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForkSessionView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/handover": {
+      "post": {
+        "operationId": "SessionService_HandoverSession",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HandoverSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HandoverSessionView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/messages": {
+      "post": {
+        "operationId": "SessionService_SendSessionMessage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendSessionMessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageIngressResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/promote": {
+      "post": {
+        "operationId": "SessionService_PromoteSession",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromoteSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/queue": {
+      "get": {
+        "operationId": "SessionService_ListSessionQueue",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionQueueListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/queue/{qid}": {
+      "delete": {
+        "operationId": "SessionService_DeleteSessionQueueItem",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "qid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionEmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      },
+      "patch": {
+        "operationId": "SessionService_PatchSessionQueueItem",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "qid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchSessionQueueItemRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueItemView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/queue/{qid}/promote": {
+      "post": {
+        "operationId": "SessionService_PromoteSessionQueueItem",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "qid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueItemView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/records": {
+      "get": {
+        "operationId": "SessionService_ListSessionRecords",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after_seq",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before_seq",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "branch",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionRecordsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/restore": {
+      "post": {
+        "operationId": "SessionService_RestoreSession",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreSessionView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/resume": {
+      "post": {
+        "operationId": "SessionService_ResumeSession",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResumeSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResumeSessionView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/rewind": {
+      "post": {
+        "operationId": "SessionService_RewindSession",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RewindSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RewindSessionView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/side-chats/{side_id}/merge": {
+      "post": {
+        "operationId": "SessionService_MergeSideChat",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "side_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MergeSideChatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeSideChatResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/stop": {
+      "post": {
+        "operationId": "SessionService_StopSession",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StopSessionView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/stream": {
+      "get": {
+        "operationId": "SessionService_StreamSession",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "last_event_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "ticket",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionEmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/visuals/image": {
+      "get": {
+        "operationId": "SessionService_GetSessionVisualImage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionEmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/visuals/{filename}": {
+      "get": {
+        "operationId": "SessionService_GetSessionVisual",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "filename",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionVisualResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
     "/v1/settings": {
       "get": {
         "operationId": "AuthControlPlaneService_GetSettings",
@@ -6892,6 +10949,190 @@
         },
         "tags": [
           "AuthControlPlaneService"
+        ]
+      }
+    },
+    "/v1/terminals/{tid}": {
+      "delete": {
+        "operationId": "WorkspaceRuntimeService_DeleteTerminal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteTerminalResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceRuntimeService"
+        ]
+      }
+    },
+    "/v1/terminals/{tid}/resize": {
+      "post": {
+        "operationId": "WorkspaceRuntimeService_ResizeTerminal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResizeTerminalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TerminalSnapshotView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceRuntimeService"
+        ]
+      }
+    },
+    "/v1/terminals/{tid}/signal": {
+      "post": {
+        "operationId": "WorkspaceRuntimeService_SignalTerminal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignalTerminalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignalTerminalResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceRuntimeService"
+        ]
+      }
+    },
+    "/v1/usage": {
+      "get": {
+        "operationId": "SessionService_GetUsage",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "window",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "bot_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "harness",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageReportResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/v1/workbench/ack": {
+      "post": {
+        "description": "--- Workbench Command Ack (HTTP-159) ---",
+        "operationId": "WorkspaceRuntimeService_AckWorkbenchCommand",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkbenchAckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchAckResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceRuntimeService"
         ]
       }
     },
@@ -7635,6 +11876,43 @@
         ]
       }
     },
+    "/v1/worktrees/{wid}/ports": {
+      "get": {
+        "operationId": "WorkspaceRuntimeService_ListWorktreePorts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "refresh",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListeningPortListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceRuntimeService"
+        ]
+      }
+    },
     "/v1/worktrees/{wid}/prs": {
       "get": {
         "operationId": "WorkspaceGitService_ListWorktreePRs",
@@ -7719,6 +11997,82 @@
         ]
       }
     },
+    "/v1/worktrees/{wid}/terminals": {
+      "get": {
+        "description": "--- Terminals & Listening Ports (HTTP-155..157, 186, 189, 190) ---",
+        "operationId": "WorkspaceRuntimeService_ListTerminals",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_exited",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TerminalListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceRuntimeService"
+        ]
+      },
+      "post": {
+        "operationId": "WorkspaceRuntimeService_CreateTerminal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTerminalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TerminalSnapshotView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceRuntimeService"
+        ]
+      }
+    },
     "/v1/worktrees/{wid}/wake": {
       "post": {
         "operationId": "WorkspaceGitService_WakeWorktree",
@@ -7758,6 +12112,384 @@
           "WorkspaceGitService"
         ]
       }
+    },
+    "/v1/worktrees/{worktree_id}/dirs": {
+      "post": {
+        "operationId": "WorkspaceRuntimeService_CreateWorktreeDir",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worktree_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWorktreeDirRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryCreateResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceRuntimeService"
+        ]
+      }
+    },
+    "/v1/worktrees/{worktree_id}/files": {
+      "delete": {
+        "operationId": "WorkspaceRuntimeService_DeleteWorktreePath",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worktree_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "recursive",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expected_etag",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceRuntimeEmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceRuntimeService"
+        ]
+      },
+      "post": {
+        "operationId": "WorkspaceRuntimeService_CreateWorktreeFile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worktree_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWorktreeFileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileContentResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceRuntimeService"
+        ]
+      }
+    },
+    "/v1/worktrees/{worktree_id}/files/content": {
+      "get": {
+        "operationId": "WorkspaceRuntimeService_ReadWorktreeFile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worktree_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "allow_truncated",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileContentResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceRuntimeService"
+        ]
+      },
+      "put": {
+        "operationId": "WorkspaceRuntimeService_WriteWorktreeFile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worktree_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WriteWorktreeFileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileContentResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceRuntimeService"
+        ]
+      }
+    },
+    "/v1/worktrees/{worktree_id}/files/rename": {
+      "post": {
+        "operationId": "WorkspaceRuntimeService_RenameWorktreePath",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worktree_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameWorktreePathRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RenamePathResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceRuntimeService"
+        ]
+      }
+    },
+    "/v1/worktrees/{worktree_id}/search": {
+      "get": {
+        "operationId": "WorkspaceRuntimeService_SearchWorktree",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worktree_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "mode",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "case_sensitive",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "whole_word",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceRuntimeService"
+        ]
+      }
+    },
+    "/v1/worktrees/{worktree_id}/tree": {
+      "get": {
+        "description": "--- Worktree Files, Tree & Search (HTTP-192..199) ---",
+        "operationId": "WorkspaceRuntimeService_GetWorktreeTree",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worktree_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "depth",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_ignored",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "max_entries",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TreeResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceRuntimeService"
+        ]
+      }
     }
   },
   "tags": [
@@ -7769,8 +12501,20 @@
       "name": "BotService"
     },
     {
+      "description": "HarnessService exposes the 9 public Harness control-plane routes (HTTP-076..084).",
+      "name": "HarnessService"
+    },
+    {
+      "description": "SessionService exposes the 26 Session control-plane routes (HTTP-124..149)\n plus GET /v1/usage (HTTP-158).",
+      "name": "SessionService"
+    },
+    {
       "description": "WorkspaceGitService exposes the 36 public routes covering local directory\n browsing (/v1/fs/dirs), Projects (/v1/projects/*), and Git Worktrees,\n 5-dim Diff, Hunks, Checkpoints, Commit/Merge/Push, and PRs (/v1/worktrees/*).",
       "name": "WorkspaceGitService"
+    },
+    {
+      "description": "WorkspaceRuntimeService exposes the 21 public Workspace Runtime control-plane routes.",
+      "name": "WorkspaceRuntimeService"
     }
   ]
 }

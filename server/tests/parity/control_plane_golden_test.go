@@ -100,7 +100,7 @@ func TestGoldenHealthBootstrapAndSettingsOptimisticLock(t *testing.T) {
 		t.Fatalf("expected UNAUTHORIZED, got %s", string(raw))
 	}
 
-	// P0-1: Public port MUST NOT expose /internal/v1/* or unauthenticated M0 /v1/bots stubs.
+	// Public port MUST NOT expose /internal/v1/* (both unauthenticated and authenticated -> strict 404).
 	unexposedChecks := []struct {
 		method string
 		path   string
@@ -108,9 +108,8 @@ func TestGoldenHealthBootstrapAndSettingsOptimisticLock(t *testing.T) {
 	}{
 		{http.MethodPost, "/internal/v1/ask", map[string]any{}},
 		{http.MethodPost, "/internal/v1/memory/search", map[string]any{}},
-		{http.MethodGet, "/v1/bots", nil},
-		{http.MethodPost, "/v1/bots", map[string]any{}},
-		{http.MethodGet, "/v1/bots/bot_1", nil},
+		{http.MethodGet, "/internal/v1/workbench/list", nil},
+		{http.MethodGet, "/internal/v1/worktree", nil},
 	}
 	for _, chk := range unexposedChecks {
 		rUnauth, bUnauth := doHTTPJSON(t, chk.method, srv.BaseURL+chk.path, "", nil, chk.body)
@@ -121,6 +120,13 @@ func TestGoldenHealthBootstrapAndSettingsOptimisticLock(t *testing.T) {
 		if rAuth.StatusCode != http.StatusNotFound {
 			t.Fatalf("authenticated %s %s on public port = %d, want 404 (%s)", chk.method, chk.path, rAuth.StatusCode, string(bAuth))
 		}
+	}
+	// Public /v1/bots is now wired in M1-B4 and MUST require authentication (401 unauth, 200 auth).
+	if rUnauthBots, bUnauthBots := doHTTPJSON(t, http.MethodGet, srv.BaseURL+"/v1/bots", "", nil, nil); rUnauthBots.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /v1/bots = %d, want 401 (%s)", rUnauthBots.StatusCode, string(bUnauthBots))
+	}
+	if rAuthBots, bAuthBots := doHTTPJSON(t, http.MethodGet, srv.BaseURL+"/v1/bots", srv.APIToken, nil, nil); rAuthBots.StatusCode != http.StatusOK {
+		t.Fatalf("authenticated GET /v1/bots = %d, want 200 (%s)", rAuthBots.StatusCode, string(bAuthBots))
 	}
 
 	// Authenticated GET /v1/health and GET /v1/bootstrap.

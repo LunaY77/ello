@@ -18,6 +18,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -40,15 +41,18 @@ type SlotReleaser interface {
 	ReacquireSlot(ctx context.Context, scope botsvc.InternalCallerScope, inboxItemID string) error
 }
 
-// Handler wires the 11 local-only Agent Bridge routes to biz/service/bot.
+// Handler wires all 21 local-only M1 Agent Bridge routes to biz/service/bot
+// and biz/service/workspacert.
 type Handler struct {
-	bots     *botsvc.Service
-	memory   *botsvc.MemoryService
-	items    *botsvc.WorkItemService
-	inbox    *botsvc.InboxService
-	waiters  *botsvc.AskWaiterRegistry
-	redactor SecretRedactor
-	slots    SlotReleaser
+	bots      *botsvc.Service
+	memory    *botsvc.MemoryService
+	items     *botsvc.WorkItemService
+	inbox     *botsvc.InboxService
+	waiters   *botsvc.AskWaiterRegistry
+	workbench *wsrt.WorkbenchService
+	worktrees *wsrt.InternalWorktreeService
+	redactor  SecretRedactor
+	slots     SlotReleaser
 }
 
 // HandlerOption customizes optional dependencies on the Agent Bridge Handler.
@@ -65,6 +69,20 @@ func WithRedactor(r SecretRedactor) HandlerOption {
 func WithSlotReleaser(s SlotReleaser) HandlerOption {
 	return func(h *Handler) {
 		h.slots = s
+	}
+}
+
+// WithWorkbench attaches a WorkbenchService for /internal/v1/workbench/*.
+func WithWorkbench(w *wsrt.WorkbenchService) HandlerOption {
+	return func(h *Handler) {
+		h.workbench = w
+	}
+}
+
+// WithWorktree attaches an InternalWorktreeService for /internal/v1/worktree*.
+func WithWorktree(w *wsrt.InternalWorktreeService) HandlerOption {
+	return func(h *Handler) {
+		h.worktrees = w
 	}
 }
 

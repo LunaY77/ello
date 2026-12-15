@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/LunaY77/ello/server/biz/dal"
@@ -158,6 +159,7 @@ type ExecutionBoundary struct {
 	CWD             string
 	Roots           []string
 	Env             map[string]string
+	ExtraPass       map[string]struct{}
 	AllowFullAccess bool
 }
 
@@ -549,12 +551,55 @@ func defaultCmdFactory(f CommandFactory) CommandFactory {
 	return exec.CommandContext
 }
 
+// RunEnvBuilder optionally mints per-run subprocess environment variables (such
+// as a single-run ELLO_RUN_TOKEN + ELLO_INTERNAL_URL) along with explicit
+// FilterSubprocessEnv extraPass allowlist entries and a cleanup callback invoked
+// when the run terminates or fails to start.
+type RunEnvBuilder func(ctx context.Context, req session.RunExecRequest) (env map[string]string, extraPass map[string]struct{}, cleanup func())
+
 // SessionRunnerBridge adapts Registry to session.RunnerPort so session.RunScheduler
 // can execute runs through Claude, Codex, AGY, or Native runners without circular imports.
 type SessionRunnerBridge struct {
-	Registry *Registry
-	Approval ApprovalBridge
-	Redactor *eventbus.SecretRedactor
+	Registry   *Registry
+	Approval   ApprovalBridge
+	Redactor   *eventbus.SecretRedactor
+	EnvBuilder RunEnvBuilder
+}
+
+type cleanupRunHandle struct {
+	inner   RunHandle
+	once    sync.Once
+	cleanup func()
+}
+
+// RunID delegates to the wrapped RunHandle.
+func (h *cleanupRunHandle) RunID() string { return h.inner.RunID() }
+
+// PID delegates to the wrapped RunHandle.
+func (h *cleanupRunHandle) PID() int { return h.inner.PID() }
+
+// Steer delegates live steering to the wrapped RunHandle.
+func (h *cleanupRunHandle) Steer(ctx context.Context, item session.RunInputItem) (bool, error) {
+	return h.inner.Steer(ctx, item)
+}
+
+// Cancel revokes per-run credentials immediately and requests cooperative
+// cancellation on the wrapped RunHandle.
+func (h *cleanupRunHandle) Cancel(ctx context.Context) error {
+	h.once.Do(h.cleanup)
+	return h.inner.Cancel(ctx)
+}
+
+// ForceKill terminates the wrapped RunHandle and revokes per-run credentials once.
+func (h *cleanupRunHandle) ForceKill(ctx context.Context) error {
+	defer h.once.Do(h.cleanup)
+	return h.inner.ForceKill(ctx)
+}
+
+// Wait awaits run completion on the wrapped RunHandle and revokes per-run credentials once.
+func (h *cleanupRunHandle) Wait(ctx context.Context) (session.RunOutcome, error) {
+	defer h.once.Do(h.cleanup)
+	return h.inner.Wait(ctx)
 }
 
 // Capabilities exposes session.RunnerCapabilities for harnessID.
@@ -593,7 +638,15 @@ func (b *SessionRunnerBridge) StartRun(ctx context.Context, req session.RunExecR
 	if mode == "" {
 		mode = permission.ModeAcceptEdits
 	}
-	return adapter.Start(ctx, RunRequest{
+	boundary := ExecutionBoundary{CWD: req.CWD}
+	var cleanup func()
+	if b.EnvBuilder != nil {
+		env, extraPass, fn := b.EnvBuilder(ctx, req)
+		boundary.Env = env
+		boundary.ExtraPass = extraPass
+		cleanup = fn
+	}
+	handle, startErr := adapter.Start(ctx, RunRequest{
 		RunID:           req.RunID,
 		SessionID:       req.SessionID,
 		BotID:           req.BotID,
@@ -606,11 +659,21 @@ func (b *SessionRunnerBridge) StartRun(ctx context.Context, req session.RunExecR
 		HandoffMarkdown: req.HandoffMarkdown,
 		Inputs:          req.Inputs,
 		ToolsPolicy:     ToolsPolicy{Web: true, Browser: true, Terminal: true},
-		Boundary:        ExecutionBoundary{CWD: req.CWD},
+		Boundary:        boundary,
 		EventSink:       sink,
 		Approval:        b.Approval,
 		Redactor:        redactor,
 	})
+	if startErr != nil {
+		if cleanup != nil {
+			cleanup()
+		}
+		return nil, startErr
+	}
+	if cleanup != nil {
+		return &cleanupRunHandle{inner: handle, cleanup: cleanup}, nil
+	}
+	return handle, nil
 }
 
 func baseHostEnv() []string {

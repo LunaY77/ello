@@ -73,6 +73,7 @@ func buildElloServerBinary(t *testing.T) string {
 type liveServerOpts struct {
 	DataDir        string
 	DBPath         string
+	HomeDir        string
 	MaxBodyBytes   int64
 	SSEHeartbeatMS int
 	ExtraArgs      []string
@@ -96,16 +97,18 @@ func (b *lockedBuffer) String() string {
 }
 
 type liveServer struct {
-	BaseURL   string
-	Addr      string
-	APIToken  string
-	TokenPath string
-	DataDir   string
-	DBPath    string
-	cmd       *exec.Cmd
-	stderrBuf *lockedBuffer
-	waitDone  chan struct{}
-	stopOnce  sync.Once
+	BaseURL      string
+	Addr         string
+	InternalURL  string
+	InternalAddr string
+	APIToken     string
+	TokenPath    string
+	DataDir      string
+	DBPath       string
+	cmd          *exec.Cmd
+	stderrBuf    *lockedBuffer
+	waitDone     chan struct{}
+	stopOnce     sync.Once
 }
 
 func (s *liveServer) Stop(t *testing.T) {
@@ -122,6 +125,27 @@ func (s *liveServer) Stop(t *testing.T) {
 			}
 		}
 	})
+}
+
+func replaceEnvVars(base []string, overrides map[string]string) []string {
+	upperOverrides := make(map[string]struct{}, len(overrides))
+	for k := range overrides {
+		upperOverrides[strings.ToUpper(k)] = struct{}{}
+	}
+	out := make([]string, 0, len(base)+len(overrides))
+	for _, entry := range base {
+		k, _, ok := strings.Cut(entry, "=")
+		if ok {
+			if _, drop := upperOverrides[strings.ToUpper(k)]; drop {
+				continue
+			}
+		}
+		out = append(out, entry)
+	}
+	for k, v := range overrides {
+		out = append(out, k+"="+v)
+	}
+	return out
 }
 
 func startRealElloServer(t *testing.T, opts liveServerOpts) *liveServer {
@@ -154,6 +178,12 @@ func startRealElloServer(t *testing.T, opts liveServerOpts) *liveServer {
 	args = append(args, opts.ExtraArgs...)
 
 	cmd := exec.Command(binPath, args...)
+	if opts.HomeDir != "" {
+		cmd.Env = replaceEnvVars(os.Environ(), map[string]string{
+			"HOME":        opts.HomeDir,
+			"USERPROFILE": opts.HomeDir,
+		})
+	}
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatalf("StdoutPipe: %v", err)
@@ -223,15 +253,17 @@ func startRealElloServer(t *testing.T, opts liveServerOpts) *liveServer {
 	}
 
 	srv := &liveServer{
-		BaseURL:   ready.URL,
-		Addr:      ready.Addr,
-		APIToken:  strings.TrimSpace(string(tokenRaw)),
-		TokenPath: ready.APITokenPath,
-		DataDir:   dataDir,
-		DBPath:    dbPath,
-		cmd:       cmd,
-		stderrBuf: stderrBuf,
-		waitDone:  waitDone,
+		BaseURL:      ready.URL,
+		Addr:         ready.Addr,
+		InternalURL:  ready.InternalURL,
+		InternalAddr: ready.InternalAddr,
+		APIToken:     strings.TrimSpace(string(tokenRaw)),
+		TokenPath:    ready.APITokenPath,
+		DataDir:      dataDir,
+		DBPath:       dbPath,
+		cmd:          cmd,
+		stderrBuf:    stderrBuf,
+		waitDone:     waitDone,
 	}
 	t.Cleanup(func() {
 		srv.Stop(t)
@@ -243,6 +275,8 @@ type readyPayload struct {
 	Event        string `json:"event"`
 	Addr         string `json:"addr"`
 	URL          string `json:"url"`
+	InternalAddr string `json:"internal_addr"`
+	InternalURL  string `json:"internal_url"`
 	APITokenPath string `json:"api_token_path"`
 	DatabasePath string `json:"database_path"`
 	Version      string `json:"version"`

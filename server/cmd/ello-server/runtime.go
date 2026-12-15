@@ -28,6 +28,10 @@ import (
 	"github.com/LunaY77/ello/server/biz/mw"
 	authrouter "github.com/LunaY77/ello/server/biz/router/auth"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
+	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
+	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
+	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
+	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
 	"github.com/LunaY77/ello/server/pkg/configs"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -172,6 +176,7 @@ type RuntimeOptions struct {
 	IdentityPath          string
 	TokenPath             string
 	TokenOverride         string
+	InternalAddr          string
 	ServerName            string
 	PairingEndpoint       string
 	AllowPublic           bool
@@ -185,22 +190,35 @@ type RuntimeOptions struct {
 
 // ServerRuntime owns all live subsystems of a wired ello-server instance.
 type ServerRuntime struct {
-	Hertz     *server.Hertz
-	Listener  net.Listener
-	Addr      string
-	BaseURL   string
-	APIToken  string
-	TokenPath string
-	DB        *dal.DBPair
-	Hub       *realtime.Hub
-	Redactor  *adapters.SecretRedactorAdapter
-	Store     *adapters.AuthStoreAdapter
-	Devices   *authsvc.DeviceAuthService
-	Settings  *authsvc.SettingsService
-	Events    *authsvc.EventsService
-	Bootstrap *authsvc.BootstrapService
-	Drain     *DrainState
+	Hertz            *server.Hertz
+	Listener         net.Listener
+	Addr             string
+	BaseURL          string
+	InternalHertz    *server.Hertz
+	InternalListener net.Listener
+	InternalAddr     string
+	InternalURL      string
+	APIToken         string
+	TokenPath        string
+	DB               *dal.DBPair
+	Hub              *realtime.Hub
+	PTYWS            *realtime.PTYWSGateway
+	Redactor         *adapters.SecretRedactorAdapter
+	Store            *adapters.AuthStoreAdapter
+	RunTokens        *adapters.RunTokenStore
+	Devices          *authsvc.DeviceAuthService
+	Settings         *authsvc.SettingsService
+	Events           *authsvc.EventsService
+	Bootstrap        *authsvc.BootstrapService
+	Workspace        *wssvc.Service
+	Terminals        *wsrt.TerminalService
+	Workbench        *wsrt.WorkbenchService
+	Sessions         *sessionsvc.Service
+	Harnesses        *harnesssvc.Registry
+	RecoveryReport   sessionsvc.StartupRecoveryReport
+	Drain            *DrainState
 
+	domains        *m1DomainBundle
 	databasePath   string
 	readyFile      string
 	readyWriter    io.Writer
@@ -215,6 +233,8 @@ type ReadyEvent struct {
 	Event        string `json:"event"`
 	Addr         string `json:"addr"`
 	URL          string `json:"url"`
+	InternalAddr string `json:"internal_addr,omitempty"`
+	InternalURL  string `json:"internal_url,omitempty"`
 	APITokenPath string `json:"api_token_path,omitempty"`
 	DatabasePath string `json:"database_path"`
 	Version      string `json:"version"`
@@ -282,7 +302,7 @@ func NewServerRuntime(ctx context.Context, opts RuntimeOptions) (*ServerRuntime,
 func wireRuntimeSubsystems(
 	ctx context.Context,
 	opts RuntimeOptions,
-	_ string,
+	dataDir string,
 	identityPath string,
 	tokenPath string,
 	apiToken string,
@@ -296,9 +316,111 @@ func wireRuntimeSubsystems(
 		return nil, fmt.Errorf("initialize server Ed25519 identity: %w", err)
 	}
 
+	ln, boundAddr, baseURL, pairingEndpoint, hub, err := initPublicListenerAndHub(ctx, opts, pair)
+	if err != nil {
+		return nil, err
+	}
+
+	store := adapters.NewAuthStoreAdapter(pair, nil)
+	idemStore := adapters.NewIdempotencyStoreAdapter(pair, dal.DefaultIdempotencyTTL)
+	drain := &DrainState{}
+	wsTracker := newWSShutdownTracker()
+	store.SetOnCommittedChange(makeHubPublisher(hub, redactor))
+
+	domains, err := assembleM1Domains(ctx, opts, dataDir, pair, hub, redactor, idemStore, errWriter)
+	if err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
+
+	revNotifier, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc := initControlPlaneServices(
+		apiToken, pairingEndpoint, idStore, store, hub, redactor, drain,
+	)
+
+	h := buildHertzServer(opts, ln, redactor, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, domains, hub, wsTracker, drain, idemStore, errWriter)
+	revNotifier.ptyWS = domains.ptyWSGateway
+
+	rt := &ServerRuntime{
+		Hertz:            h,
+		Listener:         ln,
+		Addr:             boundAddr,
+		BaseURL:          baseURL,
+		InternalHertz:    domains.internalHertz,
+		InternalListener: domains.internalListener,
+		InternalAddr:     domains.internalAddr,
+		InternalURL:      domains.internalURL,
+		APIToken:         apiToken,
+		TokenPath:        tokenPath,
+		DB:               pair,
+		Hub:              hub,
+		PTYWS:            domains.ptyWSGateway,
+		Redactor:         redactor,
+		Store:            store,
+		RunTokens:        domains.runTokens,
+		Devices:          deviceSvc,
+		Settings:         settingsSvc,
+		Events:           eventsSvc,
+		Bootstrap:        bootstrapSvc,
+		Workspace:        domains.workspaceSvc,
+		Terminals:        domains.terminalSvc,
+		Workbench:        domains.workbenchSvc,
+		Sessions:         domains.sessionSvc,
+		Harnesses:        domains.harnessRegistry,
+		RecoveryReport:   domains.recoveryReport,
+		Drain:            drain,
+		domains:          domains,
+		databasePath:     opts.Config.Database.Path,
+		readyFile:        opts.ReadyFile,
+		readyWriter:      opts.ReadyWriter,
+		wsTracker:        wsTracker,
+		shutdownTracer:   shutdownTracer,
+	}
+	h.OnShutdown = append(h.OnShutdown, func(shutdownCtx context.Context) {
+		rt.closeRealtime(shutdownCtx)
+	})
+	return rt, nil
+}
+
+func initControlPlaneServices(
+	apiToken string,
+	pairingEndpoint string,
+	idStore *authsvc.ServerIdentityStore,
+	store *adapters.AuthStoreAdapter,
+	hub *realtime.Hub,
+	redactor *adapters.SecretRedactorAdapter,
+	drain *DrainState,
+) (
+	*multiRevocationNotifier,
+	*authsvc.DeviceAuthService,
+	*authsvc.SettingsService,
+	*authsvc.EventsService,
+	*authsvc.BootstrapService,
+) {
+	revNotifier := &multiRevocationNotifier{hub: hub}
+	deviceSvc := authsvc.NewDeviceAuthService(authsvc.DeviceAuthConfig{
+		APIToken:           apiToken,
+		IdentityStore:      idStore,
+		Devices:            store,
+		Pairings:           store,
+		Changes:            store.CommittedChangeBridge(),
+		RevocationNotifier: revNotifier,
+		SecretRegistrar:    redactor,
+		EndpointProvider:   func() string { return pairingEndpoint },
+	})
+	settingsSvc := authsvc.NewSettingsService(store, store.CommittedChangeBridge(), nil, nil)
+	eventsSvc := authsvc.NewEventsService(store)
+	bootstrapSvc := authsvc.NewBootstrapService(Version, store, settingsSvc, drain, nil)
+	return revNotifier, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc
+}
+
+func initPublicListenerAndHub(
+	ctx context.Context,
+	opts RuntimeOptions,
+	pair *dal.DBPair,
+) (net.Listener, string, string, string, *realtime.Hub, error) {
 	ln, err := net.Listen("tcp", opts.Config.Server.Addr)
 	if err != nil {
-		return nil, fmt.Errorf("listen %q: %w", opts.Config.Server.Addr, err)
+		return nil, "", "", "", nil, fmt.Errorf("listen %q: %w", opts.Config.Server.Addr, err)
 	}
 	boundAddr := ln.Addr().String()
 	baseURL := "http://" + boundAddr
@@ -311,58 +433,10 @@ func wireRuntimeSubsystems(
 	latestDBSeq, err := pair.ChangeEvents().LatestSeq(ctx)
 	if err != nil {
 		_ = ln.Close()
-		return nil, fmt.Errorf("seed global event bus seq: %w", err)
+		return nil, "", "", "", nil, fmt.Errorf("seed global event bus seq: %w", err)
 	}
 	hub.Bus().SeedSeq(latestDBSeq)
-
-	store := adapters.NewAuthStoreAdapter(pair, nil)
-	idemStore := adapters.NewIdempotencyStoreAdapter(pair, dal.DefaultIdempotencyTTL)
-	drain := &DrainState{}
-	wsTracker := newWSShutdownTracker()
-	store.SetOnCommittedChange(makeHubPublisher(hub, redactor))
-
-	deviceSvc := authsvc.NewDeviceAuthService(authsvc.DeviceAuthConfig{
-		APIToken:           apiToken,
-		IdentityStore:      idStore,
-		Devices:            store,
-		Pairings:           store,
-		Changes:            store.CommittedChangeBridge(),
-		RevocationNotifier: hub,
-		SecretRegistrar:    redactor,
-		EndpointProvider:   func() string { return pairingEndpoint },
-	})
-	settingsSvc := authsvc.NewSettingsService(store, store.CommittedChangeBridge(), nil, nil)
-	eventsSvc := authsvc.NewEventsService(store)
-	bootstrapSvc := authsvc.NewBootstrapService(Version, store, settingsSvc, drain, nil)
-
-	h := buildHertzServer(opts, ln, redactor, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, hub, wsTracker, drain, idemStore, errWriter)
-
-	rt := &ServerRuntime{
-		Hertz:          h,
-		Listener:       ln,
-		Addr:           boundAddr,
-		BaseURL:        baseURL,
-		APIToken:       apiToken,
-		TokenPath:      tokenPath,
-		DB:             pair,
-		Hub:            hub,
-		Redactor:       redactor,
-		Store:          store,
-		Devices:        deviceSvc,
-		Settings:       settingsSvc,
-		Events:         eventsSvc,
-		Bootstrap:      bootstrapSvc,
-		Drain:          drain,
-		databasePath:   opts.Config.Database.Path,
-		readyFile:      opts.ReadyFile,
-		readyWriter:    opts.ReadyWriter,
-		wsTracker:      wsTracker,
-		shutdownTracer: shutdownTracer,
-	}
-	h.OnShutdown = append(h.OnShutdown, func(shutdownCtx context.Context) {
-		rt.closeRealtime(shutdownCtx)
-	})
-	return rt, nil
+	return ln, boundAddr, baseURL, pairingEndpoint, hub, nil
 }
 
 func buildHertzServer(
@@ -373,6 +447,7 @@ func buildHertzServer(
 	settingsSvc *authsvc.SettingsService,
 	eventsSvc *authsvc.EventsService,
 	bootstrapSvc *authsvc.BootstrapService,
+	domains *m1DomainBundle,
 	hub *realtime.Hub,
 	wsTracker *wsShutdownTracker,
 	drain *DrainState,
@@ -420,10 +495,10 @@ func buildHertzServer(
 		mw.BodyLimit(mw.BodyLimitConfig{DefaultMaxBytes: maxBody}),
 	)
 
-	// Explicitly mount ONLY authenticated public M1-A control-plane routes on
-	// the public listener; never expose /internal/v1/* or unauthenticated M0
-	// stub routes here.
+	// Explicitly mount ALL 153 public M1 control-plane routes on the public
+	// listener; NEVER register agentbridgerouter (/internal/v1/*) here.
 	authrouter.Register(h)
+	registerPublicM1Routes(h, domains, deviceSvc, drain, idemStore, hub)
 
 	h.GET("/healthz", func(_ context.Context, c *app.RequestContext) {
 		c.JSON(http.StatusOK, map[string]any{"ok": true, "version": Version})
@@ -575,15 +650,22 @@ func extractHTTPPeerIP(remoteAddr string) string {
 	return "127.0.0.1"
 }
 
-// Serve runs the Hertz server until ctx is cancelled, then performs graceful shutdown.
+// Serve runs both the public Hertz server and the isolated local-only Internal
+// Agent Bridge Hertz server until ctx is cancelled, then performs graceful shutdown.
 func (rt *ServerRuntime) Serve(ctx context.Context) error {
 	rt.started.Store(true)
-	runErrCh := make(chan error, 1)
+	runErrCh := make(chan error, 2)
 	go func() {
 		runErrCh <- rt.Hertz.Run()
 	}()
+	if rt.InternalHertz != nil {
+		go func() {
+			runErrCh <- rt.InternalHertz.Run()
+		}()
+	}
 
 	if err := rt.waitUntilAccepting(ctx, runErrCh); err != nil {
+		_ = rt.Shutdown(context.WithoutCancel(ctx))
 		return err
 	}
 	if err := rt.emitReady(); err != nil {
@@ -597,21 +679,34 @@ func (rt *ServerRuntime) Serve(ctx context.Context) error {
 		defer cancel()
 		return rt.Shutdown(shutdownCtx)
 	case err := <-runErrCh:
-		rt.cleanupResources(context.WithoutCancel(ctx))
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = rt.Shutdown(shutdownCtx)
 		return err
 	}
 }
 
-// Shutdown drains write traffic, terminates Hertz, closes all active WS
-// connections (1001 Going Away) and SSE streams, closes SQLite WriterDB/ReaderDB
-// pools, and flushes OTel telemetry.
+// Shutdown drains write traffic, terminates both public and internal Hertz
+// listeners, closes all active WS connections (1001 Going Away), Global/Session
+// SSE streams, PTY terminals, leases, FSWatcher, AGY ACP Pool, SQLite pools,
+// and flushes OTel telemetry.
 func (rt *ServerRuntime) Shutdown(ctx context.Context) error {
 	rt.Drain.SetDraining(true)
 	var err error
 	if rt.started.Load() {
 		err = rt.Hertz.Shutdown(ctx)
-	} else if rt.Listener != nil {
-		_ = rt.Listener.Close()
+		if rt.InternalHertz != nil {
+			if iErr := rt.InternalHertz.Shutdown(ctx); iErr != nil && err == nil {
+				err = iErr
+			}
+		}
+	} else {
+		if rt.Listener != nil {
+			_ = rt.Listener.Close()
+		}
+		if rt.InternalListener != nil {
+			_ = rt.InternalListener.Close()
+		}
 	}
 	rt.closeRealtime(ctx)
 	rt.cleanupResources(ctx)
@@ -626,11 +721,17 @@ func (rt *ServerRuntime) closeRealtime(ctx context.Context) {
 	if rt.wsTracker != nil {
 		rt.wsTracker.CloseAll(ctx, rt.Hub)
 	}
+	if rt.domains != nil {
+		rt.domains.closeRealtime(ctx)
+	}
 }
 
 func (rt *ServerRuntime) cleanupResources(ctx context.Context) {
 	rt.shutdownOnce.Do(func() {
 		rt.closeRealtime(ctx)
+		if rt.domains != nil {
+			rt.domains.closeAll(ctx)
+		}
 		if rt.DB != nil {
 			_ = rt.DB.Close()
 		}
@@ -641,6 +742,22 @@ func (rt *ServerRuntime) cleanupResources(ctx context.Context) {
 }
 
 func (rt *ServerRuntime) waitUntilAccepting(ctx context.Context, runErrCh <-chan error) error {
+	if err := waitListenerAccepting(ctx, "tcp", rt.Addr, runErrCh); err != nil {
+		return err
+	}
+	if rt.InternalListener != nil {
+		netKind := "tcp"
+		if rt.domains != nil && rt.domains.internalUnixPath != "" {
+			netKind = "unix"
+		}
+		if err := waitListenerAccepting(ctx, netKind, rt.InternalAddr, runErrCh); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func waitListenerAccepting(ctx context.Context, network, addr string, runErrCh <-chan error) error {
 	deadline := time.Now().Add(defaultReadyWaitTime)
 	for time.Now().Before(deadline) {
 		select {
@@ -653,14 +770,14 @@ func (rt *ServerRuntime) waitUntilAccepting(ctx context.Context, runErrCh <-chan
 			return ctx.Err()
 		default:
 		}
-		conn, err := net.DialTimeout("tcp", rt.Addr, 100*time.Millisecond)
+		conn, err := net.DialTimeout(network, addr, 100*time.Millisecond)
 		if err == nil {
 			_ = conn.Close()
 			return nil
 		}
 		runtime.Gosched()
 	}
-	return fmt.Errorf("timed out waiting for ello-server listener %s", rt.Addr)
+	return fmt.Errorf("timed out waiting for ello-server listener %s (%s)", addr, network)
 }
 
 func (rt *ServerRuntime) emitReady() error {
@@ -668,6 +785,8 @@ func (rt *ServerRuntime) emitReady() error {
 		Event:        "server_listening",
 		Addr:         rt.Addr,
 		URL:          rt.BaseURL,
+		InternalAddr: rt.InternalAddr,
+		InternalURL:  rt.InternalURL,
 		APITokenPath: rt.TokenPath,
 		DatabasePath: rt.databasePath,
 		Version:      Version,

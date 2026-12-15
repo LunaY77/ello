@@ -4,6 +4,7 @@ package ello.public.bot;
 
 import "api/api.proto";
 import "google/api/annotations.proto";
+import "google/protobuf/struct.proto";
 import "public/base.proto";
 
 option go_package = "public/bot";
@@ -963,9 +964,9 @@ message InboxItemView {
   optional string call_id = 8;
   string title = 9 [(api.go_tag) = 'json:"title"'];
   string summary = 10 [(api.go_tag) = 'json:"summary"'];
-  map<string, string> payload = 11 [(api.go_tag) = 'json:"payload"'];
+  google.protobuf.Struct payload = 11 [(api.go_tag) = 'json:"payload"'];
   optional string args_hash = 12;
-  map<string, string> resolution = 13;
+  google.protobuf.Struct resolution = 13 [(api.go_tag) = 'json:"resolution,omitempty"'];
   optional string decided_via = 14;
   optional string expires_at = 15;
   int64 revision = 16 [(api.go_tag) = 'json:"revision"'];
@@ -1015,7 +1016,7 @@ message ResolveInboxItemRequest {
 message InboxResolveResponse {
   InboxItemView item = 1 [(api.go_tag) = 'json:"item"'];
   string outcome = 2 [(api.go_tag) = 'json:"outcome"'];
-  map<string, string> resolution = 3 [(api.go_tag) = 'json:"resolution"'];
+  google.protobuf.Struct resolution = 3 [(api.go_tag) = 'json:"resolution"'];
   string resumed_via = 4 [(api.go_tag) = 'json:"resumed_via"'];
 }
 

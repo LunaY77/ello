@@ -1,0 +1,895 @@
+syntax = "proto3";
+
+package ello.public.session;
+
+import "api/api.proto";
+import "google/api/annotations.proto";
+import "google/protobuf/struct.proto";
+
+option go_package = "public/session";
+
+// SessionEmptyResponse represents an empty HTTP 204 No Content or binary/SSE response.
+message SessionEmptyResponse {}
+
+// ============================================================================
+// Session Core Views & CRUD (HTTP-124..128)
+// ============================================================================
+
+// ActiveRunSummaryView summarizes a session's currently active run.
+message ActiveRunSummaryView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string status = 2 [(api.go_tag) = 'json:"status"'];
+  optional string started_at = 3;
+}
+
+// SideChatSummaryView summarizes an ephemeral btw side-chat attached to a session.
+message SideChatSummaryView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string title = 2 [(api.go_tag) = 'json:"title"'];
+  optional string forked_at_node_id = 3;
+  string updated_at = 4 [(api.go_tag) = 'json:"updated_at"'];
+}
+
+// EffectiveConfigView reports resolved runtime configuration for a session.
+message EffectiveConfigView {
+  optional string model = 1;
+  optional string fallback_model = 2;
+  string effort = 3 [(api.go_tag) = 'json:"effort"'];
+  bool fast = 4 [(api.go_tag) = 'json:"fast"'];
+  string permission_mode = 5 [(api.go_tag) = 'json:"permission_mode"'];
+  string computer_target = 6 [(api.go_tag) = 'json:"computer_target"'];
+}
+
+// SessionOverridesView captures explicit per-session overrides.
+message SessionOverridesView {
+  optional string model = 1;
+  optional string effort = 2;
+  optional bool fast = 3;
+  optional string permission_mode = 4;
+  optional string computer_target = 5;
+}
+
+// ContextBreakdownView stores the 7-row context window breakdown.
+message ContextBreakdownView {
+  string precision = 1 [(api.go_tag) = 'json:"precision"'];
+  int64 system_prompt = 2 [(api.go_tag) = 'json:"system_prompt"'];
+  int64 system_tools = 3 [(api.go_tag) = 'json:"system_tools"'];
+  int64 skills = 4 [(api.go_tag) = 'json:"skills"'];
+  int64 memory_files = 5 [(api.go_tag) = 'json:"memory_files"'];
+  int64 messages = 6 [(api.go_tag) = 'json:"messages"'];
+  int64 autocompact_buffer = 7 [(api.go_tag) = 'json:"autocompact_buffer"'];
+  int64 free_space = 8 [(api.go_tag) = 'json:"free_space"'];
+}
+
+// ContextStatsView reports real-time context window usage stats.
+message ContextStatsView {
+  int64 tokens = 1 [(api.go_tag) = 'json:"tokens"'];
+  int64 prev_tokens = 2 [(api.go_tag) = 'json:"prev_tokens"'];
+  int64 window = 3 [(api.go_tag) = 'json:"window"'];
+  optional ContextBreakdownView breakdown = 4;
+}
+
+// SessionView is the hydrated control-plane view of a session.
+message SessionView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string session_kind = 2 [(api.go_tag) = 'json:"session_kind"'];
+  string bot_id = 3 [(api.go_tag) = 'json:"bot_id"'];
+  string bot_name = 4 [(api.go_tag) = 'json:"bot_name"'];
+  optional string project_id = 5;
+  optional string worktree_id = 6;
+  optional string branch = 7;
+  string harness_id = 8 [(api.go_tag) = 'json:"harness_id"'];
+  bool harness_ref_valid = 9 [(api.go_tag) = 'json:"harness_ref_valid"'];
+  optional string cli_resume_command = 10;
+  optional string parent_session_id = 11;
+  optional string parent_call_id = 12;
+  optional string forked_from_session_id = 13;
+  optional string forked_at_node_id = 14;
+  bool ephemeral = 15 [(api.go_tag) = 'json:"ephemeral"'];
+  string title = 16 [(api.go_tag) = 'json:"title"'];
+  bool pinned = 17 [(api.go_tag) = 'json:"pinned"'];
+  bool muted = 18 [(api.go_tag) = 'json:"muted"'];
+  optional string archived_at = 19;
+  int64 latest_seq = 20 [(api.go_tag) = 'json:"latest_seq"'];
+  int64 last_read_seq = 21 [(api.go_tag) = 'json:"last_read_seq"'];
+  int64 unread_count = 22 [(api.go_tag) = 'json:"unread_count"'];
+  optional ActiveRunSummaryView active_run = 23;
+  int64 queued_count = 24 [(api.go_tag) = 'json:"queued_count"'];
+  repeated SideChatSummaryView side_chats = 25 [(api.go_tag) = 'json:"side_chats"'];
+  EffectiveConfigView effective_config = 26 [(api.go_tag) = 'json:"effective_config"'];
+  SessionOverridesView overrides = 27 [(api.go_tag) = 'json:"overrides"'];
+  ContextStatsView context = 28 [(api.go_tag) = 'json:"context"'];
+  optional string last_suggestion = 29;
+  int64 revision = 30 [(api.go_tag) = 'json:"revision"'];
+  string created_at = 31 [(api.go_tag) = 'json:"created_at"'];
+  string updated_at = 32 [(api.go_tag) = 'json:"updated_at"'];
+}
+
+// ListSessionsRequest filters and paginates sessions.
+message ListSessionsRequest {
+  string bot_id = 1 [(api.query) = "bot_id"];
+  string project_id = 2 [(api.query) = "project_id"];
+  string worktree_id = 3 [(api.query) = "worktree_id"];
+  string session_kind = 4 [(api.query) = "session_kind"];
+  bool include_ephemeral = 5 [(api.query) = "include_ephemeral"];
+  bool include_archived = 6 [(api.query) = "include_archived"];
+  bool include_home = 7 [(api.query) = "include_home"];
+  bool unread_only = 8 [(api.query) = "unread_only"];
+  string q = 9 [(api.query) = "q"];
+  string cursor = 10 [(api.query) = "cursor"];
+  int32 limit = 11 [(api.query) = "limit"];
+}
+
+// SessionListResponse returns keyset-paginated sessions.
+message SessionListResponse {
+  repeated SessionView items = 1 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 2;
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// CreateSessionRequest creates a new session with optional Idempotency-Key.
+message CreateSessionRequest {
+  string idempotency_key = 1 [(api.header) = "Idempotency-Key"];
+  string bot_id = 2 [(api.body) = "bot_id"];
+  optional string session_kind = 3 [(api.body) = "session_kind"];
+  optional string project_id = 4 [(api.body) = "project_id"];
+  optional string worktree_id = 5 [(api.body) = "worktree_id"];
+  optional string harness_id = 6 [(api.body) = "harness_id"];
+  optional string title = 7 [(api.body) = "title"];
+  optional bool ephemeral = 8 [(api.body) = "ephemeral"];
+  optional string model_override = 9 [(api.body) = "model_override"];
+  optional string effort_override = 10 [(api.body) = "effort_override"];
+  optional bool fast_override = 11 [(api.body) = "fast_override"];
+  optional string permission_mode_override = 12 [(api.body) = "permission_mode_override"];
+  optional string computer_target_override = 13 [(api.body) = "computer_target_override"];
+}
+
+// GetSessionRequest fetches one session by ID.
+message GetSessionRequest {
+  string sid = 1 [(api.path) = "sid"];
+}
+
+// PatchSessionRequest updates session metadata under expected_revision.
+message PatchSessionRequest {
+  string sid = 1 [(api.path) = "sid"];
+  int64 expected_revision = 2 [(api.body) = "expected_revision"];
+  optional string title = 3 [(api.body) = "title"];
+  optional string project_id = 4 [(api.body) = "project_id"];
+  optional string worktree_id = 5 [(api.body) = "worktree_id"];
+  optional bool pinned = 6 [(api.body) = "pinned"];
+  optional bool muted = 7 [(api.body) = "muted"];
+  optional bool archived = 8 [(api.body) = "archived"];
+  optional int64 mark_read_seq = 9 [(api.body) = "mark_read_seq"];
+  optional string model_override = 10 [(api.body) = "model_override"];
+  optional string effort_override = 11 [(api.body) = "effort_override"];
+  optional bool fast_override = 12 [(api.body) = "fast_override"];
+  optional string permission_mode_override = 13 [(api.body) = "permission_mode_override"];
+  optional string computer_target_override = 14 [(api.body) = "computer_target_override"];
+}
+
+// DeleteSessionRequest soft-deletes or removes a session.
+message DeleteSessionRequest {
+  string sid = 1 [(api.path) = "sid"];
+}
+
+// ============================================================================
+// Records, Messages, Queue & Run Controls (HTTP-131..147)
+// ============================================================================
+
+// ListSessionRecordsRequest paginates DAG JSONL v4 session records.
+message ListSessionRecordsRequest {
+  string sid = 1 [(api.path) = "sid"];
+  int64 after_seq = 2 [(api.query) = "after_seq"];
+  int64 before_seq = 3 [(api.query) = "before_seq"];
+  string cursor = 4 [(api.query) = "cursor"];
+  int32 limit = 5 [(api.query) = "limit"];
+  string branch = 6 [(api.query) = "branch"];
+}
+
+// RecordItemView represents one projected DAG JSONL v4 record.
+message RecordItemView {
+  string node_id = 1 [(api.go_tag) = 'json:"node_id"'];
+  optional string parent_node_id = 2;
+  int64 seq = 3 [(api.go_tag) = 'json:"seq"'];
+  string kind = 4 [(api.go_tag) = 'json:"kind"'];
+  optional string role = 5;
+  string uri = 6 [(api.go_tag) = 'json:"uri"'];
+  optional string reply_to_node_id = 7;
+  optional string run_id = 8;
+  optional string input_id = 9;
+  optional string source_kind = 10;
+  optional string source_connector_id = 11;
+  optional string git_checkpoint_ref = 12;
+  bool has_file_changes = 13 [(api.go_tag) = 'json:"has_file_changes"'];
+  bool has_file_changes_after = 14 [(api.go_tag) = 'json:"has_file_changes_after"'];
+  bool has_images = 15 [(api.go_tag) = 'json:"has_images"'];
+  int64 token_estimate = 16 [(api.go_tag) = 'json:"token_estimate"'];
+  bool is_on_active_branch = 17 [(api.go_tag) = 'json:"is_on_active_branch"'];
+  string created_at = 18 [(api.go_tag) = 'json:"created_at"'];
+  google.protobuf.Struct data = 19 [(api.go_tag) = 'json:"data"'];
+}
+
+// SessionRecordsResponse returns paginated session records.
+message SessionRecordsResponse {
+  repeated RecordItemView items = 1 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 2;
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// StreamSessionRequest subscribes to the single-session SSE stream.
+// The Last-Event-ID HTTP header is read directly by the SSE handler so it does
+// not leak into OpenAPI query parameters.
+message StreamSessionRequest {
+  string sid = 1 [(api.path) = "sid"];
+  string last_event_id = 2 [(api.query) = "last_event_id"];
+  string ticket = 3 [(api.query) = "ticket"];
+}
+
+// MessageSegmentInput represents one order-preserving rich Composer segment.
+message MessageSegmentInput {
+  string type = 1 [(api.go_tag) = 'json:"type"'];
+  optional string text = 2;
+  optional string bot_id = 3;
+  optional string name = 4;
+  optional string path = 5;
+  optional string project_id = 6;
+  optional int32 start_line = 7;
+  optional int32 end_line = 8;
+  optional string session_id = 9;
+  optional string node_id = 10;
+  optional string title = 11;
+  optional string args = 12;
+  optional string source = 13;
+  optional int32 index = 14;
+  optional string attachment_id = 15;
+}
+
+// SendSessionMessageRequest submits a user message to a session.
+message SendSessionMessageRequest {
+  string sid = 1 [(api.path) = "sid"];
+  string idempotency_key = 2 [(api.header) = "Idempotency-Key"];
+  repeated MessageSegmentInput segments = 3 [(api.body) = "segments"];
+  repeated google.protobuf.Struct parts = 4 [(api.body) = "parts"];
+  optional string delivery_mode = 5 [(api.body) = "delivery_mode"];
+  optional string reply_to_node_id = 6 [(api.body) = "reply_to_node_id"];
+}
+
+// ResolvedBotMentionView records a resolved @bot mention.
+message ResolvedBotMentionView {
+  int32 position = 1 [(api.go_tag) = 'json:"position"'];
+  string bot_id = 2 [(api.go_tag) = 'json:"bot_id"'];
+  string name = 3 [(api.go_tag) = 'json:"name"'];
+}
+
+// ResolvedFileMentionView records a resolved @file mention.
+message ResolvedFileMentionView {
+  int32 position = 1 [(api.go_tag) = 'json:"position"'];
+  string path = 2 [(api.go_tag) = 'json:"path"'];
+  optional string uri = 3;
+  optional int32 start_line = 4;
+  optional int32 end_line = 5;
+}
+
+// ResolvedChatMentionView records a resolved @chat mention.
+message ResolvedChatMentionView {
+  int32 position = 1 [(api.go_tag) = 'json:"position"'];
+  string session_id = 2 [(api.go_tag) = 'json:"session_id"'];
+  optional string node_id = 3;
+  string uri = 4 [(api.go_tag) = 'json:"uri"'];
+  optional string title = 5;
+}
+
+// MessageIngressResponse reports how a submitted message was accepted.
+message MessageIngressResponse {
+  string session_id = 1 [(api.go_tag) = 'json:"session_id"'];
+  string disposition = 2 [(api.go_tag) = 'json:"disposition"'];
+  string delivery_mode = 3 [(api.go_tag) = 'json:"delivery_mode"'];
+  string input_id = 4 [(api.go_tag) = 'json:"input_id"'];
+  optional string run_id = 5;
+  optional string node_id = 6;
+  optional string queue_item_id = 7;
+  string rendered_text = 8 [(api.go_tag) = 'json:"rendered_text"'];
+  repeated ResolvedBotMentionView mentioned_bots = 9 [(api.go_tag) = 'json:"mentioned_bots"'];
+  repeated ResolvedFileMentionView file_mentions = 10 [(api.go_tag) = 'json:"file_mentions"'];
+  repeated ResolvedChatMentionView chat_mentions = 11 [(api.go_tag) = 'json:"chat_mentions"'];
+  repeated string commands = 12 [(api.go_tag) = 'json:"commands"'];
+  repeated string skills = 13 [(api.go_tag) = 'json:"skills"'];
+  bool replayed = 14 [(api.go_tag) = 'json:"replayed"'];
+}
+
+// ListSessionQueueRequest lists pending Steer/Queue messages for a session.
+message ListSessionQueueRequest {
+  string sid = 1 [(api.path) = "sid"];
+}
+
+// QueueItemView represents one queued or steering input item.
+message QueueItemView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string session_id = 2 [(api.go_tag) = 'json:"session_id"'];
+  string delivery_mode = 3 [(api.go_tag) = 'json:"delivery_mode"'];
+  string status = 4 [(api.go_tag) = 'json:"status"'];
+  string input_id = 5 [(api.go_tag) = 'json:"input_id"'];
+  string source_kind = 6 [(api.go_tag) = 'json:"source_kind"'];
+  string text = 7 [(api.go_tag) = 'json:"text"'];
+  repeated google.protobuf.Struct parts = 8 [(api.go_tag) = 'json:"parts"'];
+  repeated google.protobuf.Struct segments = 9 [(api.go_tag) = 'json:"segments"'];
+  int64 position = 10 [(api.go_tag) = 'json:"position"'];
+  string created_at = 11 [(api.go_tag) = 'json:"created_at"'];
+  string updated_at = 12 [(api.go_tag) = 'json:"updated_at"'];
+}
+
+// SessionQueueListResponse returns pending queue entries for a session.
+message SessionQueueListResponse {
+  repeated QueueItemView items = 1 [(api.go_tag) = 'json:"items"'];
+}
+
+// PatchSessionQueueItemRequest edits a queued message item.
+message PatchSessionQueueItemRequest {
+  string sid = 1 [(api.path) = "sid"];
+  string qid = 2 [(api.path) = "qid"];
+  repeated MessageSegmentInput segments = 3 [(api.body) = "segments"];
+  repeated google.protobuf.Struct parts = 4 [(api.body) = "parts"];
+  optional string delivery_mode = 5 [(api.body) = "delivery_mode"];
+}
+
+// DeleteSessionQueueItemRequest cancels and removes a queued message item.
+message DeleteSessionQueueItemRequest {
+  string sid = 1 [(api.path) = "sid"];
+  string qid = 2 [(api.path) = "qid"];
+}
+
+// PromoteSessionQueueItemRequest promotes a queued item to execute next.
+message PromoteSessionQueueItemRequest {
+  string sid = 1 [(api.path) = "sid"];
+  string qid = 2 [(api.path) = "qid"];
+}
+
+// StopSessionRequest stops or cancels the active run on a session.
+message StopSessionRequest {
+  string sid = 1 [(api.path) = "sid"];
+}
+
+// StopSessionView reports the outcome of stopping or cancelling a session run.
+message StopSessionView {
+  string session_id = 1 [(api.go_tag) = 'json:"session_id"'];
+  optional string run_id = 2;
+  optional string status = 3;
+  bool stopped = 4 [(api.go_tag) = 'json:"stopped"'];
+}
+
+// ResumeSessionRequest resumes an interrupted or failed session run.
+message ResumeSessionRequest {
+  string sid = 1 [(api.path) = "sid"];
+  optional string fallback_model = 2 [(api.body) = "fallback_model"];
+  bool allow_in_place_handoff = 3 [(api.body) = "allow_in_place_handoff"];
+}
+
+// ResumeSessionView reports the newly scheduled resume run.
+message ResumeSessionView {
+  string session_id = 1 [(api.go_tag) = 'json:"session_id"'];
+  string run_id = 2 [(api.go_tag) = 'json:"run_id"'];
+  string status = 3 [(api.go_tag) = 'json:"status"'];
+  optional string model_override = 4;
+}
+
+// CompactSessionRequest triggers manual context compaction on a session.
+message CompactSessionRequest {
+  string sid = 1 [(api.path) = "sid"];
+  optional string instructions = 2 [(api.body) = "instructions"];
+}
+
+// CompactSessionView summarizes token savings from manual compaction.
+message CompactSessionView {
+  string session_id = 1 [(api.go_tag) = 'json:"session_id"'];
+  string harness_id = 2 [(api.go_tag) = 'json:"harness_id"'];
+  bool compacted = 3 [(api.go_tag) = 'json:"compacted"'];
+  int64 tokens_before = 4 [(api.go_tag) = 'json:"tokens_before"'];
+  int64 tokens_after = 5 [(api.go_tag) = 'json:"tokens_after"'];
+  int64 saved_tokens = 6 [(api.go_tag) = 'json:"saved_tokens"'];
+  optional string checkpoint_node_id = 7;
+  string summary_preview = 8 [(api.go_tag) = 'json:"summary_preview"'];
+  int64 revision = 9 [(api.go_tag) = 'json:"revision"'];
+}
+
+// RewindSessionRequest non-destructively rewinds a session DAG before a node.
+message RewindSessionRequest {
+  string sid = 1 [(api.path) = "sid"];
+  string before_node_id = 2 [(api.body) = "before_node_id"];
+  bool revert_files = 3 [(api.body) = "revert_files"];
+}
+
+// RewindSessionView summarizes a non-destructive DAG rewind.
+message RewindSessionView {
+  string rewind_id = 1 [(api.go_tag) = 'json:"rewind_id"'];
+  optional string new_head_node_id = 2;
+  int64 discarded_count = 3 [(api.go_tag) = 'json:"discarded_count"'];
+  string prefill_text = 4 [(api.go_tag) = 'json:"prefill_text"'];
+  repeated google.protobuf.Struct prefill_attachments = 5 [(api.go_tag) = 'json:"prefill_attachments"'];
+  repeated google.protobuf.Struct prefill_segments = 6 [(api.go_tag) = 'json:"prefill_segments"'];
+  bool disk_changes_kept = 7 [(api.go_tag) = 'json:"disk_changes_kept"'];
+  bool harness_context_reset_required = 8 [(api.go_tag) = 'json:"harness_context_reset_required"'];
+}
+
+// RestoreSessionRequest atomically restores a previous rewind checkpoint.
+message RestoreSessionRequest {
+  string sid = 1 [(api.path) = "sid"];
+  string rewind_id = 2 [(api.body) = "rewind_id"];
+}
+
+// RestoreSessionView summarizes atomic rewind restoration.
+message RestoreSessionView {
+  string rewind_id = 1 [(api.go_tag) = 'json:"rewind_id"'];
+  string restored_head_node_id = 2 [(api.go_tag) = 'json:"restored_head_node_id"'];
+  bool harness_ref_restored = 3 [(api.go_tag) = 'json:"harness_ref_restored"'];
+  bool files_restored = 4 [(api.go_tag) = 'json:"files_restored"'];
+  int64 revision = 5 [(api.go_tag) = 'json:"revision"'];
+}
+
+// ============================================================================
+// Fork, Branches, Promote, Side-Chat Merge, Handover & Bot Offers (HTTP-129,130,133,134,136,145)
+// ============================================================================
+
+// ForkSessionRequest creates a forked session from a node or head.
+message ForkSessionRequest {
+  string sid = 1 [(api.path) = "sid"];
+  optional string mode = 2 [(api.body) = "mode"];
+  optional string up_to_node_id = 3 [(api.body) = "up_to_node_id"];
+  optional string target_bot_id = 4 [(api.body) = "target_bot_id"];
+  optional string target_harness = 5 [(api.body) = "target_harness"];
+  optional string handoff_strategy = 6 [(api.body) = "handoff_strategy"];
+  optional string title = 7 [(api.body) = "title"];
+}
+
+// ForkSessionView returns the newly created fork session and lineage metadata.
+message ForkSessionView {
+  SessionView session = 1 [(api.go_tag) = 'json:"session"'];
+  string forked_from_session_id = 2 [(api.go_tag) = 'json:"forked_from_session_id"'];
+  optional string forked_at_node_id = 3;
+  int32 copied_nodes = 4 [(api.go_tag) = 'json:"copied_nodes"'];
+  optional string handoff_strategy = 5;
+  optional string handoff_summary = 6;
+}
+
+// ListSessionBranchesRequest lists sibling branches grouped by fork anchor.
+message ListSessionBranchesRequest {
+  string sid = 1 [(api.path) = "sid"];
+}
+
+// BranchSummaryView describes one sibling branch at a fork anchor.
+message BranchSummaryView {
+  string session_id = 1 [(api.go_tag) = 'json:"session_id"'];
+  string title = 2 [(api.go_tag) = 'json:"title"'];
+  optional string forked_from_session_id = 3;
+  optional string forked_at_node_id = 4;
+  bool is_current = 5 [(api.go_tag) = 'json:"is_current"'];
+  int64 latest_seq = 6 [(api.go_tag) = 'json:"latest_seq"'];
+  string created_at = 7 [(api.go_tag) = 'json:"created_at"'];
+  string updated_at = 8 [(api.go_tag) = 'json:"updated_at"'];
+}
+
+// BranchGroupView aggregates sibling branches sharing one forked_at_node_id.
+message BranchGroupView {
+  string forked_at_node_id = 1 [(api.go_tag) = 'json:"forked_at_node_id"'];
+  repeated BranchSummaryView branches = 2 [(api.go_tag) = 'json:"branches"'];
+  int32 total = 3 [(api.go_tag) = 'json:"total"'];
+  int32 current_index = 4 [(api.go_tag) = 'json:"current_index"'];
+}
+
+// SessionBranchesResponse returns sibling branch groups for a session.
+message SessionBranchesResponse {
+  string session_id = 1 [(api.go_tag) = 'json:"session_id"'];
+  string root_session_id = 2 [(api.go_tag) = 'json:"root_session_id"'];
+  repeated BranchGroupView groups = 3 [(api.go_tag) = 'json:"groups"'];
+}
+
+// PromoteSessionRequest promotes an ephemeral btw side-chat into a permanent session.
+message PromoteSessionRequest {
+  string sid = 1 [(api.path) = "sid"];
+  optional string title = 2 [(api.body) = "title"];
+  optional int64 expected_revision = 3 [(api.body) = "expected_revision"];
+}
+
+// MergeSideChatRequest merges a btw side-chat back into its parent session.
+message MergeSideChatRequest {
+  string sid = 1 [(api.path) = "sid"];
+  string side_id = 2 [(api.path) = "side_id"];
+  optional string mode = 3 [(api.body) = "mode"];
+  optional string conclusion = 4 [(api.body) = "conclusion"];
+}
+
+// MergeSideChatResponse summarizes merging a btw side-chat into its parent session.
+message MergeSideChatResponse {
+  string main_session_id = 1 [(api.go_tag) = 'json:"main_session_id"'];
+  string side_chat_id = 2 [(api.go_tag) = 'json:"side_chat_id"'];
+  string merged_node_id = 3 [(api.go_tag) = 'json:"merged_node_id"'];
+  int64 merged_seq = 4 [(api.go_tag) = 'json:"merged_seq"'];
+  string summary = 5 [(api.go_tag) = 'json:"summary"'];
+  int32 turns_merged = 6 [(api.go_tag) = 'json:"turns_merged"'];
+  bool kv_cache_preserved = 7 [(api.go_tag) = 'json:"kv_cache_preserved"'];
+}
+
+// HandoverSessionRequest hands a session over to another Bot or Harness.
+message HandoverSessionRequest {
+  string sid = 1 [(api.path) = "sid"];
+  string target_bot_id = 2 [(api.body) = "target_bot_id"];
+  optional string instruction = 3 [(api.body) = "instruction"];
+  optional string harness_policy = 4 [(api.body) = "harness_policy"];
+  optional string handoff_strategy = 5 [(api.body) = "handoff_strategy"];
+  optional bool transfer_worktree = 6 [(api.body) = "transfer_worktree"];
+  optional bool auto_start_run = 7 [(api.body) = "auto_start_run"];
+  optional int64 expected_revision = 8 [(api.body) = "expected_revision"];
+}
+
+// HandoverSessionView summarizes session handover completion.
+message HandoverSessionView {
+  string mode = 1 [(api.go_tag) = 'json:"mode"'];
+  SessionView session = 2 [(api.go_tag) = 'json:"session"'];
+  string source_session_id = 3 [(api.go_tag) = 'json:"source_session_id"'];
+  string previous_bot_id = 4 [(api.go_tag) = 'json:"previous_bot_id"'];
+  string target_bot_id = 5 [(api.go_tag) = 'json:"target_bot_id"'];
+  bool worktree_owner_updated = 6 [(api.go_tag) = 'json:"worktree_owner_updated"'];
+  optional string pending_harness_switch = 7;
+  optional string instruction_run_id = 8;
+  optional string instruction_queue_item_id = 9;
+  optional string handoff_summary = 10;
+  bool active_run_interrupted = 11 [(api.go_tag) = 'json:"active_run_interrupted"'];
+}
+
+// ResolveBotOfferRequest resolves an inline Bot creation offer card.
+message ResolveBotOfferRequest {
+  string sid = 1 [(api.path) = "sid"];
+  string offer_id = 2 [(api.path) = "offer_id"];
+  string status = 3 [(api.body) = "status"];
+  optional string created_bot_id = 4 [(api.body) = "created_bot_id"];
+  optional string created_bot_name = 5 [(api.body) = "created_bot_name"];
+  optional string created_bot_avatar_ref = 6 [(api.body) = "created_bot_avatar_ref"];
+}
+
+// ResolveBotOfferResponse returns the persisted bot offer resolution metadata.
+message ResolveBotOfferResponse {
+  string offer_id = 1 [(api.go_tag) = 'json:"offer_id"'];
+  string session_id = 2 [(api.go_tag) = 'json:"session_id"'];
+  string node_id = 3 [(api.go_tag) = 'json:"node_id"'];
+  int64 seq = 4 [(api.go_tag) = 'json:"seq"'];
+  string status = 5 [(api.go_tag) = 'json:"status"'];
+  optional string created_bot_id = 6;
+  optional string created_bot_name = 7;
+  optional string created_bot_avatar_ref = 8;
+  string resolved_at = 9 [(api.go_tag) = 'json:"resolved_at"'];
+}
+
+// ============================================================================
+// Session Visuals (HTTP-148..149)
+// ============================================================================
+
+// GetSessionVisualRequest reads a confined HTML visual card for a session.
+message GetSessionVisualRequest {
+  string sid = 1 [(api.path) = "sid"];
+  string filename = 2 [(api.path) = "filename"];
+}
+
+// SessionVisualResponse returns hydrated visual HTML and SHA-256 revision.
+message SessionVisualResponse {
+  string filename = 1 [(api.go_tag) = 'json:"filename"'];
+  string html = 2 [(api.go_tag) = 'json:"html"'];
+  string revision = 3 [(api.go_tag) = 'json:"revision"'];
+  bool has_local_images = 4 [(api.go_tag) = 'json:"has_local_images"'];
+  map<string, string> local_images = 5 [(api.go_tag) = 'json:"local_images"'];
+}
+
+// GetSessionVisualImageRequest fetches a magic-byte-verified image for a visual card.
+message GetSessionVisualImageRequest {
+  string sid = 1 [(api.path) = "sid"];
+  string path = 2 [(api.query) = "path"];
+}
+
+// ============================================================================
+// Global FinOps Usage Report (HTTP-158)
+// ============================================================================
+
+// GetUsageRequest filters FinOps usage aggregation by window, bot, and harness.
+message GetUsageRequest {
+  string window = 1 [(api.query) = "window"];
+  string bot_id = 2 [(api.query) = "bot_id"];
+  string harness = 3 [(api.query) = "harness"];
+}
+
+// UsageByBotItemView aggregates FinOps totals for one Bot.
+message UsageByBotItemView {
+  string bot_id = 1 [(api.go_tag) = 'json:"bot_id"'];
+  string bot_name = 2 [(api.go_tag) = 'json:"bot_name"'];
+  int64 run_count = 3 [(api.go_tag) = 'json:"run_count"'];
+  int64 session_count = 4 [(api.go_tag) = 'json:"session_count"'];
+  double cost_usd_est = 5 [(api.go_tag) = 'json:"cost_usd_est"'];
+  double cache_savings_usd_est = 6 [(api.go_tag) = 'json:"cache_savings_usd_est"'];
+  int64 input_tokens = 7 [(api.go_tag) = 'json:"input_tokens"'];
+  int64 output_tokens = 8 [(api.go_tag) = 'json:"output_tokens"'];
+  int64 cache_read_tokens = 9 [(api.go_tag) = 'json:"cache_read_tokens"'];
+  int64 cache_write_tokens = 10 [(api.go_tag) = 'json:"cache_write_tokens"'];
+  int64 total_tokens = 11 [(api.go_tag) = 'json:"total_tokens"'];
+}
+
+// UsageByHarnessItemView aggregates FinOps totals and shares for one Harness.
+message UsageByHarnessItemView {
+  string harness = 1 [(api.go_tag) = 'json:"harness"'];
+  int64 run_count = 2 [(api.go_tag) = 'json:"run_count"'];
+  int64 session_count = 3 [(api.go_tag) = 'json:"session_count"'];
+  double cost_usd_est = 4 [(api.go_tag) = 'json:"cost_usd_est"'];
+  double cache_savings_usd_est = 5 [(api.go_tag) = 'json:"cache_savings_usd_est"'];
+  double cost_share = 6 [(api.go_tag) = 'json:"cost_share"'];
+  int64 input_tokens = 7 [(api.go_tag) = 'json:"input_tokens"'];
+  int64 output_tokens = 8 [(api.go_tag) = 'json:"output_tokens"'];
+  int64 cache_read_tokens = 9 [(api.go_tag) = 'json:"cache_read_tokens"'];
+  int64 cache_write_tokens = 10 [(api.go_tag) = 'json:"cache_write_tokens"'];
+  int64 total_tokens = 11 [(api.go_tag) = 'json:"total_tokens"'];
+  double token_share = 12 [(api.go_tag) = 'json:"token_share"'];
+}
+
+// UsageDailyPointView represents one UTC calendar day in GET /v1/usage daily_series.
+message UsageDailyPointView {
+  string date = 1 [(api.go_tag) = 'json:"date"'];
+  int64 run_count = 2 [(api.go_tag) = 'json:"run_count"'];
+  int64 session_count = 3 [(api.go_tag) = 'json:"session_count"'];
+  double cost_usd_est = 4 [(api.go_tag) = 'json:"cost_usd_est"'];
+  double cache_savings_usd_est = 5 [(api.go_tag) = 'json:"cache_savings_usd_est"'];
+  int64 input_tokens = 6 [(api.go_tag) = 'json:"input_tokens"'];
+  int64 output_tokens = 7 [(api.go_tag) = 'json:"output_tokens"'];
+  int64 cache_read_tokens = 8 [(api.go_tag) = 'json:"cache_read_tokens"'];
+  int64 cache_write_tokens = 9 [(api.go_tag) = 'json:"cache_write_tokens"'];
+  int64 total_tokens = 10 [(api.go_tag) = 'json:"total_tokens"'];
+  map<string, double> cost_by_harness = 11 [(api.go_tag) = 'json:"cost_by_harness"'];
+  map<string, int64> tokens_by_harness = 12 [(api.go_tag) = 'json:"tokens_by_harness"'];
+}
+
+// UsageHeatmapDayView represents one cell in the 308-day activity heatmap.
+message UsageHeatmapDayView {
+  string date = 1 [(api.go_tag) = 'json:"date"'];
+  int64 run_count = 2 [(api.go_tag) = 'json:"run_count"'];
+  int64 session_count = 3 [(api.go_tag) = 'json:"session_count"'];
+  int64 total_tokens = 4 [(api.go_tag) = 'json:"total_tokens"'];
+  double cost_usd_est = 5 [(api.go_tag) = 'json:"cost_usd_est"'];
+  int32 level = 6 [(api.go_tag) = 'json:"level"'];
+}
+
+// UsageLimitItemView reports one concurrency or external quota utilization bar.
+message UsageLimitItemView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  optional string harness = 2;
+  string label = 3 [(api.go_tag) = 'json:"label"'];
+  int32 used = 4 [(api.go_tag) = 'json:"used"'];
+  int32 limit = 5 [(api.go_tag) = 'json:"limit"'];
+  double used_percent = 6 [(api.go_tag) = 'json:"used_percent"'];
+  string unit = 7 [(api.go_tag) = 'json:"unit"'];
+  optional string resets_at = 8;
+}
+
+// UsageReportResponse is the complete GET /v1/usage FinOps aggregation payload.
+message UsageReportResponse {
+  string window = 1 [(api.go_tag) = 'json:"window"'];
+  string window_start = 2 [(api.go_tag) = 'json:"window_start"'];
+  string window_end = 3 [(api.go_tag) = 'json:"window_end"'];
+  optional string bot_id = 4;
+  optional string harness = 5;
+  double cost_usd_est = 6 [(api.go_tag) = 'json:"cost_usd_est"'];
+  double cache_savings_usd_est = 7 [(api.go_tag) = 'json:"cache_savings_usd_est"'];
+  int64 input_tokens = 8 [(api.go_tag) = 'json:"input_tokens"'];
+  int64 output_tokens = 9 [(api.go_tag) = 'json:"output_tokens"'];
+  int64 cache_read_tokens = 10 [(api.go_tag) = 'json:"cache_read_tokens"'];
+  int64 cache_write_tokens = 11 [(api.go_tag) = 'json:"cache_write_tokens"'];
+  int64 total_tokens = 12 [(api.go_tag) = 'json:"total_tokens"'];
+  int64 run_count = 13 [(api.go_tag) = 'json:"run_count"'];
+  int64 session_count = 14 [(api.go_tag) = 'json:"session_count"'];
+  repeated UsageByBotItemView by_bot = 15 [(api.go_tag) = 'json:"by_bot"'];
+  repeated UsageByHarnessItemView by_harness = 16 [(api.go_tag) = 'json:"by_harness"'];
+  repeated UsageDailyPointView daily_series = 17 [(api.go_tag) = 'json:"daily_series"'];
+  repeated UsageHeatmapDayView heatmap_days = 18 [(api.go_tag) = 'json:"heatmap_days"'];
+  int32 active_days = 19 [(api.go_tag) = 'json:"active_days"'];
+  int32 current_streak = 20 [(api.go_tag) = 'json:"current_streak"'];
+  repeated UsageLimitItemView limits = 21 [(api.go_tag) = 'json:"limits"'];
+}
+
+// SessionService exposes the 26 Session control-plane routes (HTTP-124..149)
+// plus GET /v1/usage (HTTP-158).
+service SessionService {
+  rpc ListSessions(ListSessionsRequest) returns (SessionListResponse) {
+    option (api.get) = "/v1/sessions";
+    option (google.api.http) = {
+      get: "/v1/sessions"
+    };
+  }
+
+  rpc CreateSession(CreateSessionRequest) returns (SessionView) {
+    option (api.post) = "/v1/sessions";
+    option (google.api.http) = {
+      post: "/v1/sessions"
+      body: "*"
+    };
+  }
+
+  rpc GetSession(GetSessionRequest) returns (SessionView) {
+    option (api.get) = "/v1/sessions/:sid";
+    option (google.api.http) = {
+      get: "/v1/sessions/{sid}"
+    };
+  }
+
+  rpc PatchSession(PatchSessionRequest) returns (SessionView) {
+    option (api.patch) = "/v1/sessions/:sid";
+    option (google.api.http) = {
+      patch: "/v1/sessions/{sid}"
+      body: "*"
+    };
+  }
+
+  rpc DeleteSession(DeleteSessionRequest) returns (SessionEmptyResponse) {
+    option (api.delete) = "/v1/sessions/:sid";
+    option (google.api.http) = {
+      delete: "/v1/sessions/{sid}"
+    };
+  }
+
+  rpc ResolveBotOffer(ResolveBotOfferRequest) returns (ResolveBotOfferResponse) {
+    option (api.post) = "/v1/sessions/:sid/bot-offers/:offer_id";
+    option (google.api.http) = {
+      post: "/v1/sessions/{sid}/bot-offers/{offer_id}"
+      body: "*"
+    };
+  }
+
+  rpc ListSessionBranches(ListSessionBranchesRequest) returns (SessionBranchesResponse) {
+    option (api.get) = "/v1/sessions/:sid/branches";
+    option (google.api.http) = {
+      get: "/v1/sessions/{sid}/branches"
+    };
+  }
+
+  rpc CancelSession(StopSessionRequest) returns (StopSessionView) {
+    option (api.post) = "/v1/sessions/:sid/cancel";
+    option (google.api.http) = {
+      post: "/v1/sessions/{sid}/cancel"
+    };
+  }
+
+  rpc CompactSession(CompactSessionRequest) returns (CompactSessionView) {
+    option (api.post) = "/v1/sessions/:sid/compact";
+    option (google.api.http) = {
+      post: "/v1/sessions/{sid}/compact"
+      body: "*"
+    };
+  }
+
+  rpc ForkSession(ForkSessionRequest) returns (ForkSessionView) {
+    option (api.post) = "/v1/sessions/:sid/fork";
+    option (google.api.http) = {
+      post: "/v1/sessions/{sid}/fork"
+      body: "*"
+    };
+  }
+
+  rpc HandoverSession(HandoverSessionRequest) returns (HandoverSessionView) {
+    option (api.post) = "/v1/sessions/:sid/handover";
+    option (google.api.http) = {
+      post: "/v1/sessions/{sid}/handover"
+      body: "*"
+    };
+  }
+
+  rpc SendSessionMessage(SendSessionMessageRequest) returns (MessageIngressResponse) {
+    option (api.post) = "/v1/sessions/:sid/messages";
+    option (google.api.http) = {
+      post: "/v1/sessions/{sid}/messages"
+      body: "*"
+    };
+  }
+
+  rpc PromoteSession(PromoteSessionRequest) returns (SessionView) {
+    option (api.post) = "/v1/sessions/:sid/promote";
+    option (google.api.http) = {
+      post: "/v1/sessions/{sid}/promote"
+      body: "*"
+    };
+  }
+
+  rpc ListSessionQueue(ListSessionQueueRequest) returns (SessionQueueListResponse) {
+    option (api.get) = "/v1/sessions/:sid/queue";
+    option (google.api.http) = {
+      get: "/v1/sessions/{sid}/queue"
+    };
+  }
+
+  rpc DeleteSessionQueueItem(DeleteSessionQueueItemRequest) returns (SessionEmptyResponse) {
+    option (api.delete) = "/v1/sessions/:sid/queue/:qid";
+    option (google.api.http) = {
+      delete: "/v1/sessions/{sid}/queue/{qid}"
+    };
+  }
+
+  rpc PatchSessionQueueItem(PatchSessionQueueItemRequest) returns (QueueItemView) {
+    option (api.patch) = "/v1/sessions/:sid/queue/:qid";
+    option (google.api.http) = {
+      patch: "/v1/sessions/{sid}/queue/{qid}"
+      body: "*"
+    };
+  }
+
+  rpc PromoteSessionQueueItem(PromoteSessionQueueItemRequest) returns (QueueItemView) {
+    option (api.post) = "/v1/sessions/:sid/queue/:qid/promote";
+    option (google.api.http) = {
+      post: "/v1/sessions/{sid}/queue/{qid}/promote"
+    };
+  }
+
+  rpc ListSessionRecords(ListSessionRecordsRequest) returns (SessionRecordsResponse) {
+    option (api.get) = "/v1/sessions/:sid/records";
+    option (google.api.http) = {
+      get: "/v1/sessions/{sid}/records"
+    };
+  }
+
+  rpc RestoreSession(RestoreSessionRequest) returns (RestoreSessionView) {
+    option (api.post) = "/v1/sessions/:sid/restore";
+    option (google.api.http) = {
+      post: "/v1/sessions/{sid}/restore"
+      body: "*"
+    };
+  }
+
+  rpc ResumeSession(ResumeSessionRequest) returns (ResumeSessionView) {
+    option (api.post) = "/v1/sessions/:sid/resume";
+    option (google.api.http) = {
+      post: "/v1/sessions/{sid}/resume"
+      body: "*"
+    };
+  }
+
+  rpc RewindSession(RewindSessionRequest) returns (RewindSessionView) {
+    option (api.post) = "/v1/sessions/:sid/rewind";
+    option (google.api.http) = {
+      post: "/v1/sessions/{sid}/rewind"
+      body: "*"
+    };
+  }
+
+  rpc MergeSideChat(MergeSideChatRequest) returns (MergeSideChatResponse) {
+    option (api.post) = "/v1/sessions/:sid/side-chats/:side_id/merge";
+    option (google.api.http) = {
+      post: "/v1/sessions/{sid}/side-chats/{side_id}/merge"
+      body: "*"
+    };
+  }
+
+  rpc StopSession(StopSessionRequest) returns (StopSessionView) {
+    option (api.post) = "/v1/sessions/:sid/stop";
+    option (google.api.http) = {
+      post: "/v1/sessions/{sid}/stop"
+    };
+  }
+
+  rpc StreamSession(StreamSessionRequest) returns (SessionEmptyResponse) {
+    option (api.get) = "/v1/sessions/:sid/stream";
+    option (google.api.http) = {
+      get: "/v1/sessions/{sid}/stream"
+    };
+  }
+
+  rpc GetSessionVisualImage(GetSessionVisualImageRequest) returns (SessionEmptyResponse) {
+    option (api.get) = "/v1/sessions/:sid/visuals/image";
+    option (google.api.http) = {
+      get: "/v1/sessions/{sid}/visuals/image"
+    };
+  }
+
+  rpc GetSessionVisual(GetSessionVisualRequest) returns (SessionVisualResponse) {
+    option (api.get) = "/v1/sessions/:sid/visuals/:filename";
+    option (google.api.http) = {
+      get: "/v1/sessions/{sid}/visuals/{filename}"
+    };
+  }
+
+  rpc GetUsage(GetUsageRequest) returns (UsageReportResponse) {
+    option (api.get) = "/v1/usage";
+    option (google.api.http) = {
+      get: "/v1/usage"
+    };
+  }
+}

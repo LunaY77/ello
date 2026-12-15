@@ -131,3 +131,78 @@ func _internaladdworkitemcommentMw() []app.HandlerFunc { return nil }
 func _internaladdworkitemlinkMw() []app.HandlerFunc    { return nil }
 func _readmemoryMw() []app.HandlerFunc                 { return nil }
 func _writememoryMw() []app.HandlerFunc                { return nil }
+
+func _internallistworktreesMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _workbenchMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _internalworkbenchcleanupMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _internalworkbenchlistMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _internalworkbenchstageMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _browserMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _internalworkbenchbrowseropenMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _fileMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _internalworkbenchfileopenMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _terminalMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _internalworkbenchterminalrunMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _worktreeMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _internalcreateworktreeMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _internalhandoverworktreeMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _internalreleaseworktreeMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
