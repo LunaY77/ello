@@ -1,0 +1,233 @@
+package session_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+// minimalValidPNG is a 1x1 transparent PNG with valid magic bytes.
+var minimalValidPNG = []byte{
+	0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+	0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+	0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+	0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+	0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+	0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+	0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+	0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+	0x42, 0x60, 0x82,
+}
+
+func TestVisualsHTMLAndImageSecurityDefenses(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t, nil, nil)
+
+	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botA, ProjectID: &fx.projID, WorktreeID: &fx.wtID,
+		HarnessID: harnessPtr(session.HarnessClaude),
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	visSvc := session.NewVisualScratchService(fx.tmpDir)
+	scratchDir, err := visSvc.ScratchDirFor(sess.ID)
+	if err != nil {
+		t.Fatalf("ScratchDirFor: %v", err)
+	}
+	if err := os.MkdirAll(scratchDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll scratch: %v", err)
+	}
+
+	imgPath := filepath.Join(scratchDir, "chart.png")
+	if err := os.WriteFile(imgPath, minimalValidPNG, 0o644); err != nil {
+		t.Fatalf("write png: %v", err)
+	}
+	htmlContent := `<html><body><h1>Report</h1><img src="chart.png" /></body></html>`
+	if err := os.WriteFile(filepath.Join(scratchDir, "report.html"), []byte(htmlContent), 0o644); err != nil {
+		t.Fatalf("write html: %v", err)
+	}
+	// Oversized HTML (>512 KiB) must be rejected.
+	if err := os.WriteFile(filepath.Join(scratchDir, "huge.html"), bytes.Repeat([]byte("a"), session.VisualMaxHTMLBytes+10), 0o644); err != nil {
+		t.Fatalf("write huge html: %v", err)
+	}
+	// Fake PNG (wrong magic bytes) must be rejected.
+	if err := os.WriteFile(filepath.Join(scratchDir, "fake.png"), []byte("not-a-real-png-header"), 0o644); err != nil {
+		t.Fatalf("write fake png: %v", err)
+	}
+
+	// HTTP-147: Valid HTML read with inlined image data URI & SHA-256 revision.
+	vis, err := fx.svc.GetSessionVisual(ctx, sess.ID, "report.html")
+	if err != nil {
+		t.Fatalf("GetSessionVisual: %v", err)
+	}
+	if vis.Filename != "report.html" || vis.Revision == "" || !strings.Contains(vis.HTML, "data:image/png;base64,") {
+		t.Fatalf("unexpected visual response: filename=%s rev=%s html=%s", vis.Filename, vis.Revision, vis.HTML)
+	}
+	if _, err := fx.svc.GetSessionVisual(ctx, sess.ID, "huge.html"); !errors.Is(err, errno.VisualPayloadTooLarge) {
+		t.Fatalf("expected VisualPayloadTooLarge for >512KiB HTML, got %v", err)
+	}
+
+	// Reject dangerous filenames (traversal, ADS, trailing dot/space, Windows reserved names).
+	badFilenames := []string{
+		"../secret.html",
+		"report.html::$DATA",
+		"report.html.",
+		"report.html ",
+		"CON.html",
+		"NUL.html",
+		"AUX.html",
+		"sub/report.html",
+		`\\?\C:\report.html`,
+	}
+	for _, name := range badFilenames {
+		if _, err := fx.svc.GetSessionVisual(ctx, sess.ID, name); err == nil {
+			t.Fatalf("expected rejection for dangerous filename %q", name)
+		}
+	}
+
+	// HTTP-148: Valid image read.
+	imgRes, err := fx.svc.GetSessionVisualImage(ctx, sess.ID, "chart.png")
+	if err != nil {
+		t.Fatalf("GetSessionVisualImage: %v", err)
+	}
+	if imgRes.MediaType != "image/png" || !bytes.Equal(imgRes.Content, minimalValidPNG) {
+		t.Fatalf("unexpected image result: mime=%s len=%d", imgRes.MediaType, len(imgRes.Content))
+	}
+
+	// Wrong magic bytes -> VisualUnsupportedMedia.
+	if _, err := fx.svc.GetSessionVisualImage(ctx, sess.ID, "fake.png"); !errors.Is(err, errno.VisualUnsupportedMedia) {
+		t.Fatalf("expected VisualUnsupportedMedia for fake.png, got %v", err)
+	}
+
+	// Reject extended prefixes (including mixed slashes & NT \??\), UNC paths,
+	// drive-relative, root-relative, ADS, reserved names (with space before dot), outside paths.
+	badImagePaths := []string{
+		`\\?\C:\Windows\System32\drivers\etc\hosts`,
+		`\\.\PhysicalDrive0`,
+		`\\./PhysicalDrive0`,
+		`\\?/C:/Windows/win.ini`,
+		`\??\C:\Windows\win.ini`,
+		`\\evil-host\share\chart.png`,
+		`//evil-host/share/chart.png`,
+		`C:relative.png`,
+		`/root-relative.png`,
+		`chart.png::$DATA`,
+		`chart.png:stream`,
+		`chart.png.`,
+		`CON.png`,
+		`CON .txt`,
+		`CON .png`,
+		`NUL   .png`,
+		`AUX .jpg`,
+		`../../outside.png`,
+		`file:///etc/passwd`,
+	}
+	for _, p := range badImagePaths {
+		_, err := fx.svc.GetSessionVisualImage(ctx, sess.ID, p)
+		if !errors.Is(err, errno.WorkbenchPathForbidden) {
+			t.Fatalf("expected 403 WORKBENCH_PATH_FORBIDDEN for dangerous image path %q, got %v", p, err)
+		}
+	}
+}
+
+func TestUsageAggregationAndQuotaLimits(t *testing.T) {
+	ctx := context.Background()
+	resetAt := "2026-12-16T00:00:00Z"
+	quotaFn := func() *session.QuotaSnapshotForUsage {
+		return &session.QuotaSnapshotForUsage{
+			Buckets: []session.QuotaLimitBucket{
+				{ID: "gemini-pro", Group: "agy", Label: "Gemini 3 Pro", UsedPercent: 25, ResetsAt: &resetAt},
+			},
+		}
+	}
+	fx := newTestFixture(t, nil, quotaFn)
+
+	sessA, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessClaude),
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession A: %v", err)
+	}
+	sessB, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botB, HarnessID: harnessPtr(session.HarnessCodex),
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession B: %v", err)
+	}
+
+	now := time.Now().UTC()
+	day0 := dal.FormatISO(now)
+	day1 := dal.FormatISO(now.AddDate(0, 0, -1))
+	u1, _ := json.Marshal(map[string]any{"input_tokens": 1000, "output_tokens": 500, "cache_read_tokens": 200, "cache_write_tokens": 100})
+	u2, _ := json.Marshal(map[string]any{"input_tokens": 2000, "output_tokens": 800})
+	u1Str, u2Str := string(u1), string(u2)
+	cost1, save1 := 0.05, 0.01
+	cost2 := 0.03
+
+	if err := fx.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		for _, r := range []*model.Run{
+			{
+				ID: "run_u1", SessionID: sessA.ID, BotID: fx.botA,
+				HarnessID: string(session.HarnessClaude), Status: string(session.RunStatusCompleted),
+				TriggerKind: "user", Priority: session.PriorityInteractive,
+				UsageJSON: &u1Str, CostUSDEst: cost1, CacheSavingsUSDEst: save1,
+				StartedAt: &day0, EndedAt: &day0, CreatedAt: day0,
+			},
+			{
+				ID: "run_u2", SessionID: sessB.ID, BotID: fx.botB,
+				HarnessID: string(session.HarnessCodex), Status: string(session.RunStatusCompleted),
+				TriggerKind: "user", Priority: session.PriorityInteractive,
+				UsageJSON: &u2Str, CostUSDEst: cost2,
+				StartedAt: &day1, EndedAt: &day1, CreatedAt: day1,
+			},
+		} {
+			if err := tx.Run.WithContext(ctx).Create(r); err != nil {
+				return nil, err
+			}
+		}
+		return nil, nil
+	}); err != nil {
+		t.Fatalf("seed usage runs: %v", err)
+	}
+
+	// HTTP-158: GET /v1/usage across 7d window.
+	report, err := fx.svc.GetUsage(ctx, session.UsageQuery{Window: session.UsageWindow7d})
+	if err != nil {
+		t.Fatalf("GetUsage: %v", err)
+	}
+	if report.RunCount != 2 || report.TotalTokens != 4600 {
+		t.Fatalf("unexpected usage summary: run_count=%d total_tokens=%d", report.RunCount, report.TotalTokens)
+	}
+	if len(report.ByBot) != 2 || len(report.ByHarness) != 2 {
+		t.Fatalf("expected 2 bots and 2 harnesses, got bots=%d harnesses=%d", len(report.ByBot), len(report.ByHarness))
+	}
+	if len(report.HeatmapDays) != 44*7 {
+		t.Fatalf("expected 308 heatmap days (44x7), got %d", len(report.HeatmapDays))
+	}
+	if report.ActiveDays < 2 || report.CurrentStreak < 2 {
+		t.Fatalf("expected active_days>=2 and current_streak>=2, got active=%d streak=%d", report.ActiveDays, report.CurrentStreak)
+	}
+	foundAgyBucket := false
+	for _, lim := range report.Limits {
+		if lim.ID == "agy:gemini-pro" && lim.UsedPercent == 25 {
+			foundAgyBucket = true
+		}
+	}
+	if !foundAgyBucket {
+		t.Fatalf("expected AGY quota bucket in limits, got %+v", report.Limits)
+	}
+}
