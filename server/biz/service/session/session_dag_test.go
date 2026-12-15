@@ -1,0 +1,565 @@
+package session_test
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/journal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+type fakeGitCheckpoint struct {
+	mu          sync.Mutex
+	counter     int
+	restored    []string
+	failRestore bool
+}
+
+func (f *fakeGitCheckpoint) CreateCheckpoint(_ context.Context, _, label string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.counter++
+	return label + "-ref", nil
+}
+
+func (f *fakeGitCheckpoint) RestoreCheckpoint(_ context.Context, _, checkpointRef string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failRestore {
+		return errors.New("simulated git restore failure")
+	}
+	f.restored = append(f.restored, checkpointRef)
+	return nil
+}
+
+type testFixture struct {
+	db     *dal.DBPair
+	store  *journal.Store
+	svc    *session.Service
+	git    *fakeGitCheckpoint
+	tmpDir string
+	botA   string
+	botB   string
+	projID string
+	wtID   string
+	wtPath string
+}
+
+func newTestFixture(t *testing.T, runner session.RunnerPort, quotaFn func() *session.QuotaSnapshotForUsage) *testFixture {
+	t.Helper()
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	store, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(tmpDir, "sessions")})
+	if err != nil {
+		t.Fatalf("journal.NewStore: %v", err)
+	}
+
+	botA := "bot_alpha"
+	botB := "bot_beta"
+	projID := "proj_main"
+	wtID := "wt_main"
+	wtPath := filepath.Join(tmpDir, "worktree-main")
+	now := db.NowISO()
+
+	if err := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		for _, b := range []*model.Bot{
+			{
+				ID: botA, Name: "Alpha", NameKey: "alpha", Enabled: 1,
+				DefaultHarnessID: string(session.HarnessClaude), DefaultModel: strPtr("claude-sonnet-4-6"),
+				DefaultPermissionMode: "accept_edits", DefaultEffort: "medium",
+				ComputerTarget: "local", WhoCanAsk: "owner_only",
+				ToolsConfigJSON: "{}", AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}",
+				MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", Revision: 1,
+				CreatedAt: now, UpdatedAt: now,
+			},
+			{
+				ID: botB, Name: "Beta", NameKey: "beta", Enabled: 1,
+				DefaultHarnessID: string(session.HarnessCodex), DefaultModel: strPtr("gpt-5.4"),
+				DefaultPermissionMode: "accept_edits", DefaultEffort: "medium",
+				ComputerTarget: "local", WhoCanAsk: "owner_only",
+				ToolsConfigJSON: "{}", AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}",
+				MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", Revision: 1,
+				CreatedAt: now, UpdatedAt: now,
+			},
+		} {
+			if err := tx.Bot.WithContext(ctx).Create(b); err != nil {
+				return nil, err
+			}
+		}
+		if err := tx.Project.WithContext(ctx).Create(&model.Project{
+			ID: projID, Name: "Main Project", RootPath: tmpDir, HostID: "local",
+			NestedReposJSON: "[]", Revision: 1, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		if err := tx.Worktree.WithContext(ctx).Create(&model.Worktree{
+			ID: wtID, ProjectID: projID, Path: wtPath, Branch: "dev",
+			OwnerBotID: &botA, KanbanStatus: "in_progress", SleepState: "active",
+			LinkedRefsJSON: "[]", Revision: 1, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}); err != nil {
+		t.Fatalf("seed fixture: %v", err)
+	}
+
+	git := &fakeGitCheckpoint{}
+	svc, err := session.NewService(session.Options{
+		DB:               db,
+		JournalStore:     store,
+		Runner:           runner,
+		GitCheckpoint:    git,
+		ElloHome:         tmpDir,
+		AgyQuotaProvider: quotaFn,
+	})
+	if err != nil {
+		t.Fatalf("session.NewService: %v", err)
+	}
+	t.Cleanup(func() { svc.Bus().Close() })
+
+	return &testFixture{
+		db: db, store: store, svc: svc, git: git, tmpDir: tmpDir,
+		botA: botA, botB: botB, projID: projID, wtID: wtID, wtPath: wtPath,
+	}
+}
+
+func strPtr(s string) *string                      { return &s }
+func boolPtr(b bool) *bool                         { return &b }
+func harnessPtr(h session.HarnessID) *session.HarnessID { return &h }
+
+func textSegments(s string) []session.MessageSegment {
+	return []session.MessageSegment{{Type: "text", Text: s}}
+}
+
+func appendTurn(t *testing.T, fx *testFixture, sessID, role string, content any, hasFiles bool) *model.SessionNode {
+	t.Helper()
+	n, err := fx.svc.Journal().AppendItem(context.Background(), session.AppendItemParams{
+		SessionID:      sessID,
+		Role:           role,
+		Content:        content,
+		HasFileChanges: hasFiles,
+	})
+	if err != nil {
+		t.Fatalf("AppendItem(%s, %s): %v", sessID, role, err)
+	}
+	return n
+}
+
+func TestSessionCRUDAndPagination(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t, nil, nil)
+
+	// HTTP-125: Create with Idempotency-Key replay & conflict check.
+	created, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID:      fx.botA,
+		ProjectID:  &fx.projID,
+		WorktreeID: &fx.wtID,
+		HarnessID:  harnessPtr(session.HarnessClaude),
+		Title:      "Initial Architecture",
+	}, "idem-create-1")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if created.ID == "" || created.Revision != 1 || created.HarnessID != string(session.HarnessClaude) {
+		t.Fatalf("unexpected created session: %+v", created)
+	}
+
+	replayed, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID:      fx.botA,
+		ProjectID:  &fx.projID,
+		WorktreeID: &fx.wtID,
+		HarnessID:  harnessPtr(session.HarnessClaude),
+		Title:      "Initial Architecture",
+	}, "idem-create-1")
+	if err != nil {
+		t.Fatalf("CreateSession idempotent replay: %v", err)
+	}
+	if replayed.ID != created.ID {
+		t.Fatalf("expected idempotent replay ID %s, got %s", created.ID, replayed.ID)
+	}
+
+	if _, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID:     fx.botB,
+		HarnessID: harnessPtr(session.HarnessCodex),
+		Title:     "Different Payload",
+	}, "idem-create-1"); !errors.Is(err, errno.IdempotencyConflict) {
+		t.Fatalf("expected IdempotencyConflict, got %v", err)
+	}
+
+	// HTTP-126: GetSession.
+	got, err := fx.svc.GetSession(ctx, created.ID)
+	if err != nil || got.ID != created.ID || got.Title != "Initial Architecture" {
+		t.Fatalf("GetSession mismatch: got=%+v err=%v", got, err)
+	}
+
+	// HTTP-127: PatchSession with optimistic lock conflict & success.
+	if _, err := fx.svc.PatchSession(ctx, created.ID, session.PatchRequest{
+		ExpectedRevision: 99,
+		Title:            session.OptionalField[string]{Set: true, Value: strPtr("Stale Update")},
+	}); !errors.Is(err, errno.RevisionConflict) {
+		t.Fatalf("expected RevisionConflict, got %v", err)
+	}
+
+	patched, err := fx.svc.PatchSession(ctx, created.ID, session.PatchRequest{
+		ExpectedRevision: 1,
+		Title:            session.OptionalField[string]{Set: true, Value: strPtr("Refined Architecture")},
+		Pinned:           session.OptionalField[bool]{Set: true, Value: boolPtr(true)},
+	})
+	if err != nil {
+		t.Fatalf("PatchSession: %v", err)
+	}
+	if patched.Revision != 2 || !patched.Pinned || patched.Title != "Refined Architecture" {
+		t.Fatalf("unexpected patched session: %+v", patched)
+	}
+
+	// HTTP-124: ListSessions keyset cursor pagination & tampered cursor rejection.
+	second, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessClaude), Title: "Second Session",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession second: %v", err)
+	}
+	page1, err := fx.svc.ListSessions(ctx, session.ListRequest{BotID: fx.botA, Limit: 1})
+	if err != nil {
+		t.Fatalf("ListSessions page1: %v", err)
+	}
+	if len(page1.Items) != 1 || page1.NextCursor == nil {
+		t.Fatalf("expected 1 item + next cursor, got %+v", page1)
+	}
+	page2, err := fx.svc.ListSessions(ctx, session.ListRequest{BotID: fx.botA, Limit: 1, Cursor: *page1.NextCursor})
+	if err != nil {
+		t.Fatalf("ListSessions page2: %v", err)
+	}
+	if len(page2.Items) != 1 || page2.Items[0].ID == page1.Items[0].ID {
+		t.Fatalf("unexpected page2 items: %+v", page2)
+	}
+	if _, err := fx.svc.ListSessions(ctx, session.ListRequest{Cursor: "not-valid-base64!!!"}); !errors.Is(err, errno.InvalidCursor) {
+		t.Fatalf("expected InvalidCursor, got %v", err)
+	}
+
+	// Verify change_events outbox persisted session events.
+	var evCount int64
+	if err := fx.db.ReaderDB.Model(&model.ChangeEvent{}).Where("entity = ? AND entity_id = ?", "session", created.ID).Count(&evCount).Error; err != nil {
+		t.Fatalf("count change_events: %v", err)
+	}
+	if evCount < 2 {
+		t.Fatalf("expected >=2 session change_events, got %d", evCount)
+	}
+
+	// HTTP-128: DeleteSession.
+	if err := fx.svc.DeleteSession(ctx, second.ID); err != nil {
+		t.Fatalf("DeleteSession: %v", err)
+	}
+	if _, err := fx.svc.GetSession(ctx, second.ID); !errors.Is(err, errno.ResourceNotFound) {
+		t.Fatalf("expected ResourceNotFound after delete, got %v", err)
+	}
+}
+
+func TestSessionRecordsPaginationAndActiveFilter(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t, nil, nil)
+
+	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessClaude), Title: "Records Test",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	// Append 4 real JSONL v4 nodes via JournalCoordinator.
+	n1 := appendTurn(t, fx, sess.ID, "user", "first prompt", false)
+	n2 := appendTurn(t, fx, sess.ID, "assistant", "first answer", true)
+	appendTurn(t, fx, sess.ID, "user", "second prompt", false)
+	appendTurn(t, fx, sess.ID, "assistant", "second answer", false)
+
+	// HTTP-131: Paginated random ReadAt via ListRecords (seq 0 is session.created, then n1..n4).
+	p1, err := fx.svc.ListRecords(ctx, sess.ID, session.RecordsRequest{Limit: 3, Branch: session.RecordBranchActive})
+	if err != nil {
+		t.Fatalf("ListRecords p1: %v", err)
+	}
+	if len(p1.Items) != 3 || !p1.HasMore || p1.NextCursor == nil {
+		t.Fatalf("unexpected records p1: len=%d hasMore=%v next=%v", len(p1.Items), p1.HasMore, p1.NextCursor)
+	}
+	if p1.Items[1].NodeID != n1.NodeID || p1.Items[2].NodeID != n2.NodeID {
+		t.Fatalf("unexpected p1 nodes: %s, %s", p1.Items[1].NodeID, p1.Items[2].NodeID)
+	}
+	if !p1.Items[1].HasFileChangesAfter {
+		t.Fatalf("expected n1.HasFileChangesAfter=true because n2 has file changes")
+	}
+	p2, err := fx.svc.ListRecords(ctx, sess.ID, session.RecordsRequest{Limit: 3, Cursor: *p1.NextCursor, Branch: session.RecordBranchActive})
+	if err != nil {
+		t.Fatalf("ListRecords p2: %v", err)
+	}
+	if len(p2.Items) != 2 {
+		t.Fatalf("expected 2 remaining items on page 2, got %d", len(p2.Items))
+	}
+
+	if _, err := fx.svc.ListRecords(ctx, sess.ID, session.RecordsRequest{Cursor: "invalid-seq-cursor"}); !errors.Is(err, errno.InvalidCursor) {
+		t.Fatalf("expected InvalidCursor, got %v", err)
+	}
+}
+
+func TestSessionBotOffersLifecycle(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t, nil, nil)
+
+	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessClaude),
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	offer, err := fx.svc.CreateBotOffer(ctx, sess.ID, fx.botA, nil, session.BotCreateOfferRequest{
+		Name: "qa-reviewer",
+		Role: "Automated QA",
+	})
+	if err != nil {
+		t.Fatalf("CreateBotOffer: %v", err)
+	}
+	if offer.OfferID == "" || offer.Status != session.BotOfferPending {
+		t.Fatalf("unexpected offer: %+v", offer)
+	}
+
+	// HTTP-129: ResolveBotOffer dismiss & invalid status rejection.
+	resolved, err := fx.svc.ResolveBotOffer(ctx, sess.ID, offer.OfferID, session.ResolveBotOfferRequest{
+		Status: session.BotOfferDismissed,
+	})
+	if err != nil {
+		t.Fatalf("ResolveBotOffer: %v", err)
+	}
+	if resolved.Status != session.BotOfferDismissed || resolved.NodeID == "" {
+		t.Fatalf("expected dismissed with node_id, got %+v", resolved)
+	}
+	if _, err := fx.svc.ResolveBotOffer(ctx, sess.ID, offer.OfferID, session.ResolveBotOfferRequest{
+		Status: session.BotOfferStatus("invalid_status"),
+	}); !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("expected ValidationError for unknown offer status, got %v", err)
+	}
+}
+
+func TestSessionForkBranchesPromoteAndSideChatMerge(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t, nil, nil)
+
+	root, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botA, ProjectID: &fx.projID, WorktreeID: &fx.wtID,
+		HarnessID: harnessPtr(session.HarnessClaude), Title: "Main Thread",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	n1 := appendTurn(t, fx, root.ID, "user", "design plan", false)
+	appendTurn(t, fx, root.ID, "assistant", "initial plan", false)
+
+	// HTTP-139: ForkSession (btw side-chat + branch).
+	btwFork, err := fx.svc.ForkSession(ctx, root.ID, session.ForkRequest{
+		UpToNodeID: &n1.NodeID,
+		Mode:       session.ForkModeBtw,
+		Title:      strPtr("Side Question"),
+	})
+	if err != nil {
+		t.Fatalf("ForkSession btw: %v", err)
+	}
+	if btwFork.Session.SessionKind != session.KindBtw || btwFork.CopiedNodes < 1 {
+		t.Fatalf("unexpected btw fork: %+v", btwFork)
+	}
+
+	branchFork, err := fx.svc.ForkSession(ctx, root.ID, session.ForkRequest{
+		UpToNodeID: &n1.NodeID,
+		Mode:       session.ForkModeBranch,
+		Title:      strPtr("Alt Branch"),
+	})
+	if err != nil {
+		t.Fatalf("ForkSession branch: %v", err)
+	}
+
+	// HTTP-138: ListBranches returns grouped siblings with accurate current_index.
+	branches, err := fx.svc.ListBranches(ctx, branchFork.Session.ID)
+	if err != nil {
+		t.Fatalf("ListBranches: %v", err)
+	}
+	if branches.RootSessionID != root.ID || len(branches.Groups) == 0 {
+		t.Fatalf("unexpected branches: %+v", branches)
+	}
+
+	// Add side-chat turns and test HTTP-143: MergeSideChat.
+	appendTurn(t, fx, btwFork.Session.ID, "user", "check edge case", false)
+	appendTurn(t, fx, btwFork.Session.ID, "assistant", "edge case verified", false)
+	merged, err := fx.svc.MergeSideChat(ctx, root.ID, btwFork.Session.ID, session.MergeSideChatRequest{
+		Mode: session.SideChatMergeSummary,
+	})
+	if err != nil {
+		t.Fatalf("MergeSideChat: %v", err)
+	}
+	if merged.MainSessionID != root.ID || !merged.KVCachePreserved || merged.TurnsMerged < 1 {
+		t.Fatalf("unexpected merge result: %+v", merged)
+	}
+
+	// HTTP-142: PromoteSession turns a side-chat into a standalone project session.
+	btw2, err := fx.svc.ForkSession(ctx, root.ID, session.ForkRequest{
+		UpToNodeID: &n1.NodeID, Mode: session.ForkModeBtw,
+	})
+	if err != nil {
+		t.Fatalf("ForkSession btw2: %v", err)
+	}
+	promoted, err := fx.svc.PromoteSession(ctx, btw2.Session.ID, session.PromoteSessionRequest{
+		Title: strPtr("Promoted Main Thread"),
+	})
+	if err != nil {
+		t.Fatalf("PromoteSession: %v", err)
+	}
+	if promoted.SessionKind != session.KindProject || promoted.Title != "Promoted Main Thread" {
+		t.Fatalf("unexpected promoted session: %+v", promoted)
+	}
+}
+
+func TestSessionRewindAndRestore(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t, nil, nil)
+
+	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botA, ProjectID: &fx.projID, WorktreeID: &fx.wtID,
+		HarnessID: harnessPtr(session.HarnessClaude),
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	n1 := appendTurn(t, fx, sess.ID, "user", "step 1", false)
+	n2 := appendTurn(t, fx, sess.ID, "assistant", "step 1 reply", true)
+	n3, err := fx.svc.Journal().AppendItem(ctx, session.AppendItemParams{
+		SessionID:        sess.ID,
+		Role:             "user",
+		Content:          "step 2 mistake",
+		GitCheckpointRef: strPtr("git_chk_before_step2"),
+	})
+	if err != nil {
+		t.Fatalf("append n3: %v", err)
+	}
+	appendTurn(t, fx, sess.ID, "assistant", "step 2 bad edit", true)
+
+	// HTTP-140: Dual-mode non-destructive RewindSession before n3 (discarding n3..n4, keeping n1..n2).
+	rewound, err := fx.svc.RewindSession(ctx, sess.ID, session.RewindRequest{
+		BeforeNodeID: n3.NodeID,
+		RevertFiles:  true,
+	})
+	if err != nil {
+		t.Fatalf("RewindSession: %v", err)
+	}
+	if rewound.RewindID == "" || rewound.DiscardedCount != 2 || rewound.PrefillText != "step 2 mistake" {
+		t.Fatalf("unexpected rewind response: %+v", rewound)
+	}
+	if rewound.NewHeadNodeID == nil || *rewound.NewHeadNodeID != n2.NodeID {
+		t.Fatalf("expected new head %s, got %v", n2.NodeID, rewound.NewHeadNodeID)
+	}
+	// Active view should now contain session.created + n1 + n2 (3 nodes).
+	activeRecs, err := fx.svc.ListRecords(ctx, sess.ID, session.RecordsRequest{Limit: 10, Branch: session.RecordBranchActive})
+	if err != nil {
+		t.Fatalf("ListRecords active after rewind: %v", err)
+	}
+	if len(activeRecs.Items) != 3 || activeRecs.Items[1].NodeID != n1.NodeID {
+		t.Fatalf("expected 3 active items (created+n1+n2) after rewind, got %d", len(activeRecs.Items))
+	}
+
+	// HTTP-141: Atomic RestoreSession using rewind_id + reject double restore.
+	restored, err := fx.svc.RestoreSession(ctx, sess.ID, session.RestoreRequest{
+		RewindID: rewound.RewindID,
+	})
+	if err != nil {
+		t.Fatalf("RestoreSession: %v", err)
+	}
+	if restored.RestoredHeadNodeID == "" || restored.RewindID != rewound.RewindID {
+		t.Fatalf("unexpected restore response: %+v", restored)
+	}
+	if _, err := fx.svc.RestoreSession(ctx, sess.ID, session.RestoreRequest{
+		RewindID: rewound.RewindID,
+	}); !errors.Is(err, errno.Conflict) {
+		t.Fatalf("expected Conflict on second RestoreSession, got %v", err)
+	}
+}
+
+func TestSessionHandoverModesAndCompact(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t, nil, nil)
+
+	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botA, ProjectID: &fx.projID, WorktreeID: &fx.wtID,
+		HarnessID: harnessPtr(session.HarnessClaude), Title: "Handover Source",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	appendTurn(t, fx, sess.ID, "user", "implement feature X", false)
+	appendTurn(t, fx, sess.ID, "assistant", "feature X drafted", false)
+
+	// HTTP-144a: fork_new_session handover with bidirectional notices & worktree transfer.
+	forkHO, err := fx.svc.HandoverSession(ctx, sess.ID, session.HandoverRequest{
+		TargetBotID:      fx.botB,
+		HarnessPolicy:    session.HandoverForkNewSession,
+		HandoffStrategy:  session.HandoffRecentTurns,
+		TransferWorktree: boolPtr(true),
+		AutoStartRun:     boolPtr(false),
+	})
+	if err != nil {
+		t.Fatalf("HandoverSession fork_new_session: %v", err)
+	}
+	if forkHO.Session.ID == sess.ID || forkHO.Session.BotID != fx.botB || !forkHO.WorktreeOwnerUpdated {
+		t.Fatalf("unexpected fork handover: %+v", forkHO)
+	}
+	// Verify handoff pack stripped reasoning & includes system.notice.
+	targetRecs, err := fx.svc.ListRecords(ctx, forkHO.Session.ID, session.RecordsRequest{Limit: 10})
+	if err != nil {
+		t.Fatalf("ListRecords target: %v", err)
+	}
+	foundNotice := false
+	for _, rec := range targetRecs.Items {
+		if rec.Kind == "system_notice" || rec.Kind == "system.notice" {
+			foundNotice = true
+		}
+		if strings.Contains(string(rec.Data), "secret reasoning") {
+			t.Fatalf("handoff pack must strip reasoning text: %s", string(rec.Data))
+		}
+	}
+	if !foundNotice {
+		t.Fatalf("expected handoff.received system notice in forked target session")
+	}
+
+	// HTTP-144b: switch_on_next_turn in-place handover.
+	inPlaceHO, err := fx.svc.HandoverSession(ctx, sess.ID, session.HandoverRequest{
+		TargetBotID:   fx.botB,
+		HarnessPolicy: session.HandoverSwitchOnNextTurn,
+		AutoStartRun:  boolPtr(false),
+	})
+	if err != nil {
+		t.Fatalf("HandoverSession switch_on_next_turn: %v", err)
+	}
+	if inPlaceHO.Session.ID != sess.ID || inPlaceHO.Session.BotID != fx.botB || inPlaceHO.PendingHarnessSwitch == nil {
+		t.Fatalf("unexpected in-place handover: %+v", inPlaceHO)
+	}
+
+	// HTTP-149: CompactSession appends compaction checkpoint node.
+	compacted, err := fx.svc.CompactSession(ctx, sess.ID, session.CompactSessionRequest{
+		Instructions: strPtr("Keep API contracts"),
+	})
+	if err != nil {
+		t.Fatalf("CompactSession: %v", err)
+	}
+	if compacted.CheckpointNodeID == nil || *compacted.CheckpointNodeID == "" || compacted.SummaryPreview == "" {
+		t.Fatalf("unexpected compact response: %+v", compacted)
+	}
+}

@@ -1,0 +1,1034 @@
+package session
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+
+	"gorm.io/gorm"
+
+	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/journal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/pkg/constants"
+	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+const (
+	defaultPageLimit = 50
+	maxPageLimit     = 200
+)
+
+// Options configures the unified Session control-plane Service.
+type Options struct {
+	DB               *dal.DBPair
+	JournalStore     *journal.Store
+	Runner           RunnerPort
+	Bus              *EventBus
+	Gate             *ConcurrencyGate
+	GitCheckpoint    GitCheckpointPort
+	ElloHome         string
+	AgyQuotaProvider func() *QuotaSnapshotForUsage
+	Logger           *slog.Logger
+}
+
+// Service is the unified Session DAG, Run Queue, SSE, Visuals, and Usage facade.
+type Service struct {
+	db            *dal.DBPair
+	journal       *JournalCoordinator
+	scheduler     *RunScheduler
+	runner        RunnerPort
+	bus           *EventBus
+	gitCheckpoint GitCheckpointPort
+	visuals       *VisualScratchService
+	usage         *UsageService
+	elloHome      string
+	logger        *slog.Logger
+}
+
+// NewService constructs a Service wiring DAL, JSONL v4 Journal, RunScheduler,
+// SessionEventBus, VisualScratchService, and UsageService.
+func NewService(opts Options) (*Service, error) {
+	if opts.DB == nil {
+		return nil, errors.New("session service requires non-nil DBPair")
+	}
+	if opts.JournalStore == nil {
+		return nil, errors.New("session service requires non-nil journal.Store")
+	}
+	bus := opts.Bus
+	if bus == nil {
+		bus = NewEventBus(BusOptions{})
+	}
+	gate := opts.Gate
+	if gate == nil {
+		gate = NewConcurrencyGate(nil, nil)
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	jCoord := NewJournalCoordinator(opts.DB, opts.JournalStore)
+	sched := NewRunScheduler(RunSchedulerOptions{
+		DB:            opts.DB,
+		Journal:       jCoord,
+		Runner:        opts.Runner,
+		Bus:           bus,
+		Gate:          gate,
+		GitCheckpoint: opts.GitCheckpoint,
+		Logger:        logger,
+	})
+	var visuals *VisualScratchService
+	if strings.TrimSpace(opts.ElloHome) != "" {
+		visuals = NewVisualScratchService(opts.ElloHome)
+	}
+	usageSvc := NewUsageService(UsageOptions{
+		DB:               opts.DB,
+		Gate:             gate,
+		AgyQuotaProvider: opts.AgyQuotaProvider,
+	})
+	return &Service{
+		db:            opts.DB,
+		journal:       jCoord,
+		scheduler:     sched,
+		runner:        opts.Runner,
+		bus:           bus,
+		gitCheckpoint: opts.GitCheckpoint,
+		visuals:       visuals,
+		usage:         usageSvc,
+		elloHome:      opts.ElloHome,
+		logger:        logger,
+	}, nil
+}
+
+// Bus returns the single-session SSE event bus.
+func (s *Service) Bus() *EventBus {
+	return s.bus
+}
+
+// Scheduler returns the underlying RunScheduler.
+func (s *Service) Scheduler() *RunScheduler {
+	return s.scheduler
+}
+
+// Journal returns the underlying JournalCoordinator.
+func (s *Service) Journal() *JournalCoordinator {
+	return s.journal
+}
+
+// CreateSession creates a session, initializes its JSONL v4 journal, and
+// supports optional Idempotency-Key deduplication (POST /v1/sessions).
+func (s *Service) CreateSession(ctx context.Context, req CreateRequest, idempotencyKey string) (*Response, error) {
+	if strings.TrimSpace(req.BotID) == "" {
+		return nil, errno.ValidationError.WithMessage("bot_id is required.")
+	}
+	if strings.TrimSpace(idempotencyKey) != "" {
+		hash, err := hashRequestPayload(req)
+		if err != nil {
+			return nil, err
+		}
+		if existing, err := s.db.Idempotency().Lookup(ctx, idempotencyKey, "POST", "/v1/sessions", hash); err != nil {
+			return nil, err
+		} else if existing != nil {
+			var cached Response
+			if uErr := json.Unmarshal([]byte(existing.ResponseJSON), &cached); uErr == nil {
+				return &cached, nil
+			}
+		}
+		resp, err := s.createSessionInner(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		if raw, mErr := json.Marshal(resp); mErr == nil {
+			_, _ = s.db.Idempotency().Save(ctx, &model.IdempotencyKey{
+				IdemKey:      idempotencyKey,
+				Method:       "POST",
+				Route:        "/v1/sessions",
+				RequestHash:  hash,
+				StatusCode:   201,
+				ResponseJSON: string(raw),
+			}, dal.DefaultIdempotencyTTL)
+		}
+		return resp, nil
+	}
+	return s.createSessionInner(ctx, req)
+}
+
+func (s *Service) createSessionInner(ctx context.Context, req CreateRequest) (*Response, error) {
+	bot, err := s.requireBot(ctx, req.BotID)
+	if err != nil {
+		return nil, err
+	}
+	kind := req.SessionKind
+	if kind == "" {
+		kind = KindProject
+	}
+	projectID, wt, err := s.validateSessionScope(ctx, kind, bot.ID, req.ProjectID, req.WorktreeID)
+	if err != nil {
+		return nil, err
+	}
+	harnessID := NormalizeHarnessID(bot.DefaultHarnessID)
+	if req.HarnessID != nil && IsValidHarnessID(string(*req.HarnessID)) {
+		harnessID = *req.HarnessID
+	}
+	ephemeral := kind == KindBtw
+	if req.Ephemeral != nil {
+		ephemeral = *req.Ephemeral
+	}
+	var fastOverride *int64
+	if req.FastOverride != nil {
+		v := boolToInt64(*req.FastOverride)
+		fastOverride = &v
+	}
+
+	now := s.db.NowISO()
+	sid := constants.MustNewPrefixedID(constants.PrefixSession)
+	var wtID *string
+	if wt != nil {
+		id := wt.ID
+		wtID = &id
+	}
+	row := &model.Session{
+		ID:                     sid,
+		SessionKind:            string(kind),
+		BotID:                  bot.ID,
+		ProjectID:              projectID,
+		WorktreeID:             wtID,
+		HarnessID:              string(harnessID),
+		Ephemeral:              boolToInt64(ephemeral),
+		Title:                  strings.TrimSpace(req.Title),
+		ModelOverride:          cloneStringPtr(req.ModelOverride),
+		EffortOverride:         cloneStringPtr(req.EffortOverride),
+		FastOverride:           fastOverride,
+		PermissionModeOverride: cloneStringPtr(req.PermissionModeOverride),
+		ComputerTargetOverride: cloneStringPtr(req.ComputerTargetOverride),
+		Revision:               1,
+		CreatedAt:              now,
+		UpdatedAt:              now,
+	}
+	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if cErr := tx.Session.WithContext(ctx).Create(row); cErr != nil {
+			return nil, fmt.Errorf("create session %q: %w", sid, cErr)
+		}
+		rev := int64(1)
+		return []dal.OutboxEvent{{
+			Entity:   "session",
+			Action:   dal.ChangeActionCreated,
+			EntityID: sid,
+			Scope:    map[string]any{"bot_id": bot.ID, "session_id": sid},
+			Revision: &rev,
+			Patch:    map[string]any{"session_kind": string(kind), "harness_id": string(harnessID)},
+		}}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	cwd := s.resolveSessionCWD(ctx, wtID, bot.ID)
+	effModel := resolveEffectiveModel(req.ModelOverride, bot.DefaultModel)
+	if _, err := s.journal.InitSession(ctx, sid, cwd, bot.Name, effModel, nil, nil); err != nil {
+		return nil, err
+	}
+	return s.GetSession(ctx, sid)
+}
+
+// GetSession loads and hydrates a single session (GET /v1/sessions/{sid}).
+func (s *Service) GetSession(ctx context.Context, sessionID string) (*Response, error) {
+	row, err := s.requireSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	hydrated, err := HydrateSessions(ctx, s.db, []*model.Session{row})
+	if err != nil {
+		return nil, err
+	}
+	return &hydrated[0], nil
+}
+
+// ListSessions lists sessions with filters and keyset cursor pagination (GET /v1/sessions).
+func (s *Service) ListSessions(ctx context.Context, req ListRequest) (*ListResponse, error) {
+	limit, err := clampPageLimit(req.Limit)
+	if err != nil {
+		return nil, err
+	}
+	decodedCursor, err := DecodeSessionCursor(req.Cursor)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.querySessionsPage(ctx, req, decodedCursor, limit)
+	if err != nil {
+		return nil, err
+	}
+	hasMore := len(rows) > limit
+	if hasMore {
+		rows = rows[:limit]
+	}
+	var nextCursor *string
+	if hasMore && len(rows) > 0 {
+		last := rows[len(rows)-1]
+		c := EncodeSessionCursor(last.Pinned, last.UpdatedAt, last.ID)
+		nextCursor = &c
+	}
+	items, err := HydrateSessions(ctx, s.db, rows)
+	if err != nil {
+		return nil, err
+	}
+	return &ListResponse{
+		Items:      items,
+		NextCursor: nextCursor,
+		HasMore:    hasMore,
+	}, nil
+}
+
+// PatchSession updates session metadata with optimistic locking (PATCH /v1/sessions/{sid}).
+func (s *Service) PatchSession(ctx context.Context, sessionID string, req PatchRequest) (*Response, error) {
+	if req.ExpectedRevision < 1 {
+		return nil, errno.ValidationError.WithMessage("expected_revision must be >= 1.")
+	}
+	existing, err := s.requireSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if req.Archived.Set && req.Archived.Value != nil && *req.Archived.Value && existing.SessionKind == string(KindHome) {
+		return nil, errno.Conflict.WithMessage("Bot home session cannot be archived.")
+	}
+	projUpdate, wtUpdate, err := s.resolveWorkspacePatch(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	now := s.db.NowISO()
+	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		live, lErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessionID)).First()
+		if lErr != nil {
+			if errors.Is(lErr, gorm.ErrRecordNotFound) {
+				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Session %q not found.", sessionID))
+			}
+			return nil, fmt.Errorf("reload session %q for patch: %w", sessionID, lErr)
+		}
+		if live.Revision != req.ExpectedRevision {
+			return nil, errno.RevisionConflict.WithMessage(
+				fmt.Sprintf("Session %q revision mismatch: expected %d, current %d.", sessionID, req.ExpectedRevision, live.Revision),
+			)
+		}
+		updates := buildSessionPatchUpdates(req, projUpdate, wtUpdate, live.Revision+1, now)
+		if _, uErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessionID)).Updates(updates); uErr != nil {
+			return nil, fmt.Errorf("update session %q: %w", sessionID, uErr)
+		}
+		rev := live.Revision + 1
+		return []dal.OutboxEvent{{
+			Entity:   "session",
+			Action:   dal.ChangeActionUpdated,
+			EntityID: sessionID,
+			Scope:    map[string]any{"bot_id": live.BotID, "session_id": sessionID},
+			Revision: &rev,
+			Patch:    updates,
+		}}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.GetSession(ctx, sessionID)
+}
+
+// DeleteSession deletes a non-home session while holding its session lock
+// and rejecting deletion when an active run exists (DELETE /v1/sessions/{sid}).
+func (s *Service) DeleteSession(ctx context.Context, sessionID string) error {
+	mu := s.scheduler.SessionLock(sessionID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	existing, err := s.requireSession(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if existing.SessionKind == string(KindHome) {
+		return errno.Conflict.WithMessage("Bot home session cannot be deleted.")
+	}
+	if err := s.scheduler.assertNoActiveRun(ctx, sessionID); err != nil {
+		return err
+	}
+
+	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if _, dErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessionID)).Delete(); dErr != nil {
+			return nil, fmt.Errorf("delete session %q: %w", sessionID, dErr)
+		}
+		return []dal.OutboxEvent{{
+			Entity:   "session",
+			Action:   dal.ChangeActionDeleted,
+			EntityID: sessionID,
+			Scope:    map[string]any{"bot_id": existing.BotID, "session_id": sessionID},
+		}}, nil
+	})
+	if err != nil {
+		return err
+	}
+	s.bus.ClearSession(sessionID)
+	return nil
+}
+
+// ListRecords returns paginated DAG JSONL v4 records via O(k) ReadAt
+// (GET /v1/sessions/{sid}/records).
+func (s *Service) ListRecords(ctx context.Context, sessionID string, req RecordsRequest) (*RecordsResponse, error) {
+	if _, err := s.requireSession(ctx, sessionID); err != nil {
+		return nil, err
+	}
+	limit, err := clampPageLimit(req.Limit)
+	if err != nil {
+		return nil, err
+	}
+	effectiveAfter := req.AfterSeq
+	if effectiveAfter == nil && req.Cursor != "" {
+		effectiveAfter, err = DecodeSeqCursor(req.Cursor)
+		if err != nil {
+			return nil, err
+		}
+	}
+	activeOnly := req.Branch == "" || req.Branch == RecordBranchActive
+	nodes, recs, maxChanged, hasMore, err := s.journal.ReadNodesPage(ctx, sessionID, activeOnly, effectiveAfter, req.BeforeSeq, limit)
+	if err != nil {
+		return nil, err
+	}
+	items := BuildRecordItems(sessionID, nodes, recs, maxChanged)
+	var nextCursor *string
+	if hasMore && len(nodes) > 0 {
+		c := EncodeSeqCursor(nodes[len(nodes)-1].Seq)
+		nextCursor = &c
+	}
+	return &RecordsResponse{
+		Items:      items,
+		NextCursor: nextCursor,
+		HasMore:    hasMore,
+	}, nil
+}
+
+// SendMessage accepts user segments[]/parts[], validates reply_to_node_id,
+// enforces Idempotency-Key replay, and submits to RunScheduler (POST /v1/sessions/{sid}/messages).
+func (s *Service) SendMessage(
+	ctx context.Context,
+	sessionID string,
+	req MessageIngressRequest,
+	idempotencyKey string,
+) (*MessageIngressResponse, error) {
+	route := "/v1/sessions/" + sessionID + "/messages"
+	if strings.TrimSpace(idempotencyKey) != "" {
+		hash, err := hashRequestPayload(req)
+		if err != nil {
+			return nil, err
+		}
+		if existing, err := s.db.Idempotency().Lookup(ctx, idempotencyKey, "POST", route, hash); err != nil {
+			return nil, err
+		} else if existing != nil {
+			var cached MessageIngressResponse
+			if uErr := json.Unmarshal([]byte(existing.ResponseJSON), &cached); uErr == nil {
+				cached.Replayed = true
+				return &cached, nil
+			}
+		}
+		resp, err := s.sendMessageInner(ctx, sessionID, req)
+		if err != nil {
+			return nil, err
+		}
+		if raw, mErr := json.Marshal(resp); mErr == nil {
+			_, _ = s.db.Idempotency().Save(ctx, &model.IdempotencyKey{
+				IdemKey:      idempotencyKey,
+				Method:       "POST",
+				Route:        route,
+				RequestHash:  hash,
+				StatusCode:   202,
+				ResponseJSON: string(raw),
+			}, dal.DefaultIdempotencyTTL)
+		}
+		return resp, nil
+	}
+	return s.sendMessageInner(ctx, sessionID, req)
+}
+
+func (s *Service) sendMessageInner(ctx context.Context, sessionID string, req MessageIngressRequest) (*MessageIngressResponse, error) {
+	sessRow, err := s.requireSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if req.ReplyToNodeID != nil && strings.TrimSpace(*req.ReplyToNodeID) != "" {
+		if err := s.verifyNodeBelongsToSession(ctx, sessionID, *req.ReplyToNodeID); err != nil {
+			return nil, err
+		}
+	}
+	compiled, err := CompileMessagePayload(ctx, s.db, sessRow, req.Segments, req.Parts)
+	if err != nil {
+		return nil, err
+	}
+	inputID := constants.MustNewPrefixedID("inp_")
+	botIDs := make([]string, 0, len(compiled.MentionedBots))
+	for _, m := range compiled.MentionedBots {
+		botIDs = append(botIDs, m.BotID)
+	}
+	runInput := RunInputItem{
+		InputID:         inputID,
+		Text:            compiled.FullText,
+		Parts:           compiled.Parts,
+		Segments:        compiled.SerializedSegments,
+		MentionedBotIDs: botIDs,
+		ReplyToNodeID:   cloneStringPtr(req.ReplyToNodeID),
+		SourceKind:      "app",
+	}
+	mode := req.DeliveryMode
+	if mode == "" {
+		mode = DeliveryAuto
+	}
+	sub, err := s.scheduler.SubmitMessage(ctx, sessionID, runInput, mode, "user", nil)
+	if err != nil {
+		return nil, err
+	}
+	return &MessageIngressResponse{
+		SessionID:     sessionID,
+		Disposition:   sub.Disposition,
+		DeliveryMode:  sub.DeliveryMode,
+		InputID:       inputID,
+		RunID:         sub.RunID,
+		NodeID:        sub.NodeID,
+		QueueItemID:   sub.QueueItemID,
+		RenderedText:  compiled.RenderedText,
+		MentionedBots: compiled.MentionedBots,
+		FileMentions:  compiled.FileMentions,
+		ChatMentions:  compiled.ChatMentions,
+		Commands:      compiled.Commands,
+		Skills:        compiled.Skills,
+		Replayed:      false,
+	}, nil
+}
+
+// ListQueue lists pending Steer/Queue entries (GET /v1/sessions/{sid}/queue).
+func (s *Service) ListQueue(ctx context.Context, sessionID string) (*QueueListResponse, error) {
+	rows, err := s.scheduler.ListQueue(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]QueueItemResponse, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, FormatQueueItemResponse(r))
+	}
+	return &QueueListResponse{Items: items}, nil
+}
+
+// PatchQueueItem edits a queued item's content or delivery mode (PATCH /v1/sessions/{sid}/queue/{qid}).
+func (s *Service) PatchQueueItem(ctx context.Context, sessionID, queueItemID string, req QueueItemPatchRequest) (*QueueItemResponse, error) {
+	sessRow, err := s.requireSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	var compiledInput *RunInputItem
+	if len(req.Segments) > 0 || len(req.Parts) > 0 {
+		compiled, cErr := CompileMessagePayload(ctx, s.db, sessRow, req.Segments, req.Parts)
+		if cErr != nil {
+			return nil, cErr
+		}
+		botIDs := make([]string, 0, len(compiled.MentionedBots))
+		for _, m := range compiled.MentionedBots {
+			botIDs = append(botIDs, m.BotID)
+		}
+		compiledInput = &RunInputItem{
+			InputID:         constants.MustNewPrefixedID("inp_"),
+			Text:            compiled.FullText,
+			Parts:           compiled.Parts,
+			Segments:        compiled.SerializedSegments,
+			MentionedBotIDs: botIDs,
+			SourceKind:      "app",
+		}
+	}
+	updated, err := s.scheduler.UpdateQueueItem(ctx, sessionID, queueItemID, compiledInput, req.DeliveryMode)
+	if err != nil {
+		return nil, err
+	}
+	resp := FormatQueueItemResponse(updated)
+	return &resp, nil
+}
+
+// DeleteQueueItem cancels a queued message (DELETE /v1/sessions/{sid}/queue/{qid}).
+func (s *Service) DeleteQueueItem(ctx context.Context, sessionID, queueItemID string) error {
+	_, err := s.scheduler.DeleteQueueItem(ctx, sessionID, queueItemID)
+	return err
+}
+
+// PromoteQueueItem promotes a queued item to front and tries live steer / immediate run
+// (POST /v1/sessions/{sid}/queue/{qid}/promote).
+func (s *Service) PromoteQueueItem(ctx context.Context, sessionID, queueItemID string) (*QueueItemResponse, error) {
+	promoted, err := s.scheduler.PromoteQueueItem(ctx, sessionID, queueItemID)
+	if err != nil {
+		return nil, err
+	}
+	resp := FormatQueueItemResponse(promoted)
+	return &resp, nil
+}
+
+// StopSession stops the session's active run (POST /v1/sessions/{sid}/stop).
+func (s *Service) StopSession(ctx context.Context, sessionID string) (*StopSessionResponse, error) {
+	runRow, err := s.scheduler.StopSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if runRow == nil {
+		return &StopSessionResponse{SessionID: sessionID, Stopped: false}, nil
+	}
+	st := RunStatus(runRow.Status)
+	return &StopSessionResponse{
+		SessionID: sessionID,
+		RunID:     &runRow.ID,
+		Status:    &st,
+		Stopped:   true,
+	}, nil
+}
+
+// CancelSession aliases StopSession (POST /v1/sessions/{sid}/cancel).
+func (s *Service) CancelSession(ctx context.Context, sessionID string) (*StopSessionResponse, error) {
+	return s.StopSession(ctx, sessionID)
+}
+
+// ResumeSession resumes an interrupted session (POST /v1/sessions/{sid}/resume).
+func (s *Service) ResumeSession(ctx context.Context, sessionID string, req ResumeSessionRequest) (*ResumeSessionResponse, error) {
+	runRow, err := s.scheduler.ResumeSession(ctx, sessionID, req)
+	if err != nil {
+		return nil, err
+	}
+	updated, err := s.requireSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return &ResumeSessionResponse{
+		SessionID:     sessionID,
+		RunID:         runRow.ID,
+		Status:        RunStatus(runRow.Status),
+		ModelOverride: cloneStringPtr(updated.ModelOverride),
+	}, nil
+}
+
+// CompactSession writes a DAG v4 compaction checkpoint and updates context token
+// watermarks (POST /v1/sessions/{sid}/compact).
+func (s *Service) CompactSession(ctx context.Context, sessionID string, req CompactSessionRequest) (*CompactSessionResponse, error) {
+	mu := s.scheduler.SessionLock(sessionID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	sessRow, err := s.requireSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.scheduler.assertNoActiveRun(ctx, sessionID); err != nil {
+		return nil, err
+	}
+	harnessID := NormalizeHarnessID(sessRow.HarnessID)
+	itemRecs, estTokens, err := s.loadActiveItemRecords(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	tokensBefore := max(sessRow.ContextTokens, estTokens)
+	if len(itemRecs) == 0 {
+		return &CompactSessionResponse{
+			SessionID:    sessionID,
+			HarnessID:    harnessID,
+			Compacted:    false,
+			TokensBefore: tokensBefore,
+			TokensAfter:  tokensBefore,
+			Revision:     sessRow.Revision,
+		}, nil
+	}
+
+	summary := buildCompactionSummaryText(sessionID, itemRecs, req.Instructions)
+	lastItem := itemRecs[len(itemRecs)-1]
+	cpNode, err := s.journal.AppendCompaction(ctx, sessionID, summary, lastItem.NodeID, tokensBefore)
+	if err != nil {
+		return nil, err
+	}
+	tokensAfter := min(tokensBefore, max(int64(1), int64((len(summary)+3)/4))+int64((len(lastItem.Data)+3)/4))
+	newRev, err := s.commitCompactionTx(ctx, sessionID, cpNode.NodeID, tokensBefore, tokensAfter)
+	if err != nil {
+		return nil, err
+	}
+	return &CompactSessionResponse{
+		SessionID:        sessionID,
+		HarnessID:        harnessID,
+		Compacted:        true,
+		TokensBefore:     tokensBefore,
+		TokensAfter:      tokensAfter,
+		SavedTokens:      max(int64(0), tokensBefore-tokensAfter),
+		CheckpointNodeID: &cpNode.NodeID,
+		SummaryPreview:   truncateRunes(summary, 280),
+		Revision:         newRev,
+	}, nil
+}
+
+func (s *Service) loadActiveItemRecords(ctx context.Context, sessionID string) ([]*journal.Record, int64, error) {
+	_, recs, err := s.journal.ReadActiveRecords(ctx, sessionID)
+	if err != nil {
+		return nil, 0, err
+	}
+	itemRecs := make([]*journal.Record, 0, len(recs))
+	var estTokens int64
+	for _, r := range recs {
+		if r != nil && r.Kind == journal.KindItem {
+			itemRecs = append(itemRecs, r)
+			estTokens += int64((len(r.Data) + 3) / 4)
+		}
+	}
+	return itemRecs, estTokens, nil
+}
+
+func buildCompactionSummaryText(sessionID string, itemRecs []*journal.Record, instructions *string) string {
+	summary := CompileHandoffPack(HandoffPackInput{
+		Strategy:        HandoffLatestStatus,
+		SourceSessionID: sessionID,
+		Records:         itemRecs,
+	})
+	if instructions != nil && strings.TrimSpace(*instructions) != "" {
+		return fmt.Sprintf("Compaction focus: %s\n\n%s", strings.TrimSpace(*instructions), summary)
+	}
+	return summary
+}
+
+func (s *Service) commitCompactionTx(ctx context.Context, sessionID, checkpointNodeID string, tokensBefore, tokensAfter int64) (int64, error) {
+	now := s.db.NowISO()
+	var newRev int64
+	err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		live, lErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessionID)).First()
+		if lErr != nil {
+			return nil, fmt.Errorf("reload session %q for compaction: %w", sessionID, lErr)
+		}
+		newRev = live.Revision + 1
+		if _, uErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessionID)).Updates(map[string]any{
+			"context_prev_tokens": tokensBefore,
+			"context_tokens":      tokensAfter,
+			"revision":            newRev,
+			"updated_at":          now,
+		}); uErr != nil {
+			return nil, fmt.Errorf("update session %q context after compaction: %w", sessionID, uErr)
+		}
+		return []dal.OutboxEvent{{
+			Entity:   "session",
+			Action:   dal.ChangeActionUpdated,
+			EntityID: sessionID,
+			Scope:    map[string]any{"bot_id": live.BotID, "session_id": sessionID},
+			Revision: &newRev,
+			Patch: map[string]any{
+				"context_tokens":      tokensAfter,
+				"context_prev_tokens": tokensBefore,
+				"checkpoint_node_id":  checkpointNodeID,
+			},
+		}}, nil
+	})
+	return newRev, err
+}
+
+// StreamSession verifies session existence and streams SSE frames with 15s
+// heartbeat and Last-Event-ID replay/resync (GET /v1/sessions/{sid}/stream).
+func (s *Service) StreamSession(
+	ctx context.Context,
+	sessionID, lastEventID string,
+	writeFrame func(frame string) error,
+) error {
+	if _, err := s.requireSession(ctx, sessionID); err != nil {
+		return err
+	}
+	if s.bus == nil {
+		return errno.ServiceUnavailable.WithMessage("Session event bus is not configured.")
+	}
+	return s.bus.StreamSSE(ctx, sessionID, lastEventID, writeFrame)
+}
+
+// GetSessionVisual reads an os.Root-confined visual HTML file for sessionID
+// (GET /v1/sessions/{sid}/visuals/{filename}).
+func (s *Service) GetSessionVisual(ctx context.Context, sessionID, filename string) (*VisualResponse, error) {
+	sessRow, err := s.requireSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if s.visuals == nil {
+		return nil, errno.ServiceUnavailable.WithMessage("Visual scratch service is not configured.")
+	}
+	roots := s.resolveSessionWorkspaceRoots(ctx, sessRow)
+	return s.visuals.ReadVisualHTML(sessionID, filename, roots)
+}
+
+// GetSessionVisualImage safely reads a magic-byte-verified image referenced
+// by a visual card (GET /v1/sessions/{sid}/visuals/image).
+func (s *Service) GetSessionVisualImage(ctx context.Context, sessionID, rawPath string) (*SafeImageReadResult, error) {
+	sessRow, err := s.requireSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if s.visuals == nil {
+		return nil, errno.ServiceUnavailable.WithMessage("Visual scratch service is not configured.")
+	}
+	roots := s.resolveSessionWorkspaceRoots(ctx, sessRow)
+	return s.visuals.ReadVisualImage(sessionID, rawPath, roots)
+}
+
+// GetUsage aggregates FinOps token/cost/heatmap/limit metrics (GET /v1/usage).
+func (s *Service) GetUsage(ctx context.Context, q UsageQuery) (*UsageReportResponse, error) {
+	return s.usage.GetUsage(ctx, q)
+}
+
+func (s *Service) resolveSessionWorkspaceRoots(ctx context.Context, sessRow *model.Session) []string {
+	var roots []string
+	if sessRow.WorktreeID != nil && *sessRow.WorktreeID != "" {
+		if wt, err := s.db.ReaderQuery.Worktree.WithContext(ctx).Where(s.db.ReaderQuery.Worktree.ID.Eq(*sessRow.WorktreeID)).First(); err == nil && wt.Path != "" {
+			roots = append(roots, wt.Path)
+		}
+	}
+	if sessRow.ProjectID != nil && *sessRow.ProjectID != "" {
+		if p, err := s.db.ReaderQuery.Project.WithContext(ctx).Where(s.db.ReaderQuery.Project.ID.Eq(*sessRow.ProjectID)).First(); err == nil && p.RootPath != "" {
+			roots = append(roots, p.RootPath)
+		}
+	}
+	return roots
+}
+
+func (s *Service) querySessionsPage(
+	ctx context.Context,
+	req ListRequest,
+	cursor *Cursor,
+	limit int,
+) ([]*model.Session, error) {
+	db := s.db.ReaderDB.WithContext(ctx).Model(&model.Session{})
+	if req.BotID != "" {
+		db = db.Where("bot_id = ?", req.BotID)
+	}
+	if req.ProjectID != "" {
+		db = db.Where("project_id = ?", req.ProjectID)
+	}
+	if req.WorktreeID != "" {
+		db = db.Where("worktree_id = ?", req.WorktreeID)
+	}
+	if req.SessionKind != "" {
+		db = db.Where("session_kind = ?", string(req.SessionKind))
+	} else if !req.IncludeHome {
+		db = db.Where("session_kind != ?", string(KindHome))
+	}
+	if !req.IncludeEphemeral {
+		db = db.Where("ephemeral = 0")
+	}
+	if !req.IncludeArchived {
+		db = db.Where("archived_at IS NULL")
+	}
+	if req.UnreadOnly {
+		db = db.Where("latest_seq > last_read_seq")
+	}
+	if q := strings.TrimSpace(req.Query); q != "" {
+		like := "%" + strings.ToLower(q) + "%"
+		db = db.Where("LOWER(title) LIKE ?", like)
+	}
+	if cursor != nil {
+		db = db.Where(
+			"(pinned < ?) OR (pinned = ? AND updated_at < ?) OR (pinned = ? AND updated_at = ? AND id < ?)",
+			cursor.Pinned, cursor.Pinned, cursor.UpdatedAt, cursor.Pinned, cursor.UpdatedAt, cursor.ID,
+		)
+	}
+	var rows []*model.Session
+	if err := db.Order("pinned DESC, updated_at DESC, id DESC").Limit(limit + 1).Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list sessions: %w", err)
+	}
+	return rows, nil
+}
+
+func (s *Service) validateSessionScope(
+	ctx context.Context,
+	kind Kind,
+	botID string,
+	projectID, worktreeID *string,
+) (*string, *model.Worktree, error) {
+	if kind == KindHome {
+		return nil, nil, s.validateHomeScope(ctx, botID, projectID, worktreeID)
+	}
+	resolvedProject, wt, err := s.resolveWorktreeScope(ctx, projectID, worktreeID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := s.ensureProjectExists(ctx, resolvedProject); err != nil {
+		return nil, nil, err
+	}
+	return resolvedProject, wt, nil
+}
+
+func (s *Service) validateHomeScope(ctx context.Context, botID string, projectID, worktreeID *string) error {
+	if (projectID != nil && *projectID != "") || (worktreeID != nil && *worktreeID != "") {
+		return errno.InvalidRequest.WithMessage("Home session must not bind a project_id or worktree_id.")
+	}
+	sess := s.db.ReaderQuery.Session
+	existing, err := sess.WithContext(ctx).
+		Where(sess.BotID.Eq(botID), sess.SessionKind.Eq(string(KindHome)), sess.ArchivedAt.IsNull()).
+		First()
+	if err == nil && existing != nil {
+		return errno.Conflict.WithMessage(fmt.Sprintf("Bot %q already has an active home session %q.", botID, existing.ID))
+	}
+	return nil
+}
+
+func (s *Service) resolveWorktreeScope(ctx context.Context, projectID, worktreeID *string) (*string, *model.Worktree, error) {
+	resolvedProject := cloneStringPtr(projectID)
+	if worktreeID == nil || *worktreeID == "" {
+		return resolvedProject, nil, nil
+	}
+	row, err := s.db.ReaderQuery.Worktree.WithContext(ctx).Where(s.db.ReaderQuery.Worktree.ID.Eq(*worktreeID)).First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Worktree %q not found.", *worktreeID))
+		}
+		return nil, nil, fmt.Errorf("load worktree %q: %w", *worktreeID, err)
+	}
+	if resolvedProject != nil && *resolvedProject != "" && row.ProjectID != *resolvedProject {
+		return nil, nil, errno.InvalidRequest.WithMessage(
+			fmt.Sprintf("Worktree %q does not belong to project %q.", *worktreeID, *resolvedProject),
+		)
+	}
+	pid := row.ProjectID
+	return &pid, row, nil
+}
+
+func (s *Service) ensureProjectExists(ctx context.Context, projectID *string) error {
+	if projectID == nil || *projectID == "" {
+		return nil
+	}
+	if _, err := s.db.ReaderQuery.Project.WithContext(ctx).Where(s.db.ReaderQuery.Project.ID.Eq(*projectID)).First(); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Project %q not found.", *projectID))
+		}
+		return fmt.Errorf("load project %q: %w", *projectID, err)
+	}
+	return nil
+}
+
+func (s *Service) resolveWorkspacePatch(
+	ctx context.Context,
+	req PatchRequest,
+) (OptionalField[string], OptionalField[string], error) {
+	proj := req.ProjectID
+	wt := req.WorktreeID
+	if wt.Set && wt.Value != nil && *wt.Value != "" {
+		row, err := s.db.ReaderQuery.Worktree.WithContext(ctx).Where(s.db.ReaderQuery.Worktree.ID.Eq(*wt.Value)).First()
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return proj, wt, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Worktree %q not found.", *wt.Value))
+			}
+			return proj, wt, fmt.Errorf("load worktree %q: %w", *wt.Value, err)
+		}
+		if !proj.Set || proj.Value == nil {
+			pid := row.ProjectID
+			proj = OptionalField[string]{Set: true, Value: &pid}
+		} else if *proj.Value != row.ProjectID {
+			return proj, wt, errno.InvalidRequest.WithMessage(
+				fmt.Sprintf("Worktree %q does not belong to project %q.", *wt.Value, *proj.Value),
+			)
+		}
+	} else if proj.Set && proj.Value == nil && !wt.Set {
+		wt = OptionalField[string]{Set: true, Value: nil}
+	}
+	if proj.Set {
+		if err := s.ensureProjectExists(ctx, proj.Value); err != nil {
+			return proj, wt, err
+		}
+	}
+	return proj, wt, nil
+}
+
+func buildSessionPatchUpdates(
+	req PatchRequest,
+	proj, wt OptionalField[string],
+	nextRev int64,
+	now string,
+) map[string]any {
+	updates := map[string]any{
+		"revision":   nextRev,
+		"updated_at": now,
+	}
+	applyMetadataPatchUpdates(updates, req, proj, wt, now)
+	applyOverridePatchUpdates(updates, req)
+	return updates
+}
+
+func applyMetadataPatchUpdates(updates map[string]any, req PatchRequest, proj, wt OptionalField[string], now string) {
+	if req.Title.Set && req.Title.Value != nil {
+		updates["title"] = strings.TrimSpace(*req.Title.Value)
+	}
+	if proj.Set {
+		updates["project_id"] = proj.Value
+	}
+	if wt.Set {
+		updates["worktree_id"] = wt.Value
+	}
+	if req.Pinned.Set && req.Pinned.Value != nil {
+		updates["pinned"] = boolToInt64(*req.Pinned.Value)
+	}
+	if req.Muted.Set && req.Muted.Value != nil {
+		updates["muted"] = boolToInt64(*req.Muted.Value)
+	}
+	if req.Archived.Set {
+		if req.Archived.Value != nil && *req.Archived.Value {
+			updates["archived_at"] = now
+		} else {
+			updates["archived_at"] = nil
+		}
+	}
+	if req.MarkReadSeq.Set && req.MarkReadSeq.Value != nil {
+		updates["last_read_seq"] = *req.MarkReadSeq.Value
+	}
+}
+
+func applyOverridePatchUpdates(updates map[string]any, req PatchRequest) {
+	if req.ModelOverride.Set {
+		updates["model_override"] = req.ModelOverride.Value
+	}
+	if req.EffortOverride.Set {
+		updates["effort_override"] = req.EffortOverride.Value
+	}
+	if req.FastOverride.Set {
+		if req.FastOverride.Value != nil {
+			updates["fast_override"] = boolToInt64(*req.FastOverride.Value)
+		} else {
+			updates["fast_override"] = nil
+		}
+	}
+	if req.PermissionModeOverride.Set {
+		updates["permission_mode_override"] = req.PermissionModeOverride.Value
+	}
+	if req.ComputerTargetOverride.Set {
+		updates["computer_target_override"] = req.ComputerTargetOverride.Value
+	}
+}
+
+func (s *Service) requireSession(ctx context.Context, sessionID string) (*model.Session, error) {
+	return s.scheduler.requireSession(ctx, sessionID)
+}
+
+func (s *Service) requireBot(ctx context.Context, botID string) (*model.Bot, error) {
+	row, err := s.db.ReaderQuery.Bot.WithContext(ctx).Where(s.db.ReaderQuery.Bot.ID.Eq(botID)).First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q not found.", botID))
+		}
+		return nil, fmt.Errorf("load bot %q: %w", botID, err)
+	}
+	return row, nil
+}
+
+func clampPageLimit(limit int) (int, error) {
+	if limit == 0 {
+		return defaultPageLimit, nil
+	}
+	if limit < 1 || limit > maxPageLimit {
+		return 0, errno.InvalidParameter.WithMessage(fmt.Sprintf("Pagination limit must be between 1 and %d.", maxPageLimit))
+	}
+	return limit, nil
+}
+
+func hashRequestPayload(v any) (string, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "", fmt.Errorf("marshal payload for idempotency hash: %w", err)
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
