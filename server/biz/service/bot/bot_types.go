@@ -156,6 +156,7 @@ type UpdateBotInput struct {
 type ListBotsOptions struct {
 	IncludeArchived bool
 	IncludePaused   *bool
+	FolderID        *string
 	Cursor          string
 	Limit           int
 }

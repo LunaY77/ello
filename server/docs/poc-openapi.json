@@ -1,6 +1,69 @@
 {
   "components": {
     "schemas": {
+      "ActiveRunSummary": {
+        "description": "ActiveRunSummary describes a currently running run on a session.",
+        "properties": {
+          "run_id": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AddWorkItemCommentRequest": {
+        "description": "AddWorkItemCommentRequest appends a comment to a work item.",
+        "properties": {
+          "attachments": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "author_bot_id": {
+            "type": "string"
+          },
+          "author_kind": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AddWorkItemDependencyRequest": {
+        "description": "AddWorkItemDependencyRequest adds a directed dependency edge.",
+        "properties": {
+          "depends_on_item_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AddWorkItemLinkRequest": {
+        "description": "AddWorkItemLinkRequest binds an external resource, session, or inbox card to a work item.",
+        "properties": {
+          "inbox_item_id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "link_kind": {
+            "type": "string"
+          },
+          "target_ref": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "AppSettingsPatchRequest": {
         "description": "AppSettingsPatchRequest atomically updates global preferences using expected_revision.",
         "properties": {
@@ -352,6 +415,173 @@
         },
         "type": "object"
       },
+      "BotActionRequest": {
+        "description": "BotActionRequest carries an optional expected_revision for pause/resume/mute/unmute.",
+        "properties": {
+          "expected_revision": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "BotDetailView": {
+        "description": "BotDetailView extends BotView with lightweight memory statistics.",
+        "properties": {
+          "allowed_skills": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "archived_at": {
+            "type": "string"
+          },
+          "avatar_ref": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          },
+          "computer_target": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "default_effort": {
+            "type": "string"
+          },
+          "default_fast": {
+            "type": "boolean"
+          },
+          "default_harness_id": {
+            "type": "string"
+          },
+          "default_model": {
+            "type": "string"
+          },
+          "default_permission_mode": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "fallback_model": {
+            "type": "string"
+          },
+          "folder_id": {
+            "type": "string"
+          },
+          "folder_position": {
+            "type": "string"
+          },
+          "home_session_id": {
+            "type": "string"
+          },
+          "icon": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "mem_tidy_config": {
+            "$ref": "#/components/schemas/BotMemoryTidyConfig"
+          },
+          "memory_stats": {
+            "$ref": "#/components/schemas/MemoryStats"
+          },
+          "muted": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "notify_prefs": {
+            "$ref": "#/components/schemas/BotNotifyPrefs"
+          },
+          "patrol_config": {
+            "$ref": "#/components/schemas/BotPatrolConfig"
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "project_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/BotProjectGrant"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "runtime_summary": {
+            "$ref": "#/components/schemas/BotRuntimeSummary"
+          },
+          "soul_revision": {
+            "type": "string"
+          },
+          "tools_config": {
+            "$ref": "#/components/schemas/BotToolsConfig"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "who_can_ask": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "BotEmptyResponse": {
+        "description": "BotEmptyResponse represents an empty HTTP 204 No Content or binary-stream response.",
+        "properties": {},
+        "type": "object"
+      },
+      "BotFolderItem": {
+        "description": "BotFolderItem represents a single-level sidebar Bot folder returned by /v1/bot-folders*.",
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "position": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "BotFolderListResponse": {
+        "description": "BotFolderListResponse returns all sidebar Bot folders.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BotFolderItem"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "BotFolderView": {
         "description": "BotFolderView is a read-only Bot sidebar folder summary.",
         "properties": {
@@ -378,20 +608,266 @@
         },
         "type": "object"
       },
-      "BotSummary": {
-        "description": "BotSummary represents a single Bot control-plane resource returned to clients.",
+      "BotMemoryListView": {
+        "description": "BotMemoryListView is returned by GET /v1/bots/{bot_id}/memory.",
         "properties": {
+          "bot_id": {
+            "type": "string"
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "inferred_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MemoryTopicItem"
+            },
+            "type": "array"
+          },
+          "latest_tidy_run": {
+            "$ref": "#/components/schemas/MemoryTidyRunView"
+          },
+          "next_cursor": {
+            "type": "string"
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/components/schemas/MemoryProblemItem"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "BotMemoryTidyConfig": {
+        "description": "BotMemoryTidyConfig defines automated memory tidy scheduling settings.",
+        "properties": {
+          "cron": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "stale_days": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "BotNotifyPrefs": {
+        "description": "BotNotifyPrefs configures system notification preferences for a Bot.",
+        "properties": {
+          "ask": {
+            "type": "boolean"
+          },
+          "done": {
+            "type": "boolean"
+          },
+          "fail": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "BotPage": {
+        "description": "BotPage returns a cursor-paginated slice of Bots.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BotView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "BotPatrolConfig": {
+        "description": "BotPatrolConfig defines scheduled patrol settings for a Bot.",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "every_sec": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "precheck_cmd": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "BotProjectGrant": {
+        "description": "BotProjectGrant represents a Bot's authorized access grant on a Project.",
+        "properties": {
+          "access_role": {
+            "type": "string"
+          },
+          "bot_id": {
+            "type": "string"
+          },
           "created_at": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "BotProjectListResponse": {
+        "description": "BotProjectListResponse returns the list of Project grants for a Bot.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BotProjectGrant"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "BotRuntimeSummary": {
+        "description": "BotRuntimeSummary contains read-only runtime counts hydrated for a Bot.",
+        "properties": {
+          "active_run_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "last_active_at": {
+            "type": "string"
+          },
+          "next_scheduled_at": {
+            "type": "string"
+          },
+          "pending_inbox_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "unread_session_count": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "BotToolsConfig": {
+        "description": "BotToolsConfig defines per-Bot tool capability toggles.",
+        "properties": {
+          "browser": {
+            "type": "boolean"
+          },
+          "computer_use": {
+            "type": "boolean"
+          },
+          "terminal": {
+            "type": "boolean"
+          },
+          "web": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "BotView": {
+        "description": "BotView is the canonical read-only projection of a Bot control-plane resource.",
+        "properties": {
+          "allowed_skills": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "archived_at": {
+            "type": "string"
+          },
+          "avatar_ref": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          },
+          "computer_target": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "default_effort": {
+            "type": "string"
+          },
+          "default_fast": {
+            "type": "boolean"
+          },
+          "default_harness_id": {
+            "type": "string"
+          },
+          "default_model": {
+            "type": "string"
+          },
+          "default_permission_mode": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "fallback_model": {
             "type": "string"
           },
           "folder_id": {
             "type": "string"
           },
+          "folder_position": {
+            "type": "string"
+          },
+          "home_session_id": {
+            "type": "string"
+          },
+          "icon": {
+            "type": "string"
+          },
           "id": {
             "type": "string"
           },
+          "mem_tidy_config": {
+            "$ref": "#/components/schemas/BotMemoryTidyConfig"
+          },
+          "muted": {
+            "type": "boolean"
+          },
           "name": {
             "type": "string"
+          },
+          "notify_prefs": {
+            "$ref": "#/components/schemas/BotNotifyPrefs"
+          },
+          "patrol_config": {
+            "$ref": "#/components/schemas/BotPatrolConfig"
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "project_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/BotProjectGrant"
+            },
+            "type": "array"
           },
           "revision": {
             "type": "string"
@@ -399,7 +875,19 @@
           "role": {
             "type": "string"
           },
+          "runtime_summary": {
+            "$ref": "#/components/schemas/BotRuntimeSummary"
+          },
+          "soul_revision": {
+            "type": "string"
+          },
+          "tools_config": {
+            "$ref": "#/components/schemas/BotToolsConfig"
+          },
           "updated_at": {
+            "type": "string"
+          },
+          "who_can_ask": {
             "type": "string"
           }
         },
@@ -511,26 +999,107 @@
         },
         "type": "object"
       },
-      "CreateBotRequest": {
-        "description": "CreateBotRequest defines the fields required to create a new Bot.",
+      "CreateBotFolderInput": {
+        "description": "CreateBotFolderInput creates a Bot folder with optional position and member bots.",
         "properties": {
-          "folder_id": {
-            "type": "string"
+          "bot_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "name": {
             "type": "string"
           },
-          "role": {
+          "position": {
             "type": "string"
           }
         },
         "type": "object"
       },
-      "CreateBotResponse": {
-        "description": "CreateBotResponse returns the newly created Bot summary.",
+      "CreateBotRequest": {
+        "description": "CreateBotRequest defines the fields accepted by POST /v1/bots.",
         "properties": {
-          "bot": {
-            "$ref": "#/components/schemas/BotSummary"
+          "allowed_skills": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "avatar_ref": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          },
+          "computer_target": {
+            "type": "string"
+          },
+          "default_effort": {
+            "type": "string"
+          },
+          "default_fast": {
+            "type": "boolean"
+          },
+          "default_harness_id": {
+            "type": "string"
+          },
+          "default_model": {
+            "type": "string"
+          },
+          "default_permission_mode": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "fallback_model": {
+            "type": "string"
+          },
+          "folder_id": {
+            "type": "string"
+          },
+          "folder_position": {
+            "type": "string"
+          },
+          "icon": {
+            "type": "string"
+          },
+          "initial_soul": {
+            "type": "string"
+          },
+          "mem_tidy_config": {
+            "$ref": "#/components/schemas/BotMemoryTidyConfig"
+          },
+          "muted": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "notify_prefs": {
+            "$ref": "#/components/schemas/BotNotifyPrefs"
+          },
+          "patrol_config": {
+            "$ref": "#/components/schemas/BotPatrolConfig"
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "project_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "role": {
+            "type": "string"
+          },
+          "tools_config": {
+            "$ref": "#/components/schemas/BotToolsConfig"
+          },
+          "who_can_ask": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -550,6 +1119,105 @@
           "ttl_seconds": {
             "format": "int32",
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "CreateWorkItemRequest": {
+        "description": "CreateWorkItemRequest creates a new work item.",
+        "properties": {
+          "depends_on_item_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": {
+            "type": "string"
+          },
+          "done_means": {
+            "type": "string"
+          },
+          "origin_bot_id": {
+            "type": "string"
+          },
+          "owner_bot_id": {
+            "type": "string"
+          },
+          "parent_item_id": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "swarm_task_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "waiting_note": {
+            "type": "string"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DeleteBotResult": {
+        "description": "DeleteBotResult summarizes soft archival, hard reassignment, or orphan archival.",
+        "properties": {
+          "archived_at": {
+            "type": "string"
+          },
+          "archived_session_count": {
+            "type": "string"
+          },
+          "bot_archived": {
+            "type": "boolean"
+          },
+          "bot_id": {
+            "type": "string"
+          },
+          "hard_deleted": {
+            "type": "boolean"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "orphan_archived": {
+            "type": "boolean"
+          },
+          "reassign_to_bot_id": {
+            "type": "string"
+          },
+          "reassigned_connector_count": {
+            "type": "string"
+          },
+          "reassigned_project_count": {
+            "type": "string"
+          },
+          "reassigned_run_count": {
+            "type": "string"
+          },
+          "reassigned_session_count": {
+            "type": "string"
+          },
+          "reassigned_workflow_count": {
+            "type": "string"
+          },
+          "reassigned_worktree_count": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -760,15 +1428,6 @@
       "EmptyResponse": {
         "description": "EmptyResponse represents an empty HTTP 204 No Content response.",
         "properties": {},
-        "type": "object"
-      },
-      "GetBotResponse": {
-        "description": "GetBotResponse returns a single Bot summary.",
-        "properties": {
-          "bot": {
-            "$ref": "#/components/schemas/BotSummary"
-          }
-        },
         "type": "object"
       },
       "GitCheckpointCreateRequest": {
@@ -1039,6 +1698,59 @@
         },
         "type": "object"
       },
+      "GitHubLinkSnapshotView": {
+        "description": "GitHubLinkSnapshotView is a read-only PR/Issue status snapshot attached to work items/links.",
+        "properties": {
+          "base_branch": {
+            "type": "string"
+          },
+          "ci_status": {
+            "type": "string"
+          },
+          "ci_summary": {
+            "type": "string"
+          },
+          "head_sha": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "mergeable": {
+            "type": "string"
+          },
+          "number": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "synced_at": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "unresolved_threads": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "GitHunkPatchRequest": {
         "description": "GitHunkPatchRequest carries a unified diff patch for hunk stage/unstage/discard.",
         "properties": {
@@ -1288,6 +2000,15 @@
         },
         "type": "object"
       },
+      "GrantBotProjectRequest": {
+        "description": "GrantBotProjectRequest grants or updates a Bot's access_role on project_id.",
+        "properties": {
+          "access_role": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "HealthResponse": {
         "description": "HealthResponse is returned by GET /v1/health.",
         "properties": {
@@ -1327,6 +2048,135 @@
         },
         "type": "object"
       },
+      "HomeSessionResetRequest": {
+        "description": "HomeSessionResetRequest resets a Bot's Home Chat atomically.",
+        "properties": {
+          "expected_revision": {
+            "type": "string"
+          },
+          "force_stop": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "HomeSessionResetResponse": {
+        "description": "HomeSessionResetResponse returns the newly rotated Home Chat and archived session ID.",
+        "properties": {
+          "archived_session_id": {
+            "type": "string"
+          },
+          "session": {
+            "$ref": "#/components/schemas/SessionResponse"
+          }
+        },
+        "type": "object"
+      },
+      "InboxItemView": {
+        "description": "InboxItemView is the read-only projection of an inbox_items approval card.",
+        "properties": {
+          "args_hash": {
+            "type": "string"
+          },
+          "bot_id": {
+            "type": "string"
+          },
+          "call_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "decided_via": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "resolution": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "resolved_at": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "InboxListResponse": {
+        "description": "InboxListResponse returns keyset-paginated Inbox items.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/InboxItemView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "InboxResolveResponse": {
+        "description": "InboxResolveResponse is returned by POST /v1/inbox/{item_id}/resolve.",
+        "properties": {
+          "item": {
+            "$ref": "#/components/schemas/InboxItemView"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "resolution": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "resumed_via": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "LinkedRef": {
         "description": "LinkedRef represents an external PR or Issue reference attached to a Worktree.",
         "properties": {
@@ -1346,17 +2196,184 @@
         },
         "type": "object"
       },
-      "ListBotsResponse": {
-        "description": "ListBotsResponse returns paginated Bot summaries.",
+      "MarkBotFolderReadResponse": {
+        "description": "MarkBotFolderReadResponse reports how many unread sessions were marked read.",
         "properties": {
+          "folder_id": {
+            "type": "string"
+          },
+          "marked_session_count": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "MemoryProblemItem": {
+        "description": "MemoryProblemItem describes a corrupt or unreadable memory topic file.",
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "MemoryStats": {
+        "description": "MemoryStats provides lightweight topic and tidy stats for BotDetailView.",
+        "properties": {
+          "inferred_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "last_tidy_run": {
+            "$ref": "#/components/schemas/MemoryTidyRunView"
+          },
+          "manual_topic_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "problem_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "topic_count": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "MemoryTidyRunPage": {
+        "description": "MemoryTidyRunPage returns a paginated list of MemoryTidyRunView rows.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
           "items": {
             "items": {
-              "$ref": "#/components/schemas/BotSummary"
+              "$ref": "#/components/schemas/MemoryTidyRunView"
             },
             "type": "array"
           },
-          "page": {
-            "$ref": "#/components/schemas/PageMeta"
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "MemoryTidyRunView": {
+        "description": "MemoryTidyRunView is the read-only audit record for a memory tidy run.",
+        "properties": {
+          "bot_id": {
+            "type": "string"
+          },
+          "changes_count": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "diff_summary": {
+            "$ref": "#/components/schemas/TidyDiffSummary"
+          },
+          "duration_ms": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "sessions_scanned": {
+            "type": "string"
+          },
+          "snapshot_dir": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "undone_at": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "MemoryTidyTriggerResponse": {
+        "description": "MemoryTidyTriggerResponse is returned with HTTP 202 Accepted on POST /v1/bots/{bot_id}/memory/tidy.",
+        "properties": {
+          "bot_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "tidy_run_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "MemoryTopicDetail": {
+        "description": "MemoryTopicDetail extends MemoryTopicItem with the Markdown body.",
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "maintenance": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "MemoryTopicItem": {
+        "description": "MemoryTopicItem summarizes a single memory topic in list responses.",
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "maintenance": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -1387,22 +2404,6 @@
           },
           "remote_url": {
             "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "PageMeta": {
-        "description": "PageMeta carries cursor pagination metadata for list endpoints.",
-        "properties": {
-          "has_more": {
-            "type": "boolean"
-          },
-          "next_cursor": {
-            "type": "string"
-          },
-          "total": {
-            "format": "int32",
-            "type": "integer"
           }
         },
         "type": "object"
@@ -1728,6 +2729,33 @@
         },
         "type": "object"
       },
+      "ProjectMemoryListView": {
+        "description": "ProjectMemoryListView is returned by GET /v1/projects/{project_id}/memory.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MemoryTopicItem"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/components/schemas/MemoryProblemItem"
+            },
+            "type": "array"
+          },
+          "project_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ProjectPatchRequest": {
         "description": "ProjectPatchRequest updates Project metadata under optimistic revision CAS.",
         "properties": {
@@ -1769,10 +2797,345 @@
         },
         "type": "object"
       },
+      "PutBotMemoryTopicRequest": {
+        "description": "PutBotMemoryTopicRequest creates or updates a single Bot memory topic.",
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "string"
+          },
+          "maintenance": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PutBotSoulRequest": {
+        "description": "PutBotSoulRequest updates SOUL.md under strong ETag optimistic locking.",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "expected_etag": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PutProjectMemoryTopicRequest": {
+        "description": "PutProjectMemoryTopicRequest creates or updates a shared Project memory topic.",
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "string"
+          },
+          "maintenance": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "RenameDeviceRequest": {
         "description": "RenameDeviceRequest updates a paired device display name via PATCH /v1/devices/:device_id.",
         "properties": {
           "name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ReorderBotFoldersInput": {
+        "description": "ReorderBotFoldersInput reorders Bot folders according to ordered_ids.",
+        "properties": {
+          "ordered_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "ResolveInboxItemRequest": {
+        "description": "ResolveInboxItemRequest submits a discriminated-union resolution for a pending Inbox card.",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "decided_via": {
+            "type": "string"
+          },
+          "decision": {
+            "type": "string"
+          },
+          "edited_body": {
+            "type": "string"
+          },
+          "expected_args_hash": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "remember_scope": {
+            "type": "string"
+          },
+          "selected_option_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "SessionContextStats": {
+        "description": "SessionContextStats reports token window statistics on a session.",
+        "properties": {
+          "breakdown": {
+            "additionalProperties": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "prev_tokens": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "tokens": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "window": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "SessionEffectiveConfig": {
+        "description": "SessionEffectiveConfig captures resolved runtime defaults on a session.",
+        "properties": {
+          "computer_target": {
+            "type": "string"
+          },
+          "effort": {
+            "type": "string"
+          },
+          "fallback_model": {
+            "type": "string"
+          },
+          "fast": {
+            "type": "boolean"
+          },
+          "model": {
+            "type": "string"
+          },
+          "permission_mode": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SessionOverrides": {
+        "description": "SessionOverrides captures per-session overrides returned inside SessionResponse.",
+        "properties": {
+          "computer_target": {
+            "type": "string"
+          },
+          "effort": {
+            "type": "string"
+          },
+          "fast": {
+            "type": "boolean"
+          },
+          "model": {
+            "type": "string"
+          },
+          "permission_mode": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SessionResponse": {
+        "description": "SessionResponse matches the canonical session view returned by home-session reset.",
+        "properties": {
+          "active_run": {
+            "$ref": "#/components/schemas/ActiveRunSummary"
+          },
+          "archived_at": {
+            "type": "string"
+          },
+          "bot_id": {
+            "type": "string"
+          },
+          "bot_name": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "cli_resume_command": {
+            "type": "string"
+          },
+          "context": {
+            "$ref": "#/components/schemas/SessionContextStats"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "effective_config": {
+            "$ref": "#/components/schemas/SessionEffectiveConfig"
+          },
+          "ephemeral": {
+            "type": "boolean"
+          },
+          "forked_at_node_id": {
+            "type": "string"
+          },
+          "forked_from_session_id": {
+            "type": "string"
+          },
+          "harness_id": {
+            "type": "string"
+          },
+          "harness_ref_valid": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_read_seq": {
+            "type": "string"
+          },
+          "last_suggestion": {
+            "type": "string"
+          },
+          "latest_seq": {
+            "type": "string"
+          },
+          "muted": {
+            "type": "boolean"
+          },
+          "overrides": {
+            "$ref": "#/components/schemas/SessionOverrides"
+          },
+          "parent_call_id": {
+            "type": "string"
+          },
+          "parent_session_id": {
+            "type": "string"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "queued_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "session_kind": {
+            "type": "string"
+          },
+          "side_chats": {
+            "items": {
+              "$ref": "#/components/schemas/SideChatSummary"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "unread_count": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SideChatSummary": {
+        "description": "SideChatSummary describes a forked side-chat attached to a session.",
+        "properties": {
+          "forked_at_node_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SkippedModifiedTopic": {
+        "description": "SkippedModifiedTopic identifies a topic skipped during tidy rollback.",
+        "properties": {
+          "reason_code": {
+            "type": "string"
+          },
+          "topic": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SoulDocument": {
+        "description": "SoulDocument represents a Bot's SOUL.md content and ETag.",
+        "properties": {
+          "bot_id": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "etag": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "updated_at": {
             "type": "string"
           }
         },
@@ -1795,6 +3158,620 @@
           "ttl_seconds": {
             "format": "double",
             "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "TidyDiffSummary": {
+        "description": "TidyDiffSummary captures the structured diff persisted on memory_tidy_runs.",
+        "properties": {
+          "adds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "deletes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "memory_md_diff": {
+            "type": "string"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/TidySkippedEntry"
+            },
+            "type": "array"
+          },
+          "updates": {
+            "items": {
+              "$ref": "#/components/schemas/TidyUpdateEntry"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "TidySkippedEntry": {
+        "description": "TidySkippedEntry records a topic skipped during memory tidy.",
+        "properties": {
+          "reason_code": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "TidyUpdateEntry": {
+        "description": "TidyUpdateEntry records before/after revisions for a tidy-updated topic.",
+        "properties": {
+          "after_rev": {
+            "type": "string"
+          },
+          "before_rev": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "TriggerBotMemoryTidyRequest": {
+        "description": "TriggerBotMemoryTidyRequest triggers an asynchronous memory tidy run.",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "UndoBotTidyRunRequest": {
+        "description": "UndoBotTidyRunRequest rolls back a completed tidy run.",
+        "properties": {
+          "scope": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "UndoTidyResult": {
+        "description": "UndoTidyResult summarizes a completed Memory Tidy rollback.",
+        "properties": {
+          "bot_id": {
+            "type": "string"
+          },
+          "deleted_topics": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "memory_md_restored": {
+            "type": "boolean"
+          },
+          "restored_topics": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "skipped_modified_topics": {
+            "items": {
+              "$ref": "#/components/schemas/SkippedModifiedTopic"
+            },
+            "type": "array"
+          },
+          "status": {
+            "type": "string"
+          },
+          "tidy_run_id": {
+            "type": "string"
+          },
+          "undone_at": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateBotFolderRequest": {
+        "description": "UpdateBotFolderRequest updates a Bot folder name or position under optional expected_revision.",
+        "properties": {
+          "expected_revision": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "position": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateBotRequest": {
+        "description": "UpdateBotRequest applies optimistic-locked partial updates to a Bot.",
+        "properties": {
+          "allowed_skills": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "avatar_ref": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          },
+          "computer_target": {
+            "type": "string"
+          },
+          "default_effort": {
+            "type": "string"
+          },
+          "default_fast": {
+            "type": "boolean"
+          },
+          "default_harness_id": {
+            "type": "string"
+          },
+          "default_model": {
+            "type": "string"
+          },
+          "default_permission_mode": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "expected_revision": {
+            "type": "string"
+          },
+          "fallback_model": {
+            "type": "string"
+          },
+          "folder_id": {
+            "type": "string"
+          },
+          "folder_position": {
+            "type": "string"
+          },
+          "icon": {
+            "type": "string"
+          },
+          "mem_tidy_config": {
+            "$ref": "#/components/schemas/BotMemoryTidyConfig"
+          },
+          "muted": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "notify_prefs": {
+            "$ref": "#/components/schemas/BotNotifyPrefs"
+          },
+          "patrol_config": {
+            "$ref": "#/components/schemas/BotPatrolConfig"
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "project_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "role": {
+            "type": "string"
+          },
+          "tools_config": {
+            "$ref": "#/components/schemas/BotToolsConfig"
+          },
+          "who_can_ask": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateWorkItemRequest": {
+        "description": "UpdateWorkItemRequest applies optimistic-locked updates to a work item.",
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "done_means": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "string"
+          },
+          "owner_bot_id": {
+            "type": "string"
+          },
+          "parent_item_id": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "swarm_task_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "waiting_note": {
+            "type": "string"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "WorkItemCommentListResponse": {
+        "description": "WorkItemCommentListResponse returns keyset-paginated comments.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WorkItemCommentView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "WorkItemCommentView": {
+        "description": "WorkItemCommentView represents a single work_item_comments entry.",
+        "properties": {
+          "attachments": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "author_bot_id": {
+            "type": "string"
+          },
+          "author_kind": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "item_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "WorkItemDependencyView": {
+        "description": "WorkItemDependencyView represents a single directed dependency edge.",
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "depends_on_item_id": {
+            "type": "string"
+          },
+          "item_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "WorkItemDetailView": {
+        "description": "WorkItemDetailView extends WorkItemView with children, dependencies, and links.",
+        "properties": {
+          "blocked_by_item_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "children": {
+            "items": {
+              "$ref": "#/components/schemas/WorkItemView"
+            },
+            "type": "array"
+          },
+          "closed_at": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "dependencies": {
+            "items": {
+              "$ref": "#/components/schemas/WorkItemDependencyView"
+            },
+            "type": "array"
+          },
+          "depth": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "done_means": {
+            "type": "string"
+          },
+          "github_pr_snapshot": {
+            "$ref": "#/components/schemas/GitHubLinkSnapshotView"
+          },
+          "id": {
+            "type": "string"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/WorkItemLinkView"
+            },
+            "type": "array"
+          },
+          "origin_bot_id": {
+            "type": "string"
+          },
+          "origin_bot_name": {
+            "type": "string"
+          },
+          "owner_bot_id": {
+            "type": "string"
+          },
+          "owner_bot_name": {
+            "type": "string"
+          },
+          "parent_item_id": {
+            "type": "string"
+          },
+          "pending_inbox_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "pending_inbox_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "priority": {
+            "type": "string"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/WorkItemProgressSummary"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "swarm_task_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "waiting_note": {
+            "type": "string"
+          },
+          "worktree_branch": {
+            "type": "string"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "WorkItemLinkView": {
+        "description": "WorkItemLinkView represents a single work_item_links entry.",
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "github_snapshot": {
+            "$ref": "#/components/schemas/GitHubLinkSnapshotView"
+          },
+          "id": {
+            "type": "string"
+          },
+          "inbox_item_id": {
+            "type": "string"
+          },
+          "item_id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "link_kind": {
+            "type": "string"
+          },
+          "target_ref": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "WorkItemListResponse": {
+        "description": "WorkItemListResponse returns keyset-paginated work items.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WorkItemView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "WorkItemProgressSummary": {
+        "description": "WorkItemProgressSummary aggregates direct child item counts by status.",
+        "properties": {
+          "cancelled": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "done": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "in_progress": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "needs_you": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "total": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "waiting": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "WorkItemView": {
+        "description": "WorkItemView is the canonical read-only projection of a work_items record.",
+        "properties": {
+          "blocked_by_item_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "closed_at": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "depth": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "done_means": {
+            "type": "string"
+          },
+          "github_pr_snapshot": {
+            "$ref": "#/components/schemas/GitHubLinkSnapshotView"
+          },
+          "id": {
+            "type": "string"
+          },
+          "origin_bot_id": {
+            "type": "string"
+          },
+          "origin_bot_name": {
+            "type": "string"
+          },
+          "owner_bot_id": {
+            "type": "string"
+          },
+          "owner_bot_name": {
+            "type": "string"
+          },
+          "parent_item_id": {
+            "type": "string"
+          },
+          "pending_inbox_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "pending_inbox_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "priority": {
+            "type": "string"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/WorkItemProgressSummary"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "swarm_task_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "waiting_note": {
+            "type": "string"
+          },
+          "worktree_branch": {
+            "type": "string"
+          },
+          "worktree_id": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -2111,15 +4088,200 @@
         ]
       }
     },
+    "/v1/bot-folders": {
+      "get": {
+        "description": "--- Bot Folders (HTTP-003..008) ---",
+        "operationId": "BotService_ListBotFolders",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotFolderListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      },
+      "post": {
+        "operationId": "BotService_CreateBotFolder",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateBotFolderInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotFolderItem"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bot-folders/reorder": {
+      "post": {
+        "operationId": "BotService_ReorderBotFolders",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReorderBotFoldersInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotFolderListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bot-folders/{folder_id}": {
+      "delete": {
+        "operationId": "BotService_DeleteBotFolder",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "folder_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotEmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      },
+      "patch": {
+        "operationId": "BotService_UpdateBotFolder",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "folder_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateBotFolderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotFolderItem"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bot-folders/{folder_id}/mark-read": {
+      "post": {
+        "operationId": "BotService_MarkBotFolderRead",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "folder_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarkBotFolderReadResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
     "/v1/bots": {
       "get": {
+        "description": "--- Bots & Lifecycle & Projects (HTTP-009..014, 023..028, 031) ---",
         "operationId": "BotService_ListBots",
         "parameters": [
           {
             "in": "query",
-            "name": "folder_id",
+            "name": "include_archived",
             "schema": {
-              "type": "string"
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_paused",
+            "schema": {
+              "type": "boolean"
             }
           },
           {
@@ -2136,6 +4298,13 @@
               "format": "int32",
               "type": "integer"
             }
+          },
+          {
+            "in": "query",
+            "name": "folder_id",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2143,7 +4312,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ListBotsResponse"
+                  "$ref": "#/components/schemas/BotPage"
                 }
               }
             },
@@ -2171,7 +4340,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CreateBotResponse"
+                  "$ref": "#/components/schemas/BotView"
                 }
               }
             },
@@ -2184,6 +4353,62 @@
       }
     },
     "/v1/bots/{bot_id}": {
+      "delete": {
+        "operationId": "BotService_DeleteBot",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "mode",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "reassign_to_bot_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "allow_orphan_archive",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expected_revision",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteBotResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      },
       "get": {
         "operationId": "BotService_GetBot",
         "parameters": [
@@ -2201,7 +4426,778 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/GetBotResponse"
+                  "$ref": "#/components/schemas/BotDetailView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      },
+      "patch": {
+        "operationId": "BotService_UpdateBot",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateBotRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/home-session/reset": {
+      "post": {
+        "operationId": "BotService_ResetBotHomeSession",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HomeSessionResetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeSessionResetResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/memory": {
+      "get": {
+        "operationId": "BotService_ListBotMemory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_manual",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotMemoryListView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/memory/tidy": {
+      "post": {
+        "operationId": "BotService_TriggerBotMemoryTidy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TriggerBotMemoryTidyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryTidyTriggerResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/memory/tidy-runs": {
+      "get": {
+        "operationId": "BotService_ListBotTidyRuns",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryTidyRunPage"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/memory/tidy-runs/{run_id}": {
+      "get": {
+        "operationId": "BotService_GetBotTidyRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryTidyRunView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/memory/tidy-runs/{run_id}/undo": {
+      "post": {
+        "operationId": "BotService_UndoBotTidyRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UndoBotTidyRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UndoTidyResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/memory/{topic}": {
+      "delete": {
+        "operationId": "BotService_DeleteBotMemoryTopic",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "topic",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expected_revision",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotEmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      },
+      "get": {
+        "operationId": "BotService_GetBotMemoryTopic",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "topic",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryTopicDetail"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      },
+      "put": {
+        "operationId": "BotService_PutBotMemoryTopic",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "topic",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutBotMemoryTopicRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryTopicDetail"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/mute": {
+      "post": {
+        "operationId": "BotService_MuteBot",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BotActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/pause": {
+      "post": {
+        "operationId": "BotService_PauseBot",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BotActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/projects": {
+      "get": {
+        "operationId": "BotService_ListBotProjects",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotProjectListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/projects/{project_id}": {
+      "delete": {
+        "operationId": "BotService_RevokeBotProject",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotEmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      },
+      "put": {
+        "operationId": "BotService_GrantBotProject",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantBotProjectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotProjectGrant"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/resume": {
+      "post": {
+        "operationId": "BotService_ResumeBot",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BotActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/soul": {
+      "get": {
+        "description": "--- SOUL.md & Bot Memory & Tidy (HTTP-015..022, 029..030) ---",
+        "operationId": "BotService_GetBotSoul",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SoulDocument"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      },
+      "put": {
+        "operationId": "BotService_PutBotSoul",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutBotSoulRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SoulDocument"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/unmute": {
+      "post": {
+        "operationId": "BotService_UnmuteBot",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BotActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotView"
                 }
               }
             },
@@ -2454,6 +5450,644 @@
         },
         "tags": [
           "AuthControlPlaneService"
+        ]
+      }
+    },
+    "/v1/inbox": {
+      "get": {
+        "description": "--- Unified Inbox (HTTP-087..089) ---",
+        "operationId": "BotService_ListInboxItems",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "state",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "bot_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "session_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/inbox/{item_id}": {
+      "get": {
+        "operationId": "BotService_GetInboxItem",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxItemView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/inbox/{item_id}/resolve": {
+      "post": {
+        "operationId": "BotService_ResolveInboxItem",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveInboxItemRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxResolveResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/items": {
+      "get": {
+        "description": "--- Work Items, Comments, Dependencies, Links & Attachments (HTTP-090..100 + Range) ---",
+        "operationId": "BotService_ListWorkItems",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "owner_bot_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "origin_bot_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "parent_item_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "root_only",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      },
+      "post": {
+        "operationId": "BotService_CreateWorkItem",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWorkItemRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/items/{item_id}": {
+      "delete": {
+        "operationId": "BotService_DeleteWorkItem",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "force",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotEmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      },
+      "get": {
+        "operationId": "BotService_GetWorkItem",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemDetailView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      },
+      "patch": {
+        "operationId": "BotService_UpdateWorkItem",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateWorkItemRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/items/{item_id}/attachments/{filename}": {
+      "get": {
+        "operationId": "BotService_GetWorkItemAttachment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "filename",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "range",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotEmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/items/{item_id}/comments": {
+      "get": {
+        "operationId": "BotService_ListWorkItemComments",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemCommentListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      },
+      "post": {
+        "operationId": "BotService_AddWorkItemComment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddWorkItemCommentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemCommentView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/items/{item_id}/dependencies": {
+      "post": {
+        "operationId": "BotService_AddWorkItemDependency",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddWorkItemDependencyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemDependencyView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/items/{item_id}/dependencies/{depends_on_item_id}": {
+      "delete": {
+        "operationId": "BotService_RemoveWorkItemDependency",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "depends_on_item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotEmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/items/{item_id}/links": {
+      "post": {
+        "operationId": "BotService_AddWorkItemLink",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddWorkItemLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemLinkView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/items/{item_id}/links/{link_id}": {
+      "delete": {
+        "operationId": "BotService_DeleteWorkItemLink",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "link_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotEmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
         ]
       }
     },
@@ -3030,6 +6664,186 @@
         },
         "tags": [
           "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/projects/{project_id}/memory": {
+      "get": {
+        "description": "--- Shared Project Memory (HTTP-116..119) ---",
+        "operationId": "BotService_ListProjectMemory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_manual",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectMemoryListView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/projects/{project_id}/memory/{topic}": {
+      "delete": {
+        "operationId": "BotService_DeleteProjectMemoryTopic",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "topic",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expected_revision",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotEmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      },
+      "get": {
+        "operationId": "BotService_GetProjectMemoryTopic",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "topic",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryTopicDetail"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      },
+      "put": {
+        "operationId": "BotService_PutProjectMemoryTopic",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "topic",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutProjectMemoryTopicRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryTopicDetail"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
         ]
       }
     },
@@ -3952,7 +7766,6 @@
       "name": "AuthControlPlaneService"
     },
     {
-      "description": "BotService exposes public Bot management endpoints under /v1/bots.",
       "name": "BotService"
     },
     {

@@ -351,6 +351,9 @@ func (s *Service) List(ctx context.Context, opts ListBotsOptions) (*Page, error)
 	if !includePaused {
 		db = db.Where("paused = 0")
 	}
+	if opts.FolderID != nil && strings.TrimSpace(*opts.FolderID) != "" {
+		db = db.Where("folder_id = ?", strings.TrimSpace(*opts.FolderID))
+	}
 	if hasCursor {
 		db = db.Where("(created_at > ?) OR (created_at = ? AND id > ?)", curCreatedAt, curCreatedAt, curID)
 	}

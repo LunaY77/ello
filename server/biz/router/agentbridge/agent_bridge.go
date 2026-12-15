@@ -22,9 +22,27 @@ func Register(r *server.Hertz) {
 		{
 			_v1 := _internal.Group("/v1", _v1Mw()...)
 			_v1.POST("/ask", append(_askuserMw(), agentbridge.AskUser)...)
+			_v1.GET("/items", append(_internallistworkitemsMw(), agentbridge.InternalListWorkItems)...)
+			_v1.POST("/items", append(_internalcreateworkitemMw(), agentbridge.InternalCreateWorkItem)...)
+			{
+				_bots := _v1.Group("/bots", _botsMw()...)
+				_bots.POST("/offer", append(_createbotofferMw(), agentbridge.CreateBotOffer)...)
+			}
+			{
+				_items := _v1.Group("/items", _itemsMw()...)
+				_items.GET("/:item_id", append(_internalgetworkitemMw(), agentbridge.InternalGetWorkItem)...)
+				_items.PATCH("/:item_id", append(_internalupdateworkitemMw(), agentbridge.InternalUpdateWorkItem)...)
+				{
+					_item_id := _items.Group("/:item_id", _item_idMw()...)
+					_item_id.POST("/comments", append(_internaladdworkitemcommentMw(), agentbridge.InternalAddWorkItemComment)...)
+					_item_id.POST("/links", append(_internaladdworkitemlinkMw(), agentbridge.InternalAddWorkItemLink)...)
+				}
+			}
 			{
 				_memory := _v1.Group("/memory", _memoryMw()...)
+				_memory.POST("/read", append(_readmemoryMw(), agentbridge.ReadMemory)...)
 				_memory.POST("/search", append(_searchmemoryMw(), agentbridge.SearchMemory)...)
+				_memory.POST("/write", append(_writememoryMw(), agentbridge.WriteMemory)...)
 			}
 		}
 	}
