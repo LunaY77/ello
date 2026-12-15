@@ -465,6 +465,52 @@
         },
         "type": "object"
       },
+      "CloneJob": {
+        "description": "CloneJob captures progress and redacted metadata for an async git clone job.",
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "default_bot_id": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": "string"
+          },
+          "error_message": {
+            "type": "string"
+          },
+          "git_url": {
+            "type": "string"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "progress_pct": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "stage": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "target_path": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "CreateBotRequest": {
         "description": "CreateBotRequest defines the fields required to create a new Bot.",
         "properties": {
@@ -574,6 +620,143 @@
         },
         "type": "object"
       },
+      "DiffFileEntry": {
+        "description": "DiffFileEntry holds per-file diff statistics and lazily loaded hunks.",
+        "properties": {
+          "added": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "deleted": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "hunks": {
+            "items": {
+              "$ref": "#/components/schemas/DiffHunk"
+            },
+            "type": "array"
+          },
+          "is_binary": {
+            "type": "boolean"
+          },
+          "old_path": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "DiffHunk": {
+        "description": "DiffHunk represents a structured unified diff hunk.",
+        "properties": {
+          "header": {
+            "type": "string"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/DiffLine"
+            },
+            "type": "array"
+          },
+          "new_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "new_start": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "old_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "old_start": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "DiffLine": {
+        "description": "DiffLine represents a single line inside a unified diff hunk.",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "new_line": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "old_line": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DirectoryEntry": {
+        "description": "DirectoryEntry describes a single subdirectory with Git repository detection.",
+        "properties": {
+          "is_git_repo": {
+            "type": "boolean"
+          },
+          "is_git_worktree": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "readable": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "DirectoryListing": {
+        "description": "DirectoryListing is returned by GET /v1/fs/dirs.",
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/DirectoryEntry"
+            },
+            "type": "array"
+          },
+          "parent": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "roots": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "EmptyResponse": {
         "description": "EmptyResponse represents an empty HTTP 204 No Content response.",
         "properties": {},
@@ -584,6 +767,523 @@
         "properties": {
           "bot": {
             "$ref": "#/components/schemas/BotSummary"
+          }
+        },
+        "type": "object"
+      },
+      "GitCheckpointCreateRequest": {
+        "description": "GitCheckpointCreateRequest creates a non-intrusive git stash create checkpoint.",
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "repo_path": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GitCheckpointRestoreRequest": {
+        "description": "GitCheckpointRestoreRequest restores a Worktree back to a checkpoint ref.",
+        "properties": {
+          "checkpoint_ref": {
+            "type": "string"
+          },
+          "clean_untracked": {
+            "type": "boolean"
+          },
+          "create_backup": {
+            "type": "boolean"
+          },
+          "repo_path": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GitCheckpointRestoreResult": {
+        "description": "GitCheckpointRestoreResult is returned by POST /v1/worktrees/:wid/git/restore.",
+        "properties": {
+          "backup_checkpoint_ref": {
+            "type": "string"
+          },
+          "repo_path": {
+            "type": "string"
+          },
+          "restored_at": {
+            "type": "string"
+          },
+          "restored_ref": {
+            "type": "string"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GitCheckpointResult": {
+        "description": "GitCheckpointResult is returned by POST /v1/worktrees/:wid/git/checkpoints.",
+        "properties": {
+          "checkpoint_ref": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "has_local_changes": {
+            "type": "boolean"
+          },
+          "head_oid": {
+            "type": "string"
+          },
+          "repo_path": {
+            "type": "string"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GitCommitMessageDraftRequest": {
+        "description": "GitCommitMessageDraftRequest generates a Conventional Commit draft from staged diff.",
+        "properties": {
+          "hint": {
+            "type": "string"
+          },
+          "repo_path": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GitCommitMessageDraftResult": {
+        "description": "GitCommitMessageDraftResult is returned by POST /v1/worktrees/:wid/git/commit-message.",
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "diff_bytes": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "diff_truncated": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          },
+          "repo_path": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "stripped_coauthors_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GitCommitRequest": {
+        "description": "GitCommitRequest commits staged changes with AI Co-Authored-By stripping.",
+        "properties": {
+          "allow_empty": {
+            "type": "boolean"
+          },
+          "amend": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          },
+          "repo_path": {
+            "type": "string"
+          },
+          "strip_agent_coauthors": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "GitCommitResult": {
+        "description": "GitCommitResult is returned by POST /v1/worktrees/:wid/git/commit.",
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "commit_sha": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "repo_path": {
+            "type": "string"
+          },
+          "short_sha": {
+            "type": "string"
+          },
+          "stripped_coauthors_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GitDiffResult": {
+        "description": "GitDiffResult is returned by GET /v1/worktrees/:wid/git/diff.",
+        "properties": {
+          "base_ref": {
+            "type": "string"
+          },
+          "exclude_tests": {
+            "type": "boolean"
+          },
+          "excluded_test_files": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/DiffFileEntry"
+            },
+            "type": "array"
+          },
+          "repo_path": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "target_ref": {
+            "type": "string"
+          },
+          "total_added": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "total_deleted": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "total_files": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GitDiscardRequest": {
+        "description": "GitDiscardRequest safely discards file-level changes after creating a backup checkpoint.",
+        "properties": {
+          "all_files": {
+            "type": "boolean"
+          },
+          "include_untracked": {
+            "type": "boolean"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "repo_path": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GitDiscardResult": {
+        "description": "GitDiscardResult is returned by file/hunk discard endpoints with a mandatory backup ref.",
+        "properties": {
+          "backup_checkpoint_ref": {
+            "type": "string"
+          },
+          "repo_path": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/GitStatusResult"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GitHubAccountBinding": {
+        "description": "GitHubAccountBinding binds a project to a specific GitHub host and account.",
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GitHunkPatchRequest": {
+        "description": "GitHunkPatchRequest carries a unified diff patch for hunk stage/unstage/discard.",
+        "properties": {
+          "patch": {
+            "type": "string"
+          },
+          "repo_path": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GitMergeRequest": {
+        "description": "GitMergeRequest merges or squashes source_branch into the current Worktree branch.",
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "no_ff": {
+            "type": "boolean"
+          },
+          "repo_path": {
+            "type": "string"
+          },
+          "source_branch": {
+            "type": "string"
+          },
+          "strategy": {
+            "type": "string"
+          },
+          "strip_agent_coauthors": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "GitMergeResult": {
+        "description": "GitMergeResult is returned by POST /v1/worktrees/:wid/git/merge.",
+        "properties": {
+          "commit_sha": {
+            "type": "string"
+          },
+          "fast_forward": {
+            "type": "boolean"
+          },
+          "repo_path": {
+            "type": "string"
+          },
+          "source_branch": {
+            "type": "string"
+          },
+          "strategy": {
+            "type": "string"
+          },
+          "stripped_coauthors_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "target_branch": {
+            "type": "string"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GitPushRequest": {
+        "description": "GitPushRequest explicitly pushes the current or named branch to a remote.",
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "force_with_lease": {
+            "type": "boolean"
+          },
+          "remote": {
+            "type": "string"
+          },
+          "repo_path": {
+            "type": "string"
+          },
+          "set_upstream": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "GitPushResult": {
+        "description": "GitPushResult is returned by POST /v1/worktrees/:wid/git/push.",
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "output": {
+            "type": "string"
+          },
+          "remote": {
+            "type": "string"
+          },
+          "repo_path": {
+            "type": "string"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GitStageRequest": {
+        "description": "GitStageRequest stages or unstages selected paths or all changes.",
+        "properties": {
+          "all_files": {
+            "type": "boolean"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "repo_path": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GitStatusEntry": {
+        "description": "GitStatusEntry describes one staged, unstaged, or conflicted file change.",
+        "properties": {
+          "index_code": {
+            "type": "string"
+          },
+          "orig_path": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "worktree_code": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GitStatusResult": {
+        "description": "GitStatusResult is returned by GET /v1/worktrees/:wid/git/status and stage/unstage endpoints.",
+        "properties": {
+          "ahead": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "behind": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "conflicted": {
+            "items": {
+              "$ref": "#/components/schemas/GitStatusEntry"
+            },
+            "type": "array"
+          },
+          "head_oid": {
+            "type": "string"
+          },
+          "is_clean": {
+            "type": "boolean"
+          },
+          "repo_path": {
+            "type": "string"
+          },
+          "staged": {
+            "items": {
+              "$ref": "#/components/schemas/GitStatusEntry"
+            },
+            "type": "array"
+          },
+          "unstaged": {
+            "items": {
+              "$ref": "#/components/schemas/GitStatusEntry"
+            },
+            "type": "array"
+          },
+          "untracked": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "upstream": {
+            "type": "string"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GitWorktreeListItem": {
+        "description": "GitWorktreeListItem captures one entry from `git worktree list --porcelain`.",
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "head": {
+            "type": "string"
+          },
+          "is_bare": {
+            "type": "boolean"
+          },
+          "is_detached": {
+            "type": "boolean"
+          },
+          "is_locked": {
+            "type": "boolean"
+          },
+          "is_prunable": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GitWorktreeListResponse": {
+        "description": "GitWorktreeListResponse is returned by GET /v1/projects/:pid/worktrees/git.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GitWorktreeListItem"
+            },
+            "type": "array"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "repo_rel_path": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -627,6 +1327,25 @@
         },
         "type": "object"
       },
+      "LinkedRef": {
+        "description": "LinkedRef represents an external PR or Issue reference attached to a Worktree.",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "number": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ListBotsResponse": {
         "description": "ListBotsResponse returns paginated Bot summaries.",
         "properties": {
@@ -638,6 +1357,36 @@
           },
           "page": {
             "$ref": "#/components/schemas/PageMeta"
+          }
+        },
+        "type": "object"
+      },
+      "NestedRepoInfo": {
+        "description": "NestedRepoInfo describes a discovered Git repository (root or nested).",
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "default_branch": {
+            "type": "string"
+          },
+          "git_provider": {
+            "type": "string"
+          },
+          "is_dirty": {
+            "type": "boolean"
+          },
+          "is_worktree": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          },
+          "rel_path": {
+            "type": "string"
+          },
+          "remote_url": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -745,6 +1494,281 @@
         },
         "type": "object"
       },
+      "PrCheckItem": {
+        "description": "PrCheckItem represents one CI check status entry on a Pull Request.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PrItem": {
+        "description": "PrItem represents a structured Pull Request summary.",
+        "properties": {
+          "base_branch": {
+            "type": "string"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/PrCheckItem"
+            },
+            "type": "array"
+          },
+          "head_branch": {
+            "type": "string"
+          },
+          "mergeable": {
+            "type": "string"
+          },
+          "number": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "unresolved_threads": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PrListResult": {
+        "description": "PrListResult is returned by GET /v1/worktrees/:wid/prs with graceful degradation.",
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "cached": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PrItem"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ProjectCloneRequest": {
+        "description": "ProjectCloneRequest starts an asynchronous git clone job.",
+        "properties": {
+          "default_bot_id": {
+            "type": "string"
+          },
+          "git_url": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent_dir": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ProjectCreateRequest": {
+        "description": "ProjectCreateRequest registers an existing local directory as a Project.",
+        "properties": {
+          "default_bot_id": {
+            "type": "string"
+          },
+          "host_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "root_path": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ProjectInfo": {
+        "description": "ProjectInfo represents a managed local project resource.",
+        "properties": {
+          "archived_at": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "default_bot_id": {
+            "type": "string"
+          },
+          "default_branch": {
+            "type": "string"
+          },
+          "gh_account": {
+            "$ref": "#/components/schemas/GitHubAccountBinding"
+          },
+          "git_provider": {
+            "type": "string"
+          },
+          "host_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_git_repo": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "nested_repos": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "repo_remote": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "root_path": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ProjectInitRequest": {
+        "description": "ProjectInitRequest creates a new directory, runs git init, and registers it.",
+        "properties": {
+          "create_gitignore": {
+            "type": "boolean"
+          },
+          "create_readme": {
+            "type": "boolean"
+          },
+          "default_bot_id": {
+            "type": "string"
+          },
+          "default_branch": {
+            "type": "string"
+          },
+          "gitignore_content": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent_dir": {
+            "type": "string"
+          },
+          "readme_content": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ProjectInitResponse": {
+        "description": "ProjectInitResponse is returned by POST /v1/projects/init.",
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "created_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "project": {
+            "$ref": "#/components/schemas/ProjectInfo"
+          }
+        },
+        "type": "object"
+      },
+      "ProjectListResponse": {
+        "description": "ProjectListResponse is returned by GET /v1/projects.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectInfo"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ProjectPatchRequest": {
+        "description": "ProjectPatchRequest updates Project metadata under optimistic revision CAS.",
+        "properties": {
+          "default_bot_id": {
+            "type": "string"
+          },
+          "default_branch": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "gh_account": {
+            "$ref": "#/components/schemas/GitHubAccountBinding"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ProjectReposResponse": {
+        "description": "ProjectReposResponse is returned by GET/POST /v1/projects/:pid/repos[/rescan].",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/NestedRepoInfo"
+            },
+            "type": "array"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "RenameDeviceRequest": {
         "description": "RenameDeviceRequest updates a paired device display name via PATCH /v1/devices/:device_id.",
         "properties": {
@@ -771,6 +1795,261 @@
           "ttl_seconds": {
             "format": "double",
             "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "WorkspaceEmptyResponse": {
+        "description": "WorkspaceEmptyResponse represents an empty HTTP 204 No Content response.",
+        "properties": {},
+        "type": "object"
+      },
+      "WorktreeCreateRequest": {
+        "description": "WorktreeCreateRequest creates single-repo or coordinated multi-repo Worktrees.",
+        "properties": {
+          "base_branch": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "create_branch": {
+            "type": "boolean"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "emoji": {
+            "type": "string"
+          },
+          "owner_bot_id": {
+            "type": "string"
+          },
+          "parent_worktree_id": {
+            "type": "string"
+          },
+          "repo_rel_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "start_from_remote": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "WorktreeCreateResponse": {
+        "description": "WorktreeCreateResponse is returned by POST /v1/projects/:pid/worktrees.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WorktreeInfo"
+            },
+            "type": "array"
+          },
+          "worktree": {
+            "$ref": "#/components/schemas/WorktreeInfo"
+          }
+        },
+        "type": "object"
+      },
+      "WorktreeHandoverRequest": {
+        "description": "WorktreeHandoverRequest transfers Worktree ownership and active sessions to a target Bot.",
+        "properties": {
+          "expected_revision": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "harness_policy": {
+            "type": "string"
+          },
+          "instruction": {
+            "type": "string"
+          },
+          "target_bot_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "WorktreeHandoverResult": {
+        "description": "WorktreeHandoverResult is returned by POST /v1/worktrees/:wid/handover.",
+        "properties": {
+          "harness_policy": {
+            "type": "string"
+          },
+          "instruction": {
+            "type": "string"
+          },
+          "target_bot_id": {
+            "type": "string"
+          },
+          "transferred_session_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "worktree": {
+            "$ref": "#/components/schemas/WorktreeInfo"
+          }
+        },
+        "type": "object"
+      },
+      "WorktreeInfo": {
+        "description": "WorktreeInfo represents a managed Git Worktree resource.",
+        "properties": {
+          "base_branch": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "emoji": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_primary": {
+            "type": "boolean"
+          },
+          "kanban_status": {
+            "type": "string"
+          },
+          "linked_refs": {
+            "items": {
+              "$ref": "#/components/schemas/LinkedRef"
+            },
+            "type": "array"
+          },
+          "notes_md": {
+            "type": "string"
+          },
+          "owner_bot_id": {
+            "type": "string"
+          },
+          "parent_worktree_id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "pr_url": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "repo_rel_path": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "sleep_state": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "WorktreeListResponse": {
+        "description": "WorktreeListResponse is returned by GET /v1/projects/:pid/worktrees.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WorktreeInfo"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "WorktreePatchRequest": {
+        "description": "WorktreePatchRequest updates Worktree metadata under optimistic revision CAS.",
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "emoji": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "kanban_status": {
+            "type": "string"
+          },
+          "linked_refs": {
+            "items": {
+              "$ref": "#/components/schemas/LinkedRef"
+            },
+            "type": "array"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "notes_md": {
+            "type": "string"
+          },
+          "parent_worktree_id": {
+            "type": "string"
+          },
+          "pr_url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "WorktreePruneRequest": {
+        "description": "WorktreePruneRequest prunes stale git worktree administrative metadata.",
+        "properties": {
+          "repo_rel_path": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "WorktreePruneResponse": {
+        "description": "WorktreePruneResponse is returned by POST /v1/projects/:pid/worktrees/prune.",
+        "properties": {
+          "project_id": {
+            "type": "string"
+          },
+          "pruned_repos": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "WorktreeRevisionRequest": {
+        "description": "WorktreeRevisionRequest carries an optional optimistic revision for sleep/wake.",
+        "properties": {
+          "expected_revision": {
+            "format": "int32",
+            "type": "integer"
           }
         },
         "type": "object"
@@ -1113,6 +2392,51 @@
         ]
       }
     },
+    "/v1/fs/dirs": {
+      "get": {
+        "description": "--- Filesystem (1 route) ---",
+        "operationId": "WorkspaceGitService_ListDirs",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_hidden",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryListing"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
     "/v1/health": {
       "get": {
         "operationId": "AuthControlPlaneService_GetHealth",
@@ -1223,6 +2547,492 @@
         ]
       }
     },
+    "/v1/projects": {
+      "get": {
+        "operationId": "WorkspaceGitService_ListProjects",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_archived",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      },
+      "post": {
+        "operationId": "WorkspaceGitService_CreateProject",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectInfo"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/projects/clone": {
+      "post": {
+        "description": "--- Projects (14 routes) ---",
+        "operationId": "WorkspaceGitService_CloneProject",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectCloneRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloneJob"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/projects/clone/{job_id}": {
+      "get": {
+        "operationId": "WorkspaceGitService_GetCloneJob",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloneJob"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/projects/init": {
+      "post": {
+        "operationId": "WorkspaceGitService_InitProject",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectInitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectInitResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/projects/{pid}": {
+      "delete": {
+        "operationId": "WorkspaceGitService_DeleteProject",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceEmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      },
+      "get": {
+        "operationId": "WorkspaceGitService_GetProject",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectInfo"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      },
+      "patch": {
+        "operationId": "WorkspaceGitService_PatchProject",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectPatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectInfo"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/projects/{pid}/repos": {
+      "get": {
+        "operationId": "WorkspaceGitService_ListProjectRepos",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectReposResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/projects/{pid}/repos/rescan": {
+      "post": {
+        "operationId": "WorkspaceGitService_RescanProjectRepos",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectReposResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/projects/{pid}/worktrees": {
+      "get": {
+        "operationId": "WorkspaceGitService_ListProjectWorktrees",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "hide_bot_workspaces",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorktreeListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      },
+      "post": {
+        "operationId": "WorkspaceGitService_CreateProjectWorktree",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorktreeCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorktreeCreateResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/projects/{pid}/worktrees/git": {
+      "get": {
+        "operationId": "WorkspaceGitService_ListGitWorktrees",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "repo_rel_path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitWorktreeListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/projects/{pid}/worktrees/prune": {
+      "post": {
+        "operationId": "WorkspaceGitService_PruneProjectWorktrees",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorktreePruneRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorktreePruneResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
     "/v1/settings": {
       "get": {
         "operationId": "AuthControlPlaneService_GetSettings",
@@ -1270,6 +3080,870 @@
           "AuthControlPlaneService"
         ]
       }
+    },
+    "/v1/worktrees/{wid}": {
+      "delete": {
+        "operationId": "WorkspaceGitService_DeleteWorktree",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "force",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "delete_branch",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceEmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      },
+      "get": {
+        "description": "--- Worktrees & Git Operations (21 routes) ---",
+        "operationId": "WorkspaceGitService_GetWorktree",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorktreeInfo"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      },
+      "patch": {
+        "operationId": "WorkspaceGitService_PatchWorktree",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorktreePatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorktreeInfo"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/worktrees/{wid}/git/checkpoints": {
+      "post": {
+        "operationId": "WorkspaceGitService_GitCreateCheckpoint",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitCheckpointCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitCheckpointResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/worktrees/{wid}/git/commit": {
+      "post": {
+        "operationId": "WorkspaceGitService_GitCommit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitCommitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitCommitResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/worktrees/{wid}/git/commit-message": {
+      "post": {
+        "operationId": "WorkspaceGitService_GitDraftCommitMessage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitCommitMessageDraftRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitCommitMessageDraftResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/worktrees/{wid}/git/diff": {
+      "get": {
+        "operationId": "WorkspaceGitService_GetGitDiff",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "repo_path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "base_ref",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "exclude_tests",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_hunks",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitDiffResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/worktrees/{wid}/git/discard": {
+      "post": {
+        "operationId": "WorkspaceGitService_GitDiscardFiles",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitDiscardRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitDiscardResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/worktrees/{wid}/git/hunks/discard": {
+      "post": {
+        "operationId": "WorkspaceGitService_GitDiscardHunk",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitHunkPatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitDiscardResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/worktrees/{wid}/git/hunks/stage": {
+      "post": {
+        "operationId": "WorkspaceGitService_GitStageHunk",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitHunkPatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitStatusResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/worktrees/{wid}/git/hunks/unstage": {
+      "post": {
+        "operationId": "WorkspaceGitService_GitUnstageHunk",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitHunkPatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitStatusResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/worktrees/{wid}/git/merge": {
+      "post": {
+        "operationId": "WorkspaceGitService_GitMerge",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitMergeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitMergeResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/worktrees/{wid}/git/push": {
+      "post": {
+        "operationId": "WorkspaceGitService_GitPush",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitPushRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitPushResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/worktrees/{wid}/git/restore": {
+      "post": {
+        "operationId": "WorkspaceGitService_GitRestoreCheckpoint",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitCheckpointRestoreRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitCheckpointRestoreResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/worktrees/{wid}/git/stage": {
+      "post": {
+        "operationId": "WorkspaceGitService_GitStage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitStageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitStatusResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/worktrees/{wid}/git/status": {
+      "get": {
+        "operationId": "WorkspaceGitService_GetGitStatus",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "repo_path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitStatusResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/worktrees/{wid}/git/unstage": {
+      "post": {
+        "operationId": "WorkspaceGitService_GitUnstage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitStageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitStatusResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/worktrees/{wid}/handover": {
+      "post": {
+        "operationId": "WorkspaceGitService_HandoverWorktree",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorktreeHandoverRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorktreeHandoverResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/worktrees/{wid}/prs": {
+      "get": {
+        "operationId": "WorkspaceGitService_ListWorktreePRs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "repo_path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "refresh",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrListResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/worktrees/{wid}/sleep": {
+      "post": {
+        "operationId": "WorkspaceGitService_SleepWorktree",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorktreeRevisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorktreeInfo"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
+    },
+    "/v1/worktrees/{wid}/wake": {
+      "post": {
+        "operationId": "WorkspaceGitService_WakeWorktree",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorktreeRevisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorktreeInfo"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "WorkspaceGitService"
+        ]
+      }
     }
   },
   "tags": [
@@ -1280,6 +3954,10 @@
     {
       "description": "BotService exposes public Bot management endpoints under /v1/bots.",
       "name": "BotService"
+    },
+    {
+      "description": "WorkspaceGitService exposes the 36 public routes covering local directory\n browsing (/v1/fs/dirs), Projects (/v1/projects/*), and Git Worktrees,\n 5-dim Diff, Hunks, Checkpoints, Commit/Merge/Push, and PRs (/v1/worktrees/*).",
+      "name": "WorkspaceGitService"
     }
   ]
 }
