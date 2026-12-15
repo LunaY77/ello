@@ -1,0 +1,622 @@
+package bot
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+func TestWorkItemStateMachineGatesNeedsYouAndDAG(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDBPair(t)
+	home := t.TempDir()
+
+	botSvc, err := NewService(db, home, nil, nil)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	b, err := botSvc.Create(ctx, CreateBotInput{Name: "WorkerBot"})
+	if err != nil {
+		t.Fatalf("Create bot: %v", err)
+	}
+	wiSvc, err := NewWorkItemService(db, "", nil)
+	if err != nil {
+		t.Fatalf("NewWorkItemService: %v", err)
+	}
+	inboxSvc, err := NewInboxService(db, nil)
+	if err != nil {
+		t.Fatalf("NewInboxService: %v", err)
+	}
+
+	// Create root -> child -> grandchild (depth 3 OK), great-grandchild (depth 4 rejected).
+	root, err := wiSvc.CreateItem(ctx, CreateWorkItemInput{
+		OwnerBotID: b.ID,
+		Title:      "Ship M1-B2a",
+		DoneMeans:  "All Go tests green",
+		Priority:   WorkItemPriorityP1,
+	})
+	if err != nil || root.Depth != 1 {
+		t.Fatalf("create root: %+v err=%v", root, err)
+	}
+	child, err := wiSvc.CreateItem(ctx, CreateWorkItemInput{
+		OwnerBotID:   b.ID,
+		ParentItemID: strPtr(root.ID),
+		Title:        "Permission lexer",
+	})
+	if err != nil || child.Depth != 2 {
+		t.Fatalf("create child: %+v err=%v", child, err)
+	}
+	grand, err := wiSvc.CreateItem(ctx, CreateWorkItemInput{
+		OwnerBotID:   b.ID,
+		ParentItemID: strPtr(child.ID),
+		Title:        "NTFS ADS tests",
+	})
+	if err != nil || grand.Depth != 3 {
+		t.Fatalf("create grandchild: %+v err=%v", grand, err)
+	}
+	if _, err := wiSvc.CreateItem(ctx, CreateWorkItemInput{
+		OwnerBotID:   b.ID,
+		ParentItemID: strPtr(grand.ID),
+		Title:        "Too deep",
+	}); !errors.Is(err, errno.ItemTreeDepthExceeded) {
+		t.Fatalf("expected ItemTreeDepthExceeded, got %v", err)
+	}
+
+	// Dependency cycle detection (A -> B -> A).
+	depA, err := wiSvc.CreateItem(ctx, CreateWorkItemInput{OwnerBotID: b.ID, Title: "Dep A"})
+	if err != nil {
+		t.Fatalf("create depA: %v", err)
+	}
+	depB, err := wiSvc.CreateItem(ctx, CreateWorkItemInput{OwnerBotID: b.ID, Title: "Dep B", DependsOnItemIDs: []string{depA.ID}})
+	if err != nil {
+		t.Fatalf("create depB: %v", err)
+	}
+	if _, err := wiSvc.AddDependency(ctx, depA.ID, depB.ID); !errors.Is(err, errno.ItemDependencyCycle) {
+		t.Fatalf("expected ItemDependencyCycle, got %v", err)
+	}
+
+	// Closing gate blocks depB -> done while depA is not done.
+	doneSt := WorkItemStatusDone
+	if _, err := wiSvc.UpdateItem(ctx, depB.ID, UpdateWorkItemInput{
+		ExpectedRevision: depB.Revision,
+		Status:           &doneSt,
+	}); !errors.Is(err, errno.WorkItemGateFailed) {
+		t.Fatalf("expected WorkItemGateFailed due to incomplete dependency, got %v", err)
+	}
+
+	// AskNeedsYou transitions depA -> needs_you and binds a pending choice inbox item.
+	askRes, err := wiSvc.AskNeedsYou(ctx, depA.ID, AskNeedsYouInput{
+		ExpectedRevision: depA.Revision,
+		Question:         "Which transport should we use?",
+		Options: []ChoiceOption{
+			{ID: "std", Label: "standard.NewTransporter", Recommended: true},
+			{ID: "alt", Label: "Other"},
+		},
+		CommentBody: "Need owner decision before proceeding.",
+	})
+	if err != nil || askRes.Item.Status != WorkItemStatusNeedsYou || askRes.Item.PendingInboxCount != 1 {
+		t.Fatalf("AskNeedsYou failed: %+v err=%v", askRes, err)
+	}
+
+	// Closing depA fails while linked choice inbox item is still pending.
+	if _, err := wiSvc.UpdateItem(ctx, depA.ID, UpdateWorkItemInput{
+		ExpectedRevision: askRes.Item.Revision,
+		Status:           &doneSt,
+	}); !errors.Is(err, errno.WorkItemGateFailed) {
+		t.Fatalf("expected WorkItemGateFailed due to pending inbox link, got %v", err)
+	}
+
+	// Resolve linked choice inbox item -> depA can now close -> depB can now close!
+	if _, err := inboxSvc.Resolve(ctx, askRes.InboxItem.ID, ResolveInboxInput{
+		Decision: map[string]any{"decision": "selected", "selected_option_ids": []string{"std"}},
+	}); err != nil {
+		t.Fatalf("Resolve linked choice: %v", err)
+	}
+	depADone, err := wiSvc.UpdateItem(ctx, depA.ID, UpdateWorkItemInput{
+		ExpectedRevision: askRes.Item.Revision,
+		Status:           &doneSt,
+	})
+	if err != nil || depADone.Status != WorkItemStatusDone || depADone.ClosedAt == nil {
+		t.Fatalf("expected depA done, got %+v err=%v", depADone, err)
+	}
+
+	// Terminal status transition without force -> WorkItemIllegalTransition (409).
+	inProg := WorkItemStatusInProgress
+	if _, err := wiSvc.UpdateItem(ctx, depA.ID, UpdateWorkItemInput{
+		ExpectedRevision: depADone.Revision,
+		Status:           &inProg,
+	}); !errors.Is(err, errno.WorkItemIllegalTransition) {
+		t.Fatalf("expected WorkItemIllegalTransition, got %v", err)
+	}
+
+	// Force-closing root without force_reason fails, with force_reason succeeds and logs system comment.
+	if _, err := wiSvc.UpdateItem(ctx, root.ID, UpdateWorkItemInput{
+		ExpectedRevision: root.Revision,
+		Status:           &doneSt,
+		Force:            true,
+	}); !errors.Is(err, errno.WorkItemGateFailed) {
+		t.Fatalf("expected WorkItemGateFailed when force_reason is missing, got %v", err)
+	}
+	forcedRoot, err := wiSvc.UpdateItem(ctx, root.ID, UpdateWorkItemInput{
+		ExpectedRevision: root.Revision,
+		Status:           &doneSt,
+		Force:            true,
+		ForceReason:      strPtr("Owner approved override"),
+	})
+	if err != nil || forcedRoot.Status != WorkItemStatusDone {
+		t.Fatalf("force-close root failed: %+v err=%v", forcedRoot, err)
+	}
+	comments, err := wiSvc.ListComments(ctx, root.ID, "", 10)
+	if err != nil || len(comments.Items) != 1 || comments.Items[0].AuthorKind != CommentAuthorSystem {
+		t.Fatalf("expected system audit comment on force-close, got %+v err=%v", comments, err)
+	}
+}
+
+func TestAttachmentRangeStreamingOverOpenRoot(t *testing.T) {
+	ctx := context.Background()
+	attDir := t.TempDir()
+	mp4Rel := "videos/demo.mp4"
+	payload := []byte("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	if err := os.MkdirAll(filepath.Join(attDir, "videos"), 0o755); err != nil {
+		t.Fatalf("mkdir videos: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(attDir, filepath.FromSlash(mp4Rel)), payload, 0o600); err != nil {
+		t.Fatalf("write demo.mp4: %v", err)
+	}
+
+	store, err := NewAttachmentStore(attDir)
+	if err != nil {
+		t.Fatalf("NewAttachmentStore: %v", err)
+	}
+
+	// Full read (200 OK).
+	full, err := store.OpenRange(ctx, mp4Rel, "")
+	if err != nil {
+		t.Fatalf("OpenRange full: %v", err)
+	}
+	gotFull, _ := io.ReadAll(full.Body)
+	_ = full.Close()
+	if full.StatusCode != http.StatusOK || full.ContentType != "video/mp4" || full.AcceptRanges != "bytes" || string(gotFull) != string(payload) {
+		t.Fatalf("unexpected full response: status=%d ct=%s data=%q", full.StatusCode, full.ContentType, string(gotFull))
+	}
+
+	// Partial range bytes=10-15 (206 Partial Content).
+	part, err := store.OpenRange(ctx, mp4Rel, "bytes=10-15")
+	if err != nil {
+		t.Fatalf("OpenRange 206: %v", err)
+	}
+	gotPart, _ := io.ReadAll(part.Body)
+	_ = part.Close()
+	if part.StatusCode != http.StatusPartialContent || part.ContentRange != "bytes 10-15/36" || part.ContentLength != 6 || string(gotPart) != "ABCDEF" {
+		t.Fatalf("unexpected 206 response: %+v data=%q", part, string(gotPart))
+	}
+
+	// Suffix range bytes=-6 (206 Partial Content).
+	suffix, err := store.OpenRange(ctx, mp4Rel, "bytes=-6")
+	if err != nil {
+		t.Fatalf("OpenRange suffix: %v", err)
+	}
+	gotSuffix, _ := io.ReadAll(suffix.Body)
+	_ = suffix.Close()
+	if suffix.StatusCode != http.StatusPartialContent || suffix.ContentRange != "bytes 30-35/36" || string(gotSuffix) != "UVWXYZ" {
+		t.Fatalf("unexpected suffix response: %+v data=%q", suffix, string(gotSuffix))
+	}
+
+	// Unsatisfiable range bytes=999-1000 and signed RFC 9110 invalid ranges (416).
+	for _, badHeader := range []string{"bytes=999-1000", "bytes=+0-3", "bytes=0-+3", "bytes=-+3", "bytes=-0"} {
+		badRange, err := store.OpenRange(ctx, mp4Rel, badHeader)
+		if err != nil {
+			t.Fatalf("OpenRange(%q) err: %v", badHeader, err)
+		}
+		if badRange.StatusCode != http.StatusRequestedRangeNotSatisfiable || badRange.ContentRange != "bytes */36" || badRange.Body != nil {
+			t.Fatalf("OpenRange(%q): unexpected 416 response: %+v", badHeader, badRange)
+		}
+	}
+
+	// Empty 0-byte file: full GET returns 200 OK, any Range returns 416 bytes */0.
+	emptyRel := "videos/empty.mp4"
+	if err := os.WriteFile(filepath.Join(attDir, "videos", "empty.mp4"), nil, 0o600); err != nil {
+		t.Fatalf("write empty mp4: %v", err)
+	}
+	emptyFull, err := store.OpenRange(ctx, emptyRel, "")
+	if err != nil {
+		t.Fatalf("OpenRange empty full: %v", err)
+	}
+	_ = emptyFull.Close()
+	if emptyFull.StatusCode != http.StatusOK || emptyFull.TotalSize != 0 {
+		t.Fatalf("unexpected empty full response: %+v", emptyFull)
+	}
+	emptyRange, err := store.OpenRange(ctx, emptyRel, "bytes=0-0")
+	if err != nil {
+		t.Fatalf("OpenRange empty range: %v", err)
+	}
+	if emptyRange.StatusCode != http.StatusRequestedRangeNotSatisfiable || emptyRange.ContentRange != "bytes */0" {
+		t.Fatalf("unexpected empty 416 response: %+v", emptyRange)
+	}
+
+	// Path traversal & NTFS ADS blocked with InvalidPathSegment.
+	for _, badPath := range []string{"../etc/passwd", "videos/demo.mp4::$DATA", "videos/CON.mp4"} {
+		if _, err := store.OpenRange(ctx, badPath, "bytes=0-1"); !errors.Is(err, errno.InvalidPathSegment) {
+			t.Errorf("OpenRange(%q): expected InvalidPathSegment, got %v", badPath, err)
+		}
+	}
+}
+
+func TestInboxAll7KindsArgsHashTamperAndOutbox(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDBPair(t)
+	home := t.TempDir()
+
+	botSvc, err := NewService(db, home, nil, nil)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	b, err := botSvc.Create(ctx, CreateBotInput{Name: "InboxBot"})
+	if err != nil {
+		t.Fatalf("Create bot: %v", err)
+	}
+	svc, err := NewInboxService(db, nil)
+	if err != nil {
+		t.Fatalf("NewInboxService: %v", err)
+	}
+
+	// Reject forbidden browser_page_id on browser cards.
+	if _, err := svc.CreateItem(ctx, CreateInboxItemInput{
+		Kind:  InboxKindBrowserWrite,
+		BotID: b.ID,
+		Title: "Bad browser card",
+		Payload: map[string]any{
+			"browser_page_id": "page_1",
+			"origin":          "https://example.com",
+			"action_summary":  "Click submit",
+		},
+	}); !errors.Is(err, errno.InboxInvalidPayload) {
+		t.Fatalf("expected InboxInvalidPayload for browser_page_id, got %v", err)
+	}
+
+	// Create and resolve all 7 canonical Inbox kinds.
+	sevenCards := []struct {
+		kind          InboxKind
+		payload       map[string]any
+		decision      any
+		expectedState InboxState
+		expectedOut   InboxResolutionOutcome
+	}{
+		{
+			kind: InboxKindCmd,
+			payload: map[string]any{
+				"tool":            "bash",
+				"command_or_args": "rm -rf dist",
+				"risk_level":      "L2",
+			},
+			decision:      "allow",
+			expectedState: InboxStateResolved,
+			expectedOut:   InboxOutcomeApproved,
+		},
+		{
+			kind: InboxKindChoice,
+			payload: map[string]any{
+				"question": "Pick target",
+				"options": []map[string]any{
+					{"id": "a", "label": "Option A"},
+					{"id": "b", "label": "Option B"},
+				},
+			},
+			decision:      map[string]any{"decision": "selected", "selected_option_ids": []string{"a"}},
+			expectedState: InboxStateResolved,
+			expectedOut:   InboxOutcomeSelected,
+		},
+		{
+			kind: InboxKindFail,
+			payload: map[string]any{
+				"failure_source": "run",
+				"ref_id":         "run_01",
+				"error_code":     "INTERNAL_ERROR",
+				"error_message":  "transient crash",
+			},
+			decision:      "ignore",
+			expectedState: InboxStateIgnored,
+			expectedOut:   InboxOutcomeDismissed,
+		},
+		{
+			kind: InboxKindMemoryCandidate,
+			payload: map[string]any{
+				"bot_id":        b.ID,
+				"topic_name":    "style",
+				"proposed_diff": "+Always keep replies concise.",
+				"confidence":    0.85,
+			},
+			decision:      map[string]any{"action": "edit_accept", "edited_body": "Keep replies concise."},
+			expectedState: InboxStateResolved,
+			expectedOut:   InboxOutcomeApproved,
+		},
+		{
+			kind: InboxKindBrowserHandoff,
+			payload: map[string]any{
+				"reason":         "2fa",
+				"browser_tab_id": "btab_01",
+				"origin":         "https://github.com",
+				"instruction":    "Complete 2FA challenge",
+			},
+			decision:      "completed",
+			expectedState: InboxStateResolved,
+			expectedOut:   InboxOutcomeApproved,
+		},
+		{
+			kind: InboxKindBrowserWrite,
+			payload: map[string]any{
+				"browser_tab_id": "btab_01",
+				"origin":         "https://github.com",
+				"action_summary": "Submit review",
+			},
+			decision:      "deny",
+			expectedState: InboxStateRejected,
+			expectedOut:   InboxOutcomeDenied,
+		},
+		{
+			kind: InboxKindComputerForeground,
+			payload: map[string]any{
+				"app_name":       "Terminal",
+				"bundle_id":      "com.apple.Terminal",
+				"action_summary": "Focus window",
+			},
+			decision:      "allow",
+			expectedState: InboxStateResolved,
+			expectedOut:   InboxOutcomeApproved,
+		},
+	}
+
+	for _, tc := range sevenCards {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			created, err := svc.CreateItem(ctx, CreateInboxItemInput{
+				Kind:    tc.kind,
+				BotID:   b.ID,
+				Title:   "Card " + string(tc.kind),
+				Payload: tc.payload,
+			})
+			if err != nil || created.ArgsHash == nil || *created.ArgsHash == "" {
+				t.Fatalf("CreateItem(%s): %+v err=%v", tc.kind, created, err)
+			}
+			// High-risk kind without expected_args_hash rejected when RequireHighRiskHash=true.
+			if IsHighRiskInboxKind(tc.kind) {
+				if _, err := svc.Resolve(ctx, created.ID, ResolveInboxInput{
+					Decision:            tc.decision,
+					RequireHighRiskHash: true,
+				}); !errors.Is(err, errno.InvalidRequest) {
+					t.Fatalf("expected InvalidRequest when missing high-risk hash, got %v", err)
+				}
+			}
+			res, err := svc.Resolve(ctx, created.ID, ResolveInboxInput{
+				Decision:            tc.decision,
+				ExpectedArgsHash:    created.ArgsHash,
+				ExpectedRevision:    int64Ptr(created.Revision),
+				RequireHighRiskHash: true,
+			})
+			if err != nil {
+				t.Fatalf("Resolve(%s) failed: %v", tc.kind, err)
+			}
+			if res.Item.State != tc.expectedState || res.Outcome != tc.expectedOut {
+				t.Fatalf("Resolve(%s): got state=%s outcome=%s, want %s/%s",
+					tc.kind, res.Item.State, res.Outcome, tc.expectedState, tc.expectedOut)
+			}
+			// Double resolve returns InboxAlreadyResolved (409).
+			if _, err := svc.Resolve(ctx, created.ID, ResolveInboxInput{Decision: tc.decision}); !errors.Is(err, errno.InboxAlreadyResolved) {
+				t.Fatalf("expected InboxAlreadyResolved, got %v", err)
+			}
+		})
+	}
+
+	// Tampered stored payload_json detected by args_hash check -> InboxHashMismatch (409).
+	tamperCard, err := svc.CreateItem(ctx, CreateInboxItemInput{
+		Kind:  InboxKindCmd,
+		BotID: b.ID,
+		Title: "Tamper check",
+		Payload: map[string]any{
+			"tool":            "bash",
+			"command_or_args": "echo safe",
+		},
+	})
+	if err != nil {
+		t.Fatalf("create tamper card: %v", err)
+	}
+	if _, err := db.WriterQuery.InboxItem.WithContext(ctx).
+		Where(db.WriterQuery.InboxItem.ID.Eq(tamperCard.ID)).
+		Update(db.WriterQuery.InboxItem.PayloadJSON, `{"tool":"bash","command_or_args":"rm -rf /","risk_level":"L2","target_paths":[]}`); err != nil {
+		t.Fatalf("tamper payload_json: %v", err)
+	}
+	if _, err := svc.Resolve(ctx, tamperCard.ID, ResolveInboxInput{
+		Decision:         "allow",
+		ExpectedArgsHash: tamperCard.ArgsHash,
+	}); !errors.Is(err, errno.InboxHashMismatch) {
+		t.Fatalf("expected InboxHashMismatch on tampered payload, got %v", err)
+	}
+
+	// Expiry + Outbox verification.
+	past := dal.FormatISO(time.Now().UTC().Add(-time.Minute))
+	expCard, err := svc.CreateItem(ctx, CreateInboxItemInput{
+		Kind:      InboxKindFail,
+		BotID:     b.ID,
+		Title:     "Expiring alert",
+		ExpiresAt: &past,
+		Payload: map[string]any{
+			"failure_source": "workflow",
+			"ref_id":         "wfr_1",
+			"error_code":     "INTERNAL_ERROR",
+			"error_message":  "boom",
+		},
+	})
+	if err != nil {
+		t.Fatalf("create expiring card: %v", err)
+	}
+	expiredCount, err := svc.ExpireDue(ctx, nil)
+	if err != nil || expiredCount != 1 {
+		t.Fatalf("expected ExpireDue=1, got %d err=%v", expiredCount, err)
+	}
+	expView, err := svc.GetItem(ctx, expCard.ID)
+	if err != nil || expView.State != InboxStateExpired {
+		t.Fatalf("expected expired state, got %+v err=%v", expView, err)
+	}
+
+	// Verify atomic change_events Outbox captured inbox transitions.
+	outboxEvents, err := db.ChangeEvents().ListAfter(ctx, 0, 100)
+	if err != nil || len(outboxEvents) < 10 {
+		t.Fatalf("expected >= 10 change_events in outbox, got %d err=%v", len(outboxEvents), err)
+	}
+}
+
+func TestInboxArgsHashPythonParityPayloadValidationAndConcurrency(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDBPair(t)
+	home := t.TempDir()
+
+	botSvc, err := NewService(db, home, nil, nil)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	b, err := botSvc.Create(ctx, CreateBotInput{Name: "HashBot"})
+	if err != nil {
+		t.Fatalf("Create bot: %v", err)
+	}
+	svc, err := NewInboxService(db, nil)
+	if err != nil {
+		t.Fatalf("NewInboxService: %v", err)
+	}
+
+	// Exact byte-for-byte parity with Python compute_args_hash("cmd", ...) without HTML escaping of && / >.
+	const wantPythonHash = "61dd9d3bc7f23e6e397bdbaba620d0f6470ceb37962000f03941f1e5691d5d9e"
+	gotHash, err := ComputeArgsHash(InboxKindCmd, map[string]any{
+		"tool":            "bash",
+		"command_or_args": "ls && echo hi > out.txt",
+		"risk_level":      "L2",
+	})
+	if err != nil {
+		t.Fatalf("ComputeArgsHash: %v", err)
+	}
+	if gotHash != wantPythonHash {
+		t.Fatalf("ComputeArgsHash HTML-escape drift: got=%s want=%s", gotHash, wantPythonHash)
+	}
+
+	// Normalized payloads must retain explicit empty target_paths / action_args keys.
+	cmdNorm, err := ValidateInboxPayload(InboxKindCmd, map[string]any{
+		"tool":            "bash",
+		"command_or_args": "ls && echo hi > out.txt",
+	})
+	if err != nil {
+		t.Fatalf("ValidateInboxPayload(cmd): %v", err)
+	}
+	if _, ok := cmdNorm["target_paths"]; !ok {
+		t.Fatalf("expected cmd normalized payload to preserve empty target_paths, got %+v", cmdNorm)
+	}
+	// Structured map command_or_args is also accepted (matching Python dict[str, JsonValue] | str).
+	if _, err := ValidateInboxPayload(InboxKindCmd, map[string]any{
+		"tool":            "edit_file",
+		"command_or_args": map[string]any{"file_path": "main.go", "old": "a", "new": "b"},
+	}); err != nil {
+		t.Fatalf("expected structured map command_or_args to be valid, got %v", err)
+	}
+
+	bwNorm, err := ValidateInboxPayload(InboxKindBrowserWrite, map[string]any{
+		"browser_tab_id": "btab_1",
+		"origin":         "https://example.com",
+		"action_summary": "Click submit",
+	})
+	if err != nil {
+		t.Fatalf("ValidateInboxPayload(browser_write): %v", err)
+	}
+	if _, ok := bwNorm["action_args"]; !ok {
+		t.Fatalf("expected browser_write normalized payload to preserve empty action_args, got %+v", bwNorm)
+	}
+
+	cfNorm, err := ValidateInboxPayload(InboxKindComputerForeground, map[string]any{
+		"app_name":       "Terminal",
+		"bundle_id":      "com.apple.Terminal",
+		"action_summary": "Focus",
+	})
+	if err != nil {
+		t.Fatalf("ValidateInboxPayload(computer_foreground): %v", err)
+	}
+	if _, ok := cfNorm["action_args"]; !ok {
+		t.Fatalf("expected computer_foreground normalized payload to preserve empty action_args, got %+v", cfNorm)
+	}
+
+	// Missing confidence on memory_candidate must fail with InboxInvalidPayload.
+	if _, err := ValidateInboxPayload(InboxKindMemoryCandidate, map[string]any{
+		"bot_id":        b.ID,
+		"topic_name":    "prefs",
+		"proposed_diff": "+concise",
+	}); !errors.Is(err, errno.InboxInvalidPayload) {
+		t.Fatalf("expected InboxInvalidPayload when confidence omitted, got %v", err)
+	}
+
+	// Invalid command_or_args types (int, bool, slice, blank string) must fail with InboxInvalidPayload.
+	for _, badCmd := range []any{12345, true, []string{"ls"}, "   "} {
+		if _, err := ValidateInboxPayload(InboxKindCmd, map[string]any{
+			"tool":            "bash",
+			"command_or_args": badCmd,
+		}); !errors.Is(err, errno.InboxInvalidPayload) {
+			t.Errorf("command_or_args=%#v: expected InboxInvalidPayload, got %v", badCmd, err)
+		}
+	}
+
+	// 8 concurrent goroutines racing to resolve the same pending Inbox item -> exactly 1 success, 7 conflicts.
+	raceCard, err := svc.CreateItem(ctx, CreateInboxItemInput{
+		Kind:  InboxKindCmd,
+		BotID: b.ID,
+		Title: "Concurrent race card",
+		Payload: map[string]any{
+			"tool":            "bash",
+			"command_or_args": "ls && echo hi > out.txt",
+		},
+	})
+	if err != nil {
+		t.Fatalf("create race card: %v", err)
+	}
+
+	const workers = 8
+	var (
+		wg        sync.WaitGroup
+		mu        sync.Mutex
+		successes int
+		conflicts int
+		otherErrs []error
+	)
+	wg.Add(workers)
+	for i := range workers {
+		decision := "allow"
+		if i%2 == 1 {
+			decision = "deny"
+		}
+		go func(dec string) {
+			defer wg.Done()
+			_, rErr := svc.Resolve(ctx, raceCard.ID, ResolveInboxInput{
+				Decision:            dec,
+				ExpectedArgsHash:    raceCard.ArgsHash,
+				ExpectedRevision:    int64Ptr(raceCard.Revision),
+				RequireHighRiskHash: true,
+			})
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case rErr == nil:
+				successes++
+			case errors.Is(rErr, errno.InboxAlreadyResolved) || errors.Is(rErr, errno.RevisionConflict):
+				conflicts++
+			default:
+				otherErrs = append(otherErrs, rErr)
+			}
+		}(decision)
+	}
+	wg.Wait()
+	if successes != 1 || conflicts != workers-1 || len(otherErrs) != 0 {
+		t.Fatalf("concurrent resolve: successes=%d conflicts=%d otherErrs=%v", successes, conflicts, otherErrs)
+	}
+}
