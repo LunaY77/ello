@@ -10,15 +10,15 @@ test.afterEach(async () => {
   shell = null;
 });
 
-async function connect(page: Page) {
-  await connectToShell(page);
+async function connect(page: Page, url: string) {
+  await connectToShell(page, url);
 }
 
 test('Mission Control (C27 v3 Phase 1): zero-form 9+ bot multi-select, delegation tree with read-only Checklist, morphing approval, and Cmd+Shift+U', async ({
   page,
 }) => {
   shell = await startFakeShell();
-  await connect(page);
+  await connect(page, shell.url);
 
   await page.getByTestId('rail-tasks').click();
 

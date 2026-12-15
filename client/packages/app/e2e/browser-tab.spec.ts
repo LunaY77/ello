@@ -13,8 +13,8 @@ test.afterEach(async () => {
   shell = null;
 });
 
-async function connectAndOpenBrowser(page: Page) {
-  await connectToShell(page);
+async function connectAndOpenBrowser(page: Page, url: string) {
+  await connectToShell(page, url);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav.getByText('AgentCatalog 权限审查').first().click();
@@ -42,7 +42,7 @@ test('embedded BrowserTab Web/Headless mode: Antigravity single-row toolbar, nav
 
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connectAndOpenBrowser(page);
+  await connectAndOpenBrowser(page, shell.url);
 
   // Honest Headless fallback mode & Antigravity single-row toolbar (exactly 3 right actions, zero jargon)
   const browserTab = page.getByTestId('browser-tab');
@@ -410,7 +410,7 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
 
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connectAndOpenBrowser(page);
+  await connectAndOpenBrowser(page, shell.url);
 
   const browserTab = page.getByTestId('browser-tab');
   await expect(browserTab).toHaveAttribute('data-browser-mode', 'desktop');

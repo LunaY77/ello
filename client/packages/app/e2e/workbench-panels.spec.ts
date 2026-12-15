@@ -23,8 +23,8 @@ test.afterEach(async () => {
   shell = null;
 });
 
-async function connect(page: Page) {
-  await connectToShell(page);
+async function connect(page: Page, url: string) {
+  await connectToShell(page, url);
 }
 
 test('pure Bot-First sidebar, ⌘K workspace actions, Hand to bot, and D6 delete modal', async ({
@@ -32,7 +32,7 @@ test('pure Bot-First sidebar, ⌘K workspace actions, Hand to bot, and D6 delete
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
   const botsSec = nav.getByRole('region', { name: 'Bots' });
@@ -52,7 +52,7 @@ test('pure Bot-First sidebar, ⌘K workspace actions, Hand to bot, and D6 delete
   const palette = page.getByRole('dialog', { name: '命令面板' });
   await expect(palette).toBeVisible();
   await expect(palette.getByText('新建工作树…')).toBeVisible();
-  await page.keyboard.press('Escape');
+  await palette.getByRole('combobox').press('Escape');
   await expect(palette).toBeHidden();
 
   // Unified SessionHandoverDialog from a Bot-owned side chat session
@@ -90,7 +90,7 @@ test('Pure Bot Home / Bot Settings, zero Diff tab, rg Contents search, unified r
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav.getByText('AgentCatalog 权限审查').first().click();

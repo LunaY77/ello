@@ -10,8 +10,8 @@ test.afterEach(async () => {
   shell = null;
 });
 
-async function connect(page: Page) {
-  await connectToShell(page);
+async function connect(page: Page, url: string) {
+  await connectToShell(page, url);
 }
 
 interface RectBox {
@@ -71,7 +71,7 @@ test('Bot folders end-to-end: inline create/rename, Move to folder, Pointer drag
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await expect(nav.getByText('Dev Lead').first()).toBeVisible();

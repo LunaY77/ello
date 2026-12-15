@@ -10,8 +10,8 @@ test.afterEach(async () => {
   shell = null;
 });
 
-async function connect(page: Page) {
-  await connectToShell(page);
+async function connect(page: Page, url: string) {
+  await connectToShell(page, url);
 }
 
 test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, and safe dual-mode Rewind/Restore', async ({
@@ -19,7 +19,7 @@ test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, 
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav.getByText('AgentCatalog 权限审查').first().click();
@@ -115,7 +115,7 @@ test('btw side chat streaming, approval, Add to chat merge, lossless Promote, an
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav.getByText('AgentCatalog 权限审查').first().click();
@@ -178,7 +178,7 @@ test('Bot Home Chat Tidied memory audit & Undo, Hand off dialog (3 strategies), 
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav
@@ -233,7 +233,7 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1024, height: 720 });
-  await connect(page);
+  await connect(page, shell.url);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav.getByText('AgentCatalog 权限审查').first().click();
@@ -248,7 +248,8 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
   await expect(
     page
       .getByRole('log', { name: '对话' })
-      .getByText('补充第 2 轮窄屏布局校验'),
+      .getByTestId('user-message-body')
+      .filter({ hasText: '补充第 2 轮窄屏布局校验' }),
   ).toBeVisible();
 
   // Open btw side chat so all 3 panes + SideChatsPopover are active simultaneously at 1024x720
@@ -350,7 +351,7 @@ test('sent UserMessage renders leading-symbol-free inline atomic chips without f
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav.getByText('AgentCatalog 权限审查').first().click();
@@ -403,11 +404,11 @@ test('sent UserMessage renders leading-symbol-free inline atomic chips without f
     { kind: 'chat_mention', text: 'design-review', title: '#design-review' },
   ]);
 
-  await expect(log.getByText(/alice@example\.com/).last()).toBeVisible();
-  await expect(log.getByText(/\$100/).last()).toBeVisible();
-  await expect(log.getByText(/#ffffff/).last()).toBeVisible();
-
   const sentUserMsg = log.getByTestId('user-message').last();
+  await expect(sentUserMsg.getByText(/alice@example\.com/)).toBeVisible();
+  await expect(sentUserMsg.getByText(/\$100/)).toBeVisible();
+  await expect(sentUserMsg.getByText(/#ffffff/)).toBeVisible();
+
   const copyBtn = sentUserMsg.getByRole('button', { name: '复制消息' });
   await expect(copyBtn).toBeVisible();
   await copyBtn.click();
@@ -425,7 +426,7 @@ test('clicking interactive file and Bot chips in Assistant Markdown opens CodeBr
     FAKE_BACKEND_CHAR_MS: '5',
   });
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav.getByText('AgentCatalog 权限审查').first().click();
