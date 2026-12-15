@@ -373,6 +373,10 @@ export function Transcript({
   worktreeId,
   emptyState,
 }: Props) {
+  // @tanstack/react-virtual 的 useVirtualizer() 返回带内部可变状态的稳定实例方法，
+  // 不可由 React Compiler 自动缓存整个 Transcript 函数（子组件 TurnRow/MarkdownMessage 仍正常编译优化）。
+  'use no memo';
+
   const { t, pick } = useI18n();
   const queryClient = useQueryClient();
   const computedSteps = useMemo(

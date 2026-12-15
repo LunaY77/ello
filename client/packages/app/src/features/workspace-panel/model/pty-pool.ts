@@ -13,6 +13,11 @@ import {
   type PtyLogEntry,
   type PtyTransport,
 } from './pty-transport';
+import {
+  attachXtermWebgl,
+  type XtermWebglAddonLike,
+  type XtermWebglController,
+} from './pty-webgl';
 
 import { isMac } from '@/lib/platform';
 import { resolveTerminalFontFamily, type TerminalPrefs } from '@/store/prefs';
@@ -49,6 +54,8 @@ export interface PtyPoolAcquireOptions {
   prefersReducedMotion?: boolean;
   supportsXterm?: boolean;
   initialLogs?: PtyLogEntry[];
+  /** 可选 WebGL 插件工厂（仅供单测注入，生产默认走真实 `WebglAddon`）。 */
+  createWebglAddon?: () => XtermWebglAddonLike;
 }
 
 export interface PtyPoolSnapshot {
@@ -59,6 +66,7 @@ export interface PtyPoolSnapshot {
   runningProcess: string | null;
   exitState: PtyExitInfo | null;
   xtermMounted: boolean;
+  webglActive: boolean;
 }
 
 interface InternalPtyPoolEntry {
@@ -76,6 +84,9 @@ interface InternalPtyPoolEntry {
   term: XTerm | null;
   fitAddon: FitAddon | null;
   searchAddon: SearchAddon | null;
+  webgl: XtermWebglController | null;
+  webglDisabled: boolean;
+  createWebglAddon?: () => XtermWebglAddonLike;
   transport: PtyTransport | null;
   disposers: (() => void)[];
   listener: PtyPoolListener | null;
@@ -104,6 +115,7 @@ function toSnapshot(entry: InternalPtyPoolEntry): PtyPoolSnapshot {
     runningProcess: entry.runningProcess,
     exitState: entry.exitState,
     xtermMounted: entry.xtermMounted,
+    webglActive: Boolean(entry.webgl?.active),
   };
 }
 
@@ -329,6 +341,9 @@ export function acquirePtyEntry(
     term: null,
     fitAddon: null,
     searchAddon: null,
+    webgl: null,
+    webglDisabled: false,
+    createWebglAddon: options.createWebglAddon,
     transport: null,
     disposers: [],
     listener: null,
@@ -400,6 +415,16 @@ export function attachPtyEntry(
         entry.xtermMounted = false;
       }
     }
+    if (entry.xtermMounted && !entry.webgl && !entry.webglDisabled) {
+      const webgl = attachXtermWebgl(entry.term, {
+        createAddon: entry.createWebglAddon,
+        onFallback: () => {
+          entry.webglDisabled = true;
+          entry.webgl = null;
+        },
+      });
+      entry.webgl = webgl.active ? webgl : null;
+    }
     entry.term.options.theme = resolveXtermTheme();
     syncPtyEntrySizeNow(poolKey);
   }
@@ -409,7 +434,8 @@ export function attachPtyEntry(
 
 /**
  * 切走标签页或切换 Bot Space 时仅解绑 DOM 与 UI 监听：
- * 绝不销毁 xterm、不关 WebSocket、不杀后端 `zsh` 进程。
+ * 绝不销毁 xterm、不关 WebSocket、不杀后端 `zsh` 进程；
+ * 同步释放 WebGL 上下文槽位（回退默认渲染器保活），避免多终端耗尽浏览器 WebGL 上限。
  */
 export function detachPtyEntry(
   poolKey: string,
@@ -418,10 +444,23 @@ export function detachPtyEntry(
 ): void {
   const entry = pool.get(poolKey);
   if (!entry || entry.destroyed) return;
-  if (entry.listener === listener) {
+  const ownsListener = entry.listener === listener;
+  const ownsHost = Boolean(
+    hostEl && entry.containerEl && entry.containerEl.parentNode === hostEl,
+  );
+  if (ownsListener) {
     entry.listener = null;
   }
-  if (hostEl && entry.containerEl && entry.containerEl.parentNode === hostEl) {
+  // 仅当调用方仍拥有当前 DOM 宿主（或拥有当前监听且已无宿主挂载）时才释放 WebGL，
+  // 避免分屏移动/重组时旧面板延迟 cleanup 误杀新面板正在使用的活 WebGL 渲染器。
+  if (
+    entry.webgl &&
+    (ownsHost || (ownsListener && (!hostEl || !entry.containerEl?.parentNode)))
+  ) {
+    entry.webgl.dispose();
+    entry.webgl = null;
+  }
+  if (ownsHost && hostEl && entry.containerEl) {
     hostEl.removeChild(entry.containerEl);
   }
 }
@@ -544,6 +583,8 @@ export function destroyPtyEntry(
   entry.disposers = [];
   entry.transport?.dispose();
   entry.transport = null;
+  entry.webgl?.dispose();
+  entry.webgl = null;
   entry.term?.dispose();
   entry.term = null;
   entry.fitAddon = null;

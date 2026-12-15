@@ -62,7 +62,7 @@ export function ContextPopover({
   const paneActive = usePaneActive();
   const [open, setOpen] = useState(defaultOpen);
   const pinnedRef = useRef(defaultOpen);
-  const lastNonZeroRef = useRef(0);
+  const [lastNonZeroTokens, setLastNonZeroTokens] = useState(0);
   const hoverOpenTimerRef = useRef<number | null>(null);
   const hoverCloseTimerRef = useRef<number | null>(null);
 
@@ -123,9 +123,14 @@ export function ContextPopover({
     Math.round(Math.max(0, ctxTokens)),
     Math.round(Math.max(0, ctxPrevTokens)),
   );
-  if (candidateNonZero > 0) {
-    lastNonZeroRef.current = candidateNonZero;
-  }
+  useEffect(() => {
+    if (candidateNonZero > 0) {
+      setLastNonZeroTokens(candidateNonZero);
+    }
+  }, [candidateNonZero]);
+
+  const effectiveLastNonZero =
+    candidateNonZero > 0 ? candidateNonZero : lastNonZeroTokens;
 
   const stats = computeExactContextStats({
     tokens: ctxTokens,
@@ -133,7 +138,7 @@ export function ContextPopover({
     window: ctxWindow,
     running,
     breakdown,
-    lastNonZeroTokens: lastNonZeroRef.current,
+    lastNonZeroTokens: effectiveLastNonZero,
   });
 
   const isCritical = stats.usedPct >= 95;
