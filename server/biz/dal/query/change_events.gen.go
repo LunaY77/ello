@@ -32,7 +32,9 @@ func newChangeEvent(db *gorm.DB, opts ...gen.DOOption) changeEvent {
 	_changeEvent.Entity = field.NewString(tableName, "entity")
 	_changeEvent.Action = field.NewString(tableName, "action")
 	_changeEvent.EntityID = field.NewString(tableName, "entity_id")
-	_changeEvent.PayloadJSON = field.NewString(tableName, "payload_json")
+	_changeEvent.ScopeJSON = field.NewString(tableName, "scope_json")
+	_changeEvent.Revision = field.NewInt64(tableName, "revision")
+	_changeEvent.PatchJSON = field.NewString(tableName, "patch_json")
 	_changeEvent.CreatedAt = field.NewString(tableName, "created_at")
 
 	_changeEvent.fillFieldMap()
@@ -43,13 +45,15 @@ func newChangeEvent(db *gorm.DB, opts ...gen.DOOption) changeEvent {
 type changeEvent struct {
 	changeEventDo changeEventDo
 
-	ALL         field.Asterisk
-	Seq         field.Int64
-	Entity      field.String
-	Action      field.String
-	EntityID    field.String
-	PayloadJSON field.String
-	CreatedAt   field.String
+	ALL       field.Asterisk
+	Seq       field.Int64
+	Entity    field.String
+	Action    field.String
+	EntityID  field.String
+	ScopeJSON field.String
+	Revision  field.Int64
+	PatchJSON field.String
+	CreatedAt field.String
 
 	fieldMap map[string]field.Expr
 }
@@ -70,7 +74,9 @@ func (c *changeEvent) updateTableName(table string) *changeEvent {
 	c.Entity = field.NewString(table, "entity")
 	c.Action = field.NewString(table, "action")
 	c.EntityID = field.NewString(table, "entity_id")
-	c.PayloadJSON = field.NewString(table, "payload_json")
+	c.ScopeJSON = field.NewString(table, "scope_json")
+	c.Revision = field.NewInt64(table, "revision")
+	c.PatchJSON = field.NewString(table, "patch_json")
 	c.CreatedAt = field.NewString(table, "created_at")
 
 	c.fillFieldMap()
@@ -98,12 +104,14 @@ func (c *changeEvent) GetFieldByName(fieldName string) (field.OrderExpr, bool) {
 }
 
 func (c *changeEvent) fillFieldMap() {
-	c.fieldMap = make(map[string]field.Expr, 6)
+	c.fieldMap = make(map[string]field.Expr, 8)
 	c.fieldMap["seq"] = c.Seq
 	c.fieldMap["entity"] = c.Entity
 	c.fieldMap["action"] = c.Action
 	c.fieldMap["entity_id"] = c.EntityID
-	c.fieldMap["payload_json"] = c.PayloadJSON
+	c.fieldMap["scope_json"] = c.ScopeJSON
+	c.fieldMap["revision"] = c.Revision
+	c.fieldMap["patch_json"] = c.PatchJSON
 	c.fieldMap["created_at"] = c.CreatedAt
 }
 

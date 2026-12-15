@@ -8,9 +8,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -24,6 +26,13 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/query"
 )
 
+const (
+	defaultReaderMaxOpenConns = 4
+	defaultBusyTimeoutMS      = 5000
+	defaultSlowTxWarn         = 100 * time.Millisecond
+	isoMillisLayout           = "2006-01-02T15:04:05.000Z"
+)
+
 // Options configures dual-pool SQLite WAL initialization.
 type Options struct {
 	Path               string
@@ -31,6 +40,8 @@ type Options struct {
 	BusyTimeoutMS      int
 	SlowTxWarn         time.Duration
 	OnSlowTx           func(elapsed time.Duration)
+	Logger             *slog.Logger
+	Clock              func() time.Time
 }
 
 // DBPair holds physically separated WriterDB and ReaderDB pools alongside
@@ -46,87 +57,59 @@ type DBPair struct {
 	memDBName  string
 	slowTxWarn time.Duration
 	onSlowTx   func(elapsed time.Duration)
+	logger     *slog.Logger
+	clock      func() time.Time
 }
 
 var memDBCounter atomic.Uint64
 
 // Open initializes explicit WriterDB (MaxOpenConns=1, _txlock=immediate, WAL)
-// and ReaderDB (MaxOpenConns=4, query_only=1) pools and runs embedded goose
-// SQL migrations against WriterDB.
+// and ReaderDB (MaxOpenConns=4, query_only=1) pools, applies embedded goose
+// SQL migrations against WriterDB, and verifies foreign-key integrity.
 func Open(ctx context.Context, opts Options) (*DBPair, error) {
 	if opts.Path == "" {
 		return nil, errors.New("sqlite database path is required")
 	}
-	if opts.ReaderMaxOpenConns < 1 {
-		opts.ReaderMaxOpenConns = 4
-	}
-	if opts.BusyTimeoutMS <= 0 {
-		opts.BusyTimeoutMS = 5000
-	}
-	if opts.SlowTxWarn <= 0 {
-		opts.SlowTxWarn = 100 * time.Millisecond
-	}
+	opts = normalizeOptions(opts)
 
 	isMemory := opts.Path == ":memory:"
-	targetPath := opts.Path
-	memDBName := ""
-	if isMemory {
-		// Assign a unique named memdb VFS path (leading "/" required by
-		// ncruces/go-sqlite3/vfs/memdb) so WriterDB and ReaderDB share the same
-		// in-memory database while parallel tests remain isolated.
-		memDBName = fmt.Sprintf("/memdb_%d", memDBCounter.Add(1))
-		targetPath = memDBName
-	} else {
-		if err := os.MkdirAll(filepath.Dir(opts.Path), 0o755); err != nil {
-			return nil, fmt.Errorf("create sqlite parent directory: %w", err)
+	targetPath, memDBName, err := prepareTargetPath(opts.Path, isMemory)
+	if err != nil {
+		return nil, err
+	}
+	cleanupMemDB := func() {
+		if memDBName != "" {
+			memdb.Delete(memDBName)
 		}
 	}
-
-	writerDSN := buildWriterDSN(targetPath, opts.BusyTimeoutMS, isMemory)
-	readerDSN := buildReaderDSN(targetPath, opts.BusyTimeoutMS, isMemory)
 
 	gormCfg := &gorm.Config{
 		TranslateError: true,
 		Logger:         logger.Default.LogMode(logger.Silent),
 	}
 
-	writerDB, err := gorm.Open(gormlite.Open(writerDSN), gormCfg)
+	writerDB, writerSQL, err := openPool(buildWriterDSN(targetPath, opts.BusyTimeoutMS, isMemory), 1, gormCfg)
 	if err != nil {
+		cleanupMemDB()
 		return nil, fmt.Errorf("open sqlite WriterDB: %w", err)
 	}
-	writerSQL, err := writerDB.DB()
-	if err != nil {
-		return nil, fmt.Errorf("unwrap WriterDB sql.DB: %w", err)
-	}
-	writerSQL.SetMaxOpenConns(1)
-	writerSQL.SetMaxIdleConns(1)
-
-	if err := runMigrations(ctx, writerSQL); err != nil {
+	if err := MigrateUp(ctx, writerSQL); err != nil {
 		_ = writerSQL.Close()
-		if memDBName != "" {
-			memdb.Delete(memDBName)
-		}
+		cleanupMemDB()
+		return nil, err
+	}
+	if err := VerifyForeignKeys(ctx, writerSQL); err != nil {
+		_ = writerSQL.Close()
+		cleanupMemDB()
 		return nil, err
 	}
 
-	readerDB, err := gorm.Open(gormlite.Open(readerDSN), gormCfg)
+	readerDB, readerSQL, err := openPool(buildReaderDSN(targetPath, opts.BusyTimeoutMS, isMemory), opts.ReaderMaxOpenConns, gormCfg)
 	if err != nil {
 		_ = writerSQL.Close()
-		if memDBName != "" {
-			memdb.Delete(memDBName)
-		}
+		cleanupMemDB()
 		return nil, fmt.Errorf("open sqlite ReaderDB: %w", err)
 	}
-	readerSQL, err := readerDB.DB()
-	if err != nil {
-		_ = writerSQL.Close()
-		if memDBName != "" {
-			memdb.Delete(memDBName)
-		}
-		return nil, fmt.Errorf("unwrap ReaderDB sql.DB: %w", err)
-	}
-	readerSQL.SetMaxOpenConns(opts.ReaderMaxOpenConns)
-	readerSQL.SetMaxIdleConns(opts.ReaderMaxOpenConns)
 
 	return &DBPair{
 		WriterDB:    writerDB,
@@ -138,6 +121,8 @@ func Open(ctx context.Context, opts Options) (*DBPair, error) {
 		memDBName:   memDBName,
 		slowTxWarn:  opts.SlowTxWarn,
 		onSlowTx:    opts.OnSlowTx,
+		logger:      opts.Logger,
+		clock:       opts.Clock,
 	}, nil
 }
 
@@ -161,6 +146,169 @@ func (p *DBPair) Close() error {
 	return firstErr
 }
 
+// Now returns the current UTC time from the configured clock.
+func (p *DBPair) Now() time.Time {
+	return p.clock().UTC()
+}
+
+// NowISO returns the current UTC timestamp formatted in canonical millisecond
+// ISO-8601 format (matching control-plane storage conventions).
+func (p *DBPair) NowISO() string {
+	return FormatISO(p.Now())
+}
+
+// FormatISO formats t as a canonical UTC millisecond ISO-8601 string.
+func FormatISO(t time.Time) string {
+	return t.UTC().Format(isoMillisLayout)
+}
+
+// ParseISO parses an RFC3339 / RFC3339Nano timestamp string and normalizes it
+// to UTC. Callers comparing expiration timestamps must use ParseISO instead of
+// raw lexicographical string comparison because RFC3339 strings with and without
+// fractional seconds do not sort chronologically (e.g. 'Z' > '.').
+func ParseISO(raw string) (time.Time, error) {
+	t, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return t.UTC(), nil
+}
+
+// WriterSQL exposes the underlying *sql.DB for low-level diagnostics and
+// migration round-trip verification.
+func (p *DBPair) WriterSQL() *sql.DB {
+	return p.writerSQL
+}
+
+// Devices returns a typed repository for paired_devices.
+func (p *DBPair) Devices() *PairedDeviceRepo {
+	return NewPairedDeviceRepo(p)
+}
+
+// PairingSessions returns a typed repository for pairing_sessions.
+func (p *DBPair) PairingSessions() *PairingSessionRepo {
+	return NewPairingSessionRepo(p)
+}
+
+// Settings returns a typed repository for app_settings.
+func (p *DBPair) Settings() *AppSettingRepo {
+	return NewAppSettingRepo(p)
+}
+
+// Idempotency returns a typed repository for idempotency_keys.
+func (p *DBPair) Idempotency() *IdempotencyKeyRepo {
+	return NewIdempotencyKeyRepo(p)
+}
+
+// ChangeEvents returns a typed repository for change_events.
+func (p *DBPair) ChangeEvents() *ChangeEventRepo {
+	return NewChangeEventRepo(p)
+}
+
+// MigrateUp applies all embedded goose SQL migrations up to the latest version.
+func MigrateUp(ctx context.Context, db *sql.DB) error {
+	provider, err := goose.NewProvider(goose.DialectSQLite3, db, migrations.FS)
+	if err != nil {
+		return fmt.Errorf("initialize goose provider: %w", err)
+	}
+	if _, err := provider.Up(ctx); err != nil {
+		return fmt.Errorf("apply goose migrations: %w", err)
+	}
+	return nil
+}
+
+// MigrateDown rolls back all embedded goose SQL migrations down to version 0.
+func MigrateDown(ctx context.Context, db *sql.DB) error {
+	provider, err := goose.NewProvider(goose.DialectSQLite3, db, migrations.FS)
+	if err != nil {
+		return fmt.Errorf("initialize goose provider: %w", err)
+	}
+	if _, err := provider.DownTo(ctx, 0); err != nil {
+		return fmt.Errorf("rollback goose migrations: %w", err)
+	}
+	return nil
+}
+
+// VerifyForeignKeys runs SQLite PRAGMA foreign_key_check and returns an error
+// if any foreign-key violation is detected.
+func VerifyForeignKeys(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, "PRAGMA foreign_key_check")
+	if err != nil {
+		return fmt.Errorf("run PRAGMA foreign_key_check: %w", err)
+	}
+	defer func() {
+		_ = rows.Close()
+	}()
+
+	var violations []string
+	for rows.Next() {
+		var (
+			table  string
+			rowid  sql.NullInt64
+			parent string
+			fkid   int64
+		)
+		if scanErr := rows.Scan(&table, &rowid, &parent, &fkid); scanErr != nil {
+			return fmt.Errorf("scan PRAGMA foreign_key_check row: %w", scanErr)
+		}
+		violations = append(violations, fmt.Sprintf("%s(rowid=%d)->%s(fkid=%d)", table, rowid.Int64, parent, fkid))
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate PRAGMA foreign_key_check: %w", err)
+	}
+	if len(violations) > 0 {
+		return fmt.Errorf("foreign key check violations: %v", violations)
+	}
+	return nil
+}
+
+func normalizeOptions(opts Options) Options {
+	if opts.ReaderMaxOpenConns < 1 {
+		opts.ReaderMaxOpenConns = defaultReaderMaxOpenConns
+	}
+	if opts.BusyTimeoutMS <= 0 {
+		opts.BusyTimeoutMS = defaultBusyTimeoutMS
+	}
+	if opts.SlowTxWarn <= 0 {
+		opts.SlowTxWarn = defaultSlowTxWarn
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
+	if opts.Clock == nil {
+		opts.Clock = func() time.Time { return time.Now().UTC() }
+	}
+	return opts
+}
+
+func prepareTargetPath(rawPath string, isMemory bool) (string, string, error) {
+	if isMemory {
+		// Assign a unique named memdb VFS path (leading "/" required by
+		// ncruces/go-sqlite3/vfs/memdb) so WriterDB and ReaderDB share the same
+		// in-memory database while parallel tests remain isolated.
+		name := fmt.Sprintf("/memdb_%d", memDBCounter.Add(1))
+		return name, name, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(rawPath), 0o755); err != nil {
+		return "", "", fmt.Errorf("create sqlite parent directory: %w", err)
+	}
+	return rawPath, "", nil
+}
+
+func openPool(dsn string, maxOpen int, cfg *gorm.Config) (*gorm.DB, *sql.DB, error) {
+	db, err := gorm.Open(gormlite.Open(dsn), cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		return nil, nil, fmt.Errorf("unwrap sql.DB: %w", err)
+	}
+	sqlDB.SetMaxOpenConns(maxOpen)
+	sqlDB.SetMaxIdleConns(maxOpen)
+	return db, sqlDB, nil
+}
+
 func buildWriterDSN(dbPath string, busyTimeoutMS int, isMemory bool) string {
 	params := url.Values{}
 	if isMemory {
@@ -172,6 +320,8 @@ func buildWriterDSN(dbPath string, busyTimeoutMS int, isMemory bool) string {
 	params.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMS))
 	params.Add("_pragma", "synchronous(NORMAL)")
 	params.Add("_pragma", "foreign_keys(ON)")
+	params.Add("_pragma", "cache_size(-64000)")
+	params.Add("_pragma", "temp_store(MEMORY)")
 	return formatSQLiteURI(dbPath, params)
 }
 
@@ -183,21 +333,21 @@ func buildReaderDSN(dbPath string, busyTimeoutMS int, isMemory bool) string {
 	params.Add("_pragma", "query_only(ON)")
 	params.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMS))
 	params.Add("_pragma", "foreign_keys(ON)")
+	params.Add("_pragma", "cache_size(-64000)")
+	params.Add("_pragma", "temp_store(MEMORY)")
 	return formatSQLiteURI(dbPath, params)
 }
 
-func formatSQLiteURI(dbPath string, params url.Values) string {
-	slashed := filepath.ToSlash(dbPath)
-	return "file:" + slashed + "?" + params.Encode()
-}
+// sqliteURIPathEscaper percent-encodes URI-reserved characters per the SQLite
+// URI filename specification so path segments containing '%', '?', or '#' never
+// truncate query parameters (such as WAL, _txlock=immediate, or query_only).
+var sqliteURIPathEscaper = strings.NewReplacer(
+	"%", "%25",
+	"?", "%3F",
+	"#", "%23",
+)
 
-func runMigrations(ctx context.Context, db *sql.DB) error {
-	provider, err := goose.NewProvider(goose.DialectSQLite3, db, migrations.FS)
-	if err != nil {
-		return fmt.Errorf("initialize goose provider: %w", err)
-	}
-	if _, err := provider.Up(ctx); err != nil {
-		return fmt.Errorf("apply goose migrations: %w", err)
-	}
-	return nil
+func formatSQLiteURI(dbPath string, params url.Values) string {
+	escaped := sqliteURIPathEscaper.Replace(filepath.ToSlash(dbPath))
+	return "file:" + escaped + "?" + params.Encode()
 }
