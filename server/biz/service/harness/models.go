@@ -583,8 +583,12 @@ func (h *cleanupRunHandle) Steer(ctx context.Context, item session.RunInputItem)
 	return h.inner.Steer(ctx, item)
 }
 
-// Cancel requests cooperative cancellation on the wrapped RunHandle.
-func (h *cleanupRunHandle) Cancel(ctx context.Context) error { return h.inner.Cancel(ctx) }
+// Cancel revokes per-run credentials immediately and requests cooperative
+// cancellation on the wrapped RunHandle.
+func (h *cleanupRunHandle) Cancel(ctx context.Context) error {
+	h.once.Do(h.cleanup)
+	return h.inner.Cancel(ctx)
+}
 
 // ForceKill terminates the wrapped RunHandle and revokes per-run credentials once.
 func (h *cleanupRunHandle) ForceKill(ctx context.Context) error {

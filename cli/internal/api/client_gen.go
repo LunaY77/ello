@@ -3110,10 +3110,9 @@ type StreamEventsResponse struct {
 
 // StreamSessionRequest is an IDL-generated DTO for the Ello CLI.
 type StreamSessionRequest struct {
-	Sid               string `json:"-"`
-	LastEventId       string `json:"-"`
-	Ticket            string `json:"-"`
-	LastEventIdHeader string `json:"-"`
+	Sid         string `json:"-"`
+	LastEventId string `json:"-"`
+	Ticket      string `json:"-"`
 }
 
 // StreamTicketResponse is an IDL-generated DTO for the Ello CLI.

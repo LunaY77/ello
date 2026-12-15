@@ -12,12 +12,16 @@ const (
 )
 
 // ACPPoolKey uniquely identifies an `agy --acp` process isolation bucket.
+// When SingleRun is true (e.g. per-run unique ELLO_RUN_TOKEN / ELLO_RUN_ID env),
+// Release closes and removes the entry immediately instead of leaving an
+// unreusable idle subprocess in the pool until idle timeout or LRU eviction.
 type ACPPoolKey struct {
 	Binary        string
 	BinaryMtimeNS int64
 	EnvHash       string
 	HomeDir       string
 	LoginRevision int64
+	SingleRun     bool
 }
 
 // ACPPoolStats summarizes live pool health and eviction counters.
@@ -180,7 +184,7 @@ func (p *AgyACPPool) Release(key ACPPoolKey, client *AgyACPClient) {
 	entry, ok := p.entries[key]
 	if !ok || entry.client != client {
 		p.mu.Unlock()
-		if client != nil && !client.IsHealthy() {
+		if client != nil && (!client.IsHealthy() || key.SingleRun) {
 			_ = client.Close()
 		}
 		return
@@ -189,7 +193,7 @@ func (p *AgyACPPool) Release(key ACPPoolKey, client *AgyACPClient) {
 		entry.inFlight--
 	}
 	entry.lastUsed = p.clock()
-	if !entry.client.IsHealthy() {
+	if !entry.client.IsHealthy() || (key.SingleRun && entry.inFlight == 0) {
 		toClose = p.removeEntryLocked(key)
 		p.evictions++
 	} else if entry.inFlight == 0 && !p.closed {

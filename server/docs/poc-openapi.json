@@ -10810,13 +10810,6 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "in": "query",
-            "name": "last_event_id_header",
-            "schema": {
-              "type": "string"
-            }
           }
         ],
         "responses": {

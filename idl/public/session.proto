@@ -217,11 +217,12 @@ message SessionRecordsResponse {
 }
 
 // StreamSessionRequest subscribes to the single-session SSE stream.
+// The Last-Event-ID HTTP header is read directly by the SSE handler so it does
+// not leak into OpenAPI query parameters.
 message StreamSessionRequest {
   string sid = 1 [(api.path) = "sid"];
   string last_event_id = 2 [(api.query) = "last_event_id"];
   string ticket = 3 [(api.query) = "ticket"];
-  string last_event_id_header = 4 [(api.header) = "Last-Event-ID"];
 }
 
 // MessageSegmentInput represents one order-preserving rich Composer segment.

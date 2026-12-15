@@ -813,3 +813,148 @@ func TestAgyUsageRealJSONAndSingleflight(t *testing.T) {
 		}
 	}
 }
+
+type blockingTestRunHandle struct {
+	runID     string
+	cancelled atomic.Bool
+	releaseCh chan struct{}
+}
+
+func (h *blockingTestRunHandle) RunID() string { return h.runID }
+func (h *blockingTestRunHandle) PID() int      { return 0 }
+func (h *blockingTestRunHandle) Steer(context.Context, session.RunInputItem) (bool, error) {
+	return false, nil
+}
+func (h *blockingTestRunHandle) Cancel(context.Context) error {
+	h.cancelled.Store(true)
+	return nil
+}
+func (h *blockingTestRunHandle) ForceKill(context.Context) error {
+	h.cancelled.Store(true)
+	return nil
+}
+func (h *blockingTestRunHandle) Wait(ctx context.Context) (session.RunOutcome, error) {
+	select {
+	case <-h.releaseCh:
+		return session.RunOutcome{Status: session.RunStatusCancelled}, nil
+	case <-ctx.Done():
+		return session.RunOutcome{Status: session.RunStatusCancelled}, ctx.Err()
+	}
+}
+
+type blockingNativeRunner struct {
+	harness.NativeProbeAdapter
+	handle *blockingTestRunHandle
+}
+
+func (r *blockingNativeRunner) Start(_ context.Context, _ harness.RunRequest) (harness.RunHandle, error) {
+	return r.handle, nil
+}
+
+// TestSessionRunnerBridgeCancelRevokesRunTokenImmediately verifies that
+// cleanupRunHandle.Cancel invokes the per-run token revocation callback
+// immediately without waiting for Wait() to return, and invokes it at most once.
+func TestSessionRunnerBridgeCancelRevokesRunTokenImmediately(t *testing.T) {
+	ctx := context.Background()
+	inner := &blockingTestRunHandle{
+		runID:     "run_cancel_revoke_1",
+		releaseCh: make(chan struct{}),
+	}
+	reg := harness.NewRegistry(harness.RegistryOptions{
+		Native: &blockingNativeRunner{handle: inner},
+	})
+	defer func() { _ = reg.Close() }()
+
+	var revokeCalls atomic.Int32
+	bridge := &harness.SessionRunnerBridge{
+		Registry: reg,
+		EnvBuilder: func(_ context.Context, req session.RunExecRequest) (map[string]string, map[string]struct{}, func()) {
+			return map[string]string{
+					"ELLO_RUN_TOKEN": "tok_" + req.RunID,
+					"ELLO_RUN_ID":    req.RunID,
+				},
+				map[string]struct{}{"ELLO_RUN_TOKEN": {}},
+				func() { revokeCalls.Add(1) }
+		},
+	}
+
+	h, err := bridge.StartRun(ctx, session.RunExecRequest{
+		RunID:     "run_cancel_revoke_1",
+		SessionID: "sess_cancel_revoke_1",
+		BotID:     "bot_cancel_revoke_1",
+		HarnessID: session.HarnessNative,
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	if revokeCalls.Load() != 0 {
+		t.Fatalf("expected 0 revocations before Cancel, got %d", revokeCalls.Load())
+	}
+
+	// Cancel MUST revoke the single-run token synchronously before Wait() finishes.
+	if err := h.Cancel(ctx); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	if !inner.cancelled.Load() {
+		t.Fatal("expected inner handle Cancel to be called")
+	}
+	if got := revokeCalls.Load(); got != 1 {
+		t.Fatalf("expected immediate token revocation (1 call) upon Cancel before Wait, got %d", got)
+	}
+
+	// Completing Wait afterwards MUST NOT invoke cleanup a second time.
+	close(inner.releaseCh)
+	if _, err := h.Wait(ctx); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if got := revokeCalls.Load(); got != 1 {
+		t.Fatalf("expected cleanup to stay idempotent (1 call) after Wait, got %d", got)
+	}
+}
+
+// TestAgyACPPoolEvictsSingleRunTokenClientOnRelease verifies that AGY ACP
+// subprocesses launched with per-run ELLO_RUN_TOKEN / ELLO_RUN_ID cannot be
+// reused across runs and are immediately closed and evicted on Release().
+func TestAgyACPPoolEvictsSingleRunTokenClientOnRelease(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	adapter := harness.NewAgyAdapter(harness.AgyOptions{
+		Binary:     "agy",
+		CmdFactory: helperCmdFactory("agy-acp"),
+		RPCTimeout: 5 * time.Second,
+	})
+	defer func() { _ = adapter.Close() }()
+
+	h, err := adapter.Start(ctx, harness.RunRequest{
+		RunID:     "run_ephemeral_1",
+		SessionID: "sess_ephemeral_1",
+		Inputs:    []session.RunInputItem{{Text: "ephemeral token prompt"}},
+		Boundary: harness.ExecutionBoundary{
+			CWD: t.TempDir(),
+			Env: map[string]string{
+				"ELLO_RUN_TOKEN": "ello_run_unique_tok_1",
+				"ELLO_RUN_ID":    "run_ephemeral_1",
+			},
+			ExtraPass: map[string]struct{}{
+				"ELLO_RUN_TOKEN": {},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("AGY Start (single-run token): %v", err)
+	}
+	pid := h.PID()
+	out, err := h.Wait(ctx)
+	if err != nil || out.Status != session.RunStatusCompleted {
+		t.Fatalf("AGY single-run wait failed: out=%+v err=%v", out, err)
+	}
+
+	stats := adapter.Pool.Stats()
+	if stats.ActiveClients != 0 || stats.Evictions < 1 {
+		t.Fatalf("expected single-run AGY ACP client evicted immediately on Release, got stats=%+v", stats)
+	}
+	if proc.IsProcessAlive(pid) {
+		t.Fatalf("expected single-run AGY ACP subprocess PID %d to be terminated on Release", pid)
+	}
+}

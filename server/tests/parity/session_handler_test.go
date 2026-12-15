@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,34 +23,84 @@ import (
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 )
 
-type noopRunnerPort struct{}
+type controllableRunnerPort struct {
+	mu           sync.Mutex
+	autoComplete bool
+	startedCh    chan *controllableRunHandle
+}
 
-func (noopRunnerPort) Capabilities(sessionsvc.HarnessID) sessionsvc.RunnerCapabilities {
+func newControllableRunnerPort() *controllableRunnerPort {
+	return &controllableRunnerPort{
+		autoComplete: true,
+		startedCh:    make(chan *controllableRunHandle, 16),
+	}
+}
+
+func (r *controllableRunnerPort) setAutoComplete(v bool) {
+	r.mu.Lock()
+	r.autoComplete = v
+	r.mu.Unlock()
+}
+
+func (r *controllableRunnerPort) Capabilities(sessionsvc.HarnessID) sessionsvc.RunnerCapabilities {
 	return sessionsvc.RunnerCapabilities{LiveSteer: true, NativeForkAtHead: true, NativeCompact: true}
 }
 
-func (noopRunnerPort) StartRun(_ context.Context, req sessionsvc.RunExecRequest) (sessionsvc.RunHandle, error) {
-	return &fakeRunHandle{runID: req.RunID}, nil
+func (r *controllableRunnerPort) StartRun(_ context.Context, req sessionsvc.RunExecRequest) (sessionsvc.RunHandle, error) {
+	r.mu.Lock()
+	auto := r.autoComplete
+	r.mu.Unlock()
+	h := &controllableRunHandle{
+		runID:     req.RunID,
+		releaseCh: make(chan sessionsvc.RunOutcome, 1),
+		steerCh:   make(chan sessionsvc.RunInputItem, 8),
+		cancelCh:  make(chan struct{}),
+	}
+	if auto {
+		h.releaseCh <- sessionsvc.RunOutcome{
+			Status:        sessionsvc.RunStatusCompleted,
+			AssistantText: "hello from fake runner",
+			Usage:         &sessionsvc.RunUsage{InputTokens: 10, OutputTokens: 5},
+		}
+	}
+	r.startedCh <- h
+	return h, nil
 }
 
-type fakeRunHandle struct{ runID string }
+type controllableRunHandle struct {
+	runID     string
+	releaseCh chan sessionsvc.RunOutcome
+	steerCh   chan sessionsvc.RunInputItem
+	cancelCh  chan struct{}
+	once      sync.Once
+}
 
-func (f *fakeRunHandle) RunID() string { return f.runID }
-func (f *fakeRunHandle) PID() int      { return 0 }
-func (f *fakeRunHandle) Steer(context.Context, sessionsvc.RunInputItem) (bool, error) {
+func (f *controllableRunHandle) RunID() string { return f.runID }
+func (f *controllableRunHandle) PID() int      { return 0 }
+func (f *controllableRunHandle) Steer(_ context.Context, item sessionsvc.RunInputItem) (bool, error) {
+	f.steerCh <- item
 	return true, nil
 }
-func (f *fakeRunHandle) Cancel(context.Context) error    { return nil }
-func (f *fakeRunHandle) ForceKill(context.Context) error { return nil }
-func (f *fakeRunHandle) Wait(context.Context) (sessionsvc.RunOutcome, error) {
-	return sessionsvc.RunOutcome{
-		Status:        sessionsvc.RunStatusCompleted,
-		AssistantText: "hello from fake runner",
-		Usage:         &sessionsvc.RunUsage{InputTokens: 10, OutputTokens: 5},
-	}, nil
+func (f *controllableRunHandle) Cancel(context.Context) error {
+	f.once.Do(func() { close(f.cancelCh) })
+	return nil
+}
+func (f *controllableRunHandle) ForceKill(context.Context) error {
+	f.once.Do(func() { close(f.cancelCh) })
+	return nil
+}
+func (f *controllableRunHandle) Wait(ctx context.Context) (sessionsvc.RunOutcome, error) {
+	select {
+	case out := <-f.releaseCh:
+		return out, nil
+	case <-f.cancelCh:
+		return sessionsvc.RunOutcome{Status: sessionsvc.RunStatusCancelled}, nil
+	case <-ctx.Done():
+		return sessionsvc.RunOutcome{Status: sessionsvc.RunStatusCancelled}, ctx.Err()
+	}
 }
 
-func setupSessionHandlerEnv(t *testing.T) (*server.Hertz, *sessionsvc.Service, string, string, string) {
+func setupSessionHandlerEnv(t *testing.T) (*server.Hertz, *sessionsvc.Service, *controllableRunnerPort, string, string, string) {
 	t.Helper()
 	ctx := context.Background()
 	tmp := t.TempDir()
@@ -76,10 +127,11 @@ func setupSessionHandlerEnv(t *testing.T) (*server.Hertz, *sessionsvc.Service, s
 	}
 	bus := sessionsvc.NewEventBus(sessionsvc.BusOptions{HeartbeatInterval: 20 * time.Millisecond})
 	t.Cleanup(bus.Close)
+	runner := newControllableRunnerPort()
 	svc, err := sessionsvc.NewService(sessionsvc.Options{
 		DB:           db,
 		JournalStore: js,
-		Runner:       noopRunnerPort{},
+		Runner:       runner,
 		Bus:          bus,
 		ElloHome:     tmp,
 	})
@@ -92,7 +144,7 @@ func setupSessionHandlerEnv(t *testing.T) (*server.Hertz, *sessionsvc.Service, s
 	sessionrouter.ConfigureMiddleware(sessionrouter.MiddlewareConfig{})
 	h := server.New()
 	sessionrouter.Register(h)
-	return h, svc, b1, b2, tmp
+	return h, svc, runner, b1, b2, tmp
 }
 
 func performSess(h *server.Hertz, method, path string, body any) *ut.ResponseRecorder {
@@ -105,9 +157,10 @@ func performSess(h *server.Hertz, method, path string, body any) *ut.ResponseRec
 }
 
 // TestAll27SessionAndUsageRoutesEndToEnd exercises HTTP-124..149 and HTTP-158,
-// including visual security headers (PNG allowed, SVG rejected with 415).
+// including queue edit/promote/delete, stop/resume, and visual security headers
+// (PNG allowed, SVG rejected with 415).
 func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
-	h, svc, bot1, bot2, elloHome := setupSessionHandlerEnv(t)
+	h, svc, runner, bot1, bot2, elloHome := setupSessionHandlerEnv(t)
 	ctx := context.Background()
 
 	// HTTP-125 Create, HTTP-124 List, HTTP-127 Get, HTTP-128 Patch
@@ -134,15 +187,123 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("PATCH /v1/sessions/{sid} = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// HTTP-135 SendMessage + HTTP-141 ListRecords
+	// HTTP-135 SendMessage + HTTP-137..140 Queue (list, patch, promote, delete) + HTTP-146 Stop + HTTP-143 Resume
+	runner.setAutoComplete(false)
 	rec = performSess(h, http.MethodPost, "/v1/sessions/"+created.ID+"/messages", map[string]any{
 		"segments": []map[string]any{{"type": "text", "text": "hello world"}},
 	})
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("POST messages = %d %s", rec.Code, rec.Body.String())
 	}
-	_ = svc.Scheduler().WaitActiveRun(ctx, created.ID)
+	activeHandle := <-runner.startedCh
 
+	// Enqueue two follow-up items while run #1 is active.
+	rec = performSess(h, http.MethodPost, "/v1/sessions/"+created.ID+"/messages", map[string]any{
+		"segments":      []map[string]any{{"type": "text", "text": "queued task one"}},
+		"delivery_mode": "queue",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST queued message #1 = %d %s", rec.Code, rec.Body.String())
+	}
+	var qMsg1 sessionsvc.MessageIngressResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &qMsg1); err != nil || qMsg1.QueueItemID == nil {
+		t.Fatalf("expected queue_item_id for qMsg1, got %s (err=%v)", rec.Body.String(), err)
+	}
+
+	rec = performSess(h, http.MethodPost, "/v1/sessions/"+created.ID+"/messages", map[string]any{
+		"segments":      []map[string]any{{"type": "text", "text": "queued task two"}},
+		"delivery_mode": "queue",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST queued message #2 = %d %s", rec.Code, rec.Body.String())
+	}
+	var qMsg2 sessionsvc.MessageIngressResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &qMsg2); err != nil || qMsg2.QueueItemID == nil {
+		t.Fatalf("expected queue_item_id for qMsg2, got %s (err=%v)", rec.Body.String(), err)
+	}
+
+	// HTTP-137 GET /v1/sessions/{sid}/queue
+	rec = performSess(h, http.MethodGet, "/v1/sessions/"+created.ID+"/queue", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET queue = %d %s", rec.Code, rec.Body.String())
+	}
+	var qList sessionsvc.QueueListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &qList); err != nil || len(qList.Items) != 2 {
+		t.Fatalf("expected 2 queued items, got %s (err=%v)", rec.Body.String(), err)
+	}
+
+	// HTTP-139 PATCH /v1/sessions/{sid}/queue/{qid}
+	rec = performSess(h, http.MethodPatch, "/v1/sessions/"+created.ID+"/queue/"+*qMsg2.QueueItemID, map[string]any{
+		"segments": []map[string]any{{"type": "text", "text": "urgent edited task"}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH queue/{qid} = %d %s", rec.Code, rec.Body.String())
+	}
+	var patchedQ sessionsvc.QueueItemResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &patchedQ); err != nil || patchedQ.ID != *qMsg2.QueueItemID || patchedQ.Text != "urgent edited task" {
+		t.Fatalf("unexpected patched queue item: %s (err=%v)", rec.Body.String(), err)
+	}
+
+	// HTTP-140 POST /v1/sessions/{sid}/queue/{qid}/promote
+	rec = performSess(h, http.MethodPost, "/v1/sessions/"+created.ID+"/queue/"+*qMsg2.QueueItemID+"/promote", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST queue/{qid}/promote = %d %s", rec.Code, rec.Body.String())
+	}
+	var promotedQ sessionsvc.QueueItemResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &promotedQ); err != nil || promotedQ.ID != *qMsg2.QueueItemID || promotedQ.Status != sessionsvc.QueueStatusInjected {
+		t.Fatalf("unexpected promoted queue item: %s (err=%v)", rec.Body.String(), err)
+	}
+	steered := <-activeHandle.steerCh
+	if steered.Text != "urgent edited task" {
+		t.Fatalf("expected promoted item steered into active run, got %q", steered.Text)
+	}
+
+	// HTTP-138 DELETE /v1/sessions/{sid}/queue/{qid}
+	rec = performSess(h, http.MethodDelete, "/v1/sessions/"+created.ID+"/queue/"+*qMsg1.QueueItemID, nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE queue/{qid} = %d %s", rec.Code, rec.Body.String())
+	}
+	rec = performSess(h, http.MethodGet, "/v1/sessions/"+created.ID+"/queue", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET queue after delete = %d %s", rec.Code, rec.Body.String())
+	}
+	var afterDelQ sessionsvc.QueueListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &afterDelQ); err != nil || len(afterDelQ.Items) != 0 {
+		t.Fatalf("expected empty pending queue after promote+delete, got %s (err=%v)", rec.Body.String(), err)
+	}
+
+	// HTTP-146 POST /v1/sessions/{sid}/stop cancels active run cleanly.
+	rec = performSess(h, http.MethodPost, "/v1/sessions/"+created.ID+"/stop", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST stop = %d %s", rec.Code, rec.Body.String())
+	}
+	var stopResp sessionsvc.StopSessionResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &stopResp); err != nil || !stopResp.Stopped {
+		t.Fatalf("expected stopped=true, got %s (err=%v)", rec.Body.String(), err)
+	}
+	if err := svc.Scheduler().WaitActiveRun(ctx, created.ID); err != nil {
+		t.Fatalf("WaitActiveRun after stop: %v", err)
+	}
+
+	// HTTP-143 POST /v1/sessions/{sid}/resume starts a fresh resumed run with fallback_model.
+	runner.setAutoComplete(true)
+	rec = performSess(h, http.MethodPost, "/v1/sessions/"+created.ID+"/resume", map[string]any{
+		"fallback_model":        "claude-opus-4-6",
+		"allow_in_place_handoff": true,
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST resume = %d %s", rec.Code, rec.Body.String())
+	}
+	var resumeResp sessionsvc.ResumeSessionResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resumeResp); err != nil || resumeResp.RunID == "" || resumeResp.SessionID != created.ID || resumeResp.ModelOverride == nil || *resumeResp.ModelOverride != "claude-opus-4-6" {
+		t.Fatalf("unexpected resume response: %s (err=%v)", rec.Body.String(), err)
+	}
+	<-runner.startedCh
+	if err := svc.Scheduler().WaitActiveRun(ctx, created.ID); err != nil {
+		t.Fatalf("WaitActiveRun after resume: %v", err)
+	}
+
+	// HTTP-141 ListRecords
 	rec = performSess(h, http.MethodGet, "/v1/sessions/"+created.ID+"/records", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET records = %d %s", rec.Code, rec.Body.String())
@@ -153,13 +314,7 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 		t.Fatal("expected at least 1 record after message")
 	}
 
-	// HTTP-137 Queue, HTTP-146 Stop, HTTP-131 Cancel, HTTP-132 Compact
-	if rec = performSess(h, http.MethodGet, "/v1/sessions/"+created.ID+"/queue", nil); rec.Code != http.StatusOK {
-		t.Fatalf("GET queue = %d %s", rec.Code, rec.Body.String())
-	}
-	if rec = performSess(h, http.MethodPost, "/v1/sessions/"+created.ID+"/stop", nil); rec.Code != http.StatusOK {
-		t.Fatalf("POST stop = %d %s", rec.Code, rec.Body.String())
-	}
+	// HTTP-131 Cancel + HTTP-132 Compact
 	if rec = performSess(h, http.MethodPost, "/v1/sessions/"+created.ID+"/cancel", nil); rec.Code != http.StatusOK {
 		t.Fatalf("POST cancel = %d %s", rec.Code, rec.Body.String())
 	}

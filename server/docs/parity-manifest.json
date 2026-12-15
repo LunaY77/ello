@@ -2517,7 +2517,7 @@
       "status": "parity-verified",
       "test_refs": [
         "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
-        "server/biz/service/session/session_dag_test.go::TestSessionForkBranchesPromoteAndSideChatMerge"
+        "server/biz/service/session/scheduler_test.go::TestSchedulerSerialRunSteerAndQueueOps"
       ]
     },
     {
@@ -2571,8 +2571,7 @@
       "status": "parity-verified",
       "test_refs": [
         "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
-        "server/biz/service/session/scheduler_test.go::TestSchedulerStopCancelAndResume",
-        "server/tests/parity/m1_full_golden_test.go::TestGoldenBinarySessionsSSEVisualsHarnessesAndUsage"
+        "server/biz/service/session/scheduler_test.go::TestSchedulerStopCancelAndResume"
       ]
     },
     {
@@ -3232,8 +3231,8 @@
       ],
       "status": "parity-verified",
       "test_refs": [
-        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
-        "server/biz/service/session/session_dag_test.go::TestSessionRewindAndRestore"
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs"
       ]
     },
     {
@@ -3304,8 +3303,8 @@
       ],
       "status": "parity-verified",
       "test_refs": [
-        "server/tests/parity/session_handler_test.go::TestAll27SessionAndUsageRoutesEndToEnd",
-        "server/biz/service/session/session_dag_test.go::TestSessionHandoverModesAndCompact"
+        "server/biz/service/workspace/http_e2e_test.go::TestAll36WorkspaceGitRoutesEndToEnd",
+        "server/biz/service/workspace/workspace_git_test.go::TestNestedRepoDiscoveryAndWorktreeLifecycle"
       ]
     },
     {

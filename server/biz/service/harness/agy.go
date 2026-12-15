@@ -257,7 +257,25 @@ func (a *AgyAdapter) buildPoolKey(env []string) ACPPoolKey {
 		EnvHash:       ComputeEnvHash(env),
 		HomeDir:       a.homeDir,
 		LoginRevision: a.Pool.LoginRevision(),
+		SingleRun:     hasPerRunUniqueEnv(env),
 	}
+}
+
+// hasPerRunUniqueEnv reports whether env contains per-run unique credentials or
+// identifiers (ELLO_RUN_TOKEN / ELLO_RUN_ID) that prevent safe cross-run pool
+// reuse and require immediate teardown upon Release.
+func hasPerRunUniqueEnv(env []string) bool {
+	for _, kv := range env {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || strings.TrimSpace(v) == "" {
+			continue
+		}
+		switch strings.ToUpper(strings.TrimSpace(k)) {
+		case "ELLO_RUN_TOKEN", "ELLO_RUN_ID":
+			return true
+		}
+	}
+	return false
 }
 
 func (a *AgyAdapter) classifyAndMaybeTrip(text string, cause error) error {

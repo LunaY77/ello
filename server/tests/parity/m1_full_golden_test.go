@@ -101,6 +101,35 @@ func TestGoldenOpenAPIZeroExemptAlignment153M1PublicRoutes(t *testing.T) {
 	if m1PublicCount != 153 {
 		t.Fatalf("expected 153 M1 http_public entries, got %d", m1PublicCount)
 	}
+
+	// Verify GET /v1/sessions/{sid}/stream query parameters in poc-openapi.json
+	// match baseline docs/openapi.json exactly: ['last_event_id', 'ticket'] (no
+	// leaked 'last_event_id_header' query parameter).
+	rawPoc, err := os.ReadFile(filepath.Join(repoRoot, "server", "docs", "poc-openapi.json"))
+	if err != nil {
+		t.Fatalf("read poc-openapi.json: %v", err)
+	}
+	var pocSpec struct {
+		Paths map[string]map[string]struct {
+			Parameters []struct {
+				In   string `json:"in"`
+				Name string `json:"name"`
+			} `json:"parameters"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(rawPoc, &pocSpec); err != nil {
+		t.Fatalf("parse poc-openapi.json: %v", err)
+	}
+	streamGet := pocSpec.Paths["/v1/sessions/{sid}/stream"]["get"]
+	gotQuery := make(map[string]bool)
+	for _, p := range streamGet.Parameters {
+		if p.In == "query" {
+			gotQuery[p.Name] = true
+		}
+	}
+	if len(gotQuery) != 2 || !gotQuery["last_event_id"] || !gotQuery["ticket"] {
+		t.Fatalf("GET /v1/sessions/{sid}/stream query params = %v, want exact ['last_event_id', 'ticket']", gotQuery)
+	}
 }
 
 // TestGoldenBinaryPublicIsolationAndInternalBridge spawns the real compiled
@@ -179,8 +208,9 @@ func initGoldenGitRepo(t *testing.T, dir string) {
 // compiled ello-server binary across projects, worktrees, files/search/tree,
 // code-comments, managed PTY terminals, PTY WS (4401/4403/valid), ports, and workbench/ack.
 func TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts(t *testing.T) {
-	srv := startRealElloServer(t, liveServerOpts{})
-	repoDir := filepath.Join(t.TempDir(), "golden-repo")
+	fakeHome := t.TempDir()
+	srv := startRealElloServer(t, liveServerOpts{HomeDir: fakeHome})
+	repoDir := filepath.Join(fakeHome, "golden-repo")
 	if err := os.MkdirAll(repoDir, 0o755); err != nil {
 		t.Fatalf("mkdir repo: %v", err)
 	}

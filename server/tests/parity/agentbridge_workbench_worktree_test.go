@@ -61,7 +61,12 @@ func TestInternalWorkbenchAndWorktree10RoutesEndToEnd(t *testing.T) {
 	initBridgeTestGitRepo(t, repoDir)
 	repoReal, _ := wssvc.CanonicalizePath(repoDir)
 
-	browser, _ := wssvc.NewDirectoryBrowser(wssvc.DirectoryBrowserConfig{})
+	browser, err := wssvc.NewDirectoryBrowser(wssvc.DirectoryBrowserConfig{
+		AllowedBrowseRoots: []string{tmp},
+	})
+	if err != nil {
+		t.Fatalf("NewDirectoryBrowser: %v", err)
+	}
 	wsSvc := wssvc.NewService(wssvc.ServiceConfig{
 		DB:               db,
 		Browser:          browser,

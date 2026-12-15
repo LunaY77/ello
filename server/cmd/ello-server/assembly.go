@@ -455,6 +455,9 @@ func makePTYWSAuthenticator(deviceSvc *authsvc.DeviceAuthService) realtime.PTYWS
 		if principal == nil {
 			return realtime.PTYWSAuthResult{CloseCode: constants.WSCloseDeviceRevoked, Reason: "Unauthorized"}
 		}
+		if !principal.CanManageControlPlane() {
+			return realtime.PTYWSAuthResult{CloseCode: wsCloseForbidden, Reason: "Forbidden"}
+		}
 		return realtime.PTYWSAuthResult{
 			DeviceID:  principal.DeviceID,
 			Role:      string(principal.Role),

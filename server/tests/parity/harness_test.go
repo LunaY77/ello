@@ -73,6 +73,7 @@ func buildElloServerBinary(t *testing.T) string {
 type liveServerOpts struct {
 	DataDir        string
 	DBPath         string
+	HomeDir        string
 	MaxBodyBytes   int64
 	SSEHeartbeatMS int
 	ExtraArgs      []string
@@ -126,6 +127,27 @@ func (s *liveServer) Stop(t *testing.T) {
 	})
 }
 
+func replaceEnvVars(base []string, overrides map[string]string) []string {
+	upperOverrides := make(map[string]struct{}, len(overrides))
+	for k := range overrides {
+		upperOverrides[strings.ToUpper(k)] = struct{}{}
+	}
+	out := make([]string, 0, len(base)+len(overrides))
+	for _, entry := range base {
+		k, _, ok := strings.Cut(entry, "=")
+		if ok {
+			if _, drop := upperOverrides[strings.ToUpper(k)]; drop {
+				continue
+			}
+		}
+		out = append(out, entry)
+	}
+	for k, v := range overrides {
+		out = append(out, k+"="+v)
+	}
+	return out
+}
+
 func startRealElloServer(t *testing.T, opts liveServerOpts) *liveServer {
 	t.Helper()
 	binPath := buildElloServerBinary(t)
@@ -156,6 +178,12 @@ func startRealElloServer(t *testing.T, opts liveServerOpts) *liveServer {
 	args = append(args, opts.ExtraArgs...)
 
 	cmd := exec.Command(binPath, args...)
+	if opts.HomeDir != "" {
+		cmd.Env = replaceEnvVars(os.Environ(), map[string]string{
+			"HOME":        opts.HomeDir,
+			"USERPROFILE": opts.HomeDir,
+		})
+	}
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatalf("StdoutPipe: %v", err)
