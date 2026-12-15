@@ -934,4 +934,232 @@ func TestWorktreeLinkedRefsValidationAndSleepRevisionOrder(t *testing.T) {
 	}
 }
 
+// TestHunkPatchStrictPrefixesAndHunkLineCounts verifies cross-platform hunk
+// patch validation: strict a/ and b/ prefixes aligned with `git apply -p1`,
+// strict `diff --git` and rename/copy header validation, overflow/malformed @@
+// line numbers, truncated hunk count rejection, and continued support for
+// valid a/b patches with spaces and Unicode filenames.
+func TestHunkPatchStrictPrefixesAndHunkLineCounts(t *testing.T) {
+	root := t.TempDir()
+	rootReal, err := wssvc.CanonicalizePath(root)
+	if err != nil {
+		t.Fatalf("CanonicalizePath: %v", err)
+	}
+	repoDir := filepath.Join(rootReal, "patch-check-repo")
+	initTestRepo(t, repoDir)
+
+	rejectCases := []struct {
+		name    string
+		patch   string
+		wantErr error
+	}{
+		{
+			name: "non_ab_old_prefix_x",
+			patch: "--- x/app.go\n" +
+				"+++ /dev/null\n" +
+				"@@ -1 +0,0 @@\n" +
+				"-package main\n",
+			wantErr: errno.PathAccessDenied,
+		},
+		{
+			name: "non_ab_new_prefix_x",
+			patch: "--- /dev/null\n" +
+				"+++ x/app.go\n" +
+				"@@ -0,0 +1 @@\n" +
+				"+package main\n",
+			wantErr: errno.PathAccessDenied,
+		},
+		{
+			name: "swapped_b_and_a_prefixes",
+			patch: "--- b/app.go\n" +
+				"+++ a/app.go\n" +
+				"@@ -1 +1 @@\n" +
+				"-old\n" +
+				"+new\n",
+			wantErr: errno.PathAccessDenied,
+		},
+		{
+			name: "bare_relative_paths",
+			patch: "--- app.go\n" +
+				"+++ app.go\n" +
+				"@@ -1 +1 @@\n" +
+				"-old\n" +
+				"+new\n",
+			wantErr: errno.PathAccessDenied,
+		},
+		{
+			name: "absolute_header_path",
+			patch: "--- /etc/passwd\n" +
+				"+++ b/app.go\n" +
+				"@@ -1 +1 @@\n" +
+				"-old\n" +
+				"+new\n",
+			wantErr: errno.PathAccessDenied,
+		},
+		{
+			name: "malformed_diff_git_x_y",
+			patch: "diff --git x/app.go y/app.go\n" +
+				"--- a/app.go\n" +
+				"+++ b/app.go\n" +
+				"@@ -1 +1 @@\n" +
+				"-old\n" +
+				"+new\n",
+			wantErr: errno.PathAccessDenied,
+		},
+		{
+			name: "malformed_diff_git_single_side",
+			patch: "diff --git a/app.go\n" +
+				"--- a/app.go\n" +
+				"+++ b/app.go\n" +
+				"@@ -1 +1 @@\n" +
+				"-old\n" +
+				"+new\n",
+			wantErr: errno.PathAccessDenied,
+		},
+		{
+			name: "rename_to_vcs_metadata",
+			patch: "diff --git a/app.go b/app.go\n" +
+				"rename from app.go\n" +
+				"rename to .git/hooks/pre-commit\n" +
+				"--- a/app.go\n" +
+				"+++ b/app.go\n" +
+				"@@ -1 +1 @@\n" +
+				"-old\n" +
+				"+new\n",
+			wantErr: errno.HardBlockedL3,
+		},
+		{
+			name: "rename_to_empty",
+			patch: "diff --git a/app.go b/app.go\n" +
+				"rename to \n" +
+				"--- a/app.go\n" +
+				"+++ b/app.go\n" +
+				"@@ -1 +1 @@\n" +
+				"-old\n" +
+				"+new\n",
+			wantErr: errno.PathAccessDenied,
+		},
+		{
+			name: "hunk_count_int_overflow",
+			patch: "diff --git a/app.go b/app.go\n" +
+				"--- a/app.go\n" +
+				"+++ b/app.go\n" +
+				"@@ -1,999999999999999999999999999 +1,1 @@\n" +
+				"-old\n" +
+				"+new\n",
+			wantErr: errno.InvalidRequest,
+		},
+		{
+			name: "hunk_start_int_overflow",
+			patch: "diff --git a/app.go b/app.go\n" +
+				"--- a/app.go\n" +
+				"+++ b/app.go\n" +
+				"@@ -999999999999999999999999999,1 +1,1 @@\n" +
+				"-old\n" +
+				"+new\n",
+			wantErr: errno.InvalidRequest,
+		},
+		{
+			name: "malformed_hunk_header",
+			patch: "diff --git a/app.go b/app.go\n" +
+				"--- a/app.go\n" +
+				"+++ b/app.go\n" +
+				"@@ -abc +1 @@\n" +
+				"-old\n" +
+				"+new\n",
+			wantErr: errno.InvalidRequest,
+		},
+		{
+			name: "truncated_hunk_old_rem_gt_zero",
+			patch: "diff --git a/app.go b/app.go\n" +
+				"--- a/app.go\n" +
+				"+++ b/app.go\n" +
+				"@@ -1,3 +1,1 @@\n" +
+				"-line1\n" +
+				"+line1b\n",
+			wantErr: errno.InvalidRequest,
+		},
+		{
+			name: "truncated_hunk_new_rem_gt_zero",
+			patch: "diff --git a/app.go b/app.go\n" +
+				"--- a/app.go\n" +
+				"+++ b/app.go\n" +
+				"@@ -1,1 +1,3 @@\n" +
+				"-line1\n" +
+				"+line1b\n",
+			wantErr: errno.InvalidRequest,
+		},
+		{
+			name: "c_quoted_path_hard_blocked",
+			patch: "diff --git \"a/hello world.txt\" \"b/hello world.txt\"\n" +
+				"--- \"a/hello world.txt\"\n" +
+				"+++ \"b/hello world.txt\"\n" +
+				"@@ -1 +1 @@\n" +
+				"-old\n" +
+				"+new\n",
+			wantErr: errno.HardBlockedL3,
+		},
+	}
+
+	for _, tc := range rejectCases {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			if _, pErr := wssvc.ValidateAndNormalizePatch(repoDir, tc.patch); !errors.Is(pErr, tc.wantErr) {
+				t.Fatalf("ValidateAndNormalizePatch(%s) err = %v, want %v", tc.name, pErr, tc.wantErr)
+			}
+		})
+	}
+
+	acceptCases := []struct {
+		name  string
+		patch string
+	}{
+		{
+			name: "standard_ab_modify",
+			patch: "diff --git a/app.go b/app.go\n" +
+				"--- a/app.go\n" +
+				"+++ b/app.go\n" +
+				"@@ -1,2 +1,2 @@\n" +
+				" package main\n" +
+				"-old\n" +
+				"+new\n",
+		},
+		{
+			name: "spaces_and_unicode_unquoted",
+			patch: "diff --git a/中文 目录/hello world.md b/中文 目录/hello world.md\n" +
+				"--- a/中文 目录/hello world.md\t2026-12-15 10:00:00\n" +
+				"+++ b/中文 目录/hello world.md\t2026-12-15 10:01:00\n" +
+				"@@ -1 +1 @@\n" +
+				"-旧内容\n" +
+				"+新内容\n",
+		},
+		{
+			name: "add_file_from_dev_null",
+			patch: "diff --git a/new file.txt b/new file.txt\n" +
+				"new file mode 100644\n" +
+				"--- /dev/null\n" +
+				"+++ b/new file.txt\n" +
+				"@@ -0,0 +1,2 @@\n" +
+				"+line1\n" +
+				"+line2\n",
+		},
+		{
+			name: "delete_file_to_dev_null",
+			patch: "diff --git a/app.go b/app.go\n" +
+				"deleted file mode 100644\n" +
+				"--- a/app.go\n" +
+				"+++ /dev/null\n" +
+				"@@ -1,1 +0,0 @@\n" +
+				"-package main\n",
+		},
+	}
+
+	for _, tc := range acceptCases {
+		t.Run("accept_"+tc.name, func(t *testing.T) {
+			if _, pErr := wssvc.ValidateAndNormalizePatch(repoDir, tc.patch); pErr != nil {
+				t.Fatalf("ValidateAndNormalizePatch(%s) unexpected err: %v", tc.name, pErr)
+			}
+		})
+	}
+}
+
 func ptrString(s string) *string { return &s }

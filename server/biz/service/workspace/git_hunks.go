@@ -40,8 +40,10 @@ type patchScanState struct {
 }
 
 // ValidateAndNormalizePatch parses and validates a unified diff hunk patch,
-// blocking NUL bytes, oversized patches, symlink mode 120000, binary patches,
-// C-quoted paths, VCS metadata paths, traversal, and symlinks/NTFS junctions.
+// enforcing strict a/ (old) and b/ (new) prefixes aligned with `git apply -p1`,
+// exact hunk line-count accounting, and blocking NUL bytes, oversized patches,
+// symlink mode 120000, binary patches, C-quoted paths, VCS metadata paths,
+// traversal, and symlinks/NTFS junctions.
 func ValidateAndNormalizePatch(repoDir, patch string) ([]byte, error) {
 	if strings.ContainsRune(patch, '\x00') {
 		return nil, errno.HardBlockedL3.WithMessage("Patch must not contain NUL bytes.")
@@ -62,6 +64,11 @@ func ValidateAndNormalizePatch(repoDir, patch string) ([]byte, error) {
 		if err := inspectPatchLine(line, &st); err != nil {
 			return nil, err
 		}
+	}
+	if st.oldRem != 0 || st.newRem != 0 {
+		return nil, errno.InvalidRequest.WithMessage(
+			"Malformed hunk patch: hunk body ended before declared line counts were satisfied.",
+		)
 	}
 	if !st.hasOld || !st.hasNew || !st.hasHunk {
 		return nil, errno.InvalidRequest.WithMessage(
@@ -98,22 +105,35 @@ func rejectQuotedHeaderPath(raw string) error {
 	return nil
 }
 
-func extractPatchSidePath(rawHeader string) (string, bool, error) {
+// extractPatchSidePath validates a `--- ` or `+++ ` header path aligned with
+// `git apply -p1`: only `/dev/null` or `<expectedPrefix><rel>` (`a/` for old,
+// `b/` for new) is accepted; any other prefix or bare path is rejected.
+func extractPatchSidePath(rawHeader, expectedPrefix string) (string, bool, error) {
+	if err := rejectQuotedHeaderPath(rawHeader); err != nil {
+		return "", false, err
+	}
 	cleaned := rawHeader
 	if tab := strings.IndexByte(cleaned, '\t'); tab >= 0 {
 		cleaned = cleaned[:tab]
 	}
-	cleaned = strings.TrimSpace(cleaned)
-	if err := rejectQuotedHeaderPath(cleaned); err != nil {
-		return "", false, err
+	if strings.ContainsRune(cleaned, '\r') {
+		return "", false, errno.PathAccessDenied.WithMessage("Patch header path must not contain CR bytes.")
 	}
 	if cleaned == "/dev/null" {
 		return "", false, nil
 	}
-	if strings.HasPrefix(cleaned, "a/") || strings.HasPrefix(cleaned, "b/") {
-		return cleaned[2:], true, nil
+	if !strings.HasPrefix(cleaned, expectedPrefix) {
+		return "", false, errno.PathAccessDenied.WithMessage(
+			fmt.Sprintf("Patch header path must start with %q or equal /dev/null.", expectedPrefix),
+		).WithDetails(map[string]string{"header": cleaned, "expected_prefix": expectedPrefix})
 	}
-	return cleaned, true, nil
+	rel := cleaned[len(expectedPrefix):]
+	if rel == "" {
+		return "", false, errno.PathAccessDenied.WithMessage(
+			"Patch header path must not be empty after prefix.",
+		).WithDetails(map[string]string{"header": cleaned, "expected_prefix": expectedPrefix})
+	}
+	return rel, true, nil
 }
 
 func inspectPatchLine(line string, st *patchScanState) error {
@@ -131,8 +151,11 @@ func inspectPatchLine(line string, st *patchScanState) error {
 	if strings.HasPrefix(line, "GIT binary patch") || strings.HasPrefix(line, "Binary files ") {
 		return errno.InvalidWorkspacePath.WithMessage("Binary patches are not supported for hunk operations.")
 	}
-	if strings.HasPrefix(line, "diff --git ") {
+	if line == "diff --git" || strings.HasPrefix(line, "diff --git ") || strings.HasPrefix(line, "diff --git\t") {
 		return inspectDiffGitHeader(line, st)
+	}
+	if strings.HasPrefix(line, "---\t") || strings.HasPrefix(line, "+++\t") {
+		return errno.PathAccessDenied.WithMessage("Malformed patch file header: space required after ---/+++.")
 	}
 	if strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ ") {
 		return inspectOldNewHeader(line, st)
@@ -140,20 +163,54 @@ func inspectPatchLine(line string, st *patchScanState) error {
 	if isRenameOrCopyHeader(line) {
 		return inspectRenameCopyHeader(line, st)
 	}
-	if m := hunkLineMatchRe.FindStringSubmatch(line); m != nil {
-		st.hasHunk = true
-		oldCount := 1
-		if m[2] != "" {
-			oldCount, _ = strconv.Atoi(m[2])
-		}
-		newCount := 1
-		if m[4] != "" {
-			newCount, _ = strconv.Atoi(m[4])
-		}
-		st.oldRem = oldCount
-		st.newRem = newCount
+	if strings.HasPrefix(line, "@@ ") {
+		return inspectHunkHeader(line, st)
 	}
 	return nil
+}
+
+func inspectHunkHeader(line string, st *patchScanState) error {
+	m := hunkLineMatchRe.FindStringSubmatch(line)
+	if m == nil {
+		return errno.InvalidRequest.WithMessage("Malformed hunk patch: invalid @@ hunk header.").
+			WithDetails(map[string]string{"line": line})
+	}
+	if _, err := parseNonNegInt(m[1]); err != nil {
+		return err
+	}
+	if _, err := parseNonNegInt(m[3]); err != nil {
+		return err
+	}
+	oldCount := 1
+	if m[2] != "" {
+		v, err := parseNonNegInt(m[2])
+		if err != nil {
+			return err
+		}
+		oldCount = v
+	}
+	newCount := 1
+	if m[4] != "" {
+		v, err := parseNonNegInt(m[4])
+		if err != nil {
+			return err
+		}
+		newCount = v
+	}
+	st.hasHunk = true
+	st.oldRem = oldCount
+	st.newRem = newCount
+	return nil
+}
+
+func parseNonNegInt(raw string) (int, error) {
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 0 {
+		return 0, errno.InvalidRequest.WithMessage(
+			"Malformed hunk patch: invalid or overflowing hunk line number/count.",
+		).WithDetails(map[string]string{"value": raw})
+	}
+	return v, nil
 }
 
 func consumePatchHunkBodyLine(line string, st *patchScanState) error {
@@ -189,19 +246,28 @@ func inspectDiffGitHeader(line string, st *patchScanState) error {
 	if err := rejectQuotedHeaderPath(line); err != nil {
 		return err
 	}
-	if m := diffGitHeaderRe.FindStringSubmatch(line); len(m) == 3 {
-		st.paths = append(st.paths, m[1], m[2])
+	if strings.ContainsRune(line, '\r') {
+		return errno.PathAccessDenied.WithMessage("Malformed diff --git header: CR bytes are forbidden.")
 	}
+	m := diffGitHeaderRe.FindStringSubmatch(line)
+	if len(m) != 3 {
+		return errno.PathAccessDenied.WithMessage(
+			"Malformed diff --git header: must match 'diff --git a/<old> b/<new>'.",
+		).WithDetails(map[string]string{"header": line})
+	}
+	st.paths = append(st.paths, m[1], m[2])
 	return nil
 }
 
 func inspectOldNewHeader(line string, st *patchScanState) error {
+	expectedPrefix := "b/"
 	if strings.HasPrefix(line, "--- ") {
 		st.hasOld = true
+		expectedPrefix = "a/"
 	} else {
 		st.hasNew = true
 	}
-	extracted, ok, err := extractPatchSidePath(line[4:])
+	extracted, ok, err := extractPatchSidePath(line[4:], expectedPrefix)
 	if err != nil {
 		return err
 	}
@@ -219,15 +285,18 @@ func isRenameOrCopyHeader(line string) bool {
 func inspectRenameCopyHeader(line string, st *patchScanState) error {
 	parts := strings.SplitN(line, " ", 3)
 	if len(parts) < 3 {
-		return nil
+		return errno.PathAccessDenied.WithMessage("Malformed rename/copy header in hunk patch.").
+			WithDetails(map[string]string{"header": line})
 	}
-	extracted := strings.TrimSpace(parts[2])
+	extracted := parts[2]
 	if err := rejectQuotedHeaderPath(extracted); err != nil {
 		return err
 	}
-	if extracted != "" {
-		st.paths = append(st.paths, extracted)
+	if extracted == "" || strings.ContainsRune(extracted, '\r') {
+		return errno.PathAccessDenied.WithMessage("Invalid rename/copy path in hunk patch.").
+			WithDetails(map[string]string{"header": line})
 	}
+	st.paths = append(st.paths, extracted)
 	return nil
 }
 
@@ -235,11 +304,13 @@ func validatePatchPath(repoDir, relPath string) error {
 	if err := rejectQuotedHeaderPath(relPath); err != nil {
 		return err
 	}
-	safePath, err := ValidateGitPathspec(relPath, "patch_path")
-	if err != nil {
+	if strings.ContainsRune(relPath, '\r') {
+		return errno.PathAccessDenied.WithMessage("Patch path must not contain CR bytes.")
+	}
+	if _, err := ResolveContainedPathStrict(repoDir, relPath); err != nil {
 		return err
 	}
-	_, err = ResolveContainedPathStrict(repoDir, safePath)
+	_, err := ValidateGitPathspec(relPath, "patch_path")
 	return err
 }
 
@@ -272,8 +343,8 @@ func (s *Service) assertNoActiveRunForDiscard(ctx context.Context, worktreeID st
 }
 
 func (s *Service) applyPatchLocked(ctx context.Context, repoDir string, patchBytes []byte, extraArgs ...string) error {
-	checkArgs := make([]string, 0, len(extraArgs)+3)
-	checkArgs = append(checkArgs, "apply", "--check")
+	checkArgs := make([]string, 0, len(extraArgs)+4)
+	checkArgs = append(checkArgs, "apply", "-p1", "--check")
 	checkArgs = append(checkArgs, extraArgs...)
 	checkArgs = append(checkArgs, "--")
 
@@ -292,8 +363,8 @@ func (s *Service) applyPatchLocked(ctx context.Context, repoDir string, patchByt
 		}
 		return errno.DiffStale.WithMessage(msg).WithDetails(map[string]string{"stderr": stderr})
 	}
-	applyArgs := make([]string, 0, len(extraArgs)+2)
-	applyArgs = append(applyArgs, "apply")
+	applyArgs := make([]string, 0, len(extraArgs)+3)
+	applyArgs = append(applyArgs, "apply", "-p1")
 	applyArgs = append(applyArgs, extraArgs...)
 	applyArgs = append(applyArgs, "--")
 	_, err = s.git.RunGit(ctx, repoDir, applyArgs, patchBytes, DefaultGitTimeout, true)
@@ -354,7 +425,7 @@ func (s *Service) DiscardHunk(ctx context.Context, worktreeID, patch string, rep
 	}
 
 	unlock := s.git.LockRepo(repoDir)
-	checkRes, err := s.git.RunGit(ctx, repoDir, []string{"apply", "--check", "--reverse", "--"}, patchBytes, DefaultGitTimeout, false)
+	checkRes, err := s.git.RunGit(ctx, repoDir, []string{"apply", "-p1", "--check", "--reverse", "--"}, patchBytes, DefaultGitTimeout, false)
 	if err != nil {
 		unlock()
 		return nil, err
@@ -376,7 +447,7 @@ func (s *Service) DiscardHunk(ctx context.Context, worktreeID, patch string, rep
 		unlock()
 		return nil, bErr
 	}
-	if _, aErr := s.git.RunGit(ctx, repoDir, []string{"apply", "--reverse", "--"}, patchBytes, DefaultGitTimeout, true); aErr != nil {
+	if _, aErr := s.git.RunGit(ctx, repoDir, []string{"apply", "-p1", "--reverse", "--"}, patchBytes, DefaultGitTimeout, true); aErr != nil {
 		unlock()
 		return nil, aErr
 	}
