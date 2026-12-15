@@ -525,4 +525,181 @@ describe('attachXtermWebgl & pty-pool WebGL lifecycle', () => {
     destroyPtyEntry('terminal:webgl:2');
     expect(createdDestroyAddons[0]?.dispose).toHaveBeenCalledTimes(1);
   });
+
+  it('releases captured WebGL2 canvas slot via WEBGL_lose_context in strict order after sub.dispose() + addon.dispose() and zeroes dimensions idempotently', () => {
+    const callOrder: string[] = [];
+    let lost = false;
+
+    const createFakeCanvas = (opts?: {
+      linkLayer?: boolean;
+      hidden?: boolean;
+      onLoseContext?: () => void;
+    }) => {
+      const loseContext = vi.fn(() => {
+        opts?.onLoseContext?.();
+      });
+      const getExtension = vi.fn((name: string) =>
+        name === 'WEBGL_lose_context' ? { loseContext } : null,
+      );
+      const getContext = vi.fn((type: string) =>
+        type === 'webgl2'
+          ? {
+              isContextLost: () => lost,
+              getExtension,
+            }
+          : null,
+      );
+      return {
+        width: 800,
+        height: 400,
+        classList: {
+          contains: (cls: string) =>
+            Boolean(opts?.linkLayer && cls === 'xterm-link-layer'),
+        },
+        style: {
+          display: opts?.hidden ? 'none' : '',
+        },
+        getContext,
+        loseContext,
+      };
+    };
+
+    const preExistingCanvas = createFakeCanvas();
+    const linkLayerCanvas = createFakeCanvas({ linkLayer: true });
+    const hiddenCanvas = createFakeCanvas({ hidden: true });
+    const canvases: ReturnType<typeof createFakeCanvas>[] = [preExistingCanvas];
+
+    let contextLossListener: (() => void) | null = null;
+    const subDispose = vi.fn(() => {
+      callOrder.push('sub.dispose');
+      contextLossListener = null;
+    });
+    const addonDispose = vi.fn(() => {
+      callOrder.push('addon.dispose');
+    });
+
+    const webglCanvas = createFakeCanvas({
+      onLoseContext: () => {
+        callOrder.push('loseContext');
+        lost = true;
+        // Simulate synchronous webglcontextlost dispatch; sub.dispose() must have already detached it.
+        contextLossListener?.();
+      },
+    });
+
+    const addon: XtermWebglAddonLike = {
+      activate: vi.fn(() => {
+        canvases.push(linkLayerCanvas, hiddenCanvas, webglCanvas);
+      }),
+      dispose: addonDispose,
+      onContextLoss: vi.fn<XtermWebglAddonLike['onContextLoss']>((listener) => {
+        contextLossListener = listener;
+        return { dispose: subDispose };
+      }),
+    };
+
+    const onFallback = vi.fn();
+    const fakeTermElement = {
+      querySelectorAll: (selector: string) =>
+        selector === 'canvas' ? [...canvases] : [],
+    } as unknown as HTMLElement;
+
+    const controller = attachXtermWebgl(
+      {
+        element: fakeTermElement,
+        loadAddon: (a) => {
+          a.activate({} as never);
+        },
+      },
+      { createAddon: () => addon, onFallback },
+    );
+
+    expect(controller.active).toBe(true);
+
+    // First dispose releases in strict order and zeroes canvas dimensions
+    controller.dispose();
+    // Second dispose is an idempotent no-op
+    controller.dispose();
+
+    expect(controller.active).toBe(false);
+    expect(callOrder).toEqual(['sub.dispose', 'addon.dispose', 'loseContext']);
+    expect(webglCanvas.loseContext).toHaveBeenCalledTimes(1);
+    expect(webglCanvas.width).toBe(0);
+    expect(webglCanvas.height).toBe(0);
+    expect(onFallback).not.toHaveBeenCalled();
+
+    // Pre-existing, 2D link-layer, and hidden canvases must remain untouched
+    for (const untouched of [
+      preExistingCanvas,
+      linkLayerCanvas,
+      hiddenCanvas,
+    ]) {
+      expect(untouched.loseContext).not.toHaveBeenCalled();
+      expect(untouched.width).toBe(800);
+      expect(untouched.height).toBe(400);
+    }
+  });
+
+  it('preserves active WebGL renderer when stale hostA calls detachPtyEntry after hostB has taken over', () => {
+    const fakeDocument = {
+      documentElement: {},
+      createElement: () => createFakeDomNode(),
+    };
+    class FakeMutationObserver {
+      observe = vi.fn();
+      disconnect = vi.fn();
+    }
+    vi.stubGlobal('document', fakeDocument);
+    vi.stubGlobal('MutationObserver', FakeMutationObserver);
+
+    const createdAddons: ReturnType<typeof createFakeWebglAddon>[] = [];
+    const createWebglAddon = vi.fn(() => {
+      const addon = createFakeWebglAddon();
+      createdAddons.push(addon);
+      return addon;
+    });
+
+    const poolKey = 'terminal:webgl:ownership';
+    const acquireOpts = {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      terminalPrefs: getPrefsState().terminal,
+      supportsXterm: true,
+      createWebglAddon,
+    };
+
+    acquirePtyEntry(poolKey, acquireOpts);
+
+    const hostA = createFakeDomNode() as unknown as HTMLElement;
+    const hostB = createFakeDomNode() as unknown as HTMLElement;
+    const listenerOld = { onLogsChange: vi.fn() };
+    const listenerNew = { onLogsChange: vi.fn() };
+
+    // 1. hostA mounts and activates WebGL
+    const snapA = attachPtyEntry(poolKey, hostA, listenerOld);
+    expect(snapA?.webglActive).toBe(true);
+    expect(createWebglAddon).toHaveBeenCalledTimes(1);
+
+    // 2. hostB takes over the same poolKey before hostA's effect cleanup runs
+    const snapB = attachPtyEntry(poolKey, hostB, listenerNew);
+    expect(snapB?.webglActive).toBe(true);
+    expect(createWebglAddon).toHaveBeenCalledTimes(1);
+
+    // 3. Stale hostA cleanup detaches -> MUST NOT kill hostB's active WebGL or DOM mount
+    detachPtyEntry(poolKey, hostA, listenerOld);
+    detachPtyEntry(poolKey, null, listenerOld);
+    expect(createdAddons[0]?.dispose).not.toHaveBeenCalled();
+    expect(acquirePtyEntry(poolKey, acquireOpts).webglActive).toBe(true);
+    expect(
+      (hostB as unknown as ReturnType<typeof createFakeDomNode>).children,
+    ).toHaveLength(1);
+
+    // 4. Legitimate hostB detach releases WebGL and removes container cleanly
+    detachPtyEntry(poolKey, hostB, listenerNew);
+    expect(createdAddons[0]?.dispose).toHaveBeenCalledTimes(1);
+    expect(acquirePtyEntry(poolKey, acquireOpts).webglActive).toBe(false);
+    expect(
+      (hostB as unknown as ReturnType<typeof createFakeDomNode>).children,
+    ).toHaveLength(0);
+  });
 });

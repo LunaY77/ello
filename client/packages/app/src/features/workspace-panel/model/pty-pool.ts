@@ -444,14 +444,23 @@ export function detachPtyEntry(
 ): void {
   const entry = pool.get(poolKey);
   if (!entry || entry.destroyed) return;
-  if (entry.listener === listener) {
+  const ownsListener = entry.listener === listener;
+  const ownsHost = Boolean(
+    hostEl && entry.containerEl && entry.containerEl.parentNode === hostEl,
+  );
+  if (ownsListener) {
     entry.listener = null;
   }
-  if (entry.webgl) {
+  // 仅当调用方仍拥有当前 DOM 宿主（或拥有当前监听且已无宿主挂载）时才释放 WebGL，
+  // 避免分屏移动/重组时旧面板延迟 cleanup 误杀新面板正在使用的活 WebGL 渲染器。
+  if (
+    entry.webgl &&
+    (ownsHost || (ownsListener && (!hostEl || !entry.containerEl?.parentNode)))
+  ) {
     entry.webgl.dispose();
     entry.webgl = null;
   }
-  if (hostEl && entry.containerEl && entry.containerEl.parentNode === hostEl) {
+  if (ownsHost && hostEl && entry.containerEl) {
     hostEl.removeChild(entry.containerEl);
   }
 }
