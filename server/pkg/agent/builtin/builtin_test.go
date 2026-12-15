@@ -1,0 +1,648 @@
+package builtin
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/LunaY77/ello/server/pkg/agent"
+	"github.com/LunaY77/ello/server/pkg/agent/compaction"
+	"github.com/LunaY77/ello/server/pkg/agent/internal/netpolicy"
+	"github.com/LunaY77/ello/server/pkg/agent/skill"
+	"github.com/LunaY77/ello/server/pkg/agent/tool"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
+	"github.com/LunaY77/ello/server/pkg/netguard"
+)
+
+func TestReadWriteEditAndFileStateProtection(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	fsState := tool.NewFileState()
+
+	writeT := NewWriteTool(dir, fsState)
+	readT := NewReadTool(dir, fsState)
+	editT := NewEditTool(dir, fsState)
+
+	// Create new file via write.
+	res, err := writeT.Execute(context.Background(), json.RawMessage(`{"file_path":"sub/hello.txt","content":"line1\n  indented()\nline3\n"}`))
+	if err != nil {
+		t.Fatalf("write new file failed: %v", err)
+	}
+	if !strings.Contains(res.Content, "Created sub/hello.txt") {
+		t.Fatalf("unexpected write output: %s", res.Content)
+	}
+
+	// Read file back.
+	readRes, err := readT.Execute(context.Background(), json.RawMessage(`{"file_path":"sub/hello.txt"}`))
+	if err != nil {
+		t.Fatalf("read failed: %v", err)
+	}
+	if !strings.Contains(readRes.Content, "1\tline1") {
+		t.Fatalf("unexpected read content: %s", readRes.Content)
+	}
+
+	// Edit with indentation-shifted fallback (level 3) and verify unified diff.
+	editRes, err := editT.Execute(context.Background(), json.RawMessage(`{"file_path":"sub/hello.txt","old_string":"indented()","new_string":"updated()"}`))
+	if err != nil {
+		t.Fatalf("edit failed: %v", err)
+	}
+	if !strings.Contains(editRes.Content, "updated()") {
+		t.Fatalf("unexpected edit output: %s", editRes.Content)
+	}
+	if diffStr, _ := editRes.Metadata["diff"].(string); !strings.Contains(diffStr, "+  updated()") {
+		t.Fatalf("expected unified diff preview, got %q", diffStr)
+	}
+
+	// External modification must trigger FileState stale-write guard.
+	target := filepath.Join(dir, "sub", "hello.txt")
+	if err := os.WriteFile(target, []byte("external change\n"), 0o644); err != nil {
+		t.Fatalf("external write: %v", err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(target, future, future)
+
+	if _, err := writeT.Execute(context.Background(), json.RawMessage(`{"file_path":"sub/hello.txt","content":"overwrite"}`)); err == nil {
+		t.Fatal("expected FileState stale-write rejection after external modification")
+	}
+}
+
+func TestPathGuardBlocksTraversalADSDeviceNamesAndExtendedPrefixes(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	readT := NewReadTool(dir, tool.NewFileState())
+	writeT := NewWriteTool(dir, tool.NewFileState())
+
+	forbidden := []string{
+		`../escape.txt`,
+		`\\?\C:\Windows\win.ini`,
+		`\\.\PhysicalDrive0`,
+		`\??\C:\secret.txt`,
+		`\\server\share\file.txt`,
+		`C:relative.txt`,
+		`normal.txt:stream`,
+		`normal.txt::$DATA`,
+		`key.pem.`,
+		`trailing `,
+		`CON`,
+		`CON .txt`,
+		`subdir/NUL.log`,
+		`COM1.txt`,
+	}
+	for _, bad := range forbidden {
+		args, _ := json.Marshal(map[string]string{"file_path": bad})
+		if _, err := readT.Execute(context.Background(), args); err == nil {
+			t.Fatalf("read allowed forbidden path %q", bad)
+		}
+		wArgs, _ := json.Marshal(map[string]string{"file_path": bad, "content": "x"})
+		if _, err := writeT.Execute(context.Background(), wArgs); err == nil {
+			t.Fatalf("write allowed forbidden path %q", bad)
+		}
+	}
+}
+
+func TestGlobAndGrepPureGoAndRipgrep(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pkg", "alpha.go"), []byte("package pkg\n// hello Needle\nfunc Alpha() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pkg", "beta.txt"), []byte("nothing here\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	globT := NewGlobTool(dir)
+	gRes, err := globT.Execute(context.Background(), json.RawMessage(`{"pattern":"**/*.go"}`))
+	if err != nil {
+		t.Fatalf("glob failed: %v", err)
+	}
+	if !strings.Contains(gRes.Content, "pkg/alpha.go") {
+		t.Fatalf("unexpected glob output: %s", gRes.Content)
+	}
+
+	// Test pure-Go grep fallback across all three output modes.
+	pureGrep := NewPureGoGrepTool(dir)
+	for _, raw := range []string{
+		`{"pattern":"needle","-i":true,"output_mode":"files_with_matches"}`,
+		`{"pattern":"Needle","output_mode":"content","-A":1}`,
+		`{"pattern":"Needle","output_mode":"count"}`,
+	} {
+		res, gErr := pureGrep.Execute(context.Background(), json.RawMessage(raw))
+		if gErr != nil {
+			t.Fatalf("pure-Go grep %s failed: %v", raw, gErr)
+		}
+		if !strings.Contains(res.Content, "pkg/alpha.go") {
+			t.Fatalf("expected pkg/alpha.go in grep %s, got %s", raw, res.Content)
+		}
+	}
+
+	// Test default grep (with rg --end-of-options if installed, pure-Go otherwise) using a dash-prefixed pattern.
+	defaultGrep := NewGrepTool(dir)
+	if _, err := defaultGrep.Execute(context.Background(), json.RawMessage(`{"pattern":"-not-a-flag"}`)); err != nil {
+		t.Fatalf("dash-prefixed pattern failed (end-of-options check): %v", err)
+	}
+}
+
+func TestBashToolRedactionAndBackgroundOutput(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	shells := NewShellManager()
+	defer func() { _ = shells.Close(context.Background()) }()
+
+	redactor := eventbus.NewSecretRedactor()
+	bashT := NewBashTool(dir, shells, redactor)
+	outT := NewBashOutputTool(shells, redactor)
+
+	// Foreground secret redaction.
+	res, err := bashT.Execute(context.Background(), json.RawMessage(`{"command":"echo token=sk-proj-secretvalue1234567890abcdef"}`))
+	if err != nil {
+		t.Fatalf("bash foreground failed: %v", err)
+	}
+	if strings.Contains(res.Content, "sk-proj-secretvalue1234567890abcdef") {
+		t.Fatalf("bash output leaked secret: %s", res.Content)
+	}
+	if !strings.Contains(res.Content, "[REDACTED]") {
+		t.Fatalf("expected redacted marker in output: %s", res.Content)
+	}
+
+	// Background shell + bash_output.
+	bgRes, err := bashT.Execute(context.Background(), json.RawMessage(`{"command":"echo bg-ok","run_in_background":true}`))
+	if err != nil {
+		t.Fatalf("bash background failed: %v", err)
+	}
+	taskID, _ := bgRes.Metadata["task_id"].(string)
+	if taskID == "" {
+		t.Fatalf("expected task_id, got %+v", bgRes.Metadata)
+	}
+	readArgs, _ := json.Marshal(map[string]any{"task_id": taskID, "timeout": 5})
+	outRes, err := outT.Execute(context.Background(), readArgs)
+	if err != nil {
+		t.Fatalf("bash_output failed: %v", err)
+	}
+	if !strings.Contains(outRes.Content, "bg-ok") {
+		t.Fatalf("expected bg-ok in bash_output, got %s", outRes.Content)
+	}
+}
+
+type fakeCallbacks struct {
+	entries map[string]MemoryEntry
+}
+
+func (f *fakeCallbacks) List(_ context.Context) ([]MemoryEntry, error) {
+	out := make([]MemoryEntry, 0, len(f.entries))
+	for _, e := range f.entries {
+		out = append(out, e)
+	}
+	return out, nil
+}
+func (f *fakeCallbacks) Read(_ context.Context, name string) (MemoryEntry, error) {
+	e, ok := f.entries[name]
+	if !ok {
+		return MemoryEntry{}, agent.NewError(agent.ErrKindTool, "not found")
+	}
+	return e, nil
+}
+func (f *fakeCallbacks) Write(_ context.Context, in MemoryWriteInput) (MemoryWriteResult, error) {
+	f.entries[in.Name] = MemoryEntry{Name: in.Name, Type: in.Type, Description: in.Description, Body: in.Body, Revision: "r1"}
+	return MemoryWriteResult{Name: in.Name, Operation: "created", Revision: "r1"}, nil
+}
+func (f *fakeCallbacks) Delete(_ context.Context, name, _ string) (MemoryWriteResult, error) {
+	delete(f.entries, name)
+	return MemoryWriteResult{Name: name, Operation: "deleted"}, nil
+}
+func (f *fakeCallbacks) RunSubagent(_ context.Context, req SubagentRequest) (SubagentResponse, error) {
+	return SubagentResponse{SubagentID: "sub_1", Role: req.Role, Status: "completed", Turns: 1, Summary: "ok"}, nil
+}
+func (f *fakeCallbacks) Status(_ context.Context, id string) (TaskInfo, error) {
+	return TaskInfo{TaskID: id, Status: "running"}, nil
+}
+func (f *fakeCallbacks) Wait(_ context.Context, id string) (TaskInfo, error) {
+	return TaskInfo{TaskID: id, Status: "completed", Content: "done"}, nil
+}
+func (f *fakeCallbacks) Cancel(_ context.Context, id string) (TaskInfo, error) {
+	return TaskInfo{TaskID: id, Status: "cancelled"}, nil
+}
+func (f *fakeCallbacks) Search(_ context.Context, req WebSearchRequest) (WebSearchResponse, error) {
+	return WebSearchResponse{
+		Summary:  "Found docs for " + req.Query,
+		Provider: "fake",
+		Sources: []WebSearchSource{
+			{Title: "Good", URL: "https://go.dev/doc"},
+			{Title: "Bad", URL: "file:///etc/passwd"},
+		},
+	}, nil
+}
+
+func TestRegisterAllAndCallbackToolsIncludingSSRFGuard(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	skillDir := filepath.Join(dir, "skills")
+	_ = os.MkdirAll(filepath.Join(skillDir, "demo"), 0o755)
+	_ = os.WriteFile(filepath.Join(skillDir, "demo", skill.SkillFileName), []byte("---\nname: demo\ndescription: Demo skill\n---\nSteps here"), 0o644)
+
+	cb := &fakeCallbacks{entries: make(map[string]MemoryEntry)}
+	ledger := compaction.NewWorkingLedger(nil, nil)
+	reg, err := tool.NewRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = RegisterAll(reg, Dependencies{
+		WorkDir:        dir,
+		Memory:         cb,
+		Plan:           ledger,
+		Skills:         skill.NewLoader([]skill.SourceDir{{Level: skill.LevelProject, Dir: skillDir}}, nil),
+		SubagentRunner: cb,
+		Tasks:          cb,
+		WebSearcher:    cb,
+	})
+	if err != nil {
+		t.Fatalf("RegisterAll failed: %v", err)
+	}
+	if len(reg.Names()) != 17 {
+		t.Fatalf("expected 17 registered builtin tools, got %d: %v", len(reg.Names()), reg.Names())
+	}
+
+	// Memory round-trip.
+	mw, _ := reg.Get("memory_write")
+	if _, err := mw.Execute(context.Background(), json.RawMessage(`{"name":"rule","description":"d","type":"feedback","body":"b"}`)); err != nil {
+		t.Fatalf("memory_write failed: %v", err)
+	}
+	mr, _ := reg.Get("memory_read")
+	if res, err := mr.Execute(context.Background(), json.RawMessage(`{"name":"rule"}`)); err != nil || !strings.Contains(res.Content, "rev r1") {
+		t.Fatalf("memory_read failed: %v %s", err, res.Content)
+	}
+
+	// Plan update writes to WorkingLedger.
+	pu, _ := reg.Get("plan_update")
+	if _, err := pu.Execute(context.Background(), json.RawMessage(`{"steps":[{"title":"Step 1","status":"done"}]}`)); err != nil {
+		t.Fatalf("plan_update failed: %v", err)
+	}
+	if len(ledger.Plan()) != 1 {
+		t.Fatalf("expected ledger plan updated, got %+v", ledger.Plan())
+	}
+
+	// Skill tool loads demo skill.
+	sk, _ := reg.Get("skill")
+	if res, err := sk.Execute(context.Background(), json.RawMessage(`{"skill":"demo"}`)); err != nil || !strings.Contains(res.Content, "Steps here") {
+		t.Fatalf("skill tool failed: %v %s", err, res.Content)
+	}
+
+	// Subagent depth limit enforcement.
+	nested := NewSpawnSubagentTool(cb, MaxSubagentDepth)
+	if _, err := nested.Execute(context.Background(), json.RawMessage(`{"prompt":"nested"}`)); err == nil {
+		t.Fatal("expected nested subagent to be rejected")
+	}
+
+	// Web search blocks SSRF endpoint and strips file:// source URLs.
+	ws, _ := reg.Get("web_search")
+	if _, err := ws.Execute(context.Background(), json.RawMessage(`{"query":"go","endpoint":"http://169.254.169.254/latest/meta-data"}`)); !agent.IsKind(err, agent.ErrKindSecurity) {
+		t.Fatalf("expected SSRF endpoint blocked with ErrKindSecurity, got %v", err)
+	}
+	wsRes, err := ws.Execute(context.Background(), json.RawMessage(`{"query":"golang"}`))
+	if err != nil {
+		t.Fatalf("web_search valid query failed: %v", err)
+	}
+	if !strings.Contains(wsRes.Content, "https://go.dev/doc") || strings.Contains(wsRes.Content, "file:///etc/passwd") {
+		t.Fatalf("unexpected web_search output: %s", wsRes.Content)
+	}
+}
+
+func TestBashToolStripsSensitiveHostEnv(t *testing.T) {
+	secrets := map[string]string{
+		"ELLO_API_TOKEN":        "secret-ello-api-token-probe",
+		"ELLO_MASTER_KEY":       "secret-ello-master-key-probe",
+		"ELLO_SECRET_SIGNING":   "secret-ello-signing-probe",
+		"OPENAI_API_KEY":        "sk-openai-env-probe-123456",
+		"ANTHROPIC_API_KEY":     "sk-ant-env-probe-123456",
+		"GEMINI_API_KEY":        "AIzaSyGeminiEnvProbe123456",
+		"GOOGLE_API_KEY":        "AIzaSyGoogleEnvProbe123456",
+		"AWS_SECRET_ACCESS_KEY": "aws-secret-probe-123456",
+		"GITHUB_TOKEN":          "ghp_probe1234567890",
+		"CUSTOM_SERVICE_TOKEN":  "custom-token-probe",
+	}
+	for k, v := range secrets {
+		t.Setenv(k, v)
+	}
+	t.Setenv("ELLO_SAFE_NONSECRET_VAR", "visible-value")
+
+	cmd := buildShellCommand(context.Background(), t.TempDir(), "echo ok")
+	if cmd.Env == nil {
+		t.Fatal("cmd.Env must never be nil")
+	}
+	joined := strings.Join(cmd.Env, "\n")
+	for k, v := range secrets {
+		if strings.Contains(joined, k+"=") || strings.Contains(joined, v) {
+			t.Fatalf("sanitized shell cmd.Env leaked %s", k)
+		}
+	}
+	if !strings.Contains(joined, "ELLO_SAFE_NONSECRET_VAR=visible-value") {
+		t.Fatal("expected non-secret env var to remain visible")
+	}
+
+	bashT := NewBashTool(t.TempDir(), nil, nil)
+	var shellCmd string
+	if runtime.GOOS == "windows" {
+		shellCmd = `Write-Output "$env:ELLO_API_TOKEN|$env:ELLO_MASTER_KEY|$env:OPENAI_API_KEY|$env:ANTHROPIC_API_KEY|$env:GITHUB_TOKEN|$env:ELLO_SAFE_NONSECRET_VAR"`
+	} else {
+		shellCmd = `printf '%s|%s|%s|%s|%s|%s\n' "$ELLO_API_TOKEN" "$ELLO_MASTER_KEY" "$OPENAI_API_KEY" "$ANTHROPIC_API_KEY" "$GITHUB_TOKEN" "$ELLO_SAFE_NONSECRET_VAR"`
+	}
+	raw, _ := json.Marshal(map[string]any{"command": shellCmd})
+	res, err := bashT.Execute(context.Background(), raw)
+	if err != nil {
+		t.Fatalf("bash execute failed: %v", err)
+	}
+	for k, v := range secrets {
+		if strings.Contains(res.Content, v) {
+			t.Fatalf("subprocess leaked host secret %s in output: %q", k, res.Content)
+		}
+	}
+	if !strings.Contains(res.Content, "|||||visible-value") {
+		t.Fatalf("expected stripped secrets and preserved non-secret var, got %q", res.Content)
+	}
+}
+
+type countingSearcher struct {
+	calls atomic.Int32
+}
+
+func (c *countingSearcher) Search(_ context.Context, req WebSearchRequest) (WebSearchResponse, error) {
+	c.calls.Add(1)
+	return WebSearchResponse{
+		Summary:  "ok:" + req.Query,
+		Provider: "stub",
+		Sources: []WebSearchSource{
+			{Title: "Public", URL: "https://pkg.go.dev/net/http"},
+			{Title: "Loopback", URL: "http://127.0.0.1:8080/admin"},
+			{Title: "Metadata", URL: "https://169.254.169.254/latest/meta-data/"},
+		},
+	}, nil
+}
+
+type stubResolver struct {
+	ips []netip.Addr
+}
+
+func (r stubResolver) LookupNetIP(_ context.Context, _, _ string) ([]netip.Addr, error) {
+	return r.ips, nil
+}
+
+func TestWebSearchBlocksAllSSRFEndpointsAndSafeHTTPClient(t *testing.T) {
+	t.Parallel()
+	searcher := &countingSearcher{}
+	ws := NewWebSearchTool(searcher, &netguard.OutboundPolicy{
+		HasCredentials:     false,
+		AllowCleartextMode: netguard.BindModePublic,
+		AllowQuery:         true,
+	})
+
+	blockedEndpoints := []string{
+		"http://127.0.0.1:8080/internal/admin",
+		"http://localhost:8080/api/v1/secrets",
+		"https://169.254.169.254/latest/meta-data/",
+		"https://10.0.0.1/internal",
+		"https://172.16.0.5/internal",
+		"https://192.168.1.1/router",
+		"https://100.64.0.1/tailscale",
+		"https://[::1]/admin",
+		"https://[fc00::1]/ula",
+		"https://0.0.0.0/unspec",
+		"https://224.0.0.1/multicast",
+		"http://2130706433/decimal-loopback",
+		"https://metadata.google.internal/computeMetadata/v1/",
+	}
+	for _, ep := range blockedEndpoints {
+		raw, _ := json.Marshal(map[string]any{"query": "test", "endpoint": ep})
+		_, err := ws.Execute(context.Background(), raw)
+		if !agent.IsKind(err, agent.ErrKindSecurity) {
+			t.Fatalf("expected SSRF endpoint %q blocked with ErrKindSecurity, got %v", ep, err)
+		}
+	}
+	if searcher.calls.Load() != 0 {
+		t.Fatalf("expected 0 searcher calls for blocked endpoints, got %d", searcher.calls.Load())
+	}
+
+	// Default policy (HasCredentials=true) blocks cleartext http even to public hosts.
+	strictWS := NewWebSearchTool(searcher, nil)
+	rawHTTP, _ := json.Marshal(map[string]any{"query": "test", "endpoint": "http://api.example.com/search"})
+	if _, err := strictWS.Execute(context.Background(), rawHTTP); !agent.IsKind(err, agent.ErrKindSecurity) {
+		t.Fatalf("expected cleartext http endpoint blocked with credentials, got %v", err)
+	}
+
+	// Valid public HTTPS endpoint passes and filters non-public source URLs.
+	rawOK, _ := json.Marshal(map[string]any{"query": "go", "endpoint": "https://api.example.com/search"})
+	res, err := strictWS.Execute(context.Background(), rawOK)
+	if err != nil {
+		t.Fatalf("expected public HTTPS endpoint to succeed, got %v", err)
+	}
+	if !strings.Contains(res.Content, "https://pkg.go.dev/net/http") ||
+		strings.Contains(res.Content, "127.0.0.1") ||
+		strings.Contains(res.Content, "169.254.169.254") {
+		t.Fatalf("unexpected filtered sources: %s", res.Content)
+	}
+
+	// Safe HTTP client helper blocks DNS rebinding to private/loopback IPs.
+	client := NewSafeWebSearchHTTPClient(5*time.Second, true)
+	if client == nil || client.CheckRedirect == nil {
+		t.Fatal("expected non-nil SSRF-safe HTTP client with CheckRedirect")
+	}
+	dialFn := netpolicy.NewPublicSSRFDialContext(nil, stubResolver{ips: []netip.Addr{netip.MustParseAddr("127.0.0.1")}})
+	if _, dErr := dialFn(context.Background(), "tcp", "rebind.example.com:443"); dErr == nil {
+		t.Fatal("expected DialContext to reject DNS resolution to 127.0.0.1")
+	}
+}
+
+func TestWindowsShellSelectionRejectsWSLStubs(t *testing.T) {
+	t.Parallel()
+	wslPaths := []string{
+		`C:\Windows\System32\bash.exe`,
+		`c:\windows\system32\bash.exe`,
+		`C:\Windows\SysWOW64\bash.exe`,
+		`C:\Users\me\AppData\Local\Microsoft\WindowsApps\bash.exe`,
+	}
+	for _, p := range wslPaths {
+		if err := ValidateWindowsShellPath(p); err == nil {
+			t.Fatalf("expected WSL stub %q to be rejected", p)
+		}
+	}
+	if err := ValidateWindowsShellPath(`C:\Program Files\Git\bin\bash.exe`); err != nil {
+		t.Fatalf("expected explicit Git Bash path to be allowed, got %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		return
+	}
+	bin, _ := resolveShellBinary("Write-Output ok")
+	if isForbiddenWindowsWSLStub(bin) {
+		t.Fatalf("Windows default shell resolved to forbidden WSL stub: %q", bin)
+	}
+	if strings.EqualFold(filepath.Base(bin), "bash.exe") {
+		t.Fatalf("Windows default shell must not resolve to bash.exe, got %q", bin)
+	}
+}
+
+type staticMemoryStore struct {
+	res MemoryWriteResult
+}
+
+func (s staticMemoryStore) List(context.Context) ([]MemoryEntry, error)       { return nil, nil }
+func (s staticMemoryStore) Read(context.Context, string) (MemoryEntry, error) { return MemoryEntry{}, nil }
+func (s staticMemoryStore) Write(context.Context, MemoryWriteInput) (MemoryWriteResult, error) {
+	return s.res, nil
+}
+func (s staticMemoryStore) Delete(context.Context, string, string) (MemoryWriteResult, error) {
+	return s.res, nil
+}
+
+func TestMemoryWriteEmptyOperationNoPanic(t *testing.T) {
+	t.Parallel()
+	cases := []MemoryWriteResult{
+		{Name: "rule", Revision: "r1", Unchanged: true, Operation: ""},
+		{Name: "rule", Revision: "r2", Unchanged: false, Operation: ""},
+	}
+	for _, tc := range cases {
+		mw := NewMemoryWriteTool(staticMemoryStore{res: tc})
+		res, err := mw.Execute(context.Background(), json.RawMessage(`{"name":"rule","description":"d","type":"feedback","body":"b"}`))
+		if err != nil {
+			t.Fatalf("MemoryWriteTool failed for %+v: %v", tc, err)
+		}
+		if res.Content == "" {
+			t.Fatalf("expected non-empty content for %+v", tc)
+		}
+	}
+}
+
+func TestShellStreamingHeadTailCaptureUTF8SafeAndBackgroundReclaim(t *testing.T) {
+	t.Parallel()
+	capBuf := newHeadTailCapture(100, 100)
+	unit := []byte("中文🚀ABC")
+	// Write ~200 KB of multi-byte UTF-8 text in small chunks.
+	chunk := bytes.Repeat(unit, 100)
+	for range 200 {
+		if _, err := capBuf.Write(chunk); err != nil {
+			t.Fatalf("Write failed: %v", err)
+		}
+	}
+	if len(capBuf.head) > 100 || len(capBuf.tail) > 100 {
+		t.Fatalf("headTailCapture exceeded memory bounds: head=%d tail=%d", len(capBuf.head), len(capBuf.tail))
+	}
+	rendered := capBuf.String()
+	if !utf8.ValidString(rendered) {
+		t.Fatalf("headTailCapture split UTF-8 rune: %q", rendered)
+	}
+	if !strings.Contains(rendered, "bytes omitted") {
+		t.Fatalf("expected omitted marker, got %q", rendered)
+	}
+
+	// Verify backgroundShell compacts and reclaims unread buffer after consumeUnread.
+	bg := &backgroundShell{}
+	for range 30 {
+		bg.appendUnreadLocked(bytes.Repeat([]byte("你好世界🔥"), 256))
+	}
+	if len(bg.unread) > maxBackgroundUnreadBytes {
+		t.Fatalf("backgroundShell unread exceeded cap: %d > %d", len(bg.unread), maxBackgroundUnreadBytes)
+	}
+	out, _, err := bg.consumeUnread()
+	if err != nil {
+		t.Fatalf("consumeUnread failed: %v", err)
+	}
+	if !utf8.ValidString(out) {
+		t.Fatalf("backgroundShell output split UTF-8 rune")
+	}
+	if !strings.Contains(out, "leading bytes omitted") {
+		t.Fatalf("expected leading bytes omitted marker, got len=%d", len(out))
+	}
+	if bg.unread != nil || bg.droppedBytes != 0 {
+		t.Fatalf("expected unread buffer reclaimed after consumeUnread, got len=%d dropped=%d", len(bg.unread), bg.droppedBytes)
+	}
+}
+
+func TestGrepRGJSONHyphenColonPureGoMultilineAndNegatedGlob(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	hyphenDir := filepath.Join(dir, "my-app")
+	if err := os.MkdirAll(hyphenDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hyphenFile := filepath.Join(hyphenDir, "foo-bar.go")
+	if err := os.WriteFile(hyphenFile, []byte("line1\nhost:8080:path\nMATCH_TARGET\nafter-ctx\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	multiFile := filepath.Join(dir, "multi.txt")
+	if err := os.WriteFile(multiFile, []byte("header\nalpha\nbeta\nfooter\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	skipFile := filepath.Join(dir, "skip_me.go")
+	if err := os.WriteFile(skipFile, []byte("MATCH_TARGET\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify buildRGArgs uses --glob=<g> and --json for content mode.
+	rgArgs := buildRGArgs(grepArgs{Pattern: "foo", Glob: "*.go,!-weird.go", OutputMode: "content", Before: 1, After: 1}, ".")
+	joinedArgs := strings.Join(rgArgs, " ")
+	if !strings.Contains(joinedArgs, "--glob=*.go") || !strings.Contains(joinedArgs, "--glob=!-weird.go") {
+		t.Fatalf("expected --glob=<g> format in rgArgs, got %v", rgArgs)
+	}
+	if !strings.Contains(joinedArgs, "--json") {
+		t.Fatalf("expected --json in rgArgs for content mode, got %v", rgArgs)
+	}
+
+	// Verify rg --json parser accurately parses hyphenated paths and colons in context lines.
+	jsonLines := []string{
+		`{"type":"context","data":{"path":{"text":"my-app/foo-bar.go"},"lines":{"text":"host:8080:path\n"},"line_number":2}}`,
+		`{"type":"match","data":{"path":{"text":"my-app/foo-bar.go"},"lines":{"text":"MATCH_TARGET\n"},"line_number":3}}`,
+		`{"type":"context","data":{"path":{"text":"my-app/foo-bar.go"},"lines":{"text":"after-ctx\n"},"line_number":4}}`,
+	}
+	parsed := parseRGJSONLines(nil, jsonLines)
+	if len(parsed) != 3 {
+		t.Fatalf("expected 3 parsed lines, got %+v", parsed)
+	}
+	if parsed[0].Path != "my-app/foo-bar.go" || parsed[0].Line != 2 || parsed[0].IsMatch || parsed[0].Text != "host:8080:path" {
+		t.Fatalf("mis-parsed context line with hyphen path and colons: %+v", parsed[0])
+	}
+	if parsed[1].Path != "my-app/foo-bar.go" || parsed[1].Line != 3 || !parsed[1].IsMatch {
+		t.Fatalf("mis-parsed match line: %+v", parsed[1])
+	}
+
+	// Verify pure-Go multiline: true matches across lines with accurate line numbers.
+	pureGrep := NewPureGoGrepTool(dir)
+	mRes, err := pureGrep.Execute(context.Background(), json.RawMessage(`{"pattern":"alpha\\nbeta","multiline":true,"output_mode":"content","-B":1,"-A":1}`))
+	if err != nil {
+		t.Fatalf("pure-Go multiline grep failed: %v", err)
+	}
+	if !strings.Contains(mRes.Content, "multi.txt:2:alpha") || !strings.Contains(mRes.Content, "multi.txt:3:beta") || !strings.Contains(mRes.Content, "multi.txt-1-header") {
+		t.Fatalf("unexpected multiline grep output: %s", mRes.Content)
+	}
+	cRes, err := pureGrep.Execute(context.Background(), json.RawMessage(`{"pattern":"alpha\\nbeta","multiline":true,"output_mode":"count"}`))
+	if err != nil || !strings.Contains(cRes.Content, "multi.txt:1") {
+		t.Fatalf("unexpected multiline count output: err=%v content=%s", err, cRes.Content)
+	}
+
+	// Verify pure-Go !glob exclusion filter.
+	gRes, err := pureGrep.Execute(context.Background(), json.RawMessage(`{"pattern":"MATCH_TARGET","glob":"*.go,!skip_me.go"}`))
+	if err != nil {
+		t.Fatalf("pure-Go !glob grep failed: %v", err)
+	}
+	if !strings.Contains(gRes.Content, "my-app/foo-bar.go") || strings.Contains(gRes.Content, "skip_me.go") {
+		t.Fatalf("expected skip_me.go excluded by !glob, got %s", gRes.Content)
+	}
+}
+
+func TestGlobExpandBracesBounded(t *testing.T) {
+	t.Parallel()
+	// 2^12 = 4096 combinations must be capped at maxBraceExpansions (128).
+	pat := strings.Repeat("{a,b}", 12)
+	expanded := expandBraces(pat)
+	if len(expanded) != maxBraceExpansions {
+		t.Fatalf("expected expandBraces capped at %d, got %d", maxBraceExpansions, len(expanded))
+	}
+}
