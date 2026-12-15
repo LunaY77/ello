@@ -186,6 +186,23 @@ type ChangeEventsResponse struct {
 	ResyncRequired bool              `json:"resync_required,omitempty"`
 }
 
+// CloneJob is an IDL-generated DTO for the Ello CLI.
+type CloneJob struct {
+	JobId        string `json:"job_id,omitempty"`
+	GitUrl       string `json:"git_url,omitempty"`
+	TargetPath   string `json:"target_path,omitempty"`
+	Name         string `json:"name,omitempty"`
+	DefaultBotId string `json:"default_bot_id,omitempty"`
+	Status       string `json:"status,omitempty"`
+	Stage        string `json:"stage,omitempty"`
+	ProgressPct  int32  `json:"progress_pct,omitempty"`
+	ProjectId    string `json:"project_id,omitempty"`
+	ErrorCode    string `json:"error_code,omitempty"`
+	ErrorMessage string `json:"error_message,omitempty"`
+	CreatedAt    string `json:"created_at,omitempty"`
+	UpdatedAt    string `json:"updated_at,omitempty"`
+}
+
 // CreateBotRequest is an IDL-generated DTO for the Ello CLI.
 type CreateBotRequest struct {
 	Name     string `json:"name,omitempty"`
@@ -204,6 +221,18 @@ type CreatePairingCodeRequest struct {
 	Label         string `json:"label,omitempty"`
 	TtlSeconds    int32  `json:"ttl_seconds,omitempty"`
 	TransportHint string `json:"transport_hint,omitempty"`
+}
+
+// DeleteProjectRequest is an IDL-generated DTO for the Ello CLI.
+type DeleteProjectRequest struct {
+	Pid string `json:"-"`
+}
+
+// DeleteWorktreeRequest is an IDL-generated DTO for the Ello CLI.
+type DeleteWorktreeRequest struct {
+	Wid          string `json:"-"`
+	Force        bool   `json:"-"`
+	DeleteBranch bool   `json:"-"`
 }
 
 // DeviceListResponse is an IDL-generated DTO for the Ello CLI.
@@ -227,6 +256,55 @@ type DeviceView struct {
 	LastSeenAt   string   `json:"last_seen_at,omitempty"`
 	RevokedAt    string   `json:"revoked_at,omitempty"`
 	LastIp       string   `json:"last_ip,omitempty"`
+}
+
+// DiffFileEntry is an IDL-generated DTO for the Ello CLI.
+type DiffFileEntry struct {
+	Path      string     `json:"path,omitempty"`
+	OldPath   string     `json:"old_path,omitempty"`
+	Status    string     `json:"status,omitempty"`
+	Added     int32      `json:"added,omitempty"`
+	Deleted   int32      `json:"deleted,omitempty"`
+	IsBinary  bool       `json:"is_binary,omitempty"`
+	Truncated bool       `json:"truncated,omitempty"`
+	SizeBytes int64      `json:"size_bytes,omitempty"`
+	Hunks     []DiffHunk `json:"hunks,omitempty"`
+}
+
+// DiffHunk is an IDL-generated DTO for the Ello CLI.
+type DiffHunk struct {
+	Header   string     `json:"header,omitempty"`
+	OldStart int32      `json:"old_start,omitempty"`
+	OldCount int32      `json:"old_count,omitempty"`
+	NewStart int32      `json:"new_start,omitempty"`
+	NewCount int32      `json:"new_count,omitempty"`
+	Lines    []DiffLine `json:"lines,omitempty"`
+}
+
+// DiffLine is an IDL-generated DTO for the Ello CLI.
+type DiffLine struct {
+	Kind    string `json:"kind,omitempty"`
+	OldLine int32  `json:"old_line,omitempty"`
+	NewLine int32  `json:"new_line,omitempty"`
+	Text    string `json:"text,omitempty"`
+}
+
+// DirectoryEntry is an IDL-generated DTO for the Ello CLI.
+type DirectoryEntry struct {
+	Name          string `json:"name,omitempty"`
+	Path          string `json:"path,omitempty"`
+	IsGitRepo     bool   `json:"is_git_repo,omitempty"`
+	IsGitWorktree bool   `json:"is_git_worktree,omitempty"`
+	Readable      bool   `json:"readable,omitempty"`
+}
+
+// DirectoryListing is an IDL-generated DTO for the Ello CLI.
+type DirectoryListing struct {
+	Path      string           `json:"path,omitempty"`
+	Parent    string           `json:"parent,omitempty"`
+	Entries   []DirectoryEntry `json:"entries,omitempty"`
+	Truncated bool             `json:"truncated,omitempty"`
+	Roots     []string         `json:"roots,omitempty"`
 }
 
 // EmptyResponse is an IDL-generated DTO for the Ello CLI.
@@ -260,12 +338,258 @@ type GetBotResponse struct {
 	Bot *BotSummary `json:"bot,omitempty"`
 }
 
+// GetCloneJobRequest is an IDL-generated DTO for the Ello CLI.
+type GetCloneJobRequest struct {
+	JobId string `json:"-"`
+}
+
+// GetGitDiffRequest is an IDL-generated DTO for the Ello CLI.
+type GetGitDiffRequest struct {
+	Wid          string `json:"-"`
+	Scope        string `json:"-"`
+	RepoPath     string `json:"-"`
+	BaseRef      string `json:"-"`
+	ExcludeTests bool   `json:"-"`
+	Path         string `json:"-"`
+	IncludeHunks bool   `json:"-"`
+}
+
+// GetGitStatusRequest is an IDL-generated DTO for the Ello CLI.
+type GetGitStatusRequest struct {
+	Wid      string `json:"-"`
+	RepoPath string `json:"-"`
+}
+
 // GetHealthRequest is an IDL-generated DTO for the Ello CLI.
 type GetHealthRequest struct {
 }
 
+// GetProjectRequest is an IDL-generated DTO for the Ello CLI.
+type GetProjectRequest struct {
+	Pid string `json:"-"`
+}
+
 // GetSettingsRequest is an IDL-generated DTO for the Ello CLI.
 type GetSettingsRequest struct {
+}
+
+// GetWorktreeRequest is an IDL-generated DTO for the Ello CLI.
+type GetWorktreeRequest struct {
+	Wid string `json:"-"`
+}
+
+// GitCheckpointCreateRequest is an IDL-generated DTO for the Ello CLI.
+type GitCheckpointCreateRequest struct {
+	Wid      string `json:"-"`
+	Message  string `json:"message,omitempty"`
+	RepoPath string `json:"repo_path,omitempty"`
+}
+
+// GitCheckpointRestoreRequest is an IDL-generated DTO for the Ello CLI.
+type GitCheckpointRestoreRequest struct {
+	Wid            string `json:"-"`
+	CheckpointRef  string `json:"checkpoint_ref,omitempty"`
+	CreateBackup   bool   `json:"create_backup,omitempty"`
+	CleanUntracked bool   `json:"clean_untracked,omitempty"`
+	RepoPath       string `json:"repo_path,omitempty"`
+}
+
+// GitCheckpointRestoreResult is an IDL-generated DTO for the Ello CLI.
+type GitCheckpointRestoreResult struct {
+	WorktreeId          string `json:"worktree_id,omitempty"`
+	RepoPath            string `json:"repo_path,omitempty"`
+	RestoredRef         string `json:"restored_ref,omitempty"`
+	BackupCheckpointRef string `json:"backup_checkpoint_ref,omitempty"`
+	RestoredAt          string `json:"restored_at,omitempty"`
+}
+
+// GitCheckpointResult is an IDL-generated DTO for the Ello CLI.
+type GitCheckpointResult struct {
+	WorktreeId      string `json:"worktree_id,omitempty"`
+	RepoPath        string `json:"repo_path,omitempty"`
+	CheckpointRef   string `json:"checkpoint_ref,omitempty"`
+	HeadOid         string `json:"head_oid,omitempty"`
+	HasLocalChanges bool   `json:"has_local_changes,omitempty"`
+	CreatedAt       string `json:"created_at,omitempty"`
+}
+
+// GitCommitMessageDraftRequest is an IDL-generated DTO for the Ello CLI.
+type GitCommitMessageDraftRequest struct {
+	Wid      string `json:"-"`
+	Hint     string `json:"hint,omitempty"`
+	RepoPath string `json:"repo_path,omitempty"`
+}
+
+// GitCommitMessageDraftResult is an IDL-generated DTO for the Ello CLI.
+type GitCommitMessageDraftResult struct {
+	WorktreeId             string `json:"worktree_id,omitempty"`
+	RepoPath               string `json:"repo_path,omitempty"`
+	Message                string `json:"message,omitempty"`
+	Subject                string `json:"subject,omitempty"`
+	Body                   string `json:"body,omitempty"`
+	Source                 string `json:"source,omitempty"`
+	DiffBytes              int32  `json:"diff_bytes,omitempty"`
+	DiffTruncated          bool   `json:"diff_truncated,omitempty"`
+	StrippedCoauthorsCount int32  `json:"stripped_coauthors_count,omitempty"`
+}
+
+// GitCommitRequest is an IDL-generated DTO for the Ello CLI.
+type GitCommitRequest struct {
+	Wid                 string `json:"-"`
+	Message             string `json:"message,omitempty"`
+	StripAgentCoauthors bool   `json:"strip_agent_coauthors,omitempty"`
+	Amend               bool   `json:"amend,omitempty"`
+	AllowEmpty          bool   `json:"allow_empty,omitempty"`
+	RepoPath            string `json:"repo_path,omitempty"`
+}
+
+// GitCommitResult is an IDL-generated DTO for the Ello CLI.
+type GitCommitResult struct {
+	WorktreeId             string `json:"worktree_id,omitempty"`
+	RepoPath               string `json:"repo_path,omitempty"`
+	CommitSha              string `json:"commit_sha,omitempty"`
+	ShortSha               string `json:"short_sha,omitempty"`
+	Branch                 string `json:"branch,omitempty"`
+	Message                string `json:"message,omitempty"`
+	StrippedCoauthorsCount int32  `json:"stripped_coauthors_count,omitempty"`
+}
+
+// GitDiffResult is an IDL-generated DTO for the Ello CLI.
+type GitDiffResult struct {
+	WorktreeId        string          `json:"worktree_id,omitempty"`
+	RepoPath          string          `json:"repo_path,omitempty"`
+	Scope             string          `json:"scope,omitempty"`
+	BaseRef           string          `json:"base_ref,omitempty"`
+	TargetRef         string          `json:"target_ref,omitempty"`
+	ExcludeTests      bool            `json:"exclude_tests,omitempty"`
+	ExcludedTestFiles int32           `json:"excluded_test_files,omitempty"`
+	TotalFiles        int32           `json:"total_files,omitempty"`
+	TotalAdded        int32           `json:"total_added,omitempty"`
+	TotalDeleted      int32           `json:"total_deleted,omitempty"`
+	Files             []DiffFileEntry `json:"files,omitempty"`
+}
+
+// GitDiscardRequest is an IDL-generated DTO for the Ello CLI.
+type GitDiscardRequest struct {
+	Wid              string   `json:"-"`
+	Paths            []string `json:"paths,omitempty"`
+	AllFiles         bool     `json:"all_files,omitempty"`
+	IncludeUntracked bool     `json:"include_untracked,omitempty"`
+	RepoPath         string   `json:"repo_path,omitempty"`
+}
+
+// GitDiscardResult is an IDL-generated DTO for the Ello CLI.
+type GitDiscardResult struct {
+	WorktreeId          string           `json:"worktree_id,omitempty"`
+	RepoPath            string           `json:"repo_path,omitempty"`
+	BackupCheckpointRef string           `json:"backup_checkpoint_ref,omitempty"`
+	Status              *GitStatusResult `json:"status,omitempty"`
+}
+
+// GitHubAccountBinding is an IDL-generated DTO for the Ello CLI.
+type GitHubAccountBinding struct {
+	Host string `json:"host,omitempty"`
+	User string `json:"user,omitempty"`
+}
+
+// GitHunkPatchRequest is an IDL-generated DTO for the Ello CLI.
+type GitHunkPatchRequest struct {
+	Wid      string `json:"-"`
+	Patch    string `json:"patch,omitempty"`
+	RepoPath string `json:"repo_path,omitempty"`
+}
+
+// GitMergeRequest is an IDL-generated DTO for the Ello CLI.
+type GitMergeRequest struct {
+	Wid                 string `json:"-"`
+	SourceBranch        string `json:"source_branch,omitempty"`
+	Strategy            string `json:"strategy,omitempty"`
+	Message             string `json:"message,omitempty"`
+	StripAgentCoauthors bool   `json:"strip_agent_coauthors,omitempty"`
+	NoFf                bool   `json:"no_ff,omitempty"`
+	RepoPath            string `json:"repo_path,omitempty"`
+}
+
+// GitMergeResult is an IDL-generated DTO for the Ello CLI.
+type GitMergeResult struct {
+	WorktreeId             string `json:"worktree_id,omitempty"`
+	RepoPath               string `json:"repo_path,omitempty"`
+	CommitSha              string `json:"commit_sha,omitempty"`
+	SourceBranch           string `json:"source_branch,omitempty"`
+	TargetBranch           string `json:"target_branch,omitempty"`
+	Strategy               string `json:"strategy,omitempty"`
+	FastForward            bool   `json:"fast_forward,omitempty"`
+	StrippedCoauthorsCount int32  `json:"stripped_coauthors_count,omitempty"`
+}
+
+// GitPushRequest is an IDL-generated DTO for the Ello CLI.
+type GitPushRequest struct {
+	Wid            string `json:"-"`
+	Remote         string `json:"remote,omitempty"`
+	Branch         string `json:"branch,omitempty"`
+	SetUpstream    bool   `json:"set_upstream,omitempty"`
+	ForceWithLease bool   `json:"force_with_lease,omitempty"`
+	RepoPath       string `json:"repo_path,omitempty"`
+}
+
+// GitPushResult is an IDL-generated DTO for the Ello CLI.
+type GitPushResult struct {
+	WorktreeId string `json:"worktree_id,omitempty"`
+	RepoPath   string `json:"repo_path,omitempty"`
+	Remote     string `json:"remote,omitempty"`
+	Branch     string `json:"branch,omitempty"`
+	Output     string `json:"output,omitempty"`
+}
+
+// GitStageRequest is an IDL-generated DTO for the Ello CLI.
+type GitStageRequest struct {
+	Wid      string   `json:"-"`
+	Paths    []string `json:"paths,omitempty"`
+	AllFiles bool     `json:"all_files,omitempty"`
+	RepoPath string   `json:"repo_path,omitempty"`
+}
+
+// GitStatusEntry is an IDL-generated DTO for the Ello CLI.
+type GitStatusEntry struct {
+	Path         string `json:"path,omitempty"`
+	OrigPath     string `json:"orig_path,omitempty"`
+	Status       string `json:"status,omitempty"`
+	IndexCode    string `json:"index_code,omitempty"`
+	WorktreeCode string `json:"worktree_code,omitempty"`
+}
+
+// GitStatusResult is an IDL-generated DTO for the Ello CLI.
+type GitStatusResult struct {
+	WorktreeId string           `json:"worktree_id,omitempty"`
+	RepoPath   string           `json:"repo_path,omitempty"`
+	Branch     string           `json:"branch,omitempty"`
+	HeadOid    string           `json:"head_oid,omitempty"`
+	Upstream   string           `json:"upstream,omitempty"`
+	Ahead      int32            `json:"ahead,omitempty"`
+	Behind     int32            `json:"behind,omitempty"`
+	IsClean    bool             `json:"is_clean,omitempty"`
+	Staged     []GitStatusEntry `json:"staged,omitempty"`
+	Unstaged   []GitStatusEntry `json:"unstaged,omitempty"`
+	Untracked  []string         `json:"untracked,omitempty"`
+	Conflicted []GitStatusEntry `json:"conflicted,omitempty"`
+}
+
+// GitWorktreeListItem is an IDL-generated DTO for the Ello CLI.
+type GitWorktreeListItem struct {
+	Path       string `json:"path,omitempty"`
+	Head       string `json:"head,omitempty"`
+	Branch     string `json:"branch,omitempty"`
+	IsBare     bool   `json:"is_bare,omitempty"`
+	IsDetached bool   `json:"is_detached,omitempty"`
+	IsLocked   bool   `json:"is_locked,omitempty"`
+	IsPrunable bool   `json:"is_prunable,omitempty"`
+}
+
+// GitWorktreeListResponse is an IDL-generated DTO for the Ello CLI.
+type GitWorktreeListResponse struct {
+	ProjectId   string                `json:"project_id,omitempty"`
+	RepoRelPath string                `json:"repo_rel_path,omitempty"`
+	Items       []GitWorktreeListItem `json:"items,omitempty"`
 }
 
 // HealthResponse is an IDL-generated DTO for the Ello CLI.
@@ -285,6 +609,14 @@ type HealthResponse struct {
 // IssueStreamTicketRequest is an IDL-generated DTO for the Ello CLI.
 type IssueStreamTicketRequest struct {
 	Channel string `json:"-"`
+}
+
+// LinkedRef is an IDL-generated DTO for the Ello CLI.
+type LinkedRef struct {
+	Kind   string `json:"kind,omitempty"`
+	Url    string `json:"url,omitempty"`
+	Number int32  `json:"number,omitempty"`
+	Title  string `json:"title,omitempty"`
 }
 
 // ListBotsRequest is an IDL-generated DTO for the Ello CLI.
@@ -311,6 +643,46 @@ type ListDevicesRequest struct {
 	IncludeRevoked bool `json:"-"`
 }
 
+// ListDirsRequest is an IDL-generated DTO for the Ello CLI.
+type ListDirsRequest struct {
+	Path          string `json:"-"`
+	IncludeHidden bool   `json:"-"`
+	Limit         int32  `json:"-"`
+}
+
+// ListGitWorktreesRequest is an IDL-generated DTO for the Ello CLI.
+type ListGitWorktreesRequest struct {
+	Pid         string `json:"-"`
+	RepoRelPath string `json:"-"`
+}
+
+// ListProjectReposRequest is an IDL-generated DTO for the Ello CLI.
+type ListProjectReposRequest struct {
+	Pid string `json:"-"`
+}
+
+// ListProjectWorktreesRequest is an IDL-generated DTO for the Ello CLI.
+type ListProjectWorktreesRequest struct {
+	Pid               string `json:"-"`
+	HideBotWorkspaces bool   `json:"-"`
+	Cursor            string `json:"-"`
+	Limit             int32  `json:"-"`
+}
+
+// ListProjectsRequest is an IDL-generated DTO for the Ello CLI.
+type ListProjectsRequest struct {
+	IncludeArchived bool   `json:"-"`
+	Cursor          string `json:"-"`
+	Limit           int32  `json:"-"`
+}
+
+// ListWorktreePRsRequest is an IDL-generated DTO for the Ello CLI.
+type ListWorktreePRsRequest struct {
+	Wid      string `json:"-"`
+	RepoPath string `json:"-"`
+	Refresh  bool   `json:"-"`
+}
+
 // MemoryHit is an IDL-generated DTO for the Ello CLI.
 type MemoryHit struct {
 	Path    string  `json:"path,omitempty"`
@@ -327,6 +699,18 @@ type MemorySearchRequest struct {
 // MemorySearchResponse is an IDL-generated DTO for the Ello CLI.
 type MemorySearchResponse struct {
 	Hits []MemoryHit `json:"hits,omitempty"`
+}
+
+// NestedRepoInfo is an IDL-generated DTO for the Ello CLI.
+type NestedRepoInfo struct {
+	RelPath       string `json:"rel_path,omitempty"`
+	Path          string `json:"path,omitempty"`
+	Branch        string `json:"branch,omitempty"`
+	DefaultBranch string `json:"default_branch,omitempty"`
+	RemoteUrl     string `json:"remote_url,omitempty"`
+	GitProvider   string `json:"git_provider,omitempty"`
+	IsDirty       bool   `json:"is_dirty,omitempty"`
+	IsWorktree    bool   `json:"is_worktree,omitempty"`
 }
 
 // PageMeta is an IDL-generated DTO for the Ello CLI.
@@ -370,10 +754,122 @@ type PairingExchangeResponse struct {
 	ChallengeSignature string   `json:"challenge_signature,omitempty"`
 }
 
+// PrCheckItem is an IDL-generated DTO for the Ello CLI.
+type PrCheckItem struct {
+	Name   string `json:"name,omitempty"`
+	Status string `json:"status,omitempty"`
+	Url    string `json:"url,omitempty"`
+}
+
+// PrItem is an IDL-generated DTO for the Ello CLI.
+type PrItem struct {
+	Number            int32         `json:"number,omitempty"`
+	Title             string        `json:"title,omitempty"`
+	Status            string        `json:"status,omitempty"`
+	Url               string        `json:"url,omitempty"`
+	HeadBranch        string        `json:"head_branch,omitempty"`
+	BaseBranch        string        `json:"base_branch,omitempty"`
+	UpdatedAt         string        `json:"updated_at,omitempty"`
+	Checks            []PrCheckItem `json:"checks,omitempty"`
+	Mergeable         string        `json:"mergeable,omitempty"`
+	UnresolvedThreads int32         `json:"unresolved_threads,omitempty"`
+}
+
+// PrListResult is an IDL-generated DTO for the Ello CLI.
+type PrListResult struct {
+	Available bool     `json:"available,omitempty"`
+	Reason    string   `json:"reason,omitempty"`
+	Items     []PrItem `json:"items,omitempty"`
+	Cached    bool     `json:"cached,omitempty"`
+}
+
+// ProjectCloneRequest is an IDL-generated DTO for the Ello CLI.
+type ProjectCloneRequest struct {
+	GitUrl       string `json:"git_url,omitempty"`
+	ParentDir    string `json:"parent_dir,omitempty"`
+	Name         string `json:"name,omitempty"`
+	DefaultBotId string `json:"default_bot_id,omitempty"`
+}
+
+// ProjectCreateRequest is an IDL-generated DTO for the Ello CLI.
+type ProjectCreateRequest struct {
+	RootPath     string `json:"root_path,omitempty"`
+	Name         string `json:"name,omitempty"`
+	DefaultBotId string `json:"default_bot_id,omitempty"`
+	HostId       string `json:"host_id,omitempty"`
+}
+
+// ProjectInfo is an IDL-generated DTO for the Ello CLI.
+type ProjectInfo struct {
+	Id            string                `json:"id,omitempty"`
+	Name          string                `json:"name,omitempty"`
+	RootPath      string                `json:"root_path,omitempty"`
+	HostId        string                `json:"host_id,omitempty"`
+	IsGitRepo     bool                  `json:"is_git_repo,omitempty"`
+	NestedRepos   []string              `json:"nested_repos,omitempty"`
+	DefaultBranch string                `json:"default_branch,omitempty"`
+	RepoRemote    string                `json:"repo_remote,omitempty"`
+	GitProvider   string                `json:"git_provider,omitempty"`
+	DefaultBotId  string                `json:"default_bot_id,omitempty"`
+	GhAccount     *GitHubAccountBinding `json:"gh_account,omitempty"`
+	ArchivedAt    string                `json:"archived_at,omitempty"`
+	Revision      int32                 `json:"revision,omitempty"`
+	CreatedAt     string                `json:"created_at,omitempty"`
+	UpdatedAt     string                `json:"updated_at,omitempty"`
+}
+
+// ProjectInitRequest is an IDL-generated DTO for the Ello CLI.
+type ProjectInitRequest struct {
+	ParentDir        string `json:"parent_dir,omitempty"`
+	Name             string `json:"name,omitempty"`
+	DefaultBranch    string `json:"default_branch,omitempty"`
+	CreateGitignore  bool   `json:"create_gitignore,omitempty"`
+	GitignoreContent string `json:"gitignore_content,omitempty"`
+	CreateReadme     bool   `json:"create_readme,omitempty"`
+	ReadmeContent    string `json:"readme_content,omitempty"`
+	DefaultBotId     string `json:"default_bot_id,omitempty"`
+}
+
+// ProjectInitResponse is an IDL-generated DTO for the Ello CLI.
+type ProjectInitResponse struct {
+	Project      *ProjectInfo `json:"project,omitempty"`
+	Branch       string       `json:"branch,omitempty"`
+	CreatedFiles []string     `json:"created_files,omitempty"`
+}
+
+// ProjectListResponse is an IDL-generated DTO for the Ello CLI.
+type ProjectListResponse struct {
+	Items      []ProjectInfo `json:"items,omitempty"`
+	NextCursor string        `json:"next_cursor,omitempty"`
+	HasMore    bool          `json:"has_more,omitempty"`
+}
+
+// ProjectPatchRequest is an IDL-generated DTO for the Ello CLI.
+type ProjectPatchRequest struct {
+	Pid              string                `json:"-"`
+	ExpectedRevision int32                 `json:"expected_revision,omitempty"`
+	Name             string                `json:"name,omitempty"`
+	DefaultBotId     string                `json:"default_bot_id,omitempty"`
+	DefaultBranch    string                `json:"default_branch,omitempty"`
+	GhAccount        *GitHubAccountBinding `json:"gh_account,omitempty"`
+}
+
+// ProjectReposResponse is an IDL-generated DTO for the Ello CLI.
+type ProjectReposResponse struct {
+	ProjectId string           `json:"project_id,omitempty"`
+	Revision  int32            `json:"revision,omitempty"`
+	Items     []NestedRepoInfo `json:"items,omitempty"`
+}
+
 // RenameDeviceRequest is an IDL-generated DTO for the Ello CLI.
 type RenameDeviceRequest struct {
 	DeviceId string `json:"-"`
 	Name     string `json:"name,omitempty"`
+}
+
+// RescanProjectReposRequest is an IDL-generated DTO for the Ello CLI.
+type RescanProjectReposRequest struct {
+	Pid string `json:"-"`
 }
 
 // RevokeDeviceRequest is an IDL-generated DTO for the Ello CLI.
@@ -402,6 +898,110 @@ type StreamTicketResponse struct {
 	Ticket     string  `json:"ticket,omitempty"`
 	ExpiresAt  string  `json:"expires_at,omitempty"`
 	TtlSeconds float64 `json:"ttl_seconds,omitempty"`
+}
+
+// WorkspaceEmptyResponse is an IDL-generated DTO for the Ello CLI.
+type WorkspaceEmptyResponse struct {
+}
+
+// WorktreeCreateRequest is an IDL-generated DTO for the Ello CLI.
+type WorktreeCreateRequest struct {
+	Pid              string   `json:"-"`
+	Branch           string   `json:"branch,omitempty"`
+	BaseBranch       string   `json:"base_branch,omitempty"`
+	CreateBranch     bool     `json:"create_branch,omitempty"`
+	StartFromRemote  bool     `json:"start_from_remote,omitempty"`
+	RepoRelPaths     []string `json:"repo_rel_paths,omitempty"`
+	DisplayName      string   `json:"display_name,omitempty"`
+	Emoji            string   `json:"emoji,omitempty"`
+	OwnerBotId       string   `json:"owner_bot_id,omitempty"`
+	ParentWorktreeId string   `json:"parent_worktree_id,omitempty"`
+}
+
+// WorktreeCreateResponse is an IDL-generated DTO for the Ello CLI.
+type WorktreeCreateResponse struct {
+	Worktree *WorktreeInfo  `json:"worktree,omitempty"`
+	Items    []WorktreeInfo `json:"items,omitempty"`
+}
+
+// WorktreeHandoverRequest is an IDL-generated DTO for the Ello CLI.
+type WorktreeHandoverRequest struct {
+	Wid              string `json:"-"`
+	TargetBotId      string `json:"target_bot_id,omitempty"`
+	Instruction      string `json:"instruction,omitempty"`
+	HarnessPolicy    string `json:"harness_policy,omitempty"`
+	ExpectedRevision int32  `json:"expected_revision,omitempty"`
+}
+
+// WorktreeHandoverResult is an IDL-generated DTO for the Ello CLI.
+type WorktreeHandoverResult struct {
+	Worktree              *WorktreeInfo `json:"worktree,omitempty"`
+	TargetBotId           string        `json:"target_bot_id,omitempty"`
+	TransferredSessionIds []string      `json:"transferred_session_ids,omitempty"`
+	HarnessPolicy         string        `json:"harness_policy,omitempty"`
+	Instruction           string        `json:"instruction,omitempty"`
+}
+
+// WorktreeInfo is an IDL-generated DTO for the Ello CLI.
+type WorktreeInfo struct {
+	Id               string      `json:"id,omitempty"`
+	ProjectId        string      `json:"project_id,omitempty"`
+	RepoRelPath      string      `json:"repo_rel_path,omitempty"`
+	Path             string      `json:"path,omitempty"`
+	Branch           string      `json:"branch,omitempty"`
+	BaseBranch       string      `json:"base_branch,omitempty"`
+	IsPrimary        bool        `json:"is_primary,omitempty"`
+	OwnerBotId       string      `json:"owner_bot_id,omitempty"`
+	ParentWorktreeId string      `json:"parent_worktree_id,omitempty"`
+	DisplayName      string      `json:"display_name,omitempty"`
+	Emoji            string      `json:"emoji,omitempty"`
+	KanbanStatus     string      `json:"kanban_status,omitempty"`
+	SleepState       string      `json:"sleep_state,omitempty"`
+	NotesMd          string      `json:"notes_md,omitempty"`
+	PrUrl            string      `json:"pr_url,omitempty"`
+	LinkedRefs       []LinkedRef `json:"linked_refs,omitempty"`
+	Revision         int32       `json:"revision,omitempty"`
+	CreatedAt        string      `json:"created_at,omitempty"`
+	UpdatedAt        string      `json:"updated_at,omitempty"`
+}
+
+// WorktreeListResponse is an IDL-generated DTO for the Ello CLI.
+type WorktreeListResponse struct {
+	Items      []WorktreeInfo `json:"items,omitempty"`
+	NextCursor string         `json:"next_cursor,omitempty"`
+	HasMore    bool           `json:"has_more,omitempty"`
+}
+
+// WorktreePatchRequest is an IDL-generated DTO for the Ello CLI.
+type WorktreePatchRequest struct {
+	Wid              string      `json:"-"`
+	ExpectedRevision int32       `json:"expected_revision,omitempty"`
+	DisplayName      string      `json:"display_name,omitempty"`
+	Emoji            string      `json:"emoji,omitempty"`
+	KanbanStatus     string      `json:"kanban_status,omitempty"`
+	NotesMd          string      `json:"notes_md,omitempty"`
+	Notes            string      `json:"notes,omitempty"`
+	PrUrl            string      `json:"pr_url,omitempty"`
+	LinkedRefs       []LinkedRef `json:"linked_refs,omitempty"`
+	ParentWorktreeId string      `json:"parent_worktree_id,omitempty"`
+}
+
+// WorktreePruneRequest is an IDL-generated DTO for the Ello CLI.
+type WorktreePruneRequest struct {
+	Pid         string `json:"-"`
+	RepoRelPath string `json:"repo_rel_path,omitempty"`
+}
+
+// WorktreePruneResponse is an IDL-generated DTO for the Ello CLI.
+type WorktreePruneResponse struct {
+	ProjectId   string   `json:"project_id,omitempty"`
+	PrunedRepos []string `json:"pruned_repos,omitempty"`
+}
+
+// WorktreeRevisionRequest is an IDL-generated DTO for the Ello CLI.
+type WorktreeRevisionRequest struct {
+	Wid              string `json:"-"`
+	ExpectedRevision int32  `json:"expected_revision,omitempty"`
 }
 
 // Client invokes Ello public and internal HTTP/UDS endpoints using pure stdlib.
@@ -447,6 +1047,21 @@ func (c *Client) AskUser(ctx context.Context, req *AskUserRequest) (*AskUserResp
 	return &resp, nil
 }
 
+// CloneProject calls POST /v1/projects/clone.
+func (c *Client) CloneProject(ctx context.Context, req *ProjectCloneRequest) (*CloneJob, error) {
+	routePath := "/v1/projects/clone"
+	var query url.Values
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp CloneJob
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("CloneProject: %w", err)
+	}
+	return &resp, nil
+}
+
 // CreateBot calls POST /v1/bots.
 func (c *Client) CreateBot(ctx context.Context, req *CreateBotRequest) (*CreateBotResponse, error) {
 	routePath := "/v1/bots"
@@ -473,6 +1088,96 @@ func (c *Client) CreatePairingCode(ctx context.Context, req *CreatePairingCodeRe
 	var resp PairingCodeResponse
 	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("CreatePairingCode: %w", err)
+	}
+	return &resp, nil
+}
+
+// CreateProject calls POST /v1/projects.
+func (c *Client) CreateProject(ctx context.Context, req *ProjectCreateRequest) (*ProjectInfo, error) {
+	routePath := "/v1/projects"
+	var query url.Values
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp ProjectInfo
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("CreateProject: %w", err)
+	}
+	return &resp, nil
+}
+
+// CreateProjectWorktree calls POST /v1/projects/:pid/worktrees.
+func (c *Client) CreateProjectWorktree(ctx context.Context, req *WorktreeCreateRequest) (*WorktreeCreateResponse, error) {
+	routePath := "/v1/projects/:pid/worktrees"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("CreateProjectWorktree: request with required path parameters is nil")
+	}
+	encodedPid, err := encodePathParam("pid", req.Pid)
+	if err != nil {
+		return nil, fmt.Errorf("CreateProjectWorktree: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":pid", encodedPid)
+	routePath = strings.ReplaceAll(routePath, "{pid}", encodedPid)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp WorktreeCreateResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("CreateProjectWorktree: %w", err)
+	}
+	return &resp, nil
+}
+
+// DeleteProject calls DELETE /v1/projects/:pid.
+func (c *Client) DeleteProject(ctx context.Context, req *DeleteProjectRequest) (*WorkspaceEmptyResponse, error) {
+	routePath := "/v1/projects/:pid"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("DeleteProject: request with required path parameters is nil")
+	}
+	encodedPid, err := encodePathParam("pid", req.Pid)
+	if err != nil {
+		return nil, fmt.Errorf("DeleteProject: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":pid", encodedPid)
+	routePath = strings.ReplaceAll(routePath, "{pid}", encodedPid)
+	var body any
+	var resp WorkspaceEmptyResponse
+	if err := c.tr.DoJSON(ctx, "DELETE", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("DeleteProject: %w", err)
+	}
+	return &resp, nil
+}
+
+// DeleteWorktree calls DELETE /v1/worktrees/:wid.
+func (c *Client) DeleteWorktree(ctx context.Context, req *DeleteWorktreeRequest) (*WorkspaceEmptyResponse, error) {
+	routePath := "/v1/worktrees/:wid"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("DeleteWorktree: request with required path parameters is nil")
+	}
+	encodedWid, err := encodePathParam("wid", req.Wid)
+	if err != nil {
+		return nil, fmt.Errorf("DeleteWorktree: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wid", encodedWid)
+	routePath = strings.ReplaceAll(routePath, "{wid}", encodedWid)
+	if req != nil {
+		query = make(url.Values)
+		if req.Force {
+			query.Set("force", "true")
+		}
+		if req.DeleteBranch {
+			query.Set("delete_branch", "true")
+		}
+	}
+	var body any
+	var resp WorkspaceEmptyResponse
+	if err := c.tr.DoJSON(ctx, "DELETE", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("DeleteWorktree: %w", err)
 	}
 	return &resp, nil
 }
@@ -525,6 +1230,96 @@ func (c *Client) GetBot(ctx context.Context, req *GetBotRequest) (*GetBotRespons
 	return &resp, nil
 }
 
+// GetCloneJob calls GET /v1/projects/clone/:job_id.
+func (c *Client) GetCloneJob(ctx context.Context, req *GetCloneJobRequest) (*CloneJob, error) {
+	routePath := "/v1/projects/clone/:job_id"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("GetCloneJob: request with required path parameters is nil")
+	}
+	encodedJobId, err := encodePathParam("job_id", req.JobId)
+	if err != nil {
+		return nil, fmt.Errorf("GetCloneJob: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":job_id", encodedJobId)
+	routePath = strings.ReplaceAll(routePath, "{job_id}", encodedJobId)
+	var body any
+	var resp CloneJob
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GetCloneJob: %w", err)
+	}
+	return &resp, nil
+}
+
+// GetGitDiff calls GET /v1/worktrees/:wid/git/diff.
+func (c *Client) GetGitDiff(ctx context.Context, req *GetGitDiffRequest) (*GitDiffResult, error) {
+	routePath := "/v1/worktrees/:wid/git/diff"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("GetGitDiff: request with required path parameters is nil")
+	}
+	encodedWid, err := encodePathParam("wid", req.Wid)
+	if err != nil {
+		return nil, fmt.Errorf("GetGitDiff: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wid", encodedWid)
+	routePath = strings.ReplaceAll(routePath, "{wid}", encodedWid)
+	if req != nil {
+		query = make(url.Values)
+		if req.Scope != "" {
+			query.Set("scope", req.Scope)
+		}
+		if req.RepoPath != "" {
+			query.Set("repo_path", req.RepoPath)
+		}
+		if req.BaseRef != "" {
+			query.Set("base_ref", req.BaseRef)
+		}
+		if req.ExcludeTests {
+			query.Set("exclude_tests", "true")
+		}
+		if req.Path != "" {
+			query.Set("path", req.Path)
+		}
+		if req.IncludeHunks {
+			query.Set("include_hunks", "true")
+		}
+	}
+	var body any
+	var resp GitDiffResult
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GetGitDiff: %w", err)
+	}
+	return &resp, nil
+}
+
+// GetGitStatus calls GET /v1/worktrees/:wid/git/status.
+func (c *Client) GetGitStatus(ctx context.Context, req *GetGitStatusRequest) (*GitStatusResult, error) {
+	routePath := "/v1/worktrees/:wid/git/status"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("GetGitStatus: request with required path parameters is nil")
+	}
+	encodedWid, err := encodePathParam("wid", req.Wid)
+	if err != nil {
+		return nil, fmt.Errorf("GetGitStatus: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wid", encodedWid)
+	routePath = strings.ReplaceAll(routePath, "{wid}", encodedWid)
+	if req != nil {
+		query = make(url.Values)
+		if req.RepoPath != "" {
+			query.Set("repo_path", req.RepoPath)
+		}
+	}
+	var body any
+	var resp GitStatusResult
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GetGitStatus: %w", err)
+	}
+	return &resp, nil
+}
+
 // GetHealth calls GET /v1/health.
 func (c *Client) GetHealth(ctx context.Context, req *GetHealthRequest) (*HealthResponse, error) {
 	routePath := "/v1/health"
@@ -537,6 +1332,27 @@ func (c *Client) GetHealth(ctx context.Context, req *GetHealthRequest) (*HealthR
 	return &resp, nil
 }
 
+// GetProject calls GET /v1/projects/:pid.
+func (c *Client) GetProject(ctx context.Context, req *GetProjectRequest) (*ProjectInfo, error) {
+	routePath := "/v1/projects/:pid"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("GetProject: request with required path parameters is nil")
+	}
+	encodedPid, err := encodePathParam("pid", req.Pid)
+	if err != nil {
+		return nil, fmt.Errorf("GetProject: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":pid", encodedPid)
+	routePath = strings.ReplaceAll(routePath, "{pid}", encodedPid)
+	var body any
+	var resp ProjectInfo
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GetProject: %w", err)
+	}
+	return &resp, nil
+}
+
 // GetSettings calls GET /v1/settings.
 func (c *Client) GetSettings(ctx context.Context, req *GetSettingsRequest) (*AppSettingsView, error) {
 	routePath := "/v1/settings"
@@ -545,6 +1361,354 @@ func (c *Client) GetSettings(ctx context.Context, req *GetSettingsRequest) (*App
 	var resp AppSettingsView
 	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("GetSettings: %w", err)
+	}
+	return &resp, nil
+}
+
+// GetWorktree calls GET /v1/worktrees/:wid.
+func (c *Client) GetWorktree(ctx context.Context, req *GetWorktreeRequest) (*WorktreeInfo, error) {
+	routePath := "/v1/worktrees/:wid"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("GetWorktree: request with required path parameters is nil")
+	}
+	encodedWid, err := encodePathParam("wid", req.Wid)
+	if err != nil {
+		return nil, fmt.Errorf("GetWorktree: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wid", encodedWid)
+	routePath = strings.ReplaceAll(routePath, "{wid}", encodedWid)
+	var body any
+	var resp WorktreeInfo
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GetWorktree: %w", err)
+	}
+	return &resp, nil
+}
+
+// GitCommit calls POST /v1/worktrees/:wid/git/commit.
+func (c *Client) GitCommit(ctx context.Context, req *GitCommitRequest) (*GitCommitResult, error) {
+	routePath := "/v1/worktrees/:wid/git/commit"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("GitCommit: request with required path parameters is nil")
+	}
+	encodedWid, err := encodePathParam("wid", req.Wid)
+	if err != nil {
+		return nil, fmt.Errorf("GitCommit: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wid", encodedWid)
+	routePath = strings.ReplaceAll(routePath, "{wid}", encodedWid)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp GitCommitResult
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GitCommit: %w", err)
+	}
+	return &resp, nil
+}
+
+// GitCreateCheckpoint calls POST /v1/worktrees/:wid/git/checkpoints.
+func (c *Client) GitCreateCheckpoint(ctx context.Context, req *GitCheckpointCreateRequest) (*GitCheckpointResult, error) {
+	routePath := "/v1/worktrees/:wid/git/checkpoints"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("GitCreateCheckpoint: request with required path parameters is nil")
+	}
+	encodedWid, err := encodePathParam("wid", req.Wid)
+	if err != nil {
+		return nil, fmt.Errorf("GitCreateCheckpoint: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wid", encodedWid)
+	routePath = strings.ReplaceAll(routePath, "{wid}", encodedWid)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp GitCheckpointResult
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GitCreateCheckpoint: %w", err)
+	}
+	return &resp, nil
+}
+
+// GitDiscardFiles calls POST /v1/worktrees/:wid/git/discard.
+func (c *Client) GitDiscardFiles(ctx context.Context, req *GitDiscardRequest) (*GitDiscardResult, error) {
+	routePath := "/v1/worktrees/:wid/git/discard"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("GitDiscardFiles: request with required path parameters is nil")
+	}
+	encodedWid, err := encodePathParam("wid", req.Wid)
+	if err != nil {
+		return nil, fmt.Errorf("GitDiscardFiles: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wid", encodedWid)
+	routePath = strings.ReplaceAll(routePath, "{wid}", encodedWid)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp GitDiscardResult
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GitDiscardFiles: %w", err)
+	}
+	return &resp, nil
+}
+
+// GitDiscardHunk calls POST /v1/worktrees/:wid/git/hunks/discard.
+func (c *Client) GitDiscardHunk(ctx context.Context, req *GitHunkPatchRequest) (*GitDiscardResult, error) {
+	routePath := "/v1/worktrees/:wid/git/hunks/discard"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("GitDiscardHunk: request with required path parameters is nil")
+	}
+	encodedWid, err := encodePathParam("wid", req.Wid)
+	if err != nil {
+		return nil, fmt.Errorf("GitDiscardHunk: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wid", encodedWid)
+	routePath = strings.ReplaceAll(routePath, "{wid}", encodedWid)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp GitDiscardResult
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GitDiscardHunk: %w", err)
+	}
+	return &resp, nil
+}
+
+// GitDraftCommitMessage calls POST /v1/worktrees/:wid/git/commit-message.
+func (c *Client) GitDraftCommitMessage(ctx context.Context, req *GitCommitMessageDraftRequest) (*GitCommitMessageDraftResult, error) {
+	routePath := "/v1/worktrees/:wid/git/commit-message"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("GitDraftCommitMessage: request with required path parameters is nil")
+	}
+	encodedWid, err := encodePathParam("wid", req.Wid)
+	if err != nil {
+		return nil, fmt.Errorf("GitDraftCommitMessage: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wid", encodedWid)
+	routePath = strings.ReplaceAll(routePath, "{wid}", encodedWid)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp GitCommitMessageDraftResult
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GitDraftCommitMessage: %w", err)
+	}
+	return &resp, nil
+}
+
+// GitMerge calls POST /v1/worktrees/:wid/git/merge.
+func (c *Client) GitMerge(ctx context.Context, req *GitMergeRequest) (*GitMergeResult, error) {
+	routePath := "/v1/worktrees/:wid/git/merge"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("GitMerge: request with required path parameters is nil")
+	}
+	encodedWid, err := encodePathParam("wid", req.Wid)
+	if err != nil {
+		return nil, fmt.Errorf("GitMerge: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wid", encodedWid)
+	routePath = strings.ReplaceAll(routePath, "{wid}", encodedWid)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp GitMergeResult
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GitMerge: %w", err)
+	}
+	return &resp, nil
+}
+
+// GitPush calls POST /v1/worktrees/:wid/git/push.
+func (c *Client) GitPush(ctx context.Context, req *GitPushRequest) (*GitPushResult, error) {
+	routePath := "/v1/worktrees/:wid/git/push"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("GitPush: request with required path parameters is nil")
+	}
+	encodedWid, err := encodePathParam("wid", req.Wid)
+	if err != nil {
+		return nil, fmt.Errorf("GitPush: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wid", encodedWid)
+	routePath = strings.ReplaceAll(routePath, "{wid}", encodedWid)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp GitPushResult
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GitPush: %w", err)
+	}
+	return &resp, nil
+}
+
+// GitRestoreCheckpoint calls POST /v1/worktrees/:wid/git/restore.
+func (c *Client) GitRestoreCheckpoint(ctx context.Context, req *GitCheckpointRestoreRequest) (*GitCheckpointRestoreResult, error) {
+	routePath := "/v1/worktrees/:wid/git/restore"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("GitRestoreCheckpoint: request with required path parameters is nil")
+	}
+	encodedWid, err := encodePathParam("wid", req.Wid)
+	if err != nil {
+		return nil, fmt.Errorf("GitRestoreCheckpoint: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wid", encodedWid)
+	routePath = strings.ReplaceAll(routePath, "{wid}", encodedWid)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp GitCheckpointRestoreResult
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GitRestoreCheckpoint: %w", err)
+	}
+	return &resp, nil
+}
+
+// GitStage calls POST /v1/worktrees/:wid/git/stage.
+func (c *Client) GitStage(ctx context.Context, req *GitStageRequest) (*GitStatusResult, error) {
+	routePath := "/v1/worktrees/:wid/git/stage"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("GitStage: request with required path parameters is nil")
+	}
+	encodedWid, err := encodePathParam("wid", req.Wid)
+	if err != nil {
+		return nil, fmt.Errorf("GitStage: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wid", encodedWid)
+	routePath = strings.ReplaceAll(routePath, "{wid}", encodedWid)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp GitStatusResult
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GitStage: %w", err)
+	}
+	return &resp, nil
+}
+
+// GitStageHunk calls POST /v1/worktrees/:wid/git/hunks/stage.
+func (c *Client) GitStageHunk(ctx context.Context, req *GitHunkPatchRequest) (*GitStatusResult, error) {
+	routePath := "/v1/worktrees/:wid/git/hunks/stage"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("GitStageHunk: request with required path parameters is nil")
+	}
+	encodedWid, err := encodePathParam("wid", req.Wid)
+	if err != nil {
+		return nil, fmt.Errorf("GitStageHunk: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wid", encodedWid)
+	routePath = strings.ReplaceAll(routePath, "{wid}", encodedWid)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp GitStatusResult
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GitStageHunk: %w", err)
+	}
+	return &resp, nil
+}
+
+// GitUnstage calls POST /v1/worktrees/:wid/git/unstage.
+func (c *Client) GitUnstage(ctx context.Context, req *GitStageRequest) (*GitStatusResult, error) {
+	routePath := "/v1/worktrees/:wid/git/unstage"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("GitUnstage: request with required path parameters is nil")
+	}
+	encodedWid, err := encodePathParam("wid", req.Wid)
+	if err != nil {
+		return nil, fmt.Errorf("GitUnstage: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wid", encodedWid)
+	routePath = strings.ReplaceAll(routePath, "{wid}", encodedWid)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp GitStatusResult
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GitUnstage: %w", err)
+	}
+	return &resp, nil
+}
+
+// GitUnstageHunk calls POST /v1/worktrees/:wid/git/hunks/unstage.
+func (c *Client) GitUnstageHunk(ctx context.Context, req *GitHunkPatchRequest) (*GitStatusResult, error) {
+	routePath := "/v1/worktrees/:wid/git/hunks/unstage"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("GitUnstageHunk: request with required path parameters is nil")
+	}
+	encodedWid, err := encodePathParam("wid", req.Wid)
+	if err != nil {
+		return nil, fmt.Errorf("GitUnstageHunk: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wid", encodedWid)
+	routePath = strings.ReplaceAll(routePath, "{wid}", encodedWid)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp GitStatusResult
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GitUnstageHunk: %w", err)
+	}
+	return &resp, nil
+}
+
+// HandoverWorktree calls POST /v1/worktrees/:wid/handover.
+func (c *Client) HandoverWorktree(ctx context.Context, req *WorktreeHandoverRequest) (*WorktreeHandoverResult, error) {
+	routePath := "/v1/worktrees/:wid/handover"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("HandoverWorktree: request with required path parameters is nil")
+	}
+	encodedWid, err := encodePathParam("wid", req.Wid)
+	if err != nil {
+		return nil, fmt.Errorf("HandoverWorktree: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wid", encodedWid)
+	routePath = strings.ReplaceAll(routePath, "{wid}", encodedWid)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp WorktreeHandoverResult
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("HandoverWorktree: %w", err)
+	}
+	return &resp, nil
+}
+
+// InitProject calls POST /v1/projects/init.
+func (c *Client) InitProject(ctx context.Context, req *ProjectInitRequest) (*ProjectInitResponse, error) {
+	routePath := "/v1/projects/init"
+	var query url.Values
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp ProjectInitResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InitProject: %w", err)
 	}
 	return &resp, nil
 }
@@ -630,6 +1794,189 @@ func (c *Client) ListDevices(ctx context.Context, req *ListDevicesRequest) (*Dev
 	return &resp, nil
 }
 
+// ListDirs calls GET /v1/fs/dirs.
+func (c *Client) ListDirs(ctx context.Context, req *ListDirsRequest) (*DirectoryListing, error) {
+	routePath := "/v1/fs/dirs"
+	var query url.Values
+	if req != nil {
+		query = make(url.Values)
+		if req.Path != "" {
+			query.Set("path", req.Path)
+		}
+		if req.IncludeHidden {
+			query.Set("include_hidden", "true")
+		}
+		if req.Limit != 0 {
+			query.Set("limit", strconv.FormatInt(int64(req.Limit), 10))
+		}
+	}
+	var body any
+	var resp DirectoryListing
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("ListDirs: %w", err)
+	}
+	return &resp, nil
+}
+
+// ListGitWorktrees calls GET /v1/projects/:pid/worktrees/git.
+func (c *Client) ListGitWorktrees(ctx context.Context, req *ListGitWorktreesRequest) (*GitWorktreeListResponse, error) {
+	routePath := "/v1/projects/:pid/worktrees/git"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("ListGitWorktrees: request with required path parameters is nil")
+	}
+	encodedPid, err := encodePathParam("pid", req.Pid)
+	if err != nil {
+		return nil, fmt.Errorf("ListGitWorktrees: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":pid", encodedPid)
+	routePath = strings.ReplaceAll(routePath, "{pid}", encodedPid)
+	if req != nil {
+		query = make(url.Values)
+		if req.RepoRelPath != "" {
+			query.Set("repo_rel_path", req.RepoRelPath)
+		}
+	}
+	var body any
+	var resp GitWorktreeListResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("ListGitWorktrees: %w", err)
+	}
+	return &resp, nil
+}
+
+// ListProjectRepos calls GET /v1/projects/:pid/repos.
+func (c *Client) ListProjectRepos(ctx context.Context, req *ListProjectReposRequest) (*ProjectReposResponse, error) {
+	routePath := "/v1/projects/:pid/repos"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("ListProjectRepos: request with required path parameters is nil")
+	}
+	encodedPid, err := encodePathParam("pid", req.Pid)
+	if err != nil {
+		return nil, fmt.Errorf("ListProjectRepos: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":pid", encodedPid)
+	routePath = strings.ReplaceAll(routePath, "{pid}", encodedPid)
+	var body any
+	var resp ProjectReposResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("ListProjectRepos: %w", err)
+	}
+	return &resp, nil
+}
+
+// ListProjectWorktrees calls GET /v1/projects/:pid/worktrees.
+func (c *Client) ListProjectWorktrees(ctx context.Context, req *ListProjectWorktreesRequest) (*WorktreeListResponse, error) {
+	routePath := "/v1/projects/:pid/worktrees"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("ListProjectWorktrees: request with required path parameters is nil")
+	}
+	encodedPid, err := encodePathParam("pid", req.Pid)
+	if err != nil {
+		return nil, fmt.Errorf("ListProjectWorktrees: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":pid", encodedPid)
+	routePath = strings.ReplaceAll(routePath, "{pid}", encodedPid)
+	if req != nil {
+		query = make(url.Values)
+		if req.HideBotWorkspaces {
+			query.Set("hide_bot_workspaces", "true")
+		}
+		if req.Cursor != "" {
+			query.Set("cursor", req.Cursor)
+		}
+		if req.Limit != 0 {
+			query.Set("limit", strconv.FormatInt(int64(req.Limit), 10))
+		}
+	}
+	var body any
+	var resp WorktreeListResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("ListProjectWorktrees: %w", err)
+	}
+	return &resp, nil
+}
+
+// ListProjects calls GET /v1/projects.
+func (c *Client) ListProjects(ctx context.Context, req *ListProjectsRequest) (*ProjectListResponse, error) {
+	routePath := "/v1/projects"
+	var query url.Values
+	if req != nil {
+		query = make(url.Values)
+		if req.IncludeArchived {
+			query.Set("include_archived", "true")
+		}
+		if req.Cursor != "" {
+			query.Set("cursor", req.Cursor)
+		}
+		if req.Limit != 0 {
+			query.Set("limit", strconv.FormatInt(int64(req.Limit), 10))
+		}
+	}
+	var body any
+	var resp ProjectListResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("ListProjects: %w", err)
+	}
+	return &resp, nil
+}
+
+// ListWorktreePRs calls GET /v1/worktrees/:wid/prs.
+func (c *Client) ListWorktreePRs(ctx context.Context, req *ListWorktreePRsRequest) (*PrListResult, error) {
+	routePath := "/v1/worktrees/:wid/prs"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("ListWorktreePRs: request with required path parameters is nil")
+	}
+	encodedWid, err := encodePathParam("wid", req.Wid)
+	if err != nil {
+		return nil, fmt.Errorf("ListWorktreePRs: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wid", encodedWid)
+	routePath = strings.ReplaceAll(routePath, "{wid}", encodedWid)
+	if req != nil {
+		query = make(url.Values)
+		if req.RepoPath != "" {
+			query.Set("repo_path", req.RepoPath)
+		}
+		if req.Refresh {
+			query.Set("refresh", "true")
+		}
+	}
+	var body any
+	var resp PrListResult
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("ListWorktreePRs: %w", err)
+	}
+	return &resp, nil
+}
+
+// PatchProject calls PATCH /v1/projects/:pid.
+func (c *Client) PatchProject(ctx context.Context, req *ProjectPatchRequest) (*ProjectInfo, error) {
+	routePath := "/v1/projects/:pid"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("PatchProject: request with required path parameters is nil")
+	}
+	encodedPid, err := encodePathParam("pid", req.Pid)
+	if err != nil {
+		return nil, fmt.Errorf("PatchProject: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":pid", encodedPid)
+	routePath = strings.ReplaceAll(routePath, "{pid}", encodedPid)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp ProjectInfo
+	if err := c.tr.DoJSON(ctx, "PATCH", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("PatchProject: %w", err)
+	}
+	return &resp, nil
+}
+
 // PatchSettings calls PATCH /v1/settings.
 func (c *Client) PatchSettings(ctx context.Context, req *AppSettingsPatchRequest) (*AppSettingsView, error) {
 	routePath := "/v1/settings"
@@ -641,6 +1988,54 @@ func (c *Client) PatchSettings(ctx context.Context, req *AppSettingsPatchRequest
 	var resp AppSettingsView
 	if err := c.tr.DoJSON(ctx, "PATCH", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("PatchSettings: %w", err)
+	}
+	return &resp, nil
+}
+
+// PatchWorktree calls PATCH /v1/worktrees/:wid.
+func (c *Client) PatchWorktree(ctx context.Context, req *WorktreePatchRequest) (*WorktreeInfo, error) {
+	routePath := "/v1/worktrees/:wid"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("PatchWorktree: request with required path parameters is nil")
+	}
+	encodedWid, err := encodePathParam("wid", req.Wid)
+	if err != nil {
+		return nil, fmt.Errorf("PatchWorktree: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wid", encodedWid)
+	routePath = strings.ReplaceAll(routePath, "{wid}", encodedWid)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp WorktreeInfo
+	if err := c.tr.DoJSON(ctx, "PATCH", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("PatchWorktree: %w", err)
+	}
+	return &resp, nil
+}
+
+// PruneProjectWorktrees calls POST /v1/projects/:pid/worktrees/prune.
+func (c *Client) PruneProjectWorktrees(ctx context.Context, req *WorktreePruneRequest) (*WorktreePruneResponse, error) {
+	routePath := "/v1/projects/:pid/worktrees/prune"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("PruneProjectWorktrees: request with required path parameters is nil")
+	}
+	encodedPid, err := encodePathParam("pid", req.Pid)
+	if err != nil {
+		return nil, fmt.Errorf("PruneProjectWorktrees: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":pid", encodedPid)
+	routePath = strings.ReplaceAll(routePath, "{pid}", encodedPid)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp WorktreePruneResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("PruneProjectWorktrees: %w", err)
 	}
 	return &resp, nil
 }
@@ -665,6 +2060,27 @@ func (c *Client) RenameDevice(ctx context.Context, req *RenameDeviceRequest) (*D
 	var resp DeviceView
 	if err := c.tr.DoJSON(ctx, "PATCH", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("RenameDevice: %w", err)
+	}
+	return &resp, nil
+}
+
+// RescanProjectRepos calls POST /v1/projects/:pid/repos/rescan.
+func (c *Client) RescanProjectRepos(ctx context.Context, req *RescanProjectReposRequest) (*ProjectReposResponse, error) {
+	routePath := "/v1/projects/:pid/repos/rescan"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("RescanProjectRepos: request with required path parameters is nil")
+	}
+	encodedPid, err := encodePathParam("pid", req.Pid)
+	if err != nil {
+		return nil, fmt.Errorf("RescanProjectRepos: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":pid", encodedPid)
+	routePath = strings.ReplaceAll(routePath, "{pid}", encodedPid)
+	var body any
+	var resp ProjectReposResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("RescanProjectRepos: %w", err)
 	}
 	return &resp, nil
 }
@@ -726,6 +2142,30 @@ func (c *Client) SearchMemory(ctx context.Context, req *MemorySearchRequest) (*M
 	return &resp, nil
 }
 
+// SleepWorktree calls POST /v1/worktrees/:wid/sleep.
+func (c *Client) SleepWorktree(ctx context.Context, req *WorktreeRevisionRequest) (*WorktreeInfo, error) {
+	routePath := "/v1/worktrees/:wid/sleep"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("SleepWorktree: request with required path parameters is nil")
+	}
+	encodedWid, err := encodePathParam("wid", req.Wid)
+	if err != nil {
+		return nil, fmt.Errorf("SleepWorktree: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wid", encodedWid)
+	routePath = strings.ReplaceAll(routePath, "{wid}", encodedWid)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp WorktreeInfo
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("SleepWorktree: %w", err)
+	}
+	return &resp, nil
+}
+
 // StreamEvents calls GET /v1/events/stream.
 func (c *Client) StreamEvents(ctx context.Context, req *StreamEventsRequest) (*StreamEventsResponse, error) {
 	routePath := "/v1/events/stream"
@@ -743,6 +2183,30 @@ func (c *Client) StreamEvents(ctx context.Context, req *StreamEventsRequest) (*S
 	var resp StreamEventsResponse
 	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("StreamEvents: %w", err)
+	}
+	return &resp, nil
+}
+
+// WakeWorktree calls POST /v1/worktrees/:wid/wake.
+func (c *Client) WakeWorktree(ctx context.Context, req *WorktreeRevisionRequest) (*WorktreeInfo, error) {
+	routePath := "/v1/worktrees/:wid/wake"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("WakeWorktree: request with required path parameters is nil")
+	}
+	encodedWid, err := encodePathParam("wid", req.Wid)
+	if err != nil {
+		return nil, fmt.Errorf("WakeWorktree: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wid", encodedWid)
+	routePath = strings.ReplaceAll(routePath, "{wid}", encodedWid)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp WorktreeInfo
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("WakeWorktree: %w", err)
 	}
 	return &resp, nil
 }

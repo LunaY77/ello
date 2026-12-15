@@ -1,0 +1,577 @@
+package workspace_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
+	wsmodel "github.com/LunaY77/ello/server/biz/model/public/workspace"
+	"github.com/LunaY77/ello/server/biz/mw"
+	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
+	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+func openTestDB(t *testing.T) *dal.DBPair {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), "ello-test.db")
+	pair, err := dal.Open(context.Background(), dal.Options{Path: dbPath})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = pair.Close() })
+	return pair
+}
+
+func runGitTest(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = wssvc.BuildSafeSubprocessEnv(map[string]string{
+		"GIT_AUTHOR_NAME":     "Test Dev",
+		"GIT_AUTHOR_EMAIL":    "dev@example.com",
+		"GIT_COMMITTER_NAME":  "Test Dev",
+		"GIT_COMMITTER_EMAIL": "dev@example.com",
+	})
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, string(out))
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func initTestRepo(t *testing.T, dir string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", dir, err)
+	}
+	runGitTest(t, dir, "init", "-b", "main")
+	runGitTest(t, dir, "config", "user.name", "Test Dev")
+	runGitTest(t, dir, "config", "user.email", "dev@example.com")
+	if err := os.WriteFile(filepath.Join(dir, "app.go"), []byte("package main\n\nfunc main() {\n\tprintln(\"v1\")\n}\n"), 0o644); err != nil {
+		t.Fatalf("write app.go: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "app_test.go"), []byte("package main\n\nfunc TestApp() {}\n"), 0o644); err != nil {
+		t.Fatalf("write app_test.go: %v", err)
+	}
+	runGitTest(t, dir, "add", "-A")
+	runGitTest(t, dir, "commit", "-m", "chore: initial commit")
+	return runGitTest(t, dir, "rev-parse", "HEAD")
+}
+
+func seedBot(t *testing.T, db *dal.DBPair, botID, name, harness string, archived bool) {
+	t.Helper()
+	now := db.NowISO()
+	var arch *string
+	if archived {
+		arch = &now
+	}
+	err := db.WriteTx(context.Background(), func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		return nil, tx.Bot.WithContext(context.Background()).Create(&model.Bot{
+			ID:                    botID,
+			Name:                  name,
+			NameKey:               strings.ToLower(name),
+			Role:                  "engineer",
+			Icon:                  "code",
+			Color:                 "indigo",
+			Enabled:               1,
+			ArchivedAt:            arch,
+			DefaultHarnessID:      harness,
+			DefaultEffort:         "medium",
+			DefaultPermissionMode: "inherit",
+			ComputerTarget:        "local",
+			WhoCanAsk:             "owner_only",
+			ToolsConfigJSON:       "{}",
+			AllowedSkillsJSON:     "[]",
+			PatrolConfigJSON:      "{}",
+			MemTidyConfigJSON:     "{}",
+			NotifyPrefsJSON:       "{}",
+			Revision:              1,
+			CreatedAt:             now,
+			UpdatedAt:             now,
+		})
+	})
+	if err != nil {
+		t.Fatalf("seedBot(%s): %v", botID, err)
+	}
+}
+
+func TestDirectoryBrowserListDirsAndInitAndAsyncClone(t *testing.T) {
+	mw.RegisterGoPoolPanicHandler(nil)
+	ctx := context.Background()
+	db := openTestDB(t)
+	root := t.TempDir()
+	rootReal, _ := wssvc.CanonicalizePath(root)
+
+	// Prepare a visible repo, a hidden dir, a regular dir, and a bare remote repo for cloning.
+	repoDir := filepath.Join(rootReal, "alpha-repo")
+	initTestRepo(t, repoDir)
+	if err := os.MkdirAll(filepath.Join(rootReal, ".hidden-dir"), 0o755); err != nil {
+		t.Fatalf("mkdir hidden: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(rootReal, "plain-dir"), 0o755); err != nil {
+		t.Fatalf("mkdir plain: %v", err)
+	}
+	bareDir := filepath.Join(rootReal, "remote-bare.git")
+	runGitTest(t, rootReal, "clone", "--bare", repoDir, bareDir)
+
+	browser, err := wssvc.NewDirectoryBrowser(wssvc.DirectoryBrowserConfig{
+		AllowedBrowseRoots: []string{rootReal},
+	})
+	if err != nil {
+		t.Fatalf("NewDirectoryBrowser: %v", err)
+	}
+	defer browser.Close()
+
+	svc := wssvc.NewService(wssvc.ServiceConfig{
+		DB:               db,
+		Browser:          browser,
+		WorktreesBaseDir: filepath.Join(rootReal, ".wt-store"),
+	})
+
+	// 1. ListDirs hides dotfiles by default and detects .git repos.
+	listing, err := browser.ListDirs(ctx, rootReal, false, 100)
+	if err != nil {
+		t.Fatalf("ListDirs: %v", err)
+	}
+	foundAlpha, foundHidden := false, false
+	for _, e := range listing.Entries {
+		if e.Name == "alpha-repo" && e.IsGitRepo && !e.IsGitWorktree && e.Readable {
+			foundAlpha = true
+		}
+		if e.Name == ".hidden-dir" {
+			foundHidden = true
+		}
+	}
+	if !foundAlpha || foundHidden {
+		t.Fatalf("unexpected ListDirs entries: foundAlpha=%v foundHidden=%v entries=%+v", foundAlpha, foundHidden, listing.Entries)
+	}
+	// Limit=1 triggers truncated=true.
+	truncListing, err := browser.ListDirs(ctx, rootReal, true, 1)
+	if err != nil || !truncListing.Truncated || len(truncListing.Entries) != 1 {
+		t.Fatalf("expected truncated=true len=1, got trunc=%v len=%d err=%v", truncListing.Truncated, len(truncListing.Entries), err)
+	}
+
+	// 2. InitProject creates directory, .gitignore, README.md, and registers Project.
+	initResp, err := svc.InitProject(ctx, &wsmodel.ProjectInitRequest{
+		ParentDir:       rootReal,
+		Name:            "fresh-init",
+		DefaultBranch:   "develop",
+		CreateGitignore: true,
+		CreateReadme:    true,
+	})
+	if err != nil {
+		t.Fatalf("InitProject: %v", err)
+	}
+	if initResp.Branch != "develop" || len(initResp.CreatedFiles) != 2 || !initResp.Project.IsGitRepo {
+		t.Fatalf("unexpected InitProject response: %+v", initResp)
+	}
+
+	// 3. Async CloneProject clones bare repo and auto-registers Project.
+	cloneName := "cloned-alpha"
+	job, err := svc.CloneProject(ctx, &wsmodel.ProjectCloneRequest{
+		GitUrl:    bareDir,
+		ParentDir: rootReal,
+		Name:      &cloneName,
+	})
+	if err != nil {
+		t.Fatalf("CloneProject: %v", err)
+	}
+	doneJob, err := browser.WaitCloneJob(ctx, job.JobId)
+	if err != nil {
+		t.Fatalf("WaitCloneJob: %v", err)
+	}
+	if doneJob.Status != "completed" || doneJob.ProjectId == nil || *doneJob.ProjectId == "" {
+		t.Fatalf("expected completed clone with project_id, got %+v", doneJob)
+	}
+	clonedProj, err := svc.GetProject(ctx, *doneJob.ProjectId)
+	if err != nil || !clonedProj.IsGitRepo {
+		t.Fatalf("GetProject cloned: %+v err=%v", clonedProj, err)
+	}
+}
+
+func TestNestedRepoDiscoveryAndWorktreeLifecycle(t *testing.T) {
+	mw.RegisterGoPoolPanicHandler(nil)
+	ctx := context.Background()
+	db := openTestDB(t)
+	root := t.TempDir()
+	rootReal, _ := wssvc.CanonicalizePath(root)
+
+	projRoot := filepath.Join(rootReal, "monorepo")
+	initTestRepo(t, projRoot)
+	initTestRepo(t, filepath.Join(projRoot, "services", "billing"))
+	// Noise directory .git must be ignored.
+	if err := os.MkdirAll(filepath.Join(projRoot, "node_modules", "pkg", ".git"), 0o755); err != nil {
+		t.Fatalf("mkdir node_modules/.git: %v", err)
+	}
+
+	seedBot(t, db, "bot_01TESTBOTAAAAAAAAAAAAAAA", "Coder", "native", false)
+	seedBot(t, db, "bot_01TESTBOTBBBBBBBBBBBBBBB", "Reviewer", "claude_code", false)
+	seedBot(t, db, "bot_01TESTBOTARCHIVEDCCCCCCC", "Archived", "native", true)
+
+	browser, _ := wssvc.NewDirectoryBrowser(wssvc.DirectoryBrowserConfig{AllowedBrowseRoots: []string{rootReal}})
+	sleepCalled := ""
+	svc := wssvc.NewService(wssvc.ServiceConfig{
+		DB:               db,
+		Browser:          browser,
+		WorktreesBaseDir: filepath.Join(rootReal, ".wt-store"),
+		OnWorktreeSleep: func(_ context.Context, wid string) error {
+			sleepCalled = wid
+			return nil
+		},
+	})
+
+	proj, err := svc.RegisterProject(ctx, projRoot, nil, nil, "local")
+	if err != nil {
+		t.Fatalf("RegisterProject: %v", err)
+	}
+	if !proj.IsGitRepo || len(proj.NestedRepos) != 1 || proj.NestedRepos[0] != "services/billing" {
+		t.Fatalf("unexpected nested repos: %+v", proj.NestedRepos)
+	}
+
+	// Add a second nested repo and RescanProjectRepos.
+	initTestRepo(t, filepath.Join(projRoot, "packages", "sdk"))
+	rescan, err := svc.RescanProjectRepos(ctx, proj.Id)
+	if err != nil || len(rescan.Items) != 3 || rescan.Revision != 2 {
+		t.Fatalf("RescanProjectRepos = %+v err=%v", rescan, err)
+	}
+
+	// Create Worktree on new branch.
+	disp := "Feature Auth"
+	wtResp, err := svc.CreateWorktree(ctx, proj.Id, wssvc.WorktreeCreateInput{
+		Branch:       "feat/auth",
+		CreateBranch: true,
+		DisplayName:  &disp,
+	})
+	if err != nil || len(wtResp.Items) != 1 {
+		t.Fatalf("CreateWorktree: %+v err=%v", wtResp, err)
+	}
+	wt := wtResp.Worktree
+	firstBase := filepath.Base(wt.Path)
+
+	// ListGitWorktrees & PruneWorktrees.
+	gitWTs, err := svc.ListGitWorktrees(ctx, proj.Id, "")
+	if err != nil || len(gitWTs.Items) < 2 {
+		t.Fatalf("ListGitWorktrees = %+v err=%v", gitWTs, err)
+	}
+	pruneResp, err := svc.PruneWorktrees(ctx, proj.Id, nil)
+	if err != nil || len(pruneResp.PrunedRepos) != 3 {
+		t.Fatalf("PruneWorktrees = %+v err=%v", pruneResp, err)
+	}
+
+	// Sleep & Wake with optimistic lock verification.
+	rev1 := int32(1)
+	slept, err := svc.SleepWorktree(ctx, wt.Id, &rev1)
+	if err != nil || slept.SleepState != wssvc.SleepStateSleeping || sleepCalled != wt.Id {
+		t.Fatalf("SleepWorktree = %+v sleepCalled=%q err=%v", slept, sleepCalled, err)
+	}
+	if _, err := svc.WakeWorktree(ctx, wt.Id, &rev1); !errors.Is(err, errno.RevisionConflict) {
+		t.Fatalf("expected RevisionConflict on stale wake, got %v", err)
+	}
+	rev2 := slept.Revision
+	woke, err := svc.WakeWorktree(ctx, wt.Id, &rev2)
+	if err != nil || woke.SleepState != wssvc.SleepStateActive {
+		t.Fatalf("WakeWorktree = %+v err=%v", woke, err)
+	}
+
+	// Seed an active non-home session and handover worktree to bot B with switch_on_next_turn.
+	now := db.NowISO()
+	wtIDCopy := wt.Id
+	projIDCopy := proj.Id
+	err = db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		return nil, tx.Session.WithContext(ctx).Create(&model.Session{
+			ID:          "sess_01HANDOVERTEST0000000001",
+			SessionKind: "project",
+			BotID:       "bot_01TESTBOTAAAAAAAAAAAAAAA",
+			ProjectID:   &projIDCopy,
+			WorktreeID:  &wtIDCopy,
+			HarnessID:   "native",
+			Title:       "Worktree Session",
+			Revision:    1,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		})
+	})
+	if err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+
+	hoRev := woke.Revision
+	hoRes, err := svc.HandoverWorktree(ctx, wt.Id, "bot_01TESTBOTBBBBBBBBBBBBBBB", nil, "switch_on_next_turn", &hoRev)
+	if err != nil {
+		t.Fatalf("HandoverWorktree: %v", err)
+	}
+	if len(hoRes.TransferredSessionIds) != 1 || hoRes.Worktree.OwnerBotId == nil || *hoRes.Worktree.OwnerBotId != "bot_01TESTBOTBBBBBBBBBBBBBBB" {
+		t.Fatalf("unexpected HandoverWorktree: %+v", hoRes)
+	}
+	// Handover to archived bot must fail with WorkspaceConflict.
+	if _, err := svc.HandoverWorktree(ctx, wt.Id, "bot_01TESTBOTARCHIVEDCCCCCCC", nil, "keep_current", nil); !errors.Is(err, errno.WorkspaceConflict) {
+		t.Fatalf("expected WorkspaceConflict for archived bot, got %v", err)
+	}
+
+	// Dirty worktree blocks delete without force=true (409 WORKTREE_DIRTY).
+	if err := os.WriteFile(filepath.Join(wt.Path, "dirty.txt"), []byte("uncommitted"), 0o644); err != nil {
+		t.Fatalf("write dirty.txt: %v", err)
+	}
+	if err := svc.DeleteWorktree(ctx, wt.Id, false, false); !errors.Is(err, errno.WorktreeDirty) {
+		t.Fatalf("expected WorktreeDirty, got %v", err)
+	}
+	// Force delete succeeds and permanently retires firstBase.
+	if err := svc.DeleteWorktree(ctx, wt.Id, true, true); err != nil {
+		t.Fatalf("DeleteWorktree(force=true): %v", err)
+	}
+	wtResp2, err := svc.CreateWorktree(ctx, proj.Id, wssvc.WorktreeCreateInput{
+		Branch:       "feat/auth",
+		CreateBranch: true,
+	})
+	if err != nil {
+		t.Fatalf("re-create worktree after retire: %v", err)
+	}
+	if filepath.Base(wtResp2.Worktree.Path) == firstBase {
+		t.Fatalf("retired worktree basename %q was reused!", firstBase)
+	}
+}
+
+func TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs(t *testing.T) {
+	mw.RegisterGoPoolPanicHandler(nil)
+	ctx := context.Background()
+	db := openTestDB(t)
+	root := t.TempDir()
+	rootReal, _ := wssvc.CanonicalizePath(root)
+
+	// Setup bare remote + working repo.
+	remoteBare := filepath.Join(rootReal, "origin.git")
+	if err := os.MkdirAll(remoteBare, 0o755); err != nil {
+		t.Fatalf("mkdir bare: %v", err)
+	}
+	runGitTest(t, remoteBare, "init", "--bare", "-b", "main")
+
+	repoDir := filepath.Join(rootReal, "work-repo")
+	initSHA := initTestRepo(t, repoDir)
+	runGitTest(t, repoDir, "remote", "add", "origin", remoteBare)
+	runGitTest(t, repoDir, "push", "-u", "origin", "main")
+
+	browser, _ := wssvc.NewDirectoryBrowser(wssvc.DirectoryBrowserConfig{AllowedBrowseRoots: []string{rootReal}})
+	svc := wssvc.NewService(wssvc.ServiceConfig{
+		DB:               db,
+		Browser:          browser,
+		WorktreesBaseDir: filepath.Join(rootReal, ".wt-store"),
+	})
+
+	proj, err := svc.RegisterProject(ctx, repoDir, nil, nil, "local")
+	if err != nil {
+		t.Fatalf("RegisterProject: %v", err)
+	}
+	wtList, err := svc.ListWorktrees(ctx, proj.Id, false, "", 10)
+	if err != nil || len(wtList.Items) == 0 {
+		t.Fatalf("ListWorktrees: %+v err=%v", wtList, err)
+	}
+	wid := wtList.Items[0].Id
+
+	// Modify tracked file + test file + add binary untracked + >2MB untracked file.
+	if err := os.WriteFile(filepath.Join(repoDir, "app.go"), []byte("package main\n\nfunc main() {\n\tprintln(\"v2\")\n}\n"), 0o644); err != nil {
+		t.Fatalf("modify app.go: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "app_test.go"), []byte("package main\n\nfunc TestApp() { println(1) }\n"), 0o644); err != nil {
+		t.Fatalf("modify app_test.go: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "img.bin"), []byte{0x89, 'P', 'N', 'G', 0x00, 0x01}, 0o644); err != nil {
+		t.Fatalf("write img.bin: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "huge.txt"), bytes.Repeat([]byte("a"), wssvc.MaxDiffFileBytes+128), 0o644); err != nil {
+		t.Fatalf("write huge.txt: %v", err)
+	}
+
+	// 1. Uncommitted diff with exclude_tests=true, binary & 2MB truncation.
+	diffRes, err := svc.GetDiff(ctx, wid, wssvc.DiffQueryInput{
+		Scope:        "uncommitted",
+		ExcludeTests: true,
+		IncludeHunks: true,
+	})
+	if err != nil {
+		t.Fatalf("GetDiff uncommitted: %v", err)
+	}
+	if diffRes.ExcludedTestFiles != 1 || diffRes.TotalFiles != 3 {
+		t.Fatalf("expected excluded_test_files=1 total_files=3, got %+v", diffRes)
+	}
+	foundBin, foundHuge, foundAppHunk := false, false, false
+	for _, f := range diffRes.Files {
+		switch f.Path {
+		case "img.bin":
+			foundBin = f.IsBinary
+		case "huge.txt":
+			foundHuge = f.Truncated
+		case "app.go":
+			foundAppHunk = len(f.Hunks) == 1
+		}
+	}
+	if !foundBin || !foundHuge || !foundAppHunk {
+		t.Fatalf("diff flags mismatch: bin=%v huge=%v appHunk=%v", foundBin, foundHuge, foundAppHunk)
+	}
+	_ = os.Remove(filepath.Join(repoDir, "img.bin"))
+	_ = os.Remove(filepath.Join(repoDir, "huge.txt"))
+
+	// 2. Commit scope diff.
+	commitDiff, err := svc.GetDiff(ctx, wid, wssvc.DiffQueryInput{Scope: "commit:" + initSHA})
+	if err != nil || commitDiff.TotalFiles != 2 {
+		t.Fatalf("GetDiff commit scope: %+v err=%v", commitDiff, err)
+	}
+
+	// 3. Checkpoint create & restore.
+	cp, err := svc.CreateCheckpoint(ctx, wid, "before-edit", nil)
+	if err != nil || !cp.HasLocalChanges {
+		t.Fatalf("CreateCheckpoint: %+v err=%v", cp, err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "app.go"), []byte("package main\n\nfunc main() { println(\"v3\") }\n"), 0o644); err != nil {
+		t.Fatalf("write v3: %v", err)
+	}
+	restored, err := svc.RestoreCheckpoint(ctx, wid, cp.CheckpointRef, true, false, nil)
+	if err != nil || restored.BackupCheckpointRef == nil {
+		t.Fatalf("RestoreCheckpoint: %+v err=%v", restored, err)
+	}
+	afterRestore, _ := os.ReadFile(filepath.Join(repoDir, "app.go"))
+	if !strings.Contains(string(afterRestore), `"v2"`) {
+		t.Fatalf("expected app.go restored to v2, got: %s", string(afterRestore))
+	}
+
+	// 4. Hunk stage -> unstage -> stage -> DraftCommitMessage -> Commit (strips AI Co-Authored-By, keeps human).
+	rawPatch := runGitTest(t, repoDir, "diff", "--unified=3", "--", "app.go")
+	stAfterStage, err := svc.StageHunk(ctx, wid, rawPatch, nil)
+	if err != nil || len(stAfterStage.Staged) != 1 {
+		t.Fatalf("StageHunk: %+v err=%v", stAfterStage, err)
+	}
+	// Stale hunk stage must return 409 DIFF_STALE.
+	if _, err := svc.StageHunk(ctx, wid, rawPatch, nil); !errors.Is(err, errno.DiffStale) {
+		t.Fatalf("expected DiffStale on re-staging hunk, got %v", err)
+	}
+	stAfterUnstage, err := svc.UnstageHunk(ctx, wid, rawPatch, nil)
+	if err != nil || len(stAfterUnstage.Staged) != 0 {
+		t.Fatalf("UnstageHunk: %+v err=%v", stAfterUnstage, err)
+	}
+	if _, err := svc.StageFiles(ctx, wid, []string{"app.go"}, false, nil); err != nil {
+		t.Fatalf("StageFiles: %v", err)
+	}
+	draft, err := svc.DraftCommitMessage(ctx, wid, nil, nil)
+	if err != nil || draft.Source != "heuristic" || draft.Subject == "" {
+		t.Fatalf("DraftCommitMessage: %+v err=%v", draft, err)
+	}
+
+	// Unset local user.name/email to verify fallback git identity works!
+	runGitTest(t, repoDir, "config", "--unset", "user.name")
+	runGitTest(t, repoDir, "config", "--unset", "user.email")
+	commitRes, err := svc.Commit(ctx, wid, wssvc.GitCommitInput{
+		Message:             "feat: update app\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nCo-Authored-By: Alice <alice@example.com>\n",
+		StripAgentCoauthors: true,
+	})
+	if err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if commitRes.StrippedCoauthorsCount != 1 || strings.Contains(commitRes.Message, "anthropic") || !strings.Contains(commitRes.Message, "Alice") {
+		t.Fatalf("unexpected coauthor stripping result: %+v", commitRes)
+	}
+
+	// 5. Push to local bare remote.
+	pushRes, err := svc.Push(ctx, wid, wssvc.GitPushInput{Remote: "origin"})
+	if err != nil || pushRes.Branch != "main" {
+		t.Fatalf("Push: %+v err=%v", pushRes, err)
+	}
+
+	// 6. Create feature branch, commit, merge (squash) back into main.
+	runGitTest(t, repoDir, "checkout", "-b", "feat/merge-me")
+	if err := os.WriteFile(filepath.Join(repoDir, "feature.txt"), []byte("hello feature\n"), 0o644); err != nil {
+		t.Fatalf("write feature.txt: %v", err)
+	}
+	runGitTest(t, repoDir, "add", "feature.txt")
+	runGitTest(t, repoDir, "commit", "-m", "feat: add feature")
+	runGitTest(t, repoDir, "checkout", "main")
+	mergeMsg := "feat: squash merge\n\nCo-Authored-By: Codex <noreply@openai.com>"
+	mergeRes, err := svc.Merge(ctx, wid, wssvc.GitMergeInput{
+		SourceBranch:        "feat/merge-me",
+		Strategy:            "squash",
+		Message:             &mergeMsg,
+		StripAgentCoauthors: true,
+	})
+	if err != nil || mergeRes.StrippedCoauthorsCount != 1 {
+		t.Fatalf("Merge squash: %+v err=%v", mergeRes, err)
+	}
+
+	// 7. DiscardFiles + Active Run Guard (409 RUN_ACTIVE).
+	if err := os.WriteFile(filepath.Join(repoDir, "app.go"), []byte("package main\n\nfunc main() { println(\"discard-me\") }\n"), 0o644); err != nil {
+		t.Fatalf("write discard-me: %v", err)
+	}
+	discRes, err := svc.DiscardFiles(ctx, wid, []string{"app.go"}, false, false, nil)
+	if err != nil || discRes.BackupCheckpointRef == "" {
+		t.Fatalf("DiscardFiles: %+v err=%v", discRes, err)
+	}
+
+	// 8. PrService graceful degradation & 60s TTL cache.
+	fakeTime := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	prSvc := wssvc.NewPrService(wssvc.PrServiceConfig{
+		Workspace: svc,
+		CacheTTL:  60 * time.Second,
+		Now:       func() time.Time { return fakeTime },
+	})
+	// Local file remote -> unsupported_provider (available=false, never 500).
+	prRes1, err := prSvc.ListPRs(ctx, wid, nil, false)
+	if err != nil || prRes1.Available || prRes1.Reason == nil || *prRes1.Reason != "unsupported_provider" {
+		t.Fatalf("expected unsupported_provider, got %+v err=%v", prRes1, err)
+	}
+	// Second call hits cache (cached=true).
+	prRes2, err := prSvc.ListPRs(ctx, wid, nil, false)
+	if err != nil || !prRes2.Cached {
+		t.Fatalf("expected cached=true, got %+v err=%v", prRes2, err)
+	}
+	// Mocked GitHub remote + injected gh JSON response.
+	ghCalls := 0
+	mockRunner := wssvc.NewGitRunner(func(
+		rCtx context.Context, argv []string, cwd string, envExtra map[string]string, stdin []byte, timeout time.Duration,
+	) (wssvc.CommandResult, error) {
+		if len(argv) > 0 && argv[0] == "gh" {
+			ghCalls++
+			return wssvc.CommandResult{
+				ReturnCode: 0,
+				Stdout: []byte(`[{
+					"number": 42,
+					"title": "feat: workspace go",
+					"state": "OPEN",
+					"isDraft": false,
+					"url": "https://github.com/LunaY77/ello/pull/42",
+					"headRefName": "main",
+					"baseRefName": "dev",
+					"updatedAt": "2026-12-15T01:00:00Z",
+					"mergeable": "MERGEABLE",
+					"reviewThreads": [{"isResolved": false}, {"isResolved": true}],
+					"statusCheckRollup": [{"name": "go-ci", "conclusion": "SUCCESS", "detailsUrl": "https://github.com/LunaY77/ello/actions/runs/1"}]
+				}]`),
+			}, nil
+		}
+		return wssvc.DefaultSubprocessRunner(rCtx, argv, cwd, envExtra, stdin, timeout)
+	})
+	runGitTest(t, repoDir, "remote", "set-url", "origin", "https://github.com/LunaY77/ello.git")
+	svcWithMockGH := wssvc.NewService(wssvc.ServiceConfig{DB: db, Browser: browser, GitRunner: mockRunner})
+	prSvcGH := wssvc.NewPrService(wssvc.PrServiceConfig{
+		Workspace: svcWithMockGH,
+		CacheTTL:  60 * time.Second,
+		Now:       func() time.Time { return fakeTime },
+	})
+	ghRes, err := prSvcGH.ListPRs(ctx, wid, nil, false)
+	if err != nil || !ghRes.Available || len(ghRes.Items) != 1 || ghRes.Items[0].Number != 42 ||
+		ghRes.Items[0].Mergeable != "mergeable" || ghRes.Items[0].UnresolvedThreads != 1 ||
+		len(ghRes.Items[0].Checks) != 1 || ghRes.Items[0].Checks[0].Status != "passed" {
+		t.Fatalf("unexpected GitHub PR parse result: %+v err=%v", ghRes, err)
+	}
+	if _, err := prSvcGH.ListPRs(ctx, wid, nil, false); err != nil || ghCalls != 1 {
+		t.Fatalf("expected cache hit (ghCalls=1), got ghCalls=%d err=%v", ghCalls, err)
+	}
+	if _, err := prSvcGH.ListPRs(ctx, wid, nil, true); err != nil || ghCalls != 2 {
+		t.Fatalf("expected refresh=true bypass (ghCalls=2), got ghCalls=%d err=%v", ghCalls, err)
+	}
+}
