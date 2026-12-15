@@ -2,6 +2,7 @@ package dal
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"time"
@@ -36,6 +37,12 @@ type OutboxEvent struct {
 // WriterDB, appends any returned OutboxEvents atomically in the same
 // transaction, emits a structured slow-transaction warning when elapsed time
 // exceeds SlowTxWarn (default 100ms), and invokes OnSlowTx if configured.
+//
+// Concurrency invariant: WriteTx is strictly NON-REENTRANT because WriterDB is
+// pinned to MaxOpenConns=1. Callbacks must perform all SQL writes through the
+// provided tx *query.Query and must never invoke WriteTx, WriteTxWithEvents, or
+// repository methods that open a nested WriteTx (doing so blocks until ctx
+// expires).
 func (p *DBPair) WriteTx(ctx context.Context, fn func(tx *query.Query) ([]OutboxEvent, error)) error {
 	_, err := p.WriteTxWithEvents(ctx, fn)
 	return err
@@ -43,6 +50,9 @@ func (p *DBPair) WriteTx(ctx context.Context, fn func(tx *query.Query) ([]Outbox
 
 // WriteTxWithEvents behaves identically to WriteTx and also returns the
 // committed change_events rows populated with their monotonic SQLite seq IDs.
+//
+// Like WriteTx, WriteTxWithEvents is strictly NON-REENTRANT; callbacks must use
+// the passed tx *query.Query rather than opening a nested write transaction.
 func (p *DBPair) WriteTxWithEvents(
 	ctx context.Context,
 	fn func(tx *query.Query) ([]OutboxEvent, error),
@@ -170,8 +180,18 @@ func (p *DBPair) warnSlowTx(ctx context.Context, elapsed time.Duration) {
 }
 
 func marshalJSONString(v any) (string, error) {
-	if s, ok := v.(string); ok {
-		return s, nil
+	switch raw := v.(type) {
+	case string:
+		if !json.Valid([]byte(raw)) {
+			return "", errno.ValidationError.WithMessage("outbox payload string must be valid JSON")
+		}
+		return raw, nil
+	case json.RawMessage:
+		if !json.Valid(raw) {
+			return "", errno.ValidationError.WithMessage("outbox payload raw message must be valid JSON")
+		}
+		return string(raw), nil
+	default:
+		return sonic.MarshalString(v)
 	}
-	return sonic.MarshalString(v)
 }

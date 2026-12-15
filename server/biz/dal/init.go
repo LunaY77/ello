@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -159,6 +160,18 @@ func (p *DBPair) NowISO() string {
 // FormatISO formats t as a canonical UTC millisecond ISO-8601 string.
 func FormatISO(t time.Time) string {
 	return t.UTC().Format(isoMillisLayout)
+}
+
+// ParseISO parses an RFC3339 / RFC3339Nano timestamp string and normalizes it
+// to UTC. Callers comparing expiration timestamps must use ParseISO instead of
+// raw lexicographical string comparison because RFC3339 strings with and without
+// fractional seconds do not sort chronologically (e.g. 'Z' > '.').
+func ParseISO(raw string) (time.Time, error) {
+	t, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return t.UTC(), nil
 }
 
 // WriterSQL exposes the underlying *sql.DB for low-level diagnostics and
@@ -325,7 +338,16 @@ func buildReaderDSN(dbPath string, busyTimeoutMS int, isMemory bool) string {
 	return formatSQLiteURI(dbPath, params)
 }
 
+// sqliteURIPathEscaper percent-encodes URI-reserved characters per the SQLite
+// URI filename specification so path segments containing '%', '?', or '#' never
+// truncate query parameters (such as WAL, _txlock=immediate, or query_only).
+var sqliteURIPathEscaper = strings.NewReplacer(
+	"%", "%25",
+	"?", "%3F",
+	"#", "%23",
+)
+
 func formatSQLiteURI(dbPath string, params url.Values) string {
-	slashed := filepath.ToSlash(dbPath)
-	return "file:" + slashed + "?" + params.Encode()
+	escaped := sqliteURIPathEscaper.Replace(filepath.ToSlash(dbPath))
+	return "file:" + escaped + "?" + params.Encode()
 }

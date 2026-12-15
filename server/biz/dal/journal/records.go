@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/LunaY77/ello/server/biz/dal/model"
 )
@@ -99,10 +100,34 @@ func (r *Record) Validate() error {
 	if r.Kind == "" {
 		return fmt.Errorf("%w: missing kind", ErrCorruptRecord)
 	}
+	if !isValidKind(r.Kind) {
+		return fmt.Errorf("%w: unsupported kind %q", ErrCorruptRecord, r.Kind)
+	}
+	if strings.TrimSpace(r.CreatedAt) == "" {
+		return fmt.Errorf("%w: missing created_at", ErrCorruptRecord)
+	}
 	if len(bytes.TrimSpace(r.Data)) == 0 || !json.Valid(r.Data) {
 		return fmt.Errorf("%w: invalid or empty data json", ErrCorruptRecord)
 	}
 	return nil
+}
+
+func isValidKind(kind string) bool {
+	switch kind {
+	case KindSessionCreated,
+		KindItem,
+		KindRunStarted,
+		KindRunEnded,
+		KindCompaction,
+		KindPrune,
+		KindSessionUpdated,
+		KindRewindApplied,
+		KindRewindRestored,
+		KindSystemNotice:
+		return true
+	default:
+		return false
+	}
 }
 
 // EncodeLine serializes r into a single LF-terminated JSONL byte slice.

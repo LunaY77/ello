@@ -8,7 +8,7 @@
 
 -- +goose StatementBegin
 CREATE TABLE IF NOT EXISTS bot_folders (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL CONSTRAINT ck_bot_folders_name_length CHECK (length(trim(name)) BETWEEN 1 AND 64),
     position INTEGER NOT NULL DEFAULT 0 CONSTRAINT ck_bot_folders_position CHECK (position >= 0),
     revision INTEGER NOT NULL DEFAULT 1,
@@ -20,7 +20,7 @@ CREATE INDEX IF NOT EXISTS idx_bot_folders_position
     ON bot_folders (position ASC, created_at ASC, id ASC);
 
 CREATE TABLE IF NOT EXISTS bots (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,
     name_key TEXT NOT NULL CONSTRAINT uq_bots_name_key UNIQUE,
     role TEXT NOT NULL DEFAULT '',
@@ -68,7 +68,7 @@ CREATE INDEX IF NOT EXISTS idx_bots_folder
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS projects (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,
     root_path TEXT NOT NULL UNIQUE,
     host_id TEXT NOT NULL DEFAULT 'local',
@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS bot_projects (
 );
 
 CREATE TABLE IF NOT EXISTS worktrees (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
     repo_rel_path TEXT NOT NULL DEFAULT '',
     path TEXT NOT NULL UNIQUE,
@@ -139,7 +139,7 @@ CREATE TABLE IF NOT EXISTS retired_worktree_names (
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS sessions (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     session_kind TEXT NOT NULL
         CONSTRAINT ck_sessions_kind CHECK (
             session_kind IN ('home', 'project', 'btw', 'delegation', 'workflow')
@@ -204,7 +204,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_fork_origin
     ON sessions (forked_from_session_id, forked_at_node_id);
 
 CREATE TABLE IF NOT EXISTS session_nodes (
-    node_id TEXT PRIMARY KEY,
+    node_id TEXT PRIMARY KEY NOT NULL,
     session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
     parent_node_id TEXT,
     seq INTEGER NOT NULL,
@@ -233,7 +233,7 @@ CREATE INDEX IF NOT EXISTS idx_nodes_session_parent
     ON session_nodes (session_id, parent_node_id);
 
 CREATE TABLE IF NOT EXISTS session_rewinds (
-    rewind_id TEXT PRIMARY KEY,
+    rewind_id TEXT PRIMARY KEY NOT NULL,
     session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
     prev_head_node_id TEXT NOT NULL,
     new_head_node_id TEXT,
@@ -261,7 +261,7 @@ CREATE INDEX IF NOT EXISTS idx_session_harness_threads_updated
     ON session_harness_threads (session_id, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS runs (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
     bot_id TEXT NOT NULL REFERENCES bots (id) ON DELETE RESTRICT,
     harness_id TEXT NOT NULL,
@@ -311,7 +311,7 @@ CREATE INDEX IF NOT EXISTS idx_runs_usage_agg
     ON runs (created_at DESC, harness_id, bot_id);
 
 CREATE TABLE IF NOT EXISTS run_queue_items (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
     delivery_mode TEXT NOT NULL DEFAULT 'auto'
         CONSTRAINT ck_run_queue_delivery_mode CHECK (delivery_mode IN ('auto', 'steer', 'queue')),
@@ -337,7 +337,7 @@ CREATE INDEX IF NOT EXISTS idx_run_queue_session
     ON run_queue_items (session_id, status, position ASC);
 
 CREATE TABLE IF NOT EXISTS memory_tidy_runs (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     bot_id TEXT NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
     session_id TEXT REFERENCES sessions (id) ON DELETE SET NULL,
     status TEXT NOT NULL
@@ -357,7 +357,7 @@ CREATE INDEX IF NOT EXISTS idx_memory_tidy_bot
     ON memory_tidy_runs (bot_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS code_comments (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
     project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
     worktree_id TEXT NOT NULL REFERENCES worktrees (id) ON DELETE CASCADE,
@@ -383,7 +383,7 @@ CREATE INDEX IF NOT EXISTS idx_code_comments_session
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS inbox_items (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     kind TEXT NOT NULL
         CONSTRAINT ck_inbox_items_kind CHECK (
             kind IN (
@@ -425,7 +425,7 @@ CREATE INDEX IF NOT EXISTS idx_inbox_session_call
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS swarm_tasks (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     swarm_id TEXT NOT NULL,
     coordinator_session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
     title TEXT NOT NULL,
@@ -466,7 +466,7 @@ CREATE INDEX IF NOT EXISTS idx_swarm_tasks_assigned_session
     WHERE assigned_session_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS work_items (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     parent_item_id TEXT REFERENCES work_items (id) ON DELETE RESTRICT,
     depth INTEGER NOT NULL DEFAULT 1
         CONSTRAINT ck_work_items_depth CHECK (depth >= 1 AND depth <= 3),
@@ -508,7 +508,7 @@ CREATE INDEX IF NOT EXISTS idx_work_items_swarm_task
     WHERE swarm_task_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS work_item_comments (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     item_id TEXT NOT NULL REFERENCES work_items (id) ON DELETE CASCADE,
     author_kind TEXT NOT NULL
         CONSTRAINT ck_work_item_comments_author_kind CHECK (author_kind IN ('user', 'bot', 'system')),
@@ -522,7 +522,7 @@ CREATE INDEX IF NOT EXISTS idx_work_item_comments_item_created
     ON work_item_comments (item_id, created_at ASC, id ASC);
 
 CREATE TABLE IF NOT EXISTS work_item_links (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     item_id TEXT NOT NULL REFERENCES work_items (id) ON DELETE CASCADE,
     link_kind TEXT NOT NULL
         CONSTRAINT ck_work_item_links_kind CHECK (
@@ -556,7 +556,7 @@ CREATE INDEX IF NOT EXISTS idx_item_dependencies_depends_on
     ON item_dependencies (depends_on_item_id);
 
 CREATE TABLE IF NOT EXISTS swarm_dispatches (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     task_id TEXT NOT NULL REFERENCES swarm_tasks (id) ON DELETE CASCADE,
     run_id TEXT REFERENCES runs (id) ON DELETE SET NULL,
     session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
@@ -606,7 +606,7 @@ CREATE INDEX IF NOT EXISTS idx_worktree_leases_session
     WHERE holder_session_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS verification_receipts (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     task_id TEXT NOT NULL REFERENCES swarm_tasks (id) ON DELETE CASCADE,
     dispatch_id TEXT NOT NULL REFERENCES swarm_dispatches (id) ON DELETE CASCADE,
     head_sha TEXT NOT NULL,
@@ -629,7 +629,7 @@ CREATE INDEX IF NOT EXISTS idx_verification_receipts_dispatch
     ON verification_receipts (dispatch_id);
 
 CREATE TABLE IF NOT EXISTS swarm_telemetry_summaries (
-    swarm_id TEXT PRIMARY KEY,
+    swarm_id TEXT PRIMARY KEY NOT NULL,
     schema_version TEXT NOT NULL DEFAULT 'telemetry.v1',
     server_version TEXT NOT NULL,
     server_git_sha TEXT NOT NULL,
@@ -652,7 +652,7 @@ CREATE TABLE IF NOT EXISTS swarm_telemetry_summaries (
 );
 
 CREATE TABLE IF NOT EXISTS bot_messages (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     swarm_id TEXT NOT NULL,
     from_session_id TEXT REFERENCES sessions (id) ON DELETE SET NULL,
     from_bot_id TEXT NOT NULL REFERENCES bots (id) ON DELETE RESTRICT,
@@ -716,7 +716,7 @@ CREATE INDEX IF NOT EXISTS idx_mailbox_deliveries_message
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS connectors (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     kind TEXT NOT NULL,
     name TEXT NOT NULL,
     mark TEXT NOT NULL DEFAULT '',
@@ -768,7 +768,7 @@ CREATE TABLE IF NOT EXISTS connector_routes (
 );
 
 CREATE TABLE IF NOT EXISTS outbox_items (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     connector_id TEXT NOT NULL REFERENCES connectors (id) ON DELETE CASCADE,
     peer_id TEXT NOT NULL,
     session_id TEXT REFERENCES sessions (id) ON DELETE SET NULL,
@@ -798,7 +798,7 @@ CREATE INDEX IF NOT EXISTS idx_outbox_status_retry
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS workflows (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,
     bot_id TEXT NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
     project_id TEXT REFERENCES projects (id) ON DELETE SET NULL,
@@ -843,7 +843,7 @@ CREATE INDEX IF NOT EXISTS idx_workflows_next_fire
     WHERE enabled = 1;
 
 CREATE TABLE IF NOT EXISTS workflow_runs (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     workflow_id TEXT NOT NULL REFERENCES workflows (id) ON DELETE CASCADE,
     session_id TEXT REFERENCES sessions (id) ON DELETE SET NULL,
     run_id TEXT REFERENCES runs (id) ON DELETE SET NULL,
@@ -871,7 +871,7 @@ CREATE INDEX IF NOT EXISTS idx_wf_runs_wf_started
     ON workflow_runs (workflow_id, started_at DESC);
 
 CREATE TABLE IF NOT EXISTS once_waits (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     owner_bot_id TEXT NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
     owner_session_id TEXT REFERENCES sessions (id) ON DELETE SET NULL,
     work_item_id TEXT REFERENCES work_items (id) ON DELETE SET NULL,
@@ -899,7 +899,7 @@ CREATE INDEX IF NOT EXISTS idx_once_waits_state_deadline
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS browser_profiles (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,
     scope_kind TEXT NOT NULL
         CONSTRAINT ck_browser_profiles_scope_kind CHECK (scope_kind IN ('global', 'project', 'bot')),
@@ -909,7 +909,7 @@ CREATE TABLE IF NOT EXISTS browser_profiles (
 );
 
 CREATE TABLE IF NOT EXISTS browser_tabs (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     session_id TEXT REFERENCES sessions (id) ON DELETE CASCADE,
     project_id TEXT REFERENCES projects (id) ON DELETE SET NULL,
     profile_id TEXT NOT NULL REFERENCES browser_profiles (id) ON DELETE CASCADE,
@@ -926,7 +926,7 @@ CREATE INDEX IF NOT EXISTS idx_browser_tabs_session
     ON browser_tabs (session_id, last_active_at DESC);
 
 CREATE TABLE IF NOT EXISTS page_annotations (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
     browser_tab_id TEXT REFERENCES browser_tabs (id) ON DELETE SET NULL,
     intent TEXT NOT NULL DEFAULT 'change'
@@ -949,7 +949,7 @@ CREATE INDEX IF NOT EXISTS idx_page_annotations_session
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS github_object_snapshots (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     host TEXT NOT NULL DEFAULT 'github.com',
     owner TEXT NOT NULL,
     repo TEXT NOT NULL,
@@ -991,7 +991,7 @@ CREATE INDEX IF NOT EXISTS idx_github_snapshots_synced_at
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS paired_devices (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,
     role TEXT NOT NULL
         CONSTRAINT ck_paired_devices_role CHECK (role IN ('ui_client', 'execution_node')),
@@ -1020,7 +1020,7 @@ CREATE INDEX IF NOT EXISTS idx_paired_devices_host_id
     ON paired_devices (host_id);
 
 CREATE TABLE IF NOT EXISTS pairing_sessions (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     code_hash TEXT NOT NULL,
     role TEXT NOT NULL
         CONSTRAINT ck_pairing_sessions_role CHECK (role IN ('ui_client', 'execution_node')),
@@ -1046,7 +1046,7 @@ CREATE INDEX IF NOT EXISTS idx_pairing_sessions_consumed_at
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS change_events (
-    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    seq INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
     entity TEXT NOT NULL,
     action TEXT NOT NULL
         CONSTRAINT ck_change_events_action CHECK (
@@ -1060,7 +1060,7 @@ CREATE TABLE IF NOT EXISTS change_events (
 );
 
 CREATE TABLE IF NOT EXISTS idempotency_keys (
-    idem_key TEXT PRIMARY KEY,
+    idem_key TEXT PRIMARY KEY NOT NULL,
     method TEXT NOT NULL,
     route TEXT NOT NULL,
     request_hash TEXT NOT NULL,
@@ -1074,7 +1074,7 @@ CREATE INDEX IF NOT EXISTS idx_idempotency_keys_expires
     ON idempotency_keys (expires_at);
 
 CREATE TABLE IF NOT EXISTS app_settings (
-    key TEXT PRIMARY KEY,
+    key TEXT PRIMARY KEY NOT NULL,
     value_json TEXT NOT NULL,
     revision INTEGER NOT NULL DEFAULT 1,
     updated_at TEXT NOT NULL

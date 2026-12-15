@@ -111,6 +111,19 @@ func TestMigration43TablesUpDownRoundTripAndColumnParity(t *testing.T) {
 		t.Fatalf("PRAGMA foreign_key_check failed after initial Up: %v", err)
 	}
 
+	// Verify all 43 tables enforce NOT NULL on every primary key column
+	// (preventing SQLite's default nullable TEXT PRIMARY KEY footgun) and
+	// reject inserting NULL into app_settings.key.
+	for _, tbl := range expected43Tables {
+		assertPrimaryKeysNotNull(ctx, t, pair.WriterSQL(), tbl)
+	}
+	if _, nullErr := pair.WriterSQL().ExecContext(
+		ctx,
+		`INSERT INTO app_settings (key, value_json, revision, updated_at) VALUES (NULL, '"bad"', 1, '2026-12-15T00:00:00.000Z')`,
+	); nullErr == nil {
+		t.Fatal("expected SQLite NOT NULL constraint error when inserting NULL primary key into app_settings, got nil")
+	}
+
 	// Verify goose Down drops all 43 tables cleanly.
 	if err := dal.MigrateDown(ctx, pair.WriterSQL()); err != nil {
 		t.Fatalf("MigrateDown failed: %v", err)
@@ -550,6 +563,43 @@ func listTableColumns(ctx context.Context, t *testing.T, db *sql.DB, tableName s
 	}
 	sort.Strings(cols)
 	return cols
+}
+
+func assertPrimaryKeysNotNull(ctx context.Context, t *testing.T, db *sql.DB, tableName string) {
+	t.Helper()
+	rows, err := db.QueryContext(ctx, fmt.Sprintf("PRAGMA table_info(%s)", tableName))
+	if err != nil {
+		t.Fatalf("PRAGMA table_info(%s): %v", tableName, err)
+	}
+	defer func() {
+		_ = rows.Close()
+	}()
+	pkCount := 0
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			colType    string
+			notNull    int
+			defaultVal sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &defaultVal, &pk); err != nil {
+			t.Fatalf("scan table_info(%s): %v", tableName, err)
+		}
+		if pk > 0 {
+			pkCount++
+			if notNull != 1 {
+				t.Fatalf("table %s primary key column %q has notnull=%d, want 1", tableName, name, notNull)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate table_info(%s): %v", tableName, err)
+	}
+	if pkCount == 0 {
+		t.Fatalf("table %s has no primary key column", tableName)
+	}
 }
 
 func listModelColumns(m any) []string {

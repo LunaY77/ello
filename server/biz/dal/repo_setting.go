@@ -2,6 +2,7 @@ package dal
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -57,6 +58,9 @@ func (r *AppSettingRepo) Set(
 ) (*model.AppSetting, error) {
 	if key == "" {
 		return nil, errno.ValidationError.WithMessage("app_setting key must not be empty")
+	}
+	if !json.Valid([]byte(valueJSON)) {
+		return nil, errno.ValidationError.WithMessage("app_setting value_json must be valid JSON")
 	}
 	now := r.pair.NowISO()
 	var saved *model.AppSetting
@@ -148,7 +152,7 @@ func updateSettingOptimistic(
 		Action:   ChangeActionUpdated,
 		EntityID: key,
 		Revision: &rev,
-		Patch:    map[string]any{"key": key, "value_json": valueJSON},
+		Patch:    map[string]any{"key": key, "value": json.RawMessage(valueJSON)},
 	}, nil
 }
 
@@ -180,7 +184,7 @@ func upsertSetting(
 			Action:   ChangeActionUpdated,
 			EntityID: key,
 			Revision: &rev,
-			Patch:    map[string]any{"key": key, "value_json": valueJSON},
+			Patch:    map[string]any{"key": key, "value": json.RawMessage(valueJSON)},
 		}, nil
 	}
 
@@ -199,6 +203,6 @@ func upsertSetting(
 		Action:   ChangeActionCreated,
 		EntityID: key,
 		Revision: &rev,
-		Patch:    map[string]any{"key": key, "value_json": valueJSON},
+		Patch:    map[string]any{"key": key, "value": json.RawMessage(valueJSON)},
 	}, nil
 }

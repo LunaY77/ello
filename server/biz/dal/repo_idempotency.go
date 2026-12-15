@@ -36,7 +36,7 @@ func (r *IdempotencyKeyRepo) Lookup(
 	ctx context.Context,
 	idemKey, method, route, requestHash string,
 ) (*model.IdempotencyKey, error) {
-	now := r.pair.NowISO()
+	nowTime := r.pair.Now()
 	ik := r.pair.ReaderQuery.IdempotencyKey
 	row, err := ik.WithContext(ctx).Where(ik.IdemKey.Eq(idemKey)).First()
 	if err != nil {
@@ -45,7 +45,7 @@ func (r *IdempotencyKeyRepo) Lookup(
 		}
 		return nil, fmt.Errorf("lookup idempotency_key %q: %w", idemKey, err)
 	}
-	if row.ExpiresAt <= now {
+	if isTimestampExpired(row.ExpiresAt, nowTime) {
 		return nil, nil
 	}
 	if row.Method != method || row.Route != route || row.RequestHash != requestHash {
@@ -75,7 +75,7 @@ func (r *IdempotencyKeyRepo) Save(
 
 	var result *model.IdempotencyKey
 	err := r.pair.WriteTx(ctx, func(tx *query.Query) ([]OutboxEvent, error) {
-		saved, saveErr := saveIdempotencyTx(ctx, tx, entry, nowISO, expiresISO)
+		saved, saveErr := saveIdempotencyTx(ctx, tx, entry, nowTime, nowISO, expiresISO)
 		if saveErr != nil {
 			return nil, saveErr
 		}
@@ -92,6 +92,7 @@ func saveIdempotencyTx(
 	ctx context.Context,
 	tx *query.Query,
 	entry *model.IdempotencyKey,
+	nowTime time.Time,
 	nowISO, expiresISO string,
 ) (*model.IdempotencyKey, error) {
 	ik := tx.IdempotencyKey
@@ -100,7 +101,7 @@ func saveIdempotencyTx(
 		return nil, fmt.Errorf("load idempotency_key %q: %w", entry.IdemKey, getErr)
 	}
 	if existing != nil {
-		return reuseOrRefreshIdempotency(ctx, tx, existing, entry, nowISO, expiresISO)
+		return reuseOrRefreshIdempotency(ctx, tx, existing, entry, nowTime, nowISO, expiresISO)
 	}
 
 	created := *entry
@@ -119,9 +120,10 @@ func reuseOrRefreshIdempotency(
 	ctx context.Context,
 	tx *query.Query,
 	existing, entry *model.IdempotencyKey,
+	nowTime time.Time,
 	nowISO, expiresISO string,
 ) (*model.IdempotencyKey, error) {
-	if existing.ExpiresAt > nowISO {
+	if !isTimestampExpired(existing.ExpiresAt, nowTime) {
 		if existing.Method != entry.Method || existing.Route != entry.Route || existing.RequestHash != entry.RequestHash {
 			return nil, errno.IdempotencyConflict.WithDetails(map[string]string{"idem_key": entry.IdemKey})
 		}
@@ -166,10 +168,14 @@ func (r *IdempotencyKeyRepo) TryReserve(
 	reserved := false
 	err := r.pair.WriteTx(ctx, func(tx *query.Query) ([]OutboxEvent, error) {
 		ik := tx.IdempotencyKey
-		if _, delErr := ik.WithContext(ctx).
-			Where(ik.IdemKey.Eq(entry.IdemKey), ik.ExpiresAt.Lte(nowISO)).
-			Delete(); delErr != nil {
-			return nil, fmt.Errorf("evict expired idempotency_key %q: %w", entry.IdemKey, delErr)
+		existing, getErr := ik.WithContext(ctx).Where(ik.IdemKey.Eq(entry.IdemKey)).First()
+		if getErr != nil && !errors.Is(getErr, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("load idempotency_key %q for reserve: %w", entry.IdemKey, getErr)
+		}
+		if existing != nil && isTimestampExpired(existing.ExpiresAt, nowTime) {
+			if _, delErr := ik.WithContext(ctx).Where(ik.IdemKey.Eq(entry.IdemKey)).Delete(); delErr != nil {
+				return nil, fmt.Errorf("evict expired idempotency_key %q: %w", entry.IdemKey, delErr)
+			}
 		}
 		row := *entry
 		row.CreatedAt = nowISO
@@ -194,12 +200,24 @@ func (r *IdempotencyKeyRepo) TryReserve(
 
 // PurgeExpired removes all idempotency_keys rows whose expires_at <= now.
 func (r *IdempotencyKeyRepo) PurgeExpired(ctx context.Context) (int64, error) {
-	now := r.pair.NowISO()
+	nowTime := r.pair.Now()
 	var deleted int64
 	err := r.pair.WriteTx(ctx, func(tx *query.Query) ([]OutboxEvent, error) {
-		res, delErr := tx.IdempotencyKey.WithContext(ctx).
-			Where(tx.IdempotencyKey.ExpiresAt.Lte(now)).
-			Delete()
+		ik := tx.IdempotencyKey
+		rows, listErr := ik.WithContext(ctx).Select(ik.IdemKey, ik.ExpiresAt).Find()
+		if listErr != nil {
+			return nil, fmt.Errorf("scan idempotency_keys for expiry purge: %w", listErr)
+		}
+		expiredKeys := make([]string, 0, len(rows))
+		for _, row := range rows {
+			if isTimestampExpired(row.ExpiresAt, nowTime) {
+				expiredKeys = append(expiredKeys, row.IdemKey)
+			}
+		}
+		if len(expiredKeys) == 0 {
+			return nil, nil
+		}
+		res, delErr := ik.WithContext(ctx).Where(ik.IdemKey.In(expiredKeys...)).Delete()
 		if delErr != nil {
 			return nil, fmt.Errorf("purge expired idempotency_keys: %w", delErr)
 		}
@@ -210,4 +228,12 @@ func (r *IdempotencyKeyRepo) PurgeExpired(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	return deleted, nil
+}
+
+func isTimestampExpired(raw string, nowTime time.Time) bool {
+	expiresAt, err := ParseISO(raw)
+	if err != nil {
+		return true
+	}
+	return !expiresAt.After(nowTime)
 }

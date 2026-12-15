@@ -2,6 +2,7 @@ package dal_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -178,7 +179,13 @@ func TestPairedDeviceAndPairingSessionRepos(t *testing.T) {
 	}
 
 	devID := winningDevID.Load().(string)
-	renamed, err := devRepo.Rename(ctx, devID, "Pixel 9 Pro")
+	// Rename must reject whitespace-only and control-character names.
+	for _, badName := range []string{"", "   ", "\t\n", "bad\x00name", "bad\nline"} {
+		if _, renameErr := devRepo.Rename(ctx, devID, badName); !errors.Is(renameErr, errno.ValidationError) {
+			t.Fatalf("Rename(%q) err = %v, want errno.ValidationError", badName, renameErr)
+		}
+	}
+	renamed, err := devRepo.Rename(ctx, devID, "  Pixel 9 Pro  ")
 	if err != nil || renamed.Name != "Pixel 9 Pro" {
 		t.Fatalf("Rename failed: row=%+v err=%v", renamed, err)
 	}
@@ -198,6 +205,32 @@ func TestPairedDeviceAndPairingSessionRepos(t *testing.T) {
 	if err != nil || revoked.RevokedAt == nil {
 		t.Fatalf("Revoke failed: row=%+v err=%v", revoked, err)
 	}
+	// Verify Outbox events for Rename (updated + role) and Revoke (deleted + name/role/revoked_at).
+	devEvents, err := pair.ListChangeEventsAfter(ctx, 0, 10)
+	if err != nil || len(devEvents) != 3 {
+		t.Fatalf("expected 3 device change_events (created, updated, deleted), got len=%d err=%v", len(devEvents), err)
+	}
+	if devEvents[1].Action != dal.ChangeActionUpdated || devEvents[1].PatchJSON == nil {
+		t.Fatalf("expected rename event action=updated with patch, got %+v", devEvents[1])
+	}
+	var renamePatch map[string]any
+	if err := json.Unmarshal([]byte(*devEvents[1].PatchJSON), &renamePatch); err != nil {
+		t.Fatalf("unmarshal rename patch: %v", err)
+	}
+	if renamePatch["name"] != "Pixel 9 Pro" || renamePatch["role"] != "ui_client" {
+		t.Fatalf("unexpected rename patch: %+v", renamePatch)
+	}
+	if devEvents[2].Action != dal.ChangeActionDeleted || devEvents[2].PatchJSON == nil {
+		t.Fatalf("expected revoke event action=deleted (for device.revoked SSE) with patch, got %+v", devEvents[2])
+	}
+	var revokePatch map[string]any
+	if err := json.Unmarshal([]byte(*devEvents[2].PatchJSON), &revokePatch); err != nil {
+		t.Fatalf("unmarshal revoke patch: %v", err)
+	}
+	if revokePatch["name"] != "Pixel 9 Pro" || revokePatch["role"] != "ui_client" || revokePatch["revoked_at"] == "" {
+		t.Fatalf("unexpected revoke patch: %+v", revokePatch)
+	}
+
 	activeAfter, err := devRepo.List(ctx, dal.DeviceFilter{})
 	if err != nil || len(activeAfter) != 0 {
 		t.Fatalf("expected 0 active devices after revoke, got %d err=%v", len(activeAfter), err)
@@ -207,25 +240,52 @@ func TestPairedDeviceAndPairingSessionRepos(t *testing.T) {
 		t.Fatalf("expected 1 device with IncludeRevoked=true, got %d err=%v", len(allAfter), err)
 	}
 
-	// Expired pairing session must fail with errno.PairingCodeInvalid.
-	expiredPS := &model.PairingSession{
+	// Expired pairing session must fail with errno.PairingCodeInvalid, including
+	// when expires_at omits fractional seconds ("...T10:00:00Z") while clock has
+	// milliseconds ("...T10:00:00.500Z"), where raw string compare ('Z' > '.')
+	// previously bypassed expiration.
+	now = time.Date(2026, 12, 15, 10, 0, 0, 500*int(time.Millisecond), time.UTC)
+	if err := pair.WriterQuery.PairingSession.WithContext(ctx).Create(&model.PairingSession{
 		ID:        constants.MustNewPrefixedID(constants.PrefixPairingSession),
-		CodeHash:  "sha256_expired",
+		CodeHash:  "sha256_expired_rfc3339_no_millis",
 		Role:      "execution_node",
-		ExpiresAt: dal.FormatISO(now.Add(-time.Second)),
+		ExpiresAt: "2026-12-15T10:00:00Z",
+		CreatedAt: "2026-12-15T09:55:00Z",
+	}); err != nil {
+		t.Fatalf("insert non-millis expired pairing session failed: %v", err)
 	}
-	if err := pairRepo.Create(ctx, expiredPS); err != nil {
-		t.Fatalf("Create expired pairing session failed: %v", err)
-	}
-	_, _, expErr := pairRepo.ConsumeAndCreateDevice(ctx, "sha256_expired", &model.PairedDevice{
+	_, _, noMillisErr := pairRepo.ConsumeAndCreateDevice(ctx, "sha256_expired_rfc3339_no_millis", &model.PairedDevice{
 		ID:          constants.MustNewPrefixedID(constants.PrefixDevice),
-		Name:        "Node",
-		TokenHash:   "hmac_exp",
+		Name:        "NodeNoMillis",
+		TokenHash:   "hmac_exp_nm",
 		TokenPrefix: "dev_01",
 		Platform:    "linux",
 	})
-	if !errors.Is(expErr, errno.PairingCodeInvalid) {
-		t.Fatalf("expected errno.PairingCodeInvalid for expired code, got: %v", expErr)
+	if !errors.Is(noMillisErr, errno.PairingCodeInvalid) {
+		t.Fatalf("expected errno.PairingCodeInvalid for 500ms-expired non-millis RFC3339 code, got: %v", noMillisErr)
+	}
+
+	// PairingSessionRepo.Create must normalize RFC3339 offsets to canonical UTC
+	// millis and reject malformed timestamps.
+	normPS := &model.PairingSession{
+		ID:        constants.MustNewPrefixedID(constants.PrefixPairingSession),
+		CodeHash:  "sha256_normalized",
+		Role:      "ui_client",
+		ExpiresAt: "2026-12-15T10:05:00+00:00",
+	}
+	if err := pairRepo.Create(ctx, normPS); err != nil {
+		t.Fatalf("Create normalized pairing session failed: %v", err)
+	}
+	if normPS.ExpiresAt != "2026-12-15T10:05:00.000Z" {
+		t.Fatalf("expected normalized ExpiresAt, got %q", normPS.ExpiresAt)
+	}
+	if err := pairRepo.Create(ctx, &model.PairingSession{
+		ID:        constants.MustNewPrefixedID(constants.PrefixPairingSession),
+		CodeHash:  "sha256_bad_ts",
+		Role:      "ui_client",
+		ExpiresAt: "not-a-timestamp",
+	}); !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("expected errno.ValidationError for invalid ExpiresAt, got: %v", err)
 	}
 }
 
@@ -244,14 +304,18 @@ func TestAppSettingRepoOptimisticLockAndOutbox(t *testing.T) {
 		t.Fatalf("expected errno.ResourceNotFound for missing setting, got: %v", err)
 	}
 
+	if _, err := repo.Set(ctx, "ui.bad", "{not-valid-json", nil); !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("expected errno.ValidationError for invalid value_json, got: %v", err)
+	}
+
 	created, err := repo.Set(ctx, "ui.theme", `"dark"`, nil)
 	if err != nil || created.Revision != 1 {
 		t.Fatalf("Set create failed: row=%+v err=%v", created, err)
 	}
 
 	rev1 := int64(1)
-	updated, err := repo.Set(ctx, "ui.theme", `"light"`, &rev1)
-	if err != nil || updated.Revision != 2 || updated.ValueJSON != `"light"` {
+	updated, err := repo.Set(ctx, "ui.theme", `{"mode":"light"}`, &rev1)
+	if err != nil || updated.Revision != 2 || updated.ValueJSON != `{"mode":"light"}` {
 		t.Fatalf("optimistic Set failed: row=%+v err=%v", updated, err)
 	}
 
@@ -275,6 +339,22 @@ func TestAppSettingRepoOptimisticLockAndOutbox(t *testing.T) {
 	events, err := pair.ListChangeEventsAfter(ctx, 0, 10)
 	if err != nil || len(events) != 3 {
 		t.Fatalf("expected 3 change_events (created, updated, deleted), got len=%d err=%v", len(events), err)
+	}
+	// Verify Outbox patch aligns with legacy Python settings_repository.py ("value", not "value_json").
+	var createdPatch map[string]any
+	if events[0].PatchJSON == nil || json.Unmarshal([]byte(*events[0].PatchJSON), &createdPatch) != nil {
+		t.Fatalf("expected valid created patch_json, got %+v", events[0])
+	}
+	if createdPatch["key"] != "ui.theme" || createdPatch["value"] != "dark" {
+		t.Fatalf("unexpected settings created patch: %+v", createdPatch)
+	}
+	var updatedPatch map[string]any
+	if events[1].PatchJSON == nil || json.Unmarshal([]byte(*events[1].PatchJSON), &updatedPatch) != nil {
+		t.Fatalf("expected valid updated patch_json, got %+v", events[1])
+	}
+	valObj, ok := updatedPatch["value"].(map[string]any)
+	if !ok || valObj["mode"] != "light" {
+		t.Fatalf("expected decoded JSON object under patch.value, got %+v", updatedPatch)
 	}
 }
 
@@ -345,12 +425,32 @@ func TestIdempotencyKeyRepoConflictReservationAndExpiry(t *testing.T) {
 
 	// Advance clock past TTL and verify Lookup treats entry as expired and PurgeExpired removes both.
 	now = now.Add(2 * time.Hour)
+	// Also seed a non-millisecond RFC3339 row expired by 500ms to verify parsed comparison.
+	nowWithMillis := now.Add(500 * time.Millisecond)
+	now = nowWithMillis
+	if err := pair.WriterQuery.IdempotencyKey.WithContext(ctx).Create(&model.IdempotencyKey{
+		IdemKey:      "req-nomillis",
+		Method:       "POST",
+		Route:        "/v1/bots",
+		RequestHash:  "hash-nm",
+		StatusCode:   200,
+		ResponseJSON: `{}`,
+		CreatedAt:    "2026-12-15T11:00:00Z",
+		ExpiresAt:    nowWithMillis.Truncate(time.Second).Format(time.RFC3339),
+	}); err != nil {
+		t.Fatalf("seed non-millis idempotency_key failed: %v", err)
+	}
+	missNM, err := repo.Lookup(ctx, "req-nomillis", "POST", "/v1/bots", "hash-nm")
+	if err != nil || missNM != nil {
+		t.Fatalf("expected nil lookup for 500ms-expired non-millis key, got row=%+v err=%v", missNM, err)
+	}
+
 	miss, err := repo.Lookup(ctx, "req-1", "POST", "/v1/bots", "hash-a")
 	if err != nil || miss != nil {
 		t.Fatalf("expected nil lookup after expiry, got row=%+v err=%v", miss, err)
 	}
 	purged, err := repo.PurgeExpired(ctx)
-	if err != nil || purged != 2 {
-		t.Fatalf("expected 2 purged keys, got purged=%d err=%v", purged, err)
+	if err != nil || purged != 3 {
+		t.Fatalf("expected 3 purged keys, got purged=%d err=%v", purged, err)
 	}
 }

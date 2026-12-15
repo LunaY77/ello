@@ -14,6 +14,10 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 )
 
+// lockStripeCount bounds per-session write serialization to a fixed array of
+// striped mutexes, eliminating unbounded map growth over long daemon lifetimes.
+const lockStripeCount = 64
+
 // Options configures a DAG JSONL v4 journal Store.
 type Options struct {
 	BaseDir        string
@@ -22,15 +26,15 @@ type Options struct {
 }
 
 // Store manages append-only `<session_id>.v4.jsonl` journal files under a root
-// directory, serializing writes per session while allowing concurrent lock-free
-// O(k) random-offset reads via (*os.File).ReadAt on all platforms.
+// directory confined via Go 1.25 os.OpenRoot, serializing writes per session
+// while allowing concurrent lock-free O(k) random-offset reads via
+// (*os.File).ReadAt on all platforms.
 type Store struct {
 	baseDir        string
 	syncOnWrite    bool
 	maxRecordBytes int64
 
-	mu    sync.Mutex
-	locks map[string]*sync.Mutex
+	locks [lockStripeCount]sync.Mutex
 }
 
 // NewStore creates a Store rooted at opts.BaseDir (creating the directory if needed).
@@ -57,16 +61,23 @@ func NewStore(opts Options) (*Store, error) {
 		baseDir:        absDir,
 		syncOnWrite:    syncWrite,
 		maxRecordBytes: maxBytes,
-		locks:          make(map[string]*sync.Mutex),
 	}, nil
 }
 
 // SessionPath returns the safe absolute `.v4.jsonl` file path for sessionID.
 func (s *Store) SessionPath(sessionID string) (string, error) {
+	filename, err := sessionFilename(sessionID)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(s.baseDir, filename), nil
+}
+
+func sessionFilename(sessionID string) (string, error) {
 	if err := validateSessionID(sessionID); err != nil {
 		return "", err
 	}
-	return filepath.Join(s.baseDir, sessionID+".v4.jsonl"), nil
+	return sessionID + ".v4.jsonl", nil
 }
 
 // Append writes rec as a normalized LF-terminated JSONL v4 line to sessionID's
@@ -80,8 +91,10 @@ func (s *Store) Append(ctx context.Context, sessionID string, rec Record) (Locat
 }
 
 // AppendBatch writes multiple records sequentially to sessionID's journal file
-// under a single per-session mutex acquisition and single fsync, returning each
-// record's exact byte offset and length.
+// under a single per-session striped mutex acquisition and single fsync,
+// opening the target file strictly via Go 1.25 os.OpenRoot(s.baseDir) to block
+// symlink/NTFS reparse-point escapes, and returning each record's exact byte
+// offset and length.
 func (s *Store) AppendBatch(ctx context.Context, sessionID string, records []Record) ([]Location, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -89,7 +102,7 @@ func (s *Store) AppendBatch(ctx context.Context, sessionID string, records []Rec
 	if len(records) == 0 {
 		return nil, nil
 	}
-	path, err := s.SessionPath(sessionID)
+	filename, err := sessionFilename(sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +126,7 @@ func (s *Store) AppendBatch(ctx context.Context, sessionID string, records []Rec
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return appendLinesLocked(path, records, encoded, s.syncOnWrite)
+	return appendLinesLocked(s.baseDir, filename, records, encoded, s.syncOnWrite)
 }
 
 // ReadAt reads and decodes a single JSONL v4 record at loc using (*os.File).ReadAt.
@@ -126,7 +139,8 @@ func (s *Store) ReadAt(ctx context.Context, sessionID string, loc Location) (*Re
 }
 
 // ReadBatch performs O(k) random-offset reads via (*os.File).ReadAt in the
-// exact order requested by locs (including out-of-order or duplicate offsets).
+// exact order requested by locs (including out-of-order or duplicate offsets),
+// confining file access inside s.baseDir via Go 1.25 os.OpenRoot.
 func (s *Store) ReadBatch(ctx context.Context, sessionID string, locs []Location) ([]*Record, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -134,11 +148,11 @@ func (s *Store) ReadBatch(ctx context.Context, sessionID string, locs []Location
 	if len(locs) == 0 {
 		return []*Record{}, nil
 	}
-	path, err := s.SessionPath(sessionID)
+	filename, err := sessionFilename(sessionID)
 	if err != nil {
 		return nil, err
 	}
-	return ReadAtLocations(ctx, path, locs, s.maxRecordBytes)
+	return readAtLocationsInRoot(ctx, s.baseDir, filename, locs, s.maxRecordBytes)
 }
 
 // ReadNodes reads and decodes the JSONL v4 records indexed by SQLite
@@ -154,12 +168,32 @@ func (s *Store) ReadNodes(ctx context.Context, sessionID string, nodes []*model.
 	return s.ReadBatch(ctx, sessionID, locs)
 }
 
-// ReadAtLocations opens path read-only and reads each requested byte slice via
-// (*os.File).ReadAt (pread on POSIX, overlapped ReadFile on Windows), strictly
-// enforcing bounds, EOF, and v4 JSON validity.
+// ReadAtLocations opens path read-only confined within its parent directory via
+// Go 1.25 os.OpenRoot and reads each requested byte slice via (*os.File).ReadAt
+// (pread on POSIX, overlapped ReadFile on Windows), strictly enforcing bounds,
+// EOF, and v4 JSON validity.
 func ReadAtLocations(
 	ctx context.Context,
 	path string,
+	locs []Location,
+	maxRecordBytes int64,
+) ([]*Record, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(locs) == 0 {
+		return []*Record{}, nil
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve journal file path: %w", err)
+	}
+	return readAtLocationsInRoot(ctx, filepath.Dir(absPath), filepath.Base(absPath), locs, maxRecordBytes)
+}
+
+func readAtLocationsInRoot(
+	ctx context.Context,
+	baseDir, filename string,
 	locs []Location,
 	maxRecordBytes int64,
 ) ([]*Record, error) {
@@ -178,9 +212,17 @@ func ReadAtLocations(
 		}
 	}
 
-	f, err := os.Open(path)
+	root, err := os.OpenRoot(baseDir)
 	if err != nil {
-		return nil, fmt.Errorf("open journal file %q: %w", filepath.Base(path), err)
+		return nil, fmt.Errorf("open journal root: %w", err)
+	}
+	defer func() {
+		_ = root.Close()
+	}()
+
+	f, err := root.Open(filename)
+	if err != nil {
+		return nil, fmt.Errorf("open journal file %q: %w", filename, err)
 	}
 	defer func() {
 		_ = f.Close()
@@ -188,7 +230,7 @@ func ReadAtLocations(
 
 	info, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("stat journal file %q: %w", filepath.Base(path), err)
+		return nil, fmt.Errorf("stat journal file %q: %w", filename, err)
 	}
 	fileSize := info.Size()
 
@@ -231,8 +273,16 @@ func readSingleLocation(f *os.File, fileSize int64, loc Location) (*Record, erro
 	return rec, nil
 }
 
-func appendLinesLocked(path string, records []Record, encoded [][]byte, syncOnWrite bool) ([]Location, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+func appendLinesLocked(baseDir, filename string, records []Record, encoded [][]byte, syncOnWrite bool) ([]Location, error) {
+	root, err := os.OpenRoot(baseDir)
+	if err != nil {
+		return nil, fmt.Errorf("open journal root for append: %w", err)
+	}
+	defer func() {
+		_ = root.Close()
+	}()
+
+	f, err := root.OpenFile(filename, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open journal file for append: %w", err)
 	}
@@ -276,14 +326,14 @@ func appendLinesLocked(path string, records []Record, encoded [][]byte, syncOnWr
 }
 
 func (s *Store) lockFor(sessionID string) *sync.Mutex {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	lock, ok := s.locks[sessionID]
-	if !ok {
-		lock = &sync.Mutex{}
-		s.locks[sessionID] = lock
+	// Inline FNV-1a 32-bit hash maps sessionID to one of 64 fixed stripes
+	// with zero allocations and bounded memory.
+	var h uint32 = 2166136261
+	for i := 0; i < len(sessionID); i++ {
+		h ^= uint32(sessionID[i])
+		h *= 16777619
 	}
-	return lock
+	return &s.locks[h%lockStripeCount]
 }
 
 func validateLocationBounds(loc Location, maxRecordBytes int64) error {

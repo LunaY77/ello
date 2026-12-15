@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +22,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/pkg/constants"
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 // TestDualPoolSQLiteWALConcurrencyAndErrorMapping verifies explicit WriterDB
@@ -326,5 +329,106 @@ func TestOpenInMemoryDualPoolSharedAndIsolated(t *testing.T) {
 	}
 	if pair2Count != 0 {
 		t.Fatalf("expected pair2 :memory: DB to be isolated with 0 rows, got %d", pair2Count)
+	}
+}
+
+// TestOpenEscapesSQLiteURIReservedCharacters verifies that database paths
+// containing SQLite URI reserved characters ('#', '%', and '?' on POSIX)
+// create the exact target DB file, preserve WAL mode on WriterDB, and preserve
+// query_only(ON) write rejection on ReaderDB.
+func TestOpenEscapesSQLiteURIReservedCharacters(t *testing.T) {
+	ctx := context.Background()
+	subDirs := []string{"proj#1", "dir%20encoded"}
+	if runtime.GOOS != "windows" {
+		subDirs = append(subDirs, "dir?query")
+	}
+
+	for _, dirName := range subDirs {
+		t.Run(dirName, func(t *testing.T) {
+			root := t.TempDir()
+			dbPath := filepath.Join(root, dirName, "ello.db")
+
+			pair, err := dal.Open(ctx, dal.Options{Path: dbPath})
+			if err != nil {
+				t.Fatalf("dal.Open(%q) failed: %v", dbPath, err)
+			}
+			defer func() {
+				_ = pair.Close()
+			}()
+
+			if _, statErr := os.Stat(dbPath); statErr != nil {
+				t.Fatalf("expected exact DB file %q to exist, stat err: %v", dbPath, statErr)
+			}
+			if strings.Contains(dirName, "#") {
+				truncatedPath := filepath.Join(root, strings.SplitN(dirName, "#", 2)[0])
+				if _, truncErr := os.Stat(truncatedPath); truncErr == nil {
+					t.Fatalf("unexpected truncated DB file %q created due to unescaped '#'", truncatedPath)
+				}
+			}
+
+			var journalMode string
+			if err := pair.WriterDB.WithContext(ctx).Raw("PRAGMA journal_mode").Scan(&journalMode).Error; err != nil {
+				t.Fatalf("PRAGMA journal_mode failed: %v", err)
+			}
+			if !strings.EqualFold(journalMode, "wal") {
+				t.Fatalf("expected WriterDB journal_mode=wal for %q, got %q", dirName, journalMode)
+			}
+
+			var queryOnly int
+			if err := pair.ReaderDB.WithContext(ctx).Raw("PRAGMA query_only").Scan(&queryOnly).Error; err != nil {
+				t.Fatalf("PRAGMA query_only failed: %v", err)
+			}
+			if queryOnly != 1 {
+				t.Fatalf("expected ReaderDB query_only=1 for %q, got %d", dirName, queryOnly)
+			}
+
+			now := pair.NowISO()
+			readerWriteErr := pair.ReaderQuery.AppSetting.WithContext(ctx).Create(&model.AppSetting{
+				Key:       "blocked.write",
+				ValueJSON: `"nope"`,
+				Revision:  1,
+				UpdatedAt: now,
+			})
+			if readerWriteErr == nil {
+				t.Fatalf("expected ReaderDB to reject write for %q, got nil", dirName)
+			}
+		})
+	}
+}
+
+// TestWriteTxRejectsInvalidOutboxJSON verifies that raw string Scope/Patch
+// values passed to OutboxEvent must be syntactically valid JSON.
+func TestWriteTxRejectsInvalidOutboxJSON(t *testing.T) {
+	ctx := context.Background()
+	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open failed: %v", err)
+	}
+	defer func() {
+		_ = pair.Close()
+	}()
+
+	err = pair.WriteTx(ctx, func(_ *query.Query) ([]dal.OutboxEvent, error) {
+		return []dal.OutboxEvent{{
+			Entity:   "bot",
+			Action:   dal.ChangeActionUpdated,
+			EntityID: "bot_1",
+			Scope:    "{broken",
+		}}, nil
+	})
+	if !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("expected errno.ValidationError for broken Scope JSON, got: %v", err)
+	}
+
+	err = pair.WriteTx(ctx, func(_ *query.Query) ([]dal.OutboxEvent, error) {
+		return []dal.OutboxEvent{{
+			Entity:   "bot",
+			Action:   dal.ChangeActionUpdated,
+			EntityID: "bot_1",
+			Patch:    "not-json",
+		}}, nil
+	})
+	if !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("expected errno.ValidationError for broken Patch JSON, got: %v", err)
 	}
 }

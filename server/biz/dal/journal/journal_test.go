@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 
@@ -347,5 +348,101 @@ func TestConcurrentAppendAndReadAtRaceFree(t *testing.T) {
 	}
 	if len(committed) != 1+writerWorkers*writesEach {
 		t.Fatalf("expected %d committed locations, got %d", 1+writerWorkers*writesEach, len(committed))
+	}
+}
+
+func TestRecordValidationStrictKindAndCreatedAt(t *testing.T) {
+	badKind := journal.Record{
+		V:         journal.FormatVersionV4,
+		NodeID:    "nd_1",
+		Seq:       0,
+		Kind:      "totally.bogus.kind",
+		CreatedAt: "2026-12-15T08:00:00.000Z",
+		Data:      json.RawMessage(`{"ok":true}`),
+	}
+	if _, err := journal.EncodeLine(badKind); !errors.Is(err, journal.ErrCorruptRecord) {
+		t.Fatalf("EncodeLine(badKind) err = %v, want ErrCorruptRecord", err)
+	}
+	rawBadKind := []byte(`{"v":4,"node_id":"nd_1","seq":0,"kind":"totally.bogus.kind","created_at":"2026-12-15T08:00:00.000Z","data":{"ok":true}}` + "\n")
+	if _, err := journal.DecodeLine(rawBadKind); !errors.Is(err, journal.ErrCorruptRecord) {
+		t.Fatalf("DecodeLine(badKind) err = %v, want ErrCorruptRecord", err)
+	}
+
+	missingCreatedAt := journal.Record{
+		V:         journal.FormatVersionV4,
+		NodeID:    "nd_2",
+		Seq:       0,
+		Kind:      journal.KindItem,
+		CreatedAt: "   ",
+		Data:      json.RawMessage(`{"ok":true}`),
+	}
+	if _, err := journal.EncodeLine(missingCreatedAt); !errors.Is(err, journal.ErrCorruptRecord) {
+		t.Fatalf("EncodeLine(missingCreatedAt) err = %v, want ErrCorruptRecord", err)
+	}
+	rawMissingCreatedAt := []byte(`{"v":4,"node_id":"nd_2","seq":0,"kind":"item","created_at":"","data":{"ok":true}}` + "\n")
+	if _, err := journal.DecodeLine(rawMissingCreatedAt); !errors.Is(err, journal.ErrCorruptRecord) {
+		t.Fatalf("DecodeLine(missingCreatedAt) err = %v, want ErrCorruptRecord", err)
+	}
+}
+
+func TestOpenRootRejectsSymlinkEscape(t *testing.T) {
+	ctx := context.Background()
+	baseDir := t.TempDir()
+	outsideDir := t.TempDir()
+
+	outsideFile := filepath.Join(outsideDir, "outside.v4.jsonl")
+	seedLine, err := journal.EncodeLine(journal.Record{
+		V:         journal.FormatVersionV4,
+		NodeID:    "nd_outside",
+		Seq:       0,
+		Kind:      journal.KindSessionCreated,
+		CreatedAt: "2026-12-15T08:00:00.000Z",
+		Data:      json.RawMessage(`{"secret":true}`),
+	})
+	if err != nil {
+		t.Fatalf("EncodeLine seed failed: %v", err)
+	}
+	if err := os.WriteFile(outsideFile, seedLine, 0o600); err != nil {
+		t.Fatalf("write outside file: %v", err)
+	}
+
+	store, err := journal.NewStore(journal.Options{BaseDir: baseDir})
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	sessionID := constants.MustNewPrefixedID(constants.PrefixSession)
+	linkPath := filepath.Join(baseDir, sessionID+".v4.jsonl")
+	if err := os.Symlink(outsideFile, linkPath); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("skipping symlink escape test on Windows without symlink privilege: %v", err)
+		}
+		t.Fatalf("os.Symlink failed: %v", err)
+	}
+
+	if _, readErr := store.ReadAt(ctx, sessionID, journal.Location{
+		NodeID:     "nd_outside",
+		ByteOffset: 0,
+		ByteLength: int64(len(seedLine)),
+	}); readErr == nil {
+		t.Fatal("expected os.OpenRoot to block ReadAt through symlink escaping baseDir, got nil")
+	}
+
+	if _, appendErr := store.Append(ctx, sessionID, journal.Record{
+		V:         journal.FormatVersionV4,
+		NodeID:    "nd_inject",
+		Seq:       1,
+		Kind:      journal.KindItem,
+		CreatedAt: "2026-12-15T08:00:01.000Z",
+		Data:      json.RawMessage(`{"injected":true}`),
+	}); appendErr == nil {
+		t.Fatal("expected os.OpenRoot to block Append through symlink escaping baseDir, got nil")
+	}
+
+	afterBytes, err := os.ReadFile(outsideFile)
+	if err != nil {
+		t.Fatalf("read outside file after blocked append: %v", err)
+	}
+	if string(afterBytes) != string(seedLine) {
+		t.Fatalf("outside file was modified despite os.OpenRoot confinement: got %q", string(afterBytes))
 	}
 }

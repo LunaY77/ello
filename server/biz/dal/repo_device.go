@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"time"
+	"unicode"
 
 	"gorm.io/gorm"
 
@@ -85,15 +88,20 @@ func (r *PairedDeviceRepo) List(ctx context.Context, filter DeviceFilter) ([]*mo
 	return rows, nil
 }
 
-// Rename updates a paired device's display name and emits a device updated event.
+// Rename trims whitespace, rejects blank or control-character device names,
+// updates the paired device's display name, and emits a device updated event.
 func (r *PairedDeviceRepo) Rename(ctx context.Context, id, name string) (*model.PairedDevice, error) {
-	if name == "" {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
 		return nil, errno.ValidationError.WithMessage("device name must not be empty")
+	}
+	if containsControlChar(trimmed) {
+		return nil, errno.ValidationError.WithMessage("device name must not contain control characters")
 	}
 	var updated *model.PairedDevice
 	err := r.pair.WriteTx(ctx, func(tx *query.Query) ([]OutboxEvent, error) {
 		d := tx.PairedDevice
-		res, updateErr := d.WithContext(ctx).Where(d.ID.Eq(id)).Update(d.Name, name)
+		res, updateErr := d.WithContext(ctx).Where(d.ID.Eq(id)).Update(d.Name, trimmed)
 		if updateErr != nil {
 			return nil, fmt.Errorf("rename paired_device %q: %w", id, updateErr)
 		}
@@ -109,7 +117,11 @@ func (r *PairedDeviceRepo) Rename(ctx context.Context, id, name string) (*model.
 			Entity:   "device",
 			Action:   ChangeActionUpdated,
 			EntityID: id,
-			Patch:    map[string]any{"device_id": id, "name": name},
+			Patch: map[string]any{
+				"device_id": id,
+				"name":      trimmed,
+				"role":      row.Role,
+			},
 		}}, nil
 	})
 	if err != nil {
@@ -138,8 +150,9 @@ func (r *PairedDeviceRepo) TouchLastSeen(ctx context.Context, id, seenAt string,
 	})
 }
 
-// Revoke marks a paired device as revoked (idempotently) and emits a
-// state_changed event when transitioning from active to revoked.
+// Revoke marks a paired device as revoked (idempotently) and emits a deleted
+// change event (mapped to Global SSE device.revoked) carrying device_id, name,
+// role, and revoked_at when transitioning from active to revoked.
 func (r *PairedDeviceRepo) Revoke(ctx context.Context, id string) (*model.PairedDevice, error) {
 	now := r.pair.NowISO()
 	var revoked *model.PairedDevice
@@ -165,9 +178,14 @@ func (r *PairedDeviceRepo) Revoke(ctx context.Context, id string) (*model.Paired
 		revoked = row
 		return []OutboxEvent{{
 			Entity:   "device",
-			Action:   ChangeActionStateChanged,
+			Action:   ChangeActionDeleted,
 			EntityID: id,
-			Patch:    map[string]any{"device_id": id, "revoked_at": now},
+			Patch: map[string]any{
+				"device_id":  id,
+				"name":       row.Name,
+				"role":       row.Role,
+				"revoked_at": now,
+			},
 		}}, nil
 	})
 	if err != nil {
@@ -187,10 +205,18 @@ func NewPairingSessionRepo(pair *DBPair) *PairingSessionRepo {
 	return &PairingSessionRepo{pair: pair}
 }
 
-// Create inserts a new pairing_sessions row inside WriteTx.
+// Create inserts a new pairing_sessions row inside WriteTx, normalizing
+// expires_at to canonical UTC millisecond ISO-8601 format.
 func (r *PairingSessionRepo) Create(ctx context.Context, session *model.PairingSession) error {
 	if session == nil {
 		return errno.InvalidRequest.WithMessage("pairing session must not be nil")
+	}
+	if session.ExpiresAt != "" {
+		expiresAt, parseErr := ParseISO(session.ExpiresAt)
+		if parseErr != nil {
+			return errno.ValidationError.WithMessage("invalid pairing session expires_at timestamp").WithCause(parseErr)
+		}
+		session.ExpiresAt = FormatISO(expiresAt)
 	}
 	if session.CreatedAt == "" {
 		session.CreatedAt = r.pair.NowISO()
@@ -274,11 +300,12 @@ func (r *PairingSessionRepo) ConsumeAndCreateDevice(
 	if device == nil {
 		return nil, nil, errno.InvalidRequest.WithMessage("paired device must not be nil")
 	}
-	now := r.pair.NowISO()
+	nowTime := r.pair.Now()
+	nowISO := FormatISO(nowTime)
 	var consumedSession *model.PairingSession
 
 	err := r.pair.WriteTx(ctx, func(tx *query.Query) ([]OutboxEvent, error) {
-		sessRow, consumeErr := consumePairingTx(ctx, tx, codeHash, now, device)
+		sessRow, consumeErr := consumePairingTx(ctx, tx, codeHash, nowTime, nowISO, device)
 		if consumeErr != nil {
 			return nil, consumeErr
 		}
@@ -294,7 +321,9 @@ func (r *PairingSessionRepo) ConsumeAndCreateDevice(
 func consumePairingTx(
 	ctx context.Context,
 	tx *query.Query,
-	codeHash, now string,
+	codeHash string,
+	nowTime time.Time,
+	nowISO string,
 	device *model.PairedDevice,
 ) (*model.PairingSession, error) {
 	ps := tx.PairingSession
@@ -305,11 +334,15 @@ func consumePairingTx(
 		}
 		return nil, fmt.Errorf("lookup pairing_session: %w", getErr)
 	}
-	if sessRow.ConsumedAt != nil || sessRow.ExpiresAt <= now {
+	if sessRow.ConsumedAt != nil {
+		return nil, errno.PairingCodeInvalid
+	}
+	expiresAt, parseErr := ParseISO(sessRow.ExpiresAt)
+	if parseErr != nil || !expiresAt.After(nowTime) {
 		return nil, errno.PairingCodeInvalid
 	}
 
-	applyPairedDeviceDefaults(device, sessRow, now)
+	applyPairedDeviceDefaults(device, sessRow, nowISO)
 	if err := tx.PairedDevice.WithContext(ctx).Create(device); err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
 			return nil, errno.Conflict.WithMessage("paired device already exists").WithCause(err)
@@ -322,7 +355,7 @@ func consumePairingTx(
 	res, updErr := ps.WithContext(ctx).
 		Where(ps.ID.Eq(sessRow.ID), ps.ConsumedAt.IsNull()).
 		Updates(map[string]any{
-			"consumed_at":           now,
+			"consumed_at":           nowISO,
 			"consumed_by_device_id": device.ID,
 		})
 	if updErr != nil {
@@ -332,10 +365,19 @@ func consumePairingTx(
 		return nil, errno.PairingCodeInvalid
 	}
 
-	sessRow.ConsumedAt = &now
+	sessRow.ConsumedAt = &nowISO
 	deviceID := device.ID
 	sessRow.ConsumedByDeviceID = &deviceID
 	return sessRow, nil
+}
+
+func containsControlChar(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
 }
 
 func applyPairedDeviceDefaults(device *model.PairedDevice, sessRow *model.PairingSession, now string) {
