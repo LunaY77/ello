@@ -108,3 +108,54 @@ func createDirLinkForTest(t *testing.T, linkPath, targetDir string) {
 	})
 	_ = unsafe.Sizeof(bytesReturned)
 }
+
+// TestNormalizeEventRelPathWindows83ShortPath verifies that events carrying a
+// Windows 8.3 short-path prefix match a canonicalized ValidateRootPath root
+// (both for existing and non-existent child files), while still blocking
+// NTFS junctions reached through the 8.3 short path.
+func TestNormalizeEventRelPathWindows83ShortPath(t *testing.T) {
+	base := t.TempDir()
+	longRoot := filepath.Join(base, "VeryLongWorkspaceDirectoryName123456")
+	if err := os.MkdirAll(filepath.Join(longRoot, "sub"), 0o755); err != nil {
+		t.Fatalf("mkdir longRoot: %v", err)
+	}
+	outside := t.TempDir()
+	escapeLink := filepath.Join(longRoot, "escape_link")
+	createDirLinkForTest(t, escapeLink, outside)
+	if err := os.WriteFile(filepath.Join(outside, "exists.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write outside file: %v", err)
+	}
+
+	rootReal, err := ValidateRootPath(longRoot)
+	if err != nil {
+		t.Fatalf("ValidateRootPath: %v", err)
+	}
+
+	// Obtain Windows 8.3 short path if the volume has 8.3 name generation enabled.
+	inPtr, err := windows.UTF16PtrFromString(longRoot)
+	if err != nil {
+		t.Fatalf("UTF16PtrFromString: %v", err)
+	}
+	buf := make([]uint16, windows.MAX_PATH+64)
+	n, err := windows.GetShortPathName(inPtr, &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 {
+		t.Fatalf("GetShortPathName(%q) failed: n=%d err=%v", longRoot, n, err)
+	}
+	shortRoot := windows.UTF16ToString(buf[:n])
+
+	// Non-existent file under 8.3 short root must resolve cleanly inside rootReal.
+	if rel, ok := normalizeEventRelPath(rootReal, filepath.Join(shortRoot, "a.go")); !ok || rel != "a.go" {
+		t.Fatalf("normalizeEventRelPath(shortRoot/a.go) = (%q, %v), want (\"a.go\", true) [short=%q real=%q]", rel, ok, shortRoot, rootReal)
+	}
+	if rel, ok := normalizeEventRelPath(rootReal, filepath.Join(shortRoot, "sub", "new.go")); !ok || rel != "sub/new.go" {
+		t.Fatalf("normalizeEventRelPath(shortRoot/sub/new.go) = (%q, %v), want (\"sub/new.go\", true)", rel, ok)
+	}
+
+	// Junction accessed via 8.3 short root must still be blocked (existing & deleted).
+	if rel, ok := normalizeEventRelPath(rootReal, filepath.Join(shortRoot, "escape_link", "exists.txt")); ok {
+		t.Fatalf("expected junction existing file via short root to be blocked, got %q", rel)
+	}
+	if rel, ok := normalizeEventRelPath(rootReal, filepath.Join(shortRoot, "escape_link", "deleted.txt")); ok {
+		t.Fatalf("expected junction deleted file via short root to be blocked, got %q", rel)
+	}
+}

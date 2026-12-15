@@ -144,8 +144,12 @@ func (g *winJobGuard) Terminate(ctx context.Context, grace time.Duration) (StopS
 	termErr := windows.TerminateJobObject(handle, 1)
 	closeErr := windows.CloseHandle(handle)
 
-	if hadLive && grace > 0 {
-		waitPIDsExit(ctx, pids, min(grace, 500*time.Millisecond))
+	if hadLive {
+		waitLimit := min(grace, 500*time.Millisecond)
+		if waitLimit <= 0 {
+			waitLimit = 250 * time.Millisecond
+		}
+		waitPIDsExit(ctx, pids, waitLimit)
 	}
 
 	sig := StopSignalNone
@@ -240,4 +244,49 @@ func IsProcessAlive(pid int) bool {
 		return false
 	}
 	return exitCode == winStillActiveExitCode
+}
+
+// terminatePIDFallback terminates a live Windows process (preferring a
+// temporary nested Job Object so any descendant grandchildren are reaped
+// atomically, with direct Win32 TerminateProcess fallback) when a lease is
+// reclaimed before a terminal's TreeGuard has been committed.
+func terminatePIDFallback(ctx context.Context, pid int, grace time.Duration) (StopSignal, error) {
+	if pid <= 1 || pid == os.Getpid() {
+		return StopSignalNone, fmt.Errorf("%w: pid %d", ErrInvalidPID, pid)
+	}
+	if !IsProcessAlive(pid) {
+		return StopSignalNone, nil
+	}
+
+	if jobGuard, err := NewTreeGuard(); err == nil {
+		if aErr := jobGuard.Attach(pid); aErr == nil {
+			sig, tErr := jobGuard.Terminate(ctx, grace)
+			if !IsProcessAlive(pid) {
+				return sig, tErr
+			}
+		} else {
+			_ = jobGuard.CloseWithoutKill()
+		}
+	}
+
+	hProc, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, uint32(pid))
+	if err != nil {
+		if !IsProcessAlive(pid) {
+			return StopSignalNone, nil
+		}
+		return StopSignalNone, fmt.Errorf("open process %d for fallback terminate: %w", pid, err)
+	}
+	termErr := windows.TerminateProcess(hProc, 1)
+	_ = windows.CloseHandle(hProc)
+
+	waitLimit := min(grace, 500*time.Millisecond)
+	if waitLimit <= 0 {
+		waitLimit = 250 * time.Millisecond
+	}
+	waitPIDsExit(ctx, []int{pid}, waitLimit)
+
+	if termErr != nil && IsProcessAlive(pid) {
+		return StopSignalKill, fmt.Errorf("terminate process %d: %w", pid, termErr)
+	}
+	return StopSignalKill, nil
 }

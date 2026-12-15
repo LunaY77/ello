@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -128,7 +129,8 @@ func ValidateRootPath(rawRoot string) (string, error) {
 
 // normalizeEventRelPath validates rawPath against security guardrails and
 // returns a clean forward-slash relative path inside rootReal, or ("", false)
-// when rawPath escapes rootReal or uses forbidden syntax.
+// when rawPath escapes rootReal, traverses any symlink or NTFS Directory
+// Junction, fails EvalSymlinks (fail-closed), or uses forbidden syntax.
 func normalizeEventRelPath(rootReal, rawPath string) (string, bool) {
 	if rawPath == "" || strings.ContainsRune(rawPath, '\x00') {
 		return "", false
@@ -143,21 +145,42 @@ func normalizeEventRelPath(rootReal, rawPath string) (string, bool) {
 	}
 	candidate = filepath.Clean(stripWindowsExtendedPrefix(candidate))
 
-	// If the path currently exists on disk, refuse symlinks/NTFS junctions and
-	// verify the resolved target remains strictly inside rootReal.
-	if isLink, err := isSymlinkOrReparsePoint(candidate); err == nil {
-		if isLink {
+	// Split candidate into its deepest currently existing ancestor and any
+	// trailing non-existent segments (e.g. OpRemove or uncreated child paths).
+	existing, tail, ok := splitExistingPrefix(candidate)
+	if !ok {
+		return "", false
+	}
+	for _, seg := range tail {
+		if hasUnsafeSegment(seg) {
 			return "", false
-		}
-		if resolved, rErr := filepath.EvalSymlinks(candidate); rErr == nil {
-			resolvedClean := filepath.Clean(stripWindowsExtendedPrefix(resolved))
-			if !isWithinRoot(rootReal, resolvedClean) {
-				return "", false
-			}
 		}
 	}
 
-	rel, ok := relWithinRoot(rootReal, candidate)
+	// Walk every existing ancestor component down to rootReal and reject any
+	// symlink, NTFS reparse point, or unsafe segment (fail-closed).
+	if !verifyExistingAncestorsUnderRoot(rootReal, existing) {
+		return "", false
+	}
+
+	// Canonicalize the existing prefix via EvalSymlinks (fail-closed on any
+	// error) so Windows 8.3 short paths and OS aliases match rootReal while
+	// preventing any link-based escape outside rootReal.
+	resolved, err := filepath.EvalSymlinks(existing)
+	if err != nil {
+		return "", false
+	}
+	resolvedClean := filepath.Clean(stripWindowsExtendedPrefix(resolved))
+	if !isWithinRoot(rootReal, resolvedClean) {
+		return "", false
+	}
+
+	canonical := resolvedClean
+	for _, seg := range tail {
+		canonical = filepath.Join(canonical, seg)
+	}
+
+	rel, ok := relWithinRoot(rootReal, canonical)
 	if !ok || rel == "" || rel == "." {
 		return "", false
 	}
@@ -166,6 +189,88 @@ func normalizeEventRelPath(rootReal, rawPath string) (string, bool) {
 		return "", false
 	}
 	return relSlash, true
+}
+
+// splitExistingPrefix walks upward from candidate via os.Lstat until it finds
+// the deepest path component that currently exists on disk. Any error other
+// than os.ErrNotExist fails closed.
+func splitExistingPrefix(candidate string) (string, []string, bool) {
+	cur := candidate
+	var revTail []string
+	for {
+		_, err := os.Lstat(cur)
+		if err == nil {
+			slices.Reverse(revTail)
+			return cur, revTail, true
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", nil, false
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", nil, false
+		}
+		revTail = append(revTail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+// verifyExistingAncestorsUnderRoot inspects every existing path component from
+// existing up to rootReal, rejecting any symlink or NTFS Directory Junction
+// (even when the target resolves back inside rootReal) and any unsafe segment.
+// Windows 8.3 short names and OS aliases strictly above rootReal are matched by
+// canonicalizing cur when it does not textually sit under rootReal.
+func verifyExistingAncestorsUnderRoot(rootReal, existing string) bool {
+	cur := existing
+	for {
+		if pathsEqual(cur, rootReal) {
+			return true
+		}
+		isLink, err := isSymlinkOrReparsePoint(cur)
+		if err != nil || isLink {
+			return false
+		}
+		reachedRoot, ok := checkAliasContainment(rootReal, cur)
+		if !ok {
+			return false
+		}
+		if reachedRoot {
+			return true
+		}
+		if hasUnsafeSegment(filepath.Base(cur)) {
+			return false
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		cur = parent
+	}
+}
+
+// checkAliasContainment verifies cur when it does not textually sit under
+// rootReal (e.g. Windows 8.3 short paths or macOS /var aliases), reporting
+// whether cur canonicalizes to rootReal and whether it remains inside rootReal.
+func checkAliasContainment(rootReal, cur string) (reachedRoot bool, ok bool) {
+	if isWithinRoot(rootReal, cur) {
+		return false, true
+	}
+	resolved, err := filepath.EvalSymlinks(cur)
+	if err != nil {
+		return false, false
+	}
+	resolvedClean := filepath.Clean(stripWindowsExtendedPrefix(resolved))
+	if pathsEqual(resolvedClean, rootReal) {
+		return true, true
+	}
+	return false, isWithinRoot(rootReal, resolvedClean)
+}
+
+func pathsEqual(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }
 
 func isWithinRoot(rootReal, target string) bool {

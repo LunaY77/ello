@@ -266,3 +266,172 @@ func TestLeaseManagerSingleFlightAttachClosesSupersededGuardWithoutKill(t *testi
 			created.closedWithoutKill.Load(), created.terminated.Load())
 	}
 }
+
+// TestLeaseManagerConcurrentAttachAndReclaimKillsLiveProcess verifies SEC-008:
+// when ReclaimLease races with AttachTerminal's out-of-lock TreeGuard creation,
+// stopTerminalJob falls back to PID/process-tree termination so the live child
+// process never escapes as an orphan and CleanupReport records StoppedCount=1.
+func TestLeaseManagerConcurrentAttachAndReclaimKillsLiveProcess(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	cfgGuard, err := proc.NewTreeGuard()
+	if err != nil {
+		t.Fatalf("NewTreeGuard for ConfigureCmd: %v", err)
+	}
+	cmd, waitDone := startSleepProcess(t, cfgGuard)
+	_ = cfgGuard.CloseWithoutKill()
+	pid := cmd.Process.Pid
+	t.Cleanup(func() {
+		if proc.IsProcessAlive(pid) {
+			_ = cmd.Process.Kill()
+		}
+		<-waitDone
+	})
+
+	inFactoryCh := make(chan struct{})
+	releaseFactoryCh := make(chan struct{})
+	mgr := proc.NewLeaseManager(
+		proc.WithTermGrace(300*time.Millisecond),
+		proc.WithGuardFactory(func() (proc.TreeGuard, error) {
+			g, gErr := proc.NewTreeGuard()
+			if gErr != nil {
+				return nil, gErr
+			}
+			close(inFactoryCh)
+			<-releaseFactoryCh
+			return g, nil
+		}),
+	)
+
+	lease, err := mgr.CreateOrReuse(proc.LeaseSpec{
+		LeaseID:    "lease-race-live",
+		Level:      proc.LeaseLevelSession,
+		OwnerScope: "bot:s",
+		SessionID:  "s",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrReuse: %v", err)
+	}
+
+	attachErrCh := make(chan error, 1)
+	go func() {
+		_, aErr := mgr.AttachTerminal(lease.LeaseID, proc.TerminalAttachment{
+			TerminalID: "term-race-live",
+			PID:        pid,
+		})
+		attachErrCh <- aErr
+	}()
+
+	<-inFactoryCh
+	report, reclaimErr := mgr.ReclaimLease(ctx, lease.LeaseID, "bot:s", "race_reclaim_live")
+	close(releaseFactoryCh)
+
+	attachErr := <-attachErrCh
+	if reclaimErr != nil {
+		t.Fatalf("ReclaimLease unexpected error: %v", reclaimErr)
+	}
+	if attachErr == nil {
+		t.Fatal("expected AttachTerminal to fail after concurrent reclaim")
+	}
+	select {
+	case <-waitDone:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("live process %d escaped concurrent reclaim", pid)
+	}
+	if proc.IsProcessAlive(pid) {
+		t.Fatalf("live process %d still alive after concurrent reclaim", pid)
+	}
+	if report.StoppedCount != 1 || report.FailedCount != 0 {
+		t.Fatalf("expected StoppedCount=1 FailedCount=0, got %+v", report)
+	}
+}
+
+// TestLeaseManagerOverwriteExplicitGuardClosesOldWithoutKill verifies that
+// replacing an explicit TreeGuard on the same terminalID releases the old
+// guard via CloseWithoutKill (preventing Windows Job Object handle leaks)
+// without killing the live process, and subsequent ReclaimLease closes the new guard.
+func TestLeaseManagerOverwriteExplicitGuardClosesOldWithoutKill(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	g1, err := proc.NewTreeGuard()
+	if err != nil {
+		t.Fatalf("NewTreeGuard g1: %v", err)
+	}
+	g2, err := proc.NewTreeGuard()
+	if err != nil {
+		_ = g1.CloseWithoutKill()
+		t.Fatalf("NewTreeGuard g2: %v", err)
+	}
+
+	cmd, waitDone := startSleepProcess(t, g1)
+	pid := cmd.Process.Pid
+	t.Cleanup(func() {
+		_ = g1.CloseWithoutKill()
+		_ = g2.CloseWithoutKill()
+		if proc.IsProcessAlive(pid) {
+			_ = cmd.Process.Kill()
+		}
+		<-waitDone
+	})
+	if err := g1.Attach(pid); err != nil {
+		t.Fatalf("g1.Attach(%d): %v", pid, err)
+	}
+	if err := g2.Attach(pid); err != nil {
+		t.Fatalf("g2.Attach(%d): %v", pid, err)
+	}
+
+	mgr := proc.NewLeaseManager(proc.WithTermGrace(300 * time.Millisecond))
+	lease, err := mgr.CreateOrReuse(proc.LeaseSpec{
+		LeaseID:    "lease-guard-overwrite",
+		Level:      proc.LeaseLevelRun,
+		OwnerScope: "bot:s",
+		RunID:      "r-overwrite",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrReuse: %v", err)
+	}
+
+	if _, err := mgr.AttachTerminal(lease.LeaseID, proc.TerminalAttachment{
+		TerminalID: "term-1",
+		PID:        pid,
+		Guard:      g1,
+	}); err != nil {
+		t.Fatalf("first AttachTerminal: %v", err)
+	}
+	if _, err := mgr.AttachTerminal(lease.LeaseID, proc.TerminalAttachment{
+		TerminalID: "term-1",
+		PID:        pid,
+		Guard:      g2,
+	}); err != nil {
+		t.Fatalf("second AttachTerminal: %v", err)
+	}
+
+	// Old guard g1 must be closed without killing the live process; g2 remains open.
+	if g1.IsOpen() {
+		t.Fatal("expected replaced guard g1 to be closed via CloseWithoutKill (handle leak)")
+	}
+	if !g2.IsOpen() {
+		t.Fatal("expected active guard g2 to remain open before reclaim")
+	}
+	if !proc.IsProcessAlive(pid) {
+		t.Fatalf("live process %d was killed when replacing g1 with g2", pid)
+	}
+
+	report, err := mgr.ReclaimLease(ctx, lease.LeaseID, "bot:s", "overwrite_cleanup")
+	if err != nil {
+		t.Fatalf("ReclaimLease: %v", err)
+	}
+	select {
+	case <-waitDone:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("live process %d did not exit after ReclaimLease", pid)
+	}
+	if g2.IsOpen() {
+		t.Fatal("expected active guard g2 to be closed after ReclaimLease")
+	}
+	if report.StoppedCount != 1 || report.FailedCount != 0 {
+		t.Fatalf("expected StoppedCount=1 FailedCount=0, got %+v", report)
+	}
+}

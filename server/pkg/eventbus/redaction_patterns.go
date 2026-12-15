@@ -295,11 +295,13 @@ func expandSecretVariants(secrets []string, minLen int) []secretVariant {
 		rawSet[s] = struct{}{}
 		qPath := url.PathEscape(s)
 		qQuery := url.QueryEscape(s)
-		if qPath != s {
-			encSet[qPath] = struct{}{}
-		}
-		if qQuery != s && qQuery != qPath {
-			encSet[qQuery] = struct{}{}
+		// Standard RFC 3986 percent-encoding (equivalent to Python quote(s, safe="")):
+		// spaces become %20 while literal '+' stays %2B.
+		qRFC3986 := strings.ReplaceAll(qQuery, "+", "%20")
+		for _, enc := range []string{qPath, qQuery, qRFC3986} {
+			if enc != s {
+				encSet[enc] = struct{}{}
+			}
 		}
 	}
 

@@ -129,6 +129,22 @@ func TestValidateFileURI(t *testing.T) {
 		}); !errors.Is(err, ErrInvalidFileURI) {
 			t.Fatalf("expected ErrInvalidFileURI outside allowed root, got %v", err)
 		}
+		if got, err := ValidateFileURI("file:///C:/dir/a.txt", FileURIOptions{
+			AllowedRoots: []string{`\\?\C:\dir`},
+		}); err != nil || got != "C:/dir/a.txt" {
+			t.Fatalf("expected Windows extended-prefix AllowedRoots to match, got (%q, %v)", got, err)
+		}
+		if _, err := ValidateFileURI("file:///C:/dir2/a.txt", FileURIOptions{
+			AllowedRoots: []string{`\\?\C:\dir`},
+		}); !errors.Is(err, ErrInvalidFileURI) {
+			t.Fatalf("expected ErrInvalidFileURI for sibling prefix C:/dir2, got %v", err)
+		}
+		if got, err := ValidateFileURI("file://filesrv/share/docs/a.txt", FileURIOptions{
+			AllowRemoteHost: true,
+			AllowedRoots:    []string{`\\?\UNC\filesrv\share`},
+		}); err != nil || got != "//filesrv/share/docs/a.txt" {
+			t.Fatalf("expected Windows UNC extended-prefix AllowedRoots to match, got (%q, %v)", got, err)
+		}
 	})
 
 	negativeCases := []struct {
@@ -143,7 +159,16 @@ func TestValidateFileURI(t *testing.T) {
 		{"literal traversal", "file:///tmp/../etc/passwd"},
 		{"single-encoded traversal", "file:///tmp/%2e%2e/etc/passwd"},
 		{"double-encoded traversal %252e%252e", "file:///tmp/%252e%252e/etc/passwd"},
+		{"half-double-encoded traversal .%252e", "file:///tmp/.%252e/secret"},
+		{"half-double-encoded traversal %252e.", "file:///tmp/%252e./secret"},
+		{"standalone double-encoded dot %252e", "file:///tmp/%252e/secret"},
+		{"triple-encoded traversal %25252e%25252e", "file:///tmp/%25252e%25252e/secret"},
 		{"double-encoded slash", "file:///tmp/a%252fb"},
+		{"double-encoded backslash", "file:///tmp/a%255cb"},
+		{"unc four-slash smb bypass", "file:////attacker.com/share/evil.dll"},
+		{"unc localhost double-slash smb bypass", "file://localhost//attacker.com/share/evil.dll"},
+		{"unc encoded leading slash smb bypass", "file:///%2fattacker.com/share/evil.dll"},
+		{"unc encoded backslash smb bypass", "file:///%5cattacker.com/share/evil.dll"},
 		{"windows extended prefix", "file:////?/C:/Windows/win.ini"},
 		{"windows device prefix", "file:////./PhysicalDrive0"},
 		{"windows drive relative", "file:///C:relative.txt"},
@@ -203,6 +228,11 @@ func TestValidateOutboundURL(t *testing.T) {
 		{"path traversal", "https://api.example.com/v1/../admin", OutboundPolicy{}, ErrInvalidOutboundURL},
 		{"encoded path traversal", "https://api.example.com/v1/%2e%2e/admin", OutboundPolicy{}, ErrInvalidOutboundURL},
 		{"double-encoded traversal", "https://api.example.com/v1/%252e%252e/admin", OutboundPolicy{}, ErrInvalidOutboundURL},
+		{"half-double-encoded traversal %252e.", "https://api.example.com/v1/%252e./admin", OutboundPolicy{}, ErrInvalidOutboundURL},
+		{"half-double-encoded traversal .%252e", "https://api.example.com/v1/.%252e/admin", OutboundPolicy{}, ErrInvalidOutboundURL},
+		{"double-encoded slash", "https://api.example.com/v1/a%252fb", OutboundPolicy{}, ErrInvalidOutboundURL},
+		{"double-encoded backslash", "https://api.example.com/v1/a%255cb", OutboundPolicy{}, ErrInvalidOutboundURL},
+		{"triple-encoded traversal", "https://api.example.com/v1/%25252e%25252e/admin", OutboundPolicy{}, ErrInvalidOutboundURL},
 		{"cleartext http public domain", "http://api.example.com/v1", OutboundPolicy{HasCredentials: true}, ErrCleartextTokenLeak},
 		{"cleartext http public IP", "http://8.8.8.8/v1", OutboundPolicy{HasCredentials: true, AllowCleartextMode: BindModeLAN}, ErrCleartextTokenLeak},
 		{"cleartext http lan when only loopback allowed", "http://192.168.1.10:18421", OutboundPolicy{HasCredentials: true, AllowCleartextMode: BindModeLoopback}, ErrCleartextTokenLeak},
@@ -232,6 +262,18 @@ func TestParseElloURI(t *testing.T) {
 	}
 	if _, err := ParseElloURI("ello://session/s1"); !errors.Is(err, ErrInvalidElloURI) {
 		t.Fatalf("expected ErrInvalidElloURI on singular collection, got %v", err)
+	}
+	if _, err := ParseElloURI("ello://attacker:pw@sessions/s1"); !errors.Is(err, ErrInvalidElloURI) {
+		t.Fatalf("expected ErrInvalidElloURI on embedded userinfo, got %v", err)
+	}
+	if _, err := ParseElloURI("ello://attacker@bots/b1/memory/topic"); !errors.Is(err, ErrInvalidElloURI) {
+		t.Fatalf("expected ErrInvalidElloURI on userinfo without password, got %v", err)
+	}
+	if _, err := ParseElloURI("ello://bots/b1/memory/topic#"); !errors.Is(err, ErrInvalidElloURI) {
+		t.Fatalf("expected ErrInvalidElloURI on bare trailing '#', got %v", err)
+	}
+	if _, err := ParseElloURI("ello://sessions/s1#"); !errors.Is(err, ErrInvalidElloURI) {
+		t.Fatalf("expected ErrInvalidElloURI on bare trailing '#' in sessions URI, got %v", err)
 	}
 }
 

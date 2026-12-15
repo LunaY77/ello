@@ -281,8 +281,12 @@ func (m *LeaseManager) AttachTerminal(leaseID string, att TerminalAttachment) (L
 	}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.commitGuardLocked(leaseID, att.TerminalID, existingGuard, candidate, createdNew)
+	snap, toClose, err := m.commitGuardLocked(leaseID, att.TerminalID, existingGuard, candidate, createdNew)
+	m.mu.Unlock()
+	if toClose != nil {
+		_ = toClose.CloseWithoutKill()
+	}
+	return snap, err
 }
 
 func (m *LeaseManager) readTerminalGuard(leaseID, terminalID string) (TreeGuard, error) {
@@ -328,29 +332,37 @@ func (m *LeaseManager) commitGuardLocked(
 	leaseID, terminalID string,
 	existing, candidate TreeGuard,
 	createdNew bool,
-) (LeaseSnapshot, error) {
+) (LeaseSnapshot, TreeGuard, error) {
 	rec, err := m.activeLeaseLocked(leaseID)
 	if err != nil {
+		var toClose TreeGuard
 		if createdNew && candidate != nil {
-			_ = candidate.CloseWithoutKill()
+			toClose = candidate
 		}
 		delete(m.bindLocks, bindKey{leaseID: leaseID, terminalID: terminalID})
-		return LeaseSnapshot{}, err
+		return LeaseSnapshot{}, toClose, err
 	}
 	tr, ok := rec.terminals[terminalID]
 	if !ok {
+		var toClose TreeGuard
 		if createdNew && candidate != nil {
-			_ = candidate.CloseWithoutKill()
+			toClose = candidate
 		}
-		return snapshotLeaseLocked(rec), nil
+		return snapshotLeaseLocked(rec), toClose, nil
 	}
+	var toClose TreeGuard
 	if tr.guard == nil || tr.guard == existing {
+		if tr.guard != nil && tr.guard != candidate {
+			// Release the replaced guard outside m.mu without killing live
+			// processes so Windows Job Object handles never leak.
+			toClose = tr.guard
+		}
 		tr.guard = candidate
 	} else if createdNew && candidate != nil && candidate != tr.guard {
-		_ = candidate.CloseWithoutKill()
+		toClose = candidate
 	}
 	rec.lastActive = time.Now()
-	return snapshotLeaseLocked(rec), nil
+	return snapshotLeaseLocked(rec), toClose, nil
 }
 
 // List returns immutable snapshots of leases, optionally filtering by ownerScope
@@ -531,6 +543,19 @@ func (m *LeaseManager) stopTerminalJob(ctx context.Context, job terminalStopJob)
 	if job.guard != nil {
 		sigUsed, err = job.guard.Terminate(ctx, m.termGrace)
 	}
+	// If the lease was reclaimed while AttachTerminal was still constructing
+	// its TreeGuard (job.guard == nil) — or if the PID somehow survived guard
+	// termination — fall back to OS-level PID/process-tree termination so no
+	// live orphan process can escape reclamation.
+	if job.pid > 0 && (job.guard == nil || IsProcessAlive(job.pid)) {
+		fbSig, fbErr := terminatePIDFallback(ctx, job.pid, m.termGrace)
+		if sigUsed == StopSignalNone && fbSig != StopSignalNone {
+			sigUsed = fbSig
+		}
+		if fbErr != nil && err == nil {
+			err = fbErr
+		}
+	}
 	if job.stopHook != nil {
 		if hookErr := job.stopHook(ctx); hookErr != nil && err == nil {
 			err = hookErr
@@ -590,6 +615,12 @@ func (m *LeaseManager) cleanupBindLocksLocked(records []*leaseRecord) {
 }
 
 func upsertTerminalLocked(rec *leaseRecord, att TerminalAttachment, now time.Time) {
+	pid := att.PID
+	if pid <= 0 && att.Guard != nil {
+		if pids := att.Guard.AssignedPIDs(); len(pids) > 0 {
+			pid = pids[0]
+		}
+	}
 	tr, ok := rec.terminals[att.TerminalID]
 	if !ok {
 		name := att.Name
@@ -599,14 +630,14 @@ func upsertTerminalLocked(rec *leaseRecord, att TerminalAttachment, now time.Tim
 		tr = &trackedTerminal{
 			terminalID: att.TerminalID,
 			name:       name,
-			pid:        att.PID,
+			pid:        pid,
 			ports:      make(map[int]struct{}, len(att.Ports)),
 			stopHook:   att.StopHook,
 		}
 		rec.terminals[att.TerminalID] = tr
 	} else {
-		if att.PID > 0 {
-			tr.pid = att.PID
+		if pid > 0 {
+			tr.pid = pid
 		}
 		if att.Name != "" {
 			tr.name = att.Name

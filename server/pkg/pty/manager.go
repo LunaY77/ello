@@ -290,11 +290,13 @@ func (m *Manager) Create(_ context.Context, req CreateRequest) (*ManagedSession,
 	if err := m.checkQuotaLocked(req.WorktreeID); err != nil {
 		m.mu.Unlock()
 		_ = sess.Close()
+		_ = sess.Wait()
 		return nil, err
 	}
 	if _, exists := m.sessions[id]; exists {
 		m.mu.Unlock()
 		_ = sess.Close()
+		_ = sess.Wait()
 		return nil, fmt.Errorf("pty session %q already exists", id)
 	}
 	ms := newManagedSession(id, req.WorktreeID, sess, m.cfg.RingBufferBytes, m.cfg.SubscriberQueueSize)

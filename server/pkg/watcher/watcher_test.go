@@ -62,7 +62,10 @@ func (f *fakeBackend) close() error {
 // rejection, batch overflow, git-dirty tracking, and zero goroutine leaks with
 // zero real wall-clock sleep.
 func TestFSWatcherDebounceAndFilteringSynctest(t *testing.T) {
-	root := t.TempDir()
+	root, err := ValidateRootPath(t.TempDir())
+	if err != nil {
+		t.Fatalf("ValidateRootPath: %v", err)
+	}
 	synctest.Test(t, func(t *testing.T) {
 		fb := newFakeBackend()
 		w := New(Config{
@@ -156,6 +159,44 @@ func TestFSWatcherDoesNotFollowJunctionOrSymlinkEscape(t *testing.T) {
 	}
 	createDirLinkForTest(t, escapeLink, outside)
 
+	// Also create a real file inside outside (accessible via escape_link) and an
+	// intra-root junction/symlink to verify event-level ancestor checks block
+	// both existing and deleted/non-existent children without fail-open.
+	outsideFile := filepath.Join(outside, "exists.txt")
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0o600); err != nil {
+		t.Fatalf("write outside file: %v", err)
+	}
+	innerLink := filepath.Join(root, "inner_link")
+	createDirLinkForTest(t, innerLink, normalDir)
+	innerTargetFile := filepath.Join(normalDir, "ok.go")
+	if err := os.WriteFile(innerTargetFile, []byte("package src\n"), 0o600); err != nil {
+		t.Fatalf("write inner target file: %v", err)
+	}
+
+	rootReal, err := ValidateRootPath(root)
+	if err != nil {
+		t.Fatalf("ValidateRootPath: %v", err)
+	}
+	blockedEventPaths := []string{
+		filepath.Join(rootReal, "escape_link"),
+		filepath.Join(rootReal, "escape_link", "exists.txt"),
+		filepath.Join(rootReal, "escape_link", "deleted.txt"),
+		filepath.Join(rootReal, "escape_link", "deep", "deleted.txt"),
+		filepath.Join(rootReal, "inner_link", "ok.go"),
+		filepath.Join(rootReal, "inner_link", "deleted.go"),
+	}
+	for _, probe := range blockedEventPaths {
+		if rel, ok := normalizeEventRelPath(rootReal, probe); ok {
+			t.Fatalf("normalizeEventRelPath(%q, %q) = (%q, true), want blocked", rootReal, probe, rel)
+		}
+	}
+	if rel, ok := normalizeEventRelPath(rootReal, filepath.Join(rootReal, "src", "ok.go")); !ok || rel != "src/ok.go" {
+		t.Fatalf("normalizeEventRelPath for normal file = (%q, %v), want (\"src/ok.go\", true)", rel, ok)
+	}
+	if rel, ok := normalizeEventRelPath(rootReal, filepath.Join(rootReal, "src", "deleted.go")); !ok || rel != "src/deleted.go" {
+		t.Fatalf("normalizeEventRelPath for deleted normal file = (%q, %v), want (\"src/deleted.go\", true)", rel, ok)
+	}
+
 	isLink, err := isSymlinkOrReparsePoint(escapeLink)
 	if err != nil || !isLink {
 		t.Fatalf("isSymlinkOrReparsePoint(%q) = (%v, %v), want (true, nil)", escapeLink, isLink, err)
@@ -247,4 +288,49 @@ func TestFSWatcherRealOSWatch(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for real fsnotify event")
 	}
+}
+
+// TestFSWatcherWatchCloseUnblocksSlowConsumer verifies that calling Close on
+// FSWatcher.Watch with a full output buffer (BufferSize=1) and a stopped
+// consumer returns immediately without deadlocking or leaking goroutines.
+func TestFSWatcherWatchCloseUnblocksSlowConsumer(t *testing.T) {
+	root, err := ValidateRootPath(t.TempDir())
+	if err != nil {
+		t.Fatalf("ValidateRootPath: %v", err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		fb := newFakeBackend()
+		w := New(Config{
+			Debounce:   20 * time.Millisecond,
+			BufferSize: 1,
+			backendFactory: func() (rawBackend, error) {
+				return fb, nil
+			},
+		})
+
+		// Deliberately pass an uncanceled background context to Watch.
+		events, err := w.Watch(context.Background(), root)
+		if err != nil {
+			t.Fatalf("w.Watch: %v", err)
+		}
+
+		// Emit 3 distinct events without reading from events (fills BufferSize=1
+		// and blocks the Watch forwarder on the 2nd event).
+		fb.eventsCh <- fsnotify.Event{Name: filepath.Join(root, "f1.go"), Op: fsnotify.Write}
+		fb.eventsCh <- fsnotify.Event{Name: filepath.Join(root, "f2.go"), Op: fsnotify.Write}
+		fb.eventsCh <- fsnotify.Event{Name: filepath.Join(root, "f3.go"), Op: fsnotify.Write}
+
+		time.Sleep(25 * time.Millisecond)
+		synctest.Wait()
+
+		// Close must cancel internal watchCtx and return immediately without
+		// deadlocking (synctest panics if any goroutine blocks or leaks).
+		if err := w.Close(); err != nil {
+			t.Fatalf("w.Close: %v", err)
+		}
+
+		// Drain buffered event and confirm events channel closes cleanly.
+		for range events {
+		}
+	})
 }

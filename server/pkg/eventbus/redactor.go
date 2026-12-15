@@ -3,6 +3,7 @@ package eventbus
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 )
 
@@ -99,20 +100,23 @@ func (r *SecretRedactor) RedactText(text string, extraSecrets ...string) string 
 		return ""
 	}
 	rep := r.replacement
-	out := pemPrivateKeyRe.ReplaceAllString(text, rep)
+	// Escape '$' in replacement for capture-group templates so custom
+	// replacements like "$MASK" or "$1" are never expanded as backreferences.
+	escapedRep := strings.ReplaceAll(rep, "$", "$$")
+	out := pemPrivateKeyRe.ReplaceAllLiteralString(text, rep)
 	out = r.applyDynamicSecrets(out, r.collectSecrets(extraSecrets))
-	out = urlUserinfoRe.ReplaceAllString(out, "${1}://${2}:"+rep+"@")
-	out = urlQuerySecretRe.ReplaceAllString(out, "${1}${2}="+rep)
-	out = doubleQuotedHeaderRe.ReplaceAllString(out, "${1}${2}"+rep+"${4}")
-	out = singleQuotedHeaderRe.ReplaceAllString(out, "${1}${2}"+rep+"${4}")
-	out = jsonHeaderSecretRe.ReplaceAllString(out, "${1}"+rep+"${3}")
-	out = headerLineRe.ReplaceAllString(out, "${1}"+rep)
-	out = inlineHeaderRe.ReplaceAllString(out, "${1}${2}"+rep)
-	out = envAssignmentRe.ReplaceAllString(out, "${1}="+rep)
-	out = bearerBasicRe.ReplaceAllString(out, "${1} "+rep)
-	out = jwtRe.ReplaceAllString(out, rep)
+	out = urlUserinfoRe.ReplaceAllString(out, "${1}://${2}:"+escapedRep+"@")
+	out = urlQuerySecretRe.ReplaceAllString(out, "${1}${2}="+escapedRep)
+	out = doubleQuotedHeaderRe.ReplaceAllString(out, "${1}${2}"+escapedRep+"${4}")
+	out = singleQuotedHeaderRe.ReplaceAllString(out, "${1}${2}"+escapedRep+"${4}")
+	out = jsonHeaderSecretRe.ReplaceAllString(out, "${1}"+escapedRep+"${3}")
+	out = headerLineRe.ReplaceAllString(out, "${1}"+escapedRep)
+	out = inlineHeaderRe.ReplaceAllString(out, "${1}${2}"+escapedRep)
+	out = envAssignmentRe.ReplaceAllString(out, "${1}="+escapedRep)
+	out = bearerBasicRe.ReplaceAllString(out, "${1} "+escapedRep)
+	out = jwtRe.ReplaceAllLiteralString(out, rep)
 	for _, pattern := range apiKeyPatterns {
-		out = pattern.ReplaceAllString(out, rep)
+		out = pattern.ReplaceAllLiteralString(out, rep)
 	}
 	return out
 }
@@ -214,7 +218,7 @@ func (r *SecretRedactor) applyDynamicSecrets(text string, secrets []string) stri
 		if v.re == nil {
 			out = strings.ReplaceAll(out, v.literal, r.replacement)
 		} else {
-			out = v.re.ReplaceAllString(out, r.replacement)
+			out = v.re.ReplaceAllLiteralString(out, r.replacement)
 		}
 	}
 	return out
@@ -322,25 +326,125 @@ func (r *SecretRedactor) redactRecursive(
 	case map[string]any:
 		return r.redactMap(v, extraSecrets, extraKeys, depth)
 	case map[string]string:
-		converted := make(map[string]any, len(v))
-		for k, val := range v {
-			converted[k] = val
-		}
-		return r.redactMap(converted, extraSecrets, extraKeys, depth)
+		return r.redactStringMap(v, extraSecrets, extraKeys, depth)
 	case []any:
-		out := make([]any, len(v))
-		for i, item := range v {
-			out[i] = r.redactRecursive(item, extraSecrets, extraKeys, depth+1)
-		}
-		return out
+		return r.redactAnySlice(v, extraSecrets, extraKeys, depth)
 	case []string:
-		out := make([]string, len(v))
-		for i, item := range v {
-			out[i] = r.RedactText(item, extraSecrets...)
-		}
-		return out
+		return r.redactStringSlice(v, extraSecrets)
+	case []map[string]any:
+		return r.redactMapSlice(v, extraSecrets, extraKeys, depth)
+	case []map[string]string:
+		return r.redactStringMapSlice(v, extraSecrets, extraKeys, depth)
+	case []byte:
+		return r.RedactText(string(v), extraSecrets...)
 	default:
+		if structured, ok := r.redactReflectCollection(v, extraSecrets, extraKeys, depth); ok {
+			return structured
+		}
 		return r.RedactText(fmt.Sprint(v), extraSecrets...)
+	}
+}
+
+func (r *SecretRedactor) redactStringMap(
+	m map[string]string,
+	extraSecrets []string,
+	extraKeys map[string]struct{},
+	depth int,
+) map[string]any {
+	converted := make(map[string]any, len(m))
+	for k, val := range m {
+		converted[k] = val
+	}
+	return r.redactMap(converted, extraSecrets, extraKeys, depth)
+}
+
+func (r *SecretRedactor) redactAnySlice(
+	items []any,
+	extraSecrets []string,
+	extraKeys map[string]struct{},
+	depth int,
+) []any {
+	out := make([]any, len(items))
+	for i, item := range items {
+		out[i] = r.redactRecursive(item, extraSecrets, extraKeys, depth+1)
+	}
+	return out
+}
+
+func (r *SecretRedactor) redactStringSlice(items []string, extraSecrets []string) []string {
+	out := make([]string, len(items))
+	for i, item := range items {
+		out[i] = r.RedactText(item, extraSecrets...)
+	}
+	return out
+}
+
+func (r *SecretRedactor) redactMapSlice(
+	items []map[string]any,
+	extraSecrets []string,
+	extraKeys map[string]struct{},
+	depth int,
+) []map[string]any {
+	out := make([]map[string]any, len(items))
+	for i, item := range items {
+		if item != nil {
+			out[i] = r.redactMap(item, extraSecrets, extraKeys, depth+1)
+		}
+	}
+	return out
+}
+
+func (r *SecretRedactor) redactStringMapSlice(
+	items []map[string]string,
+	extraSecrets []string,
+	extraKeys map[string]struct{},
+	depth int,
+) []map[string]any {
+	out := make([]map[string]any, len(items))
+	for i, item := range items {
+		if item != nil {
+			out[i] = r.redactStringMap(item, extraSecrets, extraKeys, depth+1)
+		}
+	}
+	return out
+}
+
+// redactReflectCollection handles arbitrary typed maps and slices/arrays (such
+// as map[string]int or []customMap) so structured collections never fall back
+// to fmt.Sprint and leak sensitive key values.
+func (r *SecretRedactor) redactReflectCollection(
+	value any,
+	extraSecrets []string,
+	extraKeys map[string]struct{},
+	depth int,
+) (any, bool) {
+	rv := reflect.ValueOf(value)
+	if !rv.IsValid() {
+		return nil, false
+	}
+	switch rv.Kind() {
+	case reflect.Map:
+		if rv.IsNil() {
+			return nil, true
+		}
+		converted := make(map[string]any, rv.Len())
+		iter := rv.MapRange()
+		for iter.Next() {
+			converted[fmt.Sprint(iter.Key().Interface())] = iter.Value().Interface()
+		}
+		return r.redactMap(converted, extraSecrets, extraKeys, depth), true
+	case reflect.Slice, reflect.Array:
+		if rv.Kind() == reflect.Slice && rv.IsNil() {
+			return nil, true
+		}
+		n := rv.Len()
+		out := make([]any, n)
+		for i := range n {
+			out[i] = r.redactRecursive(rv.Index(i).Interface(), extraSecrets, extraKeys, depth+1)
+		}
+		return out, true
+	default:
+		return nil, false
 	}
 }
 
@@ -425,26 +529,44 @@ func (s *SpanAttributeRedactor) RedactAttribute(key string, value any) (any, boo
 		}
 	}
 	switch v := value.(type) {
-	case bool, int, int64, float64:
+	case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
 		return v, true
 	case string:
 		return s.inner.RedactText(v), true
+	case []byte:
+		return s.inner.RedactText(string(v)), true
 	case []string:
 		out := make([]string, len(v))
 		for i, item := range v {
 			out[i] = s.inner.RedactText(item)
 		}
 		return out, true
-	case map[string]any:
-		cleaned := s.inner.RedactValue(v, nil, nil)
-		b, err := json.Marshal(cleaned)
-		if err != nil {
-			return s.inner.replacement, true
-		}
-		return string(b), true
+	case map[string]any, map[string]string, []any, []map[string]any, []map[string]string:
+		return s.marshalRedactedStructured(v), true
 	default:
+		if isStructuredCollection(v) {
+			return s.marshalRedactedStructured(v), true
+		}
 		return s.inner.RedactText(fmt.Sprint(v)), true
 	}
+}
+
+func (s *SpanAttributeRedactor) marshalRedactedStructured(v any) string {
+	cleaned := s.inner.RedactValue(v, nil, nil)
+	b, err := json.Marshal(cleaned)
+	if err != nil {
+		return s.inner.replacement
+	}
+	return string(b)
+}
+
+func isStructuredCollection(v any) bool {
+	rv := reflect.ValueOf(v)
+	if !rv.IsValid() {
+		return false
+	}
+	k := rv.Kind()
+	return k == reflect.Map || k == reflect.Slice || k == reflect.Array
 }
 
 // RedactAttributes scrubs every key/value pair in attrs, skipping nil values.

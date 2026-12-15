@@ -225,3 +225,70 @@ func IsProcessAlive(pid int) bool {
 	err := syscall.Kill(pid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
+
+func waitSinglePIDGone(ctx context.Context, pid int, limit time.Duration) bool {
+	if !IsProcessAlive(pid) {
+		return true
+	}
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	ticker := time.NewTicker(15 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return !IsProcessAlive(pid)
+		case <-timer.C:
+			return !IsProcessAlive(pid)
+		case <-ticker.C:
+			if !IsProcessAlive(pid) {
+				return true
+			}
+		}
+	}
+}
+
+// terminatePIDFallback terminates a live POSIX process (signaling its isolated
+// process group when distinct from the caller's own PGID, or falling back to
+// direct PID SIGTERM -> SIGKILL) when a lease is reclaimed before a terminal's
+// TreeGuard has been committed.
+func terminatePIDFallback(ctx context.Context, pid int, grace time.Duration) (StopSignal, error) {
+	if pid <= 1 || pid == os.Getpid() {
+		return StopSignalNone, fmt.Errorf("%w: pid %d", ErrInvalidPID, pid)
+	}
+	if !IsProcessAlive(pid) {
+		return StopSignalNone, nil
+	}
+
+	if pgid, err := syscall.Getpgid(pid); err == nil && !isProtectedPGID(pgid) {
+		g := &unixPGIDGuard{pgids: map[int]struct{}{pgid: {}}}
+		sig, tErr := g.Terminate(ctx, grace)
+		if !IsProcessAlive(pid) {
+			return sig, tErr
+		}
+	}
+
+	sigUsed := StopSignalNone
+	var firstErr error
+	if grace > 0 {
+		if err := syscall.Kill(pid, syscall.SIGTERM); err == nil {
+			sigUsed = StopSignalTerm
+			if waitSinglePIDGone(ctx, pid, grace) {
+				return sigUsed, nil
+			}
+		} else if !errors.Is(err, syscall.ESRCH) {
+			firstErr = fmt.Errorf("signal pid %d with SIGTERM: %w", pid, err)
+		}
+	}
+	if !IsProcessAlive(pid) {
+		return sigUsed, firstErr
+	}
+	if err := syscall.Kill(pid, syscall.SIGKILL); err == nil {
+		sigUsed = StopSignalKill
+		waitSinglePIDGone(ctx, pid, 250*time.Millisecond)
+	} else if !errors.Is(err, syscall.ESRCH) && firstErr == nil {
+		firstErr = fmt.Errorf("signal pid %d with SIGKILL: %w", pid, err)
+	}
+	return sigUsed, firstErr
+}

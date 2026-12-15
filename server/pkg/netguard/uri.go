@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"path/filepath"
+	"path"
 	"runtime"
 	"strconv"
 	"strings"
@@ -93,6 +93,9 @@ func ValidateFileURI(rawURI string, opts ...FileURIOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if !opt.AllowRemoteHost && (strings.HasPrefix(localPath, "//") || strings.HasPrefix(localPath, `\\`)) {
+		return "", fmt.Errorf("%w: UNC or remote double-slash path %q is forbidden", ErrInvalidFileURI, localPath)
+	}
 	if err := validateDecodedLocalPath(localPath); err != nil {
 		return "", err
 	}
@@ -118,6 +121,13 @@ func assembleFileURIPath(host, decodedPath string, allowRemoteHost bool) (string
 
 	if decodedPath == "" {
 		return "", fmt.Errorf("%w: empty file path", ErrInvalidFileURI)
+	}
+	// Reject UNC / double-slash smuggling under empty or localhost authority
+	// (e.g. file:////attacker/share, file://localhost//attacker/share,
+	// file:///%2fattacker/share) which Windows resolves as remote SMB UNC paths.
+	if strings.HasPrefix(decodedPath, "//") || strings.HasPrefix(decodedPath, `\\`) ||
+		strings.HasPrefix(decodedPath, `/\`) || strings.HasPrefix(decodedPath, `\/`) {
+		return "", fmt.Errorf("%w: UNC or double-slash path %q is forbidden", ErrInvalidFileURI, decodedPath)
 	}
 	// Strip single leading slash before Windows drive letter: /C:/foo -> C:/foo.
 	if len(decodedPath) >= 3 && decodedPath[0] == '/' && isASCIIAlpha(decodedPath[1]) && decodedPath[2] == ':' {
@@ -323,8 +333,11 @@ func ParseElloURI(raw string) (*ElloURI, error) {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidElloURI, raw)
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "ello" || u.RawQuery != "" || u.ForceQuery || u.Host == "" {
+	if err != nil || u.Scheme != "ello" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Host == "" {
 		return nil, fmt.Errorf("%w: malformed structure %q", ErrInvalidElloURI, raw)
+	}
+	if strings.ContainsRune(raw, '#') && u.Fragment == "" {
+		return nil, fmt.Errorf("%w: bare '#' fragment is forbidden in %q", ErrInvalidElloURI, raw)
 	}
 	if !strings.HasPrefix(u.Path, "/") {
 		return nil, fmt.Errorf("%w: missing path in %q", ErrInvalidElloURI, raw)
@@ -524,10 +537,37 @@ func hasNTFSADS(p string) bool {
 
 func containsDoubleEncodedTraversal(s string) bool {
 	lower := strings.ToLower(s)
-	return strings.Contains(lower, "%2e%2e") ||
+	if strings.Contains(lower, "%2e%2e") ||
+		strings.Contains(lower, ".%2e") ||
+		strings.Contains(lower, "%2e.") ||
 		strings.Contains(lower, "%2f") ||
 		strings.Contains(lower, "%5c") ||
-		strings.Contains(lower, "%00")
+		strings.Contains(lower, "%00") {
+		return true
+	}
+	if !strings.ContainsRune(s, '%') {
+		return false
+	}
+	// Inspect each segment across up to 4 simulated percent-decode passes
+	// (without mutating the caller's single-decoded path) to catch mixed,
+	// standalone (%252e), or triple-encoded traversal/separator smuggling.
+	for _, seg := range splitPathSegments(s) {
+		if !strings.ContainsRune(seg, '%') {
+			continue
+		}
+		cur := seg
+		for range 4 {
+			next, err := url.PathUnescape(cur)
+			if err != nil || next == cur {
+				break
+			}
+			cur = next
+			if cur == "." || cur == ".." || strings.ContainsAny(cur, `/\?#`+"\x00") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func splitPathSegments(p string) []string {
@@ -538,15 +578,47 @@ func splitPathSegments(p string) []string {
 	return strings.Split(strings.TrimPrefix(rest, "/"), "/")
 }
 
-func pathWithinAnyRoot(target string, roots []string) bool {
-	tClean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(target)))
+func stripExtendedPrefixForRoot(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) >= 8 && (trimmed[:4] == `\\?\` || trimmed[:4] == `//?/`) {
+		upper := strings.ToUpper(trimmed[4:8])
+		if upper == `UNC\` || upper == `UNC/` {
+			return "//" + trimmed[8:]
+		}
+	}
+	if hasExtendedPrefix(trimmed) {
+		return trimmed[4:]
+	}
+	return trimmed
+}
+
+func normalizePathForRootCompare(raw string) string {
+	s := strings.ReplaceAll(stripExtendedPrefixForRoot(raw), `\`, "/")
+	if s == "" {
+		return ""
+	}
+	isUNC := strings.HasPrefix(s, "//")
+	cleaned := path.Clean(s)
+	if isUNC && !strings.HasPrefix(cleaned, "//") {
+		cleaned = "/" + cleaned
+	}
 	if runtime.GOOS == "windows" {
-		tClean = strings.ToLower(tClean)
+		cleaned = strings.ToLower(cleaned)
+	} else if len(cleaned) >= 2 && isASCIIAlpha(cleaned[0]) && cleaned[1] == ':' {
+		cleaned = strings.ToUpper(cleaned[:1]) + cleaned[1:]
+	}
+	return cleaned
+}
+
+func pathWithinAnyRoot(target string, roots []string) bool {
+	tClean := normalizePathForRootCompare(target)
+	if tClean == "" {
+		return false
 	}
 	for _, root := range roots {
-		rClean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(root)))
-		if runtime.GOOS == "windows" {
-			rClean = strings.ToLower(rClean)
+		rClean := normalizePathForRootCompare(root)
+		if rClean == "" {
+			continue
 		}
 		if tClean == rClean || strings.HasPrefix(tClean, strings.TrimRight(rClean, "/")+"/") {
 			return true

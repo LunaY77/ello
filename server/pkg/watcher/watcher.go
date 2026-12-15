@@ -170,21 +170,28 @@ func New(cfg Config) *FSWatcher {
 // Watch starts watching root recursively and streams normalized, debounced
 // workspace Events until ctx is canceled or Close is called.
 func (w *FSWatcher) Watch(ctx context.Context, root string) (<-chan Event, error) {
-	batches, err := w.WatchBatches(ctx, root)
+	batches, watchCtx, err := w.startWatch(ctx, root, 1)
 	if err != nil {
 		return nil, err
 	}
 	out := make(chan Event, w.cfg.BufferSize)
-	w.wg.Add(1)
 	go func() {
 		defer w.wg.Done()
 		defer close(out)
-		for batch := range batches {
-			for _, ev := range batch.Events {
-				select {
-				case out <- ev:
-				case <-ctx.Done():
+		for {
+			select {
+			case <-watchCtx.Done():
+				return
+			case batch, ok := <-batches:
+				if !ok {
 					return
+				}
+				for _, ev := range batch.Events {
+					select {
+					case out <- ev:
+					case <-watchCtx.Done():
+						return
+					}
 				}
 			}
 		}
@@ -195,18 +202,23 @@ func (w *FSWatcher) Watch(ctx context.Context, root string) (<-chan Event, error
 // WatchBatches starts watching root recursively and emits debounced Batch
 // snapshots until ctx is canceled or Close is called.
 func (w *FSWatcher) WatchBatches(ctx context.Context, root string) (<-chan Batch, error) {
+	batches, _, err := w.startWatch(ctx, root, 0)
+	return batches, err
+}
+
+func (w *FSWatcher) startWatch(ctx context.Context, root string, extraWG int) (<-chan Batch, context.Context, error) {
 	rootReal, err := ValidateRootPath(root)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	backend, err := w.openBackend()
 	if err != nil {
-		return nil, fmt.Errorf("create watcher backend: %w", err)
+		return nil, nil, fmt.Errorf("create watcher backend: %w", err)
 	}
 	if err := w.registerTree(backend, rootReal, rootReal); err != nil {
 		_ = backend.close()
-		return nil, err
+		return nil, nil, err
 	}
 
 	watchCtx, cancel := context.WithCancel(ctx)
@@ -215,15 +227,15 @@ func (w *FSWatcher) WatchBatches(ctx context.Context, root string) (<-chan Batch
 		w.mu.Unlock()
 		cancel()
 		_ = backend.close()
-		return nil, ErrWatcherClosed
+		return nil, nil, ErrWatcherClosed
 	}
 	w.cancels = append(w.cancels, cancel)
+	w.wg.Add(1 + extraWG)
 	w.mu.Unlock()
 
 	out := make(chan Batch, w.cfg.BufferSize)
-	w.wg.Add(1)
 	go w.runLoop(watchCtx, cancel, rootReal, backend, out)
-	return out, nil
+	return out, watchCtx, nil
 }
 
 // Close cancels all active watch loops and blocks until every internal

@@ -239,3 +239,92 @@ func TestSecretRedactorRecursiveAndSpanAttributes(t *testing.T) {
 		t.Fatalf("span tool arguments leaked secret: %q", argsJSON)
 	}
 }
+
+// TestSecretRedactorRFC3986StructuredSpansAndDollarReplacement verifies the
+// SEC-004 regression fixes: RFC 3986 (%20 + %2B) dynamic secret encoding,
+// structured span attributes (map[string]string, []any, []map[string]any),
+// and custom replacement strings containing '$'.
+func TestSecretRedactorRFC3986StructuredSpansAndDollarReplacement(t *testing.T) {
+	// 1. Dynamic secret containing both space and '+' in RFC 3986 & QueryEscape forms.
+	reg := NewInMemorySecretRegistry(16, 4, "my secret+val")
+	r := NewSecretRedactor(WithRegistry(reg))
+	encodedInputs := []string{
+		"https://example.com/?x=my%20secret%2Bval",
+		"https://example.com/?x=my%20secret%2bval",
+		"https://example.com/?x=my+secret%2Bval",
+		"https://example.com/path/my%20secret+val",
+	}
+	for _, in := range encodedInputs {
+		out := r.RedactText(in)
+		if strings.Contains(out, "secret") || !strings.Contains(out, DefaultReplacement) {
+			t.Fatalf("dynamic secret leaked for %q -> %q", in, out)
+		}
+	}
+
+	// 2. SpanAttributeRedactor recursively redacts structured maps and slices.
+	spanRedactor := NewSpanAttributeRedactor(r)
+	structuredCases := []struct {
+		name  string
+		value any
+		leak  []string
+	}{
+		{
+			name:  "map[string]string",
+			value: map[string]string{"api_key": "plain-key-value", "password": "plain-pw-value", "ok": "visible"},
+			leak:  []string{"plain-key-value", "plain-pw-value"},
+		},
+		{
+			name: "[]any containing nested map",
+			value: []any{
+				map[string]any{"password": "plain-pw-value", "secret": "plain-secret-val"},
+				map[string]string{"api_key": "nested-str-map-key"},
+			},
+			leak: []string{"plain-pw-value", "plain-secret-val", "nested-str-map-key"},
+		},
+		{
+			name:  "[]map[string]any",
+			value: []map[string]any{{"password": "slice-map-pw", "safe": "ok"}},
+			leak:  []string{"slice-map-pw"},
+		},
+		{
+			name:  "[]map[string]string",
+			value: []map[string]string{{"client_secret": "slice-strmap-secret"}},
+			leak:  []string{"slice-strmap-secret"},
+		},
+	}
+	for _, tc := range structuredCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := spanRedactor.RedactAttribute("tool.payload", tc.value)
+			if !ok {
+				t.Fatal("expected RedactAttribute ok=true")
+			}
+			gotStr, isStr := got.(string)
+			if !isStr {
+				t.Fatalf("expected JSON string output, got %T (%v)", got, got)
+			}
+			for _, l := range tc.leak {
+				if strings.Contains(gotStr, l) {
+					t.Fatalf("span attribute %s leaked %q in %q", tc.name, l, gotStr)
+				}
+			}
+			if !strings.Contains(gotStr, DefaultReplacement) {
+				t.Fatalf("expected %q in %q", DefaultReplacement, gotStr)
+			}
+		})
+	}
+
+	// 3. Custom replacement containing '$' must not be eaten by regex group expansion.
+	dollarRedactor := NewSecretRedactor(WithRegistry(reg), WithReplacement("$MASK$1"))
+	urlOut := dollarRedactor.RedactText("https://user:pw123@host.local/path?token=tok_abc")
+	if urlOut != "https://user:$MASK$1@host.local/path?token=$MASK$1" {
+		t.Fatalf("dollar replacement mangled URL: got %q", urlOut)
+	}
+	dynOut := dollarRedactor.RedactText("https://example.com/?x=my%20secret%2Bval")
+	if dynOut != "https://example.com/?x=$MASK$1" {
+		t.Fatalf("dollar replacement mangled dynamic secret: got %q", dynOut)
+	}
+	keyOut := dollarRedactor.RedactText("key=sk-proj-abcdefghijklmnopqrstuvwxyz12345")
+	if keyOut != "key=$MASK$1" {
+		t.Fatalf("dollar replacement mangled api key: got %q", keyOut)
+	}
+}
