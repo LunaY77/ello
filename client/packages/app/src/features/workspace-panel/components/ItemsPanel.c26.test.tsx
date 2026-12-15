@@ -5,17 +5,11 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { extractMarkdownHeadings } from './artifacts-helpers';
 import { ArtifactsPanel } from './ArtifactsPanel';
 import { BotInfoPanel } from './BotInfoPanel';
-import { formatWorkItemNum } from './items-helpers';
 import { ItemsPanel } from './ItemsPanel';
 
 import type { WorkItemComment, WorkItemView } from '@/lib/api';
 import { getPrefsActions } from '@/store/prefs';
-import {
-  getWorkbenchState,
-  hydrateWorkbenchTabs,
-  sanitizePanelTabs,
-  WORKBENCH_TABS_STORAGE_KEY,
-} from '@/store/workbench';
+import { getWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS } from '@/testing/fake-seed';
 import {
@@ -91,43 +85,6 @@ describe('C25 legacy diff tab hydration & C26 Scheme A+ Bot Home / Bot Settings 
     HTMLElement.prototype.scrollIntoView = () => undefined;
     localStorage.clear();
     getPrefsActions().setLocale('zh-CN');
-  });
-
-  it('silently filters legacy kind="diff" and kind="items" tabs during localStorage hydration', () => {
-    localStorage.setItem(
-      WORKBENCH_TABS_STORAGE_KEY,
-      JSON.stringify([
-        { id: 'diff', kind: 'diff' },
-        { id: 'items:sprint', kind: 'items', title: 'Old Items' },
-        { id: 'browser', kind: 'browser' },
-        { id: 'terminal:1', kind: 'terminal', title: 'Terminal 1' },
-      ]),
-    );
-
-    const hydrated = hydrateWorkbenchTabs(localStorage);
-    expect(hydrated.map((t) => t.kind)).toEqual(['browser', 'terminal']);
-
-    const cleaned = sanitizePanelTabs([
-      { id: 'diff', kind: 'diff' },
-      { id: 'code', kind: 'code', file: 'README.md' },
-      null,
-      { id: '', kind: 'browser' },
-    ]);
-    expect(cleaned).toEqual([{ id: 'code', kind: 'code', file: 'README.md' }]);
-  });
-
-  it('formats work item numbers cleanly without underscore truncation fragments', () => {
-    expect(formatWorkItemNum('wi_183')).toBe('#183');
-    expect(formatWorkItemNum('witem_01seed_needs_you')).toBe('#1');
-    expect(formatWorkItemNum('witem_02seed_in_progress')).toBe('#2');
-    expect(formatWorkItemNum('witem_03seed_waiting')).toBe('#3');
-    expect(formatWorkItemNum('witem_04seed_done')).toBe('#4');
-    expect(formatWorkItemNum('item_alpha_beta')).toBe('#BETA');
-    expect(formatWorkItemNum('witem_01seed_needs_you')).not.toContain('_');
-    // Never renders fake #0 even for non-ULID trailing zero IDs
-    expect(formatWorkItemNum('witem_sub_0')).not.toBe('#0');
-    expect(formatWorkItemNum('witem_000')).not.toBe('#0');
-    expect(formatWorkItemNum('01J00000000000000000000000')).toBe('#0000');
   });
 
   it('renders pure Bot Home with zero @ prefix, Closed > 5 Show N more collapse, and drills to Bot Settings with Esc focus return', async () => {

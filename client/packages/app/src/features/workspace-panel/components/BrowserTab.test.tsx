@@ -714,8 +714,15 @@ describe('BrowserTab', () => {
     popover.setAttribute('role', 'dialog');
     popover.setAttribute('data-state', 'open');
     popover.setAttribute('data-ello-allow-native-browser', 'true');
-    document.body.appendChild(popover);
-    await new Promise((r) => setTimeout(r, 30));
+    vi.useFakeTimers();
+    try {
+      document.body.appendChild(popover);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
     expect(bridge.setBrowserTabBounds).not.toHaveBeenCalledWith(
       'btab_overlay_guard',
       expect.objectContaining({ visible: false }),

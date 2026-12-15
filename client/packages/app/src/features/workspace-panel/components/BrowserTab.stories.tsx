@@ -241,30 +241,6 @@ export const HeadlessFallback: Story = {
   },
 };
 
-export const DarkMode: Story = {
-  globals: { theme: 'dark' },
-  args: {
-    sessionId: 'sess-main',
-    initialUrl: 'http://localhost:5173/dashboard',
-    modeOverride: 'desktop',
-    initialControlOwner: 'agent',
-    initialControlEpoch: 2,
-    agentActive: true,
-    initialTabs: [
-      {
-        browser_tab_id: 'btab_dark_01',
-        url: 'http://localhost:5173/dashboard',
-        title: 'Dashboard',
-      },
-      {
-        browser_tab_id: 'btab_dark_02',
-        url: 'https://github.com/LunaY77/ello/issues/82',
-        title: 'Issue #82',
-      },
-    ],
-  },
-};
-
 export const WorstCase: Story = {
   args: {
     sessionId: 'sess-main',

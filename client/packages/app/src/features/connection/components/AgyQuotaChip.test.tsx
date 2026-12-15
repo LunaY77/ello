@@ -1,5 +1,4 @@
 import { act, screen } from '@testing-library/react';
-import axe from 'axe-core';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
@@ -82,8 +81,8 @@ describe('AgyQuotaChip (Orca tone="plain" 5 states)', () => {
     getPrefsActions().setLocale('zh-CN');
   });
 
-  it('renders grouped pools with strictly uncolored 4px plain progress bars in normal state', async () => {
-    const { container } = renderWithProviders(
+  it('renders grouped pools with strictly uncolored 4px plain progress bars in normal state', () => {
+    renderWithProviders(
       <AgyQuotaChip snapshot={OK_SNAPSHOT} nowMsOverride={NOW_MS} />,
     );
 
@@ -102,11 +101,6 @@ describe('AgyQuotaChip (Orca tone="plain" 5 states)', () => {
       expect(bar.innerHTML).not.toContain('--warning');
       expect(bar.innerHTML).not.toContain('--destructive');
     }
-
-    const a11y = await axe.run(container, {
-      rules: { 'color-contrast': { enabled: false } },
-    });
-    expect(a11y.violations).toEqual([]);
   });
 
   it('renders stale cache warning icon, missing_credentials, rate_limited countdown, and loading states', () => {

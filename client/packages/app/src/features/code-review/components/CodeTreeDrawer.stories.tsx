@@ -185,23 +185,9 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const DefaultLight: Story = {};
-
-export const DefaultDark: Story = {
-  globals: { theme: 'dark' },
-};
+export const Default: Story = {};
 
 export const WorstCase8LevelDeepTree: Story = {
-  args: {
-    tree: DEEP_EIGHT_LEVEL_TREE,
-    fileStatuses: DEEP_STATUSES,
-    activeFile:
-      'packages/app/src/features/workspace-panel/components/internal/deep-nested/WorkspaceTabBarOverflowMeasurement.tsx',
-  },
-};
-
-export const WorstCase8LevelDeepTreeDark: Story = {
-  globals: { theme: 'dark' },
   args: {
     tree: DEEP_EIGHT_LEVEL_TREE,
     fileStatuses: DEEP_STATUSES,

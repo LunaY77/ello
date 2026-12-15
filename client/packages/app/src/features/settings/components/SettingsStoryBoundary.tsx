@@ -26,7 +26,6 @@ import {
   type NotificationPrefs,
   type SavedConnection,
   type SendKeyMode,
-  type Theme,
   patchPrefsState,
 } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
@@ -51,7 +50,6 @@ interface SettingsStoryProps {
   dialog?: Dialog;
   settingsTab?: SettingsTab;
   sendKeyMode?: SendKeyMode;
-  theme?: Theme;
   notifications?: NotificationPrefs;
   notificationPermission?: NotificationPermission | 'pending';
   /** 需要 `useConnection().boot.kind === 'ready'` 时传入。 */

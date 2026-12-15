@@ -83,19 +83,8 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const Light: Story = {
+export const Default: Story = {
   args: { query: '', worstCase: false },
-};
-
-export const Dark: Story = {
-  args: { query: '', worstCase: false },
-  decorators: [
-    (Story) => (
-      <div className="dark min-h-[360px] bg-background text-foreground">
-        <Story />
-      </div>
-    ),
-  ],
 };
 
 export const WorstCaseAndEmptyGroupHidden: Story = {

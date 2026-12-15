@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PREFS_KEY, sanitizePrefs, WORKBENCH_TABS_STORAGE_KEY } from './prefs';
