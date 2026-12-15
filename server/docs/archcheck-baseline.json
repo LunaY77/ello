@@ -41,11 +41,6 @@
       "count": 1
     },
     {
-      "rule": "handler-map-string-any",
-      "file": "biz/handler/workspacert/terminals.go",
-      "count": 1
-    },
-    {
       "rule": "max-file-lines",
       "file": "biz/handler/realtime/pty_ws.go",
       "count": 686
@@ -59,11 +54,6 @@
       "rule": "max-file-lines",
       "file": "biz/handler/session/sessions.go",
       "count": 563
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/handler/workspace/worktrees.go",
-      "count": 646
     },
     {
       "rule": "max-file-lines",
@@ -342,22 +332,7 @@
     },
     {
       "rule": "no-fake-model-anchor",
-      "file": "biz/handler/harness/harness_service.go",
-      "count": 1
-    },
-    {
-      "rule": "no-fake-model-anchor",
       "file": "biz/handler/session/session_service.go",
-      "count": 1
-    },
-    {
-      "rule": "no-fake-model-anchor",
-      "file": "biz/handler/workspace/workspace_git_service.go",
-      "count": 1
-    },
-    {
-      "rule": "no-fake-model-anchor",
-      "file": "biz/handler/workspacert/workspace_runtime_service.go",
       "count": 1
     },
     {
@@ -437,11 +412,6 @@
     },
     {
       "rule": "no-internal-code-ids",
-      "file": "biz/handler/harness/handler.go",
-      "count": 10
-    },
-    {
-      "rule": "no-internal-code-ids",
       "file": "biz/handler/realtime/pty_ws.go",
       "count": 2
     },
@@ -459,41 +429,6 @@
       "rule": "no-internal-code-ids",
       "file": "biz/handler/session/stream_visuals.go",
       "count": 4
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/handler/workspace/handler.go",
-      "count": 3
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/handler/workspace/projects.go",
-      "count": 14
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/handler/workspace/worktrees.go",
-      "count": 21
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/handler/workspacert/comments.go",
-      "count": 6
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/handler/workspacert/files.go",
-      "count": 8
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/handler/workspacert/handler.go",
-      "count": 4
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/handler/workspacert/terminals.go",
-      "count": 7
     },
     {
       "rule": "no-internal-code-ids",
@@ -642,22 +577,7 @@
     },
     {
       "rule": "no-legacy-handler-glue",
-      "file": "biz/handler/harness/handler.go",
-      "count": 6
-    },
-    {
-      "rule": "no-legacy-handler-glue",
       "file": "biz/handler/session/handler.go",
-      "count": 8
-    },
-    {
-      "rule": "no-legacy-handler-glue",
-      "file": "biz/handler/workspace/handler.go",
-      "count": 7
-    },
-    {
-      "rule": "no-legacy-handler-glue",
-      "file": "biz/handler/workspacert/handler.go",
       "count": 8
     },
     {

@@ -23,7 +23,7 @@ formatters:
       # Temporary Stage 1 exclusions for untouched legacy packages scheduled for Stage 2 cleanup.
       # Remove once Stage 2 reformats and cleans all legacy domains.
       - biz/dal/(adapters|migrations|model)/
-      - biz/handler/(agentbridge|bot|harness|realtime|session|workspace|workspacert)/
+      - biz/handler/(agentbridge|bot|realtime|session)/
       - biz/mw/
       - biz/service/(bot|harness|permission|session|workspace|workspacert)/
       - cmd/(ello-node|gen|paritycheck)/
@@ -151,7 +151,7 @@ linters:
           - contextcheck
       # Temporary Stage 1 exclusion for legacy handler domains scheduled for Stage 2 cleanup.
       # Remove once all 6 handler domains are migrated to biz/pack and routes_gen.go DI.
-      - path: biz/handler/(agentbridge|bot|harness|session|workspace|workspacert)/
+      - path: biz/handler/(agentbridge|bot|session)/
         linters:
           - dupl
           - nilnil

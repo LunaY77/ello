@@ -18,7 +18,7 @@ message WorkspaceEmptyResponse {}
 message ListDirsRequest {
   string path = 1 [(api.query) = "path"];
   bool include_hidden = 2 [(api.query) = "include_hidden"];
-  int32 limit = 3 [(api.query) = "limit"];
+  optional int32 limit = 3 [(api.query) = "limit"];
 }
 
 // DirectoryEntry describes a single subdirectory with Git repository detection.
@@ -72,7 +72,7 @@ message ProjectInfo {
 message ListProjectsRequest {
   bool include_archived = 1 [(api.query) = "include_archived"];
   string cursor = 2 [(api.query) = "cursor"];
-  int32 limit = 3 [(api.query) = "limit"];
+  optional int32 limit = 3 [(api.query) = "limit"];
 }
 
 // ProjectListResponse is returned by GET /v1/projects.
@@ -228,7 +228,7 @@ message ListProjectWorktreesRequest {
   string pid = 1 [(api.path) = "pid"];
   bool hide_bot_workspaces = 2 [(api.query) = "hide_bot_workspaces"];
   string cursor = 3 [(api.query) = "cursor"];
-  int32 limit = 4 [(api.query) = "limit"];
+  optional int32 limit = 4 [(api.query) = "limit"];
 }
 
 // WorktreeListResponse is returned by GET /v1/projects/:pid/worktrees.
@@ -243,7 +243,7 @@ message WorktreeCreateRequest {
   string pid = 1 [(api.path) = "pid"];
   string branch = 2 [(api.body) = "branch"];
   optional string base_branch = 3 [(api.body) = "base_branch"];
-  bool create_branch = 4 [(api.body) = "create_branch"];
+  optional bool create_branch = 4 [(api.body) = "create_branch"];
   bool start_from_remote = 5 [(api.body) = "start_from_remote"];
   repeated string repo_rel_paths = 6 [(api.body) = "repo_rel_paths"];
   optional string display_name = 7 [(api.body) = "display_name"];
@@ -331,7 +331,7 @@ message WorktreeHandoverRequest {
   string wid = 1 [(api.path) = "wid"];
   string target_bot_id = 2 [(api.body) = "target_bot_id"];
   optional string instruction = 3 [(api.body) = "instruction"];
-  string harness_policy = 4 [(api.body) = "harness_policy"];
+  optional string harness_policy = 4 [(api.body) = "harness_policy"];
   optional int32 expected_revision = 5 [(api.body) = "expected_revision"];
 }
 
@@ -448,7 +448,7 @@ message GitStageRequest {
 message GitCommitRequest {
   string wid = 1 [(api.path) = "wid"];
   string message = 2 [(api.body) = "message"];
-  bool strip_agent_coauthors = 3 [(api.body) = "strip_agent_coauthors"];
+  optional bool strip_agent_coauthors = 3 [(api.body) = "strip_agent_coauthors"];
   bool amend = 4 [(api.body) = "amend"];
   bool allow_empty = 5 [(api.body) = "allow_empty"];
   optional string repo_path = 6 [(api.body) = "repo_path"];
@@ -469,9 +469,9 @@ message GitCommitResult {
 message GitMergeRequest {
   string wid = 1 [(api.path) = "wid"];
   string source_branch = 2 [(api.body) = "source_branch"];
-  string strategy = 3 [(api.body) = "strategy"];
+  optional string strategy = 3 [(api.body) = "strategy"];
   optional string message = 4 [(api.body) = "message"];
-  bool strip_agent_coauthors = 5 [(api.body) = "strip_agent_coauthors"];
+  optional bool strip_agent_coauthors = 5 [(api.body) = "strip_agent_coauthors"];
   bool no_ff = 6 [(api.body) = "no_ff"];
   optional string repo_path = 7 [(api.body) = "repo_path"];
 }
@@ -528,7 +528,7 @@ message GitCheckpointResult {
 message GitCheckpointRestoreRequest {
   string wid = 1 [(api.path) = "wid"];
   string checkpoint_ref = 2 [(api.body) = "checkpoint_ref"];
-  bool create_backup = 3 [(api.body) = "create_backup"];
+  optional bool create_backup = 3 [(api.body) = "create_backup"];
   bool clean_untracked = 4 [(api.body) = "clean_untracked"];
   optional string repo_path = 5 [(api.body) = "repo_path"];
 }

@@ -7,3 +7,21 @@ SERVER_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${SERVER_DIR}"
 go run ./cmd/paritycheck
 go run ./cmd/archcheck
+if command -v golangci-lint >/dev/null 2>&1; then
+  FMT_DIFF="$(golangci-lint fmt --diff \
+    ./biz/pack/... \
+    ./biz/app/... \
+    ./cmd/ello-server/... \
+    ./biz/handler/auth/... \
+    ./biz/handler/workspace/... \
+    ./biz/handler/workspacert/... \
+    ./biz/handler/harness/... \
+    ./biz/service/auth/... \
+    ./biz/dal \
+    ./cmd/idlgen/... \
+    ./cmd/archcheck/...)"
+  if [[ -n "${FMT_DIFF}" ]]; then
+    echo "${FMT_DIFF}"
+    exit 1
+  fi
+fi

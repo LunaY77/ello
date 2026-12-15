@@ -16,6 +16,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/network/standard"
 
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
+	wsmodel "github.com/LunaY77/ello/server/biz/model/public/workspace"
 	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -229,5 +230,101 @@ func TestStrictBinderAndPackHelpers(t *testing.T) {
 	code, _ = doReq(http.MethodDelete, "/nocontent", "")
 	if code != http.StatusNoContent {
 		t.Fatalf("nocontent = %d, want 204", code)
+	}
+}
+
+func TestBindOptionalStrictSemantics(t *testing.T) {
+	base := startPackTestServer(t, func(h *server.Hertz) {
+		h.POST("/worktrees/:wid/git/push", func(_ context.Context, c *app.RequestContext) {
+			var req wsmodel.GitPushRequest
+			fields, err := pack.BindOptional(c, &req)
+			if err != nil {
+				pack.Error(c, err)
+				return
+			}
+			pack.OK(c, map[string]any{
+				"wid":        req.GetWid(),
+				"remote":     req.GetRemote(),
+				"has_remote": fields.Has("remote"),
+			})
+		})
+	})
+
+	post := func(path, body string) (int, []byte) {
+		t.Helper()
+		var r io.Reader
+		if body != "" {
+			r = bytes.NewBufferString(body)
+		}
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, base+path, r)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, raw
+	}
+
+	// Empty body, whitespace-only body, and literal null bind path params without requiring JSON body.
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "empty_body", body: ""},
+		{name: "whitespace_body", body: "   \n\t  "},
+		{name: "literal_null", body: "null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, raw := post("/worktrees/wt_42/git/push", tc.body)
+			if code != http.StatusOK || !bytes.Contains(raw, []byte(`"wid":"wt_42"`)) || !bytes.Contains(raw, []byte(`"has_remote":false`)) {
+				t.Fatalf("%s = %d %s", tc.name, code, string(raw))
+			}
+		})
+	}
+
+	// Valid JSON body binds both path and body fields and records top-level presence.
+	code, raw := post("/worktrees/wt_42/git/push", `{"remote":"upstream"}`)
+	if code != http.StatusOK || !bytes.Contains(raw, []byte(`"wid":"wt_42"`)) || !bytes.Contains(raw, []byte(`"remote":"upstream"`)) || !bytes.Contains(raw, []byte(`"has_remote":true`)) {
+		t.Fatalf("valid optional body = %d %s", code, string(raw))
+	}
+
+	// Explicit null field inside object preserves FieldSet presence so handlers can reject blank/null.
+	code, raw = post("/worktrees/wt_42/git/push", `{"remote":null}`)
+	if code != http.StatusOK || !bytes.Contains(raw, []byte(`"has_remote":true`)) || !bytes.Contains(raw, []byte(`"remote":""`)) {
+		t.Fatalf("explicit field null = %d %s", code, string(raw))
+	}
+
+	// Strict rejection invariants: leaked path param (any case), case-variant body key,
+	// unknown field, trailing tokens, and malformed JSON -> 422 VALIDATION_ERROR.
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "leaked_path_exact", body: `{"wid":"evil"}`},
+		{name: "leaked_path_upper", body: `{"WID":"evil"}`},
+		{name: "leaked_path_mixed", body: `{"Wid":"evil"}`},
+		{name: "body_case_variant", body: `{"REMOTE":"origin"}`},
+		{name: "unknown_field", body: `{"extra":true}`},
+		{name: "trailing_tokens", body: `{"remote":"origin"}{"junk":1}`},
+		{name: "malformed_json", body: `{"remote":`},
+		{name: "json_array", body: `["origin"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, b := post("/worktrees/wt_42/git/push", tc.body)
+			if st != http.StatusUnprocessableEntity {
+				t.Fatalf("%s status = %d, want 422 (%s)", tc.name, st, string(b))
+			}
+			var env errno.Envelope
+			if err := json.Unmarshal(b, &env); err != nil || env.Error.Key != errno.ValidationError.Key {
+				t.Fatalf("%s expected VALIDATION_ERROR, got %s", tc.name, string(b))
+			}
+		})
 	}
 }

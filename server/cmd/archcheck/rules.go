@@ -32,7 +32,10 @@ const (
 
 var (
 	migratedDIHandlerPkgs = map[string]bool{
-		"biz/handler/auth": true,
+		"biz/handler/auth":        true,
+		"biz/handler/workspace":   true,
+		"biz/handler/workspacert": true,
+		"biz/handler/harness":     true,
 	}
 
 	legacyGlueNames = map[string]bool{
@@ -151,7 +154,7 @@ func (st *scanState) appendMissingBindFindings() {
 				Rule:   ruleDIMissingBind,
 				File:   pkgDir,
 				Count:  1,
-				Detail: "migrated DI handler package must call pack.Bind, pack.BindPatch, or BindAndValidate",
+				Detail: "migrated DI handler package must call pack.Bind, pack.BindPatch, pack.BindOptional, or BindAndValidate",
 			})
 		}
 	}

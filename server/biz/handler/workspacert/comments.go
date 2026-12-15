@@ -5,166 +5,147 @@ import (
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/cloudwego/hertz/pkg/protocol/consts"
 
-	"github.com/LunaY77/ello/server/biz/mw"
+	wsrtmodel "github.com/LunaY77/ello/server/biz/model/public/workspacert"
+	"github.com/LunaY77/ello/server/biz/pack"
 	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// ListCodeComments handles GET /v1/code-comments (HTTP-046).
+// ListCodeComments handles GET /v1/code-comments.
 func (h *Handler) ListCodeComments(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.comments != nil, "CodeCommentService") {
+	var req wsrtmodel.ListCodeCommentsRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	limit, err := parseIntQuery(c, "limit", wsrt.DefaultCommentsLimit, 1, wsrt.MaxCommentsLimit)
+	limit, err := boundedInt("limit", req.Limit, wsrt.DefaultCommentsLimit, 1, wsrt.MaxCommentsLimit)
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
 	resp, err := h.comments.ListComments(ctx, wsrt.ListCodeCommentsInput{
-		SessionID:  optionalQueryString(c, "session_id"),
-		WorktreeID: optionalQueryString(c, "worktree_id"),
-		ProjectID:  optionalQueryString(c, "project_id"),
-		FilePath:   optionalQueryString(c, "file_path"),
-		Status:     optionalQueryString(c, "status"),
-		Cursor:     string(c.QueryArgs().Peek("cursor")),
+		SessionID:  nonEmptyPtr(req.GetSessionId()),
+		WorktreeID: nonEmptyPtr(req.GetWorktreeId()),
+		ProjectID:  nonEmptyPtr(req.GetProjectId()),
+		FilePath:   nonEmptyPtr(req.GetFilePath()),
+		Status:     nonEmptyPtr(req.GetStatus()),
+		Cursor:     req.GetCursor(),
 		Limit:      limit,
 	})
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, resp)
+	pack.OK(c, resp)
 }
 
-// CreateCodeComment handles POST /v1/code-comments (HTTP-047).
+// CreateCodeComment handles POST /v1/code-comments (HTTP 201 Created).
 func (h *Handler) CreateCodeComment(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.comments != nil, "CodeCommentService") {
-		return
-	}
-	var body struct {
-		SessionID  string  `json:"session_id"`
-		WorktreeID string  `json:"worktree_id"`
-		ProjectID  *string `json:"project_id"`
-		FilePath   string  `json:"file_path"`
-		CommitSHA  *string `json:"commit_sha"`
-		StartLine  int64   `json:"start_line"`
-		EndLine    int64   `json:"end_line"`
-		Side       string  `json:"side"`
-		Body       string  `json:"body"`
-	}
-	raw, err := decodeStrictJSON(c.Request.Body(), &body)
+	var req wsrtmodel.CreateCodeCommentRequest
+	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	if !hasRawField(raw, "session_id") || !hasRawField(raw, "worktree_id") || !hasRawField(raw, "file_path") || !hasRawField(raw, "body") {
-		mw.WriteError(c, errno.ValidationError.WithMessage("session_id, worktree_id, file_path, and body are required."))
+	if !fields.Has("session_id") || !fields.Has("worktree_id") || !fields.Has("file_path") || !fields.Has("body") {
+		pack.Error(c, errno.ValidationError.WithMessage("session_id, worktree_id, file_path, and body are required."))
 		return
 	}
-	if strings.TrimSpace(body.Side) == "" {
-		body.Side = "new"
+	side := req.GetSide()
+	if strings.TrimSpace(side) == "" {
+		side = "new"
 	}
 	resp, err := h.comments.CreateComment(ctx, wsrt.CreateCodeCommentInput{
-		SessionID:  body.SessionID,
-		WorktreeID: body.WorktreeID,
-		ProjectID:  body.ProjectID,
-		FilePath:   body.FilePath,
-		CommitSHA:  body.CommitSHA,
-		StartLine:  body.StartLine,
-		EndLine:    body.EndLine,
-		Side:       body.Side,
-		Body:       body.Body,
+		SessionID:  req.GetSessionId(),
+		WorktreeID: req.GetWorktreeId(),
+		ProjectID:  req.ProjectId,
+		FilePath:   req.GetFilePath(),
+		CommitSHA:  req.CommitSha,
+		StartLine:  req.GetStartLine(),
+		EndLine:    req.GetEndLine(),
+		Side:       side,
+		Body:       req.GetBody(),
 	})
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusCreated, resp)
+	pack.Created(c, resp)
 }
 
-// GetCodeComment handles GET /v1/code-comments/:comment_id (HTTP-049).
+// GetCodeComment handles GET /v1/code-comments/:comment_id.
 func (h *Handler) GetCodeComment(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.comments != nil, "CodeCommentService") {
+	var req wsrtmodel.GetCodeCommentRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	resp, err := h.comments.GetComment(ctx, c.Param("comment_id"))
+	resp, err := h.comments.GetComment(ctx, req.GetCommentId())
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, resp)
+	pack.OK(c, resp)
 }
 
-// UpdateCodeComment handles PATCH /v1/code-comments/:comment_id (HTTP-050).
+// UpdateCodeComment handles PATCH /v1/code-comments/:comment_id.
 func (h *Handler) UpdateCodeComment(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.comments != nil, "CodeCommentService") {
-		return
-	}
-	var body struct {
-		ExpectedRevision int64   `json:"expected_revision"`
-		Body             *string `json:"body"`
-		Status           *string `json:"status"`
-	}
-	raw, err := decodeStrictJSON(c.Request.Body(), &body)
+	var req wsrtmodel.UpdateCodeCommentRequest
+	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	if !hasRawField(raw, "expected_revision") || body.ExpectedRevision < 1 {
-		mw.WriteError(c, errno.ValidationError.WithMessage("expected_revision >= 1 is required."))
+	if !fields.Has("expected_revision") || req.GetExpectedRevision() < 1 {
+		pack.Error(c, errno.ValidationError.WithMessage("expected_revision >= 1 is required."))
 		return
 	}
-	resp, err := h.comments.UpdateComment(ctx, c.Param("comment_id"), wsrt.UpdateCodeCommentInput{
-		ExpectedRevision: body.ExpectedRevision,
-		Body:             body.Body,
-		Status:           body.Status,
+	resp, err := h.comments.UpdateComment(ctx, req.GetCommentId(), wsrt.UpdateCodeCommentInput{
+		ExpectedRevision: req.GetExpectedRevision(),
+		Body:             req.Body,
+		Status:           req.Status,
 	})
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, resp)
+	pack.OK(c, resp)
 }
 
-// DeleteCodeComment handles DELETE /v1/code-comments/:comment_id (HTTP-048).
+// DeleteCodeComment handles DELETE /v1/code-comments/:comment_id (HTTP 204 No Content).
 func (h *Handler) DeleteCodeComment(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.comments != nil, "CodeCommentService") {
+	var req wsrtmodel.DeleteCodeCommentRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	if err := h.comments.DeleteComment(ctx, c.Param("comment_id")); err != nil {
-		mw.WriteError(c, err)
+	if err := h.comments.DeleteComment(ctx, req.GetCommentId()); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	c.Status(consts.StatusNoContent)
+	pack.NoContent(c)
 }
 
-// BatchSendCodeComments handles POST /v1/code-comments/batch-send (HTTP-051).
+// BatchSendCodeComments handles POST /v1/code-comments/batch-send.
 func (h *Handler) BatchSendCodeComments(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.comments != nil, "CodeCommentService") {
-		return
-	}
-	var body struct {
-		CommentIDs []string `json:"comment_ids"`
-		SessionID  *string  `json:"session_id"`
-	}
-	raw, err := decodeStrictJSON(c.Request.Body(), &body)
+	var req wsrtmodel.BatchSendCodeCommentsRequest
+	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	if !hasRawField(raw, "comment_ids") {
-		mw.WriteError(c, errno.ValidationError.WithMessage("comment_ids is required."))
+	if !fields.Has("comment_ids") {
+		pack.Error(c, errno.ValidationError.WithMessage("comment_ids is required."))
 		return
 	}
 	resp, err := h.comments.BatchSendComments(ctx, wsrt.BatchSendCodeCommentsInput{
-		CommentIDs: body.CommentIDs,
-		SessionID:  body.SessionID,
+		CommentIDs: req.GetCommentIds(),
+		SessionID:  req.SessionId,
 	})
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, resp)
+	pack.OK(c, resp)
 }

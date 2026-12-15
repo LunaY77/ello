@@ -79,7 +79,7 @@ jobs:
           working-directory: server
           args: ./...
 
-      - name: Verify Stage 1 Go formatting (gci + gofumpt)
+      - name: Verify migrated Go formatting (gci + gofumpt)
         shell: bash
         run: |
           set -euo pipefail
@@ -89,6 +89,9 @@ jobs:
             ./biz/app/... \
             ./cmd/ello-server/... \
             ./biz/handler/auth/... \
+            ./biz/handler/workspace/... \
+            ./biz/handler/workspacert/... \
+            ./biz/handler/harness/... \
             ./biz/service/auth/... \
             ./biz/dal \
             ./cmd/idlgen/... \

@@ -17,6 +17,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/common/ut"
 
 	harnesshandler "github.com/LunaY77/ello/server/biz/handler/harness"
+	"github.com/LunaY77/ello/server/biz/pack"
 	harnessrouter "github.com/LunaY77/ello/server/biz/router/harness"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
 )
@@ -85,10 +86,8 @@ func setupHarnessTestServer(t *testing.T) *server.Hertz {
 	})
 	t.Cleanup(func() { _ = reg.Close() })
 
-	harnesshandler.ConfigureDefault(harnesshandler.NewHandler(reg))
-	harnessrouter.ConfigureMiddleware(harnessrouter.MiddlewareConfig{})
-	h := server.New()
-	harnessrouter.Register(h)
+	h := server.New(server.WithCustomBinder(pack.NewStrictBinder()))
+	harnessrouter.Register(h, harnesshandler.NewHandler(reg))
 	return h
 }
 

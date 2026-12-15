@@ -58,7 +58,7 @@ message ListCodeCommentsRequest {
   string file_path = 4 [(api.query) = "file_path"];
   string status = 5 [(api.query) = "status"];
   string cursor = 6 [(api.query) = "cursor"];
-  int32 limit = 7 [(api.query) = "limit"];
+  optional int32 limit = 7 [(api.query) = "limit"];
 }
 
 // CodeCommentListResponse returns keyset-paginated code review comments.
@@ -243,9 +243,9 @@ message TreeNodeView {
 message GetWorktreeTreeRequest {
   string worktree_id = 1 [(api.path) = "worktree_id"];
   string path = 2 [(api.query) = "path"];
-  int32 depth = 3 [(api.query) = "depth"];
+  optional int32 depth = 3 [(api.query) = "depth"];
   bool include_ignored = 4 [(api.query) = "include_ignored"];
-  int32 max_entries = 5 [(api.query) = "max_entries"];
+  optional int32 max_entries = 5 [(api.query) = "max_entries"];
 }
 
 // TreeResponse returns a lazy-loaded worktree directory tree.
@@ -282,7 +282,7 @@ message SearchWorktreeRequest {
   string q = 3 [(api.query) = "q"];
   bool case_sensitive = 4 [(api.query) = "case_sensitive"];
   bool whole_word = 5 [(api.query) = "whole_word"];
-  int32 limit = 6 [(api.query) = "limit"];
+  optional int32 limit = 6 [(api.query) = "limit"];
 }
 
 // SearchResponse returns worktree search matches and engine metadata.
@@ -318,7 +318,7 @@ message CreateWorktreeFileRequest {
   string worktree_id = 1 [(api.path) = "worktree_id"];
   string path = 2 [(api.body) = "path"];
   string content = 3 [(api.body) = "content"];
-  bool create_parents = 4 [(api.body) = "create_parents"];
+  optional bool create_parents = 4 [(api.body) = "create_parents"];
 }
 
 // FileContentResponse returns file content, language, binary flag, and strong ETag.
@@ -336,7 +336,7 @@ message FileContentResponse {
 message CreateWorktreeDirRequest {
   string worktree_id = 1 [(api.path) = "worktree_id"];
   string path = 2 [(api.body) = "path"];
-  bool parents = 3 [(api.body) = "parents"];
+  optional bool parents = 3 [(api.body) = "parents"];
 }
 
 // DirectoryCreateResponse confirms sandboxed directory creation.
