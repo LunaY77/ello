@@ -1,0 +1,239 @@
+package bot
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// AttachmentStore serves work-item attachments (including video .mp4 streams
+// for mobile playback) strictly through Go 1.25 os.OpenRoot with full HTTP
+// Range: bytes=start-end (200 / 206 / 416) support and zero symlink/junction escape.
+type AttachmentStore struct {
+	sandbox *rootSandbox
+}
+
+// NewAttachmentStore constructs an AttachmentStore rooted at baseDir.
+func NewAttachmentStore(baseDir string) (*AttachmentStore, error) {
+	sandbox, err := newRootSandbox(baseDir)
+	if err != nil {
+		return nil, err
+	}
+	return &AttachmentStore{sandbox: sandbox}, nil
+}
+
+// AttachmentRangeResult holds HTTP response metadata and a bounded streaming
+// body for a single attachment Range request. Callers must always Close Body
+// when non-nil.
+type AttachmentRangeResult struct {
+	StatusCode    int
+	ContentType   string
+	AcceptRanges  string
+	ContentRange  string
+	ETag          string
+	TotalSize     int64
+	Start         int64
+	End           int64
+	ContentLength int64
+	Body          io.ReadCloser
+}
+
+// Close closes the underlying Body reader if present.
+func (r *AttachmentRangeResult) Close() error {
+	if r == nil || r.Body == nil {
+		return nil
+	}
+	return r.Body.Close()
+}
+
+type boundedRootFileReader struct {
+	root *os.Root
+	file *os.File
+	r    io.Reader
+}
+
+func (b *boundedRootFileReader) Read(p []byte) (int, error) {
+	return b.r.Read(p)
+}
+
+// Close releases both the underlying file handle and its owning os.Root.
+func (b *boundedRootFileReader) Close() error {
+	var firstErr error
+	if b.file != nil {
+		if err := b.file.Close(); err != nil {
+			firstErr = err
+		}
+	}
+	if b.root != nil {
+		if err := b.root.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+// OpenRange opens relPath inside the attachment os.Root sandbox and resolves an
+// optional RFC 9110 Range header ("bytes=start-end", "bytes=start-", "bytes=-suffix").
+//   - No Range header -> 200 OK streaming full file.
+//   - Valid byte range -> 206 Partial Content with Content-Range: bytes start-end/total.
+//   - Unsatisfiable or malformed Range -> 416 Range Not Satisfiable with Content-Range: bytes */total.
+func (s *AttachmentStore) OpenRange(ctx context.Context, relPath, rangeHeader string) (*AttachmentRangeResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	root, file, fi, err := s.sandbox.openRegularFileForRange(relPath)
+	if err != nil {
+		return nil, err
+	}
+
+	totalSize := fi.Size()
+	contentType := detectAttachmentContentType(relPath)
+	etag := computeAttachmentETag(relPath, totalSize, fi.ModTime().UnixNano())
+
+	trimmedRange := strings.TrimSpace(rangeHeader)
+	if trimmedRange == "" {
+		return &AttachmentRangeResult{
+			StatusCode:    http.StatusOK,
+			ContentType:   contentType,
+			AcceptRanges:  "bytes",
+			ETag:          etag,
+			TotalSize:     totalSize,
+			Start:         0,
+			End:           max(int64(0), totalSize-1),
+			ContentLength: totalSize,
+			Body: &boundedRootFileReader{
+				root: root,
+				file: file,
+				r:    file,
+			},
+		}, nil
+	}
+
+	start, end, ok := parseSingleByteRange(trimmedRange, totalSize)
+	if !ok {
+		_ = file.Close()
+		_ = root.Close()
+		return &AttachmentRangeResult{
+			StatusCode:   http.StatusRequestedRangeNotSatisfiable,
+			ContentType:  contentType,
+			AcceptRanges: "bytes",
+			ContentRange: fmt.Sprintf("bytes */%d", totalSize),
+			ETag:         etag,
+			TotalSize:    totalSize,
+		}, nil
+	}
+
+	if _, err := file.Seek(start, io.SeekStart); err != nil {
+		_ = file.Close()
+		_ = root.Close()
+		return nil, fmt.Errorf("seek attachment %q to %d: %w", relPath, start, err)
+	}
+	length := end - start + 1
+	return &AttachmentRangeResult{
+		StatusCode:    http.StatusPartialContent,
+		ContentType:   contentType,
+		AcceptRanges:  "bytes",
+		ContentRange:  fmt.Sprintf("bytes %d-%d/%d", start, end, totalSize),
+		ETag:          etag,
+		TotalSize:     totalSize,
+		Start:         start,
+		End:           end,
+		ContentLength: length,
+		Body: &boundedRootFileReader{
+			root: root,
+			file: file,
+			r:    io.LimitReader(file, length),
+		},
+	}, nil
+}
+
+// parseSingleByteRange parses RFC 9110 single byte-range specifications.
+func parseSingleByteRange(header string, totalSize int64) (start, end int64, ok bool) {
+	if totalSize <= 0 {
+		return 0, 0, false
+	}
+	if len(header) < 6 || !strings.EqualFold(header[:6], "bytes=") {
+		return 0, 0, false
+	}
+	spec := strings.TrimSpace(header[6:])
+	if spec == "" || strings.ContainsRune(spec, ',') {
+		return 0, 0, false
+	}
+	startStr, endStr, found := strings.Cut(spec, "-")
+	if !found {
+		return 0, 0, false
+	}
+	startStr = strings.TrimSpace(startStr)
+	endStr = strings.TrimSpace(endStr)
+
+	if startStr == "" {
+		// Suffix range: bytes=-N (last N bytes).
+		suffixLen, err := strconv.ParseInt(endStr, 10, 64)
+		if err != nil || suffixLen <= 0 {
+			return 0, 0, false
+		}
+		if suffixLen >= totalSize {
+			return 0, totalSize - 1, true
+		}
+		return totalSize - suffixLen, totalSize - 1, true
+	}
+
+	parsedStart, err := strconv.ParseInt(startStr, 10, 64)
+	if err != nil || parsedStart < 0 || parsedStart >= totalSize {
+		return 0, 0, false
+	}
+	if endStr == "" {
+		return parsedStart, totalSize - 1, true
+	}
+	parsedEnd, err := strconv.ParseInt(endStr, 10, 64)
+	if err != nil || parsedEnd < parsedStart {
+		return 0, 0, false
+	}
+	if parsedEnd >= totalSize {
+		parsedEnd = totalSize - 1
+	}
+	return parsedStart, parsedEnd, true
+}
+
+func detectAttachmentContentType(relPath string) string {
+	ext := strings.ToLower(filepath.Ext(relPath))
+	switch ext {
+	case ".mp4", ".m4v":
+		return "video/mp4"
+	case ".webm":
+		return "video/webm"
+	case ".mov":
+		return "video/quicktime"
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	case ".pdf":
+		return "application/pdf"
+	case ".txt", ".log", ".md":
+		return "text/plain; charset=utf-8"
+	case ".json":
+		return "application/json"
+	}
+	if detected := mime.TypeByExtension(ext); detected != "" {
+		return detected
+	}
+	return "application/octet-stream"
+}
+
+func computeAttachmentETag(relPath string, size, mtimeNano int64) string {
+	h := sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%d", relPath, size, mtimeNano)))
+	return fmt.Sprintf(`"%s"`, hex.EncodeToString(h[:])[:16])
+}
