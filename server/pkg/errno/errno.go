@@ -3,8 +3,9 @@
 package errno
 
 import (
+	"errors"
 	"fmt"
-	"net/http"
+	"strconv"
 )
 
 // ErrNo represents a structured domain error that maps cleanly to an HTTP
@@ -84,22 +85,42 @@ func (e ErrNo) ToEnvelope() Envelope {
 	return Envelope{Error: e}
 }
 
-// Core control-plane sentinel error codes aligned with legacy core/errors.py.
-var (
-	InvalidRequest      = New(40001, "INVALID_REQUEST", http.StatusBadRequest, false, "Invalid request.")
-	ValidationError     = New(42201, "VALIDATION_ERROR", http.StatusUnprocessableEntity, false, "Request validation failed.")
-	Unauthorized        = New(40101, "UNAUTHORIZED", http.StatusUnauthorized, false, "Unauthorized.")
-	MissingAuth         = New(40102, "MISSING_AUTH", http.StatusUnauthorized, false, "Missing authentication credentials.")
-	PairingCodeInvalid  = New(40103, "PAIRING_CODE_INVALID", http.StatusUnauthorized, false, "Pairing code is invalid or expired.")
-	Forbidden           = New(40301, "FORBIDDEN", http.StatusForbidden, false, "Operation is forbidden.")
-	HardBlockedL3       = New(40302, "HARD_BLOCKED_L3", http.StatusForbidden, false, "Operation is hard-blocked by L3 security guardrail.")
-	ResourceNotFound    = New(40401, "RESOURCE_NOT_FOUND", http.StatusNotFound, false, "Requested resource was not found.")
-	Conflict            = New(40901, "CONFLICT", http.StatusConflict, false, "Resource state conflict.")
-	RevisionConflict    = New(40902, "REVISION_CONFLICT", http.StatusConflict, true, "Resource was modified concurrently; refresh and retry.")
-	IdempotencyConflict = New(40903, "IDEMPOTENCY_CONFLICT", http.StatusConflict, false, "Idempotency-Key was reused with conflicting parameters.")
-	PayloadTooLarge     = New(41301, "PAYLOAD_TOO_LARGE", http.StatusRequestEntityTooLarge, false, "Request payload exceeds allowed limit.")
-	RateLimited         = New(42901, "RATE_LIMITED", http.StatusTooManyRequests, true, "Too many requests; retry later.")
-	ServiceUnavailable  = New(50301, "SERVICE_UNAVAILABLE", http.StatusServiceUnavailable, true, "Service is temporarily unavailable.")
-	ServerDraining      = New(50302, "SERVER_DRAINING", http.StatusServiceUnavailable, true, "Server is draining and not accepting new work.")
-	InternalError       = New(50001, "INTERNAL_ERROR", http.StatusInternalServerError, false, "Internal server error.")
-)
+// RetryAfterHeader computes an HTTP Retry-After header value in whole seconds
+// when e is a rate-limit error carrying retry_after_ms or retry_after_seconds
+// in Details. It returns ("", false) when no retry hint is present.
+func (e ErrNo) RetryAfterHeader() (string, bool) {
+	if e.Key != RateLimited.Key || len(e.Details) == 0 {
+		return "", false
+	}
+	if rawMS, ok := e.Details["retry_after_ms"]; ok {
+		if ms, err := strconv.ParseInt(rawMS, 10, 64); err == nil {
+			sec := (ms + 999) / 1000
+			if sec < 1 {
+				sec = 1
+			}
+			return strconv.FormatInt(sec, 10), true
+		}
+	}
+	if rawSec, ok := e.Details["retry_after_seconds"]; ok {
+		if sec, err := strconv.ParseInt(rawSec, 10, 64); err == nil {
+			if sec < 1 {
+				sec = 1
+			}
+			return strconv.FormatInt(sec, 10), true
+		}
+	}
+	return "", false
+}
+
+// FromError extracts a structured ErrNo from err. Unknown errors map to
+// InternalError without leaking underlying messages or stack details.
+func FromError(err error) ErrNo {
+	if err == nil {
+		return InternalError
+	}
+	var target ErrNo
+	if errors.As(err, &target) {
+		return target
+	}
+	return InternalError
+}

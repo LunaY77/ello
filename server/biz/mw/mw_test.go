@@ -1,0 +1,469 @@
+package mw_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/cloudwego/hertz/pkg/app"
+	"github.com/cloudwego/hertz/pkg/app/server"
+	"github.com/cloudwego/hertz/pkg/common/ut"
+	"github.com/cloudwego/hertz/pkg/network"
+	"github.com/cloudwego/hertz/pkg/network/standard"
+	"github.com/cloudwego/hertz/pkg/protocol/consts"
+
+	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+type fakePeerClassifier struct {
+	allow  bool
+	reason string
+	seen   []netip.Addr
+}
+
+func (f *fakePeerClassifier) IsAllowedPeer(_ context.Context, addr netip.Addr) (bool, string) {
+	f.seen = append(f.seen, addr)
+	return f.allow, f.reason
+}
+
+type fakeVerifier struct {
+	bearer map[string]*mw.Principal
+	ticket map[string]*mw.Principal
+	err    error
+}
+
+func (f *fakeVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*mw.Principal, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.bearer[rawToken], nil
+}
+
+func (f *fakeVerifier) VerifyStreamTicket(_ context.Context, ticket, channel string) (*mw.Principal, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.ticket[channel+":"+ticket], nil
+}
+
+type fakeDrainChecker struct {
+	draining bool
+}
+
+func (f fakeDrainChecker) IsDraining() bool { return f.draining }
+
+func decodeErrEnvelope(t *testing.T, body []byte) errno.Envelope {
+	t.Helper()
+	var env errno.Envelope
+	if err := json.Unmarshal(body, &env); err != nil {
+		t.Fatalf("unmarshal error envelope %q: %v", string(body), err)
+	}
+	return env
+}
+
+func TestRequestIDRecoveryAndOTelTracing(t *testing.T) {
+	tracerOpt, traceMw := mw.NewOTelTracing()
+	var capturedPanic any
+	h := server.New(tracerOpt, server.WithTransport(standard.NewTransporter))
+	h.Use(
+		mw.RecoveryWithHook(func(_ context.Context, _ *app.RequestContext, r any, _ []byte) {
+			capturedPanic = r
+		}),
+		mw.RequestID(),
+		traceMw,
+	)
+	h.GET("/ok", func(_ context.Context, c *app.RequestContext) {
+		c.JSON(consts.StatusOK, map[string]string{"req_id": mw.RequestIDFromRequest(c)})
+	})
+	h.GET("/panic", func(_ context.Context, _ *app.RequestContext) {
+		panic("super-secret-api-token-leaked-in-panic")
+	})
+
+	// 1. Auto-generated request ID.
+	w1 := ut.PerformRequest(h.Engine, consts.MethodGet, "/ok", nil)
+	if w1.Code != http.StatusOK {
+		t.Fatalf("GET /ok status = %d, want 200", w1.Code)
+	}
+	if got := w1.Header().Get("X-Request-ID"); !strings.HasPrefix(got, "req_") {
+		t.Fatalf("expected auto-generated req_ X-Request-ID, got %q", got)
+	}
+
+	// 2. Preserves valid caller request ID, rejects CR/LF injection.
+	w2 := ut.PerformRequest(h.Engine, consts.MethodGet, "/ok", nil, ut.Header{Key: "X-Request-ID", Value: "caller-123"})
+	if got := w2.Header().Get("X-Request-ID"); got != "caller-123" {
+		t.Fatalf("expected preserved X-Request-ID caller-123, got %q", got)
+	}
+	w3 := ut.PerformRequest(h.Engine, consts.MethodGet, "/ok", nil, ut.Header{Key: "X-Request-ID", Value: "bad\r\nX-Injected: 1"})
+	if got := w3.Header().Get("X-Request-ID"); !strings.HasPrefix(got, "req_") {
+		t.Fatalf("expected control-char X-Request-ID to be replaced, got %q", got)
+	}
+
+	// 3. Recovery catches panic -> 500 INTERNAL_ERROR without leaking panic string.
+	w4 := ut.PerformRequest(h.Engine, consts.MethodGet, "/panic", nil)
+	if w4.Code != http.StatusInternalServerError {
+		t.Fatalf("GET /panic status = %d, want 500", w4.Code)
+	}
+	if strings.Contains(w4.Body.String(), "super-secret") {
+		t.Fatalf("panic payload leaked into response body: %s", w4.Body.String())
+	}
+	env := decodeErrEnvelope(t, w4.Body.Bytes())
+	if env.Error.Key != errno.InternalError.Key {
+		t.Fatalf("panic error code = %q, want INTERNAL_ERROR", env.Error.Key)
+	}
+	if capturedPanic != "super-secret-api-token-leaked-in-panic" {
+		t.Fatalf("expected onPanic hook to capture panic, got %v", capturedPanic)
+	}
+}
+
+func TestNetworkBoundaryStrictPeerClassification(t *testing.T) {
+	defaultClassifier := mw.DefaultPeerClassifier{AllowPublic: false, RefusePublic: true}
+
+	allowedIPs := []string{
+		"127.0.0.1",
+		"::1",
+		"10.0.0.5",
+		"172.16.4.8",
+		"192.168.1.99",
+		"169.254.10.20",
+		"100.64.0.1",
+		"100.127.255.254",
+		"::ffff:100.84.12.9",
+		"fd7a:115c:a1e0::1",
+		"fe80::1",
+	}
+	for _, raw := range allowedIPs {
+		addr := netip.MustParseAddr(raw)
+		if ok, _ := defaultClassifier.IsAllowedPeer(context.Background(), addr); !ok {
+			t.Fatalf("expected %s to be allowed by DefaultPeerClassifier", raw)
+		}
+	}
+
+	deniedIPs := []string{"8.8.8.8", "1.1.1.1", "100.128.0.1", "2001:4860:4860::8888", "::ffff:8.8.8.8"}
+	for _, raw := range deniedIPs {
+		addr := netip.MustParseAddr(raw)
+		if ok, _ := defaultClassifier.IsAllowedPeer(context.Background(), addr); ok {
+			t.Fatalf("expected public IP %s to be denied by DefaultPeerClassifier", raw)
+		}
+	}
+
+	// RefusePublic overrides AllowPublic.
+	refuseWins := mw.DefaultPeerClassifier{AllowPublic: true, RefusePublic: true}
+	if ok, _ := refuseWins.IsAllowedPeer(context.Background(), netip.MustParseAddr("8.8.8.8")); ok {
+		t.Fatal("RefusePublic=true must override AllowPublic=true")
+	}
+
+	// End-to-end middleware test: spoofed X-Forwarded-For cannot bypass real TCP peer IP.
+	classifier := &fakePeerClassifier{allow: false, reason: "tailscale_whois_denied"}
+	rc := app.NewContext(0)
+	rc.Request.SetMethod(consts.MethodGet)
+	rc.Request.SetRequestURI("/v1/health")
+	rc.Request.Header.Set("X-Forwarded-For", "127.0.0.1")
+	rc.SetClientIPFunc(func(*app.RequestContext) string { return "127.0.0.1" })
+	// Inject a real public peer via mock RemoteAddr on RequestContext? Hertz's
+	// RequestContext exposes RemoteAddr() backed by conn; verify via fake conn.
+	rc.SetConn(fakeNetConn{remote: &net.TCPAddr{IP: net.ParseIP("8.8.8.8"), Port: 54321}})
+
+	handler := mw.NetworkBoundary(classifier)
+	handler(context.Background(), rc)
+	if rc.Response.StatusCode() != http.StatusForbidden {
+		t.Fatalf("NetworkBoundary status = %d, want 403", rc.Response.StatusCode())
+	}
+	if len(classifier.seen) != 1 || classifier.seen[0].String() != "8.8.8.8" {
+		t.Fatalf("expected classifier to inspect real peer 8.8.8.8, got %v", classifier.seen)
+	}
+	env := decodeErrEnvelope(t, rc.Response.Body())
+	if env.Error.Key != errno.Forbidden.Key || env.Error.Details["reason"] != "tailscale_whois_denied" {
+		t.Fatalf("unexpected NetworkBoundary error envelope: %+v", env)
+	}
+
+	// Unix socket peer is treated as local IPC and always allowed.
+	unixRC := app.NewContext(0)
+	unixRC.SetConn(fakeNetConn{remote: &net.UnixAddr{Name: "/tmp/ello.sock", Net: "unix"}})
+	called := false
+	unixRC.SetHandlers([]app.HandlerFunc{
+		mw.NetworkBoundary(classifier),
+		func(_ context.Context, c *app.RequestContext) {
+			called = true
+			c.SetStatusCode(http.StatusOK)
+		},
+	})
+	unixRC.Next(context.Background())
+	if !called || unixRC.Response.StatusCode() != http.StatusOK {
+		t.Fatalf("expected Unix socket peer to pass NetworkBoundary, called=%v status=%d", called, unixRC.Response.StatusCode())
+	}
+}
+
+func TestBodyLimitDefault25MBAndRoute50MBOverride(t *testing.T) {
+	// Use small scaled ceilings in unit test AND verify exact 25MB/50MB constants.
+	if mw.DefaultMaxBodyBytes != 25*1024*1024 {
+		t.Fatalf("DefaultMaxBodyBytes = %d, want 25MiB", mw.DefaultMaxBodyBytes)
+	}
+	if mw.ArtifactUploadMaxBodyBytes != 50*1024*1024 {
+		t.Fatalf("ArtifactUploadMaxBodyBytes = %d, want 50MiB", mw.ArtifactUploadMaxBodyBytes)
+	}
+
+	h := server.New(server.WithTransport(standard.NewTransporter))
+	h.Use(mw.BodyLimit(mw.BodyLimitConfig{
+		DefaultMaxBytes: 1024, // 1KB default for fast test
+		RouteOverrides: []mw.RouteBodyLimit{
+			{
+				Method:     consts.MethodPost,
+				PathPrefix: "/v1/artifacts/upload",
+				MaxBytes:   4096, // 4KB override representing 50MB route
+			},
+		},
+	}))
+	h.POST("/v1/normal", func(_ context.Context, c *app.RequestContext) {
+		c.JSON(consts.StatusOK, map[string]int{"size": len(c.Request.Body())})
+	})
+	h.POST("/v1/artifacts/upload", func(_ context.Context, c *app.RequestContext) {
+		c.JSON(consts.StatusOK, map[string]int{"size": len(c.Request.Body())})
+	})
+
+	// 2KB payload rejected on default route with 413 PAYLOAD_TOO_LARGE.
+	payload2KB := bytes.Repeat([]byte("x"), 2048)
+	wDenied := ut.PerformRequest(h.Engine, consts.MethodPost, "/v1/normal", &ut.Body{Body: bytes.NewReader(payload2KB), Len: len(payload2KB)})
+	if wDenied.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("POST /v1/normal 2KB status = %d, want 413", wDenied.Code)
+	}
+	if env := decodeErrEnvelope(t, wDenied.Body.Bytes()); env.Error.Key != errno.PayloadTooLarge.Key {
+		t.Fatalf("expected PAYLOAD_TOO_LARGE, got %+v", env)
+	}
+
+	// Same 2KB payload accepted on route-level overridden upload path.
+	wAllowed := ut.PerformRequest(h.Engine, consts.MethodPost, "/v1/artifacts/upload", &ut.Body{Body: bytes.NewReader(payload2KB), Len: len(payload2KB)})
+	if wAllowed.Code != http.StatusOK {
+		t.Fatalf("POST /v1/artifacts/upload 2KB status = %d, want 200", wAllowed.Code)
+	}
+
+	// 5KB payload rejected even on overridden upload path.
+	payload5KB := bytes.Repeat([]byte("y"), 5120)
+	wTooBig := ut.PerformRequest(h.Engine, consts.MethodPost, "/v1/artifacts/upload", &ut.Body{Body: bytes.NewReader(payload5KB), Len: len(payload5KB)})
+	if wTooBig.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("POST /v1/artifacts/upload 5KB status = %d, want 413", wTooBig.Code)
+	}
+
+	// Production 25MB/50MB Content-Length header enforcement without allocating 50MB buffers.
+	prodMW := mw.BodyLimit(mw.BodyLimitConfig{
+		DefaultMaxBytes: mw.DefaultMaxBodyBytes,
+		RouteOverrides: []mw.RouteBodyLimit{
+			{Method: consts.MethodPost, Path: "/v1/artifacts/upload", MaxBytes: mw.ArtifactUploadMaxBodyBytes},
+		},
+	})
+	rc26MB := app.NewContext(0)
+	rc26MB.Request.SetMethod(consts.MethodPost)
+	rc26MB.Request.SetRequestURI("/v1/pairing/codes")
+	rc26MB.Request.Header.Set("Content-Length", "27262976") // 26 MiB
+	prodMW(context.Background(), rc26MB)
+	if rc26MB.Response.StatusCode() != http.StatusRequestEntityTooLarge {
+		t.Fatalf("26MiB on default route status = %d, want 413", rc26MB.Response.StatusCode())
+	}
+
+	rc40MB := app.NewContext(0)
+	rc40MB.Request.SetMethod(consts.MethodPost)
+	rc40MB.Request.SetRequestURI("/v1/artifacts/upload")
+	rc40MB.Request.Header.Set("Content-Length", "41943040") // 40 MiB
+	passed := false
+	rc40MB.SetHandlers([]app.HandlerFunc{
+		prodMW,
+		func(_ context.Context, c *app.RequestContext) {
+			passed = true
+			c.SetStatusCode(http.StatusOK)
+		},
+	})
+	rc40MB.Next(context.Background())
+	if !passed {
+		t.Fatalf("40MiB on 50MiB-overridden route was unexpectedly blocked (status=%d)", rc40MB.Response.StatusCode())
+	}
+
+	rc51MB := app.NewContext(0)
+	rc51MB.Request.SetMethod(consts.MethodPost)
+	rc51MB.Request.SetRequestURI("/v1/artifacts/upload")
+	rc51MB.Request.Header.Set("Content-Length", "53477376") // 51 MiB
+	prodMW(context.Background(), rc51MB)
+	if rc51MB.Response.StatusCode() != http.StatusRequestEntityTooLarge {
+		t.Fatalf("51MiB on 50MiB-overridden route status = %d, want 413", rc51MB.Response.StatusCode())
+	}
+}
+
+func TestIdempotencyCanonicalReplayAndConflict(t *testing.T) {
+	store := mw.NewMemoryIdempotencyStore()
+	var executions atomic.Int32
+
+	h := server.New(server.WithTransport(standard.NewTransporter))
+	h.Use(mw.Idempotency(store))
+	h.POST("/v1/items", func(_ context.Context, c *app.RequestContext) {
+		n := executions.Add(1)
+		c.JSON(consts.StatusCreated, map[string]int32{"seq": n})
+	})
+	h.POST("/v1/other", func(_ context.Context, c *app.RequestContext) {
+		c.JSON(consts.StatusCreated, map[string]string{"ok": "other"})
+	})
+
+	body1 := `{"b": 2, "a": 1}`
+	body2CanonicalSame := `{"a":1,"b":2}`
+	body3Different := `{"a":1,"b":999}`
+
+	// 1. Initial call executes handler.
+	w1 := ut.PerformRequest(h.Engine, consts.MethodPost, "/v1/items",
+		&ut.Body{Body: strings.NewReader(body1), Len: len(body1)},
+		ut.Header{Key: mw.IdempotencyKeyHeader, Value: "idem-001"},
+	)
+	if w1.Code != http.StatusCreated || executions.Load() != 1 {
+		t.Fatalf("first call status=%d execs=%d, want 201 and 1", w1.Code, executions.Load())
+	}
+
+	// 2. Reordered JSON with same Idempotency-Key replays cached response without re-running handler.
+	w2 := ut.PerformRequest(h.Engine, consts.MethodPost, "/v1/items",
+		&ut.Body{Body: strings.NewReader(body2CanonicalSame), Len: len(body2CanonicalSame)},
+		ut.Header{Key: mw.IdempotencyKeyHeader, Value: "idem-001"},
+	)
+	if w2.Code != http.StatusCreated || executions.Load() != 1 {
+		t.Fatalf("replay status=%d execs=%d, want 201 and 1", w2.Code, executions.Load())
+	}
+	if w2.Header().Get(mw.IdempotencyReplayHeader) != "true" {
+		t.Fatalf("expected X-Idempotent-Replay: true, got %q", w2.Header().Get(mw.IdempotencyReplayHeader))
+	}
+	if w2.Body.String() != w1.Body.String() {
+		t.Fatalf("replayed body %q != original %q", w2.Body.String(), w1.Body.String())
+	}
+
+	// 3. Reusing key with different payload returns 409 IDEMPOTENCY_CONFLICT.
+	w3 := ut.PerformRequest(h.Engine, consts.MethodPost, "/v1/items",
+		&ut.Body{Body: strings.NewReader(body3Different), Len: len(body3Different)},
+		ut.Header{Key: mw.IdempotencyKeyHeader, Value: "idem-001"},
+	)
+	if w3.Code != http.StatusConflict {
+		t.Fatalf("different body conflict status=%d, want 409", w3.Code)
+	}
+	if env := decodeErrEnvelope(t, w3.Body.Bytes()); env.Error.Key != errno.IdempotencyConflict.Key {
+		t.Fatalf("expected IDEMPOTENCY_CONFLICT, got %+v", env)
+	}
+
+	// 4. Reusing key on a different route returns 409 IDEMPOTENCY_CONFLICT.
+	w4 := ut.PerformRequest(h.Engine, consts.MethodPost, "/v1/other",
+		&ut.Body{Body: strings.NewReader(body1), Len: len(body1)},
+		ut.Header{Key: mw.IdempotencyKeyHeader, Value: "idem-001"},
+	)
+	if w4.Code != http.StatusConflict {
+		t.Fatalf("different route conflict status=%d, want 409", w4.Code)
+	}
+}
+
+func TestAuthAndRoleHardIsolation(t *testing.T) {
+	verifier := &fakeVerifier{
+		bearer: map[string]*mw.Principal{
+			"tok-admin":  mw.LocalAdminPrincipal(),
+			"tok-mobile": {Kind: "device", DeviceID: "dev_mobile", Role: mw.RoleUIClient, Scopes: []string{"api:read", "api:write"}},
+			"tok-node":   {Kind: "device", DeviceID: "dev_node", Role: mw.RoleExecutionNode, Scopes: []string{"host:bridge"}},
+		},
+		ticket: map[string]*mw.Principal{
+			"events:stk-mobile": {Kind: "device", DeviceID: "dev_mobile", Role: mw.RoleUIClient},
+		},
+	}
+
+	h := server.New(server.WithTransport(standard.NewTransporter))
+	h.GET("/v1/admin-only",
+		mw.Auth(verifier),
+		mw.RequireRole(mw.RoleLocalAdmin),
+		func(ctx context.Context, c *app.RequestContext) {
+			p, _ := mw.PrincipalFromContext(ctx)
+			c.JSON(consts.StatusOK, map[string]string{"role": string(p.Role)})
+		},
+	)
+	h.GET("/v1/control",
+		mw.Auth(verifier),
+		mw.RequireRole(mw.RoleLocalAdmin, mw.RoleRemoteMobile),
+		func(ctx context.Context, c *app.RequestContext) {
+			p, _ := mw.PrincipalFromContext(ctx)
+			c.JSON(consts.StatusOK, map[string]string{"role": string(p.Role)})
+		},
+	)
+	h.GET("/v1/node-only",
+		mw.Auth(verifier),
+		mw.RequireRole(mw.RoleLocalAdmin, mw.RoleRemoteNode),
+		func(ctx context.Context, c *app.RequestContext) {
+			p, _ := mw.PrincipalFromContext(ctx)
+			c.JSON(consts.StatusOK, map[string]string{"role": string(p.Role)})
+		},
+	)
+	h.GET("/v1/events/stream",
+		mw.Auth(verifier, mw.WithStreamChannel("events")),
+		mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient),
+		func(ctx context.Context, c *app.RequestContext) {
+			p, _ := mw.PrincipalFromContext(ctx)
+			c.JSON(consts.StatusOK, map[string]string{"device_id": p.DeviceID})
+		},
+	)
+	h.POST("/v1/draining-write",
+		mw.Auth(verifier, mw.WithDrainChecker(fakeDrainChecker{draining: true})),
+		func(_ context.Context, c *app.RequestContext) {
+			c.JSON(consts.StatusOK, map[string]bool{"ok": true})
+		},
+	)
+
+	// Missing auth -> 401 MISSING_AUTH.
+	wMissing := ut.PerformRequest(h.Engine, consts.MethodGet, "/v1/control", nil)
+	if wMissing.Code != http.StatusUnauthorized {
+		t.Fatalf("missing auth status = %d, want 401", wMissing.Code)
+	}
+	if env := decodeErrEnvelope(t, wMissing.Body.Bytes()); env.Error.Key != errno.MissingAuth.Key {
+		t.Fatalf("expected MISSING_AUTH, got %+v", env)
+	}
+
+	// Invalid bearer -> 401 UNAUTHORIZED.
+	wBad := ut.PerformRequest(h.Engine, consts.MethodGet, "/v1/control", nil, ut.Header{Key: "Authorization", Value: "Bearer bad"})
+	if wBad.Code != http.StatusUnauthorized {
+		t.Fatalf("invalid bearer status = %d, want 401", wBad.Code)
+	}
+	if env := decodeErrEnvelope(t, wBad.Body.Bytes()); env.Error.Key != errno.Unauthorized.Key {
+		t.Fatalf("expected UNAUTHORIZED, got %+v", env)
+	}
+
+	// ui_client / remote_mobile allowed on /v1/control, denied on /v1/node-only and /v1/admin-only.
+	if w := ut.PerformRequest(h.Engine, consts.MethodGet, "/v1/control", nil, ut.Header{Key: "Authorization", Value: "Bearer tok-mobile"}); w.Code != http.StatusOK {
+		t.Fatalf("mobile on /v1/control status = %d, want 200", w.Code)
+	}
+	if w := ut.PerformRequest(h.Engine, consts.MethodGet, "/v1/node-only", nil, ut.Header{Key: "Authorization", Value: "Bearer tok-mobile"}); w.Code != http.StatusForbidden {
+		t.Fatalf("mobile on /v1/node-only status = %d, want 403", w.Code)
+	}
+	if w := ut.PerformRequest(h.Engine, consts.MethodGet, "/v1/admin-only", nil, ut.Header{Key: "Authorization", Value: "Bearer tok-mobile"}); w.Code != http.StatusForbidden {
+		t.Fatalf("mobile on /v1/admin-only status = %d, want 403", w.Code)
+	}
+
+	// execution_node / remote_node denied on /v1/control, allowed on /v1/node-only.
+	if w := ut.PerformRequest(h.Engine, consts.MethodGet, "/v1/control", nil, ut.Header{Key: "Authorization", Value: "Bearer tok-node"}); w.Code != http.StatusForbidden {
+		t.Fatalf("node on /v1/control status = %d, want 403", w.Code)
+	}
+	if w := ut.PerformRequest(h.Engine, consts.MethodGet, "/v1/node-only", nil, ut.Header{Key: "Authorization", Value: "Bearer tok-node"}); w.Code != http.StatusOK {
+		t.Fatalf("node on /v1/node-only status = %d, want 200", w.Code)
+	}
+
+	// Stream ticket works on /v1/events/stream.
+	if w := ut.PerformRequest(h.Engine, consts.MethodGet, "/v1/events/stream?ticket=stk-mobile", nil); w.Code != http.StatusOK {
+		t.Fatalf("stream ticket on /v1/events/stream status = %d, want 200", w.Code)
+	}
+
+	// Draining rejects write with 503 SERVER_DRAINING.
+	wDrain := ut.PerformRequest(h.Engine, consts.MethodPost, "/v1/draining-write", nil, ut.Header{Key: "Authorization", Value: "Bearer tok-admin"})
+	if wDrain.Code != http.StatusServiceUnavailable {
+		t.Fatalf("draining write status = %d, want 503", wDrain.Code)
+	}
+	if env := decodeErrEnvelope(t, wDrain.Body.Bytes()); env.Error.Key != errno.ServerDraining.Key {
+		t.Fatalf("expected SERVER_DRAINING, got %+v", env)
+	}
+}
+
+type fakeNetConn struct {
+	network.Conn
+	remote net.Addr
+}
+
+func (f fakeNetConn) RemoteAddr() net.Addr { return f.remote }

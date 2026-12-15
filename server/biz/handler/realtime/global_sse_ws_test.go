@@ -1,0 +1,355 @@
+package realtime_test
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/cloudwego/hertz/pkg/app"
+	"github.com/cloudwego/hertz/pkg/app/server"
+	"github.com/cloudwego/hertz/pkg/network/standard"
+	"github.com/gorilla/websocket"
+
+	"github.com/LunaY77/ello/server/biz/handler/realtime"
+	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/pkg/constants"
+)
+
+func startGlobalRealtimeServer(t *testing.T, heartbeat time.Duration) (string, *realtime.Hub, func()) {
+	t.Helper()
+	mw.RegisterGoPoolPanicHandler(nil)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen 127.0.0.1:0: %v", err)
+	}
+	addr := ln.Addr().String()
+
+	hub := realtime.NewHub(heartbeat)
+	h := server.New(
+		server.WithListener(ln),
+		server.WithTransport(standard.NewTransporter),
+		server.WithStreamBody(true),
+		server.WithExitWaitTime(500*time.Millisecond),
+	)
+	h.Use(mw.Recovery(), mw.RequestID())
+	h.GET("/v1/ws", hub.DeviceWSHandler(nil))
+	h.GET("/v1/events/stream", func(ctx context.Context, c *app.RequestContext) {
+		cursor := strings.TrimSpace(string(c.Request.Header.Peek("Last-Event-ID")))
+		if cursor == "" {
+			cursor = strings.TrimSpace(string(c.QueryArgs().Peek("after")))
+		}
+		deviceID := strings.TrimSpace(string(c.QueryArgs().Peek("device_id")))
+		hub.ServeGlobalSSE(ctx, c, cursor, deviceID, nil)
+	})
+	h.OnShutdown = append(h.OnShutdown, func(_ context.Context) {
+		hub.CancelAllStreams()
+	})
+
+	go func() {
+		_ = h.Run()
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		conn, dialErr := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+		if dialErr == nil {
+			_ = conn.Close()
+			break
+		}
+		runtime.Gosched()
+	}
+
+	return addr, hub, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = h.Shutdown(ctx)
+	}
+}
+
+type sseFrame struct {
+	id    string
+	event string
+	data  string
+}
+
+func readSSEFrame(t *testing.T, br *bufio.Reader) sseFrame {
+	t.Helper()
+	var f sseFrame
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			t.Fatalf("readSSEFrame error: %v", err)
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			if f.event != "" || f.data != "" || f.id != "" {
+				return f
+			}
+			continue
+		}
+		if strings.HasPrefix(line, ":") {
+			continue
+		}
+		if strings.HasPrefix(line, "id:") {
+			f.id = strings.TrimSpace(strings.TrimPrefix(line, "id:"))
+		} else if strings.HasPrefix(line, "event:") {
+			f.event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		} else if strings.HasPrefix(line, "data:") {
+			f.data = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		}
+	}
+}
+
+// TestHubKickDevice4401TargetedWSAndSSEDisconnect verifies millisecond-level
+// targeted 4401 WebSocket kicks across multiple connections for a revoked
+// device without impacting other connected devices, and immediate termination
+// of that device's active Global SSE stream.
+func TestHubKickDevice4401TargetedWSAndSSEDisconnect(t *testing.T) {
+	addr, hub, cleanup := startGlobalRealtimeServer(t, 5*time.Second)
+	defer cleanup()
+
+	dialWS := func(connID, deviceID string) *websocket.Conn {
+		t.Helper()
+		u := fmt.Sprintf("ws://%s/v1/ws?conn_id=%s&device_id=%s", addr, connID, deviceID)
+		c, resp, err := websocket.DefaultDialer.Dial(u, nil)
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		if err != nil {
+			t.Fatalf("dial %s: %v", u, err)
+		}
+		return c
+	}
+
+	wsA1 := dialWS("c-a1", "dev_A")
+	defer func() { _ = wsA1.Close() }()
+	wsA2 := dialWS("c-a2", "dev_A")
+	defer func() { _ = wsA2.Close() }()
+	wsB1 := dialWS("c-b1", "dev_B")
+	defer func() { _ = wsB1.Close() }()
+
+	// Open a Global SSE stream for dev_A and seed one event so headers flush immediately.
+	hub.Bus().Publish("device", "dev_A", "created", nil, map[string]any{"device_id": "dev_A"}, nil)
+	sseReq, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+addr+"/v1/events/stream?device_id=dev_A&after=0", nil)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatalf("open SSE for dev_A: %v", err)
+	}
+	defer func() { _ = sseResp.Body.Close() }()
+	sseBR := bufio.NewReader(sseResp.Body)
+	firstFrame := readSSEFrame(t, sseBR)
+	if firstFrame.event != "entity.changed" || firstFrame.id != "1" {
+		t.Fatalf("unexpected initial SSE frame: %+v", firstFrame)
+	}
+
+	if !hub.HasDeviceConnections("dev_A") {
+		t.Fatal("expected HasDeviceConnections(dev_A) to be true before kick")
+	}
+
+	// Kick dev_A with 4401 and verify millisecond disconnect of both WS + SSE.
+	kickStart := time.Now()
+	kicked := hub.KickDevice("dev_A", constants.WSCloseDeviceRevoked, "Device revoked")
+	if kicked != 2 {
+		t.Fatalf("KickDevice(dev_A) kicked = %d, want 2", kicked)
+	}
+
+	for name, conn := range map[string]*websocket.Conn{"wsA1": wsA1, "wsA2": wsA2} {
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, _, rErr := conn.ReadMessage()
+		var closeErr *websocket.CloseError
+		if !errors.As(rErr, &closeErr) || closeErr.Code != constants.WSCloseDeviceRevoked {
+			t.Fatalf("%s expected close code 4401, got: %v", name, rErr)
+		}
+	}
+	if elapsed := time.Since(kickStart); elapsed > time.Second {
+		t.Fatalf("4401 WS kick took too long: %v", elapsed)
+	}
+
+	// dev_A's SSE stream must hit EOF immediately.
+	sseClosed := make(chan error, 1)
+	go func() {
+		_, cErr := io.Copy(io.Discard, sseBR)
+		sseClosed <- cErr
+	}()
+	select {
+	case cErr := <-sseClosed:
+		if cErr != nil && !errors.Is(cErr, io.EOF) {
+			t.Fatalf("unexpected error closing dev_A SSE stream: %v", cErr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("dev_A Global SSE stream did not terminate after KickDevice")
+	}
+
+	// dev_B's WebSocket must remain completely unaffected.
+	if err := wsB1.WriteMessage(websocket.TextMessage, []byte("still-alive")); err != nil {
+		t.Fatalf("wsB1 write after dev_A kick: %v", err)
+	}
+	_ = wsB1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, msg, err := wsB1.ReadMessage()
+	if err != nil || string(msg) != "still-alive" {
+		t.Fatalf("wsB1 echo failed after dev_A kick: msg=%q err=%v", string(msg), err)
+	}
+}
+
+// TestGlobalSSEEntitiesResumeAndResyncRequired verifies RT-SSE-G-026/027/028
+// (device, host_bridge, settings entity.changed frames), Last-Event-ID exact
+// replay, and RT-SSE-G-035 resync_required on evicted/ahead/invalid cursors.
+func TestGlobalSSEEntitiesResumeAndResyncRequired(t *testing.T) {
+	addr, hub, cleanup := startGlobalRealtimeServer(t, 5*time.Second)
+	defer cleanup()
+
+	rev := int64(2)
+	hub.Bus().Publish("device", "dev_1", "created", nil, map[string]any{"name": "Phone"}, nil)
+	hub.Bus().Publish("host_bridge", "host_1", "updated", nil, map[string]any{"online": true}, nil)
+	hub.Bus().Publish("settings", "global", "updated", &rev, map[string]any{"keep_awake": true}, nil)
+
+	// 1. Resume from Last-Event-ID: 1 -> must replay seq 2 (host_bridge) and seq 3 (settings).
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/v1/events/stream", nil)
+	req.Header.Set("Last-Event-ID", "1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /v1/events/stream: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	br := bufio.NewReader(resp.Body)
+
+	f2 := readSSEFrame(t, br)
+	f3 := readSSEFrame(t, br)
+	if f2.id != "2" || f2.event != "entity.changed" || !strings.Contains(f2.data, `"entity":"host_bridge"`) {
+		t.Fatalf("unexpected frame 2: %+v", f2)
+	}
+	if f3.id != "3" || f3.event != "entity.changed" || !strings.Contains(f3.data, `"entity":"settings"`) {
+		t.Fatalf("unexpected frame 3: %+v", f3)
+	}
+	cancel()
+
+	// 2. Cursor ahead -> resync_required without SSE id:.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	req2, _ := http.NewRequestWithContext(ctx2, http.MethodGet, "http://"+addr+"/v1/events/stream", nil)
+	req2.Header.Set("Last-Event-ID", "999")
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatalf("GET /v1/events/stream ahead: %v", err)
+	}
+	defer func() { _ = resp2.Body.Close() }()
+	fResync := readSSEFrame(t, bufio.NewReader(resp2.Body))
+	if fResync.event != "resync_required" || fResync.id != "" {
+		t.Fatalf("expected resync_required without id:, got %+v", fResync)
+	}
+	var payload realtime.ResyncRequiredEvent
+	if err := json.Unmarshal([]byte(fResync.data), &payload); err != nil {
+		t.Fatalf("unmarshal resync_required: %v", err)
+	}
+	if payload.Reason != "cursor_ahead" || payload.LatestSeq != 3 {
+		t.Fatalf("unexpected resync_required payload: %+v", payload)
+	}
+	cancel2()
+
+	// 3. Evicted cursor (publish 4 events on a 2-slot ring -> ring holds [3,4], seq 2 is evicted).
+	smallBus := realtime.NewGlobalEventBus(2, 8, nil)
+	smallBus.Publish("device", "dev_1", "created", nil, nil, nil)
+	smallBus.Publish("device", "dev_2", "created", nil, nil, nil)
+	smallBus.Publish("device", "dev_3", "created", nil, nil, nil)
+	smallBus.Publish("device", "dev_4", "created", nil, nil, nil)
+	subEvicted := smallBus.Subscribe("1", "")
+	defer subEvicted.Close("test_done")
+	firstEvicted, ok := subEvicted.NextBacklog()
+	if !ok || firstEvicted.Resync == nil || firstEvicted.Resync.Reason != "cursor_evicted" {
+		t.Fatalf("expected cursor_evicted resync frame, got (%+v, %v)", firstEvicted, ok)
+	}
+
+	// 4. Invalid cursor -> invalid_cursor resync_required frame.
+	subInvalid := smallBus.Subscribe("not-a-seq", "")
+	defer subInvalid.Close("test_done")
+	firstInvalid, ok := subInvalid.NextBacklog()
+	if !ok || firstInvalid.Resync == nil || firstInvalid.Resync.Reason != "invalid_cursor" {
+		t.Fatalf("expected invalid_cursor resync frame, got (%+v, %v)", firstInvalid, ok)
+	}
+}
+
+type mockGlobalSSEWriter struct {
+	mu          sync.Mutex
+	events      []string
+	comments    []string
+	failAfterHB int
+}
+
+func (m *mockGlobalSSEWriter) WriteEvent(id, event string, data []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.events = append(m.events, id+"|"+event+"|"+string(data))
+	return nil
+}
+
+func (m *mockGlobalSSEWriter) WriteComment(comment string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.failAfterHB > 0 && len(m.comments) >= m.failAfterHB {
+		return io.ErrClosedPipe
+	}
+	m.comments = append(m.comments, comment)
+	return nil
+}
+
+// TestGlobalSSELoopSynctest15sHeartbeatAndEvents drives the production
+// Hub.RunGlobalSSELoop under Go 1.25 testing/synctest virtual time to assert
+// backlog replay, live entity.changed delivery, 15s ": ping" heartbeats, and
+// zero-leak exit on write error.
+func TestGlobalSSELoopSynctest15sHeartbeatAndEvents(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hub := realtime.NewHub(0) // resolves to production 15s heartbeat
+		hub.Bus().Publish("device", "dev_sync", "created", nil, map[string]any{"name": "Pixel"}, nil)
+
+		sub := hub.Bus().Subscribe("0", "dev_sync")
+		writer := &mockGlobalSSEWriter{failAfterHB: 2}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer sub.Close("done")
+			hub.RunGlobalSSELoop(ctx, writer, sub)
+		}()
+
+		synctest.Wait()
+		hub.Bus().Publish("settings", "global", "updated", nil, map[string]any{"keep_awake": true}, nil)
+		synctest.Wait()
+
+		// Advance 2 production 15s heartbeat intervals (30s virtual time).
+		time.Sleep(2 * constants.DefaultSSEHeartbeatInterval)
+		synctest.Wait()
+
+		writer.mu.Lock()
+		evCount := len(writer.events)
+		hbCount := len(writer.comments)
+		writer.mu.Unlock()
+		if evCount != 2 || hbCount != 2 {
+			t.Fatalf("expected 2 events and 2 heartbeats after 30s virtual time, got events=%d heartbeats=%d", evCount, hbCount)
+		}
+
+		// 3rd heartbeat fails with io.ErrClosedPipe -> loop exits cleanly without leaking.
+		time.Sleep(constants.DefaultSSEHeartbeatInterval)
+		synctest.Wait()
+
+		select {
+		case <-done:
+		default:
+			t.Fatal("RunGlobalSSELoop did not exit after heartbeat write error")
+		}
+	})
+}

@@ -1,13 +1,16 @@
 // Package realtime implements Hertz standard.NewTransporter WebSocket (via
 // pkg/common/adaptor + gorilla/websocket) and SSE (via pkg/protocol/sse with
-// heartbeat write-error disconnect detection and explicit /cancel) handlers.
+// 15s ": ping\n\n" heartbeat write-error disconnect detection, Last-Event-ID
+// replay, resync_required, per-device 4401 revocation kicks, and /cancel).
 package realtime
 
 import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bytedance/gopkg/util/gopool"
@@ -26,20 +29,35 @@ type SSECommentWriter interface {
 	WriteComment(comment string) error
 }
 
+// WSAuthenticator verifies an incoming WebSocket upgrade request and returns
+// (deviceID, closeCode, reason). Returning closeCode != 1000 rejects the
+// connection immediately with that WebSocket close code (e.g. 4401 or 4403).
+type WSAuthenticator func(r *http.Request) (deviceID string, closeCode int, reason string)
+
 type streamEntry struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	deviceID string
+	cancel   context.CancelFunc
+	done     chan struct{}
 }
 
-// Hub tracks active WebSocket connections (for 4401 revocation kicks) and
-// active SSE streams (for explicit /cancel, duplicate takeover, and leak-free
-// lifecycle tracking).
+type wsEntry struct {
+	connID   string
+	deviceID string
+	conn     *websocket.Conn
+}
+
+// Hub tracks active WebSocket connections (indexed by connID and deviceID for
+// millisecond 4401 revocation kicks), active SSE streams (for explicit /cancel,
+// duplicate takeover, and device revocation), and the GlobalEventBus.
 type Hub struct {
 	heartbeatInterval time.Duration
+	bus               *GlobalEventBus
+	streamSeq         atomic.Uint64
 
-	mu      sync.Mutex
-	wsConns map[string]*websocket.Conn
-	streams map[string]*streamEntry
+	mu       sync.Mutex
+	wsConns  map[string]*wsEntry
+	wsByDev  map[string]map[string]*wsEntry
+	streams  map[string]*streamEntry
 }
 
 // NewHub creates a realtime Hub with the given SSE heartbeat interval.
@@ -50,12 +68,19 @@ func NewHub(heartbeatInterval time.Duration) *Hub {
 	}
 	return &Hub{
 		heartbeatInterval: heartbeatInterval,
-		wsConns:           make(map[string]*websocket.Conn),
+		bus:               NewGlobalEventBus(defaultMaxReplay, defaultSubscriberQueueSize, nil),
+		wsConns:           make(map[string]*wsEntry),
+		wsByDev:           make(map[string]map[string]*wsEntry),
 		streams:           make(map[string]*streamEntry),
 	}
 }
 
-// Upgrader configures gorilla/websocket for Hertz adaptor upgrades.
+// Bus returns the Hub's GlobalEventBus for publishing and replaying global deltas.
+func (h *Hub) Bus() *GlobalEventBus {
+	return h.bus
+}
+
+// newUpgrader configures gorilla/websocket for Hertz adaptor upgrades.
 func newUpgrader() websocket.Upgrader {
 	return websocket.Upgrader{
 		ReadBufferSize:  64 * 1024,
@@ -65,62 +90,268 @@ func newUpgrader() websocket.Upgrader {
 }
 
 // EchoWSHandler returns a Hertz handler backed by adaptor.HertzHandler and
-// gorilla/websocket that echoes text/binary frames (including >=64KB payloads)
-// and supports server-side 4401 device revocation kicks.
+// gorilla/websocket that echoes text/binary frames (including >=64KB payloads),
+// optionally binds connections to device_id, and supports server-side 4401 kicks.
 func (h *Hub) EchoWSHandler() app.HandlerFunc {
+	return h.DeviceWSHandler(nil)
+}
+
+// DeviceWSHandler upgrades WebSocket connections via adaptor.HertzHandler +
+// gorilla/websocket, validates credentials via authFn (when non-nil), indexes
+// each live connection under its device_id, and echoes frames until closed or
+// kicked with 4401.
+func (h *Hub) DeviceWSHandler(authFn WSAuthenticator) app.HandlerFunc {
 	upgrader := newUpgrader()
 	stdHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		connID := r.URL.Query().Get("conn_id")
-		if connID == "" {
-			connID = "default"
-		}
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
 			return
 		}
-		h.registerWS(connID, conn)
-		defer h.unregisterWS(connID, conn)
-
-		for {
-			msgType, payload, err := conn.ReadMessage()
-			if err != nil {
-				return
-			}
-			if err := conn.WriteMessage(msgType, payload); err != nil {
-				return
-			}
+		connID, deviceID, ok := authenticateWSUpgrade(r, conn, authFn)
+		if !ok {
+			return
 		}
+		h.serveEchoWSConn(connID, deviceID, conn)
 	})
 	return adaptor.HertzHandler(stdHandler)
 }
 
-func (h *Hub) registerWS(connID string, conn *websocket.Conn) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.wsConns[connID] = conn
+func authenticateWSUpgrade(r *http.Request, conn *websocket.Conn, authFn WSAuthenticator) (string, string, bool) {
+	connID := r.URL.Query().Get("conn_id")
+	if connID == "" {
+		connID = "default"
+	}
+	deviceID := r.URL.Query().Get("device_id")
+	if authFn == nil {
+		return connID, deviceID, true
+	}
+	authDevID, closeCode, reason := authFn(r)
+	if closeCode != 0 && closeCode != constants.WSCloseNormal {
+		msg := websocket.FormatCloseMessage(closeCode, reason)
+		_ = conn.WriteControl(websocket.CloseMessage, msg, time.Now().Add(time.Second))
+		_ = conn.Close()
+		return "", "", false
+	}
+	if authDevID != "" {
+		deviceID = authDevID
+	}
+	return connID, deviceID, true
 }
 
-func (h *Hub) unregisterWS(connID string, conn *websocket.Conn) {
+func (h *Hub) serveEchoWSConn(connID, deviceID string, conn *websocket.Conn) {
+	entry := h.registerWS(connID, deviceID, conn)
+	defer h.unregisterWS(entry)
+
+	for {
+		msgType, payload, readErr := conn.ReadMessage()
+		if readErr != nil {
+			return
+		}
+		if writeErr := conn.WriteMessage(msgType, payload); writeErr != nil {
+			return
+		}
+	}
+}
+
+func (h *Hub) registerWS(connID, deviceID string, conn *websocket.Conn) *wsEntry {
+	entry := &wsEntry{
+		connID:   connID,
+		deviceID: deviceID,
+		conn:     conn,
+	}
 	h.mu.Lock()
-	if h.wsConns[connID] == conn {
-		delete(h.wsConns, connID)
+	defer h.mu.Unlock()
+	h.wsConns[connID] = entry
+	if deviceID != "" {
+		if h.wsByDev[deviceID] == nil {
+			h.wsByDev[deviceID] = make(map[string]*wsEntry)
+		}
+		h.wsByDev[deviceID][connID] = entry
+	}
+	return entry
+}
+
+func (h *Hub) unregisterWS(entry *wsEntry) {
+	h.mu.Lock()
+	if h.wsConns[entry.connID] == entry {
+		delete(h.wsConns, entry.connID)
+	}
+	if entry.deviceID != "" {
+		if set := h.wsByDev[entry.deviceID]; set != nil {
+			if set[entry.connID] == entry {
+				delete(set, entry.connID)
+			}
+			if len(set) == 0 {
+				delete(h.wsByDev, entry.deviceID)
+			}
+		}
 	}
 	h.mu.Unlock()
-	_ = conn.Close()
+	_ = entry.conn.Close()
 }
 
 // KickWS closes the tracked WebSocket connection connID with closeCode (e.g.
 // 4401 Device Revoked) and reason.
 func (h *Hub) KickWS(connID string, closeCode int, reason string) error {
 	h.mu.Lock()
-	conn, ok := h.wsConns[connID]
+	entry, ok := h.wsConns[connID]
 	h.mu.Unlock()
-	if !ok || conn == nil {
+	if !ok || entry == nil || entry.conn == nil {
 		return errno.ResourceNotFound.WithMessage("websocket connection not found")
 	}
 	msg := websocket.FormatCloseMessage(closeCode, reason)
-	_ = conn.WriteControl(websocket.CloseMessage, msg, time.Now().Add(time.Second))
-	return conn.Close()
+	_ = entry.conn.WriteControl(websocket.CloseMessage, msg, time.Now().Add(time.Second))
+	return entry.conn.Close()
+}
+
+// KickDevice immediately sends closeCode (typically 4401) to every active
+// WebSocket registered under deviceID, cancels all active SSE streams for
+// deviceID, and returns the count of kicked WebSocket connections.
+func (h *Hub) KickDevice(deviceID string, closeCode int, reason string) int {
+	if deviceID == "" {
+		return 0
+	}
+	h.mu.Lock()
+	var targets []*wsEntry
+	if set := h.wsByDev[deviceID]; set != nil {
+		targets = make([]*wsEntry, 0, len(set))
+		for _, entry := range set {
+			targets = append(targets, entry)
+		}
+		delete(h.wsByDev, deviceID)
+	}
+	var streamCancels []context.CancelFunc
+	for _, st := range h.streams {
+		if st.deviceID == deviceID {
+			streamCancels = append(streamCancels, st.cancel)
+		}
+	}
+	h.mu.Unlock()
+
+	msg := websocket.FormatCloseMessage(closeCode, reason)
+	for _, entry := range targets {
+		_ = entry.conn.WriteControl(websocket.CloseMessage, msg, time.Now().Add(time.Second))
+		_ = entry.conn.Close()
+	}
+	for _, cancel := range streamCancels {
+		cancel()
+	}
+	h.bus.DisconnectDevice(deviceID)
+	return len(targets)
+}
+
+// HasDeviceConnections reports whether deviceID holds any active WebSocket
+// connection or Global SSE subscription.
+func (h *Hub) HasDeviceConnections(deviceID string) bool {
+	if deviceID == "" {
+		return false
+	}
+	h.mu.Lock()
+	wsCount := len(h.wsByDev[deviceID])
+	h.mu.Unlock()
+	if wsCount > 0 {
+		return true
+	}
+	return h.bus.HasDeviceSubscribers(deviceID)
+}
+
+// ServeGlobalSSE streams GlobalEventBus delta events, resync_required frames,
+// and 15s ": ping\n\n" heartbeats over Hertz pkg/protocol/sse.
+func (h *Hub) ServeGlobalSSE(ctx context.Context, c *app.RequestContext, lastEventID string, deviceID string, onClose func()) {
+	streamID := string(c.QueryArgs().Peek("stream_id"))
+	if streamID == "" {
+		streamID = "gsse_" + strconv.FormatUint(h.streamSeq.Add(1), 10)
+	}
+
+	c.Response.Header.Set("Content-Type", "text/event-stream; charset=utf-8")
+	c.Response.Header.Set("Cache-Control", "no-cache")
+	c.Response.Header.Set("X-Accel-Buffering", "no")
+	c.Response.Header.Set("Connection", "keep-alive")
+	c.SetStatusCode(http.StatusOK)
+
+	streamCtx, cancel := context.WithCancel(ctx)
+	entry := h.registerStream(streamID, deviceID, cancel)
+	sub := h.bus.Subscribe(lastEventID, deviceID)
+	writer := sse.NewWriter(c)
+
+	workerDone := make(chan struct{})
+	gopool.CtxGo(streamCtx, func() {
+		defer close(workerDone)
+		defer sub.Close("stream_closed")
+		defer h.finishStream(streamID, entry)
+		if onClose != nil {
+			defer onClose()
+		}
+		h.RunGlobalSSELoop(streamCtx, writer, sub)
+	})
+	<-workerDone
+	c.SetConnectionClose()
+}
+
+// RunGlobalSSELoop drains backlog frames, delivers live bus events, and emits
+// periodic ": ping\n\n" comments at the Hub's heartbeat interval until ctx or
+// sub closes or writer returns an error.
+func (h *Hub) RunGlobalSSELoop(ctx context.Context, writer SSEEventWriter, sub *GlobalSubscription) {
+	if !drainSubscriptionBacklog(writer, sub) {
+		return
+	}
+
+	ticker := time.NewTicker(h.heartbeatInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-sub.Done():
+			h.drainRemainingFrames(writer, sub)
+			return
+		case frame := <-sub.Events():
+			if !deliverLiveFrame(writer, sub, frame) {
+				return
+			}
+		case <-ticker.C:
+			if err := writer.WriteComment("ping"); err != nil {
+				return
+			}
+		}
+	}
+}
+
+func drainSubscriptionBacklog(writer SSEEventWriter, sub *GlobalSubscription) bool {
+	for {
+		frame, ok := sub.NextBacklog()
+		if !ok {
+			return true
+		}
+		if err := writeGlobalStreamFrame(writer, frame); err != nil {
+			return false
+		}
+	}
+}
+
+func deliverLiveFrame(writer SSEEventWriter, sub *GlobalSubscription, frame GlobalStreamFrame) bool {
+	if frame.Delta != nil {
+		if frame.Delta.Seq <= sub.lastSeq {
+			return true
+		}
+		sub.lastSeq = frame.Delta.Seq
+	}
+	return writeGlobalStreamFrame(writer, frame) == nil
+}
+
+func (h *Hub) drainRemainingFrames(writer SSEEventWriter, sub *GlobalSubscription) {
+	for {
+		select {
+		case frame := <-sub.Events():
+			if frame.Resync != nil {
+				_ = writeGlobalStreamFrame(writer, frame)
+				return
+			}
+		default:
+			return
+		}
+	}
 }
 
 // SSEStreamHandler serves a Hertz native pkg/protocol/sse stream that emits an
@@ -133,6 +364,7 @@ func (h *Hub) SSEStreamHandler() app.HandlerFunc {
 		if streamID == "" {
 			streamID = "default"
 		}
+		deviceID := string(c.QueryArgs().Peek("device_id"))
 
 		c.Response.Header.Set("Content-Type", "text/event-stream; charset=utf-8")
 		c.Response.Header.Set("Cache-Control", "no-cache")
@@ -140,7 +372,7 @@ func (h *Hub) SSEStreamHandler() app.HandlerFunc {
 		c.SetStatusCode(http.StatusOK)
 
 		streamCtx, cancel := context.WithCancel(ctx)
-		entry := h.registerStream(streamID, cancel)
+		entry := h.registerStream(streamID, deviceID, cancel)
 
 		writer := sse.NewWriter(c)
 
@@ -180,17 +412,16 @@ func (h *Hub) RunSSEHeartbeatLoop(ctx context.Context, writer SSECommentWriter) 
 	}
 }
 
-func (h *Hub) registerStream(streamID string, cancel context.CancelFunc) *streamEntry {
+func (h *Hub) registerStream(streamID, deviceID string, cancel context.CancelFunc) *streamEntry {
 	entry := &streamEntry{
-		cancel: cancel,
-		done:   make(chan struct{}),
+		deviceID: deviceID,
+		cancel:   cancel,
+		done:     make(chan struct{}),
 	}
 	h.mu.Lock()
 	prev := h.streams[streamID]
 	h.streams[streamID] = entry
 	h.mu.Unlock()
-	// Cancel any superseded stream with the same streamID so it cannot leak
-	// as an orphan goroutine or block graceful shutdown.
 	if prev != nil {
 		prev.cancel()
 	}
@@ -200,8 +431,6 @@ func (h *Hub) registerStream(streamID string, cancel context.CancelFunc) *stream
 func (h *Hub) finishStream(streamID string, entry *streamEntry) {
 	entry.cancel()
 	h.mu.Lock()
-	// Delete only if entry is still the active instance for streamID so an
-	// exiting superseded stream never evicts its replacement.
 	if h.streams[streamID] == entry {
 		delete(h.streams, streamID)
 	}
@@ -249,6 +478,7 @@ func (h *Hub) CancelAllStreams() {
 	for _, cancel := range cancels {
 		cancel()
 	}
+	h.bus.Close()
 }
 
 // ActiveStreamCount returns the number of currently tracked active SSE streams.
