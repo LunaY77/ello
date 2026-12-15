@@ -76,19 +76,18 @@ func (r *ChangeEventRepo) LatestSeq(ctx context.Context) (int64, error) {
 	return seq, nil
 }
 
-// EarliestSeq returns MIN(seq) from change_events via ReaderDB, or nil if empty.
-func (r *ChangeEventRepo) EarliestSeq(ctx context.Context) (*int64, error) {
+// EarliestSeq returns MIN(seq) from change_events via ReaderDB, and false when empty.
+func (r *ChangeEventRepo) EarliestSeq(ctx context.Context) (int64, bool, error) {
 	var minSeq sql.NullInt64
 	if err := r.pair.ReaderDB.WithContext(ctx).
 		Raw("SELECT MIN(seq) FROM change_events").
 		Scan(&minSeq).Error; err != nil {
-		return nil, fmt.Errorf("query earliest change_event seq: %w", err)
+		return 0, false, fmt.Errorf("query earliest change_event seq: %w", err)
 	}
 	if !minSeq.Valid {
-		return nil, nil
+		return 0, false, nil
 	}
-	val := minSeq.Int64
-	return &val, nil
+	return minSeq.Int64, true, nil
 }
 
 // ListAfter returns change_events with seq > afterSeq ordered ascending.

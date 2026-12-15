@@ -6,3 +6,4 @@ SERVER_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 cd "${SERVER_DIR}"
 go run ./cmd/paritycheck
+go run ./cmd/archcheck

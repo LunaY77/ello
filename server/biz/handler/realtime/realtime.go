@@ -56,10 +56,11 @@ type Hub struct {
 	streamSeq         atomic.Uint64
 	wsSeq             atomic.Uint64
 
-	mu       sync.Mutex
-	wsConns  map[string]*wsEntry
-	wsByDev  map[string]map[string]*wsEntry
-	streams  map[string]*streamEntry
+	mu        sync.Mutex
+	wsClosing bool
+	wsConns   map[string]*wsEntry
+	wsByDev   map[string]map[string]*wsEntry
+	streams   map[string]*streamEntry
 }
 
 // NewHub creates a realtime Hub with the given SSE heartbeat interval.
@@ -145,6 +146,9 @@ func (h *Hub) authenticateWSUpgrade(r *http.Request, conn *websocket.Conn, authF
 
 func (h *Hub) serveEchoWSConn(connID, deviceID string, conn *websocket.Conn) {
 	entry := h.registerWS(connID, deviceID, conn)
+	if entry == nil {
+		return
+	}
 	defer h.unregisterWS(entry)
 
 	for {
@@ -160,6 +164,13 @@ func (h *Hub) serveEchoWSConn(connID, deviceID string, conn *websocket.Conn) {
 
 func (h *Hub) registerWS(connID, deviceID string, conn *websocket.Conn) *wsEntry {
 	h.mu.Lock()
+	if h.wsClosing {
+		h.mu.Unlock()
+		msg := websocket.FormatCloseMessage(websocket.CloseGoingAway, "Server shutting down")
+		_ = conn.WriteControl(websocket.CloseMessage, msg, time.Now().Add(time.Second))
+		_ = conn.Close()
+		return nil
+	}
 	defer h.mu.Unlock()
 	// Never allow an incoming connection to overwrite a live connection slot.
 	if connID == "" || h.wsConns[connID] != nil {

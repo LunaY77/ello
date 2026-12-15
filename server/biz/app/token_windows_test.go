@@ -1,6 +1,6 @@
 //go:build windows
 
-package main
+package app
 
 import (
 	"encoding/binary"
@@ -89,8 +89,7 @@ func createTestNTFSJunction(t *testing.T, linkDir, targetDir string) {
 	}
 }
 
-// TestEnsureAPITokenRejectsNTFSJunctionAndAppliesProtectedDACL verifies P0-3 on
-// Windows:
+// TestEnsureAPITokenRejectsNTFSJunctionAndAppliesProtectedDACL verifies on Windows:
 //   - Direct and ancestor NTFS Directory Junctions are rejected on read, create,
 //     and override paths without writing into the outside target directory.
 //   - Persisted api.token receives a protected DACL (SE_DACL_PROTECTED).
@@ -104,37 +103,32 @@ func TestEnsureAPITokenRejectsNTFSJunctionAndAppliesProtectedDACL(t *testing.T) 
 	junctionDir := filepath.Join(baseDir, "junction_data")
 	createTestNTFSJunction(t, junctionDir, outsideDir)
 
-	// 1. Cold create through NTFS junction parent MUST fail and leave outside_target clean.
-	if _, err := ensureAPIToken(filepath.Join(junctionDir, "api.token"), ""); err == nil {
-		t.Fatal("expected ensureAPIToken(create) through NTFS junction to be rejected")
+	if _, err := EnsureAPIToken(filepath.Join(junctionDir, "api.token"), ""); err == nil {
+		t.Fatal("expected EnsureAPIToken(create) through NTFS junction to be rejected")
 	}
 	if _, err := os.Stat(filepath.Join(outsideDir, "api.token")); !os.IsNotExist(err) {
 		t.Fatalf("api.token leaked into outside_target through junction (stat err=%v)", err)
 	}
 
-	// 2. Override write through NTFS junction MUST fail.
-	if _, err := ensureAPIToken(filepath.Join(junctionDir, "api.token"), "override-token-value"); err == nil {
-		t.Fatal("expected ensureAPIToken(override) through NTFS junction to be rejected")
+	if _, err := EnsureAPIToken(filepath.Join(junctionDir, "api.token"), "override-token-value"); err == nil {
+		t.Fatal("expected EnsureAPIToken(override) through NTFS junction to be rejected")
 	}
 
-	// 3. Seed a valid token in the real directory and verify read through direct
-	//    and ancestor junctions is rejected.
 	realTokPath := filepath.Join(outsideDir, "api.token")
-	if _, err := ensureAPIToken(realTokPath, ""); err != nil {
+	if _, err := EnsureAPIToken(realTokPath, ""); err != nil {
 		t.Fatalf("seed real api.token: %v", err)
 	}
 	nestedRealPath := filepath.Join(outsideDir, "nested", "api.token")
-	if _, err := ensureAPIToken(nestedRealPath, ""); err != nil {
+	if _, err := EnsureAPIToken(nestedRealPath, ""); err != nil {
 		t.Fatalf("seed nested api.token: %v", err)
 	}
-	if _, err := ensureAPIToken(filepath.Join(junctionDir, "api.token"), ""); err == nil {
-		t.Fatal("expected ensureAPIToken(read) through direct NTFS junction to be rejected")
+	if _, err := EnsureAPIToken(filepath.Join(junctionDir, "api.token"), ""); err == nil {
+		t.Fatal("expected EnsureAPIToken(read) through direct NTFS junction to be rejected")
 	}
-	if _, err := ensureAPIToken(filepath.Join(junctionDir, "nested", "api.token"), ""); err == nil {
-		t.Fatal("expected ensureAPIToken(read) through ancestor NTFS junction to be rejected")
+	if _, err := EnsureAPIToken(filepath.Join(junctionDir, "nested", "api.token"), ""); err == nil {
+		t.Fatal("expected EnsureAPIToken(read) through ancestor NTFS junction to be rejected")
 	}
 
-	// 4. Verify real api.token has a Windows protected DACL (SE_DACL_PROTECTED).
 	sd, err := windows.GetNamedSecurityInfo(
 		realTokPath,
 		windows.SE_FILE_OBJECT,

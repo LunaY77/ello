@@ -17,6 +17,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/network/standard"
 
+	authhandler "github.com/LunaY77/ello/server/biz/handler/auth"
 	bothandler "github.com/LunaY77/ello/server/biz/handler/bot"
 	"github.com/LunaY77/ello/server/biz/mw"
 	authrouter "github.com/LunaY77/ello/server/biz/router/auth"
@@ -826,7 +827,7 @@ func TestPublicRoutesOpenAPIContractAndIsolation(t *testing.T) {
 		server.WithTransport(standard.NewTransporter),
 		server.WithExitWaitTime(300*time.Millisecond),
 	)
-	authrouter.Register(h)
+	authrouter.Register(h, &authhandler.Handler{})
 	wsrouter.Register(h)
 	botrouter.Register(h)
 	go func() { _ = h.Run() }()

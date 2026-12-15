@@ -1,0 +1,899 @@
+{
+  "entries": [
+    {
+      "rule": "handler-map-string-any",
+      "file": "biz/handler/agentbridge/ask_offer.go",
+      "count": 3
+    },
+    {
+      "rule": "handler-map-string-any",
+      "file": "biz/handler/agentbridge/handler.go",
+      "count": 3
+    },
+    {
+      "rule": "handler-map-string-any",
+      "file": "biz/handler/agentbridge/worktree.go",
+      "count": 4
+    },
+    {
+      "rule": "handler-map-string-any",
+      "file": "biz/handler/bot/bots.go",
+      "count": 8
+    },
+    {
+      "rule": "handler-map-string-any",
+      "file": "biz/handler/bot/inbox.go",
+      "count": 8
+    },
+    {
+      "rule": "handler-map-string-any",
+      "file": "biz/handler/realtime/global_bus.go",
+      "count": 4
+    },
+    {
+      "rule": "handler-map-string-any",
+      "file": "biz/handler/realtime/pty_ws.go",
+      "count": 9
+    },
+    {
+      "rule": "handler-map-string-any",
+      "file": "biz/handler/realtime/realtime.go",
+      "count": 1
+    },
+    {
+      "rule": "handler-map-string-any",
+      "file": "biz/handler/workspacert/terminals.go",
+      "count": 1
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/handler/realtime/pty_ws.go",
+      "count": 686
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/handler/realtime/realtime.go",
+      "count": 529
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/handler/session/sessions.go",
+      "count": 563
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/handler/workspace/worktrees.go",
+      "count": 646
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/bot/bot_home_offer.go",
+      "count": 727
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/bot/bot_service.go",
+      "count": 1242
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/bot/bridge_helpers.go",
+      "count": 642
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/bot/folder_service.go",
+      "count": 605
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/bot/inbox_service.go",
+      "count": 513
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/bot/inbox_validation.go",
+      "count": 613
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/bot/memory_service.go",
+      "count": 580
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/bot/memory_tidy.go",
+      "count": 981
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/bot/work_item_service.go",
+      "count": 1271
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/harness/agy.go",
+      "count": 558
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/harness/agy_auth.go",
+      "count": 741
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/harness/agy_quota.go",
+      "count": 627
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/harness/codex.go",
+      "count": 715
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/harness/models.go",
+      "count": 695
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/permission/paths.go",
+      "count": 992
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/permission/shell_ast.go",
+      "count": 525
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/permission/shell_lexer.go",
+      "count": 558
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/permission/shell_rules.go",
+      "count": 1213
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/session/handover.go",
+      "count": 999
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/session/journal_coord.go",
+      "count": 596
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/session/models.go",
+      "count": 988
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/session/scheduler.go",
+      "count": 735
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/session/scheduler_queue.go",
+      "count": 1268
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/session/service.go",
+      "count": 1034
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/session/sse_bus.go",
+      "count": 797
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/session/usage.go",
+      "count": 591
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/session/visuals.go",
+      "count": 708
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/workspace/dirs.go",
+      "count": 1130
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/workspace/git_hunks.go",
+      "count": 689
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/workspace/git_mutations.go",
+      "count": 663
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/workspace/git_status_diff.go",
+      "count": 1146
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/workspace/paths.go",
+      "count": 822
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/workspace/runner.go",
+      "count": 603
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/workspace/service.go",
+      "count": 1184
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/workspace/worktrees.go",
+      "count": 1134
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/workspacert/comments_service.go",
+      "count": 729
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/workspacert/file_service.go",
+      "count": 1191
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/workspacert/ports_service.go",
+      "count": 580
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/workspacert/search_service.go",
+      "count": 999
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/workspacert/terminal_service.go",
+      "count": 642
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/workspacert/types.go",
+      "count": 695
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "biz/service/workspacert/workbench_service.go",
+      "count": 1505
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "cmd/idlgen/main.go",
+      "count": 866
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "pkg/agent/builtin/callbacks.go",
+      "count": 822
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "pkg/agent/builtin/fs_edit.go",
+      "count": 547
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "pkg/agent/builtin/fs_grep.go",
+      "count": 737
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "pkg/agent/builtin/shell.go",
+      "count": 795
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "pkg/agent/mcp/manager.go",
+      "count": 742
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "pkg/agent/provider/openai.go",
+      "count": 765
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "pkg/eventbus/redactor.go",
+      "count": 581
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "pkg/netguard/uri.go",
+      "count": 628
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "pkg/proc/lease.go",
+      "count": 688
+    },
+    {
+      "rule": "max-file-lines",
+      "file": "pkg/watcher/watcher.go",
+      "count": 516
+    },
+    {
+      "rule": "no-fake-model-anchor",
+      "file": "biz/handler/agentbridge/agent_bridge_service.go",
+      "count": 1
+    },
+    {
+      "rule": "no-fake-model-anchor",
+      "file": "biz/handler/bot/bot_service.go",
+      "count": 1
+    },
+    {
+      "rule": "no-fake-model-anchor",
+      "file": "biz/handler/harness/harness_service.go",
+      "count": 1
+    },
+    {
+      "rule": "no-fake-model-anchor",
+      "file": "biz/handler/session/session_service.go",
+      "count": 1
+    },
+    {
+      "rule": "no-fake-model-anchor",
+      "file": "biz/handler/workspace/workspace_git_service.go",
+      "count": 1
+    },
+    {
+      "rule": "no-fake-model-anchor",
+      "file": "biz/handler/workspacert/workspace_runtime_service.go",
+      "count": 1
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/dal/adapters/idempotency_store.go",
+      "count": 1
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/dal/adapters/netguard_adapter.go",
+      "count": 2
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/dal/adapters/redactor_adapter.go",
+      "count": 2
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/agentbridge/ask_offer.go",
+      "count": 2
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/agentbridge/handler.go",
+      "count": 1
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/agentbridge/items.go",
+      "count": 6
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/agentbridge/memory.go",
+      "count": 3
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/agentbridge/workbench.go",
+      "count": 6
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/agentbridge/worktree.go",
+      "count": 4
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/bot/bots.go",
+      "count": 13
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/bot/folders.go",
+      "count": 6
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/bot/handler.go",
+      "count": 1
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/bot/inbox.go",
+      "count": 3
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/bot/memory.go",
+      "count": 14
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/bot/work_items.go",
+      "count": 12
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/harness/handler.go",
+      "count": 10
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/realtime/pty_ws.go",
+      "count": 2
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/session/handler.go",
+      "count": 2
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/session/sessions.go",
+      "count": 24
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/session/stream_visuals.go",
+      "count": 4
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/workspace/handler.go",
+      "count": 3
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/workspace/projects.go",
+      "count": 14
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/workspace/worktrees.go",
+      "count": 21
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/workspacert/comments.go",
+      "count": 6
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/workspacert/files.go",
+      "count": 8
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/workspacert/handler.go",
+      "count": 4
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/handler/workspacert/terminals.go",
+      "count": 7
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/mw/auth.go",
+      "count": 2
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/bot/bridge_helpers.go",
+      "count": 2
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/bot/bundle.go",
+      "count": 1
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/harness/agy_auth.go",
+      "count": 4
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/harness/agy_quota.go",
+      "count": 2
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/harness/registry.go",
+      "count": 12
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/permission/models.go",
+      "count": 3
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/session/journal_coord.go",
+      "count": 1
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/session/sse_bus.go",
+      "count": 4
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/workspace/git_hunks.go",
+      "count": 5
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/workspace/git_mutations.go",
+      "count": 7
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/workspace/git_status_diff.go",
+      "count": 2
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/workspace/paths.go",
+      "count": 5
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/workspace/prs.go",
+      "count": 1
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/workspace/service.go",
+      "count": 10
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/workspace/worktrees.go",
+      "count": 10
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/workspacert/comments_service.go",
+      "count": 7
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/workspacert/file_service.go",
+      "count": 8
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/workspacert/internal_worktree_service.go",
+      "count": 6
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/workspacert/path_sandbox.go",
+      "count": 2
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/workspacert/ports_service.go",
+      "count": 2
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/workspacert/search_service.go",
+      "count": 1
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/workspacert/terminal_service.go",
+      "count": 7
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/workspacert/watcher_bridge.go",
+      "count": 2
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "biz/service/workspacert/workbench_service.go",
+      "count": 9
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "pkg/errno/codes.go",
+      "count": 29
+    },
+    {
+      "rule": "no-internal-code-ids",
+      "file": "pkg/eventbus/redactor.go",
+      "count": 1
+    },
+    {
+      "rule": "no-legacy-handler-glue",
+      "file": "biz/handler/agentbridge/handler.go",
+      "count": 6
+    },
+    {
+      "rule": "no-legacy-handler-glue",
+      "file": "biz/handler/bot/handler.go",
+      "count": 8
+    },
+    {
+      "rule": "no-legacy-handler-glue",
+      "file": "biz/handler/harness/handler.go",
+      "count": 6
+    },
+    {
+      "rule": "no-legacy-handler-glue",
+      "file": "biz/handler/session/handler.go",
+      "count": 7
+    },
+    {
+      "rule": "no-legacy-handler-glue",
+      "file": "biz/handler/workspace/handler.go",
+      "count": 7
+    },
+    {
+      "rule": "no-legacy-handler-glue",
+      "file": "biz/handler/workspacert/handler.go",
+      "count": 8
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/bot/bot_deletion.go",
+      "count": 17
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/bot/bot_home_offer.go",
+      "count": 10
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/bot/bot_service.go",
+      "count": 19
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/bot/bot_types.go",
+      "count": 16
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/bot/bridge_helpers.go",
+      "count": 4
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/bot/folder_service.go",
+      "count": 13
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/bot/inbox_service.go",
+      "count": 17
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/bot/inbox_types.go",
+      "count": 7
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/bot/inbox_validation.go",
+      "count": 48
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/bot/memory_service.go",
+      "count": 2
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/bot/memory_tidy.go",
+      "count": 7
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/bot/work_item_gates.go",
+      "count": 1
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/bot/work_item_service.go",
+      "count": 13
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/harness/agy.go",
+      "count": 21
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/harness/agy_acp.go",
+      "count": 21
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/harness/agy_guard.go",
+      "count": 2
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/harness/agy_quota.go",
+      "count": 9
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/harness/claude.go",
+      "count": 8
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/harness/claude_parser.go",
+      "count": 44
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/harness/codex.go",
+      "count": 40
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/harness/codex_rpc.go",
+      "count": 11
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/harness/models.go",
+      "count": 5
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/permission/classifier.go",
+      "count": 2
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/permission/engine.go",
+      "count": 4
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/session/bot_offers.go",
+      "count": 4
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/session/handoff.go",
+      "count": 2
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/session/handover.go",
+      "count": 19
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/session/journal_coord.go",
+      "count": 12
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/session/models.go",
+      "count": 8
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/session/rewind.go",
+      "count": 23
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/session/scheduler.go",
+      "count": 8
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/session/scheduler_queue.go",
+      "count": 38
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/session/segments.go",
+      "count": 19
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/session/service.go",
+      "count": 11
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/session/sse_bus.go",
+      "count": 8
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/session/usage.go",
+      "count": 2
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/workspace/git_hunks.go",
+      "count": 2
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/workspace/git_mutations.go",
+      "count": 6
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/workspace/prs.go",
+      "count": 7
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/workspace/service.go",
+      "count": 9
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/workspace/worktrees.go",
+      "count": 10
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/workspacert/comments_service.go",
+      "count": 11
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/workspacert/internal_worktree_service.go",
+      "count": 1
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/workspacert/terminal_service.go",
+      "count": 1
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/workspacert/types.go",
+      "count": 2
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/workspacert/watcher_bridge.go",
+      "count": 2
+    },
+    {
+      "rule": "service-map-string-any",
+      "file": "biz/service/workspacert/workbench_service.go",
+      "count": 5
+    }
+  ]
+}

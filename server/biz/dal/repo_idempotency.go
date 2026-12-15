@@ -29,29 +29,29 @@ func NewIdempotencyKeyRepo(pair *DBPair) *IdempotencyKeyRepo {
 	return &IdempotencyKeyRepo{pair: pair}
 }
 
-// Lookup returns a non-expired idempotency_keys row matching idemKey, or nil
+// Lookup returns a non-expired idempotency_keys row matching idemKey, or found=false
 // when absent or expired. If an active entry exists with a different method,
 // route, or requestHash, Lookup returns errno.IdempotencyConflict.
 func (r *IdempotencyKeyRepo) Lookup(
 	ctx context.Context,
 	idemKey, method, route, requestHash string,
-) (*model.IdempotencyKey, error) {
+) (*model.IdempotencyKey, bool, error) {
 	nowTime := r.pair.Now()
 	ik := r.pair.ReaderQuery.IdempotencyKey
 	row, err := ik.WithContext(ctx).Where(ik.IdemKey.Eq(idemKey)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
+			return nil, false, nil
 		}
-		return nil, fmt.Errorf("lookup idempotency_key %q: %w", idemKey, err)
+		return nil, false, fmt.Errorf("lookup idempotency_key %q: %w", idemKey, err)
 	}
 	if isTimestampExpired(row.ExpiresAt, nowTime) {
-		return nil, nil
+		return nil, false, nil
 	}
 	if row.Method != method || row.Route != route || row.RequestHash != requestHash {
-		return nil, errno.IdempotencyConflict.WithDetails(map[string]string{"idem_key": idemKey})
+		return nil, false, errno.IdempotencyConflict.WithDetails(map[string]string{"idem_key": idemKey})
 	}
-	return row, nil
+	return row, true, nil
 }
 
 // Save stores a response snapshot under entry.IdemKey inside WriteTx. If an

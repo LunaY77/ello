@@ -21,10 +21,13 @@ import (
 	"github.com/cloudwego/hertz/pkg/network/standard"
 	"github.com/gorilla/websocket"
 
+	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
 	authhandler "github.com/LunaY77/ello/server/biz/handler/auth"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
 	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/pack"
 	authrouter "github.com/LunaY77/ello/server/biz/router/auth"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
 	"github.com/LunaY77/ello/server/pkg/constants"
@@ -35,46 +38,35 @@ func startFullAuthTestServer(t *testing.T) (string, *realtime.Hub, func()) {
 	t.Helper()
 	mw.RegisterGoPoolPanicHandler(nil)
 
-	mem := authsvc.NewMemoryStore()
+	pair, err := dal.Open(context.Background(), dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
 	hub := realtime.NewHub(50 * time.Millisecond)
 	idStore := authsvc.NewServerIdentityStore(filepath.Join(t.TempDir(), "server_identity.json"), "ElloTestBrain", nil)
 
-	publishToHub := func(rec authsvc.ChangeEventRecord) {
-		var rev *int64
-		if rec.Revision != nil {
-			v := int64(*rec.Revision)
-			rev = &v
-		}
-		payload := make(map[string]any, len(rec.Patch))
-		for k, v := range rec.Patch {
-			payload[k] = v
-		}
-		hub.Bus().PublishNamed("entity.changed", rec.Entity, rec.EntityID, rec.Action, rev, payload, rec.Scope, int64(rec.Seq))
-	}
+	pair.SetOnCommittedChange(func(row *model.ChangeEvent) {
+		payload := map[string]any{"db_seq": row.Seq}
+		hub.Bus().PublishNamed("entity.changed", row.Entity, row.EntityID, row.Action, row.Revision, payload, nil, row.Seq)
+	})
 
 	deviceSvc := authsvc.NewDeviceAuthService(authsvc.DeviceAuthConfig{
 		APIToken:           "test-local-admin-token",
+		DB:                 pair,
 		IdentityStore:      idStore,
-		Devices:            mem,
-		Pairings:           mem,
-		Changes:            mem,
 		RevocationNotifier: hub,
 		EndpointProvider:   func() string { return "http://100.84.12.9:8765" },
-		OnChangeEvent:      publishToHub,
 	})
-	settingsSvc := authsvc.NewSettingsService(mem, mem, nil, publishToHub)
-	eventsSvc := authsvc.NewEventsService(mem)
-	bootstrapSvc := authsvc.NewBootstrapService("0.1.0-test", nil, settingsSvc, nil, nil)
+	settingsSvc := authsvc.NewSettingsService(pair, nil)
+	eventsSvc := authsvc.NewEventsService(pair)
+	bootstrapSvc := authsvc.NewBootstrapService("0.1.0-test", pair, settingsSvc, nil, nil, nil)
 
 	handler := authhandler.NewHandler(deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, hub)
-	authhandler.ConfigureDefault(handler)
-	authrouter.ConfigureMiddleware(authrouter.MiddlewareConfig{
-		Verifier:    deviceSvc,
-		Idempotency: mw.NewMemoryIdempotencyStore(),
-	})
+	var _ authrouter.ServiceHandler = handler
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
+		_ = pair.Close()
 		t.Fatalf("listen 127.0.0.1:0: %v", err)
 	}
 	addr := ln.Addr().String()
@@ -82,6 +74,7 @@ func startFullAuthTestServer(t *testing.T) (string, *realtime.Hub, func()) {
 	h := server.New(
 		server.WithListener(ln),
 		server.WithTransport(standard.NewTransporter),
+		server.WithCustomBinder(pack.NewStrictBinder()),
 		server.WithStreamBody(true),
 		server.WithExitWaitTime(500*time.Millisecond),
 	)
@@ -91,7 +84,10 @@ func startFullAuthTestServer(t *testing.T) (string, *realtime.Hub, func()) {
 		mw.NetworkBoundary(mw.DefaultPeerClassifier{AllowPublic: false, RefusePublic: true}),
 		mw.BodyLimit(mw.BodyLimitConfig{DefaultMaxBytes: mw.DefaultMaxBodyBytes}),
 	)
-	authrouter.Register(h)
+	authrouter.RegisterProtected(h, handler, authrouter.MiddlewareConfig{
+		Verifier:    deviceSvc,
+		Idempotency: mw.NewMemoryIdempotencyStore(),
+	})
 	// Mount a live WebSocket channel authenticated by device Bearer token for 4401 E2E testing.
 	h.GET("/v1/ws", hub.DeviceWSHandler(func(r *http.Request) (string, int, string) {
 		rawAuth := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -122,8 +118,7 @@ func startFullAuthTestServer(t *testing.T) (string, *realtime.Hub, func()) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_ = h.Shutdown(ctx)
-		authhandler.ConfigureDefault(nil)
-		authrouter.ConfigureMiddleware(authrouter.MiddlewareConfig{})
+		_ = pair.Close()
 	}
 }
 

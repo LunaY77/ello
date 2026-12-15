@@ -3,10 +3,38 @@ version: "2"
 run:
   timeout: 5m
 
+formatters:
+  enable:
+    - gci
+    - gofumpt
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - prefix(github.com/LunaY77/ello)
+      custom-order: true
+  exclusions:
+    generated: lax
+    paths:
+      - biz/model/
+      - biz/router/
+      - biz/dal/query/
+      # Temporary Stage 1 exclusions for untouched legacy packages scheduled for Stage 2 cleanup.
+      # Remove once Stage 2 reformats and cleans all legacy domains.
+      - biz/dal/(adapters|migrations|model)/
+      - biz/handler/(agentbridge|bot|harness|realtime|session|workspace|workspacert)/
+      - biz/mw/
+      - biz/service/(bot|harness|permission|session|workspace|workspacert)/
+      - cmd/(ello-node|gen|paritycheck)/
+      - pkg/
+      - tests/
+
 linters:
   default: none
   enable:
     - depguard
+    - dupl
     - errcheck
     - errorlint
     - contextcheck
@@ -14,6 +42,8 @@ linters:
     - funlen
     - govet
     - ineffassign
+    - nakedret
+    - nilnil
     - revive
     - staticcheck
     - unused
@@ -45,6 +75,7 @@ linters:
         handler-no-dal:
           files:
             - "**/biz/handler/**"
+            - "!**/*_test.go"
           deny:
             - pkg: "github.com/LunaY77/ello/server/biz/dal"
               desc: "biz/handler must call biz/service, never biz/dal directly"
@@ -60,11 +91,15 @@ linters:
               desc: "ello-node is stateless and must never import gorm"
             - pkg: "github.com/ncruces/go-sqlite3"
               desc: "ello-node is stateless and must never import SQLite"
+    dupl:
+      threshold: 150
     gocognit:
       min-complexity: 20
     funlen:
       lines: 90
       statements: 55
+    nakedret:
+      max-func-lines: 30
     revive:
       rules:
         - name: exported
@@ -79,28 +114,52 @@ linters:
     rules:
       - path: _test\.go
         linters:
+          - dupl
           - funlen
           - gocognit
       - path: biz/model/
         linters:
+          - dupl
           - funlen
           - gocognit
+          - nakedret
+          - nilnil
           - revive
           - staticcheck
           - unused
       - path: biz/router/
         linters:
+          - dupl
           - funlen
           - gocognit
+          - nakedret
+          - nilnil
           - revive
           - unused
       - path: biz/dal/query/
         linters:
+          - dupl
           - funlen
           - gocognit
+          - nakedret
+          - nilnil
           - revive
           - staticcheck
           - unused
           - errcheck
           - errorlint
           - contextcheck
+      # Temporary Stage 1 exclusion for legacy handler domains scheduled for Stage 2 cleanup.
+      # Remove once all 6 handler domains are migrated to biz/pack and routes_gen.go DI.
+      - path: biz/handler/(agentbridge|bot|harness|session|workspace|workspacert)/
+        linters:
+          - dupl
+          - nilnil
+      # Temporary Stage 1 exclusion for untouched legacy service duplicates scheduled for Stage 2 cleanup.
+      - path: biz/service/(harness/(claude|codex)|workspacert/ports_platform_windows)\.go
+        linters:
+          - dupl
+      # Temporary Stage 1 exclusion for untouched legacy nilnil returns scheduled for Stage 2 cleanup.
+      - path: (biz/service/session/(journal_coord|presenter|scheduler)|biz/service/bot/(bot_service|memory_tidy)|pkg/proc/lease)\.go
+        linters:
+          - nilnil

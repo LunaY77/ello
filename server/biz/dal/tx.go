@@ -33,6 +33,20 @@ type OutboxEvent struct {
 	Patch    any
 }
 
+// SetOnCommittedChange registers a post-commit observer invoked synchronously
+// in strict SQLite change_events.seq order whenever WriteTx or WriteTxWithEvents
+// commits one or more change_events rows.
+//
+// Non-reentrancy invariant: the observer executes while DBPair's internal
+// write-publish lock is held (immediately after SQLite commits) to guarantee
+// monotonic seq ordering across concurrent writers. Callbacks must not call
+// back into DBPair write methods or SetOnCommittedChange.
+func (p *DBPair) SetOnCommittedChange(fn func(*model.ChangeEvent)) {
+	p.writePublishMu.Lock()
+	p.onCommittedChange = fn
+	p.writePublishMu.Unlock()
+}
+
 // WriteTx executes fn inside a context-bound BEGIN IMMEDIATE transaction on
 // WriterDB, appends any returned OutboxEvents atomically in the same
 // transaction, emits a structured slow-transaction warning when elapsed time
@@ -60,6 +74,9 @@ func (p *DBPair) WriteTxWithEvents(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	p.writePublishMu.Lock()
+	defer p.writePublishMu.Unlock()
+
 	start := time.Now()
 	var committed []*model.ChangeEvent
 
@@ -91,6 +108,11 @@ func (p *DBPair) WriteTxWithEvents(
 	}
 	if err != nil {
 		return nil, err
+	}
+	if p.onCommittedChange != nil && len(committed) > 0 {
+		for _, row := range committed {
+			p.onCommittedChange(row)
+		}
 	}
 	return committed, nil
 }

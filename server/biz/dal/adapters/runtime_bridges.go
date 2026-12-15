@@ -2,7 +2,6 @@ package adapters
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,8 +9,6 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal"
-	"github.com/LunaY77/ello/server/biz/dal/model"
-	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
 	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
@@ -116,65 +113,4 @@ func (a *GitCheckpointAdapter) lookupWorktreeIDByPath(ctx context.Context, workt
 		return "", errno.ResourceNotFound.WithMessage(fmt.Sprintf("Worktree for path %q not found.", cleaned))
 	}
 	return "", fmt.Errorf("lookup worktree by path %q: %w", cleaned, err)
-}
-
-// ConvertModelChangeEvent translates a persisted dal/model.ChangeEvent row into
-// an authsvc.ChangeEventRecord for GlobalEventBus fan-out.
-func ConvertModelChangeEvent(ev *model.ChangeEvent) authsvc.ChangeEventRecord {
-	if ev == nil {
-		return authsvc.ChangeEventRecord{}
-	}
-	var rev *int32
-	if ev.Revision != nil {
-		v := int32(*ev.Revision)
-		rev = &v
-	}
-	return authsvc.ChangeEventRecord{
-		Seq:       int32(ev.Seq),
-		Entity:    ev.Entity,
-		Action:    ev.Action,
-		EntityID:  ev.EntityID,
-		Scope:     decodeScopeJSON(ev.ScopeJSON),
-		Revision:  rev,
-		Patch:     decodePatchJSON(ev.PatchJSON),
-		CreatedAt: ev.CreatedAt,
-	}
-}
-
-func decodeScopeJSON(raw string) map[string]string {
-	scope := make(map[string]string)
-	if strings.TrimSpace(raw) == "" {
-		return scope
-	}
-	var parsed map[string]any
-	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
-		return scope
-	}
-	for k, v := range parsed {
-		if s, ok := v.(string); ok {
-			scope[k] = s
-		}
-	}
-	return scope
-}
-
-func decodePatchJSON(raw *string) map[string]string {
-	patch := make(map[string]string)
-	if raw == nil || strings.TrimSpace(*raw) == "" {
-		return patch
-	}
-	var parsed map[string]any
-	if err := json.Unmarshal([]byte(*raw), &parsed); err != nil {
-		return patch
-	}
-	for k, v := range parsed {
-		if s, ok := v.(string); ok {
-			patch[k] = s
-			continue
-		}
-		if encoded, err := json.Marshal(v); err == nil {
-			patch[k] = string(encoded)
-		}
-	}
-	return patch
 }

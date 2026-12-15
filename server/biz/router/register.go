@@ -4,7 +4,6 @@ package router
 
 import (
 	agentbridge "github.com/LunaY77/ello/server/biz/router/agentbridge"
-	auth "github.com/LunaY77/ello/server/biz/router/auth"
 	bot "github.com/LunaY77/ello/server/biz/router/bot"
 	harness "github.com/LunaY77/ello/server/biz/router/harness"
 	session "github.com/LunaY77/ello/server/biz/router/session"
@@ -23,8 +22,6 @@ func GeneratedRegister(r *server.Hertz) {
 	harness.Register(r)
 
 	workspace.Register(r)
-
-	auth.Register(r)
 
 	agentbridge.Register(r)
 

@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -37,32 +37,31 @@ func normalizeOpenAPIRoute(p string) string {
 	return strings.Join(parts, "/")
 }
 
-// TestFullM1ServerAssembly153PublicAnd21InternalRoutes verifies that
-// NewServerRuntime mounts ALL 153 M1 public routes (zero /internal/ leakage) on
-// the public Hertz engine, ALL 21 M1 internal routes on the isolated loopback
-// Internal Agent Bridge engine, executes RecoverOnStartup, and passes
-// ELLO_RUN_TOKEN via FilterSubprocessEnv extraPass while blocking host secrets.
+// TestFullM1ServerAssembly153PublicAnd21InternalRoutes verifies that app.New
+// mounts all 153 public routes (zero /internal/ leakage) on the public Hertz
+// engine, all 21 internal routes on the isolated loopback Internal Agent Bridge
+// engine, executes RecoverOnStartup, and passes ELLO_RUN_TOKEN via extraPass
+// while blocking host secrets.
 func TestFullM1ServerAssembly153PublicAnd21InternalRoutes(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "assembly.db")
 
-	cfg := defaultServerConfig()
+	cfg := DefaultConfig()
 	cfg.Server.Addr = "127.0.0.1:0"
 	cfg.Database.Path = dbPath
 
-	rt, err := NewServerRuntime(ctx, RuntimeOptions{
+	rt, err := New(ctx, Options{
 		Config:       cfg,
 		DataDir:      tmp,
 		InternalAddr: "127.0.0.1:0",
 		RefusePublic: true,
 	})
 	if err != nil {
-		t.Fatalf("NewServerRuntime: %v", err)
+		t.Fatalf("app.New: %v", err)
 	}
 	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
 
-	// 1. Verify ALL 153 M1 public routes are mounted on rt.Hertz with ZERO /internal/ routes.
 	rawManifest, err := os.ReadFile(filepath.Join("..", "..", "docs", "parity-manifest.json"))
 	if err != nil {
 		t.Fatalf("read parity-manifest.json: %v", err)
@@ -102,28 +101,26 @@ func TestFullM1ServerAssembly153PublicAnd21InternalRoutes(t *testing.T) {
 		case "http_public":
 			pubChecked++
 			if _, ok := pubRoutes[key]; !ok {
-				t.Errorf("M1 public route %s (%s %s) missing on public Hertz engine", it.ID, it.Method, it.Path)
+				t.Errorf("public route %s (%s %s) missing on public Hertz engine", it.ID, it.Method, it.Path)
 			}
 		case "http_internal":
 			intChecked++
 			if _, ok := intRoutes[key]; !ok {
-				t.Errorf("M1 internal route %s (%s %s) missing on internal Hertz engine", it.ID, it.Method, it.Path)
+				t.Errorf("internal route %s (%s %s) missing on internal Hertz engine", it.ID, it.Method, it.Path)
 			}
 		}
 	}
 	if pubChecked != 153 {
-		t.Fatalf("expected 153 M1 public routes in manifest, got %d", pubChecked)
+		t.Fatalf("expected 153 public routes in manifest, got %d", pubChecked)
 	}
 	if intChecked != 21 {
-		t.Fatalf("expected 21 M1 internal routes in manifest, got %d", intChecked)
+		t.Fatalf("expected 21 internal routes in manifest, got %d", intChecked)
 	}
 	if _, ok := pubRoutes["GET /v1/terminals/{param}/ws"]; !ok {
 		t.Fatal("missing PTY WS route GET /v1/terminals/:tid/ws on public Hertz engine")
 	}
 
-	// 2. Verify mintRunSubprocessEnv + FilterSubprocessEnv passes ELLO_RUN_TOKEN via extraPass
-	// while stripping host master credentials (ELLO_API_TOKEN) and revoking cleanly on cleanup.
-	envMap, extraPass, cleanup := mintRunSubprocessEnv(ctx, rt.DB, rt.RunTokens, rt.InternalURL, sessionsvc.RunExecRequest{
+	envMap, extraPass, cleanup := MintRunSubprocessEnv(ctx, rt.DB, rt.RunTokens, rt.InternalURL, sessionsvc.RunExecRequest{
 		RunID: "run_env_1", SessionID: "sess_env_1", BotID: "bot_env_1",
 	})
 	if envMap == nil || cleanup == nil {
@@ -149,13 +146,10 @@ func TestFullM1ServerAssembly153PublicAnd21InternalRoutes(t *testing.T) {
 		t.Fatal("expected ELLO_RUN_TOKEN to be revoked after cleanup()")
 	}
 
-	// 3. Verify non-loopback internal bridge listen host is unconditionally rejected.
-	if err := initInternalBridgeListener("0.0.0.0:19999", &m1DomainBundle{}); err == nil {
+	if _, _, _, _, err := InitInternalBridgeListener("0.0.0.0:19999"); err == nil {
 		t.Fatal("expected non-loopback internal bridge address to be rejected")
 	}
 
-	// 4. Verify live HTTP isolation: public port returns 404 on /internal/v1/*,
-	// internal port enforces RunTokenStore + serves authenticated requests.
 	runCtx, cancelRun := context.WithCancel(ctx)
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- rt.Serve(runCtx) }()
@@ -166,7 +160,6 @@ func TestFullM1ServerAssembly153PublicAnd21InternalRoutes(t *testing.T) {
 		}
 	}()
 
-	// Wait for Serve ready by hitting /healthz.
 	var healthResp *http.Response
 	for range 50 {
 		resp, gErr := http.Get(rt.BaseURL + "/healthz")
@@ -180,7 +173,6 @@ func TestFullM1ServerAssembly153PublicAnd21InternalRoutes(t *testing.T) {
 	}
 	_ = healthResp.Body.Close()
 
-	// Public port -> /internal/v1/workbench/list must be 404.
 	pubIntReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, rt.BaseURL+"/internal/v1/workbench/list", nil)
 	pubIntReq.Header.Set("Authorization", "Bearer "+rt.APIToken)
 	pubIntResp, err := http.DefaultClient.Do(pubIntReq)
@@ -192,7 +184,6 @@ func TestFullM1ServerAssembly153PublicAnd21InternalRoutes(t *testing.T) {
 		t.Fatalf("public port /internal/v1/workbench/list = %d, want 404", pubIntResp.StatusCode)
 	}
 
-	// Internal port without token -> 401; with valid single-run token -> 200.
 	now := rt.DB.NowISO()
 	_ = rt.DB.WriterDB.Create(&model.Bot{
 		ID: "bot_int_1", Name: "int-bot", NameKey: "int-bot", DefaultHarnessID: "native", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
@@ -227,6 +218,5 @@ func TestFullM1ServerAssembly153PublicAnd21InternalRoutes(t *testing.T) {
 		t.Fatalf("internal auth /internal/v1/workbench/list = %d, want 200", authResp.StatusCode)
 	}
 
-	// Keep configs import referenced cleanly.
 	_ = configs.ServerConfig{}
 }
