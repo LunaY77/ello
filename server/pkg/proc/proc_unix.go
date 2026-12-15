@@ -3,11 +3,15 @@
 package proc
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"syscall"
+	"time"
 )
 
 type unixPGIDGuard struct {
@@ -16,8 +20,9 @@ type unixPGIDGuard struct {
 	closed bool
 }
 
-// NewTreeGuard creates a POSIX process-group guard that kills every tracked
-// process group via SIGKILL on Close.
+// NewTreeGuard creates a POSIX process-group guard that isolates spawned
+// commands in dedicated process groups and terminates them cleanly on Close or
+// Terminate.
 func NewTreeGuard() (TreeGuard, error) {
 	return &unixPGIDGuard{
 		pgids: make(map[int]struct{}, 4),
@@ -37,34 +42,108 @@ func (g *unixPGIDGuard) ConfigureCmd(cmd *exec.Cmd) {
 }
 
 // Attach records the process group ID for pid. Duplicate calls are safe no-ops.
-// It rejects pgid <= 1 and the caller's own process group so Close can never
-// signal init or terminate ello-server's own process group if ConfigureCmd was
-// omitted.
+// It rejects pgid <= 1 and the caller's own process group so Close/Terminate
+// can never signal init or terminate ello-server's own process group if
+// ConfigureCmd was omitted.
 func (g *unixPGIDGuard) Attach(pid int) error {
-	if pid <= 0 {
-		return fmt.Errorf("invalid pid %d", pid)
+	if pid <= 1 || pid == os.Getpid() {
+		return fmt.Errorf("%w: pid %d", ErrInvalidPID, pid)
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.closed {
-		return errors.New("process group guard is already closed")
+		return ErrGuardClosed
 	}
 	pgid, err := syscall.Getpgid(pid)
 	if err != nil {
 		return fmt.Errorf("resolve pgid for pid %d: %w", pid, err)
 	}
-	if pgid <= 1 || pgid == syscall.Getpgrp() {
-		return fmt.Errorf("refusing to attach unsafe pgid %d for pid %d (caller pgid=%d)", pgid, pid, syscall.Getpgrp())
+	if isProtectedPGID(pgid) {
+		return fmt.Errorf("%w: refusing unsafe pgid %d for pid %d (caller pgid=%d)", ErrInvalidPID, pgid, pid, syscall.Getpgrp())
 	}
 	g.pgids[pgid] = struct{}{}
 	return nil
 }
 
-// Close sends SIGKILL to every tracked process group.
-func (g *unixPGIDGuard) Close() error {
+// AssignedPIDs returns a sorted snapshot of tracked PGIDs.
+func (g *unixPGIDGuard) AssignedPIDs() []int {
 	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := make([]int, 0, len(g.pgids))
+	for pgid := range g.pgids {
+		out = append(out, pgid)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// IsOpen reports whether the guard is still open and accepting attachments.
+func (g *unixPGIDGuard) IsOpen() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return !g.closed
+}
+
+// CloseWithoutKill marks the guard closed and clears tracked PGIDs without
+// sending any signal to live process groups.
+func (g *unixPGIDGuard) CloseWithoutKill() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.closed = true
+	clear(g.pgids)
+	return nil
+}
+
+// Terminate sends SIGTERM to all tracked process groups, waits up to grace for
+// them to exit, and escalates to SIGKILL for any surviving groups. It releases
+// all internal locks before issuing syscalls.
+func (g *unixPGIDGuard) Terminate(ctx context.Context, grace time.Duration) (StopSignal, error) {
+	targets := g.takeTargetsLocked()
+	if len(targets) == 0 {
+		return StopSignalNone, nil
+	}
+
+	signalUsed := StopSignalNone
+	var firstErr error
+
+	if grace > 0 {
+		sentTerm, err := signalPGIDs(targets, syscall.SIGTERM)
+		if err != nil {
+			firstErr = err
+		}
+		if sentTerm {
+			signalUsed = StopSignalTerm
+			if waitPGIDsGone(ctx, targets, grace) {
+				return signalUsed, firstErr
+			}
+		}
+	}
+
+	sentKill, err := signalPGIDs(targets, syscall.SIGKILL)
+	if err != nil && firstErr == nil {
+		firstErr = err
+	}
+	if sentKill {
+		signalUsed = StopSignalKill
+		waitPGIDsGone(ctx, targets, 250*time.Millisecond)
+	}
+	return signalUsed, firstErr
+}
+
+// Close immediately sends SIGKILL to every tracked process group.
+func (g *unixPGIDGuard) Close() error {
+	targets := g.takeTargetsLocked()
+	if len(targets) == 0 {
+		return nil
+	}
+	_, err := signalPGIDs(targets, syscall.SIGKILL)
+	return err
+}
+
+func (g *unixPGIDGuard) takeTargetsLocked() []int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	if g.closed {
-		g.mu.Unlock()
 		return nil
 	}
 	g.closed = true
@@ -72,17 +151,70 @@ func (g *unixPGIDGuard) Close() error {
 	for pgid := range g.pgids {
 		targets = append(targets, pgid)
 	}
-	g.mu.Unlock()
+	clear(g.pgids)
+	return targets
+}
 
+func isProtectedPGID(pgid int) bool {
+	return pgid <= 1 || pgid == syscall.Getpgrp() || pgid == os.Getpid()
+}
+
+func signalPGIDs(targets []int, sig syscall.Signal) (bool, error) {
+	sent := false
 	var firstErr error
 	for _, pgid := range targets {
-		if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-			if firstErr == nil {
-				firstErr = err
+		if isProtectedPGID(pgid) {
+			continue
+		}
+		err := syscall.Kill(-pgid, sig)
+		if err == nil {
+			sent = true
+			continue
+		}
+		if errors.Is(err, syscall.ESRCH) {
+			continue
+		}
+		if firstErr == nil {
+			firstErr = fmt.Errorf("signal pgid %d with %v: %w", pgid, sig, err)
+		}
+	}
+	return sent, firstErr
+}
+
+func anyPGIDAlive(targets []int) bool {
+	for _, pgid := range targets {
+		if isProtectedPGID(pgid) {
+			continue
+		}
+		err := syscall.Kill(-pgid, 0)
+		if err == nil || errors.Is(err, syscall.EPERM) {
+			return true
+		}
+	}
+	return false
+}
+
+func waitPGIDsGone(ctx context.Context, targets []int, limit time.Duration) bool {
+	if !anyPGIDAlive(targets) {
+		return true
+	}
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	ticker := time.NewTicker(15 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return !anyPGIDAlive(targets)
+		case <-timer.C:
+			return !anyPGIDAlive(targets)
+		case <-ticker.C:
+			if !anyPGIDAlive(targets) {
+				return true
 			}
 		}
 	}
-	return firstErr
 }
 
 // IsProcessAlive reports whether pid currently exists and is not yet reaped.
