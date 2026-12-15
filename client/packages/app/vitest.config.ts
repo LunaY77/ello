@@ -7,7 +7,7 @@ import { defineConfig } from 'vitest/config';
 const APP_ROOT = import.meta.dirname;
 const SRC_ROOT = resolve(APP_ROOT, 'src');
 const JSDOM_PRAGMA_RE =
-  /^\s*(?:\/\/|\/\*)\s*@vitest-environment\s+jsdom(?:\s|\*\/|$)/m;
+  /^\s*(?:\/\/|\/\*+|\*)\s*@vitest-environment\s+jsdom(?:\s|\*\/|$)/m;
 
 /**
  * 扫描 `src/**\/*.test.ts` 中显式声明 `@vitest-environment jsdom` 的测试文件。

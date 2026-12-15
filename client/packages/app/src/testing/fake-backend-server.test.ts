@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
-import { createServer } from 'node:net';
+import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -264,7 +264,15 @@ describe('scripts/fake-backend.ts', () => {
 
   it('treats empty or whitespace FAKE_BACKEND_PORT as unset default 8765 rather than 0', async () => {
     // 占位 127.0.0.1:8765（若本机已占用则同样触发 EADDRINUSE），确保空串不会误转为端口 0。
-    const blocker = createServer();
+    // 立即销毁任何连入的探测/外部 TCP 连接并追踪活跃 socket，防止 blocker.close() 因外部连接挂起而超时。
+    const blockerSockets = new Set<Socket>();
+    const blocker = createServer((socket) => {
+      blockerSockets.add(socket);
+      socket.once('close', () => {
+        blockerSockets.delete(socket);
+      });
+      socket.destroy();
+    });
     try {
       await new Promise<void>((resolveBind, rejectBind) => {
         blocker.once('error', rejectBind);
@@ -306,6 +314,9 @@ describe('scripts/fake-backend.ts', () => {
         expect(stderr).toMatch(/EADDRINUSE.*8765/);
       }
     } finally {
+      for (const socket of blockerSockets) {
+        socket.destroy();
+      }
       if (blocker.listening) {
         blocker.close();
         await once(blocker, 'close');

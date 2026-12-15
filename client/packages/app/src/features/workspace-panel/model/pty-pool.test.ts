@@ -63,6 +63,8 @@ class FakeWebSocket {
 beforeEach(() => {
   destroyAllPtyEntries();
   FakeWebSocket.instances = [];
+  // 统一 stub 全局 WebSocket，避免 Node 24 原生 WebSocket 在纯 node 环境下向 127.0.0.1:8765 发起真实 TCP 连接。
+  vi.stubGlobal('WebSocket', FakeWebSocket);
   vi.useFakeTimers();
 });
 
@@ -135,7 +137,6 @@ describe('pty-pool (Bot Spaces v2 persistent terminal pool)', () => {
 
   it('buffers keystrokes sent before async connectPty resolves and during WebSocket CONNECTING', async () => {
     vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0' });
-    vi.stubGlobal('WebSocket', FakeWebSocket);
 
     let resolveConnect!: (value: { wsUrl: string; terminalId: string }) => void;
     const connectPty = vi.fn(
@@ -180,7 +181,6 @@ describe('pty-pool (Bot Spaces v2 persistent terminal pool)', () => {
 describe('pty-transport connecting queue & fallback', () => {
   it('queues resize and input while WebSocket is CONNECTING and flushes to mock zsh on error', () => {
     vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0' });
-    vi.stubGlobal('WebSocket', FakeWebSocket);
 
     const modes: string[] = [];
     const logs: string[] = [];
