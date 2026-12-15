@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -56,8 +55,10 @@ var (
 	}
 
 	internalCodeIDPattern = regexp.MustCompile(
-		`\b(M[0-3]-[AB]\d[a-z]?|HTTP-\d{3}|INTERNAL-\d{3}|RT-SSE-[GS]-\d{3}|RT-WS-\d{3}|SEC-\d{3}|ERR-\d{3})\b`,
+		`\b(M[0-3]-(?:[AB])?\d+[a-z]?|HTTP-\d{3}|INTERNAL-\d{3}|RT-SSE-[GS]-\d{3}|RT-WS-\d{3}|SEC-\d{3}|ERR-\d{3})\b`,
 	)
+
+	generatedHeaderPattern = regexp.MustCompile(`^// Code generated .* DO NOT EDIT\.$`)
 )
 
 // Finding represents a single rule violation count for a file or package path.
@@ -227,7 +228,7 @@ func checkHandlerRules(rel, pkgDir string, f *ast.File) ([]Finding, bool) {
 				Rule:   ruleFakeModelAnchor,
 				File:   rel,
 				Count:  n,
-				Detail: fmt.Sprintf("%d fake var _ *Model anchor(s) in handler", n),
+				Detail: fmt.Sprintf("%d fake model anchor(s) in handler", n),
 			})
 		}
 	}
@@ -296,194 +297,4 @@ func checkInternalCodeIDsRule(rel string, raw []byte) (Finding, bool) {
 		}, true
 	}
 	return Finding{}, false
-}
-
-func isGeneratedPath(rel string) bool {
-	return strings.HasPrefix(rel, "biz/model/") ||
-		strings.HasPrefix(rel, "biz/dal/query/") ||
-		strings.HasSuffix(rel, "_gen.go") ||
-		strings.HasSuffix(rel, ".pb.go")
-}
-
-func hasGeneratedHeader(raw []byte) bool {
-	head := raw
-	if len(head) > 512 {
-		head = head[:512]
-	}
-	return bytes.Contains(head, []byte("Code generated")) && bytes.Contains(head, []byte("DO NOT EDIT"))
-}
-
-func countLines(raw []byte) int {
-	if len(raw) == 0 {
-		return 0
-	}
-	n := bytes.Count(raw, []byte{'\n'})
-	if raw[len(raw)-1] != '\n' {
-		n++
-	}
-	return n
-}
-
-func countFakeModelAnchors(f *ast.File) int {
-	count := 0
-	for _, decl := range f.Decls {
-		gd, ok := decl.(*ast.GenDecl)
-		if !ok || gd.Tok != token.VAR {
-			continue
-		}
-		for _, spec := range gd.Specs {
-			count += countFakeAnchorsInSpec(spec)
-		}
-	}
-	return count
-}
-
-func countFakeAnchorsInSpec(spec ast.Spec) int {
-	vs, ok := spec.(*ast.ValueSpec)
-	if !ok {
-		return 0
-	}
-	if _, isPtr := vs.Type.(*ast.StarExpr); !isPtr {
-		return 0
-	}
-	count := 0
-	for _, name := range vs.Names {
-		if name.Name == "_" {
-			count++
-		}
-	}
-	return count
-}
-
-func countBindCalls(f *ast.File) int {
-	count := 0
-	ast.Inspect(f, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-		switch sel.Sel.Name {
-		case "BindAndValidate":
-			count++
-		case "Bind", "BindPatch":
-			if id, ok := sel.X.(*ast.Ident); ok && id.Name == "pack" {
-				count++
-			}
-		}
-		return true
-	})
-	return count
-}
-
-func countPrivateBodyStructs(f *ast.File) int {
-	count := 0
-	for _, decl := range f.Decls {
-		switch d := decl.(type) {
-		case *ast.GenDecl:
-			count += countPrivateTypeStructSpecs(d)
-		case *ast.FuncDecl:
-			count += countInlineBodyStructs(d.Body)
-		}
-	}
-	return count
-}
-
-func countPrivateTypeStructSpecs(gd *ast.GenDecl) int {
-	if gd.Tok != token.TYPE {
-		return 0
-	}
-	count := 0
-	for _, spec := range gd.Specs {
-		ts, ok := spec.(*ast.TypeSpec)
-		if !ok || ast.IsExported(ts.Name.Name) {
-			continue
-		}
-		if _, isStruct := ts.Type.(*ast.StructType); isStruct {
-			count++
-		}
-	}
-	return count
-}
-
-func countInlineBodyStructs(body *ast.BlockStmt) int {
-	if body == nil {
-		return 0
-	}
-	count := 0
-	ast.Inspect(body, func(n ast.Node) bool {
-		st, ok := n.(*ast.StructType)
-		if ok && st.Fields != nil && len(st.Fields.List) > 0 {
-			count++
-		}
-		return true
-	})
-	return count
-}
-
-func countLegacyGlueDecls(f *ast.File) (int, []string) {
-	var names []string
-	for _, decl := range f.Decls {
-		switch d := decl.(type) {
-		case *ast.FuncDecl:
-			if d.Recv == nil && legacyGlueNames[d.Name.Name] {
-				names = append(names, d.Name.Name)
-			}
-		case *ast.GenDecl:
-			names = append(names, collectLegacyVarNames(d)...)
-		}
-	}
-	return len(names), names
-}
-
-func collectLegacyVarNames(gd *ast.GenDecl) []string {
-	if gd.Tok != token.VAR {
-		return nil
-	}
-	var names []string
-	for _, spec := range gd.Specs {
-		vs, ok := spec.(*ast.ValueSpec)
-		if !ok {
-			continue
-		}
-		for _, ident := range vs.Names {
-			if legacyGlueNames[ident.Name] {
-				names = append(names, ident.Name)
-			}
-		}
-	}
-	return names
-}
-
-func countMapStringAny(f *ast.File) int {
-	count := 0
-	ast.Inspect(f, func(n ast.Node) bool {
-		mt, ok := n.(*ast.MapType)
-		if !ok {
-			return true
-		}
-		key, ok := mt.Key.(*ast.Ident)
-		if !ok || key.Name != "string" {
-			return true
-		}
-		if isAnyTypeExpr(mt.Value) {
-			count++
-		}
-		return true
-	})
-	return count
-}
-
-func isAnyTypeExpr(expr ast.Expr) bool {
-	switch val := expr.(type) {
-	case *ast.Ident:
-		return val.Name == "any"
-	case *ast.InterfaceType:
-		return val.Methods == nil || len(val.Methods.List) == 0
-	default:
-		return false
-	}
 }

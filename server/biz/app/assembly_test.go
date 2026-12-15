@@ -1,8 +1,10 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal/adapters"
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
@@ -219,4 +222,202 @@ func TestFullM1ServerAssembly153PublicAnd21InternalRoutes(t *testing.T) {
 	}
 
 	_ = configs.ServerConfig{}
+}
+
+// TestAppOutboxSingleBroadcastAndSeqAlignment verifies that workspace project
+// registration and code comment mutations emit each committed SQLite
+// change_events row exactly once onto GlobalEventBus with zero seq drift.
+func TestAppOutboxSingleBroadcastAndSeqAlignment(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	projDir := filepath.Join(tmp, "sample-repo")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatalf("mkdir sample-repo: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatalf("write sample main.go: %v", err)
+	}
+
+	cfg := DefaultConfig()
+	cfg.Server.Addr = "127.0.0.1:0"
+	cfg.Database.Path = filepath.Join(tmp, "outbox-seq.db")
+
+	rt, err := New(ctx, Options{
+		Config:       cfg,
+		DataDir:      tmp,
+		InternalAddr: "127.0.0.1:0",
+		RefusePublic: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+
+	runCtx, cancelRun := context.WithCancel(ctx)
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- rt.Serve(runCtx) }()
+	defer func() {
+		cancelRun()
+		if serveErr := <-serveDone; serveErr != nil {
+			t.Errorf("rt.Serve returned unexpected error: %v", serveErr)
+		}
+	}()
+
+	for range 50 {
+		resp, gErr := http.Get(rt.BaseURL + "/healthz")
+		if gErr == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				break
+			}
+		}
+	}
+
+	sub := rt.Hub.Bus().Subscribe("", "")
+	defer sub.Close("test_done")
+
+	doJSON := func(method, path string, payload any) (int, []byte) {
+		t.Helper()
+		var bodyReader io.Reader
+		if payload != nil {
+			raw, mErr := json.Marshal(payload)
+			if mErr != nil {
+				t.Fatalf("marshal %s %s: %v", method, path, mErr)
+			}
+			bodyReader = bytes.NewReader(raw)
+		}
+		req, rErr := http.NewRequestWithContext(ctx, method, rt.BaseURL+path, bodyReader)
+		if rErr != nil {
+			t.Fatalf("new request %s %s: %v", method, path, rErr)
+		}
+		req.Header.Set("Authorization", "Bearer "+rt.APIToken)
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, dErr := http.DefaultClient.Do(req)
+		if dErr != nil {
+			t.Fatalf("do %s %s: %v", method, path, dErr)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, raw
+	}
+
+	drainFrames := func() []realtime.GlobalStreamFrame {
+		var out []realtime.GlobalStreamFrame
+		for {
+			select {
+			case frame := <-sub.Events():
+				out = append(out, frame)
+			default:
+				return out
+			}
+		}
+	}
+
+	assertSynced := func(label string, allFrames *[]realtime.GlobalStreamFrame) {
+		t.Helper()
+		*allFrames = append(*allFrames, drainFrames()...)
+		var dbRows []model.ChangeEvent
+		if err := rt.DB.ReaderDB.Order("seq ASC").Find(&dbRows).Error; err != nil {
+			t.Fatalf("%s query change_events: %v", label, err)
+		}
+		dbLatestSeq, err := rt.DB.ChangeEvents().LatestSeq(ctx)
+		if err != nil {
+			t.Fatalf("%s LatestSeq: %v", label, err)
+		}
+		if got, want := len(*allFrames), len(dbRows); got != want {
+			t.Fatalf("%s broadcast frame count = %d, want SQLite change_events count %d", label, got, want)
+		}
+		if got := rt.Hub.Bus().LatestSeq(); got != dbLatestSeq {
+			t.Fatalf("%s Hub.Bus().LatestSeq() = %d, want dbLatestSeq %d", label, got, dbLatestSeq)
+		}
+		for i, row := range dbRows {
+			ev := (*allFrames)[i].Delta
+			if ev == nil {
+				t.Fatalf("%s frame[%d] has nil Delta", label, i)
+			}
+			if ev.Seq != row.Seq || ev.Entity != row.Entity || ev.EntityID != row.EntityID || ev.Op != row.Action {
+				t.Fatalf("%s frame[%d] = (%d,%s,%s,%s), want (%d,%s,%s,%s)",
+					label, i, ev.Seq, ev.Entity, ev.EntityID, ev.Op,
+					row.Seq, row.Entity, row.EntityID, row.Action)
+			}
+		}
+	}
+
+	var allFrames []realtime.GlobalStreamFrame
+
+	// 1. POST /v1/projects writes project + primary worktree change_events (2 rows -> 2 bus frames).
+	st, raw := doJSON(http.MethodPost, "/v1/projects", map[string]any{
+		"root_path": projDir,
+		"name":      "Sample Repo",
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("POST /v1/projects = %d %s", st, string(raw))
+	}
+	var projResp struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &projResp); err != nil || projResp.ID == "" {
+		t.Fatalf("decode project response: %v (%s)", err, string(raw))
+	}
+	var wt model.Worktree
+	if err := rt.DB.ReaderDB.Where("project_id = ?", projResp.ID).First(&wt).Error; err != nil {
+		t.Fatalf("load primary worktree: %v", err)
+	}
+	assertSynced("after_create_project", &allFrames)
+	if len(allFrames) != 2 {
+		t.Fatalf("expected 2 events after POST /v1/projects, got %d", len(allFrames))
+	}
+
+	// 2. CodeComment create + update + delete each write 1 change_events row -> 1 bus frame.
+	now := rt.DB.NowISO()
+	if err := rt.DB.WriterDB.Create(&model.Bot{
+		ID: "bot_cc_1", Name: "cc-bot", NameKey: "cc-bot", DefaultHarnessID: "native", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	if err := rt.DB.WriterDB.Create(&model.Session{
+		ID: "sess_cc_1", SessionKind: "home", BotID: "bot_cc_1", HarnessID: "native", Title: "Home", Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+
+	st, raw = doJSON(http.MethodPost, "/v1/code-comments", map[string]any{
+		"session_id":  "sess_cc_1",
+		"worktree_id": wt.ID,
+		"file_path":   "main.go",
+		"start_line":  1,
+		"end_line":    1,
+		"body":        "Check outbox single publish",
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("POST /v1/code-comments = %d %s", st, string(raw))
+	}
+	var commentResp struct {
+		ID       string `json:"id"`
+		Revision int64  `json:"revision"`
+	}
+	if err := json.Unmarshal(raw, &commentResp); err != nil || commentResp.ID == "" {
+		t.Fatalf("decode code comment response: %v (%s)", err, string(raw))
+	}
+	assertSynced("after_create_code_comment", &allFrames)
+
+	st, raw = doJSON(http.MethodPatch, "/v1/code-comments/"+commentResp.ID, map[string]any{
+		"expected_revision": commentResp.Revision,
+		"body":              "Updated single publish check",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("PATCH /v1/code-comments = %d %s", st, string(raw))
+	}
+	assertSynced("after_update_code_comment", &allFrames)
+
+	st, raw = doJSON(http.MethodDelete, "/v1/code-comments/"+commentResp.ID, nil)
+	if st != http.StatusNoContent {
+		t.Fatalf("DELETE /v1/code-comments = %d %s", st, string(raw))
+	}
+	assertSynced("after_delete_code_comment", &allFrames)
+	if len(allFrames) != 5 {
+		t.Fatalf("expected 5 total events (2 workspace + 3 code_comment), got %d", len(allFrames))
+	}
 }

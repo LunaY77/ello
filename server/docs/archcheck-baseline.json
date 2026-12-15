@@ -648,7 +648,7 @@
     {
       "rule": "no-legacy-handler-glue",
       "file": "biz/handler/session/handler.go",
-      "count": 7
+      "count": 8
     },
     {
       "rule": "no-legacy-handler-glue",

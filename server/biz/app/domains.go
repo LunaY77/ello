@@ -13,7 +13,6 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/adapters"
 	"github.com/LunaY77/ello/server/biz/dal/journal"
-	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	sessionhandler "github.com/LunaY77/ello/server/biz/handler/session"
 	"github.com/LunaY77/ello/server/biz/mw"
@@ -65,7 +64,6 @@ func assembleDomains(
 	pair *dal.DBPair,
 	hub *realtime.Hub,
 	redactor *adapters.SecretRedactorAdapter,
-	onChange func(*model.ChangeEvent),
 	idemStore mw.IdempotencyStore,
 	errWriter io.Writer,
 ) (*domainBundle, error) {
@@ -80,7 +78,7 @@ func assembleDomains(
 	b.internalUnixPath = unixPath
 	b.runTokens = adapters.NewRunTokenStore(adapters.WithRunTokenSecretRegistrar(redactor.RegisterSecret))
 
-	if err := initWorkspaceAndRuntime(dataDir, pair, hub, redactor, onChange, b); err != nil {
+	if err := initWorkspaceAndRuntime(dataDir, pair, hub, b); err != nil {
 		b.closeAll(context.WithoutCancel(ctx))
 		return nil, err
 	}
@@ -96,8 +94,6 @@ func initWorkspaceAndRuntime(
 	dataDir string,
 	pair *dal.DBPair,
 	hub *realtime.Hub,
-	redactor *adapters.SecretRedactorAdapter,
-	onChange func(*model.ChangeEvent),
 	b *domainBundle,
 ) error {
 	dirBrowser, err := wssvc.NewDirectoryBrowser(wssvc.DirectoryBrowserConfig{})
@@ -120,12 +116,13 @@ func initWorkspaceAndRuntime(
 	b.portScanner.AddPIDProvider(b.terminalSvc)
 
 	b.dirBrowser = dirBrowser
+	// Leave OnChangeEvent nil: pair.SetOnCommittedChange is the single ordered
+	// outbox publisher so committed change_events are never broadcast twice.
 	b.workspaceSvc = wssvc.NewService(wssvc.ServiceConfig{
 		DB:               pair,
 		Browser:          dirBrowser,
 		GitRunner:        wssvc.NewGitRunner(nil),
 		WorktreesBaseDir: worktreesBaseDir,
-		OnChangeEvent:    onChange,
 		OnWorktreeSleep: func(sleepCtx context.Context, worktreeID string) error {
 			b.terminalSvc.SleepWorktree(sleepCtx, worktreeID)
 			b.watcherBridge.UnwatchWorktree(worktreeID)
@@ -134,15 +131,15 @@ func initWorkspaceAndRuntime(
 		},
 	})
 	b.prSvc = wssvc.NewPrService(wssvc.PrServiceConfig{Workspace: b.workspaceSvc})
+	// Leave OnChangeEvent and GlobalBus nil: all code_comment mutations write
+	// change_events via WriteTxWithEvents and publish once through DBPair's
+	// committed-change hook with the exact SQLite seq.
 	b.codeComments = wsrt.NewCodeCommentService(wsrt.CodeCommentServiceConfig{
-		DB: pair, OnChangeEvent: onChange, GlobalBus: globalPub,
+		DB: pair,
 	})
 	b.fileSvc = wsrt.NewFileService(pair, wsrt.FileServiceConfig{})
 	b.searchSvc = wsrt.NewSearchService(pair, wsrt.SearchServiceConfig{})
 	b.internalWorktree = wsrt.NewInternalWorktreeService(pair, b.workspaceSvc)
-	b.workbenchSvc = wsrt.NewWorkbenchService(wsrt.WorkbenchServiceConfig{
-		DB: pair, ElloHome: dataDir, Terminals: b.terminalSvc, Leases: proc.NewLeaseManager(), Redactor: redactor.Redactor(),
-	})
 	return nil
 }
 
@@ -180,7 +177,7 @@ func initBotAndSessionAndHarness(
 		DB:               pair,
 		ElloHome:         dataDir,
 		Terminals:        b.terminalSvc,
-		Leases:           b.workbenchSvc.LeaseManager(),
+		Leases:           proc.NewLeaseManager(),
 		SessionPublisher: &adapters.SessionEventBusBridge{Bus: sessBus},
 		Redactor:         redactor.Redactor(),
 	})

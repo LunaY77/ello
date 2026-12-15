@@ -195,7 +195,7 @@ func wireSubsystems(
 	changePub := makeHubPublisher(hub, redactor)
 	pair.SetOnCommittedChange(changePub)
 
-	domains, err := assembleDomains(ctx, opts, dataDir, pair, hub, redactor, changePub, idemStore, errWriter)
+	domains, err := assembleDomains(ctx, opts, dataDir, pair, hub, redactor, idemStore, errWriter)
 	if err != nil {
 		_ = ln.Close()
 		return nil, err

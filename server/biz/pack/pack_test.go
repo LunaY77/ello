@@ -91,6 +91,23 @@ func TestStrictBinderAndPackHelpers(t *testing.T) {
 			}
 			pack.OK(c, map[string]int32{"after": req.GetAfter(), "limit": req.GetLimit()})
 		})
+		h.POST("/pairing/codes", func(_ context.Context, c *app.RequestContext) {
+			var req authmodel.CreatePairingCodeRequest
+			fields, err := pack.BindPatch(c, &req)
+			if err != nil {
+				pack.Error(c, err)
+				return
+			}
+			if fields.Has("ttl_seconds") && req.TtlSeconds == nil {
+				pack.Error(c, errno.ValidationError.WithMessage("ttl_seconds must not be null."))
+				return
+			}
+			pack.Created(c, map[string]any{
+				"role":        req.GetRole(),
+				"has_ttl":     fields.Has("ttl_seconds"),
+				"ttl_seconds": req.GetTtlSeconds(),
+			})
+		})
 		h.POST("/created", func(_ context.Context, c *app.RequestContext) {
 			pack.Created(c, map[string]string{"ip": pack.ClientIP(c)})
 		})
@@ -127,12 +144,17 @@ func TestStrictBinderAndPackHelpers(t *testing.T) {
 		t.Fatalf("valid rename = %d %s", code, string(raw))
 	}
 
-	// Leaked path param, unknown field, trailing garbage, and empty body -> 422 VALIDATION_ERROR.
+	// Leaked path param (including case variants), case-variant body keys,
+	// unknown field, trailing garbage, and empty body -> 422 VALIDATION_ERROR.
 	badBodies := []struct {
 		name string
 		body string
 	}{
 		{name: "leaked_path_param", body: `{"device_id":"dev_1","name":"Bad"}`},
+		{name: "leaked_path_param_upper", body: `{"DEVICE_ID":"dev_victim","name":"PwnedByCase"}`},
+		{name: "leaked_path_param_mixed", body: `{"Device_Id":"dev_victim","name":"PwnedByCase2"}`},
+		{name: "body_key_case_variant", body: `{"NAME":"UpperBodyKey"}`},
+		{name: "body_key_unicode_fold", body: `{"name":"Ok","de\u0076ice_id":"dev_victim"}`},
 		{name: "unknown_field", body: `{"name":"Ok","extra":1}`},
 		{name: "trailing_tokens", body: `{"name":"Ok"}{"junk":true}`},
 		{name: "empty_body", body: ""},
@@ -149,6 +171,32 @@ func TestStrictBinderAndPackHelpers(t *testing.T) {
 				t.Fatalf("%s expected VALIDATION_ERROR, got %s", tc.name, string(b))
 			}
 		})
+	}
+
+	// Case-variant body key cannot bypass FieldSet.Has null checks on POST /pairing/codes.
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "upper_ttl_null", body: `{"role":"ui_client","TTL_SECONDS":null}`},
+		{name: "mixed_ttl_null", body: `{"role":"ui_client","Ttl_Seconds":null}`},
+		{name: "unicode_long_s_ttl_null", body: `{"role":"ui_client","ttl_\u017feconds":null}`},
+		{name: "lower_ttl_null", body: `{"role":"ui_client","ttl_seconds":null}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, b := doReq(http.MethodPost, "/pairing/codes", tc.body)
+			if st != http.StatusUnprocessableEntity {
+				t.Fatalf("%s status = %d, want 422 (%s)", tc.name, st, string(b))
+			}
+			var env errno.Envelope
+			if err := json.Unmarshal(b, &env); err != nil || env.Error.Key != errno.ValidationError.Key {
+				t.Fatalf("%s expected VALIDATION_ERROR, got %s", tc.name, string(b))
+			}
+		})
+	}
+	code, raw = doReq(http.MethodPost, "/pairing/codes", `{"role":"ui_client","ttl_seconds":300}`)
+	if code != http.StatusCreated || !bytes.Contains(raw, []byte(`"has_ttl":true`)) || !bytes.Contains(raw, []byte(`"ttl_seconds":300`)) {
+		t.Fatalf("valid pairing code = %d %s", code, string(raw))
 	}
 
 	// BindPatch distinguishes explicit null from omitted field.

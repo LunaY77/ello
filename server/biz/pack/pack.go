@@ -66,8 +66,8 @@ func (b *strictBinder) Bind(req *protocol.Request, v any, params param.Params) e
 	if err := errors.Join(b.BindPath(req, v, params), b.BindQuery(req, v), b.BindHeader(req, v)); err != nil {
 		return err
 	}
-	if hasBody, forbidden := inspectBodyFields(v); hasBody {
-		return decodeStrictJSON(req.Body(), v, forbidden)
+	if allowed, forbidden := inspectBodyFields(v); len(allowed) > 0 {
+		return decodeStrictJSON(req.Body(), v, allowed, forbidden)
 	}
 	return nil
 }
@@ -92,7 +92,7 @@ func BindPatch(c *app.RequestContext, req any) (FieldSet, error) {
 	return parseFieldSet(c.Request.Body())
 }
 
-func decodeStrictJSON(raw []byte, dst any, forbidden FieldSet) error {
+func decodeStrictJSON(raw []byte, dst any, allowed, forbidden FieldSet) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return errno.ValidationError.WithMessage("Request JSON body is required.")
@@ -101,8 +101,12 @@ func decodeStrictJSON(raw []byte, dst any, forbidden FieldSet) error {
 	if err != nil {
 		return err
 	}
+	// Enforce exact case-sensitive top-level key membership against allowed body
+	// fields (and case-insensitive rejection against path/query/header fields)
+	// before handing off to encoding/json, whose struct tag matcher is
+	// case-insensitive even with DisallowUnknownFields enabled.
 	for k := range keys {
-		if forbidden.Has(k) {
+		if forbidden.Has(strings.ToLower(k)) || !allowed.Has(k) {
 			return errno.ValidationError.WithMessage(`json: unknown field "` + k + `"`)
 		}
 	}
@@ -125,14 +129,17 @@ func parseFieldSet(raw []byte) (FieldSet, error) {
 	return fields, nil
 }
 
-func inspectBodyFields(v any) (hasBody bool, forbidden FieldSet) {
+// inspectBodyFields returns the exact allowed top-level JSON body field names
+// and the lowercased forbidden (path/query/header-only) field names for v.
+func inspectBodyFields(v any) (allowed, forbidden FieldSet) {
 	t := reflect.TypeOf(v)
 	for t != nil && t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 	if t == nil || t.Kind() != reflect.Struct {
-		return false, nil
+		return nil, nil
 	}
+	allowed = FieldSet{}
 	forbidden = FieldSet{}
 	for i := range t.NumField() {
 		f := t.Field(i)
@@ -141,10 +148,10 @@ func inspectBodyFields(v any) (hasBody bool, forbidden FieldSet) {
 			continue
 		}
 		if f.Tag.Get("form") == "" && (f.Tag.Get("path") != "" || f.Tag.Get("query") != "" || f.Tag.Get("header") != "") {
-			forbidden[name] = nil
+			forbidden[strings.ToLower(name)] = nil
 		} else {
-			hasBody = true
+			allowed[name] = nil
 		}
 	}
-	return hasBody, forbidden
+	return allowed, forbidden
 }
