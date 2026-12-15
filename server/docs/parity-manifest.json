@@ -35,8 +35,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/bootstrap.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenPairingEd25519DevicesAndRoleIsolation",
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenDualWS4401KickAndGlobalSSERevocation",
+        "server/biz/handler/auth/auth_handler_test.go::TestAll13AuthRoutesEndToEndAndDeviceRevocation4401"
+      ]
     },
     {
       "id": "HTTP-002",
@@ -50,8 +54,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/bootstrap.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenHealthBootstrapAndSettingsOptimisticLock",
+        "server/biz/handler/auth/auth_handler_test.go::TestAll13AuthRoutesEndToEndAndDeviceRevocation4401",
+        "server/biz/service/auth/auth_service_test.go::TestSettingsOptimisticLockEventsAndBootstrap"
+      ]
     },
     {
       "id": "HTTP-003",
@@ -1070,8 +1078,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/devices.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenPairingEd25519DevicesAndRoleIsolation",
+        "server/biz/handler/auth/auth_handler_test.go::TestAll13AuthRoutesEndToEndAndDeviceRevocation4401"
+      ]
     },
     {
       "id": "HTTP-071",
@@ -1085,8 +1096,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/devices.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenDualWS4401KickAndGlobalSSERevocation",
+        "server/biz/handler/auth/auth_handler_test.go::TestAll13AuthRoutesEndToEndAndDeviceRevocation4401",
+        "server/biz/service/auth/auth_service_test.go::TestRevocationPreventsCacheResurrectionRace"
+      ]
     },
     {
       "id": "HTTP-072",
@@ -1100,8 +1115,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/devices.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenPairingEd25519DevicesAndRoleIsolation",
+        "server/biz/handler/auth/auth_handler_test.go::TestValidationParityAndRenameDeviceContract",
+        "server/biz/service/auth/auth_service_test.go::TestRenameDeviceRejectsBlankAndControlChars"
+      ]
     },
     {
       "id": "HTTP-073",
@@ -1115,8 +1134,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/events.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenChangeEventsAndGlobalSSEResumeResync",
+        "server/biz/handler/auth/auth_handler_test.go::TestValidationParityAndRenameDeviceContract",
+        "server/biz/dal/repo_test.go::TestChangeEventOutboxAtomicityAndPagination"
+      ]
     },
     {
       "id": "HTTP-074",
@@ -1130,8 +1153,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/events.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenChangeEventsAndGlobalSSEResumeResync",
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenDualWS4401KickAndGlobalSSERevocation",
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalSSEEntitiesResumeAndResyncRequired"
+      ]
     },
     {
       "id": "HTTP-075",
@@ -1295,8 +1322,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/bootstrap.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenHealthBootstrapAndSettingsOptimisticLock",
+        "server/biz/handler/auth/auth_handler_test.go::TestAll13AuthRoutesEndToEndAndDeviceRevocation4401"
+      ]
     },
     {
       "id": "HTTP-086",
@@ -1550,8 +1580,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/pairing.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenPairingEd25519DevicesAndRoleIsolation",
+        "server/biz/handler/auth/auth_handler_test.go::TestValidationParityAndRenameDeviceContract"
+      ]
     },
     {
       "id": "HTTP-103",
@@ -1565,8 +1598,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/pairing.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenPairingEd25519DevicesAndRoleIsolation",
+        "server/biz/handler/auth/auth_handler_test.go::TestAll13AuthRoutesEndToEndAndDeviceRevocation4401"
+      ]
     },
     {
       "id": "HTTP-104",
@@ -1580,8 +1616,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/pairing.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenPairingEd25519DevicesAndRoleIsolation",
+        "server/biz/service/auth/auth_service_test.go::TestCrossLanguageEd25519PairingVectorAndURI",
+        "server/biz/service/auth/auth_service_test.go::TestPairingSingleConsumeAntiEnumerationAndRateLimit"
+      ]
     },
     {
       "id": "HTTP-105",
@@ -2274,8 +2314,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/settings.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenHealthBootstrapAndSettingsOptimisticLock",
+        "server/biz/handler/auth/auth_handler_test.go::TestAll13AuthRoutesEndToEndAndDeviceRevocation4401"
+      ]
     },
     {
       "id": "HTTP-151",
@@ -2289,8 +2332,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/settings.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenHealthBootstrapAndSettingsOptimisticLock",
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenIdempotencyBodyLimitAndNetworkBoundary",
+        "server/biz/dal/repo_test.go::TestAppSettingRepoOptimisticLockAndOutbox"
+      ]
     },
     {
       "id": "HTTP-152",
@@ -3528,8 +3575,13 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/system.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints",
+        "server/biz/dal/repo_test.go::TestAppSettingRepoOptimisticLockAndOutbox",
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenHealthBootstrapAndSettingsOptimisticLock"
+      ]
     },
     {
       "id": "DB-002",
@@ -3543,8 +3595,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/bot_folder.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-003",
@@ -3558,8 +3613,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/swarm.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-004",
@@ -3573,8 +3631,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/bot.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-005",
@@ -3588,8 +3649,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/bot.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-006",
@@ -3603,8 +3667,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/browser.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-007",
@@ -3618,8 +3685,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/browser.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-008",
@@ -3633,8 +3703,13 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/system.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints",
+        "server/biz/dal/repo_test.go::TestChangeEventOutboxAtomicityAndPagination",
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenChangeEventsAndGlobalSSEResumeResync"
+      ]
     },
     {
       "id": "DB-009",
@@ -3648,8 +3723,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/workspace.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-010",
@@ -3663,8 +3741,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/connector.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-011",
@@ -3678,8 +3759,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/connector.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-012",
@@ -3693,8 +3777,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/connector.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-013",
@@ -3708,8 +3795,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/connector.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-014",
@@ -3723,8 +3813,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/github.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-015",
@@ -3738,8 +3831,13 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/system.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints",
+        "server/biz/dal/repo_test.go::TestIdempotencyKeyRepoConflictReservationAndExpiry",
+        "server/biz/dal/adapters/adapters_test.go::TestIdempotencyStoreAdapterSQLitePersistence"
+      ]
     },
     {
       "id": "DB-016",
@@ -3753,8 +3851,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/inbox.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-017",
@@ -3768,8 +3869,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/work_item.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-018",
@@ -3783,8 +3887,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/swarm.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-019",
@@ -3798,8 +3905,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/bot.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-020",
@@ -3813,8 +3923,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/workflow.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-021",
@@ -3828,8 +3941,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/connector.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-022",
@@ -3843,8 +3959,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/browser.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-023",
@@ -3858,8 +3977,13 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/device.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints",
+        "server/biz/dal/repo_test.go::TestPairedDeviceAndPairingSessionRepos",
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenPairingEd25519DevicesAndRoleIsolation"
+      ]
     },
     {
       "id": "DB-024",
@@ -3873,8 +3997,13 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/device.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints",
+        "server/biz/dal/repo_test.go::TestPairedDeviceAndPairingSessionRepos",
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenPairingEd25519DevicesAndRoleIsolation"
+      ]
     },
     {
       "id": "DB-025",
@@ -3888,8 +4017,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/workspace.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-026",
@@ -3903,8 +4035,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/workspace.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-027",
@@ -3918,8 +4053,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/session.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-028",
@@ -3933,8 +4071,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/session.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-029",
@@ -3948,8 +4089,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/session.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-030",
@@ -3963,8 +4107,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/session.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints",
+        "server/biz/dal/journal/journal_test.go::TestAppendAndReadBatchOutOfOrderAndNormalizeLine"
+      ]
     },
     {
       "id": "DB-031",
@@ -3978,8 +4126,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/session.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-032",
@@ -3993,8 +4144,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/session.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-033",
@@ -4008,8 +4162,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/swarm.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-034",
@@ -4023,8 +4180,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/swarm.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-035",
@@ -4038,8 +4198,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/swarm.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-036",
@@ -4053,8 +4216,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/swarm.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-037",
@@ -4068,8 +4234,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/work_item.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-038",
@@ -4083,8 +4252,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/work_item.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-039",
@@ -4098,8 +4270,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/work_item.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-040",
@@ -4113,8 +4288,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/workflow.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-041",
@@ -4128,8 +4306,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/workflow.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-042",
@@ -4143,8 +4324,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/workspace.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "DB-043",
@@ -4158,8 +4342,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/models/workspace.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
+        "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints"
+      ]
     },
     {
       "id": "RT-SSE-G-001",
@@ -4574,8 +4761,11 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenDualWS4401KickAndGlobalSSERevocation",
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalSSEEntitiesResumeAndResyncRequired"
+      ]
     },
     {
       "id": "RT-SSE-G-027",
@@ -4590,8 +4780,10 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalSSEEntitiesResumeAndResyncRequired"
+      ]
     },
     {
       "id": "RT-SSE-G-028",
@@ -4606,8 +4798,11 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenChangeEventsAndGlobalSSEResumeResync",
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalSSEEntitiesResumeAndResyncRequired"
+      ]
     },
     {
       "id": "RT-SSE-G-029",
@@ -4718,8 +4913,12 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenChangeEventsAndGlobalSSEResumeResync",
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalSSEEntitiesResumeAndResyncRequired",
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalEventBusSlowConsumerEvictionDoesNotDeadlock"
+      ]
     },
     {
       "id": "RT-SSE-G-036",
@@ -4734,8 +4933,12 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalSSELoopSynctest15sHeartbeatAndEvents",
+        "server/biz/handler/realtime/realtime_test.go::TestSSEHeartbeatVirtualClockSynctest",
+        "server/cmd/ello-server/runtime_test.go::TestServerRuntimeGracefulShutdownCancelsActiveSSEAndDrains"
+      ]
     },
     {
       "id": "RT-SSE-S-001",
@@ -5325,8 +5528,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/serve.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenHealthBootstrapAndSettingsOptimisticLock",
+        "server/cmd/ello-server/runtime_test.go::TestServerRuntimeGracefulShutdownCancelsActiveSSEAndDrains",
+        "server/cmd/ello-server/runtime_test.go::TestValidateListenAddressRefusesPublicByDefault"
+      ]
     },
     {
       "id": "CLI-002",
@@ -5339,8 +5546,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/serve.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenOfflineCLIMigrateAndDevicesListRevoke",
+        "server/cmd/ello-server/runtime_test.go::TestElloServerCLIMigrateAndOfflineDevicesSubcommands"
+      ]
     },
     {
       "id": "CLI-003",
@@ -5367,8 +5577,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/devices_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenOfflineCLIMigrateAndDevicesListRevoke",
+        "server/cmd/ello-server/runtime_test.go::TestElloServerCLIMigrateAndOfflineDevicesSubcommands"
+      ]
     },
     {
       "id": "CLI-005",
@@ -5381,8 +5594,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/devices_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenOfflineCLIMigrateAndDevicesListRevoke",
+        "server/cmd/ello-server/runtime_test.go::TestElloServerCLIMigrateAndOfflineDevicesSubcommands"
+      ]
     },
     {
       "id": "CLI-006",
@@ -6054,8 +6270,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/core/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/pkg/errno/errno_test.go::TestErrNoMatchingAndEnvelope",
+        "server/biz/mw/mw_test.go::TestBodyLimitDefault25MBAndRoute50MBOverride"
+      ]
     },
     {
       "id": "ERR-002",
@@ -6069,8 +6289,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/core/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenPairingEd25519DevicesAndRoleIsolation",
+        "server/biz/handler/auth/auth_handler_test.go::TestValidationParityAndRenameDeviceContract"
+      ]
     },
     {
       "id": "ERR-003",
@@ -6084,8 +6308,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/core/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenHealthBootstrapAndSettingsOptimisticLock",
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenDualWS4401KickAndGlobalSSERevocation"
+      ]
     },
     {
       "id": "ERR-004",
@@ -6099,8 +6327,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/core/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenHealthBootstrapAndSettingsOptimisticLock",
+        "server/biz/mw/mw_test.go::TestAuthAndRoleHardIsolation"
+      ]
     },
     {
       "id": "ERR-005",
@@ -6114,8 +6346,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/core/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenPairingEd25519DevicesAndRoleIsolation",
+        "server/biz/service/auth/auth_service_test.go::TestPairingSingleConsumeAntiEnumerationAndRateLimit"
+      ]
     },
     {
       "id": "ERR-006",
@@ -6129,8 +6365,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/core/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenPairingEd25519DevicesAndRoleIsolation",
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenIdempotencyBodyLimitAndNetworkBoundary"
+      ]
     },
     {
       "id": "ERR-007",
@@ -6144,8 +6384,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/core/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/dal/repo_test.go::TestPairedDeviceAndPairingSessionRepos"
+      ]
     },
     {
       "id": "ERR-008",
@@ -6159,8 +6402,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/core/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenIdempotencyBodyLimitAndNetworkBoundary",
+        "server/biz/mw/mw_test.go::TestBodyLimitDefault25MBAndRoute50MBOverride"
+      ]
     },
     {
       "id": "ERR-009",
@@ -6174,8 +6421,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/core/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/pkg/errno/errno_test.go::TestRateLimitedRetryAfterHeader",
+        "server/biz/service/auth/auth_service_test.go::TestPairingSingleConsumeAntiEnumerationAndRateLimit"
+      ]
     },
     {
       "id": "ERR-010",
@@ -6189,8 +6440,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/core/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/pkg/errno/errno_test.go::TestErrNoMatchingAndEnvelope"
+      ]
     },
     {
       "id": "ERR-011",
@@ -6204,8 +6458,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/core/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/mw/mw_test.go::TestRequestIDRecoveryAndOTelTracing"
+      ]
     },
     {
       "id": "ERR-012",
@@ -6219,8 +6476,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/core/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenHealthBootstrapAndSettingsOptimisticLock",
+        "server/biz/dal/repo_test.go::TestAppSettingRepoOptimisticLockAndOutbox"
+      ]
     },
     {
       "id": "ERR-013",
@@ -6294,8 +6555,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/core/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenIdempotencyBodyLimitAndNetworkBoundary",
+        "server/biz/dal/repo_test.go::TestIdempotencyKeyRepoConflictReservationAndExpiry"
+      ]
     },
     {
       "id": "ERR-018",
@@ -6324,8 +6589,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/core/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/mw/mw_test.go::TestAuthAndRoleHardIsolation"
+      ]
     },
     {
       "id": "ERR-020",
@@ -6339,8 +6607,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/core/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenPairingEd25519DevicesAndRoleIsolation",
+        "server/biz/dal/repo_test.go::TestPairedDeviceAndPairingSessionRepos"
+      ]
     },
     {
       "id": "ERR-021",
@@ -6354,8 +6626,12 @@
       "python_sources": [
         "python/packages/ello/src/ello/core/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/pkg/netguard/netguard_test.go::TestParseElloURI",
+        "server/pkg/netguard/netguard_test.go::TestValidateFileURI"
+      ]
     },
     {
       "id": "ERR-022",
@@ -6429,8 +6705,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/pkg/errno/errno_test.go::TestErrNoMatchingAndEnvelope"
+      ]
     },
     {
       "id": "ERR-027",
@@ -7535,8 +7814,12 @@
         "python/packages/ello/src/ello/core/uris.py",
         "python/packages/ello/src/ello/middleware/network_boundary.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/netguard/netguard_test.go::TestValidateFileURI",
+        "server/pkg/netguard/netguard_test.go::TestValidateOutboundURL",
+        "server/pkg/netguard/netguard_test.go::TestParseElloURI"
+      ]
     },
     {
       "id": "SEC-004",
@@ -7554,8 +7837,14 @@
         "python/packages/ello/src/ello/services/realtime/redaction_patterns.py",
         "python/packages/ello/src/ello/tracing/redaction.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/eventbus/eventbus_test.go::TestSecretRedactorAllPatterns",
+        "server/pkg/eventbus/eventbus_test.go::TestSecretRedactorSafeTruncation",
+        "server/pkg/eventbus/eventbus_test.go::TestSecretRedactorRecursiveAndSpanAttributes",
+        "server/pkg/eventbus/eventbus_test.go::TestSecretRedactorRFC3986StructuredSpansAndDollarReplacement",
+        "server/biz/dal/adapters/adapters_test.go::TestAuthStoreAdapterDevicesSettingsAndSingleOutboxRow"
+      ]
     },
     {
       "id": "SEC-005",
@@ -7575,8 +7864,14 @@
         "python/packages/ello/src/ello/services/auth/device_service.py",
         "python/packages/ello/src/ello/services/auth/principal.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenPairingEd25519DevicesAndRoleIsolation",
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenDualWS4401KickAndGlobalSSERevocation",
+        "server/biz/service/auth/auth_service_test.go::TestCrossLanguageEd25519PairingVectorAndURI",
+        "server/biz/service/auth/auth_service_test.go::TestRevocationPreventsCacheResurrectionRace",
+        "server/biz/handler/realtime/global_sse_ws_test.go::TestHubMultiWSWithoutConnIDAllKickedWith4401AndQuerySpoofBlocked"
+      ]
     },
     {
       "id": "SEC-006",
@@ -7594,8 +7889,14 @@
         "python/packages/ello/src/ello/middleware/body_limit.py",
         "python/packages/ello/src/ello/api/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/tests/parity/control_plane_golden_test.go::TestGoldenIdempotencyBodyLimitAndNetworkBoundary",
+        "server/biz/dal/adapters/adapters_test.go::TestNetGuardPeerClassifierAndTailscaleWhoIs",
+        "server/pkg/netguard/netguard_test.go::TestNetworkClassifier",
+        "server/pkg/netguard/netguard_test.go::TestTailscaleClientWhoIs",
+        "server/biz/mw/mw_test.go::TestBodyLimitDefault25MBAndRoute50MBOverride"
+      ]
     },
     {
       "id": "SEC-007",
@@ -7636,8 +7937,14 @@
         "python/packages/ello/src/ello/services/workspace/pty/process_tree.py",
         "python/packages/ello/src/ello/services/workspace/pty/_win_job.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/proc/lease_test.go::TestLeaseManagerFourLevelsAndTTL",
+        "server/pkg/proc/lease_test.go::TestLeaseManagerSingleFlightAttachClosesSupersededGuardWithoutKill",
+        "server/pkg/proc/proc_test.go::TestTreeGuardDuplicateAttachSafety",
+        "server/pkg/proc/proc_test.go::TestTreeGuardCloseWithoutKillPreservesLiveProcess",
+        "server/pkg/pty/pty_test.go::TestPoC4PTYHighThroughputAndGrandchildKill"
+      ]
     },
     {
       "id": "SEC-009",
