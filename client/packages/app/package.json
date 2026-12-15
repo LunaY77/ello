@@ -24,6 +24,7 @@
   },
   "dependencies": {
     "@ello/desktop-contract": "workspace:*",
+    "@pierre/diffs": "^1.7.3",
     "@streamdown/cjk": "1.0.4",
     "@streamdown/code": "2.0.0",
     "@tanstack/react-query": "^5.108.4",

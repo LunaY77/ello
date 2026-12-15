@@ -21,6 +21,9 @@ export default defineConfig({
   // 只绑定 loopback；App 直接请求服务的 HTTP API，不经过 dev server 转发。
   server: { host: '127.0.0.1', port: 5173, strictPort: true },
   preview: { host: '127.0.0.1', port: 4173, strictPort: true },
+  worker: {
+    format: 'es',
+  },
   build: {
     target: 'es2023',
     chunkSizeWarningLimit: 500,
@@ -38,6 +41,12 @@ export default defineConfig({
           if (id.includes('/lucide-react/')) return 'vendor-icons';
           if (id.includes('/@streamdown/')) return 'vendor-streamdown-plugins';
           if (id.includes('/streamdown/')) return 'vendor-streamdown';
+          if (id.includes('/@pierre/diffs/') && !id.includes('/worker/')) {
+            return 'vendor-diffs';
+          }
+          if (id.includes('/@pierre/')) {
+            return undefined;
+          }
           if (
             id.includes('/micromark') ||
             id.includes('/mdast') ||

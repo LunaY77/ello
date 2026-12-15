@@ -2593,6 +2593,62 @@ export class FakeBackend {
         for (const p of toDiscard) this.#stagedPaths.delete(p);
         return jsonOk(buildGitStatus());
       }
+      if (sub2 === 'hunks' && req.method === 'POST') {
+        const action = req.path.split('/').filter(Boolean)[5];
+        const body = (req.body ?? {}) as {
+          patch?: string;
+          repo_path?: string | null;
+        };
+        const patchText = body.patch ?? '';
+        const pathMatch = /^\+\+\+ b\/(.+)$/m.exec(patchText);
+        const targetPath = pathMatch?.[1]?.trim() ?? '';
+        const hunkHeaderMatch = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/m.exec(
+          patchText,
+        );
+        const targetOldStart = hunkHeaderMatch
+          ? Number(hunkHeaderMatch[1])
+          : null;
+        const targetNewStart = hunkHeaderMatch
+          ? Number(hunkHeaderMatch[2])
+          : null;
+
+        if (action === 'stage') {
+          if (targetPath) this.#stagedPaths.add(targetPath);
+          return jsonOk(buildGitStatus());
+        }
+        if (action === 'unstage') {
+          if (targetPath) this.#stagedPaths.delete(targetPath);
+          return jsonOk(buildGitStatus());
+        }
+        if (action === 'discard') {
+          if (targetPath) {
+            this.diffs = this.diffs
+              .map((entry) => {
+                if (entry.path !== targetPath) return entry;
+                const remainingHunks = (entry.hunks ?? []).filter((hunk) => {
+                  if (targetOldStart === null || targetNewStart === null) {
+                    return false;
+                  }
+                  return !(
+                    hunk.old_start === targetOldStart &&
+                    hunk.new_start === targetNewStart
+                  );
+                });
+                return { ...entry, hunks: remainingHunks };
+              })
+              .filter((entry) => (entry.hunks?.length ?? 0) > 0);
+            if (!this.diffs.some((d) => d.path === targetPath)) {
+              this.#stagedPaths.delete(targetPath);
+            }
+          }
+          return jsonOk({
+            worktree_id: wid,
+            repo_path: body.repo_path ?? '',
+            backup_checkpoint_ref: `refs/ello/checkpoints/hunk-${Date.now()}`,
+            status: buildGitStatus(),
+          });
+        }
+      }
       if (sub2 === 'commit' && req.method === 'POST') {
         if (this.#stagedPaths.size > 0) {
           this.diffs = this.diffs.filter((d) => !this.#stagedPaths.has(d.path));
