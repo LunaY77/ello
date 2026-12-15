@@ -1,5 +1,5 @@
-// Command gen runs gorm.io/gen to generate type-safe DAO code under
-// server/biz/dal/query, replacing the archived cloudwego/cwgo tool.
+// Command gen runs gorm.io/gen to generate type-safe DAO code for all 43 Ello
+// control-plane tables under server/biz/dal/query, replacing archived cwgo.
 package main
 
 import (
@@ -20,11 +20,9 @@ func main() {
 		FieldWithIndexTag: true,
 		FieldWithTypeTag:  true,
 	})
-	g.ApplyBasic(
-		model.PocBot{},
-		model.ChangeEvent{},
-	)
+	g.ApplyBasic(model.AllModels()...)
 	g.Execute()
+
 	if _, err := os.Stat(filepath.Join(outPath, "gen.go")); err != nil {
 		fmt.Fprintf(os.Stderr, "gorm/gen output verification failed: %v\n", err)
 		os.Exit(1)

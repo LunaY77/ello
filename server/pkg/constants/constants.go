@@ -1,25 +1,43 @@
-// Package constants centralizes prefixed ID conventions, heartbeat periods,
+// Package constants centralizes prefixed ULID namespaces, heartbeat periods,
 // and WebSocket close codes shared across Ello server packages.
 package constants
 
 import "time"
 
-// Prefixed ULID namespaces for control-plane entities.
+// Prefixed ULID namespaces aligned 1:1 with Ello control-plane entities.
 const (
-	PrefixBot        = "bot_"
-	PrefixBotFolder  = "bf_"
-	PrefixProject    = "prj_"
-	PrefixWorktree   = "wt_"
-	PrefixSession    = "ses_"
-	PrefixRun        = "run_"
-	PrefixWorkItem   = "itm_"
-	PrefixInboxItem  = "inb_"
-	PrefixDevice     = "dev_"
-	PrefixBrowserTab = "tab_"
-	PrefixSwarm      = "swm_"
-	PrefixDispatch   = "dsp_"
-	PrefixMessage    = "msg_"
-	PrefixWorkflow   = "wf_"
+	PrefixBot                 = "bot_"
+	PrefixBotFolder           = "bfld_"
+	PrefixProject             = "proj_"
+	PrefixWorktree            = "wt_"
+	PrefixSession             = "sess_"
+	PrefixSessionNode         = "nd_"
+	PrefixSessionRewind       = "rw_"
+	PrefixRun                 = "run_"
+	PrefixRunQueue            = "rq_"
+	PrefixInboxItem           = "inb_"
+	PrefixWorkflow            = "wf_"
+	PrefixWorkflowRun         = "wfr_"
+	PrefixConnector           = "conn_"
+	PrefixOutboxItem          = "obx_"
+	PrefixCodeComment         = "cmt_"
+	PrefixMemoryTidyRun       = "mtr_"
+	PrefixBrowserProfile      = "bprof_"
+	PrefixBrowserTab          = "btab_"
+	PrefixPageAnnotation      = "pann_"
+	PrefixSwarm               = "swarm_"
+	PrefixSwarmTask           = "stask_"
+	PrefixSwarmDispatch       = "sdsp_"
+	PrefixVerificationReceipt = "vrc_"
+	PrefixOnceWait            = "wait_"
+	PrefixBotMessage          = "bmsg_"
+	PrefixMailThread          = "mthd_"
+	PrefixWorkItem            = "witem_"
+	PrefixWorkItemComment     = "wicmt_"
+	PrefixWorkItemLink        = "wilnk_"
+	PrefixGitHubSnapshot      = "ghs_"
+	PrefixDevice              = "dev_"
+	PrefixPairingSession      = "pair_"
 )
 
 // DefaultSSEHeartbeatInterval is the production SSE comment ping interval
