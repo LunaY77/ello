@@ -219,8 +219,8 @@ message RevokeDeviceRequest {
 message CreatePairingCodeRequest {
   string role = 1 [(api.body) = "role"];
   optional string label = 2 [(api.body) = "label"];
-  int32 ttl_seconds = 3 [(api.body) = "ttl_seconds"];
-  string transport_hint = 4 [(api.body) = "transport_hint"];
+  optional int32 ttl_seconds = 3 [(api.body) = "ttl_seconds"];
+  optional string transport_hint = 4 [(api.body) = "transport_hint"];
 }
 
 // PairingCodeResponse is returned by POST /v1/pairing/codes.
@@ -276,8 +276,8 @@ message ChangeEventItem {
 
 // ListChangesRequest polls incremental change events via GET /v1/events/changes.
 message ListChangesRequest {
-  int32 after = 1 [(api.query) = "after"];
-  int32 limit = 2 [(api.query) = "limit"];
+  optional int32 after = 1 [(api.query) = "after"];
+  optional int32 limit = 2 [(api.query) = "limit"];
 }
 
 // ChangeEventsResponse is returned by GET /v1/events/changes.
@@ -298,7 +298,7 @@ message StreamEventsRequest {
 // StreamEventsResponse represents the text/event-stream response body of GET /v1/events/stream.
 message StreamEventsResponse {}
 
-// AuthControlPlaneService exposes the 13 M1-A public control-plane routes for
+// AuthControlPlaneService exposes the 13 public control-plane routes for
 // health, bootstrap, stream tickets, paired devices, Ed25519 pairing, global
 // change events, and global settings.
 service AuthControlPlaneService {

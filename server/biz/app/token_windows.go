@@ -1,6 +1,6 @@
 //go:build windows
 
-package main
+package app
 
 import (
 	"fmt"
@@ -37,16 +37,13 @@ func restrictOpenTokenFile(_ *os.File) error {
 }
 
 // restrictTokenFilePermissions applies a Windows protected DACL granting full
-// access exclusively to the current process owner SID (D:P(A;;FA;;;<SID>)),
-// blocking inherited access by other local accounts.
+// access exclusively to the current process owner SID (D:P(A;;FA;;;<SID>)).
 func restrictTokenFilePermissions(path string) error {
 	var token windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY, &token); err != nil {
 		return nil
 	}
-	defer func() {
-		_ = token.Close()
-	}()
+	defer func() { _ = token.Close() }()
 
 	user, err := token.GetTokenUser()
 	if err != nil || user == nil || user.User.Sid == nil {

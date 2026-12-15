@@ -9,17 +9,36 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/adapters"
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
-	"github.com/LunaY77/ello/server/biz/mw"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
-	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
+
+func openAuthTestDB(t *testing.T, clock func() time.Time) *dal.DBPair {
+	t.Helper()
+	pair, err := dal.Open(context.Background(), dal.Options{
+		Path:  ":memory:",
+		Clock: clock,
+	})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = pair.Close() })
+	return pair
+}
+
+func ptrInt32(v int32) *int32    { return &v }
+func ptrString(s string) *string { return &s }
 
 type recordingNotifier struct {
 	mu     sync.Mutex
@@ -47,12 +66,7 @@ func (n *recordingNotifier) HasDeviceConnections(deviceID string) bool {
 	return n.active[deviceID]
 }
 
-// TestCrossLanguageEd25519PairingVectorAndURI verifies byte-for-byte parity
-// with legacy Python (services/auth/{identity,principal}.py) and Android PR #164
-// (PairingUriAndCryptoTest.kt) for Ed25519 challenge signatures, 11-char fp,
-// and ello://pair?v=1 anti-smuggling parsing.
 func TestCrossLanguageEd25519PairingVectorAndURI(t *testing.T) {
-	// Deterministic 32-byte Ed25519 seed (RFC 8032 test vector #1 seed).
 	seedHex := "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
 	seed, err := hex.DecodeString(seedHex)
 	if err != nil {
@@ -61,13 +75,11 @@ func TestCrossLanguageEd25519PairingVectorAndURI(t *testing.T) {
 	priv := ed25519.NewKeyFromSeed(seed)
 	pub := priv.Public().(ed25519.PublicKey)
 
-	// RFC 8032 test vector #1 expected public key hex.
 	const wantPubHex = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
 	if got := hex.EncodeToString(pub); got != wantPubHex {
 		t.Fatalf("derived pubkey hex = %s, want %s", got, wantPubHex)
 	}
 
-	// Verify 11-char base64url(SHA-256(pub)[:8]) fingerprint.
 	pubHash := sha256.Sum256(pub)
 	wantFP := authsvc.B64URLEncodeNoPad(pubHash[:8])
 	gotFP, err := authsvc.ComputePublicKeyFingerprint(pub)
@@ -78,13 +90,12 @@ func TestCrossLanguageEd25519PairingVectorAndURI(t *testing.T) {
 		t.Fatalf("fp = %q (len=%d), want %q (len=11)", gotFP, len(gotFP), wantFP)
 	}
 
-	// Load a legacy-Python-compatible server_identity.json directly from disk.
 	idPath := filepath.Join(t.TempDir(), "server_identity.json")
 	pepper := make([]byte, 32)
 	for i := range pepper {
 		pepper[i] = byte(i + 1)
 	}
-	pythonJSON := `{
+	legacyJSON := `{
   "version": 1,
   "server_id": "srv_01JFAKE0000000000000000001",
   "server_name": "Windows Main Brain",
@@ -94,8 +105,8 @@ func TestCrossLanguageEd25519PairingVectorAndURI(t *testing.T) {
   "created_at": "2026-12-15T00:00:00.000Z"
 }
 `
-	if err := os.WriteFile(idPath, []byte(pythonJSON), 0o600); err != nil {
-		t.Fatalf("write legacy server_identity.json: %v", err)
+	if err := os.WriteFile(idPath, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatalf("write server_identity.json: %v", err)
 	}
 	store := authsvc.NewServerIdentityStore(idPath, "", nil)
 	identity, err := store.LoadOrCreate()
@@ -106,7 +117,6 @@ func TestCrossLanguageEd25519PairingVectorAndURI(t *testing.T) {
 		t.Fatalf("loaded fp = %q, want %q", identity.ServerFingerprint, wantFP)
 	}
 
-	// Build exact cross-language challenge message and verify signature.
 	codeBytes := make([]byte, 16)
 	chalBytes := make([]byte, 16)
 	for i := 0; i < 16; i++ {
@@ -135,7 +145,6 @@ func TestCrossLanguageEd25519PairingVectorAndURI(t *testing.T) {
 		t.Fatal("VerifyPairingExchangeSignature accepted tampered challenge")
 	}
 
-	// Format and parse canonical ello://pair?v=1 URI.
 	uri, err := authsvc.FormatPairingURI("http://100.84.12.9:8765", code, wantFP, "ui_client", 2000000000, "direct")
 	if err != nil {
 		t.Fatalf("FormatPairingURI: %v", err)
@@ -148,13 +157,12 @@ func TestCrossLanguageEd25519PairingVectorAndURI(t *testing.T) {
 		t.Fatalf("unexpected parsed URI: %+v", parsed)
 	}
 
-	// Negative anti-smuggling URI cases (matching Android PR #164).
 	badURIs := []string{
 		"ello://attacker@pair?v=1&e=aHR0cDovLzEwMC44NC4xMi45Ojg3NjU&c=" + code + "&fp=" + wantFP + "&r=u&x=2000000000",
 		"ello://pair:9999?v=1&e=aHR0cDovLzEwMC44NC4xMi45Ojg3NjU&c=" + code + "&fp=" + wantFP + "&r=u&x=2000000000",
 		uri + "#evil",
-		uri + "&r=n", // duplicate query param
-		"ello://pair?v=1&e=aHR0cDovLzEwMC44NC4xMi45Ojg3NjU&c=AAAAAAAAAAAAAAAAAAAAAB&fp=" + wantFP + "&r=u&x=2000000000", // malleable b64url
+		uri + "&r=n",
+		"ello://pair?v=1&e=aHR0cDovLzEwMC44NC4xMi45Ojg3NjU&c=AAAAAAAAAAAAAAAAAAAAAB&fp=" + wantFP + "&r=u&x=2000000000",
 		"ello://pair?v=1&e=" + authsvc.B64URLEncodeNoPad([]byte("http://8.8.8.8:8765")) + "&c=" + code + "&fp=" + wantFP + "&r=u&x=2000000000",
 		"ello://pair?v=1&e=" + authsvc.B64URLEncodeNoPad([]byte("http://evil.ts.net.attacker.com:8765")) + "&c=" + code + "&fp=" + wantFP + "&r=u&x=2000000000",
 		"ello://pair?v=1&e=" + authsvc.B64URLEncodeNoPad([]byte("http://100.64.1.1:8765/injected")) + "&c=" + code + "&fp=" + wantFP + "&r=u&x=2000000000",
@@ -167,7 +175,6 @@ func TestCrossLanguageEd25519PairingVectorAndURI(t *testing.T) {
 }
 
 func TestServerIdentityConcurrentFirstBootAndPathSafety(t *testing.T) {
-	// Reject Windows-unsafe identity paths before touching the filesystem.
 	unsafePaths := []string{
 		`\\?\C:\temp\id.json`,
 		`\\.\C:\temp\id.json`,
@@ -182,15 +189,13 @@ func TestServerIdentityConcurrentFirstBootAndPathSafety(t *testing.T) {
 		}
 	}
 
-	// Concurrent first-boot convergence across 16 independent stores pointing to
-	// the exact same file path must produce one single winning identity on disk.
 	sharedPath := filepath.Join(t.TempDir(), "server_identity.json")
 	const workers = 16
 	results := make([]*authsvc.ServerIdentity, workers)
 	errs := make([]error, workers)
 	start := make(chan struct{})
 	var wg sync.WaitGroup
-	for i := 0; i < workers; i++ {
+	for i := range workers {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
@@ -203,7 +208,7 @@ func TestServerIdentityConcurrentFirstBootAndPathSafety(t *testing.T) {
 	wg.Wait()
 
 	var winnerID, winnerPub string
-	for i := 0; i < workers; i++ {
+	for i := range workers {
 		if errs[i] != nil {
 			t.Fatalf("worker[%d] LoadOrCreate failed: %v", i, errs[i])
 		}
@@ -220,22 +225,20 @@ func TestServerIdentityConcurrentFirstBootAndPathSafety(t *testing.T) {
 
 func TestPairingSingleConsumeAntiEnumerationAndRateLimit(t *testing.T) {
 	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
-	nowMu := sync.Mutex{}
+	var nowMu sync.Mutex
 	clock := func() time.Time {
 		nowMu.Lock()
 		defer nowMu.Unlock()
 		return now
 	}
 
-	memStore := authsvc.NewMemoryStore()
+	pair := openAuthTestDB(t, clock)
 	idStore := authsvc.NewServerIdentityStore(filepath.Join(t.TempDir(), "server_identity.json"), "TestBrain", nil)
 	notifier := &recordingNotifier{active: make(map[string]bool)}
 	svc := authsvc.NewDeviceAuthService(authsvc.DeviceAuthConfig{
 		APIToken:           "local-secret-token",
+		DB:                 pair,
 		IdentityStore:      idStore,
-		Devices:            memStore,
-		Pairings:           memStore,
-		Changes:            memStore,
 		RevocationNotifier: notifier,
 		EndpointProvider:   func() string { return "http://100.84.12.9:8765" },
 		NowFunc:            clock,
@@ -244,8 +247,8 @@ func TestPairingSingleConsumeAntiEnumerationAndRateLimit(t *testing.T) {
 	ctx := context.Background()
 	codeResp, err := svc.CreatePairingCode(ctx, &authmodel.CreatePairingCodeRequest{
 		Role:          "ui_client",
-		TtlSeconds:    300,
-		TransportHint: "direct",
+		TtlSeconds:    ptrInt32(300),
+		TransportHint: ptrString("direct"),
 	})
 	if err != nil {
 		t.Fatalf("CreatePairingCode: %v", err)
@@ -255,8 +258,6 @@ func TestPairingSingleConsumeAntiEnumerationAndRateLimit(t *testing.T) {
 		t.Fatalf("ParsePairingURI: %v", err)
 	}
 
-	// Concurrent single-consume race: 12 callers race the exact same code (from
-	// distinct client IPs so rate limiter does not mask the atomic consume test).
 	challenge := authsvc.B64URLEncodeNoPad([]byte("0123456789abcdef"))
 	var okCount atomic.Int32
 	var invalidCount atomic.Int32
@@ -264,7 +265,7 @@ func TestPairingSingleConsumeAntiEnumerationAndRateLimit(t *testing.T) {
 	var issuedMu sync.Mutex
 	start := make(chan struct{})
 	var wg sync.WaitGroup
-	for i := 0; i < 12; i++ {
+	for i := range 12 {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
@@ -293,10 +294,9 @@ func TestPairingSingleConsumeAntiEnumerationAndRateLimit(t *testing.T) {
 	wg.Wait()
 
 	if okCount.Load() != 1 || invalidCount.Load() != 11 {
-		t.Fatalf("expected exactly 1 success and 11 PAIRING_CODE_INVALID, got ok=%d invalid=%d", okCount.Load(), invalidCount.Load())
+		t.Fatalf("expected 1 success and 11 PAIRING_CODE_INVALID, got ok=%d invalid=%d", okCount.Load(), invalidCount.Load())
 	}
 
-	// Verify issued signature & token authentication.
 	if !authsvc.VerifyPairingExchangeSignature(
 		issued.GetServerPublicKey(),
 		parsedURI.Fingerprint,
@@ -311,11 +311,10 @@ func TestPairingSingleConsumeAntiEnumerationAndRateLimit(t *testing.T) {
 
 	principal, err := svc.VerifyBearerToken(ctx, issued.GetDeviceToken(), "100.64.0.1")
 	if err != nil || principal == nil || principal.DeviceID != issued.GetDeviceId() {
-		t.Fatalf("VerifyBearerToken failed for newly paired device: principal=%+v err=%v", principal, err)
+		t.Fatalf("VerifyBearerToken failed: principal=%+v err=%v", principal, err)
 	}
 
-	// Expired code and unknown code uniformly return 401 PAIRING_CODE_INVALID.
-	expCode, err := svc.CreatePairingCode(ctx, &authmodel.CreatePairingCodeRequest{Role: "ui_client", TtlSeconds: 60})
+	expCode, err := svc.CreatePairingCode(ctx, &authmodel.CreatePairingCodeRequest{Role: "ui_client", TtlSeconds: ptrInt32(60)})
 	if err != nil {
 		t.Fatalf("CreatePairingCode(exp): %v", err)
 	}
@@ -334,8 +333,7 @@ func TestPairingSingleConsumeAntiEnumerationAndRateLimit(t *testing.T) {
 		t.Fatalf("expired code error = %v, want PAIRING_CODE_INVALID", err)
 	}
 
-	// Rate limit: 5 attempts allowed per IP per 60s, 6th returns 429 RATE_LIMITED.
-	for attempt := 0; attempt < 5; attempt++ {
+	for attempt := range 5 {
 		_, err = svc.ExchangePairingCode(ctx, &authmodel.PairingExchangeRequest{
 			Code:       "not-a-valid-code",
 			Challenge:  challenge,
@@ -357,116 +355,15 @@ func TestPairingSingleConsumeAntiEnumerationAndRateLimit(t *testing.T) {
 	}
 }
 
-type blockingDeviceStore struct {
-	authsvc.DeviceStore
-	onGetFirstRead chan struct{}
-	releaseRead    chan struct{}
-	armed          atomic.Bool
-}
-
-func (b *blockingDeviceStore) GetDevice(ctx context.Context, deviceID string) (*authsvc.DeviceRecord, bool, error) {
-	rec, found, err := b.DeviceStore.GetDevice(ctx, deviceID)
-	if b.armed.CompareAndSwap(true, false) {
-		close(b.onGetFirstRead)
-		<-b.releaseRead
-	}
-	return rec, found, err
-}
-
-// TestRevocationPreventsCacheResurrectionRace reproduces the PR #158 Round-1
-// race where an in-flight cold-cache GetDevice reads an active row just before
-// RevokeDevice commits, then attempts to write the stale entry back to cache.
-func TestRevocationPreventsCacheResurrectionRace(t *testing.T) {
-	mem := authsvc.NewMemoryStore()
-	blocker := &blockingDeviceStore{
-		DeviceStore:    mem,
-		onGetFirstRead: make(chan struct{}),
-		releaseRead:    make(chan struct{}),
-	}
-	idStore := authsvc.NewServerIdentityStore(filepath.Join(t.TempDir(), "server_identity.json"), "RaceBrain", nil)
-	notifier := &recordingNotifier{active: make(map[string]bool)}
-	svc := authsvc.NewDeviceAuthService(authsvc.DeviceAuthConfig{
-		IdentityStore:      idStore,
-		Devices:            blocker,
-		Pairings:           mem,
-		Changes:            mem,
-		RevocationNotifier: notifier,
-	})
-
-	ctx := context.Background()
-	codeResp, _ := svc.CreatePairingCode(ctx, &authmodel.CreatePairingCodeRequest{Role: "ui_client", TtlSeconds: 300})
-	parsed, _ := authsvc.ParsePairingURI(codeResp.GetUri())
-	exResp, err := svc.ExchangePairingCode(ctx, &authmodel.PairingExchangeRequest{
-		Code:       parsed.Code,
-		Challenge:  authsvc.B64URLEncodeNoPad([]byte("fedcba9876543210")),
-		DeviceName: "iPad",
-		Platform:   "macos",
-	}, "127.0.0.1")
-	if err != nil {
-		t.Fatalf("ExchangePairingCode: %v", err)
-	}
-
-	// Issue a stream ticket before revocation; revocation must invalidate it too.
-	ticketResp, err := svc.IssueStreamTicket(ctx, &mw.Principal{
-		Kind:     "device",
-		DeviceID: exResp.GetDeviceId(),
-		Role:     mw.RoleUIClient,
-	}, "events")
-	if err != nil {
-		t.Fatalf("IssueStreamTicket: %v", err)
-	}
-
-	// Clear cache and arm blocker so VerifyBearerToken reads active row then pauses.
-	svc.ClearCache()
-	blocker.armed.Store(true)
-
-	verifyDone := make(chan error, 1)
-	go func() {
-		_, vErr := svc.VerifyBearerToken(ctx, exResp.GetDeviceToken(), "127.0.0.1")
-		verifyDone <- vErr
-	}()
-
-	<-blocker.onGetFirstRead
-	// Revoke device while VerifyBearerToken is suspended holding the stale active row!
-	if _, err := svc.RevokeDevice(ctx, exResp.GetDeviceId()); err != nil {
-		t.Fatalf("RevokeDevice: %v", err)
-	}
-	close(blocker.releaseRead)
-
-	// The suspended verification MUST observe revocation and return UNAUTHORIZED.
-	if vErr := <-verifyDone; !errors.Is(vErr, errno.Unauthorized) {
-		t.Fatalf("in-flight VerifyBearerToken after concurrent revocation = %v, want UNAUTHORIZED", vErr)
-	}
-
-	// Subsequent verification MUST ALSO fail (proving zero cache resurrection).
-	if _, vErr := svc.VerifyBearerToken(ctx, exResp.GetDeviceToken(), "127.0.0.1"); !errors.Is(vErr, errno.Unauthorized) {
-		t.Fatalf("post-revocation VerifyBearerToken = %v, want UNAUTHORIZED", vErr)
-	}
-
-	// Stream ticket issued prior to revocation must be rejected.
-	if _, tErr := svc.VerifyStreamTicket(ctx, ticketResp.GetTicket(), "events"); !errors.Is(tErr, errno.Unauthorized) {
-		t.Fatalf("revoked device stream ticket = %v, want UNAUTHORIZED", tErr)
-	}
-
-	// Revocation must have triggered KickDevice with WS 4401.
-	notifier.mu.Lock()
-	defer notifier.mu.Unlock()
-	if len(notifier.kicks) != 1 || notifier.kicks[0].closeCode != constants.WSCloseDeviceRevoked || notifier.kicks[0].deviceID != exResp.GetDeviceId() {
-		t.Fatalf("expected 4401 kick for %s, got %+v", exResp.GetDeviceId(), notifier.kicks)
-	}
-}
-
 func TestRenameDeviceRejectsBlankAndControlChars(t *testing.T) {
-	mem := authsvc.NewMemoryStore()
+	ctx := context.Background()
+	pair := openAuthTestDB(t, nil)
 	idStore := authsvc.NewServerIdentityStore(filepath.Join(t.TempDir(), "server_identity.json"), "Brain", nil)
 	svc := authsvc.NewDeviceAuthService(authsvc.DeviceAuthConfig{
+		DB:            pair,
 		IdentityStore: idStore,
-		Devices:       mem,
-		Pairings:      mem,
-		Changes:       mem,
 	})
-	ctx := context.Background()
-	codeResp, _ := svc.CreatePairingCode(ctx, &authmodel.CreatePairingCodeRequest{Role: "ui_client", TtlSeconds: 300})
+	codeResp, _ := svc.CreatePairingCode(ctx, &authmodel.CreatePairingCodeRequest{Role: "ui_client", TtlSeconds: ptrInt32(300)})
 	parsed, _ := authsvc.ParsePairingURI(codeResp.GetUri())
 	exResp, _ := svc.ExchangePairingCode(ctx, &authmodel.PairingExchangeRequest{
 		Code:       parsed.Code,
@@ -480,7 +377,7 @@ func TestRenameDeviceRejectsBlankAndControlChars(t *testing.T) {
 		_, err := svc.RenameDevice(ctx, exResp.GetDeviceId(), bad)
 		var e errno.ErrNo
 		if !errors.As(err, &e) || (e.HTTPStatus != http.StatusBadRequest && e.HTTPStatus != http.StatusUnprocessableEntity) {
-			t.Fatalf("RenameDevice(%q) err = %v, want 400 or 422 ErrNo (never 500)", bad, err)
+			t.Fatalf("RenameDevice(%q) err = %v, want 400 or 422 ErrNo", bad, err)
 		}
 	}
 
@@ -491,18 +388,17 @@ func TestRenameDeviceRejectsBlankAndControlChars(t *testing.T) {
 }
 
 func TestSettingsOptimisticLockEventsAndBootstrap(t *testing.T) {
-	mem := authsvc.NewMemoryStore()
-	settingsSvc := authsvc.NewSettingsService(mem, mem, nil, nil)
-	eventsSvc := authsvc.NewEventsService(mem)
-	bootSvc := authsvc.NewBootstrapService("0.2.0", nil, settingsSvc, nil, nil)
 	ctx := context.Background()
+	pair := openAuthTestDB(t, nil)
+	settingsSvc := authsvc.NewSettingsService(pair, nil)
+	eventsSvc := authsvc.NewEventsService(pair)
+	bootSvc := authsvc.NewBootstrapService("0.2.0", pair, settingsSvc, nil, nil, nil)
 
 	initial, err := settingsSvc.GetSettings(ctx)
 	if err != nil || initial.GetRevision() != 1 {
 		t.Fatalf("GetSettings = (%+v, %v), want revision=1", initial, err)
 	}
 
-	// Wrong expected_revision returns 409 REVISION_CONFLICT.
 	keepAwake := true
 	_, err = settingsSvc.PatchSettings(ctx, &authmodel.AppSettingsPatchRequest{
 		ExpectedRevision: 99,
@@ -512,7 +408,6 @@ func TestSettingsOptimisticLockEventsAndBootstrap(t *testing.T) {
 		t.Fatalf("stale revision err = %v, want REVISION_CONFLICT", err)
 	}
 
-	// Valid patch bumps revision to 2 and appends a settings change event.
 	updated, err := settingsSvc.PatchSettings(ctx, &authmodel.AppSettingsPatchRequest{
 		ExpectedRevision: 1,
 		KeepAwake:        &keepAwake,
@@ -521,14 +416,15 @@ func TestSettingsOptimisticLockEventsAndBootstrap(t *testing.T) {
 		t.Fatalf("PatchSettings = (%+v, %v), want revision=2 keep_awake=true", updated, err)
 	}
 
-	// Poll /v1/events/changes and verify resync_required when window is pruned.
 	page, err := eventsSvc.ListChanges(ctx, 0, 50)
 	if err != nil || len(page.GetItems()) != 1 || page.GetResyncRequired() {
 		t.Fatalf("ListChanges(after=0) = (%+v, %v)", page, err)
 	}
-	_, _ = mem.AppendChangeEvent(ctx, "device", "created", "dev_1", nil, nil, nil, "2026-12-15T00:00:01.000Z")
-	_, _ = mem.AppendChangeEvent(ctx, "device", "updated", "dev_1", nil, nil, nil, "2026-12-15T00:00:02.000Z")
-	mem.PruneChangesUpTo(2)
+	_, _ = pair.ChangeEvents().Append(ctx, dal.OutboxEvent{Entity: "device", Action: dal.ChangeActionCreated, EntityID: "dev_1"})
+	_, _ = pair.ChangeEvents().Append(ctx, dal.OutboxEvent{Entity: "device", Action: dal.ChangeActionUpdated, EntityID: "dev_1"})
+	if err := pair.WriterDB.WithContext(ctx).Where("seq <= ?", 2).Delete(&model.ChangeEvent{}).Error; err != nil {
+		t.Fatalf("prune change_events: %v", err)
+	}
 	prunedPage, err := eventsSvc.ListChanges(ctx, 1, 50)
 	if err != nil || !prunedPage.GetResyncRequired() {
 		t.Fatalf("expected resync_required=true after pruning seq<=2 with after=1, got (%+v, %v)", prunedPage, err)
@@ -541,5 +437,224 @@ func TestSettingsOptimisticLockEventsAndBootstrap(t *testing.T) {
 	boot, err := bootSvc.GetBootstrap(ctx)
 	if err != nil || boot.GetApiSchemaVersion() != 2 || boot.GetSettings().GetRevision() != 2 {
 		t.Fatalf("GetBootstrap = (%+v, %v)", boot, err)
+	}
+}
+
+func TestAuthServicesDirectDALSingleOutboxAndConcurrency(t *testing.T) {
+	ctx := context.Background()
+	pair := openAuthTestDB(t, nil)
+	hub := realtime.NewHub(50 * time.Millisecond)
+	defer hub.CancelAllStreams()
+
+	var (
+		mu        sync.Mutex
+		published []*model.ChangeEvent
+	)
+	pair.SetOnCommittedChange(func(row *model.ChangeEvent) {
+		mu.Lock()
+		published = append(published, row)
+		mu.Unlock()
+		evName := "entity.changed"
+		if row.Entity == "device" && row.Action == dal.ChangeActionDeleted {
+			evName = "device.revoked"
+		}
+		hub.Bus().PublishNamed(evName, row.Entity, row.EntityID, row.Action, row.Revision, map[string]any{"db_seq": row.Seq}, nil, row.Seq)
+	})
+
+	redactor := adapters.NewSecretRedactorAdapter()
+	idStore := authsvc.NewServerIdentityStore(filepath.Join(t.TempDir(), "server_identity.json"), "DirectBrain", redactor)
+	deviceSvc := authsvc.NewDeviceAuthService(authsvc.DeviceAuthConfig{
+		APIToken:        "admin-seq-test",
+		DB:              pair,
+		IdentityStore:   idStore,
+		SecretRegistrar: redactor,
+	})
+	settingsSvc := authsvc.NewSettingsService(pair, nil)
+
+	id, err := deviceSvc.EnsureIdentity()
+	if err != nil {
+		t.Fatalf("EnsureIdentity: %v", err)
+	}
+	pepperB64 := authsvc.B64URLEncodeNoPad(id.ServerPepper)
+	if got := redactor.RedactText("leak=" + pepperB64); strings.Contains(got, pepperB64) {
+		t.Fatalf("SecretRedactorAdapter failed to redact registered server_pepper: %q", got)
+	}
+
+	codeResp, err := deviceSvc.CreatePairingCode(ctx, &authmodel.CreatePairingCodeRequest{Role: "ui_client"})
+	if err != nil {
+		t.Fatalf("CreatePairingCode: %v", err)
+	}
+	parsed, err := authsvc.ParsePairingURI(codeResp.GetUri())
+	if err != nil {
+		t.Fatalf("ParsePairingURI: %v", err)
+	}
+	exResp, err := deviceSvc.ExchangePairingCode(ctx, &authmodel.PairingExchangeRequest{
+		Code:       parsed.Code,
+		Challenge:  authsvc.B64URLEncodeNoPad([]byte("seq-challenge-12")),
+		DeviceName: "Concurrent Phone",
+		Platform:   "android",
+	}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("ExchangePairingCode: %v", err)
+	}
+
+	const workers = 12
+	start := make(chan struct{})
+	errCh := make(chan error, workers)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, revErr := deviceSvc.RevokeDevice(ctx, exResp.GetDeviceId())
+			errCh <- revErr
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errCh)
+	for revErr := range errCh {
+		if revErr != nil {
+			t.Fatalf("concurrent RevokeDevice error: %v", revErr)
+		}
+	}
+
+	maxDBSeq, err := pair.ChangeEvents().LatestSeq(ctx)
+	if err != nil || maxDBSeq != 2 || hub.Bus().LatestSeq() != 2 {
+		t.Fatalf("after create+concurrent revoke: dbSeq=%d busSeq=%d err=%v, want 2", maxDBSeq, hub.Bus().LatestSeq(), err)
+	}
+	mu.Lock()
+	revokedCount := 0
+	for _, ev := range published {
+		if ev.Entity == "device" && ev.Action == dal.ChangeActionDeleted {
+			revokedCount++
+		}
+	}
+	mu.Unlock()
+	if revokedCount != 1 {
+		t.Fatalf("expected exactly 1 device.revoked broadcast, got %d", revokedCount)
+	}
+
+	sub := hub.Bus().Subscribe("", "")
+	defer sub.Close("test_done")
+	keepTrue := true
+	if _, err := settingsSvc.PatchSettings(ctx, &authmodel.AppSettingsPatchRequest{ExpectedRevision: 1, KeepAwake: &keepTrue}, false); err != nil {
+		t.Fatalf("PatchSettings(1->2): %v", err)
+	}
+	keepFalse := false
+	if _, err := settingsSvc.PatchSettings(ctx, &authmodel.AppSettingsPatchRequest{ExpectedRevision: 2, KeepAwake: &keepFalse}, false); err != nil {
+		t.Fatalf("PatchSettings(2->3): %v", err)
+	}
+	f1 := <-sub.Events()
+	f2 := <-sub.Events()
+	if f1.Delta == nil || f1.Delta.Seq != 3 || f1.Delta.Revision == nil || *f1.Delta.Revision != 2 {
+		t.Fatalf("first settings event = %+v, want seq=3 rev=2", f1.Delta)
+	}
+	if f2.Delta == nil || f2.Delta.Seq != 4 || f2.Delta.Revision == nil || *f2.Delta.Revision != 3 {
+		t.Fatalf("second settings event = %+v, want seq=4 rev=3", f2.Delta)
+	}
+}
+
+func TestBootstrapAndHealthRealSQLiteTables(t *testing.T) {
+	ctx := context.Background()
+	pair := openAuthTestDB(t, nil)
+	settingsSvc := authsvc.NewSettingsService(pair, nil)
+	bootSvc := authsvc.NewBootstrapService("0.1.0-test", pair, settingsSvc, nil, nil, nil)
+	now := dal.FormatISO(time.Now().UTC())
+
+	folderID := "fld_01"
+	modelName := "kimi-k3.1-pro"
+	archivedAt := now
+	branchMain := "main"
+	wtDisp := "Main Worktree"
+
+	if err := pair.WriterDB.WithContext(ctx).Create(&model.BotFolder{
+		ID: folderID, Name: "Core", Position: 0, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed bot_folder: %v", err)
+	}
+	if err := pair.WriterDB.WithContext(ctx).Create(&model.Bot{
+		ID: "bot_active", Name: "Developer", NameKey: "developer", Role: "engineer",
+		Icon: "code", Color: "indigo", Enabled: 1, DefaultHarnessID: "native",
+		DefaultModel: &modelName, FolderID: &folderID, FolderPosition: 1, Revision: 2,
+		CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed active bot: %v", err)
+	}
+	if err := pair.WriterDB.WithContext(ctx).Create(&model.Bot{
+		ID: "bot_archived", Name: "Archived", NameKey: "archived", Role: "old",
+		Icon: "code", Color: "gray", Enabled: 0, ArchivedAt: &archivedAt,
+		DefaultHarnessID: "native", Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed archived bot: %v", err)
+	}
+	if err := pair.WriterDB.WithContext(ctx).Create(&model.Project{
+		ID: "prj_01", Name: "ello", RootPath: "/repo/ello", HostID: "local",
+		IsGitRepo: 1, DefaultBranch: &branchMain, DefaultBotID: ptrString("bot_active"),
+		Revision: 3, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed project: %v", err)
+	}
+	if err := pair.WriterDB.WithContext(ctx).Create(&model.Worktree{
+		ID: "wt_01", ProjectID: "prj_01", Path: "/repo/ello", Branch: "main",
+		IsPrimary: 1, DisplayName: &wtDisp, KanbanStatus: "in_progress", SleepState: "active",
+		Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed worktree: %v", err)
+	}
+	for _, s := range []model.Session{
+		{ID: "ses_unread", SessionKind: "home", BotID: "bot_active", HarnessID: "native", LatestSeq: 5, LastReadSeq: 2, Title: "Unread", Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: "ses_read", SessionKind: "project", BotID: "bot_active", ProjectID: ptrString("prj_01"), HarnessID: "native", LatestSeq: 3, LastReadSeq: 3, Title: "Read", Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: "ses_wait_user", SessionKind: "project", BotID: "bot_active", ProjectID: ptrString("prj_01"), HarnessID: "native", LatestSeq: 1, LastReadSeq: 1, Title: "WaitUser", Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: "ses_wait_peer", SessionKind: "project", BotID: "bot_active", ProjectID: ptrString("prj_01"), HarnessID: "native", LatestSeq: 1, LastReadSeq: 1, Title: "WaitPeer", Revision: 1, CreatedAt: now, UpdatedAt: now},
+	} {
+		if err := pair.WriterDB.WithContext(ctx).Create(&s).Error; err != nil {
+			t.Fatalf("seed session %s: %v", s.ID, err)
+		}
+	}
+	for _, rs := range []struct{ id, sid, status string }{
+		{"run_1", "ses_unread", "queued"},
+		{"run_2", "ses_read", "running"},
+		{"run_3", "ses_wait_user", "waiting_for_user"},
+		{"run_4", "ses_wait_peer", "waiting_for_peer"},
+		{"run_5", "ses_unread", "completed"},
+	} {
+		if err := pair.WriterDB.WithContext(ctx).Create(&model.Run{
+			ID: rs.id, SessionID: rs.sid, BotID: "bot_active", HarnessID: "native",
+			Status: rs.status, TriggerKind: "user", CreatedAt: now,
+		}).Error; err != nil {
+			t.Fatalf("seed run %s: %v", rs.id, err)
+		}
+	}
+	if err := pair.WriterDB.WithContext(ctx).Create(&model.InboxItem{
+		ID: "ib_1", Kind: "cmd", State: "pending", BotID: "bot_active",
+		Title: "Approve", Summary: "run tests", PayloadJSON: "{}", Revision: 1, CreatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed inbox_item: %v", err)
+	}
+	if err := pair.WriterDB.WithContext(ctx).Create(&model.Connector{
+		ID: "conn_1", Kind: "slack", Name: "Team Slack", ConnectionState: "connected",
+		ConfigJSON: "{}", Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed connector: %v", err)
+	}
+
+	health, err := bootSvc.GetHealth(ctx)
+	if err != nil || !health.GetDbOk() || health.GetActiveRuns() != 4 || health.GetConnectorsConnected() != 1 {
+		t.Fatalf("GetHealth = (%+v, %v), want db_ok=true active_runs=4 connectors=1", health, err)
+	}
+	boot, err := bootSvc.GetBootstrap(ctx)
+	if err != nil || len(boot.GetBots()) != 1 || boot.GetBots()[0].GetActiveRunCount() != 4 || boot.GetBots()[0].GetPendingInboxCount() != 1 || boot.GetBots()[0].GetUnreadSessionCount() != 1 {
+		t.Fatalf("GetBootstrap bots = (%+v, %v)", boot, err)
+	}
+	if len(boot.GetBotFolders()) != 1 || len(boot.GetProjects()) != 1 || len(boot.GetProjects()[0].GetWorktrees()) != 1 || boot.GetInboxPendingCount() != 1 {
+		t.Fatalf("GetBootstrap aggregates mismatch: %+v", boot)
+	}
+
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if degraded, _ := bootSvc.GetHealth(canceledCtx); degraded.GetDbOk() || degraded.GetStatus() != "degraded" {
+		t.Fatalf("expected canceled GetHealth to report degraded/db_ok=false, got %+v", degraded)
 	}
 }

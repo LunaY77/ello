@@ -12494,7 +12494,7 @@
   },
   "tags": [
     {
-      "description": "AuthControlPlaneService exposes the 13 M1-A public control-plane routes for\n health, bootstrap, stream tickets, paired devices, Ed25519 pairing, global\n change events, and global settings.",
+      "description": "AuthControlPlaneService exposes the 13 public control-plane routes for\n health, bootstrap, stream tickets, paired devices, Ed25519 pairing, global\n change events, and global settings.",
       "name": "AuthControlPlaneService"
     },
     {

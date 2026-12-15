@@ -385,13 +385,13 @@ func TestIdempotencyKeyRepoConflictReservationAndExpiry(t *testing.T) {
 		t.Fatalf("Save failed: row=%+v err=%v", saved, err)
 	}
 
-	hit, err := repo.Lookup(ctx, "req-1", "POST", "/v1/bots", "hash-a")
-	if err != nil || hit == nil || hit.ResponseJSON != `{"id":"bot_1"}` {
-		t.Fatalf("Lookup hit failed: row=%+v err=%v", hit, err)
+	hit, found, err := repo.Lookup(ctx, "req-1", "POST", "/v1/bots", "hash-a")
+	if err != nil || !found || hit == nil || hit.ResponseJSON != `{"id":"bot_1"}` {
+		t.Fatalf("Lookup hit failed: row=%+v found=%v err=%v", hit, found, err)
 	}
 
 	// Reusing same key with different request hash must return errno.IdempotencyConflict.
-	if _, err := repo.Lookup(ctx, "req-1", "POST", "/v1/bots", "hash-b"); !errors.Is(err, errno.IdempotencyConflict) {
+	if _, _, err := repo.Lookup(ctx, "req-1", "POST", "/v1/bots", "hash-b"); !errors.Is(err, errno.IdempotencyConflict) {
 		t.Fatalf("expected errno.IdempotencyConflict on hash mismatch, got: %v", err)
 	}
 
@@ -440,14 +440,14 @@ func TestIdempotencyKeyRepoConflictReservationAndExpiry(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed non-millis idempotency_key failed: %v", err)
 	}
-	missNM, err := repo.Lookup(ctx, "req-nomillis", "POST", "/v1/bots", "hash-nm")
-	if err != nil || missNM != nil {
-		t.Fatalf("expected nil lookup for 500ms-expired non-millis key, got row=%+v err=%v", missNM, err)
+	missNM, foundNM, err := repo.Lookup(ctx, "req-nomillis", "POST", "/v1/bots", "hash-nm")
+	if err != nil || foundNM || missNM != nil {
+		t.Fatalf("expected nil lookup for 500ms-expired non-millis key, got row=%+v found=%v err=%v", missNM, foundNM, err)
 	}
 
-	miss, err := repo.Lookup(ctx, "req-1", "POST", "/v1/bots", "hash-a")
-	if err != nil || miss != nil {
-		t.Fatalf("expected nil lookup after expiry, got row=%+v err=%v", miss, err)
+	miss, found, err := repo.Lookup(ctx, "req-1", "POST", "/v1/bots", "hash-a")
+	if err != nil || found || miss != nil {
+		t.Fatalf("expected nil lookup after expiry, got row=%+v found=%v err=%v", miss, found, err)
 	}
 	purged, err := repo.PurgeExpired(ctx)
 	if err != nil || purged != 3 {

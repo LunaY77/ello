@@ -132,9 +132,9 @@ func (s *Service) CreateSession(ctx context.Context, req CreateRequest, idempote
 		if err != nil {
 			return nil, err
 		}
-		if existing, err := s.db.Idempotency().Lookup(ctx, idempotencyKey, "POST", "/v1/sessions", hash); err != nil {
+		if existing, found, err := s.db.Idempotency().Lookup(ctx, idempotencyKey, "POST", "/v1/sessions", hash); err != nil {
 			return nil, err
-		} else if existing != nil {
+		} else if found && existing != nil {
 			var cached Response
 			if uErr := json.Unmarshal([]byte(existing.ResponseJSON), &cached); uErr == nil {
 				return &cached, nil
@@ -421,9 +421,9 @@ func (s *Service) SendMessage(
 		if err != nil {
 			return nil, err
 		}
-		if existing, err := s.db.Idempotency().Lookup(ctx, idempotencyKey, "POST", route, hash); err != nil {
+		if existing, found, err := s.db.Idempotency().Lookup(ctx, idempotencyKey, "POST", route, hash); err != nil {
 			return nil, err
-		} else if existing != nil {
+		} else if found && existing != nil {
 			var cached MessageIngressResponse
 			if uErr := json.Unmarshal([]byte(existing.ResponseJSON), &cached); uErr == nil {
 				cached.Replayed = true

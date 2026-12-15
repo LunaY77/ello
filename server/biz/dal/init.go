@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"gorm.io/gorm/logger"
 
 	"github.com/LunaY77/ello/server/biz/dal/migrations"
+	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 )
 
@@ -59,6 +61,9 @@ type DBPair struct {
 	onSlowTx   func(elapsed time.Duration)
 	logger     *slog.Logger
 	clock      func() time.Time
+
+	writePublishMu    sync.Mutex
+	onCommittedChange func(*model.ChangeEvent)
 }
 
 var memDBCounter atomic.Uint64

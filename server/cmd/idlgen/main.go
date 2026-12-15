@@ -72,6 +72,9 @@ func run() error {
 	if err := runHz(serverDir, idlDir, thirdPartyDir, serviceProtos); err != nil {
 		return err
 	}
+	if err := generateDIRouters(serverDir, idlDir, thirdPartyDir, serviceProtos); err != nil {
+		return err
+	}
 	if err := generatePublicOpenAPI(repoRoot, idlDir, thirdPartyDir, publicProtos); err != nil {
 		return err
 	}
@@ -174,6 +177,16 @@ func runHz(serverDir, idlDir, thirdPartyDir string, serviceProtos []string) erro
 		relThirdParty, err := filepath.Rel(serverDir, thirdPartyDir)
 		if err != nil {
 			return err
+		}
+		idlRel, err := filepath.Rel(idlDir, protoPath)
+		if err != nil {
+			return err
+		}
+		if _, isDI := diMigratedProtos[filepath.ToSlash(idlRel)]; isDI {
+			if err := runHzModel(serverDir, relIDLR, relIDLDir, relThirdParty); err != nil {
+				return err
+			}
+			continue
 		}
 		args := []string{
 			"update",

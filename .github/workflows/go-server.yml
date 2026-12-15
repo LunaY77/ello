@@ -79,6 +79,25 @@ jobs:
           working-directory: server
           args: ./...
 
+      - name: Verify Stage 1 Go formatting (gci + gofumpt)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd server
+          FMT_DIFF="$(golangci-lint fmt --diff \
+            ./biz/pack/... \
+            ./biz/app/... \
+            ./cmd/ello-server/... \
+            ./biz/handler/auth/... \
+            ./biz/service/auth/... \
+            ./biz/dal \
+            ./cmd/idlgen/... \
+            ./cmd/archcheck/...)"
+          if [[ -n "${FMT_DIFF}" ]]; then
+            echo "${FMT_DIFF}"
+            exit 1
+          fi
+
       - name: Test cli/ with race detector
         shell: bash
         env:

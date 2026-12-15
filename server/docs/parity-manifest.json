@@ -1235,7 +1235,7 @@
       "test_refs": [
         "server/tests/parity/control_plane_golden_test.go::TestGoldenDualWS4401KickAndGlobalSSERevocation",
         "server/biz/handler/auth/auth_handler_test.go::TestAll13AuthRoutesEndToEndAndDeviceRevocation4401",
-        "server/biz/service/auth/auth_service_test.go::TestRevocationPreventsCacheResurrectionRace"
+        "server/biz/service/auth/device_race_test.go::TestRevocationPreventsCacheResurrectionRace"
       ]
     },
     {
@@ -5580,7 +5580,7 @@
       "test_refs": [
         "server/biz/handler/realtime/global_sse_ws_test.go::TestGlobalSSELoopSynctest15sHeartbeatAndEvents",
         "server/biz/handler/realtime/realtime_test.go::TestSSEHeartbeatVirtualClockSynctest",
-        "server/cmd/ello-server/runtime_test.go::TestServerRuntimeGracefulShutdownCancelsActiveSSEAndDrains"
+        "server/biz/app/runtime_test.go::TestServerRuntimeGracefulShutdownCancelsActiveSSEAndDrains"
       ]
     },
     {
@@ -6248,8 +6248,8 @@
       "status": "parity-verified",
       "test_refs": [
         "server/tests/parity/control_plane_golden_test.go::TestGoldenHealthBootstrapAndSettingsOptimisticLock",
-        "server/cmd/ello-server/runtime_test.go::TestServerRuntimeGracefulShutdownCancelsActiveSSEAndDrains",
-        "server/cmd/ello-server/runtime_test.go::TestValidateListenAddressRefusesPublicByDefault"
+        "server/biz/app/runtime_test.go::TestServerRuntimeGracefulShutdownCancelsActiveSSEAndDrains",
+        "server/biz/app/runtime_test.go::TestValidateListenAddressRefusesPublicByDefault"
       ]
     },
     {
@@ -6266,7 +6266,7 @@
       "status": "parity-verified",
       "test_refs": [
         "server/tests/parity/control_plane_golden_test.go::TestGoldenOfflineCLIMigrateAndDevicesListRevoke",
-        "server/cmd/ello-server/runtime_test.go::TestElloServerCLIMigrateAndOfflineDevicesSubcommands"
+        "server/biz/app/runtime_test.go::TestElloServerCLIMigrateAndOfflineDevicesSubcommands"
       ]
     },
     {
@@ -6297,7 +6297,7 @@
       "status": "parity-verified",
       "test_refs": [
         "server/tests/parity/control_plane_golden_test.go::TestGoldenOfflineCLIMigrateAndDevicesListRevoke",
-        "server/cmd/ello-server/runtime_test.go::TestElloServerCLIMigrateAndOfflineDevicesSubcommands"
+        "server/biz/app/runtime_test.go::TestElloServerCLIMigrateAndOfflineDevicesSubcommands"
       ]
     },
     {
@@ -6314,7 +6314,7 @@
       "status": "parity-verified",
       "test_refs": [
         "server/tests/parity/control_plane_golden_test.go::TestGoldenOfflineCLIMigrateAndDevicesListRevoke",
-        "server/cmd/ello-server/runtime_test.go::TestElloServerCLIMigrateAndOfflineDevicesSubcommands"
+        "server/biz/app/runtime_test.go::TestElloServerCLIMigrateAndOfflineDevicesSubcommands"
       ]
     },
     {
@@ -8728,7 +8728,7 @@
         "server/pkg/eventbus/eventbus_test.go::TestSecretRedactorSafeTruncation",
         "server/pkg/eventbus/eventbus_test.go::TestSecretRedactorRecursiveAndSpanAttributes",
         "server/pkg/eventbus/eventbus_test.go::TestSecretRedactorRFC3986StructuredSpansAndDollarReplacement",
-        "server/biz/dal/adapters/adapters_test.go::TestAuthStoreAdapterDevicesSettingsAndSingleOutboxRow"
+        "server/biz/service/auth/auth_service_test.go::TestAuthServicesDirectDALSingleOutboxAndConcurrency"
       ]
     },
     {
@@ -8754,7 +8754,7 @@
         "server/tests/parity/control_plane_golden_test.go::TestGoldenPairingEd25519DevicesAndRoleIsolation",
         "server/tests/parity/control_plane_golden_test.go::TestGoldenDualWS4401KickAndGlobalSSERevocation",
         "server/biz/service/auth/auth_service_test.go::TestCrossLanguageEd25519PairingVectorAndURI",
-        "server/biz/service/auth/auth_service_test.go::TestRevocationPreventsCacheResurrectionRace",
+        "server/biz/service/auth/device_race_test.go::TestRevocationPreventsCacheResurrectionRace",
         "server/biz/handler/realtime/global_sse_ws_test.go::TestHubMultiWSWithoutConnIDAllKickedWith4401AndQuerySpoofBlocked"
       ]
     },
