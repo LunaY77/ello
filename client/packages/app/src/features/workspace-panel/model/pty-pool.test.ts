@@ -68,9 +68,11 @@ import {
   PTY_RESIZE_THROTTLE_MS,
   resizePtyEntryThrottled,
   sendPtyPoolInput,
+  syncPtyEntryPrefs,
 } from './pty-pool';
 import { createPtyTransport } from './pty-transport';
 import { attachXtermWebgl, type XtermWebglAddonLike } from './pty-webgl';
+import type { GhosttyWebModuleLike } from './terminal-renderer-adapter';
 
 import { getPrefsState } from '@/store/prefs';
 
@@ -701,5 +703,114 @@ describe('attachXtermWebgl & pty-pool WebGL lifecycle', () => {
     expect(
       (hostB as unknown as ReturnType<typeof createFakeDomNode>).children,
     ).toHaveLength(0);
+  });
+
+  it('supports ghostty-web feature flag hot-switching, silent WASM failure fallback, and async unmount WASM disposal', async () => {
+    const fakeDocument = {
+      documentElement: {},
+      createElement: () => createFakeDomNode(),
+    };
+    class FakeMutationObserver {
+      observe = vi.fn();
+      disconnect = vi.fn();
+    }
+    vi.stubGlobal('document', fakeDocument);
+    vi.stubGlobal('MutationObserver', FakeMutationObserver);
+
+    const ghosttyDisposes: ReturnType<typeof vi.fn>[] = [];
+    const createMockGhosttyMod = (
+      shouldFail = false,
+    ): GhosttyWebModuleLike => ({
+      init: vi.fn(async () => {
+        if (shouldFail) throw new Error('WASM blocked by CSP');
+        await Promise.resolve();
+      }),
+      FitAddon: class {
+        activate = vi.fn();
+        fit = vi.fn();
+        dispose = vi.fn();
+      },
+      Terminal: class {
+        cols = 90;
+        rows = 28;
+        options = {};
+        open = vi.fn();
+        write = vi.fn();
+        clear = vi.fn();
+        focus = vi.fn();
+        loadAddon = vi.fn();
+        getSelection = vi.fn(() => '');
+        onData = vi.fn(() => ({ dispose: vi.fn() }));
+        onSelectionChange = vi.fn(() => ({ dispose: vi.fn() }));
+        attachCustomKeyEventHandler = vi.fn();
+        dispose = (() => {
+          const spy = vi.fn();
+          ghosttyDisposes.push(spy);
+          return spy;
+        })();
+      },
+    });
+
+    const onDisconnectPty = vi.fn();
+    const onRendererChange = vi.fn();
+    const basePrefs = getPrefsState().terminal;
+
+    // 1. Default xterm mount -> hot-switch to ghostty without killing backend PTY
+    acquirePtyEntry('terminal:ghostty:switch', {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      onDisconnectPty,
+      terminalPrefs: { ...basePrefs, terminalRenderer: 'xterm' },
+      supportsXterm: true,
+      loadGhosttyModule: () => Promise.resolve(createMockGhosttyMod(false)),
+    });
+    const host = createFakeDomNode() as unknown as HTMLElement;
+    const snapXterm = attachPtyEntry('terminal:ghostty:switch', host, {
+      onRendererChange,
+    });
+    expect(snapXterm?.activeBackend).toBe('xterm');
+
+    syncPtyEntryPrefs(
+      'terminal:ghostty:switch',
+      { ...basePrefs, terminalRenderer: 'ghostty' },
+      false,
+    );
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+    }
+
+    expect(onRendererChange).toHaveBeenLastCalledWith('ghostty', true);
+    expect(onDisconnectPty).not.toHaveBeenCalled();
+
+    // Destroying entry releases ghostty WASM instance
+    destroyPtyEntry('terminal:ghostty:switch');
+    expect(ghosttyDisposes[0]).toHaveBeenCalledTimes(1);
+
+    // 2. WASM init failure silently falls back to xterm with 0 console.error
+    const consoleErrorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+    const onFallbackRenderer = vi.fn();
+    acquirePtyEntry('terminal:ghostty:fallback', {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      terminalPrefs: { ...basePrefs, terminalRenderer: 'ghostty' },
+      supportsXterm: true,
+      loadGhosttyModule: () => Promise.resolve(createMockGhosttyMod(true)),
+    });
+    attachPtyEntry(
+      'terminal:ghostty:fallback',
+      createFakeDomNode() as unknown as HTMLElement,
+      {
+        onRendererChange: onFallbackRenderer,
+      },
+    );
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+    }
+
+    expect(onFallbackRenderer).toHaveBeenLastCalledWith('xterm', true);
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
+    consoleErrorSpy.mockRestore();
   });
 });

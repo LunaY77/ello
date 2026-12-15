@@ -32,6 +32,7 @@ async function bootstrap(): Promise<void> {
   const enableTray = process.env.ELLO_DESKTOP_DISABLE_TRAY !== '1';
   const enableSingleInstanceLock =
     process.env.ELLO_DESKTOP_DISABLE_SINGLE_INSTANCE !== '1';
+  const prewarmBrowserPool = process.env.ELLO_DESKTOP_DISABLE_PREWARM !== '1';
 
   const runtime = loadElectronRuntime();
   const desktopApp = createElloDesktopApp({
@@ -42,6 +43,7 @@ async function bootstrap(): Promise<void> {
     hostBridgeTicket: process.env.ELLO_HOST_BRIDGE_TICKET?.trim() || undefined,
     enableTray,
     enableSingleInstanceLock,
+    prewarmBrowserPool,
     runtime,
   });
 

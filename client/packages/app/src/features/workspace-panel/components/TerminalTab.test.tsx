@@ -598,4 +598,42 @@ describe('TerminalTab & C24 minimalist terminal', () => {
     fireEvent.click(pill5173);
     expect(onOpenPreview).toHaveBeenCalledWith('http://localhost:5173');
   });
+
+  it('silently falls back without console.error or unhandledrejection when terminalRenderer is ghostty in jsdom', () => {
+    const consoleErrorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => {
+      rejections.push(reason);
+    };
+    process.on('unhandledRejection', onRejection);
+
+    try {
+      getPrefsActions().setTerminalPrefs({ terminalRenderer: 'ghostty' });
+      const backend = new FakeBackend();
+      const { container, unmount } = renderWithProviders(
+        <PtyTerminalPane
+          paneId="pane-ghostty-fallback"
+          cwd="~/code/ello"
+          branch="dev"
+          initialLogs={[{ id: 'l1', kind: 'out', text: 'ghostty fallback ok' }]}
+        />,
+        { shell: createTestShell(backend) },
+      );
+
+      expect(screen.getByText('ghostty fallback ok')).toBeInTheDocument();
+      const paneEl = container.querySelector(
+        '[data-pty-pane="pane-ghostty-fallback"]',
+      );
+      expect(paneEl).not.toBeNull();
+      unmount();
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+      expect(rejections).toHaveLength(0);
+    } finally {
+      process.off('unhandledRejection', onRejection);
+      consoleErrorSpy.mockRestore();
+      getPrefsActions().resetTerminalPrefs();
+    }
+  });
 });

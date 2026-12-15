@@ -98,6 +98,16 @@ export {
   attachElloVisualFrameGuard,
 } from './visual-frame-guard.js';
 export {
+  BLANK_POOL_URL,
+  DEFAULT_MAX_IDLE_VIEWS,
+  DEFAULT_WARM_PARTITION_KEY,
+  WebContentsViewPool,
+  disposeWebContentsView,
+  type AcquirePooledViewResult,
+  type WebContentsViewPoolOptions,
+  type WebContentsViewPoolStats,
+} from './webcontents-pool.js';
+export {
   DEFAULT_LOCAL_API_PORT,
   DesktopTokenStore,
   LEGACY_REMOTE_PROFILE_ID,
