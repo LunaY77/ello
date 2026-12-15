@@ -3,10 +3,14 @@ package permission
 import (
 	"context"
 	"encoding/base64"
+	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 	"unicode/utf16"
+
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 func boolPtr(v bool) *bool { return &v }
@@ -80,9 +84,13 @@ func TestShellASTPreservesL1ForColonCommandsAcrossModes(t *testing.T) {
 		"git show origin/main:src/main.py",
 		"git show origin/main:README.md",
 		"git log --format=%H:%s -n 5",
+		"git log --since=2026-01-01T00:00:00Z -n 5",
 		`rg "TODO:" src/`,
+		`rg 'http://example.com:8080/path' src/`,
 		`grep "error:" src/main.py`,
 		`echo "key:value"`,
+		`echo "done."`,
+		`echo "hello "`,
 	}
 
 	for _, winMode := range []bool{true, false} {
@@ -123,6 +131,11 @@ func TestShellASTBlocksRealNTFSADSAndWindowsSmuggling(t *testing.T) {
 		{"extended_prefix_slash", `cat '//?/C:/temp/notes.txt'`},
 		{"trailing_dot_key", "cat key.pem."},
 		{"trailing_space_file", `cat "notes.txt "`},
+		{"nonexistent_trailing_dot_space", `cat "foo.txt. "`},
+		{"nonexistent_trailing_dot", `cat "foo.txt."`},
+		{"nonexistent_trailing_space", `cat "bar.txt "`},
+		{"nonexistent_named_ads", `cat "nonexistent.txt:stream"`},
+		{"nonexistent_extensionless_ads", `cat "nonexistent:stream"`},
 		{"reserved_device_con", "cat CON"},
 		{"reserved_device_nul_ext", "cat NUL.txt"},
 		{"reserved_device_com1", "cat COM1"},
@@ -271,5 +284,86 @@ func TestShellASTElloHostPrimitiveAndStructuralEscalations(t *testing.T) {
 		if res.RiskLevel != RiskL2 || res.IsSafeL1 {
 			t.Errorf("cmd=%q: expected L2 escalation, got risk=%s reasons=%v", escalated, res.RiskLevel, res.Reasons)
 		}
+	}
+}
+
+func TestShellASTHardensWrappersQuotesBOMAndDepthUnderFullAccess(t *testing.T) {
+	_, _, basePolicy := setupTestWorkspace(t)
+	basePolicy.AllowFullAccess = true
+	engine := NewEngine(nil, nil)
+	ctx := context.Background()
+
+	// UTF-16LE BOM (\ufeff) + "op item get secret"
+	bomEncodedOp := encodeUTF16LEBase64("\ufeffop item get secret")
+
+	cases := []struct {
+		name    string
+		cmd     string
+		winMode bool
+	}{
+		{"env_bash_apostrophe_win", `env FOO=1 bash -c "echo it's && op item get secret"`, true},
+		{"env_bash_apostrophe_posix", `env FOO=1 bash -c "echo it's && op item get secret"`, false},
+		{"timeout_sh_single_quotes_win", `timeout 5 sh -c "op item get 'prod'"`, true},
+		{"env_bash_win_ssh_path", `env FOO=1 bash -c "cat C:\Users\alice\.ssh\id_rsa"`, true},
+		{"cmd_apostrophe_l3_win", `cmd /c "echo it's && op item get secret"`, true},
+		{"bash_ansic_quote_l3", `bash -c "echo $'it\'s' && op item get secret"`, false},
+		{"pwsh_encoded_bom_l3", "pwsh -enc " + bomEncodedOp, true},
+		{"csh_dash_c_l3", `csh -c "op item get secret"`, false},
+		{"tcsh_dash_c_l3", `tcsh -c "op item get secret"`, false},
+		{"find_exec_l3", `find . -exec op item get secret ;`, false},
+		{"find_execdir_l3", `find . -execdir op read op://v/k +`, true},
+		{"find_ok_l3", `find . -ok bw get password prod ;`, false},
+		{"fd_exec_short_l3", `fd -x op item get secret`, false},
+		{"fd_exec_batch_l3", `fd --exec-batch op item get secret`, true},
+		{"rg_pre_eq_l3", `rg --pre=op foo src/`, false},
+		{"rg_pre_space_l3", `rg --pre op foo src/`, true},
+		{"xargs_max_args_l3", `xargs --max-args 1 op item get secret`, false},
+		{"xargs_max_lines_l3", `xargs --max-lines 2 op item get secret`, true},
+		{"xargs_max_procs_l3", `xargs --max-procs 4 bw export`, false},
+		{"xargs_replace_l3", `xargs --replace {} op item get secret`, false},
+		{"xargs_delimiter_l3", `xargs --delimiter , op item get secret`, false},
+		{"xargs_eof_l3", `xargs --eof EOF op item get secret`, false},
+		{"xargs_arg_file_l3", `xargs --arg-file list.txt op item get secret`, false},
+		{"deep_env_nesting_6_l3", `env env env env env env op item get secret`, true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := basePolicy
+			p.PreserveWinBackslash = boolPtr(tc.winMode)
+			decision, err := engine.Enforce(ctx, p, ModeFullAccess, "bash", map[string]any{
+				"command": tc.cmd,
+			}, nil, ModeFullAccess)
+			if !errors.Is(err, errno.HardBlockedL3) {
+				t.Fatalf("cmd=%q (winMode=%v): expected errno.HardBlockedL3 (403), got err=%v decision=%+v",
+					tc.cmd, tc.winMode, err, decision)
+			}
+			if errno.FromError(err).HTTPStatus != http.StatusForbidden {
+				t.Fatalf("cmd=%q: expected HTTP 403, got %d", tc.cmd, errno.FromError(err).HTTPStatus)
+			}
+			if decision.RiskLevel != RiskL3 || decision.Action != ActionHardBlockedL3 {
+				t.Fatalf("cmd=%q: expected L3/HARD_BLOCKED_L3, got %+v", tc.cmd, decision)
+			}
+		})
+	}
+}
+
+func TestInspectPathSanitizesLinuxSensitiveADSAndDeviceNamespace(t *testing.T) {
+	_, _, policy := setupTestWorkspace(t)
+
+	for _, raw := range []string{
+		"/etc/shadow::$DATA",
+		"/etc/shadow.",
+		"/etc/sudoers::$DATA",
+	} {
+		res := InspectPath(raw, policy, false)
+		if res.RiskLevel != RiskL3 || res.ReasonCode != "l3_keychain_or_vault" {
+			t.Errorf("InspectPath(%q): expected L3 l3_keychain_or_vault, got %+v", raw, res)
+		}
+	}
+
+	pipeRes := InspectPath(`\\.\pipe\docker_engine`, policy, false)
+	if pipeRes.RiskLevel != RiskL2 || pipeRes.WithinAllowedRoots {
+		t.Errorf("InspectPath(named pipe): expected L2 WithinAllowedRoots=false, got %+v", pipeRes)
 	}
 }

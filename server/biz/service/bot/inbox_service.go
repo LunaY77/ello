@@ -51,7 +51,7 @@ func (s *InboxService) CreateItem(ctx context.Context, in CreateInboxItemInput) 
 	if err != nil {
 		return nil, fmt.Errorf("compute inbox args_hash: %w", err)
 	}
-	payloadRaw, err := json.Marshal(normalized)
+	payloadRaw, err := marshalCanonicalJSON(normalized)
 	if err != nil {
 		return nil, fmt.Errorf("marshal inbox payload: %w", err)
 	}

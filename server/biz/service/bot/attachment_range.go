@@ -155,6 +155,24 @@ func (s *AttachmentStore) OpenRange(ctx context.Context, relPath, rangeHeader st
 	}, nil
 }
 
+// parseRFC9110Digits parses a non-empty RFC 9110 1*DIGIT non-negative integer
+// (strictly ASCII '0'..'9', rejecting leading '+' or '-' signs).
+func parseRFC9110Digits(s string) (int64, bool) {
+	if s == "" {
+		return 0, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
 // parseSingleByteRange parses RFC 9110 single byte-range specifications.
 func parseSingleByteRange(header string, totalSize int64) (start, end int64, ok bool) {
 	if totalSize <= 0 {
@@ -176,8 +194,8 @@ func parseSingleByteRange(header string, totalSize int64) (start, end int64, ok 
 
 	if startStr == "" {
 		// Suffix range: bytes=-N (last N bytes).
-		suffixLen, err := strconv.ParseInt(endStr, 10, 64)
-		if err != nil || suffixLen <= 0 {
+		suffixLen, valid := parseRFC9110Digits(endStr)
+		if !valid || suffixLen <= 0 {
 			return 0, 0, false
 		}
 		if suffixLen >= totalSize {
@@ -186,15 +204,15 @@ func parseSingleByteRange(header string, totalSize int64) (start, end int64, ok 
 		return totalSize - suffixLen, totalSize - 1, true
 	}
 
-	parsedStart, err := strconv.ParseInt(startStr, 10, 64)
-	if err != nil || parsedStart < 0 || parsedStart >= totalSize {
+	parsedStart, valid := parseRFC9110Digits(startStr)
+	if !valid || parsedStart >= totalSize {
 		return 0, 0, false
 	}
 	if endStr == "" {
 		return parsedStart, totalSize - 1, true
 	}
-	parsedEnd, err := strconv.ParseInt(endStr, 10, 64)
-	if err != nil || parsedEnd < parsedStart {
+	parsedEnd, valid := parseRFC9110Digits(endStr)
+	if !valid || parsedEnd < parsedStart {
 		return 0, 0, false
 	}
 	if parsedEnd >= totalSize {

@@ -137,7 +137,8 @@ func (s *MemoryService) RunTidy(ctx context.Context, botID string, sessionID *st
 	return s.ExecutePreparedTidy(ctx, prepared.ID, plan)
 }
 
-// ExecutePreparedTidy executes a previously prepared memory_tidy_runs record.
+// ExecutePreparedTidy executes a previously prepared memory_tidy_runs record
+// strictly when its persisted status is still "running".
 func (s *MemoryService) ExecutePreparedTidy(ctx context.Context, tidyRunID string, plan TidyPlan) (*MemoryTidyRunView, error) {
 	started := time.Now()
 	row, err := s.db.ReaderQuery.MemoryTidyRun.WithContext(ctx).Where(s.db.ReaderQuery.MemoryTidyRun.ID.Eq(tidyRunID)).First()
@@ -147,17 +148,41 @@ func (s *MemoryService) ExecutePreparedTidy(ctx context.Context, tidyRunID strin
 		}
 		return nil, err
 	}
+	if row.Status != string(TidyStatusRunning) {
+		return nil, errno.TidyRunStateConflict.WithMessage(
+			fmt.Sprintf("Memory tidy run %q has status %q and cannot be executed (expected %q).", tidyRunID, row.Status, TidyStatusRunning),
+		)
+	}
 
-	diffSummary, changesCount, execErr := s.runTidyLocked(row.BotID, tidyRunID, plan)
+	mu := s.botLock(row.BotID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	// Re-check status under the per-bot mutex so concurrent ExecutePreparedTidy
+	// invocations on the same tidyRunID cannot race or overwrite snapshots.
+	fresh, err := s.db.WriterQuery.MemoryTidyRun.WithContext(ctx).Where(s.db.WriterQuery.MemoryTidyRun.ID.Eq(tidyRunID)).First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Memory tidy run %q was not found.", tidyRunID))
+		}
+		return nil, err
+	}
+	if fresh.Status != string(TidyStatusRunning) {
+		return nil, errno.TidyRunStateConflict.WithMessage(
+			fmt.Sprintf("Memory tidy run %q has status %q and cannot be executed (expected %q).", tidyRunID, fresh.Status, TidyStatusRunning),
+		)
+	}
+
+	diffSummary, changesCount, execErr := s.runTidyWithLockHeld(fresh.BotID, tidyRunID, plan)
 	if execErr != nil {
 		durationMS := time.Since(started).Milliseconds()
-		_ = s.finishTidyRunTx(ctx, tidyRunID, row.BotID, TidyStatusFailed, 0, 0, TidyDiffSummary{}, durationMS)
+		_ = s.finishTidyRunTx(ctx, tidyRunID, fresh.BotID, TidyStatusFailed, 0, 0, TidyDiffSummary{}, durationMS)
 		return nil, execErr
 	}
 
-	if err := s.publishInferredCandidates(ctx, row.BotID, row.SessionID, plan.InferredCandidates); err != nil {
+	if err := s.publishInferredCandidates(ctx, fresh.BotID, fresh.SessionID, plan.InferredCandidates); err != nil {
 		durationMS := time.Since(started).Milliseconds()
-		_ = s.finishTidyRunTx(ctx, tidyRunID, row.BotID, TidyStatusFailed, 0, 0, TidyDiffSummary{}, durationMS)
+		_ = s.finishTidyRunTx(ctx, tidyRunID, fresh.BotID, TidyStatusFailed, 0, 0, TidyDiffSummary{}, durationMS)
 		return nil, err
 	}
 
@@ -165,7 +190,7 @@ func (s *MemoryService) ExecutePreparedTidy(ctx context.Context, tidyRunID strin
 	if err := s.finishTidyRunTx(
 		ctx,
 		tidyRunID,
-		row.BotID,
+		fresh.BotID,
 		TidyStatusCompleted,
 		int64(plan.SessionsScanned),
 		changesCount,
@@ -174,7 +199,7 @@ func (s *MemoryService) ExecutePreparedTidy(ctx context.Context, tidyRunID strin
 	); err != nil {
 		return nil, err
 	}
-	return s.GetTidyRun(ctx, row.BotID, tidyRunID)
+	return s.GetTidyRun(ctx, fresh.BotID, tidyRunID)
 }
 
 // GetTidyRun fetches a single memory_tidy_runs record scoped to botID.
@@ -320,7 +345,7 @@ func (s *MemoryService) UndoTidyRun(ctx context.Context, botID, tidyRunID string
 	}, nil
 }
 
-func (s *MemoryService) runTidyLocked(botID, tidyRunID string, plan TidyPlan) (TidyDiffSummary, int64, error) {
+func (s *MemoryService) runTidyWithLockHeld(botID, tidyRunID string, plan TidyPlan) (TidyDiffSummary, int64, error) {
 	rootRel, err := botRootRel(botID)
 	if err != nil {
 		return TidyDiffSummary{}, 0, err
@@ -329,10 +354,6 @@ func (s *MemoryService) runTidyLocked(botID, tidyRunID string, plan TidyPlan) (T
 	if err != nil {
 		return TidyDiffSummary{}, 0, err
 	}
-
-	mu := s.botLock(botID)
-	mu.Lock()
-	defer mu.Unlock()
 
 	topicsBefore, _, err := listTopicsInSandboxDir(s.sandbox, rootRel+"/memory", true)
 	if err != nil {
@@ -878,14 +899,20 @@ func (s *MemoryService) finishTidyRunTx(
 		diffJSON = "{}"
 	}
 	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		if _, err := tx.MemoryTidyRun.WithContext(ctx).Where(tx.MemoryTidyRun.ID.Eq(tidyRunID)).Updates(map[string]any{
-			"status":            string(status),
-			"sessions_scanned":  sessionsScanned,
-			"changes_count":     changesCount,
-			"diff_summary_json": diffJSON,
-			"duration_ms":       durationMS,
-		}); err != nil {
+		res, err := tx.MemoryTidyRun.WithContext(ctx).
+			Where(tx.MemoryTidyRun.ID.Eq(tidyRunID), tx.MemoryTidyRun.Status.Eq(string(TidyStatusRunning))).
+			Updates(map[string]any{
+				"status":            string(status),
+				"sessions_scanned":  sessionsScanned,
+				"changes_count":     changesCount,
+				"diff_summary_json": diffJSON,
+				"duration_ms":       durationMS,
+			})
+		if err != nil {
 			return nil, err
+		}
+		if res.RowsAffected == 0 {
+			return nil, errno.TidyRunStateConflict.WithMessage(fmt.Sprintf("Memory tidy run %q is no longer running.", tidyRunID))
 		}
 		return []dal.OutboxEvent{{
 			Entity:   "memory_tidy",

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -15,7 +16,7 @@ type cmdInboxPayload struct {
 	CWD           *string  `json:"cwd,omitempty"`
 	RiskLevel     string   `json:"risk_level,omitempty"`
 	ReadVersion   *string  `json:"read_version,omitempty"`
-	TargetPaths   []string `json:"target_paths,omitempty"`
+	TargetPaths   []string `json:"target_paths"`
 	Reason        *string  `json:"reason,omitempty"`
 }
 
@@ -39,11 +40,11 @@ type failInboxPayload struct {
 }
 
 type memoryCandidateInboxPayload struct {
-	BotID           string  `json:"bot_id"`
-	TopicName       string  `json:"topic_name"`
-	ProposedDiff    string  `json:"proposed_diff"`
-	SourceSessionID *string `json:"source_session_id,omitempty"`
-	Confidence      float64 `json:"confidence"`
+	BotID           string   `json:"bot_id"`
+	TopicName       string   `json:"topic_name"`
+	ProposedDiff    string   `json:"proposed_diff"`
+	SourceSessionID *string  `json:"source_session_id,omitempty"`
+	Confidence      *float64 `json:"confidence"`
 }
 
 type browserHandoffInboxPayload struct {
@@ -58,7 +59,7 @@ type browserWriteInboxPayload struct {
 	Origin         string         `json:"origin"`
 	ActionSummary  string         `json:"action_summary"`
 	TargetSelector *string        `json:"target_selector,omitempty"`
-	ActionArgs     map[string]any `json:"action_args,omitempty"`
+	ActionArgs     map[string]any `json:"action_args"`
 }
 
 type computerForegroundInboxPayload struct {
@@ -66,7 +67,7 @@ type computerForegroundInboxPayload struct {
 	BundleID           string         `json:"bundle_id"`
 	ActionSummary      string         `json:"action_summary"`
 	RequiresForeground *bool          `json:"requires_foreground,omitempty"`
-	ActionArgs         map[string]any `json:"action_args,omitempty"`
+	ActionArgs         map[string]any `json:"action_args"`
 }
 
 var (
@@ -91,7 +92,7 @@ func decodeStrictMap(raw map[string]any, dst any) error {
 }
 
 func structToCanonicalMap(v any) (map[string]any, error) {
-	b, err := json.Marshal(v)
+	b, err := marshalCanonicalJSON(v)
 	if err != nil {
 		return nil, err
 	}
@@ -146,6 +147,16 @@ func validateCmdPayload(raw map[string]any) (map[string]any, error) {
 	}
 	if strings.TrimSpace(p.Tool) == "" || p.CommandOrArgs == nil {
 		return nil, errno.InboxInvalidPayload.WithMessage("cmd payload requires tool and command_or_args.")
+	}
+	switch v := p.CommandOrArgs.(type) {
+	case string:
+		if strings.TrimSpace(v) == "" {
+			return nil, errno.InboxInvalidPayload.WithMessage("cmd payload command_or_args string must not be blank.")
+		}
+	case map[string]any:
+		// Structured tool argument map (matches CmdInboxPayload: dict[str, JsonValue] | str).
+	default:
+		return nil, errno.InboxInvalidPayload.WithMessage("cmd payload command_or_args must be a non-empty string or JSON object.")
 	}
 	if p.RiskLevel == "" {
 		p.RiskLevel = "L2"
@@ -218,8 +229,8 @@ func validateMemoryCandidatePayload(raw map[string]any) (map[string]any, error) 
 	if strings.TrimSpace(p.BotID) == "" || strings.TrimSpace(p.TopicName) == "" || strings.TrimSpace(p.ProposedDiff) == "" {
 		return nil, errno.InboxInvalidPayload.WithMessage("memory_candidate payload requires bot_id, topic_name, and proposed_diff.")
 	}
-	if p.Confidence < 0.0 || p.Confidence > 1.0 {
-		return nil, errno.InboxInvalidPayload.WithMessage("memory_candidate confidence must be in [0.0, 1.0].")
+	if p.Confidence == nil || math.IsNaN(*p.Confidence) || math.IsInf(*p.Confidence, 0) || *p.Confidence < 0.0 || *p.Confidence > 1.0 {
+		return nil, errno.InboxInvalidPayload.WithMessage("memory_candidate payload requires confidence in [0.0, 1.0].")
 	}
 	return structToCanonicalMap(p)
 }

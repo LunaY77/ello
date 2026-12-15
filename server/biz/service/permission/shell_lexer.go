@@ -233,6 +233,24 @@ func matchOperator(src string, idx int) (TokenKind, string, bool) {
 	}
 }
 
+func scanANSICSingleQuote(src string, start int, out *strings.Builder) (int, error) {
+	idx := start
+	for idx < len(src) {
+		ch := src[idx]
+		if ch == '\\' && idx+1 < len(src) {
+			out.WriteByte(src[idx+1])
+			idx += 2
+			continue
+		}
+		if ch == '\'' {
+			return idx + 1, nil
+		}
+		out.WriteByte(ch)
+		idx++
+	}
+	return 0, &ShellParseError{Message: "Unclosed ANSI-C single quote."}
+}
+
 func scanDollarInWord(src string, idx int, tok *ShellToken, out *strings.Builder, winMode bool) (int, error) {
 	var nxt byte
 	if idx+1 < len(src) {
@@ -250,7 +268,7 @@ func scanDollarInWord(src string, idx int, tok *ShellToken, out *strings.Builder
 	}
 	if nxt == '\'' {
 		tok.HasVarExp = true
-		return scanSingleQuote(src, idx+2, out)
+		return scanANSICSingleQuote(src, idx+2, out)
 	}
 	if varExpansionRe.MatchString(src[idx:]) {
 		tok.HasVarExp = true

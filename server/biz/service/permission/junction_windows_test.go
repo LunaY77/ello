@@ -3,11 +3,16 @@
 package permission
 
 import (
+	"context"
+	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 func createPermJunctionForTest(t *testing.T, linkPath, targetDir string) {
@@ -98,5 +103,36 @@ func TestInspectPathBlocksWindowsNTFSJunctionEscapeAndDotDotBypass(t *testing.T)
 	res2 := InspectPath(`junc\..\sibling.txt`, policy, false)
 	if res2.RiskLevel != RiskL3 || !res2.IsSymlinkEscape || res2.ReasonCode != "l3_symlink_escape" {
 		t.Fatalf("expected L3 symlink escape for junction\\..\\sibling.txt, got %+v", res2)
+	}
+}
+
+func TestInspectPathBlocksDanglingWindowsNTFSJunctionFailClosed(t *testing.T) {
+	worktree, _, policy := setupTestWorkspace(t)
+	policy.AllowFullAccess = true
+	outsideTarget := filepath.Join(t.TempDir(), "deleted_outside")
+	mustMkdir(t, outsideTarget)
+
+	danglingPath := filepath.Join(worktree, "dangling_junc")
+	createPermJunctionForTest(t, danglingPath, outsideTarget)
+
+	// Delete the outside target directory so dangling_junc becomes a dangling NTFS Junction.
+	if err := os.RemoveAll(outsideTarget); err != nil {
+		t.Fatalf("remove outside target: %v", err)
+	}
+
+	for _, isWrite := range []bool{false, true} {
+		res := InspectPath(`dangling_junc\secret.txt`, policy, isWrite)
+		if res.RiskLevel != RiskL3 || res.WithinAllowedRoots || !res.IsSymlinkEscape || res.ReasonCode != "l3_symlink_escape" {
+			t.Fatalf("isWrite=%v: expected L3 l3_symlink_escape for dangling junction, got %+v", isWrite, res)
+		}
+	}
+
+	// Under full_access, writing through a dangling junction must hard-block with HTTP 403.
+	engine := NewEngine(nil, nil)
+	decision, err := engine.Enforce(context.Background(), policy, ModeFullAccess, "write_file", map[string]any{
+		"file_path": `dangling_junc\secret.txt`,
+	}, nil, ModeFullAccess)
+	if !errors.Is(err, errno.HardBlockedL3) || errno.FromError(err).HTTPStatus != http.StatusForbidden {
+		t.Fatalf("expected errno.HardBlockedL3 (403), got err=%v decision=%+v", err, decision)
 	}
 }

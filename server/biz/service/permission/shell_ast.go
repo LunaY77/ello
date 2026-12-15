@@ -50,11 +50,11 @@ func (a *ShellCommandAnalyzer) analyzeDepth(command string, policy *Policy, dept
 	}
 	tokens, err := TokenizePOSIX(command, preserveWin)
 	if err != nil {
-		return parseFailureResult(command, err)
+		return parseFailureResult(command, err, policy)
 	}
 	parsedCmds, operators, hasSubshell, err := ParseTokens(tokens)
 	if err != nil {
-		return parseFailureResult(command, err)
+		return parseFailureResult(command, err, policy)
 	}
 	if len(parsedCmds) == 0 {
 		return ShellAnalysisResult{
@@ -68,7 +68,16 @@ func (a *ShellCommandAnalyzer) analyzeDepth(command string, policy *Policy, dept
 	return a.evaluateAST(command, parsedCmds, operators, hasSubshell, policy, depth)
 }
 
-func parseFailureResult(command string, err error) ShellAnalysisResult {
+func parseFailureResult(command string, err error, policy *Policy) ShellAnalysisResult {
+	if l3Reasons := scanRawCommandForL3(command, policy); len(l3Reasons) > 0 {
+		return ShellAnalysisResult{
+			RawCommand: command,
+			ParseError: err.Error(),
+			RiskLevel:  RiskL3,
+			IsSafeL1:   false,
+			Reasons:    dedupeStrings(l3Reasons),
+		}
+	}
 	return ShellAnalysisResult{
 		RawCommand: command,
 		ParseError: err.Error(),
@@ -76,6 +85,101 @@ func parseFailureResult(command string, err error) ShellAnalysisResult {
 		IsSafeL1:   false,
 		Reasons:    []string{fmt.Sprintf("Shell parse failure escalates to L2 approval: %s", err.Error())},
 	}
+}
+
+// scanRawCommandForL3 performs a best-effort fail-closed L3 scan on shell text
+// that failed strict POSIX tokenization (for example an apostrophe inside a
+// cmd/bash snippet such as `echo it's && op item get secret`) so syntax
+// mismatches can never downgrade an embedded L3 CLI or protected path to L2.
+func scanRawCommandForL3(command string, policy *Policy) []string {
+	effectivePolicy := Policy{}
+	if policy != nil {
+		effectivePolicy = *policy
+	}
+	scanCWD := ResolveCWDForScan(&effectivePolicy)
+	var reasons []string
+	for _, seg := range splitRawShellSegments(command) {
+		reasons = append(reasons, scanRawSegmentForL3(seg, scanCWD, effectivePolicy)...)
+	}
+	return reasons
+}
+
+func scanRawSegmentForL3(seg, scanCWD string, effectivePolicy Policy) []string {
+	words := stripLeadingEnvAssignments(lenientSplitWords(seg))
+	if len(words) == 0 {
+		return nil
+	}
+	var reasons []string
+	if reason, hit := IsL3ShellCommand(words[0], words[1:]); hit {
+		reasons = append(reasons, reason)
+	}
+	if unwrapped, ok := unwrapRawSegmentWrapper(words); ok {
+		if reason, hit := IsL3ShellCommand(unwrapped[0], unwrapped[1:]); hit {
+			reasons = append(reasons, reason)
+		}
+	}
+	for _, w := range words {
+		if !looksLikePath(w, scanCWD) {
+			continue
+		}
+		if chk := InspectPath(w, effectivePolicy, false); chk.RiskLevel == RiskL3 {
+			reasons = append(reasons, chk.Reason)
+		}
+	}
+	return reasons
+}
+
+func splitRawShellSegments(command string) []string {
+	var segs []string
+	var cur strings.Builder
+	flush := func() {
+		if s := strings.TrimSpace(cur.String()); s != "" {
+			segs = append(segs, s)
+		}
+		cur.Reset()
+	}
+	for i := 0; i < len(command); i++ {
+		ch := command[i]
+		if ch == ';' || ch == '\n' || ch == '|' || ch == '&' || ch == '(' || ch == ')' {
+			flush()
+			continue
+		}
+		cur.WriteByte(ch)
+	}
+	flush()
+	return segs
+}
+
+func lenientSplitWords(seg string) []string {
+	raw := strings.Fields(seg)
+	out := make([]string, 0, len(raw))
+	for _, w := range raw {
+		cleaned := strings.Trim(w, `"'`)
+		if cleaned != "" {
+			out = append(out, cleaned)
+		}
+	}
+	return out
+}
+
+func stripLeadingEnvAssignments(words []string) []string {
+	idx := 0
+	for idx < len(words) && EnvAssignRe.MatchString(words[idx]) {
+		idx++
+	}
+	return words[idx:]
+}
+
+func unwrapRawSegmentWrapper(words []string) ([]string, bool) {
+	if len(words) < 2 {
+		return nil, false
+	}
+	exe := NormalizeExecutableName(words[0], true)
+	if _, isWrap := WrapperExecutables[exe]; !isWrap {
+		return nil, false
+	}
+	wrapped, _ := unwrapWrapperArgv(exe, words[1:])
+	return wrapped, len(wrapped) > 0
 }
 
 type structuralFlags struct {
@@ -298,6 +402,30 @@ func checkCommandPaths(
 	return highest
 }
 
+func (a *ShellCommandAnalyzer) analyzeArgv(argv []string, policy *Policy, depth int) ShellAnalysisResult {
+	if len(argv) == 0 {
+		return ShellAnalysisResult{
+			ParseError: "Empty wrapped command.",
+			RiskLevel:  RiskL2,
+			IsSafeL1:   false,
+			Reasons:    []string{"Empty wrapped command escalates to L2 approval."},
+		}
+	}
+	for _, arg := range argv {
+		if strings.ContainsRune(arg, '\x00') {
+			return ShellAnalysisResult{
+				RawCommand: strings.Join(argv, " "),
+				ParseError: "Null byte in wrapped command.",
+				RiskLevel:  RiskL3,
+				IsSafeL1:   false,
+				Reasons:    []string{"Null byte in shell command is hard-blocked (L3)."},
+			}
+		}
+	}
+	parsedCmds := []ParsedCommand{{Argv: append([]string(nil), argv...)}}
+	return a.evaluateAST(strings.Join(argv, " "), parsedCmds, nil, false, policy, depth)
+}
+
 func (a *ShellCommandAnalyzer) checkNestedScripts(
 	cmd ParsedCommand,
 	effectivePolicy *Policy,
@@ -305,12 +433,26 @@ func (a *ShellCommandAnalyzer) checkNestedScripts(
 	current RiskLevel,
 	reasons *[]string,
 ) RiskLevel {
-	if depth >= maxNestedShellDepth {
+	targets := extractNestedTargets(cmd)
+	if len(targets.scripts) == 0 && len(targets.argvs) == 0 {
 		return current
 	}
+	// Fail-closed when wrapper/shell nesting exceeds the recursion budget so
+	// deeply nested wrappers (e.g. 6x env) can never downgrade an L3 command.
+	if depth >= maxNestedShellDepth {
+		*reasons = append(*reasons, "Nested shell/wrapper recursion depth exceeded maximum limit; hard-blocked (L3).")
+		return RiskL3
+	}
 	highest := current
-	for _, nested := range ExtractNestedScripts(cmd) {
+	for _, nested := range targets.scripts {
 		res := a.analyzeDepth(nested, effectivePolicy, depth+1)
+		if res.RiskLevel == RiskL3 {
+			highest = RiskL3
+			*reasons = append(*reasons, res.Reasons...)
+		}
+	}
+	for _, argv := range targets.argvs {
+		res := a.analyzeArgv(argv, effectivePolicy, depth+1)
 		if res.RiskLevel == RiskL3 {
 			highest = RiskL3
 			*reasons = append(*reasons, res.Reasons...)

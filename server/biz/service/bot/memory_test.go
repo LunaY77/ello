@@ -3,10 +3,12 @@ package bot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -234,5 +236,92 @@ func TestMemoryTidySnapshotDiffAndUndo(t *testing.T) {
 	}
 	if errno.FromError(err).HTTPStatus != http.StatusConflict {
 		t.Fatalf("expected HTTP 409 for TidySnapshotMissing, got %d", errno.FromError(err).HTTPStatus)
+	}
+}
+
+func TestMemoryProjectConcurrencyLockAndTidyStateGuard(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDBPair(t)
+	home := t.TempDir()
+
+	memSvc, err := NewMemoryService(db, home, nil)
+	if err != nil {
+		t.Fatalf("NewMemoryService: %v", err)
+	}
+	botSvc, err := NewService(db, home, memSvc, nil)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	b, err := botSvc.Create(ctx, CreateBotInput{Name: "GuardBot"})
+	if err != nil {
+		t.Fatalf("Create bot: %v", err)
+	}
+
+	// ExecutePreparedTidy must reject non-running runs (completed & undone) with TidyRunStateConflict (409).
+	prepared, err := memSvc.PrepareTidy(ctx, b.ID, b.HomeSessionID)
+	if err != nil {
+		t.Fatalf("PrepareTidy: %v", err)
+	}
+	completed, err := memSvc.ExecutePreparedTidy(ctx, prepared.ID, TidyPlan{SessionsScanned: 1})
+	if err != nil || completed.Status != TidyStatusCompleted {
+		t.Fatalf("first ExecutePreparedTidy: %+v err=%v", completed, err)
+	}
+	if _, err := memSvc.ExecutePreparedTidy(ctx, prepared.ID, TidyPlan{SessionsScanned: 99}); !errors.Is(err, errno.TidyRunStateConflict) {
+		t.Fatalf("expected TidyRunStateConflict on re-executing completed tidy run, got %v", err)
+	}
+	if _, err := memSvc.UndoTidyRun(ctx, b.ID, prepared.ID, UndoScopeFull); err != nil {
+		t.Fatalf("UndoTidyRun: %v", err)
+	}
+	if _, err := memSvc.ExecutePreparedTidy(ctx, prepared.ID, TidyPlan{SessionsScanned: 5}); !errors.Is(err, errno.TidyRunStateConflict) {
+		t.Fatalf("expected TidyRunStateConflict on re-executing undone tidy run, got %v", err)
+	}
+	after, err := memSvc.GetTidyRun(ctx, b.ID, prepared.ID)
+	if err != nil || after.Status != TidyStatusUndone {
+		t.Fatalf("expected tidy run status to remain undone, got %+v err=%v", after, err)
+	}
+
+	// Concurrent PutProjectTopic / DeleteProjectTopic writes must serialize cleanly under -race.
+	projID := seedTestProject(t, db, "ConcurrentMemProj")
+	const workers = 8
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		errs []error
+	)
+	wg.Add(workers)
+	for i := range workers {
+		go func(idx int) {
+			defer wg.Done()
+			topic := fmt.Sprintf("topic_%d", idx)
+			created, pErr := memSvc.PutProjectTopic(ctx, projID, topic, PutTopicInput{
+				Description: fmt.Sprintf("Concurrent topic %d", idx),
+				Type:        MemoryTypeProject,
+				Body:        fmt.Sprintf("Body %d", idx),
+			})
+			if pErr != nil {
+				mu.Lock()
+				errs = append(errs, pErr)
+				mu.Unlock()
+				return
+			}
+			if idx%2 == 1 {
+				if dErr := memSvc.DeleteProjectTopic(ctx, projID, topic, created.Revision); dErr != nil {
+					mu.Lock()
+					errs = append(errs, dErr)
+					mu.Unlock()
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	if len(errs) != 0 {
+		t.Fatalf("concurrent project memory ops failed: %v", errs)
+	}
+	listView, err := memSvc.ListProjectMemory(ctx, projID, "", 50, true)
+	if err != nil {
+		t.Fatalf("ListProjectMemory: %v", err)
+	}
+	if len(listView.Items) != workers/2 {
+		t.Fatalf("expected %d remaining project topics, got %d", workers/2, len(listView.Items))
 	}
 }

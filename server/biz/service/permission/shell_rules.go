@@ -69,16 +69,40 @@ var (
 		"-delete": {}, "-fls": {}, "-fprint": {}, "-fprint0": {}, "-fprintf": {},
 	}
 	attachedPathShortFlags = map[byte]struct{}{'C': {}, 'f': {}, 'F': {}, 'o': {}, 'O': {}, 'I': {}, 'a': {}}
-	wrapperValueFlags      = map[string]map[string]struct{}{
-		"env":     {"-u": {}, "-C": {}, "-P": {}, "-S": {}, "--unset": {}, "--chdir": {}, "--split-string": {}},
-		"exec":    {"-a": {}},
-		"sudo":    {"-u": {}, "-g": {}, "-C": {}, "-h": {}, "-p": {}, "-r": {}, "-t": {}, "-T": {}, "-U": {}, "-D": {}, "-R": {}},
-		"doas":    {"-u": {}, "-C": {}},
-		"xargs":   {"-I": {}, "-J": {}, "-L": {}, "-n": {}, "-P": {}, "-s": {}, "-d": {}, "-E": {}, "-a": {}},
+	wrapperValueFlags = map[string]map[string]struct{}{
+		"env":  {"-u": {}, "-C": {}, "-P": {}, "-S": {}, "--unset": {}, "--chdir": {}, "--split-string": {}},
+		"exec": {"-a": {}},
+		"sudo": {
+			"-u": {}, "-g": {}, "-C": {}, "-h": {}, "-p": {}, "-r": {}, "-t": {}, "-T": {}, "-U": {}, "-D": {}, "-R": {},
+			"--user": {}, "--group": {}, "--close-from": {}, "--host": {}, "--prompt": {}, "--role": {}, "--type": {},
+			"--other-user": {}, "--chdir": {}, "--chroot": {},
+		},
+		"doas": {"-u": {}, "-C": {}},
+		"xargs": {
+			"-I": {}, "-J": {}, "-L": {}, "-n": {}, "-P": {}, "-s": {}, "-d": {}, "-E": {}, "-a": {},
+			"--max-args": {}, "--max-lines": {}, "--max-procs": {}, "--max-chars": {},
+			"--delimiter": {}, "--arg-file": {}, "--process-slot-var": {},
+		},
 		"timeout": {"-k": {}, "-s": {}, "--kill-after": {}, "--signal": {}},
-		"nice":    {"-n": {}},
-		"stdbuf":  {"-i": {}, "-o": {}, "-e": {}},
-		"ionice":  {"-c": {}, "-n": {}, "-p": {}, "-P": {}, "-u": {}},
+		"nice":    {"-n": {}, "--adjustment": {}},
+		"stdbuf":  {"-i": {}, "-o": {}, "-e": {}, "--input": {}, "--output": {}, "--error": {}},
+		"ionice":  {"-c": {}, "-n": {}, "-p": {}, "-P": {}, "-u": {}, "--class": {}, "--classdata": {}, "--pid": {}, "--pgid": {}, "--uid": {}},
+	}
+	xargsOptionalValueFlags = map[string]struct{}{
+		"--replace": {}, "--eof": {}, "-i": {}, "-e": {},
+	}
+	filePathArgExecutables = map[string]struct{}{
+		"cat": {}, "head": {}, "tail": {}, "nl": {}, "stat": {}, "file": {},
+		"ls": {}, "wc": {}, "realpath": {}, "readlink": {}, "diff": {}, "cmp": {},
+		"comm": {}, "du": {},
+	}
+	fileArgValueFlags = map[string]map[string]struct{}{
+		"head": {"-n": {}, "-c": {}, "--lines": {}, "--bytes": {}},
+		"tail": {"-n": {}, "-c": {}, "--lines": {}, "--bytes": {}},
+		"stat": {"-c": {}, "-f": {}, "--format": {}, "--printf": {}},
+		"diff": {"-U": {}, "-C": {}, "--unified": {}, "--context": {}},
+		"du":   {"-d": {}, "--max-depth": {}, "--threshold": {}},
+		"ls":   {"--color": {}, "--sort": {}, "--time-style": {}, "-I": {}, "--ignore": {}},
 	}
 )
 
@@ -343,12 +367,93 @@ func IsL3ShellCommand(exe string, args []string) (string, bool) {
 			return fmt.Sprintf("Hard-blocked L3 password manager CLI '%s %s'.", normExe, sub), true
 		}
 	}
+	if normExe == "rg" {
+		for _, pre := range extractRGPreExecutables(args) {
+			if reason, hit := isL3PreprocessorExecutable(pre); hit {
+				return reason, true
+			}
+		}
+	}
+	return "", false
+}
+
+func isL3PreprocessorExecutable(rawProg string) (string, bool) {
+	fields := strings.Fields(rawProg)
+	if len(fields) == 0 {
+		return "", false
+	}
+	if reason, hit := IsL3ShellCommand(fields[0], fields[1:]); hit {
+		return reason, true
+	}
+	norm := NormalizeExecutableName(fields[0], true)
+	if _, isVault := l3VaultCLIs[norm]; isVault || norm == "security" {
+		return fmt.Sprintf("Hard-blocked L3 credential/vault CLI '%s' invoked via ripgrep --pre.", norm), true
+	}
 	return "", false
 }
 
 func pathExistsLstat(p string) bool {
 	_, err := os.Lstat(p)
 	return err == nil
+}
+
+// hasFilenameDotExt reports whether token looks like a filename with an ASCII
+// alphabetic extension (e.g. "foo.txt", "notes.md", "id_rsa.pem") while
+// excluding prose endings ("done."), version numbers ("v1.2"), and whitespace.
+func hasFilenameDotExt(token string) bool {
+	if token == "" || strings.ContainsAny(token, " \t\r\n") {
+		return false
+	}
+	dot := strings.LastIndexByte(token, '.')
+	if dot <= 0 || dot >= len(token)-1 {
+		return false
+	}
+	ext := token[dot+1:]
+	if len(ext) > 10 || !isASCIIAlpha(ext[0]) {
+		return false
+	}
+	for i := 1; i < len(ext); i++ {
+		ch := ext[i]
+		if !isASCIIAlpha(ch) && (ch < '0' || ch > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+func hasFilenameSmugglingMarker(word string) bool {
+	if hasWindowsReservedDeviceName(word) {
+		return true
+	}
+	// Detect OS- and disk-existence-independent filename smuggling (trailing
+	// dot/space or named NTFS ADS on a filename-shaped token such as
+	// "foo.txt.", "notes.txt ", "nonexistent.txt:stream") without flagging
+	// everyday prose or non-path tokens ("done.", "hello ", "key:value").
+	if hasTrailingDotOrSpace(word) && hasFilenameDotExt(strings.TrimRight(word, ". ")) {
+		return true
+	}
+	if strings.ContainsRune(word, ':') && HasNTFSADSSyntax(word) {
+		prefix, _, _ := strings.Cut(word, ":")
+		return hasFilenameDotExt(strings.TrimRight(prefix, ". "))
+	}
+	return false
+}
+
+func existsInCWDWithSmuggling(word, cwd string) bool {
+	if pathExistsLstat(filepath.Join(cwd, word)) {
+		return true
+	}
+	if trimmed := strings.TrimRight(word, ". "); trimmed != "" && trimmed != word {
+		if pathExistsLstat(filepath.Join(cwd, trimmed)) {
+			return true
+		}
+	}
+	if strings.ContainsRune(word, ':') && HasNTFSADSSyntax(word) {
+		prefix, _, _ := strings.Cut(word, ":")
+		prefix = strings.TrimRight(prefix, ". ")
+		return prefix != "" && pathExistsLstat(filepath.Join(cwd, prefix))
+	}
+	return false
 }
 
 func looksLikePath(word, cwd string) bool {
@@ -361,22 +466,13 @@ func looksLikePath(word, cwd string) bool {
 	if hasPathPrefixOrMarker(word, lower, cleanedBase) {
 		return true
 	}
-	if !strings.HasPrefix(word, "-") && cwd != "" {
-		if pathExistsLstat(filepath.Join(cwd, word)) {
-			return true
-		}
-		if strings.ContainsRune(word, ':') && HasNTFSADSSyntax(word) {
-			prefix, _, _ := strings.Cut(word, ":")
-			prefix = strings.TrimRight(prefix, ". ")
-			if prefix != "" && pathExistsLstat(filepath.Join(cwd, prefix)) {
-				return true
-			}
-		}
-		if hasWindowsReservedDeviceName(word) {
-			return true
-		}
+	if strings.HasPrefix(word, "-") {
+		return false
 	}
-	return false
+	if hasFilenameSmugglingMarker(word) {
+		return true
+	}
+	return cwd != "" && existsInCWDWithSmuggling(word, cwd)
 }
 
 func hasPathPrefixOrMarker(word, lower, cleanedBase string) bool {
@@ -510,17 +606,51 @@ func appendRedirCandidates(dst []CandidatePath, redirs []ShellRedirectionInfo) [
 	return dst
 }
 
+func isFileCmdSmugglingArg(arg string, isFileCmd, afterDoubleDash bool) bool {
+	if !isFileCmd || arg == "" || arg == "-" {
+		return false
+	}
+	if !afterDoubleDash && strings.HasPrefix(arg, "-") {
+		return false
+	}
+	return HasNTFSADSSyntax(arg) || hasTrailingDotOrSpace(arg) || hasWindowsReservedDeviceName(arg)
+}
+
 func appendArgCandidates(dst []CandidatePath, argv []string, cwd string) []CandidatePath {
 	if len(argv) <= 1 {
 		return dst
 	}
-	isGit := NormalizeExecutableName(argv[0], true) == "git"
+	normExe := NormalizeExecutableName(argv[0], true)
+	isGit := normExe == "git"
+	_, isFileCmd := filePathArgExecutables[normExe]
+	valFlags := fileArgValueFlags[normExe]
+	afterDoubleDash := false
+	skipNextValue := false
+
 	for _, arg := range argv[1:] {
+		if skipNextValue {
+			skipNextValue = false
+			continue
+		}
+		if !afterDoubleDash && arg == "--" {
+			afterDoubleDash = true
+			continue
+		}
+		if !afterDoubleDash && isFileCmd {
+			if _, takesVal := valFlags[arg]; takesVal {
+				skipNextValue = true
+				continue
+			}
+		}
 		if isGit && isGitObjectRevspec(arg, cwd) {
 			continue
 		}
 		if extracted, ok := extractArgPathValue(arg, cwd); ok {
 			dst = append(dst, CandidatePath{Path: extracted, IsWrite: false})
+			continue
+		}
+		if isFileCmdSmugglingArg(arg, isFileCmd, afterDoubleDash) {
+			dst = append(dst, CandidatePath{Path: arg, IsWrite: false})
 		}
 	}
 	return dst
@@ -567,10 +697,32 @@ func extractEnvSplitString(args []string, idx int) (string, int, bool) {
 	return "", idx, false
 }
 
+func isLikelyWrapperOrL3Command(token string) bool {
+	norm := NormalizeExecutableName(token, true)
+	if _, ok := WrapperExecutables[norm]; ok {
+		return true
+	}
+	if _, ok := l3CLIExecutables[norm]; ok {
+		return true
+	}
+	if _, ok := l3VaultCLIs[norm]; ok {
+		return true
+	}
+	return norm == "security"
+}
+
 func consumeWrapperFlag(exe string, args []string, idx int, valFlags map[string]struct{}) (nextIdx int, extra string) {
 	if exe == "env" {
 		if splitVal, nIdx, ok := extractEnvSplitString(args, idx); ok {
 			return nIdx, splitVal
+		}
+	}
+	if exe == "xargs" {
+		if _, optVal := xargsOptionalValueFlags[args[idx]]; optVal {
+			if idx+1 < len(args) && !strings.HasPrefix(args[idx+1], "-") && !isLikelyWrapperOrL3Command(args[idx+1]) {
+				return idx + 2, ""
+			}
+			return idx + 1, ""
 		}
 	}
 	if _, takesVal := valFlags[args[idx]]; takesVal && idx+1 < len(args) {
@@ -672,7 +824,13 @@ func decodePowerShellEncodedCommand(payload string) string {
 	for i := 0; i < n; i++ {
 		u16[i] = uint16(raw[2*i]) | uint16(raw[2*i+1])<<8
 	}
-	return strings.TrimSpace(string(utf16.Decode(u16)))
+	// Strip leading UTF-16LE BOM (U+FEFF) so BOM-prefixed payloads cannot hide
+	// an L3 executable name such as "\ufeffop item get secret".
+	for len(u16) > 0 && u16[0] == 0xFEFF {
+		u16 = u16[1:]
+	}
+	decoded := strings.TrimLeft(string(utf16.Decode(u16)), "\ufeff")
+	return strings.TrimSpace(decoded)
 }
 
 func splitPowerShellFlag(arg string) (name string, inlineVal *string, ok bool) {
@@ -809,37 +967,190 @@ func shellQuoteJoin(argv []string) string {
 	return strings.Join(quoted, " ")
 }
 
-// ExtractNestedScripts extracts embedded scripts from eval, sh/bash/zsh -c,
-// cmd /c /k, powershell/pwsh (-Command, -EncodedCommand, positional args),
-// and wrapper executables (env, sudo, timeout, xargs, etc.).
-func ExtractNestedScripts(cmd ParsedCommand) []string {
-	nested := make([]string, 0, len(cmd.EmbeddedSnippets)+2)
-	nested = append(nested, cmd.EmbeddedSnippets...)
+// nestedExecTargets separates raw script strings (which require shell lexing)
+// from pre-tokenized argv slices (which are evaluated directly without
+// shellQuoteJoin round-tripping across POSIX/Windows quote semantics).
+type nestedExecTargets struct {
+	scripts []string
+	argvs   [][]string
+}
+
+var findExecFlags = map[string]struct{}{
+	"-exec": {}, "-execdir": {}, "-ok": {}, "-okdir": {},
+}
+
+func extractFindExecArgvs(args []string) [][]string {
+	var out [][]string
+	for i := 0; i < len(args); i++ {
+		if _, ok := findExecFlags[args[i]]; !ok {
+			continue
+		}
+		start := i + 1
+		end := start
+		for end < len(args) {
+			if args[end] == ";" || args[end] == `\;` || args[end] == "+" {
+				break
+			}
+			end++
+		}
+		if end > start {
+			out = append(out, args[start:end])
+		}
+		i = end
+	}
+	return out
+}
+
+func extractFDExecArgvs(args []string) [][]string {
+	var out [][]string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		var prefix []string
+		matched := false
+		switch {
+		case arg == "-x" || arg == "-X" || arg == "--exec" || arg == "--exec-batch":
+			matched = true
+		case strings.HasPrefix(arg, "--exec="):
+			_, val, _ := strings.Cut(arg, "=")
+			if val != "" {
+				prefix = []string{val}
+			}
+			matched = true
+		case strings.HasPrefix(arg, "--exec-batch="):
+			_, val, _ := strings.Cut(arg, "=")
+			if val != "" {
+				prefix = []string{val}
+			}
+			matched = true
+		}
+		if !matched {
+			continue
+		}
+		start := i + 1
+		end := start
+		for end < len(args) {
+			if args[end] == ";" || args[end] == `\;` {
+				break
+			}
+			end++
+		}
+		sub := make([]string, 0, len(prefix)+(end-start))
+		sub = append(sub, prefix...)
+		sub = append(sub, args[start:end]...)
+		if len(sub) > 0 {
+			out = append(out, sub)
+		}
+		i = end
+	}
+	return out
+}
+
+func extractRGPreExecutables(args []string) []string {
+	var progs []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--pre" && i+1 < len(args) {
+			progs = append(progs, args[i+1])
+			i++
+			continue
+		}
+		if strings.HasPrefix(arg, "--pre=") {
+			_, val, _ := strings.Cut(arg, "=")
+			if val != "" {
+				progs = append(progs, val)
+			}
+		}
+	}
+	return progs
+}
+
+func extractRGPreTargets(args []string) (scripts []string, argvs [][]string) {
+	progs := extractRGPreExecutables(args)
+	if len(progs) == 0 {
+		return nil, nil
+	}
+	var positional []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--pre" {
+			i++
+			continue
+		}
+		if strings.HasPrefix(arg, "--pre=") || strings.HasPrefix(arg, "-") {
+			continue
+		}
+		positional = append(positional, arg)
+	}
+	for _, prog := range progs {
+		if strings.ContainsAny(prog, " \t") {
+			scripts = append(scripts, prog)
+			continue
+		}
+		sub := make([]string, 0, 1+len(positional))
+		sub = append(sub, prog)
+		sub = append(sub, positional...)
+		argvs = append(argvs, sub)
+	}
+	return scripts, argvs
+}
+
+func extractNestedTargets(cmd ParsedCommand) nestedExecTargets {
+	targets := nestedExecTargets{
+		scripts: make([]string, 0, len(cmd.EmbeddedSnippets)+2),
+	}
+	targets.scripts = append(targets.scripts, cmd.EmbeddedSnippets...)
 	if len(cmd.Argv) == 0 {
-		return nested
+		return targets
 	}
 	exe := NormalizeExecutableName(cmd.Argv[0], true)
 	args := cmd.Argv[1:]
 	switch exe {
 	case "eval":
 		if len(args) > 0 {
-			nested = append(nested, strings.Join(args, " "))
+			targets.scripts = append(targets.scripts, strings.Join(args, " "))
 		}
-		return nested
-	case "sh", "bash", "zsh", "dash", "fish", "ksh", "su":
-		return append(nested, extractShellDashC(args)...)
+		return targets
+	case "sh", "bash", "zsh", "dash", "fish", "ksh", "csh", "tcsh", "su":
+		targets.scripts = append(targets.scripts, extractShellDashC(args)...)
+		return targets
 	case "cmd":
-		return append(nested, extractCmdNestedScripts(args)...)
+		targets.scripts = append(targets.scripts, extractCmdNestedScripts(args)...)
+		return targets
 	case "powershell", "pwsh":
-		return append(nested, extractPowerShellNestedScripts(args)...)
+		targets.scripts = append(targets.scripts, extractPowerShellNestedScripts(args)...)
+		return targets
+	case "find":
+		targets.argvs = append(targets.argvs, extractFindExecArgvs(args)...)
+		return targets
+	case "fd":
+		targets.argvs = append(targets.argvs, extractFDExecArgvs(args)...)
+		return targets
+	case "rg":
+		rgScripts, rgArgvs := extractRGPreTargets(args)
+		targets.scripts = append(targets.scripts, rgScripts...)
+		targets.argvs = append(targets.argvs, rgArgvs...)
+		return targets
 	default:
 		if _, isWrap := WrapperExecutables[exe]; isWrap {
 			wrapped, extra := unwrapWrapperArgv(exe, args)
-			nested = append(nested, extra...)
+			targets.scripts = append(targets.scripts, extra...)
 			if len(wrapped) > 0 {
-				nested = append(nested, shellQuoteJoin(wrapped))
+				targets.argvs = append(targets.argvs, wrapped)
 			}
 		}
-		return nested
+		return targets
 	}
+}
+
+// ExtractNestedScripts extracts embedded scripts from eval, sh/bash/zsh/csh/tcsh -c,
+// cmd /c /k, powershell/pwsh (-Command, -EncodedCommand, positional args),
+// find -exec / fd -x / rg --pre, and wrapper executables (env, sudo, timeout, xargs, etc.).
+func ExtractNestedScripts(cmd ParsedCommand) []string {
+	targets := extractNestedTargets(cmd)
+	nested := make([]string, 0, len(targets.scripts)+len(targets.argvs))
+	nested = append(nested, targets.scripts...)
+	for _, argv := range targets.argvs {
+		nested = append(nested, shellQuoteJoin(argv))
+	}
+	return nested
 }

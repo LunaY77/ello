@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -137,10 +138,22 @@ type InboxResolutionResult struct {
 	Resolution map[string]any         `json:"resolution"`
 }
 
+// marshalCanonicalJSON emits compact UTF-8 JSON with sorted map keys and
+// SetEscapeHTML(false), matching Python's json.dumps(..., sort_keys=True,
+// separators=(",", ":"), ensure_ascii=False) byte-for-byte.
+func marshalCanonicalJSON(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte{'\n'}), nil
+}
+
 // ComputeArgsHash computes the deterministic SHA-256 hex digest over
-// canonical key-sorted JSON {"kind": kind, "payload": payload}.
-// Go's encoding/json deterministically sorts map keys lexicographically and
-// emits compact JSON without extraneous whitespace.
+// canonical key-sorted JSON {"kind": kind, "payload": payload} without HTML
+// escaping (so shell operators like &&, ||, <, > hash identically to Python).
 func ComputeArgsHash(kind InboxKind, payload map[string]any) (string, error) {
 	p := payload
 	if p == nil {
@@ -153,7 +166,7 @@ func ComputeArgsHash(kind InboxKind, payload map[string]any) (string, error) {
 		Kind:    kind,
 		Payload: p,
 	}
-	raw, err := json.Marshal(envelope)
+	raw, err := marshalCanonicalJSON(envelope)
 	if err != nil {
 		return "", err
 	}

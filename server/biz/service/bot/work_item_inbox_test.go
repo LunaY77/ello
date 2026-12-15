@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -210,13 +211,36 @@ func TestAttachmentRangeStreamingOverOpenRoot(t *testing.T) {
 		t.Fatalf("unexpected suffix response: %+v data=%q", suffix, string(gotSuffix))
 	}
 
-	// Unsatisfiable range bytes=999-1000 (416 Range Not Satisfiable).
-	badRange, err := store.OpenRange(ctx, mp4Rel, "bytes=999-1000")
-	if err != nil {
-		t.Fatalf("OpenRange 416: %v", err)
+	// Unsatisfiable range bytes=999-1000 and signed RFC 9110 invalid ranges (416).
+	for _, badHeader := range []string{"bytes=999-1000", "bytes=+0-3", "bytes=0-+3", "bytes=-+3", "bytes=-0"} {
+		badRange, err := store.OpenRange(ctx, mp4Rel, badHeader)
+		if err != nil {
+			t.Fatalf("OpenRange(%q) err: %v", badHeader, err)
+		}
+		if badRange.StatusCode != http.StatusRequestedRangeNotSatisfiable || badRange.ContentRange != "bytes */36" || badRange.Body != nil {
+			t.Fatalf("OpenRange(%q): unexpected 416 response: %+v", badHeader, badRange)
+		}
 	}
-	if badRange.StatusCode != http.StatusRequestedRangeNotSatisfiable || badRange.ContentRange != "bytes */36" || badRange.Body != nil {
-		t.Fatalf("unexpected 416 response: %+v", badRange)
+
+	// Empty 0-byte file: full GET returns 200 OK, any Range returns 416 bytes */0.
+	emptyRel := "videos/empty.mp4"
+	if err := os.WriteFile(filepath.Join(attDir, "videos", "empty.mp4"), nil, 0o600); err != nil {
+		t.Fatalf("write empty mp4: %v", err)
+	}
+	emptyFull, err := store.OpenRange(ctx, emptyRel, "")
+	if err != nil {
+		t.Fatalf("OpenRange empty full: %v", err)
+	}
+	_ = emptyFull.Close()
+	if emptyFull.StatusCode != http.StatusOK || emptyFull.TotalSize != 0 {
+		t.Fatalf("unexpected empty full response: %+v", emptyFull)
+	}
+	emptyRange, err := store.OpenRange(ctx, emptyRel, "bytes=0-0")
+	if err != nil {
+		t.Fatalf("OpenRange empty range: %v", err)
+	}
+	if emptyRange.StatusCode != http.StatusRequestedRangeNotSatisfiable || emptyRange.ContentRange != "bytes */0" {
+		t.Fatalf("unexpected empty 416 response: %+v", emptyRange)
 	}
 
 	// Path traversal & NTFS ADS blocked with InvalidPathSegment.
@@ -446,5 +470,153 @@ func TestInboxAll7KindsArgsHashTamperAndOutbox(t *testing.T) {
 	outboxEvents, err := db.ChangeEvents().ListAfter(ctx, 0, 100)
 	if err != nil || len(outboxEvents) < 10 {
 		t.Fatalf("expected >= 10 change_events in outbox, got %d err=%v", len(outboxEvents), err)
+	}
+}
+
+func TestInboxArgsHashPythonParityPayloadValidationAndConcurrency(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDBPair(t)
+	home := t.TempDir()
+
+	botSvc, err := NewService(db, home, nil, nil)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	b, err := botSvc.Create(ctx, CreateBotInput{Name: "HashBot"})
+	if err != nil {
+		t.Fatalf("Create bot: %v", err)
+	}
+	svc, err := NewInboxService(db, nil)
+	if err != nil {
+		t.Fatalf("NewInboxService: %v", err)
+	}
+
+	// Exact byte-for-byte parity with Python compute_args_hash("cmd", ...) without HTML escaping of && / >.
+	const wantPythonHash = "61dd9d3bc7f23e6e397bdbaba620d0f6470ceb37962000f03941f1e5691d5d9e"
+	gotHash, err := ComputeArgsHash(InboxKindCmd, map[string]any{
+		"tool":            "bash",
+		"command_or_args": "ls && echo hi > out.txt",
+		"risk_level":      "L2",
+	})
+	if err != nil {
+		t.Fatalf("ComputeArgsHash: %v", err)
+	}
+	if gotHash != wantPythonHash {
+		t.Fatalf("ComputeArgsHash HTML-escape drift: got=%s want=%s", gotHash, wantPythonHash)
+	}
+
+	// Normalized payloads must retain explicit empty target_paths / action_args keys.
+	cmdNorm, err := ValidateInboxPayload(InboxKindCmd, map[string]any{
+		"tool":            "bash",
+		"command_or_args": "ls && echo hi > out.txt",
+	})
+	if err != nil {
+		t.Fatalf("ValidateInboxPayload(cmd): %v", err)
+	}
+	if _, ok := cmdNorm["target_paths"]; !ok {
+		t.Fatalf("expected cmd normalized payload to preserve empty target_paths, got %+v", cmdNorm)
+	}
+	// Structured map command_or_args is also accepted (matching Python dict[str, JsonValue] | str).
+	if _, err := ValidateInboxPayload(InboxKindCmd, map[string]any{
+		"tool":            "edit_file",
+		"command_or_args": map[string]any{"file_path": "main.go", "old": "a", "new": "b"},
+	}); err != nil {
+		t.Fatalf("expected structured map command_or_args to be valid, got %v", err)
+	}
+
+	bwNorm, err := ValidateInboxPayload(InboxKindBrowserWrite, map[string]any{
+		"browser_tab_id": "btab_1",
+		"origin":         "https://example.com",
+		"action_summary": "Click submit",
+	})
+	if err != nil {
+		t.Fatalf("ValidateInboxPayload(browser_write): %v", err)
+	}
+	if _, ok := bwNorm["action_args"]; !ok {
+		t.Fatalf("expected browser_write normalized payload to preserve empty action_args, got %+v", bwNorm)
+	}
+
+	cfNorm, err := ValidateInboxPayload(InboxKindComputerForeground, map[string]any{
+		"app_name":       "Terminal",
+		"bundle_id":      "com.apple.Terminal",
+		"action_summary": "Focus",
+	})
+	if err != nil {
+		t.Fatalf("ValidateInboxPayload(computer_foreground): %v", err)
+	}
+	if _, ok := cfNorm["action_args"]; !ok {
+		t.Fatalf("expected computer_foreground normalized payload to preserve empty action_args, got %+v", cfNorm)
+	}
+
+	// Missing confidence on memory_candidate must fail with InboxInvalidPayload.
+	if _, err := ValidateInboxPayload(InboxKindMemoryCandidate, map[string]any{
+		"bot_id":        b.ID,
+		"topic_name":    "prefs",
+		"proposed_diff": "+concise",
+	}); !errors.Is(err, errno.InboxInvalidPayload) {
+		t.Fatalf("expected InboxInvalidPayload when confidence omitted, got %v", err)
+	}
+
+	// Invalid command_or_args types (int, bool, slice, blank string) must fail with InboxInvalidPayload.
+	for _, badCmd := range []any{12345, true, []string{"ls"}, "   "} {
+		if _, err := ValidateInboxPayload(InboxKindCmd, map[string]any{
+			"tool":            "bash",
+			"command_or_args": badCmd,
+		}); !errors.Is(err, errno.InboxInvalidPayload) {
+			t.Errorf("command_or_args=%#v: expected InboxInvalidPayload, got %v", badCmd, err)
+		}
+	}
+
+	// 8 concurrent goroutines racing to resolve the same pending Inbox item -> exactly 1 success, 7 conflicts.
+	raceCard, err := svc.CreateItem(ctx, CreateInboxItemInput{
+		Kind:  InboxKindCmd,
+		BotID: b.ID,
+		Title: "Concurrent race card",
+		Payload: map[string]any{
+			"tool":            "bash",
+			"command_or_args": "ls && echo hi > out.txt",
+		},
+	})
+	if err != nil {
+		t.Fatalf("create race card: %v", err)
+	}
+
+	const workers = 8
+	var (
+		wg        sync.WaitGroup
+		mu        sync.Mutex
+		successes int
+		conflicts int
+		otherErrs []error
+	)
+	wg.Add(workers)
+	for i := range workers {
+		decision := "allow"
+		if i%2 == 1 {
+			decision = "deny"
+		}
+		go func(dec string) {
+			defer wg.Done()
+			_, rErr := svc.Resolve(ctx, raceCard.ID, ResolveInboxInput{
+				Decision:            dec,
+				ExpectedArgsHash:    raceCard.ArgsHash,
+				ExpectedRevision:    int64Ptr(raceCard.Revision),
+				RequireHighRiskHash: true,
+			})
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case rErr == nil:
+				successes++
+			case errors.Is(rErr, errno.InboxAlreadyResolved) || errors.Is(rErr, errno.RevisionConflict):
+				conflicts++
+			default:
+				otherErrs = append(otherErrs, rErr)
+			}
+		}(decision)
+	}
+	wg.Wait()
+	if successes != 1 || conflicts != workers-1 || len(otherErrs) != 0 {
+		t.Fatalf("concurrent resolve: successes=%d conflicts=%d otherErrs=%v", successes, conflicts, otherErrs)
 	}
 }

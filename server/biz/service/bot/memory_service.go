@@ -56,12 +56,20 @@ func (s *MemoryService) SetMaxSnapshots(max int) {
 }
 
 func (s *MemoryService) botLock(botID string) *sync.Mutex {
+	return s.scopeLock("bot:" + botID)
+}
+
+func (s *MemoryService) projectLock(projectID string) *sync.Mutex {
+	return s.scopeLock("project:" + projectID)
+}
+
+func (s *MemoryService) scopeLock(key string) *sync.Mutex {
 	s.locksMu.Lock()
 	defer s.locksMu.Unlock()
-	mu, ok := s.botLocks[botID]
+	mu, ok := s.botLocks[key]
 	if !ok {
 		mu = &sync.Mutex{}
-		s.botLocks[botID] = mu
+		s.botLocks[key] = mu
 	}
 	return mu
 }
@@ -69,7 +77,7 @@ func (s *MemoryService) botLock(botID string) *sync.Mutex {
 // ForgetBot releases the in-memory per-bot mutex after a Bot is hard-deleted.
 func (s *MemoryService) ForgetBot(botID string) {
 	s.locksMu.Lock()
-	delete(s.botLocks, botID)
+	delete(s.botLocks, "bot:"+botID)
 	s.locksMu.Unlock()
 }
 
@@ -484,6 +492,11 @@ func (s *MemoryService) PutProjectTopic(ctx context.Context, projectID, topic st
 	if err != nil {
 		return nil, err
 	}
+
+	mu := s.projectLock(projectID)
+	mu.Lock()
+	defer mu.Unlock()
+
 	if err := s.sandbox.ensureDir(memRel); err != nil {
 		return nil, err
 	}
@@ -513,6 +526,11 @@ func (s *MemoryService) DeleteProjectTopic(ctx context.Context, projectID, topic
 	if err != nil {
 		return err
 	}
+
+	mu := s.projectLock(projectID)
+	mu.Lock()
+	defer mu.Unlock()
+
 	if err := deleteTopicInSandboxDir(s.sandbox, memRel, topic, expectedRevision, false); err != nil {
 		return err
 	}

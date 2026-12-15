@@ -212,13 +212,17 @@ func hasWindowsExtendedPrefix(raw string) bool {
 	return p == `\\?\` || p == `\\.\` || p == `//?/` || p == `//./`
 }
 
-// stripWindowsExtendedPrefix strips \\?\UNC\, \\?\, and \\.\ prefixes for safe normalization.
+// stripWindowsExtendedPrefix strips \??\UNC\, \??\, \\?\UNC\, \\?\, and \\.\
+// prefixes for safe path normalization.
 func stripWindowsExtendedPrefix(raw string) string {
-	if len(raw) >= 8 && (raw[:4] == `\\?\` || raw[:4] == `//?/`) {
+	if len(raw) >= 8 && (raw[:4] == `\\?\` || raw[:4] == `//?/` || raw[:4] == `\??\`) {
 		upper := strings.ToUpper(raw[4:8])
 		if upper == `UNC\` || upper == `UNC/` {
 			return `\\` + raw[8:]
 		}
+	}
+	if len(raw) >= 4 && raw[:4] == `\??\` {
+		return raw[4:]
 	}
 	if hasWindowsExtendedPrefix(raw) {
 		return raw[4:]
@@ -534,45 +538,88 @@ func hasSymlinkComponentInsideRoot(lexicalMapped, realRoot string) bool {
 	return false
 }
 
-// resolveUnnormalizedPath walks segment-by-segment on Windows so an NTFS
-// Junction followed by ".." is resolved before ".." collapses lexically.
-func resolveUnnormalizedPath(unnormalized string, realRoots []string) (resolved string, traversedLinkInRoot bool) {
+func splitAbsoluteAnchor(cleaned string) (anchor, rest string, ok bool) {
+	if runtime.GOOS == "windows" {
+		anchor = filepath.VolumeName(cleaned)
+		if anchor == "" {
+			return "", "", false
+		}
+		rest = cleaned[len(anchor):]
+		if strings.HasPrefix(rest, `\`) || strings.HasPrefix(rest, "/") {
+			anchor += string(filepath.Separator)
+			rest = rest[1:]
+		}
+		return anchor, rest, true
+	}
+	if strings.HasPrefix(cleaned, "/") {
+		return "/", cleaned[1:], true
+	}
+	return "", "", false
+}
+
+// readDanglingLinkTarget reads the raw target of a symlink or Windows NTFS
+// reparse point via os.Readlink even when the target does not exist on disk.
+func readDanglingLinkTarget(linkPath string) (string, bool) {
+	rawTarget, err := os.Readlink(linkPath)
+	if err != nil || strings.TrimSpace(rawTarget) == "" {
+		return "", false
+	}
+	target := stripWindowsExtendedPrefix(rawTarget)
+	if !isAbsCrossPlatform(target) {
+		target = filepath.Join(filepath.Dir(linkPath), target)
+	}
+	return realpathClean(target), true
+}
+
+func resolveLinkStep(cursor string, parentInRoot bool, realRoots []string) (nextCursor string, escaped bool) {
+	if target, resolvedOK := resolveReparseTarget(cursor); resolvedOK {
+		return target, parentInRoot && len(realRoots) > 0 && !anyRelativeTo(target, realRoots)
+	}
+	if danglingTarget, readOK := readDanglingLinkTarget(cursor); readOK {
+		return danglingTarget, parentInRoot && len(realRoots) > 0 && !anyRelativeTo(danglingTarget, realRoots)
+	}
+	return cursor, parentInRoot && len(realRoots) > 0
+}
+
+// resolveUnnormalizedPath walks segment-by-segment across both Windows and Unix
+// so symlinks and NTFS Directory Junctions (including dangling junctions whose
+// target does not exist) are inspected before any ".." collapses lexically.
+// When any link inside realRoots resolves outside realRoots or cannot be proven
+// to stay within realRoots, escapedOrUnresolvableInRoot is set true (fail-closed).
+func resolveUnnormalizedPath(
+	unnormalized string,
+	realRoots []string,
+) (resolved string, traversedLinkInRoot bool, escapedOrUnresolvableInRoot bool) {
 	cleaned := stripWindowsExtendedPrefix(unnormalized)
-	if runtime.GOOS != "windows" {
-		return realpathClean(cleaned), false
-	}
-	anchor := filepath.VolumeName(cleaned)
-	if anchor == "" {
-		return realpathClean(cleaned), false
-	}
-	rest := cleaned[len(anchor):]
-	if strings.HasPrefix(rest, `\`) || strings.HasPrefix(rest, "/") {
-		anchor += string(filepath.Separator)
-		rest = rest[1:]
+	anchor, rest, ok := splitAbsoluteAnchor(cleaned)
+	if !ok {
+		return realpathClean(cleaned), false, false
 	}
 	cursor := anchor
 	for _, part := range splitSlashSegments(rest) {
-		if part == "." {
+		switch part {
+		case ".":
 			continue
-		}
-		if part == ".." {
+		case "..":
 			cursor = filepath.Dir(cursor)
 			continue
 		}
 		parentInRoot := anyRelativeTo(cursor, realRoots)
 		cursor = filepath.Join(cursor, part)
-		if isLink, err := isSymlinkOrReparsePoint(cursor); err == nil && isLink {
-			if parentInRoot {
-				traversedLinkInRoot = true
-			}
-			if target, ok := resolveReparseTarget(cursor); ok {
-				cursor = target
-			} else {
-				cursor = realpathClean(cursor)
-			}
+		isLink, err := isSymlinkOrReparsePoint(cursor)
+		if err != nil || !isLink {
+			continue
+		}
+		if parentInRoot {
+			traversedLinkInRoot = true
+		}
+		nextCursor, stepEscaped := resolveLinkStep(cursor, parentInRoot, realRoots)
+		cursor = nextCursor
+		if stepEscaped {
+			escapedOrUnresolvableInRoot = true
 		}
 	}
-	return realpathClean(cursor), traversedLinkInRoot
+	return realpathClean(cursor), traversedLinkInRoot, escapedOrUnresolvableInRoot
 }
 
 func anyRelativeTo(target string, roots []string) bool {
@@ -629,7 +676,7 @@ func checkL3ProtectedPath(resolved, rawPath string, policy Policy) (string, stri
 	if isGPGPrivateKeyPath(parts, nameLower, ext) {
 		return "l3_gpg_private_key", fmt.Sprintf("Hard-blocked L3 access to GPG private key material '%s'.", rawPath), true
 	}
-	if isKeychainOrVaultPath(parts, ext, resolved) {
+	if isKeychainOrVaultPath(parts, ext, rawPath) {
 		return "l3_keychain_or_vault", fmt.Sprintf("Hard-blocked L3 access to OS keychain/privacy/vault path '%s'.", rawPath), true
 	}
 	return "", "", false
@@ -675,26 +722,42 @@ func isGPGPrivateKeyPath(parts []string, nameLower, ext string) bool {
 		ext == ".key" || ext == ".gpg" || ext == ".kbx"
 }
 
-func isKeychainOrVaultPath(parts []string, ext, resolved string) bool {
-	if ext == ".kdbx" || ext == ".keychain" || ext == ".keychain-db" {
+func matchesKeychainOrVaultSanitizedPath(sanitized string) bool {
+	if sanitized == "/etc/shadow" || sanitized == "/etc/gshadow" ||
+		sanitized == "/etc/sudoers" || sanitized == "/private/etc/sudoers" {
 		return true
 	}
-	pathLower := strings.ToLower(strings.ReplaceAll(stripWindowsExtendedPrefix(resolved), `\`, "/"))
-	if pathLower == "/etc/shadow" || pathLower == "/etc/gshadow" ||
-		pathLower == "/etc/sudoers" || pathLower == "/private/etc/sudoers" {
-		return true
-	}
-	if containsAnySubstring(pathLower,
+	return containsAnySubstring(sanitized,
 		"/library/keychains",
 		"com.apple.tcc",
 		"/.local/share/keyrings",
 		"com.1password",
 		"/bitwarden",
 		"/keepassxc",
-	) {
+	)
+}
+
+func isKeychainOrVaultPath(parts []string, ext, rawPath string) bool {
+	if ext == ".kdbx" || ext == ".keychain" || ext == ".keychain-db" {
 		return true
 	}
-	_ = parts
+	// Match against ADS-stripped, trailing-dot/space-cleaned segments so paths
+	// like "/etc/shadow::$DATA" or "/etc/shadow." cannot downgrade L3 to L2.
+	sanitized := "/" + strings.Join(parts, "/")
+	if matchesKeychainOrVaultSanitizedPath(sanitized) {
+		return true
+	}
+	if len(parts) > 1 && len(parts[0]) == 2 && isASCIIAlpha(parts[0][0]) && parts[0][1] == ':' {
+		if matchesKeychainOrVaultSanitizedPath("/" + strings.Join(parts[1:], "/")) {
+			return true
+		}
+	}
+	if strings.HasPrefix(rawPath, "/") {
+		rawParts, _, _ := sanitizeSegmentsForSensitivity(rawPath)
+		if matchesKeychainOrVaultSanitizedPath("/" + strings.Join(rawParts, "/")) {
+			return true
+		}
+	}
 	return false
 }
 
@@ -763,9 +826,9 @@ func InspectPath(rawPath string, policy Policy, isWrite bool) PathCheckResult {
 
 	rawCWD, realCWD := effectiveCWD(policy, roots)
 	unnormalized, lexicalMapped := anchorPaths(rawPath, rawCWD, realCWD, roots)
-	resolved, traversedLinkInRoot := resolveUnnormalizedPath(unnormalized, realRoots)
+	resolved, traversedLinkInRoot, escapedLinkInRoot := resolveUnnormalizedPath(unnormalized, realRoots)
 
-	withinRoots := len(realRoots) == 0 || anyRelativeTo(resolved, realRoots)
+	withinRoots := len(realRoots) == 0 || (!escapedLinkInRoot && anyRelativeTo(resolved, realRoots))
 
 	if code, reason, hit := checkL3ProtectedPath(resolved, rawPath, policy); hit {
 		return PathCheckResult{
@@ -775,6 +838,17 @@ func InspectPath(rawPath string, policy Policy, isWrite bool) PathCheckResult {
 			RiskLevel:          RiskL3,
 			ReasonCode:         code,
 			Reason:             reason,
+		}
+	}
+
+	if len(realRoots) > 0 && escapedLinkInRoot {
+		return PathCheckResult{
+			RawPath:         rawPath,
+			ResolvedPath:    resolved,
+			IsSymlinkEscape: true,
+			RiskLevel:       RiskL3,
+			ReasonCode:      "l3_symlink_escape",
+			Reason:          fmt.Sprintf("Hard-blocked L3 symlink/junction escape outside allowed roots: '%s' -> '%s'.", rawPath, resolved),
 		}
 	}
 
@@ -871,10 +945,14 @@ func inspectOutOfRootPath(
 
 func checkWindowsPathSmuggling(rawPath, resolved string, withinRoots bool) (PathCheckResult, bool) {
 	if hasWindowsExtendedPrefix(rawPath) {
+		effectiveWithin := withinRoots
+		if strings.HasPrefix(rawPath, `\\.\`) || strings.HasPrefix(rawPath, `//./`) {
+			effectiveWithin = false
+		}
 		return PathCheckResult{
 			RawPath:            rawPath,
 			ResolvedPath:       resolved,
-			WithinAllowedRoots: withinRoots,
+			WithinAllowedRoots: effectiveWithin,
 			RiskLevel:          RiskL2,
 			ReasonCode:         "l2_windows_extended_prefix",
 			Reason:             fmt.Sprintf("Windows extended device path prefix '%s' requires L2 approval.", rawPath),
