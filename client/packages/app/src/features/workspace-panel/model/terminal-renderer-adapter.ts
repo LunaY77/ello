@@ -31,7 +31,14 @@ export interface TerminalSearchOptions {
 /** `ghostty-web` 懒加载模块最小契约（便于单测注入成功/失败/WASM 异常路径）。 */
 export interface GhosttyWebModuleLike {
   init: () => Promise<void>;
+  /** 可选独立 WASM 实例工厂（隔离每个终端/主题重建的线性内存，规避 0.4.0 共享堆 grapheme 越界）。 */
+  Ghostty?: {
+    load: () => Promise<unknown>;
+  };
   Terminal: new (options?: {
+    ghostty?: unknown;
+    cols?: number;
+    rows?: number;
     cursorBlink?: boolean;
     cursorStyle?: 'block' | 'underline' | 'bar';
     theme?: ITheme;
@@ -48,6 +55,14 @@ export interface GhosttyFitAddonLike {
   activate: (terminal: unknown) => void;
   fit: () => void;
   dispose: () => void;
+}
+
+/** `ghostty-web` 内部 `SelectionManager` 受控子集（用于规避 0.4.0 `select()` 行坐标偏移）。 */
+export interface GhosttySelectionManagerLike {
+  selectionStart: { col: number; absoluteRow: number } | null;
+  selectionEnd: { col: number; absoluteRow: number } | null;
+  markCurrentSelectionDirty?: () => void;
+  selectionChangedEmitter?: { fire: () => void };
 }
 
 /** `ghostty-web` `Terminal` 实例最小契约。 */
@@ -83,6 +98,14 @@ export interface GhosttyTerminalInstanceLike {
       scrollbackProvider?: unknown,
     ) => void;
   };
+  selectionManager?: GhosttySelectionManagerLike;
+  linkDetector?: {
+    providers?: Array<{
+      dispose?: () => void;
+    }>;
+    invalidateCache?: () => void;
+  };
+  getScrollbackLength?: () => number;
   open: (parent: HTMLElement) => void;
   write: (data: string | Uint8Array, callback?: () => void) => void;
   clear: () => void;
@@ -183,6 +206,43 @@ export type GhosttyFallbackReason =
   'unsupported-env' | 'wasm-init-failed' | 'open-failed';
 
 const URL_LINK_RE = /https?:\/\/[^\s"'<>`)\]]+/g;
+const URL_TRAILING_PUNCT_RE = /[.,;!?)\]]+$/;
+/** 主题切换重建 `ghostty-web` WASM 实例时保留的最大原始 VT 回放字节预算（约 256 KB）。 */
+const MAX_GHOSTTY_REPLAY_CHARS = 256 * 1024;
+
+const THEME_COMPARE_KEYS: ReadonlyArray<keyof ITheme> = [
+  'foreground',
+  'background',
+  'cursor',
+  'cursorAccent',
+  'selectionBackground',
+  'selectionForeground',
+  'black',
+  'red',
+  'green',
+  'yellow',
+  'blue',
+  'magenta',
+  'cyan',
+  'white',
+  'brightBlack',
+  'brightRed',
+  'brightGreen',
+  'brightYellow',
+  'brightBlue',
+  'brightMagenta',
+  'brightCyan',
+  'brightWhite',
+];
+
+function isSameTerminalTheme(a: ITheme, b: ITheme): boolean {
+  for (const key of THEME_COMPARE_KEYS) {
+    if (a[key] !== b[key]) {
+      return false;
+    }
+  }
+  return true;
+}
 
 interface BufferSearchMatch {
   row: number;
@@ -512,90 +572,204 @@ function collectBufferMatches(
 export function createGhosttyRendererAdapter(
   mod: GhosttyWebModuleLike,
   options: TerminalAdapterOptions,
+  initialGhostty?: unknown,
 ): TerminalRendererAdapter {
-  const prefs = options.prefs;
-  const term = new mod.Terminal({
-    cursorBlink: options.prefersReducedMotion ? false : prefs.cursorBlink,
-    cursorStyle: prefs.cursorStyle,
-    convertEol: true,
-    fontSize: prefs.fontSize,
-    fontFamily: resolveTerminalFontFamily(prefs),
-    theme: options.theme,
-    scrollback: prefs.scrollback,
-  });
-  const fitAddon = new mod.FitAddon();
-  term.loadAddon(fitAddon);
-
-  const selectionSub = term.onSelectionChange(() => {
-    options.onSelectionChange(term.getSelection());
-  });
-  const dataSub = term.onData((chunk) => {
-    options.onData(chunk);
-  });
-
-  if (options.customKeyEventHandler) {
-    const handler = options.customKeyEventHandler;
-    // ghostty-web 语义与 xterm 相反：返回 `true` 阻止默认按键处理，返回 `false` 放行。
-    term.attachCustomKeyEventHandler((event) => !handler(event));
-  }
-
-  // 注册文件路径与 HTTP(S) URL 链接识别（与 xterm 体验保持一致）
-  term.registerLinkProvider?.({
-    provideLinks(y, callback) {
-      const lineText =
-        term.buffer?.active?.getLine(y)?.translateToString(true) ?? '';
-      if (!lineText) {
-        callback(undefined);
-        return;
-      }
-      const links: {
-        text: string;
-        range: {
-          start: { x: number; y: number };
-          end: { x: number; y: number };
-        };
-        activate: (event: MouseEvent) => void;
-      }[] = [];
-
-      URL_LINK_RE.lastIndex = 0;
-      let urlMatch = URL_LINK_RE.exec(lineText);
-      while (urlMatch !== null) {
-        const uri = urlMatch[0];
-        links.push({
-          text: uri,
-          range: {
-            start: { x: urlMatch.index, y },
-            end: { x: urlMatch.index + uri.length, y },
-          },
-          activate: () => {
-            options.onOpenUrl?.(uri);
-          },
-        });
-        urlMatch = URL_LINK_RE.exec(lineText);
-      }
-
-      for (const fileLink of findFileLinksInLine(lineText)) {
-        links.push({
-          text: fileLink.raw,
-          range: {
-            start: { x: fileLink.startIndex, y },
-            end: { x: fileLink.endIndex, y },
-          },
-          activate: () => {
-            options.onOpenFile?.(fileLink.path, fileLink.line);
-          },
-        });
-      }
-
-      callback(links.length > 0 ? links : undefined);
-    },
-  });
-
+  let currentPrefs = options.prefs;
+  let currentReducedMotion = options.prefersReducedMotion;
+  let currentTheme: ITheme = { ...options.theme };
+  let activeGhostty: unknown = initialGhostty;
+  let hostContainer: HTMLElement | null = null;
   let opened = false;
   let disposed = false;
+  let isReplaying = false;
+  let themeRebuildSeq = 0;
   let lastSearchKey = '';
   let lastMatchIndex = -1;
+  let replayChunks: string[] = [];
+  let replayChars = 0;
 
+  let term: GhosttyTerminalInstanceLike;
+  let fitAddon: GhosttyFitAddonLike;
+  let selectionSub: IDisposable;
+  let dataSub: IDisposable;
+
+  const recordReplayChunk = (chunk: string): void => {
+    if (!chunk) return;
+    if (chunk.length >= MAX_GHOSTTY_REPLAY_CHARS) {
+      replayChunks = [chunk.slice(-MAX_GHOSTTY_REPLAY_CHARS)];
+      replayChars = MAX_GHOSTTY_REPLAY_CHARS;
+      return;
+    }
+    replayChunks.push(chunk);
+    replayChars += chunk.length;
+    while (replayChars > MAX_GHOSTTY_REPLAY_CHARS && replayChunks.length > 1) {
+      const removed = replayChunks.shift();
+      if (removed) {
+        replayChars -= removed.length;
+      }
+    }
+  };
+
+  /**
+   * 仅在 `term.open(container)` 之后注册链接提供器：
+   * - `ghostty-web@0.4.0` 在 `open()` 前 `linkDetector` 尚未创建，提前调用必抛异常；
+   * - 仅允许 Ctrl/Cmd+Click 激活链接，防止 `ghostty-web` 内置 `handleClick` 对普通单击误触发；
+   * - 若已传入 `options.onOpenUrl`，移除内置 `UrlRegexProvider` 避免 `window.open` 与回调重复触发。
+   */
+  const registerLinkProviderAfterOpen = (
+    targetTerm: GhosttyTerminalInstanceLike,
+  ): void => {
+    if (
+      options.onOpenUrl &&
+      Array.isArray(targetTerm.linkDetector?.providers)
+    ) {
+      const providers = targetTerm.linkDetector.providers;
+      for (let i = providers.length - 1; i >= 0; i -= 1) {
+        const provider = providers[i];
+        const ctor = (
+          provider as { constructor?: { URL_REGEX?: unknown } } | undefined
+        )?.constructor;
+        if (ctor?.URL_REGEX instanceof RegExp) {
+          provider?.dispose?.();
+          providers.splice(i, 1);
+        }
+      }
+      targetTerm.linkDetector.invalidateCache?.();
+    }
+
+    targetTerm.registerLinkProvider?.({
+      provideLinks(y, callback) {
+        const lineText =
+          targetTerm.buffer?.active?.getLine(y)?.translateToString(true) ?? '';
+        if (!lineText) {
+          callback(undefined);
+          return;
+        }
+        const links: {
+          text: string;
+          range: {
+            start: { x: number; y: number };
+            end: { x: number; y: number };
+          };
+          activate: (event: MouseEvent) => void;
+        }[] = [];
+
+        if (options.onOpenUrl) {
+          URL_LINK_RE.lastIndex = 0;
+          let urlMatch = URL_LINK_RE.exec(lineText);
+          while (urlMatch !== null) {
+            const cleanedUri = urlMatch[0].replace(URL_TRAILING_PUNCT_RE, '');
+            if (cleanedUri.length > 8) {
+              links.push({
+                text: cleanedUri,
+                range: {
+                  start: { x: urlMatch.index, y },
+                  // ghostty-web LinkDetector.isPositionInLink 采用闭区间 [start.x, end.x]
+                  end: { x: urlMatch.index + cleanedUri.length - 1, y },
+                },
+                activate: (event) => {
+                  if (!event.ctrlKey && !event.metaKey) return;
+                  options.onOpenUrl?.(cleanedUri);
+                },
+              });
+            }
+            urlMatch = URL_LINK_RE.exec(lineText);
+          }
+        }
+
+        if (options.onOpenFile) {
+          for (const fileLink of findFileLinksInLine(lineText)) {
+            links.push({
+              text: fileLink.raw,
+              range: {
+                start: { x: fileLink.startIndex, y },
+                end: {
+                  x: Math.max(fileLink.startIndex, fileLink.endIndex - 1),
+                  y,
+                },
+              },
+              activate: (event) => {
+                if (!event.ctrlKey && !event.metaKey) return;
+                options.onOpenFile?.(fileLink.path, fileLink.line);
+              },
+            });
+          }
+        }
+
+        callback(links.length > 0 ? links : undefined);
+      },
+    });
+  };
+
+  const disposeCurrentInstance = (): void => {
+    selectionSub.dispose();
+    dataSub.dispose();
+    try {
+      fitAddon.dispose();
+    } catch {
+      // 忽略已卸载 addon 清理异常
+    }
+    try {
+      term.dispose();
+    } catch {
+      // 确保 WASM 实例释放异常不向外冒泡
+    }
+  };
+
+  const buildTerminalInstance = (dims?: {
+    cols: number;
+    rows: number;
+  }): void => {
+    const nextTerm = new mod.Terminal({
+      ...(activeGhostty !== undefined ? { ghostty: activeGhostty } : {}),
+      ...(dims && dims.cols > 0 && dims.rows > 0
+        ? { cols: dims.cols, rows: dims.rows }
+        : {}),
+      cursorBlink: currentReducedMotion ? false : currentPrefs.cursorBlink,
+      cursorStyle: currentPrefs.cursorStyle,
+      convertEol: true,
+      fontSize: currentPrefs.fontSize,
+      fontFamily: resolveTerminalFontFamily(currentPrefs),
+      theme: currentTheme,
+      scrollback: currentPrefs.scrollback,
+    });
+    const nextFitAddon = new mod.FitAddon();
+    nextTerm.loadAddon(nextFitAddon);
+
+    const nextSelectionSub = nextTerm.onSelectionChange(() => {
+      if (isReplaying) return;
+      options.onSelectionChange(nextTerm.getSelection());
+    });
+    const nextDataSub = nextTerm.onData((chunk) => {
+      if (isReplaying) return;
+      options.onData(chunk);
+    });
+
+    if (options.customKeyEventHandler) {
+      const handler = options.customKeyEventHandler;
+      // ghostty-web 语义与 xterm 相反：返回 `true` 阻止默认按键处理，返回 `false` 放行。
+      nextTerm.attachCustomKeyEventHandler((event) => !handler(event));
+    }
+
+    term = nextTerm;
+    fitAddon = nextFitAddon;
+    selectionSub = nextSelectionSub;
+    dataSub = nextDataSub;
+  };
+
+  buildTerminalInstance();
+
+  const forceRedraw = (): void => {
+    if (disposed || !opened) return;
+    if (term.renderer?.render && term.wasmTerm) {
+      term.renderer.render(term.wasmTerm, true, term.viewportY ?? 0, term);
+    }
+  };
+
+  /**
+   * 将绝对缓冲区行号（0 = 历史最顶，scrollbackLen + rows - 1 = 屏幕最底）
+   * 精确映射到 ghostty-web 的底部锚定 `viewportY`（0 = 最底，scrollbackLen = 最顶）并选中目标文本。
+   */
   const focusMatch = (matches: BufferSearchMatch[], idx: number): boolean => {
     if (matches.length === 0 || idx < 0 || idx >= matches.length) {
       options.onSearchResults?.(-1, 0);
@@ -607,8 +781,64 @@ export function createGhosttyRendererAdapter(
       return false;
     }
     lastMatchIndex = idx;
-    term.scrollToLine?.(target.row);
-    term.select?.(target.col, target.row, target.length);
+
+    const rows = Math.max(1, term.rows);
+    const cols = Math.max(1, term.cols);
+    const totalLength = term.buffer?.active?.length ?? rows;
+    const scrollbackLen =
+      typeof term.getScrollbackLength === 'function'
+        ? Math.max(0, term.getScrollbackLength())
+        : Math.max(0, totalLength - rows);
+
+    // 计算目标行居中时的可见顶行（绝对行号），再换算为底部锚定的 viewportY
+    const desiredTopAbsRow = Math.max(
+      0,
+      Math.min(scrollbackLen, target.row - Math.floor(rows / 2)),
+    );
+    const targetViewportY = Math.max(
+      0,
+      Math.min(scrollbackLen, scrollbackLen - desiredTopAbsRow),
+    );
+    term.scrollToLine?.(targetViewportY);
+
+    const actualViewportY = Math.max(
+      0,
+      Math.floor(term.viewportY ?? targetViewportY),
+    );
+    const visibleTopAbsRow = Math.max(0, scrollbackLen - actualViewportY);
+    const viewportRow = Math.max(
+      0,
+      Math.min(rows - 1, target.row - visibleTopAbsRow),
+    );
+
+    const startCol = Math.max(0, Math.min(target.col, cols - 1));
+    let endAbsRow = target.row;
+    let endCol = startCol + Math.max(1, target.length) - 1;
+    while (endCol >= cols) {
+      endCol -= cols;
+      endAbsRow += 1;
+    }
+
+    // ghostty-web@0.4.0 SelectionManager.select() 内部误用 `viewportY + row` 作为绝对行号；
+    // 当存在 SelectionManager 时直接写入真实绝对行号以保证 getSelection() 与画布高亮均精确命中。
+    const selectionManager = term.selectionManager;
+    if (selectionManager && 'selectionStart' in selectionManager) {
+      selectionManager.markCurrentSelectionDirty?.();
+      selectionManager.selectionStart = {
+        col: startCol,
+        absoluteRow: target.row,
+      };
+      selectionManager.selectionEnd = {
+        col: endCol,
+        absoluteRow: endAbsRow,
+      };
+      selectionManager.markCurrentSelectionDirty?.();
+      selectionManager.selectionChangedEmitter?.fire();
+    } else {
+      term.select?.(startCol, viewportRow, target.length);
+    }
+
+    forceRedraw();
     options.onSearchResults?.(idx, matches.length);
     return true;
   };
@@ -623,6 +853,7 @@ export function createGhosttyRendererAdapter(
       lastSearchKey = '';
       lastMatchIndex = -1;
       term.clearSelection?.();
+      forceRedraw();
       options.onSearchResults?.(-1, 0);
       return false;
     }
@@ -631,6 +862,7 @@ export function createGhosttyRendererAdapter(
       lastSearchKey = '';
       lastMatchIndex = -1;
       term.clearSelection?.();
+      forceRedraw();
       options.onSearchResults?.(-1, 0);
       return false;
     }
@@ -645,10 +877,63 @@ export function createGhosttyRendererAdapter(
     return focusMatch(matches, nextIdx);
   };
 
-  const forceRedraw = (): void => {
-    if (disposed || !opened) return;
-    if (term.renderer?.render && term.wasmTerm) {
-      term.renderer.render(term.wasmTerm, true, term.viewportY ?? 0, term);
+  /**
+   * 主题真正变更时重建 WASM 终端实例并回放原始输出流：
+   * `ghostty-web@0.4.0` 在 `ghostty_terminal_new_with_config` 阶段将默认前景色/背景色/16 色板
+   * 固化到 WASM 单元格中，仅调用 `CanvasRenderer.setTheme()` 无法更新已绘制单元格像素。
+   */
+  const rebuildForThemeChange = (): void => {
+    if (disposed || !opened || !hostContainer) return;
+    const prevCols = term.cols;
+    const prevRows = term.rows;
+    const prevViewportY = term.viewportY ?? 0;
+    const hadFocus =
+      typeof document !== 'undefined' &&
+      document.activeElement !== null &&
+      typeof hostContainer.contains === 'function' &&
+      hostContainer.contains(document.activeElement);
+
+    disposeCurrentInstance();
+    if ('innerHTML' in hostContainer) {
+      hostContainer.innerHTML = '';
+    }
+
+    buildTerminalInstance({ cols: prevCols, rows: prevRows });
+    term.open(hostContainer);
+    registerLinkProviderAfterOpen(term);
+
+    if (
+      typeof hostContainer.clientWidth === 'number' &&
+      typeof hostContainer.clientHeight === 'number' &&
+      hostContainer.clientWidth > 0 &&
+      hostContainer.clientHeight > 0
+    ) {
+      try {
+        fitAddon.fit();
+      } catch {
+        // 忽略隐藏或动画中容器的 fit 异常
+      }
+    }
+
+    if (replayChunks.length > 0) {
+      isReplaying = true;
+      try {
+        for (const chunk of replayChunks) {
+          term.write(chunk);
+        }
+      } finally {
+        isReplaying = false;
+      }
+    }
+
+    if (prevViewportY > 0) {
+      term.scrollToLine?.(prevViewportY);
+    }
+    lastSearchKey = '';
+    lastMatchIndex = -1;
+    forceRedraw();
+    if (hadFocus) {
+      term.focus();
     }
   };
 
@@ -665,12 +950,15 @@ export function createGhosttyRendererAdapter(
     rawSearchAddon: null,
     open(container: HTMLElement) {
       if (disposed || opened) return;
+      hostContainer = container;
       term.open(container);
       opened = true;
+      registerLinkProviderAfterOpen(term);
       forceRedraw();
     },
     write(data: string, callback?: () => void) {
       if (disposed) return;
+      recordReplayChunk(data);
       if (callback) {
         term.write(data, callback);
       } else {
@@ -679,6 +967,8 @@ export function createGhosttyRendererAdapter(
     },
     clear() {
       if (disposed) return;
+      replayChunks = [];
+      replayChars = 0;
       term.clear();
     },
     focus() {
@@ -698,16 +988,38 @@ export function createGhosttyRendererAdapter(
     },
     setTheme(theme: ITheme) {
       if (disposed) return;
-      // 避开 ghostty-web `options.theme` setter 的 console.warn，直接更新 CanvasRenderer 调色板并强制全量重绘。
-      if (opened && term.renderer?.setTheme) {
-        term.renderer.setTheme(theme);
+      if (isSameTerminalTheme(currentTheme, theme)) {
+        return;
+      }
+      currentTheme = { ...theme };
+      if (!opened) {
+        term.options.theme = currentTheme;
+        return;
+      }
+      themeRebuildSeq += 1;
+      const mySeq = themeRebuildSeq;
+      if (mod.Ghostty?.load) {
+        // 先更新渲染器选区/光标色减少视觉跳变，再以独立 WASM 实例重建并回放缓冲（规避共享堆 grapheme 越界）
+        term.renderer?.setTheme?.(currentTheme);
         forceRedraw();
-      } else if (!opened) {
-        term.options.theme = theme;
+        void mod.Ghostty.load()
+          .then((freshGhostty) => {
+            if (disposed || !opened || mySeq !== themeRebuildSeq) return;
+            activeGhostty = freshGhostty;
+            rebuildForThemeChange();
+          })
+          .catch(() => {
+            if (disposed || !opened || mySeq !== themeRebuildSeq) return;
+            rebuildForThemeChange();
+          });
+      } else {
+        rebuildForThemeChange();
       }
     },
     applyPrefs(nextPrefs: TerminalPrefs, prefersReducedMotion: boolean) {
       if (disposed) return { geometryChanged: false };
+      currentPrefs = nextPrefs;
+      currentReducedMotion = prefersReducedMotion;
       const nextFontFamily = resolveTerminalFontFamily(nextPrefs);
       const nextBlink = prefersReducedMotion ? false : nextPrefs.cursorBlink;
       const geometryChanged =
@@ -736,6 +1048,7 @@ export function createGhosttyRendererAdapter(
       lastSearchKey = '';
       lastMatchIndex = -1;
       term.clearSelection?.();
+      forceRedraw();
     },
     suspendGpu() {
       // ghostty-web 使用 Canvas2D + WASM 渲染状态，不占用 WebGL 上下文槽位。
@@ -746,18 +1059,12 @@ export function createGhosttyRendererAdapter(
     dispose() {
       if (disposed) return;
       disposed = true;
-      selectionSub.dispose();
-      dataSub.dispose();
-      try {
-        fitAddon.dispose();
-      } catch {
-        // 忽略已卸载 addon 清理异常
-      }
-      try {
-        term.dispose();
-      } catch {
-        // 确保 WASM 实例释放异常不向外冒泡
-      }
+      themeRebuildSeq += 1;
+      activeGhostty = undefined;
+      replayChunks = [];
+      replayChars = 0;
+      hostContainer = null;
+      disposeCurrentInstance();
     },
   };
 }
@@ -782,7 +1089,10 @@ export async function resolveTerminalRendererAdapter(
 
   try {
     const mod = await ensureGhosttyInitialized(options.loadGhosttyModule);
-    return createGhosttyRendererAdapter(mod, options);
+    const isolatedGhostty = mod.Ghostty?.load
+      ? await mod.Ghostty.load()
+      : undefined;
+    return createGhosttyRendererAdapter(mod, options, isolatedGhostty);
   } catch {
     options.onFallbackToXterm?.('wasm-init-failed');
     return createXtermRendererAdapter(options);

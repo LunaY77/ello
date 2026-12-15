@@ -67,6 +67,7 @@ export interface ElectronWebContents {
   closeDevTools(): void;
   isDevToolsOpened(): boolean;
   isDestroyed(): boolean;
+  isCrashed?(): boolean;
   close?(): void;
   destroy?(): void;
   setWindowOpenHandler?(

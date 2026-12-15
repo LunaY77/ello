@@ -125,10 +125,12 @@ export interface MockWebContents extends ElectronWebContents {
   readonly closeCount: number;
   readonly destroyCount: number;
   readonly historyClearCount: number;
+  readonly internalListenerIntact: boolean;
   userAgent: string;
   setTitle(nextTitle: string): void;
   pushHistoryUrl(nextUrl: string): void;
   emit(event: string, ...args: unknown[]): void;
+  simulateCrash(reason?: string): void;
   listenerCount(event?: string): number;
   triggerWindowOpen(url: string): { action: 'allow' | 'deny' } | null;
   setLoadUrlHandler(handler: ((url: string) => Promise<void>) | null): void;
@@ -148,6 +150,7 @@ export function createMockWebContents(): MockWebContents {
     'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) ello/0.1.0 Chrome/136.0.0.0 Electron/40.10.6 Safari/537.36';
   let devToolsOpen = false;
   let destroyed = false;
+  let crashed = false;
   let loading = false;
   let reloadCount = 0;
   let stopCount = 0;
@@ -162,6 +165,9 @@ export function createMockWebContents(): MockWebContents {
   const captureCalls: (ElectronRectangle | undefined)[] = [];
   const loadUrlCalls: string[] = [];
   const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  // 模拟真实 Electron 40 内置 `-console-message` 桥接监听：若误调无参 removeAllListeners() 将被清除
+  const internalConsoleBridge = () => undefined;
+  listeners.set('-console-message', new Set([internalConsoleBridge]));
 
   const goBack = () => {
     if (historyIndex > 0) historyIndex -= 1;
@@ -195,6 +201,11 @@ export function createMockWebContents(): MockWebContents {
     get historyClearCount() {
       return historyClearCount;
     },
+    get internalListenerIntact() {
+      return Boolean(
+        listeners.get('-console-message')?.has(internalConsoleBridge),
+      );
+    },
     get userAgent() {
       return userAgent;
     },
@@ -208,9 +219,17 @@ export function createMockWebContents(): MockWebContents {
       goBack,
       goForward,
       clear: () => {
+        // 真实 Electron `navigationHistory.clear()` 仅清除其余历史条目并保留当前页
         historyClearCount += 1;
-        history.length = 0;
-        historyIndex = -1;
+        const current = historyIndex >= 0 ? history[historyIndex] : undefined;
+        if (current !== undefined) {
+          history.length = 0;
+          history.push(current);
+          historyIndex = 0;
+        } else {
+          history.length = 0;
+          historyIndex = -1;
+        }
       },
     },
     loadURL: async (url: string) => {
@@ -249,6 +268,7 @@ export function createMockWebContents(): MockWebContents {
     },
     isDevToolsOpened: () => devToolsOpen,
     isDestroyed: () => destroyed,
+    isCrashed: () => crashed,
     close: () => {
       closeCount += 1;
     },
@@ -312,8 +332,17 @@ export function createMockWebContents(): MockWebContents {
     emit: (event: string, ...args: unknown[]) => {
       if (event === 'did-start-loading') loading = true;
       if (event === 'did-stop-loading') loading = false;
-      for (const listener of listeners.get(event) ?? []) {
+      for (const listener of [...(listeners.get(event) ?? [])]) {
         listener(...args);
+      }
+    },
+    simulateCrash: (reason = 'crashed') => {
+      crashed = true;
+      loading = false;
+      for (const listener of [
+        ...(listeners.get('render-process-gone') ?? []),
+      ]) {
+        listener({}, { reason, exitCode: 2 });
       }
     },
     triggerWindowOpen: (url: string) => {
@@ -595,7 +624,10 @@ export function createMockElectronRuntime(options?: {
       let bounds: ElectronRectangle = { x: 0, y: 0, width: 0, height: 0 };
       let visible = true;
       const view: ElectronWebContentsView = {
-        webContents: wc,
+        // 真实 Electron 40 销毁 WebContentsView 后读取 `view.webContents` 返回 `undefined`
+        get webContents() {
+          return (wc.isDestroyed() ? undefined : wc) as ElectronWebContents;
+        },
         setBounds: (nextBounds) => {
           bounds = { ...nextBounds };
         },

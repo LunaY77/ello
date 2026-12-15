@@ -189,3 +189,57 @@ test('Pure Bot Home / Bot Settings, zero Diff tab, rg Contents search, unified r
   await page.keyboard.press('Escape');
   await expect(usageDialog).toBeHidden();
 });
+
+test('ghostty-web terminal renderer activates cleanly via Settings without xterm fallback or console errors', async ({
+  page,
+}) => {
+  shell = await startFakeShell();
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  const ghosttyRequests: string[] = [];
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+  page.on('pageerror', (err) => {
+    pageErrors.push(String(err));
+  });
+  page.on('request', (req) => {
+    if (/vendor-ghostty/i.test(req.url())) ghosttyRequests.push(req.url());
+  });
+
+  await connect(page, shell.url);
+  await page
+    .getByRole('navigation', { name: 'Bots' })
+    .getByText('AgentCatalog 权限审查')
+    .first()
+    .click();
+
+  // Default backend stays on xterm with zero ghostty chunk download
+  const terminalShortcut = await resolvePrimaryShortcut(page, 'j');
+  await page.keyboard.press(terminalShortcut);
+  const firstPane = page.locator('[data-pty-pane]').first();
+  await expect(firstPane).toHaveAttribute('data-terminal-backend', 'xterm');
+  await expect(firstPane.locator('.xterm')).toBeVisible();
+  expect(ghosttyRequests).toHaveLength(0);
+
+  // Switch to ghostty-web via Settings -> Terminal
+  await page.getByTestId('rail-account').click();
+  await page.getByRole('button', { name: /^设置…/ }).click();
+  const settingsPage = page.getByTestId('settings-page');
+  await expect(settingsPage).toBeVisible();
+  await settingsPage.getByTestId('settings-nav-terminal').click();
+  await settingsPage.getByTestId('terminal-renderer-engine-ghostty').click();
+  await page.keyboard.press('Escape');
+  await expect(settingsPage).toBeHidden();
+  await page.keyboard.press(terminalShortcut);
+
+  // Real Chromium ghostty-web activation: [data-terminal-backend="ghostty"], 0 .xterm nodes, canvas mounted
+  const ghosttyPane = page.locator('[data-terminal-backend="ghostty"]').first();
+  await expect(ghosttyPane).toBeVisible({ timeout: 15_000 });
+  await expect(ghosttyPane.locator('canvas').first()).toBeVisible();
+  await expect(ghosttyPane.locator('.xterm')).toHaveCount(0);
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
