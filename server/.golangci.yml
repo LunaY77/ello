@@ -1,0 +1,106 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    - depguard
+    - errcheck
+    - errorlint
+    - contextcheck
+    - gocognit
+    - funlen
+    - govet
+    - ineffassign
+    - revive
+    - staticcheck
+    - unused
+  settings:
+    depguard:
+      rules:
+        global-banned:
+          files:
+            - "$all"
+          deny:
+            - pkg: "github.com/cloudwego/eino"
+              desc: "eino is banned; implement Agent runtime in server/pkg/agent"
+            - pkg: "github.com/cloudwego/cwgo"
+              desc: "cwgo is archived; use hz and gorm.io/gen"
+            - pkg: "gorm.io/plugin/dbresolver"
+              desc: "dbresolver is banned for SQLite WAL; use explicit WriterDB and ReaderDB"
+            - pkg: "github.com/hertz-contrib/websocket"
+              desc: "hertz-contrib/websocket is deprecated; use adaptor + gorilla/websocket"
+            - pkg: "github.com/hertz-contrib/swagger"
+              desc: "hertz-contrib/swagger is deprecated; use protoc-gen-openapi"
+            - pkg: "github.com/cloudwego/netpoll"
+              desc: "netpoll is banned; use standard.NewTransporter on all platforms"
+        pkg-no-biz:
+          files:
+            - "**/pkg/**"
+          deny:
+            - pkg: "github.com/LunaY77/ello/server/biz"
+              desc: "server/pkg/** (including pkg/agent) must never import server/biz/**"
+        handler-no-dal:
+          files:
+            - "**/biz/handler/**"
+          deny:
+            - pkg: "github.com/LunaY77/ello/server/biz/dal"
+              desc: "biz/handler must call biz/service, never biz/dal directly"
+            - pkg: "gorm.io/gorm"
+              desc: "biz/handler must not import gorm directly"
+        node-stateless:
+          files:
+            - "**/cmd/ello-node/**"
+          deny:
+            - pkg: "github.com/LunaY77/ello/server/biz/dal"
+              desc: "ello-node is stateless and must never import biz/dal"
+            - pkg: "gorm.io/gorm"
+              desc: "ello-node is stateless and must never import gorm"
+            - pkg: "github.com/ncruces/go-sqlite3"
+              desc: "ello-node is stateless and must never import SQLite"
+    gocognit:
+      min-complexity: 20
+    funlen:
+      lines: 90
+      statements: 55
+    revive:
+      rules:
+        - name: exported
+          arguments:
+            - "checkPrivateReceivers"
+            - "sayRepetitiveInsteadOfStutters"
+        - name: error-return
+        - name: error-strings
+        - name: context-as-argument
+  exclusions:
+    generated: lax
+    rules:
+      - path: _test\.go
+        linters:
+          - funlen
+          - gocognit
+      - path: biz/model/
+        linters:
+          - funlen
+          - gocognit
+          - revive
+          - staticcheck
+          - unused
+      - path: biz/router/
+        linters:
+          - funlen
+          - gocognit
+          - revive
+          - unused
+      - path: biz/dal/query/
+        linters:
+          - funlen
+          - gocognit
+          - revive
+          - staticcheck
+          - unused
+          - errcheck
+          - errorlint
+          - contextcheck

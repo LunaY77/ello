@@ -1,0 +1,237 @@
+package transport
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestNewClientHostSafetyGuard(t *testing.T) {
+	cases := []struct {
+		name    string
+		cfg     Config
+		wantErr bool
+	}{
+		{
+			name:    "loopback ipv4 with token allowed",
+			cfg:     Config{BaseURL: "http://127.0.0.1:18421", Token: "secret-tok"},
+			wantErr: false,
+		},
+		{
+			name:    "localhost with token allowed",
+			cfg:     Config{BaseURL: "http://localhost:18421", Token: "secret-tok"},
+			wantErr: false,
+		},
+		{
+			name:    "https remote with token allowed",
+			cfg:     Config{BaseURL: "https://ello.example.com", Token: "secret-tok"},
+			wantErr: false,
+		},
+		{
+			name:    "cleartext http remote with token rejected",
+			cfg:     Config{BaseURL: "http://ello.example.com", Token: "secret-tok"},
+			wantErr: true,
+		},
+		{
+			name:    "embedded userinfo rejected",
+			cfg:     Config{BaseURL: "http://user:pass@127.0.0.1:18421", Token: "secret-tok"},
+			wantErr: true,
+		},
+		{
+			name:    "query string smuggling rejected",
+			cfg:     Config{BaseURL: "http://127.0.0.1:18421?x=1"},
+			wantErr: true,
+		},
+		{
+			name:    "bare trailing question mark rejected",
+			cfg:     Config{BaseURL: "http://127.0.0.1:18421?"},
+			wantErr: true,
+		},
+		{
+			name:    "fragment smuggling rejected",
+			cfg:     Config{BaseURL: "http://127.0.0.1:18421#frag"},
+			wantErr: true,
+		},
+		{
+			name:    "bare trailing hash fragment rejected",
+			cfg:     Config{BaseURL: "http://127.0.0.1:18421#"},
+			wantErr: true,
+		},
+		{
+			name:    "path traversal rejected",
+			cfg:     Config{BaseURL: "http://127.0.0.1:18421/api/../admin"},
+			wantErr: true,
+		},
+		{
+			name:    "unix socket traversal rejected",
+			cfg:     Config{BaseURL: "unix:///tmp/../evil.sock"},
+			wantErr: true,
+		},
+		{
+			name:    "unix socket NUL byte rejected",
+			cfg:     Config{BaseURL: "unix:///tmp/ello\x00.sock"},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := NewClient(tc.cfg)
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected error for %+v, got nil", tc.cfg)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected error for %+v: %v", tc.cfg, err)
+			}
+		})
+	}
+}
+
+func TestClientLoopbackAndStructuredAPIError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"code":"UNAUTHORIZED","message":"bad token","retryable":false}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	// Valid token succeeds.
+	okClient, err := NewClient(Config{BaseURL: srv.URL, Token: "test-token"})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	var res map[string]bool
+	if err := okClient.DoJSON(context.Background(), http.MethodGet, "/v1/ping", nil, nil, &res); err != nil {
+		t.Fatalf("DoJSON failed: %v", err)
+	}
+	if !res["ok"] {
+		t.Fatalf("unexpected response: %+v", res)
+	}
+
+	// Wrong token returns structured *APIError.
+	badClient, err := NewClient(Config{BaseURL: srv.URL, Token: "wrong"})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	err = badClient.DoJSON(context.Background(), http.MethodGet, "/v1/ping", nil, nil, &res)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("expected *APIError, got %T: %v", err, err)
+	}
+	if apiErr.StatusCode != http.StatusUnauthorized || apiErr.Code != "UNAUTHORIZED" {
+		t.Fatalf("unexpected APIError: %+v", apiErr)
+	}
+}
+
+func TestDoJSONRejectsMaliciousRequestPaths(t *testing.T) {
+	hitServer := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hitServer = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(Config{BaseURL: srv.URL, Token: "test-token"})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	cases := []struct {
+		name    string
+		reqPath string
+	}{
+		{name: "missing leading slash", reqPath: "v1/bots"},
+		{name: "query smuggling", reqPath: "/v1/bots?admin=1"},
+		{name: "bare question mark", reqPath: "/v1/bots?"},
+		{name: "fragment smuggling", reqPath: "/v1/bots#frag"},
+		{name: "bare hash", reqPath: "/v1/bots#"},
+		{name: "backslash injection", reqPath: `/v1/bots\..\admin`},
+		{name: "control character CRLF", reqPath: "/v1/bots\r\nX-Injected: 1"},
+		{name: "NUL byte", reqPath: "/v1/bots\x00"},
+		{name: "dot segment", reqPath: "/v1/bots/."},
+		{name: "dotdot traversal segment", reqPath: "/v1/bots/.."},
+		{name: "nested dotdot traversal", reqPath: "/v1/bots/../admin"},
+		{name: "percent-encoded dotdot", reqPath: "/v1/bots/%2e%2e/admin"},
+		{name: "percent-encoded slash", reqPath: "/v1/bots/a%2fb"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := client.DoJSON(context.Background(), http.MethodGet, tc.reqPath, nil, nil, nil); err == nil {
+				t.Fatalf("expected DoJSON to reject %q, got nil", tc.reqPath)
+			}
+		})
+	}
+	if hitServer {
+		t.Fatal("malicious request path reached HTTP server")
+	}
+}
+
+func shortTempSocketPath(t *testing.T, name string) string {
+	t.Helper()
+	// AF_UNIX sockaddr_un.sun_path is limited to 108 bytes on Windows and Linux.
+	// Try a short dir under os.TempDir(), falling back to C:\Windows\Temp or /tmp if needed.
+	for _, base := range []string{os.TempDir(), `C:\Windows\Temp`, "/tmp"} {
+		dir, err := os.MkdirTemp(base, "eu-")
+		if err != nil {
+			continue
+		}
+		candidate := filepath.Join(dir, name)
+		if len(candidate) <= 96 {
+			t.Cleanup(func() {
+				_ = os.RemoveAll(dir)
+			})
+			return candidate
+		}
+		_ = os.RemoveAll(dir)
+	}
+	return filepath.Join(t.TempDir(), name)
+}
+
+func TestClientUnixDomainSocket(t *testing.T) {
+	sockPath := shortTempSocketPath(t, "e.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix %q failed: %v", sockPath, err)
+	}
+	defer func() {
+		_ = ln.Close()
+	}()
+
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"transport":"unix","path":"` + r.URL.Path + `"}`))
+		}),
+	}
+	go func() {
+		_ = srv.Serve(ln)
+	}()
+	defer func() {
+		_ = srv.Close()
+	}()
+
+	client, err := NewClient(Config{
+		BaseURL: "unix://" + filepath.ToSlash(sockPath),
+		Token:   "uds-token",
+	})
+	if err != nil {
+		t.Fatalf("NewClient unix: %v", err)
+	}
+	var out map[string]string
+	if err := client.DoJSON(context.Background(), http.MethodGet, "/internal/v1/ping", nil, nil, &out); err != nil {
+		t.Fatalf("UDS DoJSON failed: %v", err)
+	}
+	if out["transport"] != "unix" || out["path"] != "/internal/v1/ping" {
+		t.Fatalf("unexpected UDS response: %+v", out)
+	}
+}

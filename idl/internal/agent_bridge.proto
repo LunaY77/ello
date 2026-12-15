@@ -1,0 +1,49 @@
+syntax = "proto3";
+
+package ello.internal.bridge;
+
+import "api/api.proto";
+
+option go_package = "agentbridge";
+
+// MemorySearchRequest carries a loopback/UDS Agent Bridge memory search query.
+message MemorySearchRequest {
+  string query = 1 [(api.body) = "query", (api.vd) = "len($)>0"];
+  int32 limit = 2 [(api.body) = "limit", (api.vd) = "$>=0 && $<=50"];
+}
+
+// MemoryHit represents a single matched memory snippet.
+message MemoryHit {
+  string path = 1;
+  string snippet = 2;
+  double score = 3;
+}
+
+// MemorySearchResponse returns ranked memory hits for the calling Agent.
+message MemorySearchResponse {
+  repeated MemoryHit hits = 1;
+}
+
+// AskUserRequest submits a structured question card from an Agent to the owner.
+message AskUserRequest {
+  string question = 1 [(api.body) = "question", (api.vd) = "len($)>0"];
+  repeated string options = 2 [(api.body) = "options"];
+}
+
+// AskUserResponse returns the created Inbox card identifier.
+message AskUserResponse {
+  string inbox_item_id = 1;
+  string status = 2;
+}
+
+// AgentBridgeService exposes local-only Agent Bridge routes under /internal/v1.
+// These routes MUST NEVER be exported into public OpenAPI specifications.
+service AgentBridgeService {
+  rpc SearchMemory(MemorySearchRequest) returns (MemorySearchResponse) {
+    option (api.post) = "/internal/v1/memory/search";
+  }
+
+  rpc AskUser(AskUserRequest) returns (AskUserResponse) {
+    option (api.post) = "/internal/v1/ask";
+  }
+}
