@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -502,30 +503,128 @@ func buildHTTPClient(cfg ServerConfig) *http.Client {
 	return baseClient
 }
 
+var awsIPv6MetadataAddr = netip.MustParseAddr("fd00:ec2::254")
+
 func newBaseHTTPClient(cfg ServerConfig) *http.Client {
 	if cfg.HTTPClient != nil {
 		cp := *cfg.HTTPClient
 		return &cp
 	}
+	initialURL, _ := url.Parse(cfg.URL)
+	allowLoopback := initialURL != nil && isLoopbackHost(initialURL.Hostname())
+	dialTimeout := min(cfg.EffectiveTimeout(), 15*time.Second)
+	dialer := &net.Dialer{
+		Timeout:   dialTimeout,
+		KeepAlive: 30 * time.Second,
+	}
+	tr := &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		DialContext:         newMCPDialContext(dialer, net.DefaultResolver, allowLoopback),
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        16,
+		IdleConnTimeout:     90 * time.Second,
+		TLSHandshakeTimeout: 10 * time.Second,
+	}
 	if cfg.Transport == TransportSSE {
 		// SSE streams are long-lived; enforce dial/handshake/header timeouts
 		// without setting http.Client.Timeout so active streams are never killed.
-		dialTimeout := min(cfg.EffectiveTimeout(), 15*time.Second)
-		tr := &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			DialContext: (&net.Dialer{
-				Timeout:   dialTimeout,
-				KeepAlive: 30 * time.Second,
-			}).DialContext,
-			ForceAttemptHTTP2:     true,
-			MaxIdleConns:          16,
-			IdleConnTimeout:       90 * time.Second,
-			TLSHandshakeTimeout:   10 * time.Second,
-			ResponseHeaderTimeout: cfg.EffectiveTimeout(),
-		}
+		tr.ResponseHeaderTimeout = cfg.EffectiveTimeout()
 		return &http.Client{Transport: tr, Timeout: 0}
 	}
-	return &http.Client{Timeout: cfg.EffectiveTimeout()}
+	return &http.Client{Transport: tr, Timeout: cfg.EffectiveTimeout()}
+}
+
+// isForbiddenMCPDialIP reports whether addr (after unmapping ::ffff: IPv4-in-IPv6)
+// is a link-local (169.254.0.0/16, fe80::/10), cloud metadata (fd00:ec2::254),
+// unspecified, or multicast address that must never be dialed by MCP HTTP clients.
+func isForbiddenMCPDialIP(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return true
+	}
+	u := addr.Unmap()
+	return u.IsLinkLocalUnicast() ||
+		u.IsLinkLocalMulticast() ||
+		u.IsMulticast() ||
+		u.IsInterfaceLocalMulticast() ||
+		u.IsUnspecified() ||
+		u == awsIPv6MetadataAddr
+}
+
+// newMCPDialContext returns a DialContext that validates resolved target IPs at
+// dial time against link-local/cloud-metadata addresses (and against loopback
+// DNS rebinding when allowLoopback is false), then dials the verified IP
+// literal directly to eliminate DNS TOCTOU windows.
+func newMCPDialContext(
+	dialer *net.Dialer,
+	resolver netpolicy.IPResolver,
+	allowLoopback bool,
+) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if dialer == nil {
+		dialer = &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	}
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		ips, port, err := resolveVerifiedMCPIPs(ctx, resolver, addr, allowLoopback)
+		if err != nil {
+			return nil, err
+		}
+		var lastErr error
+		for _, ip := range ips {
+			conn, dErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+			if dErr == nil {
+				return conn, nil
+			}
+			lastErr = dErr
+		}
+		return nil, lastErr
+	}
+}
+
+func resolveVerifiedMCPIPs(
+	ctx context.Context,
+	resolver netpolicy.IPResolver,
+	addr string,
+	allowLoopback bool,
+) ([]netip.Addr, string, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: invalid dial address %q: %w", netpolicy.ErrSSRFBlocked, addr, err)
+	}
+	normHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if normHost == "metadata.google.internal" {
+		return nil, "", fmt.Errorf("%w: metadata hostname %q is forbidden", netpolicy.ErrSSRFBlocked, normHost)
+	}
+	if ip, ok := netguard.NormalizeIP(normHost); ok {
+		if err := verifyMCPDialIP(ip, allowLoopback); err != nil {
+			return nil, "", err
+		}
+		return []netip.Addr{ip}, port, nil
+	}
+	ips, err := resolver.LookupNetIP(ctx, "ip", normHost)
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: resolve %q: %w", netpolicy.ErrSSRFBlocked, normHost, err)
+	}
+	if len(ips) == 0 {
+		return nil, "", fmt.Errorf("%w: no IP addresses resolved for %q", netpolicy.ErrSSRFBlocked, normHost)
+	}
+	for _, ip := range ips {
+		if err := verifyMCPDialIP(ip, allowLoopback); err != nil {
+			return nil, "", fmt.Errorf("%w (host %q)", err, normHost)
+		}
+	}
+	return ips, port, nil
+}
+
+func verifyMCPDialIP(ip netip.Addr, allowLoopback bool) error {
+	if isForbiddenMCPDialIP(ip) {
+		return fmt.Errorf("%w: link-local/metadata IP %s is forbidden", netpolicy.ErrSSRFBlocked, ip.Unmap())
+	}
+	if !allowLoopback && netguard.IsLoopback(ip) {
+		return fmt.Errorf("%w: loopback IP %s is forbidden for non-loopback MCP endpoint", netpolicy.ErrSSRFBlocked, ip.Unmap())
+	}
+	return nil
 }
 
 func buildRedirectPolicy(
@@ -590,9 +689,8 @@ func validateCrossOriginRedirectTarget(initialURL, targetURL *url.URL) error {
 	}
 	targetHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(targetURL.Hostname())), ".")
 	if addr, ok := netguard.NormalizeIP(targetHost); ok {
-		u := addr.Unmap()
-		if u.IsLinkLocalUnicast() || u.IsLinkLocalMulticast() || u.IsUnspecified() || u.IsMulticast() {
-			return fmt.Errorf("%w: link-local/metadata IP %s is forbidden", netpolicy.ErrSSRFBlocked, u)
+		if isForbiddenMCPDialIP(addr) {
+			return fmt.Errorf("%w: link-local/metadata IP %s is forbidden", netpolicy.ErrSSRFBlocked, addr.Unmap())
 		}
 	}
 	if targetHost == "metadata.google.internal" {

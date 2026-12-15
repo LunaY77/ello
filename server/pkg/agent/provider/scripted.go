@@ -4,8 +4,6 @@ import (
 	"context"
 	"sync"
 
-	"github.com/bytedance/gopkg/util/gopool"
-
 	"github.com/LunaY77/ello/server/pkg/agent"
 )
 
@@ -42,7 +40,9 @@ func (s *ScriptedProvider) Requests() []agent.StreamRequest {
 	return out
 }
 
-// Stream replays the next scripted turn on a buffered channel using gopool.CtxGo.
+// Stream replays the next scripted turn on a buffered channel without
+// borrowing global worker-pool goroutines, keeping testing/synctest bubbles
+// strictly isolated.
 func (s *ScriptedProvider) Stream(ctx context.Context, req agent.StreamRequest) (<-chan agent.StreamDelta, error) {
 	s.mu.Lock()
 	s.requests = append(s.requests, req)
@@ -58,27 +58,32 @@ func (s *ScriptedProvider) Stream(ctx context.Context, req agent.StreamRequest) 
 		return nil, turn.Err
 	}
 
-	ch := make(chan agent.StreamDelta, max(1, len(turn.Deltas)+1))
-	gopool.CtxGo(ctx, func() {
-		defer close(ch)
-		if turn.WaitForCancel {
-			<-ctx.Done()
+	if turn.WaitForCancel {
+		ch := make(chan agent.StreamDelta, 1)
+		if err := ctx.Err(); err != nil {
+			ch <- agent.StreamDelta{Err: err}
+			close(ch)
+			return ch, nil
+		}
+		context.AfterFunc(ctx, func() {
 			ch <- agent.StreamDelta{Err: ctx.Err()}
-			return
-		}
+			close(ch)
+		})
+		return ch, nil
+	}
+
+	ch := make(chan agent.StreamDelta, max(1, len(turn.Deltas)+1))
+	if ctx.Err() == nil {
 		for _, delta := range turn.Deltas {
-			select {
-			case <-ctx.Done():
-				return
-			case ch <- delta:
+			if ctx.Err() != nil {
+				break
 			}
+			ch <- delta
 		}
-		if turn.Err != nil {
-			select {
-			case <-ctx.Done():
-			case ch <- agent.StreamDelta{Err: turn.Err}:
-			}
+		if turn.Err != nil && ctx.Err() == nil {
+			ch <- agent.StreamDelta{Err: turn.Err}
 		}
-	})
+	}
+	close(ch)
 	return ch, nil
 }

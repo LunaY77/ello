@@ -3,8 +3,11 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -15,6 +18,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/LunaY77/ello/server/pkg/agent"
+	"github.com/LunaY77/ello/server/pkg/agent/internal/netpolicy"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
 )
 
@@ -360,5 +364,123 @@ func TestManagerRejectsDoubleUnderscoreConcurrentConnectAndSSETimeout(t *testing
 
 	if succeeded.Load() != 1 || failed.Load() != 3 {
 		t.Fatalf("expected exactly 1 Connect success and 3 rejections, got succeeded=%d failed=%d", succeeded.Load(), failed.Load())
+	}
+}
+
+type stubIPResolver struct {
+	ips []netip.Addr
+}
+
+func (r stubIPResolver) LookupNetIP(_ context.Context, _, _ string) ([]netip.Addr, error) {
+	return r.ips, nil
+}
+
+func TestMCPDialContextBlocksLinkLocalMetadataAndAllowsLoopback(t *testing.T) {
+	t.Parallel()
+
+	// 1. Both StreamableHTTP and SSE base HTTP clients install custom DialContext.
+	for _, kind := range []TransportKind{TransportStreamableHTTP, TransportSSE} {
+		cli := buildHTTPClient(ServerConfig{
+			Name:      "remote-mcp",
+			Transport: kind,
+			URL:       "https://mcp.example.com/rpc",
+			Timeout:   5 * time.Second,
+		})
+		tr, ok := cli.Transport.(*http.Transport)
+		if !ok || tr.DialContext == nil {
+			t.Fatalf("transport %s: expected *http.Transport with DialContext, got %#v", kind, cli.Transport)
+		}
+	}
+
+	// 2. DialContext blocks link-local, cloud metadata, and DNS-rebinding targets.
+	blockedCases := []struct {
+		name          string
+		addr          string
+		resolved      []netip.Addr
+		allowLoopback bool
+	}{
+		{
+			name:          "ipv4-link-local-literal",
+			addr:          "169.254.169.254:80",
+			allowLoopback: true,
+		},
+		{
+			name:          "ipv4-mapped-link-local-literal",
+			addr:          "[::ffff:169.254.169.254]:80",
+			allowLoopback: true,
+		},
+		{
+			name:          "ipv6-link-local-literal",
+			addr:          "[fe80::1]:443",
+			allowLoopback: true,
+		},
+		{
+			name:          "aws-ipv6-imds-literal",
+			addr:          "[fd00:ec2::254]:80",
+			allowLoopback: true,
+		},
+		{
+			name:          "gcp-metadata-hostname",
+			addr:          "metadata.google.internal:80",
+			allowLoopback: true,
+		},
+		{
+			name:          "dns-rebind-to-imds-v4",
+			addr:          "rebind.example.com:443",
+			resolved:      []netip.Addr{netip.MustParseAddr("169.254.169.254")},
+			allowLoopback: false,
+		},
+		{
+			name:          "dns-rebind-to-ipv6-link-local",
+			addr:          "rebind.example.com:443",
+			resolved:      []netip.Addr{netip.MustParseAddr("fe80::1")},
+			allowLoopback: false,
+		},
+		{
+			name:          "dns-rebind-to-aws-imds-v6",
+			addr:          "rebind.example.com:443",
+			resolved:      []netip.Addr{netip.MustParseAddr("fd00:ec2::254")},
+			allowLoopback: false,
+		},
+		{
+			name:          "dns-rebind-remote-to-loopback",
+			addr:          "rebind.example.com:443",
+			resolved:      []netip.Addr{netip.MustParseAddr("127.0.0.1")},
+			allowLoopback: false,
+		},
+	}
+	for _, tc := range blockedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dialFn := newMCPDialContext(&net.Dialer{Timeout: 2 * time.Second}, stubIPResolver{ips: tc.resolved}, tc.allowLoopback)
+			conn, err := dialFn(context.Background(), "tcp", tc.addr)
+			if conn != nil {
+				_ = conn.Close()
+			}
+			if !errors.Is(err, netpolicy.ErrSSRFBlocked) {
+				t.Fatalf("%s: expected ErrSSRFBlocked, got %v", tc.name, err)
+			}
+		})
+	}
+
+	// 3. Legitimate local loopback (127.0.0.1) MCP endpoint still dials cleanly.
+	localSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer localSrv.Close()
+
+	localClient := buildHTTPClient(ServerConfig{
+		Name:      "local-mcp",
+		Transport: TransportStreamableHTTP,
+		URL:       localSrv.URL,
+		Timeout:   5 * time.Second,
+	})
+	resp, err := localClient.Get(localSrv.URL)
+	if err != nil {
+		t.Fatalf("expected loopback MCP server dial to succeed, got %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected HTTP 200 from loopback MCP server, got %d", resp.StatusCode)
 	}
 }

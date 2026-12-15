@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -599,7 +598,7 @@ func resolveShellBinary(command string) (string, []string) {
 // bash.exe stub (e.g. C:\Windows\System32\bash.exe or WindowsApps\bash.exe)
 // that would escape Windows Job Object TreeGuard isolation.
 func isForbiddenWindowsWSLStub(shellPath string) bool {
-	norm := strings.ToLower(filepath.ToSlash(strings.TrimSpace(shellPath)))
+	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(shellPath), "\\", "/"))
 	return strings.HasSuffix(norm, "/system32/bash.exe") ||
 		strings.HasSuffix(norm, "/syswow64/bash.exe") ||
 		strings.HasSuffix(norm, "/windowsapps/bash.exe")
