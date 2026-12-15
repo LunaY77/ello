@@ -91,6 +91,10 @@ func requireRunTokenMiddleware(verifier RunTokenVerifier) app.HandlerFunc {
 			)
 			return
 		}
+		if err := bridgehandler.AssertScopeHeadersMatch(c, scope); err != nil {
+			bridgehandler.WriteDomainError(c, err)
+			return
+		}
 		bridgehandler.SetCallerScope(c, scope)
 		c.Next(bridgehandler.WithCallerScope(ctx, scope))
 	}

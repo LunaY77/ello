@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"fmt"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -355,12 +356,72 @@ func (h *Handler) GetWorkItemAttachment(ctx context.Context, c *app.RequestConte
 	writeAttachmentRangeResponse(c, filename, res)
 }
 
+// safeInlineAttachmentMIME is the explicit allowlist of non-executable static
+// media types permitted to render inline in browser tabs. Active/scriptable
+// types (such as SVG, HTML, XML, JavaScript) are strictly excluded.
+var safeInlineAttachmentMIME = map[string]struct{}{
+	"image/png":       {},
+	"image/jpeg":      {},
+	"image/gif":       {},
+	"image/webp":      {},
+	"image/avif":      {},
+	"video/mp4":       {},
+	"video/webm":      {},
+	"video/quicktime": {},
+	"audio/mpeg":      {},
+	"audio/ogg":       {},
+	"audio/wav":       {},
+	"text/plain":      {},
+	"application/pdf": {},
+}
+
+// activeUnsafeAttachmentMIME lists executable or script-bearing MIME types that
+// must be downgraded to application/octet-stream with Content-Disposition: attachment
+// to prevent same-origin stored XSS.
+var activeUnsafeAttachmentMIME = map[string]struct{}{
+	"image/svg+xml":            {},
+	"text/html":                {},
+	"application/xhtml+xml":    {},
+	"text/javascript":          {},
+	"application/javascript":   {},
+	"application/x-javascript": {},
+	"text/xml":                 {},
+	"application/xml":          {},
+	"application/rss+xml":      {},
+	"application/atom+xml":     {},
+}
+
+func normalizeAttachmentMediaType(contentType string) string {
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		base, _, _ := strings.Cut(contentType, ";")
+		mediaType = strings.TrimSpace(base)
+	}
+	return strings.ToLower(mediaType)
+}
+
+func isActiveUnsafeMIME(mediaType string) bool {
+	if _, ok := activeUnsafeAttachmentMIME[mediaType]; ok {
+		return true
+	}
+	return strings.HasSuffix(mediaType, "+xml")
+}
+
+func safeAttachmentContentType(contentType string) string {
+	mediaType := normalizeAttachmentMediaType(contentType)
+	if mediaType == "" || isActiveUnsafeMIME(mediaType) {
+		return "application/octet-stream"
+	}
+	return contentType
+}
+
 func writeAttachmentRangeResponse(c *app.RequestContext, filename string, res *botsvc.AttachmentRangeResult) {
+	effectiveCT := safeAttachmentContentType(res.ContentType)
 	c.Response.Header.Set("Accept-Ranges", res.AcceptRanges)
-	c.Response.Header.Set("Content-Type", res.ContentType)
+	c.Response.Header.Set("Content-Type", effectiveCT)
 	c.Response.Header.Set("ETag", res.ETag)
 	c.Response.Header.Set("X-Content-Type-Options", "nosniff")
-	c.Response.Header.Set("Content-Disposition", safeContentDisposition(filename, res.ContentType))
+	c.Response.Header.Set("Content-Disposition", safeContentDisposition(filename, effectiveCT))
 	if res.ContentRange != "" {
 		c.Response.Header.Set("Content-Range", res.ContentRange)
 	}
@@ -393,9 +454,12 @@ func safeContentDisposition(filename, contentType string) string {
 	if safeName == "" {
 		safeName = "attachment"
 	}
+	mediaType := normalizeAttachmentMediaType(contentType)
 	disp := "attachment"
-	if strings.HasPrefix(contentType, "video/") || strings.HasPrefix(contentType, "image/") || contentType == "application/pdf" {
-		disp = "inline"
+	if !isActiveUnsafeMIME(mediaType) {
+		if _, ok := safeInlineAttachmentMIME[mediaType]; ok {
+			disp = "inline"
+		}
 	}
 	return fmt.Sprintf(`%s; filename="%s"`, disp, safeName)
 }

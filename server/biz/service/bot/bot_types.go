@@ -98,6 +98,9 @@ type CreateBotInput struct {
 	Icon                  string
 	Color                 string
 	AvatarRef             *string
+	Enabled               *bool
+	Paused                *bool
+	Muted                 *bool
 	DefaultHarnessID      string
 	DefaultModel          *string
 	FallbackModel         *string

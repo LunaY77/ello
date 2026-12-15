@@ -260,3 +260,94 @@ func TestFolderServiceCRUDOrderingOptimisticLockAndSafeDissolve(t *testing.T) {
 		t.Fatalf("expected b1 released from dissolved folder, got %+v err=%v", b1After, err)
 	}
 }
+
+func TestResetHomeSessionForceStopEmitsRunAndInboxOutboxAndWakesWaiters(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDBPair(t)
+	homeDir := t.TempDir()
+
+	botSvc, err := NewService(db, homeDir, nil, nil)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	inboxSvc, err := NewInboxService(db, nil)
+	if err != nil {
+		t.Fatalf("NewInboxService: %v", err)
+	}
+	waiters := NewAskWaiterRegistry()
+	botSvc.SetAskWaiters(waiters)
+
+	created, err := botSvc.Create(ctx, CreateBotInput{Name: "reset_outbox_bot"})
+	if err != nil {
+		t.Fatalf("Create bot: %v", err)
+	}
+	homeID := *created.HomeSessionID
+	runID := constants.MustNewPrefixedID(constants.PrefixRun)
+	if err := db.WriterQuery.Run.WithContext(ctx).Create(&model.Run{
+		ID:          runID,
+		SessionID:   homeID,
+		BotID:       created.ID,
+		HarnessID:   "native",
+		Status:      "waiting_for_user",
+		TriggerKind: "user",
+		Priority:    0,
+		CreatedAt:   db.NowISO(),
+	}); err != nil {
+		t.Fatalf("seed run: %v", err)
+	}
+
+	itemID := constants.MustNewPrefixedID(constants.PrefixInboxItem)
+	waitCh := waiters.Register(itemID)
+	defer waiters.Discard(itemID)
+
+	if _, err := inboxSvc.CreateItem(ctx, CreateInboxItemInput{
+		ID:        itemID,
+		Kind:      InboxKindChoice,
+		BotID:     created.ID,
+		SessionID: &homeID,
+		RunID:     &runID,
+		Title:     "Approve reset?",
+		Payload: map[string]any{
+			"question": "Approve reset?",
+			"options": []ChoiceOption{
+				{ID: "opt_1", Label: "Yes"},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("CreateItem: %v", err)
+	}
+
+	if _, err := botSvc.ResetHomeSession(ctx, created.ID, HomeSessionResetInput{ForceStop: false}); !errors.Is(err, ErrHomeSessionBusy) {
+		t.Fatalf("expected ErrHomeSessionBusy without ForceStop, got %v", err)
+	}
+
+	if _, err := botSvc.ResetHomeSession(ctx, created.ID, HomeSessionResetInput{ForceStop: true}); err != nil {
+		t.Fatalf("ResetHomeSession(ForceStop=true): %v", err)
+	}
+
+	select {
+	case res := <-waitCh:
+		if res == nil || res.Item.State != InboxStateIgnored || res.Outcome != InboxOutcomeDismissed || res.Resolution["reason"] != "home_session_reset" {
+			t.Fatalf("unexpected waiter notification: %+v", res)
+		}
+	default:
+		t.Fatal("expected ResetHomeSession(ForceStop=true) to wake registered AskWaiter immediately")
+	}
+
+	events, err := db.ReaderQuery.ChangeEvent.WithContext(ctx).Find()
+	if err != nil {
+		t.Fatalf("list change_events: %v", err)
+	}
+	var sawRunCancelled, sawInboxIgnored bool
+	for _, ev := range events {
+		if ev.Entity == "run" && ev.EntityID == runID && ev.Action == string(dal.ChangeActionStateChanged) {
+			sawRunCancelled = true
+		}
+		if ev.Entity == "inbox" && ev.EntityID == itemID && ev.Action == string(dal.ChangeActionStateChanged) {
+			sawInboxIgnored = true
+		}
+	}
+	if !sawRunCancelled || !sawInboxIgnored {
+		t.Fatalf("missing atomic outbox events: sawRunCancelled=%v sawInboxIgnored=%v", sawRunCancelled, sawInboxIgnored)
+	}
+}

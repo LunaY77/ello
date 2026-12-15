@@ -1023,3 +1023,157 @@ func assertOpenAPIResponseParity(
 		}
 	}
 }
+
+// TestAttachmentSafeDispositionAndSVGHTMLDowngrade verifies P0-1 security hardening:
+// active/scriptable MIME types (.svg, .html, .xml, .js) are downgraded to
+// application/octet-stream + Content-Disposition: attachment + nosniff, while
+// explicitly allowlisted static media (.png, .txt) render inline safely.
+func TestAttachmentSafeDispositionAndSVGHTMLDowngrade(t *testing.T) {
+	env := startBotTestServer(t)
+	defer env.cleanup()
+
+	botView, err := env.bundle.Bots.Create(context.Background(), botsvc.CreateBotInput{Name: "att_xss_bot"})
+	if err != nil {
+		t.Fatalf("Create bot: %v", err)
+	}
+	itemView, err := env.bundle.Items.CreateItem(context.Background(), botsvc.CreateWorkItemInput{
+		OwnerBotID: botView.ID,
+		Title:      "XSS Guard Attachment Item",
+	})
+	if err != nil {
+		t.Fatalf("CreateItem: %v", err)
+	}
+	itemID := itemView.ID
+	itemDir := filepath.Join(env.attachmentsDir, itemID)
+	if err := os.MkdirAll(itemDir, 0o750); err != nil {
+		t.Fatalf("mkdir attachment dir: %v", err)
+	}
+	fixtures := map[string][]byte{
+		"evil.svg":  []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`),
+		"evil.html": []byte(`<!doctype html><script>alert(1)</script>`),
+		"evil.xml":  []byte(`<?xml version="1.0"?><root/>`),
+		"evil.js":   []byte(`alert("xss");`),
+		"photo.png": []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, 0x00},
+		"notes.txt": []byte("plain text note"),
+	}
+	for name, content := range fixtures {
+		if err := os.WriteFile(filepath.Join(itemDir, name), content, 0o600); err != nil {
+			t.Fatalf("write fixture %s: %v", name, err)
+		}
+	}
+
+	cases := []struct {
+		name     string
+		wantCT   string
+		wantDisp string
+	}{
+		{name: "evil.svg", wantCT: "application/octet-stream", wantDisp: `attachment; filename="evil.svg"`},
+		{name: "evil.html", wantCT: "application/octet-stream", wantDisp: `attachment; filename="evil.html"`},
+		{name: "evil.xml", wantCT: "application/octet-stream", wantDisp: `attachment; filename="evil.xml"`},
+		{name: "evil.js", wantCT: "application/octet-stream", wantDisp: `attachment; filename="evil.js"`},
+		{name: "photo.png", wantCT: "image/png", wantDisp: `inline; filename="photo.png"`},
+		{name: "notes.txt", wantCT: "text/plain; charset=utf-8", wantDisp: `inline; filename="notes.txt"`},
+	}
+	for _, tc := range cases {
+		r, _ := doReq(t, http.MethodGet, env.baseURL+"/v1/items/"+itemID+"/attachments/"+tc.name, env.token, nil, nil)
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", tc.name, r.StatusCode)
+		}
+		if gotCT := r.Header.Get("Content-Type"); gotCT != tc.wantCT {
+			t.Fatalf("%s Content-Type = %q, want %q", tc.name, gotCT, tc.wantCT)
+		}
+		if gotDisp := r.Header.Get("Content-Disposition"); gotDisp != tc.wantDisp {
+			t.Fatalf("%s Content-Disposition = %q, want %q", tc.name, gotDisp, tc.wantDisp)
+		}
+		if gotNoSniff := r.Header.Get("X-Content-Type-Options"); gotNoSniff != "nosniff" {
+			t.Fatalf("%s X-Content-Type-Options = %q, want nosniff", tc.name, gotNoSniff)
+		}
+	}
+}
+
+// TestCreateBotPreservesEnabledPausedMuted verifies P1-2: POST /v1/bots
+// persists explicit enabled/paused/muted booleans while preserving defaults
+// (enabled=true, paused=false, muted=false) when omitted.
+func TestCreateBotPreservesEnabledPausedMuted(t *testing.T) {
+	env := startBotTestServer(t)
+	defer env.cleanup()
+
+	r, b := doReq(t, http.MethodPost, env.baseURL+"/v1/bots", env.token, nil, map[string]any{
+		"name":    "quiet_bot",
+		"enabled": false,
+		"paused":  true,
+		"muted":   true,
+	})
+	if r.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /v1/bots quiet_bot = %d, want 201 (%s)", r.StatusCode, string(b))
+	}
+	var created botsvc.View
+	mustUnmarshal(t, b, &created)
+	if created.Enabled || !created.Paused || !created.Muted {
+		t.Fatalf("quiet_bot flags = enabled:%v paused:%v muted:%v, want false/true/true", created.Enabled, created.Paused, created.Muted)
+	}
+
+	r, b = doReq(t, http.MethodGet, env.baseURL+"/v1/bots/"+created.ID, env.token, nil, nil)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/bots/%s = %d (%s)", created.ID, r.StatusCode, string(b))
+	}
+	var fetched botsvc.DetailView
+	mustUnmarshal(t, b, &fetched)
+	if fetched.Enabled || !fetched.Paused || !fetched.Muted {
+		t.Fatalf("persisted quiet_bot flags = enabled:%v paused:%v muted:%v, want false/true/true", fetched.Enabled, fetched.Paused, fetched.Muted)
+	}
+
+	r, b = doReq(t, http.MethodPost, env.baseURL+"/v1/bots", env.token, nil, map[string]any{
+		"name": "default_bot",
+	})
+	if r.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /v1/bots default_bot = %d, want 201 (%s)", r.StatusCode, string(b))
+	}
+	var def botsvc.View
+	mustUnmarshal(t, b, &def)
+	if !def.Enabled || def.Paused || def.Muted {
+		t.Fatalf("default_bot flags = enabled:%v paused:%v muted:%v, want true/false/false", def.Enabled, def.Paused, def.Muted)
+	}
+}
+
+// TestPutMemoryTopicLengthValidation verifies P2: PUT bot/project memory topic
+// enforces description (1..120 runes) and body (1..8000 runes) bounds.
+func TestPutMemoryTopicLengthValidation(t *testing.T) {
+	env := startBotTestServer(t)
+	defer env.cleanup()
+
+	if err := env.bundle.SeedProject(context.Background(), "proj_memlen", "memlen", t.TempDir()); err != nil {
+		t.Fatalf("SeedProject: %v", err)
+	}
+	botView, err := env.bundle.Bots.Create(context.Background(), botsvc.CreateBotInput{Name: "memlen_bot"})
+	if err != nil {
+		t.Fatalf("Create bot: %v", err)
+	}
+
+	targets := []string{
+		env.baseURL + "/v1/bots/" + botView.ID + "/memory/limits",
+		env.baseURL + "/v1/projects/proj_memlen/memory/limits",
+	}
+	invalidPayloads := []map[string]any{
+		{"description": "", "type": "reference", "body": "valid"},
+		{"description": strings.Repeat("d", 121), "type": "reference", "body": "valid"},
+		{"description": "valid", "type": "reference", "body": "   "},
+		{"description": "valid", "type": "reference", "body": strings.Repeat("b", 8001)},
+	}
+	for _, url := range targets {
+		for _, payload := range invalidPayloads {
+			r, b := doReq(t, http.MethodPut, url, env.token, nil, payload)
+			if r.StatusCode != http.StatusUnprocessableEntity {
+				t.Fatalf("PUT %s invalid payload got %d, want 422 (%s)", url, r.StatusCode, string(b))
+			}
+		}
+		r, b := doReq(t, http.MethodPut, url, env.token, nil, map[string]any{
+			"description": strings.Repeat("d", 120),
+			"type":        "reference",
+			"body":        strings.Repeat("b", 8000),
+		})
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("PUT %s boundary valid payload got %d, want 200 (%s)", url, r.StatusCode, string(b))
+		}
+	}
+}

@@ -119,6 +119,9 @@ func (h *Handler) CreateBot(ctx context.Context, c *app.RequestContext) {
 		Icon:                  body.Icon,
 		Color:                 body.Color,
 		AvatarRef:             body.AvatarRef,
+		Enabled:               body.Enabled,
+		Paused:                body.Paused,
+		Muted:                 body.Muted,
 		DefaultHarnessID:      body.DefaultHarnessID,
 		DefaultModel:          body.DefaultModel,
 		FallbackModel:         body.FallbackModel,
@@ -251,6 +254,7 @@ func (h *Handler) ResetBotHomeSession(ctx context.Context, c *app.RequestContext
 	resp, err := h.bots.ResetHomeSession(ctx, c.Param("bot_id"), botsvc.HomeSessionResetInput{
 		ExpectedRevision: body.ExpectedRevision,
 		ForceStop:        body.ForceStop,
+		Waiters:          h.waiters,
 	})
 	if err != nil {
 		mw.WriteError(c, err)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/cloudwego/hertz/pkg/app"
@@ -22,6 +23,11 @@ type memoryTopicPutBody struct {
 	Maintenance      *string `json:"maintenance"`
 }
 
+const (
+	maxMemoryTopicDescriptionRunes = 120
+	maxMemoryTopicBodyRunes        = 8000
+)
+
 func decodeMemoryTopicPut(body []byte) (botsvc.PutTopicInput, error) {
 	var parsed memoryTopicPutBody
 	raw, err := decodeStrictJSON(body, &parsed)
@@ -30,6 +36,14 @@ func decodeMemoryTopicPut(body []byte) (botsvc.PutTopicInput, error) {
 	}
 	if !hasRawField(raw, "description") || !hasRawField(raw, "type") || !hasRawField(raw, "body") {
 		return botsvc.PutTopicInput{}, errno.ValidationError.WithMessage("description, type, and body are required.")
+	}
+	descRunes := utf8.RuneCountInString(parsed.Description)
+	if strings.TrimSpace(parsed.Description) == "" || descRunes > maxMemoryTopicDescriptionRunes {
+		return botsvc.PutTopicInput{}, errno.ValidationError.WithMessage("description length must be between 1 and 120 characters.")
+	}
+	bodyRunes := utf8.RuneCountInString(parsed.Body)
+	if strings.TrimSpace(parsed.Body) == "" || bodyRunes > maxMemoryTopicBodyRunes {
+		return botsvc.PutTopicInput{}, errno.ValidationError.WithMessage("body length must be between 1 and 8000 characters.")
 	}
 	maint := botsvc.MemoryMaintenanceAuto
 	if parsed.Maintenance != nil && *parsed.Maintenance != "" {

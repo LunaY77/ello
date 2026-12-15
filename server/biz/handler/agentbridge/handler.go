@@ -170,9 +170,15 @@ func WriteInternalError(
 	})
 }
 
-func writeDomainError(c *app.RequestContext, err error) {
+// WriteDomainError maps a domain pkg/errno error to the canonical Internal Agent
+// Bridge error envelope and aborts further middleware execution.
+func WriteDomainError(c *app.RequestContext, err error) {
 	e := errno.FromError(err)
 	WriteInternalError(c, e.HTTPStatus, e.Key, e.Message, e.Retryable, e.Details)
+}
+
+func writeDomainError(c *app.RequestContext, err error) {
+	WriteDomainError(c, err)
 }
 
 func writeJSON(c *app.RequestContext, status int, payload any) {
@@ -186,14 +192,31 @@ func requireCallerScope(ctx context.Context, c *app.RequestContext) (*botsvc.Int
 		WriteInternalError(c, http.StatusUnauthorized, "INVALID_RUN_TOKEN", "Missing, invalid, expired, or revoked ELLO_RUN_TOKEN.", false, nil)
 		return nil, false
 	}
+	if err := AssertScopeHeadersMatch(c, scope); err != nil {
+		WriteDomainError(c, err)
+		return nil, false
+	}
 	return scope, true
 }
 
-func assertScopeHeadersMatch(c *app.RequestContext, scope *botsvc.InternalCallerScope) error {
+func derefScopeStr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return strings.TrimSpace(*p)
+}
+
+// AssertScopeHeadersMatch verifies that any caller-supplied X-Ello-* scope
+// headers match the authenticated run token scope, rejecting forged headers
+// with HTTP 403 SWARM_SCOPE_FORBIDDEN across all /internal/v1/* routes.
+func AssertScopeHeadersMatch(c *app.RequestContext, scope *botsvc.InternalCallerScope) error {
 	checks := [][2]string{
 		{"X-Ello-Run-Id", scope.RunID},
 		{"X-Ello-Session-Id", scope.SessionID},
 		{"X-Ello-Bot-Id", scope.BotID},
+		{"X-Ello-Swarm-Id", derefScopeStr(scope.SwarmID)},
+		{"X-Ello-Dispatch-Id", derefScopeStr(scope.DispatchID)},
+		{"X-Ello-Project-Id", derefScopeStr(scope.ProjectID)},
 	}
 	for _, pair := range checks {
 		provided := strings.TrimSpace(string(c.Request.Header.Peek(pair[0])))

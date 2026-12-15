@@ -13,6 +13,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -55,15 +56,31 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	item, err := h.createAskInboxItem(ctx, scope, body, choiceOpts)
+	var (
+		preItemID string
+		waitCh    <-chan *botsvc.InboxResolutionResult
+	)
+	if body.Wait {
+		preItemID, err = constants.NewPrefixedID(constants.PrefixInboxItem)
+		if err != nil {
+			writeDomainError(c, err)
+			return
+		}
+		// Pre-register the inline waiter BEFORE persisting the inbox row so
+		// concurrent Resolve/Reset calls occurring immediately after commit
+		// always find and wake this waiter without any lost-wakeup window.
+		if h.waiters != nil {
+			waitCh = h.waiters.Register(preItemID)
+			defer h.waiters.Discard(preItemID)
+		}
+	}
+
+	item, err := h.createAskInboxItem(ctx, scope, preItemID, body, choiceOpts)
 	if err != nil {
 		writeDomainError(c, err)
 		return
 	}
 	if !body.Wait {
-		if h.waiters != nil {
-			h.waiters.Discard(item.ID)
-		}
 		writeJSON(c, consts.StatusOK, askResponseBody{
 			OK:          true,
 			InboxItemID: item.ID,
@@ -72,7 +89,7 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	resp := h.waitForAskResolution(ctx, *scope, item, body.TimeoutSeconds)
+	resp := h.waitForAskResolution(ctx, *scope, item, waitCh, body.TimeoutSeconds)
 	writeJSON(c, consts.StatusOK, resp)
 }
 
@@ -117,6 +134,7 @@ func validateAskRequest(body askRequestBody) ([]botsvc.ChoiceOption, error) {
 func (h *Handler) createAskInboxItem(
 	ctx context.Context,
 	scope *botsvc.InternalCallerScope,
+	preItemID string,
 	body askRequestBody,
 	choiceOpts []botsvc.ChoiceOption,
 ) (*botsvc.InboxItemView, error) {
@@ -135,6 +153,7 @@ func (h *Handler) createAskInboxItem(
 		runPtr = &r
 	}
 	return h.inbox.CreateItem(ctx, botsvc.CreateInboxItemInput{
+		ID:        preItemID,
 		Kind:      botsvc.InboxKindChoice,
 		BotID:     scope.BotID,
 		SessionID: sessPtr,
@@ -154,15 +173,14 @@ func (h *Handler) waitForAskResolution(
 	ctx context.Context,
 	scope botsvc.InternalCallerScope,
 	item *botsvc.InboxItemView,
+	ch <-chan *botsvc.InboxResolutionResult,
 	timeoutSeconds *float64,
 ) askResponseBody {
-	if h.waiters == nil {
+	if ch == nil {
 		approved := false
 		note := "Ask waiter registry is not configured."
 		return askResponseBody{OK: true, InboxItemID: item.ID, Status: "cancelled", Approved: &approved, Note: &note}
 	}
-	ch := h.waiters.Register(item.ID)
-	defer h.waiters.Discard(item.ID)
 
 	slotReleased := false
 	if h.slots != nil {
@@ -257,10 +275,6 @@ func truncateRunes(s string, maxLen int) string {
 func (h *Handler) CreateBotOffer(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireCallerScope(ctx, c)
 	if !ok {
-		return
-	}
-	if err := assertScopeHeadersMatch(c, scope); err != nil {
-		writeDomainError(c, err)
 		return
 	}
 	if h == nil || h.bots == nil {

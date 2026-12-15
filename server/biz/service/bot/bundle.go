@@ -65,6 +65,8 @@ func OpenSQLiteBundle(ctx context.Context, cfg SQLiteBundleConfig) (*SQLiteBundl
 		_ = pair.Close()
 		return nil, err
 	}
+	waiters := NewAskWaiterRegistry()
+	botSvc.SetAskWaiters(waiters)
 	return &SQLiteBundle{
 		db:      pair,
 		Bots:    botSvc,
@@ -72,7 +74,7 @@ func OpenSQLiteBundle(ctx context.Context, cfg SQLiteBundleConfig) (*SQLiteBundl
 		Memory:  memSvc,
 		Items:   itemSvc,
 		Inbox:   inboxSvc,
-		Waiters: NewAskWaiterRegistry(),
+		Waiters: waiters,
 	}, nil
 }
 

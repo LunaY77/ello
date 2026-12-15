@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 
@@ -28,14 +30,30 @@ var ErrHomeSessionBusy = errno.New(
 	"Home session has an active run or pending inbox items.",
 )
 
-var validOfferHarnessIDs = map[string]struct{}{
-	"native": {}, "claude_code": {}, "codex": {}, "agy": {},
-}
+var (
+	validOfferHarnessIDs = map[string]struct{}{
+		"native": {}, "claude": {}, "codex": {}, "agy": {},
+	}
+	validOfferEfforts = map[string]struct{}{
+		"none": {}, "minimal": {}, "low": {}, "medium": {},
+		"high": {}, "xhigh": {}, "max": {}, "ultra": {},
+	}
+)
+
+const (
+	maxOfferRoleRunes         = 500
+	maxOfferAvatarRefRunes    = 256
+	maxOfferInitialSoulRunes  = 8000
+	maxOfferDefaultModelRunes = 128
+)
 
 // HomeSessionResetInput configures atomic rotation of a Bot's Home Chat.
 type HomeSessionResetInput struct {
 	ExpectedRevision *int64
 	ForceStop        bool
+	// Waiters optionally overrides the service's AskWaiterRegistry so blocked
+	// POST /internal/v1/ask --wait callers wake immediately after ForceStop commits.
+	Waiters *AskWaiterRegistry
 }
 
 // SessionOverridesView mirrors SessionOverrides in docs/openapi.json.
@@ -139,17 +157,19 @@ func (s *Service) ResetHomeSession(
 	}
 	now := s.db.NowISO()
 	var (
-		botRow      *model.Bot
-		archivedID  string
-		createdHome *model.Session
+		botRow        *model.Bot
+		archivedID    string
+		createdHome   *model.Session
+		ignoredRes    []*InboxResolutionResult
 	)
 	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		bRow, oldHome, events, txErr := s.rotateHomeSessionInTx(ctx, tx, botID, newSessionID, in, now)
+		bRow, oldHome, clearedInbox, events, txErr := s.rotateHomeSessionInTx(ctx, tx, botID, newSessionID, in, now)
 		if txErr != nil {
 			return nil, txErr
 		}
 		botRow = bRow
 		archivedID = oldHome.ID
+		ignoredRes = clearedInbox
 		createdHome = &model.Session{
 			ID:          newSessionID,
 			SessionKind: "home",
@@ -165,6 +185,15 @@ func (s *Service) ResetHomeSession(
 	if err != nil {
 		return nil, err
 	}
+	waiters := in.Waiters
+	if waiters == nil {
+		waiters = s.waiters
+	}
+	if waiters != nil {
+		for _, res := range ignoredRes {
+			waiters.Notify(res.Item.ID, res)
+		}
+	}
 	return &HomeSessionResetResult{
 		Session:           buildSessionView(createdHome, botRow),
 		ArchivedSessionID: archivedID,
@@ -177,33 +206,34 @@ func (s *Service) rotateHomeSessionInTx(
 	botID, newSessionID string,
 	in HomeSessionResetInput,
 	now string,
-) (*model.Bot, *model.Session, []dal.OutboxEvent, error) {
+) (*model.Bot, *model.Session, []*InboxResolutionResult, []dal.OutboxEvent, error) {
 	bRow, err := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(botID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil, nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
+			return nil, nil, nil, nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
 		}
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if bRow.ArchivedAt != nil {
-		return nil, nil, nil, errno.BotArchived.WithMessage(fmt.Sprintf("Archived bot %q cannot reset home session.", botID))
+		return nil, nil, nil, nil, errno.BotArchived.WithMessage(fmt.Sprintf("Archived bot %q cannot reset home session.", botID))
 	}
 	oldHome, err := tx.Session.WithContext(ctx).
 		Where(tx.Session.BotID.Eq(botID), tx.Session.SessionKind.Eq("home"), tx.Session.ArchivedAt.IsNull()).
 		First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil, nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Home session for bot %q was not found.", botID))
+			return nil, nil, nil, nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Home session for bot %q was not found.", botID))
 		}
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if in.ExpectedRevision != nil && oldHome.Revision != *in.ExpectedRevision {
-		return nil, nil, nil, errno.RevisionConflict.WithMessage(
+		return nil, nil, nil, nil, errno.RevisionConflict.WithMessage(
 			fmt.Sprintf("Home session %q revision mismatch: expected %d, current %d.", oldHome.ID, *in.ExpectedRevision, oldHome.Revision),
 		)
 	}
-	if err := checkAndClearHomeBusyInTx(ctx, tx, oldHome.ID, in.ForceStop, now); err != nil {
-		return nil, nil, nil, err
+	clearEvents, ignoredRes, err := checkAndClearHomeBusyInTx(ctx, tx, bRow.ID, oldHome.ID, in.ForceStop, now)
+	if err != nil {
+		return nil, nil, nil, nil, err
 	}
 
 	nextOldRev := oldHome.Revision + 1
@@ -211,10 +241,10 @@ func (s *Service) rotateHomeSessionInTx(
 		Where(tx.Session.ID.Eq(oldHome.ID), tx.Session.Revision.Eq(oldHome.Revision), tx.Session.ArchivedAt.IsNull()).
 		Updates(map[string]any{"archived_at": now, "revision": nextOldRev, "updated_at": now})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if res.RowsAffected == 0 {
-		return nil, nil, nil, errno.RevisionConflict.WithMessage(fmt.Sprintf("Home session %q was modified concurrently.", oldHome.ID))
+		return nil, nil, nil, nil, errno.RevisionConflict.WithMessage(fmt.Sprintf("Home session %q was modified concurrently.", oldHome.ID))
 	}
 	newHome := &model.Session{
 		ID:          newSessionID,
@@ -227,63 +257,149 @@ func (s *Service) rotateHomeSessionInTx(
 		UpdatedAt:   now,
 	}
 	if err := tx.Session.WithContext(ctx).Create(newHome); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	newRev := int64(1)
-	events := []dal.OutboxEvent{
-		{
+	events := make([]dal.OutboxEvent, 0, len(clearEvents)+2)
+	events = append(events, clearEvents...)
+	events = append(events,
+		dal.OutboxEvent{
 			Entity: "session", Action: dal.ChangeActionStateChanged, EntityID: oldHome.ID,
 			Scope: map[string]string{"bot_id": bRow.ID, "session_id": oldHome.ID}, Revision: &nextOldRev,
 			Patch: map[string]any{"archived_at": now},
 		},
-		{
+		dal.OutboxEvent{
 			Entity: "session", Action: dal.ChangeActionCreated, EntityID: newSessionID,
 			Scope: map[string]string{"bot_id": bRow.ID, "session_id": newSessionID}, Revision: &newRev,
 			Patch: map[string]any{"session_kind": "home", "title": bRow.Name},
 		},
-	}
-	return bRow, oldHome, events, nil
+	)
+	return bRow, oldHome, ignoredRes, events, nil
 }
 
-func checkAndClearHomeBusyInTx(ctx context.Context, tx *query.Query, sessionID string, forceStop bool, now string) error {
+func checkAndClearHomeBusyInTx(
+	ctx context.Context,
+	tx *query.Query,
+	botID, sessionID string,
+	forceStop bool,
+	now string,
+) ([]dal.OutboxEvent, []*InboxResolutionResult, error) {
 	activeRuns, err := tx.Run.WithContext(ctx).
 		Where(tx.Run.SessionID.Eq(sessionID), tx.Run.Status.In("running", "waiting_for_user", "queued")).
-		Count()
+		Find()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	pendingInbox, err := tx.InboxItem.WithContext(ctx).
+	pendingItems, err := tx.InboxItem.WithContext(ctx).
 		Where(tx.InboxItem.SessionID.Eq(sessionID), tx.InboxItem.State.Eq(string(InboxStatePending))).
-		Count()
+		Find()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	if (activeRuns > 0 || pendingInbox > 0) && !forceStop {
-		return ErrHomeSessionBusy.WithMessage(
+	if (len(activeRuns) > 0 || len(pendingItems) > 0) && !forceStop {
+		return nil, nil, ErrHomeSessionBusy.WithMessage(
 			fmt.Sprintf("Home session %q has an active run or pending inbox items.", sessionID),
 		).WithDetails(map[string]string{"session_id": sessionID})
 	}
 	if !forceStop {
-		return nil
+		return nil, nil, nil
 	}
-	if activeRuns > 0 {
-		if _, err := tx.Run.WithContext(ctx).
-			Where(tx.Run.SessionID.Eq(sessionID), tx.Run.Status.In("running", "waiting_for_user", "queued")).
-			Updates(map[string]any{"status": "cancelled", "ended_at": now}); err != nil {
-			return err
-		}
+	events := make([]dal.OutboxEvent, 0, len(activeRuns)+len(pendingItems))
+	runEvents, err := cancelHomeActiveRunsInTx(ctx, tx, botID, sessionID, activeRuns, now)
+	if err != nil {
+		return nil, nil, err
 	}
-	if pendingInbox > 0 {
+	events = append(events, runEvents...)
+
+	inboxEvents, ignoredRes, err := ignoreHomePendingInboxInTx(ctx, tx, sessionID, pendingItems, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	events = append(events, inboxEvents...)
+	return events, ignoredRes, nil
+}
+
+func cancelHomeActiveRunsInTx(
+	ctx context.Context,
+	tx *query.Query,
+	botID, sessionID string,
+	activeRuns []*model.Run,
+	now string,
+) ([]dal.OutboxEvent, error) {
+	if len(activeRuns) == 0 {
+		return nil, nil
+	}
+	if _, err := tx.Run.WithContext(ctx).
+		Where(tx.Run.SessionID.Eq(sessionID), tx.Run.Status.In("running", "waiting_for_user", "queued")).
+		Updates(map[string]any{"status": "cancelled", "ended_at": now}); err != nil {
+		return nil, err
+	}
+	events := make([]dal.OutboxEvent, 0, len(activeRuns))
+	for _, r := range activeRuns {
+		events = append(events, dal.OutboxEvent{
+			Entity:   "run",
+			Action:   dal.ChangeActionStateChanged,
+			EntityID: r.ID,
+			Scope:    map[string]string{"bot_id": botID, "session_id": sessionID},
+			Patch:    map[string]any{"status": "cancelled", "ended_at": now, "reason": "home_session_reset"},
+		})
+	}
+	return events, nil
+}
+
+func ignoreHomePendingInboxInTx(
+	ctx context.Context,
+	tx *query.Query,
+	sessionID string,
+	pendingItems []*model.InboxItem,
+	now string,
+) ([]dal.OutboxEvent, []*InboxResolutionResult, error) {
+	if len(pendingItems) == 0 {
+		return nil, nil, nil
+	}
+	resMap := map[string]any{"outcome": InboxOutcomeDismissed, "reason": "home_session_reset"}
+	resBytes, err := json.Marshal(resMap)
+	if err != nil {
+		return nil, nil, fmt.Errorf("marshal home reset inbox resolution: %w", err)
+	}
+	resStr := string(resBytes)
+	via := "system"
+
+	events := make([]dal.OutboxEvent, 0, len(pendingItems))
+	results := make([]*InboxResolutionResult, 0, len(pendingItems))
+	for _, row := range pendingItems {
+		nextRev := row.Revision + 1
 		if _, err := tx.InboxItem.WithContext(ctx).
-			Where(tx.InboxItem.SessionID.Eq(sessionID), tx.InboxItem.State.Eq(string(InboxStatePending))).
+			Where(tx.InboxItem.ID.Eq(row.ID), tx.InboxItem.State.Eq(string(InboxStatePending))).
 			Updates(map[string]any{
-				"state": string(InboxStateIgnored), "decided_via": "system",
-				"resolved_at": now, "revision": gorm.Expr("revision + 1"),
+				"state":           string(InboxStateIgnored),
+				"resolution_json": resStr,
+				"decided_via":     via,
+				"resolved_at":     now,
+				"revision":        nextRev,
 			}); err != nil {
-			return err
+			return nil, nil, err
 		}
+		row.State = string(InboxStateIgnored)
+		row.ResolutionJSON = &resStr
+		row.DecidedVia = &via
+		row.ResolvedAt = &now
+		row.Revision = nextRev
+		events = append(events, dal.OutboxEvent{
+			Entity:   "inbox",
+			Action:   dal.ChangeActionStateChanged,
+			EntityID: row.ID,
+			Scope:    map[string]string{"bot_id": row.BotID, "session_id": sessionID},
+			Revision: &nextRev,
+			Patch:    map[string]any{"state": InboxStateIgnored, "outcome": InboxOutcomeDismissed, "reason": "home_session_reset"},
+		})
+		results = append(results, &InboxResolutionResult{
+			Item:       inboxRowToView(row),
+			Outcome:    InboxOutcomeDismissed,
+			Resolution: resMap,
+		})
 	}
-	return nil
+	return events, results, nil
 }
 
 func buildSessionView(sess *model.Session, bRow *model.Bot) SessionView {
@@ -399,7 +515,10 @@ func (s *Service) CreateBotOffer(ctx context.Context, in CreateBotOfferInput) (*
 		}
 		return nil, err
 	}
-	proposerRow, _ := s.db.ReaderQuery.Bot.WithContext(ctx).Where(s.db.ReaderQuery.Bot.ID.Eq(in.ProposerBotID)).First()
+	proposerRow, err := s.db.ReaderQuery.Bot.WithContext(ctx).Where(s.db.ReaderQuery.Bot.ID.Eq(in.ProposerBotID)).First()
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("load proposer bot %q: %w", in.ProposerBotID, err)
+	}
 	proposerName := in.ProposerBotID
 	if proposerRow != nil {
 		proposerName = proposerRow.Name
@@ -462,11 +581,25 @@ func (s *Service) normalizeBotOfferProposal(_ context.Context, in CreateBotOffer
 	if err != nil {
 		return CreateOfferProposal{}, err
 	}
+	if err := validateOfferFieldLengths(in); err != nil {
+		return CreateOfferProposal{}, err
+	}
+	if in.DefaultHarnessID != nil {
+		trimmedHarness := strings.TrimSpace(*in.DefaultHarnessID)
+		if _, ok := validOfferHarnessIDs[trimmedHarness]; !ok {
+			return CreateOfferProposal{}, errno.ValidationError.WithMessage(
+				fmt.Sprintf("Invalid default_harness_id %q.", *in.DefaultHarnessID),
+			)
+		}
+	}
 	permMode := defaultIfEmpty(in.DefaultPermissionMode, "accept_edits")
 	if _, ok := validBotPermModes[permMode]; !ok {
 		return CreateOfferProposal{}, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid default_permission_mode %q.", permMode))
 	}
 	effort := defaultIfEmpty(in.DefaultEffort, "medium")
+	if _, ok := validOfferEfforts[effort]; !ok {
+		return CreateOfferProposal{}, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid default_effort %q.", effort))
+	}
 	tools := OfferToolsConfig{Web: true, Browser: true, Terminal: true}
 	if in.ToolsConfig != nil {
 		tools = *in.ToolsConfig
@@ -486,12 +619,26 @@ func (s *Service) normalizeBotOfferProposal(_ context.Context, in CreateBotOffer
 	}, nil
 }
 
+func validateOfferFieldLengths(in CreateBotOfferInput) error {
+	if utf8.RuneCountInString(in.Role) > maxOfferRoleRunes {
+		return errno.ValidationError.WithMessage(fmt.Sprintf("role length must be <= %d characters.", maxOfferRoleRunes))
+	}
+	if in.AvatarRef != nil && utf8.RuneCountInString(*in.AvatarRef) > maxOfferAvatarRefRunes {
+		return errno.ValidationError.WithMessage(fmt.Sprintf("avatar_ref length must be <= %d characters.", maxOfferAvatarRefRunes))
+	}
+	if utf8.RuneCountInString(in.InitialSoul) > maxOfferInitialSoulRunes {
+		return errno.ValidationError.WithMessage(fmt.Sprintf("initial_soul length must be <= %d characters.", maxOfferInitialSoulRunes))
+	}
+	if in.DefaultModel != nil && utf8.RuneCountInString(*in.DefaultModel) > maxOfferDefaultModelRunes {
+		return errno.ValidationError.WithMessage(fmt.Sprintf("default_model length must be <= %d characters.", maxOfferDefaultModelRunes))
+	}
+	return nil
+}
+
 func applyOfferInheritance(p *CreateOfferProposal, in CreateBotOfferInput, proposer *model.Bot, sess *model.Session) {
 	harness := "native"
-	if in.DefaultHarnessID != nil && strings.TrimSpace(*in.DefaultHarnessID) != "" {
-		if _, ok := validOfferHarnessIDs[strings.TrimSpace(*in.DefaultHarnessID)]; ok {
-			harness = strings.TrimSpace(*in.DefaultHarnessID)
-		}
+	if in.DefaultHarnessID != nil {
+		harness = strings.TrimSpace(*in.DefaultHarnessID)
 	} else if proposer != nil && proposer.DefaultHarnessID != "" {
 		if _, ok := validOfferHarnessIDs[proposer.DefaultHarnessID]; ok {
 			harness = proposer.DefaultHarnessID

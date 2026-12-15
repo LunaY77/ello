@@ -452,3 +452,331 @@ func TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E(t *testing.T) {
 		}
 	}
 }
+
+type hookSlotReleaser struct {
+	onRelease func(inboxItemID string)
+}
+
+func (s *hookSlotReleaser) ReleaseSlot(_ context.Context, _ botsvc.InternalCallerScope, inboxItemID string) error {
+	if s.onRelease != nil {
+		s.onRelease(inboxItemID)
+	}
+	return nil
+}
+
+func (s *hookSlotReleaser) ReacquireSlot(_ context.Context, _ botsvc.InternalCallerScope, _ string) error {
+	return nil
+}
+
+// TestInternalBridgeScopeHeaderAntiSpoofingAllRoutes verifies P1-1: forged
+// X-Ello-Bot-Id and X-Ello-Swarm-Id headers are rejected with 403
+// SWARM_SCOPE_FORBIDDEN by requireRunTokenMiddleware on all 11 /internal/v1/* routes.
+func TestInternalBridgeScopeHeaderAntiSpoofingAllRoutes(t *testing.T) {
+	mw.RegisterGoPoolPanicHandler(nil)
+
+	bundle, err := botsvc.OpenSQLiteBundle(context.Background(), botsvc.SQLiteBundleConfig{
+		DBPath:  ":memory:",
+		HomeDir: filepath.Join(t.TempDir(), "home"),
+	})
+	if err != nil {
+		t.Fatalf("OpenSQLiteBundle: %v", err)
+	}
+	defer func() { _ = bundle.Close() }()
+
+	botA, err := bundle.Bots.Create(context.Background(), botsvc.CreateBotInput{Name: "spoof_a"})
+	if err != nil {
+		t.Fatalf("Create botA: %v", err)
+	}
+	botB, err := bundle.Bots.Create(context.Background(), botsvc.CreateBotInput{Name: "spoof_b"})
+	if err != nil {
+		t.Fatalf("Create botB: %v", err)
+	}
+	if err := bundle.SeedRun(context.Background(), "run_spoof", *botA.HomeSessionID, botA.ID); err != nil {
+		t.Fatalf("SeedRun: %v", err)
+	}
+	swarmA := "swm_alpha"
+	verifier := mapRunVerifier{
+		scopes: map[string]*botsvc.InternalCallerScope{
+			"run-tok-spoof": {
+				RunID:     "run_spoof",
+				SessionID: *botA.HomeSessionID,
+				BotID:     botA.ID,
+				SwarmID:   &swarmA,
+			},
+		},
+	}
+
+	bridgehandler.ConfigureDefault(bridgehandler.NewHandler(
+		bundle.Bots, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters,
+	))
+	bridgerouter.ConfigureMiddleware(bridgerouter.MiddlewareConfig{RunTokens: verifier})
+	bridgeBase, stopBridge := startHertz(t, bridgerouter.Register)
+	defer func() {
+		stopBridge()
+		bridgehandler.ConfigureDefault(nil)
+		bridgerouter.ConfigureMiddleware(bridgerouter.MiddlewareConfig{})
+	}()
+
+	routes := []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodPost, "/internal/v1/ask", map[string]any{"question": "ok?", "wait": false}},
+		{http.MethodPost, "/internal/v1/bots/offer", map[string]any{"name": "offered_bot"}},
+		{http.MethodPost, "/internal/v1/memory/search", map[string]any{"query": "x"}},
+		{http.MethodPost, "/internal/v1/memory/read", map[string]any{"topic": "notes"}},
+		{http.MethodPost, "/internal/v1/memory/write", map[string]any{"topic": "notes", "content": "hi"}},
+		{http.MethodGet, "/internal/v1/items", nil},
+		{http.MethodPost, "/internal/v1/items", map[string]any{"title": "task"}},
+		{http.MethodGet, "/internal/v1/items/witem_any", nil},
+		{http.MethodPatch, "/internal/v1/items/witem_any", map[string]any{"expected_revision": 1, "title": "x"}},
+		{http.MethodPost, "/internal/v1/items/witem_any/comments", map[string]any{"body": "hi"}},
+		{http.MethodPost, "/internal/v1/items/witem_any/links", map[string]any{"link_kind": "url", "target_ref": "https://example.com"}},
+	}
+
+	forgedHeaderSets := []map[string]string{
+		{"X-Ello-Bot-Id": botB.ID},
+		{"X-Ello-Swarm-Id": "swm_forged"},
+	}
+	for _, hdrs := range forgedHeaderSets {
+		for _, rt := range routes {
+			r, b := doReq(t, rt.method, bridgeBase+rt.path, "run-tok-spoof", hdrs, rt.body)
+			if r.StatusCode != http.StatusForbidden || !strings.Contains(string(b), "SWARM_SCOPE_FORBIDDEN") {
+				t.Fatalf("forged %v on %s %s = %d, want 403 SWARM_SCOPE_FORBIDDEN (%s)", hdrs, rt.method, rt.path, r.StatusCode, string(b))
+			}
+		}
+	}
+
+	// Matching headers succeed normally.
+	r, b := doReq(t, http.MethodGet, bridgeBase+"/internal/v1/items", "run-tok-spoof", map[string]string{
+		"X-Ello-Bot-Id":   botA.ID,
+		"X-Ello-Swarm-Id": swarmA,
+	}, nil)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("matching scope headers GET /internal/v1/items = %d, want 200 (%s)", r.StatusCode, string(b))
+	}
+}
+
+// TestAskWaiterPreRegistrationAndResetHomeSessionWakeup verifies P0-2:
+// (1) resolving immediately after CreateItem (before select enters wait) wakes
+// the pre-registered waiter without lost-wakeup timeout;
+// (2) ResetHomeSession(force_stop=true) writes resolution_json and immediately
+// wakes a blocked ask --wait request as status="cancelled".
+func TestAskWaiterPreRegistrationAndResetHomeSessionWakeup(t *testing.T) {
+	mw.RegisterGoPoolPanicHandler(nil)
+
+	bundle, err := botsvc.OpenSQLiteBundle(context.Background(), botsvc.SQLiteBundleConfig{
+		DBPath:  ":memory:",
+		HomeDir: filepath.Join(t.TempDir(), "home"),
+	})
+	if err != nil {
+		t.Fatalf("OpenSQLiteBundle: %v", err)
+	}
+	defer func() { _ = bundle.Close() }()
+
+	botA, err := bundle.Bots.Create(context.Background(), botsvc.CreateBotInput{Name: "race_bot"})
+	if err != nil {
+		t.Fatalf("Create botA: %v", err)
+	}
+	if err := bundle.SeedRun(context.Background(), "run_race", *botA.HomeSessionID, botA.ID); err != nil {
+		t.Fatalf("SeedRun: %v", err)
+	}
+
+	bothandler.ConfigureDefault(bothandler.NewHandler(
+		bundle.Bots, bundle.Folders, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters,
+	))
+	botrouter.ConfigureMiddleware(botrouter.MiddlewareConfig{Verifier: staticAdminVerifier{token: "admin-tok"}})
+	pubBase, stopPub := startHertz(t, botrouter.Register)
+	defer func() {
+		stopPub()
+		bothandler.ConfigureDefault(nil)
+		botrouter.ConfigureMiddleware(botrouter.MiddlewareConfig{})
+	}()
+
+	var (
+		mode        atomic.Int32 // 1 = immediate resolve race, 2 = signal blocked for reset
+		enteredWait = make(chan string, 1)
+	)
+	slots := &hookSlotReleaser{
+		onRelease: func(inboxItemID string) {
+			switch mode.Load() {
+			case 1:
+				// Simulate a resolve occurring immediately after CreateItem commits,
+				// before waitForAskResolution reaches its select statement.
+				rr, rb := doReq(t, http.MethodPost, pubBase+"/v1/inbox/"+inboxItemID+"/resolve", "admin-tok", nil, map[string]any{
+					"kind":                "choice",
+					"decision":            "selected",
+					"selected_option_ids": []string{"opt_1"},
+				})
+				if rr.StatusCode != http.StatusOK || !strings.Contains(string(rb), `"resumed_via":"inline"`) {
+					t.Errorf("early resolve failed: status=%d body=%s", rr.StatusCode, string(rb))
+				}
+			case 2:
+				enteredWait <- inboxItemID
+			}
+		},
+	}
+
+	verifier := mapRunVerifier{
+		scopes: map[string]*botsvc.InternalCallerScope{
+			"run-tok-race": {
+				RunID:     "run_race",
+				SessionID: *botA.HomeSessionID,
+				BotID:     botA.ID,
+			},
+		},
+	}
+	bridgehandler.ConfigureDefault(bridgehandler.NewHandler(
+		bundle.Bots, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters,
+		bridgehandler.WithSlotReleaser(slots),
+	))
+	bridgerouter.ConfigureMiddleware(bridgerouter.MiddlewareConfig{RunTokens: verifier})
+	bridgeBase, stopBridge := startHertz(t, bridgerouter.Register)
+	defer func() {
+		stopBridge()
+		bridgehandler.ConfigureDefault(nil)
+		bridgerouter.ConfigureMiddleware(bridgerouter.MiddlewareConfig{})
+	}()
+
+	// Subcase 1: immediate resolve before select must NOT lose wakeup.
+	mode.Store(1)
+	r, b := doReq(t, http.MethodPost, bridgeBase+"/internal/v1/ask", "run-tok-race", nil, map[string]any{
+		"question":        "Immediate resolve race?",
+		"options":         []string{"Canary", "Abort"},
+		"wait":            true,
+		"timeout_seconds": 5,
+	})
+	if r.StatusCode != http.StatusOK || !strings.Contains(string(b), `"status":"resolved"`) ||
+		!strings.Contains(string(b), `"approved":true`) || !strings.Contains(string(b), `"choice":"Canary"`) {
+		t.Fatalf("early resolve race lost wakeup: status=%d body=%s", r.StatusCode, string(b))
+	}
+
+	// Subcase 2: ResetHomeSession(force_stop=true) wakes blocked ask immediately as cancelled.
+	mode.Store(2)
+	type askRes struct {
+		status int
+		body   []byte
+	}
+	askDone := make(chan askRes, 1)
+	go func() {
+		wr, wb := doReq(t, http.MethodPost, bridgeBase+"/internal/v1/ask", "run-tok-race", nil, map[string]any{
+			"question":        "Wait until home reset?",
+			"options":         []string{"Yes", "No"},
+			"wait":            true,
+			"timeout_seconds": 30,
+		})
+		askDone <- askRes{status: wr.StatusCode, body: wb}
+	}()
+
+	var blockedItemID string
+	select {
+	case blockedItemID = <-enteredWait:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ask --wait did not reach waiting state")
+	}
+
+	rr, rb := doReq(t, http.MethodPost, pubBase+"/v1/bots/"+botA.ID+"/home-session/reset", "admin-tok", nil, map[string]any{
+		"force_stop": true,
+	})
+	if rr.StatusCode != http.StatusOK {
+		t.Fatalf("ResetHomeSession(force_stop=true) = %d (%s)", rr.StatusCode, string(rb))
+	}
+
+	select {
+	case out := <-askDone:
+		if out.status != http.StatusOK || !strings.Contains(string(out.body), `"status":"cancelled"`) ||
+			!strings.Contains(string(out.body), `"approved":false`) {
+			t.Fatalf("ask --wait after reset = status:%d body:%s, want cancelled/false", out.status, string(out.body))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ask --wait remained blocked after ResetHomeSession(force_stop=true)")
+	}
+
+	ir, ib := doReq(t, http.MethodGet, pubBase+"/v1/inbox/"+blockedItemID, "admin-tok", nil, nil)
+	if ir.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/inbox/%s = %d (%s)", blockedItemID, ir.StatusCode, string(ib))
+	}
+	var itemView botsvc.InboxItemView
+	if err := json.Unmarshal(ib, &itemView); err != nil {
+		t.Fatalf("unmarshal ignored inbox item: %v", err)
+	}
+	if itemView.State != botsvc.InboxStateIgnored || itemView.Outcome == nil || *itemView.Outcome != botsvc.InboxOutcomeDismissed ||
+		itemView.Resolution["reason"] != "home_session_reset" {
+		t.Fatalf("ignored inbox audit incomplete: state=%s outcome=%v resolution=%v", itemView.State, itemView.Outcome, itemView.Resolution)
+	}
+}
+
+// TestCreateBotOfferValidation verifies P1-3: invalid default_harness_id,
+// invalid default_effort, and oversized fields all return 422 VALIDATION_ERROR.
+func TestCreateBotOfferValidation(t *testing.T) {
+	mw.RegisterGoPoolPanicHandler(nil)
+
+	bundle, err := botsvc.OpenSQLiteBundle(context.Background(), botsvc.SQLiteBundleConfig{
+		DBPath:  ":memory:",
+		HomeDir: filepath.Join(t.TempDir(), "home"),
+	})
+	if err != nil {
+		t.Fatalf("OpenSQLiteBundle: %v", err)
+	}
+	defer func() { _ = bundle.Close() }()
+
+	botA, err := bundle.Bots.Create(context.Background(), botsvc.CreateBotInput{Name: "offer_val_bot"})
+	if err != nil {
+		t.Fatalf("Create botA: %v", err)
+	}
+	verifier := mapRunVerifier{
+		scopes: map[string]*botsvc.InternalCallerScope{
+			"run-tok-offer": {
+				RunID:     "run_offer",
+				SessionID: *botA.HomeSessionID,
+				BotID:     botA.ID,
+			},
+		},
+	}
+	bridgehandler.ConfigureDefault(bridgehandler.NewHandler(
+		bundle.Bots, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters,
+	))
+	bridgerouter.ConfigureMiddleware(bridgerouter.MiddlewareConfig{RunTokens: verifier})
+	bridgeBase, stopBridge := startHertz(t, bridgerouter.Register)
+	defer func() {
+		stopBridge()
+		bridgehandler.ConfigureDefault(nil)
+		bridgerouter.ConfigureMiddleware(bridgerouter.MiddlewareConfig{})
+	}()
+
+	invalidCases := []struct {
+		name string
+		body map[string]any
+	}{
+		{"invalid_harness", map[string]any{"name": "bad_bot", "default_harness_id": "invalid_harness_xyz"}},
+		{"empty_harness", map[string]any{"name": "bad_bot", "default_harness_id": "   "}},
+		{"invalid_effort", map[string]any{"name": "bad_bot", "default_effort": "bogus_effort_xyz"}},
+		{"role_too_long", map[string]any{"name": "bad_bot", "role": strings.Repeat("r", 501)}},
+		{"avatar_too_long", map[string]any{"name": "bad_bot", "avatar_ref": strings.Repeat("a", 257)}},
+		{"soul_too_long", map[string]any{"name": "bad_bot", "initial_soul": strings.Repeat("s", 8001)}},
+		{"model_too_long", map[string]any{"name": "bad_bot", "default_model": strings.Repeat("m", 129)}},
+	}
+	for _, tc := range invalidCases {
+		r, b := doReq(t, http.MethodPost, bridgeBase+"/internal/v1/bots/offer", "run-tok-offer", nil, tc.body)
+		if r.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(b), "VALIDATION_ERROR") {
+			t.Fatalf("case %s = %d, want 422 VALIDATION_ERROR (%s)", tc.name, r.StatusCode, string(b))
+		}
+	}
+
+	r, b := doReq(t, http.MethodPost, bridgeBase+"/internal/v1/bots/offer", "run-tok-offer", nil, map[string]any{
+		"name":               "valid_claude_bot",
+		"default_harness_id": "claude",
+		"default_effort":     "xhigh",
+	})
+	if r.StatusCode != http.StatusCreated {
+		t.Fatalf("valid offer = %d, want 201 (%s)", r.StatusCode, string(b))
+	}
+	var got botsvc.CreateOfferResult
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("unmarshal valid offer: %v", err)
+	}
+	if got.Proposal.DefaultHarnessID != "claude" || got.Proposal.DefaultEffort != "xhigh" {
+		t.Fatalf("unexpected valid offer proposal: %+v", got.Proposal)
+	}
+}
