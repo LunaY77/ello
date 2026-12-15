@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 
 	"github.com/bytedance/gopkg/util/gopool"
@@ -214,7 +215,9 @@ func (s *RunScheduler) StopSession(ctx context.Context, sessionID string) (*mode
 }
 
 // ResumeSession resumes an interrupted or failed session, optionally updating
-// model_override and marking harness_ref stale for in-place handoff.
+// model_override and marking harness_ref stale for in-place handoff. If the
+// session has no failed/interrupted run, no pending queue items, and no
+// fallback_model, it returns 409 NO_RECOVERABLE_RUN.
 func (s *RunScheduler) ResumeSession(
 	ctx context.Context,
 	sessionID string,
@@ -231,23 +234,98 @@ func (s *RunScheduler) ResumeSession(
 	if err := s.assertNoActiveRun(ctx, sessionID); err != nil {
 		return nil, err
 	}
-	if req.FallbackModel != nil && *req.FallbackModel != "" {
-		sessRow, err = s.applyFallbackModel(ctx, sessRow, *req.FallbackModel, req.AllowInPlaceHandoff)
+
+	pendingItems, err := s.checkResumeRecoverable(ctx, sessionID, req)
+	if err != nil {
+		return nil, err
+	}
+
+	var handoffContext string
+	if req.FallbackModel != nil && strings.TrimSpace(*req.FallbackModel) != "" {
+		fallback := strings.TrimSpace(*req.FallbackModel)
+		sessRow, err = s.applyFallbackModel(ctx, sessRow, fallback, req.AllowInPlaceHandoff)
 		if err != nil {
 			return nil, err
 		}
+		if req.AllowInPlaceHandoff {
+			handoffContext = fmt.Sprintf("Resumed session after switching model to %s.", fallback)
+		}
 	}
 
-	runID := constants.MustNewPrefixedID(constants.PrefixRun)
-	resumeInput := RunInputItem{
-		InputID:    constants.MustNewPrefixedID("inp_"),
-		Text:       "Continue from the previous interrupted state.",
-		SourceKind: "app",
+	runID, inputs, triggerKind, dispatchID, err := s.prepareResumeInputsLocked(ctx, sessRow, pendingItems)
+	if err != nil {
+		return nil, err
 	}
-	if err := s.spawnManagedRunLocked(ctx, sessRow, []RunInputItem{resumeInput}, "user", PriorityInteractive, runID, nil); err != nil {
+	if err := s.spawnManagedRunWithHandoffLocked(ctx, sessRow, inputs, triggerKind, PriorityInteractive, runID, dispatchID, handoffContext); err != nil {
 		return nil, err
 	}
 	return s.loadRunByID(ctx, runID)
+}
+
+func (s *RunScheduler) checkResumeRecoverable(
+	ctx context.Context,
+	sessionID string,
+	req ResumeSessionRequest,
+) ([]*model.RunQueueItem, error) {
+	r := s.db.ReaderQuery.Run
+	latestRun, err := r.WithContext(ctx).
+		Where(r.SessionID.Eq(sessionID)).
+		Order(r.CreatedAt.Desc(), r.ID.Desc()).
+		First()
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("load latest run for resume %q: %w", sessionID, err)
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		latestRun = nil
+	}
+
+	rq := s.db.ReaderQuery.RunQueueItem
+	pendingItems, qErr := rq.WithContext(ctx).
+		Where(
+			rq.SessionID.Eq(sessionID),
+			rq.Status.In(string(QueueStatusQueued), string(QueueStatusSteering)),
+		).
+		Order(rq.Position.Asc(), rq.CreatedAt.Asc()).
+		Find()
+	if qErr != nil {
+		return nil, fmt.Errorf("list pending queue items for resume %q: %w", sessionID, qErr)
+	}
+
+	hasFallback := req.FallbackModel != nil && strings.TrimSpace(*req.FallbackModel) != ""
+	hasRecoverableRun := latestRun != nil &&
+		(latestRun.Status == string(RunStatusInterrupted) || latestRun.Status == string(RunStatusFailed))
+	if !hasRecoverableRun && len(pendingItems) == 0 && !hasFallback {
+		return nil, ErrNoRecoverableRun.WithMessage(
+			fmt.Sprintf("Session %q has no interrupted or failed run to resume.", sessionID),
+		)
+	}
+	return pendingItems, nil
+}
+
+func (s *RunScheduler) prepareResumeInputsLocked(
+	ctx context.Context,
+	sessRow *model.Session,
+	pendingItems []*model.RunQueueItem,
+) (runID string, inputs []RunInputItem, triggerKind string, dispatchID *string, err error) {
+	if len(pendingItems) > 0 {
+		consumed, consumedRunID, cErr := s.consumeQueuedItemLocked(ctx, sessRow, pendingItems[0])
+		if cErr != nil {
+			return "", nil, "", nil, cErr
+		}
+		trigger := consumed.TriggerKind
+		if trigger == "" {
+			trigger = "user"
+		}
+		if consumed.DispatchID != nil && trigger == "user" {
+			trigger = "delegation"
+		}
+		return consumedRunID, []RunInputItem{deserializeQueueInput(consumed)}, trigger, consumed.DispatchID, nil
+	}
+	return constants.MustNewPrefixedID(constants.PrefixRun), []RunInputItem{{
+		InputID:    constants.MustNewPrefixedID("inp_"),
+		Text:       "Continue from the previous interrupted state.",
+		SourceKind: "app",
+	}}, "user", nil, nil
 }
 
 // RecoverOnStartup atomically marks leftover incomplete runs (queued, running,

@@ -337,6 +337,9 @@ func assertSafeLocalRefSyntax(cleaned, rawRef string) error {
 	if hasWindowsExtendedPrefix(cleaned) {
 		return errno.WorkbenchPathForbidden.WithMessage(fmt.Sprintf("Windows extended prefix is forbidden: %q", rawRef))
 	}
+	if isUNCPath(cleaned) {
+		return errno.WorkbenchPathForbidden.WithMessage(fmt.Sprintf("UNC network path is forbidden: %q", rawRef))
+	}
 	if isWindowsDriveRelative(cleaned) || isWindowsRootRelative(cleaned) || hasNTFSADSSyntax(cleaned) {
 		return errno.WorkbenchPathForbidden.WithMessage(
 			fmt.Sprintf("Path uses forbidden drive-relative, root-relative, or NTFS ADS syntax: %q", rawRef),
@@ -639,15 +642,26 @@ func hasWindowsExtendedPrefix(p string) bool {
 	if len(p) < 4 {
 		return false
 	}
-	pref := p[:4]
-	return pref == `\\?\` || pref == `\\.\` || pref == `//?/` || pref == `//./`
+	norm := strings.ReplaceAll(p[:4], `\`, "/")
+	return norm == "//?/" || norm == "//./" || norm == "/??/"
+}
+
+func isUNCPath(p string) bool {
+	if len(p) < 2 {
+		return false
+	}
+	norm := strings.ReplaceAll(p[:2], `\`, "/")
+	return norm == "//"
 }
 
 func stripWindowsExtendedPrefix(p string) string {
-	if len(p) >= 8 && (p[:4] == `\\?\` || p[:4] == `//?/`) {
-		upper := strings.ToUpper(p[4:8])
-		if upper == `UNC\` || upper == `UNC/` {
-			return `\\` + p[8:]
+	if len(p) >= 8 {
+		norm4 := strings.ReplaceAll(p[:4], `\`, "/")
+		if norm4 == "//?/" {
+			upper := strings.ToUpper(strings.ReplaceAll(p[4:8], `\`, "/"))
+			if upper == "UNC/" {
+				return `\\` + p[8:]
+			}
 		}
 	}
 	if hasWindowsExtendedPrefix(p) {
@@ -686,7 +700,9 @@ func isAbsoluteLocalPath(p string) bool {
 }
 
 func isWindowsReservedName(seg string) bool {
-	stem, _, _ := strings.Cut(seg, ".")
+	trimmed := strings.TrimRight(seg, " .")
+	stem, _, _ := strings.Cut(trimmed, ".")
+	stem = strings.TrimRight(stem, " ")
 	_, reserved := winReservedDeviceNames[strings.ToUpper(stem)]
 	return reserved
 }

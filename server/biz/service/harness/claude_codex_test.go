@@ -79,7 +79,7 @@ func TestClaudeStreamJSONApprovalRedactionAndSteer(t *testing.T) {
 		PermissionMode: permission.ModeAcceptEdits,
 	})
 	joinedArgv := strings.Join(argv, " ")
-	if !strings.Contains(joinedArgv, "--resume claude_prev_99") || strings.Contains(joinedArgv, "--restricted") {
+	if !strings.Contains(joinedArgv, "--resume=claude_prev_99") || strings.Contains(joinedArgv, "--restricted") {
 		t.Fatalf("unexpected Claude argv: %s", joinedArgv)
 	}
 
@@ -401,5 +401,118 @@ func TestSessionRunnerBridgeEndToEndWithScheduler(t *testing.T) {
 	}
 	if after.LatestSeq < 2 || after.LastSuggestion == nil || *after.LastSuggestion != "Run unit tests" {
 		t.Fatalf("expected persisted assistant turn + suggestion, got latest_seq=%d suggestion=%v", after.LatestSeq, after.LastSuggestion)
+	}
+}
+
+// TestClaudeArgvOptionInjectionAndFilterSubprocessEnv verifies P1-2:
+// CLI option injection guards for Claude argv and uniform FilterSubprocessEnv
+// credential stripping (no override re-injection, suffix denylist, value alias).
+func TestClaudeArgvOptionInjectionAndFilterSubprocessEnv(t *testing.T) {
+	adapter := harness.NewClaudeAdapter(harness.ClaudeOptions{Binary: "claude"})
+	badRef := "--dangerously-skip-permissions"
+	argv := adapter.BuildArgv(harness.RunRequest{
+		Model:        "--dangerously-skip-permissions",
+		HarnessRef:   &badRef,
+		SystemPrompt: "- bullet list item",
+		Boundary: harness.ExecutionBoundary{
+			CWD:   t.TempDir(),
+			Roots: []string{"--mcp-config", "/safe/root"},
+		},
+	})
+	for _, tok := range argv {
+		if tok == "--dangerously-skip-permissions" || tok == "--mcp-config" || tok == "- bullet list item" {
+			t.Fatalf("option injection token leaked into Claude argv: %q in %v", tok, argv)
+		}
+	}
+	joined := strings.Join(argv, "\n")
+	if !strings.Contains(joined, "--append-system-prompt=- bullet list item") {
+		t.Fatalf("expected single-token --append-system-prompt= binding, got %v", argv)
+	}
+	if !strings.Contains(joined, "--add-dir=/safe/root") {
+		t.Fatalf("expected safe root in --add-dir=, got %v", argv)
+	}
+	if _, err := adapter.Start(context.Background(), harness.RunRequest{
+		Model: "--dangerously-skip-permissions",
+	}); err == nil {
+		t.Fatalf("expected ClaudeAdapter.Start to reject '-' prefixed Model")
+	}
+	if _, err := adapter.Start(context.Background(), harness.RunRequest{
+		HarnessRef: &badRef,
+	}); err == nil {
+		t.Fatalf("expected ClaudeAdapter.Start to reject '-' prefixed HarnessRef")
+	}
+	if _, err := adapter.Start(context.Background(), harness.RunRequest{
+		Boundary: harness.ExecutionBoundary{CWD: "-bad-cwd"},
+	}); err == nil {
+		t.Fatalf("expected ClaudeAdapter.Start to reject '-' prefixed CWD")
+	}
+
+	// FilterSubprocessEnv: overrides MUST NOT re-inject host secrets, sensitive suffixes, or secret value aliases.
+	env := harness.FilterSubprocessEnv(
+		[]string{
+			"PATH=/usr/bin",
+			"ELLO_API_TOKEN=secret_api_token_123456",
+			"ELLO_MASTER_KEY=secret_master_key_789012",
+			"LARK_CUSTOM_APP_SECRET=lark_secret_val",
+			"CUSTOM_SERVICE_PASSWORD=pw_secret_val",
+			"SAFE_ALIAS=secret_api_token_123456",
+		},
+		map[string]string{
+			"ELLO_API_TOKEN":  "reinjected_api_token",
+			"ELLO_MASTER_KEY": "reinjected_master_key",
+			"MY_CUSTOM_TOKEN": "reinjected_custom_token",
+			"OVERRIDE_ALIAS":  "secret_master_key_789012",
+			"SAFE_FLAG":       "ok_value",
+		},
+		map[string]struct{}{"ELLO_API_TOKEN": {}},
+	)
+	envStr := strings.Join(env, "\n")
+	for _, forbidden := range []string{
+		"ELLO_API_TOKEN",
+		"ELLO_MASTER_KEY",
+		"LARK_CUSTOM_APP_SECRET",
+		"CUSTOM_SERVICE_PASSWORD",
+		"MY_CUSTOM_TOKEN",
+		"SAFE_ALIAS",
+		"OVERRIDE_ALIAS",
+	} {
+		if strings.Contains(envStr, forbidden) {
+			t.Fatalf("FilterSubprocessEnv leaked forbidden variable %s in:\n%s", forbidden, envStr)
+		}
+	}
+	if !strings.Contains(envStr, "SAFE_FLAG=ok_value") || !strings.Contains(envStr, "PATH=/usr/bin") {
+		t.Fatalf("FilterSubprocessEnv dropped legitimate env vars:\n%s", envStr)
+	}
+}
+
+// TestCodexJSONRPCNullIDNotificationAndGuardedVersionProber verifies P1-4:
+// JSON-RPC `"id": null` is treated as a notification (not a server request)
+// and DefaultVersionProber executes through TreeGuard cleanly.
+func TestCodexJSONRPCNullIDNotificationAndGuardedVersionProber(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	adapter := harness.NewCodexAdapter(harness.CodexOptions{
+		Binary:        "codex",
+		CmdFactory:    helperCmdFactory("codex-null-id"),
+		VersionProber: harness.DefaultVersionProber(helperCmdFactory("version-mock")),
+	})
+	probe, err := adapter.Probe(ctx)
+	if err != nil || !probe.Installed || probe.CLIVersion == nil || *probe.CLIVersion != "2.3.4" {
+		t.Fatalf("DefaultVersionProber with TreeGuard failed: probe=%+v err=%v", probe, err)
+	}
+
+	h, err := adapter.Start(ctx, harness.RunRequest{
+		RunID:     "run_null_id",
+		SessionID: "sess_null_id",
+		Inputs:    []session.RunInputItem{{Text: "ping"}},
+		Boundary:  harness.ExecutionBoundary{CWD: t.TempDir()},
+	})
+	if err != nil {
+		t.Fatalf("Codex Start: %v", err)
+	}
+	out, err := h.Wait(ctx)
+	if err != nil || out.Status != session.RunStatusCompleted || out.AssistantText != "null-id-notification-ok" {
+		t.Fatalf("expected null-id notification routed cleanly, got out=%+v err=%v", out, err)
 	}
 }

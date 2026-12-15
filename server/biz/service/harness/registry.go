@@ -216,39 +216,39 @@ func (r *Registry) ProbeHarnesses(ctx context.Context, req ProbeRequest) (ListRe
 }
 
 // StartAgyAuthLogin implements HTTP-078 (`POST /v1/harnesses/agy/auth/login`).
-func (r *Registry) StartAgyAuthLogin(ctx context.Context) (AgyAuthStatus, error) {
+func (r *Registry) StartAgyAuthLogin(ctx context.Context, req ...AgyAuthLoginRequest) (AgyAuthFlowStatus, error) {
 	agy, err := r.requireAgy()
 	if err != nil {
-		return AgyAuthStatus{}, err
+		return AgyAuthFlowStatus{}, err
 	}
-	return agy.SignIn.Start(ctx)
+	return agy.SignIn.Start(ctx, req...)
 }
 
 // GetAgyAuthStatus implements HTTP-079 (`GET /v1/harnesses/agy/auth/status`).
-func (r *Registry) GetAgyAuthStatus(_ context.Context) (AgyAuthStatus, error) {
+func (r *Registry) GetAgyAuthStatus(_ context.Context) (AgyAuthStatusResponse, error) {
 	agy, err := r.requireAgy()
 	if err != nil {
-		return AgyAuthStatus{}, err
+		return AgyAuthStatusResponse{}, err
 	}
 	return agy.SignIn.Status(), nil
 }
 
 // CompleteAgyAuthLogin implements HTTP-080 (`POST /v1/harnesses/agy/auth/complete`).
-func (r *Registry) CompleteAgyAuthLogin(ctx context.Context, req AgyAuthCompleteRequest) (AgyAuthStatus, error) {
+func (r *Registry) CompleteAgyAuthLogin(ctx context.Context, req AgyAuthCompleteRequest) (AgyAuthFlowStatus, error) {
 	agy, err := r.requireAgy()
 	if err != nil {
-		return AgyAuthStatus{}, err
+		return AgyAuthFlowStatus{}, err
 	}
 	return agy.SignIn.Complete(ctx, req)
 }
 
 // CancelAgyAuthLogin implements HTTP-084 (`POST /v1/harnesses/agy/auth/cancel`).
-func (r *Registry) CancelAgyAuthLogin(ctx context.Context) (AgyAuthStatus, error) {
+func (r *Registry) CancelAgyAuthLogin(ctx context.Context, flowID ...string) (*AgyAuthFlowStatus, error) {
 	agy, err := r.requireAgy()
 	if err != nil {
-		return AgyAuthStatus{}, err
+		return nil, err
 	}
-	return agy.SignIn.Cancel(ctx)
+	return agy.SignIn.Cancel(ctx, flowID...)
 }
 
 // ResetAgyCircuitBreaker implements HTTP-081 (`POST /v1/harnesses/agy/circuit-breaker/reset`).

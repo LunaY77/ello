@@ -25,16 +25,17 @@ const (
 // managedProcess binds a started child *exec.Cmd with its OS-level
 // proc.TreeGuard (Windows Job Object / POSIX PGID) and stdio pipes.
 type managedProcess struct {
-	cmd    *exec.Cmd
-	guard  proc.TreeGuard
-	stdin  io.WriteCloser
-	stdout io.ReadCloser
-	stderr io.ReadCloser
-	pid    int
+	cmd      *exec.Cmd
+	guard    proc.TreeGuard
+	stdin    io.WriteCloser
+	stdout   io.ReadCloser
+	stderr   io.ReadCloser
+	pid      int
 
-	stdinMu sync.Mutex
-	closed  bool
-	stderrB *boundedBuffer
+	stdinMu  sync.Mutex
+	closed   bool
+	stderrB  *boundedBuffer
+	stderrWG sync.WaitGroup
 }
 
 type boundedBuffer struct {
@@ -74,6 +75,18 @@ func startManagedProcess(
 	args []string,
 	cwd string,
 	env []string,
+) (*managedProcess, error) {
+	return startManagedProcessWithMode(ctx, factory, binary, args, cwd, env, true)
+}
+
+func startManagedProcessWithMode(
+	ctx context.Context,
+	factory CommandFactory,
+	binary string,
+	args []string,
+	cwd string,
+	env []string,
+	drainStderr bool,
 ) (*managedProcess, error) {
 	guard, err := proc.NewTreeGuard()
 	if err != nil {
@@ -135,9 +148,13 @@ func startManagedProcess(
 		pid:     pid,
 		stderrB: newBoundedBuffer(maxStderrBufferBytes),
 	}
-	gopool.CtxGo(ctx, func() {
-		_, _ = io.Copy(mp.stderrB, stderr)
-	})
+	if drainStderr {
+		mp.stderrWG.Add(1)
+		gopool.CtxGo(ctx, func() {
+			defer mp.stderrWG.Done()
+			_, _ = io.Copy(mp.stderrB, stderr)
+		})
+	}
 	return mp, nil
 }
 
@@ -185,6 +202,7 @@ func (p *managedProcess) forceKill() error {
 }
 
 func (p *managedProcess) wait() (int, error) {
+	p.stderrWG.Wait()
 	err := p.cmd.Wait()
 	if p.guard != nil {
 		_ = p.guard.Close()
@@ -201,6 +219,55 @@ func (p *managedProcess) wait() (int, error) {
 
 func (p *managedProcess) stderrText() string {
 	return p.stderrB.String()
+}
+
+// runGuardedCommandOutput runs a short-lived CLI probe under proc.TreeGuard
+// with bounded stdout/stderr collection and strict pipe-sync before cmd.Wait().
+func runGuardedCommandOutput(
+	ctx context.Context,
+	factory CommandFactory,
+	binary string,
+	args []string,
+	env []string,
+	maxStdout int,
+	maxStderr int,
+) (stdoutBytes []byte, stderrBytes []byte, exitCode int, err error) {
+	mp, err := startManagedProcessWithMode(ctx, factory, binary, args, "", env, false)
+	if err != nil {
+		return nil, nil, -1, err
+	}
+	mp.closeStdin()
+
+	outBuf := newBoundedBuffer(maxStdout)
+	errBuf := newBoundedBuffer(maxStderr)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	gopool.CtxGo(ctx, func() {
+		defer wg.Done()
+		_, _ = io.Copy(outBuf, mp.stdout)
+	})
+	gopool.CtxGo(ctx, func() {
+		defer wg.Done()
+		_, _ = io.Copy(errBuf, mp.stderr)
+	})
+
+	doneWatch := make(chan struct{})
+	gopool.CtxGo(context.WithoutCancel(ctx), func() {
+		select {
+		case <-ctx.Done():
+			_ = mp.forceKill()
+		case <-doneWatch:
+		}
+	})
+
+	wg.Wait()
+	close(doneWatch)
+	code, waitErr := mp.wait()
+	if ctx.Err() != nil {
+		return []byte(outBuf.String()), []byte(errBuf.String()), code, ctx.Err()
+	}
+	return []byte(outBuf.String()), []byte(errBuf.String()), code, waitErr
 }
 
 // readNDJSONLines reads arbitrarily long UTF-8 newline-delimited JSON lines

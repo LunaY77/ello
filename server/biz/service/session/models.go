@@ -6,6 +6,20 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+
+	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+// ErrNoRecoverableRun is returned (HTTP 409 NO_RECOVERABLE_RUN) when
+// ResumeSession is invoked on an idle session with no failed/interrupted run,
+// no pending queue items, and no fallback_model.
+var ErrNoRecoverableRun = errno.New(
+	40926,
+	"NO_RECOVERABLE_RUN",
+	http.StatusConflict,
+	false,
+	"Session has no interrupted or failed run to resume.",
 )
 
 // HarnessID identifies one of the four canonical Ello execution harnesses.
@@ -304,7 +318,7 @@ type ListRequest struct {
 	SessionKind      Kind
 	IncludeEphemeral bool
 	IncludeArchived  bool
-	IncludeHome      bool
+	IncludeHome      *bool
 	UnreadOnly       bool
 	Query            string
 	Cursor           string

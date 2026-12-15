@@ -357,6 +357,26 @@ func (s *RunScheduler) spawnManagedRunLocked(
 	runID string,
 	dispatchID *string,
 ) error {
+	return s.spawnManagedRunWithHandoffLocked(ctx, sessRow, inputs, triggerKind, priority, runID, dispatchID, "")
+}
+
+func (s *RunScheduler) spawnManagedRunWithHandoffLocked(
+	ctx context.Context,
+	sessRow *model.Session,
+	inputs []RunInputItem,
+	triggerKind string,
+	priority int64,
+	runID string,
+	dispatchID *string,
+	handoffContext string,
+) error {
+	freshSess, switchHandoff, err := s.applyPendingHarnessSwitch(ctx, sessRow, runID)
+	if err != nil {
+		return err
+	}
+	sessRow = freshSess
+	mergedHandoff := joinNonEmpty("\n\n", switchHandoff, handoffContext)
+
 	now := s.db.NowISO()
 	runRow := &model.Run{
 		ID:          runID,
@@ -369,7 +389,7 @@ func (s *RunScheduler) spawnManagedRunLocked(
 		CreatedAt:   now,
 		DispatchID:  cloneStringPtr(dispatchID),
 	}
-	err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		if cErr := tx.Run.WithContext(ctx).Create(runRow); cErr != nil {
 			return nil, fmt.Errorf("insert run %q: %w", runID, cErr)
 		}
@@ -406,9 +426,239 @@ func (s *RunScheduler) spawnManagedRunLocked(
 
 	sessCopy := *sessRow
 	gopool.CtxGo(runCtx, func() {
-		s.executeRun(runCtx, &sessCopy, active, inputs, triggerKind, priority)
+		s.executeRun(runCtx, &sessCopy, active, inputs, triggerKind, priority, mergedHandoff)
 	})
 	return nil
+}
+
+func joinNonEmpty(sep string, parts ...string) string {
+	kept := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			kept = append(kept, trimmed)
+		}
+	}
+	return strings.Join(kept, sep)
+}
+
+func (s *RunScheduler) applyPendingHarnessSwitch(
+	ctx context.Context,
+	sessRow *model.Session,
+	currentRunID string,
+) (*model.Session, string, error) {
+	live, err := s.requireSession(ctx, sessRow.ID)
+	if err != nil {
+		return sessRow, "", err
+	}
+	if live.PendingHarnessSwitch == nil || strings.TrimSpace(*live.PendingHarnessSwitch) == "" {
+		return live, "", nil
+	}
+	prevHarness := live.HarnessID
+	targetHarness := strings.TrimSpace(*live.PendingHarnessSwitch)
+	if targetHarness == prevHarness {
+		updated, cErr := s.clearNoopPendingSwitch(ctx, live)
+		return updated, "", cErr
+	}
+
+	preNodes, preRecs := s.loadPreTurnActiveRecords(ctx, live.ID, currentRunID)
+	headNodeID := live.ActiveHeadNodeID
+	if len(preNodes) > 0 {
+		nid := preNodes[len(preNodes)-1].NodeID
+		headNodeID = &nid
+	}
+	targetRef, handoffMD, syncMode := s.buildHarnessSwitchPlan(ctx, live, prevHarness, targetHarness, preNodes, preRecs, headNodeID)
+
+	updated, err := s.commitPendingHarnessSwitchTx(ctx, live.ID, prevHarness, targetHarness, targetRef, headNodeID)
+	if err != nil {
+		return live, "", err
+	}
+	if s.journal != nil {
+		_, _ = s.journal.AppendNotice(ctx, live.ID, "harness.epoch",
+			fmt.Sprintf("Switched harness from %s to %s for new turn.", prevHarness, targetHarness),
+			map[string]any{
+				"from_harness":      prevHarness,
+				"to_harness":        targetHarness,
+				"sync_mode":         syncMode,
+				"reused_native_ref": targetRef != nil,
+			}, nil)
+	}
+	return updated, handoffMD, nil
+}
+
+func (s *RunScheduler) clearNoopPendingSwitch(ctx context.Context, live *model.Session) (*model.Session, error) {
+	now := s.db.NowISO()
+	err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		cur, lErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(live.ID)).First()
+		if lErr != nil {
+			return nil, lErr
+		}
+		newRev := cur.Revision + 1
+		if _, uErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(live.ID)).Updates(map[string]any{
+			"pending_harness_switch": nil,
+			"revision":               newRev,
+			"updated_at":             now,
+		}); uErr != nil {
+			return nil, uErr
+		}
+		return []dal.OutboxEvent{{
+			Entity:   "session",
+			Action:   dal.ChangeActionUpdated,
+			EntityID: cur.ID,
+			Scope:    map[string]any{"bot_id": cur.BotID, "session_id": cur.ID},
+			Revision: &newRev,
+			Patch:    map[string]any{"pending_harness_switch": nil},
+		}}, nil
+	})
+	if err != nil {
+		return live, err
+	}
+	return s.requireSession(ctx, live.ID)
+}
+
+func (s *RunScheduler) loadPreTurnActiveRecords(
+	ctx context.Context,
+	sessionID string,
+	currentRunID string,
+) ([]*model.SessionNode, []*journal.Record) {
+	if s.journal == nil {
+		return nil, nil
+	}
+	nodes, recs, err := s.journal.ReadActiveRecords(ctx, sessionID)
+	if err != nil || len(nodes) == 0 {
+		return nil, nil
+	}
+	end := len(nodes)
+	for end > 0 && currentRunID != "" && nodes[end-1].RunID != nil && *nodes[end-1].RunID == currentRunID {
+		end--
+	}
+	if end < len(recs) {
+		return nodes[:end], recs[:end]
+	}
+	return nodes[:end], recs
+}
+
+func (s *RunScheduler) buildHarnessSwitchPlan(
+	ctx context.Context,
+	live *model.Session,
+	prevHarness, targetHarness string,
+	preNodes []*model.SessionNode,
+	preRecs []*journal.Record,
+	headNodeID *string,
+) (nativeRef *string, handoffMD string, syncMode string) {
+	sht := s.db.ReaderQuery.SessionHarnessThread
+	targetThread, err := sht.WithContext(ctx).
+		Where(sht.SessionID.Eq(live.ID), sht.HarnessID.Eq(targetHarness)).
+		First()
+	if err == nil && targetThread != nil && strings.TrimSpace(targetThread.NativeRef) != "" && targetThread.SyncedUpToNodeID != nil {
+		anchor := *targetThread.SyncedUpToNodeID
+		for i, n := range preNodes {
+			if n.NodeID == anchor {
+				deltaRecs := []*journal.Record{}
+				if i+1 < len(preRecs) {
+					deltaRecs = preRecs[i+1:]
+				}
+				ref := strings.TrimSpace(targetThread.NativeRef)
+				md := CompileHandoffPack(HandoffPackInput{
+					Strategy:        HandoffRecentTurns,
+					SourceSessionID: live.ID,
+					ForkedAtNodeID:  headNodeID,
+					Note:            fmt.Sprintf("Harness switched from %s to %s (delta sync).", prevHarness, targetHarness),
+					Records:         deltaRecs,
+				})
+				return &ref, md, "delta"
+			}
+		}
+	}
+	md := CompileHandoffPack(HandoffPackInput{
+		Strategy:        HandoffRecentTurns,
+		SourceSessionID: live.ID,
+		ForkedAtNodeID:  headNodeID,
+		Note:            fmt.Sprintf("Harness switched from %s to %s.", prevHarness, targetHarness),
+		Records:         preRecs,
+	})
+	return nil, md, "full_new"
+}
+
+func (s *RunScheduler) commitPendingHarnessSwitchTx(
+	ctx context.Context,
+	sessionID, prevHarness, targetHarness string,
+	targetRef, headNodeID *string,
+) (*model.Session, error) {
+	now := s.db.NowISO()
+	err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		live, lErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessionID)).First()
+		if lErr != nil {
+			return nil, lErr
+		}
+		if live.PendingHarnessSwitch == nil || strings.TrimSpace(*live.PendingHarnessSwitch) != targetHarness {
+			return nil, nil
+		}
+		if live.HarnessRef != nil && strings.TrimSpace(*live.HarnessRef) != "" && live.HarnessRefStale == 0 {
+			if uErr := upsertSessionHarnessThreadTx(ctx, tx, live.ID, prevHarness, strings.TrimSpace(*live.HarnessRef), headNodeID, now); uErr != nil {
+				return nil, uErr
+			}
+		}
+		newRev := live.Revision + 1
+		if _, uErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessionID)).Updates(map[string]any{
+			"harness_id":             targetHarness,
+			"harness_ref":            targetRef,
+			"harness_ref_stale":      int64(0),
+			"pending_harness_switch": nil,
+			"revision":               newRev,
+			"updated_at":             now,
+		}); uErr != nil {
+			return nil, fmt.Errorf("commit harness switch for session %q: %w", sessionID, uErr)
+		}
+		return []dal.OutboxEvent{{
+			Entity:   "session",
+			Action:   dal.ChangeActionUpdated,
+			EntityID: live.ID,
+			Scope:    map[string]any{"bot_id": live.BotID, "session_id": live.ID},
+			Revision: &newRev,
+			Patch: map[string]any{
+				"harness_id":             targetHarness,
+				"harness_ref":            targetRef,
+				"pending_harness_switch": nil,
+			},
+		}}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.requireSession(ctx, sessionID)
+}
+
+func upsertSessionHarnessThreadTx(
+	ctx context.Context,
+	tx *query.Query,
+	sessionID, harnessID, nativeRef string,
+	syncedUpTo *string,
+	now string,
+) error {
+	sht := tx.SessionHarnessThread
+	existing, err := sht.WithContext(ctx).
+		Where(sht.SessionID.Eq(sessionID), sht.HarnessID.Eq(harnessID)).
+		First()
+	if err == nil && existing != nil {
+		_, uErr := sht.WithContext(ctx).
+			Where(sht.SessionID.Eq(sessionID), sht.HarnessID.Eq(harnessID)).
+			Updates(map[string]any{
+				"native_ref":          nativeRef,
+				"synced_up_to_node_id": syncedUpTo,
+				"updated_at":          now,
+			})
+		return uErr
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	return sht.WithContext(ctx).Create(&model.SessionHarnessThread{
+		SessionID:        sessionID,
+		HarnessID:        harnessID,
+		NativeRef:        nativeRef,
+		SyncedUpToNodeID: cloneStringPtr(syncedUpTo),
+		UpdatedAt:        now,
+	})
 }
 
 func (s *RunScheduler) executeRun(
@@ -418,6 +668,7 @@ func (s *RunScheduler) executeRun(
 	inputs []RunInputItem,
 	triggerKind string,
 	priority int64,
+	handoffMarkdown string,
 ) {
 	defer s.finalizeActiveRun(ctx, active)
 
@@ -439,7 +690,7 @@ func (s *RunScheduler) executeRun(
 	}
 	s.publishRunState(sessRow.ID, active.harnessID, active.runID, RunStatusRunning)
 
-	outcome := s.invokeRunner(ctx, sessRow, active, inputs)
+	outcome := s.invokeRunner(ctx, sessRow, active, inputs, handoffMarkdown)
 	s.persistTerminalOutcome(persistCtx, sessRow, active, outcome)
 }
 
@@ -448,6 +699,7 @@ func (s *RunScheduler) invokeRunner(
 	sessRow *model.Session,
 	active *activeRunState,
 	inputs []RunInputItem,
+	handoffMarkdown string,
 ) RunOutcome {
 	if s.runner == nil {
 		return RunOutcome{
@@ -455,7 +707,7 @@ func (s *RunScheduler) invokeRunner(
 			AssistantText: "",
 		}
 	}
-	req := s.buildRunExecRequest(ctx, sessRow, active, inputs)
+	req := s.buildRunExecRequest(ctx, sessRow, active, inputs, handoffMarkdown)
 	handle, err := s.runner.StartRun(ctx, req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -497,6 +749,7 @@ func (s *RunScheduler) buildRunExecRequest(
 	sessRow *model.Session,
 	active *activeRunState,
 	inputs []RunInputItem,
+	handoffMarkdown string,
 ) RunExecRequest {
 	var botRow *model.Bot
 	if b, err := s.db.ReaderQuery.Bot.WithContext(ctx).Where(s.db.ReaderQuery.Bot.ID.Eq(sessRow.BotID)).First(); err == nil {
@@ -518,18 +771,19 @@ func (s *RunScheduler) buildRunExecRequest(
 		harnessRef = cloneStringPtr(sessRow.HarnessRef)
 	}
 	return RunExecRequest{
-		RunID:          active.runID,
-		SessionID:      sessRow.ID,
-		BotID:          sessRow.BotID,
-		HarnessID:      active.harnessID,
-		HarnessRef:     harnessRef,
-		Model:          modelName,
-		Effort:         eff.Effort,
-		Fast:           eff.Fast,
-		PermissionMode: eff.PermissionMode,
-		CWD:            cwd,
-		Inputs:         inputs,
-		EventBus:       s.bus,
+		RunID:           active.runID,
+		SessionID:       sessRow.ID,
+		BotID:           sessRow.BotID,
+		HarnessID:       active.harnessID,
+		HarnessRef:      harnessRef,
+		Model:           modelName,
+		Effort:          eff.Effort,
+		Fast:            eff.Fast,
+		PermissionMode:  eff.PermissionMode,
+		CWD:             cwd,
+		HandoffMarkdown: handoffMarkdown,
+		Inputs:          inputs,
+		EventBus:        s.bus,
 	}
 }
 
@@ -664,14 +918,22 @@ func (s *RunScheduler) drainNextQueuedItem(ctx context.Context, sessionID string
 		return
 	}
 	rq := s.db.ReaderQuery.RunQueueItem
-	nextRow, err := rq.WithContext(ctx).
+	rows, err := rq.WithContext(ctx).
 		Where(rq.SessionID.Eq(sessionID), rq.Status.Eq(string(QueueStatusQueued))).
 		Order(rq.Position.Asc(), rq.CreatedAt.Asc()).
-		First()
+		Find()
 	if err != nil {
 		return
 	}
-	if nextRow.NotBeforeAt != nil && *nextRow.NotBeforeAt > s.db.NowISO() {
+	now := s.db.NowISO()
+	var nextRow *model.RunQueueItem
+	for _, row := range rows {
+		if row.NotBeforeAt == nil || *row.NotBeforeAt <= now {
+			nextRow = row
+			break
+		}
+	}
+	if nextRow == nil {
 		return
 	}
 	consumed, runID, err := s.consumeQueuedItemLocked(ctx, sessRow, nextRow)

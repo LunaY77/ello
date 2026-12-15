@@ -252,6 +252,47 @@ func TestSessionCRUDAndPagination(t *testing.T) {
 		t.Fatalf("expected InvalidCursor, got %v", err)
 	}
 
+	// P1-3 #5: ListSessions includes home sessions by default (IncludeHome == nil),
+	// and hides them only when IncludeHome is explicitly false.
+	homeSess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botA, SessionKind: session.KindHome, HarnessID: harnessPtr(session.HarnessClaude), Title: "Home Session",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession home: %v", err)
+	}
+	defaultList, err := fx.svc.ListSessions(ctx, session.ListRequest{BotID: fx.botA, Limit: 20})
+	if err != nil {
+		t.Fatalf("ListSessions default: %v", err)
+	}
+	foundHome := false
+	for _, it := range defaultList.Items {
+		if it.ID == homeSess.ID {
+			foundHome = true
+		}
+	}
+	if !foundHome {
+		t.Fatalf("expected default ListSessions to include home session %s", homeSess.ID)
+	}
+	noHomeList, err := fx.svc.ListSessions(ctx, session.ListRequest{BotID: fx.botA, IncludeHome: boolPtr(false), Limit: 20})
+	if err != nil {
+		t.Fatalf("ListSessions IncludeHome=false: %v", err)
+	}
+	for _, it := range noHomeList.Items {
+		if it.ID == homeSess.ID {
+			t.Fatalf("expected IncludeHome=false to exclude home session %s", homeSess.ID)
+		}
+	}
+
+	// P1-2 presenter: BuildCLIResumeCommand must reject '-' option injection.
+	badRef := "--dangerously-skip-permissions"
+	if cmd := session.BuildCLIResumeCommand(string(session.HarnessClaude), &badRef, false); cmd != nil {
+		t.Fatalf("expected nil resume command for '-' prefixed harness_ref, got %q", *cmd)
+	}
+	goodRef := "sess_abc_123"
+	if cmd := session.BuildCLIResumeCommand(string(session.HarnessClaude), &goodRef, false); cmd == nil || *cmd != "claude --resume=sess_abc_123" {
+		t.Fatalf("unexpected safe Claude resume command: %v", cmd)
+	}
+
 	// Verify change_events outbox persisted session events.
 	var evCount int64
 	if err := fx.db.ReaderDB.Model(&model.ChangeEvent{}).Where("entity = ? AND entity_id = ?", "session", created.ID).Count(&evCount).Error; err != nil {
@@ -287,7 +328,7 @@ func TestSessionRecordsPaginationAndActiveFilter(t *testing.T) {
 	appendTurn(t, fx, sess.ID, "user", "second prompt", false)
 	appendTurn(t, fx, sess.ID, "assistant", "second answer", false)
 
-	// HTTP-131: Paginated random ReadAt via ListRecords (seq 0 is session.created, then n1..n4).
+	// HTTP-131: Paginated random ReadAt via ListRecords (branch=active MUST exclude seq=0 session.created).
 	p1, err := fx.svc.ListRecords(ctx, sess.ID, session.RecordsRequest{Limit: 3, Branch: session.RecordBranchActive})
 	if err != nil {
 		t.Fatalf("ListRecords p1: %v", err)
@@ -295,18 +336,21 @@ func TestSessionRecordsPaginationAndActiveFilter(t *testing.T) {
 	if len(p1.Items) != 3 || !p1.HasMore || p1.NextCursor == nil {
 		t.Fatalf("unexpected records p1: len=%d hasMore=%v next=%v", len(p1.Items), p1.HasMore, p1.NextCursor)
 	}
-	if p1.Items[1].NodeID != n1.NodeID || p1.Items[2].NodeID != n2.NodeID {
-		t.Fatalf("unexpected p1 nodes: %s, %s", p1.Items[1].NodeID, p1.Items[2].NodeID)
+	if p1.Items[0].Kind == "session.created" || p1.Items[0].Seq == 0 {
+		t.Fatalf("branch=active leaked seq=0 session.created metadata row: %+v", p1.Items[0])
 	}
-	if !p1.Items[1].HasFileChangesAfter {
+	if p1.Items[0].NodeID != n1.NodeID || p1.Items[1].NodeID != n2.NodeID {
+		t.Fatalf("unexpected p1 nodes: %s, %s", p1.Items[0].NodeID, p1.Items[1].NodeID)
+	}
+	if !p1.Items[0].HasFileChangesAfter {
 		t.Fatalf("expected n1.HasFileChangesAfter=true because n2 has file changes")
 	}
 	p2, err := fx.svc.ListRecords(ctx, sess.ID, session.RecordsRequest{Limit: 3, Cursor: *p1.NextCursor, Branch: session.RecordBranchActive})
 	if err != nil {
 		t.Fatalf("ListRecords p2: %v", err)
 	}
-	if len(p2.Items) != 2 {
-		t.Fatalf("expected 2 remaining items on page 2, got %d", len(p2.Items))
+	if len(p2.Items) != 1 {
+		t.Fatalf("expected 1 remaining item on page 2, got %d", len(p2.Items))
 	}
 
 	if _, err := fx.svc.ListRecords(ctx, sess.ID, session.RecordsRequest{Cursor: "invalid-seq-cursor"}); !errors.Is(err, errno.InvalidCursor) {
@@ -467,13 +511,13 @@ func TestSessionRewindAndRestore(t *testing.T) {
 	if rewound.NewHeadNodeID == nil || *rewound.NewHeadNodeID != n2.NodeID {
 		t.Fatalf("expected new head %s, got %v", n2.NodeID, rewound.NewHeadNodeID)
 	}
-	// Active view should now contain session.created + n1 + n2 (3 nodes).
+	// Active view should now contain n1 + n2 (2 nodes, excluding seq=0 session.created).
 	activeRecs, err := fx.svc.ListRecords(ctx, sess.ID, session.RecordsRequest{Limit: 10, Branch: session.RecordBranchActive})
 	if err != nil {
 		t.Fatalf("ListRecords active after rewind: %v", err)
 	}
-	if len(activeRecs.Items) != 3 || activeRecs.Items[1].NodeID != n1.NodeID {
-		t.Fatalf("expected 3 active items (created+n1+n2) after rewind, got %d", len(activeRecs.Items))
+	if len(activeRecs.Items) != 2 || activeRecs.Items[0].NodeID != n1.NodeID || activeRecs.Items[1].NodeID != n2.NodeID {
+		t.Fatalf("expected 2 active items (n1+n2) after rewind, got %d", len(activeRecs.Items))
 	}
 
 	// HTTP-141: Atomic RestoreSession using rewind_id + reject double restore.

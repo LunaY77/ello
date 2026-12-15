@@ -113,22 +113,33 @@ func TestVisualsHTMLAndImageSecurityDefenses(t *testing.T) {
 		t.Fatalf("expected VisualUnsupportedMedia for fake.png, got %v", err)
 	}
 
-	// Reject extended prefixes, drive-relative, root-relative, ADS, reserved names, outside paths.
+	// Reject extended prefixes (including mixed slashes & NT \??\), UNC paths,
+	// drive-relative, root-relative, ADS, reserved names (with space before dot), outside paths.
 	badImagePaths := []string{
 		`\\?\C:\Windows\System32\drivers\etc\hosts`,
 		`\\.\PhysicalDrive0`,
+		`\\./PhysicalDrive0`,
+		`\\?/C:/Windows/win.ini`,
+		`\??\C:\Windows\win.ini`,
+		`\\evil-host\share\chart.png`,
+		`//evil-host/share/chart.png`,
 		`C:relative.png`,
 		`/root-relative.png`,
 		`chart.png::$DATA`,
 		`chart.png:stream`,
 		`chart.png.`,
 		`CON.png`,
+		`CON .txt`,
+		`CON .png`,
+		`NUL   .png`,
+		`AUX .jpg`,
 		`../../outside.png`,
 		`file:///etc/passwd`,
 	}
 	for _, p := range badImagePaths {
-		if _, err := fx.svc.GetSessionVisualImage(ctx, sess.ID, p); err == nil {
-			t.Fatalf("expected rejection for dangerous image path %q", p)
+		_, err := fx.svc.GetSessionVisualImage(ctx, sess.ID, p)
+		if !errors.Is(err, errno.WorkbenchPathForbidden) {
+			t.Fatalf("expected 403 WORKBENCH_PATH_FORBIDDEN for dangerous image path %q, got %v", p, err)
 		}
 	}
 }

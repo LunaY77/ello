@@ -135,8 +135,48 @@ func (a *ClaudeAdapter) Probe(ctx context.Context) (ProbeResult, error) {
 	}, nil
 }
 
+// ValidateClaudeRunRequest rejects CLI option injection (`-`-prefixed values)
+// and NUL bytes on Claude CLI flag arguments before process launch.
+func ValidateClaudeRunRequest(req RunRequest) error {
+	if err := validateCLIFlagValue("model", req.Model); err != nil {
+		return err
+	}
+	if req.HarnessRef != nil {
+		if err := validateCLIFlagValue("resume_id", *req.HarnessRef); err != nil {
+			return err
+		}
+	}
+	if err := validateCLIFlagValue("cwd", req.Boundary.CWD); err != nil {
+		return err
+	}
+	for _, root := range req.Boundary.Roots {
+		if err := validateCLIFlagValue("add_dir", root); err != nil {
+			return err
+		}
+	}
+	if strings.ContainsRune(req.SystemPrompt, '\x00') {
+		return errno.InvalidRequest.WithMessage("Claude system prompt must not contain NUL bytes.")
+	}
+	return nil
+}
+
+func validateCLIFlagValue(field, raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	if strings.ContainsRune(trimmed, '\x00') {
+		return errno.InvalidRequest.WithMessage(fmt.Sprintf("Claude CLI %s must not contain NUL bytes.", field))
+	}
+	if strings.HasPrefix(trimmed, "-") {
+		return errno.InvalidRequest.WithMessage(fmt.Sprintf("Claude CLI %s must not start with '-': %q", field, trimmed))
+	}
+	return nil
+}
+
 // BuildArgv constructs the `claude -p --input-format stream-json --output-format stream-json`
-// argument slice (never passing `--restricted`).
+// argument slice (never passing `--restricted`) using `--flag=value` binding
+// and rejecting `-`-prefixed values on option arguments to prevent CLI flag injection.
 func (a *ClaudeAdapter) BuildArgv(req RunRequest) []string {
 	argv := []string{
 		"-p",
@@ -148,24 +188,28 @@ func (a *ClaudeAdapter) BuildArgv(req RunRequest) []string {
 		"--forward-subagent-text",
 	}
 	argv = append(argv, ClaudePermissionFlags(req.PermissionMode)...)
-	if req.Model != "" {
-		argv = append(argv, "--model", req.Model)
+	if model := strings.TrimSpace(req.Model); model != "" && !strings.HasPrefix(model, "-") && !strings.ContainsRune(model, '\x00') {
+		argv = append(argv, "--model="+model)
 	}
 	if _, ok := claudeEfforts[req.Effort]; ok {
-		argv = append(argv, "--effort", req.Effort)
+		argv = append(argv, "--effort="+req.Effort)
 	}
-	if req.HarnessRef != nil && strings.TrimSpace(*req.HarnessRef) != "" {
-		argv = append(argv, "--resume", strings.TrimSpace(*req.HarnessRef))
+	if req.HarnessRef != nil {
+		if ref := strings.TrimSpace(*req.HarnessRef); ref != "" && !strings.HasPrefix(ref, "-") && !strings.ContainsRune(ref, '\x00') {
+			argv = append(argv, "--resume="+ref)
+		}
 	}
 	if req.PromptSuggestions {
-		argv = append(argv, "--prompt-suggestions", "true")
+		argv = append(argv, "--prompt-suggestions=true")
 	}
-	if sp := strings.TrimSpace(req.SystemPrompt); sp != "" {
-		argv = append(argv, "--append-system-prompt", sp)
+	if sp := strings.TrimSpace(req.SystemPrompt); sp != "" && !strings.ContainsRune(sp, '\x00') {
+		// Single-token `--flag=value` ensures Markdown bullets (`- item`) are never parsed as flags.
+		argv = append(argv, "--append-system-prompt="+sp)
 	}
 	for _, root := range req.Boundary.Roots {
-		if root != "" && root != req.Boundary.CWD {
-			argv = append(argv, "--add-dir", root)
+		r := strings.TrimSpace(root)
+		if r != "" && r != req.Boundary.CWD && !strings.HasPrefix(r, "-") && !strings.ContainsRune(r, '\x00') {
+			argv = append(argv, "--add-dir="+r)
 		}
 	}
 	argv = append(argv, buildClaudeToolsFlags(req.ToolsPolicy)...)
@@ -195,6 +239,9 @@ func buildClaudeToolsFlags(tp ToolsPolicy) []string {
 // the initial stream-json user frame, and begins asynchronous event streaming
 // via gopool.CtxGo.
 func (a *ClaudeAdapter) Start(ctx context.Context, req RunRequest) (RunHandle, error) {
+	if err := ValidateClaudeRunRequest(req); err != nil {
+		return nil, err
+	}
 	req.HarnessID = session.HarnessClaude
 	redactor := defaultRedactor(req.Redactor)
 	if req.Redactor == nil {

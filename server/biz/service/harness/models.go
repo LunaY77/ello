@@ -305,28 +305,104 @@ func (b *PermissionApprovalBridge) Decide(ctx context.Context, req ApprovalReque
 	}
 }
 
-// FilterSubprocessEnv returns a sanitized environment slice stripping
-// DefaultDeniedEnvNames while applying explicit overrides.
+// NeverOverrideEnvNames lists host master credentials that must NEVER be
+// injected into external harness subprocesses via overrides or extraPass.
+var NeverOverrideEnvNames = map[string]struct{}{
+	"ELLO_API_TOKEN":            {},
+	"ELLO_AUTH_TOKEN":           {},
+	"ELLO_SERVER_TOKEN":         {},
+	"ELLO_TOKEN":                {},
+	"ELLO_BRIDGE_TOKEN":         {},
+	"ELLO_SECRET":               {},
+	"ELLO_SECRET_KEY":           {},
+	"ELLO_ENCRYPTION_KEY":       {},
+	"ELLO_MASTER_KEY":           {},
+	"ELLO_KEYRING_SECRET":       {},
+	"ELLO_STREAM_TICKET_SECRET": {},
+	"LANGFUSE_PUBLIC_KEY":       {},
+	"LANGFUSE_SECRET_KEY":       {},
+}
+
+var deniedEnvSuffixes = []string{
+	"_APP_SECRET",
+	"_ENCRYPT_KEY",
+	"_VERIFICATION_TOKEN",
+	"_TENANT_ACCESS_TOKEN",
+	"_TOKEN",
+	"_SECRET",
+	"_KEY",
+	"_PASSWORD",
+}
+
+const minBlockedSecretValueLen = 6
+
+func isDeniedEnvName(upper string) bool {
+	if _, denied := DefaultDeniedEnvNames[upper]; denied {
+		return true
+	}
+	if _, protected := NeverOverrideEnvNames[upper]; protected {
+		return true
+	}
+	for _, suffix := range deniedEnvSuffixes {
+		if strings.HasSuffix(upper, suffix) {
+			return true
+		}
+	}
+	return strings.HasPrefix(upper, "ELLO_") && strings.HasSuffix(upper, "_APP_ID")
+}
+
+func isEnvKeyBlocked(upper string, extraPass map[string]struct{}) bool {
+	if _, protected := NeverOverrideEnvNames[upper]; protected {
+		return true
+	}
+	if !isDeniedEnvName(upper) {
+		return false
+	}
+	_, allowed := extraPass[upper]
+	return !allowed
+}
+
+// FilterSubprocessEnv merges base and overrides, then uniformly enforces the
+// host credential denylist (exact names, sensitive suffixes, never-override
+// master keys, and secret-value alias fingerprinting) so overrides can never
+// re-inject host secrets into external subprocesses.
 func FilterSubprocessEnv(base []string, overrides map[string]string, extraPass map[string]struct{}) []string {
-	merged := make(map[string]string, len(base)+len(overrides))
+	blockedValues := make(map[string]struct{})
+	candidates := make(map[string]string, len(base)+len(overrides))
+	keyByUpper := make(map[string]string, len(base)+len(overrides))
+
 	for _, kv := range base {
 		k, v, ok := strings.Cut(kv, "=")
 		if !ok {
 			continue
 		}
 		upper := strings.ToUpper(k)
-		if _, denied := DefaultDeniedEnvNames[upper]; denied {
-			if _, allowed := extraPass[upper]; !allowed {
+		if isEnvKeyBlocked(upper, extraPass) && len(v) >= minBlockedSecretValueLen {
+			blockedValues[v] = struct{}{}
+		}
+		candidates[k] = v
+		keyByUpper[upper] = k
+	}
+	for k, v := range overrides {
+		upper := strings.ToUpper(k)
+		if prevKey, exists := keyByUpper[upper]; exists && prevKey != k {
+			delete(candidates, prevKey)
+		}
+		candidates[k] = v
+		keyByUpper[upper] = k
+	}
+
+	out := make([]string, 0, len(candidates))
+	for k, v := range candidates {
+		upper := strings.ToUpper(k)
+		if isEnvKeyBlocked(upper, extraPass) {
+			continue
+		}
+		if len(v) >= minBlockedSecretValueLen {
+			if _, leaked := blockedValues[v]; leaked {
 				continue
 			}
 		}
-		merged[k] = v
-	}
-	for k, v := range overrides {
-		merged[k] = v
-	}
-	out := make([]string, 0, len(merged))
-	for k, v := range merged {
 		out = append(out, k+"="+v)
 	}
 	return out
@@ -354,8 +430,8 @@ func RenderRunInputs(inputs []session.RunInputItem) string {
 	return strings.Join(chunks, "\n\n")
 }
 
-// DefaultVersionProber runs `<binary> --version` with a short timeout using
-// cmdFactory (or exec.CommandContext when nil).
+// DefaultVersionProber runs `<binary> --version` with a short timeout under
+// proc.TreeGuard using cmdFactory (or exec.CommandContext when nil).
 func DefaultVersionProber(cmdFactory CommandFactory) VersionProber {
 	return func(ctx context.Context, binary string) (bool, string) {
 		if _, err := exec.LookPath(binary); err != nil && cmdFactory == nil {
@@ -363,17 +439,17 @@ func DefaultVersionProber(cmdFactory CommandFactory) VersionProber {
 		}
 		probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		var cmd *exec.Cmd
-		if cmdFactory != nil {
-			cmd = cmdFactory(probeCtx, binary, "--version")
-		} else {
-			cmd = exec.CommandContext(probeCtx, binary, "--version")
-		}
-		out, err := cmd.CombinedOutput()
+		stdout, stderr, _, err := runGuardedCommandOutput(
+			probeCtx, cmdFactory, binary, []string{"--version"}, nil, 16*1024, 16*1024,
+		)
 		if err != nil {
 			return false, ""
 		}
-		return true, parseSemverToken(string(out))
+		combined := strings.TrimSpace(string(stdout))
+		if combined == "" {
+			combined = strings.TrimSpace(string(stderr))
+		}
+		return true, parseSemverToken(combined)
 	}
 }
 

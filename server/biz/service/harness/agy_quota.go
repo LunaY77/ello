@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -21,103 +22,294 @@ const (
 	defaultQuotaStaleAfter  = 30 * time.Minute
 	defaultQuotaBackoffBase = 30 * time.Second
 	defaultQuotaBackoffMax  = 15 * time.Minute
+	agyUsageTimeout         = 30 * time.Second
+	agyUsageMaxStdoutBytes  = 512 * 1024
+	agyUsageMaxStderrBytes  = 64 * 1024
 )
 
-// AgyQuotaBucket describes one provider model-family quota bucket.
+// AgyQuotaWindow enumerates quota reset windows aligned with OpenAPI `AgyQuotaWindow`.
+type AgyQuotaWindow string
+
+// Canonical AgyQuotaWindow values.
+const (
+	AgyQuotaWindow5h      AgyQuotaWindow = "5h"
+	AgyQuotaWindowWeekly  AgyQuotaWindow = "weekly"
+	AgyQuotaWindowUnknown AgyQuotaWindow = "unknown"
+)
+
+// AgyQuotaStatus enumerates AGY quota poll states aligned with OpenAPI `AgyQuotaStatus`.
+type AgyQuotaStatus string
+
+// Canonical AgyQuotaStatus values.
+const (
+	AgyQuotaStatusOK                 AgyQuotaStatus = "ok"
+	AgyQuotaStatusMissingCredentials AgyQuotaStatus = "missing_credentials"
+	AgyQuotaStatusNoSubscription     AgyQuotaStatus = "no_subscription"
+	AgyQuotaStatusRateLimited        AgyQuotaStatus = "rate_limited"
+	AgyQuotaStatusUnavailable        AgyQuotaStatus = "unavailable"
+	AgyQuotaStatusError              AgyQuotaStatus = "error"
+)
+
+var (
+	agyLimitRemainingSuffix = regexp.MustCompile(`(?i)\s*limit\s+remaining\s*$`)
+	agyWindowMinutesMap     = map[AgyQuotaWindow]int{
+		AgyQuotaWindow5h:      300,
+		AgyQuotaWindowWeekly:  10080,
+		AgyQuotaWindowUnknown: 0,
+	}
+)
+
+// AgyQuotaBucket describes one Antigravity model-pool quota bucket aligned 1:1
+// with OpenAPI `AgyQuotaBucket`.
 type AgyQuotaBucket struct {
-	GroupKey          string  `json:"group_key"`
-	Label             string  `json:"label"`
-	RemainingFraction float64 `json:"remaining_fraction"`
-	ResetAt           *string `json:"reset_at,omitempty"`
+	ID                string         `json:"id"`
+	Group             string         `json:"group"`
+	Label             string         `json:"label"`
+	Window            AgyQuotaWindow `json:"window"`
+	WindowMinutes     int            `json:"window_minutes"`
+	RemainingFraction float64        `json:"remaining_fraction"`
+	UsedPercent       int            `json:"used_percent"`
+	ResetsAt          *string        `json:"resets_at"`
 }
 
-// AgyQuotaSnapshot is the response payload for HTTP-082 and HTTP-083.
+// AgyQuotaSnapshot is the response payload for HTTP-082 and HTTP-083 aligned
+// 1:1 with OpenAPI `AgyQuotaSnapshot`.
 type AgyQuotaSnapshot struct {
-	Status        string           `json:"status"`
-	Stale         bool             `json:"stale"`
-	Buckets       []AgyQuotaBucket `json:"buckets"`
-	UpdatedAt     *string          `json:"updated_at,omitempty"`
-	Error         *string          `json:"error,omitempty"`
-	LoginRevision int64            `json:"login_revision"`
+	Status                 AgyQuotaStatus   `json:"status"`
+	FetchedAt              *string          `json:"fetched_at"`
+	Stale                  bool             `json:"stale"`
+	ErrorMessage           *string          `json:"error_message"`
+	Buckets                []AgyQuotaBucket `json:"buckets"`
+	MostConstrainedPercent *int             `json:"most_constrained_percent"`
 }
 
 // AgyUsageProbeFunc executes the zero-billing AGY usage probe command and
 // returns raw stdout bytes (injectable in unit tests).
 type AgyUsageProbeFunc func(ctx context.Context) ([]byte, error)
 
-// ParseAgyUsageJSON parses `agy chat "/usage" --output-format json` output and
-// enforces the Billing Guard: if `num_turns > 0` or `conversation_id` is set,
-// billingTripped is true so the caller immediately trips the circuit breaker.
+// ParseAgyUsageJSON parses `agy -p /usage --output-format json --print-timeout 20s`
+// output (including non-JSON leading noise lines and real `command.data.groups[].buckets[]`
+// payloads), filters disabled buckets, and enforces the Billing Guard: if
+// `num_turns > 0` or `conversation_id` is set, billingTripped is true.
 func ParseAgyUsageJSON(raw []byte) (buckets []AgyQuotaBucket, billingTripped bool, err error) {
-	var payload map[string]any
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, false, fmt.Errorf("parse agy usage json: %w", err)
+	envelope, ok := extractUsageJSONEnvelope(string(raw))
+	if !ok {
+		return nil, false, fmt.Errorf("parse agy usage json: no valid JSON object envelope found")
 	}
-	if firstPositiveInt64(payload, "num_turns", "numTurns") > 0 {
+	if hasPositiveNonBoolTurns(envelope) {
 		return nil, true, errno.TosViolation.WithMessage("AGY /usage probe unexpectedly executed a billed turn (num_turns > 0).")
 	}
-	if cid := strings.TrimSpace(firstNonEmpty(asString(payload["conversation_id"]), asString(payload["conversationId"]))); cid != "" {
+	if cid := strings.TrimSpace(firstNonEmpty(asString(envelope["conversation_id"]), asString(envelope["conversationId"]))); cid != "" {
 		return nil, true, errno.TosViolation.WithMessage("AGY /usage probe unexpectedly opened a billed conversation_id.")
 	}
-	buckets = extractQuotaBuckets(payload)
-	return buckets, false, nil
+	if !strings.EqualFold(strings.TrimSpace(asString(envelope["status"])), "SUCCESS") {
+		errMsg := firstNonEmpty(asString(envelope["error"]), asString(envelope["message"]), "agy /usage returned non-SUCCESS status")
+		return nil, false, fmt.Errorf("agy /usage status error: %s", errMsg)
+	}
+	cmd, ok := envelope["command"].(map[string]any)
+	if !ok || !strings.EqualFold(strings.TrimSpace(asString(cmd["name"])), "usage") {
+		return nil, false, fmt.Errorf("agy /usage response missing command.name=usage")
+	}
+	data, ok := cmd["data"].(map[string]any)
+	if !ok {
+		return nil, false, fmt.Errorf("agy /usage response missing command.data")
+	}
+	groupsRaw, ok := data["groups"].([]any)
+	if !ok {
+		return nil, false, fmt.Errorf("agy /usage response missing command.data.groups array")
+	}
+	return parseAgyGroupBuckets(groupsRaw), false, nil
 }
 
-func extractQuotaBuckets(payload map[string]any) []AgyQuotaBucket {
-	rawList := pickBucketSlice(payload)
-	out := make([]AgyQuotaBucket, 0, len(rawList))
-	for _, entry := range rawList {
-		m, ok := entry.(map[string]any)
+// ClassifyAgyUsageError classifies `/usage` error text into an OpenAPI AgyQuotaStatus.
+func ClassifyAgyUsageError(text string) AgyQuotaStatus {
+	lower := strings.ToLower(text)
+	for _, tok := range []string{"unauthenticated", "authentication required", "401", "not logged in"} {
+		if strings.Contains(lower, tok) {
+			return AgyQuotaStatusMissingCredentials
+		}
+	}
+	for _, tok := range []string{"permission_denied", "403", "subscription_required", "no subscription"} {
+		if strings.Contains(lower, tok) {
+			return AgyQuotaStatusNoSubscription
+		}
+	}
+	for _, tok := range []string{"resource_exhausted", "429", "rate limit", "quota exceeded"} {
+		if strings.Contains(lower, tok) {
+			return AgyQuotaStatusRateLimited
+		}
+	}
+	return AgyQuotaStatusError
+}
+
+func extractUsageJSONEnvelope(stdoutText string) (map[string]any, bool) {
+	for _, line := range strings.Split(stdoutText, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "{") {
+			continue
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(trimmed), &obj); err == nil && obj != nil {
+			return obj, true
+		}
+	}
+	trimmedAll := strings.TrimSpace(stdoutText)
+	if strings.HasPrefix(trimmedAll, "{") {
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(trimmedAll), &obj); err == nil && obj != nil {
+			return obj, true
+		}
+	}
+	return nil, false
+}
+
+func hasPositiveNonBoolTurns(envelope map[string]any) bool {
+	for _, key := range []string{"num_turns", "numTurns"} {
+		raw, exists := envelope[key]
+		if !exists || raw == nil {
+			continue
+		}
+		if _, isBool := raw.(bool); isBool {
+			continue
+		}
+		if v, ok := extractStrictFloat(envelope, key); ok && v > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func parseAgyGroupBuckets(groupsRaw []any) []AgyQuotaBucket {
+	buckets := make([]AgyQuotaBucket, 0, len(groupsRaw)*2)
+	for _, grpItem := range groupsRaw {
+		grpMap, ok := grpItem.(map[string]any)
 		if !ok {
 			continue
 		}
-		key := firstNonEmpty(asString(m["group_key"]), asString(m["groupKey"]), asString(m["id"]), asString(m["model"]), "agy")
-		label := firstNonEmpty(asString(m["label"]), asString(m["display_name"]), key)
-		rem := extractFloat(m, "remaining_fraction", "remainingFraction", "remaining")
-		if rem > 1.0 && rem <= 100.0 {
-			rem /= 100.0
+		groupName := strings.TrimSpace(asString(grpMap["name"]))
+		if groupName == "" {
+			groupName = "Antigravity"
 		}
-		if rem < 0 {
-			rem = 0
+		rawBuckets, ok := grpMap["buckets"].([]any)
+		if !ok {
+			continue
 		}
-		if rem > 1 {
-			rem = 1
+		for _, bItem := range rawBuckets {
+			if parsed, ok := parseSingleAgyBucket(groupName, bItem); ok {
+				buckets = append(buckets, parsed)
+			}
 		}
-		resetAt := strPtr(firstNonEmpty(asString(m["reset_at"]), asString(m["resetAt"])))
-		out = append(out, AgyQuotaBucket{
-			GroupKey:          key,
-			Label:             label,
-			RemainingFraction: rem,
-			ResetAt:           resetAt,
-		})
 	}
-	return out
+	return buckets
 }
 
-func pickBucketSlice(payload map[string]any) []any {
-	for _, key := range []string{"buckets", "quota", "quotas", "models"} {
-		if list, ok := payload[key].([]any); ok {
-			return list
-		}
+func parseSingleAgyBucket(groupName string, raw any) (AgyQuotaBucket, bool) {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return AgyQuotaBucket{}, false
 	}
-	if data, ok := payload["data"].(map[string]any); ok {
-		return pickBucketSlice(data)
+	if disabled, isBool := m["disabled"].(bool); isBool && disabled {
+		return AgyQuotaBucket{}, false
 	}
-	return nil
+	rem, hasRem := extractStrictFloat(m, "remaining_fraction", "remainingFraction")
+	if !hasRem {
+		return AgyQuotaBucket{}, false
+	}
+	if rem < 0 {
+		rem = 0
+	}
+	if rem > 1 {
+		rem = 1
+	}
+	usedPct := int(math.Round((1.0 - rem) * 100.0))
+	if usedPct < 0 {
+		usedPct = 0
+	}
+	if usedPct > 100 {
+		usedPct = 100
+	}
+	win := normalizeAgyQuotaWindow(asString(m["window"]))
+	bucketID := strings.TrimSpace(firstNonEmpty(asString(m["id"]), fmt.Sprintf("%s-%s", strings.ToLower(groupName), win)))
+	rawName := firstNonEmpty(asString(m["name"]), asString(m["label"]), string(win))
+	return AgyQuotaBucket{
+		ID:                bucketID,
+		Group:             groupName,
+		Label:             normalizeAgyQuotaLabel(rawName, win),
+		Window:            win,
+		WindowMinutes:     agyWindowMinutesMap[win],
+		RemainingFraction: rem,
+		UsedPercent:       usedPct,
+		ResetsAt:          normalizeAgyResetTime(firstNonEmpty(asString(m["reset_time"]), asString(m["resets_at"]), asString(m["reset_at"]))),
+	}, true
 }
 
-func extractFloat(m map[string]any, keys ...string) float64 {
+func extractStrictFloat(m map[string]any, keys ...string) (float64, bool) {
 	for _, k := range keys {
 		switch v := m[k].(type) {
 		case float64:
-			return v
+			return v, true
 		case int:
-			return float64(v)
+			return float64(v), true
 		case int64:
-			return float64(v)
+			return float64(v), true
 		}
 	}
-	return 0
+	return 0, false
+}
+
+func normalizeAgyQuotaWindow(raw string) AgyQuotaWindow {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "5h", "5_hour", "five_hour", "five-hour":
+		return AgyQuotaWindow5h
+	case "weekly", "week", "7d":
+		return AgyQuotaWindowWeekly
+	default:
+		return AgyQuotaWindowUnknown
+	}
+}
+
+func normalizeAgyQuotaLabel(rawName string, win AgyQuotaWindow) string {
+	cleaned := strings.TrimSpace(agyLimitRemainingSuffix.ReplaceAllString(strings.TrimSpace(rawName), ""))
+	if cleaned != "" {
+		return cleaned
+	}
+	if win == AgyQuotaWindow5h {
+		return "5h"
+	}
+	if win == AgyQuotaWindowWeekly {
+		return "Weekly"
+	}
+	if s := strings.TrimSpace(rawName); s != "" {
+		return s
+	}
+	return "Quota"
+}
+
+func normalizeAgyResetTime(raw string) *string {
+	text := strings.TrimSpace(raw)
+	if text == "" || strings.HasPrefix(text, "1970-01-01T00:00:00") {
+		return nil
+	}
+	return &text
+}
+
+func computeMostConstrainedPercent(buckets []AgyQuotaBucket) *int {
+	if len(buckets) == 0 {
+		return nil
+	}
+	maxUsed := buckets[0].UsedPercent
+	for _, b := range buckets[1:] {
+		if b.UsedPercent > maxUsed {
+			maxUsed = b.UsedPercent
+		}
+	}
+	return &maxUsed
+}
+
+type quotaFlight struct {
+	done chan struct{}
+	snap AgyQuotaSnapshot
+	err  error
 }
 
 // AgyQuotaOptions configures AgyQuotaPoller.
@@ -138,7 +330,7 @@ type AgyQuotaOptions struct {
 
 // AgyQuotaPoller caches AGY `/usage` quota snapshots with 5m debounce, 30s
 // force-refresh guard, 30m stale detection, exponential backoff, billing guard,
-// and login-revision race protection.
+// singleflight deduplication, and login-revision race protection.
 type AgyQuotaPoller struct {
 	probeFn         AgyUsageProbeFunc
 	breaker         *AgyCircuitBreaker
@@ -151,14 +343,15 @@ type AgyQuotaPoller struct {
 	backoffBase     time.Duration
 	backoffMax      time.Duration
 
-	mu              sync.Mutex
-	snapshot        AgyQuotaSnapshot
-	hasSnapshot     bool
-	lastUpdatedAt   time.Time
-	lastAttemptAt   time.Time
-	failureStreak   int
-	nextAllowedAt   time.Time
-	cachedLoginRev  int64
+	mu             sync.Mutex
+	inflight       *quotaFlight
+	snapshot       AgyQuotaSnapshot
+	hasSnapshot    bool
+	lastUpdatedAt  time.Time
+	lastAttemptAt  time.Time
+	failureStreak  int
+	nextAllowedAt  time.Time
+	cachedLoginRev int64
 }
 
 // NewAgyQuotaPoller constructs an AgyQuotaPoller.
@@ -186,7 +379,7 @@ func NewAgyQuotaPoller(opts AgyQuotaOptions) *AgyQuotaPoller {
 		staleAfter:      positiveOrDefault(opts.StaleAfter, defaultQuotaStaleAfter),
 		backoffBase:     positiveOrDefault(opts.BackoffBase, defaultQuotaBackoffBase),
 		backoffMax:      positiveOrDefault(opts.BackoffMax, defaultQuotaBackoffMax),
-		snapshot:        AgyQuotaSnapshot{Status: "unknown", Buckets: []AgyQuotaBucket{}},
+		snapshot:        AgyQuotaSnapshot{Status: AgyQuotaStatusUnavailable, Buckets: []AgyQuotaBucket{}},
 	}
 }
 
@@ -197,56 +390,107 @@ func positiveOrDefault(d, fallback time.Duration) time.Duration {
 	return fallback
 }
 
+// defaultAgyUsageProbe launches `agy -p /usage --output-format json --print-timeout 20s`
+// under proc.TreeGuard with bounded stdout/stderr capture.
 func defaultAgyUsageProbe(binary string, factory CommandFactory) AgyUsageProbeFunc {
 	return func(ctx context.Context) ([]byte, error) {
-		argv := []string{"chat", "/usage", "--output-format", "json"}
+		argv := []string{"-p", "/usage", "--output-format", "json", "--print-timeout", "20s"}
 		if err := AssertNotToollessProxyArgv(argv); err != nil {
 			return nil, err
 		}
 		env := SanitizeAgyACPEnv(baseHostEnv(), nil)
-		probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		probeCtx, cancel := context.WithTimeout(ctx, agyUsageTimeout)
 		defer cancel()
-		cmd := defaultCmdFactory(factory)(probeCtx, binary, argv...)
-		cmd.Env = env
-		return cmd.CombinedOutput()
+		stdout, stderr, code, err := runGuardedCommandOutput(
+			probeCtx, factory, binary, argv, env, agyUsageMaxStdoutBytes, agyUsageMaxStderrBytes,
+		)
+		if err != nil {
+			msg := strings.TrimSpace(string(stderr))
+			if msg == "" {
+				msg = fmt.Sprintf("agy /usage exited with code %d: %v", code, err)
+			}
+			return nil, fmt.Errorf("%s", msg)
+		}
+		return stdout, nil
 	}
 }
 
-// Get returns the cached AGY quota snapshot, refreshing when uncached or past
-// the 5-minute debounce window (unless in exponential backoff or breaker open).
+// Get returns the cached AGY quota snapshot, coalescing concurrent refreshes
+// via singleflight when uncached or past the 5-minute debounce window.
 func (p *AgyQuotaPoller) Get(ctx context.Context) (AgyQuotaSnapshot, error) {
 	now := p.clock()
 	curRev := p.currentLoginRev()
 
 	p.mu.Lock()
+	if p.inflight != nil {
+		fl := p.inflight
+		p.mu.Unlock()
+		return p.awaitFlight(ctx, fl)
+	}
 	shouldFetch := !p.hasSnapshot || p.cachedLoginRev != curRev || now.Sub(p.lastAttemptAt) >= p.debounce
 	if shouldFetch && !p.nextAllowedAt.IsZero() && now.Before(p.nextAllowedAt) && p.cachedLoginRev == curRev {
 		shouldFetch = false
 	}
-	cached := p.snapshotWithStaleLocked(now)
-	p.mu.Unlock()
-
 	if !shouldFetch {
+		cached := p.snapshotWithStaleLocked(now)
+		p.mu.Unlock()
 		return cached, nil
 	}
-	return p.fetch(ctx, curRev)
+	fl := &quotaFlight{done: make(chan struct{})}
+	p.inflight = fl
+	p.mu.Unlock()
+
+	return p.runFlight(ctx, fl, curRev)
 }
 
 // Refresh forces a quota refresh subject to the 30-second force-refresh guard
-// (bypassed automatically after a login-revision bump).
+// (bypassed automatically after a login-revision bump) with singleflight deduplication.
 func (p *AgyQuotaPoller) Refresh(ctx context.Context) (AgyQuotaSnapshot, error) {
 	now := p.clock()
 	curRev := p.currentLoginRev()
 
 	p.mu.Lock()
+	if p.inflight != nil {
+		fl := p.inflight
+		p.mu.Unlock()
+		return p.awaitFlight(ctx, fl)
+	}
 	tooSoon := p.hasSnapshot && p.cachedLoginRev == curRev && now.Sub(p.lastAttemptAt) < p.forceGuard
-	cached := p.snapshotWithStaleLocked(now)
-	p.mu.Unlock()
-
 	if tooSoon {
+		cached := p.snapshotWithStaleLocked(now)
+		p.mu.Unlock()
 		return cached, nil
 	}
-	return p.fetch(ctx, curRev)
+	fl := &quotaFlight{done: make(chan struct{})}
+	p.inflight = fl
+	p.mu.Unlock()
+
+	return p.runFlight(ctx, fl, curRev)
+}
+
+func (p *AgyQuotaPoller) runFlight(ctx context.Context, fl *quotaFlight, startRev int64) (AgyQuotaSnapshot, error) {
+	snap, err := p.fetch(ctx, startRev)
+	fl.snap = snap
+	fl.err = err
+	p.mu.Lock()
+	if p.inflight == fl {
+		p.inflight = nil
+	}
+	p.mu.Unlock()
+	close(fl.done)
+	return snap, err
+}
+
+func (p *AgyQuotaPoller) awaitFlight(ctx context.Context, fl *quotaFlight) (AgyQuotaSnapshot, error) {
+	select {
+	case <-fl.done:
+		return fl.snap, fl.err
+	case <-ctx.Done():
+		p.mu.Lock()
+		snap := p.snapshotWithStaleLocked(p.clock())
+		p.mu.Unlock()
+		return snap, ctx.Err()
+	}
 }
 
 // InvalidateOnSignIn clears backoff and forces the next Get/Refresh to re-probe.
@@ -266,19 +510,12 @@ func (p *AgyQuotaPoller) ToUsageLimits(ctx context.Context) *session.QuotaSnapsh
 	}
 	out := make([]session.QuotaLimitBucket, 0, len(snap.Buckets))
 	for _, b := range snap.Buckets {
-		used := int(math.Round((1.0 - b.RemainingFraction) * 100.0))
-		if used < 0 {
-			used = 0
-		}
-		if used > 100 {
-			used = 100
-		}
 		out = append(out, session.QuotaLimitBucket{
-			ID:          b.GroupKey,
-			Group:       string(session.HarnessAgy),
+			ID:          b.ID,
+			Group:       b.Group,
 			Label:       b.Label,
-			UsedPercent: used,
-			ResetsAt:    b.ResetAt,
+			UsedPercent: b.UsedPercent,
+			ResetsAt:    b.ResetsAt,
 		})
 	}
 	return &session.QuotaSnapshotForUsage{Buckets: out}
@@ -296,9 +533,7 @@ func (p *AgyQuotaPoller) fetch(ctx context.Context, startRev int64) (AgyQuotaSna
 
 	raw, probeErr := p.probeFn(ctx)
 	now := p.clock()
-	endRev := p.currentLoginRev()
-	if endRev != startRev {
-		// Auth state changed mid-flight; discard stale result.
+	if p.currentLoginRev() != startRev {
 		p.mu.Lock()
 		snap := p.snapshotWithStaleLocked(now)
 		p.mu.Unlock()
@@ -323,11 +558,12 @@ func (p *AgyQuotaPoller) fetch(ctx context.Context, startRev int64) (AgyQuotaSna
 	ts := dal.FormatISO(now.UTC())
 	p.mu.Lock()
 	p.snapshot = AgyQuotaSnapshot{
-		Status:        "ok",
-		Stale:         false,
-		Buckets:       buckets,
-		UpdatedAt:     &ts,
-		LoginRevision: startRev,
+		Status:                 AgyQuotaStatusOK,
+		FetchedAt:              &ts,
+		Stale:                  false,
+		ErrorMessage:           nil,
+		Buckets:                buckets,
+		MostConstrainedPercent: computeMostConstrainedPercent(buckets),
 	}
 	p.hasSnapshot = true
 	p.lastUpdatedAt = now
@@ -345,10 +581,7 @@ func (p *AgyQuotaPoller) recordFailure(now time.Time, rev int64, rawErr string) 
 	if m := DetectToSViolation(clean); m != nil && p.breaker != nil {
 		p.breaker.Trip(m.Reason, m.ErrorCode, m.AppealURL)
 	}
-	status := "error"
-	if classified := ClassifyAgyError(clean); classified != nil && classified.Key == errno.HarnessAuthRequired.Key {
-		status = "unauthenticated"
-	}
+	status := ClassifyAgyUsageError(clean)
 
 	p.mu.Lock()
 	p.lastAttemptAt = now
@@ -361,16 +594,14 @@ func (p *AgyQuotaPoller) recordFailure(now time.Time, rev int64, rawErr string) 
 	p.nextAllowedAt = now.Add(backoff)
 	if !p.hasSnapshot {
 		p.snapshot = AgyQuotaSnapshot{
-			Status:        status,
-			Buckets:       []AgyQuotaBucket{},
-			Error:         strPtr(clean),
-			LoginRevision: rev,
+			Status:       status,
+			Buckets:      []AgyQuotaBucket{},
+			ErrorMessage: strPtr(clean),
 		}
 		p.hasSnapshot = true
 	} else {
 		p.snapshot.Status = status
-		p.snapshot.Error = strPtr(clean)
-		p.snapshot.LoginRevision = rev
+		p.snapshot.ErrorMessage = strPtr(clean)
 	}
 	snap := p.snapshotWithStaleLocked(now)
 	p.mu.Unlock()

@@ -175,7 +175,10 @@ func (a *AgyAdapter) Probe(ctx context.Context) (ProbeResult, error) {
 	}
 	var authBool *bool
 	authStatus := a.SignIn.Status()
-	if authStatus.State == AgyAuthSignedIn {
+	if authStatus.Authenticated != nil {
+		v := *authStatus.Authenticated
+		authBool = &v
+	} else if authStatus.Flow != nil && authStatus.Flow.Phase == AgySignInSignedIn {
 		t := true
 		authBool = &t
 	}
@@ -201,7 +204,7 @@ func (a *AgyAdapter) Probe(ctx context.Context) (ProbeResult, error) {
 	}, nil
 }
 
-// Start acquires a pooled `agy --acp` client (after asserting the ToS circuit
+// Start acquires a pooled `agy acp` client (after asserting the ToS circuit
 // breaker is closed), initializes or resumes the ACP session, and streams
 // updates into req.EventSink via gopool.CtxGo.
 func (a *AgyAdapter) Start(ctx context.Context, req RunRequest) (RunHandle, error) {
@@ -230,7 +233,6 @@ func (a *AgyAdapter) Start(ctx context.Context, req RunRequest) (RunHandle, erro
 		contextWindow: a.defaultContextWindow,
 		done:          make(chan struct{}),
 	}
-	client.SetApprovalHandler(h.handleACPApproval)
 
 	gopool.CtxGo(ctx, func() {
 		h.execute(ctx)
@@ -339,6 +341,13 @@ func (h *agyHandle) execute(ctx context.Context) {
 
 	sid, err := h.openOrResumeSession(ctx)
 	if err != nil {
+		if ctx.Err() != nil && h.client.IsHealthy() {
+			h.outcome = session.RunOutcome{
+				Status:        session.RunStatusCancelled,
+				AssistantText: h.joinedText(),
+			}
+			return
+		}
 		h.client.MarkUnhealthy()
 		h.finishError(err)
 		return
@@ -347,8 +356,8 @@ func (h *agyHandle) execute(ctx context.Context) {
 	h.acpSessionID = sid
 	h.mu.Unlock()
 
-	h.client.RegisterSessionSink(sid, h.handleNotification)
-	defer h.client.UnregisterSessionSink(sid)
+	h.client.RegisterSessionRoutes(sid, h.handleNotification, h.handleACPApproval)
+	defer h.client.UnregisterSessionRoutes(sid)
 
 	prompt := RenderRunInputs(h.req.Inputs)
 	if h.req.HandoffMarkdown != "" {
@@ -360,6 +369,10 @@ func (h *agyHandle) execute(ctx context.Context) {
 		cancelled := h.cancelled
 		h.mu.Unlock()
 		if cancelled || ctx.Err() != nil {
+			// Notify ACP to cancel only this session turn without killing the shared process.
+			if !cancelled {
+				_ = h.client.CancelSession(sid)
+			}
 			h.outcome = session.RunOutcome{
 				Status:        session.RunStatusCancelled,
 				AssistantText: h.joinedText(),

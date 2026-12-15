@@ -15,20 +15,24 @@ import (
 )
 
 // BuildCLIResumeCommand builds a shell-safe read-only CLI resume command when
-// harness_ref is valid and not stale.
+// harness_ref is valid, not stale, and cannot trigger CLI option injection.
 func BuildCLIResumeCommand(harnessID string, harnessRef *string, harnessRefStale bool) *string {
-	if harnessRef == nil || strings.TrimSpace(*harnessRef) == "" || harnessRefStale {
+	if harnessRef == nil || harnessRefStale {
 		return nil
 	}
-	quoted := shellQuote(*harnessRef)
+	ref := strings.TrimSpace(*harnessRef)
+	if ref == "" || strings.HasPrefix(ref, "-") || strings.ContainsAny(ref, "\r\n\x00") {
+		return nil
+	}
+	quoted := shellQuote(ref)
 	var cmd string
 	switch HarnessID(harnessID) {
 	case HarnessClaude:
-		cmd = "claude --resume " + quoted
+		cmd = "claude --resume=" + quoted
 	case HarnessCodex:
-		cmd = "codex resume " + quoted
+		cmd = "codex resume -- " + quoted
 	case HarnessAgy:
-		cmd = "agy --conversation " + quoted
+		cmd = "agy --conversation=" + quoted
 	default:
 		return nil
 	}

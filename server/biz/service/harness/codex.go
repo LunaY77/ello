@@ -231,6 +231,7 @@ func (a *CodexAdapter) Start(ctx context.Context, req RunRequest) (RunHandle, er
 	if err := h.bootstrapTurn(ctx); err != nil {
 		h.rpc.Close()
 		_ = mp.forceKill()
+		<-h.rpc.Done()
 		_, _ = mp.wait()
 		return nil, errno.HarnessProcessError.WithMessage(redactor.RedactText(err.Error())).WithCause(err)
 	}
@@ -437,9 +438,18 @@ func (h *codexHandle) waitLoop(ctx context.Context) {
 	select {
 	case <-h.turnDone:
 		h.rpc.Close()
+		graceTimer := time.NewTimer(h.stopGrace)
+		select {
+		case <-h.rpc.Done():
+			graceTimer.Stop()
+		case <-graceTimer.C:
+			_ = h.mp.terminate(context.WithoutCancel(ctx), h.stopGrace)
+			<-h.rpc.Done()
+		}
 	case <-h.rpc.Done():
 	case <-ctx.Done():
 		_ = h.Cancel(context.WithoutCancel(ctx))
+		<-h.rpc.Done()
 	}
 	exitCode, waitErr := h.mp.wait()
 	h.outcome, h.waitErr = h.buildOutcome(ctx, exitCode, waitErr)

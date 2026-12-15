@@ -27,19 +27,20 @@ type ACPNotification struct {
 // ACPNotificationHandler receives routed ACP notifications for one sessionId.
 type ACPNotificationHandler func(n ACPNotification)
 
-// AgyACPClient speaks JSON-RPC 2.0 ACP over a persistent `agy --acp` subprocess.
+// AgyACPClient speaks JSON-RPC 2.0 ACP over a persistent `agy acp` subprocess.
 type AgyACPClient struct {
 	mp         *managedProcess
 	rpc        *JSONRPCClient
+	procCancel context.CancelFunc
 	rpcTimeout time.Duration
 	stopGrace  time.Duration
 
-	mu          sync.Mutex
-	sinks       map[string]ACPNotificationHandler
-	earlyBuffer map[string][]ACPNotification
-	approvalFn  RPCRequestHandler
-	closed      bool
-	unhealthy   bool
+	mu               sync.Mutex
+	sinks            map[string]ACPNotificationHandler
+	approvalHandlers map[string]RPCRequestHandler
+	earlyBuffer      map[string][]ACPNotification
+	closed           bool
+	unhealthy        bool
 }
 
 // ValidateInitializeResult strictly validates an ACP `initialize` response
@@ -56,8 +57,10 @@ func ValidateInitializeResult(raw any) (int, error) {
 	return pv, nil
 }
 
-// NewAgyACPClient launches `agy --acp` bound to proc.TreeGuard and performs
-// the compliant ACP `initialize` handshake with honest Ello clientInfo.
+// NewAgyACPClient launches `agy acp` bound to proc.TreeGuard using a detached
+// pool-level lifecycle context (so cancelling an individual run never kills
+// the shared ACP subprocess) and performs the compliant ACP `initialize`
+// handshake using ctx for handshake cancellation/timeout only.
 func NewAgyACPClient(
 	ctx context.Context,
 	factory CommandFactory,
@@ -67,7 +70,7 @@ func NewAgyACPClient(
 	rpcTimeout time.Duration,
 	stopGrace time.Duration,
 ) (*AgyACPClient, error) {
-	argv := []string{"--acp"}
+	argv := []string{"acp"}
 	if err := AssertNotToollessProxyArgv(argv); err != nil {
 		return nil, err
 	}
@@ -77,18 +80,24 @@ func NewAgyACPClient(
 	if stopGrace <= 0 {
 		stopGrace = defaultStopGrace
 	}
-	mp, err := startManagedProcess(ctx, factory, binary, argv, cwd, env)
+	// Detach subprocess and JSON-RPC reader loop from the caller's per-run ctx;
+	// procCancel is invoked only when Close() tears down the pooled client.
+	procCtx, procCancel := context.WithCancel(context.WithoutCancel(ctx))
+	mp, err := startManagedProcess(procCtx, factory, binary, argv, cwd, env)
 	if err != nil {
+		procCancel()
 		return nil, errno.HarnessProcessError.WithMessage(err.Error()).WithCause(err)
 	}
 	client := &AgyACPClient{
-		mp:          mp,
-		rpcTimeout:  rpcTimeout,
-		stopGrace:   stopGrace,
-		sinks:       make(map[string]ACPNotificationHandler),
-		earlyBuffer: make(map[string][]ACPNotification),
+		mp:               mp,
+		procCancel:       procCancel,
+		rpcTimeout:       rpcTimeout,
+		stopGrace:        stopGrace,
+		sinks:            make(map[string]ACPNotificationHandler),
+		approvalHandlers: make(map[string]RPCRequestHandler),
+		earlyBuffer:      make(map[string][]ACPNotification),
 	}
-	client.rpc = NewJSONRPCClient(ctx, mp, client.dispatchServerRequest, client.dispatchNotification)
+	client.rpc = NewJSONRPCClient(procCtx, mp, client.dispatchServerRequest, client.dispatchNotification)
 
 	if err := client.initialize(ctx); err != nil {
 		_ = client.Close()
@@ -122,33 +131,51 @@ func (c *AgyACPClient) initialize(ctx context.Context) error {
 	return nil
 }
 
-// SetApprovalHandler installs a handler for inbound ACP permission requests.
-func (c *AgyACPClient) SetApprovalHandler(fn RPCRequestHandler) {
+// RegisterSessionRoutes atomically attaches both the notification consumer and
+// per-session approval handler for sessionID, flushing any buffered early
+// notifications in FIFO order.
+func (c *AgyACPClient) RegisterSessionRoutes(
+	sessionID string,
+	handler ACPNotificationHandler,
+	approvalHandler RPCRequestHandler,
+) {
 	c.mu.Lock()
-	c.approvalFn = fn
+	if handler != nil {
+		c.sinks[sessionID] = handler
+	}
+	if approvalHandler != nil {
+		c.approvalHandlers[sessionID] = approvalHandler
+	}
+	buffered := c.earlyBuffer[sessionID]
+	delete(c.earlyBuffer, sessionID)
+	c.mu.Unlock()
+
+	if handler != nil {
+		for _, n := range buffered {
+			handler(n)
+		}
+	}
+}
+
+// UnregisterSessionRoutes atomically detaches both notification and approval
+// handlers for sessionID.
+func (c *AgyACPClient) UnregisterSessionRoutes(sessionID string) {
+	c.mu.Lock()
+	delete(c.sinks, sessionID)
+	delete(c.approvalHandlers, sessionID)
+	delete(c.earlyBuffer, sessionID)
 	c.mu.Unlock()
 }
 
 // RegisterSessionSink attaches a notification consumer for sessionID and flushes
 // any buffered early notifications in FIFO order.
 func (c *AgyACPClient) RegisterSessionSink(sessionID string, handler ACPNotificationHandler) {
-	c.mu.Lock()
-	c.sinks[sessionID] = handler
-	buffered := c.earlyBuffer[sessionID]
-	delete(c.earlyBuffer, sessionID)
-	c.mu.Unlock()
-
-	for _, n := range buffered {
-		handler(n)
-	}
+	c.RegisterSessionRoutes(sessionID, handler, nil)
 }
 
-// UnregisterSessionSink detaches the notification consumer for sessionID.
+// UnregisterSessionSink detaches the notification and approval consumers for sessionID.
 func (c *AgyACPClient) UnregisterSessionSink(sessionID string) {
-	c.mu.Lock()
-	delete(c.sinks, sessionID)
-	delete(c.earlyBuffer, sessionID)
-	c.mu.Unlock()
+	c.UnregisterSessionRoutes(sessionID)
 }
 
 // NewSession calls ACP `session/new` and returns the provider sessionId.
@@ -243,7 +270,8 @@ func (c *AgyACPClient) IsHealthy() bool {
 	}
 }
 
-// Close terminates the ACP process tree and releases resources.
+// Close terminates the ACP process tree and waits for RPC reader & stderr sync
+// before reaping the child process.
 func (c *AgyACPClient) Close() error {
 	c.mu.Lock()
 	if c.closed {
@@ -252,23 +280,36 @@ func (c *AgyACPClient) Close() error {
 	}
 	c.closed = true
 	c.sinks = make(map[string]ACPNotificationHandler)
+	c.approvalHandlers = make(map[string]RPCRequestHandler)
 	c.earlyBuffer = make(map[string][]ACPNotification)
 	c.mu.Unlock()
 
 	c.rpc.Close()
+	if c.procCancel != nil {
+		c.procCancel()
+	}
 	_ = c.mp.forceKill()
+	<-c.rpc.Done()
 	_, _ = c.mp.wait()
 	return nil
 }
 
 func (c *AgyACPClient) dispatchServerRequest(ctx context.Context, method string, params map[string]any) (any, *JSONRPCError) {
-	c.mu.Lock()
-	fn := c.approvalFn
-	c.mu.Unlock()
+	sid := strings.TrimSpace(firstNonEmpty(asString(params["sessionId"]), asString(params["session_id"])))
+	var fn RPCRequestHandler
+	if sid != "" {
+		c.mu.Lock()
+		fn = c.approvalHandlers[sid]
+		c.mu.Unlock()
+	}
 	if fn != nil {
 		return fn(ctx, method, params)
 	}
-	return map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}, nil
+	// Fail-closed: never fall back to another session's approval handler.
+	return nil, &JSONRPCError{
+		Code:    -32602,
+		Message: fmt.Sprintf("No active route for sessionId=%q", sid),
+	}
 }
 
 func (c *AgyACPClient) dispatchNotification(method string, params map[string]any) {

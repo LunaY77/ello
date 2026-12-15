@@ -375,7 +375,7 @@ func (j *JournalCoordinator) ReadNodesPage(
 	sn := j.db.ReaderQuery.SessionNode
 	q := sn.WithContext(ctx).Where(sn.SessionID.Eq(sessionID))
 	if activeOnly {
-		q = q.Where(sn.IsOnActiveBranch.Eq(1))
+		q = q.Where(sn.IsOnActiveBranch.Eq(1), sn.Kind.Neq(string(journal.KindSessionCreated)))
 	}
 	if afterSeq != nil {
 		q = q.Where(sn.Seq.Gt(*afterSeq))

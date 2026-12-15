@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/LunaY77/ello/server/biz/service/harness"
@@ -46,14 +47,22 @@ func TestHelperProcess(t *testing.T) {
 		runCodexMockOK()
 	case "codex-drop":
 		runCodexMockDrop()
+	case "codex-null-id":
+		runCodexMockNullID()
 	case "agy-acp":
 		runAgyACPMock(false)
 	case "agy-acp-tos":
 		runAgyACPMock(true)
+	case "agy-acp-concurrent":
+		runAgyACPConcurrentMock()
 	case "agy-login-ok":
-		runAgyLoginMock(false)
+		runAgyLoginMock(false, false)
 	case "agy-login-hang":
-		runAgyLoginMock(true)
+		runAgyLoginMock(true, false)
+	case "agy-login-stderr":
+		runAgyLoginMock(false, true)
+	case "agy-usage-real":
+		runAgyUsageRealMock()
 	default:
 		os.Exit(2)
 	}
@@ -264,6 +273,10 @@ func runCodexMockDrop() {
 }
 
 func runAgyACPMock(tripToS bool) {
+	if !hasSubcommandArg("acp") {
+		fmt.Fprintln(os.Stderr, "expected 'agy acp' subcommand")
+		os.Exit(11)
+	}
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 0, 16*1024), 1024*1024)
 	sessSeq := 0
@@ -331,8 +344,17 @@ func runAgyACPMock(tripToS bool) {
 	}
 }
 
-func runAgyLoginMock(hang bool) {
-	fmt.Println("Open this URL to sign in: https://accounts.google.com/o/oauth2/v2/auth?client_id=test&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code")
+func runAgyLoginMock(hang, emitOnStderr bool) {
+	if !hasSubcommandArgs("acp", "--login") {
+		fmt.Fprintln(os.Stderr, "expected 'agy acp --login' subcommand")
+		os.Exit(12)
+	}
+	urlLine := "Open this URL to sign in: https://accounts.google.com/o/oauth2/v2/auth?client_id=test&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=test_csrf_state_123"
+	if emitOnStderr {
+		fmt.Fprintln(os.Stderr, urlLine)
+	} else {
+		fmt.Println(urlLine)
+	}
 	if hang {
 		select {}
 	}
@@ -343,8 +365,330 @@ func runAgyLoginMock(hang bool) {
 	}
 	code := strings.TrimSpace(sc.Text())
 	if code == "" || code == "bad-code" {
-		fmt.Fprintln(os.Stderr, "invalid authorization code="+code)
+		fmt.Fprintln(os.Stderr, "invalid authorization CODE="+code)
 		os.Exit(1)
 	}
 	fmt.Println("Signed in successfully")
+}
+
+func runAgyUsageRealMock() {
+	if !hasSubcommandArgs("-p", "/usage", "--output-format", "json", "--print-timeout", "20s") {
+		fmt.Fprintf(os.Stderr, "unexpected agy usage args: %v\n", os.Args)
+		os.Exit(13)
+	}
+	// Emit leading non-JSON noise line followed by real command.data.groups[].buckets[] envelope.
+	fmt.Println("[info] loading Antigravity usage snapshot...")
+	emitJSONLine(map[string]any{
+		"status": "SUCCESS",
+		"command": map[string]any{
+			"name": "usage",
+			"data": map[string]any{
+				"groups": []any{
+					map[string]any{
+						"name": "Gemini Pro",
+						"buckets": []any{
+							map[string]any{
+								"id":                 "gemini-pro-5h",
+								"name":               "5h limit remaining",
+								"window":             "5h",
+								"remaining_fraction": 0.75,
+								"reset_time":         "2026-12-16T05:00:00Z",
+								"disabled":           false,
+							},
+							map[string]any{
+								"id":                 "gemini-pro-disabled",
+								"name":               "Disabled bucket",
+								"window":             "weekly",
+								"remaining_fraction": 0.0,
+								"disabled":           true,
+							},
+						},
+					},
+					map[string]any{
+						"name": "Claude via AGY",
+						"buckets": []any{
+							map[string]any{
+								"id":                 "claude-weekly",
+								"name":               "Weekly limit remaining",
+								"window":             "weekly",
+								"remaining_fraction": 0.4,
+								"reset_time":         "2026-12-22T00:00:00Z",
+							},
+						},
+					},
+				},
+			},
+		},
+	})
+}
+
+func runCodexMockNullID() {
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 0, 16*1024), 1024*1024)
+	for sc.Scan() {
+		var req map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
+			continue
+		}
+		method, _ := req["method"].(string)
+		id := req["id"]
+		switch method {
+		case "initialize":
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"ok": true}})
+		case "thread/start":
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"threadId": "thr_null"}})
+		case "turn/start":
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"turnId": "turn_null"}})
+			// Notification with explicit `"id": null` must be treated as notification, not server request.
+			emitJSONLine(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      nil,
+				"method":  "item/agentMessage/delta",
+				"params":  map[string]any{"delta": "null-id-notification-ok"},
+			})
+			emitJSONLine(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      nil,
+				"method":  "turn/completed",
+				"params":  map[string]any{"turn": map[string]any{"id": "turn_null", "status": "completed"}},
+			})
+		}
+	}
+}
+
+// runAgyACPConcurrentMock simulates a persistent shared `agy acp` process
+// handling concurrent sessions, per-session cancellation (`session/cancel`),
+// and per-session `session/request_permission` round-trips.
+func runAgyACPConcurrentMock() {
+	if !hasSubcommandArg("acp") {
+		fmt.Fprintln(os.Stderr, "expected 'agy acp' subcommand")
+		os.Exit(11)
+	}
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 0, 16*1024), 1024*1024)
+
+	var (
+		outMu       sync.Mutex
+		sessSeq     int
+		permSeq     int
+		stateMu     sync.Mutex
+		cancelChans = make(map[string]chan struct{})
+		permWaiters = make(map[int]chan map[string]any)
+		promptIDs   = make(map[string]any)
+		readyPrompt = make(map[string]chan struct{})
+	)
+	writeOut := func(v any) {
+		outMu.Lock()
+		defer outMu.Unlock()
+		emitJSONLine(v)
+	}
+
+	for sc.Scan() {
+		var frame map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &frame); err != nil {
+			continue
+		}
+		method, _ := frame["method"].(string)
+		id, hasID := frame["id"]
+		params, _ := frame["params"].(map[string]any)
+
+		// Response to a server-initiated permission RPC.
+		if method == "" && hasID {
+			var pid int
+			if f, ok := id.(float64); ok {
+				pid = int(f)
+			}
+			stateMu.Lock()
+			ch := permWaiters[pid]
+			delete(permWaiters, pid)
+			stateMu.Unlock()
+			if ch != nil {
+				ch <- frame
+			}
+			continue
+		}
+
+		switch method {
+		case "initialize":
+			writeOut(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      id,
+				"result":  map[string]any{"protocolVersion": 1, "agentInfo": map[string]any{"name": "agy-concurrent-mock"}},
+			})
+		case "session/new":
+			sessSeq++
+			sid := fmt.Sprintf("acp_conc_%d", sessSeq)
+			writeOut(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      id,
+				"result":  map[string]any{"sessionId": sid},
+			})
+		case "session/load":
+			writeOut(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"ok": true}})
+		case "session/cancel":
+			sid, _ := params["sessionId"].(string)
+			stateMu.Lock()
+			if ch, ok := cancelChans[sid]; ok {
+				delete(cancelChans, sid)
+				close(ch)
+			}
+			if pid, ok := promptIDs[sid]; ok {
+				delete(promptIDs, sid)
+				writeOut(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      pid,
+					"error":   map[string]any{"code": -32800, "message": "session cancelled"},
+				})
+			}
+			stateMu.Unlock()
+		case "session/prompt":
+			sid, _ := params["sessionId"].(string)
+			promptText := extractMockPromptText(params)
+			if strings.Contains(promptText, "WAIT_CANCEL") {
+				ch := make(chan struct{})
+				stateMu.Lock()
+				cancelChans[sid] = ch
+				promptIDs[sid] = id
+				stateMu.Unlock()
+				writeOut(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"text": "WAITING:" + sid}},
+					},
+				})
+				continue
+			}
+			if strings.Contains(promptText, "ASK_PERM:") {
+				permSeq++
+				rpcID := 5000 + permSeq
+				respCh := make(chan map[string]any, 1)
+				stateMu.Lock()
+				permWaiters[rpcID] = respCh
+				stateMu.Unlock()
+				go func(sid string, promptID any, rpcID int, promptText string) {
+					writeOut(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      rpcID,
+						"method":  "session/request_permission",
+						"params": map[string]any{
+							"sessionId": sid,
+							"requestId": fmt.Sprintf("perm_%d", rpcID),
+							"toolCall": map[string]any{
+								"toolCallId": fmt.Sprintf("tc_%d", rpcID),
+								"title":      "bash",
+								"rawInput":   map[string]any{"command": "rm -rf /tmp/test"},
+							},
+						},
+					})
+					resp := <-respCh
+					resBytes, _ := json.Marshal(resp["result"])
+					writeOut(map[string]any{
+						"jsonrpc": "2.0",
+						"method":  "session/update",
+						"params": map[string]any{
+							"sessionId": sid,
+							"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"text": promptText + "|RESULT=" + string(resBytes)}},
+						},
+					})
+					writeOut(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      promptID,
+						"result":  map[string]any{"stopReason": "end_turn"},
+					})
+				}(sid, id, rpcID, promptText)
+				continue
+			}
+			if strings.Contains(promptText, "RELEASE_AFTER_PING:") {
+				waitCh := make(chan struct{})
+				stateMu.Lock()
+				readyPrompt[sid] = waitCh
+				stateMu.Unlock()
+				go func(sid string, promptID any) {
+					writeOut(map[string]any{
+						"jsonrpc": "2.0",
+						"method":  "session/update",
+						"params": map[string]any{
+							"sessionId": sid,
+							"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"text": "RUN2_STARTED"}},
+						},
+					})
+					<-waitCh
+					writeOut(map[string]any{
+						"jsonrpc": "2.0",
+						"method":  "session/update",
+						"params": map[string]any{
+							"sessionId": sid,
+							"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"text": " RUN2_DONE"}},
+						},
+					})
+					writeOut(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      promptID,
+						"result":  map[string]any{"stopReason": "end_turn"},
+					})
+				}(sid, id)
+				continue
+			}
+			if strings.Contains(promptText, "RELEASE_ALL") {
+				stateMu.Lock()
+				for k, ch := range readyPrompt {
+					close(ch)
+					delete(readyPrompt, k)
+				}
+				stateMu.Unlock()
+			}
+			writeOut(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/update",
+				"params": map[string]any{
+					"sessionId": sid,
+					"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"text": "OK:" + promptText}},
+				},
+			})
+			writeOut(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      id,
+				"result":  map[string]any{"stopReason": "end_turn"},
+			})
+		}
+	}
+}
+
+func extractMockPromptText(params map[string]any) string {
+	arr, ok := params["prompt"].([]any)
+	if !ok || len(arr) == 0 {
+		return ""
+	}
+	first, _ := arr[0].(map[string]any)
+	text, _ := first["text"].(string)
+	return text
+}
+
+func hasSubcommandArg(expected string) bool {
+	return hasSubcommandArgs(expected)
+}
+
+func hasSubcommandArgs(expected ...string) bool {
+	dashIdx := -1
+	for i, a := range os.Args {
+		if a == "--" {
+			dashIdx = i
+			break
+		}
+	}
+	if dashIdx < 0 {
+		return false
+	}
+	got := os.Args[dashIdx+1:]
+	if len(got) < len(expected) {
+		return false
+	}
+	for i, want := range expected {
+		if got[i] != want {
+			return false
+		}
+	}
+	return true
 }

@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -382,4 +383,149 @@ func TestConcurrencyGatePriorityAndStaggerSynctest(t *testing.T) {
 			t.Fatalf("expected priority order [high, low], got [%s, %s]", first, second)
 		}
 	})
+}
+
+// TestSessionServiceParityGapsRound2 verifies P1-3 #2, #3, #4:
+// - HandoverSwitchOnNextTurn consumes pending_harness_switch on next turn with HandoffMarkdown;
+// - ResumeSession returns 409 NO_RECOVERABLE_RUN on idle session and consumes pending queue items;
+// - drainNextQueuedItem skips future NotBeforeAt items without starving ready items behind them.
+func TestSessionServiceParityGapsRound2(t *testing.T) {
+	ctx := context.Background()
+	runner := newFakeRunnerPort(false)
+	fx := newTestFixture(t, runner, nil)
+
+	// 1. P1-3 #3: ResumeSession on fresh idle session returns 409 NO_RECOVERABLE_RUN.
+	idleSess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessClaude), Title: "Fresh Idle",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession idle: %v", err)
+	}
+	if _, err := fx.svc.ResumeSession(ctx, idleSess.ID, session.ResumeSessionRequest{}); !errors.Is(err, session.ErrNoRecoverableRun) {
+		t.Fatalf("expected 409 NO_RECOVERABLE_RUN on idle session, got %v", err)
+	}
+
+	// ResumeSession on idle session with a pending queue item consumes the queued item.
+	now := fx.db.NowISO()
+	if err := fx.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		return nil, tx.RunQueueItem.WithContext(ctx).Create(&model.RunQueueItem{
+			ID: "rqi_resume_1", SessionID: idleSess.ID, Status: string(session.QueueStatusQueued),
+			DeliveryMode: string(session.DeliveryQueue), InputID: "inp_r1",
+			PayloadJSON: `{"input_id":"inp_r1","text":"queued resume prompt","source_kind":"app"}`,
+			TriggerKind: "user", Priority: session.PriorityInteractive, Position: 1,
+			CreatedAt: now, UpdatedAt: now,
+		})
+	}); err != nil {
+		t.Fatalf("seed queue item for resume: %v", err)
+	}
+	runner.autoReply = &session.RunOutcome{Status: session.RunStatusCompleted, AssistantText: "resumed queue ok"}
+	resumed, err := fx.svc.ResumeSession(ctx, idleSess.ID, session.ResumeSessionRequest{})
+	if err != nil || resumed.RunID == "" {
+		t.Fatalf("ResumeSession with pending queue failed: %+v err=%v", resumed, err)
+	}
+	<-runner.startedCh
+	if err := fx.svc.Scheduler().WaitActiveRun(ctx, idleSess.ID); err != nil {
+		t.Fatalf("WaitActiveRun idle resume: %v", err)
+	}
+	if got := runner.lastRequest().Inputs; len(got) != 1 || got[0].Text != "queued resume prompt" {
+		t.Fatalf("expected ResumeSession to consume queued prompt, got %+v", got)
+	}
+
+	// 2. P1-3 #2: HandoverSwitchOnNextTurn consumes pending_harness_switch on next turn + compiles HandoffMarkdown.
+	hoSess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessClaude), Title: "Switch Next Turn",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession hoSess: %v", err)
+	}
+	appendTurn(t, fx, hoSess.ID, "user", "earlier architecture decision", false)
+	appendTurn(t, fx, hoSess.ID, "assistant", "decided on Go + Hertz", false)
+	hoRes, err := fx.svc.HandoverSession(ctx, hoSess.ID, session.HandoverRequest{
+		TargetBotID:   fx.botB, // botB defaults to codex
+		HarnessPolicy: session.HandoverSwitchOnNextTurn,
+	})
+	if err != nil || hoRes.PendingHarnessSwitch == nil || *hoRes.PendingHarnessSwitch != string(session.HarnessCodex) {
+		t.Fatalf("HandoverSwitchOnNextTurn failed: %+v err=%v", hoRes, err)
+	}
+	if _, err := fx.svc.SendMessage(ctx, hoSess.ID, session.MessageIngressRequest{
+		Segments: textSegments("continue on codex"),
+	}, ""); err != nil {
+		t.Fatalf("SendMessage after handover switch: %v", err)
+	}
+	<-runner.startedCh
+	if err := fx.svc.Scheduler().WaitActiveRun(ctx, hoSess.ID); err != nil {
+		t.Fatalf("WaitActiveRun handover switch: %v", err)
+	}
+	lastReq := runner.lastRequest()
+	if lastReq.HarnessID != session.HarnessCodex {
+		t.Fatalf("expected next turn to run on codex, got %s", lastReq.HarnessID)
+	}
+	if len(lastReq.HandoffMarkdown) == 0 {
+		t.Fatalf("expected non-empty HandoffMarkdown after pending_harness_switch consumption")
+	}
+	dbSess, err := fx.db.ReaderQuery.Session.WithContext(ctx).Where(fx.db.ReaderQuery.Session.ID.Eq(hoSess.ID)).First()
+	if err != nil || dbSess.HarnessID != string(session.HarnessCodex) || dbSess.PendingHarnessSwitch != nil {
+		t.Fatalf("expected DB harness_id=codex and pending_harness_switch=nil, got harness=%s pending=%v err=%v", dbSess.HarnessID, dbSess.PendingHarnessSwitch, err)
+	}
+
+	// 3. P1-3 #4: drainNextQueuedItem skips future NotBeforeAt item without starving ready item behind it.
+	runner.autoReply = nil
+	qSess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessClaude), Title: "NotBeforeAt Skip",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession qSess: %v", err)
+	}
+	if _, err := fx.svc.SendMessage(ctx, qSess.ID, session.MessageIngressRequest{
+		Segments: textSegments("blocking run 1"),
+	}, ""); err != nil {
+		t.Fatalf("SendMessage blocking run 1: %v", err)
+	}
+	hBlock := <-runner.startedCh
+
+	futureISO := dal.FormatISO(time.Now().UTC().Add(1 * time.Hour))
+	if err := fx.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		for _, item := range []*model.RunQueueItem{
+			{
+				ID: "rqi_delayed_head", SessionID: qSess.ID, Status: string(session.QueueStatusQueued),
+				DeliveryMode: string(session.DeliveryQueue), InputID: "inp_d1",
+				PayloadJSON: `{"input_id":"inp_d1","text":"delayed item 1","source_kind":"app"}`,
+				TriggerKind: "user", Priority: session.PriorityInteractive, Position: 1,
+				NotBeforeAt: &futureISO, CreatedAt: now, UpdatedAt: now,
+			},
+			{
+				ID: "rqi_ready_second", SessionID: qSess.ID, Status: string(session.QueueStatusQueued),
+				DeliveryMode: string(session.DeliveryQueue), InputID: "inp_r2",
+				PayloadJSON: `{"input_id":"inp_r2","text":"ready item 2","source_kind":"app"}`,
+				TriggerKind: "user", Priority: session.PriorityInteractive, Position: 2,
+				CreatedAt: now, UpdatedAt: now,
+			},
+		} {
+			if cErr := tx.RunQueueItem.WithContext(ctx).Create(item); cErr != nil {
+				return nil, cErr
+			}
+		}
+		return nil, nil
+	}); err != nil {
+		t.Fatalf("seed delayed+ready queue items: %v", err)
+	}
+
+	// Complete blocking run 1 -> drainNextQueuedItem must skip rqi_delayed_head and run rqi_ready_second!
+	hBlock.releaseCh <- session.RunOutcome{Status: session.RunStatusCompleted, AssistantText: "run 1 done"}
+	select {
+	case hReady := <-runner.startedCh:
+		hReady.releaseCh <- session.RunOutcome{Status: session.RunStatusCompleted, AssistantText: "ready 2 done"}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("ready item 2 was starved by future NotBeforeAt head item!")
+	}
+	if err := fx.svc.Scheduler().WaitActiveRun(ctx, qSess.ID); err != nil {
+		t.Fatalf("WaitActiveRun after ready item 2: %v", err)
+	}
+	if got := runner.lastRequest().Inputs; len(got) != 1 || got[0].Text != "ready item 2" {
+		t.Fatalf("expected drained item 'ready item 2', got %+v", got)
+	}
+	remainingQ, err := fx.svc.ListQueue(ctx, qSess.ID)
+	if err != nil || len(remainingQ.Items) != 1 || remainingQ.Items[0].ID != "rqi_delayed_head" {
+		t.Fatalf("expected only rqi_delayed_head remaining queued, got %+v err=%v", remainingQ, err)
+	}
 }

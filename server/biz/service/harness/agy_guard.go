@@ -218,7 +218,7 @@ func ClassifyAgyError(text string) *errno.ErrNo {
 		return &e
 	}
 	lower := strings.ToLower(text)
-	authMarkers := []string{"401", "unauthorized", "not logged in", "agy --login", "sign in required", "unauthenticated", "oauth"}
+	authMarkers := []string{"401", "unauthorized", "not logged in", "agy acp --login", "agy --login", "sign in required", "unauthenticated", "oauth"}
 	for _, m := range authMarkers {
 		if strings.Contains(lower, m) {
 			e := errno.HarnessAuthRequired.WithMessage("AGY authentication required; sign in with Google via AGY auth flow.")

@@ -170,7 +170,8 @@ func (c *JSONRPCClient) dispatchLine(ctx context.Context, line []byte) {
 		return
 	}
 	method, hasMethod := frame["method"].(string)
-	rawID, hasID := frame["id"]
+	rawID, hasIDKey := frame["id"]
+	hasID := hasIDKey && rawID != nil
 
 	if hasMethod && !hasID {
 		if c.onNotify != nil {

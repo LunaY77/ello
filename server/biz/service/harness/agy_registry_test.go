@@ -13,35 +13,42 @@ import (
 	"time"
 
 	"github.com/LunaY77/ello/server/biz/service/harness"
+	"github.com/LunaY77/ello/server/biz/service/permission"
 	"github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/proc"
 )
 
 type fakeLoginProcess struct {
 	pr      *io.PipeReader
 	pw      *io.PipeWriter
+	errPR   *io.PipeReader
+	errPW   *io.PipeWriter
 	doneCh  chan struct{}
 	once    sync.Once
 }
 
 func newFakeLoginProcess() *fakeLoginProcess {
 	pr, pw := io.Pipe()
-	p := &fakeLoginProcess{pr: pr, pw: pw, doneCh: make(chan struct{})}
+	errPR, errPW := io.Pipe()
+	p := &fakeLoginProcess{pr: pr, pw: pw, errPR: errPR, errPW: errPW, doneCh: make(chan struct{})}
 	go func() {
-		_, _ = pw.Write([]byte("https://accounts.google.com/o/oauth2/v2/auth?client_id=test&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback\n"))
+		_, _ = pw.Write([]byte("https://accounts.google.com/o/oauth2/v2/auth?client_id=test&response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=fake_state_1\n"))
 	}()
 	return p
 }
 
-func (f *fakeLoginProcess) Stdout() io.Reader                                    { return f.pr }
-func (f *fakeLoginProcess) WriteLine(_ []byte) error                             { return nil }
-func (f *fakeLoginProcess) CloseStdin()                                          {}
-func (f *fakeLoginProcess) StderrText() string                                   { return "" }
-func (f *fakeLoginProcess) Wait() (int, error)                                   { <-f.doneCh; return 1, nil }
-func (f *fakeLoginProcess) Terminate(_ context.Context, _ time.Duration) error   { return f.ForceKill() }
+func (f *fakeLoginProcess) Stdout() io.Reader                                  { return f.pr }
+func (f *fakeLoginProcess) Stderr() io.Reader                                  { return f.errPR }
+func (f *fakeLoginProcess) WriteLine(_ []byte) error                           { return nil }
+func (f *fakeLoginProcess) CloseStdin()                                        {}
+func (f *fakeLoginProcess) StderrText() string                                 { return "" }
+func (f *fakeLoginProcess) Wait() (int, error)                                 { <-f.doneCh; return 1, nil }
+func (f *fakeLoginProcess) Terminate(_ context.Context, _ time.Duration) error { return f.ForceKill() }
 func (f *fakeLoginProcess) ForceKill() error {
 	f.once.Do(func() {
 		_ = f.pw.Close()
+		_ = f.errPW.Close()
 		close(f.doneCh)
 	})
 	return nil
@@ -207,23 +214,49 @@ func TestAgyOAuthStateMachineAndExpirySynctest(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	// Validate URL allowlist & secret-free answer extraction.
-	validURL, err := harness.ValidateAgyOAuthURL("https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback")
+	// Validate URL allowlist (requires response_type=code, allowed redirect_uri, and non-empty state).
+	validURL, err := harness.ValidateAgyOAuthURL("https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=state_ok_1")
 	if err != nil || !strings.Contains(validURL, "accounts.google.com") {
 		t.Fatalf("ValidateAgyOAuthURL valid failed: %v", err)
 	}
-	if _, err := harness.ValidateAgyOAuthURL("https://evil.example.com/o/oauth2/v2/auth"); err == nil {
-		t.Fatalf("expected rejection of non-Google OAuth URL")
+	if _, err := harness.ValidateAgyOAuthURL("https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A41234%2Fcallback&state=s2"); err != nil {
+		t.Fatalf("ValidateAgyOAuthURL loopback redirect_uri should pass: %v", err)
 	}
-	if _, err := harness.ValidateAgyOAuthURL("https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=https://evil.com/cb"); err == nil {
-		t.Fatalf("expected rejection of disallowed redirect_uri")
-	}
-	code, err := harness.ExtractAgyLoginAnswer("https://antigravity.google/oauth-callback?code=4/0ASecretOAuthCodeValue&scope=email")
-	if err != nil || code != "4/0ASecretOAuthCodeValue" {
-		t.Fatalf("ExtractAgyLoginAnswer failed: code=%q err=%v", code, err)
+	for _, bad := range []string{
+		"https://evil.example.com/o/oauth2/v2/auth?response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=s",
+		"https://accounts.google.com/o/oauth2/v2/auth?response_type=code&redirect_uri=https://evil.com/cb&state=s",
+		"https://accounts.google.com/o/oauth2/v2/auth?client_id=test",
+		"https://accounts.google.com/o/oauth2/v2/auth?response_type=token&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=s",
+		"https://accounts.google.com/o/oauth2/v2/auth?response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback",
+	} {
+		if _, err := harness.ValidateAgyOAuthURL(bad); err == nil {
+			t.Fatalf("expected ValidateAgyOAuthURL rejection for %q", bad)
+		}
 	}
 
-	// Full OAuth login flow via Registry (HTTP-078/079/080): verify canonical JSON (SetEscapeHTML=false) & zero secret leakage.
+	// Callback URL whitelist: allow official callback and loopback; strictly reject evil.attacker.com.
+	code, err := harness.ExtractAgyLoginAnswer("https://antigravity.google/oauth-callback?code=4/0ASecretOAuthCodeValue&state=s1&scope=email")
+	if err != nil || code != "4/0ASecretOAuthCodeValue" {
+		t.Fatalf("ExtractAgyLoginAnswer official callback failed: code=%q err=%v", code, err)
+	}
+	if code, err := harness.ExtractAgyLoginAnswer("http://127.0.0.1:41234/cb?code=loopback_code&state=s1"); err != nil || code != "loopback_code" {
+		t.Fatalf("ExtractAgyLoginAnswer 127.0.0.1 callback failed: code=%q err=%v", code, err)
+	}
+	if code, err := harness.ExtractAgyLoginAnswer("http://localhost:41234/cb?code=localhost_code&state=s1"); err != nil || code != "localhost_code" {
+		t.Fatalf("ExtractAgyLoginAnswer localhost callback failed: code=%q err=%v", code, err)
+	}
+	for _, badCB := range []string{
+		"http://evil.attacker.com/phish?code=stolen_123&state=WRONG_STATE",
+		"https://evil.attacker.com/oauth-callback?code=stolen_123&state=s1",
+		"http://127.0.0.1.evil.com/cb?code=stolen_123&state=s1",
+		"code_with_\x07_control_char",
+	} {
+		if _, err := harness.ExtractAgyLoginAnswer(badCB); err == nil {
+			t.Fatalf("expected ExtractAgyLoginAnswer rejection for %q", badCB)
+		}
+	}
+
+	// Full OAuth login flow via Registry (HTTP-078/079/080): CSRF state check, OpenAPI DTO, canonical JSON, zero secret leakage.
 	agy := harness.NewAgyAdapter(harness.AgyOptions{
 		Binary:     "agy",
 		CmdFactory: helperCmdFactory("agy-login-ok"),
@@ -231,29 +264,75 @@ func TestAgyOAuthStateMachineAndExpirySynctest(t *testing.T) {
 	reg := harness.NewRegistry(harness.RegistryOptions{AGY: agy})
 	defer func() { _ = reg.Close() }()
 
-	startSt, err := reg.StartAgyAuthLogin(ctx)
-	if err != nil || startSt.State != harness.AgyAuthWaiting || startSt.AuthURL == nil {
-		t.Fatalf("StartAgyAuthLogin expected waiting + URL, got %+v err=%v", startSt, err)
+	startFlow, err := reg.StartAgyAuthLogin(ctx)
+	if err != nil || startFlow.Phase != harness.AgySignInWaiting || startFlow.URL == nil || startFlow.FlowID == "" {
+		t.Fatalf("StartAgyAuthLogin expected waiting + URL + flow_id, got %+v err=%v", startFlow, err)
 	}
-	rawJSON, err := harness.MarshalCanonicalJSON(startSt)
+	rawJSON, err := harness.MarshalCanonicalJSON(startFlow)
 	if err != nil || strings.Contains(string(rawJSON), `\u0026`) {
 		t.Fatalf("expected unescaped '&' in canonical JSON, got %s", string(rawJSON))
 	}
+	if !strings.Contains(string(rawJSON), `"flow_id"`) || !strings.Contains(string(rawJSON), `"phase":"waiting"`) {
+		t.Fatalf("expected OpenAPI AgyAuthFlowStatus JSON tags, got %s", string(rawJSON))
+	}
 
 	secretCode := "4/0ASuperSecretOAuthCode999"
-	doneSt, err := reg.CompleteAgyAuthLogin(ctx, harness.AgyAuthCompleteRequest{
-		AttemptID: *startSt.AttemptID,
-		Answer:    "https://antigravity.google/oauth-callback?code=" + secretCode,
-	})
-	if err != nil || doneSt.State != harness.AgyAuthSignedIn {
-		t.Fatalf("CompleteAgyAuthLogin expected signed_in, got %+v err=%v", doneSt, err)
+	// CSRF protection: wrong state and missing state must be rejected immediately.
+	if _, err := reg.CompleteAgyAuthLogin(ctx, harness.AgyAuthCompleteRequest{
+		FlowID:    startFlow.FlowID,
+		CodeOrURL: "https://antigravity.google/oauth-callback?code=" + secretCode + "&state=WRONG_STATE",
+	}); !errors.Is(err, errno.InvalidRequest) {
+		t.Fatalf("expected InvalidRequest for WRONG_STATE, got %v", err)
 	}
-	doneBytes, _ := json.Marshal(doneSt)
+	if _, err := reg.CompleteAgyAuthLogin(ctx, harness.AgyAuthCompleteRequest{
+		FlowID:    startFlow.FlowID,
+		CodeOrURL: "https://antigravity.google/oauth-callback?code=" + secretCode,
+	}); !errors.Is(err, errno.InvalidRequest) {
+		t.Fatalf("expected InvalidRequest for missing state, got %v", err)
+	}
+	if _, err := reg.CompleteAgyAuthLogin(ctx, harness.AgyAuthCompleteRequest{
+		FlowID:    startFlow.FlowID,
+		CodeOrURL: "http://evil.attacker.com/phish?code=" + secretCode + "&state=test_csrf_state_123",
+	}); !errors.Is(err, errno.InvalidRequest) {
+		t.Fatalf("expected InvalidRequest for evil.attacker.com callback, got %v", err)
+	}
+
+	// Matching state succeeds and transitions to OpenAPI phase "signedIn".
+	doneFlow, err := reg.CompleteAgyAuthLogin(ctx, harness.AgyAuthCompleteRequest{
+		FlowID:    startFlow.FlowID,
+		CodeOrURL: "https://antigravity.google/oauth-callback?code=" + secretCode + "&state=test_csrf_state_123",
+	})
+	if err != nil || doneFlow.Phase != harness.AgySignInSignedIn {
+		t.Fatalf("CompleteAgyAuthLogin expected signedIn, got %+v err=%v", doneFlow, err)
+	}
+	doneBytes, _ := json.Marshal(doneFlow)
 	if strings.Contains(string(doneBytes), secretCode) {
-		t.Fatalf("OAuth secret code leaked in status response: %s", string(doneBytes))
+		t.Fatalf("OAuth secret code leaked in flow response: %s", string(doneBytes))
+	}
+	statusResp, err := reg.GetAgyAuthStatus(ctx)
+	if err != nil || statusResp.Authenticated == nil || !*statusResp.Authenticated || statusResp.Flow == nil || statusResp.Flow.Phase != harness.AgySignInSignedIn {
+		t.Fatalf("GetAgyAuthStatus mismatch: %+v err=%v", statusResp, err)
 	}
 	if agy.Pool.LoginRevision() != 1 {
 		t.Fatalf("expected ACP pool loginRevision bumped to 1 after sign-in, got %d", agy.Pool.LoginRevision())
+	}
+
+	// Stderr OAuth URL capture regression (P0-3): URL printed on stderr must transition to waiting and complete.
+	agyStderr := harness.NewAgyAdapter(harness.AgyOptions{
+		Binary:     "agy",
+		CmdFactory: helperCmdFactory("agy-login-stderr"),
+	})
+	defer func() { _ = agyStderr.Close() }()
+	stderrFlow, err := agyStderr.SignIn.Start(ctx)
+	if err != nil || stderrFlow.Phase != harness.AgySignInWaiting || stderrFlow.URL == nil {
+		t.Fatalf("expected stderr OAuth URL capture -> waiting, got %+v err=%v", stderrFlow, err)
+	}
+	stderrDone, err := agyStderr.SignIn.Complete(ctx, harness.AgyAuthCompleteRequest{
+		FlowID:    stderrFlow.FlowID,
+		CodeOrURL: "https://antigravity.google/oauth-callback?code=stderr_ok_code&state=test_csrf_state_123",
+	})
+	if err != nil || stderrDone.Phase != harness.AgySignInSignedIn {
+		t.Fatalf("expected stderr OAuth login to complete signedIn, got %+v err=%v", stderrDone, err)
 	}
 
 	// Cancel flow (HTTP-084).
@@ -263,15 +342,16 @@ func TestAgyOAuthStateMachineAndExpirySynctest(t *testing.T) {
 		StopGrace:  100 * time.Millisecond,
 	})
 	defer func() { _ = agyCancel.Close() }()
-	if _, err := agyCancel.SignIn.Start(ctx); err != nil {
+	startedCancel, err := agyCancel.SignIn.Start(ctx)
+	if err != nil {
 		t.Fatalf("Start for cancel: %v", err)
 	}
-	cancelSt, err := agyCancel.SignIn.Cancel(ctx)
-	if err != nil || cancelSt.State != harness.AgyAuthCancelled {
-		t.Fatalf("Cancel expected cancelled, got %+v err=%v", cancelSt, err)
+	cancelFlow, err := agyCancel.SignIn.Cancel(ctx, startedCancel.FlowID)
+	if err != nil || cancelFlow == nil || cancelFlow.Phase != harness.AgySignInCancelled {
+		t.Fatalf("Cancel expected cancelled, got %+v err=%v", cancelFlow, err)
 	}
 
-	// 5-minute OAuth deadline expiry verified deterministically via testing/synctest (zero OS pipe syscalls inside bubble).
+	// 5-minute OAuth deadline expiry verified deterministically via testing/synctest.
 	synctest.Test(t, func(t *testing.T) {
 		mgr := harness.NewAgySignInManager(harness.AgySignInOptions{
 			LaunchFunc: func(_ context.Context) (harness.LoginProcess, error) {
@@ -283,14 +363,14 @@ func TestAgyOAuthStateMachineAndExpirySynctest(t *testing.T) {
 		defer func() { _ = mgr.Close() }()
 
 		st, err := mgr.Start(context.Background())
-		if err != nil || st.State != harness.AgyAuthWaiting {
+		if err != nil || st.Phase != harness.AgySignInWaiting {
 			t.Fatalf("mgr.Start expected waiting, got %+v err=%v", st, err)
 		}
 		time.Sleep(5*time.Minute + time.Second)
 		synctest.Wait()
 
-		if st := mgr.Status(); st.State != harness.AgyAuthExpired {
-			t.Fatalf("expected expired state after 5m, got %+v", st)
+		if status := mgr.Status(); status.Flow == nil || status.Flow.Phase != harness.AgySignInExpired {
+			t.Fatalf("expected expired phase after 5m, got %+v", status)
 		}
 	})
 }
@@ -312,7 +392,7 @@ func TestAgyQuotaPollerDebounceStaleBackoffAndBillingGuardSynctest(t *testing.T)
 				calls.Add(1)
 				switch mode.Load().(string) {
 				case "ok":
-					return []byte(`{"buckets":[{"group_key":"gemini-pro","label":"Gemini 3 Pro","remaining_fraction":0.8,"reset_at":"2026-12-16T00:00:00Z"}]}`), nil
+					return []byte(`{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Pro","buckets":[{"id":"gemini-pro-5h","name":"5h limit remaining","window":"5h","remaining_fraction":0.8,"reset_time":"2026-12-16T00:00:00Z"}]}]}}}`), nil
 				case "fail":
 					return nil, errors.New("temporary probe timeout")
 				case "billed":
@@ -388,7 +468,7 @@ func TestRegistryListProbeResetAndUsageBridge(t *testing.T) {
 		Binary:        "agy",
 		VersionProber: mockProber,
 		QuotaProbeFunc: func(_ context.Context) ([]byte, error) {
-			return []byte(`{"buckets":[{"group_key":"gemini-pro","label":"Gemini 3 Pro","remaining_fraction":0.6}]}`), nil
+			return []byte(`{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Pro","buckets":[{"id":"gemini-pro-5h","name":"Gemini 3 Pro limit remaining","window":"5h","remaining_fraction":0.6}]}]}}}`), nil
 		},
 	})
 	reg := harness.NewRegistry(harness.RegistryOptions{
@@ -427,5 +507,309 @@ func TestRegistryListProbeResetAndUsageBridge(t *testing.T) {
 	usageQuota := reg.QuotaForUsage(ctx)
 	if usageQuota == nil || len(usageQuota.Buckets) != 1 || usageQuota.Buckets[0].UsedPercent != 40 {
 		t.Fatalf("QuotaForUsage expected 40%% used, got %+v", usageQuota)
+	}
+}
+
+// TestAgyACPPoolLifecycleAndConcurrentRunIsolation verifies P0-1:
+// cancelling or completing Run 1's per-run ctx MUST NOT kill the shared ACP
+// subprocess, Run 2 running concurrently on the same PID completes cleanly,
+// and a subsequent Run 3 still reuses the same PID.
+func TestAgyACPPoolLifecycleAndConcurrentRunIsolation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	adapter := harness.NewAgyAdapter(harness.AgyOptions{
+		Binary:     "agy",
+		CmdFactory: helperCmdFactory("agy-acp-concurrent"),
+		RPCTimeout: 5 * time.Second,
+	})
+	defer func() { _ = adapter.Close() }()
+
+	cwd := t.TempDir()
+	run1Waiting := make(chan struct{}, 1)
+	sink1 := &recordingSink{
+		onEvent: func(ev session.StreamEvent) {
+			if ev.Event == session.EventTextDelta {
+				if d, _ := ev.Payload["delta"].(string); strings.HasPrefix(d, "WAITING:") {
+					select {
+					case run1Waiting <- struct{}{}:
+					default:
+					}
+				}
+			}
+		},
+	}
+
+	// Run 1 starts with its OWN cancellable per-run context (mimicking RunScheduler).
+	run1Ctx, run1Cancel := context.WithCancel(ctx)
+	h1, err := adapter.Start(run1Ctx, harness.RunRequest{
+		RunID:     "run_p01_1",
+		SessionID: "sess_p01_1",
+		Inputs:    []session.RunInputItem{{Text: "WAIT_CANCEL"}},
+		Boundary:  harness.ExecutionBoundary{CWD: cwd},
+		EventSink: sink1,
+	})
+	if err != nil {
+		t.Fatalf("Run 1 Start: %v", err)
+	}
+	pid1 := h1.PID()
+
+	select {
+	case <-run1Waiting:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for Run 1 to enter WAIT_CANCEL")
+	}
+
+	// Run 2 starts concurrently on the SAME pooled ACP subprocess.
+	run2Started := make(chan struct{}, 1)
+	sink2 := &recordingSink{
+		onEvent: func(ev session.StreamEvent) {
+			if ev.Event == session.EventTextDelta {
+				if d, _ := ev.Payload["delta"].(string); strings.Contains(d, "RUN2_STARTED") {
+					select {
+					case run2Started <- struct{}{}:
+					default:
+					}
+				}
+			}
+		},
+	}
+	h2, err := adapter.Start(ctx, harness.RunRequest{
+		RunID:     "run_p01_2",
+		SessionID: "sess_p01_2",
+		Inputs:    []session.RunInputItem{{Text: "RELEASE_AFTER_PING:r2"}},
+		Boundary:  harness.ExecutionBoundary{CWD: cwd},
+		EventSink: sink2,
+	})
+	if err != nil {
+		t.Fatalf("Run 2 Start: %v", err)
+	}
+	pid2 := h2.PID()
+	if pid1 != pid2 {
+		t.Fatalf("expected concurrent Run 2 to share ACP PID %d, got %d", pid1, pid2)
+	}
+
+	select {
+	case <-run2Started:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for Run 2 start")
+	}
+
+	// Cancel Run 1's per-run ctx! Shared ACP process MUST stay alive & healthy.
+	run1Cancel()
+	out1, _ := h1.Wait(ctx)
+	if out1.Status != session.RunStatusCancelled {
+		t.Fatalf("expected Run 1 cancelled, got %+v", out1)
+	}
+	if !proc.IsProcessAlive(pid1) {
+		t.Fatalf("shared ACP PID %d was killed when Run 1 ctx cancelled!", pid1)
+	}
+
+	// Trigger Run 3 (which also releases Run 2) -> MUST reuse the exact same PID1!
+	h3, err := adapter.Start(ctx, harness.RunRequest{
+		RunID:     "run_p01_3",
+		SessionID: "sess_p01_3",
+		Inputs:    []session.RunInputItem{{Text: "RELEASE_ALL"}},
+		Boundary:  harness.ExecutionBoundary{CWD: cwd},
+	})
+	if err != nil {
+		t.Fatalf("Run 3 Start: %v", err)
+	}
+	if h3.PID() != pid1 {
+		t.Fatalf("expected Run 3 to reuse shared PID %d after Run 1 cancel, got %d", pid1, h3.PID())
+	}
+	out3, err := h3.Wait(ctx)
+	if err != nil || out3.Status != session.RunStatusCompleted {
+		t.Fatalf("Run 3 failed: out=%+v err=%v", out3, err)
+	}
+	out2, err := h2.Wait(ctx)
+	if err != nil || out2.Status != session.RunStatusCompleted || !strings.Contains(out2.AssistantText, "RUN2_DONE") {
+		t.Fatalf("Run 2 was disrupted by Run 1 cancel: out=%+v err=%v", out2, err)
+	}
+}
+
+// TestAgyACPPoolPerSessionApprovalIsolation verifies P0-2:
+// concurrent Session A (ModeAsk, denied) and Session B (ModeFullAccess, allowed)
+// sharing one ACP subprocess MUST route permissions strictly by sessionId with
+// zero privilege escalation and zero cross-session SSE approval leakage.
+func TestAgyACPPoolPerSessionApprovalIsolation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	adapter := harness.NewAgyAdapter(harness.AgyOptions{
+		Binary:     "agy",
+		CmdFactory: helperCmdFactory("agy-acp-concurrent"),
+		RPCTimeout: 5 * time.Second,
+	})
+	defer func() { _ = adapter.Close() }()
+
+	cwd := t.TempDir()
+	sinkA := &recordingSink{}
+	sinkB := &recordingSink{}
+
+	// Session A denies interactive prompts; Session B auto-allows (ModeFullAccess).
+	denyBridge := &harness.PermissionApprovalBridge{
+		Engine: permission.NewEngine(nil, nil),
+		InteractiveApprover: func(_ context.Context, _ harness.ApprovalRequest) (harness.ApprovalDecision, error) {
+			return harness.ApprovalDecision{Approved: false, Reason: "denied by Session A policy"}, nil
+		},
+	}
+	allowBridge := &harness.PermissionApprovalBridge{} // ModeFullAccess auto-approves
+
+	hA, err := adapter.Start(ctx, harness.RunRequest{
+		RunID:          "run_perm_A",
+		SessionID:      "sess_perm_A",
+		PermissionMode: permission.ModeAsk,
+		Inputs:         []session.RunInputItem{{Text: "ASK_PERM:A"}},
+		Boundary:       harness.ExecutionBoundary{CWD: cwd},
+		EventSink:      sinkA,
+		Approval:       denyBridge,
+	})
+	if err != nil {
+		t.Fatalf("Start Session A: %v", err)
+	}
+	hB, err := adapter.Start(ctx, harness.RunRequest{
+		RunID:          "run_perm_B",
+		SessionID:      "sess_perm_B",
+		PermissionMode: permission.ModeFullAccess,
+		Inputs:         []session.RunInputItem{{Text: "ASK_PERM:B"}},
+		Boundary:       harness.ExecutionBoundary{CWD: cwd},
+		EventSink:      sinkB,
+		Approval:       allowBridge,
+	})
+	if err != nil {
+		t.Fatalf("Start Session B: %v", err)
+	}
+	if hA.PID() != hB.PID() {
+		t.Fatalf("expected shared ACP PID for A and B, got %d vs %d", hA.PID(), hB.PID())
+	}
+
+	outA, err := hA.Wait(ctx)
+	if err != nil || outA.Status != session.RunStatusCompleted {
+		t.Fatalf("Session A failed: out=%+v err=%v", outA, err)
+	}
+	outB, err := hB.Wait(ctx)
+	if err != nil || outB.Status != session.RunStatusCompleted {
+		t.Fatalf("Session B failed: out=%+v err=%v", outB, err)
+	}
+
+	// Session A MUST receive cancelled (denied), NEVER allow_once!
+	if strings.Contains(outA.AssistantText, "allow_once") || !strings.Contains(outA.AssistantText, `"cancelled"`) {
+		t.Fatalf("Session A privilege escalation! got %q", outA.AssistantText)
+	}
+	// Session B MUST receive allow_once.
+	if !strings.Contains(outB.AssistantText, "allow_once") {
+		t.Fatalf("Session B expected allow_once, got %q", outB.AssistantText)
+	}
+
+	// Assert zero cross-session SSE leakage.
+	for _, ev := range sinkA.snapshot() {
+		if ev.SessionID != "sess_perm_A" {
+			t.Fatalf("foreign session event leaked into sinkA: %+v", ev)
+		}
+	}
+	for _, ev := range sinkB.snapshot() {
+		if ev.SessionID != "sess_perm_B" {
+			t.Fatalf("foreign session event leaked into sinkB: %+v", ev)
+		}
+	}
+	countApproval := func(evs []session.StreamEvent) int {
+		n := 0
+		for _, ev := range evs {
+			if ev.Event == session.EventApprovalRequested || ev.Event == session.EventApprovalResolved {
+				n++
+			}
+		}
+		return n
+	}
+	if got := countApproval(sinkA.snapshot()); got != 2 {
+		t.Fatalf("expected exactly 2 approval events on sinkA (requested+resolved), got %d", got)
+	}
+	if got := countApproval(sinkB.snapshot()); got != 2 {
+		t.Fatalf("expected exactly 2 approval events on sinkB (requested+resolved), got %d", got)
+	}
+}
+
+// TestAgyUsageRealJSONAndSingleflight verifies P0-4:
+// real `agy -p /usage --output-format json --print-timeout 20s` argv & TreeGuard,
+// leading non-JSON noise + `command.data.groups[].buckets[]` + disabled filtering,
+// OpenAPI DTO field alignment, and concurrent singleflight deduplication.
+func TestAgyUsageRealJSONAndSingleflight(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	// 1. Real subprocess probe via defaultAgyUsageProbe + TreeGuard + exact CLI args.
+	agy := harness.NewAgyAdapter(harness.AgyOptions{
+		Binary:     "agy",
+		CmdFactory: helperCmdFactory("agy-usage-real"),
+	})
+	defer func() { _ = agy.Close() }()
+
+	snap, err := agy.Quota.Get(ctx)
+	if err != nil {
+		t.Fatalf("Quota.Get failed: %v", err)
+	}
+	if snap.Status != harness.AgyQuotaStatusOK || len(snap.Buckets) != 2 {
+		t.Fatalf("expected status=ok and 2 enabled buckets (disabled filtered), got %+v", snap)
+	}
+	if snap.MostConstrainedPercent == nil || *snap.MostConstrainedPercent != 60 {
+		t.Fatalf("expected most_constrained_percent=60, got %+v", snap.MostConstrainedPercent)
+	}
+	if snap.Buckets[0].ID != "gemini-pro-5h" || snap.Buckets[0].Group != "Gemini Pro" ||
+		snap.Buckets[0].Window != harness.AgyQuotaWindow5h || snap.Buckets[0].WindowMinutes != 300 ||
+		snap.Buckets[0].UsedPercent != 25 || snap.Buckets[0].Label != "5h" {
+		t.Fatalf("unexpected bucket[0]: %+v", snap.Buckets[0])
+	}
+	if snap.Buckets[1].Window != harness.AgyQuotaWindowWeekly || snap.Buckets[1].WindowMinutes != 10080 ||
+		snap.Buckets[1].UsedPercent != 60 || snap.Buckets[1].Label != "Weekly" {
+		t.Fatalf("unexpected bucket[1]: %+v", snap.Buckets[1])
+	}
+	rawDTO, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("marshal AgyQuotaSnapshot: %v", err)
+	}
+	for _, key := range []string{`"fetched_at"`, `"error_message"`, `"most_constrained_percent"`, `"window_minutes"`, `"used_percent"`, `"resets_at"`} {
+		if !strings.Contains(string(rawDTO), key) {
+			t.Fatalf("expected OpenAPI DTO key %s in %s", key, string(rawDTO))
+		}
+	}
+
+	// 2. Concurrent singleflight deduplication: 8 simultaneous Get() calls run probeFn ONCE.
+	var probeCalls atomic.Int32
+	gate := make(chan struct{})
+	poller := harness.NewAgyQuotaPoller(harness.AgyQuotaOptions{
+		ProbeFunc: func(_ context.Context) ([]byte, error) {
+			probeCalls.Add(1)
+			<-gate
+			return []byte(`{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"AGY","buckets":[{"id":"b1","name":"5h","window":"5h","remaining_fraction":0.9}]}]}}}`), nil
+		},
+	})
+
+	const callers = 8
+	var wg sync.WaitGroup
+	wg.Add(callers)
+	snaps := make([]harness.AgyQuotaSnapshot, callers)
+	for i := 0; i < callers; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			s, _ := poller.Get(ctx)
+			snaps[idx] = s
+		}(i)
+	}
+	// Wait until leader enters ProbeFunc, then release all coalesced callers.
+	deadline := time.Now().Add(3 * time.Second)
+	for probeCalls.Load() == 0 && time.Now().Before(deadline) {
+		runtimeGoschedWait()
+	}
+	close(gate)
+	wg.Wait()
+
+	if got := probeCalls.Load(); got != 1 {
+		t.Fatalf("expected singleflight to invoke ProbeFunc exactly 1 time for %d concurrent callers, got %d", callers, got)
+	}
+	for i, s := range snaps {
+		if s.Status != harness.AgyQuotaStatusOK || len(s.Buckets) != 1 {
+			t.Fatalf("caller %d got unexpected coalesced snapshot: %+v", i, s)
+		}
 	}
 }

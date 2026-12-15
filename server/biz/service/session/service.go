@@ -805,7 +805,7 @@ func (s *Service) querySessionsPage(
 	}
 	if req.SessionKind != "" {
 		db = db.Where("session_kind = ?", string(req.SessionKind))
-	} else if !req.IncludeHome {
+	} else if req.IncludeHome != nil && !*req.IncludeHome {
 		db = db.Where("session_kind != ?", string(KindHome))
 	}
 	if !req.IncludeEphemeral {
