@@ -11,8 +11,6 @@ import (
 
 	"gorm.io/gen/field"
 
-	"github.com/LunaY77/ello/server/biz/dal"
-	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -197,45 +195,6 @@ func nullableStringAssign(col field.String, val *string) field.AssignExpr {
 		return col.Null()
 	}
 	return col.Value(*val)
-}
-
-func publishBotMessageEvent(events EventPublisher, redactor SecretRedactor, row *model.BotMessage, created bool) {
-	if events == nil || row == nil {
-		return
-	}
-	eventName := "bot.message_consumed"
-	op := dal.ChangeActionUpdated
-	if created {
-		eventName = "bot.message_created"
-		op = dal.ChangeActionCreated
-	}
-	scope := map[string]string{"swarm_id": row.SwarmID, "bot_id": row.ToBotID}
-	if row.ToSessionID != nil {
-		scope["session_id"] = *row.ToSessionID
-	}
-	events.PublishNamed(
-		eventName,
-		"bot_message",
-		row.ID,
-		op,
-		nil,
-		botMessageEventPayload{
-			MessageID:     row.ID,
-			SwarmID:       row.SwarmID,
-			FromBotID:     row.FromBotID,
-			FromSessionID: row.FromSessionID,
-			ToBotID:       row.ToBotID,
-			ToSessionID:   row.ToSessionID,
-			ThreadID:      row.ThreadID,
-			ReplyToMsgID:  row.ReplyToMsgID,
-			Kind:          row.Kind,
-			Status:        row.Status,
-			DispatchID:    row.DispatchID,
-			Payload:       redactJSONObject(parseStoredJSONObject(row.PayloadJSON), redactor),
-		},
-		scope,
-		0,
-	)
 }
 
 func cleanOptionalText(val *string) *string {

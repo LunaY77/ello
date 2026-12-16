@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -51,17 +50,13 @@ func (s *SwarmService) Complete(ctx context.Context, in CompleteTaskInput) (*Com
 		return nil, err
 	}
 	if !outcome.applied || outcome.dispatch == nil {
-		if outcome.dispatch != nil {
-			s.publishDispatchEvent(outcome.dispatch, outcome.task.SwarmID, dal.ChangeActionUpdated)
-		}
 		return nil, staleDispatchErr(in.TaskID, in.DispatchID, outcome.activeDispatchID)
 	}
 
-	taskView, err := s.hydrateAndPublishTask(ctx, outcome.task, dal.ChangeActionUpdated)
+	taskView, err := s.hydrateSingleTask(ctx, outcome.task)
 	if err != nil {
 		return nil, err
 	}
-	s.publishDispatchEvent(outcome.dispatch, outcome.task.SwarmID, dal.ChangeActionUpdated)
 
 	if status == SwarmTaskCompleted || status == SwarmTaskFailed {
 		s.releaseExternalLeases(ctx, outcome.dispatch.ID)
@@ -119,14 +114,11 @@ func (s *SwarmService) Submit(ctx context.Context, in SubmitTaskInput) (*SwarmVe
 		return nil, err
 	}
 	if !awaiting.applied || awaiting.dispatch == nil {
-		if awaiting.dispatch != nil {
-			s.publishDispatchEvent(awaiting.dispatch, awaiting.task.SwarmID, dal.ChangeActionUpdated)
-		}
 		return nil, staleDispatchErr(in.TaskID, in.DispatchID, awaiting.activeDispatchID)
 	}
 
 	taskRow := awaiting.task
-	taskView, err := s.hydrateAndPublishTask(ctx, taskRow, dal.ChangeActionUpdated)
+	taskView, err := s.hydrateSingleTask(ctx, taskRow)
 	if err != nil {
 		return nil, err
 	}
@@ -289,11 +281,10 @@ func (s *SwarmService) finalizeVerifiedCompletion(
 		return nil, staleDispatchErr(taskID, dispatchID, outcome.activeDispatchID)
 	}
 	s.releaseExternalLeases(ctx, dispatchID)
-	taskView, err := s.hydrateAndPublishTask(ctx, outcome.task, dal.ChangeActionUpdated)
+	taskView, err := s.hydrateSingleTask(ctx, outcome.task)
 	if err != nil {
 		return nil, err
 	}
-	s.publishDispatchEvent(outcome.dispatch, outcome.task.SwarmID, dal.ChangeActionUpdated)
 	_, _ = s.EvaluateDAGConvergence(ctx, outcome.task.SwarmID)
 	_ = s.notifyCoordinatorSettled(ctx, outcome.task, dispatchID, workerSID, workerBotID, SwarmTaskCompleted, &resStr)
 	return &SwarmVerificationOutcome{
@@ -361,11 +352,10 @@ func (s *SwarmService) circuitBreakRejectedTask(
 		return nil, staleDispatchErr(taskID, dispatchID, outcome.activeDispatchID)
 	}
 	s.releaseExternalLeases(ctx, dispatchID)
-	taskView, err := s.hydrateAndPublishTask(ctx, outcome.task, dal.ChangeActionUpdated)
+	taskView, err := s.hydrateSingleTask(ctx, outcome.task)
 	if err != nil {
 		return nil, err
 	}
-	s.publishDispatchEvent(outcome.dispatch, outcome.task.SwarmID, dal.ChangeActionUpdated)
 	_, _ = s.EvaluateDAGConvergence(ctx, outcome.task.SwarmID)
 	_ = s.notifyCoordinatorSettled(ctx, outcome.task, dispatchID, callerSID, callerBotID, SwarmTaskFailed, &rejStr)
 	fc := outcome.task.FailureCount

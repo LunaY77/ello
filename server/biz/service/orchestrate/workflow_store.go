@@ -2,6 +2,7 @@ package orchestrate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -268,23 +269,28 @@ func (e *WorkflowEngine) updateWorkflowRuntimeFields(
 	})
 }
 
-func (e *WorkflowEngine) disableOnceWorkflow(ctx context.Context, wf *model.Workflow) error {
+// claimOnceWorkflow atomically disables a one-shot workflow using a single
+// conditional UPDATE (WHERE id = ? AND enabled = 1) so concurrent event or
+// deadline triggers can claim and execute the workflow at most once.
+func (e *WorkflowEngine) claimOnceWorkflow(ctx context.Context, wf *model.Workflow) (bool, error) {
 	now := e.db.NowISO()
 	disabled := false
-	return e.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		upd, err := tx.Workflow.WithContext(ctx).
+	claimed := false
+	err := e.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		upd, uErr := tx.Workflow.WithContext(ctx).
 			Where(tx.Workflow.ID.Eq(wf.ID), tx.Workflow.Enabled.Eq(1)).
 			UpdateSimple(
 				tx.Workflow.Enabled.Value(0),
 				tx.Workflow.NextFireAt.Null(),
 				tx.Workflow.UpdatedAt.Value(now),
 			)
-		if err != nil {
-			return nil, err
+		if uErr != nil {
+			return nil, uErr
 		}
-		if upd.RowsAffected == 0 {
+		if upd.RowsAffected != 1 {
 			return nil, nil
 		}
+		claimed = true
 		return []dal.OutboxEvent{{
 			Entity:   "workflow",
 			Action:   dal.ChangeActionStateChanged,
@@ -293,6 +299,39 @@ func (e *WorkflowEngine) disableOnceWorkflow(ctx context.Context, wf *model.Work
 			Patch:    workflowUpdatedPatch{WorkflowID: wf.ID, Enabled: &disabled},
 		}}, nil
 	})
+	return claimed, err
+}
+
+func (e *WorkflowEngine) triggerMatchedEventWorkflow(
+	ctx context.Context,
+	wf *model.Workflow,
+	normalized string,
+	normPayload json.RawMessage,
+) (TriggerWorkflowResponse, bool, error) {
+	if wf.ScheduleExpr == nil || !MatchesEventPattern(*wf.ScheduleExpr, normalized) {
+		return TriggerWorkflowResponse{}, false, nil
+	}
+	if wf.EventFilterJSON != nil && !MatchesEventFilter(parseStoredJSONObject(*wf.EventFilterJSON), normPayload, normalized) {
+		return TriggerWorkflowResponse{}, false, nil
+	}
+	if wf.Once != 0 {
+		claimed, err := e.claimOnceWorkflow(ctx, wf)
+		if err != nil {
+			return TriggerWorkflowResponse{}, false, err
+		}
+		if !claimed {
+			return TriggerWorkflowResponse{}, false, nil
+		}
+	}
+	res, err := e.TriggerWorkflow(ctx, wf.ID, TriggerWorkflowInput{
+		Source:       WorkflowSourceEvent,
+		EventName:    &normalized,
+		EventPayload: normPayload,
+	})
+	if err != nil {
+		return TriggerWorkflowResponse{}, false, err
+	}
+	return *res, true, nil
 }
 
 func (e *WorkflowEngine) resolvePrecheckCWD(ctx context.Context, wf *model.Workflow) string {
@@ -313,67 +352,6 @@ func (e *WorkflowEngine) resolvePrecheckCWD(ctx context.Context, wf *model.Workf
 	tmp := filepath.Join(os.TempDir(), "ello-workflow-"+wf.BotID)
 	_ = os.MkdirAll(tmp, 0o755)
 	return tmp
-}
-
-func (e *WorkflowEngine) emitWorkflowEvent(view WorkflowView, op string) {
-	if e.events == nil {
-		return
-	}
-	en := view.Enabled
-	rev := view.Revision
-	e.events.PublishNamed(
-		"entity.changed",
-		"workflow",
-		view.ID,
-		op,
-		&rev,
-		workflowUpdatedPatch{
-			WorkflowID:  view.ID,
-			Name:        view.Name,
-			TriggerKind: string(view.TriggerKind),
-			Enabled:     &en,
-			LastStatus:  string(view.LastStatus),
-			NextFireAt:  view.NextFireAt,
-		},
-		map[string]string{"bot_id": view.BotID},
-		0,
-	)
-}
-
-func (e *WorkflowEngine) emitWorkflowRunEvent(botID string, view WorkflowRunView, op string) {
-	if e.events == nil {
-		return
-	}
-	scope := map[string]string{"bot_id": botID, "workflow_id": view.WorkflowID}
-	if view.SessionID != nil {
-		scope["session_id"] = *view.SessionID
-	}
-	var delivStr *string
-	if view.DeliveryStatus != nil {
-		s := string(*view.DeliveryStatus)
-		delivStr = &s
-	}
-	e.events.PublishNamed(
-		"workflow_run.updated",
-		"workflow_run",
-		view.ID,
-		op,
-		nil,
-		workflowRunOutboxPatch{
-			WorkflowID:     view.WorkflowID,
-			WorkflowRunID:  view.ID,
-			SessionID:      view.SessionID,
-			RunID:          view.RunID,
-			TriggerSource:  string(view.TriggerSource),
-			Status:         string(view.Status),
-			PrecheckExit:   view.PrecheckExit,
-			DeliveryStatus: delivStr,
-			DurationMS:     view.DurationMS,
-			ErrorMessage:   view.ErrorMessage,
-		},
-		scope,
-		0,
-	)
 }
 
 func (e *WorkflowEngine) recordInboxFailure(

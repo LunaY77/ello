@@ -239,6 +239,37 @@ func derefTrimmed(p *string) string {
 	return strings.TrimSpace(*p)
 }
 
+// resolveScopedSwarmID enforces that whenever the authenticated run token is
+// bound to a swarm (scope.SwarmID != nil), any request-body swarm_id must match
+// it exactly (otherwise 403 SWARM_SCOPE_FORBIDDEN), and omitted body swarm_id
+// inherits scope.SwarmID.
+func resolveScopedSwarmID(scope *svc.CallerScope, reqSwarmID *string) (string, error) {
+	tokSwarm := ""
+	if scope != nil {
+		tokSwarm = derefTrimmed(scope.SwarmID)
+	}
+	bodySwarm := derefTrimmed(reqSwarmID)
+	if tokSwarm != "" {
+		if bodySwarm != "" && bodySwarm != tokSwarm {
+			return "", errno.SwarmScopeForbidden.WithMessage(
+				fmt.Sprintf("Run token is scoped to swarm %q, cannot act on swarm %q.", tokSwarm, bodySwarm),
+			).WithDetails(map[string]string{
+				"token_swarm_id":     tokSwarm,
+				"requested_swarm_id": bodySwarm,
+			})
+		}
+		return tokSwarm, nil
+	}
+	return bodySwarm, nil
+}
+
+func optionalStringPtr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
 func extractTraceHeaders(c *app.RequestContext, bodyTP, bodyTS *string) (tp, ts *string) {
 	tp = bodyTP
 	if tp == nil || strings.TrimSpace(*tp) == "" {

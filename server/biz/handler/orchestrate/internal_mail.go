@@ -37,6 +37,11 @@ func (h *Handler) MailSend(ctx context.Context, c *app.RequestContext) {
 		writeInternalDomainError(c, errno.ValidationError.WithMessage("to is required."))
 		return
 	}
+	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmID)
+	if err != nil {
+		writeInternalDomainError(c, err)
+		return
+	}
 	wakeTarget := true
 	if req.WakeTarget != nil {
 		wakeTarget = *req.WakeTarget
@@ -50,7 +55,7 @@ func (h *Handler) MailSend(ctx context.Context, c *app.RequestContext) {
 		Kind:          svc.BotMessageKind(strings.TrimSpace(req.Kind)),
 		Body:          req.Body,
 		Payload:       req.Payload,
-		SwarmID:       req.SwarmID,
+		SwarmID:       optionalStringPtr(scopedSwarm),
 		ThreadID:      req.ThreadID,
 		DispatchID:    scope.DispatchID,
 		WorktreeID:    req.WorktreeID,
@@ -96,6 +101,11 @@ func (h *Handler) MailAsk(ctx context.Context, c *app.RequestContext) {
 		writeInternalDomainError(c, errno.ValidationError.WithMessage("to and question are required."))
 		return
 	}
+	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmID)
+	if err != nil {
+		writeInternalDomainError(c, err)
+		return
+	}
 	var timeout time.Duration
 	if req.TimeoutSeconds != nil {
 		if *req.TimeoutSeconds <= 0 || *req.TimeoutSeconds > 3600 {
@@ -112,7 +122,7 @@ func (h *Handler) MailAsk(ctx context.Context, c *app.RequestContext) {
 		To:            req.To,
 		Question:      req.Question,
 		Payload:       req.Payload,
-		SwarmID:       req.SwarmID,
+		SwarmID:       optionalStringPtr(scopedSwarm),
 		ThreadID:      req.ThreadID,
 		DispatchID:    scope.DispatchID,
 		WorktreeID:    req.WorktreeID,
@@ -160,10 +170,15 @@ func (h *Handler) MailInbox(ctx context.Context, c *app.RequestContext) {
 		writeInternalDomainError(c, err)
 		return
 	}
+	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmID)
+	if err != nil {
+		writeInternalDomainError(c, err)
+		return
+	}
 	items, err := h.mailbox.Inbox(ctx, svc.MailInboxInput{
 		SessionID:    scope.SessionID,
 		BotID:        scope.BotID,
-		SwarmID:      req.SwarmID,
+		SwarmID:      optionalStringPtr(scopedSwarm),
 		MarkConsumed: req.MarkConsumed,
 		Limit:        limit,
 	})
@@ -201,6 +216,11 @@ func (h *Handler) MailReply(ctx context.Context, c *app.RequestContext) {
 		writeInternalDomainError(c, errno.ValidationError.WithMessage("reply_to_msg_id and body are required."))
 		return
 	}
+	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmID)
+	if err != nil {
+		writeInternalDomainError(c, err)
+		return
+	}
 	tp, ts := extractTraceHeaders(c, req.Traceparent, req.Tracestate)
 	res, err := h.mailbox.Reply(ctx, svc.MailReplyInput{
 		FromBotID:       scope.BotID,
@@ -208,7 +228,7 @@ func (h *Handler) MailReply(ctx context.Context, c *app.RequestContext) {
 		ReplyToMsgID:    req.ReplyToMsgID,
 		Body:            req.Body,
 		Payload:         req.Payload,
-		ExpectedSwarmID: req.SwarmID,
+		ExpectedSwarmID: optionalStringPtr(scopedSwarm),
 		DispatchID:      scope.DispatchID,
 		Traceparent:     tp,
 		Tracestate:      ts,

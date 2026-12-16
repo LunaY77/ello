@@ -132,7 +132,6 @@ func (e *WorkflowEngine) TriggerWorkflow(ctx context.Context, workflowID string,
 		}
 		return nil, err
 	}
-	e.emitWorkflowRunEvent(wf.BotID, rowToWorkflowRunView(runRow), dal.ChangeActionCreated)
 
 	trig := queuedWorkflowTrigger{
 		workflowID:     wf.ID,
@@ -241,24 +240,13 @@ func (e *WorkflowEngine) TriggerEvent(ctx context.Context, eventName string, pay
 	}
 	triggered := make([]TriggerWorkflowResponse, 0)
 	for _, wf := range candidates {
-		if wf.ScheduleExpr == nil || !MatchesEventPattern(*wf.ScheduleExpr, normalized) {
-			continue
-		}
-		if wf.EventFilterJSON != nil && !MatchesEventFilter(parseStoredJSONObject(*wf.EventFilterJSON), normPayload, normalized) {
-			continue
-		}
-		res, tErr := e.TriggerWorkflow(ctx, wf.ID, TriggerWorkflowInput{
-			Source:       WorkflowSourceEvent,
-			EventName:    &normalized,
-			EventPayload: normPayload,
-		})
+		res, matched, tErr := e.triggerMatchedEventWorkflow(ctx, wf, normalized, normPayload)
 		if tErr != nil {
 			return nil, tErr
 		}
-		if wf.Once != 0 && res.Accepted {
-			_ = e.disableOnceWorkflow(ctx, wf)
+		if matched {
+			triggered = append(triggered, res)
 		}
-		triggered = append(triggered, *res)
 	}
 	return &TriggerEventResponse{
 		EventName:    normalized,
@@ -309,7 +297,8 @@ func (e *WorkflowEngine) evaluateDueWorkflow(ctx context.Context, wf *model.Work
 }
 
 func (e *WorkflowEngine) fireOnceDeadlineWorkflow(ctx context.Context, wf *model.Workflow) (TriggerWorkflowResponse, bool) {
-	if err := e.disableOnceWorkflow(ctx, wf); err != nil {
+	claimed, err := e.claimOnceWorkflow(ctx, wf)
+	if err != nil || !claimed {
 		return TriggerWorkflowResponse{}, false
 	}
 	botRow, err := e.requireBot(ctx, wf.BotID)
@@ -325,7 +314,10 @@ func (e *WorkflowEngine) fireOnceDeadlineWorkflow(ctx context.Context, wf *model
 
 func (e *WorkflowEngine) fireScheduledWorkflow(ctx context.Context, wf *model.Workflow, now time.Time) (TriggerWorkflowResponse, bool) {
 	if wf.Once != 0 {
-		_ = e.disableOnceWorkflow(ctx, wf)
+		claimed, err := e.claimOnceWorkflow(ctx, wf)
+		if err != nil || !claimed {
+			return TriggerWorkflowResponse{}, false
+		}
 	} else {
 		nextFire, hasNext, err := ComputeNextFireAt(WorkflowTriggerKind(wf.TriggerKind), wf.ScheduleExpr, wf.Timezone, now, wf.Enabled != 0)
 		var nextISO *string

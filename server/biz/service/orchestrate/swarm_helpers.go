@@ -181,67 +181,12 @@ func (s *SwarmService) fillWorktreeBranches(ctx context.Context, wtIDSet map[str
 	return nil
 }
 
-func (s *SwarmService) hydrateAndPublishTask(ctx context.Context, row *model.SwarmTask, op string) (SwarmTaskView, error) {
+func (s *SwarmService) hydrateSingleTask(ctx context.Context, row *model.SwarmTask) (SwarmTaskView, error) {
 	views, err := s.hydrateTasks(ctx, []*model.SwarmTask{row})
 	if err != nil {
 		return SwarmTaskView{}, err
 	}
-	view := views[0]
-	if s.events != nil {
-		rev := row.Revision
-		s.events.PublishNamed(
-			"swarm.task_updated",
-			"swarm_task",
-			row.ID,
-			op,
-			&rev,
-			swarmTaskEventPayload{
-				TaskID:               row.ID,
-				SwarmID:              row.SwarmID,
-				CoordinatorSessionID: row.CoordinatorSessionID,
-				OriginBotID:          view.OriginBotID,
-				OriginBotName:        view.OriginBotName,
-				Title:                row.Title,
-				Status:               row.Status,
-				ActiveDispatchID:     row.ActiveDispatchID,
-				AssignedBotID:        row.AssignedBotID,
-				AssignedBotName:      view.AssignedBotName,
-				AssignedSessionID:    row.AssignedSessionID,
-				WorktreeID:           row.WorktreeID,
-				WorktreeBranch:       view.WorktreeBranch,
-				Result:               view.Result,
-				Revision:             row.Revision,
-			},
-			swarmTaskOutboxScope(row),
-			0,
-		)
-	}
-	return view, nil
-}
-
-func (s *SwarmService) publishDispatchEvent(row *model.SwarmDispatch, swarmID, op string) {
-	if s.events == nil || row == nil {
-		return
-	}
-	s.events.PublishNamed(
-		"swarm.dispatch_updated",
-		"swarm_dispatch",
-		row.ID,
-		op,
-		nil,
-		swarmDispatchEventPayload{
-			DispatchID: row.ID,
-			TaskID:     row.TaskID,
-			SwarmID:    swarmID,
-			RunID:      row.RunID,
-			SessionID:  row.SessionID,
-			BotID:      row.BotID,
-			Attempt:    row.Attempt,
-			Status:     row.Status,
-		},
-		map[string]string{"swarm_id": swarmID, "bot_id": row.BotID, "session_id": row.SessionID},
-		0,
-	)
+	return views[0], nil
 }
 
 func (s *SwarmService) resolveSpawnWorkItem(
@@ -396,17 +341,18 @@ func (s *SwarmService) verifyDispatchReportScope(
 	if err != nil {
 		return err
 	}
-	if expectedSwarmID != nil && strings.TrimSpace(*expectedSwarmID) != "" && taskRow.SwarmID != strings.TrimSpace(*expectedSwarmID) {
-		return errno.SwarmScopeForbidden.WithMessage(
-			fmt.Sprintf("Task %q belongs to swarm %q, not %q.", taskID, taskRow.SwarmID, *expectedSwarmID),
-		)
+	// Always verify caller Swarm membership BEFORE inspecting dispatch_id so
+	// cross-swarm probes receive 403 SWARM_SCOPE_FORBIDDEN and can never learn
+	// the task's active_dispatch_id via 409 STALE_DISPATCH.
+	if err := s.verifyTaskMutationScope(ctx, taskRow, callerSID, expectedSwarmID); err != nil {
+		return err
 	}
 	dispRow, err := s.db.ReaderQuery.SwarmDispatch.WithContext(ctx).
 		Where(s.db.ReaderQuery.SwarmDispatch.ID.Eq(dispatchID)).
 		First()
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		// Allow missing or mismatched dispatch IDs to reach fencedUpdateTask so
-		// callers consistently receive 409 STALE_DISPATCH instead of 403.
+		// Caller belongs to the task's Swarm; let fencedUpdateTask return
+		// 409 STALE_DISPATCH consistently for missing/obsolete dispatch tokens.
 		return nil
 	}
 	if err != nil {

@@ -139,7 +139,6 @@ func (s *MailboxService) consumeAndPublishInbox(ctx context.Context, rows []*mod
 	byID := make(map[string]*model.BotMessage, len(consumed))
 	for _, cr := range consumed {
 		byID[cr.ID] = cr
-		publishBotMessageEvent(s.events, s.redactor, cr, false)
 	}
 	for i, r := range rows {
 		if updated, ok := byID[r.ID]; ok {

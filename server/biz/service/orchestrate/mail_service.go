@@ -187,7 +187,6 @@ func (s *MailboxService) Send(ctx context.Context, in MailSendInput) (*MailSendR
 	if err != nil {
 		return nil, err
 	}
-	publishBotMessageEvent(s.events, s.redactor, row, true)
 	return s.deliverSendResult(ctx, kind, in.WakeTarget, row), nil
 }
 
@@ -299,7 +298,6 @@ func (s *MailboxService) Ask(ctx context.Context, in MailAskInput) (*MailAskResu
 	if err != nil {
 		return nil, err
 	}
-	publishBotMessageEvent(s.events, s.redactor, questionRow, true)
 	_, _, _, questionRow = s.deliverViaScheduler(ctx, questionRow)
 
 	if deadlockBroken {
@@ -359,12 +357,10 @@ func (s *MailboxService) Reply(ctx context.Context, in MailReplyInput) (*MailSen
 	if err != nil {
 		return nil, err
 	}
-	replyRow, consumedOrig, err := s.persistReplyAndConsumeOriginal(ctx, original, in, string(mergedPayload), nextHop)
+	replyRow, _, err := s.persistReplyAndConsumeOriginal(ctx, original, in, string(mergedPayload), nextHop)
 	if err != nil {
 		return nil, err
 	}
-	publishBotMessageEvent(s.events, s.redactor, consumedOrig, false)
-	publishBotMessageEvent(s.events, s.redactor, replyRow, true)
 
 	if wokeRunID, hot := s.waitMu.wake(original.ID, replyRow); hot {
 		disp := "hot_woken"

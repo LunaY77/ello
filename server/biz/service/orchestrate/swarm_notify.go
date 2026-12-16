@@ -149,6 +149,5 @@ func (s *SwarmService) notifyCoordinatorSettled(
 	}); err != nil {
 		return err
 	}
-	publishBotMessageEvent(s.events, s.redactor, msgRow, true)
 	return nil
 }

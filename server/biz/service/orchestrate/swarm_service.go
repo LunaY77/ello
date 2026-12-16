@@ -110,12 +110,10 @@ func (s *SwarmService) Spawn(ctx context.Context, in SpawnTaskInput) (*SwarmSpaw
 	if err != nil {
 		return nil, err
 	}
-	taskView, err := s.hydrateAndPublishTask(ctx, taskRow, dal.ChangeActionCreated)
+	taskView, err := s.hydrateSingleTask(ctx, taskRow)
 	if err != nil {
 		return nil, err
 	}
-	s.publishDispatchEvent(dispatchRow, params.swarmID, dal.ChangeActionCreated)
-	publishBotMessageEvent(s.events, s.redactor, msgRow, true)
 
 	shouldDispatch := in.DispatchRun && taskRow.Status == string(SwarmTaskRunning)
 	wokeRunID, disposition, dispatchRow := s.dispatchToScheduler(ctx, taskRow, dispatchRow, shouldDispatch, msgRow.ID)
@@ -376,19 +374,16 @@ func (s *SwarmService) Reassign(ctx context.Context, in ReassignTaskInput) (*Swa
 	}
 	if prevDispatch != nil {
 		s.releaseExternalLeases(ctx, prevDispatch.ID)
-		s.publishDispatchEvent(prevDispatch, taskRow.SwarmID, dal.ChangeActionUpdated)
 	}
 	if taskRow.WorktreeID != nil && s.worktrees != nil {
 		if err := s.worktrees.AcquireLease(ctx, *taskRow.WorktreeID, newDispatch.ID, target.SessionID, "exclusive"); err != nil {
 			return nil, err
 		}
 	}
-	s.publishDispatchEvent(newDispatch, taskRow.SwarmID, dal.ChangeActionCreated)
-	taskView, err := s.hydrateAndPublishTask(ctx, taskRow, dal.ChangeActionUpdated)
+	taskView, err := s.hydrateSingleTask(ctx, taskRow)
 	if err != nil {
 		return nil, err
 	}
-	publishBotMessageEvent(s.events, s.redactor, msgRow, true)
 
 	wokeRunID, disposition, newDispatch := s.dispatchToScheduler(ctx, taskRow, newDispatch, in.DispatchRun, msgRow.ID)
 	return &SwarmSpawnResult{

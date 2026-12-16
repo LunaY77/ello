@@ -196,7 +196,6 @@ func (s *MailboxService) consumeAndReturnHotReply(ctx context.Context, questionR
 	consumed, err := s.markMessagesConsumed(ctx, []string{reply.ID})
 	if err == nil && len(consumed) > 0 {
 		reply = consumed[0]
-		publishBotMessageEvent(s.events, s.redactor, reply, false)
 	}
 	rv := rowToBotMessageView(reply, s.redactor)
 	return &MailAskResult{

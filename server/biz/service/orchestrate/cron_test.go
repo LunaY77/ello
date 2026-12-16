@@ -140,15 +140,37 @@ func TestCLIComplianceAndPrecheckSecurity(t *testing.T) {
 	safeCron := "*/15 * * * *"
 	shortInt := "5m"
 
-	// Personal subscription CLI harness rejects <15m and parallel overlap.
-	if err := EnforceWorkflowCLICompliance("claude", AuthModeSubscription, WorkflowTriggerCron, &shortCron, WorkflowOverlapSkip); !errors.Is(err, errno.WorkflowCLIComplianceViolation) {
-		t.Fatalf("expected WorkflowCLIComplianceViolation for claude */5, got %v", err)
+	// All personal-subscription CLI path, case, suffix, and inline-arg variants must be blocked.
+	cliBypassVectors := []string{
+		"claude",
+		"CLAUDE",
+		"Claude",
+		"codex",
+		"CODEX",
+		"agy",
+		"antigravity",
+		"/usr/bin/claude",
+		"./claude",
+		`C:\tools\claude.exe`,
+		"claude.exe",
+		"codex.exe",
+		"agy.cmd",
+		"agy.bat",
+		"claude.sh",
+		"claude.ps1",
+		"claude --dangerously-skip-permissions",
+		"/usr/local/bin/codex exec",
 	}
-	if err := EnforceWorkflowCLICompliance("codex", AuthModeUnknown, WorkflowTriggerInterval, &shortInt, WorkflowOverlapSkip); !errors.Is(err, errno.WorkflowCLIComplianceViolation) {
-		t.Fatalf("expected fail-closed WorkflowCLIComplianceViolation for unknown auth codex 5m, got %v", err)
-	}
-	if err := EnforceWorkflowCLICompliance("agy", AuthModeSubscription, WorkflowTriggerCron, &safeCron, WorkflowOverlapParallel); !errors.Is(err, errno.WorkflowCLIComplianceViolation) {
-		t.Fatalf("expected WorkflowCLIComplianceViolation for agy parallel, got %v", err)
+	for _, harness := range cliBypassVectors {
+		if err := EnforceWorkflowCLICompliance(harness, AuthModeSubscription, WorkflowTriggerCron, &shortCron, WorkflowOverlapSkip); !errors.Is(err, errno.WorkflowCLIComplianceViolation) {
+			t.Fatalf("expected WorkflowCLIComplianceViolation for harness %q (*/5), got %v", harness, err)
+		}
+		if err := EnforceWorkflowCLICompliance(harness, AuthModeUnknown, WorkflowTriggerInterval, &shortInt, WorkflowOverlapSkip); !errors.Is(err, errno.WorkflowCLIComplianceViolation) {
+			t.Fatalf("expected fail-closed WorkflowCLIComplianceViolation for harness %q (5m), got %v", harness, err)
+		}
+		if err := EnforceWorkflowCLICompliance(harness, AuthModeSubscription, WorkflowTriggerCron, &safeCron, WorkflowOverlapParallel); !errors.Is(err, errno.WorkflowCLIComplianceViolation) {
+			t.Fatalf("expected WorkflowCLIComplianceViolation for harness %q (parallel), got %v", harness, err)
+		}
 	}
 
 	// API key mode and native harness are unrestricted.
@@ -159,12 +181,43 @@ func TestCLIComplianceAndPrecheckSecurity(t *testing.T) {
 		t.Fatalf("expected native allowed, got %v", err)
 	}
 
-	// Precheck pipeline security: allow pure '|', block shell chaining/redirection.
+	// Precheck pipeline security: allow pure '|', block all 21+ injection vectors.
 	stages, err := ParsePrecheckPipeline(`git status --porcelain | wc -l`)
 	if err != nil || len(stages) != 2 || stages[0][0] != "git" || stages[1][0] != "wc" {
 		t.Fatalf("expected 2 stages for pure pipe, got stages=%v err=%v", stages, err)
 	}
-	for _, bad := range []string{"echo hi; rm -rf /", "true && id", "false || id", "echo x > /tmp/a", "cat < /etc/passwd", "| grep foo", "echo hi |"} {
+	injectionVectors := []string{
+		"echo hi; rm -rf /",
+		"true && id",
+		"false || id",
+		"echo x > /tmp/a",
+		"echo x >> /tmp/a",
+		"cat < /etc/passwd",
+		"cat << EOF",
+		"echo x <> /tmp/a",
+		"sleep 1 &",
+		"| grep foo",
+		"echo hi |",
+		"echo $(whoami)",
+		`echo "$(id)"`,
+		"echo `whoami`",
+		"echo \"`id`\"",
+		"git status\nwhoami",
+		"git status\rwhoami",
+		"git status\r\nwhoami",
+		"LD_PRELOAD=/tmp/evil.so git status",
+		"echo $OPENAI_API_KEY",
+		"echo ${OPENAI_API_KEY}",
+		`sh -c "id; whoami"`,
+		"bash -c id",
+		`/bin/sh -c "whoami"`,
+		"cmd.exe /c dir",
+		"powershell -Command Get-ChildItem",
+		"pwsh -c id",
+		`python -c "import os"`,
+		`node -e "process.exit(0)"`,
+	}
+	for _, bad := range injectionVectors {
 		if _, err := ParsePrecheckPipeline(bad); !errors.Is(err, errno.WorkflowValidationError) {
 			t.Fatalf("expected WorkflowValidationError for %q, got %v", bad, err)
 		}

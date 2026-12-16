@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -29,7 +30,17 @@ func TestSwarmLifecycleFencingAndScopeIsolation(t *testing.T) {
 		t.Fatalf("NewSwarmService: %v", err)
 	}
 
-	// 1. Spawn task 1 -> running, Outbox + SSE events recorded.
+	var committedTasks, committedDispatches int
+	db.SetOnCommittedChange(func(ev *model.ChangeEvent) {
+		if ev.Entity == "swarm_task" {
+			committedTasks++
+		}
+		if ev.Entity == "swarm_dispatch" {
+			committedDispatches++
+		}
+	})
+
+	// 1. Spawn task 1 -> running, single Outbox commit (no manual double publish).
 	sp1, err := swarmSvc.Spawn(ctx, SpawnTaskInput{
 		CoordinatorSessionID: coord.SessionID,
 		CoordinatorBotID:     coord.BotID,
@@ -46,11 +57,11 @@ func TestSwarmLifecycleFencingAndScopeIsolation(t *testing.T) {
 	if sp1.Task.Status != SwarmTaskRunning || sp1.Dispatch.Attempt != 1 {
 		t.Fatalf("unexpected initial state: task=%s attempt=%d", sp1.Task.Status, sp1.Dispatch.Attempt)
 	}
-	if countOutboxEvents(t, db, "swarm_task", sp1.Task.ID) == 0 || !pub.hasEvent("swarm.task_updated", sp1.Task.ID) {
-		t.Fatalf("expected Outbox and swarm.task_updated broadcast for task %s", sp1.Task.ID)
+	if countOutboxEvents(t, db, "swarm_task", sp1.Task.ID) != 1 || committedTasks != 1 || committedDispatches != 1 {
+		t.Fatalf("expected single SetOnCommittedChange outbox emit for task/dispatch, got tasks=%d dispatches=%d", committedTasks, committedDispatches)
 	}
-	if !pub.hasEvent("swarm.dispatch_updated", sp1.Dispatch.ID) {
-		t.Fatalf("expected swarm.dispatch_updated broadcast for dispatch %s", sp1.Dispatch.ID)
+	if pub.hasEvent("swarm.task_updated", sp1.Task.ID) || pub.hasEvent("swarm.dispatch_updated", sp1.Dispatch.ID) {
+		t.Fatalf("expected zero manual PublishNamed double-emit after WriteTx Outbox")
 	}
 
 	// 2. Spawn dependent task 2 -> pending until task 1 completes.
@@ -118,6 +129,33 @@ func TestSwarmLifecycleFencingAndScopeIsolation(t *testing.T) {
 		CallerSessionID: outsider.SessionID,
 	}); !errors.Is(err, errno.SwarmScopeForbidden) {
 		t.Fatalf("expected 403 SWARM_SCOPE_FORBIDDEN for cross-swarm status, got %v", err)
+	}
+	// Cross-swarm Complete/Submit with nonexistent dispatch_id MUST return 403 and NEVER leak active_dispatch_id.
+	_, crossCompErr := swarmSvc.Complete(ctx, CompleteTaskInput{
+		TaskID:          sp1.Task.ID,
+		DispatchID:      "sdsp_nonexistent_probe",
+		Status:          SwarmTaskCompleted,
+		CallerSessionID: outsider.SessionID,
+		CallerBotID:     outsider.BotID,
+	})
+	if !errors.Is(crossCompErr, errno.SwarmScopeForbidden) {
+		t.Fatalf("expected 403 SWARM_SCOPE_FORBIDDEN for cross-swarm Complete(nonexistent dispatch), got %v", crossCompErr)
+	}
+	if appErr := errno.FromError(crossCompErr); appErr.Details["active_dispatch_id"] != "" {
+		t.Fatalf("cross-swarm Complete leaked active_dispatch_id: %+v", appErr.Details)
+	}
+	_, crossSubErr := swarmSvc.Submit(ctx, SubmitTaskInput{
+		TaskID:          sp1.Task.ID,
+		DispatchID:      "sdsp_nonexistent_probe",
+		HandoffPayload:  mustJSONRaw(t, HandoffPayload{SchemaVersion: "1.0", TaskID: sp1.Task.ID, DispatchID: "sdsp_nonexistent_probe", Summary: "probe", ChangedFiles: []HandoffChangedFile{}, UnresolvedRisks: []string{}}),
+		CallerSessionID: outsider.SessionID,
+		CallerBotID:     outsider.BotID,
+	})
+	if !errors.Is(crossSubErr, errno.SwarmScopeForbidden) {
+		t.Fatalf("expected 403 SWARM_SCOPE_FORBIDDEN for cross-swarm Submit(nonexistent dispatch), got %v", crossSubErr)
+	}
+	if appErr := errno.FromError(crossSubErr); appErr.Details["active_dispatch_id"] != "" {
+		t.Fatalf("cross-swarm Submit leaked active_dispatch_id: %+v", appErr.Details)
 	}
 
 	// 6. Missing target -> 404 SWARM_TARGET_NOT_FOUND.

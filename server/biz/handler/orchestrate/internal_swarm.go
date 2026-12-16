@@ -45,6 +45,12 @@ func (h *Handler) SwarmSpawn(ctx context.Context, c *app.RequestContext) {
 		writeInternalDomainError(c, errno.ValidationError.WithMessage("Single spawn requires both 'to' and 'title', or provide non-empty 'items'."))
 		return
 	}
+	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmID)
+	if err != nil {
+		writeInternalDomainError(c, err)
+		return
+	}
+	req.SwarmID = optionalStringPtr(scopedSwarm)
 
 	dispatchRun := true
 	if req.DispatchRun != nil {
@@ -186,8 +192,13 @@ func (h *Handler) SwarmStatus(ctx context.Context, c *app.RequestContext) {
 		}
 		statusPtr = &st
 	}
+	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmID)
+	if err != nil {
+		writeInternalDomainError(c, err)
+		return
+	}
 	snap, err := h.swarm.Status(ctx, svc.SwarmStatusInput{
-		SwarmID:         req.SwarmID,
+		SwarmID:         optionalStringPtr(scopedSwarm),
 		CallerSessionID: scope.SessionID,
 		Status:          statusPtr,
 		Limit:           limit,
@@ -229,6 +240,11 @@ func (h *Handler) SwarmReassign(ctx context.Context, c *app.RequestContext) {
 		writeInternalDomainError(c, errno.ValidationError.WithMessage("task_id and to are required."))
 		return
 	}
+	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmID)
+	if err != nil {
+		writeInternalDomainError(c, err)
+		return
+	}
 	dispatchRun := true
 	if req.DispatchRun != nil {
 		dispatchRun = *req.DispatchRun
@@ -239,7 +255,7 @@ func (h *Handler) SwarmReassign(ctx context.Context, c *app.RequestContext) {
 		To:              req.To,
 		CallerSessionID: scope.SessionID,
 		CallerBotID:     scope.BotID,
-		ExpectedSwarmID: req.SwarmID,
+		ExpectedSwarmID: optionalStringPtr(scopedSwarm),
 		WorktreeID:      req.WorktreeID,
 		Reason:          req.Reason,
 		Traceparent:     tp,
@@ -292,6 +308,11 @@ func (h *Handler) SwarmComplete(ctx context.Context, c *app.RequestContext) {
 		}
 		status = st
 	}
+	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmID)
+	if err != nil {
+		writeInternalDomainError(c, err)
+		return
+	}
 	res, err := h.swarm.Complete(ctx, svc.CompleteTaskInput{
 		TaskID:           req.TaskID,
 		DispatchID:       req.DispatchID,
@@ -301,7 +322,7 @@ func (h *Handler) SwarmComplete(ctx context.Context, c *app.RequestContext) {
 		CallerDispatchID: scope.DispatchID,
 		Result:           req.Result,
 		Summary:          req.Summary,
-		ExpectedSwarmID:  req.SwarmID,
+		ExpectedSwarmID:  optionalStringPtr(scopedSwarm),
 	})
 	if err != nil {
 		writeInternalDomainError(c, err)
@@ -338,6 +359,11 @@ func (h *Handler) SwarmSubmit(ctx context.Context, c *app.RequestContext) {
 		writeInternalDomainError(c, errno.ValidationError.WithMessage("task_id, dispatch_id, and handoff_payload are required."))
 		return
 	}
+	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmID)
+	if err != nil {
+		writeInternalDomainError(c, err)
+		return
+	}
 	res, err := h.swarm.Submit(ctx, svc.SubmitTaskInput{
 		TaskID:           req.TaskID,
 		DispatchID:       req.DispatchID,
@@ -345,7 +371,7 @@ func (h *Handler) SwarmSubmit(ctx context.Context, c *app.RequestContext) {
 		CallerSessionID:  scope.SessionID,
 		CallerBotID:      scope.BotID,
 		CallerDispatchID: scope.DispatchID,
-		ExpectedSwarmID:  req.SwarmID,
+		ExpectedSwarmID:  optionalStringPtr(scopedSwarm),
 	})
 	if err != nil {
 		writeInternalDomainError(c, err)
@@ -378,6 +404,11 @@ func (h *Handler) SwarmReview(ctx context.Context, c *app.RequestContext) {
 		writeInternalDomainError(c, errno.ValidationError.WithMessage("task_id, receipt_id, and verdict are required."))
 		return
 	}
+	scopedSwarm, err := resolveScopedSwarmID(scope, nil)
+	if err != nil {
+		writeInternalDomainError(c, err)
+		return
+	}
 	res, err := h.swarm.Review(ctx, svc.ReviewTaskInput{
 		TaskID:          req.TaskID,
 		ReceiptID:       req.ReceiptID,
@@ -385,7 +416,7 @@ func (h *Handler) SwarmReview(ctx context.Context, c *app.RequestContext) {
 		Verdict:         svc.VerificationVerdict(strings.TrimSpace(req.Verdict)),
 		Notes:           req.Notes,
 		CallerSessionID: scope.SessionID,
-		ExpectedSwarmID: scope.SwarmID,
+		ExpectedSwarmID: optionalStringPtr(scopedSwarm),
 	})
 	if err != nil {
 		writeInternalDomainError(c, err)

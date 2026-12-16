@@ -211,7 +211,6 @@ func (e *WorkflowEngine) CreateWorkflow(ctx context.Context, in CreateWorkflowIn
 		return nil, err
 	}
 	view := rowToWorkflowView(row)
-	e.emitWorkflowEvent(view, dal.ChangeActionCreated)
 	e.wakeScheduler()
 	return &view, nil
 }
@@ -342,7 +341,6 @@ func (e *WorkflowEngine) UpdateWorkflow(ctx context.Context, workflowID string, 
 	}
 
 	view := rowToWorkflowView(updated)
-	e.emitWorkflowEvent(view, dal.ChangeActionUpdated)
 	e.wakeScheduler()
 	return &view, nil
 }
@@ -378,9 +376,6 @@ func (e *WorkflowEngine) DeleteWorkflow(ctx context.Context, workflowID string) 
 	e.mu.Lock()
 	delete(e.queuedRuns, workflowID)
 	e.mu.Unlock()
-	if e.events != nil {
-		e.events.PublishNamed("entity.changed", "workflow", workflowID, dal.ChangeActionDeleted, nil, workflowDeletedPatch{WorkflowID: workflowID}, map[string]string{"bot_id": botID}, 0)
-	}
 	e.wakeScheduler()
 	return nil
 }

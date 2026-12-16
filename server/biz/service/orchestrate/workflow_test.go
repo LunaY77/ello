@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
 
 	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -363,4 +367,181 @@ func TestOnceWaitEventVsDeadlineSynctest(t *testing.T) {
 			t.Fatalf("expected w1=fired w2=expired, got w1=%s w2=%s", row1.State, row2.State)
 		}
 	})
+}
+
+func TestOnceWorkflowAtomicCASConcurrency(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+	tmpRoot := t.TempDir()
+	bot := seedBotAndSession(t, db, "once-cas-bot", "native", nil, nil)
+
+	var eventExecs, deadlineExecs atomic.Int32
+	eng, err := NewWorkflowEngine(
+		db,
+		WithWorkflowWorkspaceRoot(tmpRoot),
+		WithWorkflowExecutor(stubExecutor{fn: func(_ context.Context, req WorkflowExecutionRequest) (WorkflowExecutionOutcome, error) {
+			if req.TriggerSource == WorkflowSourceEvent {
+				eventExecs.Add(1)
+			} else {
+				deadlineExecs.Add(1)
+			}
+			return WorkflowExecutionOutcome{Status: "completed"}, nil
+		}}),
+	)
+	if err != nil {
+		t.Fatalf("NewWorkflowEngine: %v", err)
+	}
+	defer eng.Close()
+
+	// 1. 8 concurrent TriggerEvent calls on an once=true event workflow -> strictly 1 run.
+	evWF, err := eng.CreateWorkflow(ctx, CreateWorkflowInput{
+		Name:         "Once Event CAS",
+		BotID:        bot.BotID,
+		TriggerKind:  WorkflowTriggerEvent,
+		ScheduleExpr: strPtr("github.pr_merged"),
+		Prompt:       "Handle merge once",
+		Once:         true,
+		Enabled:      boolPtr(true),
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkflow event once: %v", err)
+	}
+	var wg sync.WaitGroup
+	startEv := make(chan struct{})
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-startEv
+			_, _ = eng.TriggerEvent(ctx, "github.pr_merged", json.RawMessage(`{"pr":220}`))
+		}()
+	}
+	close(startEv)
+	wg.Wait()
+	if err := eng.WaitIdle(ctx); err != nil {
+		t.Fatalf("WaitIdle event: %v", err)
+	}
+	evRuns, err := eng.ListWorkflowRuns(ctx, evWF.ID, ListWorkflowRunsOptions{Limit: 20})
+	if err != nil {
+		t.Fatalf("ListWorkflowRuns event: %v", err)
+	}
+	if eventExecs.Load() != 1 || len(evRuns.Items) != 1 {
+		t.Fatalf("8-way TriggerEvent once CAS: execs=%d runs=%d, want 1/1", eventExecs.Load(), len(evRuns.Items))
+	}
+
+	// 2. 8 concurrent TickDue calls on an once=true expired-deadline workflow -> strictly 1 run.
+	pastDeadline := dal.FormatISO(time.Now().UTC().Add(-time.Minute))
+	dlWF, err := eng.CreateWorkflow(ctx, CreateWorkflowInput{
+		Name:         "Once Deadline CAS",
+		BotID:        bot.BotID,
+		TriggerKind:  WorkflowTriggerEvent,
+		ScheduleExpr: strPtr("github.never"),
+		Prompt:       "Handle deadline once",
+		Once:         true,
+		DeadlineAt:   &pastDeadline,
+		Enabled:      boolPtr(true),
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkflow deadline once: %v", err)
+	}
+	startDL := make(chan struct{})
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-startDL
+			_, _ = eng.TickDue(ctx)
+		}()
+	}
+	close(startDL)
+	wg.Wait()
+	if err := eng.WaitIdle(ctx); err != nil {
+		t.Fatalf("WaitIdle deadline: %v", err)
+	}
+	dlRuns, err := eng.ListWorkflowRuns(ctx, dlWF.ID, ListWorkflowRunsOptions{Limit: 20})
+	if err != nil {
+		t.Fatalf("ListWorkflowRuns deadline: %v", err)
+	}
+	if deadlineExecs.Load() != 1 || len(dlRuns.Items) != 1 {
+		t.Fatalf("8-way TickDue once CAS: execs=%d runs=%d, want 1/1", deadlineExecs.Load(), len(dlRuns.Items))
+	}
+}
+
+func TestWorkflowOutboxSingleEmitAndPromptBoundary(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+	tmpRoot := t.TempDir()
+	bot := seedBotAndSession(t, db, "outbox-bot", "native", nil, nil)
+	pub := &recordingEventPublisher{}
+
+	var committedCount int
+	var lastSeq int64
+	db.SetOnCommittedChange(func(ev *model.ChangeEvent) {
+		if ev.Entity == "workflow" {
+			committedCount++
+			if ev.Seq <= lastSeq {
+				t.Errorf("expected strictly increasing seq, got %d <= %d", ev.Seq, lastSeq)
+			}
+			lastSeq = ev.Seq
+		}
+	})
+
+	eng, err := NewWorkflowEngine(db, WithWorkflowWorkspaceRoot(tmpRoot), WithWorkflowEvents(pub))
+	if err != nil {
+		t.Fatalf("NewWorkflowEngine: %v", err)
+	}
+	defer eng.Close()
+
+	wf, err := eng.CreateWorkflow(ctx, CreateWorkflowInput{
+		Name:        "Single Emit WF",
+		BotID:       bot.BotID,
+		TriggerKind: WorkflowTriggerManual,
+		Prompt:      "Run check",
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkflow: %v", err)
+	}
+	if committedCount != 1 || len(pub.events) != 0 {
+		t.Fatalf("expected 1 SetOnCommittedChange and 0 manual PublishNamed, got committed=%d manual=%d", committedCount, len(pub.events))
+	}
+	if _, err := eng.UpdateWorkflow(ctx, wf.ID, UpdateWorkflowInput{ExpectedRevision: 1, Name: strPtr("Renamed")}); err != nil {
+		t.Fatalf("UpdateWorkflow: %v", err)
+	}
+	if err := eng.DeleteWorkflow(ctx, wf.ID); err != nil {
+		t.Fatalf("DeleteWorkflow: %v", err)
+	}
+	if committedCount != 3 || len(pub.events) != 0 {
+		t.Fatalf("expected 3 total single-emitted Outbox events and 0 manual double emits, got committed=%d manual=%d", committedCount, len(pub.events))
+	}
+
+	// RenderWorkflowPrompt trust header outside fence + 8192-char recursive truncation.
+	longText := strings.Repeat("a", MaxUntrustedEventFieldChars+2000)
+	payload := mustJSONRaw(t, struct {
+		ActorLevel string `json:"actor_level"`
+		Source     string `json:"source"`
+		Repo       string `json:"repo"`
+		Subject    string `json:"subject"`
+		Body       string `json:"body"`
+	}{
+		ActorLevel: "other",
+		Source:     "github",
+		Repo:       "LunaY77/ello",
+		Subject:    "PR #220",
+		Body:       longText,
+	})
+	evName := "github.pr_comment"
+	rendered := RenderWorkflowPrompt("Review event", nil, &evName, payload)
+	trustIdx := strings.Index(rendered, "[Ello trust: actor_level=other")
+	fenceIdx := strings.Index(rendered, "[SECURITY BOUNDARY:")
+	if trustIdx < 0 || fenceIdx < 0 || trustIdx > fenceIdx {
+		t.Fatalf("expected actor_level=other trust header before SECURITY BOUNDARY fence, got:\n%s", rendered[:min(len(rendered), 400)])
+	}
+	if !strings.Contains(rendered, eventFieldTruncatedSuffix) || strings.Contains(rendered, longText) {
+		t.Fatalf("expected untrusted body field truncated to %d runes", MaxUntrustedEventFieldChars)
+	}
+	if utf8.RuneCountInString(rendered) >= MaxUntrustedEventFieldChars+1000 {
+		t.Fatalf("expected rendered prompt bounded by field truncation, got %d runes", utf8.RuneCountInString(rendered))
+	}
 }

@@ -418,3 +418,75 @@ func TestInternalSwarmMailAndPublicSwarmReadRoutes(t *testing.T) {
 		t.Fatalf("GET /v1/swarms/:swarm_id/messages = %d, want 200", rec.Code)
 	}
 }
+
+func TestInternalRoutesCrossSwarmTokenScopeAndZeroLeak(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+
+	// Seed a real task and message in Swarm B via lead.
+	leadHdr := ut.Header{Key: "X-Test-Run-Token", Value: "lead-run"}
+	spRec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/spawn",
+		`{"to":"dev","title":"Swarm B Secret Task","dispatch_run":false}`, leadHdr)
+	if spRec.Code != http.StatusOK {
+		t.Fatalf("seed Swarm B task: %d %s", spRec.Code, spRec.Body.String())
+	}
+	var spB InternalSwarmSpawnResponse
+	if err := json.Unmarshal(spRec.Body.Bytes(), &spB); err != nil || spB.Task == nil || spB.Dispatch == nil {
+		t.Fatalf("unmarshal spB: %v", err)
+	}
+	swarmB := spB.SwarmID
+
+	askRec := doJSON(env.engine, http.MethodPost, "/internal/v1/mail/ask",
+		`{"to":"`+env.dev.sessID+`","swarm_id":"`+swarmB+`","question":"Secret?","wait":false}`, leadHdr)
+	var askB InternalMailAskResponse
+	if err := json.Unmarshal(askRec.Body.Bytes(), &askB); err != nil {
+		t.Fatalf("unmarshal askB: %v", err)
+	}
+
+	// Register a fresh actor whose run token is strictly scoped to Swarm A
+	// (no DB records yet, and client omits X-Ello-Swarm-Id header).
+	swarmA := "swm_token_scoped_A"
+	scopedActor := seedActor(t, env.db, "scoped-a", &env.projID, &env.wtID)
+	env.scopes["scoped-a-run"] = &svc.CallerScope{
+		RunID:     "run_scoped_a",
+		SessionID: scopedActor.sessID,
+		BotID:     scopedActor.botID,
+		SwarmID:   &swarmA,
+	}
+	scopedHdr := ut.Header{Key: "X-Test-Run-Token", Value: "scoped-a-run"}
+
+	probes := []struct {
+		name string
+		path string
+		body string
+	}{
+		{"swarm/spawn", "/internal/v1/swarm/spawn", `{"swarm_id":"` + swarmB + `","to":"dev","title":"Injected","dispatch_run":false}`},
+		{"swarm/status", "/internal/v1/swarm/status", `{"swarm_id":"` + swarmB + `"}`},
+		{"swarm/reassign", "/internal/v1/swarm/reassign", `{"swarm_id":"` + swarmB + `","task_id":"` + spB.Task.ID + `","to":"dev"}`},
+		{"swarm/complete-body-swarm", "/internal/v1/swarm/complete", `{"swarm_id":"` + swarmB + `","task_id":"` + spB.Task.ID + `","dispatch_id":"sdsp_nonexistent_probe","status":"completed"}`},
+		{"swarm/complete-no-body-swarm", "/internal/v1/swarm/complete", `{"task_id":"` + spB.Task.ID + `","dispatch_id":"sdsp_nonexistent_probe","status":"completed"}`},
+		{"swarm/submit", "/internal/v1/swarm/submit", `{"task_id":"` + spB.Task.ID + `","dispatch_id":"sdsp_nonexistent_probe","handoff_payload":{"schema_version":"1.0","task_id":"` + spB.Task.ID + `","dispatch_id":"sdsp_nonexistent_probe","summary":"x","changed_files":[],"unresolved_risks":[]}}`},
+		{"swarm/review", "/internal/v1/swarm/review", `{"task_id":"` + spB.Task.ID + `","receipt_id":"vrcp_probe","verdict":"approved"}`},
+		{"mail/send", "/internal/v1/mail/send", `{"swarm_id":"` + swarmB + `","to":"` + env.dev.sessID + `","kind":"status","body":"forged"}`},
+		{"mail/ask", "/internal/v1/mail/ask", `{"swarm_id":"` + swarmB + `","to":"` + env.dev.sessID + `","question":"forged?","wait":false}`},
+		{"mail/inbox", "/internal/v1/mail/inbox", `{"swarm_id":"` + swarmB + `","mark_consumed":false}`},
+		{"mail/reply", "/internal/v1/mail/reply", `{"swarm_id":"` + swarmB + `","reply_to_msg_id":"` + askB.Message.ID + `","body":"forged"}`},
+	}
+
+	for _, tc := range probes {
+		rec := doJSON(env.engine, http.MethodPost, tc.path, tc.body, scopedHdr)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("cross-swarm probe %s (%s) = HTTP %d, want 403: %s", tc.name, tc.path, rec.Code, rec.Body.String())
+		}
+		var errResp InternalErrorResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+			t.Fatalf("unmarshal error response for %s: %v", tc.name, err)
+		}
+		if errResp.ErrorCode != "SWARM_SCOPE_FORBIDDEN" {
+			t.Fatalf("probe %s error_code=%q, want SWARM_SCOPE_FORBIDDEN", tc.name, errResp.ErrorCode)
+		}
+		if bytes.Contains(rec.Body.Bytes(), []byte(spB.Dispatch.ID)) || errResp.Details["active_dispatch_id"] != "" {
+			t.Fatalf("probe %s leaked active_dispatch_id: %s", tc.name, rec.Body.String())
+		}
+	}
+}

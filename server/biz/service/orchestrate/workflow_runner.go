@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 )
 
@@ -46,9 +45,7 @@ func (e *WorkflowEngine) runPrecheckStage(
 	wfrID string,
 	started time.Time,
 ) (bool, *int64, *string) {
-	if row, err := e.updateWorkflowRunRow(ctx, wfrID, workflowRunUpdate{status: WorkflowRunPrechecking}); err == nil {
-		e.emitWorkflowRunEvent(wf.BotID, rowToWorkflowRunView(row), dal.ChangeActionUpdated)
-	}
+	_, _ = e.updateWorkflowRunRow(ctx, wfrID, workflowRunUpdate{status: WorkflowRunPrechecking})
 	cwd := e.resolvePrecheckCWD(ctx, wf)
 	res := e.precheck.Run(ctx, *wf.PrecheckCmd, cwd, time.Duration(wf.PrecheckTimeoutS)*time.Second)
 	exit64 := int64(res.ExitCode)
@@ -68,15 +65,13 @@ func (e *WorkflowEngine) runPrecheckStage(
 	if res.Skipped() {
 		dur := max(res.DurationMS, e.db.Now().Sub(started).Milliseconds())
 		deliv := WorkflowDeliveryStatusSkipped
-		if row, err := e.updateWorkflowRunRow(ctx, wfrID, workflowRunUpdate{
+		_, _ = e.updateWorkflowRunRow(ctx, wfrID, workflowRunUpdate{
 			status:         WorkflowRunSkippedPrecheck,
 			precheckExit:   &exit64,
 			precheckOutput: &outCopy,
 			deliveryStatus: &deliv,
 			durationMS:     &dur,
-		}); err == nil {
-			e.emitWorkflowRunEvent(wf.BotID, rowToWorkflowRunView(row), dal.ChangeActionUpdated)
-		}
+		})
 		ls := WorkflowLastSkippedPrecheck
 		_ = e.updateWorkflowRuntimeFields(ctx, wf.ID, wf.BotID, &wfrID, &ls, false, nil)
 		return false, &exit64, &outCopy
@@ -93,13 +88,11 @@ func (e *WorkflowEngine) runExecutorAndDeliverStage(
 	precheckOut *string,
 	started time.Time,
 ) {
-	if row, err := e.updateWorkflowRunRow(ctx, trig.workflowRunID, workflowRunUpdate{
+	_, _ = e.updateWorkflowRunRow(ctx, trig.workflowRunID, workflowRunUpdate{
 		status:         WorkflowRunRunning,
 		precheckExit:   precheckExit,
 		precheckOutput: precheckOut,
-	}); err == nil {
-		e.emitWorkflowRunEvent(wf.BotID, rowToWorkflowRunView(row), dal.ChangeActionUpdated)
-	}
+	})
 	lsRun := WorkflowLastRunning
 	_ = e.updateWorkflowRuntimeFields(ctx, wf.ID, wf.BotID, &trig.workflowRunID, &lsRun, false, nil)
 
@@ -124,7 +117,7 @@ func (e *WorkflowEngine) runExecutorAndDeliverStage(
 
 	delivStatus, delivErr := e.dispatchDelivery(ctx, wf, botRow, trig.workflowRunID, outcome, finalSID, finalRID)
 	dur := e.db.Now().Sub(started).Milliseconds()
-	if row, err := e.updateWorkflowRunRow(ctx, trig.workflowRunID, workflowRunUpdate{
+	_, _ = e.updateWorkflowRunRow(ctx, trig.workflowRunID, workflowRunUpdate{
 		status:         WorkflowRunCompleted,
 		sessionID:      finalSID,
 		runID:          finalRID,
@@ -133,9 +126,7 @@ func (e *WorkflowEngine) runExecutorAndDeliverStage(
 		deliveryStatus: &delivStatus,
 		durationMS:     &dur,
 		errorMessage:   delivErr,
-	}); err == nil {
-		e.emitWorkflowRunEvent(wf.BotID, rowToWorkflowRunView(row), dal.ChangeActionUpdated)
-	}
+	})
 	lsDone := WorkflowLastCompleted
 	_ = e.updateWorkflowRuntimeFields(ctx, wf.ID, wf.BotID, &trig.workflowRunID, &lsDone, false, nil)
 }
@@ -173,13 +164,11 @@ func (e *WorkflowEngine) invokeWorkflowExecutor(
 			if rid != nil {
 				boundRID = rid
 			}
-			if r, uErr := e.updateWorkflowRunRow(cbCtx, trig.workflowRunID, workflowRunUpdate{
+			_, _ = e.updateWorkflowRunRow(cbCtx, trig.workflowRunID, workflowRunUpdate{
 				status:    WorkflowRunRunning,
 				sessionID: boundSID,
 				runID:     boundRID,
-			}); uErr == nil {
-				e.emitWorkflowRunEvent(wf.BotID, rowToWorkflowRunView(r), dal.ChangeActionUpdated)
-			}
+			})
 			return nil
 		},
 	})
@@ -268,7 +257,7 @@ func (e *WorkflowEngine) markRunFailed(
 	}
 	dur := e.db.Now().Sub(started).Milliseconds()
 	deliv := WorkflowDeliveryStatusSkipped
-	if row, err := e.updateWorkflowRunRow(ctx, wfrID, workflowRunUpdate{
+	_, _ = e.updateWorkflowRunRow(ctx, wfrID, workflowRunUpdate{
 		status:         WorkflowRunFailed,
 		sessionID:      sid,
 		runID:          rid,
@@ -277,27 +266,13 @@ func (e *WorkflowEngine) markRunFailed(
 		deliveryStatus: &deliv,
 		durationMS:     &dur,
 		errorMessage:   &safeMsg,
-	}); err == nil {
-		e.emitWorkflowRunEvent(wf.BotID, rowToWorkflowRunView(row), dal.ChangeActionUpdated)
-	}
+	})
 	lsFail := WorkflowLastFailed
 	_ = e.updateWorkflowRuntimeFields(ctx, wf.ID, wf.BotID, &wfrID, &lsFail, false, nil)
 	e.recordInboxFailure(ctx, wf, wfrID, harnessID, code, safeMsg, sid, rid, nil, true)
 }
 
 func (e *WorkflowEngine) handleOnceWaitWake(ctx context.Context, wait *model.OnceWait, state OnceWaitState, outcome json.RawMessage) {
-	if e.events != nil {
-		e.events.PublishNamed(
-			"once_wait.woken",
-			"once_wait",
-			wait.ID,
-			dal.ChangeActionUpdated,
-			nil,
-			onceWaitOutboxPatch{WaitID: wait.ID, State: string(state), EventType: wait.EventType, WorkItemID: wait.WorkItemID},
-			map[string]string{"bot_id": wait.OwnerBotID},
-			0,
-		)
-	}
 	if strings.TrimSpace(wait.Prompt) == "" || e.IsDraining() || e.executor == nil {
 		return
 	}

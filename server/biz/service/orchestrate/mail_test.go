@@ -7,6 +7,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -27,7 +28,14 @@ func TestMailboxSendDedupeHopScopeAndInbox(t *testing.T) {
 	}
 	defer mailSvc.Close()
 
-	// 1. Silent status message never wakes recipient scheduler.
+	var committedMsgIDs []string
+	db.SetOnCommittedChange(func(ev *model.ChangeEvent) {
+		if ev.Entity == "bot_message" {
+			committedMsgIDs = append(committedMsgIDs, ev.EntityID)
+		}
+	})
+
+	// 1. Silent status message never wakes recipient scheduler, emits exactly 1 Outbox event (zero manual double emit).
 	stRes, err := mailSvc.Send(ctx, MailSendInput{
 		FromSessionID: alice.SessionID,
 		FromBotID:     alice.BotID,
@@ -42,8 +50,11 @@ func TestMailboxSendDedupeHopScopeAndInbox(t *testing.T) {
 	if stRes.DeliveryDisposition == nil || *stRes.DeliveryDisposition != "silent_persisted" {
 		t.Fatalf("expected silent_persisted, got %v", stRes.DeliveryDisposition)
 	}
-	if countOutboxEvents(t, db, "bot_message", stRes.Message.ID) == 0 || !pub.hasEvent("bot.message_created", stRes.Message.ID) {
-		t.Fatalf("expected Outbox and bot.message_created for %s", stRes.Message.ID)
+	if countOutboxEvents(t, db, "bot_message", stRes.Message.ID) != 1 || len(committedMsgIDs) != 1 {
+		t.Fatalf("expected single SetOnCommittedChange outbox emit for %s, got committed=%d", stRes.Message.ID, len(committedMsgIDs))
+	}
+	if pub.hasEvent("bot.message_created", stRes.Message.ID) {
+		t.Fatalf("expected zero manual PublishNamed double-emit for %s", stRes.Message.ID)
 	}
 
 	// 2. Same-turn SHA-256 deduplication returns existing message.
@@ -89,7 +100,8 @@ func TestMailboxSendDedupeHopScopeAndInbox(t *testing.T) {
 		t.Fatalf("expected 403 SWARM_SCOPE_FORBIDDEN on forged reply, got %v", err)
 	}
 
-	// 4. Bob reads Inbox with mark_consumed=true -> emits bot.message_consumed.
+	// 4. Bob reads Inbox with mark_consumed=true -> commits Outbox update via SetOnCommittedChange without double publish.
+	beforeConsumed := len(committedMsgIDs)
 	msgs, err := mailSvc.Inbox(ctx, MailInboxInput{
 		SessionID:    bob.SessionID,
 		BotID:        bob.BotID,
@@ -99,8 +111,8 @@ func TestMailboxSendDedupeHopScopeAndInbox(t *testing.T) {
 	if err != nil || len(msgs) != 2 {
 		t.Fatalf("expected 2 inbox messages, got len=%d err=%v", len(msgs), err)
 	}
-	if !pub.hasEvent("bot.message_consumed", first.Message.ID) {
-		t.Fatalf("expected bot.message_consumed for %s", first.Message.ID)
+	if len(committedMsgIDs) != beforeConsumed+2 || pub.hasEvent("bot.message_consumed", first.Message.ID) {
+		t.Fatalf("expected 2 Outbox consume events via SetOnCommittedChange and 0 manual double emits")
 	}
 
 	// 5. ListMessages paginates swarm history.
