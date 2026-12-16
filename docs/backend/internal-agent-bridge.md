@@ -2,7 +2,7 @@
 
 > **Agent 速查卡**
 > - **源码入口**：`idl/internal/*.proto`（4 份内部契约）、`server/biz/app/internal_bridge.go`、`server/biz/app/run_token_store.go`、`server/biz/router/agentbridge/`、`server/biz/handler/agentbridge/`、`cli/`（独立模块：`cmd/ello/main.go`、`internal/{api,commands,output,transport}`）
-> - **关键协议与规模**：独立的本机内部 Hertz 监听器承载 **36 条 `/internal/v1/*` 路由**（0 条泄漏至公开端口与 `docs/openapi.json`）；零 `server/` 依赖的独立 `ello` 二进制内置 **46 条子命令**
+> - **关键协议与规模**：独立的本机内部 Hertz 监听器承载 **36 条 `/internal/v1/*` 路由**（0 条泄漏至公开端口与 `docs/openapi.json`）；零 `server/` 依赖的独立 `ello` 二进制内置 **48 条可执行子命令**
 > - **不可违反的边界**：Internal Agent Bridge 严禁绑定公网地址（仅限回环地址默认 `127.0.0.1:0` 或 `0600` 权限 `unix://` UDS）；每个子进程仅获发单 Run 专属 `ELLO_RUN_TOKEN`，Run 结束立即吊销；绝不向子进程透传主控 `ELLO_API_TOKEN`；`cli/go.mod` 严禁依赖 `server/`，且不含 `serve` 或 `db migrate`
 > - **核心验证命令**：`cd cli && CGO_ENABLED=0 go test -count=1 ./...` 与 `cd server && CGO_ENABLED=0 go test -count=1 ./biz/handler/agentbridge/... ./biz/app/...`
 
@@ -57,7 +57,7 @@ sequenceDiagram
 
 ---
 
-## 3. 36 条 `/internal/v1/*` 内部契约与 `ello` 46 条子命令全景
+## 3. 36 条 `/internal/v1/*` 内部契约与 `ello` 48 条可执行子命令全景
 
 ### 3.1 4 份内部 Protobuf（36 条路由）
 
@@ -68,32 +68,32 @@ sequenceDiagram
 | `idl/internal/connector_bridge.proto` | **4** | `github/status`、`github/pr`、`POST github/watch-pr`、`DELETE github/watch-pr/:wait_id` |
 | `idl/internal/orchestrate_bridge.proto` | **10** | `swarm`（`spawn`/`status`/`reassign`/`complete`/`submit`/`review`，6 条）与 `mail`（`send`/`ask`/`inbox`/`reply`，4 条） |
 
-### 3.2 独立 `ello` CLI 46 条子命令分组（`cli/internal/commands/`）
+### 3.2 独立 `ello` CLI 48 条可执行子命令分组（`cli/internal/commands/`）
 
-`ello` 同时面向本机人类用户（对接 `/v1/*`）与外部 Agent 子进程（对接 `/internal/v1/*`），全量共 46 条可执行子命令（含顶层与子组命令）：
+`ello` 同时面向本机人类用户（对接 `/v1/*`）与外部 Agent 子进程（对接 `/internal/v1/*`），全量共 48 条带 `RunE` 的可执行子命令：
 
 | 命令组 | 子命令清单 | 目标通道 |
 | :--- | :--- | :--- |
-| **基础与诊断** | `version`、`token`、`config`、`config check`、`doctor`、`devices list`、`devices revoke <device_id>` | 本地配置 / 公开 `/v1/*` |
-| **Bot 管理** | `bot list`、`bot create` | 公开 `/v1/*` / 内部 `bots/offer` |
-| **记忆与提问** | `memory search`、`memory read`、`memory write`、`ask` | `/internal/v1/memory/*`、`/internal/v1/ask` |
-| **工作项** | `items list`、`items show <item_id>`、`items create`、`items update <item_id>`、`items done <item_id>` | `/internal/v1/items/*` |
-| **工作树与工作台** | `worktree list`、`worktree create`、`worktree release <id>`、`worktree handover <id>`、`space terminal run`、`space browser open`、`space file open`、`space stage`、`space list`、`space cleanup` | `/internal/v1/worktree/*`、`/internal/v1/workbench/*` |
-| **受管浏览器** | `browser tabs`、`browser open`、`browser snapshot`、`browser action`、`browser batch`、`browser close`、`browser handoff-resume` | `/internal/v1/browser/:action` |
-| **Swarm 与邮箱** | `swarm spawn`、`swarm status`、`swarm reassign`、`swarm submit`、`swarm review`、`swarm complete`、`mail send`、`mail ask`、`mail inbox`、`mail reply` | `/internal/v1/swarm/*`、`/internal/v1/mail/*` |
-| **GitHub 集成** | `github status`、`github pr-view <ref>`、`github watch-pr <subject>`、`github unwatch <wait_id>` | `/internal/v1/github/*` |
+| **基础与诊断（6）** | `version`、`token`、`config check`、`doctor`、`devices list`、`devices revoke <device_id>` | 本地配置 / 公开 `/v1/*` |
+| **Bot 管理（2）** | `bot list`、`bot create` | 公开 `/v1/*` / 内部 `bots/offer` |
+| **记忆与提问（4）** | `memory search`、`memory read`、`memory write`、`ask` | `/internal/v1/memory/*`、`/internal/v1/ask` |
+| **工作项（5）** | `items list`、`items show <item_id>`、`items create`、`items update <item_id>`、`items done <item_id>` | `/internal/v1/items/*` |
+| **工作树与工作台（10）** | `worktree list`、`worktree create`、`worktree release <worktree_id>`、`worktree handover <worktree_id>`、`space terminal run`、`space browser open`、`space file open`、`space stage`、`space list`、`space cleanup` | `/internal/v1/worktree/*`、`/internal/v1/workbench/*` |
+| **受管浏览器（7）** | `browser tabs`、`browser open`、`browser snapshot`、`browser action`、`browser batch`、`browser close`、`browser handoff-resume` | `/internal/v1/browser/:action` |
+| **Swarm 与邮箱（10）** | `swarm spawn`、`swarm status`、`swarm reassign`、`swarm submit`、`swarm review`、`swarm complete`、`mail send`、`mail ask`、`mail inbox`、`mail reply` | `/internal/v1/swarm/*`、`/internal/v1/mail/*` |
+| **GitHub 集成（4）** | `github status`、`github pr-view <ref>`、`github watch-pr <subject>`、`github unwatch <wait_id>` | `/internal/v1/github/*` |
 
 ---
 
 ## 4. 面向 Agent 自纠错的结构化输出与路径防线
 
-- **结构化 JSON 优先（`cli/internal/output/output.go`）**：默认支持 `--json` 机器可读输出，非 TTY 环境自动关闭颜色与进度装饰；参数缺失、拼写错误或服务端拒绝时，统一以非零退出码返回带精准 `usage_hint` 的错误包，帮助模型一次修正参数：
+- **结构化 JSON 优先（`cli/internal/output/output.go`）**：默认支持 `--json` 机器可读输出，非 TTY 环境自动关闭颜色与进度装饰；业务参数校验失败时由 `runtime.go` 发出 `VALIDATION_ERROR`（Cobra 命令行标志解析失败则由 `root.go` 发出 `INVALID_ARGS`），统一以非零退出码返回带精准 `usage_hint` 的错误包，帮助模型一次修正参数：
   ```json
   {
     "ok": false,
-    "error_code": "INVALID_ARGUMENTS",
-    "message": "missing required flag --query",
-    "usage_hint": "ello memory search --query '<keywords>' [--scope bot|project] --json"
+    "error_code": "VALIDATION_ERROR",
+    "message": "query is required",
+    "usage_hint": "ello memory search --query '<keywords>' [--scope bot|project|personal] [--limit 10] --json"
   }
   ```
 - **跨平台本地路径保护（`cli/internal/commands/pathguard*.go`）**：涉及本地工作区或配置路径的 CLI 命令内置与服务端一致的路径安全检查（拒绝 NTFS Junction 越界、扩展前缀绕过与非法控制字符）。

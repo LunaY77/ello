@@ -21,7 +21,7 @@
    - `1001`：服务端进入 `DrainState` 正在优雅停机；
    - `4401`：鉴权失败或已配对设备被吊销（服务端主动踢出该设备所有活跃连接）；
    - `4403`：角色权限不足；
-   - `4404`：目标终端或资源不存在。
+   - `4404`（`WSCloseTerminalNotFound`，定义于 `server/biz/handler/realtime/pty_ws.go`）：目标终端不存在。
 
 ---
 

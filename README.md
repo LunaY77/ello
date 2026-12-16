@@ -5,7 +5,7 @@ Ello 是面向软件开发与多 Agent 协作的工作台，采用 **Go 1.25 + C
 ## 核心运行形态
 
 - **控制面守护进程（`ello-server`）**：通过 `ello-server serve` 启动常驻控制面，提供 `/v1/*` 公开 HTTP REST（154 条路径 / 201 个操作）、Global Delta SSE、单会话 SSE、终端与浏览器 WebSocket、多 Bot 调度、审批收件箱与渠道接入；同时提供 `db migrate`、`devices`、`telemetry export` 等直连 SQLite 的本地运维子命令（详见 [控制面与服务架构](docs/backend/control-plane.md)）。
-- **独立命令行工具（`ello`）**：零服务端代码依赖的纯客户端二进制（`cli/` 模块），内置 46 条子命令，通过回环 HTTP 或 `unix://` UDS 对接控制面及本机 Internal Agent Bridge，供人工与外部 Agent 子进程调用。
+- **独立命令行工具（`ello`）**：零服务端代码依赖的纯客户端二进制（`cli/` 模块），内置 48 条可执行子命令，通过回环 HTTP 或 `unix://` UDS 对接控制面及本机 Internal Agent Bridge，供人工与外部 Agent 子进程调用。
 - **无状态跨主机执行节点（`ello-node`）**：面向多主机执行场景的独立二进制，零 SQLite / Hertz / `biz/dal` 依赖，通过 HostBridge 协议连接控制面并就近执行终端、文件监听与子进程任务。
 - **Web 与桌面端壳（`client/`）**：基于 React 19 + React Compiler 1.0 的 `@ello/app` 渲染层与 Electron 40 桌面端壳 `@ello/desktop-electron`（`extraResources` 仅打包 `ello-server` 与 `ello`），支持连接真实 `ello-server` 或本地假后端 `fake-backend`（详见 [client/README.md](client/README.md)）。
 

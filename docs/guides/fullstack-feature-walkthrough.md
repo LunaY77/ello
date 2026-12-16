@@ -63,7 +63,7 @@ sequenceDiagram
 | **3. 生成路由、OpenAPI 与 CLI** | `bash server/script/gen_idl.sh`（或 `make openapi`） | 一键生成 `server/biz/{model,router}/*/routes_gen.go`、`docs/openapi.json` 与 `cli/internal/api/` | 连续运行两次必须零 `git diff`；严禁手改 `routes_gen.go` 与 `docs/openapi.json` |
 | **4. 实现 Service 与薄 Handler** | `server/biz/service/<domain>/`、`server/biz/handler/<domain>/` | 在 `DBPair.WriteTx` 内完成写库并返回 `[]dal.OutboxEvent`；Handler 只做 `pack.Bind` → 调 Service → `pack.OK/Error` | 漏返 `OutboxEvent` 会导致前端不自动刷新；写事务内禁止网络/子进程慢 IO；单文件不超过 500 行 |
 | **5. 生成前端强类型** | `client/packages/app/src/lib/api/schema.d.ts` | 执行 `pnpm --dir client --filter @ello/app gen:api` | 严禁手改 `schema.d.ts` |
-| **6. 同步两份 Fake Backend** | `src/testing/fake-backend.ts` 与 `scripts/fake-backend.ts` | 为单测与离线 E2E/Storybook 同步补齐新路由与默认数据 | 只改一份会导致单测全绿但 Playwright 离线冒烟 404 |
+| **6. 同步两份 Fake Backend** | `client/packages/app/src/testing/fake-backend.ts` 与 `client/packages/app/scripts/fake-backend.ts` | 为单测与离线 E2E/Storybook 同步补齐新路由与默认数据 | 只改一份会导致单测全绿但 Playwright 离线冒烟 404 |
 | **7. 接入前端 Query 与实时同步** | `client/packages/app/src/features/` & `ChangeSyncBridge` | 编写 TanStack Query Hook、中英双语 UI、五态 Story，并把步骤 4 的实体变更映射到对应 Query Key 失效 | 记得处理 `expected_revision` 乐观锁与 `409 REVISION_CONFLICT` 提示 |
 | **8. 分层门禁验证** | 见下方命令清单 | 依次跑通 Go 架构门禁、全仓离线检查、Storybook 与 Go 全栈 E2E | 先离线再全栈，避免直接跑高耗时真模型测试 |
 

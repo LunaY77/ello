@@ -16,7 +16,7 @@
 - **把领域无关的 Agent 运行时与控制面彻底分层**：`server/pkg/agent/` 只负责单次 Agent 运行的 ReAct 循环、多模型调用（OpenAI / Anthropic / Gemini）、工具调度、上下文压缩、MCP 与 Skill 能力，不依赖任何 `server/biz/**` 业务包；多 Bot 管理、会话队列、工作项、审批收件箱、工作区与外部渠道统一由 `server/biz/` 提供。
 - **三个二进制各司其职，物理隔离零耦合**：
   - `ello-server` 承担控制面常驻守护进程和直连 SQLite 的本地运维命令；
-  - `ello` 作为轻量独立 CLI（仅依赖 `cobra` 与 Go 标准库 `net/http`），为人工操作和外部 Agent 子进程提供 46 条无膨胀子命令；
+  - `ello` 作为轻量独立 CLI（仅依赖 `cobra` 与 Go 标准库 `net/http`），为人工操作和外部 Agent 子进程提供 48 条无膨胀可执行子命令；
   - `ello-node` 作为无状态跨主机执行节点，零数据库与 Web 框架依赖，通过 HostBridge 协议就近执行远端主机上的终端、文件与进程操作。
 - **单进程运行完整控制面，零外部中间件**：整个控制面跑在单个 `ello-server` Go 进程中，通过 `ncruces/go-sqlite3/gormlite`（`CGO_ENABLED=0`）显式分离 `WriterDB(1)` 与 `ReaderDB(4)` 管理本地 SQLite WAL 控制库，并用本地追加式 `.v4.jsonl` 文件保存会话正文，无需部署 Redis、Kafka 或独立消息队列。
 - **宁可显式报失败，绝不自动重跑有副作用的操作**：崩溃时未拿到结果的工具调用、中断的审批请求、以及结果不明的外部渠道消息，恢复后统一标为失败或 `uncertain` 交由人工确认，杜绝重复发消息、重复改文件或重复扣费。
@@ -39,7 +39,7 @@ flowchart TB
     end
 
     subgraph CLI["独立命令行：ello（cli/ · 零 server/ 依赖）"]
-        ElloCLI["ello CLI\n(Cobra + stdlib net/http · 46 条子命令 · Loopback HTTP / UDS)"]
+        ElloCLI["ello CLI\n(Cobra + stdlib net/http · 48 条子命令 · Loopback HTTP / UDS)"]
     end
 
     subgraph Server["控制面守护进程：ello-server（server/）"]
@@ -135,7 +135,7 @@ erDiagram
 | 数据访问层 | `server/biz/dal/` | `DBPair`（`WriterDB(1)` / `ReaderDB(4)`）、`WriteTx` 事务与 Outbox 广播、`goose` 嵌入式 Schema 与 JSONL v4 日志读写 | `ello.db` 持久化与 `.v4.jsonl` |
 | Agent 工具箱 | `server/pkg/agent/` | 领域无关的 `loop`、`provider`、`tool`、`builtin`（17 工具）、`compaction`、`mcp`、`skill` 与内部安全护栏 | 单次运行内存状态 |
 | 基础支撑包 | `server/pkg/` | `configs`、`constants`、`errno`（96 项错误码）、`eventbus`（含敏感信息脱敏）、`netguard`、`proc`、`pty`、`tracer`、`watcher` | 跨领域无业务基础设施 |
-| 独立 CLI | `cli/` | 46 条用户与 Agent 子命令、回环/UDS HTTP 客户端与 JSON/文本输出层 | 无持久化状态 |
+| 独立 CLI | `cli/` | 48 条用户与 Agent 可执行子命令、回环/UDS HTTP 客户端与 JSON/文本输出层 | 无持久化状态 |
 | 无状态执行节点 | `server/cmd/ello-node/` | 跨主机设备配对、HostBridge WS 长连接、本地文件/进程/PTY/监听执行 | 本地节点配置文件 |
 | Web 与桌面端 | `client/packages/{app,desktop-contract,desktop-electron}` | 多 Bot 工作台、流式对话、Mission Control、WebGL 终端、Diff 审查与 Electron 40 本机托管 | 本地 UI 偏好与视图状态 |
 

@@ -2,7 +2,7 @@
 
 > **Agent 速查卡**
 > - **工作区划分**：顶层 `go.work`（`./server` + `./cli` 两个隔离 Go 模块）与 `client/`（pnpm workspace：`@ello/app` + `@ello/desktop-contract` + `@ello/desktop-electron`）。
-> - **核心规模**：3 个独立二进制（`ello-server` / `ello` / `ello-node`）、43 张 SQLite 表、154 条 OpenAPI 路径（201 个操作）、17 个内置工具、46 条 `ello` CLI 子命令、93 份 Storybook 文件。
+> - **核心规模**：3 个独立二进制（`ello-server` / `ello` / `ello-node`）、43 张 SQLite 表、154 条 OpenAPI 路径（201 个操作）、17 个内置工具、48 条 `ello` CLI 可执行子命令、93 份 Storybook 文件。
 > - **全仓离线门禁**：`make check`（`go-check` + `client-check` + `magpie-check`），提交前必跑。
 > - **契约生成与同步**：`make openapi`（`bash server/script/gen_idl.sh`）更新 Go 路由/DTO、`docs/openapi.json` 与 `cli/internal/api`；`pnpm --dir client --filter @ello/app gen:api` 更新前端 `schema.d.ts`。
 > - **关联文档**：[系统总览](overview.md)、[Go 后端与 CLI 工程规范](../../server/AGENTS.md)、[研发与测试 SOP](../sop/development-and-qa.md)、[Client 入口](../../client/README.md)。
@@ -35,7 +35,7 @@ ello/
 ├── cli/                            # 独立 CLI Go 模块（github.com/LunaY77/ello/cli，零 server/ 依赖）
 │   ├── .golangci.yml               # CLI 模块 golangci-lint v2 配置
 │   ├── cmd/ello/                   # 独立 CLI 入口
-│   └── internal/                   # api（生成客户端）、commands（46 条子命令）、output、transport（HTTP/UDS）
+│   └── internal/                   # api（生成客户端）、commands（48 条可执行子命令）、output、transport（HTTP/UDS）
 ├── client/                         # 前端 pnpm workspace（Node >= 22.18.0，pnpm 10）
 │   ├── pnpm-workspace.yaml
 │   ├── package.json
@@ -127,7 +127,7 @@ flowchart LR
 | `make client-check` | `pnpm --dir client typecheck` / `lint` / `test` + `@ello/desktop-electron build` + `@ello/app build` | 前端与桌面端壳类型检查、ESLint、Prettier、Vitest 与生产构建 |
 | `make storybook-check` | `pnpm --dir client --filter @ello/app build-storybook` + `verify-storybook` | 构建 Storybook 10 并巡检全部 93 份 Story 的亮/暗渲染与 a11y |
 | `make magpie-check` | `cd integrations/magpie && node --test` | Magpie 插件单元测试 |
-| `make app-smoke` | `pnpm --dir client --filter @ello/app e2e` | Web 端对接本地假后端（`scripts/fake-backend.ts`）的 Playwright 冒烟测试 |
+| `make app-smoke` | `pnpm --dir client --filter @ello/app e2e` | Web 端对接本地假后端（`client/packages/app/scripts/fake-backend.ts`）的 Playwright 冒烟测试 |
 | `make app-go-e2e` | `pnpm --dir client --filter @ello/app exec playwright test --config playwright.go-server.config.ts` | 对接编译版 Go `ello-server` 的全栈 Playwright E2E（零模型费用、独立临时 `ELLO_HOME`） |
 | `./scripts/run-smoke.sh` | 动态空闲端口 + `fake-backend` + Playwright | 多 worktree 并行安全的离线 Playwright 冒烟测试 |
 | `./scripts/run-fullstack-smoke.sh` | 临时 `ELLO_HOME` + 动态空闲端口 + 真 `ello-server` + `@ello/app` | 零模型费用、对接编译版 Go 控制面的全栈冒烟验收 |

@@ -34,7 +34,7 @@ Windows 平台自动附加 `.exe` 后缀并映射 `win32-x64` ↔ `windows-amd64
 
 常用运行环境变量：`ELLO_DESKTOP_DISABLE_TRAY=1`（禁用系统托盘）、`ELLO_DESKTOP_DISABLE_SINGLE_INSTANCE=1`（允许同机多开调试）、`ELLO_HOST_BRIDGE_URL` / `ELLO_HOST_BRIDGE_TICKET`（启用宿主桥接）、`ELLO_DEV_APP_PORT`（Vite 开发端口）。
 
-> **排障提示**：`scripts/dev.mjs` 在启动 Electron 前会自动移除 `ELECTRON_RUN_AS_NODE` 环境变量；若手工启动 Electron，务必先清除该变量，避免 Electron 退化为纯 Node 进程无法拉起窗口。
+> **排障提示**：`client/packages/desktop-electron/scripts/dev.mjs` 在启动 Electron 前会自动移除 `ELECTRON_RUN_AS_NODE` 环境变量；若手工启动 Electron，务必先清除该变量，避免 Electron 退化为纯 Node 进程无法拉起窗口。
 
 ### 1.3 四方通信边界图
 
@@ -94,7 +94,7 @@ Electron 开启 `sandbox: true` 后，预加载脚本不能在运行时按相对
 
 1. **`@ello/desktop-contract`**（`client/packages/desktop-contract/src/`）：集中声明 IPC 通道名、请求/响应类型与运行时接口；
 2. **`src/preload.ts`**：依赖注入形态的工厂函数，专供 Vitest 单元测试；
-3. **`src/preload-entry.ts`**：零外部相对导入的自包含单文件入口，由 `tsconfig.preload.json` 与 `scripts/finalize-preload.mjs` 打包为 `dist/preload-entry.cjs`，仅通过 `contextBridge.exposeInMainWorld('elloDesktop', ...)` 暴露白名单 API。
+3. **`src/preload-entry.ts`**：零外部相对导入的自包含单文件入口，由 `tsconfig.preload.json` 与 `client/packages/desktop-electron/scripts/finalize-preload.mjs` 打包为 `dist/preload-entry.cjs`，仅通过 `contextBridge.exposeInMainWorld('elloDesktop', ...)` 暴露白名单 API。
 
 ### 核心安全守卫
 

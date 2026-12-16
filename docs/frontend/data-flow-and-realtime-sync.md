@@ -118,4 +118,4 @@ sequenceDiagram
 | `composer-drafts.ts` | 按会话隔离的未发送草稿与图片附件引用 | 有界容量，淘汰/清空时自动调用 `URL.revokeObjectURL` 释放 `blob:` |
 | `prefs.ts` | 主题、字号、语言、侧栏宽度、快捷键与通知偏好 | 持久化至 `localStorage` 的 `ello.prefs`（不含任何凭据）；版本变更须同步 `public/theme-boot.js` |
 | `overlays.ts` | 弹窗、命令面板、原生浏览器遮挡计数等浮层态 | 纯内存态 |
-| `workbench.ts` | 右侧工作台打开的标签列表与激活项 | 启动时读取 `localStorage` 的 `ello.workbench.tabs` 并按白名单过滤 |
+| `workbench.ts` | 右侧工作台与 Bot Spaces 标签状态及激活项 | Bot Spaces v2 快照持久化至 `localStorage` 的 `ello.workbench.spaces.v2` 并按白名单清洗；工作台标签偏好 `workbenchTabs` 统一由 `prefs.ts`（`ello.prefs`）管理 |

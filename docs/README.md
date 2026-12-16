@@ -41,7 +41,7 @@
 - [控制面数据库 Schema 与 `goose` 管理](backend/database-schema-and-migrations.md)：43 张 SQLite 表分组说明、`WriterDB(1)` / `ReaderDB(4)` 双池、`goose` 嵌入式 Schema 管理与 `DBPair.SetOnCommittedChange` Outbox。
 - [实时流式同步协议](backend/realtime-streaming-protocols.md)：Global Delta SSE（`/v1/events/stream` + 兜底 `/v1/events/changes` + `/v1/events/cancel`）、15 秒心跳、单会话 SSE 与 `gorilla/websocket` 协议细节。
 - [受管浏览器、宿主桥接与无状态节点](backend/browser-and-host-bridge.md)：内置浏览器标签管理、人工接管状态机（`control_epoch`）、桌面宿主桥接与 `ello-node` 多主机执行节点。
-- [本机 Internal Agent Bridge](backend/internal-agent-bridge.md)：默认 `127.0.0.1:0` 或 `unix://` UDS 隔离监听、单 Run 临时凭据与独立 `ello` CLI 的 46 条子命令。
+- [本机 Internal Agent Bridge](backend/internal-agent-bridge.md)：默认 `127.0.0.1:0` 或 `unix://` UDS 隔离监听、单 Run 临时凭据与独立 `ello` CLI 的 48 条可执行子命令。
 - [权限门禁与统一收件箱](backend/permissions-and-inbox.md)：四级权限策略、Shell AST 跨平台解析与安全放行、路径敏感度分级与 `inbox_items` 审批流转。
 - [外部渠道连接器](backend/connectors.md)：连接器注册表、路由与白名单 ACL、外发队列（Outbox）幂等投递、飞书长连接与 GitHub 集成。
 

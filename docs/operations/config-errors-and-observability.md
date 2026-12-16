@@ -76,7 +76,7 @@ telemetry:
 | **并发冲突与乐观锁** | `CONFLICT`、`REVISION_CONFLICT`、`ETAG_CONFLICT`、`IDEMPOTENCY_CONFLICT`、`DIFF_STALE`、`RUN_ACTIVE`、`STALE_DISPATCH` | `409` | 除幂等与过期派发外可重试 | 并发修改版本过期、文件 ETag 冲突、Diff 过期、会话已有活跃 Run、Swarm 过期回写 |
 | **资源与工作项约束** | `RESOURCE_NOT_FOUND`、`ITEM_TREE_DEPTH_EXCEEDED`、`ITEM_DEPENDENCY_CYCLE`、`ITEM_HIERARCHY_CYCLE` | `400` / `404` / `409` | 否 | 实体不存在、工作项嵌套超 3 层或存在依赖环 |
 | **工作区、Git 与工作流** | `GIT_ERROR`、`WORKFLOW_CLI_COMPLIANCE_VIOLATION`、`WORKFLOW_INVALID_SCHEDULE` | `400` / `422` | 否 | Git 子进程失败、个人订阅制外部 CLI 高频/并行违规、Cron 非法 |
-| **宿主桥接与浏览器** | `DESKTOP_HOST_UNAVAILABLE`、`BROWSER_HANDOFF_ACTIVE`、`BROWSER_HANDOFF_REQUIRED` | `409` / `503` | 是 | 无在线桌面宿主执行 `computer_*`、浏览器等待人工接力 |
+| **宿主桥接与浏览器** | `DESKTOP_HOST_UNAVAILABLE`、`BROWSER_HANDOFF_ACTIVE`、`BROWSER_EXPECTED_URL_MISMATCH`、`BROWSER_DRIVER_ERROR` | `409` / `502` / `503` | 视类别（`DESKTOP_HOST_UNAVAILABLE` / `BROWSER_DRIVER_ERROR` 可重试） | 无在线桌面宿主执行 `computer_*`、浏览器处于人工接力中、标签页 URL 不匹配或驱动执行失败（注：`browser.handoff_required` 为单会话 SSE 事件，而非 HTTP 错误码） |
 
 领域无关工具箱 `server/pkg/agent/errors.go` 另维护独立错误类别（配置、认证、限流、超时、上下文溢出、工具失败、取消），在 `biz/service/harness` 边界统一映射为控制面 `errno.ErrNo`。
 

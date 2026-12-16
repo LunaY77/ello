@@ -15,7 +15,7 @@
 | --- | --- | --- | --- | --- |
 | **1. 静态检查与 Vitest 单测** | `make client-check` | 内存 `testing/fake-backend.ts`，无网络、无模型 | 纯内存 Node / jsdom + 手动时钟 | 日常必过门禁：TypeScript 严检、ESLint（`--max-warnings 0`）、Prettier、单测与 `@ello/desktop-contract` / `@ello/desktop-electron` / `@ello/app` 构建 |
 | **2. Storybook 10 双主题 + a11y** | `make storybook-check` | 无后端 | 本地构建 `storybook-static` 后无头巡检 | 自动巡检全部 93 份 Story 在 Light/Dark 双主题下零报错、零 `axe-core` 违规 |
-| **3. 离线 Playwright 冒烟** | `./scripts/run-smoke.sh`（等价 `make app-smoke`） | `scripts/fake-backend.ts`（无模型费用） | `scripts/free-port.mjs` 动态分配 `ELLO_SMOKE_APP_PORT` / `ELLO_SMOKE_SHELL_PORT` | 9 份离线 spec，验证真实浏览器中的布局、滚动、SSE 与交互回归 |
+| **3. 离线 Playwright 冒烟** | `./scripts/run-smoke.sh`（等价 `make app-smoke`） | `client/packages/app/scripts/fake-backend.ts`（无模型费用） | `scripts/free-port.mjs` 动态分配 `ELLO_SMOKE_APP_PORT` / `ELLO_SMOKE_SHELL_PORT` | 9 份离线 spec，验证真实浏览器中的布局、滚动、SSE 与交互回归 |
 | **4. 编译版 Go `ello-server` 冒烟 E2E** | `make app-go-e2e`（或 `./scripts/run-live.sh go-e2e`） | **编译版 Go `ello-server`，零模型费用** | `playwright.go-server.config.ts`：临时 `ELLO_HOME` + 动态 `127.0.0.1:0` 后端端口 + 可配置 `ELLO_GO_E2E_APP_PORT` | **改前后端契约、鉴权、SSE 或 Go 控制面必跑**：快速端到端验证 Go 服务端与前端联调 |
 | **5. Go 控制面全栈 Playwright 冒烟** | `./scripts/run-fullstack-smoke.sh` | **编译版 Go `ello-server`，零模型费用** | 独立临时 `ELLO_HOME` + `scripts/free-port.mjs` 动态分配 `ELLO_FULLSTACK_APP_PORT` / `ELLO_FULLSTACK_SHELL_PORT` | 完整全栈回归（`playwright.fullstack.config.ts`），验证真实 SQLite、WebSocket 与工作台联调 |
 | **6. 真模型全栈 E2E** | `./scripts/run-live.sh app-live`（或 `make app-live`） | 真实 Go `ello-server` + 真实 LLM API | 加载 `.env.live` + 临时 `ELLO_HOME` + 自动脱敏输出 + 动态空闲端口 | 改动流式解析、工具调用或上下文压缩后跑真模型主路径 |
@@ -34,7 +34,7 @@ flowchart TD
   Dev --> Desktop["7. pnpm --dir client desktop:dev[:mock]"]
 
   Smoke --> FP1["free-port.mjs 分配空闲端口"]
-  FP1 --> FakeSrv["scripts/fake-backend.ts"]
+  FP1 --> FakeSrv["client/packages/app/scripts/fake-backend.ts"]
   FP1 --> Vite1["Vite App"]
   Vite1 --> PW1["Playwright (playwright.config.ts)"]
   FakeSrv --> PW1
@@ -83,7 +83,7 @@ pnpm --dir client desktop:dev
 | 症状 | 根因定位 | 解决方法 |
 | --- | --- | --- |
 | **`vite` 启动报 `Port 5173 is already in use`** | `vite.config.ts` 开启了 `strictPort: true`，防止端口漂移连错后端 | Playwright 改用 `./scripts/run-smoke.sh` 或 `./scripts/run-fullstack-smoke.sh`（自动调用 `scripts/free-port.mjs`）；桌面开发传 `ELLO_DEV_APP_PORT=<空闲端口>` |
-| **手工启动 Electron 报 `app is undefined` 或直接退出** | 父终端注入了 `ELECTRON_RUN_AS_NODE=1` | 优先使用 `pnpm --dir client desktop:dev`（`scripts/dev.mjs` 自动删除该变量）；手工启动前先 `unset ELECTRON_RUN_AS_NODE` |
+| **手工启动 Electron 报 `app is undefined` 或直接退出** | 父终端注入了 `ELECTRON_RUN_AS_NODE=1` | 优先使用 `pnpm --dir client desktop:dev`（`client/packages/desktop-electron/scripts/dev.mjs` 自动删除该变量）；手工启动前先 `unset ELECTRON_RUN_AS_NODE` |
 | **桌面端提示找不到 `ello-server` 或 `ello` 二进制** | 尚未执行 Go 构建或未暂存桌面端资源目录 | 运行 `bash server/script/build.sh --stage-electron`，或通过 `ELLO_SERVER_BIN` / `ELLO_CLI_BIN` 显式指向编译产物 |
 | **macOS 开发构建反复弹出 Keychain 密码框** | 无正式签名证书时 `safeStorage` 触发系统钥匙串校验 | 本地调试启动 Electron 时附加 `--use-mock-keychain`，或使用本机回环连接读取 `api.token` |
 | **弹窗或下拉菜单被右侧原生浏览器挡住** | `WebContentsView` 层级高于页面 DOM；新增浮层未带标准 ARIA 角色或误加了豁免属性 | 确认浮层具备 `[role="dialog|alertdialog|menu|listbox"]` 或 `[data-radix-popper-content-wrapper]`，未误标 `data-ello-allow-native-browser="true"`；自定义遮罩请递增 `store/overlays.ts` 遮挡计数 |
