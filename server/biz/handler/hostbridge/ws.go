@@ -21,7 +21,12 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-const hostBridgeMaxFrameBytes int64 = 2 * 1024 * 1024
+const (
+	hostBridgeMaxFrameBytes int64 = 2 * 1024 * 1024
+	wsCloseDrainTimeout           = 200 * time.Millisecond
+	wsCloseDrainMaxFrames         = 8
+	wsCloseDrainReadLimit   int64 = 64 * 1024
+)
 
 // WSBridgeHandler returns the Hertz WebSocket handler for GET /v1/hosts/bridge
 // backed by adaptor.HertzHandler and gorilla/websocket.
@@ -113,9 +118,19 @@ func extractHTTPClientIP(r *http.Request) string {
 	return "127.0.0.1"
 }
 
+// closeRawWS writes a WebSocket Close control frame and briefly drains inbound
+// frames per RFC 6455 before closing the socket so in-flight client bytes do
+// not trigger a TCP RST that discards the close frame on Windows.
 func closeRawWS(conn *websocket.Conn, code int, reason string) {
 	msg := websocket.FormatCloseMessage(code, reason)
 	_ = conn.WriteControl(websocket.CloseMessage, msg, time.Now().Add(time.Second))
+	conn.SetReadLimit(wsCloseDrainReadLimit)
+	_ = conn.SetReadDeadline(time.Now().Add(wsCloseDrainTimeout))
+	for range wsCloseDrainMaxFrames {
+		if _, _, err := conn.ReadMessage(); err != nil {
+			break
+		}
+	}
 	_ = conn.Close()
 }
 

@@ -185,7 +185,6 @@ func (t *DirectWSTransport) SendText(ctx context.Context, data []byte) error {
 		_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
 	}
 	if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
-		t.clearConn(conn)
 		return wrapWSCloseError(err)
 	}
 	return nil
@@ -202,7 +201,6 @@ func (t *DirectWSTransport) ReceiveText(_ context.Context) ([]byte, error) {
 	}
 	_, payload, err := conn.ReadMessage()
 	if err != nil {
-		t.clearConn(conn)
 		return nil, wrapWSCloseError(err)
 	}
 	return payload, nil
@@ -222,14 +220,6 @@ func (t *DirectWSTransport) Close(code int, reason string) error {
 	_ = conn.WriteControl(websocket.CloseMessage, msg, time.Now().Add(time.Second))
 	t.writeMu.Unlock()
 	return conn.Close()
-}
-
-func (t *DirectWSTransport) clearConn(conn *websocket.Conn) {
-	t.mu.Lock()
-	if t.conn == conn {
-		t.conn = nil
-	}
-	t.mu.Unlock()
 }
 
 func mapHandshakeStatus(statusCode int) *BridgeCloseError {

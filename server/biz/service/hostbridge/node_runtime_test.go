@@ -600,3 +600,143 @@ func TestNodeAgent_HeartbeatFailureRacePreservesFatal4401(t *testing.T) {
 			exitCode, agent.IsRevoked(), agent.ConnectAttempts(), err)
 	}
 }
+
+type registerRaceTransport struct {
+	mu                  sync.Mutex
+	connected           bool
+	received            bool
+	closedBeforeReceive bool
+	sendFailed          chan struct{}
+	closedCh            chan struct{}
+	sendOnce            sync.Once
+	closeOnce           sync.Once
+	fatalErr            *BridgeCloseError
+}
+
+func (t *registerRaceTransport) TransportKind() TransportKind { return TransportDirect }
+
+func (t *registerRaceTransport) IsConnected() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.connected
+}
+
+func (t *registerRaceTransport) Connect(_ context.Context) error {
+	t.mu.Lock()
+	t.connected = true
+	t.mu.Unlock()
+	return nil
+}
+
+func (t *registerRaceTransport) SendText(_ context.Context, _ []byte) error {
+	t.sendOnce.Do(func() { close(t.sendFailed) })
+	return errors.New("wsasend: connection aborted")
+}
+
+func (t *registerRaceTransport) ReceiveText(_ context.Context) ([]byte, error) {
+	select {
+	case <-t.closedCh:
+		return nil, &BridgeCloseError{Code: 1006, Reason: "use of closed network connection"}
+	case <-t.sendFailed:
+		t.mu.Lock()
+		closedEarly := t.closedBeforeReceive
+		if !closedEarly {
+			t.received = true
+		}
+		t.mu.Unlock()
+		if closedEarly {
+			return nil, &BridgeCloseError{Code: 1006, Reason: "use of closed network connection"}
+		}
+		return nil, t.fatalErr
+	}
+}
+
+func (t *registerRaceTransport) Close(_ int, _ string) error {
+	t.mu.Lock()
+	t.connected = false
+	if !t.received {
+		t.closedBeforeReceive = true
+	}
+	t.mu.Unlock()
+	t.closeOnce.Do(func() { close(t.closedCh) })
+	return nil
+}
+
+func TestNodeAgent_RegisterSendFailureRacePreservesFatalCloseFrame(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name          string
+		fatalCloseErr *BridgeCloseError
+		wantExitCode  int
+	}{
+		{
+			name:          "WS 4403 preserved when register SendText fails first",
+			fatalCloseErr: &BridgeCloseError{Code: constants.WSCloseForbidden, Reason: "Caller role is not permitted on host bridge"},
+			wantExitCode:  43,
+		},
+		{
+			name:          "WS 4401 preserved when register SendText fails first",
+			fatalCloseErr: &BridgeCloseError{Code: constants.WSCloseDeviceRevoked, Reason: "Unauthorized"},
+			wantExitCode:  44,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				mu         sync.Mutex
+				transports []*registerRaceTransport
+			)
+			agent := NewNodeAgent(NodeAgentOptions{
+				Config: NodeConfig{
+					Version:           1,
+					Endpoint:          "http://127.0.0.1:18765",
+					DeviceID:          "dev_reg_race",
+					DeviceToken:       "tok_reg_race",
+					HostID:            "node-reg-race",
+					DisplayName:       "node-reg-race",
+					ServerID:          "srv_1",
+					ServerPublicKey:   "pub",
+					ServerFingerprint: "fp",
+					Capabilities:      []Capability{CapabilityLocalFS},
+					Transport:         TransportDirect,
+				},
+				MaxAttempts: 3,
+				SleepFn:     func(_ context.Context, _ time.Duration) error { return nil },
+				TransportFactory: func(_ NodeConfig) (BridgeTransport, error) {
+					tr := &registerRaceTransport{
+						sendFailed: make(chan struct{}),
+						closedCh:   make(chan struct{}),
+						fatalErr:   tc.fatalCloseErr,
+					}
+					mu.Lock()
+					transports = append(transports, tr)
+					mu.Unlock()
+					return tr, nil
+				},
+			})
+
+			exitCode, err := agent.Run(context.Background())
+			if err == nil || exitCode != tc.wantExitCode || !agent.IsRevoked() || agent.FatalCloseCode() != tc.fatalCloseErr.Code || agent.ConnectAttempts() != 1 {
+				t.Fatalf("expected immediate fatal stop (code=%d close=%d attempts=1), got code=%d close=%d revoked=%v attempts=%d err=%v",
+					tc.wantExitCode, tc.fatalCloseErr.Code, exitCode, agent.FatalCloseCode(), agent.IsRevoked(), agent.ConnectAttempts(), err)
+			}
+			if len(agent.ReconnectDelays()) != 0 {
+				t.Fatalf("expected zero reconnect delays, got %v", agent.ReconnectDelays())
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			for i, tr := range transports {
+				tr.mu.Lock()
+				early := tr.closedBeforeReceive
+				tr.mu.Unlock()
+				if early {
+					t.Fatalf("transport[%d] was closed before ReceiveText drained the peer close frame", i)
+				}
+			}
+		})
+	}
+}

@@ -14,6 +14,8 @@ import (
 	"github.com/LunaY77/ello/server/pkg/constants"
 )
 
+const closeFrameGraceTimeout = 250 * time.Millisecond
+
 // TransportFactory builds a fresh BridgeTransport for each reconnect attempt.
 type TransportFactory func(cfg NodeConfig) (BridgeTransport, error)
 
@@ -260,9 +262,7 @@ func (a *NodeAgent) driveConnectedSession(ctx context.Context, transport BridgeT
 	})
 
 	if err := a.registerWithBrain(sessionCtx, transport); err != nil {
-		cancelSession()
-		_ = transport.Close(constants.WSCloseNormal, "register_failed")
-		readErr := <-readErrCh
+		readErr := awaitReadErrBeforeClose(ctx, readErrCh, cancelSession, transport, "register_failed")
 		if closeErr := extractFatalOrCloseErr(err, readErr); closeErr != nil {
 			return false, closeErr
 		}
@@ -280,9 +280,7 @@ func (a *NodeAgent) driveConnectedSession(ctx context.Context, transport BridgeT
 		cancelSession()
 		drainErrChan(hbErrCh)
 	case sessionErr = <-hbErrCh:
-		cancelSession()
-		_ = transport.Close(constants.WSCloseNormal, "heartbeat_failed")
-		readErr := <-readErrCh
+		readErr := awaitReadErrBeforeClose(ctx, readErrCh, cancelSession, transport, "heartbeat_failed")
 		if closeErr := extractFatalOrCloseErr(sessionErr, readErr); closeErr != nil {
 			return true, closeErr
 		}
@@ -296,6 +294,35 @@ func (a *NodeAgent) driveConnectedSession(ctx context.Context, transport BridgeT
 		return true, nil
 	}
 	return true, toBridgeCloseError(sessionErr)
+}
+
+// awaitReadErrBeforeClose grants the transport reader a short grace window to
+// receive an in-flight peer Close frame (such as 4401/4403) before cancelling
+// the session context and closing the socket.
+func awaitReadErrBeforeClose(
+	ctx context.Context,
+	readErrCh <-chan error,
+	cancelSession context.CancelFunc,
+	transport BridgeTransport,
+	reason string,
+) error {
+	timer := time.NewTimer(closeFrameGraceTimeout)
+	defer timer.Stop()
+
+	select {
+	case readErr := <-readErrCh:
+		cancelSession()
+		_ = transport.Close(constants.WSCloseNormal, reason)
+		return readErr
+	case <-ctx.Done():
+		cancelSession()
+		_ = transport.Close(constants.WSCloseNormal, reason)
+		return <-readErrCh
+	case <-timer.C:
+		cancelSession()
+		_ = transport.Close(constants.WSCloseNormal, reason)
+		return <-readErrCh
+	}
 }
 
 func (a *NodeAgent) registerWithBrain(ctx context.Context, transport BridgeTransport) error {
