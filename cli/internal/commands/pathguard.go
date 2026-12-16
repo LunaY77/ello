@@ -14,14 +14,18 @@ func readSafeRegularFile(path string, maxBytes int64) ([]byte, error) {
 	if err := validateLocalFilePath(path); err != nil {
 		return nil, err
 	}
-	if err := assertSafeParentDirs(filepath.Dir(path)); err != nil {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve file path: %w", err)
+	}
+	if err := assertSafeParentDirs(filepath.Dir(absPath)); err != nil {
 		return nil, err
 	}
-	fi, err := os.Lstat(path)
+	fi, err := os.Lstat(absPath)
 	if err != nil {
 		return nil, err
 	}
-	if err := assertNotReparseOrSymlink(path, fi); err != nil {
+	if err := assertNotReparseOrSymlink(absPath, fi); err != nil {
 		return nil, err
 	}
 	if !fi.Mode().IsRegular() {
@@ -30,7 +34,7 @@ func readSafeRegularFile(path string, maxBytes int64) ([]byte, error) {
 	if fi.Size() > maxBytes {
 		return nil, fmt.Errorf("file %q exceeds %d byte limit", path, maxBytes)
 	}
-	f, err := os.Open(path)
+	f, err := os.Open(absPath)
 	if err != nil {
 		return nil, err
 	}
@@ -41,15 +45,26 @@ func readSafeRegularFile(path string, maxBytes int64) ([]byte, error) {
 }
 
 func validateLocalFilePath(path string) error {
+	return validateLocalPath(path, false)
+}
+
+func validateLocalDirPath(path string) error {
+	return validateLocalPath(path, true)
+}
+
+func validateLocalPath(path string, allowDirRoot bool) error {
+	if path == "" || strings.TrimSpace(path) == "" {
+		return errors.New("path must not be empty")
+	}
+	if strings.ContainsRune(path, '\x00') {
+		return errors.New("path must not contain NUL bytes")
+	}
 	cleaned := strings.TrimSpace(path)
-	if cleaned == "" {
-		return errors.New("file path must not be empty")
+	if path != cleaned {
+		return fmt.Errorf("leading or trailing whitespace is forbidden in path: %q", path)
 	}
-	if strings.ContainsRune(cleaned, '\x00') {
-		return errors.New("file path must not contain NUL bytes")
-	}
-	if strings.HasPrefix(cleaned, `\\?\`) || strings.HasPrefix(cleaned, `\\.\`) {
-		return fmt.Errorf("extended device prefix is forbidden: %s", path)
+	if hasForbiddenPathPrefix(cleaned) {
+		return fmt.Errorf("UNC or device path prefix is forbidden: %s", path)
 	}
 	if isWindowsDriveRelative(cleaned) {
 		return fmt.Errorf("drive-relative path is forbidden: %s", path)
@@ -57,24 +72,73 @@ func validateLocalFilePath(path string) error {
 	if runtime.GOOS == "windows" && isWindowsRootRelative(cleaned) {
 		return fmt.Errorf("root-relative path is forbidden: %s", path)
 	}
+
 	vol := filepath.VolumeName(cleaned)
 	rest := strings.TrimPrefix(cleaned, vol)
 	segments := strings.FieldsFunc(rest, func(r rune) bool { return r == '/' || r == '\\' })
-	if len(segments) == 0 {
+	if len(segments) == 0 && !allowDirRoot {
 		return fmt.Errorf("file path missing filename: %s", path)
 	}
 	for i, seg := range segments {
-		if seg == "." || seg == ".." {
-			if i == len(segments)-1 {
-				return fmt.Errorf("file path must name a file: %s", path)
-			}
-			continue
-		}
-		if strings.Contains(seg, ":") || strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") || isReservedWindowsName(seg) {
-			return fmt.Errorf("unsafe path segment %q in %s", seg, path)
+		if err := validateLocalPathSegment(path, seg, i == len(segments)-1, allowDirRoot); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func validateLocalPathSegment(fullPath, seg string, isLast, allowDirRoot bool) error {
+	if seg == ".." {
+		return fmt.Errorf("path traversal segment '..' is forbidden: %s", fullPath)
+	}
+	if seg == "." {
+		if !allowDirRoot && isLast {
+			return fmt.Errorf("file path must name a file: %s", fullPath)
+		}
+		return nil
+	}
+	if strings.Contains(seg, ":") || strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") || isReservedWindowsName(seg) {
+		return fmt.Errorf("unsafe path segment %q in %s", seg, fullPath)
+	}
+	return nil
+}
+
+func hasForbiddenPathPrefix(p string) bool {
+	norm := strings.ReplaceAll(p, `\`, "/")
+	if strings.HasPrefix(norm, "//") {
+		return true
+	}
+	if strings.HasPrefix(p, `\??\`) || strings.HasPrefix(norm, "/??/") {
+		return true
+	}
+	return strings.HasPrefix(p, `\\?\`) || strings.HasPrefix(p, `\\.\`)
+}
+
+func assertSafeLocalDir(dir string, requireExists bool) (string, error) {
+	if err := validateLocalDirPath(dir); err != nil {
+		return "", err
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("resolve directory path: %w", err)
+	}
+	if err := assertSafeParentDirs(filepath.Dir(absDir)); err != nil {
+		return "", err
+	}
+	fi, err := os.Lstat(absDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) && !requireExists {
+			return absDir, nil
+		}
+		return "", err
+	}
+	if err := assertNotReparseOrSymlink(absDir, fi); err != nil {
+		return "", err
+	}
+	if !fi.IsDir() {
+		return "", fmt.Errorf("path is not a directory: %s", dir)
+	}
+	return absDir, nil
 }
 
 func assertSafeParentDirs(parent string) error {
@@ -97,6 +161,9 @@ func assertSafeParentDirs(parent string) error {
 		}
 		if err := assertNotReparseOrSymlink(cur, fi); err != nil {
 			return err
+		}
+		if !fi.IsDir() {
+			return fmt.Errorf("parent path is not a directory: %s", cur)
 		}
 		cur = next
 	}

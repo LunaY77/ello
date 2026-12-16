@@ -519,6 +519,80 @@ func TestSecurityAntiTokenLeakAndUDSTransportAndErrorEnvelope(t *testing.T) {
 	}
 }
 
+func TestPathGuardBlocksUNCMixedSlashDotDotAndConfigCheckHardening(t *testing.T) {
+	mb := newMockBackend(t)
+	tmp := setupBridgeEnv(t, mb.server.URL)
+
+	// 1. Reject UNC, mixed-slash, NT namespace, device prefixes, and whitespace smuggling.
+	badPaths := []string{
+		`\\127.0.0.1\c$\Windows\win.ini`,
+		`\\evil.example\share\handoff.json`,
+		`//evil.example/share/handoff.json`,
+		`/\evil.example/share/handoff.json`,
+		`\/evil.example/share/handoff.json`,
+		`\??\C:\Windows\win.ini`,
+		`\\?\C:\Windows\win.ini`,
+		`\\.\pipe\ello`,
+		`  \\evil.example\share\handoff.json`,
+		filepath.Join(tmp, "sub") + "/../handoff.json",
+		tmp + `\sub\..\handoff.json`,
+		"../handoff.json",
+	}
+	for _, bad := range badPaths {
+		if err := validateLocalFilePath(bad); err == nil {
+			t.Fatalf("expected validateLocalFilePath(%q) to fail", bad)
+		}
+		if _, errOut, err := runCLI([]string{"swarm", "submit", "--task", "stask_1", "--handoff-file", bad}, nil); err == nil || !strings.Contains(errOut, "INVALID_HANDOFF_FILE") {
+			t.Fatalf("expected swarm submit --handoff-file %q to fail with INVALID_HANDOFF_FILE, got err=%v stderr=%q", bad, err, errOut)
+		}
+		if _, _, err := runCLI([]string{"token", "--data-dir", bad}, nil); err == nil {
+			t.Fatalf("expected token --data-dir %q to fail", bad)
+		}
+	}
+
+	// 2. ELLO_RUN_AUTH_FILE rejects UNC and middle '..' paths.
+	t.Setenv("ELLO_INTERNAL_URL", "")
+	t.Setenv("ELLO_INTERNAL_TOKEN", "")
+	t.Setenv("ELLO_RUN_AUTH_FILE", `\\127.0.0.1\c$\Windows\win.ini`)
+	if _, errOut, err := runCLI([]string{"browser", "tabs"}, nil); err == nil || !strings.Contains(errOut, "MISSING_BRIDGE_CREDENTIALS") {
+		t.Fatalf("expected UNC ELLO_RUN_AUTH_FILE to fail, got err=%v stderr=%q", err, errOut)
+	}
+	t.Setenv("ELLO_RUN_AUTH_FILE", "")
+
+	// 3. ello config check validates --internal-url flag and rejects non-loopback hosts.
+	if _, errOut, err := runCLI([]string{"config", "check", "--internal-url", "http://192.168.1.10:18422"}, nil); err == nil || !strings.Contains(errOut, "INVALID_CONFIG") {
+		t.Fatalf("expected config check --internal-url non-loopback to fail with INVALID_CONFIG, got err=%v stderr=%q", err, errOut)
+	}
+
+	// 4. ello config check allows genuinely missing api.token in a safe dir,
+	//    but fails with INVALID_CONFIG on unsafe --data-dir or corrupt/empty api.token.
+	freshDir := filepath.Join(tmp, "fresh_uninit")
+	if err := os.MkdirAll(freshDir, 0o700); err != nil {
+		t.Fatalf("mkdir freshDir: %v", err)
+	}
+	if out, _, err := runCLI([]string{"config", "check", "--data-dir", freshDir, "--token", ""}, nil); err != nil || !strings.Contains(out, `"ok": true`) {
+		t.Fatalf("expected config check with missing api.token in safe dir to pass, got out=%q err=%v", out, err)
+	}
+	emptyTokDir := filepath.Join(tmp, "empty_tok_dir")
+	if err := os.MkdirAll(emptyTokDir, 0o700); err != nil {
+		t.Fatalf("mkdir emptyTokDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(emptyTokDir, "api.token"), []byte("   \n"), 0o600); err != nil {
+		t.Fatalf("write empty api.token: %v", err)
+	}
+	if _, errOut, err := runCLI([]string{"config", "check", "--data-dir", emptyTokDir}, nil); err == nil || !strings.Contains(errOut, "INVALID_CONFIG") {
+		t.Fatalf("expected config check to fail on empty api.token, got err=%v stderr=%q", err, errOut)
+	}
+
+	traversalDir := tmp + string(os.PathSeparator) + "sub" + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "fresh_uninit"
+	if _, errOut, err := runCLI([]string{"config", "check", "--data-dir", traversalDir}, nil); err == nil || !strings.Contains(errOut, "INVALID_CONFIG") {
+		t.Fatalf("expected config check --data-dir with '..' to fail, got err=%v stderr=%q", err, errOut)
+	}
+	if out, _, err := runCLI([]string{"doctor", "--data-dir", traversalDir}, nil); err == nil || !strings.Contains(out, `"ok": false`) {
+		t.Fatalf("expected doctor --data-dir with '..' to fail, got out=%q err=%v", out, err)
+	}
+}
+
 func shortSocketPath(t *testing.T, name string) string {
 	t.Helper()
 	for _, base := range []string{os.TempDir(), `C:\Windows\Temp`, "/tmp"} {

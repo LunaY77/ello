@@ -148,9 +148,13 @@ func (r *cliRuntime) controlPlaneURL(cmd *cobra.Command) string {
 
 func (r *cliRuntime) resolveTokenPath() (string, error) {
 	dir := r.dataDir()
+	absDir, err := assertSafeLocalDir(dir, false)
+	if err != nil {
+		return "", err
+	}
 	candidates := []string{
-		filepath.Join(dir, "api.token"),
-		filepath.Join(dir, "run", "api.token"),
+		filepath.Join(absDir, "api.token"),
+		filepath.Join(absDir, "run", "api.token"),
 	}
 	for _, cand := range candidates {
 		if _, err := os.Lstat(cand); err == nil {

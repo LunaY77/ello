@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -64,7 +65,7 @@ func newConfigCmd(rt *cliRuntime) *cobra.Command {
 }
 
 func runConfigCheck(cmd *cobra.Command, rt *cliRuntime, ping bool) error {
-	const hint = "ello config check [--base-url <url>] [--data-dir <dir>] [--ping] [--json|--text]"
+	const hint = "ello config check [--base-url <url>] [--internal-url <url>] [--data-dir <dir>] [--ping] [--json|--text]"
 	baseURL := rt.controlPlaneURL(cmd)
 	token := strings.TrimSpace(rt.flags.Token)
 	if !cmd.Flags().Changed("token") {
@@ -75,13 +76,17 @@ func runConfigCheck(cmd *cobra.Command, rt *cliRuntime, ping bool) error {
 	if err := transport.ValidateBaseURL(baseURL, token != "", false); err != nil {
 		return rt.fail("INVALID_CONFIG", err.Error(), hint, 1, nil)
 	}
-	if intURL := firstEnv("ELLO_INTERNAL_URL", "ELLO_BRIDGE_URL"); intURL != "" {
-		if err := transport.ValidateBaseURL(intURL, true, true); err != nil {
-			return rt.fail("INVALID_CONFIG", err.Error(), hint, 1, nil)
-		}
+	if err := validateConfigInternalBridge(cmd, rt); err != nil {
+		return rt.fail("INVALID_CONFIG", err.Error(), hint, 1, nil)
 	}
 	dataDir := rt.dataDir()
+	if _, err := assertSafeLocalDir(dataDir, false); err != nil {
+		return rt.fail("INVALID_CONFIG", err.Error(), hint, 1, nil)
+	}
 	_, tokPath, tokErr := rt.readLocalToken()
+	if tokErr != nil && !errors.Is(tokErr, os.ErrNotExist) {
+		return rt.fail("INVALID_CONFIG", tokErr.Error(), hint, 1, nil)
+	}
 	tokenPresent := token != "" || tokErr == nil
 
 	result := map[string]any{
@@ -116,6 +121,23 @@ func runConfigCheck(cmd *cobra.Command, rt *cliRuntime, ping bool) error {
 		rows = append(rows, [2]string{"SERVER_VERSION", ver})
 	}
 	return rt.printer().WriteKV(rows)
+}
+
+func validateConfigInternalBridge(cmd *cobra.Command, rt *cliRuntime) error {
+	intURL := rt.resolveBridgeURL(cmd)
+	if intURL == "" {
+		if authPath := strings.TrimSpace(os.Getenv("ELLO_RUN_AUTH_FILE")); authPath != "" {
+			loaded, err := loadRunAuthFile(authPath)
+			if err != nil {
+				return err
+			}
+			intURL = firstNonEmpty(loaded.InternalURL, loaded.BridgeURL)
+		}
+	}
+	if intURL == "" {
+		return nil
+	}
+	return transport.ValidateBaseURL(intURL, true, true)
 }
 
 func newDoctorCmd(rt *cliRuntime) *cobra.Command {
@@ -166,13 +188,7 @@ func runDoctor(cmd *cobra.Command, rt *cliRuntime) error {
 
 func collectDoctorChecks(ctx context.Context, cmd *cobra.Command, rt *cliRuntime) []diagnosticCheck {
 	checks := make([]diagnosticCheck, 0, 6)
-	dataDir := rt.dataDir()
-	info, statErr := os.Stat(dataDir)
-	checks = append(checks, diagnosticCheck{
-		Name:   "data_dir",
-		OK:     statErr == nil && info.IsDir(),
-		Detail: dataDir,
-	})
+	checks = append(checks, checkDataDirStatus(rt.dataDir()))
 
 	baseURL := rt.controlPlaneURL(cmd)
 	token := strings.TrimSpace(rt.flags.Token)
@@ -195,20 +211,44 @@ func collectDoctorChecks(ctx context.Context, cmd *cobra.Command, rt *cliRuntime
 	return checks
 }
 
-func checkLocalTokenStatus(rt *cliRuntime) diagnosticCheck {
-	tokPath, _ := rt.resolveTokenPath()
-	fi, err := os.Lstat(tokPath)
+func checkDataDirStatus(dataDir string) diagnosticCheck {
+	absDir, err := assertSafeLocalDir(dataDir, true)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return diagnosticCheck{Name: "token", OK: true, Detail: "not created yet (" + tokPath + ")"}
+		return diagnosticCheck{Name: "data_dir", OK: false, Detail: err.Error()}
+	}
+	return diagnosticCheck{Name: "data_dir", OK: true, Detail: absDir}
+}
+
+func checkLocalTokenStatus(rt *cliRuntime) diagnosticCheck {
+	tokPath, err := rt.resolveTokenPath()
+	if err != nil {
+		return diagnosticCheck{Name: "token", OK: false, Detail: err.Error()}
+	}
+	if err := validateLocalFilePath(tokPath); err != nil {
+		return diagnosticCheck{Name: "token", OK: false, Detail: err.Error()}
+	}
+	absTok, err := filepath.Abs(tokPath)
+	if err != nil {
+		return diagnosticCheck{Name: "token", OK: false, Detail: err.Error()}
+	}
+	if err := assertSafeParentDirs(filepath.Dir(absTok)); err != nil {
+		return diagnosticCheck{Name: "token", OK: false, Detail: err.Error()}
+	}
+	fi, err := os.Lstat(absTok)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return diagnosticCheck{Name: "token", OK: true, Detail: "not created yet (" + absTok + ")"}
 		}
 		return diagnosticCheck{Name: "token", OK: false, Detail: err.Error()}
 	}
-	if err := assertNotReparseOrSymlink(tokPath, fi); err != nil {
+	if err := assertNotReparseOrSymlink(absTok, fi); err != nil {
 		return diagnosticCheck{Name: "token", OK: false, Detail: err.Error()}
 	}
+	if !fi.Mode().IsRegular() {
+		return diagnosticCheck{Name: "token", OK: false, Detail: "path is not a regular file: " + absTok}
+	}
 	ok, detail := checkTokenPermissions(fi)
-	return diagnosticCheck{Name: "token", OK: ok, Detail: detail + " (" + filepath.Clean(tokPath) + ")"}
+	return diagnosticCheck{Name: "token", OK: ok, Detail: detail + " (" + absTok + ")"}
 }
 
 func checkServerHealth(ctx context.Context, baseURL string) diagnosticCheck {

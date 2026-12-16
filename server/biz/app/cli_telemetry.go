@@ -32,10 +32,6 @@ const (
 	maxScoreAuditLineBytes = 1024 * 1024
 )
 
-type telemetryExportOptions struct {
-	format, output, since, until string
-}
-
 type telemetryUsage struct {
 	InputTokens      int64 `json:"input_tokens"`
 	OutputTokens     int64 `json:"output_tokens"`
@@ -98,33 +94,16 @@ type telemetryExportBundle struct {
 	Scores        []telemetryScoreRecord `json:"scores"`
 }
 
-type timeWindow struct{ since, until *time.Time }
-
-func (w timeWindow) matches(raw string) bool {
-	if w.since == nil && w.until == nil {
-		return true
-	}
-	ts, err := dal.ParseISO(strings.TrimSpace(raw))
-	return err == nil && (w.since == nil || !ts.Before(*w.since)) && (w.until == nil || !ts.After(*w.until))
-}
-
-func newTelemetryCmd(gopts *globalCLIOptions, stdout io.Writer) *cobra.Command {
-	telCmd := &cobra.Command{Use: "telemetry", Short: "Direct read-only SQLite telemetry export commands"}
-	topts := &telemetryExportOptions{format: "json"}
-	exportCmd := &cobra.Command{
-		Use:   "export",
-		Short: "Export redacted Run, Usage, Cost, and Score telemetry from local SQLite",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runTelemetryExport(cmd.Context(), cmd, gopts, topts, stdout)
-		},
-	}
-	exportCmd.Flags().StringVar(&topts.format, "format", "json", "Export format: json|jsonl|csv")
-	exportCmd.Flags().StringVar(&topts.output, "output", "-", "Output file path, or '-' for stdout")
-	exportCmd.Flags().StringVar(&topts.since, "since", "", "Include records at or after RFC3339 or YYYY-MM-DD")
-	exportCmd.Flags().StringVar(&topts.until, "until", "", "Include records at or before RFC3339 or YYYY-MM-DD")
-	telCmd.AddCommand(exportCmd)
-	return telCmd
+type rawScoreAuditLine struct {
+	ScoreID    string  `json:"score_id"`
+	RunID      string  `json:"run_id"`
+	TraceID    string  `json:"trace_id"`
+	Name       string  `json:"name"`
+	Value      any     `json:"value"`
+	DataType   string  `json:"data_type"`
+	Source     string  `json:"source"`
+	Comment    *string `json:"comment"`
+	RecordedAt string  `json:"recorded_at"`
 }
 
 func runTelemetryExport(ctx context.Context, cmd *cobra.Command, gopts *globalCLIOptions, topts *telemetryExportOptions, stdout io.Writer) error {
@@ -136,11 +115,17 @@ func runTelemetryExport(ctx context.Context, cmd *cobra.Command, gopts *globalCL
 	if err != nil {
 		return err
 	}
+	if err := validateTelemetryInputs(gopts.dataDir, gopts.dbPath); err != nil {
+		return err
+	}
 	cfg, err := loadCLIConfig(cmd, gopts)
 	if err != nil {
 		return err
 	}
 	dataDir, _, _ := ResolvePaths(Options{Config: cfg, DataDir: gopts.dataDir})
+	if err := validateSafeTelemetryDir(dataDir); err != nil {
+		return err
+	}
 	bundle, err := collectTelemetryBundle(ctx, cfg.Database.Path, dataDir, window, topts.since, topts.until)
 	if err != nil {
 		return err
@@ -152,35 +137,17 @@ func runTelemetryExport(ctx context.Context, cmd *cobra.Command, gopts *globalCL
 	return writeTelemetryOutput(topts.output, encoded, stdout)
 }
 
-func parseTelemetryWindow(sinceRaw, untilRaw string) (timeWindow, error) {
-	var w timeWindow
-	for _, s := range []struct {
-		flag, raw string
-		eod       bool
-		dst       **time.Time
-	}{{"--since", strings.TrimSpace(sinceRaw), false, &w.since}, {"--until", strings.TrimSpace(untilRaw), true, &w.until}} {
-		if s.raw == "" {
-			continue
+func validateTelemetryInputs(rawDir, rawDB string) error {
+	if d := strings.TrimSpace(rawDir); d != "" {
+		if err := validateSafeTelemetryDir(d); err != nil {
+			return err
 		}
-		if t, err := time.Parse(time.RFC3339Nano, s.raw); err == nil {
-			u := t.UTC()
-			*s.dst = &u
-			continue
-		}
-		d, err := time.Parse("2006-01-02", s.raw)
-		if err != nil {
-			return timeWindow{}, fmt.Errorf("invalid %s %q: expected RFC3339 timestamp or YYYY-MM-DD date", s.flag, s.raw)
-		}
-		u := d.UTC()
-		if s.eod {
-			u = u.Add(24*time.Hour - time.Nanosecond)
-		}
-		*s.dst = &u
 	}
-	if w.since != nil && w.until != nil && w.since.After(*w.until) {
-		return timeWindow{}, errors.New("--since must not be after --until")
+	if db := strings.TrimSpace(rawDB); db != "" && db != ":memory:" {
+		_, _, err := statSafeExistingRegularFile(db)
+		return err
 	}
-	return w, nil
+	return nil
 }
 
 func collectTelemetryBundle(ctx context.Context, dbPath, dataDir string, window timeWindow, sinceRaw, untilRaw string) (*telemetryExportBundle, error) {
@@ -205,20 +172,6 @@ func collectTelemetryBundle(ctx context.Context, dbPath, dataDir string, window 
 		bundle.Summary.TotalCacheSavingsUSDEst += r.CacheSavingsUSDEst
 	}
 	return bundle, nil
-}
-
-func statSafeExistingRegularFile(path string) (os.FileInfo, bool, error) {
-	fi, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, fmt.Errorf("stat %q: %w", path, err)
-	}
-	if err := assertSafeTokenRegularFile(path, fi); err != nil {
-		return nil, false, err
-	}
-	return fi, true, nil
 }
 
 func readTelemetrySQLite(ctx context.Context, dbPath string, window timeWindow, redactor *eventbus.SecretRedactor, bundle *telemetryExportBundle) error {
@@ -304,18 +257,6 @@ func queryReceiptScores(ctx context.Context, db *gorm.DB, window timeWindow, red
 	return nil
 }
 
-type rawScoreAuditLine struct {
-	ScoreID    string  `json:"score_id"`
-	RunID      string  `json:"run_id"`
-	TraceID    string  `json:"trace_id"`
-	Name       string  `json:"name"`
-	Value      any     `json:"value"`
-	DataType   string  `json:"data_type"`
-	Source     string  `json:"source"`
-	Comment    *string `json:"comment"`
-	RecordedAt string  `json:"recorded_at"`
-}
-
 func readLocalScoreAudit(auditPath string, window timeWindow, redactor *eventbus.SecretRedactor, bundle *telemetryExportBundle) error {
 	_, exists, err := statSafeExistingRegularFile(auditPath)
 	if err != nil || !exists {
@@ -375,13 +316,15 @@ func encodeTelemetryBundle(bundle *telemetryExportBundle, format string) ([]byte
 		enc.SetIndent("", "  ")
 		return encodeBuf(&buf, enc.Encode(bundle))
 	}
-	for _, rec := range bundle.Runs {
-		if err := enc.Encode(rec); err != nil {
-			return nil, err
-		}
+	items := make([]any, 0, len(bundle.Runs)+len(bundle.Scores))
+	for _, r := range bundle.Runs {
+		items = append(items, r)
 	}
-	for _, rec := range bundle.Scores {
-		if err := enc.Encode(rec); err != nil {
+	for _, s := range bundle.Scores {
+		items = append(items, s)
+	}
+	for _, item := range items {
+		if err := enc.Encode(item); err != nil {
 			return nil, err
 		}
 	}
@@ -435,58 +378,92 @@ func writeTelemetryOutput(outputPath string, data []byte, stdout io.Writer) erro
 	if err != nil {
 		return fmt.Errorf("create temporary export file: %w", err)
 	}
-	tmpPath := tmp.Name()
+	tmpPath, ok := tmp.Name(), false
+	defer func() {
+		if !ok {
+			_ = os.Remove(tmpPath)
+		}
+	}()
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
 		return err
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
 		return err
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
 		return err
 	}
 	if err := os.Rename(tmpPath, absPath); err != nil {
-		_ = os.Remove(tmpPath)
 		return fmt.Errorf("commit telemetry export file: %w", err)
+	}
+	ok = true
+	return nil
+}
+
+func inspectSafeTelemetryPath(path string, isDir bool) (string, os.FileInfo, bool, error) {
+	norm := strings.ReplaceAll(path, `\`, "/")
+	if strings.ContainsRune(path, '\x00') || strings.HasPrefix(norm, "//") || strings.HasPrefix(norm, "/??/") {
+		return "", nil, false, fmt.Errorf("invalid telemetry path: %s", path)
+	}
+	if !isDir {
+		if err := validateSecretFilePath(path); err != nil {
+			return "", nil, false, fmt.Errorf("invalid telemetry path: %w", err)
+		}
+	} else if isWindowsDriveRelativePath(path) || (runtime.GOOS == "windows" && isWindowsRootRelativePath(path)) {
+		return "", nil, false, fmt.Errorf("invalid telemetry directory path: %s", path)
+	}
+	for _, seg := range strings.FieldsFunc(strings.TrimPrefix(path, filepath.VolumeName(path)), func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." || (isDir && seg != "." && (strings.Contains(seg, ":") || strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") || isWindowsReservedName(seg))) {
+			return "", nil, false, fmt.Errorf("unsafe telemetry path segment %q in %s", seg, path)
+		}
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return "", nil, false, fmt.Errorf("resolve telemetry path: %w", err)
+	}
+	if err := assertSafeTokenParentDirChain(filepath.Dir(absPath)); err != nil {
+		return "", nil, false, fmt.Errorf("unsafe telemetry parent directory: %w", err)
+	}
+	fi, err := os.Lstat(absPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return absPath, nil, false, nil
+	}
+	if err != nil {
+		return "", nil, false, fmt.Errorf("lstat telemetry path %q: %w", path, err)
+	}
+	return absPath, fi, true, assertNotTokenReparseOrSymlink(absPath, fi)
+}
+
+func statSafeExistingRegularFile(path string) (os.FileInfo, bool, error) {
+	absPath, fi, exists, err := inspectSafeTelemetryPath(path, false)
+	if err != nil || !exists {
+		return nil, false, err
+	}
+	return fi, true, assertSafeTokenRegularFile(absPath, fi)
+}
+
+func validateSafeTelemetryDir(dir string) error {
+	_, fi, exists, err := inspectSafeTelemetryPath(dir, true)
+	if err != nil || !exists {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("telemetry data-dir is not a directory: %s", dir)
 	}
 	return nil
 }
 
 func prepareSafeTelemetryOutputPath(path string) (string, string, error) {
-	if strings.ContainsRune(path, '\x00') || (runtime.GOOS == "windows" && strings.HasPrefix(path, `\\`)) {
-		return "", "", fmt.Errorf("invalid telemetry output path: %s", path)
-	}
-	if err := validateSecretFilePath(path); err != nil {
-		return "", "", fmt.Errorf("invalid telemetry output path: %w", err)
-	}
-	for _, seg := range strings.FieldsFunc(strings.TrimPrefix(path, filepath.VolumeName(path)), func(r rune) bool { return r == '/' || r == '\\' }) {
-		if seg == ".." {
-			return "", "", fmt.Errorf("path traversal segment '..' is forbidden in telemetry output path: %s", path)
-		}
-	}
-	absPath, err := filepath.Abs(path)
+	absPath, fi, exists, err := inspectSafeTelemetryPath(path, false)
 	if err != nil {
-		return "", "", fmt.Errorf("resolve output path: %w", err)
+		return "", "", err
+	}
+	if exists && fi.IsDir() {
+		return "", "", fmt.Errorf("telemetry output path is a directory: %s", path)
 	}
 	parent := filepath.Dir(absPath)
-	if err := assertSafeTokenParentDirChain(parent); err != nil {
-		return "", "", fmt.Errorf("unsafe telemetry output directory: %w", err)
-	}
-	if fi, statErr := os.Lstat(absPath); statErr == nil {
-		if err := assertNotTokenReparseOrSymlink(absPath, fi); err != nil {
-			return "", "", fmt.Errorf("unsafe telemetry output file: %w", err)
-		}
-		if fi.IsDir() {
-			return "", "", fmt.Errorf("telemetry output path is a directory: %s", path)
-		}
-	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return "", "", fmt.Errorf("lstat telemetry output path: %w", statErr)
-	}
 	return absPath, parent, os.MkdirAll(parent, 0o750)
 }
 

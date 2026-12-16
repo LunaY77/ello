@@ -144,16 +144,16 @@ func newBrowserSnapshotCmd(rt *cliRuntime) *cobra.Command {
 
 func newBrowserActionCmd(rt *cliRuntime) *cobra.Command {
 	var (
-		tabID      string
-		action     string
-		targetURL  string
-		ref        string
-		selector   string
-		value      string
-		secretRef  string
-		key        string
-		expectURL  string
-		timeoutMS  int
+		tabID     string
+		action    string
+		targetURL string
+		ref       string
+		selector  string
+		value     string
+		secretRef string
+		key       string
+		expectURL string
+		timeoutMS int
 	)
 	cmd := &cobra.Command{
 		Use:   "action",

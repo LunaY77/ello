@@ -217,6 +217,31 @@ func TestTelemetryExportFormatsFilteringRedactionAndOutputGuards(t *testing.T) {
 			}
 		}
 	}
+
+	// 8. Input-side UNC, mixed-slash, and '..' traversal on --data-dir / --db rejected
+	badInputs := []string{
+		`\\127.0.0.1\c$\Windows`,
+		`//evil.example/share`,
+		`/\evil.example/share`,
+		`\??\C:\Windows`,
+		dataDir + string(os.PathSeparator) + "sub" + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "other",
+	}
+	for _, bad := range badInputs {
+		if _, err := execServerCLI("--data-dir", bad, "telemetry", "export"); err == nil {
+			t.Fatalf("expected unsafe --data-dir %q to be rejected", bad)
+		}
+		if _, err := execServerCLI("--db", bad, "telemetry", "export"); err == nil {
+			t.Fatalf("expected unsafe --db %q to be rejected", bad)
+		}
+	}
+
+	// 9. Symlink parent dir on --data-dir rejected (when platform permits symlink creation)
+	symDataDir := filepath.Join(t.TempDir(), "sym_data_dir")
+	if symErr := os.Symlink(dataDir, symDataDir); symErr == nil {
+		if _, err := execServerCLI("--data-dir", symDataDir, "telemetry", "export"); err == nil {
+			t.Fatalf("expected symlink --data-dir %q to be rejected", symDataDir)
+		}
+	}
 }
 
 func assertNoSecretLeaked(t *testing.T, content string) {
