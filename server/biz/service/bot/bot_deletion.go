@@ -58,13 +58,13 @@ func (s *Service) archiveBot(ctx context.Context, botID string, expectedRev *int
 		nextRev := targetRev + 1
 		res, err := tx.Bot.WithContext(ctx).
 			Where(tx.Bot.ID.Eq(botID), tx.Bot.Revision.Eq(targetRev)).
-			Updates(map[string]any{
-				"archived_at": archivedAt,
-				"enabled":     int64(0),
-				"paused":      int64(1),
-				"revision":    nextRev,
-				"updated_at":  now,
-			})
+			UpdateSimple(
+				tx.Bot.ArchivedAt.Value(archivedAt),
+				tx.Bot.Enabled.Value(0),
+				tx.Bot.Paused.Value(1),
+				tx.Bot.Revision.Value(nextRev),
+				tx.Bot.UpdatedAt.Value(now),
+			)
 		if err != nil {
 			return nil, err
 		}
@@ -73,7 +73,7 @@ func (s *Service) archiveBot(ctx context.Context, botID string, expectedRev *int
 		}
 		if _, err := tx.Workflow.WithContext(ctx).
 			Where(tx.Workflow.BotID.Eq(botID), tx.Workflow.Enabled.Eq(1)).
-			Updates(map[string]any{"enabled": int64(0), "updated_at": now}); err != nil {
+			UpdateSimple(tx.Workflow.Enabled.Value(0), tx.Workflow.UpdatedAt.Value(now)); err != nil {
 			return nil, err
 		}
 		return []dal.OutboxEvent{{
@@ -82,7 +82,7 @@ func (s *Service) archiveBot(ctx context.Context, botID string, expectedRev *int
 			EntityID: botID,
 			Scope:    map[string]string{"bot_id": botID},
 			Revision: &nextRev,
-			Patch:    map[string]any{"archived_at": archivedAt, "enabled": false, "paused": true},
+			Patch:    botArchivedPatch{ArchivedAt: archivedAt, Enabled: false, Paused: true},
 		}}, nil
 	})
 	if err != nil {
@@ -195,7 +195,7 @@ func (s *Service) hardDeleteWithReassign(
 			Action:   dal.ChangeActionDeleted,
 			EntityID: botID,
 			Scope:    map[string]string{"bot_id": botID},
-			Patch:    map[string]any{"mode": "hard", "reassign_to_bot_id": targetBotID},
+			Patch:    botDeletedPatch{Mode: "hard", ReassignToBotID: targetBotID},
 		}}, nil
 	})
 	if err != nil {
@@ -212,7 +212,11 @@ func reassignBotOwnedResourcesInTx(
 ) error {
 	rProj, err := tx.Project.WithContext(ctx).
 		Where(tx.Project.DefaultBotID.Eq(botID)).
-		Updates(map[string]any{"default_bot_id": targetBotID, "revision": gorm.Expr("revision + 1"), "updated_at": now})
+		UpdateSimple(
+			tx.Project.DefaultBotID.Value(targetBotID),
+			tx.Project.Revision.Add(1),
+			tx.Project.UpdatedAt.Value(now),
+		)
 	if err != nil {
 		return err
 	}
@@ -220,7 +224,11 @@ func reassignBotOwnedResourcesInTx(
 
 	rConn, err := tx.Connector.WithContext(ctx).
 		Where(tx.Connector.DefaultBotID.Eq(botID)).
-		Updates(map[string]any{"default_bot_id": targetBotID, "revision": gorm.Expr("revision + 1"), "updated_at": now})
+		UpdateSimple(
+			tx.Connector.DefaultBotID.Value(targetBotID),
+			tx.Connector.Revision.Add(1),
+			tx.Connector.UpdatedAt.Value(now),
+		)
 	if err != nil {
 		return err
 	}
@@ -228,7 +236,11 @@ func reassignBotOwnedResourcesInTx(
 
 	rWT, err := tx.Worktree.WithContext(ctx).
 		Where(tx.Worktree.OwnerBotID.Eq(botID)).
-		Updates(map[string]any{"owner_bot_id": targetBotID, "revision": gorm.Expr("revision + 1"), "updated_at": now})
+		UpdateSimple(
+			tx.Worktree.OwnerBotID.Value(targetBotID),
+			tx.Worktree.Revision.Add(1),
+			tx.Worktree.UpdatedAt.Value(now),
+		)
 	if err != nil {
 		return err
 	}
@@ -236,33 +248,63 @@ func reassignBotOwnedResourcesInTx(
 
 	rWF, err := tx.Workflow.WithContext(ctx).
 		Where(tx.Workflow.BotID.Eq(botID)).
-		Updates(map[string]any{"bot_id": targetBotID, "revision": gorm.Expr("revision + 1"), "updated_at": now})
+		UpdateSimple(
+			tx.Workflow.BotID.Value(targetBotID),
+			tx.Workflow.Revision.Add(1),
+			tx.Workflow.UpdatedAt.Value(now),
+		)
 	if err != nil {
 		return err
 	}
 	result.ReassignedWorkflowCount = rWF.RowsAffected
 
-	// Archive reassigned home chats first so they cannot violate uq_sessions_bot_home on targetBotID.
-	rHome, err := tx.Session.WithContext(ctx).
-		Where(tx.Session.BotID.Eq(botID), tx.Session.SessionKind.Eq("home")).
-		Updates(map[string]any{
-			"bot_id":      targetBotID,
-			"archived_at": gorm.Expr("COALESCE(archived_at, ?)", now),
-			"revision":    gorm.Expr("revision + 1"),
-			"updated_at":  now,
-		})
+	return reassignBotSessionsAndArtifactsInTx(ctx, tx, botID, targetBotID, now, result)
+}
+
+func reassignBotSessionsAndArtifactsInTx(
+	ctx context.Context,
+	tx *query.Query,
+	botID, targetBotID, now string,
+	result *DeleteBotResult,
+) error {
+	// Archive active home chats before transferring ownership so they cannot
+	// violate uq_sessions_bot_home on targetBotID while preserving existing
+	// archived_at timestamps on already-archived home chats.
+	rHomeActive, err := tx.Session.WithContext(ctx).
+		Where(tx.Session.BotID.Eq(botID), tx.Session.SessionKind.Eq("home"), tx.Session.ArchivedAt.IsNull()).
+		UpdateSimple(
+			tx.Session.BotID.Value(targetBotID),
+			tx.Session.ArchivedAt.Value(now),
+			tx.Session.Revision.Add(1),
+			tx.Session.UpdatedAt.Value(now),
+		)
 	if err != nil {
 		return err
 	}
-	result.ArchivedSessionCount = rHome.RowsAffected
+	rHomeArchived, err := tx.Session.WithContext(ctx).
+		Where(tx.Session.BotID.Eq(botID), tx.Session.SessionKind.Eq("home"), tx.Session.ArchivedAt.IsNotNull()).
+		UpdateSimple(
+			tx.Session.BotID.Value(targetBotID),
+			tx.Session.Revision.Add(1),
+			tx.Session.UpdatedAt.Value(now),
+		)
+	if err != nil {
+		return err
+	}
+	homeCount := rHomeActive.RowsAffected + rHomeArchived.RowsAffected
+	result.ArchivedSessionCount = homeCount
 
 	rOther, err := tx.Session.WithContext(ctx).
 		Where(tx.Session.BotID.Eq(botID), tx.Session.SessionKind.Neq("home")).
-		Updates(map[string]any{"bot_id": targetBotID, "revision": gorm.Expr("revision + 1"), "updated_at": now})
+		UpdateSimple(
+			tx.Session.BotID.Value(targetBotID),
+			tx.Session.Revision.Add(1),
+			tx.Session.UpdatedAt.Value(now),
+		)
 	if err != nil {
 		return err
 	}
-	result.ReassignedSessionCount = rHome.RowsAffected + rOther.RowsAffected
+	result.ReassignedSessionCount = homeCount + rOther.RowsAffected
 
 	rRuns, err := tx.Run.WithContext(ctx).Where(tx.Run.BotID.Eq(botID)).Update(tx.Run.BotID, targetBotID)
 	if err != nil {
@@ -315,7 +357,7 @@ func (s *Service) hardDeleteOrphanArchive(
 				Action:   dal.ChangeActionDeleted,
 				EntityID: botID,
 				Scope:    map[string]string{"bot_id": botID},
-				Patch:    map[string]any{"mode": "hard"},
+				Patch:    botDeletedPatch{Mode: "hard"},
 			}}, nil
 		}
 		res, events, err := tombstoneOrphanBotInTx(ctx, tx, existing, now)
@@ -331,17 +373,29 @@ func (s *Service) hardDeleteOrphanArchive(
 func clearBotExternalRefsInTx(ctx context.Context, tx *query.Query, botID, now string) error {
 	if _, err := tx.Project.WithContext(ctx).
 		Where(tx.Project.DefaultBotID.Eq(botID)).
-		Updates(map[string]any{"default_bot_id": nil, "revision": gorm.Expr("revision + 1"), "updated_at": now}); err != nil {
+		UpdateSimple(
+			tx.Project.DefaultBotID.Null(),
+			tx.Project.Revision.Add(1),
+			tx.Project.UpdatedAt.Value(now),
+		); err != nil {
 		return err
 	}
 	if _, err := tx.Connector.WithContext(ctx).
 		Where(tx.Connector.DefaultBotID.Eq(botID)).
-		Updates(map[string]any{"default_bot_id": nil, "revision": gorm.Expr("revision + 1"), "updated_at": now}); err != nil {
+		UpdateSimple(
+			tx.Connector.DefaultBotID.Null(),
+			tx.Connector.Revision.Add(1),
+			tx.Connector.UpdatedAt.Value(now),
+		); err != nil {
 		return err
 	}
 	if _, err := tx.Worktree.WithContext(ctx).
 		Where(tx.Worktree.OwnerBotID.Eq(botID)).
-		Updates(map[string]any{"owner_bot_id": nil, "revision": gorm.Expr("revision + 1"), "updated_at": now}); err != nil {
+		UpdateSimple(
+			tx.Worktree.OwnerBotID.Null(),
+			tx.Worktree.Revision.Add(1),
+			tx.Worktree.UpdatedAt.Value(now),
+		); err != nil {
 		return err
 	}
 	if _, err := tx.BotProject.WithContext(ctx).Where(tx.BotProject.BotID.Eq(botID)).Delete(); err != nil {
@@ -395,7 +449,11 @@ func tombstoneOrphanBotInTx(
 ) (*DeleteBotResult, []dal.OutboxEvent, error) {
 	rSess, err := tx.Session.WithContext(ctx).
 		Where(tx.Session.BotID.Eq(existing.ID), tx.Session.ArchivedAt.IsNull()).
-		Updates(map[string]any{"archived_at": now, "revision": gorm.Expr("revision + 1"), "updated_at": now})
+		UpdateSimple(
+			tx.Session.ArchivedAt.Value(now),
+			tx.Session.Revision.Add(1),
+			tx.Session.UpdatedAt.Value(now),
+		)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -405,15 +463,17 @@ func tombstoneOrphanBotInTx(
 	}
 	tombName, tombKey := tombstoneName(existing.ID)
 	nextRev := existing.Revision + 1
-	if _, err := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(existing.ID)).Updates(map[string]any{
-		"name":        tombName,
-		"name_key":    tombKey,
-		"archived_at": archivedAt,
-		"enabled":     int64(0),
-		"paused":      int64(1),
-		"revision":    nextRev,
-		"updated_at":  now,
-	}); err != nil {
+	if _, err := tx.Bot.WithContext(ctx).
+		Where(tx.Bot.ID.Eq(existing.ID)).
+		UpdateSimple(
+			tx.Bot.Name.Value(tombName),
+			tx.Bot.NameKey.Value(tombKey),
+			tx.Bot.ArchivedAt.Value(archivedAt),
+			tx.Bot.Enabled.Value(0),
+			tx.Bot.Paused.Value(1),
+			tx.Bot.Revision.Value(nextRev),
+			tx.Bot.UpdatedAt.Value(now),
+		); err != nil {
 		return nil, nil, err
 	}
 	res := &DeleteBotResult{
@@ -431,7 +491,7 @@ func tombstoneOrphanBotInTx(
 		EntityID: existing.ID,
 		Scope:    map[string]string{"bot_id": existing.ID},
 		Revision: &nextRev,
-		Patch:    map[string]any{"orphan_archived": true, "archived_at": archivedAt},
+		Patch:    botOrphanArchivedPatch{OrphanArchived: true, ArchivedAt: archivedAt},
 	}}
 	return res, events, nil
 }

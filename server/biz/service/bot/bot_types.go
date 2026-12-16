@@ -43,39 +43,39 @@ type RuntimeSummary struct {
 
 // View is the canonical read-only projection of a Bot entity.
 type View struct {
-	ID                    string         `json:"id"`
-	Name                  string         `json:"name"`
-	Role                  string         `json:"role"`
-	Icon                  string         `json:"icon"`
-	Color                 string         `json:"color"`
-	AvatarRef             *string        `json:"avatar_ref,omitempty"`
-	Enabled               bool           `json:"enabled"`
-	Paused                bool           `json:"paused"`
-	Muted                 bool           `json:"muted"`
-	ArchivedAt            *string        `json:"archived_at,omitempty"`
-	DefaultHarnessID      string         `json:"default_harness_id"`
-	DefaultModel          *string        `json:"default_model,omitempty"`
-	FallbackModel         *string        `json:"fallback_model,omitempty"`
-	DefaultEffort         string         `json:"default_effort"`
-	DefaultFast           bool           `json:"default_fast"`
-	DefaultPermissionMode string         `json:"default_permission_mode"`
-	ComputerTarget        string         `json:"computer_target"`
-	WhoCanAsk             string         `json:"who_can_ask"`
-	ToolsConfig           map[string]any `json:"tools_config"`
-	AllowedSkills         []string       `json:"allowed_skills"`
-	PatrolConfig          map[string]any `json:"patrol_config"`
-	MemTidyConfig         map[string]any `json:"mem_tidy_config"`
-	NotifyPrefs           map[string]any `json:"notify_prefs"`
-	ProjectIDs            []string       `json:"project_ids"`
-	Projects              []ProjectGrant `json:"projects"`
-	FolderID              *string        `json:"folder_id,omitempty"`
-	FolderPosition        int64          `json:"folder_position"`
-	HomeSessionID         *string        `json:"home_session_id,omitempty"`
-	SoulRevision          string         `json:"soul_revision"`
-	Revision              int64          `json:"revision"`
-	CreatedAt             string         `json:"created_at"`
-	UpdatedAt             string         `json:"updated_at"`
-	RuntimeSummary        RuntimeSummary `json:"runtime_summary"`
+	ID                    string           `json:"id"`
+	Name                  string           `json:"name"`
+	Role                  string           `json:"role"`
+	Icon                  string           `json:"icon"`
+	Color                 string           `json:"color"`
+	AvatarRef             *string          `json:"avatar_ref,omitempty"`
+	Enabled               bool             `json:"enabled"`
+	Paused                bool             `json:"paused"`
+	Muted                 bool             `json:"muted"`
+	ArchivedAt            *string          `json:"archived_at,omitempty"`
+	DefaultHarnessID      string           `json:"default_harness_id"`
+	DefaultModel          *string          `json:"default_model,omitempty"`
+	FallbackModel         *string          `json:"fallback_model,omitempty"`
+	DefaultEffort         string           `json:"default_effort"`
+	DefaultFast           bool             `json:"default_fast"`
+	DefaultPermissionMode string           `json:"default_permission_mode"`
+	ComputerTarget        string           `json:"computer_target"`
+	WhoCanAsk             string           `json:"who_can_ask"`
+	ToolsConfig           ToolsConfig      `json:"tools_config"`
+	AllowedSkills         []string         `json:"allowed_skills"`
+	PatrolConfig          PatrolConfig     `json:"patrol_config"`
+	MemTidyConfig         MemoryTidyConfig `json:"mem_tidy_config"`
+	NotifyPrefs           NotifyPrefs      `json:"notify_prefs"`
+	ProjectIDs            []string         `json:"project_ids"`
+	Projects              []ProjectGrant   `json:"projects"`
+	FolderID              *string          `json:"folder_id,omitempty"`
+	FolderPosition        int64            `json:"folder_position"`
+	HomeSessionID         *string          `json:"home_session_id,omitempty"`
+	SoulRevision          string           `json:"soul_revision"`
+	Revision              int64            `json:"revision"`
+	CreatedAt             string           `json:"created_at"`
+	UpdatedAt             string           `json:"updated_at"`
+	RuntimeSummary        RuntimeSummary   `json:"runtime_summary"`
 }
 
 // DetailView extends View with lightweight memory stats (without topic bodies).
@@ -267,14 +267,12 @@ func marshalJSONOrDefault(v any, fallback string) string {
 	return raw
 }
 
-func parseJSONMap(raw string) map[string]any {
+func parseJSONStruct[T any](raw string) T {
+	var out T
 	if raw == "" {
-		return map[string]any{}
+		return out
 	}
-	var out map[string]any
-	if err := json.Unmarshal([]byte(raw), &out); err != nil || out == nil {
-		return map[string]any{}
-	}
+	_ = json.Unmarshal([]byte(raw), &out)
 	return out
 }
 

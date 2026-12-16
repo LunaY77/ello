@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -271,14 +272,10 @@ func TestInboxAll7KindsArgsHashTamperAndOutbox(t *testing.T) {
 
 	// Reject forbidden browser_page_id on browser cards.
 	if _, err := svc.CreateItem(ctx, CreateInboxItemInput{
-		Kind:  InboxKindBrowserWrite,
-		BotID: b.ID,
-		Title: "Bad browser card",
-		Payload: map[string]any{
-			"browser_page_id": "page_1",
-			"origin":          "https://example.com",
-			"action_summary":  "Click submit",
-		},
+		Kind:    InboxKindBrowserWrite,
+		BotID:   b.ID,
+		Title:   "Bad browser card",
+		Payload: json.RawMessage(`{"browser_page_id":"page_1","origin":"https://example.com","action_summary":"Click submit"}`),
 	}); !errors.Is(err, errno.InboxInvalidPayload) {
 		t.Fatalf("expected InboxInvalidPayload for browser_page_id, got %v", err)
 	}
@@ -286,89 +283,56 @@ func TestInboxAll7KindsArgsHashTamperAndOutbox(t *testing.T) {
 	// Create and resolve all 7 canonical Inbox kinds.
 	sevenCards := []struct {
 		kind          InboxKind
-		payload       map[string]any
+		payload       json.RawMessage
 		decision      any
 		expectedState InboxState
 		expectedOut   InboxResolutionOutcome
 	}{
 		{
-			kind: InboxKindCmd,
-			payload: map[string]any{
-				"tool":            "bash",
-				"command_or_args": "rm -rf dist",
-				"risk_level":      "L2",
-			},
+			kind:          InboxKindCmd,
+			payload:       json.RawMessage(`{"tool":"bash","command_or_args":"rm -rf dist","risk_level":"L2"}`),
 			decision:      "allow",
 			expectedState: InboxStateResolved,
 			expectedOut:   InboxOutcomeApproved,
 		},
 		{
-			kind: InboxKindChoice,
-			payload: map[string]any{
-				"question": "Pick target",
-				"options": []map[string]any{
-					{"id": "a", "label": "Option A"},
-					{"id": "b", "label": "Option B"},
-				},
-			},
-			decision:      map[string]any{"decision": "selected", "selected_option_ids": []string{"a"}},
+			kind:          InboxKindChoice,
+			payload:       json.RawMessage(`{"question":"Pick target","options":[{"id":"a","label":"Option A"},{"id":"b","label":"Option B"}]}`),
+			decision:      ChoiceResolutionDecision{Decision: strPtr("selected"), SelectedOptionIDs: []string{"a"}},
 			expectedState: InboxStateResolved,
 			expectedOut:   InboxOutcomeSelected,
 		},
 		{
-			kind: InboxKindFail,
-			payload: map[string]any{
-				"failure_source": "run",
-				"ref_id":         "run_01",
-				"error_code":     "INTERNAL_ERROR",
-				"error_message":  "transient crash",
-			},
+			kind:          InboxKindFail,
+			payload:       json.RawMessage(`{"failure_source":"run","ref_id":"run_01","error_code":"INTERNAL_ERROR","error_message":"transient crash"}`),
 			decision:      "ignore",
 			expectedState: InboxStateIgnored,
 			expectedOut:   InboxOutcomeDismissed,
 		},
 		{
-			kind: InboxKindMemoryCandidate,
-			payload: map[string]any{
-				"bot_id":        b.ID,
-				"topic_name":    "style",
-				"proposed_diff": "+Always keep replies concise.",
-				"confidence":    0.85,
-			},
-			decision:      map[string]any{"action": "edit_accept", "edited_body": "Keep replies concise."},
+			kind:          InboxKindMemoryCandidate,
+			payload:       json.RawMessage(`{"bot_id":"` + b.ID + `","topic_name":"style","proposed_diff":"+Always keep replies concise.","confidence":0.85}`),
+			decision:      MemoryCandidateResolutionDecision{Action: "edit_accept", EditedBody: strPtr("Keep replies concise.")},
 			expectedState: InboxStateResolved,
 			expectedOut:   InboxOutcomeApproved,
 		},
 		{
-			kind: InboxKindBrowserHandoff,
-			payload: map[string]any{
-				"reason":         "2fa",
-				"browser_tab_id": "btab_01",
-				"origin":         "https://github.com",
-				"instruction":    "Complete 2FA challenge",
-			},
+			kind:          InboxKindBrowserHandoff,
+			payload:       json.RawMessage(`{"reason":"2fa","browser_tab_id":"btab_01","origin":"https://github.com","instruction":"Complete 2FA challenge"}`),
 			decision:      "completed",
 			expectedState: InboxStateResolved,
 			expectedOut:   InboxOutcomeApproved,
 		},
 		{
-			kind: InboxKindBrowserWrite,
-			payload: map[string]any{
-				"browser_tab_id": "btab_01",
-				"origin":         "https://github.com",
-				"action_summary": "Submit review",
-			},
+			kind:          InboxKindBrowserWrite,
+			payload:       json.RawMessage(`{"browser_tab_id":"btab_01","origin":"https://github.com","action_summary":"Submit review"}`),
 			decision:      "deny",
 			expectedState: InboxStateRejected,
 			expectedOut:   InboxOutcomeDenied,
 		},
 		{
-			kind: InboxKindComputerForeground,
-			payload: map[string]any{
-				"app_name":       "Terminal",
-				"bundle_id":      "com.apple.Terminal",
-				"action_summary": "Focus window",
-			},
+			kind:          InboxKindComputerForeground,
+			payload:       json.RawMessage(`{"app_name":"Terminal","bundle_id":"com.apple.Terminal","action_summary":"Focus window"}`),
 			decision:      "allow",
 			expectedState: InboxStateResolved,
 			expectedOut:   InboxOutcomeApproved,
@@ -417,13 +381,10 @@ func TestInboxAll7KindsArgsHashTamperAndOutbox(t *testing.T) {
 
 	// Tampered stored payload_json detected by args_hash check -> InboxHashMismatch (409).
 	tamperCard, err := svc.CreateItem(ctx, CreateInboxItemInput{
-		Kind:  InboxKindCmd,
-		BotID: b.ID,
-		Title: "Tamper check",
-		Payload: map[string]any{
-			"tool":            "bash",
-			"command_or_args": "echo safe",
-		},
+		Kind:    InboxKindCmd,
+		BotID:   b.ID,
+		Title:   "Tamper check",
+		Payload: json.RawMessage(`{"tool":"bash","command_or_args":"echo safe"}`),
 	})
 	if err != nil {
 		t.Fatalf("create tamper card: %v", err)
@@ -447,12 +408,7 @@ func TestInboxAll7KindsArgsHashTamperAndOutbox(t *testing.T) {
 		BotID:     b.ID,
 		Title:     "Expiring alert",
 		ExpiresAt: &past,
-		Payload: map[string]any{
-			"failure_source": "workflow",
-			"ref_id":         "wfr_1",
-			"error_code":     "INTERNAL_ERROR",
-			"error_message":  "boom",
-		},
+		Payload:   json.RawMessage(`{"failure_source":"workflow","ref_id":"wfr_1","error_code":"INTERNAL_ERROR","error_message":"boom"}`),
 	})
 	if err != nil {
 		t.Fatalf("create expiring card: %v", err)
@@ -493,11 +449,7 @@ func TestInboxArgsHashPythonParityPayloadValidationAndConcurrency(t *testing.T) 
 
 	// Exact byte-for-byte parity with Python compute_args_hash("cmd", ...) without HTML escaping of && / >.
 	const wantPythonHash = "61dd9d3bc7f23e6e397bdbaba620d0f6470ceb37962000f03941f1e5691d5d9e"
-	gotHash, err := ComputeArgsHash(InboxKindCmd, map[string]any{
-		"tool":            "bash",
-		"command_or_args": "ls && echo hi > out.txt",
-		"risk_level":      "L2",
-	})
+	gotHash, err := ComputeArgsHash(InboxKindCmd, json.RawMessage(`{"tool":"bash","command_or_args":"ls && echo hi > out.txt","risk_level":"L2"}`))
 	if err != nil {
 		t.Fatalf("ComputeArgsHash: %v", err)
 	}
@@ -506,76 +458,64 @@ func TestInboxArgsHashPythonParityPayloadValidationAndConcurrency(t *testing.T) 
 	}
 
 	// Normalized payloads must retain explicit empty target_paths / action_args keys.
-	cmdNorm, err := ValidateInboxPayload(InboxKindCmd, map[string]any{
-		"tool":            "bash",
-		"command_or_args": "ls && echo hi > out.txt",
-	})
+	cmdNorm, err := ValidateInboxPayload(InboxKindCmd, json.RawMessage(`{"tool":"bash","command_or_args":"ls && echo hi > out.txt"}`))
 	if err != nil {
 		t.Fatalf("ValidateInboxPayload(cmd): %v", err)
 	}
-	if _, ok := cmdNorm["target_paths"]; !ok {
-		t.Fatalf("expected cmd normalized payload to preserve empty target_paths, got %+v", cmdNorm)
+	var cmdKeys map[string]json.RawMessage
+	if err := json.Unmarshal(cmdNorm, &cmdKeys); err != nil {
+		t.Fatalf("unmarshal cmdNorm: %v", err)
+	}
+	if _, ok := cmdKeys["target_paths"]; !ok {
+		t.Fatalf("expected cmd normalized payload to preserve empty target_paths, got %s", string(cmdNorm))
 	}
 	// Structured map command_or_args is also accepted (matching Python dict[str, JsonValue] | str).
-	if _, err := ValidateInboxPayload(InboxKindCmd, map[string]any{
-		"tool":            "edit_file",
-		"command_or_args": map[string]any{"file_path": "main.go", "old": "a", "new": "b"},
-	}); err != nil {
+	if _, err := ValidateInboxPayload(InboxKindCmd, json.RawMessage(`{"tool":"edit_file","command_or_args":{"file_path":"main.go","old":"a","new":"b"}}`)); err != nil {
 		t.Fatalf("expected structured map command_or_args to be valid, got %v", err)
 	}
 
-	bwNorm, err := ValidateInboxPayload(InboxKindBrowserWrite, map[string]any{
-		"browser_tab_id": "btab_1",
-		"origin":         "https://example.com",
-		"action_summary": "Click submit",
-	})
+	bwNorm, err := ValidateInboxPayload(InboxKindBrowserWrite, json.RawMessage(`{"browser_tab_id":"btab_1","origin":"https://example.com","action_summary":"Click submit"}`))
 	if err != nil {
 		t.Fatalf("ValidateInboxPayload(browser_write): %v", err)
 	}
-	if _, ok := bwNorm["action_args"]; !ok {
-		t.Fatalf("expected browser_write normalized payload to preserve empty action_args, got %+v", bwNorm)
+	var bwKeys map[string]json.RawMessage
+	if err := json.Unmarshal(bwNorm, &bwKeys); err != nil {
+		t.Fatalf("unmarshal bwNorm: %v", err)
+	}
+	if _, ok := bwKeys["action_args"]; !ok {
+		t.Fatalf("expected browser_write normalized payload to preserve empty action_args, got %s", string(bwNorm))
 	}
 
-	cfNorm, err := ValidateInboxPayload(InboxKindComputerForeground, map[string]any{
-		"app_name":       "Terminal",
-		"bundle_id":      "com.apple.Terminal",
-		"action_summary": "Focus",
-	})
+	cfNorm, err := ValidateInboxPayload(InboxKindComputerForeground, json.RawMessage(`{"app_name":"Terminal","bundle_id":"com.apple.Terminal","action_summary":"Focus"}`))
 	if err != nil {
 		t.Fatalf("ValidateInboxPayload(computer_foreground): %v", err)
 	}
-	if _, ok := cfNorm["action_args"]; !ok {
-		t.Fatalf("expected computer_foreground normalized payload to preserve empty action_args, got %+v", cfNorm)
+	var cfKeys map[string]json.RawMessage
+	if err := json.Unmarshal(cfNorm, &cfKeys); err != nil {
+		t.Fatalf("unmarshal cfNorm: %v", err)
+	}
+	if _, ok := cfKeys["action_args"]; !ok {
+		t.Fatalf("expected computer_foreground normalized payload to preserve empty action_args, got %s", string(cfNorm))
 	}
 
 	// Missing confidence on memory_candidate must fail with InboxInvalidPayload.
-	if _, err := ValidateInboxPayload(InboxKindMemoryCandidate, map[string]any{
-		"bot_id":        b.ID,
-		"topic_name":    "prefs",
-		"proposed_diff": "+concise",
-	}); !errors.Is(err, errno.InboxInvalidPayload) {
+	if _, err := ValidateInboxPayload(InboxKindMemoryCandidate, json.RawMessage(`{"bot_id":"`+b.ID+`","topic_name":"prefs","proposed_diff":"+concise"}`)); !errors.Is(err, errno.InboxInvalidPayload) {
 		t.Fatalf("expected InboxInvalidPayload when confidence omitted, got %v", err)
 	}
 
-	// Invalid command_or_args types (int, bool, slice, blank string) must fail with InboxInvalidPayload.
-	for _, badCmd := range []any{12345, true, []string{"ls"}, "   "} {
-		if _, err := ValidateInboxPayload(InboxKindCmd, map[string]any{
-			"tool":            "bash",
-			"command_or_args": badCmd,
-		}); !errors.Is(err, errno.InboxInvalidPayload) {
-			t.Errorf("command_or_args=%#v: expected InboxInvalidPayload, got %v", badCmd, err)
+	// Invalid command_or_args types (int, bool, slice, blank string, null) must fail with InboxInvalidPayload.
+	for _, badCmd := range []string{`12345`, `true`, `["ls"]`, `"   "`, `null`} {
+		if _, err := ValidateInboxPayload(InboxKindCmd, json.RawMessage(`{"tool":"bash","command_or_args":`+badCmd+`}`)); !errors.Is(err, errno.InboxInvalidPayload) {
+			t.Errorf("command_or_args=%s: expected InboxInvalidPayload, got %v", badCmd, err)
 		}
 	}
 
 	// 8 concurrent goroutines racing to resolve the same pending Inbox item -> exactly 1 success, 7 conflicts.
 	raceCard, err := svc.CreateItem(ctx, CreateInboxItemInput{
-		Kind:  InboxKindCmd,
-		BotID: b.ID,
-		Title: "Concurrent race card",
-		Payload: map[string]any{
-			"tool":            "bash",
-			"command_or_args": "ls && echo hi > out.txt",
-		},
+		Kind:    InboxKindCmd,
+		BotID:   b.ID,
+		Title:   "Concurrent race card",
+		Payload: json.RawMessage(`{"tool":"bash","command_or_args":"ls && echo hi > out.txt"}`),
 	})
 	if err != nil {
 		t.Fatalf("create race card: %v", err)
@@ -618,5 +558,189 @@ func TestInboxArgsHashPythonParityPayloadValidationAndConcurrency(t *testing.T) 
 	wg.Wait()
 	if successes != 1 || conflicts != workers-1 || len(otherErrs) != 0 {
 		t.Fatalf("concurrent resolve: successes=%d conflicts=%d otherErrs=%v", successes, conflicts, otherErrs)
+	}
+}
+
+// TestWorkItemUpdateSimpleSQLNullClearingAndZeroValues verifies that UpdateItem
+// clears nullable columns to SQL NULL and writes empty string zero values.
+func TestWorkItemUpdateSimpleSQLNullClearingAndZeroValues(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDBPair(t)
+	home := t.TempDir()
+
+	botSvc, err := NewService(db, home, nil, nil)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	b, err := botSvc.Create(ctx, CreateBotInput{Name: "ItemNullBot"})
+	if err != nil {
+		t.Fatalf("Create bot: %v", err)
+	}
+	projID := seedTestProject(t, db, "ItemNullProj")
+	wiSvc, err := NewWorkItemService(db, "", nil)
+	if err != nil {
+		t.Fatalf("NewWorkItemService: %v", err)
+	}
+
+	parent, err := wiSvc.CreateItem(ctx, CreateWorkItemInput{OwnerBotID: b.ID, Title: "Parent"})
+	if err != nil {
+		t.Fatalf("Create parent: %v", err)
+	}
+	child, err := wiSvc.CreateItem(ctx, CreateWorkItemInput{
+		OwnerBotID:   b.ID,
+		ParentItemID: strPtr(parent.ID),
+		ProjectID:    strPtr(projID),
+		Title:        "Child",
+		Description:  "Initial desc",
+		DoneMeans:    "Initial done means",
+		Status:       WorkItemStatusDone,
+		WaitingNote:  strPtr("Waiting on CI"),
+	})
+	if err != nil || child.ClosedAt == nil {
+		t.Fatalf("Create child: %+v err=%v", child, err)
+	}
+
+	inProg := WorkItemStatusInProgress
+	updated, err := wiSvc.UpdateItem(ctx, child.ID, UpdateWorkItemInput{
+		ExpectedRevision: child.Revision,
+		Description:      strPtr(""),
+		DoneMeans:        strPtr(""),
+		Status:           &inProg,
+		Force:            true,
+		SetParentItemID:  true,
+		ParentItemID:     nil,
+		SetProjectID:     true,
+		ProjectID:        nil,
+		SetWaitingNote:   true,
+		WaitingNote:      nil,
+	})
+	if err != nil {
+		t.Fatalf("UpdateItem clear nulls: %v", err)
+	}
+	if updated.ParentItemID != nil || updated.ProjectID != nil || updated.WaitingNote != nil ||
+		updated.ClosedAt != nil || updated.Description != "" || updated.DoneMeans != "" || updated.Depth != 1 {
+		t.Fatalf("unexpected work item view after null/zero update: %+v", updated)
+	}
+
+	type wiNullCheck struct {
+		ParentIsNull  int
+		ProjectIsNull int
+		WaitIsNull    int
+		ClosedIsNull  int
+		Description   string
+		DoneMeans     string
+	}
+	var chk wiNullCheck
+	if err := db.ReaderDB.WithContext(ctx).Raw(`
+		SELECT
+			(parent_item_id IS NULL) AS parent_is_null,
+			(project_id IS NULL) AS project_is_null,
+			(waiting_note IS NULL) AS wait_is_null,
+			(closed_at IS NULL) AS closed_is_null,
+			description,
+			done_means
+		FROM work_items WHERE id = ?
+	`, child.ID).Scan(&chk).Error; err != nil {
+		t.Fatalf("raw SQL work_items null check: %v", err)
+	}
+	if chk.ParentIsNull != 1 || chk.ProjectIsNull != 1 || chk.WaitIsNull != 1 ||
+		chk.ClosedIsNull != 1 || chk.Description != "" || chk.DoneMeans != "" {
+		t.Fatalf("SQLite work_items row did not persist real NULL / zero values: %+v", chk)
+	}
+}
+
+// TestInboxJSONNullRejectionAndCanonicalArgsHash verifies that JSON null
+// smuggling is rejected on all 7 Inbox payloads & resolutions and that
+// ComputeArgsHash remains 100% byte-identical regardless of key order.
+func TestInboxJSONNullRejectionAndCanonicalArgsHash(t *testing.T) {
+	invalidPayloads := []struct {
+		name string
+		kind InboxKind
+		raw  string
+	}{
+		{"top-level null", InboxKindCmd, `null`},
+		{"top-level array", InboxKindCmd, `[]`},
+		{"cmd null tool", InboxKindCmd, `{"tool":null,"command_or_args":"ls"}`},
+		{"cmd null command_or_args", InboxKindCmd, `{"tool":"bash","command_or_args":null}`},
+		{"cmd null risk_level", InboxKindCmd, `{"tool":"bash","command_or_args":"ls","risk_level":null}`},
+		{"cmd null target_paths", InboxKindCmd, `{"tool":"bash","command_or_args":"ls","target_paths":null}`},
+		{"cmd target_paths null elem", InboxKindCmd, `{"tool":"bash","command_or_args":"ls","target_paths":[null]}`},
+		{"cmd unknown field", InboxKindCmd, `{"tool":"bash","command_or_args":"ls","extra":1}`},
+		{"choice null question", InboxKindChoice, `{"question":null,"options":[{"id":"a","label":"A"}]}`},
+		{"choice null multi_select", InboxKindChoice, `{"question":"Q","multi_select":null,"options":[{"id":"a","label":"A"}]}`},
+		{"choice null options", InboxKindChoice, `{"question":"Q","options":null}`},
+		{"choice options null elem", InboxKindChoice, `{"question":"Q","options":[null]}`},
+		{"choice option null id", InboxKindChoice, `{"question":"Q","options":[{"id":null,"label":"A"}]}`},
+		{"choice null allow_note", InboxKindChoice, `{"question":"Q","allow_note":null,"options":[{"id":"a","label":"A"}]}`},
+		{"fail null retryable", InboxKindFail, `{"failure_source":"run","ref_id":"r1","error_code":"E","error_message":"m","retryable":null}`},
+		{"fail null priority", InboxKindFail, `{"failure_source":"run","ref_id":"r1","error_code":"E","error_message":"m","priority":null}`},
+		{"memory_candidate null confidence", InboxKindMemoryCandidate, `{"bot_id":"b1","topic_name":"t","proposed_diff":"d","confidence":null}`},
+		{"browser_handoff null reason", InboxKindBrowserHandoff, `{"reason":null,"browser_tab_id":"t1","origin":"https://x","instruction":"do"}`},
+		{"browser_write null action_args", InboxKindBrowserWrite, `{"browser_tab_id":"t1","origin":"https://x","action_summary":"click","action_args":null}`},
+		{"browser_write array action_args", InboxKindBrowserWrite, `{"browser_tab_id":"t1","origin":"https://x","action_summary":"click","action_args":[]}`},
+		{"computer_foreground null requires_foreground", InboxKindComputerForeground, `{"app_name":"A","bundle_id":"B","action_summary":"C","requires_foreground":null}`},
+		{"computer_foreground null action_args", InboxKindComputerForeground, `{"app_name":"A","bundle_id":"B","action_summary":"C","action_args":null}`},
+	}
+	for _, tc := range invalidPayloads {
+		t.Run("payload/"+tc.name, func(t *testing.T) {
+			if _, err := ValidateInboxPayload(tc.kind, json.RawMessage(tc.raw)); !errors.Is(err, errno.InboxInvalidPayload) {
+				t.Fatalf("expected InboxInvalidPayload for %s, got %v", tc.raw, err)
+			}
+		})
+	}
+
+	choicePayload := json.RawMessage(`{"allow_note":true,"multi_select":false,"options":[{"id":"a","label":"A","recommended":false}],"question":"Pick"}`)
+	invalidResolutions := []struct {
+		name    string
+		kind    InboxKind
+		payload json.RawMessage
+		raw     string
+	}{
+		{"cmd null kind", InboxKindCmd, json.RawMessage(`{}`), `{"kind":null,"decision":"allow"}`},
+		{"cmd null decision", InboxKindCmd, json.RawMessage(`{}`), `{"kind":"cmd","decision":null}`},
+		{"cmd null remember_scope", InboxKindCmd, json.RawMessage(`{}`), `{"kind":"cmd","decision":"allow","remember_scope":null}`},
+		{"cmd unknown field", InboxKindCmd, json.RawMessage(`{}`), `{"kind":"cmd","decision":"allow","bogus":true}`},
+		{"choice null decision", InboxKindChoice, choicePayload, `{"kind":"choice","decision":null,"selected_option_ids":["a"]}`},
+		{"choice null selected_option_ids", InboxKindChoice, choicePayload, `{"kind":"choice","decision":"selected","selected_option_ids":null}`},
+		{"choice selected_option_ids null elem", InboxKindChoice, choicePayload, `{"kind":"choice","decision":"selected","selected_option_ids":[null]}`},
+		{"fail null action", InboxKindFail, json.RawMessage(`{}`), `{"kind":"fail","action":null}`},
+		{"memory_candidate null action", InboxKindMemoryCandidate, json.RawMessage(`{}`), `{"kind":"memory_candidate","action":null}`},
+		{"memory_candidate edit_accept null edited_body", InboxKindMemoryCandidate, json.RawMessage(`{}`), `{"kind":"memory_candidate","action":"edit_accept","edited_body":null}`},
+		{"browser_handoff null action", InboxKindBrowserHandoff, json.RawMessage(`{}`), `{"kind":"browser_handoff","action":null}`},
+		{"browser_write null decision", InboxKindBrowserWrite, json.RawMessage(`{}`), `{"kind":"browser_write","decision":null}`},
+		{"computer_foreground null decision", InboxKindComputerForeground, json.RawMessage(`{}`), `{"kind":"computer_foreground","decision":null}`},
+	}
+	for _, tc := range invalidResolutions {
+		t.Run("resolution/"+tc.name, func(t *testing.T) {
+			if _, _, _, err := ValidateAndNormalizeResolution(tc.kind, tc.payload, json.RawMessage(tc.raw), nil); !errors.Is(err, errno.InboxInvalidResolution) {
+				t.Fatalf("expected InboxInvalidResolution for %s, got %v", tc.raw, err)
+			}
+		})
+	}
+
+	// ComputeArgsHash must sort nested object keys identically and never HTML-escape && / >.
+	const wantPythonHash = "61dd9d3bc7f23e6e397bdbaba620d0f6470ceb37962000f03941f1e5691d5d9e"
+	h1, err := ComputeArgsHash(InboxKindCmd, json.RawMessage(`{"risk_level":"L2","tool":"bash","command_or_args":"ls && echo hi > out.txt"}`))
+	if err != nil || h1 != wantPythonHash {
+		t.Fatalf("ComputeArgsHash reversed keys: got=%s want=%s err=%v", h1, wantPythonHash, err)
+	}
+	n1, err := ComputeArgsHash(InboxKindCmd, json.RawMessage(`{"tool":"edit","command_or_args":{"z":1,"a":{"d":2,"b":"x && y"}}}`))
+	if err != nil {
+		t.Fatalf("ComputeArgsHash nested 1: %v", err)
+	}
+	n2, err := ComputeArgsHash(InboxKindCmd, json.RawMessage(`{"command_or_args":{"a":{"b":"x && y","d":2},"z":1},"tool":"edit"}`))
+	if err != nil {
+		t.Fatalf("ComputeArgsHash nested 2: %v", err)
+	}
+	if n1 != n2 {
+		t.Fatalf("ComputeArgsHash nested key-order drift: %s != %s", n1, n2)
+	}
+	empty1, err := ComputeArgsHash(InboxKindFail, nil)
+	if err != nil {
+		t.Fatalf("ComputeArgsHash nil: %v", err)
+	}
+	empty2, err := ComputeArgsHash(InboxKindFail, json.RawMessage(`{}`))
+	if err != nil || empty1 != empty2 {
+		t.Fatalf("ComputeArgsHash nil vs {}: %s vs %s err=%v", empty1, empty2, err)
 	}
 }

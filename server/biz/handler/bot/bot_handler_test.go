@@ -351,12 +351,7 @@ func TestBotFoldersAndBotsLifecycleRoutesE2E(t *testing.T) {
 		SessionID: &oldHomeID,
 		Title:     "Pending alert",
 		Summary:   "Blocks reset without force_stop",
-		Payload: map[string]any{
-			"failure_source": "run",
-			"ref_id":         "run_01",
-			"error_code":     "RUN_FAILED",
-			"error_message":  "boom",
-		},
+		Payload:   json.RawMessage(`{"failure_source":"run","ref_id":"run_01","error_code":"RUN_FAILED","error_message":"boom"}`),
 	}); err != nil {
 		t.Fatalf("CreateItem pending inbox: %v", err)
 	}
@@ -693,11 +688,7 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 		BotID:   botView.ID,
 		Title:   "Run git push",
 		Summary: "Push branch to origin",
-		Payload: map[string]any{
-			"tool":            "bash",
-			"command_or_args": "git push origin feat",
-			"risk_level":      "L2",
-		},
+		Payload: json.RawMessage(`{"tool":"bash","command_or_args":"git push origin feat","risk_level":"L2"}`),
 	})
 	if err != nil {
 		t.Fatalf("CreateItem cmd: %v", err)
@@ -1161,11 +1152,11 @@ func TestCreateBotPreservesEnabledPausedMuted(t *testing.T) {
 	}
 	var typed botsvc.View
 	mustUnmarshal(t, b, &typed)
-	if typed.ToolsConfig["web"] != true || typed.ToolsConfig["terminal"] != true ||
-		typed.PatrolConfig["precheck_cmd"] != "git status -s" ||
-		typed.MemTidyConfig["cron"] != "0 3 * * *" ||
-		typed.NotifyPrefs["fail"] != true {
-		t.Fatalf("typed config roundtrip mismatch: tools=%v patrol=%v tidy=%v notify=%v",
+	if !typed.ToolsConfig.Web || !typed.ToolsConfig.Terminal ||
+		typed.PatrolConfig.PrecheckCmd == nil || *typed.PatrolConfig.PrecheckCmd != "git status -s" ||
+		typed.MemTidyConfig.Cron != "0 3 * * *" ||
+		!typed.NotifyPrefs.Fail {
+		t.Fatalf("typed config roundtrip mismatch: tools=%+v patrol=%+v tidy=%+v notify=%+v",
 			typed.ToolsConfig, typed.PatrolConfig, typed.MemTidyConfig, typed.NotifyPrefs)
 	}
 }

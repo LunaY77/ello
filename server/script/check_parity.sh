@@ -22,6 +22,7 @@ if command -v golangci-lint >/dev/null 2>&1; then
     ./biz/handler/workspacert/... \
     ./biz/mw/... \
     ./biz/service/auth/... \
+    ./biz/service/bot/... \
     ./biz/service/permission/... \
     ./biz/service/workspace/... \
     ./biz/service/workspacert/... \

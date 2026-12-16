@@ -6,6 +6,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
 )
 
 // InboxKind identifies one of the 7 canonical approval/intervention card kinds.
@@ -76,7 +81,7 @@ type CreateInboxItemInput struct {
 	CallID    *string
 	Title     string
 	Summary   string
-	Payload   map[string]any
+	Payload   json.RawMessage
 	ExpiresAt *string
 }
 
@@ -91,8 +96,9 @@ type ListInboxOptions struct {
 }
 
 // ResolveInboxInput captures a resolution request for a pending Inbox item.
-// Decision may be a map[string]any (structured resolution) or shorthand string
-// (such as "allow", "deny", "completed", "cancel", "retry", "ignore", "accept", "reject", "dismiss").
+// Decision may be a strongly typed resolution struct, a json.RawMessage JSON
+// object, or a shorthand string (such as "allow", "deny", "completed",
+// "cancel", "retry", "ignore", "accept", "reject", "dismiss").
 type ResolveInboxInput struct {
 	Decision            any
 	ExpectedArgsHash    *string
@@ -114,9 +120,9 @@ type InboxItemView struct {
 	CallID     *string                 `json:"call_id,omitempty"`
 	Title      string                  `json:"title"`
 	Summary    string                  `json:"summary"`
-	Payload    map[string]any          `json:"payload"`
+	Payload    json.RawMessage         `json:"payload"`
 	ArgsHash   *string                 `json:"args_hash,omitempty"`
-	Resolution map[string]any          `json:"resolution,omitempty"`
+	Resolution json.RawMessage         `json:"resolution,omitempty"`
 	DecidedVia *string                 `json:"decided_via,omitempty"`
 	ExpiresAt  *string                 `json:"expires_at,omitempty"`
 	Revision   int64                   `json:"revision"`
@@ -135,13 +141,15 @@ type InboxPage struct {
 type InboxResolutionResult struct {
 	Item       InboxItemView          `json:"item"`
 	Outcome    InboxResolutionOutcome `json:"outcome"`
-	Resolution map[string]any         `json:"resolution"`
+	Resolution json.RawMessage        `json:"resolution"`
 }
 
-// marshalCanonicalJSON emits compact UTF-8 JSON with sorted map keys and
-// SetEscapeHTML(false), matching Python's json.dumps(..., sort_keys=True,
-// separators=(",", ":"), ensure_ascii=False) byte-for-byte.
-func marshalCanonicalJSON(v any) ([]byte, error) {
+type canonicalKV struct {
+	key string
+	val []byte
+}
+
+func encodeJSONNoEscape(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -151,22 +159,161 @@ func marshalCanonicalJSON(v any) ([]byte, error) {
 	return bytes.TrimSuffix(buf.Bytes(), []byte{'\n'}), nil
 }
 
+// canonicalizeJSON normalizes a single JSON value into compact UTF-8 JSON with
+// lexicographically sorted object keys at every nesting level and without HTML
+// escaping (so shell operators such as &&, ||, <, > remain literal).
+func canonicalizeJSON(raw []byte) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	out, err := canonicalizeToken(dec)
+	if err != nil {
+		return nil, err
+	}
+	if _, trailingErr := dec.Token(); !errors.Is(trailingErr, io.EOF) {
+		return nil, errors.New("trailing JSON data")
+	}
+	return out, nil
+}
+
+func canonicalizeToken(dec *json.Decoder) ([]byte, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	switch v := tok.(type) {
+	case json.Delim:
+		switch v {
+		case '{':
+			return canonicalizeObject(dec)
+		case '[':
+			return canonicalizeArray(dec)
+		default:
+			return nil, fmt.Errorf("unexpected JSON delimiter %q", v)
+		}
+	case string:
+		return encodeJSONNoEscape(v)
+	case json.Number:
+		return []byte(v.String()), nil
+	case bool:
+		if v {
+			return []byte("true"), nil
+		}
+		return []byte("false"), nil
+	case nil:
+		return []byte("null"), nil
+	default:
+		return encodeJSONNoEscape(v)
+	}
+}
+
+func canonicalizeObject(dec *json.Decoder) ([]byte, error) {
+	var pairs []canonicalKV
+	indexByKey := make(map[string]int)
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return nil, fmt.Errorf("expected object key string, got %T", keyTok)
+		}
+		valBytes, err := canonicalizeToken(dec)
+		if err != nil {
+			return nil, err
+		}
+		if idx, exists := indexByKey[key]; exists {
+			pairs[idx].val = valBytes
+		} else {
+			indexByKey[key] = len(pairs)
+			pairs = append(pairs, canonicalKV{key: key, val: valBytes})
+		}
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if d, ok := endTok.(json.Delim); !ok || d != '}' {
+		return nil, fmt.Errorf("expected closing '}', got %v", endTok)
+	}
+	slices.SortFunc(pairs, func(a, b canonicalKV) int {
+		return strings.Compare(a.key, b.key)
+	})
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	for i, kv := range pairs {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		kb, err := encodeJSONNoEscape(kv.key)
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(kb)
+		buf.WriteByte(':')
+		buf.Write(kv.val)
+	}
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
+
+func canonicalizeArray(dec *json.Decoder) ([]byte, error) {
+	var buf bytes.Buffer
+	buf.WriteByte('[')
+	first := true
+	for dec.More() {
+		elemBytes, err := canonicalizeToken(dec)
+		if err != nil {
+			return nil, err
+		}
+		if !first {
+			buf.WriteByte(',')
+		}
+		first = false
+		buf.Write(elemBytes)
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if d, ok := endTok.(json.Delim); !ok || d != ']' {
+		return nil, fmt.Errorf("expected closing ']', got %v", endTok)
+	}
+	buf.WriteByte(']')
+	return buf.Bytes(), nil
+}
+
+// marshalCanonicalJSON encodes v into compact UTF-8 JSON with recursively
+// sorted object keys and SetEscapeHTML(false), matching Python's
+// json.dumps(..., sort_keys=True, separators=(",", ":"), ensure_ascii=False).
+func marshalCanonicalJSON(v any) ([]byte, error) {
+	raw, err := encodeJSONNoEscape(v)
+	if err != nil {
+		return nil, err
+	}
+	return canonicalizeJSON(raw)
+}
+
 // ComputeArgsHash computes the deterministic SHA-256 hex digest over
 // canonical key-sorted JSON {"kind": kind, "payload": payload} without HTML
-// escaping (so shell operators like &&, ||, <, > hash identically to Python).
-func ComputeArgsHash(kind InboxKind, payload map[string]any) (string, error) {
-	p := payload
-	if p == nil {
-		p = map[string]any{}
+// escaping (so shell operators like &&, ||, <, > hash identically across runtimes).
+func ComputeArgsHash(kind InboxKind, payload json.RawMessage) (string, error) {
+	trimmed := bytes.TrimSpace(payload)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		trimmed = []byte("{}")
+	}
+	canonicalPayload, err := canonicalizeJSON(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("canonicalize inbox payload: %w", err)
 	}
 	envelope := struct {
-		Kind    InboxKind      `json:"kind"`
-		Payload map[string]any `json:"payload"`
+		Kind    InboxKind       `json:"kind"`
+		Payload json.RawMessage `json:"payload"`
 	}{
 		Kind:    kind,
-		Payload: p,
+		Payload: json.RawMessage(canonicalPayload),
 	}
-	raw, err := marshalCanonicalJSON(envelope)
+	raw, err := encodeJSONNoEscape(envelope)
 	if err != nil {
 		return "", err
 	}
@@ -180,4 +327,49 @@ func VerifyArgsHash(expected, actual string) bool {
 		return false
 	}
 	return hmac.Equal([]byte(expected), []byte(actual))
+}
+
+type cmdResolutionNormalized struct {
+	Kind          string                 `json:"kind"`
+	Decision      string                 `json:"decision"`
+	RememberScope string                 `json:"remember_scope,omitempty"`
+	Note          *string                `json:"note,omitempty"`
+	Outcome       InboxResolutionOutcome `json:"outcome"`
+}
+
+type allowDenyResolutionNormalized struct {
+	Kind     string                 `json:"kind"`
+	Decision string                 `json:"decision"`
+	Note     *string                `json:"note,omitempty"`
+	Outcome  InboxResolutionOutcome `json:"outcome"`
+}
+
+type choiceResolutionNormalized struct {
+	Kind              string                 `json:"kind"`
+	Decision          string                 `json:"decision,omitempty"`
+	SelectedOptionIDs []string               `json:"selected_option_ids"`
+	Note              *string                `json:"note,omitempty"`
+	Outcome           InboxResolutionOutcome `json:"outcome"`
+}
+
+type failResolutionNormalized struct {
+	Kind    string                 `json:"kind"`
+	Action  string                 `json:"action"`
+	Note    *string                `json:"note,omitempty"`
+	Outcome InboxResolutionOutcome `json:"outcome"`
+}
+
+type memoryCandidateResolutionNormalized struct {
+	Kind       string                 `json:"kind"`
+	Action     string                 `json:"action"`
+	EditedBody *string                `json:"edited_body,omitempty"`
+	Note       *string                `json:"note,omitempty"`
+	Outcome    InboxResolutionOutcome `json:"outcome"`
+}
+
+type browserHandoffResolutionNormalized struct {
+	Kind    string                 `json:"kind"`
+	Action  string                 `json:"action"`
+	Note    *string                `json:"note,omitempty"`
+	Outcome InboxResolutionOutcome `json:"outcome"`
 }

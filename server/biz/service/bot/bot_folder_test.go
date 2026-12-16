@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
@@ -307,12 +308,7 @@ func TestResetHomeSessionForceStopEmitsRunAndInboxOutboxAndWakesWaiters(t *testi
 		SessionID: &homeID,
 		RunID:     &runID,
 		Title:     "Approve reset?",
-		Payload: map[string]any{
-			"question": "Approve reset?",
-			"options": []ChoiceOption{
-				{ID: "opt_1", Label: "Yes"},
-			},
-		},
+		Payload:   json.RawMessage(`{"question":"Approve reset?","options":[{"id":"opt_1","label":"Yes"}]}`),
 	}); err != nil {
 		t.Fatalf("CreateItem: %v", err)
 	}
@@ -327,7 +323,13 @@ func TestResetHomeSessionForceStopEmitsRunAndInboxOutboxAndWakesWaiters(t *testi
 
 	select {
 	case res := <-waitCh:
-		if res == nil || res.Item.State != InboxStateIgnored || res.Outcome != InboxOutcomeDismissed || res.Resolution["reason"] != "home_session_reset" {
+		var resMeta struct {
+			Reason string `json:"reason"`
+		}
+		if res != nil {
+			_ = json.Unmarshal(res.Resolution, &resMeta)
+		}
+		if res == nil || res.Item.State != InboxStateIgnored || res.Outcome != InboxOutcomeDismissed || resMeta.Reason != "home_session_reset" {
 			t.Fatalf("unexpected waiter notification: %+v", res)
 		}
 	default:
@@ -349,5 +351,137 @@ func TestResetHomeSessionForceStopEmitsRunAndInboxOutboxAndWakesWaiters(t *testi
 	}
 	if !sawRunCancelled || !sawInboxIgnored {
 		t.Fatalf("missing atomic outbox events: sawRunCancelled=%v sawInboxIgnored=%v", sawRunCancelled, sawInboxIgnored)
+	}
+}
+
+// TestUpdateSimpleSQLNullClearingAndZeroValues verifies that gorm/gen UpdateSimple
+// writes real SQL NULL (not empty strings) when clearing nullable columns and
+// persists explicit zero values ("", 0, false) across Bot, Folder, and Delete flows.
+func TestUpdateSimpleSQLNullClearingAndZeroValues(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDBPair(t)
+	homeDir := t.TempDir()
+
+	botSvc, err := NewService(db, homeDir, nil, nil)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	folderSvc, err := NewFolderService(db)
+	if err != nil {
+		t.Fatalf("NewFolderService: %v", err)
+	}
+	folder, err := folderSvc.CreateFolder(ctx, CreateBotFolderInput{Name: "NullableFolder"})
+	if err != nil {
+		t.Fatalf("CreateFolder: %v", err)
+	}
+
+	b, err := botSvc.Create(ctx, CreateBotInput{
+		Name:           "NullClearBot",
+		Role:           "Initial role",
+		AvatarRef:      strPtr("avatar://bot.png"),
+		DefaultModel:   strPtr("gpt-5"),
+		FallbackModel:  strPtr("gpt-4.1"),
+		DefaultFast:    true,
+		FolderID:       strPtr(folder.ID),
+		FolderPosition: 3,
+	})
+	if err != nil {
+		t.Fatalf("Create bot: %v", err)
+	}
+
+	// Clear all nullable columns to nil AND set explicit zero values ("", false, 0).
+	updated, err := botSvc.Update(ctx, b.ID, UpdateBotInput{
+		ExpectedRevision: b.Revision,
+		Role:             strPtr(""),
+		Enabled:          boolPtr(false),
+		DefaultFast:      boolPtr(false),
+		SetAvatarRef:     true,
+		AvatarRef:        nil,
+		SetDefaultModel:  true,
+		DefaultModel:     nil,
+		SetFallbackModel: true,
+		FallbackModel:    nil,
+		SetFolderID:      true,
+		FolderID:         nil,
+	})
+	if err != nil {
+		t.Fatalf("Update bot clear nulls & zeros: %v", err)
+	}
+	if updated.Role != "" || updated.Enabled || updated.DefaultFast ||
+		updated.AvatarRef != nil || updated.DefaultModel != nil ||
+		updated.FallbackModel != nil || updated.FolderID != nil || updated.FolderPosition != 0 {
+		t.Fatalf("unexpected view after null/zero update: %+v", updated)
+	}
+
+	// Query SQLite directly with IS NULL checks so "" cannot masquerade as NULL.
+	type botNullCheck struct {
+		AvatarIsNull   int
+		DefModelIsNull int
+		FbModelIsNull  int
+		FolderIsNull   int
+		FolderPos      int64
+		Role           string
+		Enabled        int64
+		DefaultFast    int64
+	}
+	var chk botNullCheck
+	if err := db.ReaderDB.WithContext(ctx).Raw(`
+		SELECT
+			(avatar_ref IS NULL) AS avatar_is_null,
+			(default_model IS NULL) AS def_model_is_null,
+			(fallback_model IS NULL) AS fb_model_is_null,
+			(folder_id IS NULL) AS folder_is_null,
+			folder_position AS folder_pos,
+			role,
+			enabled,
+			default_fast
+		FROM bots WHERE id = ?
+	`, b.ID).Scan(&chk).Error; err != nil {
+		t.Fatalf("raw SQL null check: %v", err)
+	}
+	if chk.AvatarIsNull != 1 || chk.DefModelIsNull != 1 || chk.FbModelIsNull != 1 ||
+		chk.FolderIsNull != 1 || chk.FolderPos != 0 || chk.Role != "" ||
+		chk.Enabled != 0 || chk.DefaultFast != 0 {
+		t.Fatalf("SQLite row did not persist real NULL / zero values: %+v", chk)
+	}
+
+	// Verify hard-delete orphan archive clears external project/worktree refs to SQL NULL.
+	projID := seedTestProject(t, db, "RefProject")
+	wtID := constants.MustNewPrefixedID(constants.PrefixWorktree)
+	now := db.NowISO()
+	if _, err := db.WriterQuery.Project.WithContext(ctx).
+		Where(db.WriterQuery.Project.ID.Eq(projID)).
+		UpdateSimple(db.WriterQuery.Project.DefaultBotID.Value(b.ID)); err != nil {
+		t.Fatalf("bind project default_bot_id: %v", err)
+	}
+	if err := db.WriterQuery.Worktree.WithContext(ctx).Create(&model.Worktree{
+		ID:         wtID,
+		ProjectID:  projID,
+		Path:       "/tmp/" + wtID,
+		Branch:     "main",
+		OwnerBotID: strPtr(b.ID),
+		Revision:   1,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}); err != nil {
+		t.Fatalf("seed worktree: %v", err)
+	}
+
+	if _, err := botSvc.Delete(ctx, b.ID, DeleteBotOptions{
+		Mode:               DeleteHard,
+		AllowOrphanArchive: true,
+	}); err != nil {
+		t.Fatalf("Delete orphan archive: %v", err)
+	}
+
+	var projNull, wtNull int
+	if err := db.ReaderDB.WithContext(ctx).Raw("SELECT (default_bot_id IS NULL) FROM projects WHERE id = ?", projID).Scan(&projNull).Error; err != nil {
+		t.Fatalf("query project null: %v", err)
+	}
+	if err := db.ReaderDB.WithContext(ctx).Raw("SELECT (owner_bot_id IS NULL) FROM worktrees WHERE id = ?", wtID).Scan(&wtNull).Error; err != nil {
+		t.Fatalf("query worktree null: %v", err)
+	}
+	if projNull != 1 || wtNull != 1 {
+		t.Fatalf("expected project.default_bot_id and worktree.owner_bot_id to be SQL NULL, got proj=%d wt=%d", projNull, wtNull)
 	}
 }

@@ -51,10 +51,6 @@ func (s *InboxService) CreateItem(ctx context.Context, in CreateInboxItemInput) 
 	if err != nil {
 		return nil, fmt.Errorf("compute inbox args_hash: %w", err)
 	}
-	payloadRaw, err := marshalCanonicalJSON(normalized)
-	if err != nil {
-		return nil, fmt.Errorf("marshal inbox payload: %w", err)
-	}
 	itemID := in.ID
 	if itemID == "" {
 		var idErr error
@@ -74,7 +70,7 @@ func (s *InboxService) CreateItem(ctx context.Context, in CreateInboxItemInput) 
 		CallID:      in.CallID,
 		Title:       strings.TrimSpace(in.Title),
 		Summary:     in.Summary,
-		PayloadJSON: string(payloadRaw),
+		PayloadJSON: string(normalized),
 		ArgsHash:    &digest,
 		ExpiresAt:   in.ExpiresAt,
 		Revision:    1,
@@ -92,17 +88,13 @@ func (s *InboxService) CreateItem(ctx context.Context, in CreateInboxItemInput) 
 			return nil, err
 		}
 		rev := int64(1)
-		scope := map[string]any{"bot_id": in.BotID}
-		if in.SessionID != nil {
-			scope["session_id"] = *in.SessionID
-		}
 		return []dal.OutboxEvent{{
 			Entity:   "inbox",
 			Action:   dal.ChangeActionCreated,
 			EntityID: itemID,
-			Scope:    scope,
+			Scope:    inboxOutboxScope(in.BotID, in.SessionID),
 			Revision: &rev,
-			Patch:    map[string]any{"kind": in.Kind, "state": InboxStatePending, "title": row.Title},
+			Patch:    inboxCreatedPatch{Kind: in.Kind, State: InboxStatePending, Title: row.Title},
 		}}, nil
 	}); err != nil {
 		return nil, err
@@ -235,10 +227,6 @@ func commitInboxResolutionInTx(
 	if err != nil {
 		return nil, nil, false, err
 	}
-	resBytes, err := json.Marshal(normalizedRes)
-	if err != nil {
-		return nil, nil, false, fmt.Errorf("marshal inbox resolution: %w", err)
-	}
 	nextRev := row.Revision + 1
 	upd, err := tx.InboxItem.WithContext(ctx).
 		Where(
@@ -246,13 +234,13 @@ func commitInboxResolutionInTx(
 			tx.InboxItem.State.Eq(string(InboxStatePending)),
 			tx.InboxItem.Revision.Eq(row.Revision),
 		).
-		Updates(map[string]any{
-			"state":           string(newState),
-			"resolution_json": string(resBytes),
-			"decided_via":     decidedVia,
-			"resolved_at":     nowISO,
-			"revision":        nextRev,
-		})
+		UpdateSimple(
+			tx.InboxItem.State.Value(string(newState)),
+			tx.InboxItem.ResolutionJSON.Value(string(normalizedRes)),
+			tx.InboxItem.DecidedVia.Value(decidedVia),
+			tx.InboxItem.ResolvedAt.Value(nowISO),
+			tx.InboxItem.Revision.Value(nextRev),
+		)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -263,155 +251,23 @@ func commitInboxResolutionInTx(
 	if err != nil {
 		return nil, nil, false, err
 	}
-	scope := map[string]any{"bot_id": updated.BotID}
-	if updated.SessionID != nil {
-		scope["session_id"] = *updated.SessionID
-	}
 	events := []dal.OutboxEvent{{
 		Entity:   "inbox",
 		Action:   dal.ChangeActionStateChanged,
 		EntityID: itemID,
-		Scope:    scope,
+		Scope:    inboxOutboxScope(updated.BotID, updated.SessionID),
 		Revision: &nextRev,
-		Patch:    map[string]any{"state": newState, "outcome": outVal, "decided_via": decidedVia},
+		Patch:    inboxStatePatch{State: newState, Outcome: outVal, DecidedVia: decidedVia},
 	}}
 	return &InboxResolutionResult{Item: inboxRowToView(updated), Outcome: outVal, Resolution: normalizedRes}, events, false, nil
 }
 
-// ExpireDue marks all pending inbox items whose expires_at <= cutoff as expired
-// using RFC3339 time parsing (via dal.ParseISO) and atomic Outbox events.
-func (s *InboxService) ExpireDue(ctx context.Context, cutoff *time.Time) (int, error) {
-	nowTime := s.db.Now()
-	if cutoff != nil {
-		nowTime = cutoff.UTC()
+func inboxOutboxScope(botID string, sessionID *string) map[string]string {
+	scope := map[string]string{"bot_id": botID}
+	if sessionID != nil {
+		scope["session_id"] = *sessionID
 	}
-	nowISO := dal.FormatISO(nowTime)
-	expired := 0
-
-	err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		pending, txErr := tx.InboxItem.WithContext(ctx).
-			Where(tx.InboxItem.State.Eq(string(InboxStatePending)), tx.InboxItem.ExpiresAt.IsNotNull()).
-			Find()
-		if txErr != nil {
-			return nil, txErr
-		}
-		var events []dal.OutboxEvent
-		for _, row := range pending {
-			if !isInboxExpired(row, nowTime) {
-				continue
-			}
-			nextRev := row.Revision + 1
-			if _, err := tx.InboxItem.WithContext(ctx).
-				Where(tx.InboxItem.ID.Eq(row.ID), tx.InboxItem.State.Eq(string(InboxStatePending))).
-				Updates(map[string]any{
-					"state":       string(InboxStateExpired),
-					"resolved_at": nowISO,
-					"revision":    nextRev,
-				}); err != nil {
-				return nil, err
-			}
-			expired++
-			events = append(events, dal.OutboxEvent{
-				Entity:   "inbox",
-				Action:   dal.ChangeActionStateChanged,
-				EntityID: row.ID,
-				Scope:    map[string]any{"bot_id": row.BotID},
-				Revision: &nextRev,
-				Patch:    map[string]any{"state": InboxStateExpired},
-			})
-		}
-		return events, nil
-	})
-	return expired, err
-}
-
-// IgnorePendingForSession atomically transitions pending inbox items associated
-// with sessionID (optionally filtered by runIDs) to state="ignored".
-func (s *InboxService) IgnorePendingForSession(
-	ctx context.Context,
-	sessionID, reason string,
-	runIDs []string,
-) ([]InboxItemView, error) {
-	nowISO := s.db.NowISO()
-	resBytes, err := json.Marshal(map[string]any{"outcome": InboxOutcomeDismissed, "reason": reason})
-	if err != nil {
-		return nil, err
-	}
-	var updated []*model.InboxItem
-	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		q := tx.InboxItem.WithContext(ctx).
-			Where(tx.InboxItem.SessionID.Eq(sessionID), tx.InboxItem.State.Eq(string(InboxStatePending)))
-		if len(runIDs) > 0 {
-			q = q.Where(tx.InboxItem.RunID.In(runIDs...))
-		}
-		rows, txErr := q.Find()
-		if txErr != nil || len(rows) == 0 {
-			return nil, txErr
-		}
-		events := make([]dal.OutboxEvent, 0, len(rows))
-		for _, row := range rows {
-			nextRev := row.Revision + 1
-			if _, err := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(row.ID)).Updates(map[string]any{
-				"state":           string(InboxStateIgnored),
-				"resolution_json": string(resBytes),
-				"decided_via":     "system",
-				"resolved_at":     nowISO,
-				"revision":        nextRev,
-			}); err != nil {
-				return nil, err
-			}
-			resStr := string(resBytes)
-			via := "system"
-			row.State = string(InboxStateIgnored)
-			row.ResolutionJSON = &resStr
-			row.DecidedVia = &via
-			row.ResolvedAt = &nowISO
-			row.Revision = nextRev
-			updated = append(updated, row)
-			events = append(events, dal.OutboxEvent{
-				Entity:   "inbox",
-				Action:   dal.ChangeActionStateChanged,
-				EntityID: row.ID,
-				Scope:    map[string]any{"bot_id": row.BotID, "session_id": sessionID},
-				Revision: &nextRev,
-				Patch:    map[string]any{"state": InboxStateIgnored, "reason": reason},
-			})
-		}
-		return events, nil
-	}); err != nil {
-		return nil, err
-	}
-
-	views := make([]InboxItemView, len(updated))
-	for i, r := range updated {
-		views[i] = inboxRowToView(r)
-	}
-	return views, nil
-}
-
-func (s *InboxService) expireSingleIfPending(ctx context.Context, itemID, nowISO string) error {
-	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		row, err := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(itemID)).First()
-		if err != nil || row.State != string(InboxStatePending) {
-			return nil, nil
-		}
-		nextRev := row.Revision + 1
-		if _, err := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(itemID)).Updates(map[string]any{
-			"state":       string(InboxStateExpired),
-			"resolved_at": nowISO,
-			"revision":    nextRev,
-		}); err != nil {
-			return nil, err
-		}
-		return []dal.OutboxEvent{{
-			Entity:   "inbox",
-			Action:   dal.ChangeActionStateChanged,
-			EntityID: itemID,
-			Scope:    map[string]any{"bot_id": row.BotID},
-			Revision: &nextRev,
-			Patch:    map[string]any{"state": InboxStateExpired},
-		}}, nil
-	})
+	return scope
 }
 
 func checkInboxPendingAndRevision(row *model.InboxItem, now time.Time, expectedRev *int64) error {
@@ -431,23 +287,12 @@ func checkInboxPendingAndRevision(row *model.InboxItem, now time.Time, expectedR
 	return nil
 }
 
-func isInboxExpired(row *model.InboxItem, now time.Time) bool {
-	if row.ExpiresAt == nil || strings.TrimSpace(*row.ExpiresAt) == "" {
-		return false
-	}
-	exp, err := dal.ParseISO(*row.ExpiresAt)
-	if err != nil {
-		return false
-	}
-	return !exp.After(now.UTC())
-}
-
 func verifyInboxHashesAndResolution(
 	row *model.InboxItem,
 	in ResolveInboxInput,
-) (InboxState, InboxResolutionOutcome, map[string]any, error) {
+) (InboxState, InboxResolutionOutcome, json.RawMessage, error) {
 	kind := InboxKind(row.Kind)
-	storedPayload := parseJSONMap(row.PayloadJSON)
+	storedPayload := parseStoredJSONObject(row.PayloadJSON)
 	computedHash, err := ComputeArgsHash(kind, storedPayload)
 	if err != nil {
 		return "", "", nil, fmt.Errorf("recompute inbox args_hash: %w", err)
@@ -478,36 +323,4 @@ func verifyInboxHashesAndResolution(
 		).WithDetails(map[string]string{"reason": "expected_args_hash_mismatch"})
 	}
 	return newState, outcome, normalizedRes, nil
-}
-
-func inboxRowToView(row *model.InboxItem) InboxItemView {
-	var resMap map[string]any
-	var outcome *InboxResolutionOutcome
-	if row.ResolutionJSON != nil && *row.ResolutionJSON != "" {
-		resMap = parseJSONMap(*row.ResolutionJSON)
-		if rawOut, ok := resMap["outcome"].(string); ok && rawOut != "" {
-			o := InboxResolutionOutcome(rawOut)
-			outcome = &o
-		}
-	}
-	return InboxItemView{
-		ID:         row.ID,
-		Kind:       InboxKind(row.Kind),
-		State:      InboxState(row.State),
-		Outcome:    outcome,
-		BotID:      row.BotID,
-		SessionID:  row.SessionID,
-		RunID:      row.RunID,
-		CallID:     row.CallID,
-		Title:      row.Title,
-		Summary:    row.Summary,
-		Payload:    parseJSONMap(row.PayloadJSON),
-		ArgsHash:   row.ArgsHash,
-		Resolution: resMap,
-		DecidedVia: row.DecidedVia,
-		ExpiresAt:  row.ExpiresAt,
-		Revision:   row.Revision,
-		CreatedAt:  row.CreatedAt,
-		ResolvedAt: row.ResolvedAt,
-	}
 }

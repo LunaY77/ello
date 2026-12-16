@@ -404,10 +404,12 @@ func reparentWorkItemInTx(ctx context.Context, tx *query.Query, row *model.WorkI
 	row.ParentItemID = newParentID
 	row.Depth = newDepth
 	for _, d := range descendants {
-		if _, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ID.Eq(d.row.ID)).Updates(map[string]any{
-			"depth":      newDepth + d.rel,
-			"updated_at": now,
-		}); err != nil {
+		if _, err := tx.WorkItem.WithContext(ctx).
+			Where(tx.WorkItem.ID.Eq(d.row.ID)).
+			UpdateSimple(
+				tx.WorkItem.Depth.Value(newDepth+d.rel),
+				tx.WorkItem.UpdatedAt.Value(now),
+			); err != nil {
 			return err
 		}
 	}

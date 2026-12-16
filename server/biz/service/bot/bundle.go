@@ -17,7 +17,7 @@ type SQLiteBundleConfig struct {
 	Logger         *slog.Logger
 }
 
-// SQLiteBundle groups the SQLite DBPair and all M1-B2 domain services so HTTP
+// SQLiteBundle groups the SQLite DBPair and all Bot domain services so HTTP
 // handlers and integration tests can wire them without importing biz/dal.
 type SQLiteBundle struct {
 	db      *dal.DBPair
