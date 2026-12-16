@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -39,6 +40,13 @@ type serveCLIOptions struct {
 	maxBodyBytes    int64
 	sseHeartbeatMS  int
 	readyFile       string
+}
+
+type telemetryExportOptions struct {
+	format string
+	output string
+	since  string
+	until  string
 }
 
 type versionOutput struct {
@@ -79,6 +87,7 @@ func NewCLI(version string, stdout, stderr io.Writer) *cobra.Command {
 	root.AddCommand(newServeCmd(version, opts, stdout, stderr))
 	root.AddCommand(newDBCmd(opts, stdout))
 	root.AddCommand(newDevicesCmd(opts, stdout))
+	root.AddCommand(newTelemetryCmd(opts, stdout))
 	return root
 }
 
@@ -166,6 +175,69 @@ func newDevicesCmd(gopts *globalCLIOptions, stdout io.Writer) *cobra.Command {
 
 	devicesCmd.AddCommand(listCmd, revokeCmd)
 	return devicesCmd
+}
+
+func newTelemetryCmd(gopts *globalCLIOptions, stdout io.Writer) *cobra.Command {
+	telCmd := &cobra.Command{
+		Use:   "telemetry",
+		Short: "Direct read-only SQLite telemetry export commands",
+	}
+	topts := &telemetryExportOptions{format: "json"}
+	exportCmd := &cobra.Command{
+		Use:   "export",
+		Short: "Export redacted Run, Usage, Cost, and Score telemetry from local SQLite",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runTelemetryExport(cmd.Context(), cmd, gopts, topts, stdout)
+		},
+	}
+	exportCmd.Flags().StringVar(&topts.format, "format", "json", "Export format: json|jsonl|csv")
+	exportCmd.Flags().StringVar(&topts.output, "output", "-", "Output file path, or '-' for stdout")
+	exportCmd.Flags().StringVar(&topts.since, "since", "", "Include records at or after RFC3339 or YYYY-MM-DD")
+	exportCmd.Flags().StringVar(&topts.until, "until", "", "Include records at or before RFC3339 or YYYY-MM-DD")
+	telCmd.AddCommand(exportCmd)
+	return telCmd
+}
+
+type timeWindow struct{ since, until *time.Time }
+
+func (w timeWindow) matches(raw string) bool {
+	if w.since == nil && w.until == nil {
+		return true
+	}
+	ts, err := dal.ParseISO(strings.TrimSpace(raw))
+	return err == nil && (w.since == nil || !ts.Before(*w.since)) && (w.until == nil || !ts.After(*w.until))
+}
+
+func parseTelemetryWindow(sinceRaw, untilRaw string) (timeWindow, error) {
+	var w timeWindow
+	for _, s := range []struct {
+		flag, raw string
+		eod       bool
+		dst       **time.Time
+	}{{"--since", strings.TrimSpace(sinceRaw), false, &w.since}, {"--until", strings.TrimSpace(untilRaw), true, &w.until}} {
+		if s.raw == "" {
+			continue
+		}
+		if t, err := time.Parse(time.RFC3339Nano, s.raw); err == nil {
+			u := t.UTC()
+			*s.dst = &u
+			continue
+		}
+		d, err := time.Parse("2006-01-02", s.raw)
+		if err != nil {
+			return timeWindow{}, fmt.Errorf("invalid %s %q: expected RFC3339 timestamp or YYYY-MM-DD date", s.flag, s.raw)
+		}
+		u := d.UTC()
+		if s.eod {
+			u = u.Add(24*time.Hour - time.Nanosecond)
+		}
+		*s.dst = &u
+	}
+	if w.since != nil && w.until != nil && w.since.After(*w.until) {
+		return timeWindow{}, errors.New("--since must not be after --until")
+	}
+	return w, nil
 }
 
 func runServe(ctx context.Context, cmd *cobra.Command, version string, gopts *globalCLIOptions, sopts *serveCLIOptions, stdout, stderr io.Writer) error {

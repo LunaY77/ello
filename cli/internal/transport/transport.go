@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -23,19 +24,21 @@ const DefaultTimeout = 30 * time.Second
 // Config configures a transport Client targeting either loopback/HTTPS HTTP
 // or a local Unix Domain Socket (unix://...).
 type Config struct {
-	BaseURL string
-	Token   string
-	Timeout time.Duration
+	BaseURL      string
+	Token        string
+	Timeout      time.Duration
+	Headers      map[string]string
+	RequireLocal bool
 }
 
-// APIError represents a structured control-plane error envelope returned by
-// ello-server.
+// APIError represents a structured control-plane or internal bridge error
+// envelope returned by ello-server.
 type APIError struct {
-	StatusCode int               `json:"status_code"`
-	Code       string            `json:"code"`
-	Message    string            `json:"message"`
-	Retryable  bool              `json:"retryable"`
-	Details    map[string]string `json:"details,omitempty"`
+	StatusCode int            `json:"status_code"`
+	Code       string         `json:"code"`
+	Message    string         `json:"message"`
+	Retryable  bool           `json:"retryable"`
+	Details    map[string]any `json:"details,omitempty"`
 }
 
 // Error implements the error interface.
@@ -44,18 +47,23 @@ func (e *APIError) Error() string {
 }
 
 type apiErrorEnvelope struct {
-	Error struct {
-		Code      string            `json:"code"`
-		Message   string            `json:"message"`
-		Retryable bool              `json:"retryable"`
-		Details   map[string]string `json:"details"`
+	Error *struct {
+		Code      string         `json:"code"`
+		Message   string         `json:"message"`
+		Retryable bool           `json:"retryable"`
+		Details   map[string]any `json:"details"`
 	} `json:"error"`
+	OK        *bool          `json:"ok"`
+	ErrorCode string         `json:"error_code"`
+	Message   string         `json:"message"`
+	Details   map[string]any `json:"details"`
 }
 
 // Client sends authenticated JSON requests over loopback HTTP, HTTPS, or UDS.
 type Client struct {
 	baseURL    string
 	token      string
+	headers    map[string]string
 	httpClient *http.Client
 }
 
@@ -72,6 +80,12 @@ func NewClient(cfg Config) (*Client, error) {
 		timeout = DefaultTimeout
 	}
 
+	var headers map[string]string
+	if len(cfg.Headers) > 0 {
+		headers = make(map[string]string, len(cfg.Headers))
+		maps.Copy(headers, cfg.Headers)
+	}
+
 	if strings.HasPrefix(strings.ToLower(raw), "unix://") {
 		sockPath, err := parseUnixSocketPath(raw)
 		if err != nil {
@@ -86,6 +100,7 @@ func NewClient(cfg Config) (*Client, error) {
 		return &Client{
 			baseURL: "http://unix",
 			token:   cfg.Token,
+			headers: headers,
 			httpClient: &http.Client{
 				Transport:     tr,
 				Timeout:       timeout,
@@ -94,7 +109,7 @@ func NewClient(cfg Config) (*Client, error) {
 		}, nil
 	}
 
-	parsed, err := validateHTTPBaseURL(raw, cfg.Token != "")
+	parsed, err := validateHTTPBaseURL(raw, cfg.Token != "", cfg.RequireLocal)
 	if err != nil {
 		return nil, err
 	}
@@ -102,11 +117,61 @@ func NewClient(cfg Config) (*Client, error) {
 	return &Client{
 		baseURL: strings.TrimRight(parsed.String(), "/"),
 		token:   cfg.Token,
+		headers: headers,
 		httpClient: &http.Client{
 			Timeout:       timeout,
 			CheckRedirect: rejectRedirect,
 		},
 	}, nil
+}
+
+// WithTimeout returns a shallow clone of Client using the specified request
+// timeout while sharing the underlying HTTP transport.
+func (c *Client) WithTimeout(timeout time.Duration) *Client {
+	if c == nil || timeout <= 0 {
+		return c
+	}
+	cloneHTTP := *c.httpClient
+	cloneHTTP.Timeout = timeout
+	return &Client{
+		baseURL:    c.baseURL,
+		token:      c.token,
+		headers:    c.headers,
+		httpClient: &cloneHTTP,
+	}
+}
+
+// IsLocalEndpoint reports whether rawURL targets a local Unix Domain Socket
+// or a loopback HTTP/HTTPS host (127.0.0.1, ::1, localhost).
+func IsLocalEndpoint(rawURL string) bool {
+	raw := strings.TrimSpace(rawURL)
+	if raw == "" {
+		return false
+	}
+	if strings.HasPrefix(strings.ToLower(raw), "unix://") {
+		_, err := parseUnixSocketPath(raw)
+		return err == nil
+	}
+	u, err := validateHTTPBaseURL(raw, false, false)
+	if err != nil {
+		return false
+	}
+	return isLoopbackHost(u.Hostname())
+}
+
+// ValidateBaseURL checks rawURL for scheme, smuggling, and credential safety
+// rules without constructing a full Client.
+func ValidateBaseURL(rawURL string, hasToken, requireLocal bool) error {
+	raw := strings.TrimSpace(rawURL)
+	if raw == "" {
+		return errors.New("base URL is required")
+	}
+	if strings.HasPrefix(strings.ToLower(raw), "unix://") {
+		_, err := parseUnixSocketPath(raw)
+		return err
+	}
+	_, err := validateHTTPBaseURL(raw, hasToken, requireLocal)
+	return err
 }
 
 func rejectRedirect(_ *http.Request, _ []*http.Request) error {
@@ -153,7 +218,7 @@ func hasControlChar(s string) bool {
 	return false
 }
 
-func validateHTTPBaseURL(raw string, hasToken bool) (*url.URL, error) {
+func validateHTTPBaseURL(raw string, hasToken, requireLocal bool) (*url.URL, error) {
 	if hasControlChar(raw) {
 		return nil, errors.New("base URL must not contain control characters")
 	}
@@ -179,6 +244,12 @@ func validateHTTPBaseURL(raw string, hasToken bool) (*url.URL, error) {
 	}
 	if strings.Contains(u.Path, "..") || strings.Contains(u.RawPath, "..") {
 		return nil, errors.New("base URL path must not contain traversal segments")
+	}
+	if requireLocal {
+		if scheme != "http" || !isLoopbackHost(u.Hostname()) {
+			return nil, fmt.Errorf("refusing non-loopback local bridge endpoint %q", raw)
+		}
+		return u, nil
 	}
 	if scheme == "http" && hasToken && !isLoopbackHost(u.Hostname()) {
 		return nil, fmt.Errorf("refusing to send bearer token over cleartext http to non-loopback host %q", u.Hostname())
@@ -261,6 +332,11 @@ func (c *Client) DoJSON(ctx context.Context, method, reqPath string, query url.V
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	for k, v := range c.headers {
+		if strings.TrimSpace(k) != "" && v != "" {
+			req.Header.Set(k, v)
+		}
+	}
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
@@ -292,13 +368,27 @@ func (c *Client) DoJSON(ctx context.Context, method, reqPath string, query url.V
 
 func decodeAPIError(status int, raw []byte) *APIError {
 	var env apiErrorEnvelope
-	if err := json.Unmarshal(raw, &env); err == nil && env.Error.Code != "" {
-		return &APIError{
-			StatusCode: status,
-			Code:       env.Error.Code,
-			Message:    env.Error.Message,
-			Retryable:  env.Error.Retryable,
-			Details:    env.Error.Details,
+	if err := json.Unmarshal(raw, &env); err == nil {
+		if env.Error != nil && env.Error.Code != "" {
+			return &APIError{
+				StatusCode: status,
+				Code:       env.Error.Code,
+				Message:    env.Error.Message,
+				Retryable:  env.Error.Retryable,
+				Details:    env.Error.Details,
+			}
+		}
+		if env.ErrorCode != "" {
+			msg := env.Message
+			if msg == "" {
+				msg = http.StatusText(status)
+			}
+			return &APIError{
+				StatusCode: status,
+				Code:       env.ErrorCode,
+				Message:    msg,
+				Details:    env.Details,
+			}
 		}
 	}
 	msg := strings.TrimSpace(string(raw))

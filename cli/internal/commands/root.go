@@ -1,36 +1,57 @@
 // Package commands wires the Cobra command tree for the standalone ello CLI.
-// It deliberately excludes daemon/SQLite operations (serve, db migrate) which
-// belong exclusively to ello-server.
+// It deliberately excludes daemon and SQLite operations (serve, db migrate)
+// which belong exclusively to ello-server.
 package commands
 
 import (
 	"errors"
 	"io"
-	"os"
 
 	"github.com/spf13/cobra"
-
-	"github.com/LunaY77/ello/cli/internal/api"
-	"github.com/LunaY77/ello/cli/internal/output"
-	"github.com/LunaY77/ello/cli/internal/transport"
 )
 
 // Version is overridden via ldflags at release build time.
-var Version = "0.1.0-m0"
+var Version = "0.1.0"
 
-// GlobalFlags holds CLI flags shared across all ello subcommands.
-type GlobalFlags struct {
-	BaseURL  string
-	Token    string
-	JSONMode bool
+// Execute runs the ello CLI with explicit arguments and I/O streams, emitting
+// structured JSON or text errors for flag and command parsing failures.
+func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
+	root, rt := newRootCmdWithRuntime(out, errOut)
+	if in != nil {
+		root.SetIn(in)
+	}
+	root.SetArgs(args)
+	err := root.Execute()
+	if err == nil {
+		return nil
+	}
+	var exitErr *ExitError
+	if errors.As(err, &exitErr) && exitErr.Reported {
+		return err
+	}
+	_ = rt.printer().WriteError("INVALID_ARGS", err.Error(), "Run 'ello --help' to inspect available commands and flags.")
+	return &ExitError{Code: 2, Err: err, Reported: true}
 }
 
 // NewRootCmd constructs the standalone ello control-plane CLI command tree.
 func NewRootCmd(out, errOut io.Writer) *cobra.Command {
+	root, _ := newRootCmdWithRuntime(out, errOut)
+	return root
+}
+
+func newRootCmdWithRuntime(out, errOut io.Writer) (*cobra.Command, *cliRuntime) {
 	flags := &GlobalFlags{
-		BaseURL:  envOrDefault("ELLO_BASE_URL", "http://127.0.0.1:18421"),
-		Token:    os.Getenv("ELLO_TOKEN"),
-		JSONMode: true,
+		BaseURL:       firstNonEmpty(firstEnv("ELLO_URL", "ELLO_BASE_URL"), defaultControlPlaneURL),
+		Token:         firstEnv("ELLO_TOKEN", "ELLO_API_TOKEN"),
+		InternalURL:   firstEnv("ELLO_INTERNAL_URL", "ELLO_BRIDGE_URL"),
+		InternalToken: firstEnv("ELLO_INTERNAL_TOKEN", "ELLO_RUN_TOKEN"),
+		DataDir:       firstEnv("ELLO_DATA_DIR", "ELLO_HOME"),
+		JSONMode:      true,
+	}
+	rt := &cliRuntime{
+		out:    out,
+		errOut: errOut,
+		flags:  flags,
 	}
 
 	root := &cobra.Command{
@@ -42,83 +63,48 @@ func NewRootCmd(out, errOut io.Writer) *cobra.Command {
 	root.SetOut(out)
 	root.SetErr(errOut)
 
-	root.PersistentFlags().StringVar(&flags.BaseURL, "base-url", flags.BaseURL, "Control-plane HTTP or unix:// endpoint")
-	root.PersistentFlags().StringVar(&flags.Token, "token", flags.Token, "Bearer token for control-plane authentication")
-	root.PersistentFlags().BoolVar(&flags.JSONMode, "json", flags.JSONMode, "Emit machine-readable JSON output")
+	pf := root.PersistentFlags()
+	pf.StringVar(&flags.BaseURL, "base-url", flags.BaseURL, "Control-plane HTTP, HTTPS, or unix:// endpoint")
+	pf.StringVar(&flags.Token, "token", flags.Token, "Bearer token for control-plane authentication")
+	pf.StringVar(&flags.InternalURL, "internal-url", flags.InternalURL, "Local-only Agent Bridge loopback HTTP or unix:// endpoint")
+	pf.StringVar(&flags.InternalToken, "internal-token", flags.InternalToken, "Bearer token for Agent Bridge authentication")
+	pf.StringVar(&flags.DataDir, "data-dir", flags.DataDir, "Local Ello data directory for api.token and config")
+	pf.BoolVar(&flags.JSONMode, "json", flags.JSONMode, "Emit machine-readable JSON output")
+	pf.BoolVar(&flags.TextMode, "text", false, "Emit plain tabular text output")
 
-	root.AddCommand(newVersionCmd(out, errOut, flags))
-	root.AddCommand(newBotCmd(out, errOut, flags))
-	return root
+	root.AddCommand(
+		newVersionCmd(rt),
+		newTokenCmd(rt),
+		newConfigCmd(rt),
+		newDoctorCmd(rt),
+		newDevicesCmd(rt),
+		newMemoryCmd(rt),
+		newAskCmd(rt),
+		newBrowserCmd(rt),
+		newBotCmd(rt),
+		newGitHubCmd(rt),
+		newItemsCmd(rt),
+		newSpaceCmd(rt),
+		newSwarmCmd(rt),
+		newMailCmd(rt),
+		newWorktreeCmd(rt),
+	)
+	return root, rt
 }
 
-func newVersionCmd(out, errOut io.Writer, flags *GlobalFlags) *cobra.Command {
+func newVersionCmd(rt *cliRuntime) *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
 		Short: "Print ello CLI version metadata",
 		RunE: func(_ *cobra.Command, _ []string) error {
-			printer := output.NewPrinter(out, errOut, flags.JSONMode, false)
-			return printer.WriteJSON(map[string]any{
-				"binary":  "ello",
-				"version": Version,
-			})
+			p := rt.printer()
+			if rt.isJSON() {
+				return p.WriteJSON(map[string]any{
+					"binary":  "ello",
+					"version": Version,
+				})
+			}
+			return p.WriteLine("ello " + Version)
 		},
 	}
-}
-
-func newBotCmd(out, errOut io.Writer, flags *GlobalFlags) *cobra.Command {
-	botCmd := &cobra.Command{
-		Use:   "bot",
-		Short: "Manage control-plane Bots",
-	}
-
-	var folderID string
-	var limit int32
-	listCmd := &cobra.Command{
-		Use:   "list",
-		Short: "List Bots from the control-plane API",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			printer := output.NewPrinter(out, errOut, flags.JSONMode, false)
-			tr, err := transport.NewClient(transport.Config{
-				BaseURL: flags.BaseURL,
-				Token:   flags.Token,
-			})
-			if err != nil {
-				_ = printer.WriteError("INVALID_BASE_URL", err.Error(), "Use http://127.0.0.1:<port>, https://<host>, or unix://<path>.")
-				return err
-			}
-			client := api.NewClient(tr)
-			resp, err := client.ListBots(cmd.Context(), &api.ListBotsRequest{
-				FolderId: folderID,
-				Limit:    limit,
-			})
-			if err != nil {
-				var apiErr *transport.APIError
-				if errors.As(err, &apiErr) {
-					_ = printer.WriteError(apiErr.Code, apiErr.Message, "Verify control-plane token and endpoint reachability.")
-					return err
-				}
-				_ = printer.WriteError("REQUEST_FAILED", err.Error(), "Ensure ello-server is running and reachable.")
-				return err
-			}
-			if flags.JSONMode {
-				return printer.WriteJSON(resp)
-			}
-			rows := make([][]string, 0, len(resp.Items))
-			for _, item := range resp.Items {
-				rows = append(rows, []string{item.Id, item.Name, item.Role})
-			}
-			return printer.WriteTable([]string{"ID", "NAME", "ROLE"}, rows)
-		},
-	}
-	listCmd.Flags().StringVar(&folderID, "folder-id", "", "Filter by folder ID")
-	listCmd.Flags().Int32Var(&limit, "limit", 50, "Maximum number of bots to return")
-	botCmd.AddCommand(listCmd)
-	return botCmd
-}
-
-func envOrDefault(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
 }

@@ -235,3 +235,48 @@ func TestClientUnixDomainSocket(t *testing.T) {
 		t.Fatalf("unexpected UDS response: %+v", out)
 	}
 }
+
+func TestNewClientRequireLocalAndHeadersAndBridgeErrors(t *testing.T) {
+	if _, err := NewClient(Config{BaseURL: "https://ello.example.com", Token: "tok", RequireLocal: true}); err == nil {
+		t.Fatal("expected RequireLocal to reject remote HTTPS endpoint")
+	}
+	if _, err := NewClient(Config{BaseURL: "http://10.0.0.5:18421", Token: "tok", RequireLocal: true}); err == nil {
+		t.Fatal("expected RequireLocal to reject non-loopback LAN endpoint")
+	}
+	if !IsLocalEndpoint("http://127.0.0.1:18421") || !IsLocalEndpoint("http://[::1]:18421") || !IsLocalEndpoint("unix:///tmp/a.sock") {
+		t.Fatal("expected loopback and unix URLs to be recognized as local endpoints")
+	}
+	if IsLocalEndpoint("https://ello.example.com") {
+		t.Fatal("expected remote HTTPS URL not to be local")
+	}
+
+	var gotRunID, gotBotID string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRunID = r.Header.Get("X-Ello-Run-Id")
+		gotBotID = r.Header.Get("X-Ello-Bot-Id")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"ok":false,"error_code":"STALE_DISPATCH","message":"dispatch superseded","details":{"attempt":2}}`))
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(Config{
+		BaseURL:      srv.URL,
+		Token:        "run-tok",
+		RequireLocal: true,
+		Headers: map[string]string{
+			"X-Ello-Run-Id": "run_1",
+			"X-Ello-Bot-Id": "bot_1",
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	err = c.DoJSON(context.Background(), http.MethodPost, "/internal/v1/swarm/complete", nil, map[string]string{"task_id": "t1"}, nil)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != "STALE_DISPATCH" || apiErr.StatusCode != http.StatusConflict {
+		t.Fatalf("expected STALE_DISPATCH APIError, got %v", err)
+	}
+	if gotRunID != "run_1" || gotBotID != "bot_1" {
+		t.Fatalf("missing scope headers: run=%q bot=%q", gotRunID, gotBotID)
+	}
+}
