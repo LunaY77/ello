@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -426,6 +427,35 @@ func TestAppOutboxSingleBroadcastAndSeqAlignment(t *testing.T) {
 	}
 }
 
+func installOfflineGHStub(t *testing.T, root string) {
+	t.Helper()
+	stubDir := filepath.Join(root, "gh-stub-bin")
+	if err := os.MkdirAll(stubDir, 0o700); err != nil {
+		t.Fatalf("mkdir gh stub dir: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		stubPath := filepath.Join(stubDir, "gh.cmd")
+		if err := os.WriteFile(stubPath, []byte("@echo off\r\necho not logged in >&2\r\nexit /b 1\r\n"), 0o600); err != nil {
+			t.Fatalf("write gh.cmd stub: %v", err)
+		}
+	} else {
+		stubPath := filepath.Join(stubDir, "gh")
+		if err := os.WriteFile(stubPath, []byte("#!/bin/sh\necho 'not logged in' >&2\nexit 1\n"), 0o755); err != nil {
+			t.Fatalf("write gh stub: %v", err)
+		}
+	}
+	emptyGHConfig := filepath.Join(root, "empty-gh-config")
+	if err := os.MkdirAll(emptyGHConfig, 0o700); err != nil {
+		t.Fatalf("mkdir empty gh config: %v", err)
+	}
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_ENTERPRISE_TOKEN", "")
+	t.Setenv("GITHUB_ENTERPRISE_TOKEN", "")
+	t.Setenv("GH_CONFIG_DIR", emptyGHConfig)
+	t.Setenv("PATH", stubDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 // TestFullRuntimeAssembly199PublicAnd36InternalRoutes verifies that app.New
 // mounts all 199 public OpenAPI routes + WebSocket gateways (with zero
 // /internal/ leakage) and all 36 internal Agent Bridge routes, enforces static
@@ -437,6 +467,7 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
 	t.Setenv("USERPROFILE", tmp)
+	installOfflineGHStub(t, tmp)
 
 	cfg := DefaultConfig()
 	cfg.Server.Addr = "127.0.0.1:0"
@@ -454,6 +485,25 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("app.New: %v", err)
 	}
+	var (
+		stopOnce    sync.Once
+		serveCancel context.CancelFunc
+		serveDone   chan error
+		serveErr    error
+	)
+	stopRuntime := func() error {
+		stopOnce.Do(func() {
+			if serveCancel != nil {
+				serveCancel()
+			}
+			if serveDone != nil {
+				serveErr = <-serveDone
+			}
+			_ = rt.Shutdown(context.Background())
+		})
+		return serveErr
+	}
+	defer func() { _ = stopRuntime() }()
 
 	// 1. Verify all 199 public OpenAPI routes and 36 internal routes mounted cleanly.
 	openapiRaw, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "openapi.json"))
@@ -506,7 +556,8 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 	}
 
 	runCtx, cancelRun := context.WithCancel(ctx)
-	serveDone := make(chan error, 1)
+	serveCancel = cancelRun
+	serveDone = make(chan error, 1)
 	go func() { serveDone <- rt.Serve(runCtx) }()
 
 	for range 50 {
@@ -636,20 +687,27 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 	for _, ep := range [][2]string{
 		{http.MethodPost, "/internal/v1/mail/inbox"},
 		{http.MethodPost, "/internal/v1/browser/tabs"},
-		{http.MethodGet, "/internal/v1/github/status"},
 	} {
 		st, _ = doReq(ep[0], rt.InternalURL+ep[1], "", []byte(`{}`), nil)
 		if st != http.StatusUnauthorized {
 			t.Fatalf("unauthenticated %s %s = %d, want 401", ep[0], ep[1], st)
 		}
-		var body []byte
-		if ep[0] == http.MethodPost {
-			body = []byte(`{}`)
-		}
-		st, raw = doReq(ep[0], rt.InternalURL+ep[1], runTok, body, nil)
+		st, raw = doReq(ep[0], rt.InternalURL+ep[1], runTok, []byte(`{}`), nil)
 		if st != http.StatusOK {
 			t.Fatalf("authenticated %s %s = %d %s, want 200", ep[0], ep[1], st, string(raw))
 		}
+	}
+
+	// Internal GitHub bridge route must reject missing Run Token at middleware
+	// and deterministically return 401 GITHUB_AUTH_ERROR when authenticated with
+	// an isolated empty GH_CONFIG_DIR (zero host gh login or network dependency).
+	st, raw = doReq(http.MethodGet, rt.InternalURL+"/internal/v1/github/status", "", nil, nil)
+	if st != http.StatusUnauthorized || strings.Contains(string(raw), "GITHUB_AUTH_ERROR") {
+		t.Fatalf("unauthenticated GET /internal/v1/github/status = %d %s, want middleware 401", st, string(raw))
+	}
+	st, raw = doReq(http.MethodGet, rt.InternalURL+"/internal/v1/github/status", runTok, nil, nil)
+	if st != http.StatusUnauthorized || !strings.Contains(string(raw), "GITHUB_AUTH_ERROR") {
+		t.Fatalf("authenticated offline GET /internal/v1/github/status = %d %s, want 401 GITHUB_AUTH_ERROR", st, string(raw))
 	}
 
 	// Forged swarm_id header must fail with 403 SWARM_SCOPE_FORBIDDEN.
@@ -661,9 +719,8 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 	}
 
 	// 7. Verify clean graceful Shutdown leaves no background scheduler goroutine leak.
-	cancelRun()
-	if serveErr := <-serveDone; serveErr != nil {
-		t.Fatalf("rt.Serve shutdown error: %v", serveErr)
+	if err := stopRuntime(); err != nil {
+		t.Fatalf("rt.Serve shutdown error: %v", err)
 	}
 	if err := rt.Shutdown(ctx); err != nil {
 		t.Fatalf("idempotent rt.Shutdown error: %v", err)

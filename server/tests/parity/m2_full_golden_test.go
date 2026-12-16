@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -40,12 +41,82 @@ func normOpenAPIRoute(p string) string {
 	return strings.Join(parts, "/")
 }
 
+func captureHostGoCacheEnv(t *testing.T) map[string]string {
+	t.Helper()
+	out, err := exec.Command("go", "env", "-json", "GOPATH", "GOMODCACHE", "GOCACHE").CombinedOutput()
+	if err != nil {
+		t.Fatalf("capture host go env: %v\n%s", err, string(out))
+	}
+	var parsed map[string]string
+	if uErr := json.Unmarshal(out, &parsed); uErr != nil {
+		t.Fatalf("decode host go env json: %v (%s)", uErr, string(out))
+	}
+	return parsed
+}
+
+func withEnvOverrides(base []string, overrides map[string]string) []string {
+	norm := func(k string) string {
+		if runtime.GOOS == "windows" {
+			return strings.ToUpper(k)
+		}
+		return k
+	}
+	overrideKeys := make(map[string]struct{}, len(overrides))
+	for k := range overrides {
+		overrideKeys[norm(k)] = struct{}{}
+	}
+	out := make([]string, 0, len(base)+len(overrides))
+	for _, kv := range base {
+		eq := strings.IndexByte(kv, '=')
+		if eq > 0 {
+			if _, replaced := overrideKeys[norm(kv[:eq])]; replaced {
+				continue
+			}
+		}
+		out = append(out, kv)
+	}
+	for k, v := range overrides {
+		out = append(out, k+"="+v)
+	}
+	return out
+}
+
+func installOfflineGHStub(t *testing.T, root string) {
+	t.Helper()
+	stubDir := filepath.Join(root, "gh-stub-bin")
+	if err := os.MkdirAll(stubDir, 0o700); err != nil {
+		t.Fatalf("mkdir gh stub dir: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		stubPath := filepath.Join(stubDir, "gh.cmd")
+		if err := os.WriteFile(stubPath, []byte("@echo off\r\necho not logged in >&2\r\nexit /b 1\r\n"), 0o600); err != nil {
+			t.Fatalf("write gh.cmd stub: %v", err)
+		}
+	} else {
+		stubPath := filepath.Join(stubDir, "gh")
+		if err := os.WriteFile(stubPath, []byte("#!/bin/sh\necho 'not logged in' >&2\nexit 1\n"), 0o755); err != nil {
+			t.Fatalf("write gh stub: %v", err)
+		}
+	}
+	emptyGHConfig := filepath.Join(root, "empty-gh-config")
+	if err := os.MkdirAll(emptyGHConfig, 0o700); err != nil {
+		t.Fatalf("mkdir empty gh config: %v", err)
+	}
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_ENTERPRISE_TOKEN", "")
+	t.Setenv("GITHUB_ENTERPRISE_TOKEN", "")
+	t.Setenv("GH_CONFIG_DIR", emptyGHConfig)
+	t.Setenv("PATH", stubDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 func startAssembledTestServer(t *testing.T) (*app.App, string, func()) {
 	t.Helper()
 	ctx := context.Background()
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
 	t.Setenv("USERPROFILE", tmp)
+	installOfflineGHStub(t, tmp)
 
 	cfg := app.DefaultConfig()
 	cfg.Server.Addr = "127.0.0.1:0"
@@ -86,12 +157,15 @@ func startAssembledTestServer(t *testing.T) (*app.App, string, func()) {
 		t.Fatal("assembled ello-server failed to become healthy")
 	}
 
+	var once sync.Once
 	cleanup := func() {
-		cancelRun()
-		if sErr := <-serveDone; sErr != nil {
-			t.Errorf("assembled ello-server Serve error: %v", sErr)
-		}
-		_ = rt.Shutdown(context.Background())
+		once.Do(func() {
+			cancelRun()
+			if sErr := <-serveDone; sErr != nil {
+				t.Errorf("assembled ello-server Serve error: %v", sErr)
+			}
+			_ = rt.Shutdown(context.Background())
+		})
 	}
 	return rt, tmp, cleanup
 }
@@ -345,6 +419,10 @@ func TestAssembledServerWithRealElloCLIBinary(t *testing.T) {
 		t.Fatalf("resolve repo root: %v", err)
 	}
 
+	// Capture host Go caches before startAssembledTestServer redirects HOME/USERPROFILE
+	// to t.TempDir(), preventing read-only module cache downloads inside the temp dir.
+	goCacheEnv := captureHostGoCacheEnv(t)
+
 	rt, tmp, cleanup := startAssembledTestServer(t)
 	defer cleanup()
 
@@ -354,9 +432,15 @@ func TestAssembledServerWithRealElloCLIBinary(t *testing.T) {
 		binName = "ello.exe"
 	}
 	cliBin := filepath.Join(tmp, binName)
+	buildOverrides := map[string]string{"CGO_ENABLED": "0"}
+	for _, key := range []string{"GOPATH", "GOMODCACHE", "GOCACHE"} {
+		if val := strings.TrimSpace(goCacheEnv[key]); val != "" {
+			buildOverrides[key] = val
+		}
+	}
 	buildCmd := exec.CommandContext(ctx, "go", "build", "-o", cliBin, "./cmd/ello")
 	buildCmd.Dir = filepath.Join(repoRoot, "cli")
-	buildCmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	buildCmd.Env = withEnvOverrides(os.Environ(), buildOverrides)
 	if out, bErr := buildCmd.CombinedOutput(); bErr != nil {
 		t.Fatalf("build standalone ello CLI: %v\n%s", bErr, string(out))
 	}
@@ -382,7 +466,7 @@ func TestAssembledServerWithRealElloCLIBinary(t *testing.T) {
 		t.Fatalf("issue run token: %v", err)
 	}
 
-	runCLI := func(args ...string) []byte {
+	runCLIRaw := func(args ...string) ([]byte, error) {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, cliBin, args...)
 		cmd.Env = append(os.Environ(),
@@ -392,7 +476,12 @@ func TestAssembledServerWithRealElloCLIBinary(t *testing.T) {
 			"ELLO_RUN_TOKEN="+runTok,
 			"ELLO_DATA_DIR="+tmp,
 		)
-		out, cErr := cmd.CombinedOutput()
+		return cmd.CombinedOutput()
+	}
+
+	runCLI := func(args ...string) []byte {
+		t.Helper()
+		out, cErr := runCLIRaw(args...)
 		if cErr != nil {
 			t.Fatalf("ello %v failed: %v\noutput: %s", args, cErr, string(out))
 		}
@@ -435,9 +524,18 @@ func TestAssembledServerWithRealElloCLIBinary(t *testing.T) {
 		t.Fatalf("unexpected browser tabs output: %s", string(browserOut))
 	}
 
-	// 5. Internal GitHub bridge: ello github status
-	ghOut := runCLI("github", "status", "--json")
-	if !strings.Contains(string(ghOut), `"host"`) {
-		t.Fatalf("unexpected github status output: %s", string(ghOut))
+	// 5. Internal GitHub bridge: ello github status under isolated offline gh config
+	// must route end-to-end through the internal bridge and deterministically return
+	// structured JSON error code GITHUB_AUTH_ERROR without host gh login or network.
+	ghOut, ghErr := runCLIRaw("github", "status", "--json")
+	if ghErr == nil {
+		t.Fatalf("expected non-zero exit for isolated unauthenticated ello github status, got output: %s", string(ghOut))
+	}
+	var ghErrEnv struct {
+		OK        bool   `json:"ok"`
+		ErrorCode string `json:"error_code"`
+	}
+	if uErr := json.Unmarshal(bytes.TrimSpace(ghOut), &ghErrEnv); uErr != nil || ghErrEnv.OK || ghErrEnv.ErrorCode != "GITHUB_AUTH_ERROR" {
+		t.Fatalf("unexpected isolated ello github status error payload: err=%v output=%s", uErr, string(ghOut))
 	}
 }
