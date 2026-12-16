@@ -2,9 +2,11 @@ package permission
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -131,6 +133,18 @@ func TestPermissionEngineEnforceHardBlocksL3With403(t *testing.T) {
 			tool: "bash",
 			args: NewCommandInput(`powershell.exe -NoProfile -Command "op.exe item get prod"`),
 		},
+		{
+			name: "l3_json_null_command_fallback_cmd",
+			tool: "bash",
+			args: ToolInputFromJSON(json.RawMessage(`{"command": null, "cmd": "op item get secret"}`)),
+		},
+		{
+			name: "l3_json_null_element_in_paths_slice",
+			tool: "read_file",
+			args: ToolInputFromAny(map[string]any{
+				"paths": []any{nil, filepath.Join(elloHome, "ello.db")},
+			}),
+		},
 	}
 
 	for _, tc := range cases {
@@ -148,4 +162,97 @@ func TestPermissionEngineEnforceHardBlocksL3With403(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestToolInputRejectsJSONNullAndNonStrings(t *testing.T) {
+	t.Run("ExtractCommandText skips null and non-string command keys", func(t *testing.T) {
+		cases := []struct {
+			name string
+			raw  string
+			want string
+		}{
+			{
+				name: "null command falls through to cmd",
+				raw:  `{"command": null, "cmd": "op item get secret"}`,
+				want: "op item get secret",
+			},
+			{
+				name: "padded null and number fall through to script",
+				raw:  `{"command":  null , "cmd": 123, "script": "echo ok"}`,
+				want: "echo ok",
+			},
+			{
+				name: "object command falls through to CommandLine",
+				raw:  `{"command": {"nested": true}, "CommandLine": "git status"}`,
+				want: "git status",
+			},
+			{
+				name: "all null returns empty",
+				raw:  `{"command": null, "cmd": null}`,
+				want: "",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				ti := ToolInputFromJSON(json.RawMessage(tc.raw))
+				if got := ExtractCommandText(ti); got != tc.want {
+					t.Fatalf("ExtractCommandText(%s) = %q, want %q", tc.raw, got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("StringField rejects null and non-string tokens", func(t *testing.T) {
+		ti := ToolInputFromJSON(json.RawMessage(`{
+			"null_val": null,
+			"padded_null":   null  ,
+			"num_val": 42,
+			"bool_val": true,
+			"obj_val": {"a": 1},
+			"arr_val": ["x"],
+			"str_val": "hello",
+			"empty_str": ""
+		}`))
+		for _, key := range []string{"null_val", "padded_null", "num_val", "bool_val", "obj_val", "arr_val", "missing"} {
+			if got, ok := ti.StringField(key); ok || got != "" {
+				t.Fatalf("StringField(%q) = (%q, %v), want (\"\", false)", key, got, ok)
+			}
+		}
+		if got, ok := ti.StringField("str_val"); !ok || got != "hello" {
+			t.Fatalf("StringField(str_val) = (%q, %v), want (\"hello\", true)", got, ok)
+		}
+		if got, ok := ti.StringField("empty_str"); !ok || got != "" {
+			t.Fatalf("StringField(empty_str) = (%q, %v), want (\"\", true)", got, ok)
+		}
+	})
+
+	t.Run("StringSliceField skips null and non-string elements", func(t *testing.T) {
+		ti := ToolInputFromJSON(json.RawMessage(`{
+			"paths": [null, "/etc/passwd", 123, {"a": 1}, true, "/tmp/demo"],
+			"null_array": null,
+			"not_array": "single"
+		}`))
+		want := []string{"/etc/passwd", "/tmp/demo"}
+		if got := ti.StringSliceField("paths"); !slices.Equal(got, want) {
+			t.Fatalf("StringSliceField(paths) = %#v, want %#v", got, want)
+		}
+		if got := ti.StringSliceField("null_array"); got != nil {
+			t.Fatalf("StringSliceField(null_array) = %#v, want nil", got)
+		}
+		if got := ti.StringSliceField("not_array"); got != nil {
+			t.Fatalf("StringSliceField(not_array) = %#v, want nil", got)
+		}
+	})
+
+	t.Run("ToolInputFromJSON and ToolInputFromAny reject non-object payloads", func(t *testing.T) {
+		for _, raw := range []string{"", "null", "  null  ", "[]", `"str"`, "123"} {
+			if ti := ToolInputFromJSON(json.RawMessage(raw)); len(ti.Fields) != 0 {
+				t.Fatalf("ToolInputFromJSON(%q) = %+v, want empty", raw, ti)
+			}
+		}
+		var nilPtr *ToolInput
+		if ti := ToolInputFromAny(nilPtr); len(ti.Fields) != 0 {
+			t.Fatalf("ToolInputFromAny(nilPtr) = %+v, want empty", ti)
+		}
+	})
 }

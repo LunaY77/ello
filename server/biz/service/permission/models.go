@@ -4,8 +4,8 @@
 package permission
 
 import (
+	"bytes"
 	"encoding/json"
-	"strings"
 
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -230,14 +230,15 @@ func NewPathInput(paths ...string) ToolInput {
 	return ToolInput{Paths: append([]string(nil), paths...)}
 }
 
-// ToolInputFromJSON decodes a raw JSON object into a ToolInput.
+// ToolInputFromJSON decodes a raw JSON object into a ToolInput. Non-object
+// inputs (including JSON null, arrays, and primitives) yield an empty ToolInput.
 func ToolInputFromJSON(raw json.RawMessage) ToolInput {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return ToolInput{}
 	}
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
+	if err := json.Unmarshal(trimmed, &fields); err != nil {
 		return ToolInput{}
 	}
 	return ToolInput{Fields: fields}
@@ -252,7 +253,10 @@ func ToolInputFromAny(raw any) ToolInput {
 	if ti, ok := raw.(ToolInput); ok {
 		return ti
 	}
-	if tip, ok := raw.(*ToolInput); ok && tip != nil {
+	if tip, ok := raw.(*ToolInput); ok {
+		if tip == nil {
+			return ToolInput{}
+		}
 		return *tip
 	}
 	encoded, err := json.Marshal(raw)
@@ -263,38 +267,54 @@ func ToolInputFromAny(raw any) ToolInput {
 }
 
 // StringField extracts a JSON string field by key from input.Fields.
+// Non-string JSON tokens (including JSON null, which encoding/json otherwise
+// silently decodes into "") return ("", false).
 func (t ToolInput) StringField(key string) (string, bool) {
 	if len(t.Fields) == 0 {
 		return "", false
 	}
 	raw, ok := t.Fields[key]
-	if !ok || len(raw) == 0 {
+	if !ok {
+		return "", false
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '"' {
 		return "", false
 	}
 	var s string
-	if err := json.Unmarshal(raw, &s); err != nil {
+	if err := json.Unmarshal(trimmed, &s); err != nil {
 		return "", false
 	}
 	return s, true
 }
 
-// StringSliceField extracts all string elements from a JSON array field by key.
+// StringSliceField extracts all JSON string elements from a JSON array field by key.
+// Non-array values (including JSON null) return nil, and non-string array
+// elements (including JSON null) are skipped rather than decoded as "".
 func (t ToolInput) StringSliceField(key string) []string {
 	if len(t.Fields) == 0 {
 		return nil
 	}
 	raw, ok := t.Fields[key]
-	if !ok || len(raw) == 0 {
+	if !ok {
+		return nil
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
 		return nil
 	}
 	var items []json.RawMessage
-	if err := json.Unmarshal(raw, &items); err != nil {
+	if err := json.Unmarshal(trimmed, &items); err != nil {
 		return nil
 	}
 	out := make([]string, 0, len(items))
 	for _, item := range items {
+		itemTrimmed := bytes.TrimSpace(item)
+		if len(itemTrimmed) == 0 || itemTrimmed[0] != '"' {
+			continue
+		}
 		var s string
-		if err := json.Unmarshal(item, &s); err == nil {
+		if err := json.Unmarshal(itemTrimmed, &s); err == nil {
 			out = append(out, s)
 		}
 	}

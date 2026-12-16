@@ -516,3 +516,41 @@ func TestCodexJSONRPCNullIDNotificationAndGuardedVersionProber(t *testing.T) {
 		t.Fatalf("expected null-id notification routed cleanly, got out=%+v err=%v", out, err)
 	}
 }
+
+func TestPermissionApprovalBridgeBlocksL3WhenCommandIsJSONNull(t *testing.T) {
+	interactiveCalled := false
+	bridge := &harness.PermissionApprovalBridge{
+		Engine: permission.NewEngine(nil, nil),
+		Policy: permission.Policy{
+			DefaultMode:     permission.ModeFullAccess,
+			AllowFullAccess: true,
+			AllowedRoots:    []string{t.TempDir()},
+			ElloHome:        t.TempDir(),
+		},
+		InteractiveApprover: func(_ context.Context, _ harness.ApprovalRequest) (harness.ApprovalDecision, error) {
+			interactiveCalled = true
+			return harness.ApprovalDecision{Approved: true}, nil
+		},
+	}
+
+	decision, err := bridge.Decide(context.Background(), harness.ApprovalRequest{
+		ToolName:       "bash",
+		PermissionMode: permission.ModeFullAccess,
+		Arguments: map[string]any{
+			"command": nil,
+			"cmd":     "op item get secret",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Decide returned unexpected error: %v", err)
+	}
+	if decision.Approved {
+		t.Fatalf("expected L3 hard block on null command + cmd payload, got approved decision=%+v", decision)
+	}
+	if interactiveCalled {
+		t.Fatalf("expected L3 hard block without calling InteractiveApprover, got decision=%+v", decision)
+	}
+	if decision.Reason == "" {
+		t.Fatalf("expected non-empty L3 block reason, got %+v", decision)
+	}
+}

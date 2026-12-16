@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 
@@ -184,44 +185,60 @@ func normalizeGHCheckStatus(item ghStatusCheckItem) string {
 	}
 }
 
+// parseGHMergeable normalizes GitHub's boolean or enum mergeable payload into
+// "mergeable", "conflicted", or "unknown". JSON null and empty tokens explicitly
+// map to "unknown" rather than decoding into bool false ("conflicted").
 func parseGHMergeable(raw json.RawMessage) string {
-	if len(raw) == 0 {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return "unknown"
 	}
-	var b bool
-	if err := json.Unmarshal(raw, &b); err == nil {
-		if b {
-			return "mergeable"
-		}
-		return "conflicted"
-	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		switch strings.ToUpper(strings.TrimSpace(s)) {
-		case "MERGEABLE":
-			return "mergeable"
-		case "CONFLICTING", "DIRTY":
+	switch trimmed[0] {
+	case 't', 'f':
+		var b bool
+		if err := json.Unmarshal(trimmed, &b); err == nil {
+			if b {
+				return "mergeable"
+			}
 			return "conflicted"
+		}
+	case '"':
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err == nil {
+			switch strings.ToUpper(strings.TrimSpace(s)) {
+			case "MERGEABLE":
+				return "mergeable"
+			case "CONFLICTING", "DIRTY":
+				return "conflicted"
+			}
 		}
 	}
 	return "unknown"
 }
 
+// parseGHUnresolvedThreads extracts the count of unresolved review threads from
+// GitHub's GraphQL connection, flat node array, or numeric count payloads.
 func parseGHUnresolvedThreads(raw json.RawMessage) int32 {
-	if len(raw) == 0 {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return 0
 	}
-	var countFloat float64
-	if err := json.Unmarshal(raw, &countFloat); err == nil && countFloat > 0 {
-		return int32(countFloat)
-	}
-	var nodes []ghReviewThreadNode
-	if err := json.Unmarshal(raw, &nodes); err == nil {
-		return countUnresolvedThreadNodes(nodes)
-	}
-	var conn ghReviewThreadConnection
-	if err := json.Unmarshal(raw, &conn); err == nil {
-		return countUnresolvedThreadNodes(conn.Nodes)
+	switch trimmed[0] {
+	case '[':
+		var nodes []ghReviewThreadNode
+		if err := json.Unmarshal(trimmed, &nodes); err == nil {
+			return countUnresolvedThreadNodes(nodes)
+		}
+	case '{':
+		var conn ghReviewThreadConnection
+		if err := json.Unmarshal(trimmed, &conn); err == nil {
+			return countUnresolvedThreadNodes(conn.Nodes)
+		}
+	default:
+		var countFloat float64
+		if err := json.Unmarshal(trimmed, &countFloat); err == nil && countFloat > 0 {
+			return int32(countFloat)
+		}
 	}
 	return 0
 }
