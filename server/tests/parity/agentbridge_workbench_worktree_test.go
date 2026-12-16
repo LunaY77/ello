@@ -13,10 +13,11 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/common/ut"
 
+	"github.com/LunaY77/ello/server/biz/app"
 	"github.com/LunaY77/ello/server/biz/dal"
-	"github.com/LunaY77/ello/server/biz/dal/adapters"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	bridgehandler "github.com/LunaY77/ello/server/biz/handler/agentbridge"
+	"github.com/LunaY77/ello/server/biz/pack"
 	agentbridgerouter "github.com/LunaY77/ello/server/biz/router/agentbridge"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
@@ -48,6 +49,8 @@ func initBridgeTestGitRepo(t *testing.T, dir string) {
 func TestInternalWorkbenchAndWorktree10RoutesEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
 	db, err := dal.Open(ctx, dal.Options{Path: filepath.Join(tmp, "bridge10.db")})
 	if err != nil {
 		t.Fatalf("dal.Open: %v", err)
@@ -107,10 +110,10 @@ func TestInternalWorkbenchAndWorktree10RoutesEndToEnd(t *testing.T) {
 	wbSvc := wsrt.NewWorkbenchService(wsrt.WorkbenchServiceConfig{DB: db, ElloHome: tmp, Terminals: terms})
 	wtInternal := wsrt.NewInternalWorktreeService(db, wsSvc)
 
-	tokens := adapters.NewRunTokenStore()
+	tokens := app.NewRunTokenStore()
 	runTok, err := tokens.Issue(botsvc.InternalCallerScope{
 		RunID: "run_wb1", SessionID: sid, BotID: b1, ProjectID: &pid,
-	}, adapters.DefaultRunTokenTTL)
+	}, app.DefaultRunTokenTTL)
 	if err != nil {
 		t.Fatalf("Issue token: %v", err)
 	}
@@ -119,10 +122,8 @@ func TestInternalWorkbenchAndWorktree10RoutesEndToEnd(t *testing.T) {
 		bridgehandler.WithWorkbench(wbSvc),
 		bridgehandler.WithWorktree(wtInternal),
 	)
-	bridgehandler.ConfigureDefault(h)
-	agentbridgerouter.ConfigureMiddleware(agentbridgerouter.MiddlewareConfig{RunTokens: tokens})
-	srv := server.New()
-	agentbridgerouter.Register(srv)
+	srv := server.New(server.WithCustomBinder(pack.NewStrictBinder()))
+	agentbridgerouter.RegisterProtected(srv, h, agentbridgerouter.MiddlewareConfig{RunTokens: tokens})
 
 	doReq := func(method, path, tok string, extraHeaders map[string]string, body any) *ut.ResponseRecorder {
 		var bodyOpt *ut.Body

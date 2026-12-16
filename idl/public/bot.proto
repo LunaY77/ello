@@ -231,9 +231,9 @@ message BotPage {
 // ListBotsRequest defines filtering and keyset pagination for GET /v1/bots.
 message ListBotsRequest {
   bool include_archived = 1 [(api.query) = "include_archived"];
-  bool include_paused = 2 [(api.query) = "include_paused"];
+  optional bool include_paused = 2 [(api.query) = "include_paused"];
   string cursor = 3 [(api.query) = "cursor"];
-  int32 limit = 4 [(api.query) = "limit"];
+  optional int32 limit = 4 [(api.query) = "limit"];
   string folder_id = 5 [(api.query) = "folder_id"];
 }
 
@@ -307,7 +307,7 @@ message DeleteBotRequest {
   string mode = 2 [(api.query) = "mode"];
   string reassign_to_bot_id = 3 [(api.query) = "reassign_to_bot_id"];
   bool allow_orphan_archive = 4 [(api.query) = "allow_orphan_archive"];
-  int64 expected_revision = 5 [(api.query) = "expected_revision"];
+  optional int64 expected_revision = 5 [(api.query) = "expected_revision"];
 }
 
 // DeleteBotResult summarizes soft archival, hard reassignment, or orphan archival.
@@ -554,8 +554,8 @@ message MemoryStats {
 message ListBotMemoryRequest {
   string bot_id = 1 [(api.path) = "bot_id"];
   string cursor = 2 [(api.query) = "cursor"];
-  int32 limit = 3 [(api.query) = "limit"];
-  bool include_manual = 4 [(api.query) = "include_manual"];
+  optional int32 limit = 3 [(api.query) = "limit"];
+  optional bool include_manual = 4 [(api.query) = "include_manual"];
 }
 
 // BotMemoryListView is returned by GET /v1/bots/{bot_id}/memory.
@@ -610,7 +610,7 @@ message MemoryTidyTriggerResponse {
 message ListBotTidyRunsRequest {
   string bot_id = 1 [(api.path) = "bot_id"];
   string cursor = 2 [(api.query) = "cursor"];
-  int32 limit = 3 [(api.query) = "limit"];
+  optional int32 limit = 3 [(api.query) = "limit"];
 }
 
 // MemoryTidyRunPage returns a paginated list of MemoryTidyRunView rows.
@@ -657,8 +657,8 @@ message UndoTidyResult {
 message ListProjectMemoryRequest {
   string project_id = 1 [(api.path) = "project_id"];
   string cursor = 2 [(api.query) = "cursor"];
-  int32 limit = 3 [(api.query) = "limit"];
-  bool include_manual = 4 [(api.query) = "include_manual"];
+  optional int32 limit = 3 [(api.query) = "limit"];
+  optional bool include_manual = 4 [(api.query) = "include_manual"];
 }
 
 // ProjectMemoryListView is returned by GET /v1/projects/{project_id}/memory.
@@ -832,7 +832,7 @@ message ListWorkItemsRequest {
   bool root_only = 6 [(api.query) = "root_only"];
   string q = 7 [(api.query) = "q"];
   string cursor = 8 [(api.query) = "cursor"];
-  int32 limit = 9 [(api.query) = "limit"];
+  optional int32 limit = 9 [(api.query) = "limit"];
 }
 
 // WorkItemListResponse returns keyset-paginated work items.
@@ -894,7 +894,7 @@ message DeleteWorkItemRequest {
 message ListWorkItemCommentsRequest {
   string item_id = 1 [(api.path) = "item_id"];
   string cursor = 2 [(api.query) = "cursor"];
-  int32 limit = 3 [(api.query) = "limit"];
+  optional int32 limit = 3 [(api.query) = "limit"];
 }
 
 // WorkItemCommentListResponse returns keyset-paginated comments.
@@ -981,7 +981,7 @@ message ListInboxItemsRequest {
   string bot_id = 3 [(api.query) = "bot_id"];
   string session_id = 4 [(api.query) = "session_id"];
   string cursor = 5 [(api.query) = "cursor"];
-  int32 limit = 6 [(api.query) = "limit"];
+  optional int32 limit = 6 [(api.query) = "limit"];
 }
 
 // InboxListResponse returns keyset-paginated Inbox items.

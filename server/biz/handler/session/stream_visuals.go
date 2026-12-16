@@ -10,7 +10,8 @@ import (
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 	"github.com/cloudwego/hertz/pkg/protocol/sse"
 
-	"github.com/LunaY77/ello/server/biz/mw"
+	sessionmodel "github.com/LunaY77/ello/server/biz/model/public/session"
+	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -29,29 +30,30 @@ var safeRasterVisualMIMEs = map[string]struct{}{
 	"image/avif":   {},
 }
 
-// StreamSession handles GET /v1/sessions/:sid/stream (HTTP-147, RT-SSE-S-001..021).
+// StreamSession handles GET /v1/sessions/:sid/stream.
 // It validates session existence, subscribes to session.EventBus via native
 // Hertz pkg/protocol/sse with bounded 512-frame Last-Event-ID replay,
 // resync_required notices, 15s ": ping\n\n" heartbeats, and guaranteed zero-leak
 // cleanup on disconnect or server shutdown.
 func (h *Handler) StreamSession(ctx context.Context, c *app.RequestContext) {
-	svc, ok := h.requireService(c)
-	if !ok {
+	var req sessionmodel.StreamSessionRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	sid := c.Param("sid")
-	if _, err := svc.GetSession(ctx, sid); err != nil {
-		mw.WriteError(c, err)
+	sid := req.GetSid()
+	if _, err := h.svc.GetSession(ctx, sid); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	if svc.Bus() == nil {
-		mw.WriteError(c, errno.ServiceUnavailable.WithMessage("Session event bus is not configured."))
+	if h.svc.Bus() == nil {
+		pack.Error(c, errno.ServiceUnavailable.WithMessage("Session event bus is not configured."))
 		return
 	}
 
 	cursor := string(c.Request.Header.Peek("Last-Event-ID"))
 	if cursor == "" {
-		cursor = string(c.QueryArgs().Peek("last_event_id"))
+		cursor = req.GetLastEventId()
 	}
 
 	c.Response.Header.Set("Content-Type", "text/event-stream; charset=utf-8")
@@ -71,7 +73,7 @@ func (h *Handler) StreamSession(ctx context.Context, c *app.RequestContext) {
 		defer close(workerDone)
 		defer cancel()
 		defer h.unregisterStream(streamID)
-		_ = svc.StreamSession(streamCtx, sid, cursor, func(rawFrame string) error {
+		_ = h.svc.StreamSession(streamCtx, sid, cursor, func(rawFrame string) error {
 			return writeSessionSSEFrame(writer, rawFrame)
 		})
 	})
@@ -102,43 +104,45 @@ func writeSessionSSEFrame(writer *sse.Writer, rawFrame string) error {
 	return writer.WriteEvent(id, eventType, []byte(strings.Join(dataLines, "\n")))
 }
 
-// GetSessionVisual handles GET /v1/sessions/:sid/visuals/:filename (HTTP-148).
+// GetSessionVisual handles GET /v1/sessions/:sid/visuals/:filename.
 func (h *Handler) GetSessionVisual(ctx context.Context, c *app.RequestContext) {
-	svc, ok := h.requireService(c)
-	if !ok {
+	var req sessionmodel.GetSessionVisualRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	resp, err := svc.GetSessionVisual(ctx, c.Param("sid"), c.Param("filename"))
+	resp, err := h.svc.GetSessionVisual(ctx, req.GetSid(), req.GetFilename())
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
 	c.Response.Header.Set("X-Content-Type-Options", "nosniff")
 	c.Response.Header.Set("Cache-Control", "private, no-store")
 	c.Response.Header.Set("Content-Security-Policy", visualSandboxCSP)
-	writeJSON(c, consts.StatusOK, resp)
+	pack.OK(c, resp)
 }
 
-// GetSessionVisualImage handles GET /v1/sessions/:sid/visuals/image (HTTP-149).
+// GetSessionVisualImage handles GET /v1/sessions/:sid/visuals/image.
 // It enforces magic-byte raster MIME allowlisting (strictly forbidding
 // image/svg+xml and HTML inline rendering) plus nosniff, no-store, and CSP sandbox.
 func (h *Handler) GetSessionVisualImage(ctx context.Context, c *app.RequestContext) {
-	svc, ok := h.requireService(c)
-	if !ok {
+	var req sessionmodel.GetSessionVisualImageRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	rawPath := string(c.QueryArgs().Peek("path"))
+	rawPath := req.GetPath()
 	if strings.TrimSpace(rawPath) == "" || len(rawPath) > 2048 {
-		mw.WriteError(c, errno.VisualInvalidRequest.WithMessage("path query parameter must be between 1 and 2048 characters."))
+		pack.Error(c, errno.VisualInvalidRequest.WithMessage("path query parameter must be between 1 and 2048 characters."))
 		return
 	}
-	img, err := svc.GetSessionVisualImage(ctx, c.Param("sid"), rawPath)
+	img, err := h.svc.GetSessionVisualImage(ctx, req.GetSid(), rawPath)
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
 	if _, allowed := safeRasterVisualMIMEs[strings.ToLower(strings.TrimSpace(img.MediaType))]; !allowed {
-		mw.WriteError(c, errno.VisualUnsupportedMedia.WithMessage("Unsupported or unsafe visual image media type."))
+		pack.Error(c, errno.VisualUnsupportedMedia.WithMessage("Unsupported or unsafe visual image media type."))
 		return
 	}
 	etag := img.Revision

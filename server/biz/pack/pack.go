@@ -51,6 +51,12 @@ type FieldSet map[string]json.RawMessage
 // Has reports whether key was explicitly present in the request JSON object.
 func (f FieldSet) Has(key string) bool { _, ok := f[key]; return ok }
 
+// IsNull reports whether key was explicitly set to JSON null in the request object.
+func (f FieldSet) IsNull(key string) bool {
+	raw, ok := f[key]
+	return ok && bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
 type strictBinder struct{ binding.Binder }
 
 // NewStrictBinder returns a Hertz binder enforcing strict JSON body decoding.

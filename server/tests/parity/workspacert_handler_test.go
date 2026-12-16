@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/cloudwego/hertz/pkg/app/server"
@@ -178,6 +179,13 @@ func TestWorkspaceRuntime21PublicRoutesEndToEnd(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &fileRes)
 	if rec = performWSRT(env.engine, http.MethodGet, "/v1/worktrees/"+env.worktreeID+"/files/content?path=sub/dir/note.txt", nil); rec.Code != http.StatusOK {
 		t.Fatalf("GET files/content = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec = performWSRT(env.engine, http.MethodPut, "/v1/worktrees/"+env.worktreeID+"/files/content", map[string]any{
+		"path":          "sub/dir/note.txt",
+		"content":       nil,
+		"expected_etag": fileRes.ETag,
+	}); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "VALIDATION_ERROR") {
+		t.Fatalf("PUT files/content with content=null = %d %s, want 422 VALIDATION_ERROR", rec.Code, rec.Body.String())
 	}
 	if rec = performWSRT(env.engine, http.MethodPut, "/v1/worktrees/"+env.worktreeID+"/files/content", map[string]any{
 		"path":          "sub/dir/note.txt",

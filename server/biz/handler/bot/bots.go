@@ -2,265 +2,202 @@ package bot
 
 import (
 	"context"
-	"net/http"
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/cloudwego/hertz/pkg/protocol/consts"
 
-	"github.com/LunaY77/ello/server/biz/mw"
+	botmodel "github.com/LunaY77/ello/server/biz/model/public/bot"
+	"github.com/LunaY77/ello/server/biz/pack"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-type botCreateBody struct {
-	Name                  string         `json:"name"`
-	Role                  string         `json:"role"`
-	Icon                  string         `json:"icon"`
-	Color                 string         `json:"color"`
-	AvatarRef             *string        `json:"avatar_ref"`
-	Enabled               *bool          `json:"enabled"`
-	Paused                *bool          `json:"paused"`
-	Muted                 *bool          `json:"muted"`
-	DefaultHarnessID      string         `json:"default_harness_id"`
-	DefaultModel          *string        `json:"default_model"`
-	FallbackModel         *string        `json:"fallback_model"`
-	DefaultEffort         string         `json:"default_effort"`
-	DefaultFast           bool           `json:"default_fast"`
-	DefaultPermissionMode string         `json:"default_permission_mode"`
-	ComputerTarget        string         `json:"computer_target"`
-	WhoCanAsk             string         `json:"who_can_ask"`
-	ToolsConfig           map[string]any `json:"tools_config"`
-	AllowedSkills         []string       `json:"allowed_skills"`
-	PatrolConfig          map[string]any `json:"patrol_config"`
-	MemTidyConfig         map[string]any `json:"mem_tidy_config"`
-	NotifyPrefs           map[string]any `json:"notify_prefs"`
-	ProjectIDs            []string       `json:"project_ids"`
-	FolderID              *string        `json:"folder_id"`
-	FolderPosition        int64          `json:"folder_position"`
-	InitialSoul           *string        `json:"initial_soul"`
-}
-
-type botUpdateBody struct {
-	ExpectedRevision      int64          `json:"expected_revision"`
-	Name                  *string        `json:"name"`
-	Role                  *string        `json:"role"`
-	Icon                  *string        `json:"icon"`
-	Color                 *string        `json:"color"`
-	AvatarRef             *string        `json:"avatar_ref"`
-	Enabled               *bool          `json:"enabled"`
-	Paused                *bool          `json:"paused"`
-	Muted                 *bool          `json:"muted"`
-	DefaultHarnessID      *string        `json:"default_harness_id"`
-	DefaultModel          *string        `json:"default_model"`
-	FallbackModel         *string        `json:"fallback_model"`
-	DefaultEffort         *string        `json:"default_effort"`
-	DefaultFast           *bool          `json:"default_fast"`
-	DefaultPermissionMode *string        `json:"default_permission_mode"`
-	ComputerTarget        *string        `json:"computer_target"`
-	WhoCanAsk             *string        `json:"who_can_ask"`
-	ToolsConfig           map[string]any `json:"tools_config"`
-	AllowedSkills         *[]string      `json:"allowed_skills"`
-	PatrolConfig          map[string]any `json:"patrol_config"`
-	MemTidyConfig         map[string]any `json:"mem_tidy_config"`
-	NotifyPrefs           map[string]any `json:"notify_prefs"`
-	ProjectIDs            *[]string      `json:"project_ids"`
-	FolderID              *string        `json:"folder_id"`
-	FolderPosition        *int64         `json:"folder_position"`
-}
-
-// ListBots handles GET /v1/bots (HTTP-009).
+// ListBots handles GET /v1/bots.
 func (h *Handler) ListBots(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.bots != nil, "Bot service") {
+	var req botmodel.ListBotsRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	includeArchived, err := parseBoolQuery(c, "include_archived", false)
+	limit, err := boundedInt("limit", req.Limit, 50, 1, 200)
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	includePaused, err := parseBoolQuery(c, "include_paused", true)
-	if err != nil {
-		mw.WriteError(c, err)
-		return
-	}
-	limit, err := parseIntQuery(c, "limit", 50, 1, 200)
-	if err != nil {
-		mw.WriteError(c, err)
-		return
-	}
+	includePaused := boolOrDefault(req.IncludePaused, true)
 	resp, err := h.bots.List(ctx, botsvc.ListBotsOptions{
-		IncludeArchived: includeArchived,
+		IncludeArchived: req.GetIncludeArchived(),
 		IncludePaused:   &includePaused,
-		FolderID:        optionalQueryString(c, "folder_id"),
-		Cursor:          string(c.QueryArgs().Peek("cursor")),
+		FolderID:        nonEmptyPtr(req.GetFolderId()),
+		Cursor:          req.GetCursor(),
 		Limit:           limit,
 	})
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, resp)
+	pack.OK(c, resp)
 }
 
-// CreateBot handles POST /v1/bots (HTTP-010, HTTP 201 Created).
+// CreateBot handles POST /v1/bots (HTTP 201 Created).
 func (h *Handler) CreateBot(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.bots != nil, "Bot service") {
-		return
-	}
-	var body botCreateBody
-	if _, err := decodeStrictJSON(c.Request.Body(), &body); err != nil {
-		mw.WriteError(c, err)
+	var req botmodel.CreateBotRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
 	resp, err := h.bots.Create(ctx, botsvc.CreateBotInput{
-		Name:                  body.Name,
-		Role:                  body.Role,
-		Icon:                  body.Icon,
-		Color:                 body.Color,
-		AvatarRef:             body.AvatarRef,
-		Enabled:               body.Enabled,
-		Paused:                body.Paused,
-		Muted:                 body.Muted,
-		DefaultHarnessID:      body.DefaultHarnessID,
-		DefaultModel:          body.DefaultModel,
-		FallbackModel:         body.FallbackModel,
-		DefaultEffort:         body.DefaultEffort,
-		DefaultFast:           body.DefaultFast,
-		DefaultPermissionMode: body.DefaultPermissionMode,
-		ComputerTarget:        body.ComputerTarget,
-		WhoCanAsk:             body.WhoCanAsk,
-		ToolsConfig:           body.ToolsConfig,
-		AllowedSkills:         body.AllowedSkills,
-		PatrolConfig:          body.PatrolConfig,
-		MemTidyConfig:         body.MemTidyConfig,
-		NotifyPrefs:           body.NotifyPrefs,
-		ProjectIDs:            body.ProjectIDs,
-		FolderID:              body.FolderID,
-		FolderPosition:        body.FolderPosition,
-		InitialSoul:           body.InitialSoul,
+		Name:                  req.GetName(),
+		Role:                  req.GetRole(),
+		Icon:                  req.GetIcon(),
+		Color:                 req.GetColor(),
+		AvatarRef:             req.AvatarRef,
+		Enabled:               req.Enabled,
+		Paused:                req.Paused,
+		Muted:                 req.Muted,
+		DefaultHarnessID:      req.GetDefaultHarnessId(),
+		DefaultModel:          req.DefaultModel,
+		FallbackModel:         req.FallbackModel,
+		DefaultEffort:         req.GetDefaultEffort(),
+		DefaultFast:           req.GetDefaultFast(),
+		DefaultPermissionMode: req.GetDefaultPermissionMode(),
+		ComputerTarget:        req.GetComputerTarget(),
+		WhoCanAsk:             req.GetWhoCanAsk(),
+		ToolsConfig:           toBotToolsConfig(req.ToolsConfig),
+		AllowedSkills:         req.GetAllowedSkills(),
+		PatrolConfig:          toBotPatrolConfig(req.PatrolConfig),
+		MemTidyConfig:         toBotMemTidyConfig(req.MemTidyConfig),
+		NotifyPrefs:           toBotNotifyPrefs(req.NotifyPrefs),
+		ProjectIDs:            req.GetProjectIds(),
+		FolderID:              req.FolderId,
+		FolderPosition:        req.GetFolderPosition(),
+		InitialSoul:           req.InitialSoul,
 	})
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	writeJSON(c, http.StatusCreated, resp)
+	pack.Created(c, resp)
 }
 
-// GetBot handles GET /v1/bots/:bot_id (HTTP-012).
+// GetBot handles GET /v1/bots/:bot_id.
 func (h *Handler) GetBot(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.bots != nil, "Bot service") {
+	var req botmodel.GetBotRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	resp, err := h.bots.GetDetail(ctx, c.Param("bot_id"))
+	resp, err := h.bots.GetDetail(ctx, req.GetBotId())
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, resp)
+	pack.OK(c, resp)
 }
 
-// UpdateBot handles PATCH /v1/bots/:bot_id (HTTP-013).
+// UpdateBot handles PATCH /v1/bots/:bot_id.
 func (h *Handler) UpdateBot(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.bots != nil, "Bot service") {
-		return
-	}
-	var body botUpdateBody
-	raw, err := decodeStrictJSON(c.Request.Body(), &body)
+	var req botmodel.UpdateBotRequest
+	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	resp, err := h.bots.Update(ctx, c.Param("bot_id"), botsvc.UpdateBotInput{
-		ExpectedRevision:      body.ExpectedRevision,
-		Name:                  body.Name,
-		Role:                  body.Role,
-		Icon:                  body.Icon,
-		Color:                 body.Color,
-		SetAvatarRef:          hasRawField(raw, "avatar_ref"),
-		AvatarRef:             body.AvatarRef,
-		Enabled:               body.Enabled,
-		Paused:                body.Paused,
-		Muted:                 body.Muted,
-		DefaultHarnessID:      body.DefaultHarnessID,
-		SetDefaultModel:       hasRawField(raw, "default_model"),
-		DefaultModel:          body.DefaultModel,
-		SetFallbackModel:      hasRawField(raw, "fallback_model"),
-		FallbackModel:         body.FallbackModel,
-		DefaultEffort:         body.DefaultEffort,
-		DefaultFast:           body.DefaultFast,
-		DefaultPermissionMode: body.DefaultPermissionMode,
-		ComputerTarget:        body.ComputerTarget,
-		WhoCanAsk:             body.WhoCanAsk,
-		ToolsConfig:           body.ToolsConfig,
-		AllowedSkills:         body.AllowedSkills,
-		PatrolConfig:          body.PatrolConfig,
-		MemTidyConfig:         body.MemTidyConfig,
-		NotifyPrefs:           body.NotifyPrefs,
-		ProjectIDs:            body.ProjectIDs,
-		SetFolderID:           hasRawField(raw, "folder_id"),
-		FolderID:              body.FolderID,
-		FolderPosition:        body.FolderPosition,
+	var allowedSkillsPtr *[]string
+	if fields.Has("allowed_skills") && !fields.IsNull("allowed_skills") {
+		skills := req.GetAllowedSkills()
+		if skills == nil {
+			skills = []string{}
+		}
+		allowedSkillsPtr = &skills
+	}
+	var projectIDsPtr *[]string
+	if fields.Has("project_ids") && !fields.IsNull("project_ids") {
+		pids := req.GetProjectIds()
+		if pids == nil {
+			pids = []string{}
+		}
+		projectIDsPtr = &pids
+	}
+	resp, err := h.bots.Update(ctx, req.GetBotId(), botsvc.UpdateBotInput{
+		ExpectedRevision:      req.GetExpectedRevision(),
+		Name:                  req.Name,
+		Role:                  req.Role,
+		Icon:                  req.Icon,
+		Color:                 req.Color,
+		SetAvatarRef:          fields.Has("avatar_ref"),
+		AvatarRef:             req.AvatarRef,
+		Enabled:               req.Enabled,
+		Paused:                req.Paused,
+		Muted:                 req.Muted,
+		DefaultHarnessID:      req.DefaultHarnessId,
+		SetDefaultModel:       fields.Has("default_model"),
+		DefaultModel:          req.DefaultModel,
+		SetFallbackModel:      fields.Has("fallback_model"),
+		FallbackModel:         req.FallbackModel,
+		DefaultEffort:         req.DefaultEffort,
+		DefaultFast:           req.DefaultFast,
+		DefaultPermissionMode: req.DefaultPermissionMode,
+		ComputerTarget:        req.ComputerTarget,
+		WhoCanAsk:             req.WhoCanAsk,
+		ToolsConfig:           toBotToolsConfig(req.ToolsConfig),
+		AllowedSkills:         allowedSkillsPtr,
+		PatrolConfig:          toBotPatrolConfig(req.PatrolConfig),
+		MemTidyConfig:         toBotMemTidyConfig(req.MemTidyConfig),
+		NotifyPrefs:           toBotNotifyPrefs(req.NotifyPrefs),
+		ProjectIDs:            projectIDsPtr,
+		SetFolderID:           fields.Has("folder_id"),
+		FolderID:              req.FolderId,
+		FolderPosition:        req.FolderPosition,
 	})
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, resp)
+	pack.OK(c, resp)
 }
 
-// DeleteBot handles DELETE /v1/bots/:bot_id (HTTP-011).
+// DeleteBot handles DELETE /v1/bots/:bot_id.
 func (h *Handler) DeleteBot(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.bots != nil, "Bot service") {
+	var req botmodel.DeleteBotRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	allowOrphan, err := parseBoolQuery(c, "allow_orphan_archive", false)
-	if err != nil {
-		mw.WriteError(c, err)
+	if req.ExpectedRevision != nil && *req.ExpectedRevision < 1 {
+		pack.Error(c, errno.ValidationError.WithMessage("expected_revision must be an integer >= 1."))
 		return
 	}
-	expectedRev, err := parseOptionalPositiveInt64Query(c, "expected_revision")
-	if err != nil {
-		mw.WriteError(c, err)
-		return
-	}
-	mode := botsvc.DeleteMode(strings.TrimSpace(string(c.QueryArgs().Peek("mode"))))
-	resp, err := h.bots.Delete(ctx, c.Param("bot_id"), botsvc.DeleteBotOptions{
-		Mode:               mode,
-		ReassignToBotID:    optionalQueryString(c, "reassign_to_bot_id"),
-		AllowOrphanArchive: allowOrphan,
-		ExpectedRevision:   expectedRev,
+	resp, err := h.bots.Delete(ctx, req.GetBotId(), botsvc.DeleteBotOptions{
+		Mode:               botsvc.DeleteMode(strings.TrimSpace(req.GetMode())),
+		ReassignToBotID:    nonEmptyPtr(req.GetReassignToBotId()),
+		AllowOrphanArchive: req.GetAllowOrphanArchive(),
+		ExpectedRevision:   req.ExpectedRevision,
 	})
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, resp)
+	pack.OK(c, resp)
 }
 
-// ResetBotHomeSession handles POST /v1/bots/:bot_id/home-session/reset (HTTP-014).
+// ResetBotHomeSession handles POST /v1/bots/:bot_id/home-session/reset.
 func (h *Handler) ResetBotHomeSession(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.bots != nil, "Bot service") {
+	var req botmodel.HomeSessionResetRequest
+	if _, err := pack.BindOptional(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	var body struct {
-		ExpectedRevision *int64 `json:"expected_revision"`
-		ForceStop        bool   `json:"force_stop"`
-	}
-	if _, _, err := decodeOptionalStrictJSON(c.Request.Body(), &body); err != nil {
-		mw.WriteError(c, err)
-		return
-	}
-	resp, err := h.bots.ResetHomeSession(ctx, c.Param("bot_id"), botsvc.HomeSessionResetInput{
-		ExpectedRevision: body.ExpectedRevision,
-		ForceStop:        body.ForceStop,
+	resp, err := h.bots.ResetHomeSession(ctx, req.GetBotId(), botsvc.HomeSessionResetInput{
+		ExpectedRevision: req.ExpectedRevision,
+		ForceStop:        req.GetForceStop(),
 		Waiters:          h.waiters,
 	})
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, resp)
+	pack.OK(c, resp)
 }
 
 func (h *Handler) handleBotToggleAction(
@@ -268,103 +205,132 @@ func (h *Handler) handleBotToggleAction(
 	c *app.RequestContext,
 	fn func(context.Context, string, *int64) (*botsvc.View, error),
 ) {
-	if !requireService(c, h != nil && h.bots != nil, "Bot service") {
+	var req botmodel.BotActionRequest
+	if _, err := pack.BindOptional(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	var body struct {
-		ExpectedRevision *int64 `json:"expected_revision"`
-	}
-	if _, _, err := decodeOptionalStrictJSON(c.Request.Body(), &body); err != nil {
-		mw.WriteError(c, err)
+	if req.ExpectedRevision != nil && *req.ExpectedRevision < 1 {
+		pack.Error(c, errno.ValidationError.WithMessage("expected_revision must be >= 1."))
 		return
 	}
-	if body.ExpectedRevision != nil && *body.ExpectedRevision < 1 {
-		mw.WriteError(c, errno.ValidationError.WithMessage("expected_revision must be >= 1."))
-		return
-	}
-	resp, err := fn(ctx, c.Param("bot_id"), body.ExpectedRevision)
+	resp, err := fn(ctx, req.GetBotId(), req.ExpectedRevision)
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, resp)
+	pack.OK(c, resp)
 }
 
-// PauseBot handles POST /v1/bots/:bot_id/pause (HTTP-024).
+// PauseBot handles POST /v1/bots/:bot_id/pause.
 func (h *Handler) PauseBot(ctx context.Context, c *app.RequestContext) {
-	h.handleBotToggleAction(ctx, c, func(c2 context.Context, id string, rev *int64) (*botsvc.View, error) {
-		return h.bots.Pause(c2, id, rev)
-	})
+	h.handleBotToggleAction(ctx, c, h.bots.Pause)
 }
 
-// ResumeBot handles POST /v1/bots/:bot_id/resume (HTTP-028).
+// ResumeBot handles POST /v1/bots/:bot_id/resume.
 func (h *Handler) ResumeBot(ctx context.Context, c *app.RequestContext) {
-	h.handleBotToggleAction(ctx, c, func(c2 context.Context, id string, rev *int64) (*botsvc.View, error) {
-		return h.bots.Resume(c2, id, rev)
-	})
+	h.handleBotToggleAction(ctx, c, h.bots.Resume)
 }
 
-// MuteBot handles POST /v1/bots/:bot_id/mute (HTTP-023).
+// MuteBot handles POST /v1/bots/:bot_id/mute.
 func (h *Handler) MuteBot(ctx context.Context, c *app.RequestContext) {
-	h.handleBotToggleAction(ctx, c, func(c2 context.Context, id string, rev *int64) (*botsvc.View, error) {
-		return h.bots.Mute(c2, id, rev)
-	})
+	h.handleBotToggleAction(ctx, c, h.bots.Mute)
 }
 
-// UnmuteBot handles POST /v1/bots/:bot_id/unmute (HTTP-031).
+// UnmuteBot handles POST /v1/bots/:bot_id/unmute.
 func (h *Handler) UnmuteBot(ctx context.Context, c *app.RequestContext) {
-	h.handleBotToggleAction(ctx, c, func(c2 context.Context, id string, rev *int64) (*botsvc.View, error) {
-		return h.bots.Unmute(c2, id, rev)
-	})
+	h.handleBotToggleAction(ctx, c, h.bots.Unmute)
 }
 
-// ListBotProjects handles GET /v1/bots/:bot_id/projects (HTTP-025).
+// ListBotProjects handles GET /v1/bots/:bot_id/projects.
 func (h *Handler) ListBotProjects(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.bots != nil, "Bot service") {
+	var req botmodel.ListBotProjectsRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	items, err := h.bots.ListProjects(ctx, c.Param("bot_id"))
+	items, err := h.bots.ListProjects(ctx, req.GetBotId())
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, struct {
-		Items []botsvc.ProjectGrant `json:"items"`
-	}{Items: items})
+	pack.OK(c, botsvc.ProjectGrantListView{Items: items})
 }
 
-// GrantBotProject handles PUT /v1/bots/:bot_id/projects/:project_id (HTTP-027).
+// GrantBotProject handles PUT /v1/bots/:bot_id/projects/:project_id.
 func (h *Handler) GrantBotProject(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.bots != nil, "Bot service") {
-		return
-	}
-	var body struct {
-		AccessRole *string `json:"access_role"`
-	}
-	if _, _, err := decodeOptionalStrictJSON(c.Request.Body(), &body); err != nil {
-		mw.WriteError(c, err)
+	var req botmodel.GrantBotProjectRequest
+	if _, err := pack.BindOptional(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
 	role := botsvc.ProjectAccessMember
-	if body.AccessRole != nil {
-		role = botsvc.ProjectAccessRole(*body.AccessRole)
+	if req.AccessRole != nil {
+		role = botsvc.ProjectAccessRole(*req.AccessRole)
 	}
-	resp, err := h.bots.GrantProject(ctx, c.Param("bot_id"), c.Param("project_id"), role)
+	resp, err := h.bots.GrantProject(ctx, req.GetBotId(), req.GetProjectId(), role)
 	if err != nil {
-		mw.WriteError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, resp)
+	pack.OK(c, resp)
 }
 
-// RevokeBotProject handles DELETE /v1/bots/:bot_id/projects/:project_id (HTTP-026, HTTP 204).
+// RevokeBotProject handles DELETE /v1/bots/:bot_id/projects/:project_id (HTTP 204).
 func (h *Handler) RevokeBotProject(ctx context.Context, c *app.RequestContext) {
-	if !requireService(c, h != nil && h.bots != nil, "Bot service") {
+	var req botmodel.RevokeBotProjectRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	if _, err := h.bots.RevokeProject(ctx, c.Param("bot_id"), c.Param("project_id")); err != nil {
-		mw.WriteError(c, err)
+	if _, err := h.bots.RevokeProject(ctx, req.GetBotId(), req.GetProjectId()); err != nil {
+		pack.Error(c, err)
 		return
 	}
-	c.Status(http.StatusNoContent)
+	pack.NoContent(c)
+}
+
+func toBotToolsConfig(cfg *botmodel.BotToolsConfig) *botsvc.ToolsConfig {
+	if cfg == nil {
+		return nil
+	}
+	return &botsvc.ToolsConfig{
+		Web:         cfg.GetWeb(),
+		Browser:     cfg.GetBrowser(),
+		Terminal:    cfg.GetTerminal(),
+		ComputerUse: cfg.GetComputerUse(),
+	}
+}
+
+func toBotPatrolConfig(cfg *botmodel.BotPatrolConfig) *botsvc.PatrolConfig {
+	if cfg == nil {
+		return nil
+	}
+	return &botsvc.PatrolConfig{
+		Enabled:     cfg.GetEnabled(),
+		EverySec:    cfg.GetEverySec(),
+		PrecheckCmd: cfg.PrecheckCmd,
+	}
+}
+
+func toBotMemTidyConfig(cfg *botmodel.BotMemoryTidyConfig) *botsvc.MemoryTidyConfig {
+	if cfg == nil {
+		return nil
+	}
+	return &botsvc.MemoryTidyConfig{
+		Enabled:   cfg.GetEnabled(),
+		Cron:      cfg.GetCron(),
+		StaleDays: cfg.GetStaleDays(),
+	}
+}
+
+func toBotNotifyPrefs(cfg *botmodel.BotNotifyPrefs) *botsvc.NotifyPrefs {
+	if cfg == nil {
+		return nil
+	}
+	return &botsvc.NotifyPrefs{
+		Ask:  cfg.GetAsk(),
+		Done: cfg.GetDone(),
+		Fail: cfg.GetFail(),
+	}
 }

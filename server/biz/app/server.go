@@ -16,13 +16,11 @@ import (
 	"github.com/cloudwego/hertz/pkg/network/standard"
 
 	"github.com/LunaY77/ello/server/biz/dal"
-	"github.com/LunaY77/ello/server/biz/dal/adapters"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	authhandler "github.com/LunaY77/ello/server/biz/handler/auth"
 	bothandler "github.com/LunaY77/ello/server/biz/handler/bot"
 	harnesshandler "github.com/LunaY77/ello/server/biz/handler/harness"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
-	sessionhandler "github.com/LunaY77/ello/server/biz/handler/session"
 	workspacehandler "github.com/LunaY77/ello/server/biz/handler/workspace"
 	wsrthandler "github.com/LunaY77/ello/server/biz/handler/workspacert"
 	"github.com/LunaY77/ello/server/biz/mw"
@@ -53,7 +51,7 @@ func buildPublicServer(
 	opts Options,
 	version string,
 	ln net.Listener,
-	redactor *adapters.SecretRedactorAdapter,
+	redactor *SecretRedactorAdapter,
 	deviceSvc *authsvc.DeviceAuthService,
 	settingsSvc *authsvc.SettingsService,
 	eventsSvc *authsvc.EventsService,
@@ -65,7 +63,7 @@ func buildPublicServer(
 	idemStore mw.IdempotencyStore,
 	errWriter io.Writer,
 ) *server.Hertz {
-	peerClassifier := adapters.NewNetGuardPeerClassifier(adapters.PeerClassifierConfig{
+	peerClassifier := NewNetGuardPeerClassifier(PeerClassifierConfig{
 		Policy: netguard.SourcePolicy{
 			AllowPublic:  opts.AllowPublic,
 			RefusePublic: opts.RefusePublic,
@@ -99,7 +97,35 @@ func buildPublicServer(
 		mw.BodyLimit(mw.BodyLimitConfig{DefaultMaxBytes: maxBody}),
 	)
 
-	// Mount DI-migrated domains via explicit constructor injection; NEVER mount /internal/v1/* on the public listener.
+	mountPublicDomainRouters(h, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, domains, hub, drain, idemStore)
+
+	h.GET("/healthz", func(_ context.Context, c *hertzapp.RequestContext) {
+		pack.OK(c, healthzResponse{OK: true, Version: version})
+	})
+	h.POST(
+		"/v1/events/cancel",
+		mw.Auth(deviceSvc),
+		mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient),
+		hub.CancelHandler(),
+	)
+	h.GET("/v1/ws", wrapTrackedWSHandler(hub, wsTracker, makeWSAuthenticator(deviceSvc, "events", false)))
+	h.GET("/v1/hosts/bridge", wrapTrackedWSHandler(hub, wsTracker, makeWSAuthenticator(deviceSvc, "host_bridge", true)))
+	return h
+}
+
+func mountPublicDomainRouters(
+	h *server.Hertz,
+	deviceSvc *authsvc.DeviceAuthService,
+	settingsSvc *authsvc.SettingsService,
+	eventsSvc *authsvc.EventsService,
+	bootstrapSvc *authsvc.BootstrapService,
+	domains *domainBundle,
+	hub *realtime.Hub,
+	drain *DrainState,
+	idemStore mw.IdempotencyStore,
+) {
+	// Mount all 6 public control-plane domains via explicit constructor injection;
+	// NEVER mount /internal/v1/* on the public listener.
 	authHandler := authhandler.NewHandler(deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, hub)
 	authrouter.RegisterProtected(h, authHandler, authrouter.MiddlewareConfig{
 		Verifier:    deviceSvc,
@@ -115,20 +141,21 @@ func buildPublicServer(
 	wsrtrouter.RegisterWithMiddleware(h, wsrtHandler, nil, cpMW...)
 	hHandler := harnesshandler.NewHandler(domains.harnessRegistry)
 	harnessrouter.RegisterWithMiddleware(h, hHandler, nil, cpMW...)
-	registerLegacyPublicRouters(h, domains, deviceSvc, drain, idemStore, hub)
-
-	h.GET("/healthz", func(_ context.Context, c *hertzapp.RequestContext) {
-		pack.OK(c, healthzResponse{OK: true, Version: version})
+	botHandler := bothandler.NewHandler(domains.botSvc, domains.folderSvc, domains.memorySvc, domains.workItemSvc, domains.inboxSvc, domains.askWaiters)
+	botrouter.RegisterWithMiddleware(h, botHandler, nil, cpMW...)
+	sessionrouter.RegisterProtected(h, domains.sessionHandler, sessionrouter.MiddlewareConfig{
+		Verifier:    deviceSvc,
+		DrainCheck:  drain,
+		Idempotency: idemStore,
 	})
-	h.POST(
-		"/v1/events/cancel",
-		mw.Auth(deviceSvc),
-		mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient),
-		hub.CancelHandler(),
-	)
-	h.GET("/v1/ws", wrapTrackedWSHandler(hub, wsTracker, makeWSAuthenticator(deviceSvc, "events", false)))
-	h.GET("/v1/hosts/bridge", wrapTrackedWSHandler(hub, wsTracker, makeWSAuthenticator(deviceSvc, "host_bridge", true)))
-	return h
+	domains.ptyWSGateway = realtime.NewPTYWSGateway(realtime.PTYWSGatewayConfig{
+		Hub: hub,
+		LookupSession: func(terminalID string) (realtime.PTYSessionHandle, error) {
+			return domains.terminalSvc.GetManagedTerminal(terminalID)
+		},
+		Authenticator: makePTYWSAuthenticator(deviceSvc),
+	})
+	h.GET("/v1/terminals/:tid/ws", domains.ptyWSGateway.HertzHandler())
 }
 
 func controlPlaneMiddleware(
@@ -156,38 +183,7 @@ func controlPlaneMiddleware(
 	return chain
 }
 
-func registerLegacyPublicRouters(
-	h *server.Hertz,
-	b *domainBundle,
-	deviceSvc *authsvc.DeviceAuthService,
-	drain *DrainState,
-	idemStore mw.IdempotencyStore,
-	hub *realtime.Hub,
-) {
-	botHandler := bothandler.NewHandler(b.botSvc, b.folderSvc, b.memorySvc, b.workItemSvc, b.inboxSvc, b.askWaiters)
-	bothandler.ConfigureDefault(botHandler)
-	botrouter.ConfigureMiddleware(botrouter.MiddlewareConfig{
-		Verifier: deviceSvc, DrainCheck: drain, Idempotency: idemStore,
-	})
-	botrouter.Register(h)
-
-	sessionhandler.ConfigureDefault(b.sessionHandler)
-	sessionrouter.ConfigureMiddleware(sessionrouter.MiddlewareConfig{
-		Verifier: deviceSvc, DrainCheck: drain, Idempotency: idemStore,
-	})
-	sessionrouter.Register(h)
-
-	b.ptyWSGateway = realtime.NewPTYWSGateway(realtime.PTYWSGatewayConfig{
-		Hub: hub,
-		LookupSession: func(terminalID string) (realtime.PTYSessionHandle, error) {
-			return b.terminalSvc.GetManagedTerminal(terminalID)
-		},
-		Authenticator: makePTYWSAuthenticator(deviceSvc),
-	})
-	h.GET("/v1/terminals/:tid/ws", b.ptyWSGateway.HertzHandler())
-}
-
-func makeHubPublisher(hub *realtime.Hub, redactor *adapters.SecretRedactorAdapter) func(*model.ChangeEvent) {
+func makeHubPublisher(hub *realtime.Hub, redactor *SecretRedactorAdapter) func(*model.ChangeEvent) {
 	return func(row *model.ChangeEvent) {
 		if row == nil {
 			return

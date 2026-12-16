@@ -7,12 +7,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/cloudwego/hertz/pkg/protocol/consts"
 
+	bridgemodel "github.com/LunaY77/ello/server/biz/model/agentbridge"
+	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// SearchMemory handles POST /internal/v1/memory/search (INTERNAL-019).
+// SearchMemory handles POST /internal/v1/memory/search.
 func (h *Handler) SearchMemory(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireCallerScope(ctx, c)
 	if !ok {
@@ -22,39 +23,33 @@ func (h *Handler) SearchMemory(ctx context.Context, c *app.RequestContext) {
 		WriteInternalError(c, http.StatusServiceUnavailable, "MEMORY_PORT_UNAVAILABLE", "Memory backend port is not configured.", false, nil)
 		return
 	}
-	var body struct {
-		Query string `json:"query"`
-		Limit *int   `json:"limit"`
-		Scope string `json:"scope"`
-	}
-	if _, err := decodeStrictJSON(c.Request.Body(), &body); err != nil {
-		writeDomainError(c, err)
+	var req bridgemodel.MemorySearchRequest
+	if err := pack.Bind(c, &req); err != nil {
+		WriteDomainError(c, err)
 		return
 	}
-	if strings.TrimSpace(body.Query) == "" || utf8.RuneCountInString(body.Query) > 2000 {
-		writeDomainError(c, errno.ValidationError.WithMessage("query length must be between 1 and 2000 characters."))
+	query := req.GetQuery()
+	if strings.TrimSpace(query) == "" || utf8.RuneCountInString(query) > 2000 {
+		WriteDomainError(c, errno.ValidationError.WithMessage("query length must be between 1 and 2000 characters."))
 		return
 	}
-	limit := 10
-	if body.Limit != nil {
-		if *body.Limit < 1 || *body.Limit > 50 {
-			writeDomainError(c, errno.ValidationError.WithMessage("limit must be between 1 and 50."))
-			return
-		}
-		limit = *body.Limit
-	}
-	res, err := h.memory.InternalSearch(ctx, scope.BotID, scope.ProjectID, body.Query, limit, body.Scope)
+	limit, err := boundedInt("limit", req.Limit, 10, 1, 50)
 	if err != nil {
-		writeDomainError(c, err)
+		WriteDomainError(c, err)
+		return
+	}
+	res, err := h.memory.InternalSearch(ctx, scope.BotID, scope.ProjectID, query, limit, req.GetScope())
+	if err != nil {
+		WriteDomainError(c, err)
 		return
 	}
 	for i := range res.Items {
 		res.Items[i].Description = h.redactText(res.Items[i].Description)
 	}
-	writeJSON(c, consts.StatusOK, res)
+	pack.OK(c, res)
 }
 
-// ReadMemory handles POST /internal/v1/memory/read (INTERNAL-018).
+// ReadMemory handles POST /internal/v1/memory/read.
 func (h *Handler) ReadMemory(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireCallerScope(ctx, c)
 	if !ok {
@@ -64,28 +59,26 @@ func (h *Handler) ReadMemory(ctx context.Context, c *app.RequestContext) {
 		WriteInternalError(c, http.StatusServiceUnavailable, "MEMORY_PORT_UNAVAILABLE", "Memory backend port is not configured.", false, nil)
 		return
 	}
-	var body struct {
-		Topic string `json:"topic"`
-		Scope string `json:"scope"`
-	}
-	if _, err := decodeStrictJSON(c.Request.Body(), &body); err != nil {
-		writeDomainError(c, err)
+	var req bridgemodel.InternalMemoryReadRequest
+	if err := pack.Bind(c, &req); err != nil {
+		WriteDomainError(c, err)
 		return
 	}
-	if strings.TrimSpace(body.Topic) == "" || utf8.RuneCountInString(body.Topic) > 256 {
-		writeDomainError(c, errno.ValidationError.WithMessage("topic length must be between 1 and 256 characters."))
+	topic := req.GetTopic()
+	if strings.TrimSpace(topic) == "" || utf8.RuneCountInString(topic) > 256 {
+		WriteDomainError(c, errno.ValidationError.WithMessage("topic length must be between 1 and 256 characters."))
 		return
 	}
-	res, err := h.memory.InternalRead(ctx, scope.BotID, scope.ProjectID, body.Topic, body.Scope)
+	res, err := h.memory.InternalRead(ctx, scope.BotID, scope.ProjectID, topic, req.GetScope())
 	if err != nil {
-		writeDomainError(c, err)
+		WriteDomainError(c, err)
 		return
 	}
-	res.Data = h.redactStringMap(res.Data)
-	writeJSON(c, consts.StatusOK, res)
+	res.Redact(h.redactText)
+	pack.OK(c, res)
 }
 
-// WriteMemory handles POST /internal/v1/memory/write (INTERNAL-020).
+// WriteMemory handles POST /internal/v1/memory/write.
 func (h *Handler) WriteMemory(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireCallerScope(ctx, c)
 	if !ok {
@@ -95,30 +88,26 @@ func (h *Handler) WriteMemory(ctx context.Context, c *app.RequestContext) {
 		WriteInternalError(c, http.StatusServiceUnavailable, "MEMORY_PORT_UNAVAILABLE", "Memory backend port is not configured.", false, nil)
 		return
 	}
-	var body struct {
-		Topic            string  `json:"topic"`
-		Content          string  `json:"content"`
-		ExpectedRevision *string `json:"expected_revision"`
-		Scope            string  `json:"scope"`
-	}
-	raw, err := decodeStrictJSON(c.Request.Body(), &body)
+	var req bridgemodel.InternalMemoryWriteRequest
+	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
-		writeDomainError(c, err)
+		WriteDomainError(c, err)
 		return
 	}
-	if strings.TrimSpace(body.Topic) == "" || utf8.RuneCountInString(body.Topic) > 256 || !hasRawField(raw, "content") {
-		writeDomainError(c, errno.ValidationError.WithMessage("topic (1..256 chars) and content are required."))
+	topic := req.GetTopic()
+	if strings.TrimSpace(topic) == "" || utf8.RuneCountInString(topic) > 256 || !fields.Has("content") || fields.IsNull("content") {
+		WriteDomainError(c, errno.ValidationError.WithMessage("topic (1..256 chars) and content are required."))
 		return
 	}
-	if body.ExpectedRevision != nil && strings.TrimSpace(*body.ExpectedRevision) == "" {
-		writeDomainError(c, errno.ValidationError.WithMessage("expected_revision must not be empty when provided."))
+	if req.ExpectedRevision != nil && strings.TrimSpace(*req.ExpectedRevision) == "" {
+		WriteDomainError(c, errno.ValidationError.WithMessage("expected_revision must not be empty when provided."))
 		return
 	}
-	res, err := h.memory.InternalWrite(ctx, scope.BotID, scope.ProjectID, body.Topic, body.Content, body.ExpectedRevision, body.Scope)
+	res, err := h.memory.InternalWrite(ctx, scope.BotID, scope.ProjectID, topic, req.GetContent(), req.ExpectedRevision, req.GetScope())
 	if err != nil {
-		writeDomainError(c, err)
+		WriteDomainError(c, err)
 		return
 	}
-	res.Data = h.redactStringMap(res.Data)
-	writeJSON(c, consts.StatusOK, res)
+	res.Redact(h.redactText)
+	pack.OK(c, res)
 }

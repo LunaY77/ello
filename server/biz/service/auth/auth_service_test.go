@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LunaY77/ello/server/biz/app"
 	"github.com/LunaY77/ello/server/biz/dal"
-	"github.com/LunaY77/ello/server/biz/dal/adapters"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
@@ -461,7 +461,7 @@ func TestAuthServicesDirectDALSingleOutboxAndConcurrency(t *testing.T) {
 		hub.Bus().PublishNamed(evName, row.Entity, row.EntityID, row.Action, row.Revision, map[string]any{"db_seq": row.Seq}, nil, row.Seq)
 	})
 
-	redactor := adapters.NewSecretRedactorAdapter()
+	redactor := app.NewSecretRedactorAdapter()
 	idStore := authsvc.NewServerIdentityStore(filepath.Join(t.TempDir(), "server_identity.json"), "DirectBrain", redactor)
 	deviceSvc := authsvc.NewDeviceAuthService(authsvc.DeviceAuthConfig{
 		APIToken:        "admin-seq-test",

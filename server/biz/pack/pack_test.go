@@ -328,3 +328,22 @@ func TestBindOptionalStrictSemantics(t *testing.T) {
 		})
 	}
 }
+
+func TestFieldSetIsNull(t *testing.T) {
+	fs := pack.FieldSet{
+		"null_val":   json.RawMessage("null"),
+		"spaced_nul": json.RawMessage("  null \n"),
+		"empty_str":  json.RawMessage(`""`),
+		"non_empty":  json.RawMessage(`"hello"`),
+		"zero_int":   json.RawMessage(`0`),
+		"false_bool": json.RawMessage(`false`),
+	}
+	if !fs.IsNull("null_val") || !fs.IsNull("spaced_nul") {
+		t.Fatalf("expected IsNull=true for explicit JSON null values")
+	}
+	for _, key := range []string{"missing", "empty_str", "non_empty", "zero_int", "false_bool"} {
+		if fs.IsNull(key) {
+			t.Fatalf("expected IsNull(%q)=false", key)
+		}
+	}
+}

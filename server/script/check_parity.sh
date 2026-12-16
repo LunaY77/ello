@@ -12,10 +12,13 @@ if command -v golangci-lint >/dev/null 2>&1; then
     ./biz/pack/... \
     ./biz/app/... \
     ./cmd/ello-server/... \
+    ./biz/handler/agentbridge/... \
     ./biz/handler/auth/... \
+    ./biz/handler/bot/... \
+    ./biz/handler/harness/... \
+    ./biz/handler/session/... \
     ./biz/handler/workspace/... \
     ./biz/handler/workspacert/... \
-    ./biz/handler/harness/... \
     ./biz/service/auth/... \
     ./biz/dal \
     ./cmd/idlgen/... \

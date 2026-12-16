@@ -20,6 +20,7 @@ import (
 	bridgehandler "github.com/LunaY77/ello/server/biz/handler/agentbridge"
 	bothandler "github.com/LunaY77/ello/server/biz/handler/bot"
 	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/pack"
 	bridgerouter "github.com/LunaY77/ello/server/biz/router/agentbridge"
 	botrouter "github.com/LunaY77/ello/server/biz/router/bot"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
@@ -83,6 +84,7 @@ func startHertz(t *testing.T, registerFn func(*server.Hertz)) (string, func()) {
 	h := server.New(
 		server.WithListener(ln),
 		server.WithTransport(standard.NewTransporter),
+		server.WithCustomBinder(pack.NewStrictBinder()),
 		server.WithExitWaitTime(500*time.Millisecond),
 	)
 	h.Use(mw.Recovery(), mw.RequestID())
@@ -194,35 +196,33 @@ func TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E(t *testing.T) {
 		},
 	}
 
-	bridgehandler.ConfigureDefault(bridgehandler.NewHandler(
+	bh := bridgehandler.NewHandler(
 		bundle.Bots, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters,
 		bridgehandler.WithRedactor(stubRedactor{}),
 		bridgehandler.WithSlotReleaser(slots),
-	))
-	bridgerouter.ConfigureMiddleware(bridgerouter.MiddlewareConfig{
-		RunTokens:   verifier,
-		Idempotency: mw.NewMemoryIdempotencyStore(),
-	})
-	bothandler.ConfigureDefault(bothandler.NewHandler(
+	)
+	botH := bothandler.NewHandler(
 		bundle.Bots, bundle.Folders, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters,
-	))
-	botrouter.ConfigureMiddleware(botrouter.MiddlewareConfig{
-		Verifier:    staticAdminVerifier{token: "admin-tok"},
-		Idempotency: mw.NewMemoryIdempotencyStore(),
-	})
+	)
 
-	bridgeBase, stopBridge := startHertz(t, bridgerouter.Register)
-	defer func() {
-		stopBridge()
-		bridgehandler.ConfigureDefault(nil)
-		bridgerouter.ConfigureMiddleware(bridgerouter.MiddlewareConfig{})
-	}()
-	pubBase, stopPub := startHertz(t, botrouter.Register)
-	defer func() {
-		stopPub()
-		bothandler.ConfigureDefault(nil)
-		botrouter.ConfigureMiddleware(botrouter.MiddlewareConfig{})
-	}()
+	bridgeBase, stopBridge := startHertz(t, func(h *server.Hertz) {
+		bridgerouter.RegisterProtected(h, bh, bridgerouter.MiddlewareConfig{
+			RunTokens:   verifier,
+			Idempotency: mw.NewMemoryIdempotencyStore(),
+		})
+	})
+	defer stopBridge()
+	pubBase, stopPub := startHertz(t, func(h *server.Hertz) {
+		botrouter.RegisterWithMiddleware(
+			h,
+			botH,
+			nil,
+			mw.Auth(staticAdminVerifier{token: "admin-tok"}),
+			mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient),
+			mw.Idempotency(mw.NewMemoryIdempotencyStore()),
+		)
+	})
+	defer stopPub()
 
 	// 1. Missing/invalid run token -> 401 INVALID_RUN_TOKEN.
 	r, b := doReq(t, http.MethodPost, bridgeBase+"/internal/v1/memory/search", "", nil, map[string]any{"query": "x"})
@@ -506,16 +506,13 @@ func TestInternalBridgeScopeHeaderAntiSpoofingAllRoutes(t *testing.T) {
 		},
 	}
 
-	bridgehandler.ConfigureDefault(bridgehandler.NewHandler(
+	bh := bridgehandler.NewHandler(
 		bundle.Bots, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters,
-	))
-	bridgerouter.ConfigureMiddleware(bridgerouter.MiddlewareConfig{RunTokens: verifier})
-	bridgeBase, stopBridge := startHertz(t, bridgerouter.Register)
-	defer func() {
-		stopBridge()
-		bridgehandler.ConfigureDefault(nil)
-		bridgerouter.ConfigureMiddleware(bridgerouter.MiddlewareConfig{})
-	}()
+	)
+	bridgeBase, stopBridge := startHertz(t, func(h *server.Hertz) {
+		bridgerouter.RegisterProtected(h, bh, bridgerouter.MiddlewareConfig{RunTokens: verifier})
+	})
+	defer stopBridge()
 
 	routes := []struct {
 		method string
@@ -583,16 +580,19 @@ func TestAskWaiterPreRegistrationAndResetHomeSessionWakeup(t *testing.T) {
 		t.Fatalf("SeedRun: %v", err)
 	}
 
-	bothandler.ConfigureDefault(bothandler.NewHandler(
+	botH := bothandler.NewHandler(
 		bundle.Bots, bundle.Folders, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters,
-	))
-	botrouter.ConfigureMiddleware(botrouter.MiddlewareConfig{Verifier: staticAdminVerifier{token: "admin-tok"}})
-	pubBase, stopPub := startHertz(t, botrouter.Register)
-	defer func() {
-		stopPub()
-		bothandler.ConfigureDefault(nil)
-		botrouter.ConfigureMiddleware(botrouter.MiddlewareConfig{})
-	}()
+	)
+	pubBase, stopPub := startHertz(t, func(h *server.Hertz) {
+		botrouter.RegisterWithMiddleware(
+			h,
+			botH,
+			nil,
+			mw.Auth(staticAdminVerifier{token: "admin-tok"}),
+			mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient),
+		)
+	})
+	defer stopPub()
 
 	var (
 		mode        atomic.Int32 // 1 = immediate resolve race, 2 = signal blocked for reset
@@ -627,17 +627,14 @@ func TestAskWaiterPreRegistrationAndResetHomeSessionWakeup(t *testing.T) {
 			},
 		},
 	}
-	bridgehandler.ConfigureDefault(bridgehandler.NewHandler(
+	bh := bridgehandler.NewHandler(
 		bundle.Bots, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters,
 		bridgehandler.WithSlotReleaser(slots),
-	))
-	bridgerouter.ConfigureMiddleware(bridgerouter.MiddlewareConfig{RunTokens: verifier})
-	bridgeBase, stopBridge := startHertz(t, bridgerouter.Register)
-	defer func() {
-		stopBridge()
-		bridgehandler.ConfigureDefault(nil)
-		bridgerouter.ConfigureMiddleware(bridgerouter.MiddlewareConfig{})
-	}()
+	)
+	bridgeBase, stopBridge := startHertz(t, func(h *server.Hertz) {
+		bridgerouter.RegisterProtected(h, bh, bridgerouter.MiddlewareConfig{RunTokens: verifier})
+	})
+	defer stopBridge()
 
 	// Subcase 1: immediate resolve before select must NOT lose wakeup.
 	mode.Store(1)
@@ -734,16 +731,13 @@ func TestCreateBotOfferValidation(t *testing.T) {
 			},
 		},
 	}
-	bridgehandler.ConfigureDefault(bridgehandler.NewHandler(
+	bh := bridgehandler.NewHandler(
 		bundle.Bots, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters,
-	))
-	bridgerouter.ConfigureMiddleware(bridgerouter.MiddlewareConfig{RunTokens: verifier})
-	bridgeBase, stopBridge := startHertz(t, bridgerouter.Register)
-	defer func() {
-		stopBridge()
-		bridgehandler.ConfigureDefault(nil)
-		bridgerouter.ConfigureMiddleware(bridgerouter.MiddlewareConfig{})
-	}()
+	)
+	bridgeBase, stopBridge := startHertz(t, func(h *server.Hertz) {
+		bridgerouter.RegisterProtected(h, bh, bridgerouter.MiddlewareConfig{RunTokens: verifier})
+	})
+	defer stopBridge()
 
 	invalidCases := []struct {
 		name string

@@ -17,12 +17,24 @@ type diRouterTarget struct {
 	pkgName   string
 }
 
-// diMigratedProtos lists idl-relative proto files that use hz model plus
-// descriptor-generated DI routes_gen.go instead of hz update global handlers.
-var diMigratedProtos = map[string]diRouterTarget{
+// diRouterTargets maps every service proto file under idl/ to its generated
+// strongly typed DI router package under server/biz/router/.
+var diRouterTargets = map[string]diRouterTarget{
 	"public/auth.proto": {
 		routerDir: "biz/router/auth",
 		pkgName:   "auth",
+	},
+	"public/bot.proto": {
+		routerDir: "biz/router/bot",
+		pkgName:   "bot",
+	},
+	"public/harness.proto": {
+		routerDir: "biz/router/harness",
+		pkgName:   "harness",
+	},
+	"public/session.proto": {
+		routerDir: "biz/router/session",
+		pkgName:   "session",
 	},
 	"public/workspace_git.proto": {
 		routerDir: "biz/router/workspace",
@@ -32,9 +44,9 @@ var diMigratedProtos = map[string]diRouterTarget{
 		routerDir: "biz/router/workspacert",
 		pkgName:   "workspacert",
 	},
-	"public/harness.proto": {
-		routerDir: "biz/router/harness",
-		pkgName:   "harness",
+	"internal/agent_bridge.proto": {
+		routerDir: "biz/router/agentbridge",
+		pkgName:   "agentbridge",
 	},
 }
 
@@ -67,26 +79,25 @@ func runHzModel(serverDir, relIDLR, relIDLDir, relThirdParty string) error {
 }
 
 func generateDIRouters(serverDir, idlDir, thirdPartyDir string, serviceProtos []string) error {
-	var migratedPaths []string
 	for _, p := range serviceProtos {
 		rel, err := filepath.Rel(idlDir, p)
 		if err != nil {
 			return err
 		}
-		if _, ok := diMigratedProtos[filepath.ToSlash(rel)]; ok {
-			migratedPaths = append(migratedPaths, p)
+		if _, ok := diRouterTargets[filepath.ToSlash(rel)]; !ok {
+			return fmt.Errorf("unmapped service proto %q: add it to diRouterTargets", filepath.ToSlash(rel))
 		}
 	}
-	if len(migratedPaths) == 0 {
+	if len(serviceProtos) == 0 {
 		return nil
 	}
 
-	fds, err := loadFileDescriptorSet(idlDir, thirdPartyDir, migratedPaths)
+	fds, err := loadFileDescriptorSet(idlDir, thirdPartyDir, serviceProtos)
 	if err != nil {
 		return err
 	}
 	for _, f := range fds.GetFile() {
-		target, ok := diMigratedProtos[filepath.ToSlash(f.GetName())]
+		target, ok := diRouterTargets[filepath.ToSlash(f.GetName())]
 		if !ok {
 			continue
 		}

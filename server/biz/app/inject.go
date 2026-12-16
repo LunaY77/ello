@@ -14,7 +14,6 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 
 	"github.com/LunaY77/ello/server/biz/dal"
-	"github.com/LunaY77/ello/server/biz/dal/adapters"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	"github.com/LunaY77/ello/server/biz/mw"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
@@ -40,8 +39,8 @@ type App struct {
 	DB               *dal.DBPair
 	Hub              *realtime.Hub
 	PTYWS            *realtime.PTYWSGateway
-	Redactor         *adapters.SecretRedactorAdapter
-	RunTokens        *adapters.RunTokenStore
+	Redactor         *SecretRedactorAdapter
+	RunTokens        *RunTokenStore
 	Devices          *authsvc.DeviceAuthService
 	Settings         *authsvc.SettingsService
 	Events           *authsvc.EventsService
@@ -136,7 +135,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		return nil, err
 	}
 
-	redactor := adapters.NewSecretRedactorAdapter(apiToken)
+	redactor := NewSecretRedactorAdapter(apiToken)
 	mw.RegisterGoPoolPanicHandler(func(_ context.Context, r any, stack []byte) {
 		msg := redactor.RedactText(fmt.Sprintf("gopool panic recovered: %v\n%s\n", r, string(stack)))
 		_, _ = io.WriteString(errWriter, msg)
@@ -174,7 +173,7 @@ func wireSubsystems(
 	ctx context.Context,
 	opts Options,
 	version, dataDir, identityPath, tokenPath, apiToken string,
-	redactor *adapters.SecretRedactorAdapter,
+	redactor *SecretRedactorAdapter,
 	pair *dal.DBPair,
 	shutdownTracer func(context.Context) error,
 	errWriter io.Writer,
@@ -189,7 +188,7 @@ func wireSubsystems(
 		return nil, err
 	}
 
-	idemStore := adapters.NewIdempotencyStoreAdapter(pair, dal.DefaultIdempotencyTTL)
+	idemStore := NewIdempotencyStoreAdapter(pair, dal.DefaultIdempotencyTTL)
 	drain := &DrainState{}
 	wsTracker := newWSShutdownTracker()
 	changePub := makeHubPublisher(hub, redactor)

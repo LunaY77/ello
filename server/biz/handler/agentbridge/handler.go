@@ -1,19 +1,16 @@
-// Package agentbridge implements thin Hertz HTTP handlers for the 11 M1-B2b
+// Package agentbridge implements thin Hertz HTTP handlers for the 21
 // local-only Internal Agent Bridge routes (/internal/v1/ask,
-// /internal/v1/bots/offer, /internal/v1/items/*, /internal/v1/memory/*).
+// /internal/v1/bots/offer, /internal/v1/items/*, /internal/v1/memory/*,
+// /internal/v1/workbench/*, /internal/v1/worktree*).
 // These routes are physically isolated from public OpenAPI and public routers.
 package agentbridge
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"strconv"
 	"strings"
-	"sync"
+	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
 
@@ -27,7 +24,9 @@ const (
 	callerScopeReqKey   = "ello.internal_caller_scope"
 )
 
-type callerScopeCtxKey struct{}
+type callerScopeCtxKey int
+
+const callerScopeKey callerScopeCtxKey = 1
 
 // SecretRedactor optionally scrubs secrets from internal bridge tool outputs.
 type SecretRedactor interface {
@@ -41,8 +40,14 @@ type SlotReleaser interface {
 	ReacquireSlot(ctx context.Context, scope botsvc.InternalCallerScope, inboxItemID string) error
 }
 
-// Handler wires all 21 local-only M1 Agent Bridge routes to biz/service/bot
-// and biz/service/workspacert.
+// WorktreeEnvelope wraps internal worktree bridge payloads in {ok: true, data: ...}.
+type WorktreeEnvelope struct {
+	OK   bool `json:"ok"`
+	Data any  `json:"data"`
+}
+
+// Handler wires all 21 local-only Internal Agent Bridge routes to
+// biz/service/bot and biz/service/workspacert via explicit constructor injection.
 type Handler struct {
 	bots      *botsvc.Service
 	memory    *botsvc.MemoryService
@@ -110,26 +115,6 @@ func NewHandler(
 	return h
 }
 
-var (
-	defaultHandlerMu sync.RWMutex
-	defaultHandler   *Handler
-)
-
-// ConfigureDefault sets the active Handler invoked by hz-generated package
-// route functions in agent_bridge_service.go.
-func ConfigureDefault(h *Handler) {
-	defaultHandlerMu.Lock()
-	defaultHandler = h
-	defaultHandlerMu.Unlock()
-}
-
-func currentHandler() *Handler {
-	defaultHandlerMu.RLock()
-	h := defaultHandler
-	defaultHandlerMu.RUnlock()
-	return h
-}
-
 // SetCallerScope attaches the authenticated Run token scope to c.
 func SetCallerScope(c *app.RequestContext, scope *botsvc.InternalCallerScope) {
 	if c != nil && scope != nil {
@@ -139,7 +124,7 @@ func SetCallerScope(c *app.RequestContext, scope *botsvc.InternalCallerScope) {
 
 // WithCallerScope attaches the authenticated Run token scope to ctx.
 func WithCallerScope(ctx context.Context, scope *botsvc.InternalCallerScope) context.Context {
-	return context.WithValue(ctx, callerScopeCtxKey{}, scope)
+	return context.WithValue(ctx, callerScopeKey, scope)
 }
 
 func callerScopeFromRequest(ctx context.Context, c *app.RequestContext) (*botsvc.InternalCallerScope, bool) {
@@ -151,14 +136,14 @@ func callerScopeFromRequest(ctx context.Context, c *app.RequestContext) (*botsvc
 		}
 	}
 	if ctx != nil {
-		if s, ok := ctx.Value(callerScopeCtxKey{}).(*botsvc.InternalCallerScope); ok && s != nil {
+		if s, ok := ctx.Value(callerScopeKey).(*botsvc.InternalCallerScope); ok && s != nil {
 			return s, true
 		}
 	}
 	return nil, false
 }
 
-// InternalErrorResponse matches Python's canonical Internal Agent Bridge error shape.
+// InternalErrorResponse matches the canonical Internal Agent Bridge error envelope.
 type InternalErrorResponse struct {
 	OK        bool              `json:"ok"`
 	ErrorCode string            `json:"error_code"`
@@ -193,15 +178,6 @@ func WriteInternalError(
 func WriteDomainError(c *app.RequestContext, err error) {
 	e := errno.FromError(err)
 	WriteInternalError(c, e.HTTPStatus, e.Key, e.Message, e.Retryable, e.Details)
-}
-
-func writeDomainError(c *app.RequestContext, err error) {
-	WriteDomainError(c, err)
-}
-
-func writeJSON(c *app.RequestContext, status int, payload any) {
-	c.Response.Header.Set("Content-Type", utf8JSONContentType)
-	c.JSON(status, payload)
 }
 
 func requireCallerScope(ctx context.Context, c *app.RequestContext) (*botsvc.InternalCallerScope, bool) {
@@ -250,54 +226,12 @@ func AssertScopeHeadersMatch(c *app.RequestContext, scope *botsvc.InternalCaller
 	return nil
 }
 
-func decodeStrictJSON(body []byte, dst any) (map[string]json.RawMessage, error) {
-	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 {
-		return nil, errno.ValidationError.WithMessage("Request JSON body is required.")
-	}
-	var rawMap map[string]json.RawMessage
-	if err := json.Unmarshal(trimmed, &rawMap); err != nil {
-		return nil, errno.ValidationError.WithMessage("Invalid JSON request body.")
-	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		return nil, errno.ValidationError.WithMessage(err.Error())
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		return nil, errno.ValidationError.WithMessage("Unexpected trailing tokens in JSON body.")
-	}
-	return rawMap, nil
-}
-
-func hasRawField(raw map[string]json.RawMessage, key string) bool {
-	_, ok := raw[key]
-	return ok
-}
-
-func parseBoolQuery(c *app.RequestContext, name string, defaultVal bool) (bool, error) {
-	if !c.QueryArgs().Has(name) {
+func boundedInt(name string, raw *int32, defaultVal, minVal, maxVal int) (int, error) {
+	if raw == nil {
 		return defaultVal, nil
 	}
-	raw := strings.TrimSpace(string(c.QueryArgs().Peek(name)))
-	if raw == "" {
-		return false, errno.ValidationError.WithMessage(fmt.Sprintf("%s must be a boolean.", name))
-	}
-	val, err := strconv.ParseBool(raw)
-	if err != nil {
-		return false, errno.ValidationError.WithMessage(fmt.Sprintf("%s must be a boolean.", name))
-	}
-	return val, nil
-}
-
-func parseIntQuery(c *app.RequestContext, name string, defaultVal, minVal, maxVal int) (int, error) {
-	if !c.QueryArgs().Has(name) {
-		return defaultVal, nil
-	}
-	raw := strings.TrimSpace(string(c.QueryArgs().Peek(name)))
-	v, err := strconv.Atoi(raw)
-	if err != nil || v < minVal || v > maxVal {
+	v := int(*raw)
+	if v < minVal || v > maxVal {
 		return 0, errno.ValidationError.WithMessage(
 			fmt.Sprintf("%s must be an integer between %d and %d.", name, minVal, maxVal),
 		)
@@ -305,15 +239,33 @@ func parseIntQuery(c *app.RequestContext, name string, defaultVal, minVal, maxVa
 	return v, nil
 }
 
-func optionalQueryString(c *app.RequestContext, name string) *string {
-	if !c.QueryArgs().Has(name) {
-		return nil
-	}
-	val := string(c.QueryArgs().Peek(name))
+func nonEmptyPtr(val string) *string {
 	if val == "" {
 		return nil
 	}
 	return &val
+}
+
+func boolWithDefault(v *bool, defaultVal bool) bool {
+	if v == nil {
+		return defaultVal
+	}
+	return *v
+}
+
+func intPtrFromInt32(v *int32) *int {
+	if v == nil {
+		return nil
+	}
+	n := int(*v)
+	return &n
+}
+
+func durationFromOptionalSeconds(sec *float64) time.Duration {
+	if sec == nil || *sec <= 0 {
+		return 0
+	}
+	return time.Duration(*sec * float64(time.Second))
 }
 
 func (h *Handler) redactText(s string) string {
@@ -321,19 +273,4 @@ func (h *Handler) redactText(s string) string {
 		return s
 	}
 	return h.redactor.RedactText(s)
-}
-
-func (h *Handler) redactStringMap(m map[string]any) map[string]any {
-	if h == nil || h.redactor == nil || m == nil {
-		return m
-	}
-	out := make(map[string]any, len(m))
-	for k, v := range m {
-		if str, ok := v.(string); ok {
-			out[k] = h.redactor.RedactText(str)
-		} else {
-			out[k] = v
-		}
-	}
-	return out
 }

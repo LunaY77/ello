@@ -4431,7 +4431,7 @@
         "server/biz/dal/schema_test.go::TestMigration43TablesUpDownRoundTripAndColumnParity",
         "server/biz/dal/schema_test.go::TestAll43TablesCRUDAndConstraints",
         "server/biz/dal/repo_test.go::TestIdempotencyKeyRepoConflictReservationAndExpiry",
-        "server/biz/dal/adapters/adapters_test.go::TestIdempotencyStoreAdapterSQLitePersistence"
+        "server/biz/app/adapters_test.go::TestIdempotencyStoreAdapterSQLitePersistence"
       ]
     },
     {
@@ -8777,7 +8777,7 @@
       "status": "parity-verified",
       "test_refs": [
         "server/tests/parity/control_plane_golden_test.go::TestGoldenIdempotencyBodyLimitAndNetworkBoundary",
-        "server/biz/dal/adapters/adapters_test.go::TestNetGuardPeerClassifierAndTailscaleWhoIs",
+        "server/biz/app/adapters_test.go::TestNetGuardPeerClassifierAndTailscaleWhoIs",
         "server/pkg/netguard/netguard_test.go::TestNetworkClassifier",
         "server/pkg/netguard/netguard_test.go::TestTailscaleClientWhoIs",
         "server/biz/mw/mw_test.go::TestBodyLimitDefault25MBAndRoute50MBOverride"

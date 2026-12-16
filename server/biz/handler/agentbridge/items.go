@@ -7,47 +7,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/cloudwego/hertz/pkg/protocol/consts"
 
+	bridgemodel "github.com/LunaY77/ello/server/biz/model/agentbridge"
+	"github.com/LunaY77/ello/server/biz/pack"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-type internalCreateWorkItemBody struct {
-	Owner            *string  `json:"owner"`
-	OwnerBotID       *string  `json:"owner_bot_id"`
-	ParentItemID     *string  `json:"parent_item_id"`
-	ProjectID        *string  `json:"project_id"`
-	WorktreeID       *string  `json:"worktree_id"`
-	SessionID        *string  `json:"session_id"`
-	SwarmTaskID      *string  `json:"swarm_task_id"`
-	Title            string   `json:"title"`
-	Description      string   `json:"description"`
-	DoneMeans        string   `json:"done_means"`
-	Status           string   `json:"status"`
-	WaitingNote      *string  `json:"waiting_note"`
-	Priority         string   `json:"priority"`
-	DependsOnItemIDs []string `json:"depends_on_item_ids"`
-}
-
-type internalUpdateWorkItemBody struct {
-	ExpectedRevision int64   `json:"expected_revision"`
-	Title            *string `json:"title"`
-	Description      *string `json:"description"`
-	DoneMeans        *string `json:"done_means"`
-	Status           *string `json:"status"`
-	WaitingNote      *string `json:"waiting_note"`
-	Priority         *string `json:"priority"`
-	Owner            *string `json:"owner"`
-	OwnerBotID       *string `json:"owner_bot_id"`
-	ParentItemID     *string `json:"parent_item_id"`
-	ProjectID        *string `json:"project_id"`
-	WorktreeID       *string `json:"worktree_id"`
-	SessionID        *string `json:"session_id"`
-	SwarmTaskID      *string `json:"swarm_task_id"`
-}
-
-// InternalListWorkItems handles GET /internal/v1/items (INTERNAL-008).
+// InternalListWorkItems handles GET /internal/v1/items.
 func (h *Handler) InternalListWorkItems(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireCallerScope(ctx, c)
 	if !ok {
@@ -57,42 +24,41 @@ func (h *Handler) InternalListWorkItems(ctx context.Context, c *app.RequestConte
 		WriteInternalError(c, http.StatusServiceUnavailable, "WORK_ITEMS_UNAVAILABLE", "WorkItemService is not configured on internal bridge.", true, nil)
 		return
 	}
-	rootOnly, err := parseBoolQuery(c, "root_only", false)
-	if err != nil {
-		writeDomainError(c, err)
+	var req bridgemodel.InternalListWorkItemsRequest
+	if err := pack.Bind(c, &req); err != nil {
+		WriteDomainError(c, err)
 		return
 	}
-	limit, err := parseIntQuery(c, "limit", botsvc.DefaultItemsPageLimit, 1, botsvc.MaxItemsPageLimit)
+	limit, err := boundedInt("limit", req.Limit, botsvc.DefaultItemsPageLimit, 1, botsvc.MaxItemsPageLimit)
 	if err != nil {
-		writeDomainError(c, err)
+		WriteDomainError(c, err)
 		return
 	}
-	q := string(c.QueryArgs().Peek("q"))
-	if utf8.RuneCountInString(q) > 256 {
-		writeDomainError(c, errno.ValidationError.WithMessage("q must be <= 256 characters."))
+	if utf8.RuneCountInString(req.GetQ()) > 256 {
+		WriteDomainError(c, errno.ValidationError.WithMessage("q must be <= 256 characters."))
 		return
 	}
 	var statusPtr *botsvc.WorkItemStatus
-	if s := optionalQueryString(c, "status"); s != nil {
+	if s := nonEmptyPtr(req.GetStatus()); s != nil {
 		st := botsvc.WorkItemStatus(*s)
 		statusPtr = &st
 	}
 	resp, err := h.items.InternalListItems(ctx, *scope, botsvc.ListWorkItemsOptions{
 		Status:       statusPtr,
-		ParentItemID: optionalQueryString(c, "parent_item_id"),
-		RootOnly:     rootOnly,
-		Query:        q,
-		Cursor:       string(c.QueryArgs().Peek("cursor")),
+		ParentItemID: nonEmptyPtr(req.GetParentItemId()),
+		RootOnly:     req.GetRootOnly(),
+		Query:        req.GetQ(),
+		Cursor:       req.GetCursor(),
 		Limit:        limit,
 	})
 	if err != nil {
-		writeDomainError(c, err)
+		WriteDomainError(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, resp)
+	pack.OK(c, resp)
 }
 
-// InternalCreateWorkItem handles POST /internal/v1/items (INTERNAL-009, HTTP 201 Created).
+// InternalCreateWorkItem handles POST /internal/v1/items (HTTP 201 Created).
 func (h *Handler) InternalCreateWorkItem(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireCallerScope(ctx, c)
 	if !ok {
@@ -102,23 +68,22 @@ func (h *Handler) InternalCreateWorkItem(ctx context.Context, c *app.RequestCont
 		WriteInternalError(c, http.StatusServiceUnavailable, "WORK_ITEMS_UNAVAILABLE", "WorkItemService is not configured on internal bridge.", true, nil)
 		return
 	}
-	var body internalCreateWorkItemBody
-	if _, err := decodeStrictJSON(c.Request.Body(), &body); err != nil {
-		writeDomainError(c, err)
+	var req bridgemodel.InternalCreateWorkItemRequest
+	if err := pack.Bind(c, &req); err != nil {
+		WriteDomainError(c, err)
 		return
 	}
 	ownerID := scope.BotID
-	rawOwner := firstNonEmptyStrPtr(body.Owner, body.OwnerBotID)
-	if rawOwner != nil {
+	if rawOwner := firstNonEmptyStrPtr(req.Owner, req.OwnerBotId); rawOwner != nil {
 		resolved, err := h.items.ResolveOwnerBotID(ctx, *rawOwner)
 		if err != nil {
-			writeDomainError(c, err)
+			WriteDomainError(c, err)
 			return
 		}
 		ownerID = resolved
 	}
 	originID := scope.BotID
-	sessionID := body.SessionID
+	sessionID := req.SessionId
 	if sessionID == nil && scope.SessionID != "" {
 		s := scope.SessionID
 		sessionID = &s
@@ -126,27 +91,27 @@ func (h *Handler) InternalCreateWorkItem(ctx context.Context, c *app.RequestCont
 	resp, err := h.items.InternalCreateItem(ctx, *scope, botsvc.CreateWorkItemInput{
 		OwnerBotID:       ownerID,
 		OriginBotID:      &originID,
-		ParentItemID:     body.ParentItemID,
-		ProjectID:        body.ProjectID,
-		WorktreeID:       body.WorktreeID,
+		ParentItemID:     req.ParentItemId,
+		ProjectID:        req.ProjectId,
+		WorktreeID:       req.WorktreeId,
 		SessionID:        sessionID,
-		SwarmTaskID:      body.SwarmTaskID,
-		Title:            body.Title,
-		Description:      body.Description,
-		DoneMeans:        body.DoneMeans,
-		Status:           botsvc.WorkItemStatus(body.Status),
-		WaitingNote:      body.WaitingNote,
-		Priority:         botsvc.WorkItemPriority(body.Priority),
-		DependsOnItemIDs: body.DependsOnItemIDs,
+		SwarmTaskID:      req.SwarmTaskId,
+		Title:            req.GetTitle(),
+		Description:      req.GetDescription(),
+		DoneMeans:        req.GetDoneMeans(),
+		Status:           botsvc.WorkItemStatus(req.GetStatus()),
+		WaitingNote:      req.WaitingNote,
+		Priority:         botsvc.WorkItemPriority(req.GetPriority()),
+		DependsOnItemIDs: req.GetDependsOnItemIds(),
 	})
 	if err != nil {
-		writeDomainError(c, err)
+		WriteDomainError(c, err)
 		return
 	}
-	writeJSON(c, http.StatusCreated, resp)
+	pack.Created(c, resp)
 }
 
-// InternalGetWorkItem handles GET /internal/v1/items/:item_id (INTERNAL-010).
+// InternalGetWorkItem handles GET /internal/v1/items/:item_id.
 func (h *Handler) InternalGetWorkItem(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireCallerScope(ctx, c)
 	if !ok {
@@ -156,15 +121,20 @@ func (h *Handler) InternalGetWorkItem(ctx context.Context, c *app.RequestContext
 		WriteInternalError(c, http.StatusServiceUnavailable, "WORK_ITEMS_UNAVAILABLE", "WorkItemService is not configured on internal bridge.", true, nil)
 		return
 	}
-	resp, err := h.items.InternalGetItem(ctx, *scope, c.Param("item_id"))
-	if err != nil {
-		writeDomainError(c, err)
+	var req bridgemodel.InternalGetWorkItemRequest
+	if err := pack.Bind(c, &req); err != nil {
+		WriteDomainError(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, resp)
+	resp, err := h.items.InternalGetItem(ctx, *scope, req.GetItemId())
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	pack.OK(c, resp)
 }
 
-// InternalUpdateWorkItem handles PATCH /internal/v1/items/:item_id (INTERNAL-011).
+// InternalUpdateWorkItem handles PATCH /internal/v1/items/:item_id.
 func (h *Handler) InternalUpdateWorkItem(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireCallerScope(ctx, c)
 	if !ok {
@@ -174,60 +144,60 @@ func (h *Handler) InternalUpdateWorkItem(ctx context.Context, c *app.RequestCont
 		WriteInternalError(c, http.StatusServiceUnavailable, "WORK_ITEMS_UNAVAILABLE", "WorkItemService is not configured on internal bridge.", true, nil)
 		return
 	}
-	var body internalUpdateWorkItemBody
-	raw, err := decodeStrictJSON(c.Request.Body(), &body)
+	var req bridgemodel.InternalUpdateWorkItemRequest
+	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
-		writeDomainError(c, err)
+		WriteDomainError(c, err)
 		return
 	}
 	var ownerBotID *string
-	if rawOwner := firstNonEmptyStrPtr(body.Owner, body.OwnerBotID); rawOwner != nil {
+	if rawOwner := firstNonEmptyStrPtr(req.Owner, req.OwnerBotId); rawOwner != nil {
 		resolved, rErr := h.items.ResolveOwnerBotID(ctx, *rawOwner)
 		if rErr != nil {
-			writeDomainError(c, rErr)
+			WriteDomainError(c, rErr)
 			return
 		}
 		ownerBotID = &resolved
 	}
 	var statusPtr *botsvc.WorkItemStatus
-	if body.Status != nil {
-		st := botsvc.WorkItemStatus(*body.Status)
+	if req.Status != nil {
+		st := botsvc.WorkItemStatus(*req.Status)
 		statusPtr = &st
 	}
 	var prioPtr *botsvc.WorkItemPriority
-	if body.Priority != nil {
-		pr := botsvc.WorkItemPriority(*body.Priority)
+	if req.Priority != nil {
+		pr := botsvc.WorkItemPriority(*req.Priority)
 		prioPtr = &pr
 	}
-	resp, err := h.items.InternalUpdateItem(ctx, *scope, c.Param("item_id"), botsvc.UpdateWorkItemInput{
-		ExpectedRevision: body.ExpectedRevision,
-		Title:            body.Title,
-		Description:      body.Description,
-		DoneMeans:        body.DoneMeans,
+	resp, err := h.items.InternalUpdateItem(ctx, *scope, req.GetItemId(), botsvc.UpdateWorkItemInput{
+		ExpectedRevision: req.GetExpectedRevision(),
+		Title:            req.Title,
+		Description:      req.Description,
+		DoneMeans:        req.DoneMeans,
 		Status:           statusPtr,
-		SetWaitingNote:   hasRawField(raw, "waiting_note"),
-		WaitingNote:      body.WaitingNote,
+		SetWaitingNote:   fields.Has("waiting_note"),
+		WaitingNote:      req.WaitingNote,
 		Priority:         prioPtr,
 		OwnerBotID:       ownerBotID,
-		SetParentItemID:  hasRawField(raw, "parent_item_id"),
-		ParentItemID:     body.ParentItemID,
-		SetProjectID:     hasRawField(raw, "project_id"),
-		ProjectID:        body.ProjectID,
-		SetWorktreeID:    hasRawField(raw, "worktree_id"),
-		WorktreeID:       body.WorktreeID,
-		SetSessionID:     hasRawField(raw, "session_id"),
-		SessionID:        body.SessionID,
-		SetSwarmTaskID:   hasRawField(raw, "swarm_task_id"),
-		SwarmTaskID:      body.SwarmTaskID,
+		SetParentItemID:  fields.Has("parent_item_id"),
+		ParentItemID:     req.ParentItemId,
+		SetProjectID:     fields.Has("project_id"),
+		ProjectID:        req.ProjectId,
+		SetWorktreeID:    fields.Has("worktree_id"),
+		WorktreeID:       req.WorktreeId,
+		SetSessionID:     fields.Has("session_id"),
+		SessionID:        req.SessionId,
+		SetSwarmTaskID:   fields.Has("swarm_task_id"),
+		SwarmTaskID:      req.SwarmTaskId,
 	})
 	if err != nil {
-		writeDomainError(c, err)
+		WriteDomainError(c, err)
 		return
 	}
-	writeJSON(c, consts.StatusOK, resp)
+	pack.OK(c, resp)
 }
 
-// InternalAddWorkItemComment handles POST /internal/v1/items/:item_id/comments (INTERNAL-012, HTTP 201 Created).
+// InternalAddWorkItemComment handles POST /internal/v1/items/:item_id/comments (HTTP 201 Created).
 func (h *Handler) InternalAddWorkItemComment(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireCallerScope(ctx, c)
 	if !ok {
@@ -237,23 +207,20 @@ func (h *Handler) InternalAddWorkItemComment(ctx context.Context, c *app.Request
 		WriteInternalError(c, http.StatusServiceUnavailable, "WORK_ITEMS_UNAVAILABLE", "WorkItemService is not configured on internal bridge.", true, nil)
 		return
 	}
-	var body struct {
-		Body        string   `json:"body"`
-		Attachments []string `json:"attachments"`
-	}
-	if _, err := decodeStrictJSON(c.Request.Body(), &body); err != nil {
-		writeDomainError(c, err)
+	var req bridgemodel.InternalAddWorkItemCommentRequest
+	if err := pack.Bind(c, &req); err != nil {
+		WriteDomainError(c, err)
 		return
 	}
-	resp, err := h.items.InternalAddComment(ctx, *scope, c.Param("item_id"), body.Body, body.Attachments)
+	resp, err := h.items.InternalAddComment(ctx, *scope, req.GetItemId(), req.GetBody(), req.GetAttachments())
 	if err != nil {
-		writeDomainError(c, err)
+		WriteDomainError(c, err)
 		return
 	}
-	writeJSON(c, http.StatusCreated, resp)
+	pack.Created(c, resp)
 }
 
-// InternalAddWorkItemLink handles POST /internal/v1/items/:item_id/links (INTERNAL-013, HTTP 201 Created).
+// InternalAddWorkItemLink handles POST /internal/v1/items/:item_id/links (HTTP 201 Created).
 func (h *Handler) InternalAddWorkItemLink(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireCallerScope(ctx, c)
 	if !ok {
@@ -263,27 +230,22 @@ func (h *Handler) InternalAddWorkItemLink(ctx context.Context, c *app.RequestCon
 		WriteInternalError(c, http.StatusServiceUnavailable, "WORK_ITEMS_UNAVAILABLE", "WorkItemService is not configured on internal bridge.", true, nil)
 		return
 	}
-	var body struct {
-		LinkKind    string  `json:"link_kind"`
-		TargetRef   string  `json:"target_ref"`
-		InboxItemID *string `json:"inbox_item_id"`
-		Label       string  `json:"label"`
-	}
-	if _, err := decodeStrictJSON(c.Request.Body(), &body); err != nil {
-		writeDomainError(c, err)
+	var req bridgemodel.InternalAddWorkItemLinkRequest
+	if err := pack.Bind(c, &req); err != nil {
+		WriteDomainError(c, err)
 		return
 	}
-	resp, err := h.items.InternalAddLink(ctx, *scope, c.Param("item_id"), botsvc.CreateWorkItemLinkInput{
-		LinkKind:    botsvc.WorkItemLinkKind(body.LinkKind),
-		TargetRef:   body.TargetRef,
-		InboxItemID: body.InboxItemID,
-		Label:       body.Label,
+	resp, err := h.items.InternalAddLink(ctx, *scope, req.GetItemId(), botsvc.CreateWorkItemLinkInput{
+		LinkKind:    botsvc.WorkItemLinkKind(req.GetLinkKind()),
+		TargetRef:   req.GetTargetRef(),
+		InboxItemID: req.InboxItemId,
+		Label:       req.GetLabel(),
 	})
 	if err != nil {
-		writeDomainError(c, err)
+		WriteDomainError(c, err)
 		return
 	}
-	writeJSON(c, http.StatusCreated, resp)
+	pack.Created(c, resp)
 }
 
 func firstNonEmptyStrPtr(a, b *string) *string {

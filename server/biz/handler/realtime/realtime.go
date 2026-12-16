@@ -473,7 +473,7 @@ func (h *Hub) CancelHandler() app.HandlerFunc {
 			c.JSON(http.StatusNotFound, errno.ResourceNotFound.WithMessage(err.Error()).ToEnvelope())
 			return
 		}
-		c.JSON(http.StatusOK, map[string]any{"cancelled": true, "stream_id": streamID})
+		c.JSON(http.StatusOK, cancelStreamResponse{Cancelled: true, StreamID: streamID})
 	}
 }
 

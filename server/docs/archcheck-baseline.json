@@ -1,59 +1,14 @@
 {
   "entries": [
     {
-      "rule": "handler-map-string-any",
-      "file": "biz/handler/agentbridge/ask_offer.go",
-      "count": 3
-    },
-    {
-      "rule": "handler-map-string-any",
-      "file": "biz/handler/agentbridge/handler.go",
-      "count": 3
-    },
-    {
-      "rule": "handler-map-string-any",
-      "file": "biz/handler/agentbridge/worktree.go",
-      "count": 4
-    },
-    {
-      "rule": "handler-map-string-any",
-      "file": "biz/handler/bot/bots.go",
-      "count": 8
-    },
-    {
-      "rule": "handler-map-string-any",
-      "file": "biz/handler/bot/inbox.go",
-      "count": 8
-    },
-    {
-      "rule": "handler-map-string-any",
-      "file": "biz/handler/realtime/global_bus.go",
-      "count": 4
-    },
-    {
-      "rule": "handler-map-string-any",
-      "file": "biz/handler/realtime/pty_ws.go",
-      "count": 9
-    },
-    {
-      "rule": "handler-map-string-any",
-      "file": "biz/handler/realtime/realtime.go",
-      "count": 1
-    },
-    {
       "rule": "max-file-lines",
       "file": "biz/handler/realtime/pty_ws.go",
-      "count": 686
+      "count": 669
     },
     {
       "rule": "max-file-lines",
       "file": "biz/handler/realtime/realtime.go",
       "count": 529
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/handler/session/sessions.go",
-      "count": 563
     },
     {
       "rule": "max-file-lines",
@@ -268,7 +223,7 @@
     {
       "rule": "max-file-lines",
       "file": "cmd/idlgen/main.go",
-      "count": 866
+      "count": 787
     },
     {
       "rule": "max-file-lines",
@@ -321,114 +276,9 @@
       "count": 516
     },
     {
-      "rule": "no-fake-model-anchor",
-      "file": "biz/handler/agentbridge/agent_bridge_service.go",
-      "count": 1
-    },
-    {
-      "rule": "no-fake-model-anchor",
-      "file": "biz/handler/bot/bot_service.go",
-      "count": 1
-    },
-    {
-      "rule": "no-fake-model-anchor",
-      "file": "biz/handler/session/session_service.go",
-      "count": 1
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/dal/adapters/idempotency_store.go",
-      "count": 1
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/dal/adapters/netguard_adapter.go",
-      "count": 2
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/dal/adapters/redactor_adapter.go",
-      "count": 2
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/handler/agentbridge/ask_offer.go",
-      "count": 2
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/handler/agentbridge/handler.go",
-      "count": 1
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/handler/agentbridge/items.go",
-      "count": 6
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/handler/agentbridge/memory.go",
-      "count": 3
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/handler/agentbridge/workbench.go",
-      "count": 6
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/handler/agentbridge/worktree.go",
-      "count": 4
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/handler/bot/bots.go",
-      "count": 13
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/handler/bot/folders.go",
-      "count": 6
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/handler/bot/handler.go",
-      "count": 1
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/handler/bot/inbox.go",
-      "count": 3
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/handler/bot/memory.go",
-      "count": 14
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/handler/bot/work_items.go",
-      "count": 12
-    },
-    {
       "rule": "no-internal-code-ids",
       "file": "biz/handler/realtime/pty_ws.go",
       "count": 2
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/handler/session/handler.go",
-      "count": 2
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/handler/session/sessions.go",
-      "count": 24
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/handler/session/stream_visuals.go",
-      "count": 4
     },
     {
       "rule": "no-internal-code-ids",
@@ -566,21 +416,6 @@
       "count": 1
     },
     {
-      "rule": "no-legacy-handler-glue",
-      "file": "biz/handler/agentbridge/handler.go",
-      "count": 6
-    },
-    {
-      "rule": "no-legacy-handler-glue",
-      "file": "biz/handler/bot/handler.go",
-      "count": 8
-    },
-    {
-      "rule": "no-legacy-handler-glue",
-      "file": "biz/handler/session/handler.go",
-      "count": 8
-    },
-    {
       "rule": "service-map-string-any",
       "file": "biz/service/bot/bot_deletion.go",
       "count": 17
@@ -598,7 +433,7 @@
     {
       "rule": "service-map-string-any",
       "file": "biz/service/bot/bot_types.go",
-      "count": 16
+      "count": 8
     },
     {
       "rule": "service-map-string-any",

@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/LunaY77/ello/server/biz/dal/adapters"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
@@ -196,7 +195,7 @@ func TestFullM1ServerAssembly153PublicAnd21InternalRoutes(t *testing.T) {
 	}).Error
 	tok, err := rt.RunTokens.Issue(botsvc.InternalCallerScope{
 		RunID: "run_int_1", SessionID: "sess_int_1", BotID: "bot_int_1",
-	}, adapters.DefaultRunTokenTTL)
+	}, DefaultRunTokenTTL)
 	if err != nil {
 		t.Fatalf("Issue run token: %v", err)
 	}

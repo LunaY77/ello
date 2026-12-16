@@ -32,10 +32,13 @@ const (
 
 var (
 	migratedDIHandlerPkgs = map[string]bool{
+		"biz/handler/agentbridge": true,
 		"biz/handler/auth":        true,
+		"biz/handler/bot":         true,
+		"biz/handler/harness":     true,
+		"biz/handler/session":     true,
 		"biz/handler/workspace":   true,
 		"biz/handler/workspacert": true,
-		"biz/handler/harness":     true,
 	}
 
 	legacyGlueNames = map[string]bool{
@@ -49,13 +52,7 @@ var (
 		"requireService":           true,
 	}
 
-	frozenDALAdapters = map[string]bool{
-		"biz/dal/adapters/idempotency_store.go": true,
-		"biz/dal/adapters/netguard_adapter.go":  true,
-		"biz/dal/adapters/redactor_adapter.go":  true,
-		"biz/dal/adapters/run_token_store.go":   true,
-		"biz/dal/adapters/runtime_bridges.go":   true,
-	}
+	frozenDALAdapters = map[string]bool{}
 
 	internalCodeIDPattern = regexp.MustCompile(
 		`\b(M[0-3]-(?:[AB])?\d+[a-z]?|HTTP-\d{3}|INTERNAL-\d{3}|RT-SSE-[GS]-\d{3}|RT-WS-\d{3}|SEC-\d{3}|ERR-\d{3})\b`,

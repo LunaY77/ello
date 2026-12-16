@@ -111,7 +111,7 @@ func (h *Handler) WriteWorktreeFile(ctx context.Context, c *app.RequestContext) 
 		pack.Error(c, err)
 		return
 	}
-	if !fields.Has("path") || !fields.Has("content") || !fields.Has("expected_etag") {
+	if !fields.Has("path") || !fields.Has("content") || fields.IsNull("content") || !fields.Has("expected_etag") {
 		pack.Error(c, errno.ValidationError.WithMessage("path, content, and expected_etag are required."))
 		return
 	}
