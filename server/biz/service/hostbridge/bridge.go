@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/bytedance/gopkg/util/gopool"
 
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -234,13 +235,13 @@ func (b *Bridge) ServeConnection(ctx context.Context, peer PeerConn, reader Fram
 		return errno.ServerDraining
 	}
 	connDone := make(chan struct{})
+	watchdogDone := b.startHeartbeatWatchdog(ctx, bc, connDone)
 	defer func() {
 		close(connDone)
+		<-watchdogDone
 		b.cleanupBridgeConn(bc, "Execution host disconnected.")
 		b.wg.Done()
 	}()
-
-	b.startHeartbeatWatchdog(ctx, bc, connDone)
 
 	for {
 		raw, err := reader.ReadFrame()
@@ -318,10 +319,10 @@ func (b *Bridge) Close(ctx context.Context) error {
 	b.registry.Clear()
 
 	done := make(chan struct{})
-	gopool.CtxGo(context.WithoutCancel(ctx), func() {
+	go func() {
 		b.wg.Wait()
 		close(done)
-	})
+	}()
 	select {
 	case <-done:
 		return nil
@@ -382,7 +383,7 @@ func (b *Bridge) cleanupBridgeConn(bc *bridgeConn, reason string) {
 	_ = bc.peer.Close(constants.WSCloseNormal, "bridge_closed")
 }
 
-func (b *Bridge) startHeartbeatWatchdog(ctx context.Context, bc *bridgeConn, connDone <-chan struct{}) {
+func (b *Bridge) startHeartbeatWatchdog(ctx context.Context, bc *bridgeConn, connDone <-chan struct{}) <-chan struct{} {
 	interval := b.cfg.HeartbeatTimeout / 3
 	if interval < 50*time.Millisecond {
 		interval = 50 * time.Millisecond
@@ -390,7 +391,17 @@ func (b *Bridge) startHeartbeatWatchdog(ctx context.Context, bc *bridgeConn, con
 	if interval > 5*time.Second {
 		interval = 5 * time.Second
 	}
-	gopool.CtxGo(context.WithoutCancel(ctx), func() {
+	done := make(chan struct{})
+	// Run in a direct goroutine rather than the global worker pool so the
+	// watchdog stays inside the caller's testing/synctest bubble and is joined
+	// synchronously via done when ServeConnection exits.
+	go func() {
+		defer close(done)
+		defer func() {
+			if r := recover(); r != nil {
+				b.logRecoveredWatchdogPanic(r)
+			}
+		}()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -411,5 +422,14 @@ func (b *Bridge) startHeartbeatWatchdog(ctx context.Context, bc *bridgeConn, con
 				}
 			}
 		}
-	})
+	}()
+	return done
+}
+
+func (b *Bridge) logRecoveredWatchdogPanic(recovered any) {
+	msg := fmt.Sprintf("hostbridge heartbeat watchdog panic recovered: %v\n%s\n", recovered, string(debug.Stack()))
+	if b.redactor != nil {
+		msg = b.redactor.RedactText(msg)
+	}
+	_, _ = io.WriteString(os.Stderr, msg)
 }

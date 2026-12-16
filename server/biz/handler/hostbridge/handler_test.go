@@ -380,6 +380,88 @@ func TestHertzHostBridge_EndToEndNodeExecArtifactsAndRevocation(t *testing.T) {
 	}
 }
 
+func TestHertzHostBridge_ImmediateAuthRejectPreserves4401And4403CloseFrame(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	artRoot := filepath.Join(tmp, "artifacts-remote")
+
+	verifier := &stubTokenVerifier{
+		tokens: map[string]*mw.Principal{
+			"tok-ui": {Kind: "device", DeviceID: "dev_ui", Role: mw.RoleUIClient},
+		},
+		tokenErrors: map[string]error{
+			"tok-forbidden": errno.Forbidden,
+		},
+	}
+
+	bridge := svc.NewBridge(svc.DefaultConfig(), svc.WithArtifactsRoot(artRoot))
+	baseURL, shutdown := startTestHertzHostBridgeServer(t, bridge, verifier, artRoot)
+	defer shutdown()
+
+	cases := []struct {
+		name          string
+		token         string
+		wantExitCode  int
+		wantCloseCode int
+	}{
+		{
+			name:          "ui_client role rejected with WS 4403",
+			token:         "tok-ui",
+			wantExitCode:  43,
+			wantCloseCode: 4403,
+		},
+		{
+			name:          "verifier errno.Forbidden rejected with WS 4403",
+			token:         "tok-forbidden",
+			wantExitCode:  43,
+			wantCloseCode: 4403,
+		},
+		{
+			name:          "unknown token rejected with WS 4401",
+			token:         "tok-revoked-unknown",
+			wantExitCode:  44,
+			wantCloseCode: 4401,
+		},
+	}
+
+	const stressRounds = 20
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for round := range stressRounds {
+				agent := svc.NewNodeAgent(svc.NodeAgentOptions{
+					Config: svc.NodeConfig{
+						Version:           1,
+						Endpoint:          baseURL,
+						DeviceID:          "dev_reject",
+						DeviceToken:       tc.token,
+						HostID:            fmt.Sprintf("node-reject-%d", round),
+						DisplayName:       "Reject Stress Node",
+						ServerID:          "srv_reject",
+						ServerPublicKey:   "pub",
+						ServerFingerprint: "fp",
+						Capabilities:      svc.DefaultNodeCapabilities(),
+						Transport:         svc.TransportDirect,
+					},
+					WorkspaceRoot: tmp,
+					LedgerPath:    filepath.Join(tmp, "node-jobs.json"),
+					MaxAttempts:   3,
+					SleepFn:       func(_ context.Context, _ time.Duration) error { return nil },
+				})
+
+				code, err := agent.Run(context.Background())
+				if err == nil || code != tc.wantExitCode || agent.FatalCloseCode() != tc.wantCloseCode || agent.ConnectAttempts() != 1 {
+					t.Fatalf("round %d: expected immediate stop (code=%d close=%d attempts=1), got code=%d close=%d attempts=%d err=%v",
+						round, tc.wantExitCode, tc.wantCloseCode, code, agent.FatalCloseCode(), agent.ConnectAttempts(), err)
+				}
+				if len(agent.ReconnectDelays()) != 0 {
+					t.Fatalf("round %d: expected zero reconnect delays, got %v", round, agent.ReconnectDelays())
+				}
+			}
+		})
+	}
+}
+
 func TestHertzHostBridge_ArtifactAuthAndStreaming26MBAnd51MBBodyLimits(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
