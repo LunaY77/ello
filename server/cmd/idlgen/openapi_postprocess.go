@@ -368,9 +368,9 @@ func isFieldRequiredInSchema(fld *descriptorpb.FieldDescriptorProto, prop map[st
 
 func hasOmitEmptyGoTag(opts *descriptorpb.FieldOptions) bool {
 	if opts == nil {
-		return false
+		return true
 	}
 	const extFieldGoTag uint64 = 51001
 	tag := readStringExt(opts, extFieldGoTag)
-	return strings.Contains(tag, ",omitempty")
+	return tag == "" || strings.Contains(tag, ",omitempty")
 }

@@ -92,6 +92,10 @@ elif [[ "${#TARGETS[@]}" -eq 0 ]]; then
   TARGETS=("${HOST_OS}/${HOST_ARCH}")
 fi
 
+# Normalize OUT_ROOT to an absolute path before subshells cd into server/ or cli/.
+mkdir -p "${OUT_ROOT}"
+OUT_ROOT="$(cd "${OUT_ROOT}" && pwd)"
+
 if [[ "${BUILD_UNIVERSAL}" -eq 1 ]]; then
   has_amd64=0
   has_arm64=0

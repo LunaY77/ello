@@ -3539,7 +3539,7 @@ export interface components {
       auto_start?: boolean;
       config?: {
         [key: string]: unknown;
-      };
+      } | null;
       default_bot_id?: string | null;
       enabled?: boolean | null;
       encrypt_key?: string | null;
@@ -3565,7 +3565,7 @@ export interface components {
       data_type?: components['schemas']['ScoreDataType'] | null;
       metadata?: {
         [key: string]: unknown;
-      };
+      } | null;
       name?: string | null;
       observation_id?: string | null;
       source?: string | null;
@@ -3623,7 +3623,7 @@ export interface components {
       enabled?: boolean | null;
       event_filter?: {
         [key: string]: unknown;
-      };
+      } | null;
       name?: string;
       once?: boolean;
       overlap_policy?: components['schemas']['WorkflowOverlapPolicy'];
@@ -5049,7 +5049,7 @@ export interface components {
     RunWorkflowRequest: {
       event_payload?: {
         [key: string]: unknown;
-      };
+      } | null;
       override_prompt?: string | null;
     };
     /** @enum {string} */
@@ -5500,7 +5500,7 @@ export interface components {
     TriggerEventWorkflowsRequest: {
       payload?: {
         [key: string]: unknown;
-      };
+      } | null;
     };
     /** @description TriggerWorkflowResponse reports an asynchronous workflow trigger outcome. */
     TriggerWorkflowResponse: {
@@ -5584,7 +5584,7 @@ export interface components {
       clear_secret?: boolean;
       config?: {
         [key: string]: unknown;
-      };
+      } | null;
       default_bot_id?: string | null;
       enabled?: boolean | null;
       encrypt_key?: string | null;

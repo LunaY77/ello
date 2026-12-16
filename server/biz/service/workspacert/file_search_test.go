@@ -221,8 +221,8 @@ func TestFileServiceTreeCRUDAndETag(t *testing.T) {
 	if _, hasIgn := names["ignored.log"]; hasIgn {
 		t.Fatal("ignored.log must be hidden when include_ignored=false")
 	}
-	if srcNode := names["src"]; srcNode == nil || !srcNode.HasChildren || srcNode.Children != nil {
-		t.Fatalf("expected src dir with has_children=true and lazy children=nil, got %+v", srcNode)
+	if srcNode := names["src"]; srcNode == nil || !srcNode.HasChildren || srcNode.Children == nil || len(srcNode.Children) != 0 {
+		t.Fatalf("expected src dir with has_children=true and lazy non-nil empty children=[], got %+v", srcNode)
 	}
 
 	// IncludeIgnored=true reveals ignored entries marked ignored=true.

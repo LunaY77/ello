@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -656,5 +657,53 @@ func TestBootstrapAndHealthRealSQLiteTables(t *testing.T) {
 	cancel()
 	if degraded, _ := bootSvc.GetHealth(canceledCtx); degraded.GetDbOk() || degraded.GetStatus() != "degraded" {
 		t.Fatalf("expected canceled GetHealth to report degraded/db_ok=false, got %+v", degraded)
+	}
+}
+
+// TestEventsServiceListChangesWireJSONPatchNeverOmitted verifies that a
+// change_events row with NULL patch_json always serializes "patch":{} on the
+// wire (never omitted and never null).
+func TestEventsServiceListChangesWireJSONPatchNeverOmitted(t *testing.T) {
+	ctx := context.Background()
+	pair := openAuthTestDB(t, func() time.Time { return time.Date(2026, 4, 20, 12, 0, 0, 0, time.UTC) })
+	now := pair.NowISO()
+
+	if err := pair.WriterDB.WithContext(ctx).Create(&model.ChangeEvent{
+		Entity:    "bot",
+		Action:    "updated",
+		EntityID:  "bot_wire_patch",
+		ScopeJSON: "{}",
+		PatchJSON: nil,
+		CreatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed change_event: %v", err)
+	}
+
+	svc := authsvc.NewEventsService(pair)
+	resp, err := svc.ListChanges(ctx, 0, 10)
+	if err != nil {
+		t.Fatalf("ListChanges: %v", err)
+	}
+
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshal ChangeEventsResponse: %v", err)
+	}
+
+	var decoded struct {
+		Items []map[string]json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal raw wire JSON: %v (%s)", err, string(raw))
+	}
+	if len(decoded.Items) != 1 {
+		t.Fatalf("items len = %d, want 1 (%s)", len(decoded.Items), string(raw))
+	}
+	patchRaw, ok := decoded.Items[0]["patch"]
+	if !ok {
+		t.Fatalf("wire JSON omitted patch field: %s", string(raw))
+	}
+	if got := strings.TrimSpace(string(patchRaw)); got != "{}" {
+		t.Fatalf("wire JSON patch = %s, want {} (%s)", got, string(raw))
 	}
 }

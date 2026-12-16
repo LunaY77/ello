@@ -62,7 +62,7 @@ func changeEventModelToItem(row *model.ChangeEvent) *authmodel.ChangeEventItem {
 		v := int32(*row.Revision)
 		rev = &v
 	}
-	var patch map[string]string
+	patch := map[string]string{}
 	if row.PatchJSON != nil && strings.TrimSpace(*row.PatchJSON) != "" {
 		patch = decodeJSONStringMap(*row.PatchJSON)
 	}

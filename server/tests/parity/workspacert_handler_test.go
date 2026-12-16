@@ -241,3 +241,61 @@ func TestWorkspaceRuntime21PublicRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("POST /v1/workbench/ack = %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+// TestWorktreeTreeWireJSONChildrenNeverNull ensures GET /v1/worktrees/{id}/tree
+// always serializes "children":[] (never null) for both file nodes and
+// lazy-loaded directory nodes at depth=1.
+func TestWorktreeTreeWireJSONChildrenNeverNull(t *testing.T) {
+	env := setupWorkspaceRTEnv(t)
+
+	nestedDir := filepath.Join(env.wtRoot, "nested")
+	if err := os.MkdirAll(nestedDir, 0o755); err != nil {
+		t.Fatalf("mkdir nested: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(nestedDir, "deep.txt"), []byte("deep"), 0o644); err != nil {
+		t.Fatalf("seed deep.txt: %v", err)
+	}
+
+	rec := performWSRT(env.engine, http.MethodGet, "/v1/worktrees/"+env.worktreeID+"/tree?depth=1", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET tree?depth=1 = %d %s", rec.Code, rec.Body.String())
+	}
+
+	var payload struct {
+		Entries []map[string]json.RawMessage `json:"entries"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("unmarshal raw tree JSON: %v (%s)", err, rec.Body.String())
+	}
+
+	seenFile := false
+	seenLazyDir := false
+	for _, node := range payload.Entries {
+		var name, kind string
+		_ = json.Unmarshal(node["name"], &name)
+		_ = json.Unmarshal(node["kind"], &kind)
+
+		childrenRaw, ok := node["children"]
+		if !ok {
+			t.Fatalf("node %q missing children field: %s", name, rec.Body.String())
+		}
+		if got := strings.TrimSpace(string(childrenRaw)); got != "[]" {
+			t.Fatalf("node %q children = %s, want [] (full payload: %s)", name, got, rec.Body.String())
+		}
+
+		switch {
+		case name == "hello.go" && kind == "file":
+			seenFile = true
+		case name == "nested" && kind == "dir":
+			var hasChildren bool
+			_ = json.Unmarshal(node["has_children"], &hasChildren)
+			if !hasChildren {
+				t.Fatalf("lazy dir node %q has_children = false, want true", name)
+			}
+			seenLazyDir = true
+		}
+	}
+	if !seenFile || !seenLazyDir {
+		t.Fatalf("expected both file and lazy dir nodes (seenFile=%v seenLazyDir=%v): %s", seenFile, seenLazyDir, rec.Body.String())
+	}
+}

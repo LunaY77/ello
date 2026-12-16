@@ -38,6 +38,10 @@ jobs:
         os: [ubuntu-latest, windows-latest]
 
     steps:
+      - name: Preserve LF line endings on Windows checkout
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
       - name: Checkout repository
         uses: actions/checkout@v4
 

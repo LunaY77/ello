@@ -270,7 +270,7 @@ message ChangeEventItem {
   string entity_id = 4 [(api.go_tag) = 'json:"entity_id"'];
   map<string, string> scope = 5 [(api.go_tag) = 'json:"scope"'];
   optional int32 revision = 6;
-  map<string, string> patch = 7;
+  map<string, string> patch = 7 [(api.go_tag) = 'json:"patch"'];
   string created_at = 8 [(api.go_tag) = 'json:"created_at"'];
 }
 
