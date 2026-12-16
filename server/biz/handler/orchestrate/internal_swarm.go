@@ -2,6 +2,7 @@ package orchestrate
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -32,6 +33,10 @@ func (h *Handler) InternalSwarmSpawn(ctx context.Context, c *app.RequestContext)
 	if err := rejectNullFields(fields, errno.ValidationError,
 		"spec", "worktree_mode", "depends_on_task_ids", "max_attempts", "items", "dispatch_run",
 	); err != nil {
+		writeInternalDomainError(c, err)
+		return
+	}
+	if err := validateStrictSwarmSpawnItems(fields); err != nil {
 		writeInternalDomainError(c, err)
 		return
 	}
@@ -76,6 +81,10 @@ func (h *Handler) handleSwarmSpawnBatch(
 	items := req.GetItems()
 	specs := make([]svc.SwarmSpawnSpec, len(items))
 	for i, item := range items {
+		if item == nil {
+			writeInternalDomainError(c, errno.ValidationError.WithMessage(fmt.Sprintf("items[%d] must be a non-null JSON object.", i)))
+			return
+		}
 		wtMode, err := parseWorktreeMode(item.GetWorktreeMode())
 		if err != nil {
 			writeInternalDomainError(c, err)
