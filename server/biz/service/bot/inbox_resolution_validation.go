@@ -96,6 +96,11 @@ func parseResolutionObjectFields(rawBytes []byte) (map[string]json.RawMessage, e
 }
 
 func validateAndStampResolutionKind(fields map[string]json.RawMessage, kind InboxKind) error {
+	for k := range fields {
+		if k != "kind" && strings.EqualFold(k, "kind") {
+			return errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("json: unknown field %q", k))
+		}
+	}
 	if rawKind, hasKind := fields["kind"]; hasKind {
 		kt := bytes.TrimSpace(rawKind)
 		if len(kt) == 0 || kt[0] != '"' {

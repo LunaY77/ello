@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -193,7 +195,7 @@ func canonicalizeToken(dec *json.Decoder) ([]byte, error) {
 	case string:
 		return encodeJSONNoEscape(v)
 	case json.Number:
-		return []byte(v.String()), nil
+		return canonicalizeJSONNumber(v)
 	case bool:
 		if v {
 			return []byte("true"), nil
@@ -204,6 +206,26 @@ func canonicalizeToken(dec *json.Decoder) ([]byte, error) {
 	default:
 		return encodeJSONNoEscape(v)
 	}
+}
+
+func canonicalizeJSONNumber(n json.Number) ([]byte, error) {
+	s := n.String()
+	if !strings.ContainsAny(s, ".eE") {
+		if i, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return []byte(strconv.FormatInt(i, 10)), nil
+		}
+		if u, err := strconv.ParseUint(s, 10, 64); err == nil {
+			return []byte(strconv.FormatUint(u, 10)), nil
+		}
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return nil, fmt.Errorf("invalid JSON number %q", s)
+	}
+	if f == 0 {
+		f = 0
+	}
+	return json.Marshal(f)
 }
 
 func canonicalizeObject(dec *json.Decoder) ([]byte, error) {

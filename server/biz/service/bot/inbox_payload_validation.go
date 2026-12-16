@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"reflect"
 	"strings"
 
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -87,9 +88,41 @@ func isJSONNull(raw json.RawMessage) bool {
 	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 }
 
+func exactStructJSONTags(dst any) map[string]struct{} {
+	t := reflect.TypeOf(dst)
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == nil || t.Kind() != reflect.Struct {
+		return nil
+	}
+	allowed := make(map[string]struct{}, t.NumField())
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name == "" || name == "-" {
+			continue
+		}
+		allowed[name] = struct{}{}
+	}
+	return allowed
+}
+
+func assertExactObjectKeys(fields map[string]json.RawMessage, allowed map[string]struct{}) error {
+	for k := range fields {
+		if _, ok := allowed[k]; !ok {
+			return fmt.Errorf("json: unknown field %q", k)
+		}
+	}
+	return nil
+}
+
 // decodeStrictJSONObject parses raw as a single JSON object (rejecting null,
-// non-objects, unknown fields, and trailing data) and returns the raw top-level
-// field map so callers can reject explicit JSON null smuggling.
+// non-objects, unknown or wrong-case fields, and trailing data) and returns the
+// raw top-level field map so callers can reject explicit JSON null smuggling.
 func decodeStrictJSONObject(raw json.RawMessage, dst any) (map[string]json.RawMessage, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
@@ -98,6 +131,11 @@ func decodeStrictJSONObject(raw json.RawMessage, dst any) (map[string]json.RawMe
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(trimmed, &fields); err != nil {
 		return nil, err
+	}
+	if allowed := exactStructJSONTags(dst); len(allowed) > 0 {
+		if err := assertExactObjectKeys(fields, allowed); err != nil {
+			return nil, err
+		}
 	}
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
@@ -154,6 +192,7 @@ func validateChoiceOptionRawEntries(fields map[string]json.RawMessage) error {
 	if err := json.Unmarshal(trimmed, &elems); err != nil {
 		return fmt.Errorf("field \"options\": %w", err)
 	}
+	choiceOptAllowed := exactStructJSONTags(ChoiceOption{})
 	for i, elem := range elems {
 		et := bytes.TrimSpace(elem)
 		if len(et) == 0 || et[0] != '{' {
@@ -161,6 +200,9 @@ func validateChoiceOptionRawEntries(fields map[string]json.RawMessage) error {
 		}
 		var optFields map[string]json.RawMessage
 		if err := json.Unmarshal(et, &optFields); err != nil {
+			return fmt.Errorf("field \"options\"[%d]: %w", i, err)
+		}
+		if err := assertExactObjectKeys(optFields, choiceOptAllowed); err != nil {
 			return fmt.Errorf("field \"options\"[%d]: %w", i, err)
 		}
 		if err := rejectNullFields(optFields, "id", "label", "recommended"); err != nil {
@@ -199,10 +241,12 @@ func ValidateInboxPayload(kind InboxKind, raw json.RawMessage) (json.RawMessage,
 		if err := json.Unmarshal(trimmed, &topFields); err != nil {
 			return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid %s payload: %v", kind, err))
 		}
-		if _, hasForbidden := topFields["browser_page_id"]; hasForbidden {
-			return nil, errno.InboxInvalidPayload.WithMessage(
-				"Use 'browser_tab_id' instead of forbidden 'browser_page_id'.",
-			)
+		for k := range topFields {
+			if strings.EqualFold(k, "browser_page_id") {
+				return nil, errno.InboxInvalidPayload.WithMessage(
+					"Use 'browser_tab_id' instead of forbidden 'browser_page_id'.",
+				)
+			}
 		}
 	}
 	switch kind {

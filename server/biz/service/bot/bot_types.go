@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"bytes"
 	"encoding/json"
 
 	"github.com/bytedance/sonic"
@@ -99,11 +100,29 @@ type ToolsConfig struct {
 	ComputerUse bool `json:"computer_use"`
 }
 
+// DefaultToolsConfig returns the canonical OpenAPI defaults for BotToolsConfig.
+func DefaultToolsConfig() ToolsConfig {
+	return ToolsConfig{
+		Web:         true,
+		Browser:     false,
+		Terminal:    true,
+		ComputerUse: false,
+	}
+}
+
 // PatrolConfig defines scheduled patrol settings for a Bot.
 type PatrolConfig struct {
 	Enabled     bool    `json:"enabled"`
 	EverySec    int32   `json:"every_sec"`
 	PrecheckCmd *string `json:"precheck_cmd,omitempty"`
+}
+
+// DefaultPatrolConfig returns the canonical OpenAPI defaults for BotPatrolConfig.
+func DefaultPatrolConfig() PatrolConfig {
+	return PatrolConfig{
+		Enabled:  false,
+		EverySec: 14400,
+	}
 }
 
 // MemoryTidyConfig defines automated memory tidy scheduling settings.
@@ -113,11 +132,29 @@ type MemoryTidyConfig struct {
 	StaleDays int32  `json:"stale_days"`
 }
 
+// DefaultMemoryTidyConfig returns the canonical OpenAPI defaults for BotMemoryTidyConfig.
+func DefaultMemoryTidyConfig() MemoryTidyConfig {
+	return MemoryTidyConfig{
+		Enabled:   true,
+		Cron:      "0 4 * * *",
+		StaleDays: 30,
+	}
+}
+
 // NotifyPrefs configures system notification preferences for a Bot.
 type NotifyPrefs struct {
 	Ask  bool `json:"ask"`
 	Done bool `json:"done"`
 	Fail bool `json:"fail"`
+}
+
+// DefaultNotifyPrefs returns the canonical OpenAPI defaults for BotNotifyPrefs.
+func DefaultNotifyPrefs() NotifyPrefs {
+	return NotifyPrefs{
+		Ask:  true,
+		Done: false,
+		Fail: true,
+	}
 }
 
 // CreateBotInput captures parameters for creating a new Bot and its Home Chat.
@@ -267,12 +304,15 @@ func marshalJSONOrDefault(v any, fallback string) string {
 	return raw
 }
 
-func parseJSONStruct[T any](raw string) T {
-	var out T
-	if raw == "" {
+func parseJSONStructWithDefaults[T any](raw string, defaults T) T {
+	out := defaults
+	trimmed := bytes.TrimSpace([]byte(raw))
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return out
 	}
-	_ = json.Unmarshal([]byte(raw), &out)
+	if err := json.Unmarshal(trimmed, &out); err != nil {
+		return defaults
+	}
 	return out
 }
 

@@ -744,3 +744,111 @@ func TestInboxJSONNullRejectionAndCanonicalArgsHash(t *testing.T) {
 		t.Fatalf("ComputeArgsHash nil vs {}: %s vs %s err=%v", empty1, empty2, err)
 	}
 }
+
+// TestInboxCaseVariantKeySmugglingRejected verifies that wrong-case JSON keys
+// across all 7 Inbox payloads, nested choice option objects, and resolutions
+// are rejected with 422 before encoding/json case-insensitive matching runs.
+func TestInboxCaseVariantKeySmugglingRejected(t *testing.T) {
+	caseSmugglingPayloads := []struct {
+		name string
+		kind InboxKind
+		raw  string
+	}{
+		{"cmd TARGET_PATHS null elem", InboxKindCmd, `{"tool":"bash","command_or_args":"ls","TARGET_PATHS":[null]}`},
+		{"cmd RISK_LEVEL null", InboxKindCmd, `{"tool":"bash","command_or_args":"ls","RISK_LEVEL":null}`},
+		{"cmd TOOL uppercase", InboxKindCmd, `{"TOOL":"bash","command_or_args":"ls"}`},
+		{"cmd COMMAND_OR_ARGS null", InboxKindCmd, `{"tool":"bash","COMMAND_OR_ARGS":null}`},
+		{"choice OPTIONS[].RECOMMENDED null", InboxKindChoice, `{"question":"Pick","options":[{"id":"a","label":"A","RECOMMENDED":null}]}`},
+		{"choice OPTIONS[].ID uppercase", InboxKindChoice, `{"question":"Pick","options":[{"ID":"a","label":"A"}]}`},
+		{"choice ALLOW_NOTE null", InboxKindChoice, `{"question":"Pick","ALLOW_NOTE":null,"options":[{"id":"a","label":"A"}]}`},
+		{"fail PRIORITY null", InboxKindFail, `{"failure_source":"run","ref_id":"r1","error_code":"E","error_message":"m","PRIORITY":null}`},
+		{"fail RETRYABLE null", InboxKindFail, `{"failure_source":"run","ref_id":"r1","error_code":"E","error_message":"m","RETRYABLE":null}`},
+		{"memory_candidate CONFIDENCE uppercase", InboxKindMemoryCandidate, `{"bot_id":"b1","topic_name":"t","proposed_diff":"d","CONFIDENCE":0.9}`},
+		{"browser_handoff REASON uppercase", InboxKindBrowserHandoff, `{"REASON":"2fa","browser_tab_id":"t1","origin":"https://x","instruction":"do"}`},
+		{"browser_write ACTION_ARGS null", InboxKindBrowserWrite, `{"browser_tab_id":"t1","origin":"https://x","action_summary":"click","ACTION_ARGS":null}`},
+		{"browser_write ACTION_ARGS array", InboxKindBrowserWrite, `{"browser_tab_id":"t1","origin":"https://x","action_summary":"click","ACTION_ARGS":[1,2,3]}`},
+		{"browser_write BROWSER_PAGE_ID uppercase", InboxKindBrowserWrite, `{"BROWSER_PAGE_ID":"p1","origin":"https://x","action_summary":"click"}`},
+		{"computer_foreground ACTION_ARGS array", InboxKindComputerForeground, `{"app_name":"A","bundle_id":"B","action_summary":"C","ACTION_ARGS":[1,2,3]}`},
+		{"computer_foreground REQUIRES_FOREGROUND null", InboxKindComputerForeground, `{"app_name":"A","bundle_id":"B","action_summary":"C","REQUIRES_FOREGROUND":null}`},
+	}
+	for _, tc := range caseSmugglingPayloads {
+		t.Run("payload/"+tc.name, func(t *testing.T) {
+			if _, err := ValidateInboxPayload(tc.kind, json.RawMessage(tc.raw)); !errors.Is(err, errno.InboxInvalidPayload) {
+				t.Fatalf("expected InboxInvalidPayload for %s, got %v", tc.raw, err)
+			}
+		})
+	}
+
+	choicePayload := json.RawMessage(`{"allow_note":true,"multi_select":false,"options":[{"id":"a","label":"A","recommended":false}],"question":"Pick"}`)
+	caseSmugglingResolutions := []struct {
+		name    string
+		kind    InboxKind
+		payload json.RawMessage
+		raw     string
+	}{
+		{"cmd KIND mismatch", InboxKindCmd, json.RawMessage(`{}`), `{"KIND":"fail","decision":"allow"}`},
+		{"cmd KIND same uppercase", InboxKindCmd, json.RawMessage(`{}`), `{"KIND":"cmd","decision":"allow"}`},
+		{"cmd DECISION null", InboxKindCmd, json.RawMessage(`{}`), `{"kind":"cmd","DECISION":null}`},
+		{"cmd REMEMBER_SCOPE null", InboxKindCmd, json.RawMessage(`{}`), `{"kind":"cmd","decision":"allow","REMEMBER_SCOPE":null}`},
+		{"choice SELECTED_OPTION_IDS null elem", InboxKindChoice, choicePayload, `{"kind":"choice","decision":"selected","SELECTED_OPTION_IDS":[null]}`},
+		{"choice DECISION null", InboxKindChoice, choicePayload, `{"kind":"choice","DECISION":null,"selected_option_ids":["a"]}`},
+		{"fail ACTION uppercase", InboxKindFail, json.RawMessage(`{}`), `{"kind":"fail","ACTION":"ignore"}`},
+		{"memory_candidate ACTION uppercase", InboxKindMemoryCandidate, json.RawMessage(`{}`), `{"kind":"memory_candidate","ACTION":"accept"}`},
+		{"browser_handoff ACTION uppercase", InboxKindBrowserHandoff, json.RawMessage(`{}`), `{"kind":"browser_handoff","ACTION":"completed"}`},
+		{"browser_write DECISION uppercase", InboxKindBrowserWrite, json.RawMessage(`{}`), `{"kind":"browser_write","DECISION":"allow"}`},
+		{"computer_foreground DECISION uppercase", InboxKindComputerForeground, json.RawMessage(`{}`), `{"kind":"computer_foreground","DECISION":"deny"}`},
+	}
+	for _, tc := range caseSmugglingResolutions {
+		t.Run("resolution/"+tc.name, func(t *testing.T) {
+			if _, _, _, err := ValidateAndNormalizeResolution(tc.kind, tc.payload, json.RawMessage(tc.raw), nil); !errors.Is(err, errno.InboxInvalidResolution) {
+				t.Fatalf("expected InboxInvalidResolution for %s, got %v", tc.raw, err)
+			}
+		})
+	}
+}
+
+// TestComputeArgsHashNumberCanonicalization verifies deterministic JSON number
+// normalization (1.0==1, 1e2==100, 0.50==0.5, -0.0==0, 64-bit integer precision,
+// nested key sorting, and no HTML escaping of <>&).
+func TestComputeArgsHashNumberCanonicalization(t *testing.T) {
+	equalPairs := []struct {
+		name string
+		a    string
+		b    string
+	}{
+		{"1.0 equals 1", `{"n":1.0,"k":"a && b < c > d"}`, `{"k":"a && b < c > d","n":1}`},
+		{"1e2 equals 100", `{"nested":{"v":1e2,"b":2}}`, `{"nested":{"b":2,"v":100}}`},
+		{"0.50 equals 0.5", `{"confidence":0.50}`, `{"confidence":0.5}`},
+		{"negative zero float equals zero", `{"z":-0.0}`, `{"z":0}`},
+		{"negative zero int equals zero", `{"z":-0}`, `{"z":0.0}`},
+		{"scientific fraction equals decimal", `{"v":1e-2}`, `{"v":0.01}`},
+	}
+	for _, tc := range equalPairs {
+		t.Run(tc.name, func(t *testing.T) {
+			ha, err := ComputeArgsHash(InboxKindCmd, json.RawMessage(tc.a))
+			if err != nil {
+				t.Fatalf("ComputeArgsHash(a=%s): %v", tc.a, err)
+			}
+			hb, err := ComputeArgsHash(InboxKindCmd, json.RawMessage(tc.b))
+			if err != nil {
+				t.Fatalf("ComputeArgsHash(b=%s): %v", tc.b, err)
+			}
+			if ha != hb {
+				t.Fatalf("expected identical hashes for %s vs %s, got %s != %s", tc.a, tc.b, ha, hb)
+			}
+		})
+	}
+
+	// 64-bit integer precision must be preserved (2^53+1 != 2^53).
+	hBig1, err := ComputeArgsHash(InboxKindCmd, json.RawMessage(`{"id":9007199254740993}`))
+	if err != nil {
+		t.Fatalf("ComputeArgsHash big1: %v", err)
+	}
+	hBig2, err := ComputeArgsHash(InboxKindCmd, json.RawMessage(`{"id":9007199254740992}`))
+	if err != nil {
+		t.Fatalf("ComputeArgsHash big2: %v", err)
+	}
+	if hBig1 == hBig2 {
+		t.Fatalf("64-bit integer precision lost in ComputeArgsHash: %s == %s", hBig1, hBig2)
+	}
+}

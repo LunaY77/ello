@@ -485,3 +485,64 @@ func TestUpdateSimpleSQLNullClearingAndZeroValues(t *testing.T) {
 		t.Fatalf("expected project.default_bot_id and worktree.owner_bot_id to be SQL NULL, got proj=%d wt=%d", projNull, wtNull)
 	}
 }
+
+// TestBotViewConfigDefaultsAndPartialOverrideHydration verifies that Bots with
+// default "{}" JSON columns hydrate OpenAPI/Python canonical defaults and that
+// partial persisted JSON overlays cleanly (including explicit false overrides).
+func TestBotViewConfigDefaultsAndPartialOverrideHydration(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDBPair(t)
+	homeDir := t.TempDir()
+
+	botSvc, err := NewService(db, homeDir, nil, nil)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	// 1. Default Bot created without explicit config structs (DB stores "{}").
+	def, err := botSvc.Create(ctx, CreateBotInput{Name: "DefaultConfigBot"})
+	if err != nil {
+		t.Fatalf("Create default bot: %v", err)
+	}
+	if !def.ToolsConfig.Web || def.ToolsConfig.Browser || !def.ToolsConfig.Terminal || def.ToolsConfig.ComputerUse {
+		t.Fatalf("unexpected default ToolsConfig: %+v", def.ToolsConfig)
+	}
+	if def.PatrolConfig.Enabled || def.PatrolConfig.EverySec != 14400 || def.PatrolConfig.PrecheckCmd != nil {
+		t.Fatalf("unexpected default PatrolConfig: %+v", def.PatrolConfig)
+	}
+	if !def.MemTidyConfig.Enabled || def.MemTidyConfig.Cron != "0 4 * * *" || def.MemTidyConfig.StaleDays != 30 {
+		t.Fatalf("unexpected default MemTidyConfig: %+v", def.MemTidyConfig)
+	}
+	if !def.NotifyPrefs.Ask || def.NotifyPrefs.Done || !def.NotifyPrefs.Fail {
+		t.Fatalf("unexpected default NotifyPrefs: %+v", def.NotifyPrefs)
+	}
+
+	// 2. Partial legacy JSON columns with explicit false overrides keep untouched defaults.
+	if _, err := db.WriterQuery.Bot.WithContext(ctx).
+		Where(db.WriterQuery.Bot.ID.Eq(def.ID)).
+		UpdateSimple(
+			db.WriterQuery.Bot.ToolsConfigJSON.Value(`{"web":false,"browser":true}`),
+			db.WriterQuery.Bot.PatrolConfigJSON.Value(`{"enabled":true}`),
+			db.WriterQuery.Bot.MemTidyConfigJSON.Value(`{"enabled":false}`),
+			db.WriterQuery.Bot.NotifyPrefsJSON.Value(`{"ask":false,"done":true}`),
+		); err != nil {
+		t.Fatalf("seed partial config JSON: %v", err)
+	}
+
+	hydrated, err := botSvc.Get(ctx, def.ID)
+	if err != nil {
+		t.Fatalf("Get bot after partial JSON: %v", err)
+	}
+	if hydrated.ToolsConfig.Web || !hydrated.ToolsConfig.Browser || !hydrated.ToolsConfig.Terminal || hydrated.ToolsConfig.ComputerUse {
+		t.Fatalf("partial ToolsConfig mismatch: %+v", hydrated.ToolsConfig)
+	}
+	if !hydrated.PatrolConfig.Enabled || hydrated.PatrolConfig.EverySec != 14400 {
+		t.Fatalf("partial PatrolConfig mismatch: %+v", hydrated.PatrolConfig)
+	}
+	if hydrated.MemTidyConfig.Enabled || hydrated.MemTidyConfig.Cron != "0 4 * * *" || hydrated.MemTidyConfig.StaleDays != 30 {
+		t.Fatalf("partial MemTidyConfig mismatch: %+v", hydrated.MemTidyConfig)
+	}
+	if hydrated.NotifyPrefs.Ask || !hydrated.NotifyPrefs.Done || !hydrated.NotifyPrefs.Fail {
+		t.Fatalf("partial NotifyPrefs mismatch: %+v", hydrated.NotifyPrefs)
+	}
+}
