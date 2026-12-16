@@ -2,12 +2,8 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import { SEED_BOT_IDS } from '../src/testing/fake-seed';
 
-import {
-  SHELL_TOKEN,
-  SHELL_URL,
-  startFakeShell,
-  type FakeShell,
-} from './fake-shell';
+import { connectToShell } from './connect-helper';
+import { startFakeShell, type FakeShell } from './fake-shell';
 
 let shell: FakeShell | null = null;
 
@@ -16,14 +12,9 @@ test.afterEach(async () => {
   shell = null;
 });
 
-async function connectAndOpenSession(page: Page) {
-  await page.goto('/');
-  await expect(page.getByRole('heading', { name: '连接 Ello' })).toBeVisible();
-  await page.getByLabel('地址').fill(SHELL_URL);
-  await page.getByLabel('Token').fill(SHELL_TOKEN);
-  await page.getByRole('button', { name: '连接' }).click();
+async function connectAndOpenSession(page: Page, url: string) {
+  await connectToShell(page, url);
   const nav = page.getByRole('navigation', { name: 'Bots' });
-  await expect(nav).toBeVisible();
   await nav.getByText('AgentCatalog 权限审查').first().click();
   const composer = page.getByRole('textbox', { name: '消息' });
   await expect(composer).toBeVisible();
@@ -47,7 +38,7 @@ test('inline @bot, /skill (with conditional description bar), /cmd atomic chips 
   });
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1024, height: 720 });
-  const composer = await connectAndOpenSession(page);
+  const composer = await connectAndOpenSession(page, shell.url);
 
   // 0. 验证 1024×720 三栏窄视口下工具栏控件零重叠、模型按钮可读、空占位符不裁切
   const modelBtn = page.getByRole('button', { name: /Claude Opus 5\.5/ });
@@ -365,7 +356,7 @@ test('running Stop ↔ Steer morphing and ⌘Enter Queue inversion with single S
     FAKE_BACKEND_CHAR_MS: '300',
   });
   await page.setViewportSize({ width: 1440, height: 900 });
-  const composer = await connectAndOpenSession(page);
+  const composer = await connectAndOpenSession(page, shell.url);
 
   // 发送一条消息触发流式运行
   await composer.click();
@@ -451,7 +442,7 @@ test('32-model ModelPickerPopover scrolls internally and dynamically aligns & cl
   });
 
   await page.setViewportSize({ width: 1280, height: 820 });
-  await connectAndOpenSession(page);
+  await connectAndOpenSession(page, shell.url);
 
   await page.getByTestId('model-picker-trigger').click();
   const menu = page.getByTestId('model-picker-menu');

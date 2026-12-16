@@ -1,0 +1,314 @@
+package bot
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/bytedance/gopkg/util/gopool"
+	"github.com/cloudwego/hertz/pkg/app"
+
+	botmodel "github.com/LunaY77/ello/server/biz/model/public/bot"
+	"github.com/LunaY77/ello/server/biz/pack"
+	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+const (
+	maxMemoryTopicDescriptionRunes = 120
+	maxMemoryTopicBodyRunes        = 8000
+)
+
+func buildMemoryTopicPutInput(
+	fields pack.FieldSet,
+	desc, memType, body string,
+	expectedRev, maintenance *string,
+) (botsvc.PutTopicInput, error) {
+	if !fields.Has("description") || !fields.Has("type") || !fields.Has("body") {
+		return botsvc.PutTopicInput{}, errno.ValidationError.WithMessage("description, type, and body are required.")
+	}
+	descRunes := utf8.RuneCountInString(desc)
+	if strings.TrimSpace(desc) == "" || descRunes > maxMemoryTopicDescriptionRunes {
+		return botsvc.PutTopicInput{}, errno.ValidationError.WithMessage("description length must be between 1 and 120 characters.")
+	}
+	bodyRunes := utf8.RuneCountInString(body)
+	if strings.TrimSpace(body) == "" || bodyRunes > maxMemoryTopicBodyRunes {
+		return botsvc.PutTopicInput{}, errno.ValidationError.WithMessage("body length must be between 1 and 8000 characters.")
+	}
+	maint := botsvc.MemoryMaintenanceAuto
+	if maintenance != nil && *maintenance != "" {
+		maint = botsvc.MemoryMaintenance(*maintenance)
+	}
+	return botsvc.PutTopicInput{
+		Description:      desc,
+		Type:             botsvc.MemoryType(memType),
+		Body:             body,
+		ExpectedRevision: expectedRev,
+		Maintenance:      maint,
+	}, nil
+}
+
+// GetBotSoul handles GET /v1/bots/:bot_id/soul.
+func (h *Handler) GetBotSoul(ctx context.Context, c *app.RequestContext) {
+	var req botmodel.GetBotSoulRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	resp, err := h.memory.ReadSoul(ctx, req.GetBotId())
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
+// PutBotSoul handles PUT /v1/bots/:bot_id/soul.
+func (h *Handler) PutBotSoul(ctx context.Context, c *app.RequestContext) {
+	var req botmodel.PutBotSoulRequest
+	fields, err := pack.BindPatch(c, &req)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	if !fields.Has("content") || fields.IsNull("content") || strings.TrimSpace(req.GetExpectedEtag()) == "" {
+		pack.Error(c, errno.ValidationError.WithMessage("content and non-empty expected_etag are required."))
+		return
+	}
+	resp, err := h.memory.WriteSoul(ctx, req.GetBotId(), req.GetContent(), req.GetExpectedEtag())
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
+// ListBotMemory handles GET /v1/bots/:bot_id/memory.
+func (h *Handler) ListBotMemory(ctx context.Context, c *app.RequestContext) {
+	var req botmodel.ListBotMemoryRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	limit, err := boundedInt("limit", req.Limit, 50, 1, 200)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	resp, err := h.memory.ListBotMemory(ctx, req.GetBotId(), req.GetCursor(), limit, boolOrDefault(req.IncludeManual, true))
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
+// TriggerBotMemoryTidy handles POST /v1/bots/:bot_id/memory/tidy (HTTP 202 Accepted).
+func (h *Handler) TriggerBotMemoryTidy(ctx context.Context, c *app.RequestContext) {
+	var req botmodel.TriggerBotMemoryTidyRequest
+	if _, err := pack.BindOptional(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	prepared, err := h.memory.PrepareTidy(ctx, req.GetBotId(), req.SessionId)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	memSvc := h.memory
+	runID := prepared.ID
+	bgCtx := context.WithoutCancel(ctx)
+	gopool.CtxGo(bgCtx, func() {
+		_, _ = memSvc.ExecutePreparedTidy(bgCtx, runID, botsvc.TidyPlan{})
+	})
+	pack.JSON(c, http.StatusAccepted, botsvc.MemoryTidyTriggerView{
+		TidyRunID: prepared.ID,
+		BotID:     prepared.BotID,
+		Status:    prepared.Status,
+	})
+}
+
+// ListBotTidyRuns handles GET /v1/bots/:bot_id/memory/tidy-runs.
+func (h *Handler) ListBotTidyRuns(ctx context.Context, c *app.RequestContext) {
+	var req botmodel.ListBotTidyRunsRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	limit, err := boundedInt("limit", req.Limit, 20, 1, 200)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	resp, err := h.memory.ListTidyRuns(ctx, req.GetBotId(), req.GetCursor(), limit)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
+// GetBotTidyRun handles GET /v1/bots/:bot_id/memory/tidy-runs/:run_id.
+func (h *Handler) GetBotTidyRun(ctx context.Context, c *app.RequestContext) {
+	var req botmodel.GetBotTidyRunRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	resp, err := h.memory.GetTidyRun(ctx, req.GetBotId(), req.GetRunId())
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
+// UndoBotTidyRun handles POST /v1/bots/:bot_id/memory/tidy-runs/:run_id/undo.
+func (h *Handler) UndoBotTidyRun(ctx context.Context, c *app.RequestContext) {
+	var req botmodel.UndoBotTidyRunRequest
+	if _, err := pack.BindOptional(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	scope := botsvc.UndoScopeIndexOnly
+	if req.Scope != nil && *req.Scope != "" {
+		scope = botsvc.UndoScope(*req.Scope)
+	}
+	resp, err := h.memory.UndoTidyRun(ctx, req.GetBotId(), req.GetRunId(), scope)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
+// GetBotMemoryTopic handles GET /v1/bots/:bot_id/memory/:topic.
+func (h *Handler) GetBotMemoryTopic(ctx context.Context, c *app.RequestContext) {
+	var req botmodel.GetBotMemoryTopicRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	resp, err := h.memory.GetBotTopic(ctx, req.GetBotId(), req.GetTopic())
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
+// PutBotMemoryTopic handles PUT /v1/bots/:bot_id/memory/:topic.
+func (h *Handler) PutBotMemoryTopic(ctx context.Context, c *app.RequestContext) {
+	var req botmodel.PutBotMemoryTopicRequest
+	fields, err := pack.BindPatch(c, &req)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	in, err := buildMemoryTopicPutInput(fields, req.GetDescription(), req.GetType(), req.GetBody(), req.ExpectedRevision, req.Maintenance)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	resp, err := h.memory.PutBotTopic(ctx, req.GetBotId(), req.GetTopic(), in)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
+// DeleteBotMemoryTopic handles DELETE /v1/bots/:bot_id/memory/:topic (HTTP 204).
+func (h *Handler) DeleteBotMemoryTopic(ctx context.Context, c *app.RequestContext) {
+	var req botmodel.DeleteBotMemoryTopicRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	expectedRev := strings.TrimSpace(req.GetExpectedRevision())
+	if expectedRev == "" {
+		pack.Error(c, errno.ValidationError.WithMessage("expected_revision query parameter is required."))
+		return
+	}
+	if err := h.memory.DeleteBotTopic(ctx, req.GetBotId(), req.GetTopic(), expectedRev); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.NoContent(c)
+}
+
+// ListProjectMemory handles GET /v1/projects/:project_id/memory.
+func (h *Handler) ListProjectMemory(ctx context.Context, c *app.RequestContext) {
+	var req botmodel.ListProjectMemoryRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	limit, err := boundedInt("limit", req.Limit, 50, 1, 200)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	resp, err := h.memory.ListProjectMemory(ctx, req.GetProjectId(), req.GetCursor(), limit, boolOrDefault(req.IncludeManual, true))
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
+// GetProjectMemoryTopic handles GET /v1/projects/:project_id/memory/:topic.
+func (h *Handler) GetProjectMemoryTopic(ctx context.Context, c *app.RequestContext) {
+	var req botmodel.GetProjectMemoryTopicRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	resp, err := h.memory.GetProjectTopic(ctx, req.GetProjectId(), req.GetTopic())
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
+// PutProjectMemoryTopic handles PUT /v1/projects/:project_id/memory/:topic.
+func (h *Handler) PutProjectMemoryTopic(ctx context.Context, c *app.RequestContext) {
+	var req botmodel.PutProjectMemoryTopicRequest
+	fields, err := pack.BindPatch(c, &req)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	in, err := buildMemoryTopicPutInput(fields, req.GetDescription(), req.GetType(), req.GetBody(), req.ExpectedRevision, req.Maintenance)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	resp, err := h.memory.PutProjectTopic(ctx, req.GetProjectId(), req.GetTopic(), in)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
+// DeleteProjectMemoryTopic handles DELETE /v1/projects/:project_id/memory/:topic (HTTP 204).
+func (h *Handler) DeleteProjectMemoryTopic(ctx context.Context, c *app.RequestContext) {
+	var req botmodel.DeleteProjectMemoryTopicRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	expectedRev := strings.TrimSpace(req.GetExpectedRevision())
+	if expectedRev == "" {
+		pack.Error(c, errno.ValidationError.WithMessage("expected_revision query parameter is required."))
+		return
+	}
+	if err := h.memory.DeleteProjectTopic(ctx, req.GetProjectId(), req.GetTopic(), expectedRev); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.NoContent(c)
+}

@@ -1,9 +1,5 @@
 import '@xterm/xterm/css/xterm.css';
 
-import { FitAddon } from '@xterm/addon-fit';
-import { SearchAddon } from '@xterm/addon-search';
-import { WebLinksAddon } from '@xterm/addon-web-links';
-import { Terminal as XTerm } from '@xterm/xterm';
 import {
   CircleStop,
   Clipboard,
@@ -37,10 +33,7 @@ import {
   syncPtyEntrySizeNow,
   type PtyPoolListener,
 } from '../model/pty-pool';
-import {
-  resolveXtermSearchDecorations,
-  resolveXtermTheme,
-} from '../model/pty-theme';
+import { resolveXtermTheme } from '../model/pty-theme';
 import {
   createPtyTransport,
   type PtyConnectionMode,
@@ -48,11 +41,14 @@ import {
   type PtyLogEntry,
   type PtyTransport,
 } from '../model/pty-transport';
-
 import {
-  createTerminalFileLinkProvider,
-  findFileLinksInLine,
-} from './terminal-links';
+  createXtermRendererAdapter,
+  resolveTerminalRendererAdapter,
+  type TerminalAdapterOptions,
+  type TerminalRendererAdapter,
+} from '../model/terminal-renderer-adapter';
+
+import { findFileLinksInLine } from './terminal-links';
 import { TerminalExitBanner } from './TerminalExitBanner';
 import { TerminalSearchBar } from './TerminalSearchBar';
 
@@ -74,8 +70,61 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { isMac } from '@/lib/platform';
-import { resolveTerminalFontFamily, useTerminalPrefs } from '@/store/prefs';
+import {
+  resolveTerminalFontFamily,
+  type TerminalRendererBackend,
+  useTerminalPrefs,
+} from '@/store/prefs';
 import { cn } from '@/utils/cn';
+
+function fitAndResizeAdapter(
+  adapter: TerminalRendererAdapter,
+  transport: PtyTransport | null,
+): void {
+  try {
+    const dims = adapter.fit();
+    if (dims && dims.cols > 0 && dims.rows > 0) {
+      transport?.resize(dims.cols, dims.rows);
+    }
+  } catch {
+    // Ignore zero-size container while drawer animates/collapses
+  }
+}
+
+function openAdapterWithXtermFallback(
+  host: HTMLDivElement,
+  candidate: TerminalRendererAdapter,
+  createFallback: () => TerminalRendererAdapter,
+): TerminalRendererAdapter | null {
+  try {
+    host.innerHTML = '';
+    candidate.open(host);
+    return candidate;
+  } catch {
+    candidate.dispose();
+    host.innerHTML = '';
+    if (candidate.backend !== 'ghostty') {
+      return null;
+    }
+    try {
+      const fallback = createFallback();
+      fallback.open(host);
+      return fallback;
+    } catch {
+      return null;
+    }
+  }
+}
+
+function safeCreateXtermAdapter(
+  options: TerminalAdapterOptions,
+): TerminalRendererAdapter | null {
+  try {
+    return createXtermRendererAdapter(options);
+  } catch {
+    return null;
+  }
+}
 
 function supportsXtermRuntime(): boolean {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
@@ -272,6 +321,8 @@ export function PtyTerminalPane({
   const [mode, setMode] = useState<PtyConnectionMode>('mock');
   const [runningProcess, setRunningProcess] = useState<string | null>(null);
   const [xtermMounted, setXtermMounted] = useState(false);
+  const [activeBackend, setActiveBackend] =
+    useState<TerminalRendererBackend | null>(null);
   const [resolvedWsUrl, setResolvedWsUrl] = useState<string | null>(wsUrl);
   const [reconnectSeq, setReconnectSeq] = useState(0);
   const [exitState, setExitState] = useState<PtyExitInfo | null>(null);
@@ -289,9 +340,7 @@ export function PtyTerminalPane({
   const xtermHostRef = useRef<HTMLDivElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
-  const termRef = useRef<XTerm | null>(null);
-  const fitAddonRef = useRef<FitAddon | null>(null);
-  const searchAddonRef = useRef<SearchAddon | null>(null);
+  const adapterRef = useRef<TerminalRendererAdapter | null>(null);
   const transportRef = useRef<PtyTransport | null>(null);
   const terminalIdRef = useRef<string | null>(null);
   const paneActiveRef = useRef(paneActive);
@@ -347,8 +396,8 @@ export function PtyTerminalPane({
   }, [initialLogs]);
 
   const focusTerminalSurface = useCallback(() => {
-    if (termRef.current) {
-      termRef.current.focus();
+    if (adapterRef.current) {
+      adapterRef.current.focus();
       return;
     }
     surfaceRef.current?.focus();
@@ -361,7 +410,7 @@ export function PtyTerminalPane({
 
   const closeSearch = useCallback(() => {
     setSearchOpen(false);
-    searchAddonRef.current?.clearDecorations();
+    adapterRef.current?.clearSearchDecorations();
     focusTerminalSurface();
   }, [focusTerminalSurface]);
 
@@ -372,18 +421,10 @@ export function PtyTerminalPane({
       return;
     }
     const host = xtermHostRef.current;
-    const fitAddon = fitAddonRef.current;
-    const term = termRef.current;
-    if (!host || !fitAddon || !term) return;
+    const adapter = adapterRef.current;
+    if (!host || !adapter) return;
     if (host.clientWidth === 0 || host.clientHeight === 0) return;
-    try {
-      fitAddon.fit();
-      if (term.cols > 0 && term.rows > 0) {
-        transportRef.current?.resize(term.cols, term.rows);
-      }
-    } catch {
-      // Ignore zero-size container while drawer animates/collapses
-    }
+    fitAndResizeAdapter(adapter, transportRef.current);
   }, [poolKey]);
 
   // Re-sync terminal dimensions via rAF when pane returns to active from w-0 inert keep-alive
@@ -397,38 +438,20 @@ export function PtyTerminalPane({
     };
   }, [paneActive, syncTerminalSize]);
 
-  // Live-sync `prefs.terminal` changes to active xterm instance in milliseconds
+  // Live-sync `prefs.terminal` changes to active terminal renderer in milliseconds
   useEffect(() => {
     if (poolKey) {
       syncPtyEntryPrefs(poolKey, terminalPrefs, prefersReducedMotion);
       return;
     }
-    const term = termRef.current;
-    if (!term) return;
-    const nextFontFamily = resolveTerminalFontFamily(terminalPrefs);
-    const nextBlink = prefersReducedMotion ? false : terminalPrefs.cursorBlink;
-    const geometryChanged =
-      term.options.fontFamily !== nextFontFamily ||
-      term.options.fontSize !== terminalPrefs.fontSize ||
-      term.options.lineHeight !== terminalPrefs.lineHeight;
-
-    term.options.fontFamily = nextFontFamily;
-    term.options.fontSize = terminalPrefs.fontSize;
-    term.options.lineHeight = terminalPrefs.lineHeight;
-    term.options.cursorStyle = terminalPrefs.cursorStyle;
-    term.options.cursorInactiveStyle = 'outline';
-    term.options.cursorBlink = nextBlink;
-    term.options.scrollOnUserInput = terminalPrefs.scrollOnUserInput;
-    term.options.macOptionIsMeta = terminalPrefs.macOptionAsMeta !== 'off';
-    term.options.drawBoldTextInBrightColors =
-      terminalPrefs.drawBoldTextInBrightColors;
-    term.options.scrollback = terminalPrefs.scrollback;
-
+    const adapter = adapterRef.current;
+    if (!adapter) return;
+    const { geometryChanged } = adapter.applyPrefs(
+      terminalPrefs,
+      prefersReducedMotion,
+    );
     if (geometryChanged) {
       syncTerminalSize();
-    }
-    if (term.rows > 0) {
-      term.refresh(0, term.rows - 1);
     }
   }, [poolKey, prefersReducedMotion, syncTerminalSize, terminalPrefs]);
 
@@ -521,7 +544,13 @@ export function PtyTerminalPane({
       },
       onCloseSearch: () => {
         setSearchOpen(false);
-        searchAddonRef.current?.clearDecorations();
+        adapterRef.current?.clearSearchDecorations();
+      },
+      onRendererChange: (backend, mounted) => {
+        const nextRuntime = getPtyEntryRuntime(poolKey);
+        adapterRef.current = nextRuntime?.adapter ?? null;
+        setActiveBackend(backend);
+        setXtermMounted(mounted);
       },
       isSearchOpen: () => searchOpenRef.current,
       isPaneActive: () => paneActiveRef.current,
@@ -541,8 +570,7 @@ export function PtyTerminalPane({
       initialLogsRef.current,
     );
     const runtime = getPtyEntryRuntime(poolKey);
-    termRef.current = runtime?.term ?? null;
-    searchAddonRef.current = runtime?.searchAddon ?? null;
+    adapterRef.current = runtime?.adapter ?? null;
     transportRef.current = runtime?.transport ?? null;
 
     if (snap) {
@@ -551,6 +579,7 @@ export function PtyTerminalPane({
       setRunningProcess(snap.runningProcess);
       setExitState(snap.exitState);
       setXtermMounted(snap.xtermMounted);
+      setActiveBackend(snap.activeBackend);
       activeProcessCbRef.current?.(
         Boolean(snap.runningProcess),
         snap.runningProcess ?? undefined,
@@ -578,8 +607,7 @@ export function PtyTerminalPane({
       cancelAnimationFrame(fitRaf);
       resizeObserver?.disconnect();
       detachPtyEntry(poolKey, host, listener);
-      termRef.current = null;
-      searchAddonRef.current = null;
+      adapterRef.current = null;
       transportRef.current = null;
     };
   }, [branch, cwd, poolKey, reconnectSeq, wsUrl]);
@@ -593,160 +621,36 @@ export function PtyTerminalPane({
 
   useEffect(() => {
     if (poolKey) return;
-    let term: XTerm | null = null;
-    let fitAddon: FitAddon | null = null;
-    let searchAddon: SearchAddon | null = null;
+    let cancelled = false;
+    let adapter: TerminalRendererAdapter | null = null;
     let resizeObserver: ResizeObserver | null = null;
     let themeObserver: MutationObserver | null = null;
-    let searchResultSub: { dispose: () => void } | null = null;
-    let fileLinkProviderSub: { dispose: () => void } | null = null;
-    let selectionSub: { dispose: () => void } | null = null;
     let initialFitRaf: number | null = null;
+    const pendingOutputs: string[] = [];
 
     setExitState(null);
-
-    const mountXterm = supportsXtermRuntime() && xtermHostRef.current !== null;
-    if (mountXterm && xtermHostRef.current) {
-      try {
-        const prefs = terminalPrefsRef.current;
-        term = new XTerm({
-          allowProposedApi: true,
-          cursorBlink: prefersReducedMotionRef.current
-            ? false
-            : prefs.cursorBlink,
-          cursorStyle: prefs.cursorStyle,
-          cursorInactiveStyle: 'outline',
-          convertEol: true,
-          fontSize: prefs.fontSize,
-          lineHeight: prefs.lineHeight,
-          fontFamily: resolveTerminalFontFamily(prefs),
-          scrollOnUserInput: prefs.scrollOnUserInput,
-          macOptionIsMeta: prefs.macOptionAsMeta !== 'off',
-          drawBoldTextInBrightColors: prefs.drawBoldTextInBrightColors,
-          theme: resolveXtermTheme(),
-          scrollback: prefs.scrollback,
-        });
-        fitAddon = new FitAddon();
-        searchAddon = new SearchAddon();
-        const webLinksAddon = new WebLinksAddon((_event, uri) => {
-          onOpenUrlRef.current?.(uri);
-        });
-
-        term.loadAddon(fitAddon);
-        term.loadAddon(searchAddon);
-        term.loadAddon(webLinksAddon);
-        fileLinkProviderSub = term.registerLinkProvider(
-          createTerminalFileLinkProvider(term, (filePath, line) => {
-            onOpenFileRef.current?.(filePath, line);
-          }),
-        );
-        searchResultSub = searchAddon.onDidChangeResults((ev) => {
-          setSearchResultIndex(ev.resultIndex);
-          setSearchResultCount(ev.resultCount);
-        });
-        selectionSub = term.onSelectionChange(() => {
-          if (!terminalPrefsRef.current.copyOnSelect) return;
-          const selected = term?.getSelection();
-          if (selected && typeof navigator !== 'undefined') {
-            void navigator.clipboard.writeText(selected).catch(() => {
-              // Ignore clipboard permission denials in non-secure contexts
-            });
-          }
-        });
-
-        term.attachCustomKeyEventHandler((event) => {
-          if (event.type !== 'keydown') return true;
-          if (!paneActiveRef.current) return true;
-          const mod = isMac()
-            ? event.metaKey && !event.ctrlKey
-            : event.ctrlKey && !event.metaKey;
-          if (mod && !event.altKey && event.key.toLowerCase() === 'f') {
-            event.preventDefault();
-            setSearchOpen(true);
-            setSearchFocusSeq((seq) => seq + 1);
-            return false;
-          }
-          if (event.key === 'Escape' && searchOpenRef.current) {
-            event.preventDefault();
-            setSearchOpen(false);
-            searchAddon?.clearDecorations();
-            return false;
-          }
-          // Pause canvas key capture while floating search bar is open
-          if (searchOpenRef.current) {
-            return false;
-          }
-          return true;
-        });
-
-        term.open(xtermHostRef.current);
-        termRef.current = term;
-        fitAddonRef.current = fitAddon;
-        searchAddonRef.current = searchAddon;
-
-        const mountedTerm = term;
-        initialFitRaf = requestAnimationFrame(() => {
-          initialFitRaf = null;
-          mountedTerm.options.theme = resolveXtermTheme();
-          syncTerminalSize();
-          if (mountedTerm.rows > 0) {
-            mountedTerm.refresh(0, mountedTerm.rows - 1);
-          }
-        });
-        setXtermMounted(true);
-
-        resizeObserver = new ResizeObserver((entries) => {
-          const entry = entries[0];
-          if (!entry) return;
-          const rect = entry.contentRect;
-          if (rect.width === 0 || rect.height === 0) return;
-          if (!paneActiveRef.current) return;
-          try {
-            fitAddon?.fit();
-            if (term && term.cols > 0 && term.rows > 0) {
-              transportRef.current?.resize(term.cols, term.rows);
-            }
-          } catch {
-            // Ignore zero-size container while drawer animates/collapses
-          }
-        });
-        resizeObserver.observe(xtermHostRef.current);
-
-        themeObserver = new MutationObserver(() => {
-          if (term) {
-            term.options.theme = resolveXtermTheme();
-            if (term.rows > 0) {
-              term.refresh(0, term.rows - 1);
-            }
-          }
-        });
-        themeObserver.observe(document.documentElement, {
-          attributes: true,
-          attributeFilter: ['class'],
-        });
-      } catch {
-        term?.dispose();
-        term = null;
-        termRef.current = null;
-        fitAddonRef.current = null;
-        searchAddonRef.current = null;
-        setXtermMounted(false);
-      }
-    }
 
     const transport = createPtyTransport({
       cwd,
       branch,
       wsUrl: resolvedWsUrl,
       onOutput: (chunk) => {
-        term?.write(chunk);
+        if (adapter) {
+          adapter.write(chunk);
+        } else {
+          pendingOutputs.push(chunk);
+          if (pendingOutputs.length > 512) {
+            pendingOutputs.splice(0, pendingOutputs.length - 512);
+          }
+        }
       },
       onLog: (entry) => {
         setLogs((prev) => [...prev.slice(-199), entry]);
       },
       onClear: () => {
         setLogs([]);
-        term?.clear();
+        pendingOutputs.length = 0;
+        adapter?.clear();
       },
       onModeChange: (nextMode) => {
         setMode(nextMode);
@@ -761,35 +665,164 @@ export function PtyTerminalPane({
     });
     transportRef.current = transport;
 
-    const dataSub = term?.onData((chunk) => {
-      transport.sendInput(chunk);
+    const host = xtermHostRef.current;
+    const canMount = supportsXtermRuntime() && host !== null;
+
+    const buildAdapterOptions = (): TerminalAdapterOptions => ({
+      prefs: terminalPrefsRef.current,
+      prefersReducedMotion: prefersReducedMotionRef.current,
+      theme: resolveXtermTheme(),
+      onData: (chunk) => {
+        transport.sendInput(chunk);
+      },
+      onSelectionChange: (selected) => {
+        if (!terminalPrefsRef.current.copyOnSelect) return;
+        if (selected && typeof navigator !== 'undefined') {
+          void navigator.clipboard.writeText(selected).catch(() => {
+            // Ignore clipboard permission denials in non-secure contexts
+          });
+        }
+      },
+      onOpenFile: (filePath, line) => {
+        onOpenFileRef.current?.(filePath, line);
+      },
+      onOpenUrl: (url) => {
+        onOpenUrlRef.current?.(url);
+      },
+      onSearchResults: (resultIndex, resultCount) => {
+        setSearchResultIndex(resultIndex);
+        setSearchResultCount(resultCount);
+      },
+      customKeyEventHandler: (event) => {
+        if (event.type !== 'keydown') return true;
+        if (!paneActiveRef.current) return true;
+        const mod = isMac()
+          ? event.metaKey && !event.ctrlKey
+          : event.ctrlKey && !event.metaKey;
+        if (mod && !event.altKey && event.key.toLowerCase() === 'f') {
+          event.preventDefault();
+          setSearchOpen(true);
+          setSearchFocusSeq((seq) => seq + 1);
+          return false;
+        }
+        if (event.key === 'Escape' && searchOpenRef.current) {
+          event.preventDefault();
+          setSearchOpen(false);
+          adapterRef.current?.clearSearchDecorations();
+          return false;
+        }
+        // Pause canvas key capture while floating search bar is open
+        if (searchOpenRef.current) {
+          return false;
+        }
+        return true;
+      },
     });
 
-    const seeded = initialLogsRef.current;
-    if (term && seeded && seeded.length > 0) {
-      const payload = `\r\n${formatInitialLogsForXterm(seeded)}\r\n`;
-      term.write(payload, () => {
-        setXtermContentSeq((seq) => seq + 1);
+    const mountAdapter = (candidate: TerminalRendererAdapter): void => {
+      if (cancelled || !host) {
+        candidate.dispose();
+        return;
+      }
+      const activeAdapter = openAdapterWithXtermFallback(host, candidate, () =>
+        createXtermRendererAdapter(buildAdapterOptions()),
+      );
+      if (!activeAdapter) {
+        setXtermMounted(false);
+        setActiveBackend(null);
+        return;
+      }
+
+      adapter = activeAdapter;
+      adapterRef.current = activeAdapter;
+      setActiveBackend(activeAdapter.backend);
+
+      initialFitRaf = requestAnimationFrame(() => {
+        initialFitRaf = null;
+        if (cancelled) return;
+        activeAdapter.setTheme(resolveXtermTheme());
+        syncTerminalSize();
+        activeAdapter.refresh();
       });
+      setXtermMounted(true);
+
+      resizeObserver = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        const rect = entry.contentRect;
+        if (rect.width === 0 || rect.height === 0) return;
+        if (!paneActiveRef.current) return;
+        fitAndResizeAdapter(activeAdapter, transportRef.current);
+      });
+      resizeObserver.observe(host);
+
+      themeObserver = new MutationObserver(() => {
+        activeAdapter.setTheme(resolveXtermTheme());
+      });
+      themeObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['class'],
+      });
+
+      const seeded = initialLogsRef.current;
+      if (seeded && seeded.length > 0) {
+        const payload = `\r\n${formatInitialLogsForXterm(seeded)}\r\n`;
+        activeAdapter.write(payload, () => {
+          setXtermContentSeq((seq) => seq + 1);
+        });
+      }
+      if (pendingOutputs.length > 0) {
+        const queued = pendingOutputs.splice(0, pendingOutputs.length);
+        for (const chunk of queued) {
+          activeAdapter.write(chunk);
+        }
+      }
+    };
+
+    if (canMount) {
+      if (terminalPrefs.terminalRenderer === 'ghostty') {
+        void resolveTerminalRendererAdapter({
+          ...buildAdapterOptions(),
+          requestedBackend: 'ghostty',
+        })
+          .then((resolved) => {
+            mountAdapter(resolved);
+          })
+          .catch(() => {
+            if (cancelled) return;
+            const fallback = safeCreateXtermAdapter(buildAdapterOptions());
+            if (fallback) {
+              mountAdapter(fallback);
+            } else {
+              setXtermMounted(false);
+              setActiveBackend(null);
+            }
+          });
+      } else {
+        const xtermAdapter = safeCreateXtermAdapter(buildAdapterOptions());
+        if (xtermAdapter) {
+          mountAdapter(xtermAdapter);
+        } else {
+          setXtermMounted(false);
+          setActiveBackend(null);
+        }
+      }
     }
 
     return () => {
+      cancelled = true;
       if (initialFitRaf !== null) {
         cancelAnimationFrame(initialFitRaf);
       }
-      dataSub?.dispose();
-      selectionSub?.dispose();
-      searchResultSub?.dispose();
-      fileLinkProviderSub?.dispose();
       resizeObserver?.disconnect();
       themeObserver?.disconnect();
       transport.dispose();
       transportRef.current = null;
-      termRef.current = null;
-      fitAddonRef.current = null;
-      searchAddonRef.current = null;
-      term?.dispose();
+      adapterRef.current = null;
+      adapter?.dispose();
+      adapter = null;
       setXtermMounted(false);
+      setActiveBackend(null);
     };
   }, [
     paneId,
@@ -799,6 +832,7 @@ export function PtyTerminalPane({
     resolvedWsUrl,
     reconnectSeq,
     syncTerminalSize,
+    terminalPrefs.terminalRenderer,
   ]);
 
   // Execute search when query / caseSensitive / regex / searchOpen changes
@@ -812,26 +846,20 @@ export function PtyTerminalPane({
 
   useEffect(() => {
     if (!searchOpen) return;
-    const addon = searchAddonRef.current;
-    if (addon) {
+    const activeAdapter = adapterRef.current;
+    if (activeAdapter && xtermMounted) {
       if (!searchQuery) {
-        addon.clearDecorations();
+        activeAdapter.clearSearchDecorations();
         setSearchResultIndex(-1);
         setSearchResultCount(0);
         return;
       }
       try {
-        const decorations = resolveXtermSearchDecorations();
-        const found = addon.findNext(searchQuery, {
+        activeAdapter.findNext(searchQuery, {
           caseSensitive,
           regex,
           incremental: true,
-          decorations,
         });
-        if (!found && !decorations) {
-          setSearchResultIndex(-1);
-          setSearchResultCount(0);
-        }
       } catch {
         setSearchResultIndex(-1);
         setSearchResultCount(0);
@@ -854,17 +882,17 @@ export function PtyTerminalPane({
     searchOpen,
     searchQuery,
     xtermContentSeq,
+    xtermMounted,
   ]);
 
   const handleFindNext = useCallback(() => {
     if (!searchQuery) return;
-    const addon = searchAddonRef.current;
-    if (addon) {
+    const activeAdapter = adapterRef.current;
+    if (activeAdapter && xtermMounted) {
       try {
-        addon.findNext(searchQuery, {
+        activeAdapter.findNext(searchQuery, {
           caseSensitive,
           regex,
-          decorations: resolveXtermSearchDecorations(),
         });
       } catch {
         // Ignore malformed regex
@@ -874,17 +902,16 @@ export function PtyTerminalPane({
     if (fallbackMatchCount > 0) {
       setSearchResultIndex((prev) => (prev + 1) % fallbackMatchCount);
     }
-  }, [caseSensitive, fallbackMatchCount, regex, searchQuery]);
+  }, [caseSensitive, fallbackMatchCount, regex, searchQuery, xtermMounted]);
 
   const handleFindPrevious = useCallback(() => {
     if (!searchQuery) return;
-    const addon = searchAddonRef.current;
-    if (addon) {
+    const activeAdapter = adapterRef.current;
+    if (activeAdapter && xtermMounted) {
       try {
-        addon.findPrevious(searchQuery, {
+        activeAdapter.findPrevious(searchQuery, {
           caseSensitive,
           regex,
-          decorations: resolveXtermSearchDecorations(),
         });
       } catch {
         // Ignore malformed regex
@@ -896,7 +923,7 @@ export function PtyTerminalPane({
         (prev) => (prev - 1 + fallbackMatchCount) % fallbackMatchCount,
       );
     }
-  }, [caseSensitive, fallbackMatchCount, regex, searchQuery]);
+  }, [caseSensitive, fallbackMatchCount, regex, searchQuery, xtermMounted]);
 
   const handleRestart = useCallback(() => {
     setExitState(null);
@@ -907,7 +934,7 @@ export function PtyTerminalPane({
 
   const handleCopySelection = useCallback(() => {
     const selected =
-      termRef.current?.getSelection() ||
+      adapterRef.current?.getSelection() ||
       (typeof window !== 'undefined'
         ? (window.getSelection()?.toString() ?? '')
         : '');
@@ -997,6 +1024,7 @@ export function PtyTerminalPane({
     <div
       data-pty-pane={paneId}
       data-pane-active={active ? 'true' : 'false'}
+      data-terminal-backend={activeBackend ?? 'fallback'}
       onMouseDown={onFocus}
       onKeyDown={handlePaneKeyDown}
       className={cn(

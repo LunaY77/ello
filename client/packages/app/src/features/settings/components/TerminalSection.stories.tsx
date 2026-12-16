@@ -39,24 +39,12 @@ const meta: Meta<typeof TerminalSection> = {
 export default meta;
 type Story = StoryObj<typeof TerminalSection>;
 
-export const Light: Story = {
+export const Default: Story = {
   decorators: [
     (Story) => (
-      <SettingsStoryBoundary theme="light">
+      <SettingsStoryBoundary>
         <Story />
       </SettingsStoryBoundary>
-    ),
-  ],
-};
-
-export const Dark: Story = {
-  decorators: [
-    (Story) => (
-      <div className="dark rounded-xl bg-background p-6 text-foreground">
-        <SettingsStoryBoundary theme="dark">
-          <Story />
-        </SettingsStoryBoundary>
-      </div>
     ),
   ],
 };
@@ -64,7 +52,7 @@ export const Dark: Story = {
 export const CustomShellError: Story = {
   decorators: [
     (Story) => (
-      <SettingsStoryBoundary theme="light">
+      <SettingsStoryBoundary>
         <SeedCustomShellError />
         <Story />
       </SettingsStoryBoundary>
@@ -76,7 +64,7 @@ export const WorstCaseNarrow: Story = {
   decorators: [
     (Story) => (
       <div className="w-[360px] border border-border bg-background p-4">
-        <SettingsStoryBoundary theme="light">
+        <SettingsStoryBoundary>
           <Story />
         </SettingsStoryBoundary>
       </div>

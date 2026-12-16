@@ -176,7 +176,9 @@ describe('ConnectionSession & ImageCache', () => {
 
       const invalidateSpy = vi.spyOn(session.queryClient, 'invalidateQueries');
       session.start();
-      await new Promise((r) => setTimeout(r, 30));
+      await vi.waitFor(() => {
+        expect(backend.globalSubscribers).toBeGreaterThanOrEqual(1);
+      });
 
       // Trigger POST /v1/bot-folders/{id}/mark-read externally (not via Sidebar UI)
       await session.api.markBotFolderRead(folder.id);

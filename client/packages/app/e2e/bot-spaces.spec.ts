@@ -1,11 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import {
-  SHELL_TOKEN,
-  SHELL_URL,
-  startFakeShell,
-  type FakeShell,
-} from './fake-shell';
+import { connectToShell } from './connect-helper';
+import { startFakeShell, type FakeShell } from './fake-shell';
 
 let shell: FakeShell | null = null;
 
@@ -14,13 +10,8 @@ test.afterEach(async () => {
   shell = null;
 });
 
-async function connect(page: Page) {
-  await page.goto('/');
-  await expect(page.getByRole('heading', { name: '连接 Ello' })).toBeVisible();
-  await page.getByLabel('地址').fill(SHELL_URL);
-  await page.getByLabel('Token').fill(SHELL_TOKEN);
-  await page.getByRole('button', { name: '连接' }).click();
-  await expect(page.getByRole('navigation', { name: 'Bots' })).toBeVisible();
+async function connect(page: Page, url: string) {
+  await connectToShell(page, url);
 }
 
 test('Bot Spaces v2: Home dedup, cross-Bot Space isolation, 2-Pane Split, N▾ overflow search, and slimmed Orca 3-tab right inspector', async ({
@@ -28,7 +19,7 @@ test('Bot Spaces v2: Home dedup, cross-Bot Space isolation, 2-Pane Split, N▾ o
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
 
@@ -133,7 +124,7 @@ test('Bot Spaces v2 regression: switching bots with secondary terminal focused n
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
 

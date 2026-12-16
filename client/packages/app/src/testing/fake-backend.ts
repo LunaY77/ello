@@ -25,11 +25,15 @@ import type {
   CreateBotInput,
   CreateCodeCommentInput,
   CreateConnectorInput,
+  CreatePairingCodeRequest,
   CreateWorkflowInput,
   CreateWorkItemCommentInput,
   CreateWorkItemDependencyInput,
   CreateWorkItemInput,
   CreateWorkItemLinkInput,
+  DeltaOp,
+  DesktopHostInfo,
+  DeviceView,
   DiffFileEntry,
   GlobalDeltaEvent,
   HarnessId,
@@ -42,6 +46,7 @@ import type {
   MemoryTopicDetail,
   MessageIngressRequest,
   ObservabilityStatus,
+  PairingCodeResponse,
   PrItem,
   Project,
   ProjectCreateRequest,
@@ -279,6 +284,11 @@ export class FakeBackend {
   workItemLinks: Record<string, WorkItemLinkView[]> = {};
   workItemDependencies: Record<string, WorkItemDependencyView[]> = {};
   botFolders: BotFolderView[] = [];
+  devices: DeviceView[] = [];
+  hosts: DesktopHostInfo[] = [];
+  pairingCodes = new Map<string, PairingCodeResponse>();
+  revokedPairIds: string[] = [];
+  #pairSeq = 0;
   terminals = new Map<string, TerminalSnapshot>();
 
   readonly #sessions = new Map<string, Session>();
@@ -737,7 +747,7 @@ export class FakeBackend {
   #emitChange(
     entity: string,
     entityId: string,
-    op: 'created' | 'updated' | 'deleted',
+    op: DeltaOp,
     revision: number | null,
     payload: Record<string, unknown> = {},
     scope: Record<string, string> = {},
@@ -972,7 +982,80 @@ export class FakeBackend {
       });
     }
     if (r1 === 'hosts' && req.method === 'GET') {
-      return jsonOk({ items: [] });
+      return jsonOk({ items: this.hosts });
+    }
+    if (r1 === 'devices') {
+      if (!r2 && req.method === 'GET') {
+        const includeRevoked = req.query.get('include_revoked') === 'true';
+        const items = includeRevoked
+          ? this.devices
+          : this.devices.filter((d) => !d.revoked_at);
+        return jsonOk({ items });
+      }
+      if (r2 && req.method === 'PATCH') {
+        const target = this.devices.find((d) => d.id === r2);
+        if (!target) {
+          return jsonErr(404, 'RESOURCE_NOT_FOUND', `Device not found: ${r2}`);
+        }
+        const body = (req.body ?? {}) as { name?: string };
+        if (typeof body.name === 'string' && body.name.trim()) {
+          target.name = body.name.trim();
+        }
+        this.#emitChange('device', r2, 'updated', null, {
+          device_id: r2,
+          name: target.name,
+        });
+        return jsonOk(target);
+      }
+      if (r2 && req.method === 'DELETE') {
+        const target = this.devices.find((d) => d.id === r2);
+        if (!target) {
+          return jsonErr(404, 'RESOURCE_NOT_FOUND', `Device not found: ${r2}`);
+        }
+        target.revoked_at = new Date().toISOString();
+        target.online = false;
+        this.#emitChange('device', r2, 'deleted', null, {
+          device_id: r2,
+          role: target.role,
+          revoked_at: target.revoked_at,
+        });
+        return new Response(null, { status: 204 });
+      }
+    }
+    if (r1 === 'pairing' && r2 === 'codes') {
+      if (!r3 && req.method === 'POST') {
+        const body = (req.body ?? {}) as Partial<CreatePairingCodeRequest>;
+        const role =
+          body.role === 'execution_node' ? 'execution_node' : 'ui_client';
+        const ttlSeconds =
+          typeof body.ttl_seconds === 'number' && body.ttl_seconds > 0
+            ? body.ttl_seconds
+            : 300;
+        this.#pairSeq += 1;
+        const pairId = `pair_fake_${this.#pairSeq}`;
+        const expiresUnix = Math.floor(Date.now() / 1000) + ttlSeconds;
+        const code = `FakePairCode${String(this.#pairSeq).padStart(9, '0')}A`;
+        const encodedEndpoint = btoa('http://127.0.0.1:8765')
+          .replace(/\+/g, '-')
+          .replace(/\//g, '_')
+          .replace(/=+$/, '');
+        const created: PairingCodeResponse = {
+          pair_id: pairId,
+          uri: `ello://pair?v=1&e=${encodedEndpoint}&c=${code}&fp=FakeFp1234A&r=${role === 'ui_client' ? 'u' : 'n'}&x=${expiresUnix}`,
+          code_preview: `${code.slice(0, 4)}...${code.slice(-4)}`,
+          role,
+          label: body.label ?? null,
+          transport_hint: body.transport_hint ?? 'direct',
+          expires_at: new Date(expiresUnix * 1000).toISOString(),
+        };
+        this.pairingCodes.set(pairId, created);
+        return jsonOk(created, 201);
+      }
+      if (r3 && req.method === 'DELETE') {
+        this.pairingCodes.delete(r3);
+        this.revokedPairIds.push(r3);
+        return new Response(null, { status: 204 });
+      }
     }
     if (r1 === 'browser' && r2 === 'tabs' && r3) {
       return this.#handleBrowserTabs(req, r3, r4, r5);
@@ -1189,6 +1272,14 @@ export class FakeBackend {
   /** 广播 `harness/agy/updated` 全局增量事件（供单测验证 SSE 自动失效 AGY 认证与额度查询）。 */
   emitAgyUpdated(payload: Record<string, unknown> = {}): void {
     this.#emitChange('harness', 'agy', 'updated', null, payload);
+  }
+
+  emitDeviceEvent(
+    deviceId: string,
+    op: DeltaOp,
+    payload: Record<string, unknown> = {},
+  ): void {
+    this.#emitChange('device', deviceId, op, null, payload);
   }
 
   #handleAgyHarness(
@@ -2033,6 +2124,8 @@ export class FakeBackend {
       parent: clean.includes('/')
         ? clean.slice(0, clean.lastIndexOf('/')) || '~'
         : null,
+      roots: ['~'],
+      truncated: false,
       entries: [
         { name: 'ello', path: `${clean}/ello`, is_git: true },
         { name: 'ello-web', path: `${clean}/ello-web`, is_git: true },
@@ -2063,6 +2156,7 @@ export class FakeBackend {
           git_provider: 'github',
           default_bot_id: body.default_bot_id ?? this.bots[0]?.id ?? null,
           default_branch: 'main',
+          nested_repos: [],
           archived_at: null,
           revision: 1,
           created_at: stamp,
@@ -2126,7 +2220,7 @@ export class FakeBackend {
         is_worktree: false,
         remote_url: null,
       };
-      const nested = (proj.nested_repos ?? []).map((rel) => ({
+      const nested = proj.nested_repos.map((rel) => ({
         path: `${proj.root_path}/${rel}`,
         rel_path: rel,
         branch: 'main',
@@ -2501,6 +2595,62 @@ export class FakeBackend {
         this.diffs = this.diffs.filter((d) => !toDiscard.has(d.path));
         for (const p of toDiscard) this.#stagedPaths.delete(p);
         return jsonOk(buildGitStatus());
+      }
+      if (sub2 === 'hunks' && req.method === 'POST') {
+        const action = req.path.split('/').filter(Boolean)[5];
+        const body = (req.body ?? {}) as {
+          patch?: string;
+          repo_path?: string | null;
+        };
+        const patchText = body.patch ?? '';
+        const pathMatch = /^\+\+\+ b\/(.+)$/m.exec(patchText);
+        const targetPath = pathMatch?.[1]?.trim() ?? '';
+        const hunkHeaderMatch = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/m.exec(
+          patchText,
+        );
+        const targetOldStart = hunkHeaderMatch
+          ? Number(hunkHeaderMatch[1])
+          : null;
+        const targetNewStart = hunkHeaderMatch
+          ? Number(hunkHeaderMatch[2])
+          : null;
+
+        if (action === 'stage') {
+          if (targetPath) this.#stagedPaths.add(targetPath);
+          return jsonOk(buildGitStatus());
+        }
+        if (action === 'unstage') {
+          if (targetPath) this.#stagedPaths.delete(targetPath);
+          return jsonOk(buildGitStatus());
+        }
+        if (action === 'discard') {
+          if (targetPath) {
+            this.diffs = this.diffs
+              .map((entry) => {
+                if (entry.path !== targetPath) return entry;
+                const remainingHunks = entry.hunks.filter((hunk) => {
+                  if (targetOldStart === null || targetNewStart === null) {
+                    return false;
+                  }
+                  return !(
+                    hunk.old_start === targetOldStart &&
+                    hunk.new_start === targetNewStart
+                  );
+                });
+                return { ...entry, hunks: remainingHunks };
+              })
+              .filter((entry) => entry.hunks.length > 0);
+            if (!this.diffs.some((d) => d.path === targetPath)) {
+              this.#stagedPaths.delete(targetPath);
+            }
+          }
+          return jsonOk({
+            worktree_id: wid,
+            repo_path: body.repo_path ?? '',
+            backup_checkpoint_ref: `refs/ello/checkpoints/hunk-${Date.now()}`,
+            status: buildGitStatus(),
+          });
+        }
       }
       if (sub2 === 'commit' && req.method === 'POST') {
         if (this.#stagedPaths.size > 0) {
@@ -3850,6 +4000,7 @@ export class FakeBackend {
           encrypt_key_source: body.encrypt_key ? 'keyring' : 'none',
           default_bot_id: body.default_bot_id ?? null,
           allowed_bot_ids: body.default_bot_id ? [body.default_bot_id] : [],
+          config: body.config ?? {},
           whitelist_count: 0,
           last_connected_at:
             body.auto_start && (body.enabled ?? true) ? stamp : null,
@@ -4397,7 +4548,7 @@ export class FakeBackend {
         worktree_branch: null,
         session_id: null,
         swarm_task_id: null,
-        title: '冻结 BE-Wave 2 /v1/items OpenAPI 契约',
+        title: '冻结 /v1/items OpenAPI 契约',
         description: '已完成后端路由与前端 schema.d.ts 生成。',
         done_means: 'OpenAPI /v1/items 契约与 schema.d.ts 已同步合入 dev',
         status: 'done',
@@ -4511,14 +4662,7 @@ export class FakeBackend {
               cancelled: 0,
             },
           )
-        : (raw.progress ?? {
-            total: 0,
-            done: 0,
-            in_progress: 0,
-            needs_you: 0,
-            waiting: 0,
-            cancelled: 0,
-          });
+        : raw.progress;
 
     const deps = this.workItemDependencies[raw.id] ?? [];
     const blockedSet = new Set<string>();

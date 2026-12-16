@@ -1,0 +1,274 @@
+package permission
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strings"
+
+	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+// Engine is the unified 4-level permission policy engine (ask / accept_edits /
+// smart_auto / full_access + L0-L3 + POSIX/Windows Shell Token/AST).
+type Engine struct {
+	analyzer *ShellCommandAnalyzer
+	logger   *slog.Logger
+}
+
+// NewEngine constructs an Engine with an optional ShellCommandAnalyzer and logger.
+func NewEngine(analyzer *ShellCommandAnalyzer, logger *slog.Logger) *Engine {
+	if analyzer == nil {
+		analyzer = NewShellCommandAnalyzer()
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Engine{
+		analyzer: analyzer,
+		logger:   logger,
+	}
+}
+
+// ShellAnalyzer returns the underlying ShellCommandAnalyzer instance.
+func (e *Engine) ShellAnalyzer() *ShellCommandAnalyzer {
+	return e.analyzer
+}
+
+// ResolveMode resolves the 4-layer permission mode precedence.
+func (e *Engine) ResolveMode(policy Policy, sessionMode, botMode Mode) Mode {
+	return ResolvePermissionMode(policy, sessionMode, botMode)
+}
+
+// Decide evaluates a tool invocation and returns the resulting Decision.
+// When policy.RaiseOnL3 is true and an L3 guardrail is triggered, Decide also
+// returns errno.HardBlockedL3 (HTTP 403).
+func (e *Engine) Decide(
+	ctx context.Context,
+	policy Policy,
+	sessionPerm Mode,
+	tool string,
+	arguments ToolInput,
+	riskMeta *RiskMetadata,
+	botPerm Mode,
+) (Decision, error) {
+	return e.decideInternal(ctx, policy, sessionPerm, tool, arguments, riskMeta, botPerm, policy.RaiseOnL3)
+}
+
+// Enforce evaluates a tool invocation and always returns errno.HardBlockedL3
+// (HTTP 403) when any non-bypassable L3 guardrail is triggered.
+func (e *Engine) Enforce(
+	ctx context.Context,
+	policy Policy,
+	sessionPerm Mode,
+	tool string,
+	arguments ToolInput,
+	riskMeta *RiskMetadata,
+	botPerm Mode,
+) (Decision, error) {
+	return e.decideInternal(ctx, policy, sessionPerm, tool, arguments, riskMeta, botPerm, true)
+}
+
+func (e *Engine) decideInternal(
+	ctx context.Context,
+	policy Policy,
+	sessionPerm Mode,
+	tool string,
+	arguments ToolInput,
+	riskMeta *RiskMetadata,
+	botPerm Mode,
+	raiseOnL3 bool,
+) (Decision, error) {
+	if err := ctx.Err(); err != nil {
+		return Decision{}, err
+	}
+	meta := RiskMetadata{}
+	if riskMeta != nil {
+		meta = *riskMeta
+	}
+	normalizedTool := strings.ToLower(strings.TrimSpace(tool))
+	requestedMode := e.ResolveMode(policy, sessionPerm, botPerm)
+	effectiveMode, fallbackApplied, fallbackCode := ResolveEffectiveMode(requestedMode, policy, meta)
+
+	if code, reason, hit := CheckL3Metadata(meta); hit {
+		d := buildL3Decision(requestedMode, effectiveMode, code, reason, nil, nil, fallbackApplied)
+		return e.finalizeL3(ctx, d, raiseOnL3, tool)
+	}
+
+	pathChecks := inspectTargetPaths(arguments, meta, normalizedTool, policy)
+	for _, chk := range pathChecks {
+		if chk.RiskLevel == RiskL3 {
+			d := buildL3Decision(requestedMode, effectiveMode, chk.ReasonCode, chk.Reason, nil, pathChecks, fallbackApplied)
+			return e.finalizeL3(ctx, d, raiseOnL3, tool)
+		}
+	}
+
+	var shellAnalysis *ShellAnalysisResult
+	if _, isShell := ShellTools[normalizedTool]; isShell {
+		analyzed := e.analyzeShellCandidates(ctx, arguments, &policy)
+		shellAnalysis = &analyzed
+		if analyzed.RiskLevel == RiskL3 {
+			reason := "Shell command hit L3 guardrail."
+			if len(analyzed.Reasons) > 0 {
+				reason = analyzed.Reasons[0]
+			}
+			d := buildL3Decision(requestedMode, effectiveMode, "l3_shell_blocked", reason, shellAnalysis, pathChecks, fallbackApplied)
+			return e.finalizeL3(ctx, d, raiseOnL3, tool)
+		}
+	}
+
+	return decidePostL3(tool, normalizedTool, policy, meta, requestedMode, effectiveMode, fallbackApplied, fallbackCode, pathChecks, shellAnalysis), nil
+}
+
+// analyzeShellCandidates evaluates every candidate shell command extracted from
+// arguments (including case-variant shadowed keys) and returns the highest-risk
+// analysis result, short-circuiting immediately on L3.
+func (e *Engine) analyzeShellCandidates(ctx context.Context, arguments ToolInput, policy *Policy) ShellAnalysisResult {
+	cmds := CollectCommands(arguments)
+	if len(cmds) == 0 {
+		return e.analyzer.Analyze(ctx, "", policy)
+	}
+	worst := e.analyzer.Analyze(ctx, cmds[0], policy)
+	if worst.RiskLevel == RiskL3 {
+		return worst
+	}
+	for _, cmd := range cmds[1:] {
+		cur := e.analyzer.Analyze(ctx, cmd, policy)
+		if cur.RiskLevel == RiskL3 {
+			return cur
+		}
+		if cur.RiskLevel.Severity() > worst.RiskLevel.Severity() ||
+			(cur.RiskLevel == worst.RiskLevel && !cur.IsSafeL1 && worst.IsSafeL1) {
+			worst = cur
+		}
+	}
+	return worst
+}
+
+func inspectTargetPaths(arguments ToolInput, meta RiskMetadata, normalizedTool string, policy Policy) []PathCheckResult {
+	paths := CollectPaths(arguments, meta)
+	if len(paths) == 0 {
+		return nil
+	}
+	isWrite := InferIsWrite(normalizedTool, meta)
+	checks := make([]PathCheckResult, len(paths))
+	for i, raw := range paths {
+		checks[i] = InspectPath(raw, policy, isWrite)
+	}
+	return checks
+}
+
+func decidePostL3(
+	tool, normalizedTool string,
+	policy Policy,
+	meta RiskMetadata,
+	requestedMode, effectiveMode Mode,
+	fallbackApplied bool,
+	fallbackCode string,
+	pathChecks []PathCheckResult,
+	shellAnalysis *ShellAnalysisResult,
+) Decision {
+	if isToolInSet(tool, normalizedTool, policy.DenyTools) {
+		return Decision{
+			Action:          ActionDeny,
+			RiskLevel:       RiskL2,
+			EffectiveMode:   effectiveMode,
+			RequestedMode:   requestedMode,
+			Category:        CategoryHardBlocked,
+			Reason:          fmt.Sprintf("Tool '%s' is explicitly denied by policy.", tool),
+			ReasonCode:      "policy_deny_tool",
+			ShellAnalysis:   shellAnalysis,
+			PathChecks:      pathChecks,
+			FallbackApplied: fallbackApplied,
+		}
+	}
+
+	category, riskLevel, detailCode, detailReason := ClassifyAction(
+		normalizedTool, policy, meta, pathChecks, shellAnalysis,
+	)
+
+	if isToolInSet(tool, normalizedTool, policy.AskTools) && riskLevel != RiskL3 {
+		return Decision{
+			Action:          ActionAsk,
+			RiskLevel:       MaxRisk(riskLevel, RiskL1),
+			EffectiveMode:   effectiveMode,
+			RequestedMode:   requestedMode,
+			Category:        category,
+			Reason:          fmt.Sprintf("Tool '%s' requires explicit user approval by policy.", tool),
+			ReasonCode:      "policy_ask_tool",
+			ShellAnalysis:   shellAnalysis,
+			PathChecks:      pathChecks,
+			FallbackApplied: fallbackApplied,
+		}
+	}
+
+	action, finalCode, finalReason := ApplyPermissionMatrix(
+		effectiveMode, category, riskLevel, detailCode, detailReason, fallbackCode,
+	)
+	return Decision{
+		Action:          action,
+		RiskLevel:       riskLevel,
+		EffectiveMode:   effectiveMode,
+		RequestedMode:   requestedMode,
+		Category:        category,
+		Reason:          finalReason,
+		ReasonCode:      finalCode,
+		ShellAnalysis:   shellAnalysis,
+		PathChecks:      pathChecks,
+		FallbackApplied: fallbackApplied,
+	}
+}
+
+func isToolInSet(tool, normalizedTool string, set map[string]struct{}) bool {
+	if len(set) == 0 {
+		return false
+	}
+	if _, ok := set[tool]; ok {
+		return true
+	}
+	_, ok := set[normalizedTool]
+	return ok
+}
+
+func buildL3Decision(
+	requestedMode, effectiveMode Mode,
+	reasonCode, reason string,
+	shellAnalysis *ShellAnalysisResult,
+	pathChecks []PathCheckResult,
+	fallbackApplied bool,
+) Decision {
+	errCode := errno.HardBlockedL3
+	return Decision{
+		Action:          ActionHardBlockedL3,
+		RiskLevel:       RiskL3,
+		EffectiveMode:   effectiveMode,
+		RequestedMode:   requestedMode,
+		Category:        CategoryHardBlocked,
+		Reason:          reason,
+		ReasonCode:      reasonCode,
+		ErrorCode:       &errCode,
+		ShellAnalysis:   shellAnalysis,
+		PathChecks:      pathChecks,
+		FallbackApplied: fallbackApplied,
+	}
+}
+
+func (e *Engine) finalizeL3(ctx context.Context, d Decision, raiseOnL3 bool, tool string) (Decision, error) {
+	if e.logger != nil {
+		e.logger.WarnContext(
+			ctx,
+			"permission engine triggered L3 hard block",
+			"event_name", "permission_l3_blocked",
+			"tool", tool,
+			"reason_code", d.ReasonCode,
+			"requested_mode", string(d.RequestedMode),
+		)
+	}
+	if raiseOnL3 {
+		return d, errno.HardBlockedL3.WithMessage(d.Reason).WithDetails(map[string]string{
+			"tool":        tool,
+			"reason_code": d.ReasonCode,
+		})
+	}
+	return d, nil
+}

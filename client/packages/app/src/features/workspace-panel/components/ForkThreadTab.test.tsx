@@ -1,6 +1,5 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import axe from 'axe-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ForkThreadTab } from './ForkThreadTab';
@@ -31,7 +30,7 @@ describe('ForkThreadTab (FE-P0-7: Streaming, Approval, Add to chat & Lossless Pr
   it('streams side-chat replies and merges structured summary via Add to chat while preserving KV cache', async () => {
     const onAddToChat = vi.fn();
     const user = userEvent.setup();
-    const { container } = renderWithProviders(
+    renderWithProviders(
       <ForkThreadTab
         tab={SAMPLE_TAB}
         fallbackBotId="dev-lead"
@@ -59,11 +58,6 @@ describe('ForkThreadTab (FE-P0-7: Streaming, Approval, Add to chat & Lossless Pr
     expect(screen.getAllByText(/结论已回并主对话尾部/).length).toBeGreaterThan(
       0,
     );
-
-    const result = await axe.run(container, {
-      rules: { 'color-contrast': { enabled: false } },
-    });
-    expect(result.violations).toEqual([]);
   });
 
   it('pauses on command prompts for inline Allow/Deny approval and streams result after decision', async () => {

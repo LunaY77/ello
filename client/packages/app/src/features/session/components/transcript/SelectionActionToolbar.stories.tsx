@@ -37,7 +37,7 @@ function SelectionAndQuoteShowcase() {
             quotes={[
               {
                 id: 'q1',
-                text: '已完成 Wave 1 UAT 13 项修复：Mermaid 真全屏、Shiki 代码块卡片、HTML 默认预览、TurnRail 两段式浮层与划词引用。',
+                text: '已完成 13 项交互修复：Mermaid 真全屏、Shiki 代码块卡片、HTML 默认预览、TurnRail 两段式浮层与划词引用。',
               },
               {
                 id: 'q2',

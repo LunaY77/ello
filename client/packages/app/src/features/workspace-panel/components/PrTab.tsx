@@ -113,7 +113,7 @@ export function PrTab({ prNumber, worktreeId: worktreeIdProp }: PrTabProps) {
     );
   }
 
-  const checks = pr.checks ?? [];
+  const checks = pr.checks;
   const allChecksPassed =
     checks.length > 0 && checks.every((c) => c.status === 'passed');
 

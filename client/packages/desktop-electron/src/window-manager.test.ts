@@ -639,4 +639,65 @@ describe('WindowManager', () => {
       }
     }
   });
+
+  it('rejects createTab and switchProfile without leaking views when disposeAllTabs runs synchronously before serializeTabOp microtask', async () => {
+    // 1. createTab + 同步 disposeAllTabs：微任务启动前 epoch 已推进，绝不调用 acquire 或残留僵尸 tab
+    const createMock = createMockElectronRuntime();
+    const createManager = new WindowManager(createMock.runtime);
+    await createManager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+
+    const createPromise = createManager.createTab({
+      browserTabId: 'btab_zomb',
+    });
+    createManager.disposeAllTabs();
+
+    await expect(createPromise).rejects.toThrow(
+      /WindowManager was disposed while creating tab/,
+    );
+    expect(createManager.listTabs()).toHaveLength(0);
+    expect(createMock.createdViews).toHaveLength(0);
+    expect(createManager.getWebContentsPoolStats().idleCount).toBe(0);
+
+    // 2. switchProfile + 同步 disposeAllTabs：清场后绝不创建新视图且已存在视图全部彻底销毁
+    const switchMock = createMockElectronRuntime();
+    const switchManager = new WindowManager(switchMock.runtime);
+    await switchManager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+
+    await switchManager.createTab({
+      browserTabId: 'btab_sw_zomb',
+      profileId: 'default',
+    });
+    expect(switchMock.createdViews).toHaveLength(1);
+
+    const switchPromise = switchManager.switchProfile(
+      'btab_sw_zomb',
+      'staging',
+    );
+    switchManager.disposeAllTabs();
+
+    await expect(switchPromise).rejects.toThrow(
+      /WindowManager was disposed while switching profile/,
+    );
+    expect(switchManager.listTabs()).toHaveLength(0);
+    expect(switchMock.createdViews).toHaveLength(1);
+    expect(
+      switchMock.createdViews.filter((view) => !view.webContents.isDestroyed()),
+    ).toHaveLength(0);
+    expect(switchManager.getWebContentsPoolStats().idleCount).toBe(0);
+
+    // 3. quitting 态同步调用 createTab / switchProfile 立即拒绝且不创建任何视图
+    const quitMock = createMockElectronRuntime();
+    const quitManager = new WindowManager(quitMock.runtime);
+    await quitManager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+    quitManager.setQuitting(true);
+
+    await expect(
+      quitManager.createTab({ browserTabId: 'btab_quit' }),
+    ).rejects.toThrow(/WindowManager is quitting/);
+    await expect(
+      quitManager.switchProfile('btab_quit', 'staging'),
+    ).rejects.toThrow(/WindowManager is quitting/);
+    expect(quitManager.listTabs()).toHaveLength(0);
+    expect(quitMock.createdViews).toHaveLength(0);
+  });
 });

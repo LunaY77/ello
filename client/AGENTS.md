@@ -7,7 +7,7 @@
 > - **视觉与双语**：零颜色字面量、中英双语（`zh-CN` / `en`）、五态 Storybook 覆盖。
 > - **关联文档**：[前端架构](../docs/frontend/client-architecture.md)、[DESIGN.md](../DESIGN.md)、[研发与测试 SOP](../docs/sop/development-and-qa.md)。
 
-适用于 `client/` 下的 `@ello/app`（Web/桌面渲染层）与 `@ello/desktop-electron`（桌面端壳 Desktop）：客户端只经 **Ello 服务端（`ello serve`）** 的 HTTP/SSE/WS 接口读写，不直接访问本地数据库或会话文件。
+适用于 `client/` 下的 `@ello/app`（Web/桌面渲染层）与 `@ello/desktop-electron`（桌面端壳 Desktop）：客户端只经编译版 Go **Ello 服务端（`ello-server serve`）** 的 HTTP/SSE/WS 接口读写，不直接访问本地数据库或会话文件。
 
 ## 1. 包结构
 
@@ -70,8 +70,8 @@ app -> features -> components / hooks / lib / store / utils / config
 - **Vitest**：覆盖单元、组件、hook、store 与 Electron 主进程逻辑。接口测试使用 `testing/fake-backend.ts` 内存版 **本地假后端**（实现会话、记录、Global Delta SSE 与兜底增量接口），配合 `createTestShell` 与手动时钟；不碰真实网络或固定 `sleep`，不 mock `Shell` 或 `ApiClient`。
 - **Storybook**：共享组件与复杂交互组件必须维护 `*.stories.tsx`（覆盖正常、空态、加载、错误与极端数据），改动视觉或行为时同步更新并通过 `make storybook-check`。
 - **Playwright 离线冒烟（`./scripts/run-smoke.sh`）**：真实浏览器对接 `scripts/fake-backend.ts`，验证布局、滚动、快捷键、SSE 同步与多语言切换。
-- **Playwright 真实后端全栈冒烟（`./scripts/run-fullstack-smoke.sh`）**：零模型费用启动真实 Python `ello serve` 与临时 `ELLO_HOME`，验证前后端真实契约与 SSE 联调。
-- **Playwright 真机全栈（`make app-live`）**：在临时 `ELLO_HOME` 启动真实 `ello serve` 并调用真实模型验证主路径；改动 `lib/api`、`ConnectionSession` 或记录解析时务必运行一次。
+- **Playwright 真实后端全栈冒烟（`./scripts/run-fullstack-smoke.sh`）**：零模型费用启动编译版 Go `ello-server serve` 与临时 `ELLO_HOME`，验证前后端真实契约与 SSE 联调。
+- **Playwright 真机全栈（`make app-live`）**：在临时 `ELLO_HOME` 启动编译版 Go `ello-server serve` 并调用真实模型验证主路径；改动 `lib/api`、`ConnectionSession` 或记录解析时务必运行一次。
 
 ## 8. 常用命令
 
@@ -80,7 +80,7 @@ pnpm install
 pnpm typecheck && pnpm lint && pnpm test      # 根目录 make client-check 另含两个包的生产构建
 make storybook-check                           # 构建 Storybook 并自动巡检亮/暗主题与 a11y
 ./scripts/run-smoke.sh                         # 动态端口运行 Playwright 离线冒烟测试
-./scripts/run-fullstack-smoke.sh               # 动态端口运行零模型费真实 ello serve 全栈冒烟
+./scripts/run-fullstack-smoke.sh               # 动态端口运行零模型费编译版 Go ello-server serve 全栈冒烟
 ./scripts/run-live.sh app-live                 # 加载 .env.live 运行真实服务端全栈 E2E
 pnpm --filter @ello/app gen:api                # 从 docs/openapi.json 生成前端 API 类型
 pnpm --filter @ello/app dev                    # Web 版开发服务器（127.0.0.1:5173）

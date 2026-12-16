@@ -17,9 +17,9 @@ import {
   type ElectronRuntime,
   type ElectronTrayHandle,
 } from './electron-types.js';
-import {
+import type {
   HostBridgeClient,
-  type WebSocketFactory,
+  WebSocketFactory,
 } from './host-bridge-client.js';
 import { DesktopTokenStore } from './token-store.js';
 import { WindowManager } from './window-manager.js';
@@ -32,6 +32,10 @@ export interface ElloDesktopAppOptions {
   hostBridgeTicket?: string;
   enableTray?: boolean;
   enableSingleInstanceLock?: boolean;
+  /** `WebContentsView` 预热隐藏池上限（默认 2，设为 0 关闭池化复用）。 */
+  maxIdlePooledViews?: number;
+  /** 主窗口就绪后是否后台预热默认 Profile 的 `WebContentsView`（默认 false，生产入口开启）。 */
+  prewarmBrowserPool?: boolean;
   platform?: NodeJS.Platform;
   runtime?: ElectronRuntime;
   execRunner?: ExecFileRunner;
@@ -64,7 +68,10 @@ export function createElloDesktopApp(
 ): ElloDesktopAppHandle {
   const runtime = options.runtime ?? loadElectronRuntime();
   const platform = options.platform ?? process.platform;
-  const windowManager = new WindowManager(runtime, { platform });
+  const windowManager = new WindowManager(runtime, {
+    platform,
+    maxIdlePooledViews: options.maxIdlePooledViews,
+  });
   const cdpProxy = new CdpWsProxy(windowManager);
   const keepAwake = new KeepAwakeController(runtime.powerSaveBlocker);
   const quitHold = new QuitHoldGuard({
@@ -83,20 +90,13 @@ export function createElloDesktopApp(
   });
   const apiProxy = new DesktopApiProxy({ tokenStore });
 
-  const hostBridge = options.hostBridgeUrl
-    ? new HostBridgeClient({
-        bridgeUrl: options.hostBridgeUrl,
-        ticket: options.hostBridgeTicket,
-        windowManager,
-        cdpProxy,
-        webSocketFactory: options.webSocketFactory,
-      })
-    : null;
+  let hostBridge: HostBridgeClient | null = null;
 
   let unregisterIpc: (() => void) | null = null;
   let unsubscribeTabClosed: (() => void) | null = null;
   let trayHandle: ElectronTrayHandle | null = null;
   let disposed = false;
+  const isDisposed = (): boolean => disposed;
 
   const ensureMainWindow = async () => {
     await windowManager.createMainWindow({
@@ -197,7 +197,26 @@ export function createElloDesktopApp(
 
     await ensureMainWindow();
 
-    hostBridge?.connect();
+    // 仅在配置了远端宿主桥接地址时按需懒加载 `HostBridgeClient`（17.5 KB），减轻本地冷启动解析开销。
+    if (options.hostBridgeUrl && !isDisposed()) {
+      const { HostBridgeClient: HostBridgeClientCtor } =
+        await import('./host-bridge-client.js');
+      if (!isDisposed()) {
+        hostBridge = new HostBridgeClientCtor({
+          bridgeUrl: options.hostBridgeUrl,
+          ticket: options.hostBridgeTicket,
+          windowManager,
+          cdpProxy,
+          webSocketFactory: options.webSocketFactory,
+        });
+        hostBridge.connect();
+      }
+    }
+
+    if (options.prewarmBrowserPool && !isDisposed()) {
+      void windowManager.prewarmPool().catch(() => undefined);
+    }
+
     return { cdpPort: port, acquiredLock: true };
   };
 
@@ -216,6 +235,7 @@ export function createElloDesktopApp(
     trayHandle = null;
 
     hostBridge?.dispose();
+    hostBridge = null;
     apiProxy.dispose();
     unregisterIpc?.();
     unregisterIpc = null;
@@ -234,7 +254,9 @@ export function createElloDesktopApp(
     quitHold,
     tokenStore,
     apiProxy,
-    hostBridge,
+    get hostBridge() {
+      return hostBridge;
+    },
     start,
     dispose,
   };

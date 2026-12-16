@@ -11,6 +11,8 @@ import type {
   GitCommitRequest,
   GitCommitResult,
   GitDiffResult,
+  GitDiscardResult,
+  GitHunkPatchRequest,
   GitMergeRequest,
   GitMergeResult,
   GitPushRequest,
@@ -164,6 +166,48 @@ export function createWorkspaceApi(transport: ApiTransport) {
         'POST',
         `/v1/worktrees/${encodeURIComponent(wid)}/git/discard`,
         { body, signal },
+      );
+    },
+
+    stageWorktreeHunk: (
+      wid: string,
+      body: GitHunkPatchRequest,
+      signal?: AbortSignal,
+    ): Promise<GitStatusResult> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/worktrees/{wid}/git/hunks/stage', {
+          params: { path: { wid } },
+          body,
+          signal,
+        }),
+      );
+    },
+
+    unstageWorktreeHunk: (
+      wid: string,
+      body: GitHunkPatchRequest,
+      signal?: AbortSignal,
+    ): Promise<GitStatusResult> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/worktrees/{wid}/git/hunks/unstage', {
+          params: { path: { wid } },
+          body,
+          signal,
+        }),
+      );
+    },
+
+    discardWorktreeHunk: (
+      wid: string,
+      body: GitHunkPatchRequest,
+      signal?: AbortSignal,
+    ): Promise<GitDiscardResult> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/worktrees/{wid}/git/hunks/discard', {
+          params: { path: { wid } },
+          body,
+          signal,
+        }),
       );
     },
 

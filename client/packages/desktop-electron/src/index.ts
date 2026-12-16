@@ -1,6 +1,7 @@
 export {
   DesktopApiProxy,
   buildProxyHeaders,
+  isPrivateOrTailscaleHostname,
   parseProxyMethod,
   validateProxyTargetUrl,
   type ProxyHttpRequest,
@@ -83,6 +84,15 @@ export {
   type ElloDesktopAppOptions,
 } from './main.js';
 export {
+  formatBinaryFilename,
+  listRuntimeBinaryCandidates,
+  nodeArchToGoArch,
+  nodePlatformToGoOS,
+  resolveRuntimeBinary,
+  type BundledGoBinaryName,
+  type ResolveRuntimeBinaryOptions,
+} from './runtime-binaries.js';
+export {
   MAX_ZOOM_FACTOR,
   MIN_ZOOM_FACTOR,
   clampZoomFactor,
@@ -97,14 +107,26 @@ export {
   attachElloVisualFrameGuard,
 } from './visual-frame-guard.js';
 export {
+  BLANK_POOL_URL,
+  DEFAULT_MAX_IDLE_VIEWS,
+  DEFAULT_WARM_PARTITION_KEY,
+  WebContentsViewPool,
+  disposeWebContentsView,
+  type AcquirePooledViewResult,
+  type WebContentsViewPoolOptions,
+  type WebContentsViewPoolStats,
+} from './webcontents-pool.js';
+export {
   DEFAULT_LOCAL_API_PORT,
   DesktopTokenStore,
+  LEGACY_REMOTE_PROFILE_ID,
   MAX_TOKEN_BYTES,
   parseApiPortFromToml,
   readLocalApiPort,
   readLocalTokenFile,
   resolveLocalConfigPath,
   resolveLocalTokenPath,
+  validateProfileId,
   validateToken,
   type DesktopTokenStoreOptions,
 } from './token-store.js';

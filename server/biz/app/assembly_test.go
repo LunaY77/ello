@@ -1,0 +1,695 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/handler/realtime"
+	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	connsvc "github.com/LunaY77/ello/server/biz/service/connector"
+	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
+	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/pkg/configs"
+)
+
+func normalizeHertzRoute(p string) string {
+	parts := strings.Split(p, "/")
+	for i, seg := range parts {
+		if strings.HasPrefix(seg, ":") {
+			parts[i] = "{param}"
+		}
+	}
+	return strings.Join(parts, "/")
+}
+
+func normalizeOpenAPIRoute(p string) string {
+	parts := strings.Split(p, "/")
+	for i, seg := range parts {
+		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
+			parts[i] = "{param}"
+		}
+	}
+	return strings.Join(parts, "/")
+}
+
+// TestInternalBridgeRunTokenSubprocessEnvAndIsolation verifies that app.New
+// isolates all 36 internal routes onto the loopback Internal Agent Bridge
+// engine (zero /internal/ leakage on the public Hertz engine), wires the PTY WS
+// gateway, rejects non-loopback internal listeners, and passes ELLO_RUN_TOKEN
+// via extraPass while blocking host secrets.
+func TestInternalBridgeRunTokenSubprocessEnvAndIsolation(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "assembly.db")
+
+	cfg := DefaultConfig()
+	cfg.Server.Addr = "127.0.0.1:0"
+	cfg.Database.Path = dbPath
+
+	rt, err := New(ctx, Options{
+		Config:       cfg,
+		DataDir:      tmp,
+		InternalAddr: "127.0.0.1:0",
+		RefusePublic: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+
+	pubRoutes := make(map[string]struct{})
+	for _, r := range rt.Hertz.Routes() {
+		if strings.Contains(r.Path, "/internal/") {
+			t.Fatalf("internal route %s %s leaked onto public Hertz engine", r.Method, r.Path)
+		}
+		pubRoutes[r.Method+" "+normalizeHertzRoute(r.Path)] = struct{}{}
+	}
+	intRoutes := make(map[string]struct{})
+	for _, r := range rt.InternalHertz.Routes() {
+		intRoutes[r.Method+" "+normalizeHertzRoute(r.Path)] = struct{}{}
+	}
+	if len(intRoutes) != 36 {
+		t.Fatalf("expected 36 internal routes on internal Hertz engine, got %d", len(intRoutes))
+	}
+	if _, ok := pubRoutes["GET /v1/terminals/{param}/ws"]; !ok {
+		t.Fatal("missing PTY WS route GET /v1/terminals/:tid/ws on public Hertz engine")
+	}
+
+	envMap, extraPass, cleanup := MintRunSubprocessEnv(ctx, rt.DB, rt.RunTokens, rt.InternalURL, sessionsvc.RunExecRequest{
+		RunID: "run_env_1", SessionID: "sess_env_1", BotID: "bot_env_1",
+	})
+	if envMap == nil || cleanup == nil {
+		t.Fatal("expected non-nil envMap and cleanup from mintRunSubprocessEnv")
+	}
+	filtered := harnesssvc.FilterSubprocessEnv(
+		[]string{"PATH=/usr/bin", "ELLO_API_TOKEN=master_host_secret_123456"},
+		envMap,
+		extraPass,
+	)
+	joined := strings.Join(filtered, "\n")
+	if !strings.Contains(joined, "ELLO_RUN_TOKEN="+envMap["ELLO_RUN_TOKEN"]) {
+		t.Fatalf("expected ELLO_RUN_TOKEN to pass through FilterSubprocessEnv via extraPass, got:\n%s", joined)
+	}
+	if strings.Contains(joined, "ELLO_API_TOKEN") || strings.Contains(joined, "master_host_secret_123456") {
+		t.Fatalf("host secret ELLO_API_TOKEN leaked into subprocess env:\n%s", joined)
+	}
+	if _, err := rt.RunTokens.VerifyRunToken(ctx, envMap["ELLO_RUN_TOKEN"]); err != nil {
+		t.Fatalf("minted ELLO_RUN_TOKEN failed verification: %v", err)
+	}
+	cleanup()
+	if _, err := rt.RunTokens.VerifyRunToken(ctx, envMap["ELLO_RUN_TOKEN"]); err == nil {
+		t.Fatal("expected ELLO_RUN_TOKEN to be revoked after cleanup()")
+	}
+
+	if _, _, _, _, err := InitInternalBridgeListener("0.0.0.0:19999"); err == nil {
+		t.Fatal("expected non-loopback internal bridge address to be rejected")
+	}
+
+	runCtx, cancelRun := context.WithCancel(ctx)
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- rt.Serve(runCtx) }()
+	defer func() {
+		cancelRun()
+		if serveErr := <-serveDone; serveErr != nil {
+			t.Errorf("rt.Serve returned unexpected error: %v", serveErr)
+		}
+	}()
+
+	var healthResp *http.Response
+	for range 50 {
+		resp, gErr := http.Get(rt.BaseURL + "/healthz")
+		if gErr == nil {
+			healthResp = resp
+			break
+		}
+	}
+	if healthResp == nil || healthResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /healthz failed: %v", healthResp)
+	}
+	_ = healthResp.Body.Close()
+
+	pubIntReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, rt.BaseURL+"/internal/v1/workbench/list", nil)
+	pubIntReq.Header.Set("Authorization", "Bearer "+rt.APIToken)
+	pubIntResp, err := http.DefaultClient.Do(pubIntReq)
+	if err != nil {
+		t.Fatalf("public /internal/v1/workbench/list: %v", err)
+	}
+	_ = pubIntResp.Body.Close()
+	if pubIntResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("public port /internal/v1/workbench/list = %d, want 404", pubIntResp.StatusCode)
+	}
+
+	now := rt.DB.NowISO()
+	_ = rt.DB.WriterDB.Create(&model.Bot{
+		ID: "bot_int_1", Name: "int-bot", NameKey: "int-bot", DefaultHarnessID: "native", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error
+	_ = rt.DB.WriterDB.Create(&model.Session{
+		ID: "sess_int_1", SessionKind: "home", BotID: "bot_int_1", HarnessID: "native", Title: "Home", Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error
+	tok, err := rt.RunTokens.Issue(botsvc.InternalCallerScope{
+		RunID: "run_int_1", SessionID: "sess_int_1", BotID: "bot_int_1",
+	}, DefaultRunTokenTTL)
+	if err != nil {
+		t.Fatalf("Issue run token: %v", err)
+	}
+
+	unauthResp, err := http.Get(rt.InternalURL + "/internal/v1/workbench/list")
+	if err != nil {
+		t.Fatalf("internal unauth GET: %v", err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("internal unauth /internal/v1/workbench/list = %d, want 401", unauthResp.StatusCode)
+	}
+
+	authReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, rt.InternalURL+"/internal/v1/workbench/list", nil)
+	authReq.Header.Set("Authorization", "Bearer "+tok)
+	authResp, err := http.DefaultClient.Do(authReq)
+	if err != nil {
+		t.Fatalf("internal auth GET: %v", err)
+	}
+	_ = authResp.Body.Close()
+	if authResp.StatusCode != http.StatusOK {
+		t.Fatalf("internal auth /internal/v1/workbench/list = %d, want 200", authResp.StatusCode)
+	}
+
+	_ = configs.ServerConfig{}
+}
+
+// TestAppOutboxSingleBroadcastAndSeqAlignment verifies that workspace project
+// registration and code comment mutations emit each committed SQLite
+// change_events row exactly once onto GlobalEventBus with zero seq drift.
+func TestAppOutboxSingleBroadcastAndSeqAlignment(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	projDir := filepath.Join(tmp, "sample-repo")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatalf("mkdir sample-repo: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatalf("write sample main.go: %v", err)
+	}
+
+	cfg := DefaultConfig()
+	cfg.Server.Addr = "127.0.0.1:0"
+	cfg.Database.Path = filepath.Join(tmp, "outbox-seq.db")
+
+	rt, err := New(ctx, Options{
+		Config:       cfg,
+		DataDir:      tmp,
+		InternalAddr: "127.0.0.1:0",
+		RefusePublic: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+
+	runCtx, cancelRun := context.WithCancel(ctx)
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- rt.Serve(runCtx) }()
+	defer func() {
+		cancelRun()
+		if serveErr := <-serveDone; serveErr != nil {
+			t.Errorf("rt.Serve returned unexpected error: %v", serveErr)
+		}
+	}()
+
+	for range 50 {
+		resp, gErr := http.Get(rt.BaseURL + "/healthz")
+		if gErr == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				break
+			}
+		}
+	}
+
+	sub := rt.Hub.Bus().Subscribe("", "")
+	defer sub.Close("test_done")
+
+	doJSON := func(method, path string, payload any) (int, []byte) {
+		t.Helper()
+		var bodyReader io.Reader
+		if payload != nil {
+			raw, mErr := json.Marshal(payload)
+			if mErr != nil {
+				t.Fatalf("marshal %s %s: %v", method, path, mErr)
+			}
+			bodyReader = bytes.NewReader(raw)
+		}
+		req, rErr := http.NewRequestWithContext(ctx, method, rt.BaseURL+path, bodyReader)
+		if rErr != nil {
+			t.Fatalf("new request %s %s: %v", method, path, rErr)
+		}
+		req.Header.Set("Authorization", "Bearer "+rt.APIToken)
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, dErr := http.DefaultClient.Do(req)
+		if dErr != nil {
+			t.Fatalf("do %s %s: %v", method, path, dErr)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, raw
+	}
+
+	drainFrames := func() []realtime.GlobalStreamFrame {
+		var out []realtime.GlobalStreamFrame
+		for {
+			select {
+			case frame := <-sub.Events():
+				out = append(out, frame)
+			default:
+				return out
+			}
+		}
+	}
+
+	assertSynced := func(label string, allFrames *[]realtime.GlobalStreamFrame) {
+		t.Helper()
+		*allFrames = append(*allFrames, drainFrames()...)
+		var dbRows []model.ChangeEvent
+		if err := rt.DB.ReaderDB.Order("seq ASC").Find(&dbRows).Error; err != nil {
+			t.Fatalf("%s query change_events: %v", label, err)
+		}
+		dbLatestSeq, err := rt.DB.ChangeEvents().LatestSeq(ctx)
+		if err != nil {
+			t.Fatalf("%s LatestSeq: %v", label, err)
+		}
+		if got, want := len(*allFrames), len(dbRows); got != want {
+			t.Fatalf("%s broadcast frame count = %d, want SQLite change_events count %d", label, got, want)
+		}
+		if got := rt.Hub.Bus().LatestSeq(); got != dbLatestSeq {
+			t.Fatalf("%s Hub.Bus().LatestSeq() = %d, want dbLatestSeq %d", label, got, dbLatestSeq)
+		}
+		for i, row := range dbRows {
+			ev := (*allFrames)[i].Delta
+			if ev == nil {
+				t.Fatalf("%s frame[%d] has nil Delta", label, i)
+			}
+			if ev.Seq != row.Seq || ev.Entity != row.Entity || ev.EntityID != row.EntityID || ev.Op != row.Action {
+				t.Fatalf("%s frame[%d] = (%d,%s,%s,%s), want (%d,%s,%s,%s)",
+					label, i, ev.Seq, ev.Entity, ev.EntityID, ev.Op,
+					row.Seq, row.Entity, row.EntityID, row.Action)
+			}
+		}
+	}
+
+	var allFrames []realtime.GlobalStreamFrame
+
+	// 1. POST /v1/projects writes project + primary worktree change_events (2 rows -> 2 bus frames).
+	st, raw := doJSON(http.MethodPost, "/v1/projects", map[string]any{
+		"root_path": projDir,
+		"name":      "Sample Repo",
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("POST /v1/projects = %d %s", st, string(raw))
+	}
+	var projResp struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &projResp); err != nil || projResp.ID == "" {
+		t.Fatalf("decode project response: %v (%s)", err, string(raw))
+	}
+	var wt model.Worktree
+	if err := rt.DB.ReaderDB.Where("project_id = ?", projResp.ID).First(&wt).Error; err != nil {
+		t.Fatalf("load primary worktree: %v", err)
+	}
+	assertSynced("after_create_project", &allFrames)
+	if len(allFrames) != 2 {
+		t.Fatalf("expected 2 events after POST /v1/projects, got %d", len(allFrames))
+	}
+
+	// 2. CodeComment create + update + delete each write 1 change_events row -> 1 bus frame.
+	now := rt.DB.NowISO()
+	if err := rt.DB.WriterDB.Create(&model.Bot{
+		ID: "bot_cc_1", Name: "cc-bot", NameKey: "cc-bot", DefaultHarnessID: "native", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	if err := rt.DB.WriterDB.Create(&model.Session{
+		ID: "sess_cc_1", SessionKind: "home", BotID: "bot_cc_1", HarnessID: "native", Title: "Home", Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+
+	st, raw = doJSON(http.MethodPost, "/v1/code-comments", map[string]any{
+		"session_id":  "sess_cc_1",
+		"worktree_id": wt.ID,
+		"file_path":   "main.go",
+		"start_line":  1,
+		"end_line":    1,
+		"body":        "Check outbox single publish",
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("POST /v1/code-comments = %d %s", st, string(raw))
+	}
+	var commentResp struct {
+		ID       string `json:"id"`
+		Revision int64  `json:"revision"`
+	}
+	if err := json.Unmarshal(raw, &commentResp); err != nil || commentResp.ID == "" {
+		t.Fatalf("decode code comment response: %v (%s)", err, string(raw))
+	}
+	assertSynced("after_create_code_comment", &allFrames)
+
+	st, raw = doJSON(http.MethodPatch, "/v1/code-comments/"+commentResp.ID, map[string]any{
+		"expected_revision": commentResp.Revision,
+		"body":              "Updated single publish check",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("PATCH /v1/code-comments = %d %s", st, string(raw))
+	}
+	assertSynced("after_update_code_comment", &allFrames)
+
+	st, raw = doJSON(http.MethodDelete, "/v1/code-comments/"+commentResp.ID, nil)
+	if st != http.StatusNoContent {
+		t.Fatalf("DELETE /v1/code-comments = %d %s", st, string(raw))
+	}
+	assertSynced("after_delete_code_comment", &allFrames)
+	if len(allFrames) != 5 {
+		t.Fatalf("expected 5 total events (2 workspace + 3 code_comment), got %d", len(allFrames))
+	}
+}
+
+func installOfflineGHStub(t *testing.T, root string) {
+	t.Helper()
+	stubDir := filepath.Join(root, "gh-stub-bin")
+	if err := os.MkdirAll(stubDir, 0o700); err != nil {
+		t.Fatalf("mkdir gh stub dir: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		stubPath := filepath.Join(stubDir, "gh.cmd")
+		if err := os.WriteFile(stubPath, []byte("@echo off\r\necho not logged in >&2\r\nexit /b 1\r\n"), 0o600); err != nil {
+			t.Fatalf("write gh.cmd stub: %v", err)
+		}
+	} else {
+		stubPath := filepath.Join(stubDir, "gh")
+		if err := os.WriteFile(stubPath, []byte("#!/bin/sh\necho 'not logged in' >&2\nexit 1\n"), 0o755); err != nil {
+			t.Fatalf("write gh stub: %v", err)
+		}
+	}
+	emptyGHConfig := filepath.Join(root, "empty-gh-config")
+	if err := os.MkdirAll(emptyGHConfig, 0o700); err != nil {
+		t.Fatalf("mkdir empty gh config: %v", err)
+	}
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_ENTERPRISE_TOKEN", "")
+	t.Setenv("GITHUB_ENTERPRISE_TOKEN", "")
+	t.Setenv("GH_CONFIG_DIR", emptyGHConfig)
+	t.Setenv("PATH", stubDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// TestFullRuntimeAssembly199PublicAnd36InternalRoutes verifies that app.New
+// mounts all 199 public OpenAPI routes + WebSocket gateways (with zero
+// /internal/ leakage) and all 36 internal Agent Bridge routes, enforces static
+// route priority, route-level 50 MiB artifact body limits without relaxing the
+// global limit, webhook HMAC + 1 MiB body limit without Bearer auth, internal
+// run-token scope anti-forgery, and clean zero-leak graceful shutdown.
+func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	installOfflineGHStub(t, tmp)
+
+	cfg := DefaultConfig()
+	cfg.Server.Addr = "127.0.0.1:0"
+	cfg.Server.MaxBodyBytes = 1024 // small global limit to verify 50 MiB route override
+	cfg.Database.Path = filepath.Join(tmp, "full-assembly.db")
+
+	baseGoroutines := runtime.NumGoroutine()
+
+	rt, err := New(ctx, Options{
+		Config:       cfg,
+		DataDir:      tmp,
+		InternalAddr: "127.0.0.1:0",
+		RefusePublic: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	var (
+		stopOnce    sync.Once
+		serveCancel context.CancelFunc
+		serveDone   chan error
+		serveErr    error
+	)
+	stopRuntime := func() error {
+		stopOnce.Do(func() {
+			if serveCancel != nil {
+				serveCancel()
+			}
+			if serveDone != nil {
+				serveErr = <-serveDone
+			}
+			_ = rt.Shutdown(context.Background())
+		})
+		return serveErr
+	}
+	defer func() { _ = stopRuntime() }()
+
+	// 1. Verify all 199 public OpenAPI routes and 36 internal routes mounted cleanly.
+	openapiRaw, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "openapi.json"))
+	if err != nil {
+		t.Fatalf("read docs/openapi.json: %v", err)
+	}
+	var openapiDoc struct {
+		Paths map[string]map[string]json.RawMessage `json:"paths"`
+	}
+	if err := json.Unmarshal(openapiRaw, &openapiDoc); err != nil {
+		t.Fatalf("parse docs/openapi.json: %v", err)
+	}
+
+	pubRoutes := make(map[string]struct{})
+	for _, r := range rt.Hertz.Routes() {
+		if strings.Contains(r.Path, "/internal/") {
+			t.Fatalf("internal route %s %s leaked onto public Hertz engine", r.Method, r.Path)
+		}
+		pubRoutes[r.Method+" "+normalizeHertzRoute(r.Path)] = struct{}{}
+	}
+	intRoutes := make(map[string]struct{})
+	for _, r := range rt.InternalHertz.Routes() {
+		intRoutes[r.Method+" "+normalizeHertzRoute(r.Path)] = struct{}{}
+	}
+
+	expectedPublic := 0
+	for p, methods := range openapiDoc.Paths {
+		for m := range methods {
+			up := strings.ToUpper(m)
+			if up != http.MethodGet && up != http.MethodPost && up != http.MethodPut && up != http.MethodPatch && up != http.MethodDelete {
+				continue
+			}
+			expectedPublic++
+			key := up + " " + normalizeOpenAPIRoute(p)
+			if _, ok := pubRoutes[key]; !ok {
+				t.Errorf("public OpenAPI route %s %s missing on public Hertz engine", up, p)
+			}
+		}
+	}
+	if expectedPublic != 201 {
+		t.Fatalf("expected 201 public routes in docs/openapi.json, got %d", expectedPublic)
+	}
+	for _, wsRoute := range []string{"GET /v1/ws", "GET /v1/hosts/bridge", "GET /v1/terminals/{param}/ws"} {
+		if _, ok := pubRoutes[wsRoute]; !ok {
+			t.Errorf("missing WebSocket route %s on public Hertz engine", wsRoute)
+		}
+	}
+	if len(intRoutes) != 36 {
+		t.Fatalf("expected 36 internal routes on InternalHertz, got %d", len(intRoutes))
+	}
+
+	runCtx, cancelRun := context.WithCancel(ctx)
+	serveCancel = cancelRun
+	serveDone = make(chan error, 1)
+	go func() { serveDone <- rt.Serve(runCtx) }()
+
+	for range 50 {
+		resp, gErr := http.Get(rt.BaseURL + "/healthz")
+		if gErr == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				break
+			}
+		}
+	}
+
+	doReq := func(method, fullURL, bearer string, body []byte, extraHeaders map[string]string) (int, []byte) {
+		t.Helper()
+		var reader io.Reader
+		if body != nil {
+			reader = bytes.NewReader(body)
+		}
+		req, rErr := http.NewRequestWithContext(ctx, method, fullURL, reader)
+		if rErr != nil {
+			t.Fatalf("new request %s %s: %v", method, fullURL, rErr)
+		}
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		if body != nil && extraHeaders["Content-Type"] == "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		for k, v := range extraHeaders {
+			req.Header.Set(k, v)
+		}
+		resp, dErr := http.DefaultClient.Do(req)
+		if dErr != nil {
+			t.Fatalf("do %s %s: %v", method, fullURL, dErr)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, raw
+	}
+
+	// 2. Verify static route priority: /v1/workflows/events/:event_name beats /:wf_id.
+	st, raw := doReq(http.MethodPost, rt.BaseURL+"/v1/workflows/events/github.pr_opened", rt.APIToken, []byte(`{"payload":{"pr":1}}`), nil)
+	if st != http.StatusAccepted {
+		t.Fatalf("POST /v1/workflows/events/github.pr_opened = %d %s, want 202", st, string(raw))
+	}
+
+	// 3. Verify global 1024-byte limit rejects oversized /v1/workflows while route-level
+	//    50 MiB override permits >1024 bytes on POST /v1/hosts/:host_id/artifacts.
+	oversized := bytes.Repeat([]byte("a"), 2048)
+	st, _ = doReq(http.MethodPost, rt.BaseURL+"/v1/workflows", rt.APIToken, oversized, nil)
+	if st != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized POST /v1/workflows = %d, want 413", st)
+	}
+	st, raw = doReq(http.MethodPost, rt.BaseURL+"/v1/hosts/host_offline_check/artifacts", rt.APIToken, oversized, map[string]string{
+		"Content-Type": "application/octet-stream",
+	})
+	if st != http.StatusNotFound {
+		t.Fatalf("artifact route past global BodyLimit = %d %s, want 404 (host offline, not 413)", st, string(raw))
+	}
+
+	// 4. Verify public RBAC on all 4 newly mounted domains.
+	for _, path := range []string{"/v1/hosts", "/v1/workflows", "/v1/browser/profiles", "/v1/connectors"} {
+		st, _ = doReq(http.MethodGet, rt.BaseURL+path, "", nil, nil)
+		if st != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated GET %s = %d, want 401", path, st)
+		}
+		st, raw = doReq(http.MethodGet, rt.BaseURL+path, rt.APIToken, nil, nil)
+		if st != http.StatusOK {
+			t.Fatalf("authenticated GET %s = %d %s, want 200", path, st, string(raw))
+		}
+	}
+
+	// 5. Verify GitHub webhook requires NO Bearer auth, enforces 1 MiB cap, and
+	//    verifies HMAC signatures end-to-end.
+	whSecret := "whsec_live_assembly_test_secret_987654"
+	ghConn, err := rt.Connectors.Create(ctx, connsvc.CreateInput{
+		Kind:      connsvc.KindGitHub,
+		Name:      "Assembly GitHub",
+		Enabled:   true,
+		AppSecret: &whSecret,
+		Config:    json.RawMessage(`{"auth_mode":"gh_cli","host":"github.com"}`),
+	})
+	if err != nil {
+		t.Fatalf("create github connector: %v", err)
+	}
+	whURL := rt.BaseURL + "/v1/connectors/" + ghConn.ID + "/webhooks/github"
+	whBody := []byte(`{"action":"opened","repository":{"full_name":"LunaY77/ello","html_url":"https://github.com/LunaY77/ello"},"pull_request":{"number":230,"title":"Assembly","html_url":"https://github.com/LunaY77/ello/pull/230","state":"open","head":{"sha":"abc123"},"base":{"ref":"dev"}},"sender":{"id":1,"login":"LunaY77"}}`)
+	// Bad signature rejected without Bearer token.
+	st, _ = doReq(http.MethodPost, whURL, "", whBody, map[string]string{
+		"X-GitHub-Event":      "pull_request",
+		"X-GitHub-Delivery":   "deliv-bad-1",
+		"X-Hub-Signature-256": "sha256=0000000000000000000000000000000000000000000000000000000000000000",
+	})
+	if st != http.StatusUnauthorized {
+		t.Fatalf("invalid webhook HMAC = %d, want 401", st)
+	}
+	// Valid signature accepted without Bearer token.
+	sig := connsvc.ComputeGitHubSignature256(whSecret, whBody)
+	st, raw = doReq(http.MethodPost, whURL, "", whBody, map[string]string{
+		"X-GitHub-Event":      "pull_request",
+		"X-GitHub-Delivery":   "deliv-ok-1",
+		"X-Hub-Signature-256": sig,
+	})
+	if st != http.StatusOK {
+		t.Fatalf("valid webhook HMAC without Bearer = %d %s, want 200", st, string(raw))
+	}
+
+	// 6. Verify Internal Agent Bridge Run Token & Scope enforcement across all 4 internal domains.
+	now := rt.DB.NowISO()
+	_ = rt.DB.WriterDB.Create(&model.Bot{
+		ID: "bot_full_1", Name: "full-bot", NameKey: "full-bot", DefaultHarnessID: "native", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error
+	_ = rt.DB.WriterDB.Create(&model.Session{
+		ID: "sess_full_1", SessionKind: "home", BotID: "bot_full_1", HarnessID: "native", Title: "Home", Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error
+	swarmID := "swarm_scoped_1"
+	runTok, err := rt.RunTokens.Issue(botsvc.InternalCallerScope{
+		RunID:     "run_full_1",
+		SessionID: "sess_full_1",
+		BotID:     "bot_full_1",
+		SwarmID:   &swarmID,
+	}, DefaultRunTokenTTL)
+	if err != nil {
+		t.Fatalf("Issue run token: %v", err)
+	}
+
+	for _, ep := range [][2]string{
+		{http.MethodPost, "/internal/v1/mail/inbox"},
+		{http.MethodPost, "/internal/v1/browser/tabs"},
+	} {
+		st, _ = doReq(ep[0], rt.InternalURL+ep[1], "", []byte(`{}`), nil)
+		if st != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated %s %s = %d, want 401", ep[0], ep[1], st)
+		}
+		st, raw = doReq(ep[0], rt.InternalURL+ep[1], runTok, []byte(`{}`), nil)
+		if st != http.StatusOK {
+			t.Fatalf("authenticated %s %s = %d %s, want 200", ep[0], ep[1], st, string(raw))
+		}
+	}
+
+	// Internal GitHub bridge route must reject missing Run Token at middleware
+	// and deterministically return 401 GITHUB_AUTH_ERROR when authenticated with
+	// an isolated empty GH_CONFIG_DIR (zero host gh login or network dependency).
+	st, raw = doReq(http.MethodGet, rt.InternalURL+"/internal/v1/github/status", "", nil, nil)
+	if st != http.StatusUnauthorized || strings.Contains(string(raw), "GITHUB_AUTH_ERROR") {
+		t.Fatalf("unauthenticated GET /internal/v1/github/status = %d %s, want middleware 401", st, string(raw))
+	}
+	st, raw = doReq(http.MethodGet, rt.InternalURL+"/internal/v1/github/status", runTok, nil, nil)
+	if st != http.StatusUnauthorized || !strings.Contains(string(raw), "GITHUB_AUTH_ERROR") {
+		t.Fatalf("authenticated offline GET /internal/v1/github/status = %d %s, want 401 GITHUB_AUTH_ERROR", st, string(raw))
+	}
+
+	// Forged swarm_id header must fail with 403 SWARM_SCOPE_FORBIDDEN.
+	st, raw = doReq(http.MethodPost, rt.InternalURL+"/internal/v1/swarm/status", runTok, []byte(`{}`), map[string]string{
+		"X-Ello-Swarm-Id": "swarm_other_forged",
+	})
+	if st != http.StatusForbidden || !strings.Contains(string(raw), "SWARM_SCOPE_FORBIDDEN") {
+		t.Fatalf("forged X-Ello-Swarm-Id = %d %s, want 403 SWARM_SCOPE_FORBIDDEN", st, string(raw))
+	}
+
+	// 7. Verify clean graceful Shutdown leaves no background scheduler goroutine leak.
+	if err := stopRuntime(); err != nil {
+		t.Fatalf("rt.Serve shutdown error: %v", err)
+	}
+	if err := rt.Shutdown(ctx); err != nil {
+		t.Fatalf("idempotent rt.Shutdown error: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && runtime.NumGoroutine() > baseGoroutines+6 {
+		runtime.Gosched()
+	}
+	if after := runtime.NumGoroutine(); after > baseGoroutines+10 {
+		t.Fatalf("possible goroutine leak after Shutdown: before=%d after=%d", baseGoroutines, after)
+	}
+}

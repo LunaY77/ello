@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # 黑盒执行 Ello live 测试：自动跨 worktree/share 寻址 .env.live、分配独立空闲端口、脱敏输出。
 # 用法：
-#   scripts/run-live.sh python [pytest 参数...]
 #   scripts/run-live.sh app-live [playwright 参数...]
+#   scripts/run-live.sh go-e2e [playwright 参数...]
 set -euo pipefail
 
 usage() {
-  echo "用法: scripts/run-live.sh {python|app-live} [args...]" >&2
+  echo "用法: scripts/run-live.sh {app-live|go-e2e} [args...]" >&2
   exit 2
 }
 
@@ -73,49 +73,51 @@ if [[ -z "${ELLO_LIVE_KEY:-}" && -n "${ELLO_LIVE_API_KEY:-}" ]]; then
   export ELLO_LIVE_KEY="$ELLO_LIVE_API_KEY"
 fi
 
-if [[ -z "${ELLO_LIVE_API_KEY:-}" ]]; then
-  echo "错误：未找到 live test 凭据。请检查 .env.live 或环境变量 ELLO_LIVE_API_KEY / ELLO_LIVE_API_KEY_ENV。" >&2
-  exit 2
-fi
-
 redact_stream() {
-  python3 -c '
-import os, re, sys
-
-keys = [
-    os.environ.get("ELLO_LIVE_API_KEY", ""),
-    os.environ.get("GEMINI_API_KEY", ""),
-    os.environ.get("DEEPSEEK_API_KEY", ""),
-]
-sk_re = re.compile(r"sk-[A-Za-z0-9_-]+")
-aiza_re = re.compile(r"AIza[A-Za-z0-9_-]+")
-for line in sys.stdin:
-    line = sk_re.sub("sk-***", line)
-    line = aiza_re.sub("AIza***", line)
-    for key in keys:
-        if len(key) >= 6:
-            line = line.replace(key, "***")
-    sys.stdout.write(line)
-    sys.stdout.flush()
+  node -e '
+const keys = [
+  process.env.ELLO_LIVE_API_KEY || "",
+  process.env.GEMINI_API_KEY || "",
+  process.env.DEEPSEEK_API_KEY || "",
+  process.env.OPENAI_API_KEY || "",
+  process.env.ANTHROPIC_API_KEY || "",
+].filter((k) => k.length >= 6);
+const skRe = /sk-[A-Za-z0-9_-]+/g;
+const aizaRe = /AIza[A-Za-z0-9_-]+/g;
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  let out = chunk.replace(skRe, "sk-***").replace(aizaRe, "AIza***");
+  for (const key of keys) {
+    out = out.split(key).join("***");
+  }
+  process.stdout.write(out);
+});
 '
 }
 
 cd "$REPO_ROOT"
 
 case "$MODE" in
-  python)
-    (cd python && uv run test-live "$@") 2>&1 | redact_stream
-    ;;
   app-live)
+    if [[ -z "${ELLO_LIVE_API_KEY:-}" ]]; then
+      echo "错误：未找到 live test 凭据。请检查 .env.live 或环境变量 ELLO_LIVE_API_KEY / ELLO_LIVE_API_KEY_ENV。" >&2
+      exit 2
+    fi
     if [[ -z "${ELLO_LIVE_APP_PORT:-}" || -z "${ELLO_LIVE_SHELL_PORT:-}" ]]; then
       ports=()
       while IFS= read -r p; do
         ports+=("$p")
-      done < <(python3 "$SCRIPT_DIR/free-port.py" 2)
+      done < <(node "$SCRIPT_DIR/free-port.mjs" 2)
       export ELLO_LIVE_APP_PORT="${ELLO_LIVE_APP_PORT:-${ports[0]}}"
       export ELLO_LIVE_SHELL_PORT="${ELLO_LIVE_SHELL_PORT:-${ports[1]}}"
     fi
     pnpm --dir client --filter @ello/app e2e:live "$@" 2>&1 | redact_stream
+    ;;
+  go-e2e)
+    if [[ -z "${ELLO_GO_E2E_APP_PORT:-}" ]]; then
+      export ELLO_GO_E2E_APP_PORT="$(node "$SCRIPT_DIR/free-port.mjs" 1)"
+    fi
+    pnpm --dir client --filter @ello/app exec playwright test --config playwright.go-server.config.ts "$@" 2>&1 | redact_stream
     ;;
   *)
     usage

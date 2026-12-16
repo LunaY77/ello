@@ -783,7 +783,7 @@ export function ItemDetailView({
 
   const showSubItemsCard = isDrawer
     ? children.length > 0
-    : children.length > 0 || (effectiveProgress?.total ?? 0) > 0;
+    : children.length > 0 || effectiveProgress.total > 0;
 
   const showDrawerRelayCard =
     isDrawer && (Boolean(relayChain) || children.length > 0);
@@ -1253,8 +1253,8 @@ export function ItemDetailView({
           >
             <div className="flex items-center gap-1.5 pb-0.5 text-[12px] font-semibold text-foreground">
               <MicroProgressRing
-                done={effectiveProgress?.done ?? 0}
-                total={effectiveProgress?.total ?? 0}
+                done={effectiveProgress.done}
+                total={effectiveProgress.total}
               />
               <span>
                 {isDrawer
@@ -1265,7 +1265,7 @@ export function ItemDetailView({
                 data-testid="sub-items-ratio"
                 className="font-normal text-muted-foreground tabular-nums"
               >
-                {effectiveProgress?.done ?? 0}/{effectiveProgress?.total ?? 0}
+                {effectiveProgress.done}/{effectiveProgress.total}
               </span>
             </div>
 

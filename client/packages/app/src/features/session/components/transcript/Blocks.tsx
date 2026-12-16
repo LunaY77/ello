@@ -211,7 +211,7 @@ export const ResumeNote = memo(function ResumeNote({ text }: { text: string }) {
   );
 });
 
-/** 任务开始：按 Wave 1 R2 §8.2 彻底消除冗余 `运行中 · HH:MM 开始` 行，统一由单行实时计时器承担。 */
+/** 任务开始：消除冗余 `运行中 · HH:MM 开始` 行，统一由单行实时计时器承担。 */
 export const RunStart = memo(function RunStart(_props: {
   at: string;
   open: boolean;

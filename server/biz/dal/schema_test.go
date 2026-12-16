@@ -1,0 +1,669 @@
+package dal_test
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
+
+	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/pkg/constants"
+)
+
+// expected43Tables lists all 43 canonical Ello control-plane SQLite tables.
+var expected43Tables = []string{
+	"app_settings",
+	"bot_folders",
+	"bot_messages",
+	"bot_projects",
+	"bots",
+	"browser_profiles",
+	"browser_tabs",
+	"change_events",
+	"code_comments",
+	"connector_bot_acl",
+	"connector_routes",
+	"connector_whitelist",
+	"connectors",
+	"github_object_snapshots",
+	"idempotency_keys",
+	"inbox_items",
+	"item_dependencies",
+	"mailbox_deliveries",
+	"memory_tidy_runs",
+	"once_waits",
+	"outbox_items",
+	"page_annotations",
+	"paired_devices",
+	"pairing_sessions",
+	"projects",
+	"retired_worktree_names",
+	"run_queue_items",
+	"runs",
+	"session_harness_threads",
+	"session_nodes",
+	"session_rewinds",
+	"sessions",
+	"swarm_dispatches",
+	"swarm_tasks",
+	"swarm_telemetry_summaries",
+	"verification_receipts",
+	"work_item_comments",
+	"work_item_links",
+	"work_items",
+	"workflow_runs",
+	"workflows",
+	"worktree_leases",
+	"worktrees",
+}
+
+// TestMigration43TablesUpDownRoundTripAndColumnAlignment validates:
+// 1. Exactly the 43 canonical tables exist.
+// 2. Every GORM entity in model.AllModels() matches SQLite PRAGMA table_info columns 1:1.
+// 3. PRAGMA foreign_key_check reports 0 violations.
+// 4. goose Down cleanly drops all 43 tables and goose Up cleanly restores them.
+func TestMigration43TablesUpDownRoundTripAndColumnAlignment(t *testing.T) {
+	ctx := context.Background()
+	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open failed: %v", err)
+	}
+	defer func() {
+		_ = pair.Close()
+	}()
+
+	gotTables := listUserTables(ctx, t, pair.WriterSQL())
+	if len(gotTables) != 43 {
+		t.Fatalf("expected exactly 43 tables, got %d: %v", len(gotTables), gotTables)
+	}
+	if strings.Join(gotTables, ",") != strings.Join(expected43Tables, ",") {
+		t.Fatalf("table set mismatch:\ngot:  %v\nwant: %v", gotTables, expected43Tables)
+	}
+
+	// Verify 1:1 column alignment between model.AllModels() and SQLite PRAGMA table_info.
+	allModels := model.AllModels()
+	if len(allModels) != 43 {
+		t.Fatalf("expected 43 models in model.AllModels(), got %d", len(allModels))
+	}
+	for _, m := range allModels {
+		tabler, ok := m.(schema.Tabler)
+		if !ok {
+			t.Fatalf("model %T does not implement schema.Tabler", m)
+		}
+		tableName := tabler.TableName()
+		sqlCols := listTableColumns(ctx, t, pair.WriterSQL(), tableName)
+		modelCols := listModelColumns(m)
+		if strings.Join(modelCols, ",") != strings.Join(sqlCols, ",") {
+			t.Fatalf("column mismatch for table %q:\nmodel: %v\nsql:   %v", tableName, modelCols, sqlCols)
+		}
+	}
+
+	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
+		t.Fatalf("PRAGMA foreign_key_check failed after initial Up: %v", err)
+	}
+
+	// Verify all 43 tables enforce NOT NULL on every primary key column
+	// (preventing SQLite's default nullable TEXT PRIMARY KEY footgun) and
+	// reject inserting NULL into app_settings.key.
+	for _, tbl := range expected43Tables {
+		assertPrimaryKeysNotNull(ctx, t, pair.WriterSQL(), tbl)
+	}
+	if _, nullErr := pair.WriterSQL().ExecContext(
+		ctx,
+		`INSERT INTO app_settings (key, value_json, revision, updated_at) VALUES (NULL, '"bad"', 1, '2026-12-15T00:00:00.000Z')`,
+	); nullErr == nil {
+		t.Fatal("expected SQLite NOT NULL constraint error when inserting NULL primary key into app_settings, got nil")
+	}
+
+	// Verify goose Down drops all 43 tables cleanly.
+	if err := dal.MigrateDown(ctx, pair.WriterSQL()); err != nil {
+		t.Fatalf("MigrateDown failed: %v", err)
+	}
+	afterDown := listUserTables(ctx, t, pair.WriterSQL())
+	if len(afterDown) != 0 {
+		t.Fatalf("expected 0 user tables after MigrateDown, got %v", afterDown)
+	}
+
+	// Verify goose Up restores all 43 tables cleanly.
+	if err := dal.MigrateUp(ctx, pair.WriterSQL()); err != nil {
+		t.Fatalf("re-MigrateUp failed: %v", err)
+	}
+	afterReUp := listUserTables(ctx, t, pair.WriterSQL())
+	if strings.Join(afterReUp, ",") != strings.Join(expected43Tables, ",") {
+		t.Fatalf("table set mismatch after Down->Up round-trip: %v", afterReUp)
+	}
+	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
+		t.Fatalf("PRAGMA foreign_key_check failed after re-Up: %v", err)
+	}
+}
+
+// TestAll43TablesCRUDAndConstraints inserts valid rows into all 43 tables via
+// generated gorm/gen DAOs, checks PRAGMA foreign_key_check == 0, and verifies
+// critical CHECK, UNIQUE, partial unique index, and FK ON DELETE constraints.
+func TestAll43TablesCRUDAndConstraints(t *testing.T) {
+	ctx := context.Background()
+	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open failed: %v", err)
+	}
+	defer func() {
+		_ = pair.Close()
+	}()
+
+	now := pair.NowISO()
+	q := pair.WriterQuery
+	rq := pair.ReaderQuery
+
+	folderID := constants.MustNewPrefixedID(constants.PrefixBotFolder)
+	botID := constants.MustNewPrefixedID(constants.PrefixBot)
+	bot2ID := constants.MustNewPrefixedID(constants.PrefixBot)
+	projID := constants.MustNewPrefixedID(constants.PrefixProject)
+	wtID := constants.MustNewPrefixedID(constants.PrefixWorktree)
+	sessID := constants.MustNewPrefixedID(constants.PrefixSession)
+	nodeID := constants.MustNewPrefixedID(constants.PrefixSessionNode)
+	rewindID := constants.MustNewPrefixedID(constants.PrefixSessionRewind)
+	runID := constants.MustNewPrefixedID(constants.PrefixRun)
+	rqID := constants.MustNewPrefixedID(constants.PrefixRunQueue)
+	tidyID := constants.MustNewPrefixedID(constants.PrefixMemoryTidyRun)
+	cmtID := constants.MustNewPrefixedID(constants.PrefixCodeComment)
+	inbID := constants.MustNewPrefixedID(constants.PrefixInboxItem)
+	swarmID := constants.MustNewPrefixedID(constants.PrefixSwarm)
+	taskID := constants.MustNewPrefixedID(constants.PrefixSwarmTask)
+	dispID := constants.MustNewPrefixedID(constants.PrefixSwarmDispatch)
+	receiptID := constants.MustNewPrefixedID(constants.PrefixVerificationReceipt)
+	msgID := constants.MustNewPrefixedID(constants.PrefixBotMessage)
+	item1ID := constants.MustNewPrefixedID(constants.PrefixWorkItem)
+	item2ID := constants.MustNewPrefixedID(constants.PrefixWorkItem)
+	itemCmtID := constants.MustNewPrefixedID(constants.PrefixWorkItemComment)
+	itemLnkID := constants.MustNewPrefixedID(constants.PrefixWorkItemLink)
+	connID := constants.MustNewPrefixedID(constants.PrefixConnector)
+	obxID := constants.MustNewPrefixedID(constants.PrefixOutboxItem)
+	wfID := constants.MustNewPrefixedID(constants.PrefixWorkflow)
+	wfrID := constants.MustNewPrefixedID(constants.PrefixWorkflowRun)
+	waitID := constants.MustNewPrefixedID(constants.PrefixOnceWait)
+	profID := constants.MustNewPrefixedID(constants.PrefixBrowserProfile)
+	tabID := constants.MustNewPrefixedID(constants.PrefixBrowserTab)
+	annID := constants.MustNewPrefixedID(constants.PrefixPageAnnotation)
+	ghID := constants.MustNewPrefixedID(constants.PrefixGitHubSnapshot)
+	devID := constants.MustNewPrefixedID(constants.PrefixDevice)
+	pairID := constants.MustNewPrefixedID(constants.PrefixPairingSession)
+
+	must := func(table string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("insert into %s failed: %v", table, err)
+		}
+	}
+
+	// 1. bot_folders & bots
+	must("bot_folders", q.BotFolder.WithContext(ctx).Create(&model.BotFolder{
+		ID: folderID, Name: "Core Team", Position: 0, CreatedAt: now, UpdatedAt: now,
+	}))
+	must("bots", q.Bot.WithContext(ctx).Create(
+		&model.Bot{ID: botID, Name: "Developer", NameKey: "developer", Enabled: 1, FolderID: &folderID, CreatedAt: now, UpdatedAt: now},
+		&model.Bot{ID: bot2ID, Name: "Reviewer", NameKey: "reviewer", Enabled: 1, CreatedAt: now, UpdatedAt: now},
+	))
+
+	// 2. projects, bot_projects, worktrees, retired_worktree_names
+	must("projects", q.Project.WithContext(ctx).Create(&model.Project{
+		ID: projID, Name: "ello", RootPath: "/repos/ello", DefaultBotID: &botID, CreatedAt: now, UpdatedAt: now,
+	}))
+	must("bot_projects", q.BotProject.WithContext(ctx).Create(&model.BotProject{
+		BotID: botID, ProjectID: projID, CreatedAt: now,
+	}))
+	must("worktrees", q.Worktree.WithContext(ctx).Create(&model.Worktree{
+		ID: wtID, ProjectID: projID, Path: "/repos/ello-wt1", Branch: "feat/dal", OwnerBotID: &botID, CreatedAt: now, UpdatedAt: now,
+	}))
+	must("retired_worktree_names", q.RetiredWorktreeName.WithContext(ctx).Create(&model.RetiredWorktreeName{
+		ProjectID: projID, DirBasename: "old-wt", RetiredAt: now,
+	}))
+
+	// 3. sessions, session_nodes, session_rewinds, session_harness_threads, runs, run_queue_items, memory_tidy_runs, code_comments
+	must("sessions", q.Session.WithContext(ctx).Create(&model.Session{
+		ID: sessID, SessionKind: "home", BotID: botID, ProjectID: &projID, WorktreeID: &wtID,
+		HarnessID: "native", CreatedAt: now, UpdatedAt: now,
+	}))
+	must("session_nodes", q.SessionNode.WithContext(ctx).Create(&model.SessionNode{
+		NodeID: nodeID, SessionID: sessID, Seq: 0, Kind: "session.created",
+		ByteOffset: 0, ByteLength: 64, IsOnActiveBranch: 1, CreatedAt: now,
+	}))
+	must("session_rewinds", q.SessionRewind.WithContext(ctx).Create(&model.SessionRewind{
+		RewindID: rewindID, SessionID: sessID, PrevHeadNodeID: nodeID, DiscardedCount: 0, CreatedAt: now,
+	}))
+	must("session_harness_threads", q.SessionHarnessThread.WithContext(ctx).Create(&model.SessionHarnessThread{
+		SessionID: sessID, HarnessID: "native", NativeRef: "thr_1", UpdatedAt: now,
+	}))
+	must("runs", q.Run.WithContext(ctx).Create(&model.Run{
+		ID: runID, SessionID: sessID, BotID: botID, HarnessID: "native",
+		Status: "running", TriggerKind: "user", Priority: 100, CreatedAt: now,
+	}))
+	must("run_queue_items", q.RunQueueItem.WithContext(ctx).Create(&model.RunQueueItem{
+		ID: rqID, SessionID: sessID, InputID: "inp_1", PayloadJSON: `{"text":"hi"}`,
+		Position: 0, Priority: 100, CreatedAt: now, UpdatedAt: now,
+	}))
+	must("memory_tidy_runs", q.MemoryTidyRun.WithContext(ctx).Create(&model.MemoryTidyRun{
+		ID: tidyID, BotID: botID, SessionID: &sessID, Status: "completed",
+		SnapshotDir: "/tmp/snap", CreatedAt: now,
+	}))
+	must("code_comments", q.CodeComment.WithContext(ctx).Create(&model.CodeComment{
+		ID: cmtID, SessionID: sessID, ProjectID: projID, WorktreeID: wtID,
+		FilePath: "server/biz/dal/init.go", StartLine: 1, EndLine: 5, Body: "LGTM",
+		CreatedAt: now, UpdatedAt: now,
+	}))
+
+	// 4. inbox_items
+	must("inbox_items", q.InboxItem.WithContext(ctx).Create(&model.InboxItem{
+		ID: inbID, Kind: "cmd", BotID: botID, SessionID: &sessID, RunID: &runID,
+		Title: "Approve command", PayloadJSON: `{"cmd":"go test"}`, CreatedAt: now,
+	}))
+
+	// 5. swarm & work_items & worktree_leases
+	must("swarm_tasks", q.SwarmTask.WithContext(ctx).Create(&model.SwarmTask{
+		ID: taskID, SwarmID: swarmID, CoordinatorSessionID: sessID, Title: "Build DAL",
+		AssignedBotID: &botID, AssignedSessionID: &sessID, WorktreeID: &wtID, OriginBotID: &botID,
+		CreatedAt: now, UpdatedAt: now,
+	}))
+	must("work_items", q.WorkItem.WithContext(ctx).Create(
+		&model.WorkItem{
+			ID: item1ID, OwnerBotID: botID, OriginBotID: &bot2ID, ProjectID: &projID,
+			WorktreeID: &wtID, SessionID: &sessID, SwarmTaskID: &taskID, Title: "DAL Schema Check",
+			CreatedAt: now, UpdatedAt: now,
+		},
+		&model.WorkItem{
+			ID: item2ID, ParentItemID: &item1ID, Depth: 2, OwnerBotID: botID,
+			Title: "Subtask Journal", CreatedAt: now, UpdatedAt: now,
+		},
+	))
+	must("work_item_comments", q.WorkItemComment.WithContext(ctx).Create(&model.WorkItemComment{
+		ID: itemCmtID, ItemID: item1ID, AuthorKind: "bot", AuthorBotID: &botID, Body: "Started", CreatedAt: now,
+	}))
+	must("work_item_links", q.WorkItemLink.WithContext(ctx).Create(&model.WorkItemLink{
+		ID: itemLnkID, ItemID: item1ID, LinkKind: "inbox_item", TargetRef: inbID, InboxItemID: &inbID, CreatedAt: now,
+	}))
+	must("item_dependencies", q.ItemDependency.WithContext(ctx).Create(&model.ItemDependency{
+		ItemID: item2ID, DependsOnItemID: item1ID, CreatedAt: now,
+	}))
+	must("swarm_dispatches", q.SwarmDispatch.WithContext(ctx).Create(&model.SwarmDispatch{
+		ID: dispID, TaskID: taskID, RunID: &runID, SessionID: sessID, BotID: botID, Attempt: 1, StartedAt: now,
+	}))
+	must("worktree_leases", q.WorktreeLease.WithContext(ctx).Create(&model.WorktreeLease{
+		WorktreeID: wtID, HolderKey: "holder-1", HolderDispatchID: &dispID, HolderSessionID: &sessID,
+		Mode: "exclusive", AcquiredAt: now,
+	}))
+	must("verification_receipts", q.VerificationReceipt.WithContext(ctx).Create(&model.VerificationReceipt{
+		ID: receiptID, TaskID: taskID, DispatchID: dispID, HeadSHA: "abc123",
+		Command: "go test ./...", ExitCode: 0, ReviewerBotID: &bot2ID, VerifiedAt: now,
+	}))
+	must("swarm_telemetry_summaries", q.SwarmTelemetrySummary.WithContext(ctx).Create(&model.SwarmTelemetrySummary{
+		SwarmID: swarmID, ServerVersion: "0.1.0", ServerGitSHA: "abc123",
+		ConfigHash: "cfg1", PlanHash: "plan1", UpdatedAt: now,
+	}))
+	must("bot_messages", q.BotMessage.WithContext(ctx).Create(&model.BotMessage{
+		ID: msgID, SwarmID: swarmID, FromSessionID: &sessID, FromBotID: botID,
+		ToSessionID: &sessID, ToBotID: bot2ID, Kind: "handoff", DispatchID: &dispID, CreatedAt: now,
+	}))
+	must("mailbox_deliveries", q.MailboxDelivery.WithContext(ctx).Create(&model.MailboxDelivery{
+		SessionID: sessID, MessageID: msgID, OperationID: "op-1", DeliveredAt: now,
+	}))
+
+	// 6. connectors & outbox_items
+	must("connectors", q.Connector.WithContext(ctx).Create(&model.Connector{
+		ID: connID, Kind: "slack", Name: "Workspace", Enabled: 1, DefaultBotID: &botID, CreatedAt: now, UpdatedAt: now,
+	}))
+	must("connector_whitelist", q.ConnectorWhitelist.WithContext(ctx).Create(&model.ConnectorWhitelist{
+		ConnectorID: connID, PeerID: "U123", CreatedAt: now,
+	}))
+	must("connector_bot_acl", q.ConnectorBotACL.WithContext(ctx).Create(&model.ConnectorBotACL{
+		ConnectorID: connID, BotID: botID,
+	}))
+	must("connector_routes", q.ConnectorRoute.WithContext(ctx).Create(&model.ConnectorRoute{
+		ConnectorID: connID, PeerID: "U123", BotID: botID, ActiveSessionID: sessID, UpdatedAt: now,
+	}))
+	must("outbox_items", q.OutboxItem.WithContext(ctx).Create(&model.OutboxItem{
+		ID: obxID, ConnectorID: connID, PeerID: "U123", SessionID: &sessID, RunID: &runID,
+		Kind: "reply", IdemKey: "obx-idem-1", PayloadJSON: `{"text":"ok"}`, CreatedAt: now, UpdatedAt: now,
+	}))
+
+	// 7. workflows, workflow_runs, once_waits
+	must("workflows", q.Workflow.WithContext(ctx).Create(&model.Workflow{
+		ID: wfID, Name: "Nightly", BotID: botID, ProjectID: &projID, WorktreeID: &wtID,
+		TriggerKind: "manual", Prompt: "run patrol", TargetConnectorID: &connID, Enabled: 1,
+		WorkItemID: &item1ID, CreatedAt: now, UpdatedAt: now,
+	}))
+	must("workflow_runs", q.WorkflowRun.WithContext(ctx).Create(&model.WorkflowRun{
+		ID: wfrID, WorkflowID: wfID, SessionID: &sessID, RunID: &runID,
+		TriggerSource: "manual", Status: "completed", StartedAt: now,
+	}))
+	must("once_waits", q.OnceWait.WithContext(ctx).Create(&model.OnceWait{
+		ID: waitID, OwnerBotID: botID, OwnerSessionID: &sessID, WorkItemID: &item1ID,
+		EventType: "github.pr_merged", DeadlineAt: "2099-01-01T00:00:00.000Z", CreatedAt: now,
+	}))
+
+	// 8. browser_profiles, browser_tabs, page_annotations
+	must("browser_profiles", q.BrowserProfile.WithContext(ctx).Create(&model.BrowserProfile{
+		ID: profID, Name: "Global", ScopeKind: "global", PartitionKey: "persist:global", CreatedAt: now,
+	}))
+	must("browser_tabs", q.BrowserTab.WithContext(ctx).Create(&model.BrowserTab{
+		ID: tabID, SessionID: &sessID, ProjectID: &projID, ProfileID: profID,
+		LastActiveAt: now, CreatedAt: now,
+	}))
+	must("page_annotations", q.PageAnnotation.WithContext(ctx).Create(&model.PageAnnotation{
+		ID: annID, SessionID: sessID, BrowserTabID: &tabID,
+		PayloadJSON: `{"anchor":{"kind":"dom","uri":"http://localhost"}}`, CreatedAt: now, UpdatedAt: now,
+	}))
+
+	// 9. github_object_snapshots
+	must("github_object_snapshots", q.GitHubObjectSnapshot.WithContext(ctx).Create(&model.GitHubObjectSnapshot{
+		ID: ghID, Owner: "LunaY77", Repo: "ello", Kind: "pr", Number: 171, SyncedAt: now, UpdatedAt: now,
+	}))
+
+	// 10. paired_devices & pairing_sessions
+	must("paired_devices", q.PairedDevice.WithContext(ctx).Create(&model.PairedDevice{
+		ID: devID, Name: "MacBook", Role: "ui_client", TokenHash: "hash1", TokenPrefix: "dev_01",
+		Platform: "macos", CreatedAt: now,
+	}))
+	must("pairing_sessions", q.PairingSession.WithContext(ctx).Create(&model.PairingSession{
+		ID: pairID, CodeHash: "codehash1", Role: "ui_client", ExpiresAt: "2099-01-01T00:00:00.000Z",
+		ConsumedByDeviceID: &devID, CreatedAt: now,
+	}))
+
+	// 11. change_events, idempotency_keys, app_settings
+	must("change_events", q.ChangeEvent.WithContext(ctx).Create(&model.ChangeEvent{
+		Entity: "bot", Action: dal.ChangeActionCreated, EntityID: botID, CreatedAt: now,
+	}))
+	must("idempotency_keys", q.IdempotencyKey.WithContext(ctx).Create(&model.IdempotencyKey{
+		IdemKey: "idem-1", Method: "POST", Route: "/v1/bots", RequestHash: "reqhash",
+		StatusCode: 201, ResponseJSON: `{}`, CreatedAt: now, ExpiresAt: "2099-01-01T00:00:00.000Z",
+	}))
+	must("app_settings", q.AppSetting.WithContext(ctx).Create(&model.AppSetting{
+		Key: "theme", ValueJSON: `"dark"`, Revision: 1, UpdatedAt: now,
+	}))
+
+	// Verify every single one of the 43 tables has >= 1 row via ReaderDB and 0 FK violations.
+	for _, tbl := range expected43Tables {
+		var count int64
+		if err := pair.ReaderDB.WithContext(ctx).Raw(fmt.Sprintf("SELECT COUNT(*) FROM %s", tbl)).Scan(&count).Error; err != nil {
+			t.Fatalf("count rows in %s: %v", tbl, err)
+		}
+		if count < 1 {
+			t.Fatalf("expected >= 1 row in table %s, got %d", tbl, count)
+		}
+	}
+	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
+		t.Fatalf("PRAGMA foreign_key_check failed with populated 43 tables: %v", err)
+	}
+
+	// Verify partial unique index uq_sessions_bot_home blocks a second unarchived home session for botID.
+	err = q.Session.WithContext(ctx).Create(&model.Session{
+		ID: constants.MustNewPrefixedID(constants.PrefixSession), SessionKind: "home", BotID: botID,
+		HarnessID: "native", CreatedAt: now, UpdatedAt: now,
+	})
+	if !errors.Is(err, gorm.ErrDuplicatedKey) {
+		t.Fatalf("expected gorm.ErrDuplicatedKey from uq_sessions_bot_home, got: %v", err)
+	}
+
+	// Verify partial unique index uq_runs_one_active_per_session blocks a second active run on sessID.
+	err = q.Run.WithContext(ctx).Create(&model.Run{
+		ID: constants.MustNewPrefixedID(constants.PrefixRun), SessionID: sessID, BotID: botID,
+		HarnessID: "native", Status: "waiting_for_user", TriggerKind: "user", Priority: 100, CreatedAt: now,
+	})
+	if !errors.Is(err, gorm.ErrDuplicatedKey) {
+		t.Fatalf("expected gorm.ErrDuplicatedKey from uq_runs_one_active_per_session, got: %v", err)
+	}
+
+	// Verify partial unique index idx_worktree_leases_exclusive blocks a second exclusive lease on wtID,
+	// while allowing multiple shared_readonly leases.
+	err = q.WorktreeLease.WithContext(ctx).Create(&model.WorktreeLease{
+		WorktreeID: wtID, HolderKey: "holder-2", Mode: "exclusive", AcquiredAt: now,
+	})
+	if !errors.Is(err, gorm.ErrDuplicatedKey) {
+		t.Fatalf("expected gorm.ErrDuplicatedKey from idx_worktree_leases_exclusive, got: %v", err)
+	}
+	must("worktree_leases shared_readonly #1", q.WorktreeLease.WithContext(ctx).Create(&model.WorktreeLease{
+		WorktreeID: wtID, HolderKey: "reader-1", Mode: "shared_readonly", AcquiredAt: now,
+	}))
+	must("worktree_leases shared_readonly #2", q.WorktreeLease.WithContext(ctx).Create(&model.WorktreeLease{
+		WorktreeID: wtID, HolderKey: "reader-2", Mode: "shared_readonly", AcquiredAt: now,
+	}))
+
+	// Verify CHECK constraints fail cleanly on invalid inputs.
+	checkViolations := []struct {
+		name string
+		fn   func() error
+	}{
+		{
+			name: "bot_folders blank name",
+			fn: func() error {
+				return q.BotFolder.WithContext(ctx).Create(&model.BotFolder{
+					ID: constants.MustNewPrefixedID(constants.PrefixBotFolder), Name: "   ", CreatedAt: now, UpdatedAt: now,
+				})
+			},
+		},
+		{
+			name: "item_dependencies self-loop",
+			fn: func() error {
+				return q.ItemDependency.WithContext(ctx).Create(&model.ItemDependency{
+					ItemID: item1ID, DependsOnItemID: item1ID, CreatedAt: now,
+				})
+			},
+		},
+		{
+			name: "work_items depth out of range",
+			fn: func() error {
+				return q.WorkItem.WithContext(ctx).Create(&model.WorkItem{
+					ID: constants.MustNewPrefixedID(constants.PrefixWorkItem), Depth: 4, OwnerBotID: botID,
+					Title: "Too deep", CreatedAt: now, UpdatedAt: now,
+				})
+			},
+		},
+		{
+			name: "change_events invalid action",
+			fn: func() error {
+				return q.ChangeEvent.WithContext(ctx).Create(&model.ChangeEvent{
+					Entity: "bot", Action: "exploded", EntityID: botID, CreatedAt: now,
+				})
+			},
+		},
+		{
+			name: "paired_devices invalid platform",
+			fn: func() error {
+				return q.PairedDevice.WithContext(ctx).Create(&model.PairedDevice{
+					ID: constants.MustNewPrefixedID(constants.PrefixDevice), Name: "Bad", Role: "ui_client",
+					TokenHash: "h", TokenPrefix: "p", Platform: "solaris", CreatedAt: now,
+				})
+			},
+		},
+		{
+			name: "github_object_snapshots number < 1",
+			fn: func() error {
+				return q.GitHubObjectSnapshot.WithContext(ctx).Create(&model.GitHubObjectSnapshot{
+					ID: constants.MustNewPrefixedID(constants.PrefixGitHubSnapshot), Owner: "o", Repo: "r",
+					Number: 0, SyncedAt: now, UpdatedAt: now,
+				})
+			},
+		},
+	}
+	for _, tc := range checkViolations {
+		if err := tc.fn(); err == nil {
+			t.Fatalf("expected CHECK constraint failure for %s, got nil", tc.name)
+		}
+	}
+
+	// Verify ON DELETE SET NULL: deleting bot_folders clears bots.folder_id without deleting bot.
+	if _, err := q.BotFolder.WithContext(ctx).Where(q.BotFolder.ID.Eq(folderID)).Delete(); err != nil {
+		t.Fatalf("delete bot_folder failed: %v", err)
+	}
+	botAfter, err := rq.Bot.WithContext(ctx).Where(rq.Bot.ID.Eq(botID)).First()
+	if err != nil {
+		t.Fatalf("bot unexpectedly deleted when folder removed: %v", err)
+	}
+	if botAfter.FolderID != nil {
+		t.Fatalf("expected bots.folder_id == nil after folder delete, got %q", *botAfter.FolderID)
+	}
+}
+
+func listUserTables(ctx context.Context, t *testing.T, db *sql.DB) []string {
+	t.Helper()
+	rows, err := db.QueryContext(
+		ctx,
+		`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name <> 'goose_db_version' ORDER BY name ASC`,
+	)
+	if err != nil {
+		t.Fatalf("query sqlite_master tables: %v", err)
+	}
+	defer func() {
+		_ = rows.Close()
+	}()
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("scan table name: %v", err)
+		}
+		tables = append(tables, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate sqlite_master tables: %v", err)
+	}
+	return tables
+}
+
+func listTableColumns(ctx context.Context, t *testing.T, db *sql.DB, tableName string) []string {
+	t.Helper()
+	rows, err := db.QueryContext(ctx, fmt.Sprintf("PRAGMA table_info(%s)", tableName))
+	if err != nil {
+		t.Fatalf("PRAGMA table_info(%s): %v", tableName, err)
+	}
+	defer func() {
+		_ = rows.Close()
+	}()
+	var cols []string
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			colType    string
+			notNull    int
+			defaultVal sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &defaultVal, &pk); err != nil {
+			t.Fatalf("scan table_info(%s): %v", tableName, err)
+		}
+		cols = append(cols, name)
+	}
+	sort.Strings(cols)
+	return cols
+}
+
+func assertPrimaryKeysNotNull(ctx context.Context, t *testing.T, db *sql.DB, tableName string) {
+	t.Helper()
+	rows, err := db.QueryContext(ctx, fmt.Sprintf("PRAGMA table_info(%s)", tableName))
+	if err != nil {
+		t.Fatalf("PRAGMA table_info(%s): %v", tableName, err)
+	}
+	defer func() {
+		_ = rows.Close()
+	}()
+	pkCount := 0
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			colType    string
+			notNull    int
+			defaultVal sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &defaultVal, &pk); err != nil {
+			t.Fatalf("scan table_info(%s): %v", tableName, err)
+		}
+		if pk > 0 {
+			pkCount++
+			if notNull != 1 {
+				t.Fatalf("table %s primary key column %q has notnull=%d, want 1", tableName, name, notNull)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate table_info(%s): %v", tableName, err)
+	}
+	if pkCount == 0 {
+		t.Fatalf("table %s has no primary key column", tableName)
+	}
+}
+
+func listModelColumns(m any) []string {
+	rt := reflect.TypeOf(m)
+	if rt.Kind() == reflect.Pointer {
+		rt = rt.Elem()
+	}
+	cols := make([]string, 0, rt.NumField())
+	for i := 0; i < rt.NumField(); i++ {
+		tag := rt.Field(i).Tag.Get("gorm")
+		for _, part := range strings.Split(tag, ";") {
+			if strings.HasPrefix(part, "column:") {
+				cols = append(cols, strings.TrimPrefix(part, "column:"))
+				break
+			}
+		}
+	}
+	sort.Strings(cols)
+	return cols
+}
+
+// Verify that generated query.Query exposes all 43 table accessors via compilation.
+var _ = func(q *query.Query) {
+	_ = q.AppSetting
+	_ = q.BotFolder
+	_ = q.BotMessage
+	_ = q.BotProject
+	_ = q.Bot
+	_ = q.BrowserProfile
+	_ = q.BrowserTab
+	_ = q.ChangeEvent
+	_ = q.CodeComment
+	_ = q.ConnectorBotACL
+	_ = q.ConnectorRoute
+	_ = q.ConnectorWhitelist
+	_ = q.Connector
+	_ = q.GitHubObjectSnapshot
+	_ = q.IdempotencyKey
+	_ = q.InboxItem
+	_ = q.ItemDependency
+	_ = q.MailboxDelivery
+	_ = q.MemoryTidyRun
+	_ = q.OnceWait
+	_ = q.OutboxItem
+	_ = q.PageAnnotation
+	_ = q.PairedDevice
+	_ = q.PairingSession
+	_ = q.Project
+	_ = q.RetiredWorktreeName
+	_ = q.RunQueueItem
+	_ = q.Run
+	_ = q.SessionHarnessThread
+	_ = q.SessionNode
+	_ = q.SessionRewind
+	_ = q.Session
+	_ = q.SwarmDispatch
+	_ = q.SwarmTask
+	_ = q.SwarmTelemetrySummary
+	_ = q.VerificationReceipt
+	_ = q.WorkItemComment
+	_ = q.WorkItemLink
+	_ = q.WorkItem
+	_ = q.WorkflowRun
+	_ = q.Workflow
+	_ = q.WorktreeLease
+	_ = q.Worktree
+}

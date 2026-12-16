@@ -402,7 +402,7 @@ export function ItemsPanel({
                         !isRowClosed &&
                         (item.status === 'needs_you' ||
                           item.pending_inbox_count > 0);
-                      const hasProgress = (item.progress?.total ?? 0) > 0;
+                      const hasProgress = item.progress.total > 0;
                       const compactAge = formatCompactAge(item.updated_at);
                       const busy = mutatingId === item.id;
 
@@ -453,8 +453,7 @@ export function ItemsPanel({
                                 data-testid={`item-progress-${item.id}`}
                                 className="rounded-[4px] bg-secondary px-1 font-mono text-[10.5px] text-muted-foreground tabular-nums"
                               >
-                                {item.progress?.done ?? 0}/
-                                {item.progress?.total ?? 0}
+                                {item.progress.done}/{item.progress.total}
                               </span>
                             ) : null}
                             {isUnread ? (

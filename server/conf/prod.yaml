@@ -1,0 +1,18 @@
+server:
+  addr: "127.0.0.1:18421"
+  mode: "prod"
+  sse_heartbeat_interval_ms: 15000
+  read_timeout_ms: 30000
+  write_timeout_ms: 0
+  max_body_bytes: 10485760
+
+database:
+  path: "./data/ello.db"
+  writer_max_open_conns: 1
+  reader_max_open_conns: 4
+  busy_timeout_ms: 5000
+  slow_tx_warn_ms: 100
+
+telemetry:
+  service_name: "ello-server"
+  otlp_endpoint: ""

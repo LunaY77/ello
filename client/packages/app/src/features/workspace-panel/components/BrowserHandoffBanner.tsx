@@ -20,7 +20,7 @@ export interface BrowserHandoffBannerProps {
 }
 
 /**
- * 浏览器控制权与原子人工接管提示条（对接 BE-Wave 1 `control_owner` / `control_epoch`）：
+ * 浏览器控制权与原子人工接管提示条（绑定 `control_owner` / `control_epoch`）：
  * 1. Agent 正在操控态（`control_owner === 'agent'` 且 `agentActive`）：渲染安静紧凑状态条与「接管控制」按钮；
  * 2. Agent 请求人工介入（`browser.handoff_required`）或用户主动抢占后（`control_owner === 'human'`）：
  *    采用 Batch 1 `--warning-surface` / `--warning-dot` Token 渲染沉稳提示横幅，提供取消与完成交回 Agent 动作。

@@ -1,0 +1,69 @@
+package builtin
+
+import (
+	"fmt"
+
+	"github.com/LunaY77/ello/server/pkg/agent"
+	"github.com/LunaY77/ello/server/pkg/agent/tool"
+	"github.com/LunaY77/ello/server/pkg/netguard"
+)
+
+// Dependencies groups all domain-agnostic inputs needed to assemble the full
+// suite of Ello built-in tools without importing any business package.
+type Dependencies struct {
+	WorkDir         string
+	FileState       *tool.FileState
+	Shells          *ShellManager
+	Redactor        agent.SecretRedactor
+	Memory          MemoryStore
+	Plan            PlanStore
+	Skills          SkillProvider
+	SubagentRunner  SubagentRunner
+	SubagentDepth   int
+	Tasks           TaskManager
+	WebSearcher     WebSearcher
+	WebSearchPolicy *netguard.OutboundPolicy
+}
+
+// RegisterAll registers every built-in file, search, shell, and callback tool
+// into reg. Optional callback dependencies may be nil; calling a tool whose
+// callback is nil returns a clean structured tool error.
+func RegisterAll(reg *tool.Registry, deps Dependencies) error {
+	if reg == nil {
+		return fmt.Errorf("registry must not be nil")
+	}
+	fsState := deps.FileState
+	if fsState == nil {
+		fsState = tool.NewFileState()
+	}
+	shells := deps.Shells
+	if shells == nil {
+		shells = NewShellManager()
+	}
+
+	all := []tool.Tool{
+		NewReadTool(deps.WorkDir, fsState),
+		NewWriteTool(deps.WorkDir, fsState),
+		NewEditTool(deps.WorkDir, fsState),
+		NewGlobTool(deps.WorkDir),
+		NewGrepTool(deps.WorkDir),
+		NewBashTool(deps.WorkDir, shells, deps.Redactor),
+		NewBashOutputTool(shells, deps.Redactor),
+		NewMemoryReadTool(deps.Memory),
+		NewMemoryWriteTool(deps.Memory),
+		NewMemoryDeleteTool(deps.Memory),
+		NewPlanUpdateTool(deps.Plan),
+		NewSkillTool(deps.Skills),
+		NewSpawnSubagentTool(deps.SubagentRunner, deps.SubagentDepth),
+		NewTaskStatusTool(deps.Tasks),
+		NewTaskWaitTool(deps.Tasks),
+		NewTaskCancelTool(deps.Tasks),
+		NewWebSearchTool(deps.WebSearcher, deps.WebSearchPolicy),
+	}
+	for _, t := range all {
+		if err := reg.Register(t); err != nil {
+			return err
+		}
+	}
+	return nil
+}

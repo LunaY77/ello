@@ -18,28 +18,29 @@ import type {
   ElectronRectangle,
   ElectronRuntime,
   ElectronSession,
-  ElectronWebContents,
   ElectronWebContentsView,
   ElectronWindowCloseEvent,
 } from './electron-types.js';
 import { attachElloVisualFrameGuard } from './visual-frame-guard.js';
-
 import {
-  buildClearPinsScript,
-  buildDisableInspectScript,
-  buildEnableInspectScript,
-  buildSyncPinsScript,
-  clampCaptureRect,
-  generateInspectNonce,
-  normalizeCommentPageKey,
-  parseInspectConsoleMessage,
-  parsePinConsoleMessage,
-  type BrowserElementCommentDeletedPayload,
-  type BrowserElementCommentPayload,
-  type BrowserElementCommentUpdatedPayload,
-  type BrowserSyncedCommentPin,
-  type InspectUiLabels,
+  DEFAULT_MAX_IDLE_VIEWS,
+  WebContentsViewPool,
+  disposeWebContentsView,
+  getWebContentsSafe,
+  isInternalBlankUrl,
+  isWebContentsDestroyed,
+  type WebContentsViewPoolStats,
+} from './webcontents-pool.js';
+
+import type {
+  BrowserElementCommentDeletedPayload,
+  BrowserElementCommentPayload,
+  BrowserElementCommentUpdatedPayload,
+  BrowserSyncedCommentPin,
+  InspectUiLabels,
 } from './inspect-script.js';
+
+type InspectScriptModule = typeof import('./inspect-script.js');
 
 const PROFILE_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 const DEFAULT_PROFILE_ID = 'default';
@@ -79,7 +80,15 @@ interface ManagedBrowserTab {
   allowedLocalRoot: string | null;
   /** 单调递增访问序号，用于跨 Bot Space 隐藏保活池 6-LRU 回收。 */
   lastAccessedSeq: number;
+  /** 视图来自池回收（曾导航空白页）时为 `true`，首次导航真实目标页后裁剪内部空白历史。 */
+  clearHistoryOnFirstNav: boolean;
   detachWebContentsListeners: () => void;
+}
+
+/** 将内部中性空白地址（`about:blank` / 空白 `data:text/html,...`）归一为空串，绝不泄露到对外快照或校验流程。 */
+function normalizeTabUrl(url: string | null | undefined): string {
+  if (!url || isInternalBlankUrl(url)) return '';
+  return url;
 }
 
 const FORBIDDEN_LOCAL_SEGMENTS_RE =
@@ -470,10 +479,16 @@ export class WindowManager implements CdpTargetResolver {
   private readonly platform: NodeJS.Platform;
   private readonly homeDirectory: string;
   private readonly maxHiddenKeepAliveTabs: number;
+  private readonly webContentsPool: WebContentsViewPool;
+  private inspectScriptModule: InspectScriptModule | null = null;
+  private inspectScriptModulePromise: Promise<InspectScriptModule> | null =
+    null;
   private mainWindow: ElectronBrowserWindow | null = null;
   private quitting = false;
+  private disposeEpoch = 0;
   private accessSeq = 0;
   private readonly tabs = new Map<string, ManagedBrowserTab>();
+  private readonly tabOpQueues = new Map<string, Promise<unknown>>();
   private readonly guardedPartitions = new Set<string>();
   private readonly onTabClosedCallbacks = new Set<
     (browserTabId: string) => void
@@ -485,6 +500,8 @@ export class WindowManager implements CdpTargetResolver {
       platform?: NodeJS.Platform;
       homeDirectory?: string;
       maxHiddenKeepAliveTabs?: number;
+      maxIdlePooledViews?: number;
+      webContentsPool?: WebContentsViewPool;
     },
   ) {
     this.runtime = runtime;
@@ -494,6 +511,41 @@ export class WindowManager implements CdpTargetResolver {
       1,
       Math.floor(options?.maxHiddenKeepAliveTabs ?? MAX_HIDDEN_KEEP_ALIVE_TABS),
     );
+    this.webContentsPool =
+      options?.webContentsPool ??
+      new WebContentsViewPool(runtime, {
+        maxIdle: options?.maxIdlePooledViews ?? DEFAULT_MAX_IDLE_VIEWS,
+      });
+  }
+
+  /** 按需懒加载元素拾取与批注脚本模块（36.8 KB），避免 Electron 主进程冷启动同步解析开销。 */
+  private loadInspectScriptModule(): Promise<InspectScriptModule> {
+    if (this.inspectScriptModule) {
+      return Promise.resolve(this.inspectScriptModule);
+    }
+    if (!this.inspectScriptModulePromise) {
+      this.inspectScriptModulePromise = import('./inspect-script.js').then(
+        (mod) => {
+          this.inspectScriptModule = mod;
+          return mod;
+        },
+      );
+    }
+    return this.inspectScriptModulePromise;
+  }
+
+  /** 预热指定 Profile 分区的隐藏 `WebContentsView`（默认 `default` Profile），加速首次打开内嵌浏览器。 */
+  async prewarmPool(profileId: string = DEFAULT_PROFILE_ID): Promise<boolean> {
+    if (this.quitting) return false;
+    const { partitionKey } = buildProfilePartitionKey(profileId);
+    const session = this.runtime.session.fromPartition(partitionKey);
+    this.ensurePartitionFileGuard(partitionKey, session);
+    return await this.webContentsPool.prewarm(partitionKey, session);
+  }
+
+  /** 返回底层 `WebContentsView` 预热复用池统计快照。 */
+  getWebContentsPoolStats(): WebContentsViewPoolStats {
+    return this.webContentsPool.getStats();
   }
 
   /**
@@ -524,9 +576,12 @@ export class WindowManager implements CdpTargetResolver {
         let ownerTab: ManagedBrowserTab | undefined;
         if (typeof details.webContentsId === 'number') {
           for (const candidate of this.tabs.values()) {
+            const candidateWc = getWebContentsSafe(candidate.view);
             if (
               candidate.partitionKey === partitionKey &&
-              candidate.view.webContents.id === details.webContentsId
+              candidateWc &&
+              !isWebContentsDestroyed(candidateWc) &&
+              candidateWc.id === details.webContentsId
             ) {
               ownerTab = candidate;
               break;
@@ -659,6 +714,34 @@ export class WindowManager implements CdpTargetResolver {
     return this.mainWindow;
   }
 
+  private isQuittingOrDisposed(startEpoch: number): boolean {
+    return this.quitting || this.disposeEpoch !== startEpoch;
+  }
+
+  private isQuittingNow(): boolean {
+    return this.quitting;
+  }
+
+  /** 串行化同一 `browserTabId` 的异步池获取/建页/切分区操作，杜绝并发竞态导致的视图覆盖与泄漏。 */
+  private serializeTabOp<T>(
+    browserTabId: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const prev = this.tabOpQueues.get(browserTabId) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(fn);
+    const settled = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.tabOpQueues.set(browserTabId, settled);
+    void settled.finally(() => {
+      if (this.tabOpQueues.get(browserTabId) === settled) {
+        this.tabOpQueues.delete(browserTabId);
+      }
+    });
+    return next;
+  }
+
   /** 创建或复用一个按 Profile 分区隔离的 `WebContentsView` 标签页。 */
   async createTab(options?: {
     browserTabId?: string;
@@ -679,85 +762,128 @@ export class WindowManager implements CdpTargetResolver {
       ? normalizeAllowedLocalRoot(options.allowedLocalRoot, this.homeDirectory)
       : null;
 
-    const existing = this.tabs.get(browserTabId);
-    if (existing) {
-      this.touchTab(existing);
-      if (normalizedLocalRoot) {
-        existing.allowedLocalRoot = normalizedLocalRoot;
+    if (this.quitting) {
+      throw new Error('WindowManager is quitting');
+    }
+    const startEpoch = this.disposeEpoch;
+
+    return await this.serializeTabOp(browserTabId, async () => {
+      if (this.isQuittingOrDisposed(startEpoch)) {
+        throw new Error(
+          this.quitting
+            ? 'WindowManager is quitting'
+            : 'WindowManager was disposed while creating tab',
+        );
       }
+
+      const existing = this.tabs.get(browserTabId);
+      if (existing) {
+        this.touchTab(existing);
+        if (normalizedLocalRoot) {
+          existing.allowedLocalRoot = normalizedLocalRoot;
+        }
+        if (options?.bounds) {
+          this.setTabBounds(browserTabId, options.bounds);
+        }
+        if (options?.url) {
+          const effectiveRoot =
+            normalizedLocalRoot ?? existing.allowedLocalRoot;
+          const nextUrl = validateBrowserNavigationUrl(options.url, {
+            allowedLocalRoot: effectiveRoot,
+            homeDirectory: this.homeDirectory,
+          });
+          const currentUrl =
+            normalizeTabUrl(getWebContentsSafe(existing.view)?.getURL()) ||
+            normalizeTabUrl(existing.lastUrl);
+          if (nextUrl !== currentUrl) {
+            await this.navigate(
+              browserTabId,
+              nextUrl,
+              effectiveRoot ?? undefined,
+            );
+          }
+        }
+        return this.snapshotTab(existing);
+      }
+
+      const { profileId, partitionKey } = buildProfilePartitionKey(
+        options?.profileId ?? DEFAULT_PROFILE_ID,
+      );
+      const rawInitialUrl = options?.url?.trim() ?? '';
+      const targetUrl = rawInitialUrl
+        ? validateBrowserNavigationUrl(rawInitialUrl, {
+            allowedLocalRoot: normalizedLocalRoot,
+            homeDirectory: this.homeDirectory,
+          })
+        : '';
+      const session = this.runtime.session.fromPartition(partitionKey);
+      this.ensurePartitionFileGuard(partitionKey, session);
+      const { view, needsHistoryTrim } = await this.webContentsPool.acquire(
+        partitionKey,
+        session,
+      );
+
+      // await 期间若进入退出/清场或同 ID 已被创建，立即安全销毁多余视图绝不泄漏
+      if (this.isQuittingOrDisposed(startEpoch)) {
+        disposeWebContentsView(view);
+        throw new Error('WindowManager was disposed while creating tab');
+      }
+      const racedExisting = this.tabs.get(browserTabId);
+      if (racedExisting) {
+        disposeWebContentsView(view);
+        return this.snapshotTab(racedExisting);
+      }
+
+      const acquiredWc = getWebContentsSafe(view);
+      if (!acquiredWc || isWebContentsDestroyed(acquiredWc)) {
+        disposeWebContentsView(view);
+        throw new Error('Acquired WebContentsView is already destroyed');
+      }
+      const lease = new ElectronDebuggerLease(acquiredWc);
+      const initialLiveUrl = acquiredWc.getURL();
+      const shouldTrimBlankHistory = Boolean(
+        needsHistoryTrim ||
+        (initialLiveUrl && isInternalBlankUrl(initialLiveUrl)),
+      );
+
+      const managed: ManagedBrowserTab = {
+        browserTabId,
+        profileId,
+        partitionKey,
+        view,
+        lease,
+        attachedToWindow: false,
+        visible: false,
+        bounds: { x: 0, y: 0, width: 0, height: 0 },
+        lastUrl: targetUrl,
+        faviconUrl: '',
+        isLoading: false,
+        loadError: null,
+        inspectMode: false,
+        inspectNonce: null,
+        pinNonce: null,
+        syncedComments: [],
+        commentLabels: undefined,
+        pendingFocusCommentId: null,
+        allowedLocalRoot: normalizedLocalRoot,
+        lastAccessedSeq: ++this.accessSeq,
+        clearHistoryOnFirstNav: shouldTrimBlankHistory,
+        detachWebContentsListeners: () => undefined,
+      };
+      this.tabs.set(browserTabId, managed);
+      this.configureWebContents(managed);
+
       if (options?.bounds) {
         this.setTabBounds(browserTabId, options.bounds);
+      } else {
+        this.evictExcessHiddenTabs(browserTabId);
       }
-      if (options?.url) {
-        const effectiveRoot = normalizedLocalRoot ?? existing.allowedLocalRoot;
-        const nextUrl = validateBrowserNavigationUrl(options.url, {
-          allowedLocalRoot: effectiveRoot,
-          homeDirectory: this.homeDirectory,
-        });
-        const currentUrl =
-          existing.view.webContents.getURL() || existing.lastUrl;
-        if (nextUrl !== currentUrl) {
-          await this.navigate(
-            browserTabId,
-            nextUrl,
-            effectiveRoot ?? undefined,
-          );
-        }
+
+      if (targetUrl) {
+        await this.loadUrlSafe(managed, targetUrl);
       }
-      return this.snapshotTab(existing);
-    }
-
-    const { profileId, partitionKey } = buildProfilePartitionKey(
-      options?.profileId ?? DEFAULT_PROFILE_ID,
-    );
-    const rawInitialUrl = options?.url?.trim() ?? '';
-    const targetUrl = rawInitialUrl
-      ? validateBrowserNavigationUrl(rawInitialUrl, {
-          allowedLocalRoot: normalizedLocalRoot,
-          homeDirectory: this.homeDirectory,
-        })
-      : '';
-    const session = this.runtime.session.fromPartition(partitionKey);
-    this.ensurePartitionFileGuard(partitionKey, session);
-    const view = this.runtime.createWebContentsView({ session });
-    const lease = new ElectronDebuggerLease(view.webContents);
-
-    const managed: ManagedBrowserTab = {
-      browserTabId,
-      profileId,
-      partitionKey,
-      view,
-      lease,
-      attachedToWindow: false,
-      visible: false,
-      bounds: { x: 0, y: 0, width: 0, height: 0 },
-      lastUrl: targetUrl,
-      faviconUrl: '',
-      isLoading: false,
-      loadError: null,
-      inspectMode: false,
-      inspectNonce: null,
-      pinNonce: null,
-      syncedComments: [],
-      commentLabels: undefined,
-      pendingFocusCommentId: null,
-      allowedLocalRoot: normalizedLocalRoot,
-      lastAccessedSeq: ++this.accessSeq,
-      detachWebContentsListeners: () => undefined,
-    };
-    this.tabs.set(browserTabId, managed);
-    this.configureWebContents(managed);
-
-    if (options?.bounds) {
-      this.setTabBounds(browserTabId, options.bounds);
-    } else {
-      this.evictExcessHiddenTabs(browserTabId);
-    }
-
-    if (targetUrl) {
-      await this.loadUrlSafe(managed, targetUrl);
-    }
-    return this.snapshotTab(managed);
+      return this.snapshotTab(managed);
+    });
   }
 
   /** 同步渲染器 `ResizeObserver` 上报的 `WebContentsView` 布局位置与可见态。 */
@@ -882,58 +1008,138 @@ export class WindowManager implements CdpTargetResolver {
   }
 
   /**
-   * 切换标签页的隔离 Profile：在目标 `persist:ello-profile-<profileId>` 分区创建全新 `WebContentsView`，
-   * 重新绑定生命周期监听与新窗口策略，保留当前 URL 与布局边界，并彻底释放旧视图与 debugger 租约。
+   * 切换标签页的隔离 Profile：先在目标 `persist:ello-profile-<profileId>` 分区获取新 `WebContentsView`，
+   * 校验标签页未被销毁且未进入退出态后再原子替换并仅释放一次旧视图，彻底消除并发竞态与视图泄漏。
    */
   async switchProfile(
     browserTabId: string,
     nextProfileId: string,
   ): Promise<BrowserTabSnapshot> {
-    const existing = this.requireTab(browserTabId);
-    const { profileId, partitionKey } = buildProfilePartitionKey(nextProfileId);
-    if (existing.profileId === profileId) {
+    if (this.quitting) {
+      throw new Error('WindowManager is quitting');
+    }
+    const startEpoch = this.disposeEpoch;
+
+    return await this.serializeTabOp(browserTabId, async () => {
+      if (this.isQuittingOrDisposed(startEpoch)) {
+        throw new Error(
+          this.quitting
+            ? 'WindowManager is quitting'
+            : 'WindowManager was disposed while switching profile',
+        );
+      }
+
+      const existing = this.requireTab(browserTabId);
+      const { profileId, partitionKey } =
+        buildProfilePartitionKey(nextProfileId);
+      if (existing.profileId === profileId) {
+        return this.snapshotTab(existing);
+      }
+
+      const initialUrl =
+        normalizeTabUrl(getWebContentsSafe(existing.view)?.getURL()) ||
+        normalizeTabUrl(existing.lastUrl);
+      if (initialUrl.trim()) {
+        validateBrowserNavigationUrl(initialUrl, {
+          allowedLocalRoot: existing.allowedLocalRoot,
+          homeDirectory: this.homeDirectory,
+        });
+      }
+
+      const session = this.runtime.session.fromPartition(partitionKey);
+      this.ensurePartitionFileGuard(partitionKey, session);
+      const { view: nextView, needsHistoryTrim } =
+        await this.webContentsPool.acquire(partitionKey, session);
+
+      // await 期间若标签被 destroyTab 或进入退出/清场，立即销毁新视图绝不泄漏或误操作旧视图
+      if (
+        this.isQuittingOrDisposed(startEpoch) ||
+        this.tabs.get(browserTabId) !== existing
+      ) {
+        disposeWebContentsView(nextView);
+        if (this.isQuittingOrDisposed(startEpoch)) {
+          throw new Error(
+            this.quitting
+              ? 'WindowManager is quitting'
+              : 'WindowManager was disposed while switching profile',
+          );
+        }
+        throw new Error(`Unknown browser_tab_id: "${browserTabId}"`);
+      }
+
+      const nextWc = getWebContentsSafe(nextView);
+      if (!nextWc || isWebContentsDestroyed(nextWc)) {
+        disposeWebContentsView(nextView);
+        throw new Error('Acquired WebContentsView is already destroyed');
+      }
+
+      const preservedUrl =
+        normalizeTabUrl(getWebContentsSafe(existing.view)?.getURL()) ||
+        normalizeTabUrl(existing.lastUrl);
+      const preservedBounds: BrowserTabBoundsInput = {
+        ...existing.bounds,
+        visible: existing.visible,
+      };
+      const oldPartitionKey = existing.partitionKey;
+      const oldView = existing.view;
+      const oldLease = existing.lease;
+      const oldAttached = existing.attachedToWindow;
+      const oldDetach = existing.detachWebContentsListeners;
+      existing.detachWebContentsListeners = () => undefined;
+
+      const nextLease = new ElectronDebuggerLease(nextWc);
+      const nextLiveUrl = nextWc.getURL();
+      const shouldTrimBlankHistory = Boolean(
+        needsHistoryTrim || (nextLiveUrl && isInternalBlankUrl(nextLiveUrl)),
+      );
+
+      // 先原子切换 tab 引用，再仅释放一次旧视图
+      existing.profileId = profileId;
+      existing.partitionKey = partitionKey;
+      existing.view = nextView;
+      existing.lease = nextLease;
+      existing.attachedToWindow = false;
+      existing.isLoading = false;
+      existing.loadError = null;
+      existing.inspectMode = false;
+      existing.inspectNonce = null;
+      existing.pinNonce = null;
+      existing.faviconUrl = '';
+      existing.clearHistoryOnFirstNav = shouldTrimBlankHistory;
+
+      try {
+        oldDetach();
+      } catch {
+        // 忽略旧监听解绑异常
+      }
+      oldLease.forceDetach();
+      const mainWindow = this.getMainWindow();
+      if (mainWindow && oldAttached) {
+        mainWindow.contentView.removeChildView(oldView);
+      }
+      if (!this.isQuittingNow()) {
+        void this.webContentsPool.release(oldPartitionKey, oldView);
+      } else {
+        disposeWebContentsView(oldView);
+      }
+
+      this.configureWebContents(existing);
+      this.setTabBounds(browserTabId, preservedBounds);
+      if (preservedUrl.trim()) {
+        const validUrl = validateBrowserNavigationUrl(preservedUrl, {
+          allowedLocalRoot: existing.allowedLocalRoot,
+          homeDirectory: this.homeDirectory,
+        });
+        existing.lastUrl = validUrl;
+        await this.loadUrlSafe(existing, validUrl);
+      } else {
+        existing.lastUrl = '';
+      }
+      if (this.tabs.get(browserTabId) === existing) {
+        this.emitTabUpdated(existing);
+      }
       return this.snapshotTab(existing);
-    }
-
-    const preservedUrl = existing.view.webContents.getURL() || existing.lastUrl;
-    const preservedBounds: BrowserTabBoundsInput = {
-      ...existing.bounds,
-      visible: existing.visible,
-    };
-
-    this.destroyTabViewOnly(existing);
-
-    const session = this.runtime.session.fromPartition(partitionKey);
-    this.ensurePartitionFileGuard(partitionKey, session);
-    const nextView = this.runtime.createWebContentsView({ session });
-    const nextLease = new ElectronDebuggerLease(nextView.webContents);
-
-    existing.profileId = profileId;
-    existing.partitionKey = partitionKey;
-    existing.view = nextView;
-    existing.lease = nextLease;
-    existing.attachedToWindow = false;
-    existing.isLoading = false;
-    existing.loadError = null;
-    existing.inspectMode = false;
-    existing.inspectNonce = null;
-    existing.pinNonce = null;
-    existing.faviconUrl = '';
-    this.configureWebContents(existing);
-
-    this.setTabBounds(browserTabId, preservedBounds);
-    if (preservedUrl.trim()) {
-      const validUrl = validateBrowserNavigationUrl(preservedUrl, {
-        allowedLocalRoot: existing.allowedLocalRoot,
-        homeDirectory: this.homeDirectory,
-      });
-      existing.lastUrl = validUrl;
-      await this.loadUrlSafe(existing, validUrl);
-    } else {
-      existing.lastUrl = '';
-    }
-    this.emitTabUpdated(existing);
-    return this.snapshotTab(existing);
+    });
   }
 
   private async captureTabPngWithFallback(
@@ -1004,7 +1210,13 @@ export class WindowManager implements CdpTargetResolver {
     rect?: ElectronRectangle,
   ): Promise<Buffer> {
     const tab = this.requireTab(browserTabId);
-    const clipped = rect ? clampCaptureRect(rect, tab.bounds, 0) : undefined;
+    const clipped = rect
+      ? (await this.loadInspectScriptModule()).clampCaptureRect(
+          rect,
+          tab.bounds,
+          0,
+        )
+      : undefined;
     const { png } = await this.captureTabPngWithFallback(tab, clipped);
     return png;
   }
@@ -1015,8 +1227,14 @@ export class WindowManager implements CdpTargetResolver {
     rect?: ElectronRectangle,
   ): Promise<BrowserScreenshotResult> {
     const tab = this.requireTab(browserTabId);
-    const wc = tab.view.webContents;
-    const clipped = rect ? clampCaptureRect(rect, tab.bounds, 0) : undefined;
+    const wc = getWebContentsSafe(tab.view);
+    const clipped = rect
+      ? (await this.loadInspectScriptModule()).clampCaptureRect(
+          rect,
+          tab.bounds,
+          0,
+        )
+      : undefined;
     const { png, width, height } = await this.captureTabPngWithFallback(
       tab,
       clipped,
@@ -1025,8 +1243,8 @@ export class WindowManager implements CdpTargetResolver {
       dataUrl: `data:image/png;base64,${png.toString('base64')}`,
       width,
       height,
-      url: wc.getURL() || tab.lastUrl,
-      title: wc.getTitle(),
+      url: normalizeTabUrl(wc?.getURL()) || normalizeTabUrl(tab.lastUrl),
+      title: wc?.getTitle() ?? '',
     };
   }
 
@@ -1040,13 +1258,14 @@ export class WindowManager implements CdpTargetResolver {
   ): Promise<BrowserTabSnapshot> {
     const tab = this.requireTab(browserTabId);
     const wc = tab.view.webContents;
+    const inspectMod = await this.loadInspectScriptModule();
     if (enabled) {
-      const nonce = generateInspectNonce();
+      const nonce = inspectMod.generateInspectNonce();
       tab.inspectMode = true;
       tab.inspectNonce = nonce;
       if (wc.executeJavaScript && !wc.isDestroyed()) {
         await wc.executeJavaScript(
-          buildEnableInspectScript(nonce, labels),
+          inspectMod.buildEnableInspectScript(nonce, labels),
           true,
         );
       }
@@ -1056,7 +1275,10 @@ export class WindowManager implements CdpTargetResolver {
       tab.inspectNonce = null;
       if (wc.executeJavaScript && !wc.isDestroyed()) {
         await wc
-          .executeJavaScript(buildDisableInspectScript(prevNonce), true)
+          .executeJavaScript(
+            inspectMod.buildDisableInspectScript(prevNonce),
+            true,
+          )
           .catch(() => undefined);
       }
     }
@@ -1115,15 +1337,21 @@ export class WindowManager implements CdpTargetResolver {
   private async refreshCommentPins(
     tab: ManagedBrowserTab,
   ): Promise<{ syncedCount: number; focused: boolean }> {
-    const wc = tab.view.webContents;
-    if (!wc.executeJavaScript || wc.isDestroyed()) {
+    const wc = getWebContentsSafe(tab.view);
+    if (!wc || !wc.executeJavaScript || isWebContentsDestroyed(wc)) {
+      return { syncedCount: 0, focused: false };
+    }
+    // 常规页面导航若无任何批注且无活跃 pinNonce，直接早退避免触发懒加载 inspect-script
+    if (tab.syncedComments.length === 0 && !tab.pinNonce) {
       return { syncedCount: 0, focused: false };
     }
 
-    const currentUrl = wc.getURL() || tab.lastUrl;
-    const currentKey = normalizeCommentPageKey(currentUrl);
+    const inspectMod = await this.loadInspectScriptModule();
+    const currentUrl =
+      normalizeTabUrl(wc.getURL()) || normalizeTabUrl(tab.lastUrl);
+    const currentKey = inspectMod.normalizeCommentPageKey(currentUrl);
     const matching = tab.syncedComments.filter(
-      (item) => normalizeCommentPageKey(item.url) === currentKey,
+      (item) => inspectMod.normalizeCommentPageKey(item.url) === currentKey,
     );
 
     if (matching.length === 0) {
@@ -1131,14 +1359,17 @@ export class WindowManager implements CdpTargetResolver {
         const prevPinNonce = tab.pinNonce;
         tab.pinNonce = null;
         await wc
-          .executeJavaScript(buildClearPinsScript(prevPinNonce), false)
+          .executeJavaScript(
+            inspectMod.buildClearPinsScript(prevPinNonce),
+            false,
+          )
           .catch(() => undefined);
       }
       return { syncedCount: 0, focused: false };
     }
 
     if (!tab.pinNonce) {
-      tab.pinNonce = generateInspectNonce();
+      tab.pinNonce = inspectMod.generateInspectNonce();
     }
     const focusMatch =
       tab.pendingFocusCommentId &&
@@ -1149,7 +1380,7 @@ export class WindowManager implements CdpTargetResolver {
 
     await wc
       .executeJavaScript(
-        buildSyncPinsScript(
+        inspectMod.buildSyncPinsScript(
           tab.pinNonce,
           matching,
           focusMatch,
@@ -1165,22 +1396,30 @@ export class WindowManager implements CdpTargetResolver {
     return { syncedCount: matching.length, focused: Boolean(focusMatch) };
   }
 
-  /** 关闭单个标签页并清理其视图与 debugger 租约。 */
+  /** 关闭单个标签页：正常运行时将视图重置并归还预热池（超出上限则销毁），退出时彻底销毁。 */
   destroyTab(browserTabId: string): boolean {
     const tab = this.tabs.get(browserTabId);
     if (!tab) return false;
     this.tabs.delete(browserTabId);
-    this.destroyTabViewOnly(tab);
+    this.releaseOrDestroyTabViewOnly(tab, !this.quitting);
     for (const cb of this.onTabClosedCallbacks) {
       cb(browserTabId);
     }
     return true;
   }
 
-  /** 清理全部托管的 `WebContentsView` 标签页与租约（退出/关窗时调用）。 */
+  /** 清理全部托管的 `WebContentsView` 标签页、租约与预热隐藏池（退出/关窗时调用）。 */
   disposeAllTabs(): void {
-    for (const browserTabId of [...this.tabs.keys()]) {
-      this.destroyTab(browserTabId);
+    this.disposeEpoch += 1;
+    const prevQuitting = this.quitting;
+    this.quitting = true;
+    try {
+      for (const browserTabId of [...this.tabs.keys()]) {
+        this.destroyTab(browserTabId);
+      }
+      this.webContentsPool.dispose();
+    } finally {
+      this.quitting = prevQuitting;
     }
   }
 
@@ -1197,7 +1436,8 @@ export class WindowManager implements CdpTargetResolver {
   /** 实现 `CdpTargetResolver.getLease`。 */
   getLease(browserTabId: string): ElectronDebuggerLease | null {
     const tab = this.tabs.get(browserTabId);
-    if (!tab || tab.view.webContents.isDestroyed()) {
+    const wc = tab ? getWebContentsSafe(tab.view) : undefined;
+    if (!tab || !wc || isWebContentsDestroyed(wc)) {
       return null;
     }
     return tab.lease;
@@ -1211,7 +1451,8 @@ export class WindowManager implements CdpTargetResolver {
   }
 
   private configureWebContents(tab: ManagedBrowserTab): void {
-    const wc: ElectronWebContents = tab.view.webContents;
+    const wc = getWebContentsSafe(tab.view);
+    if (!wc || isWebContentsDestroyed(wc)) return;
 
     // 清理 Electron/... UA 标记，避免公网站点返回降级页或拦截。
     const currentUa = wc.getUserAgent?.();
@@ -1225,7 +1466,8 @@ export class WindowManager implements CdpTargetResolver {
     // 站内新窗口（如 _blank 链接）在当前 WebContentsView 打开；严禁 http(s) 页面经 _blank 跳至 file://。
     wc.setWindowOpenHandler?.(({ url }) => {
       try {
-        const currentUrl = wc.getURL() || tab.lastUrl;
+        const currentUrl =
+          normalizeTabUrl(wc.getURL()) || normalizeTabUrl(tab.lastUrl);
         if (/^file:\/\//i.test(url.trim()) && /^https?:/i.test(currentUrl)) {
           return { action: 'deny' };
         }
@@ -1255,7 +1497,8 @@ export class WindowManager implements CdpTargetResolver {
             ? first.url
             : '';
       if (!targetUrl || !/^file:\/\//i.test(targetUrl.trim())) return;
-      const currentUrl = wc.getURL() || tab.lastUrl;
+      const currentUrl =
+        normalizeTabUrl(wc.getURL()) || normalizeTabUrl(tab.lastUrl);
       if (
         /^https?:/i.test(currentUrl) ||
         !isLocalFileUrlAllowed(
@@ -1276,7 +1519,7 @@ export class WindowManager implements CdpTargetResolver {
 
     const onStopLoading = () => {
       tab.isLoading = false;
-      const current = wc.getURL();
+      const current = normalizeTabUrl(wc.getURL());
       if (current) {
         tab.lastUrl = current;
       }
@@ -1285,7 +1528,11 @@ export class WindowManager implements CdpTargetResolver {
     };
 
     const onNavigate = (_event: unknown, nextUrl: unknown) => {
-      if (typeof nextUrl === 'string' && nextUrl) {
+      if (
+        typeof nextUrl === 'string' &&
+        nextUrl &&
+        !isInternalBlankUrl(nextUrl)
+      ) {
         try {
           const prevOrigin = new URL(tab.lastUrl).origin;
           const nextOrigin = new URL(nextUrl).origin;
@@ -1296,6 +1543,15 @@ export class WindowManager implements CdpTargetResolver {
           tab.faviconUrl = '';
         }
         tab.lastUrl = nextUrl;
+        // 复用池回收视图首次提交真实目标页时裁剪内部空白页历史，确保 can_go_back === false
+        if (tab.clearHistoryOnFirstNav) {
+          tab.clearHistoryOnFirstNav = false;
+          try {
+            wc.navigationHistory?.clear?.();
+          } catch {
+            // 忽略历史清理异常
+          }
+        }
       }
       tab.loadError = null;
       if (tab.inspectMode || tab.inspectNonce) {
@@ -1338,7 +1594,12 @@ export class WindowManager implements CdpTargetResolver {
       if (!rawMessage) return;
 
       // 优先检查右侧边缘 Pin 浮窗的编辑/删除回传（常量时间 Nonce 校验）
-      const parsedPin = parsePinConsoleMessage(rawMessage, tab.pinNonce);
+      const inspectMod = this.inspectScriptModule;
+      if (!inspectMod) return;
+      const parsedPin = inspectMod.parsePinConsoleMessage(
+        rawMessage,
+        tab.pinNonce,
+      );
       if (parsedPin) {
         if (parsedPin.kind === 'focus-closed') {
           tab.pendingFocusCommentId = null;
@@ -1375,7 +1636,10 @@ export class WindowManager implements CdpTargetResolver {
         return;
       }
 
-      const parsed = parseInspectConsoleMessage(rawMessage, tab.inspectNonce);
+      const parsed = inspectMod.parseInspectConsoleMessage(
+        rawMessage,
+        tab.inspectNonce,
+      );
       if (!parsed) return;
 
       if (parsed.kind === 'cancelled') {
@@ -1397,7 +1661,11 @@ export class WindowManager implements CdpTargetResolver {
       tab.inspectNonce = null;
       this.emitTabUpdated(tab);
 
-      const captureRect = clampCaptureRect(parsed.rect, tab.bounds, 12);
+      const captureRect = inspectMod.clampCaptureRect(
+        parsed.rect,
+        tab.bounds,
+        12,
+      );
       void (async () => {
         if (wc.executeJavaScript && !wc.isDestroyed()) {
           await wc
@@ -1480,15 +1748,20 @@ export class WindowManager implements CdpTargetResolver {
     wc.on('console-message', onConsoleMessage);
 
     tab.detachWebContentsListeners = () => {
-      wc.removeListener('did-start-loading', onStartLoading);
-      wc.removeListener('did-stop-loading', onStopLoading);
-      wc.removeListener('will-navigate', onWillNavigate);
-      wc.removeListener('did-navigate', onNavigate);
-      wc.removeListener('did-navigate-in-page', onNavigate);
-      wc.removeListener('page-title-updated', onTitleUpdated);
-      wc.removeListener('page-favicon-updated', onFaviconUpdated);
-      wc.removeListener('did-fail-load', onFailLoad);
-      wc.removeListener('console-message', onConsoleMessage);
+      if (isWebContentsDestroyed(wc)) return;
+      try {
+        wc.removeListener('did-start-loading', onStartLoading);
+        wc.removeListener('did-stop-loading', onStopLoading);
+        wc.removeListener('will-navigate', onWillNavigate);
+        wc.removeListener('did-navigate', onNavigate);
+        wc.removeListener('did-navigate-in-page', onNavigate);
+        wc.removeListener('page-title-updated', onTitleUpdated);
+        wc.removeListener('page-favicon-updated', onFaviconUpdated);
+        wc.removeListener('did-fail-load', onFailLoad);
+        wc.removeListener('console-message', onConsoleMessage);
+      } catch {
+        // 忽略销毁期间监听移除异常
+      }
     };
   }
 
@@ -1496,8 +1769,56 @@ export class WindowManager implements CdpTargetResolver {
     tab: ManagedBrowserTab,
     targetUrl: string,
   ): Promise<void> {
+    const wc = getWebContentsSafe(tab.view);
+    if (!wc || isWebContentsDestroyed(wc)) return;
+    const stopState = { stopped: false };
+    let resolveStop: (() => void) | null = null;
+    const onStop = () => {
+      stopState.stopped = true;
+      resolveStop?.();
+    };
+    wc.on('did-stop-loading', onStop);
     try {
-      await tab.view.webContents.loadURL(targetUrl);
+      await wc.loadURL(targetUrl);
+      // Electron 40 下 loadURL() 在 did-finish-load 阶段即可 resolve，此时 did-stop-loading 尚未到达；
+      // 轻等 did-stop-loading 落地后同步 is_loading=false，保证 createTab/navigate 快照状态完全静止。
+      if (
+        !stopState.stopped &&
+        !isWebContentsDestroyed(wc) &&
+        wc.isLoading?.()
+      ) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            resolveStop = null;
+            resolve();
+          }, 1500);
+          resolveStop = () => {
+            clearTimeout(timer);
+            resolveStop = null;
+            resolve();
+          };
+          if (stopState.stopped || !wc.isLoading?.()) {
+            clearTimeout(timer);
+            resolveStop = null;
+            resolve();
+          }
+        });
+      }
+      if (!isWebContentsDestroyed(wc) && !wc.isLoading?.()) {
+        tab.isLoading = false;
+      }
+      if (
+        tab.clearHistoryOnFirstNav &&
+        !isWebContentsDestroyed(wc) &&
+        !isInternalBlankUrl(wc.getURL())
+      ) {
+        tab.clearHistoryOnFirstNav = false;
+        try {
+          wc.navigationHistory?.clear?.();
+        } catch {
+          // 忽略历史清理异常
+        }
+      }
     } catch (err) {
       if (isErrAborted(err)) {
         return;
@@ -1510,12 +1831,21 @@ export class WindowManager implements CdpTargetResolver {
         url: targetUrl,
       };
       this.emitTabUpdated(tab);
+    } finally {
+      if (!isWebContentsDestroyed(wc)) {
+        try {
+          wc.removeListener('did-stop-loading', onStop);
+        } catch {
+          // 忽略销毁阶段解绑异常
+        }
+      }
     }
   }
 
   private emitTabUpdated(tab: ManagedBrowserTab): void {
     if (!this.tabs.has(tab.browserTabId)) return;
-    if (tab.view.webContents.isDestroyed()) return;
+    const wc = getWebContentsSafe(tab.view);
+    if (!wc || isWebContentsDestroyed(wc)) return;
     this.sendToRenderer(
       DESKTOP_IPC_CHANNELS.eventTabUpdated,
       this.snapshotTab(tab),
@@ -1530,37 +1860,54 @@ export class WindowManager implements CdpTargetResolver {
     return tab;
   }
 
-  private destroyTabViewOnly(tab: ManagedBrowserTab): void {
-    tab.detachWebContentsListeners();
+  private releaseOrDestroyTabViewOnly(
+    tab: ManagedBrowserTab,
+    allowRecycle: boolean,
+  ): void {
+    const detachListeners = tab.detachWebContentsListeners;
     tab.detachWebContentsListeners = () => undefined;
+    detachListeners();
     tab.lease.forceDetach();
     const mainWindow = this.getMainWindow();
     if (mainWindow && tab.attachedToWindow) {
       mainWindow.contentView.removeChildView(tab.view);
       tab.attachedToWindow = false;
     }
-    if (!tab.view.webContents.isDestroyed()) {
-      tab.view.webContents.destroy?.();
+    if (allowRecycle) {
+      void this.webContentsPool.release(tab.partitionKey, tab.view);
+    } else {
+      disposeWebContentsView(tab.view);
     }
   }
 
   private snapshotTab(tab: ManagedBrowserTab): BrowserTabSnapshot {
-    const wc = tab.view.webContents;
+    const wc = getWebContentsSafe(tab.view);
+    const destroyed = isWebContentsDestroyed(wc);
     const canGoBack =
-      wc.navigationHistory?.canGoBack() ?? wc.canGoBack?.() ?? false;
+      !destroyed && wc
+        ? (wc.navigationHistory?.canGoBack() ?? wc.canGoBack?.() ?? false)
+        : false;
     const canGoForward =
-      wc.navigationHistory?.canGoForward() ?? wc.canGoForward?.() ?? false;
+      !destroyed && wc
+        ? (wc.navigationHistory?.canGoForward() ?? wc.canGoForward?.() ?? false)
+        : false;
+    const liveUrl = !destroyed && wc ? normalizeTabUrl(wc.getURL()) : '';
+    const resolvedUrl = liveUrl || normalizeTabUrl(tab.lastUrl);
+    const rawTitle = !destroyed && wc ? wc.getTitle() : '';
+    const resolvedTitle =
+      !resolvedUrl && isInternalBlankUrl(rawTitle) ? '' : rawTitle;
     return {
       browser_tab_id: tab.browserTabId,
       profile_id: tab.profileId,
       partition_key: tab.partitionKey,
-      url: wc.getURL() || tab.lastUrl,
-      title: wc.getTitle(),
+      url: resolvedUrl,
+      title: resolvedTitle,
       can_go_back: canGoBack,
       can_go_forward: canGoForward,
-      devtools_open: wc.isDevToolsOpened(),
+      devtools_open: !destroyed && wc ? wc.isDevToolsOpened() : false,
       inspect_mode: tab.inspectMode,
-      is_loading: tab.isLoading || (wc.isLoading?.() ?? false),
+      is_loading:
+        !destroyed && wc ? tab.isLoading || (wc.isLoading?.() ?? false) : false,
       load_error: tab.loadError ? { ...tab.loadError } : null,
       visible: tab.visible,
       bounds: { ...tab.bounds },

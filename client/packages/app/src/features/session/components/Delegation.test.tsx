@@ -4,7 +4,13 @@ import { useEffect } from 'react';
 import { Route, Routes, useNavigate, useParams } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 
+import type { DelegationStep } from '../model/steps';
+
 import { SessionView } from './SessionView';
+import {
+  DelegationCard,
+  DelegationStreamGroup,
+} from './transcript/DelegationCard';
 
 import { registerNavigator } from '@/lib/navigation';
 import { FakeBackend } from '@/testing/fake-backend';
@@ -240,5 +246,184 @@ describe('delegation UI', () => {
     expect(
       within(outgoingRow).getByTestId('delegation-bot-link'),
     ).toHaveTextContent('frontend-reviewer');
+  });
+
+  it('C19 R5.5: Incoming/Outgoing stream renders pure bot names without @, worktree, or View Diff, supports Show more and separate bot links', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const longBody =
+      '第一段详细派发说明内容足够长以触发底部渐变遮罩与渐进展开。'.repeat(6);
+
+    const incomingStep: DelegationStep = {
+      kind: 'delegation',
+      key: 'del-inc-1',
+      turn: false,
+      direction: 'incoming',
+      agent: 'lead',
+      originBotHandle: 'lead',
+      originSessionId: 'sess-lead-origin',
+      childSessionId: null,
+      at: '10:06 PM',
+      detailBody: longBody,
+      error: null,
+      rounds: [
+        {
+          callId: 'c-inc',
+          task: '请落地 R5.5 极简派发流',
+          queuedBehind: null,
+          done: null,
+          error: null,
+          approval: null,
+          args: '{}',
+        },
+      ],
+    };
+
+    const outgoingAskStep: DelegationStep = {
+      kind: 'delegation',
+      key: 'del-out-ask',
+      turn: false,
+      direction: 'outgoing',
+      purpose: 'question',
+      agent: 'frontend-reviewer',
+      assignedBotHandle: 'frontend-reviewer',
+      childSessionId: 'sess-reviewer-1',
+      subDelegationCount: 2,
+      at: '10:42 PM',
+      error: null,
+      rounds: [
+        {
+          callId: 'c-ask',
+          task: '请复审 PR #96 R2 视觉重构',
+          queuedBehind: null,
+          done: null,
+          error: null,
+          approval: null,
+          args: '{}',
+        },
+      ],
+    };
+
+    const { unmount } = renderWithProviders(
+      <DelegationStreamGroup steps={[incomingStep, outgoingAskStep]} />,
+      { shell: createTestShell(backend) },
+    );
+
+    const rows = screen.getAllByTestId('delegation-stream-row');
+    expect(rows).toHaveLength(2);
+
+    for (const row of rows) {
+      expect(row.textContent).not.toContain('看 Diff');
+      expect(row.textContent).not.toContain('查看会话');
+      expect(row.textContent).not.toContain('去审批');
+      expect(row.textContent).not.toContain('@lead');
+      expect(row.textContent).not.toContain('@frontend-reviewer');
+    }
+
+    const botLinks = screen.getAllByTestId('delegation-bot-link');
+    expect(botLinks[0]).toHaveTextContent('lead');
+    expect(botLinks[0]).toHaveAttribute('href', '/s/sess-lead-origin');
+    expect(botLinks[0]?.closest('button')).toBeNull();
+
+    expect(screen.getByTestId('delegation-verb')).toHaveTextContent('Asked');
+    expect(botLinks[1]).toHaveTextContent('frontend-reviewer');
+    expect(botLinks[1]).toHaveAttribute('href', '/s/sess-reviewer-1');
+
+    const [firstToggle] = screen.getAllByTestId('delegation-row-toggle');
+    expect(firstToggle).toBeDefined();
+    if (firstToggle) {
+      await user.click(firstToggle);
+    }
+    const showMore = screen.getByTestId('delegation-show-more');
+    expect(showMore).toHaveTextContent('展开全部');
+    await user.click(showMore);
+    expect(showMore).toHaveTextContent('收起');
+
+    unmount();
+    renderWithProviders(
+      <DelegationCard
+        step={{ ...outgoingAskStep, key: 'del-out-hand', purpose: 'handoff' }}
+      />,
+      { shell: createTestShell(backend) },
+    );
+    expect(screen.getByTestId('delegation-verb')).toHaveTextContent(
+      'Handed to',
+    );
+
+    const mailBody = '我已接管子项并更新为 in_progress，正在检索阅读清单。';
+    const mailView = renderWithProviders(
+      <DelegationCard
+        defaultExpanded
+        step={{
+          kind: 'delegation',
+          key: 'del-mail-no-dup',
+          turn: false,
+          direction: 'incoming',
+          agent: 'lead',
+          originBotHandle: 'lead',
+          originSessionId: 'sess-lead-origin',
+          childSessionId: null,
+          drawerTitle: null,
+          detailBody: mailBody,
+          error: null,
+          rounds: [
+            {
+              callId: 'c-mail-1',
+              task: mailBody,
+              queuedBehind: null,
+              done: null,
+              error: null,
+              approval: null,
+              args: '{}',
+            },
+          ],
+        }}
+      />,
+      { shell: createTestShell(backend) },
+    );
+    expect(
+      mailView.container.querySelector(
+        '[data-testid="delegation-drawer-title"]',
+      ),
+    ).toBeNull();
+    expect(mailView.getAllByText(mailBody)).toHaveLength(1);
+    mailView.unmount();
+  });
+
+  it('C19 UAT rework: DelegationCard is frameless without worktree/View Diff', () => {
+    const backend = new FakeBackend();
+    const step: DelegationStep = {
+      kind: 'delegation',
+      key: 'del-rework',
+      turn: false,
+      direction: 'outgoing',
+      purpose: 'handoff',
+      agent: 'backend-dev',
+      childSessionId: 'sess-child-rework',
+      error: null,
+      originBotHandle: 'lead',
+      assignedBotHandle: 'backend-dev',
+      subDelegationCount: 2,
+      rounds: [
+        {
+          callId: 'c-rework',
+          task: '窄屏防叠压校验摘要',
+          queuedBehind: null,
+          done: { status: 'completed', text: 'ok' },
+          error: null,
+          approval: null,
+          args: '{}',
+        },
+      ],
+    };
+
+    renderWithProviders(<DelegationCard step={step} />, {
+      shell: createTestShell(backend),
+    });
+
+    expect(screen.queryByTestId('delegation-view-diff-btn')).toBeNull();
+    expect(screen.getByTestId('delegation-bot-link')).toHaveTextContent(
+      'backend-dev',
+    );
   });
 });

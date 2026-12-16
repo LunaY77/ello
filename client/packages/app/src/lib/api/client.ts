@@ -30,6 +30,7 @@ import {
   DEFAULT_TIMEOUT_MS,
   isAllowedBaseUrl,
   isLoopbackUrl,
+  isPrivateOrTailscaleUrl,
   normalizeBaseUrl,
   type ApiTarget,
   type Fetch,
@@ -45,6 +46,7 @@ export {
   DEFAULT_TIMEOUT_MS,
   isAllowedBaseUrl,
   isLoopbackUrl,
+  isPrivateOrTailscaleUrl,
   normalizeBaseUrl,
   normalizeRecordsPage,
   type ApiTarget,
@@ -83,6 +85,12 @@ export class ApiClient {
   readonly getObservabilityStatus: SystemApi['getObservabilityStatus'];
   readonly scoreRun: SystemApi['scoreRun'];
   readonly listHosts: SystemApi['listHosts'];
+  readonly listDevices: SystemApi['listDevices'];
+  readonly renameDevice: SystemApi['renameDevice'];
+  readonly revokeDevice: SystemApi['revokeDevice'];
+  readonly createPairingCode: SystemApi['createPairingCode'];
+  readonly revokePairingCode: SystemApi['revokePairingCode'];
+  readonly exchangePairingCode: SystemApi['exchangePairingCode'];
   readonly listChanges: SystemApi['listChanges'];
 
   // ---- B. Bots、人格与记忆 ----
@@ -141,6 +149,9 @@ export class ApiClient {
   readonly stageWorktreeFiles: WorkspaceApi['stageWorktreeFiles'];
   readonly unstageWorktreeFiles: WorkspaceApi['unstageWorktreeFiles'];
   readonly discardWorktreeFiles: WorkspaceApi['discardWorktreeFiles'];
+  readonly stageWorktreeHunk: WorkspaceApi['stageWorktreeHunk'];
+  readonly unstageWorktreeHunk: WorkspaceApi['unstageWorktreeHunk'];
+  readonly discardWorktreeHunk: WorkspaceApi['discardWorktreeHunk'];
   readonly commitWorktree: WorkspaceApi['commitWorktree'];
   readonly mergeWorktree: WorkspaceApi['mergeWorktree'];
   readonly pushWorktree: WorkspaceApi['pushWorktree'];
@@ -270,6 +281,12 @@ export class ApiClient {
     this.getObservabilityStatus = system.getObservabilityStatus;
     this.scoreRun = system.scoreRun;
     this.listHosts = system.listHosts;
+    this.listDevices = system.listDevices;
+    this.renameDevice = system.renameDevice;
+    this.revokeDevice = system.revokeDevice;
+    this.createPairingCode = system.createPairingCode;
+    this.revokePairingCode = system.revokePairingCode;
+    this.exchangePairingCode = system.exchangePairingCode;
     this.listChanges = system.listChanges;
 
     this.listBots = bots.listBots;
@@ -325,6 +342,9 @@ export class ApiClient {
     this.stageWorktreeFiles = workspace.stageWorktreeFiles;
     this.unstageWorktreeFiles = workspace.unstageWorktreeFiles;
     this.discardWorktreeFiles = workspace.discardWorktreeFiles;
+    this.stageWorktreeHunk = workspace.stageWorktreeHunk;
+    this.unstageWorktreeHunk = workspace.unstageWorktreeHunk;
+    this.discardWorktreeHunk = workspace.discardWorktreeHunk;
     this.commitWorktree = workspace.commitWorktree;
     this.mergeWorktree = workspace.mergeWorktree;
     this.pushWorktree = workspace.pushWorktree;

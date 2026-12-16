@@ -61,7 +61,7 @@ const GlobalDeltaSchema = z.object({
   event: z.string().min(1).default('entity.changed'),
   entity: z.string().min(1),
   entity_id: z.string().min(1),
-  op: z.enum(['created', 'updated', 'deleted']),
+  op: z.enum(['created', 'updated', 'deleted', 'revoked']),
   revision: z.number().int().min(0).nullable().optional(),
   payload: z.record(z.string(), z.unknown()).default({}),
   scope: z.record(z.string(), z.string()).default({}),

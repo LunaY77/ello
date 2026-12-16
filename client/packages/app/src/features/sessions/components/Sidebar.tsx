@@ -74,6 +74,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import {
+  HostSwitcher,
   queryKeys,
   useBootstrap,
   useBootstrapWorktrees,
@@ -704,10 +705,9 @@ export function Sidebar({
       onNavigate?.();
       toast.success(t('bot.freshHomeDone'));
     } catch (error: unknown) {
+      const errorText = describeError(error).text;
       setBusyReset((prev) =>
-        prev
-          ? { ...prev, submitting: false, error: describeError(error).text }
-          : null,
+        prev ? { ...prev, submitting: false, error: errorText } : null,
       );
     }
   }, [busyReset, onNavigate, queryClient, shell, t]);
@@ -2230,6 +2230,9 @@ export function Sidebar({
           </div>
         )}
       </div>
+
+      {/* 左侧栏底部紧凑多主机秒切选择器 */}
+      <HostSwitcher />
 
       {/* 跟手拖拽 Ghost 胶囊 */}
       <SidebarDragGhost data={ghostData} ghostRef={ghostRef} />

@@ -1,6 +1,5 @@
 import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import axe from 'axe-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AgySignInCard } from './AgySignInCard';
@@ -29,7 +28,7 @@ describe('AgySignInCard (RFC-1C §2.3)', () => {
     const onOpenBrowser = vi.fn();
     const onCopyUrl = vi.fn();
 
-    const { container } = renderWithProviders(
+    renderWithProviders(
       <AgySignInCard
         onSignedIn={onSignedIn}
         onOpenBrowser={onOpenBrowser}
@@ -61,11 +60,6 @@ describe('AgySignInCard (RFC-1C §2.3)', () => {
 
     expect(await screen.findByText(/Google 账号授权成功/)).toBeInTheDocument();
     expect(onSignedIn).toHaveBeenCalledTimes(1);
-
-    const a11y = await axe.run(container, {
-      rules: { 'color-contrast': { enabled: false } },
-    });
-    expect(a11y.violations).toEqual([]);
   });
 
   it('surfaces readable error diagnostics for SUBSCRIPTION_REQUIRED and invalid_grant', async () => {

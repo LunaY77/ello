@@ -1,0 +1,913 @@
+syntax = "proto3";
+
+package ello.public.workspace;
+
+import "api/api.proto";
+import "google/api/annotations.proto";
+
+option go_package = "public/workspace";
+
+// WorkspaceEmptyResponse represents an empty HTTP 204 No Content response.
+message WorkspaceEmptyResponse {}
+
+// ============================================================================
+// Filesystem Directory Browser (GET /v1/fs/dirs)
+// ============================================================================
+
+// ListDirsRequest queries immediate subdirectories under an allowed local root.
+message ListDirsRequest {
+  string path = 1 [(api.query) = "path"];
+  bool include_hidden = 2 [(api.query) = "include_hidden"];
+  optional int32 limit = 3 [(api.query) = "limit"];
+}
+
+// DirectoryEntry describes a single subdirectory with Git repository detection.
+message DirectoryEntry {
+  string name = 1 [(api.go_tag) = 'json:"name"'];
+  string path = 2 [(api.go_tag) = 'json:"path"'];
+  bool is_git_repo = 3 [(api.go_tag) = 'json:"is_git_repo"'];
+  bool is_git_worktree = 4 [(api.go_tag) = 'json:"is_git_worktree"'];
+  bool readable = 5 [(api.go_tag) = 'json:"readable"'];
+}
+
+// DirectoryListing is returned by GET /v1/fs/dirs.
+message DirectoryListing {
+  string path = 1 [(api.go_tag) = 'json:"path"'];
+  optional string parent = 2;
+  repeated DirectoryEntry entries = 3 [(api.go_tag) = 'json:"entries"'];
+  bool truncated = 4 [(api.go_tag) = 'json:"truncated"'];
+  repeated string roots = 5 [(api.go_tag) = 'json:"roots"'];
+}
+
+// ============================================================================
+// Projects, Async Clone/Init, Nested Repos
+// ============================================================================
+
+// GitHubAccountBinding binds a project to a specific GitHub host and account.
+message GitHubAccountBinding {
+  string host = 1 [(api.go_tag) = 'json:"host"'];
+  string user = 2 [(api.go_tag) = 'json:"user"'];
+}
+
+// ProjectInfo represents a managed local project resource.
+message ProjectInfo {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string name = 2 [(api.go_tag) = 'json:"name"'];
+  string root_path = 3 [(api.go_tag) = 'json:"root_path"'];
+  string host_id = 4 [(api.go_tag) = 'json:"host_id"'];
+  bool is_git_repo = 5 [(api.go_tag) = 'json:"is_git_repo"'];
+  repeated string nested_repos = 6 [(api.go_tag) = 'json:"nested_repos"'];
+  optional string default_branch = 7;
+  optional string repo_remote = 8;
+  optional string git_provider = 9;
+  optional string default_bot_id = 10;
+  optional GitHubAccountBinding gh_account = 11;
+  optional string archived_at = 12;
+  int32 revision = 13 [(api.go_tag) = 'json:"revision"'];
+  string created_at = 14 [(api.go_tag) = 'json:"created_at"'];
+  string updated_at = 15 [(api.go_tag) = 'json:"updated_at"'];
+}
+
+// ListProjectsRequest paginates managed projects via GET /v1/projects.
+message ListProjectsRequest {
+  bool include_archived = 1 [(api.query) = "include_archived"];
+  string cursor = 2 [(api.query) = "cursor"];
+  optional int32 limit = 3 [(api.query) = "limit"];
+}
+
+// ProjectListResponse is returned by GET /v1/projects.
+message ProjectListResponse {
+  repeated ProjectInfo items = 1 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 2;
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// ProjectCreateRequest registers an existing local directory as a Project.
+message ProjectCreateRequest {
+  string root_path = 1 [(api.body) = "root_path"];
+  optional string name = 2 [(api.body) = "name"];
+  optional string default_bot_id = 3 [(api.body) = "default_bot_id"];
+  string host_id = 4 [(api.body) = "host_id"];
+}
+
+// GetProjectRequest fetches a single Project by ID.
+message GetProjectRequest {
+  string pid = 1 [(api.path) = "pid"];
+}
+
+// ProjectPatchRequest updates Project metadata under optimistic revision CAS.
+message ProjectPatchRequest {
+  string pid = 1 [(api.path) = "pid"];
+  int32 expected_revision = 2 [(api.body) = "expected_revision"];
+  optional string name = 3 [(api.body) = "name"];
+  optional string default_bot_id = 4 [(api.body) = "default_bot_id"];
+  optional string default_branch = 5 [(api.body) = "default_branch"];
+  optional GitHubAccountBinding gh_account = 6 [(api.body) = "gh_account"];
+}
+
+// DeleteProjectRequest unregisters a Project without deleting disk files.
+message DeleteProjectRequest {
+  string pid = 1 [(api.path) = "pid"];
+}
+
+// ProjectCloneRequest starts an asynchronous git clone job.
+message ProjectCloneRequest {
+  string git_url = 1 [(api.body) = "git_url"];
+  string parent_dir = 2 [(api.body) = "parent_dir"];
+  optional string name = 3 [(api.body) = "name"];
+  optional string default_bot_id = 4 [(api.body) = "default_bot_id"];
+}
+
+// GetCloneJobRequest polls an asynchronous git clone job by ID.
+message GetCloneJobRequest {
+  string job_id = 1 [(api.path) = "job_id"];
+}
+
+// CloneJob captures progress and redacted metadata for an async git clone job.
+message CloneJob {
+  string job_id = 1 [(api.go_tag) = 'json:"job_id"'];
+  string git_url = 2 [(api.go_tag) = 'json:"git_url"'];
+  string target_path = 3 [(api.go_tag) = 'json:"target_path"'];
+  string name = 4 [(api.go_tag) = 'json:"name"'];
+  optional string default_bot_id = 5;
+  string status = 6 [(api.go_tag) = 'json:"status"'];
+  string stage = 7 [(api.go_tag) = 'json:"stage"'];
+  optional int32 progress_pct = 8;
+  optional string project_id = 9;
+  optional string error_code = 10;
+  optional string error_message = 11;
+  string created_at = 12 [(api.go_tag) = 'json:"created_at"'];
+  string updated_at = 13 [(api.go_tag) = 'json:"updated_at"'];
+}
+
+// ProjectInitRequest creates a new directory, runs git init, and registers it.
+message ProjectInitRequest {
+  string parent_dir = 1 [(api.body) = "parent_dir"];
+  string name = 2 [(api.body) = "name"];
+  string default_branch = 3 [(api.body) = "default_branch"];
+  bool create_gitignore = 4 [(api.body) = "create_gitignore"];
+  optional string gitignore_content = 5 [(api.body) = "gitignore_content"];
+  bool create_readme = 6 [(api.body) = "create_readme"];
+  optional string readme_content = 7 [(api.body) = "readme_content"];
+  optional string default_bot_id = 8 [(api.body) = "default_bot_id"];
+}
+
+// ProjectInitResponse is returned by POST /v1/projects/init.
+message ProjectInitResponse {
+  ProjectInfo project = 1 [(api.go_tag) = 'json:"project"'];
+  string branch = 2 [(api.go_tag) = 'json:"branch"'];
+  repeated string created_files = 3 [(api.go_tag) = 'json:"created_files"'];
+}
+
+// NestedRepoInfo describes a discovered Git repository (root or nested).
+message NestedRepoInfo {
+  string rel_path = 1 [(api.go_tag) = 'json:"rel_path"'];
+  string path = 2 [(api.go_tag) = 'json:"path"'];
+  string branch = 3 [(api.go_tag) = 'json:"branch"'];
+  optional string default_branch = 4;
+  optional string remote_url = 5;
+  optional string git_provider = 6;
+  bool is_dirty = 7 [(api.go_tag) = 'json:"is_dirty"'];
+  bool is_worktree = 8 [(api.go_tag) = 'json:"is_worktree"'];
+}
+
+// ListProjectReposRequest lists discovered Git repositories under a Project.
+message ListProjectReposRequest {
+  string pid = 1 [(api.path) = "pid"];
+}
+
+// RescanProjectReposRequest rescans nested Git repositories under a Project.
+message RescanProjectReposRequest {
+  string pid = 1 [(api.path) = "pid"];
+}
+
+// ProjectReposResponse is returned by GET/POST /v1/projects/:pid/repos[/rescan].
+message ProjectReposResponse {
+  string project_id = 1 [(api.go_tag) = 'json:"project_id"'];
+  int32 revision = 2 [(api.go_tag) = 'json:"revision"'];
+  repeated NestedRepoInfo items = 3 [(api.go_tag) = 'json:"items"'];
+}
+
+// ============================================================================
+// Project Worktrees & Worktree Lifecycle
+// ============================================================================
+
+// LinkedRef represents an external PR or Issue reference attached to a Worktree.
+message LinkedRef {
+  string kind = 1 [(api.go_tag) = 'json:"kind"'];
+  string url = 2 [(api.go_tag) = 'json:"url"'];
+  optional int32 number = 3;
+  optional string title = 4;
+}
+
+// WorktreeInfo represents a managed Git Worktree resource.
+message WorktreeInfo {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string project_id = 2 [(api.go_tag) = 'json:"project_id"'];
+  string repo_rel_path = 3 [(api.go_tag) = 'json:"repo_rel_path"'];
+  string path = 4 [(api.go_tag) = 'json:"path"'];
+  string branch = 5 [(api.go_tag) = 'json:"branch"'];
+  optional string base_branch = 6;
+  bool is_primary = 7 [(api.go_tag) = 'json:"is_primary"'];
+  optional string owner_bot_id = 8;
+  optional string parent_worktree_id = 9;
+  optional string display_name = 10;
+  optional string emoji = 11;
+  string kanban_status = 12 [(api.go_tag) = 'json:"kanban_status"'];
+  string sleep_state = 13 [(api.go_tag) = 'json:"sleep_state"'];
+  string notes_md = 14 [(api.go_tag) = 'json:"notes_md"'];
+  optional string pr_url = 15;
+  repeated LinkedRef linked_refs = 16 [(api.go_tag) = 'json:"linked_refs"'];
+  int32 revision = 17 [(api.go_tag) = 'json:"revision"'];
+  string created_at = 18 [(api.go_tag) = 'json:"created_at"'];
+  string updated_at = 19 [(api.go_tag) = 'json:"updated_at"'];
+}
+
+// ListProjectWorktreesRequest paginates Worktrees belonging to a Project.
+message ListProjectWorktreesRequest {
+  string pid = 1 [(api.path) = "pid"];
+  bool hide_bot_workspaces = 2 [(api.query) = "hide_bot_workspaces"];
+  string cursor = 3 [(api.query) = "cursor"];
+  optional int32 limit = 4 [(api.query) = "limit"];
+}
+
+// WorktreeListResponse is returned by GET /v1/projects/:pid/worktrees.
+message WorktreeListResponse {
+  repeated WorktreeInfo items = 1 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 2;
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// WorktreeCreateRequest creates single-repo or coordinated multi-repo Worktrees.
+message WorktreeCreateRequest {
+  string pid = 1 [(api.path) = "pid"];
+  string branch = 2 [(api.body) = "branch"];
+  optional string base_branch = 3 [(api.body) = "base_branch"];
+  optional bool create_branch = 4 [(api.body) = "create_branch"];
+  bool start_from_remote = 5 [(api.body) = "start_from_remote"];
+  repeated string repo_rel_paths = 6 [(api.body) = "repo_rel_paths"];
+  optional string display_name = 7 [(api.body) = "display_name"];
+  optional string emoji = 8 [(api.body) = "emoji"];
+  optional string owner_bot_id = 9 [(api.body) = "owner_bot_id"];
+  optional string parent_worktree_id = 10 [(api.body) = "parent_worktree_id"];
+}
+
+// WorktreeCreateResponse is returned by POST /v1/projects/:pid/worktrees.
+message WorktreeCreateResponse {
+  WorktreeInfo worktree = 1 [(api.go_tag) = 'json:"worktree"'];
+  repeated WorktreeInfo items = 2 [(api.go_tag) = 'json:"items"'];
+}
+
+// GitWorktreeListItem captures one entry from `git worktree list --porcelain`.
+message GitWorktreeListItem {
+  string path = 1 [(api.go_tag) = 'json:"path"'];
+  optional string head = 2;
+  optional string branch = 3;
+  bool is_bare = 4 [(api.go_tag) = 'json:"is_bare"'];
+  bool is_detached = 5 [(api.go_tag) = 'json:"is_detached"'];
+  bool is_locked = 6 [(api.go_tag) = 'json:"is_locked"'];
+  bool is_prunable = 7 [(api.go_tag) = 'json:"is_prunable"'];
+}
+
+// ListGitWorktreesRequest inspects on-disk git worktrees for a Project repo.
+message ListGitWorktreesRequest {
+  string pid = 1 [(api.path) = "pid"];
+  string repo_rel_path = 2 [(api.query) = "repo_rel_path"];
+}
+
+// GitWorktreeListResponse is returned by GET /v1/projects/:pid/worktrees/git.
+message GitWorktreeListResponse {
+  string project_id = 1 [(api.go_tag) = 'json:"project_id"'];
+  string repo_rel_path = 2 [(api.go_tag) = 'json:"repo_rel_path"'];
+  repeated GitWorktreeListItem items = 3 [(api.go_tag) = 'json:"items"'];
+}
+
+// WorktreePruneRequest prunes stale git worktree administrative metadata.
+message WorktreePruneRequest {
+  string pid = 1 [(api.path) = "pid"];
+  optional string repo_rel_path = 2 [(api.body) = "repo_rel_path"];
+}
+
+// WorktreePruneResponse is returned by POST /v1/projects/:pid/worktrees/prune.
+message WorktreePruneResponse {
+  string project_id = 1 [(api.go_tag) = 'json:"project_id"'];
+  repeated string pruned_repos = 2 [(api.go_tag) = 'json:"pruned_repos"'];
+}
+
+// GetWorktreeRequest fetches a single Worktree by ID.
+message GetWorktreeRequest {
+  string wid = 1 [(api.path) = "wid"];
+}
+
+// WorktreePatchRequest updates Worktree metadata under optimistic revision CAS.
+message WorktreePatchRequest {
+  string wid = 1 [(api.path) = "wid"];
+  int32 expected_revision = 2 [(api.body) = "expected_revision"];
+  optional string display_name = 3 [(api.body) = "display_name"];
+  optional string emoji = 4 [(api.body) = "emoji"];
+  optional string kanban_status = 5 [(api.body) = "kanban_status"];
+  optional string notes_md = 6 [(api.body) = "notes_md"];
+  optional string notes = 7 [(api.body) = "notes"];
+  optional string pr_url = 8 [(api.body) = "pr_url"];
+  repeated LinkedRef linked_refs = 9 [(api.body) = "linked_refs"];
+  optional string parent_worktree_id = 10 [(api.body) = "parent_worktree_id"];
+}
+
+// DeleteWorktreeRequest removes a non-primary Worktree with optional force/branch deletion.
+message DeleteWorktreeRequest {
+  string wid = 1 [(api.path) = "wid"];
+  bool force = 2 [(api.query) = "force"];
+  bool delete_branch = 3 [(api.query) = "delete_branch"];
+}
+
+// WorktreeRevisionRequest carries an optional optimistic revision for sleep/wake.
+message WorktreeRevisionRequest {
+  string wid = 1 [(api.path) = "wid"];
+  optional int32 expected_revision = 2 [(api.body) = "expected_revision"];
+}
+
+// WorktreeHandoverRequest transfers Worktree ownership and active sessions to a target Bot.
+message WorktreeHandoverRequest {
+  string wid = 1 [(api.path) = "wid"];
+  string target_bot_id = 2 [(api.body) = "target_bot_id"];
+  optional string instruction = 3 [(api.body) = "instruction"];
+  optional string harness_policy = 4 [(api.body) = "harness_policy"];
+  optional int32 expected_revision = 5 [(api.body) = "expected_revision"];
+}
+
+// WorktreeHandoverResult is returned by POST /v1/worktrees/:wid/handover.
+message WorktreeHandoverResult {
+  WorktreeInfo worktree = 1 [(api.go_tag) = 'json:"worktree"'];
+  string target_bot_id = 2 [(api.go_tag) = 'json:"target_bot_id"'];
+  repeated string transferred_session_ids = 3 [(api.go_tag) = 'json:"transferred_session_ids"'];
+  string harness_policy = 4 [(api.go_tag) = 'json:"harness_policy"'];
+  optional string instruction = 5;
+}
+
+// ============================================================================
+// Git Status, 5-Dim Diff, Stage/Unstage/Discard, Hunks, Checkpoints, Commit/Merge/Push
+// ============================================================================
+
+// GetGitStatusRequest queries structured porcelain-v2 status for a Worktree repo.
+message GetGitStatusRequest {
+  string wid = 1 [(api.path) = "wid"];
+  string repo_path = 2 [(api.query) = "repo_path"];
+}
+
+// GitStatusEntry describes one staged, unstaged, or conflicted file change.
+message GitStatusEntry {
+  string path = 1 [(api.go_tag) = 'json:"path"'];
+  optional string orig_path = 2;
+  string status = 3 [(api.go_tag) = 'json:"status"'];
+  string index_code = 4 [(api.go_tag) = 'json:"index_code"'];
+  string worktree_code = 5 [(api.go_tag) = 'json:"worktree_code"'];
+}
+
+// GitStatusResult is returned by GET /v1/worktrees/:wid/git/status and stage/unstage endpoints.
+message GitStatusResult {
+  string worktree_id = 1 [(api.go_tag) = 'json:"worktree_id"'];
+  string repo_path = 2 [(api.go_tag) = 'json:"repo_path"'];
+  string branch = 3 [(api.go_tag) = 'json:"branch"'];
+  optional string head_oid = 4;
+  optional string upstream = 5;
+  int32 ahead = 6 [(api.go_tag) = 'json:"ahead"'];
+  int32 behind = 7 [(api.go_tag) = 'json:"behind"'];
+  bool is_clean = 8 [(api.go_tag) = 'json:"is_clean"'];
+  repeated GitStatusEntry staged = 9 [(api.go_tag) = 'json:"staged"'];
+  repeated GitStatusEntry unstaged = 10 [(api.go_tag) = 'json:"unstaged"'];
+  repeated string untracked = 11 [(api.go_tag) = 'json:"untracked"'];
+  repeated GitStatusEntry conflicted = 12 [(api.go_tag) = 'json:"conflicted"'];
+}
+
+// GetGitDiffRequest queries 5-dimensional structured diff for a Worktree repo.
+message GetGitDiffRequest {
+  string wid = 1 [(api.path) = "wid"];
+  string scope = 2 [(api.query) = "scope"];
+  string repo_path = 3 [(api.query) = "repo_path"];
+  string base_ref = 4 [(api.query) = "base_ref"];
+  bool exclude_tests = 5 [(api.query) = "exclude_tests"];
+  string path = 6 [(api.query) = "path"];
+  bool include_hunks = 7 [(api.query) = "include_hunks"];
+}
+
+// DiffLine represents a single line inside a unified diff hunk.
+message DiffLine {
+  string kind = 1 [(api.go_tag) = 'json:"kind"'];
+  optional int32 old_line = 2;
+  optional int32 new_line = 3;
+  string text = 4 [(api.go_tag) = 'json:"text"'];
+}
+
+// DiffHunk represents a structured unified diff hunk.
+message DiffHunk {
+  string header = 1 [(api.go_tag) = 'json:"header"'];
+  int32 old_start = 2 [(api.go_tag) = 'json:"old_start"'];
+  int32 old_count = 3 [(api.go_tag) = 'json:"old_count"'];
+  int32 new_start = 4 [(api.go_tag) = 'json:"new_start"'];
+  int32 new_count = 5 [(api.go_tag) = 'json:"new_count"'];
+  repeated DiffLine lines = 6 [(api.go_tag) = 'json:"lines"'];
+}
+
+// DiffFileEntry holds per-file diff statistics and lazily loaded hunks.
+message DiffFileEntry {
+  string path = 1 [(api.go_tag) = 'json:"path"'];
+  optional string old_path = 2;
+  string status = 3 [(api.go_tag) = 'json:"status"'];
+  int32 added = 4 [(api.go_tag) = 'json:"added"'];
+  int32 deleted = 5 [(api.go_tag) = 'json:"deleted"'];
+  bool is_binary = 6 [(api.go_tag) = 'json:"is_binary"'];
+  bool truncated = 7 [(api.go_tag) = 'json:"truncated"'];
+  optional int64 size_bytes = 8;
+  repeated DiffHunk hunks = 9 [(api.go_tag) = 'json:"hunks"'];
+}
+
+// GitDiffResult is returned by GET /v1/worktrees/:wid/git/diff.
+message GitDiffResult {
+  string worktree_id = 1 [(api.go_tag) = 'json:"worktree_id"'];
+  string repo_path = 2 [(api.go_tag) = 'json:"repo_path"'];
+  string scope = 3 [(api.go_tag) = 'json:"scope"'];
+  optional string base_ref = 4;
+  optional string target_ref = 5;
+  bool exclude_tests = 6 [(api.go_tag) = 'json:"exclude_tests"'];
+  int32 excluded_test_files = 7 [(api.go_tag) = 'json:"excluded_test_files"'];
+  int32 total_files = 8 [(api.go_tag) = 'json:"total_files"'];
+  int32 total_added = 9 [(api.go_tag) = 'json:"total_added"'];
+  int32 total_deleted = 10 [(api.go_tag) = 'json:"total_deleted"'];
+  repeated DiffFileEntry files = 11 [(api.go_tag) = 'json:"files"'];
+}
+
+// GitStageRequest stages or unstages selected paths or all changes.
+message GitStageRequest {
+  string wid = 1 [(api.path) = "wid"];
+  repeated string paths = 2 [(api.body) = "paths"];
+  bool all_files = 3 [(api.body) = "all_files"];
+  optional string repo_path = 4 [(api.body) = "repo_path"];
+}
+
+// GitCommitRequest commits staged changes with AI Co-Authored-By stripping.
+message GitCommitRequest {
+  string wid = 1 [(api.path) = "wid"];
+  string message = 2 [(api.body) = "message"];
+  optional bool strip_agent_coauthors = 3 [(api.body) = "strip_agent_coauthors"];
+  bool amend = 4 [(api.body) = "amend"];
+  bool allow_empty = 5 [(api.body) = "allow_empty"];
+  optional string repo_path = 6 [(api.body) = "repo_path"];
+}
+
+// GitCommitResult is returned by POST /v1/worktrees/:wid/git/commit.
+message GitCommitResult {
+  string worktree_id = 1 [(api.go_tag) = 'json:"worktree_id"'];
+  string repo_path = 2 [(api.go_tag) = 'json:"repo_path"'];
+  string commit_sha = 3 [(api.go_tag) = 'json:"commit_sha"'];
+  string short_sha = 4 [(api.go_tag) = 'json:"short_sha"'];
+  string branch = 5 [(api.go_tag) = 'json:"branch"'];
+  string message = 6 [(api.go_tag) = 'json:"message"'];
+  int32 stripped_coauthors_count = 7 [(api.go_tag) = 'json:"stripped_coauthors_count"'];
+}
+
+// GitMergeRequest merges or squashes source_branch into the current Worktree branch.
+message GitMergeRequest {
+  string wid = 1 [(api.path) = "wid"];
+  string source_branch = 2 [(api.body) = "source_branch"];
+  optional string strategy = 3 [(api.body) = "strategy"];
+  optional string message = 4 [(api.body) = "message"];
+  optional bool strip_agent_coauthors = 5 [(api.body) = "strip_agent_coauthors"];
+  bool no_ff = 6 [(api.body) = "no_ff"];
+  optional string repo_path = 7 [(api.body) = "repo_path"];
+}
+
+// GitMergeResult is returned by POST /v1/worktrees/:wid/git/merge.
+message GitMergeResult {
+  string worktree_id = 1 [(api.go_tag) = 'json:"worktree_id"'];
+  string repo_path = 2 [(api.go_tag) = 'json:"repo_path"'];
+  string commit_sha = 3 [(api.go_tag) = 'json:"commit_sha"'];
+  string source_branch = 4 [(api.go_tag) = 'json:"source_branch"'];
+  string target_branch = 5 [(api.go_tag) = 'json:"target_branch"'];
+  string strategy = 6 [(api.go_tag) = 'json:"strategy"'];
+  bool fast_forward = 7 [(api.go_tag) = 'json:"fast_forward"'];
+  int32 stripped_coauthors_count = 8 [(api.go_tag) = 'json:"stripped_coauthors_count"'];
+}
+
+// GitPushRequest explicitly pushes the current or named branch to a remote.
+message GitPushRequest {
+  string wid = 1 [(api.path) = "wid"];
+  string remote = 2 [(api.body) = "remote"];
+  optional string branch = 3 [(api.body) = "branch"];
+  bool set_upstream = 4 [(api.body) = "set_upstream"];
+  bool force_with_lease = 5 [(api.body) = "force_with_lease"];
+  optional string repo_path = 6 [(api.body) = "repo_path"];
+}
+
+// GitPushResult is returned by POST /v1/worktrees/:wid/git/push.
+message GitPushResult {
+  string worktree_id = 1 [(api.go_tag) = 'json:"worktree_id"'];
+  string repo_path = 2 [(api.go_tag) = 'json:"repo_path"'];
+  string remote = 3 [(api.go_tag) = 'json:"remote"'];
+  string branch = 4 [(api.go_tag) = 'json:"branch"'];
+  string output = 5 [(api.go_tag) = 'json:"output"'];
+}
+
+// GitCheckpointCreateRequest creates a non-intrusive git stash create checkpoint.
+message GitCheckpointCreateRequest {
+  string wid = 1 [(api.path) = "wid"];
+  string message = 2 [(api.body) = "message"];
+  optional string repo_path = 3 [(api.body) = "repo_path"];
+}
+
+// GitCheckpointResult is returned by POST /v1/worktrees/:wid/git/checkpoints.
+message GitCheckpointResult {
+  string worktree_id = 1 [(api.go_tag) = 'json:"worktree_id"'];
+  string repo_path = 2 [(api.go_tag) = 'json:"repo_path"'];
+  string checkpoint_ref = 3 [(api.go_tag) = 'json:"checkpoint_ref"'];
+  string head_oid = 4 [(api.go_tag) = 'json:"head_oid"'];
+  bool has_local_changes = 5 [(api.go_tag) = 'json:"has_local_changes"'];
+  string created_at = 6 [(api.go_tag) = 'json:"created_at"'];
+}
+
+// GitCheckpointRestoreRequest restores a Worktree back to a checkpoint ref.
+message GitCheckpointRestoreRequest {
+  string wid = 1 [(api.path) = "wid"];
+  string checkpoint_ref = 2 [(api.body) = "checkpoint_ref"];
+  optional bool create_backup = 3 [(api.body) = "create_backup"];
+  bool clean_untracked = 4 [(api.body) = "clean_untracked"];
+  optional string repo_path = 5 [(api.body) = "repo_path"];
+}
+
+// GitCheckpointRestoreResult is returned by POST /v1/worktrees/:wid/git/restore.
+message GitCheckpointRestoreResult {
+  string worktree_id = 1 [(api.go_tag) = 'json:"worktree_id"'];
+  string repo_path = 2 [(api.go_tag) = 'json:"repo_path"'];
+  string restored_ref = 3 [(api.go_tag) = 'json:"restored_ref"'];
+  optional string backup_checkpoint_ref = 4;
+  string restored_at = 5 [(api.go_tag) = 'json:"restored_at"'];
+}
+
+// GitHunkPatchRequest carries a unified diff patch for hunk stage/unstage/discard.
+message GitHunkPatchRequest {
+  string wid = 1 [(api.path) = "wid"];
+  string patch = 2 [(api.body) = "patch"];
+  optional string repo_path = 3 [(api.body) = "repo_path"];
+}
+
+// GitDiscardRequest safely discards file-level changes after creating a backup checkpoint.
+message GitDiscardRequest {
+  string wid = 1 [(api.path) = "wid"];
+  repeated string paths = 2 [(api.body) = "paths"];
+  bool all_files = 3 [(api.body) = "all_files"];
+  bool include_untracked = 4 [(api.body) = "include_untracked"];
+  optional string repo_path = 5 [(api.body) = "repo_path"];
+}
+
+// GitDiscardResult is returned by file/hunk discard endpoints with a mandatory backup ref.
+message GitDiscardResult {
+  string worktree_id = 1 [(api.go_tag) = 'json:"worktree_id"'];
+  string repo_path = 2 [(api.go_tag) = 'json:"repo_path"'];
+  string backup_checkpoint_ref = 3 [(api.go_tag) = 'json:"backup_checkpoint_ref"'];
+  GitStatusResult status = 4 [(api.go_tag) = 'json:"status"'];
+}
+
+// GitCommitMessageDraftRequest generates a Conventional Commit draft from staged diff.
+message GitCommitMessageDraftRequest {
+  string wid = 1 [(api.path) = "wid"];
+  optional string hint = 2 [(api.body) = "hint"];
+  optional string repo_path = 3 [(api.body) = "repo_path"];
+}
+
+// GitCommitMessageDraftResult is returned by POST /v1/worktrees/:wid/git/commit-message.
+message GitCommitMessageDraftResult {
+  string worktree_id = 1 [(api.go_tag) = 'json:"worktree_id"'];
+  string repo_path = 2 [(api.go_tag) = 'json:"repo_path"'];
+  string message = 3 [(api.go_tag) = 'json:"message"'];
+  string subject = 4 [(api.go_tag) = 'json:"subject"'];
+  string body = 5 [(api.go_tag) = 'json:"body"'];
+  string source = 6 [(api.go_tag) = 'json:"source"'];
+  int32 diff_bytes = 7 [(api.go_tag) = 'json:"diff_bytes"'];
+  bool diff_truncated = 8 [(api.go_tag) = 'json:"diff_truncated"'];
+  int32 stripped_coauthors_count = 9 [(api.go_tag) = 'json:"stripped_coauthors_count"'];
+}
+
+// ============================================================================
+// Pull Request Queries (GET /v1/worktrees/:wid/prs)
+// ============================================================================
+
+// ListWorktreePRsRequest queries PRs and CI checks associated with a Worktree branch.
+message ListWorktreePRsRequest {
+  string wid = 1 [(api.path) = "wid"];
+  string repo_path = 2 [(api.query) = "repo_path"];
+  bool refresh = 3 [(api.query) = "refresh"];
+}
+
+// PrCheckItem represents one CI check status entry on a Pull Request.
+message PrCheckItem {
+  string name = 1 [(api.go_tag) = 'json:"name"'];
+  string status = 2 [(api.go_tag) = 'json:"status"'];
+  optional string url = 3;
+}
+
+// PrItem represents a structured Pull Request summary.
+message PrItem {
+  int32 number = 1 [(api.go_tag) = 'json:"number"'];
+  string title = 2 [(api.go_tag) = 'json:"title"'];
+  string status = 3 [(api.go_tag) = 'json:"status"'];
+  string url = 4 [(api.go_tag) = 'json:"url"'];
+  string head_branch = 5 [(api.go_tag) = 'json:"head_branch"'];
+  string base_branch = 6 [(api.go_tag) = 'json:"base_branch"'];
+  string updated_at = 7 [(api.go_tag) = 'json:"updated_at"'];
+  repeated PrCheckItem checks = 8 [(api.go_tag) = 'json:"checks"'];
+  string mergeable = 9 [(api.go_tag) = 'json:"mergeable"'];
+  int32 unresolved_threads = 10 [(api.go_tag) = 'json:"unresolved_threads"'];
+}
+
+// PrListResult is returned by GET /v1/worktrees/:wid/prs with graceful degradation.
+message PrListResult {
+  bool available = 1 [(api.go_tag) = 'json:"available"'];
+  optional string reason = 2;
+  repeated PrItem items = 3 [(api.go_tag) = 'json:"items"'];
+  bool cached = 4 [(api.go_tag) = 'json:"cached"'];
+}
+
+// ============================================================================
+// WorkspaceGitService — 36 Public HTTP Control-Plane Routes
+// ============================================================================
+
+// WorkspaceGitService exposes the 36 public routes covering local directory
+// browsing (/v1/fs/dirs), Projects (/v1/projects/*), and Git Worktrees,
+// 5-dim Diff, Hunks, Checkpoints, Commit/Merge/Push, and PRs (/v1/worktrees/*).
+service WorkspaceGitService {
+  // --- Filesystem (1 route) ---
+  rpc ListDirs(ListDirsRequest) returns (DirectoryListing) {
+    option (api.get) = "/v1/fs/dirs";
+    option (google.api.http) = {
+      get: "/v1/fs/dirs"
+    };
+  }
+
+  // --- Projects (14 routes) ---
+  rpc CloneProject(ProjectCloneRequest) returns (CloneJob) {
+    option (api.post) = "/v1/projects/clone";
+    option (google.api.http) = {
+      post: "/v1/projects/clone"
+      body: "*"
+    };
+  }
+
+  rpc GetCloneJob(GetCloneJobRequest) returns (CloneJob) {
+    option (api.get) = "/v1/projects/clone/:job_id";
+    option (google.api.http) = {
+      get: "/v1/projects/clone/{job_id}"
+    };
+  }
+
+  rpc InitProject(ProjectInitRequest) returns (ProjectInitResponse) {
+    option (api.post) = "/v1/projects/init";
+    option (google.api.http) = {
+      post: "/v1/projects/init"
+      body: "*"
+    };
+  }
+
+  rpc ListProjects(ListProjectsRequest) returns (ProjectListResponse) {
+    option (api.get) = "/v1/projects";
+    option (google.api.http) = {
+      get: "/v1/projects"
+    };
+  }
+
+  rpc CreateProject(ProjectCreateRequest) returns (ProjectInfo) {
+    option (api.post) = "/v1/projects";
+    option (google.api.http) = {
+      post: "/v1/projects"
+      body: "*"
+    };
+  }
+
+  rpc GetProject(GetProjectRequest) returns (ProjectInfo) {
+    option (api.get) = "/v1/projects/:pid";
+    option (google.api.http) = {
+      get: "/v1/projects/{pid}"
+    };
+  }
+
+  rpc PatchProject(ProjectPatchRequest) returns (ProjectInfo) {
+    option (api.patch) = "/v1/projects/:pid";
+    option (google.api.http) = {
+      patch: "/v1/projects/{pid}"
+      body: "*"
+    };
+  }
+
+  rpc DeleteProject(DeleteProjectRequest) returns (WorkspaceEmptyResponse) {
+    option (api.delete) = "/v1/projects/:pid";
+    option (google.api.http) = {
+      delete: "/v1/projects/{pid}"
+    };
+  }
+
+  rpc ListProjectRepos(ListProjectReposRequest) returns (ProjectReposResponse) {
+    option (api.get) = "/v1/projects/:pid/repos";
+    option (google.api.http) = {
+      get: "/v1/projects/{pid}/repos"
+    };
+  }
+
+  rpc RescanProjectRepos(RescanProjectReposRequest) returns (ProjectReposResponse) {
+    option (api.post) = "/v1/projects/:pid/repos/rescan";
+    option (google.api.http) = {
+      post: "/v1/projects/{pid}/repos/rescan"
+    };
+  }
+
+  rpc ListProjectWorktrees(ListProjectWorktreesRequest) returns (WorktreeListResponse) {
+    option (api.get) = "/v1/projects/:pid/worktrees";
+    option (google.api.http) = {
+      get: "/v1/projects/{pid}/worktrees"
+    };
+  }
+
+  rpc CreateProjectWorktree(WorktreeCreateRequest) returns (WorktreeCreateResponse) {
+    option (api.post) = "/v1/projects/:pid/worktrees";
+    option (google.api.http) = {
+      post: "/v1/projects/{pid}/worktrees"
+      body: "*"
+    };
+  }
+
+  rpc ListGitWorktrees(ListGitWorktreesRequest) returns (GitWorktreeListResponse) {
+    option (api.get) = "/v1/projects/:pid/worktrees/git";
+    option (google.api.http) = {
+      get: "/v1/projects/{pid}/worktrees/git"
+    };
+  }
+
+  rpc PruneProjectWorktrees(WorktreePruneRequest) returns (WorktreePruneResponse) {
+    option (api.post) = "/v1/projects/:pid/worktrees/prune";
+    option (google.api.http) = {
+      post: "/v1/projects/{pid}/worktrees/prune"
+      body: "*"
+    };
+  }
+
+  // --- Worktrees & Git Operations (21 routes) ---
+  rpc GetWorktree(GetWorktreeRequest) returns (WorktreeInfo) {
+    option (api.get) = "/v1/worktrees/:wid";
+    option (google.api.http) = {
+      get: "/v1/worktrees/{wid}"
+    };
+  }
+
+  rpc PatchWorktree(WorktreePatchRequest) returns (WorktreeInfo) {
+    option (api.patch) = "/v1/worktrees/:wid";
+    option (google.api.http) = {
+      patch: "/v1/worktrees/{wid}"
+      body: "*"
+    };
+  }
+
+  rpc DeleteWorktree(DeleteWorktreeRequest) returns (WorkspaceEmptyResponse) {
+    option (api.delete) = "/v1/worktrees/:wid";
+    option (google.api.http) = {
+      delete: "/v1/worktrees/{wid}"
+    };
+  }
+
+  rpc SleepWorktree(WorktreeRevisionRequest) returns (WorktreeInfo) {
+    option (api.post) = "/v1/worktrees/:wid/sleep";
+    option (google.api.http) = {
+      post: "/v1/worktrees/{wid}/sleep"
+      body: "*"
+    };
+  }
+
+  rpc WakeWorktree(WorktreeRevisionRequest) returns (WorktreeInfo) {
+    option (api.post) = "/v1/worktrees/:wid/wake";
+    option (google.api.http) = {
+      post: "/v1/worktrees/{wid}/wake"
+      body: "*"
+    };
+  }
+
+  rpc HandoverWorktree(WorktreeHandoverRequest) returns (WorktreeHandoverResult) {
+    option (api.post) = "/v1/worktrees/:wid/handover";
+    option (google.api.http) = {
+      post: "/v1/worktrees/{wid}/handover"
+      body: "*"
+    };
+  }
+
+  rpc GetGitStatus(GetGitStatusRequest) returns (GitStatusResult) {
+    option (api.get) = "/v1/worktrees/:wid/git/status";
+    option (google.api.http) = {
+      get: "/v1/worktrees/{wid}/git/status"
+    };
+  }
+
+  rpc GetGitDiff(GetGitDiffRequest) returns (GitDiffResult) {
+    option (api.get) = "/v1/worktrees/:wid/git/diff";
+    option (google.api.http) = {
+      get: "/v1/worktrees/{wid}/git/diff"
+    };
+  }
+
+  rpc GitStage(GitStageRequest) returns (GitStatusResult) {
+    option (api.post) = "/v1/worktrees/:wid/git/stage";
+    option (google.api.http) = {
+      post: "/v1/worktrees/{wid}/git/stage"
+      body: "*"
+    };
+  }
+
+  rpc GitUnstage(GitStageRequest) returns (GitStatusResult) {
+    option (api.post) = "/v1/worktrees/:wid/git/unstage";
+    option (google.api.http) = {
+      post: "/v1/worktrees/{wid}/git/unstage"
+      body: "*"
+    };
+  }
+
+  rpc GitCommit(GitCommitRequest) returns (GitCommitResult) {
+    option (api.post) = "/v1/worktrees/:wid/git/commit";
+    option (google.api.http) = {
+      post: "/v1/worktrees/{wid}/git/commit"
+      body: "*"
+    };
+  }
+
+  rpc GitMerge(GitMergeRequest) returns (GitMergeResult) {
+    option (api.post) = "/v1/worktrees/:wid/git/merge";
+    option (google.api.http) = {
+      post: "/v1/worktrees/{wid}/git/merge"
+      body: "*"
+    };
+  }
+
+  rpc GitPush(GitPushRequest) returns (GitPushResult) {
+    option (api.post) = "/v1/worktrees/:wid/git/push";
+    option (google.api.http) = {
+      post: "/v1/worktrees/{wid}/git/push"
+      body: "*"
+    };
+  }
+
+  rpc GitCreateCheckpoint(GitCheckpointCreateRequest) returns (GitCheckpointResult) {
+    option (api.post) = "/v1/worktrees/:wid/git/checkpoints";
+    option (google.api.http) = {
+      post: "/v1/worktrees/{wid}/git/checkpoints"
+      body: "*"
+    };
+  }
+
+  rpc GitRestoreCheckpoint(GitCheckpointRestoreRequest) returns (GitCheckpointRestoreResult) {
+    option (api.post) = "/v1/worktrees/:wid/git/restore";
+    option (google.api.http) = {
+      post: "/v1/worktrees/{wid}/git/restore"
+      body: "*"
+    };
+  }
+
+  rpc GitStageHunk(GitHunkPatchRequest) returns (GitStatusResult) {
+    option (api.post) = "/v1/worktrees/:wid/git/hunks/stage";
+    option (google.api.http) = {
+      post: "/v1/worktrees/{wid}/git/hunks/stage"
+      body: "*"
+    };
+  }
+
+  rpc GitUnstageHunk(GitHunkPatchRequest) returns (GitStatusResult) {
+    option (api.post) = "/v1/worktrees/:wid/git/hunks/unstage";
+    option (google.api.http) = {
+      post: "/v1/worktrees/{wid}/git/hunks/unstage"
+      body: "*"
+    };
+  }
+
+  rpc GitDiscardHunk(GitHunkPatchRequest) returns (GitDiscardResult) {
+    option (api.post) = "/v1/worktrees/:wid/git/hunks/discard";
+    option (google.api.http) = {
+      post: "/v1/worktrees/{wid}/git/hunks/discard"
+      body: "*"
+    };
+  }
+
+  rpc GitDiscardFiles(GitDiscardRequest) returns (GitDiscardResult) {
+    option (api.post) = "/v1/worktrees/:wid/git/discard";
+    option (google.api.http) = {
+      post: "/v1/worktrees/{wid}/git/discard"
+      body: "*"
+    };
+  }
+
+  rpc GitDraftCommitMessage(GitCommitMessageDraftRequest) returns (GitCommitMessageDraftResult) {
+    option (api.post) = "/v1/worktrees/:wid/git/commit-message";
+    option (google.api.http) = {
+      post: "/v1/worktrees/{wid}/git/commit-message"
+      body: "*"
+    };
+  }
+
+  rpc ListWorktreePRs(ListWorktreePRsRequest) returns (PrListResult) {
+    option (api.get) = "/v1/worktrees/:wid/prs";
+    option (google.api.http) = {
+      get: "/v1/worktrees/{wid}/prs"
+    };
+  }
+}

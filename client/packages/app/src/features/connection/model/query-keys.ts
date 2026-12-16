@@ -23,6 +23,7 @@ export const queryKeys = {
   usage: (query: UsageQuery = {}) => ['usage', query] as const,
   observabilityStatus: () => ['observability', 'status'] as const,
   hosts: () => ['hosts'] as const,
+  devices: () => ['devices'] as const,
 
   // Bots & Soul & Memory
   botsRoot: () => ['bots'] as const,

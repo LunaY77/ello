@@ -52,7 +52,7 @@ async function started(backend: FakeBackend) {
     expect(backend.globalSubscribers).toBeGreaterThanOrEqual(1);
   });
   await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await Promise.resolve();
   });
 }
 
@@ -160,18 +160,28 @@ describe('NotificationHost with Global Delta SSE', () => {
   it('does not notify in the foreground or when prefs disable answer notifications', async () => {
     const front = setup(true);
     await started(front.backend);
-    front.backend.startRun(front.session.id, 'run-fg');
-    front.backend.endRun(front.session.id, 'completed');
-    await new Promise((r) => setTimeout(r, 20));
-    expect(front.sink.shown).toEqual([]);
+    vi.useFakeTimers();
+    try {
+      front.backend.startRun(front.session.id, 'run-fg');
+      front.backend.endRun(front.session.id, 'completed');
+      await vi.advanceTimersByTimeAsync(20);
+      expect(front.sink.shown).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
     front.unmount();
 
     const bg = setup(false);
     await started(bg.backend);
-    getPrefsActions().setNotification('answer', false);
-    bg.backend.startRun(bg.session.id, 'run-muted');
-    bg.backend.endRun(bg.session.id, 'completed');
-    await new Promise((r) => setTimeout(r, 20));
-    expect(bg.sink.shown).toEqual([]);
+    vi.useFakeTimers();
+    try {
+      getPrefsActions().setNotification('answer', false);
+      bg.backend.startRun(bg.session.id, 'run-muted');
+      bg.backend.endRun(bg.session.id, 'completed');
+      await vi.advanceTimersByTimeAsync(20);
+      expect(bg.sink.shown).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

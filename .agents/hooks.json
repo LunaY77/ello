@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ./hooks/guardrails.py",
+            "command": "node ./hooks/guardrails.mjs",
             "timeout": 10
           }
         ]

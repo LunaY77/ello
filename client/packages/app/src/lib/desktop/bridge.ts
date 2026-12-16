@@ -23,7 +23,9 @@ import type {
 export interface ProxyFetchOptions {
   source: ProxyTokenSource;
   baseUrl: string;
+  profileId?: string;
   ephemeralToken?: string;
+  anonymous?: boolean;
   timeoutMs?: number;
 }
 
@@ -102,32 +104,48 @@ export function desktopSetZoomFactor(factor: number): number | null {
   return bridge.setZoomFactor(factor);
 }
 
-/** 将远端 Token 加密保存至桌面安全存储（明文 Token 永不回传渲染进程）。 */
-export async function saveRemoteToken(token: string): Promise<void> {
+/** 将远端/配对主机 Token 加密保存至桌面安全存储（按 `profileId` 隔离，明文永不回传渲染进程）。 */
+export async function saveRemoteToken(
+  token: string,
+  profileId?: string,
+): Promise<void> {
   try {
-    await requireElectronDesktopBridge().saveRemoteToken(token);
+    const bridge = requireElectronDesktopBridge();
+    if (profileId !== undefined) {
+      await bridge.saveRemoteToken(token, profileId);
+    } else {
+      await bridge.saveRemoteToken(token);
+    }
   } catch (error) {
     throw normalizeBridgeError(error);
   }
 }
 
-/** 清除桌面安全存储中的远端 Token。 */
-export async function clearRemoteToken(): Promise<void> {
+/** 清除桌面安全存储中的远端/配对主机 Token（传入 `profileId` 时仅清理目标主机，不影响其他主机）。 */
+export async function clearRemoteToken(profileId?: string): Promise<void> {
   try {
-    await requireElectronDesktopBridge().clearRemoteToken();
+    const bridge = requireElectronDesktopBridge();
+    if (profileId !== undefined) {
+      await bridge.clearRemoteToken(profileId);
+    } else {
+      await bridge.clearRemoteToken();
+    }
   } catch (error) {
     throw normalizeBridgeError(error);
   }
 }
 
-/** 检查桌面主进程是否持有指定来源的主 Token（不向渲染器暴露明文）。 */
+/** 检查桌面主进程是否持有指定来源（及可选 `profileId`）的主 Token（不向渲染器暴露明文）。 */
 export async function hasDesktopToken(
   source: ProxyTokenSource,
+  profileId?: string,
 ): Promise<boolean> {
   const bridge = getElectronDesktopBridge();
   if (!bridge) return false;
   try {
-    return await bridge.proxyHasToken(source);
+    return profileId !== undefined
+      ? await bridge.proxyHasToken(source, profileId)
+      : await bridge.proxyHasToken(source);
   } catch (error) {
     throw normalizeBridgeError(error);
   }
@@ -305,6 +323,9 @@ export function createProxyFetch(options: ProxyFetchOptions): typeof fetch {
           baseUrl: options.baseUrl,
           path: reqPath,
           headers,
+          ...(options.profileId !== undefined
+            ? { profileId: options.profileId }
+            : {}),
           ephemeralToken: options.ephemeralToken,
         })
         .then((res) => {
@@ -410,6 +431,10 @@ export function createProxyFetch(options: ProxyFetchOptions): typeof fetch {
           headers,
           body,
           timeoutMs: options.timeoutMs,
+          ...(options.profileId !== undefined
+            ? { profileId: options.profileId }
+            : {}),
+          ...(options.anonymous ? { anonymous: true } : {}),
           ephemeralToken: options.ephemeralToken,
         })
         .catch((error: unknown) => {

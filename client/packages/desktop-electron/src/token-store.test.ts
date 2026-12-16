@@ -1,7 +1,10 @@
 import {
   chmodSync,
+  existsSync,
   mkdtempSync,
   mkdirSync,
+  readFileSync,
+  rmdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -15,11 +18,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_LOCAL_API_PORT,
   DesktopTokenStore,
+  LEGACY_REMOTE_PROFILE_ID,
   MAX_TOKEN_BYTES,
   parseApiPortFromToml,
   readLocalApiPort,
   readLocalTokenFile,
   resolveLocalTokenPath,
+  validateProfileId,
   validateToken,
 } from './token-store.js';
 
@@ -107,6 +112,20 @@ describe('DesktopTokenStore & local token security', () => {
     expect(() => readLocalTokenFile(tokenPath)).toThrow(/不是有效的 token/);
   });
 
+  it('falls back to $ELLO_HOME/api.token when run/api.token is absent', () => {
+    const root = createTempDir('ello-direct-tok-');
+    writeFileSync(
+      path.join(root, 'api.token'),
+      'go-server-token-456\n',
+      'utf8',
+    );
+    const store = new DesktopTokenStore({
+      userDataDir: createTempDir('ello-ud-'),
+      elloHome: root,
+    });
+    expect(store.readLocalToken()).toBe('go-server-token-456');
+  });
+
   it('refuses symlink token file and symlink parent run directory', () => {
     const root = createTempDir('ello-symlink-');
     const realFile = path.join(root, 'real.token');
@@ -133,6 +152,69 @@ describe('DesktopTokenStore & local token security', () => {
     expect(() =>
       readLocalTokenFile(path.join(symlinkRunDir, 'api.token')),
     ).toThrow(/符号链接/);
+  });
+
+  it('does not fall back to $ELLO_HOME/api.token when $ELLO_HOME/run is a symlink', () => {
+    const root = createTempDir('ello-run-symlink-');
+    const externalRun = createTempDir('ello-ext-run-');
+    writeFileSync(
+      path.join(externalRun, 'api.token'),
+      'external-token\n',
+      'utf8',
+    );
+    writeFileSync(
+      path.join(root, 'api.token'),
+      'fallback-direct-token\n',
+      'utf8',
+    );
+    symlinkSync(
+      externalRun,
+      path.join(root, 'run'),
+      process.platform === 'win32' ? 'junction' : undefined,
+    );
+
+    const store = new DesktopTokenStore({
+      userDataDir: createTempDir('ello-ud-'),
+      elloHome: root,
+    });
+    expect(() => store.readLocalToken()).toThrow(/符号链接/);
+  });
+
+  it('refuses symlink $ELLO_HOME/api.token when run/api.token is absent', () => {
+    const root = createTempDir('ello-direct-symlink-');
+    const outsideFile = path.join(
+      createTempDir('ello-ext-file-'),
+      'real.token',
+    );
+    writeFileSync(outsideFile, 'outside-secret-token\n', 'utf8');
+
+    // 文件符号链接场景（无 SeCreateSymbolicLinkPrivilege 的 Windows 跳过文件符号链接断言）
+    if (tryCreateFileSymlink(outsideFile, path.join(root, 'api.token'))) {
+      const store = new DesktopTokenStore({
+        userDataDir: createTempDir('ello-ud-'),
+        elloHome: root,
+      });
+      expect(() => store.readLocalToken()).toThrow(/符号链接/);
+    }
+
+    // 父目录 $ELLO_HOME 为符号链接/junction 场景（Windows 无需管理员权限亦可验证拒绝读取）
+    const realHome = createTempDir('ello-real-home-');
+    writeFileSync(
+      path.join(realHome, 'api.token'),
+      'real-home-token\n',
+      'utf8',
+    );
+    const linkHome = path.join(createTempDir('ello-link-wrap-'), 'home-link');
+    symlinkSync(
+      realHome,
+      linkHome,
+      process.platform === 'win32' ? 'junction' : undefined,
+    );
+    const linkedStore = new DesktopTokenStore({
+      userDataDir: createTempDir('ello-ud-'),
+      elloHome: linkHome,
+    });
+    expect(() => linkedStore.readLocalToken()).toThrow(/符号链接/);
   });
 
   it('encrypts, persists with 0600, loads, and clears remote token via safeStorage', () => {
@@ -232,6 +314,121 @@ describe('DesktopTokenStore & local token security', () => {
       expect(readLocalApiPort({ elloHome: linkHome })).toBe(
         DEFAULT_LOCAL_API_PORT,
       );
+    }
+  });
+
+  it('isolates per-profile safeStorage tokens, supports legacy migration fallback, and blocks path traversal profileIds', () => {
+    const userDataDir = createTempDir('ello-multi-host-');
+    const store = new DesktopTokenStore({
+      userDataDir,
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: (plain) => Buffer.from(`sealed:${plain}`, 'utf8'),
+        decryptString: (buf) => {
+          const text = buf.toString('utf8');
+          if (!text.startsWith('sealed:')) throw new Error('bad seal');
+          return text.slice('sealed:'.length);
+        },
+      },
+    });
+
+    // 非法 profileId（穿越、反斜杠、Windows ADS、空串）必须严格拒绝
+    for (const badId of [
+      '',
+      '../escape',
+      'a/b',
+      'a\\b',
+      'prof:stream',
+      'prof.enc',
+      'a'.repeat(97),
+    ]) {
+      expect(() => validateProfileId(badId)).toThrow(/profileId/);
+      expect(() => {
+        store.saveRemoteToken('tok', badId);
+      }).toThrow(/profileId/);
+    }
+
+    // 遗留单连接兼容：仅 LEGACY_REMOTE_PROFILE_ID 可回退读取旧 remote-token.enc，其它新主机严禁串用
+    store.saveRemoteToken('legacy-single-token');
+    expect(store.loadRemoteToken(LEGACY_REMOTE_PROFILE_ID)).toBe(
+      'legacy-single-token',
+    );
+    expect(store.loadRemoteToken('host_prof_brand_new')).toBeNull();
+
+    // 多主机独立隔离存储：吊销/清理主机 A 绝不影响主机 B
+    store.saveRemoteToken('token-host-a', 'host_prof_a');
+    store.saveRemoteToken('token-host-b', 'host_prof_b');
+    expect(store.loadRemoteToken('host_prof_a')).toBe('token-host-a');
+    expect(store.loadRemoteToken('host_prof_b')).toBe('token-host-b');
+
+    store.clearRemoteToken('host_prof_a');
+    expect(store.loadRemoteToken('host_prof_a')).toBeNull();
+    expect(store.loadRemoteToken('host_prof_b')).toBe('token-host-b');
+  });
+
+  it('rejects Windows reserved device names and leading/trailing whitespace in profileId, and refuses clearRemoteToken across NTFS Junction/symlink', () => {
+    // 1. 拒绝前导/尾部空白（禁止静默 trim）与末尾点号
+    for (const badWhitespaceOrDot of [
+      'host_a ',
+      ' host_a',
+      ' host_a ',
+      '\thost_a',
+      'host_a\n',
+      'host_a.',
+    ]) {
+      expect(() => validateProfileId(badWhitespaceOrDot)).toThrow(/profileId/);
+    }
+
+    // 2. 拒绝 Windows 保留设备名（大小写不敏感）
+    for (const reserved of [
+      'CON',
+      'con',
+      'PRN',
+      'Aux',
+      'NUL',
+      'nul',
+      'COM1',
+      'com9',
+      'LPT1',
+      'lpt9',
+      'CON.txt',
+    ]) {
+      expect(() => validateProfileId(reserved)).toThrow(/profileId/);
+    }
+
+    // 3. Windows NTFS Directory Junction / POSIX symlink 下 clearRemoteToken 严禁删除外部目录文件
+    const userDataDir = createTempDir('ello-junction-user-');
+    const victimDir = createTempDir('ello-junction-victim-');
+    const victimFile = path.join(victimDir, 'target.enc');
+    writeFileSync(victimFile, 'external-protected-file', 'utf8');
+
+    const store = new DesktopTokenStore({
+      userDataDir,
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: (plain) => Buffer.from(`sealed:${plain}`, 'utf8'),
+        decryptString: (buf) => buf.toString('utf8').slice('sealed:'.length),
+      },
+    });
+
+    symlinkSync(
+      victimDir,
+      store.profileTokensDir,
+      process.platform === 'win32' ? 'junction' : undefined,
+    );
+    try {
+      expect(() => {
+        store.clearRemoteToken('target');
+      }).toThrow(/符号链接|越界/);
+      expect(existsSync(victimFile)).toBe(true);
+      expect(readFileSync(victimFile, 'utf8')).toBe('external-protected-file');
+    } finally {
+      // 仅移除目录连接点本身，绝不递归触碰目标目录
+      if (process.platform === 'win32') {
+        rmdirSync(store.profileTokensDir);
+      } else {
+        rmSync(store.profileTokensDir, { force: true });
+      }
     }
   });
 });

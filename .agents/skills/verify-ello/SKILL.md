@@ -1,11 +1,11 @@
 ---
 name: verify-ello
-description: "Drive and verify the real Ello desktop application (isolated Python ello serve plus built Electron 40 shell and live AI engines) end to end. Use when verifying full-stack Ello changes, UI flows, engine runtime behavior, built-in ello-* skills, tool switches, multimodal chat, web annotations, multi-bot mail, work items, or session handover."
+description: "Drive and verify the real Ello desktop application (isolated Go ello-server serve plus built Electron 40 shell and live AI engines) end to end. Use when verifying full-stack Ello changes, UI flows, engine runtime behavior, built-in ello-* skills, tool switches, multimodal chat, web annotations, multi-bot mail, work items, or session handover."
 ---
 
 # Verify Ello
 
-Verify Ello against an isolated `ello serve` + built Electron 40 window. Never substitute mock tests or `fake-backend` for an interactive desktop run. Consult [features/README.md](./features/README.md) for stable selectors and runtime gotchas.
+Verify Ello against an isolated `ello-server serve` + built Electron 40 window. Never substitute mock tests or `fake-backend` for an interactive desktop run. Consult [features/README.md](./features/README.md) for stable selectors and runtime gotchas.
 
 ## Model Priority Policy
 

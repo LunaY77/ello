@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+package ello.public.base;
+
+option go_package = "public/base";
+
+// ErrorDetail represents the canonical Ello control-plane error payload.
+message ErrorDetail {
+  string code = 1;
+  string message = 2;
+  bool retryable = 3;
+  map<string, string> details = 4;
+}
+
+// ErrorResponse wraps ErrorDetail in the standard control-plane error envelope.
+message ErrorResponse {
+  ErrorDetail error = 1;
+}
+
+// PageMeta carries cursor pagination metadata for list endpoints.
+message PageMeta {
+  string next_cursor = 1;
+  bool has_more = 2;
+  int32 total = 3;
+}

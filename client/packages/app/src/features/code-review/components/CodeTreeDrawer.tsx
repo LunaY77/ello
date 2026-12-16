@@ -98,7 +98,7 @@ function flattenTree(
   for (const node of nodes) {
     rows.push({ node, depth });
     if (node.kind === 'dir' && !collapsedDirs[node.path]) {
-      const children = loadedChildren[node.path] ?? node.children ?? [];
+      const children = loadedChildren[node.path] ?? node.children;
       if (children.length > 0) {
         rows.push(
           ...flattenTree(children, collapsedDirs, loadedChildren, depth + 1),
@@ -248,8 +248,7 @@ export function CodeTreeDrawer({
     }
 
     const alreadyHasChildren =
-      (loadedChildren[dirPath]?.length ?? 0) > 0 ||
-      (node.children?.length ?? 0) > 0;
+      (loadedChildren[dirPath]?.length ?? 0) > 0 || node.children.length > 0;
     if (!alreadyHasChildren && node.has_children && shell && worktreeId) {
       setLoadingDir(dirPath);
       try {

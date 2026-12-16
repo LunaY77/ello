@@ -3,3 +3,4 @@ storybook-static
 playwright-report
 test-results
 node_modules
+src/lib/api/schema.d.ts

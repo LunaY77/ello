@@ -21,7 +21,7 @@ import {
   renderWithProviders,
 } from '@/testing/RenderWithProviders';
 
-describe('Wave 1 R2 B1: FileRef 3-tier resolution, iconless chip, and direct browser HTML open (UAT #5/#6/#12)', () => {
+describe('FileRef 3-tier resolution, iconless chip, and direct browser HTML open', () => {
   beforeEach(() => {
     resetWorkbenchState();
   });

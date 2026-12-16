@@ -68,7 +68,7 @@ function buildElectronLaunchEnv(elloHome: string): Record<string, string> {
   return launchEnv;
 }
 
-test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-8765 port, proxies to real ello serve without CORS or white screen', async () => {
+test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-8765 port, proxies to compiled Go ello-server without CORS or white screen', async () => {
   const elloHome = requiredEnv('ELLO_ELECTRON_SMOKE_HOME');
   const shellPortRaw = requiredEnv('ELLO_ELECTRON_SMOKE_PORT');
   const shellPort = Number(shellPortRaw);
@@ -87,8 +87,10 @@ test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-87
   ].map((match) => match[2]);
   expect(preloadRequires).toEqual(['electron']);
 
+  const directTokenPath = join(elloHome, 'api.token');
+  const runSubdirTokenPath = join(elloHome, 'run', 'api.token');
   const realLocalToken = readFileSync(
-    join(elloHome, 'run', 'api.token'),
+    existsSync(directTokenPath) ? directTokenPath : runSubdirTokenPath,
     'utf8',
   ).trim();
   expect(realLocalToken.length).toBeGreaterThan(0);
