@@ -1,126 +1,117 @@
 # 工作区、Git Diff/批注与真 PTY 终端
 
 > **Agent 速查卡**
-> - **源码入口**：`python/packages/ello/src/ello/services/workspace/`（`files.py`、`file_io.py`、`file_detect.py`、`search.py`、`watcher.py`、`comments.py`、`ports.py`、`git/`、`pty/`）与 `api/v1/{projects,worktrees,fs,workspace_files,comments,terminals,terminals_ws}.py`
-> - **关键数据表 / API**：`projects`、`worktrees`、`code_comments`；HTTP 接口见 `docs/openapi.json`（`/v1/projects/*`、`/v1/worktrees/*`、`/v1/fs/*`、`/v1/terminals/*`）；双向终端流为 **`WS /v1/terminals/{tid}/ws`**（由后端 Python 托管真实 PTY）
-> - **不可违反的边界**：所有文件操作必须经 `resolve_contained_path()` 校验真实路径防止符号链接逃逸；写文件强校验 `expected_etag`（冲突报 `409 ETAG_CONFLICT`）；PTY 子进程必须经 `CredentialFilter` 剥离服务端/连接器密钥并按进程组回收；Worktree 休眠时必须联动停 PTY 与退订 `FsWatcher`
-> - **核心验证命令**：`cd python && uv run pytest tests/unit/services/workspace/ -q`
+> - **源码入口**：`server/biz/service/workspace/`（`projects.go`、`worktrees*.go`、`git_*.go`、`prs*.go`、`dirs*.go`、`paths*.go`）、`server/biz/service/workspacert/`（`file_*.go`、`search_*.go`、`comments_*.go`、`terminal_*.go`、`ports_*.go`、`workbench_*.go`、`watcher_bridge.go`）、`server/pkg/pty/`、`server/pkg/watcher/`、`server/pkg/proc/`
+> - **关键数据表 / API**：`projects`、`worktrees`、`retired_worktree_names`、`code_comments`；公开 HTTP 接口见 `docs/openapi.json`；实时终端流为 **`WS /v1/terminals/:tid/ws`**
+> - **不可违反的边界**：所有文件读写统一经路径沙箱（结合 Go 1.25 `os.Root` 与跨平台 Reparse Point / NTFS Junction 守卫）防止目录逃逸；写文件强校验 `expected_etag`（冲突报 `409 ETAG_CONFLICT`）；PTY 子进程必须清洗父进程敏感环境变量并按进程组 / Windows Job Object 回收；Worktree 休眠时联动停 PTY 与退订 `pkg/watcher`
+> - **核心验证命令**：`cd server && CGO_ENABLED=0 go test -count=1 ./biz/service/workspace/... ./biz/service/workspacert/... ./pkg/pty/... ./pkg/watcher/...`
 
 ---
 
-## 1. Project 与 Worktree 生命周期及休眠联动
+## 1. Project、Worktree 生命周期与休眠联动
 
-**防什么事故**：开发者同时打开十几个 Git Worktree 跑不同的 Bot 任务时，如果不统一管理休眠，每个 Worktree 挂着的 PTY 终端、Dev Server 子进程和文件系统监听器会持续吃光文件描述符（FD）和 CPU。
+当多个 Bot 同时在多个 Git Worktree 中并行开发时，若不管理休眠状态，挂在每个 Worktree 下的终端进程、本地开发服务器和文件监听器会持续占用端口、句柄与 CPU。
 
-`ello` 把代码仓库拆成两层持久实体（`ello/models/workspace.py`）：
-- **`projects`（`proj_<ULID>`）**：逻辑仓库入口，记录主目录路径、默认分支与 `bot_projects` 授权关系。
-- **`worktrees`（`wt_<ULID>`）**：基于真实 `git worktree` 的隔离工作目录，维护看板状态（`kanban_status: todo | in_progress | in_review | done`）、休眠状态（`sleep_state: active | sleeping`）与归属 `owner_bot_id`。
+控制面将仓库拆为两层实体：
+- **`projects`（`proj_<ULID>`）**：逻辑仓库入口，记录主目录、默认分支与 `bot_projects` 授权关系；支持发现已有仓库、初始化新仓库或从受控白名单 URL 克隆（`dirs_clone_url.go` 校验协议与防 SSRF/参数注入）。
+- **`worktrees`（`wt_<ULID>`）**：基于真实 `git worktree` 的隔离工作目录，维护看板状态（`todo | in_progress | in_review | done`）、休眠态（`active | sleeping`）与归属 `owner_bot_id`；删除后的名称记入 `retired_worktree_names` 避免历史引用歧义。
 
-### `_on_worktree_sleep` 联动清理
+### 休眠联动清理流程
 
-在 `AppRuntime`（`ello/core/runtime.py`）装配 `GitService` 时，注入了 `on_worktree_sleep` 异步回调。当 Worktree 从 `active` 切到 `sleeping`（`services/workspace/git/worktree.py`）：
-1. 立即调用 `PtyManager` 优雅停止该 Worktree 下全部运行中的 PTY 终端及其子进程组（防止孤儿 Dev Server 占用端口）；
-2. 退订 `FsWatcher` 对该 Worktree 目录的监听句柄，释放操作系统 inotify/FSEvents 资源；
-3. PTY 停止后，`PortScanner` 不由 `_on_worktree_sleep` 直接触发，而是随 TTL 过期或按需调用 `invalidate()` 更新端口缓存。
+当 Worktree 从 `active` 切换为 `sleeping`：
+1. 立即通过 `TerminalService` / `pkg/pty` 终止该 Worktree 下所有活跃 PTY 终端及子进程树；
+2. 退订 `pkg/watcher` 对该目录的引用计数监听，释放操作系统 `inotify` / `FSEvents` / `ReadDirectoryChangesW` 句柄；
+3. 持久化 `sleep_state = 'sleeping'` 并经 `change_events` 广播增量事件，前端同步更新状态。
 
 ```mermaid
 flowchart TD
-    Active["Worktree 状态: active"] -->|"用户/调度触发休眠"| Check{"当前是否为 active?"}
+    Active["Worktree: active"] -->|"触发休眠"| Check{"当前是否为 active?"}
     Check -->|"已是 sleeping"| Noop["幂等返回"]
-    Check -->|"是"| Hook["触发 _on_worktree_sleep(worktree_id)"]
-    Hook --> StopPty["PtyManager 停止该 Worktree 全部 PTY 进程组"]
-    Hook --> Unwatch["FsWatcher 释放该目录监听句柄"]
-    StopPty --> Persist["写 worktrees.sleep_state = 'sleeping' + 广播 SSE"]
-    Unwatch --> Persist
-    Persist --> Sleeping["Worktree 状态: sleeping (零后台资源占用)"]
-    Sleeping -->|"用户重新打开 / 会话恢复"| Wake["切回 active -> 按需重建 FsWatcher 与 PTY"]
+    Check -->|"是"| StopPty["终止该 Worktree 全部 PTY 及其进程组 / Job Object"]
+    StopPty --> Unwatch["退订 pkg/watcher 目录监听"]
+    Unwatch --> Persist["WriteTx 更新 sleep_state = 'sleeping' + Outbox 广播"]
+    Persist --> Sleeping["Worktree: sleeping (零后台占用)"]
+    Sleeping -->|"重新打开 / 恢复会话"| Wake["切回 active -> 按需重建监听与终端"]
 ```
 
 ---
 
-## 2. 文件读写边界、强 ETag 并发锁与 ripgrep 搜索
+## 2. 路径沙箱、强 ETag 并发锁与高速代码检索
 
-**防什么事故**：前端编辑器与后台 Bot 同时修改同一个文件时，直接覆盖写会静默吃掉另一方的改动；而直接把用户传来的相对路径拼到 `worktree_root` 上，遇到 `../../.ssh/id_rsa` 或指向外部的符号链接就会造成越权读/写。
+### 2.1 跨平台文件沙箱与读写保护（`workspacert/path_sandbox.go`、`file_*.go`）
 
-### 路径边界与二进制保护（`files.py`、`file_io.py`、`file_detect.py`）
+- **全平台防逃逸校验**：文件树浏览、读取、写入、重命名与删除统一经过路径规范化与沙箱验证（结合 Go 1.25 `os.Root`）：
+  - 剥离并规范化 Windows 扩展前缀（`\\?\`、`\\.\`、`\\?\UNC\`）；
+  - 拒绝 Windows 驱动器相对路径（如 `C:foo`）、根相对路径（如 `/sub`）、NTFS 备用数据流（`:stream` / `::$DATA`）、尾部点/空格（如 `key.pem.`）以及 Windows 保留设备名（`CON`、`PRN`、`AUX`、`NUL`、`COM1-9`、`LPT1-9`）；
+  - 通过 `os.Lstat` 与平台特定 Reparse Point 检测阻止符号链接与 NTFS Directory Junction 越界逃逸。
+- **二进制嗅探（`file_detect.go`）**：读取前采样头部字节检测 NUL 字节与非文本控制字符比例，二进制文件不按 UTF-8 文本返回，避免损坏编辑器或模型上下文。
+- **强 ETag 乐观锁（`file_rw.go` / `file_mutate.go`）**：按规范路径加锁并在写入前校验 `expected_etag`（内容哈希）；若磁盘文件已被 Bot 或外部编辑器修改，立即拒绝覆盖并返回 **`409 ETAG_CONFLICT`**（携带当前 ETag 供前端提示合并）。
 
-- **防逃逸路径解析**：所有树扫描、读取、写入、重命名与删除统一经 `resolve_contained_path()` 解析真实路径并验证 `is_within_root()`，越界直接抛 `InvalidWorkspacePathError`；目录删除受 `MAX_DELETE_NODES` 上限保护，防止误删整棵树。
-- **二进制嗅探（`file_detect.py`）**：读取前采样前 `8192` 字节（`BINARY_SNIFF_BYTES`），检测 NUL 字节及非允许控制字符比例（阈值 `0.30`），二进制文件拒绝按 UTF-8 文本返回，避免把乱码塞进前端编辑器或模型上下文。
-- **按路径锁 + 强 ETag 乐观锁**：`FileService` 维护按规范路径分片的 `WeakValueDictionary[str, asyncio.Lock]`；写入文件时强制校验 `expected_etag`（基于内容哈希计算），一旦磁盘内容已被 Bot 或外部编辑器改过，立刻拒绝写入并返回 **`409 ETAG_CONFLICT`**（携带 `expected_etag` 与 `current_etag` 供前端提示刷新合并）。
-- **`.gitignore` 过滤与树懒加载**：`FileServiceConfig` 默认限制单文件大小、树深度与单次返回节点上限，并结合 `gitignore.py`（带超时保护）过滤构建产物目录。
+### 2.2 高速全文搜索（`search_service.go`、`search_rg.go`、`search_go.go`）
 
-### 高速代码检索（`search.py`）
-
-`SearchService` 优先调用 `ripgrep`（`rg`）子进程执行正则/字面量全文检索，默认尊重 `.gitignore`、跳过二进制文件，并对单次匹配数、单行截断长度与超时时间设硬上限，避免在超大仓库里拖垮控制面事件循环。
-
----
-
-## 3. Git Diff / Hunk 锚定与行级代码批注（`code_comments`）
-
-**防什么事故**：用户在 Code Review 面板第 42 行留了批注，或者点击“仅暂存当前 Hunk”，结果后台 Bot 刚好改了同一个文件——如果不校验 Diff 快照版本，Patch 会打偏甚至把代码改坏。
-
-- **结构化 Diff 与 Hunk 校验（`git/diff.py`、`git/diff_parser.py`、`git/hunks.py`）**：控制面把 `git diff` 解析为结构化 Hunk 列表并计算上下文指纹；执行单 Hunk 暂存/撤销或锚定写入时，若工作区内容已偏离原 Diff，立即拒绝并返回 **`409 DIFF_STALE`**，要求调用方先刷新最新 Diff。
-- **行级代码批注（`comments.py`、`code_comments` 表）**：
-  - 主键 `cmt_<ULID>`，关联 `session_id`、`worktree_id`、文件路径与行号范围；
-  - `side` 枚举：`file`（直接浏览文件）、`new`（Diff 新增侧）、`old`（Diff 删除侧）；
-  - `status` 生命周期：`open`（草稿未发）→ `sent`（已打包发给 Bot 修改）→ `resolved`（已解决）。
+- 优先调用 `ripgrep`（`rg`）子进程执行正则与字面量全文检索，默认尊重 `.gitignore`、跳过二进制文件，并对单次返回匹配数、单行长度和超时时间设置硬上限；
+- 当宿主环境未安装 `rg` 时自动降级到纯 Go 检索实现（`search_go.go`），保证全平台功能可用。
 
 ---
 
-## 4. 真 PTY 终端、凭据过滤与进程组回收
+## 3. Git Diff、Hunk 校验与行级代码批注（`code_comments`）
 
-**防什么事故**：
-1. 终端子进程默认继承父进程环境变量——如果直接 `fork` 控制面进程，用户在终端里敲一行 `env` 就能看到 `ELLO_API_TOKEN` 和飞书 `LARK_APP_SECRET`；
-2. 用户关掉终端标签页或停机时，如果只给 `zsh` 发一个 `SIGTERM`，它下面起的 `vite` / `pytest` 子进程会变成孤儿继续占着 3000/8000 端口；
-3. **架构归属明确**：`ello` 的所有工作区 PTY 终端均由 **后端 Python `PtyManager`（`services/workspace/pty/`）托管真实伪终端**，前端仅通过 WebSocket 渲染 `xterm.js`，绝不在 Electron 渲染进程或主进程另起一套 PTY。
+- **结构化 Diff 与 Hunk 锚定（`workspace/git_diff*.go`、`git_hunks.go`、`git_patch_validate.go`）**：控制面解析 `git diff` 为结构化 Hunk 并校验上下文指纹；对单 Hunk 执行暂存/撤销前先验证补丁与当前工作区一致，发生漂移立即拒绝并返回 **`409 DIFF_STALE`**，避免把补丁打错位置。
+- **PR 视图与推送检查点（`prs.go`、`git_push_checkpoint.go`）**：支持拉取关联 PR 状态、审查意见并在推送前执行安全检查。
+- **行级代码批注（`workspacert/comments_service.go`、`comments_batch.go`）**：存储在 `code_comments`（主键 `cmt_<ULID>`），支持标注在 `file`、`new`（Diff 新增侧）或 `old`（Diff 删除侧），状态沿 `open`（草稿）→ `sent`（打包发送给 Bot 处理）→ `resolved`（已解决）流转。
 
-### 核心机制
+---
 
-- **凭据环境变量过滤器（`pty/env_filter.py`）**：`CredentialFilter` 在 `pty.fork()` / 启动 Shell 前清洗继承环境：
-  - 精确剥离 `_EXACT_BLOCKED_ENV_NAMES`（涵盖 `ELLO_API_TOKEN`、`ELLO_RUN_TOKEN`、`ELLO_BRIDGE_URL`、`LARK_APP_SECRET`、`ONEBOT_ACCESS_TOKEN` 等 25+ 敏感键）；
-  - 按前缀（`ELLO_`、`LARK_`、`ONEBOT_`、`QQ_ONEBOT_`、`CONNECTOR_`）+ 敏感词元（`TOKEN`/`SECRET`/`KEY`/`PASSWORD`/`AUTH`/`COOKIE`/`PRIVATE` 等）和后缀（`_APP_SECRET`、`_ENCRYPT_KEY` 等）兜底过滤，并同步联动 `SecretRegistry` 过滤已注册明文值。
-- **进程树探测与进程组回收（`pty/process_tree.py`）**：每个 PTY 以独立会话/进程组启动，使用 `psutil` 探测活跃前台进程（供 UI 展示当前正在跑什么命令）；关闭终端或 `LifespanCoordinator` 停机时向整个进程组（PGID）投递信号（`SIGTERM` → 超时升级 `SIGKILL`），确保零孤儿进程。
-- **双向 WebSocket 协议（`api/v1/terminals_ws.py`，`WS /v1/terminals/{tid}/ws`）**：
-  - 建连走统一 `WebSocketManager` 鉴权（30s 一次性 `stream-ticket` 或常时 Bearer Token，鉴权失败以 `4401` 关闭，终端不存在以 `4404` 关闭）；
-  - 建连后先按 `16KB` 分片（`_REPLAY_CHUNK_BYTES`）重放历史终端缓冲，再实时转发字节流；
-  - **服务端 → 客户端**：原始二进制帧（PTY stdout/stderr 字节流），以及 JSON 控制帧 `{"type": "exit", "code": <int|null>}`、`{"type": "error", "code": "...", "message": "..."}`；
-  - **客户端 → 服务端**：普通文本直接写入 PTY stdin，或发送结构化 JSON 控制帧：
-    - `{"type": "resize", "cols": 120, "rows": 36}`
-    - `{"type": "signal", "signal": "SIGINT"}`
-    - `{"type": "input", "data": "ls -la\n"}`
+## 4. 真 PTY 终端、凭据过滤与跨平台进程回收
+
+Ello 的全部工作区终端均由控制面后端 **`server/pkg/pty/`**（基于 `aymanbagabas/go-pty`）与 **`server/biz/service/workspacert/terminal_*.go`** 托管真实伪终端（Unix PTY / Windows ConPTY），前端仅通过 WebSocket 渲染 `@xterm/xterm` + `@xterm/addon-webgl`，不在 Electron 进程中另起第二套 PTY。
+
+### 核心防线
+
+1. **环境变量凭据过滤（`terminal_env.go`）**：启动 Shell 前清洗父进程环境，精确剥离 `ELLO_API_TOKEN`、`ELLO_RUN_TOKEN`、`ELLO_INTERNAL_URL`、连接器密钥、模型密钥及其他含 `TOKEN`/`SECRET`/`KEY`/`PASSWORD` 敏感键，杜绝用户在终端里执行 `env` 泄露控制面凭据。
+2. **跨平台进程树回收（`server/pkg/proc/`、`terminal_proc_unix.go`、`terminal_proc_windows.go`）**：
+   - POSIX 平台以独立进程组（PGID）启动，关闭时向整组投递 `SIGTERM` → 超时升级 `SIGKILL`（发送终止信号时不持有写背压锁，防止死锁）；
+   - Windows 平台通过 Win32 Job Object 绑定整个进程树并在关闭时统一回收（重复挂载释放旧句柄前先清理 `LimitFlags`，避免误杀仍在运行的合法进程）。
+3. **双向 WebSocket 协议（`server/biz/handler/realtime/pty_ws.go`、`pty_frames.go`）**：
+   - 端点：`WS /v1/terminals/:tid/ws`，建连走一次性 `stream-ticket` 或 Bearer Token 校验（失败关 `4401`，终端不存在关 `4404`）；
+   - 建连后先从环形缓冲（`pkg/pty/ringbuf.go`）重放历史输出二进制帧，再进入实时双向转发；
+   - **服务端 → 客户端**：原始二进制帧（stdout/stderr），以及 JSON 控制帧 `{"type": "exit", "code": <int|null>}`、`{"type": "error", "code": "...", "message": "..."}`；
+   - **客户端 → 服务端**：普通文本直接写入 PTY stdin，或发送结构化 JSON 控制帧：
+     - `{"type": "resize", "cols": 120, "rows": 36}`
+     - `{"type": "signal", "signal": "SIGINT"}`
+     - `{"type": "input", "data": "go test ./...\n"}`
 
 ```mermaid
 sequenceDiagram
-    participant UI as "前端 xterm.js"
-    participant WS as "terminals_ws.py (WS /v1/terminals/{tid}/ws)"
-    participant Pty as "PtyManager / PtySession"
-    participant Filter as "CredentialFilter"
-    participant Proc as "独立进程组 (zsh + 子进程)"
+    participant UI as "前端 xterm.js (WebGL)"
+    participant WS as "realtime/pty_ws.go (WS /v1/terminals/:tid/ws)"
+    participant Term as "TerminalService & pkg/pty"
+    participant Proc as "独立进程组 / Windows Job Object"
 
     UI->>WS: "WebSocket 建连 (stream-ticket / Bearer)"
-    WS->>Pty: "校验终端存在并订阅输出队列"
-    Pty-->>WS: "历史缓冲按 16KB 分片重放 (binary)"
+    WS->>Term: "校验终端存在并订阅输出流"
+    Term-->>WS: "重放 pkg/pty/ringbuf 历史输出 (binary)"
     WS-->>UI: "恢复终端历史画面"
 
-    Note over Pty,Proc: 创建终端时经 CredentialFilter 剥离 ELLO_*/LARK_* 等密钥后启动独立 PGID
-    UI->>WS: "文本输入 或 JSON {type: 'resize'|'signal'|'input'}"
-    WS->>Pty: "session.write() / resize() / send_signal()"
-    Pty->>Proc: "写入 PTY master / ioctl TIOCSWINSZ / killpg"
-    Proc-->>Pty: "stdout/stderr 字节流"
-    Pty-->>WS: "binary 帧推送"
+    UI->>WS: "输入文本 或 JSON {type: 'resize'|'signal'|'input'}"
+    WS->>Term: "Write / Resize / Signal"
+    Term->>Proc: "写入 PTY / 调整窗口 / 投递信号"
+    Proc-->>Term: "stdout / stderr 字节流"
+    Term-->>WS: "binary 帧推送"
     WS-->>UI: "实时渲染"
 
-    Note over Pty,Proc: 终端关闭 / Worktree 休眠 / LifespanCoordinator 停机
-    Pty->>Proc: "signal_pgids_sync: SIGTERM -> 超时 SIGKILL"
-    Pty-->>WS: "JSON {type: 'exit', code: ...}"
+    Note over Term,Proc: 关闭终端 / Worktree 休眠 / 服务停机
+    Term->>Proc: "POSIX killpg 或 Windows Job Object 整树回收"
+    Term-->>WS: "JSON {type: 'exit', code: ...}"
 ```
 
 ---
 
-## 5. `PortScanner` 与 `FsWatcher`
+## 5. 端口扫描、文件监听与工作台联动
 
-- **端口发现器（`ports.py`、`ports_parser.py`）**：通过 `add_pid_provider()` 接入 `PtyManager` 等进程树来源，按 Worktree 扫描该进程树下监听的本机端口（支持带 TTL 的按 Worktree 缓存与 `psutil` 回退），自动在 UI 侧边栏展示可预览的本地服务地址。
-- **引用计数文件监听器（`watcher.py`、`watcher_backends.py`）**：
-  - 优先使用原生 `watchfiles` 后端，不可用时自动降级到轮询后端；
-  - 按 Worktree 目录做引用计数（多人/多组件监听同一目录共享一个 Watcher），内置 **`250ms` 防抖聚合**（`DEFAULT_DEBOUNCE_MS`），自动忽略 `.git` 内部高频临时文件与常见依赖目录；
-  - 变更批次一方面经 `RealtimeHub` 广播 `fs` 全局事件驱动文件树/Git 状态刷新，另一方面触发进程内注册的热加载回调（如 `MemoryHotReloader` 监听 `SOUL.md`/`MEMORY.md` 变更）。
+- **端口发现（`workspacert/ports_service.go`、`ports_platform_{unix,windows}.go`）**：结合当前 Worktree 关联的终端进程树，扫描本机监听端口并缓存结果，在右侧工作台自动展示可一键预览的本地开发服务地址。
+- **引用计数文件监听（`server/pkg/watcher/`、`workspacert/watcher_bridge.go`）**：
+  - 跨平台基于 `fsnotify`（macOS 提供原生后端适配），按目录引用计数复用监听句柄，内置防抖合并（`debounce.go`）并忽略 `.git` 内部高频临时文件；
+  - 内置 `path_guard.go` 与平台 `reparse_{unix,windows}.go`，拒绝跟随指向工作区外的符号链接或 NTFS Junction；
+  - 变更批次通过 `watcher_bridge.go` 推入全局事件总线驱动前端文件树/Git 状态自动刷新，同时支持 Bot 记忆文件热重载。
+- **工作台控制（`workspacert/workbench_*.go`）**：支持从控制面或 Agent 命令（`ello space file|terminal|browser`）安全打开指定文件、终端或预览标签，并通过 `SessionEventBusBridge` 下发 `workbench.command` 事件驱动前端精准切屏。

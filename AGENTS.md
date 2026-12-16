@@ -1,47 +1,50 @@
 # Ello 开发约束
 
 > **Agent 速查卡**
-> - **适用范围**：全仓所有代码、文档、契约与测试改动。
-> - **核心原则**：依赖单向、契约同步、术语统一（Ello 服务端 `ello serve` / 本地假后端 `fake-backend` / 桌面端壳 Desktop）。
-> - **必跑门禁**：`make check`、`make openapi` + 前端 `gen:api` 零漂移；UI 改动补跑 `make storybook-check` 与 `./scripts/run-smoke.sh`。
+> - **适用范围**：全仓 `idl/`、`server/`、`cli/`、`client/`、`integrations/` 与 `docs/` 的所有代码、文档、契约与测试改动。
+> - **核心原则**：依赖单向、IDL 驱动零漂移、三二进制物理隔离、术语统一（`ello-server` 控制面 / `ello` 独立 CLI / `ello-node` 执行节点 / `fake-backend` 本地假后端 / 桌面端壳 Desktop）。
+> - **必跑门禁**：`make check`、`bash server/script/check_arch.sh`、`make openapi` + 前端 `gen:api` 零漂移；UI 改动补跑 `make storybook-check` 与 `./scripts/run-smoke.sh`。
 > - **分支与提交**：在隔离 worktree 开发，Conventional Commits，绝不加 `Co-Authored-By`。
-> - **关联文档**：[研发与测试 SOP](docs/sop/development-and-qa.md)、[文档导航](docs/README.md)、[DESIGN.md](DESIGN.md)。
+> - **关联文档**：[Go 后端与 CLI 工程规范](server/AGENTS.md)、[研发与测试 SOP](docs/sop/development-and-qa.md)、[文档导航](docs/README.md)、[DESIGN.md](DESIGN.md)。
 
 ## 工作流与设计门禁
 
-- 开工前先阅读 [研发与测试 SOP](docs/sop/development-and-qa.md) 与 [文档总览](docs/README.md)。改动公共契约（Agent API、`AgentDefinition`、事件、错误码、配置字段、HTTP/SSE 接口）或做结构重构前，先与负责人对齐确认并建立 GitHub Issue。
-- **前端工程与视觉质量门禁**：涉及 UI 新增或改版的任务，严格遵守 [DESIGN.md](DESIGN.md) 中的语义 Token、交互约束与无障碍标准，为新增或改动组件补齐五态 Storybook 用例（Default / Empty / Loading / Error / Overflow），并经独立只读前端视觉验收角色完成双主题、中英双语与双视口实测；**核心 UI 或重大新交互必须以 Draft PR 暂停合并，等待人工审阅确认后再合入 `dev`**。
-- 发现设计冲突时直接修改源头文档和实现，不在调用方堆兼容分支；代码改变契约、包结构或命令时，在同一 PR 内同步更新对应文档、`docs/openapi.json` 及前端生成类型。
+- 开工前先阅读 [研发与测试 SOP](docs/sop/development-and-qa.md) 与 [文档总览](docs/README.md)；涉及 `idl/`、`server/`、`cli/` 改动时必须同时遵循 [server/AGENTS.md](server/AGENTS.md)。改动公共契约（Protobuf IDL、OpenAPI、事件流、错误码、配置项）或做结构重构前，先与负责人对齐确认并建立 GitHub Issue。
+- **前端工程与视觉质量门禁**：涉及 UI 新增或改版的任务，严格遵守 [DESIGN.md](DESIGN.md) 中的语义 Token、交互约束与无障碍标准，为新增或改动组件补齐五态 Storybook 用例（Default / Empty / Loading / Error / Overflow），并经独立只读前端视觉验收完成双主题、中英双语与双视口实测；**核心 UI 或重大新交互必须以 Draft PR 暂停合并，等待人工审阅确认后再合入 `dev`**。
+- 发现设计冲突时直接修改源头契约和实现，不在调用方堆兼容分支；代码改变 IDL、包结构或命令时，在同一 PR 内同步更新 `docs/openapi.json`、`client/packages/app/src/lib/api/schema.d.ts`、`cli/internal/api/` 及对应文档。
 - 本地草稿目录 `docs/research/`、`docs/.scratch/`、`docs/implementation/` 与 `design/mockups/` 均已写入 `.gitignore`，绝不提交；不使用 `adr/` 目录。
 
-## 架构与包边界
+## 架构与模块边界
 
-- 依赖严格单向流动：前端（`@ello/app` + `@ello/desktop-electron`）→ HTTP/SSE/WS → Ello 服务端（`ello`）→ Session → Agent 公共 API → Agent 内部服务 → 端口（`ModelResolver`、`Environment`、`MessageLog`、`MessageSource`）。具体实现由调用方显式注入，内核不读全局状态；包结构详见 [工程基础](docs/architecture/engineering.md)。
-- `ello_agent` 绝不导入 `ello`（由 `python/tests/unit/packaging/test_boundaries.py` 强制守护）。
-- 能力包只从 `__init__.py` 导出公共对象。只为有真实调用方的能力建模块、字段和抽象；未实现的能力写明 TODO，不写占位接口或空壳实现。
+- **依赖严格单向流动**：前端（`@ello/app` + `@ello/desktop-electron`）→ HTTP/SSE/WS → 控制面（`server/biz/app` → `biz/router` → `biz/handler` → `biz/service` → `biz/dal`）→ `server/pkg/`（含领域无关工具箱 `server/pkg/agent/`）。
+- **三二进制物理隔离**：
+  - `cli/`（二进制 `ello`）独立维护 `cli/go.mod`，严禁依赖 `github.com/LunaY77/ello/server`、Hertz、GORM、SQLite 或任何模型 SDK；
+  - `server/cmd/ello-node/`（二进制 `ello-node`）无状态运行，严禁 import `server/biz/dal/**`、GORM、SQLite 或 Hertz；
+  - `server/pkg/agent/` 保持领域无关，严禁 import `server/biz/**`。
+- **IDL 驱动零漂移**：顶层 `idl/public/*.proto` 是公开控制面的唯一契约定义，通过 `bash server/script/gen_idl.sh` 统一生成 Go 路由与 DTO、规范 `docs/openapi.json`（零 `/internal/` 路径）和 `cli/internal/api/`；`idl/internal/*.proto` 仅生成本机 Internal Agent Bridge 路由与内部 CLI 客户端。
 
 ## 编码与双语规范
 
-- 模型请求只经 `ello_agent.models` 调用官方 OpenAI Responses SDK（关闭 SDK 内置重试，由内核统一重试）。会话保存原始 item 和独立 `meta`；发送时投影完整历史，使用 `store=false`，按模型配置带回加密推理项。
-- 工具继承 `Tool[Args, Output]`：`call` 返回类型化输出，`to_content` 给模型、`metadata` 给界面；业务失败抛 `ToolError`，结果配对由 `ToolScheduler` 完成。内置工具每个独立一个模块，共享代码放在 `builtin/_*.py`，工具模块之间不互相 import。
-- 运行局部状态放在状态对象内。IO 一律 async：文件用 `asyncio.to_thread`，子进程用 `asyncio.create_subprocess_exec`。
-- 取消只通过 `asyncio.Task.cancel()` 传播；工具调用无论成功、失败或取消都在历史中配对结果。
-- 限制类配置用 `-1` 表示不限制；配置模型使用 `frozen=True, extra="forbid"`。
-- 对外错误只暴露 `DomainError` / `ElloError` 的错误码和安全文案，未知异常包装为 `InternalError`。不深拷贝、冻结或重复校验已由类型和所有权保证的数据。
-- Loguru sink 只由 `ello/core/logging.py` 与 `ello/observability/` 统一配置，全 sink 固定 `diagnose=False`。
-- 前端严禁硬编码颜色字面量（统一使用 `src/index.css` 语义 CSS 变量与 `color-mix()`）；所有新增或修改的界面文案必须支持 `中文 / English` 双语切换。
-- Docstring 使用中文，只写模块、公共类和公共函数，首句说明行为；注释和文档使用当前真实术语，不写迁移叙事或历史兼容故事。
+- **Go 后端与 CLI**：
+  - 全平台统一使用 CloudWeGo Hertz + `standard.NewTransporter`，禁止在 Windows 引入 `netpoll`；SSE 统一使用 `pkg/protocol/sse` 并自带 15 秒 `: ping\n\n` 心跳与 `/cancel` 路由；WS 统一使用 `adaptor.HertzHandler` + `gorilla/websocket`。
+  - 数据库使用 GORM + `gorm/gen` + `ncruces/go-sqlite3/gormlite`（`CGO_ENABLED=0`）显式分离 `WriterDB(1)` 与 `ReaderDB(4)`，通过 `goose` 管理 `server/biz/dal/migrations/`，并在 `WriteTx` 内原子落盘 `change_events` 配合 `DBPair.SetOnCommittedChange` 有序广播；禁止使用 `gorm.io/plugin/dbresolver`。
+  - Handler 必须经 `server/biz/pack/` 的 `StrictBinder`（`pack.Bind` / `pack.BindPatch`）完成强类型绑定，严禁手写私有 body 结构体或 `map[string]any`；生产 `.go` 文件不超过 500 行，导出符号与关键并发/安全不变量必须具备清晰注释。
+  - 模型调用经 `server/pkg/agent/provider` 接入官方一等 Go SDK（`openai-go/v3`、`anthropic-sdk-go/v2`、`google.golang.org/genai`），内置重试与分类；异步任务使用 `gopool.CtxGo`，`ctx context.Context` 永远作为第一参数。
+- **前端与桌面端**：
+  - 严禁硬编码颜色字面量（统一使用 `src/index.css` 语义 CSS 变量与 `color-mix()`）；禁止 `as any` / `@ts-ignore`；所有新增或修改的界面文案必须支持 `中文 / English` 双语切换。
+  - 纯逻辑 TypeScript 单测放在 `.test.ts`（Node 环境），仅 React 组件渲染单测放在 `.test.tsx`（`jsdom`）；Storybook 禁止手动编写重复的 Light/Dark 变体 Story（由 `verify-storybook` 自动覆盖双主题）。
+- 注释和文档使用简洁自然的当前态中文，描述真实行为与不变量，不保留无关的临时施工编号。
 
-## 完成条件（五层验证门禁）
+## 完成条件（分层验证门禁）
 
-- `make check` 全部通过（离线：`python-check` + `client-check` + `magpie-check`），且 `make openapi` 与前端 `gen:api` 零未提交差异。
-- 改动模型请求路径、模型配置、工具、压缩（compaction）或 Ello 服务端控制面时，额外经 `scripts/run-live.sh python` 运行对应 live 用例；改动前后端接口契约时加跑 `./scripts/run-fullstack-smoke.sh` 验证真实控制面联调。
-- 改动 UI 或桌面端壳（Desktop）时，必须额外通过：
-  1. 新增或改动组件具备完整五态 Story，`make storybook-check`、`./scripts/run-smoke.sh` 与 `./scripts/run-fullstack-smoke.sh`（涉及真实契约时）全绿；
-  2. 由独立只读前端视觉验收角色完成设计走查，以及 `Dark/Light × 中文/English` 四象限与双视口实测截图（涉及原生桌面窗口或内嵌浏览器时在 Orca 环境下叠加 `orca computer` 后台验收，通用本地环境直接启动桌面端实测）。
+- **离线基础门禁**：`make check` 全部通过（`go-check` + `client-check` + `magpie-check`），`bash server/script/check_arch.sh` 零违规，且 `make openapi` 与前端 `gen:api` 零未提交差异。
+- **跨端与契约改动**：运行 `make app-go-e2e`（`playwright.go-server.config.ts`）或 `./scripts/run-fullstack-smoke.sh` 验证编译版 Go `ello-server` 与前端的真实联调；涉及模型推理、压缩或长链工具时，经 `./scripts/run-live.sh app-live` 运行真模型验收。
+- **UI 与桌面端壳（Desktop）改动**：
+  1. 新增或改动组件具备完整五态 Story，`make storybook-check`、`./scripts/run-smoke.sh` 与 `make app-go-e2e`（涉及真实契约时）全部通过；
+  2. 完成设计走查以及 `Dark/Light × 中文/English` 四象限与双视口实测截图。
 
 ## 安全、分支与 PR 规矩
 
-- 主分支为 `master`（受 GitHub Rulesets 保护）。多波次迭代通过集成分支 `dev` 推进：使用 `./scripts/wt.sh create <type>/<issue-id>-<slug> dev` 在 `../worktrees/` 隔离开发，经独立审查与 GitHub Actions CI 全绿后以 `squash merge` 合入 `dev`（核心 UI 以 Draft PR 暂停，待人工审阅确认后再合入 `dev`）；里程碑完成后由 `dev` 向 `master` 提总 PR，经人工审阅通过后以 `rebase` 合入 `master`（小修小改可直接基于 `master` 提 PR）。不用裸 `git stash`，合入后用 `./scripts/wt.sh clean` 清理。
+- 主分支为 `master`（受 GitHub Rulesets 保护）。日常迭代通过集成分支 `dev` 推进：使用 `./scripts/wt.sh create <type>/<issue-id>-<slug> dev` 在独立 worktree 开发，经独立审查与 GitHub Actions CI 全绿后以 `squash merge` 合入 `dev`；阶段完成后由 `dev` 向 `master` 提总 PR，经人工审阅后合入 `master`。不用裸 `git stash`，合入后用 `./scripts/wt.sh clean` 清理。
 - commit message 使用 Conventional Commits 前缀（如 `feat: ...`、`fix: ...`、`refactor: ...`、`docs: ...`、`test: ...`、`chore: ...`），不写内部编号或临时路径；**绝不加 `Co-Authored-By` 或任何署名行**。
-- 清理临时测试进程必须按记录的 PID 精准 `kill`，严禁使用 `pkill` / `killall`。
+- 清理临时测试进程必须按记录的 PID 精准终止，严禁使用 `pkill` / `killall`。
