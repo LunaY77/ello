@@ -533,3 +533,20 @@ func TestRouter_StrictOnHostAndHeadlessDegrade(t *testing.T) {
 		t.Fatalf("expected headless degrade, got decision=%+v res=%s err=%v", decision, string(res), err)
 	}
 }
+
+func TestBridge_RejectsCaseVariantTopLevelRPCFrame(t *testing.T) {
+	t.Parallel()
+
+	bridge := NewBridge(DefaultConfig())
+	peer := newFakePeerConn("conn-case", "dev_case", "execution_node", "host-case")
+	bc := newBridgeConn(peer)
+
+	bridge.handleInboundFrame(
+		context.Background(),
+		bc,
+		[]byte(`{"JSONRPC":"2.0","ID":"1","METHOD":"host.register","PARAMS":{"host_id":"host-case","capabilities":["local_fs"]}}`),
+	)
+	if _, exists := bridge.Registry().Get("host-case", true); exists {
+		t.Fatal("expected case-variant top-level RPCFrame to be dropped without registering host")
+	}
+}

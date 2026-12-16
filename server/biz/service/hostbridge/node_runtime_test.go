@@ -237,7 +237,7 @@ func TestNodeExecutor_SpawnFailureRollbackAndConcurrentIdempotencyAliasReplay(t 
 		t.Fatalf("expected both primary and alias finish OK, got %+v", seenFinish)
 	}
 
-	// 3. Post-completion idempotent re-entry replays finish immediately.
+	// 3. Post-completion idempotent re-entry replays finish immediately for BOTH new and same call_id.
 	resPost, err := exec.StartExec(context.Background(), ExecStartParams{
 		CallID:         "call-alias-post",
 		IdempotencyKey: "idem-rollback",
@@ -256,6 +256,27 @@ func TestNodeExecutor_SpawnFailureRollbackAndConcurrentIdempotencyAliasReplay(t 
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for post-finish replay")
+	}
+
+	// Same call_id + same idempotency_key retry after completion must also replay finish.
+	resSameCall, err := exec.StartExec(context.Background(), ExecStartParams{
+		CallID:         "call-primary",
+		IdempotencyKey: "idem-rollback",
+		Capability:     CapabilityLinuxShell,
+		Action:         "run",
+		Args:           ExecArgs{Command: slowCmd},
+		TimeoutSec:     10,
+	}, 3, nil, emitFinish)
+	if err != nil || !resSameCall.Deduplicated {
+		t.Fatalf("expected same-call_id post-finish deduplication, got res=%+v err=%v", resSameCall, err)
+	}
+	select {
+	case f := <-finishCh:
+		if f.CallID != "call-primary" || f.LeaseEpoch != 3 || f.Status != ExecStatusOK {
+			t.Fatalf("unexpected same-call_id post-finish replay: %+v", f)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for same-call_id post-finish replay")
 	}
 }
 
@@ -481,5 +502,101 @@ func TestNodeExecutor_CancelExecAndOrphanCleanupSafety(t *testing.T) {
 	}
 	if cleaned := exec.CleanupOrphans(context.Background()); cleaned != 0 {
 		t.Fatalf("expected CleanupOrphans to skip own PID (0 cleaned), got %d", cleaned)
+	}
+}
+
+type hbRaceTransport struct {
+	mu           sync.Mutex
+	connected    bool
+	regDone      chan struct{}
+	recvGate     chan struct{}
+	sendCount    int
+	failHeartbet bool
+}
+
+func (t *hbRaceTransport) TransportKind() TransportKind { return TransportDirect }
+func (t *hbRaceTransport) IsConnected() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.connected
+}
+
+func (t *hbRaceTransport) Connect(_ context.Context) error {
+	t.mu.Lock()
+	t.connected = true
+	t.mu.Unlock()
+	return nil
+}
+
+func (t *hbRaceTransport) SendText(_ context.Context, data []byte) error {
+	var frame RPCFrame
+	_ = json.Unmarshal(data, &frame)
+	t.mu.Lock()
+	t.sendCount++
+	t.mu.Unlock()
+	if frame.Method == "host.register" {
+		t.regDone <- struct{}{}
+		return nil
+	}
+	if frame.Method == "host.heartbeat" && t.failHeartbet {
+		close(t.recvGate)
+		return errors.New("broken pipe during heartbeat")
+	}
+	return nil
+}
+
+func (t *hbRaceTransport) ReceiveText(_ context.Context) ([]byte, error) {
+	select {
+	case <-t.regDone:
+		res, _ := json.Marshal(RPCFrame{
+			JSONRPC: "2.0",
+			ID:      json.RawMessage(`"node-hb-race:1"`),
+			Result:  json.RawMessage(`{"host_id":"node-hb-race","connection_id":"c1","capabilities":["local_fs"],"status":"registered","connected_at":"2026-12-16T00:00:00.000Z","lease_epoch":1,"node_kind":"headless_node","transport":"direct"}`),
+		})
+		return res, nil
+	case <-t.recvGate:
+		return nil, &BridgeCloseError{Code: constants.WSCloseDeviceRevoked, Reason: "revoked during heartbeat race"}
+	}
+}
+
+func (t *hbRaceTransport) Close(_ int, _ string) error {
+	t.mu.Lock()
+	t.connected = false
+	t.mu.Unlock()
+	return nil
+}
+
+func TestNodeAgent_HeartbeatFailureRacePreservesFatal4401(t *testing.T) {
+	t.Parallel()
+
+	agent := NewNodeAgent(NodeAgentOptions{
+		Config: NodeConfig{
+			Version:           1,
+			Endpoint:          "http://127.0.0.1:18765",
+			DeviceID:          "dev_race",
+			DeviceToken:       "tok_race",
+			HostID:            "node-hb-race",
+			DisplayName:       "node-hb-race",
+			ServerID:          "srv_1",
+			ServerPublicKey:   "pub",
+			ServerFingerprint: "fp",
+			Capabilities:      []Capability{CapabilityLocalFS},
+			Transport:         TransportDirect,
+		},
+		HeartbeatInterval: time.Millisecond,
+		SleepFn:           func(_ context.Context, _ time.Duration) error { return nil },
+		TransportFactory: func(_ NodeConfig) (BridgeTransport, error) {
+			return &hbRaceTransport{
+				regDone:      make(chan struct{}, 1),
+				recvGate:     make(chan struct{}),
+				failHeartbet: true,
+			}, nil
+		},
+	})
+
+	exitCode, err := agent.Run(context.Background())
+	if err == nil || exitCode != 44 || !agent.IsRevoked() || agent.ConnectAttempts() != 1 {
+		t.Fatalf("expected fatal 4401 preserved over heartbeat failure (code=44, attempts=1), got code=%d revoked=%v attempts=%d err=%v",
+			exitCode, agent.IsRevoked(), agent.ConnectAttempts(), err)
 	}
 }

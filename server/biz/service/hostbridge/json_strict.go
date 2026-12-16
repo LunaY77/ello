@@ -10,13 +10,15 @@ import (
 	"strings"
 )
 
+var rawMessageType = reflect.TypeOf(json.RawMessage(nil))
+
 // decodeStrictObject strictly decodes raw JSON into dst (a pointer to a struct),
 // enforcing:
 //  1. non-empty JSON object (rejecting JSON null, arrays, and primitives);
-//  2. exact case-sensitive top-level key membership (preventing case-variant
-//     bypass against encoding/json's default case-insensitive matching);
-//  3. unknown field rejection;
-//  4. no trailing JSON tokens.
+//  2. exact case-sensitive key membership across top-level, nested structs, and
+//     slice-of-struct elements;
+//  3. rejection of explicit JSON null on non-pointer fields;
+//  4. unknown field rejection and no trailing JSON tokens.
 func decodeStrictObject(raw []byte, dst any) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -49,8 +51,8 @@ func decodeStrictObject(raw []byte, dst any) error {
 	return nil
 }
 
-// checkNestedStrictObjects validates nested struct fields (such as ExecArgs and
-// LeaseMetadata) so JSON null or case-variant keys cannot bypass strict checks.
+// checkNestedStrictObjects validates nested struct, slice, map, and non-pointer
+// fields so JSON null or case-variant keys cannot bypass strict decoding.
 func checkNestedStrictObjects(keys map[string]json.RawMessage, dst any) error {
 	t := derefStructType(dst)
 	if t == nil {
@@ -78,11 +80,8 @@ func validateNestedStructField(f reflect.StructField, keys map[string]json.RawMe
 	if isPtr {
 		ft = ft.Elem()
 	}
-	if ft == reflect.TypeOf(json.RawMessage(nil)) {
+	if ft == rawMessageType {
 		return rejectForbiddenKeyInRawJSON(rawVal)
-	}
-	if ft.Kind() != reflect.Struct {
-		return nil
 	}
 	trimmed := bytes.TrimSpace(rawVal)
 	if bytes.Equal(trimmed, []byte("null")) {
@@ -91,9 +90,79 @@ func validateNestedStructField(f reflect.StructField, keys map[string]json.RawMe
 		}
 		return nil
 	}
-	nestedDst := reflect.New(ft).Interface()
-	if err := decodeStrictObject(trimmed, nestedDst); err != nil {
-		return fmt.Errorf("field %q: %w", name, err)
+
+	switch ft.Kind() {
+	case reflect.Struct:
+		nestedDst := reflect.New(ft).Interface()
+		if err := decodeStrictObject(trimmed, nestedDst); err != nil {
+			return fmt.Errorf("field %q: %w", name, err)
+		}
+	case reflect.Slice:
+		return validateStrictSliceField(name, ft.Elem(), trimmed)
+	case reflect.Map:
+		return validateStrictMapField(name, ft.Elem(), trimmed)
+	}
+	return nil
+}
+
+func validateStrictSliceField(name string, elemType reflect.Type, trimmed []byte) error {
+	var elems []json.RawMessage
+	if err := json.Unmarshal(trimmed, &elems); err != nil {
+		return fmt.Errorf("field %q must be a JSON array", name)
+	}
+	isElemPtr := elemType.Kind() == reflect.Pointer
+	baseElem := elemType
+	if isElemPtr {
+		baseElem = elemType.Elem()
+	}
+	for i, rawElem := range elems {
+		elemTrim := bytes.TrimSpace(rawElem)
+		if bytes.Equal(elemTrim, []byte("null")) {
+			if !isElemPtr {
+				return fmt.Errorf("field %q[%d] must not be null", name, i)
+			}
+			continue
+		}
+		if baseElem == rawMessageType {
+			if err := rejectForbiddenKeyInRawJSON(elemTrim); err != nil {
+				return fmt.Errorf("field %q[%d]: %w", name, i, err)
+			}
+			continue
+		}
+		if baseElem.Kind() == reflect.Struct {
+			nestedDst := reflect.New(baseElem).Interface()
+			if err := decodeStrictObject(elemTrim, nestedDst); err != nil {
+				return fmt.Errorf("field %q[%d]: %w", name, i, err)
+			}
+		}
+	}
+	return nil
+}
+
+func validateStrictMapField(name string, valType reflect.Type, trimmed []byte) error {
+	var entries map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &entries); err != nil || entries == nil {
+		return fmt.Errorf("field %q must be a JSON object", name)
+	}
+	isValPtr := valType.Kind() == reflect.Pointer
+	baseVal := valType
+	if isValPtr {
+		baseVal = valType.Elem()
+	}
+	for k, rawVal := range entries {
+		valTrim := bytes.TrimSpace(rawVal)
+		if bytes.Equal(valTrim, []byte("null")) {
+			if !isValPtr {
+				return fmt.Errorf("field %q.%s must not be null", name, k)
+			}
+			continue
+		}
+		if baseVal.Kind() == reflect.Struct {
+			nestedDst := reflect.New(baseVal).Interface()
+			if err := decodeStrictObject(valTrim, nestedDst); err != nil {
+				return fmt.Errorf("field %q.%s: %w", name, k, err)
+			}
+		}
 	}
 	return nil
 }
@@ -131,19 +200,32 @@ func derefStructType(v any) reflect.Type {
 
 func rejectForbiddenKeyInRawJSON(raw json.RawMessage) error {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
+	if len(trimmed) == 0 {
 		return nil
 	}
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(trimmed, &obj); err != nil {
-		return nil
-	}
-	for k, v := range obj {
-		if strings.EqualFold(k, "browser_page_id") {
-			return errors.New("use 'browser_tab_id' instead of forbidden 'browser_page_id'")
+	switch trimmed[0] {
+	case '{':
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &obj); err != nil {
+			return nil
 		}
-		if err := rejectForbiddenKeyInRawJSON(v); err != nil {
-			return err
+		for k, v := range obj {
+			if strings.EqualFold(k, "browser_page_id") {
+				return errors.New("use 'browser_tab_id' instead of forbidden 'browser_page_id'")
+			}
+			if err := rejectForbiddenKeyInRawJSON(v); err != nil {
+				return err
+			}
+		}
+	case '[':
+		var arr []json.RawMessage
+		if err := json.Unmarshal(trimmed, &arr); err != nil {
+			return nil
+		}
+		for _, elem := range arr {
+			if err := rejectForbiddenKeyInRawJSON(elem); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -158,10 +240,5 @@ func validateOptionalMetadataObject(raw json.RawMessage) error {
 	if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil {
 		return errors.New("metadata must be a JSON object")
 	}
-	for k := range obj {
-		if strings.EqualFold(k, "browser_page_id") {
-			return errors.New("use 'browser_tab_id' instead of forbidden 'browser_page_id'")
-		}
-	}
-	return nil
+	return rejectForbiddenKeyInRawJSON(trimmed)
 }

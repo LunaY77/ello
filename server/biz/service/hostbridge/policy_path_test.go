@@ -147,6 +147,61 @@ func TestValidateExecPolicy_BidirectionalAllowlistAndFlagBlocks(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name: "local_git rejects uppercase --GIT-DIR=",
+			params: ExecStartParams{
+				CallID:         "c13",
+				IdempotencyKey: "k13",
+				Capability:     CapabilityLocalGit,
+				Action:         "status",
+				Args:           ExecArgs{ExtraArgs: []string{"--GIT-DIR=/tmp"}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "local_git rejects mixed-case --Exec-Path=",
+			params: ExecStartParams{
+				CallID:         "c14",
+				IdempotencyKey: "k14",
+				Capability:     CapabilityLocalGit,
+				Action:         "status",
+				Args:           ExecArgs{ExtraArgs: []string{"--Exec-Path=/evil"}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "local_git rejects mixed-case --Config-Env=",
+			params: ExecStartParams{
+				CallID:         "c15",
+				IdempotencyKey: "k15",
+				Capability:     CapabilityLocalGit,
+				Action:         "diff",
+				Args:           ExecArgs{ExtraArgs: []string{"--Config-Env=core.sshCommand=EVIL"}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "local_git rejects mixed-case --Ext-Diff",
+			params: ExecStartParams{
+				CallID:         "c16",
+				IdempotencyKey: "k16",
+				Capability:     CapabilityLocalGit,
+				Action:         "diff",
+				Args:           ExecArgs{ExtraArgs: []string{"--Ext-Diff"}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "local_git rejects mixed-case --Work-Tree=",
+			params: ExecStartParams{
+				CallID:         "c17",
+				IdempotencyKey: "k17",
+				Capability:     CapabilityLocalGit,
+				Action:         "status",
+				Args:           ExecArgs{ExtraArgs: []string{"--Work-Tree=/"}},
+			},
+			wantErr: true,
+		},
+		{
 			name: "docker_ops allowed ps",
 			params: ExecStartParams{
 				CallID:         "d1",
@@ -197,6 +252,28 @@ func TestValidateExecPolicy_BidirectionalAllowlistAndFlagBlocks(t *testing.T) {
 				Capability:     CapabilityDockerOps,
 				Action:         "ps",
 				Args:           ExecArgs{ExtraArgs: []string{"--context", "remote-prod"}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "docker_ops rejects uppercase --HOST=",
+			params: ExecStartParams{
+				CallID:         "d6",
+				IdempotencyKey: "dk6",
+				Capability:     CapabilityDockerOps,
+				Action:         "ps",
+				Args:           ExecArgs{ExtraArgs: []string{"--HOST=tcp://evil:2375"}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "docker_ops rejects mixed-case --Context=",
+			params: ExecStartParams{
+				CallID:         "d7",
+				IdempotencyKey: "dk7",
+				Capability:     CapabilityDockerOps,
+				Action:         "ps",
+				Args:           ExecArgs{ExtraArgs: []string{"--Context=evil"}},
 			},
 			wantErr: true,
 		},
@@ -304,7 +381,9 @@ func TestStrictJSONDecode_RejectsNullCaseVariantsAndUnknownFields(t *testing.T) 
 		`{"host_id":"node-1","capabilities":["local_fs"],"extra_unknown":1}`,
 		`{"host_id":"node-1","capabilities":["local_fs"]}{"trailing":1}`,
 		`{"host_id":"node-1","capabilities":["local_fs"],"lease":null}`,
+		`{"host_id":"node-1","capabilities":["local_fs"],"platform":null}`,
 		`{"host_id":"node-1","capabilities":["local_fs"],"lease":{"metadata":{"browser_page_id":"p1"}}}`,
+		`{"host_id":"node-1","capabilities":["local_fs"],"lease":{"metadata":{"tabs":[{"browser_page_id":"p1"}]}}}`,
 	}
 	for _, raw := range badPayloads {
 		var p RegisterParams
@@ -313,12 +392,43 @@ func TestStrictJSONDecode_RejectsNullCaseVariantsAndUnknownFields(t *testing.T) 
 		}
 	}
 
-	var execParams ExecStartParams
-	if err := decodeStrictObject([]byte(`{"call_id":"c1","idempotency_key":"k1","capability":"local_git","action":"status","args":{"ARGV":["git","push"]}}`), &execParams); err == nil {
-		t.Fatal("expected nested case-variant ARGV to be rejected")
+	badExecPayloads := []string{
+		`{"call_id":"c1","idempotency_key":"k1","capability":"local_git","action":"status","args":{"ARGV":["git","push"]}}`,
+		`{"call_id":"c1","idempotency_key":"k1","capability":"local_git","action":"status","args":null}`,
+		`{"call_id":"c1","idempotency_key":"k1","capability":"local_git","action":"status","args":{"extra_args":null}}`,
+		`{"call_id":"c1","idempotency_key":"k1","capability":"local_git","action":"status","args":{"argv":["git",null]}}`,
+		`{"call_id":"c1","idempotency_key":"k1","capability":"local_git","action":"status","args":{},"env_overrides":null}`,
+		`{"call_id":"c1","idempotency_key":"k1","capability":"local_git","action":"status","args":{},"env_overrides":{"FOO":null}}`,
+		`{"call_id":"c1","idempotency_key":"k1","capability":"local_git","action":"status","args":{},"timeout_sec":null}`,
 	}
-	if err := decodeStrictObject([]byte(`{"call_id":"c1","idempotency_key":"k1","capability":"local_git","action":"status","args":null}`), &execParams); err == nil {
-		t.Fatal("expected null nested args struct to be rejected")
+	for _, raw := range badExecPayloads {
+		var execParams ExecStartParams
+		if err := decodeStrictObject([]byte(raw), &execParams); err == nil {
+			t.Fatalf("expected ExecStartParams decodeStrictObject to reject %s", raw)
+		}
+	}
+
+	badFinishPayloads := []string{
+		`{"call_id":"c1","lease_epoch":1,"status":"ok","artifacts":[null]}`,
+		`{"call_id":"c1","lease_epoch":1,"status":"ok","artifacts":[{"NAME":"a.bin","artifact_id":"hart_1","size_bytes":1}]}`,
+	}
+	for _, raw := range badFinishPayloads {
+		var finishParams ExecFinishParams
+		if err := decodeStrictObject([]byte(raw), &finishParams); err == nil {
+			t.Fatalf("expected ExecFinishParams decodeStrictObject to reject %s", raw)
+		}
+	}
+
+	badFramePayloads := []string{
+		`{"JSONRPC":"2.0","METHOD":"host.register","PARAMS":{}}`,
+		`{"jsonrpc":"2.0","Method":"host.register","params":{}}`,
+		`{"jsonrpc":"2.0","method":"browser.event","params":{"event":"tab","payload":[{"browser_page_id":"p1"}]}}`,
+	}
+	for _, raw := range badFramePayloads {
+		var frame RPCFrame
+		if err := decodeStrictObject([]byte(raw), &frame); err == nil {
+			t.Fatalf("expected RPCFrame decodeStrictObject to reject %s", raw)
+		}
 	}
 }
 
@@ -360,6 +470,13 @@ func TestValidateSafeHostIDAndPathSyntax(t *testing.T) {
 		`\\.\PhysicalDrive0`,
 		`//?/C:/secret`,
 		`//./pipe/test`,
+		`/\127.0.0.1\c$\Windows\win.ini`,
+		`\/127.0.0.1/share/file.txt`,
+		`/\.\PhysicalDrive0`,
+		`\/.\pipe\evil`,
+		`\??\UNC\127.0.0.1\c$`,
+		`\??\PIPE\evil`,
+		` /\127.0.0.1\c$`,
 		`\\server\share\file.txt`,
 		`//server/share/file.txt`,
 		`C:relative.txt`,

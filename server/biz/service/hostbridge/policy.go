@@ -214,9 +214,11 @@ func matchForbiddenFlag(arg string, forbidden []string) (string, bool) {
 	if trimmed == "" {
 		return "", false
 	}
+	lower := strings.ToLower(trimmed)
 	for _, flag := range forbidden {
 		if strings.HasPrefix(flag, "--") {
-			if trimmed == flag || strings.HasPrefix(trimmed, flag+"=") {
+			lowerFlag := strings.ToLower(flag)
+			if lower == lowerFlag || strings.HasPrefix(lower, lowerFlag+"=") {
 				return flag, true
 			}
 			continue

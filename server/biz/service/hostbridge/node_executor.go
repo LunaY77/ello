@@ -207,27 +207,27 @@ func (e *NodeExecutor) handleIdempotentReentryLocked(
 		p := *existing.pidGroup
 		pidGroup = &p
 	}
-	if params.CallID != existing.callID {
-		if finished {
-			replay := ExecFinishParams{
-				CallID:     params.CallID,
-				LeaseEpoch: leaseEpoch,
-				Status:     existing.finalStatus,
-				ExitCode:   existing.exitCode,
-				Result:     existing.finalResult,
-				Artifacts:  existing.artifacts,
-				DurationMs: existing.durationMs,
-			}
-			existing.mu.Unlock()
-			if emitFinish != nil {
-				gopool.CtxGo(context.WithoutCancel(ctx), func() {
-					_ = emitFinish(context.WithoutCancel(ctx), replay)
-				})
-			}
-			return ExecStartResult{Accepted: true, PIDGroup: pidGroup, Deduplicated: true}
+	if finished {
+		replay := ExecFinishParams{
+			CallID:     params.CallID,
+			LeaseEpoch: leaseEpoch,
+			Status:     existing.finalStatus,
+			ExitCode:   existing.exitCode,
+			Result:     existing.finalResult,
+			Artifacts:  existing.artifacts,
+			DurationMs: existing.durationMs,
 		}
-		// Record alias call_id while the primary job is still running so finish
-		// is replayed to every deduplicated caller upon completion.
+		existing.mu.Unlock()
+		if emitFinish != nil {
+			gopool.CtxGo(context.WithoutCancel(ctx), func() {
+				_ = emitFinish(context.WithoutCancel(ctx), replay)
+			})
+		}
+		return ExecStartResult{Accepted: true, PIDGroup: pidGroup, Deduplicated: true}
+	}
+	if params.CallID != existing.callID || leaseEpoch != existing.leaseEpoch {
+		// Record alias call_id (or reconnected lease_epoch retry) while the
+		// primary job is still running so finish is replayed upon completion.
 		existing.aliases = append(existing.aliases, aliasFinishTarget{
 			callID:     params.CallID,
 			leaseEpoch: leaseEpoch,

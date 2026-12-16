@@ -282,7 +282,11 @@ func (a *NodeAgent) driveConnectedSession(ctx context.Context, transport BridgeT
 	case sessionErr = <-hbErrCh:
 		cancelSession()
 		_ = transport.Close(constants.WSCloseNormal, "heartbeat_failed")
-		drainErrChan(readErrCh)
+		readErr := <-readErrCh
+		if closeErr := extractFatalOrCloseErr(sessionErr, readErr); closeErr != nil {
+			return true, closeErr
+		}
+		return true, toBridgeCloseError(sessionErr)
 	case <-ctx.Done():
 		a.sendUnregisterBestEffort(ctx, transport)
 		cancelSession()

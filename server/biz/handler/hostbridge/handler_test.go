@@ -30,13 +30,17 @@ import (
 )
 
 type stubTokenVerifier struct {
-	mu     sync.Mutex
-	tokens map[string]*mw.Principal
+	mu          sync.Mutex
+	tokens      map[string]*mw.Principal
+	tokenErrors map[string]error
 }
 
 func (v *stubTokenVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*mw.Principal, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if err, hasErr := v.tokenErrors[rawToken]; hasErr {
+		return nil, err
+	}
 	p, ok := v.tokens[rawToken]
 	if !ok {
 		return nil, errno.Unauthorized
@@ -185,6 +189,9 @@ func TestHertzHostBridge_EndToEndNodeExecArtifactsAndRevocation(t *testing.T) {
 			"tok-node-1": {Kind: "device", DeviceID: "dev_node_1", Role: mw.RoleExecutionNode, HostID: "node-e2e-1"},
 			"tok-node-2": {Kind: "device", DeviceID: "dev_node_2", Role: mw.RoleExecutionNode, HostID: "node-e2e-2"},
 		},
+		tokenErrors: map[string]error{
+			"tok-forbidden": errno.Forbidden,
+		},
 	}
 
 	bridge := svc.NewBridge(svc.DefaultConfig(), svc.WithArtifactsRoot(artRoot))
@@ -234,11 +241,42 @@ func TestHertzHostBridge_EndToEndNodeExecArtifactsAndRevocation(t *testing.T) {
 		t.Fatalf("expected lease_epoch 1, got %d", info.LeaseEpoch)
 	}
 
-	// 1. GET /v1/hosts lists node-e2e-1.
+	// 1. GET /v1/hosts role isolation: unauth->401, execution_node->403, local_admin->200, ui_client->200.
 	httpClient := &http.Client{
 		Timeout:   5 * time.Second,
 		Transport: &http.Transport{DisableKeepAlives: true},
 	}
+	respUnauth, err := httpClient.Get(baseURL + "/v1/hosts")
+	if err != nil {
+		t.Fatalf("GET /v1/hosts unauth: %v", err)
+	}
+	_ = respUnauth.Body.Close()
+	if respUnauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated GET /v1/hosts, got %d", respUnauth.StatusCode)
+	}
+
+	reqNodeHosts, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, baseURL+"/v1/hosts", nil)
+	reqNodeHosts.Header.Set("Authorization", "Bearer tok-node-1")
+	respNodeHosts, err := httpClient.Do(reqNodeHosts)
+	if err != nil {
+		t.Fatalf("GET /v1/hosts as execution_node: %v", err)
+	}
+	_ = respNodeHosts.Body.Close()
+	if respNodeHosts.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for execution_node GET /v1/hosts, got %d", respNodeHosts.StatusCode)
+	}
+
+	reqUIHosts, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, baseURL+"/v1/hosts", nil)
+	reqUIHosts.Header.Set("Authorization", "Bearer tok-ui")
+	respUIHosts, err := httpClient.Do(reqUIHosts)
+	if err != nil {
+		t.Fatalf("GET /v1/hosts as ui_client: %v", err)
+	}
+	_ = respUIHosts.Body.Close()
+	if respUIHosts.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for ui_client GET /v1/hosts, got %d", respUIHosts.StatusCode)
+	}
+
 	reqHosts, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, baseURL+"/v1/hosts", nil)
 	reqHosts.Header.Set("Authorization", "Bearer tok-admin")
 	respHosts, err := httpClient.Do(reqHosts)
@@ -317,6 +355,28 @@ func TestHertzHostBridge_EndToEndNodeExecArtifactsAndRevocation(t *testing.T) {
 	uiCode, uiErr := uiAgent.Run(context.Background())
 	if uiErr == nil || uiCode != 43 || uiAgent.ConnectAttempts() != 1 {
 		t.Fatalf("expected WS 4403 immediate stop (code=43, attempts=1), got code=%d attempts=%d err=%v", uiCode, uiAgent.ConnectAttempts(), uiErr)
+	}
+
+	// 6. Verifier returning errno.Forbidden maps to WS 4403 (not 4401) and stops immediately (exit 43).
+	forbAgent := svc.NewNodeAgent(svc.NodeAgentOptions{
+		Config: svc.NodeConfig{
+			Version:           1,
+			Endpoint:          baseURL,
+			DeviceID:          "dev_forb",
+			DeviceToken:       "tok-forbidden",
+			HostID:            "node-forb",
+			DisplayName:       "Forbidden Node",
+			ServerID:          "srv_e2e",
+			ServerPublicKey:   "pub",
+			ServerFingerprint: "fp",
+			Capabilities:      svc.DefaultNodeCapabilities(),
+			Transport:         svc.TransportDirect,
+		},
+	})
+	forbCode, forbErr := forbAgent.Run(context.Background())
+	if forbErr == nil || forbCode != 43 || forbAgent.FatalCloseCode() != 4403 || forbAgent.ConnectAttempts() != 1 {
+		t.Fatalf("expected errno.Forbidden -> WS 4403 immediate stop, got code=%d close=%d attempts=%d err=%v",
+			forbCode, forbAgent.FatalCloseCode(), forbAgent.ConnectAttempts(), forbErr)
 	}
 }
 

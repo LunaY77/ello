@@ -48,19 +48,21 @@ func ValidateSafeHostID(hostID string) (string, error) {
 }
 
 // ValidatePathSyntax rejects empty paths, NUL bytes, Windows extended device
-// prefixes (\\?\, \\.\, //?/, //./), UNC shares, Windows drive-relative paths,
-// NTFS Alternate Data Streams, trailing dots/spaces, and reserved device names.
+// prefixes (\\?\, \\.\, //?/, //./, \??\, mixed-slash variants), UNC shares,
+// Windows drive-relative paths, NTFS Alternate Data Streams, trailing
+// dots/spaces, and reserved device names.
 func ValidatePathSyntax(raw string) error {
-	if strings.TrimSpace(raw) == "" || strings.ContainsRune(raw, '\x00') {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsRune(raw, '\x00') {
 		return errno.InvalidPath.WithMessage("Path must be a non-empty string without NUL bytes.")
 	}
-	if hasExtendedPrefix(raw) {
+	if hasExtendedPrefix(raw) || hasExtendedPrefix(trimmed) {
 		return errno.InvalidPath.WithMessage("Extended device prefix path is forbidden.")
 	}
-	if isUNCPath(raw) {
+	if isUNCPath(raw) || isUNCPath(trimmed) {
 		return errno.InvalidPath.WithMessage("UNC network path is forbidden.")
 	}
-	if isDriveRelativePath(raw) {
+	if isDriveRelativePath(raw) || isDriveRelativePath(trimmed) {
 		return errno.InvalidPath.WithMessage("Windows drive-relative path is forbidden.")
 	}
 	remainder := stripOptionalDrivePrefix(raw)
@@ -161,15 +163,20 @@ func ValidateFSPath(rawPath, workspaceRoot string) (string, error) {
 }
 
 func hasExtendedPrefix(raw string) bool {
-	if len(raw) < 4 {
+	slashed := strings.ReplaceAll(raw, `\`, "/")
+	if strings.HasPrefix(slashed, "/??/") {
+		return true
+	}
+	if len(slashed) < 4 {
 		return false
 	}
-	p := raw[:4]
-	return p == `\\?\` || p == `\\.\` || p == `//?/` || p == `//./`
+	p := slashed[:4]
+	return p == "//?/" || p == "//./"
 }
 
 func isUNCPath(raw string) bool {
-	return strings.HasPrefix(raw, `\\`) || strings.HasPrefix(raw, `//`)
+	slashed := strings.ReplaceAll(raw, `\`, "/")
+	return strings.HasPrefix(slashed, "//")
 }
 
 func isASCIIAlpha(b byte) bool {

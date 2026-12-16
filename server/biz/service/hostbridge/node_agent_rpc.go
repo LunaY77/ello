@@ -21,7 +21,7 @@ func (a *NodeAgent) readTransportLoop(ctx context.Context, transport BridgeTrans
 
 func (a *NodeAgent) handleInboundFrame(ctx context.Context, transport BridgeTransport, raw []byte) {
 	var frame RPCFrame
-	if err := json.Unmarshal(raw, &frame); err != nil {
+	if err := decodeStrictObject(raw, &frame); err != nil {
 		return
 	}
 	if frame.Type == "ping" {

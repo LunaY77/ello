@@ -2,6 +2,7 @@ package hostbridge
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/mw"
 	svc "github.com/LunaY77/ello/server/biz/service/hostbridge"
 	"github.com/LunaY77/ello/server/pkg/constants"
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 const hostBridgeMaxFrameBytes int64 = 2 * 1024 * 1024
@@ -80,6 +82,9 @@ func (h *Handler) authenticateWS(ctx context.Context, r *http.Request) (*mw.Prin
 	}
 
 	if err != nil || principal == nil {
+		if errors.Is(err, errno.Forbidden) {
+			return nil, constants.WSCloseForbidden, "Forbidden"
+		}
 		return nil, constants.WSCloseDeviceRevoked, "Unauthorized"
 	}
 	if !principal.CanConnectHostBridge() {

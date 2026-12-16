@@ -80,20 +80,34 @@ func (h *Handler) RegisterRoutes(r route.IRouter, extraMW ...app.HandlerFunc) {
 		httpChain = append(httpChain, mw.Auth(h.verifier, opts...))
 	}
 
-	r.GET("/v1/hosts", append(append([]app.HandlerFunc(nil), httpChain...), h.ListHosts)...)
+	hostsChain := make([]app.HandlerFunc, 0, len(httpChain)+2)
+	hostsChain = append(hostsChain, httpChain...)
+	hostsChain = append(hostsChain, mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient), h.ListHosts)
+
+	r.GET("/v1/hosts", hostsChain...)
 	r.POST(ArtifactUploadRoutePath, append(append([]app.HandlerFunc(nil), httpChain...), h.UploadArtifact)...)
 	r.GET("/v1/hosts/bridge", append(append([]app.HandlerFunc(nil), extraMW...), h.WSBridgeHandler())...)
 }
 
 // ListHosts handles GET /v1/hosts, pruning stale hosts before returning the
-// currently online host snapshots.
-func (h *Handler) ListHosts(_ context.Context, c *app.RequestContext) {
+// currently online host snapshots. Only control-plane callers (local_admin and
+// ui_client) are permitted; execution nodes are rejected with 403.
+func (h *Handler) ListHosts(ctx context.Context, c *app.RequestContext) {
 	if h.bridge == nil {
 		pack.Error(c, errno.ServiceUnavailable.WithMessage("HostBridge service is not configured."))
 		return
 	}
 	if h.isDraining() {
 		pack.Error(c, errno.ServerDraining)
+		return
+	}
+	principal, ok := resolvePrincipal(ctx, c)
+	if !ok {
+		pack.Error(c, errno.MissingAuth)
+		return
+	}
+	if !principal.CanManageControlPlane() {
+		pack.Error(c, errno.Forbidden.WithMessage("Caller role is not permitted to list hosts."))
 		return
 	}
 	h.bridge.PruneStaleHosts()
