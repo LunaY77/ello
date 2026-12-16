@@ -8,9 +8,8 @@ import (
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/cloudwego/hertz/pkg/route"
 
-	"github.com/LunaY77/ello/server/biz/mw"
+	automodel "github.com/LunaY77/ello/server/biz/model/public/automation"
 	"github.com/LunaY77/ello/server/biz/pack"
 	svc "github.com/LunaY77/ello/server/biz/service/automation"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -18,66 +17,27 @@ import (
 
 // Config configures the automation Hertz Handler via explicit dependency injection.
 type Config struct {
-	Browser      *svc.BrowserService
-	Computer     *svc.ComputerService
-	Verifier     mw.TokenVerifier
-	DrainChecker mw.DrainChecker
+	Browser  *svc.BrowserService
+	Computer *svc.ComputerService
 }
 
 // Handler wires the 14 public browser routes and 1 internal agent-bridge
 // browser route to the automation domain services.
 type Handler struct {
-	browser      *svc.BrowserService
-	computer     *svc.ComputerService
-	verifier     mw.TokenVerifier
-	drainChecker mw.DrainChecker
+	browser  *svc.BrowserService
+	computer *svc.ComputerService
 }
 
 // NewHandler constructs a thin automation Hertz Handler.
 func NewHandler(cfg Config) *Handler {
 	return &Handler{
-		browser:      cfg.Browser,
-		computer:     cfg.Computer,
-		verifier:     cfg.Verifier,
-		drainChecker: cfg.DrainChecker,
+		browser:  cfg.Browser,
+		computer: cfg.Computer,
 	}
 }
 
-// RegisterRoutes mounts all 14 public /v1/browser/* routes onto r with
-// authentication (when Verifier is configured) and strict role enforcement
-// allowing only local_admin and ui_client principals.
-func (h *Handler) RegisterRoutes(r route.IRouter, extraMW ...app.HandlerFunc) {
-	chain := make([]app.HandlerFunc, 0, len(extraMW)+3)
-	chain = append(chain, extraMW...)
-	if h.verifier != nil {
-		var opts []mw.AuthOption
-		if h.drainChecker != nil {
-			opts = append(opts, mw.WithDrainChecker(h.drainChecker))
-		}
-		chain = append(chain, mw.Auth(h.verifier, opts...))
-	}
-	chain = append(chain, mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient), rejectForbiddenBrowserPageIDMW)
-
-	g := r.Group("/v1/browser", chain...)
-	g.GET("/profiles", h.ListProfiles)
-	g.POST("/profiles", h.CreateProfile)
-	g.GET("/profiles/:profile_id", h.GetProfile)
-	g.DELETE("/profiles/:profile_id", h.DeleteProfile)
-
-	g.GET("/tabs", h.ListTabs)
-	g.POST("/tabs", h.CreateTab)
-	g.GET("/tabs/:browser_tab_id", h.GetTab)
-	g.PATCH("/tabs/:browser_tab_id", h.PatchTab)
-	g.DELETE("/tabs/:browser_tab_id", h.DeleteTab)
-	g.POST("/tabs/:browser_tab_id/action", h.ExecuteTabAction)
-	g.POST("/tabs/:browser_tab_id/batch", h.ExecuteTabBatch)
-	g.GET("/tabs/:browser_tab_id/snapshot", h.GetTabSnapshot)
-	g.POST("/tabs/:browser_tab_id/handoff/takeover", h.TakeoverTabHandoff)
-	g.POST("/tabs/:browser_tab_id/handoff/resume", h.ResumeTabHandoff)
-}
-
-// ListProfiles handles GET /v1/browser/profiles.
-func (h *Handler) ListProfiles(ctx context.Context, c *app.RequestContext) {
+// ListBrowserProfiles handles GET /v1/browser/profiles.
+func (h *Handler) ListBrowserProfiles(ctx context.Context, c *app.RequestContext) {
 	if !h.ensureBrowser(c) {
 		return
 	}
@@ -85,7 +45,7 @@ func (h *Handler) ListProfiles(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	var req svc.ListProfilesRequest
+	var req automodel.ListBrowserProfilesRequest
 	if err := pack.Bind(c, &req); err != nil {
 		pack.Error(c, err)
 		return
@@ -103,12 +63,12 @@ func (h *Handler) ListProfiles(ctx context.Context, c *app.RequestContext) {
 	pack.OK(c, svc.BrowserProfileListResponse{Items: items})
 }
 
-// CreateProfile handles POST /v1/browser/profiles.
-func (h *Handler) CreateProfile(ctx context.Context, c *app.RequestContext) {
+// CreateBrowserProfile handles POST /v1/browser/profiles.
+func (h *Handler) CreateBrowserProfile(ctx context.Context, c *app.RequestContext) {
 	if !h.ensureBrowser(c) {
 		return
 	}
-	var req svc.CreateProfileRequest
+	var req automodel.CreateBrowserProfileRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		pack.Error(c, err)
@@ -118,7 +78,13 @@ func (h *Handler) CreateProfile(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	view, err := h.browser.CreateProfile(ctx, svc.CreateProfileInput(req))
+	view, err := h.browser.CreateProfile(ctx, svc.CreateProfileInput{
+		Name:         req.GetName(),
+		ScopeKind:    svc.BrowserProfileScope(req.GetScopeKind()),
+		OwnerID:      req.OwnerId,
+		PartitionKey: req.PartitionKey,
+		ProfileID:    req.ProfileId,
+	})
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -126,17 +92,17 @@ func (h *Handler) CreateProfile(ctx context.Context, c *app.RequestContext) {
 	pack.Created(c, view)
 }
 
-// GetProfile handles GET /v1/browser/profiles/:profile_id.
-func (h *Handler) GetProfile(ctx context.Context, c *app.RequestContext) {
+// GetBrowserProfile handles GET /v1/browser/profiles/:profile_id.
+func (h *Handler) GetBrowserProfile(ctx context.Context, c *app.RequestContext) {
 	if !h.ensureBrowser(c) {
 		return
 	}
-	var req svc.ProfilePathRequest
+	var req automodel.GetBrowserProfileRequest
 	if err := pack.Bind(c, &req); err != nil {
 		pack.Error(c, err)
 		return
 	}
-	view, err := h.browser.GetProfile(ctx, req.ProfileID)
+	view, err := h.browser.GetProfile(ctx, req.GetProfileId())
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -144,17 +110,17 @@ func (h *Handler) GetProfile(ctx context.Context, c *app.RequestContext) {
 	pack.OK(c, view)
 }
 
-// DeleteProfile handles DELETE /v1/browser/profiles/:profile_id.
-func (h *Handler) DeleteProfile(ctx context.Context, c *app.RequestContext) {
+// DeleteBrowserProfile handles DELETE /v1/browser/profiles/:profile_id.
+func (h *Handler) DeleteBrowserProfile(ctx context.Context, c *app.RequestContext) {
 	if !h.ensureBrowser(c) {
 		return
 	}
-	var req svc.ProfilePathRequest
+	var req automodel.DeleteBrowserProfileRequest
 	if err := pack.Bind(c, &req); err != nil {
 		pack.Error(c, err)
 		return
 	}
-	if err := h.browser.DeleteProfile(ctx, req.ProfileID); err != nil {
+	if err := h.browser.DeleteProfile(ctx, req.GetProfileId()); err != nil {
 		pack.Error(c, err)
 		return
 	}
@@ -167,26 +133,6 @@ func (h *Handler) ensureBrowser(c *app.RequestContext) bool {
 		return false
 	}
 	return true
-}
-
-func rejectForbiddenBrowserPageIDMW(ctx context.Context, c *app.RequestContext) {
-	var forbiddenErr error
-	c.QueryArgs().VisitAll(func(k, _ []byte) {
-		if forbiddenErr == nil && strings.EqualFold(string(k), "browser_page_id") {
-			forbiddenErr = errno.ValidationError.WithMessage("Use 'browser_tab_id' instead of forbidden 'browser_page_id'.")
-		}
-	})
-	if forbiddenErr != nil {
-		pack.Error(c, forbiddenErr)
-		c.Abort()
-		return
-	}
-	if err := svc.RejectBrowserPageIDJSON(c.Request.Body()); err != nil {
-		pack.Error(c, err)
-		c.Abort()
-		return
-	}
-	c.Next(ctx)
 }
 
 func rejectUnknownQueryKeys(c *app.RequestContext, allowed ...string) error {

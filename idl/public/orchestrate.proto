@@ -1,0 +1,325 @@
+syntax = "proto3";
+
+package ello.public.orchestrate;
+
+import "api/api.proto";
+import "google/api/annotations.proto";
+import "google/protobuf/struct.proto";
+
+option go_package = "public/orchestrate";
+
+// OrchestrateEmptyResponse represents an empty HTTP 204 No Content response.
+message OrchestrateEmptyResponse {}
+
+// SwarmTaskView is the redacted read-only projection of a Swarm task.
+message SwarmTaskView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string swarm_id = 2 [(api.go_tag) = 'json:"swarm_id"'];
+  string coordinator_session_id = 3 [(api.go_tag) = 'json:"coordinator_session_id"'];
+  optional string origin_bot_id = 4;
+  optional string origin_bot_name = 5;
+  string title = 6 [(api.go_tag) = 'json:"title"'];
+  google.protobuf.Struct spec = 7 [(api.go_tag) = 'json:"spec"'];
+  string status = 8 [(api.go_tag) = 'json:"status"'];
+  optional string active_dispatch_id = 9;
+  optional string assigned_bot_id = 10;
+  optional string assigned_bot_name = 11;
+  optional string assigned_session_id = 12;
+  optional string worktree_id = 13;
+  optional string worktree_branch = 14;
+  google.protobuf.Struct result = 15 [(api.go_tag) = 'json:"result,omitempty"'];
+  int64 revision = 16 [(api.go_tag) = 'json:"revision"'];
+  string created_at = 17 [(api.go_tag) = 'json:"created_at"'];
+  string updated_at = 18 [(api.go_tag) = 'json:"updated_at"'];
+}
+
+// ListSwarmTasksRequest queries paginated tasks for a Swarm.
+message ListSwarmTasksRequest {
+  string swarm_id = 1 [(api.path) = "swarm_id"];
+  optional string status = 2 [(api.query) = "status"];
+  string cursor = 3 [(api.query) = "cursor"];
+  optional int32 limit = 4 [(api.query) = "limit"];
+}
+
+// SwarmTaskListResponse returns paginated Swarm tasks.
+message SwarmTaskListResponse {
+  repeated SwarmTaskView items = 1 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 2;
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// BotMessageView is the redacted read-only projection of a persistent Bot mailbox message.
+message BotMessageView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string swarm_id = 2 [(api.go_tag) = 'json:"swarm_id"'];
+  optional string from_session_id = 3;
+  string from_bot_id = 4 [(api.go_tag) = 'json:"from_bot_id"'];
+  optional string to_session_id = 5;
+  string to_bot_id = 6 [(api.go_tag) = 'json:"to_bot_id"'];
+  optional string thread_id = 7;
+  optional string reply_to_msg_id = 8;
+  string kind = 9 [(api.go_tag) = 'json:"kind"'];
+  google.protobuf.Struct payload = 10 [(api.go_tag) = 'json:"payload"'];
+  string status = 11 [(api.go_tag) = 'json:"status"'];
+  optional string dispatch_id = 12;
+  optional string traceparent = 13;
+  optional string tracestate = 14;
+  string created_at = 15 [(api.go_tag) = 'json:"created_at"'];
+  optional string delivered_at = 16;
+  optional string consumed_at = 17;
+}
+
+// ListSwarmMessagesRequest queries paginated messages in a Swarm mailbox.
+message ListSwarmMessagesRequest {
+  string swarm_id = 1 [(api.path) = "swarm_id"];
+  optional string thread_id = 2 [(api.query) = "thread_id"];
+  optional string kind = 3 [(api.query) = "kind"];
+  optional string status = 4 [(api.query) = "status"];
+  string cursor = 5 [(api.query) = "cursor"];
+  optional int32 limit = 6 [(api.query) = "limit"];
+}
+
+// SwarmMessageListResponse returns paginated Swarm mailbox messages.
+message SwarmMessageListResponse {
+  repeated BotMessageView items = 1 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 2;
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// WorkflowView is the immutable read-only projection of a workflow definition.
+message WorkflowView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string name = 2 [(api.go_tag) = 'json:"name"'];
+  string bot_id = 3 [(api.go_tag) = 'json:"bot_id"'];
+  optional string project_id = 4;
+  optional string worktree_id = 5;
+  string trigger_kind = 6 [(api.go_tag) = 'json:"trigger_kind"'];
+  optional string schedule_expr = 7;
+  string timezone = 8 [(api.go_tag) = 'json:"timezone"'];
+  string overlap_policy = 9 [(api.go_tag) = 'json:"overlap_policy"'];
+  optional string precheck_cmd = 10;
+  int64 precheck_timeout_s = 11 [(api.go_tag) = 'json:"precheck_timeout_s"'];
+  string prompt = 12 [(api.go_tag) = 'json:"prompt"'];
+  string delivery_policy = 13 [(api.go_tag) = 'json:"delivery_policy"'];
+  optional string target_connector_id = 14;
+  optional string target_peer_id = 15;
+  bool enabled = 16 [(api.go_tag) = 'json:"enabled"'];
+  optional string next_fire_at = 17;
+  optional string last_run_id = 18;
+  string last_status = 19 [(api.go_tag) = 'json:"last_status"'];
+  int64 revision = 20 [(api.go_tag) = 'json:"revision"'];
+  string created_at = 21 [(api.go_tag) = 'json:"created_at"'];
+  string updated_at = 22 [(api.go_tag) = 'json:"updated_at"'];
+  bool once = 23 [(api.go_tag) = 'json:"once,omitempty"'];
+  optional string deadline_at = 24;
+  optional string work_item_id = 25;
+}
+
+// WorkflowPage returns cursor-paginated workflows.
+message WorkflowPage {
+  repeated WorkflowView items = 1 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 2;
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// WorkflowRunView is the immutable read-only projection of a workflow run.
+message WorkflowRunView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string workflow_id = 2 [(api.go_tag) = 'json:"workflow_id"'];
+  optional string session_id = 3;
+  optional string run_id = 4;
+  string trigger_source = 5 [(api.go_tag) = 'json:"trigger_source"'];
+  string status = 6 [(api.go_tag) = 'json:"status"'];
+  optional int64 precheck_exit = 7;
+  optional string precheck_output = 8;
+  optional string delivery_status = 9;
+  optional int64 duration_ms = 10;
+  optional string error_message = 11;
+  string started_at = 12 [(api.go_tag) = 'json:"started_at"'];
+  optional string ended_at = 13;
+}
+
+// WorkflowRunPage returns cursor-paginated workflow runs.
+message WorkflowRunPage {
+  repeated WorkflowRunView items = 1 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 2;
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// TriggerWorkflowResponse reports an asynchronous workflow trigger outcome.
+message TriggerWorkflowResponse {
+  string workflow_id = 1 [(api.go_tag) = 'json:"workflow_id"'];
+  optional string workflow_run_id = 2;
+  optional string session_id = 3;
+  optional string status = 4;
+  bool accepted = 5 [(api.go_tag) = 'json:"accepted"'];
+  string disposition = 6 [(api.go_tag) = 'json:"disposition"'];
+  optional string active_workflow_run_id = 7;
+}
+
+// TriggerEventResponse summarizes all event workflows matched by an event name.
+message TriggerEventResponse {
+  string event_name = 1 [(api.go_tag) = 'json:"event_name"'];
+  int32 matched_count = 2 [(api.go_tag) = 'json:"matched_count"'];
+  repeated TriggerWorkflowResponse triggered = 3 [(api.go_tag) = 'json:"triggered"'];
+}
+
+// ListWorkflowsRequest queries workflows with optional filters.
+message ListWorkflowsRequest {
+  optional string bot_id = 1 [(api.query) = "bot_id"];
+  bool enabled_only = 2 [(api.query) = "enabled_only"];
+  optional string trigger_kind = 3 [(api.query) = "trigger_kind"];
+  string cursor = 4 [(api.query) = "cursor"];
+  optional int32 limit = 5 [(api.query) = "limit"];
+}
+
+// CreateWorkflowRequest creates a workflow definition via POST /v1/workflows.
+message CreateWorkflowRequest {
+  string name = 1 [(api.body) = "name"];
+  string bot_id = 2 [(api.body) = "bot_id"];
+  optional string project_id = 3 [(api.body) = "project_id"];
+  optional string worktree_id = 4 [(api.body) = "worktree_id"];
+  string trigger_kind = 5 [(api.body) = "trigger_kind"];
+  optional string schedule_expr = 6 [(api.body) = "schedule_expr"];
+  string timezone = 7 [(api.body) = "timezone"];
+  string overlap_policy = 8 [(api.body) = "overlap_policy"];
+  optional string precheck_cmd = 9 [(api.body) = "precheck_cmd"];
+  int64 precheck_timeout_s = 10 [(api.body) = "precheck_timeout_s"];
+  string prompt = 11 [(api.body) = "prompt"];
+  string delivery_policy = 12 [(api.body) = "delivery_policy"];
+  optional string target_connector_id = 13 [(api.body) = "target_connector_id"];
+  optional string target_peer_id = 14 [(api.body) = "target_peer_id"];
+  optional bool enabled = 15 [(api.body) = "enabled"];
+  google.protobuf.Struct event_filter = 16 [(api.body) = "event_filter"];
+  bool once = 17 [(api.body) = "once"];
+  optional string deadline_at = 18 [(api.body) = "deadline_at"];
+  optional string work_item_id = 19 [(api.body) = "work_item_id"];
+}
+
+// GetWorkflowRequest fetches a single workflow definition by ID.
+message GetWorkflowRequest {
+  string wf_id = 1 [(api.path) = "wf_id"];
+}
+
+// UpdateWorkflowRequest updates a workflow under optimistic expected_revision.
+message UpdateWorkflowRequest {
+  string wf_id = 1 [(api.path) = "wf_id"];
+  int64 expected_revision = 2 [(api.body) = "expected_revision"];
+  optional string name = 3 [(api.body) = "name"];
+  optional string project_id = 4 [(api.body) = "project_id"];
+  optional string worktree_id = 5 [(api.body) = "worktree_id"];
+  optional string trigger_kind = 6 [(api.body) = "trigger_kind"];
+  optional string schedule_expr = 7 [(api.body) = "schedule_expr"];
+  optional string timezone = 8 [(api.body) = "timezone"];
+  optional string overlap_policy = 9 [(api.body) = "overlap_policy"];
+  optional string precheck_cmd = 10 [(api.body) = "precheck_cmd"];
+  optional int64 precheck_timeout_s = 11 [(api.body) = "precheck_timeout_s"];
+  optional string prompt = 12 [(api.body) = "prompt"];
+  optional string delivery_policy = 13 [(api.body) = "delivery_policy"];
+  optional string target_connector_id = 14 [(api.body) = "target_connector_id"];
+  optional string target_peer_id = 15 [(api.body) = "target_peer_id"];
+  optional bool enabled = 16 [(api.body) = "enabled"];
+}
+
+// DeleteWorkflowRequest removes a workflow definition by ID.
+message DeleteWorkflowRequest {
+  string wf_id = 1 [(api.path) = "wf_id"];
+}
+
+// RunWorkflowRequest manually triggers a workflow run with optional payload/prompt overrides.
+message RunWorkflowRequest {
+  string wf_id = 1 [(api.path) = "wf_id"];
+  google.protobuf.Struct event_payload = 2 [(api.body) = "event_payload"];
+  optional string override_prompt = 3 [(api.body) = "override_prompt"];
+}
+
+// ListWorkflowRunsRequest lists execution runs for a workflow.
+message ListWorkflowRunsRequest {
+  string wf_id = 1 [(api.path) = "wf_id"];
+  string cursor = 2 [(api.query) = "cursor"];
+  optional int32 limit = 3 [(api.query) = "limit"];
+}
+
+// TriggerEventWorkflowsRequest dispatches a named event to matching event workflows.
+message TriggerEventWorkflowsRequest {
+  string event_name = 1 [(api.path) = "event_name"];
+  google.protobuf.Struct payload = 2 [(api.body) = "payload"];
+}
+
+// OrchestrateService exposes public Swarm read-only endpoints and Workflow
+// control-plane endpoints under /v1/swarms and /v1/workflows.
+service OrchestrateService {
+  rpc ListSwarmTasks(ListSwarmTasksRequest) returns (SwarmTaskListResponse) {
+    option (api.get) = "/v1/swarms/:swarm_id/tasks";
+    option (google.api.http) = {
+      get: "/v1/swarms/{swarm_id}/tasks"
+    };
+  }
+
+  rpc ListSwarmMessages(ListSwarmMessagesRequest) returns (SwarmMessageListResponse) {
+    option (api.get) = "/v1/swarms/:swarm_id/messages";
+    option (google.api.http) = {
+      get: "/v1/swarms/{swarm_id}/messages"
+    };
+  }
+
+  rpc TriggerEventWorkflows(TriggerEventWorkflowsRequest) returns (TriggerEventResponse) {
+    option (api.post) = "/v1/workflows/events/:event_name";
+    option (google.api.http) = {
+      post: "/v1/workflows/events/{event_name}"
+      body: "*"
+    };
+  }
+
+  rpc ListWorkflows(ListWorkflowsRequest) returns (WorkflowPage) {
+    option (api.get) = "/v1/workflows";
+    option (google.api.http) = {
+      get: "/v1/workflows"
+    };
+  }
+
+  rpc CreateWorkflow(CreateWorkflowRequest) returns (WorkflowView) {
+    option (api.post) = "/v1/workflows";
+    option (google.api.http) = {
+      post: "/v1/workflows"
+      body: "*"
+    };
+  }
+
+  rpc GetWorkflow(GetWorkflowRequest) returns (WorkflowView) {
+    option (api.get) = "/v1/workflows/:wf_id";
+    option (google.api.http) = {
+      get: "/v1/workflows/{wf_id}"
+    };
+  }
+
+  rpc UpdateWorkflow(UpdateWorkflowRequest) returns (WorkflowView) {
+    option (api.patch) = "/v1/workflows/:wf_id";
+    option (google.api.http) = {
+      patch: "/v1/workflows/{wf_id}"
+      body: "*"
+    };
+  }
+
+  rpc DeleteWorkflow(DeleteWorkflowRequest) returns (OrchestrateEmptyResponse) {
+    option (api.delete) = "/v1/workflows/:wf_id";
+    option (google.api.http) = {
+      delete: "/v1/workflows/{wf_id}"
+    };
+  }
+
+  rpc RunWorkflow(RunWorkflowRequest) returns (TriggerWorkflowResponse) {
+    option (api.post) = "/v1/workflows/:wf_id/run";
+    option (google.api.http) = {
+      post: "/v1/workflows/{wf_id}/run"
+      body: "*"
+    };
+  }
+
+  rpc ListWorkflowRuns(ListWorkflowRunsRequest) returns (WorkflowRunPage) {
+    option (api.get) = "/v1/workflows/:wf_id/runs";
+    option (google.api.http) = {
+      get: "/v1/workflows/{wf_id}/runs"
+    };
+  }
+}

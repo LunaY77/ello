@@ -6,7 +6,7 @@ import (
 	"context"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/cloudwego/hertz/pkg/app/server"
+	"github.com/cloudwego/hertz/pkg/route"
 )
 
 // ServiceHandler defines the strongly typed Hertz handler contract for AuthControlPlaneService.
@@ -27,14 +27,14 @@ type ServiceHandler interface {
 }
 
 // Register mounts all AuthControlPlaneService routes onto r with optional common middleware.
-func Register(r *server.Hertz, h ServiceHandler, mw ...app.HandlerFunc) {
+func Register(r route.IRouter, h ServiceHandler, mw ...app.HandlerFunc) {
 	RegisterWithMiddleware(r, h, nil, mw...)
 }
 
 // RegisterWithMiddleware mounts all AuthControlPlaneService routes onto r, applying commonMW
 // followed by any per-operation middleware returned by routeMW.
 func RegisterWithMiddleware(
-	r *server.Hertz,
+	r route.IRouter,
 	h ServiceHandler,
 	routeMW func(method string) []app.HandlerFunc,
 	commonMW ...app.HandlerFunc,
@@ -48,17 +48,17 @@ func RegisterWithMiddleware(
 		chain = append(chain, fn)
 		r.Handle(httpMethod, routePath, chain...)
 	}
-	mount("POST", "/v1/pairing/codes", "CreatePairingCode", h.CreatePairingCode)
-	mount("POST", "/v1/pairing/exchange", "ExchangePairingCode", h.ExchangePairingCode)
-	mount("GET", "/v1/bootstrap", "GetBootstrap", h.GetBootstrap)
-	mount("GET", "/v1/health", "GetHealth", h.GetHealth)
-	mount("GET", "/v1/settings", "GetSettings", h.GetSettings)
 	mount("POST", "/v1/auth/stream-ticket", "IssueStreamTicket", h.IssueStreamTicket)
-	mount("GET", "/v1/events/changes", "ListChanges", h.ListChanges)
+	mount("GET", "/v1/bootstrap", "GetBootstrap", h.GetBootstrap)
 	mount("GET", "/v1/devices", "ListDevices", h.ListDevices)
-	mount("PATCH", "/v1/settings", "PatchSettings", h.PatchSettings)
-	mount("PATCH", "/v1/devices/:device_id", "RenameDevice", h.RenameDevice)
 	mount("DELETE", "/v1/devices/:device_id", "RevokeDevice", h.RevokeDevice)
-	mount("DELETE", "/v1/pairing/codes/:pair_id", "RevokePairingCode", h.RevokePairingCode)
+	mount("PATCH", "/v1/devices/:device_id", "RenameDevice", h.RenameDevice)
+	mount("GET", "/v1/events/changes", "ListChanges", h.ListChanges)
 	mount("GET", "/v1/events/stream", "StreamEvents", h.StreamEvents)
+	mount("GET", "/v1/health", "GetHealth", h.GetHealth)
+	mount("POST", "/v1/pairing/codes", "CreatePairingCode", h.CreatePairingCode)
+	mount("DELETE", "/v1/pairing/codes/:pair_id", "RevokePairingCode", h.RevokePairingCode)
+	mount("POST", "/v1/pairing/exchange", "ExchangePairingCode", h.ExchangePairingCode)
+	mount("GET", "/v1/settings", "GetSettings", h.GetSettings)
+	mount("PATCH", "/v1/settings", "PatchSettings", h.PatchSettings)
 }

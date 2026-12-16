@@ -18,12 +18,18 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/mw"
 	"github.com/LunaY77/ello/server/biz/pack"
+	autorouter "github.com/LunaY77/ello/server/biz/router/automation"
 	svc "github.com/LunaY77/ello/server/biz/service/automation"
 	"github.com/LunaY77/ello/server/biz/service/bot"
 	"github.com/LunaY77/ello/server/biz/service/permission"
 	"github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
+)
+
+var (
+	_ autorouter.ServiceHandler         = (*Handler)(nil)
+	_ autorouter.InternalServiceHandler = (*Handler)(nil)
 )
 
 type allowAllPerms struct{}
@@ -174,9 +180,9 @@ func newHertzTestHarness(t *testing.T) *hertzTestHarness {
 	opt.CustomBinder = pack.NewStrictBinder()
 	engine := route.NewEngine(opt)
 
-	h := NewHandler(Config{Browser: browserSvc, Verifier: verifier})
-	h.RegisterRoutes(engine)
-	h.RegisterInternalRoutes(engine, func(ctx context.Context, c *app.RequestContext) {
+	h := NewHandler(Config{Browser: browserSvc})
+	autorouter.RegisterProtected(engine, h, autorouter.MiddlewareConfig{Verifier: verifier})
+	autorouter.RegisterInternalProtected(engine, h, func(ctx context.Context, c *app.RequestContext) {
 		if string(c.Request.Header.Peek("X-Test-Run-Token")) == "valid-run" {
 			pid := projectID
 			SetInternalCallerScope(c, &bot.InternalCallerScope{

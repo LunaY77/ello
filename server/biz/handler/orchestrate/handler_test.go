@@ -17,9 +17,15 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/mw"
 	"github.com/LunaY77/ello/server/biz/pack"
+	orchrouter "github.com/LunaY77/ello/server/biz/router/orchestrate"
 	svc "github.com/LunaY77/ello/server/biz/service/orchestrate"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+var (
+	_ orchrouter.ServiceHandler         = (*Handler)(nil)
+	_ orchrouter.InternalServiceHandler = (*Handler)(nil)
 )
 
 type stubTokenVerifier struct {
@@ -143,10 +149,11 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 		Swarm:    swarmSvc,
 		Mailbox:  mailSvc,
 		Workflow: wfEng,
+	})
+	orchrouter.RegisterProtected(engine, h, orchrouter.MiddlewareConfig{
 		Verifier: verifier,
 	})
-	h.RegisterRoutes(engine)
-	h.RegisterInternalRoutes(engine, func(reqCtx context.Context, c *app.RequestContext) {
+	orchrouter.RegisterInternal(engine, h, func(reqCtx context.Context, c *app.RequestContext) {
 		if sc, ok := env.scopes[string(c.GetHeader("X-Test-Run-Token"))]; ok {
 			c.Set(callerScopeReqKey, sc)
 		}

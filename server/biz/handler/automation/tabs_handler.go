@@ -5,14 +5,16 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 
+	automodel "github.com/LunaY77/ello/server/biz/model/public/automation"
 	"github.com/LunaY77/ello/server/biz/pack"
 	svc "github.com/LunaY77/ello/server/biz/service/automation"
 	"github.com/LunaY77/ello/server/biz/service/permission"
+	"github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// ListTabs handles GET /v1/browser/tabs.
-func (h *Handler) ListTabs(ctx context.Context, c *app.RequestContext) {
+// ListBrowserTabs handles GET /v1/browser/tabs.
+func (h *Handler) ListBrowserTabs(ctx context.Context, c *app.RequestContext) {
 	if !h.ensureBrowser(c) {
 		return
 	}
@@ -20,12 +22,12 @@ func (h *Handler) ListTabs(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	var req svc.ListTabsRequest
+	var req automodel.ListBrowserTabsRequest
 	if err := pack.Bind(c, &req); err != nil {
 		pack.Error(c, err)
 		return
 	}
-	items, err := h.browser.ListTabs(ctx, req.SessionID, req.ProjectID)
+	items, err := h.browser.ListTabs(ctx, req.SessionId, req.ProjectId)
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -33,12 +35,12 @@ func (h *Handler) ListTabs(ctx context.Context, c *app.RequestContext) {
 	pack.OK(c, svc.BrowserTabListResponse{Items: items})
 }
 
-// CreateTab handles POST /v1/browser/tabs.
-func (h *Handler) CreateTab(ctx context.Context, c *app.RequestContext) {
+// CreateBrowserTab handles POST /v1/browser/tabs.
+func (h *Handler) CreateBrowserTab(ctx context.Context, c *app.RequestContext) {
 	if !h.ensureBrowser(c) {
 		return
 	}
-	var req svc.CreateTabRequest
+	var req automodel.CreateBrowserTabRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		pack.Error(c, err)
@@ -49,16 +51,16 @@ func (h *Handler) CreateTab(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	view, err := h.browser.CreateTab(ctx, svc.CreateTabInput{
-		ProfileID:            req.ProfileID,
-		SessionID:            req.SessionID,
-		ProjectID:            req.ProjectID,
-		URL:                  req.URL,
-		Title:                req.Title,
-		IsPinned:             req.IsPinned,
-		OpenedBy:             req.OpenedBy,
+		ProfileID:            req.GetProfileId(),
+		SessionID:            req.SessionId,
+		ProjectID:            req.ProjectId,
+		URL:                  req.GetUrl(),
+		Title:                req.GetTitle(),
+		IsPinned:             req.GetIsPinned(),
+		OpenedBy:             req.GetOpenedBy(),
 		ComputerTarget:       req.ComputerTarget,
-		IsBackgroundWorkflow: req.IsBackgroundWorkflow,
-		PreferredHostID:      req.PreferredHostID,
+		IsBackgroundWorkflow: req.GetIsBackgroundWorkflow(),
+		PreferredHostID:      req.PreferredHostId,
 	})
 	if err != nil {
 		pack.Error(c, err)
@@ -67,17 +69,17 @@ func (h *Handler) CreateTab(ctx context.Context, c *app.RequestContext) {
 	pack.Created(c, view)
 }
 
-// GetTab handles GET /v1/browser/tabs/:browser_tab_id.
-func (h *Handler) GetTab(ctx context.Context, c *app.RequestContext) {
+// GetBrowserTab handles GET /v1/browser/tabs/:browser_tab_id.
+func (h *Handler) GetBrowserTab(ctx context.Context, c *app.RequestContext) {
 	if !h.ensureBrowser(c) {
 		return
 	}
-	var req svc.TabPathRequest
+	var req automodel.GetBrowserTabRequest
 	if err := pack.Bind(c, &req); err != nil {
 		pack.Error(c, err)
 		return
 	}
-	view, err := h.browser.GetTab(ctx, req.BrowserTabID)
+	view, err := h.browser.GetTab(ctx, req.GetBrowserTabId())
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -85,13 +87,13 @@ func (h *Handler) GetTab(ctx context.Context, c *app.RequestContext) {
 	pack.OK(c, view)
 }
 
-// PatchTab handles PATCH /v1/browser/tabs/:browser_tab_id, distinguishing
+// PatchBrowserTab handles PATCH /v1/browser/tabs/:browser_tab_id, distinguishing
 // omitted fields from explicit JSON null for nullable session_id/project_id.
-func (h *Handler) PatchTab(ctx context.Context, c *app.RequestContext) {
+func (h *Handler) PatchBrowserTab(ctx context.Context, c *app.RequestContext) {
 	if !h.ensureBrowser(c) {
 		return
 	}
-	var req svc.PatchTabRequest
+	var req automodel.PatchBrowserTabRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		pack.Error(c, err)
@@ -101,14 +103,19 @@ func (h *Handler) PatchTab(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	view, err := h.browser.UpdateTab(ctx, req.BrowserTabID, svc.UpdateTabInput{
-		URL:            req.URL,
+	var hostKind *svc.BrowserHostKind
+	if req.HostKind != nil {
+		hk := svc.BrowserHostKind(*req.HostKind)
+		hostKind = &hk
+	}
+	view, err := h.browser.UpdateTab(ctx, req.GetBrowserTabId(), svc.UpdateTabInput{
+		URL:            req.Url,
 		Title:          req.Title,
-		HostKind:       req.HostKind,
+		HostKind:       hostKind,
 		IsPinned:       req.IsPinned,
-		SessionID:      req.SessionID,
+		SessionID:      req.SessionId,
 		ClearSessionID: fields.IsNull("session_id"),
-		ProjectID:      req.ProjectID,
+		ProjectID:      req.ProjectId,
 		ClearProjectID: fields.IsNull("project_id"),
 	})
 	if err != nil {
@@ -118,8 +125,8 @@ func (h *Handler) PatchTab(ctx context.Context, c *app.RequestContext) {
 	pack.OK(c, view)
 }
 
-// DeleteTab handles DELETE /v1/browser/tabs/:browser_tab_id.
-func (h *Handler) DeleteTab(ctx context.Context, c *app.RequestContext) {
+// DeleteBrowserTab handles DELETE /v1/browser/tabs/:browser_tab_id.
+func (h *Handler) DeleteBrowserTab(ctx context.Context, c *app.RequestContext) {
 	if !h.ensureBrowser(c) {
 		return
 	}
@@ -127,20 +134,20 @@ func (h *Handler) DeleteTab(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	var req svc.DeleteTabRequest
+	var req automodel.DeleteBrowserTabRequest
 	if err := pack.Bind(c, &req); err != nil {
 		pack.Error(c, err)
 		return
 	}
-	if err := h.browser.CloseTab(ctx, req.BrowserTabID, req.Actor, req.Force); err != nil {
+	if err := h.browser.CloseTab(ctx, req.GetBrowserTabId(), req.GetActor(), req.GetForce()); err != nil {
 		pack.Error(c, err)
 		return
 	}
 	pack.NoContent(c)
 }
 
-// ExecuteTabAction handles POST /v1/browser/tabs/:browser_tab_id/action.
-func (h *Handler) ExecuteTabAction(ctx context.Context, c *app.RequestContext) {
+// ExecuteBrowserTabAction handles POST /v1/browser/tabs/:browser_tab_id/action.
+func (h *Handler) ExecuteBrowserTabAction(ctx context.Context, c *app.RequestContext) {
 	if !h.ensureBrowser(c) {
 		return
 	}
@@ -148,7 +155,7 @@ func (h *Handler) ExecuteTabAction(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	var req svc.TabActionHTTPRequest
+	var req automodel.ExecuteBrowserTabActionRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		pack.Error(c, err)
@@ -163,21 +170,22 @@ func (h *Handler) ExecuteTabAction(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	domainReq, execCtx := req.ToDomain()
-	res, err := h.browser.ExecuteAction(ctx, req.BrowserTabID, domainReq, execCtx)
+	domainReq, execCtx := publicActionToDomain(&req)
+	tabID := req.GetBrowserTabId()
+	res, err := h.browser.ExecuteAction(ctx, tabID, domainReq, execCtx)
 	if err != nil {
 		pack.Error(c, err)
 		return
 	}
 	if res.ErrorCode != nil && *res.ErrorCode == "BROWSER_HANDOFF_ACTIVE" {
-		pack.Error(c, handoffActiveErr(req.BrowserTabID, res.ErrorMessage, res.HandoffInboxItemID))
+		pack.Error(c, handoffActiveErr(tabID, res.ErrorMessage, res.HandoffInboxItemID))
 		return
 	}
 	pack.OK(c, res)
 }
 
-// ExecuteTabBatch handles POST /v1/browser/tabs/:browser_tab_id/batch.
-func (h *Handler) ExecuteTabBatch(ctx context.Context, c *app.RequestContext) {
+// ExecuteBrowserTabBatch handles POST /v1/browser/tabs/:browser_tab_id/batch.
+func (h *Handler) ExecuteBrowserTabBatch(ctx context.Context, c *app.RequestContext) {
 	if !h.ensureBrowser(c) {
 		return
 	}
@@ -185,7 +193,7 @@ func (h *Handler) ExecuteTabBatch(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	var req svc.TabBatchHTTPRequest
+	var req automodel.ExecuteBrowserTabBatchRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		pack.Error(c, err)
@@ -199,21 +207,22 @@ func (h *Handler) ExecuteTabBatch(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	batchReq, execCtx := req.ToDomain()
-	res, err := h.browser.ExecuteBatch(ctx, req.BrowserTabID, batchReq, execCtx)
+	batchReq, execCtx := publicBatchToDomain(&req)
+	tabID := req.GetBrowserTabId()
+	res, err := h.browser.ExecuteBatch(ctx, tabID, batchReq, execCtx)
 	if err != nil {
 		pack.Error(c, err)
 		return
 	}
 	if res.ErrorCode != nil && *res.ErrorCode == "BROWSER_HANDOFF_ACTIVE" {
-		pack.Error(c, handoffActiveErr(req.BrowserTabID, res.ErrorMessage, res.HandoffInboxItemID))
+		pack.Error(c, handoffActiveErr(tabID, res.ErrorMessage, res.HandoffInboxItemID))
 		return
 	}
 	pack.OK(c, res)
 }
 
-// GetTabSnapshot handles GET /v1/browser/tabs/:browser_tab_id/snapshot.
-func (h *Handler) GetTabSnapshot(ctx context.Context, c *app.RequestContext) {
+// GetBrowserTabSnapshot handles GET /v1/browser/tabs/:browser_tab_id/snapshot.
+func (h *Handler) GetBrowserTabSnapshot(ctx context.Context, c *app.RequestContext) {
 	if !h.ensureBrowser(c) {
 		return
 	}
@@ -224,7 +233,7 @@ func (h *Handler) GetTabSnapshot(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	var req svc.TabSnapshotQueryRequest
+	var req automodel.GetBrowserTabSnapshotRequest
 	if err := pack.Bind(c, &req); err != nil {
 		pack.Error(c, err)
 		return
@@ -233,12 +242,12 @@ func (h *Handler) GetTabSnapshot(ctx context.Context, c *app.RequestContext) {
 	interactiveOnly := req.InteractiveOnly == nil || *req.InteractiveOnly
 	compact := req.Compact == nil || *req.Compact
 	execCtx := svc.BrowserExecutionContext{
-		BotID:                 req.BotID,
-		SessionID:             req.SessionID,
-		SessionPermissionMode: permission.Mode(req.SessionPermissionMode),
+		BotID:                 req.GetBotId(),
+		SessionID:             req.SessionId,
+		SessionPermissionMode: permission.Mode(req.GetSessionPermissionMode()),
 		ComputerTarget:        req.ComputerTarget,
 	}
-	res, err := h.browser.CaptureSnapshot(ctx, req.BrowserTabID, delta, interactiveOnly, compact, req.Selector, execCtx)
+	res, err := h.browser.CaptureSnapshot(ctx, req.GetBrowserTabId(), delta, interactiveOnly, compact, req.Selector, execCtx)
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -246,12 +255,12 @@ func (h *Handler) GetTabSnapshot(ctx context.Context, c *app.RequestContext) {
 	pack.OK(c, res)
 }
 
-// TakeoverTabHandoff handles POST /v1/browser/tabs/:browser_tab_id/handoff/takeover.
-func (h *Handler) TakeoverTabHandoff(ctx context.Context, c *app.RequestContext) {
+// TakeoverBrowserTabHandoff handles POST /v1/browser/tabs/:browser_tab_id/handoff/takeover.
+func (h *Handler) TakeoverBrowserTabHandoff(ctx context.Context, c *app.RequestContext) {
 	if !h.ensureBrowser(c) {
 		return
 	}
-	var req svc.HandoffTakeoverRequest
+	var req automodel.TakeoverBrowserTabHandoffRequest
 	if _, err := pack.BindOptional(c, &req); err != nil {
 		pack.Error(c, err)
 		return
@@ -264,7 +273,7 @@ func (h *Handler) TakeoverTabHandoff(ctx context.Context, c *app.RequestContext)
 		pack.Error(c, errno.ValidationError.WithMessage("note exceeds maximum length of 1000."))
 		return
 	}
-	tab, err := h.browser.TakeoverHandoff(ctx, req.BrowserTabID, req.Reason, req.Note)
+	tab, err := h.browser.TakeoverHandoff(ctx, req.GetBrowserTabId(), req.Reason, req.Note)
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -272,12 +281,12 @@ func (h *Handler) TakeoverTabHandoff(ctx context.Context, c *app.RequestContext)
 	pack.OK(c, svc.HandoffTakeoverResponse{Tab: tab})
 }
 
-// ResumeTabHandoff handles POST /v1/browser/tabs/:browser_tab_id/handoff/resume.
-func (h *Handler) ResumeTabHandoff(ctx context.Context, c *app.RequestContext) {
+// ResumeBrowserTabHandoff handles POST /v1/browser/tabs/:browser_tab_id/handoff/resume.
+func (h *Handler) ResumeBrowserTabHandoff(ctx context.Context, c *app.RequestContext) {
 	if !h.ensureBrowser(c) {
 		return
 	}
-	var req svc.HandoffResumeRequest
+	var req automodel.ResumeBrowserTabHandoffRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		pack.Error(c, err)
@@ -288,11 +297,110 @@ func (h *Handler) ResumeTabHandoff(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	tab, resolvedID, err := h.browser.ResumeHandoff(
-		ctx, req.BrowserTabID, req.Action, req.Note, req.ExpectedArgsHash, req.DecidedVia,
+		ctx, req.GetBrowserTabId(), req.GetAction(), req.Note, req.ExpectedArgsHash, req.GetDecidedVia(),
 	)
 	if err != nil {
 		pack.Error(c, err)
 		return
 	}
 	pack.OK(c, svc.HandoffResumeResponse{Tab: tab, ResolvedInboxItemID: resolvedID})
+}
+
+func publicActionToDomain(req *automodel.ExecuteBrowserTabActionRequest) (svc.BrowserActionRequest, svc.BrowserExecutionContext) {
+	return svc.BrowserActionRequest{
+		Action:          svc.BrowserActionKind(req.GetAction()),
+		URL:             req.Url,
+		Selector:        req.Selector,
+		Ref:             req.Ref,
+		Value:           req.Value,
+		SecretRef:       publicSecretRefToDomain(req.SecretRef),
+		Key:             req.Key,
+		ExpectURL:       req.ExpectUrl,
+		Delta:           req.Delta,
+		InteractiveOnly: req.InteractiveOnly,
+		Compact:         req.Compact,
+		TimeoutMS:       int(req.GetTimeoutMs()),
+		Cursor:          publicCursorToDomain(req.Cursor),
+		ExtraArgs:       publicExtraArgsToDomain(req.ExtraArgs),
+	}, svc.BrowserExecutionContext{
+		BotID:                 req.GetBotId(),
+		SessionID:             req.SessionId,
+		RunID:                 req.RunId,
+		SessionPermissionMode: permission.Mode(req.GetSessionPermissionMode()),
+		BotPermissionMode:     permission.Mode(req.GetBotPermissionMode()),
+		PermissionPolicy:      permission.Policy{AllowFullAccess: req.GetAllowFullAccess()},
+		ComputerTarget:        req.ComputerTarget,
+		IsBackgroundWorkflow:  req.GetIsBackgroundWorkflow(),
+		PreferredHostID:       req.PreferredHostId,
+		Harness:               session.HarnessID(req.GetHarness()),
+		Actor:                 req.GetActor(),
+	}
+}
+
+func publicBatchToDomain(req *automodel.ExecuteBrowserTabBatchRequest) (svc.BrowserBatchRequest, svc.BrowserExecutionContext) {
+	steps := make([]svc.BrowserActionRequest, 0, len(req.GetSteps()))
+	for _, st := range req.GetSteps() {
+		if st == nil {
+			continue
+		}
+		steps = append(steps, svc.BrowserActionRequest{
+			Action:          svc.BrowserActionKind(st.GetAction()),
+			URL:             st.Url,
+			Selector:        st.Selector,
+			Ref:             st.Ref,
+			Value:           st.Value,
+			SecretRef:       publicSecretRefToDomain(st.SecretRef),
+			Key:             st.Key,
+			ExpectURL:       st.ExpectUrl,
+			Delta:           st.Delta,
+			InteractiveOnly: st.InteractiveOnly,
+			Compact:         st.Compact,
+			TimeoutMS:       int(st.GetTimeoutMs()),
+			Cursor:          publicCursorToDomain(st.Cursor),
+			ExtraArgs:       publicExtraArgsToDomain(st.ExtraArgs),
+		})
+	}
+	return svc.BrowserBatchRequest{
+		Steps:     steps,
+		Bail:      req.Bail,
+		ExpectURL: req.ExpectUrl,
+	}, svc.BrowserExecutionContext{
+		BotID:                 req.GetBotId(),
+		SessionID:             req.SessionId,
+		RunID:                 req.RunId,
+		SessionPermissionMode: permission.Mode(req.GetSessionPermissionMode()),
+		BotPermissionMode:     permission.Mode(req.GetBotPermissionMode()),
+		PermissionPolicy:      permission.Policy{AllowFullAccess: req.GetAllowFullAccess()},
+		ComputerTarget:        req.ComputerTarget,
+		IsBackgroundWorkflow:  req.GetIsBackgroundWorkflow(),
+		PreferredHostID:       req.PreferredHostId,
+		Harness:               session.HarnessID(req.GetHarness()),
+		Actor:                 req.GetActor(),
+	}
+}
+
+func publicSecretRefToDomain(ref *automodel.BrowserSecretRefPayload) *svc.SecretRef {
+	if ref == nil {
+		return nil
+	}
+	return &svc.SecretRef{SecretRef: ref.GetSecretRef()}
+}
+
+func publicCursorToDomain(cur *automodel.BrowserCursorPosition) *svc.CursorPosition {
+	if cur == nil {
+		return nil
+	}
+	return &svc.CursorPosition{X: cur.GetX(), Y: cur.GetY(), Label: cur.Label}
+}
+
+func publicExtraArgsToDomain(ex *automodel.BrowserActionExtraArgs) *svc.BrowserActionExtraArgs {
+	if ex == nil {
+		return nil
+	}
+	return &svc.BrowserActionExtraArgs{
+		Annotate:  ex.GetAnnotate(),
+		Direction: ex.GetDirection(),
+		Amount:    int(ex.GetAmount()),
+		MS:        int(ex.GetMs()),
+	}
 }

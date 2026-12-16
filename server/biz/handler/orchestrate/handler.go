@@ -6,12 +6,13 @@ package orchestrate
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/cloudwego/hertz/pkg/route"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/LunaY77/ello/server/biz/mw"
 	"github.com/LunaY77/ello/server/biz/pack"
@@ -29,13 +30,11 @@ const callerScopeKey callerScopeCtxKey = 1
 // Config wires dependencies for the thin Orchestrate Hertz Handler via
 // explicit constructor injection.
 type Config struct {
-	Swarm            *svc.SwarmService
-	Mailbox          *svc.MailboxService
-	Workflow         *svc.WorkflowEngine
-	Verifier         mw.TokenVerifier
-	DrainChecker     mw.DrainChecker
-	IdempotencyStore mw.IdempotencyStore
-	Redactor         svc.SecretRedactor
+	Swarm        *svc.SwarmService
+	Mailbox      *svc.MailboxService
+	Workflow     *svc.WorkflowEngine
+	DrainChecker mw.DrainChecker
+	Redactor     svc.SecretRedactor
 }
 
 // Handler wires the 10 public control-plane routes and 10 internal Agent Bridge
@@ -44,9 +43,7 @@ type Handler struct {
 	swarm        *svc.SwarmService
 	mailbox      *svc.MailboxService
 	workflow     *svc.WorkflowEngine
-	verifier     mw.TokenVerifier
 	drainChecker mw.DrainChecker
-	idemStore    mw.IdempotencyStore
 	redactor     svc.SecretRedactor
 }
 
@@ -56,77 +53,9 @@ func NewHandler(cfg Config) *Handler {
 		swarm:        cfg.Swarm,
 		mailbox:      cfg.Mailbox,
 		workflow:     cfg.Workflow,
-		verifier:     cfg.Verifier,
 		drainChecker: cfg.DrainChecker,
-		idemStore:    cfg.IdempotencyStore,
 		redactor:     cfg.Redactor,
 	}
-}
-
-// RegisterRoutes mounts all 10 public control-plane routes (/v1/swarms/* and
-// /v1/workflows/*) onto r, enforcing control-plane RBAC (local_admin and
-// ui_client only; execution_node is rejected with 403).
-func (h *Handler) RegisterRoutes(r route.IRouter, extraMW ...app.HandlerFunc) {
-	base := make([]app.HandlerFunc, 0, len(extraMW)+3)
-	base = append(base, extraMW...)
-	if h.verifier != nil {
-		var authOpts []mw.AuthOption
-		if h.drainChecker != nil {
-			authOpts = append(authOpts, mw.WithDrainChecker(h.drainChecker))
-		}
-		base = append(base, mw.Auth(h.verifier, authOpts...))
-	}
-	base = append(base, mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient))
-
-	withBase := func(fn app.HandlerFunc) []app.HandlerFunc {
-		chain := make([]app.HandlerFunc, 0, len(base)+1)
-		chain = append(chain, base...)
-		return append(chain, fn)
-	}
-	withIdem := func(fn app.HandlerFunc) []app.HandlerFunc {
-		chain := make([]app.HandlerFunc, 0, len(base)+2)
-		chain = append(chain, base...)
-		if h.idemStore != nil {
-			chain = append(chain, mw.Idempotency(h.idemStore))
-		}
-		return append(chain, fn)
-	}
-
-	// Swarm read-only endpoints.
-	r.GET("/v1/swarms/:swarm_id/tasks", withBase(h.ListSwarmTasks)...)
-	r.GET("/v1/swarms/:swarm_id/messages", withBase(h.ListSwarmMessages)...)
-
-	// Static prefix /events/:event_name MUST be registered before /:wf_id.
-	r.POST("/v1/workflows/events/:event_name", withBase(h.TriggerEventWorkflows)...)
-	r.POST("/v1/workflows/:wf_id/run", withIdem(h.RunWorkflow)...)
-	r.GET("/v1/workflows/:wf_id/runs", withBase(h.ListWorkflowRuns)...)
-	r.GET("/v1/workflows", withBase(h.ListWorkflows)...)
-	r.POST("/v1/workflows", withIdem(h.CreateWorkflow)...)
-	r.GET("/v1/workflows/:wf_id", withBase(h.GetWorkflow)...)
-	r.PATCH("/v1/workflows/:wf_id", withBase(h.UpdateWorkflow)...)
-	r.DELETE("/v1/workflows/:wf_id", withBase(h.DeleteWorkflow)...)
-}
-
-// RegisterInternalRoutes mounts all 10 local-only Internal Agent Bridge routes
-// (/internal/v1/swarm/* and /internal/v1/mail/*) onto r.
-func (h *Handler) RegisterInternalRoutes(r route.IRouter, extraMW ...app.HandlerFunc) {
-	withMW := func(fn app.HandlerFunc) []app.HandlerFunc {
-		chain := make([]app.HandlerFunc, 0, len(extraMW)+1)
-		chain = append(chain, extraMW...)
-		return append(chain, fn)
-	}
-
-	r.POST("/internal/v1/swarm/spawn", withMW(h.SwarmSpawn)...)
-	r.POST("/internal/v1/swarm/status", withMW(h.SwarmStatus)...)
-	r.POST("/internal/v1/swarm/reassign", withMW(h.SwarmReassign)...)
-	r.POST("/internal/v1/swarm/complete", withMW(h.SwarmComplete)...)
-	r.POST("/internal/v1/swarm/submit", withMW(h.SwarmSubmit)...)
-	r.POST("/internal/v1/swarm/review", withMW(h.SwarmReview)...)
-
-	r.POST("/internal/v1/mail/send", withMW(h.MailSend)...)
-	r.POST("/internal/v1/mail/ask", withMW(h.MailAsk)...)
-	r.POST("/internal/v1/mail/inbox", withMW(h.MailInbox)...)
-	r.POST("/internal/v1/mail/reply", withMW(h.MailReply)...)
 }
 
 // SetCallerScope attaches the authenticated run token scope to c.
@@ -321,4 +250,26 @@ func (h *Handler) checkDraining() bool {
 		return true
 	}
 	return h.workflow != nil && h.workflow.IsDraining()
+}
+
+func structToRawJSON(st *structpb.Struct) (json.RawMessage, error) {
+	if st == nil {
+		return nil, nil
+	}
+	raw, err := st.MarshalJSON()
+	if err != nil {
+		return nil, errno.ValidationError.WithMessage("JSON object field could not be serialized.")
+	}
+	return json.RawMessage(raw), nil
+}
+
+func validatePageLimit32(raw *int32, defaultVal, maxVal int) (int, error) {
+	if raw == nil {
+		return defaultVal, nil
+	}
+	val := int(*raw)
+	if val < 1 || val > maxVal {
+		return 0, errno.ValidationError.WithMessage(fmt.Sprintf("limit must be between 1 and %d.", maxVal))
+	}
+	return val, nil
 }

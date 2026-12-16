@@ -6,7 +6,7 @@ import (
 	"context"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/cloudwego/hertz/pkg/app/server"
+	"github.com/cloudwego/hertz/pkg/route"
 )
 
 // ServiceHandler defines the strongly typed Hertz handler contract for WorkspaceRuntimeService.
@@ -35,14 +35,14 @@ type ServiceHandler interface {
 }
 
 // Register mounts all WorkspaceRuntimeService routes onto r with optional common middleware.
-func Register(r *server.Hertz, h ServiceHandler, mw ...app.HandlerFunc) {
+func Register(r route.IRouter, h ServiceHandler, mw ...app.HandlerFunc) {
 	RegisterWithMiddleware(r, h, nil, mw...)
 }
 
 // RegisterWithMiddleware mounts all WorkspaceRuntimeService routes onto r, applying commonMW
 // followed by any per-operation middleware returned by routeMW.
 func RegisterWithMiddleware(
-	r *server.Hertz,
+	r route.IRouter,
 	h ServiceHandler,
 	routeMW func(method string) []app.HandlerFunc,
 	commonMW ...app.HandlerFunc,
@@ -56,25 +56,25 @@ func RegisterWithMiddleware(
 		chain = append(chain, fn)
 		r.Handle(httpMethod, routePath, chain...)
 	}
-	mount("POST", "/v1/workbench/ack", "AckWorkbenchCommand", h.AckWorkbenchCommand)
-	mount("POST", "/v1/code-comments/batch-send", "BatchSendCodeComments", h.BatchSendCodeComments)
+	mount("GET", "/v1/code-comments", "ListCodeComments", h.ListCodeComments)
 	mount("POST", "/v1/code-comments", "CreateCodeComment", h.CreateCodeComment)
+	mount("POST", "/v1/code-comments/batch-send", "BatchSendCodeComments", h.BatchSendCodeComments)
+	mount("DELETE", "/v1/code-comments/:comment_id", "DeleteCodeComment", h.DeleteCodeComment)
+	mount("GET", "/v1/code-comments/:comment_id", "GetCodeComment", h.GetCodeComment)
+	mount("PATCH", "/v1/code-comments/:comment_id", "UpdateCodeComment", h.UpdateCodeComment)
+	mount("DELETE", "/v1/terminals/:tid", "DeleteTerminal", h.DeleteTerminal)
+	mount("POST", "/v1/terminals/:tid/resize", "ResizeTerminal", h.ResizeTerminal)
+	mount("POST", "/v1/terminals/:tid/signal", "SignalTerminal", h.SignalTerminal)
+	mount("POST", "/v1/workbench/ack", "AckWorkbenchCommand", h.AckWorkbenchCommand)
+	mount("GET", "/v1/worktrees/:wid/ports", "ListWorktreePorts", h.ListWorktreePorts)
+	mount("GET", "/v1/worktrees/:wid/terminals", "ListTerminals", h.ListTerminals)
 	mount("POST", "/v1/worktrees/:wid/terminals", "CreateTerminal", h.CreateTerminal)
 	mount("POST", "/v1/worktrees/:worktree_id/dirs", "CreateWorktreeDir", h.CreateWorktreeDir)
-	mount("POST", "/v1/worktrees/:worktree_id/files", "CreateWorktreeFile", h.CreateWorktreeFile)
-	mount("DELETE", "/v1/code-comments/:comment_id", "DeleteCodeComment", h.DeleteCodeComment)
-	mount("DELETE", "/v1/terminals/:tid", "DeleteTerminal", h.DeleteTerminal)
 	mount("DELETE", "/v1/worktrees/:worktree_id/files", "DeleteWorktreePath", h.DeleteWorktreePath)
-	mount("GET", "/v1/code-comments/:comment_id", "GetCodeComment", h.GetCodeComment)
-	mount("GET", "/v1/worktrees/:worktree_id/tree", "GetWorktreeTree", h.GetWorktreeTree)
-	mount("GET", "/v1/code-comments", "ListCodeComments", h.ListCodeComments)
-	mount("GET", "/v1/worktrees/:wid/terminals", "ListTerminals", h.ListTerminals)
-	mount("GET", "/v1/worktrees/:wid/ports", "ListWorktreePorts", h.ListWorktreePorts)
+	mount("POST", "/v1/worktrees/:worktree_id/files", "CreateWorktreeFile", h.CreateWorktreeFile)
 	mount("GET", "/v1/worktrees/:worktree_id/files/content", "ReadWorktreeFile", h.ReadWorktreeFile)
-	mount("POST", "/v1/worktrees/:worktree_id/files/rename", "RenameWorktreePath", h.RenameWorktreePath)
-	mount("POST", "/v1/terminals/:tid/resize", "ResizeTerminal", h.ResizeTerminal)
-	mount("GET", "/v1/worktrees/:worktree_id/search", "SearchWorktree", h.SearchWorktree)
-	mount("POST", "/v1/terminals/:tid/signal", "SignalTerminal", h.SignalTerminal)
-	mount("PATCH", "/v1/code-comments/:comment_id", "UpdateCodeComment", h.UpdateCodeComment)
 	mount("PUT", "/v1/worktrees/:worktree_id/files/content", "WriteWorktreeFile", h.WriteWorktreeFile)
+	mount("POST", "/v1/worktrees/:worktree_id/files/rename", "RenameWorktreePath", h.RenameWorktreePath)
+	mount("GET", "/v1/worktrees/:worktree_id/search", "SearchWorktree", h.SearchWorktree)
+	mount("GET", "/v1/worktrees/:worktree_id/tree", "GetWorktreeTree", h.GetWorktreeTree)
 }

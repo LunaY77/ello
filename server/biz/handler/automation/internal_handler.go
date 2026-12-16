@@ -6,9 +6,9 @@ import (
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/cloudwego/hertz/pkg/route"
 
 	"github.com/LunaY77/ello/server/biz/handler/agentbridge"
+	bridgemodel "github.com/LunaY77/ello/server/biz/model/automationbridge"
 	"github.com/LunaY77/ello/server/biz/pack"
 	svc "github.com/LunaY77/ello/server/biz/service/automation"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
@@ -33,15 +33,6 @@ func WithInternalCallerScope(ctx context.Context, scope *botsvc.InternalCallerSc
 	return context.WithValue(ctx, internalScopeKey, scope)
 }
 
-// RegisterInternalRoutes mounts POST /internal/v1/browser/:action onto r with
-// strict forbidden-key validation and internal scope header verification.
-func (h *Handler) RegisterInternalRoutes(r route.IRouter, extraMW ...app.HandlerFunc) {
-	chain := make([]app.HandlerFunc, 0, len(extraMW)+2)
-	chain = append(chain, extraMW...)
-	chain = append(chain, rejectForbiddenBrowserPageIDMW, h.HandleInternalBrowser)
-	r.POST("/internal/v1/browser/:action", chain...)
-}
-
 // HandleInternalBrowser dispatches POST /internal/v1/browser/:action within the
 // authenticated run scope after verifying X-Ello-* anti-forgery headers.
 func (h *Handler) HandleInternalBrowser(ctx context.Context, c *app.RequestContext) {
@@ -57,13 +48,13 @@ func (h *Handler) HandleInternalBrowser(ctx context.Context, c *app.RequestConte
 		pack.Error(c, err)
 		return
 	}
-	var pathReq svc.InternalBrowserPathRequest
+	var pathReq bridgemodel.InternalBrowserDispatchRequest
 	if err := pack.Bind(c, &pathReq); err != nil {
 		pack.Error(c, err)
 		return
 	}
 
-	action := strings.TrimSpace(pathReq.Action)
+	action := strings.TrimSpace(pathReq.GetAction())
 	data, err := h.dispatchInternalAction(ctx, c, action, scope)
 	if err != nil {
 		pack.Error(c, err)
@@ -103,14 +94,14 @@ func (h *Handler) dispatchInternalAction(
 }
 
 func (h *Handler) internalTabs(ctx context.Context, c *app.RequestContext, scope *botsvc.InternalCallerScope) (any, error) {
-	var req svc.InternalBrowserTabsRequest
+	var req bridgemodel.InternalBrowserTabsPayload
 	if _, err := pack.BindOptional(c, &req); err != nil {
 		return nil, err
 	}
-	if req.SessionID != nil && *req.SessionID != scope.SessionID {
+	if req.SessionId != nil && *req.SessionId != scope.SessionID {
 		return nil, errno.SwarmScopeForbidden.WithMessage("Requested session_id does not match authenticated run scope.")
 	}
-	if req.ProjectID != nil && (scope.ProjectID == nil || *req.ProjectID != *scope.ProjectID) {
+	if req.ProjectId != nil && (scope.ProjectID == nil || *req.ProjectId != *scope.ProjectID) {
 		return nil, errno.SwarmScopeForbidden.WithMessage("Requested project_id does not match authenticated run scope.")
 	}
 	sessionID := scope.SessionID
@@ -122,7 +113,7 @@ func (h *Handler) internalTabs(ctx context.Context, c *app.RequestContext, scope
 }
 
 func (h *Handler) internalOpen(ctx context.Context, c *app.RequestContext, scope *botsvc.InternalCallerScope) (any, error) {
-	var req svc.InternalBrowserOpenRequest
+	var req bridgemodel.InternalBrowserOpenPayload
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		return nil, err
@@ -132,21 +123,21 @@ func (h *Handler) internalOpen(ctx context.Context, c *app.RequestContext, scope
 	}
 	sessionID := scope.SessionID
 	return h.browser.CreateTab(ctx, svc.CreateTabInput{
-		ProfileID:            req.ProfileID,
+		ProfileID:            req.GetProfileId(),
 		SessionID:            &sessionID,
 		ProjectID:            scope.ProjectID,
-		URL:                  req.URL,
-		Title:                req.Title,
-		IsPinned:             req.IsPinned,
+		URL:                  req.GetUrl(),
+		Title:                req.GetTitle(),
+		IsPinned:             req.GetIsPinned(),
 		OpenedBy:             "bot:" + scope.BotID,
 		ComputerTarget:       req.ComputerTarget,
-		IsBackgroundWorkflow: req.IsBackgroundWorkflow,
-		PreferredHostID:      req.PreferredHostID,
+		IsBackgroundWorkflow: req.GetIsBackgroundWorkflow(),
+		PreferredHostID:      req.PreferredHostId,
 	})
 }
 
 func (h *Handler) internalSnapshot(ctx context.Context, c *app.RequestContext, scope *botsvc.InternalCallerScope) (any, error) {
-	var req svc.InternalBrowserSnapshotRequest
+	var req bridgemodel.InternalBrowserSnapshotPayload
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		return nil, err
@@ -158,8 +149,8 @@ func (h *Handler) internalSnapshot(ctx context.Context, c *app.RequestContext, s
 	interactiveOnly := req.InteractiveOnly == nil || *req.InteractiveOnly
 	compact := req.Compact == nil || *req.Compact
 	return h.browser.CaptureSnapshot(
-		ctx, req.BrowserTabID, delta, interactiveOnly, compact, req.Selector,
-		buildInternalExecCtx(scope, req.ComputerTarget, req.IsBackgroundWorkflow, req.PreferredHostID),
+		ctx, req.GetBrowserTabId(), delta, interactiveOnly, compact, req.Selector,
+		buildInternalExecCtx(scope, req.ComputerTarget, req.GetIsBackgroundWorkflow(), req.PreferredHostId),
 	)
 }
 
@@ -167,7 +158,7 @@ func (h *Handler) internalAction(ctx context.Context, c *app.RequestContext, sco
 	if err := svc.ValidateStrictActionPayloadJSON(c.Request.Body()); err != nil {
 		return nil, err
 	}
-	var req svc.InternalBrowserActionRequest
+	var req bridgemodel.InternalBrowserActionPayload
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		return nil, err
@@ -175,32 +166,33 @@ func (h *Handler) internalAction(ctx context.Context, c *app.RequestContext, sco
 	if err := rejectNullFields(fields, "browser_tab_id", "action", "delta", "interactive_only", "compact", "timeout_ms", "is_background_workflow"); err != nil {
 		return nil, err
 	}
+	tabID := req.GetBrowserTabId()
 	res, err := h.browser.ExecuteAction(
 		ctx,
-		req.BrowserTabID,
+		tabID,
 		svc.BrowserActionRequest{
-			Action:          req.Action,
-			URL:             req.URL,
+			Action:          svc.BrowserActionKind(req.GetAction()),
+			URL:             req.Url,
 			Selector:        req.Selector,
 			Ref:             req.Ref,
 			Value:           req.Value,
-			SecretRef:       req.SecretRef,
+			SecretRef:       internalSecretRefToDomain(req.SecretRef),
 			Key:             req.Key,
-			ExpectURL:       req.ExpectURL,
+			ExpectURL:       req.ExpectUrl,
 			Delta:           req.Delta,
 			InteractiveOnly: req.InteractiveOnly,
 			Compact:         req.Compact,
-			TimeoutMS:       req.TimeoutMS,
-			Cursor:          req.Cursor,
-			ExtraArgs:       req.ExtraArgs,
+			TimeoutMS:       int(req.GetTimeoutMs()),
+			Cursor:          internalCursorToDomain(req.Cursor),
+			ExtraArgs:       internalExtraArgsToDomain(req.ExtraArgs),
 		},
-		buildInternalExecCtx(scope, req.ComputerTarget, req.IsBackgroundWorkflow, req.PreferredHostID),
+		buildInternalExecCtx(scope, req.ComputerTarget, req.GetIsBackgroundWorkflow(), req.PreferredHostId),
 	)
 	if err != nil {
 		return nil, err
 	}
 	if res.ErrorCode != nil && *res.ErrorCode == "BROWSER_HANDOFF_ACTIVE" {
-		return nil, handoffActiveErr(req.BrowserTabID, res.ErrorMessage, res.HandoffInboxItemID)
+		return nil, handoffActiveErr(tabID, res.ErrorMessage, res.HandoffInboxItemID)
 	}
 	return res, nil
 }
@@ -209,7 +201,7 @@ func (h *Handler) internalBatch(ctx context.Context, c *app.RequestContext, scop
 	if err := svc.ValidateStrictNestedStepKeys(c.Request.Body()); err != nil {
 		return nil, err
 	}
-	var req svc.InternalBrowserBatchRequest
+	var req bridgemodel.InternalBrowserBatchPayload
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		return nil, err
@@ -217,27 +209,50 @@ func (h *Handler) internalBatch(ctx context.Context, c *app.RequestContext, scop
 	if err := rejectNullFields(fields, "browser_tab_id", "steps", "bail", "is_background_workflow"); err != nil {
 		return nil, err
 	}
+	steps := make([]svc.BrowserActionRequest, 0, len(req.GetSteps()))
+	for _, st := range req.GetSteps() {
+		if st == nil {
+			continue
+		}
+		steps = append(steps, svc.BrowserActionRequest{
+			Action:          svc.BrowserActionKind(st.GetAction()),
+			URL:             st.Url,
+			Selector:        st.Selector,
+			Ref:             st.Ref,
+			Value:           st.Value,
+			SecretRef:       internalSecretRefToDomain(st.SecretRef),
+			Key:             st.Key,
+			ExpectURL:       st.ExpectUrl,
+			Delta:           st.Delta,
+			InteractiveOnly: st.InteractiveOnly,
+			Compact:         st.Compact,
+			TimeoutMS:       int(st.GetTimeoutMs()),
+			Cursor:          internalCursorToDomain(st.Cursor),
+			ExtraArgs:       internalExtraArgsToDomain(st.ExtraArgs),
+		})
+	}
+	tabID := req.GetBrowserTabId()
 	res, err := h.browser.ExecuteBatch(
 		ctx,
-		req.BrowserTabID,
+		tabID,
 		svc.BrowserBatchRequest{
-			Steps:     req.Steps,
+			Steps:     steps,
 			Bail:      req.Bail,
-			ExpectURL: req.ExpectURL,
+			ExpectURL: req.ExpectUrl,
 		},
-		buildInternalExecCtx(scope, req.ComputerTarget, req.IsBackgroundWorkflow, req.PreferredHostID),
+		buildInternalExecCtx(scope, req.ComputerTarget, req.GetIsBackgroundWorkflow(), req.PreferredHostId),
 	)
 	if err != nil {
 		return nil, err
 	}
 	if res.ErrorCode != nil && *res.ErrorCode == "BROWSER_HANDOFF_ACTIVE" {
-		return nil, handoffActiveErr(req.BrowserTabID, res.ErrorMessage, res.HandoffInboxItemID)
+		return nil, handoffActiveErr(tabID, res.ErrorMessage, res.HandoffInboxItemID)
 	}
 	return res, nil
 }
 
 func (h *Handler) internalClose(ctx context.Context, c *app.RequestContext, scope *botsvc.InternalCallerScope) (any, error) {
-	var req svc.InternalBrowserCloseRequest
+	var req bridgemodel.InternalBrowserClosePayload
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		return nil, err
@@ -245,14 +260,15 @@ func (h *Handler) internalClose(ctx context.Context, c *app.RequestContext, scop
 	if err := rejectNullFields(fields, "browser_tab_id", "force"); err != nil {
 		return nil, err
 	}
-	if err := h.browser.CloseTab(ctx, req.BrowserTabID, "bot:"+scope.BotID, req.Force); err != nil {
+	tabID := req.GetBrowserTabId()
+	if err := h.browser.CloseTab(ctx, tabID, "bot:"+scope.BotID, req.GetForce()); err != nil {
 		return nil, err
 	}
-	return svc.InternalBrowserCloseData{BrowserTabID: req.BrowserTabID, Closed: true}, nil
+	return svc.InternalBrowserCloseData{BrowserTabID: tabID, Closed: true}, nil
 }
 
 func (h *Handler) internalHandoffResume(ctx context.Context, c *app.RequestContext) (any, error) {
-	var req svc.InternalBrowserHandoffResumeRequest
+	var req bridgemodel.InternalBrowserHandoffResumePayload
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		return nil, err
@@ -260,17 +276,43 @@ func (h *Handler) internalHandoffResume(ctx context.Context, c *app.RequestConte
 	if err := rejectNullFields(fields, "browser_tab_id", "action", "decided_via"); err != nil {
 		return nil, err
 	}
-	via := req.DecidedVia
+	via := req.GetDecidedVia()
 	if strings.TrimSpace(via) == "" {
 		via = "agent_cli"
 	}
 	tab, resolvedID, err := h.browser.ResumeHandoff(
-		ctx, req.BrowserTabID, req.Action, req.Note, req.ExpectedArgsHash, via,
+		ctx, req.GetBrowserTabId(), req.GetAction(), req.Note, req.ExpectedArgsHash, via,
 	)
 	if err != nil {
 		return nil, err
 	}
 	return svc.HandoffResumeResponse{Tab: tab, ResolvedInboxItemID: resolvedID}, nil
+}
+
+func internalSecretRefToDomain(ref *bridgemodel.InternalBrowserSecretRef) *svc.SecretRef {
+	if ref == nil {
+		return nil
+	}
+	return &svc.SecretRef{SecretRef: ref.GetSecretRef()}
+}
+
+func internalCursorToDomain(cur *bridgemodel.InternalBrowserCursorPosition) *svc.CursorPosition {
+	if cur == nil {
+		return nil
+	}
+	return &svc.CursorPosition{X: cur.GetX(), Y: cur.GetY(), Label: cur.Label}
+}
+
+func internalExtraArgsToDomain(ex *bridgemodel.InternalBrowserActionExtraArgs) *svc.BrowserActionExtraArgs {
+	if ex == nil {
+		return nil
+	}
+	return &svc.BrowserActionExtraArgs{
+		Annotate:  ex.GetAnnotate(),
+		Direction: ex.GetDirection(),
+		Amount:    int(ex.GetAmount()),
+		MS:        int(ex.GetMs()),
+	}
 }
 
 func buildInternalExecCtx(

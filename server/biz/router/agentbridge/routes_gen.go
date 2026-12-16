@@ -6,7 +6,7 @@ import (
 	"context"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/cloudwego/hertz/pkg/app/server"
+	"github.com/cloudwego/hertz/pkg/route"
 )
 
 // ServiceHandler defines the strongly typed Hertz handler contract for AgentBridgeService.
@@ -35,14 +35,14 @@ type ServiceHandler interface {
 }
 
 // Register mounts all AgentBridgeService routes onto r with optional common middleware.
-func Register(r *server.Hertz, h ServiceHandler, mw ...app.HandlerFunc) {
+func Register(r route.IRouter, h ServiceHandler, mw ...app.HandlerFunc) {
 	RegisterWithMiddleware(r, h, nil, mw...)
 }
 
 // RegisterWithMiddleware mounts all AgentBridgeService routes onto r, applying commonMW
 // followed by any per-operation middleware returned by routeMW.
 func RegisterWithMiddleware(
-	r *server.Hertz,
+	r route.IRouter,
 	h ServiceHandler,
 	routeMW func(method string) []app.HandlerFunc,
 	commonMW ...app.HandlerFunc,
@@ -58,23 +58,23 @@ func RegisterWithMiddleware(
 	}
 	mount("POST", "/internal/v1/ask", "AskUser", h.AskUser)
 	mount("POST", "/internal/v1/bots/offer", "CreateBotOffer", h.CreateBotOffer)
+	mount("GET", "/internal/v1/items", "InternalListWorkItems", h.InternalListWorkItems)
+	mount("POST", "/internal/v1/items", "InternalCreateWorkItem", h.InternalCreateWorkItem)
+	mount("GET", "/internal/v1/items/:item_id", "InternalGetWorkItem", h.InternalGetWorkItem)
+	mount("PATCH", "/internal/v1/items/:item_id", "InternalUpdateWorkItem", h.InternalUpdateWorkItem)
 	mount("POST", "/internal/v1/items/:item_id/comments", "InternalAddWorkItemComment", h.InternalAddWorkItemComment)
 	mount("POST", "/internal/v1/items/:item_id/links", "InternalAddWorkItemLink", h.InternalAddWorkItemLink)
-	mount("POST", "/internal/v1/items", "InternalCreateWorkItem", h.InternalCreateWorkItem)
-	mount("POST", "/internal/v1/worktree/create", "InternalCreateWorktree", h.InternalCreateWorktree)
-	mount("GET", "/internal/v1/items/:item_id", "InternalGetWorkItem", h.InternalGetWorkItem)
-	mount("POST", "/internal/v1/worktree/handover", "InternalHandoverWorktree", h.InternalHandoverWorktree)
-	mount("GET", "/internal/v1/items", "InternalListWorkItems", h.InternalListWorkItems)
-	mount("GET", "/internal/v1/worktree", "InternalListWorktrees", h.InternalListWorktrees)
-	mount("POST", "/internal/v1/worktree/release", "InternalReleaseWorktree", h.InternalReleaseWorktree)
-	mount("PATCH", "/internal/v1/items/:item_id", "InternalUpdateWorkItem", h.InternalUpdateWorkItem)
+	mount("POST", "/internal/v1/memory/read", "ReadMemory", h.ReadMemory)
+	mount("POST", "/internal/v1/memory/search", "SearchMemory", h.SearchMemory)
+	mount("POST", "/internal/v1/memory/write", "WriteMemory", h.WriteMemory)
 	mount("POST", "/internal/v1/workbench/browser/open", "InternalWorkbenchBrowserOpen", h.InternalWorkbenchBrowserOpen)
 	mount("POST", "/internal/v1/workbench/cleanup", "InternalWorkbenchCleanup", h.InternalWorkbenchCleanup)
 	mount("POST", "/internal/v1/workbench/file/open", "InternalWorkbenchFileOpen", h.InternalWorkbenchFileOpen)
 	mount("GET", "/internal/v1/workbench/list", "InternalWorkbenchList", h.InternalWorkbenchList)
 	mount("POST", "/internal/v1/workbench/stage", "InternalWorkbenchStage", h.InternalWorkbenchStage)
 	mount("POST", "/internal/v1/workbench/terminal/run", "InternalWorkbenchTerminalRun", h.InternalWorkbenchTerminalRun)
-	mount("POST", "/internal/v1/memory/read", "ReadMemory", h.ReadMemory)
-	mount("POST", "/internal/v1/memory/search", "SearchMemory", h.SearchMemory)
-	mount("POST", "/internal/v1/memory/write", "WriteMemory", h.WriteMemory)
+	mount("GET", "/internal/v1/worktree", "InternalListWorktrees", h.InternalListWorktrees)
+	mount("POST", "/internal/v1/worktree/create", "InternalCreateWorktree", h.InternalCreateWorktree)
+	mount("POST", "/internal/v1/worktree/handover", "InternalHandoverWorktree", h.InternalHandoverWorktree)
+	mount("POST", "/internal/v1/worktree/release", "InternalReleaseWorktree", h.InternalReleaseWorktree)
 }

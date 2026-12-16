@@ -6,6 +6,7 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 
+	connmodel "github.com/LunaY77/ello/server/biz/model/public/connector"
 	"github.com/LunaY77/ello/server/biz/pack"
 	svc "github.com/LunaY77/ello/server/biz/service/connector"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -17,20 +18,20 @@ func (h *Handler) ListConnectors(ctx context.Context, c *app.RequestContext) {
 		h.writeError(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
 		return
 	}
-	var req ListConnectorsRequest
+	var req connmodel.ListConnectorsRequest
 	if err := pack.Bind(c, &req); err != nil {
 		h.writeError(c, err)
 		return
 	}
-	limit, err := validatePageLimit(req.Limit)
+	limit, err := validatePageLimit32(req.Limit)
 	if err != nil {
 		h.writeError(c, err)
 		return
 	}
 	res, err := h.manager.List(ctx, svc.ListFilter{
 		Kind:        req.Kind,
-		EnabledOnly: req.EnabledOnly,
-		Cursor:      req.Cursor,
+		EnabledOnly: req.GetEnabledOnly(),
+		Cursor:      req.GetCursor(),
 		Limit:       limit,
 	})
 	if err != nil {
@@ -50,7 +51,7 @@ func (h *Handler) CreateConnector(ctx context.Context, c *app.RequestContext) {
 		h.writeError(c, errno.ServerDraining)
 		return
 	}
-	var req CreateConnectorRequest
+	var req connmodel.CreateConnectorRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		h.writeError(c, err)
@@ -60,6 +61,11 @@ func (h *Handler) CreateConnector(ctx context.Context, c *app.RequestContext) {
 		"kind", "name", "mark", "enabled", "auto_start", "config",
 		"app_secret", "secret_ref", "encrypt_key", "encrypt_key_ref",
 	); err != nil {
+		h.writeError(c, err)
+		return
+	}
+	cfgRaw, err := structToRawJSON(req.GetConfig())
+	if err != nil {
 		h.writeError(c, err)
 		return
 	}
@@ -73,20 +79,20 @@ func (h *Handler) CreateConnector(ctx context.Context, c *app.RequestContext) {
 		tm = &v
 	}
 	view, err := h.manager.Create(ctx, svc.CreateInput{
-		Kind:          req.Kind,
-		Name:          req.Name,
-		Mark:          req.Mark,
+		Kind:          req.GetKind(),
+		Name:          req.GetName(),
+		Mark:          req.GetMark(),
 		Enabled:       enabled,
 		TransportMode: tm,
 		Endpoint:      req.Endpoint,
-		AppID:         req.AppID,
+		AppID:         req.AppId,
 		SecretRef:     req.SecretRef,
 		AppSecret:     req.AppSecret,
 		EncryptKeyRef: req.EncryptKeyRef,
 		EncryptKey:    req.EncryptKey,
-		Config:        req.Config,
-		DefaultBotID:  req.DefaultBotID,
-		AutoStart:     req.AutoStart,
+		Config:        cfgRaw,
+		DefaultBotID:  req.DefaultBotId,
+		AutoStart:     req.GetAutoStart(),
 	})
 	if err != nil {
 		h.writeError(c, err)
@@ -101,12 +107,12 @@ func (h *Handler) GetConnector(ctx context.Context, c *app.RequestContext) {
 		h.writeError(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
 		return
 	}
-	var req IDPathRequest
+	var req connmodel.GetConnectorRequest
 	if err := pack.Bind(c, &req); err != nil {
 		h.writeError(c, err)
 		return
 	}
-	view, err := h.manager.Get(ctx, req.CID)
+	view, err := h.manager.Get(ctx, req.GetCid())
 	if err != nil {
 		h.writeError(c, err)
 		return
@@ -125,7 +131,7 @@ func (h *Handler) UpdateConnector(ctx context.Context, c *app.RequestContext) {
 		h.writeError(c, errno.ServerDraining)
 		return
 	}
-	var req UpdateConnectorRequest
+	var req connmodel.UpdateConnectorRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		h.writeError(c, err)
@@ -143,9 +149,14 @@ func (h *Handler) UpdateConnector(ctx context.Context, c *app.RequestContext) {
 		h.writeError(c, errno.ValidationError.WithMessage("expected_revision is required."))
 		return
 	}
+	cfgRaw, err := structToRawJSON(req.GetConfig())
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
 
 	in := svc.UpdateInput{
-		ExpectedRevision: req.ExpectedRevision,
+		ExpectedRevision: req.GetExpectedRevision(),
 		HasName:          fields.Has("name"),
 		Name:             req.Name,
 		HasMark:          fields.Has("mark"),
@@ -156,24 +167,24 @@ func (h *Handler) UpdateConnector(ctx context.Context, c *app.RequestContext) {
 		HasEndpoint:      fields.Has("endpoint"),
 		Endpoint:         req.Endpoint,
 		HasAppID:         fields.Has("app_id"),
-		AppID:            req.AppID,
+		AppID:            req.AppId,
 		SecretRef:        req.SecretRef,
 		AppSecret:        req.AppSecret,
-		ClearSecret:      req.ClearSecret,
+		ClearSecret:      req.GetClearSecret(),
 		EncryptKeyRef:    req.EncryptKeyRef,
 		EncryptKey:       req.EncryptKey,
-		ClearEncryptKey:  req.ClearEncryptKey,
+		ClearEncryptKey:  req.GetClearEncryptKey(),
 		HasConfig:        fields.Has("config"),
-		Config:           req.Config,
+		Config:           cfgRaw,
 		HasDefaultBotID:  fields.Has("default_bot_id"),
-		DefaultBotID:     req.DefaultBotID,
+		DefaultBotID:     req.DefaultBotId,
 	}
 	if in.HasTransportMode && req.TransportMode != nil {
 		v := svc.TransportMode(strings.TrimSpace(*req.TransportMode))
 		in.TransportMode = &v
 	}
 
-	view, err := h.manager.Update(ctx, req.CID, in)
+	view, err := h.manager.Update(ctx, req.GetCid(), in)
 	if err != nil {
 		h.writeError(c, err)
 		return
@@ -191,12 +202,12 @@ func (h *Handler) DeleteConnector(ctx context.Context, c *app.RequestContext) {
 		h.writeError(c, errno.ServerDraining)
 		return
 	}
-	var req IDPathRequest
+	var req connmodel.DeleteConnectorRequest
 	if err := pack.Bind(c, &req); err != nil {
 		h.writeError(c, err)
 		return
 	}
-	if err := h.manager.Delete(ctx, req.CID); err != nil {
+	if err := h.manager.Delete(ctx, req.GetCid()); err != nil {
 		h.writeError(c, err)
 		return
 	}
@@ -213,12 +224,12 @@ func (h *Handler) StartConnector(ctx context.Context, c *app.RequestContext) {
 		h.writeError(c, errno.ServerDraining)
 		return
 	}
-	var req IDPathRequest
+	var req connmodel.StartConnectorRequest
 	if err := pack.Bind(c, &req); err != nil {
 		h.writeError(c, err)
 		return
 	}
-	view, err := h.manager.Start(ctx, req.CID)
+	view, err := h.manager.Start(ctx, req.GetCid())
 	if err != nil {
 		h.writeError(c, err)
 		return
@@ -236,12 +247,12 @@ func (h *Handler) StopConnector(ctx context.Context, c *app.RequestContext) {
 		h.writeError(c, errno.ServerDraining)
 		return
 	}
-	var req IDPathRequest
+	var req connmodel.StopConnectorRequest
 	if err := pack.Bind(c, &req); err != nil {
 		h.writeError(c, err)
 		return
 	}
-	view, err := h.manager.Stop(ctx, req.CID)
+	view, err := h.manager.Stop(ctx, req.GetCid())
 	if err != nil {
 		h.writeError(c, err)
 		return
@@ -259,12 +270,12 @@ func (h *Handler) ReconnectConnector(ctx context.Context, c *app.RequestContext)
 		h.writeError(c, errno.ServerDraining)
 		return
 	}
-	var req IDPathRequest
+	var req connmodel.ReconnectConnectorRequest
 	if err := pack.Bind(c, &req); err != nil {
 		h.writeError(c, err)
 		return
 	}
-	view, err := h.manager.Reconnect(ctx, req.CID)
+	view, err := h.manager.Reconnect(ctx, req.GetCid())
 	if err != nil {
 		h.writeError(c, err)
 		return
@@ -282,12 +293,12 @@ func (h *Handler) ProbeConnector(ctx context.Context, c *app.RequestContext) {
 		h.writeError(c, errno.ServerDraining)
 		return
 	}
-	var req IDPathRequest
+	var req connmodel.ProbeConnectorRequest
 	if err := pack.Bind(c, &req); err != nil {
 		h.writeError(c, err)
 		return
 	}
-	res, err := h.manager.Probe(ctx, req.CID)
+	res, err := h.manager.Probe(ctx, req.GetCid())
 	if err != nil {
 		h.writeError(c, err)
 		return

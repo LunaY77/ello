@@ -6,7 +6,7 @@ import (
 	"context"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/cloudwego/hertz/pkg/app/server"
+	"github.com/cloudwego/hertz/pkg/route"
 )
 
 // ServiceHandler defines the strongly typed Hertz handler contract for WorkspaceGitService.
@@ -50,14 +50,14 @@ type ServiceHandler interface {
 }
 
 // Register mounts all WorkspaceGitService routes onto r with optional common middleware.
-func Register(r *server.Hertz, h ServiceHandler, mw ...app.HandlerFunc) {
+func Register(r route.IRouter, h ServiceHandler, mw ...app.HandlerFunc) {
 	RegisterWithMiddleware(r, h, nil, mw...)
 }
 
 // RegisterWithMiddleware mounts all WorkspaceGitService routes onto r, applying commonMW
 // followed by any per-operation middleware returned by routeMW.
 func RegisterWithMiddleware(
-	r *server.Hertz,
+	r route.IRouter,
 	h ServiceHandler,
 	routeMW func(method string) []app.HandlerFunc,
 	commonMW ...app.HandlerFunc,
@@ -71,40 +71,40 @@ func RegisterWithMiddleware(
 		chain = append(chain, fn)
 		r.Handle(httpMethod, routePath, chain...)
 	}
-	mount("POST", "/v1/projects/clone", "CloneProject", h.CloneProject)
+	mount("GET", "/v1/fs/dirs", "ListDirs", h.ListDirs)
+	mount("GET", "/v1/projects", "ListProjects", h.ListProjects)
 	mount("POST", "/v1/projects", "CreateProject", h.CreateProject)
-	mount("POST", "/v1/projects/:pid/worktrees", "CreateProjectWorktree", h.CreateProjectWorktree)
-	mount("DELETE", "/v1/projects/:pid", "DeleteProject", h.DeleteProject)
-	mount("DELETE", "/v1/worktrees/:wid", "DeleteWorktree", h.DeleteWorktree)
+	mount("POST", "/v1/projects/clone", "CloneProject", h.CloneProject)
 	mount("GET", "/v1/projects/clone/:job_id", "GetCloneJob", h.GetCloneJob)
-	mount("GET", "/v1/worktrees/:wid/git/diff", "GetGitDiff", h.GetGitDiff)
-	mount("GET", "/v1/worktrees/:wid/git/status", "GetGitStatus", h.GetGitStatus)
+	mount("POST", "/v1/projects/init", "InitProject", h.InitProject)
+	mount("DELETE", "/v1/projects/:pid", "DeleteProject", h.DeleteProject)
 	mount("GET", "/v1/projects/:pid", "GetProject", h.GetProject)
+	mount("PATCH", "/v1/projects/:pid", "PatchProject", h.PatchProject)
+	mount("GET", "/v1/projects/:pid/repos", "ListProjectRepos", h.ListProjectRepos)
+	mount("POST", "/v1/projects/:pid/repos/rescan", "RescanProjectRepos", h.RescanProjectRepos)
+	mount("GET", "/v1/projects/:pid/worktrees", "ListProjectWorktrees", h.ListProjectWorktrees)
+	mount("POST", "/v1/projects/:pid/worktrees", "CreateProjectWorktree", h.CreateProjectWorktree)
+	mount("GET", "/v1/projects/:pid/worktrees/git", "ListGitWorktrees", h.ListGitWorktrees)
+	mount("POST", "/v1/projects/:pid/worktrees/prune", "PruneProjectWorktrees", h.PruneProjectWorktrees)
+	mount("DELETE", "/v1/worktrees/:wid", "DeleteWorktree", h.DeleteWorktree)
 	mount("GET", "/v1/worktrees/:wid", "GetWorktree", h.GetWorktree)
-	mount("POST", "/v1/worktrees/:wid/git/commit", "GitCommit", h.GitCommit)
+	mount("PATCH", "/v1/worktrees/:wid", "PatchWorktree", h.PatchWorktree)
 	mount("POST", "/v1/worktrees/:wid/git/checkpoints", "GitCreateCheckpoint", h.GitCreateCheckpoint)
+	mount("POST", "/v1/worktrees/:wid/git/commit", "GitCommit", h.GitCommit)
+	mount("POST", "/v1/worktrees/:wid/git/commit-message", "GitDraftCommitMessage", h.GitDraftCommitMessage)
+	mount("GET", "/v1/worktrees/:wid/git/diff", "GetGitDiff", h.GetGitDiff)
 	mount("POST", "/v1/worktrees/:wid/git/discard", "GitDiscardFiles", h.GitDiscardFiles)
 	mount("POST", "/v1/worktrees/:wid/git/hunks/discard", "GitDiscardHunk", h.GitDiscardHunk)
-	mount("POST", "/v1/worktrees/:wid/git/commit-message", "GitDraftCommitMessage", h.GitDraftCommitMessage)
+	mount("POST", "/v1/worktrees/:wid/git/hunks/stage", "GitStageHunk", h.GitStageHunk)
+	mount("POST", "/v1/worktrees/:wid/git/hunks/unstage", "GitUnstageHunk", h.GitUnstageHunk)
 	mount("POST", "/v1/worktrees/:wid/git/merge", "GitMerge", h.GitMerge)
 	mount("POST", "/v1/worktrees/:wid/git/push", "GitPush", h.GitPush)
 	mount("POST", "/v1/worktrees/:wid/git/restore", "GitRestoreCheckpoint", h.GitRestoreCheckpoint)
 	mount("POST", "/v1/worktrees/:wid/git/stage", "GitStage", h.GitStage)
-	mount("POST", "/v1/worktrees/:wid/git/hunks/stage", "GitStageHunk", h.GitStageHunk)
+	mount("GET", "/v1/worktrees/:wid/git/status", "GetGitStatus", h.GetGitStatus)
 	mount("POST", "/v1/worktrees/:wid/git/unstage", "GitUnstage", h.GitUnstage)
-	mount("POST", "/v1/worktrees/:wid/git/hunks/unstage", "GitUnstageHunk", h.GitUnstageHunk)
 	mount("POST", "/v1/worktrees/:wid/handover", "HandoverWorktree", h.HandoverWorktree)
-	mount("POST", "/v1/projects/init", "InitProject", h.InitProject)
-	mount("GET", "/v1/fs/dirs", "ListDirs", h.ListDirs)
-	mount("GET", "/v1/projects/:pid/worktrees/git", "ListGitWorktrees", h.ListGitWorktrees)
-	mount("GET", "/v1/projects/:pid/repos", "ListProjectRepos", h.ListProjectRepos)
-	mount("GET", "/v1/projects/:pid/worktrees", "ListProjectWorktrees", h.ListProjectWorktrees)
-	mount("GET", "/v1/projects", "ListProjects", h.ListProjects)
 	mount("GET", "/v1/worktrees/:wid/prs", "ListWorktreePRs", h.ListWorktreePRs)
-	mount("PATCH", "/v1/projects/:pid", "PatchProject", h.PatchProject)
-	mount("PATCH", "/v1/worktrees/:wid", "PatchWorktree", h.PatchWorktree)
-	mount("POST", "/v1/projects/:pid/worktrees/prune", "PruneProjectWorktrees", h.PruneProjectWorktrees)
-	mount("POST", "/v1/projects/:pid/repos/rescan", "RescanProjectRepos", h.RescanProjectRepos)
 	mount("POST", "/v1/worktrees/:wid/sleep", "SleepWorktree", h.SleepWorktree)
 	mount("POST", "/v1/worktrees/:wid/wake", "WakeWorktree", h.WakeWorktree)
 }

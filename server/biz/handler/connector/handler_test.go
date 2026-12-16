@@ -22,10 +22,16 @@ import (
 	handler "github.com/LunaY77/ello/server/biz/handler/connector"
 	"github.com/LunaY77/ello/server/biz/mw"
 	"github.com/LunaY77/ello/server/biz/pack"
+	connrouter "github.com/LunaY77/ello/server/biz/router/connector"
 	svc "github.com/LunaY77/ello/server/biz/service/connector"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
+)
+
+var (
+	_ connrouter.ServiceHandler         = (*handler.Handler)(nil)
+	_ connrouter.InternalServiceHandler = (*handler.Handler)(nil)
 )
 
 type testVerifier struct{}
@@ -163,13 +169,14 @@ func setupTestEngine(t *testing.T) (*route.Engine, *dal.DBPair, *svc.Manager, *[
 	h := handler.NewHandler(handler.Config{
 		Manager:  mgr,
 		GitHub:   ghSvc,
-		Verifier: testVerifier{},
 		Redactor: redactor,
 	})
-	h.RegisterRoutes(engine)
+	connrouter.RegisterProtected(engine, h, connrouter.MiddlewareConfig{
+		Verifier: testVerifier{},
+	})
 
 	// Mount internal routes with a test middleware that resolves scope from test headers.
-	h.RegisterInternalRoutes(engine, func(ctx context.Context, c *app.RequestContext) {
+	connrouter.RegisterInternal(engine, h, func(ctx context.Context, c *app.RequestContext) {
 		if c.Request.Header.Peek("X-Test-Empty-Bot") != nil {
 			handler.SetCallerScope(c, &svc.CallerScope{RunID: "run_empty", BotID: "   "})
 		} else if raw := strings.TrimSpace(string(c.Request.Header.Peek("X-Test-Bot"))); raw != "" {
