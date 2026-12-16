@@ -8,8 +8,7 @@ import (
 )
 
 // SpanAttributeRedactor scrubs OpenTelemetry span attributes, tool arguments,
-// and tool results (parity with legacy tracing/redaction.py without importing
-// opentelemetry SDK packages).
+// and tool results without importing opentelemetry SDK packages.
 type SpanAttributeRedactor struct {
 	inner *SecretRedactor
 }

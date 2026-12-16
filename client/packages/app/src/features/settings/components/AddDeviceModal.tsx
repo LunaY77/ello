@@ -41,7 +41,7 @@ export interface AddDeviceModalProps {
 }
 
 /**
- * RFC-3A Wave 3 场景 4：「添加设备」一次性配对码弹窗。
+ * 「添加设备」一次性配对码弹窗。
  *
  * - 对称调用 `useNativeBrowserOcclusion(open)` 避让 Electron 原生 `WebContentsView`；
  * - 零控件下方灰色解释段落；

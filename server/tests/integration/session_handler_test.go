@@ -1,4 +1,4 @@
-package parity_test
+package integration_test
 
 import (
 	"bytes"
@@ -158,14 +158,14 @@ func performSess(h *server.Hertz, method, path string, body any) *ut.ResponseRec
 	return ut.PerformRequest(h.Engine, method, path, bodyOpt, ut.Header{Key: "Content-Type", Value: "application/json"})
 }
 
-// TestAll27SessionAndUsageRoutesEndToEnd exercises HTTP-124..149 and HTTP-158,
-// including queue edit/promote/delete, stop/resume, and visual security headers
-// (PNG allowed, SVG rejected with 415).
+// TestAll27SessionAndUsageRoutesEndToEnd exercises all 27 session and usage
+// HTTP endpoints, including queue edit/promote/delete, stop/resume, and visual
+// security headers (PNG allowed, SVG rejected with 415).
 func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 	h, svc, runner, bot1, bot2, elloHome := setupSessionHandlerEnv(t)
 	ctx := context.Background()
 
-	// HTTP-125 Create, HTTP-124 List, HTTP-127 Get, HTTP-128 Patch
+	// Create, List, Get, and Patch session.
 	rec := performSess(h, http.MethodPost, "/v1/sessions", map[string]any{
 		"bot_id": bot1, "title": "Main Chat",
 	})
@@ -189,7 +189,7 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("PATCH /v1/sessions/{sid} = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// HTTP-135 SendMessage + HTTP-137..140 Queue (list, patch, promote, delete) + HTTP-146 Stop + HTTP-143 Resume
+	// SendMessage, Queue (list, patch, promote, delete), Stop, and Resume.
 	runner.setAutoComplete(false)
 	rec = performSess(h, http.MethodPost, "/v1/sessions/"+created.ID+"/messages", map[string]any{
 		"segments": []map[string]any{{"type": "text", "text": "hello world"}},
@@ -224,7 +224,7 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("expected queue_item_id for qMsg2, got %s (err=%v)", rec.Body.String(), err)
 	}
 
-	// HTTP-137 GET /v1/sessions/{sid}/queue
+	// GET /v1/sessions/{sid}/queue
 	rec = performSess(h, http.MethodGet, "/v1/sessions/"+created.ID+"/queue", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET queue = %d %s", rec.Code, rec.Body.String())
@@ -234,7 +234,7 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("expected 2 queued items, got %s (err=%v)", rec.Body.String(), err)
 	}
 
-	// HTTP-139 PATCH /v1/sessions/{sid}/queue/{qid}
+	// PATCH /v1/sessions/{sid}/queue/{qid}
 	rec = performSess(h, http.MethodPatch, "/v1/sessions/"+created.ID+"/queue/"+*qMsg2.QueueItemID, map[string]any{
 		"segments": []map[string]any{{"type": "text", "text": "urgent edited task"}},
 	})
@@ -246,7 +246,7 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected patched queue item: %s (err=%v)", rec.Body.String(), err)
 	}
 
-	// HTTP-140 POST /v1/sessions/{sid}/queue/{qid}/promote
+	// POST /v1/sessions/{sid}/queue/{qid}/promote
 	rec = performSess(h, http.MethodPost, "/v1/sessions/"+created.ID+"/queue/"+*qMsg2.QueueItemID+"/promote", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST queue/{qid}/promote = %d %s", rec.Code, rec.Body.String())
@@ -260,7 +260,7 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("expected promoted item steered into active run, got %q", steered.Text)
 	}
 
-	// HTTP-138 DELETE /v1/sessions/{sid}/queue/{qid}
+	// DELETE /v1/sessions/{sid}/queue/{qid}
 	rec = performSess(h, http.MethodDelete, "/v1/sessions/"+created.ID+"/queue/"+*qMsg1.QueueItemID, nil)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("DELETE queue/{qid} = %d %s", rec.Code, rec.Body.String())
@@ -274,7 +274,7 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("expected empty pending queue after promote+delete, got %s (err=%v)", rec.Body.String(), err)
 	}
 
-	// HTTP-146 POST /v1/sessions/{sid}/stop cancels active run cleanly.
+	// POST /v1/sessions/{sid}/stop cancels active run cleanly.
 	rec = performSess(h, http.MethodPost, "/v1/sessions/"+created.ID+"/stop", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST stop = %d %s", rec.Code, rec.Body.String())
@@ -287,7 +287,7 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("WaitActiveRun after stop: %v", err)
 	}
 
-	// HTTP-143 POST /v1/sessions/{sid}/resume starts a fresh resumed run with fallback_model.
+	// POST /v1/sessions/{sid}/resume starts a fresh resumed run with fallback_model.
 	runner.setAutoComplete(true)
 	rec = performSess(h, http.MethodPost, "/v1/sessions/"+created.ID+"/resume", map[string]any{
 		"fallback_model":         "claude-opus-4-6",
@@ -305,7 +305,7 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("WaitActiveRun after resume: %v", err)
 	}
 
-	// HTTP-141 ListRecords
+	// ListRecords
 	rec = performSess(h, http.MethodGet, "/v1/sessions/"+created.ID+"/records", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET records = %d %s", rec.Code, rec.Body.String())
@@ -316,7 +316,7 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 		t.Fatal("expected at least 1 record after message")
 	}
 
-	// HTTP-131 Cancel + HTTP-132 Compact
+	// Cancel + Compact
 	if rec = performSess(h, http.MethodPost, "/v1/sessions/"+created.ID+"/cancel", nil); rec.Code != http.StatusOK {
 		t.Fatalf("POST cancel = %d %s", rec.Code, rec.Body.String())
 	}
@@ -324,7 +324,7 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("POST compact = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// HTTP-144 Rewind + HTTP-142 Restore
+	// Rewind + Restore
 	rec = performSess(h, http.MethodPost, "/v1/sessions/"+created.ID+"/rewind", map[string]any{
 		"before_node_id": recs.Items[0].NodeID,
 		"revert_files":   false,
@@ -340,7 +340,7 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("POST restore = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// HTTP-133 Fork (btw) + HTTP-130 Branches + HTTP-145 MergeSideChat + HTTP-136 Promote
+	// Fork (btw) + Branches + MergeSideChat + Promote
 	rec = performSess(h, http.MethodPost, "/v1/sessions/"+created.ID+"/fork", map[string]any{
 		"mode": "btw", "title": "Side Q",
 	})
@@ -363,7 +363,7 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("POST promote = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// HTTP-129 Bot offer create + resolve
+	// Bot offer create + resolve
 	offer, err := svc.CreateBotOffer(ctx, created.ID, bot1, nil, sessionsvc.BotCreateOfferRequest{
 		Name: "helper-bot", Role: "helper", InitialSoul: "help",
 	})
@@ -376,7 +376,7 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("POST bot-offers resolve = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// HTTP-134 Handover
+	// Handover
 	if rec = performSess(h, http.MethodPost, "/v1/sessions/"+created.ID+"/handover", map[string]any{
 		"target_bot_id":  bot2,
 		"auto_start_run": false,
@@ -384,7 +384,7 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("POST handover = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// HTTP-148 & HTTP-149 Visual HTML + Image (PNG allowed, SVG forbidden 415!)
+	// Visual HTML + Image (PNG allowed, SVG forbidden 415).
 	vs := sessionsvc.NewVisualScratchService(elloHome)
 	scratchDir, err := vs.EnsureScratchDir(created.ID)
 	if err != nil {
@@ -414,12 +414,12 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("GET visuals/image svg = %d, want 415 (%s)", rec.Code, rec.Body.String())
 	}
 
-	// HTTP-158 GET /v1/usage
+	// GET /v1/usage
 	if rec = performSess(h, http.MethodGet, "/v1/usage?window=7d", nil); rec.Code != http.StatusOK {
 		t.Fatalf("GET /v1/usage = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// HTTP-126 Delete
+	// Delete session
 	if rec = performSess(h, http.MethodDelete, "/v1/sessions/"+forked.Session.ID, nil); rec.Code != http.StatusNoContent {
 		t.Fatalf("DELETE /v1/sessions/{sid} = %d %s", rec.Code, rec.Body.String())
 	}

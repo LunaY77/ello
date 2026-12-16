@@ -191,8 +191,9 @@ export function createMockZshSession(options: MockZshOptions): MockZshSession {
 
     if (trimmed === 'ls' || trimmed.startsWith('ls ')) {
       const ansiOut =
-        '\x1b[34mclient/\x1b[0m  \x1b[34mdocs/\x1b[0m  \x1b[34mpython/\x1b[0m  \x1b[34mscripts/\x1b[0m  Makefile  README.md';
-      const plainOut = 'client/  docs/  python/  scripts/  Makefile  README.md';
+        '\x1b[34mcli/\x1b[0m  \x1b[34mclient/\x1b[0m  \x1b[34mdocs/\x1b[0m  \x1b[34mscripts/\x1b[0m  \x1b[34mserver/\x1b[0m  Makefile  README.md';
+      const plainOut =
+        'cli/  client/  docs/  scripts/  server/  Makefile  README.md';
       emit(`\r\n${ansiOut}`);
       options.onLog?.({ kind: 'out', text: plainOut });
       writePrompt(true);

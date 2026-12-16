@@ -487,7 +487,7 @@ func TestUpdateSimpleSQLNullClearingAndZeroValues(t *testing.T) {
 }
 
 // TestBotViewConfigDefaultsAndPartialOverrideHydration verifies that Bots with
-// default "{}" JSON columns hydrate OpenAPI/Python canonical defaults and that
+// default "{}" JSON columns hydrate canonical OpenAPI defaults and that
 // partial persisted JSON overlays cleanly (including explicit false overrides).
 func TestBotViewConfigDefaultsAndPartialOverrideHydration(t *testing.T) {
 	ctx := context.Background()
@@ -517,7 +517,7 @@ func TestBotViewConfigDefaultsAndPartialOverrideHydration(t *testing.T) {
 		t.Fatalf("unexpected default NotifyPrefs: %+v", def.NotifyPrefs)
 	}
 
-	// 2. Partial legacy JSON columns with explicit false overrides keep untouched defaults.
+	// 2. Partial stored JSON columns with explicit false overrides keep untouched defaults.
 	if _, err := db.WriterQuery.Bot.WithContext(ctx).
 		Where(db.WriterQuery.Bot.ID.Eq(def.ID)).
 		UpdateSimple(

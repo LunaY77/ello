@@ -136,7 +136,7 @@ export const NameValidationError: Story = {
   },
 };
 
-export const EnglishLocaleParity: Story = {
+export const EnglishLocale: Story = {
   args: {
     locale: 'en',
     initialTemplate: 'dev',

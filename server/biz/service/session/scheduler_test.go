@@ -111,7 +111,7 @@ func TestSchedulerSerialRunSteerAndQueueOps(t *testing.T) {
 		t.Fatalf("CreateSession: %v", err)
 	}
 
-	// HTTP-132: First message starts active run #1.
+	// First message starts active run #1.
 	sub1, err := fx.svc.SendMessage(ctx, sess.ID, session.MessageIngressRequest{
 		Segments: textSegments("build parser"),
 	}, "msg-1")
@@ -139,7 +139,7 @@ func TestSchedulerSerialRunSteerAndQueueOps(t *testing.T) {
 		t.Fatalf("unexpected steered text: %q", steeredItem.Text)
 	}
 
-	// Mid-run queued items: HTTP-133..136 (list/patch/delete/promote).
+	// Mid-run queued items: list/patch/delete/promote.
 	q1, err := fx.svc.SendMessage(ctx, sess.ID, session.MessageIngressRequest{
 		Segments: textSegments("second task"), DeliveryMode: session.DeliveryQueue,
 	}, "")
@@ -228,7 +228,7 @@ func TestSchedulerStopCancelAndResume(t *testing.T) {
 	}
 	<-runner.startedCh
 
-	// HTTP-145 / HTTP-137: StopSession & CancelSession cancel active run cleanly.
+	// StopSession & CancelSession cancel active run cleanly.
 	stopped, err := fx.svc.StopSession(ctx, sess.ID)
 	if err != nil || !stopped.Stopped {
 		t.Fatalf("StopSession expected stopped=true, got %+v err=%v", stopped, err)
@@ -237,7 +237,7 @@ func TestSchedulerStopCancelAndResume(t *testing.T) {
 		t.Fatalf("WaitActiveRun after stop: %v", err)
 	}
 
-	// HTTP-146: ResumeSession with fallback_model starts a fresh resumed run.
+	// ResumeSession with fallback_model starts a fresh resumed run.
 	runner.autoReply = &session.RunOutcome{
 		Status:        session.RunStatusCompleted,
 		AssistantText: "resumed ok",
@@ -385,11 +385,11 @@ func TestConcurrencyGatePriorityAndStaggerSynctest(t *testing.T) {
 	})
 }
 
-// TestSessionServiceParityGapsRound2 verifies P1-3 #2, #3, #4:
+// TestSessionServiceEdgeCases verifies session service invariants:
 // - HandoverSwitchOnNextTurn consumes pending_harness_switch on next turn with HandoffMarkdown;
 // - ResumeSession returns 409 NO_RECOVERABLE_RUN on idle session and consumes pending queue items;
 // - drainNextQueuedItem skips future NotBeforeAt items without starving ready items behind them.
-func TestSessionServiceParityGapsRound2(t *testing.T) {
+func TestSessionServiceEdgeCases(t *testing.T) {
 	ctx := context.Background()
 	runner := newFakeRunnerPort(false)
 	fx := newTestFixture(t, runner, nil)

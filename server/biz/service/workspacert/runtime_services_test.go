@@ -137,7 +137,7 @@ func (g *stubTreeGuard) Close() error {
 	return nil
 }
 
-// TestTerminalServiceLifecycleAndEnvFilter covers HTTP-155..157, HTTP-189..190,
+// TestTerminalServiceLifecycleAndEnvFilter covers terminal lifecycle routes and env filtering,
 // CredentialFilter secret stripping, CWD sandboxing, and real pkg/pty lifecycle.
 func TestTerminalServiceLifecycleAndEnvFilter(t *testing.T) {
 	mw.RegisterGoPoolPanicHandler(nil)
@@ -213,19 +213,19 @@ func TestTerminalServiceLifecycleAndEnvFilter(t *testing.T) {
 		t.Fatalf("unexpected terminal snapshot: %+v", snap)
 	}
 
-	// HTTP-189 GET /v1/worktrees/{wid}/terminals.
+	// GET /v1/worktrees/{wid}/terminals.
 	listResp, err := svc.ListTerminals(ctx, wtID, false)
 	if err != nil || len(listResp.Items) != 1 || listResp.Items[0].ID != snap.ID {
 		t.Fatalf("ListTerminals: (%+v, %v)", listResp, err)
 	}
 
-	// HTTP-156 POST /v1/terminals/{tid}/resize.
+	// POST /v1/terminals/{tid}/resize.
 	resized, err := svc.ResizeTerminal(ctx, snap.ID, 132, 42)
 	if err != nil || resized.Cols != 132 || resized.Rows != 42 {
 		t.Fatalf("ResizeTerminal: (%+v, %v)", resized, err)
 	}
 
-	// HTTP-157 POST /v1/terminals/{tid}/signal.
+	// POST /v1/terminals/{tid}/signal.
 	if _, err := svc.SignalTerminal(ctx, snap.ID, "SIGBOGUS"); !errors.Is(err, errno.InvalidParameter) {
 		t.Fatalf("expected InvalidParameter for unsupported signal, got %v", err)
 	}
@@ -234,7 +234,7 @@ func TestTerminalServiceLifecycleAndEnvFilter(t *testing.T) {
 		t.Fatalf("SignalTerminal(SIGINT): (%+v, %v)", sigRes, err)
 	}
 
-	// HTTP-155 DELETE /v1/terminals/{tid}.
+	// DELETE /v1/terminals/{tid}.
 	delRes, err := svc.DeleteTerminal(ctx, snap.ID)
 	if err != nil || !delRes.Deleted {
 		t.Fatalf("DeleteTerminal: (%+v, %v)", delRes, err)
@@ -255,7 +255,7 @@ func (p staticPIDProvider) GetWorktreeRootPIDs(worktreeID string) []workspacert.
 	return p.entries[worktreeID]
 }
 
-// TestPortScannerDiscoveryAndCacheTTL covers HTTP-186: live TCP listener discovery,
+// TestPortScannerDiscoveryAndCacheTTL covers listening port discovery: live TCP listener discovery,
 // lsof -F pcn & table parsing, BuildPortURL normalization, and 5s TTL caching.
 func TestPortScannerDiscoveryAndCacheTTL(t *testing.T) {
 	ctx := context.Background()
@@ -348,8 +348,8 @@ func TestPortScannerDiscoveryAndCacheTTL(t *testing.T) {
 	}
 }
 
-// TestWatcherBridgeDebouncedGlobalSSEAndCallbacks covers RT-SSE-G-022 (entity=fs)
-// and RT-SSE-G-023 (entity=git), ref-counting, glob callbacks, and zero-leak Close.
+// TestWatcherBridgeDebouncedGlobalSSEAndCallbacks covers debounced fs and git
+// global SSE events, ref-counting, glob callbacks, and zero-leak Close.
 func TestWatcherBridgeDebouncedGlobalSSEAndCallbacks(t *testing.T) {
 	mw.RegisterGoPoolPanicHandler(nil)
 	ctx := context.Background()
@@ -459,7 +459,7 @@ func (f *fakeSessionPublisher) PublishSessionEvent(sessionID, eventType, _, _ st
 	}
 }
 
-// TestWorkbenchServiceAllEndpointsAndRollback covers HTTP-159 and INTERNAL-027..032.
+// TestWorkbenchServiceAllEndpointsAndRollback covers workbench ack and all 6 internal workbench endpoints.
 func TestWorkbenchServiceAllEndpointsAndRollback(t *testing.T) {
 	mw.RegisterGoPoolPanicHandler(nil)
 	ctx := context.Background()
@@ -519,7 +519,7 @@ func TestWorkbenchServiceAllEndpointsAndRollback(t *testing.T) {
 		Harness:    "native",
 	}
 
-	// 1. HTTP-159 RecordAck validation + cross-scope 403 guard.
+	// 1. RecordAck validation + cross-scope 403 guard.
 	if _, err := wbSvc.RecordAck("", "layout_applied", nil); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected ValidationError for empty command_id, got %v", err)
 	}
@@ -527,7 +527,7 @@ func TestWorkbenchServiceAllEndpointsAndRollback(t *testing.T) {
 		t.Fatalf("expected WorkbenchScopeForbidden for cross-bot access, got %v", err)
 	}
 
-	// 2. INTERNAL-027 browser/open: http(s), bound-worktree .html, reject ello-preview:// and scratch HTML.
+	// 2. browser/open: http(s), bound-worktree .html, reject ello-preview:// and scratch HTML.
 	bHTTP, err := wbSvc.BrowserOpen(ctx, caller, workspacert.SpaceBrowserOpenRequest{
 		URL:         "http://127.0.0.1:5173/app",
 		Split:       "right",
@@ -547,7 +547,7 @@ func TestWorkbenchServiceAllEndpointsAndRollback(t *testing.T) {
 		t.Fatalf("expected ValidationError blocking scratch dir local file://, got %v", err)
 	}
 
-	// 3. INTERNAL-029 file/open: HTML -> browser, Markdown -> preview, line -> source.
+	// 3. file/open: HTML -> browser, Markdown -> preview, line -> source.
 	fHTML, err := wbSvc.FileOpen(ctx, caller, workspacert.SpaceFileOpenRequest{Path: "preview.html"})
 	if err != nil || fHTML.TabKind != "browser" {
 		t.Fatalf("FileOpen(html) should open browser tab: (%+v, %v)", fHTML, err)
@@ -562,7 +562,7 @@ func TestWorkbenchServiceAllEndpointsAndRollback(t *testing.T) {
 		t.Fatalf("FileOpen(md, line=2) expected source mode: (%+v, %v)", fLine, err)
 	}
 
-	// 4. INTERNAL-032 terminal/run + INTERNAL-031 stage + INTERNAL-030 list + INTERNAL-028 cleanup.
+	// 4. terminal/run + stage + list + cleanup.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -876,7 +876,7 @@ func TestWorkbenchAckTimeoutSynctest(t *testing.T) {
 	})
 }
 
-// TestInternalWorktreeServiceAll4Routes covers INTERNAL-033..036 with a real Git repo.
+// TestInternalWorktreeServiceAll4Routes covers all 4 internal worktree endpoints with a real Git repo.
 func TestInternalWorktreeServiceAll4Routes(t *testing.T) {
 	mw.RegisterGoPoolPanicHandler(nil)
 	ctx := context.Background()
@@ -925,7 +925,7 @@ func TestInternalWorktreeServiceAll4Routes(t *testing.T) {
 		t.Fatalf("expected Forbidden on cross-project list, got %v", err)
 	}
 
-	// INTERNAL-034 POST /internal/v1/worktree/create with exclusive lease.
+	// POST /internal/v1/worktree/create with exclusive lease.
 	createRes, err := intSvc.CreateWorktree(ctx, scope, workspacert.InternalCreateWorktreeInput{
 		Branch:       "feat/internal-wt-test",
 		CreateBranch: true,
@@ -942,7 +942,7 @@ func TestInternalWorktreeServiceAll4Routes(t *testing.T) {
 		t.Fatalf("expected WorkspaceConflict against exclusive lease, got %v", err)
 	}
 
-	// INTERNAL-033 GET /internal/v1/worktree returns worktrees with batch-loaded lease info.
+	// GET /internal/v1/worktree returns worktrees with batch-loaded lease info.
 	listRes, err := intSvc.ListWorktrees(ctx, scope, workspacert.InternalWorktreeListInput{})
 	if err != nil || len(listRes.Items) != 2 {
 		t.Fatalf("ListWorktrees: (%+v, %v)", listRes, err)
@@ -957,7 +957,7 @@ func TestInternalWorktreeServiceAll4Routes(t *testing.T) {
 		t.Fatalf("expected new worktree %s to include exclusive lease in list response", newWTID)
 	}
 
-	// INTERNAL-035 POST /internal/v1/worktree/handover: unauthorized bot blocked, owner succeeds.
+	// POST /internal/v1/worktree/handover: unauthorized bot blocked, owner succeeds.
 	unauthScope := workspacert.InternalWorktreeScope{RunID: "run_x", SessionID: "sess_x", BotID: "bot_rev", ProjectID: proj.Id}
 	if _, err := intSvc.HandoverWorktree(ctx, unauthScope, workspacert.InternalHandoverWorktreeInput{
 		WorktreeID:  newWTID,
@@ -974,7 +974,7 @@ func TestInternalWorktreeServiceAll4Routes(t *testing.T) {
 		t.Fatalf("HandoverWorktree: (%+v, %v)", handoverRes, err)
 	}
 
-	// INTERNAL-036 POST /internal/v1/worktree/release: release lease and delete clean worktree.
+	// POST /internal/v1/worktree/release: release lease and delete clean worktree.
 	relRes, err := intSvc.ReleaseWorktree(ctx, scope, workspacert.InternalReleaseWorktreeInput{
 		WorktreeID:     newWTID,
 		DeleteWorktree: true,

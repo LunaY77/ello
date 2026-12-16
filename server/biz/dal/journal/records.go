@@ -19,7 +19,7 @@ const FormatVersionV4 = 4
 // defend against corrupted offset/length metadata causing unbounded allocation.
 const DefaultMaxRecordBytes int64 = 32 << 20
 
-// Canonical DAG JSONL v4 record kinds aligned with legacy records_v4.py.
+// Canonical DAG JSONL v4 record kinds.
 const (
 	KindSessionCreated = "session.created"
 	KindItem           = "item"

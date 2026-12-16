@@ -41,7 +41,7 @@ func TestWorkItemStateMachineGatesNeedsYouAndDAG(t *testing.T) {
 	// Create root -> child -> grandchild (depth 3 OK), great-grandchild (depth 4 rejected).
 	root, err := wiSvc.CreateItem(ctx, CreateWorkItemInput{
 		OwnerBotID: b.ID,
-		Title:      "Ship M1-B2a",
+		Title:      "Ship Work Item",
 		DoneMeans:  "All Go tests green",
 		Priority:   WorkItemPriorityP1,
 	})
@@ -429,7 +429,7 @@ func TestInboxAll7KindsArgsHashTamperAndOutbox(t *testing.T) {
 	}
 }
 
-func TestInboxArgsHashPythonParityPayloadValidationAndConcurrency(t *testing.T) {
+func TestInboxArgsHashCanonicalPayloadValidationAndConcurrency(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDBPair(t)
 	home := t.TempDir()
@@ -447,14 +447,14 @@ func TestInboxArgsHashPythonParityPayloadValidationAndConcurrency(t *testing.T) 
 		t.Fatalf("NewInboxService: %v", err)
 	}
 
-	// Exact byte-for-byte parity with Python compute_args_hash("cmd", ...) without HTML escaping of && / >.
-	const wantPythonHash = "61dd9d3bc7f23e6e397bdbaba620d0f6470ceb37962000f03941f1e5691d5d9e"
+	// Exact canonical SHA-256 digest without HTML escaping of && / >.
+	const wantCanonicalHash = "61dd9d3bc7f23e6e397bdbaba620d0f6470ceb37962000f03941f1e5691d5d9e"
 	gotHash, err := ComputeArgsHash(InboxKindCmd, json.RawMessage(`{"tool":"bash","command_or_args":"ls && echo hi > out.txt","risk_level":"L2"}`))
 	if err != nil {
 		t.Fatalf("ComputeArgsHash: %v", err)
 	}
-	if gotHash != wantPythonHash {
-		t.Fatalf("ComputeArgsHash HTML-escape drift: got=%s want=%s", gotHash, wantPythonHash)
+	if gotHash != wantCanonicalHash {
+		t.Fatalf("ComputeArgsHash HTML-escape drift: got=%s want=%s", gotHash, wantCanonicalHash)
 	}
 
 	// Normalized payloads must retain explicit empty target_paths / action_args keys.
@@ -469,7 +469,7 @@ func TestInboxArgsHashPythonParityPayloadValidationAndConcurrency(t *testing.T) 
 	if _, ok := cmdKeys["target_paths"]; !ok {
 		t.Fatalf("expected cmd normalized payload to preserve empty target_paths, got %s", string(cmdNorm))
 	}
-	// Structured map command_or_args is also accepted (matching Python dict[str, JsonValue] | str).
+	// Structured map command_or_args is also accepted alongside plain strings.
 	if _, err := ValidateInboxPayload(InboxKindCmd, json.RawMessage(`{"tool":"edit_file","command_or_args":{"file_path":"main.go","old":"a","new":"b"}}`)); err != nil {
 		t.Fatalf("expected structured map command_or_args to be valid, got %v", err)
 	}
@@ -719,10 +719,10 @@ func TestInboxJSONNullRejectionAndCanonicalArgsHash(t *testing.T) {
 	}
 
 	// ComputeArgsHash must sort nested object keys identically and never HTML-escape && / >.
-	const wantPythonHash = "61dd9d3bc7f23e6e397bdbaba620d0f6470ceb37962000f03941f1e5691d5d9e"
+	const wantCanonicalHash = "61dd9d3bc7f23e6e397bdbaba620d0f6470ceb37962000f03941f1e5691d5d9e"
 	h1, err := ComputeArgsHash(InboxKindCmd, json.RawMessage(`{"risk_level":"L2","tool":"bash","command_or_args":"ls && echo hi > out.txt"}`))
-	if err != nil || h1 != wantPythonHash {
-		t.Fatalf("ComputeArgsHash reversed keys: got=%s want=%s err=%v", h1, wantPythonHash, err)
+	if err != nil || h1 != wantCanonicalHash {
+		t.Fatalf("ComputeArgsHash reversed keys: got=%s want=%s err=%v", h1, wantCanonicalHash, err)
 	}
 	n1, err := ComputeArgsHash(InboxKindCmd, json.RawMessage(`{"tool":"edit","command_or_args":{"z":1,"a":{"d":2,"b":"x && y"}}}`))
 	if err != nil {

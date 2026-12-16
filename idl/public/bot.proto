@@ -13,7 +13,7 @@ option go_package = "public/bot";
 message BotEmptyResponse {}
 
 // ============================================================================
-// Legacy M0 CLI Compatibility DTOs (kept so existing cli/ tests remain green)
+// Compact CLI Compatibility DTOs
 // ============================================================================
 
 // BotSummary represents a compact Bot summary retained for CLI compatibility.
@@ -39,7 +39,7 @@ message GetBotResponse {
 }
 
 // ============================================================================
-// Bot Folders (HTTP-003..008)
+// Bot Folders
 // ============================================================================
 
 // ListBotFoldersRequest lists all Bot folders ordered by position ASC.
@@ -97,7 +97,7 @@ message MarkBotFolderReadResponse {
 }
 
 // ============================================================================
-// Bots, Lifecycle, Home Session Reset & Project Grants (HTTP-009..014, 023..028, 031)
+// Bots, Lifecycle, Home Session Reset & Project Grants
 // ============================================================================
 
 // BotToolsConfig defines per-Bot tool capability toggles.
@@ -450,7 +450,7 @@ message RevokeBotProjectRequest {
 }
 
 // ============================================================================
-// SOUL.md, Bot/Project Memory & Memory Tidy (HTTP-015..022, 029..030, 116..119)
+// SOUL.md, Bot/Project Memory & Memory Tidy
 // ============================================================================
 
 // GetBotSoulRequest fetches a Bot's SOUL.md document and strong ETag.
@@ -695,7 +695,7 @@ message DeleteProjectMemoryTopicRequest {
 }
 
 // ============================================================================
-// Work Items, Comments, Dependencies, Links & Attachments (HTTP-090..100 + Range)
+// Work Items, Comments, Dependencies, Links & Attachments (with HTTP Range)
 // ============================================================================
 
 // GitHubLinkSnapshotView is a read-only PR/Issue status snapshot attached to work items/links.
@@ -949,7 +949,7 @@ message GetWorkItemAttachmentRequest {
 }
 
 // ============================================================================
-// Unified Inbox (HTTP-087..089)
+// Unified Inbox
 // ============================================================================
 
 // InboxItemView is the read-only projection of an inbox_items approval card.
@@ -1025,7 +1025,7 @@ message InboxResolveResponse {
 // ============================================================================
 
 service BotService {
-  // --- Bot Folders (HTTP-003..008) ---
+  // --- Bot Folders ---
   rpc ListBotFolders(ListBotFoldersRequest) returns (BotFolderListResponse) {
     option (api.get) = "/v1/bot-folders";
     option (google.api.http) = {
@@ -1071,7 +1071,7 @@ service BotService {
     };
   }
 
-  // --- Bots & Lifecycle & Projects (HTTP-009..014, 023..028, 031) ---
+  // --- Bots & Lifecycle & Projects ---
   rpc ListBots(ListBotsRequest) returns (BotPage) {
     option (api.get) = "/v1/bots";
     option (google.api.http) = {
@@ -1171,7 +1171,7 @@ service BotService {
     };
   }
 
-  // --- SOUL.md & Bot Memory & Tidy (HTTP-015..022, 029..030) ---
+  // --- SOUL.md & Bot Memory & Tidy ---
   rpc GetBotSoul(GetBotSoulRequest) returns (SoulDocument) {
     option (api.get) = "/v1/bots/:bot_id/soul";
     option (google.api.http) = {
@@ -1246,7 +1246,7 @@ service BotService {
     };
   }
 
-  // --- Shared Project Memory (HTTP-116..119) ---
+  // --- Shared Project Memory ---
   rpc ListProjectMemory(ListProjectMemoryRequest) returns (ProjectMemoryListView) {
     option (api.get) = "/v1/projects/:project_id/memory";
     option (google.api.http) = {
@@ -1276,7 +1276,7 @@ service BotService {
     };
   }
 
-  // --- Work Items, Comments, Dependencies, Links & Attachments (HTTP-090..100 + Range) ---
+  // --- Work Items, Comments, Dependencies, Links & Attachments ---
   rpc ListWorkItems(ListWorkItemsRequest) returns (WorkItemListResponse) {
     option (api.get) = "/v1/items";
     option (google.api.http) = {
@@ -1366,7 +1366,7 @@ service BotService {
     };
   }
 
-  // --- Unified Inbox (HTTP-087..089) ---
+  // --- Unified Inbox ---
   rpc ListInboxItems(ListInboxItemsRequest) returns (InboxListResponse) {
     option (api.get) = "/v1/inbox";
     option (google.api.http) = {

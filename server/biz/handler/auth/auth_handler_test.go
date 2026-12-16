@@ -155,7 +155,7 @@ func doJSONRequest(t *testing.T, method, url, token string, body any) (*http.Res
 }
 
 // TestAll13AuthRoutesEndToEndAndDeviceRevocation4401 exercises all 13 public
-// M1-A routes end-to-end over a real Hertz standard.NewTransporter server,
+// core auth and control-plane routes end-to-end over a real Hertz standard.NewTransporter server,
 // including pairing, Ed25519 verification, role isolation, blank rename
 // rejection, settings optimistic locking, Global SSE via one-time stream
 // ticket, and DELETE /v1/devices/{id} triggering a live WS 4401 kick.
@@ -166,7 +166,7 @@ func TestAll13AuthRoutesEndToEndAndDeviceRevocation4401(t *testing.T) {
 	base := "http://" + addr
 	adminTok := "test-local-admin-token"
 
-	// 1. GET /v1/health (HTTP-085) & GET /v1/bootstrap (HTTP-002).
+	// 1. GET /v1/health & GET /v1/bootstrap.
 	resp, raw := doJSONRequest(t, http.MethodGet, base+"/v1/health", adminTok, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /v1/health = %d %s", resp.StatusCode, string(raw))
@@ -181,7 +181,7 @@ func TestAll13AuthRoutesEndToEndAndDeviceRevocation4401(t *testing.T) {
 		t.Fatalf("GET /v1/bootstrap = %d %s", resp.StatusCode, string(raw))
 	}
 
-	// 2. POST /v1/pairing/codes (HTTP-102) + DELETE /v1/pairing/codes/{pair_id} (HTTP-103).
+	// 2. POST /v1/pairing/codes + DELETE /v1/pairing/codes/{pair_id}.
 	resp, raw = doJSONRequest(t, http.MethodPost, base+"/v1/pairing/codes", adminTok, map[string]any{
 		"role":        "ui_client",
 		"ttl_seconds": 300,
@@ -196,7 +196,7 @@ func TestAll13AuthRoutesEndToEndAndDeviceRevocation4401(t *testing.T) {
 		t.Fatalf("DELETE /v1/pairing/codes/%s status = %d, want 204", revokedPair.GetPairId(), resp.StatusCode)
 	}
 
-	// 3. Pair a ui_client device + an execution_node device via POST /v1/pairing/exchange (HTTP-104).
+	// 3. Pair a ui_client device + an execution_node device via POST /v1/pairing/exchange.
 	pairDevice := func(role, name, platform string) *authmodel.PairingExchangeResponse {
 		t.Helper()
 		r1, b1 := doJSONRequest(t, http.MethodPost, base+"/v1/pairing/codes", adminTok, map[string]any{
@@ -241,7 +241,7 @@ func TestAll13AuthRoutesEndToEndAndDeviceRevocation4401(t *testing.T) {
 	nodeDev := pairDevice("execution_node", "GPU Worker", "linux")
 
 	// 4. Role isolation: execution_node MUST receive 403 on control-plane routes,
-	// and may only request stream tickets for host_bridge (HTTP-001).
+	// and may only request stream tickets for host_bridge.
 	resp, _ = doJSONRequest(t, http.MethodGet, base+"/v1/devices", nodeDev.GetDeviceToken(), nil)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("execution_node GET /v1/devices status = %d, want 403", resp.StatusCode)
@@ -255,7 +255,7 @@ func TestAll13AuthRoutesEndToEndAndDeviceRevocation4401(t *testing.T) {
 		t.Fatalf("execution_node stream-ticket(host_bridge) status = %d, want 200 (%s)", resp.StatusCode, string(raw))
 	}
 
-	// 5. GET /v1/devices (HTTP-070) & PATCH /v1/devices/{device_id} (HTTP-072).
+	// 5. GET /v1/devices & PATCH /v1/devices/{device_id}.
 	resp, raw = doJSONRequest(t, http.MethodGet, base+"/v1/devices", uiDev.GetDeviceToken(), nil)
 	if resp.StatusCode != http.StatusOK || strings.Contains(string(raw), "token_hash") {
 		t.Fatalf("GET /v1/devices unexpected response: %d %s", resp.StatusCode, string(raw))
@@ -270,7 +270,7 @@ func TestAll13AuthRoutesEndToEndAndDeviceRevocation4401(t *testing.T) {
 		t.Fatalf("valid rename status = %d %s", resp.StatusCode, string(raw))
 	}
 
-	// 6. GET /v1/settings (HTTP-150) & PATCH /v1/settings (HTTP-151).
+	// 6. GET /v1/settings & PATCH /v1/settings.
 	resp, raw = doJSONRequest(t, http.MethodGet, base+"/v1/settings", uiDev.GetDeviceToken(), nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /v1/settings = %d %s", resp.StatusCode, string(raw))
@@ -295,7 +295,7 @@ func TestAll13AuthRoutesEndToEndAndDeviceRevocation4401(t *testing.T) {
 		t.Fatalf("expected REVISION_CONFLICT, got %+v", conflictEnv)
 	}
 
-	// 7. GET /v1/events/changes (HTTP-073) & GET /v1/events/stream (HTTP-074) via one-time stream ticket.
+	// 7. GET /v1/events/changes & GET /v1/events/stream via one-time stream ticket.
 	resp, raw = doJSONRequest(t, http.MethodGet, base+"/v1/events/changes?after=0&limit=50", uiDev.GetDeviceToken(), nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /v1/events/changes = %d %s", resp.StatusCode, string(raw))
@@ -332,7 +332,7 @@ func TestAll13AuthRoutesEndToEndAndDeviceRevocation4401(t *testing.T) {
 		t.Fatalf("reused stream ticket status = %d, want 401", resp.StatusCode)
 	}
 
-	// 8. Connect live WS using uiDev token, then DELETE /v1/devices/{device_id} (HTTP-071)
+	// 8. Connect live WS using uiDev token, then DELETE /v1/devices/{device_id}
 	// -> WS receives 4401 within milliseconds, SSE stream terminates, and Bearer token stops working!
 	wsHeader := http.Header{"Authorization": {"Bearer " + uiDev.GetDeviceToken()}}
 	wsConn, wsHTTPResp, err := websocket.DefaultDialer.Dial("ws://"+addr+"/v1/ws?conn_id=ui-live", wsHeader)
@@ -374,7 +374,8 @@ func TestAll13AuthRoutesEndToEndAndDeviceRevocation4401(t *testing.T) {
 	}
 }
 
-// TestValidationParityAndRenameDeviceContract verifies PR #177 Round-1 item 5:
+// TestValidationAndRenameDeviceContract verifies strict query validation and
+// device rename validation rules.
 //   - GET /v1/events/changes rejects explicit limit=0, negative, >500, empty
 //     with 422 VALIDATION_ERROR while omitted limit defaults to 200.
 //   - POST /v1/pairing/codes rejects explicit ttl_seconds=0/null/out-of-range
@@ -383,14 +384,14 @@ func TestAll13AuthRoutesEndToEndAndDeviceRevocation4401(t *testing.T) {
 //   - RenameDevice contract in docs/openapi.json excludes path param device_id
 //     from the JSON request body schema and live Hertz handler accepts {"name":...}
 //     with 200 while rejecting {"device_id":...,"name":...} with 422.
-func TestValidationParityAndRenameDeviceContract(t *testing.T) {
+func TestValidationAndRenameDeviceContract(t *testing.T) {
 	addr, _, cleanup := startFullAuthTestServer(t)
 	defer cleanup()
 
 	base := "http://" + addr
 	adminTok := "test-local-admin-token"
 
-	// 1. GET /v1/events/changes query parameter validation parity.
+	// 1. GET /v1/events/changes query parameter validation.
 	invalidChangesQueries := []string{
 		"/v1/events/changes?limit=0",
 		"/v1/events/changes?limit=-1",

@@ -25,7 +25,7 @@ func createNTFSJunction(t *testing.T, linkPath, targetPath string) {
 	}
 }
 
-// TestWindowsNTFSJunctionGuardsAcrossServices verifies SEC-001/SEC-002 against
+// TestWindowsNTFSJunctionGuardsAcrossServices verifies path sandbox guards against
 // real Windows NTFS Directory Junctions (escaping, chained, and dangling) across
 // FileService, SearchService, CodeCommentService, ValidateTerminalCwd, and WorkbenchService.
 func TestWindowsNTFSJunctionGuardsAcrossServices(t *testing.T) {

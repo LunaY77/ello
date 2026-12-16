@@ -8,7 +8,7 @@ import "google/protobuf/struct.proto";
 option go_package = "agentbridge";
 
 // ============================================================================
-// Internal Memory Bridge (INTERNAL-018..020)
+// Internal Memory Bridge
 // ============================================================================
 
 // MemorySearchRequest carries a loopback/UDS Agent Bridge memory search query.
@@ -74,7 +74,7 @@ message InternalMemoryWriteResponse {
 }
 
 // ============================================================================
-// Internal Ask User / Choice Inbox Bridge (INTERNAL-001)
+// Internal Ask User / Choice Inbox Bridge
 // ============================================================================
 
 // AskUserRequest submits a structured question card from an Agent to the owner.
@@ -98,7 +98,7 @@ message AskUserResponse {
 }
 
 // ============================================================================
-// Internal Bot Creation Offer Bridge (INTERNAL-002)
+// Internal Bot Creation Offer Bridge
 // ============================================================================
 
 // InternalBotOfferToolsConfig aligns proposed tool capability toggles.
@@ -155,7 +155,7 @@ message InternalBotOfferResponse {
 }
 
 // ============================================================================
-// Internal Work Items Bridge (INTERNAL-008..013)
+// Internal Work Items Bridge
 // ============================================================================
 
 // InternalWorkItemProgressSummary mirrors WorkItemProgressSummary for internal CLI bindings.
@@ -338,7 +338,7 @@ message InternalAddWorkItemLinkRequest {
 }
 
 // ============================================================================
-// Internal Workbench Control Bridge (INTERNAL-027..032)
+// Internal Workbench Control Bridge
 // ============================================================================
 
 // InternalWorkbenchTerminalRunRequest runs or reuses a managed PTY terminal under a lease.
@@ -512,7 +512,7 @@ message InternalWorkbenchCleanupResponse {
 }
 
 // ============================================================================
-// Internal Worktree Control Bridge (INTERNAL-033..036)
+// Internal Worktree Control Bridge
 // ============================================================================
 
 // InternalListWorktreesRequest lists project worktrees enriched with active leases.
@@ -562,17 +562,17 @@ message InternalWorktreeResponse {
 // AgentBridgeService exposes local-only Agent Bridge routes under /internal/v1.
 // These routes MUST NEVER be exported into public OpenAPI specifications.
 service AgentBridgeService {
-  // INTERNAL-001
+  // Ask User / Choice Inbox
   rpc AskUser(AskUserRequest) returns (AskUserResponse) {
     option (api.post) = "/internal/v1/ask";
   }
 
-  // INTERNAL-002
+  // Bot Creation Offer
   rpc CreateBotOffer(InternalBotOfferRequest) returns (InternalBotOfferResponse) {
     option (api.post) = "/internal/v1/bots/offer";
   }
 
-  // INTERNAL-008..013
+  // Scoped Work Items Bridge
   rpc InternalListWorkItems(InternalListWorkItemsRequest) returns (InternalWorkItemListResponse) {
     option (api.get) = "/internal/v1/items";
   }
@@ -597,7 +597,7 @@ service AgentBridgeService {
     option (api.post) = "/internal/v1/items/:item_id/links";
   }
 
-  // INTERNAL-018..020
+  // Scoped Memory Bridge
   rpc ReadMemory(InternalMemoryReadRequest) returns (InternalMemoryReadResponse) {
     option (api.post) = "/internal/v1/memory/read";
   }
@@ -610,7 +610,7 @@ service AgentBridgeService {
     option (api.post) = "/internal/v1/memory/write";
   }
 
-  // INTERNAL-027..032
+  // Workbench Control Bridge
   rpc InternalWorkbenchBrowserOpen(InternalWorkbenchBrowserOpenRequest) returns (InternalWorkbenchBrowserOpenResponse) {
     option (api.post) = "/internal/v1/workbench/browser/open";
   }
@@ -635,7 +635,7 @@ service AgentBridgeService {
     option (api.post) = "/internal/v1/workbench/terminal/run";
   }
 
-  // INTERNAL-033..036
+  // Worktree Control Bridge
   rpc InternalListWorktrees(InternalListWorktreesRequest) returns (InternalWorktreeResponse) {
     option (api.get) = "/internal/v1/worktree";
   }

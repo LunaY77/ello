@@ -1,4 +1,4 @@
-package parity_test
+package integration_test
 
 import (
 	"bytes"
@@ -20,9 +20,9 @@ type sonicSample struct {
 	Meta     map[string]string `json:"meta"`
 }
 
-// TestPoC1SonicZeroFallback verifies PoC 1: bytedance/sonic marshaling,
-// unmarshaling, and streaming on Go 1.25.x without fallback warnings.
-func TestPoC1SonicZeroFallback(t *testing.T) {
+// TestSonicZeroFallback verifies bytedance/sonic marshaling, unmarshaling,
+// and streaming on Go 1.25.x without fallback warnings.
+func TestSonicZeroFallback(t *testing.T) {
 	if !strings.HasPrefix(runtime.Version(), "go1.25.") {
 		t.Logf("running on Go toolchain %s", runtime.Version())
 	}

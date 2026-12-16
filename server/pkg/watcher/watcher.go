@@ -24,7 +24,7 @@ const (
 	OpRename
 )
 
-// Default debouncing and batching parameters aligned with legacy FsWatcher.
+// Default filesystem watcher debouncing and batching parameters.
 const (
 	DefaultDebounce         = 250 * time.Millisecond
 	DefaultMaxDebounce      = 2 * time.Second
@@ -33,7 +33,7 @@ const (
 )
 
 // DefaultIgnoreDirs lists noisy directories skipped during recursive watching
-// and event filtering (aligned with legacy watcher_models.py).
+// and event filtering.
 var DefaultIgnoreDirs = []string{
 	".git",
 	"node_modules",

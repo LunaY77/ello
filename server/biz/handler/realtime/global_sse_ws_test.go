@@ -202,9 +202,9 @@ func TestHubKickDevice4401TargetedWSAndSSEDisconnect(t *testing.T) {
 	}
 }
 
-// TestGlobalSSEEntitiesResumeAndResyncRequired verifies RT-SSE-G-026/027/028
-// (device, host_bridge, settings entity.changed frames), Last-Event-ID exact
-// replay, and RT-SSE-G-035 resync_required on evicted/ahead/invalid cursors.
+// TestGlobalSSEEntitiesResumeAndResyncRequired verifies device, host_bridge,
+// and settings entity.changed frames, Last-Event-ID exact replay, and
+// resync_required on evicted/ahead/invalid cursors.
 func TestGlobalSSEEntitiesResumeAndResyncRequired(t *testing.T) {
 	addr, hub, cleanup := startGlobalRealtimeServer(t, 5*time.Second)
 	defer cleanup()
@@ -441,7 +441,7 @@ drained:
 }
 
 // TestHubMultiWSWithoutConnIDAllKickedWith4401AndQuerySpoofBlocked reproduces
-// PR #177 Round-1 P0 SEC-005 findings:
+// Security boundary checks:
 //  1. Multiple WS connections for the same device without ?conn_id= (or with
 //     duplicate ?conn_id=) must NEVER overwrite each other; KickDevice(4401)
 //     must disconnect ALL of them.

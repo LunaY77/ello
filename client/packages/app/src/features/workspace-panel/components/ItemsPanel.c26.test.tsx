@@ -78,7 +78,7 @@ function makeWorkItem(overrides: Partial<WorkItemView> = {}): WorkItemView {
   };
 }
 
-describe('C25 legacy diff tab hydration & C26 Scheme A+ Bot Home / Bot Settings / ItemDetail', () => {
+describe('removed diff tab hydration & Bot Home / Bot Settings / ItemDetail', () => {
   beforeEach(() => {
     HTMLElement.prototype.hasPointerCapture = () => false;
     HTMLElement.prototype.releasePointerCapture = () => undefined;

@@ -159,7 +159,7 @@ func seedWorktreeAndSession(t *testing.T, db *dal.DBPair, rootPath string) (proj
 	return projectID, worktreeID, botID, sessionID
 }
 
-// TestFileServiceTreeCRUDAndETag covers HTTP-192..197 and HTTP-199 via Go 1.25 os.Root.
+// TestFileServiceTreeCRUDAndETag covers worktree tree and file CRUD routes via Go 1.25 os.Root.
 func TestFileServiceTreeCRUDAndETag(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
@@ -203,7 +203,7 @@ func TestFileServiceTreeCRUDAndETag(t *testing.T) {
 		PreviewBytes: 32,
 	})
 
-	// 1. HTTP-199 GET tree: respects .gitignore, hides .git, sets has_children at depth=1.
+	// 1. GET tree: respects .gitignore, hides .git, sets has_children at depth=1.
 	tree, err := svc.GetTree(ctx, wtID, workspacert.GetTreeInput{Depth: 1, IncludeIgnored: false})
 	if err != nil {
 		t.Fatalf("GetTree: %v", err)
@@ -240,7 +240,7 @@ func TestFileServiceTreeCRUDAndETag(t *testing.T) {
 		t.Fatal("expected ignored.log to appear with ignored=true")
 	}
 
-	// 2. HTTP-195 GET files/content: text, binary, and large file 413 vs allow_truncated.
+	// 2. GET files/content: text, binary, and large file 413 vs allow_truncated.
 	readRes, err := svc.ReadFile(ctx, wtID, workspacert.ReadFileInput{Path: "src/main.go"})
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
@@ -269,7 +269,7 @@ func TestFileServiceTreeCRUDAndETag(t *testing.T) {
 		t.Fatalf("expected 32-byte truncated preview, got (%+v, %v)", truncRes, err)
 	}
 
-	// 3. HTTP-196 PUT files/content: ETag CAS + conflict 409.
+	// 3. PUT files/content: ETag CAS + conflict 409.
 	if _, err := svc.WriteFile(ctx, wtID, workspacert.WriteFileInput{
 		Path:         "src/main.go",
 		Content:      "package main\n// updated\n",
@@ -286,7 +286,7 @@ func TestFileServiceTreeCRUDAndETag(t *testing.T) {
 		t.Fatalf("WriteFile failed: (%+v, %v)", writeRes, err)
 	}
 
-	// 4. HTTP-194 POST files + HTTP-192 POST dirs + conflict 409.
+	// 4. POST files + POST dirs + conflict 409.
 	dirRes, err := svc.CreateDir(ctx, wtID, workspacert.CreateDirInput{Path: "pkg/sub", Parents: true})
 	if err != nil || dirRes.Kind != "dir" || dirRes.Path != "pkg/sub" {
 		t.Fatalf("CreateDir failed: (%+v, %v)", dirRes, err)
@@ -306,7 +306,7 @@ func TestFileServiceTreeCRUDAndETag(t *testing.T) {
 		t.Fatalf("expected Conflict on duplicate file, got %v", err)
 	}
 
-	// 5. HTTP-197 POST files/rename.
+	// 5. POST files/rename.
 	renRes, err := svc.RenamePath(ctx, wtID, workspacert.RenamePathInput{
 		SrcPath: "pkg/sub/hello.ts",
 		DstPath: "pkg/sub/renamed.ts",
@@ -321,7 +321,7 @@ func TestFileServiceTreeCRUDAndETag(t *testing.T) {
 		t.Fatalf("expected InvalidWorkspacePath moving dir into itself, got %v", err)
 	}
 
-	// 6. HTTP-193 DELETE files: requires ETag on file, recursive on non-empty dir.
+	// 6. DELETE files: requires ETag on file, recursive on non-empty dir.
 	if err := svc.DeletePath(ctx, wtID, workspacert.DeletePathInput{Path: "pkg/sub/renamed.ts"}); !errors.Is(err, errno.InvalidRequest) {
 		t.Fatalf("expected InvalidRequest when deleting file without expected_etag, got %v", err)
 	}
@@ -352,7 +352,7 @@ func TestFileServiceTreeCRUDAndETag(t *testing.T) {
 	}
 }
 
-// TestFileServicePathSandboxSecurity verifies SEC-001 and SEC-002 path guards.
+// TestFileServicePathSandboxSecurity verifies path sandbox and Windows path guards.
 func TestFileServicePathSandboxSecurity(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
@@ -392,7 +392,7 @@ func TestFileServicePathSandboxSecurity(t *testing.T) {
 	}
 }
 
-// TestSearchServiceNamesContentsRGAndGoFallback covers HTTP-198 (both rg and Go fallback).
+// TestSearchServiceNamesContentsRGAndGoFallback covers worktree search (both rg and Go fallback).
 func TestSearchServiceNamesContentsRGAndGoFallback(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
@@ -517,7 +517,7 @@ func TestSearchServiceNamesContentsRGAndGoFallback(t *testing.T) {
 	}
 }
 
-// TestCodeCommentServiceCRUDAndBatchSend covers HTTP-046..051 and change_events Outbox.
+// TestCodeCommentServiceCRUDAndBatchSend covers code comment CRUD, batch-send, and change_events Outbox.
 func TestCodeCommentServiceCRUDAndBatchSend(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
@@ -561,7 +561,7 @@ func TestCodeCommentServiceCRUDAndBatchSend(t *testing.T) {
 		t.Fatalf("expected InvalidCodeComment for end_line < start_line, got %v", err)
 	}
 
-	// HTTP-047 POST /v1/code-comments.
+	// POST /v1/code-comments.
 	c1, err := svc.CreateComment(ctx, workspacert.CreateCodeCommentInput{
 		SessionID:  sessID,
 		WorktreeID: wtID,
@@ -590,13 +590,13 @@ func TestCodeCommentServiceCRUDAndBatchSend(t *testing.T) {
 		t.Fatalf("CreateComment c2: %v", err)
 	}
 
-	// HTTP-049 GET /v1/code-comments/{id}.
+	// GET /v1/code-comments/{id}.
 	got, err := svc.GetComment(ctx, c1.ID)
 	if err != nil || got.Body != c1.Body {
 		t.Fatalf("GetComment: (%+v, %v)", got, err)
 	}
 
-	// HTTP-046 GET /v1/code-comments with cursor pagination.
+	// GET /v1/code-comments with cursor pagination.
 	page1, err := svc.ListComments(ctx, workspacert.ListCodeCommentsInput{SessionID: &sessID, Limit: 1})
 	if err != nil || len(page1.Items) != 1 || !page1.HasMore || page1.NextCursor == nil {
 		t.Fatalf("ListComments page1: (%+v, %v)", page1, err)
@@ -606,7 +606,7 @@ func TestCodeCommentServiceCRUDAndBatchSend(t *testing.T) {
 		t.Fatalf("ListComments page2: (%+v, %v)", page2, err)
 	}
 
-	// HTTP-050 PATCH /v1/code-comments/{id} with optimistic lock.
+	// PATCH /v1/code-comments/{id} with optimistic lock.
 	newBody := "Updated body"
 	resolvedStatus := "resolved"
 	if _, err := svc.UpdateComment(ctx, c2.ID, workspacert.UpdateCodeCommentInput{
@@ -624,7 +624,7 @@ func TestCodeCommentServiceCRUDAndBatchSend(t *testing.T) {
 		t.Fatalf("UpdateComment: (%+v, %v)", c2Updated, err)
 	}
 
-	// HTTP-051 POST /v1/code-comments/batch-send: c1 (open -> sent), c2 (resolved -> skipped).
+	// POST /v1/code-comments/batch-send: c1 (open -> sent), c2 (resolved -> skipped).
 	batchRes, err := svc.BatchSendComments(ctx, workspacert.BatchSendCodeCommentsInput{
 		CommentIDs: []string{c1.ID, c1.ID, c2.ID},
 		SessionID:  &sessID,
@@ -636,7 +636,7 @@ func TestCodeCommentServiceCRUDAndBatchSend(t *testing.T) {
 		t.Fatalf("unexpected batch-send result: %+v", batchRes)
 	}
 
-	// HTTP-048 DELETE /v1/code-comments/{id}.
+	// DELETE /v1/code-comments/{id}.
 	if err := svc.DeleteComment(ctx, c2.ID); err != nil {
 		t.Fatalf("DeleteComment: %v", err)
 	}

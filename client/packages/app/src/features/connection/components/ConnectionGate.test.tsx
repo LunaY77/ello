@@ -59,7 +59,7 @@ function recordRequests(shell: TestShell) {
   return sent;
 }
 
-describe('ConnectionGate & RFC-3A Wave 3 multi-host / pairing / 401 flows', () => {
+describe('ConnectionGate multi-host / pairing / 401 flows', () => {
   afterEach(() => {
     delete window.elloDesktop;
     resetPrefsState();

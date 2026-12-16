@@ -86,7 +86,7 @@ function createSeedBackend(): FakeBackend {
   return backend;
 }
 
-describe('DevicesPanel & AddDeviceModal & ConnectionSection (RFC-3A Wave 3)', () => {
+describe('DevicesPanel & AddDeviceModal & ConnectionSection', () => {
   afterEach(() => {
     resetPrefsState();
   });

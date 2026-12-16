@@ -264,7 +264,7 @@ export const WorstCase: Story = {
       {
         browser_tab_id: 'btab_worst_03',
         url: 'http://localhost:8765/docs',
-        title: 'FastAPI OpenAPI',
+        title: 'Ello OpenAPI',
       },
     ],
     handoff: {

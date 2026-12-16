@@ -280,7 +280,7 @@ func expectCloseCode(t *testing.T, conn *websocket.Conn, want int) {
 	}
 }
 
-// TestPTYWSAuthRoleIsolationAndMultiConn4401Kick covers RT-WS-001:
+// TestPTYWSAuthRoleIsolationAndMultiConn4401Kick covers WebSocket auth, role isolation, and multi-connection 4401 kick:
 // execution_node -> 4403, invalid -> 4401, missing terminal -> 4404, ignoring
 // spoofed ?device_id=/?conn_id=, and millisecond multi-connection 4401 kick
 // via both PTYWSGateway.KickDevice and Hub.KickDevice without deadlocking.
@@ -402,7 +402,7 @@ func TestPTYWSAuthRoleIsolationAndMultiConn4401Kick(t *testing.T) {
 	}
 }
 
-// TestPTYWSDuplexFramesReplayProcessExitAndErrors covers RT-WS-002..009:
+// TestPTYWSDuplexFramesReplayProcessExitAndErrors covers PTY WebSocket duplex frames, replay, process state, exit, and error frames:
 // binary replay + live output, replay_done, binary/JSON/text input, resize,
 // signal, ping/pong, foreground process updates, exit frame, and error frames.
 func TestPTYWSDuplexFramesReplayProcessExitAndErrors(t *testing.T) {
@@ -431,7 +431,7 @@ func TestPTYWSDuplexFramesReplayProcessExitAndErrors(t *testing.T) {
 	}
 	defer func() { _ = c.Close() }()
 
-	// RT-WS-002 + RT-WS-003: multi-chunk binary replay followed by replay_done.
+	// Multi-chunk binary replay followed by replay_done.
 	var replayed []byte
 	var replayDone map[string]any
 	for {
@@ -456,13 +456,13 @@ func TestPTYWSDuplexFramesReplayProcessExitAndErrors(t *testing.T) {
 		t.Fatalf("unexpected replay_done: %+v", replayDone)
 	}
 
-	// RT-WS-007: initial process frame (active=false).
+	// Initial process frame (active=false).
 	procInit := readJSONFrame(t, c)
 	if procInit["type"] != "process" || procInit["active"] != false {
 		t.Fatalf("unexpected initial process frame: %+v", procInit)
 	}
 
-	// RT-WS-004: binary input, JSON input, and raw text input.
+	// Binary input, JSON input, and raw text input.
 	if err := c.WriteMessage(websocket.BinaryMessage, []byte("bin-in")); err != nil {
 		t.Fatal(err)
 	}
@@ -483,7 +483,7 @@ func TestPTYWSDuplexFramesReplayProcessExitAndErrors(t *testing.T) {
 		}
 	}
 
-	// RT-WS-005: resize + signal frames.
+	// Resize + signal frames.
 	if err := c.WriteJSON(map[string]any{"type": "resize", "cols": 140, "rows": 45}); err != nil {
 		t.Fatal(err)
 	}
@@ -507,7 +507,7 @@ func TestPTYWSDuplexFramesReplayProcessExitAndErrors(t *testing.T) {
 		t.Fatal("timed out waiting for signal")
 	}
 
-	// RT-WS-009: invalid frames emit JSON error without tearing down session.
+	// Invalid frames emit JSON error without tearing down session.
 	for _, tc := range []struct {
 		frame map[string]any
 		code  string
@@ -526,7 +526,7 @@ func TestPTYWSDuplexFramesReplayProcessExitAndErrors(t *testing.T) {
 		}
 	}
 
-	// RT-WS-006: JSON ping -> pong.
+	// JSON ping -> pong.
 	if err := c.WriteJSON(map[string]any{"type": "ping"}); err != nil {
 		t.Fatal(err)
 	}
@@ -534,14 +534,14 @@ func TestPTYWSDuplexFramesReplayProcessExitAndErrors(t *testing.T) {
 		t.Fatalf("expected pong frame, got %+v", pong)
 	}
 
-	// RT-WS-007: live foreground process state transition pushes process frame.
+	// Live foreground process state transition pushes process frame.
 	sess.setForeground(true, "go test")
 	procUpdate := readJSONFrame(t, c)
 	if procUpdate["type"] != "process" || procUpdate["active"] != true || procUpdate["label"] != "go test" {
 		t.Fatalf("expected process active update, got %+v", procUpdate)
 	}
 
-	// RT-WS-002: live binary PTY output.
+	// Live binary PTY output.
 	sess.emitOutput([]byte("LIVE_STREAM_OK"))
 	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
 	mt, liveBytes, err := c.ReadMessage()
@@ -549,7 +549,7 @@ func TestPTYWSDuplexFramesReplayProcessExitAndErrors(t *testing.T) {
 		t.Fatalf("live binary output got (mt=%d, %q, err=%v)", mt, string(liveBytes), err)
 	}
 
-	// RT-WS-008: process exit pushes exit frame with exit code.
+	// Process exit pushes exit frame with exit code.
 	sess.emitExit(0)
 	exitFrame := readJSONFrame(t, c)
 	if exitFrame["type"] != "exit" || exitFrame["code"] != float64(0) {
@@ -558,7 +558,7 @@ func TestPTYWSDuplexFramesReplayProcessExitAndErrors(t *testing.T) {
 }
 
 // TestPTYWSRealManagedTerminalAndPongTimeout verifies real pkg/pty streaming
-// end-to-end over Hertz adaptor WS and RT-WS-006 Pong timeout disconnect.
+// end-to-end over Hertz adaptor WS and Pong timeout disconnect.
 func TestPTYWSRealManagedTerminalAndPongTimeout(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
@@ -633,7 +633,7 @@ func TestPTYWSRealManagedTerminalAndPongTimeout(t *testing.T) {
 		t.Fatalf("real PTY WS stream incomplete: replayDone=%v exit=%v output=%q", sawReplayDone, sawExit, captured.String())
 	}
 
-	// Verify RT-WS-006 Pong timeout disconnects an unresponsive client cleanly.
+	// Verify Pong timeout disconnects an unresponsive client cleanly.
 	fakeSess := newFakePTYSession("term_pong", nil)
 	addr2, gw2, _, cleanup2 := startPTYWSServer(t, realtime.PTYWSGatewayConfig{
 		LookupSession: func(tid string) (realtime.PTYSessionHandle, error) {

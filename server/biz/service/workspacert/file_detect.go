@@ -217,8 +217,7 @@ func isValidUTF8RunePrefix(tail []byte) bool {
 	return true
 }
 
-// DetectLanguage infers an open language identifier from relPath (aligned 1:1
-// with legacy file_detect.py).
+// DetectLanguage infers a syntax-highlighting language identifier from relPath.
 func DetectLanguage(relPath string, isBinary bool) string {
 	if isBinary {
 		return "binary"

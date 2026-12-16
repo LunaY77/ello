@@ -41,7 +41,7 @@ function statusDotClass(status: HostVisualStatus): string {
 }
 
 /**
- * 左侧栏底部紧凑一行式多主机选择器（RFC-3A Wave 3 场景 1）：
+ * 左侧栏底部紧凑一行式多主机选择器：
  * - 固定 `32px` 触发行：`7px` 三态状态圆点 + 单行截断主机名 + `ChevronsUpDown`；
  * - 向上弹出 `w-[244px]` 列表（`origin-bottom-left`），单击任意非当前主机立即切换并销毁旧 `QueryClient`；
  * - 打开/关闭对称调用 `useNativeBrowserOcclusion` 避让 Electron 原生 `WebContentsView`。

@@ -122,8 +122,8 @@ jobs:
             go test -race -count=1 -gcflags="all=-N -l" ./...
           fi
 
-      - name: Run mechanical parity and isolation gate
+      - name: Run mechanical architecture and isolation gate
         shell: bash
         run: |
           set -euo pipefail
-          bash server/script/check_parity.sh
+          bash server/script/check_arch.sh

@@ -30,7 +30,7 @@ async function connectAndOpenBrowser(page: Page, url: string) {
   await expect(addressInput).toHaveValue('http://localhost:5173');
 }
 
-test('embedded BrowserTab Web/Headless mode: Antigravity single-row toolbar, navigation, validation, and bilingual parity', async ({
+test('embedded BrowserTab Web/Headless mode: Antigravity single-row toolbar, navigation, validation, and bilingual labels', async ({
   page,
 }) => {
   const consoleErrors: string[] = [];
@@ -80,7 +80,7 @@ test('embedded BrowserTab Web/Headless mode: Antigravity single-row toolbar, nav
   );
   expect(hasOverflow).toBe(false);
 
-  // Switch to English and verify full bilingual parity
+  // Switch to English and verify full bilingual labels
   await page.getByTestId('rail-account').click();
   await page.getByRole('radio', { name: 'EN', exact: true }).click();
   await page.keyboard.press('Escape');

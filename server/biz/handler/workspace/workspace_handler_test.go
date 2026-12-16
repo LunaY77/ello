@@ -146,7 +146,7 @@ func TestWorkspaceHandlerValidationAndOpenAPIContract(t *testing.T) {
 		t.Fatalf("unauthenticated GET /v1/projects = %d, want 401", resp.StatusCode)
 	}
 
-	// 2. Query validation parity -> 422 VALIDATION_ERROR.
+	// 2. Query validation -> 422 VALIDATION_ERROR.
 	badQueries := []string{
 		"/v1/fs/dirs?limit=0",
 		"/v1/fs/dirs?limit=501",

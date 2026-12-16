@@ -228,7 +228,7 @@ test('Bot Home Chat Tidied memory audit & Undo, Hand off dialog (3 strategies), 
   await expect(page.getByTestId('handoff-receipt-received')).toBeVisible();
 });
 
-test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, modal overflow guard, and EN locale parity', async ({
+test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, modal overflow guard, and EN locale labels', async ({
   page,
 }) => {
   shell = await startFakeShell();

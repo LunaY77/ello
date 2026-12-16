@@ -69,10 +69,10 @@ func startTestHertzServer(t *testing.T, heartbeat time.Duration) (string, *realt
 	return addr, hub, cleanup
 }
 
-// TestPoC3HertzStandardWebSocketLargeFrameAnd4401Kick verifies PoC 3 part A:
+// TestHertzStandardWebSocketLargeFrameAnd4401Kick verifies that
 // adaptor.HertzHandler + gorilla/websocket under standard.NewTransporter handles
 // bidirectional text frames, >=64KB large frames, and server-side 4401 kicks.
-func TestPoC3HertzStandardWebSocketLargeFrameAnd4401Kick(t *testing.T) {
+func TestHertzStandardWebSocketLargeFrameAnd4401Kick(t *testing.T) {
 	addr, hub, cleanup := startTestHertzServer(t, 30*time.Millisecond)
 	defer cleanup()
 
@@ -122,10 +122,10 @@ func TestPoC3HertzStandardWebSocketLargeFrameAnd4401Kick(t *testing.T) {
 	}
 }
 
-// TestPoC3HertzStandardSSEDisconnectHeartbeatAndCancel verifies PoC 3 part B:
+// TestHertzStandardSSEDisconnectHeartbeatAndCancel verifies that
 // Hertz pkg/protocol/sse under standard.NewTransporter exits cleanly on abrupt
 // TCP disconnect via ": ping\n\n" write-error detection and on explicit /cancel.
-func TestPoC3HertzStandardSSEDisconnectHeartbeatAndCancel(t *testing.T) {
+func TestHertzStandardSSEDisconnectHeartbeatAndCancel(t *testing.T) {
 	addr, hub, cleanup := startTestHertzServer(t, 30*time.Millisecond)
 	defer cleanup()
 

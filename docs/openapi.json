@@ -12297,7 +12297,7 @@
     },
     "/v1/bot-folders": {
       "get": {
-        "description": "--- Bot Folders (HTTP-003..008) ---",
+        "description": "--- Bot Folders ---",
         "operationId": "BotService_ListBotFolders",
         "responses": {
           "200": {
@@ -12467,7 +12467,7 @@
     },
     "/v1/bots": {
       "get": {
-        "description": "--- Bots & Lifecycle & Projects (HTTP-009..014, 023..028, 031) ---",
+        "description": "--- Bots & Lifecycle & Projects ---",
         "operationId": "BotService_ListBots",
         "parameters": [
           {
@@ -13308,7 +13308,7 @@
     },
     "/v1/bots/{bot_id}/soul": {
       "get": {
-        "description": "--- SOUL.md & Bot Memory & Tidy (HTTP-015..022, 029..030) ---",
+        "description": "--- SOUL.md & Bot Memory & Tidy ---",
         "operationId": "BotService_GetBotSoul",
         "parameters": [
           {
@@ -13959,7 +13959,7 @@
     },
     "/v1/code-comments": {
       "get": {
-        "description": "--- Code Comments (HTTP-046..051) ---",
+        "description": "--- Code Comments ---",
         "operationId": "WorkspaceRuntimeService_ListCodeComments",
         "parameters": [
           {
@@ -15314,7 +15314,7 @@
     },
     "/v1/inbox": {
       "get": {
-        "description": "--- Unified Inbox (HTTP-087..089) ---",
+        "description": "--- Unified Inbox ---",
         "operationId": "BotService_ListInboxItems",
         "parameters": [
           {
@@ -15464,7 +15464,7 @@
     },
     "/v1/items": {
       "get": {
-        "description": "--- Work Items, Comments, Dependencies, Links & Attachments (HTTP-090..100 + Range) ---",
+        "description": "--- Work Items, Comments, Dependencies, Links & Attachments ---",
         "operationId": "BotService_ListWorkItems",
         "parameters": [
           {
@@ -16551,7 +16551,7 @@
     },
     "/v1/projects/{project_id}/memory": {
       "get": {
-        "description": "--- Shared Project Memory (HTTP-116..119) ---",
+        "description": "--- Shared Project Memory ---",
         "operationId": "BotService_ListProjectMemory",
         "parameters": [
           {
@@ -18266,7 +18266,7 @@
     },
     "/v1/workbench/ack": {
       "post": {
-        "description": "--- Workbench Command Ack (HTTP-159) ---",
+        "description": "--- Workbench Command Ack ---",
         "operationId": "WorkspaceRuntimeService_AckWorkbenchCommand",
         "requestBody": {
           "content": {
@@ -19474,7 +19474,7 @@
     },
     "/v1/worktrees/{wid}/terminals": {
       "get": {
-        "description": "--- Terminals & Listening Ports (HTTP-155..157, 186, 189, 190) ---",
+        "description": "--- Terminals & Listening Ports ---",
         "operationId": "WorkspaceRuntimeService_ListTerminals",
         "parameters": [
           {
@@ -19915,7 +19915,7 @@
     },
     "/v1/worktrees/{worktree_id}/tree": {
       "get": {
-        "description": "--- Worktree Files, Tree & Search (HTTP-192..199) ---",
+        "description": "--- Worktree Files, Tree & Search ---",
         "operationId": "WorkspaceRuntimeService_GetWorktreeTree",
         "parameters": [
           {
@@ -19996,7 +19996,7 @@
       "name": "ConnectorService"
     },
     {
-      "description": "HarnessService exposes the 9 public Harness control-plane routes (HTTP-076..084).",
+      "description": "HarnessService exposes the 9 public Harness control-plane routes.",
       "name": "HarnessService"
     },
     {
@@ -20008,7 +20008,7 @@
       "name": "OrchestrateService"
     },
     {
-      "description": "SessionService exposes the 26 Session control-plane routes (HTTP-124..149)\n plus GET /v1/usage (HTTP-158).",
+      "description": "SessionService exposes the 26 Session control-plane routes\n plus GET /v1/usage.",
       "name": "SessionService"
     },
     {

@@ -170,7 +170,7 @@ export interface ConnectScreenProps {
 }
 
 /**
- * RFC-3A Wave 3 配对接入与连接页（场景 2A）：
+ * 多主机配对接入与连接页：
  * - 零控件下方灰色解释小字，零大面积红/琥珀铺底；
  * - 主路径：本机快捷入口（仅本地可用时）+「粘贴配对链接」即时解析预览 + 128-bit challenge + Ed25519 验签入库；
  * - 次级折叠入口：「手动填写地址与 Token」（`CollapsibleRegion` CSS Grid `0fr -> 1fr`）。

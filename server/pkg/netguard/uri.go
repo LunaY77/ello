@@ -137,7 +137,7 @@ func enforceCleartextPolicy(hostname string, policy OutboundPolicy) error {
 // ElloURIKind identifies one of the 4 active plural ello:// URI namespaces.
 type ElloURIKind string
 
-// Active ello:// URI namespaces aligned with legacy core/uris.py.
+// Active ello:// URI namespaces.
 const (
 	ElloURISession       ElloURIKind = "sessions"
 	ElloURIBotMemory     ElloURIKind = "bot_memory"
@@ -159,7 +159,7 @@ type ElloURI struct {
 }
 
 // ParseElloURI parses and validates a canonical ello:// URI using single-pass
-// percent-decoding and strict segment traversal defense (parity with core/uris.py).
+// percent-decoding and strict segment traversal defense.
 func ParseElloURI(raw string) (*ElloURI, error) {
 	if raw == "" || hasWhitespace(raw) || hasControlChar(raw) {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidElloURI, raw)

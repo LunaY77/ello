@@ -48,8 +48,8 @@ describe('assistant-refs parsers', () => {
       startLine: undefined,
       endLine: undefined,
     });
-    expect(parseWorkspaceFileRef('python/packages/ello/')).toEqual({
-      path: 'python/packages/ello',
+    expect(parseWorkspaceFileRef('server/biz/service/')).toEqual({
+      path: 'server/biz/service',
       isDir: true,
       startLine: undefined,
       endLine: undefined,

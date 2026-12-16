@@ -161,8 +161,8 @@ func mustUnmarshal(t *testing.T, raw []byte, dst any) {
 }
 
 // TestBotFoldersAndBotsLifecycleRoutesE2E exercises all 6 bot-folder routes
-// (HTTP-003..008) and all 13 bot/lifecycle/home-reset/project-grant routes
-// (HTTP-009..014, HTTP-023..028, HTTP-031) over real :memory: SQLite DBPair.
+// bot-folder routes and all 13 bot/lifecycle/home-reset/project-grant routes
+// over real :memory: SQLite DBPair.
 func TestBotFoldersAndBotsLifecycleRoutesE2E(t *testing.T) {
 	env := startBotTestServer(t)
 	defer env.cleanup()
@@ -178,7 +178,7 @@ func TestBotFoldersAndBotsLifecycleRoutesE2E(t *testing.T) {
 		t.Fatalf("SeedProject: %v", err)
 	}
 
-	// 1. Create two Bots (HTTP-010) + duplicate name conflict (409) + unknown field (422).
+	// 1. Create two Bots + duplicate name conflict (409) + unknown field (422).
 	r, b := doReq(t, http.MethodPost, env.baseURL+"/v1/bots", env.token, nil, map[string]any{
 		"name": "alpha",
 		"role": "Primary engineer",
@@ -208,7 +208,7 @@ func TestBotFoldersAndBotsLifecycleRoutesE2E(t *testing.T) {
 	var botB botsvc.View
 	mustUnmarshal(t, b, &botB)
 
-	// 2. Bot Folders CRUD + reorder + mark-read + dissolve (HTTP-003..008).
+	// 2. Bot Folders CRUD + reorder + mark-read + dissolve.
 	r, b = doReq(t, http.MethodPost, env.baseURL+"/v1/bot-folders", env.token, nil, map[string]any{
 		"name":    "Core Team",
 		"bot_ids": []string{botA.ID},
@@ -269,7 +269,7 @@ func TestBotFoldersAndBotsLifecycleRoutesE2E(t *testing.T) {
 		t.Fatalf("POST mark-read = %d, want 200 (%s)", r.StatusCode, string(b))
 	}
 
-	// List bots filtered by folder_id (HTTP-009).
+	// List bots filtered by folder_id.
 	r, b = doReq(t, http.MethodGet, env.baseURL+"/v1/bots?folder_id="+folder1.ID+"&limit=10", env.token, nil, nil)
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("GET /v1/bots = %d, want 200 (%s)", r.StatusCode, string(b))
@@ -280,13 +280,13 @@ func TestBotFoldersAndBotsLifecycleRoutesE2E(t *testing.T) {
 		t.Fatalf("expected only botA in folder1, got %+v", botPage.Items)
 	}
 
-	// Delete folder dissolves without deleting botA (HTTP-005).
+	// Delete folder dissolves without deleting botA.
 	r, b = doReq(t, http.MethodDelete, env.baseURL+"/v1/bot-folders/"+folder1.ID, env.token, nil, nil)
 	if r.StatusCode != http.StatusNoContent {
 		t.Fatalf("DELETE folder = %d, want 204 (%s)", r.StatusCode, string(b))
 	}
 
-	// 3. GetBot Detail (HTTP-012) + UpdateBot (HTTP-013) + Pause/Resume/Mute/Unmute (HTTP-023,024,028,031).
+	// 3. GetBot Detail + UpdateBot + Pause/Resume/Mute/Unmute.
 	r, b = doReq(t, http.MethodGet, env.baseURL+"/v1/bots/"+botA.ID, env.token, nil, nil)
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("GET /v1/bots/:id = %d, want 200 (%s)", r.StatusCode, string(b))
@@ -320,7 +320,7 @@ func TestBotFoldersAndBotsLifecycleRoutesE2E(t *testing.T) {
 		mustUnmarshal(t, b, &botA)
 	}
 
-	// 4. Bot Project Grants: PUT / GET / DELETE (HTTP-025..027).
+	// 4. Bot Project Grants: PUT / GET / DELETE.
 	r, b = doReq(t, http.MethodPut, env.baseURL+"/v1/bots/"+botA.ID+"/projects/proj_01", env.token, nil, map[string]any{
 		"access_role": "readonly",
 	})
@@ -343,7 +343,7 @@ func TestBotFoldersAndBotsLifecycleRoutesE2E(t *testing.T) {
 		t.Fatalf("DELETE bot project = %d, want 204 (%s)", r.StatusCode, string(b))
 	}
 
-	// 5. Home Session Reset (HTTP-014) including HOME_SESSION_BUSY (409) & force_stop=true.
+	// 5. Home Session Reset including HOME_SESSION_BUSY (409) & force_stop=true.
 	oldHomeID := *botA.HomeSessionID
 	if _, err := env.bundle.Inbox.CreateItem(context.Background(), botsvc.CreateInboxItemInput{
 		Kind:      botsvc.InboxKindFail,
@@ -373,7 +373,7 @@ func TestBotFoldersAndBotsLifecycleRoutesE2E(t *testing.T) {
 		t.Fatalf("unexpected home session reset result: %+v", resetResp)
 	}
 
-	// 6. DeleteBot policy (HTTP-011): hard without policy -> 400; hard with reassign -> 200.
+	// 6. DeleteBot policy: hard without policy -> 400; hard with reassign -> 200.
 	r, b = doReq(t, http.MethodDelete, env.baseURL+"/v1/bots/"+botA.ID+"?mode=hard", env.token, nil, nil)
 	if r.StatusCode != http.StatusBadRequest || !strings.Contains(string(b), "BOT_DELETE_POLICY_VIOLATION") {
 		t.Fatalf("hard delete without policy = %d, want 400 (%s)", r.StatusCode, string(b))
@@ -391,7 +391,7 @@ func TestBotFoldersAndBotsLifecycleRoutesE2E(t *testing.T) {
 
 // TestSoulMemoryTidyAndProjectMemoryRoutesE2E exercises all 14 SOUL, Bot Memory,
 // Memory Tidy (202 async + list + get + undo), and Project Memory routes
-// (HTTP-015..022, HTTP-029..030, HTTP-116..119).
+// SOUL.md, bot memory, tidy, and shared project memory routes.
 func TestSoulMemoryTidyAndProjectMemoryRoutesE2E(t *testing.T) {
 	env := startBotTestServer(t)
 	defer env.cleanup()
@@ -404,7 +404,7 @@ func TestSoulMemoryTidyAndProjectMemoryRoutesE2E(t *testing.T) {
 		t.Fatalf("Create bot: %v", err)
 	}
 
-	// 1. SOUL.md GET / PUT + ETAG_CONFLICT 409 (HTTP-029, HTTP-030).
+	// 1. SOUL.md GET / PUT + ETAG_CONFLICT 409.
 	r, b := doReq(t, http.MethodGet, env.baseURL+"/v1/bots/"+botView.ID+"/soul", env.token, nil, nil)
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("GET soul = %d, want 200 (%s)", r.StatusCode, string(b))
@@ -427,7 +427,7 @@ func TestSoulMemoryTidyAndProjectMemoryRoutesE2E(t *testing.T) {
 		t.Fatalf("PUT soul = %d, want 200 (%s)", r.StatusCode, string(b))
 	}
 
-	// 2. Bot Memory Topic PUT / LIST / GET / DELETE (HTTP-015..018).
+	// 2. Bot Memory Topic PUT / LIST / GET / DELETE.
 	r, b = doReq(t, http.MethodPut, env.baseURL+"/v1/bots/"+botView.ID+"/memory/go-conventions", env.token, nil, map[string]any{
 		"description": "Go conventions",
 		"type":        "reference",
@@ -449,7 +449,7 @@ func TestSoulMemoryTidyAndProjectMemoryRoutesE2E(t *testing.T) {
 		t.Fatalf("GET bot topic = %d, want 200 (%s)", r.StatusCode, string(b))
 	}
 
-	// 3. Memory Tidy Trigger (202), List, Get, Undo (HTTP-019..022).
+	// 3. Memory Tidy Trigger (202), List, Get, Undo.
 	r, b = doReq(t, http.MethodPost, env.baseURL+"/v1/bots/"+botView.ID+"/memory/tidy", env.token, nil, nil)
 	if r.StatusCode != http.StatusAccepted {
 		t.Fatalf("POST memory/tidy = %d, want 202 (%s)", r.StatusCode, string(b))
@@ -508,7 +508,7 @@ func TestSoulMemoryTidyAndProjectMemoryRoutesE2E(t *testing.T) {
 		t.Fatalf("DELETE bot topic = %d, want 204 (%s)", r.StatusCode, string(b))
 	}
 
-	// 4. Shared Project Memory PUT / LIST / GET / DELETE (HTTP-116..119).
+	// 4. Shared Project Memory PUT / LIST / GET / DELETE.
 	r, b = doReq(t, http.MethodPut, env.baseURL+"/v1/projects/proj_mem/memory/arch", env.token, nil, map[string]any{
 		"description": "Architecture notes",
 		"type":        "project",
@@ -535,8 +535,8 @@ func TestSoulMemoryTidyAndProjectMemoryRoutesE2E(t *testing.T) {
 }
 
 // TestWorkItemsAttachmentsRangeAndInboxRoutesE2E exercises all 11 WorkItem routes
-// (HTTP-090..100), .mp4 HTTP Range streaming (200/206/416), and all 3 Inbox routes
-// (HTTP-087..089) including high-risk Idempotency-Key & args_hash enforcement.
+// work-item routes, .mp4 HTTP Range streaming (200/206/416), and all 3 Inbox routes
+// including high-risk Idempotency-Key & args_hash enforcement.
 func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 	env := startBotTestServer(t)
 	defer env.cleanup()
@@ -546,7 +546,7 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 		t.Fatalf("Create bot: %v", err)
 	}
 
-	// 1. WorkItem CRUD, Comments, Dependencies, Links (HTTP-090..100).
+	// 1. WorkItem CRUD, Comments, Dependencies, Links.
 	r, b := doReq(t, http.MethodPost, env.baseURL+"/v1/items", env.token, map[string]string{
 		"Idempotency-Key": "create-wi-1",
 	}, map[string]any{
@@ -588,7 +588,7 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 		t.Fatalf("PATCH /v1/items/:id = %d, want 200 (%s)", r.StatusCode, string(b))
 	}
 
-	// Comments (HTTP-095, HTTP-096).
+	// Comments.
 	r, b = doReq(t, http.MethodPost, env.baseURL+"/v1/items/"+parent.ID+"/comments", env.token, map[string]string{
 		"Idempotency-Key": "comment-1",
 	}, map[string]any{
@@ -603,7 +603,7 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 		t.Fatalf("GET comments = %d, want 200 (%s)", r.StatusCode, string(b))
 	}
 
-	// Dependencies (HTTP-097, HTTP-098).
+	// Dependencies.
 	r, b = doReq(t, http.MethodPost, env.baseURL+"/v1/items/"+parent.ID+"/dependencies", env.token, nil, map[string]any{
 		"depends_on_item_id": child.ID,
 	})
@@ -615,7 +615,7 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 		t.Fatalf("DELETE dependency = %d, want 204 (%s)", r.StatusCode, string(b))
 	}
 
-	// Links (HTTP-099, HTTP-100).
+	// Links.
 	r, b = doReq(t, http.MethodPost, env.baseURL+"/v1/items/"+parent.ID+"/links", env.token, nil, map[string]any{
 		"link_kind":  "github_pr",
 		"target_ref": "https://github.com/LunaY77/ello/pull/188",
@@ -672,7 +672,7 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 		t.Fatalf("unexpected 416 response: range=%q bodyLen=%d", r.Header.Get("Content-Range"), len(b))
 	}
 
-	// Delete parent with open child -> 409, then force=true -> 204 (HTTP-092).
+	// Delete parent with open child -> 409, then force=true -> 204.
 	r, b = doReq(t, http.MethodDelete, env.baseURL+"/v1/items/"+parent.ID, env.token, nil, nil)
 	if r.StatusCode != http.StatusConflict {
 		t.Fatalf("DELETE parent with open child = %d, want 409 (%s)", r.StatusCode, string(b))
@@ -682,7 +682,7 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 		t.Fatalf("DELETE parent force=true = %d, want 204 (%s)", r.StatusCode, string(b))
 	}
 
-	// 3. Unified Inbox Routes: LIST / GET / RESOLVE (HTTP-087..089).
+	// 3. Unified Inbox Routes: LIST / GET / RESOLVE.
 	cmdItem, err := env.bundle.Inbox.CreateItem(context.Background(), botsvc.CreateInboxItemInput{
 		Kind:    botsvc.InboxKindCmd,
 		BotID:   botView.ID,

@@ -307,7 +307,7 @@ func (g *GitRunner) RunRaw(
 }
 
 // ClassifyGitError maps git stderr text to a canonical error key, HTTP status,
-// and retryability flag matching legacy Ello contracts.
+// and retryability flag.
 func ClassifyGitError(stderr string) (code string, httpStatus int, retryable bool) {
 	lower := strings.ToLower(stderr)
 	authTokens := []string{

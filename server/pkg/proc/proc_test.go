@@ -77,7 +77,7 @@ func TestTreeGuardDuplicateAttachSafety(t *testing.T) {
 	}
 }
 
-// TestTreeGuardCloseWithoutKillPreservesLiveProcess verifies SEC-008: releasing
+// TestTreeGuardCloseWithoutKillPreservesLiveProcess verifies that releasing
 // a duplicate or superseded Windows Job Object (or POSIX guard) via
 // CloseWithoutKill clears LimitFlags first and never terminates live processes.
 func TestTreeGuardCloseWithoutKillPreservesLiveProcess(t *testing.T) {

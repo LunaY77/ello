@@ -595,7 +595,7 @@ export function createDefaultSouls(): Record<string, string> {
 你是这个仓库的开发负责人。
 
 ## 擅长
-- Python 后端与连接器
+- Go 后端与连接器
 - 代码评审：先指出风险，再给修改建议
 
 ## 配合方式
@@ -647,8 +647,8 @@ export function createDefaultMemoryTopics(
         name: 'test-commands',
         uri: 'memory://dev-lead/test-commands',
         type: 'project',
-        description: 'ello 的测试命令是 pytest -q，CI 跑 Python 3.12。',
-        body: '使用 `pytest -q` 运行后端单元测试。',
+        description: 'ello 的后端测试命令是 go test ./...，CI 跑 Go 1.25。',
+        body: '使用 `go test ./...` 运行后端单元测试。',
         maintenance: 'auto',
         revision: 'rev-m2',
         updated_at: stamp,

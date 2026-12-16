@@ -255,7 +255,7 @@ describe('notification prefs', () => {
   });
 });
 
-describe('RFC-3A Wave 3 prefs v5 -> v6 multi-host migration', () => {
+describe('prefs v5 -> v6 multi-host upgrade', () => {
   it('migrates v5 single manual connection into first SavedHostProfile without losing fields or leaking tokens', async () => {
     localStorage.setItem(
       PREFS_KEY,

@@ -2,8 +2,7 @@ package errno
 
 import "net/http"
 
-// Canonical 96-entry control-plane error code registry aligned 1:1 with
-// server/docs/parity-manifest.json.
+// Canonical 96-entry control-plane error code registry.
 var (
 	// Core control-plane, auth, and memory error codes.
 	InvalidRequest      = New(40001, "INVALID_REQUEST", http.StatusBadRequest, false, "Invalid request.")
@@ -126,8 +125,7 @@ var (
 	InvalidCodeComment   = New(40027, "INVALID_CODE_COMMENT", http.StatusBadRequest, false, "Invalid code review comment anchor or body.")
 )
 
-// allRegisteredErrors preserves the canonical control-plane error order from
-// server/docs/parity-manifest.json.
+// allRegisteredErrors preserves the canonical control-plane error order.
 var allRegisteredErrors = []ErrNo{
 	InvalidRequest,
 	ValidationError,

@@ -258,7 +258,7 @@ func TestAgyOAuthStateMachineAndExpirySynctest(t *testing.T) {
 		}
 	}
 
-	// Full OAuth login flow via Registry (HTTP-078/079/080): CSRF state check, OpenAPI DTO, canonical JSON, zero secret leakage.
+	// Full OAuth login flow via Registry: CSRF state check, OpenAPI DTO, canonical JSON, zero secret leakage.
 	agy := harness.NewAgyAdapter(harness.AgyOptions{
 		Binary:     "agy",
 		CmdFactory: helperCmdFactory("agy-login-ok"),
@@ -337,7 +337,7 @@ func TestAgyOAuthStateMachineAndExpirySynctest(t *testing.T) {
 		t.Fatalf("expected stderr OAuth login to complete signedIn, got %+v err=%v", stderrDone, err)
 	}
 
-	// Cancel flow (HTTP-084).
+	// Cancel flow.
 	agyCancel := harness.NewAgyAdapter(harness.AgyOptions{
 		Binary:     "agy",
 		CmdFactory: helperCmdFactory("agy-login-hang"),
@@ -480,13 +480,13 @@ func TestRegistryListProbeResetAndUsageBridge(t *testing.T) {
 	})
 	defer func() { _ = reg.Close() }()
 
-	// HTTP-076: ListHarnesses returns all 4 canonical harnesses.
+	// ListHarnesses returns all 4 canonical harnesses.
 	listed, err := reg.ListHarnesses(ctx)
 	if err != nil || len(listed.Items) != 4 {
 		t.Fatalf("ListHarnesses expected 4 harnesses, got %d err=%v", len(listed.Items), err)
 	}
 
-	// HTTP-077: Targeted ProbeHarnesses.
+	// Targeted ProbeHarnesses.
 	probed, err := reg.ProbeHarnesses(ctx, harness.ProbeRequest{
 		HarnessIDs: []session.HarnessID{session.HarnessClaude, session.HarnessAgy},
 	})
@@ -494,14 +494,14 @@ func TestRegistryListProbeResetAndUsageBridge(t *testing.T) {
 		t.Fatalf("ProbeHarnesses expected 2 items, got %d err=%v", len(probed.Items), err)
 	}
 
-	// HTTP-081: Circuit breaker reset via Registry.
+	// Circuit breaker reset via Registry.
 	agy.Breaker.Trip("test trip", errno.TosViolation.Key, harness.AgyDefaultAppealURL)
 	resetSnap, err := reg.ResetAgyCircuitBreaker(ctx)
 	if err != nil || resetSnap.State != "closed" {
 		t.Fatalf("ResetAgyCircuitBreaker failed: snap=%+v err=%v", resetSnap, err)
 	}
 
-	// HTTP-082 & HTTP-083 & session.UsageService QuotaForUsage bridge.
+	// Quota & refresh & session.UsageService QuotaForUsage bridge.
 	qSnap, err := reg.GetAgyQuota(ctx)
 	if err != nil || qSnap.Status != "ok" || len(qSnap.Buckets) != 1 {
 		t.Fatalf("GetAgyQuota failed: %+v err=%v", qSnap, err)

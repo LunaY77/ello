@@ -306,8 +306,8 @@ func canonicalizeArray(dec *json.Decoder) ([]byte, error) {
 }
 
 // marshalCanonicalJSON encodes v into compact UTF-8 JSON with recursively
-// sorted object keys and SetEscapeHTML(false), matching Python's
-// json.dumps(..., sort_keys=True, separators=(",", ":"), ensure_ascii=False).
+// sorted object keys and SetEscapeHTML(false) (no extraneous spaces or HTML
+// escaping).
 func marshalCanonicalJSON(v any) ([]byte, error) {
 	raw, err := encodeJSONNoEscape(v)
 	if err != nil {

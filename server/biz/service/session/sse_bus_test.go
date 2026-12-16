@@ -65,7 +65,7 @@ func TestSSEBusAll19EventTypesAndBrowserTabIDContract(t *testing.T) {
 
 	// Browser contract: reject forbidden browser_page_id and invalid handoff reason.
 	if _, err := bus.Publish("sess_1", session.EventBrowserAgentCursor, session.HarnessClaude, &runID, map[string]any{
-		"browser_page_id": "legacy_page",
+		"browser_page_id": "stale_page",
 	}); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected ValidationError for browser_page_id, got %v", err)
 	}

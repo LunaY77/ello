@@ -2,7 +2,7 @@ package model
 
 // AllModels returns zero-value instances for all 43 Ello control-plane GORM
 // entity structs in deterministic domain order. It is consumed by cmd/gen and
-// schema-parity verification tests.
+// schema verification tests.
 func AllModels() []any {
 	return []any{
 		// Bot & Bot Folder (4)

@@ -6,7 +6,6 @@ SERVER_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_ROOT="$(cd "${SERVER_DIR}/.." && pwd)"
 
 cd "${SERVER_DIR}"
-go run ./cmd/paritycheck
 go run ./cmd/archcheck
 if command -v golangci-lint >/dev/null 2>&1; then
   FMT_DIFF="$(golangci-lint fmt --diff ./...)"

@@ -1246,7 +1246,7 @@ describe('Transcript', () => {
 
     const transcriptView = renderWithProviders(
       <Transcript
-        sessionId="s-wave1-r2-b2"
+        sessionId="s-transcript-b2"
         transcript={loaded(records)}
         outgoing={[]}
         runningRunId={null}

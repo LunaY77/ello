@@ -19,7 +19,7 @@ import (
 )
 
 // WSCloseTerminalNotFound is the custom WebSocket close code when the target
-// terminal ID does not exist (aligned with legacy terminals_ws.py).
+// terminal ID does not exist.
 const WSCloseTerminalNotFound = 4404
 
 const (

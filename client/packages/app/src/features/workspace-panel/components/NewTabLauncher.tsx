@@ -77,7 +77,7 @@ export interface NewTabLauncherProps {
   contextSessionId?: string | null;
   worktreeId?: string | null;
   worktreePath?: string | null;
-  /** Optional legacy callback retained for Storybook compatibility. */
+  /** Optional compatibility callback retained for Storybook fixtures. */
   browserUrl?: string;
   onOpenBrowserUrl?: (url: string) => void;
 }

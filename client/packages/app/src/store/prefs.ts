@@ -38,7 +38,7 @@ function isSafeHostProfileId(value: unknown): value is string {
 }
 
 /**
- * 多主机书签结构（RFC-3A Wave 3，`ello.prefs` v6）：
+ * 多主机书签结构（`ello.prefs` v6）：
  * 仅持久化非敏感主机元数据与公钥指纹；任何设备/访问凭据均严禁写入 `localStorage`。
  */
 export interface SavedHostProfile {
@@ -413,7 +413,7 @@ export interface PrefsState {
   /** 右侧工作台持久化标签页（唯一由 `prefs.ts` 落盘，彻底修复刷新丢失）。 */
   workbenchTabs: PanelTab[];
   connection: SavedConnection | null;
-  /** 已保存多主机书签列表（RFC-3A Wave 3，绝不存储明文凭据）。 */
+  /** 已保存多主机书签列表（绝不存储明文凭据）。 */
   hostProfiles: SavedHostProfile[];
   /** 当前激活主机书签 ID。 */
   activeHostProfileId: string | null;

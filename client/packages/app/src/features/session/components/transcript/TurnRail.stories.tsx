@@ -65,7 +65,7 @@ export const ManyTurns: Story = {
       key: `turn-${idx + 1}`,
       entryIndex: idx,
       turnNumber: idx + 1,
-      preview: `第 ${idx + 1} 轮：核查 Wave 1 UAT 验收细节与 Light/Dark 双主题对比度`,
+      preview: `第 ${idx + 1} 轮：核查交互验收细节与 Light/Dark 双主题对比度`,
       assistantSummary: `已完成第 ${idx + 1} 项核查并确认所有语义 Token 符合 DESIGN.md 规范。`,
     })),
     activeIndex: 5,

@@ -2231,7 +2231,7 @@ export function Sidebar({
         )}
       </div>
 
-      {/* 左侧栏底部紧凑多主机秒切选择器（RFC-3A Wave 3 场景 1） */}
+      {/* 左侧栏底部紧凑多主机秒切选择器 */}
       <HostSwitcher />
 
       {/* 跟手拖拽 Ghost 胶囊 */}

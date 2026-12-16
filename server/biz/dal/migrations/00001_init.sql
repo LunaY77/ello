@@ -1,6 +1,5 @@
 -- +goose Up
--- Clean-slate Ello control-plane SQLite schema (43 tables, DB-001..DB-043).
--- Replaces legacy Alembic migrations 0001..0010 without removed bot_groups* tables.
+-- Canonical Ello control-plane SQLite schema (43 tables).
 
 -- ============================================================================
 -- 1. Bot & Bot Folder Domain (bot_folders, bots)

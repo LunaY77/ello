@@ -1,4 +1,4 @@
-package parity_test
+package integration_test
 
 import (
 	"bufio"
@@ -27,7 +27,7 @@ import (
 	"github.com/LunaY77/ello/server/pkg/netguard"
 )
 
-func pairGoldenDevice(t *testing.T, baseURL, adminToken, role, name, platform string) (*authmodel.PairingExchangeResponse, string) {
+func pairTestDevice(t *testing.T, baseURL, adminToken, role, name, platform string) (*authmodel.PairingExchangeResponse, string) {
 	t.Helper()
 	resp, raw := doHTTPJSON(t, http.MethodPost, baseURL+"/v1/pairing/codes", adminToken, nil, map[string]any{
 		"role": role,
@@ -43,7 +43,7 @@ func pairGoldenDevice(t *testing.T, baseURL, adminToken, role, name, platform st
 	if err != nil {
 		t.Fatalf("ParsePairingURI(%q): %v", codeResp.GetUri(), err)
 	}
-	chal := authsvc.B64URLEncodeNoPad([]byte("golden-chal-1234"))
+	chal := authsvc.B64URLEncodeNoPad([]byte("test-chal-123456"))
 	exHTTPResp, exRaw := doHTTPJSON(t, http.MethodPost, baseURL+"/v1/pairing/exchange", "", nil, map[string]any{
 		"code":        parsed.Code,
 		"challenge":   chal,
@@ -74,12 +74,12 @@ func pairGoldenDevice(t *testing.T, baseURL, adminToken, role, name, platform st
 	return &exResp, parsed.Code
 }
 
-// TestGoldenHealthBootstrapAndSettingsOptimisticLock exercises GET /v1/health,
+// TestHealthBootstrapAndSettingsOptimisticLock exercises GET /v1/health,
 // GET /v1/bootstrap, GET/PATCH /v1/settings (including 409 REVISION_CONFLICT
 // and SQLite WAL persistence across a real ello-server restart).
-func TestGoldenHealthBootstrapAndSettingsOptimisticLock(t *testing.T) {
+func TestHealthBootstrapAndSettingsOptimisticLock(t *testing.T) {
 	dataDir := t.TempDir()
-	dbPath := filepath.Join(dataDir, "golden-settings.db")
+	dbPath := filepath.Join(dataDir, "settings.db")
 	srv := startRealElloServer(t, liveServerOpts{DataDir: dataDir, DBPath: dbPath})
 
 	// Missing auth -> 401 MISSING_AUTH; invalid token -> 401 UNAUTHORIZED.
@@ -121,7 +121,7 @@ func TestGoldenHealthBootstrapAndSettingsOptimisticLock(t *testing.T) {
 			t.Fatalf("authenticated %s %s on public port = %d, want 404 (%s)", chk.method, chk.path, rAuth.StatusCode, string(bAuth))
 		}
 	}
-	// Public /v1/bots is now wired in M1-B4 and MUST require authentication (401 unauth, 200 auth).
+	// Public /v1/bots requires authentication (401 unauth, 200 auth).
 	if rUnauthBots, bUnauthBots := doHTTPJSON(t, http.MethodGet, srv.BaseURL+"/v1/bots", "", nil, nil); rUnauthBots.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated GET /v1/bots = %d, want 401 (%s)", rUnauthBots.StatusCode, string(bUnauthBots))
 	}
@@ -190,11 +190,11 @@ func TestGoldenHealthBootstrapAndSettingsOptimisticLock(t *testing.T) {
 	}
 }
 
-// TestGoldenPairingEd25519DevicesAndRoleIsolation exercises pairing code
+// TestPairingEd25519DevicesAndRoleIsolation exercises pairing code
 // creation/revocation, Ed25519 challenge verification, single-use 401
 // PAIRING_CODE_INVALID anti-enumeration, GET/PATCH /v1/devices (422 blank
 // name), and strict role isolation (403 FORBIDDEN).
-func TestGoldenPairingEd25519DevicesAndRoleIsolation(t *testing.T) {
+func TestPairingEd25519DevicesAndRoleIsolation(t *testing.T) {
 	srv := startRealElloServer(t, liveServerOpts{})
 
 	// Create and revoke an unused pairing code.
@@ -218,8 +218,8 @@ func TestGoldenPairingEd25519DevicesAndRoleIsolation(t *testing.T) {
 	}
 
 	// Pair ui_client and execution_node devices and verify Ed25519 signature.
-	uiDev, usedCode := pairGoldenDevice(t, srv.BaseURL, srv.APIToken, "ui_client", "Pixel 9", "android")
-	nodeDev, _ := pairGoldenDevice(t, srv.BaseURL, srv.APIToken, "execution_node", "Build Node", "linux")
+	uiDev, usedCode := pairTestDevice(t, srv.BaseURL, srv.APIToken, "ui_client", "Pixel 9", "android")
+	nodeDev, _ := pairTestDevice(t, srv.BaseURL, srv.APIToken, "execution_node", "Build Node", "linux")
 
 	// Second consumption of the same code MUST uniformly return 401 PAIRING_CODE_INVALID.
 	resp, raw = doHTTPJSON(t, http.MethodPost, srv.BaseURL+"/v1/pairing/exchange", "", nil, map[string]any{
@@ -285,7 +285,7 @@ func TestGoldenPairingEd25519DevicesAndRoleIsolation(t *testing.T) {
 		t.Fatalf("unmarshal ui events ticket: %v", err)
 	}
 
-	// P0-2: WebSocket strict cross-role isolation (4403 Forbidden) and auth errors (4401 Unauthorized).
+	// WebSocket strict cross-role isolation (4403 Forbidden) and auth errors (4401 Unauthorized).
 	assertWSCloseCode(t, srv.Addr, "/v1/ws", nodeDev.GetDeviceToken(), 4403, "execution_node Bearer on /v1/ws")
 	assertWSCloseCode(t, srv.Addr, "/v1/ws?ticket="+nodeBridgeTicket.GetTicket(), "", 4403, "execution_node host_bridge ticket on /v1/ws")
 	assertWSCloseCode(t, srv.Addr, "/v1/hosts/bridge", uiDev.GetDeviceToken(), 4403, "ui_client Bearer on /v1/hosts/bridge")
@@ -324,18 +324,18 @@ func assertWSCloseCode(t *testing.T, addr, path, bearerToken string, wantCode in
 	}
 }
 
-// TestGoldenDualWS4401KickAndGlobalSSERevocation connects two live WebSockets
+// TestDualWS4401KickAndGlobalSSERevocation connects two live WebSockets
 // for the same device plus Global SSE subscriptions, then calls
 // DELETE /v1/devices/{id} and verifies:
 //   - Both WS connections receive close code 4401 within milliseconds.
 //   - Admin Global SSE receives event "device.revoked".
 //   - Revoked device's own SSE terminates immediately and its token returns 401.
 //   - Bystander device's WS remains completely unaffected.
-func TestGoldenDualWS4401KickAndGlobalSSERevocation(t *testing.T) {
+func TestDualWS4401KickAndGlobalSSERevocation(t *testing.T) {
 	srv := startRealElloServer(t, liveServerOpts{SSEHeartbeatMS: 100})
 
-	devA, _ := pairGoldenDevice(t, srv.BaseURL, srv.APIToken, "ui_client", "Device A", "android")
-	devB, _ := pairGoldenDevice(t, srv.BaseURL, srv.APIToken, "ui_client", "Device B", "macos")
+	devA, _ := pairTestDevice(t, srv.BaseURL, srv.APIToken, "ui_client", "Device A", "android")
+	devB, _ := pairTestDevice(t, srv.BaseURL, srv.APIToken, "ui_client", "Device B", "macos")
 
 	// Open two live WebSockets for devA and one bystander WS for devB.
 	wsA1 := dialAuthenticatedWS(t, srv.Addr, "/v1/ws", devA.GetDeviceToken())
@@ -368,8 +368,8 @@ func TestGoldenDualWS4401KickAndGlobalSSERevocation(t *testing.T) {
 	defer func() { _ = adminResp.Body.Close() }()
 	adminBR := bufio.NewReader(adminResp.Body)
 	// Drain initial 2 device.created frames (devA + devB).
-	f1 := readGoldenSSEFrame(t, adminBR, 3*time.Second)
-	f2 := readGoldenSSEFrame(t, adminBR, 3*time.Second)
+	f1 := readSSEFrame(t, adminBR, 3*time.Second)
+	f2 := readSSEFrame(t, adminBR, 3*time.Second)
 	if f1.event != "device.created" || f2.event != "device.created" {
 		t.Fatalf("expected 2 initial device.created frames, got %+v and %+v", f1, f2)
 	}
@@ -390,7 +390,7 @@ func TestGoldenDualWS4401KickAndGlobalSSERevocation(t *testing.T) {
 	}
 	defer func() { _ = devSSEResp.Body.Close() }()
 	devBR := bufio.NewReader(devSSEResp.Body)
-	_ = readGoldenSSEFrame(t, devBR, 3*time.Second)
+	_ = readSSEFrame(t, devBR, 3*time.Second)
 
 	// Revoke devA -> assert millisecond 4401 kick on BOTH WS connections + device.revoked SSE.
 	kickStart := time.Now()
@@ -412,7 +412,7 @@ func TestGoldenDualWS4401KickAndGlobalSSERevocation(t *testing.T) {
 	}
 
 	// Admin SSE MUST receive event: device.revoked for devA.
-	revokedFrame := readGoldenSSEFrame(t, adminBR, 3*time.Second)
+	revokedFrame := readSSEFrame(t, adminBR, 3*time.Second)
 	if revokedFrame.event != "device.revoked" || !strings.Contains(revokedFrame.data, devA.GetDeviceId()) {
 		t.Fatalf("expected device.revoked SSE frame for %s, got %+v", devA.GetDeviceId(), revokedFrame)
 	}
@@ -446,16 +446,16 @@ func TestGoldenDualWS4401KickAndGlobalSSERevocation(t *testing.T) {
 	}
 }
 
-// TestGoldenChangeEventsAndGlobalSSEResumeResync verifies GET /v1/events/changes,
+// TestChangeEventsAndGlobalSSEResumeResync verifies GET /v1/events/changes,
 // GET /v1/events/stream Last-Event-ID replay, resync_required on ahead/invalid/
 // evicted cursors, and ": ping" SSE heartbeats against real SQLite.
-func TestGoldenChangeEventsAndGlobalSSEResumeResync(t *testing.T) {
+func TestChangeEventsAndGlobalSSEResumeResync(t *testing.T) {
 	dataDir := t.TempDir()
-	dbPath := filepath.Join(dataDir, "golden-events.db")
+	dbPath := filepath.Join(dataDir, "events.db")
 	srv := startRealElloServer(t, liveServerOpts{DataDir: dataDir, DBPath: dbPath, SSEHeartbeatMS: 50})
 
 	// Generate 3 distinct persisted mutations -> expect exact seq 1, 2, 3 (no duplicates).
-	dev, _ := pairGoldenDevice(t, srv.BaseURL, srv.APIToken, "ui_client", "Tablet", "android")
+	dev, _ := pairTestDevice(t, srv.BaseURL, srv.APIToken, "ui_client", "Tablet", "android")
 	resp, raw := doHTTPJSON(t, http.MethodPatch, srv.BaseURL+"/v1/devices/"+dev.GetDeviceId(), srv.APIToken, nil, map[string]any{
 		"name": "Tablet Pro",
 	})
@@ -495,8 +495,8 @@ func TestGoldenChangeEventsAndGlobalSSEResumeResync(t *testing.T) {
 	}
 	defer func() { _ = resp1.Body.Close() }()
 	br1 := bufio.NewReader(resp1.Body)
-	f2 := readGoldenSSEFrame(t, br1, 3*time.Second)
-	f3 := readGoldenSSEFrame(t, br1, 3*time.Second)
+	f2 := readSSEFrame(t, br1, 3*time.Second)
+	f3 := readSSEFrame(t, br1, 3*time.Second)
 	if f2.id != "2" || f2.event != "device.updated" {
 		t.Fatalf("expected seq 2 device.updated, got %+v", f2)
 	}
@@ -516,7 +516,7 @@ func TestGoldenChangeEventsAndGlobalSSEResumeResync(t *testing.T) {
 		t.Fatalf("SSE cursor_ahead failed: resp=%v err=%v", resp2, err)
 	}
 	defer func() { _ = resp2.Body.Close() }()
-	aheadFrame := readGoldenSSEFrame(t, bufio.NewReader(resp2.Body), 3*time.Second)
+	aheadFrame := readSSEFrame(t, bufio.NewReader(resp2.Body), 3*time.Second)
 	if aheadFrame.event != "resync_required" || aheadFrame.id != "" || !strings.Contains(aheadFrame.data, `"reason":"cursor_ahead"`) {
 		t.Fatalf("expected cursor_ahead resync_required without id:, got %+v", aheadFrame)
 	}
@@ -535,21 +535,21 @@ func TestGoldenChangeEventsAndGlobalSSEResumeResync(t *testing.T) {
 		t.Fatalf("post-restart SSE cursor_evicted failed: resp=%v err=%v", resp3, err)
 	}
 	defer func() { _ = resp3.Body.Close() }()
-	evictedFrame := readGoldenSSEFrame(t, bufio.NewReader(resp3.Body), 3*time.Second)
+	evictedFrame := readSSEFrame(t, bufio.NewReader(resp3.Body), 3*time.Second)
 	if evictedFrame.event != "resync_required" || evictedFrame.id != "" || !strings.Contains(evictedFrame.data, `"reason":"cursor_evicted"`) {
 		t.Fatalf("expected cursor_evicted resync_required after restart, got %+v", evictedFrame)
 	}
 	cancel3()
 }
 
-// TestGoldenIdempotencyBodyLimitAndNetworkBoundary exercises SQLite-backed
+// TestIdempotencyBodyLimitAndNetworkBoundary exercises SQLite-backed
 // Idempotency-Key canonical replay & cross-resource 409 IDEMPOTENCY_CONFLICT
 // (including persistence across restart), BodyLimit 413 PAYLOAD_TOO_LARGE, and
 // NetworkBoundary 403 FORBIDDEN (both CLI public bind rejection and real
 // NetGuardPeerClassifier middleware enforcement).
-func TestGoldenIdempotencyBodyLimitAndNetworkBoundary(t *testing.T) {
+func TestIdempotencyBodyLimitAndNetworkBoundary(t *testing.T) {
 	dataDir := t.TempDir()
-	dbPath := filepath.Join(dataDir, "golden-guards.db")
+	dbPath := filepath.Join(dataDir, "guards.db")
 	srv := startRealElloServer(t, liveServerOpts{
 		DataDir:      dataDir,
 		DBPath:       dbPath,
@@ -557,7 +557,7 @@ func TestGoldenIdempotencyBodyLimitAndNetworkBoundary(t *testing.T) {
 	})
 
 	// 1. Idempotency-Key canonical JSON replay + cross-resource 409 conflict.
-	idemHeaders := map[string]string{mw.IdempotencyKeyHeader: "idem-golden-settings-1"}
+	idemHeaders := map[string]string{mw.IdempotencyKeyHeader: "idem-settings-1"}
 	resp1, raw1 := doHTTPJSON(t, http.MethodPatch, srv.BaseURL+"/v1/settings", srv.APIToken, idemHeaders,
 		`{"keep_awake":true,"expected_revision":1}`)
 	if resp1.StatusCode != http.StatusOK {
@@ -632,15 +632,15 @@ func TestGoldenIdempotencyBodyLimitAndNetworkBoundary(t *testing.T) {
 	}
 }
 
-// TestGoldenOfflineCLIMigrateAndDevicesListRevoke runs the compiled ello-server
-// binary end-to-end for CLI-002 (db migrate), CLI-004 (devices list --offline),
-// and CLI-005 (devices revoke --offline), verifying that offline revocation
-// takes immediate effect when ello-server restarts.
-func TestGoldenOfflineCLIMigrateAndDevicesListRevoke(t *testing.T) {
+// TestOfflineCLIMigrateAndDevicesListRevoke runs the compiled ello-server
+// binary end-to-end for db migrate, devices list --offline, and devices revoke
+// --offline, verifying that offline revocation takes immediate effect when
+// ello-server restarts.
+func TestOfflineCLIMigrateAndDevicesListRevoke(t *testing.T) {
 	dataDir := t.TempDir()
-	dbPath := filepath.Join(dataDir, "golden-cli.db")
+	dbPath := filepath.Join(dataDir, "cli.db")
 
-	// 1. CLI-002: ello-server db migrate --json
+	// 1. ello-server db migrate --json
 	out, errOut, err := runElloServerCLI(t, "--db", dbPath, "--data-dir", dataDir, "--json", "db", "migrate")
 	if err != nil {
 		t.Fatalf("ello-server db migrate failed: %v (stderr=%s)", err, errOut)
@@ -652,10 +652,10 @@ func TestGoldenOfflineCLIMigrateAndDevicesListRevoke(t *testing.T) {
 
 	// 2. Boot ello-server, pair a device via HTTP, then stop ello-server.
 	srv := startRealElloServer(t, liveServerOpts{DataDir: dataDir, DBPath: dbPath})
-	dev, _ := pairGoldenDevice(t, srv.BaseURL, srv.APIToken, "ui_client", "CLI Managed Phone", "android")
+	dev, _ := pairTestDevice(t, srv.BaseURL, srv.APIToken, "ui_client", "CLI Managed Phone", "android")
 	srv.Stop(t)
 
-	// 3. CLI-004: ello-server devices list --offline --json
+	// 3. ello-server devices list --offline --json
 	out, errOut, err = runElloServerCLI(t, "--db", dbPath, "--data-dir", dataDir, "--json", "devices", "list", "--offline")
 	if err != nil {
 		t.Fatalf("ello-server devices list failed: %v (stderr=%s)", err, errOut)
@@ -664,7 +664,7 @@ func TestGoldenOfflineCLIMigrateAndDevicesListRevoke(t *testing.T) {
 		t.Fatalf("unexpected devices list output: %s", out)
 	}
 
-	// 4. CLI-005: ello-server devices revoke --offline <id> --json
+	// 4. ello-server devices revoke --offline <id> --json
 	out, errOut, err = runElloServerCLI(t, "--db", dbPath, "--data-dir", dataDir, "--json", "devices", "revoke", "--offline", dev.GetDeviceId())
 	if err != nil {
 		t.Fatalf("ello-server devices revoke failed: %v (stderr=%s)", err, errOut)

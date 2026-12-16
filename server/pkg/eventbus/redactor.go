@@ -93,7 +93,7 @@ func (r *SecretRedactor) Redact(input string) string {
 }
 
 // RedactText scrubs all static secret patterns and registered/extra dynamic
-// secrets in fixed deterministic order (matching legacy SecretRedactor.redact_text).
+// secrets in fixed deterministic order.
 func (r *SecretRedactor) RedactText(text string, extraSecrets ...string) string {
 	if text == "" {
 		return ""

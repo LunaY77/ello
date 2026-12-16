@@ -10,7 +10,7 @@ export const JSONRPC_METHOD_NOT_FOUND = -32601;
 export const JSONRPC_INVALID_PARAMS = -32602;
 export const JSONRPC_INTERNAL_ERROR = -32603;
 
-/** Host Bridge 支持的能力标识集合（M1 默认通告 `["webview_browser"]`）。 */
+/** Host Bridge 支持的能力标识集合（默认通告 `["webview_browser"]`）。 */
 export type HostCapability =
   'webview_browser' | 'design_mode' | 'macos_computer_use';
 
@@ -34,7 +34,7 @@ export interface WebSocketLike {
 export type WebSocketFactory = (url: string) => WebSocketLike;
 
 export interface HostBridgeClientOptions {
-  /** Python 后端 `WS /v1/hosts/bridge` 完整地址（如 `ws://127.0.0.1:8765/v1/hosts/bridge`）。 */
+  /** Ello 控制面 `WS /v1/hosts/bridge` 完整地址（如 `ws://127.0.0.1:8765/v1/hosts/bridge`）。 */
   bridgeUrl: string;
   /** 可选鉴权票据（按 `?ticket=` 附加，不写日志）。 */
   ticket?: string;
@@ -105,7 +105,7 @@ export class JsonRpcMethodError extends Error {
 }
 
 /**
- * 连接到 Python 后端 `WS /v1/hosts/bridge` 的双向 JSON-RPC 2.0 桌面宿主桥接客户端。
+ * 连接到 Ello 控制面 `WS /v1/hosts/bridge` 的双向 JSON-RPC 2.0 桌面宿主桥接客户端。
  * 上行通告 `capabilities: ["webview_browser"]` 与周期心跳，下行响应 `browser.*` RPC。
  */
 export class HostBridgeClient {
@@ -151,7 +151,7 @@ export class HostBridgeClient {
     return this.connected;
   }
 
-  /** 建立到 Python `WS /v1/hosts/bridge` 的连接并注册能力集。 */
+  /** 建立到 Ello 控制面 `WS /v1/hosts/bridge` 的连接并注册能力集。 */
   connect(): void {
     if (this.disposed) {
       throw new Error('HostBridgeClient has been disposed');
