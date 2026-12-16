@@ -179,6 +179,152 @@ func TestWiredAppNativeSkillsObservabilityAndCORS(t *testing.T) {
 	t.Fatal("timed out waiting for Native assistant reply in session records")
 }
 
+func TestWiredAppCustomDataDirBlocksL3ElloDBWithoutEnv(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	tmp := t.TempDir()
+	homeDir := filepath.Join(tmp, "home")
+	customDataDir := filepath.Join(tmp, "custom-data")
+	for _, d := range []string{homeDir, customDataDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	t.Setenv("ELLO_HOME", "")
+
+	cfg := app.DefaultConfig()
+	cfg.Server.Addr = "127.0.0.1:0"
+	cfg.Database.Path = filepath.Join(customDataDir, "ello.db")
+
+	application, err := app.New(ctx, app.Options{
+		Version: "0.2.0-test",
+		Config:  cfg,
+		DataDir: customDataDir,
+	})
+	if err != nil {
+		t.Fatalf("app.New error = %v", err)
+	}
+
+	readArgs, _ := json.Marshal(struct {
+		FilePath string `json:"file_path"`
+	}{FilePath: filepath.Join(customDataDir, "ello.db")})
+	script := provider.NewScriptedProvider(
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{ToolCallDelta: &agent.ToolCallDelta{
+					Index: 0, ID: "call_read_custom_db", Name: "read",
+					ArgumentsDelta: string(readArgs),
+				}},
+				{StopReason: agent.StopReasonToolUse, Done: true},
+			},
+		},
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{TextDelta: "Read of custom ello.db was blocked."},
+				{StopReason: agent.StopReasonEndTurn, Done: true},
+			},
+		},
+	)
+	application.Harnesses.Register(harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+		Resolver: provider.StaticResolver{
+			Model: provider.ResolvedModel{
+				Profile:  provider.ModelProfile{Name: "kimi-k3.1-pro", Vendor: provider.VendorOpenAI, APIModel: "kimi-k3.1-pro"},
+				Provider: script,
+			},
+		},
+		DB:             application.DB,
+		Skills:         application.Skills,
+		DefaultWorkDir: customDataDir,
+	}))
+
+	serveCtx, stopServe := context.WithCancel(ctx)
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- application.Serve(serveCtx) }()
+	t.Cleanup(func() {
+		stopServe()
+		if sErr := <-serveDone; sErr != nil {
+			t.Logf("serve exited: %v", sErr)
+		}
+	})
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	waitHealthz(t, client, application.BaseURL)
+
+	status, body := doAuthJSON(ctx, t, client, application.APIToken, http.MethodPost, application.BaseURL+"/v1/bots", struct {
+		Name                  string `json:"name"`
+		DefaultHarnessID      string `json:"default_harness_id"`
+		DefaultPermissionMode string `json:"default_permission_mode"`
+	}{
+		Name:                  "L3 Custom DataDir Bot",
+		DefaultHarnessID:      "native",
+		DefaultPermissionMode: "accept_edits",
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("POST /v1/bots = %d %s", status, body)
+	}
+	var createdBot struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal([]byte(body), &createdBot)
+
+	status, body = doAuthJSON(ctx, t, client, application.APIToken, http.MethodPost, application.BaseURL+"/v1/sessions", struct {
+		BotID       string `json:"bot_id"`
+		SessionKind string `json:"session_kind"`
+		HarnessID   string `json:"harness_id"`
+		Title       string `json:"title"`
+	}{
+		BotID:       createdBot.ID,
+		SessionKind: "project",
+		HarnessID:   "native",
+		Title:       "Custom DataDir L3 Test",
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("POST /v1/sessions = %d %s", status, body)
+	}
+	var createdSess struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal([]byte(body), &createdSess)
+
+	status, body = doAuthJSON(ctx, t, client, application.APIToken, http.MethodPost, application.BaseURL+"/v1/sessions/"+createdSess.ID+"/messages", struct {
+		Segments []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"segments"`
+	}{
+		Segments: []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}{{Type: "text", Text: "Try reading ello.db"}},
+	})
+	if status != http.StatusAccepted {
+		t.Fatalf("POST /v1/sessions/:sid/messages = %d %s", status, body)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		st, recBody := doAuthJSON(ctx, t, client, application.APIToken, http.MethodGet, application.BaseURL+"/v1/sessions/"+createdSess.ID+"/records", nil)
+		if st == http.StatusOK && strings.Contains(recBody, "Read of custom ello.db was blocked.") {
+			reqs := script.Requests()
+			if len(reqs) < 2 {
+				t.Fatalf("expected at least 2 model turns, got %d", len(reqs))
+			}
+			turn2Raw, _ := json.Marshal(reqs[1].Messages)
+			if strings.Contains(string(turn2Raw), "SQLite format 3") {
+				t.Fatalf("custom dataDir ello.db leaked into model context: %s", string(turn2Raw))
+			}
+			if !strings.Contains(strings.ToLower(string(turn2Raw)), "ello.db") && !strings.Contains(strings.ToLower(string(turn2Raw)), "denied") && !strings.Contains(strings.ToLower(string(turn2Raw)), "blocked") {
+				t.Fatalf("expected L3 denial message in tool result, got: %s", string(turn2Raw))
+			}
+			return
+		}
+	}
+	t.Fatal("timed out waiting for custom dataDir L3 test completion")
+}
+
 func waitHealthz(t *testing.T, client *http.Client, baseURL string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

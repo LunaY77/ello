@@ -10,6 +10,7 @@ import (
 	"github.com/LunaY77/ello/server/pkg/agent"
 	"github.com/LunaY77/ello/server/pkg/agent/builtin"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
+	"github.com/LunaY77/ello/server/pkg/constants"
 )
 
 // NativeDomainServices supplies optional in-process business service dependencies
@@ -434,9 +435,17 @@ func newAskUserTool(inbox *botsvc.InboxService, waiters *botsvc.AskWaiterRegistr
 			if err != nil {
 				return tool.Result{}, err
 			}
+			itemID, err := constants.NewPrefixedID(constants.PrefixInboxItem)
+			if err != nil {
+				return tool.Result{}, err
+			}
+			ch := waiters.Register(itemID)
+			defer waiters.Discard(itemID)
+
 			sessID := req.SessionID
 			runID := req.RunID
-			created, err := inbox.CreateItem(ctx, botsvc.CreateInboxItemInput{
+			if _, err := inbox.CreateItem(ctx, botsvc.CreateInboxItemInput{
+				ID:        itemID,
 				Kind:      botsvc.InboxKindChoice,
 				BotID:     req.BotID,
 				SessionID: &sessID,
@@ -444,12 +453,9 @@ func newAskUserTool(inbox *botsvc.InboxService, waiters *botsvc.AskWaiterRegistr
 				Title:     args.Question,
 				Summary:   "User decision required",
 				Payload:   json.RawMessage(payloadRaw),
-			})
-			if err != nil {
+			}); err != nil {
 				return tool.Result{}, err
 			}
-			ch := waiters.Register(created.ID)
-			defer waiters.Discard(created.ID)
 
 			select {
 			case res := <-ch:

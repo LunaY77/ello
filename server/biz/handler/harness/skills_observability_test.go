@@ -124,4 +124,30 @@ func TestSkillsAndObservabilityHTTPHandlers(t *testing.T) {
 	if rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("expected 422 for non-scalar value, got %d %s", rec.Code, rec.Body.String())
 	}
+
+	// Omitted optional name/source/metadata falls back to canonical defaults -> 200 OK.
+	rec = performHarness(h, http.MethodPost, "/v1/runs/run_test_1/score", json.RawMessage(`{"value":true}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 when optional fields omitted, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Explicit empty strings or JSON null for non-nullable fields MUST return 422 VALIDATION_ERROR.
+	invalidScoreBodies := []struct {
+		name string
+		raw  string
+	}{
+		{name: "empty_name", raw: `{"value":true,"name":""}`},
+		{name: "null_name", raw: `{"value":true,"name":null}`},
+		{name: "empty_source", raw: `{"value":true,"source":""}`},
+		{name: "null_source", raw: `{"value":true,"source":null}`},
+		{name: "null_metadata", raw: `{"value":true,"metadata":null}`},
+	}
+	for _, tc := range invalidScoreBodies {
+		t.Run(tc.name, func(t *testing.T) {
+			r := performHarness(h, http.MethodPost, "/v1/runs/run_test_1/score", json.RawMessage(tc.raw))
+			if r.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("expected 422 for %s (%s), got %d %s", tc.name, tc.raw, r.Code, r.Body.String())
+			}
+		})
+	}
 }

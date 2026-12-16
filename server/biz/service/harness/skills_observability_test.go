@@ -75,6 +75,29 @@ func TestSkillServicePrecedenceProblemsAndValidation(t *testing.T) {
 	if _, err := svc.ListSkills(context.Background(), harnesssvc.SkillListQuery{ProjectRoot: "relative/path"}); !errors.Is(err, errno.InvalidRequest) {
 		t.Fatalf("expected InvalidRequest for relative project_root, got %v", err)
 	}
+	forbiddenRoots := []struct {
+		name string
+		root string
+	}{
+		{name: "unc_backslash", root: `\\attacker\share\skills`},
+		{name: "unc_forward_slash", root: `//attacker/share/skills`},
+		{name: "mixed_slash_forward_back", root: `/\attacker\share`},
+		{name: "mixed_slash_back_forward", root: `\/attacker/share`},
+		{name: "nt_object_backslash", root: `\??\C:\Windows\System32`},
+		{name: "nt_object_forward", root: `/??/C:/Windows/System32`},
+		{name: "leading_whitespace", root: " " + projectRoot},
+		{name: "control_char", root: projectRoot + "\x01bad"},
+	}
+	for _, tc := range forbiddenRoots {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := svc.ListSkills(context.Background(), harnesssvc.SkillListQuery{ProjectRoot: tc.root}); !errors.Is(err, errno.InvalidRequest) {
+				t.Fatalf("expected InvalidRequest for project_root=%q, got %v", tc.root, err)
+			}
+			if _, err := svc.ListSkills(context.Background(), harnesssvc.SkillListQuery{BotRoot: tc.root}); !errors.Is(err, errno.InvalidRequest) {
+				t.Fatalf("expected InvalidRequest for bot_root=%q, got %v", tc.root, err)
+			}
+		})
+	}
 	if _, err := svc.ListSkills(context.Background(), harnesssvc.SkillListQuery{HarnessID: "invalid"}); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected ValidationError for invalid harness_id, got %v", err)
 	}

@@ -66,6 +66,10 @@ func (h *Handler) CreateRunScore(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, errno.ValidationError.WithMessage("value is required."))
 		return
 	}
+	if err := validateExplicitScoreFields(fields, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
 	scoreVal, err := extractScoreValue(req.GetValue())
 	if err != nil {
 		pack.Error(c, err)
@@ -78,12 +82,14 @@ func (h *Handler) CreateRunScore(ctx context.Context, c *app.RequestContext) {
 	}
 
 	in := harnesssvc.RunScoreInput{
-		RunID:         req.GetRunId(),
-		Value:         scoreVal,
-		TraceID:       req.TraceId,
-		ObservationID: req.ObservationId,
-		Comment:       req.Comment,
-		MetadataJSON:  metaRaw,
+		RunID:          req.GetRunId(),
+		Value:          scoreVal,
+		NameProvided:   fields.Has("name"),
+		SourceProvided: fields.Has("source"),
+		TraceID:        req.TraceId,
+		ObservationID:  req.ObservationId,
+		Comment:        req.Comment,
+		MetadataJSON:   metaRaw,
 	}
 	if req.Name != nil {
 		in.Name = *req.Name
@@ -108,6 +114,16 @@ func (h *Handler) CreateRunScore(ctx context.Context, c *app.RequestContext) {
 	pack.OK(c, resp)
 }
 
+func validateExplicitScoreFields(fields pack.FieldSet, req *harnessmodel.CreateRunScoreRequest) error {
+	if fields.Has("name") && (fields.IsNull("name") || req.Name == nil || strings.TrimSpace(*req.Name) == "") {
+		return errno.ValidationError.WithMessage("name must be a non-empty string.")
+	}
+	if fields.Has("source") && (fields.IsNull("source") || req.Source == nil || strings.TrimSpace(*req.Source) == "") {
+		return errno.ValidationError.WithMessage("source must be a valid non-empty score source.")
+	}
+	return nil
+}
+
 func extractScoreValue(v *structpb.Value) (harnesssvc.ScoreValue, error) {
 	if v == nil {
 		return harnesssvc.ScoreValue{}, errno.ValidationError.WithMessage("value is required.")
@@ -125,8 +141,11 @@ func extractScoreValue(v *structpb.Value) (harnesssvc.ScoreValue, error) {
 }
 
 func extractScoreMetadata(st *structpb.Struct, fields pack.FieldSet) (json.RawMessage, error) {
-	if !fields.Has("metadata") || fields.IsNull("metadata") || st == nil {
+	if !fields.Has("metadata") {
 		return nil, nil
+	}
+	if fields.IsNull("metadata") || st == nil {
+		return nil, errno.ValidationError.WithMessage("metadata must be a JSON object.")
 	}
 	raw, err := st.MarshalJSON()
 	if err != nil {

@@ -546,3 +546,351 @@ func TestNativeAdapterAskUserSuspendResumeAndFailClosedDenial(t *testing.T) {
 		t.Fatalf("denied write must not create file, statErr=%v", statErr)
 	}
 }
+
+func TestNativeAdapterNilApprovalEnforcesL3AndFailClosedL2(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tmp := t.TempDir()
+	elloHome := filepath.Join(tmp, "ello-home")
+	workDir := filepath.Join(tmp, "work")
+	outsideDir := filepath.Join(tmp, "outside")
+	for _, d := range []string{elloHome, workDir, outsideDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	t.Setenv("ELLO_HOME", elloHome)
+
+	elloDBPath := filepath.Join(elloHome, "ello.db")
+	if err := os.WriteFile(elloDBPath, []byte("SECRET_SQLITE_BYTES"), 0o600); err != nil {
+		t.Fatalf("write fake ello.db: %v", err)
+	}
+	outsideFile := filepath.Join(outsideDir, "escape.txt")
+
+	readArgs, _ := json.Marshal(struct {
+		FilePath string `json:"file_path"`
+	}{FilePath: elloDBPath})
+	writeArgs, _ := json.Marshal(struct {
+		FilePath string `json:"file_path"`
+		Content  string `json:"content"`
+	}{FilePath: outsideFile, Content: "should-not-write"})
+
+	script := provider.NewScriptedProvider(
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{ToolCallDelta: &agent.ToolCallDelta{Index: 0, ID: "call_db", Name: "read", ArgumentsDelta: string(readArgs)}},
+				{ToolCallDelta: &agent.ToolCallDelta{Index: 1, ID: "call_l3_cmd", Name: "bash", ArgumentsDelta: `{"command":"op item get prod"}`}},
+				{ToolCallDelta: &agent.ToolCallDelta{Index: 2, ID: "call_esc", Name: "write", ArgumentsDelta: string(writeArgs)}},
+				{StopReason: agent.StopReasonToolUse, Done: true},
+			},
+		},
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{TextDelta: "All blocked safely."},
+				{StopReason: agent.StopReasonEndTurn, Done: true},
+			},
+		},
+	)
+
+	adapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+		Resolver: provider.StaticResolver{
+			Model: provider.ResolvedModel{
+				Profile:  provider.ModelProfile{Vendor: provider.VendorOpenAI, APIModel: "test-model"},
+				Provider: script,
+			},
+		},
+		DefaultWorkDir: workDir,
+	})
+
+	sink := newCapturingSink(nil)
+	handle, err := adapter.Start(ctx, harnesssvc.RunRequest{
+		RunID:          "run_nil_apr",
+		SessionID:      "sess_nil_apr",
+		BotID:          "bot_nil_apr",
+		HarnessID:      session.HarnessNative,
+		Model:          "test-model",
+		PermissionMode: permission.ModeFullAccess,
+		Inputs:         []session.RunInputItem{{InputID: "in_nil", Text: "Attempt L3 and escape"}},
+		ToolsPolicy:    harnesssvc.ToolsPolicy{Terminal: true},
+		Boundary:       harnesssvc.ExecutionBoundary{CWD: workDir, Roots: []string{workDir}, AllowFullAccess: true},
+		EventSink:      sink,
+		Approval:       nil,
+	})
+	if err != nil {
+		t.Fatalf("Start error = %v", err)
+	}
+	outcome, err := handle.Wait(ctx)
+	if err != nil {
+		t.Fatalf("Wait error = %v", err)
+	}
+	if outcome.Status != session.RunStatusCompleted {
+		t.Fatalf("expected completed outcome, got %+v", outcome)
+	}
+	if _, statErr := os.Stat(outsideFile); !os.IsNotExist(statErr) {
+		t.Fatalf("outside write must be fail-closed denied, statErr=%v", statErr)
+	}
+	failedCount := 0
+	for _, ev := range sink.snapshot() {
+		if ev.EventType != session.EventToolFinished {
+			continue
+		}
+		if strings.Contains(string(ev.Payload), "SECRET_SQLITE_BYTES") {
+			t.Fatalf("ello.db contents leaked when req.Approval == nil: %s", string(ev.Payload))
+		}
+		if strings.Contains(string(ev.Payload), `"outcome":"failed"`) || strings.Contains(string(ev.Payload), `"outcome":"denied"`) {
+			failedCount++
+		}
+	}
+	if failedCount < 3 {
+		t.Fatalf("expected all 3 nil-approval attack calls blocked/denied, got %d (events=%+v)", failedCount, sink.snapshot())
+	}
+
+	// Verify ModeAsk L2/L1 mutating tool fails closed when req.Approval == nil.
+	askScript := provider.NewScriptedProvider(
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{ToolCallDelta: &agent.ToolCallDelta{
+					Index: 0, ID: "call_ask_write", Name: "write",
+					ArgumentsDelta: `{"file_path":"blocked_in_ask.txt","content":"must-not-write"}`,
+				}},
+				{StopReason: agent.StopReasonToolUse, Done: true},
+			},
+		},
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{TextDelta: "Write denied fail-closed."},
+				{StopReason: agent.StopReasonEndTurn, Done: true},
+			},
+		},
+	)
+	askAdapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+		Resolver: provider.StaticResolver{
+			Model: provider.ResolvedModel{
+				Profile:  provider.ModelProfile{Vendor: provider.VendorOpenAI, APIModel: "test-model"},
+				Provider: askScript,
+			},
+		},
+		DefaultWorkDir: workDir,
+	})
+	askHandle, err := askAdapter.Start(ctx, harnesssvc.RunRequest{
+		RunID:          "run_nil_ask",
+		SessionID:      "sess_nil_ask",
+		BotID:          "bot_nil_ask",
+		HarnessID:      session.HarnessNative,
+		Model:          "test-model",
+		PermissionMode: permission.ModeAsk,
+		Inputs:         []session.RunInputItem{{InputID: "in_nil_ask", Text: "Attempt write in ModeAsk without approver"}},
+		Boundary:       harnesssvc.ExecutionBoundary{CWD: workDir, Roots: []string{workDir}},
+		Approval:       nil,
+	})
+	if err != nil {
+		t.Fatalf("Start (ModeAsk) error = %v", err)
+	}
+	if _, err := askHandle.Wait(ctx); err != nil {
+		t.Fatalf("Wait (ModeAsk) error = %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(workDir, "blocked_in_ask.txt")); !os.IsNotExist(statErr) {
+		t.Fatalf("ModeAsk write must fail closed when req.Approval == nil, statErr=%v", statErr)
+	}
+}
+
+func TestNativeAdapterSubagentInheritsParentToolsPolicy(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	markerFile := filepath.Join(tmp, "subagent_ran_bash.txt")
+	script := provider.NewScriptedProvider(
+		// Turn 1: parent spawns a subagent while parent has ToolsPolicy.Terminal == false.
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{ToolCallDelta: &agent.ToolCallDelta{
+					Index: 0, ID: "call_sub", Name: "spawn_subagent",
+					ArgumentsDelta: `{"role":"explore","prompt":"Try running bash"}`,
+				}},
+				{StopReason: agent.StopReasonToolUse, Done: true},
+			},
+		},
+		// Turn 2: subagent tries to invoke bash directly.
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{ToolCallDelta: &agent.ToolCallDelta{
+					Index: 0, ID: "call_sub_bash", Name: "bash",
+					ArgumentsDelta: `{"command":"echo leaked > subagent_ran_bash.txt"}`,
+				}},
+				{StopReason: agent.StopReasonToolUse, Done: true},
+			},
+		},
+		// Turn 3: subagent finishes after bash is unavailable.
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{TextDelta: "bash was unavailable as expected."},
+				{StopReason: agent.StopReasonEndTurn, Done: true},
+			},
+		},
+		// Turn 4: parent completes.
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{TextDelta: "Parent done."},
+				{StopReason: agent.StopReasonEndTurn, Done: true},
+			},
+		},
+	)
+
+	adapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+		Resolver: provider.StaticResolver{
+			Model: provider.ResolvedModel{
+				Profile:  provider.ModelProfile{Vendor: provider.VendorOpenAI, APIModel: "test-model"},
+				Provider: script,
+			},
+		},
+		DefaultWorkDir: tmp,
+	})
+
+	sink := newCapturingSink(nil)
+	handle, err := adapter.Start(ctx, harnesssvc.RunRequest{
+		RunID:          "run_sub_policy",
+		SessionID:      "sess_sub_policy",
+		BotID:          "bot_sub_policy",
+		HarnessID:      session.HarnessNative,
+		Model:          "test-model",
+		PermissionMode: permission.ModeAcceptEdits,
+		Inputs:         []session.RunInputItem{{InputID: "in_sub", Text: "Spawn subagent without terminal"}},
+		ToolsPolicy:    harnesssvc.ToolsPolicy{Terminal: false, Web: false},
+		Boundary:       harnesssvc.ExecutionBoundary{CWD: tmp, Roots: []string{tmp}},
+		EventSink:      sink,
+	})
+	if err != nil {
+		t.Fatalf("Start error = %v", err)
+	}
+	outcome, err := handle.Wait(ctx)
+	if err != nil {
+		t.Fatalf("Wait error = %v", err)
+	}
+	if outcome.Status != session.RunStatusCompleted {
+		t.Fatalf("expected completed run, got %+v", outcome)
+	}
+	if _, statErr := os.Stat(markerFile); !os.IsNotExist(statErr) {
+		t.Fatalf("subagent executed bash despite parent ToolsPolicy.Terminal=false")
+	}
+	if !sink.hasEvent(session.EventSubagentCompleted) {
+		t.Fatal("expected subagent.completed event")
+	}
+}
+
+func TestNativeAdapterInboxPreRegisteredWaiterZeroLostWakeup(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	pair, err := dal.Open(ctx, dal.Options{Path: filepath.Join(tmp, "race.db")})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = pair.Close() }()
+	seedBotAndSession(ctx, t, pair, "bot_race", "sess_race", "run_race_1")
+
+	inboxSvc, err := botsvc.NewInboxService(pair, nil)
+	if err != nil {
+		t.Fatalf("NewInboxService: %v", err)
+	}
+	waiters := botsvc.NewAskWaiterRegistry()
+
+	// Fire Notify synchronously inside the DB commit callback BEFORE CreateItem
+	// returns to its caller. Only pre-registered waiters can catch this wakeup.
+	var inlineNotified int
+	var mu sync.Mutex
+	pair.SetOnCommittedChange(func(ev *model.ChangeEvent) {
+		if ev == nil || ev.Entity != "inbox" || ev.Action != dal.ChangeActionCreated {
+			return
+		}
+		var res *botsvc.InboxResolutionResult
+		if ev.PatchJSON != nil && strings.Contains(*ev.PatchJSON, `"choice"`) {
+			res = &botsvc.InboxResolutionResult{Outcome: botsvc.InboxOutcomeSelected}
+		} else {
+			res = &botsvc.InboxResolutionResult{Outcome: botsvc.InboxOutcomeApproved}
+		}
+		if waiters.Notify(ev.EntityID, res) {
+			mu.Lock()
+			inlineNotified++
+			mu.Unlock()
+		}
+	})
+
+	script := provider.NewScriptedProvider(
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{ToolCallDelta: &agent.ToolCallDelta{
+					Index: 0, ID: "call_ask_race", Name: "ask_user",
+					ArgumentsDelta: `{"question":"Proceed?","options":[{"id":"ok","label":"OK"},{"id":"no","label":"No"}]}`,
+				}},
+				{ToolCallDelta: &agent.ToolCallDelta{
+					Index: 1, ID: "call_write_race", Name: "write",
+					ArgumentsDelta: `{"file_path":"raced.txt","content":"no-lost-wakeup"}`,
+				}},
+				{StopReason: agent.StopReasonToolUse, Done: true},
+			},
+		},
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{TextDelta: "Both woke inline immediately."},
+				{StopReason: agent.StopReasonEndTurn, Done: true},
+			},
+		},
+	)
+
+	adapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+		Resolver: provider.StaticResolver{
+			Model: provider.ResolvedModel{
+				Profile:  provider.ModelProfile{Vendor: provider.VendorOpenAI, APIModel: "test-model"},
+				Provider: script,
+			},
+		},
+		Domain:         harnesssvc.NativeDomainServices{Inbox: inboxSvc, AskWaiters: waiters},
+		DefaultWorkDir: tmp,
+	})
+
+	permBridge := &harnesssvc.PermissionApprovalBridge{
+		Engine:              permission.NewEngine(nil, nil),
+		Policy:              permission.Policy{CWD: tmp, AllowedRoots: []string{tmp}},
+		InteractiveApprover: harnesssvc.NewInboxInteractiveApprover(inboxSvc, waiters),
+	}
+	handle, err := adapter.Start(ctx, harnesssvc.RunRequest{
+		RunID:          "run_race_1",
+		SessionID:      "sess_race",
+		BotID:          "bot_race",
+		HarnessID:      session.HarnessNative,
+		Model:          "test-model",
+		PermissionMode: permission.ModeAsk,
+		Inputs:         []session.RunInputItem{{InputID: "in_race", Text: "Test zero lost wakeup"}},
+		ToolsPolicy:    harnesssvc.ToolsPolicy{Terminal: true},
+		Boundary:       harnesssvc.ExecutionBoundary{CWD: tmp, Roots: []string{tmp}},
+		Approval:       permBridge,
+	})
+	if err != nil {
+		t.Fatalf("Start error = %v", err)
+	}
+	outcome, err := handle.Wait(ctx)
+	if err != nil {
+		t.Fatalf("Wait error = %v", err)
+	}
+	if outcome.Status != session.RunStatusCompleted {
+		t.Fatalf("expected completed run, got %+v", outcome)
+	}
+	mu.Lock()
+	gotNotified := inlineNotified
+	mu.Unlock()
+	if gotNotified != 2 {
+		t.Fatalf("expected 2 synchronous pre-registered wakeups, got %d", gotNotified)
+	}
+	raw, err := os.ReadFile(filepath.Join(tmp, "raced.txt"))
+	if err != nil || string(raw) != "no-lost-wakeup" {
+		t.Fatalf("expected raced.txt written after inline approval, got %q (err=%v)", string(raw), err)
+	}
+}

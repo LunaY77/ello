@@ -182,6 +182,7 @@ func initBotAndSessionAndHarness(
 		Registry: b.harnessRegistry,
 		Approval: &harnesssvc.PermissionApprovalBridge{
 			Engine:              b.permissionEng,
+			Policy:              permission.Policy{ElloHome: dataDir},
 			InteractiveApprover: harnesssvc.NewInboxInteractiveApprover(b.inboxSvc, b.askWaiters),
 		},
 		Redactor: redactor.Redactor(),

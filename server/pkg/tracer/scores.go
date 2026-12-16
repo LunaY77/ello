@@ -135,10 +135,7 @@ func NewLangfuseScoresClient(cfg LangfuseScoresConfig) (*LangfuseScoresClient, e
 	if timeout <= 0 {
 		timeout = DefaultScoresTimeout
 	}
-	client := cfg.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: timeout}
-	}
+	client := newNoRedirectHTTPClient(cfg.HTTPClient, timeout)
 	token := base64.StdEncoding.EncodeToString([]byte(pk + ":" + sk))
 	return &LangfuseScoresClient{
 		baseURL:    *clean,

@@ -11,10 +11,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 	"github.com/LunaY77/ello/server/pkg/tracer"
@@ -231,5 +233,61 @@ func TestSanitizeLangfuseBaseURLAndScoresClient(t *testing.T) {
 	})
 	if resFail.Delivered || resFail.Error == nil || strings.Contains(*resFail.Error, secKey) {
 		t.Fatalf("expected degraded redacted error, got %+v", resFail)
+	}
+}
+
+func TestTracerBlocksHTTPRedirectSSRF(t *testing.T) {
+	var targetHits atomic.Int32
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"ssrf_target"}`))
+	}))
+	defer targetSrv.Close()
+
+	redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetSrv.URL+r.URL.Path, http.StatusFound)
+	}))
+	defer redirectSrv.Close()
+
+	otlpExp, err := tracer.NewLangfuseOTLPExporter(tracer.LangfuseOTLPConfig{
+		Endpoint:  redirectSrv.URL + tracer.LangfuseOTLPPath,
+		PublicKey: "pk-lf-redir",
+		SecretKey: "sk-lf-redir",
+		Timeout:   2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewLangfuseOTLPExporter error = %v", err)
+	}
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(otlpExp))
+	_, sp := tp.Tracer("test").Start(context.Background(), "redirect_probe")
+	sp.End()
+	_ = tp.Shutdown(context.Background())
+
+	if got := targetHits.Load(); got != 0 {
+		t.Fatalf("OTLP exporter followed HTTP 302 redirect to target (%d hits)", got)
+	}
+
+	scoresClient, err := tracer.NewLangfuseScoresClient(tracer.LangfuseScoresConfig{
+		BaseURL:   redirectSrv.URL,
+		PublicKey: "pk-lf-redir",
+		SecretKey: "sk-lf-redir",
+		Timeout:   2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewLangfuseScoresClient error = %v", err)
+	}
+	res := scoresClient.SubmitScore(context.Background(), tracer.ScoreSubmission{
+		TraceID:  "trace_redir",
+		Name:     "user_feedback",
+		Value:    true,
+		DataType: tracer.ScoreDataTypeBoolean,
+		ScoreID:  "score_redir_1",
+	})
+	if res.Delivered || res.Error == nil {
+		t.Fatalf("expected HTTP 302 redirect to be rejected by scores client, got %+v", res)
+	}
+	if got := targetHits.Load(); got != 0 {
+		t.Fatalf("scores client followed HTTP 302 redirect to target (%d hits)", got)
 	}
 }

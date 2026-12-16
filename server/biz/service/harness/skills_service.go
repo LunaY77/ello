@@ -225,13 +225,21 @@ func validateSkillQuery(q SkillListQuery) (
 }
 
 func parseOptionalAbsDir(raw, label string) (string, error) {
-	if strings.TrimSpace(raw) == "" {
+	if raw == "" {
 		return "", nil
 	}
-	if strings.ContainsRune(raw, 0) {
-		return "", errno.InvalidRequest.WithMessage(fmt.Sprintf("Invalid %s: contains NUL byte.", label))
+	if strings.TrimSpace(raw) != raw {
+		return "", errno.InvalidRequest.WithMessage(fmt.Sprintf("Invalid %s: leading or trailing whitespace is not allowed.", label))
 	}
-	cleaned := strings.TrimSpace(raw)
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return "", errno.InvalidRequest.WithMessage(fmt.Sprintf("Invalid %s: contains control character.", label))
+		}
+	}
+	if err := rejectForbiddenRootPrefix(raw, label); err != nil {
+		return "", err
+	}
+	cleaned := raw
 	if strings.HasPrefix(cleaned, "~/") || strings.HasPrefix(cleaned, `~\`) || cleaned == "~" {
 		home, err := os.UserHomeDir()
 		if err != nil || strings.TrimSpace(home) == "" {
@@ -242,14 +250,22 @@ func parseOptionalAbsDir(raw, label string) (string, error) {
 		} else {
 			cleaned = filepath.Join(home, cleaned[2:])
 		}
-	}
-	if strings.HasPrefix(cleaned, `\\?\`) || strings.HasPrefix(cleaned, `\\.\`) {
-		return "", errno.InvalidRequest.WithMessage(fmt.Sprintf("Invalid %s: extended device prefix is not allowed.", label))
+		if err := rejectForbiddenRootPrefix(cleaned, label); err != nil {
+			return "", err
+		}
 	}
 	if !filepath.IsAbs(cleaned) {
 		return "", errno.InvalidRequest.WithMessage(fmt.Sprintf("Invalid %s: must be an absolute path.", label))
 	}
 	return filepath.Clean(cleaned), nil
+}
+
+func rejectForbiddenRootPrefix(candidate, label string) error {
+	slashed := strings.ReplaceAll(candidate, `\`, "/")
+	if strings.HasPrefix(slashed, "//") || strings.HasPrefix(slashed, "/??/") {
+		return errno.InvalidRequest.WithMessage(fmt.Sprintf("Invalid %s: UNC or extended device prefix is not allowed.", label))
+	}
+	return nil
 }
 
 func (s *SkillService) effectiveRoots(

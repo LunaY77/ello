@@ -12,13 +12,15 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/permission"
 	"github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/pkg/agent"
+	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
 // NewInboxInteractiveApprover constructs a Fail-Closed interactive HITL approver
 // backed by InboxService and AskWaiterRegistry. When a tool call receives an
-// ActionAsk verdict from permission.Engine, this approver creates a pending
-// `cmd` Inbox item and blocks until the user explicitly approves or rejects it.
+// ActionAsk verdict from permission.Engine, this approver pre-registers the
+// waiter before persisting the pending `cmd` Inbox item (preventing lost
+// wakeups) and blocks until the user explicitly approves or rejects it.
 func NewInboxInteractiveApprover(
 	inbox *botsvc.InboxService,
 	waiters *botsvc.AskWaiterRegistry,
@@ -31,10 +33,18 @@ func NewInboxInteractiveApprover(
 		if err != nil {
 			return ApprovalDecision{Approved: false, Reason: err.Error()}, nil
 		}
+		itemID, err := constants.NewPrefixedID(constants.PrefixInboxItem)
+		if err != nil {
+			return ApprovalDecision{Approved: false, Reason: "Failed to allocate approval request ID: " + err.Error()}, nil
+		}
+		ch := waiters.Register(itemID)
+		defer waiters.Discard(itemID)
+
 		sessID := req.SessionID
 		runID := req.RunID
 		callID := req.RequestID
-		created, err := inbox.CreateItem(ctx, botsvc.CreateInboxItemInput{
+		if _, err := inbox.CreateItem(ctx, botsvc.CreateInboxItemInput{
+			ID:        itemID,
 			Kind:      botsvc.InboxKindCmd,
 			BotID:     req.BotID,
 			SessionID: &sessID,
@@ -43,11 +53,10 @@ func NewInboxInteractiveApprover(
 			Title:     fmt.Sprintf("Approve %s", req.ToolName),
 			Summary:   cmdText,
 			Payload:   payload,
-		})
-		if err != nil {
+		}); err != nil {
 			return ApprovalDecision{Approved: false, Reason: "Failed to persist approval request: " + err.Error()}, nil
 		}
-		return waitInboxApprovalDecision(ctx, waiters, created.ID)
+		return waitInboxApprovalDecision(ctx, ch)
 	}
 }
 
@@ -89,10 +98,7 @@ func buildCmdInboxPayload(req ApprovalRequest) (string, json.RawMessage, error) 
 	return cmdText, json.RawMessage(payload), nil
 }
 
-func waitInboxApprovalDecision(ctx context.Context, waiters *botsvc.AskWaiterRegistry, itemID string) (ApprovalDecision, error) {
-	ch := waiters.Register(itemID)
-	defer waiters.Discard(itemID)
-
+func waitInboxApprovalDecision(ctx context.Context, ch <-chan *botsvc.InboxResolutionResult) (ApprovalDecision, error) {
 	select {
 	case res := <-ch:
 		if res != nil && res.Outcome == botsvc.InboxOutcomeApproved {
@@ -111,17 +117,24 @@ func waitInboxApprovalDecision(ctx context.Context, waiters *botsvc.AskWaiterReg
 // buildNativeApprovalHook adapts Ello's permission.Engine and ApprovalBridge into
 // pkg/agent's ApprovalHook while strictly preserving permission.ToolInputFromJSON
 // case-variant shadowing and JSON null L3 defenses and Fail-Closed HITL behavior.
+// Even when req.Approval is nil, every non-internal tool invocation is evaluated
+// through permission.Engine so L3 rules are never bypassed and L2 actions fail closed.
 func buildNativeApprovalHook(req RunRequest, redactor *eventbus.SecretRedactor) agent.ApprovalHook {
-	if req.Approval == nil {
-		return agent.ApprovalHookFunc(func(_ context.Context, areq agent.ApprovalRequest) (agent.ApprovalDecision, error) {
-			if areq.ReadOnly || req.PermissionMode == permission.ModeFullAccess {
-				return agent.ApprovalDecision{Action: agent.ApprovalAllow}, nil
-			}
-			return agent.ApprovalDecision{
-				Action: agent.ApprovalDeny,
-				Reason: "Tool execution denied: no approval bridge configured.",
-			}, nil
-		})
+	bridge := req.Approval
+	hasExternalBridge := bridge != nil
+	if !hasExternalBridge {
+		roots := req.Boundary.Roots
+		if len(roots) == 0 && req.Boundary.CWD != "" {
+			roots = []string{req.Boundary.CWD}
+		}
+		bridge = &PermissionApprovalBridge{
+			Engine: permission.NewEngine(nil, nil),
+			Policy: permission.Policy{
+				CWD:             req.Boundary.CWD,
+				AllowedRoots:    roots,
+				AllowFullAccess: req.Boundary.AllowFullAccess,
+			},
+		}
 	}
 	return agent.ApprovalHookFunc(func(ctx context.Context, areq agent.ApprovalRequest) (agent.ApprovalDecision, error) {
 		if isInternalControlTool(areq.ToolName) {
@@ -145,13 +158,19 @@ func buildNativeApprovalHook(req RunRequest, redactor *eventbus.SecretRedactor) 
 			PermissionMode: req.PermissionMode,
 			CWD:            req.Boundary.CWD,
 		}
-		if pre, handled := precheckPermissionBridge(ctx, req.Approval, approvalReq); handled {
+		if pre, handled := precheckPermissionBridge(ctx, bridge, approvalReq); handled {
 			if pre.Approved {
 				return agent.ApprovalDecision{Action: agent.ApprovalAllow}, nil
 			}
 			return agent.ApprovalDecision{
 				Action: agent.ApprovalDeny,
 				Reason: redactor.RedactText(pre.Reason),
+			}, nil
+		}
+		if !hasExternalBridge {
+			return agent.ApprovalDecision{
+				Action: agent.ApprovalDeny,
+				Reason: "Tool execution denied: no interactive approval bridge configured.",
 			}, nil
 		}
 

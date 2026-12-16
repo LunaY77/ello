@@ -413,12 +413,14 @@ func (r *nativeSubagentRunner) buildChildRegistry(allowed []string) (*tool.Regis
 		return nil, err
 	}
 	fsState := tool.NewFileState()
-	shells := builtin.NewShellManager()
 	candidates := []tool.Tool{
 		builtin.NewReadTool(r.workDir, fsState),
 		builtin.NewGlobTool(r.workDir),
 		builtin.NewGrepTool(r.workDir),
-		builtin.NewBashTool(r.workDir, shells, r.redactor),
+	}
+	if r.req.ToolsPolicy.Terminal {
+		shells := builtin.NewShellManager()
+		candidates = append(candidates, builtin.NewBashTool(r.workDir, shells, r.redactor))
 	}
 	for _, t := range candidates {
 		if len(allowed) == 0 || slices.Contains(allowed, t.Name()) {

@@ -142,10 +142,7 @@ func NewLangfuseOTLPExporter(cfg LangfuseOTLPConfig) (*LangfuseOTLPExporter, err
 	if timeout <= 0 {
 		timeout = DefaultOTLPTimeout
 	}
-	client := cfg.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: timeout}
-	}
+	client := newNoRedirectHTTPClient(cfg.HTTPClient, timeout)
 	var authHeader string
 	if cfg.PublicKey != "" || cfg.SecretKey != "" {
 		token := base64.StdEncoding.EncodeToString([]byte(cfg.PublicKey + ":" + cfg.SecretKey))
@@ -394,6 +391,25 @@ func toOTLPAnyValue(v attribute.Value) otlpAnyValue {
 		s := fmt.Sprint(v.AsInterface())
 		return otlpAnyValue{StringValue: &s}
 	}
+}
+
+func newNoRedirectHTTPClient(base *http.Client, timeout time.Duration) *http.Client {
+	if base == nil {
+		return &http.Client{
+			Timeout: timeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	}
+	cloned := *base
+	if cloned.Timeout <= 0 {
+		cloned.Timeout = timeout
+	}
+	cloned.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &cloned
 }
 
 func spanToJSONLRecord(sp sdktrace.ReadOnlySpan) jsonlSpanRecord {
