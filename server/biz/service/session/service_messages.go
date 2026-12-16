@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 
+	"gorm.io/gen/field"
+
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
@@ -251,9 +253,24 @@ func (s *Service) CompactSession(ctx context.Context, sessionID string, req Comp
 		return nil, err
 	}
 	tokensAfter := min(tokensBefore, max(int64(1), int64((len(summary)+3)/4))+int64((len(lastItem.Data)+3)/4))
-	newRev, err := s.commitCompactionTx(ctx, sessionID, cpNode.NodeID, tokensBefore, tokensAfter)
+	breakdown := buildCompactedContextBreakdown(sessRow, tokensAfter)
+	newRev, err := s.commitCompactionTx(ctx, sessionID, cpNode.NodeID, tokensBefore, tokensAfter, breakdown)
 	if err != nil {
 		return nil, err
+	}
+	if s.bus != nil && !s.bus.IsClosed() {
+		prev := tokensBefore
+		_, _ = s.bus.Publish(sessionID, EventContextUpdated, harnessID, nil, ContextUpdatedEventPayload{
+			Tokens:        tokensAfter,
+			PrevTokens:    &prev,
+			Window:        sessRow.ContextWindow,
+			ContextTokens: tokensAfter,
+			ContextWindow: sessRow.ContextWindow,
+			Breakdown:     breakdown,
+			Kind:          "context_compacted",
+			TokensBefore:  tokensBefore,
+			TokensAfter:   tokensAfter,
+		})
 	}
 	return &CompactSessionResponse{
 		SessionID:        sessionID,
@@ -296,7 +313,44 @@ func buildCompactionSummaryText(sessionID string, itemRecs []*journal.Record, in
 	return summary
 }
 
-func (s *Service) commitCompactionTx(ctx context.Context, sessionID, checkpointNodeID string, tokensBefore, tokensAfter int64) (int64, error) {
+const defaultCompactionBufferTokens int64 = 20000
+
+func buildCompactedContextBreakdown(sessRow *model.Session, tokensAfter int64) *ContextBreakdown {
+	existing := parseContextBreakdown(sessRow.ContextBreakdownJSON)
+	buffer := defaultCompactionBufferTokens
+	var sysPrompt, sysTools, skills, memFiles int64
+	if existing != nil {
+		if existing.AutocompactBuffer > 0 {
+			buffer = existing.AutocompactBuffer
+		}
+		fixedOverhead := existing.SystemPrompt + existing.SystemTools + existing.Skills + existing.MemoryFiles
+		if fixedOverhead > 0 && fixedOverhead <= tokensAfter {
+			sysPrompt = existing.SystemPrompt
+			sysTools = existing.SystemTools
+			skills = existing.Skills
+			memFiles = existing.MemoryFiles
+		}
+	}
+	messages := max(int64(0), tokensAfter-sysPrompt-sysTools-skills-memFiles)
+	freeSpace := max(int64(0), sessRow.ContextWindow-tokensAfter-buffer)
+	return &ContextBreakdown{
+		Precision:         "estimated",
+		SystemPrompt:      sysPrompt,
+		SystemTools:       sysTools,
+		Skills:            skills,
+		MemoryFiles:       memFiles,
+		Messages:          messages,
+		AutocompactBuffer: buffer,
+		FreeSpace:         freeSpace,
+	}
+}
+
+func (s *Service) commitCompactionTx(
+	ctx context.Context,
+	sessionID, checkpointNodeID string,
+	tokensBefore, tokensAfter int64,
+	breakdown *ContextBreakdown,
+) (int64, error) {
 	now := s.db.NowISO()
 	var newRev int64
 	err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
@@ -305,12 +359,18 @@ func (s *Service) commitCompactionTx(ctx context.Context, sessionID, checkpointN
 			return nil, fmt.Errorf("reload session %q for compaction: %w", sessionID, lErr)
 		}
 		newRev = live.Revision + 1
-		if _, uErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessionID)).UpdateSimple(
+		assigns := []field.AssignExpr{
 			tx.Session.ContextPrevTokens.Value(tokensBefore),
 			tx.Session.ContextTokens.Value(tokensAfter),
 			tx.Session.Revision.Value(newRev),
 			tx.Session.UpdatedAt.Value(now),
-		); uErr != nil {
+		}
+		if breakdown != nil {
+			if raw, mErr := json.Marshal(breakdown); mErr == nil {
+				assigns = append(assigns, tx.Session.ContextBreakdownJSON.Value(string(raw)))
+			}
+		}
+		if _, uErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessionID)).UpdateSimple(assigns...); uErr != nil {
 			return nil, fmt.Errorf("update session %q context after compaction: %w", sessionID, uErr)
 		}
 		return []dal.OutboxEvent{{

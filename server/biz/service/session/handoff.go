@@ -46,7 +46,8 @@ type storedJournalItemEnvelope struct {
 }
 
 type storedContentPart struct {
-	Text json.RawMessage `json:"text"`
+	Text    json.RawMessage `json:"text"`
+	Refusal json.RawMessage `json:"refusal"`
 }
 
 // CompileHandoffPack compiles portable dialogue turns into a structured
@@ -238,7 +239,7 @@ func extractItemTurn(raw json.RawMessage) (portableTurn, bool) {
 	if err := json.Unmarshal(raw, &payload); err != nil || payload.Item == nil {
 		return portableTurn{}, false
 	}
-	if payload.Item.Type == "reasoning" {
+	if payload.Item.Type == "reasoning" || payload.Item.Type == "function_call" || payload.Item.Type == "function_call_output" {
 		return portableTurn{}, false
 	}
 	text := strings.TrimSpace(extractContentText(payload.Item.Content))
@@ -283,6 +284,8 @@ func extractContentText(raw json.RawMessage) string {
 			}
 			if txt, ok := extractStrictJSONString(part.Text); ok && txt != "" {
 				parts = append(parts, txt)
+			} else if ref, ok := extractStrictJSONString(part.Refusal); ok && ref != "" {
+				parts = append(parts, ref)
 			}
 		}
 		return strings.Join(parts, "\n")

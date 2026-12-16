@@ -2,7 +2,6 @@ package harness
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -11,7 +10,6 @@ import (
 	"github.com/bytedance/gopkg/util/gopool"
 	"go.opentelemetry.io/otel/attribute"
 
-	"github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/pkg/agent"
 	"github.com/LunaY77/ello/server/pkg/agent/builtin"
@@ -20,7 +18,6 @@ import (
 	"github.com/LunaY77/ello/server/pkg/agent/provider"
 	"github.com/LunaY77/ello/server/pkg/agent/skill"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
-	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 	"github.com/LunaY77/ello/server/pkg/tracer"
 )
@@ -77,7 +74,8 @@ func (a *NativeAdapter) launchHandle(
 
 	systemMsgs := a.buildSystemMessages(ctx, req)
 	historyMsgs := a.loadSessionHistory(ctx, req)
-	forwarder := newNativeEventForwarder(req, nil, ctxWindow)
+	initialPrevTokens := a.loadSessionContextTokens(ctx, req.SessionID)
+	forwarder := newNativeEventForwarder(req, nil, ctxWindow, initialPrevTokens)
 	runState := loop.NewRunState(req.RunID, systemMsgs, historyMsgs, a.maxTurns, 0, forwarder)
 	forwarder.state = runState
 
@@ -154,7 +152,14 @@ func (a *NativeAdapter) executeRun(
 		outcome = buildFailedOutcome(runState, forwarder, code, safeMsg)
 	}
 
-	a.recordToolJournalSnapshot(context.WithoutCancel(runCtx), req, runState, redactor)
+	outcome.AssistantPersisted = a.persistRunJournalItems(
+		context.WithoutCancel(runCtx),
+		req,
+		runState,
+		modelName,
+		outcome.HasFileChanges,
+		redactor,
+	)
 
 	handle.mu.Lock()
 	handle.outcome = outcome
@@ -245,98 +250,6 @@ func (a *NativeAdapter) buildSystemMessages(ctx context.Context, req RunRequest)
 	return []agent.Message{agent.NewSystemMessage(strings.Join(parts, "\n\n"))}
 }
 
-func (a *NativeAdapter) loadSessionHistory(ctx context.Context, req RunRequest) []agent.Message {
-	if a.db == nil || a.journal == nil || strings.TrimSpace(req.SessionID) == "" {
-		return nil
-	}
-	sn := a.db.ReaderQuery.SessionNode
-	nodes, err := sn.WithContext(ctx).
-		Where(sn.SessionID.Eq(req.SessionID), sn.IsOnActiveBranch.Eq(1), sn.Kind.Eq(journal.KindItem)).
-		Order(sn.Seq.Asc()).
-		Find()
-	if err != nil || len(nodes) == 0 {
-		return nil
-	}
-	currentInputIDs := make(map[string]struct{}, len(req.Inputs))
-	for _, inp := range req.Inputs {
-		if inp.InputID != "" {
-			currentInputIDs[inp.InputID] = struct{}{}
-		}
-	}
-	for len(nodes) > 0 {
-		last := nodes[len(nodes)-1]
-		if last.InputID == nil {
-			break
-		}
-		if _, dup := currentInputIDs[*last.InputID]; !dup {
-			break
-		}
-		nodes = nodes[:len(nodes)-1]
-	}
-	locs := make([]journal.Location, 0, len(nodes))
-	for _, n := range nodes {
-		locs = append(locs, journal.LocationFromNode(n))
-	}
-	records, err := a.journal.ReadBatch(ctx, req.SessionID, locs)
-	if err != nil {
-		return nil
-	}
-	history := make([]agent.Message, 0, len(records))
-	for _, rec := range records {
-		if msg, ok := journalRecordToAgentMessage(rec); ok {
-			history = append(history, msg)
-		}
-	}
-	return history
-}
-
-func (a *NativeAdapter) recordToolJournalSnapshot(
-	ctx context.Context,
-	req RunRequest,
-	state *loop.RunState,
-	redactor *eventbus.SecretRedactor,
-) {
-	if a.journal == nil || strings.TrimSpace(req.SessionID) == "" || state == nil {
-		return
-	}
-	var toolRecs []journal.Record
-	now := nowISO(a.clock)
-	rid := req.RunID
-	for _, msg := range state.History {
-		if msg.RunID != req.RunID || msg.Role != agent.RoleTool {
-			continue
-		}
-		nodeID, err := constants.NewPrefixedID(constants.PrefixSessionNode)
-		if err != nil {
-			continue
-		}
-		payload, _ := json.Marshal(struct {
-			Role       string `json:"role"`
-			ToolCallID string `json:"tool_call_id"`
-			ToolName   string `json:"tool_name"`
-			Outcome    string `json:"outcome"`
-			Content    string `json:"content"`
-		}{
-			Role:       "tool",
-			ToolCallID: msg.ToolCallID,
-			ToolName:   msg.ToolName,
-			Outcome:    string(msg.Outcome),
-			Content:    redactor.RedactText(msg.Text()),
-		})
-		toolRecs = append(toolRecs, journal.Record{
-			V:         journal.FormatVersionV4,
-			NodeID:    nodeID,
-			Kind:      journal.KindSystemNotice,
-			CreatedAt: now,
-			RunID:     &rid,
-			Data:      json.RawMessage(payload),
-		})
-	}
-	if len(toolRecs) > 0 {
-		_, _ = a.journal.AppendBatch(ctx, req.SessionID, toolRecs)
-	}
-}
-
 // RunID returns the run identifier.
 func (h *nativeRunHandle) RunID() string { return h.runID }
 
@@ -392,10 +305,11 @@ func buildCompletedOutcome(res *loop.Result, fwd *nativeEventForwarder, redactor
 		usage = toSessionRunUsage(res.Usage)
 		hasChanges = detectChangedFiles(res.Messages)
 	}
-	ctxTokens, ctxWindow, breakdown := fwd.latestContextSnapshot()
+	ctxTokens, ctxWindow, breakdown, ctxEmitted := fwd.latestContextSnapshot()
 	return session.RunOutcome{
 		Status:           session.RunStatusCompleted,
 		AssistantText:    text,
+		ContextEmitted:   ctxEmitted,
 		Usage:            usage,
 		ContextTokens:    ctxTokens,
 		ContextWindow:    ctxWindow,
@@ -405,9 +319,10 @@ func buildCompletedOutcome(res *loop.Result, fwd *nativeEventForwarder, redactor
 }
 
 func buildCancelledOutcome(state *loop.RunState, fwd *nativeEventForwarder) session.RunOutcome {
-	ctxTokens, ctxWindow, breakdown := fwd.latestContextSnapshot()
+	ctxTokens, ctxWindow, breakdown, ctxEmitted := fwd.latestContextSnapshot()
 	return session.RunOutcome{
 		Status:           session.RunStatusCancelled,
+		ContextEmitted:   ctxEmitted,
 		Usage:            toSessionRunUsage(state.Usage),
 		ContextTokens:    ctxTokens,
 		ContextWindow:    ctxWindow,
@@ -416,11 +331,12 @@ func buildCancelledOutcome(state *loop.RunState, fwd *nativeEventForwarder) sess
 }
 
 func buildFailedOutcome(state *loop.RunState, fwd *nativeEventForwarder, code, msg string) session.RunOutcome {
-	ctxTokens, ctxWindow, breakdown := fwd.latestContextSnapshot()
+	ctxTokens, ctxWindow, breakdown, ctxEmitted := fwd.latestContextSnapshot()
 	c := code
 	m := msg
 	return session.RunOutcome{
 		Status:           session.RunStatusFailed,
+		ContextEmitted:   ctxEmitted,
 		Usage:            toSessionRunUsage(state.Usage),
 		ContextTokens:    ctxTokens,
 		ContextWindow:    ctxWindow,
@@ -428,6 +344,19 @@ func buildFailedOutcome(state *loop.RunState, fwd *nativeEventForwarder, code, m
 		ErrorCode:        &c,
 		ErrorMessage:     &m,
 	}
+}
+
+func (a *NativeAdapter) loadSessionContextTokens(ctx context.Context, sessionID string) int64 {
+	if a.db == nil || strings.TrimSpace(sessionID) == "" {
+		return 0
+	}
+	row, err := a.db.ReaderQuery.Session.WithContext(ctx).
+		Where(a.db.ReaderQuery.Session.ID.Eq(sessionID)).
+		First()
+	if err != nil || row == nil || row.ContextTokens <= 0 {
+		return 0
+	}
+	return row.ContextTokens
 }
 
 func toSessionRunUsage(u agent.UsageTotals) *session.RunUsage {
@@ -457,29 +386,4 @@ func mergeNativeInputs(req RunRequest) string {
 		}
 	}
 	return strings.Join(parts, "\n\n")
-}
-
-func journalRecordToAgentMessage(rec *journal.Record) (agent.Message, bool) {
-	if rec == nil || rec.Kind != journal.KindItem || len(rec.Data) == 0 {
-		return agent.Message{}, false
-	}
-	var item struct {
-		Role    string          `json:"role"`
-		Content json.RawMessage `json:"content"`
-	}
-	if err := json.Unmarshal(rec.Data, &item); err != nil {
-		return agent.Message{}, false
-	}
-	var text string
-	if err := json.Unmarshal(item.Content, &text); err != nil {
-		return agent.Message{}, false
-	}
-	switch item.Role {
-	case "user":
-		return agent.NewUserMessage(text), true
-	case "assistant":
-		return agent.NewAssistantMessage(text), true
-	default:
-		return agent.Message{}, false
-	}
 }

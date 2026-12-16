@@ -17,8 +17,12 @@ import (
 )
 
 type runEndedRecordData struct {
-	RunID  string `json:"run_id"`
-	Status string `json:"status"`
+	RunID        string    `json:"run_id"`
+	At           string    `json:"at"`
+	Status       string    `json:"status"`
+	Usage        *RunUsage `json:"usage,omitempty"`
+	ErrorCode    *string   `json:"error_code,omitempty"`
+	ErrorMessage *string   `json:"error_message,omitempty"`
 }
 
 type userTurnMetadata struct {
@@ -32,12 +36,27 @@ func (s *RunScheduler) persistTerminalOutcome(
 	active *activeRunState,
 	outcome RunOutcome,
 ) {
-	if outcome.AssistantText != "" && s.journal != nil {
+	if outcome.ContextTokens <= 0 && outcome.Usage != nil {
+		if total := outcome.Usage.InputTokens + outcome.Usage.OutputTokens; total > 0 {
+			outcome.ContextTokens = total
+		}
+	}
+	if !outcome.AssistantPersisted && outcome.AssistantText != "" && s.journal != nil {
 		rid := active.runID
+		var usage *ItemUsage
+		if outcome.Usage != nil {
+			usage = &ItemUsage{
+				InputTokens:     outcome.Usage.InputTokens,
+				OutputTokens:    outcome.Usage.OutputTokens,
+				CachedTokens:    outcome.Usage.CacheReadTokens,
+				ReasoningTokens: outcome.Usage.ReasoningTokens,
+			}
+		}
 		_, _ = s.journal.AppendItem(ctx, AppendItemParams{
 			SessionID:      sessRow.ID,
 			Role:           "assistant",
-			Content:        outcome.AssistantText,
+			Content:        []OutputContentPart{{Type: "output_text", Text: outcome.AssistantText}},
+			Usage:          usage,
 			RunID:          &rid,
 			HasFileChanges: outcome.HasFileChanges,
 		})
@@ -65,9 +84,16 @@ func (s *RunScheduler) persistTerminalOutcome(
 	if s.journal != nil {
 		rid := active.runID
 		_, _ = s.journal.AppendControlRecord(ctx, sessRow.ID, journal.KindRunEnded, &rid, runEndedRecordData{
-			RunID:  active.runID,
-			Status: string(outcome.Status),
+			RunID:        active.runID,
+			At:           now,
+			Status:       string(outcome.Status),
+			Usage:        outcome.Usage,
+			ErrorCode:    outcome.ErrorCode,
+			ErrorMessage: outcome.ErrorMessage,
 		})
+	}
+	if !outcome.ContextEmitted {
+		s.publishContextUpdated(sessRow, active.harnessID, active.runID, outcome)
 	}
 	s.publishRunState(sessRow.ID, active.harnessID, active.runID, outcome.Status)
 }
@@ -286,6 +312,34 @@ func (s *RunScheduler) readBoolSetting(ctx context.Context, key string, fallback
 		return b
 	}
 	return fallback
+}
+
+func (s *RunScheduler) publishContextUpdated(
+	sessRow *model.Session,
+	harness HarnessID,
+	runID string,
+	outcome RunOutcome,
+) {
+	if s.bus == nil || s.bus.IsClosed() || sessRow == nil {
+		return
+	}
+	if outcome.ContextTokens <= 0 && outcome.ContextBreakdown == nil {
+		return
+	}
+	window := outcome.ContextWindow
+	if window <= 0 {
+		window = sessRow.ContextWindow
+	}
+	prev := sessRow.ContextTokens
+	rid := runID
+	_, _ = s.bus.Publish(sessRow.ID, EventContextUpdated, harness, &rid, ContextUpdatedEventPayload{
+		Tokens:        outcome.ContextTokens,
+		PrevTokens:    &prev,
+		Window:        window,
+		ContextTokens: outcome.ContextTokens,
+		ContextWindow: window,
+		Breakdown:     outcome.ContextBreakdown,
+	})
 }
 
 func (s *RunScheduler) publishRunState(sessionID string, harness HarnessID, runID string, status RunStatus) {

@@ -46,14 +46,6 @@ type nativeToolFinishedPayload struct {
 	Output  json.RawMessage `json:"output"`
 }
 
-type nativeCompactionPayload struct {
-	Kind         string `json:"kind"`
-	Trigger      string `json:"trigger,omitempty"`
-	TokensBefore int    `json:"tokens_before"`
-	TokensAfter  int    `json:"tokens_after"`
-	Pruned       int    `json:"pruned,omitempty"`
-}
-
 type subagentStartedPayload struct {
 	SubagentID    string `json:"subagent_id"`
 	Role          string `json:"role"`
@@ -95,13 +87,14 @@ type nativeEventForwarder struct {
 	state         *loop.RunState
 	redactor      *eventbus.SecretRedactor
 
-	mu           sync.Mutex
-	prevTokens   int64
-	latestTokens int64
-	latestBreak  *session.ContextBreakdown
+	mu             sync.Mutex
+	prevTokens     int64
+	latestTokens   int64
+	latestBreak    *session.ContextBreakdown
+	contextEmitted bool
 }
 
-func newNativeEventForwarder(req RunRequest, state *loop.RunState, contextWindow int64) *nativeEventForwarder {
+func newNativeEventForwarder(req RunRequest, state *loop.RunState, contextWindow, initialPrevTokens int64) *nativeEventForwarder {
 	if contextWindow <= 0 {
 		contextWindow = defaultContextWindow
 	}
@@ -110,6 +103,7 @@ func newNativeEventForwarder(req RunRequest, state *loop.RunState, contextWindow
 		contextWindow: contextWindow,
 		state:         state,
 		redactor:      defaultRedactor(req.Redactor),
+		prevTokens:    max(int64(0), initialPrevTokens),
 	}
 }
 
@@ -137,24 +131,14 @@ func (f *nativeEventForwarder) Emit(ev loop.Event) {
 			ErrorCode: classifyAgentErrorCode(ev.Err),
 		})
 	case loop.EventContextPruned:
-		emitEvent(f.req, session.EventContextUpdated, nativeCompactionPayload{
-			Kind:         "context_pruned",
-			TokensBefore: ev.TokensBefore,
-			TokensAfter:  ev.TokensAfter,
-			Pruned:       ev.PrunedCount,
-		})
+		f.emitCompactionContextUpdate("context_pruned", "", ev.TokensBefore, ev.TokensAfter, ev.PrunedCount)
 	case loop.EventCompactionStarted:
 		emitEvent(f.req, session.EventRunState, nativeRunStatePayload{
 			State:   "compacting",
 			Trigger: string(ev.CompactionKind),
 		})
 	case loop.EventContextCompacted:
-		emitEvent(f.req, session.EventContextUpdated, nativeCompactionPayload{
-			Kind:         "context_compacted",
-			Trigger:      string(ev.CompactionKind),
-			TokensBefore: ev.TokensBefore,
-			TokensAfter:  ev.TokensAfter,
-		})
+		f.emitCompactionContextUpdate("context_compacted", string(ev.CompactionKind), ev.TokensBefore, ev.TokensAfter, 0)
 	case loop.EventCompactionFailed:
 		emitEvent(f.req, session.EventRunState, nativeRunStatePayload{
 			State:     "compaction_failed",
@@ -216,7 +200,7 @@ func (f *nativeEventForwarder) emitToolFinished(ev loop.Event) {
 				outcome = string(ev.ToolResult.Outcome)
 			}
 		}
-		outputText = f.redactor.RedactText(ev.ToolResult.Text())
+		outputText = redactJSONOrText(f.redactor, ev.ToolResult.Text())
 	}
 	encodedOutput, _ := json.Marshal(outputText)
 	emitEvent(f.req, session.EventToolFinished, nativeToolFinishedPayload{
@@ -228,6 +212,39 @@ func (f *nativeEventForwarder) emitToolFinished(ev loop.Event) {
 	})
 }
 
+func (f *nativeEventForwarder) emitCompactionContextUpdate(kind, trigger string, tokensBefore, tokensAfter, pruned int) {
+	after := int64(max(0, tokensAfter))
+	before := int64(max(0, tokensBefore))
+	buffer := int64(compaction.DefaultCompactBufferTokens)
+	freeSpace := max(int64(0), f.contextWindow-after-buffer)
+	breakdown := &session.ContextBreakdown{
+		Precision:         "estimated",
+		Messages:          after,
+		AutocompactBuffer: buffer,
+		FreeSpace:         freeSpace,
+	}
+	f.mu.Lock()
+	f.prevTokens = before
+	f.latestTokens = after
+	f.latestBreak = breakdown
+	f.contextEmitted = true
+	f.mu.Unlock()
+
+	emitEvent(f.req, session.EventContextUpdated, session.ContextUpdatedEventPayload{
+		Tokens:        after,
+		PrevTokens:    &before,
+		Window:        f.contextWindow,
+		ContextTokens: after,
+		ContextWindow: f.contextWindow,
+		Breakdown:     breakdown,
+		Kind:          kind,
+		Trigger:       trigger,
+		TokensBefore:  before,
+		TokensAfter:   after,
+		Pruned:        pruned,
+	})
+}
+
 func (f *nativeEventForwarder) emitContextUpdate() {
 	if f.state == nil {
 		return
@@ -235,26 +252,25 @@ func (f *nativeEventForwarder) emitContextUpdate() {
 	sysTokens := int64(compaction.EstimateMessages(f.state.System, nil, 1.0))
 	msgTokens := int64(compaction.EstimateMessages(f.state.History, nil, 1.0))
 	total := sysTokens + msgTokens
-	if f.state.Usage.InputTokens > 0 && int64(f.state.Usage.InputTokens) > total {
-		total = int64(f.state.Usage.InputTokens)
+	if turnTokens := latestTurnUsageTokens(f.state); turnTokens > total {
+		total = turnTokens
 	}
 	buffer := int64(compaction.DefaultCompactBufferTokens)
-	freeSpace := f.contextWindow - total - buffer
-	if freeSpace < 0 {
-		freeSpace = 0
-	}
-
-	f.mu.Lock()
-	prev := f.prevTokens
-	f.prevTokens = total
-	f.latestTokens = total
-	f.latestBreak = &session.ContextBreakdown{
+	freeSpace := max(int64(0), f.contextWindow-total-buffer)
+	breakdown := &session.ContextBreakdown{
 		Precision:         "exact",
 		SystemPrompt:      sysTokens,
 		Messages:          msgTokens,
 		AutocompactBuffer: buffer,
 		FreeSpace:         freeSpace,
 	}
+
+	f.mu.Lock()
+	prev := f.prevTokens
+	f.prevTokens = total
+	f.latestTokens = total
+	f.latestBreak = breakdown
+	f.contextEmitted = true
 	f.mu.Unlock()
 
 	var prevPtr *int64
@@ -262,27 +278,39 @@ func (f *nativeEventForwarder) emitContextUpdate() {
 		p := prev
 		prevPtr = &p
 	}
-	emitEvent(f.req, session.EventContextUpdated, contextUpdatedEventPayload{
-		Tokens:     total,
-		PrevTokens: prevPtr,
-		Window:     f.contextWindow,
-		Breakdown: &contextBreakdownPayload{
-			Precision:         "exact",
-			Messages:          msgTokens,
-			AutocompactBuffer: buffer,
-			FreeSpace:         freeSpace,
-		},
+	emitEvent(f.req, session.EventContextUpdated, session.ContextUpdatedEventPayload{
+		Tokens:        total,
+		PrevTokens:    prevPtr,
+		Window:        f.contextWindow,
+		ContextTokens: total,
+		ContextWindow: f.contextWindow,
+		Breakdown:     breakdown,
 	})
 }
 
-func (f *nativeEventForwarder) latestContextSnapshot() (tokens, window int64, breakdown *session.ContextBreakdown) {
+func latestTurnUsageTokens(state *loop.RunState) int64 {
+	if state == nil {
+		return 0
+	}
+	for i := len(state.History) - 1; i >= 0; i-- {
+		if u := state.History[i].Usage; u != nil && u.Total() > 0 {
+			return int64(u.Total())
+		}
+	}
+	if state.Usage.InputTokens > 0 {
+		return int64(state.Usage.InputTokens)
+	}
+	return 0
+}
+
+func (f *nativeEventForwarder) latestContextSnapshot() (tokens, window int64, breakdown *session.ContextBreakdown, emitted bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.latestBreak == nil {
-		return f.latestTokens, f.contextWindow, nil
+		return f.latestTokens, f.contextWindow, nil, f.contextEmitted
 	}
 	cp := *f.latestBreak
-	return f.latestTokens, f.contextWindow, &cp
+	return f.latestTokens, f.contextWindow, &cp, f.contextEmitted
 }
 
 // nativeSubagentRunner executes depth-bounded child ReAct runs for the

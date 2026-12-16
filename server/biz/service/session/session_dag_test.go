@@ -723,3 +723,346 @@ func TestSessionUpdateSimpleSQLNullAndExplicitZeroValues(t *testing.T) {
 		t.Fatalf("expected empty JSON arrays [] in wire JSON, got %s", string(rawQueue))
 	}
 }
+
+func TestRecordsV4WireSchemaAndContextUpdatedSSE(t *testing.T) {
+	ctx := context.Background()
+	runner := newFakeRunnerPort(false)
+	runner.autoReply = &session.RunOutcome{
+		Status:        session.RunStatusCompleted,
+		AssistantText: "Records v4 reply",
+		Usage:         &session.RunUsage{InputTokens: 900, OutputTokens: 120},
+		ContextTokens: 1020,
+		ContextWindow: 200000,
+		ContextBreakdown: &session.ContextBreakdown{
+			Precision:         "exact",
+			SystemPrompt:      200,
+			Messages:          820,
+			AutocompactBuffer: 13000,
+			FreeSpace:         185980,
+		},
+	}
+	fx := newTestFixture(t, runner, nil)
+
+	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessNative), Title: "Records v4 Contract",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	sub, err := fx.svc.Bus().Subscribe(sess.ID, "")
+	if err != nil {
+		t.Fatalf("Bus.Subscribe: %v", err)
+	}
+	defer sub.Close()
+
+	sendResp, err := fx.svc.SendMessage(ctx, sess.ID, session.MessageIngressRequest{
+		Segments: textSegments("Inspect records contract"),
+	}, "")
+	if err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	<-runner.startedCh
+	if err := fx.svc.Scheduler().WaitActiveRun(ctx, sess.ID); err != nil {
+		t.Fatalf("WaitActiveRun: %v", err)
+	}
+
+	// Append reasoning, function_call, function_call_output, and refusal items via JournalCoordinator.
+	runID := *sendResp.RunID
+	if _, err := fx.svc.Journal().AppendReasoning(ctx, session.AppendReasoningParams{
+		SessionID:   sess.ID,
+		SummaryText: "Checking schema fields",
+		RunID:       &runID,
+		ResponseID:  "resp_1",
+	}); err != nil {
+		t.Fatalf("AppendReasoning: %v", err)
+	}
+	if _, err := fx.svc.Journal().AppendFunctionCall(ctx, session.AppendFunctionCallParams{
+		SessionID:  sess.ID,
+		CallID:     "call_read_1",
+		Name:       "read",
+		Arguments:  `{"file_path":"README.md"}`,
+		RunID:      &runID,
+		ResponseID: "resp_1",
+	}); err != nil {
+		t.Fatalf("AppendFunctionCall: %v", err)
+	}
+	if _, err := fx.svc.Journal().AppendFunctionCallOutput(ctx, session.AppendFunctionCallOutputParams{
+		SessionID: sess.ID,
+		CallID:    "call_read_1",
+		Output:    "README contents",
+		Outcome:   "success",
+		RunID:     &runID,
+	}); err != nil {
+		t.Fatalf("AppendFunctionCallOutput: %v", err)
+	}
+	if _, err := fx.svc.Journal().AppendItem(ctx, session.AppendItemParams{
+		SessionID: sess.ID,
+		Role:      "assistant",
+		Refusal:   "Cannot disclose restricted key",
+		RunID:     &runID,
+	}); err != nil {
+		t.Fatalf("AppendItem refusal: %v", err)
+	}
+
+	// Verify GET /v1/sessions/{sid}/records returns canonical Records v4 shapes.
+	page, err := fx.svc.ListRecords(ctx, sess.ID, session.RecordsRequest{Limit: 20, Branch: session.RecordBranchActive})
+	if err != nil {
+		t.Fatalf("ListRecords: %v", err)
+	}
+	if len(page.Items) != 6 {
+		t.Fatalf("expected 6 Records v4 items, got %d", len(page.Items))
+	}
+
+	type recordDataEnvelope struct {
+		Item struct {
+			Type      string `json:"type"`
+			Role      string `json:"role"`
+			CallID    string `json:"call_id"`
+			Name      string `json:"name"`
+			Arguments string `json:"arguments"`
+			Output    string `json:"output"`
+			Content   []struct {
+				Type    string `json:"type"`
+				Text    string `json:"text"`
+				Refusal string `json:"refusal"`
+			} `json:"content"`
+			Summary []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"summary"`
+		} `json:"item"`
+		Meta struct {
+			At         string `json:"at"`
+			RunID      string `json:"run_id"`
+			InputID    string `json:"input_id"`
+			ResponseID string `json:"response_id"`
+			Outcome    string `json:"outcome"`
+		} `json:"meta"`
+	}
+
+	var parsed [6]recordDataEnvelope
+	for i, it := range page.Items {
+		if uErr := json.Unmarshal(it.Data, &parsed[i]); uErr != nil {
+			t.Fatalf("unmarshal item[%d]: %v (%s)", i, uErr, string(it.Data))
+		}
+		if parsed[i].Meta.At == "" {
+			t.Fatalf("item[%d] missing meta.at: %s", i, string(it.Data))
+		}
+	}
+
+	// 0: user message with item.type="message", input_text array, and meta.input_id matching POST /messages.
+	if parsed[0].Item.Type != "message" || parsed[0].Item.Role != "user" ||
+		len(parsed[0].Item.Content) != 1 || parsed[0].Item.Content[0].Type != "input_text" ||
+		parsed[0].Item.Content[0].Text != "Inspect records contract" ||
+		parsed[0].Meta.InputID != sendResp.InputID {
+		t.Fatalf("user message schema mismatch: %+v (want input_id=%q)", parsed[0], sendResp.InputID)
+	}
+	// 1: assistant message with item.type="message" and output_text array.
+	if parsed[1].Item.Type != "message" || parsed[1].Item.Role != "assistant" ||
+		len(parsed[1].Item.Content) != 1 || parsed[1].Item.Content[0].Type != "output_text" ||
+		parsed[1].Item.Content[0].Text != "Records v4 reply" {
+		t.Fatalf("assistant message schema mismatch: %+v", parsed[1])
+	}
+	// 2: reasoning with summary_text array.
+	if parsed[2].Item.Type != "reasoning" || len(parsed[2].Item.Summary) != 1 ||
+		parsed[2].Item.Summary[0].Type != "summary_text" || parsed[2].Item.Summary[0].Text != "Checking schema fields" {
+		t.Fatalf("reasoning schema mismatch: %+v", parsed[2])
+	}
+	// 3: function_call with call_id/name/arguments string and meta.response_id.
+	if parsed[3].Item.Type != "function_call" || parsed[3].Item.CallID != "call_read_1" ||
+		parsed[3].Item.Name != "read" || parsed[3].Item.Arguments != `{"file_path":"README.md"}` ||
+		parsed[3].Meta.ResponseID != "resp_1" {
+		t.Fatalf("function_call schema mismatch: %+v", parsed[3])
+	}
+	// 4: function_call_output with call_id/output and meta.outcome.
+	if parsed[4].Item.Type != "function_call_output" || parsed[4].Item.CallID != "call_read_1" ||
+		parsed[4].Item.Output != "README contents" || parsed[4].Meta.Outcome != "success" {
+		t.Fatalf("function_call_output schema mismatch: %+v", parsed[4])
+	}
+	// 5: assistant refusal part.
+	if parsed[5].Item.Type != "message" || parsed[5].Item.Role != "assistant" ||
+		len(parsed[5].Item.Content) != 1 || parsed[5].Item.Content[0].Type != "refusal" ||
+		parsed[5].Item.Content[0].Refusal != "Cannot disclose restricted key" {
+		t.Fatalf("assistant refusal schema mismatch: %+v", parsed[5])
+	}
+
+	// Verify context.updated SSE frame arrived before terminal run.state.
+	var sawContextSSE bool
+	for {
+		item, ok := sub.Next(ctx)
+		if !ok || item.Event == nil {
+			break
+		}
+		if item.Event.Event == session.EventContextUpdated {
+			var payload session.ContextUpdatedEventPayload
+			if uErr := json.Unmarshal(item.Event.Payload, &payload); uErr != nil {
+				t.Fatalf("unmarshal context.updated payload: %v", uErr)
+			}
+			if payload.Tokens == 1020 && payload.Window == 200000 &&
+				payload.ContextTokens == 1020 && payload.ContextWindow == 200000 &&
+				payload.Breakdown != nil && payload.Breakdown.SystemPrompt == 200 {
+				sawContextSSE = true
+			}
+		}
+		if item.Event.Event == session.EventRunState && strings.Contains(string(item.Event.Payload), `"completed"`) {
+			break
+		}
+	}
+	if !sawContextSSE {
+		t.Fatal("expected context.updated SSE event before terminal run.state=completed")
+	}
+
+	// Verify persisted session context matches.
+	hydrated, err := fx.svc.GetSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if hydrated.Context.Tokens != 1020 || hydrated.Context.Window != 200000 || hydrated.Context.Breakdown == nil {
+		t.Fatalf("unexpected persisted session context: %+v", hydrated.Context)
+	}
+}
+
+type contextEmittingRunner struct {
+	*fakeRunnerPort
+	emitPrev int64
+	emitToks int64
+	emitWin  int64
+	emitBD   *session.ContextBreakdown
+}
+
+func (r *contextEmittingRunner) StartRun(ctx context.Context, req session.RunExecRequest) (session.RunHandle, error) {
+	if req.EventBus != nil {
+		prev := r.emitPrev
+		rid := req.RunID
+		_, _ = req.EventBus.Publish(req.SessionID, session.EventContextUpdated, req.HarnessID, &rid, session.ContextUpdatedEventPayload{
+			Tokens:        r.emitToks,
+			PrevTokens:    &prev,
+			Window:        r.emitWin,
+			ContextTokens: r.emitToks,
+			ContextWindow: r.emitWin,
+			Breakdown:     r.emitBD,
+		})
+	}
+	return r.fakeRunnerPort.StartRun(ctx, req)
+}
+
+func TestContextUpdatedSingleEmissionAndCompactBreakdown(t *testing.T) {
+	ctx := context.Background()
+	bd := &session.ContextBreakdown{
+		Precision:         "exact",
+		SystemPrompt:      20,
+		Messages:          1180,
+		AutocompactBuffer: 20000,
+		FreeSpace:         178800,
+	}
+	baseRunner := newFakeRunnerPort(false)
+	baseRunner.autoReply = &session.RunOutcome{
+		Status:           session.RunStatusCompleted,
+		AssistantText:    "Detailed explanation with plenty of words so compaction shrinks context tokens measurably.",
+		ContextEmitted:   true,
+		Usage:            &session.RunUsage{InputTokens: 1000, OutputTokens: 200},
+		ContextTokens:    1200,
+		ContextWindow:    200000,
+		ContextBreakdown: bd,
+	}
+	runner := &contextEmittingRunner{
+		fakeRunnerPort: baseRunner,
+		emitPrev:       400,
+		emitToks:       1200,
+		emitWin:        200000,
+		emitBD:         bd,
+	}
+	fx := newTestFixture(t, runner, nil)
+
+	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessNative), Title: "Context Single Emit & Compact",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	sub, err := fx.svc.Bus().Subscribe(sess.ID, "")
+	if err != nil {
+		t.Fatalf("Bus.Subscribe: %v", err)
+	}
+	defer sub.Close()
+
+	if _, err := fx.svc.SendMessage(ctx, sess.ID, session.MessageIngressRequest{
+		Segments: textSegments("Please summarize the module state in detail."),
+	}, ""); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	<-baseRunner.startedCh
+	if err := fx.svc.Scheduler().WaitActiveRun(ctx, sess.ID); err != nil {
+		t.Fatalf("WaitActiveRun: %v", err)
+	}
+
+	// Verify context.updated was emitted exactly once with real prev_tokens=400 (no duplicate prev_tokens=0).
+	var runContextPayloads []session.ContextUpdatedEventPayload
+	for {
+		item, ok := sub.Next(ctx)
+		if !ok || item.Event == nil {
+			break
+		}
+		if item.Event.Event == session.EventContextUpdated {
+			var p session.ContextUpdatedEventPayload
+			if uErr := json.Unmarshal(item.Event.Payload, &p); uErr != nil {
+				t.Fatalf("unmarshal context.updated: %v", uErr)
+			}
+			runContextPayloads = append(runContextPayloads, p)
+		}
+		if item.Event.Event == session.EventRunState && strings.Contains(string(item.Event.Payload), `"completed"`) {
+			break
+		}
+	}
+	if len(runContextPayloads) != 1 {
+		t.Fatalf("expected exactly 1 context.updated SSE event when ContextEmitted=true, got %d: %+v", len(runContextPayloads), runContextPayloads)
+	}
+	if runContextPayloads[0].PrevTokens == nil || *runContextPayloads[0].PrevTokens != 400 || runContextPayloads[0].Tokens != 1200 {
+		t.Fatalf("expected preserved prev_tokens=400 and tokens=1200, got %+v", runContextPayloads[0])
+	}
+
+	// Now compact the session and verify both SSE and GetSession carry the updated breakdown.
+	compactResp, err := fx.svc.CompactSession(ctx, sess.ID, session.CompactSessionRequest{})
+	if err != nil {
+		t.Fatalf("CompactSession: %v", err)
+	}
+	if !compactResp.Compacted || compactResp.TokensAfter >= compactResp.TokensBefore {
+		t.Fatalf("expected compacted token reduction, got %+v", compactResp)
+	}
+
+	item, ok := sub.Next(ctx)
+	if !ok || item.Event == nil || item.Event.Event != session.EventContextUpdated {
+		t.Fatalf("expected context.updated SSE after CompactSession, got %+v (ok=%v)", item, ok)
+	}
+	var compactEv session.ContextUpdatedEventPayload
+	if err := json.Unmarshal(item.Event.Payload, &compactEv); err != nil {
+		t.Fatalf("unmarshal compact context.updated: %v", err)
+	}
+	if compactEv.Kind != "context_compacted" || compactEv.Breakdown == nil {
+		t.Fatalf("expected context_compacted SSE with breakdown, got %+v", compactEv)
+	}
+	sumBreakdown := compactEv.Breakdown.SystemPrompt + compactEv.Breakdown.SystemTools +
+		compactEv.Breakdown.Skills + compactEv.Breakdown.MemoryFiles + compactEv.Breakdown.Messages
+	if sumBreakdown != compactResp.TokensAfter {
+		t.Fatalf("expected compact SSE breakdown sum=%d to equal tokens_after=%d (bd=%+v)", sumBreakdown, compactResp.TokensAfter, compactEv.Breakdown)
+	}
+	wantFree := int64(200000) - compactResp.TokensAfter - 20000
+	if compactEv.Breakdown.FreeSpace != wantFree {
+		t.Fatalf("expected compact SSE free_space=%d, got %d", wantFree, compactEv.Breakdown.FreeSpace)
+	}
+
+	afterCompact, err := fx.svc.GetSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("GetSession after compact: %v", err)
+	}
+	if afterCompact.Context.Breakdown == nil {
+		t.Fatalf("expected persisted breakdown on GetSession after compact, got %+v", afterCompact.Context)
+	}
+	if afterCompact.Context.Tokens != compactResp.TokensAfter ||
+		afterCompact.Context.Breakdown.Messages != compactEv.Breakdown.Messages ||
+		afterCompact.Context.Breakdown.FreeSpace != wantFree {
+		t.Fatalf("GetSession breakdown mismatch after compact: got=%+v want=%+v", afterCompact.Context.Breakdown, compactEv.Breakdown)
+	}
+}

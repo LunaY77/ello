@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/netip"
 	"os"
@@ -21,13 +22,12 @@ import (
 	"github.com/LunaY77/ello/server/pkg/proc"
 )
 
-func newJoinCmd() *cobra.Command {
+func newJoinCmd(asJSON *bool) *cobra.Command {
 	var (
 		name       string
 		hostID     string
 		caps       []string
 		configPath string
-		asJSON     bool
 	)
 	cmd := &cobra.Command{
 		Use:     "join <pairing-uri>",
@@ -53,7 +53,7 @@ func newJoinCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if asJSON {
+			if asJSON != nil && *asJSON {
 				return writeIndentedJSON(cmd, nodeCfg.RedactedSummary(resolvedCfg))
 			}
 			_, _ = fmt.Fprintf(
@@ -72,7 +72,6 @@ func newJoinCmd() *cobra.Command {
 	cmd.Flags().StringVar(&hostID, "host-id", "", "Optional custom stable host_id")
 	cmd.Flags().StringSliceVarP(&caps, "capability", "c", nil, "Enabled capabilities (e.g. linux_shell,local_git,local_fs,docker_ops)")
 	cmd.Flags().StringVar(&configPath, "config", "", "Path to node.json (defaults to $ELLO_HOME/node.json)")
-	cmd.Flags().BoolVar(&asJSON, "json", false, "Output redacted pairing summary as JSON")
 	return cmd
 }
 
@@ -143,11 +142,8 @@ func newStartCmd() *cobra.Command {
 	return cmd
 }
 
-func newStatusCmd() *cobra.Command {
-	var (
-		configPath string
-		asJSON     bool
-	)
+func newStatusCmd(asJSON *bool) *cobra.Command {
+	var configPath string
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Display redacted local execution node status",
@@ -159,20 +155,20 @@ func newStatusCmd() *cobra.Command {
 			nodeCfg, err := hostbridge.LoadNodeConfig(resolvedCfg)
 			if err != nil {
 				if errors.Is(err, os.ErrNotExist) {
-					if asJSON {
+					if asJSON != nil && *asJSON {
 						_ = writeIndentedJSON(cmd, hostbridge.NodeConfigSummary{
 							Configured: false,
 							ConfigPath: resolvedCfg,
 						})
-					} else {
-						_, _ = fmt.Fprintf(cmd.OutOrStdout(), "execution node is not configured (%s not found)\n", resolvedCfg)
+						return &exitError{code: 1, jsonEmitted: true}
 					}
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "execution node is not configured (%s not found)\n", resolvedCfg)
 					return &exitError{code: 1}
 				}
 				return err
 			}
 			summary := nodeCfg.RedactedSummary(resolvedCfg)
-			if asJSON {
+			if asJSON != nil && *asJSON {
 				return writeIndentedJSON(cmd, summary)
 			}
 			printNodeStatusText(cmd, summary)
@@ -180,7 +176,6 @@ func newStatusCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&configPath, "config", "", "Path to node.json (defaults to $ELLO_HOME/node.json)")
-	cmd.Flags().BoolVar(&asJSON, "json", false, "Output status summary as JSON")
 	return cmd
 }
 
@@ -195,11 +190,8 @@ type doctorReport struct {
 	Error         string `json:"error,omitempty"`
 }
 
-func newDoctorCmd() *cobra.Command {
-	var (
-		configPath string
-		asJSON     bool
-	)
+func newDoctorCmd(asJSON *bool) *cobra.Command {
+	var configPath string
 	cmd := &cobra.Command{
 		Use:   "doctor",
 		Short: "Diagnose node config safety, process-tree guard, and control-plane reachability",
@@ -209,7 +201,7 @@ func newDoctorCmd() *cobra.Command {
 				return err
 			}
 			report := runNodeDoctor(cmd.Context(), resolvedCfg)
-			if asJSON {
+			if asJSON != nil && *asJSON {
 				if wErr := writeIndentedJSON(cmd, report); wErr != nil {
 					return wErr
 				}
@@ -225,30 +217,52 @@ func newDoctorCmd() *cobra.Command {
 				)
 			}
 			if !report.OK {
-				return &exitError{code: 1, err: errors.New(report.Error)}
+				return &exitError{code: 1, err: errors.New(report.Error), jsonEmitted: asJSON != nil && *asJSON}
 			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&configPath, "config", "", "Path to node.json (defaults to $ELLO_HOME/node.json)")
-	cmd.Flags().BoolVar(&asJSON, "json", false, "Output diagnostic report as JSON")
 	return cmd
 }
 
-func newProbeCmd() *cobra.Command {
+type probeReport struct {
+	OK          bool   `json:"ok"`
+	Name        string `json:"name"`
+	Version     string `json:"version"`
+	TreeGuardOK bool   `json:"tree_guard_ok"`
+	LoopbackOK  bool   `json:"loopback_ok"`
+	Error       string `json:"error,omitempty"`
+}
+
+func newProbeCmd(asJSON *bool) *cobra.Command {
 	return &cobra.Command{
 		Use:   "probe",
 		Short: "Verify local process-tree guard and network boundary primitives",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			report := probeReport{
+				Name:       "ello-node",
+				Version:    Version,
+				LoopbackOK: netguard.IsLoopback(netip.MustParseAddr("127.0.0.1")),
+			}
 			guard, err := proc.NewTreeGuard()
 			if err != nil {
+				report.Error = err.Error()
+				if asJSON != nil && *asJSON {
+					_ = writeIndentedJSON(cmd, report)
+					return &exitError{code: 1, err: err, jsonEmitted: true}
+				}
 				return err
 			}
 			defer func() {
-				_ = guard.Close()
+				_ = guard.CloseWithoutKill()
 			}()
-			loopback := netguard.IsLoopback(netip.MustParseAddr("127.0.0.1"))
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "ello-node probe ok (loopback=%v)\n", loopback)
+			report.TreeGuardOK = true
+			report.OK = report.TreeGuardOK && report.LoopbackOK
+			if asJSON != nil && *asJSON {
+				return writeIndentedJSON(cmd, report)
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "ello-node probe ok (loopback=%v)\n", report.LoopbackOK)
 			return nil
 		},
 	}
@@ -352,11 +366,15 @@ func joinCapabilities(caps []hostbridge.Capability) string {
 }
 
 func writeIndentedJSON(cmd *cobra.Command, v any) error {
+	return writeIndentedJSONWriter(cmd.OutOrStdout(), v)
+}
+
+func writeIndentedJSONWriter(w io.Writer, v any) error {
 	raw, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(cmd.OutOrStdout(), string(raw))
+	_, err = fmt.Fprintln(w, string(raw))
 	return err
 }
 

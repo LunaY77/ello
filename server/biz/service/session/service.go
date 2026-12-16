@@ -27,6 +27,7 @@ const (
 type Options struct {
 	DB               *dal.DBPair
 	JournalStore     *journal.Store
+	Journal          *JournalCoordinator
 	Runner           RunnerPort
 	Bus              *EventBus
 	Gate             *ConcurrencyGate
@@ -56,6 +57,9 @@ func NewService(opts Options) (*Service, error) {
 	if opts.DB == nil {
 		return nil, errors.New("session service requires non-nil DBPair")
 	}
+	if opts.JournalStore == nil && opts.Journal != nil {
+		opts.JournalStore = opts.Journal.Store()
+	}
 	if opts.JournalStore == nil {
 		return nil, errors.New("session service requires non-nil journal.Store")
 	}
@@ -71,7 +75,10 @@ func NewService(opts Options) (*Service, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	jCoord := NewJournalCoordinator(opts.DB, opts.JournalStore)
+	jCoord := opts.Journal
+	if jCoord == nil {
+		jCoord = NewJournalCoordinator(opts.DB, opts.JournalStore)
+	}
 	sched := NewRunScheduler(RunSchedulerOptions{
 		DB:            opts.DB,
 		Journal:       jCoord,

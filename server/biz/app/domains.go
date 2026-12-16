@@ -160,13 +160,15 @@ func initBotAndSessionAndHarness(
 	if err != nil {
 		return fmt.Errorf("init session journal store: %w", err)
 	}
+	journalCoord := sessionsvc.NewJournalCoordinator(pair, journalStore)
 	b.permissionEng = permission.NewEngine(nil, nil)
 	b.skillSvc = harnesssvc.NewSkillService(harnesssvc.SkillServiceOptions{})
 	b.observabilitySvc = buildObservabilityService(dataDir, pair, redactor)
 	nativeAdapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
-		DB:      pair,
-		Journal: journalStore,
-		Skills:  b.skillSvc,
+		DB:                 pair,
+		Journal:            journalStore,
+		JournalCoordinator: journalCoord,
+		Skills:             b.skillSvc,
 		Domain: harnesssvc.NativeDomainServices{
 			Memory:     b.memorySvc,
 			WorkItems:  b.workItemSvc,
@@ -208,6 +210,7 @@ func initBotAndSessionAndHarness(
 	sessSvc, err := sessionsvc.NewService(sessionsvc.Options{
 		DB:            pair,
 		JournalStore:  journalStore,
+		Journal:       journalCoord,
 		Runner:        runnerBridge,
 		Bus:           sessBus,
 		Gate:          sessionsvc.NewConcurrencyGate(nil, nil),
