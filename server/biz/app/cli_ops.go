@@ -79,6 +79,7 @@ func NewCLI(version string, stdout, stderr io.Writer) *cobra.Command {
 	root.AddCommand(newServeCmd(version, opts, stdout, stderr))
 	root.AddCommand(newDBCmd(opts, stdout))
 	root.AddCommand(newDevicesCmd(opts, stdout))
+	root.AddCommand(newTelemetryCmd(opts, stdout))
 	return root
 }
 

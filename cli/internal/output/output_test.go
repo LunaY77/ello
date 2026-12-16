@@ -46,3 +46,25 @@ func TestPrinterWriteTableNonTTY(t *testing.T) {
 		t.Fatalf("non-TTY table should omit separator decoration: %q", text)
 	}
 }
+
+func TestPrinterWriteKVAndTextErrorAndTTYDetection(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	if DetectTTY(&out) {
+		t.Fatal("expected bytes.Buffer not to be detected as TTY")
+	}
+
+	p := NewPrinter(&out, &errBuf, false, false)
+	if err := p.WriteKV([][2]string{{"ID", "witem_1"}, {"STATUS", "done"}}); err != nil {
+		t.Fatalf("WriteKV: %v", err)
+	}
+	if !strings.Contains(out.String(), "witem_1") || !strings.Contains(out.String(), "done") {
+		t.Fatalf("unexpected WriteKV output: %q", out.String())
+	}
+
+	if err := p.WriteErrorWithDetails("STALE_DISPATCH", "stale", "ello swarm complete --help", map[string]any{"attempt": 2}); err != nil {
+		t.Fatalf("WriteErrorWithDetails: %v", err)
+	}
+	if !strings.Contains(errBuf.String(), "STALE_DISPATCH") || !strings.Contains(errBuf.String(), "hint:") {
+		t.Fatalf("unexpected text error output: %q", errBuf.String())
+	}
+}
