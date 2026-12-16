@@ -3,8 +3,8 @@ import { defineConfig, devices } from '@playwright/test';
 import { LIVE_APP_PORT } from './e2e/live/live-shell';
 
 /**
- * 对着真实服务的端到端测试（`make app-live`）：真实浏览器里的 Web 版对着临时 `ELLO_HOME` 的
- * `ello serve`，调用真实模型。服务由测试自己启动和停止；不读写 `~/.ello`。
+ * 对着编译版 Go `ello-server` 的端到端测试（`make app-live`）：真实浏览器里的 Web 版对着临时 `ELLO_HOME` 的
+ * `ello-server serve`，调用真实模型。服务由测试自己启动和停止；不读写 `~/.ello`。
  * 需要环境变量 `ELLO_LIVE_API_KEY`（模型服务的 key）。
  */
 export default defineConfig({

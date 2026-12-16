@@ -350,5 +350,6 @@ docs/implementation/
 design/mockups/
 CONTEXT.md
 
-# 构建时写入的 commit（ello.build_info）
-python/packages/ello/src/ello/_build_commit.py
+# Go binaries & Electron staged runtime binaries
+/dist/bin/
+client/packages/desktop-electron/resources/bin/

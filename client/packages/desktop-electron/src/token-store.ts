@@ -19,7 +19,7 @@ import type { ElectronSafeStorage } from './electron-types.js';
 /** 与旧 Tauri 壳保持一致的 Token 最大字节数上限（4096B）。 */
 export const MAX_TOKEN_BYTES = 4096;
 
-/** 本机 Ello API 服务默认监听端口（与 Python `ApiSettings.port` 对齐）。 */
+/** 本机 Ello API 服务默认监听端口。 */
 export const DEFAULT_LOCAL_API_PORT = 8765;
 
 /** v5 -> v6 平滑迁移遗留单远端连接的固定书签 ID，用于安全读取旧版 `remote-token.enc`。 */
@@ -340,16 +340,35 @@ export class DesktopTokenStore {
     return path.join(this.profileTokensDir, `${safeId}.enc`);
   }
 
-  /** 读取本机服务 Token。 */
+  /** 读取本机服务 Token（优先 `$ELLO_HOME/run/api.token`，不存在时回退 `$ELLO_HOME/api.token`）。 */
   readLocalToken(): string {
-    const tokenPath = resolveLocalTokenPath(
-      this.elloHome ?? process.env.ELLO_HOME,
-      this.homeDirectory ?? homedir(),
-    );
+    const elloHome = this.elloHome ?? process.env.ELLO_HOME;
+    const homeDir = this.homeDirectory ?? homedir();
+    const tokenPath = resolveLocalTokenPath(elloHome, homeDir);
     if (!tokenPath) {
       throw new Error('找不到用户目录');
     }
-    return readLocalTokenFile(tokenPath);
+    try {
+      return readLocalTokenFile(tokenPath);
+    } catch (err) {
+      const cause = err instanceof Error ? err.cause : undefined;
+      if (isErrnoCode(cause, 'ENOENT')) {
+        const directTokenPath = path.join(
+          path.dirname(path.dirname(tokenPath)),
+          'api.token',
+        );
+        try {
+          return readLocalTokenFile(directTokenPath);
+        } catch (directErr) {
+          const directCause =
+            directErr instanceof Error ? directErr.cause : undefined;
+          if (!isErrnoCode(directCause, 'ENOENT')) {
+            throw directErr;
+          }
+        }
+      }
+      throw err;
+    }
   }
 
   /** 读取本机 `$ELLO_HOME/config.toml` 中 `[api].port`，缺失时回退 8765。 */

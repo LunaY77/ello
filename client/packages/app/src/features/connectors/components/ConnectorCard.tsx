@@ -111,7 +111,7 @@ export function ConnectorCard({
           : connector.endpoint || t('conn.longConn');
 
   const rawGithubAuthMode =
-    connector.kind === 'github' ? connector.config?.auth_mode : null;
+    connector.kind === 'github' ? connector.config.auth_mode : null;
   const githubAuthMode =
     connector.kind === 'github'
       ? typeof rawGithubAuthMode === 'string'

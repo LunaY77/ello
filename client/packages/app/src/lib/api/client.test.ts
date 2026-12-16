@@ -148,6 +148,8 @@ describe('watchChanges', () => {
                   entity: 'session',
                   entity_id: 's1',
                   action: 'updated',
+                  patch: {},
+                  scope: {},
                   created_at: '2026-12-01T00:00:00Z',
                 },
               ],

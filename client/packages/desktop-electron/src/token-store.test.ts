@@ -112,6 +112,20 @@ describe('DesktopTokenStore & local token security', () => {
     expect(() => readLocalTokenFile(tokenPath)).toThrow(/不是有效的 token/);
   });
 
+  it('falls back to $ELLO_HOME/api.token when run/api.token is absent', () => {
+    const root = createTempDir('ello-direct-tok-');
+    writeFileSync(
+      path.join(root, 'api.token'),
+      'go-server-token-456\n',
+      'utf8',
+    );
+    const store = new DesktopTokenStore({
+      userDataDir: createTempDir('ello-ud-'),
+      elloHome: root,
+    });
+    expect(store.readLocalToken()).toBe('go-server-token-456');
+  });
+
   it('refuses symlink token file and symlink parent run directory', () => {
     const root = createTempDir('ello-symlink-');
     const realFile = path.join(root, 'real.token');

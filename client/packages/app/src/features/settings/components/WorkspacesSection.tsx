@@ -450,7 +450,7 @@ export function WorkspacesSection() {
   };
 
   const nestedRepoChoices = createTarget
-    ? ['.', ...(createTarget.nested_repos ?? [])]
+    ? ['.', ...createTarget.nested_repos]
     : ['.'];
 
   return (

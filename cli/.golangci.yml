@@ -3,6 +3,22 @@ version: "2"
 run:
   timeout: 3m
 
+formatters:
+  enable:
+    - gci
+    - gofumpt
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - prefix(github.com/LunaY77/ello)
+      custom-order: true
+  exclusions:
+    generated: lax
+    paths:
+      - internal/api/
+
 linters:
   default: none
   enable:

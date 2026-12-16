@@ -1,4 +1,3 @@
-import type { components } from '../schema';
 import { createIdempotencyKey, type ApiTransport } from '../transport';
 import type {
   BotFolderListResponse,
@@ -61,7 +60,7 @@ export function createCoordinationApi(transport: ApiTransport) {
       return transport.unwrap(
         transport.client.POST('/v1/inbox/{item_id}/resolve', {
           params: { path: { item_id: itemId } },
-          body: body as components['schemas']['CmdResolveRequest'],
+          body,
           headers: { 'Idempotency-Key': idempotencyKey },
           signal,
         }),
@@ -81,7 +80,17 @@ export function createCoordinationApi(transport: ApiTransport) {
       signal?: AbortSignal,
     ): Promise<WorkflowPage> => {
       return transport.unwrap(
-        transport.client.GET('/v1/workflows', { params: { query }, signal }),
+        transport.client.GET('/v1/workflows', {
+          params: {
+            query: {
+              bot_id: query.bot_id,
+              enabled_only: query.enabled,
+              cursor: query.cursor,
+              limit: query.limit,
+            },
+          },
+          signal,
+        }),
       );
     },
 

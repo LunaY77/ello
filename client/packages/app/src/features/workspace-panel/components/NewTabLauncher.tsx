@@ -102,7 +102,7 @@ function collectFiles(nodes: readonly TreeNode[], max = 40): string[] {
       if (out.length >= max) return;
       if (node.kind === 'file') {
         out.push(node.path);
-      } else if (node.children?.length) {
+      } else if (node.children.length) {
         walk(node.children);
       }
     }

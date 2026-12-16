@@ -128,7 +128,7 @@ func doReq(t *testing.T, method, url, token string, body any) (*http.Response, [
 
 // TestWorkspaceHandlerValidationAndOpenAPIContract verifies strict JSON field
 // validation (422), auth enforcement (401), unknown field rejection, and
-// poc-openapi.json 36-route & non-body path-param stripping parity.
+// docs/openapi.json 36-route & non-body path-param stripping contract.
 func TestWorkspaceHandlerValidationAndOpenAPIContract(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", root)
@@ -202,15 +202,15 @@ func TestWorkspaceHandlerValidationAndOpenAPIContract(t *testing.T) {
 		t.Fatalf("GET missing clone job = %d, want 404 (%s)", r404.StatusCode, string(b404))
 	}
 
-	// 5. Verify poc-openapi.json exposes all 36 routes and strips non-body path params.
-	verifyPocOpenAPIContract(t)
+	// 5. Verify docs/openapi.json exposes all 36 routes and strips non-body path params.
+	verifyPublicOpenAPIContract(t)
 }
 
-func verifyPocOpenAPIContract(t *testing.T) {
+func verifyPublicOpenAPIContract(t *testing.T) {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "poc-openapi.json"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "docs", "openapi.json"))
 	if err != nil {
-		t.Fatalf("read poc-openapi.json: %v", err)
+		t.Fatalf("read docs/openapi.json: %v", err)
 	}
 	var doc struct {
 		Paths      map[string]map[string]any `json:"paths"`
@@ -221,7 +221,7 @@ func verifyPocOpenAPIContract(t *testing.T) {
 		} `json:"components"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatalf("unmarshal poc-openapi.json: %v", err)
+		t.Fatalf("unmarshal docs/openapi.json: %v", err)
 	}
 	requiredRoutes := [][2]string{
 		{"get", "/v1/fs/dirs"},
@@ -264,15 +264,15 @@ func verifyPocOpenAPIContract(t *testing.T) {
 	for _, r := range requiredRoutes {
 		ops, ok := doc.Paths[r[1]]
 		if !ok {
-			t.Fatalf("poc-openapi.json missing path %s", r[1])
+			t.Fatalf("docs/openapi.json missing path %s", r[1])
 		}
 		if _, hasMethod := ops[r[0]]; !hasMethod {
-			t.Fatalf("poc-openapi.json missing %s %s", strings.ToUpper(r[0]), r[1])
+			t.Fatalf("docs/openapi.json missing %s %s", strings.ToUpper(r[0]), r[1])
 		}
 	}
 	for p := range doc.Paths {
 		if strings.Contains(p, "/internal/") {
-			t.Fatalf("poc-openapi.json leaked internal path: %s", p)
+			t.Fatalf("docs/openapi.json leaked internal path: %s", p)
 		}
 	}
 	if s, ok := doc.Components.Schemas["ProjectPatchRequest"]; ok {

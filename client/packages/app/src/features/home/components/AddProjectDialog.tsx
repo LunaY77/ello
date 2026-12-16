@@ -208,7 +208,7 @@ export function AddProjectDialog() {
       .then((res) => {
         if (!active) return;
         setListing(res);
-        if (res.roots && res.roots.length > 0) {
+        if (res.roots.length > 0) {
           setKnownRoots(res.roots);
         }
         setDirError(null);
@@ -422,9 +422,8 @@ export function AddProjectDialog() {
     typeof window !== 'undefined' &&
     typeof (window as WindowWithDirPicker).showDirectoryPicker === 'function';
 
-  const entries = listing.entries ?? [];
-  const availableRoots =
-    listing.roots && listing.roots.length > 0 ? listing.roots : knownRoots;
+  const entries = listing.entries;
+  const availableRoots = listing.roots.length > 0 ? listing.roots : knownRoots;
   const canSwitchRoots = availableRoots.length > 1;
   const activeRoot = useMemo(
     () => findActiveRoot(listing.path, availableRoots),

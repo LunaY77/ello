@@ -73,9 +73,14 @@ function createSeedBackend(): FakeBackend {
       host_id: 'macbook-pro',
       connection_id: 'conn_mac_1',
       capabilities: ['webview_browser', 'macos_computer_use'],
+      lease: {},
       connected_at: nowIso,
       last_heartbeat_at: nowIso,
       healthy: true,
+      node_kind: 'desktop',
+      transport: 'ws',
+      active_jobs: 0,
+      lease_epoch: 1,
     },
   ];
   return backend;

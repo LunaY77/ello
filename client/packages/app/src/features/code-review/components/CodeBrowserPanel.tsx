@@ -292,7 +292,7 @@ export function CodeBrowserPanel({
   }, [isDragging]);
 
   const lines = useMemo(() => {
-    if (!workspaceFile || workspaceFile.content === null) return [];
+    if (!workspaceFile || workspaceFile.content == null) return [];
     return workspaceFile.content.replace(/\n$/, '').split('\n');
   }, [workspaceFile]);
 
@@ -380,13 +380,13 @@ export function CodeBrowserPanel({
     const map = new Map<string, FileGitBadge>();
     const st = statusQuery.data;
     if (!st) return map;
-    for (const item of st.staged ?? []) {
+    for (const item of st.staged) {
       map.set(item.path, toGitBadge(item.status));
     }
-    for (const item of st.unstaged ?? []) {
+    for (const item of st.unstaged) {
       map.set(item.path, toGitBadge(item.status));
     }
-    for (const untrackedPath of st.untracked ?? []) {
+    for (const untrackedPath of st.untracked) {
       if (!map.has(untrackedPath)) {
         map.set(untrackedPath, 'A');
       }
@@ -401,7 +401,7 @@ export function CodeBrowserPanel({
 
   const fileDiffEntry = useMemo(
     () =>
-      fileDiffQuery.data?.files?.find(
+      fileDiffQuery.data?.files.find(
         (entry) => entry.path === displayFilePath || entry.path === file,
       ) ?? null,
     [displayFilePath, file, fileDiffQuery.data?.files],
@@ -417,10 +417,10 @@ export function CodeBrowserPanel({
   const hunkActionMode = useMemo<'unstaged' | 'staged' | 'mixed'>(() => {
     const st = statusQuery.data;
     if (!st) return 'unstaged';
-    const isStaged = (st.staged ?? []).some(
+    const isStaged = st.staged.some(
       (item) => item.path === displayFilePath || item.path === file,
     );
-    const isUnstaged = (st.unstaged ?? []).some(
+    const isUnstaged = st.unstaged.some(
       (item) => item.path === displayFilePath || item.path === file,
     );
     if (isStaged && isUnstaged) return 'mixed';
@@ -431,8 +431,8 @@ export function CodeBrowserPanel({
   const modifiedLineSet = useMemo(() => {
     const set = new Set<number>();
     if (!fileDiffEntry) return set;
-    for (const hunk of fileDiffEntry.hunks ?? []) {
-      for (const line of hunk.lines ?? []) {
+    for (const hunk of fileDiffEntry.hunks) {
+      for (const line of hunk.lines) {
         if (line.kind === 'add' && typeof line.new_line === 'number') {
           set.add(line.new_line);
         }

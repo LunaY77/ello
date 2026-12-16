@@ -304,6 +304,7 @@ describe('CodeBrowserPanel', () => {
                                 kind: 'file',
                                 has_children: false,
                                 ignored: false,
+                                children: [],
                               },
                             ],
                           },

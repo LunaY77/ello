@@ -380,7 +380,7 @@ func TestAll13AuthRoutesEndToEndAndDeviceRevocation4401(t *testing.T) {
 //   - POST /v1/pairing/codes rejects explicit ttl_seconds=0/null/out-of-range
 //     and explicit transport_hint=""/null/invalid with 422 VALIDATION_ERROR
 //     while omitted fields default to 300/"direct".
-//   - RenameDevice contract in poc-openapi.json excludes path param device_id
+//   - RenameDevice contract in docs/openapi.json excludes path param device_id
 //     from the JSON request body schema and live Hertz handler accepts {"name":...}
 //     with 200 while rejecting {"device_id":...,"name":...} with 422.
 func TestValidationParityAndRenameDeviceContract(t *testing.T) {
@@ -485,11 +485,11 @@ func TestValidationParityAndRenameDeviceContract(t *testing.T) {
 		t.Fatalf("PATCH with clean body status = %d (%s)", resp.StatusCode, string(raw))
 	}
 
-	// 4. Verify server/docs/poc-openapi.json RenameDeviceRequest body schema excludes device_id.
-	openapiPath := filepath.Join("..", "..", "..", "docs", "poc-openapi.json")
+	// 4. Verify docs/openapi.json RenameDeviceRequest body schema excludes device_id.
+	openapiPath := filepath.Join("..", "..", "..", "..", "docs", "openapi.json")
 	openapiRaw, err := os.ReadFile(openapiPath)
 	if err != nil {
-		t.Fatalf("read poc-openapi.json: %v", err)
+		t.Fatalf("read docs/openapi.json: %v", err)
 	}
 	var doc struct {
 		Components struct {
@@ -499,16 +499,16 @@ func TestValidationParityAndRenameDeviceContract(t *testing.T) {
 		} `json:"components"`
 	}
 	if err := json.Unmarshal(openapiRaw, &doc); err != nil {
-		t.Fatalf("unmarshal poc-openapi.json: %v", err)
+		t.Fatalf("unmarshal docs/openapi.json: %v", err)
 	}
 	renameSchema, ok := doc.Components.Schemas["RenameDeviceRequest"]
 	if !ok {
-		t.Fatal("poc-openapi.json missing RenameDeviceRequest schema")
+		t.Fatal("docs/openapi.json missing RenameDeviceRequest schema")
 	}
 	if _, leaked := renameSchema.Properties["device_id"]; leaked {
-		t.Fatalf("poc-openapi.json RenameDeviceRequest leaked path param device_id: %+v", renameSchema.Properties)
+		t.Fatalf("docs/openapi.json RenameDeviceRequest leaked path param device_id: %+v", renameSchema.Properties)
 	}
 	if _, hasName := renameSchema.Properties["name"]; !hasName {
-		t.Fatalf("poc-openapi.json RenameDeviceRequest missing body field name: %+v", renameSchema.Properties)
+		t.Fatalf("docs/openapi.json RenameDeviceRequest missing body field name: %+v", renameSchema.Properties)
 	}
 }

@@ -707,6 +707,7 @@ export function createDefaultProjects(stamp: string): Project[] {
       git_provider: 'github',
       default_bot_id: SEED_BOT_IDS.devLead,
       default_branch: 'main',
+      nested_repos: [],
       archived_at: null,
       revision: 1,
       created_at: stamp,
@@ -995,6 +996,7 @@ export function buildTreeFromFiles(
       size_bytes: entry.content.length,
       ignored: false,
       has_children: false,
+      children: [],
     });
   }
 
@@ -1357,6 +1359,7 @@ export function createDefaultConnectors(stamp: string): Connector[] {
         SEED_BOT_IDS.dailyBrief,
         SEED_BOT_IDS.researcher,
       ],
+      config: {},
       whitelist_count: 2,
       last_connected_at: stamp,
       last_error: null,
@@ -1380,6 +1383,7 @@ export function createDefaultConnectors(stamp: string): Connector[] {
       encrypt_key_source: 'none',
       default_bot_id: SEED_BOT_IDS.devLead,
       allowed_bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
+      config: {},
       whitelist_count: 1,
       last_connected_at: stamp,
       last_error: null,
@@ -1491,6 +1495,11 @@ export function createDefaultUsageReport(
         claude: Number((dayCost * 0.65).toFixed(2)),
         agy: Number((dayCost * 0.22).toFixed(2)),
         codex: Number((dayCost * 0.13).toFixed(2)),
+      },
+      tokens_by_harness: {
+        claude: Math.round((inp + out + cr + cw) * 0.65),
+        agy: Math.round((inp + out + cr + cw) * 0.22),
+        codex: Math.round((inp + out + cr + cw) * 0.13),
       },
     };
   });

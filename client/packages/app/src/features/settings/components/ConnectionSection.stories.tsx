@@ -97,9 +97,14 @@ const STORY_HOSTS: DesktopHostInfo[] = [
     host_id: 'macbook-pro',
     connection_id: 'conn_mac_1',
     capabilities: ['macos_computer_use', 'webview_browser'],
+    lease: {},
     connected_at: '2026-12-13T09:00:00.000Z',
     last_heartbeat_at: '2026-12-13T11:59:57.000Z',
     healthy: true,
+    node_kind: 'desktop',
+    transport: 'ws',
+    active_jobs: 0,
+    lease_epoch: 1,
   },
 ];
 

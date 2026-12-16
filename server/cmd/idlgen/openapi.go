@@ -55,14 +55,15 @@ func generatePublicOpenAPI(repoRoot, idlDir, thirdPartyDir string, publicProtos 
 		return err
 	}
 	stripNonBodyFieldsFromOpenAPISchemas(doc, publicFDS)
+	postProcessPublicOpenAPI(doc, publicFDS)
 	if err := validatePublicOpenAPIDoc(doc); err != nil {
 		return err
 	}
 
-	// Ensure deterministic info metadata for PoC OpenAPI.
+	// Ensure deterministic OpenAPI metadata for the canonical control-plane spec.
 	doc["info"] = map[string]any{
-		"title":   "Ello Control-Plane PoC OpenAPI (Generated from idl/public)",
-		"version": "0.1.0-m0",
+		"title":   "Ello Control-Plane API",
+		"version": "1.0.0",
 	}
 
 	var buf bytes.Buffer
@@ -73,7 +74,7 @@ func generatePublicOpenAPI(repoRoot, idlDir, thirdPartyDir string, publicProtos 
 		return err
 	}
 
-	outPath := filepath.Join(repoRoot, "server", "docs", "poc-openapi.json")
+	outPath := filepath.Join(repoRoot, "docs", "openapi.json")
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 		return err
 	}
@@ -83,11 +84,11 @@ func generatePublicOpenAPI(repoRoot, idlDir, thirdPartyDir string, publicProtos 
 func validatePublicOpenAPIDoc(doc map[string]any) error {
 	paths, ok := doc["paths"].(map[string]any)
 	if !ok || len(paths) == 0 {
-		return errors.New("generated poc-openapi.json contains no paths")
+		return errors.New("generated docs/openapi.json contains no paths")
 	}
 	for p := range paths {
 		if strings.Contains(p, "/internal/") {
-			return fmt.Errorf("internal route leaked into public poc-openapi.json: %s", p)
+			return fmt.Errorf("internal route leaked into docs/openapi.json: %s", p)
 		}
 	}
 	return nil

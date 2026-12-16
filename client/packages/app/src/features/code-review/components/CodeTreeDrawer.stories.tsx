@@ -33,6 +33,7 @@ const SAMPLE_TREE: TreeNode[] = [
                 kind: 'file',
                 has_children: false,
                 ignored: false,
+                children: [],
               },
               {
                 name: 'permissions.py',
@@ -40,6 +41,7 @@ const SAMPLE_TREE: TreeNode[] = [
                 kind: 'file',
                 has_children: false,
                 ignored: false,
+                children: [],
               },
               {
                 name: 'legacy_guard.py',
@@ -47,6 +49,7 @@ const SAMPLE_TREE: TreeNode[] = [
                 kind: 'file',
                 has_children: false,
                 ignored: false,
+                children: [],
               },
             ],
           },
@@ -119,6 +122,7 @@ const DEEP_EIGHT_LEVEL_TREE: TreeNode[] = [
                                     kind: 'file',
                                     has_children: false,
                                     ignored: false,
+                                    children: [],
                                   },
                                   {
                                     name: 'deleted-legacy-tab.tsx',
@@ -126,6 +130,7 @@ const DEEP_EIGHT_LEVEL_TREE: TreeNode[] = [
                                     kind: 'file',
                                     has_children: false,
                                     ignored: false,
+                                    children: [],
                                   },
                                 ],
                               },

@@ -30,9 +30,8 @@ import (
 )
 
 // TestGoldenOpenAPIZeroExemptAlignment153M1PublicRoutes verifies that ALL 153
-// M1 http_public entries in parity-manifest.json exist identically in both
-// docs/openapi.json and server/docs/poc-openapi.json with zero exemptions and
-// zero /internal/ leakage.
+// M1 http_public entries in parity-manifest.json exist in canonical
+// docs/openapi.json with zero exemptions and zero /internal/ leakage.
 func TestGoldenOpenAPIZeroExemptAlignment153M1PublicRoutes(t *testing.T) {
 	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
@@ -61,10 +60,9 @@ func TestGoldenOpenAPIZeroExemptAlignment153M1PublicRoutes(t *testing.T) {
 		return ops
 	}
 	fullOps := loadOps(filepath.Join(repoRoot, "docs", "openapi.json"))
-	pocOps := loadOps(filepath.Join(repoRoot, "server", "docs", "poc-openapi.json"))
-	for op := range pocOps {
+	for op := range fullOps {
 		if strings.Contains(op, "/internal/") {
-			t.Fatalf("internal route leaked into server/docs/poc-openapi.json: %s", op)
+			t.Fatalf("internal route leaked into docs/openapi.json: %s", op)
 		}
 	}
 
@@ -95,22 +93,18 @@ func TestGoldenOpenAPIZeroExemptAlignment153M1PublicRoutes(t *testing.T) {
 		if _, ok := fullOps[op]; !ok {
 			t.Errorf("%s (%s) missing from docs/openapi.json", it.ID, op)
 		}
-		if _, ok := pocOps[op]; !ok {
-			t.Errorf("%s (%s) missing from server/docs/poc-openapi.json", it.ID, op)
-		}
 	}
 	if m1PublicCount != 153 {
 		t.Fatalf("expected 153 M1 http_public entries, got %d", m1PublicCount)
 	}
 
-	// Verify GET /v1/sessions/{sid}/stream query parameters in poc-openapi.json
-	// match baseline docs/openapi.json exactly: ['last_event_id', 'ticket'] (no
-	// leaked 'last_event_id_header' query parameter).
-	rawPoc, err := os.ReadFile(filepath.Join(repoRoot, "server", "docs", "poc-openapi.json"))
+	// Verify GET /v1/sessions/{sid}/stream query parameters in docs/openapi.json
+	// are exact ['last_event_id', 'ticket'] (no leaked 'last_event_id_header').
+	rawOpenAPI, err := os.ReadFile(filepath.Join(repoRoot, "docs", "openapi.json"))
 	if err != nil {
-		t.Fatalf("read poc-openapi.json: %v", err)
+		t.Fatalf("read docs/openapi.json: %v", err)
 	}
-	var pocSpec struct {
+	var openAPISpec struct {
 		Paths map[string]map[string]struct {
 			Parameters []struct {
 				In   string `json:"in"`
@@ -118,10 +112,10 @@ func TestGoldenOpenAPIZeroExemptAlignment153M1PublicRoutes(t *testing.T) {
 			} `json:"parameters"`
 		} `json:"paths"`
 	}
-	if err := json.Unmarshal(rawPoc, &pocSpec); err != nil {
-		t.Fatalf("parse poc-openapi.json: %v", err)
+	if err := json.Unmarshal(rawOpenAPI, &openAPISpec); err != nil {
+		t.Fatalf("parse docs/openapi.json: %v", err)
 	}
-	streamGet := pocSpec.Paths["/v1/sessions/{sid}/stream"]["get"]
+	streamGet := openAPISpec.Paths["/v1/sessions/{sid}/stream"]["get"]
 	gotQuery := make(map[string]bool)
 	for _, p := range streamGet.Parameters {
 		if p.In == "query" {
