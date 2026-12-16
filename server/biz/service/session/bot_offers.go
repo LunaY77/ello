@@ -15,6 +15,25 @@ const (
 	BotCreateOfferResolvedCode = "bot.create_offer.resolved"
 )
 
+type botCreateOfferNoticeMeta struct {
+	OfferID         string                 `json:"offer_id"`
+	ProposerBotID   string                 `json:"proposer_bot_id"`
+	ProposerBotName string                 `json:"proposer_bot_name"`
+	Proposal        BotCreateOfferProposal `json:"proposal"`
+	Status          string                 `json:"status"`
+	CreatedBotID    *string                `json:"created_bot_id"`
+	OfferedAt       string                 `json:"offered_at"`
+}
+
+type botOfferResolvedNoticeMeta struct {
+	OfferID             string  `json:"offer_id"`
+	Status              string  `json:"status"`
+	CreatedBotID        *string `json:"created_bot_id"`
+	CreatedBotName      *string `json:"created_bot_name"`
+	CreatedBotAvatarRef *string `json:"created_bot_avatar_ref"`
+	ResolvedAt          string  `json:"resolved_at"`
+}
+
 // CreateBotOffer persists a pending inline bot creation proposal into the
 // session's JSONL v4 journal without silently creating any bot entity, and
 // broadcasts a system.notice event on EventBus.
@@ -36,25 +55,25 @@ func (s *Service) CreateBotOffer(
 
 	offerID := constants.MustNewPrefixedID("offer_")
 	offeredAt := s.db.NowISO()
-	node, err := s.journal.AppendNotice(ctx, sessionID, BotCreateOfferCode, fmt.Sprintf("Proposed creating bot %s.", proposal.Name), map[string]any{
-		"offer_id":          offerID,
-		"proposer_bot_id":   proposerBotID,
-		"proposer_bot_name": proposerName,
-		"proposal":          proposal,
-		"status":            string(BotOfferPending),
-		"created_bot_id":    nil,
-		"offered_at":        offeredAt,
+	node, err := s.journal.AppendNotice(ctx, sessionID, BotCreateOfferCode, fmt.Sprintf("Proposed creating bot %s.", proposal.Name), botCreateOfferNoticeMeta{
+		OfferID:         offerID,
+		ProposerBotID:   proposerBotID,
+		ProposerBotName: proposerName,
+		Proposal:        proposal,
+		Status:          string(BotOfferPending),
+		CreatedBotID:    nil,
+		OfferedAt:       offeredAt,
 	}, runID)
 	if err != nil {
 		return nil, err
 	}
 
 	if s.bus != nil && !s.bus.IsClosed() {
-		_, _ = s.bus.Publish(sessionID, EventSystemNotice, NormalizeHarnessID(sessRow.HarnessID), runID, map[string]any{
-			"code":     BotCreateOfferCode,
-			"offer_id": offerID,
-			"node_id":  node.NodeID,
-			"seq":      node.Seq,
+		_, _ = s.bus.Publish(sessionID, EventSystemNotice, NormalizeHarnessID(sessRow.HarnessID), runID, botOfferNoticeEventPayload{
+			Code:    BotCreateOfferCode,
+			OfferID: offerID,
+			NodeID:  node.NodeID,
+			Seq:     node.Seq,
 		})
 	}
 	return &BotCreateOfferResponse{
@@ -143,26 +162,26 @@ func (s *Service) ResolveBotOffer(
 	createdBotName := trimOptionalPtr(req.CreatedBotName)
 	createdBotAvatar := trimOptionalPtr(req.CreatedBotAvatarRef)
 
-	node, err := s.journal.AppendNotice(ctx, sessionID, BotCreateOfferResolvedCode, fmt.Sprintf("Bot offer %s updated to %s.", cleanOfferID, req.Status), map[string]any{
-		"offer_id":               cleanOfferID,
-		"status":                 string(req.Status),
-		"created_bot_id":         createdBotID,
-		"created_bot_name":       createdBotName,
-		"created_bot_avatar_ref": createdBotAvatar,
-		"resolved_at":            resolvedAt,
+	node, err := s.journal.AppendNotice(ctx, sessionID, BotCreateOfferResolvedCode, fmt.Sprintf("Bot offer %s updated to %s.", cleanOfferID, req.Status), botOfferResolvedNoticeMeta{
+		OfferID:             cleanOfferID,
+		Status:              string(req.Status),
+		CreatedBotID:        createdBotID,
+		CreatedBotName:      createdBotName,
+		CreatedBotAvatarRef: createdBotAvatar,
+		ResolvedAt:          resolvedAt,
 	}, nil)
 	if err != nil {
 		return nil, err
 	}
 
 	if s.bus != nil && !s.bus.IsClosed() {
-		_, _ = s.bus.Publish(sessionID, EventSystemNotice, NormalizeHarnessID(sessRow.HarnessID), nil, map[string]any{
-			"code":           BotCreateOfferResolvedCode,
-			"offer_id":       cleanOfferID,
-			"status":         string(req.Status),
-			"created_bot_id": createdBotID,
-			"node_id":        node.NodeID,
-			"seq":            node.Seq,
+		_, _ = s.bus.Publish(sessionID, EventSystemNotice, NormalizeHarnessID(sessRow.HarnessID), nil, botOfferResolvedEventPayload{
+			Code:         BotCreateOfferResolvedCode,
+			OfferID:      cleanOfferID,
+			Status:       string(req.Status),
+			CreatedBotID: createdBotID,
+			NodeID:       node.NodeID,
+			Seq:          node.Seq,
 		})
 	}
 	return &ResolveBotOfferResponse{

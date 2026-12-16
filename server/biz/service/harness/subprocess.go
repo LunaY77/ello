@@ -25,12 +25,12 @@ const (
 // managedProcess binds a started child *exec.Cmd with its OS-level
 // proc.TreeGuard (Windows Job Object / POSIX PGID) and stdio pipes.
 type managedProcess struct {
-	cmd      *exec.Cmd
-	guard    proc.TreeGuard
-	stdin    io.WriteCloser
-	stdout   io.ReadCloser
-	stderr   io.ReadCloser
-	pid      int
+	cmd    *exec.Cmd
+	guard  proc.TreeGuard
+	stdin  io.WriteCloser
+	stdout io.ReadCloser
+	stderr io.ReadCloser
+	pid    int
 
 	stdinMu  sync.Mutex
 	closed   bool

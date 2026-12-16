@@ -18,7 +18,7 @@ var CanonicalHarnessOrder = []session.HarnessID{
 }
 
 // NativeProbeAdapter provides capability and probe metadata for Ello's built-in
-// native harness when no external M1-B4 native runner has been registered yet.
+// native harness when no concrete native runner has been registered yet.
 type NativeProbeAdapter struct {
 	clock func() time.Time
 }
@@ -71,7 +71,7 @@ func (a *NativeProbeAdapter) Probe(_ context.Context) (ProbeResult, error) {
 }
 
 // Start returns ServiceUnavailable because concrete native agent execution is
-// wired by M1-B4 (`pkg/agent` + `biz/service/native`).
+// supplied by the native service layer (`pkg/agent` + `biz/service/native`).
 func (a *NativeProbeAdapter) Start(_ context.Context, _ RunRequest) (RunHandle, error) {
 	return nil, errno.ServiceUnavailable.WithMessage("Native runner is not wired into this Registry.")
 }
@@ -90,9 +90,9 @@ type RegistryOptions struct {
 	Clock  func() time.Time
 }
 
-// Registry is the unified service facade for HTTP-076..084: harness discovery,
-// probing, AGY OAuth login lifecycle, AGY circuit breaker reset, AGY quota
-// caching/refresh, and adapter lookup for SessionRunnerBridge.
+// Registry is the unified service facade for harness discovery, probing, AGY
+// OAuth login lifecycle, AGY circuit breaker reset, AGY quota caching/refresh,
+// and adapter lookup for SessionRunnerBridge.
 type Registry struct {
 	mu       sync.RWMutex
 	adapters map[session.HarnessID]Runner
@@ -118,7 +118,7 @@ func NewRegistry(opts RegistryOptions) *Registry {
 	if native == nil {
 		native = NewNativeProbeAdapter(opts.Clock)
 	}
-	r := &Registry{
+	return &Registry{
 		adapters: map[session.HarnessID]Runner{
 			session.HarnessNative: native,
 			session.HarnessClaude: claude,
@@ -128,7 +128,6 @@ func NewRegistry(opts RegistryOptions) *Registry {
 		cached: make(map[session.HarnessID]ProbeResult, 4),
 		agy:    agy,
 	}
-	return r
 }
 
 // Register replaces or adds a Runner implementation for adapter.ID().
@@ -156,8 +155,8 @@ func (r *Registry) Get(harnessID session.HarnessID) (Runner, error) {
 	return adapter, nil
 }
 
-// ListHarnesses implements HTTP-076 (`GET /v1/harnesses`), returning cached
-// probe results or probing on first call.
+// ListHarnesses serves `GET /v1/harnesses`, returning cached probe results or
+// probing each registered adapter on first call.
 func (r *Registry) ListHarnesses(ctx context.Context) (ListResponse, error) {
 	items := make([]ProbeResult, 0, len(CanonicalHarnessOrder))
 	for _, id := range CanonicalHarnessOrder {
@@ -190,8 +189,8 @@ func (r *Registry) ListHarnesses(ctx context.Context) (ListResponse, error) {
 	return ListResponse{Items: items}, nil
 }
 
-// ProbeHarnesses implements HTTP-077 (`POST /v1/harnesses/probe`), forcing a
-// fresh probe of requested (or all) harnesses and updating the cache.
+// ProbeHarnesses serves `POST /v1/harnesses/probe`, forcing a fresh probe of
+// requested (or all) harnesses and updating the cached snapshot.
 func (r *Registry) ProbeHarnesses(ctx context.Context, req ProbeRequest) (ListResponse, error) {
 	targets := req.HarnessIDs
 	if len(targets) == 0 {
@@ -215,7 +214,7 @@ func (r *Registry) ProbeHarnesses(ctx context.Context, req ProbeRequest) (ListRe
 	return ListResponse{Items: items}, nil
 }
 
-// StartAgyAuthLogin implements HTTP-078 (`POST /v1/harnesses/agy/auth/login`).
+// StartAgyAuthLogin starts or joins an active AGY Google OAuth sign-in flow.
 func (r *Registry) StartAgyAuthLogin(ctx context.Context, req ...AgyAuthLoginRequest) (AgyAuthFlowStatus, error) {
 	agy, err := r.requireAgy()
 	if err != nil {
@@ -224,7 +223,7 @@ func (r *Registry) StartAgyAuthLogin(ctx context.Context, req ...AgyAuthLoginReq
 	return agy.SignIn.Start(ctx, req...)
 }
 
-// GetAgyAuthStatus implements HTTP-079 (`GET /v1/harnesses/agy/auth/status`).
+// GetAgyAuthStatus returns the current secret-free AGY authentication status.
 func (r *Registry) GetAgyAuthStatus(_ context.Context) (AgyAuthStatusResponse, error) {
 	agy, err := r.requireAgy()
 	if err != nil {
@@ -233,7 +232,8 @@ func (r *Registry) GetAgyAuthStatus(_ context.Context) (AgyAuthStatusResponse, e
 	return agy.SignIn.Status(), nil
 }
 
-// CompleteAgyAuthLogin implements HTTP-080 (`POST /v1/harnesses/agy/auth/complete`).
+// CompleteAgyAuthLogin validates and delivers an OAuth callback URL or code to
+// the active AGY login flow.
 func (r *Registry) CompleteAgyAuthLogin(ctx context.Context, req AgyAuthCompleteRequest) (AgyAuthFlowStatus, error) {
 	agy, err := r.requireAgy()
 	if err != nil {
@@ -242,7 +242,7 @@ func (r *Registry) CompleteAgyAuthLogin(ctx context.Context, req AgyAuthComplete
 	return agy.SignIn.Complete(ctx, req)
 }
 
-// CancelAgyAuthLogin implements HTTP-084 (`POST /v1/harnesses/agy/auth/cancel`).
+// CancelAgyAuthLogin cancels the active AGY login flow if one is running.
 func (r *Registry) CancelAgyAuthLogin(ctx context.Context, flowID ...string) (*AgyAuthFlowStatus, error) {
 	agy, err := r.requireAgy()
 	if err != nil {
@@ -251,7 +251,7 @@ func (r *Registry) CancelAgyAuthLogin(ctx context.Context, flowID ...string) (*A
 	return agy.SignIn.Cancel(ctx, flowID...)
 }
 
-// ResetAgyCircuitBreaker implements HTTP-081 (`POST /v1/harnesses/agy/circuit-breaker/reset`).
+// ResetAgyCircuitBreaker resets a tripped AGY ToS circuit breaker back to closed.
 func (r *Registry) ResetAgyCircuitBreaker(_ context.Context) (CircuitBreakerSnapshot, error) {
 	agy, err := r.requireAgy()
 	if err != nil {
@@ -264,7 +264,7 @@ func (r *Registry) ResetAgyCircuitBreaker(_ context.Context) (CircuitBreakerSnap
 	return snap, nil
 }
 
-// GetAgyQuota implements HTTP-082 (`GET /v1/harnesses/agy/quota`).
+// GetAgyQuota returns the cached AGY quota snapshot (refreshing if needed).
 func (r *Registry) GetAgyQuota(ctx context.Context) (AgyQuotaSnapshot, error) {
 	agy, err := r.requireAgy()
 	if err != nil {
@@ -273,7 +273,7 @@ func (r *Registry) GetAgyQuota(ctx context.Context) (AgyQuotaSnapshot, error) {
 	return agy.Quota.Get(ctx)
 }
 
-// RefreshAgyQuota implements HTTP-083 (`POST /v1/harnesses/agy/quota/refresh`).
+// RefreshAgyQuota triggers a force-guarded AGY quota refresh.
 func (r *Registry) RefreshAgyQuota(ctx context.Context) (AgyQuotaSnapshot, error) {
 	agy, err := r.requireAgy()
 	if err != nil {

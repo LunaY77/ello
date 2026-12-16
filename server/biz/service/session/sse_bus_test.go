@@ -13,6 +13,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
 func TestSSEBusAll19EventTypesAndBrowserTabIDContract(t *testing.T) {
@@ -246,5 +247,90 @@ func TestSSEBusSlowConsumerEvictionNoDeadlock(t *testing.T) {
 
 	if got := <-fastDone; got != 20 {
 		t.Fatalf("expected fast subscriber to receive all 20 frames, got %d", got)
+	}
+}
+
+func TestSSEBusJSONSafeRedactionAndBrowserValidation(t *testing.T) {
+	redactor := eventbus.NewSecretRedactor(eventbus.WithReplacement(`[MASK"ED\n]`))
+	bus := session.NewEventBus(session.BusOptions{Redactor: redactor})
+	defer bus.Close()
+
+	// 1. JSON-safe redaction preserves valid JSON and SetEscapeHTML(false) even when
+	// secrets and custom replacement placeholders contain quotes, backslashes, or HTML.
+	ev, err := bus.Publish("sess_redact", session.EventToolFinished, session.HarnessClaude, nil, struct {
+		APIKey string `json:"api_key"`
+		Output string `json:"output"`
+		Nested struct {
+			Authorization string `json:"authorization"`
+			Note          string `json:"note"`
+		} `json:"nested"`
+	}{
+		APIKey: "sk-ant-api03-1234567890abcdefghij",
+		Output: "cmd <a & b> \"quote\" \\ path OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop\nline2",
+		Nested: struct {
+			Authorization string `json:"authorization"`
+			Note          string `json:"note"`
+		}{
+			Authorization: "Bearer super_secret_token_999999",
+			Note:          "a < b & c > d",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Publish redacted payload: %v", err)
+	}
+	if !json.Valid(ev.Payload) {
+		t.Fatalf("redacted payload is not valid JSON: %s", string(ev.Payload))
+	}
+	payloadStr := string(ev.Payload)
+	if strings.Contains(payloadStr, "sk-ant-api03") || strings.Contains(payloadStr, "sk-proj-1234") || strings.Contains(payloadStr, "super_secret_token") {
+		t.Fatalf("secret leaked into SSE payload: %s", payloadStr)
+	}
+	if !strings.Contains(payloadStr, "a < b & c > d") {
+		t.Fatalf("expected SetEscapeHTML(false) literal HTML chars, got %s", payloadStr)
+	}
+	wire, err := (session.StreamItem{Event: &ev}).FormatSSE(redactor)
+	if err != nil {
+		t.Fatalf("FormatSSE redacted event: %v", err)
+	}
+	for _, line := range strings.Split(wire, "\n") {
+		if data, ok := strings.CutPrefix(line, "data: "); ok {
+			if !json.Valid([]byte(data)) {
+				t.Fatalf("SSE wire data line is not valid JSON: %s", data)
+			}
+		}
+	}
+
+	// Nil payload falls back to canonical {}.
+	emptyEv, err := bus.Publish("sess_redact", session.EventRunState, session.HarnessClaude, nil, nil)
+	if err != nil || string(emptyEv.Payload) != "{}" {
+		t.Fatalf("expected {} fallback for nil payload, got payload=%s err=%v", string(emptyEv.Payload), err)
+	}
+
+	// 2. Browser event contract: reject case-insensitive browser_page_id, case-smuggled
+	// browser_tab_id, JSON null / non-string / blank browser_tab_id, and null/invalid reason.
+	invalidCases := []struct {
+		name    string
+		evType  session.SSEEventType
+		payload json.RawMessage
+	}{
+		{"lowercase browser_page_id", session.EventBrowserAgentCursor, json.RawMessage(`{"browser_page_id":"p1","browser_tab_id":"t1"}`)},
+		{"uppercase BROWSER_PAGE_ID", session.EventBrowserAgentCursor, json.RawMessage(`{"BROWSER_PAGE_ID":"p1","browser_tab_id":"t1"}`)},
+		{"mixed Browser_Page_Id", session.EventBrowserHandoffRequired, json.RawMessage(`{"Browser_Page_Id":"p1","browser_tab_id":"t1","reason":"captcha"}`)},
+		{"mixed Browser_Tab_Id", session.EventBrowserAgentCursor, json.RawMessage(`{"Browser_Tab_Id":"t1"}`)},
+		{"null browser_tab_id", session.EventBrowserAgentCursor, json.RawMessage(`{"browser_tab_id":null}`)},
+		{"numeric browser_tab_id", session.EventBrowserAgentCursor, json.RawMessage(`{"browser_tab_id":42}`)},
+		{"blank browser_tab_id", session.EventBrowserAgentCursor, json.RawMessage(`{"browser_tab_id":"   "}`)},
+		{"null handoff reason", session.EventBrowserHandoffRequired, json.RawMessage(`{"browser_tab_id":"t1","reason":null}`)},
+		{"invalid handoff reason", session.EventBrowserHandoffRequired, json.RawMessage(`{"browser_tab_id":"t1","reason":"unknown"}`)},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := bus.Publish("sess_browser", tc.evType, session.HarnessNative, nil, tc.payload); !errors.Is(err, errno.ValidationError) {
+				t.Fatalf("expected ValidationError for %s, got %v", tc.name, err)
+			}
+		})
+	}
+	if _, err := bus.Publish("sess_browser", session.EventBrowserHandoffRequired, session.HarnessNative, nil, json.RawMessage(`{"browser_tab_id":"tab_ok","reason":"captcha"}`)); err != nil {
+		t.Fatalf("expected valid browser handoff event to pass, got %v", err)
 	}
 }

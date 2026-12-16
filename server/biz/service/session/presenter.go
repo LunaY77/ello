@@ -75,27 +75,28 @@ func EncodeSessionCursor(pinned int64, updatedAt, sessionID string) string {
 }
 
 // DecodeSessionCursor strictly decodes a session list cursor or returns errno.InvalidCursor.
-func DecodeSessionCursor(cursor string) (*Cursor, error) {
+// When cursor is blank, it returns (Cursor{}, false, nil).
+func DecodeSessionCursor(cursor string) (Cursor, bool, error) {
 	if strings.TrimSpace(cursor) == "" {
-		return nil, nil
+		return Cursor{}, false, nil
 	}
 	decoded, err := base64.URLEncoding.DecodeString(cursor)
 	if err != nil {
-		return nil, errno.InvalidCursor.WithMessage("Invalid session pagination cursor.")
+		return Cursor{}, false, errno.InvalidCursor.WithMessage("Invalid session pagination cursor.")
 	}
 	parts := strings.Split(string(decoded), "|")
 	if len(parts) != 3 || parts[1] == "" || parts[2] == "" {
-		return nil, errno.InvalidCursor.WithMessage("Invalid session pagination cursor.")
+		return Cursor{}, false, errno.InvalidCursor.WithMessage("Invalid session pagination cursor.")
 	}
 	pinned, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil || (pinned != 0 && pinned != 1) {
-		return nil, errno.InvalidCursor.WithMessage("Invalid session pagination cursor.")
+		return Cursor{}, false, errno.InvalidCursor.WithMessage("Invalid session pagination cursor.")
 	}
-	return &Cursor{
+	return Cursor{
 		Pinned:    pinned,
 		UpdatedAt: parts[1],
 		ID:        parts[2],
-	}, nil
+	}, true, nil
 }
 
 // EncodeSeqCursor encodes a non-negative record seq integer as URL-safe Base64.
@@ -104,19 +105,20 @@ func EncodeSeqCursor(seq int64) string {
 }
 
 // DecodeSeqCursor strictly decodes a record seq cursor or returns errno.InvalidCursor.
-func DecodeSeqCursor(cursor string) (*int64, error) {
+// When cursor is blank, it returns (0, false, nil).
+func DecodeSeqCursor(cursor string) (int64, bool, error) {
 	if strings.TrimSpace(cursor) == "" {
-		return nil, nil
+		return 0, false, nil
 	}
 	decoded, err := base64.URLEncoding.DecodeString(cursor)
 	if err != nil {
-		return nil, errno.InvalidCursor.WithMessage("Invalid record pagination cursor.")
+		return 0, false, errno.InvalidCursor.WithMessage("Invalid record pagination cursor.")
 	}
 	val, err := strconv.ParseInt(string(decoded), 10, 64)
 	if err != nil || val < 0 {
-		return nil, errno.InvalidCursor.WithMessage("Invalid record pagination cursor.")
+		return 0, false, errno.InvalidCursor.WithMessage("Invalid record pagination cursor.")
 	}
-	return &val, nil
+	return val, true, nil
 }
 
 type hydrateContext struct {

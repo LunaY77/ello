@@ -9,69 +9,10 @@ import (
 
 	"github.com/bytedance/gopkg/util/gopool"
 
-	"github.com/LunaY77/ello/server/biz/service/permission"
 	"github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
-
-// MinCodexVersion is the recommended minimum Codex CLI version.
-const MinCodexVersion = "0.20.0"
-
-// DefaultCodexCommands lists canonical Codex slash commands.
-var DefaultCodexCommands = []SlashCommandSpec{
-	{Name: "/compact", Description: "Compact active Codex thread context", Source: "provider"},
-	{Name: "/diff", Description: "Inspect workspace git diff", Source: "provider"},
-	{Name: "/review", Description: "Run Codex code review on changes", Source: "provider"},
-	{Name: "/model", Description: "Switch Codex model", Source: "provider"},
-}
-
-// DefaultCodexModels lists default Codex models when live model/list is unavailable.
-var DefaultCodexModels = []ModelCapabilitySchema{
-	{
-		ModelID:          "gpt-5.4",
-		DisplayName:      "GPT-5.4",
-		RoutingGroup:     strPtr("Codex"),
-		ContextWindow:    400_000,
-		Available:        true,
-		EffortLevels:     []string{"low", "medium", "high", "xhigh"},
-		Fast:             true,
-		Ultracode:        false,
-		SupportsVision:   true,
-		PricingPerMTok:   map[string]float64{"input": 2.5, "output": 10.0, "cache_read": 0.25},
-		ProviderCommands: DefaultCodexCommands,
-	},
-	{
-		ModelID:          "gpt-5.3-codex",
-		DisplayName:      "GPT-5.3 Codex",
-		RoutingGroup:     strPtr("Codex"),
-		ContextWindow:    272_000,
-		Available:        true,
-		EffortLevels:     []string{"low", "medium", "high", "xhigh"},
-		Fast:             true,
-		Ultracode:        false,
-		SupportsVision:   true,
-		PricingPerMTok:   map[string]float64{"input": 1.5, "output": 6.0, "cache_read": 0.15},
-		ProviderCommands: DefaultCodexCommands,
-	},
-}
-
-// CodexApprovalPolicy maps unified Ello permission modes to Codex app-server
-// approvalPolicy and sandbox values.
-func CodexApprovalPolicy(mode permission.Mode) (approvalPolicy, sandbox string) {
-	switch mode {
-	case permission.ModeAsk:
-		return "untrusted", "workspace-write"
-	case permission.ModeAcceptEdits:
-		return "on-request", "workspace-write"
-	case permission.ModeSmartAuto:
-		return "on-failure", "workspace-write"
-	case permission.ModeFullAccess:
-		return "never", "danger-full-access"
-	default:
-		return "on-request", "workspace-write"
-	}
-}
 
 // CodexOptions configures a CodexAdapter instance.
 type CodexOptions struct {
@@ -159,45 +100,17 @@ func (a *CodexAdapter) Capabilities() Capabilities {
 
 // Probe inspects local `codex` CLI availability, version, and model schemas.
 func (a *CodexAdapter) Probe(ctx context.Context) (ProbeResult, error) {
-	installed, ver := a.versionProber(ctx, a.binary)
-	var cliVer *string
-	if ver != "" {
-		cliVer = &ver
-	}
-	upgradeAvail := false
-	var upgradeHint *string
-	if installed && ver != "" && VersionIsBelow(ver, MinCodexVersion) {
-		upgradeAvail = true
-		hint := fmt.Sprintf("Codex CLI %s is below recommended minimum %s.", ver, MinCodexVersion)
-		upgradeHint = &hint
-	}
-	models := make([]ModelCapabilitySchema, 0, len(DefaultCodexModels))
-	for _, m := range DefaultCodexModels {
-		mc := m
-		mc.Available = installed && m.Available
-		mc.CLIVersion = cliVer
-		mc.UpgradeHint = upgradeHint
-		models = append(models, mc)
-	}
-	authMode := AuthModeUnknown
-	if installed {
-		authMode = AuthModePersonalSubscription
-	}
-	return ProbeResult{
-		HarnessID:        session.HarnessCodex,
-		Installed:        installed,
-		Healthy:          installed,
-		AuthMode:         authMode,
-		CLIVersion:       cliVer,
-		UpgradeAvailable: upgradeAvail,
-		UpgradeHint:      upgradeHint,
-		Capabilities:     a.Capabilities(),
-		Models:           models,
-		ProviderCommands: DefaultCodexCommands,
-		SkillRoots:       []string{},
-		CircuitBreaker:   CircuitBreakerSnapshot{State: "closed"},
-		ProbedAt:         nowISO(a.clock),
-	}, nil
+	return probeCLIHarness(ctx, cliProbeSpec{
+		harnessID:       session.HarnessCodex,
+		displayName:     "Codex CLI",
+		binary:          a.binary,
+		minVersion:      MinCodexVersion,
+		capabilities:    a.Capabilities(),
+		defaultModels:   DefaultCodexModels,
+		defaultCommands: DefaultCodexCommands,
+		versionProber:   a.versionProber,
+		clock:           a.clock,
+	}), nil
 }
 
 // Start spawns `codex app-server`, runs the JSON-RPC handshake (`initialize` ->
@@ -286,12 +199,12 @@ func (h *codexHandle) bootstrapTurn(ctx context.Context) error {
 	callCtx, cancel := context.WithTimeout(ctx, h.rpcTimeout)
 	defer cancel()
 
-	if _, err := h.rpc.Call(callCtx, "initialize", map[string]any{
-		"clientInfo": map[string]any{"name": "ello", "version": "1.0.0"},
+	if _, err := h.rpc.Call(callCtx, "initialize", codexInitializeParams{
+		ClientInfo: codexClientInfo{Name: "ello", Version: "1.0.0"},
 	}); err != nil {
 		return fmt.Errorf("codex initialize: %w", err)
 	}
-	if err := h.rpc.Notify("initialized", map[string]any{}); err != nil {
+	if err := h.rpc.Notify("initialized", codexEmptyParams{}); err != nil {
 		return fmt.Errorf("codex initialized notify: %w", err)
 	}
 	threadID, err := h.startOrResumeThread(callCtx)
@@ -306,24 +219,16 @@ func (h *codexHandle) bootstrapTurn(ctx context.Context) error {
 	if h.req.HandoffMarkdown != "" {
 		prompt = strings.TrimSpace(h.req.HandoffMarkdown + "\n\n" + prompt)
 	}
-	turnParams := map[string]any{
-		"threadId": threadID,
-		"input": []map[string]any{
-			{"type": "text", "text": prompt},
-		},
-	}
-	if h.req.Model != "" {
-		turnParams["model"] = h.req.Model
-	}
-	if h.req.Effort != "" {
-		turnParams["effort"] = h.req.Effort
-	}
-	res, err := h.rpc.Call(callCtx, "turn/start", turnParams)
+	res, err := h.rpc.Call(callCtx, "turn/start", codexTurnStartParams{
+		ThreadID: threadID,
+		Input:    []codexTextInput{{Type: "text", Text: prompt}},
+		Model:    h.req.Model,
+		Effort:   h.req.Effort,
+	})
 	if err != nil {
 		return fmt.Errorf("codex turn/start: %w", err)
 	}
-	if m, ok := res.(map[string]any); ok {
-		turnID := firstNonEmpty(asString(m["turnId"]), nestedString(m, "turn", "id"))
+	if turnID := extractCodexTurnID(res); turnID != "" {
 		h.mu.Lock()
 		h.turnID = turnID
 		h.mu.Unlock()
@@ -334,11 +239,11 @@ func (h *codexHandle) bootstrapTurn(ctx context.Context) error {
 func (h *codexHandle) startOrResumeThread(ctx context.Context) (string, error) {
 	approvalPol, sandbox := CodexApprovalPolicy(h.req.PermissionMode)
 	if h.req.HarnessRef != nil && strings.TrimSpace(*h.req.HarnessRef) != "" {
-		res, err := h.rpc.Call(ctx, "thread/resume", map[string]any{
-			"threadId":       strings.TrimSpace(*h.req.HarnessRef),
-			"cwd":            h.req.Boundary.CWD,
-			"approvalPolicy": approvalPol,
-			"sandbox":        sandbox,
+		res, err := h.rpc.Call(ctx, "thread/resume", codexThreadResumeParams{
+			ThreadID:       strings.TrimSpace(*h.req.HarnessRef),
+			CWD:            h.req.Boundary.CWD,
+			ApprovalPolicy: approvalPol,
+			Sandbox:        sandbox,
 		})
 		if err == nil {
 			if tid := extractCodexThreadID(res); tid != "" {
@@ -346,18 +251,13 @@ func (h *codexHandle) startOrResumeThread(ctx context.Context) (string, error) {
 			}
 		}
 	}
-	params := map[string]any{
-		"cwd":            h.req.Boundary.CWD,
-		"approvalPolicy": approvalPol,
-		"sandbox":        sandbox,
-	}
-	if h.req.Model != "" {
-		params["model"] = h.req.Model
-	}
-	if sp := strings.TrimSpace(h.req.SystemPrompt); sp != "" {
-		params["developerInstructions"] = sp
-	}
-	res, err := h.rpc.Call(ctx, "thread/start", params)
+	res, err := h.rpc.Call(ctx, "thread/start", codexThreadStartParams{
+		CWD:                   h.req.Boundary.CWD,
+		ApprovalPolicy:        approvalPol,
+		Sandbox:               sandbox,
+		Model:                 h.req.Model,
+		DeveloperInstructions: strings.TrimSpace(h.req.SystemPrompt),
+	})
 	if err != nil {
 		return "", fmt.Errorf("codex thread/start: %w", err)
 	}
@@ -382,10 +282,10 @@ func (h *codexHandle) Steer(ctx context.Context, item session.RunInputItem) (boo
 	}
 	callCtx, cancel := context.WithTimeout(ctx, h.rpcTimeout)
 	defer cancel()
-	_, err := h.rpc.Call(callCtx, "turn/steer", map[string]any{
-		"threadId": tid,
-		"turnId":   turnID,
-		"input":    []map[string]any{{"type": "text", "text": text}},
+	_, err := h.rpc.Call(callCtx, "turn/steer", codexTurnSteerParams{
+		ThreadID: tid,
+		TurnID:   turnID,
+		Input:    []codexTextInput{{Type: "text", Text: text}},
 	})
 	if err != nil {
 		return false, err
@@ -402,9 +302,9 @@ func (h *codexHandle) Cancel(ctx context.Context) error {
 
 	if tid != "" {
 		intCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		_, _ = h.rpc.Call(intCtx, "turn/interrupt", map[string]any{
-			"threadId": tid,
-			"turnId":   turnID,
+		_, _ = h.rpc.Call(intCtx, "turn/interrupt", codexTurnInterruptParams{
+			ThreadID: tid,
+			TurnID:   turnID,
 		})
 		cancel()
 	}
@@ -453,198 +353,6 @@ func (h *codexHandle) waitLoop(ctx context.Context) {
 	}
 	exitCode, waitErr := h.mp.wait()
 	h.outcome, h.waitErr = h.buildOutcome(ctx, exitCode, waitErr)
-}
-
-func (h *codexHandle) handleServerRPC(ctx context.Context, method string, params map[string]any) (any, *JSONRPCError) {
-	switch method {
-	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval", "execCommandApproval", "applyPatchApproval":
-		return h.decideApprovalRPC(ctx, method, params), nil
-	default:
-		return map[string]any{"decision": "decline"}, nil
-	}
-}
-
-func (h *codexHandle) decideApprovalRPC(ctx context.Context, method string, params map[string]any) map[string]any {
-	toolName := "bash"
-	if strings.Contains(strings.ToLower(method), "file") || strings.Contains(strings.ToLower(method), "patch") {
-		toolName = "file_edit"
-	}
-	reqID := firstNonEmpty(asString(params["itemId"]), asString(params["callId"]), method)
-	safeArgs := h.redactor.RedactToolOutput(toolName, params, eventbus.ToolRedactionMeta{})
-	emitEvent(h.req, session.EventApprovalRequested, map[string]any{
-		"request_id": reqID,
-		"tool_name":  toolName,
-		"arguments":  safeArgs,
-	})
-	decision := ApprovalDecision{Approved: false, Reason: "No approval bridge configured."}
-	if h.req.Approval != nil {
-		if dec, err := h.req.Approval.Decide(ctx, ApprovalRequest{
-			RequestID:      reqID,
-			RunID:          h.req.RunID,
-			SessionID:      h.req.SessionID,
-			BotID:          h.req.BotID,
-			HarnessID:      session.HarnessCodex,
-			ToolName:       toolName,
-			Arguments:      params,
-			PermissionMode: h.req.PermissionMode,
-			CWD:            h.req.Boundary.CWD,
-		}); err == nil {
-			decision = dec
-		}
-	}
-	emitEvent(h.req, session.EventApprovalResolved, map[string]any{
-		"request_id": reqID,
-		"approved":   decision.Approved,
-		"reason":     decision.Reason,
-	})
-	if decision.Approved {
-		return map[string]any{"decision": "accept"}
-	}
-	return map[string]any{"decision": "decline", "reason": decision.Reason}
-}
-
-func (h *codexHandle) handleNotification(method string, params map[string]any) {
-	switch method {
-	case "item/agentMessage/delta":
-		if delta := asString(params["delta"]); delta != "" {
-			h.mu.Lock()
-			h.textChunks = append(h.textChunks, delta)
-			h.mu.Unlock()
-			emitEvent(h.req, session.EventTextDelta, map[string]any{"delta": delta})
-		}
-	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
-		if delta := asString(params["delta"]); delta != "" {
-			h.mu.Lock()
-			h.thinkingChunks = append(h.thinkingChunks, delta)
-			h.mu.Unlock()
-			emitEvent(h.req, session.EventThinkingDelta, map[string]any{"delta": delta})
-		}
-	case "item/started":
-		h.handleItemStarted(params)
-	case "item/completed":
-		h.handleItemCompleted(params)
-	case "thread/tokenUsage/updated":
-		h.handleTokenUsage(params)
-	case "turn/completed":
-		h.handleTurnCompleted(params)
-	case "turn/failed", "error":
-		h.handleTurnError(params)
-	}
-}
-
-func (h *codexHandle) handleItemStarted(params map[string]any) {
-	item, ok := params["item"].(map[string]any)
-	if !ok {
-		return
-	}
-	itemType := asString(item["type"])
-	if itemType == "agentMessage" || itemType == "userMessage" || itemType == "reasoning" {
-		return
-	}
-	callID := firstNonEmpty(asString(item["id"]), itemType)
-	emitEvent(h.req, session.EventToolStarted, map[string]any{
-		"call_id":       callID,
-		"name":          itemType,
-		"display_title": itemType,
-		"arguments":     h.redactor.RedactToolOutput(itemType, item, eventbus.ToolRedactionMeta{}),
-	})
-}
-
-func (h *codexHandle) handleItemCompleted(params map[string]any) {
-	item, ok := params["item"].(map[string]any)
-	if !ok {
-		return
-	}
-	itemType := asString(item["type"])
-	if itemType == "agentMessage" {
-		if text := asString(item["text"]); text != "" {
-			h.mu.Lock()
-			empty := len(h.textChunks) == 0
-			if empty {
-				h.textChunks = append(h.textChunks, text)
-			}
-			h.mu.Unlock()
-			if empty {
-				emitEvent(h.req, session.EventTextDelta, map[string]any{"delta": text})
-			}
-		}
-		return
-	}
-	if itemType == "userMessage" || itemType == "reasoning" {
-		return
-	}
-	callID := firstNonEmpty(asString(item["id"]), itemType)
-	outcome := "ok"
-	if status := asString(item["status"]); status == "failed" || status == "declined" {
-		outcome = "failed"
-	}
-	emitEvent(h.req, session.EventToolFinished, map[string]any{
-		"call_id": callID,
-		"name":    itemType,
-		"outcome": outcome,
-		"output":  h.redactor.RedactToolOutput(itemType, item["aggregatedOutput"], eventbus.ToolRedactionMeta{}),
-	})
-}
-
-func (h *codexHandle) handleTokenUsage(params map[string]any) {
-	usage, ok := params["tokenUsage"].(map[string]any)
-	if !ok {
-		usage = params
-	}
-	total, ok := usage["total"].(map[string]any)
-	if !ok {
-		total = usage
-	}
-	inp := firstPositiveInt64(total, "inputTokens", "input_tokens")
-	out := firstPositiveInt64(total, "outputTokens", "output_tokens")
-	cr := firstPositiveInt64(total, "cachedInputTokens", "cache_read_tokens")
-	win := firstPositiveInt64(usage, "modelContextWindow", "context_window")
-	if win <= 0 {
-		win = h.contextWindow
-	}
-	h.mu.Lock()
-	prev := h.contextTokens
-	h.inputTokens = inp
-	h.outputTokens = out
-	h.cacheRead = cr
-	h.contextTokens = inp + out
-	h.contextWindow = win
-	h.mu.Unlock()
-	emitEvent(h.req, session.EventContextUpdated, map[string]any{
-		"tokens":      inp + out,
-		"prev_tokens": prev,
-		"window":      win,
-	})
-}
-
-func (h *codexHandle) handleTurnCompleted(params map[string]any) {
-	if turn, ok := params["turn"].(map[string]any); ok {
-		if status := asString(turn["status"]); status == "failed" {
-			h.handleTurnError(turn)
-			return
-		}
-	}
-	h.mu.Lock()
-	h.turnCompleted = true
-	h.mu.Unlock()
-	h.turnOnce.Do(func() { close(h.turnDone) })
-}
-
-func (h *codexHandle) handleTurnError(params map[string]any) {
-	msg := firstNonEmpty(
-		nestedString(params, "error", "message"),
-		asString(params["message"]),
-		"Codex turn failed",
-	)
-	msg = h.redactor.RedactText(msg)
-	h.mu.Lock()
-	h.terminalErr = errno.HarnessProcessError.WithMessage(msg)
-	h.mu.Unlock()
-	emitEvent(h.req, session.EventError, map[string]any{
-		"code":    errno.HarnessProcessError.Key,
-		"message": msg,
-	})
-	h.turnOnce.Do(func() { close(h.turnDone) })
 }
 
 func (h *codexHandle) buildOutcome(ctx context.Context, exitCode int, waitErr error) (session.RunOutcome, error) {
@@ -696,20 +404,4 @@ func (h *codexHandle) buildOutcome(ctx context.Context, exitCode int, waitErr er
 		return outcome, nil
 	}
 	return outcome, nil
-}
-
-func extractCodexThreadID(res any) string {
-	m, ok := res.(map[string]any)
-	if !ok {
-		return ""
-	}
-	return firstNonEmpty(asString(m["threadId"]), nestedString(m, "thread", "id"), asString(m["id"]))
-}
-
-func nestedString(m map[string]any, key1, key2 string) string {
-	sub, ok := m[key1].(map[string]any)
-	if !ok {
-		return ""
-	}
-	return asString(sub[key2])
 }

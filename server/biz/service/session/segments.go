@@ -1,7 +1,9 @@
 package session
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -19,8 +21,8 @@ import (
 type CompiledMessagePayload struct {
 	RenderedText       string
 	FullText           string
-	Parts              []map[string]any
-	SerializedSegments []map[string]any
+	Parts              []json.RawMessage
+	SerializedSegments []json.RawMessage
 	MentionedBots      []ResolvedBotMention
 	FileMentions       []ResolvedFileMention
 	ChatMentions       []ResolvedChatMention
@@ -31,13 +33,69 @@ type CompiledMessagePayload struct {
 
 type segmentAcc struct {
 	pieces        []string
-	serialized    []map[string]any
+	serialized    []json.RawMessage
 	mentionedBots []ResolvedBotMention
 	fileMentions  []ResolvedFileMention
 	chatMentions  []ResolvedChatMention
 	commands      []string
 	skills        []string
 	imageRefs     []int
+}
+
+type textSegmentWire struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+type botSegmentWire struct {
+	Type  string `json:"type"`
+	BotID string `json:"bot_id"`
+	Name  string `json:"name"`
+}
+
+type fileSegmentWire struct {
+	Type      string  `json:"type"`
+	Path      string  `json:"path"`
+	ProjectID *string `json:"project_id"`
+	URI       *string `json:"uri"`
+	StartLine *int    `json:"start_line"`
+	EndLine   *int    `json:"end_line"`
+}
+
+type chatSegmentWire struct {
+	Type      string  `json:"type"`
+	SessionID string  `json:"session_id"`
+	NodeID    *string `json:"node_id"`
+	URI       string  `json:"uri"`
+	Title     *string `json:"title"`
+}
+
+type cmdSegmentWire struct {
+	Type string `json:"type"`
+	Name string `json:"name"`
+	Args string `json:"args"`
+}
+
+type skillSegmentWire struct {
+	Type   string  `json:"type"`
+	Name   string  `json:"name"`
+	Source *string `json:"source"`
+}
+
+type imageRefSegmentWire struct {
+	Type         string `json:"type"`
+	Index        int    `json:"index"`
+	AttachmentID string `json:"attachment_id"`
+}
+
+type inputTextPartWire struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+type structuredPartHeader struct {
+	Type json.RawMessage `json:"type"`
+	Text json.RawMessage `json:"text"`
 }
 
 // CompileMessagePayload compiles order-preserving segments[] and structured
@@ -47,14 +105,14 @@ func CompileMessagePayload(
 	db *dal.DBPair,
 	sessRow *model.Session,
 	segments []MessageSegment,
-	parts []map[string]any,
+	parts []json.RawMessage,
 ) (*CompiledMessagePayload, error) {
 	if len(segments) == 0 && len(parts) == 0 {
 		return nil, errno.ValidationError.WithMessage("Message requires non-empty 'segments' or 'parts'.")
 	}
 	acc := &segmentAcc{
 		pieces:        make([]string, 0, len(segments)),
-		serialized:    make([]map[string]any, 0, len(segments)),
+		serialized:    make([]json.RawMessage, 0, len(segments)),
 		mentionedBots: []ResolvedBotMention{},
 		fileMentions:  []ResolvedFileMention{},
 		chatMentions:  []ResolvedChatMention{},
@@ -99,6 +157,15 @@ func CompileMessagePayload(
 	}, nil
 }
 
+func appendSerializedSegment(acc *segmentAcc, seg any) error {
+	raw, err := marshalCanonicalJSONBytes(seg)
+	if err != nil {
+		return fmt.Errorf("marshal message segment: %w", err)
+	}
+	acc.serialized = append(acc.serialized, json.RawMessage(raw))
+	return nil
+}
+
 func compileSingleSegment(
 	ctx context.Context,
 	db *dal.DBPair,
@@ -110,8 +177,7 @@ func compileSingleSegment(
 	switch seg.Type {
 	case "text":
 		acc.pieces = append(acc.pieces, seg.Text)
-		acc.serialized = append(acc.serialized, map[string]any{"type": "text", "text": seg.Text})
-		return nil
+		return appendSerializedSegment(acc, textSegmentWire{Type: "text", Text: seg.Text})
 	case "bot":
 		return compileBotSegment(ctx, db, pos, seg, acc)
 	case "file":
@@ -128,12 +194,11 @@ func compileSingleSegment(
 		}
 		acc.imageRefs = append(acc.imageRefs, seg.Index)
 		acc.pieces = append(acc.pieces, fmt.Sprintf("[Image #%d]", seg.Index))
-		acc.serialized = append(acc.serialized, map[string]any{
-			"type":          "image_ref",
-			"index":         seg.Index,
-			"attachment_id": seg.AttachmentID,
+		return appendSerializedSegment(acc, imageRefSegmentWire{
+			Type:         "image_ref",
+			Index:        seg.Index,
+			AttachmentID: seg.AttachmentID,
 		})
-		return nil
 	default:
 		return errno.ValidationError.WithMessage(fmt.Sprintf("Unsupported message segment type %q.", seg.Type))
 	}
@@ -164,12 +229,11 @@ func compileBotSegment(ctx context.Context, db *dal.DBPair, pos int, seg Message
 		BotID:    botRow.ID,
 		Name:     botRow.Name,
 	})
-	acc.serialized = append(acc.serialized, map[string]any{
-		"type":   "bot",
-		"bot_id": botRow.ID,
-		"name":   botRow.Name,
+	return appendSerializedSegment(acc, botSegmentWire{
+		Type:  "bot",
+		BotID: botRow.ID,
+		Name:  botRow.Name,
 	})
-	return nil
 }
 
 func compileFileSegment(defaultProjectID *string, pos int, seg MessageSegment, acc *segmentAcc) error {
@@ -204,15 +268,14 @@ func compileFileSegment(defaultProjectID *string, pos int, seg MessageSegment, a
 		StartLine: seg.StartLine,
 		EndLine:   seg.EndLine,
 	})
-	acc.serialized = append(acc.serialized, map[string]any{
-		"type":       "file",
-		"path":       seg.Path,
-		"project_id": pid,
-		"uri":        uriPtr,
-		"start_line": seg.StartLine,
-		"end_line":   seg.EndLine,
+	return appendSerializedSegment(acc, fileSegmentWire{
+		Type:      "file",
+		Path:      seg.Path,
+		ProjectID: pid,
+		URI:       uriPtr,
+		StartLine: seg.StartLine,
+		EndLine:   seg.EndLine,
 	})
-	return nil
 }
 
 func compileChatSegment(pos int, seg MessageSegment, acc *segmentAcc) error {
@@ -239,14 +302,13 @@ func compileChatSegment(pos int, seg MessageSegment, acc *segmentAcc) error {
 		URI:       uri,
 		Title:     cloneStringPtr(seg.Title),
 	})
-	acc.serialized = append(acc.serialized, map[string]any{
-		"type":       "chat",
-		"session_id": seg.SessionID,
-		"node_id":    seg.NodeID,
-		"uri":        uri,
-		"title":      seg.Title,
+	return appendSerializedSegment(acc, chatSegmentWire{
+		Type:      "chat",
+		SessionID: seg.SessionID,
+		NodeID:    seg.NodeID,
+		URI:       uri,
+		Title:     seg.Title,
 	})
-	return nil
 }
 
 func compileCommandSegment(seg MessageSegment, acc *segmentAcc) error {
@@ -260,12 +322,11 @@ func compileCommandSegment(seg MessageSegment, acc *segmentAcc) error {
 	}
 	acc.commands = append(acc.commands, name)
 	acc.pieces = append(acc.pieces, strings.TrimRight("/"+name+" "+seg.Args, " "))
-	acc.serialized = append(acc.serialized, map[string]any{
-		"type": "cmd",
-		"name": name,
-		"args": seg.Args,
+	return appendSerializedSegment(acc, cmdSegmentWire{
+		Type: "cmd",
+		Name: name,
+		Args: seg.Args,
 	})
-	return nil
 }
 
 func compileSkillSegment(seg MessageSegment, acc *segmentAcc) error {
@@ -280,12 +341,11 @@ func compileSkillSegment(seg MessageSegment, acc *segmentAcc) error {
 	}
 	acc.skills = append(acc.skills, name)
 	acc.pieces = append(acc.pieces, "$"+name)
-	acc.serialized = append(acc.serialized, map[string]any{
-		"type":   "skill",
-		"name":   name,
-		"source": seg.Source,
+	return appendSerializedSegment(acc, skillSegmentWire{
+		Type:   "skill",
+		Name:   name,
+		Source: seg.Source,
 	})
-	return nil
 }
 
 func formatLineSuffix(startLine, endLine *int) string {
@@ -298,29 +358,38 @@ func formatLineSuffix(startLine, endLine *int) string {
 	return fmt.Sprintf("#L%d", *startLine)
 }
 
-func normalizeStructuredParts(parts []map[string]any) ([]map[string]any, int, error) {
-	out := make([]map[string]any, 0, len(parts))
+func normalizeStructuredParts(parts []json.RawMessage) ([]json.RawMessage, int, error) {
+	out := make([]json.RawMessage, 0, len(parts))
 	imageCount := 0
 	for _, raw := range parts {
-		if raw == nil {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || trimmed[0] != '{' || !json.Valid(trimmed) {
 			return nil, 0, errno.InvalidRequest.WithMessage("Structured part must not be null.")
 		}
-		pType, _ := raw["type"].(string)
+		var hdr structuredPartHeader
+		if err := json.Unmarshal(trimmed, &hdr); err != nil {
+			return nil, 0, errno.InvalidRequest.WithMessage("Structured part must be a valid JSON object.")
+		}
+		pType, _ := extractStrictJSONString(hdr.Type)
 		switch pType {
 		case "input_text", "text":
-			text, ok := raw["text"].(string)
+			text, ok := extractStrictJSONString(hdr.Text)
 			if !ok {
 				return nil, 0, errno.InvalidRequest.WithMessage("input_text part requires string 'text'.")
 			}
-			out = append(out, map[string]any{"type": "input_text", "text": text})
+			encoded, err := marshalCanonicalJSONBytes(inputTextPartWire{Type: "input_text", Text: text})
+			if err != nil {
+				return nil, 0, fmt.Errorf("marshal input_text part: %w", err)
+			}
+			out = append(out, json.RawMessage(encoded))
 		case "input_image":
 			imageCount++
-			out = append(out, clonePayloadMap(raw))
+			out = append(out, cloneRawJSON(trimmed))
 		default:
 			if strings.TrimSpace(pType) == "" {
 				return nil, 0, errno.InvalidRequest.WithMessage("Structured part requires non-empty 'type'.")
 			}
-			out = append(out, clonePayloadMap(raw))
+			out = append(out, cloneRawJSON(trimmed))
 		}
 	}
 	return out, imageCount, nil
@@ -328,26 +397,26 @@ func normalizeStructuredParts(parts []map[string]any) ([]map[string]any, int, er
 
 func mergeTextAndParts(
 	renderedText string,
-	normParts []map[string]any,
+	normParts []json.RawMessage,
 	onlyImageRefs bool,
-) (rendered string, fullText string, merged []map[string]any) {
+) (rendered, fullText string, merged []json.RawMessage) {
 	hasTextPart := false
 	for _, p := range normParts {
-		if t, _ := p["type"].(string); t == "input_text" {
+		if partTypeOfRaw(p) == "input_text" {
 			hasTextPart = true
 			break
 		}
 	}
 	merged = normParts
 	if !hasTextPart && renderedText != "" && (!onlyImageRefs || len(normParts) == 0) {
-		merged = append([]map[string]any{{"type": "input_text", "text": renderedText}}, normParts...)
+		if encoded, err := marshalCanonicalJSONBytes(inputTextPartWire{Type: "input_text", Text: renderedText}); err == nil {
+			merged = append([]json.RawMessage{json.RawMessage(encoded)}, normParts...)
+		}
 	}
 	var fragments []string
 	for _, p := range merged {
-		if t, _ := p["type"].(string); t == "input_text" {
-			if txt, ok := p["text"].(string); ok {
-				fragments = append(fragments, txt)
-			}
+		if txt, ok := extractInputTextPart(p); ok {
+			fragments = append(fragments, txt)
 		}
 	}
 	if len(fragments) > 0 {
@@ -361,4 +430,39 @@ func mergeTextAndParts(
 		rendered = fullText
 	}
 	return rendered, fullText, merged
+}
+
+func partTypeOfRaw(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return ""
+	}
+	var hdr structuredPartHeader
+	if err := json.Unmarshal(trimmed, &hdr); err != nil {
+		return ""
+	}
+	t, _ := extractStrictJSONString(hdr.Type)
+	return t
+}
+
+func extractInputTextPart(raw json.RawMessage) (string, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return "", false
+	}
+	var hdr structuredPartHeader
+	if err := json.Unmarshal(trimmed, &hdr); err != nil {
+		return "", false
+	}
+	t, ok := extractStrictJSONString(hdr.Type)
+	if !ok || t != "input_text" {
+		return "", false
+	}
+	return extractStrictJSONString(hdr.Text)
+}
+
+func cloneRawJSON(raw []byte) json.RawMessage {
+	cp := make([]byte, len(raw))
+	copy(cp, raw)
+	return json.RawMessage(cp)
 }

@@ -2,7 +2,7 @@ package harness
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -94,45 +94,17 @@ func (a *ClaudeAdapter) Capabilities() Capabilities {
 
 // Probe inspects local `claude` CLI availability, version, and model schemas.
 func (a *ClaudeAdapter) Probe(ctx context.Context) (ProbeResult, error) {
-	installed, ver := a.versionProber(ctx, a.binary)
-	var cliVer *string
-	if ver != "" {
-		cliVer = &ver
-	}
-	upgradeAvail := false
-	var upgradeHint *string
-	if installed && ver != "" && VersionIsBelow(ver, MinClaudeVersion) {
-		upgradeAvail = true
-		hint := fmt.Sprintf("Claude CLI %s is below recommended minimum %s.", ver, MinClaudeVersion)
-		upgradeHint = &hint
-	}
-	models := make([]ModelCapabilitySchema, 0, len(DefaultClaudeModels))
-	for _, m := range DefaultClaudeModels {
-		mc := m
-		mc.Available = installed && m.Available
-		mc.CLIVersion = cliVer
-		mc.UpgradeHint = upgradeHint
-		models = append(models, mc)
-	}
-	authMode := AuthModeUnknown
-	if installed {
-		authMode = AuthModePersonalSubscription
-	}
-	return ProbeResult{
-		HarnessID:        session.HarnessClaude,
-		Installed:        installed,
-		Healthy:          installed,
-		AuthMode:         authMode,
-		CLIVersion:       cliVer,
-		UpgradeAvailable: upgradeAvail,
-		UpgradeHint:      upgradeHint,
-		Capabilities:     a.Capabilities(),
-		Models:           models,
-		ProviderCommands: DefaultClaudeCommands,
-		SkillRoots:       []string{},
-		CircuitBreaker:   CircuitBreakerSnapshot{State: "closed"},
-		ProbedAt:         nowISO(a.clock),
-	}, nil
+	return probeCLIHarness(ctx, cliProbeSpec{
+		harnessID:       session.HarnessClaude,
+		displayName:     "Claude CLI",
+		binary:          a.binary,
+		minVersion:      MinClaudeVersion,
+		capabilities:    a.Capabilities(),
+		defaultModels:   DefaultClaudeModels,
+		defaultCommands: DefaultClaudeCommands,
+		versionProber:   a.versionProber,
+		clock:           a.clock,
+	}), nil
 }
 
 // ValidateClaudeRunRequest rejects CLI option injection (`-`-prefixed values)
@@ -265,13 +237,13 @@ func (a *ClaudeAdapter) Start(ctx context.Context, req RunRequest) (RunHandle, e
 	}
 
 	h := &claudeHandle{
-		runID:      req.RunID,
-		mp:         mp,
-		req:        req,
-		redactor:   redactor,
-		state:      newClaudeStreamState(a.defaultContextWindow),
-		stopGrace:  a.stopGrace,
-		done:       make(chan struct{}),
+		runID:     req.RunID,
+		mp:        mp,
+		req:       req,
+		redactor:  redactor,
+		state:     newClaudeStreamState(a.defaultContextWindow),
+		stopGrace: a.stopGrace,
+		done:      make(chan struct{}),
 	}
 	gopool.CtxGo(ctx, func() {
 		h.runLoop(ctx)
@@ -284,12 +256,39 @@ func (a *ClaudeAdapter) Close() error {
 	return nil
 }
 
+type claudeUserMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type claudeUserFrame struct {
+	Type    string            `json:"type"`
+	Message claudeUserMessage `json:"message"`
+}
+
+type claudeControlResponseBody struct {
+	Behavior     string          `json:"behavior"`
+	Message      string          `json:"message,omitempty"`
+	UpdatedInput json.RawMessage `json:"updatedInput,omitempty"`
+}
+
+type claudeControlResponseOuter struct {
+	Subtype   string                    `json:"subtype"`
+	RequestID string                    `json:"request_id"`
+	Response  claudeControlResponseBody `json:"response"`
+}
+
+type claudeControlResponseFrame struct {
+	Type     string                     `json:"type"`
+	Response claudeControlResponseOuter `json:"response"`
+}
+
 func formatClaudeUserFrame(text string) ([]byte, error) {
-	return MarshalCanonicalJSON(map[string]any{
-		"type": "user",
-		"message": map[string]any{
-			"role":    "user",
-			"content": text,
+	return MarshalCanonicalJSON(claudeUserFrame{
+		Type: "user",
+		Message: claudeUserMessage{
+			Role:    "user",
+			Content: text,
 		},
 	})
 }
@@ -362,15 +361,15 @@ func (h *claudeHandle) Wait(ctx context.Context) (session.RunOutcome, error) {
 func (h *claudeHandle) runLoop(ctx context.Context) {
 	defer close(h.done)
 	readErr := readNDJSONLines(h.mp.stdout, func(line []byte) error {
-		frame, ok := decodeJSONObject(line)
-		if !ok {
+		raw := json.RawMessage(line)
+		if !isJSONObject(raw) {
 			return nil
 		}
-		if ctrl := ExtractClaudeControlRequest(frame); ctrl != nil {
+		if ctrl := ExtractClaudeControlRequest(raw); ctrl != nil {
 			h.handleApproval(ctx, ctrl)
 			return nil
 		}
-		h.state.translateFrame(frame, h.req, h.redactor)
+		h.state.translateFrame(raw, h.req, h.redactor)
 		if h.state.turnCompleted {
 			h.mp.closeStdin()
 		}
@@ -381,11 +380,11 @@ func (h *claudeHandle) runLoop(ctx context.Context) {
 }
 
 func (h *claudeHandle) handleApproval(ctx context.Context, ctrl *ClaudeControlRequest) {
-	safeArgs := h.redactor.RedactToolOutput(ctrl.ToolName, ctrl.Arguments, eventbus.ToolRedactionMeta{})
-	emitEvent(h.req, session.EventApprovalRequested, map[string]any{
-		"request_id": ctrl.RequestID,
-		"tool_name":  ctrl.ToolName,
-		"arguments":  safeArgs,
+	safeArgs := normalizeJSONObjectRaw(redactRawJSON(h.redactor, ctrl.RawArguments))
+	emitEvent(h.req, session.EventApprovalRequested, approvalRequestedEventPayload{
+		RequestID: ctrl.RequestID,
+		ToolName:  ctrl.ToolName,
+		Arguments: safeArgs,
 	})
 	decision := ApprovalDecision{Approved: false, Reason: "No approval bridge configured."}
 	if h.req.Approval != nil {
@@ -397,31 +396,38 @@ func (h *claudeHandle) handleApproval(ctx context.Context, ctrl *ClaudeControlRe
 			HarnessID:      session.HarnessClaude,
 			ToolName:       ctrl.ToolName,
 			Arguments:      ctrl.Arguments,
+			RawArguments:   ctrl.RawArguments,
 			PermissionMode: h.req.PermissionMode,
 			CWD:            h.req.Boundary.CWD,
 		}); err == nil {
 			decision = dec
 		}
 	}
-	emitEvent(h.req, session.EventApprovalResolved, map[string]any{
-		"request_id": ctrl.RequestID,
-		"approved":   decision.Approved,
-		"reason":     decision.Reason,
+	emitEvent(h.req, session.EventApprovalResolved, approvalResolvedEventPayload{
+		RequestID: ctrl.RequestID,
+		Approved:  decision.Approved,
+		Reason:    decision.Reason,
 	})
-	body := map[string]any{"behavior": "deny", "message": firstNonEmpty(decision.Reason, "Denied by Ello approval policy")}
+	body := claudeControlResponseBody{
+		Behavior: "deny",
+		Message:  firstNonEmpty(decision.Reason, "Denied by Ello approval policy"),
+	}
 	if decision.Approved {
-		updated := ctrl.Arguments
-		if decision.ModifiedArguments != nil {
+		updated := ctrl.RawArguments
+		if isJSONObject(decision.ModifiedArguments) {
 			updated = decision.ModifiedArguments
 		}
-		body = map[string]any{"behavior": "allow", "updatedInput": updated}
+		body = claudeControlResponseBody{
+			Behavior:     "allow",
+			UpdatedInput: normalizeJSONObjectRaw(updated),
+		}
 	}
-	respFrame := map[string]any{
-		"type": "control_response",
-		"response": map[string]any{
-			"subtype":    "success",
-			"request_id": ctrl.RequestID,
-			"response":   body,
+	respFrame := claudeControlResponseFrame{
+		Type: "control_response",
+		Response: claudeControlResponseOuter{
+			Subtype:   "success",
+			RequestID: ctrl.RequestID,
+			Response:  body,
 		},
 	}
 	if raw, err := MarshalCanonicalJSON(respFrame); err == nil {
@@ -441,12 +447,12 @@ func (h *claudeHandle) buildFinalOutcome(ctx context.Context, exitCode int, read
 		CacheWriteTokens: h.state.cacheWriteTokens,
 	}
 	outcome := session.RunOutcome{
-		Status:        session.RunStatusCompleted,
-		AssistantText: strings.Join(h.state.textChunks, ""),
-		HarnessRef:    strPtr(h.state.harnessRef),
-		Usage:         usage,
-		ContextTokens: h.state.contextTokens,
-		ContextWindow: h.state.contextWindow,
+		Status:         session.RunStatusCompleted,
+		AssistantText:  strings.Join(h.state.textChunks, ""),
+		HarnessRef:     strPtr(h.state.harnessRef),
+		Usage:          usage,
+		ContextTokens:  h.state.contextTokens,
+		ContextWindow:  h.state.contextWindow,
 		LastSuggestion: strPtr(h.state.suggestion),
 	}
 	if cancelled || ctx.Err() != nil {
@@ -481,15 +487,4 @@ func (h *claudeHandle) buildFinalOutcome(ctx context.Context, exitCode int, read
 		return outcome, nil
 	}
 	return outcome, nil
-}
-
-func extractErrKey(err error) string {
-	if err == nil {
-		return ""
-	}
-	var e errno.ErrNo
-	if errors.As(err, &e) && e.Key != "" {
-		return e.Key
-	}
-	return errno.HarnessProcessError.Key
 }

@@ -79,33 +79,12 @@ jobs:
           working-directory: server
           args: ./...
 
-      - name: Verify migrated Go formatting (gci + gofumpt)
+      - name: Verify Go formatting (gci + gofumpt)
         shell: bash
         run: |
           set -euo pipefail
           cd server
-          FMT_DIFF="$(golangci-lint fmt --diff \
-            ./biz/pack/... \
-            ./biz/app/... \
-            ./cmd/ello-server/... \
-            ./biz/handler/agentbridge/... \
-            ./biz/handler/auth/... \
-            ./biz/handler/bot/... \
-            ./biz/handler/harness/... \
-            ./biz/handler/realtime/... \
-            ./biz/handler/session/... \
-            ./biz/handler/workspace/... \
-            ./biz/handler/workspacert/... \
-            ./biz/mw/... \
-            ./biz/service/auth/... \
-            ./biz/service/bot/... \
-            ./biz/service/permission/... \
-            ./biz/service/workspace/... \
-            ./biz/service/workspacert/... \
-            ./biz/dal \
-            ./cmd/idlgen/... \
-            ./cmd/archcheck/... \
-            ./pkg/...)"
+          FMT_DIFF="$(golangci-lint fmt --diff ./...)"
           if [[ -n "${FMT_DIFF}" ]]; then
             echo "${FMT_DIFF}"
             exit 1

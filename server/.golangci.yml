@@ -20,12 +20,6 @@ formatters:
       - biz/model/
       - biz/router/
       - biz/dal/query/
-      # Temporary Stage 1 exclusions for untouched legacy packages scheduled for Stage 2 cleanup.
-      # Remove once Stage 2 reformats and cleans all legacy domains.
-      - biz/dal/(migrations|model)/
-      - biz/service/(harness|session)/
-      - cmd/(ello-node|gen|paritycheck)/
-      - tests/
 
 linters:
   default: none
@@ -146,11 +140,3 @@ linters:
           - errcheck
           - errorlint
           - contextcheck
-      # Temporary Stage 1 exclusion for untouched legacy service duplicates scheduled for Stage 2 cleanup.
-      - path: biz/service/(harness/(claude|codex)|workspacert/ports_platform_windows)\.go
-        linters:
-          - dupl
-      # Temporary Stage 1 exclusion for untouched legacy nilnil returns scheduled for Stage 2 cleanup.
-      - path: (biz/service/session/(journal_coord|presenter|scheduler)|pkg/proc/lease)\.go
-        linters:
-          - nilnil

@@ -3,11 +3,10 @@ package session
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 
-	"gorm.io/gorm"
+	"gorm.io/gen/field"
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/journal"
@@ -16,6 +15,34 @@ import (
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
+
+type rewindAppliedRecordData struct {
+	RewindID        string  `json:"rewind_id"`
+	BeforeNodeID    string  `json:"before_node_id"`
+	PrevHeadNodeID  string  `json:"prev_head_node_id"`
+	NewHeadNodeID   *string `json:"new_head_node_id"`
+	DiscardedCount  int     `json:"discarded_count"`
+	RevertFiles     bool    `json:"revert_files"`
+	PreRewindGitRef *string `json:"pre_rewind_git_ref"`
+}
+
+type rewindRestoredRecordData struct {
+	RewindID           string  `json:"rewind_id"`
+	RestoredHeadNodeID string  `json:"restored_head_node_id"`
+	RestoredGitRef     *string `json:"restored_git_ref"`
+}
+
+type storedTurnMetadata struct {
+	Segments json.RawMessage `json:"segments"`
+	Parts    json.RawMessage `json:"parts"`
+}
+
+type storedRewindItemEnvelope struct {
+	Item *storedJournalItem `json:"item"`
+	Meta struct {
+		Metadata *storedTurnMetadata `json:"metadata"`
+	} `json:"meta"`
+}
 
 // RewindSession executes dual-mode non-destructive DAG rewind under the
 // session lock, preserving all JSONL bytes on disk and optionally reverting
@@ -61,14 +88,14 @@ func (s *Service) rewindSessionLocked(ctx context.Context, sessionID string, req
 	rewindID := constants.MustNewPrefixedID(constants.PrefixSessionRewind)
 	harnessReset := s.requiresHarnessResetOnRewind(sessRow)
 
-	if _, err := s.journal.AppendControlRecord(ctx, sessionID, journal.KindRewindApplied, nil, map[string]any{
-		"rewind_id":          rewindID,
-		"before_node_id":     targetNode.NodeID,
-		"prev_head_node_id":  prevHead,
-		"new_head_node_id":   newHead,
-		"discarded_count":    len(discardedIDs),
-		"revert_files":       req.RevertFiles,
-		"pre_rewind_git_ref": preRewindGitRef,
+	if _, err := s.journal.AppendControlRecord(ctx, sessionID, journal.KindRewindApplied, nil, rewindAppliedRecordData{
+		RewindID:        rewindID,
+		BeforeNodeID:    targetNode.NodeID,
+		PrevHeadNodeID:  prevHead,
+		NewHeadNodeID:   newHead,
+		DiscardedCount:  len(discardedIDs),
+		RevertFiles:     req.RevertFiles,
+		PreRewindGitRef: preRewindGitRef,
 	}); err != nil {
 		return nil, err
 	}
@@ -150,28 +177,28 @@ func (s *Service) commitRewindTx(
 		if lErr != nil {
 			return nil, fmt.Errorf("reload session for rewind: %w", lErr)
 		}
-		updates := map[string]any{
-			"active_head_node_id": newHead,
-			"revision":            live.Revision + 1,
-			"updated_at":          now,
+		rev := live.Revision + 1
+		assigns := []field.AssignExpr{
+			nullableStringAssign(tx.Session.ActiveHeadNodeID, newHead),
+			tx.Session.Revision.Value(rev),
+			tx.Session.UpdatedAt.Value(now),
 		}
 		if harnessReset {
-			updates["harness_ref_stale"] = int64(1)
+			assigns = append(assigns, tx.Session.HarnessRefStale.Value(1))
 		}
-		if _, uErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessRow.ID)).Updates(updates); uErr != nil {
+		if _, uErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessRow.ID)).UpdateSimple(assigns...); uErr != nil {
 			return nil, fmt.Errorf("update session head after rewind: %w", uErr)
 		}
-		rev := live.Revision + 1
 		return []dal.OutboxEvent{{
 			Entity:   "session",
 			Action:   dal.ChangeActionStateChanged,
 			EntityID: sessRow.ID,
-			Scope:    map[string]any{"bot_id": live.BotID, "session_id": sessRow.ID},
+			Scope:    map[string]string{"bot_id": live.BotID, "session_id": sessRow.ID},
 			Revision: &rev,
-			Patch: map[string]any{
-				"rewind_id":         rewindID,
-				"new_head_node_id":  newHead,
-				"disk_changes_kept": diskKept,
+			Patch: sessionRewindPatch{
+				RewindID:        rewindID,
+				NewHeadNodeID:   newHead,
+				DiskChangesKept: diskKept,
 			},
 		}}, nil
 	})
@@ -214,10 +241,10 @@ func (s *Service) restoreSessionLocked(ctx context.Context, sessionID string, re
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.journal.AppendControlRecord(ctx, sessionID, journal.KindRewindRestored, nil, map[string]any{
-		"rewind_id":             rwRow.RewindID,
-		"restored_head_node_id": prevHead,
-		"restored_git_ref":      rwRow.GitCheckpointRef,
+	if _, err := s.journal.AppendControlRecord(ctx, sessionID, journal.KindRewindRestored, nil, rewindRestoredRecordData{
+		RewindID:           rwRow.RewindID,
+		RestoredHeadNodeID: prevHead,
+		RestoredGitRef:     rwRow.GitCheckpointRef,
 	}); err != nil {
 		return nil, err
 	}
@@ -292,182 +319,32 @@ func (s *Service) commitRestoreTx(
 			return nil, fmt.Errorf("reload session %q for restore: %w", sessionID, lErr)
 		}
 		newRev = live.Revision + 1
-		updates := map[string]any{
-			"active_head_node_id": prevHead,
-			"revision":            newRev,
-			"updated_at":          now,
+		assigns := []field.AssignExpr{
+			tx.Session.ActiveHeadNodeID.Value(prevHead),
+			tx.Session.Revision.Value(newRev),
+			tx.Session.UpdatedAt.Value(now),
 		}
 		if rwRow.PrevHarnessRef != nil {
-			updates["harness_ref"] = *rwRow.PrevHarnessRef
-			updates["harness_ref_stale"] = int64(0)
+			assigns = append(assigns,
+				tx.Session.HarnessRef.Value(*rwRow.PrevHarnessRef),
+				tx.Session.HarnessRefStale.Value(0),
+			)
 			harnessRefRestored = true
 		}
-		if _, uErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessionID)).Updates(updates); uErr != nil {
+		if _, uErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessionID)).UpdateSimple(assigns...); uErr != nil {
 			return nil, fmt.Errorf("update session %q after restore: %w", sessionID, uErr)
 		}
 		return []dal.OutboxEvent{{
 			Entity:   "session",
 			Action:   dal.ChangeActionStateChanged,
 			EntityID: sessionID,
-			Scope:    map[string]any{"bot_id": live.BotID, "session_id": sessionID},
+			Scope:    map[string]string{"bot_id": live.BotID, "session_id": sessionID},
 			Revision: &newRev,
-			Patch: map[string]any{
-				"restored_rewind_id":    rwRow.RewindID,
-				"restored_head_node_id": prevHead,
+			Patch: sessionRestorePatch{
+				RestoredRewindID:   rwRow.RewindID,
+				RestoredHeadNodeID: prevHead,
 			},
 		}}, nil
 	})
 	return newRev, harnessRefRestored, err
-}
-
-func setActiveBranchNodesTx(ctx context.Context, tx *query.Query, sessionID string, activeIDs []string) error {
-	if _, uErr := tx.SessionNode.WithContext(ctx).
-		Where(tx.SessionNode.SessionID.Eq(sessionID)).
-		Update(tx.SessionNode.IsOnActiveBranch, 0); uErr != nil {
-		return fmt.Errorf("clear active branch flags for restore: %w", uErr)
-	}
-	if len(activeIDs) == 0 {
-		return nil
-	}
-	if _, uErr := tx.SessionNode.WithContext(ctx).
-		Where(tx.SessionNode.SessionID.Eq(sessionID), tx.SessionNode.NodeID.In(activeIDs...)).
-		Update(tx.SessionNode.IsOnActiveBranch, 1); uErr != nil {
-		return fmt.Errorf("restore active branch flags: %w", uErr)
-	}
-	return nil
-}
-
-func (s *Service) requireActiveNode(ctx context.Context, sessionID, nodeID string) (*model.SessionNode, error) {
-	sn := s.db.ReaderQuery.SessionNode
-	node, err := sn.WithContext(ctx).Where(sn.NodeID.Eq(nodeID)).First()
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.InvalidRequest.WithMessage(fmt.Sprintf("Node %q is not on the active branch of session %q.", nodeID, sessionID))
-		}
-		return nil, fmt.Errorf("load session node %q: %w", nodeID, err)
-	}
-	if node.SessionID != sessionID || node.IsOnActiveBranch == 0 {
-		return nil, errno.InvalidRequest.WithMessage(fmt.Sprintf("Node %q is not on the active branch of session %q.", nodeID, sessionID))
-	}
-	return node, nil
-}
-
-func (s *Service) requireRewindRow(ctx context.Context, sessionID, rewindID string) (*model.SessionRewind, error) {
-	sr := s.db.ReaderQuery.SessionRewind
-	row, err := sr.WithContext(ctx).Where(sr.RewindID.Eq(rewindID)).First()
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Session rewind %q not found.", rewindID))
-		}
-		return nil, fmt.Errorf("load session_rewind %q: %w", rewindID, err)
-	}
-	if row.SessionID != sessionID {
-		return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Session rewind %q not found in session %q.", rewindID, sessionID))
-	}
-	return row, nil
-}
-
-func (s *Service) revertWorkspaceForRewind(ctx context.Context, sessRow *model.Session, targetNode *model.SessionNode) (*string, error) {
-	if targetNode.GitCheckpointRef == nil || *targetNode.GitCheckpointRef == "" {
-		return nil, errno.InvalidRequest.WithMessage(fmt.Sprintf("Node %q has no recorded git checkpoint to revert files.", targetNode.NodeID))
-	}
-	if sessRow.WorktreeID == nil || s.gitCheckpoint == nil {
-		return nil, errno.InvalidRequest.WithMessage("File rollback requires a worktree-bound session with GitCheckpointPort configured.")
-	}
-	wt, err := s.db.ReaderQuery.Worktree.WithContext(ctx).Where(s.db.ReaderQuery.Worktree.ID.Eq(*sessRow.WorktreeID)).First()
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Worktree %q not found.", *sessRow.WorktreeID))
-		}
-		return nil, fmt.Errorf("load worktree for rewind: %w", err)
-	}
-	preRef, err := s.gitCheckpoint.CreateCheckpoint(ctx, wt.Path, fmt.Sprintf("pre-rewind:%s:%s", sessRow.ID, targetNode.NodeID))
-	if err != nil {
-		return nil, fmt.Errorf("create pre-rewind git checkpoint: %w", err)
-	}
-	if err := s.gitCheckpoint.RestoreCheckpoint(ctx, wt.Path, *targetNode.GitCheckpointRef); err != nil {
-		return nil, fmt.Errorf("restore target git checkpoint %q: %w", *targetNode.GitCheckpointRef, err)
-	}
-	return &preRef, nil
-}
-
-func (s *Service) listActiveNodesFromSeq(ctx context.Context, sessionID string, minSeq int64) ([]*model.SessionNode, error) {
-	sn := s.db.ReaderQuery.SessionNode
-	return sn.WithContext(ctx).
-		Where(sn.SessionID.Eq(sessionID), sn.IsOnActiveBranch.Eq(1), sn.Seq.Gte(minSeq)).
-		Order(sn.Seq.Asc()).
-		Find()
-}
-
-func (s *Service) requiresHarnessResetOnRewind(sessRow *model.Session) bool {
-	if sessRow.HarnessRef == nil || *sessRow.HarnessRef == "" || sessRow.HarnessRefStale != 0 {
-		return false
-	}
-	if s.runner == nil {
-		return true
-	}
-	return !s.runner.Capabilities(NormalizeHarnessID(sessRow.HarnessID)).NativeRewindAnyNode
-}
-
-func (s *Service) extractPrefillFromNode(ctx context.Context, sessionID string, targetNode *model.SessionNode) (string, []map[string]any, []map[string]any) {
-	recs, err := s.journal.Store().ReadNodes(ctx, sessionID, []*model.SessionNode{targetNode})
-	if err != nil || len(recs) == 0 || recs[0] == nil || recs[0].Kind != journal.KindItem {
-		return "", []map[string]any{}, []map[string]any{}
-	}
-	var payload struct {
-		Item map[string]any `json:"item"`
-		Meta struct {
-			Metadata map[string]any `json:"metadata"`
-		} `json:"meta"`
-	}
-	if err := json.Unmarshal(recs[0].Data, &payload); err != nil {
-		return "", []map[string]any{}, []map[string]any{}
-	}
-	text := strings.TrimSpace(extractContentText(payload.Item["content"]))
-	segs := extractMapSlice(payload.Meta.Metadata["segments"])
-	atts := extractImageParts(payload.Meta.Metadata["parts"])
-	return text, segs, atts
-}
-
-func extractMapSlice(raw any) []map[string]any {
-	slice, ok := raw.([]any)
-	if !ok {
-		return []map[string]any{}
-	}
-	out := make([]map[string]any, 0, len(slice))
-	for _, elem := range slice {
-		if m, ok := elem.(map[string]any); ok {
-			out = append(out, m)
-		}
-	}
-	return out
-}
-
-func extractImageParts(raw any) []map[string]any {
-	parts := extractMapSlice(raw)
-	out := make([]map[string]any, 0)
-	for _, p := range parts {
-		if t, _ := p["type"].(string); t == "input_image" {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-func (s *Service) ignorePendingInboxForRewind(ctx context.Context, sessionID string, runIDs []string, createdAtGte string) {
-	now := s.db.NowISO()
-	_ = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		ib := tx.InboxItem
-		q := ib.WithContext(ctx).Where(ib.SessionID.Eq(sessionID), ib.State.Eq("pending"))
-		if len(runIDs) > 0 {
-			q = q.Where(ib.RunID.In(runIDs...))
-		} else if createdAtGte != "" {
-			q = q.Where(ib.CreatedAt.Gte(createdAtGte))
-		}
-		_, err := q.Updates(map[string]any{
-			"state":       "ignored",
-			"resolved_at": now,
-		})
-		return nil, err
-	})
 }
