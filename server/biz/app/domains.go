@@ -22,6 +22,7 @@ import (
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
 	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
 	"github.com/LunaY77/ello/server/pkg/proc"
+	"github.com/LunaY77/ello/server/pkg/tracer"
 )
 
 type domainBundle struct {
@@ -43,6 +44,8 @@ type domainBundle struct {
 	inboxSvc         *botsvc.InboxService
 	askWaiters       *botsvc.AskWaiterRegistry
 	permissionEng    *permission.Engine
+	skillSvc         *harnesssvc.SkillService
+	observabilitySvc *harnesssvc.ObservabilityService
 	harnessRegistry  *harnesssvc.Registry
 	sessionSvc       *sessionsvc.Service
 	sessionHandler   *sessionhandler.Handler
@@ -153,21 +156,41 @@ func initBotAndSessionAndHarness(
 	if err := initBotServices(dataDir, pair, b); err != nil {
 		return err
 	}
+	journalStore, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(dataDir, "sessions")})
+	if err != nil {
+		return fmt.Errorf("init session journal store: %w", err)
+	}
 	b.permissionEng = permission.NewEngine(nil, nil)
-	b.harnessRegistry = harnesssvc.NewRegistry(harnesssvc.RegistryOptions{})
+	b.skillSvc = harnesssvc.NewSkillService(harnesssvc.SkillServiceOptions{})
+	b.observabilitySvc = buildObservabilityService(dataDir, pair, redactor)
+	nativeAdapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+		DB:      pair,
+		Journal: journalStore,
+		Skills:  b.skillSvc,
+		Domain: harnesssvc.NativeDomainServices{
+			Memory:     b.memorySvc,
+			WorkItems:  b.workItemSvc,
+			Inbox:      b.inboxSvc,
+			AskWaiters: b.askWaiters,
+		},
+		Redactor: redactor.Redactor(),
+	})
+	b.harnessRegistry = harnesssvc.NewRegistry(harnesssvc.RegistryOptions{
+		Native: nativeAdapter,
+	})
 	runnerBridge := &harnesssvc.SessionRunnerBridge{
 		Registry: b.harnessRegistry,
-		Approval: &harnesssvc.PermissionApprovalBridge{Engine: b.permissionEng},
+		Approval: &harnesssvc.PermissionApprovalBridge{
+			Engine:              b.permissionEng,
+			Policy:              permission.Policy{ElloHome: dataDir},
+			InteractiveApprover: harnesssvc.NewInboxInteractiveApprover(b.inboxSvc, b.askWaiters),
+		},
 		Redactor: redactor.Redactor(),
 		EnvBuilder: func(runCtx context.Context, req sessionsvc.RunExecRequest) (map[string]string, map[string]struct{}, func()) {
 			return MintRunSubprocessEnv(runCtx, pair, b.runTokens, b.internalURL, req)
 		},
 	}
 
-	journalStore, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(dataDir, "sessions")})
-	if err != nil {
-		return fmt.Errorf("init session journal store: %w", err)
-	}
 	sessBus := sessionsvc.NewEventBus(sessionsvc.BusOptions{
 		HeartbeatInterval: opts.Config.Server.SSEHeartbeatInterval(),
 		Redactor:          redactor.Redactor(),
@@ -247,4 +270,36 @@ func initBotServices(dataDir string, pair *dal.DBPair, b *domainBundle) error {
 	b.inboxSvc = inboxSvc
 	b.askWaiters = botsvc.NewAskWaiterRegistry()
 	return nil
+}
+
+func buildObservabilityService(dataDir string, pair *dal.DBPair, redactor *SecretRedactorAdapter) *harnesssvc.ObservabilityService {
+	var scoresClient *tracer.LangfuseScoresClient
+	baseURL := os.Getenv("LANGFUSE_BASE_URL")
+	pubKey := os.Getenv("LANGFUSE_PUBLIC_KEY")
+	secKey := os.Getenv("LANGFUSE_SECRET_KEY")
+	if baseURL != "" && pubKey != "" && secKey != "" {
+		if c, err := tracer.NewLangfuseScoresClient(tracer.LangfuseScoresConfig{
+			BaseURL:   baseURL,
+			PublicKey: pubKey,
+			SecretKey: secKey,
+			Redactor:  redactor.Redactor(),
+		}); err == nil {
+			scoresClient = c
+		}
+	}
+	var extraSecrets []string
+	if pubKey != "" {
+		extraSecrets = append(extraSecrets, pubKey)
+	}
+	if secKey != "" {
+		extraSecrets = append(extraSecrets, secKey)
+	}
+	return harnesssvc.NewObservabilityService(harnesssvc.ObservabilityOptions{
+		DB:               pair,
+		DataDir:          dataDir,
+		Health:           tracer.ProcessExportHealth(),
+		ScoresClient:     scoresClient,
+		Redactor:         redactor.Redactor(),
+		ExtraSecretTerms: extraSecrets,
+	})
 }

@@ -4,6 +4,7 @@ package ello.public.harness;
 
 import "api/api.proto";
 import "google/api/annotations.proto";
+import "google/protobuf/struct.proto";
 
 option go_package = "public/harness";
 
@@ -166,6 +167,90 @@ message AgyQuotaSnapshotView {
   optional int32 most_constrained_percent = 6;
 }
 
+// ListSkillsRequest queries dynamically discovered skills across configured roots.
+message ListSkillsRequest {
+  string harness_id = 1 [(api.query) = "harness_id"];
+  string source = 2 [(api.query) = "source"];
+  string project_root = 3 [(api.query) = "project_root"];
+  string bot_root = 4 [(api.query) = "bot_root"];
+  string q = 5 [(api.query) = "q"];
+}
+
+// SkillDescriptorView describes a single discovered skill and its slash mirror.
+message SkillDescriptorView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string name = 2 [(api.go_tag) = 'json:"name"'];
+  string description = 3 [(api.go_tag) = 'json:"description"'];
+  string summary = 4 [(api.go_tag) = 'json:"summary"'];
+  string source = 5 [(api.go_tag) = 'json:"source"'];
+  string slash_command = 6 [(api.go_tag) = 'json:"slash_command"'];
+  string path = 7 [(api.go_tag) = 'json:"path"'];
+  bool model_invocable = 8 [(api.go_tag) = 'json:"model_invocable"'];
+  repeated string harness_ids = 9 [(api.go_tag) = 'json:"harness_ids"'];
+}
+
+// SkillScanProblemView records a non-fatal SKILL.md validation or I/O diagnostic.
+message SkillScanProblemView {
+  string path = 1 [(api.go_tag) = 'json:"path"'];
+  string source = 2 [(api.go_tag) = 'json:"source"'];
+  string message = 3 [(api.go_tag) = 'json:"message"'];
+}
+
+// SkillListResponse wraps discovered skills, scan problems, and scanned roots.
+message SkillListResponse {
+  repeated SkillDescriptorView items = 1 [(api.go_tag) = 'json:"items"'];
+  repeated SkillScanProblemView problems = 2 [(api.go_tag) = 'json:"problems"'];
+  repeated string roots_scanned = 3 [(api.go_tag) = 'json:"roots_scanned"'];
+}
+
+// GetObservabilityStatusRequest queries tracing exporter state and export health.
+message GetObservabilityStatusRequest {}
+
+// ExportHealthView reports process-level span export counters and sanitized errors.
+message ExportHealthView {
+  int64 exported_spans = 1 [(api.go_tag) = 'json:"exported_spans"'];
+  int64 failed_exports = 2 [(api.go_tag) = 'json:"failed_exports"'];
+  int64 dropped_spans = 3 [(api.go_tag) = 'json:"dropped_spans"'];
+  optional string last_error = 4;
+  optional string last_export_at = 5;
+  optional string last_error_at = 6;
+}
+
+// ObservabilityStatusResponse returns sanitized exporter configuration and health.
+message ObservabilityStatusResponse {
+  string exporter = 1 [(api.go_tag) = 'json:"exporter"'];
+  string content_policy = 2 [(api.go_tag) = 'json:"content_policy"'];
+  bool langfuse_configured = 3 [(api.go_tag) = 'json:"langfuse_configured"'];
+  optional string langfuse_base_url = 4;
+  optional string trace_url_template = 5;
+  ExportHealthView export_health = 6 [(api.go_tag) = 'json:"export_health"'];
+}
+
+// CreateRunScoreRequest records a local run score audit entry and forwards to Langfuse.
+message CreateRunScoreRequest {
+  string run_id = 1 [(api.path) = "run_id"];
+  google.protobuf.Value value = 2 [(api.body) = "value"];
+  optional string name = 3 [(api.body) = "name"];
+  optional string data_type = 4 [(api.body) = "data_type"];
+  optional string source = 5 [(api.body) = "source"];
+  optional string trace_id = 6 [(api.body) = "trace_id"];
+  optional string observation_id = 7 [(api.body) = "observation_id"];
+  optional string comment = 8 [(api.body) = "comment"];
+  google.protobuf.Struct metadata = 9 [(api.body) = "metadata"];
+}
+
+// RunScoreResponse reports local persistence and Langfuse forwarding results.
+message RunScoreResponse {
+  string score_id = 1 [(api.go_tag) = 'json:"score_id"'];
+  string run_id = 2 [(api.go_tag) = 'json:"run_id"'];
+  string trace_id = 3 [(api.go_tag) = 'json:"trace_id"'];
+  string name = 4 [(api.go_tag) = 'json:"name"'];
+  string data_type = 5 [(api.go_tag) = 'json:"data_type"'];
+  bool recorded_locally = 6 [(api.go_tag) = 'json:"recorded_locally"'];
+  bool langfuse_forwarded = 7 [(api.go_tag) = 'json:"langfuse_forwarded"'];
+  optional string langfuse_error = 8;
+}
+
 // HarnessService exposes the 9 public Harness control-plane routes (HTTP-076..084).
 service HarnessService {
   rpc ListHarnesses(ListHarnessesRequest) returns (HarnessListResponse) {
@@ -232,6 +317,28 @@ service HarnessService {
     option (api.post) = "/v1/harnesses/agy/quota/refresh";
     option (google.api.http) = {
       post: "/v1/harnesses/agy/quota/refresh"
+    };
+  }
+
+  rpc ListSkills(ListSkillsRequest) returns (SkillListResponse) {
+    option (api.get) = "/v1/skills";
+    option (google.api.http) = {
+      get: "/v1/skills"
+    };
+  }
+
+  rpc GetObservabilityStatus(GetObservabilityStatusRequest) returns (ObservabilityStatusResponse) {
+    option (api.get) = "/v1/observability/status";
+    option (google.api.http) = {
+      get: "/v1/observability/status"
+    };
+  }
+
+  rpc CreateRunScore(CreateRunScoreRequest) returns (RunScoreResponse) {
+    option (api.post) = "/v1/runs/:run_id/score";
+    option (google.api.http) = {
+      post: "/v1/runs/{run_id}/score"
+      body: "*"
     };
   }
 }

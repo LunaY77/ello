@@ -16,15 +16,40 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// Handler wires the public Harness routes to biz/service/harness.Registry via
+// HandlerOption injects optional sibling services onto Handler.
+type HandlerOption func(*Handler)
+
+// WithSkillService injects SkillService for GET /v1/skills.
+func WithSkillService(svc *harnesssvc.SkillService) HandlerOption {
+	return func(h *Handler) {
+		h.skills = svc
+	}
+}
+
+// WithObservabilityService injects ObservabilityService for observability routes.
+func WithObservabilityService(svc *harnesssvc.ObservabilityService) HandlerOption {
+	return func(h *Handler) {
+		h.observability = svc
+	}
+}
+
+// Handler wires the public Harness, Skills, and Observability routes via
 // explicit constructor injection.
 type Handler struct {
-	registry *harnesssvc.Registry
+	registry      *harnesssvc.Registry
+	skills        *harnesssvc.SkillService
+	observability *harnesssvc.ObservabilityService
 }
 
 // NewHandler constructs a thin Harness HTTP handler.
-func NewHandler(registry *harnesssvc.Registry) *Handler {
-	return &Handler{registry: registry}
+func NewHandler(registry *harnesssvc.Registry, opts ...HandlerOption) *Handler {
+	h := &Handler{registry: registry}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(h)
+		}
+	}
+	return h
 }
 
 // ListHarnesses handles GET /v1/harnesses.

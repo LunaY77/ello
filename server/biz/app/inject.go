@@ -50,6 +50,8 @@ type App struct {
 	Workbench        *wsrt.WorkbenchService
 	Sessions         *sessionsvc.Service
 	Harnesses        *harnesssvc.Registry
+	Skills           *harnesssvc.SkillService
+	Observability    *harnesssvc.ObservabilityService
 	RecoveryReport   sessionsvc.StartupRecoveryReport
 	Drain            *DrainState
 
@@ -144,6 +146,8 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	shutdownTracer, err := tracer.Init(tracer.Config{
 		ServiceName:  opts.Config.Telemetry.ServiceName,
 		OTLPEndpoint: opts.Config.Telemetry.OTLPEndpoint,
+		Health:       tracer.ProcessExportHealth(),
+		Redactor:     redactor.Redactor(),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("init otel tracer: %w", err)
@@ -241,6 +245,8 @@ func wireSubsystems(
 		Workbench:        domains.workbenchSvc,
 		Sessions:         domains.sessionSvc,
 		Harnesses:        domains.harnessRegistry,
+		Skills:           domains.skillSvc,
+		Observability:    domains.observabilitySvc,
 		RecoveryReport:   domains.recoveryReport,
 		Drain:            drain,
 		version:          version,

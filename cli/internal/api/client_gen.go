@@ -658,6 +658,19 @@ type CreatePairingCodeRequest struct {
 	TransportHint string `json:"transport_hint,omitempty"`
 }
 
+// CreateRunScoreRequest is an IDL-generated DTO for the Ello CLI.
+type CreateRunScoreRequest struct {
+	RunId         string         `json:"-"`
+	Value         any            `json:"value,omitempty"`
+	Name          string         `json:"name,omitempty"`
+	DataType      string         `json:"data_type,omitempty"`
+	Source        string         `json:"source,omitempty"`
+	TraceId       string         `json:"trace_id,omitempty"`
+	ObservationId string         `json:"observation_id,omitempty"`
+	Comment       string         `json:"comment,omitempty"`
+	Metadata      map[string]any `json:"metadata,omitempty"`
+}
+
 // CreateSessionRequest is an IDL-generated DTO for the Ello CLI.
 type CreateSessionRequest struct {
 	IdempotencyKey         string `json:"-"`
@@ -929,6 +942,16 @@ type ErrorResponse struct {
 	Error *ErrorDetail `json:"error,omitempty"`
 }
 
+// ExportHealthView is an IDL-generated DTO for the Ello CLI.
+type ExportHealthView struct {
+	ExportedSpans int64  `json:"exported_spans,omitempty"`
+	FailedExports int64  `json:"failed_exports,omitempty"`
+	DroppedSpans  int64  `json:"dropped_spans,omitempty"`
+	LastError     string `json:"last_error,omitempty"`
+	LastExportAt  string `json:"last_export_at,omitempty"`
+	LastErrorAt   string `json:"last_error_at,omitempty"`
+}
+
 // FileContentResponse is an IDL-generated DTO for the Ello CLI.
 type FileContentResponse struct {
 	Path      string `json:"path,omitempty"`
@@ -1041,6 +1064,10 @@ type GetHealthRequest struct {
 // GetInboxItemRequest is an IDL-generated DTO for the Ello CLI.
 type GetInboxItemRequest struct {
 	ItemId string `json:"-"`
+}
+
+// GetObservabilityStatusRequest is an IDL-generated DTO for the Ello CLI.
+type GetObservabilityStatusRequest struct {
 }
 
 // GetProjectMemoryTopicRequest is an IDL-generated DTO for the Ello CLI.
@@ -2133,6 +2160,15 @@ type ListSessionsRequest struct {
 	Limit            int32  `json:"-"`
 }
 
+// ListSkillsRequest is an IDL-generated DTO for the Ello CLI.
+type ListSkillsRequest struct {
+	HarnessId   string `json:"-"`
+	Source      string `json:"-"`
+	ProjectRoot string `json:"-"`
+	BotRoot     string `json:"-"`
+	Q           string `json:"-"`
+}
+
 // ListTerminalsRequest is an IDL-generated DTO for the Ello CLI.
 type ListTerminalsRequest struct {
 	Wid           string `json:"-"`
@@ -2375,6 +2411,16 @@ type NestedRepoInfo struct {
 	GitProvider   string `json:"git_provider,omitempty"`
 	IsDirty       bool   `json:"is_dirty,omitempty"`
 	IsWorktree    bool   `json:"is_worktree,omitempty"`
+}
+
+// ObservabilityStatusResponse is an IDL-generated DTO for the Ello CLI.
+type ObservabilityStatusResponse struct {
+	Exporter           string            `json:"exporter,omitempty"`
+	ContentPolicy      string            `json:"content_policy,omitempty"`
+	LangfuseConfigured bool              `json:"langfuse_configured,omitempty"`
+	LangfuseBaseUrl    string            `json:"langfuse_base_url,omitempty"`
+	TraceUrlTemplate   string            `json:"trace_url_template,omitempty"`
+	ExportHealth       *ExportHealthView `json:"export_health,omitempty"`
 }
 
 // PageMeta is an IDL-generated DTO for the Ello CLI.
@@ -2835,6 +2881,18 @@ type RewindSessionView struct {
 	HarnessContextResetRequired bool             `json:"harness_context_reset_required,omitempty"`
 }
 
+// RunScoreResponse is an IDL-generated DTO for the Ello CLI.
+type RunScoreResponse struct {
+	ScoreId           string `json:"score_id,omitempty"`
+	RunId             string `json:"run_id,omitempty"`
+	TraceId           string `json:"trace_id,omitempty"`
+	Name              string `json:"name,omitempty"`
+	DataType          string `json:"data_type,omitempty"`
+	RecordedLocally   bool   `json:"recorded_locally,omitempty"`
+	LangfuseForwarded bool   `json:"langfuse_forwarded,omitempty"`
+	LangfuseError     string `json:"langfuse_error,omitempty"`
+}
+
 // SearchMatchItemView is an IDL-generated DTO for the Ello CLI.
 type SearchMatchItemView struct {
 	Path       string               `json:"path,omitempty"`
@@ -3058,6 +3116,33 @@ type SignalTerminalRequest struct {
 type SignalTerminalResponse struct {
 	Signal   string                `json:"signal,omitempty"`
 	Terminal *TerminalSnapshotView `json:"terminal,omitempty"`
+}
+
+// SkillDescriptorView is an IDL-generated DTO for the Ello CLI.
+type SkillDescriptorView struct {
+	Id             string   `json:"id,omitempty"`
+	Name           string   `json:"name,omitempty"`
+	Description    string   `json:"description,omitempty"`
+	Summary        string   `json:"summary,omitempty"`
+	Source         string   `json:"source,omitempty"`
+	SlashCommand   string   `json:"slash_command,omitempty"`
+	Path           string   `json:"path,omitempty"`
+	ModelInvocable bool     `json:"model_invocable,omitempty"`
+	HarnessIds     []string `json:"harness_ids,omitempty"`
+}
+
+// SkillListResponse is an IDL-generated DTO for the Ello CLI.
+type SkillListResponse struct {
+	Items        []SkillDescriptorView  `json:"items,omitempty"`
+	Problems     []SkillScanProblemView `json:"problems,omitempty"`
+	RootsScanned []string               `json:"roots_scanned,omitempty"`
+}
+
+// SkillScanProblemView is an IDL-generated DTO for the Ello CLI.
+type SkillScanProblemView struct {
+	Path    string `json:"path,omitempty"`
+	Source  string `json:"source,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 // SkippedModifiedTopic is an IDL-generated DTO for the Ello CLI.
@@ -3974,6 +4059,30 @@ func (c *Client) CreateProjectWorktree(ctx context.Context, req *WorktreeCreateR
 	return &resp, nil
 }
 
+// CreateRunScore calls POST /v1/runs/:run_id/score.
+func (c *Client) CreateRunScore(ctx context.Context, req *CreateRunScoreRequest) (*RunScoreResponse, error) {
+	routePath := "/v1/runs/:run_id/score"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("CreateRunScore: request with required path parameters is nil")
+	}
+	encodedRunId, err := encodePathParam("run_id", req.RunId)
+	if err != nil {
+		return nil, fmt.Errorf("CreateRunScore: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":run_id", encodedRunId)
+	routePath = strings.ReplaceAll(routePath, "{run_id}", encodedRunId)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp RunScoreResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("CreateRunScore: %w", err)
+	}
+	return &resp, nil
+}
+
 // CreateSession calls POST /v1/sessions.
 func (c *Client) CreateSession(ctx context.Context, req *CreateSessionRequest) (*SessionView, error) {
 	routePath := "/v1/sessions"
@@ -4738,6 +4847,18 @@ func (c *Client) GetInboxItem(ctx context.Context, req *GetInboxItemRequest) (*I
 	var resp InboxItemView
 	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("GetInboxItem: %w", err)
+	}
+	return &resp, nil
+}
+
+// GetObservabilityStatus calls GET /v1/observability/status.
+func (c *Client) GetObservabilityStatus(ctx context.Context, req *GetObservabilityStatusRequest) (*ObservabilityStatusResponse, error) {
+	routePath := "/v1/observability/status"
+	var query url.Values
+	var body any
+	var resp ObservabilityStatusResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GetObservabilityStatus: %w", err)
 	}
 	return &resp, nil
 }
@@ -6256,6 +6377,36 @@ func (c *Client) ListSessions(ctx context.Context, req *ListSessionsRequest) (*S
 	var resp SessionListResponse
 	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("ListSessions: %w", err)
+	}
+	return &resp, nil
+}
+
+// ListSkills calls GET /v1/skills.
+func (c *Client) ListSkills(ctx context.Context, req *ListSkillsRequest) (*SkillListResponse, error) {
+	routePath := "/v1/skills"
+	var query url.Values
+	if req != nil {
+		query = make(url.Values)
+		if req.HarnessId != "" {
+			query.Set("harness_id", req.HarnessId)
+		}
+		if req.Source != "" {
+			query.Set("source", req.Source)
+		}
+		if req.ProjectRoot != "" {
+			query.Set("project_root", req.ProjectRoot)
+		}
+		if req.BotRoot != "" {
+			query.Set("bot_root", req.BotRoot)
+		}
+		if req.Q != "" {
+			query.Set("q", req.Q)
+		}
+	}
+	var body any
+	var resp SkillListResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("ListSkills: %w", err)
 	}
 	return &resp, nil
 }
