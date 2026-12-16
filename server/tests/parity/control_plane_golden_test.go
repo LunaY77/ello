@@ -293,15 +293,22 @@ func TestGoldenPairingEd25519DevicesAndRoleIsolation(t *testing.T) {
 	assertWSCloseCode(t, srv.Addr, "/v1/ws", "", constants.WSCloseDeviceRevoked, "unauthenticated /v1/ws")
 	assertWSCloseCode(t, srv.Addr, "/v1/hosts/bridge", "bad-token", constants.WSCloseDeviceRevoked, "invalid token /v1/hosts/bridge")
 
-	// execution_node Bearer MUST still connect and echo on /v1/hosts/bridge.
+	// execution_node Bearer MUST still connect and exchange HostBridge protocol frames on /v1/hosts/bridge.
 	nodeWS := dialAuthenticatedWS(t, srv.Addr, "/v1/hosts/bridge", nodeDev.GetDeviceToken())
 	defer func() { _ = nodeWS.Close() }()
-	if err := nodeWS.WriteMessage(websocket.TextMessage, []byte("node-bridge-ok")); err != nil {
+	if err := nodeWS.WriteMessage(websocket.TextMessage, []byte(`{"type":"ping"}`)); err != nil {
 		t.Fatalf("nodeWS write: %v", err)
 	}
 	_ = nodeWS.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, got, err := nodeWS.ReadMessage(); err != nil || string(got) != "node-bridge-ok" {
-		t.Fatalf("nodeWS echo = (%q, %v), want node-bridge-ok", string(got), err)
+	_, got, err := nodeWS.ReadMessage()
+	if err != nil {
+		t.Fatalf("nodeWS pong read error: %v", err)
+	}
+	var pongFrame struct {
+		Type string `json:"type"`
+	}
+	if uErr := json.Unmarshal(got, &pongFrame); uErr != nil || pongFrame.Type != "pong" {
+		t.Fatalf("nodeWS frame = %q (err=%v), want {\"type\":\"pong\"}", string(got), uErr)
 	}
 }
 

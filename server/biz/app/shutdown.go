@@ -97,7 +97,7 @@ func makeTrackedWSAuth(
 func (a *App) Shutdown(ctx context.Context) error {
 	a.Drain.SetDraining(true)
 	var err error
-	if a.started.Load() {
+	if a.started.CompareAndSwap(true, false) {
 		err = a.Hertz.Shutdown(ctx)
 		if a.InternalHertz != nil {
 			if iErr := a.InternalHertz.Shutdown(ctx); iErr != nil && err == nil {
@@ -158,6 +158,9 @@ func (b *domainBundle) closeRealtime(ctx context.Context) {
 	if b.ptyWSGateway != nil {
 		_ = b.ptyWSGateway.Shutdown(ctx)
 	}
+	if b.hostBridge != nil {
+		_ = b.hostBridge.Close(ctx)
+	}
 }
 
 func (b *domainBundle) closeAll(ctx context.Context) {
@@ -165,6 +168,18 @@ func (b *domainBundle) closeAll(ctx context.Context) {
 		return
 	}
 	b.closeRealtime(ctx)
+	if b.workflowEngine != nil {
+		b.workflowEngine.Close()
+	}
+	if b.mailboxSvc != nil {
+		b.mailboxSvc.Close()
+	}
+	if b.connectorMgr != nil {
+		_ = b.connectorMgr.Close(ctx)
+	}
+	if b.headlessPool != nil {
+		_ = b.headlessPool.Close(ctx)
+	}
 	if b.workbenchSvc != nil && b.workbenchSvc.LeaseManager() != nil {
 		_ = b.workbenchSvc.LeaseManager().ReclaimAll(ctx, "server_shutdown")
 	}

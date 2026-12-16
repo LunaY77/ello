@@ -37,12 +37,15 @@ func TestParityManifestM1AVerifiedAndAllTestRefsExist(t *testing.T) {
 	}
 
 	fileCache := make(map[string]string)
+	total := 0
+	verified := 0
 	m1aTotal := 0
 	m1aVerified := 0
 	m1bTotal := 0
 	m1bVerified := 0
 
 	for _, item := range doc.Items {
+		total++
 		switch item.Wave {
 		case "M1-A":
 			m1aTotal++
@@ -60,8 +63,10 @@ func TestParityManifestM1AVerifiedAndAllTestRefsExist(t *testing.T) {
 			m1bVerified++
 		}
 		if item.Status != "parity-verified" {
+			t.Errorf("item %s (%s) has status %q, want parity-verified", item.ID, item.Wave, item.Status)
 			continue
 		}
+		verified++
 		if len(item.TestRefs) == 0 {
 			t.Errorf("parity-verified item %s has empty test_refs", item.ID)
 			continue
@@ -90,6 +95,9 @@ func TestParityManifestM1AVerifiedAndAllTestRefsExist(t *testing.T) {
 		}
 	}
 
+	if total != 515 || verified != 515 {
+		t.Fatalf("expected 515/515 items parity-verified (0 pending), got %d/%d", verified, total)
+	}
 	if m1aTotal != 87 || m1aVerified != 87 {
 		t.Fatalf("expected 87/87 M1-A items parity-verified, got %d/%d", m1aVerified, m1aTotal)
 	}

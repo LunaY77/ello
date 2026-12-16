@@ -674,3 +674,97 @@ func TestPTYWSRealManagedTerminalAndPongTimeout(t *testing.T) {
 		t.Fatalf("expected 0 active connections after disconnect/timeout, got gw=%d gw2=%d", gw.ActiveConnections(), gw2.ActiveConnections())
 	}
 }
+
+// TestPTYWSRapidExitAlwaysDeliversExitFrame verifies that both an already-exited
+// managed terminal and a rapidly exiting live terminal always flush output and
+// the JSON exit frame before closing the WebSocket connection.
+func TestPTYWSRapidExitAlwaysDeliversExitFrame(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	termSvc := workspacert.NewTerminalService(workspacert.TerminalServiceConfig{})
+	defer func() { _ = termSvc.Close() }()
+
+	sh, args := "/bin/sh", []string{"-c", "echo FAST_EXIT_OK; exit 0"}
+	if runtime.GOOS == "windows" {
+		sh, args = "cmd.exe", []string{"/d", "/c", "echo FAST_EXIT_OK & exit 0"}
+	}
+	snap, err := termSvc.CreateTerminal(ctx, workspacert.CreateTerminalInput{
+		WorktreeID:   "wt_fast_exit",
+		WorktreePath: root,
+		Shell:        sh,
+		Args:         args,
+		Cols:         80,
+		Rows:         24,
+	})
+	if err != nil {
+		t.Fatalf("CreateTerminal: %v", err)
+	}
+	managed, err := termSvc.GetManagedTerminal(snap.ID)
+	if err != nil {
+		t.Fatalf("GetManagedTerminal: %v", err)
+	}
+	// Wait until the process has fully exited so we also exercise the immediate
+	// post-exit Subscribe + replay_done + exit + graceful close path.
+	waitDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(waitDeadline) {
+		if _, exited := managed.ExitCode(); exited {
+			break
+		}
+		runtime.Gosched()
+	}
+
+	addr, gw, _, cleanup := startPTYWSServer(t, realtime.PTYWSGatewayConfig{
+		LookupSession: func(tid string) (realtime.PTYSessionHandle, error) {
+			return termSvc.GetManagedTerminal(tid)
+		},
+	})
+	defer cleanup()
+
+	c, resp, err := websocket.DefaultDialer.Dial(fmt.Sprintf("ws://%s/v1/terminals/%s/ws", addr, snap.ID), nil)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		t.Fatalf("dial post-exit PTY ws: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+
+	var out strings.Builder
+	sawReplayDone := false
+	sawExit := false
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && !sawExit {
+		_ = c.SetReadDeadline(deadline)
+		mt, data, rErr := c.ReadMessage()
+		if rErr != nil {
+			break
+		}
+		if mt == websocket.BinaryMessage {
+			out.Write(data)
+			continue
+		}
+		var frame struct {
+			Type string `json:"type"`
+			Code int    `json:"code"`
+		}
+		if json.Unmarshal(data, &frame) == nil {
+			switch frame.Type {
+			case "replay_done":
+				sawReplayDone = true
+			case "exit":
+				sawExit = true
+			}
+		}
+	}
+	if !sawReplayDone || !sawExit || !strings.Contains(out.String(), "FAST_EXIT_OK") {
+		t.Fatalf("post-exit PTY WS stream incomplete: replayDone=%v exit=%v output=%q", sawReplayDone, sawExit, out.String())
+	}
+	_ = c.Close()
+	waitEnd := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitEnd) && gw.ActiveConnections() > 0 {
+		runtime.Gosched()
+	}
+	if gw.ActiveConnections() != 0 {
+		t.Fatalf("expected 0 active connections after post-exit close, got %d", gw.ActiveConnections())
+	}
+}

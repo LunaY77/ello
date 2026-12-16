@@ -44,6 +44,7 @@ type Options struct {
 	DataDir               string
 	IdentityPath          string
 	TokenPath             string
+	ConnectorKeyPath      string
 	TokenOverride         string
 	InternalAddr          string
 	ServerName            string

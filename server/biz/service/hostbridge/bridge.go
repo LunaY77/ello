@@ -252,6 +252,17 @@ func (b *Bridge) ServeConnection(ctx context.Context, peer PeerConn, reader Fram
 	}
 }
 
+// HasDeviceConnections reports whether deviceID currently owns any active
+// HostBridge WebSocket connection.
+func (b *Bridge) HasDeviceConnections(deviceID string) bool {
+	if deviceID == "" {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.connsByDevice[deviceID]) > 0
+}
+
 // KickDevice immediately disconnects all active HostBridge connections belonging
 // to deviceID with closeCode (typically 4401), failing their in-flight execs.
 func (b *Bridge) KickDevice(deviceID string, closeCode int, reason string) int {

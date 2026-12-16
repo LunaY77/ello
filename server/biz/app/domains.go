@@ -15,8 +15,12 @@ import (
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	sessionhandler "github.com/LunaY77/ello/server/biz/handler/session"
 	"github.com/LunaY77/ello/server/biz/mw"
+	autosvc "github.com/LunaY77/ello/server/biz/service/automation"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	connsvc "github.com/LunaY77/ello/server/biz/service/connector"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
+	hbsvc "github.com/LunaY77/ello/server/biz/service/hostbridge"
+	orchsvc "github.com/LunaY77/ello/server/biz/service/orchestrate"
 	"github.com/LunaY77/ello/server/biz/service/permission"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
@@ -49,6 +53,16 @@ type domainBundle struct {
 	harnessRegistry  *harnesssvc.Registry
 	sessionSvc       *sessionsvc.Service
 	sessionHandler   *sessionhandler.Handler
+	hostBridge       *hbsvc.Bridge
+	swarmSvc         *orchsvc.SwarmService
+	mailboxSvc       *orchsvc.MailboxService
+	workflowEngine   *orchsvc.WorkflowEngine
+	headlessPool     *autosvc.HeadlessBrowserPool
+	browserSvc       *autosvc.BrowserService
+	computerSvc      *autosvc.ComputerService
+	connectorMgr     *connsvc.Manager
+	connectorOutbox  *connsvc.Outbox
+	githubSvc        *connsvc.GitHubService
 	ptyWSGateway     *realtime.PTYWSGateway
 	runTokens        *RunTokenStore
 	internalHertz    *server.Hertz
@@ -65,6 +79,7 @@ func assembleDomains(
 	dataDir string,
 	pair *dal.DBPair,
 	hub *realtime.Hub,
+	drain *DrainState,
 	redactor *SecretRedactorAdapter,
 	idemStore mw.IdempotencyStore,
 	errWriter io.Writer,
@@ -88,7 +103,11 @@ func assembleDomains(
 		b.closeAll(context.WithoutCancel(ctx))
 		return nil, err
 	}
-	b.internalHertz = buildInternalBridgeServer(opts, b, redactor, idemStore, errWriter)
+	if err := initExtendedDomains(ctx, opts, dataDir, pair, hub, drain, redactor, b); err != nil {
+		b.closeAll(context.WithoutCancel(ctx))
+		return nil, err
+	}
+	b.internalHertz = buildInternalBridgeServer(opts, b, drain, redactor, idemStore, errWriter)
 	return b, nil
 }
 

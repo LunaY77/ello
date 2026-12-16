@@ -121,6 +121,7 @@ func isLoopbackBindHost(host string) bool {
 func buildInternalBridgeServer(
 	opts Options,
 	b *domainBundle,
+	drain *DrainState,
 	redactor *SecretRedactorAdapter,
 	idemStore mw.IdempotencyStore,
 	errWriter io.Writer,
@@ -162,9 +163,11 @@ func buildInternalBridgeServer(
 		mw.NetworkBoundary(loopbackOnly),
 		mw.BodyLimit(mw.BodyLimitConfig{DefaultMaxBytes: maxBody}),
 	)
-	agentbridgerouter.RegisterProtected(ih, bh, agentbridgerouter.MiddlewareConfig{
+	bridgeMWCfg := agentbridgerouter.MiddlewareConfig{
 		RunTokens:   b.runTokens,
 		Idempotency: idemStore,
-	})
+	}
+	agentbridgerouter.RegisterProtected(ih, bh, bridgeMWCfg)
+	mountExtendedInternalRouters(ih, b, drain, redactor, agentbridgerouter.AuthMiddleware(bridgeMWCfg))
 	return ih
 }

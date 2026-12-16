@@ -16,16 +16,23 @@ import (
 	"github.com/LunaY77/ello/server/pkg/pty"
 )
 
+const (
+	ptyWSCloseDrainTimeout   = 40 * time.Millisecond
+	ptyWSCloseDrainMaxFrames = 8
+	ptyWSCloseDrainReadLimit = 64 * 1024
+)
+
 type ptyWSConn struct {
 	connID   string
 	deviceID string
 	conn     *websocket.Conn
 	hubEntry *wsEntry
 
-	writeMu   sync.Mutex
-	closeOnce sync.Once
-	closed    atomic.Bool
-	cancel    context.CancelFunc
+	writeMu        sync.Mutex
+	closeFrameSent bool
+	closeOnce      sync.Once
+	closed         atomic.Bool
+	cancel         context.CancelFunc
 }
 
 func (c *ptyWSConn) sendBinary(data []byte, timeout time.Duration) error {
@@ -66,6 +73,40 @@ func (c *ptyWSConn) sendPing(timeout time.Duration) error {
 	return c.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(timeout))
 }
 
+func (c *ptyWSConn) sendCloseFrame(code int, reason string) {
+	c.closed.Store(true)
+	c.writeMu.Lock()
+	if !c.closeFrameSent {
+		c.closeFrameSent = true
+		msg := websocket.FormatCloseMessage(code, reason)
+		_ = c.conn.WriteControl(websocket.CloseMessage, msg, time.Now().Add(time.Second))
+		if cw, ok := c.conn.NetConn().(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+	}
+	c.writeMu.Unlock()
+}
+
+// gracefulCloseAfterExit writes a WebSocket Close control frame and briefly
+// drains inbound peer frames per RFC 6455 before closing the underlying socket
+// so unread bytes never trigger a TCP RST that drops the exit frame on Windows.
+// Must only be called when no other goroutine is reading from c.conn.
+func (c *ptyWSConn) gracefulCloseAfterExit(code int, reason string) {
+	c.sendCloseFrame(code, reason)
+	c.drainPeerClose()
+	c.closeWithCode(code, reason)
+}
+
+func (c *ptyWSConn) drainPeerClose() {
+	c.conn.SetReadLimit(ptyWSCloseDrainReadLimit)
+	_ = c.conn.SetReadDeadline(time.Now().Add(ptyWSCloseDrainTimeout))
+	for range ptyWSCloseDrainMaxFrames {
+		if _, _, err := c.conn.ReadMessage(); err != nil {
+			return
+		}
+	}
+}
+
 func (c *ptyWSConn) closeWithCode(code int, reason string) {
 	c.closeOnce.Do(func() {
 		c.closed.Store(true)
@@ -73,8 +114,11 @@ func (c *ptyWSConn) closeWithCode(code int, reason string) {
 			c.cancel()
 		}
 		c.writeMu.Lock()
-		msg := websocket.FormatCloseMessage(code, reason)
-		_ = c.conn.WriteControl(websocket.CloseMessage, msg, time.Now().Add(time.Second))
+		if !c.closeFrameSent {
+			c.closeFrameSent = true
+			msg := websocket.FormatCloseMessage(code, reason)
+			_ = c.conn.WriteControl(websocket.CloseMessage, msg, time.Now().Add(time.Second))
+		}
 		_ = c.conn.Close()
 		c.writeMu.Unlock()
 	})
@@ -92,8 +136,9 @@ func (g *PTYWSGateway) streamTerminalSession(ctx context.Context, pc *ptyWSConn,
 	if err := g.sendReplayAndMeta(pc, sess, sub.Replay); err != nil {
 		return
 	}
-	if code, exited := sess.ExitCode(); exited {
-		_ = pc.sendJSON(ptyExitFrame{Type: "exit", Code: code}, g.writeTimeout)
+	if exitCode, exited := g.drainImmediateExit(pc, sub); exited {
+		_ = pc.sendJSON(ptyExitFrame{Type: "exit", Code: exitCode}, g.writeTimeout)
+		pc.gracefulCloseAfterExit(constants.WSCloseNormal, "")
 		return
 	}
 
@@ -103,6 +148,31 @@ func (g *PTYWSGateway) streamTerminalSession(ctx context.Context, pc *ptyWSConn,
 	}
 
 	g.runDuplexLoops(ctx, pc, sess, sub, initActive, initLabel)
+}
+
+// drainImmediateExit non-blockingly flushes any events already buffered on
+// sub.Events right after Subscribe. It only returns exited=true once an
+// authoritative Exited event (or closed channel) is observed, ensuring trailing
+// ConPTY output still draining on sub.Events is never skipped.
+func (g *PTYWSGateway) drainImmediateExit(pc *ptyWSConn, sub *pty.Subscription) (int, bool) {
+	for {
+		select {
+		case ev, ok := <-sub.Events:
+			if !ok {
+				return 0, true
+			}
+			if ev.Exited {
+				return ev.ExitCode, true
+			}
+			if len(ev.Output) > 0 {
+				if err := pc.sendBinary(ev.Output, g.writeTimeout); err != nil {
+					return 0, false
+				}
+			}
+		default:
+			return 0, false
+		}
+	}
 }
 
 func (g *PTYWSGateway) sendReplayAndMeta(pc *ptyWSConn, sess PTYSessionHandle, replay []byte) error {
@@ -139,18 +209,27 @@ func (g *PTYWSGateway) runDuplexLoops(
 		return pc.conn.SetReadDeadline(time.Now().Add(g.pingInterval + g.pongTimeout))
 	})
 
-	var loopWG sync.WaitGroup
+	var (
+		loopWG     sync.WaitGroup
+		exitSent   atomic.Bool
+		readClosed atomic.Bool
+	)
 	loopWG.Add(4)
 
 	gopool.CtxGo(loopCtx, func() {
 		defer loopWG.Done()
 		defer loopCancel()
-		g.pumpPTYToWS(loopCtx, pc, sub)
+		if g.pumpPTYToWS(loopCtx, pc, sess, sub) {
+			exitSent.Store(true)
+			pc.sendCloseFrame(constants.WSCloseNormal, "")
+		}
 	})
 	gopool.CtxGo(loopCtx, func() {
 		defer loopWG.Done()
 		defer loopCancel()
-		g.pumpWSToPTY(loopCtx, pc, sess)
+		if g.pumpWSToPTY(loopCtx, pc, sess) {
+			readClosed.Store(true)
+		}
 	})
 	gopool.CtxGo(loopCtx, func() {
 		defer loopWG.Done()
@@ -162,42 +241,83 @@ func (g *PTYWSGateway) runDuplexLoops(
 	})
 
 	<-loopCtx.Done()
+	if exitSent.Load() {
+		// Give the peer a brief bounded window to read the queued exit + Close
+		// frames and complete the RFC 6455 close handshake before closing the TCP
+		// socket, preventing Windows loopback RST from discarding the exit frame.
+		_ = pc.conn.SetReadDeadline(time.Now().Add(ptyWSCloseDrainTimeout))
+		loopWG.Wait()
+		if !readClosed.Load() {
+			pc.drainPeerClose()
+		}
+		pc.closeWithCode(constants.WSCloseNormal, "")
+		return
+	}
 	// Unblock ReadMessage immediately if another loop terminated first.
 	_ = pc.conn.SetReadDeadline(time.Now())
 	pc.closeWithCode(constants.WSCloseNormal, "")
 	loopWG.Wait()
 }
 
-func (g *PTYWSGateway) pumpPTYToWS(ctx context.Context, pc *ptyWSConn, sub *pty.Subscription) {
+func (g *PTYWSGateway) pumpPTYToWS(ctx context.Context, pc *ptyWSConn, sess PTYSessionHandle, sub *pty.Subscription) bool {
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return g.flushPendingExit(pc, sess, sub)
 		case ev, ok := <-sub.Events:
-			if !ok {
-				return
-			}
-			if ev.Exited {
-				_ = pc.sendJSON(ptyExitFrame{Type: "exit", Code: ev.ExitCode}, g.writeTimeout)
-				return
-			}
-			if len(ev.Output) > 0 {
-				if err := pc.sendBinary(ev.Output, g.writeTimeout); err != nil {
-					return
-				}
+			done, exited := g.handlePTYStreamEvent(pc, sess, ev, ok)
+			if done {
+				return exited
 			}
 		}
 	}
 }
 
-func (g *PTYWSGateway) pumpWSToPTY(ctx context.Context, pc *ptyWSConn, sess PTYSessionHandle) {
+func (g *PTYWSGateway) flushPendingExit(pc *ptyWSConn, sess PTYSessionHandle, sub *pty.Subscription) bool {
+	if pc.closed.Load() {
+		return false
+	}
+	for {
+		select {
+		case ev, ok := <-sub.Events:
+			done, exited := g.handlePTYStreamEvent(pc, sess, ev, ok)
+			if done {
+				return exited
+			}
+		default:
+			return false
+		}
+	}
+}
+
+func (g *PTYWSGateway) handlePTYStreamEvent(pc *ptyWSConn, sess PTYSessionHandle, ev pty.StreamEvent, ok bool) (done, exited bool) {
+	if !ok {
+		if code, hasExited := sess.ExitCode(); hasExited {
+			_ = pc.sendJSON(ptyExitFrame{Type: "exit", Code: code}, g.writeTimeout)
+			return true, true
+		}
+		return true, false
+	}
+	if ev.Exited {
+		_ = pc.sendJSON(ptyExitFrame{Type: "exit", Code: ev.ExitCode}, g.writeTimeout)
+		return true, true
+	}
+	if len(ev.Output) > 0 {
+		if err := pc.sendBinary(ev.Output, g.writeTimeout); err != nil {
+			return true, false
+		}
+	}
+	return false, false
+}
+
+func (g *PTYWSGateway) pumpWSToPTY(ctx context.Context, pc *ptyWSConn, sess PTYSessionHandle) bool {
 	for {
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 		msgType, payload, err := pc.conn.ReadMessage()
 		if err != nil {
-			return
+			return true
 		}
 		_ = pc.conn.SetReadDeadline(time.Now().Add(g.pingInterval + g.pongTimeout))
 		if msgType == websocket.BinaryMessage {

@@ -619,8 +619,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/browser.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/automation/handler_test.go::TestHertzAll15AutomationRoutesE2E",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-033",
@@ -634,8 +637,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/browser.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/automation/handler_test.go::TestHertzAll15AutomationRoutesE2E",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-034",
@@ -649,8 +655,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/browser.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/automation/handler_test.go::TestHertzAll15AutomationRoutesE2E",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-035",
@@ -664,8 +673,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/browser.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/automation/handler_test.go::TestHertzAll15AutomationRoutesE2E",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-036",
@@ -679,8 +691,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/browser.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/automation/handler_test.go::TestHertzAll15AutomationRoutesE2E",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-037",
@@ -694,8 +709,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/browser.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/automation/handler_test.go::TestHertzAll15AutomationRoutesE2E",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-038",
@@ -709,8 +727,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/browser.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/automation/handler_test.go::TestHertzAll15AutomationRoutesE2E",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-039",
@@ -724,8 +745,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/browser.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/automation/handler_test.go::TestHertzAll15AutomationRoutesE2E",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-040",
@@ -739,8 +763,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/browser.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/automation/handler_test.go::TestHertzAll15AutomationRoutesE2E",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-041",
@@ -754,8 +781,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/browser.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/automation/handler_test.go::TestHertzAll15AutomationRoutesE2E",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-042",
@@ -769,8 +799,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/browser.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/automation/handler_test.go::TestHertzAll15AutomationRoutesE2E",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-043",
@@ -784,8 +817,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/browser.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/automation/handler_test.go::TestHertzAll15AutomationRoutesE2E",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-044",
@@ -799,8 +835,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/browser.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/automation/handler_test.go::TestHertzAll15AutomationRoutesE2E",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-045",
@@ -814,8 +853,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/browser.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/automation/handler_test.go::TestHertzAll15AutomationRoutesE2E",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-046",
@@ -943,8 +985,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/connectors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/connector/handler_test.go::TestAll18PublicRoutesRBACStrictBindingAndWebhook",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-053",
@@ -958,8 +1003,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/connectors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/connector/handler_test.go::TestAll18PublicRoutesRBACStrictBindingAndWebhook",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-054",
@@ -973,8 +1021,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/connectors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/connector/handler_test.go::TestAll18PublicRoutesRBACStrictBindingAndWebhook",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-055",
@@ -988,8 +1039,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/connectors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/connector/handler_test.go::TestAll18PublicRoutesRBACStrictBindingAndWebhook",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-056",
@@ -1003,8 +1057,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/connectors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/connector/handler_test.go::TestAll18PublicRoutesRBACStrictBindingAndWebhook",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-057",
@@ -1018,8 +1075,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/connectors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/connector/handler_test.go::TestAll18PublicRoutesRBACStrictBindingAndWebhook",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-058",
@@ -1033,8 +1093,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/connectors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/connector/handler_test.go::TestAll18PublicRoutesRBACStrictBindingAndWebhook",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-059",
@@ -1048,8 +1111,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/connectors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/connector/handler_test.go::TestAll18PublicRoutesRBACStrictBindingAndWebhook",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-060",
@@ -1063,8 +1129,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/connectors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/connector/handler_test.go::TestAll18PublicRoutesRBACStrictBindingAndWebhook",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-061",
@@ -1078,8 +1147,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/connectors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/connector/handler_test.go::TestAll18PublicRoutesRBACStrictBindingAndWebhook",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-062",
@@ -1093,8 +1165,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/connectors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/connector/handler_test.go::TestAll18PublicRoutesRBACStrictBindingAndWebhook",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-063",
@@ -1108,8 +1183,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/connectors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/connector/handler_test.go::TestAll18PublicRoutesRBACStrictBindingAndWebhook",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-064",
@@ -1123,8 +1201,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/connectors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/connector/handler_test.go::TestAll18PublicRoutesRBACStrictBindingAndWebhook",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-065",
@@ -1138,8 +1219,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/connectors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/connector/handler_test.go::TestAll18PublicRoutesRBACStrictBindingAndWebhook",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-066",
@@ -1153,8 +1237,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/connectors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/connector/handler_test.go::TestAll18PublicRoutesRBACStrictBindingAndWebhook",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-067",
@@ -1168,8 +1255,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/connectors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/connector/handler_test.go::TestAll18PublicRoutesRBACStrictBindingAndWebhook",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-068",
@@ -1183,8 +1273,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/connectors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/connector/handler_test.go::TestAll18PublicRoutesRBACStrictBindingAndWebhook",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-069",
@@ -1198,8 +1291,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/connectors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/connector/handler_test.go::TestAll18PublicRoutesRBACStrictBindingAndWebhook",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-070",
@@ -1512,8 +1608,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/browser_ws.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/hostbridge/handler_test.go::TestHertzHostBridge_EndToEndNodeExecArtifactsAndRevocation",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithLiveElloNodeEndToEnd"
+      ]
     },
     {
       "id": "HTTP-087",
@@ -1793,8 +1892,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/observability.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/harness/skills_observability_test.go::TestObservabilityServiceStatusTraceResolutionAndScorePersistence",
+        "server/tests/parity/native_e2e_test.go::TestWiredAppNativeSkillsObservabilityAndCORS"
+      ]
     },
     {
       "id": "HTTP-102",
@@ -2205,8 +2307,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/observability.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/harness/skills_observability_test.go::TestObservabilityServiceStatusTraceResolutionAndScorePersistence",
+        "server/tests/parity/native_e2e_test.go::TestWiredAppNativeSkillsObservabilityAndCORS"
+      ]
     },
     {
       "id": "HTTP-124",
@@ -2735,8 +2840,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/skills.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/harness/skills_observability_test.go::TestSkillServicePrecedenceProblemsAndValidation",
+        "server/tests/parity/native_e2e_test.go::TestWiredAppNativeSkillsObservabilityAndCORS"
+      ]
     },
     {
       "id": "HTTP-153",
@@ -2750,8 +2858,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/swarm.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/orchestrate/handler_test.go::TestInternalSwarmMailAndPublicSwarmReadRoutes",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-154",
@@ -2765,8 +2876,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/swarm.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/orchestrate/handler_test.go::TestInternalSwarmMailAndPublicSwarmReadRoutes",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-155",
@@ -2875,8 +2989,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/workflows.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/orchestrate/handler_test.go::TestPublicWorkflowRoutesRBACStrictJSONNullClearAndOverlap",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-161",
@@ -2890,8 +3007,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/workflows.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/orchestrate/handler_test.go::TestPublicWorkflowRoutesRBACStrictJSONNullClearAndOverlap",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-162",
@@ -2905,8 +3025,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/workflows.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/orchestrate/handler_test.go::TestPublicWorkflowRoutesRBACStrictJSONNullClearAndOverlap",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-163",
@@ -2920,8 +3043,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/workflows.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/orchestrate/handler_test.go::TestPublicWorkflowRoutesRBACStrictJSONNullClearAndOverlap",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-164",
@@ -2935,8 +3061,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/workflows.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/orchestrate/handler_test.go::TestPublicWorkflowRoutesRBACStrictJSONNullClearAndOverlap",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-165",
@@ -2950,8 +3079,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/workflows.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/orchestrate/handler_test.go::TestPublicWorkflowRoutesRBACStrictJSONNullClearAndOverlap",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-166",
@@ -2965,8 +3097,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/workflows.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/orchestrate/handler_test.go::TestPublicWorkflowRoutesRBACStrictJSONNullClearAndOverlap",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-167",
@@ -2980,8 +3115,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/api/v1/workflows.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/orchestrate/handler_test.go::TestPublicWorkflowRoutesRBACStrictJSONNullClearAndOverlap",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "HTTP-168",
@@ -3617,8 +3755,11 @@
         "python/packages/ello/src/ello/api/internal/browser_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/automation/handler_test.go::TestHertzAll15AutomationRoutesE2E",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "INTERNAL-004",
@@ -3631,8 +3772,11 @@
         "python/packages/ello/src/ello/api/internal/github_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/connector/handler_test.go::TestAll4InternalGitHubRoutesScopeAndOwnership",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "INTERNAL-005",
@@ -3645,8 +3789,11 @@
         "python/packages/ello/src/ello/api/internal/github_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/connector/handler_test.go::TestAll4InternalGitHubRoutesScopeAndOwnership",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "INTERNAL-006",
@@ -3659,8 +3806,11 @@
         "python/packages/ello/src/ello/api/internal/github_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/connector/handler_test.go::TestAll4InternalGitHubRoutesScopeAndOwnership",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "INTERNAL-007",
@@ -3673,8 +3823,11 @@
         "python/packages/ello/src/ello/api/internal/github_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/connector/handler_test.go::TestAll4InternalGitHubRoutesScopeAndOwnership",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "INTERNAL-008",
@@ -3795,8 +3948,12 @@
         "python/packages/ello/src/ello/api/internal/mail_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/orchestrate/handler_test.go::TestInternalSwarmMailAndPublicSwarmReadRoutes",
+        "server/biz/handler/orchestrate/handler_test.go::TestInternalRoutesCrossSwarmTokenScopeAndZeroLeak",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "INTERNAL-015",
@@ -3809,8 +3966,12 @@
         "python/packages/ello/src/ello/api/internal/mail_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/orchestrate/handler_test.go::TestInternalSwarmMailAndPublicSwarmReadRoutes",
+        "server/biz/handler/orchestrate/handler_test.go::TestInternalRoutesCrossSwarmTokenScopeAndZeroLeak",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "INTERNAL-016",
@@ -3823,8 +3984,12 @@
         "python/packages/ello/src/ello/api/internal/mail_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/orchestrate/handler_test.go::TestInternalSwarmMailAndPublicSwarmReadRoutes",
+        "server/biz/handler/orchestrate/handler_test.go::TestInternalRoutesCrossSwarmTokenScopeAndZeroLeak",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "INTERNAL-017",
@@ -3837,8 +4002,12 @@
         "python/packages/ello/src/ello/api/internal/mail_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/orchestrate/handler_test.go::TestInternalSwarmMailAndPublicSwarmReadRoutes",
+        "server/biz/handler/orchestrate/handler_test.go::TestInternalRoutesCrossSwarmTokenScopeAndZeroLeak",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "INTERNAL-018",
@@ -3905,8 +4074,12 @@
         "python/packages/ello/src/ello/api/internal/swarm_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/orchestrate/handler_test.go::TestInternalSwarmMailAndPublicSwarmReadRoutes",
+        "server/biz/handler/orchestrate/handler_test.go::TestInternalSwarmSpawnBatchNestedStrictValidationAndNilGuard",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "INTERNAL-022",
@@ -3919,8 +4092,12 @@
         "python/packages/ello/src/ello/api/internal/swarm_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/orchestrate/handler_test.go::TestInternalSwarmMailAndPublicSwarmReadRoutes",
+        "server/biz/handler/orchestrate/handler_test.go::TestInternalSwarmSpawnBatchNestedStrictValidationAndNilGuard",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "INTERNAL-023",
@@ -3933,8 +4110,12 @@
         "python/packages/ello/src/ello/api/internal/swarm_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/orchestrate/handler_test.go::TestInternalSwarmMailAndPublicSwarmReadRoutes",
+        "server/biz/handler/orchestrate/handler_test.go::TestInternalSwarmSpawnBatchNestedStrictValidationAndNilGuard",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "INTERNAL-024",
@@ -3947,8 +4128,12 @@
         "python/packages/ello/src/ello/api/internal/swarm_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/orchestrate/handler_test.go::TestInternalSwarmMailAndPublicSwarmReadRoutes",
+        "server/biz/handler/orchestrate/handler_test.go::TestInternalSwarmSpawnBatchNestedStrictValidationAndNilGuard",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "INTERNAL-025",
@@ -3961,8 +4146,12 @@
         "python/packages/ello/src/ello/api/internal/swarm_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/orchestrate/handler_test.go::TestInternalSwarmMailAndPublicSwarmReadRoutes",
+        "server/biz/handler/orchestrate/handler_test.go::TestInternalSwarmSpawnBatchNestedStrictValidationAndNilGuard",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "INTERNAL-026",
@@ -3975,8 +4164,12 @@
         "python/packages/ello/src/ello/api/internal/swarm_routes.py",
         "python/packages/ello/src/ello/api/internal/app.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/orchestrate/handler_test.go::TestInternalSwarmMailAndPublicSwarmReadRoutes",
+        "server/biz/handler/orchestrate/handler_test.go::TestInternalSwarmSpawnBatchNestedStrictValidationAndNilGuard",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "INTERNAL-027",
@@ -5108,8 +5301,10 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/orchestrate/swarm_test.go::TestSwarmLifecycleFencingAndScopeIsolation"
+      ]
     },
     {
       "id": "RT-SSE-G-010",
@@ -5124,8 +5319,10 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/orchestrate/swarm_test.go::TestSwarmLifecycleFencingAndScopeIsolation"
+      ]
     },
     {
       "id": "RT-SSE-G-011",
@@ -5140,8 +5337,10 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/orchestrate/mail_test.go::TestMailboxSendDedupeHopScopeAndInbox"
+      ]
     },
     {
       "id": "RT-SSE-G-012",
@@ -5175,8 +5374,10 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/orchestrate/workflow_test.go::TestWorkflowOutboxSingleEmitAndPromptBoundary"
+      ]
     },
     {
       "id": "RT-SSE-G-014",
@@ -5191,8 +5392,10 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/orchestrate/workflow_test.go::TestWorkflowOutboxSingleEmitAndPromptBoundary"
+      ]
     },
     {
       "id": "RT-SSE-G-015",
@@ -5207,8 +5410,10 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/connector/manager_test.go::TestManagerCRUDLifecycleOutboxAndSecrets"
+      ]
     },
     {
       "id": "RT-SSE-G-016",
@@ -5223,8 +5428,10 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/connector/manager_test.go::TestComplianceACLWhitelistAndOutbox"
+      ]
     },
     {
       "id": "RT-SSE-G-017",
@@ -5372,8 +5579,10 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/automation/browser_service_test.go::TestSingleOutboxAndSingleSessionSSEPublish"
+      ]
     },
     {
       "id": "RT-SSE-G-025",
@@ -5388,8 +5597,10 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/automation/browser_service_test.go::TestSnapshotDeltaAndDesignAnnotations"
+      ]
     },
     {
       "id": "RT-SSE-G-026",
@@ -5460,8 +5671,10 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/automation/browser_service_test.go::TestSingleOutboxAndSingleSessionSSEPublish"
+      ]
     },
     {
       "id": "RT-SSE-G-030",
@@ -5476,8 +5689,10 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/automation/browser_service_test.go::TestSnapshotDeltaAndDesignAnnotations"
+      ]
     },
     {
       "id": "RT-SSE-G-031",
@@ -5492,8 +5707,10 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/orchestrate/swarm_test.go::TestSwarmLifecycleFencingAndScopeIsolation"
+      ]
     },
     {
       "id": "RT-SSE-G-032",
@@ -5508,8 +5725,10 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/orchestrate/swarm_test.go::TestSwarmLifecycleFencingAndScopeIsolation"
+      ]
     },
     {
       "id": "RT-SSE-G-033",
@@ -5524,8 +5743,10 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/orchestrate/mail_test.go::TestMailboxSendDedupeHopScopeAndInbox"
+      ]
     },
     {
       "id": "RT-SSE-G-034",
@@ -5540,8 +5761,10 @@
         "python/packages/ello/src/ello/services/realtime/global_models.py",
         "python/packages/ello/src/ello/services/realtime/global_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/orchestrate/mail_test.go::TestMailboxSendDedupeHopScopeAndInbox"
+      ]
     },
     {
       "id": "RT-SSE-G-035",
@@ -5757,8 +5980,10 @@
         "python/packages/ello/src/ello/services/realtime/session_models.py",
         "python/packages/ello/src/ello/services/realtime/session_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/harness/native_adapter_test.go::TestNativeAdapterProbeAndStreamingWithToolsAndSubagents"
+      ]
     },
     {
       "id": "RT-SSE-S-011",
@@ -5772,8 +5997,10 @@
         "python/packages/ello/src/ello/services/realtime/session_models.py",
         "python/packages/ello/src/ello/services/realtime/session_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/harness/native_adapter_test.go::TestNativeAdapterProbeAndStreamingWithToolsAndSubagents"
+      ]
     },
     {
       "id": "RT-SSE-S-012",
@@ -5787,8 +6014,10 @@
         "python/packages/ello/src/ello/services/realtime/session_models.py",
         "python/packages/ello/src/ello/services/realtime/session_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/harness/native_adapter_test.go::TestNativeAdapterProbeAndStreamingWithToolsAndSubagents"
+      ]
     },
     {
       "id": "RT-SSE-S-013",
@@ -5820,8 +6049,10 @@
         "python/packages/ello/src/ello/services/realtime/session_models.py",
         "python/packages/ello/src/ello/services/realtime/session_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/automation/browser_service_test.go::TestSingleOutboxAndSingleSessionSSEPublish"
+      ]
     },
     {
       "id": "RT-SSE-S-015",
@@ -5835,8 +6066,10 @@
         "python/packages/ello/src/ello/services/realtime/session_models.py",
         "python/packages/ello/src/ello/services/realtime/session_bus.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/automation/browser_service_test.go::TestAll18HandoffCategoriesAndLifecycle"
+      ]
     },
     {
       "id": "RT-SSE-S-016",
@@ -6122,8 +6355,11 @@
         "python/packages/ello/src/ello/api/v1/browser_ws.py",
         "python/packages/ello/src/ello/services/host_bridge/bridge.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/hostbridge/handler_test.go::TestHertzHostBridge_ImmediateAuthRejectPreserves4401And4403CloseFrame",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithLiveElloNodeEndToEnd"
+      ]
     },
     {
       "id": "RT-WS-011",
@@ -6138,8 +6374,11 @@
         "python/packages/ello/src/ello/services/host_bridge/bridge.py",
         "python/packages/ello/src/ello/services/host_bridge/registry.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/hostbridge/handler_test.go::TestHertzHostBridge_EndToEndNodeExecArtifactsAndRevocation",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithLiveElloNodeEndToEnd"
+      ]
     },
     {
       "id": "RT-WS-012",
@@ -6154,8 +6393,11 @@
         "python/packages/ello/src/ello/services/host_bridge/bridge.py",
         "python/packages/ello/src/ello/services/host_bridge/registry.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/hostbridge/bridge_registry_test.go::TestBridge_HeartbeatWatchdogRecoversPanicAndJoinsCleanly",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithLiveElloNodeEndToEnd"
+      ]
     },
     {
       "id": "RT-WS-013",
@@ -6170,8 +6412,11 @@
         "python/packages/ello/src/ello/services/host_bridge/bridge.py",
         "python/packages/ello/src/ello/services/host_bridge/registry.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/hostbridge/bridge_registry_test.go::TestBridge_CallHostEvictsStaleAndFailsInFlightExecsAtomically",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithLiveElloNodeEndToEnd"
+      ]
     },
     {
       "id": "RT-WS-014",
@@ -6185,8 +6430,10 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/host_bridge/bridge.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/automation/browser_service_test.go::TestBrowserTabsOwnershipAndSQLNullClear"
+      ]
     },
     {
       "id": "RT-WS-015",
@@ -6200,8 +6447,10 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/host_bridge/router.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/automation/browser_service_test.go::TestBrowserSecretRefZeroLeakAndHeadlessFallback"
+      ]
     },
     {
       "id": "RT-WS-016",
@@ -6215,8 +6464,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/host_bridge/router.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/automation/computer_service_test.go::TestComputerUseMasterToggleAndOffline503",
+        "server/biz/service/automation/computer_service_test.go::TestComputerUseFourLayerGuardrails"
+      ]
     },
     {
       "id": "RT-WS-017",
@@ -6231,8 +6483,11 @@
         "python/packages/ello/src/ello/services/host_bridge/bridge.py",
         "python/packages/ello/src/ello/services/host_bridge/router.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/hostbridge/handler_test.go::TestHertzHostBridge_EndToEndNodeExecArtifactsAndRevocation",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithLiveElloNodeEndToEnd"
+      ]
     },
     {
       "id": "CLI-001",
@@ -6280,8 +6535,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/serve.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/app/cli_telemetry_test.go::TestTelemetryExportEmptyAndMissingDBSafeExit",
+        "server/biz/app/cli_telemetry_test.go::TestTelemetryExportFormatsFilteringRedactionAndOutputGuards"
+      ]
     },
     {
       "id": "CLI-004",
@@ -6328,8 +6586,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/host_bridge/bridge.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/cmd/ello-node/main_test.go::TestElloNodeCLI_VersionProbeJoinPairStatusAndDoctor",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithLiveElloNodeEndToEnd"
+      ]
     },
     {
       "id": "CLI-007",
@@ -6342,8 +6603,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/serve.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestDiagnosticsAndDevicesSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-008",
@@ -6356,8 +6620,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/serve.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestDiagnosticsAndDevicesSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-009",
@@ -6370,8 +6637,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/serve.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestDiagnosticsAndDevicesSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-010",
@@ -6384,8 +6654,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/devices_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestDiagnosticsAndDevicesSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-011",
@@ -6398,8 +6671,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/devices_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestDiagnosticsAndDevicesSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-012",
@@ -6412,8 +6688,10 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/agent_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestMemoryAndAskSubcommands"
+      ]
     },
     {
       "id": "CLI-013",
@@ -6426,8 +6704,10 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/agent_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestMemoryAndAskSubcommands"
+      ]
     },
     {
       "id": "CLI-014",
@@ -6440,8 +6720,10 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/agent_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestMemoryAndAskSubcommands"
+      ]
     },
     {
       "id": "CLI-015",
@@ -6454,8 +6736,10 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/agent_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestMemoryAndAskSubcommands"
+      ]
     },
     {
       "id": "CLI-016",
@@ -6468,8 +6752,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/agent_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestBrowserAndBotAndGitHubSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-017",
@@ -6482,8 +6769,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/agent_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestBrowserAndBotAndGitHubSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-018",
@@ -6496,8 +6786,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/agent_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestBrowserAndBotAndGitHubSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-019",
@@ -6510,8 +6803,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/agent_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestBrowserAndBotAndGitHubSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-020",
@@ -6524,8 +6820,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/agent_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestBrowserAndBotAndGitHubSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-021",
@@ -6538,8 +6837,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/agent_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestBrowserAndBotAndGitHubSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-022",
@@ -6552,8 +6854,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/agent_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestBrowserAndBotAndGitHubSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-023",
@@ -6566,8 +6871,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/bot_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestBrowserAndBotAndGitHubSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-024",
@@ -6580,8 +6888,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/github_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestBrowserAndBotAndGitHubSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-025",
@@ -6594,8 +6905,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/github_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestBrowserAndBotAndGitHubSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-026",
@@ -6608,8 +6922,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/github_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestBrowserAndBotAndGitHubSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-027",
@@ -6622,8 +6939,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/github_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestBrowserAndBotAndGitHubSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-028",
@@ -6636,8 +6956,10 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/items_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestItemsAndSpaceSubcommands"
+      ]
     },
     {
       "id": "CLI-029",
@@ -6650,8 +6972,10 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/items_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestItemsAndSpaceSubcommands"
+      ]
     },
     {
       "id": "CLI-030",
@@ -6664,8 +6988,10 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/items_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestItemsAndSpaceSubcommands"
+      ]
     },
     {
       "id": "CLI-031",
@@ -6678,8 +7004,10 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/items_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestItemsAndSpaceSubcommands"
+      ]
     },
     {
       "id": "CLI-032",
@@ -6692,8 +7020,10 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/items_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestItemsAndSpaceSubcommands"
+      ]
     },
     {
       "id": "CLI-033",
@@ -6706,8 +7036,10 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/space_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestItemsAndSpaceSubcommands"
+      ]
     },
     {
       "id": "CLI-034",
@@ -6720,8 +7052,10 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/space_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestItemsAndSpaceSubcommands"
+      ]
     },
     {
       "id": "CLI-035",
@@ -6734,8 +7068,10 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/space_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestItemsAndSpaceSubcommands"
+      ]
     },
     {
       "id": "CLI-036",
@@ -6748,8 +7084,10 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/space_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestItemsAndSpaceSubcommands"
+      ]
     },
     {
       "id": "CLI-037",
@@ -6762,8 +7100,10 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/space_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestItemsAndSpaceSubcommands"
+      ]
     },
     {
       "id": "CLI-038",
@@ -6776,8 +7116,10 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/space_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestItemsAndSpaceSubcommands"
+      ]
     },
     {
       "id": "CLI-039",
@@ -6790,8 +7132,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/swarm_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestSwarmMailAndWorktreeSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-040",
@@ -6804,8 +7149,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/swarm_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestSwarmMailAndWorktreeSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-041",
@@ -6818,8 +7166,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/swarm_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestSwarmMailAndWorktreeSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-042",
@@ -6832,8 +7183,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/swarm_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestSwarmMailAndWorktreeSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-043",
@@ -6846,8 +7200,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/swarm_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestSwarmMailAndWorktreeSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-044",
@@ -6860,8 +7217,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/swarm_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestSwarmMailAndWorktreeSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-045",
@@ -6874,8 +7234,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/swarm_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestSwarmMailAndWorktreeSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-046",
@@ -6888,8 +7251,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/swarm_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestSwarmMailAndWorktreeSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-047",
@@ -6902,8 +7268,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/swarm_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestSwarmMailAndWorktreeSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-048",
@@ -6916,8 +7285,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/swarm_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestSwarmMailAndWorktreeSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-049",
@@ -6930,8 +7302,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/worktree_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestSwarmMailAndWorktreeSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-050",
@@ -6944,8 +7319,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/worktree_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestSwarmMailAndWorktreeSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-051",
@@ -6958,8 +7336,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/worktree_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestSwarmMailAndWorktreeSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "CLI-052",
@@ -6972,8 +7353,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/cli/worktree_cli.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "cli/internal/commands/commands_test.go::TestSwarmMailAndWorktreeSubcommands",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithRealElloCLIBinary"
+      ]
     },
     {
       "id": "ERR-001",
@@ -7575,8 +7959,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/browser/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/automation/browser_service_test.go::TestBrowserTabsOwnershipAndSQLNullClear"
+      ]
     },
     {
       "id": "ERR-034",
@@ -7590,8 +7977,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/browser/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/automation/browser_service_test.go::TestHeadlessDriverFlagInjectionBlocked"
+      ]
     },
     {
       "id": "ERR-035",
@@ -7605,8 +7995,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/browser/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/automation/browser_service_test.go::TestBrowserSecretRefZeroLeakAndHeadlessFallback"
+      ]
     },
     {
       "id": "ERR-036",
@@ -7620,8 +8013,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/browser/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/automation/browser_service_test.go::TestBrowserSecretRefZeroLeakAndHeadlessFallback"
+      ]
     },
     {
       "id": "ERR-037",
@@ -7635,8 +8031,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/browser/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/automation/browser_service_test.go::TestBrowserProfilesCRUDAndValidation"
+      ]
     },
     {
       "id": "ERR-038",
@@ -7650,8 +8049,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/browser/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/automation/browser_service_test.go::TestAll18HandoffCategoriesAndLifecycle"
+      ]
     },
     {
       "id": "ERR-039",
@@ -7665,8 +8067,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/connectors/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/connector/manager_test.go::TestManagerCRUDLifecycleOutboxAndSecrets"
+      ]
     },
     {
       "id": "ERR-040",
@@ -7680,8 +8085,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/connectors/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/connector/manager_test.go::TestManagerCRUDLifecycleOutboxAndSecrets"
+      ]
     },
     {
       "id": "ERR-041",
@@ -7695,8 +8103,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/connectors/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/connector/manager_test.go::TestAESGCMVaultEncryptionAndTamperRejection"
+      ]
     },
     {
       "id": "ERR-042",
@@ -7710,8 +8121,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/connectors/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/connector/manager_test.go::TestManagerCRUDLifecycleOutboxAndSecrets"
+      ]
     },
     {
       "id": "ERR-043",
@@ -7725,8 +8139,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/connectors/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/connector/manager_test.go::TestComplianceACLWhitelistAndOutbox"
+      ]
     },
     {
       "id": "ERR-044",
@@ -7740,8 +8157,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/github/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/connector/github_test.go::TestGitHubGuardsAndSafeSubprocessEnv"
+      ]
     },
     {
       "id": "ERR-045",
@@ -7755,8 +8175,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/github/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/connector/github_test.go::TestGitHubServiceStatusETag304RateLimitAndWatchPR"
+      ]
     },
     {
       "id": "ERR-046",
@@ -7770,8 +8193,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/github/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/connector/github_test.go::TestGitHubWebhookHMACDedupAndNormalization"
+      ]
     },
     {
       "id": "ERR-047",
@@ -7785,8 +8211,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/github/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/connector/github_test.go::TestGitHubMutateJSONBlocksForcePushAndRateLimitCircuit"
+      ]
     },
     {
       "id": "ERR-048",
@@ -7800,8 +8229,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/github/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/connector/github_test.go::TestGitHubServiceStatusETag304RateLimitAndWatchPR"
+      ]
     },
     {
       "id": "ERR-049",
@@ -7905,8 +8337,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/host_bridge/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/automation/computer_service_test.go::TestComputerUseMasterToggleAndOffline503"
+      ]
     },
     {
       "id": "ERR-055",
@@ -8172,8 +8607,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/swarm/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/orchestrate/swarm_test.go::TestSwarmLifecycleFencingAndScopeIsolation"
+      ]
     },
     {
       "id": "ERR-070",
@@ -8187,8 +8625,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/swarm/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/handler/orchestrate/handler_test.go::TestInternalRoutesCrossSwarmTokenScopeAndZeroLeak"
+      ]
     },
     {
       "id": "ERR-071",
@@ -8202,8 +8643,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/swarm/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/orchestrate/swarm_test.go::TestSwarmLifecycleFencingAndScopeIsolation"
+      ]
     },
     {
       "id": "ERR-072",
@@ -8217,8 +8661,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/swarm/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/orchestrate/swarm_test.go::TestSwarmLifecycleFencingAndScopeIsolation"
+      ]
     },
     {
       "id": "ERR-073",
@@ -8340,8 +8787,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workflows/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/orchestrate/cron_test.go::TestCronParserAndNextFire"
+      ]
     },
     {
       "id": "ERR-080",
@@ -8355,8 +8805,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workflows/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/orchestrate/workflow_test.go::TestWorkflowCRUDNullClearRevisionAndCursor"
+      ]
     },
     {
       "id": "ERR-081",
@@ -8370,8 +8823,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workflows/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/orchestrate/cron_test.go::TestCLIComplianceAndPrecheckSecurity"
+      ]
     },
     {
       "id": "ERR-082",
@@ -8385,8 +8841,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workflows/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/orchestrate/workflow_test.go::TestWorkflowSchedulerCronAndOverlapSynctest"
+      ]
     },
     {
       "id": "ERR-083",
@@ -8634,8 +9093,11 @@
       "python_sources": [
         "python/packages/ello/src/ello/services/workflows/errors.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/pkg/errno/errno_test.go::TestRegistryMatchesAll96ParityManifestErrorCodes",
+        "server/biz/service/orchestrate/workflow_test.go::TestWorkflowCRUDNullClearRevisionAndCursor"
+      ]
     },
     {
       "id": "SEC-001",
@@ -8849,8 +9311,10 @@
         "python/packages/ello/src/ello/services/host_bridge/bridge.py",
         "python/packages/ello/src/ello/services/host_bridge/registry.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/hostbridge/bridge_registry_test.go::TestBridge_PerRPCTimeoutAndCancelNeverEvictsHealthyHost"
+      ]
     },
     {
       "id": "SEC-010",
@@ -8866,8 +9330,10 @@
         "python/packages/ello/src/ello/services/host_bridge/registry.py",
         "python/packages/ello/src/ello/services/host_bridge/router.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/hostbridge/policy_path_test.go::TestValidateExecPolicy_BidirectionalAllowlistAndFlagBlocks"
+      ]
     },
     {
       "id": "SEC-011",
@@ -8883,8 +9349,10 @@
         "python/packages/ello/src/ello/services/host_bridge/bridge.py",
         "python/packages/ello/src/ello/services/host_bridge/registry.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/hostbridge/bridge_registry_test.go::TestRegistry_HostHijackAndBindingAndHostIDSwitch"
+      ]
     },
     {
       "id": "SEC-012",
@@ -8900,8 +9368,11 @@
         "python/packages/ello/src/ello/services/workspace/_paths.py",
         "python/packages/ello/src/ello/services/host_bridge/bridge.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/hostbridge/junction_windows_test.go::TestWindowsNTFSJunction_BlocksActiveAndDanglingAcrossNodeConfigFSAndArtifacts",
+        "server/biz/service/hostbridge/junction_unix_test.go::TestUnixSymlink_BlocksActiveAndDanglingAcrossNodeConfigFSAndArtifacts"
+      ]
     },
     {
       "id": "SEC-013",
@@ -8917,8 +9388,11 @@
         "python/packages/ello/src/ello/middleware/body_limit.py",
         "python/packages/ello/src/ello/services/host_bridge/bridge.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/handler/hostbridge/handler_test.go::TestHertzHostBridge_ArtifactAuthAndStreaming26MBAnd51MBBodyLimits",
+        "server/biz/app/assembly_test.go::TestFullRuntimeAssembly199PublicAnd36InternalRoutes"
+      ]
     },
     {
       "id": "SEC-014",
@@ -8934,8 +9408,11 @@
         "python/packages/ello/src/ello/services/realtime/ws.py",
         "python/packages/ello/src/ello/services/host_bridge/bridge.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/hostbridge/node_runtime_test.go::TestNodeAgent_Fatal4401And4403StopReconnectImmediately",
+        "server/tests/parity/m2_full_golden_test.go::TestAssembledServerWithLiveElloNodeEndToEnd"
+      ]
     },
     {
       "id": "SEC-015",
@@ -8951,8 +9428,11 @@
         "python/packages/ello/src/ello/services/host_bridge/registry.py",
         "python/packages/ello/src/ello/services/host_bridge/bridge.py"
       ],
-      "status": "pending",
-      "test_refs": []
+      "status": "parity-verified",
+      "test_refs": [
+        "server/biz/service/hostbridge/bridge_registry_test.go::TestBridge_LeaseEpochMonotonic_StaleEpochDroppedAndChunkRedacted",
+        "server/biz/service/hostbridge/node_runtime_test.go::TestNodeExecutor_SpawnFailureRollbackAndConcurrentIdempotencyAliasReplay"
+      ]
     }
   ]
 }
