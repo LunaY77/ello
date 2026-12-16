@@ -160,7 +160,7 @@ async function main() {
     'http://127.0.0.1:18421',
     '--data-dir',
     '/data',
-    'bots',
+    'bot',
     'list',
     '--json',
   );

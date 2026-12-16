@@ -19,7 +19,7 @@ COPY cli/ ./cli/
 RUN cd /src/server \
     && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.Version=${ELLO_VERSION}" -o /out/ello-server ./cmd/ello-server \
     && cd /src/cli \
-    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.Version=${ELLO_VERSION}" -o /out/ello ./cmd/ello
+    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/LunaY77/ello/cli/internal/commands.Version=${ELLO_VERSION}" -o /out/ello ./cmd/ello
 
 FROM debian:bookworm-slim
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
