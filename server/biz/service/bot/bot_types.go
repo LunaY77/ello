@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"bytes"
 	"encoding/json"
 
 	"github.com/bytedance/sonic"
@@ -43,39 +44,39 @@ type RuntimeSummary struct {
 
 // View is the canonical read-only projection of a Bot entity.
 type View struct {
-	ID                    string         `json:"id"`
-	Name                  string         `json:"name"`
-	Role                  string         `json:"role"`
-	Icon                  string         `json:"icon"`
-	Color                 string         `json:"color"`
-	AvatarRef             *string        `json:"avatar_ref,omitempty"`
-	Enabled               bool           `json:"enabled"`
-	Paused                bool           `json:"paused"`
-	Muted                 bool           `json:"muted"`
-	ArchivedAt            *string        `json:"archived_at,omitempty"`
-	DefaultHarnessID      string         `json:"default_harness_id"`
-	DefaultModel          *string        `json:"default_model,omitempty"`
-	FallbackModel         *string        `json:"fallback_model,omitempty"`
-	DefaultEffort         string         `json:"default_effort"`
-	DefaultFast           bool           `json:"default_fast"`
-	DefaultPermissionMode string         `json:"default_permission_mode"`
-	ComputerTarget        string         `json:"computer_target"`
-	WhoCanAsk             string         `json:"who_can_ask"`
-	ToolsConfig           map[string]any `json:"tools_config"`
-	AllowedSkills         []string       `json:"allowed_skills"`
-	PatrolConfig          map[string]any `json:"patrol_config"`
-	MemTidyConfig         map[string]any `json:"mem_tidy_config"`
-	NotifyPrefs           map[string]any `json:"notify_prefs"`
-	ProjectIDs            []string       `json:"project_ids"`
-	Projects              []ProjectGrant `json:"projects"`
-	FolderID              *string        `json:"folder_id,omitempty"`
-	FolderPosition        int64          `json:"folder_position"`
-	HomeSessionID         *string        `json:"home_session_id,omitempty"`
-	SoulRevision          string         `json:"soul_revision"`
-	Revision              int64          `json:"revision"`
-	CreatedAt             string         `json:"created_at"`
-	UpdatedAt             string         `json:"updated_at"`
-	RuntimeSummary        RuntimeSummary `json:"runtime_summary"`
+	ID                    string           `json:"id"`
+	Name                  string           `json:"name"`
+	Role                  string           `json:"role"`
+	Icon                  string           `json:"icon"`
+	Color                 string           `json:"color"`
+	AvatarRef             *string          `json:"avatar_ref,omitempty"`
+	Enabled               bool             `json:"enabled"`
+	Paused                bool             `json:"paused"`
+	Muted                 bool             `json:"muted"`
+	ArchivedAt            *string          `json:"archived_at,omitempty"`
+	DefaultHarnessID      string           `json:"default_harness_id"`
+	DefaultModel          *string          `json:"default_model,omitempty"`
+	FallbackModel         *string          `json:"fallback_model,omitempty"`
+	DefaultEffort         string           `json:"default_effort"`
+	DefaultFast           bool             `json:"default_fast"`
+	DefaultPermissionMode string           `json:"default_permission_mode"`
+	ComputerTarget        string           `json:"computer_target"`
+	WhoCanAsk             string           `json:"who_can_ask"`
+	ToolsConfig           ToolsConfig      `json:"tools_config"`
+	AllowedSkills         []string         `json:"allowed_skills"`
+	PatrolConfig          PatrolConfig     `json:"patrol_config"`
+	MemTidyConfig         MemoryTidyConfig `json:"mem_tidy_config"`
+	NotifyPrefs           NotifyPrefs      `json:"notify_prefs"`
+	ProjectIDs            []string         `json:"project_ids"`
+	Projects              []ProjectGrant   `json:"projects"`
+	FolderID              *string          `json:"folder_id,omitempty"`
+	FolderPosition        int64            `json:"folder_position"`
+	HomeSessionID         *string          `json:"home_session_id,omitempty"`
+	SoulRevision          string           `json:"soul_revision"`
+	Revision              int64            `json:"revision"`
+	CreatedAt             string           `json:"created_at"`
+	UpdatedAt             string           `json:"updated_at"`
+	RuntimeSummary        RuntimeSummary   `json:"runtime_summary"`
 }
 
 // DetailView extends View with lightweight memory stats (without topic bodies).
@@ -99,11 +100,29 @@ type ToolsConfig struct {
 	ComputerUse bool `json:"computer_use"`
 }
 
+// DefaultToolsConfig returns the canonical OpenAPI defaults for BotToolsConfig.
+func DefaultToolsConfig() ToolsConfig {
+	return ToolsConfig{
+		Web:         true,
+		Browser:     false,
+		Terminal:    true,
+		ComputerUse: false,
+	}
+}
+
 // PatrolConfig defines scheduled patrol settings for a Bot.
 type PatrolConfig struct {
 	Enabled     bool    `json:"enabled"`
 	EverySec    int32   `json:"every_sec"`
 	PrecheckCmd *string `json:"precheck_cmd,omitempty"`
+}
+
+// DefaultPatrolConfig returns the canonical OpenAPI defaults for BotPatrolConfig.
+func DefaultPatrolConfig() PatrolConfig {
+	return PatrolConfig{
+		Enabled:  false,
+		EverySec: 14400,
+	}
 }
 
 // MemoryTidyConfig defines automated memory tidy scheduling settings.
@@ -113,11 +132,29 @@ type MemoryTidyConfig struct {
 	StaleDays int32  `json:"stale_days"`
 }
 
+// DefaultMemoryTidyConfig returns the canonical OpenAPI defaults for BotMemoryTidyConfig.
+func DefaultMemoryTidyConfig() MemoryTidyConfig {
+	return MemoryTidyConfig{
+		Enabled:   true,
+		Cron:      "0 4 * * *",
+		StaleDays: 30,
+	}
+}
+
 // NotifyPrefs configures system notification preferences for a Bot.
 type NotifyPrefs struct {
 	Ask  bool `json:"ask"`
 	Done bool `json:"done"`
 	Fail bool `json:"fail"`
+}
+
+// DefaultNotifyPrefs returns the canonical OpenAPI defaults for BotNotifyPrefs.
+func DefaultNotifyPrefs() NotifyPrefs {
+	return NotifyPrefs{
+		Ask:  true,
+		Done: false,
+		Fail: true,
+	}
 }
 
 // CreateBotInput captures parameters for creating a new Bot and its Home Chat.
@@ -267,13 +304,14 @@ func marshalJSONOrDefault(v any, fallback string) string {
 	return raw
 }
 
-func parseJSONMap(raw string) map[string]any {
-	if raw == "" {
-		return map[string]any{}
+func parseJSONStructWithDefaults[T any](raw string, defaults T) T {
+	out := defaults
+	trimmed := bytes.TrimSpace([]byte(raw))
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return out
 	}
-	var out map[string]any
-	if err := json.Unmarshal([]byte(raw), &out); err != nil || out == nil {
-		return map[string]any{}
+	if err := json.Unmarshal(trimmed, &out); err != nil {
+		return defaults
 	}
 	return out
 }

@@ -2,51 +2,6 @@
   "entries": [
     {
       "rule": "max-file-lines",
-      "file": "biz/service/bot/bot_home_offer.go",
-      "count": 727
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/bot/bot_service.go",
-      "count": 1242
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/bot/bridge_helpers.go",
-      "count": 642
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/bot/folder_service.go",
-      "count": 605
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/bot/inbox_service.go",
-      "count": 513
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/bot/inbox_validation.go",
-      "count": 613
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/bot/memory_service.go",
-      "count": 580
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/bot/memory_tidy.go",
-      "count": 981
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/bot/work_item_service.go",
-      "count": 1271
-    },
-    {
-      "rule": "max-file-lines",
       "file": "biz/service/harness/agy.go",
       "count": 558
     },
@@ -117,16 +72,6 @@
     },
     {
       "rule": "no-internal-code-ids",
-      "file": "biz/service/bot/bridge_helpers.go",
-      "count": 2
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/service/bot/bundle.go",
-      "count": 1
-    },
-    {
-      "rule": "no-internal-code-ids",
       "file": "biz/service/harness/agy_auth.go",
       "count": 4
     },
@@ -149,71 +94,6 @@
       "rule": "no-internal-code-ids",
       "file": "biz/service/session/sse_bus.go",
       "count": 4
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/bot/bot_deletion.go",
-      "count": 17
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/bot/bot_home_offer.go",
-      "count": 10
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/bot/bot_service.go",
-      "count": 19
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/bot/bot_types.go",
-      "count": 8
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/bot/bridge_helpers.go",
-      "count": 4
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/bot/folder_service.go",
-      "count": 13
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/bot/inbox_service.go",
-      "count": 17
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/bot/inbox_types.go",
-      "count": 7
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/bot/inbox_validation.go",
-      "count": 48
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/bot/memory_service.go",
-      "count": 2
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/bot/memory_tidy.go",
-      "count": 7
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/bot/work_item_gates.go",
-      "count": 1
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/bot/work_item_service.go",
-      "count": 13
     },
     {
       "rule": "service-map-string-any",

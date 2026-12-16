@@ -698,9 +698,13 @@ func TestAskWaiterPreRegistrationAndResetHomeSessionWakeup(t *testing.T) {
 	if err := json.Unmarshal(ib, &itemView); err != nil {
 		t.Fatalf("unmarshal ignored inbox item: %v", err)
 	}
+	var resMeta struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.Unmarshal(itemView.Resolution, &resMeta)
 	if itemView.State != botsvc.InboxStateIgnored || itemView.Outcome == nil || *itemView.Outcome != botsvc.InboxOutcomeDismissed ||
-		itemView.Resolution["reason"] != "home_session_reset" {
-		t.Fatalf("ignored inbox audit incomplete: state=%s outcome=%v resolution=%v", itemView.State, itemView.Outcome, itemView.Resolution)
+		resMeta.Reason != "home_session_reset" {
+		t.Fatalf("ignored inbox audit incomplete: state=%s outcome=%v resolution=%s", itemView.State, itemView.Outcome, string(itemView.Resolution))
 	}
 }
 

@@ -84,7 +84,7 @@ type ChoiceInboxInput struct {
 // CreateChoiceItem creates a validated "choice" Inbox item from strongly typed fields.
 func (s *InboxService) CreateChoiceItem(ctx context.Context, in ChoiceInboxInput) (*InboxItemView, error) {
 	allowNote := in.AllowNote
-	payload, err := structToCanonicalMap(choiceInboxPayload{
+	payload, err := marshalCanonicalJSON(choiceInboxPayload{
 		Question:    in.Question,
 		MultiSelect: in.MultiSelect,
 		Options:     in.Options,
@@ -101,7 +101,7 @@ func (s *InboxService) CreateChoiceItem(ctx context.Context, in ChoiceInboxInput
 		RunID:     in.RunID,
 		Title:     in.Title,
 		Summary:   in.Summary,
-		Payload:   payload,
+		Payload:   json.RawMessage(payload),
 	})
 }
 
@@ -128,15 +128,15 @@ func ExtractChoiceOutcome(res *InboxResolutionResult) (approved bool, choice, no
 	}
 	approved = res.Item.State == InboxStateResolved
 	var dec decodedChoiceResolution
-	if raw, err := json.Marshal(res.Resolution); err == nil {
-		_ = json.Unmarshal(raw, &dec)
+	if len(res.Resolution) > 0 {
+		_ = json.Unmarshal(res.Resolution, &dec)
 	}
 	note = dec.Note
 	if len(dec.SelectedOptionIDs) > 0 && dec.SelectedOptionIDs[0] != "" {
 		optID := dec.SelectedOptionIDs[0]
 		choice = optID
 		var stored choiceInboxPayload
-		if raw, err := json.Marshal(res.Item.Payload); err == nil && json.Unmarshal(raw, &stored) == nil {
+		if len(res.Item.Payload) > 0 && json.Unmarshal(res.Item.Payload, &stored) == nil {
 			for _, opt := range stored.Options {
 				if opt.ID == optID && opt.Label != "" {
 					choice = opt.Label
@@ -148,26 +148,28 @@ func ExtractChoiceOutcome(res *InboxResolutionResult) (approved bool, choice, no
 	return approved, choice, note
 }
 
-// Redact scrubs string values in Data using fn without mutating non-string entries.
+// Redact scrubs string fields in Data using fn.
 func (r *InternalMemoryReadResult) Redact(fn func(string) string) {
-	if r == nil || fn == nil || r.Data == nil {
+	if r == nil || fn == nil {
 		return
 	}
-	for k, v := range r.Data {
-		if str, ok := v.(string); ok {
-			r.Data[k] = fn(str)
-		}
-	}
+	r.Data.Topic = fn(r.Data.Topic)
+	r.Data.Description = fn(r.Data.Description)
+	r.Data.Type = fn(r.Data.Type)
+	r.Data.Body = fn(r.Data.Body)
+	r.Data.Revision = fn(r.Data.Revision)
+	r.Data.Maintenance = fn(r.Data.Maintenance)
+	r.Data.URI = fn(r.Data.URI)
+	r.Data.Scope = fn(r.Data.Scope)
 }
 
-// Redact scrubs string values in Data using fn without mutating non-string entries.
+// Redact scrubs string fields in Data using fn.
 func (r *InternalMemoryWriteResult) Redact(fn func(string) string) {
-	if r == nil || fn == nil || r.Data == nil {
+	if r == nil || fn == nil {
 		return
 	}
-	for k, v := range r.Data {
-		if str, ok := v.(string); ok {
-			r.Data[k] = fn(str)
-		}
-	}
+	r.Data.Topic = fn(r.Data.Topic)
+	r.Data.Revision = fn(r.Data.Revision)
+	r.Data.URI = fn(r.Data.URI)
+	r.Data.Scope = fn(r.Data.Scope)
 }
