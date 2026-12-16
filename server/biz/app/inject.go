@@ -97,7 +97,7 @@ type globalEventBusAdapter struct {
 func (a globalEventBusAdapter) PublishNamed(
 	eventName, entity, entityID, op string,
 	revision *int64,
-	payload map[string]any,
+	payload any,
 	scope map[string]string,
 	explicitSeq int64,
 ) {

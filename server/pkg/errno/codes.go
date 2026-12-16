@@ -2,10 +2,10 @@ package errno
 
 import "net/http"
 
-// Full 96-entry control-plane error code registry aligned 1:1 with
-// server/docs/parity-manifest.json (ERR-001 through ERR-096).
+// Canonical 96-entry control-plane error code registry aligned 1:1 with
+// server/docs/parity-manifest.json.
 var (
-	// ERR-001..ERR-026: Core control-plane, auth, and memory error codes.
+	// Core control-plane, auth, and memory error codes.
 	InvalidRequest      = New(40001, "INVALID_REQUEST", http.StatusBadRequest, false, "Invalid request.")
 	ValidationError     = New(42201, "VALIDATION_ERROR", http.StatusUnprocessableEntity, false, "Request validation failed.")
 	Unauthorized        = New(40101, "UNAUTHORIZED", http.StatusUnauthorized, false, "Unauthorized.")
@@ -33,7 +33,7 @@ var (
 	MemoryInvalid       = New(40004, "MEMORY_INVALID", http.StatusBadRequest, false, "Invalid memory content or topic format.")
 	InvalidParameter    = New(40005, "INVALID_PARAMETER", http.StatusBadRequest, false, "Invalid parameter.")
 
-	// ERR-027..ERR-032: Bot management and pagination error codes.
+	// Bot management and pagination error codes.
 	InvalidBotName           = New(40006, "INVALID_BOT_NAME", http.StatusBadRequest, false, "Bot name does not satisfy naming constraints.")
 	BotNameConflict          = New(40907, "BOT_NAME_CONFLICT", http.StatusConflict, false, "Bot name is already in use.")
 	BotDeletePolicyViolation = New(40007, "BOT_DELETE_POLICY_VIOLATION", http.StatusBadRequest, false, "Bot cannot be deleted due to active or protected references.")
@@ -41,7 +41,7 @@ var (
 	BotArchived              = New(40908, "BOT_ARCHIVED", http.StatusConflict, false, "Bot is archived and cannot be modified.")
 	InvalidCursor            = New(40008, "INVALID_CURSOR", http.StatusBadRequest, false, "Invalid or tampered pagination cursor.")
 
-	// ERR-033..ERR-038: Browser control error codes.
+	// Browser control error codes.
 	TabOwnershipForbidden      = New(40305, "TAB_OWNERSHIP_FORBIDDEN", http.StatusForbidden, false, "Caller does not own the target browser tab.")
 	BrowserDriverError         = New(50201, "BROWSER_DRIVER_ERROR", http.StatusBadGateway, true, "Browser driver execution failed.")
 	BrowserExpectedURLMismatch = New(40909, "BROWSER_EXPECTED_URL_MISMATCH", http.StatusConflict, false, "Browser tab URL does not match expected URL.")
@@ -49,21 +49,21 @@ var (
 	InvalidProfileID           = New(40010, "INVALID_PROFILE_ID", http.StatusBadRequest, false, "Invalid browser profile identifier.")
 	BrowserHandoffActive       = New(40910, "BROWSER_HANDOFF_ACTIVE", http.StatusConflict, false, "Browser tab is currently under human handoff control.")
 
-	// ERR-039..ERR-043: Connector error codes.
+	// Connector error codes.
 	ConnectorAdapterNotRegistered = New(40011, "CONNECTOR_ADAPTER_NOT_REGISTERED", http.StatusBadRequest, false, "Connector adapter is not registered.")
 	ConnectorInvalidConfig        = New(40012, "CONNECTOR_INVALID_CONFIG", http.StatusBadRequest, false, "Connector configuration is invalid.")
 	ConnectorSecretError          = New(40013, "CONNECTOR_SECRET_ERROR", http.StatusBadRequest, false, "Connector secret is missing or cannot be decrypted.")
 	ConnectorStateError           = New(40911, "CONNECTOR_STATE_ERROR", http.StatusConflict, true, "Connector lifecycle state does not allow this transition.")
 	DeliveryFailed                = New(50202, "DELIVERY_FAILED", http.StatusBadGateway, true, "Outbound connector delivery failed.")
 
-	// ERR-044..ERR-048: GitHub integration error codes.
+	// GitHub integration error codes.
 	GitHubValidationError         = New(40014, "GITHUB_VALIDATION_ERROR", http.StatusBadRequest, false, "Invalid GitHub parameters or repository coordinates.")
 	GitHubAuthError               = New(40104, "GITHUB_AUTH_ERROR", http.StatusUnauthorized, false, "GitHub authentication is missing or expired.")
 	GitHubWebhookSignatureInvalid = New(40105, "GITHUB_WEBHOOK_SIGNATURE_INVALID", http.StatusUnauthorized, false, "GitHub webhook HMAC signature verification failed.")
 	GitHubForbiddenOperation      = New(40306, "GITHUB_FORBIDDEN_OPERATION", http.StatusForbidden, false, "GitHub operation is forbidden by policy.")
 	GitHubRateLimited             = New(42902, "GITHUB_RATE_LIMITED", http.StatusTooManyRequests, true, "GitHub API rate limit exceeded.")
 
-	// ERR-049..ERR-054: Harness and HostBridge error codes.
+	// Harness and HostBridge error codes.
 	HarnessAuthRequired        = New(40106, "HARNESS_AUTH_REQUIRED", http.StatusUnauthorized, false, "External harness requires authentication.")
 	HarnessQuotaExceeded       = New(42903, "HARNESS_QUOTA_EXCEEDED", http.StatusTooManyRequests, true, "External harness quota exceeded.")
 	HarnessTosSuspended        = New(40307, "HARNESS_TOS_SUSPENDED", http.StatusForbidden, false, "External harness account is restricted by terms of service.")
@@ -71,7 +71,7 @@ var (
 	HarnessFullAccessForbidden = New(40308, "HARNESS_FULL_ACCESS_FORBIDDEN", http.StatusForbidden, false, "Full-access harness mode is forbidden by policy.")
 	DesktopHostUnavailable     = New(50304, "DESKTOP_HOST_UNAVAILABLE", http.StatusServiceUnavailable, true, "Target execution host is offline or missing required capabilities.")
 
-	// ERR-055..ERR-064: Inbox and work-item error codes.
+	// Inbox and work-item error codes.
 	InboxAlreadyResolved      = New(40912, "INBOX_ALREADY_RESOLVED", http.StatusConflict, false, "Inbox approval item has already been resolved.")
 	InboxHashMismatch         = New(40913, "INBOX_HASH_MISMATCH", http.StatusConflict, false, "Inbox confirmation hash does not match pending payload.")
 	InboxInvalidPayload       = New(40015, "INBOX_INVALID_PAYLOAD", http.StatusBadRequest, false, "Invalid inbox item payload.")
@@ -83,19 +83,19 @@ var (
 	WorkItemGateFailed        = New(40916, "WORK_ITEM_GATE_FAILED", http.StatusConflict, false, "Work-item close gate check failed.")
 	WorkItemIllegalTransition = New(40917, "WORK_ITEM_ILLEGAL_TRANSITION", http.StatusConflict, false, "Work-item state transition is not permitted.")
 
-	// ERR-065..ERR-068: Memory filesystem and tidy error codes.
+	// Memory filesystem and tidy error codes.
 	InvalidPathSegment   = New(40018, "INVALID_PATH_SEGMENT", http.StatusBadRequest, false, "Memory path segment is invalid or escapes boundary.")
 	SymlinkNotAllowed    = New(40019, "SYMLINK_NOT_ALLOWED", http.StatusBadRequest, false, "Symbolic links and NTFS junctions are not allowed.")
 	TidyRunStateConflict = New(40918, "TIDY_RUN_STATE_CONFLICT", http.StatusConflict, false, "Memory tidy run state conflict.")
 	TidySnapshotMissing  = New(40919, "TIDY_SNAPSHOT_MISSING", http.StatusConflict, false, "Memory tidy rollback snapshot is missing.")
 
-	// ERR-069..ERR-072: Swarm orchestration error codes.
+	// Swarm orchestration error codes.
 	StaleDispatch       = New(40920, "STALE_DISPATCH", http.StatusConflict, false, "Stale dispatch rejected by fencing check.")
 	SwarmScopeForbidden = New(40310, "SWARM_SCOPE_FORBIDDEN", http.StatusForbidden, false, "Cross-swarm access is forbidden.")
 	SwarmTargetNotFound = New(40403, "SWARM_TARGET_NOT_FOUND", http.StatusNotFound, false, "Swarm task or bot target was not found.")
 	SwarmInvalidState   = New(40921, "SWARM_INVALID_STATE", http.StatusConflict, false, "Invalid swarm task state transition.")
 
-	// ERR-073..ERR-078: Workbench and visual evidence error codes.
+	// Workbench and visual evidence error codes.
 	WorkbenchScopeForbidden = New(40311, "WORKBENCH_SCOPE_FORBIDDEN", http.StatusForbidden, false, "Workbench scope access is forbidden.")
 	WorkbenchPathForbidden  = New(40312, "WORKBENCH_PATH_FORBIDDEN", http.StatusForbidden, false, "Workbench path escapes sandbox.")
 	WorkbenchProbeFailed    = New(50204, "WORKBENCH_PROBE_FAILED", http.StatusBadGateway, true, "Workbench service port probe failed.")
@@ -103,14 +103,14 @@ var (
 	VisualPayloadTooLarge   = New(41302, "VISUAL_PAYLOAD_TOO_LARGE", http.StatusRequestEntityTooLarge, false, "Visual artifact payload exceeds size limit.")
 	VisualUnsupportedMedia  = New(41501, "VISUAL_UNSUPPORTED_MEDIA", http.StatusUnsupportedMediaType, false, "Unsupported visual artifact media type.")
 
-	// ERR-079..ERR-082 & ERR-096: Workflow error codes.
+	// Workflow error codes.
 	WorkflowInvalidSchedule        = New(42202, "WORKFLOW_INVALID_SCHEDULE", http.StatusUnprocessableEntity, false, "Invalid workflow cron expression or schedule configuration.")
 	WorkflowValidationError        = New(42203, "WORKFLOW_VALIDATION_ERROR", http.StatusUnprocessableEntity, false, "Workflow definition validation failed.")
 	WorkflowCLIComplianceViolation = New(42204, "WORKFLOW_CLI_COMPLIANCE_VIOLATION", http.StatusUnprocessableEntity, false, "Workflow command violates CLI compliance allowlist.")
 	WorkflowOverlapSkipped         = New(40922, "WORKFLOW_OVERLAP_SKIPPED", http.StatusConflict, true, "Workflow run skipped due to active overlapping run.")
 	WorkflowInvalidCursor          = New(40030, "WORKFLOW_INVALID_CURSOR", http.StatusBadRequest, false, "Invalid workflow pagination cursor.")
 
-	// ERR-083..ERR-095: Workspace, Git, search, and code-comment error codes.
+	// Workspace, Git, search, and code-comment error codes.
 	InvalidPath          = New(40021, "INVALID_PATH", http.StatusBadRequest, false, "Invalid file path syntax.")
 	InvalidWorkspacePath = New(40022, "INVALID_WORKSPACE_PATH", http.StatusBadRequest, false, "Invalid workspace root or relative path.")
 	PathAccessDenied     = New(40313, "PATH_ACCESS_DENIED", http.StatusForbidden, false, "Path access denied by sandbox or security policy.")
@@ -126,7 +126,7 @@ var (
 	InvalidCodeComment   = New(40027, "INVALID_CODE_COMMENT", http.StatusBadRequest, false, "Invalid code review comment anchor or body.")
 )
 
-// allRegisteredErrors preserves the canonical ERR-001..ERR-096 order from
+// allRegisteredErrors preserves the canonical control-plane error order from
 // server/docs/parity-manifest.json.
 var allRegisteredErrors = []ErrNo{
 	InvalidRequest,

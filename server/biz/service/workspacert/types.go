@@ -9,9 +9,9 @@ package workspacert
 import (
 	"time"
 
+	"gorm.io/gen/field"
+
 	"github.com/LunaY77/ello/server/biz/dal/model"
-	wsmodel "github.com/LunaY77/ello/server/biz/model/public/workspace"
-	"github.com/LunaY77/ello/server/pkg/proc"
 )
 
 // Default limits and protocol constants aligned 1:1 with Ello OpenAPI contracts.
@@ -48,6 +48,13 @@ const (
 	MaxTailErrorLines             = 40
 )
 
+func nullableStringAssign(col field.String, val *string) field.AssignExpr {
+	if val == nil {
+		return col.Null()
+	}
+	return col.Value(*val)
+}
+
 // ChangeEventHook receives committed SQLite change_events rows for fan-out.
 type ChangeEventHook func(ev *model.ChangeEvent)
 
@@ -60,7 +67,7 @@ type GlobalEventPublisher interface {
 		entityID string,
 		op string,
 		revision *int64,
-		payload map[string]any,
+		payload any,
 		scope map[string]string,
 		explicitSeq int64,
 	)
@@ -70,7 +77,56 @@ type GlobalEventPublisher interface {
 // workbench.command) and reports whether a live UI subscriber is attached.
 type SessionEventPublisher interface {
 	SubscriberCount(sessionID string) int
-	PublishSessionEvent(sessionID, eventType, harness, runID string, payload map[string]any)
+	PublishSessionEvent(sessionID, eventType, harness, runID string, payload any)
+}
+
+type codeCommentPatch struct {
+	FilePath  string            `json:"file_path,omitempty"`
+	Status    string            `json:"status,omitempty"`
+	BatchSent bool              `json:"batch_sent,omitempty"`
+	Anchor    *AnnotationAnchor `json:"anchor,omitempty"`
+}
+
+type terminalEventPayload struct {
+	WorktreeID string `json:"worktree_id"`
+	Status     string `json:"status"`
+	PID        int    `json:"pid"`
+	Cols       int    `json:"cols"`
+	Rows       int    `json:"rows"`
+	ExitCode   *int   `json:"exit_code"`
+}
+
+type fsChangedEventPayload struct {
+	WorktreeID string         `json:"worktree_id"`
+	Paths      []string       `json:"paths"`
+	Changes    []FsPathChange `json:"changes"`
+	Overflow   bool           `json:"overflow"`
+	TotalCount int            `json:"total_count"`
+}
+
+type gitStatusDirtyEventPayload struct {
+	WorktreeID string   `json:"worktree_id"`
+	Paths      []string `json:"paths"`
+	Overflow   bool     `json:"overflow"`
+}
+
+type workbenchCommandPayload struct {
+	CommandID   string `json:"command_id"`
+	Action      string `json:"action"`
+	BotID       string `json:"bot_id"`
+	BotName     string `json:"bot_name,omitempty"`
+	TabKind     string `json:"tab_kind,omitempty"`
+	Pane        string `json:"pane,omitempty"`
+	Focus       bool   `json:"focus"`
+	TerminalID  string `json:"terminal_id,omitempty"`
+	LeaseID     string `json:"lease_id,omitempty"`
+	URL         string `json:"url,omitempty"`
+	ReuseOrigin *bool  `json:"reuse_origin,omitempty"`
+	FilePath    string `json:"file_path,omitempty"`
+	ViewMode    string `json:"view_mode,omitempty"`
+	Line        *int   `json:"line,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Summary     string `json:"summary,omitempty"`
 }
 
 // TreeNode represents a single lazy-loaded directory tree node.
@@ -226,470 +282,4 @@ type SearchResponse struct {
 	Truncated     bool              `json:"truncated"`
 	Engine        SearchEngine      `json:"engine"`
 	Items         []SearchMatchItem `json:"items"`
-}
-
-// AnnotationRect holds optional normalized bounding coordinates for anchors.
-type AnnotationRect struct {
-	X      float64 `json:"x"`
-	Y      float64 `json:"y"`
-	Width  float64 `json:"width"`
-	Height float64 `json:"height"`
-}
-
-// AnnotationAnchor is the isomorphic anchor payload shared with page annotations.
-type AnnotationAnchor struct {
-	Kind     string          `json:"kind"`
-	URI      string          `json:"uri"`
-	Quote    *string         `json:"quote"`
-	Selector *string         `json:"selector"`
-	Rect     *AnnotationRect `json:"rect"`
-}
-
-// CodeCommentView is the public DTO for a persisted line-level code comment.
-type CodeCommentView struct {
-	ID         string           `json:"id"`
-	SessionID  string           `json:"session_id"`
-	ProjectID  string           `json:"project_id"`
-	WorktreeID string           `json:"worktree_id"`
-	FilePath   string           `json:"file_path"`
-	CommitSHA  *string          `json:"commit_sha"`
-	StartLine  int64            `json:"start_line"`
-	EndLine    int64            `json:"end_line"`
-	Side       string           `json:"side"`
-	Body       string           `json:"body"`
-	Status     string           `json:"status"`
-	Revision   int64            `json:"revision"`
-	Anchor     AnnotationAnchor `json:"anchor"`
-	CreatedAt  string           `json:"created_at"`
-	UpdatedAt  string           `json:"updated_at"`
-}
-
-// ListCodeCommentsInput specifies optional filters and pagination for listing comments.
-type ListCodeCommentsInput struct {
-	SessionID  *string
-	WorktreeID *string
-	ProjectID  *string
-	FilePath   *string
-	Status     *string
-	Cursor     string
-	Limit      int
-}
-
-// CodeCommentListResponse is the paginated response for GET /v1/code-comments.
-type CodeCommentListResponse struct {
-	Items      []*CodeCommentView `json:"items"`
-	NextCursor *string            `json:"next_cursor"`
-	HasMore    bool               `json:"has_more"`
-}
-
-// CreateCodeCommentInput specifies parameters to create a code comment.
-type CreateCodeCommentInput struct {
-	SessionID  string
-	WorktreeID string
-	ProjectID  *string
-	FilePath   string
-	CommitSHA  *string
-	StartLine  int64
-	EndLine    int64
-	Side       string
-	Body       string
-}
-
-// UpdateCodeCommentInput specifies optimistic-locked patch fields for a code comment.
-type UpdateCodeCommentInput struct {
-	ExpectedRevision int64
-	Body             *string
-	Status           *string
-}
-
-// BatchSendCodeCommentsInput requests an atomic open->sent status transition.
-type BatchSendCodeCommentsInput struct {
-	CommentIDs []string
-	SessionID  *string
-}
-
-// BatchSendCodeCommentsResponse summarizes the atomic batch-send transition.
-type BatchSendCodeCommentsResponse struct {
-	SentIDs      []string           `json:"sent_ids"`
-	SkippedIDs   []string           `json:"skipped_ids"`
-	UpdatedCount int                `json:"updated_count"`
-	Items        []*CodeCommentView `json:"items"`
-}
-
-// ForegroundProcessInfo summarizes an active foreground child process inside a PTY.
-type ForegroundProcessInfo struct {
-	PID     int    `json:"pid"`
-	Name    string `json:"name"`
-	Cmdline string `json:"cmdline"`
-}
-
-// TerminalProcessMetadata captures process-tree activity for a PTY shell.
-type TerminalProcessMetadata struct {
-	ShellPID                   int                    `json:"shell_pid"`
-	PGID                       int                    `json:"pgid"`
-	ForegroundPGID             *int                   `json:"foreground_pgid"`
-	HasActiveForegroundProcess bool                   `json:"has_active_foreground_process"`
-	ActiveProcessCount         int                    `json:"active_process_count"`
-	ForegroundProcess          *ForegroundProcessInfo `json:"foreground_process"`
-}
-
-// TerminalSnapshot is the read-only snapshot DTO of a managed PTY terminal.
-type TerminalSnapshot struct {
-	ID                         string                 `json:"id"`
-	WorktreeID                 string                 `json:"worktree_id"`
-	Cwd                        string                 `json:"cwd"`
-	Shell                      string                 `json:"shell"`
-	Title                      string                 `json:"title"`
-	Cols                       int                    `json:"cols"`
-	Rows                       int                    `json:"rows"`
-	Status                     string                 `json:"status"`
-	PID                        int                    `json:"pid"`
-	PGID                       int                    `json:"pgid"`
-	ExitCode                   *int                   `json:"exit_code"`
-	HasActiveForegroundProcess bool                   `json:"has_active_foreground_process"`
-	ForegroundProcess          *ForegroundProcessInfo `json:"foreground_process"`
-	ActiveProcessCount         int                    `json:"active_process_count"`
-	AttachedClients            int                    `json:"attached_clients"`
-	CreatedAt                  string                 `json:"created_at"`
-	ExitedAt                   *string                `json:"exited_at"`
-}
-
-// CreateTerminalInput configures a new managed PTY terminal spawn.
-type CreateTerminalInput struct {
-	WorktreeID   string
-	WorktreePath string
-	Cwd          string
-	Cols         int
-	Rows         int
-	Shell        string
-	Args         []string
-	Title        string
-	Env          map[string]string
-}
-
-// TerminalListResponse is the response DTO for GET /v1/worktrees/{wid}/terminals.
-type TerminalListResponse struct {
-	Items      []*TerminalSnapshot `json:"items"`
-	NextCursor *string             `json:"next_cursor"`
-	HasMore    bool                `json:"has_more"`
-}
-
-// DeleteTerminalResponse is the response DTO for DELETE /v1/terminals/{tid}.
-type DeleteTerminalResponse struct {
-	Deleted  bool              `json:"deleted"`
-	Terminal *TerminalSnapshot `json:"terminal"`
-}
-
-// SignalTerminalResponse is the response DTO for POST /v1/terminals/{tid}/signal.
-type SignalTerminalResponse struct {
-	Signal   string            `json:"signal"`
-	Terminal *TerminalSnapshot `json:"terminal"`
-}
-
-// ListeningPort describes one active TCP listening socket owned by a worktree.
-type ListeningPort struct {
-	Port        int     `json:"port"`
-	Host        string  `json:"host"`
-	PID         int     `json:"pid"`
-	ProcessName string  `json:"process_name"`
-	URL         string  `json:"url"`
-	WorktreeID  string  `json:"worktree_id"`
-	TerminalID  *string `json:"terminal_id"`
-}
-
-// ListeningPortListResponse is the response DTO for GET /v1/worktrees/{wid}/ports.
-type ListeningPortListResponse struct {
-	WorktreeID string          `json:"worktree_id"`
-	Items      []ListeningPort `json:"items"`
-	NextCursor *string         `json:"next_cursor"`
-	HasMore    bool            `json:"has_more"`
-}
-
-// FsPathChange represents a normalized relative file-system change.
-type FsPathChange struct {
-	Path string `json:"path"`
-	Kind string `json:"kind"`
-}
-
-// FsChangeBatch aggregates debounced workspace file-system changes.
-type FsChangeBatch struct {
-	WatchKey   string         `json:"watch_key"`
-	WorktreeID string         `json:"worktree_id,omitempty"`
-	ProjectID  string         `json:"project_id,omitempty"`
-	RootPath   string         `json:"root_path"`
-	Changes    []FsPathChange `json:"changes"`
-	Overflow   bool           `json:"overflow"`
-	TotalCount int            `json:"total_count"`
-	GitDirty   bool           `json:"git_dirty"`
-}
-
-// FsChangeCallback handles debounced workspace change batches for hot-reload hooks.
-type FsChangeCallback func(batch FsChangeBatch)
-
-// WorkbenchCallerScope identifies the authenticated single-run internal caller.
-type WorkbenchCallerScope struct {
-	RunID      string
-	SessionID  string
-	BotID      string
-	ProjectID  string
-	WorktreeID string
-	Harness    string
-}
-
-// WorkbenchAckRecord stores a frontend layout confirmation received on POST /v1/workbench/ack.
-type WorkbenchAckRecord struct {
-	CommandID string  `json:"command_id"`
-	Status    string  `json:"status"`
-	Detail    *string `json:"detail,omitempty"`
-}
-
-// SpaceTerminalRunRequest configures POST /internal/v1/workbench/terminal/run.
-type SpaceTerminalRunRequest struct {
-	Cmd         string
-	Name        string
-	Reuse       bool
-	WaitPort    *int
-	WaitHTTP    string
-	WaitPattern string
-	Timeout     time.Duration
-	Lease       proc.LeaseLevel
-	LeaseID     string
-	ItemID      string
-	Focus       bool
-	Split       string
-	Cwd         string
-	BotID       string
-	SessionID   string
-	WorktreeID  string
-}
-
-// SpaceTerminalRunResponse is returned by POST /internal/v1/workbench/terminal/run.
-type SpaceTerminalRunResponse struct {
-	OK             bool            `json:"ok"`
-	TerminalID     string          `json:"terminal_id"`
-	PGID           int             `json:"pgid"`
-	Name           string          `json:"name"`
-	Reused         bool            `json:"reused"`
-	LeaseID        string          `json:"lease_id"`
-	LeaseLevel     proc.LeaseLevel `json:"lease_level"`
-	ReadyMS        int64           `json:"ready_ms"`
-	Port           *int            `json:"port"`
-	HTTPStatus     *int            `json:"http_status"`
-	MatchedPattern *string         `json:"matched_pattern"`
-	CommandID      *string         `json:"command_id"`
-	AckStatus      string          `json:"ack_status"`
-}
-
-// SpaceBrowserOpenRequest configures POST /internal/v1/workbench/browser/open.
-type SpaceBrowserOpenRequest struct {
-	URL         string
-	Split       string
-	ReuseOrigin bool
-	Focus       bool
-	Title       string
-	LeaseID     string
-	Summary     string
-	BotID       string
-	SessionID   string
-	WorktreeID  string
-}
-
-// SpaceBrowserOpenResponse is returned by POST /internal/v1/workbench/browser/open.
-type SpaceBrowserOpenResponse struct {
-	OK          bool    `json:"ok"`
-	CommandID   string  `json:"command_id"`
-	URL         string  `json:"url"`
-	Pane        string  `json:"pane"`
-	TabKind     string  `json:"tab_kind"`
-	ReuseOrigin bool    `json:"reuse_origin"`
-	LeaseID     *string `json:"lease_id"`
-	AckStatus   string  `json:"ack_status"`
-}
-
-// SpaceFileOpenRequest configures POST /internal/v1/workbench/file/open.
-type SpaceFileOpenRequest struct {
-	Path       string
-	Line       *int
-	Mode       string
-	Split      string
-	Focus      bool
-	Title      string
-	BotID      string
-	SessionID  string
-	WorktreeID string
-}
-
-// SpaceFileOpenResponse is returned by POST /internal/v1/workbench/file/open.
-type SpaceFileOpenResponse struct {
-	OK        bool    `json:"ok"`
-	CommandID string  `json:"command_id"`
-	TabKind   string  `json:"tab_kind"`
-	Pane      string  `json:"pane"`
-	FilePath  *string `json:"file_path"`
-	URL       *string `json:"url"`
-	Line      *int    `json:"line"`
-	ViewMode  *string `json:"view_mode"`
-	AckStatus string  `json:"ack_status"`
-}
-
-// SpaceStageRequest configures POST /internal/v1/workbench/stage.
-type SpaceStageRequest struct {
-	Cmd         string
-	Name        string
-	Reuse       bool
-	WaitPort    *int
-	WaitHTTP    string
-	WaitPattern string
-	URL         string
-	Timeout     time.Duration
-	Lease       proc.LeaseLevel
-	ItemID      string
-	Split       string
-	ReuseOrigin bool
-	Focus       bool
-	Title       string
-	Summary     string
-	Cwd         string
-	BotID       string
-	SessionID   string
-	WorktreeID  string
-}
-
-// SpaceStageResponse is returned by POST /internal/v1/workbench/stage.
-type SpaceStageResponse struct {
-	OK                bool            `json:"ok"`
-	TerminalID        string          `json:"terminal_id"`
-	PGID              int             `json:"pgid"`
-	LeaseID           string          `json:"lease_id"`
-	LeaseLevel        proc.LeaseLevel `json:"lease_level"`
-	URL               string          `json:"url"`
-	Pane              string          `json:"pane"`
-	ReadyMS           int64           `json:"ready_ms"`
-	ReusedTerminal    bool            `json:"reused_terminal"`
-	TerminalCommandID *string         `json:"terminal_command_id"`
-	BrowserCommandID  string          `json:"browser_command_id"`
-	AckStatus         string          `json:"ack_status"`
-}
-
-// WorkbenchLeaseView describes one active lease owned by a bot/session space.
-type WorkbenchLeaseView struct {
-	LeaseID     string          `json:"lease_id"`
-	Level       proc.LeaseLevel `json:"level"`
-	BotID       string          `json:"bot_id"`
-	SessionID   string          `json:"session_id"`
-	RunID       string          `json:"run_id"`
-	ItemID      string          `json:"item_id,omitempty"`
-	TerminalIDs []string        `json:"terminal_ids"`
-	BrowserTabs int             `json:"browser_tabs"`
-	Released    bool            `json:"released"`
-}
-
-// SpaceListResponse is returned by GET /internal/v1/workbench/list.
-type SpaceListResponse struct {
-	OK         bool                 `json:"ok"`
-	BotID      string               `json:"bot_id"`
-	SessionID  string               `json:"session_id"`
-	WorktreeID *string              `json:"worktree_id"`
-	Leases     []WorkbenchLeaseView `json:"leases"`
-}
-
-// SpaceCleanupRequest configures POST /internal/v1/workbench/cleanup.
-type SpaceCleanupRequest struct {
-	LeaseID   string
-	AllOwned  bool
-	BotID     string
-	SessionID string
-}
-
-// SpaceCleanupResponse is returned by POST /internal/v1/workbench/cleanup.
-type SpaceCleanupResponse struct {
-	OK     bool               `json:"ok"`
-	Report proc.CleanupReport `json:"report"`
-}
-
-// InternalWorktreeScope represents the authenticated single-run internal caller
-// for /internal/v1/worktree/* endpoints.
-type InternalWorktreeScope struct {
-	RunID      string
-	SessionID  string
-	BotID      string
-	ProjectID  string
-	WorktreeID string
-	DispatchID *string
-}
-
-// WorktreeLeaseInfo exposes one active lease row on a worktree.
-type WorktreeLeaseInfo struct {
-	Mode             string  `json:"mode"`
-	HolderDispatchID *string `json:"holder_dispatch_id"`
-	HolderSessionID  *string `json:"holder_session_id"`
-	AcquiredAt       string  `json:"acquired_at"`
-	ExpiresAt        *string `json:"expires_at"`
-}
-
-// InternalWorktreeItem pairs a WorktreeInfo with its active leases.
-type InternalWorktreeItem struct {
-	Worktree *wsmodel.WorktreeInfo `json:"worktree"`
-	Lease    *WorktreeLeaseInfo    `json:"lease"`
-	Leases   []WorktreeLeaseInfo   `json:"leases"`
-}
-
-// InternalWorktreeListInput configures GET /internal/v1/worktree.
-type InternalWorktreeListInput struct {
-	ProjectID         string
-	HideBotWorkspaces bool
-	Cursor            string
-	Limit             int
-}
-
-// InternalWorktreeListResponse is returned by GET /internal/v1/worktree.
-type InternalWorktreeListResponse struct {
-	ProjectID  string                 `json:"project_id"`
-	Items      []InternalWorktreeItem `json:"items"`
-	NextCursor *string                `json:"next_cursor"`
-	HasMore    bool                   `json:"has_more"`
-}
-
-// InternalCreateWorktreeInput configures POST /internal/v1/worktree/create.
-type InternalCreateWorktreeInput struct {
-	ProjectID        string
-	Branch           string
-	BaseBranch       *string
-	CreateBranch     bool
-	StartFromRemote  bool
-	RepoRelPaths     []string
-	DisplayName      *string
-	ParentWorktreeID *string
-	AcquireLease     bool
-	LeaseMode        string
-}
-
-// InternalCreateWorktreeResponse is returned by POST /internal/v1/worktree/create.
-type InternalCreateWorktreeResponse struct {
-	Worktrees         []*wsmodel.WorktreeInfo `json:"worktrees"`
-	LeasedWorktreeIDs []string                `json:"leased_worktree_ids"`
-	LeaseMode         *string                 `json:"lease_mode"`
-}
-
-// InternalReleaseWorktreeInput configures POST /internal/v1/worktree/release.
-type InternalReleaseWorktreeInput struct {
-	WorktreeID     string
-	DeleteWorktree bool
-	DeleteBranch   bool
-}
-
-// InternalReleaseWorktreeResponse is returned by POST /internal/v1/worktree/release.
-type InternalReleaseWorktreeResponse struct {
-	WorktreeID      string `json:"worktree_id"`
-	LeaseReleased   bool   `json:"lease_released"`
-	WorktreeDeleted bool   `json:"worktree_deleted"`
-}
-
-// InternalHandoverWorktreeInput configures POST /internal/v1/worktree/handover.
-type InternalHandoverWorktreeInput struct {
-	WorktreeID       string
-	TargetBotID      string
-	Instruction      *string
-	HarnessPolicy    string
-	ExpectedRevision *int32
 }

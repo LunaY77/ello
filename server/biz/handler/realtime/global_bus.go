@@ -107,10 +107,10 @@ func (s *GlobalSubscription) Events() <-chan GlobalStreamFrame { return s.ch }
 // Last-Event-ID resume with resync_required gap detection, slow-consumer
 // eviction, and per-device revocation disconnection.
 type GlobalEventBus struct {
-	maxReplay     int
-	queueSize     int
-	nowFunc       func() time.Time
-	subIDSeq      atomic.Uint64
+	maxReplay int
+	queueSize int
+	nowFunc   func() time.Time
+	subIDSeq  atomic.Uint64
 
 	mu          sync.Mutex
 	latestSeq   int64

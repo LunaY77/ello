@@ -2,6 +2,7 @@ package workspacert_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -42,7 +43,7 @@ type fakeGlobalBus struct {
 func (f *fakeGlobalBus) PublishNamed(
 	eventName, entity, entityID, op string,
 	_ *int64,
-	payload map[string]any,
+	payload any,
 	scope map[string]string,
 	_ int64,
 ) {
@@ -51,13 +52,31 @@ func (f *fakeGlobalBus) PublishNamed(
 		entity:    entity,
 		entityID:  entityID,
 		op:        op,
-		payload:   payload,
+		payload:   payloadToMap(payload),
 		scope:     scope,
 	}
 	f.events = append(f.events, ev)
 	if f.onPub != nil {
 		f.onPub(ev)
 	}
+}
+
+func payloadToMap(payload any) map[string]any {
+	if payload == nil {
+		return nil
+	}
+	if m, ok := payload.(map[string]any); ok {
+		return m
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil
+	}
+	return out
 }
 
 func seedWorktreeAndSession(t *testing.T, db *dal.DBPair, rootPath string) (projectID, worktreeID, botID, sessionID string) {
@@ -314,8 +333,8 @@ func TestFileServiceTreeCRUDAndETag(t *testing.T) {
 		t.Fatalf("expected EtagConflict on delete ETag mismatch, got %v", err)
 	}
 	if err := svc.DeletePath(ctx, wtID, workspacert.DeletePathInput{
-		Path:         "pkg",
-		Recursive:    false,
+		Path:      "pkg",
+		Recursive: false,
 	}); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected Conflict deleting non-empty dir without recursive=true, got %v", err)
 	}

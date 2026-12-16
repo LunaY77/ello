@@ -107,21 +107,21 @@ func (t UsageTotals) TotalTokens() int {
 
 // Message represents a domain-agnostic conversation item exchanged with a Provider.
 type Message struct {
-	ID               string         `json:"id,omitempty"`
-	RunID            string         `json:"run_id,omitempty"`
-	Role             Role           `json:"role"`
-	Content          string         `json:"content,omitempty"`
-	Reasoning        string         `json:"reasoning,omitempty"`
-	EncryptedReason  string         `json:"encrypted_reasoning,omitempty"`
-	Parts            []ContentPart  `json:"parts,omitempty"`
-	ToolCalls        []ToolCall     `json:"tool_calls,omitempty"`
-	ToolCallID       string         `json:"tool_call_id,omitempty"`
-	ToolName         string         `json:"tool_name,omitempty"`
-	Outcome          ToolOutcome    `json:"outcome,omitempty"`
-	ResponseID       string         `json:"response_id,omitempty"`
-	Model            string         `json:"model,omitempty"`
-	Usage            *Usage         `json:"usage,omitempty"`
-	Metadata         map[string]any `json:"metadata,omitempty"`
+	ID              string         `json:"id,omitempty"`
+	RunID           string         `json:"run_id,omitempty"`
+	Role            Role           `json:"role"`
+	Content         string         `json:"content,omitempty"`
+	Reasoning       string         `json:"reasoning,omitempty"`
+	EncryptedReason string         `json:"encrypted_reasoning,omitempty"`
+	Parts           []ContentPart  `json:"parts,omitempty"`
+	ToolCalls       []ToolCall     `json:"tool_calls,omitempty"`
+	ToolCallID      string         `json:"tool_call_id,omitempty"`
+	ToolName        string         `json:"tool_name,omitempty"`
+	Outcome         ToolOutcome    `json:"outcome,omitempty"`
+	ResponseID      string         `json:"response_id,omitempty"`
+	Model           string         `json:"model,omitempty"`
+	Usage           *Usage         `json:"usage,omitempty"`
+	Metadata        map[string]any `json:"metadata,omitempty"`
 }
 
 // NewSystemMessage creates a system instruction message.

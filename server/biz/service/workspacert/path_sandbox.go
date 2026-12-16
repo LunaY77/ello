@@ -99,7 +99,7 @@ func OpenSafeRoot(rootReal string) (*os.Root, error) {
 	return r, nil
 }
 
-// ValidateWorkspaceRelSegments enforces SEC-001 & SEC-002 relative path syntax
+// ValidateWorkspaceRelSegments enforces cross-platform relative path syntax
 // rules: forbids NUL bytes, backslashes, leading slashes, Windows extended
 // prefixes, UNC, drive-relative paths, NTFS ADS, trailing dots/spaces, Windows
 // reserved device names (including "CON .txt"), traversal "..", empty/".", and

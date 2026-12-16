@@ -453,9 +453,9 @@ func (f *fakeSessionPublisher) SubscriberCount(sessionID string) int {
 	return f.subs[sessionID]
 }
 
-func (f *fakeSessionPublisher) PublishSessionEvent(sessionID, eventType, _, _ string, payload map[string]any) {
+func (f *fakeSessionPublisher) PublishSessionEvent(sessionID, eventType, _, _ string, payload any) {
 	if f.onEvent != nil {
-		f.onEvent(sessionID, eventType, payload)
+		f.onEvent(sessionID, eventType, payloadToMap(payload))
 	}
 }
 

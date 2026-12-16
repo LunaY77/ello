@@ -311,19 +311,19 @@ func TestGitInjectionAndCloneURLSecurity(t *testing.T) {
 		patch string
 	}{
 		{
-			name: "symlink_mode_120000",
+			name:  "symlink_mode_120000",
 			patch: "diff --git a/link b/link\nnew file mode 120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+/etc/passwd\n",
 		},
 		{
-			name: "c_quoted_path",
+			name:  "c_quoted_path",
 			patch: "diff --git \"a/foo.txt\" \"b/foo.txt\"\n--- \"a/foo.txt\"\n+++ \"b/foo.txt\"\n@@ -1 +1 @@\n-a\n+b\n",
 		},
 		{
-			name: "vcs_git_config",
+			name:  "vcs_git_config",
 			patch: "diff --git a/.git/config b/.git/config\n--- a/.git/config\n+++ b/.git/config\n@@ -1 +1 @@\n-a\n+b\n",
 		},
 		{
-			name: "binary_patch",
+			name:  "binary_patch",
 			patch: "diff --git a/a.bin b/a.bin\nGIT binary patch\n--- a/a.bin\n+++ b/a.bin\n@@ -1 +1 @@\n",
 		},
 	}

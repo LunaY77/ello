@@ -2,14 +2,12 @@ package workspacert
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
-	"strconv"
 	"strings"
 
+	"gorm.io/gen/field"
 	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal"
@@ -21,7 +19,7 @@ import (
 )
 
 // CodeCommentService implements line-level code review comments CRUD and atomic
-// batch-send with SQLite Outbox change_events (HTTP-046..051).
+// batch-send with SQLite Outbox change_events.
 type CodeCommentService struct {
 	db            *dal.DBPair
 	onChangeEvent ChangeEventHook
@@ -72,7 +70,7 @@ func BuildCodeCommentAnchor(projectID, filePath string, startLine, endLine int64
 	}, nil
 }
 
-// ListComments returns cursor-paginated code comments matching filters (HTTP-046).
+// ListComments returns cursor-paginated code comments matching filters.
 func (s *CodeCommentService) ListComments(ctx context.Context, in ListCodeCommentsInput) (*CodeCommentListResponse, error) {
 	limit := in.Limit
 	if limit == 0 {
@@ -145,7 +143,7 @@ func applyCommentFilters(db *gorm.DB, in ListCodeCommentsInput) *gorm.DB {
 	return db
 }
 
-// GetComment fetches one code comment by ID (HTTP-049).
+// GetComment fetches one code comment by ID.
 func (s *CodeCommentService) GetComment(ctx context.Context, commentID string) (*CodeCommentView, error) {
 	cc := s.db.ReaderQuery.CodeComment
 	row, err := cc.WithContext(ctx).Where(cc.ID.Eq(commentID)).First()
@@ -160,7 +158,7 @@ func (s *CodeCommentService) GetComment(ctx context.Context, commentID string) (
 }
 
 // CreateComment validates session, worktree, path sandbox, line range, and
-// atomically persists the comment plus change_events Outbox row (HTTP-047).
+// atomically persists the comment plus change_events Outbox row.
 func (s *CodeCommentService) CreateComment(ctx context.Context, in CreateCodeCommentInput) (*CodeCommentView, error) {
 	side, commitSHA, err := validateCreateCommentInput(in)
 	if err != nil {
@@ -215,6 +213,7 @@ func (s *CodeCommentService) CreateComment(ctx context.Context, in CreateCodeCom
 		if cErr := tx.CodeComment.WithContext(ctx).Create(row); cErr != nil {
 			return nil, fmt.Errorf("insert code comment: %w", cErr)
 		}
+		anchorCopy := anchor
 		return []dal.OutboxEvent{
 			{
 				Entity:   "code_comment",
@@ -226,10 +225,10 @@ func (s *CodeCommentService) CreateComment(ctx context.Context, in CreateCodeCom
 					"session_id":  in.SessionID,
 				},
 				Revision: &rev1,
-				Patch: map[string]any{
-					"file_path": in.FilePath,
-					"status":    "open",
-					"anchor":    anchor,
+				Patch: codeCommentPatch{
+					FilePath: in.FilePath,
+					Status:   "open",
+					Anchor:   &anchorCopy,
 				},
 			},
 		}, nil
@@ -243,7 +242,7 @@ func (s *CodeCommentService) CreateComment(ctx context.Context, in CreateCodeCom
 }
 
 // UpdateComment updates a code comment's body or status under optimistic
-// revision CAS and emits a change_events Outbox row (HTTP-050).
+// revision CAS and emits a change_events Outbox row.
 func (s *CodeCommentService) UpdateComment(
 	ctx context.Context,
 	commentID string,
@@ -263,23 +262,24 @@ func (s *CodeCommentService) UpdateComment(
 	}
 
 	nextRev := in.ExpectedRevision + 1
-	updates := map[string]any{
-		"revision":   nextRev,
-		"updated_at": s.db.NowISO(),
-	}
-	if in.Body != nil {
-		updates["body"] = *in.Body
-	}
-	if in.Status != nil {
-		updates["status"] = *in.Status
-	}
+	nowISO := s.db.NowISO()
 
 	var updated *model.CodeComment
 	committed, txErr := s.db.WriteTxWithEvents(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		cc := tx.CodeComment
+		assigns := []field.AssignExpr{
+			cc.Revision.Value(nextRev),
+			cc.UpdatedAt.Value(nowISO),
+		}
+		if in.Body != nil {
+			assigns = append(assigns, cc.Body.Value(*in.Body))
+		}
+		if in.Status != nil {
+			assigns = append(assigns, cc.Status.Value(*in.Status))
+		}
 		res, uErr := cc.WithContext(ctx).
 			Where(cc.ID.Eq(commentID), cc.Revision.Eq(in.ExpectedRevision)).
-			Updates(updates)
+			UpdateSimple(assigns...)
 		if uErr != nil {
 			return nil, fmt.Errorf("update code comment %q: %w", commentID, uErr)
 		}
@@ -303,10 +303,10 @@ func (s *CodeCommentService) UpdateComment(
 					"session_id":  row.SessionID,
 				},
 				Revision: &row.Revision,
-				Patch: map[string]any{
-					"file_path": row.FilePath,
-					"status":    row.Status,
-					"anchor":    anchor,
+				Patch: codeCommentPatch{
+					FilePath: row.FilePath,
+					Status:   row.Status,
+					Anchor:   &anchor,
 				},
 			},
 		}, nil
@@ -320,7 +320,7 @@ func (s *CodeCommentService) UpdateComment(
 }
 
 // DeleteComment atomically deletes a code comment and records a change_events
-// Outbox row (HTTP-048).
+// Outbox row.
 func (s *CodeCommentService) DeleteComment(ctx context.Context, commentID string) error {
 	var deleted *model.CodeComment
 	committed, txErr := s.db.WriteTxWithEvents(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
@@ -347,7 +347,7 @@ func (s *CodeCommentService) DeleteComment(ctx context.Context, commentID string
 					"worktree_id": row.WorktreeID,
 					"session_id":  row.SessionID,
 				},
-				Patch: map[string]any{"file_path": row.FilePath},
+				Patch: codeCommentPatch{FilePath: row.FilePath},
 			},
 		}, nil
 	})
@@ -355,337 +355,15 @@ func (s *CodeCommentService) DeleteComment(ctx context.Context, commentID string
 		return txErr
 	}
 	view := rowToCodeCommentView(deleted)
-	s.notifyOutbox(committed, view, "deleted", map[string]any{"file_path": view.FilePath})
+	s.notifyOutbox(committed, view, "deleted", &codeCommentPatch{FilePath: view.FilePath})
 	return nil
-}
-
-// BatchSendComments atomically transitions open comments to sent inside a
-// single BEGIN IMMEDIATE transaction with Outbox events (HTTP-051).
-func (s *CodeCommentService) BatchSendComments(
-	ctx context.Context,
-	in BatchSendCodeCommentsInput,
-) (*BatchSendCodeCommentsResponse, error) {
-	uniqueIDs, err := normalizeBatchCommentIDs(in.CommentIDs)
-	if err != nil {
-		return nil, err
-	}
-
-	now := s.db.NowISO()
-	var (
-		sentIDs    []string
-		skippedIDs []string
-		ordered    []*CodeCommentView
-		sentViews  []*CodeCommentView
-	)
-
-	committed, txErr := s.db.WriteTxWithEvents(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		var events []dal.OutboxEvent
-		var tErr error
-		events, sentIDs, skippedIDs, ordered, sentViews, tErr = executeBatchSendTx(ctx, tx, uniqueIDs, in.SessionID, now)
-		return events, tErr
-	})
-	if txErr != nil {
-		return nil, txErr
-	}
-	s.emitBatchSendNotifications(committed, sentViews)
-	return &BatchSendCodeCommentsResponse{
-		SentIDs:      sentIDs,
-		SkippedIDs:   skippedIDs,
-		UpdatedCount: len(sentIDs),
-		Items:        ordered,
-	}, nil
-}
-
-func executeBatchSendTx(
-	ctx context.Context,
-	tx *query.Query,
-	uniqueIDs []string,
-	sessionID *string,
-	now string,
-) (events []dal.OutboxEvent, sentIDs, skippedIDs []string, ordered, sentViews []*CodeCommentView, err error) {
-	cc := tx.CodeComment
-	rows, fErr := cc.WithContext(ctx).Where(cc.ID.In(uniqueIDs...)).Find()
-	if fErr != nil {
-		return nil, nil, nil, nil, nil, fmt.Errorf("load comments for batch-send: %w", fErr)
-	}
-	byID := make(map[string]*model.CodeComment, len(rows))
-	for _, r := range rows {
-		byID[r.ID] = r
-	}
-	openIDs, skipped, vErr := partitionBatchCommentIDs(uniqueIDs, byID, sessionID)
-	if vErr != nil {
-		return nil, nil, nil, nil, nil, vErr
-	}
-	events, transitioned, uErr := transitionOpenCommentsTx(ctx, tx, openIDs, byID, now)
-	if uErr != nil {
-		return nil, nil, nil, nil, nil, uErr
-	}
-	ordered, sentViews = buildBatchSendViews(uniqueIDs, transitioned, byID)
-	return events, transitioned, skipped, ordered, sentViews, nil
-}
-
-func buildBatchSendViews(
-	uniqueIDs, sentIDs []string,
-	byID map[string]*model.CodeComment,
-) (ordered, sentViews []*CodeCommentView) {
-	ordered = make([]*CodeCommentView, 0, len(uniqueIDs))
-	sentSet := make(map[string]struct{}, len(sentIDs))
-	for _, sid := range sentIDs {
-		sentSet[sid] = struct{}{}
-	}
-	for _, cid := range uniqueIDs {
-		v := rowToCodeCommentView(byID[cid])
-		ordered = append(ordered, v)
-		if _, ok := sentSet[cid]; ok {
-			sentViews = append(sentViews, v)
-		}
-	}
-	return ordered, sentViews
-}
-
-func (s *CodeCommentService) emitBatchSendNotifications(committed []*model.ChangeEvent, sentViews []*CodeCommentView) {
-	if s.onChangeEvent != nil {
-		for _, ev := range committed {
-			s.onChangeEvent(ev)
-		}
-	}
-	for _, v := range sentViews {
-		s.publishGlobalComment(v, "updated", map[string]any{
-			"file_path":  v.FilePath,
-			"status":     "sent",
-			"batch_sent": true,
-			"anchor":     v.Anchor,
-		})
-	}
-}
-
-func normalizeBatchCommentIDs(ids []string) ([]string, error) {
-	if len(ids) == 0 || len(ids) > MaxBatchSendIDs {
-		return nil, errno.InvalidCodeComment.WithMessage(
-			fmt.Sprintf("comment_ids must contain between 1 and %d entries.", MaxBatchSendIDs),
-		)
-	}
-	seen := make(map[string]struct{}, len(ids))
-	out := make([]string, 0, len(ids))
-	for _, raw := range ids {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" {
-			return nil, errno.InvalidCodeComment.WithMessage("comment_ids must not contain empty identifiers.")
-		}
-		if _, dup := seen[trimmed]; !dup {
-			seen[trimmed] = struct{}{}
-			out = append(out, trimmed)
-		}
-	}
-	return out, nil
-}
-
-func partitionBatchCommentIDs(
-	uniqueIDs []string,
-	byID map[string]*model.CodeComment,
-	sessionID *string,
-) (openIDs, skippedIDs []string, err error) {
-	openIDs = make([]string, 0, len(uniqueIDs))
-	skippedIDs = make([]string, 0)
-	for _, cid := range uniqueIDs {
-		row, ok := byID[cid]
-		if !ok {
-			return nil, nil, errno.ResourceNotFound.WithMessage("Code comment not found.").
-				WithDetails(map[string]string{"entity": "code_comment", "entity_id": cid})
-		}
-		if sessionID != nil && row.SessionID != *sessionID {
-			return nil, nil, errno.InvalidCodeComment.WithMessage(
-				fmt.Sprintf("Code comment %q does not belong to session %q.", cid, *sessionID),
-			)
-		}
-		if row.Status == "open" {
-			openIDs = append(openIDs, cid)
-		} else {
-			skippedIDs = append(skippedIDs, cid)
-		}
-	}
-	return openIDs, skippedIDs, nil
-}
-
-func transitionOpenCommentsTx(
-	ctx context.Context,
-	tx *query.Query,
-	openIDs []string,
-	byID map[string]*model.CodeComment,
-	now string,
-) ([]dal.OutboxEvent, []string, error) {
-	if len(openIDs) == 0 {
-		return nil, []string{}, nil
-	}
-	cc := tx.CodeComment
-	events := make([]dal.OutboxEvent, 0, len(openIDs))
-	sentIDs := make([]string, 0, len(openIDs))
-	for _, cid := range openIDs {
-		row := byID[cid]
-		nextRev := row.Revision + 1
-		if _, err := cc.WithContext(ctx).Where(cc.ID.Eq(cid), cc.Status.Eq("open")).Updates(map[string]any{
-			"status":     "sent",
-			"revision":   nextRev,
-			"updated_at": now,
-		}); err != nil {
-			return nil, nil, fmt.Errorf("mark comment %q sent: %w", cid, err)
-		}
-		row.Status = "sent"
-		row.Revision = nextRev
-		row.UpdatedAt = now
-		revCopy := nextRev
-		sentIDs = append(sentIDs, cid)
-		events = append(events, dal.OutboxEvent{
-			Entity:   "code_comment",
-			Action:   dal.ChangeActionUpdated,
-			EntityID: cid,
-			Scope: map[string]string{
-				"project_id":  row.ProjectID,
-				"worktree_id": row.WorktreeID,
-				"session_id":  row.SessionID,
-			},
-			Revision: &revCopy,
-			Patch:    map[string]any{"status": "sent", "batch_sent": true},
-		})
-	}
-	return events, sentIDs, nil
-}
-
-func validateCreateCommentInput(in CreateCodeCommentInput) (string, *string, error) {
-	if strings.TrimSpace(in.SessionID) == "" || strings.TrimSpace(in.WorktreeID) == "" {
-		return "", nil, errno.InvalidCodeComment.WithMessage("session_id and worktree_id are required.")
-	}
-	if strings.TrimSpace(in.FilePath) == "" {
-		return "", nil, errno.InvalidCodeComment.WithMessage("file_path must not be empty.")
-	}
-	if strings.TrimSpace(in.Body) == "" {
-		return "", nil, errno.InvalidCodeComment.WithMessage("Comment body must not be blank.")
-	}
-	if in.StartLine < 1 || in.EndLine < in.StartLine {
-		return "", nil, errno.InvalidCodeComment.WithMessage(
-			fmt.Sprintf("end_line (%d) must be >= start_line (%d) >= 1.", in.EndLine, in.StartLine),
-		)
-	}
-	side := strings.TrimSpace(in.Side)
-	if side == "" {
-		side = "file"
-	}
-	if side != "file" && side != "old" && side != "new" {
-		return "", nil, errno.InvalidCodeComment.WithMessage("side must be 'file', 'old', or 'new'.")
-	}
-	var commitSHA *string
-	if in.CommitSHA != nil {
-		trimmed := strings.TrimSpace(*in.CommitSHA)
-		if trimmed == "" {
-			return "", nil, errno.InvalidCodeComment.WithMessage("commit_sha must not be blank when provided.")
-		}
-		commitSHA = &trimmed
-	}
-	return side, commitSHA, nil
-}
-
-func validateCommentFilePath(worktreePath, filePath string) error {
-	if _, err := ValidateWorkspaceRelSegments(filePath, false); err != nil {
-		return err
-	}
-	if fi, err := os.Stat(worktreePath); err == nil && fi.IsDir() {
-		if _, err := ResolveWorkspacePath(worktreePath, filePath, false); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func isValidCommentStatus(status string) bool {
-	return status == "open" || status == "sent" || status == "resolved"
-}
-
-func (s *CodeCommentService) requireSessionRow(ctx context.Context, sessionID string) (*model.Session, error) {
-	sess := s.db.ReaderQuery.Session
-	row, err := sess.WithContext(ctx).Where(sess.ID.Eq(sessionID)).First()
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage("Session not found.").
-				WithDetails(map[string]string{"entity": "session", "entity_id": sessionID})
-		}
-		return nil, fmt.Errorf("load session %q: %w", sessionID, err)
-	}
-	return row, nil
-}
-
-func (s *CodeCommentService) requireWorktreeRow(ctx context.Context, worktreeID string) (*model.Worktree, error) {
-	wt := s.db.ReaderQuery.Worktree
-	row, err := wt.WithContext(ctx).Where(wt.ID.Eq(worktreeID)).First()
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage("Worktree not found.").
-				WithDetails(map[string]string{"entity": "worktree", "entity_id": worktreeID})
-		}
-		return nil, fmt.Errorf("load worktree %q: %w", worktreeID, err)
-	}
-	return row, nil
-}
-
-func checkCommentRevisionConflict(ctx context.Context, tx *query.Query, commentID string, expectedRev int64) error {
-	cc := tx.CodeComment
-	cur, err := cc.WithContext(ctx).Select(cc.Revision).Where(cc.ID.Eq(commentID)).First()
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errno.ResourceNotFound.WithMessage("Code comment not found.").
-				WithDetails(map[string]string{"entity": "code_comment", "entity_id": commentID})
-		}
-		return fmt.Errorf("check comment revision %q: %w", commentID, err)
-	}
-	return errno.RevisionConflict.WithDetails(map[string]string{
-		"entity":            "code_comment",
-		"entity_id":         commentID,
-		"expected_revision": strconv.FormatInt(expectedRev, 10),
-		"current_revision":  strconv.FormatInt(cur.Revision, 10),
-	})
-}
-
-func rowToCodeCommentView(row *model.CodeComment) *CodeCommentView {
-	anchor, _ := BuildCodeCommentAnchor(row.ProjectID, row.FilePath, row.StartLine, row.EndLine)
-	return &CodeCommentView{
-		ID:         row.ID,
-		SessionID:  row.SessionID,
-		ProjectID:  row.ProjectID,
-		WorktreeID: row.WorktreeID,
-		FilePath:   row.FilePath,
-		CommitSHA:  row.CommitSHA,
-		StartLine:  row.StartLine,
-		EndLine:    row.EndLine,
-		Side:       row.Side,
-		Body:       row.Body,
-		Status:     row.Status,
-		Revision:   row.Revision,
-		Anchor:     anchor,
-		CreatedAt:  row.CreatedAt,
-		UpdatedAt:  row.UpdatedAt,
-	}
-}
-
-func encodeCommentCursor(createdAt, commentID string) string {
-	return base64.URLEncoding.EncodeToString([]byte(createdAt + "|" + commentID))
-}
-
-func decodeCommentCursor(cursor string) (string, string, error) {
-	decoded, err := base64.URLEncoding.DecodeString(cursor)
-	if err != nil {
-		return "", "", errno.InvalidCodeComment.WithMessage("Invalid pagination cursor.")
-	}
-	parts := strings.Split(string(decoded), "|")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return "", "", errno.InvalidCodeComment.WithMessage("Invalid pagination cursor.")
-	}
-	return parts[0], parts[1], nil
 }
 
 func (s *CodeCommentService) notifyOutbox(
 	committed []*model.ChangeEvent,
 	view *CodeCommentView,
 	op string,
-	customPayload map[string]any,
+	customPayload *codeCommentPatch,
 ) {
 	if s.onChangeEvent != nil {
 		for _, ev := range committed {
@@ -695,16 +373,19 @@ func (s *CodeCommentService) notifyOutbox(
 	s.publishGlobalComment(view, op, customPayload)
 }
 
-func (s *CodeCommentService) publishGlobalComment(view *CodeCommentView, op string, customPayload map[string]any) {
+func (s *CodeCommentService) publishGlobalComment(view *CodeCommentView, op string, customPayload *codeCommentPatch) {
 	if s.globalBus == nil || view == nil {
 		return
 	}
-	payload := customPayload
-	if payload == nil {
-		payload = map[string]any{
-			"file_path": view.FilePath,
-			"status":    view.Status,
-			"anchor":    view.Anchor,
+	var payload codeCommentPatch
+	if customPayload != nil {
+		payload = *customPayload
+	} else {
+		anchorCopy := view.Anchor
+		payload = codeCommentPatch{
+			FilePath: view.FilePath,
+			Status:   view.Status,
+			Anchor:   &anchorCopy,
 		}
 	}
 	var rev *int64

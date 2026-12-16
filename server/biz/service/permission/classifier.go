@@ -79,15 +79,16 @@ func ResolveEffectiveMode(requested Mode, policy Policy, meta RiskMetadata) (eff
 
 // CollectPaths extracts all unique target paths from tool arguments and RiskMetadata
 // while preserving first-seen order.
-func CollectPaths(arguments map[string]any, meta RiskMetadata) []string {
-	collected := make([]string, 0, len(meta.TargetPaths)+2)
+func CollectPaths(arguments ToolInput, meta RiskMetadata) []string {
+	collected := make([]string, 0, len(meta.TargetPaths)+len(arguments.Paths)+2)
 	collected = appendNonBlank(collected, meta.TargetPaths...)
+	collected = appendNonBlank(collected, arguments.Paths...)
 	for _, key := range pathArgKeys {
-		if s, ok := arguments[key].(string); ok {
+		if s, ok := arguments.StringField(key); ok {
 			collected = appendNonBlank(collected, s)
 		}
 	}
-	collected = appendPathsArg(collected, arguments["paths"])
+	collected = appendNonBlank(collected, arguments.StringSliceField("paths")...)
 	return dedupeStrings(collected)
 }
 
@@ -100,27 +101,14 @@ func appendNonBlank(dst []string, vals ...string) []string {
 	return dst
 }
 
-func appendPathsArg(dst []string, raw any) []string {
-	switch typed := raw.(type) {
-	case []string:
-		return appendNonBlank(dst, typed...)
-	case []any:
-		for _, item := range typed {
-			if s, ok := item.(string); ok {
-				dst = appendNonBlank(dst, s)
-			}
-		}
-	}
-	return dst
-}
-
 // ExtractCommandText extracts the shell command string from standard argument keys.
-func ExtractCommandText(arguments map[string]any) string {
+func ExtractCommandText(arguments ToolInput) string {
+	if arguments.Command != "" {
+		return arguments.Command
+	}
 	for _, key := range commandArgKeys {
-		if raw, ok := arguments[key]; ok {
-			if s, isStr := raw.(string); isStr {
-				return s
-			}
+		if s, ok := arguments.StringField(key); ok {
+			return s
 		}
 	}
 	return ""

@@ -29,23 +29,23 @@ type fakePTYSession struct {
 	id         string
 	worktreeID string
 
-	mu         sync.Mutex
-	cols       int
-	rows       int
-	status     string
-	exited     bool
-	exitCode   int
-	replay     []byte
-	written    []byte
-	signals    []pty.SignalName
-	subs       map[uint64]chan pty.StreamEvent
-	nextSubID  uint64
-	fgActive   bool
-	fgLabel    string
-	attached   atomic.Int64
-	writeCh    chan []byte
-	resizeCh   chan [2]int
-	signalCh   chan pty.SignalName
+	mu        sync.Mutex
+	cols      int
+	rows      int
+	status    string
+	exited    bool
+	exitCode  int
+	replay    []byte
+	written   []byte
+	signals   []pty.SignalName
+	subs      map[uint64]chan pty.StreamEvent
+	nextSubID uint64
+	fgActive  bool
+	fgLabel   string
+	attached  atomic.Int64
+	writeCh   chan []byte
+	resizeCh  chan [2]int
+	signalCh  chan pty.SignalName
 }
 
 func newFakePTYSession(id string, replay []byte) *fakePTYSession {

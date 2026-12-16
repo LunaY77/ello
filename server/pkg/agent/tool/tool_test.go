@@ -32,6 +32,7 @@ func (s *stubTool) TargetPath(raw json.RawMessage) string {
 	}
 	return ""
 }
+
 func (s *stubTool) Execute(ctx context.Context, raw json.RawMessage) (Result, error) {
 	return s.execFn(ctx, raw)
 }

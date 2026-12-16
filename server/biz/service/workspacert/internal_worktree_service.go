@@ -13,9 +13,8 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// InternalWorktreeService implements the 4 internal Agent Bridge worktree
-// control operations (INTERNAL-033..036) on top of M1-B1a workspace.Service and
-// the worktree_leases table.
+// InternalWorktreeService implements the internal Agent Bridge worktree
+// control operations on top of workspace.Service and the worktree_leases table.
 type InternalWorktreeService struct {
 	db        *dal.DBPair
 	workspace *workspace.Service
@@ -47,7 +46,7 @@ func assertInternalProjectScope(scope InternalWorktreeScope, requestedProjectID 
 }
 
 // ListWorktrees lists project worktrees enriched with active leases in a single
-// batch SQL query (zero N+1) (INTERNAL-033).
+// batch SQL query (zero N+1).
 func (s *InternalWorktreeService) ListWorktrees(
 	ctx context.Context,
 	scope InternalWorktreeScope,
@@ -99,7 +98,7 @@ func (s *InternalWorktreeService) ListWorktrees(
 }
 
 // CreateWorktree creates isolated Git worktree(s) owned by scope.BotID and
-// optionally acquires exclusive or shared_read leases (INTERNAL-034).
+// optionally acquires exclusive or shared_readonly leases.
 func (s *InternalWorktreeService) CreateWorktree(
 	ctx context.Context,
 	scope InternalWorktreeScope,
@@ -157,7 +156,7 @@ func (s *InternalWorktreeService) CreateWorktree(
 }
 
 // HandoverWorktree transfers a worktree owned by or leased to the caller to
-// TargetBotID without interrupting live runs (INTERNAL-035).
+// TargetBotID without interrupting live runs.
 func (s *InternalWorktreeService) HandoverWorktree(
 	ctx context.Context,
 	scope InternalWorktreeScope,
@@ -190,7 +189,7 @@ func (s *InternalWorktreeService) HandoverWorktree(
 }
 
 // ReleaseWorktree releases caller's lease on WorktreeID and optionally deletes
-// a clean non-primary worktree without force (INTERNAL-036).
+// a clean non-primary worktree without force.
 func (s *InternalWorktreeService) ReleaseWorktree(
 	ctx context.Context,
 	scope InternalWorktreeScope,
@@ -276,12 +275,12 @@ func acquireWorktreeLeaseTx(
 	if ownFound {
 		if _, uErr := wl.WithContext(ctx).
 			Where(wl.WorktreeID.Eq(worktreeID), wl.HolderKey.Eq(holderKey)).
-			Updates(map[string]any{
-				"holder_dispatch_id": holderDispatchID,
-				"holder_session_id":  sessPtr,
-				"mode":               mode,
-				"acquired_at":        now,
-			}); uErr != nil {
+			UpdateSimple(
+				nullableStringAssign(wl.HolderDispatchID, holderDispatchID),
+				nullableStringAssign(wl.HolderSessionID, sessPtr),
+				wl.Mode.Value(mode),
+				wl.AcquiredAt.Value(now),
+			); uErr != nil {
 			return fmt.Errorf("update worktree lease: %w", uErr)
 		}
 		return nil

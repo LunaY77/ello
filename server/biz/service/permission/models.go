@@ -1,10 +1,14 @@
 // Package permission implements Ello's 4-level (L0-L3) unified permission
-// policy engine, POSIX/Windows Shell Token/AST security analyzer (SEC-007),
-// and cross-platform realpath / symlink / NTFS ADS / Junction guardrails
-// (SEC-001 / SEC-002).
+// policy engine, POSIX/Windows Shell Token/AST security analyzer, and
+// cross-platform realpath / symlink / NTFS ADS / Junction guardrails.
 package permission
 
-import "github.com/LunaY77/ello/server/pkg/errno"
+import (
+	"bytes"
+	"encoding/json"
+
+	"github.com/LunaY77/ello/server/pkg/errno"
+)
 
 // RiskLevel classifies operation impact from read-only (L0) to non-bypassable
 // hard-blocked security boundaries (L3).
@@ -205,4 +209,114 @@ type Decision struct {
 	ShellAnalysis   *ShellAnalysisResult `json:"shell_analysis,omitempty"`
 	PathChecks      []PathCheckResult    `json:"path_checks,omitempty"`
 	FallbackApplied bool                 `json:"fallback_applied"`
+}
+
+// ToolInput carries strongly-typed tool arguments inspected by the permission
+// engine (shell command text, target file paths, and optional raw JSON object
+// fields) without relying on untyped map[string]any bags.
+type ToolInput struct {
+	Command string
+	Paths   []string
+	Fields  map[string]json.RawMessage
+}
+
+// NewCommandInput constructs a ToolInput carrying a shell command string.
+func NewCommandInput(command string) ToolInput {
+	return ToolInput{Command: command}
+}
+
+// NewPathInput constructs a ToolInput carrying one or more target file paths.
+func NewPathInput(paths ...string) ToolInput {
+	return ToolInput{Paths: append([]string(nil), paths...)}
+}
+
+// ToolInputFromJSON decodes a raw JSON object into a ToolInput. Non-object
+// inputs (including JSON null, arrays, and primitives) yield an empty ToolInput.
+func ToolInputFromJSON(raw json.RawMessage) ToolInput {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return ToolInput{}
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &fields); err != nil {
+		return ToolInput{}
+	}
+	return ToolInput{Fields: fields}
+}
+
+// ToolInputFromAny converts an arbitrary JSON-serializable object (for example
+// a harness callback payload) into a typed ToolInput.
+func ToolInputFromAny(raw any) ToolInput {
+	if raw == nil {
+		return ToolInput{}
+	}
+	if ti, ok := raw.(ToolInput); ok {
+		return ti
+	}
+	if tip, ok := raw.(*ToolInput); ok {
+		if tip == nil {
+			return ToolInput{}
+		}
+		return *tip
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return ToolInput{}
+	}
+	return ToolInputFromJSON(encoded)
+}
+
+// StringField extracts a JSON string field by key from input.Fields.
+// Non-string JSON tokens (including JSON null, which encoding/json otherwise
+// silently decodes into "") return ("", false).
+func (t ToolInput) StringField(key string) (string, bool) {
+	if len(t.Fields) == 0 {
+		return "", false
+	}
+	raw, ok := t.Fields[key]
+	if !ok {
+		return "", false
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '"' {
+		return "", false
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s); err != nil {
+		return "", false
+	}
+	return s, true
+}
+
+// StringSliceField extracts all JSON string elements from a JSON array field by key.
+// Non-array values (including JSON null) return nil, and non-string array
+// elements (including JSON null) are skipped rather than decoded as "".
+func (t ToolInput) StringSliceField(key string) []string {
+	if len(t.Fields) == 0 {
+		return nil
+	}
+	raw, ok := t.Fields[key]
+	if !ok {
+		return nil
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(trimmed, &items); err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		itemTrimmed := bytes.TrimSpace(item)
+		if len(itemTrimmed) == 0 || itemTrimmed[0] != '"' {
+			continue
+		}
+		var s string
+		if err := json.Unmarshal(itemTrimmed, &s); err == nil {
+			out = append(out, s)
+		}
+	}
+	return out
 }

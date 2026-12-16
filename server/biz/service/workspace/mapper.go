@@ -214,21 +214,21 @@ func ProjectRowToInfo(row *model.Project) *wsmodel.ProjectInfo {
 		}
 	}
 	return &wsmodel.ProjectInfo{
-		Id:           row.ID,
-		Name:         row.Name,
-		RootPath:     row.RootPath,
-		HostId:       row.HostID,
-		IsGitRepo:    row.IsGitRepo != 0,
-		NestedRepos:  DecodeJSONStringSlice(row.NestedReposJSON),
+		Id:            row.ID,
+		Name:          row.Name,
+		RootPath:      row.RootPath,
+		HostId:        row.HostID,
+		IsGitRepo:     row.IsGitRepo != 0,
+		NestedRepos:   DecodeJSONStringSlice(row.NestedReposJSON),
 		DefaultBranch: row.DefaultBranch,
-		RepoRemote:   row.RepoRemote,
-		GitProvider:  provider,
-		DefaultBotId: row.DefaultBotID,
-		GhAccount:    DecodeGitHubAccountBinding(row.GHAccountJSON),
-		ArchivedAt:   row.ArchivedAt,
-		Revision:     int32(row.Revision),
-		CreatedAt:    row.CreatedAt,
-		UpdatedAt:    row.UpdatedAt,
+		RepoRemote:    row.RepoRemote,
+		GitProvider:   provider,
+		DefaultBotId:  row.DefaultBotID,
+		GhAccount:     DecodeGitHubAccountBinding(row.GHAccountJSON),
+		ArchivedAt:    row.ArchivedAt,
+		Revision:      int32(row.Revision),
+		CreatedAt:     row.CreatedAt,
+		UpdatedAt:     row.UpdatedAt,
 	}
 }
 

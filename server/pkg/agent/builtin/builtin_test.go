@@ -206,6 +206,7 @@ func (f *fakeCallbacks) List(_ context.Context) ([]MemoryEntry, error) {
 	}
 	return out, nil
 }
+
 func (f *fakeCallbacks) Read(_ context.Context, name string) (MemoryEntry, error) {
 	e, ok := f.entries[name]
 	if !ok {
@@ -213,26 +214,33 @@ func (f *fakeCallbacks) Read(_ context.Context, name string) (MemoryEntry, error
 	}
 	return e, nil
 }
+
 func (f *fakeCallbacks) Write(_ context.Context, in MemoryWriteInput) (MemoryWriteResult, error) {
 	f.entries[in.Name] = MemoryEntry{Name: in.Name, Type: in.Type, Description: in.Description, Body: in.Body, Revision: "r1"}
 	return MemoryWriteResult{Name: in.Name, Operation: "created", Revision: "r1"}, nil
 }
+
 func (f *fakeCallbacks) Delete(_ context.Context, name, _ string) (MemoryWriteResult, error) {
 	delete(f.entries, name)
 	return MemoryWriteResult{Name: name, Operation: "deleted"}, nil
 }
+
 func (f *fakeCallbacks) RunSubagent(_ context.Context, req SubagentRequest) (SubagentResponse, error) {
 	return SubagentResponse{SubagentID: "sub_1", Role: req.Role, Status: "completed", Turns: 1, Summary: "ok"}, nil
 }
+
 func (f *fakeCallbacks) Status(_ context.Context, id string) (TaskInfo, error) {
 	return TaskInfo{TaskID: id, Status: "running"}, nil
 }
+
 func (f *fakeCallbacks) Wait(_ context.Context, id string) (TaskInfo, error) {
 	return TaskInfo{TaskID: id, Status: "completed", Content: "done"}, nil
 }
+
 func (f *fakeCallbacks) Cancel(_ context.Context, id string) (TaskInfo, error) {
 	return TaskInfo{TaskID: id, Status: "cancelled"}, nil
 }
+
 func (f *fakeCallbacks) Search(_ context.Context, req WebSearchRequest) (WebSearchResponse, error) {
 	return WebSearchResponse{
 		Summary:  "Found docs for " + req.Query,
@@ -494,11 +502,15 @@ type staticMemoryStore struct {
 	res MemoryWriteResult
 }
 
-func (s staticMemoryStore) List(context.Context) ([]MemoryEntry, error)       { return nil, nil }
-func (s staticMemoryStore) Read(context.Context, string) (MemoryEntry, error) { return MemoryEntry{}, nil }
+func (s staticMemoryStore) List(context.Context) ([]MemoryEntry, error) { return nil, nil }
+func (s staticMemoryStore) Read(context.Context, string) (MemoryEntry, error) {
+	return MemoryEntry{}, nil
+}
+
 func (s staticMemoryStore) Write(context.Context, MemoryWriteInput) (MemoryWriteResult, error) {
 	return s.res, nil
 }
+
 func (s staticMemoryStore) Delete(context.Context, string, string) (MemoryWriteResult, error) {
 	return s.res, nil
 }
