@@ -141,6 +141,8 @@ func NewManager(db *dal.DBPair, adapters *AdapterRegistry, opts ...ManagerOption
 		if m.registrar == nil {
 			m.registrar = &secretRegistryRegistrar{reg: reg}
 		}
+	} else if m.registrar == nil {
+		m.registrar = extractSecretRegistrar(m.redactor)
 	}
 	if m.secrets == nil {
 		vault, err := NewAESGCMVault(db, m.masterKey)
@@ -154,6 +156,27 @@ func NewManager(db *dal.DBPair, adapters *AdapterRegistry, opts ...ManagerOption
 		m.secrets = store
 	}
 	return m, nil
+}
+
+type registerFuncRegistrar struct {
+	fn func(string)
+}
+
+// RegisterSecret forwards plaintext secrets to the wrapped registration callback.
+func (r registerFuncRegistrar) RegisterSecret(secret string) {
+	if r.fn != nil && secret != "" {
+		r.fn(secret)
+	}
+}
+
+func extractSecretRegistrar(redactor SecretRedactor) SecretRegistrar {
+	if sr, ok := redactor.(SecretRegistrar); ok {
+		return sr
+	}
+	if reg, ok := redactor.(interface{ Register(string) }); ok {
+		return registerFuncRegistrar{fn: reg.Register}
+	}
+	return nil
 }
 
 type secretRegistryRegistrar struct {

@@ -36,6 +36,9 @@ func VerifyGitHubWebhookSignature(secret string, rawBody []byte, signatureHeader
 		return errno.GitHubWebhookSignatureInvalid.WithMessage("Missing or malformed X-Hub-Signature-256 header.")
 	}
 	providedHex := sig[len("sha256="):]
+	if !isLowerHex64(providedHex) {
+		return errno.GitHubWebhookSignatureInvalid.WithMessage("Malformed X-Hub-Signature-256 digest.")
+	}
 	providedMAC, err := hex.DecodeString(providedHex)
 	if err != nil || len(providedMAC) != sha256.Size {
 		return errno.GitHubWebhookSignatureInvalid.WithMessage("Malformed X-Hub-Signature-256 digest.")
@@ -47,6 +50,21 @@ func VerifyGitHubWebhookSignature(secret string, rawBody []byte, signatureHeader
 		return errno.GitHubWebhookSignatureInvalid.WithMessage("GitHub webhook signature verification failed.")
 	}
 	return nil
+}
+
+func isLowerHex64(s string) bool {
+	if len(s) != sha256.Size*2 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isDigit := c >= '0' && c <= '9'
+		isLowerHex := c >= 'a' && c <= 'f'
+		if !isDigit && !isLowerHex {
+			return false
+		}
+	}
+	return true
 }
 
 type webhookUser struct {

@@ -181,9 +181,10 @@ func (s *GitHubService) CancelWatchPR(ctx context.Context, waitID, callerBotID s
 		}
 		return CancelWatchResult{}, err
 	}
-	if callerBotID != "" && existing.OwnerBotID != callerBotID {
+	cleanCaller := strings.TrimSpace(callerBotID)
+	if cleanCaller == "" || existing.OwnerBotID != cleanCaller {
 		return CancelWatchResult{}, errno.GitHubForbiddenOperation.
-			WithMessage(fmt.Sprintf("Caller bot %q does not own watch %q.", callerBotID, cleanID)).
+			WithMessage(fmt.Sprintf("Caller bot %q does not own watch %q.", cleanCaller, cleanID)).
 			WithDetails(map[string]string{"wait_id": cleanID, "owner_bot_id": existing.OwnerBotID})
 	}
 

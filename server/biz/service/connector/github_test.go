@@ -11,6 +11,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -151,12 +153,16 @@ func TestGitHubWebhookHMACDedupAndNormalization(t *testing.T) {
 	body := []byte(`{"action":"closed","repository":{"full_name":"LunaY77/ello","html_url":"https://github.com/LunaY77/ello"},"sender":{"id":1001,"login":"LunaY77"},"pull_request":{"number":221,"title":"Connectors","body":"desc","html_url":"https://github.com/LunaY77/ello/pull/221","state":"closed","merged":true,"head":{"sha":"abc123"},"base":{"ref":"dev"}}}`)
 	validSig := connector.ComputeGitHubSignature256(secret, body)
 
-	// Invalid / missing signature fails closed.
+	// Invalid / missing / uppercase-hex signature fails closed.
 	if _, err := adapter.HandleWebhook(ctx, body, "pull_request", "deliv-1", "sha256=deadbeef", nil); !errors.Is(err, errno.GitHubWebhookSignatureInvalid) {
 		t.Fatalf("bad signature err = %v, want GitHubWebhookSignatureInvalid", err)
 	}
 	if _, err := adapter.HandleWebhook(ctx, body, "pull_request", "deliv-1", "", nil); !errors.Is(err, errno.GitHubWebhookSignatureInvalid) {
 		t.Fatalf("missing signature err = %v, want GitHubWebhookSignatureInvalid", err)
+	}
+	upperSig := "sha256=" + strings.ToUpper(strings.TrimPrefix(validSig, "sha256="))
+	if _, err := adapter.HandleWebhook(ctx, body, "pull_request", "deliv-1", upperSig, nil); !errors.Is(err, errno.GitHubWebhookSignatureInvalid) {
+		t.Fatalf("uppercase hex signature err = %v, want GitHubWebhookSignatureInvalid", err)
 	}
 
 	// Empty secret connector fails closed even with a signature computed over empty string.
@@ -306,7 +312,13 @@ func TestGitHubServiceStatusETag304RateLimitAndWatchPR(t *testing.T) {
 	if err != nil || watch.State != "armed" {
 		t.Fatalf("WatchPR = (%+v, %v)", watch, err)
 	}
-	// Cross-bot cancel must be rejected with GitHubForbiddenOperation.
+	// Blank and cross-bot cancel must be rejected fail-closed with GitHubForbiddenOperation.
+	if _, err := ghSvc.CancelWatchPR(ctx, watch.WaitID, ""); !errors.Is(err, errno.GitHubForbiddenOperation) {
+		t.Fatalf("empty caller CancelWatchPR err = %v, want GitHubForbiddenOperation", err)
+	}
+	if _, err := ghSvc.CancelWatchPR(ctx, watch.WaitID, "   "); !errors.Is(err, errno.GitHubForbiddenOperation) {
+		t.Fatalf("blank caller CancelWatchPR err = %v, want GitHubForbiddenOperation", err)
+	}
 	if _, err := ghSvc.CancelWatchPR(ctx, watch.WaitID, botB.ID); !errors.Is(err, errno.GitHubForbiddenOperation) {
 		t.Fatalf("cross-bot CancelWatchPR err = %v, want GitHubForbiddenOperation", err)
 	}
@@ -335,5 +347,108 @@ func TestSignGitHubAppJWTKeySizeEnforcement(t *testing.T) {
 	pem1024 := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key1024)}))
 	if _, err := connector.SignGitHubAppJWT("12345", pem1024, time.Unix(1700000000, 0).UTC()); !errors.Is(err, errno.GitHubAuthError) {
 		t.Fatalf("SignGitHubAppJWT(1024) err = %v, want GitHubAuthError", err)
+	}
+}
+
+func TestGitHubHTTPClientsBlockRedirectsWithoutLeakingAuth(t *testing.T) {
+	ctx := context.Background()
+	var targetHits atomic.Int32
+	var leakedAuth atomic.Value
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		if auth := r.Header.Get("Authorization"); auth != "" {
+			leakedAuth.Store(auth)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(targetSrv.Close)
+
+	redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetSrv.URL+"/steal", http.StatusFound)
+	}))
+	t.Cleanup(redirectSrv.Close)
+	redirectURL, _ := url.Parse(redirectSrv.URL)
+
+	// Permissive caller client must be shallow-copied with redirects forcibly disabled.
+	callerCheckCalled := false
+	callerClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			cloned := req.Clone(req.Context())
+			if cloned.URL.Host == "api.github.com" {
+				cloned.URL.Scheme = redirectURL.Scheme
+				cloned.URL.Host = redirectURL.Host
+			}
+			return http.DefaultTransport.RoundTrip(cloned)
+		}),
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			callerCheckCalled = true
+			return nil
+		},
+	}
+
+	ghHTTP := connector.NewGitHubHTTPClient(callerClient, nil, nil)
+	if _, err := ghHTTP.GetJSON(ctx, "github.com", "acct", "gho_secret_bearer", "/repos/LunaY77/ello/pulls/1", true); err == nil {
+		t.Fatalf("expected GetJSON to reject 302 redirect")
+	}
+	if _, err := ghHTTP.MutateJSON(ctx, "POST", "github.com", "acct", "gho_secret_bearer", "/repos/LunaY77/ello/issues/1/comments", json.RawMessage(`{"body":"hi"}`)); err == nil {
+		t.Fatalf("expected MutateJSON to reject 302 redirect")
+	}
+
+	// Verify GhAuthService App JWT token exchange also blocks 302 without leaking Authorization.
+	key2048, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate 2048 key: %v", err)
+	}
+	pem2048 := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key2048)}))
+	vault, _ := connector.NewAESGCMVault(nil, nil)
+	store, _ := connector.NewPluggableSecretStore(vault)
+	ref, _ := store.Put(ctx, "app:key", pem2048)
+	authSvc := connector.NewGhAuthService(nil, callerClient, nil)
+	if _, _, err := authSvc.ResolveToken(ctx, connector.GitHubAuthApp, "github.com", nil, store, &ref, "12345", "67890"); !errors.Is(err, errno.GitHubAuthError) {
+		t.Fatalf("ResolveToken App redirect err = %v, want GitHubAuthError", err)
+	}
+
+	if targetHits.Load() != 0 || leakedAuth.Load() != nil || callerCheckCalled {
+		t.Fatalf("redirect leaked request: targetHits=%d leakedAuth=%v callerCheckCalled=%v", targetHits.Load(), leakedAuth.Load(), callerCheckCalled)
+	}
+}
+
+func TestGitHubMutateJSONBlocksForcePushAndRateLimitCircuit(t *testing.T) {
+	ctx := context.Background()
+	var httpCalls atomic.Int32
+	httpClient := &http.Client{
+		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			httpCalls.Add(1)
+			return jsonHTTPResp(200, `{"ref":"refs/heads/main"}`), nil
+		}),
+	}
+	rl := connector.NewGitHubRateLimitTracker(50, func() time.Time { return time.Unix(1700000000, 0).UTC() })
+	ghHTTP := connector.NewGitHubHTTPClient(httpClient, rl, nil)
+
+	// Force-push payloads (including case-variant FORCE) on any branch must be rejected before HTTP send.
+	for _, body := range []string{`{"sha":"abc123","force":true}`, `{"sha":"abc123","FORCE":true}`} {
+		if _, err := ghHTTP.MutateJSON(ctx, "PATCH", "github.com", "acct", "tok", "/repos/LunaY77/ello/git/refs/heads/feat-branch", json.RawMessage(body)); !errors.Is(err, errno.GitHubForbiddenOperation) {
+			t.Fatalf("MutateJSON(%s) err = %v, want GitHubForbiddenOperation", body, err)
+		}
+	}
+	if httpCalls.Load() != 0 {
+		t.Fatalf("expected 0 HTTP calls on blocked force-push, got %d", httpCalls.Load())
+	}
+
+	// Non-force ref update on a non-protected branch succeeds.
+	if _, err := ghHTTP.MutateJSON(ctx, "PATCH", "github.com", "acct", "tok", "/repos/LunaY77/ello/git/refs/heads/feat-branch", json.RawMessage(`{"sha":"abc123","force":false}`)); err != nil {
+		t.Fatalf("MutateJSON(force=false) err = %v", err)
+	}
+	if httpCalls.Load() != 1 {
+		t.Fatalf("expected 1 HTTP call, got %d", httpCalls.Load())
+	}
+
+	// Open rate-limit circuit must reject MutateJSON immediately without sending HTTP.
+	rl.UpdateFromHeaders("github.com", "acct", http.Header{"Retry-After": []string{"60"}, "X-RateLimit-Remaining": []string{"0"}}, http.StatusTooManyRequests)
+	if _, err := ghHTTP.MutateJSON(ctx, "POST", "github.com", "acct", "tok", "/repos/LunaY77/ello/issues/1/comments", json.RawMessage(`{"body":"blocked"}`)); !errors.Is(err, errno.GitHubRateLimited) {
+		t.Fatalf("rate-limited MutateJSON err = %v, want GitHubRateLimited", err)
+	}
+	if httpCalls.Load() != 1 {
+		t.Fatalf("expected no HTTP call during open circuit, got %d", httpCalls.Load())
 	}
 }

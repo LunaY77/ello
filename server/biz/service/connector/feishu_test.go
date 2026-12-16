@@ -100,7 +100,10 @@ func TestFeishuAdapterLifecycleDedupeWhitelistAndACL(t *testing.T) {
 		t.Fatalf("RegisterFeishuAdapter: %v", err)
 	}
 
-	mgr, err := connector.NewManager(db, adapters, connector.WithInboundSink(sink))
+	mgr, err := connector.NewManager(db, adapters,
+		connector.WithMasterKey([]byte("feishu-test-master-key")),
+		connector.WithInboundSink(sink),
+	)
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
@@ -190,6 +193,38 @@ func TestFeishuAdapterLifecycleDedupeWhitelistAndACL(t *testing.T) {
 	if !strings.Contains(gotText, "Deploy") || !strings.Contains(gotText, "@Ello") || !strings.Contains(gotText, "docs (https://example.test)") {
 		t.Fatalf("unexpected parsed post text: %q", gotText)
 	}
+
+	// 4. PATCH default_bot_id while running reloads Feishu adapter and routes next frame to botB.
+	botB := seedTestBot(t, db, "feishu-bot-b", "native", "any_connector_peer")
+	if _, err := mgr.GrantBotACL(ctx, conn.ID, botB.ID); err != nil {
+		t.Fatalf("GrantBotACL botB: %v", err)
+	}
+	curView, err := mgr.Get(ctx, conn.ID)
+	if err != nil {
+		t.Fatalf("Get before default_bot_id patch: %v", err)
+	}
+	if _, err := mgr.Update(ctx, conn.ID, connector.UpdateInput{
+		ExpectedRevision: curView.Revision,
+		HasDefaultBotID:  true,
+		DefaultBotID:     &botB.ID,
+	}); err != nil {
+		t.Fatalf("Update default_bot_id while running: %v", err)
+	}
+	reloadedParams := <-runner.started
+	if err := reloadedParams.OnFrame(ctx, connector.FeishuInboundFrame{
+		SenderOpenID: "ou_allowed",
+		MessageID:    "om_4",
+		MessageType:  "text",
+		ChatType:     "p2p",
+		Content:      `{"text":"routed to botB"}`,
+	}); err != nil {
+		t.Fatalf("OnFrame after default_bot_id reload: %v", err)
+	}
+	sink.mu.Lock()
+	if len(sink.msgs) != 2 || sink.msgs[1].Text != "routed to botB" {
+		t.Fatalf("expected 2nd inbound message dispatched after PATCH default_bot_id reload, got %+v", sink.msgs)
+	}
+	sink.mu.Unlock()
 
 	// Clean Stop must cancel runner goroutine and close API client with zero leak.
 	if _, err := mgr.Stop(ctx, conn.ID); err != nil {

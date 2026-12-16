@@ -188,19 +188,62 @@ func WriteInternalError(c *app.RequestContext, status int, errorCode, message st
 	})
 }
 
-func writeInternalDomainError(c *app.RequestContext, err error) {
+func (h *Handler) activeRedactor() svc.SecretRedactor {
+	if h.redactor != nil {
+		return h.redactor
+	}
+	if h.manager != nil {
+		return h.manager.Redactor()
+	}
+	return nil
+}
+
+func (h *Handler) redactText(text string) string {
+	if text == "" {
+		return text
+	}
+	if r := h.activeRedactor(); r != nil {
+		return r.RedactText(text)
+	}
+	return text
+}
+
+func (h *Handler) sanitizeError(err error) errno.ErrNo {
 	e := errno.FromError(err)
+	if r := h.activeRedactor(); r != nil {
+		e.Message = r.RedactText(e.Message)
+		if len(e.Details) > 0 {
+			redacted := make(map[string]string, len(e.Details))
+			for k, v := range e.Details {
+				redacted[k] = r.RedactText(v)
+			}
+			e.Details = redacted
+		}
+	}
+	return e
+}
+
+func (h *Handler) writeError(c *app.RequestContext, err error) {
+	pack.Error(c, h.sanitizeError(err))
+}
+
+func (h *Handler) writeInternalDomainError(c *app.RequestContext, err error) {
+	e := h.sanitizeError(err)
 	WriteInternalError(c, e.HTTPStatus, e.Key, e.Message, e.Retryable, e.Details)
 }
 
-func requireInternalScope(ctx context.Context, c *app.RequestContext) (*svc.CallerScope, bool) {
+func (h *Handler) requireInternalScope(ctx context.Context, c *app.RequestContext) (*svc.CallerScope, bool) {
 	scope, ok := resolveCallerScope(ctx, c)
 	if !ok {
 		WriteInternalError(c, http.StatusUnauthorized, "INVALID_RUN_TOKEN", "Missing, invalid, expired, or revoked ELLO_RUN_TOKEN.", false, nil)
 		return nil, false
 	}
+	if strings.TrimSpace(scope.BotID) == "" {
+		WriteInternalError(c, http.StatusUnauthorized, "INVALID_RUN_TOKEN", "Authenticated run token scope is missing bot_id.", false, nil)
+		return nil, false
+	}
 	if err := assertScopeHeadersMatch(c, scope); err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(c, err)
 		return nil, false
 	}
 	return scope, true
@@ -218,7 +261,7 @@ func assertScopeHeadersMatch(c *app.RequestContext, scope *svc.CallerScope) erro
 	for _, pair := range checks {
 		provided := strings.TrimSpace(string(c.Request.Header.Peek(pair[0])))
 		if provided != "" && provided != pair[1] {
-			return errno.Forbidden.
+			return errno.SwarmScopeForbidden.
 				WithMessage(fmt.Sprintf("Header %q does not match the authenticated run token scope.", strings.ToLower(pair[0]))).
 				WithDetails(map[string]string{
 					"header":   strings.ToLower(pair[0]),

@@ -39,6 +39,7 @@ func requiresReload(before, after *model.Connector) bool {
 		!equalStrPtr(before.SecretRef, after.SecretRef) ||
 		!equalStrPtr(before.Endpoint, after.Endpoint) ||
 		!equalStrPtr(before.TransportMode, after.TransportMode) ||
+		!equalStrPtr(before.DefaultBotID, after.DefaultBotID) ||
 		before.ConfigJSON != after.ConfigJSON
 }
 

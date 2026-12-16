@@ -14,7 +14,7 @@ import (
 
 // InternalGitHubStatus handles GET /internal/v1/github/status.
 func (h *Handler) InternalGitHubStatus(ctx context.Context, c *app.RequestContext) {
-	if _, ok := requireInternalScope(ctx, c); !ok {
+	if _, ok := h.requireInternalScope(ctx, c); !ok {
 		return
 	}
 	if h.github == nil {
@@ -23,7 +23,7 @@ func (h *Handler) InternalGitHubStatus(ctx context.Context, c *app.RequestContex
 	}
 	var req InternalGitHubStatusRequest
 	if err := pack.Bind(c, &req); err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(c, err)
 		return
 	}
 	view, err := h.github.BuildStatus(ctx, svc.GitHubStatusOptions{
@@ -31,15 +31,19 @@ func (h *Handler) InternalGitHubStatus(ctx context.Context, c *app.RequestContex
 		FailOnAuthError:      true,
 	})
 	if err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(c, err)
 		return
+	}
+	if view.Error != nil && *view.Error != "" {
+		safe := h.redactText(*view.Error)
+		view.Error = &safe
 	}
 	pack.OK(c, view)
 }
 
 // InternalGitHubPRView handles GET /internal/v1/github/pr.
 func (h *Handler) InternalGitHubPRView(ctx context.Context, c *app.RequestContext) {
-	if _, ok := requireInternalScope(ctx, c); !ok {
+	if _, ok := h.requireInternalScope(ctx, c); !ok {
 		return
 	}
 	if h.github == nil {
@@ -48,11 +52,11 @@ func (h *Handler) InternalGitHubPRView(ctx context.Context, c *app.RequestContex
 	}
 	var req InternalGitHubPRRequest
 	if err := pack.Bind(c, &req); err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(c, err)
 		return
 	}
 	if strings.TrimSpace(req.Ref) == "" {
-		writeInternalDomainError(c, errno.GitHubValidationError.WithMessage("Query parameter 'ref' is required."))
+		h.writeInternalDomainError(c, errno.GitHubValidationError.WithMessage("Query parameter 'ref' is required."))
 		return
 	}
 	host := strings.TrimSpace(req.Host)
@@ -61,7 +65,7 @@ func (h *Handler) InternalGitHubPRView(ctx context.Context, c *app.RequestContex
 	}
 	res, err := h.github.ViewPR(ctx, req.Ref, host, req.Refresh)
 	if err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(c, err)
 		return
 	}
 	pack.OK(c, res)
@@ -69,7 +73,7 @@ func (h *Handler) InternalGitHubPRView(ctx context.Context, c *app.RequestContex
 
 // InternalGitHubWatchPR handles POST /internal/v1/github/watch-pr.
 func (h *Handler) InternalGitHubWatchPR(ctx context.Context, c *app.RequestContext) {
-	scope, ok := requireInternalScope(ctx, c)
+	scope, ok := h.requireInternalScope(ctx, c)
 	if !ok {
 		return
 	}
@@ -80,21 +84,21 @@ func (h *Handler) InternalGitHubWatchPR(ctx context.Context, c *app.RequestConte
 	var req InternalWatchPRRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(c, err)
 		return
 	}
 	if err := rejectNullFields(fields, errno.ValidationError, "subject", "timeout_seconds", "max_fix", "fix_attempt", "host"); err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(c, err)
 		return
 	}
 	if strings.TrimSpace(req.Subject) == "" {
-		writeInternalDomainError(c, errno.GitHubValidationError.WithMessage("subject is required."))
+		h.writeInternalDomainError(c, errno.GitHubValidationError.WithMessage("subject is required."))
 		return
 	}
 	// Prevent callers from registering watches on behalf of another bot.
 	targetBotID := scope.BotID
 	if req.Bot != nil && strings.TrimSpace(*req.Bot) != "" && strings.TrimSpace(*req.Bot) != scope.BotID {
-		writeInternalDomainError(c, errno.GitHubForbiddenOperation.WithMessage("Cannot register watch-pr for a different bot than the authenticated scope."))
+		h.writeInternalDomainError(c, errno.GitHubForbiddenOperation.WithMessage("Cannot register watch-pr for a different bot than the authenticated scope."))
 		return
 	}
 
@@ -132,7 +136,7 @@ func (h *Handler) InternalGitHubWatchPR(ctx context.Context, c *app.RequestConte
 		Prompt:         req.Prompt,
 	})
 	if err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(c, err)
 		return
 	}
 	pack.Created(c, view)
@@ -140,7 +144,7 @@ func (h *Handler) InternalGitHubWatchPR(ctx context.Context, c *app.RequestConte
 
 // InternalGitHubCancelWatchPR handles DELETE /internal/v1/github/watch-pr/:wait_id.
 func (h *Handler) InternalGitHubCancelWatchPR(ctx context.Context, c *app.RequestContext) {
-	scope, ok := requireInternalScope(ctx, c)
+	scope, ok := h.requireInternalScope(ctx, c)
 	if !ok {
 		return
 	}
@@ -150,12 +154,12 @@ func (h *Handler) InternalGitHubCancelWatchPR(ctx context.Context, c *app.Reques
 	}
 	var req InternalCancelWatchPRRequest
 	if err := pack.Bind(c, &req); err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(c, err)
 		return
 	}
 	cancelled, err := h.github.CancelWatchPR(ctx, req.WaitID, scope.BotID)
 	if err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(c, err)
 		return
 	}
 	pack.OK(c, cancelled)

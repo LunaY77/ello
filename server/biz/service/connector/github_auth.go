@@ -58,19 +58,18 @@ type GhAuthService struct {
 }
 
 // NewGhAuthService builds a GhAuthService with optional injected runner and HTTP client.
+// Redirects are always disabled on the HTTP client to prevent SSRF and App JWT leakage.
 func NewGhAuthService(runner CommandRunner, httpClient *http.Client, clock func() time.Time) *GhAuthService {
 	if runner == nil {
 		runner = &ProcCommandRunner{}
 	}
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultGhAuthTimeout}
-	}
+	safeClient := newNoRedirectHTTPClient(httpClient, defaultGhAuthTimeout)
 	if clock == nil {
 		clock = func() time.Time { return time.Now().UTC() }
 	}
 	return &GhAuthService{
 		runner:        runner,
-		httpClient:    httpClient,
+		httpClient:    safeClient,
 		clock:         clock,
 		timeout:       defaultGhAuthTimeout,
 		tokenCache:    make(map[tokenCacheKey]tokenCacheEntry),
@@ -271,6 +270,9 @@ func (s *GhAuthService) resolveGitHubAppToken(
 		return "", "", errno.GitHubAuthError.WithMessage("GitHub App installation token exchange failed.").WithCause(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return "", "", errno.GitHubAuthError.WithMessage(fmt.Sprintf("GitHub App installation token exchange rejected disallowed HTTP %d redirect.", resp.StatusCode))
+	}
 	if resp.StatusCode >= 400 {
 		return "", "", errno.GitHubAuthError.WithMessage(fmt.Sprintf("GitHub App installation token exchange failed with HTTP %d.", resp.StatusCode))
 	}

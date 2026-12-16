@@ -169,9 +169,19 @@ func (a *GitHubAdapter) Send(ctx context.Context, peerID string, payload Outboun
 		}
 	}
 	ep := fmt.Sprintf("/repos/%s/%s/issues/%d/comments", parsed.Owner, parsed.Repo, parsed.Number)
-	raw, err := a.ghService.client.MutateJSON(ctx, "POST", parsed.Host, account, token, ep, struct {
+	commentBody, err := json.Marshal(struct {
 		Body string `json:"body"`
 	}{Body: payload.Text})
+	if err != nil {
+		return DeliveryReceipt{}, &DeliveryError{
+			Outcome:   DeliveryOutcomeRejected,
+			Retryable: false,
+			ErrorCode: "GITHUB_COMMENT_ENCODE_FAILED",
+			Message:   err.Error(),
+			Cause:     err,
+		}
+	}
+	raw, err := a.ghService.client.MutateJSON(ctx, "POST", parsed.Host, account, token, ep, commentBody)
 	if err != nil {
 		return DeliveryReceipt{}, &DeliveryError{
 			Outcome:   DeliveryOutcomeRejected,

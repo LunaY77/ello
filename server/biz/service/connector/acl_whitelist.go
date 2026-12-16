@@ -272,8 +272,7 @@ func (m *Manager) deleteConnectorAccess(
 	})
 }
 
-// IsBotAllowed reports whether botID is authorized on connectorID (either via
-// explicit connector_bot_acl entry or as the connector's default_bot_id).
+// IsBotAllowed reports whether botID has an explicit connector_bot_acl grant on connectorID.
 func (m *Manager) IsBotAllowed(ctx context.Context, connectorID, botID string) (bool, error) {
 	cleanBot := strings.TrimSpace(botID)
 	if cleanBot == "" {

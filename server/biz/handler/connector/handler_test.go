@@ -25,6 +25,7 @@ import (
 	svc "github.com/LunaY77/ello/server/biz/service/connector"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
 type testVerifier struct{}
@@ -155,16 +156,23 @@ func setupTestEngine(t *testing.T) (*route.Engine, *dal.DBPair, *svc.Manager, *[
 	opts.CustomBinder = pack.NewStrictBinder()
 	engine := route.NewEngine(opts)
 
+	secretReg := eventbus.NewInMemorySecretRegistry(64, eventbus.DefaultMinSecretLength)
+	secretReg.Register("handler-leaked-secret-999")
+	redactor := eventbus.NewSecretRedactor(eventbus.WithRegistry(secretReg))
+
 	h := handler.NewHandler(handler.Config{
 		Manager:  mgr,
 		GitHub:   ghSvc,
 		Verifier: testVerifier{},
+		Redactor: redactor,
 	})
 	h.RegisterRoutes(engine)
 
 	// Mount internal routes with a test middleware that resolves scope from test headers.
 	h.RegisterInternalRoutes(engine, func(ctx context.Context, c *app.RequestContext) {
-		if raw := strings.TrimSpace(string(c.Request.Header.Peek("X-Test-Bot"))); raw != "" {
+		if c.Request.Header.Peek("X-Test-Empty-Bot") != nil {
+			handler.SetCallerScope(c, &svc.CallerScope{RunID: "run_empty", BotID: "   "})
+		} else if raw := strings.TrimSpace(string(c.Request.Header.Peek("X-Test-Bot"))); raw != "" {
 			handler.SetCallerScope(c, &svc.CallerScope{
 				RunID:     "run_test_1",
 				SessionID: strings.TrimSpace(string(c.Request.Header.Peek("X-Test-Session"))),
@@ -387,16 +395,28 @@ func TestAll4InternalGitHubRoutesScopeAndOwnership(t *testing.T) {
 	botB := seedBot(t, db, "internal-bot-b")
 	sessA := seedSession(t, db, botA)
 
-	// Missing scope -> 401.
+	// Missing scope or blank scope.BotID -> 401.
 	if w := doReq(engine, "GET", "/internal/v1/github/status", ""); w.Code != 401 {
 		t.Fatalf("missing scope status = %d, want 401", w.Code)
 	}
-	// Forged X-Ello-Bot-Id -> 403.
+	if w := doReq(engine, "GET", "/internal/v1/github/status", "", ut.Header{Key: "X-Test-Empty-Bot", Value: "1"}); w.Code != 401 {
+		t.Fatalf("blank bot_id scope status = %d, want 401 (%s)", w.Code, w.Body.String())
+	}
+	// Forged X-Ello-Bot-Id -> 403 SWARM_SCOPE_FORBIDDEN.
 	if w := doReq(engine, "GET", "/internal/v1/github/status", "",
 		ut.Header{Key: "X-Test-Bot", Value: botA},
 		ut.Header{Key: "X-Ello-Bot-Id", Value: botB},
-	); w.Code != 403 {
-		t.Fatalf("forged X-Ello-Bot-Id = %d, want 403 (%s)", w.Code, w.Body.String())
+	); w.Code != 403 || !strings.Contains(w.Body.String(), `"error_code":"SWARM_SCOPE_FORBIDDEN"`) {
+		t.Fatalf("forged X-Ello-Bot-Id = %d (%s), want 403 SWARM_SCOPE_FORBIDDEN", w.Code, w.Body.String())
+	}
+	// Handler.Redactor scrubs registered secrets echoed in error messages.
+	if w := doReq(engine, "GET", "/internal/v1/github/pr?ref=handler-leaked-secret-999", "",
+		ut.Header{Key: "X-Test-Bot", Value: botA},
+	); w.Code != 400 || strings.Contains(w.Body.String(), "handler-leaked-secret-999") {
+		t.Fatalf("internal error response leaked secret: %d (%s)", w.Code, w.Body.String())
+	}
+	if w := doReq(engine, "GET", "/v1/connectors/handler-leaked-secret-999", "", authHdr("admin-token")); w.Code != 404 || strings.Contains(w.Body.String(), "handler-leaked-secret-999") {
+		t.Fatalf("public error response leaked secret: %d (%s)", w.Code, w.Body.String())
 	}
 
 	// 1. GET /internal/v1/github/status -> 200.

@@ -48,10 +48,15 @@ type AESGCMVault struct {
 
 // NewAESGCMVault derives a 256-bit AES-GCM key from masterKey and constructs a
 // vault backed by db (or in-memory encrypted storage when db is nil).
-// If masterKey is empty, a cryptographically random ephemeral 32-byte key is generated.
+// Persistent mode (db != nil) fails closed when masterKey is empty to prevent
+// writing ciphertext encrypted with an ephemeral key that cannot be decrypted
+// after restart; pure in-memory mode (db == nil) generates a random 32-byte key.
 func NewAESGCMVault(db *dal.DBPair, masterKey []byte) (*AESGCMVault, error) {
 	var derived [32]byte
 	if len(masterKey) == 0 {
+		if db != nil {
+			return nil, errno.ConnectorSecretError.WithMessage("Persistent connector secret vault requires a non-empty masterKey.")
+		}
 		var randomSeed [32]byte
 		if _, err := io.ReadFull(rand.Reader, randomSeed[:]); err != nil {
 			return nil, errno.ConnectorSecretError.WithMessage("Failed to generate ephemeral encryption key.").WithCause(err)

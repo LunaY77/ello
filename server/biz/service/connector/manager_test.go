@@ -130,6 +130,14 @@ func TestAESGCMVaultEncryptionAndTamperRejection(t *testing.T) {
 	var outboxCount atomic.Int32
 	db.SetOnCommittedChange(func(*model.ChangeEvent) { outboxCount.Add(1) })
 
+	// Persistent vault must fail closed when masterKey is empty; in-memory vault succeeds.
+	if _, err := connector.NewAESGCMVault(db, nil); !errors.Is(err, errno.ConnectorSecretError) {
+		t.Fatalf("NewAESGCMVault(db, nil) err = %v, want ConnectorSecretError", err)
+	}
+	if _, err := connector.NewAESGCMVault(nil, nil); err != nil {
+		t.Fatalf("NewAESGCMVault(nil, nil) err = %v, want nil", err)
+	}
+
 	vault, err := connector.NewAESGCMVault(db, []byte("master-key-alpha"))
 	if err != nil {
 		t.Fatalf("NewAESGCMVault: %v", err)
@@ -314,6 +322,20 @@ func TestManagerCRUDLifecycleOutboxAndSecrets(t *testing.T) {
 		t.Fatalf("PATCH SQL NULL clear failed: %+v", patched)
 	}
 
+	// Probe must still scrub app_secret even when external WithRedactor has no WithSecretRegistrar.
+	noRegMgr, err := connector.NewManager(db, adapters,
+		connector.WithMasterKey([]byte("unit-test-key")),
+		connector.WithRedactor(eventbus.NewSecretRedactor()),
+	)
+	if err != nil {
+		t.Fatalf("NewManager without registrar: %v", err)
+	}
+	t.Cleanup(func() { _ = noRegMgr.Close(ctx) })
+	probeNoReg, err := noRegMgr.Probe(ctx, created.ID)
+	if err != nil || probeNoReg.Error == nil || strings.Contains(*probeNoReg.Error, plainSecret) {
+		t.Fatalf("Probe without registrar leaked secret: (%+v, %v)", probeNoReg, err)
+	}
+
 	// Single-point Outbox broadcast monotonicity check.
 	mu.Lock()
 	defer mu.Unlock()
@@ -359,7 +381,10 @@ func TestComplianceACLWhitelistAndOutbox(t *testing.T) {
 		},
 	}, false)
 
-	mgr, err := connector.NewManager(db, adapters, connector.WithRedactor(redactor))
+	mgr, err := connector.NewManager(db, adapters,
+		connector.WithMasterKey([]byte("compliance-test-key")),
+		connector.WithRedactor(redactor),
+	)
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}

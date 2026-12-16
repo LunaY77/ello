@@ -14,17 +14,17 @@ import (
 // ListConnectors handles GET /v1/connectors.
 func (h *Handler) ListConnectors(ctx context.Context, c *app.RequestContext) {
 	if h.manager == nil {
-		pack.Error(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
+		h.writeError(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
 		return
 	}
 	var req ListConnectorsRequest
 	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
+		h.writeError(c, err)
 		return
 	}
 	limit, err := validatePageLimit(req.Limit)
 	if err != nil {
-		pack.Error(c, err)
+		h.writeError(c, err)
 		return
 	}
 	res, err := h.manager.List(ctx, svc.ListFilter{
@@ -34,7 +34,7 @@ func (h *Handler) ListConnectors(ctx context.Context, c *app.RequestContext) {
 		Limit:       limit,
 	})
 	if err != nil {
-		pack.Error(c, err)
+		h.writeError(c, err)
 		return
 	}
 	pack.OK(c, res)
@@ -43,24 +43,24 @@ func (h *Handler) ListConnectors(ctx context.Context, c *app.RequestContext) {
 // CreateConnector handles POST /v1/connectors.
 func (h *Handler) CreateConnector(ctx context.Context, c *app.RequestContext) {
 	if h.manager == nil {
-		pack.Error(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
+		h.writeError(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
 		return
 	}
 	if h.checkDraining() {
-		pack.Error(c, errno.ServerDraining)
+		h.writeError(c, errno.ServerDraining)
 		return
 	}
 	var req CreateConnectorRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
-		pack.Error(c, err)
+		h.writeError(c, err)
 		return
 	}
 	if err := rejectNullFields(fields, errno.ValidationError,
 		"kind", "name", "mark", "enabled", "auto_start", "config",
 		"app_secret", "secret_ref", "encrypt_key", "encrypt_key_ref",
 	); err != nil {
-		pack.Error(c, err)
+		h.writeError(c, err)
 		return
 	}
 	enabled := true
@@ -89,7 +89,7 @@ func (h *Handler) CreateConnector(ctx context.Context, c *app.RequestContext) {
 		AutoStart:     req.AutoStart,
 	})
 	if err != nil {
-		pack.Error(c, err)
+		h.writeError(c, err)
 		return
 	}
 	pack.Created(c, view)
@@ -98,17 +98,17 @@ func (h *Handler) CreateConnector(ctx context.Context, c *app.RequestContext) {
 // GetConnector handles GET /v1/connectors/:cid.
 func (h *Handler) GetConnector(ctx context.Context, c *app.RequestContext) {
 	if h.manager == nil {
-		pack.Error(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
+		h.writeError(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
 		return
 	}
 	var req IDPathRequest
 	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
+		h.writeError(c, err)
 		return
 	}
 	view, err := h.manager.Get(ctx, req.CID)
 	if err != nil {
-		pack.Error(c, err)
+		h.writeError(c, err)
 		return
 	}
 	pack.OK(c, view)
@@ -118,17 +118,17 @@ func (h *Handler) GetConnector(ctx context.Context, c *app.RequestContext) {
 // and explicit SQL NULL clearing for nullable columns.
 func (h *Handler) UpdateConnector(ctx context.Context, c *app.RequestContext) {
 	if h.manager == nil {
-		pack.Error(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
+		h.writeError(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
 		return
 	}
 	if h.checkDraining() {
-		pack.Error(c, errno.ServerDraining)
+		h.writeError(c, errno.ServerDraining)
 		return
 	}
 	var req UpdateConnectorRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
-		pack.Error(c, err)
+		h.writeError(c, err)
 		return
 	}
 	if err := rejectNullFields(fields, errno.ValidationError,
@@ -136,11 +136,11 @@ func (h *Handler) UpdateConnector(ctx context.Context, c *app.RequestContext) {
 		"clear_secret", "clear_encrypt_key", "config",
 		"app_secret", "secret_ref", "encrypt_key", "encrypt_key_ref",
 	); err != nil {
-		pack.Error(c, err)
+		h.writeError(c, err)
 		return
 	}
 	if !fields.Has("expected_revision") {
-		pack.Error(c, errno.ValidationError.WithMessage("expected_revision is required."))
+		h.writeError(c, errno.ValidationError.WithMessage("expected_revision is required."))
 		return
 	}
 
@@ -175,7 +175,7 @@ func (h *Handler) UpdateConnector(ctx context.Context, c *app.RequestContext) {
 
 	view, err := h.manager.Update(ctx, req.CID, in)
 	if err != nil {
-		pack.Error(c, err)
+		h.writeError(c, err)
 		return
 	}
 	pack.OK(c, view)
@@ -184,20 +184,20 @@ func (h *Handler) UpdateConnector(ctx context.Context, c *app.RequestContext) {
 // DeleteConnector handles DELETE /v1/connectors/:cid.
 func (h *Handler) DeleteConnector(ctx context.Context, c *app.RequestContext) {
 	if h.manager == nil {
-		pack.Error(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
+		h.writeError(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
 		return
 	}
 	if h.checkDraining() {
-		pack.Error(c, errno.ServerDraining)
+		h.writeError(c, errno.ServerDraining)
 		return
 	}
 	var req IDPathRequest
 	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
+		h.writeError(c, err)
 		return
 	}
 	if err := h.manager.Delete(ctx, req.CID); err != nil {
-		pack.Error(c, err)
+		h.writeError(c, err)
 		return
 	}
 	pack.NoContent(c)
@@ -206,21 +206,21 @@ func (h *Handler) DeleteConnector(ctx context.Context, c *app.RequestContext) {
 // StartConnector handles POST /v1/connectors/:cid/start.
 func (h *Handler) StartConnector(ctx context.Context, c *app.RequestContext) {
 	if h.manager == nil {
-		pack.Error(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
+		h.writeError(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
 		return
 	}
 	if h.checkDraining() {
-		pack.Error(c, errno.ServerDraining)
+		h.writeError(c, errno.ServerDraining)
 		return
 	}
 	var req IDPathRequest
 	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
+		h.writeError(c, err)
 		return
 	}
 	view, err := h.manager.Start(ctx, req.CID)
 	if err != nil {
-		pack.Error(c, err)
+		h.writeError(c, err)
 		return
 	}
 	pack.OK(c, view)
@@ -229,21 +229,21 @@ func (h *Handler) StartConnector(ctx context.Context, c *app.RequestContext) {
 // StopConnector handles POST /v1/connectors/:cid/stop.
 func (h *Handler) StopConnector(ctx context.Context, c *app.RequestContext) {
 	if h.manager == nil {
-		pack.Error(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
+		h.writeError(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
 		return
 	}
 	if h.checkDraining() {
-		pack.Error(c, errno.ServerDraining)
+		h.writeError(c, errno.ServerDraining)
 		return
 	}
 	var req IDPathRequest
 	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
+		h.writeError(c, err)
 		return
 	}
 	view, err := h.manager.Stop(ctx, req.CID)
 	if err != nil {
-		pack.Error(c, err)
+		h.writeError(c, err)
 		return
 	}
 	pack.OK(c, view)
@@ -252,21 +252,21 @@ func (h *Handler) StopConnector(ctx context.Context, c *app.RequestContext) {
 // ReconnectConnector handles POST /v1/connectors/:cid/reconnect.
 func (h *Handler) ReconnectConnector(ctx context.Context, c *app.RequestContext) {
 	if h.manager == nil {
-		pack.Error(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
+		h.writeError(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
 		return
 	}
 	if h.checkDraining() {
-		pack.Error(c, errno.ServerDraining)
+		h.writeError(c, errno.ServerDraining)
 		return
 	}
 	var req IDPathRequest
 	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
+		h.writeError(c, err)
 		return
 	}
 	view, err := h.manager.Reconnect(ctx, req.CID)
 	if err != nil {
-		pack.Error(c, err)
+		h.writeError(c, err)
 		return
 	}
 	pack.OK(c, view)
@@ -275,21 +275,21 @@ func (h *Handler) ReconnectConnector(ctx context.Context, c *app.RequestContext)
 // ProbeConnector handles POST /v1/connectors/:cid/probe.
 func (h *Handler) ProbeConnector(ctx context.Context, c *app.RequestContext) {
 	if h.manager == nil {
-		pack.Error(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
+		h.writeError(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
 		return
 	}
 	if h.checkDraining() {
-		pack.Error(c, errno.ServerDraining)
+		h.writeError(c, errno.ServerDraining)
 		return
 	}
 	var req IDPathRequest
 	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
+		h.writeError(c, err)
 		return
 	}
 	res, err := h.manager.Probe(ctx, req.CID)
 	if err != nil {
-		pack.Error(c, err)
+		h.writeError(c, err)
 		return
 	}
 	pack.OK(c, res)

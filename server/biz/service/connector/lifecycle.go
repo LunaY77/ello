@@ -2,8 +2,10 @@ package connector
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"gorm.io/gen/field"
 	"gorm.io/gorm"
@@ -103,21 +105,23 @@ func (m *Manager) Reconnect(ctx context.Context, connectorID string) (*View, err
 }
 
 // Probe executes a non-destructive connectivity and credential check against
-// the connector's adapter, scrubbing all error text through SecretRedactor.
+// the connector's adapter, scrubbing all error and detail text through
+// SecretRedactor plus the connector's resolved secrets as a fail-safe fallback.
 func (m *Manager) Probe(ctx context.Context, connectorID string) (AdapterProbeResult, error) {
 	row, err := m.requireConnector(ctx, connectorID)
 	if err != nil {
 		return AdapterProbeResult{}, err
 	}
+	extraSecrets := m.collectConnectorSecrets(ctx, row)
 	if running := m.GetAdapter(connectorID); running != nil {
-		return m.scrubProbeResult(running.Probe(ctx)), nil
+		return m.scrubProbeResult(running.Probe(ctx), extraSecrets...), nil
 	}
 	adapter, err := m.adapters.Create(toRuntimeConfig(row), m.secrets)
 	if err != nil {
 		return AdapterProbeResult{}, err
 	}
 	defer func() { _ = adapter.Disconnect(context.WithoutCancel(ctx)) }()
-	return m.scrubProbeResult(adapter.Probe(ctx)), nil
+	return m.scrubProbeResult(adapter.Probe(ctx), extraSecrets...), nil
 }
 
 // Health returns the live adapter health snapshot or persisted disconnected state.
@@ -249,16 +253,17 @@ func (m *Manager) startAdapterUnlocked(ctx context.Context, row *model.Connector
 	m.running[row.ID] = adapter
 	m.runMu.Unlock()
 
+	extraSecrets := m.collectConnectorSecrets(ctx, row)
 	if connectErr := adapter.Connect(ctx, rt); connectErr != nil {
 		m.runMu.Lock()
 		delete(m.running, row.ID)
 		m.runMu.Unlock()
 		_ = adapter.Disconnect(context.WithoutCancel(ctx))
-		safeErr := m.redactText(connectErr.Error())
+		safeErr := scrubWithExtra(m.redactor, connectErr.Error(), extraSecrets...)
 		_ = m.persistConnectionState(context.WithoutCancel(ctx), row.ID, StateError, &safeErr)
 		var appErr errno.ErrNo
 		if errors.As(connectErr, &appErr) {
-			return appErr.WithMessage(m.redactText(appErr.Message))
+			return appErr.WithMessage(scrubWithExtra(m.redactor, appErr.Message, extraSecrets...))
 		}
 		return nil
 	}
@@ -266,7 +271,7 @@ func (m *Manager) startAdapterUnlocked(ctx context.Context, row *model.Connector
 	health := adapter.Health(ctx)
 	var safeErr *string
 	if health.LastError != nil && *health.LastError != "" {
-		s := m.redactText(*health.LastError)
+		s := scrubWithExtra(m.redactor, *health.LastError, extraSecrets...)
 		safeErr = &s
 	}
 	return m.persistConnectionState(ctx, row.ID, health.State, safeErr)
@@ -364,17 +369,49 @@ func (m *Manager) applyRuntimeReloadUnlocked(ctx context.Context, before, after 
 	return nil
 }
 
-func (m *Manager) scrubProbeResult(res AdapterProbeResult) AdapterProbeResult {
+func (m *Manager) scrubProbeResult(res AdapterProbeResult, extraSecrets ...string) AdapterProbeResult {
 	if res.Capabilities == nil {
 		res.Capabilities = []string{}
 	}
 	if res.Detail != nil && *res.Detail != "" {
-		s := m.redactText(*res.Detail)
+		s := scrubWithExtra(m.redactor, *res.Detail, extraSecrets...)
 		res.Detail = &s
 	}
 	if res.Error != nil && *res.Error != "" {
-		s := m.redactText(*res.Error)
+		s := scrubWithExtra(m.redactor, *res.Error, extraSecrets...)
 		res.Error = &s
 	}
 	return res
+}
+
+func (m *Manager) collectConnectorSecrets(ctx context.Context, row *model.Connector) []string {
+	if m.secrets == nil || row == nil {
+		return nil
+	}
+	refs := make([]string, 0, 3)
+	if row.SecretRef != nil && strings.TrimSpace(*row.SecretRef) != "" {
+		refs = append(refs, strings.TrimSpace(*row.SecretRef))
+	}
+	if strings.TrimSpace(row.ConfigJSON) != "" {
+		var cfg struct {
+			EncryptKeyRef    string `json:"encrypt_key_ref"`
+			WebhookSecretRef string `json:"webhook_secret_ref"`
+		}
+		if err := json.Unmarshal([]byte(row.ConfigJSON), &cfg); err == nil {
+			if ref := strings.TrimSpace(cfg.EncryptKeyRef); ref != "" {
+				refs = append(refs, ref)
+			}
+			if ref := strings.TrimSpace(cfg.WebhookSecretRef); ref != "" {
+				refs = append(refs, ref)
+			}
+		}
+	}
+	secrets := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		r := ref
+		if val, ok, err := m.secrets.Resolve(ctx, &r); err == nil && ok && val != "" {
+			secrets = append(secrets, val)
+		}
+	}
+	return secrets
 }

@@ -38,11 +38,29 @@ type GitHubHTTPClient struct {
 	apiBaseFn  func(host string) (string, error)
 }
 
-// NewGitHubHTTPClient constructs a GitHubHTTPClient with optional custom transport.
-func NewGitHubHTTPClient(httpClient *http.Client, rateLimits *GitHubRateLimitTracker, cache *BoundedETagCache) *GitHubHTTPClient {
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultGitHubHTTPTimeout}
+func newNoRedirectHTTPClient(base *http.Client, timeout time.Duration) *http.Client {
+	if base == nil {
+		return &http.Client{
+			Timeout: timeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
+	cloned := *base
+	if cloned.Timeout <= 0 {
+		cloned.Timeout = timeout
+	}
+	cloned.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &cloned
+}
+
+// NewGitHubHTTPClient constructs a GitHubHTTPClient with optional custom transport.
+// Redirects are always disabled to prevent SSRF and Authorization header leakage.
+func NewGitHubHTTPClient(httpClient *http.Client, rateLimits *GitHubRateLimitTracker, cache *BoundedETagCache) *GitHubHTTPClient {
+	safeClient := newNoRedirectHTTPClient(httpClient, defaultGitHubHTTPTimeout)
 	if rateLimits == nil {
 		rateLimits = NewGitHubRateLimitTracker(defaultLowRemainingThreshold, nil)
 	}
@@ -50,7 +68,7 @@ func NewGitHubHTTPClient(httpClient *http.Client, rateLimits *GitHubRateLimitTra
 		cache = NewBoundedETagCache(defaultETagMaxEntries, defaultETagMaxTotalBytes, defaultETagMaxEntryBytes)
 	}
 	return &GitHubHTTPClient{
-		httpClient: httpClient,
+		httpClient: safeClient,
 		rateLimits: rateLimits,
 		cache:      cache,
 		apiBaseFn:  BuildGitHubAPIBaseURL,
@@ -127,6 +145,10 @@ func (c *GitHubHTTPClient) GetJSON(
 		return RevalidatedResponse{}, errno.ResourceNotFound.
 			WithMessage(fmt.Sprintf("GitHub resource %s was not found.", normEndpoint))
 	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return RevalidatedResponse{}, errno.ServiceUnavailable.
+			WithMessage(fmt.Sprintf("GitHub API returned disallowed HTTP %d redirect for %s.", resp.StatusCode, normEndpoint))
+	}
 	if resp.StatusCode >= 400 {
 		return RevalidatedResponse{}, errno.ServiceUnavailable.
 			WithMessage(fmt.Sprintf("GitHub API returned HTTP %d for %s.", resp.StatusCode, normEndpoint))
@@ -176,6 +198,10 @@ func (c *GitHubHTTPClient) FetchRateLimit(ctx context.Context, host, account, to
 		_ = c.rateLimits.UpdateFromHeaders(host, account, resp.Header, resp.StatusCode)
 		return RateLimitSnapshot{}, rateLimitedErr(host, account, c.rateLimits.RetryAfter(host, account))
 	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return RateLimitSnapshot{}, errno.ServiceUnavailable.
+			WithMessage(fmt.Sprintf("GitHub rate_limit returned disallowed HTTP %d redirect.", resp.StatusCode))
+	}
 	if resp.StatusCode >= 400 {
 		return RateLimitSnapshot{}, errno.ServiceUnavailable.WithMessage(fmt.Sprintf("GitHub rate_limit returned HTTP %d.", resp.StatusCode))
 	}
@@ -186,36 +212,41 @@ func (c *GitHubHTTPClient) FetchRateLimit(ctx context.Context, host, account, to
 	return c.rateLimits.UpdateFromRateLimitPayload(host, account, raw), nil
 }
 
-// MutateJSON executes a guarded non-GET GitHub REST request after asserting
-// AssertGitHubHTTPOperationAllowed.
+// MutateJSON executes a guarded non-GET GitHub REST request after checking the
+// per-(host, account) rate-limit circuit breaker and AssertGitHubHTTPOperationAllowed
+// (including recursive detection of force=true payloads on git ref updates).
 func (c *GitHubHTTPClient) MutateJSON(
 	ctx context.Context,
 	method, host, account, token, endpoint string,
-	payload any,
+	payload json.RawMessage,
 ) (json.RawMessage, error) {
 	upper := strings.ToUpper(strings.TrimSpace(method))
-	normEndpoint, err := prepareSafeEndpoint(upper, endpoint)
+	trimmedPayload := bytes.TrimSpace(payload)
+	isForce, err := payloadHasForceTrue(trimmedPayload)
+	if err != nil {
+		return nil, errno.GitHubValidationError.WithMessage("GitHub mutation payload must be valid JSON.").WithCause(err)
+	}
+	normEndpoint, err := prepareSafeEndpointWithForce(upper, endpoint, isForce)
 	if err != nil {
 		return nil, err
+	}
+	if retry := c.rateLimits.RetryAfter(host, account); retry > 0 {
+		return nil, rateLimitedErr(host, account, retry)
 	}
 	apiBase, err := c.apiBaseFn(host)
 	if err != nil {
 		return nil, err
 	}
 	var bodyReader io.Reader = http.NoBody
-	if payload != nil {
-		b, mErr := json.Marshal(payload)
-		if mErr != nil {
-			return nil, mErr
-		}
-		bodyReader = bytes.NewReader(b)
+	if len(trimmedPayload) > 0 {
+		bodyReader = bytes.NewReader(trimmedPayload)
 	}
 	req, err := http.NewRequestWithContext(ctx, upper, apiBase+normEndpoint, bodyReader)
 	if err != nil {
 		return nil, err
 	}
 	applyGitHubHeaders(req, token, "")
-	if payload != nil {
+	if len(trimmedPayload) > 0 {
 		req.Header.Set("Content-Type", "application/json")
 	}
 
@@ -225,14 +256,8 @@ func (c *GitHubHTTPClient) MutateJSON(
 	}
 	defer func() { _ = resp.Body.Close() }()
 	snap := c.rateLimits.UpdateFromHeaders(host, account, resp.Header, resp.StatusCode)
-	if resp.StatusCode == http.StatusUnauthorized {
-		return nil, errno.GitHubAuthError.WithMessage(fmt.Sprintf("GitHub API rejected credentials on %s (HTTP 401).", host))
-	}
-	if isRateLimitedResponse(resp.StatusCode, resp.Header, snap) {
-		return nil, rateLimitedErr(host, account, c.rateLimits.RetryAfter(host, account))
-	}
-	if resp.StatusCode >= 400 {
-		return nil, errno.ServiceUnavailable.WithMessage(fmt.Sprintf("GitHub API returned HTTP %d.", resp.StatusCode))
+	if err := checkMutateStatus(host, account, resp, snap, c.rateLimits); err != nil {
+		return nil, err
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxGitHubResponseBytes))
 	if err != nil {
@@ -244,8 +269,28 @@ func (c *GitHubHTTPClient) MutateJSON(
 	return json.RawMessage(raw), nil
 }
 
+func checkMutateStatus(host, account string, resp *http.Response, snap RateLimitSnapshot, rl *GitHubRateLimitTracker) error {
+	if resp.StatusCode == http.StatusUnauthorized {
+		return errno.GitHubAuthError.WithMessage(fmt.Sprintf("GitHub API rejected credentials on %s (HTTP 401).", host))
+	}
+	if isRateLimitedResponse(resp.StatusCode, resp.Header, snap) {
+		return rateLimitedErr(host, account, rl.RetryAfter(host, account))
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return errno.ServiceUnavailable.WithMessage(fmt.Sprintf("GitHub API returned disallowed HTTP %d redirect.", resp.StatusCode))
+	}
+	if resp.StatusCode >= 400 {
+		return errno.ServiceUnavailable.WithMessage(fmt.Sprintf("GitHub API returned HTTP %d.", resp.StatusCode))
+	}
+	return nil
+}
+
 func prepareSafeEndpoint(method, endpoint string) (string, error) {
-	if err := AssertGitHubHTTPOperationAllowed(method, endpoint, false); err != nil {
+	return prepareSafeEndpointWithForce(method, endpoint, false)
+}
+
+func prepareSafeEndpointWithForce(method, endpoint string, isForce bool) (string, error) {
+	if err := AssertGitHubHTTPOperationAllowed(method, endpoint, isForce); err != nil {
 		return "", err
 	}
 	base, queryStr, hasQuery := strings.Cut(strings.TrimSpace(endpoint), "?")
@@ -257,6 +302,68 @@ func prepareSafeEndpoint(method, endpoint string) (string, error) {
 		return normPath + "?" + queryStr, nil
 	}
 	return normPath, nil
+}
+
+func payloadHasForceTrue(raw []byte) (bool, error) {
+	if len(raw) == 0 {
+		return false, nil
+	}
+	if !json.Valid(raw) {
+		return false, fmt.Errorf("invalid JSON payload")
+	}
+	return scanJSONForceTrue(raw, 0)
+}
+
+func scanJSONForceTrue(raw []byte, depth int) (bool, error) {
+	if depth > 16 {
+		return false, nil
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return false, nil
+	}
+	switch trimmed[0] {
+	case '{':
+		return scanJSONObjectForceTrue(trimmed, depth)
+	case '[':
+		return scanJSONArrayForceTrue(trimmed, depth)
+	default:
+		return false, nil
+	}
+}
+
+func scanJSONObjectForceTrue(raw []byte, depth int) (bool, error) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return false, err
+	}
+	for k, v := range obj {
+		if strings.EqualFold(strings.TrimSpace(k), "force") && isJSONTrue(v) {
+			return true, nil
+		}
+		if nested, err := scanJSONForceTrue(v, depth+1); err != nil || nested {
+			return nested, err
+		}
+	}
+	return false, nil
+}
+
+func scanJSONArrayForceTrue(raw []byte, depth int) (bool, error) {
+	var arr []json.RawMessage
+	if err := json.Unmarshal(raw, &arr); err != nil {
+		return false, err
+	}
+	for _, elem := range arr {
+		if nested, err := scanJSONForceTrue(elem, depth+1); err != nil || nested {
+			return nested, err
+		}
+	}
+	return false, nil
+}
+
+func isJSONTrue(v json.RawMessage) bool {
+	var b bool
+	return json.Unmarshal(v, &b) == nil && b
 }
 
 func applyGitHubHeaders(req *http.Request, token, etag string) {
