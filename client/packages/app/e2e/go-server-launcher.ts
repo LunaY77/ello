@@ -498,7 +498,8 @@ async function startMockOpenAIServer(
               index: 0,
               delta: {
                 role: 'assistant',
-                reasoning_content: 'Inspecting hello-replay.txt before replying',
+                reasoning_content:
+                  'Inspecting hello-replay.txt before replying',
               },
               finish_reason: null,
             },

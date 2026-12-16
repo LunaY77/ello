@@ -74,7 +74,8 @@ func (a *NativeAdapter) launchHandle(
 
 	systemMsgs := a.buildSystemMessages(ctx, req)
 	historyMsgs := a.loadSessionHistory(ctx, req)
-	forwarder := newNativeEventForwarder(req, nil, ctxWindow)
+	initialPrevTokens := a.loadSessionContextTokens(ctx, req.SessionID)
+	forwarder := newNativeEventForwarder(req, nil, ctxWindow, initialPrevTokens)
 	runState := loop.NewRunState(req.RunID, systemMsgs, historyMsgs, a.maxTurns, 0, forwarder)
 	forwarder.state = runState
 
@@ -304,10 +305,11 @@ func buildCompletedOutcome(res *loop.Result, fwd *nativeEventForwarder, redactor
 		usage = toSessionRunUsage(res.Usage)
 		hasChanges = detectChangedFiles(res.Messages)
 	}
-	ctxTokens, ctxWindow, breakdown := fwd.latestContextSnapshot()
+	ctxTokens, ctxWindow, breakdown, ctxEmitted := fwd.latestContextSnapshot()
 	return session.RunOutcome{
 		Status:           session.RunStatusCompleted,
 		AssistantText:    text,
+		ContextEmitted:   ctxEmitted,
 		Usage:            usage,
 		ContextTokens:    ctxTokens,
 		ContextWindow:    ctxWindow,
@@ -317,9 +319,10 @@ func buildCompletedOutcome(res *loop.Result, fwd *nativeEventForwarder, redactor
 }
 
 func buildCancelledOutcome(state *loop.RunState, fwd *nativeEventForwarder) session.RunOutcome {
-	ctxTokens, ctxWindow, breakdown := fwd.latestContextSnapshot()
+	ctxTokens, ctxWindow, breakdown, ctxEmitted := fwd.latestContextSnapshot()
 	return session.RunOutcome{
 		Status:           session.RunStatusCancelled,
+		ContextEmitted:   ctxEmitted,
 		Usage:            toSessionRunUsage(state.Usage),
 		ContextTokens:    ctxTokens,
 		ContextWindow:    ctxWindow,
@@ -328,11 +331,12 @@ func buildCancelledOutcome(state *loop.RunState, fwd *nativeEventForwarder) sess
 }
 
 func buildFailedOutcome(state *loop.RunState, fwd *nativeEventForwarder, code, msg string) session.RunOutcome {
-	ctxTokens, ctxWindow, breakdown := fwd.latestContextSnapshot()
+	ctxTokens, ctxWindow, breakdown, ctxEmitted := fwd.latestContextSnapshot()
 	c := code
 	m := msg
 	return session.RunOutcome{
 		Status:           session.RunStatusFailed,
+		ContextEmitted:   ctxEmitted,
 		Usage:            toSessionRunUsage(state.Usage),
 		ContextTokens:    ctxTokens,
 		ContextWindow:    ctxWindow,
@@ -340,6 +344,19 @@ func buildFailedOutcome(state *loop.RunState, fwd *nativeEventForwarder, code, m
 		ErrorCode:        &c,
 		ErrorMessage:     &m,
 	}
+}
+
+func (a *NativeAdapter) loadSessionContextTokens(ctx context.Context, sessionID string) int64 {
+	if a.db == nil || strings.TrimSpace(sessionID) == "" {
+		return 0
+	}
+	row, err := a.db.ReaderQuery.Session.WithContext(ctx).
+		Where(a.db.ReaderQuery.Session.ID.Eq(sessionID)).
+		First()
+	if err != nil || row == nil || row.ContextTokens <= 0 {
+		return 0
+	}
+	return row.ContextTokens
 }
 
 func toSessionRunUsage(u agent.UsageTotals) *session.RunUsage {

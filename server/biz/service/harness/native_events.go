@@ -87,13 +87,14 @@ type nativeEventForwarder struct {
 	state         *loop.RunState
 	redactor      *eventbus.SecretRedactor
 
-	mu           sync.Mutex
-	prevTokens   int64
-	latestTokens int64
-	latestBreak  *session.ContextBreakdown
+	mu             sync.Mutex
+	prevTokens     int64
+	latestTokens   int64
+	latestBreak    *session.ContextBreakdown
+	contextEmitted bool
 }
 
-func newNativeEventForwarder(req RunRequest, state *loop.RunState, contextWindow int64) *nativeEventForwarder {
+func newNativeEventForwarder(req RunRequest, state *loop.RunState, contextWindow, initialPrevTokens int64) *nativeEventForwarder {
 	if contextWindow <= 0 {
 		contextWindow = defaultContextWindow
 	}
@@ -102,6 +103,7 @@ func newNativeEventForwarder(req RunRequest, state *loop.RunState, contextWindow
 		contextWindow: contextWindow,
 		state:         state,
 		redactor:      defaultRedactor(req.Redactor),
+		prevTokens:    max(int64(0), initialPrevTokens),
 	}
 }
 
@@ -198,7 +200,7 @@ func (f *nativeEventForwarder) emitToolFinished(ev loop.Event) {
 				outcome = string(ev.ToolResult.Outcome)
 			}
 		}
-		outputText = f.redactor.RedactText(ev.ToolResult.Text())
+		outputText = redactJSONOrText(f.redactor, ev.ToolResult.Text())
 	}
 	encodedOutput, _ := json.Marshal(outputText)
 	emitEvent(f.req, session.EventToolFinished, nativeToolFinishedPayload{
@@ -225,6 +227,7 @@ func (f *nativeEventForwarder) emitCompactionContextUpdate(kind, trigger string,
 	f.prevTokens = before
 	f.latestTokens = after
 	f.latestBreak = breakdown
+	f.contextEmitted = true
 	f.mu.Unlock()
 
 	emitEvent(f.req, session.EventContextUpdated, session.ContextUpdatedEventPayload{
@@ -267,6 +270,7 @@ func (f *nativeEventForwarder) emitContextUpdate() {
 	f.prevTokens = total
 	f.latestTokens = total
 	f.latestBreak = breakdown
+	f.contextEmitted = true
 	f.mu.Unlock()
 
 	var prevPtr *int64
@@ -299,14 +303,14 @@ func latestTurnUsageTokens(state *loop.RunState) int64 {
 	return 0
 }
 
-func (f *nativeEventForwarder) latestContextSnapshot() (tokens, window int64, breakdown *session.ContextBreakdown) {
+func (f *nativeEventForwarder) latestContextSnapshot() (tokens, window int64, breakdown *session.ContextBreakdown, emitted bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.latestBreak == nil {
-		return f.latestTokens, f.contextWindow, nil
+		return f.latestTokens, f.contextWindow, nil, f.contextEmitted
 	}
 	cp := *f.latestBreak
-	return f.latestTokens, f.contextWindow, &cp
+	return f.latestTokens, f.contextWindow, &cp, f.contextEmitted
 }
 
 // nativeSubagentRunner executes depth-bounded child ReAct runs for the

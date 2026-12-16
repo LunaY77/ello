@@ -173,7 +173,7 @@ func (a *NativeAdapter) persistToolOutputTurn(
 	msg agent.Message,
 	redactor *eventbus.SecretRedactor,
 ) {
-	safeOutput := redactor.RedactText(msg.Text())
+	safeOutput := redactJSONOrText(redactor, msg.Text())
 	var safeMeta json.RawMessage
 	if len(msg.Metadata) > 0 {
 		if raw, err := json.Marshal(msg.Metadata); err == nil {
@@ -197,10 +197,21 @@ func redactToolArgumentsJSON(redactor *eventbus.SecretRedactor, rawArgs string) 
 	if trimmed == "" {
 		return "{}"
 	}
-	if json.Valid([]byte(trimmed)) && trimmed[0] == '{' {
+	return redactJSONOrText(redactor, trimmed)
+}
+
+func redactJSONOrText(redactor *eventbus.SecretRedactor, raw string) string {
+	if raw == "" || redactor == nil {
+		return raw
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return raw
+	}
+	if (trimmed[0] == '{' || trimmed[0] == '[') && json.Valid([]byte(trimmed)) {
 		return string(session.RedactEventPayload(redactor, json.RawMessage(trimmed)))
 	}
-	return redactor.RedactText(trimmed)
+	return redactor.RedactText(raw)
 }
 
 func toJournalItemUsage(u *agent.Usage) *session.ItemUsage {
@@ -217,16 +228,16 @@ func toJournalItemUsage(u *agent.Usage) *session.ItemUsage {
 
 func recordsToAgentMessages(records []*journal.Record) []agent.Message {
 	history := make([]agent.Message, 0, len(records))
-	knownCallIDs := make(map[string]struct{}, 8)
+	knownCalls := make(map[string]string, 8)
 	for _, rec := range records {
-		history = appendStoredRecordToHistory(history, knownCallIDs, rec)
+		history = appendStoredRecordToHistory(history, knownCalls, rec)
 	}
 	return history
 }
 
 func appendStoredRecordToHistory(
 	history []agent.Message,
-	knownCallIDs map[string]struct{},
+	knownCalls map[string]string,
 	rec *journal.Record,
 ) []agent.Message {
 	if rec == nil || rec.Kind != journal.KindItem || len(rec.Data) == 0 {
@@ -240,9 +251,9 @@ func appendStoredRecordToHistory(
 	case "message", "user_message", "assistant_message":
 		return appendStoredDialogueMessage(history, env.Item)
 	case "function_call":
-		return appendStoredFunctionCall(history, knownCallIDs, env.Item)
+		return appendStoredFunctionCall(history, knownCalls, env.Item)
 	case "function_call_output":
-		return appendStoredFunctionOutput(history, knownCallIDs, env.Item, env.Meta)
+		return appendStoredFunctionOutput(history, knownCalls, env.Item, env.Meta)
 	default:
 		return history
 	}
@@ -264,15 +275,15 @@ func appendStoredDialogueMessage(history []agent.Message, item *storedRecordItem
 
 func appendStoredFunctionCall(
 	history []agent.Message,
-	knownCallIDs map[string]struct{},
+	knownCalls map[string]string,
 	item *storedRecordItemBody,
 ) []agent.Message {
 	if item.CallID == "" || item.Name == "" {
 		return history
 	}
 	call := agent.ToolCall{ID: item.CallID, Name: item.Name, Arguments: item.Arguments}
-	knownCallIDs[item.CallID] = struct{}{}
-	if n := len(history); n > 0 && history[n-1].Role == agent.RoleAssistant && len(history[n-1].ToolCalls) > 0 {
+	knownCalls[item.CallID] = item.Name
+	if n := len(history); n > 0 && history[n-1].Role == agent.RoleAssistant {
 		history[n-1].ToolCalls = append(history[n-1].ToolCalls, call)
 		return history
 	}
@@ -281,21 +292,22 @@ func appendStoredFunctionCall(
 
 func appendStoredFunctionOutput(
 	history []agent.Message,
-	knownCallIDs map[string]struct{},
+	knownCalls map[string]string,
 	item *storedRecordItemBody,
 	meta *storedRecordItemMeta,
 ) []agent.Message {
 	if item.CallID == "" {
 		return history
 	}
-	if _, ok := knownCallIDs[item.CallID]; !ok {
+	toolName, ok := knownCalls[item.CallID]
+	if !ok {
 		return history
 	}
 	outcome := agent.OutcomeSuccess
 	if meta != nil && meta.Outcome != "" {
 		outcome = agent.ToolOutcome(meta.Outcome)
 	}
-	return append(history, agent.NewToolMessage(item.CallID, "", extractStoredRecordText(item.Output), outcome, nil))
+	return append(history, agent.NewToolMessage(item.CallID, toolName, extractStoredRecordText(item.Output), outcome, nil))
 }
 
 func extractStoredRecordText(raw json.RawMessage) string {

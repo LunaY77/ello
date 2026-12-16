@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -174,5 +175,62 @@ func TestElloNodeCLI_VersionProbeJoinPairStatusAndDoctor(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"ok": true`) {
 		t.Fatalf("expected doctor ok=true, got %q", out.String())
+	}
+}
+
+func TestElloNodeCLI_JSONErrorEnvelope(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	t.Setenv("ELLO_HOME", tmp)
+
+	corruptPath := filepath.Join(tmp, "corrupt-node.json")
+	if err := os.WriteFile(corruptPath, []byte(`{"host_id":`), 0o600); err != nil {
+		t.Fatalf("write corrupt config: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{name: "unknown subcommand after --json", args: []string{"--json", "unknown-subcmd"}},
+		{name: "unknown subcommand before --json", args: []string{"unknown-subcmd", "--json"}},
+		{name: "missing join arg with --json", args: []string{"join", "--json"}},
+		{name: "invalid capability flag with --json", args: []string{"join", "ello://pair?v=1", "--capability", "bad_cap", "--json"}},
+		{name: "corrupt config file on status --json", args: []string{"status", "--config", corruptPath, "--json"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := executeNodeCLI(tc.args, &stdout, &stderr)
+			if code == 0 {
+				t.Fatalf("expected non-zero exit code for %v", tc.args)
+			}
+			var report cliErrorReport
+			if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+				t.Fatalf("expected valid JSON error on stdout for %v, got stdout=%q stderr=%q (err=%v)", tc.args, stdout.String(), stderr.String(), err)
+			}
+			if report.OK || strings.TrimSpace(report.Error) == "" {
+				t.Fatalf("expected ok=false and non-empty error for %v, got %+v", tc.args, report)
+			}
+		})
+	}
+
+	// Verify subcommands that emit their own structured JSON on failure do not emit a duplicate error object.
+	missingCfg := filepath.Join(tmp, "missing-node.json")
+	for _, args := range [][]string{
+		{"status", "--config", missingCfg, "--json"},
+		{"doctor", "--config", missingCfg, "--json"},
+	} {
+		var stdout, stderr bytes.Buffer
+		code := executeNodeCLI(args, &stdout, &stderr)
+		if code == 0 {
+			t.Fatalf("expected non-zero exit code for %v", args)
+		}
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(stdout.Bytes(), &obj); err != nil {
+			t.Fatalf("expected single valid JSON object on stdout for %v, got %q (err=%v)", args, stdout.String(), err)
+		}
 	}
 }

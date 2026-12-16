@@ -92,7 +92,9 @@ func (s *RunScheduler) persistTerminalOutcome(
 			ErrorMessage: outcome.ErrorMessage,
 		})
 	}
-	s.publishContextUpdated(sessRow, active.harnessID, active.runID, outcome)
+	if !outcome.ContextEmitted {
+		s.publishContextUpdated(sessRow, active.harnessID, active.runID, outcome)
+	}
 	s.publishRunState(sessRow.ID, active.harnessID, active.runID, outcome.Status)
 }
 
@@ -321,7 +323,7 @@ func (s *RunScheduler) publishContextUpdated(
 	if s.bus == nil || s.bus.IsClosed() || sessRow == nil {
 		return
 	}
-	if outcome.ContextTokens <= 0 && outcome.ContextWindow <= 0 {
+	if outcome.ContextTokens <= 0 && outcome.ContextBreakdown == nil {
 		return
 	}
 	window := outcome.ContextWindow

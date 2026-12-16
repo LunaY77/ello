@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/netip"
 	"os"
@@ -159,9 +160,9 @@ func newStatusCmd(asJSON *bool) *cobra.Command {
 							Configured: false,
 							ConfigPath: resolvedCfg,
 						})
-					} else {
-						_, _ = fmt.Fprintf(cmd.OutOrStdout(), "execution node is not configured (%s not found)\n", resolvedCfg)
+						return &exitError{code: 1, jsonEmitted: true}
 					}
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "execution node is not configured (%s not found)\n", resolvedCfg)
 					return &exitError{code: 1}
 				}
 				return err
@@ -216,7 +217,7 @@ func newDoctorCmd(asJSON *bool) *cobra.Command {
 				)
 			}
 			if !report.OK {
-				return &exitError{code: 1, err: errors.New(report.Error)}
+				return &exitError{code: 1, err: errors.New(report.Error), jsonEmitted: asJSON != nil && *asJSON}
 			}
 			return nil
 		},
@@ -249,7 +250,7 @@ func newProbeCmd(asJSON *bool) *cobra.Command {
 				report.Error = err.Error()
 				if asJSON != nil && *asJSON {
 					_ = writeIndentedJSON(cmd, report)
-					return &exitError{code: 1, err: err}
+					return &exitError{code: 1, err: err, jsonEmitted: true}
 				}
 				return err
 			}
@@ -365,11 +366,15 @@ func joinCapabilities(caps []hostbridge.Capability) string {
 }
 
 func writeIndentedJSON(cmd *cobra.Command, v any) error {
+	return writeIndentedJSONWriter(cmd.OutOrStdout(), v)
+}
+
+func writeIndentedJSONWriter(w io.Writer, v any) error {
 	raw, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(cmd.OutOrStdout(), string(raw))
+	_, err = fmt.Fprintln(w, string(raw))
 	return err
 }
 

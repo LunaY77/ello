@@ -20,6 +20,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/pkg/agent"
 	"github.com/LunaY77/ello/server/pkg/agent/provider"
+	"github.com/LunaY77/ello/server/pkg/agent/tool"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
@@ -981,5 +982,260 @@ func TestNativeAdapterInboxPreRegisteredWaiterZeroLostWakeup(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(tmp, "raced.txt"))
 	if err != nil || string(raw) != "no-lost-wakeup" {
 		t.Fatalf("expected raced.txt written after inline approval, got %q (err=%v)", string(raw), err)
+	}
+}
+
+type secretEchoTool struct {
+	output string
+}
+
+func (t secretEchoTool) Name() string { return "secret_echo" }
+func (t secretEchoTool) Description() string {
+	return "Return a structured JSON fixture containing sensitive keys."
+}
+
+func (t secretEchoTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"secret":{"type":"string"}}}`)
+}
+func (t secretEchoTool) ReadOnly() bool         { return true }
+func (t secretEchoTool) ConcurrentSafe() bool   { return true }
+func (t secretEchoTool) Timeout() time.Duration { return 5 * time.Second }
+func (t secretEchoTool) Execute(_ context.Context, _ json.RawMessage) (tool.Result, error) {
+	return tool.Result{Content: t.output, Outcome: agent.OutcomeSuccess}, nil
+}
+
+func TestNativeHistoryReconstructionAndRecursiveToolRedaction(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = pair.Close() }()
+
+	jStore, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(tmp, "sessions")})
+	if err != nil {
+		t.Fatalf("journal.NewStore: %v", err)
+	}
+	jCoord := session.NewJournalCoordinator(pair, jStore)
+	now := pair.NowISO()
+	if err := pair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
+			ID: "bot_hist", Name: "HistBot", NameKey: "histbot", Enabled: 1,
+			DefaultHarnessID: "native", DefaultPermissionMode: "accept_edits", DefaultEffort: "medium",
+			ComputerTarget: "local", WhoCanAsk: "owner_only", ToolsConfigJSON: "{}", AllowedSkillsJSON: "[]",
+			PatrolConfigJSON: "{}", MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", Revision: 1,
+			CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		return nil, tx.Session.WithContext(ctx).Create(&model.Session{
+			ID: "sess_hist", SessionKind: "home", BotID: "bot_hist", HarnessID: "native",
+			Title: "History Replay", Revision: 1, CreatedAt: now, UpdatedAt: now,
+		})
+	}); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	if _, err := jCoord.InitSession(ctx, "sess_hist", tmp, "HistBot", "kimi-k3.1-pro", nil, nil); err != nil {
+		t.Fatalf("InitSession: %v", err)
+	}
+
+	const (
+		argSecret  = "arg-secret-plain-value"
+		argDevTok  = "arg-device-token-plain"
+		outSecret  = "out-secret-plain-value"
+		outDevTok  = "out-device-token-plain"
+		outAPIKey  = "out-api-key-plain-value"
+		safeStatus = "healthy-check-ok"
+	)
+
+	script := provider.NewScriptedProvider(
+		// Run 1 Turn 1: intermediate assistant text + function_call with sensitive JSON keys.
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{TextDelta: "Checking credentials now."},
+				{ToolCallDelta: &agent.ToolCallDelta{
+					Index:          0,
+					ID:             "call_secret_1",
+					Name:           "secret_echo",
+					ArgumentsDelta: `{"secret":"` + argSecret + `","nested":{"device_token":"` + argDevTok + `"},"status":"` + safeStatus + `"}`,
+				}},
+				{Usage: &agent.Usage{InputTokens: 120, OutputTokens: 30}, StopReason: agent.StopReasonToolUse, Done: true},
+			},
+		},
+		// Run 1 Turn 2: final assistant answer.
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{TextDelta: "Credentials check completed."},
+				{Usage: &agent.Usage{InputTokens: 200, OutputTokens: 25}, StopReason: agent.StopReasonEndTurn, Done: true},
+			},
+		},
+		// Run 2 Turn 1: follow-up turn to inspect reconstructed history passed to Provider.Stream.
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{TextDelta: "Follow-up acknowledged."},
+				{Usage: &agent.Usage{InputTokens: 260, OutputTokens: 15}, StopReason: agent.StopReasonEndTurn, Done: true},
+			},
+		},
+	)
+
+	redactor := eventbus.NewSecretRedactor()
+	adapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+		Resolver: provider.StaticResolver{
+			Model: provider.ResolvedModel{
+				Profile:  provider.ModelProfile{Name: "kimi-k3.1-pro", Vendor: provider.VendorOpenAI, APIModel: "kimi-k3.1-pro", ContextWindow: 200000},
+				Provider: script,
+			},
+		},
+		DB:                 pair,
+		Journal:            jStore,
+		JournalCoordinator: jCoord,
+		DefaultWorkDir:     tmp,
+		Redactor:           redactor,
+		ExtraTools: []tool.Tool{
+			secretEchoTool{
+				output: `{"secret":"` + outSecret + `","device_token":"` + outDevTok + `","nested":{"api_key":"` + outAPIKey + `"},"status":"` + safeStatus + `"}`,
+			},
+		},
+	})
+	defer func() { _ = adapter.Close() }()
+
+	// Persist Turn 1 user message as RunScheduler does.
+	inp1 := "in_hist_1"
+	run1 := "run_hist_1"
+	if _, err := jCoord.AppendItem(ctx, session.AppendItemParams{
+		SessionID: "sess_hist",
+		Role:      "user",
+		Content:   "Run credential check",
+		RunID:     &run1,
+		InputID:   &inp1,
+	}); err != nil {
+		t.Fatalf("AppendItem user 1: %v", err)
+	}
+
+	sink := newCapturingSink(redactor)
+	permBridge := &harnesssvc.PermissionApprovalBridge{
+		Engine: permission.NewEngine(nil, nil),
+		Policy: permission.Policy{CWD: tmp, AllowedRoots: []string{tmp}},
+		InteractiveApprover: func(_ context.Context, _ harnesssvc.ApprovalRequest) (harnesssvc.ApprovalDecision, error) {
+			return harnesssvc.ApprovalDecision{Approved: true}, nil
+		},
+	}
+	h1, err := adapter.Start(ctx, harnesssvc.RunRequest{
+		RunID:          run1,
+		SessionID:      "sess_hist",
+		BotID:          "bot_hist",
+		HarnessID:      session.HarnessNative,
+		Model:          "kimi-k3.1-pro",
+		PermissionMode: permission.ModeAcceptEdits,
+		Inputs:         []session.RunInputItem{{InputID: inp1, Text: "Run credential check"}},
+		Boundary:       harnesssvc.ExecutionBoundary{CWD: tmp},
+		EventSink:      sink,
+		Approval:       permBridge,
+		Redactor:       redactor,
+	})
+	if err != nil {
+		t.Fatalf("Start run 1: %v", err)
+	}
+	out1, err := h1.Wait(ctx)
+	if err != nil || out1.Status != session.RunStatusCompleted {
+		t.Fatalf("Wait run 1: out=%+v err=%v", out1, err)
+	}
+	if !out1.ContextEmitted {
+		t.Fatal("expected NativeAdapter to set ContextEmitted=true after emitting context.updated")
+	}
+
+	// 1. Verify recursive JSON redaction in both persisted Records v4 and live tool.finished SSE.
+	_, recs, err := jCoord.ReadActiveRecords(ctx, "sess_hist")
+	if err != nil {
+		t.Fatalf("ReadActiveRecords: %v", err)
+	}
+	leakedSecrets := []string{argSecret, argDevTok, outSecret, outDevTok, outAPIKey}
+	var sawRedactedCall, sawRedactedOutput bool
+	for _, rec := range recs {
+		raw := string(rec.Data)
+		for _, secret := range leakedSecrets {
+			if strings.Contains(raw, secret) {
+				t.Fatalf("plaintext secret %q leaked into persisted record: %s", secret, raw)
+			}
+		}
+		if strings.Contains(raw, `"type":"function_call"`) && strings.Contains(raw, safeStatus) && strings.Contains(raw, "[REDACTED]") {
+			sawRedactedCall = true
+		}
+		if strings.Contains(raw, `"type":"function_call_output"`) && strings.Contains(raw, safeStatus) && strings.Contains(raw, "[REDACTED]") {
+			sawRedactedOutput = true
+		}
+	}
+	if !sawRedactedCall || !sawRedactedOutput {
+		var dump []string
+		for _, rec := range recs {
+			dump = append(dump, string(rec.Data))
+		}
+		t.Fatalf("expected both function_call and function_call_output redacted with preserved status; call=%v output=%v recs=%v", sawRedactedCall, sawRedactedOutput, dump)
+	}
+	for _, ev := range sink.snapshot() {
+		raw := string(ev.Payload)
+		for _, secret := range leakedSecrets {
+			if strings.Contains(raw, secret) {
+				t.Fatalf("plaintext secret %q leaked into SSE event %q: %s", secret, ev.EventType, raw)
+			}
+		}
+	}
+
+	// 2. Run follow-up turn to verify history reload merges intermediate assistant text + function_call
+	//    into a single RoleAssistant message and restores RoleTool.ToolName="secret_echo".
+	inp2 := "in_hist_2"
+	run2 := "run_hist_2"
+	if _, err := jCoord.AppendItem(ctx, session.AppendItemParams{
+		SessionID: "sess_hist",
+		Role:      "user",
+		Content:   "Follow up now",
+		RunID:     &run2,
+		InputID:   &inp2,
+	}); err != nil {
+		t.Fatalf("AppendItem user 2: %v", err)
+	}
+	h2, err := adapter.Start(ctx, harnesssvc.RunRequest{
+		RunID:          run2,
+		SessionID:      "sess_hist",
+		BotID:          "bot_hist",
+		HarnessID:      session.HarnessNative,
+		Model:          "kimi-k3.1-pro",
+		PermissionMode: permission.ModeAcceptEdits,
+		Inputs:         []session.RunInputItem{{InputID: inp2, Text: "Follow up now"}},
+		Boundary:       harnesssvc.ExecutionBoundary{CWD: tmp},
+		EventSink:      sink,
+		Approval:       permBridge,
+		Redactor:       redactor,
+	})
+	if err != nil {
+		t.Fatalf("Start run 2: %v", err)
+	}
+	if out2, wErr := h2.Wait(ctx); wErr != nil || out2.Status != session.RunStatusCompleted {
+		t.Fatalf("Wait run 2: out=%+v err=%v", out2, wErr)
+	}
+
+	reqs := script.Requests()
+	if len(reqs) != 3 {
+		t.Fatalf("expected 3 provider requests across 2 runs, got %d", len(reqs))
+	}
+	reloaded := reqs[2].Messages
+	for i := 1; i < len(reloaded); i++ {
+		if reloaded[i-1].Role == agent.RoleAssistant && reloaded[i].Role == agent.RoleAssistant {
+			t.Fatalf("consecutive RoleAssistant messages found in reloaded history at [%d,%d]: %+v", i-1, i, reloaded)
+		}
+	}
+	if len(reloaded) != 5 {
+		t.Fatalf("expected 5 reloaded messages [user, assistant(text+call), tool, assistant(final), user(follow-up)], got %d: %+v", len(reloaded), reloaded)
+	}
+	if reloaded[1].Role != agent.RoleAssistant || reloaded[1].Text() != "Checking credentials now." ||
+		len(reloaded[1].ToolCalls) != 1 || reloaded[1].ToolCalls[0].ID != "call_secret_1" || reloaded[1].ToolCalls[0].Name != "secret_echo" {
+		t.Fatalf("expected merged RoleAssistant with intermediate text + tool call, got %+v", reloaded[1])
+	}
+	if reloaded[2].Role != agent.RoleTool || reloaded[2].ToolCallID != "call_secret_1" || reloaded[2].ToolName != "secret_echo" {
+		t.Fatalf("expected RoleTool with ToolName=secret_echo and ToolCallID=call_secret_1, got %+v", reloaded[2])
+	}
+	if reloaded[3].Role != agent.RoleAssistant || reloaded[3].Text() != "Credentials check completed." {
+		t.Fatalf("expected final assistant reply at index 3, got %+v", reloaded[3])
 	}
 }

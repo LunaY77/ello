@@ -922,3 +922,147 @@ func TestRecordsV4WireSchemaAndContextUpdatedSSE(t *testing.T) {
 		t.Fatalf("unexpected persisted session context: %+v", hydrated.Context)
 	}
 }
+
+type contextEmittingRunner struct {
+	*fakeRunnerPort
+	emitPrev int64
+	emitToks int64
+	emitWin  int64
+	emitBD   *session.ContextBreakdown
+}
+
+func (r *contextEmittingRunner) StartRun(ctx context.Context, req session.RunExecRequest) (session.RunHandle, error) {
+	if req.EventBus != nil {
+		prev := r.emitPrev
+		rid := req.RunID
+		_, _ = req.EventBus.Publish(req.SessionID, session.EventContextUpdated, req.HarnessID, &rid, session.ContextUpdatedEventPayload{
+			Tokens:        r.emitToks,
+			PrevTokens:    &prev,
+			Window:        r.emitWin,
+			ContextTokens: r.emitToks,
+			ContextWindow: r.emitWin,
+			Breakdown:     r.emitBD,
+		})
+	}
+	return r.fakeRunnerPort.StartRun(ctx, req)
+}
+
+func TestContextUpdatedSingleEmissionAndCompactBreakdown(t *testing.T) {
+	ctx := context.Background()
+	bd := &session.ContextBreakdown{
+		Precision:         "exact",
+		SystemPrompt:      20,
+		Messages:          1180,
+		AutocompactBuffer: 20000,
+		FreeSpace:         178800,
+	}
+	baseRunner := newFakeRunnerPort(false)
+	baseRunner.autoReply = &session.RunOutcome{
+		Status:           session.RunStatusCompleted,
+		AssistantText:    "Detailed explanation with plenty of words so compaction shrinks context tokens measurably.",
+		ContextEmitted:   true,
+		Usage:            &session.RunUsage{InputTokens: 1000, OutputTokens: 200},
+		ContextTokens:    1200,
+		ContextWindow:    200000,
+		ContextBreakdown: bd,
+	}
+	runner := &contextEmittingRunner{
+		fakeRunnerPort: baseRunner,
+		emitPrev:       400,
+		emitToks:       1200,
+		emitWin:        200000,
+		emitBD:         bd,
+	}
+	fx := newTestFixture(t, runner, nil)
+
+	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessNative), Title: "Context Single Emit & Compact",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	sub, err := fx.svc.Bus().Subscribe(sess.ID, "")
+	if err != nil {
+		t.Fatalf("Bus.Subscribe: %v", err)
+	}
+	defer sub.Close()
+
+	if _, err := fx.svc.SendMessage(ctx, sess.ID, session.MessageIngressRequest{
+		Segments: textSegments("Please summarize the module state in detail."),
+	}, ""); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	<-baseRunner.startedCh
+	if err := fx.svc.Scheduler().WaitActiveRun(ctx, sess.ID); err != nil {
+		t.Fatalf("WaitActiveRun: %v", err)
+	}
+
+	// Verify context.updated was emitted exactly once with real prev_tokens=400 (no duplicate prev_tokens=0).
+	var runContextPayloads []session.ContextUpdatedEventPayload
+	for {
+		item, ok := sub.Next(ctx)
+		if !ok || item.Event == nil {
+			break
+		}
+		if item.Event.Event == session.EventContextUpdated {
+			var p session.ContextUpdatedEventPayload
+			if uErr := json.Unmarshal(item.Event.Payload, &p); uErr != nil {
+				t.Fatalf("unmarshal context.updated: %v", uErr)
+			}
+			runContextPayloads = append(runContextPayloads, p)
+		}
+		if item.Event.Event == session.EventRunState && strings.Contains(string(item.Event.Payload), `"completed"`) {
+			break
+		}
+	}
+	if len(runContextPayloads) != 1 {
+		t.Fatalf("expected exactly 1 context.updated SSE event when ContextEmitted=true, got %d: %+v", len(runContextPayloads), runContextPayloads)
+	}
+	if runContextPayloads[0].PrevTokens == nil || *runContextPayloads[0].PrevTokens != 400 || runContextPayloads[0].Tokens != 1200 {
+		t.Fatalf("expected preserved prev_tokens=400 and tokens=1200, got %+v", runContextPayloads[0])
+	}
+
+	// Now compact the session and verify both SSE and GetSession carry the updated breakdown.
+	compactResp, err := fx.svc.CompactSession(ctx, sess.ID, session.CompactSessionRequest{})
+	if err != nil {
+		t.Fatalf("CompactSession: %v", err)
+	}
+	if !compactResp.Compacted || compactResp.TokensAfter >= compactResp.TokensBefore {
+		t.Fatalf("expected compacted token reduction, got %+v", compactResp)
+	}
+
+	item, ok := sub.Next(ctx)
+	if !ok || item.Event == nil || item.Event.Event != session.EventContextUpdated {
+		t.Fatalf("expected context.updated SSE after CompactSession, got %+v (ok=%v)", item, ok)
+	}
+	var compactEv session.ContextUpdatedEventPayload
+	if err := json.Unmarshal(item.Event.Payload, &compactEv); err != nil {
+		t.Fatalf("unmarshal compact context.updated: %v", err)
+	}
+	if compactEv.Kind != "context_compacted" || compactEv.Breakdown == nil {
+		t.Fatalf("expected context_compacted SSE with breakdown, got %+v", compactEv)
+	}
+	sumBreakdown := compactEv.Breakdown.SystemPrompt + compactEv.Breakdown.SystemTools +
+		compactEv.Breakdown.Skills + compactEv.Breakdown.MemoryFiles + compactEv.Breakdown.Messages
+	if sumBreakdown != compactResp.TokensAfter {
+		t.Fatalf("expected compact SSE breakdown sum=%d to equal tokens_after=%d (bd=%+v)", sumBreakdown, compactResp.TokensAfter, compactEv.Breakdown)
+	}
+	wantFree := int64(200000) - compactResp.TokensAfter - 20000
+	if compactEv.Breakdown.FreeSpace != wantFree {
+		t.Fatalf("expected compact SSE free_space=%d, got %d", wantFree, compactEv.Breakdown.FreeSpace)
+	}
+
+	afterCompact, err := fx.svc.GetSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("GetSession after compact: %v", err)
+	}
+	if afterCompact.Context.Breakdown == nil {
+		t.Fatalf("expected persisted breakdown on GetSession after compact, got %+v", afterCompact.Context)
+	}
+	if afterCompact.Context.Tokens != compactResp.TokensAfter ||
+		afterCompact.Context.Breakdown.Messages != compactEv.Breakdown.Messages ||
+		afterCompact.Context.Breakdown.FreeSpace != wantFree {
+		t.Fatalf("GetSession breakdown mismatch after compact: got=%+v want=%+v", afterCompact.Context.Breakdown, compactEv.Breakdown)
+	}
+}
