@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -242,11 +243,11 @@ func parseRunUsageTokens(usageJSON *string) parsedUsageTokens {
 		return parsedUsageTokens{}
 	}
 	inp := parseNonNegJSONInt64(payload.InputTokens)
-	if len(bytes.TrimSpace(payload.InputTokens)) == 0 {
+	if isMissingOrNullJSON(payload.InputTokens) {
 		inp = parseNonNegJSONInt64(payload.PromptTokens)
 	}
 	out := parseNonNegJSONInt64(payload.OutputTokens)
-	if len(bytes.TrimSpace(payload.OutputTokens)) == 0 {
+	if isMissingOrNullJSON(payload.OutputTokens) {
 		out = parseNonNegJSONInt64(payload.CompletionTokens)
 	}
 	return parsedUsageTokens{
@@ -255,6 +256,11 @@ func parseRunUsageTokens(usageJSON *string) parsedUsageTokens {
 		cacheRead:  parseNonNegJSONInt64(payload.CacheReadTokens),
 		cacheWrite: parseNonNegJSONInt64(payload.CacheWriteTokens),
 	}
+}
+
+func isMissingOrNullJSON(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))
 }
 
 func parseNonNegJSONInt64(raw json.RawMessage) int64 {
@@ -269,8 +275,18 @@ func parseNonNegJSONInt64(raw json.RawMessage) int64 {
 	if err := json.Unmarshal(trimmed, &i); err == nil {
 		return max(int64(0), i)
 	}
+	var u uint64
+	if err := json.Unmarshal(trimmed, &u); err == nil {
+		if u > math.MaxInt64 {
+			return math.MaxInt64
+		}
+		return int64(u)
+	}
 	var f float64
-	if err := json.Unmarshal(trimmed, &f); err == nil && f > 0 {
+	if err := json.Unmarshal(trimmed, &f); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f > 0 {
+		if f >= float64(math.MaxInt64) {
+			return math.MaxInt64
+		}
 		return int64(f)
 	}
 	return 0

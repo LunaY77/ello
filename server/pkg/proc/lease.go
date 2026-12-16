@@ -12,7 +12,7 @@ import (
 // LeaseLevel classifies the 4-tier lifecycle policy for managed process leases.
 type LeaseLevel string
 
-// Supported 4-tier lease levels aligned with legacy WorkbenchLeaseManager.
+// Supported 4-tier process lease lifecycle policies.
 const (
 	// LeaseLevelRun reclaims processes immediately when an agent run finishes.
 	LeaseLevelRun LeaseLevel = "run"

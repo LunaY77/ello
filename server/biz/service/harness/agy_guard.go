@@ -11,7 +11,7 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// AGY compliance constants aligned with legacy agy_guard.py.
+// AGY compliance constants governing client identity, concurrency, and appeal routing.
 const (
 	MinAgyVersion        = "0.1.0"
 	AgyClientName        = "ello"

@@ -352,11 +352,51 @@ func parseStrictJSONNumber(raw json.RawMessage) (float64, bool) {
 
 func parsePositiveJSONInt64(raws ...json.RawMessage) int64 {
 	for _, raw := range raws {
-		if f, ok := parseStrictJSONNumber(raw); ok && f > 0 {
-			return int64(f)
+		if n, ok := parsePositiveJSONTokenInt64(raw); ok {
+			return n
 		}
 	}
 	return 0
+}
+
+func parsePositiveJSONTokenInt64(raw json.RawMessage) (int64, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return 0, false
+	}
+	first := trimmed[0]
+	if first != '-' && (first < '0' || first > '9') {
+		return 0, false
+	}
+	var i int64
+	if err := json.Unmarshal(trimmed, &i); err == nil {
+		if i > 0 {
+			return i, true
+		}
+		return 0, false
+	}
+	var u uint64
+	if err := json.Unmarshal(trimmed, &u); err == nil {
+		if u == 0 {
+			return 0, false
+		}
+		if u > math.MaxInt64 {
+			return math.MaxInt64, true
+		}
+		return int64(u), true
+	}
+	var f float64
+	if err := json.Unmarshal(trimmed, &f); err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 {
+		return 0, false
+	}
+	if f >= float64(math.MaxInt64) {
+		return math.MaxInt64, true
+	}
+	n := int64(f)
+	if n > 0 {
+		return n, true
+	}
+	return 0, false
 }
 
 func firstNonEmpty(vals ...string) string {

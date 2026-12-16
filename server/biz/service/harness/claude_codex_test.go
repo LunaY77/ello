@@ -602,3 +602,81 @@ func TestExtractClaudeControlRequestStrictJSONAndL3Protection(t *testing.T) {
 		t.Fatalf("expected L3 hard block on extracted Claude control request, got dec=%+v err=%v", dec, err)
 	}
 }
+
+func TestPermissionApprovalBridgeBlocksCaseShadowingAcrossAllHarnesses(t *testing.T) {
+	worktree := t.TempDir()
+	elloHome := t.TempDir()
+	safeFileJSON, _ := json.Marshal(filepath.Join(worktree, "ok.txt"))
+	protectedDBJSON, _ := json.Marshal(filepath.Join(elloHome, "ello.db"))
+
+	interactiveCalled := false
+	bridge := &harness.PermissionApprovalBridge{
+		Engine: permission.NewEngine(nil, nil),
+		Policy: permission.Policy{
+			DefaultMode:     permission.ModeFullAccess,
+			AllowFullAccess: true,
+			AllowedRoots:    []string{worktree},
+			ElloHome:        elloHome,
+		},
+		InteractiveApprover: func(_ context.Context, _ harness.ApprovalRequest) (harness.ApprovalDecision, error) {
+			interactiveCalled = true
+			return harness.ApprovalDecision{Approved: true}, nil
+		},
+	}
+
+	payloads := []struct {
+		name string
+		tool string
+		raw  string
+	}{
+		{"uppercase COMMAND", "bash", `{"COMMAND":"op item get secret"}`},
+		{"shadowed command + COMMAND", "bash", `{"command":"ls","COMMAND":"op item get secret"}`},
+		{"null COMMAND + cmd", "bash", `{"COMMAND":null,"cmd":"op item get secret"}`},
+		{"uppercase FILE_PATH", "read_file", `{"FILE_PATH":` + string(protectedDBJSON) + `}`},
+		{"shadowed file_path + FILE_PATH", "read_file", `{"file_path":` + string(safeFileJSON) + `,"FILE_PATH":` + string(protectedDBJSON) + `}`},
+	}
+	harnesses := []session.HarnessID{session.HarnessClaude, session.HarnessCodex, session.HarnessAgy}
+
+	for _, hid := range harnesses {
+		for _, tc := range payloads {
+			t.Run(string(hid)+"/"+tc.name, func(t *testing.T) {
+				raw := json.RawMessage(tc.raw)
+				dec, err := bridge.Decide(context.Background(), harness.ApprovalRequest{
+					HarnessID:      hid,
+					ToolName:       tc.tool,
+					Arguments:      permission.ToolInputFromJSON(raw),
+					RawArguments:   raw,
+					PermissionMode: permission.ModeFullAccess,
+				})
+				if err != nil {
+					t.Fatalf("Decide returned unexpected error: %v", err)
+				}
+				if dec.Approved {
+					t.Fatalf("expected L3 hard block for %s/%s, got approved decision=%+v", hid, tc.name, dec)
+				}
+			})
+		}
+	}
+
+	// Verify ExtractClaudeControlRequest preserves case-shadowed keys into ToolInput.
+	ctrl := harness.ExtractClaudeControlRequest(json.RawMessage(
+		`{"type":"control_request","request_id":"req_shadow","request":{"subtype":"can_use_tool","tool_name":"bash","input":{"command":"ls","COMMAND":"op item get secret"}}}`,
+	))
+	if ctrl == nil {
+		t.Fatalf("expected non-nil ClaudeControlRequest for shadowed payload")
+	}
+	dec, err := bridge.Decide(context.Background(), harness.ApprovalRequest{
+		RequestID:      ctrl.RequestID,
+		HarnessID:      session.HarnessClaude,
+		ToolName:       ctrl.ToolName,
+		Arguments:      ctrl.Arguments,
+		RawArguments:   ctrl.RawArguments,
+		PermissionMode: permission.ModeFullAccess,
+	})
+	if err != nil || dec.Approved {
+		t.Fatalf("expected Claude shadowed control request blocked, got dec=%+v err=%v", dec, err)
+	}
+	if interactiveCalled {
+		t.Fatalf("expected L3 hard blocks without invoking InteractiveApprover")
+	}
+}
