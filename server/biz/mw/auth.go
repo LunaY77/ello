@@ -14,7 +14,7 @@ import (
 // Role identifies the authorization class of an authenticated principal.
 type Role string
 
-// Canonical roles and SEC-005 role aliases enforced across REST, SSE, and WS.
+// Canonical roles and wire role aliases enforced across REST, SSE, and WS.
 const (
 	RoleLocalAdmin    Role = "local_admin"
 	RoleUIClient      Role = "ui_client"
@@ -250,7 +250,7 @@ func mapAuthError(err error) error {
 }
 
 // RequireRole enforces strict role isolation on authenticated routes. It
-// normalizes SEC-005 aliases (remote_mobile <-> ui_client, remote_node <->
+// normalizes wire role aliases (remote_mobile <-> ui_client, remote_node <->
 // execution_node) so callers may pass either wire or policy role constants.
 func RequireRole(allowed ...Role) app.HandlerFunc {
 	allowedSet := make(map[Role]struct{}, len(allowed))

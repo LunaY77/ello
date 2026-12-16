@@ -48,7 +48,7 @@ func (e *Engine) Decide(
 	policy Policy,
 	sessionPerm Mode,
 	tool string,
-	arguments map[string]any,
+	arguments ToolInput,
 	riskMeta *RiskMetadata,
 	botPerm Mode,
 ) (Decision, error) {
@@ -62,7 +62,7 @@ func (e *Engine) Enforce(
 	policy Policy,
 	sessionPerm Mode,
 	tool string,
-	arguments map[string]any,
+	arguments ToolInput,
 	riskMeta *RiskMetadata,
 	botPerm Mode,
 ) (Decision, error) {
@@ -74,7 +74,7 @@ func (e *Engine) decideInternal(
 	policy Policy,
 	sessionPerm Mode,
 	tool string,
-	arguments map[string]any,
+	arguments ToolInput,
 	riskMeta *RiskMetadata,
 	botPerm Mode,
 	raiseOnL3 bool,
@@ -121,7 +121,7 @@ func (e *Engine) decideInternal(
 	return decidePostL3(tool, normalizedTool, policy, meta, requestedMode, effectiveMode, fallbackApplied, fallbackCode, pathChecks, shellAnalysis), nil
 }
 
-func inspectTargetPaths(arguments map[string]any, meta RiskMetadata, normalizedTool string, policy Policy) []PathCheckResult {
+func inspectTargetPaths(arguments ToolInput, meta RiskMetadata, normalizedTool string, policy Policy) []PathCheckResult {
 	paths := CollectPaths(arguments, meta)
 	if len(paths) == 0 {
 		return nil

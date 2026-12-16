@@ -129,9 +129,8 @@ func TestInspectPathBlocksDanglingWindowsNTFSJunctionFailClosed(t *testing.T) {
 
 	// Under full_access, writing through a dangling junction must hard-block with HTTP 403.
 	engine := NewEngine(nil, nil)
-	decision, err := engine.Enforce(context.Background(), policy, ModeFullAccess, "write_file", map[string]any{
-		"file_path": `dangling_junc\secret.txt`,
-	}, nil, ModeFullAccess)
+	decision, err := engine.Enforce(context.Background(), policy, ModeFullAccess, "write_file",
+		NewPathInput(`dangling_junc\secret.txt`), nil, ModeFullAccess)
 	if !errors.Is(err, errno.HardBlockedL3) || errno.FromError(err).HTTPStatus != http.StatusForbidden {
 		t.Fatalf("expected errno.HardBlockedL3 (403), got err=%v decision=%+v", err, decision)
 	}

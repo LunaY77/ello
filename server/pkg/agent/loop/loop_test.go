@@ -19,12 +19,14 @@ type fnTool struct {
 	fn       func(context.Context, json.RawMessage) (tool.Result, error)
 }
 
-func (f *fnTool) Name() string            { return f.name }
-func (f *fnTool) Description() string     { return f.name }
-func (f *fnTool) Schema() json.RawMessage { return json.RawMessage(`{"type":"object","properties":{}}`) }
-func (f *fnTool) ReadOnly() bool          { return f.readOnly }
-func (f *fnTool) ConcurrentSafe() bool    { return f.readOnly }
-func (f *fnTool) Timeout() time.Duration  { return 0 }
+func (f *fnTool) Name() string        { return f.name }
+func (f *fnTool) Description() string { return f.name }
+func (f *fnTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{}}`)
+}
+func (f *fnTool) ReadOnly() bool         { return f.readOnly }
+func (f *fnTool) ConcurrentSafe() bool   { return f.readOnly }
+func (f *fnTool) Timeout() time.Duration { return 0 }
 func (f *fnTool) Execute(ctx context.Context, raw json.RawMessage) (tool.Result, error) {
 	return f.fn(ctx, raw)
 }

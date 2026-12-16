@@ -17,20 +17,20 @@ type EventKind string
 
 // Canonical ReAct loop event kinds.
 const (
-	EventModelDelta         EventKind = "model.delta"
-	EventModelCompleted     EventKind = "model.completed"
-	EventModelRetrying      EventKind = "model.retrying"
-	EventToolCalled         EventKind = "tool.called"
-	EventToolFinished       EventKind = "tool.finished"
-	EventApprovalRequested  EventKind = "approval.requested"
-	EventApprovalResolved   EventKind = "approval.resolved"
-	EventCompactionStarted  EventKind = "compaction.started"
-	EventContextPruned      EventKind = "context.pruned"
-	EventContextCompacted   EventKind = "context.compacted"
-	EventCompactionFailed   EventKind = "compaction.failed"
-	EventLoopNudge          EventKind = "loop.nudge"
-	EventRunCompleted       EventKind = "run.completed"
-	EventRunFailed          EventKind = "run.failed"
+	EventModelDelta        EventKind = "model.delta"
+	EventModelCompleted    EventKind = "model.completed"
+	EventModelRetrying     EventKind = "model.retrying"
+	EventToolCalled        EventKind = "tool.called"
+	EventToolFinished      EventKind = "tool.finished"
+	EventApprovalRequested EventKind = "approval.requested"
+	EventApprovalResolved  EventKind = "approval.resolved"
+	EventCompactionStarted EventKind = "compaction.started"
+	EventContextPruned     EventKind = "context.pruned"
+	EventContextCompacted  EventKind = "context.compacted"
+	EventCompactionFailed  EventKind = "compaction.failed"
+	EventLoopNudge         EventKind = "loop.nudge"
+	EventRunCompleted      EventKind = "run.completed"
+	EventRunFailed         EventKind = "run.failed"
 )
 
 // Event is a strongly-typed, monotonically sequenced event emitted by Engine.

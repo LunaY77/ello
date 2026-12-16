@@ -1,0 +1,362 @@
+package main
+
+import (
+	"fmt"
+	"go/format"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"google.golang.org/protobuf/types/descriptorpb"
+)
+
+type cliMethod struct {
+	Name       string
+	HTTPMethod string
+	Path       string
+	ReqType    string
+	RespType   string
+	PathFields []cliField
+	QueryField []cliField
+	HasBody    bool
+}
+
+type cliField struct {
+	GoName    string
+	JSONName  string
+	ParamName string
+	GoType    string
+	IsInt     bool
+	IsBool    bool
+	IsNonBody bool
+}
+
+type cliMessage struct {
+	GoName string
+	Fields []cliField
+}
+
+func generateCLIClient(repoRoot, idlDir, thirdPartyDir string, protos []string) error {
+	fds, err := loadFileDescriptorSet(idlDir, thirdPartyDir, protos)
+	if err != nil {
+		return err
+	}
+
+	messages, methods, err := extractCLISchema(fds)
+	if err != nil {
+		return err
+	}
+
+	src, err := renderCLIClientGo(messages, methods)
+	if err != nil {
+		return err
+	}
+	outPath := filepath.Join(repoRoot, "cli", "internal", "api", "client_gen.go")
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(outPath, src, 0o644)
+}
+
+func extractCLISchema(fds *descriptorpb.FileDescriptorSet) ([]cliMessage, []cliMethod, error) {
+	msgByFullName, messages := collectElloMessages(fds)
+	methods := collectElloMethods(fds, msgByFullName)
+	return messages, methods, nil
+}
+
+func collectElloMessages(fds *descriptorpb.FileDescriptorSet) (map[string]*descriptorpb.DescriptorProto, []cliMessage) {
+	msgByFullName := make(map[string]*descriptorpb.DescriptorProto)
+	for _, f := range fds.GetFile() {
+		pkg := f.GetPackage()
+		if !strings.HasPrefix(pkg, "ello.") {
+			continue
+		}
+		for _, m := range f.GetMessageType() {
+			indexDescriptorTree("."+pkg, m, msgByFullName)
+		}
+	}
+
+	var messages []cliMessage
+	for _, f := range fds.GetFile() {
+		if !strings.HasPrefix(f.GetPackage(), "ello.") {
+			continue
+		}
+		for _, m := range f.GetMessageType() {
+			messages = append(messages, buildCLIMessage(m, msgByFullName))
+		}
+	}
+	sort.Slice(messages, func(i, j int) bool { return messages[i].GoName < messages[j].GoName })
+	return msgByFullName, messages
+}
+
+func indexDescriptorTree(prefix string, m *descriptorpb.DescriptorProto, dst map[string]*descriptorpb.DescriptorProto) {
+	fullName := prefix + "." + m.GetName()
+	dst[fullName] = m
+	for _, nested := range m.GetNestedType() {
+		indexDescriptorTree(fullName, nested, dst)
+	}
+}
+
+func collectElloMethods(fds *descriptorpb.FileDescriptorSet, msgByFullName map[string]*descriptorpb.DescriptorProto) []cliMethod {
+	var methods []cliMethod
+	for _, f := range fds.GetFile() {
+		if !strings.HasPrefix(f.GetPackage(), "ello.") {
+			continue
+		}
+		for _, svc := range f.GetService() {
+			for _, m := range svc.GetMethod() {
+				if cm, ok := buildCLIMethod(m, msgByFullName); ok {
+					methods = append(methods, cm)
+				}
+			}
+		}
+	}
+	sort.Slice(methods, func(i, j int) bool { return methods[i].Name < methods[j].Name })
+	return methods
+}
+
+func buildCLIMethod(m *descriptorpb.MethodDescriptorProto, msgByFullName map[string]*descriptorpb.DescriptorProto) (cliMethod, bool) {
+	httpMethod, routePath, ok := extractMethodRoute(m.GetOptions())
+	if !ok {
+		return cliMethod{}, false
+	}
+	cm := cliMethod{
+		Name:       m.GetName(),
+		HTTPMethod: httpMethod,
+		Path:       routePath,
+		ReqType:    shortTypeName(m.GetInputType()),
+		RespType:   shortTypeName(m.GetOutputType()),
+	}
+	reqDesc := msgByFullName[m.GetInputType()]
+	if reqDesc == nil {
+		return cm, true
+	}
+	for _, fld := range reqDesc.GetField() {
+		classifyMethodField(&cm, fld, msgByFullName)
+	}
+	return cm, true
+}
+
+func classifyMethodField(cm *cliMethod, fld *descriptorpb.FieldDescriptorProto, msgByFullName map[string]*descriptorpb.DescriptorProto) {
+	cf := toCLIField(fld, msgByFullName)
+	if pathTag := readStringExt(fld.GetOptions(), extFieldPath); pathTag != "" {
+		cf.ParamName = pathTag
+		cm.PathFields = append(cm.PathFields, cf)
+		return
+	}
+	if queryTag := readStringExt(fld.GetOptions(), extFieldQuery); queryTag != "" {
+		cf.ParamName = queryTag
+		cm.QueryField = append(cm.QueryField, cf)
+		return
+	}
+	if readStringExt(fld.GetOptions(), extFieldBody) != "" {
+		cm.HasBody = true
+	}
+}
+
+func buildCLIMessage(m *descriptorpb.DescriptorProto, msgByFullName map[string]*descriptorpb.DescriptorProto) cliMessage {
+	fields := make([]cliField, 0, len(m.GetField()))
+	for _, f := range m.GetField() {
+		fields = append(fields, toCLIField(f, msgByFullName))
+	}
+	return cliMessage{
+		GoName: m.GetName(),
+		Fields: fields,
+	}
+}
+
+func toCLIField(f *descriptorpb.FieldDescriptorProto, msgByFullName map[string]*descriptorpb.DescriptorProto) cliField {
+	goName := camelCase(f.GetName())
+	goType, isInt, isBool := protoToGoType(f, msgByFullName)
+	return cliField{
+		GoName:    goName,
+		JSONName:  f.GetName(),
+		GoType:    goType,
+		IsInt:     isInt,
+		IsBool:    isBool,
+		IsNonBody: isNonBodyField(f.GetOptions()),
+	}
+}
+
+func protoToGoType(f *descriptorpb.FieldDescriptorProto, msgByFullName map[string]*descriptorpb.DescriptorProto) (string, bool, bool) {
+	isRepeated := f.GetLabel() == descriptorpb.FieldDescriptorProto_LABEL_REPEATED
+	var base string
+	var isInt, isBool bool
+	switch f.GetType() {
+	case descriptorpb.FieldDescriptorProto_TYPE_STRING:
+		base = "string"
+	case descriptorpb.FieldDescriptorProto_TYPE_INT32, descriptorpb.FieldDescriptorProto_TYPE_SINT32:
+		base = "int32"
+		isInt = true
+	case descriptorpb.FieldDescriptorProto_TYPE_INT64, descriptorpb.FieldDescriptorProto_TYPE_SINT64:
+		base = "int64"
+		isInt = true
+	case descriptorpb.FieldDescriptorProto_TYPE_DOUBLE:
+		base = "float64"
+	case descriptorpb.FieldDescriptorProto_TYPE_FLOAT:
+		base = "float32"
+	case descriptorpb.FieldDescriptorProto_TYPE_BOOL:
+		base = "bool"
+		isBool = true
+	case descriptorpb.FieldDescriptorProto_TYPE_MESSAGE:
+		if f.GetTypeName() == ".google.protobuf.Struct" {
+			if isRepeated {
+				return "[]map[string]any", false, false
+			}
+			return "map[string]any", false, false
+		}
+		if f.GetTypeName() == ".google.protobuf.Value" {
+			if isRepeated {
+				return "[]any", false, false
+			}
+			return "any", false, false
+		}
+		if desc := msgByFullName[f.GetTypeName()]; desc != nil && desc.GetOptions().GetMapEntry() {
+			return mapEntryGoType(desc, msgByFullName), false, false
+		}
+		tn := shortTypeName(f.GetTypeName())
+		if isRepeated {
+			return "[]" + tn, false, false
+		}
+		return "*" + tn, false, false
+	default:
+		base = "string"
+	}
+	if isRepeated {
+		return "[]" + base, false, false
+	}
+	return base, isInt, isBool
+}
+
+func mapEntryGoType(desc *descriptorpb.DescriptorProto, msgByFullName map[string]*descriptorpb.DescriptorProto) string {
+	keyType := "string"
+	valType := "string"
+	for _, f := range desc.GetField() {
+		switch f.GetNumber() {
+		case 1:
+			keyType, _, _ = protoToGoType(f, msgByFullName)
+		case 2:
+			valType, _, _ = protoToGoType(f, msgByFullName)
+		}
+	}
+	return "map[" + keyType + "]" + valType
+}
+
+func renderCLIClientGo(messages []cliMessage, methods []cliMethod) ([]byte, error) {
+	var b strings.Builder
+	writeCLIHeader(&b)
+	for _, msg := range messages {
+		writeCLIMessage(&b, msg)
+	}
+	b.WriteString("// Client invokes Ello public and internal HTTP/UDS endpoints using pure stdlib.\n")
+	b.WriteString("type Client struct {\n\ttr *transport.Client\n}\n\n")
+	b.WriteString("// NewClient creates a typed API Client backed by tr.\n")
+	b.WriteString("func NewClient(tr *transport.Client) *Client {\n\treturn &Client{tr: tr}\n}\n\n")
+	writeCLIPathParamHelper(&b)
+	for _, m := range methods {
+		writeCLIMethod(&b, m)
+	}
+	formatted, err := format.Source([]byte(b.String()))
+	if err != nil {
+		return nil, fmt.Errorf("gofmt generated client_gen.go: %w\n%s", err, b.String())
+	}
+	return formatted, nil
+}
+
+func writeCLIHeader(b *strings.Builder) {
+	b.WriteString("// Code generated by server/cmd/idlgen from top-level idl/. DO NOT EDIT.\n\n")
+	b.WriteString("package api\n\n")
+	b.WriteString("import (\n")
+	b.WriteString("\t\"context\"\n")
+	b.WriteString("\t\"fmt\"\n")
+	b.WriteString("\t\"net/url\"\n")
+	b.WriteString("\t\"strconv\"\n")
+	b.WriteString("\t\"strings\"\n\n")
+	b.WriteString("\t\"github.com/LunaY77/ello/cli/internal/transport\"\n")
+	b.WriteString(")\n\n")
+}
+
+func writeCLIMessage(b *strings.Builder, msg cliMessage) {
+	fmt.Fprintf(b, "// %s is an IDL-generated DTO for the Ello CLI.\n", msg.GoName)
+	fmt.Fprintf(b, "type %s struct {\n", msg.GoName)
+	for _, f := range msg.Fields {
+		if f.IsNonBody {
+			fmt.Fprintf(b, "\t%s %s `json:\"-\"`\n", f.GoName, f.GoType)
+			continue
+		}
+		fmt.Fprintf(b, "\t%s %s `json:\"%s,omitempty\"`\n", f.GoName, f.GoType, f.JSONName)
+	}
+	b.WriteString("}\n\n")
+}
+
+func writeCLIMethod(b *strings.Builder, m cliMethod) {
+	fmt.Fprintf(b, "// %s calls %s %s.\n", m.Name, m.HTTPMethod, m.Path)
+	fmt.Fprintf(b, "func (c *Client) %s(ctx context.Context, req *%s) (*%s, error) {\n", m.Name, m.ReqType, m.RespType)
+	fmt.Fprintf(b, "\troutePath := %q\n", m.Path)
+	b.WriteString("\tvar query url.Values\n")
+	writeCLIMethodParams(b, m)
+	if m.HasBody {
+		b.WriteString("\tvar body any\n\tif req != nil {\n\t\tbody = req\n\t}\n")
+	} else {
+		b.WriteString("\tvar body any\n")
+	}
+	fmt.Fprintf(b, "\tvar resp %s\n", m.RespType)
+	fmt.Fprintf(b, "\tif err := c.tr.DoJSON(ctx, %q, routePath, query, body, &resp); err != nil {\n", m.HTTPMethod)
+	fmt.Fprintf(b, "\t\treturn nil, fmt.Errorf(\"%s: %%w\", err)\n", m.Name)
+	b.WriteString("\t}\n")
+	b.WriteString("\treturn &resp, nil\n")
+	b.WriteString("}\n\n")
+}
+
+func writeCLIPathParamHelper(b *strings.Builder) {
+	b.WriteString("func encodePathParam(name, value string) (string, error) {\n")
+	b.WriteString("\tif value == \"\" {\n")
+	b.WriteString("\t\treturn \"\", fmt.Errorf(\"path parameter %q must not be empty\", name)\n")
+	b.WriteString("\t}\n")
+	b.WriteString("\tif value == \".\" || value == \"..\" {\n")
+	b.WriteString("\t\treturn \"\", fmt.Errorf(\"path parameter %q must not be a dot traversal segment\", name)\n")
+	b.WriteString("\t}\n")
+	b.WriteString("\tif strings.ContainsAny(value, \"/\\\\?#\") {\n")
+	b.WriteString("\t\treturn \"\", fmt.Errorf(\"path parameter %q contains forbidden separator or URL characters\", name)\n")
+	b.WriteString("\t}\n")
+	b.WriteString("\tfor i := 0; i < len(value); i++ {\n")
+	b.WriteString("\t\tif value[i] < 0x20 || value[i] == 0x7f {\n")
+	b.WriteString("\t\t\treturn \"\", fmt.Errorf(\"path parameter %q contains control characters\", name)\n")
+	b.WriteString("\t\t}\n")
+	b.WriteString("\t}\n")
+	b.WriteString("\treturn url.PathEscape(value), nil\n")
+	b.WriteString("}\n\n")
+}
+
+func writeCLIMethodParams(b *strings.Builder, m cliMethod) {
+	if len(m.PathFields) > 0 {
+		fmt.Fprintf(b, "\tif req == nil {\n\t\treturn nil, fmt.Errorf(\"%s: request with required path parameters is nil\")\n\t}\n", m.Name)
+		for _, pf := range m.PathFields {
+			fmt.Fprintf(b, "\tencoded%s, err := encodePathParam(%q, req.%s)\n", pf.GoName, pf.ParamName, pf.GoName)
+			fmt.Fprintf(b, "\tif err != nil {\n\t\treturn nil, fmt.Errorf(\"%s: %%w\", err)\n\t}\n", m.Name)
+			fmt.Fprintf(b, "\troutePath = strings.ReplaceAll(routePath, \":%s\", encoded%s)\n", pf.ParamName, pf.GoName)
+			fmt.Fprintf(b, "\troutePath = strings.ReplaceAll(routePath, \"{%s}\", encoded%s)\n", pf.ParamName, pf.GoName)
+		}
+	}
+	if len(m.QueryField) > 0 {
+		b.WriteString("\tif req != nil {\n")
+		b.WriteString("\t\tquery = make(url.Values)\n")
+		for _, qf := range m.QueryField {
+			writeCLIQueryParam(b, qf)
+		}
+		b.WriteString("\t}\n")
+	}
+}
+
+func writeCLIQueryParam(b *strings.Builder, qf cliField) {
+	if qf.IsInt {
+		fmt.Fprintf(b, "\t\tif req.%s != 0 {\n\t\t\tquery.Set(%q, strconv.FormatInt(int64(req.%s), 10))\n\t\t}\n", qf.GoName, qf.ParamName, qf.GoName)
+		return
+	}
+	if qf.IsBool {
+		fmt.Fprintf(b, "\t\tif req.%s {\n\t\t\tquery.Set(%q, \"true\")\n\t\t}\n", qf.GoName, qf.ParamName)
+		return
+	}
+	fmt.Fprintf(b, "\t\tif req.%s != \"\" {\n\t\t\tquery.Set(%q, req.%s)\n\t\t}\n", qf.GoName, qf.ParamName, qf.GoName)
+}

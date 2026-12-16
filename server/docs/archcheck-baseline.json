@@ -2,16 +2,6 @@
   "entries": [
     {
       "rule": "max-file-lines",
-      "file": "biz/handler/realtime/pty_ws.go",
-      "count": 669
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/handler/realtime/realtime.go",
-      "count": 529
-    },
-    {
-      "rule": "max-file-lines",
       "file": "biz/service/bot/bot_home_offer.go",
       "count": 727
     },
@@ -82,26 +72,6 @@
     },
     {
       "rule": "max-file-lines",
-      "file": "biz/service/permission/paths.go",
-      "count": 992
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/permission/shell_ast.go",
-      "count": 525
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/permission/shell_lexer.go",
-      "count": 558
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/permission/shell_rules.go",
-      "count": 1213
-    },
-    {
-      "rule": "max-file-lines",
       "file": "biz/service/session/handover.go",
       "count": 999
     },
@@ -146,146 +116,6 @@
       "count": 708
     },
     {
-      "rule": "max-file-lines",
-      "file": "biz/service/workspace/dirs.go",
-      "count": 1130
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/workspace/git_hunks.go",
-      "count": 689
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/workspace/git_mutations.go",
-      "count": 663
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/workspace/git_status_diff.go",
-      "count": 1146
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/workspace/paths.go",
-      "count": 822
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/workspace/runner.go",
-      "count": 603
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/workspace/service.go",
-      "count": 1184
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/workspace/worktrees.go",
-      "count": 1134
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/workspacert/comments_service.go",
-      "count": 729
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/workspacert/file_service.go",
-      "count": 1191
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/workspacert/ports_service.go",
-      "count": 580
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/workspacert/search_service.go",
-      "count": 999
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/workspacert/terminal_service.go",
-      "count": 642
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/workspacert/types.go",
-      "count": 695
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "biz/service/workspacert/workbench_service.go",
-      "count": 1505
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "cmd/idlgen/main.go",
-      "count": 787
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "pkg/agent/builtin/callbacks.go",
-      "count": 822
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "pkg/agent/builtin/fs_edit.go",
-      "count": 547
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "pkg/agent/builtin/fs_grep.go",
-      "count": 737
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "pkg/agent/builtin/shell.go",
-      "count": 795
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "pkg/agent/mcp/manager.go",
-      "count": 742
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "pkg/agent/provider/openai.go",
-      "count": 765
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "pkg/eventbus/redactor.go",
-      "count": 581
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "pkg/netguard/uri.go",
-      "count": 628
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "pkg/proc/lease.go",
-      "count": 688
-    },
-    {
-      "rule": "max-file-lines",
-      "file": "pkg/watcher/watcher.go",
-      "count": 516
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/handler/realtime/pty_ws.go",
-      "count": 2
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/mw/auth.go",
-      "count": 2
-    },
-    {
       "rule": "no-internal-code-ids",
       "file": "biz/service/bot/bridge_helpers.go",
       "count": 2
@@ -312,11 +142,6 @@
     },
     {
       "rule": "no-internal-code-ids",
-      "file": "biz/service/permission/models.go",
-      "count": 3
-    },
-    {
-      "rule": "no-internal-code-ids",
       "file": "biz/service/session/journal_coord.go",
       "count": 1
     },
@@ -324,96 +149,6 @@
       "rule": "no-internal-code-ids",
       "file": "biz/service/session/sse_bus.go",
       "count": 4
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/service/workspace/git_hunks.go",
-      "count": 5
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/service/workspace/git_mutations.go",
-      "count": 7
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/service/workspace/git_status_diff.go",
-      "count": 2
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/service/workspace/paths.go",
-      "count": 5
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/service/workspace/prs.go",
-      "count": 1
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/service/workspace/service.go",
-      "count": 10
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/service/workspace/worktrees.go",
-      "count": 10
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/service/workspacert/comments_service.go",
-      "count": 7
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/service/workspacert/file_service.go",
-      "count": 8
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/service/workspacert/internal_worktree_service.go",
-      "count": 6
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/service/workspacert/path_sandbox.go",
-      "count": 2
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/service/workspacert/ports_service.go",
-      "count": 2
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/service/workspacert/search_service.go",
-      "count": 1
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/service/workspacert/terminal_service.go",
-      "count": 7
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/service/workspacert/watcher_bridge.go",
-      "count": 2
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "biz/service/workspacert/workbench_service.go",
-      "count": 9
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "pkg/errno/codes.go",
-      "count": 29
-    },
-    {
-      "rule": "no-internal-code-ids",
-      "file": "pkg/eventbus/redactor.go",
-      "count": 1
     },
     {
       "rule": "service-map-string-any",
@@ -527,16 +262,6 @@
     },
     {
       "rule": "service-map-string-any",
-      "file": "biz/service/permission/classifier.go",
-      "count": 2
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/permission/engine.go",
-      "count": 4
-    },
-    {
-      "rule": "service-map-string-any",
       "file": "biz/service/session/bot_offers.go",
       "count": 4
     },
@@ -594,61 +319,6 @@
       "rule": "service-map-string-any",
       "file": "biz/service/session/usage.go",
       "count": 2
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/workspace/git_hunks.go",
-      "count": 2
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/workspace/git_mutations.go",
-      "count": 6
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/workspace/prs.go",
-      "count": 7
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/workspace/service.go",
-      "count": 9
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/workspace/worktrees.go",
-      "count": 10
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/workspacert/comments_service.go",
-      "count": 11
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/workspacert/internal_worktree_service.go",
-      "count": 1
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/workspacert/terminal_service.go",
-      "count": 1
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/workspacert/types.go",
-      "count": 2
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/workspacert/watcher_bridge.go",
-      "count": 2
-    },
-    {
-      "rule": "service-map-string-any",
-      "file": "biz/service/workspacert/workbench_service.go",
-      "count": 5
     }
   ]
 }

@@ -349,9 +349,8 @@ func TestShellASTHardensWrappersQuotesBOMAndDepthUnderFullAccess(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := basePolicy
 			p.PreserveWinBackslash = boolPtr(tc.winMode)
-			decision, err := engine.Enforce(ctx, p, ModeFullAccess, "bash", map[string]any{
-				"command": tc.cmd,
-			}, nil, ModeFullAccess)
+			decision, err := engine.Enforce(ctx, p, ModeFullAccess, "bash",
+				NewCommandInput(tc.cmd), nil, ModeFullAccess)
 			if !errors.Is(err, errno.HardBlockedL3) {
 				t.Fatalf("cmd=%q (winMode=%v): expected errno.HardBlockedL3 (403), got err=%v decision=%+v",
 					tc.cmd, tc.winMode, err, decision)

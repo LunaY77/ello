@@ -73,11 +73,11 @@ type RoundHooks struct {
 // or non-concurrent tools run serially with per-path mutual exclusion and
 // optional ApprovalHook gating.
 type Scheduler struct {
-	registry   *Registry
-	approval   agent.ApprovalHook
-	readSem    chan struct{}
-	pathMu     sync.Mutex
-	pathLocks  map[string]*sync.Mutex
+	registry  *Registry
+	approval  agent.ApprovalHook
+	readSem   chan struct{}
+	pathMu    sync.Mutex
+	pathLocks map[string]*sync.Mutex
 }
 
 // NewScheduler constructs a Scheduler backed by registry.

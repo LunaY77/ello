@@ -34,9 +34,9 @@ func TestPermissionEngineModeResolutionAndMatrix(t *testing.T) {
 
 	// smart_auto falls back to ask when harness does not support it.
 	noSmart := false
-	dFallback, err := engine.Decide(ctx, basePolicy, ModeSmartAuto, "edit_file", map[string]any{
-		"file_path": filepath.Join(worktree, "notes.txt"),
-	}, &RiskMetadata{HarnessSupportsSmartAuto: &noSmart}, ModeInherit)
+	dFallback, err := engine.Decide(ctx, basePolicy, ModeSmartAuto, "edit_file",
+		NewPathInput(filepath.Join(worktree, "notes.txt")),
+		&RiskMetadata{HarnessSupportsSmartAuto: &noSmart}, ModeInherit)
 	if err != nil {
 		t.Fatalf("Decide unexpected err: %v", err)
 	}
@@ -45,9 +45,8 @@ func TestPermissionEngineModeResolutionAndMatrix(t *testing.T) {
 	}
 
 	// full_access disabled by host falls back to ask.
-	dFullDisabled, err := engine.Decide(ctx, basePolicy, ModeFullAccess, "bash", map[string]any{
-		"command": "rm -rf tmp",
-	}, nil, ModeInherit)
+	dFullDisabled, err := engine.Decide(ctx, basePolicy, ModeFullAccess, "bash",
+		NewCommandInput("rm -rf tmp"), nil, ModeInherit)
 	if err != nil {
 		t.Fatalf("Decide unexpected err: %v", err)
 	}
@@ -56,45 +55,42 @@ func TestPermissionEngineModeResolutionAndMatrix(t *testing.T) {
 	}
 
 	// accept_edits allows L1 workspace edit but asks for L1 shell.
-	dEdit, err := engine.Decide(ctx, basePolicy, ModeAcceptEdits, "edit_file", map[string]any{
-		"file_path": filepath.Join(worktree, "notes.txt"),
-	}, nil, ModeInherit)
+	dEdit, err := engine.Decide(ctx, basePolicy, ModeAcceptEdits, "edit_file",
+		NewPathInput(filepath.Join(worktree, "notes.txt")), nil, ModeInherit)
 	if err != nil || dEdit.Action != ActionAllow || dEdit.RiskLevel != RiskL1 {
 		t.Fatalf("expected accept_edits allow L1 edit, got %+v err=%v", dEdit, err)
 	}
-	dShellAsk, err := engine.Decide(ctx, basePolicy, ModeAcceptEdits, "bash", map[string]any{
-		"command": "git status",
-	}, nil, ModeInherit)
+	dShellAsk, err := engine.Decide(ctx, basePolicy, ModeAcceptEdits, "bash",
+		NewCommandInput("git status"), nil, ModeInherit)
 	if err != nil || dShellAsk.Action != ActionAsk || dShellAsk.RiskLevel != RiskL1 {
 		t.Fatalf("expected accept_edits ask on L1 shell, got %+v err=%v", dShellAsk, err)
 	}
 
 	// smart_auto allows L1 shell, L1 localhost browser write, and L1 whitelisted computer background write.
-	dShellAuto, err := engine.Decide(ctx, basePolicy, ModeSmartAuto, "bash", map[string]any{
-		"command": "git status",
-	}, nil, ModeInherit)
+	dShellAuto, err := engine.Decide(ctx, basePolicy, ModeSmartAuto, "bash",
+		NewCommandInput("git status"), nil, ModeInherit)
 	if err != nil || dShellAuto.Action != ActionAllow {
 		t.Fatalf("expected smart_auto allow L1 shell, got %+v err=%v", dShellAuto, err)
 	}
-	dBrowserLocal, err := engine.Decide(ctx, basePolicy, ModeSmartAuto, "browser_act", nil, &RiskMetadata{
+	dBrowserLocal, err := engine.Decide(ctx, basePolicy, ModeSmartAuto, "browser_act", ToolInput{}, &RiskMetadata{
 		URLOrigin: "http://127.0.0.1:3000",
 	}, ModeInherit)
 	if err != nil || dBrowserLocal.Action != ActionAllow || dBrowserLocal.Category != CategoryBrowserLocalhostWrite {
 		t.Fatalf("expected localhost browser L1 allow, got %+v err=%v", dBrowserLocal, err)
 	}
-	dBrowserExt, err := engine.Decide(ctx, basePolicy, ModeSmartAuto, "browser_act", nil, &RiskMetadata{
+	dBrowserExt, err := engine.Decide(ctx, basePolicy, ModeSmartAuto, "browser_act", ToolInput{}, &RiskMetadata{
 		URLOrigin: "https://localhost.evil.com",
 	}, ModeInherit)
 	if err != nil || dBrowserExt.Action != ActionAsk || dBrowserExt.RiskLevel != RiskL2 {
 		t.Fatalf("expected external lookalike origin to ask L2, got %+v err=%v", dBrowserExt, err)
 	}
-	dHandoff, err := engine.Decide(ctx, Policy{AllowFullAccess: true}, ModeFullAccess, "browser_handoff", nil, &RiskMetadata{
+	dHandoff, err := engine.Decide(ctx, Policy{AllowFullAccess: true}, ModeFullAccess, "browser_handoff", ToolInput{}, &RiskMetadata{
 		HandoffReason: "2fa",
 	}, ModeInherit)
 	if err != nil || dHandoff.Action != ActionAsk || dHandoff.Category != CategoryBrowserHandoff {
 		t.Fatalf("browser_handoff must always ask even under full_access, got %+v err=%v", dHandoff, err)
 	}
-	dCompBG, err := engine.Decide(ctx, basePolicy, ModeSmartAuto, "computer_act", nil, &RiskMetadata{
+	dCompBG, err := engine.Decide(ctx, basePolicy, ModeSmartAuto, "computer_act", ToolInput{}, &RiskMetadata{
 		AppBundleID:        "com.apple.TextEdit",
 		RequiresForeground: false,
 	}, ModeInherit)
@@ -112,7 +108,7 @@ func TestPermissionEngineEnforceHardBlocksL3With403(t *testing.T) {
 	cases := []struct {
 		name string
 		tool string
-		args map[string]any
+		args ToolInput
 		meta *RiskMetadata
 	}{
 		{
@@ -128,12 +124,12 @@ func TestPermissionEngineEnforceHardBlocksL3With403(t *testing.T) {
 		{
 			name: "l3_ello_db_read",
 			tool: "read_file",
-			args: map[string]any{"file_path": filepath.Join(elloHome, "ello.db")},
+			args: NewPathInput(filepath.Join(elloHome, "ello.db")),
 		},
 		{
 			name: "l3_nested_powershell_op",
 			tool: "bash",
-			args: map[string]any{"command": `powershell.exe -NoProfile -Command "op.exe item get prod"`},
+			args: NewCommandInput(`powershell.exe -NoProfile -Command "op.exe item get prod"`),
 		},
 	}
 

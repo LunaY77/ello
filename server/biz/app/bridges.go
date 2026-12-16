@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -34,7 +35,7 @@ func (b *SessionEventBusBridge) SubscriberCount(sessionID string) int {
 // PublishSessionEvent publishes a session-scoped SSE event onto b.Bus.
 func (b *SessionEventBusBridge) PublishSessionEvent(
 	sessionID, eventType, harness, runID string,
-	payload map[string]any,
+	payload any,
 ) {
 	if b == nil || b.Bus == nil || b.Bus.IsClosed() {
 		return
@@ -49,8 +50,26 @@ func (b *SessionEventBusBridge) PublishSessionEvent(
 		sessionsvc.SSEEventType(eventType),
 		sessionsvc.NormalizeHarnessID(harness),
 		runPtr,
-		payload,
+		encodeSessionEventPayload(payload),
 	)
+}
+
+func encodeSessionEventPayload(payload any) map[string]any {
+	if payload == nil {
+		return nil
+	}
+	if m, ok := payload.(map[string]any); ok {
+		return m
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil
+	}
+	return out
 }
 
 // GitCheckpointAdapter adapts workspace.Service's worktree-scoped Git

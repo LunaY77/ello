@@ -288,7 +288,7 @@ func (b *PermissionApprovalBridge) Decide(ctx context.Context, req ApprovalReque
 		}
 		return ApprovalDecision{Approved: false, Reason: "No permission engine configured."}, nil
 	}
-	decision, err := b.Engine.Decide(ctx, b.Policy, req.PermissionMode, req.ToolName, req.Arguments, nil, "")
+	decision, err := b.Engine.Decide(ctx, b.Policy, req.PermissionMode, req.ToolName, permission.ToolInputFromAny(req.Arguments), nil, "")
 	if err != nil {
 		return ApprovalDecision{Approved: false, Reason: err.Error()}, nil
 	}

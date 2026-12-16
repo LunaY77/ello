@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	defaultAnthropicMaxTokens = 4096
+	defaultAnthropicMaxTokens  = 4096
 	minAnthropicThinkingBudget = 1024
 )
 

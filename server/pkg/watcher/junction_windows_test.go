@@ -74,10 +74,10 @@ func createDirLinkForTest(t *testing.T, linkPath, targetDir string) {
 	putU32(0, ioReparseTagMountPoint)
 	putU16(4, dataLen)
 	putU16(6, 0)
-	putU16(8, 0)                         // SubstituteNameOffset
-	putU16(10, substBytes)               // SubstituteNameLength
+	putU16(8, 0)                          // SubstituteNameOffset
+	putU16(10, substBytes)                // SubstituteNameLength
 	putU16(12, uint16(len(substUTF16)*2)) // PrintNameOffset
-	putU16(14, printBytes)               // PrintNameLength
+	putU16(14, printBytes)                // PrintNameLength
 
 	off := 16
 	for _, u := range substUTF16 {

@@ -48,8 +48,8 @@ type watchCallbackReg struct {
 }
 
 // WatcherBridge wraps server/pkg/watcher.FSWatcher with per-worktree reference
-// counting, debounced Global SSE broadcasting (RT-SSE-G-022 entity=fs &
-// RT-SSE-G-023 entity=git), and hot-reload callbacks.
+// counting, debounced Global SSE broadcasting (entity=fs and entity=git), and
+// hot-reload callbacks.
 type WatcherBridge struct {
 	bus        GlobalEventPublisher
 	fsWatcher  *watcher.FSWatcher
@@ -296,10 +296,8 @@ func (b *WatcherBridge) publishBatchToBus(batch FsChangeBatch) {
 		scope["project_id"] = batch.ProjectID
 	}
 	paths := make([]string, 0, len(batch.Changes))
-	changesPayload := make([]map[string]string, 0, len(batch.Changes))
 	for _, ch := range batch.Changes {
 		paths = append(paths, ch.Path)
-		changesPayload = append(changesPayload, map[string]string{"path": ch.Path, "kind": ch.Kind})
 	}
 	if len(batch.Changes) > 0 {
 		b.bus.PublishNamed(
@@ -308,12 +306,12 @@ func (b *WatcherBridge) publishBatchToBus(batch FsChangeBatch) {
 			batch.WorktreeID,
 			"updated",
 			nil,
-			map[string]any{
-				"worktree_id": batch.WorktreeID,
-				"paths":       paths,
-				"changes":     changesPayload,
-				"overflow":    batch.Overflow,
-				"total_count": batch.TotalCount,
+			fsChangedEventPayload{
+				WorktreeID: batch.WorktreeID,
+				Paths:      paths,
+				Changes:    batch.Changes,
+				Overflow:   batch.Overflow,
+				TotalCount: batch.TotalCount,
 			},
 			scope,
 			0,
@@ -326,10 +324,10 @@ func (b *WatcherBridge) publishBatchToBus(batch FsChangeBatch) {
 			batch.WorktreeID,
 			"updated",
 			nil,
-			map[string]any{
-				"worktree_id": batch.WorktreeID,
-				"paths":       paths,
-				"overflow":    batch.Overflow,
+			gitStatusDirtyEventPayload{
+				WorktreeID: batch.WorktreeID,
+				Paths:      paths,
+				Overflow:   batch.Overflow,
 			},
 			scope,
 			0,
