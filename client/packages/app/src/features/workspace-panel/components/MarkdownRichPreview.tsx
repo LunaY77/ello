@@ -575,7 +575,7 @@ export function MarkdownRichPreview({
     [isNarrow],
   );
 
-  const markdownDiffEntry = diffQuery.data?.files?.[0] ?? null;
+  const markdownDiffEntry = diffQuery.data?.files[0] ?? null;
   const markdownDiffHunks = useMemo(
     () => apiHunksToSimpleHunks(markdownDiffEntry?.hunks),
     [markdownDiffEntry?.hunks],

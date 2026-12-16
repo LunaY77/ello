@@ -71,7 +71,7 @@ describe('agy-quota-utils', () => {
       'Updated 35m ago',
     );
 
-    const groups = groupQuotaBuckets(OK_SNAPSHOT.buckets ?? []);
+    const groups = groupQuotaBuckets(OK_SNAPSHOT.buckets);
     expect(groups.map((g) => g.shortName)).toEqual(['Gemini', 'Claude']);
   });
 });

@@ -80,7 +80,7 @@ export function createSystemApi(transport: ApiTransport) {
     ): Promise<HarnessListResponse> => {
       return transport.unwrap(
         transport.client.POST('/v1/harnesses/probe', {
-          body: { harness_ids: harnessIds ?? null },
+          body: harnessIds ? { harness_ids: harnessIds } : {},
           signal,
         }),
       );

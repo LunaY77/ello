@@ -105,7 +105,7 @@ export function apiHunksToSimpleHunks(
 ): SimpleDiffHunk[] {
   if (!apiHunks || apiHunks.length === 0) return [];
   return apiHunks.map((hunk) => {
-    const rawLines = (hunk.lines ?? []).map((line) => {
+    const rawLines = hunk.lines.map((line) => {
       const prefix =
         line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' ';
       return `${prefix}${line.text}`;

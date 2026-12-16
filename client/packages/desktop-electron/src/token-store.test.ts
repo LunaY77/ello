@@ -112,6 +112,20 @@ describe('DesktopTokenStore & local token security', () => {
     expect(() => readLocalTokenFile(tokenPath)).toThrow(/不是有效的 token/);
   });
 
+  it('falls back to $ELLO_HOME/api.token when run/api.token is absent', () => {
+    const root = createTempDir('ello-direct-tok-');
+    writeFileSync(
+      path.join(root, 'api.token'),
+      'go-server-token-456\n',
+      'utf8',
+    );
+    const store = new DesktopTokenStore({
+      userDataDir: createTempDir('ello-ud-'),
+      elloHome: root,
+    });
+    expect(store.readLocalToken()).toBe('go-server-token-456');
+  });
+
   it('refuses symlink token file and symlink parent run directory', () => {
     const root = createTempDir('ello-symlink-');
     const realFile = path.join(root, 'real.token');
@@ -138,6 +152,69 @@ describe('DesktopTokenStore & local token security', () => {
     expect(() =>
       readLocalTokenFile(path.join(symlinkRunDir, 'api.token')),
     ).toThrow(/符号链接/);
+  });
+
+  it('does not fall back to $ELLO_HOME/api.token when $ELLO_HOME/run is a symlink', () => {
+    const root = createTempDir('ello-run-symlink-');
+    const externalRun = createTempDir('ello-ext-run-');
+    writeFileSync(
+      path.join(externalRun, 'api.token'),
+      'external-token\n',
+      'utf8',
+    );
+    writeFileSync(
+      path.join(root, 'api.token'),
+      'fallback-direct-token\n',
+      'utf8',
+    );
+    symlinkSync(
+      externalRun,
+      path.join(root, 'run'),
+      process.platform === 'win32' ? 'junction' : undefined,
+    );
+
+    const store = new DesktopTokenStore({
+      userDataDir: createTempDir('ello-ud-'),
+      elloHome: root,
+    });
+    expect(() => store.readLocalToken()).toThrow(/符号链接/);
+  });
+
+  it('refuses symlink $ELLO_HOME/api.token when run/api.token is absent', () => {
+    const root = createTempDir('ello-direct-symlink-');
+    const outsideFile = path.join(
+      createTempDir('ello-ext-file-'),
+      'real.token',
+    );
+    writeFileSync(outsideFile, 'outside-secret-token\n', 'utf8');
+
+    // 文件符号链接场景（无 SeCreateSymbolicLinkPrivilege 的 Windows 跳过文件符号链接断言）
+    if (tryCreateFileSymlink(outsideFile, path.join(root, 'api.token'))) {
+      const store = new DesktopTokenStore({
+        userDataDir: createTempDir('ello-ud-'),
+        elloHome: root,
+      });
+      expect(() => store.readLocalToken()).toThrow(/符号链接/);
+    }
+
+    // 父目录 $ELLO_HOME 为符号链接/junction 场景（Windows 无需管理员权限亦可验证拒绝读取）
+    const realHome = createTempDir('ello-real-home-');
+    writeFileSync(
+      path.join(realHome, 'api.token'),
+      'real-home-token\n',
+      'utf8',
+    );
+    const linkHome = path.join(createTempDir('ello-link-wrap-'), 'home-link');
+    symlinkSync(
+      realHome,
+      linkHome,
+      process.platform === 'win32' ? 'junction' : undefined,
+    );
+    const linkedStore = new DesktopTokenStore({
+      userDataDir: createTempDir('ello-ud-'),
+      elloHome: linkHome,
+    });
+    expect(() => linkedStore.readLocalToken()).toThrow(/符号链接/);
   });
 
   it('encrypts, persists with 0600, loads, and clears remote token via safeStorage', () => {

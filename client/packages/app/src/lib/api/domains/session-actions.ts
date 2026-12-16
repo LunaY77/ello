@@ -131,7 +131,7 @@ export function createSessionActionsApi(transport: ApiTransport) {
         target_bot_id: body.target_bot_id ?? null,
         target_harness: body.target_harness ?? null,
         title: body.title ?? null,
-      } as unknown as components['schemas']['ForkRequest'];
+      } as unknown as components['schemas']['ForkSessionRequest'];
       return transport.unwrap(
         transport.client.POST('/v1/sessions/{sid}/fork', {
           params: { path: { sid } },

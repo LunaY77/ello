@@ -13,11 +13,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Issue Stream Ticket
-     * @description 签发 30 秒一次性 SSE/WebSocket 鉴权短票据，并按调用方角色绑定允许通道范围。
-     */
-    post: operations['issue_stream_ticket_v1_auth_stream_ticket_post'];
+    post: operations['AuthControlPlaneService_IssueStreamTicket'];
     delete?: never;
     options?: never;
     head?: never;
@@ -31,11 +27,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Bootstrap
-     * @description 超轻量首屏引导聚合：Bots/Projects/Worktrees 摘要、Inbox 计数、Settings、Harnesses 与 Observability 摘要。
-     */
-    get: operations['get_bootstrap_v1_bootstrap_get'];
+    get: operations['AuthControlPlaneService_GetBootstrap'];
     put?: never;
     post?: never;
     delete?: never;
@@ -51,17 +43,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Bot Folders
-     * @description 列出全部 Bot 文件夹（按 `position ASC` 稳定排序）。
-     */
-    get: operations['list_bot_folders_v1_bot_folders_get'];
+    /** @description --- Bot Folders (HTTP-003..008) --- */
+    get: operations['BotService_ListBotFolders'];
     put?: never;
-    /**
-     * Create Bot Folder
-     * @description 创建 Bot 文件夹，支持可选位序与原子归入 `bot_ids`。
-     */
-    post: operations['create_bot_folder_v1_bot_folders_post'];
+    post: operations['BotService_CreateBotFolder'];
     delete?: never;
     options?: never;
     head?: never;
@@ -77,11 +62,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Reorder Bot Folders
-     * @description 按给定 `ordered_ids` 批量重排文件夹顺序。
-     */
-    post: operations['reorder_bot_folders_v1_bot_folders_reorder_post'];
+    post: operations['BotService_ReorderBotFolders'];
     delete?: never;
     options?: never;
     head?: never;
@@ -98,18 +79,10 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
-    /**
-     * Delete Bot Folder
-     * @description 解散文件夹并将组内 Bot 释放回未分组（绝不删除任何 Bot 或会话）。
-     */
-    delete: operations['delete_bot_folder_v1_bot_folders__folder_id__delete'];
+    delete: operations['BotService_DeleteBotFolder'];
     options?: never;
     head?: never;
-    /**
-     * Update Bot Folder
-     * @description 重命名文件夹或调整其位序（支持可选 `expected_revision` 乐观锁）。
-     */
-    patch: operations['update_bot_folder_v1_bot_folders__folder_id__patch'];
+    patch: operations['BotService_UpdateBotFolder'];
     trace?: never;
   };
   '/v1/bot-folders/{folder_id}/mark-read': {
@@ -121,11 +94,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Mark Bot Folder Read
-     * @description 将指定文件夹下全部 Bot 的未读会话批量标记为已读。
-     */
-    post: operations['mark_bot_folder_read_v1_bot_folders__folder_id__mark_read_post'];
+    post: operations['BotService_MarkBotFolderRead'];
     delete?: never;
     options?: never;
     head?: never;
@@ -139,17 +108,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Bots
-     * @description 游标分页列出 Bot 及只读 `runtime_summary`。
-     */
-    get: operations['list_bots_v1_bots_get'];
+    /** @description --- Bots & Lifecycle & Projects (HTTP-009..014, 023..028, 031) --- */
+    get: operations['BotService_ListBots'];
     put?: never;
-    /**
-     * Create Bot
-     * @description 创建新 Bot，初始化目录与 `SOUL.md` 并自动建立唯一 `Home Chat`。
-     */
-    post: operations['create_bot_v1_bots_post'];
+    post: operations['BotService_CreateBot'];
     delete?: never;
     options?: never;
     head?: never;
@@ -163,25 +125,13 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Bot
-     * @description 读取 Bot 完整详情（含只读 `runtime_summary` 与轻量 `memory_stats`）。
-     */
-    get: operations['get_bot_v1_bots__bot_id__get'];
+    get: operations['BotService_GetBot'];
     put?: never;
     post?: never;
-    /**
-     * Delete Bot
-     * @description 按 D6 策略删除 Bot：默认软归档 `archive`，硬删必须显式移交或开启 `allow_orphan_archive=true`。
-     */
-    delete: operations['delete_bot_v1_bots__bot_id__delete'];
+    delete: operations['BotService_DeleteBot'];
     options?: never;
     head?: never;
-    /**
-     * Update Bot
-     * @description 按乐观锁 `expected_revision` 更新 Bot 配置态与唯一 `name`。
-     */
-    patch: operations['update_bot_v1_bots__bot_id__patch'];
+    patch: operations['BotService_UpdateBot'];
     trace?: never;
   };
   '/v1/bots/{bot_id}/home-session/reset': {
@@ -193,11 +143,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Reset Bot Home Session
-     * @description 原子重置指定 Bot 的 Home Chat（支持 `Idempotency-Key`、乐观锁与 `force_stop`）。
-     */
-    post: operations['reset_bot_home_session_v1_bots__bot_id__home_session_reset_post'];
+    post: operations['BotService_ResetBotHomeSession'];
     delete?: never;
     options?: never;
     head?: never;
@@ -211,11 +157,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Bot Memory
-     * @description 游标分页列出 Bot 记忆主题、待审 `inferred` 数量与最近 `tidy_run` 摘要。
-     */
-    get: operations['list_bot_memory_v1_bots__bot_id__memory_get'];
+    get: operations['BotService_ListBotMemory'];
     put?: never;
     post?: never;
     delete?: never;
@@ -233,11 +175,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Trigger Bot Memory Tidy
-     * @description 手动异步触发 Bot 记忆整理，返回 `202 Accepted` 与 `tidy_run_id`。
-     */
-    post: operations['trigger_bot_memory_tidy_v1_bots__bot_id__memory_tidy_post'];
+    post: operations['BotService_TriggerBotMemoryTidy'];
     delete?: never;
     options?: never;
     head?: never;
@@ -251,11 +189,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Bot Tidy Runs
-     * @description 游标分页查询 Bot 记忆整理审计历史。
-     */
-    get: operations['list_bot_tidy_runs_v1_bots__bot_id__memory_tidy_runs_get'];
+    get: operations['BotService_ListBotTidyRuns'];
     put?: never;
     post?: never;
     delete?: never;
@@ -271,11 +205,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Bot Tidy Run
-     * @description 查询单次记忆整理审计详情。
-     */
-    get: operations['get_bot_tidy_run_v1_bots__bot_id__memory_tidy_runs__run_id__get'];
+    get: operations['BotService_GetBotTidyRun'];
     put?: never;
     post?: never;
     delete?: never;
@@ -293,11 +223,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Undo Bot Tidy Run
-     * @description 一键撤回指定记忆整理运行（支持 `index_only` 与 `full` 两种范围）。
-     */
-    post: operations['undo_bot_tidy_run_v1_bots__bot_id__memory_tidy_runs__run_id__undo_post'];
+    post: operations['BotService_UndoBotTidyRun'];
     delete?: never;
     options?: never;
     head?: never;
@@ -311,22 +237,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Bot Memory Topic
-     * @description 读取指定 Bot 的单个记忆主题详情。
-     */
-    get: operations['get_bot_memory_topic_v1_bots__bot_id__memory__topic__get'];
-    /**
-     * Put Bot Memory Topic
-     * @description 创建或更新指定 Bot 的单个记忆主题（支持 `maintenance: manual` 与乐观锁）。
-     */
-    put: operations['put_bot_memory_topic_v1_bots__bot_id__memory__topic__put'];
+    get: operations['BotService_GetBotMemoryTopic'];
+    put: operations['BotService_PutBotMemoryTopic'];
     post?: never;
-    /**
-     * Delete Bot Memory Topic
-     * @description 按 `expected_revision` 删除指定 Bot 的单个记忆主题。
-     */
-    delete: operations['delete_bot_memory_topic_v1_bots__bot_id__memory__topic__delete'];
+    delete: operations['BotService_DeleteBotMemoryTopic'];
     options?: never;
     head?: never;
     patch?: never;
@@ -341,11 +255,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Mute Bot
-     * @description 静音 Bot 系统通知。
-     */
-    post: operations['mute_bot_v1_bots__bot_id__mute_post'];
+    post: operations['BotService_MuteBot'];
     delete?: never;
     options?: never;
     head?: never;
@@ -361,11 +271,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Pause Bot
-     * @description 暂停 Bot 定时巡检与自动接活。
-     */
-    post: operations['pause_bot_v1_bots__bot_id__pause_post'];
+    post: operations['BotService_PauseBot'];
     delete?: never;
     options?: never;
     head?: never;
@@ -379,11 +285,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Bot Projects
-     * @description 列举指定 Bot 获权访问的项目列表。
-     */
-    get: operations['list_bot_projects_v1_bots__bot_id__projects_get'];
+    get: operations['BotService_ListBotProjects'];
     put?: never;
     post?: never;
     delete?: never;
@@ -400,17 +302,9 @@ export interface paths {
       cookie?: never;
     };
     get?: never;
-    /**
-     * Grant Bot Project
-     * @description 为 Bot 授予或更新对指定 Project 的访问角色。
-     */
-    put: operations['grant_bot_project_v1_bots__bot_id__projects__project_id__put'];
+    put: operations['BotService_GrantBotProject'];
     post?: never;
-    /**
-     * Revoke Bot Project
-     * @description 撤销 Bot 对指定 Project 的访问权限。
-     */
-    delete: operations['revoke_bot_project_v1_bots__bot_id__projects__project_id__delete'];
+    delete: operations['BotService_RevokeBotProject'];
     options?: never;
     head?: never;
     patch?: never;
@@ -425,11 +319,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Resume Bot
-     * @description 恢复已暂停 Bot 的自动巡检与接活。
-     */
-    post: operations['resume_bot_v1_bots__bot_id__resume_post'];
+    post: operations['BotService_ResumeBot'];
     delete?: never;
     options?: never;
     head?: never;
@@ -443,16 +333,9 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Bot Soul
-     * @description 读取指定 Bot 的 `SOUL.md` 正文与强 ETag。
-     */
-    get: operations['get_bot_soul_v1_bots__bot_id__soul_get'];
-    /**
-     * Put Bot Soul
-     * @description 按强 ETag 乐观锁原子更新 `SOUL.md`（冲突返回 409 `ETAG_CONFLICT`）。
-     */
-    put: operations['put_bot_soul_v1_bots__bot_id__soul_put'];
+    /** @description --- SOUL.md & Bot Memory & Tidy (HTTP-015..022, 029..030) --- */
+    get: operations['BotService_GetBotSoul'];
+    put: operations['BotService_PutBotSoul'];
     post?: never;
     delete?: never;
     options?: never;
@@ -469,11 +352,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Unmute Bot
-     * @description 取消 Bot 系统通知静音。
-     */
-    post: operations['unmute_bot_v1_bots__bot_id__unmute_post'];
+    post: operations['BotService_UnmuteBot'];
     delete?: never;
     options?: never;
     head?: never;
@@ -487,17 +366,9 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Profiles
-     * @description 列举浏览器隔离 Profile。
-     */
-    get: operations['list_profiles_v1_browser_profiles_get'];
+    get: operations['AutomationService_ListBrowserProfiles'];
     put?: never;
-    /**
-     * Create Profile
-     * @description 创建浏览器隔离 Profile。
-     */
-    post: operations['create_profile_v1_browser_profiles_post'];
+    post: operations['AutomationService_CreateBrowserProfile'];
     delete?: never;
     options?: never;
     head?: never;
@@ -511,18 +382,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Profile
-     * @description 查询单个浏览器 Profile 详情。
-     */
-    get: operations['get_profile_v1_browser_profiles__profile_id__get'];
+    get: operations['AutomationService_GetBrowserProfile'];
     put?: never;
     post?: never;
-    /**
-     * Delete Profile
-     * @description 删除指定浏览器 Profile。
-     */
-    delete: operations['delete_profile_v1_browser_profiles__profile_id__delete'];
+    delete: operations['AutomationService_DeleteBrowserProfile'];
     options?: never;
     head?: never;
     patch?: never;
@@ -535,17 +398,9 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Tabs
-     * @description 按可选会话或项目筛选列举浏览器标签页。
-     */
-    get: operations['list_tabs_v1_browser_tabs_get'];
+    get: operations['AutomationService_ListBrowserTabs'];
     put?: never;
-    /**
-     * Create Tab
-     * @description 创建受控浏览器标签页。
-     */
-    post: operations['create_tab_v1_browser_tabs_post'];
+    post: operations['AutomationService_CreateBrowserTab'];
     delete?: never;
     options?: never;
     head?: never;
@@ -559,25 +414,13 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Tab
-     * @description 查询单个浏览器标签页详情。
-     */
-    get: operations['get_tab_v1_browser_tabs__browser_tab_id__get'];
+    get: operations['AutomationService_GetBrowserTab'];
     put?: never;
     post?: never;
-    /**
-     * Delete Tab
-     * @description 关闭并移除指定浏览器标签页。
-     */
-    delete: operations['delete_tab_v1_browser_tabs__browser_tab_id__delete'];
+    delete: operations['AutomationService_DeleteBrowserTab'];
     options?: never;
     head?: never;
-    /**
-     * Patch Tab
-     * @description 更新浏览器标签页元数据。
-     */
-    patch: operations['patch_tab_v1_browser_tabs__browser_tab_id__patch'];
+    patch: operations['AutomationService_PatchBrowserTab'];
     trace?: never;
   };
   '/v1/browser/tabs/{browser_tab_id}/action': {
@@ -589,11 +432,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Execute Tab Action
-     * @description 在指定浏览器标签页执行单步受控动作（若处于人工接管态返回 409 `BROWSER_HANDOFF_ACTIVE`）。
-     */
-    post: operations['execute_tab_action_v1_browser_tabs__browser_tab_id__action_post'];
+    post: operations['AutomationService_ExecuteBrowserTabAction'];
     delete?: never;
     options?: never;
     head?: never;
@@ -609,11 +448,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Execute Tab Batch
-     * @description 在指定浏览器标签页执行多步合批动作（若处于人工接管态返回 409 `BROWSER_HANDOFF_ACTIVE`）。
-     */
-    post: operations['execute_tab_batch_v1_browser_tabs__browser_tab_id__batch_post'];
+    post: operations['AutomationService_ExecuteBrowserTabBatch'];
     delete?: never;
     options?: never;
     head?: never;
@@ -629,11 +464,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Resume Tab Handoff
-     * @description 人工完成接管后恢复浏览器标签页控制权。
-     */
-    post: operations['resume_tab_handoff_v1_browser_tabs__browser_tab_id__handoff_resume_post'];
+    post: operations['AutomationService_ResumeBrowserTabHandoff'];
     delete?: never;
     options?: never;
     head?: never;
@@ -649,11 +480,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Takeover Tab Handoff
-     * @description 人类主动原子抢占浏览器标签页控制权（切 `control_owner='human'` 并递增 `control_epoch`）。
-     */
-    post: operations['takeover_tab_handoff_v1_browser_tabs__browser_tab_id__handoff_takeover_post'];
+    post: operations['AutomationService_TakeoverBrowserTabHandoff'];
     delete?: never;
     options?: never;
     head?: never;
@@ -667,11 +494,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Tab Snapshot
-     * @description 捕获浏览器标签页可交互 DOM 快照（支持增量 delta）。
-     */
-    get: operations['get_tab_snapshot_v1_browser_tabs__browser_tab_id__snapshot_get'];
+    get: operations['AutomationService_GetBrowserTabSnapshot'];
     put?: never;
     post?: never;
     delete?: never;
@@ -687,17 +510,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Code Comments
-     * @description 按可选会话、工作区、文件与状态条件分页列举代码批注。
-     */
-    get: operations['list_code_comments_v1_code_comments_get'];
+    /** @description --- Code Comments (HTTP-046..051) --- */
+    get: operations['WorkspaceRuntimeService_ListCodeComments'];
     put?: never;
-    /**
-     * Create Code Comment
-     * @description 创建行级代码批注并返回带标准 `ello://` 同构 `anchor` 的完整视图。
-     */
-    post: operations['create_code_comment_v1_code_comments_post'];
+    post: operations['WorkspaceRuntimeService_CreateCodeComment'];
     delete?: never;
     options?: never;
     head?: never;
@@ -713,11 +529,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Batch Send Code Comments
-     * @description 原子将一批 `open` 批注标记为 `sent` 并推送 Global SSE 增量。
-     */
-    post: operations['batch_send_code_comments_v1_code_comments_batch_send_post'];
+    post: operations['WorkspaceRuntimeService_BatchSendCodeComments'];
     delete?: never;
     options?: never;
     head?: never;
@@ -731,25 +543,13 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Code Comment
-     * @description 读取单条代码批注详情。
-     */
-    get: operations['get_code_comment_v1_code_comments__comment_id__get'];
+    get: operations['WorkspaceRuntimeService_GetCodeComment'];
     put?: never;
     post?: never;
-    /**
-     * Delete Code Comment
-     * @description 删除单条代码批注并广播 Global SSE 删除事件。
-     */
-    delete: operations['delete_code_comment_v1_code_comments__comment_id__delete'];
+    delete: operations['WorkspaceRuntimeService_DeleteCodeComment'];
     options?: never;
     head?: never;
-    /**
-     * Update Code Comment
-     * @description 按乐观锁 `expected_revision` 更新批注内容或状态（冲突返回 409）。
-     */
-    patch: operations['update_code_comment_v1_code_comments__comment_id__patch'];
+    patch: operations['WorkspaceRuntimeService_UpdateCodeComment'];
     trace?: never;
   };
   '/v1/connectors': {
@@ -759,17 +559,9 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Connectors
-     * @description 分页列举可插拔连接器安全视图（绝不回显明文凭据）。
-     */
-    get: operations['list_connectors_v1_connectors_get'];
+    get: operations['ConnectorService_ListConnectors'];
     put?: never;
-    /**
-     * Create Connector
-     * @description 创建可插拔连接器并写入 Secret-Ref 凭据句柄。
-     */
-    post: operations['create_connector_v1_connectors_post'];
+    post: operations['ConnectorService_CreateConnector'];
     delete?: never;
     options?: never;
     head?: never;
@@ -783,25 +575,13 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Connector
-     * @description 查询单个连接器的配置摘要、连接态与凭据来源（无明文）。
-     */
-    get: operations['get_connector_v1_connectors__cid__get'];
+    get: operations['ConnectorService_GetConnector'];
     put?: never;
     post?: never;
-    /**
-     * Delete Connector
-     * @description 热停并删除连接器及其密钥引用。
-     */
-    delete: operations['delete_connector_v1_connectors__cid__delete'];
+    delete: operations['ConnectorService_DeleteConnector'];
     options?: never;
     head?: never;
-    /**
-     * Update Connector
-     * @description 按乐观锁 `expected_revision` 更新连接器配置与凭据句柄。
-     */
-    patch: operations['update_connector_v1_connectors__cid__patch'];
+    patch: operations['ConnectorService_UpdateConnector'];
     trace?: never;
   };
   '/v1/connectors/{cid}/bot-acl': {
@@ -811,17 +591,9 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Bot Acl
-     * @description 列举指定连接器允许路由访问的 Bot 列表。
-     */
-    get: operations['list_bot_acl_v1_connectors__cid__bot_acl_get'];
+    get: operations['ConnectorService_ListConnectorBotACL'];
     put?: never;
-    /**
-     * Grant Bot Acl Post
-     * @description 为连接器授予指定 Bot 的路由访问权限。
-     */
-    post: operations['grant_bot_acl_post_v1_connectors__cid__bot_acl_post'];
+    post: operations['ConnectorService_GrantConnectorBotACLPost'];
     delete?: never;
     options?: never;
     head?: never;
@@ -836,17 +608,9 @@ export interface paths {
       cookie?: never;
     };
     get?: never;
-    /**
-     * Grant Bot Acl Put
-     * @description 幂等授予连接器访问指定 Bot 的路由权限。
-     */
-    put: operations['grant_bot_acl_put_v1_connectors__cid__bot_acl__bot_id__put'];
+    put: operations['ConnectorService_GrantConnectorBotACLPut'];
     post?: never;
-    /**
-     * Revoke Bot Acl
-     * @description 撤销连接器对指定 Bot 的路由访问权限。
-     */
-    delete: operations['revoke_bot_acl_v1_connectors__cid__bot_acl__bot_id__delete'];
+    delete: operations['ConnectorService_RevokeConnectorBotACL'];
     options?: never;
     head?: never;
     patch?: never;
@@ -859,11 +623,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Github Connector Status
-     * @description 获取指定 GitHub 连接器的结构化自检视图（认证账号、Scope 检查、免配额水位与 SSH 仓库映射）。
-     */
-    get: operations['get_github_connector_status_v1_connectors__cid__github_status_get'];
+    get: operations['ConnectorService_GetConnectorGitHubStatus'];
     put?: never;
     post?: never;
     delete?: never;
@@ -881,11 +641,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Probe Connector
-     * @description 执行非破坏性凭据与连通性自检。
-     */
-    post: operations['probe_connector_v1_connectors__cid__probe_post'];
+    post: operations['ConnectorService_ProbeConnector'];
     delete?: never;
     options?: never;
     head?: never;
@@ -901,11 +657,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Reconnect Connector
-     * @description 运行期原子热重连连接器适配器。
-     */
-    post: operations['reconnect_connector_v1_connectors__cid__reconnect_post'];
+    post: operations['ConnectorService_ReconnectConnector'];
     delete?: never;
     options?: never;
     head?: never;
@@ -921,11 +673,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Start Connector
-     * @description 运行期热启动连接器适配器。
-     */
-    post: operations['start_connector_v1_connectors__cid__start_post'];
+    post: operations['ConnectorService_StartConnector'];
     delete?: never;
     options?: never;
     head?: never;
@@ -941,11 +689,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Stop Connector
-     * @description 运行期热停止连接器适配器并释放资源。
-     */
-    post: operations['stop_connector_v1_connectors__cid__stop_post'];
+    post: operations['ConnectorService_StopConnector'];
     delete?: never;
     options?: never;
     head?: never;
@@ -961,11 +705,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Receive Github Webhook
-     * @description 接收直连 GitHub Webhook：强制校验 `X-Hub-Signature-256`（失败 401）与 `X-GitHub-Delivery` 幂等去重。
-     */
-    post: operations['receive_github_webhook_v1_connectors__cid__webhooks_github_post'];
+    post: operations['ConnectorService_ReceiveGitHubWebhook'];
     delete?: never;
     options?: never;
     head?: never;
@@ -979,17 +719,9 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Whitelist
-     * @description 列举指定连接器的全部白名单成员。
-     */
-    get: operations['list_whitelist_v1_connectors__cid__whitelist_get'];
+    get: operations['ConnectorService_ListConnectorWhitelist'];
     put?: never;
-    /**
-     * Upsert Whitelist Member
-     * @description 新增或更新连接器白名单成员（受个人订阅制 CLI 合规门禁保护）。
-     */
-    post: operations['upsert_whitelist_member_v1_connectors__cid__whitelist_post'];
+    post: operations['ConnectorService_UpsertConnectorWhitelistMember'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1006,11 +738,7 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
-    /**
-     * Remove Whitelist Member
-     * @description 从连接器白名单中移除指定联系人。
-     */
-    delete: operations['remove_whitelist_member_v1_connectors__cid__whitelist__peer_id__delete'];
+    delete: operations['ConnectorService_RemoveConnectorWhitelistMember'];
     options?: never;
     head?: never;
     patch?: never;
@@ -1023,11 +751,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Devices
-     * @description 返回已配对设备清单（不含密钥哈希与明文），附带实时在线状态与执行节点能力。
-     */
-    get: operations['list_devices_v1_devices_get'];
+    get: operations['AuthControlPlaneService_ListDevices'];
     put?: never;
     post?: never;
     delete?: never;
@@ -1046,18 +770,10 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
-    /**
-     * Revoke Device
-     * @description 即时吊销目标设备：持久化 `revoked_at`、清理鉴权缓存、以 4401 踢断活跃 WS 并广播 `device.revoked`。
-     */
-    delete: operations['revoke_device_v1_devices__device_id__delete'];
+    delete: operations['AuthControlPlaneService_RevokeDevice'];
     options?: never;
     head?: never;
-    /**
-     * Rename Device
-     * @description 更新已配对设备展示名称并广播 `device.updated` 全局事件。
-     */
-    patch: operations['rename_device_v1_devices__device_id__patch'];
+    patch: operations['AuthControlPlaneService_RenameDevice'];
     trace?: never;
   };
   '/v1/events/changes': {
@@ -1067,11 +783,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Changes
-     * @description 按自增序号增量拉取 `change_events`（供非流式调用方与离线补偿）。
-     */
-    get: operations['list_changes_v1_events_changes_get'];
+    get: operations['AuthControlPlaneService_ListChanges'];
     put?: never;
     post?: never;
     delete?: never;
@@ -1087,11 +799,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Stream Events
-     * @description 全局增量 Delta SSE 流，支持 `Last-Event-ID` 断点续传、窗口裁剪重同步与心跳。
-     */
-    get: operations['stream_events_v1_events_stream_get'];
+    get: operations['AuthControlPlaneService_StreamEvents'];
     put?: never;
     post?: never;
     delete?: never;
@@ -1107,11 +815,8 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Directories
-     * @description 安全列举本机允许根目录下的子目录并并发标识 Git 仓库与 Worktree。
-     */
-    get: operations['list_directories_v1_fs_dirs_get'];
+    /** @description --- Filesystem (1 route) --- */
+    get: operations['WorkspaceGitService_ListDirs'];
     put?: never;
     post?: never;
     delete?: never;
@@ -1127,11 +832,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Harnesses
-     * @description 返回四大 Harness 安装态、CLI 版本、能力矩阵、每模型动态 Schema、Provider 命令与熔断健康度。
-     */
-    get: operations['list_harnesses_v1_harnesses_get'];
+    get: operations['HarnessService_ListHarnesses'];
     put?: never;
     post?: never;
     delete?: never;
@@ -1149,11 +850,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Cancel Agy Auth Login
-     * @description 取消当前 `agy acp --login` 登录流并终止子进程。
-     */
-    post: operations['cancel_agy_auth_login_v1_harnesses_agy_auth_cancel_post'];
+    post: operations['HarnessService_CancelAgyAuthLogin'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1169,11 +866,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Complete Agy Auth Login
-     * @description 校验并回填浏览器 Google OAuth 授权码或回调链接至 `agy acp --login` 子进程 stdin。
-     */
-    post: operations['complete_agy_auth_login_v1_harnesses_agy_auth_complete_post'];
+    post: operations['HarnessService_CompleteAgyAuthLogin'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1189,11 +882,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Start Agy Auth Login
-     * @description 启动官方 `agy acp --login` 客户端内 Google 登录流并返回当前状态与授权链接。
-     */
-    post: operations['start_agy_auth_login_v1_harnesses_agy_auth_login_post'];
+    post: operations['HarnessService_StartAgyAuthLogin'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1207,11 +896,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Agy Auth Status
-     * @description 查询 Antigravity 当前登录态、认证模式及进行中的登录流状态。
-     */
-    get: operations['get_agy_auth_status_v1_harnesses_agy_auth_status_get'];
+    get: operations['HarnessService_GetAgyAuthStatus'];
     put?: never;
     post?: never;
     delete?: never;
@@ -1229,11 +914,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Reset Agy Circuit Breaker
-     * @description 显式复位 `AgyCircuitBreaker` 并立即执行一次强制重新探测。
-     */
-    post: operations['reset_agy_circuit_breaker_v1_harnesses_agy_circuit_breaker_reset_post'];
+    post: operations['HarnessService_ResetAgyCircuitBreaker'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1247,11 +928,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Agy Quota
-     * @description 返回 Antigravity 实时额度快照（首次调用时懒启动后台轮询并在无缓存时执行一次抓取）。
-     */
-    get: operations['get_agy_quota_v1_harnesses_agy_quota_get'];
+    get: operations['HarnessService_GetAgyQuota'];
     put?: never;
     post?: never;
     delete?: never;
@@ -1269,11 +946,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Refresh Agy Quota
-     * @description 手动触发一次 Antigravity 额度强制刷新（受 30 秒最小间隔保护）。
-     */
-    post: operations['refresh_agy_quota_v1_harnesses_agy_quota_refresh_post'];
+    post: operations['HarnessService_RefreshAgyQuota'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1289,11 +962,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Probe Harnesses
-     * @description 强制刷新指定（或全部）Harness 的本地 CLI 版本、模型能力与熔断健康态探测缓存。
-     */
-    post: operations['probe_harnesses_v1_harnesses_probe_post'];
+    post: operations['HarnessService_ProbeHarnesses'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1307,11 +976,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Health
-     * @description 返回控制面存活态、数据库可用性、连接器在线数、桌面 Host 与可观测状态。
-     */
-    get: operations['get_health_v1_health_get'];
+    get: operations['AuthControlPlaneService_GetHealth'];
     put?: never;
     post?: never;
     delete?: never;
@@ -1327,13 +992,25 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Hosts
-     * @description 返回当前在线的桌面宿主清单。
-     */
-    get: operations['list_hosts_v1_hosts_get'];
+    get: operations['HostBridgeService_ListHosts'];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/hosts/{host_id}/artifacts': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['HostBridgeService_UploadArtifact'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1347,11 +1024,8 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Inbox Items
-     * @description 按状态、类别、Bot、会话与键集游标分页查询收件箱条目。
-     */
-    get: operations['list_inbox_items_v1_inbox_get'];
+    /** @description --- Unified Inbox (HTTP-087..089) --- */
+    get: operations['BotService_ListInboxItems'];
     put?: never;
     post?: never;
     delete?: never;
@@ -1367,11 +1041,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Inbox Item
-     * @description 按 ID 查询单条收件箱条目完整视图。
-     */
-    get: operations['get_inbox_item_v1_inbox__item_id__get'];
+    get: operations['BotService_GetInboxItem'];
     put?: never;
     post?: never;
     delete?: never;
@@ -1389,11 +1059,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Resolve Inbox Item
-     * @description 提交强类型判别联合决议（高危类型强制非空 `expected_args_hash` 与 `Idempotency-Key`，事务内幂等落库）。
-     */
-    post: operations['resolve_inbox_item_v1_inbox__item_id__resolve_post'];
+    post: operations['BotService_ResolveInboxItem'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1407,17 +1073,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Work Items
-     * @description 按 `(updated_at DESC, id DESC)` 键集游标分页列举工作项（支持跨 Bot 过滤与搜索）。
-     */
-    get: operations['list_work_items_v1_items_get'];
+    /** @description --- Work Items, Comments, Dependencies, Links & Attachments (HTTP-090..100 + Range) --- */
+    get: operations['BotService_ListWorkItems'];
     put?: never;
-    /**
-     * Create Work Item
-     * @description 创建工作项（支持 `Idempotency-Key`、父子树深校验与初始依赖有界环检测）。
-     */
-    post: operations['create_work_item_v1_items_post'];
+    post: operations['BotService_CreateWorkItem'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1431,25 +1090,29 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Work Item
-     * @description 读取工作项完整详情（含子项摘要、依赖列表、外部链接与只读 `pending_inbox_ids` 投影）。
-     */
-    get: operations['get_work_item_v1_items__item_id__get'];
+    get: operations['BotService_GetWorkItem'];
     put?: never;
     post?: never;
-    /**
-     * Delete Work Item
-     * @description 删除工作项；存在未终态子项或被其他项依赖时需显式 `force=true`，否则返回 409。
-     */
-    delete: operations['delete_work_item_v1_items__item_id__delete'];
+    delete: operations['BotService_DeleteWorkItem'];
     options?: never;
     head?: never;
-    /**
-     * Update Work Item
-     * @description 按 `expected_revision` 乐观锁更新工作项属性、状态或父节点。
-     */
-    patch: operations['update_work_item_v1_items__item_id__patch'];
+    patch: operations['BotService_UpdateWorkItem'];
+    trace?: never;
+  };
+  '/v1/items/{item_id}/attachments/{filename}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['BotService_GetWorkItemAttachment'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
     trace?: never;
   };
   '/v1/items/{item_id}/comments': {
@@ -1459,17 +1122,9 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Work Item Comments
-     * @description 按 `(created_at ASC, id ASC)` 键集游标分页读取工作项评论。
-     */
-    get: operations['list_work_item_comments_v1_items__item_id__comments_get'];
+    get: operations['BotService_ListWorkItemComments'];
     put?: never;
-    /**
-     * Add Work Item Comment
-     * @description 追加工作项评论（支持 `Idempotency-Key`）。
-     */
-    post: operations['add_work_item_comment_v1_items__item_id__comments_post'];
+    post: operations['BotService_AddWorkItemComment'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1485,11 +1140,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Add Work Item Dependency
-     * @description 在 `BEGIN IMMEDIATE` 事务内执行有界环检测并新增工作项依赖边。
-     */
-    post: operations['add_work_item_dependency_v1_items__item_id__dependencies_post'];
+    post: operations['BotService_AddWorkItemDependency'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1506,11 +1157,7 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
-    /**
-     * Remove Work Item Dependency
-     * @description 移除工作项依赖边。
-     */
-    delete: operations['remove_work_item_dependency_v1_items__item_id__dependencies__depends_on_item_id__delete'];
+    delete: operations['BotService_RemoveWorkItemDependency'];
     options?: never;
     head?: never;
     patch?: never;
@@ -1525,11 +1172,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Add Work Item Link
-     * @description 绑定工作项外部资源、审批项或会话关联。
-     */
-    post: operations['add_work_item_link_v1_items__item_id__links_post'];
+    post: operations['BotService_AddWorkItemLink'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1546,11 +1189,7 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
-    /**
-     * Delete Work Item Link
-     * @description 解除单条工作项资源关联。
-     */
-    delete: operations['delete_work_item_link_v1_items__item_id__links__link_id__delete'];
+    delete: operations['BotService_DeleteWorkItemLink'];
     options?: never;
     head?: never;
     patch?: never;
@@ -1563,11 +1202,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Observability Status
-     * @description 返回当前 tracing 导出器、脱敏后的 Langfuse 地址、Trace 深链模板与本进程导出健康计数。
-     */
-    get: operations['get_observability_status_v1_observability_status_get'];
+    get: operations['HarnessService_GetObservabilityStatus'];
     put?: never;
     post?: never;
     delete?: never;
@@ -1585,11 +1220,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Create Pairing Code
-     * @description 签发一次性短链接配对码（仅 `local_admin` 与 `ui_client` 可调用）。
-     */
-    post: operations['create_pairing_code_v1_pairing_codes_post'];
+    post: operations['AuthControlPlaneService_CreatePairingCode'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1606,11 +1237,7 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
-    /**
-     * Revoke Pairing Code
-     * @description 立即作废尚未消费的一次性配对码。
-     */
-    delete: operations['revoke_pairing_code_v1_pairing_codes__pair_id__delete'];
+    delete: operations['AuthControlPlaneService_RevokePairingCode'];
     options?: never;
     head?: never;
     patch?: never;
@@ -1625,11 +1252,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Exchange Pairing Code
-     * @description 免旧 Token 换发设备级可吊销 Token，并返回主脑 Ed25519 公钥指纹与挑战签名（按真实来源 IP 限流）。
-     */
-    post: operations['exchange_pairing_code_v1_pairing_exchange_post'];
+    post: operations['AuthControlPlaneService_ExchangePairingCode'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1643,17 +1266,9 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Projects
-     * @description 游标分页列举受管 Project。
-     */
-    get: operations['list_projects_v1_projects_get'];
+    get: operations['WorkspaceGitService_ListProjects'];
     put?: never;
-    /**
-     * Create Project
-     * @description 注册本地目录为受管 Project，自动发现嵌套 Git 子仓并创建主 Worktree。
-     */
-    post: operations['create_project_v1_projects_post'];
+    post: operations['WorkspaceGitService_CreateProject'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1669,11 +1284,8 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Clone Project
-     * @description 启动异步 `git clone` 作业并在完成后自动注册为受管 Project（返回 `202 Accepted`）。
-     */
-    post: operations['clone_project_v1_projects_clone_post'];
+    /** @description --- Projects (14 routes) --- */
+    post: operations['WorkspaceGitService_CloneProject'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1687,11 +1299,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Clone Job
-     * @description 查询异步 `git clone` 作业的进度与结果。
-     */
-    get: operations['get_clone_job_v1_projects_clone__job_id__get'];
+    get: operations['WorkspaceGitService_GetCloneJob'];
     put?: never;
     post?: never;
     delete?: never;
@@ -1709,11 +1317,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Init Project
-     * @description 创建本地新目录、执行 `git init` 并注册为受管 Project。
-     */
-    post: operations['init_project_v1_projects_init_post'];
+    post: operations['WorkspaceGitService_InitProject'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1727,25 +1331,13 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Project
-     * @description 查询单个受管 Project 详情。
-     */
-    get: operations['get_project_v1_projects__pid__get'];
+    get: operations['WorkspaceGitService_GetProject'];
     put?: never;
     post?: never;
-    /**
-     * Delete Project
-     * @description 仅从控制面取消托管指定 Project，绝不删除磁盘目录。
-     */
-    delete: operations['delete_project_v1_projects__pid__delete'];
+    delete: operations['WorkspaceGitService_DeleteProject'];
     options?: never;
     head?: never;
-    /**
-     * Patch Project
-     * @description 按乐观锁 `expected_revision` 更新 Project 名称、默认 Bot、默认分支或项目级 GitHub 账号绑定。
-     */
-    patch: operations['patch_project_v1_projects__pid__patch'];
+    patch: operations['WorkspaceGitService_PatchProject'];
     trace?: never;
   };
   '/v1/projects/{pid}/repos': {
@@ -1755,11 +1347,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Project Repos
-     * @description 列出 Project 根仓与嵌套子仓的分支、远端与脏状态。
-     */
-    get: operations['list_project_repos_v1_projects__pid__repos_get'];
+    get: operations['WorkspaceGitService_ListProjectRepos'];
     put?: never;
     post?: never;
     delete?: never;
@@ -1777,11 +1365,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Rescan Project Repos
-     * @description 重新递归扫描 Project 下的全部嵌套 Git 子仓并持久化 `nested_repos_json`。
-     */
-    post: operations['rescan_project_repos_v1_projects__pid__repos_rescan_post'];
+    post: operations['WorkspaceGitService_RescanProjectRepos'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1795,17 +1379,9 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Project Worktrees
-     * @description 游标分页列举 Project 下 Worktree，支持 `hide_bot_workspaces` 去重。
-     */
-    get: operations['list_project_worktrees_v1_projects__pid__worktrees_get'];
+    get: operations['WorkspaceGitService_ListProjectWorktrees'];
     put?: never;
-    /**
-     * Create Project Worktree
-     * @description 为 Project 创建单仓或多仓协调 Git Worktree（支持 `Idempotency-Key` 幂等键）。
-     */
-    post: operations['create_project_worktree_v1_projects__pid__worktrees_post'];
+    post: operations['WorkspaceGitService_CreateProjectWorktree'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1819,11 +1395,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Git Worktrees
-     * @description 执行 `git worktree list --porcelain` 返回仓库真实磁盘 Worktree 清单。
-     */
-    get: operations['list_git_worktrees_v1_projects__pid__worktrees_git_get'];
+    get: operations['WorkspaceGitService_ListGitWorktrees'];
     put?: never;
     post?: never;
     delete?: never;
@@ -1841,11 +1413,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Prune Project Worktrees
-     * @description 执行 `git worktree prune` 清理已失效 Worktree 管理元数据。
-     */
-    post: operations['prune_project_worktrees_v1_projects__pid__worktrees_prune_post'];
+    post: operations['WorkspaceGitService_PruneProjectWorktrees'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1859,11 +1427,8 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Project Memory
-     * @description 游标分页列出项目共享记忆主题（严守 `$ELLO_HOME/projects/<pid>/memory/` 目录层次）。
-     */
-    get: operations['list_project_memory_v1_projects__project_id__memory_get'];
+    /** @description --- Shared Project Memory (HTTP-116..119) --- */
+    get: operations['BotService_ListProjectMemory'];
     put?: never;
     post?: never;
     delete?: never;
@@ -1879,22 +1444,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Project Memory Topic
-     * @description 读取项目共享记忆单个主题详情。
-     */
-    get: operations['get_project_memory_topic_v1_projects__project_id__memory__topic__get'];
-    /**
-     * Put Project Memory Topic
-     * @description 创建或更新项目共享记忆单个主题。
-     */
-    put: operations['put_project_memory_topic_v1_projects__project_id__memory__topic__put'];
+    get: operations['BotService_GetProjectMemoryTopic'];
+    put: operations['BotService_PutProjectMemoryTopic'];
     post?: never;
-    /**
-     * Delete Project Memory Topic
-     * @description 按 `expected_revision` 删除项目共享记忆单个主题。
-     */
-    delete: operations['delete_project_memory_topic_v1_projects__project_id__memory__topic__delete'];
+    delete: operations['BotService_DeleteProjectMemoryTopic'];
     options?: never;
     head?: never;
     patch?: never;
@@ -1909,11 +1462,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Create Run Score
-     * @description 记录本地 Run 评分审计事件，并在配置 Langfuse 时异步上报至 `POST /api/public/scores`。
-     */
-    post: operations['create_run_score_v1_runs__run_id__score_post'];
+    post: operations['HarnessService_CreateRunScore'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1927,17 +1476,9 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Sessions
-     * @description 游标分页列出符合筛选条件的会话（支持跨全量历史关键词检索与 `include_home` / `include_archived` 筛选）。
-     */
-    get: operations['list_sessions_v1_sessions_get'];
+    get: operations['SessionService_ListSessions'];
     put?: never;
-    /**
-     * Create Session
-     * @description 创建新会话（支持 `Idempotency-Key` 幂等键）。
-     */
-    post: operations['create_session_v1_sessions_post'];
+    post: operations['SessionService_CreateSession'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1951,25 +1492,13 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Session
-     * @description 读取单个会话元数据详情。
-     */
-    get: operations['get_session_v1_sessions__sid__get'];
+    get: operations['SessionService_GetSession'];
     put?: never;
     post?: never;
-    /**
-     * Delete Session
-     * @description 软删除或移除指定会话。
-     */
-    delete: operations['delete_session_v1_sessions__sid__delete'];
+    delete: operations['SessionService_DeleteSession'];
     options?: never;
     head?: never;
-    /**
-     * Patch Session
-     * @description 按乐观锁更新会话元数据。
-     */
-    patch: operations['patch_session_v1_sessions__sid__patch'];
+    patch: operations['SessionService_PatchSession'];
     trace?: never;
   };
   '/v1/sessions/{sid}/bot-offers/{offer_id}': {
@@ -1981,11 +1510,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Resolve Bot Offer
-     * @description 持久化更新对话流中某条 Bot 创建提议卡片的状态（`created` / `dismissed` / `pending`）。
-     */
-    post: operations['resolve_bot_offer_v1_sessions__sid__bot_offers__offer_id__post'];
+    post: operations['SessionService_ResolveBotOffer'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1999,11 +1524,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Session Branches
-     * @description 按 `forked_at_node_id` 聚合返回同源分支摘要列表，支撑 `< 1 / 2 >` 分支胶囊。
-     */
-    get: operations['list_session_branches_v1_sessions__sid__branches_get'];
+    get: operations['SessionService_ListSessionBranches'];
     put?: never;
     post?: never;
     delete?: never;
@@ -2021,11 +1542,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Cancel Session
-     * @description 取消会话当前活跃运行（`stop` 等价入口）。
-     */
-    post: operations['cancel_session_v1_sessions__sid__cancel_post'];
+    post: operations['SessionService_CancelSession'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2041,11 +1558,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Compact Session
-     * @description 显式手动压缩会话上下文并返回压缩前后精确整型 Token 统计。
-     */
-    post: operations['compact_session_v1_sessions__sid__compact_post'];
+    post: operations['SessionService_CompactSession'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2061,11 +1574,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Fork Session
-     * @description 从指定记录分叉创建新会话。
-     */
-    post: operations['fork_session_v1_sessions__sid__fork_post'];
+    post: operations['SessionService_ForkSession'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2081,11 +1590,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Handover Session
-     * @description 将会话移交至另一 Bot 或 Harness。
-     */
-    post: operations['handover_session_v1_sessions__sid__handover_post'];
+    post: operations['SessionService_HandoverSession'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2101,11 +1606,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Send Message
-     * @description 向会话提交用户消息并触发异步运行或排队。
-     */
-    post: operations['send_message_v1_sessions__sid__messages_post'];
+    post: operations['SessionService_SendSessionMessage'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2121,11 +1622,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Promote Session
-     * @description 将临时或侧栏会话晋升为正式会话。
-     */
-    post: operations['promote_session_v1_sessions__sid__promote_post'];
+    post: operations['SessionService_PromoteSession'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2139,11 +1636,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Queue
-     * @description 列举会话待执行消息队列。
-     */
-    get: operations['list_queue_v1_sessions__sid__queue_get'];
+    get: operations['SessionService_ListSessionQueue'];
     put?: never;
     post?: never;
     delete?: never;
@@ -2162,18 +1655,10 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
-    /**
-     * Delete Queue Item
-     * @description 取消并删除单条排队消息。
-     */
-    delete: operations['delete_queue_item_v1_sessions__sid__queue__qid__delete'];
+    delete: operations['SessionService_DeleteSessionQueueItem'];
     options?: never;
     head?: never;
-    /**
-     * Patch Queue Item
-     * @description 更新排队消息内容或投递模式。
-     */
-    patch: operations['patch_queue_item_v1_sessions__sid__queue__qid__patch'];
+    patch: operations['SessionService_PatchSessionQueueItem'];
     trace?: never;
   };
   '/v1/sessions/{sid}/queue/{qid}/promote': {
@@ -2185,11 +1670,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Promote Queue Item
-     * @description 将指定排队消息置顶或立即插队执行。
-     */
-    post: operations['promote_queue_item_v1_sessions__sid__queue__qid__promote_post'];
+    post: operations['SessionService_PromoteSessionQueueItem'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2203,11 +1684,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Records
-     * @description 分页读取会话记录（支持活动分支与全量分支视图）。
-     */
-    get: operations['list_records_v1_sessions__sid__records_get'];
+    get: operations['SessionService_ListSessionRecords'];
     put?: never;
     post?: never;
     delete?: never;
@@ -2225,11 +1702,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Restore Session
-     * @description 将对话或工作区文件恢复至指定检查点。
-     */
-    post: operations['restore_session_v1_sessions__sid__restore_post'];
+    post: operations['SessionService_RestoreSession'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2245,11 +1718,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Resume Session
-     * @description 恢复中断或等待中的会话运行。
-     */
-    post: operations['resume_session_v1_sessions__sid__resume_post'];
+    post: operations['SessionService_ResumeSession'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2265,11 +1734,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Rewind Session
-     * @description 将对话历史回退至指定轮次。
-     */
-    post: operations['rewind_session_v1_sessions__sid__rewind_post'];
+    post: operations['SessionService_RewindSession'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2285,11 +1750,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Merge Side Chat
-     * @description 将侧栏对话摘要合并回主会话上下文。
-     */
-    post: operations['merge_side_chat_v1_sessions__sid__side_chats__side_id__merge_post'];
+    post: operations['SessionService_MergeSideChat'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2305,11 +1766,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Stop Session
-     * @description 停止会话当前活跃运行。
-     */
-    post: operations['stop_session_v1_sessions__sid__stop_post'];
+    post: operations['SessionService_StopSession'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2323,11 +1780,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Stream Session
-     * @description 订阅单会话实时事件 SSE 流（支持 `Last-Event-ID` 断点续传）。
-     */
-    get: operations['stream_session_v1_sessions__sid__stream_get'];
+    get: operations['SessionService_StreamSession'];
     put?: never;
     post?: never;
     delete?: never;
@@ -2343,11 +1796,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Session Visual Image
-     * @description 安全读取视觉卡引用的单张本地图片（`O_NOFOLLOW` 防逃逸、魔法字节嗅探真实 MIME、单图 <= 8 MiB）。
-     */
-    get: operations['get_session_visual_image_v1_sessions__sid__visuals_image_get'];
+    get: operations['SessionService_GetSessionVisualImage'];
     put?: never;
     post?: never;
     delete?: never;
@@ -2363,11 +1812,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Session Visual
-     * @description 安全读取会话隔离目录内的 `::ello-visual` HTML 视觉卡（<= 512 KiB，防 symlink/TOCTOU）。
-     */
-    get: operations['get_session_visual_v1_sessions__sid__visuals__filename__get'];
+    get: operations['SessionService_GetSessionVisual'];
     put?: never;
     post?: never;
     delete?: never;
@@ -2383,21 +1828,13 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Settings
-     * @description 读取全局控制面偏好设置与当前乐观锁版本号。
-     */
-    get: operations['get_settings_v1_settings_get'];
+    get: operations['AuthControlPlaneService_GetSettings'];
     put?: never;
     post?: never;
     delete?: never;
     options?: never;
     head?: never;
-    /**
-     * Patch Settings
-     * @description 按乐观锁 `expected_revision` 原子更新全局控制面偏好设置。
-     */
-    patch: operations['patch_settings_v1_settings_patch'];
+    patch: operations['AuthControlPlaneService_PatchSettings'];
     trace?: never;
   };
   '/v1/skills': {
@@ -2407,11 +1844,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Skills
-     * @description 动态扫描 Project / Personal / Bot / Plugin 技能目录并返回完整多行描述与 `/skill:` 镜像。
-     */
-    get: operations['list_skills_v1_skills_get'];
+    get: operations['HarnessService_ListSkills'];
     put?: never;
     post?: never;
     delete?: never;
@@ -2427,11 +1860,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Swarm Messages
-     * @description 只读分页查询指定 Swarm 下的 Bot Mailbox 消息流水（内容已脱敏）。
-     */
-    get: operations['list_swarm_messages_v1_swarms__swarm_id__messages_get'];
+    get: operations['OrchestrateService_ListSwarmMessages'];
     put?: never;
     post?: never;
     delete?: never;
@@ -2447,11 +1876,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Swarm Tasks
-     * @description 只读分页查询指定 Swarm 下的全部任务（内容已脱敏）。
-     */
-    get: operations['list_swarm_tasks_v1_swarms__swarm_id__tasks_get'];
+    get: operations['OrchestrateService_ListSwarmTasks'];
     put?: never;
     post?: never;
     delete?: never;
@@ -2470,11 +1895,7 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
-    /**
-     * Delete Terminal
-     * @description 按进程组优雅终止（SIGHUP -> SIGTERM -> SIGKILL）并销毁指定 PTY 终端。
-     */
-    delete: operations['delete_terminal_v1_terminals__tid__delete'];
+    delete: operations['WorkspaceRuntimeService_DeleteTerminal'];
     options?: never;
     head?: never;
     patch?: never;
@@ -2489,11 +1910,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Resize Terminal
-     * @description 通过 TIOCSWINSZ 实时调整指定 PTY 终端的行列尺寸。
-     */
-    post: operations['resize_terminal_v1_terminals__tid__resize_post'];
+    post: operations['WorkspaceRuntimeService_ResizeTerminal'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2509,11 +1926,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Signal Terminal
-     * @description 向指定 PTY 终端投递 POSIX 信号（如 SIGINT / SIGTERM）。
-     */
-    post: operations['signal_terminal_v1_terminals__tid__signal_post'];
+    post: operations['WorkspaceRuntimeService_SignalTerminal'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2527,11 +1940,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Usage
-     * @description 按时间窗口、Bot 与 Harness 过滤并聚合全局费用、缓存节省、Token、日趋势与热力图。
-     */
-    get: operations['get_usage_v1_usage_get'];
+    get: operations['SessionService_GetUsage'];
     put?: never;
     post?: never;
     delete?: never;
@@ -2549,11 +1958,8 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Ack Workbench Command
-     * @description 确认前端已处理指定 `command_id` 的 `workbench.command` SSE 指令。
-     */
-    post: operations['ack_workbench_command_v1_workbench_ack_post'];
+    /** @description --- Workbench Command Ack (HTTP-159) --- */
+    post: operations['WorkspaceRuntimeService_AckWorkbenchCommand'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2567,17 +1973,9 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Workflows
-     * @description 游标分页列举工作流定义。
-     */
-    get: operations['list_workflows_v1_workflows_get'];
+    get: operations['OrchestrateService_ListWorkflows'];
     put?: never;
-    /**
-     * Create Workflow
-     * @description 创建工作流（强制校验调度表达式、precheck 语法与 CLI 防封号红线）。
-     */
-    post: operations['create_workflow_v1_workflows_post'];
+    post: operations['OrchestrateService_CreateWorkflow'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2593,11 +1991,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Trigger Event Workflows
-     * @description 按事件名匹配全部已启用 `event` 类型工作流并异步触发（202 Accepted）。
-     */
-    post: operations['trigger_event_workflows_v1_workflows_events__event_name__post'];
+    post: operations['OrchestrateService_TriggerEventWorkflows'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2611,25 +2005,13 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Workflow
-     * @description 查询单个工作流定义详情。
-     */
-    get: operations['get_workflow_v1_workflows__wf_id__get'];
+    get: operations['OrchestrateService_GetWorkflow'];
     put?: never;
     post?: never;
-    /**
-     * Delete Workflow
-     * @description 删除工作流定义。
-     */
-    delete: operations['delete_workflow_v1_workflows__wf_id__delete'];
+    delete: operations['OrchestrateService_DeleteWorkflow'];
     options?: never;
     head?: never;
-    /**
-     * Update Workflow
-     * @description 按乐观锁 `expected_revision` 更新工作流配置（409 冲突保护）。
-     */
-    patch: operations['update_workflow_v1_workflows__wf_id__patch'];
+    patch: operations['OrchestrateService_UpdateWorkflow'];
     trace?: never;
   };
   '/v1/workflows/{wf_id}/run': {
@@ -2641,11 +2023,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Run Workflow
-     * @description 手动异步触发工作流：立即落盘 `queued` 并返回 `202 Accepted`（支持 `Idempotency-Key`）。
-     */
-    post: operations['run_workflow_v1_workflows__wf_id__run_post'];
+    post: operations['OrchestrateService_RunWorkflow'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2659,11 +2037,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Workflow Runs
-     * @description 游标分页查询指定工作流的执行与投递历史。
-     */
-    get: operations['list_workflow_runs_v1_workflows__wf_id__runs_get'];
+    get: operations['OrchestrateService_ListWorkflowRuns'];
     put?: never;
     post?: never;
     delete?: never;
@@ -2679,25 +2053,14 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Worktree
-     * @description 获取单个 Worktree 详情。
-     */
-    get: operations['get_worktree_v1_worktrees__wid__get'];
+    /** @description --- Worktrees & Git Operations (21 routes) --- */
+    get: operations['WorkspaceGitService_GetWorktree'];
     put?: never;
     post?: never;
-    /**
-     * Delete Worktree
-     * @description 删除非主 Git Worktree；存在未提交改动时返回 409 `WORKTREE_DIRTY`（除非 `force=true`）。
-     */
-    delete: operations['delete_worktree_v1_worktrees__wid__delete'];
+    delete: operations['WorkspaceGitService_DeleteWorktree'];
     options?: never;
     head?: never;
-    /**
-     * Patch Worktree
-     * @description 按乐观锁 `expected_revision` 更新 Worktree 元数据（display_name/emoji/pr_url/notes/kanban_status）。
-     */
-    patch: operations['patch_worktree_v1_worktrees__wid__patch'];
+    patch: operations['WorkspaceGitService_PatchWorktree'];
     trace?: never;
   };
   '/v1/worktrees/{wid}/git/checkpoints': {
@@ -2709,11 +2072,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Git Create Checkpoint
-     * @description 基于 `git stash create` 创建非侵入轻量轮次快照（不污染分支历史）。
-     */
-    post: operations['git_create_checkpoint_v1_worktrees__wid__git_checkpoints_post'];
+    post: operations['WorkspaceGitService_GitCreateCheckpoint'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2729,11 +2088,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Git Commit
-     * @description 提交暂存改动（默认自动剥离 AI `Co-Authored-By:` 署名行）。
-     */
-    post: operations['git_commit_v1_worktrees__wid__git_commit_post'];
+    post: operations['WorkspaceGitService_GitCommit'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2749,11 +2104,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Git Draft Commit Message
-     * @description 基于 <= 64KB 暂存 Diff 生成 Conventional Commit 草稿（仅出草稿，不自动提交，强制剥离 AI 署名行）。
-     */
-    post: operations['git_draft_commit_message_v1_worktrees__wid__git_commit_message_post'];
+    post: operations['WorkspaceGitService_GitDraftCommitMessage'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2767,11 +2118,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Git Diff
-     * @description 返回 5 维作用域结构化 Diff（`branch | uncommitted | latest_turn | turn:{id} | commit:{sha}`）。
-     */
-    get: operations['get_git_diff_v1_worktrees__wid__git_diff_get'];
+    get: operations['WorkspaceGitService_GetGitDiff'];
     put?: never;
     post?: never;
     delete?: never;
@@ -2789,11 +2136,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Git Discard Files
-     * @description 校验无活跃 Run 并强制创建备份 Checkpoint 后丢弃指定或全部文件改动。
-     */
-    post: operations['git_discard_files_v1_worktrees__wid__git_discard_post'];
+    post: operations['WorkspaceGitService_GitDiscardFiles'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2809,11 +2152,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Git Discard Hunk
-     * @description 校验无活跃 Run 并强制创建备份 Checkpoint 后丢弃单个 Hunk。
-     */
-    post: operations['git_discard_hunk_v1_worktrees__wid__git_hunks_discard_post'];
+    post: operations['WorkspaceGitService_GitDiscardHunk'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2829,11 +2168,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Git Stage Hunk
-     * @description 校验补丁路径、软链与新鲜度后暂存单个 Hunk。
-     */
-    post: operations['git_stage_hunk_v1_worktrees__wid__git_hunks_stage_post'];
+    post: operations['WorkspaceGitService_GitStageHunk'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2849,11 +2184,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Git Unstage Hunk
-     * @description 校验补丁路径、软链与新鲜度后取消暂存单个 Hunk。
-     */
-    post: operations['git_unstage_hunk_v1_worktrees__wid__git_hunks_unstage_post'];
+    post: operations['WorkspaceGitService_GitUnstageHunk'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2869,11 +2200,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Git Merge
-     * @description 合并或 Squash 目标分支（默认自动剥离 AI `Co-Authored-By:` 署名行）。
-     */
-    post: operations['git_merge_v1_worktrees__wid__git_merge_post'];
+    post: operations['WorkspaceGitService_GitMerge'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2889,11 +2216,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Git Push
-     * @description 显式触发 `git push`。
-     */
-    post: operations['git_push_v1_worktrees__wid__git_push_post'];
+    post: operations['WorkspaceGitService_GitPush'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2909,11 +2232,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Git Restore Checkpoint
-     * @description 将工作区恢复至指定 Checkpoint（支持 D4 `revert_files=true` 并自动留存回滚前备份）。
-     */
-    post: operations['git_restore_checkpoint_v1_worktrees__wid__git_restore_post'];
+    post: operations['WorkspaceGitService_GitRestoreCheckpoint'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2929,11 +2248,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Git Stage
-     * @description 暂存指定文件或全部改动。
-     */
-    post: operations['git_stage_v1_worktrees__wid__git_stage_post'];
+    post: operations['WorkspaceGitService_GitStage'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2947,11 +2262,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Git Status
-     * @description 返回 `git status --porcelain=v2 --branch` 结构化工作区状态。
-     */
-    get: operations['get_git_status_v1_worktrees__wid__git_status_get'];
+    get: operations['WorkspaceGitService_GetGitStatus'];
     put?: never;
     post?: never;
     delete?: never;
@@ -2969,11 +2280,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Git Unstage
-     * @description 取消暂存指定文件或全部改动。
-     */
-    post: operations['git_unstage_v1_worktrees__wid__git_unstage_post'];
+    post: operations['WorkspaceGitService_GitUnstage'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2989,11 +2296,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Handover Worktree
-     * @description 零中断将 Worktree 及其活跃会话移交目标 Bot。
-     */
-    post: operations['handover_worktree_v1_worktrees__wid__handover_post'];
+    post: operations['WorkspaceGitService_HandoverWorktree'];
     delete?: never;
     options?: never;
     head?: never;
@@ -3007,11 +2310,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Worktree Ports
-     * @description 返回指定 Worktree PTY 及后代进程树当前监听的活跃 TCP 端口列表。
-     */
-    get: operations['list_worktree_ports_v1_worktrees__wid__ports_get'];
+    get: operations['WorkspaceRuntimeService_ListWorktreePorts'];
     put?: never;
     post?: never;
     delete?: never;
@@ -3027,11 +2326,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Worktree Prs
-     * @description 查询关联 PR 与 CI Checks 状态（60s TTL 缓存 + 优雅降级，永不 500）。
-     */
-    get: operations['list_worktree_prs_v1_worktrees__wid__prs_get'];
+    get: operations['WorkspaceGitService_ListWorktreePRs'];
     put?: never;
     post?: never;
     delete?: never;
@@ -3049,11 +2344,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Sleep Worktree
-     * @description 休眠指定 Worktree（触发资源回收钩子并保留磁盘目录）。
-     */
-    post: operations['sleep_worktree_v1_worktrees__wid__sleep_post'];
+    post: operations['WorkspaceGitService_SleepWorktree'];
     delete?: never;
     options?: never;
     head?: never;
@@ -3067,17 +2358,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Terminals
-     * @description 列举指定 Worktree 下活跃 PTY 终端及前台子进程元数据。
-     */
-    get: operations['list_terminals_v1_worktrees__wid__terminals_get'];
+    /** @description --- Terminals & Listening Ports (HTTP-155..157, 186, 189, 190) --- */
+    get: operations['WorkspaceRuntimeService_ListTerminals'];
     put?: never;
-    /**
-     * Create Terminal
-     * @description 在指定 Worktree 下创建真实 POSIX PTY 终端。
-     */
-    post: operations['create_terminal_v1_worktrees__wid__terminals_post'];
+    post: operations['WorkspaceRuntimeService_CreateTerminal'];
     delete?: never;
     options?: never;
     head?: never;
@@ -3093,11 +2377,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Wake Worktree
-     * @description 唤醒指定 Worktree。
-     */
-    post: operations['wake_worktree_v1_worktrees__wid__wake_post'];
+    post: operations['WorkspaceGitService_WakeWorktree'];
     delete?: never;
     options?: never;
     head?: never;
@@ -3113,11 +2393,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Create Worktree Dir
-     * @description 在 Worktree 内安全新建目录（硬阻断 `.git`/`.hg`/`.svn`/`.jj` 与越界路径）。
-     */
-    post: operations['create_worktree_dir_v1_worktrees__worktree_id__dirs_post'];
+    post: operations['WorkspaceRuntimeService_CreateWorktreeDir'];
     delete?: never;
     options?: never;
     head?: never;
@@ -3133,16 +2409,8 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Create Worktree File
-     * @description 在 Worktree 内安全新建文件（硬阻断 `.git`/`.hg`/`.svn`/`.jj` 与越界路径）。
-     */
-    post: operations['create_worktree_file_v1_worktrees__worktree_id__files_post'];
-    /**
-     * Delete Worktree Path
-     * @description 安全删除文件、软链或目录（禁删根目录、软链只 unlink 自身、文件强验 ETag、非空目录需 `recursive=true`）。
-     */
-    delete: operations['delete_worktree_path_v1_worktrees__worktree_id__files_delete'];
+    post: operations['WorkspaceRuntimeService_CreateWorktreeFile'];
+    delete: operations['WorkspaceRuntimeService_DeleteWorktreePath'];
     options?: never;
     head?: never;
     patch?: never;
@@ -3155,16 +2423,8 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Read Worktree File
-     * @description 读取单文件内容、强 ETag、语言标识与二进制标记（超 2MB 默认返回 413）。
-     */
-    get: operations['read_worktree_file_v1_worktrees__worktree_id__files_content_get'];
-    /**
-     * Write Worktree File
-     * @description 校验 `expected_etag` 并原子写入单文件（冲突返回 409 `ETAG_CONFLICT`）。
-     */
-    put: operations['write_worktree_file_v1_worktrees__worktree_id__files_content_put'];
+    get: operations['WorkspaceRuntimeService_ReadWorktreeFile'];
+    put: operations['WorkspaceRuntimeService_WriteWorktreeFile'];
     post?: never;
     delete?: never;
     options?: never;
@@ -3181,11 +2441,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Rename Worktree Path
-     * @description 双向边界与 VCS 校验后重命名或移动 Worktree 内文件/目录。
-     */
-    post: operations['rename_worktree_path_v1_worktrees__worktree_id__files_rename_post'];
+    post: operations['WorkspaceRuntimeService_RenameWorktreePath'];
     delete?: never;
     options?: never;
     head?: never;
@@ -3199,11 +2455,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Search Worktree
-     * @description 在指定 Worktree 内执行 `names` 或 `contents` 检索（支持 `rg` 与纯 Python 扫描）。
-     */
-    get: operations['search_worktree_v1_worktrees__worktree_id__search_get'];
+    get: operations['WorkspaceRuntimeService_SearchWorktree'];
     put?: never;
     post?: never;
     delete?: never;
@@ -3219,11 +2471,8 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Worktree Tree
-     * @description 懒加载指定 Worktree 的目录树（尊重 `.gitignore` 与真实路径边界）。
-     */
-    get: operations['get_worktree_tree_v1_worktrees__worktree_id__tree_get'];
+    /** @description --- Worktree Files, Tree & Search (HTTP-192..199) --- */
+    get: operations['WorkspaceRuntimeService_GetWorktreeTree'];
     put?: never;
     post?: never;
     delete?: never;
@@ -3236,143 +2485,87 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
   schemas: {
-    /**
-     * ActiveRunSummary
-     * @description 会话当前活跃 Run 摘要。
-     */
+    /** @description ActiveRunSummary describes a currently running run on a session. */
     ActiveRunSummary: {
-      /** Id */
-      id: string;
-      /** Started At */
+      run_id: string;
       started_at?: string | null;
       status: components['schemas']['RunStatus'];
     };
-    /**
-     * AdapterProbeResult
-     * @description 连接器连通性与凭据自检结构化结果。
-     */
-    AdapterProbeResult: {
-      /**
-       * Capabilities
-       * @default []
-       */
-      capabilities: string[];
-      /** Detail */
-      detail?: string | null;
-      /** Error */
-      error?: string | null;
-      /** Kind */
-      kind: string;
-      /**
-       * Latency Ms
-       * @default 0
-       */
-      latency_ms: number;
-      /** Ok */
-      ok: boolean;
+    /** @description ActiveRunSummaryView summarizes a session's currently active run. */
+    ActiveRunSummaryView: {
+      id: string;
+      started_at?: string | null;
+      status: components['schemas']['RunStatus'];
     };
-    /**
-     * AgyAuthCancelRequest
-     * @description `POST /v1/harnesses/agy/auth/cancel` 请求体。
-     */
+    /** @description AddWorkItemCommentRequest appends a comment to a work item. */
+    AddWorkItemCommentRequest: {
+      attachments?: string[];
+      author_bot_id?: string | null;
+      author_kind?: components['schemas']['WorkItemCommentAuthorKind'];
+      body?: string;
+    };
+    /** @description AddWorkItemDependencyRequest adds a directed dependency edge. */
+    AddWorkItemDependencyRequest: {
+      depends_on_item_id?: string;
+    };
+    /** @description AddWorkItemLinkRequest binds an external resource, session, or inbox card to a work item. */
+    AddWorkItemLinkRequest: {
+      inbox_item_id?: string | null;
+      label?: string;
+      link_kind?: components['schemas']['WorkItemLinkKind'];
+      target_ref?: string;
+    };
+    /** @description AgyAuthCancelRequest cancels an active Antigravity login flow. */
     AgyAuthCancelRequest: {
-      /** Flow Id */
-      flow_id: string;
+      flow_id?: string;
     };
-    /**
-     * AgyAuthCompleteRequest
-     * @description `POST /v1/harnesses/agy/auth/complete` 请求体。
-     */
+    /** @description AgyAuthCompleteRequest submits a Google OAuth callback URL or authorization code. */
     AgyAuthCompleteRequest: {
-      /** Code Or Url */
-      code_or_url: string;
-      /** Flow Id */
-      flow_id: string;
+      code_or_url?: string;
+      flow_id?: string;
     };
-    /**
-     * AgyAuthFlowStatus
-     * @description 客户端内 `agy acp --login` 登录流实时状态快照。
-     */
-    AgyAuthFlowStatus: {
-      /** Error */
+    /** @description AgyAuthFlowStatusView reports the secret-free state of an agy acp --login flow. */
+    AgyAuthFlowStatusView: {
       error?: string | null;
-      /** Expires At */
       expires_at?: string | null;
-      /** Flow Id */
       flow_id: string;
-      /** @default sign_in */
       intent: components['schemas']['AgySignInIntent'];
-      /**
-       * Opens Host Browser
-       * @default false
-       */
       opens_host_browser: boolean;
       phase: components['schemas']['AgySignInPhase'];
-      /** Url */
       url?: string | null;
     };
-    /**
-     * AgyAuthLoginRequest
-     * @description `POST /v1/harnesses/agy/auth/login` 请求体。
-     */
+    /** @description AgyAuthLoginRequest starts an Antigravity Google OAuth login flow. */
     AgyAuthLoginRequest: {
-      /** @default sign_in */
-      intent: components['schemas']['AgySignInIntent'];
+      intent?: components['schemas']['AgySignInIntent'] | null;
     };
-    /**
-     * AgyAuthStatusResponse
-     * @description `GET /v1/harnesses/agy/auth/status` 响应模型。
-     */
+    /** @description AgyAuthStatusResponse reports Antigravity authentication status and active flow. */
     AgyAuthStatusResponse: {
-      /**
-       * Auth Mode
-       * @default unknown
-       */
       auth_mode: string;
-      /** Authenticated */
       authenticated?: boolean | null;
-      flow?: components['schemas']['AgyAuthFlowStatus'] | null;
+      flow?: components['schemas']['AgyAuthFlowStatusView'] | null;
     };
-    /**
-     * AgyQuotaBucket
-     * @description 单个 Antigravity 模型池的剩余额度与重置窗口。
-     */
-    AgyQuotaBucket: {
-      /** Group */
+    /** @description AgyQuotaBucketView describes one Antigravity model-pool quota bucket. */
+    AgyQuotaBucketView: {
       group: string;
-      /** Id */
       id: string;
-      /** Label */
       label: string;
-      /** Remaining Fraction */
+      /** Format: double */
       remaining_fraction: number;
-      /** Resets At */
       resets_at?: string | null;
-      /** Used Percent */
+      /** Format: int32 */
       used_percent: number;
       window: components['schemas']['AgyQuotaWindow'];
-      /** Window Minutes */
+      /** Format: int32 */
       window_minutes: number;
     };
-    /**
-     * AgyQuotaSnapshot
-     * @description Antigravity 全局额度快照（供 `/v1/harnesses/agy/quota` 与 `GET /v1/usage` 共用）。
-     */
-    AgyQuotaSnapshot: {
-      /** Buckets */
-      buckets?: components['schemas']['AgyQuotaBucket'][];
-      /** Error Message */
+    /** @description AgyQuotaSnapshotView reports Antigravity quota status and per-bucket utilization. */
+    AgyQuotaSnapshotView: {
+      buckets: components['schemas']['AgyQuotaBucketView'][];
       error_message?: string | null;
-      /** Fetched At */
       fetched_at?: string | null;
-      /** Most Constrained Percent */
+      /** Format: int32 */
       most_constrained_percent?: number | null;
-      /**
-       * Stale
-       * @default false
-       */
       stale: boolean;
-      /** @default unavailable */
       status: components['schemas']['AgyQuotaStatus'];
     };
     /** @enum {string} */
@@ -3396,874 +2589,432 @@ export interface components {
       | 'failed'
       | 'cancelled'
       | 'expired';
-    /**
-     * AnnotationAnchor
-     * @description 统一的批注定位锚点子结构（对应 `page_annotations.payload_json["anchor"]`）。
-     */
-    AnnotationAnchor: {
-      /** Kind */
+    /** @description AnnotationAnchorView is the canonical ello:// anchor attached to a code comment. */
+    AnnotationAnchorView: {
       kind: string;
-      /** Quote */
       quote?: string | null;
-      rect?: components['schemas']['AnnotationRect'] | null;
-      /** Selector */
+      rect?: components['schemas']['AnnotationRectView'] | null;
       selector?: string | null;
-      /** Uri */
       uri: string;
     };
-    /**
-     * AnnotationRect
-     * @description 页面或文档批注的矩形边界坐标。
-     */
-    AnnotationRect: {
-      /** Height */
+    /** @description AnnotationRectView holds optional normalized bounding coordinates for anchors. */
+    AnnotationRectView: {
+      /** Format: double */
       height: number;
-      /** Width */
+      /** Format: double */
       width: number;
-      /** X */
+      /** Format: double */
       x: number;
-      /** Y */
+      /** Format: double */
       y: number;
     };
-    /**
-     * AppSettingsPatchRequest
-     * @description `PATCH /v1/settings` 严格更新请求体（禁止未声明字段，支持乐观锁 `expected_revision`）。
-     */
+    /** @description AppSettingsPatchRequest atomically updates global preferences using expected_revision. */
     AppSettingsPatchRequest: {
-      /** Continue Threads After Restart */
       continue_threads_after_restart?: boolean | null;
       default_delivery_mode?:
         components['schemas']['DefaultDeliveryMode'] | null;
       default_permission_mode?:
         components['schemas']['SessionPermissionMode'] | null;
-      /** Expected Revision */
-      expected_revision: number;
-      /** Fallback Model */
+      /** Format: int32 */
+      expected_revision?: number;
       fallback_model?: string | null;
-      /** Ghost Suggestions Enabled */
       ghost_suggestions_enabled?: boolean | null;
-      /** Keep Awake */
       keep_awake?: boolean | null;
-      /** Max Background Runs */
+      /** Format: int32 */
       max_background_runs?: number | null;
-      /** Max Global Runs */
+      /** Format: int32 */
       max_global_runs?: number | null;
-      /** Max Runs Per Bot */
+      /** Format: int32 */
       max_runs_per_bot?: number | null;
       noise_reduction_mode?: components['schemas']['NoiseReductionMode'] | null;
-      /** Quit Hold */
       quit_hold?: boolean | null;
-      /** Strip Agent Coauthors */
       strip_agent_coauthors?: boolean | null;
-      /** Suppress Notifications While Focused */
       suppress_notifications_while_focused?: boolean | null;
     };
-    /**
-     * AppSettingsView
-     * @description 全局控制面偏好设置只读视图（含乐观锁版本号 `revision`）。
-     */
+    /** @description AppSettingsView represents global control-plane settings and optimistic revision. */
     AppSettingsView: {
-      /**
-       * Continue Threads After Restart
-       * @default false
-       */
       continue_threads_after_restart: boolean;
-      /** @default steer */
       default_delivery_mode: components['schemas']['DefaultDeliveryMode'];
-      /** @default accept_edits */
       default_permission_mode: components['schemas']['SessionPermissionMode'];
-      /** Fallback Model */
       fallback_model?: string | null;
-      /**
-       * Ghost Suggestions Enabled
-       * @default true
-       */
       ghost_suggestions_enabled: boolean;
-      /**
-       * Keep Awake
-       * @default false
-       */
       keep_awake: boolean;
-      /**
-       * Max Background Runs
-       * @default 2
-       */
+      /** Format: int32 */
       max_background_runs: number;
-      /**
-       * Max Global Runs
-       * @default 6
-       */
+      /** Format: int32 */
       max_global_runs: number;
-      /**
-       * Max Runs Per Bot
-       * @default 3
-       */
+      /** Format: int32 */
       max_runs_per_bot: number;
-      /** @default balanced */
       noise_reduction_mode: components['schemas']['NoiseReductionMode'];
-      /**
-       * Quit Hold
-       * @default false
-       */
       quit_hold: boolean;
-      /**
-       * Revision
-       * @default 1
-       */
+      /** Format: int32 */
       revision: number;
-      /**
-       * Strip Agent Coauthors
-       * @default true
-       */
       strip_agent_coauthors: boolean;
-      /**
-       * Suppress Notifications While Focused
-       * @default true
-       */
       suppress_notifications_while_focused: boolean;
-      /** Updated At */
       updated_at?: string | null;
     };
     /** @enum {string} */
     AuthMode:
       'personal_subscription' | 'api_key' | 'enterprise_adc' | 'unknown';
-    /**
-     * BatchSendCodeCommentsInput
-     * @description 原子批量标记批注为 `sent` 的输入载荷。
-     */
-    BatchSendCodeCommentsInput: {
-      /** Comment Ids */
-      comment_ids: string[];
-      /** Session Id */
+    /** @description AutomationEmptyResponse represents an empty HTTP 204 No Content response. */
+    AutomationEmptyResponse: Record<string, never>;
+    /** @description BatchSendCodeCommentsRequest transitions open code comments to sent atomically. */
+    BatchSendCodeCommentsRequest: {
+      comment_ids?: string[];
       session_id?: string | null;
     };
-    /**
-     * BatchSendCodeCommentsResponse
-     * @description `POST /v1/code-comments/batch-send` 原子批量发送响应结构。
-     */
+    /** @description BatchSendCodeCommentsResponse summarizes the atomic batch-send transition. */
     BatchSendCodeCommentsResponse: {
-      /** Items */
-      items: components['schemas']['CodeComment'][];
-      /** Sent Ids */
+      items: components['schemas']['CodeCommentView'][];
       sent_ids: string[];
-      /** Skipped Ids */
       skipped_ids: string[];
-      /** Updated Count */
+      /** Format: int32 */
       updated_count: number;
     };
-    /**
-     * BootstrapBotSummary
-     * @description 首屏轻量 Bot 摘要（不含记忆正文或 `SOUL.md` 全文）。
-     */
+    /** @description BootstrapBotSummary is a lightweight Bot summary returned by GET /v1/bootstrap. */
     BootstrapBotSummary: {
-      /** Active Run Count */
+      /** Format: int32 */
       active_run_count: number;
-      /** Color */
       color: string;
-      /** Default Harness Id */
       default_harness_id: string;
-      /** Default Model */
       default_model: string;
-      /** Enabled */
       enabled: boolean;
-      /** Folder Id */
       folder_id?: string | null;
-      /**
-       * Folder Position
-       * @default 0
-       */
+      /** Format: int32 */
       folder_position: number;
-      /** Icon */
       icon: string;
-      /** Id */
       id: string;
-      /** Muted */
       muted: boolean;
-      /** Name */
       name: string;
-      /** Paused */
       paused: boolean;
-      /** Pending Inbox Count */
+      /** Format: int32 */
       pending_inbox_count: number;
-      /** Revision */
+      /** Format: int32 */
       revision: number;
-      /** Role */
       role: string;
-      /** Unread Session Count */
+      /** Format: int32 */
       unread_session_count: number;
     };
-    /**
-     * BootstrapHarnessSummary
-     * @description 首屏轻量 Harness 摘要（读取注册表缓存，不阻塞启动子进程）。
-     */
+    /** @description BootstrapHarnessSummary reports cached harness availability and model count. */
     BootstrapHarnessSummary: {
-      /** Cli Version */
       cli_version?: string | null;
       harness_id: components['schemas']['HarnessId'];
-      /** Healthy */
       healthy: boolean;
-      /** Installed */
       installed: boolean;
-      /**
-       * Model Count
-       * @default 0
-       */
+      /** Format: int32 */
       model_count: number;
-      /**
-       * Upgrade Available
-       * @default false
-       */
       upgrade_available: boolean;
     };
-    /**
-     * BootstrapObservabilitySummary
-     * @description 首屏脱敏可观测性摘要（Langfuse 启用态、脱敏端点、深链模板与导出计数）。
-     */
+    /** @description BootstrapObservabilitySummary carries redacted tracing/Langfuse status. */
     BootstrapObservabilitySummary: {
       content_policy: components['schemas']['ContentPolicy'];
-      /** Enabled */
       enabled: boolean;
-      /**
-       * Exported Spans
-       * @default 0
-       */
+      /** Format: int32 */
       exported_spans: number;
-      /**
-       * Exporter
-       * @enum {string}
-       */
-      exporter: 'none' | 'file' | 'langfuse';
-      /**
-       * Failed Exports
-       * @default 0
-       */
+      exporter: string;
+      /** Format: int32 */
       failed_exports: number;
-      /** Langfuse Base Url */
       langfuse_base_url?: string | null;
-      /** Langfuse Configured */
       langfuse_configured: boolean;
-      /** Trace Url Template */
       trace_url_template?: string | null;
     };
-    /**
-     * BootstrapProjectSummary
-     * @description 首屏轻量 Project 摘要（附带其 Worktree 轻量摘要）。
-     */
+    /** @description BootstrapProjectSummary is a lightweight Project summary with its worktrees. */
     BootstrapProjectSummary: {
-      /** Default Bot Id */
       default_bot_id?: string | null;
-      /** Default Branch */
       default_branch: string;
-      /** Id */
       id: string;
-      /** Is Git Repo */
       is_git_repo: boolean;
-      /** Name */
       name: string;
-      /** Revision */
+      /** Format: int32 */
       revision: number;
-      /** Root Path */
       root_path: string;
-      /**
-       * Worktrees
-       * @default []
-       */
       worktrees: components['schemas']['BootstrapWorktreeSummary'][];
     };
-    /**
-     * BootstrapResponse
-     * @description `GET /v1/bootstrap` 超轻量首屏引导响应（严禁夹带源码/Diff/PR/全量消息记录）。
-     */
+    /** @description BootstrapResponse is returned by GET /v1/bootstrap. */
     BootstrapResponse: {
-      /**
-       * Api Schema Version
-       * @default 2
-       * @constant
-       */
-      api_schema_version: 2;
-      /**
-       * Bot Folders
-       * @default []
-       */
+      /** Format: int32 */
+      api_schema_version: number;
       bot_folders: components['schemas']['BotFolderView'][];
-      /**
-       * Bots
-       * @default []
-       */
       bots: components['schemas']['BootstrapBotSummary'][];
-      /**
-       * Harnesses
-       * @default []
-       */
       harnesses: components['schemas']['BootstrapHarnessSummary'][];
-      /**
-       * Inbox Pending Count
-       * @default 0
-       */
+      /** Format: int32 */
       inbox_pending_count: number;
-      /** Latest Change Seq */
+      /** Format: int32 */
       latest_change_seq: number;
       observability: components['schemas']['BootstrapObservabilitySummary'];
-      /**
-       * Projects
-       * @default []
-       */
       projects: components['schemas']['BootstrapProjectSummary'][];
-      /** Server Time */
       server_time: string;
       settings: components['schemas']['AppSettingsView'];
     };
-    /**
-     * BootstrapWorktreeSummary
-     * @description 首屏轻量 Worktree 摘要（不含源码树、Diff 或 PR 列表）。
-     */
+    /** @description BootstrapWorktreeSummary is a lightweight Worktree summary for GET /v1/bootstrap. */
     BootstrapWorktreeSummary: {
-      /** Branch */
       branch: string;
-      /** Display Name */
       display_name?: string | null;
-      /** Emoji */
       emoji?: string | null;
-      /** Id */
       id: string;
-      /** Is Primary */
       is_primary: boolean;
       kanban_status: components['schemas']['KanbanStatus'];
-      /** Name */
       name: string;
-      /** Owner Bot Id */
       owner_bot_id?: string | null;
-      /** Path */
       path: string;
-      /** Project Id */
       project_id: string;
-      /** Revision */
+      /** Format: int32 */
       revision: number;
       sleep_state: components['schemas']['SleepState'];
     };
-    /**
-     * BotAclEntryView
-     * @description 连接器已授权 Bot 条目视图。
-     */
-    BotAclEntryView: {
-      /** Bot Id */
-      bot_id: string;
-      /** Connector Id */
-      connector_id: string;
-    };
-    /**
-     * BotAclGrantRequest
-     * @description 为连接器授予指定 Bot 路由访问权限的严格请求体。
-     */
-    BotAclGrantRequest: {
-      /** Bot Id */
-      bot_id: string;
-    };
-    /**
-     * BotAclListResponse
-     * @description 连接器已授权 Bot 列表响应。
-     */
-    BotAclListResponse: {
-      /** Items */
-      items: components['schemas']['BotAclEntryView'][];
-    };
-    /**
-     * BotActionRequest
-     * @description Bot 状态切换动作（pause / resume / mute / unmute）可选乐观锁请求体。
-     */
+    /** @description BotActionRequest carries an optional expected_revision for pause/resume/mute/unmute. */
     BotActionRequest: {
-      /** Expected Revision */
+      /** Format: int64 */
       expected_revision?: number | null;
     };
     /** @enum {string} */
     BotDeleteMode: 'archive' | 'hard';
-    /**
-     * BotDetailView
-     * @description Bot 详情视图：附带轻量记忆统计，不夹带大段记忆全文。
-     */
+    /** @description BotDetailView extends BotView with lightweight memory statistics. */
     BotDetailView: {
-      /** Allowed Skills */
       allowed_skills: string[];
-      /** Archived At */
       archived_at?: string | null;
-      /** Avatar Ref */
       avatar_ref?: string | null;
-      /** Color */
       color: string;
       computer_target: components['schemas']['ComputerTarget'];
-      /** Created At */
       created_at: string;
-      /** Default Effort */
       default_effort: string;
-      /** Default Fast */
       default_fast: boolean;
-      /** Default Harness Id */
       default_harness_id: string;
-      /** Default Model */
       default_model?: string | null;
       default_permission_mode: components['schemas']['BotPermissionMode'];
-      /** Enabled */
       enabled: boolean;
-      /** Fallback Model */
       fallback_model?: string | null;
-      /** Folder Id */
       folder_id?: string | null;
-      /**
-       * Folder Position
-       * @default 0
-       */
+      /** Format: int64 */
       folder_position: number;
-      /** Home Session Id */
       home_session_id?: string | null;
-      /** Icon */
       icon: string;
-      /** Id */
       id: string;
       mem_tidy_config: components['schemas']['BotMemoryTidyConfig'];
-      memory_stats: components['schemas']['BotMemoryStats'];
-      /** Muted */
+      memory_stats: components['schemas']['MemoryStats'];
       muted: boolean;
-      /** Name */
       name: string;
       notify_prefs: components['schemas']['BotNotifyPrefs'];
       patrol_config: components['schemas']['BotPatrolConfig'];
-      /** Paused */
       paused: boolean;
-      /** Project Ids */
       project_ids: string[];
-      /** Projects */
       projects: components['schemas']['BotProjectGrant'][];
-      /** Revision */
+      /** Format: int64 */
       revision: number;
-      /** Role */
       role: string;
       runtime_summary: components['schemas']['BotRuntimeSummary'];
-      /** Soul Revision */
       soul_revision: string;
       tools_config: components['schemas']['BotToolsConfig'];
-      /** Updated At */
       updated_at: string;
       who_can_ask: components['schemas']['WhoCanAskMode'];
     };
-    /**
-     * BotFolderListResponse
-     * @description 按 `position ASC` 排序的 Bot 文件夹列表响应。
-     */
-    BotFolderListResponse: {
-      /**
-       * Items
-       * @default []
-       */
-      items: components['schemas']['BotFolderView'][];
-    };
-    /**
-     * BotFolderView
-     * @description Bot 文件夹只读视图。
-     */
-    BotFolderView: {
-      /** Created At */
+    /** @description BotEmptyResponse represents an empty HTTP 204 No Content or binary-stream response. */
+    BotEmptyResponse: Record<string, never>;
+    /** @description BotFolderItem represents a single-level sidebar Bot folder returned by /v1/bot-folders*. */
+    BotFolderItem: {
       created_at: string;
-      /** Id */
       id: string;
-      /** Name */
       name: string;
-      /** Position */
+      /** Format: int64 */
       position: number;
-      /** Revision */
+      /** Format: int64 */
       revision: number;
-      /** Updated At */
       updated_at: string;
     };
-    /**
-     * BotMemoryListView
-     * @description Bot 记忆列表分页视图，附损坏条目、待审 `inferred` 数量与最近整理摘要。
-     */
+    /** @description BotFolderListResponse returns all sidebar Bot folders. */
+    BotFolderListResponse: {
+      items: components['schemas']['BotFolderItem'][];
+    };
+    /** @description BotFolderView is a read-only Bot sidebar folder summary. */
+    BotFolderView: {
+      created_at: string;
+      id: string;
+      name: string;
+      /** Format: int32 */
+      position: number;
+      /** Format: int32 */
+      revision: number;
+      updated_at: string;
+    };
+    /** @description BotMemoryListView is returned by GET /v1/bots/{bot_id}/memory. */
     BotMemoryListView: {
-      /** Bot Id */
       bot_id: string;
-      /**
-       * Has More
-       * @default false
-       */
       has_more: boolean;
-      /**
-       * Inferred Count
-       * @default 0
-       */
+      /** Format: int32 */
       inferred_count: number;
-      /** Items */
       items: components['schemas']['MemoryTopicItem'][];
       latest_tidy_run?: components['schemas']['MemoryTidyRunView'] | null;
-      /** Next Cursor */
       next_cursor?: string | null;
-      /**
-       * Problems
-       * @default []
-       */
       problems: components['schemas']['MemoryProblemItem'][];
     };
-    /**
-     * BotMemoryStats
-     * @description Bot 详情页挂载的轻量记忆统计摘要（不含大段记忆全文）。
-     */
-    BotMemoryStats: {
-      /**
-       * Inferred Count
-       * @default 0
-       */
-      inferred_count: number;
-      last_tidy_run?: components['schemas']['MemoryTidyRunView'] | null;
-      /**
-       * Manual Topic Count
-       * @default 0
-       */
-      manual_topic_count: number;
-      /**
-       * Problem Count
-       * @default 0
-       */
-      problem_count: number;
-      /**
-       * Topic Count
-       * @default 0
-       */
-      topic_count: number;
-    };
-    /**
-     * BotMemoryTidyConfig
-     * @description Bot 自动记忆整理配置。
-     */
+    /** @description BotMemoryTidyConfig defines automated memory tidy scheduling settings. */
     BotMemoryTidyConfig: {
-      /**
-       * Cron
-       * @default 0 4 * * *
-       */
       cron: string;
-      /**
-       * Enabled
-       * @default true
-       */
       enabled: boolean;
-      /**
-       * Stale Days
-       * @default 30
-       */
+      /** Format: int32 */
       stale_days: number;
-    };
-    /**
-     * BotMentionSegment
-     * @description 行内 `@bot` 原子块（支持单条消息内保序混排多个 Bot）。
-     */
-    BotMentionSegment: {
-      /** Bot Id */
-      bot_id?: string | null;
-      /** Name */
-      name?: string | null;
-      /**
-       * @description discriminator enum property added by openapi-typescript
-       * @enum {string}
-       */
-      type: 'bot';
     };
     /** @enum {string} */
     BotMessageKind:
       'task' | 'question' | 'reply' | 'broadcast' | 'handoff' | 'status';
     /** @enum {string} */
     BotMessageStatus: 'pending' | 'delivered' | 'consumed' | 'expired';
-    /**
-     * BotMessageView
-     * @description `bot_messages` 只读领域视图。
-     */
+    /** @description BotMessageView is the redacted read-only projection of a persistent Bot mailbox message. */
     BotMessageView: {
-      /** Consumed At */
       consumed_at?: string | null;
-      /** Created At */
       created_at: string;
-      /** Delivered At */
       delivered_at?: string | null;
-      /** Dispatch Id */
       dispatch_id?: string | null;
-      /** From Bot Id */
       from_bot_id: string;
-      /** From Session Id */
       from_session_id?: string | null;
-      /** Id */
       id: string;
       kind: components['schemas']['BotMessageKind'];
-      /** Payload */
-      payload?: {
-        [key: string]: components['schemas']['JsonValue'];
+      payload: {
+        [key: string]: unknown;
       };
-      /** Reply To Msg Id */
       reply_to_msg_id?: string | null;
       status: components['schemas']['BotMessageStatus'];
-      /** Swarm Id */
       swarm_id: string;
-      /** Thread Id */
       thread_id?: string | null;
-      /** To Bot Id */
       to_bot_id: string;
-      /** To Session Id */
       to_session_id?: string | null;
-      /** Traceparent */
       traceparent?: string | null;
-      /** Tracestate */
       tracestate?: string | null;
     };
-    /**
-     * BotNotifyPrefs
-     * @description Bot 系统通知偏好配置。
-     */
+    /** @description BotNotifyPrefs configures system notification preferences for a Bot. */
     BotNotifyPrefs: {
-      /**
-       * Ask
-       * @default true
-       */
       ask: boolean;
-      /**
-       * Done
-       * @default false
-       */
       done: boolean;
-      /**
-       * Fail
-       * @default true
-       */
       fail: boolean;
     };
     /** @enum {string} */
     BotOfferStatus: 'pending' | 'created' | 'dismissed';
-    /**
-     * BotPage
-     * @description 游标分页的 Bot 列表结果。
-     */
+    /** @description BotPage returns a cursor-paginated slice of Bots. */
     BotPage: {
-      /**
-       * Has More
-       * @default false
-       */
       has_more: boolean;
-      /** Items */
       items: components['schemas']['BotView'][];
-      /** Next Cursor */
       next_cursor?: string | null;
     };
-    /**
-     * BotPatrolConfig
-     * @description Bot 定时巡检配置。
-     */
+    /** @description BotPatrolConfig defines scheduled patrol settings for a Bot. */
     BotPatrolConfig: {
-      /**
-       * Enabled
-       * @default false
-       */
       enabled: boolean;
-      /**
-       * Every Sec
-       * @default 14400
-       */
+      /** Format: int32 */
       every_sec: number;
-      /** Precheck Cmd */
       precheck_cmd?: string | null;
     };
     /** @enum {string} */
     BotPermissionMode:
       'inherit' | 'ask' | 'accept_edits' | 'smart_auto' | 'full_access';
-    /**
-     * BotProjectGrant
-     * @description Bot 对受管 Project 的访问授权记录。
-     */
+    /** @description BotProjectGrant represents a Bot's authorized access grant on a Project. */
     BotProjectGrant: {
       access_role: components['schemas']['ProjectAccessRole'];
-      /** Bot Id */
       bot_id: string;
-      /** Created At */
       created_at: string;
-      /** Project Id */
       project_id: string;
     };
-    /**
-     * BotProjectGrantRequest
-     * @description 为 Bot 授予或更新项目访问权限的严格请求体。
-     */
-    BotProjectGrantRequest: {
-      /** @default member */
-      access_role: components['schemas']['ProjectAccessRole'];
-    };
-    /**
-     * BotProjectListResponse
-     * @description 指定 Bot 获权访问的项目列表响应。
-     */
+    /** @description BotProjectListResponse returns the list of Project grants for a Bot. */
     BotProjectListResponse: {
-      /** Items */
       items: components['schemas']['BotProjectGrant'][];
     };
-    /**
-     * BotRuntimeSummary
-     * @description Bot 只读运行态派生摘要（严格独立于可写配置态，禁止客户端直接写入）。
-     */
+    /** @description BotRuntimeSummary contains read-only runtime counts hydrated for a Bot. */
     BotRuntimeSummary: {
-      /**
-       * Active Run Count
-       * @default 0
-       */
+      /** Format: int32 */
       active_run_count: number;
-      /** Last Active At */
       last_active_at?: string | null;
-      /** Next Scheduled At */
       next_scheduled_at?: string | null;
-      /**
-       * Pending Inbox Count
-       * @default 0
-       */
+      /** Format: int32 */
       pending_inbox_count: number;
-      /**
-       * Unread Session Count
-       * @default 0
-       */
+      /** Format: int32 */
       unread_session_count: number;
     };
-    /**
-     * BotToolsConfig
-     * @description Bot 能力开关配置。
-     */
+    /** @description BotToolsConfig defines per-Bot tool capability toggles. */
     BotToolsConfig: {
-      /**
-       * Browser
-       * @default false
-       */
       browser: boolean;
-      /**
-       * Computer Use
-       * @default false
-       */
       computer_use: boolean;
-      /**
-       * Terminal
-       * @default true
-       */
       terminal: boolean;
-      /**
-       * Web
-       * @default true
-       */
       web: boolean;
     };
-    /**
-     * BotView
-     * @description Bot 完整资源视图：配置态字段与只读 `runtime_summary` 明确分层。
-     */
+    /** @description BotView is the canonical read-only projection of a Bot control-plane resource. */
     BotView: {
-      /** Allowed Skills */
       allowed_skills: string[];
-      /** Archived At */
       archived_at?: string | null;
-      /** Avatar Ref */
       avatar_ref?: string | null;
-      /** Color */
       color: string;
       computer_target: components['schemas']['ComputerTarget'];
-      /** Created At */
       created_at: string;
-      /** Default Effort */
       default_effort: string;
-      /** Default Fast */
       default_fast: boolean;
-      /** Default Harness Id */
       default_harness_id: string;
-      /** Default Model */
       default_model?: string | null;
       default_permission_mode: components['schemas']['BotPermissionMode'];
-      /** Enabled */
       enabled: boolean;
-      /** Fallback Model */
       fallback_model?: string | null;
-      /** Folder Id */
       folder_id?: string | null;
-      /**
-       * Folder Position
-       * @default 0
-       */
+      /** Format: int64 */
       folder_position: number;
-      /** Home Session Id */
       home_session_id?: string | null;
-      /** Icon */
       icon: string;
-      /** Id */
       id: string;
       mem_tidy_config: components['schemas']['BotMemoryTidyConfig'];
-      /** Muted */
       muted: boolean;
-      /** Name */
       name: string;
       notify_prefs: components['schemas']['BotNotifyPrefs'];
       patrol_config: components['schemas']['BotPatrolConfig'];
-      /** Paused */
       paused: boolean;
-      /** Project Ids */
       project_ids: string[];
-      /** Projects */
       projects: components['schemas']['BotProjectGrant'][];
-      /** Revision */
+      /** Format: int64 */
       revision: number;
-      /** Role */
       role: string;
       runtime_summary: components['schemas']['BotRuntimeSummary'];
-      /** Soul Revision */
       soul_revision: string;
       tools_config: components['schemas']['BotToolsConfig'];
-      /** Updated At */
       updated_at: string;
       who_can_ask: components['schemas']['WhoCanAskMode'];
     };
-    /**
-     * BrowserActionEffects
-     * @description 单步或批处理动作执行后的结构化副作用汇总（均已脱敏）。
-     */
-    BrowserActionEffects: {
-      /**
-       * Blocked Print
-       * @default false
-       */
-      blocked_print: boolean;
-      /**
-       * Console Errors
-       * @default []
-       */
-      console_errors: string[];
-      /** Delta Snapshot */
-      delta_snapshot?: string | null;
-      /**
-       * Dialogs
-       * @default []
-       */
-      dialogs: string[];
-      /**
-       * Downloads
-       * @default []
-       */
-      downloads: string[];
-      handoff_detected?: components['schemas']['HandoffDetection'] | null;
-      /**
-       * Navigated
-       * @default false
-       */
-      navigated: boolean;
-      /**
-       * New Tab Ids
-       * @default []
-       */
-      new_tab_ids: string[];
-      /**
-       * Title
-       * @default
-       */
+    /** @description BranchGroupView aggregates sibling branches sharing one forked_at_node_id. */
+    BranchGroupView: {
+      branches: components['schemas']['BranchSummaryView'][];
+      /** Format: int32 */
+      current_index: number;
+      forked_at_node_id: string;
+      /** Format: int32 */
+      total: number;
+    };
+    /** @description BranchSummaryView describes one sibling branch at a fork anchor. */
+    BranchSummaryView: {
+      created_at: string;
+      forked_at_node_id?: string | null;
+      forked_from_session_id?: string | null;
+      is_current: boolean;
+      /** Format: int64 */
+      latest_seq: number;
+      session_id: string;
       title: string;
-      /**
-       * Url
-       * @default
-       */
+      updated_at: string;
+    };
+    /** @description BrowserActionEffects summarizes redacted side effects of a browser action. */
+    BrowserActionEffects: {
+      blocked_print: boolean;
+      console_errors: string[];
+      delta_snapshot?: string | null;
+      dialogs: string[];
+      downloads: string[];
+      handoff_detected?:
+        components['schemas']['BrowserHandoffDetection'] | null;
+      navigated: boolean;
+      new_tab_ids: string[];
+      title: string;
       url: string;
+    };
+    /** @description BrowserActionExtraArgs carries typed action-specific options. */
+    BrowserActionExtraArgs: {
+      /** Format: int32 */
+      amount?: number;
+      annotate?: boolean;
+      direction?: string;
+      /** Format: int32 */
+      ms?: number;
     };
     /** @enum {string} */
     BrowserActionKind:
@@ -4282,150 +3033,90 @@ export interface components {
       | 'read'
       | 'screenshot'
       | 'snapshot';
-    /**
-     * BrowserActionRequest
-     * @description 单步浏览器动作请求（支持 `SecretRef` 在最终 `fill` 边界解引用，严禁明文入库）。
-     */
-    BrowserActionRequest: {
-      action: components['schemas']['BrowserActionKind'];
-      /**
-       * Compact
-       * @default true
-       */
-      compact: boolean;
-      cursor?: components['schemas']['CursorPosition'] | null;
-      /**
-       * Delta
-       * @default true
-       */
-      delta: boolean;
-      /** Expect Url */
-      expect_url?: string | null;
-      /** Extra Args */
-      extra_args?: {
-        [key: string]: components['schemas']['JsonValue'];
-      };
-      /**
-       * Interactive Only
-       * @default true
-       */
-      interactive_only: boolean;
-      /** Key */
-      key?: string | null;
-      /** Ref */
-      ref?: string | null;
-      secret_ref?: components['schemas']['SecretRef'] | null;
-      /** Selector */
-      selector?: string | null;
-      /**
-       * Timeout Ms
-       * @default 15000
-       */
-      timeout_ms: number;
-      /** Url */
-      url?: string | null;
-      /** Value */
-      value?: string | null;
-    };
-    /**
-     * BrowserActionResult
-     * @description 单步浏览器动作执行结果（输出已通过 `redact_tool_output()` 脱敏）。
-     */
+    /** @description BrowserActionResult is the redacted outcome of a single browser action. */
     BrowserActionResult: {
       action: components['schemas']['BrowserActionKind'];
-      /** Approval Inbox Item Id */
       approval_inbox_item_id?: string | null;
-      /**
-       * Approval Required
-       * @default false
-       */
       approval_required: boolean;
-      /** Browser Tab Id */
       browser_tab_id: string;
-      effects?: components['schemas']['BrowserActionEffects'];
-      /** Error Code */
+      effects: components['schemas']['BrowserActionEffects'];
       error_code?: string | null;
-      /** Error Message */
       error_message?: string | null;
-      /** Handoff Inbox Item Id */
       handoff_inbox_item_id?: string | null;
       host_kind: components['schemas']['BrowserHostKind'];
-      /** Ok */
       ok: boolean;
-      /**
-       * Output
-       * @default
-       */
       output: string;
-      /**
-       * Paused For Handoff
-       * @default false
-       */
       paused_for_handoff: boolean;
     };
-    /**
-     * BrowserBatchResult
-     * @description `browser_batch` 合批执行聚合结果（支持 `bail` 快速失败或继续执行汇总）。
-     */
+    /** @description BrowserActionStep describes a single browser action step inside a batch request. */
+    BrowserActionStep: {
+      action?: string;
+      compact?: boolean | null;
+      cursor?: components['schemas']['BrowserCursorPosition'] | null;
+      delta?: boolean | null;
+      expect_url?: string | null;
+      extra_args?: components['schemas']['BrowserActionExtraArgs'] | null;
+      interactive_only?: boolean | null;
+      key?: string | null;
+      ref?: string | null;
+      secret_ref?: components['schemas']['BrowserSecretRefPayload'] | null;
+      selector?: string | null;
+      /** Format: int32 */
+      timeout_ms?: number;
+      url?: string | null;
+      value?: string | null;
+    };
+    /** @description BrowserBatchResult aggregates step results and final effects for a batch. */
     BrowserBatchResult: {
-      /** Approval Inbox Item Id */
       approval_inbox_item_id?: string | null;
-      /**
-       * Approval Required
-       * @default false
-       */
       approval_required: boolean;
-      /** Bail */
       bail: boolean;
-      /** Browser Tab Id */
       browser_tab_id: string;
-      /** Completed Steps */
+      /** Format: int32 */
       completed_steps: number;
-      /** Error Code */
       error_code?: string | null;
-      /** Error Message */
       error_message?: string | null;
-      final_effects?: components['schemas']['BrowserActionEffects'];
-      /** Handoff Inbox Item Id */
+      final_effects: components['schemas']['BrowserActionEffects'];
       handoff_inbox_item_id?: string | null;
       host_kind: components['schemas']['BrowserHostKind'];
-      /** Ok */
       ok: boolean;
-      /**
-       * Paused For Handoff
-       * @default false
-       */
       paused_for_handoff: boolean;
-      /** Results */
       results: components['schemas']['BrowserBatchStepResult'][];
-      /** Stopped At Index */
+      /** Format: int32 */
       stopped_at_index?: number | null;
-      /** Total Steps */
+      /** Format: int32 */
       total_steps: number;
     };
-    /**
-     * BrowserBatchStepResult
-     * @description `browser_batch` 中单一步骤的执行回执与副作用摘要。
-     */
+    /** @description BrowserBatchStepResult records a single step inside a batch execution. */
     BrowserBatchStepResult: {
       action: components['schemas']['BrowserActionKind'];
-      effects?: components['schemas']['BrowserActionEffects'];
-      /** Error Code */
+      effects: components['schemas']['BrowserActionEffects'];
       error_code?: string | null;
-      /** Error Message */
       error_message?: string | null;
-      /** Index */
+      /** Format: int32 */
       index: number;
-      /** Ok */
       ok: boolean;
-      /**
-       * Output
-       * @default
-       */
       output: string;
     };
     /** @enum {string} */
     BrowserControlOwner: 'agent' | 'human';
+    /** @description BrowserCursorPosition carries optional virtual cursor coordinates. */
+    BrowserCursorPosition: {
+      label?: string | null;
+      /** Format: double */
+      x?: number;
+      /** Format: double */
+      y?: number;
+    };
+    /** @description BrowserHandoffDetection describes a matched human-handoff boundary event. */
+    BrowserHandoffDetection: {
+      category: string;
+      inbox_reason: string;
+      instruction: string;
+      matched_signal: string;
+      origin: string;
+      realtime_reason: string;
+    };
     /** @enum {string} */
     BrowserHandoffReason:
       | 'passkey'
@@ -4435,312 +3126,110 @@ export interface components {
       | 'payment'
       | 'permission'
       | 'other';
-    /**
-     * BrowserHandoffResolveRequest
-     * @description `browser_handoff` 人工接力决议入参。
-     */
-    BrowserHandoffResolveRequest: {
-      /**
-       * Action
-       * @enum {string}
-       */
-      action: 'completed' | 'cancel';
-      /** @default app */
-      decided_via: components['schemas']['InboxDecidedVia'];
-      /** Expected Args Hash */
-      expected_args_hash?: string | null;
-      /** Expected Revision */
-      expected_revision?: number | null;
-      /**
-       * @description discriminator enum property added by openapi-typescript
-       * @enum {string}
-       */
-      kind: 'browser_handoff';
-      /** Note */
-      note?: string | null;
+    /** @description BrowserHandoffResumeResponse is returned by POST /v1/browser/tabs/:browser_tab_id/handoff/resume. */
+    BrowserHandoffResumeResponse: {
+      resolved_inbox_item_id?: string | null;
+      tab: components['schemas']['BrowserTabView'];
+    };
+    /** @description BrowserHandoffTakeoverResponse is returned by POST /v1/browser/tabs/:browser_tab_id/handoff/takeover. */
+    BrowserHandoffTakeoverResponse: {
+      tab: components['schemas']['BrowserTabView'];
     };
     /** @enum {string} */
     BrowserHostKind: 'desktop' | 'headless';
-    /**
-     * BrowserProfileListResponse
-     * @description 浏览器 Profile 列表响应。
-     */
+    /** @description BrowserProfileListResponse wraps browser profile summaries. */
     BrowserProfileListResponse: {
-      /** Items */
       items: components['schemas']['BrowserProfileView'][];
     };
     /** @enum {string} */
     BrowserProfileScope: 'global' | 'project' | 'bot';
-    /**
-     * BrowserProfileView
-     * @description 浏览器 Profile 分区的不可变领域视图。
-     */
+    /** @description BrowserProfileView is the read-only projection of a browser profile partition. */
     BrowserProfileView: {
-      /** Created At */
       created_at: string;
-      /** Id */
       id: string;
-      /** Name */
       name: string;
-      /** Owner Id */
       owner_id?: string | null;
-      /** Partition Key */
       partition_key: string;
       scope_kind: components['schemas']['BrowserProfileScope'];
     };
-    /**
-     * BrowserSnapshotResult
-     * @description 页面 DOM/无障碍快照结果（支持 `--delta` 增量压缩与密码定长遮罩）。
-     */
+    /** @description BrowserSecretRefPayload wraps an opaque credential handle for fill/type actions. */
+    BrowserSecretRefPayload: {
+      secret_ref?: string;
+    };
+    /** @description BrowserSnapshotResult holds a compacted or delta DOM/accessibility snapshot. */
     BrowserSnapshotResult: {
-      /** Browser Tab Id */
       browser_tab_id: string;
-      /**
-       * Changed Lines
-       * @default 0
-       */
+      /** Format: int32 */
       changed_lines: number;
-      /**
-       * Full Char Count
-       * @default 0
-       */
+      /** Format: int32 */
       full_char_count: number;
       host_kind: components['schemas']['BrowserHostKind'];
-      /**
-       * Is Delta
-       * @default false
-       */
       is_delta: boolean;
-      /**
-       * Output Char Count
-       * @default 0
-       */
+      /** Format: int32 */
       output_char_count: number;
-      /**
-       * Preserved Refs
-       * @default []
-       */
       preserved_refs: string[];
-      /**
-       * Savings Ratio
-       * @default 0
-       */
+      /** Format: double */
       savings_ratio: number;
-      /**
-       * Snapshot
-       * @default
-       */
       snapshot: string;
-      /**
-       * Title
-       * @default
-       */
       title: string;
-      /**
-       * Url
-       * @default
-       */
       url: string;
     };
-    /**
-     * BrowserTabListResponse
-     * @description 浏览器标签页列表响应。
-     */
+    /** @description BrowserTabListResponse wraps controlled browser tab summaries. */
     BrowserTabListResponse: {
-      /** Items */
       items: components['schemas']['BrowserTabView'][];
     };
-    /**
-     * BrowserTabView
-     * @description 浏览器标签页的不可变领域视图（统一 `browser_tab_id` 与 `PageLedger` 归属信息）。
-     */
+    /** @description BrowserTabView is the read-only projection of a controlled browser tab. */
     BrowserTabView: {
-      /** Browser Tab Id */
       browser_tab_id: string;
-      /**
-       * Control Epoch
-       * @default 0
-       */
+      /** Format: int64 */
       control_epoch: number;
-      /** @default agent */
       control_owner: components['schemas']['BrowserControlOwner'];
-      /** Created At */
       created_at: string;
-      /**
-       * Handoff Active
-       * @default false
-       */
       handoff_active: boolean;
-      /** Handoff Inbox Item Id */
       handoff_inbox_item_id?: string | null;
-      /** @default desktop */
       host_kind: components['schemas']['BrowserHostKind'];
-      /**
-       * Is Pinned
-       * @default false
-       */
       is_pinned: boolean;
-      /** Last Active At */
       last_active_at: string;
-      /**
-       * Opened By
-       * @default user
-       */
       opened_by: string;
-      /** Profile Id */
       profile_id: string;
-      /** Project Id */
       project_id?: string | null;
-      /** Session Id */
       session_id?: string | null;
-      /**
-       * Title
-       * @default
-       */
       title: string;
-      /**
-       * Url
-       * @default about:blank
-       */
       url: string;
     };
-    /**
-     * BrowserWriteResolveRequest
-     * @description `browser_write` 外站高影响写操作审批决议入参。
-     */
-    BrowserWriteResolveRequest: {
-      /** @default app */
-      decided_via: components['schemas']['InboxDecidedVia'];
-      /**
-       * Decision
-       * @enum {string}
-       */
-      decision: 'allow' | 'deny';
-      /** Expected Args Hash */
-      expected_args_hash?: string | null;
-      /** Expected Revision */
-      expected_revision?: number | null;
-      /**
-       * @description discriminator enum property added by openapi-typescript
-       * @enum {string}
-       */
-      kind: 'browser_write';
-      /** Note */
-      note?: string | null;
-    };
-    /**
-     * ChangeEventItem
-     * @description 单条全局实体增量变更记录（纯 string、UTC ISO 8601）。
-     */
+    /** @description ChangeEventItem represents one incremental control-plane delta record. */
     ChangeEventItem: {
-      /** Action */
       action: string;
-      /** Created At */
       created_at: string;
-      /** Entity */
       entity: string;
-      /** Entity Id */
       entity_id: string;
-      /** Patch */
-      patch?: {
-        [key: string]: components['schemas']['JsonValue'];
-      } | null;
-      /** Revision */
-      revision?: number | null;
-      /** Scope */
-      scope?: {
-        [key: string]: components['schemas']['JsonValue'];
+      patch: {
+        [key: string]: string;
       };
-      /** Seq */
+      /** Format: int32 */
+      revision?: number | null;
+      scope: {
+        [key: string]: string;
+      };
+      /** Format: int32 */
       seq: number;
     };
-    /**
-     * ChangeEventsResponse
-     * @description `GET /v1/events/changes` 增量拉取兜底响应。
-     */
+    /** @description ChangeEventsResponse is returned by GET /v1/events/changes. */
     ChangeEventsResponse: {
-      /** Has More */
       has_more: boolean;
-      /** Items */
       items: components['schemas']['ChangeEventItem'][];
-      /** Latest Seq */
+      /** Format: int32 */
       latest_seq: number;
-      /**
-       * Resync Required
-       * @default false
-       */
       resync_required: boolean;
     };
-    /**
-     * ChatMentionSegment
-     * @description 行内 `@chat` 跨会话引用原子块。
-     */
-    ChatMentionSegment: {
-      /** Node Id */
-      node_id?: string | null;
-      /** Session Id */
-      session_id: string;
-      /** Title */
-      title?: string | null;
-      /**
-       * @description discriminator enum property added by openapi-typescript
-       * @enum {string}
-       */
-      type: 'chat';
-    };
-    /**
-     * ChoiceResolveRequest
-     * @description `choice` 决策卡决议入参。
-     */
-    ChoiceResolveRequest: {
-      /** @default app */
-      decided_via: components['schemas']['InboxDecidedVia'];
-      /**
-       * Decision
-       * @default selected
-       * @enum {string}
-       */
-      decision: 'selected' | 'dismissed';
-      /** Expected Args Hash */
-      expected_args_hash?: string | null;
-      /** Expected Revision */
-      expected_revision?: number | null;
-      /**
-       * @description discriminator enum property added by openapi-typescript
-       * @enum {string}
-       */
-      kind: 'choice';
-      /** Note */
-      note?: string | null;
-      /**
-       * Selected Option Ids
-       * @default []
-       */
-      selected_option_ids: string[];
-    };
-    /**
-     * CircuitBreakerSnapshot
-     * @description 按 Harness 维度的熔断器只读状态快照（用于 `/v1/harnesses` 健康态下发）。
-     */
-    CircuitBreakerSnapshot: {
-      /** Appeal Url */
+    /** @description CircuitBreakerSnapshotView reports read-only ToS/health circuit breaker state. */
+    CircuitBreakerSnapshotView: {
       appeal_url?: string | null;
-      /**
-       * Blocked Attempts
-       * @default 0
-       */
+      /** Format: int32 */
       blocked_attempts: number;
-      /** Error Code */
       error_code?: string | null;
-      /** Reason */
       reason?: string | null;
-      /**
-       * State
-       * @default closed
-       * @enum {string}
-       */
-      state: 'closed' | 'open';
-      /** Tripped At */
+      state: string;
       tripped_at?: string | null;
     };
     /** @enum {string} */
@@ -4750,1502 +3239,754 @@ export interface components {
       | 'network_error'
       | 'timeout'
       | 'clone_failed';
-    /**
-     * CloneJob
-     * @description 异步 `git clone` 作业状态快照（凭据已脱敏）。
-     */
+    /** @description CloneJob captures progress and redacted metadata for an async git clone job. */
     CloneJob: {
-      /** Created At */
       created_at: string;
-      /** Default Bot Id */
       default_bot_id?: string | null;
       error_code?: components['schemas']['CloneErrorReason'] | null;
-      /** Error Message */
       error_message?: string | null;
-      /** Git Url */
       git_url: string;
-      /** Job Id */
       job_id: string;
-      /** Name */
       name: string;
-      /** Progress Pct */
+      /** Format: int32 */
       progress_pct?: number | null;
-      /** Project Id */
       project_id?: string | null;
-      /**
-       * Stage
-       * @default queued
-       */
       stage: string;
       status: components['schemas']['CloneJobStatus'];
-      /** Target Path */
       target_path: string;
-      /** Updated At */
       updated_at: string;
     };
     /** @enum {string} */
     CloneJobStatus: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
-    /**
-     * CmdResolveRequest
-     * @description `cmd` 命令/工具权限审批决议入参。
-     */
-    CmdResolveRequest: {
-      /** @default app */
-      decided_via: components['schemas']['InboxDecidedVia'];
-      /**
-       * Decision
-       * @enum {string}
-       */
-      decision: 'allow' | 'deny';
-      /** Expected Args Hash */
-      expected_args_hash?: string | null;
-      /** Expected Revision */
-      expected_revision?: number | null;
-      /**
-       * @description discriminator enum property added by openapi-typescript
-       * @enum {string}
-       */
-      kind: 'cmd';
-      /** Note */
-      note?: string | null;
-      /**
-       * Remember Scope
-       * @default once
-       * @enum {string}
-       */
-      remember_scope: 'once' | 'session' | 'project';
-    };
-    /**
-     * CodeComment
-     * @description 对外统一代码批注视图，携带与 `page_annotations` 同构的 `anchor` 子结构。
-     */
-    CodeComment: {
-      anchor: components['schemas']['AnnotationAnchor'];
-      /** Body */
-      body: string;
-      /** Commit Sha */
-      commit_sha: string | null;
-      /** Created At */
-      created_at: string;
-      /** End Line */
-      end_line: number;
-      /** File Path */
-      file_path: string;
-      /** Id */
-      id: string;
-      /** Project Id */
-      project_id: string;
-      /** Revision */
-      revision: number;
-      /** Session Id */
-      session_id: string;
-      side: components['schemas']['CodeCommentSide'];
-      /** Start Line */
-      start_line: number;
-      status: components['schemas']['CodeCommentStatus'];
-      /** Updated At */
-      updated_at: string;
-      /** Worktree Id */
-      worktree_id: string;
-    };
-    /**
-     * CodeCommentListResponse
-     * @description `GET /v1/code-comments` 游标分页响应结构。
-     */
+    /** @description CodeCommentListResponse returns keyset-paginated code review comments. */
     CodeCommentListResponse: {
-      /** Has More */
       has_more: boolean;
-      /** Items */
-      items: components['schemas']['CodeComment'][];
-      /** Next Cursor */
-      next_cursor: string | null;
+      items: components['schemas']['CodeCommentView'][];
+      next_cursor?: string | null;
     };
     /** @enum {string} */
     CodeCommentSide: 'file' | 'new' | 'old';
     /** @enum {string} */
     CodeCommentStatus: 'open' | 'sent' | 'resolved';
-    /**
-     * CommandSegment
-     * @description 行内 `/cmd` 斜杠命令原子块。
-     */
-    CommandSegment: {
-      /**
-       * Args
-       * @default
-       */
-      args: string;
-      /** Name */
-      name: string;
-      /**
-       * @description discriminator enum property added by openapi-typescript
-       * @enum {string}
-       */
-      type: 'cmd';
+    /** @description CodeCommentView represents a persisted line-level code review comment. */
+    CodeCommentView: {
+      anchor: components['schemas']['AnnotationAnchorView'];
+      body: string;
+      commit_sha?: string | null;
+      created_at: string;
+      /** Format: int64 */
+      end_line: number;
+      file_path: string;
+      id: string;
+      project_id: string;
+      /** Format: int64 */
+      revision: number;
+      session_id: string;
+      side: components['schemas']['CodeCommentSide'];
+      /** Format: int64 */
+      start_line: number;
+      status: components['schemas']['CodeCommentStatus'];
+      updated_at: string;
+      worktree_id: string;
     };
-    /**
-     * CompactSessionRequest
-     * @description 显式手动压缩会话上下文请求。
-     */
+    /** @description CompactSessionRequest triggers manual context compaction on a session. */
     CompactSessionRequest: {
-      /** Instructions */
       instructions?: string | null;
     };
-    /**
-     * CompactSessionResponse
-     * @description 显式手动压缩会话上下文响应（含压缩前后精确整型 Token 统计与检查点节点 ID）。
-     */
-    CompactSessionResponse: {
-      /** Checkpoint Node Id */
+    /** @description CompactSessionView summarizes token savings from manual compaction. */
+    CompactSessionView: {
       checkpoint_node_id?: string | null;
-      /** Compacted */
       compacted: boolean;
       harness_id: components['schemas']['HarnessId'];
-      /** Revision */
+      /** Format: int64 */
       revision: number;
-      /** Saved Tokens */
+      /** Format: int64 */
       saved_tokens: number;
-      /** Session Id */
       session_id: string;
-      /**
-       * Summary Preview
-       * @default
-       */
       summary_preview: string;
-      /** Tokens After */
+      /** Format: int64 */
       tokens_after: number;
-      /** Tokens Before */
+      /** Format: int64 */
       tokens_before: number;
-    };
-    /**
-     * ComputerForegroundResolveRequest
-     * @description `computer_foreground` 切前台授权审批决议入参。
-     */
-    ComputerForegroundResolveRequest: {
-      /** @default app */
-      decided_via: components['schemas']['InboxDecidedVia'];
-      /**
-       * Decision
-       * @enum {string}
-       */
-      decision: 'allow' | 'deny';
-      /** Expected Args Hash */
-      expected_args_hash?: string | null;
-      /** Expected Revision */
-      expected_revision?: number | null;
-      /**
-       * @description discriminator enum property added by openapi-typescript
-       * @enum {string}
-       */
-      kind: 'computer_foreground';
-      /** Note */
-      note?: string | null;
     };
     /** @enum {string} */
     ComputerTarget: 'local' | 'cloud';
+    /** @description ConnectorBotACLEntryView represents an authorized (connector_id, bot_id) binding. */
+    ConnectorBotACLEntryView: {
+      bot_id: string;
+      connector_id: string;
+    };
+    /** @description ConnectorBotACLListResponse wraps Bot ACL entries for a connector. */
+    ConnectorBotACLListResponse: {
+      items: components['schemas']['ConnectorBotACLEntryView'][];
+    };
     /** @enum {string} */
     ConnectorConnectionState:
       'connected' | 'connecting' | 'disconnected' | 'error';
-    /**
-     * ConnectorListResponse
-     * @description 连接器游标分页列表响应。
-     */
+    /** @description ConnectorEmptyResponse represents an empty HTTP 204 No Content response. */
+    ConnectorEmptyResponse: Record<string, never>;
+    /** @description ConnectorGhAccountInfo describes an authenticated account discovered from gh auth status. */
+    ConnectorGhAccountInfo: {
+      active: boolean;
+      error?: string | null;
+      host: string;
+      scopes: string[];
+      source: string;
+      token_valid: boolean;
+      user: string;
+    };
+    /** @description ConnectorGhScopeCheck reports presence of a GitHub token scope. */
+    ConnectorGhScopeCheck: {
+      present: boolean;
+      required: boolean;
+      scope: string;
+    };
+    /** @description ConnectorGitHubAccountBinding binds a project to a specific GitHub host and account. */
+    ConnectorGitHubAccountBinding: {
+      host: string;
+      user: string;
+    };
+    /** @description ConnectorGitHubRepoMappingView maps a managed project remote to a canonical GitHub repo. */
+    ConnectorGitHubRepoMappingView: {
+      aliased: boolean;
+      bound_account?:
+        components['schemas']['ConnectorGitHubAccountBinding'] | null;
+      full_name: string;
+      project_id: string;
+      project_name: string;
+      raw_host: string;
+      resolved_host: string;
+    };
+    /** @description ConnectorListResponse holds a cursor-paginated list of connectors. */
     ConnectorListResponse: {
-      /**
-       * Has More
-       * @default false
-       */
       has_more: boolean;
-      /** Items */
       items: components['schemas']['ConnectorView'][];
-      /** Next Cursor */
       next_cursor?: string | null;
+    };
+    /** @description ConnectorProbeResult captures the outcome of a connector probe. */
+    ConnectorProbeResult: {
+      capabilities: string[];
+      detail?: string | null;
+      error?: string | null;
+      kind: string;
+      /** Format: int64 */
+      latency_ms: number;
+      ok: boolean;
+    };
+    /** @description ConnectorRateLimitSnapshot captures GitHub core REST API rate-limit state. */
+    ConnectorRateLimitSnapshot: {
+      account: string;
+      degraded: boolean;
+      host: string;
+      /** Format: int32 */
+      limit: number;
+      /** Format: int32 */
+      remaining: number;
+      reset_at?: string | null;
+      retry_after_until?: string | null;
+      /** Format: int32 */
+      used: number;
     };
     /** @enum {string} */
     ConnectorTransportMode: 'forward' | 'reverse' | 'websocket' | 'polling';
-    /**
-     * ConnectorView
-     * @description 连接器对外安全视图：绝不回显明文凭据，仅暴露 `has_secret` 与 `secret_source`。
-     */
+    /** @description ConnectorView is the sanitized control-plane view of an external connector. */
     ConnectorView: {
-      /**
-       * Allowed Bot Ids
-       * @default []
-       */
       allowed_bot_ids: string[];
-      /** App Id */
       app_id?: string | null;
-      /** Config */
-      config?: {
-        [key: string]: components['schemas']['JsonValue'];
+      config: {
+        [key: string]: unknown;
       };
       connection_state: components['schemas']['ConnectorConnectionState'];
-      /** Created At */
       created_at: string;
-      /** Default Bot Id */
       default_bot_id?: string | null;
-      /** Enabled */
       enabled: boolean;
-      /** @default none */
       encrypt_key_source: components['schemas']['SecretSource'];
-      /** Endpoint */
       endpoint?: string | null;
-      /**
-       * Has Encrypt Key
-       * @default false
-       */
       has_encrypt_key: boolean;
-      /** Has Secret */
       has_secret: boolean;
-      /** Id */
       id: string;
-      /** Kind */
       kind: string;
-      /** Last Connected At */
       last_connected_at?: string | null;
-      /** Last Error */
       last_error?: string | null;
-      /**
-       * Mark
-       * @default
-       */
       mark: string;
-      /** Name */
       name: string;
-      /** Revision */
+      /** Format: int64 */
       revision: number;
       secret_source: components['schemas']['SecretSource'];
       transport_mode?: components['schemas']['ConnectorTransportMode'] | null;
-      /** Updated At */
       updated_at: string;
-      /**
-       * Whitelist Count
-       * @default 0
-       */
+      /** Format: int32 */
       whitelist_count: number;
+    };
+    /** @description ConnectorWhitelistListResponse wraps whitelisted peer entries for a connector. */
+    ConnectorWhitelistListResponse: {
+      items: components['schemas']['ConnectorWhitelistMemberView'][];
+    };
+    /** @description ConnectorWhitelistMemberView is the public view of a whitelisted external peer. */
+    ConnectorWhitelistMemberView: {
+      connector_id: string;
+      created_at: string;
+      display_name: string;
+      note: string;
+      peer_id: string;
+      peer_kind: components['schemas']['PeerKind'];
     };
     /** @enum {string} */
     ContentPolicy: 'metadata' | 'full';
-    /**
-     * ContextBreakdown
-     * @description 精确整型 7 行上下文构成明细。
-     */
-    ContextBreakdown: {
-      /**
-       * Autocompact Buffer
-       * @default 0
-       */
+    /** @description ContextBreakdownView stores the 7-row context window breakdown. */
+    ContextBreakdownView: {
+      /** Format: int64 */
       autocompact_buffer: number;
-      /**
-       * Free Space
-       * @default 0
-       */
+      /** Format: int64 */
       free_space: number;
-      /**
-       * Memory Files
-       * @default 0
-       */
+      /** Format: int64 */
       memory_files: number;
-      /**
-       * Messages
-       * @default 0
-       */
+      /** Format: int64 */
       messages: number;
-      /**
-       * Precision
-       * @default exact
-       * @enum {string}
-       */
-      precision: 'exact' | 'estimated';
-      /**
-       * Skills
-       * @default 0
-       */
+      precision: string;
+      /** Format: int64 */
       skills: number;
-      /**
-       * System Prompt
-       * @default 0
-       */
+      /** Format: int64 */
       system_prompt: number;
-      /**
-       * System Tools
-       * @default 0
-       */
+      /** Format: int64 */
       system_tools: number;
     };
-    /**
-     * CreateBotFolderInput
-     * @description 创建 Bot 文件夹入参；可选指定位序与原子归入的 `bot_ids`。
-     */
+    /** @description ContextStatsView reports real-time context window usage stats. */
+    ContextStatsView: {
+      breakdown?: components['schemas']['ContextBreakdownView'] | null;
+      /** Format: int64 */
+      prev_tokens: number;
+      /** Format: int64 */
+      tokens: number;
+      /** Format: int64 */
+      window: number;
+    };
+    /** @description CreateBotFolderInput creates a Bot folder with optional position and member bots. */
     CreateBotFolderInput: {
-      /**
-       * Bot Ids
-       * @default []
-       */
-      bot_ids: string[];
-      /** Name */
-      name: string;
-      /** Position */
+      bot_ids?: string[];
+      name?: string;
+      /** Format: int64 */
       position?: number | null;
     };
-    /**
-     * CreateBotInput
-     * @description 创建一等 Bot 实体的强类型入参（单一 `name`，禁止未知字段与只读状态字段）。
-     */
-    CreateBotInput: {
-      /**
-       * Allowed Skills
-       * @default []
-       */
-      allowed_skills: string[];
-      /** Avatar Ref */
+    /** @description CreateBotRequest defines the fields accepted by POST /v1/bots. */
+    CreateBotRequest: {
+      allowed_skills?: string[];
       avatar_ref?: string | null;
-      /**
-       * Color
-       * @default indigo
-       */
-      color: string;
-      /** @default local */
-      computer_target: components['schemas']['ComputerTarget'];
-      /** @default medium */
-      default_effort: components['schemas']['ReasoningEffortLevel'];
-      /**
-       * Default Fast
-       * @default false
-       */
-      default_fast: boolean;
-      /**
-       * Default Harness Id
-       * @default native
-       */
-      default_harness_id: string;
-      /** Default Model */
+      color?: string;
+      computer_target?: components['schemas']['ComputerTarget'];
+      default_effort?: components['schemas']['ReasoningEffortLevel'];
+      default_fast?: boolean;
+      default_harness_id?: string;
       default_model?: string | null;
-      /** @default inherit */
-      default_permission_mode: components['schemas']['BotPermissionMode'];
-      /**
-       * Enabled
-       * @default true
-       */
-      enabled: boolean;
-      /** Fallback Model */
+      default_permission_mode?: components['schemas']['BotPermissionMode'];
+      enabled?: boolean | null;
       fallback_model?: string | null;
-      /** Folder Id */
       folder_id?: string | null;
-      /**
-       * Folder Position
-       * @default 0
-       */
-      folder_position: number;
-      /**
-       * Icon
-       * @default code
-       */
-      icon: string;
-      /** Initial Soul */
+      /** Format: int64 */
+      folder_position?: number;
+      icon?: string;
       initial_soul?: string | null;
-      mem_tidy_config?: components['schemas']['BotMemoryTidyConfig'];
-      /**
-       * Muted
-       * @default false
-       */
-      muted: boolean;
-      /** Name */
-      name: string;
-      notify_prefs?: components['schemas']['BotNotifyPrefs'];
-      patrol_config?: components['schemas']['BotPatrolConfig'];
-      /**
-       * Paused
-       * @default false
-       */
-      paused: boolean;
-      /**
-       * Project Ids
-       * @default []
-       */
-      project_ids: string[];
-      /**
-       * Role
-       * @default
-       */
-      role: string;
-      tools_config?: components['schemas']['BotToolsConfig'];
-      /** @default owner_only */
-      who_can_ask: components['schemas']['WhoCanAskMode'];
+      mem_tidy_config?: components['schemas']['BotMemoryTidyConfig'] | null;
+      muted?: boolean | null;
+      name?: string;
+      notify_prefs?: components['schemas']['BotNotifyPrefs'] | null;
+      patrol_config?: components['schemas']['BotPatrolConfig'] | null;
+      paused?: boolean | null;
+      project_ids?: string[];
+      role?: string;
+      tools_config?: components['schemas']['BotToolsConfig'] | null;
+      who_can_ask?: components['schemas']['WhoCanAskMode'];
     };
-    /**
-     * CreateBrowserProfileRequest
-     * @description 创建浏览器隔离 Profile 的请求体。
-     */
+    /** @description CreateBrowserProfileRequest creates a new isolated browser profile. */
     CreateBrowserProfileRequest: {
-      /** Name */
-      name: string;
-      /** Owner Id */
+      name?: string;
       owner_id?: string | null;
-      /** Partition Key */
       partition_key?: string | null;
-      /** Profile Id */
       profile_id?: string | null;
-      /** @default global */
-      scope_kind: components['schemas']['BrowserProfileScope'];
+      scope_kind?: components['schemas']['BrowserProfileScope'];
     };
-    /**
-     * CreateBrowserTabRequest
-     * @description 创建浏览器标签页的请求体（强制 `browser_tab_id`、拒绝 `browser_page_id`）。
-     */
+    /** @description CreateBrowserTabRequest opens a new controlled browser tab. */
     CreateBrowserTabRequest: {
-      /** Computer Target */
       computer_target?: string | null;
-      /**
-       * Is Background Workflow
-       * @default false
-       */
-      is_background_workflow: boolean;
-      /**
-       * Is Pinned
-       * @default false
-       */
-      is_pinned: boolean;
-      /**
-       * Opened By
-       * @default user
-       */
-      opened_by: string;
-      /** Preferred Host Id */
+      is_background_workflow?: boolean;
+      is_pinned?: boolean;
+      opened_by?: string;
       preferred_host_id?: string | null;
-      /** Profile Id */
-      profile_id: string;
-      /** Project Id */
+      profile_id?: string;
       project_id?: string | null;
-      /** Session Id */
       session_id?: string | null;
-      /**
-       * Title
-       * @default
-       */
-      title: string;
-      /**
-       * Url
-       * @default about:blank
-       */
-      url: string;
+      title?: string;
+      url?: string;
     };
-    /**
-     * CreateCodeCommentInput
-     * @description 创建行级代码批注输入载荷（纯 `string` 字段，严禁 `LocalizedText`）。
-     */
-    CreateCodeCommentInput: {
-      /** Body */
-      body: string;
-      /** Commit Sha */
+    /** @description CreateCodeCommentRequest creates a new line-level code comment. */
+    CreateCodeCommentRequest: {
+      body?: string;
       commit_sha?: string | null;
-      /** End Line */
-      end_line: number;
-      /** File Path */
-      file_path: string;
-      /** Project Id */
+      /** Format: int64 */
+      end_line?: number;
+      file_path?: string;
       project_id?: string | null;
-      /** Session Id */
-      session_id: string;
-      /** @default file */
-      side: components['schemas']['CodeCommentSide'];
-      /** Start Line */
-      start_line: number;
-      /** Worktree Id */
-      worktree_id: string;
+      session_id?: string;
+      side?: components['schemas']['CodeCommentSide'];
+      /** Format: int64 */
+      start_line?: number;
+      worktree_id?: string;
     };
-    /**
-     * CreateConnectorInput
-     * @description 创建可插拔连接器的强类型入参（密钥字段只写不回显，严禁传入只读状态字段）。
-     */
-    CreateConnectorInput: {
-      /** App Id */
+    /** @description CreateConnectorRequest creates a new external connector. */
+    CreateConnectorRequest: {
       app_id?: string | null;
-      /** App Secret */
       app_secret?: string | null;
-      /**
-       * Auto Start
-       * @default false
-       */
-      auto_start: boolean;
-      /** Config */
+      auto_start?: boolean;
       config?: {
-        [key: string]: components['schemas']['JsonValue'];
-      };
-      /** Default Bot Id */
+        [key: string]: unknown;
+      } | null;
       default_bot_id?: string | null;
-      /**
-       * Enabled
-       * @default true
-       */
-      enabled: boolean;
-      /** Encrypt Key */
+      enabled?: boolean | null;
       encrypt_key?: string | null;
-      /** Encrypt Key Ref */
       encrypt_key_ref?: string | null;
-      /** Endpoint */
       endpoint?: string | null;
-      /** Kind */
-      kind: string;
-      /**
-       * Mark
-       * @default
-       */
-      mark: string;
-      /** Name */
-      name: string;
-      /** Secret Ref */
+      kind?: string;
+      mark?: string;
+      name?: string;
       secret_ref?: string | null;
       transport_mode?: components['schemas']['ConnectorTransportMode'] | null;
     };
-    /**
-     * CreateDirRequest
-     * @description `POST /v1/worktrees/{wid}/dirs` 请求载荷。
-     */
-    CreateDirRequest: {
-      /**
-       * Parents
-       * @default true
-       */
-      parents: boolean;
-      /** Path */
-      path: string;
-    };
-    /**
-     * CreateFileRequest
-     * @description `POST /v1/worktrees/{wid}/files` 请求载荷。
-     */
-    CreateFileRequest: {
-      /**
-       * Content
-       * @default
-       */
-      content: string;
-      /**
-       * Create Parents
-       * @default false
-       */
-      create_parents: boolean;
-      /** Path */
-      path: string;
-    };
-    /**
-     * CreatePairingCodeRequest
-     * @description `POST /v1/pairing/codes` 创建一次性配对码请求。
-     */
+    /** @description CreatePairingCodeRequest creates a one-time pairing session via POST /v1/pairing/codes. */
     CreatePairingCodeRequest: {
-      /** Label */
       label?: string | null;
-      role: components['schemas']['DeviceRole'];
-      /** @default direct */
-      transport_hint: components['schemas']['PairingTransportHint'];
-      /**
-       * Ttl Seconds
-       * @default 300
-       */
-      ttl_seconds: number;
+      role?: components['schemas']['DeviceRole'];
+      transport_hint?: components['schemas']['PairingTransportHint'] | null;
+      /** Format: int32 */
+      ttl_seconds?: number | null;
     };
-    /**
-     * CreateTerminalRequest
-     * @description 创建工作区 PTY 终端的严格请求体。
-     */
+    /** @description CreateRunScoreRequest records a local run score audit entry and forwards to Langfuse. */
+    CreateRunScoreRequest: {
+      comment?: string | null;
+      data_type?: components['schemas']['ScoreDataType'] | null;
+      metadata?: {
+        [key: string]: unknown;
+      } | null;
+      name?: string | null;
+      observation_id?: string | null;
+      source?: string | null;
+      trace_id?: string | null;
+      value?: unknown;
+    };
+    /** @description CreateSessionRequest creates a new session with optional Idempotency-Key. */
+    CreateSessionRequest: {
+      bot_id?: string;
+      computer_target_override?: components['schemas']['ComputerTarget'] | null;
+      effort_override?: string | null;
+      ephemeral?: boolean | null;
+      fast_override?: boolean | null;
+      harness_id?: components['schemas']['HarnessId'] | null;
+      model_override?: string | null;
+      permission_mode_override?:
+        components['schemas']['SessionPermissionMode'] | null;
+      project_id?: string | null;
+      session_kind?: components['schemas']['SessionKind'] | null;
+      title?: string | null;
+      worktree_id?: string | null;
+    };
+    /** @description CreateTerminalRequest spawns a new managed PTY terminal in a worktree. */
     CreateTerminalRequest: {
-      /**
-       * Cols
-       * @default 80
-       */
-      cols: number;
-      /** Cwd */
+      /** Format: int32 */
+      cols?: number | null;
       cwd?: string | null;
-      /**
-       * Rows
-       * @default 24
-       */
-      rows: number;
-      /** Shell */
+      /** Format: int32 */
+      rows?: number | null;
       shell?: string | null;
-      /** Title */
       title?: string | null;
     };
-    /**
-     * CreateWorkItemCommentInput
-     * @description 追加工作项评论请求体。
-     */
-    CreateWorkItemCommentInput: {
-      /**
-       * Attachments
-       * @default []
-       */
-      attachments: string[];
-      /** Author Bot Id */
-      author_bot_id?: string | null;
-      /** @default user */
-      author_kind: components['schemas']['WorkItemCommentAuthorKind'];
-      /** Body */
-      body: string;
-    };
-    /**
-     * CreateWorkItemDependencyInput
-     * @description 新增工作项依赖边请求体。
-     */
-    CreateWorkItemDependencyInput: {
-      /** Depends On Item Id */
-      depends_on_item_id: string;
-    };
-    /**
-     * CreateWorkItemInput
-     * @description 创建工作项请求体。
-     */
-    CreateWorkItemInput: {
-      /**
-       * Depends On Item Ids
-       * @default []
-       */
-      depends_on_item_ids: string[];
-      /**
-       * Description
-       * @default
-       */
-      description: string;
-      /**
-       * Done Means
-       * @default
-       */
-      done_means: string;
-      /** Origin Bot Id */
+    /** @description CreateWorkItemRequest creates a new work item. */
+    CreateWorkItemRequest: {
+      depends_on_item_ids?: string[];
+      description?: string;
+      done_means?: string;
       origin_bot_id?: string | null;
-      /** Owner Bot Id */
-      owner_bot_id: string;
-      /** Parent Item Id */
+      owner_bot_id?: string;
       parent_item_id?: string | null;
-      /** @default p2 */
-      priority: components['schemas']['WorkItemPriority'];
-      /** Project Id */
+      priority?: components['schemas']['WorkItemPriority'];
       project_id?: string | null;
-      /** Session Id */
       session_id?: string | null;
-      /** @default planned */
-      status: components['schemas']['WorkItemStatus'];
-      /** Swarm Task Id */
+      status?: components['schemas']['WorkItemStatus'];
       swarm_task_id?: string | null;
-      /** Title */
-      title: string;
-      /** Waiting Note */
+      title?: string;
       waiting_note?: string | null;
-      /** Worktree Id */
       worktree_id?: string | null;
     };
-    /**
-     * CreateWorkItemLinkInput
-     * @description 绑定工作项外部资源/审批/会话链接请求体。
-     */
-    CreateWorkItemLinkInput: {
-      /** Inbox Item Id */
-      inbox_item_id?: string | null;
-      /**
-       * Label
-       * @default
-       */
-      label: string;
-      link_kind: components['schemas']['WorkItemLinkKind'];
-      /** Target Ref */
-      target_ref: string;
-    };
-    /**
-     * CreateWorkflowInput
-     * @description 创建工作流的严格请求模型（`extra='forbid'`）。
-     */
-    CreateWorkflowInput: {
-      /** Bot Id */
-      bot_id: string;
-      /** @default on_non_empty */
-      delivery_policy: components['schemas']['WorkflowDeliveryPolicy'];
-      /**
-       * Enabled
-       * @default true
-       */
-      enabled: boolean;
-      /** Name */
-      name: string;
-      /** @default skip */
-      overlap_policy: components['schemas']['WorkflowOverlapPolicy'];
-      /** Precheck Cmd */
+    /** @description CreateWorkflowRequest creates a workflow definition via POST /v1/workflows. */
+    CreateWorkflowRequest: {
+      bot_id?: string;
+      deadline_at?: string | null;
+      delivery_policy?: components['schemas']['WorkflowDeliveryPolicy'];
+      enabled?: boolean | null;
+      event_filter?: {
+        [key: string]: unknown;
+      } | null;
+      name?: string;
+      once?: boolean;
+      overlap_policy?: components['schemas']['WorkflowOverlapPolicy'];
       precheck_cmd?: string | null;
-      /**
-       * Precheck Timeout S
-       * @default 15
-       */
-      precheck_timeout_s: number;
-      /** Project Id */
+      /** Format: int64 */
+      precheck_timeout_s?: number;
       project_id?: string | null;
-      /** Prompt */
-      prompt: string;
-      /** Schedule Expr */
+      prompt?: string;
       schedule_expr?: string | null;
-      /** Target Connector Id */
       target_connector_id?: string | null;
-      /** Target Peer Id */
       target_peer_id?: string | null;
-      /**
-       * Timezone
-       * @default UTC
-       */
-      timezone: string;
-      trigger_kind: components['schemas']['WorkflowTriggerKind'];
-      /** Worktree Id */
+      timezone?: string;
+      trigger_kind?: components['schemas']['WorkflowTriggerKind'];
+      work_item_id?: string | null;
       worktree_id?: string | null;
     };
-    /**
-     * CursorPosition
-     * @description 可选虚拟光标坐标，用于在 Session SSE 广播 `browser.agent_cursor`。
-     */
-    CursorPosition: {
-      /** Label */
-      label?: string | null;
-      /** X */
-      x: number;
-      /** Y */
-      y: number;
+    /** @description CreateWorktreeDirRequest creates a new directory inside a worktree sandbox. */
+    CreateWorktreeDirRequest: {
+      parents?: boolean | null;
+      path?: string;
+    };
+    /** @description CreateWorktreeFileRequest creates a new file inside a worktree sandbox. */
+    CreateWorktreeFileRequest: {
+      content?: string;
+      create_parents?: boolean | null;
+      path?: string;
     };
     /** @enum {string} */
     DefaultDeliveryMode: 'steer' | 'queue';
-    /**
-     * DeleteBotResult
-     * @description Bot 删除操作（D6 软归档 / 显式移交硬删 / 显式孤儿归档）结构化结果。
-     */
+    /** @description DeleteBotResult summarizes soft archival, hard reassignment, or orphan archival. */
     DeleteBotResult: {
-      /** Archived At */
       archived_at?: string | null;
-      /**
-       * Archived Session Count
-       * @default 0
-       */
+      /** Format: int64 */
       archived_session_count: number;
-      /** Bot Archived */
       bot_archived: boolean;
-      /** Bot Id */
       bot_id: string;
-      /** Hard Deleted */
       hard_deleted: boolean;
       mode: components['schemas']['BotDeleteMode'];
-      /** Orphan Archived */
       orphan_archived: boolean;
-      /** Reassign To Bot Id */
       reassign_to_bot_id?: string | null;
-      /**
-       * Reassigned Connector Count
-       * @default 0
-       */
+      /** Format: int64 */
       reassigned_connector_count: number;
-      /**
-       * Reassigned Project Count
-       * @default 0
-       */
+      /** Format: int64 */
       reassigned_project_count: number;
-      /**
-       * Reassigned Run Count
-       * @default 0
-       */
+      /** Format: int64 */
       reassigned_run_count: number;
-      /**
-       * Reassigned Session Count
-       * @default 0
-       */
+      /** Format: int64 */
       reassigned_session_count: number;
-      /**
-       * Reassigned Workflow Count
-       * @default 0
-       */
+      /** Format: int64 */
       reassigned_workflow_count: number;
-      /**
-       * Reassigned Worktree Count
-       * @default 0
-       */
+      /** Format: int64 */
       reassigned_worktree_count: number;
     };
-    /**
-     * DeleteTerminalResponse
-     * @description 终止并移除 PTY 终端的响应载荷。
-     */
+    /** @description DeleteTerminalResponse confirms termination of a managed PTY terminal. */
     DeleteTerminalResponse: {
-      /**
-       * Deleted
-       * @default true
-       */
       deleted: boolean;
-      terminal: components['schemas']['TerminalSnapshot'];
+      terminal: components['schemas']['TerminalSnapshotView'];
     };
     /** @enum {string} */
     DeliveryMode: 'auto' | 'steer' | 'queue' | 'interrupt';
-    /**
-     * DesktopHostInfo
-     * @description 已注册桌面宿主的不可变只读状态视图。
-     */
-    DesktopHostInfo: {
-      /** Capabilities */
-      capabilities: components['schemas']['HostCapability'][];
-      /** Cdp Ws Url */
-      cdp_ws_url?: string | null;
-      /** Connected At */
-      connected_at: string;
-      /** Connection Id */
-      connection_id: string;
-      /**
-       * Healthy
-       * @default true
-       */
-      healthy: boolean;
-      /** Host Id */
-      host_id: string;
-      /** Last Heartbeat At */
-      last_heartbeat_at: string;
-      lease?: components['schemas']['HostLeaseMetadata'];
-    };
-    /**
-     * DeviceListResponse
-     * @description `GET /v1/devices` 设备清单响应。
-     */
+    /** @description DeviceListResponse is returned by GET /v1/devices. */
     DeviceListResponse: {
-      /**
-       * Items
-       * @default []
-       */
       items: components['schemas']['DeviceView'][];
-    };
-    /**
-     * DevicePatchRequest
-     * @description `PATCH /v1/devices/{device_id}` 设备展示名更新请求。
-     */
-    DevicePatchRequest: {
-      /** Name */
-      name: string;
     };
     /** @enum {string} */
     DevicePlatform: 'macos' | 'windows' | 'linux' | 'android' | 'web';
     /** @enum {string} */
     DeviceRole: 'ui_client' | 'execution_node';
-    /**
-     * DeviceView
-     * @description 已配对设备安全视图（严禁包含 `token_hash` 或明文 Token）。
-     */
+    /** @description DeviceView exposes paired device metadata without token hashes or secrets. */
     DeviceView: {
-      /**
-       * Capabilities
-       * @default []
-       */
       capabilities: string[];
-      /** Created At */
       created_at: string;
-      /** Host Id */
       host_id?: string | null;
-      /** Id */
       id: string;
-      /** Last Ip */
       last_ip?: string | null;
-      /** Last Seen At */
       last_seen_at?: string | null;
-      /** Name */
       name: string;
-      /**
-       * Online
-       * @default false
-       */
       online: boolean;
       platform: components['schemas']['DevicePlatform'];
-      /** Public Key */
       public_key?: string | null;
-      /** Revoked At */
       revoked_at?: string | null;
       role: components['schemas']['DeviceRole'];
-      /**
-       * Scopes
-       * @default []
-       */
       scopes: string[];
-      /** Token Prefix */
       token_prefix: string;
     };
-    /**
-     * DiffFileEntry
-     * @description 单文件 Diff 统计与可选懒加载 Hunk。
-     */
+    /** @description DiffFileEntry holds per-file diff statistics and lazily loaded hunks. */
     DiffFileEntry: {
-      /**
-       * Added
-       * @default 0
-       */
+      /** Format: int32 */
       added: number;
-      /**
-       * Deleted
-       * @default 0
-       */
+      /** Format: int32 */
       deleted: number;
-      /** Hunks */
-      hunks?: components['schemas']['DiffHunk'][];
-      /**
-       * Is Binary
-       * @default false
-       */
+      hunks: components['schemas']['DiffHunk'][];
       is_binary: boolean;
-      /** Old Path */
       old_path?: string | null;
-      /** Path */
       path: string;
-      /** Size Bytes */
+      /** Format: int64 */
       size_bytes?: number | null;
       status: components['schemas']['DiffFileStatus'];
-      /**
-       * Truncated
-       * @default false
-       */
       truncated: boolean;
     };
     /** @enum {string} */
     DiffFileStatus:
       'added' | 'modified' | 'deleted' | 'renamed' | 'copied' | 'untracked';
-    /**
-     * DiffHunk
-     * @description 结构化 Unified Diff Hunk。
-     */
+    /** @description DiffHunk represents a structured unified diff hunk. */
     DiffHunk: {
-      /** Header */
       header: string;
-      /** Lines */
-      lines?: components['schemas']['DiffLine'][];
-      /** New Count */
+      lines: components['schemas']['DiffLine'][];
+      /** Format: int32 */
       new_count: number;
-      /** New Start */
+      /** Format: int32 */
       new_start: number;
-      /** Old Count */
+      /** Format: int32 */
       old_count: number;
-      /** Old Start */
+      /** Format: int32 */
       old_start: number;
     };
-    /**
-     * DiffLine
-     * @description 结构化 Diff 单行记录。
-     */
+    /** @description DiffLine represents a single line inside a unified diff hunk. */
     DiffLine: {
-      /**
-       * Kind
-       * @enum {string}
-       */
-      kind: 'ctx' | 'add' | 'del';
-      /** New Line */
+      kind: string;
+      /** Format: int32 */
       new_line?: number | null;
-      /** Old Line */
+      /** Format: int32 */
       old_line?: number | null;
-      /** Text */
       text: string;
     };
-    /**
-     * DirectoryCreateResponse
-     * @description `POST /v1/worktrees/{wid}/dirs` 响应结构。
-     */
+    /** @description DirectoryCreateResponse confirms sandboxed directory creation. */
     DirectoryCreateResponse: {
-      /**
-       * Kind
-       * @default dir
-       * @constant
-       */
-      kind: 'dir';
-      /** Path */
+      kind: string;
       path: string;
     };
-    /**
-     * DirectoryEntry
-     * @description 单个本地目录项视图，标识是否为 Git 仓库或关联 Worktree。
-     */
+    /** @description DirectoryEntry describes a single subdirectory with Git repository detection. */
     DirectoryEntry: {
-      /** Is Git Repo */
       is_git_repo: boolean;
-      /** Is Git Worktree */
       is_git_worktree: boolean;
-      /** Name */
       name: string;
-      /** Path */
       path: string;
-      /** Readable */
       readable: boolean;
     };
-    /**
-     * DirectoryListing
-     * @description 安全目录列举响应，单次上限默认 500 项。
-     */
+    /** @description DirectoryListing is returned by GET /v1/fs/dirs. */
     DirectoryListing: {
-      /** Entries */
-      entries?: components['schemas']['DirectoryEntry'][];
-      /** Parent */
+      entries: components['schemas']['DirectoryEntry'][];
       parent?: string | null;
-      /** Path */
       path: string;
-      /** Roots */
-      roots?: string[];
-      /**
-       * Truncated
-       * @default false
-       */
+      roots: string[];
       truncated: boolean;
     };
-    /**
-     * ErrorDetail
-     * @description 统一错误载荷体。
-     */
+    /** @description EffectiveConfigView reports resolved runtime configuration for a session. */
+    EffectiveConfigView: {
+      computer_target: components['schemas']['ComputerTarget'];
+      effort: string;
+      fallback_model?: string | null;
+      fast: boolean;
+      model?: string | null;
+      permission_mode: components['schemas']['SessionPermissionMode'];
+    };
+    /** @description EmptyResponse represents an empty HTTP 204 No Content response. */
+    EmptyResponse: Record<string, never>;
     ErrorDetail: {
-      /** Code */
       code: string;
-      /** Details */
       details?: {
         [key: string]: unknown;
-      };
-      /** Message */
+      } | null;
       message: string;
-      /**
-       * Retryable
-       * @default false
-       */
-      retryable: boolean;
+      request_id?: string | null;
+      retryable?: boolean;
     };
-    /**
-     * ErrorResponse
-     * @description HTTP 错误响应外层结构。
-     */
     ErrorResponse: {
       error: components['schemas']['ErrorDetail'];
     };
-    /**
-     * ExportHealthView
-     * @description 本进程 Trace 导出健康计数视图。
-     */
+    /** @description ExecuteBrowserTabActionRequest executes a single controlled browser action. */
+    ExecuteBrowserTabActionRequest: {
+      action?: components['schemas']['BrowserActionKind'];
+      actor?: string;
+      allow_full_access?: boolean;
+      bot_id?: string;
+      bot_permission_mode?: components['schemas']['BotPermissionMode'];
+      compact?: boolean | null;
+      computer_target?: string | null;
+      cursor?: components['schemas']['BrowserCursorPosition'] | null;
+      delta?: boolean | null;
+      expect_url?: string | null;
+      extra_args?: components['schemas']['BrowserActionExtraArgs'] | null;
+      harness?: components['schemas']['HarnessId'];
+      interactive_only?: boolean | null;
+      is_background_workflow?: boolean;
+      key?: string | null;
+      preferred_host_id?: string | null;
+      ref?: string | null;
+      run_id?: string | null;
+      secret_ref?: components['schemas']['BrowserSecretRefPayload'] | null;
+      selector?: string | null;
+      session_id?: string | null;
+      session_permission_mode?: components['schemas']['SessionPermissionMode'];
+      /** Format: int32 */
+      timeout_ms?: number;
+      url?: string | null;
+      value?: string | null;
+    };
+    /** @description ExecuteBrowserTabBatchRequest executes an ordered sequence of browser actions. */
+    ExecuteBrowserTabBatchRequest: {
+      actor?: string;
+      allow_full_access?: boolean;
+      bail?: boolean | null;
+      bot_id?: string;
+      bot_permission_mode?: components['schemas']['BotPermissionMode'];
+      computer_target?: string | null;
+      expect_url?: string | null;
+      harness?: components['schemas']['HarnessId'];
+      is_background_workflow?: boolean;
+      preferred_host_id?: string | null;
+      run_id?: string | null;
+      session_id?: string | null;
+      session_permission_mode?: components['schemas']['SessionPermissionMode'];
+      steps?: components['schemas']['BrowserActionStep'][];
+    };
+    /** @description ExportHealthView reports process-level span export counters and sanitized errors. */
     ExportHealthView: {
-      /** Dropped Spans */
+      /** Format: int64 */
       dropped_spans: number;
-      /** Exported Spans */
+      /** Format: int64 */
       exported_spans: number;
-      /** Failed Exports */
+      /** Format: int64 */
       failed_exports: number;
-      /** Last Error */
       last_error?: string | null;
-      /** Last Error At */
       last_error_at?: string | null;
-      /** Last Export At */
       last_export_at?: string | null;
     };
-    /**
-     * FailResolveRequest
-     * @description `fail` 异常与高优告警处理决议入参。
-     */
-    FailResolveRequest: {
-      /**
-       * Action
-       * @enum {string}
-       */
-      action: 'retry' | 'mark_handled' | 'ignore';
-      /** @default app */
-      decided_via: components['schemas']['InboxDecidedVia'];
-      /** Expected Args Hash */
-      expected_args_hash?: string | null;
-      /** Expected Revision */
-      expected_revision?: number | null;
-      /**
-       * @description discriminator enum property added by openapi-typescript
-       * @enum {string}
-       */
-      kind: 'fail';
-      /** Note */
-      note?: string | null;
-    };
-    /**
-     * FileContentResponse
-     * @description `GET / PUT / POST /v1/worktrees/{wid}/files` 响应结构。
-     */
+    /** @description FileContentResponse returns file content, language, binary flag, and strong ETag. */
     FileContentResponse: {
-      /** Content */
-      content: string | null;
-      /** Etag */
+      content?: string | null;
       etag: string;
-      /** Is Binary */
       is_binary: boolean;
-      /** Language */
       language: string;
-      /** Path */
       path: string;
-      /** Size Bytes */
+      /** Format: int64 */
       size_bytes: number;
-      /** Truncated */
       truncated: boolean;
     };
-    /**
-     * FileMentionSegment
-     * @description 行内 `@file` 原子块。
-     */
-    FileMentionSegment: {
-      /** End Line */
-      end_line?: number | null;
-      /** Path */
-      path: string;
-      /** Project Id */
-      project_id?: string | null;
-      /** Start Line */
-      start_line?: number | null;
-      /**
-       * @description discriminator enum property added by openapi-typescript
-       * @enum {string}
-       */
-      type: 'file';
-    };
-    /**
-     * ForegroundProcessInfo
-     * @description PTY 终端当前活跃前台子进程摘要。
-     */
-    ForegroundProcessInfo: {
-      /** Cmdline */
+    /** @description ForegroundProcessView describes an active foreground process inside a PTY. */
+    ForegroundProcessView: {
       cmdline: string;
-      /** Name */
       name: string;
-      /** Pid */
+      /** Format: int32 */
       pid: number;
     };
     /** @enum {string} */
     ForkMode: 'btw' | 'handoff' | 'branch' | 'standalone' | 'edit_fork';
-    /**
-     * ForkRequest
-     * @description 会话分叉请求（`btw` 旁路 / `handoff` 跨引擎交接 / `branch` 或 `standalone` 独立分支）。
-     */
-    ForkRequest: {
-      /** @default latest_status */
-      handoff_strategy: components['schemas']['HandoffStrategy'];
-      /** @default branch */
-      mode: components['schemas']['ForkMode'];
-      /** Target Bot Id */
+    /** @description ForkSessionRequest creates a forked session from a node or head. */
+    ForkSessionRequest: {
+      handoff_strategy?: components['schemas']['HandoffStrategy'] | null;
+      mode?: components['schemas']['ForkMode'] | null;
       target_bot_id?: string | null;
       target_harness?: components['schemas']['HarnessId'] | null;
-      /** Title */
       title?: string | null;
-      /** Up To Node Id */
       up_to_node_id?: string | null;
     };
-    /**
-     * ForkResponse
-     * @description 会话分叉响应。
-     */
-    ForkResponse: {
-      /** Copied Nodes */
+    /** @description ForkSessionView returns the newly created fork session and lineage metadata. */
+    ForkSessionView: {
+      /** Format: int32 */
       copied_nodes: number;
-      /** Forked At Node Id */
       forked_at_node_id?: string | null;
-      /** Forked From Session Id */
       forked_from_session_id: string;
       handoff_strategy?: components['schemas']['HandoffStrategy'] | null;
-      /** Handoff Summary */
       handoff_summary?: string | null;
-      session: components['schemas']['SessionResponse'];
+      session: components['schemas']['SessionView'];
     };
-    /**
-     * GhAccountInfo
-     * @description 本机 `gh auth status` 探测到的单个 GitHub 账号状态。
-     */
-    GhAccountInfo: {
-      /**
-       * Active
-       * @default false
-       */
-      active: boolean;
-      /** Error */
-      error?: string | null;
-      /** Host */
-      host: string;
-      /**
-       * Scopes
-       * @default []
-       */
-      scopes: string[];
-      /**
-       * Source
-       * @default keyring
-       */
-      source: string;
-      /**
-       * Token Valid
-       * @default true
-       */
-      token_valid: boolean;
-      /** User */
-      user: string;
-    };
-    /**
-     * GhScopeCheck
-     * @description 单个必需或可选 GitHub Scope 的检查状态。
-     */
-    GhScopeCheck: {
-      /**
-       * Present
-       * @default false
-       */
-      present: boolean;
-      /**
-       * Required
-       * @default true
-       */
-      required: boolean;
-      /** Scope */
-      scope: string;
-    };
-    /**
-     * GitCheckpointCreateRequest
-     * @description 创建轻量非侵入 `git stash create` Checkpoint 的请求体。
-     */
+    /** @description GitCheckpointCreateRequest creates a non-intrusive git stash create checkpoint. */
     GitCheckpointCreateRequest: {
-      /**
-       * Message
-       * @default ello-checkpoint
-       */
-      message: string;
-      /** Repo Path */
+      message?: string;
       repo_path?: string | null;
     };
-    /**
-     * GitCheckpointRestoreRequest
-     * @description 回滚工作区至指定 Checkpoint 的请求体（支撑 D4 `revert_files=true`）。
-     */
+    /** @description GitCheckpointRestoreRequest restores a Worktree back to a checkpoint ref. */
     GitCheckpointRestoreRequest: {
-      /** Checkpoint Ref */
-      checkpoint_ref: string;
-      /**
-       * Clean Untracked
-       * @default false
-       */
-      clean_untracked: boolean;
-      /**
-       * Create Backup
-       * @default true
-       */
-      create_backup: boolean;
-      /** Repo Path */
+      checkpoint_ref?: string;
+      clean_untracked?: boolean;
+      create_backup?: boolean | null;
       repo_path?: string | null;
     };
-    /**
-     * GitCheckpointRestoreResult
-     * @description 工作区 Checkpoint 代码回滚结果（附回滚前安全备份 ref 支撑 Restore 撤销）。
-     */
+    /** @description GitCheckpointRestoreResult is returned by POST /v1/worktrees/:wid/git/restore. */
     GitCheckpointRestoreResult: {
-      /** Backup Checkpoint Ref */
       backup_checkpoint_ref?: string | null;
-      /**
-       * Repo Path
-       * @default
-       */
       repo_path: string;
-      /** Restored At */
       restored_at: string;
-      /** Restored Ref */
       restored_ref: string;
-      /** Worktree Id */
       worktree_id: string;
     };
-    /**
-     * GitCheckpointResult
-     * @description 基于 `git stash create` 的非侵入轻量轮次快照结果。
-     */
+    /** @description GitCheckpointResult is returned by POST /v1/worktrees/:wid/git/checkpoints. */
     GitCheckpointResult: {
-      /** Checkpoint Ref */
       checkpoint_ref: string;
-      /** Created At */
       created_at: string;
-      /** Has Local Changes */
       has_local_changes: boolean;
-      /** Head Oid */
       head_oid: string;
-      /**
-       * Repo Path
-       * @default
-       */
       repo_path: string;
-      /** Worktree Id */
       worktree_id: string;
     };
-    /**
-     * GitCommitMessageDraftRequest
-     * @description AI Commit 草稿生成请求体（仅生成草稿，绝不执行提交）。
-     */
+    /** @description GitCommitMessageDraftRequest generates a Conventional Commit draft from staged diff. */
     GitCommitMessageDraftRequest: {
-      /** Hint */
       hint?: string | null;
-      /** Repo Path */
       repo_path?: string | null;
     };
-    /**
-     * GitCommitMessageDraftResult
-     * @description AI Commit 草稿生成结果（仅出草稿，绝不自动提交，强制剥离 AI 署名行）。
-     */
+    /** @description GitCommitMessageDraftResult is returned by POST /v1/worktrees/:wid/git/commit-message. */
     GitCommitMessageDraftResult: {
-      /**
-       * Body
-       * @default
-       */
       body: string;
-      /** Diff Bytes */
+      /** Format: int32 */
       diff_bytes: number;
-      /**
-       * Diff Truncated
-       * @default false
-       */
       diff_truncated: boolean;
-      /** Message */
       message: string;
-      /**
-       * Repo Path
-       * @default
-       */
       repo_path: string;
-      /**
-       * Source
-       * @enum {string}
-       */
-      source: 'model' | 'heuristic';
-      /**
-       * Stripped Coauthors Count
-       * @default 0
-       */
+      source: string;
+      /** Format: int32 */
       stripped_coauthors_count: number;
-      /** Subject */
       subject: string;
-      /** Worktree Id */
       worktree_id: string;
     };
-    /**
-     * GitCommitRequest
-     * @description Git 提交请求体（默认 `strip_agent_coauthors=true` 自动剥离 AI 署名行）。
-     */
+    /** @description GitCommitRequest commits staged changes with AI Co-Authored-By stripping. */
     GitCommitRequest: {
-      /**
-       * Allow Empty
-       * @default false
-       */
-      allow_empty: boolean;
-      /**
-       * Amend
-       * @default false
-       */
-      amend: boolean;
-      /** Message */
-      message: string;
-      /** Repo Path */
+      allow_empty?: boolean;
+      amend?: boolean;
+      message?: string;
       repo_path?: string | null;
-      /**
-       * Strip Agent Coauthors
-       * @default true
-       */
-      strip_agent_coauthors: boolean;
+      strip_agent_coauthors?: boolean | null;
     };
-    /**
-     * GitCommitResult
-     * @description Git 提交结果（含剥离的 AI 署名计数）。
-     */
+    /** @description GitCommitResult is returned by POST /v1/worktrees/:wid/git/commit. */
     GitCommitResult: {
-      /**
-       * Branch
-       * @default
-       */
       branch: string;
-      /** Commit Sha */
       commit_sha: string;
-      /** Message */
       message: string;
-      /**
-       * Repo Path
-       * @default
-       */
       repo_path: string;
-      /** Short Sha */
       short_sha: string;
-      /**
-       * Stripped Coauthors Count
-       * @default 0
-       */
+      /** Format: int32 */
       stripped_coauthors_count: number;
-      /** Worktree Id */
       worktree_id: string;
     };
-    /**
-     * GitDiffResult
-     * @description 5 维作用域结构化 Diff 响应。
-     */
+    /** @description GitDiffResult is returned by GET /v1/worktrees/:wid/git/diff. */
     GitDiffResult: {
-      /** Base Ref */
       base_ref?: string | null;
-      /**
-       * Exclude Tests
-       * @default false
-       */
       exclude_tests: boolean;
-      /**
-       * Excluded Test Files
-       * @default 0
-       */
+      /** Format: int32 */
       excluded_test_files: number;
-      /** Files */
-      files?: components['schemas']['DiffFileEntry'][];
-      /**
-       * Repo Path
-       * @default
-       */
+      files: components['schemas']['DiffFileEntry'][];
       repo_path: string;
-      /** Scope */
       scope: string;
-      /** Target Ref */
       target_ref?: string | null;
-      /**
-       * Total Added
-       * @default 0
-       */
+      /** Format: int32 */
       total_added: number;
-      /**
-       * Total Deleted
-       * @default 0
-       */
+      /** Format: int32 */
       total_deleted: number;
-      /**
-       * Total Files
-       * @default 0
-       */
+      /** Format: int32 */
       total_files: number;
-      /** Worktree Id */
       worktree_id: string;
     };
-    /**
-     * GitDiscardRequest
-     * @description 文件级安全丢弃请求体（执行前强制创建备份 Checkpoint）。
-     */
+    /** @description GitDiscardRequest safely discards file-level changes after creating a backup checkpoint. */
     GitDiscardRequest: {
-      /**
-       * All Files
-       * @default false
-       */
-      all_files: boolean;
-      /**
-       * Include Untracked
-       * @default false
-       */
-      include_untracked: boolean;
-      /** Paths */
-      paths?: string[] | null;
-      /** Repo Path */
+      all_files?: boolean;
+      include_untracked?: boolean;
+      paths?: string[];
       repo_path?: string | null;
     };
-    /**
-     * GitDiscardResult
-     * @description 文件级或 Hunk 级破坏性丢弃结果（强制包含操作前备份 Checkpoint 引用）。
-     */
+    /** @description GitDiscardResult is returned by file/hunk discard endpoints with a mandatory backup ref. */
     GitDiscardResult: {
-      /** Backup Checkpoint Ref */
       backup_checkpoint_ref: string;
-      /**
-       * Repo Path
-       * @default
-       */
       repo_path: string;
       status: components['schemas']['GitStatusResult'];
-      /** Worktree Id */
       worktree_id: string;
     };
     /** @enum {string} */
@@ -6257,126 +3998,53 @@ export interface components {
       | 'copied'
       | 'typechanged'
       | 'unmerged';
-    /**
-     * GitHubAccountBinding
-     * @description 项目级 GitHub 账号绑定（持久化至 `projects.gh_account_json`，不污染全局 `gh` 激活态）。
-     */
+    /** @description GitHubAccountBinding binds a project to a specific GitHub host and account. */
     GitHubAccountBinding: {
-      /**
-       * Host
-       * @default github.com
-       */
       host: string;
-      /** User */
       user: string;
     };
     /** @enum {string} */
     GitHubAuthMode: 'gh_cli' | 'pat' | 'github_app';
     /** @enum {string} */
     GitHubCiStatus: 'passed' | 'failed' | 'pending' | 'neutral';
-    /**
-     * GitHubConnectorStatusView
-     * @description GitHub 连接器结构化实时自检视图（认证方式、账号、Scope、免配额水位与 SSH 映射）。
-     */
+    /** @description GitHubConnectorStatusView is the structured diagnostic snapshot for a GitHub connector. */
     GitHubConnectorStatusView: {
-      /**
-       * Accounts
-       * @default []
-       */
-      accounts: components['schemas']['GhAccountInfo'][];
-      /** Active User */
+      accounts: components['schemas']['ConnectorGhAccountInfo'][];
       active_user?: string | null;
-      /**
-       * Active Watches
-       * @default 0
-       */
+      /** Format: int32 */
       active_watches: number;
-      /** @default gh_cli */
       auth_mode: components['schemas']['GitHubAuthMode'];
-      /** Error */
       error?: string | null;
-      /**
-       * Host
-       * @default github.com
-       */
       host: string;
-      /** Ok */
       ok: boolean;
-      /** Owner Github Id */
       owner_github_id?: string | null;
-      rate_limit?: components['schemas']['RateLimitSnapshot'] | null;
-      /** Refresh Commands */
-      refresh_commands?: {
+      rate_limit?: components['schemas']['ConnectorRateLimitSnapshot'] | null;
+      refresh_commands: {
         [key: string]: string;
       };
-      /**
-       * Repo Mappings
-       * @default []
-       */
-      repo_mappings: components['schemas']['GitHubRepoMappingView'][];
-      /**
-       * Scope Checks
-       * @default []
-       */
-      scope_checks: components['schemas']['GhScopeCheck'][];
-      /**
-       * Transport Mode
-       * @default polling
-       * @enum {string}
-       */
-      transport_mode: 'polling' | 'reverse';
-      /** Webhook Path */
+      repo_mappings: components['schemas']['ConnectorGitHubRepoMappingView'][];
+      scope_checks: components['schemas']['ConnectorGhScopeCheck'][];
+      transport_mode: string;
       webhook_path?: string | null;
     };
-    /**
-     * GitHubLinkSnapshotView
-     * @description 挂载在 `WorkItemLinkView` / `WorkItemView` 上的实时 PR / Issue 只读状态快照。
-     */
+    /** @description GitHubLinkSnapshotView is a read-only PR/Issue status snapshot attached to work items/links. */
     GitHubLinkSnapshotView: {
-      /** Base Branch */
       base_branch?: string | null;
-      /** @default pending */
       ci_status: components['schemas']['GitHubCiStatus'];
-      /**
-       * Ci Summary
-       * @default
-       */
       ci_summary: string;
-      /** Head Sha */
       head_sha?: string | null;
-      /**
-       * Host
-       * @default github.com
-       */
       host: string;
-      /** @default pr */
       kind: components['schemas']['GitHubObjectKind'];
-      /** @default unknown */
       mergeable: components['schemas']['GitHubMergeableState'];
-      /** Number */
+      /** Format: int32 */
       number: number;
-      /** Owner */
       owner: string;
-      /** Repo */
       repo: string;
-      /** @default open */
       state: components['schemas']['GitHubObjectState'];
-      /** Synced At */
       synced_at: string;
-      /**
-       * Title
-       * @default
-       */
       title: string;
-      /**
-       * Unresolved Threads
-       * @default 0
-       */
+      /** Format: int32 */
       unresolved_threads: number;
-      /**
-       * Url
-       * @default
-       */
       url: string;
     };
     /** @enum {string} */
@@ -6385,292 +4053,116 @@ export interface components {
     GitHubObjectKind: 'pr' | 'issue';
     /** @enum {string} */
     GitHubObjectState: 'draft' | 'open' | 'merged' | 'closed';
-    /**
-     * GitHubRepoMappingView
-     * @description 前端 Connectors 面板展示的受管项目 SSH Alias → GitHub 规范仓库映射条目。
-     */
-    GitHubRepoMappingView: {
-      /**
-       * Aliased
-       * @default false
-       */
-      aliased: boolean;
-      bound_account?: components['schemas']['GitHubAccountBinding'] | null;
-      /** Full Name */
-      full_name: string;
-      /** Project Id */
-      project_id: string;
-      /** Project Name */
-      project_name: string;
-      /** Raw Host */
-      raw_host: string;
-      /** Resolved Host */
-      resolved_host: string;
-    };
-    /**
-     * GitHubWebhookResponse
-     * @description 直连 GitHub Webhook 接入响应（`POST /v1/connectors/{cid}/webhooks/github`）。
-     */
+    /** @description GitHubWebhookResponse is returned by POST /v1/connectors/:cid/webhooks/github. */
     GitHubWebhookResponse: {
-      /** Accepted */
       accepted: boolean;
-      /** Delivery Id */
       delivery_id: string;
-      /**
-       * Duplicate
-       * @default false
-       */
       duplicate: boolean;
-      /**
-       * Emitted Count
-       * @default 0
-       */
+      /** Format: int32 */
       emitted_count: number;
-      /** Github Event */
       github_event: string;
     };
-    /**
-     * GitHunkPatchRequest
-     * @description Git Hunk 级暂存/取消暂存/丢弃请求体（Unified Diff 补丁）。
-     */
+    /** @description GitHunkPatchRequest carries a unified diff patch for hunk stage/unstage/discard. */
     GitHunkPatchRequest: {
-      /** Patch */
-      patch: string;
-      /** Repo Path */
+      patch?: string;
       repo_path?: string | null;
     };
-    /**
-     * GitMergeRequest
-     * @description Git 合并或 Squash 请求体（默认 `strip_agent_coauthors=true`）。
-     */
+    /** @description GitMergeRequest merges or squashes source_branch into the current Worktree branch. */
     GitMergeRequest: {
-      /** Message */
       message?: string | null;
-      /**
-       * No Ff
-       * @default false
-       */
-      no_ff: boolean;
-      /** Repo Path */
+      no_ff?: boolean;
       repo_path?: string | null;
-      /** Source Branch */
-      source_branch: string;
-      /** @default merge */
-      strategy: components['schemas']['MergeStrategy'];
-      /**
-       * Strip Agent Coauthors
-       * @default true
-       */
-      strip_agent_coauthors: boolean;
+      source_branch?: string;
+      strategy?: components['schemas']['MergeStrategy'] | null;
+      strip_agent_coauthors?: boolean | null;
     };
-    /**
-     * GitMergeResult
-     * @description Git 合并/Squash 结果（含剥离的 AI 署名计数）。
-     */
+    /** @description GitMergeResult is returned by POST /v1/worktrees/:wid/git/merge. */
     GitMergeResult: {
-      /** Commit Sha */
       commit_sha: string;
-      /**
-       * Fast Forward
-       * @default false
-       */
       fast_forward: boolean;
-      /**
-       * Repo Path
-       * @default
-       */
       repo_path: string;
-      /** Source Branch */
       source_branch: string;
       strategy: components['schemas']['MergeStrategy'];
-      /**
-       * Stripped Coauthors Count
-       * @default 0
-       */
+      /** Format: int32 */
       stripped_coauthors_count: number;
-      /**
-       * Target Branch
-       * @default
-       */
       target_branch: string;
-      /** Worktree Id */
       worktree_id: string;
     };
     /** @enum {string} */
     GitProvider: 'github' | 'gitlab' | 'other';
-    /**
-     * GitPushRequest
-     * @description 显式 Git Push 请求体。
-     */
+    /** @description GitPushRequest explicitly pushes the current or named branch to a remote. */
     GitPushRequest: {
-      /** Branch */
       branch?: string | null;
-      /**
-       * Force With Lease
-       * @default false
-       */
-      force_with_lease: boolean;
-      /**
-       * Remote
-       * @default origin
-       */
-      remote: string;
-      /** Repo Path */
+      force_with_lease?: boolean;
+      remote?: string;
       repo_path?: string | null;
-      /**
-       * Set Upstream
-       * @default false
-       */
-      set_upstream: boolean;
+      set_upstream?: boolean;
     };
-    /**
-     * GitPushResult
-     * @description 显式 Git Push 执行结果。
-     */
+    /** @description GitPushResult is returned by POST /v1/worktrees/:wid/git/push. */
     GitPushResult: {
-      /** Branch */
       branch: string;
-      /**
-       * Output
-       * @default
-       */
       output: string;
-      /** Remote */
       remote: string;
-      /**
-       * Repo Path
-       * @default
-       */
       repo_path: string;
-      /** Worktree Id */
       worktree_id: string;
     };
-    /**
-     * GitStageRequest
-     * @description Git 暂存或取消暂存请求体。
-     */
+    /** @description GitStageRequest stages or unstages selected paths or all changes. */
     GitStageRequest: {
-      /**
-       * All Files
-       * @default false
-       */
-      all_files: boolean;
-      /** Paths */
-      paths?: string[] | null;
-      /** Repo Path */
+      all_files?: boolean;
+      paths?: string[];
       repo_path?: string | null;
     };
-    /**
-     * GitStatusEntry
-     * @description 单条 Git 变更状态记录。
-     */
+    /** @description GitStatusEntry describes one staged, unstaged, or conflicted file change. */
     GitStatusEntry: {
-      /** Index Code */
       index_code: string;
-      /** Orig Path */
       orig_path?: string | null;
-      /** Path */
       path: string;
       status: components['schemas']['GitFileStatus'];
-      /** Worktree Code */
       worktree_code: string;
     };
-    /**
-     * GitStatusResult
-     * @description `git status --porcelain=v2 --branch` 结构化结果。
-     */
+    /** @description GitStatusResult is returned by GET /v1/worktrees/:wid/git/status and stage/unstage endpoints. */
     GitStatusResult: {
-      /**
-       * Ahead
-       * @default 0
-       */
+      /** Format: int32 */
       ahead: number;
-      /**
-       * Behind
-       * @default 0
-       */
+      /** Format: int32 */
       behind: number;
-      /**
-       * Branch
-       * @default
-       */
       branch: string;
-      /** Conflicted */
-      conflicted?: components['schemas']['GitStatusEntry'][];
-      /** Head Oid */
+      conflicted: components['schemas']['GitStatusEntry'][];
       head_oid?: string | null;
-      /** Is Clean */
       is_clean: boolean;
-      /**
-       * Repo Path
-       * @default
-       */
       repo_path: string;
-      /** Staged */
-      staged?: components['schemas']['GitStatusEntry'][];
-      /** Unstaged */
-      unstaged?: components['schemas']['GitStatusEntry'][];
-      /** Untracked */
-      untracked?: string[];
-      /** Upstream */
+      staged: components['schemas']['GitStatusEntry'][];
+      unstaged: components['schemas']['GitStatusEntry'][];
+      untracked: string[];
       upstream?: string | null;
-      /** Worktree Id */
       worktree_id: string;
     };
-    /**
-     * GitWorktreeListItem
-     * @description `git worktree list --porcelain` 结构化条目。
-     */
+    /** @description GitWorktreeListItem captures one entry from `git worktree list --porcelain`. */
     GitWorktreeListItem: {
-      /** Branch */
       branch?: string | null;
-      /** Head */
       head?: string | null;
-      /**
-       * Is Bare
-       * @default false
-       */
       is_bare: boolean;
-      /**
-       * Is Detached
-       * @default false
-       */
       is_detached: boolean;
-      /**
-       * Is Locked
-       * @default false
-       */
       is_locked: boolean;
-      /**
-       * Is Prunable
-       * @default false
-       */
       is_prunable: boolean;
-      /** Path */
       path: string;
     };
-    /**
-     * GitWorktreeListResponse
-     * @description 底层 `git worktree list --porcelain` 结构化响应。
-     */
+    /** @description GitWorktreeListResponse is returned by GET /v1/projects/:pid/worktrees/git. */
     GitWorktreeListResponse: {
-      /** Items */
       items: components['schemas']['GitWorktreeListItem'][];
-      /** Project Id */
       project_id: string;
-      /** Repo Rel Path */
       repo_rel_path: string;
     };
-    /** HTTPValidationError */
-    HTTPValidationError: {
-      /** Detail */
-      detail?: components['schemas']['ValidationError'][];
+    GoogleProtobufValue: unknown;
+    /** @description GrantBotProjectRequest grants or updates a Bot's access_role on project_id. */
+    GrantBotProjectRequest: {
+      access_role?: components['schemas']['ProjectAccessRole'] | null;
     };
-    /**
-     * HandoffCategory
-     * @description 18 类需人类接管的浏览器边界事件枚举。
-     * @enum {string}
-     */
+    /** @description GrantConnectorBotACLRequest grants a Bot access to a connector via POST body. */
+    GrantConnectorBotACLRequest: {
+      bot_id?: string;
+    };
+    /** @enum {string} */
     HandoffCategory:
       | 'passkey_webauthn'
       | 'oauth_sso'
@@ -6690,418 +4182,180 @@ export interface components {
       | 'native_dialog_print'
       | 'certificate_client_auth'
       | 'manual_takeover';
-    /**
-     * HandoffDetection
-     * @description 单次 18 类人工接管边界命中结果。
-     */
-    HandoffDetection: {
-      category: components['schemas']['HandoffCategory'];
-      inbox_reason: components['schemas']['BrowserHandoffReason'];
-      /** Instruction */
-      instruction: string;
-      /** Matched Signal */
-      matched_signal: string;
-      /** Origin */
-      origin: string;
-      realtime_reason: components['schemas']['RealtimeHandoffReason'];
-    };
-    /**
-     * HandoffResumeRequest
-     * @description 人工完成接管后恢复标签页的请求体。
-     */
-    HandoffResumeRequest: {
-      /**
-       * Action
-       * @default completed
-       * @enum {string}
-       */
-      action: 'completed' | 'cancel';
-      /** @default app */
-      decided_via: components['schemas']['InboxDecidedVia'];
-      /** Expected Args Hash */
-      expected_args_hash?: string | null;
-      /** Note */
-      note?: string | null;
-    };
-    /**
-     * HandoffResumeResponse
-     * @description 人工接管恢复后的响应体。
-     */
-    HandoffResumeResponse: {
-      /** Resolved Inbox Item Id */
-      resolved_inbox_item_id?: string | null;
-      tab: components['schemas']['BrowserTabView'];
-    };
     /** @enum {string} */
     HandoffStrategy: 'latest_status' | 'recent_turns' | 'full_transcript';
-    /**
-     * HandoffTakeoverRequest
-     * @description 人类主动原子抢占浏览器标签页控制权的请求体。
-     */
-    HandoffTakeoverRequest: {
-      /** Note */
-      note?: string | null;
-      /** Reason */
-      reason?: string | null;
-    };
-    /**
-     * HandoffTakeoverResponse
-     * @description 人类主动抢占浏览器标签页控制权后的响应体。
-     */
-    HandoffTakeoverResponse: {
-      tab: components['schemas']['BrowserTabView'];
-    };
     /** @enum {string} */
     HandoverHarnessPolicy:
       'keep_current' | 'switch_on_next_turn' | 'fork_new_session';
-    /**
-     * HandoverRequest
-     * @description 统一会话交接请求（默认按目标 Bot 默认引擎创建接力新会话，双向落盘回执并自动启动首轮 Run）。
-     */
-    HandoverRequest: {
-      /**
-       * Auto Start Run
-       * @default true
-       */
-      auto_start_run: boolean;
-      /** Expected Revision */
+    /** @description HandoverSessionRequest hands a session over to another Bot or Harness. */
+    HandoverSessionRequest: {
+      auto_start_run?: boolean | null;
+      /** Format: int64 */
       expected_revision?: number | null;
-      /** @default latest_status */
-      handoff_strategy: components['schemas']['HandoffStrategy'];
-      /** @default fork_new_session */
-      harness_policy: components['schemas']['HandoverHarnessPolicy'];
-      /** Instruction */
+      handoff_strategy?: components['schemas']['HandoffStrategy'] | null;
+      harness_policy?: components['schemas']['HandoverHarnessPolicy'] | null;
       instruction?: string | null;
-      /** Target Bot Id */
-      target_bot_id: string;
-      /**
-       * Transfer Worktree
-       * @default true
-       */
-      transfer_worktree: boolean;
+      target_bot_id?: string;
+      transfer_worktree?: boolean | null;
     };
-    /**
-     * HandoverResponse
-     * @description 统一会话交接响应。
-     */
-    HandoverResponse: {
-      /**
-       * Active Run Interrupted
-       * @default false
-       */
+    /** @description HandoverSessionView summarizes session handover completion. */
+    HandoverSessionView: {
       active_run_interrupted: boolean;
-      /** Handoff Summary */
       handoff_summary?: string | null;
-      /** Instruction Queue Item Id */
       instruction_queue_item_id?: string | null;
-      /** Instruction Run Id */
       instruction_run_id?: string | null;
       mode: components['schemas']['HandoverHarnessPolicy'];
-      /** Pending Harness Switch */
       pending_harness_switch?: string | null;
-      /** Previous Bot Id */
       previous_bot_id: string;
-      session: components['schemas']['SessionResponse'];
-      /** Source Session Id */
+      session: components['schemas']['SessionView'];
       source_session_id: string;
-      /** Target Bot Id */
       target_bot_id: string;
-      /** Worktree Owner Updated */
       worktree_owner_updated: boolean;
     };
-    /**
-     * HarnessCapabilities
-     * @description 单 Harness 运行时能力声明矩阵。
-     */
-    HarnessCapabilities: {
-      /**
-       * Exact Context Breakdown
-       * @default false
-       */
+    /** @description HarnessCapabilitiesView declares runtime features supported by a harness adapter. */
+    HarnessCapabilitiesView: {
       exact_context_breakdown: boolean;
-      /**
-       * Inline Tool Approval
-       * @default false
-       */
       inline_tool_approval: boolean;
-      /**
-       * Live Steer
-       * @default false
-       */
       live_steer: boolean;
-      /**
-       * Mid Run Model Switch
-       * @default false
-       */
       mid_run_model_switch: boolean;
-      /**
-       * Native Compact
-       * @default false
-       */
       native_compact: boolean;
-      /**
-       * Native Fork Any Node
-       * @default false
-       */
       native_fork_any_node: boolean;
-      /**
-       * Native Fork At Head
-       * @default false
-       */
       native_fork_at_head: boolean;
-      /**
-       * Native Rewind Any Node
-       * @default false
-       */
       native_rewind_any_node: boolean;
-      /**
-       * Prompt Suggestions
-       * @default false
-       */
       prompt_suggestions: boolean;
-      /**
-       * Streaming Reasoning
-       * @default false
-       */
       streaming_reasoning: boolean;
-      /**
-       * Streaming Text
-       * @default true
-       */
       streaming_text: boolean;
-      /**
-       * Streaming Tool Events
-       * @default true
-       */
       streaming_tool_events: boolean;
-      /**
-       * Supports Smart Auto
-       * @default true
-       */
       supports_smart_auto: boolean;
     };
     /** @enum {string} */
     HarnessId: 'native' | 'claude' | 'codex' | 'agy';
-    /**
-     * HarnessListResponse
-     * @description `/v1/harnesses` 与 `/v1/harnesses/probe` 统一响应信封。
-     */
+    /** @description HarnessListResponse wraps harness probe results. */
     HarnessListResponse: {
-      /** Items */
-      items: components['schemas']['HarnessProbeResult'][];
+      items: components['schemas']['HarnessProbeResultView'][];
     };
-    /**
-     * HarnessProbeRequest
-     * @description 手动触发 Harness 探测缓存刷新的严格请求体。
-     */
-    HarnessProbeRequest: {
-      /** Harness Ids */
-      harness_ids?: components['schemas']['HarnessId'][] | null;
-    };
-    /**
-     * HarnessProbeResult
-     * @description 单个 Harness 的实时探测结果（安装态、版本、能力、模型列表、命令、熔断健康度）。
-     */
-    HarnessProbeResult: {
-      /** @default unknown */
+    /** @description HarnessProbeResultView summarizes a harness's install, version, capability, model, and health state. */
+    HarnessProbeResultView: {
       auth_mode: components['schemas']['AuthMode'];
-      /** Authenticated */
       authenticated?: boolean | null;
-      capabilities: components['schemas']['HarnessCapabilities'];
-      circuit_breaker?: components['schemas']['CircuitBreakerSnapshot'];
-      /** Cli Version */
+      capabilities: components['schemas']['HarnessCapabilitiesView'];
+      circuit_breaker?:
+        components['schemas']['CircuitBreakerSnapshotView'] | null;
       cli_version?: string | null;
       harness_id: components['schemas']['HarnessId'];
-      /** Healthy */
       healthy: boolean;
-      /** Installed */
       installed: boolean;
-      /** Latest Version */
       latest_version?: string | null;
-      /**
-       * Models
-       * @default []
-       */
-      models: components['schemas']['ModelCapabilitySchema'][];
-      /** Probed At */
-      probed_at?: string;
-      /**
-       * Provider Commands
-       * @default []
-       */
-      provider_commands: components['schemas']['SlashCommandSpec'][];
-      /**
-       * Skill Roots
-       * @default []
-       */
+      models: components['schemas']['ModelCapabilitySchemaView'][];
+      probed_at: string;
+      provider_commands: components['schemas']['SlashCommandSpecView'][];
       skill_roots: string[];
-      /**
-       * Upgrade Available
-       * @default false
-       */
       upgrade_available: boolean;
-      /** Upgrade Hint */
       upgrade_hint?: string | null;
     };
-    /**
-     * HealthResponse
-     * @description `GET /v1/health` 控制面健康检查响应。
-     */
+    /** @description HealthResponse is returned by GET /v1/health. */
     HealthResponse: {
-      /**
-       * Active Runs
-       * @default 0
-       */
+      /** Format: int32 */
       active_runs: number;
-      /**
-       * Api Schema Version
-       * @default 2
-       * @constant
-       */
-      api_schema_version: 2;
-      /**
-       * Connectors Connected
-       * @default 0
-       */
+      /** Format: int32 */
+      api_schema_version: number;
+      /** Format: int32 */
       connectors_connected: number;
-      /** Db Ok */
       db_ok: boolean;
-      /**
-       * Desktop Host Online
-       * @default false
-       */
       desktop_host_online: boolean;
-      /** Draining */
       draining: boolean;
       observability: components['schemas']['BootstrapObservabilitySummary'];
-      /** Server Time */
       server_time: string;
-      /**
-       * Status
-       * @enum {string}
-       */
-      status: 'ok' | 'draining' | 'degraded';
-      /** Version */
+      status: string;
       version: string;
     };
     /** @enum {integer} */
     HeatmapLevel: 0 | 1 | 2 | 3 | 4;
-    /**
-     * HomeSessionResetRequest
-     * @description `POST /v1/bots/{bot_id}/home-session/reset` 原子重置 Home Chat 请求。
-     */
+    /** @description HomeSessionResetRequest resets a Bot's Home Chat atomically. */
     HomeSessionResetRequest: {
-      /** Expected Revision */
+      /** Format: int64 */
       expected_revision?: number | null;
-      /**
-       * Force Stop
-       * @default false
-       */
-      force_stop: boolean;
+      force_stop?: boolean;
     };
-    /**
-     * HomeSessionResetResponse
-     * @description `POST /v1/bots/{bot_id}/home-session/reset` 原子重置 Home Chat 响应。
-     */
+    /** @description HomeSessionResetResponse returns the newly rotated Home Chat and archived session ID. */
     HomeSessionResetResponse: {
-      /** Archived Session Id */
       archived_session_id: string;
       session: components['schemas']['SessionResponse'];
     };
+    /** @description HostArtifactUploadResponse is returned with HTTP 201 Created by POST /v1/hosts/:host_id/artifacts. */
+    HostArtifactUploadResponse: {
+      artifact_id: string;
+      mime_type: string;
+      sha256: string;
+      /** Format: int64 */
+      size_bytes: number;
+    };
     /** @enum {string} */
     HostCapability: 'webview_browser' | 'design_mode' | 'macos_computer_use';
-    /**
-     * HostLeaseMetadata
-     * @description 桌面端 CDP 租约与宿主运行元数据。
-     */
+    /** @description HostInfo is an immutable snapshot of a connected execution host. */
+    HostInfo: {
+      /** Format: int32 */
+      active_jobs: number;
+      arch?: string;
+      capabilities: components['schemas']['HostCapability'][];
+      cdp_ws_url?: string;
+      connected_at: string;
+      connection_id: string;
+      device_id?: string;
+      display_name?: string;
+      healthy: boolean;
+      host_id: string;
+      last_heartbeat_at: string;
+      lease: components['schemas']['HostLeaseMetadata'];
+      /** Format: int64 */
+      lease_epoch: number;
+      node_kind: string;
+      os?: string;
+      transport: string;
+    };
+    /** @description HostLeaseMetadata holds desktop CDP lease details and host runtime metadata. */
     HostLeaseMetadata: {
-      /** App Version */
-      app_version?: string | null;
-      /** Cdp Token Header */
-      cdp_token_header?: string | null;
-      /** Cdp Ws Url */
-      cdp_ws_url?: string | null;
-      /** Electron Version */
-      electron_version?: string | null;
-      /** Lease Id */
-      lease_id?: string | null;
-      /** Metadata */
+      app_version?: string;
+      cdp_token_header?: string;
+      cdp_ws_url?: string;
+      electron_version?: string;
+      lease_id?: string;
       metadata?: {
-        [key: string]: components['schemas']['JsonValue'];
-      };
-      /** Platform */
-      platform?: string | null;
+        [key: string]: unknown;
+      } | null;
+      platform?: string;
     };
-    /**
-     * HostListResponse
-     * @description 在线桌面宿主列表响应。
-     */
+    /** @description HostListResponse is returned by GET /v1/hosts. */
     HostListResponse: {
-      /** Items */
-      items: components['schemas']['DesktopHostInfo'][];
-    };
-    /**
-     * ImageRefSegment
-     * @description 行内 `[Image #N]` 图片引用原子块（对应 `parts[]` 中第 `index` 张 `input_image`，支持 Rewind 无损还原）。
-     */
-    ImageRefSegment: {
-      /** Attachment Id */
-      attachment_id: string;
-      /** Index */
-      index: number;
-      /**
-       * @description discriminator enum property added by openapi-typescript
-       * @enum {string}
-       */
-      type: 'image_ref';
+      items: components['schemas']['HostInfo'][];
     };
     /** @enum {string} */
     InboxDecidedVia:
       'app' | 'desktop' | 'cli' | 'agent_cli' | 'connector' | 'api' | 'system';
-    /**
-     * InboxItemView
-     * @description 统一收件箱条目的不可变只读领域视图。
-     */
+    /** @description InboxItemView is the read-only projection of an inbox_items approval card. */
     InboxItemView: {
-      /** Args Hash */
       args_hash?: string | null;
-      /** Bot Id */
       bot_id: string;
-      /** Call Id */
       call_id?: string | null;
-      /** Created At */
       created_at: string;
-      /** Decided Via */
       decided_via?: string | null;
-      /** Expires At */
       expires_at?: string | null;
-      /** Id */
       id: string;
       kind: components['schemas']['InboxKind'];
       outcome?: components['schemas']['InboxResolutionOutcome'] | null;
-      /** Payload */
       payload: {
-        [key: string]: components['schemas']['JsonValue'];
+        [key: string]: unknown;
       };
-      /** Resolution */
       resolution?: {
-        [key: string]: components['schemas']['JsonValue'];
+        [key: string]: unknown;
       } | null;
-      /** Resolved At */
       resolved_at?: string | null;
-      /** Revision */
+      /** Format: int64 */
       revision: number;
-      /** Run Id */
       run_id?: string | null;
-      /** Session Id */
       session_id?: string | null;
       state: components['schemas']['InboxState'];
-      /**
-       * Summary
-       * @default
-       */
       summary: string;
-      /** Title */
       title: string;
     };
     /** @enum {string} */
@@ -7113,644 +4367,334 @@ export interface components {
       | 'browser_handoff'
       | 'browser_write'
       | 'computer_foreground';
-    /**
-     * InboxListResponse
-     * @description 统一收件箱游标分页列表响应。
-     */
+    /** @description InboxListResponse returns keyset-paginated Inbox items. */
     InboxListResponse: {
-      /**
-       * Has More
-       * @default false
-       */
       has_more: boolean;
-      /** Items */
       items: components['schemas']['InboxItemView'][];
-      /** Next Cursor */
       next_cursor?: string | null;
     };
     /** @enum {string} */
     InboxResolutionOutcome: 'approved' | 'denied' | 'selected' | 'dismissed';
-    /**
-     * InboxResolveResponse
-     * @description 提交人工决议后的标准化响应。
-     */
+    /** @description InboxResolveResponse is returned by POST /v1/inbox/{item_id}/resolve. */
     InboxResolveResponse: {
       item: components['schemas']['InboxItemView'];
       outcome: components['schemas']['InboxResolutionOutcome'];
-      /** Resolution */
       resolution: {
-        [key: string]: components['schemas']['JsonValue'];
+        [key: string]: unknown;
       };
       resumed_via: components['schemas']['ResumeMode'];
     };
     /** @enum {string} */
     InboxState: 'pending' | 'resolved' | 'rejected' | 'ignored' | 'expired';
-    JsonValue: unknown;
     /** @enum {string} */
     KanbanStatus: 'todo' | 'in_progress' | 'in_review' | 'done';
-    /**
-     * LinkedRef
-     * @description Worktree 关联的外部 PR 或 Issue 引用。
-     */
+    /** @description LinkedRef represents an external PR or Issue reference attached to a Worktree. */
     LinkedRef: {
-      /**
-       * Kind
-       * @enum {string}
-       */
-      kind: 'pr' | 'issue';
-      /** Number */
+      kind: string;
+      /** Format: int32 */
       number?: number | null;
-      /** Title */
       title?: string | null;
-      /** Url */
       url: string;
     };
-    /**
-     * ListeningPort
-     * @description 单个归属指定 Worktree 进程树的活跃 TCP 监听端口条目。
-     */
-    ListeningPort: {
-      /** Host */
-      host: string;
-      /** Pid */
-      pid: number;
-      /** Port */
-      port: number;
-      /** Process Name */
-      process_name: string;
-      /** Terminal Id */
-      terminal_id?: string | null;
-      /** Url */
-      url: string;
-      /** Worktree Id */
-      worktree_id: string;
-    };
-    /**
-     * ListeningPortListResponse
-     * @description 工作区活跃监听 TCP 端口列表响应信封。
-     */
+    /** @description ListeningPortListResponse returns discovered listening ports for a worktree. */
     ListeningPortListResponse: {
-      /**
-       * Has More
-       * @default false
-       */
       has_more: boolean;
-      /** Items */
-      items: components['schemas']['ListeningPort'][];
-      /** Next Cursor */
+      items: components['schemas']['ListeningPortView'][];
       next_cursor?: string | null;
-      /** Worktree Id */
       worktree_id: string;
     };
-    /**
-     * MarkBotFolderReadResponse
-     * @description 批量将文件夹内全部 Bot 未读会话标为已读的结果。
-     */
-    MarkBotFolderReadResponse: {
-      /** Folder Id */
-      folder_id: string;
-      /**
-       * Marked Session Count
-       * @default 0
-       */
-      marked_session_count: number;
+    /** @description ListeningPortView describes an active TCP listening socket owned by a worktree. */
+    ListeningPortView: {
+      host: string;
+      /** Format: int32 */
+      pid: number;
+      /** Format: int32 */
+      port: number;
+      process_name: string;
+      terminal_id?: string | null;
+      url: string;
+      worktree_id: string;
     };
-    /**
-     * MemoryCandidateResolveRequest
-     * @description `memory_candidate` 候选记忆晋升审批决议入参。
-     */
-    MemoryCandidateResolveRequest: {
-      /**
-       * Action
-       * @enum {string}
-       */
-      action: 'accept' | 'edit_accept' | 'reject';
-      /** @default app */
-      decided_via: components['schemas']['InboxDecidedVia'];
-      /** Edited Body */
-      edited_body?: string | null;
-      /** Expected Args Hash */
-      expected_args_hash?: string | null;
-      /** Expected Revision */
-      expected_revision?: number | null;
-      /**
-       * @description discriminator enum property added by openapi-typescript
-       * @enum {string}
-       */
-      kind: 'memory_candidate';
-      /** Note */
-      note?: string | null;
+    /** @description MarkBotFolderReadResponse reports how many unread sessions were marked read. */
+    MarkBotFolderReadResponse: {
+      folder_id: string;
+      /** Format: int32 */
+      marked_session_count: number;
     };
     /** @enum {string} */
     MemoryMaintenance: 'auto' | 'manual';
-    /**
-     * MemoryProblemItem
-     * @description 扫描期间发现的损坏或非法记忆文件条目。
-     */
+    /** @description MemoryProblemItem describes a corrupt or unreadable memory topic file. */
     MemoryProblemItem: {
-      /** File */
       file: string;
-      /** Message */
       message: string;
-      /** Revision */
-      revision?: string | null;
+      revision: string;
     };
-    /**
-     * MemoryTidyRunPage
-     * @description 游标分页的记忆整理审计历史列表。
-     */
+    /** @description MemoryStats provides lightweight topic and tidy stats for BotDetailView. */
+    MemoryStats: {
+      /** Format: int32 */
+      inferred_count: number;
+      last_tidy_run?: components['schemas']['MemoryTidyRunView'] | null;
+      /** Format: int32 */
+      manual_topic_count: number;
+      /** Format: int32 */
+      problem_count: number;
+      /** Format: int32 */
+      topic_count: number;
+    };
+    /** @description MemoryTidyRunPage returns a paginated list of MemoryTidyRunView rows. */
     MemoryTidyRunPage: {
-      /**
-       * Has More
-       * @default false
-       */
       has_more: boolean;
-      /** Items */
       items: components['schemas']['MemoryTidyRunView'][];
-      /** Next Cursor */
       next_cursor?: string | null;
     };
-    /**
-     * MemoryTidyRunView
-     * @description 单次记忆整理审计记录完整视图。
-     */
+    /** @description MemoryTidyRunView is the read-only audit record for a memory tidy run. */
     MemoryTidyRunView: {
-      /** Bot Id */
       bot_id: string;
-      /** Changes Count */
+      /** Format: int64 */
       changes_count: number;
-      /** Created At */
       created_at: string;
       diff_summary: components['schemas']['TidyDiffSummary'];
-      /** Duration Ms */
+      /** Format: int64 */
       duration_ms: number;
-      /** Id */
       id: string;
-      /** Session Id */
       session_id?: string | null;
-      /** Sessions Scanned */
+      /** Format: int64 */
       sessions_scanned: number;
-      /** Snapshot Dir */
       snapshot_dir: string;
       status: components['schemas']['MemoryTidyStatus'];
-      /** Undone At */
       undone_at?: string | null;
     };
     /** @enum {string} */
     MemoryTidyStatus: 'running' | 'completed' | 'failed' | 'undone';
-    /**
-     * MemoryTidyTriggerRequest
-     * @description 手动触发记忆整理的可选参数体。
-     */
-    MemoryTidyTriggerRequest: {
-      /** Session Id */
-      session_id?: string | null;
-    };
-    /**
-     * MemoryTidyTriggerResponse
-     * @description 手动触发记忆整理返回的 `202 Accepted` 异步追踪载荷。
-     */
+    /** @description MemoryTidyTriggerResponse is returned with HTTP 202 Accepted on POST /v1/bots/{bot_id}/memory/tidy. */
     MemoryTidyTriggerResponse: {
-      /** Bot Id */
       bot_id: string;
-      /** Status */
       status: string;
-      /** Tidy Run Id */
       tidy_run_id: string;
     };
-    /**
-     * MemoryTidyUndoRequest
-     * @description 一键 `Undo tidy-up` 请求体（默认 `index_only`，可选 `full`）。
-     */
-    MemoryTidyUndoRequest: {
-      /** @default index_only */
-      scope: components['schemas']['UndoScope'];
-    };
-    /**
-     * MemoryTopicDetail
-     * @description 单个记忆主题完整详情（含 Markdown 正文）。
-     */
+    /** @description MemoryTopicDetail extends MemoryTopicItem with the Markdown body. */
     MemoryTopicDetail: {
-      /** Body */
       body: string;
-      /** Description */
       description: string;
-      /** @default auto */
       maintenance: components['schemas']['MemoryMaintenance'];
-      /** Name */
       name: string;
-      /** Revision */
       revision: string;
       type: components['schemas']['MemoryType'];
-      /** Updated At */
       updated_at: string;
-      /** Uri */
       uri: string;
     };
-    /**
-     * MemoryTopicItem
-     * @description 列表视图中的单个记忆主题摘要。
-     */
+    /** @description MemoryTopicItem summarizes a single memory topic in list responses. */
     MemoryTopicItem: {
-      /** Description */
       description: string;
-      /** @default auto */
       maintenance: components['schemas']['MemoryMaintenance'];
-      /** Name */
       name: string;
-      /** Revision */
       revision: string;
       type: components['schemas']['MemoryType'];
-      /** Updated At */
       updated_at: string;
-      /** Uri */
       uri: string;
     };
-    /**
-     * MemoryTopicPutRequest
-     * @description 创建或更新单个记忆主题的严格请求体（纯 string 字段，支持 `maintenance`）。
-     */
-    MemoryTopicPutRequest: {
-      /** Body */
-      body: string;
-      /** Description */
-      description: string;
-      /** Expected Revision */
-      expected_revision?: string | null;
-      /** @default auto */
-      maintenance: components['schemas']['MemoryMaintenance'];
-      type: components['schemas']['MemoryType'];
-    };
-    /**
-     * MemoryType
-     * @description 四类封闭分类；索引按这个顺序排列。
-     * @enum {string}
-     */
+    /** @enum {string} */
     MemoryType: 'user' | 'feedback' | 'project' | 'reference';
-    /**
-     * MergeSideChatRequest
-     * @description 将 `btw` 旁路探索结论结构化回并主会话尾部请求（保主会话 KV Cache）。
-     */
+    /** @description MergeSideChatRequest merges a btw side-chat back into its parent session. */
     MergeSideChatRequest: {
-      /** Conclusion */
       conclusion?: string | null;
-      /** @default summary */
-      mode: components['schemas']['SideChatMergeMode'];
+      mode?: components['schemas']['SideChatMergeMode'] | null;
     };
-    /**
-     * MergeSideChatResponse
-     * @description `btw` 回并主会话结果。
-     */
+    /** @description MergeSideChatResponse summarizes merging a btw side-chat into its parent session. */
     MergeSideChatResponse: {
-      /**
-       * Kv Cache Preserved
-       * @default true
-       */
       kv_cache_preserved: boolean;
-      /** Main Session Id */
       main_session_id: string;
-      /** Merged Node Id */
       merged_node_id: string;
-      /** Merged Seq */
+      /** Format: int64 */
       merged_seq: number;
-      /** Side Chat Id */
       side_chat_id: string;
-      /** Summary */
       summary: string;
-      /** Turns Merged */
+      /** Format: int32 */
       turns_merged: number;
     };
     /** @enum {string} */
     MergeStrategy: 'merge' | 'squash' | 'ff_only';
-    /**
-     * MessageIngressRequest
-     * @description 消息入站请求：支持 D8 保序 `segments[]` 和/或结构化 `parts[]`、`delivery_mode` 与 `reply_to_node_id`。
-     */
-    MessageIngressRequest: {
-      /** @default auto */
-      delivery_mode: components['schemas']['DeliveryMode'];
-      /** Parts */
-      parts?:
-        | {
-            [key: string]: components['schemas']['JsonValue'];
-          }[]
-        | null;
-      /** Reply To Node Id */
-      reply_to_node_id?: string | null;
-      /** Segments */
-      segments?: components['schemas']['MessageSegment'][] | null;
-    };
-    /**
-     * MessageIngressResponse
-     * @description 消息入站受理响应（支持 `Idempotency-Key` 精确回放）。
-     */
+    /** @description MessageIngressResponse reports how a submitted message was accepted. */
     MessageIngressResponse: {
-      /**
-       * Chat Mentions
-       * @default []
-       */
-      chat_mentions: components['schemas']['ResolvedChatMention'][];
-      /**
-       * Commands
-       * @default []
-       */
+      chat_mentions: components['schemas']['ResolvedChatMentionView'][];
       commands: string[];
       delivery_mode: components['schemas']['DeliveryMode'];
       disposition: components['schemas']['SubmissionDisposition'];
-      /**
-       * File Mentions
-       * @default []
-       */
-      file_mentions: components['schemas']['ResolvedFileMention'][];
-      /** Input Id */
+      file_mentions: components['schemas']['ResolvedFileMentionView'][];
       input_id: string;
-      /**
-       * Mentioned Bots
-       * @default []
-       */
-      mentioned_bots: components['schemas']['ResolvedBotMention'][];
-      /** Node Id */
+      mentioned_bots: components['schemas']['ResolvedBotMentionView'][];
       node_id?: string | null;
-      /** Queue Item Id */
       queue_item_id?: string | null;
-      /** Rendered Text */
       rendered_text: string;
-      /**
-       * Replayed
-       * @default false
-       */
       replayed: boolean;
-      /** Run Id */
       run_id?: string | null;
-      /** Session Id */
       session_id: string;
-      /**
-       * Skills
-       * @default []
-       */
       skills: string[];
     };
-    MessageSegment:
-      | components['schemas']['TextSegment']
-      | components['schemas']['BotMentionSegment']
-      | components['schemas']['FileMentionSegment']
-      | components['schemas']['ChatMentionSegment']
-      | components['schemas']['CommandSegment']
-      | components['schemas']['SkillSegment']
-      | components['schemas']['ImageRefSegment'];
-    /**
-     * ModelCapabilitySchema
-     * @description 单个模型的动态能力 Schema，驱动前端三列模型选择器按需裁剪参数。
-     */
-    ModelCapabilitySchema: {
-      /**
-       * Available
-       * @default true
-       */
+    /** @description MessageSegmentInput represents one order-preserving rich Composer segment. */
+    MessageSegmentInput: {
+      args?: string | null;
+      attachment_id?: string | null;
+      bot_id?: string | null;
+      /** Format: int32 */
+      end_line?: number | null;
+      /** Format: int32 */
+      index?: number | null;
+      name?: string | null;
+      node_id?: string | null;
+      path?: string | null;
+      project_id?: string | null;
+      session_id?: string | null;
+      source?: string | null;
+      /** Format: int32 */
+      start_line?: number | null;
+      text?: string | null;
+      title?: string | null;
+      type?: string;
+    };
+    /** @description ModelCapabilitySchemaView describes one model's dynamic capability envelope. */
+    ModelCapabilitySchemaView: {
       available: boolean;
-      /** Cli Version */
       cli_version?: string | null;
-      /** Context Window */
+      /** Format: int64 */
       context_window: number;
-      /** Display Name */
       display_name: string;
-      /**
-       * Effort Levels
-       * @default []
-       */
-      effort_levels: (
-        | 'none'
-        | 'minimal'
-        | 'low'
-        | 'medium'
-        | 'high'
-        | 'xhigh'
-        | 'max'
-        | 'ultra'
-      )[];
-      /**
-       * Fast
-       * @default false
-       */
+      effort_levels: components['schemas']['ReasoningEffortLevel'][];
       fast: boolean;
-      /** Model Id */
       model_id: string;
-      /** Pricing Per Mtok Usd */
       pricing_per_mtok_usd?: {
         [key: string]: number;
-      } | null;
-      /**
-       * Provider Commands
-       * @default []
-       */
-      provider_commands: components['schemas']['SlashCommandSpec'][];
-      /** Routing Group */
+      };
+      provider_commands: components['schemas']['SlashCommandSpecView'][];
       routing_group?: string | null;
-      /**
-       * Supports Vision
-       * @default true
-       */
       supports_vision: boolean;
-      /**
-       * Ultracode
-       * @default false
-       */
       ultracode: boolean;
-      /** Upgrade Hint */
       upgrade_hint?: string | null;
     };
-    /**
-     * NestedRepoInfo
-     * @description 项目目录树中自动发现的单个 Git 仓库（根仓或嵌套子仓）状态视图。
-     */
+    /** @description NestedRepoInfo describes a discovered Git repository (root or nested). */
     NestedRepoInfo: {
-      /**
-       * Branch
-       * @default
-       */
       branch: string;
-      /** Default Branch */
       default_branch?: string | null;
       git_provider?: components['schemas']['GitProvider'] | null;
-      /**
-       * Is Dirty
-       * @default false
-       */
       is_dirty: boolean;
-      /**
-       * Is Worktree
-       * @default false
-       */
       is_worktree: boolean;
-      /** Path */
       path: string;
-      /** Rel Path */
       rel_path: string;
-      /** Remote Url */
       remote_url?: string | null;
     };
     /** @enum {string} */
     NoiseReductionMode: 'off' | 'balanced' | 'strict';
-    /**
-     * ObservabilityStatusResponse
-     * @description `GET /v1/observability/status` 响应模型（脱敏后的 Langfuse 配置、深链模板与导出健康状态）。
-     */
+    /** @description ObservabilityStatusResponse returns sanitized exporter configuration and health. */
     ObservabilityStatusResponse: {
       content_policy: components['schemas']['ContentPolicy'];
       export_health: components['schemas']['ExportHealthView'];
-      /**
-       * Exporter
-       * @enum {string}
-       */
-      exporter: 'none' | 'file' | 'langfuse';
-      /** Langfuse Base Url */
+      exporter: string;
       langfuse_base_url?: string | null;
-      /** Langfuse Configured */
       langfuse_configured: boolean;
-      /** Trace Url Template */
       trace_url_template?: string | null;
     };
-    /**
-     * PairingCodeResponse
-     * @description `POST /v1/pairing/codes` 一次性配对码签发响应。
-     */
+    /** @description OrchestrateEmptyResponse represents an empty HTTP 204 No Content response. */
+    OrchestrateEmptyResponse: Record<string, never>;
+    /** @description PairingCodeResponse is returned by POST /v1/pairing/codes. */
     PairingCodeResponse: {
-      /** Code Preview */
       code_preview: string;
-      /** Expires At */
       expires_at: string;
-      /** Label */
       label?: string | null;
-      /** Pair Id */
       pair_id: string;
       role: components['schemas']['DeviceRole'];
-      /** @default direct */
       transport_hint: components['schemas']['PairingTransportHint'];
-      /** Uri */
       uri: string;
     };
-    /**
-     * PairingExchangeRequest
-     * @description `POST /v1/pairing/exchange` 一次性配对码换发设备 Token 请求（免旧 Bearer Token）。
-     */
+    /** @description PairingExchangeRequest exchanges a one-time pairing code for a device token and Ed25519 challenge proof. */
     PairingExchangeRequest: {
-      /** Challenge */
-      challenge: string;
-      /** Code */
-      code: string;
-      /** Device Name */
-      device_name: string;
-      /** Host Id */
+      challenge?: string;
+      code?: string;
+      device_name?: string;
       host_id?: string | null;
-      platform: components['schemas']['DevicePlatform'];
-      /** Public Key */
+      platform?: components['schemas']['DevicePlatform'];
       public_key?: string | null;
     };
-    /**
-     * PairingExchangeResponse
-     * @description `POST /v1/pairing/exchange` 设备 Token 与主脑 Ed25519 挑战签名响应。
-     */
+    /** @description PairingExchangeResponse is returned by POST /v1/pairing/exchange. */
     PairingExchangeResponse: {
-      /** Challenge Signature */
       challenge_signature: string;
-      /** Device Id */
       device_id: string;
-      /** Device Token */
       device_token: string;
       role: components['schemas']['DeviceRole'];
-      /**
-       * Scopes
-       * @default []
-       */
       scopes: string[];
-      /** Server Fingerprint */
       server_fingerprint: string;
-      /** Server Id */
       server_id: string;
-      /** Server Name */
       server_name: string;
-      /** Server Public Key */
       server_public_key: string;
     };
     /** @enum {string} */
     PairingTransportHint: 'direct' | 'relay';
-    /**
-     * PatchBrowserTabRequest
-     * @description 更新浏览器标签页元数据的严格请求体。
-     */
+    /** @description PatchBrowserTabRequest partially updates controlled browser tab metadata. */
     PatchBrowserTabRequest: {
       host_kind?: components['schemas']['BrowserHostKind'] | null;
-      /** Is Pinned */
       is_pinned?: boolean | null;
-      /** Title */
+      project_id?: string | null;
+      session_id?: string | null;
       title?: string | null;
-      /** Url */
       url?: string | null;
+    };
+    /** @description PatchSessionQueueItemRequest edits a queued message item. */
+    PatchSessionQueueItemRequest: {
+      delivery_mode?: components['schemas']['QueueDeliveryMode'] | null;
+      parts?: {
+        [key: string]: unknown;
+      }[];
+      segments?: components['schemas']['MessageSegmentInput'][];
+    };
+    /** @description PatchSessionRequest updates session metadata under expected_revision. */
+    PatchSessionRequest: {
+      archived?: boolean | null;
+      computer_target_override?: components['schemas']['ComputerTarget'] | null;
+      effort_override?: string | null;
+      /** Format: int64 */
+      expected_revision?: number;
+      fast_override?: boolean | null;
+      /** Format: int64 */
+      mark_read_seq?: number | null;
+      model_override?: string | null;
+      muted?: boolean | null;
+      permission_mode_override?:
+        components['schemas']['SessionPermissionMode'] | null;
+      pinned?: boolean | null;
+      project_id?: string | null;
+      title?: string | null;
+      worktree_id?: string | null;
     };
     /** @enum {string} */
     PeerKind: 'dm' | 'group';
-    /**
-     * PrCheckItem
-     * @description PR 关联的单条 CI Check 结构化状态。
-     */
+    /** @description PrCheckItem represents one CI check status entry on a Pull Request. */
     PrCheckItem: {
-      /** Name */
       name: string;
       status: components['schemas']['PrCheckStatus'];
-      /** Url */
       url?: string | null;
     };
     /** @enum {string} */
     PrCheckStatus:
       'passed' | 'failed' | 'pending' | 'neutral' | 'skipped' | 'cancelled';
-    /**
-     * PrItem
-     * @description 结构化 Pull Request 视图（纯 string 文案 + UTC ISO 8601 + 全量 4 态）。
-     */
+    /** @description PrItem represents a structured Pull Request summary. */
     PrItem: {
-      /**
-       * Base Branch
-       * @default
-       */
       base_branch: string;
-      /** Checks */
-      checks?: components['schemas']['PrCheckItem'][];
-      /**
-       * Head Branch
-       * @default
-       */
+      checks: components['schemas']['PrCheckItem'][];
       head_branch: string;
-      /** @default unknown */
       mergeable: components['schemas']['GitHubMergeableState'];
-      /** Number */
+      /** Format: int32 */
       number: number;
       status: components['schemas']['PrStatus'];
-      /** Title */
       title: string;
-      /**
-       * Unresolved Threads
-       * @default 0
-       */
+      /** Format: int32 */
       unresolved_threads: number;
-      /** Updated At */
       updated_at: string;
-      /** Url */
       url: string;
     };
-    /**
-     * PrListResult
-     * @description Worktree PR 查询结果；不可用时优雅降级返回 `available=false` 与标准 `reason`，绝不 500。
-     */
+    /** @description PrListResult is returned by GET /v1/worktrees/:wid/prs with graceful degradation. */
     PrListResult: {
-      /** Available */
       available: boolean;
-      /**
-       * Cached
-       * @default false
-       */
       cached: boolean;
-      /** Items */
-      items?: components['schemas']['PrItem'][];
+      items: components['schemas']['PrItem'][];
       reason?: components['schemas']['PrUnavailableReason'] | null;
     };
     /** @enum {string} */
@@ -7758,302 +4702,145 @@ export interface components {
     /** @enum {string} */
     PrUnavailableReason:
       'gh_not_authenticated' | 'offline' | 'unsupported_provider';
+    /** @description ProbeHarnessesRequest triggers a forced fresh probe of requested (or all) harnesses. */
+    ProbeHarnessesRequest: {
+      harness_ids?: components['schemas']['HarnessId'][];
+    };
     /** @enum {string} */
     ProjectAccessRole: 'member' | 'readonly';
-    /**
-     * ProjectCloneRequest
-     * @description 异步 `git clone` 请求体。
-     */
+    /** @description ProjectCloneRequest starts an asynchronous git clone job. */
     ProjectCloneRequest: {
-      /** Default Bot Id */
       default_bot_id?: string | null;
-      /** Git Url */
-      git_url: string;
-      /** Name */
+      git_url?: string;
       name?: string | null;
-      /** Parent Dir */
-      parent_dir: string;
+      parent_dir?: string;
     };
-    /**
-     * ProjectCreateRequest
-     * @description 注册已有本地目录为受管 Project 的请求体。
-     */
+    /** @description ProjectCreateRequest registers an existing local directory as a Project. */
     ProjectCreateRequest: {
-      /** Default Bot Id */
       default_bot_id?: string | null;
-      /**
-       * Host Id
-       * @default local
-       */
-      host_id: string;
-      /** Name */
+      host_id?: string;
       name?: string | null;
-      /** Root Path */
-      root_path: string;
+      root_path?: string;
     };
-    /**
-     * ProjectInfo
-     * @description 受管 Project 资源对外视图。
-     */
+    /** @description ProjectInfo represents a managed local project resource. */
     ProjectInfo: {
-      /** Archived At */
       archived_at?: string | null;
-      /** Created At */
       created_at: string;
-      /** Default Bot Id */
       default_bot_id?: string | null;
-      /** Default Branch */
       default_branch?: string | null;
       gh_account?: components['schemas']['GitHubAccountBinding'] | null;
       git_provider?: components['schemas']['GitProvider'] | null;
-      /**
-       * Host Id
-       * @default local
-       */
       host_id: string;
-      /** Id */
       id: string;
-      /** Is Git Repo */
       is_git_repo: boolean;
-      /** Name */
       name: string;
-      /** Nested Repos */
-      nested_repos?: string[];
-      /** Repo Remote */
+      nested_repos: string[];
       repo_remote?: string | null;
-      /** Revision */
+      /** Format: int32 */
       revision: number;
-      /** Root Path */
       root_path: string;
-      /** Updated At */
       updated_at: string;
     };
-    /**
-     * ProjectInitRequest
-     * @description 创建本地新目录并初始化 Git 仓库的请求体。
-     */
+    /** @description ProjectInitRequest creates a new directory, runs git init, and registers it. */
     ProjectInitRequest: {
-      /**
-       * Create Gitignore
-       * @default false
-       */
-      create_gitignore: boolean;
-      /**
-       * Create Readme
-       * @default false
-       */
-      create_readme: boolean;
-      /** Default Bot Id */
+      create_gitignore?: boolean;
+      create_readme?: boolean;
       default_bot_id?: string | null;
-      /**
-       * Default Branch
-       * @default main
-       */
-      default_branch: string;
-      /** Gitignore Content */
+      default_branch?: string;
       gitignore_content?: string | null;
-      /** Name */
-      name: string;
-      /** Parent Dir */
-      parent_dir: string;
-      /** Readme Content */
+      name?: string;
+      parent_dir?: string;
       readme_content?: string | null;
     };
-    /**
-     * ProjectInitResponse
-     * @description 本地 `git init` 并完成项目注册的响应体。
-     */
+    /** @description ProjectInitResponse is returned by POST /v1/projects/init. */
     ProjectInitResponse: {
-      /** Branch */
       branch: string;
-      /** Created Files */
-      created_files?: string[];
+      created_files: string[];
       project: components['schemas']['ProjectInfo'];
     };
-    /**
-     * ProjectListResponse
-     * @description 受管 Project 游标分页响应。
-     */
+    /** @description ProjectListResponse is returned by GET /v1/projects. */
     ProjectListResponse: {
-      /**
-       * Has More
-       * @default false
-       */
       has_more: boolean;
-      /** Items */
       items: components['schemas']['ProjectInfo'][];
-      /** Next Cursor */
       next_cursor?: string | null;
     };
-    /**
-     * ProjectMemoryListView
-     * @description 项目共享记忆（`$ELLO_HOME/projects/<pid>/memory/`）分页列表视图。
-     */
+    /** @description ProjectMemoryListView is returned by GET /v1/projects/{project_id}/memory. */
     ProjectMemoryListView: {
-      /**
-       * Has More
-       * @default false
-       */
       has_more: boolean;
-      /** Items */
       items: components['schemas']['MemoryTopicItem'][];
-      /** Next Cursor */
       next_cursor?: string | null;
-      /**
-       * Problems
-       * @default []
-       */
       problems: components['schemas']['MemoryProblemItem'][];
-      /** Project Id */
       project_id: string;
     };
-    /**
-     * ProjectPatchRequest
-     * @description 按乐观锁 `expected_revision` 更新 Project 元数据的严格 PATCH 请求体。
-     */
+    /** @description ProjectPatchRequest updates Project metadata under optimistic revision CAS. */
     ProjectPatchRequest: {
-      /** Default Bot Id */
       default_bot_id?: string | null;
-      /** Default Branch */
       default_branch?: string | null;
-      /** Expected Revision */
-      expected_revision: number;
+      /** Format: int32 */
+      expected_revision?: number;
       gh_account?: components['schemas']['GitHubAccountBinding'] | null;
-      /** Name */
       name?: string | null;
     };
-    /**
-     * ProjectReposResponse
-     * @description 项目目录树下的全部 Git 仓库（根仓与嵌套子仓）视图响应。
-     */
+    /** @description ProjectReposResponse is returned by GET/POST /v1/projects/:pid/repos[/rescan]. */
     ProjectReposResponse: {
-      /** Items */
       items: components['schemas']['NestedRepoInfo'][];
-      /** Project Id */
       project_id: string;
-      /** Revision */
+      /** Format: int32 */
       revision: number;
     };
-    /**
-     * PromoteSessionRequest
-     * @description `btw` 旁路无损转正为独立会话请求。
-     */
+    /** @description PromoteSessionRequest promotes an ephemeral btw side-chat into a permanent session. */
     PromoteSessionRequest: {
-      /** Expected Revision */
+      /** Format: int64 */
       expected_revision?: number | null;
-      /** Title */
       title?: string | null;
     };
     /** @enum {string} */
     PtyStatus: 'running' | 'exited';
+    /** @description PutBotMemoryTopicRequest creates or updates a single Bot memory topic. */
+    PutBotMemoryTopicRequest: {
+      body?: string;
+      description?: string;
+      expected_revision?: string | null;
+      maintenance?: string | null;
+      type?: string;
+    };
+    /** @description PutBotSoulRequest updates SOUL.md under strong ETag optimistic locking. */
+    PutBotSoulRequest: {
+      content?: string;
+      expected_etag?: string;
+    };
+    /** @description PutProjectMemoryTopicRequest creates or updates a shared Project memory topic. */
+    PutProjectMemoryTopicRequest: {
+      body?: string;
+      description?: string;
+      expected_revision?: string | null;
+      maintenance?: components['schemas']['MemoryMaintenance'] | null;
+      type?: components['schemas']['MemoryType'];
+    };
     /** @enum {string} */
     QueueDeliveryMode: 'auto' | 'steer' | 'queue';
-    /**
-     * QueueItemPatchRequest
-     * @description 编辑排队中消息请求。
-     */
-    QueueItemPatchRequest: {
-      delivery_mode?: components['schemas']['QueueDeliveryMode'] | null;
-      /** Parts */
-      parts?:
-        | {
-            [key: string]: components['schemas']['JsonValue'];
-          }[]
-        | null;
-      /** Segments */
-      segments?: components['schemas']['MessageSegment'][] | null;
-    };
-    /**
-     * QueueItemResponse
-     * @description 运行中 Steer/Queue 缓冲队列项响应。
-     */
-    QueueItemResponse: {
-      /** Created At */
-      created_at: string;
-      delivery_mode: components['schemas']['QueueDeliveryMode'];
-      /** Id */
-      id: string;
-      /** Input Id */
-      input_id: string;
-      /**
-       * Parts
-       * @default []
-       */
-      parts: {
-        [key: string]: components['schemas']['JsonValue'];
-      }[];
-      /** Position */
-      position: number;
-      /**
-       * Segments
-       * @default []
-       */
-      segments: {
-        [key: string]: components['schemas']['JsonValue'];
-      }[];
-      /** Session Id */
-      session_id: string;
-      /**
-       * Source Kind
-       * @default app
-       */
-      source_kind: string;
-      status: components['schemas']['QueueItemStatus'];
-      /** Text */
-      text: string;
-      /** Updated At */
-      updated_at: string;
-    };
     /** @enum {string} */
     QueueItemStatus:
       'queued' | 'steering' | 'injected' | 'consumed' | 'cancelled';
-    /**
-     * QueueListResponse
-     * @description 会话待处理队列响应。
-     */
-    QueueListResponse: {
-      /** Items */
-      items: components['schemas']['QueueItemResponse'][];
-    };
-    /**
-     * RateLimitSnapshot
-     * @description 按 `(host, account)` 隔离的 GitHub Core REST 配额水位与熔断状态。
-     */
-    RateLimitSnapshot: {
-      /**
-       * Account
-       * @default default
-       */
-      account: string;
-      /**
-       * Degraded
-       * @default false
-       */
-      degraded: boolean;
-      /**
-       * Host
-       * @default github.com
-       */
-      host: string;
-      /**
-       * Limit
-       * @default 5000
-       */
-      limit: number;
-      /**
-       * Remaining
-       * @default 5000
-       */
-      remaining: number;
-      /** Reset At */
-      reset_at?: string | null;
-      /** Retry After Until */
-      retry_after_until?: string | null;
-      /**
-       * Used
-       * @default 0
-       */
-      used: number;
+    /** @description QueueItemView represents one queued or steering input item. */
+    QueueItemView: {
+      created_at: string;
+      delivery_mode: components['schemas']['QueueDeliveryMode'];
+      id: string;
+      input_id: string;
+      parts: {
+        [key: string]: unknown;
+      }[];
+      /** Format: int64 */
+      position: number;
+      segments: {
+        [key: string]: unknown;
+      }[];
+      session_id: string;
+      source_kind: string;
+      status: components['schemas']['QueueItemStatus'];
+      text: string;
+      updated_at: string;
     };
     /** @enum {string} */
     RealtimeHandoffReason:
@@ -8068,350 +4855,184 @@ export interface components {
       | 'xhigh'
       | 'max'
       | 'ultra';
-    /**
-     * RecordItemResponse
-     * @description 单条 DAG v4 会话记录（由 `session_nodes` + `O(k) pread` 投影，含 `has_file_changes_after`）。
-     */
-    RecordItemResponse: {
-      /** Created At */
+    /** @description RecordItemView represents one projected DAG JSONL v4 record. */
+    RecordItemView: {
       created_at: string;
-      /** Data */
       data: {
         [key: string]: unknown;
       };
-      /** Git Checkpoint Ref */
       git_checkpoint_ref?: string | null;
-      /**
-       * Has File Changes
-       * @default false
-       */
       has_file_changes: boolean;
-      /**
-       * Has File Changes After
-       * @default false
-       */
       has_file_changes_after: boolean;
-      /**
-       * Has Images
-       * @default false
-       */
       has_images: boolean;
-      /** Input Id */
       input_id?: string | null;
-      /**
-       * Is On Active Branch
-       * @default true
-       */
       is_on_active_branch: boolean;
-      /** Kind */
       kind: string;
-      /** Node Id */
       node_id: string;
-      /** Parent Node Id */
       parent_node_id?: string | null;
-      /** Reply To Node Id */
       reply_to_node_id?: string | null;
-      /** Role */
       role?: string | null;
-      /** Run Id */
       run_id?: string | null;
-      /** Seq */
+      /** Format: int64 */
       seq: number;
-      /** Source Connector Id */
       source_connector_id?: string | null;
-      /** Source Kind */
       source_kind?: string | null;
-      /**
-       * Token Estimate
-       * @default 0
-       */
+      /** Format: int64 */
       token_estimate: number;
-      /** Uri */
       uri: string;
     };
-    /**
-     * RenamePathRequest
-     * @description `POST /v1/worktrees/{wid}/files/rename` 请求载荷。
-     */
-    RenamePathRequest: {
-      /** Dst Path */
-      dst_path: string;
-      /**
-       * Overwrite
-       * @default false
-       */
-      overwrite: boolean;
-      /** Src Path */
-      src_path: string;
+    /** @description RenameDeviceRequest updates a paired device display name via PATCH /v1/devices/:device_id. */
+    RenameDeviceRequest: {
+      name?: string;
     };
-    /**
-     * RenamePathResponse
-     * @description `POST /v1/worktrees/{wid}/files/rename` 响应结构。
-     */
+    /** @description RenamePathResponse confirms a sandboxed rename/move. */
     RenamePathResponse: {
-      /** Dst Path */
       dst_path: string;
-      /**
-       * Kind
-       * @enum {string}
-       */
-      kind: 'file' | 'dir' | 'symlink';
-      /** Src Path */
+      kind: string;
       src_path: string;
     };
-    /**
-     * ReorderBotFoldersInput
-     * @description 批量重排左侧栏文件夹顺序入参。
-     */
+    /** @description RenameWorktreePathRequest renames or moves a worktree file or directory. */
+    RenameWorktreePathRequest: {
+      dst_path?: string;
+      overwrite?: boolean;
+      src_path?: string;
+    };
+    /** @description ReorderBotFoldersInput reorders Bot folders according to ordered_ids. */
     ReorderBotFoldersInput: {
-      /**
-       * Ordered Ids
-       * @default []
-       */
-      ordered_ids: string[];
+      ordered_ids?: string[];
     };
-    /**
-     * ResizeTerminalRequest
-     * @description 调整 PTY 终端行列尺寸的严格请求体。
-     */
+    /** @description ResizeTerminalRequest updates the cols/rows of a managed PTY terminal. */
     ResizeTerminalRequest: {
-      /** Cols */
-      cols: number;
-      /** Rows */
-      rows: number;
+      /** Format: int32 */
+      cols?: number;
+      /** Format: int32 */
+      rows?: number;
     };
-    /**
-     * ResolveBotOfferRequest
-     * @description 前端持久化更新提议卡状态的请求体（`POST /v1/sessions/{sid}/bot-offers/{offer_id}`）。
-     */
+    /** @description ResolveBotOfferRequest resolves an inline Bot creation offer card. */
     ResolveBotOfferRequest: {
-      /** Created Bot Avatar Ref */
       created_bot_avatar_ref?: string | null;
-      /** Created Bot Id */
       created_bot_id?: string | null;
-      /** Created Bot Name */
       created_bot_name?: string | null;
-      status: components['schemas']['BotOfferStatus'];
+      status?: components['schemas']['BotOfferStatus'];
     };
-    /**
-     * ResolveBotOfferResponse
-     * @description 更新 Bot 创建提议状态后的回执。
-     */
+    /** @description ResolveBotOfferResponse returns the persisted bot offer resolution metadata. */
     ResolveBotOfferResponse: {
-      /** Created Bot Avatar Ref */
       created_bot_avatar_ref?: string | null;
-      /** Created Bot Id */
       created_bot_id?: string | null;
-      /** Created Bot Name */
       created_bot_name?: string | null;
-      /** Node Id */
       node_id: string;
-      /** Offer Id */
       offer_id: string;
-      /** Resolved At */
       resolved_at: string;
-      /** Seq */
+      /** Format: int64 */
       seq: number;
-      /** Session Id */
       session_id: string;
       status: components['schemas']['BotOfferStatus'];
     };
-    /**
-     * ResolvedBotMention
-     * @description 按出现顺序解析后的 `@bot` 提及。
-     */
-    ResolvedBotMention: {
-      /** Bot Id */
+    /** @description ResolveInboxItemRequest submits a discriminated-union resolution for a pending Inbox card. */
+    ResolveInboxItemRequest: {
+      action?: string | null;
+      decided_via?: string | null;
+      decision?: string | null;
+      edited_body?: string | null;
+      expected_args_hash?: string | null;
+      /** Format: int64 */
+      expected_revision?: number | null;
+      kind?: string;
+      note?: string | null;
+      remember_scope?: string | null;
+      selected_option_ids?: string[];
+    };
+    /** @description ResolvedBotMentionView records a resolved @bot mention. */
+    ResolvedBotMentionView: {
       bot_id: string;
-      /** Name */
       name: string;
-      /** Position */
+      /** Format: int32 */
       position: number;
     };
-    /**
-     * ResolvedChatMention
-     * @description 按出现顺序解析后的 `@chat` 引用与规范 `ello://` URI。
-     */
-    ResolvedChatMention: {
-      /** Node Id */
+    /** @description ResolvedChatMentionView records a resolved @chat mention. */
+    ResolvedChatMentionView: {
       node_id?: string | null;
-      /** Position */
+      /** Format: int32 */
       position: number;
-      /** Session Id */
       session_id: string;
-      /** Title */
       title?: string | null;
-      /** Uri */
       uri: string;
     };
-    /**
-     * ResolvedFileMention
-     * @description 按出现顺序解析后的 `@file` 提及与规范 `ello://` URI。
-     */
-    ResolvedFileMention: {
-      /** End Line */
+    /** @description ResolvedFileMentionView records a resolved @file mention. */
+    ResolvedFileMentionView: {
+      /** Format: int32 */
       end_line?: number | null;
-      /** Path */
       path: string;
-      /** Position */
+      /** Format: int32 */
       position: number;
-      /** Start Line */
+      /** Format: int32 */
       start_line?: number | null;
-      /** Uri */
       uri?: string | null;
     };
-    /**
-     * RestoreRequest
-     * @description 服务端原子 Restore 请求：仅接受 `rewind_id`，严禁客户端回传 `records` 数组。
-     */
-    RestoreRequest: {
-      /** Rewind Id */
+    /** @description RestoreSessionRequest atomically restores a previous rewind checkpoint. */
+    RestoreSessionRequest: {
+      rewind_id?: string;
+    };
+    /** @description RestoreSessionView summarizes atomic rewind restoration. */
+    RestoreSessionView: {
+      files_restored: boolean;
+      harness_ref_restored: boolean;
+      restored_head_node_id: string;
+      /** Format: int64 */
+      revision: number;
       rewind_id: string;
     };
-    /**
-     * RestoreResponse
-     * @description 服务端原子 Restore 结果。
-     */
-    RestoreResponse: {
-      /** Files Restored */
-      files_restored: boolean;
-      /** Harness Ref Restored */
-      harness_ref_restored: boolean;
-      /** Restored Head Node Id */
-      restored_head_node_id: string;
-      /** Revision */
-      revision: number;
-      /** Rewind Id */
-      rewind_id: string;
+    /** @description ResumeBrowserTabHandoffRequest returns tab control from human back to agent. */
+    ResumeBrowserTabHandoffRequest: {
+      action?: string;
+      decided_via?: components['schemas']['InboxDecidedVia'];
+      expected_args_hash?: string | null;
+      note?: string | null;
     };
     /** @enum {string} */
     ResumeMode: 'inline' | 'durable_resume' | 'none';
-    /**
-     * ResumeSessionRequest
-     * @description 一键恢复中断或 `MODEL_UNAVAILABLE` 会话请求。
-     */
+    /** @description ResumeSessionRequest resumes an interrupted or failed session run. */
     ResumeSessionRequest: {
-      /**
-       * Allow In Place Handoff
-       * @default false
-       */
-      allow_in_place_handoff: boolean;
-      /** Fallback Model */
+      allow_in_place_handoff?: boolean;
       fallback_model?: string | null;
     };
-    /**
-     * ResumeSessionResponse
-     * @description 恢复会话响应。
-     */
-    ResumeSessionResponse: {
-      /** Model Override */
+    /** @description ResumeSessionView reports the newly scheduled resume run. */
+    ResumeSessionView: {
       model_override?: string | null;
-      /** Run Id */
       run_id: string;
-      /** Session Id */
       session_id: string;
       status: components['schemas']['RunStatus'];
     };
-    /**
-     * RewindRequest
-     * @description 双模式非破坏性 Rewind 请求（默认保留磁盘改动）。
-     */
-    RewindRequest: {
-      /** Before Node Id */
-      before_node_id: string;
-      /**
-       * Revert Files
-       * @default false
-       */
-      revert_files: boolean;
+    /** @description RewindSessionRequest non-destructively rewinds a session DAG before a node. */
+    RewindSessionRequest: {
+      before_node_id?: string;
+      revert_files?: boolean;
     };
-    /**
-     * RewindResponse
-     * @description 非破坏性 Rewind 结果，用于回填 Composer 草稿、保序段与附件。
-     */
-    RewindResponse: {
-      /** Discarded Count */
+    /** @description RewindSessionView summarizes a non-destructive DAG rewind. */
+    RewindSessionView: {
+      /** Format: int64 */
       discarded_count: number;
-      /** Disk Changes Kept */
       disk_changes_kept: boolean;
-      /** Harness Context Reset Required */
       harness_context_reset_required: boolean;
-      /** New Head Node Id */
       new_head_node_id?: string | null;
-      /**
-       * Prefill Attachments
-       * @default []
-       */
       prefill_attachments: {
         [key: string]: unknown;
       }[];
-      /**
-       * Prefill Segments
-       * @default []
-       */
       prefill_segments: {
         [key: string]: unknown;
       }[];
-      /** Prefill Text */
       prefill_text: string;
-      /** Rewind Id */
       rewind_id: string;
     };
-    /**
-     * RunScoreRequest
-     * @description `POST /v1/runs/{run_id}/score` 严格请求体（禁止未声明字段）。
-     */
-    RunScoreRequest: {
-      /** Comment */
-      comment?: string | null;
-      data_type?: components['schemas']['ScoreDataType'] | null;
-      /** Metadata */
-      metadata?: {
-        [key: string]: components['schemas']['JsonValue'];
-      };
-      /**
-       * Name
-       * @default user_feedback
-       */
-      name: string;
-      /** Observation Id */
-      observation_id?: string | null;
-      /**
-       * Source
-       * @default user
-       * @enum {string}
-       */
-      source: 'user' | 'verifier' | 'eval' | 'system';
-      /** Trace Id */
-      trace_id?: string | null;
-      /** Value */
-      value: number | boolean | string;
-    };
-    /**
-     * RunScoreResponse
-     * @description `POST /v1/runs/{run_id}/score` 响应模型。
-     */
+    /** @description RunScoreResponse reports local persistence and Langfuse forwarding results. */
     RunScoreResponse: {
       data_type: components['schemas']['ScoreDataType'];
-      /** Langfuse Error */
       langfuse_error?: string | null;
-      /**
-       * Langfuse Forwarded
-       * @default false
-       */
       langfuse_forwarded: boolean;
-      /** Name */
       name: string;
-      /**
-       * Recorded Locally
-       * @default true
-       */
       recorded_locally: boolean;
-      /** Run Id */
       run_id: string;
-      /** Score Id */
       score_id: string;
-      /** Trace Id */
       trace_id: string;
     };
     /** @enum {string} */
@@ -8424,782 +5045,363 @@ export interface components {
       | 'failed'
       | 'cancelled'
       | 'interrupted';
+    /** @description RunWorkflowRequest manually triggers a workflow run with optional payload/prompt overrides. */
+    RunWorkflowRequest: {
+      event_payload?: {
+        [key: string]: unknown;
+      } | null;
+      override_prompt?: string | null;
+    };
     /** @enum {string} */
     ScoreDataType: 'NUMERIC' | 'BOOLEAN' | 'CATEGORICAL';
     /** @enum {string} */
     SearchEngine: 'rg' | 'python';
-    /**
-     * SearchMatchItem
-     * @description 单条文件名或全文检索结果。
-     */
-    SearchMatchItem: {
-      /**
-       * Kind
-       * @enum {string}
-       */
-      kind: 'name' | 'content';
-      /** Language */
+    /** @description SearchMatchItemView represents a single file-name or content match. */
+    SearchMatchItemView: {
+      kind: string;
       language: string;
-      /** Line Number */
+      /** Format: int32 */
       line_number?: number | null;
-      /** Line Text */
       line_text?: string | null;
-      /** Path */
       path: string;
-      /** Submatches */
-      submatches?: components['schemas']['SearchSubmatch'][];
+      submatches: components['schemas']['SearchSubmatchView'][];
     };
     /** @enum {string} */
     SearchMode: 'names' | 'contents';
-    /**
-     * SearchResponse
-     * @description `GET /v1/worktrees/{wid}/search` 响应结构。
-     */
+    /** @description SearchResponse returns worktree search matches and engine metadata. */
     SearchResponse: {
-      /** Case Sensitive */
       case_sensitive: boolean;
       engine: components['schemas']['SearchEngine'];
-      /** Items */
-      items: components['schemas']['SearchMatchItem'][];
-      /** Limit */
+      items: components['schemas']['SearchMatchItemView'][];
+      /** Format: int32 */
       limit: number;
       mode: components['schemas']['SearchMode'];
-      /** Query */
       query: string;
-      /** Truncated */
       truncated: boolean;
-      /** Whole Word */
       whole_word: boolean;
-      /** Worktree Id */
       worktree_id?: string | null;
     };
-    /**
-     * SearchSubmatch
-     * @description 行内命中区间。
-     */
-    SearchSubmatch: {
-      /** End */
+    /** @description SearchSubmatchView represents one rune-indexed match span in a content line. */
+    SearchSubmatchView: {
+      /** Format: int32 */
       end: number;
-      /** Start */
+      /** Format: int32 */
       start: number;
-      /** Text */
       text: string;
-    };
-    /**
-     * SecretRef
-     * @description 指向外部凭据库的不可变句柄；永不保存或序列化明文。
-     */
-    SecretRef: {
-      /** Secret Ref */
-      secret_ref: string;
     };
     /** @enum {string} */
     SecretSource: 'keyring' | 'env' | 'none';
-    /**
-     * SessionBranchGroup
-     * @description 按 `forked_at_node_id` 聚合的同源分支组。
-     */
-    SessionBranchGroup: {
-      /** Branches */
-      branches: components['schemas']['SessionBranchSummary'][];
-      /**
-       * Current Index
-       * @default 0
-       */
-      current_index: number;
-      /** Forked At Node Id */
-      forked_at_node_id: string;
-      /** Total */
-      total: number;
+    /** @description SendSessionMessageRequest submits a user message to a session. */
+    SendSessionMessageRequest: {
+      delivery_mode?: components['schemas']['DeliveryMode'] | null;
+      parts?: {
+        [key: string]: unknown;
+      }[];
+      reply_to_node_id?: string | null;
+      segments?: components['schemas']['MessageSegmentInput'][];
     };
-    /**
-     * SessionBranchSummary
-     * @description 同源分叉分支摘要（支撑前端 `< 1 / 2 >` 分支切换胶囊）。
-     */
-    SessionBranchSummary: {
-      /** Created At */
-      created_at: string;
-      /** Forked At Node Id */
-      forked_at_node_id?: string | null;
-      /** Forked From Session Id */
-      forked_from_session_id?: string | null;
-      /**
-       * Is Current
-       * @default false
-       */
-      is_current: boolean;
-      /**
-       * Latest Seq
-       * @default 0
-       */
-      latest_seq: number;
-      /** Session Id */
-      session_id: string;
-      /** Title */
-      title: string;
-      /** Updated At */
-      updated_at: string;
-    };
-    /**
-     * SessionBranchesResponse
-     * @description `GET /v1/sessions/{sid}/branches` 分支聚合查询响应。
-     */
+    /** @description SessionBranchesResponse returns sibling branch groups for a session. */
     SessionBranchesResponse: {
-      /**
-       * Groups
-       * @default []
-       */
-      groups: components['schemas']['SessionBranchGroup'][];
-      /** Root Session Id */
+      groups: components['schemas']['BranchGroupView'][];
       root_session_id: string;
-      /** Session Id */
       session_id: string;
     };
-    /**
-     * SessionContextStats
-     * @description 双态 Context 窗口实时水位与精确整型 7 行明细。
-     */
+    /** @description SessionContextStats reports token window statistics on a session. */
     SessionContextStats: {
-      breakdown?: components['schemas']['ContextBreakdown'] | null;
-      /** Prev Tokens */
+      breakdown: {
+        [key: string]: number;
+      };
+      /** Format: int32 */
       prev_tokens: number;
-      /** Tokens */
+      /** Format: int32 */
       tokens: number;
-      /** Window */
+      /** Format: int32 */
       window: number;
     };
-    /**
-     * SessionCreateRequest
-     * @description 创建统一会话请求。
-     */
-    SessionCreateRequest: {
-      /** Bot Id */
-      bot_id: string;
-      computer_target_override?: components['schemas']['ComputerTarget'] | null;
-      /** Effort Override */
-      effort_override?: string | null;
-      /** Ephemeral */
-      ephemeral?: boolean | null;
-      /** Fast Override */
-      fast_override?: boolean | null;
-      harness_id?: components['schemas']['HarnessId'] | null;
-      /** Model Override */
-      model_override?: string | null;
-      permission_mode_override?:
-        components['schemas']['SessionPermissionMode'] | null;
-      /** Project Id */
-      project_id?: string | null;
-      /** @default project */
-      session_kind: components['schemas']['SessionKind'];
-      /**
-       * Title
-       * @default
-       */
-      title: string;
-      /** Worktree Id */
-      worktree_id?: string | null;
-    };
-    /**
-     * SessionEffectiveConfig
-     * @description 结合 Bot 默认配置与 Session 覆盖项计算出的当前生效执行配置。
-     */
+    /** @description SessionEffectiveConfig captures resolved runtime defaults on a session. */
     SessionEffectiveConfig: {
       computer_target: components['schemas']['ComputerTarget'];
-      /** Effort */
-      effort: string;
-      /** Fallback Model */
+      effort: components['schemas']['ReasoningEffortLevel'];
       fallback_model?: string | null;
-      /** Fast */
       fast: boolean;
-      /** Model */
       model?: string | null;
       permission_mode: components['schemas']['SessionPermissionMode'];
     };
+    /** @description SessionEmptyResponse represents an empty HTTP 204 No Content or binary/SSE response. */
+    SessionEmptyResponse: Record<string, never>;
     /** @enum {string} */
     SessionKind: 'home' | 'project' | 'btw' | 'delegation' | 'workflow';
-    /**
-     * SessionListResponse
-     * @description 游标分页的统一会话列表响应。
-     */
+    /** @description SessionListResponse returns keyset-paginated sessions. */
     SessionListResponse: {
-      /**
-       * Has More
-       * @default false
-       */
       has_more: boolean;
-      /** Items */
-      items: components['schemas']['SessionResponse'][];
-      /** Next Cursor */
+      items: components['schemas']['SessionView'][];
       next_cursor?: string | null;
     };
-    /**
-     * SessionOverrides
-     * @description 会话级显式覆盖字段（None 表示继承所属 Bot）。
-     */
+    /** @description SessionOverrides captures per-session overrides returned inside SessionResponse. */
     SessionOverrides: {
       computer_target?: components['schemas']['ComputerTarget'] | null;
-      /** Effort */
-      effort?: string | null;
-      /** Fast */
+      effort?: components['schemas']['ReasoningEffortLevel'] | null;
       fast?: boolean | null;
-      /** Model */
       model?: string | null;
       permission_mode?: components['schemas']['SessionPermissionMode'] | null;
     };
-    /**
-     * SessionPatchRequest
-     * @description 单一统一 `PATCH /v1/sessions/{sid}` 请求（强制乐观锁 `expected_revision` 与 `extra='forbid'`）。
-     */
-    SessionPatchRequest: {
-      /** Archived */
-      archived?: boolean | null;
-      computer_target_override?: components['schemas']['ComputerTarget'] | null;
-      /** Effort Override */
-      effort_override?: string | null;
-      /** Expected Revision */
-      expected_revision: number;
-      /** Fast Override */
-      fast_override?: boolean | null;
-      /** Mark Read Seq */
-      mark_read_seq?: number | null;
-      /** Model Override */
-      model_override?: string | null;
-      /** Muted */
-      muted?: boolean | null;
-      permission_mode_override?:
-        components['schemas']['SessionPermissionMode'] | null;
-      /** Pinned */
-      pinned?: boolean | null;
-      /** Project Id */
-      project_id?: string | null;
-      /** Title */
-      title?: string | null;
-      /** Worktree Id */
-      worktree_id?: string | null;
+    /** @description SessionOverridesView captures explicit per-session overrides. */
+    SessionOverridesView: {
+      computer_target?: components['schemas']['ComputerTarget'] | null;
+      effort?: string | null;
+      fast?: boolean | null;
+      model?: string | null;
+      permission_mode?: components['schemas']['SessionPermissionMode'] | null;
     };
     /** @enum {string} */
     SessionPermissionMode:
       'ask' | 'accept_edits' | 'smart_auto' | 'full_access';
-    /**
-     * SessionRecordsResponse
-     * @description 游标分页的会话记录列表。
-     */
+    /** @description SessionQueueListResponse returns pending queue entries for a session. */
+    SessionQueueListResponse: {
+      items: components['schemas']['QueueItemView'][];
+    };
+    /** @description SessionRecordsResponse returns paginated session records. */
     SessionRecordsResponse: {
-      /**
-       * Has More
-       * @default false
-       */
       has_more: boolean;
-      /** Items */
-      items: components['schemas']['RecordItemResponse'][];
-      /** Next Cursor */
+      items: components['schemas']['RecordItemView'][];
       next_cursor?: string | null;
     };
-    /**
-     * SessionResponse
-     * @description 统一 Session 资源视图（含精确 Context 水位与 A9 `cli_resume_command`）。
-     */
+    /** @description SessionResponse matches the canonical session view returned by home-session reset. */
     SessionResponse: {
       active_run?: components['schemas']['ActiveRunSummary'] | null;
-      /** Archived At */
       archived_at?: string | null;
-      /** Bot Id */
       bot_id: string;
-      /** Bot Name */
       bot_name: string;
-      /** Branch */
       branch?: string | null;
-      /** Cli Resume Command */
       cli_resume_command?: string | null;
       context: components['schemas']['SessionContextStats'];
-      /** Created At */
       created_at: string;
       effective_config: components['schemas']['SessionEffectiveConfig'];
-      /** Ephemeral */
       ephemeral: boolean;
-      /** Forked At Node Id */
       forked_at_node_id?: string | null;
-      /** Forked From Session Id */
       forked_from_session_id?: string | null;
-      /** Harness Id */
-      harness_id: string;
-      /** Harness Ref Valid */
+      harness_id: components['schemas']['HarnessId'];
       harness_ref_valid: boolean;
-      /** Id */
       id: string;
-      /** Last Read Seq */
+      /** Format: int64 */
       last_read_seq: number;
-      /** Last Suggestion */
       last_suggestion?: string | null;
-      /** Latest Seq */
+      /** Format: int64 */
       latest_seq: number;
-      /** Muted */
       muted: boolean;
       overrides: components['schemas']['SessionOverrides'];
-      /** Parent Call Id */
       parent_call_id?: string | null;
-      /** Parent Session Id */
       parent_session_id?: string | null;
-      /** Pinned */
       pinned: boolean;
-      /** Project Id */
       project_id?: string | null;
-      /** Queued Count */
+      /** Format: int32 */
       queued_count: number;
-      /** Revision */
+      /** Format: int64 */
       revision: number;
       session_kind: components['schemas']['SessionKind'];
-      /**
-       * Side Chats
-       * @default []
-       */
       side_chats: components['schemas']['SideChatSummary'][];
-      /** Title */
       title: string;
-      /** Unread Count */
+      /** Format: int64 */
       unread_count: number;
-      /** Updated At */
       updated_at: string;
-      /** Worktree Id */
       worktree_id?: string | null;
     };
-    /**
-     * SessionVisualResponse
-     * @description `GET /v1/sessions/{sid}/visuals/{filename}` 返回契约，与前端 `SessionVisualPayload` 严格对齐。
-     */
+    /** @description SessionView is the hydrated control-plane view of a session. */
+    SessionView: {
+      active_run?: components['schemas']['ActiveRunSummaryView'] | null;
+      archived_at?: string | null;
+      bot_id: string;
+      bot_name: string;
+      branch?: string | null;
+      cli_resume_command?: string | null;
+      context: components['schemas']['ContextStatsView'];
+      created_at: string;
+      effective_config: components['schemas']['EffectiveConfigView'];
+      ephemeral: boolean;
+      forked_at_node_id?: string | null;
+      forked_from_session_id?: string | null;
+      harness_id: string;
+      harness_ref_valid: boolean;
+      id: string;
+      /** Format: int64 */
+      last_read_seq: number;
+      last_suggestion?: string | null;
+      /** Format: int64 */
+      latest_seq: number;
+      muted: boolean;
+      overrides: components['schemas']['SessionOverridesView'];
+      parent_call_id?: string | null;
+      parent_session_id?: string | null;
+      pinned: boolean;
+      project_id?: string | null;
+      /** Format: int64 */
+      queued_count: number;
+      /** Format: int64 */
+      revision: number;
+      session_kind: components['schemas']['SessionKind'];
+      side_chats: components['schemas']['SideChatSummaryView'][];
+      title: string;
+      /** Format: int64 */
+      unread_count: number;
+      updated_at: string;
+      worktree_id?: string | null;
+    };
+    /** @description SessionVisualResponse returns hydrated visual HTML and SHA-256 revision. */
     SessionVisualResponse: {
-      /** Filename */
       filename: string;
-      /**
-       * Has Local Images
-       * @default false
-       */
       has_local_images: boolean;
-      /** Html */
       html: string;
-      /** Local Images */
-      local_images?: {
+      local_images: {
         [key: string]: string;
       };
-      /** Revision */
       revision: string;
     };
     /** @enum {string} */
     SideChatMergeMode: 'summary' | 'verbatim_tail';
-    /**
-     * SideChatSummary
-     * @description 关联到主会话的 `btw` 旁路会话索引条目。
-     */
+    /** @description SideChatSummary describes a forked side-chat attached to a session. */
     SideChatSummary: {
-      /** Forked At Node Id */
       forked_at_node_id?: string | null;
-      /** Id */
       id: string;
-      /** Title */
       title: string;
-      /** Updated At */
       updated_at: string;
     };
-    /**
-     * SignalTerminalRequest
-     * @description 向 PTY 终端投递 POSIX 信号的严格请求体。
-     */
-    SignalTerminalRequest: {
-      /** Signal */
-      signal: string;
+    /** @description SideChatSummaryView summarizes an ephemeral btw side-chat attached to a session. */
+    SideChatSummaryView: {
+      forked_at_node_id?: string | null;
+      id: string;
+      title: string;
+      updated_at: string;
     };
-    /**
-     * SignalTerminalResponse
-     * @description 向 PTY 终端投递信号后的响应载荷。
-     */
+    /** @description SignalTerminalRequest sends a POSIX/ConPTY signal to a managed PTY terminal. */
+    SignalTerminalRequest: {
+      signal?: string;
+    };
+    /** @description SignalTerminalResponse confirms signal delivery to a managed PTY terminal. */
     SignalTerminalResponse: {
       signal: components['schemas']['TerminalSignalName'];
-      terminal: components['schemas']['TerminalSnapshot'];
+      terminal: components['schemas']['TerminalSnapshotView'];
     };
-    /**
-     * SkillDescriptor
-     * @description 对外下发的单个技能描述对象（支撑悬浮说明卡与 `/skill:<name>` 镜像）。
-     */
-    SkillDescriptor: {
-      /** Description */
+    /** @description SkillDescriptorView describes a single discovered skill and its slash mirror. */
+    SkillDescriptorView: {
       description: string;
-      /**
-       * Harness Ids
-       * @default [
-       *       "native",
-       *       "claude",
-       *       "codex",
-       *       "agy"
-       *     ]
-       */
       harness_ids: components['schemas']['HarnessId'][];
-      /** Id */
       id: string;
-      /**
-       * Model Invocable
-       * @default true
-       */
       model_invocable: boolean;
-      /** Name */
       name: string;
-      /** Path */
       path: string;
-      /** Slash Command */
       slash_command: string;
       source: components['schemas']['SkillSource'];
-      /** Summary */
       summary: string;
     };
-    /**
-     * SkillListResponse
-     * @description `GET /v1/skills` 统一响应结构。
-     */
+    /** @description SkillListResponse wraps discovered skills, scan problems, and scanned roots. */
     SkillListResponse: {
-      /** Items */
-      items: components['schemas']['SkillDescriptor'][];
-      /** Problems */
-      problems: components['schemas']['SkillScanProblem'][];
-      /** Roots Scanned */
+      items: components['schemas']['SkillDescriptorView'][];
+      problems: components['schemas']['SkillScanProblemView'][];
       roots_scanned: string[];
     };
-    /**
-     * SkillScanProblem
-     * @description 扫描期间遇到的无效 SKILL.md 诊断信息（非致命，便于用户修复）。
-     */
-    SkillScanProblem: {
-      /** Message */
+    /** @description SkillScanProblemView records a non-fatal SKILL.md validation or I/O diagnostic. */
+    SkillScanProblemView: {
       message: string;
-      /** Path */
       path: string;
-      source: components['schemas']['SkillSource'];
-    };
-    /**
-     * SkillSegment
-     * @description 行内 `$skill` / `/skill` 技能原子块。
-     */
-    SkillSegment: {
-      /** Name */
-      name: string;
-      source?: components['schemas']['SkillSourceKind'] | null;
-      /**
-       * @description discriminator enum property added by openapi-typescript
-       * @enum {string}
-       */
-      type: 'skill';
+      source: string;
     };
     /** @enum {string} */
     SkillSource: 'project' | 'personal' | 'bot' | 'plugin' | 'builtin';
     /** @enum {string} */
     SkillSourceKind: 'project' | 'personal' | 'bot' | 'plugin';
-    /**
-     * SkippedModifiedTopic
-     * @description `scope="full"` 撤回时因发生二次人工编辑而跳过恢复的主题说明。
-     */
+    /** @description SkippedModifiedTopic identifies a topic skipped during tidy rollback. */
     SkippedModifiedTopic: {
-      /** Reason Code */
       reason_code: string;
-      /** Topic */
       topic: string;
-      /** Uri */
       uri: string;
     };
-    /**
-     * SlashCommandSpec
-     * @description 按 Provider 动态水合的斜杠命令规格（供 Composer `/` 菜单渲染）。
-     */
-    SlashCommandSpec: {
-      /** Args Hint */
+    /** @description SlashCommandSpecView describes a provider-level slash command for Composer. */
+    SlashCommandSpecView: {
       args_hint?: string | null;
-      /**
-       * Description
-       * @default
-       */
       description: string;
-      /** Name */
       name: string;
-      /**
-       * Source
-       * @default provider
-       * @enum {string}
-       */
-      source: 'provider' | 'builtin' | 'skill';
+      source: string;
     };
     /** @enum {string} */
     SleepState: 'active' | 'sleeping';
-    /**
-     * SoulDocument
-     * @description `SOUL.md` 读取与更新返回视图（强 ETag = `sha256(bytes)[:16]`）。
-     */
+    /** @description SoulDocument represents a Bot's SOUL.md content and ETag. */
     SoulDocument: {
-      /** Bot Id */
       bot_id: string;
-      /** Content */
       content: string;
-      /** Etag */
       etag: string;
-      /** Revision */
       revision: string;
-      /** Updated At */
       updated_at: string;
     };
-    /**
-     * SoulPutRequest
-     * @description 原子更新 Bot `SOUL.md` 的严格请求体（强制强 ETag 乐观锁）。
-     */
-    SoulPutRequest: {
-      /** Content */
-      content: string;
-      /** Expected Etag */
-      expected_etag: string;
-    };
-    /**
-     * StopSessionResponse
-     * @description 优雅停止当前活跃 Run 响应。
-     */
-    StopSessionResponse: {
-      /** Run Id */
+    /** @description StopSessionView reports the outcome of stopping or cancelling a session run. */
+    StopSessionView: {
       run_id?: string | null;
-      /** Session Id */
       session_id: string;
       status?: components['schemas']['RunStatus'] | null;
-      /** Stopped */
       stopped: boolean;
     };
     /** @enum {string} */
     StreamChannel: 'events' | 'session' | 'terminal' | 'host_bridge';
-    /**
-     * StreamTicketResponse
-     * @description `POST /v1/auth/stream-ticket` 30 秒一次性流票据响应。
-     */
+    /** @description StreamEventsResponse represents the text/event-stream response body of GET /v1/events/stream. */
+    StreamEventsResponse: Record<string, never>;
+    /** @description StreamTicketResponse is returned by POST /v1/auth/stream-ticket. */
     StreamTicketResponse: {
-      /** Expires At */
       expires_at: string;
-      /** Ticket */
       ticket: string;
-      /** Ttl Seconds */
+      /** Format: double */
       ttl_seconds: number;
     };
     /** @enum {string} */
     SubmissionDisposition: 'started' | 'steered' | 'queued' | 'interrupting';
-    /**
-     * SwarmMessageListResponse
-     * @description `GET /v1/swarms/{swarm_id}/messages` 游标分页响应。
-     */
+    /** @description SwarmMessageListResponse returns paginated Swarm mailbox messages. */
     SwarmMessageListResponse: {
-      /**
-       * Has More
-       * @default false
-       */
       has_more: boolean;
-      /** Items */
       items: components['schemas']['BotMessageView'][];
-      /** Next Cursor */
       next_cursor?: string | null;
     };
-    /**
-     * SwarmTaskListResponse
-     * @description `GET /v1/swarms/{swarm_id}/tasks` 游标分页响应。
-     */
+    /** @description SwarmTaskListResponse returns paginated Swarm tasks. */
     SwarmTaskListResponse: {
-      /**
-       * Has More
-       * @default false
-       */
       has_more: boolean;
-      /** Items */
       items: components['schemas']['SwarmTaskView'][];
-      /** Next Cursor */
       next_cursor?: string | null;
     };
     /** @enum {string} */
     SwarmTaskStatus:
       'pending' | 'running' | 'blocked' | 'completed' | 'failed' | 'cancelled';
-    /**
-     * SwarmTaskView
-     * @description `swarm_tasks` 只读领域视图。
-     */
+    /** @description SwarmTaskView is the redacted read-only projection of a Swarm task. */
     SwarmTaskView: {
-      /** Active Dispatch Id */
       active_dispatch_id?: string | null;
-      /** Assigned Bot Id */
       assigned_bot_id?: string | null;
-      /** Assigned Bot Name */
       assigned_bot_name?: string | null;
-      /** Assigned Session Id */
       assigned_session_id?: string | null;
-      /** Coordinator Session Id */
       coordinator_session_id: string;
-      /** Created At */
       created_at: string;
-      /** Id */
       id: string;
-      /** Origin Bot Id */
       origin_bot_id?: string | null;
-      /** Origin Bot Name */
       origin_bot_name?: string | null;
-      /** Result */
       result?: {
-        [key: string]: components['schemas']['JsonValue'];
+        [key: string]: unknown;
       } | null;
-      /** Revision */
+      /** Format: int64 */
       revision: number;
-      /** Spec */
-      spec?: {
-        [key: string]: components['schemas']['JsonValue'];
+      spec: {
+        [key: string]: unknown;
       };
       status: components['schemas']['SwarmTaskStatus'];
-      /** Swarm Id */
       swarm_id: string;
-      /** Title */
       title: string;
-      /** Updated At */
       updated_at: string;
-      /** Worktree Branch */
       worktree_branch?: string | null;
-      /** Worktree Id */
       worktree_id?: string | null;
     };
-    /**
-     * TabActionHttpRequest
-     * @description 执行单步浏览器动作的 HTTP 入参（支持权限上下文与 `SecretRef`）。
-     */
-    TabActionHttpRequest: {
-      action: components['schemas']['BrowserActionKind'];
-      /**
-       * Actor
-       * @default user
-       */
-      actor: string;
-      /**
-       * Allow Full Access
-       * @default false
-       */
-      allow_full_access: boolean;
-      /**
-       * Bot Id
-       * @default bot_system
-       */
-      bot_id: string;
-      /** @default inherit */
-      bot_permission_mode: components['schemas']['BotPermissionMode'];
-      /**
-       * Compact
-       * @default true
-       */
-      compact: boolean;
-      /** Computer Target */
-      computer_target?: string | null;
-      cursor?: components['schemas']['CursorPosition'] | null;
-      /**
-       * Delta
-       * @default true
-       */
-      delta: boolean;
-      /** Expect Url */
-      expect_url?: string | null;
-      /** Extra Args */
-      extra_args?: {
-        [key: string]: components['schemas']['JsonValue'];
-      };
-      /** @default native */
-      harness: components['schemas']['HarnessId'];
-      /**
-       * Interactive Only
-       * @default true
-       */
-      interactive_only: boolean;
-      /**
-       * Is Background Workflow
-       * @default false
-       */
-      is_background_workflow: boolean;
-      /** Key */
-      key?: string | null;
-      /** Preferred Host Id */
-      preferred_host_id?: string | null;
-      /** Ref */
-      ref?: string | null;
-      /** Run Id */
-      run_id?: string | null;
-      secret_ref?: components['schemas']['SecretRef'] | null;
-      /** Selector */
-      selector?: string | null;
-      /** Session Id */
-      session_id?: string | null;
-      /** @default accept_edits */
-      session_permission_mode: components['schemas']['SessionPermissionMode'];
-      /**
-       * Timeout Ms
-       * @default 15000
-       */
-      timeout_ms: number;
-      /** Url */
-      url?: string | null;
-      /** Value */
-      value?: string | null;
+    /** @description TakeoverBrowserTabHandoffRequest transfers control of a tab to a human operator. */
+    TakeoverBrowserTabHandoffRequest: {
+      note?: string | null;
+      reason?: string | null;
     };
-    /**
-     * TabBatchHttpRequest
-     * @description 执行 `browser_batch` 多步合批动作的 HTTP 入参。
-     */
-    TabBatchHttpRequest: {
-      /**
-       * Actor
-       * @default user
-       */
-      actor: string;
-      /**
-       * Allow Full Access
-       * @default false
-       */
-      allow_full_access: boolean;
-      /**
-       * Bail
-       * @default true
-       */
-      bail: boolean;
-      /**
-       * Bot Id
-       * @default bot_system
-       */
-      bot_id: string;
-      /** @default inherit */
-      bot_permission_mode: components['schemas']['BotPermissionMode'];
-      /** Computer Target */
-      computer_target?: string | null;
-      /** Expect Url */
-      expect_url?: string | null;
-      /** @default native */
-      harness: components['schemas']['HarnessId'];
-      /**
-       * Is Background Workflow
-       * @default false
-       */
-      is_background_workflow: boolean;
-      /** Preferred Host Id */
-      preferred_host_id?: string | null;
-      /** Run Id */
-      run_id?: string | null;
-      /** Session Id */
-      session_id?: string | null;
-      /** @default accept_edits */
-      session_permission_mode: components['schemas']['SessionPermissionMode'];
-      /** Steps */
-      steps: components['schemas']['BrowserActionRequest'][];
-    };
-    /**
-     * TerminalListResponse
-     * @description 工作区 PTY 终端列表响应信封。
-     */
+    /** @description TerminalListResponse returns managed PTY terminals for a worktree. */
     TerminalListResponse: {
-      /**
-       * Has More
-       * @default false
-       */
       has_more: boolean;
-      /** Items */
-      items: components['schemas']['TerminalSnapshot'][];
-      /** Next Cursor */
+      items: components['schemas']['TerminalSnapshotView'][];
       next_cursor?: string | null;
     };
     /** @enum {string} */
@@ -9212,844 +5414,435 @@ export interface components {
       | 'SIGCONT'
       | 'SIGKILL'
       | 'SIGWINCH';
-    /**
-     * TerminalSnapshot
-     * @description 单个 PTY 终端实例对外暴露的只读快照。
-     */
-    TerminalSnapshot: {
-      /**
-       * Active Process Count
-       * @default 0
-       */
+    /** @description TerminalSnapshotView represents the runtime snapshot of a managed PTY terminal. */
+    TerminalSnapshotView: {
+      /** Format: int32 */
       active_process_count: number;
-      /**
-       * Attached Clients
-       * @default 0
-       */
+      /** Format: int32 */
       attached_clients: number;
-      /** Cols */
+      /** Format: int32 */
       cols: number;
-      /** Created At */
       created_at: string;
-      /** Cwd */
       cwd: string;
-      /** Exit Code */
+      /** Format: int32 */
       exit_code?: number | null;
-      /** Exited At */
       exited_at?: string | null;
       foreground_process?:
-        components['schemas']['ForegroundProcessInfo'] | null;
-      /**
-       * Has Active Foreground Process
-       * @default false
-       */
+        components['schemas']['ForegroundProcessView'] | null;
       has_active_foreground_process: boolean;
-      /** Id */
       id: string;
-      /** Pgid */
+      /** Format: int32 */
       pgid: number;
-      /** Pid */
+      /** Format: int32 */
       pid: number;
-      /** Rows */
+      /** Format: int32 */
       rows: number;
-      /** Shell */
       shell: string;
       status: components['schemas']['PtyStatus'];
-      /** Title */
       title: string;
-      /** Worktree Id */
       worktree_id: string;
     };
-    /**
-     * TextSegment
-     * @description 行内纯文本段。
-     */
-    TextSegment: {
-      /** Text */
-      text: string;
-      /**
-       * @description discriminator enum property added by openapi-typescript
-       * @enum {string}
-       */
-      type: 'text';
-    };
-    /**
-     * TidyDiffSummary
-     * @description `memory_tidy_runs.diff_summary_json` 标准化结构。
-     */
+    /** @description TidyDiffSummary captures the structured diff persisted on memory_tidy_runs. */
     TidyDiffSummary: {
-      /**
-       * Adds
-       * @default []
-       */
       adds: string[];
-      /**
-       * Deletes
-       * @default []
-       */
       deletes: string[];
-      /**
-       * Memory Md Diff
-       * @default
-       */
       memory_md_diff: string;
-      /**
-       * Skipped
-       * @default []
-       */
       skipped: components['schemas']['TidySkippedEntry'][];
-      /**
-       * Updates
-       * @default []
-       */
       updates: components['schemas']['TidyUpdateEntry'][];
     };
-    /**
-     * TidySkippedEntry
-     * @description 单次记忆整理自动跳过的主题记录（例如 `maintenance_manual`）。
-     */
+    /** @description TidySkippedEntry records a topic skipped during memory tidy. */
     TidySkippedEntry: {
-      /** Reason Code */
       reason_code: string;
-      /** Uri */
       uri: string;
     };
-    /**
-     * TidyUpdateEntry
-     * @description 单次记忆整理对已有主题的修订记录。
-     */
+    /** @description TidyUpdateEntry records before/after revisions for a tidy-updated topic. */
     TidyUpdateEntry: {
-      /** After Rev */
       after_rev: string;
-      /** Before Rev */
       before_rev: string;
-      /** Uri */
       uri: string;
     };
-    /**
-     * TreeNode
-     * @description 工作区目录树节点（支持按 `depth` 懒加载展开）。
-     */
-    TreeNode: {
-      /** Children */
-      children?: components['schemas']['TreeNode'][] | null;
-      /**
-       * Has Children
-       * @default false
-       */
+    /** @description TreeNodeView represents one lazy-loaded directory tree node. */
+    TreeNodeView: {
+      children: components['schemas']['TreeNodeView'][];
       has_children: boolean;
-      /**
-       * Ignored
-       * @default false
-       */
       ignored: boolean;
-      /**
-       * Kind
-       * @enum {string}
-       */
-      kind: 'file' | 'dir';
-      /** Language */
+      kind: string;
       language?: string | null;
-      /** Name */
       name: string;
-      /** Path */
       path: string;
-      /** Size Bytes */
+      /** Format: int64 */
       size_bytes?: number | null;
     };
-    /**
-     * TreeResponse
-     * @description `GET /v1/worktrees/{wid}/tree` 响应结构。
-     */
+    /** @description TreeResponse returns a lazy-loaded worktree directory tree. */
     TreeResponse: {
-      /** Depth */
+      /** Format: int32 */
       depth: number;
-      /** Entries */
-      entries: components['schemas']['TreeNode'][];
-      /** Include Ignored */
+      entries: components['schemas']['TreeNodeView'][];
       include_ignored: boolean;
-      /** Path */
       path: string;
-      /** Truncated */
       truncated: boolean;
-      /** Worktree Id */
       worktree_id?: string | null;
+    };
+    /** @description TriggerBotMemoryTidyRequest triggers an asynchronous memory tidy run. */
+    TriggerBotMemoryTidyRequest: {
+      session_id?: string | null;
     };
     /** @enum {string} */
     TriggerDisposition: 'queued' | 'skipped_overlap';
-    /**
-     * TriggerEventRequest
-     * @description 事件触发端点（`POST /v1/workflows/events/{event_name}`）的严格请求体。
-     */
-    TriggerEventRequest: {
-      /** Payload */
-      payload?: {
-        [key: string]: components['schemas']['JsonValue'];
-      };
-    };
-    /**
-     * TriggerEventResponse
-     * @description 事件批量匹配触发工作流的响应模型。
-     */
+    /** @description TriggerEventResponse summarizes all event workflows matched by an event name. */
     TriggerEventResponse: {
-      /** Event Name */
       event_name: string;
-      /** Matched Count */
+      /** Format: int32 */
       matched_count: number;
-      /** Triggered */
       triggered: components['schemas']['TriggerWorkflowResponse'][];
     };
-    /**
-     * TriggerWorkflowRequest
-     * @description 手动触发工作流的可选严格请求体。
-     */
-    TriggerWorkflowRequest: {
-      /** Event Payload */
-      event_payload?: {
-        [key: string]: components['schemas']['JsonValue'];
+    /** @description TriggerEventWorkflowsRequest dispatches a named event to matching event workflows. */
+    TriggerEventWorkflowsRequest: {
+      payload?: {
+        [key: string]: unknown;
       } | null;
-      /** Override Prompt */
-      override_prompt?: string | null;
     };
-    /**
-     * TriggerWorkflowResponse
-     * @description 异步触发工作流（`202 Accepted`）的响应模型。
-     */
+    /** @description TriggerWorkflowResponse reports an asynchronous workflow trigger outcome. */
     TriggerWorkflowResponse: {
-      /**
-       * Accepted
-       * @default true
-       */
       accepted: boolean;
-      /** Active Workflow Run Id */
       active_workflow_run_id?: string | null;
-      /** @default queued */
       disposition: components['schemas']['TriggerDisposition'];
-      /** Session Id */
       session_id?: string | null;
       status?: components['schemas']['WorkflowRunStatus'] | null;
-      /** Workflow Id */
       workflow_id: string;
-      /** Workflow Run Id */
       workflow_run_id?: string | null;
+    };
+    /** @description UndoBotTidyRunRequest rolls back a completed tidy run. */
+    UndoBotTidyRunRequest: {
+      scope?: components['schemas']['UndoScope'] | null;
     };
     /** @enum {string} */
     UndoScope: 'index_only' | 'full';
-    /**
-     * UndoTidyResult
-     * @description 一键 `Undo tidy-up` 的原子执行结果。
-     */
+    /** @description UndoTidyResult summarizes a completed Memory Tidy rollback. */
     UndoTidyResult: {
-      /** Bot Id */
       bot_id: string;
-      /**
-       * Deleted Topics
-       * @default []
-       */
       deleted_topics: string[];
-      /** Memory Md Restored */
       memory_md_restored: boolean;
-      /**
-       * Restored Topics
-       * @default []
-       */
       restored_topics: string[];
       scope: components['schemas']['UndoScope'];
-      /**
-       * Skipped Modified Topics
-       * @default []
-       */
       skipped_modified_topics: components['schemas']['SkippedModifiedTopic'][];
-      /**
-       * Status
-       * @default undone
-       * @constant
-       */
-      status: 'undone';
-      /** Tidy Run Id */
+      status: string;
       tidy_run_id: string;
-      /** Undone At */
       undone_at: string;
     };
-    /**
-     * UpdateBotFolderInput
-     * @description 重命名或调整文件夹位序的 PATCH 入参。
-     */
-    UpdateBotFolderInput: {
-      /** Expected Revision */
+    /** @description UpdateBotFolderRequest updates a Bot folder name or position under optional expected_revision. */
+    UpdateBotFolderRequest: {
+      /** Format: int64 */
       expected_revision?: number | null;
-      /** Name */
       name?: string | null;
-      /** Position */
+      /** Format: int64 */
       position?: number | null;
     };
-    /**
-     * UpdateBotInput
-     * @description 更新 Bot 配置态的严格 PATCH 入参（强制 `expected_revision`，禁止写入只读字段）。
-     */
-    UpdateBotInput: {
-      /** Allowed Skills */
-      allowed_skills?: string[] | null;
-      /** Avatar Ref */
+    /** @description UpdateBotRequest applies optimistic-locked partial updates to a Bot. */
+    UpdateBotRequest: {
+      allowed_skills?: string[];
       avatar_ref?: string | null;
-      /** Color */
       color?: string | null;
       computer_target?: components['schemas']['ComputerTarget'] | null;
       default_effort?: components['schemas']['ReasoningEffortLevel'] | null;
-      /** Default Fast */
       default_fast?: boolean | null;
-      /** Default Harness Id */
       default_harness_id?: string | null;
-      /** Default Model */
       default_model?: string | null;
       default_permission_mode?:
         components['schemas']['BotPermissionMode'] | null;
-      /** Enabled */
       enabled?: boolean | null;
-      /** Expected Revision */
-      expected_revision: number;
-      /** Fallback Model */
+      /** Format: int64 */
+      expected_revision?: number;
       fallback_model?: string | null;
-      /** Folder Id */
       folder_id?: string | null;
-      /** Folder Position */
+      /** Format: int64 */
       folder_position?: number | null;
-      /** Icon */
       icon?: string | null;
       mem_tidy_config?: components['schemas']['BotMemoryTidyConfig'] | null;
-      /** Muted */
       muted?: boolean | null;
-      /** Name */
       name?: string | null;
       notify_prefs?: components['schemas']['BotNotifyPrefs'] | null;
       patrol_config?: components['schemas']['BotPatrolConfig'] | null;
-      /** Paused */
       paused?: boolean | null;
-      /** Project Ids */
-      project_ids?: string[] | null;
-      /** Role */
+      project_ids?: string[];
       role?: string | null;
       tools_config?: components['schemas']['BotToolsConfig'] | null;
       who_can_ask?: components['schemas']['WhoCanAskMode'] | null;
     };
-    /**
-     * UpdateCodeCommentInput
-     * @description 更新代码批注输入载荷（强制乐观锁 `expected_revision` 与严格 `extra="forbid"`）。
-     */
-    UpdateCodeCommentInput: {
-      /** Body */
+    /** @description UpdateCodeCommentRequest patches a code comment under optimistic revision CAS. */
+    UpdateCodeCommentRequest: {
       body?: string | null;
-      /** Expected Revision */
-      expected_revision: number;
+      /** Format: int64 */
+      expected_revision?: number;
       status?: components['schemas']['CodeCommentStatus'] | null;
     };
-    /**
-     * UpdateConnectorInput
-     * @description 按乐观锁 `expected_revision` 更新连接器配置的严格 PATCH 入参。
-     */
-    UpdateConnectorInput: {
-      /** App Id */
+    /** @description UpdateConnectorRequest updates a connector under optimistic expected_revision. */
+    UpdateConnectorRequest: {
       app_id?: string | null;
-      /** App Secret */
       app_secret?: string | null;
-      /**
-       * Clear Encrypt Key
-       * @default false
-       */
-      clear_encrypt_key: boolean;
-      /**
-       * Clear Secret
-       * @default false
-       */
-      clear_secret: boolean;
-      /** Config */
+      clear_encrypt_key?: boolean;
+      clear_secret?: boolean;
       config?: {
-        [key: string]: components['schemas']['JsonValue'];
+        [key: string]: unknown;
       } | null;
-      /** Default Bot Id */
       default_bot_id?: string | null;
-      /** Enabled */
       enabled?: boolean | null;
-      /** Encrypt Key */
       encrypt_key?: string | null;
-      /** Encrypt Key Ref */
       encrypt_key_ref?: string | null;
-      /** Endpoint */
       endpoint?: string | null;
-      /** Expected Revision */
-      expected_revision: number;
-      /** Mark */
+      /** Format: int64 */
+      expected_revision?: number;
       mark?: string | null;
-      /** Name */
       name?: string | null;
-      /** Secret Ref */
       secret_ref?: string | null;
       transport_mode?: components['schemas']['ConnectorTransportMode'] | null;
     };
-    /**
-     * UpdateWorkItemInput
-     * @description 乐观锁更新工作项请求体。
-     */
-    UpdateWorkItemInput: {
-      /** Description */
+    /** @description UpdateWorkItemRequest applies optimistic-locked updates to a work item. */
+    UpdateWorkItemRequest: {
       description?: string | null;
-      /** Done Means */
       done_means?: string | null;
-      /** Expected Revision */
-      expected_revision: number;
-      /** Owner Bot Id */
+      /** Format: int64 */
+      expected_revision?: number;
       owner_bot_id?: string | null;
-      /** Parent Item Id */
       parent_item_id?: string | null;
       priority?: components['schemas']['WorkItemPriority'] | null;
-      /** Project Id */
       project_id?: string | null;
-      /** Session Id */
       session_id?: string | null;
       status?: components['schemas']['WorkItemStatus'] | null;
-      /** Swarm Task Id */
       swarm_task_id?: string | null;
-      /** Title */
       title?: string | null;
-      /** Waiting Note */
       waiting_note?: string | null;
-      /** Worktree Id */
       worktree_id?: string | null;
     };
-    /**
-     * UpdateWorkflowInput
-     * @description 按乐观锁 `expected_revision` 更新工作流的严格 PATCH 模型（禁止修改只读衍生字段）。
-     */
-    UpdateWorkflowInput: {
+    /** @description UpdateWorkflowRequest updates a workflow under optimistic expected_revision. */
+    UpdateWorkflowRequest: {
       delivery_policy?: components['schemas']['WorkflowDeliveryPolicy'] | null;
-      /** Enabled */
       enabled?: boolean | null;
-      /** Expected Revision */
-      expected_revision: number;
-      /** Name */
+      /** Format: int64 */
+      expected_revision?: number;
       name?: string | null;
       overlap_policy?: components['schemas']['WorkflowOverlapPolicy'] | null;
-      /** Precheck Cmd */
       precheck_cmd?: string | null;
-      /** Precheck Timeout S */
+      /** Format: int64 */
       precheck_timeout_s?: number | null;
-      /** Project Id */
       project_id?: string | null;
-      /** Prompt */
       prompt?: string | null;
-      /** Schedule Expr */
       schedule_expr?: string | null;
-      /** Target Connector Id */
       target_connector_id?: string | null;
-      /** Target Peer Id */
       target_peer_id?: string | null;
-      /** Timezone */
       timezone?: string | null;
       trigger_kind?: components['schemas']['WorkflowTriggerKind'] | null;
-      /** Worktree Id */
       worktree_id?: string | null;
     };
-    /**
-     * UsageByBotItem
-     * @description 按 Bot 维度的 FinOps 聚合条目。
-     */
-    UsageByBotItem: {
-      /** Bot Id */
+    /** @description UpsertConnectorWhitelistRequest adds or updates a whitelisted peer entry. */
+    UpsertConnectorWhitelistRequest: {
+      display_name?: string;
+      note?: string;
+      peer_id?: string;
+      peer_kind?: components['schemas']['PeerKind'];
+    };
+    /** @description UsageByBotItemView aggregates FinOps totals for one Bot. */
+    UsageByBotItemView: {
       bot_id: string;
-      /** Bot Name */
       bot_name: string;
-      /** Cache Read Tokens */
+      /** Format: int64 */
       cache_read_tokens: number;
-      /** Cache Savings Usd Est */
+      /** Format: double */
       cache_savings_usd_est: number;
-      /** Cache Write Tokens */
+      /** Format: int64 */
       cache_write_tokens: number;
-      /** Cost Usd Est */
+      /** Format: double */
       cost_usd_est: number;
-      /** Input Tokens */
+      /** Format: int64 */
       input_tokens: number;
-      /** Output Tokens */
+      /** Format: int64 */
       output_tokens: number;
-      /** Run Count */
+      /** Format: int64 */
       run_count: number;
-      /** Session Count */
+      /** Format: int64 */
       session_count: number;
-      /** Total Tokens */
+      /** Format: int64 */
       total_tokens: number;
     };
-    /**
-     * UsageByHarnessItem
-     * @description 按 Harness 维度的 FinOps 聚合条目（含费用占比与 Token 占比）。
-     */
-    UsageByHarnessItem: {
-      /** Cache Read Tokens */
+    /** @description UsageByHarnessItemView aggregates FinOps totals and shares for one Harness. */
+    UsageByHarnessItemView: {
+      /** Format: int64 */
       cache_read_tokens: number;
-      /** Cache Savings Usd Est */
+      /** Format: double */
       cache_savings_usd_est: number;
-      /** Cache Write Tokens */
+      /** Format: int64 */
       cache_write_tokens: number;
-      /** Cost Share */
+      /** Format: double */
       cost_share: number;
-      /** Cost Usd Est */
+      /** Format: double */
       cost_usd_est: number;
       harness: components['schemas']['HarnessId'];
-      /** Input Tokens */
+      /** Format: int64 */
       input_tokens: number;
-      /** Output Tokens */
+      /** Format: int64 */
       output_tokens: number;
-      /** Run Count */
+      /** Format: int64 */
       run_count: number;
-      /** Session Count */
+      /** Format: int64 */
       session_count: number;
-      /** Token Share */
+      /** Format: double */
       token_share: number;
-      /** Total Tokens */
+      /** Format: int64 */
       total_tokens: number;
     };
-    /**
-     * UsageDailyPoint
-     * @description 按 UTC 日历日聚合的费用与 Token 趋势点。
-     */
-    UsageDailyPoint: {
-      /** Cache Read Tokens */
+    /** @description UsageDailyPointView represents one UTC calendar day in GET /v1/usage daily_series. */
+    UsageDailyPointView: {
+      /** Format: int64 */
       cache_read_tokens: number;
-      /** Cache Savings Usd Est */
+      /** Format: double */
       cache_savings_usd_est: number;
-      /** Cache Write Tokens */
+      /** Format: int64 */
       cache_write_tokens: number;
-      /** Cost By Harness */
-      cost_by_harness?: {
+      cost_by_harness: {
         [key: string]: number;
       };
-      /** Cost Usd Est */
+      /** Format: double */
       cost_usd_est: number;
-      /** Date */
       date: string;
-      /** Input Tokens */
+      /** Format: int64 */
       input_tokens: number;
-      /** Output Tokens */
+      /** Format: int64 */
       output_tokens: number;
-      /** Run Count */
+      /** Format: int64 */
       run_count: number;
-      /** Session Count */
+      /** Format: int64 */
       session_count: number;
-      /** Tokens By Harness */
-      tokens_by_harness?: {
+      tokens_by_harness: {
         [key: string]: number;
       };
-      /** Total Tokens */
+      /** Format: int64 */
       total_tokens: number;
     };
-    /**
-     * UsageHeatmapDay
-     * @description 按 UTC 日历日聚合的 GitHub 风格活跃度热力图单元格。
-     */
-    UsageHeatmapDay: {
-      /** Cost Usd Est */
+    /** @description UsageHeatmapDayView represents one cell in the 308-day activity heatmap. */
+    UsageHeatmapDayView: {
+      /** Format: double */
       cost_usd_est: number;
-      /** Date */
       date: string;
-      /** @default 0 */
       level: components['schemas']['HeatmapLevel'];
-      /** Run Count */
+      /** Format: int64 */
       run_count: number;
-      /** Session Count */
+      /** Format: int64 */
       session_count: number;
-      /** Total Tokens */
+      /** Format: int64 */
       total_tokens: number;
     };
-    /**
-     * UsageLimitItem
-     * @description 全局与 Per-Harness 并发/配额限额概览条目。
-     */
-    UsageLimitItem: {
+    /** @description UsageLimitItemView reports one concurrency or external quota utilization bar. */
+    UsageLimitItemView: {
       harness?: components['schemas']['HarnessId'] | null;
-      /** Id */
       id: string;
-      /** Label */
       label: string;
-      /** Limit */
+      /** Format: int32 */
       limit: number;
-      /** Resets At */
       resets_at?: string | null;
-      /**
-       * Unit
-       * @default concurrent_runs
-       */
       unit: string;
-      /** Used */
+      /** Format: int32 */
       used: number;
-      /** Used Percent */
+      /** Format: double */
       used_percent: number;
     };
-    /**
-     * UsageReportResponse
-     * @description `GET /v1/usage` 完整 FinOps 聚合响应模型。
-     */
+    /** @description UsageReportResponse is the complete GET /v1/usage FinOps aggregation payload. */
     UsageReportResponse: {
-      /**
-       * Active Days
-       * @default 0
-       */
+      /** Format: int32 */
       active_days: number;
-      /** Bot Id */
       bot_id?: string | null;
-      /**
-       * By Bot
-       * @default []
-       */
-      by_bot: components['schemas']['UsageByBotItem'][];
-      /**
-       * By Harness
-       * @default []
-       */
-      by_harness: components['schemas']['UsageByHarnessItem'][];
-      /** Cache Read Tokens */
+      by_bot: components['schemas']['UsageByBotItemView'][];
+      by_harness: components['schemas']['UsageByHarnessItemView'][];
+      /** Format: int64 */
       cache_read_tokens: number;
-      /** Cache Savings Usd Est */
+      /** Format: double */
       cache_savings_usd_est: number;
-      /** Cache Write Tokens */
+      /** Format: int64 */
       cache_write_tokens: number;
-      /** Cost Usd Est */
+      /** Format: double */
       cost_usd_est: number;
-      /**
-       * Current Streak
-       * @default 0
-       */
+      /** Format: int32 */
       current_streak: number;
-      /**
-       * Daily Series
-       * @default []
-       */
-      daily_series: components['schemas']['UsageDailyPoint'][];
+      daily_series: components['schemas']['UsageDailyPointView'][];
       harness?: components['schemas']['HarnessId'] | null;
-      /**
-       * Heatmap Days
-       * @default []
-       */
-      heatmap_days: components['schemas']['UsageHeatmapDay'][];
-      /** Input Tokens */
+      heatmap_days: components['schemas']['UsageHeatmapDayView'][];
+      /** Format: int64 */
       input_tokens: number;
-      /**
-       * Limits
-       * @default []
-       */
-      limits: components['schemas']['UsageLimitItem'][];
-      /** Output Tokens */
+      limits: components['schemas']['UsageLimitItemView'][];
+      /** Format: int64 */
       output_tokens: number;
-      /** Run Count */
+      /** Format: int64 */
       run_count: number;
-      /** Session Count */
+      /** Format: int64 */
       session_count: number;
-      /** Total Tokens */
+      /** Format: int64 */
       total_tokens: number;
       window: components['schemas']['UsageWindow'];
-      /** Window End */
       window_end: string;
-      /** Window Start */
       window_start: string;
     };
     /** @enum {string} */
     UsageWindow: '24h' | '7d' | '30d' | '90d';
-    /** ValidationError */
-    ValidationError: {
-      /** Context */
-      ctx?: Record<string, never>;
-      /** Input */
-      input?: unknown;
-      /** Location */
-      loc: (string | number)[];
-      /** Message */
-      msg: string;
-      /** Error Type */
-      type: string;
-    };
-    /**
-     * WhitelistListResponse
-     * @description 连接器白名单成员列表响应。
-     */
-    WhitelistListResponse: {
-      /** Items */
-      items: components['schemas']['WhitelistMemberView'][];
-    };
-    /**
-     * WhitelistMemberInput
-     * @description 新增或更新连接器白名单成员的严格入参。
-     */
-    WhitelistMemberInput: {
-      /**
-       * Display Name
-       * @default
-       */
-      display_name: string;
-      /**
-       * Note
-       * @default
-       */
-      note: string;
-      /** Peer Id */
-      peer_id: string;
-      /** @default dm */
-      peer_kind: components['schemas']['PeerKind'];
-    };
-    /**
-     * WhitelistMemberView
-     * @description 连接器白名单成员视图。
-     */
-    WhitelistMemberView: {
-      /** Connector Id */
-      connector_id: string;
-      /** Created At */
-      created_at: string;
-      /** Display Name */
-      display_name: string;
-      /** Note */
-      note: string;
-      /** Peer Id */
-      peer_id: string;
-      peer_kind: components['schemas']['PeerKind'];
-    };
     /** @enum {string} */
     WhoCanAskMode: 'owner_only' | 'whitelist' | 'any_connector_peer';
     /** @enum {string} */
     WorkItemCommentAuthorKind: 'user' | 'bot' | 'system';
-    /**
-     * WorkItemCommentListResponse
-     * @description 键集游标分页工作项评论列表响应。
-     */
+    /** @description WorkItemCommentListResponse returns keyset-paginated comments. */
     WorkItemCommentListResponse: {
-      /**
-       * Has More
-       * @default false
-       */
       has_more: boolean;
-      /**
-       * Items
-       * @default []
-       */
       items: components['schemas']['WorkItemCommentView'][];
-      /** Next Cursor */
       next_cursor?: string | null;
     };
-    /**
-     * WorkItemCommentView
-     * @description 工作项单条评论视图。
-     */
+    /** @description WorkItemCommentView represents a single work_item_comments entry. */
     WorkItemCommentView: {
-      /**
-       * Attachments
-       * @default []
-       */
       attachments: string[];
-      /** Author Bot Id */
       author_bot_id?: string | null;
       author_kind: components['schemas']['WorkItemCommentAuthorKind'];
-      /** Body */
       body: string;
-      /** Created At */
       created_at: string;
-      /** Id */
       id: string;
-      /** Item Id */
       item_id: string;
     };
-    /**
-     * WorkItemDependencyView
-     * @description 工作项单条依赖边视图。
-     */
+    /** @description WorkItemDependencyView represents a single directed dependency edge. */
     WorkItemDependencyView: {
-      /** Created At */
       created_at: string;
-      /** Depends On Item Id */
       depends_on_item_id: string;
-      /** Item Id */
       item_id: string;
     };
-    /**
-     * WorkItemDetailView
-     * @description 工作项详情视图（附加子项摘要、依赖列表与资源链接）。
-     */
+    /** @description WorkItemDetailView extends WorkItemView with children, dependencies, and links. */
     WorkItemDetailView: {
-      /**
-       * Blocked By Item Ids
-       * @default []
-       */
       blocked_by_item_ids: string[];
-      /**
-       * Children
-       * @default []
-       */
       children: components['schemas']['WorkItemView'][];
-      /** Closed At */
       closed_at?: string | null;
-      /** Created At */
       created_at: string;
-      /**
-       * Dependencies
-       * @default []
-       */
       dependencies: components['schemas']['WorkItemDependencyView'][];
-      /** Depth */
+      /** Format: int64 */
       depth: number;
-      /**
-       * Description
-       * @default
-       */
       description: string;
-      /**
-       * Done Means
-       * @default
-       */
       done_means: string;
       github_pr_snapshot?:
         components['schemas']['GitHubLinkSnapshotView'] | null;
-      /** Id */
       id: string;
-      /**
-       * Links
-       * @default []
-       */
       links: components['schemas']['WorkItemLinkView'][];
-      /** Origin Bot Id */
       origin_bot_id?: string | null;
-      /** Origin Bot Name */
       origin_bot_name?: string | null;
-      /** Owner Bot Id */
       owner_bot_id: string;
-      /** Owner Bot Name */
       owner_bot_name: string;
-      /** Parent Item Id */
       parent_item_id?: string | null;
-      /**
-       * Pending Inbox Count
-       * @default 0
-       */
+      /** Format: int32 */
       pending_inbox_count: number;
-      /**
-       * Pending Inbox Ids
-       * @default []
-       */
       pending_inbox_ids: string[];
       priority: components['schemas']['WorkItemPriority'];
-      progress?: components['schemas']['WorkItemProgressSummary'];
-      /** Project Id */
+      progress: components['schemas']['WorkItemProgressSummary'];
       project_id?: string | null;
-      /** Revision */
+      /** Format: int64 */
       revision: number;
-      /** Session Id */
       session_id?: string | null;
       status: components['schemas']['WorkItemStatus'];
-      /** Swarm Task Id */
       swarm_task_id?: string | null;
-      /** Title */
       title: string;
-      /** Updated At */
       updated_at: string;
-      /** Waiting Note */
       waiting_note?: string | null;
-      /** Worktree Branch */
       worktree_branch?: string | null;
-      /** Worktree Id */
       worktree_id?: string | null;
     };
     /** @enum {string} */
@@ -10062,83 +5855,38 @@ export interface components {
       | 'github_issue'
       | 'browser_tab'
       | 'url';
-    /**
-     * WorkItemLinkView
-     * @description 工作项单条外部资源/审批/会话关联视图。
-     */
+    /** @description WorkItemLinkView represents a single work_item_links entry. */
     WorkItemLinkView: {
-      /** Created At */
       created_at: string;
       github_snapshot?: components['schemas']['GitHubLinkSnapshotView'] | null;
-      /** Id */
       id: string;
-      /** Inbox Item Id */
       inbox_item_id?: string | null;
-      /** Item Id */
       item_id: string;
-      /**
-       * Label
-       * @default
-       */
       label: string;
       link_kind: components['schemas']['WorkItemLinkKind'];
-      /** Target Ref */
       target_ref: string;
     };
-    /**
-     * WorkItemListResponse
-     * @description 键集游标分页工作项列表响应。
-     */
+    /** @description WorkItemListResponse returns keyset-paginated work items. */
     WorkItemListResponse: {
-      /**
-       * Has More
-       * @default false
-       */
       has_more: boolean;
-      /**
-       * Items
-       * @default []
-       */
       items: components['schemas']['WorkItemView'][];
-      /** Next Cursor */
       next_cursor?: string | null;
     };
     /** @enum {string} */
     WorkItemPriority: 'p0' | 'p1' | 'p2' | 'p3';
-    /**
-     * WorkItemProgressSummary
-     * @description 工作项子项聚合进度摘要（`cancelled` 不计入完成率分母 `total - cancelled`）。
-     */
+    /** @description WorkItemProgressSummary aggregates direct child item counts by status. */
     WorkItemProgressSummary: {
-      /**
-       * Cancelled
-       * @default 0
-       */
+      /** Format: int32 */
       cancelled: number;
-      /**
-       * Done
-       * @default 0
-       */
+      /** Format: int32 */
       done: number;
-      /**
-       * In Progress
-       * @default 0
-       */
+      /** Format: int32 */
       in_progress: number;
-      /**
-       * Needs You
-       * @default 0
-       */
+      /** Format: int32 */
       needs_you: number;
-      /**
-       * Total
-       * @default 0
-       */
+      /** Format: int32 */
       total: number;
-      /**
-       * Waiting
-       * @default 0
-       */
+      /** Format: int32 */
       waiting: number;
     };
     /** @enum {string} */
@@ -10149,98 +5897,48 @@ export interface components {
       | 'waiting'
       | 'done'
       | 'cancelled';
-    /**
-     * WorkItemView
-     * @description 工作项列表与基础视图（含 `inbox_items` 只读投影与上游阻塞列表）。
-     */
+    /** @description WorkItemView is the canonical read-only projection of a work_items record. */
     WorkItemView: {
-      /**
-       * Blocked By Item Ids
-       * @default []
-       */
       blocked_by_item_ids: string[];
-      /** Closed At */
       closed_at?: string | null;
-      /** Created At */
       created_at: string;
-      /** Depth */
+      /** Format: int64 */
       depth: number;
-      /**
-       * Description
-       * @default
-       */
       description: string;
-      /**
-       * Done Means
-       * @default
-       */
       done_means: string;
       github_pr_snapshot?:
         components['schemas']['GitHubLinkSnapshotView'] | null;
-      /** Id */
       id: string;
-      /** Origin Bot Id */
       origin_bot_id?: string | null;
-      /** Origin Bot Name */
       origin_bot_name?: string | null;
-      /** Owner Bot Id */
       owner_bot_id: string;
-      /** Owner Bot Name */
       owner_bot_name: string;
-      /** Parent Item Id */
       parent_item_id?: string | null;
-      /**
-       * Pending Inbox Count
-       * @default 0
-       */
+      /** Format: int32 */
       pending_inbox_count: number;
-      /**
-       * Pending Inbox Ids
-       * @default []
-       */
       pending_inbox_ids: string[];
       priority: components['schemas']['WorkItemPriority'];
-      progress?: components['schemas']['WorkItemProgressSummary'];
-      /** Project Id */
+      progress: components['schemas']['WorkItemProgressSummary'];
       project_id?: string | null;
-      /** Revision */
+      /** Format: int64 */
       revision: number;
-      /** Session Id */
       session_id?: string | null;
       status: components['schemas']['WorkItemStatus'];
-      /** Swarm Task Id */
       swarm_task_id?: string | null;
-      /** Title */
       title: string;
-      /** Updated At */
       updated_at: string;
-      /** Waiting Note */
       waiting_note?: string | null;
-      /** Worktree Branch */
       worktree_branch?: string | null;
-      /** Worktree Id */
       worktree_id?: string | null;
     };
-    /**
-     * WorkbenchAckRequest
-     * @description 前端工作台铺场指令生效确认请求体（与 `WorkbenchCommandAckRequest` 严格对齐）。
-     */
+    /** @description WorkbenchAckRequest confirms frontend application of a workbench.command event. */
     WorkbenchAckRequest: {
-      /** Command Id */
-      command_id: string;
-      /** Detail */
+      command_id?: string;
       detail?: string | null;
-      status: components['schemas']['WorkbenchAckStatus'];
+      status?: components['schemas']['WorkbenchAckStatus'];
     };
-    /**
-     * WorkbenchAckResponse
-     * @description 前端工作台铺场指令生效确认响应体（与 `WorkbenchCommandAckResponse` 严格对齐）。
-     */
+    /** @description WorkbenchAckResponse confirms receipt of a workbench command acknowledgement. */
     WorkbenchAckResponse: {
-      /**
-       * Ok
-       * @default true
-       */
       ok: boolean;
     };
     /** @enum {string} */
@@ -10254,34 +5952,16 @@ export interface components {
       'idle' | 'running' | 'completed' | 'failed' | 'skipped_precheck';
     /** @enum {string} */
     WorkflowOverlapPolicy: 'skip' | 'queue' | 'parallel';
-    /**
-     * WorkflowPage
-     * @description 工作流定义游标分页响应。
-     */
+    /** @description WorkflowPage returns cursor-paginated workflows. */
     WorkflowPage: {
-      /**
-       * Has More
-       * @default false
-       */
       has_more: boolean;
-      /** Items */
       items: components['schemas']['WorkflowView'][];
-      /** Next Cursor */
       next_cursor?: string | null;
     };
-    /**
-     * WorkflowRunPage
-     * @description 工作流执行历史游标分页响应。
-     */
+    /** @description WorkflowRunPage returns cursor-paginated workflow runs. */
     WorkflowRunPage: {
-      /**
-       * Has More
-       * @default false
-       */
       has_more: boolean;
-      /** Items */
       items: components['schemas']['WorkflowRunView'][];
-      /** Next Cursor */
       next_cursor?: string | null;
     };
     /** @enum {string} */
@@ -10294,282 +5974,154 @@ export interface components {
       | 'running'
       | 'completed'
       | 'failed';
-    /**
-     * WorkflowRunView
-     * @description 工作流单次执行与前置检查结果的不可变视图。
-     */
+    /** @description WorkflowRunView is the immutable read-only projection of a workflow run. */
     WorkflowRunView: {
       delivery_status?: components['schemas']['WorkflowDeliveryStatus'] | null;
-      /** Duration Ms */
+      /** Format: int64 */
       duration_ms?: number | null;
-      /** Ended At */
       ended_at?: string | null;
-      /** Error Message */
       error_message?: string | null;
-      /** Id */
       id: string;
-      /** Precheck Exit */
+      /** Format: int64 */
       precheck_exit?: number | null;
-      /** Precheck Output */
       precheck_output?: string | null;
-      /** Run Id */
       run_id?: string | null;
-      /** Session Id */
       session_id?: string | null;
-      /** Started At */
       started_at: string;
       status: components['schemas']['WorkflowRunStatus'];
       trigger_source: components['schemas']['WorkflowRunSource'];
-      /** Workflow Id */
       workflow_id: string;
     };
     /** @enum {string} */
     WorkflowTriggerKind: 'cron' | 'interval' | 'event' | 'manual';
-    /**
-     * WorkflowView
-     * @description 工作流定义的不可变只读领域视图。
-     */
+    /** @description WorkflowView is the immutable read-only projection of a workflow definition. */
     WorkflowView: {
-      /** Bot Id */
       bot_id: string;
-      /** Created At */
       created_at: string;
+      deadline_at?: string | null;
       delivery_policy: components['schemas']['WorkflowDeliveryPolicy'];
-      /** Enabled */
       enabled: boolean;
-      /** Id */
       id: string;
-      /** Last Run Id */
       last_run_id?: string | null;
       last_status: components['schemas']['WorkflowLastStatus'];
-      /** Name */
       name: string;
-      /** Next Fire At */
       next_fire_at?: string | null;
+      once?: boolean;
       overlap_policy: components['schemas']['WorkflowOverlapPolicy'];
-      /** Precheck Cmd */
       precheck_cmd?: string | null;
-      /** Precheck Timeout S */
+      /** Format: int64 */
       precheck_timeout_s: number;
-      /** Project Id */
       project_id?: string | null;
-      /** Prompt */
       prompt: string;
-      /** Revision */
+      /** Format: int64 */
       revision: number;
-      /** Schedule Expr */
       schedule_expr?: string | null;
-      /** Target Connector Id */
       target_connector_id?: string | null;
-      /** Target Peer Id */
       target_peer_id?: string | null;
-      /** Timezone */
       timezone: string;
       trigger_kind: components['schemas']['WorkflowTriggerKind'];
-      /** Updated At */
       updated_at: string;
-      /** Worktree Id */
+      work_item_id?: string | null;
       worktree_id?: string | null;
     };
-    /**
-     * WorktreeCreateRequest
-     * @description 单仓或多仓协调创建 Git Worktree 请求体。
-     */
+    /** @description WorkspaceEmptyResponse represents an empty HTTP 204 No Content response. */
+    WorkspaceEmptyResponse: Record<string, never>;
+    /** @description WorkspaceRuntimeEmptyResponse represents an empty HTTP 204 No Content response. */
+    WorkspaceRuntimeEmptyResponse: Record<string, never>;
+    /** @description WorktreeCreateRequest creates single-repo or coordinated multi-repo Worktrees. */
     WorktreeCreateRequest: {
-      /** Base Branch */
       base_branch?: string | null;
-      /** Branch */
-      branch: string;
-      /**
-       * Create Branch
-       * @default true
-       */
-      create_branch: boolean;
-      /** Display Name */
+      branch?: string;
+      create_branch?: boolean | null;
       display_name?: string | null;
-      /** Emoji */
       emoji?: string | null;
-      /** Owner Bot Id */
       owner_bot_id?: string | null;
-      /** Parent Worktree Id */
       parent_worktree_id?: string | null;
-      /** Repo Rel Paths */
-      repo_rel_paths?: string[] | null;
-      /**
-       * Start From Remote
-       * @default false
-       */
-      start_from_remote: boolean;
+      repo_rel_paths?: string[];
+      start_from_remote?: boolean;
     };
-    /**
-     * WorktreeCreateResponse
-     * @description Worktree 创建响应（单仓便捷字段 + 多仓全量列表）。
-     */
+    /** @description WorktreeCreateResponse is returned by POST /v1/projects/:pid/worktrees. */
     WorktreeCreateResponse: {
-      /** Items */
       items: components['schemas']['WorktreeInfo'][];
       worktree: components['schemas']['WorktreeInfo'];
     };
-    /**
-     * WorktreeHandoverRequest
-     * @description 零中断将 Worktree 及活跃会话移交指定 Bot 的请求体。
-     */
+    /** @description WorktreeHandoverRequest transfers Worktree ownership and active sessions to a target Bot. */
     WorktreeHandoverRequest: {
-      /** Expected Revision */
+      /** Format: int32 */
       expected_revision?: number | null;
-      /** @default keep_current */
-      harness_policy: components['schemas']['HandoverHarnessPolicy'];
-      /** Instruction */
+      harness_policy?: components['schemas']['HandoverHarnessPolicy'] | null;
       instruction?: string | null;
-      /** Target Bot Id */
-      target_bot_id: string;
+      target_bot_id?: string;
     };
-    /**
-     * WorktreeHandoverResult
-     * @description 零中断 Worktree 移交结果。
-     */
+    /** @description WorktreeHandoverResult is returned by POST /v1/worktrees/:wid/handover. */
     WorktreeHandoverResult: {
-      /** @default keep_current */
       harness_policy: components['schemas']['HandoverHarnessPolicy'];
-      /** Instruction */
       instruction?: string | null;
-      /** Target Bot Id */
       target_bot_id: string;
-      /** Transferred Session Ids */
-      transferred_session_ids?: string[];
+      transferred_session_ids: string[];
       worktree: components['schemas']['WorktreeInfo'];
     };
-    /**
-     * WorktreeInfo
-     * @description 受管 Worktree 资源对外视图。
-     */
+    /** @description WorktreeInfo represents a managed Git Worktree resource. */
     WorktreeInfo: {
-      /** Base Branch */
       base_branch?: string | null;
-      /**
-       * Branch
-       * @default
-       */
       branch: string;
-      /** Created At */
       created_at: string;
-      /** Display Name */
       display_name?: string | null;
-      /** Emoji */
       emoji?: string | null;
-      /** Id */
       id: string;
-      /**
-       * Is Primary
-       * @default false
-       */
       is_primary: boolean;
-      /** @default in_progress */
       kanban_status: components['schemas']['KanbanStatus'];
-      /** Linked Refs */
-      linked_refs?: components['schemas']['LinkedRef'][];
-      /**
-       * Notes Md
-       * @default
-       */
+      linked_refs: components['schemas']['LinkedRef'][];
       notes_md: string;
-      /** Owner Bot Id */
       owner_bot_id?: string | null;
-      /** Parent Worktree Id */
       parent_worktree_id?: string | null;
-      /** Path */
       path: string;
-      /** Pr Url */
       pr_url?: string | null;
-      /** Project Id */
       project_id: string;
-      /**
-       * Repo Rel Path
-       * @default
-       */
       repo_rel_path: string;
-      /** Revision */
+      /** Format: int32 */
       revision: number;
-      /** @default active */
       sleep_state: components['schemas']['SleepState'];
-      /** Updated At */
       updated_at: string;
     };
-    /**
-     * WorktreeListResponse
-     * @description 项目 Worktree 游标分页响应。
-     */
+    /** @description WorktreeListResponse is returned by GET /v1/projects/:pid/worktrees. */
     WorktreeListResponse: {
-      /**
-       * Has More
-       * @default false
-       */
       has_more: boolean;
-      /** Items */
       items: components['schemas']['WorktreeInfo'][];
-      /** Next Cursor */
       next_cursor?: string | null;
     };
-    /**
-     * WorktreePatchRequest
-     * @description 按乐观锁 `expected_revision` 更新 Worktree 元数据的严格 PATCH 请求体。
-     */
+    /** @description WorktreePatchRequest updates Worktree metadata under optimistic revision CAS. */
     WorktreePatchRequest: {
-      /** Display Name */
       display_name?: string | null;
-      /** Emoji */
       emoji?: string | null;
-      /** Expected Revision */
-      expected_revision: number;
+      /** Format: int32 */
+      expected_revision?: number;
       kanban_status?: components['schemas']['KanbanStatus'] | null;
-      /** Linked Refs */
-      linked_refs?: components['schemas']['LinkedRef'][] | null;
-      /** Notes */
+      linked_refs?: components['schemas']['LinkedRef'][];
       notes?: string | null;
-      /** Notes Md */
       notes_md?: string | null;
-      /** Parent Worktree Id */
       parent_worktree_id?: string | null;
-      /** Pr Url */
       pr_url?: string | null;
     };
-    /**
-     * WorktreePruneRequest
-     * @description 清理项目下失效 Git Worktree 记录请求体。
-     */
+    /** @description WorktreePruneRequest prunes stale git worktree administrative metadata. */
     WorktreePruneRequest: {
-      /** Repo Rel Path */
       repo_rel_path?: string | null;
     };
-    /**
-     * WorktreePruneResponse
-     * @description `git worktree prune` 执行结果响应。
-     */
+    /** @description WorktreePruneResponse is returned by POST /v1/projects/:pid/worktrees/prune. */
     WorktreePruneResponse: {
-      /** Project Id */
       project_id: string;
-      /** Pruned Repos */
       pruned_repos: string[];
     };
-    /**
-     * WorktreeRevisionRequest
-     * @description 休眠/唤醒等状态切换接口的可选乐观锁请求体。
-     */
+    /** @description WorktreeRevisionRequest carries an optional optimistic revision for sleep/wake. */
     WorktreeRevisionRequest: {
-      /** Expected Revision */
+      /** Format: int32 */
       expected_revision?: number | null;
     };
-    /**
-     * WriteFileContentRequest
-     * @description `PUT /v1/worktrees/{wid}/files/content` 请求载荷（强制 `expected_etag` 与 `extra="forbid"`）。
-     */
-    WriteFileContentRequest: {
-      /** Content */
-      content: string;
-      /** Expected Etag */
-      expected_etag: string;
-      /** Path */
-      path: string;
+    /** @description WriteWorktreeFileRequest writes a worktree file under strong expected_etag CAS. */
+    WriteWorktreeFileRequest: {
+      content?: string;
+      expected_etag?: string;
+      path?: string;
     };
   };
   responses: never;
@@ -10580,7 +6132,7 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-  issue_stream_ticket_v1_auth_stream_ticket_post: {
+  AuthControlPlaneService_IssueStreamTicket: {
     parameters: {
       query?: {
         channel?: components['schemas']['StreamChannel'] | null;
@@ -10591,27 +6143,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['StreamTicketResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['StreamTicketResponse'];
         };
       };
     };
   };
-  get_bootstrap_v1_bootstrap_get: {
+  AuthControlPlaneService_GetBootstrap: {
     parameters: {
       query?: never;
       header?: never;
@@ -10620,18 +6163,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BootstrapResponse'];
+          'application/json': components['schemas']['BootstrapResponse'];
         };
       };
     };
   };
-  list_bot_folders_v1_bot_folders_get: {
+  BotService_ListBotFolders: {
     parameters: {
       query?: never;
       header?: never;
@@ -10640,84 +6183,66 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BotFolderListResponse'];
+          'application/json': components['schemas']['BotFolderListResponse'];
         };
       };
     };
   };
-  create_bot_folder_v1_bot_folders_post: {
+  BotService_CreateBotFolder: {
     parameters: {
       query?: never;
       header?: never;
       path?: never;
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['CreateBotFolderInput'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Created */
       201: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BotFolderView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['BotFolderItem'];
         };
       };
     };
   };
-  reorder_bot_folders_v1_bot_folders_reorder_post: {
+  BotService_ReorderBotFolders: {
     parameters: {
       query?: never;
       header?: never;
       path?: never;
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['ReorderBotFoldersInput'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BotFolderListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['BotFolderListResponse'];
         };
       };
     };
   };
-  delete_bot_folder_v1_bot_folders__folder_id__delete: {
+  BotService_DeleteBotFolder: {
     parameters: {
       query?: never;
       header?: never;
@@ -10728,25 +6253,16 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description No Content */
       204: {
         headers: {
           [name: string]: unknown;
         };
         content?: never;
       };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
     };
   };
-  update_bot_folder_v1_bot_folders__folder_id__patch: {
+  BotService_UpdateBotFolder: {
     parameters: {
       query?: never;
       header?: never;
@@ -10755,33 +6271,24 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['UpdateBotFolderInput'];
+        'application/json': components['schemas']['UpdateBotFolderRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BotFolderView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['BotFolderItem'];
         };
       };
     };
   };
-  mark_bot_folder_read_v1_bot_folders__folder_id__mark_read_post: {
+  BotService_MarkBotFolderRead: {
     parameters: {
       query?: never;
       header?: never;
@@ -10792,33 +6299,25 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['MarkBotFolderReadResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['MarkBotFolderReadResponse'];
         };
       };
     };
   };
-  list_bots_v1_bots_get: {
+  BotService_ListBots: {
     parameters: {
       query?: {
-        include_archived?: boolean;
-        include_paused?: boolean;
+        include_archived?: boolean | null;
+        include_paused?: boolean | null;
         cursor?: string | null;
-        limit?: number;
+        limit?: number | null;
+        folder_id?: string | null;
       };
       header?: never;
       path?: never;
@@ -10826,60 +6325,42 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BotPage'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['BotPage'];
         };
       };
     };
   };
-  create_bot_v1_bots_post: {
+  BotService_CreateBot: {
     parameters: {
       query?: never;
       header?: never;
       path?: never;
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['CreateBotInput'];
+        'application/json': components['schemas']['CreateBotRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Created */
       201: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BotView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['BotView'];
         };
       };
     };
   };
-  get_bot_v1_bots__bot_id__get: {
+  BotService_GetBot: {
     parameters: {
       query?: never;
       header?: never;
@@ -10890,32 +6371,23 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BotDetailView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['BotDetailView'];
         };
       };
     };
   };
-  delete_bot_v1_bots__bot_id__delete: {
+  BotService_DeleteBot: {
     parameters: {
       query?: {
-        mode?: components['schemas']['BotDeleteMode'];
+        mode?: components['schemas']['BotDeleteMode'] | null;
         reassign_to_bot_id?: string | null;
-        allow_orphan_archive?: boolean;
+        allow_orphan_archive?: boolean | null;
         expected_revision?: number | null;
       };
       header?: never;
@@ -10926,27 +6398,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['DeleteBotResult'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['DeleteBotResult'];
         };
       };
     };
   };
-  update_bot_v1_bots__bot_id__patch: {
+  BotService_UpdateBot: {
     parameters: {
       query?: never;
       header?: never;
@@ -10955,38 +6418,27 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['UpdateBotInput'];
+        'application/json': components['schemas']['UpdateBotRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BotView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['BotView'];
         };
       };
     };
   };
-  reset_bot_home_session_v1_bots__bot_id__home_session_reset_post: {
+  BotService_ResetBotHomeSession: {
     parameters: {
       query?: never;
-      header?: {
-        'Idempotency-Key'?: string | null;
-      };
+      header?: never;
       path: {
         bot_id: string;
       };
@@ -10994,37 +6446,27 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json':
-          components['schemas']['HomeSessionResetRequest'] | null;
+        'application/json': components['schemas']['HomeSessionResetRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['HomeSessionResetResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['HomeSessionResetResponse'];
         };
       };
     };
   };
-  list_bot_memory_v1_bots__bot_id__memory_get: {
+  BotService_ListBotMemory: {
     parameters: {
       query?: {
         cursor?: string | null;
-        limit?: number;
-        include_manual?: boolean;
+        limit?: number | null;
+        include_manual?: boolean | null;
       };
       header?: never;
       path: {
@@ -11034,27 +6476,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BotMemoryListView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['BotMemoryListView'];
         };
       };
     };
   };
-  trigger_bot_memory_tidy_v1_bots__bot_id__memory_tidy_post: {
+  BotService_TriggerBotMemoryTidy: {
     parameters: {
       query?: never;
       header?: never;
@@ -11065,36 +6498,26 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json':
-          components['schemas']['MemoryTidyTriggerRequest'] | null;
+        'application/json': components['schemas']['TriggerBotMemoryTidyRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Accepted */
       202: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['MemoryTidyTriggerResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['MemoryTidyTriggerResponse'];
         };
       };
     };
   };
-  list_bot_tidy_runs_v1_bots__bot_id__memory_tidy_runs_get: {
+  BotService_ListBotTidyRuns: {
     parameters: {
       query?: {
         cursor?: string | null;
-        limit?: number;
+        limit?: number | null;
       };
       header?: never;
       path: {
@@ -11104,27 +6527,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['MemoryTidyRunPage'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['MemoryTidyRunPage'];
         };
       };
     };
   };
-  get_bot_tidy_run_v1_bots__bot_id__memory_tidy_runs__run_id__get: {
+  BotService_GetBotTidyRun: {
     parameters: {
       query?: never;
       header?: never;
@@ -11136,27 +6550,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['MemoryTidyRunView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['MemoryTidyRunView'];
         };
       };
     };
   };
-  undo_bot_tidy_run_v1_bots__bot_id__memory_tidy_runs__run_id__undo_post: {
+  BotService_UndoBotTidyRun: {
     parameters: {
       query?: never;
       header?: never;
@@ -11168,32 +6573,22 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json':
-          components['schemas']['MemoryTidyUndoRequest'] | null;
+        'application/json': components['schemas']['UndoBotTidyRunRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['UndoTidyResult'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['UndoTidyResult'];
         };
       };
     };
   };
-  get_bot_memory_topic_v1_bots__bot_id__memory__topic__get: {
+  BotService_GetBotMemoryTopic: {
     parameters: {
       query?: never;
       header?: never;
@@ -11205,27 +6600,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['MemoryTopicDetail'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['MemoryTopicDetail'];
         };
       };
     };
   };
-  put_bot_memory_topic_v1_bots__bot_id__memory__topic__put: {
+  BotService_PutBotMemoryTopic: {
     parameters: {
       query?: never;
       header?: never;
@@ -11235,36 +6621,27 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['MemoryTopicPutRequest'];
+        'application/json': components['schemas']['PutBotMemoryTopicRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['MemoryTopicDetail'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['MemoryTopicDetail'];
         };
       };
     };
   };
-  delete_bot_memory_topic_v1_bots__bot_id__memory__topic__delete: {
+  BotService_DeleteBotMemoryTopic: {
     parameters: {
-      query: {
-        expected_revision: string;
+      query?: {
+        expected_revision?: string | null;
       };
       header?: never;
       path: {
@@ -11275,25 +6652,16 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description No Content */
       204: {
         headers: {
           [name: string]: unknown;
         };
         content?: never;
       };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
     };
   };
-  mute_bot_v1_bots__bot_id__mute_post: {
+  BotService_MuteBot: {
     parameters: {
       query?: never;
       header?: never;
@@ -11304,31 +6672,22 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json': components['schemas']['BotActionRequest'] | null;
+        'application/json': components['schemas']['BotActionRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BotView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['BotView'];
         };
       };
     };
   };
-  pause_bot_v1_bots__bot_id__pause_post: {
+  BotService_PauseBot: {
     parameters: {
       query?: never;
       header?: never;
@@ -11339,31 +6698,22 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json': components['schemas']['BotActionRequest'] | null;
+        'application/json': components['schemas']['BotActionRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BotView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['BotView'];
         };
       };
     };
   };
-  list_bot_projects_v1_bots__bot_id__projects_get: {
+  BotService_ListBotProjects: {
     parameters: {
       query?: never;
       header?: never;
@@ -11374,27 +6724,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BotProjectListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['BotProjectListResponse'];
         };
       };
     };
   };
-  grant_bot_project_v1_bots__bot_id__projects__project_id__put: {
+  BotService_GrantBotProject: {
     parameters: {
       query?: never;
       header?: never;
@@ -11406,32 +6747,22 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json':
-          components['schemas']['BotProjectGrantRequest'] | null;
+        'application/json': components['schemas']['GrantBotProjectRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BotProjectGrant'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['BotProjectGrant'];
         };
       };
     };
   };
-  revoke_bot_project_v1_bots__bot_id__projects__project_id__delete: {
+  BotService_RevokeBotProject: {
     parameters: {
       query?: never;
       header?: never;
@@ -11443,25 +6774,16 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description No Content */
       204: {
         headers: {
           [name: string]: unknown;
         };
         content?: never;
       };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
     };
   };
-  resume_bot_v1_bots__bot_id__resume_post: {
+  BotService_ResumeBot: {
     parameters: {
       query?: never;
       header?: never;
@@ -11472,31 +6794,22 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json': components['schemas']['BotActionRequest'] | null;
+        'application/json': components['schemas']['BotActionRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BotView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['BotView'];
         };
       };
     };
   };
-  get_bot_soul_v1_bots__bot_id__soul_get: {
+  BotService_GetBotSoul: {
     parameters: {
       query?: never;
       header?: never;
@@ -11507,62 +6820,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['SoulDocument'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['SoulDocument'];
         };
       };
     };
   };
-  put_bot_soul_v1_bots__bot_id__soul_put: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        bot_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        'application/json': components['schemas']['SoulPutRequest'];
-      };
-    };
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['SoulDocument'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  unmute_bot_v1_bots__bot_id__unmute_post: {
+  BotService_PutBotSoul: {
     parameters: {
       query?: never;
       header?: never;
@@ -11573,31 +6842,48 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json': components['schemas']['BotActionRequest'] | null;
+        'application/json': components['schemas']['PutBotSoulRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BotView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['SoulDocument'];
         };
       };
     };
   };
-  list_profiles_v1_browser_profiles_get: {
+  BotService_UnmuteBot: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bot_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['BotActionRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BotView'];
+        };
+      };
+    };
+  };
+  AutomationService_ListBrowserProfiles: {
     parameters: {
       query?: {
         scope_kind?: components['schemas']['BrowserProfileScope'] | null;
@@ -11608,60 +6894,42 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BrowserProfileListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['BrowserProfileListResponse'];
         };
       };
     };
   };
-  create_profile_v1_browser_profiles_post: {
+  AutomationService_CreateBrowserProfile: {
     parameters: {
       query?: never;
       header?: never;
       path?: never;
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['CreateBrowserProfileRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Created */
       201: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BrowserProfileView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['BrowserProfileView'];
         };
       };
     };
   };
-  get_profile_v1_browser_profiles__profile_id__get: {
+  AutomationService_GetBrowserProfile: {
     parameters: {
       query?: never;
       header?: never;
@@ -11672,27 +6940,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BrowserProfileView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['BrowserProfileView'];
         };
       };
     };
   };
-  delete_profile_v1_browser_profiles__profile_id__delete: {
+  AutomationService_DeleteBrowserProfile: {
     parameters: {
       query?: never;
       header?: never;
@@ -11703,25 +6962,16 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description No Content */
       204: {
         headers: {
           [name: string]: unknown;
         };
         content?: never;
       };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
     };
   };
-  list_tabs_v1_browser_tabs_get: {
+  AutomationService_ListBrowserTabs: {
     parameters: {
       query?: {
         session_id?: string | null;
@@ -11733,60 +6983,42 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BrowserTabListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['BrowserTabListResponse'];
         };
       };
     };
   };
-  create_tab_v1_browser_tabs_post: {
+  AutomationService_CreateBrowserTab: {
     parameters: {
       query?: never;
       header?: never;
       path?: never;
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['CreateBrowserTabRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Created */
       201: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BrowserTabView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['BrowserTabView'];
         };
       };
     };
   };
-  get_tab_v1_browser_tabs__browser_tab_id__get: {
+  AutomationService_GetBrowserTab: {
     parameters: {
       query?: never;
       header?: never;
@@ -11797,31 +7029,22 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BrowserTabView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['BrowserTabView'];
         };
       };
     };
   };
-  delete_tab_v1_browser_tabs__browser_tab_id__delete: {
+  AutomationService_DeleteBrowserTab: {
     parameters: {
       query?: {
-        actor?: string;
-        force?: boolean;
+        actor?: string | null;
+        force?: boolean | null;
       };
       header?: never;
       path: {
@@ -11831,165 +7054,16 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description No Content */
       204: {
         headers: {
           [name: string]: unknown;
         };
         content?: never;
       };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
     };
   };
-  patch_tab_v1_browser_tabs__browser_tab_id__patch: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        browser_tab_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        'application/json': components['schemas']['PatchBrowserTabRequest'];
-      };
-    };
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['BrowserTabView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  execute_tab_action_v1_browser_tabs__browser_tab_id__action_post: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        browser_tab_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        'application/json': components['schemas']['TabActionHttpRequest'];
-      };
-    };
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['BrowserActionResult'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  execute_tab_batch_v1_browser_tabs__browser_tab_id__batch_post: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        browser_tab_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        'application/json': components['schemas']['TabBatchHttpRequest'];
-      };
-    };
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['BrowserBatchResult'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  resume_tab_handoff_v1_browser_tabs__browser_tab_id__handoff_resume_post: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        browser_tab_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        'application/json': components['schemas']['HandoffResumeRequest'];
-      };
-    };
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['HandoffResumeResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  takeover_tab_handoff_v1_browser_tabs__browser_tab_id__handoff_takeover_post: {
+  AutomationService_PatchBrowserTab: {
     parameters: {
       query?: never;
       header?: never;
@@ -12000,41 +7074,136 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json':
-          components['schemas']['HandoffTakeoverRequest'] | null;
+        'application/json': components['schemas']['PatchBrowserTabRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['HandoffTakeoverResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['BrowserTabView'];
         };
       };
     };
   };
-  get_tab_snapshot_v1_browser_tabs__browser_tab_id__snapshot_get: {
+  AutomationService_ExecuteBrowserTabAction: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        browser_tab_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['ExecuteBrowserTabActionRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BrowserActionResult'];
+        };
+      };
+    };
+  };
+  AutomationService_ExecuteBrowserTabBatch: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        browser_tab_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['ExecuteBrowserTabBatchRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BrowserBatchResult'];
+        };
+      };
+    };
+  };
+  AutomationService_ResumeBrowserTabHandoff: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        browser_tab_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['ResumeBrowserTabHandoffRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BrowserHandoffResumeResponse'];
+        };
+      };
+    };
+  };
+  AutomationService_TakeoverBrowserTabHandoff: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        browser_tab_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['TakeoverBrowserTabHandoffRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BrowserHandoffTakeoverResponse'];
+        };
+      };
+    };
+  };
+  AutomationService_GetBrowserTabSnapshot: {
     parameters: {
       query?: {
-        delta?: boolean;
-        interactive_only?: boolean;
-        compact?: boolean;
+        delta?: boolean | null;
+        interactive_only?: boolean | null;
+        compact?: boolean | null;
         selector?: string | null;
-        bot_id?: string;
+        bot_id?: string | null;
         session_id?: string | null;
-        session_permission_mode?: components['schemas']['SessionPermissionMode'];
+        session_permission_mode?:
+          components['schemas']['SessionPermissionMode'] | null;
         computer_target?: string | null;
       };
       header?: never;
@@ -12045,27 +7214,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BrowserSnapshotResult'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['BrowserSnapshotResult'];
         };
       };
     };
   };
-  list_code_comments_v1_code_comments_get: {
+  WorkspaceRuntimeService_ListCodeComments: {
     parameters: {
       query?: {
         session_id?: string | null;
@@ -12074,7 +7234,7 @@ export interface operations {
         file_path?: string | null;
         status?: components['schemas']['CodeCommentStatus'] | null;
         cursor?: string | null;
-        limit?: number;
+        limit?: number | null;
       };
       header?: never;
       path?: never;
@@ -12082,93 +7242,66 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['CodeCommentListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['CodeCommentListResponse'];
         };
       };
     };
   };
-  create_code_comment_v1_code_comments_post: {
+  WorkspaceRuntimeService_CreateCodeComment: {
     parameters: {
       query?: never;
       header?: never;
       path?: never;
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['CreateCodeCommentInput'];
+        'application/json': components['schemas']['CreateCodeCommentRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Created */
       201: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['CodeComment'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['CodeCommentView'];
         };
       };
     };
   };
-  batch_send_code_comments_v1_code_comments_batch_send_post: {
+  WorkspaceRuntimeService_BatchSendCodeComments: {
     parameters: {
       query?: never;
       header?: never;
       path?: never;
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['BatchSendCodeCommentsInput'];
+        'application/json': components['schemas']['BatchSendCodeCommentsRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BatchSendCodeCommentsResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['BatchSendCodeCommentsResponse'];
         };
       };
     };
   };
-  get_code_comment_v1_code_comments__comment_id__get: {
+  WorkspaceRuntimeService_GetCodeComment: {
     parameters: {
       query?: never;
       header?: never;
@@ -12179,27 +7312,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['CodeComment'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['CodeCommentView'];
         };
       };
     };
   };
-  delete_code_comment_v1_code_comments__comment_id__delete: {
+  WorkspaceRuntimeService_DeleteCodeComment: {
     parameters: {
       query?: never;
       header?: never;
@@ -12210,25 +7334,16 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description No Content */
       204: {
         headers: {
           [name: string]: unknown;
         };
         content?: never;
       };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
     };
   };
-  update_code_comment_v1_code_comments__comment_id__patch: {
+  WorkspaceRuntimeService_UpdateCodeComment: {
     parameters: {
       query?: never;
       header?: never;
@@ -12237,39 +7352,30 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['UpdateCodeCommentInput'];
+        'application/json': components['schemas']['UpdateCodeCommentRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['CodeComment'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['CodeCommentView'];
         };
       };
     };
   };
-  list_connectors_v1_connectors_get: {
+  ConnectorService_ListConnectors: {
     parameters: {
       query?: {
         kind?: string | null;
-        enabled_only?: boolean;
+        enabled_only?: boolean | null;
         cursor?: string | null;
-        limit?: number;
+        limit?: number | null;
       };
       header?: never;
       path?: never;
@@ -12277,60 +7383,42 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ConnectorListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['ConnectorListResponse'];
         };
       };
     };
   };
-  create_connector_v1_connectors_post: {
+  ConnectorService_CreateConnector: {
     parameters: {
       query?: never;
       header?: never;
       path?: never;
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['CreateConnectorInput'];
+        'application/json': components['schemas']['CreateConnectorRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Created */
       201: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ConnectorView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['ConnectorView'];
         };
       };
     };
   };
-  get_connector_v1_connectors__cid__get: {
+  ConnectorService_GetConnector: {
     parameters: {
       query?: never;
       header?: never;
@@ -12341,27 +7429,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ConnectorView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['ConnectorView'];
         };
       };
     };
   };
-  delete_connector_v1_connectors__cid__delete: {
+  ConnectorService_DeleteConnector: {
     parameters: {
       query?: never;
       header?: never;
@@ -12372,25 +7451,16 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description No Content */
       204: {
         headers: {
           [name: string]: unknown;
         };
         content?: never;
       };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
     };
   };
-  update_connector_v1_connectors__cid__patch: {
+  ConnectorService_UpdateConnector: {
     parameters: {
       query?: never;
       header?: never;
@@ -12399,33 +7469,24 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['UpdateConnectorInput'];
+        'application/json': components['schemas']['UpdateConnectorRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ConnectorView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['ConnectorView'];
         };
       };
     };
   };
-  list_bot_acl_v1_connectors__cid__bot_acl_get: {
+  ConnectorService_ListConnectorBotACL: {
     parameters: {
       query?: never;
       header?: never;
@@ -12436,27 +7497,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BotAclListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['ConnectorBotACLListResponse'];
         };
       };
     };
   };
-  grant_bot_acl_post_v1_connectors__cid__bot_acl_post: {
+  ConnectorService_GrantConnectorBotACLPost: {
     parameters: {
       query?: never;
       header?: never;
@@ -12465,33 +7517,24 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['BotAclGrantRequest'];
+        'application/json': components['schemas']['GrantConnectorBotACLRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Created */
       201: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BotAclEntryView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['ConnectorBotACLEntryView'];
         };
       };
     };
   };
-  grant_bot_acl_put_v1_connectors__cid__bot_acl__bot_id__put: {
+  ConnectorService_GrantConnectorBotACLPut: {
     parameters: {
       query?: never;
       header?: never;
@@ -12503,27 +7546,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BotAclEntryView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['ConnectorBotACLEntryView'];
         };
       };
     };
   };
-  revoke_bot_acl_v1_connectors__cid__bot_acl__bot_id__delete: {
+  ConnectorService_RevokeConnectorBotACL: {
     parameters: {
       query?: never;
       header?: never;
@@ -12535,25 +7569,16 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description No Content */
       204: {
         headers: {
           [name: string]: unknown;
         };
         content?: never;
       };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
     };
   };
-  get_github_connector_status_v1_connectors__cid__github_status_get: {
+  ConnectorService_GetConnectorGitHubStatus: {
     parameters: {
       query?: never;
       header?: never;
@@ -12564,27 +7589,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['GitHubConnectorStatusView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['GitHubConnectorStatusView'];
         };
       };
     };
   };
-  probe_connector_v1_connectors__cid__probe_post: {
+  ConnectorService_ProbeConnector: {
     parameters: {
       query?: never;
       header?: never;
@@ -12595,27 +7611,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['AdapterProbeResult'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['ConnectorProbeResult'];
         };
       };
     };
   };
-  reconnect_connector_v1_connectors__cid__reconnect_post: {
+  ConnectorService_ReconnectConnector: {
     parameters: {
       query?: never;
       header?: never;
@@ -12626,27 +7633,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ConnectorView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['ConnectorView'];
         };
       };
     };
   };
-  start_connector_v1_connectors__cid__start_post: {
+  ConnectorService_StartConnector: {
     parameters: {
       query?: never;
       header?: never;
@@ -12657,27 +7655,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ConnectorView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['ConnectorView'];
         };
       };
     };
   };
-  stop_connector_v1_connectors__cid__stop_post: {
+  ConnectorService_StopConnector: {
     parameters: {
       query?: never;
       header?: never;
@@ -12688,62 +7677,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ConnectorView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['ConnectorView'];
         };
       };
     };
   };
-  receive_github_webhook_v1_connectors__cid__webhooks_github_post: {
-    parameters: {
-      query?: never;
-      header?: {
-        'X-GitHub-Event'?: string;
-        'X-GitHub-Delivery'?: string;
-        'X-Hub-Signature-256'?: string | null;
-      };
-      path: {
-        cid: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['GitHubWebhookResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  list_whitelist_v1_connectors__cid__whitelist_get: {
+  ConnectorService_ReceiveGitHubWebhook: {
     parameters: {
       query?: never;
       header?: never;
@@ -12754,27 +7699,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['WhitelistListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['GitHubWebhookResponse'];
         };
       };
     };
   };
-  upsert_whitelist_member_v1_connectors__cid__whitelist_post: {
+  ConnectorService_ListConnectorWhitelist: {
     parameters: {
       query?: never;
       header?: never;
@@ -12783,33 +7719,46 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ConnectorWhitelistListResponse'];
+        };
+      };
+    };
+  };
+  ConnectorService_UpsertConnectorWhitelistMember: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        cid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['WhitelistMemberInput'];
+        'application/json': components['schemas']['UpsertConnectorWhitelistRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Created */
       201: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['WhitelistMemberView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['ConnectorWhitelistMemberView'];
         };
       };
     };
   };
-  remove_whitelist_member_v1_connectors__cid__whitelist__peer_id__delete: {
+  ConnectorService_RemoveConnectorWhitelistMember: {
     parameters: {
       query?: never;
       header?: never;
@@ -12821,28 +7770,19 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description No Content */
       204: {
         headers: {
           [name: string]: unknown;
         };
         content?: never;
       };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
     };
   };
-  list_devices_v1_devices_get: {
+  AuthControlPlaneService_ListDevices: {
     parameters: {
       query?: {
-        include_revoked?: boolean;
+        include_revoked?: boolean | null;
       };
       header?: never;
       path?: never;
@@ -12850,27 +7790,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['DeviceListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['DeviceListResponse'];
         };
       };
     };
   };
-  revoke_device_v1_devices__device_id__delete: {
+  AuthControlPlaneService_RevokeDevice: {
     parameters: {
       query?: never;
       header?: never;
@@ -12881,25 +7812,16 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description No Content */
       204: {
         headers: {
           [name: string]: unknown;
         };
         content?: never;
       };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
     };
   };
-  rename_device_v1_devices__device_id__patch: {
+  AuthControlPlaneService_RenameDevice: {
     parameters: {
       query?: never;
       header?: never;
@@ -12908,37 +7830,28 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['DevicePatchRequest'];
+        'application/json': components['schemas']['RenameDeviceRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['DeviceView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['DeviceView'];
         };
       };
     };
   };
-  list_changes_v1_events_changes_get: {
+  AuthControlPlaneService_ListChanges: {
     parameters: {
       query?: {
-        after?: number;
-        limit?: number;
+        after?: number | null;
+        limit?: number | null;
       };
       header?: never;
       path?: never;
@@ -12946,68 +7859,23 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ChangeEventsResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['ChangeEventsResponse'];
         };
       };
     };
   };
-  stream_events_v1_events_stream_get: {
+  AuthControlPlaneService_StreamEvents: {
     parameters: {
       query?: {
         after?: number | null;
         ticket?: string | null;
-      };
-      header?: {
-        'Last-Event-ID'?: string | null;
-      };
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': unknown;
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  list_directories_v1_fs_dirs_get: {
-    parameters: {
-      query?: {
-        /** @description 待浏览路径，支持 ~ 展开，默认用户主目录 */
-        path?: string | null;
-        /** @description 是否包含以 . 开头的隐藏目录 */
-        include_hidden?: boolean;
-        limit?: number;
+        last_event_id?: string | null;
       };
       header?: never;
       path?: never;
@@ -13015,31 +7883,46 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['DirectoryListing'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['StreamEventsResponse'];
         };
       };
     };
   };
-  list_harnesses_v1_harnesses_get: {
+  WorkspaceGitService_ListDirs: {
+    parameters: {
+      query?: {
+        path?: string | null;
+        include_hidden?: boolean | null;
+        limit?: number | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['DirectoryListing'];
+        };
+      };
+    };
+  };
+  HarnessService_ListHarnesses: {
     parameters: {
       query?: {
         harness_id?: components['schemas']['HarnessId'] | null;
-        refresh?: boolean;
+        refresh?: boolean | null;
       };
       header?: never;
       path?: never;
@@ -13047,139 +7930,66 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['HarnessListResponse'];
-        };
-      };
-      /** @description Not Found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-      /** @description Service Unavailable */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+          'application/json': components['schemas']['HarnessListResponse'];
         };
       };
     };
   };
-  cancel_agy_auth_login_v1_harnesses_agy_auth_cancel_post: {
+  HarnessService_CancelAgyAuthLogin: {
     parameters: {
       query?: never;
       header?: never;
       path?: never;
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['AgyAuthCancelRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8':
-            components['schemas']['AgyAuthFlowStatus'] | null;
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-      /** @description Service Unavailable */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+          'application/json': components['schemas']['AgyAuthFlowStatusView'];
         };
       };
     };
   };
-  complete_agy_auth_login_v1_harnesses_agy_auth_complete_post: {
+  HarnessService_CompleteAgyAuthLogin: {
     parameters: {
       query?: never;
       header?: never;
       path?: never;
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['AgyAuthCompleteRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['AgyAuthFlowStatus'];
-        };
-      };
-      /** @description Bad Request */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-      /** @description Service Unavailable */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+          'application/json': components['schemas']['AgyAuthFlowStatusView'];
         };
       };
     };
   };
-  start_agy_auth_login_v1_harnesses_agy_auth_login_post: {
+  HarnessService_StartAgyAuthLogin: {
     parameters: {
       query?: never;
       header?: never;
@@ -13188,49 +7998,22 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json': components['schemas']['AgyAuthLoginRequest'] | null;
+        'application/json': components['schemas']['AgyAuthLoginRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['AgyAuthFlowStatus'];
-        };
-      };
-      /** @description Bad Request */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-      /** @description Service Unavailable */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+          'application/json': components['schemas']['AgyAuthFlowStatusView'];
         };
       };
     };
   };
-  get_agy_auth_status_v1_harnesses_agy_auth_status_get: {
+  HarnessService_GetAgyAuthStatus: {
     parameters: {
       query?: never;
       header?: never;
@@ -13239,27 +8022,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['AgyAuthStatusResponse'];
-        };
-      };
-      /** @description Service Unavailable */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+          'application/json': components['schemas']['AgyAuthStatusResponse'];
         };
       };
     };
   };
-  reset_agy_circuit_breaker_v1_harnesses_agy_circuit_breaker_reset_post: {
+  HarnessService_ResetAgyCircuitBreaker: {
     parameters: {
       query?: never;
       header?: never;
@@ -13268,27 +8042,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['HarnessProbeResult'];
-        };
-      };
-      /** @description Service Unavailable */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+          'application/json': components['schemas']['HarnessProbeResultView'];
         };
       };
     };
   };
-  get_agy_quota_v1_harnesses_agy_quota_get: {
+  HarnessService_GetAgyQuota: {
     parameters: {
       query?: never;
       header?: never;
@@ -13297,27 +8062,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['AgyQuotaSnapshot'];
-        };
-      };
-      /** @description Service Unavailable */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+          'application/json': components['schemas']['AgyQuotaSnapshotView'];
         };
       };
     };
   };
-  refresh_agy_quota_v1_harnesses_agy_quota_refresh_post: {
+  HarnessService_RefreshAgyQuota: {
     parameters: {
       query?: never;
       header?: never;
@@ -13326,27 +8082,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['AgyQuotaSnapshot'];
-        };
-      };
-      /** @description Service Unavailable */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+          'application/json': components['schemas']['AgyQuotaSnapshotView'];
         };
       };
     };
   };
-  probe_harnesses_v1_harnesses_probe_post: {
+  HarnessService_ProbeHarnesses: {
     parameters: {
       query?: never;
       header?: never;
@@ -13355,49 +8102,22 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json': components['schemas']['HarnessProbeRequest'] | null;
+        'application/json': components['schemas']['ProbeHarnessesRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['HarnessListResponse'];
-        };
-      };
-      /** @description Not Found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-      /** @description Service Unavailable */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+          'application/json': components['schemas']['HarnessListResponse'];
         };
       };
     };
   };
-  get_health_v1_health_get: {
+  AuthControlPlaneService_GetHealth: {
     parameters: {
       query?: never;
       header?: never;
@@ -13406,18 +8126,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['HealthResponse'];
+          'application/json': components['schemas']['HealthResponse'];
         };
       };
     };
   };
-  list_hosts_v1_hosts_get: {
+  HostBridgeService_ListHosts: {
     parameters: {
       query?: never;
       header?: never;
@@ -13426,18 +8146,40 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['HostListResponse'];
+          'application/json': components['schemas']['HostListResponse'];
         };
       };
     };
   };
-  list_inbox_items_v1_inbox_get: {
+  HostBridgeService_UploadArtifact: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        host_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Created */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HostArtifactUploadResponse'];
+        };
+      };
+    };
+  };
+  BotService_ListInboxItems: {
     parameters: {
       query?: {
         state?: components['schemas']['InboxState'] | null;
@@ -13445,7 +8187,7 @@ export interface operations {
         bot_id?: string | null;
         session_id?: string | null;
         cursor?: string | null;
-        limit?: number;
+        limit?: number | null;
       };
       header?: never;
       path?: never;
@@ -13453,27 +8195,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['InboxListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['InboxListResponse'];
         };
       };
     };
   };
-  get_inbox_item_v1_inbox__item_id__get: {
+  BotService_GetInboxItem: {
     parameters: {
       query?: never;
       header?: never;
@@ -13484,71 +8217,44 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['InboxItemView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['InboxItemView'];
         };
       };
     };
   };
-  resolve_inbox_item_v1_inbox__item_id__resolve_post: {
+  BotService_ResolveInboxItem: {
     parameters: {
       query?: never;
-      header?: {
-        'Idempotency-Key'?: string | null;
-      };
+      header?: never;
       path: {
         item_id: string;
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json':
-          | components['schemas']['CmdResolveRequest']
-          | components['schemas']['ChoiceResolveRequest']
-          | components['schemas']['FailResolveRequest']
-          | components['schemas']['MemoryCandidateResolveRequest']
-          | components['schemas']['BrowserHandoffResolveRequest']
-          | components['schemas']['BrowserWriteResolveRequest']
-          | components['schemas']['ComputerForegroundResolveRequest'];
+        'application/json': components['schemas']['ResolveInboxItemRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['InboxResolveResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['InboxResolveResponse'];
         };
       };
     };
   };
-  list_work_items_v1_items_get: {
+  BotService_ListWorkItems: {
     parameters: {
       query?: {
         status?: components['schemas']['WorkItemStatus'] | null;
@@ -13556,10 +8262,10 @@ export interface operations {
         origin_bot_id?: string | null;
         project_id?: string | null;
         parent_item_id?: string | null;
-        root_only?: boolean;
+        root_only?: boolean | null;
         q?: string | null;
         cursor?: string | null;
-        limit?: number;
+        limit?: number | null;
       };
       header?: never;
       path?: never;
@@ -13567,62 +8273,42 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['WorkItemListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['WorkItemListResponse'];
         };
       };
     };
   };
-  create_work_item_v1_items_post: {
+  BotService_CreateWorkItem: {
     parameters: {
       query?: never;
-      header?: {
-        'Idempotency-Key'?: string | null;
-      };
+      header?: never;
       path?: never;
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['CreateWorkItemInput'];
+        'application/json': components['schemas']['CreateWorkItemRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Created */
       201: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['WorkItemView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['WorkItemView'];
         };
       };
     };
   };
-  get_work_item_v1_items__item_id__get: {
+  BotService_GetWorkItem: {
     parameters: {
       query?: never;
       header?: never;
@@ -13633,30 +8319,21 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['WorkItemDetailView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['WorkItemDetailView'];
         };
       };
     };
   };
-  delete_work_item_v1_items__item_id__delete: {
+  BotService_DeleteWorkItem: {
     parameters: {
       query?: {
-        force?: boolean;
+        force?: boolean | null;
       };
       header?: never;
       path: {
@@ -13666,25 +8343,16 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description No Content */
       204: {
         headers: {
           [name: string]: unknown;
         };
         content?: never;
       };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
     };
   };
-  update_work_item_v1_items__item_id__patch: {
+  BotService_UpdateWorkItem: {
     parameters: {
       query?: never;
       header?: never;
@@ -13693,37 +8361,53 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['UpdateWorkItemInput'];
+        'application/json': components['schemas']['UpdateWorkItemRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['WorkItemView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['WorkItemView'];
         };
       };
     };
   };
-  list_work_item_comments_v1_items__item_id__comments_get: {
+  BotService_GetWorkItemAttachment: {
+    parameters: {
+      query?: {
+        range?: string | null;
+      };
+      header?: never;
+      path: {
+        item_id: string;
+        filename: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BotEmptyResponse'];
+        };
+      };
+    };
+  };
+  BotService_ListWorkItemComments: {
     parameters: {
       query?: {
         cursor?: string | null;
-        limit?: number;
+        limit?: number | null;
       };
       header?: never;
       path: {
@@ -13733,64 +8417,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['WorkItemCommentListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['WorkItemCommentListResponse'];
         };
       };
     };
   };
-  add_work_item_comment_v1_items__item_id__comments_post: {
-    parameters: {
-      query?: never;
-      header?: {
-        'Idempotency-Key'?: string | null;
-      };
-      path: {
-        item_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        'application/json': components['schemas']['CreateWorkItemCommentInput'];
-      };
-    };
-    responses: {
-      /** @description Successful Response */
-      201: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['WorkItemCommentView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  add_work_item_dependency_v1_items__item_id__dependencies_post: {
+  BotService_AddWorkItemComment: {
     parameters: {
       query?: never;
       header?: never;
@@ -13799,33 +8437,50 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['CreateWorkItemDependencyInput'];
+        'application/json': components['schemas']['AddWorkItemCommentRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Created */
       201: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['WorkItemDependencyView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['WorkItemCommentView'];
         };
       };
     };
   };
-  remove_work_item_dependency_v1_items__item_id__dependencies__depends_on_item_id__delete: {
+  BotService_AddWorkItemDependency: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['AddWorkItemDependencyRequest'];
+      };
+    };
+    responses: {
+      /** @description Created */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorkItemDependencyView'];
+        };
+      };
+    };
+  };
+  BotService_RemoveWorkItemDependency: {
     parameters: {
       query?: never;
       header?: never;
@@ -13837,25 +8492,16 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description No Content */
       204: {
         headers: {
           [name: string]: unknown;
         };
         content?: never;
       };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
     };
   };
-  add_work_item_link_v1_items__item_id__links_post: {
+  BotService_AddWorkItemLink: {
     parameters: {
       query?: never;
       header?: never;
@@ -13864,33 +8510,24 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['CreateWorkItemLinkInput'];
+        'application/json': components['schemas']['AddWorkItemLinkRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Created */
       201: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['WorkItemLinkView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['WorkItemLinkView'];
         };
       };
     };
   };
-  delete_work_item_link_v1_items__item_id__links__link_id__delete: {
+  BotService_DeleteWorkItemLink: {
     parameters: {
       query?: never;
       header?: never;
@@ -13902,25 +8539,16 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description No Content */
       204: {
         headers: {
           [name: string]: unknown;
         };
         content?: never;
       };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
     };
   };
-  get_observability_status_v1_observability_status_get: {
+  HarnessService_GetObservabilityStatus: {
     parameters: {
       query?: never;
       header?: never;
@@ -13929,51 +8557,42 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ObservabilityStatusResponse'];
+          'application/json': components['schemas']['ObservabilityStatusResponse'];
         };
       };
     };
   };
-  create_pairing_code_v1_pairing_codes_post: {
+  AuthControlPlaneService_CreatePairingCode: {
     parameters: {
       query?: never;
       header?: never;
       path?: never;
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['CreatePairingCodeRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Created */
       201: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['PairingCodeResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['PairingCodeResponse'];
         };
       };
     };
   };
-  revoke_pairing_code_v1_pairing_codes__pair_id__delete: {
+  AuthControlPlaneService_RevokePairingCode: {
     parameters: {
       query?: never;
       header?: never;
@@ -13984,63 +8603,45 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description No Content */
       204: {
         headers: {
           [name: string]: unknown;
         };
         content?: never;
       };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
     };
   };
-  exchange_pairing_code_v1_pairing_exchange_post: {
+  AuthControlPlaneService_ExchangePairingCode: {
     parameters: {
       query?: never;
       header?: never;
       path?: never;
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['PairingExchangeRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['PairingExchangeResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['PairingExchangeResponse'];
         };
       };
     };
   };
-  list_projects_v1_projects_get: {
+  WorkspaceGitService_ListProjects: {
     parameters: {
       query?: {
-        include_archived?: boolean;
+        include_archived?: boolean | null;
         cursor?: string | null;
-        limit?: number;
+        limit?: number | null;
       };
       header?: never;
       path?: never;
@@ -14048,97 +8649,66 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ProjectListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['ProjectListResponse'];
         };
       };
     };
   };
-  create_project_v1_projects_post: {
+  WorkspaceGitService_CreateProject: {
     parameters: {
       query?: never;
-      header?: {
-        'Idempotency-Key'?: string | null;
-      };
+      header?: never;
       path?: never;
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['ProjectCreateRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Created */
       201: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ProjectInfo'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['ProjectInfo'];
         };
       };
     };
   };
-  clone_project_v1_projects_clone_post: {
+  WorkspaceGitService_CloneProject: {
     parameters: {
       query?: never;
-      header?: {
-        'Idempotency-Key'?: string | null;
-      };
+      header?: never;
       path?: never;
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['ProjectCloneRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Accepted */
       202: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['CloneJob'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['CloneJob'];
         };
       };
     };
   };
-  get_clone_job_v1_projects_clone__job_id__get: {
+  WorkspaceGitService_GetCloneJob: {
     parameters: {
       query?: never;
       header?: never;
@@ -14149,60 +8719,42 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['CloneJob'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['CloneJob'];
         };
       };
     };
   };
-  init_project_v1_projects_init_post: {
+  WorkspaceGitService_InitProject: {
     parameters: {
       query?: never;
       header?: never;
       path?: never;
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['ProjectInitRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Created */
       201: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ProjectInitResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['ProjectInitResponse'];
         };
       };
     };
   };
-  get_project_v1_projects__pid__get: {
+  WorkspaceGitService_GetProject: {
     parameters: {
       query?: never;
       header?: never;
@@ -14213,27 +8765,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ProjectInfo'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['ProjectInfo'];
         };
       };
     };
   };
-  delete_project_v1_projects__pid__delete: {
+  WorkspaceGitService_DeleteProject: {
     parameters: {
       query?: never;
       header?: never;
@@ -14244,227 +8787,16 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description No Content */
       204: {
         headers: {
           [name: string]: unknown;
         };
         content?: never;
       };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
     };
   };
-  patch_project_v1_projects__pid__patch: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        pid: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        'application/json': components['schemas']['ProjectPatchRequest'];
-      };
-    };
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ProjectInfo'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  list_project_repos_v1_projects__pid__repos_get: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        pid: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ProjectReposResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  rescan_project_repos_v1_projects__pid__repos_rescan_post: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        pid: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ProjectReposResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  list_project_worktrees_v1_projects__pid__worktrees_get: {
-    parameters: {
-      query?: {
-        hide_bot_workspaces?: boolean;
-        cursor?: string | null;
-        limit?: number;
-      };
-      header?: never;
-      path: {
-        pid: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['WorktreeListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  create_project_worktree_v1_projects__pid__worktrees_post: {
-    parameters: {
-      query?: never;
-      header?: {
-        'Idempotency-Key'?: string | null;
-      };
-      path: {
-        pid: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        'application/json': components['schemas']['WorktreeCreateRequest'];
-      };
-    };
-    responses: {
-      /** @description Successful Response */
-      201: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['WorktreeCreateResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  list_git_worktrees_v1_projects__pid__worktrees_git_get: {
-    parameters: {
-      query?: {
-        repo_rel_path?: string;
-      };
-      header?: never;
-      path: {
-        pid: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['GitWorktreeListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  prune_project_worktrees_v1_projects__pid__worktrees_prune_post: {
+  WorkspaceGitService_PatchProject: {
     parameters: {
       query?: never;
       header?: never;
@@ -14475,37 +8807,173 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json':
-          components['schemas']['WorktreePruneRequest'] | null;
+        'application/json': components['schemas']['ProjectPatchRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['WorktreePruneResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['ProjectInfo'];
         };
       };
     };
   };
-  list_project_memory_v1_projects__project_id__memory_get: {
+  WorkspaceGitService_ListProjectRepos: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        pid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ProjectReposResponse'];
+        };
+      };
+    };
+  };
+  WorkspaceGitService_RescanProjectRepos: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        pid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ProjectReposResponse'];
+        };
+      };
+    };
+  };
+  WorkspaceGitService_ListProjectWorktrees: {
+    parameters: {
+      query?: {
+        hide_bot_workspaces?: boolean | null;
+        cursor?: string | null;
+        limit?: number | null;
+      };
+      header?: never;
+      path: {
+        pid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorktreeListResponse'];
+        };
+      };
+    };
+  };
+  WorkspaceGitService_CreateProjectWorktree: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        pid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['WorktreeCreateRequest'];
+      };
+    };
+    responses: {
+      /** @description Created */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorktreeCreateResponse'];
+        };
+      };
+    };
+  };
+  WorkspaceGitService_ListGitWorktrees: {
+    parameters: {
+      query?: {
+        repo_rel_path?: string | null;
+      };
+      header?: never;
+      path: {
+        pid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['GitWorktreeListResponse'];
+        };
+      };
+    };
+  };
+  WorkspaceGitService_PruneProjectWorktrees: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        pid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['WorktreePruneRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorktreePruneResponse'];
+        };
+      };
+    };
+  };
+  BotService_ListProjectMemory: {
     parameters: {
       query?: {
         cursor?: string | null;
-        limit?: number;
-        include_manual?: boolean;
+        limit?: number | null;
+        include_manual?: boolean | null;
       };
       header?: never;
       path: {
@@ -14515,27 +8983,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ProjectMemoryListView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['ProjectMemoryListView'];
         };
       };
     };
   };
-  get_project_memory_topic_v1_projects__project_id__memory__topic__get: {
+  BotService_GetProjectMemoryTopic: {
     parameters: {
       query?: never;
       header?: never;
@@ -14547,27 +9006,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['MemoryTopicDetail'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['MemoryTopicDetail'];
         };
       };
     };
   };
-  put_project_memory_topic_v1_projects__project_id__memory__topic__put: {
+  BotService_PutProjectMemoryTopic: {
     parameters: {
       query?: never;
       header?: never;
@@ -14577,36 +9027,27 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['MemoryTopicPutRequest'];
+        'application/json': components['schemas']['PutProjectMemoryTopicRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['MemoryTopicDetail'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['MemoryTopicDetail'];
         };
       };
     };
   };
-  delete_project_memory_topic_v1_projects__project_id__memory__topic__delete: {
+  BotService_DeleteProjectMemoryTopic: {
     parameters: {
-      query: {
-        expected_revision: string;
+      query?: {
+        expected_revision?: string | null;
       };
       header?: never;
       path: {
@@ -14617,25 +9058,16 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description No Content */
       204: {
         headers: {
           [name: string]: unknown;
         };
         content?: never;
       };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
     };
   };
-  create_run_score_v1_runs__run_id__score_post: {
+  HarnessService_CreateRunScore: {
     parameters: {
       query?: never;
       header?: never;
@@ -14644,46 +9076,37 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['RunScoreRequest'];
+        'application/json': components['schemas']['CreateRunScoreRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['RunScoreResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['RunScoreResponse'];
         };
       };
     };
   };
-  list_sessions_v1_sessions_get: {
+  SessionService_ListSessions: {
     parameters: {
       query?: {
         bot_id?: string | null;
         project_id?: string | null;
         worktree_id?: string | null;
         session_kind?: components['schemas']['SessionKind'] | null;
-        include_ephemeral?: boolean;
-        include_archived?: boolean;
-        include_home?: boolean;
-        unread_only?: boolean;
+        include_ephemeral?: boolean | null;
+        include_archived?: boolean | null;
+        include_home?: boolean | null;
+        unread_only?: boolean | null;
         q?: string | null;
         cursor?: string | null;
-        limit?: number;
+        limit?: number | null;
       };
       header?: never;
       path?: never;
@@ -14691,62 +9114,42 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['SessionListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['SessionListResponse'];
         };
       };
     };
   };
-  create_session_v1_sessions_post: {
+  SessionService_CreateSession: {
     parameters: {
       query?: never;
-      header?: {
-        'Idempotency-Key'?: string | null;
-      };
+      header?: never;
       path?: never;
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['SessionCreateRequest'];
+        'application/json': components['schemas']['CreateSessionRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Created */
       201: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['SessionResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['SessionView'];
         };
       };
     };
   };
-  get_session_v1_sessions__sid__get: {
+  SessionService_GetSession: {
     parameters: {
       query?: never;
       header?: never;
@@ -14757,27 +9160,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['SessionResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['SessionView'];
         };
       };
     };
   };
-  delete_session_v1_sessions__sid__delete: {
+  SessionService_DeleteSession: {
     parameters: {
       query?: never;
       header?: never;
@@ -14788,25 +9182,16 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description No Content */
       204: {
         headers: {
           [name: string]: unknown;
         };
         content?: never;
       };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
     };
   };
-  patch_session_v1_sessions__sid__patch: {
+  SessionService_PatchSession: {
     parameters: {
       query?: never;
       header?: never;
@@ -14815,33 +9200,24 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['SessionPatchRequest'];
+        'application/json': components['schemas']['PatchSessionRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['SessionResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['SessionView'];
         };
       };
     };
   };
-  resolve_bot_offer_v1_sessions__sid__bot_offers__offer_id__post: {
+  SessionService_ResolveBotOffer: {
     parameters: {
       query?: never;
       header?: never;
@@ -14851,33 +9227,24 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['ResolveBotOfferRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ResolveBotOfferResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['ResolveBotOfferResponse'];
         };
       };
     };
   };
-  list_session_branches_v1_sessions__sid__branches_get: {
+  SessionService_ListSessionBranches: {
     parameters: {
       query?: never;
       header?: never;
@@ -14888,27 +9255,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['SessionBranchesResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['SessionBranchesResponse'];
         };
       };
     };
   };
-  cancel_session_v1_sessions__sid__cancel_post: {
+  SessionService_CancelSession: {
     parameters: {
       query?: never;
       header?: never;
@@ -14919,27 +9277,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['StopSessionResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['StopSessionView'];
         };
       };
     };
   };
-  compact_session_v1_sessions__sid__compact_post: {
+  SessionService_CompactSession: {
     parameters: {
       query?: never;
       header?: never;
@@ -14950,32 +9299,22 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json':
-          components['schemas']['CompactSessionRequest'] | null;
+        'application/json': components['schemas']['CompactSessionRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['CompactSessionResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['CompactSessionView'];
         };
       };
     };
   };
-  fork_session_v1_sessions__sid__fork_post: {
+  SessionService_ForkSession: {
     parameters: {
       query?: never;
       header?: never;
@@ -14984,105 +9323,24 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['ForkRequest'];
+        'application/json': components['schemas']['ForkSessionRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Created */
       201: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ForkResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['ForkSessionView'];
         };
       };
     };
   };
-  handover_session_v1_sessions__sid__handover_post: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        sid: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        'application/json': components['schemas']['HandoverRequest'];
-      };
-    };
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['HandoverResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  send_message_v1_sessions__sid__messages_post: {
-    parameters: {
-      query?: never;
-      header?: {
-        'Idempotency-Key'?: string | null;
-      };
-      path: {
-        sid: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        'application/json': components['schemas']['MessageIngressRequest'];
-      };
-    };
-    responses: {
-      /** @description Successful Response */
-      202: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['MessageIngressResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  promote_session_v1_sessions__sid__promote_post: {
+  SessionService_HandoverSession: {
     parameters: {
       query?: never;
       header?: never;
@@ -15093,32 +9351,74 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json':
-          components['schemas']['PromoteSessionRequest'] | null;
+        'application/json': components['schemas']['HandoverSessionRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['SessionResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['HandoverSessionView'];
         };
       };
     };
   };
-  list_queue_v1_sessions__sid__queue_get: {
+  SessionService_SendSessionMessage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        sid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['SendSessionMessageRequest'];
+      };
+    };
+    responses: {
+      /** @description Accepted */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MessageIngressResponse'];
+        };
+      };
+    };
+  };
+  SessionService_PromoteSession: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        sid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['PromoteSessionRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SessionView'];
+        };
+      };
+    };
+  };
+  SessionService_ListSessionQueue: {
     parameters: {
       query?: never;
       header?: never;
@@ -15129,27 +9429,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['QueueListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['SessionQueueListResponse'];
         };
       };
     };
   };
-  delete_queue_item_v1_sessions__sid__queue__qid__delete: {
+  SessionService_DeleteSessionQueueItem: {
     parameters: {
       query?: never;
       header?: never;
@@ -15161,25 +9452,16 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description No Content */
       204: {
         headers: {
           [name: string]: unknown;
         };
         content?: never;
       };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
     };
   };
-  patch_queue_item_v1_sessions__sid__queue__qid__patch: {
+  SessionService_PatchSessionQueueItem: {
     parameters: {
       query?: never;
       header?: never;
@@ -15189,33 +9471,24 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['QueueItemPatchRequest'];
+        'application/json': components['schemas']['PatchSessionQueueItemRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['QueueItemResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['QueueItemView'];
         };
       };
     };
   };
-  promote_queue_item_v1_sessions__sid__queue__qid__promote_post: {
+  SessionService_PromoteSessionQueueItem: {
     parameters: {
       query?: never;
       header?: never;
@@ -15227,34 +9500,25 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['QueueItemResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['QueueItemView'];
         };
       };
     };
   };
-  list_records_v1_sessions__sid__records_get: {
+  SessionService_ListSessionRecords: {
     parameters: {
       query?: {
         after_seq?: number | null;
         before_seq?: number | null;
         cursor?: string | null;
-        limit?: number;
-        branch?: 'active' | 'all';
+        limit?: number | null;
+        branch?: string | null;
       };
       header?: never;
       path: {
@@ -15264,62 +9528,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['SessionRecordsResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['SessionRecordsResponse'];
         };
       };
     };
   };
-  restore_session_v1_sessions__sid__restore_post: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        sid: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        'application/json': components['schemas']['RestoreRequest'];
-      };
-    };
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['RestoreResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  resume_session_v1_sessions__sid__resume_post: {
+  SessionService_RestoreSession: {
     parameters: {
       query?: never;
       header?: never;
@@ -15330,32 +9550,22 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json':
-          components['schemas']['ResumeSessionRequest'] | null;
+        'application/json': components['schemas']['RestoreSessionRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
-      202: {
+      /** @description OK */
+      200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ResumeSessionResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['RestoreSessionView'];
         };
       };
     };
   };
-  rewind_session_v1_sessions__sid__rewind_post: {
+  SessionService_ResumeSession: {
     parameters: {
       query?: never;
       header?: never;
@@ -15364,33 +9574,50 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['RewindRequest'];
+        'application/json': components['schemas']['ResumeSessionRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Accepted */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ResumeSessionView'];
+        };
+      };
+    };
+  };
+  SessionService_RewindSession: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        sid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['RewindSessionRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['RewindResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['RewindSessionView'];
         };
       };
     };
   };
-  merge_side_chat_v1_sessions__sid__side_chats__side_id__merge_post: {
+  SessionService_MergeSideChat: {
     parameters: {
       query?: never;
       header?: never;
@@ -15402,32 +9629,22 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json':
-          components['schemas']['MergeSideChatRequest'] | null;
+        'application/json': components['schemas']['MergeSideChatRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['MergeSideChatResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['MergeSideChatResponse'];
         };
       };
     };
   };
-  stop_session_v1_sessions__sid__stop_post: {
+  SessionService_StopSession: {
     parameters: {
       query?: never;
       header?: never;
@@ -15438,67 +9655,22 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['StopSessionResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['StopSessionView'];
         };
       };
     };
   };
-  stream_session_v1_sessions__sid__stream_get: {
+  SessionService_StreamSession: {
     parameters: {
       query?: {
         last_event_id?: string | null;
         ticket?: string | null;
-      };
-      header?: {
-        'Last-Event-ID'?: string | null;
-      };
-      path: {
-        sid: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': unknown;
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  get_session_visual_image_v1_sessions__sid__visuals_image_get: {
-    parameters: {
-      query: {
-        /** @description 会话隔离目录或工作区内的本地图片路径 */
-        path: string;
       };
       header?: never;
       path: {
@@ -15508,27 +9680,42 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': unknown;
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['SessionEmptyResponse'];
         };
       };
     };
   };
-  get_session_visual_v1_sessions__sid__visuals__filename__get: {
+  SessionService_GetSessionVisualImage: {
+    parameters: {
+      query?: {
+        path?: string | null;
+      };
+      header?: never;
+      path: {
+        sid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SessionEmptyResponse'];
+        };
+      };
+    };
+  };
+  SessionService_GetSessionVisual: {
     parameters: {
       query?: never;
       header?: never;
@@ -15540,27 +9727,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['SessionVisualResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['SessionVisualResponse'];
         };
       };
     };
   };
-  get_settings_v1_settings_get: {
+  AuthControlPlaneService_GetSettings: {
     parameters: {
       query?: never;
       header?: never;
@@ -15569,51 +9747,42 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['AppSettingsView'];
+          'application/json': components['schemas']['AppSettingsView'];
         };
       };
     };
   };
-  patch_settings_v1_settings_patch: {
+  AuthControlPlaneService_PatchSettings: {
     parameters: {
       query?: never;
       header?: never;
       path?: never;
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['AppSettingsPatchRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['AppSettingsView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['AppSettingsView'];
         };
       };
     };
   };
-  list_skills_v1_skills_get: {
+  HarnessService_ListSkills: {
     parameters: {
       query?: {
         harness_id?: components['schemas']['HarnessId'] | null;
@@ -15628,43 +9797,25 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['SkillListResponse'];
-        };
-      };
-      /** @description Bad Request */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['SkillListResponse'];
         };
       };
     };
   };
-  list_swarm_messages_v1_swarms__swarm_id__messages_get: {
+  OrchestrateService_ListSwarmMessages: {
     parameters: {
       query?: {
         thread_id?: string | null;
         kind?: components['schemas']['BotMessageKind'] | null;
         status?: components['schemas']['BotMessageStatus'] | null;
         cursor?: string | null;
-        limit?: number;
+        limit?: number | null;
       };
       header?: never;
       path: {
@@ -15674,32 +9825,23 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['SwarmMessageListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['SwarmMessageListResponse'];
         };
       };
     };
   };
-  list_swarm_tasks_v1_swarms__swarm_id__tasks_get: {
+  OrchestrateService_ListSwarmTasks: {
     parameters: {
       query?: {
         status?: components['schemas']['SwarmTaskStatus'] | null;
         cursor?: string | null;
-        limit?: number;
+        limit?: number | null;
       };
       header?: never;
       path: {
@@ -15709,27 +9851,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['SwarmTaskListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['SwarmTaskListResponse'];
         };
       };
     };
   };
-  delete_terminal_v1_terminals__tid__delete: {
+  WorkspaceRuntimeService_DeleteTerminal: {
     parameters: {
       query?: never;
       header?: never;
@@ -15740,27 +9873,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['DeleteTerminalResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['DeleteTerminalResponse'];
         };
       };
     };
   };
-  resize_terminal_v1_terminals__tid__resize_post: {
+  WorkspaceRuntimeService_ResizeTerminal: {
     parameters: {
       query?: never;
       header?: never;
@@ -15769,33 +9893,24 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['ResizeTerminalRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['TerminalSnapshot'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['TerminalSnapshotView'];
         };
       };
     };
   };
-  signal_terminal_v1_terminals__tid__signal_post: {
+  WorkspaceRuntimeService_SignalTerminal: {
     parameters: {
       query?: never;
       header?: never;
@@ -15804,36 +9919,27 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['SignalTerminalRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['SignalTerminalResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['SignalTerminalResponse'];
         };
       };
     };
   };
-  get_usage_v1_usage_get: {
+  SessionService_GetUsage: {
     parameters: {
       query?: {
-        window?: components['schemas']['UsageWindow'];
+        window?: components['schemas']['UsageWindow'] | null;
         bot_id?: string | null;
         harness?: components['schemas']['HarnessId'] | null;
       };
@@ -15843,67 +9949,49 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['UsageReportResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['UsageReportResponse'];
         };
       };
     };
   };
-  ack_workbench_command_v1_workbench_ack_post: {
+  WorkspaceRuntimeService_AckWorkbenchCommand: {
     parameters: {
       query?: never;
       header?: never;
       path?: never;
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['WorkbenchAckRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['WorkbenchAckResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['WorkbenchAckResponse'];
         };
       };
     };
   };
-  list_workflows_v1_workflows_get: {
+  OrchestrateService_ListWorkflows: {
     parameters: {
       query?: {
         bot_id?: string | null;
-        enabled_only?: boolean;
+        enabled_only?: boolean | null;
         trigger_kind?: components['schemas']['WorkflowTriggerKind'] | null;
         cursor?: string | null;
-        limit?: number;
+        limit?: number | null;
       };
       header?: never;
       path?: never;
@@ -15911,62 +9999,42 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['WorkflowPage'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['WorkflowPage'];
         };
       };
     };
   };
-  create_workflow_v1_workflows_post: {
+  OrchestrateService_CreateWorkflow: {
     parameters: {
       query?: never;
-      header?: {
-        'Idempotency-Key'?: string | null;
-      };
+      header?: never;
       path?: never;
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['CreateWorkflowInput'];
+        'application/json': components['schemas']['CreateWorkflowRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Created */
       201: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['WorkflowView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['WorkflowView'];
         };
       };
     };
   };
-  trigger_event_workflows_v1_workflows_events__event_name__post: {
+  OrchestrateService_TriggerEventWorkflows: {
     parameters: {
       query?: never;
       header?: never;
@@ -15977,31 +10045,22 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json': components['schemas']['TriggerEventRequest'] | null;
+        'application/json': components['schemas']['TriggerEventWorkflowsRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Accepted */
       202: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['TriggerEventResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['TriggerEventResponse'];
         };
       };
     };
   };
-  get_workflow_v1_workflows__wf_id__get: {
+  OrchestrateService_GetWorkflow: {
     parameters: {
       query?: never;
       header?: never;
@@ -16012,27 +10071,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['WorkflowView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['WorkflowView'];
         };
       };
     };
   };
-  delete_workflow_v1_workflows__wf_id__delete: {
+  OrchestrateService_DeleteWorkflow: {
     parameters: {
       query?: never;
       header?: never;
@@ -16043,65 +10093,19 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description No Content */
       204: {
         headers: {
           [name: string]: unknown;
         };
         content?: never;
       };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
     };
   };
-  update_workflow_v1_workflows__wf_id__patch: {
+  OrchestrateService_UpdateWorkflow: {
     parameters: {
       query?: never;
       header?: never;
-      path: {
-        wf_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        'application/json': components['schemas']['UpdateWorkflowInput'];
-      };
-    };
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['WorkflowView'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  run_workflow_v1_workflows__wf_id__run_post: {
-    parameters: {
-      query?: never;
-      header?: {
-        'Idempotency-Key'?: string | null;
-      };
       path: {
         wf_id: string;
       };
@@ -16109,36 +10113,52 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json':
-          components['schemas']['TriggerWorkflowRequest'] | null;
+        'application/json': components['schemas']['UpdateWorkflowRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorkflowView'];
+        };
+      };
+    };
+  };
+  OrchestrateService_RunWorkflow: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wf_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['RunWorkflowRequest'];
+      };
+    };
+    responses: {
+      /** @description Accepted */
       202: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['TriggerWorkflowResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['TriggerWorkflowResponse'];
         };
       };
     };
   };
-  list_workflow_runs_v1_workflows__wf_id__runs_get: {
+  OrchestrateService_ListWorkflowRuns: {
     parameters: {
       query?: {
         cursor?: string | null;
-        limit?: number;
+        limit?: number | null;
       };
       header?: never;
       path: {
@@ -16148,27 +10168,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['WorkflowRunPage'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['WorkflowRunPage'];
         };
       };
     };
   };
-  get_worktree_v1_worktrees__wid__get: {
+  WorkspaceGitService_GetWorktree: {
     parameters: {
       query?: never;
       header?: never;
@@ -16179,31 +10190,22 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['WorktreeInfo'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['WorktreeInfo'];
         };
       };
     };
   };
-  delete_worktree_v1_worktrees__wid__delete: {
+  WorkspaceGitService_DeleteWorktree: {
     parameters: {
       query?: {
-        force?: boolean;
-        delete_branch?: boolean;
+        force?: boolean | null;
+        delete_branch?: boolean | null;
       };
       header?: never;
       path: {
@@ -16213,25 +10215,16 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description No Content */
       204: {
         headers: {
           [name: string]: unknown;
         };
         content?: never;
       };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
     };
   };
-  patch_worktree_v1_worktrees__wid__patch: {
+  WorkspaceGitService_PatchWorktree: {
     parameters: {
       query?: never;
       header?: never;
@@ -16240,33 +10233,24 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['WorktreePatchRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['WorktreeInfo'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['WorktreeInfo'];
         };
       };
     };
   };
-  git_create_checkpoint_v1_worktrees__wid__git_checkpoints_post: {
+  WorkspaceGitService_GitCreateCheckpoint: {
     parameters: {
       query?: never;
       header?: never;
@@ -16277,32 +10261,22 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json':
-          components['schemas']['GitCheckpointCreateRequest'] | null;
+        'application/json': components['schemas']['GitCheckpointCreateRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Created */
       201: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['GitCheckpointResult'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['GitCheckpointResult'];
         };
       };
     };
   };
-  git_commit_v1_worktrees__wid__git_commit_post: {
+  WorkspaceGitService_GitCommit: {
     parameters: {
       query?: never;
       header?: never;
@@ -16311,33 +10285,24 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['GitCommitRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['GitCommitResult'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['GitCommitResult'];
         };
       };
     };
   };
-  git_draft_commit_message_v1_worktrees__wid__git_commit_message_post: {
+  WorkspaceGitService_GitDraftCommitMessage: {
     parameters: {
       query?: never;
       header?: never;
@@ -16348,40 +10313,30 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json':
-          components['schemas']['GitCommitMessageDraftRequest'] | null;
+        'application/json': components['schemas']['GitCommitMessageDraftRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['GitCommitMessageDraftResult'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['GitCommitMessageDraftResult'];
         };
       };
     };
   };
-  get_git_diff_v1_worktrees__wid__git_diff_get: {
+  WorkspaceGitService_GetGitDiff: {
     parameters: {
       query?: {
-        scope?: string;
+        scope?: string | null;
         repo_path?: string | null;
         base_ref?: string | null;
-        exclude_tests?: boolean;
+        exclude_tests?: boolean | null;
         path?: string | null;
-        include_hunks?: boolean;
+        include_hunks?: boolean | null;
       };
       header?: never;
       path: {
@@ -16391,27 +10346,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['GitDiffResult'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['GitDiffResult'];
         };
       };
     };
   };
-  git_discard_files_v1_worktrees__wid__git_discard_post: {
+  WorkspaceGitService_GitDiscardFiles: {
     parameters: {
       query?: never;
       header?: never;
@@ -16420,33 +10366,24 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['GitDiscardRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['GitDiscardResult'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['GitDiscardResult'];
         };
       };
     };
   };
-  git_discard_hunk_v1_worktrees__wid__git_hunks_discard_post: {
+  WorkspaceGitService_GitDiscardHunk: {
     parameters: {
       query?: never;
       header?: never;
@@ -16455,33 +10392,24 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['GitHunkPatchRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['GitDiscardResult'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['GitDiscardResult'];
         };
       };
     };
   };
-  git_stage_hunk_v1_worktrees__wid__git_hunks_stage_post: {
+  WorkspaceGitService_GitStageHunk: {
     parameters: {
       query?: never;
       header?: never;
@@ -16490,33 +10418,24 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['GitHunkPatchRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['GitStatusResult'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['GitStatusResult'];
         };
       };
     };
   };
-  git_unstage_hunk_v1_worktrees__wid__git_hunks_unstage_post: {
+  WorkspaceGitService_GitUnstageHunk: {
     parameters: {
       query?: never;
       header?: never;
@@ -16525,33 +10444,24 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['GitHunkPatchRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['GitStatusResult'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['GitStatusResult'];
         };
       };
     };
   };
-  git_merge_v1_worktrees__wid__git_merge_post: {
+  WorkspaceGitService_GitMerge: {
     parameters: {
       query?: never;
       header?: never;
@@ -16560,33 +10470,24 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['GitMergeRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['GitMergeResult'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['GitMergeResult'];
         };
       };
     };
   };
-  git_push_v1_worktrees__wid__git_push_post: {
+  WorkspaceGitService_GitPush: {
     parameters: {
       query?: never;
       header?: never;
@@ -16597,31 +10498,22 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json': components['schemas']['GitPushRequest'] | null;
+        'application/json': components['schemas']['GitPushRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['GitPushResult'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['GitPushResult'];
         };
       };
     };
   };
-  git_restore_checkpoint_v1_worktrees__wid__git_restore_post: {
+  WorkspaceGitService_GitRestoreCheckpoint: {
     parameters: {
       query?: never;
       header?: never;
@@ -16630,33 +10522,24 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['GitCheckpointRestoreRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['GitCheckpointRestoreResult'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['GitCheckpointRestoreResult'];
         };
       };
     };
   };
-  git_stage_v1_worktrees__wid__git_stage_post: {
+  WorkspaceGitService_GitStage: {
     parameters: {
       query?: never;
       header?: never;
@@ -16665,33 +10548,24 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['GitStageRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['GitStatusResult'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['GitStatusResult'];
         };
       };
     };
   };
-  get_git_status_v1_worktrees__wid__git_status_get: {
+  WorkspaceGitService_GetGitStatus: {
     parameters: {
       query?: {
         repo_path?: string | null;
@@ -16704,27 +10578,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['GitStatusResult'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['GitStatusResult'];
         };
       };
     };
   };
-  git_unstage_v1_worktrees__wid__git_unstage_post: {
+  WorkspaceGitService_GitUnstage: {
     parameters: {
       query?: never;
       header?: never;
@@ -16733,33 +10598,24 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['GitStageRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['GitStatusResult'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['GitStatusResult'];
         };
       };
     };
   };
-  handover_worktree_v1_worktrees__wid__handover_post: {
+  WorkspaceGitService_HandoverWorktree: {
     parameters: {
       query?: never;
       header?: never;
@@ -16768,36 +10624,27 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
         'application/json': components['schemas']['WorktreeHandoverRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['WorktreeHandoverResult'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['WorktreeHandoverResult'];
         };
       };
     };
   };
-  list_worktree_ports_v1_worktrees__wid__ports_get: {
+  WorkspaceRuntimeService_ListWorktreePorts: {
     parameters: {
       query?: {
-        refresh?: boolean;
+        refresh?: boolean | null;
       };
       header?: never;
       path: {
@@ -16807,31 +10654,22 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ListeningPortListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['ListeningPortListResponse'];
         };
       };
     };
   };
-  list_worktree_prs_v1_worktrees__wid__prs_get: {
+  WorkspaceGitService_ListWorktreePRs: {
     parameters: {
       query?: {
         repo_path?: string | null;
-        refresh?: boolean;
+        refresh?: boolean | null;
       };
       header?: never;
       path: {
@@ -16841,27 +10679,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['PrListResult'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['PrListResult'];
         };
       };
     };
   };
-  sleep_worktree_v1_worktrees__wid__sleep_post: {
+  WorkspaceGitService_SleepWorktree: {
     parameters: {
       query?: never;
       header?: never;
@@ -16872,35 +10701,25 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json':
-          components['schemas']['WorktreeRevisionRequest'] | null;
+        'application/json': components['schemas']['WorktreeRevisionRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['WorktreeInfo'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['WorktreeInfo'];
         };
       };
     };
   };
-  list_terminals_v1_worktrees__wid__terminals_get: {
+  WorkspaceRuntimeService_ListTerminals: {
     parameters: {
       query?: {
-        include_exited?: boolean;
+        include_exited?: boolean | null;
       };
       header?: never;
       path: {
@@ -16910,27 +10729,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['TerminalListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['TerminalListResponse'];
         };
       };
     };
   };
-  create_terminal_v1_worktrees__wid__terminals_post: {
+  WorkspaceRuntimeService_CreateTerminal: {
     parameters: {
       query?: never;
       header?: never;
@@ -16941,32 +10751,22 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json':
-          components['schemas']['CreateTerminalRequest'] | null;
+        'application/json': components['schemas']['CreateTerminalRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Created */
       201: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['TerminalSnapshot'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['TerminalSnapshotView'];
         };
       };
     };
   };
-  wake_worktree_v1_worktrees__wid__wake_post: {
+  WorkspaceGitService_WakeWorktree: {
     parameters: {
       query?: never;
       header?: never;
@@ -16977,32 +10777,22 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        'application/json':
-          components['schemas']['WorktreeRevisionRequest'] | null;
+        'application/json': components['schemas']['WorktreeRevisionRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['WorktreeInfo'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['WorktreeInfo'];
         };
       };
     };
   };
-  create_worktree_dir_v1_worktrees__worktree_id__dirs_post: {
+  WorkspaceRuntimeService_CreateWorktreeDir: {
     parameters: {
       query?: never;
       header?: never;
@@ -17011,33 +10801,24 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['CreateDirRequest'];
+        'application/json': components['schemas']['CreateWorktreeDirRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Created */
       201: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['DirectoryCreateResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['DirectoryCreateResponse'];
         };
       };
     };
   };
-  create_worktree_file_v1_worktrees__worktree_id__files_post: {
+  WorkspaceRuntimeService_CreateWorktreeFile: {
     parameters: {
       query?: never;
       header?: never;
@@ -17046,37 +10827,28 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['CreateFileRequest'];
+        'application/json': components['schemas']['CreateWorktreeFileRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Created */
       201: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['FileContentResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['FileContentResponse'];
         };
       };
     };
   };
-  delete_worktree_path_v1_worktrees__worktree_id__files_delete: {
+  WorkspaceRuntimeService_DeleteWorktreePath: {
     parameters: {
-      query: {
-        path: string;
-        recursive?: boolean;
+      query?: {
+        path?: string | null;
+        recursive?: boolean | null;
         expected_etag?: string | null;
       };
       header?: never;
@@ -17087,29 +10859,20 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description No Content */
       204: {
         headers: {
           [name: string]: unknown;
         };
         content?: never;
       };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
     };
   };
-  read_worktree_file_v1_worktrees__worktree_id__files_content_get: {
+  WorkspaceRuntimeService_ReadWorktreeFile: {
     parameters: {
-      query: {
-        path: string;
-        allow_truncated?: boolean;
+      query?: {
+        path?: string | null;
+        allow_truncated?: boolean | null;
       };
       header?: never;
       path: {
@@ -17119,27 +10882,18 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['FileContentResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['FileContentResponse'];
         };
       };
     };
   };
-  write_worktree_file_v1_worktrees__worktree_id__files_content_put: {
+  WorkspaceRuntimeService_WriteWorktreeFile: {
     parameters: {
       query?: never;
       header?: never;
@@ -17148,33 +10902,24 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['WriteFileContentRequest'];
+        'application/json': components['schemas']['WriteWorktreeFileRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['FileContentResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['FileContentResponse'];
         };
       };
     };
   };
-  rename_worktree_path_v1_worktrees__worktree_id__files_rename_post: {
+  WorkspaceRuntimeService_RenameWorktreePath: {
     parameters: {
       query?: never;
       header?: never;
@@ -17183,40 +10928,31 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['RenamePathRequest'];
+        'application/json': components['schemas']['RenameWorktreePathRequest'];
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['RenamePathResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['RenamePathResponse'];
         };
       };
     };
   };
-  search_worktree_v1_worktrees__worktree_id__search_get: {
+  WorkspaceRuntimeService_SearchWorktree: {
     parameters: {
       query?: {
-        mode?: components['schemas']['SearchMode'];
-        q?: string;
-        case_sensitive?: boolean;
-        whole_word?: boolean;
-        limit?: number;
+        mode?: components['schemas']['SearchMode'] | null;
+        q?: string | null;
+        case_sensitive?: boolean | null;
+        whole_word?: boolean | null;
+        limit?: number | null;
       };
       header?: never;
       path: {
@@ -17226,33 +10962,24 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['SearchResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['SearchResponse'];
         };
       };
     };
   };
-  get_worktree_tree_v1_worktrees__worktree_id__tree_get: {
+  WorkspaceRuntimeService_GetWorktreeTree: {
     parameters: {
       query?: {
-        path?: string;
-        depth?: number;
-        include_ignored?: boolean;
-        max_entries?: number;
+        path?: string | null;
+        depth?: number | null;
+        include_ignored?: boolean | null;
+        max_entries?: number | null;
       };
       header?: never;
       path: {
@@ -17262,22 +10989,13 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Successful Response */
+      /** @description OK */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['TreeResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
+          'application/json': components['schemas']['TreeResponse'];
         };
       };
     };

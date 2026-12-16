@@ -1,13 +1,19 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import {
+  execFileSync,
+  spawn,
+  spawnSync,
+  type ChildProcess,
+} from 'node:child_process';
 import { once } from 'node:events';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { expect, test } from '@playwright/test';
@@ -26,12 +32,12 @@ const APP_PORT = port('ELLO_FULLSTACK_APP_PORT', 4197);
 const SHELL_PORT = port('ELLO_FULLSTACK_SHELL_PORT', 18797);
 const SHELL_URL = `http://127.0.0.1:${SHELL_PORT}`;
 
-const PYTHON_DIR = fileURLToPath(
-  new URL('../../../../../python', import.meta.url),
+const SERVER_DIR = fileURLToPath(
+  new URL('../../../../../server', import.meta.url),
 );
-const ARTIFACT_HOMES = fileURLToPath(
-  new URL('../.artifacts/fullstack-home', import.meta.url),
-);
+const ARTIFACT_ROOT = fileURLToPath(new URL('../.artifacts', import.meta.url));
+const ARTIFACT_HOMES = join(ARTIFACT_ROOT, 'fullstack-home');
+const BIN_DIR = join(ARTIFACT_ROOT, 'go-server-bin');
 
 interface FullstackServer {
   home: string;
@@ -41,17 +47,56 @@ interface FullstackServer {
   stop: () => Promise<void>;
 }
 
+function resolveGoServerBinary(): string {
+  const prebuilt =
+    process.env.ELLO_SERVER_BIN?.trim() ||
+    process.env.ELLO_GO_SERVER_BIN?.trim();
+  if (prebuilt && existsSync(prebuilt)) {
+    return prebuilt;
+  }
+  mkdirSync(BIN_DIR, { recursive: true });
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  const outputPath = resolve(BIN_DIR, `ello-server${ext}`);
+  if (existsSync(outputPath)) {
+    return outputPath;
+  }
+  const built = spawnSync(
+    'go',
+    [
+      'build',
+      '-trimpath',
+      '-ldflags=-s -w',
+      '-o',
+      outputPath,
+      './cmd/ello-server',
+    ],
+    {
+      cwd: SERVER_DIR,
+      env: { ...process.env, CGO_ENABLED: '0' },
+      encoding: 'utf8',
+    },
+  );
+  if (built.status !== 0) {
+    throw new Error(
+      `Failed to build ello-server (${built.status ?? -1}): ${built.stderr || built.stdout}`,
+    );
+  }
+  return outputPath;
+}
+
 async function startRealServer(): Promise<FullstackServer> {
+  const serverBin = resolveGoServerBinary();
   mkdirSync(ARTIFACT_HOMES, { recursive: true });
   const root = mkdtempSync(join(ARTIFACT_HOMES, 'fullstack-'));
   const home = join(root, 'ello');
   const userHome = join(root, 'user');
   const repoDir = join(userHome, 'code', 'demo-repo');
+  const readyFile = join(root, 'ready.json');
   mkdirSync(home, { recursive: true });
   mkdirSync(userHome, { recursive: true });
   mkdirSync(repoDir, { recursive: true });
 
-  // 初始化一个干净的本地 Git 仓库，供真实 AppRuntime 项目接入与 Worktree 探测
+  // 初始化一个干净的本地 Git 仓库，供真实 Go 控制面项目接入与 Worktree 探测
   writeFileSync(join(repoDir, 'README.md'), '# Demo Repo\n', 'utf8');
   execFileSync('git', ['init', '-b', 'main'], {
     cwd: repoDir,
@@ -71,43 +116,42 @@ async function startRealServer(): Promise<FullstackServer> {
     stdio: 'ignore',
   });
 
-  // 零模型消耗配置：dummy 本地模型占位仅满足启动校验，不会发起任何外部 LLM 请求
-  const configToml = [
-    '[models.roles]',
-    'primary = "smoke"',
-    '[models.profiles.smoke]',
-    'api_model = "smoke-noop"',
-    'base_url = "http://127.0.0.1:9/v1"',
-    'api_key_env = "ELLO_SMOKE_DUMMY_KEY"',
-    'context_window = 128000',
-    '[api]',
-    `port = ${SHELL_PORT}`,
-    `cors_origins = ["http://127.0.0.1:${APP_PORT}", "http://localhost:${APP_PORT}"]`,
-    '',
-  ].join('\n');
-  writeFileSync(join(home, 'config.toml'), configToml, { mode: 0o600 });
-
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     ELLO_HOME: home,
     HOME: userHome,
-    ELLO_SMOKE_DUMMY_KEY: 'smoke-no-network-call',
+    USERPROFILE: userHome,
+    ELLO_CORS_ORIGINS: `http://127.0.0.1:${APP_PORT},http://localhost:${APP_PORT}`,
   };
+  delete env.ELLO_API_TOKEN;
   delete env.ELLO_LIVE_API_KEY;
   delete env.OPENAI_API_KEY;
   delete env.ANTHROPIC_API_KEY;
   delete env.GEMINI_API_KEY;
 
-  const child: ChildProcess = spawn('uv', ['run', 'ello', 'serve'], {
-    cwd: PYTHON_DIR,
-    env,
-    detached: true,
-    stdio: ['ignore', 'ignore', 'pipe'],
-  });
+  const child: ChildProcess = spawn(
+    serverBin,
+    [
+      'serve',
+      '--addr',
+      `127.0.0.1:${SHELL_PORT}`,
+      '--internal-addr',
+      '127.0.0.1:0',
+      '--data-dir',
+      home,
+      '--ready-file',
+      readyFile,
+    ],
+    {
+      cwd: repoDir,
+      env,
+      stdio: ['ignore', 'ignore', 'pipe'],
+    },
+  );
   const pid = child.pid;
   if (pid === undefined) {
     rmSync(root, { recursive: true, force: true });
-    throw new Error('Failed to spawn uv run ello serve');
+    throw new Error('Failed to spawn Go ello-server');
   }
 
   let stderr = '';
@@ -116,69 +160,53 @@ async function startRealServer(): Promise<FullstackServer> {
   });
   const exited = once(child, 'exit');
 
-  const groupAlive = (): boolean => {
-    try {
-      process.kill(-pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  const waitGone = async (timeoutMs: number): Promise<boolean> => {
-    const until = Date.now() + timeoutMs;
-    while (groupAlive()) {
-      if (Date.now() > until) return false;
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    return true;
-  };
-
   const stop = async (): Promise<void> => {
-    if (groupAlive()) {
+    if (child.exitCode === null && child.signalCode === null) {
       try {
-        process.kill(-pid, 'SIGTERM');
+        child.kill('SIGTERM');
       } catch {
         // already exited
       }
-      if (!(await waitGone(8_000))) {
-        try {
-          process.kill(-pid, 'SIGKILL');
-        } catch {
-          // already exited
+      const killTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // already exited
+          }
         }
-        if (!(await waitGone(4_000))) {
-          throw new Error(`Real AppRuntime process group ${pid} did not exit`);
-        }
+      }, 5_000);
+      killTimer.unref();
+      try {
+        await exited;
+      } finally {
+        clearTimeout(killTimer);
       }
-    }
-    if (child.exitCode === null && child.signalCode === null) {
-      await exited;
     }
     rmSync(root, { recursive: true, force: true });
   };
 
-  // 等待 api.token 与 /v1/health 就绪
-  const deadline = Date.now() + 45_000;
+  // 等待 ready-file 与 api.token 落盘且 /v1/health 返回 200
+  const deadline = Date.now() + 30_000;
   let token: string;
   for (;;) {
     if (child.exitCode !== null) {
       await stop();
       throw new Error(
-        `ello serve exited early (${child.exitCode}):\n${stderr}`,
+        `ello-server exited early (${child.exitCode}):\n${stderr}`,
       );
     }
     try {
-      const candidate = readFileSync(
-        join(home, 'run', 'api.token'),
-        'utf8',
-      ).trim();
-      if (candidate) {
-        const res = await fetch(`${SHELL_URL}/v1/health`, {
-          headers: { Authorization: `Bearer ${candidate}` },
-        });
-        if (res.ok) {
-          token = candidate;
-          break;
+      if (existsSync(readyFile) && existsSync(join(home, 'api.token'))) {
+        const candidate = readFileSync(join(home, 'api.token'), 'utf8').trim();
+        if (candidate) {
+          const res = await fetch(`${SHELL_URL}/v1/health`, {
+            headers: { Authorization: `Bearer ${candidate}` },
+          });
+          if (res.ok) {
+            token = candidate;
+            break;
+          }
         }
       }
     } catch {
@@ -186,9 +214,9 @@ async function startRealServer(): Promise<FullstackServer> {
     }
     if (Date.now() > deadline) {
       await stop();
-      throw new Error(`ello serve did not become healthy in time:\n${stderr}`);
+      throw new Error(`ello-server did not become healthy in time:\n${stderr}`);
     }
-    await new Promise((r) => setTimeout(r, 250));
+    await new Promise((r) => setTimeout(r, 150));
   }
 
   return { home, repoDir, token, pid, stop };
@@ -201,7 +229,7 @@ test.afterEach(async () => {
   server = null;
 });
 
-test('real Python AppRuntime full-stack smoke (bootstrap, create Bot, add/switch Project, UsageDialog, Settings, Global SSE, zero LLM spend)', async ({
+test('compiled Go ello-server full-stack smoke (bootstrap, create Bot, add/switch Project, UsageDialog, Settings, Global SSE, zero LLM spend)', async ({
   page,
 }) => {
   server = await startRealServer();
@@ -265,7 +293,7 @@ test('real Python AppRuntime full-stack smoke (bootstrap, create Bot, add/switch
     }
   });
 
-  // 1. 连接真实 Python AppRuntime，核验 /v1/bootstrap 与 Global Delta SSE (/v1/events/stream)
+  // 1. 连接编译版 Go ello-server，核验 /v1/bootstrap 与 Global Delta SSE (/v1/events/stream)
   await page.goto('/');
   await expect(page.getByRole('heading', { name: '连接 Ello' })).toBeVisible();
   await page.getByLabel('地址').fill(SHELL_URL);
@@ -286,7 +314,7 @@ test('real Python AppRuntime full-stack smoke (bootstrap, create Bot, add/switch
   await botDialog.getByRole('button', { name: '创建 Bot' }).click();
   await expect(botDialog).toBeHidden();
   await expect.poll(() => botCreatedOk).toBe(true);
-  await expect(botsRegion.getByText('@smoke-bot')).toBeVisible();
+  await expect(botsRegion.getByText('smoke-bot')).toBeVisible();
 
   // 3. 接入真实本地 Git 项目并切换项目会话（GET /v1/fs/dirs + POST /v1/projects）
   const projectsRegion = nav.getByRole('region', { name: '项目' });

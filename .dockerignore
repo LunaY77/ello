@@ -1,15 +1,14 @@
-# 只发送锁定的 Python 工作区；.git、client、node_modules、测试与部署密钥不进上下文。
+# 只发送 Go 工作区（idl/、server/、cli/）与构建上下文；.git、client、node_modules、构建产物与密钥不进上下文。
 **
-!python/
-!python/pyproject.toml
-!python/uv.lock
-!python/packages/
-!python/packages/*/
-!python/packages/*/pyproject.toml
-!python/packages/*/src/
-!python/packages/*/src/**
-**/*.egg-info
-**/__pycache__
-**/*.pyc
-**/.venv
+!go.work
+!idl/
+!idl/**
+!server/
+!server/**
+!cli/
+!cli/**
 **/node_modules
+**/dist
+**/*.log
+**/.env
+**/.env.*

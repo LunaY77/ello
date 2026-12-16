@@ -2,18 +2,20 @@ name: Go Server & CLI CI
 
 on:
   push:
-    branches: [dev, main]
+    branches: [master, dev]
     paths:
       - "go.work"
       - "idl/**"
+      - "docs/openapi.json"
       - "server/**"
       - "cli/**"
       - ".github/workflows/go-server.yml"
   pull_request:
-    branches: [dev, main]
+    branches: [master, dev]
     paths:
       - "go.work"
       - "idl/**"
+      - "docs/openapi.json"
       - "server/**"
       - "cli/**"
       - ".github/workflows/go-server.yml"
@@ -36,6 +38,10 @@ jobs:
         os: [ubuntu-latest, windows-latest]
 
     steps:
+      - name: Preserve LF line endings on Windows checkout
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -54,16 +60,18 @@ jobs:
           CGO_ENABLED: "0"
         run: |
           set -euo pipefail
+          HOST_OS="$(go env GOOS)"
+          HOST_ARCH="$(go env GOARCH)"
           EXT=""
-          if [[ "${RUNNER_OS}" == "Windows" ]]; then
+          if [[ "${HOST_OS}" == "windows" ]]; then
             EXT=".exe"
           fi
-          (cd cli && go build -o "${RUNNER_TEMP}/ello${EXT}" ./cmd/ello)
-          (cd server && go build -o "${RUNNER_TEMP}/ello-server${EXT}" ./cmd/ello-server)
-          (cd server && go build -o "${RUNNER_TEMP}/ello-node${EXT}" ./cmd/ello-node)
-          "${RUNNER_TEMP}/ello${EXT}" version
-          "${RUNNER_TEMP}/ello-server${EXT}" version
-          "${RUNNER_TEMP}/ello-node${EXT}" version
+          OUT_ROOT="${RUNNER_TEMP}/ello-bin"
+          bash server/script/build.sh --out-dir "${OUT_ROOT}"
+          BIN_DIR="${OUT_ROOT}/${HOST_OS}-${HOST_ARCH}"
+          "${BIN_DIR}/ello${EXT}" version
+          "${BIN_DIR}/ello-server${EXT}" version
+          "${BIN_DIR}/ello-node${EXT}" version
 
       - name: Lint cli/ (golangci-lint v2)
         uses: golangci/golangci-lint-action@v7
@@ -79,16 +87,18 @@ jobs:
           working-directory: server
           args: ./...
 
-      - name: Verify Go formatting (gci + gofumpt)
+      - name: Verify Go formatting across cli/ and server/ (gci + gofumpt)
         shell: bash
         run: |
           set -euo pipefail
-          cd server
-          FMT_DIFF="$(golangci-lint fmt --diff ./...)"
-          if [[ -n "${FMT_DIFF}" ]]; then
-            echo "${FMT_DIFF}"
-            exit 1
-          fi
+          for mod in cli server; do
+            FMT_DIFF="$(cd "${mod}" && golangci-lint fmt --diff ./...)"
+            if [[ -n "${FMT_DIFF}" ]]; then
+              echo "Unformatted Go files in ${mod}/:"
+              echo "${FMT_DIFF}"
+              exit 1
+            fi
+          done
 
       - name: Test cli/ with race detector
         shell: bash

@@ -97,7 +97,7 @@ export function GitHubConnectorPanel({
   const quotaBarTone =
     quota?.degraded || quotaRatio < 10 ? 'bg-destructive' : 'bg-success';
 
-  const refreshEntries = Object.entries(status.refresh_commands ?? {});
+  const refreshEntries = Object.entries(status.refresh_commands);
   const accounts = status.accounts;
   const scopeChecks = status.scope_checks;
   const repoMappings = status.repo_mappings;

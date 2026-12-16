@@ -1,6 +1,6 @@
 // Command idlgen drives three-way code generation from top-level idl/:
 //  1. CloudWeGo hz model + DI descriptor reflection -> server/biz/{model,router}
-//  2. protoc-gen-openapi (idl/public/*.proto ONLY) -> server/docs/poc-openapi.json
+//  2. protoc-gen-openapi (idl/public/*.proto ONLY) -> docs/openapi.json
 //  3. Protobuf descriptor reflection -> cli/internal/api/client_gen.go (pure stdlib)
 package main
 
@@ -63,7 +63,7 @@ func run() error {
 	if err := generateCLIClient(repoRoot, idlDir, thirdPartyDir, allProtos); err != nil {
 		return err
 	}
-	fmt.Println("idlgen completed successfully (server/biz, server/docs/poc-openapi.json, cli/internal/api/client_gen.go)")
+	fmt.Println("idlgen completed successfully (server/biz, docs/openapi.json, cli/internal/api/client_gen.go)")
 	return nil
 }
 

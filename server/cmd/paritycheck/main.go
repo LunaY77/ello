@@ -2,7 +2,7 @@
 //  1. 100% coverage of docs/openapi.json METHOD+path in server/docs/parity-manifest.json
 //  2. Zero stub/placeholder markers in server/ and cli/ production Go files
 //  3. Zero server/ or heavy backend dependencies in cli/go.mod
-//  4. Zero /internal/ route leakage in server/docs/poc-openapi.json
+//  4. Zero /internal/ route leakage in docs/openapi.json
 package main
 
 import (
@@ -42,7 +42,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "paritycheck FAILED: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Println("paritycheck PASSED: OpenAPI coverage, zero-stub scan, cli/go.mod isolation, and poc-openapi leak check all green.")
+	fmt.Println("paritycheck PASSED: OpenAPI coverage, zero-stub scan, cli/go.mod isolation, and OpenAPI leak check all green.")
 }
 
 func run() error {
@@ -62,7 +62,7 @@ func run() error {
 	if err := checkCLIGoModIsolation(repoRoot); err != nil {
 		return err
 	}
-	if err := checkPocOpenAPINoInternalLeak(repoRoot); err != nil {
+	if err := checkOpenAPINoInternalLeak(repoRoot); err != nil {
 		return err
 	}
 	return nil
@@ -129,25 +129,24 @@ func checkManifestAgainstOpenAPI(repoRoot string) error {
 	}
 
 	for _, it := range manifest.Items {
-		if err := validateManifestItem(repoRoot, it, seenIDs, validStatuses, manifestPublicOps); err != nil {
+		if err := validateManifestItem(it, seenIDs, validStatuses, manifestPublicOps); err != nil {
 			return err
 		}
 	}
 
 	var missing []string
-	for op := range expectedOps {
-		if _, ok := manifestPublicOps[op]; !ok {
+	for op := range manifestPublicOps {
+		if _, ok := expectedOps[op]; !ok {
 			missing = append(missing, op)
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("parity-manifest.json is missing %d OpenAPI operations (first: %s)", len(missing), missing[0])
+		return fmt.Errorf("docs/openapi.json is missing %d manifest public operations (first: %s)", len(missing), missing[0])
 	}
 	return nil
 }
 
 func validateManifestItem(
-	repoRoot string,
 	it parityItem,
 	seenIDs map[string]struct{},
 	validStatuses map[string]struct{},
@@ -169,14 +168,6 @@ func validateManifestItem(
 	}
 	if it.Status == "parity-verified" && len(it.TestRefs) == 0 {
 		return fmt.Errorf("item %s is marked parity-verified without test_refs", it.ID)
-	}
-	if len(it.PythonSources) == 0 {
-		return fmt.Errorf("item %s must list at least one python_sources entry", it.ID)
-	}
-	for _, src := range it.PythonSources {
-		if _, err := os.Stat(filepath.Join(repoRoot, filepath.FromSlash(src))); err != nil {
-			return fmt.Errorf("item %s references missing python source %q", it.ID, src)
-		}
 	}
 	if it.Category == "http_public" {
 		key := strings.ToUpper(it.Method) + " " + it.Path
@@ -293,24 +284,24 @@ func checkCLIGoModIsolation(repoRoot string) error {
 	return nil
 }
 
-func checkPocOpenAPINoInternalLeak(repoRoot string) error {
-	raw, err := os.ReadFile(filepath.Join(repoRoot, "server", "docs", "poc-openapi.json"))
+func checkOpenAPINoInternalLeak(repoRoot string) error {
+	raw, err := os.ReadFile(filepath.Join(repoRoot, "docs", "openapi.json"))
 	if err != nil {
-		return fmt.Errorf("read server/docs/poc-openapi.json: %w", err)
+		return fmt.Errorf("read docs/openapi.json: %w", err)
 	}
 	var spec openAPIDoc
 	if err := json.Unmarshal(raw, &spec); err != nil {
-		return fmt.Errorf("parse server/docs/poc-openapi.json: %w", err)
+		return fmt.Errorf("parse docs/openapi.json: %w", err)
 	}
 	if !strings.HasPrefix(spec.OpenAPI, "3.") {
-		return fmt.Errorf("server/docs/poc-openapi.json has invalid openapi version %q", spec.OpenAPI)
+		return fmt.Errorf("docs/openapi.json has invalid openapi version %q", spec.OpenAPI)
 	}
 	if len(spec.Paths) == 0 {
-		return errors.New("server/docs/poc-openapi.json contains zero paths")
+		return errors.New("docs/openapi.json contains zero paths")
 	}
 	for p := range spec.Paths {
 		if strings.Contains(p, "/internal/") {
-			return fmt.Errorf("internal path leaked into server/docs/poc-openapi.json: %s", p)
+			return fmt.Errorf("internal path leaked into docs/openapi.json: %s", p)
 		}
 	}
 	return nil

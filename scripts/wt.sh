@@ -20,7 +20,6 @@ case "$cmd" in
     target="$WT_BASE/$dir_slug"
     mkdir -p "$WT_BASE"
     git -C "$REPO_ROOT" worktree add -b "$branch" "$target" "$base"
-    (cd "$target/python" && uv sync --locked --quiet)
     if [[ -d "$target/client" ]]; then
       pnpm --dir "$target/client" install --frozen-lockfile --prefer-offline >/dev/null
     fi

@@ -79,7 +79,7 @@ message HarnessProbeResultView {
   repeated ModelCapabilitySchemaView models = 11 [(api.go_tag) = 'json:"models"'];
   repeated SlashCommandSpecView provider_commands = 12 [(api.go_tag) = 'json:"provider_commands"'];
   repeated string skill_roots = 13 [(api.go_tag) = 'json:"skill_roots"'];
-  CircuitBreakerSnapshotView circuit_breaker = 14 [(api.go_tag) = 'json:"circuit_breaker"'];
+  optional CircuitBreakerSnapshotView circuit_breaker = 14 [(api.go_tag) = 'json:"circuit_breaker,omitempty"'];
   string probed_at = 15 [(api.go_tag) = 'json:"probed_at"'];
 }
 

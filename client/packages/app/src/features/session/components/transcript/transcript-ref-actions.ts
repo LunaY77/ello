@@ -56,7 +56,7 @@ export function collectTreeFilePaths(nodes: readonly TreeNode[]): string[] {
     for (const node of list) {
       if (node.kind === 'file') {
         out.push(node.path);
-      } else if (node.children?.length) {
+      } else if (node.children.length) {
         walk(node.children);
       }
     }

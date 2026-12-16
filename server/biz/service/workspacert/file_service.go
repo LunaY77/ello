@@ -378,7 +378,7 @@ func (s *FileService) buildTreeNode(
 			Language:    &lang,
 			Ignored:     isIgnored,
 			HasChildren: false,
-			Children:    nil,
+			Children:    []*TreeNode{},
 		}, nil
 	}
 	if _, seen := visited[entry.resolvedPath]; seen {
@@ -417,7 +417,7 @@ func (s *FileService) buildTreeNode(
 		Kind:        "dir",
 		Ignored:     isIgnored,
 		HasChildren: hasKids,
-		Children:    nil,
+		Children:    []*TreeNode{},
 	}, nil
 }
 

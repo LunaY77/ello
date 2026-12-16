@@ -84,6 +84,15 @@ export {
   type ElloDesktopAppOptions,
 } from './main.js';
 export {
+  formatBinaryFilename,
+  listRuntimeBinaryCandidates,
+  nodeArchToGoArch,
+  nodePlatformToGoOS,
+  resolveRuntimeBinary,
+  type BundledGoBinaryName,
+  type ResolveRuntimeBinaryOptions,
+} from './runtime-binaries.js';
+export {
   MAX_ZOOM_FACTOR,
   MIN_ZOOM_FACTOR,
   clampZoomFactor,

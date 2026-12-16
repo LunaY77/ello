@@ -62,34 +62,34 @@ func TestPoC1SonicZeroFallback(t *testing.T) {
 	}
 }
 
-// TestPoC2PublicOpenAPIContractZeroInternalLeak verifies PoC 2: poc-openapi.json
-// generated from idl/public/*.proto exposes public /v1/bots routes and leaks
-// zero /internal/ routes.
-func TestPoC2PublicOpenAPIContractZeroInternalLeak(t *testing.T) {
-	specPath := filepath.Join("..", "..", "docs", "poc-openapi.json")
+// TestPublicOpenAPIContractZeroInternalLeak verifies that canonical
+// docs/openapi.json generated from idl/public/*.proto exposes public /v1/bots
+// routes and leaks zero /internal/ routes.
+func TestPublicOpenAPIContractZeroInternalLeak(t *testing.T) {
+	specPath := filepath.Join("..", "..", "..", "docs", "openapi.json")
 	raw, err := os.ReadFile(specPath)
 	if err != nil {
-		t.Fatalf("read poc-openapi.json: %v", err)
+		t.Fatalf("read docs/openapi.json: %v", err)
 	}
 	var doc struct {
 		OpenAPI string                            `json:"openapi"`
 		Paths   map[string]map[string]interface{} `json:"paths"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatalf("unmarshal poc-openapi.json: %v", err)
+		t.Fatalf("unmarshal docs/openapi.json: %v", err)
 	}
 	if !strings.HasPrefix(doc.OpenAPI, "3.") {
 		t.Fatalf("expected OpenAPI 3.x, got %q", doc.OpenAPI)
 	}
 	if _, ok := doc.Paths["/v1/bots"]; !ok {
-		t.Fatalf("missing /v1/bots path in poc-openapi.json")
+		t.Fatalf("missing /v1/bots path in docs/openapi.json")
 	}
 	if _, ok := doc.Paths["/v1/bots/{bot_id}"]; !ok {
-		t.Fatalf("missing /v1/bots/{bot_id} path in poc-openapi.json")
+		t.Fatalf("missing /v1/bots/{bot_id} path in docs/openapi.json")
 	}
 	for p := range doc.Paths {
 		if strings.Contains(p, "/internal/") {
-			t.Fatalf("internal route leaked into public poc-openapi.json: %s", p)
+			t.Fatalf("internal route leaked into docs/openapi.json: %s", p)
 		}
 	}
 }

@@ -131,7 +131,7 @@ function flattenTreeFiles(nodes: readonly TreeNode[] | undefined): string[] {
   const walk = (list: readonly TreeNode[]) => {
     for (const node of list) {
       if (node.kind === 'file') out.push(node.path);
-      if (node.children?.length) walk(node.children);
+      if (node.children.length) walk(node.children);
     }
   };
   walk(nodes);

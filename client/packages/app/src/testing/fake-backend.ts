@@ -2124,6 +2124,8 @@ export class FakeBackend {
       parent: clean.includes('/')
         ? clean.slice(0, clean.lastIndexOf('/')) || '~'
         : null,
+      roots: ['~'],
+      truncated: false,
       entries: [
         { name: 'ello', path: `${clean}/ello`, is_git: true },
         { name: 'ello-web', path: `${clean}/ello-web`, is_git: true },
@@ -2154,6 +2156,7 @@ export class FakeBackend {
           git_provider: 'github',
           default_bot_id: body.default_bot_id ?? this.bots[0]?.id ?? null,
           default_branch: 'main',
+          nested_repos: [],
           archived_at: null,
           revision: 1,
           created_at: stamp,
@@ -2217,7 +2220,7 @@ export class FakeBackend {
         is_worktree: false,
         remote_url: null,
       };
-      const nested = (proj.nested_repos ?? []).map((rel) => ({
+      const nested = proj.nested_repos.map((rel) => ({
         path: `${proj.root_path}/${rel}`,
         rel_path: rel,
         branch: 'main',
@@ -2625,7 +2628,7 @@ export class FakeBackend {
             this.diffs = this.diffs
               .map((entry) => {
                 if (entry.path !== targetPath) return entry;
-                const remainingHunks = (entry.hunks ?? []).filter((hunk) => {
+                const remainingHunks = entry.hunks.filter((hunk) => {
                   if (targetOldStart === null || targetNewStart === null) {
                     return false;
                   }
@@ -2636,7 +2639,7 @@ export class FakeBackend {
                 });
                 return { ...entry, hunks: remainingHunks };
               })
-              .filter((entry) => (entry.hunks?.length ?? 0) > 0);
+              .filter((entry) => entry.hunks.length > 0);
             if (!this.diffs.some((d) => d.path === targetPath)) {
               this.#stagedPaths.delete(targetPath);
             }
@@ -3997,6 +4000,7 @@ export class FakeBackend {
           encrypt_key_source: body.encrypt_key ? 'keyring' : 'none',
           default_bot_id: body.default_bot_id ?? null,
           allowed_bot_ids: body.default_bot_id ? [body.default_bot_id] : [],
+          config: body.config ?? {},
           whitelist_count: 0,
           last_connected_at:
             body.auto_start && (body.enabled ?? true) ? stamp : null,
@@ -4658,14 +4662,7 @@ export class FakeBackend {
               cancelled: 0,
             },
           )
-        : (raw.progress ?? {
-            total: 0,
-            done: 0,
-            in_progress: 0,
-            needs_you: 0,
-            waiting: 0,
-            cancelled: 0,
-          });
+        : raw.progress;
 
     const deps = this.workItemDependencies[raw.id] ?? [];
     const blockedSet = new Set<string>();
