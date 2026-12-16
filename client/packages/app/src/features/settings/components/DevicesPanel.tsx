@@ -32,7 +32,7 @@ import { cn } from '@/utils/cn';
 
 const MAX_VISIBLE_CAPABILITIES = 3;
 
-/** 兼容 Wave 2 未来在 `GET /v1/hosts` 增量扩展的可选字段，零破坏读取。 */
+/** 兼容 `GET /v1/hosts` 增量扩展的可选字段，零破坏读取。 */
 type HostInfoCompat = DesktopHostInfo & {
   name?: string | null;
   display_name?: string | null;
@@ -104,7 +104,7 @@ export interface DevicesPanelProps {
 }
 
 /**
- * RFC-3A Wave 3 场景 3：「已配对设备与执行节点」实时管理分组。
+ * 「已配对设备与执行节点」实时管理分组。
  *
  * - 聚合 `GET /v1/devices` 与 `GET /v1/hosts`，配合 Global SSE `device.*` / `host_bridge.*` 自动刷新；
  * - 执行节点区：展示 `7px` 在线点、节点名、紧凑等宽能力标签（超 3 个折叠 `+N` 挂 Tooltip）、最近心跳与 `吊销` 按钮；

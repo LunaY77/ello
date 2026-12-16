@@ -1,4 +1,4 @@
-package parity_test
+package integration_test
 
 import (
 	"bytes"
@@ -118,7 +118,7 @@ func performWSRT(h *server.Hertz, method, path string, body any) *ut.ResponseRec
 func TestWorkspaceRuntime21PublicRoutesEndToEnd(t *testing.T) {
 	env := setupWorkspaceRTEnv(t)
 
-	// 1. Code Comments CRUD + batch-send (HTTP-046..051).
+	// 1. Code Comments CRUD + batch-send.
 	rec := performWSRT(env.engine, http.MethodPost, "/v1/code-comments", map[string]any{
 		"session_id":  env.sessionID,
 		"worktree_id": env.worktreeID,
@@ -157,7 +157,7 @@ func TestWorkspaceRuntime21PublicRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("DELETE /v1/code-comments/{id} = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 2. Worktree tree, search, files CRUD & rename (HTTP-192..199).
+	// 2. Worktree tree, search, files CRUD & rename.
 	if rec = performWSRT(env.engine, http.MethodGet, "/v1/worktrees/"+env.worktreeID+"/tree", nil); rec.Code != http.StatusOK {
 		t.Fatalf("GET tree = %d %s", rec.Code, rec.Body.String())
 	}
@@ -205,7 +205,7 @@ func TestWorkspaceRuntime21PublicRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("DELETE files = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 3. Terminals, Ports, and Workbench Ack (HTTP-155..157, 159, 186, 189, 190).
+	// 3. Terminals, Ports, and Workbench Ack.
 	rec = performWSRT(env.engine, http.MethodPost, "/v1/worktrees/"+env.worktreeID+"/terminals", map[string]any{
 		"cols": 80, "rows": 24, "title": "test-term",
 	})

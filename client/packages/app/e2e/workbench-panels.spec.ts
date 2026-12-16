@@ -95,7 +95,7 @@ test('Pure Bot Home / Bot Settings, zero Diff tab, rg Contents search, unified r
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav.getByText('AgentCatalog 权限审查').first().click();
 
-  // Verify legacy Diff tab ("变更") is completely removed and pure Bot Home renders
+  // Verify removed Diff tab ("变更") does not appear and pure Bot Home renders
   await expect(
     page.getByRole('button', { name: '变更', exact: true }),
   ).toHaveCount(0);

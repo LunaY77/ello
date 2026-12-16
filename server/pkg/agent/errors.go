@@ -9,7 +9,7 @@ import (
 // ErrorKind classifies domain-agnostic runtime errors returned by pkg/agent.
 type ErrorKind string
 
-// Canonical runtime error kinds aligned with legacy ello_agent error classes.
+// Canonical runtime error kinds.
 const (
 	ErrKindConfig             ErrorKind = "model_config_error"
 	ErrKindAuth               ErrorKind = "model_auth_error"

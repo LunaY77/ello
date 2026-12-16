@@ -184,7 +184,7 @@ export interface RevokedUnauthorizedCardProps {
 }
 
 /**
- * RFC-3A Wave 3 场景 2B：纯单色 `.security-surface` 401 吊销卡（零红/琥珀底色铺底、零灰字解释段落）。
+ * 纯单色 `.security-surface` 401 吊销卡（零红/琥珀底色铺底、零灰字解释段落）。
  */
 export function RevokedUnauthorizedCard({
   connection,

@@ -47,7 +47,7 @@ var (
 // SignalName identifies a portable terminal signal supported by Session.SendSignal.
 type SignalName string
 
-// Supported terminal signals aligned with legacy PTY backend semantics.
+// Supported portable terminal signals.
 const (
 	SignalINT   SignalName = "SIGINT"
 	SignalQUIT  SignalName = "SIGQUIT"

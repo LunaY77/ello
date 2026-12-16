@@ -135,7 +135,7 @@ func (s *WorkbenchService) validateBrowserURL(rawURL, wtID, wtRoot, scratchDir s
 	}
 	if strings.HasPrefix(lower, "ello-preview://") {
 		return "", errno.ValidationError.WithMessage(
-			"Legacy 'ello-preview://' scheme is removed; pass an http(s):// URL or a local .html path.",
+			"The 'ello-preview://' scheme is unsupported; pass an http(s):// URL or a local .html path.",
 		)
 	}
 	isWinDrive := len(trimmed) >= 2 && ((trimmed[0] >= 'A' && trimmed[0] <= 'Z') || (trimmed[0] >= 'a' && trimmed[0] <= 'z')) && trimmed[1] == ':'

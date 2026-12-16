@@ -9,7 +9,7 @@ import "google/protobuf/struct.proto";
 option go_package = "public/harness";
 
 // ============================================================================
-// Harnesses, Capabilities, AGY Auth Flow, Circuit Breaker & Quota (HTTP-076..084)
+// Harnesses, Capabilities, AGY Auth Flow, Circuit Breaker & Quota
 // ============================================================================
 
 // SlashCommandSpecView describes a provider-level slash command for Composer.
@@ -251,7 +251,7 @@ message RunScoreResponse {
   optional string langfuse_error = 8;
 }
 
-// HarnessService exposes the 9 public Harness control-plane routes (HTTP-076..084).
+// HarnessService exposes the 9 public Harness control-plane routes.
 service HarnessService {
   rpc ListHarnesses(ListHarnessesRequest) returns (HarnessListResponse) {
     option (api.get) = "/v1/harnesses";

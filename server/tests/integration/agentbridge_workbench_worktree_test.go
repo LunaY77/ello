@@ -1,4 +1,4 @@
-package parity_test
+package integration_test
 
 import (
 	"bytes"
@@ -43,9 +43,9 @@ func initBridgeTestGitRepo(t *testing.T, dir string) {
 	runGit("commit", "-m", "initial")
 }
 
-// TestInternalWorkbenchAndWorktree10RoutesEndToEnd exercises INTERNAL-027..036
-// behind requireRunTokenMiddleware (401 without token, 403 forged headers,
-// 200/201 with valid ELLO_RUN_TOKEN).
+// TestInternalWorkbenchAndWorktree10RoutesEndToEnd exercises all 10 internal
+// workbench and worktree routes behind requireRunTokenMiddleware (401 without
+// token, 403 forged headers, 200/201 with valid ELLO_RUN_TOKEN).
 func TestInternalWorkbenchAndWorktree10RoutesEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
@@ -149,7 +149,7 @@ func TestInternalWorkbenchAndWorktree10RoutesEndToEnd(t *testing.T) {
 		t.Fatalf("forged X-Ello-Bot-Id = %d, want 403", rec.Code)
 	}
 
-	// Workbench 6 routes (INTERNAL-027..032).
+	// Workbench 6 internal routes.
 	if rec := doReq(http.MethodPost, "/internal/v1/workbench/browser/open", runTok, nil, map[string]any{
 		"url": "http://127.0.0.1:18080/demo",
 	}); rec.Code != http.StatusOK {
@@ -179,7 +179,7 @@ func TestInternalWorkbenchAndWorktree10RoutesEndToEnd(t *testing.T) {
 		t.Fatalf("workbench/cleanup = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Worktree 4 routes (INTERNAL-033..036).
+	// Worktree 4 internal routes.
 	if rec := doReq(http.MethodGet, "/internal/v1/worktree", runTok, nil, nil); rec.Code != http.StatusOK {
 		t.Fatalf("GET /internal/v1/worktree = %d %s", rec.Code, rec.Body.String())
 	}

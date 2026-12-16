@@ -96,7 +96,7 @@ func TestCrossLanguageEd25519PairingVectorAndURI(t *testing.T) {
 	for i := range pepper {
 		pepper[i] = byte(i + 1)
 	}
-	legacyJSON := `{
+	compatJSON := `{
   "version": 1,
   "server_id": "srv_01JFAKE0000000000000000001",
   "server_name": "Windows Main Brain",
@@ -106,7 +106,7 @@ func TestCrossLanguageEd25519PairingVectorAndURI(t *testing.T) {
   "created_at": "2026-12-15T00:00:00.000Z"
 }
 `
-	if err := os.WriteFile(idPath, []byte(legacyJSON), 0o600); err != nil {
+	if err := os.WriteFile(idPath, []byte(compatJSON), 0o600); err != nil {
 		t.Fatalf("write server_identity.json: %v", err)
 	}
 	store := authsvc.NewServerIdentityStore(idPath, "", nil)

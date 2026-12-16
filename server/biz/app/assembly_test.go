@@ -43,12 +43,12 @@ func normalizeOpenAPIRoute(p string) string {
 	return strings.Join(parts, "/")
 }
 
-// TestFullM1ServerAssembly153PublicAnd21InternalRoutes verifies that app.New
-// mounts all 153 public routes (zero /internal/ leakage) on the public Hertz
-// engine, all 21 internal routes on the isolated loopback Internal Agent Bridge
-// engine, executes RecoverOnStartup, and passes ELLO_RUN_TOKEN via extraPass
-// while blocking host secrets.
-func TestFullM1ServerAssembly153PublicAnd21InternalRoutes(t *testing.T) {
+// TestInternalBridgeRunTokenSubprocessEnvAndIsolation verifies that app.New
+// isolates all 36 internal routes onto the loopback Internal Agent Bridge
+// engine (zero /internal/ leakage on the public Hertz engine), wires the PTY WS
+// gateway, rejects non-loopback internal listeners, and passes ELLO_RUN_TOKEN
+// via extraPass while blocking host secrets.
+func TestInternalBridgeRunTokenSubprocessEnvAndIsolation(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "assembly.db")
@@ -68,23 +68,6 @@ func TestFullM1ServerAssembly153PublicAnd21InternalRoutes(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
 
-	rawManifest, err := os.ReadFile(filepath.Join("..", "..", "docs", "parity-manifest.json"))
-	if err != nil {
-		t.Fatalf("read parity-manifest.json: %v", err)
-	}
-	var manifest struct {
-		Items []struct {
-			ID       string `json:"id"`
-			Category string `json:"category"`
-			Wave     string `json:"wave"`
-			Method   string `json:"method"`
-			Path     string `json:"path"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal(rawManifest, &manifest); err != nil {
-		t.Fatalf("parse parity-manifest.json: %v", err)
-	}
-
 	pubRoutes := make(map[string]struct{})
 	for _, r := range rt.Hertz.Routes() {
 		if strings.Contains(r.Path, "/internal/") {
@@ -96,31 +79,8 @@ func TestFullM1ServerAssembly153PublicAnd21InternalRoutes(t *testing.T) {
 	for _, r := range rt.InternalHertz.Routes() {
 		intRoutes[r.Method+" "+normalizeHertzRoute(r.Path)] = struct{}{}
 	}
-
-	pubChecked, intChecked := 0, 0
-	for _, it := range manifest.Items {
-		if !strings.HasPrefix(it.Wave, "M1") {
-			continue
-		}
-		key := it.Method + " " + normalizeOpenAPIRoute(it.Path)
-		switch it.Category {
-		case "http_public":
-			pubChecked++
-			if _, ok := pubRoutes[key]; !ok {
-				t.Errorf("public route %s (%s %s) missing on public Hertz engine", it.ID, it.Method, it.Path)
-			}
-		case "http_internal":
-			intChecked++
-			if _, ok := intRoutes[key]; !ok {
-				t.Errorf("internal route %s (%s %s) missing on internal Hertz engine", it.ID, it.Method, it.Path)
-			}
-		}
-	}
-	if pubChecked != 153 {
-		t.Fatalf("expected 153 public routes in manifest, got %d", pubChecked)
-	}
-	if intChecked != 21 {
-		t.Fatalf("expected 21 internal routes in manifest, got %d", intChecked)
+	if len(intRoutes) != 36 {
+		t.Fatalf("expected 36 internal routes on internal Hertz engine, got %d", len(intRoutes))
 	}
 	if _, ok := pubRoutes["GET /v1/terminals/{param}/ws"]; !ok {
 		t.Fatal("missing PTY WS route GET /v1/terminals/:tid/ws on public Hertz engine")

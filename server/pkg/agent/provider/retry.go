@@ -29,7 +29,7 @@ type RetryPolicy struct {
 	JitterFn func() float64
 }
 
-// DefaultRetryPolicy returns production retry defaults matching legacy Ello.
+// DefaultRetryPolicy returns the default production retry policy.
 func DefaultRetryPolicy() RetryPolicy {
 	return RetryPolicy{
 		RequestMaxRetries: defaultRequestMaxRetries,

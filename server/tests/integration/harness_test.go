@@ -1,4 +1,4 @@
-package parity_test
+package integration_test
 
 import (
 	"bufio"
@@ -38,7 +38,7 @@ func TestMain(m *testing.M) {
 func buildElloServerBinary(t *testing.T) string {
 	t.Helper()
 	buildServerOnce.Do(func() {
-		tmpDir, err := os.MkdirTemp("", "ello-server-golden-bin-*")
+		tmpDir, err := os.MkdirTemp("", "ello-server-integration-bin-*")
 		if err != nil {
 			builtServerErr = err
 			return
@@ -337,21 +337,21 @@ func doHTTPJSON(t *testing.T, method, rawURL, token string, headers map[string]s
 	return resp, rawResp
 }
 
-type goldenSSEFrame struct {
+type sseFrame struct {
 	id    string
 	event string
 	data  string
 }
 
-func readGoldenSSEFrame(t *testing.T, br *bufio.Reader, timeout time.Duration) goldenSSEFrame {
+func readSSEFrame(t *testing.T, br *bufio.Reader, timeout time.Duration) sseFrame {
 	t.Helper()
 	type res struct {
-		frame goldenSSEFrame
+		frame sseFrame
 		err   error
 	}
 	ch := make(chan res, 1)
 	go func() {
-		var f goldenSSEFrame
+		var f sseFrame
 		for {
 			line, err := br.ReadString('\n')
 			if err != nil {
@@ -381,12 +381,12 @@ func readGoldenSSEFrame(t *testing.T, br *bufio.Reader, timeout time.Duration) g
 	select {
 	case r := <-ch:
 		if r.err != nil {
-			t.Fatalf("readGoldenSSEFrame: %v", r.err)
+			t.Fatalf("readSSEFrame: %v", r.err)
 		}
 		return r.frame
 	case <-time.After(timeout):
 		t.Fatalf("timed out after %v waiting for SSE frame", timeout)
-		return goldenSSEFrame{}
+		return sseFrame{}
 	}
 }
 

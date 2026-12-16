@@ -19,7 +19,7 @@ import (
 	"github.com/LunaY77/ello/server/pkg/constants"
 )
 
-// expected43Tables mirrors DB-001..DB-043 from server/docs/parity-manifest.json.
+// expected43Tables lists all 43 canonical Ello control-plane SQLite tables.
 var expected43Tables = []string{
 	"app_settings",
 	"bot_folders",
@@ -66,12 +66,12 @@ var expected43Tables = []string{
 	"worktrees",
 }
 
-// TestMigration43TablesUpDownRoundTripAndColumnParity validates:
-// 1. Exactly the 43 canonical tables exist (no poc_bots, no removed bot_groups*).
+// TestMigration43TablesUpDownRoundTripAndColumnAlignment validates:
+// 1. Exactly the 43 canonical tables exist.
 // 2. Every GORM entity in model.AllModels() matches SQLite PRAGMA table_info columns 1:1.
 // 3. PRAGMA foreign_key_check reports 0 violations.
 // 4. goose Down cleanly drops all 43 tables and goose Up cleanly restores them.
-func TestMigration43TablesUpDownRoundTripAndColumnParity(t *testing.T) {
+func TestMigration43TablesUpDownRoundTripAndColumnAlignment(t *testing.T) {
 	ctx := context.Background()
 	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
 	if err != nil {
@@ -89,7 +89,7 @@ func TestMigration43TablesUpDownRoundTripAndColumnParity(t *testing.T) {
 		t.Fatalf("table set mismatch:\ngot:  %v\nwant: %v", gotTables, expected43Tables)
 	}
 
-	// Verify 1:1 column parity between model.AllModels() and SQLite PRAGMA table_info.
+	// Verify 1:1 column alignment between model.AllModels() and SQLite PRAGMA table_info.
 	allModels := model.AllModels()
 	if len(allModels) != 43 {
 		t.Fatalf("expected 43 models in model.AllModels(), got %d", len(allModels))
@@ -275,7 +275,7 @@ func TestAll43TablesCRUDAndConstraints(t *testing.T) {
 	must("work_items", q.WorkItem.WithContext(ctx).Create(
 		&model.WorkItem{
 			ID: item1ID, OwnerBotID: botID, OriginBotID: &bot2ID, ProjectID: &projID,
-			WorktreeID: &wtID, SessionID: &sessID, SwarmTaskID: &taskID, Title: "M1-A1 DAL",
+			WorktreeID: &wtID, SessionID: &sessID, SwarmTaskID: &taskID, Title: "DAL Schema Check",
 			CreatedAt: now, UpdatedAt: now,
 		},
 		&model.WorkItem{

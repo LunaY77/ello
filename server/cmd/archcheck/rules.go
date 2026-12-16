@@ -1,5 +1,6 @@
-// Command archcheck enforces Ello Go architectural invariants and technical-debt
-// ratchets using pure Go stdlib AST/source inspection.
+// Command archcheck enforces Ello Go architectural invariants, module isolation,
+// OpenAPI public boundary compliance, and zero-stub rules using pure Go AST and
+// source inspection with zero exemptions.
 package main
 
 import (
@@ -11,27 +12,30 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 )
 
 const (
-	ruleFakeModelAnchor    = "no-fake-model-anchor"
-	ruleDIMissingBind      = "di-handler-missing-bind"
-	ruleDIPrivateBody      = "di-handler-private-body-struct"
-	ruleLegacyHandlerGlue  = "no-legacy-handler-glue"
-	ruleHandlerMapAny      = "handler-map-string-any"
-	ruleServiceMapAny      = "service-map-string-any"
-	ruleMaxFileLines       = "max-file-lines"
-	ruleMaxMainLines       = "max-main-lines"
-	ruleInternalCodeIDs    = "no-internal-code-ids"
-	ruleNoNewDALAdapters   = "no-new-dal-adapters"
-	maxProdFileLines       = 500
-	maxServerMainFileLines = 120
+	ruleFakeModelAnchor        = "no-fake-model-anchor"
+	ruleDIMissingBind          = "di-handler-missing-bind"
+	ruleDIPrivateBody          = "di-handler-private-body-struct"
+	ruleDuplicateHandlerHelper = "no-duplicate-handler-helper"
+	ruleHandlerMapAny          = "handler-map-string-any"
+	ruleServiceMapAny          = "service-map-string-any"
+	ruleMaxFileLines           = "max-file-lines"
+	ruleMaxMainLines           = "max-main-lines"
+	ruleInternalCodeIDs        = "no-internal-code-ids"
+	ruleNoDALAdapters          = "no-dal-adapters"
+	ruleNoStubs                = "no-stubs"
+	ruleCLIIsolation           = "cli-module-isolation"
+	ruleNodeIsolation          = "node-stateless-isolation"
+	ruleOpenAPIContract        = "openapi-public-contract"
+	maxProdFileLines           = 500
+	maxServerMainFileLines     = 120
 )
 
 var (
-	migratedDIHandlerPkgs = map[string]bool{
+	diHandlerPkgs = map[string]bool{
 		"biz/handler/agentbridge": true,
 		"biz/handler/auth":        true,
 		"biz/handler/automation":  true,
@@ -45,7 +49,7 @@ var (
 		"biz/handler/workspacert": true,
 	}
 
-	legacyGlueNames = map[string]bool{
+	duplicateHandlerHelperNames = map[string]bool{
 		"ConfigureDefault":         true,
 		"currentHandler":           true,
 		"writeJSON":                true,
@@ -56,26 +60,19 @@ var (
 		"requireService":           true,
 	}
 
-	frozenDALAdapters = map[string]bool{}
-
 	internalCodeIDPattern = regexp.MustCompile(
-		`\b(M[0-3]-(?:[AB])?\d+[a-z]?|HTTP-\d{3}|INTERNAL-\d{3}|RT-SSE-[GS]-\d{3}|RT-WS-\d{3}|SEC-\d{3}|ERR-\d{3})\b`,
+		`\b(M[0-3]-(?:[AB])?\d+[a-z]?|HTTP-\d{3}|INTERNAL-\d{3}|RT-SSE-[GS]-\d{3}|RT-WS-\d{3}|SEC-\d{3}|ERR-\d{3}|CLI-\d{3})\b`,
 	)
 
 	generatedHeaderPattern = regexp.MustCompile(`^// Code generated .* DO NOT EDIT\.$`)
 )
 
-// Finding represents a single rule violation count for a file or package path.
+// Finding represents a single architectural rule violation for a file or package path.
 type Finding struct {
 	Rule   string
 	File   string
 	Count  int
 	Detail string
-}
-
-// Key returns the unique ratchet lookup key (rule + normalized path).
-func (f Finding) Key() string {
-	return f.Rule + "::" + f.File
 }
 
 type scanState struct {
@@ -91,19 +88,14 @@ func Scan(serverRoot string) ([]Finding, error) {
 	st := &scanState{
 		root:        serverRoot,
 		fset:        token.NewFileSet(),
-		diBindCalls: make(map[string]int, len(migratedDIHandlerPkgs)),
-		diPkgSeen:   make(map[string]bool, len(migratedDIHandlerPkgs)),
+		diBindCalls: make(map[string]int, len(diHandlerPkgs)),
+		diPkgSeen:   make(map[string]bool, len(diHandlerPkgs)),
 	}
 	if err := filepath.WalkDir(serverRoot, st.visit); err != nil {
 		return nil, err
 	}
 	st.appendMissingBindFindings()
-	slices.SortFunc(st.findings, func(a, b Finding) int {
-		if c := strings.Compare(a.Rule, b.Rule); c != 0 {
-			return c
-		}
-		return strings.Compare(a.File, b.File)
-	})
+	sortFindings(st.findings)
 	return st.findings, nil
 }
 
@@ -140,7 +132,7 @@ func (st *scanState) visit(path string, d fs.DirEntry, walkErr error) error {
 		return fmt.Errorf("parse %s: %w", rel, err)
 	}
 	pkgDir := filepath.ToSlash(filepath.Dir(rel))
-	if migratedDIHandlerPkgs[pkgDir] {
+	if diHandlerPkgs[pkgDir] {
 		st.diPkgSeen[pkgDir] = true
 		st.diBindCalls[pkgDir] += countBindCalls(fileAST)
 	}
@@ -149,13 +141,13 @@ func (st *scanState) visit(path string, d fs.DirEntry, walkErr error) error {
 }
 
 func (st *scanState) appendMissingBindFindings() {
-	for pkgDir := range migratedDIHandlerPkgs {
+	for pkgDir := range diHandlerPkgs {
 		if st.diPkgSeen[pkgDir] && st.diBindCalls[pkgDir] == 0 {
 			st.findings = append(st.findings, Finding{
 				Rule:   ruleDIMissingBind,
 				File:   pkgDir,
 				Count:  1,
-				Detail: "migrated DI handler package must call pack.Bind, pack.BindPatch, pack.BindOptional, or BindAndValidate",
+				Detail: "DI handler package must call pack.Bind, pack.BindPatch, pack.BindOptional, or BindAndValidate",
 			})
 		}
 	}
@@ -176,7 +168,7 @@ func scanFile(rel, pkgDir string, raw []byte, f *ast.File) []Finding {
 	if fnd, ok := checkHandlerRules(rel, pkgDir, f); ok {
 		out = append(out, fnd...)
 	}
-	if fnd, ok := checkLegacyGlueRule(rel, f); ok {
+	if fnd, ok := checkDuplicateHandlerHelperRule(rel, f); ok {
 		out = append(out, fnd)
 	}
 	if fnd, ok := checkMapAnyRule(rel, f); ok {
@@ -192,15 +184,12 @@ func checkDALAdapterRule(rel string) (Finding, bool) {
 	if !strings.HasPrefix(rel, "biz/dal/adapters/") {
 		return Finding{}, false
 	}
-	if rel == "biz/dal/adapters/auth_store.go" || !frozenDALAdapters[rel] {
-		return Finding{
-			Rule:   ruleNoNewDALAdapters,
-			File:   rel,
-			Count:  1,
-			Detail: "biz/dal/adapters/ is frozen; consume biz/dal directly instead",
-		}, true
-	}
-	return Finding{}, false
+	return Finding{
+		Rule:   ruleNoDALAdapters,
+		File:   rel,
+		Count:  1,
+		Detail: "biz/dal/adapters/ is disallowed; consume biz/dal repositories directly instead",
+	}, true
 }
 
 func checkLineLimitRule(rel string, raw []byte) (Finding, bool) {
@@ -236,29 +225,29 @@ func checkHandlerRules(rel, pkgDir string, f *ast.File) ([]Finding, bool) {
 			})
 		}
 	}
-	if migratedDIHandlerPkgs[pkgDir] {
+	if diHandlerPkgs[pkgDir] {
 		if n := countPrivateBodyStructs(f); n > 0 {
 			out = append(out, Finding{
 				Rule:   ruleDIPrivateBody,
 				File:   rel,
 				Count:  n,
-				Detail: fmt.Sprintf("%d private request body struct(s) in migrated DI handler", n),
+				Detail: fmt.Sprintf("%d private request body struct(s) in DI handler", n),
 			})
 		}
 	}
 	return out, len(out) > 0
 }
 
-func checkLegacyGlueRule(rel string, f *ast.File) (Finding, bool) {
+func checkDuplicateHandlerHelperRule(rel string, f *ast.File) (Finding, bool) {
 	if strings.HasPrefix(rel, "biz/pack/") || strings.HasPrefix(rel, "cmd/archcheck/") {
 		return Finding{}, false
 	}
-	if n, names := countLegacyGlueDecls(f); n > 0 {
+	if n, names := countDuplicateHandlerHelpers(f); n > 0 {
 		return Finding{
-			Rule:   ruleLegacyHandlerGlue,
+			Rule:   ruleDuplicateHandlerHelper,
 			File:   rel,
 			Count:  n,
-			Detail: "forbidden legacy glue declaration(s): " + strings.Join(names, ", "),
+			Detail: "forbidden duplicate handler helper declaration(s) outside biz/pack: " + strings.Join(names, ", "),
 		}, true
 	}
 	return Finding{}, false
@@ -289,7 +278,7 @@ func checkMapAnyRule(rel string, f *ast.File) (Finding, bool) {
 }
 
 func checkInternalCodeIDsRule(rel string, raw []byte) (Finding, bool) {
-	if strings.HasPrefix(rel, "cmd/archcheck/") || strings.HasPrefix(rel, "cmd/paritycheck/") {
+	if strings.HasPrefix(rel, "cmd/archcheck/") {
 		return Finding{}, false
 	}
 	if matches := internalCodeIDPattern.FindAll(raw, -1); len(matches) > 0 {

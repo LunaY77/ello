@@ -105,7 +105,7 @@ type CredentialFilterConfig struct {
 	MinValueLength       int
 }
 
-// NewCredentialFilter creates a CredentialFilter aligned with legacy env_filter.py.
+// NewCredentialFilter creates a CredentialFilter that strips sensitive host environment variables.
 func NewCredentialFilter(cfg CredentialFilterConfig) *CredentialFilter {
 	minLen := cfg.MinValueLength
 	if minLen <= 0 {

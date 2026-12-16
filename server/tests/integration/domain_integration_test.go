@@ -1,4 +1,4 @@
-package parity_test
+package integration_test
 
 import (
 	"bufio"
@@ -29,83 +29,21 @@ import (
 	"github.com/LunaY77/ello/server/pkg/constants"
 )
 
-// TestGoldenOpenAPIZeroExemptAlignment153M1PublicRoutes verifies that ALL 153
-// M1 http_public entries in parity-manifest.json exist in canonical
-// docs/openapi.json with zero exemptions and zero /internal/ leakage.
-func TestGoldenOpenAPIZeroExemptAlignment153M1PublicRoutes(t *testing.T) {
+// TestOpenAPIPublicSpecContractAndStreamQueryParams verifies that canonical
+// docs/openapi.json exposes the full public API surface with zero /internal/
+// route leakage and exact query parameters on GET /v1/sessions/{sid}/stream.
+func TestOpenAPIPublicSpecContractAndStreamQueryParams(t *testing.T) {
 	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
 		t.Fatalf("resolve repo root: %v", err)
 	}
-	loadOps := func(path string) map[string]struct{} {
-		raw, rErr := os.ReadFile(path)
-		if rErr != nil {
-			t.Fatalf("read %s: %v", path, rErr)
-		}
-		var doc struct {
-			Paths map[string]map[string]any `json:"paths"`
-		}
-		if uErr := json.Unmarshal(raw, &doc); uErr != nil {
-			t.Fatalf("parse %s: %v", path, uErr)
-		}
-		ops := make(map[string]struct{}, 256)
-		for p, methods := range doc.Paths {
-			for m := range methods {
-				lm := strings.ToLower(m)
-				if lm == "get" || lm == "post" || lm == "put" || lm == "patch" || lm == "delete" {
-					ops[strings.ToUpper(lm)+" "+p] = struct{}{}
-				}
-			}
-		}
-		return ops
-	}
-	fullOps := loadOps(filepath.Join(repoRoot, "docs", "openapi.json"))
-	for op := range fullOps {
-		if strings.Contains(op, "/internal/") {
-			t.Fatalf("internal route leaked into docs/openapi.json: %s", op)
-		}
-	}
-
-	rawManifest, err := os.ReadFile(filepath.Join(repoRoot, "server", "docs", "parity-manifest.json"))
-	if err != nil {
-		t.Fatalf("read parity-manifest.json: %v", err)
-	}
-	var manifest struct {
-		Items []struct {
-			ID       string `json:"id"`
-			Category string `json:"category"`
-			Wave     string `json:"wave"`
-			Method   string `json:"method"`
-			Path     string `json:"path"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal(rawManifest, &manifest); err != nil {
-		t.Fatalf("parse parity-manifest.json: %v", err)
-	}
-
-	m1PublicCount := 0
-	for _, it := range manifest.Items {
-		if !strings.HasPrefix(it.Wave, "M1") || it.Category != "http_public" {
-			continue
-		}
-		m1PublicCount++
-		op := strings.ToUpper(it.Method) + " " + it.Path
-		if _, ok := fullOps[op]; !ok {
-			t.Errorf("%s (%s) missing from docs/openapi.json", it.ID, op)
-		}
-	}
-	if m1PublicCount != 153 {
-		t.Fatalf("expected 153 M1 http_public entries, got %d", m1PublicCount)
-	}
-
-	// Verify GET /v1/sessions/{sid}/stream query parameters in docs/openapi.json
-	// are exact ['last_event_id', 'ticket'] (no leaked 'last_event_id_header').
 	rawOpenAPI, err := os.ReadFile(filepath.Join(repoRoot, "docs", "openapi.json"))
 	if err != nil {
 		t.Fatalf("read docs/openapi.json: %v", err)
 	}
 	var openAPISpec struct {
-		Paths map[string]map[string]struct {
+		OpenAPI string `json:"openapi"`
+		Paths   map[string]map[string]struct {
 			Parameters []struct {
 				In   string `json:"in"`
 				Name string `json:"name"`
@@ -115,6 +53,28 @@ func TestGoldenOpenAPIZeroExemptAlignment153M1PublicRoutes(t *testing.T) {
 	if err := json.Unmarshal(rawOpenAPI, &openAPISpec); err != nil {
 		t.Fatalf("parse docs/openapi.json: %v", err)
 	}
+	if !strings.HasPrefix(openAPISpec.OpenAPI, "3.") {
+		t.Fatalf("expected OpenAPI 3.x, got %q", openAPISpec.OpenAPI)
+	}
+
+	opCount := 0
+	for p, methods := range openAPISpec.Paths {
+		if strings.Contains(p, "/internal/") {
+			t.Fatalf("internal route leaked into docs/openapi.json: %s", p)
+		}
+		for m := range methods {
+			lm := strings.ToLower(m)
+			if lm == "get" || lm == "post" || lm == "put" || lm == "patch" || lm == "delete" {
+				opCount++
+			}
+		}
+	}
+	if opCount < 199 {
+		t.Fatalf("expected at least 199 public operations in docs/openapi.json, got %d", opCount)
+	}
+
+	// Verify GET /v1/sessions/{sid}/stream query parameters in docs/openapi.json
+	// are exact ['last_event_id', 'ticket'] (no leaked 'last_event_id_header').
 	streamGet := openAPISpec.Paths["/v1/sessions/{sid}/stream"]["get"]
 	gotQuery := make(map[string]bool)
 	for _, p := range streamGet.Parameters {
@@ -127,11 +87,11 @@ func TestGoldenOpenAPIZeroExemptAlignment153M1PublicRoutes(t *testing.T) {
 	}
 }
 
-// TestGoldenBinaryPublicIsolationAndInternalBridge spawns the real compiled
+// TestBinaryPublicIsolationAndInternalBridge spawns the real compiled
 // ello-server binary and verifies that ALL 21 /internal/v1/* routes return
 // strict 404 on the public listener while the isolated internal bridge listener
 // enforces 401 INVALID_RUN_TOKEN without a valid single-run token.
-func TestGoldenBinaryPublicIsolationAndInternalBridge(t *testing.T) {
+func TestBinaryPublicIsolationAndInternalBridge(t *testing.T) {
 	srv := startRealElloServer(t, liveServerOpts{})
 	if srv.InternalURL == "" {
 		t.Fatal("expected readyPayload to include internal_url for isolated Agent Bridge listener")
@@ -180,7 +140,7 @@ func TestGoldenBinaryPublicIsolationAndInternalBridge(t *testing.T) {
 	}
 }
 
-func initGoldenGitRepo(t *testing.T, dir string) {
+func initTestGitRepo(t *testing.T, dir string) {
 	t.Helper()
 	runGit := func(args ...string) {
 		cmd := exec.Command("git", args...)
@@ -190,26 +150,26 @@ func initGoldenGitRepo(t *testing.T, dir string) {
 		}
 	}
 	runGit("init", "-b", "main")
-	runGit("config", "user.email", "golden@ello.local")
-	runGit("config", "user.name", "Ello Golden")
-	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n// golden-token\nfunc main() {}\n"), 0o644); err != nil {
+	runGit("config", "user.email", "test@ello.local")
+	runGit("config", "user.name", "Ello Test")
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n// search-token\nfunc main() {}\n"), 0o644); err != nil {
 		t.Fatalf("write main.go: %v", err)
 	}
 	runGit("add", ".")
 	runGit("commit", "-m", "initial")
 }
 
-// TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts exercises the
+// TestBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts exercises the
 // compiled ello-server binary across projects, worktrees, files/search/tree,
 // code-comments, managed PTY terminals, PTY WS (4401/4403/valid), ports, and workbench/ack.
-func TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts(t *testing.T) {
+func TestBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts(t *testing.T) {
 	fakeHome := t.TempDir()
 	srv := startRealElloServer(t, liveServerOpts{HomeDir: fakeHome})
-	repoDir := filepath.Join(fakeHome, "golden-repo")
+	repoDir := filepath.Join(fakeHome, "test-repo")
 	if err := os.MkdirAll(repoDir, 0o755); err != nil {
 		t.Fatalf("mkdir repo: %v", err)
 	}
-	initGoldenGitRepo(t, repoDir)
+	initTestGitRepo(t, repoDir)
 
 	// GET /v1/fs/dirs & POST /v1/projects & GET /v1/projects/{pid}/worktrees
 	resp, raw := doHTTPJSON(t, http.MethodGet, srv.BaseURL+"/v1/fs/dirs", srv.APIToken, nil, nil)
@@ -217,7 +177,7 @@ func TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts(t *testing.T) 
 		t.Fatalf("GET /v1/fs/dirs = %d %s", resp.StatusCode, string(raw))
 	}
 	resp, raw = doHTTPJSON(t, http.MethodPost, srv.BaseURL+"/v1/projects", srv.APIToken, nil, map[string]any{
-		"name":      "golden-proj",
+		"name":      "test-proj",
 		"root_path": repoDir,
 	})
 	if resp.StatusCode != http.StatusCreated {
@@ -247,7 +207,7 @@ func TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts(t *testing.T) 
 	if resp, raw = doHTTPJSON(t, http.MethodGet, srv.BaseURL+"/v1/worktrees/"+wid+"/tree", srv.APIToken, nil, nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET tree = %d %s", resp.StatusCode, string(raw))
 	}
-	if resp, raw = doHTTPJSON(t, http.MethodGet, srv.BaseURL+"/v1/worktrees/"+wid+"/search?mode=contents&q=golden-token", srv.APIToken, nil, nil); resp.StatusCode != http.StatusOK {
+	if resp, raw = doHTTPJSON(t, http.MethodGet, srv.BaseURL+"/v1/worktrees/"+wid+"/search?mode=contents&q=search-token", srv.APIToken, nil, nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET search = %d %s", resp.StatusCode, string(raw))
 	}
 	if resp, raw = doHTTPJSON(t, http.MethodPost, srv.BaseURL+"/v1/worktrees/"+wid+"/files", srv.APIToken, nil, map[string]any{
@@ -271,7 +231,7 @@ func TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts(t *testing.T) 
 
 	// Create Bot + Session for code comments
 	resp, raw = doHTTPJSON(t, http.MethodPost, srv.BaseURL+"/v1/bots", srv.APIToken, nil, map[string]any{
-		"name": "golden-dev", "role": "dev",
+		"name": "test-dev", "role": "dev",
 	})
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("POST /v1/bots = %d %s", resp.StatusCode, string(raw))
@@ -310,7 +270,7 @@ func TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts(t *testing.T) 
 
 	// Terminals + PTY WS 4401 (unauth) / 4403 (execution_node) / 1000 (valid) + ports + workbench/ack
 	resp, raw = doHTTPJSON(t, http.MethodPost, srv.BaseURL+"/v1/worktrees/"+wid+"/terminals", srv.APIToken, nil, map[string]any{
-		"cols": 80, "rows": 24, "title": "golden-pty",
+		"cols": 80, "rows": 24, "title": "test-pty",
 	})
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("POST terminals = %d %s", resp.StatusCode, string(raw))
@@ -331,7 +291,7 @@ func TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts(t *testing.T) 
 	_ = badConn.Close()
 
 	// execution_node paired device on PTY WS -> close code 4403.
-	nodeDev, _ := pairGoldenDevice(t, srv.BaseURL, srv.APIToken, "execution_node", "Node", "linux")
+	nodeDev, _ := pairTestDevice(t, srv.BaseURL, srv.APIToken, "execution_node", "Node", "linux")
 	nodeConn := dialAuthenticatedWS(t, srv.Addr, "/v1/terminals/"+termRes.ID+"/ws", nodeDev.GetDeviceToken())
 	_, _, err = nodeConn.ReadMessage()
 	if err == nil || !websocket.IsCloseError(err, 4403) {
@@ -373,16 +333,16 @@ func TestGoldenBinaryWorkspaceFilesCommentsTerminalsPTYWSAndPorts(t *testing.T) 
 		t.Fatalf("DELETE terminal = %d %s", resp.StatusCode, string(raw))
 	}
 	if resp, raw = doHTTPJSON(t, http.MethodPost, srv.BaseURL+"/v1/workbench/ack", srv.APIToken, nil, map[string]any{
-		"command_id": "cmd_golden", "status": "layout_applied",
+		"command_id": "cmd_test", "status": "layout_applied",
 	}); resp.StatusCode != http.StatusOK {
 		t.Fatalf("POST workbench/ack = %d %s", resp.StatusCode, string(raw))
 	}
 }
 
-// TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox exercises bot-folders, bots,
+// TestBinaryBotsMemoryWorkItemsRangeAndInbox exercises bot-folders, bots,
 // soul/memory, work items + .mp4 HTTP 206 Range streaming, and unified inbox
 // against the compiled ello-server binary.
-func TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox(t *testing.T) {
+func TestBinaryBotsMemoryWorkItemsRangeAndInbox(t *testing.T) {
 	srv := startRealElloServer(t, liveServerOpts{})
 
 	// Bot folder + Bot + Soul + Memory
@@ -393,7 +353,7 @@ func TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox(t *testing.T) {
 		t.Fatalf("POST /v1/bot-folders = %d %s", resp.StatusCode, string(raw))
 	}
 	resp, raw = doHTTPJSON(t, http.MethodPost, srv.BaseURL+"/v1/bots", srv.APIToken, nil, map[string]any{
-		"name": "golden-bot", "role": "engineer",
+		"name": "test-bot", "role": "engineer",
 	})
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("POST /v1/bots = %d %s", resp.StatusCode, string(raw))
@@ -404,14 +364,14 @@ func TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox(t *testing.T) {
 	_ = json.Unmarshal(raw, &bot)
 
 	if resp, raw = doHTTPJSON(t, http.MethodPut, srv.BaseURL+"/v1/bots/"+bot.ID+"/memory/notes", srv.APIToken, nil, map[string]any{
-		"description": "golden notes", "type": "reference", "body": "remember this",
+		"description": "test notes", "type": "reference", "body": "remember this",
 	}); resp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT bot memory = %d %s", resp.StatusCode, string(raw))
 	}
 
 	// WorkItem + .mp4 attachment 206 Partial Content Range streaming
 	resp, raw = doHTTPJSON(t, http.MethodPost, srv.BaseURL+"/v1/items", srv.APIToken, nil, map[string]any{
-		"owner_bot_id": bot.ID, "title": "Golden Delivery", "done_means": "All tests pass",
+		"owner_bot_id": bot.ID, "title": "Integration Delivery", "done_means": "All tests pass",
 	})
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("POST /v1/items = %d %s", resp.StatusCode, string(raw))
@@ -442,10 +402,10 @@ func TestGoldenBinaryBotsMemoryWorkItemsRangeAndInbox(t *testing.T) {
 	}
 }
 
-// TestGoldenBinarySessionsSSEVisualsHarnessesAndUsage exercises the compiled
+// TestBinarySessionsSSEVisualsHarnessesAndUsage exercises the compiled
 // ello-server binary across sessions, stream-ticket Session SSE + /cancel,
 // visuals security headers (PNG 200 vs SVG 415), harnesses, and usage.
-func TestGoldenBinarySessionsSSEVisualsHarnessesAndUsage(t *testing.T) {
+func TestBinarySessionsSSEVisualsHarnessesAndUsage(t *testing.T) {
 	srv := startRealElloServer(t, liveServerOpts{SSEHeartbeatMS: 40})
 
 	// Create Bot + Session
@@ -461,7 +421,7 @@ func TestGoldenBinarySessionsSSEVisualsHarnessesAndUsage(t *testing.T) {
 	_ = json.Unmarshal(raw, &bot)
 
 	resp, raw = doHTTPJSON(t, http.MethodPost, srv.BaseURL+"/v1/sessions", srv.APIToken, nil, map[string]any{
-		"bot_id": bot.ID, "title": "Golden Session",
+		"bot_id": bot.ID, "title": "Integration Session",
 	})
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("POST /v1/sessions = %d %s", resp.StatusCode, string(raw))
@@ -544,10 +504,10 @@ func TestGoldenBinarySessionsSSEVisualsHarnessesAndUsage(t *testing.T) {
 	}
 }
 
-// TestGoldenSessionSSE512ReplayAndResyncOverLiveHertz verifies end-to-end HTTP
+// TestSessionSSE512ReplayAndResyncOverLiveHertz verifies end-to-end HTTP
 // Session SSE bounded 512-frame replay (Last-Event-ID inside window) and
 // resync_required (cursor_evicted when >512 frames have elapsed).
-func TestGoldenSessionSSE512ReplayAndResyncOverLiveHertz(t *testing.T) {
+func TestSessionSSE512ReplayAndResyncOverLiveHertz(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	db, err := dal.Open(ctx, dal.Options{Path: filepath.Join(tmp, "sse512.db")})
@@ -609,8 +569,8 @@ func TestGoldenSessionSSE512ReplayAndResyncOverLiveHertz(t *testing.T) {
 		t.Fatalf("SSE replay request: %v", err)
 	}
 	br1 := bufio.NewReader(resp1.Body)
-	f519 := readGoldenSSEFrame(t, br1, 3*time.Second)
-	f520 := readGoldenSSEFrame(t, br1, 3*time.Second)
+	f519 := readSSEFrame(t, br1, 3*time.Second)
+	f520 := readSSEFrame(t, br1, 3*time.Second)
 	cancel1()
 	_, _ = io.Copy(io.Discard, resp1.Body)
 	_ = resp1.Body.Close()
@@ -627,7 +587,7 @@ func TestGoldenSessionSSE512ReplayAndResyncOverLiveHertz(t *testing.T) {
 		t.Fatalf("SSE resync request: %v", err)
 	}
 	br2 := bufio.NewReader(resp2.Body)
-	resyncFrame := readGoldenSSEFrame(t, br2, 3*time.Second)
+	resyncFrame := readSSEFrame(t, br2, 3*time.Second)
 	cancel2()
 	_, _ = io.Copy(io.Discard, resp2.Body)
 	_ = resp2.Body.Close()

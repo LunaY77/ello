@@ -53,15 +53,14 @@ const (
 	ClassPublic    NetworkClass = "public"
 )
 
-// SourcePolicy controls source-IP authorization matching legacy
-// NetworkBoundaryMiddleware (RefusePublic always takes highest precedence).
+// SourcePolicy controls source-IP authorization for network boundary checks
+// (RefusePublic always takes highest precedence).
 type SourcePolicy struct {
 	AllowPublic  bool
 	RefusePublic bool
 }
 
-// ListenPolicy controls bind-host authorization matching legacy
-// is_allowed_listen_host.
+// ListenPolicy controls bind-host authorization.
 type ListenPolicy struct {
 	AllowRemote  bool
 	AllowPublic  bool

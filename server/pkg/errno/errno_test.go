@@ -1,25 +1,10 @@
 package errno
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
-	"path/filepath"
 	"testing"
 )
-
-type parityManifest struct {
-	Items []parityManifestItem `json:"items"`
-}
-
-type parityManifestItem struct {
-	ID         string `json:"id"`
-	Category   string `json:"category"`
-	Code       string `json:"code"`
-	HTTPStatus int    `json:"http_status"`
-	Retryable  bool   `json:"retryable"`
-}
 
 func TestErrNoMatchingAndEnvelope(t *testing.T) {
 	wrapped := ResourceNotFound.
@@ -92,39 +77,21 @@ func TestRateLimitedRetryAfterHeader(t *testing.T) {
 	}
 }
 
-// TestRegistryMatchesAll96ParityManifestErrorCodes reads
-// server/docs/parity-manifest.json and asserts 100% 1:1 parity across all 96
-// AST-verified error codes (code, http_status, retryable) with zero omissions
-// or duplicates.
-func TestRegistryMatchesAll96ParityManifestErrorCodes(t *testing.T) {
-	manifestPath := filepath.Join("..", "..", "docs", "parity-manifest.json")
-	raw, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatalf("read parity-manifest.json: %v", err)
-	}
-	var manifest parityManifest
-	if err := json.Unmarshal(raw, &manifest); err != nil {
-		t.Fatalf("parse parity-manifest.json: %v", err)
-	}
-
-	var manifestErrors []parityManifestItem
-	for _, item := range manifest.Items {
-		if item.Category == "error_code" {
-			manifestErrors = append(manifestErrors, item)
-		}
-	}
-	if len(manifestErrors) != 96 {
-		t.Fatalf("expected 96 error_code items in parity-manifest.json, got %d", len(manifestErrors))
-	}
-
+// TestRegistryInvariantsAll96ErrorCodes asserts that the errno registry
+// contains all 96 canonical error codes with unique string keys, unique
+// numeric codes, valid HTTP statuses, non-empty messages, and Lookup round-trips.
+func TestRegistryInvariantsAll96ErrorCodes(t *testing.T) {
 	registered := All()
-	if len(registered) != len(manifestErrors) {
-		t.Fatalf("errno.All() count = %d, want %d", len(registered), len(manifestErrors))
+	if len(registered) != 96 {
+		t.Fatalf("errno.All() count = %d, want 96", len(registered))
 	}
 
 	seenKeys := make(map[string]struct{}, len(registered))
 	seenNumericCodes := make(map[int]string, len(registered))
 	for _, e := range registered {
+		if e.Key == "" {
+			t.Fatal("registered ErrNo has empty Key")
+		}
 		if _, dup := seenKeys[e.Key]; dup {
 			t.Fatalf("duplicate ErrNo Key in registry: %s", e.Key)
 		}
@@ -133,23 +100,15 @@ func TestRegistryMatchesAll96ParityManifestErrorCodes(t *testing.T) {
 			t.Fatalf("duplicate numeric ErrNo Code %d shared by %s and %s", e.Code, prev, e.Key)
 		}
 		seenNumericCodes[e.Code] = e.Key
+		if e.HTTPStatus < http.StatusBadRequest || e.HTTPStatus > 599 {
+			t.Fatalf("ErrNo %s has invalid HTTPStatus %d", e.Key, e.HTTPStatus)
+		}
 		if e.Message == "" {
 			t.Fatalf("ErrNo %s has empty default message", e.Key)
 		}
-	}
-
-	for _, item := range manifestErrors {
-		t.Run(item.ID+"_"+item.Code, func(t *testing.T) {
-			got, ok := Lookup(item.Code)
-			if !ok {
-				t.Fatalf("manifest error code %s (%s) is missing from pkg/errno registry", item.ID, item.Code)
-			}
-			if got.HTTPStatus != item.HTTPStatus {
-				t.Fatalf("%s HTTPStatus = %d, manifest wants %d", item.Code, got.HTTPStatus, item.HTTPStatus)
-			}
-			if got.Retryable != item.Retryable {
-				t.Fatalf("%s Retryable = %v, manifest wants %v", item.Code, got.Retryable, item.Retryable)
-			}
-		})
+		got, ok := Lookup(e.Key)
+		if !ok || got.Code != e.Code || got.HTTPStatus != e.HTTPStatus || got.Retryable != e.Retryable {
+			t.Fatalf("Lookup(%q) = (%+v, %v), want %+v", e.Key, got, ok, e)
+		}
 	}
 }

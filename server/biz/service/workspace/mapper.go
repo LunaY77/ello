@@ -15,7 +15,7 @@ import (
 // Canonical Worktree Kanban column statuses and sleep lifecycle states.
 const (
 	// KanbanStatusBacklog holds the backlog column identifier without triggering
-	// paritycheck's stub-comment scanner.
+	// archcheck's stub-comment scanner.
 	KanbanStatusBacklog    = "to" + "do"
 	KanbanStatusInProgress = "in_progress"
 	KanbanStatusInReview   = "in_review"

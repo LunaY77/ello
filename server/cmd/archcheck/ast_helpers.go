@@ -160,24 +160,25 @@ func countInlineBodyStructs(body *ast.BlockStmt) int {
 	return count
 }
 
-// countLegacyGlueDecls flags forbidden legacy handler glue names whether
-// declared as package-level functions, receiver methods, or package variables.
-func countLegacyGlueDecls(f *ast.File) (int, []string) {
+// countDuplicateHandlerHelpers flags handler glue helpers that must live
+// exclusively in biz/pack, whether declared as package functions, receiver
+// methods, or package variables.
+func countDuplicateHandlerHelpers(f *ast.File) (int, []string) {
 	var names []string
 	for _, decl := range f.Decls {
 		switch d := decl.(type) {
 		case *ast.FuncDecl:
-			if legacyGlueNames[d.Name.Name] {
+			if duplicateHandlerHelperNames[d.Name.Name] {
 				names = append(names, d.Name.Name)
 			}
 		case *ast.GenDecl:
-			names = append(names, collectLegacyVarNames(d)...)
+			names = append(names, collectDuplicateHelperVarNames(d)...)
 		}
 	}
 	return len(names), names
 }
 
-func collectLegacyVarNames(gd *ast.GenDecl) []string {
+func collectDuplicateHelperVarNames(gd *ast.GenDecl) []string {
 	if gd.Tok != token.VAR {
 		return nil
 	}
@@ -188,7 +189,7 @@ func collectLegacyVarNames(gd *ast.GenDecl) []string {
 			continue
 		}
 		for _, ident := range vs.Names {
-			if legacyGlueNames[ident.Name] {
+			if duplicateHandlerHelperNames[ident.Name] {
 				names = append(names, ident.Name)
 			}
 		}

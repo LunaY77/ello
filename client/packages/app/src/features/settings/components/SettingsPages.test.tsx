@@ -240,7 +240,7 @@ describe('C31 technical sections unification', () => {
     );
   });
 
-  it('validates connection URL helper and renders RFC-3A Wave 3 ConnectionSection groups without gray subtitles', async () => {
+  it('validates connection URL helper and renders ConnectionSection groups without gray subtitles', async () => {
     expect(validateConnectionUrl('ftp://bad')).toContain('http://');
     expect(validateConnectionUrl('https://ello.example.com')).toBeNull();
 

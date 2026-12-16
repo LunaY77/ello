@@ -342,7 +342,7 @@ func TestShellASTHardensWrappersQuotesBOMAndDepthUnderFullAccess(t *testing.T) {
 		{"env_dashdash_assign_l3", `env -- FOO=1 op item get secret`, false},
 		{"sudo_dashdash_assign_l3", `sudo -- FOO=1 op item get secret`, false},
 		{"env_i_dashdash_multi_assign_l3", `env -i -- FOO=1 BAR=2 op item get secret`, false},
-		{"env_legacy_dash_assign_l3", `env - FOO=1 op item get secret`, false},
+		{"env_dash_assign_l3", `env - FOO=1 op item get secret`, false},
 	}
 
 	for _, tc := range cases {

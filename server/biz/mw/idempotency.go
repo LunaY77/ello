@@ -84,7 +84,7 @@ func (s *MemoryIdempotencyStore) Save(_ context.Context, record IdempotencyRecor
 // CanonicalBodySHA256 hashes a request body deterministically. When body is
 // valid JSON, it canonicalizes object key ordering and removes insignificant
 // whitespace so semantically identical JSON payloads yield the same SHA-256 hex
-// digest (matching legacy api/errors.py request_payload_hash).
+// digest.
 func CanonicalBodySHA256(body []byte) string {
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 {

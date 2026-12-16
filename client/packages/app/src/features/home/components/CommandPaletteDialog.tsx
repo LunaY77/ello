@@ -93,7 +93,7 @@ export interface CommandPaletteDialogProps {
  * - 独立 Portal 零动画表面，对称维护 nativeBrowserOccludedCount 避让 Electron WebContentsView；
  * - 手工 Focus Trap + 关闭后 rAF 还原焦点；
  * - rAF 延迟挂列表 + onKeyDown 内 flushSync 防丢键（绝不在 useEffect/渲染体调用 flushSync）；
- * - 接入 BE-Wave 1 GET /v1/sessions（include_archived=true, include_home=true, bot_id）；
+ * - 接入 GET /v1/sessions（include_archived=true, include_home=true, bot_id）；
  * - `@` 过滤芯片、5 大有序分组、onMouseMove 坐标防抢焦、⌘1–9 直达与 Raycast 双区 Hint Footer。
  */
 export function CommandPaletteDialog({
@@ -203,7 +203,7 @@ export function CommandPaletteDialog({
     };
   }, [open]);
 
-  // 接入 BE-Wave 1 GET /v1/sessions（全量含归档 + Home + bot_id）
+  // 接入 GET /v1/sessions（全量含归档 + Home + bot_id）
   const activeBotFilterId = chip?.kind === 'bot' ? chip.bot.id : undefined;
   const shouldFetchRemote =
     open &&

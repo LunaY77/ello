@@ -11,7 +11,7 @@ option go_package = "public/workspacert";
 message WorkspaceRuntimeEmptyResponse {}
 
 // ============================================================================
-// Code Comments (HTTP-046..051)
+// Code Comments
 // ============================================================================
 
 // AnnotationRectView holds optional normalized bounding coordinates for anchors.
@@ -114,7 +114,7 @@ message BatchSendCodeCommentsResponse {
 }
 
 // ============================================================================
-// Managed PTY Terminals & Active Listening Ports (HTTP-155..157, 186, 189, 190)
+// Managed PTY Terminals & Active Listening Ports
 // ============================================================================
 
 // ForegroundProcessView describes an active foreground process inside a PTY.
@@ -224,7 +224,7 @@ message ListeningPortListResponse {
 }
 
 // ============================================================================
-// Worktree Files, Tree & Search (HTTP-192..199)
+// Worktree Files, Tree & Search
 // ============================================================================
 
 // TreeNodeView represents one lazy-loaded directory tree node.
@@ -369,7 +369,7 @@ message DeleteWorktreePathRequest {
 }
 
 // ============================================================================
-// Workbench Command Ack (HTTP-159)
+// Workbench Command Ack
 // ============================================================================
 
 // WorkbenchAckRequest confirms frontend application of a workbench.command event.
@@ -386,7 +386,7 @@ message WorkbenchAckResponse {
 
 // WorkspaceRuntimeService exposes the 21 public Workspace Runtime control-plane routes.
 service WorkspaceRuntimeService {
-  // --- Code Comments (HTTP-046..051) ---
+  // --- Code Comments ---
   rpc ListCodeComments(ListCodeCommentsRequest) returns (CodeCommentListResponse) {
     option (api.get) = "/v1/code-comments";
     option (google.api.http) = {
@@ -432,7 +432,7 @@ service WorkspaceRuntimeService {
     };
   }
 
-  // --- Terminals & Listening Ports (HTTP-155..157, 186, 189, 190) ---
+  // --- Terminals & Listening Ports ---
   rpc ListTerminals(ListTerminalsRequest) returns (TerminalListResponse) {
     option (api.get) = "/v1/worktrees/:wid/terminals";
     option (google.api.http) = {
@@ -478,7 +478,7 @@ service WorkspaceRuntimeService {
     };
   }
 
-  // --- Worktree Files, Tree & Search (HTTP-192..199) ---
+  // --- Worktree Files, Tree & Search ---
   rpc GetWorktreeTree(GetWorktreeTreeRequest) returns (TreeResponse) {
     option (api.get) = "/v1/worktrees/:worktree_id/tree";
     option (google.api.http) = {
@@ -539,7 +539,7 @@ service WorkspaceRuntimeService {
     };
   }
 
-  // --- Workbench Command Ack (HTTP-159) ---
+  // --- Workbench Command Ack ---
   rpc AckWorkbenchCommand(WorkbenchAckRequest) returns (WorkbenchAckResponse) {
     option (api.post) = "/v1/workbench/ack";
     option (google.api.http) = {

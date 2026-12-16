@@ -44,9 +44,9 @@ export const WorstCaseLongError: Story = {
     errorMessage: [
       'Subprocess exited with code 137 while executing https://internal.example.invalid/very/long/unbreakable/token/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
       'Traceback (most recent call last):',
-      '  File "/Users/alandchen/Documents/Code/ello/python/packages/ello/src/ello/services/harness/subprocess_handle.py", line 363, in _read_stream',
-      '  File "/Users/alandchen/Documents/Code/ello/python/packages/ello/src/ello/services/runs/outcome.py", line 202, in persist_unexpected_failure',
-      'RuntimeError: ExecutionBoundary.allow_full_access=False rejected sandbox escape attempt in worker worktree /Users/alandchen/Documents/Code/ello/worktrees/122-wave0-run-error-live-tool-trace',
+      '  at server/biz/service/harness/subprocess_handle.go:363 (readStream)',
+      '  at server/biz/service/session/outcome.go:202 (persistUnexpectedFailure)',
+      'RuntimeError: ExecutionBoundary.AllowFullAccess=false rejected sandbox escape attempt in worker worktree /Users/dev/Code/ello/worktrees/122-run-error-live-tool-trace',
       'Additional diagnostic context: exit_signal=SIGKILL memory_rss_mb=2048 elapsed_ms=1146000',
     ].join('\n'),
     at: '2026-12-11T10:25:00.000Z',

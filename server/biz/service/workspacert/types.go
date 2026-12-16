@@ -236,12 +236,11 @@ const (
 // SearchEngine identifies the backend engine that executed a workspace search.
 type SearchEngine string
 
-// Supported search engine identifiers (aligned with frozen OpenAPI SearchEngine enum: "rg" | "python").
+// Supported wire-protocol search engine identifiers declared in docs/openapi.json.
 const (
 	SearchEngineRG     SearchEngine = "rg"
 	SearchEnginePython SearchEngine = "python"
-	// SearchEngineGo aliases SearchEnginePython ("python") so the pure-Go
-	// fallback preserves zero-drift compatibility with docs/openapi.json.
+	// SearchEngineGo aliases the built-in fallback engine wire value declared in docs/openapi.json.
 	SearchEngineGo SearchEngine = SearchEnginePython
 )
 

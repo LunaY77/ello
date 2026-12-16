@@ -88,9 +88,9 @@ test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-87
   expect(preloadRequires).toEqual(['electron']);
 
   const directTokenPath = join(elloHome, 'api.token');
-  const legacyRunTokenPath = join(elloHome, 'run', 'api.token');
+  const runSubdirTokenPath = join(elloHome, 'run', 'api.token');
   const realLocalToken = readFileSync(
-    existsSync(directTokenPath) ? directTokenPath : legacyRunTokenPath,
+    existsSync(directTokenPath) ? directTokenPath : runSubdirTokenPath,
     'utf8',
   ).trim();
   expect(realLocalToken.length).toBeGreaterThan(0);

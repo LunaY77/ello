@@ -267,7 +267,7 @@ func TestLeaseManagerSingleFlightAttachClosesSupersededGuardWithoutKill(t *testi
 	}
 }
 
-// TestLeaseManagerConcurrentAttachAndReclaimKillsLiveProcess verifies SEC-008:
+// TestLeaseManagerConcurrentAttachAndReclaimKillsLiveProcess verifies that
 // when ReclaimLease races with AttachTerminal's out-of-lock TreeGuard creation,
 // stopTerminalJob falls back to PID/process-tree termination so the live child
 // process never escapes as an orphan and CleanupReport records StoppedCount=1.

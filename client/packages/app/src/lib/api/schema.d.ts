@@ -43,7 +43,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description --- Bot Folders (HTTP-003..008) --- */
+    /** @description --- Bot Folders --- */
     get: operations['BotService_ListBotFolders'];
     put?: never;
     post: operations['BotService_CreateBotFolder'];
@@ -108,7 +108,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description --- Bots & Lifecycle & Projects (HTTP-009..014, 023..028, 031) --- */
+    /** @description --- Bots & Lifecycle & Projects --- */
     get: operations['BotService_ListBots'];
     put?: never;
     post: operations['BotService_CreateBot'];
@@ -333,7 +333,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description --- SOUL.md & Bot Memory & Tidy (HTTP-015..022, 029..030) --- */
+    /** @description --- SOUL.md & Bot Memory & Tidy --- */
     get: operations['BotService_GetBotSoul'];
     put: operations['BotService_PutBotSoul'];
     post?: never;
@@ -510,7 +510,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description --- Code Comments (HTTP-046..051) --- */
+    /** @description --- Code Comments --- */
     get: operations['WorkspaceRuntimeService_ListCodeComments'];
     put?: never;
     post: operations['WorkspaceRuntimeService_CreateCodeComment'];
@@ -1024,7 +1024,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description --- Unified Inbox (HTTP-087..089) --- */
+    /** @description --- Unified Inbox --- */
     get: operations['BotService_ListInboxItems'];
     put?: never;
     post?: never;
@@ -1073,7 +1073,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description --- Work Items, Comments, Dependencies, Links & Attachments (HTTP-090..100 + Range) --- */
+    /** @description --- Work Items, Comments, Dependencies, Links & Attachments --- */
     get: operations['BotService_ListWorkItems'];
     put?: never;
     post: operations['BotService_CreateWorkItem'];
@@ -1427,7 +1427,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description --- Shared Project Memory (HTTP-116..119) --- */
+    /** @description --- Shared Project Memory --- */
     get: operations['BotService_ListProjectMemory'];
     put?: never;
     post?: never;
@@ -1958,7 +1958,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** @description --- Workbench Command Ack (HTTP-159) --- */
+    /** @description --- Workbench Command Ack --- */
     post: operations['WorkspaceRuntimeService_AckWorkbenchCommand'];
     delete?: never;
     options?: never;
@@ -2358,7 +2358,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description --- Terminals & Listening Ports (HTTP-155..157, 186, 189, 190) --- */
+    /** @description --- Terminals & Listening Ports --- */
     get: operations['WorkspaceRuntimeService_ListTerminals'];
     put?: never;
     post: operations['WorkspaceRuntimeService_CreateTerminal'];
@@ -2471,7 +2471,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description --- Worktree Files, Tree & Search (HTTP-192..199) --- */
+    /** @description --- Worktree Files, Tree & Search --- */
     get: operations['WorkspaceRuntimeService_GetWorktreeTree'];
     put?: never;
     post?: never;

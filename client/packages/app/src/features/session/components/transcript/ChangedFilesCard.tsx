@@ -68,7 +68,7 @@ function ChangedFileIcon({ ext }: { ext: string }) {
 }
 
 /**
- * 单轮内嵌「已修改文件」快照卡（Wave 1 R2 §4，严格绑定单轮 `run.ended.changed_files`）：
+ * 单轮内嵌「已修改文件」快照卡（严格绑定单轮 `run.ended.changed_files`）：
  * - 宽度 `w-full min-w-0 max-w-full`，与上方代码块卡片、Composer 左右边线 0px 齐平；
  * - 点击文件行主体直开对应文件（已删除文件直接原地展开本轮删除补丁）；
  * - 当条目携带当轮 `patch` 快照时，右侧折叠箭头支持原地展开高对比 `<DiffView />`。

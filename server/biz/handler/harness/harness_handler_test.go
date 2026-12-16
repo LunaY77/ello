@@ -100,12 +100,12 @@ func performHarness(h *server.Hertz, method, path string, body any) *ut.Response
 	return ut.PerformRequest(h.Engine, method, path, bodyOpt, ut.Header{Key: "Content-Type", Value: "application/json"})
 }
 
-// TestAll9HarnessRoutesEndToEnd exercises HTTP-076..084 over Hertz using a
+// TestAll9HarnessRoutesEndToEnd exercises all 9 Harness routes over Hertz using a
 // deterministic fake CmdFactory so no real host `agy` binary is ever required.
 func TestAll9HarnessRoutesEndToEnd(t *testing.T) {
 	h := setupHarnessTestServer(t)
 
-	// HTTP-076 GET /v1/harnesses (all + filtered + refresh)
+	// GET /v1/harnesses (all + filtered + refresh)
 	rec := performHarness(h, http.MethodGet, "/v1/harnesses", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /v1/harnesses = %d %s", rec.Code, rec.Body.String())
@@ -118,12 +118,12 @@ func TestAll9HarnessRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("GET /v1/harnesses?harness_id=agy = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// HTTP-084 POST /v1/harnesses/probe
+	// POST /v1/harnesses/probe
 	if rec = performHarness(h, http.MethodPost, "/v1/harnesses/probe", map[string]any{"harness_ids": []string{"native", "agy"}}); rec.Code != http.StatusOK {
 		t.Fatalf("POST /v1/harnesses/probe = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// HTTP-080 GET /v1/harnesses/agy/auth/status (initial idle state)
+	// GET /v1/harnesses/agy/auth/status (initial idle state)
 	if rec = performHarness(h, http.MethodGet, "/v1/harnesses/agy/auth/status", nil); rec.Code != http.StatusOK {
 		t.Fatalf("GET /v1/harnesses/agy/auth/status = %d %s", rec.Code, rec.Body.String())
 	}
@@ -137,7 +137,7 @@ func TestAll9HarnessRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("POST /v1/harnesses/agy/auth/complete without active flow = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// HTTP-079 POST /v1/harnesses/agy/auth/login -> deterministic 200 OK waiting flow with validated Google OAuth URL.
+	// POST /v1/harnesses/agy/auth/login -> deterministic 200 OK waiting flow with validated Google OAuth URL.
 	rec = performHarness(h, http.MethodPost, "/v1/harnesses/agy/auth/login", map[string]any{"intent": "sign_in"})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /v1/harnesses/agy/auth/login = %d %s", rec.Code, rec.Body.String())
@@ -147,7 +147,7 @@ func TestAll9HarnessRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected login flow response: %s (err=%v)", rec.Body.String(), err)
 	}
 
-	// HTTP-080 GET /v1/harnesses/agy/auth/status reports active waiting flow.
+	// GET /v1/harnesses/agy/auth/status reports active waiting flow.
 	rec = performHarness(h, http.MethodGet, "/v1/harnesses/agy/auth/status", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /v1/harnesses/agy/auth/status (waiting) = %d %s", rec.Code, rec.Body.String())
@@ -157,7 +157,7 @@ func TestAll9HarnessRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected waiting auth status: %s (err=%v)", rec.Body.String(), err)
 	}
 
-	// HTTP-078 POST /v1/harnesses/agy/auth/complete -> deterministic 200 OK signedIn without leaking the OAuth code.
+	// POST /v1/harnesses/agy/auth/complete -> deterministic 200 OK signedIn without leaking the OAuth code.
 	secretCode := "4/0AHandlerSecretCode987"
 	rec = performHarness(h, http.MethodPost, "/v1/harnesses/agy/auth/complete", map[string]any{
 		"flow_id":     startedFlow.FlowID,
@@ -174,7 +174,7 @@ func TestAll9HarnessRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("expected signedIn phase, got %s (err=%v)", rec.Body.String(), err)
 	}
 
-	// HTTP-080 GET /v1/harnesses/agy/auth/status reports authenticated=true after completion.
+	// GET /v1/harnesses/agy/auth/status reports authenticated=true after completion.
 	rec = performHarness(h, http.MethodGet, "/v1/harnesses/agy/auth/status", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /v1/harnesses/agy/auth/status (signedIn) = %d %s", rec.Code, rec.Body.String())
@@ -184,7 +184,7 @@ func TestAll9HarnessRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected signedIn auth status: %s (err=%v)", rec.Body.String(), err)
 	}
 
-	// HTTP-077 POST /v1/harnesses/agy/auth/cancel cancels an active login flow deterministically.
+	// POST /v1/harnesses/agy/auth/cancel cancels an active login flow deterministically.
 	rec = performHarness(h, http.MethodPost, "/v1/harnesses/agy/auth/login", map[string]any{"intent": "change_account"})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /v1/harnesses/agy/auth/login (cancel flow) = %d %s", rec.Code, rec.Body.String())
@@ -202,7 +202,7 @@ func TestAll9HarnessRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("expected cancelled phase, got %s (err=%v)", rec.Body.String(), err)
 	}
 
-	// HTTP-081 POST /v1/harnesses/agy/circuit-breaker/reset returns HarnessProbeResult
+	// POST /v1/harnesses/agy/circuit-breaker/reset returns HarnessProbeResult
 	rec = performHarness(h, http.MethodPost, "/v1/harnesses/agy/circuit-breaker/reset", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /v1/harnesses/agy/circuit-breaker/reset = %d %s", rec.Code, rec.Body.String())
@@ -212,7 +212,7 @@ func TestAll9HarnessRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected reset response: %s (err=%v)", rec.Body.String(), err)
 	}
 
-	// HTTP-082 GET /v1/harnesses/agy/quota & HTTP-083 POST /v1/harnesses/agy/quota/refresh
+	// GET /v1/harnesses/agy/quota & POST /v1/harnesses/agy/quota/refresh
 	if rec = performHarness(h, http.MethodGet, "/v1/harnesses/agy/quota", nil); rec.Code != http.StatusOK {
 		t.Fatalf("GET /v1/harnesses/agy/quota = %d %s", rec.Code, rec.Body.String())
 	}

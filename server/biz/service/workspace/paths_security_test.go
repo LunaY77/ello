@@ -14,10 +14,10 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// TestSEC001PathSandboxAndExtendedPrefix validates SEC-001 guardrails:
+// TestPathSandboxAndExtendedPrefix validates path sandbox guardrails:
 // extended Windows prefixes, drive-relative / root-relative paths, NUL bytes,
 // traversal, and os.Root containment.
-func TestSEC001PathSandboxAndExtendedPrefix(t *testing.T) {
+func TestPathSandboxAndExtendedPrefix(t *testing.T) {
 	root := t.TempDir()
 	rootReal, err := CanonicalizePath(root)
 	if err != nil {
@@ -91,9 +91,9 @@ func TestSEC001PathSandboxAndExtendedPrefix(t *testing.T) {
 	}
 }
 
-// TestSEC002NTFSADSReservedNamesAndTrailingDotSpace validates SEC-002 checks:
+// TestNTFSADSReservedNamesAndTrailingDotSpace validates Windows path guards:
 // NTFS ADS streams, trailing dots/spaces, and Windows reserved device names.
-func TestSEC002NTFSADSReservedNamesAndTrailingDotSpace(t *testing.T) {
+func TestNTFSADSReservedNamesAndTrailingDotSpace(t *testing.T) {
 	root := t.TempDir()
 	rootReal, err := CanonicalizePath(root)
 	if err != nil {

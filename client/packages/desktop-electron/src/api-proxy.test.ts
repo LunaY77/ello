@@ -36,7 +36,7 @@ afterEach(async () => {
   }
 });
 
-describe('DesktopApiProxy security validation (parity with proxy.rs)', () => {
+describe('DesktopApiProxy security validation', () => {
   it('enforces local loopback-only, manual HTTPS/loopback-HTTP, and /v1 path restrictions', () => {
     // local 仅允许 loopback + /v1
     expect(

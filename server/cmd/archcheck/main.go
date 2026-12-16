@@ -1,11 +1,14 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 )
 
 func main() {
@@ -18,48 +21,77 @@ func main() {
 func run(args []string, stdout, _ io.Writer) error {
 	fs := flag.NewFlagSet("archcheck", flag.ContinueOnError)
 	root := fs.String("root", ".", "Path to server module root directory")
-	baselinePath := fs.String("baseline", "", "Path to archcheck-baseline.json (defaults to <root>/docs/archcheck-baseline.json)")
-	writeBase := fs.Bool("write-baseline", false, "Regenerate baseline JSON from current Stage 2 legacy findings")
+	repoRootFlag := fs.String("repo-root", "", "Path to repository root containing go.work (auto-detected if empty)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
 	absRoot, err := filepath.Abs(*root)
 	if err != nil {
-		return fmt.Errorf("resolve root: %w", err)
+		return fmt.Errorf("resolve server root: %w", err)
 	}
-	baseFile := *baselinePath
-	if baseFile == "" {
-		baseFile = filepath.Join(absRoot, "docs", "archcheck-baseline.json")
+	repoRoot, err := resolveRepoRoot(absRoot, *repoRootFlag)
+	if err != nil {
+		return err
 	}
 
 	findings, err := Scan(absRoot)
 	if err != nil {
 		return err
 	}
-
-	if *writeBase {
-		if err := WriteBaseline(baseFile, findings); err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(stdout, "archcheck wrote %d legacy ratchet entries to %s\n", len(findings), baseFile)
-		return nil
-	}
-
-	baseline, err := LoadBaseline(baseFile)
+	isoFindings, err := ScanIsolation(repoRoot, absRoot)
 	if err != nil {
 		return err
 	}
+	findings = append(findings, isoFindings...)
+	sortFindings(findings)
 
-	errs := Evaluate(findings, baseline)
-	if len(errs) > 0 {
-		msg := ""
-		for _, e := range errs {
-			msg += "  - " + e + "\n"
+	if len(findings) > 0 {
+		var sb strings.Builder
+		for _, f := range findings {
+			_, _ = fmt.Fprintf(&sb, "  - [%s] %s: %s\n", f.Rule, f.File, f.Detail)
 		}
-		return fmt.Errorf("%d architectural violation(s):\n%s", len(errs), msg)
+		return fmt.Errorf("%d architectural violation(s):\n%s", len(findings), sb.String())
 	}
 
-	_, _ = fmt.Fprintf(stdout, "archcheck PASSED: 0 new violations, 0 Stage 1 exemptions, %d legacy ratchet entries verified.\n", len(baseline.Entries))
+	_, _ = fmt.Fprintf(
+		stdout,
+		"archcheck PASSED: %d/%d DI handlers verified, 0 violations, OpenAPI/CLI/node isolation and zero-stub checks green.\n",
+		len(diHandlerPkgs),
+		len(diHandlerPkgs),
+	)
 	return nil
+}
+
+func resolveRepoRoot(serverRoot, explicit string) (string, error) {
+	if strings.TrimSpace(explicit) != "" {
+		abs, err := filepath.Abs(explicit)
+		if err != nil {
+			return "", fmt.Errorf("resolve repo root: %w", err)
+		}
+		return abs, nil
+	}
+	dir := serverRoot
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.work")); err == nil {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", errors.New("could not locate repository root containing go.work")
+		}
+		dir = parent
+	}
+}
+
+func sortFindings(findings []Finding) {
+	slices.SortFunc(findings, func(a, b Finding) int {
+		if c := strings.Compare(a.Rule, b.Rule); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.File, b.File); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Detail, b.Detail)
+	})
 }

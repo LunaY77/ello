@@ -485,7 +485,7 @@ export interface SessionComposerProps {
 }
 
 /**
- * 单聊专属输入器变体（Wave 3 组合组件）：极简 Tiptap 内核、内联 `@bot` 保序混排、`/` 与 `$` 原子块单键整删、
+ * 单聊专属输入器变体：极简 Tiptap 内核、内联 `@bot` 保序混排、`/` 与 `$` 原子块单键整删、
  * 附件上传、模型选择、四级权限分段条、精确整型 Context 进度环、工作目录切换与运行中 `Stop ↔ Steer/Queue` 平滑变形。
  */
 export function SessionComposer({

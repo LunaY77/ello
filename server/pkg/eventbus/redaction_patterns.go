@@ -9,7 +9,7 @@ import (
 	"sync"
 )
 
-// Default redaction constants aligned with legacy redaction_patterns.py.
+// Default secret redaction constants.
 const (
 	DefaultReplacement       = "[REDACTED]"
 	DefaultMaxRecursionDepth = 32
@@ -295,7 +295,7 @@ func expandSecretVariants(secrets []string, minLen int) []secretVariant {
 		rawSet[s] = struct{}{}
 		qPath := url.PathEscape(s)
 		qQuery := url.QueryEscape(s)
-		// Standard RFC 3986 percent-encoding (equivalent to Python quote(s, safe="")):
+		// Standard RFC 3986 percent-encoding (no safe exceptions):
 		// spaces become %20 while literal '+' stays %2B.
 		qRFC3986 := strings.ReplaceAll(qQuery, "+", "%20")
 		for _, enc := range []string{qPath, qQuery, qRFC3986} {

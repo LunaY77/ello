@@ -248,9 +248,9 @@ export interface DelegationStep {
   detailBody?: string | null;
   /** 展开卡顶部独立短标题（为 null 时省略粗体标题行，避免与下方正文重复）。 */
   drawerTitle?: string | null;
-  /** BE-Wave 1 水合字段：发起派发的 Coordinator handle（如 `lead`）。 */
+  /** 水合字段：发起派发的 Coordinator handle（如 `lead`）。 */
   originBotHandle?: string | null;
-  /** BE-Wave 1 水合字段：承接执行的 Executor handle（如 `backend-dev`）。 */
+  /** 水合字段：承接执行的 Executor handle（如 `backend-dev`）。 */
   assignedBotHandle?: string | null;
   /** 子执行器再派发的子任务数量（扁平二层铁律：仅以纯文本轻示，严禁套娃卡片）。 */
   subDelegationCount?: number;

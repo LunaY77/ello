@@ -165,7 +165,7 @@ func TestSessionCRUDAndPagination(t *testing.T) {
 	ctx := context.Background()
 	fx := newTestFixture(t, nil, nil)
 
-	// HTTP-125: Create with Idempotency-Key replay & conflict check.
+	// Create with Idempotency-Key replay & conflict check.
 	created, err := fx.svc.CreateSession(ctx, session.CreateRequest{
 		BotID:      fx.botA,
 		ProjectID:  &fx.projID,
@@ -202,13 +202,13 @@ func TestSessionCRUDAndPagination(t *testing.T) {
 		t.Fatalf("expected IdempotencyConflict, got %v", err)
 	}
 
-	// HTTP-126: GetSession.
+	// GetSession.
 	got, err := fx.svc.GetSession(ctx, created.ID)
 	if err != nil || got.ID != created.ID || got.Title != "Initial Architecture" {
 		t.Fatalf("GetSession mismatch: got=%+v err=%v", got, err)
 	}
 
-	// HTTP-127: PatchSession with optimistic lock conflict & success.
+	// PatchSession with optimistic lock conflict & success.
 	if _, err := fx.svc.PatchSession(ctx, created.ID, session.PatchRequest{
 		ExpectedRevision: 99,
 		Title:            session.OptionalField[string]{Set: true, Value: strPtr("Stale Update")},
@@ -228,7 +228,7 @@ func TestSessionCRUDAndPagination(t *testing.T) {
 		t.Fatalf("unexpected patched session: %+v", patched)
 	}
 
-	// HTTP-124: ListSessions keyset cursor pagination & tampered cursor rejection.
+	// ListSessions keyset cursor pagination & tampered cursor rejection.
 	second, err := fx.svc.CreateSession(ctx, session.CreateRequest{
 		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessClaude), Title: "Second Session",
 	}, "")
@@ -303,7 +303,7 @@ func TestSessionCRUDAndPagination(t *testing.T) {
 		t.Fatalf("expected >=2 session change_events, got %d", evCount)
 	}
 
-	// HTTP-128: DeleteSession.
+	// DeleteSession.
 	if err := fx.svc.DeleteSession(ctx, second.ID); err != nil {
 		t.Fatalf("DeleteSession: %v", err)
 	}
@@ -329,7 +329,7 @@ func TestSessionRecordsPaginationAndActiveFilter(t *testing.T) {
 	appendTurn(t, fx, sess.ID, "user", "second prompt", false)
 	appendTurn(t, fx, sess.ID, "assistant", "second answer", false)
 
-	// HTTP-131: Paginated random ReadAt via ListRecords (branch=active MUST exclude seq=0 session.created).
+	// Paginated random ReadAt via ListRecords (branch=active MUST exclude seq=0 session.created).
 	p1, err := fx.svc.ListRecords(ctx, sess.ID, session.RecordsRequest{Limit: 3, Branch: session.RecordBranchActive})
 	if err != nil {
 		t.Fatalf("ListRecords p1: %v", err)
@@ -381,7 +381,7 @@ func TestSessionBotOffersLifecycle(t *testing.T) {
 		t.Fatalf("unexpected offer: %+v", offer)
 	}
 
-	// HTTP-129: ResolveBotOffer dismiss & invalid status rejection.
+	// ResolveBotOffer dismiss & invalid status rejection.
 	resolved, err := fx.svc.ResolveBotOffer(ctx, sess.ID, offer.OfferID, session.ResolveBotOfferRequest{
 		Status: session.BotOfferDismissed,
 	})
@@ -412,7 +412,7 @@ func TestSessionForkBranchesPromoteAndSideChatMerge(t *testing.T) {
 	n1 := appendTurn(t, fx, root.ID, "user", "design plan", false)
 	appendTurn(t, fx, root.ID, "assistant", "initial plan", false)
 
-	// HTTP-139: ForkSession (btw side-chat + branch).
+	// ForkSession (btw side-chat + branch).
 	btwFork, err := fx.svc.ForkSession(ctx, root.ID, session.ForkRequest{
 		UpToNodeID: &n1.NodeID,
 		Mode:       session.ForkModeBtw,
@@ -434,7 +434,7 @@ func TestSessionForkBranchesPromoteAndSideChatMerge(t *testing.T) {
 		t.Fatalf("ForkSession branch: %v", err)
 	}
 
-	// HTTP-138: ListBranches returns grouped siblings with accurate current_index.
+	// ListBranches returns grouped siblings with accurate current_index.
 	branches, err := fx.svc.ListBranches(ctx, branchFork.Session.ID)
 	if err != nil {
 		t.Fatalf("ListBranches: %v", err)
@@ -443,7 +443,7 @@ func TestSessionForkBranchesPromoteAndSideChatMerge(t *testing.T) {
 		t.Fatalf("unexpected branches: %+v", branches)
 	}
 
-	// Add side-chat turns and test HTTP-143: MergeSideChat.
+	// Add side-chat turns and test MergeSideChat.
 	appendTurn(t, fx, btwFork.Session.ID, "user", "check edge case", false)
 	appendTurn(t, fx, btwFork.Session.ID, "assistant", "edge case verified", false)
 	merged, err := fx.svc.MergeSideChat(ctx, root.ID, btwFork.Session.ID, session.MergeSideChatRequest{
@@ -456,7 +456,7 @@ func TestSessionForkBranchesPromoteAndSideChatMerge(t *testing.T) {
 		t.Fatalf("unexpected merge result: %+v", merged)
 	}
 
-	// HTTP-142: PromoteSession turns a side-chat into a standalone project session.
+	// PromoteSession turns a side-chat into a standalone project session.
 	btw2, err := fx.svc.ForkSession(ctx, root.ID, session.ForkRequest{
 		UpToNodeID: &n1.NodeID, Mode: session.ForkModeBtw,
 	})
@@ -498,7 +498,7 @@ func TestSessionRewindAndRestore(t *testing.T) {
 	}
 	appendTurn(t, fx, sess.ID, "assistant", "step 2 bad edit", true)
 
-	// HTTP-140: Dual-mode non-destructive RewindSession before n3 (discarding n3..n4, keeping n1..n2).
+	// Dual-mode non-destructive RewindSession before n3 (discarding n3..n4, keeping n1..n2).
 	rewound, err := fx.svc.RewindSession(ctx, sess.ID, session.RewindRequest{
 		BeforeNodeID: n3.NodeID,
 		RevertFiles:  true,
@@ -521,7 +521,7 @@ func TestSessionRewindAndRestore(t *testing.T) {
 		t.Fatalf("expected 2 active items (n1+n2) after rewind, got %d", len(activeRecs.Items))
 	}
 
-	// HTTP-141: Atomic RestoreSession using rewind_id + reject double restore.
+	// Atomic RestoreSession using rewind_id + reject double restore.
 	restored, err := fx.svc.RestoreSession(ctx, sess.ID, session.RestoreRequest{
 		RewindID: rewound.RewindID,
 	})
@@ -552,7 +552,7 @@ func TestSessionHandoverModesAndCompact(t *testing.T) {
 	appendTurn(t, fx, sess.ID, "user", "implement feature X", false)
 	appendTurn(t, fx, sess.ID, "assistant", "feature X drafted", false)
 
-	// HTTP-144a: fork_new_session handover with bidirectional notices & worktree transfer.
+	// fork_new_session handover with bidirectional notices & worktree transfer.
 	forkHO, err := fx.svc.HandoverSession(ctx, sess.ID, session.HandoverRequest{
 		TargetBotID:      fx.botB,
 		HarnessPolicy:    session.HandoverForkNewSession,
@@ -584,7 +584,7 @@ func TestSessionHandoverModesAndCompact(t *testing.T) {
 		t.Fatalf("expected handoff.received system notice in forked target session")
 	}
 
-	// HTTP-144b: switch_on_next_turn in-place handover.
+	// switch_on_next_turn in-place handover.
 	inPlaceHO, err := fx.svc.HandoverSession(ctx, sess.ID, session.HandoverRequest{
 		TargetBotID:   fx.botB,
 		HarnessPolicy: session.HandoverSwitchOnNextTurn,
@@ -597,7 +597,7 @@ func TestSessionHandoverModesAndCompact(t *testing.T) {
 		t.Fatalf("unexpected in-place handover: %+v", inPlaceHO)
 	}
 
-	// HTTP-149: CompactSession appends compaction checkpoint node.
+	// CompactSession appends compaction checkpoint node.
 	compacted, err := fx.svc.CompactSession(ctx, sess.ID, session.CompactSessionRequest{
 		Instructions: strPtr("Keep API contracts"),
 	})

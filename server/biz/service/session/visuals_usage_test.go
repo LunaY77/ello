@@ -70,7 +70,7 @@ func TestVisualsHTMLAndImageSecurityDefenses(t *testing.T) {
 		t.Fatalf("write fake png: %v", err)
 	}
 
-	// HTTP-147: Valid HTML read with inlined image data URI & SHA-256 revision.
+	// Valid HTML read with inlined image data URI & SHA-256 revision.
 	vis, err := fx.svc.GetSessionVisual(ctx, sess.ID, "report.html")
 	if err != nil {
 		t.Fatalf("GetSessionVisual: %v", err)
@@ -100,7 +100,7 @@ func TestVisualsHTMLAndImageSecurityDefenses(t *testing.T) {
 		}
 	}
 
-	// HTTP-148: Valid image read.
+	// Valid image read.
 	imgRes, err := fx.svc.GetSessionVisualImage(ctx, sess.ID, "chart.png")
 	if err != nil {
 		t.Fatalf("GetSessionVisualImage: %v", err)
@@ -205,7 +205,7 @@ func TestUsageAggregationAndQuotaLimits(t *testing.T) {
 		t.Fatalf("seed usage runs: %v", err)
 	}
 
-	// HTTP-158: GET /v1/usage across 7d window.
+	// GET /v1/usage across 7d window.
 	report, err := fx.svc.GetUsage(ctx, session.UsageQuery{Window: session.UsageWindow7d})
 	if err != nil {
 		t.Fatalf("GetUsage: %v", err)

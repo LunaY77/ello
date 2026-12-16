@@ -272,7 +272,7 @@ func (m *searchQueryMatcher) findAllIndices(s string) [][]int {
 }
 
 // isSearchWordRune matches Unicode word characters (\w: letters, digits, '_'),
-// matching ripgrep --word-regexp and Python (?<!\w)...(?!\w) semantics even
+// matching ripgrep --word-regexp (?<!\w)...(?!\w) boundary semantics even
 // when a query begins or ends with punctuation such as "--flag" or "foo()".
 func isSearchWordRune(r rune) bool {
 	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)

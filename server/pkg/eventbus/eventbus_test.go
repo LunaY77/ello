@@ -240,10 +240,10 @@ func TestSecretRedactorRecursiveAndSpanAttributes(t *testing.T) {
 	}
 }
 
-// TestSecretRedactorRFC3986StructuredSpansAndDollarReplacement verifies the
-// SEC-004 regression fixes: RFC 3986 (%20 + %2B) dynamic secret encoding,
-// structured span attributes (map[string]string, []any, []map[string]any),
-// and custom replacement strings containing '$'.
+// TestSecretRedactorRFC3986StructuredSpansAndDollarReplacement verifies
+// RFC 3986 (%20 + %2B) dynamic secret encoding, structured span attributes
+// (map[string]string, []any, []map[string]any), and custom replacement strings
+// containing '$'.
 func TestSecretRedactorRFC3986StructuredSpansAndDollarReplacement(t *testing.T) {
 	// 1. Dynamic secret containing both space and '+' in RFC 3986 & QueryEscape forms.
 	reg := NewInMemorySecretRegistry(16, 4, "my secret+val")

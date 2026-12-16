@@ -136,8 +136,7 @@ func doHTTPJSON(t *testing.T, method, url string, body any, headers map[string]s
 }
 
 // TestAll36WorkspaceGitRoutesEndToEnd exercises all 36 public HTTP routes from
-// Issue #180 (HTTP-075, HTTP-105..115, HTTP-120..122, HTTP-168..185,
-// HTTP-187..188, HTTP-191) over a live Hertz standard.NewTransporter server
+// all 36 Workspace & Git routes over a live Hertz standard.NewTransporter server
 // backed by real SQLite WAL (with FK enforcement) and real temporary Git repos.
 func TestAll36WorkspaceGitRoutesEndToEnd(t *testing.T) {
 	root := t.TempDir()
@@ -162,7 +161,7 @@ func TestAll36WorkspaceGitRoutesEndToEnd(t *testing.T) {
 
 	seedBot(t, db, "bot_01E2EBOT0000000000000001", "DevBot", "native", false)
 
-	// 1. HTTP-075: GET /v1/fs/dirs
+	// 1. GET /v1/fs/dirs
 	resp, raw := doHTTPJSON(t, http.MethodGet, base+"/v1/fs/dirs?path="+rootReal, nil, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /v1/fs/dirs = %d %s", resp.StatusCode, string(raw))
@@ -172,7 +171,7 @@ func TestAll36WorkspaceGitRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected DirectoryListing: %s err=%v", string(raw), err)
 	}
 
-	// 2. HTTP-106: POST /v1/projects (with Idempotency-Key replay & conflict)
+	// 2. POST /v1/projects (with Idempotency-Key replay & conflict)
 	idemHdr := map[string]string{"Idempotency-Key": "idem-create-proj-1"}
 	resp, raw = doHTTPJSON(t, http.MethodPost, base+"/v1/projects", map[string]any{"root_path": repoDir}, idemHdr)
 	if resp.StatusCode != http.StatusCreated {
@@ -189,7 +188,7 @@ func TestAll36WorkspaceGitRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("expected 409 IDEMPOTENCY_CONFLICT, got %d", respConflict.StatusCode)
 	}
 
-	// 3-7. HTTP-105, 108, 109, 110, 111: list, get, patch, repos, rescan
+	// 3-7. list, get, patch, repos, rescan
 	resp, raw = doHTTPJSON(t, http.MethodGet, base+"/v1/projects?limit=20", nil, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), proj.Id) {
 		t.Fatalf("GET /v1/projects = %d %s", resp.StatusCode, string(raw))
@@ -222,7 +221,7 @@ func TestAll36WorkspaceGitRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("POST /v1/projects/{pid}/repos/rescan = %d %s", resp.StatusCode, string(raw))
 	}
 
-	// 8-9. HTTP-122 & HTTP-107: init & delete project
+	// 8-9. init & delete project
 	resp, raw = doHTTPJSON(t, http.MethodPost, base+"/v1/projects/init", map[string]any{
 		"parent_dir":       rootReal,
 		"name":             "inited-via-http",
@@ -240,7 +239,7 @@ func TestAll36WorkspaceGitRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("DELETE /v1/projects/{pid} = %d, want 204", resp.StatusCode)
 	}
 
-	// 10-11. HTTP-120 & HTTP-121: clone & poll clone job
+	// 10-11. clone & poll clone job
 	resp, raw = doHTTPJSON(t, http.MethodPost, base+"/v1/projects/clone", map[string]any{
 		"git_url":    bareRemote,
 		"parent_dir": rootReal,
@@ -257,7 +256,7 @@ func TestAll36WorkspaceGitRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("GET /v1/projects/clone/{job_id} = %d %s", resp.StatusCode, string(raw))
 	}
 
-	// 12-15. HTTP-112..115: project worktrees create, list, git list, prune
+	// 12-15. project worktrees create, list, git list, prune
 	resp, raw = doHTTPJSON(t, http.MethodPost, base+"/v1/projects/"+proj.Id+"/worktrees", map[string]any{
 		"branch":       "feat/e2e-wt",
 		"display_name": "E2E WT",
@@ -283,7 +282,7 @@ func TestAll36WorkspaceGitRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("POST /v1/projects/{pid}/worktrees/prune = %d %s", resp.StatusCode, string(raw))
 	}
 
-	// 16-20. HTTP-169, 170, 188, 191, 185: get, patch, sleep, wake, handover
+	// 16-20. get, patch, sleep, wake, handover
 	resp, raw = doHTTPJSON(t, http.MethodGet, base+"/v1/worktrees/"+wid, nil, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /v1/worktrees/{wid} = %d %s", resp.StatusCode, string(raw))
@@ -394,7 +393,7 @@ func TestAll36WorkspaceGitRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("GET /v1/worktrees/{wid}/prs = %d %s", resp.StatusCode, string(raw))
 	}
 
-	// 36. HTTP-168: DELETE /v1/worktrees/{wid} (204)
+	// 36. DELETE /v1/worktrees/{wid} (204)
 	resp, _ = doHTTPJSON(t, http.MethodDelete, base+"/v1/worktrees/"+wid+"?delete_branch=true", nil, nil)
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("DELETE /v1/worktrees/{wid} = %d, want 204", resp.StatusCode)

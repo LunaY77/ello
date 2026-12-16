@@ -138,9 +138,9 @@ export interface BrowserTabProps {
   devServers?: readonly BrowserDevServer[];
   /** 显式覆盖渲染模式（Storybook / 单测使用）；缺省按 `window.elloDesktop` 自动探测。 */
   modeOverride?: BrowserRenderMode;
-  /** 初始控制权归属（BE-Wave 1 `control_owner`）。 */
+  /** 初始控制权归属（`control_owner`）。 */
   initialControlOwner?: BrowserControlOwner;
-  /** 初始控制权乐观锁纪元（BE-Wave 1 `control_epoch`）。 */
+  /** 初始控制权乐观锁纪元（`control_epoch`）。 */
   initialControlEpoch?: number;
   /** Agent 是否正在操作当前页面（为 true 且 `control_owner === 'agent'` 时展示「接管控制」条）。 */
   agentActive?: boolean;

@@ -12,7 +12,7 @@ option go_package = "public/session";
 message SessionEmptyResponse {}
 
 // ============================================================================
-// Session Core Views & CRUD (HTTP-124..128)
+// Session Core Views & CRUD
 // ============================================================================
 
 // ActiveRunSummaryView summarizes a session's currently active run.
@@ -173,7 +173,7 @@ message DeleteSessionRequest {
 }
 
 // ============================================================================
-// Records, Messages, Queue & Run Controls (HTTP-131..147)
+// Records, Messages, Queue & Run Controls
 // ============================================================================
 
 // ListSessionRecordsRequest paginates DAG JSONL v4 session records.
@@ -426,7 +426,7 @@ message RestoreSessionView {
 }
 
 // ============================================================================
-// Fork, Branches, Promote, Side-Chat Merge, Handover & Bot Offers (HTTP-129,130,133,134,136,145)
+// Fork, Branches, Promote, Side-Chat Merge, Handover & Bot Offers
 // ============================================================================
 
 // ForkSessionRequest creates a forked session from a node or head.
@@ -559,7 +559,7 @@ message ResolveBotOfferResponse {
 }
 
 // ============================================================================
-// Session Visuals (HTTP-148..149)
+// Session Visuals
 // ============================================================================
 
 // GetSessionVisualRequest reads a confined HTML visual card for a session.
@@ -584,7 +584,7 @@ message GetSessionVisualImageRequest {
 }
 
 // ============================================================================
-// Global FinOps Usage Report (HTTP-158)
+// Global FinOps Usage Report
 // ============================================================================
 
 // GetUsageRequest filters FinOps usage aggregation by window, bot, and harness.
@@ -688,8 +688,8 @@ message UsageReportResponse {
   repeated UsageLimitItemView limits = 21 [(api.go_tag) = 'json:"limits"'];
 }
 
-// SessionService exposes the 26 Session control-plane routes (HTTP-124..149)
-// plus GET /v1/usage (HTTP-158).
+// SessionService exposes the 26 Session control-plane routes
+// plus GET /v1/usage.
 service SessionService {
   rpc ListSessions(ListSessionsRequest) returns (SessionListResponse) {
     option (api.get) = "/v1/sessions";

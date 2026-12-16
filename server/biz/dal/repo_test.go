@@ -340,7 +340,7 @@ func TestAppSettingRepoOptimisticLockAndOutbox(t *testing.T) {
 	if err != nil || len(events) != 3 {
 		t.Fatalf("expected 3 change_events (created, updated, deleted), got len=%d err=%v", len(events), err)
 	}
-	// Verify Outbox patch aligns with legacy Python settings_repository.py ("value", not "value_json").
+	// Verify Outbox patch uses the canonical "value" field name (not "value_json").
 	var createdPatch map[string]any
 	if events[0].PatchJSON == nil || json.Unmarshal([]byte(*events[0].PatchJSON), &createdPatch) != nil {
 		t.Fatalf("expected valid created patch_json, got %+v", events[0])

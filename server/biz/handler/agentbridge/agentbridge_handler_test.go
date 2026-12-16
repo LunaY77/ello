@@ -143,8 +143,8 @@ func doReq(t *testing.T, method, url, token string, headers map[string]string, b
 }
 
 // TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E exercises all 11
-// internal Agent Bridge routes (INTERNAL-001, INTERNAL-002, INTERNAL-008..013,
-// INTERNAL-018..020) on an isolated Hertz server backed by real :memory: SQLite,
+// internal Agent Bridge routes (ask, bot offer, work items, and memory)
+// on an isolated Hertz server backed by real :memory: SQLite,
 // verifying single-run auth (401), anti-spoofing headers (403), cross-bot item
 // scope isolation (403 WORK_ITEM_SCOPE_FORBIDDEN), fail-closed memory scopes,
 // inline Ask --wait wakeup via public Inbox resolve, and zero silent Bot creation.
@@ -230,7 +230,7 @@ func TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E(t *testing.T) {
 		t.Fatalf("missing run token = %d, want 401 INVALID_RUN_TOKEN (%s)", r.StatusCode, string(b))
 	}
 
-	// 2. INTERNAL-018..020: Memory write / read / search (bot + project + fail-closed personal/missing project).
+	// 2. Memory write / read / search (bot + project + fail-closed personal/missing project).
 	r, b = doReq(t, http.MethodPost, bridgeBase+"/internal/v1/memory/write", "run-tok-a", nil, map[string]any{
 		"topic":   "notes",
 		"content": "Token is sk-super-secret in bot memory.",
@@ -285,7 +285,7 @@ func TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E(t *testing.T) {
 		t.Fatalf("personal scope must fail-closed 400, got %d (%s)", r.StatusCode, string(b))
 	}
 
-	// 3. INTERNAL-002: POST /internal/v1/bots/offer (anti-spoofing 403 + 201 pending offer without creating Bot).
+	// 3. POST /internal/v1/bots/offer (anti-spoofing 403 + 201 pending offer without creating Bot).
 	r, b = doReq(t, http.MethodPost, bridgeBase+"/internal/v1/bots/offer", "run-tok-a", map[string]string{
 		"X-Ello-Bot-Id": botB.ID,
 	}, map[string]any{"name": "qa_bot", "role": "QA"})
@@ -316,7 +316,7 @@ func TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E(t *testing.T) {
 		t.Fatal("CreateBotOffer must never silently create a Bot row")
 	}
 
-	// 4. INTERNAL-001: POST /internal/v1/ask (wait=false and wait=true with inline resolve wakeup).
+	// 4. POST /internal/v1/ask (wait=false and wait=true with inline resolve wakeup).
 	r, b = doReq(t, http.MethodPost, bridgeBase+"/internal/v1/ask", "run-tok-a", nil, map[string]any{
 		"question":    "Deploy now?",
 		"options":     []string{"Yes", "No"},
@@ -387,7 +387,7 @@ func TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E(t *testing.T) {
 		t.Fatalf("expected slot release/reacquire = 1/1, got %d/%d", slots.released.Load(), slots.reacquired.Load())
 	}
 
-	// 5. INTERNAL-008..013: Scoped WorkItems CRUD + Comments + Links + 403 cross-bot isolation.
+	// 5. Scoped WorkItems CRUD + Comments + Links + 403 cross-bot isolation.
 	r, b = doReq(t, http.MethodPost, bridgeBase+"/internal/v1/items", "run-tok-a", nil, map[string]any{
 		"title": "Alpha private work item",
 		"owner": "bridge_alpha",

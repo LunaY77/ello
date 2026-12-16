@@ -52,7 +52,7 @@ export function useConnectionSession(): ConnectionSession | null {
   return boot.kind === 'ready' ? boot.session : null;
 }
 
-/** `useConnectionSession` 的别名，便于渐进迁移。 */
+/** `useConnectionSession` 的简写别名。 */
 export function useShell(): ConnectionSession | null {
   return useConnectionSession();
 }

@@ -24,9 +24,8 @@ type PeerClassifier interface {
 	IsAllowedPeer(ctx context.Context, peerAddr netip.Addr) (allowed bool, reason string)
 }
 
-// DefaultPeerClassifier implements the baseline Loopback/LAN/Tailscale boundary
-// policy aligned with legacy middleware/network_boundary.py. RefusePublic always
-// takes highest precedence over AllowPublic.
+// DefaultPeerClassifier implements the default Loopback/LAN/Tailscale boundary
+// policy. RefusePublic always takes highest precedence over AllowPublic.
 type DefaultPeerClassifier struct {
 	AllowPublic  bool
 	RefusePublic bool

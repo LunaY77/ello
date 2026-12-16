@@ -627,7 +627,7 @@ message PrListResult {
 }
 
 // ============================================================================
-// WorkspaceGitService — 36 Public HTTP Control-Plane Routes (M1-B1a)
+// WorkspaceGitService — 36 Public HTTP Control-Plane Routes
 // ============================================================================
 
 // WorkspaceGitService exposes the 36 public routes covering local directory
