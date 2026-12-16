@@ -1,25 +1,44 @@
-// Command ello-node runs the stateless RFC-3A remote execution node.
-// By architectural rule (enforced by depguard), ello-node MUST NEVER import
-// server/biz/dal, gorm, or SQLite.
+// Command ello-node runs the stateless remote execution node.
+// It operates without any local database, ORM, or SQLite dependency.
 package main
 
 import (
+	"errors"
 	"fmt"
-	"net/netip"
 	"os"
 
 	"github.com/spf13/cobra"
-
-	"github.com/LunaY77/ello/server/pkg/netguard"
-	"github.com/LunaY77/ello/server/pkg/proc"
 )
 
 // Version is injected at release build time via ldflags.
-var Version = "0.1.0-m0"
+var Version = "0.1.0"
+
+type exitError struct {
+	code int
+	err  error
+}
+
+func (e *exitError) Error() string {
+	if e.err == nil {
+		return ""
+	}
+	return e.err.Error()
+}
+
+func (e *exitError) Unwrap() error {
+	return e.err
+}
 
 func main() {
 	root := newRootCmd()
 	if err := root.Execute(); err != nil {
+		var ee *exitError
+		if errors.As(err, &ee) {
+			if ee.Error() != "" {
+				fmt.Fprintf(os.Stderr, "ello-node error: %s\n", ee.Error())
+			}
+			os.Exit(ee.code)
+		}
 		fmt.Fprintf(os.Stderr, "ello-node error: %v\n", err)
 		os.Exit(1)
 	}
@@ -27,31 +46,28 @@ func main() {
 
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:   "ello-node",
-		Short: "Stateless Ello RFC-3A remote execution node (zero SQLite)",
+		Use:           "ello-node",
+		Short:         "Stateless Ello remote execution node",
+		SilenceUsage:  true,
+		SilenceErrors: true,
 	}
-	root.AddCommand(&cobra.Command{
+	root.AddCommand(
+		newJoinCmd(),
+		newStartCmd(),
+		newStatusCmd(),
+		newDoctorCmd(),
+		newVersionCmd(),
+		newProbeCmd(),
+	)
+	return root
+}
+
+func newVersionCmd() *cobra.Command {
+	return &cobra.Command{
 		Use:   "version",
 		Short: "Print ello-node build version",
-		Run: func(_ *cobra.Command, _ []string) {
-			fmt.Printf("ello-node %s\n", Version)
+		Run: func(cmd *cobra.Command, _ []string) {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "ello-node %s\n", Version)
 		},
-	})
-	root.AddCommand(&cobra.Command{
-		Use:   "probe",
-		Short: "Verify local process-tree guard and network boundary primitives",
-		RunE: func(_ *cobra.Command, _ []string) error {
-			guard, err := proc.NewTreeGuard()
-			if err != nil {
-				return err
-			}
-			defer func() {
-				_ = guard.Close()
-			}()
-			loopback := netguard.IsLoopback(netip.MustParseAddr("127.0.0.1"))
-			fmt.Printf("ello-node probe ok (loopback=%v)\n", loopback)
-			return nil
-		},
-	})
-	return root
+	}
 }
