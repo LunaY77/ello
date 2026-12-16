@@ -1,0 +1,278 @@
+package orchestrate
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+func TestMailboxSendDedupeHopScopeAndInbox(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+	pub := &recordingEventPublisher{}
+	sched := newStubScheduler()
+
+	alice := seedBotAndSession(t, db, "alice", "native", nil, nil)
+	bob := seedBotAndSession(t, db, "bob", "native", nil, nil)
+	eve := seedBotAndSession(t, db, "eve", "native", nil, nil)
+
+	mailSvc, err := NewMailboxService(db, WithMailboxScheduler(sched), WithMailboxEvents(pub), WithMailboxTimeouts(30*time.Second, 32, 2))
+	if err != nil {
+		t.Fatalf("NewMailboxService: %v", err)
+	}
+	defer mailSvc.Close()
+
+	// 1. Silent status message never wakes recipient scheduler.
+	stRes, err := mailSvc.Send(ctx, MailSendInput{
+		FromSessionID: alice.SessionID,
+		FromBotID:     alice.BotID,
+		To:            bob.SessionID,
+		Kind:          BotMessageKindStatus,
+		Body:          "progress 50%",
+		WakeTarget:    true,
+	})
+	if err != nil {
+		t.Fatalf("Send status: %v", err)
+	}
+	if stRes.DeliveryDisposition == nil || *stRes.DeliveryDisposition != "silent_persisted" {
+		t.Fatalf("expected silent_persisted, got %v", stRes.DeliveryDisposition)
+	}
+	if countOutboxEvents(t, db, "bot_message", stRes.Message.ID) == 0 || !pub.hasEvent("bot.message_created", stRes.Message.ID) {
+		t.Fatalf("expected Outbox and bot.message_created for %s", stRes.Message.ID)
+	}
+
+	// 2. Same-turn SHA-256 deduplication returns existing message.
+	runID := "run_same_turn_1"
+	first, err := mailSvc.Send(ctx, MailSendInput{
+		FromSessionID: alice.SessionID,
+		FromBotID:     alice.BotID,
+		To:            bob.SessionID,
+		SwarmID:       &stRes.Message.SwarmID,
+		Kind:          BotMessageKindHandoff,
+		Body:          "please review PR",
+		CallerRunID:   &runID,
+		WakeTarget:    false,
+	})
+	if err != nil {
+		t.Fatalf("Send handoff 1: %v", err)
+	}
+	second, err := mailSvc.Send(ctx, MailSendInput{
+		FromSessionID: alice.SessionID,
+		FromBotID:     alice.BotID,
+		To:            bob.SessionID,
+		SwarmID:       &stRes.Message.SwarmID,
+		Kind:          BotMessageKindHandoff,
+		Body:          "please review PR",
+		CallerRunID:   &runID,
+		WakeTarget:    false,
+	})
+	if err != nil {
+		t.Fatalf("Send handoff 2: %v", err)
+	}
+	if second.Message.ID != first.Message.ID || second.DeliveryDisposition == nil || *second.DeliveryDisposition != "deduplicated" {
+		t.Fatalf("expected deduplicated %s, got id=%s disp=%v", first.Message.ID, second.Message.ID, second.DeliveryDisposition)
+	}
+
+	// 3. Unauthorized bot cannot reply to Bob's message -> 403 SWARM_SCOPE_FORBIDDEN.
+	if _, err := mailSvc.Reply(ctx, MailReplyInput{
+		ReplyToMsgID:    first.Message.ID,
+		FromSessionID:   eve.SessionID,
+		FromBotID:       eve.BotID,
+		Body:            "forged reply",
+		ExpectedSwarmID: &stRes.Message.SwarmID,
+	}); !errors.Is(err, errno.SwarmScopeForbidden) {
+		t.Fatalf("expected 403 SWARM_SCOPE_FORBIDDEN on forged reply, got %v", err)
+	}
+
+	// 4. Bob reads Inbox with mark_consumed=true -> emits bot.message_consumed.
+	msgs, err := mailSvc.Inbox(ctx, MailInboxInput{
+		SessionID:    bob.SessionID,
+		BotID:        bob.BotID,
+		SwarmID:      &stRes.Message.SwarmID,
+		MarkConsumed: true,
+	})
+	if err != nil || len(msgs) != 2 {
+		t.Fatalf("expected 2 inbox messages, got len=%d err=%v", len(msgs), err)
+	}
+	if !pub.hasEvent("bot.message_consumed", first.Message.ID) {
+		t.Fatalf("expected bot.message_consumed for %s", first.Message.ID)
+	}
+
+	// 5. ListMessages paginates swarm history.
+	page, err := mailSvc.ListMessages(ctx, ListSwarmMessagesInput{
+		SwarmID: stRes.Message.SwarmID,
+		Limit:   1,
+	})
+	if err != nil || len(page.Items) != 1 || !page.HasMore || page.NextCursor == nil {
+		t.Fatalf("expected paginated list with has_more=true, got %+v err=%v", page, err)
+	}
+}
+
+func TestMailboxAskTimeoutSynctest(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	alice := seedBotAndSession(t, db, "alice-to", "native", nil, nil)
+	bob := seedBotAndSession(t, db, "bob-to", "native", nil, nil)
+
+	synctest.Test(t, func(t *testing.T) {
+		mailSvc, err := NewMailboxService(db, WithMailboxTimeouts(30*time.Second, 32, 6))
+		if err != nil {
+			t.Fatalf("NewMailboxService: %v", err)
+		}
+		defer mailSvc.Close()
+
+		// Virtual 25-second timeout completes instantaneously inside synctest bubble.
+		res, err := mailSvc.Ask(context.Background(), MailAskInput{
+			FromSessionID: alice.SessionID,
+			FromBotID:     alice.BotID,
+			To:            bob.SessionID,
+			Question:      "What is the deploy status?",
+			Wait:          true,
+			Timeout:       25 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("Ask timeout: %v", err)
+		}
+		if res.Status != MailAskTimeout || res.WakeMode != MailWakeColdFallback {
+			t.Fatalf("expected timeout/cold_fallback, got status=%s wake=%s", res.Status, res.WakeMode)
+		}
+		if mailSvc.PendingWaiterCount() != 0 {
+			t.Fatalf("expected 0 pending waiters after timeout, got %d", mailSvc.PendingWaiterCount())
+		}
+	})
+}
+
+func TestMailboxAskConcurrentReplySynctest(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	pub := &recordingEventPublisher{}
+	alice := seedBotAndSession(t, db, "alice-hot", "native", nil, nil)
+	bob := seedBotAndSession(t, db, "bob-hot", "native", nil, nil)
+
+	synctest.Test(t, func(t *testing.T) {
+		sched := newStubScheduler()
+		mailSvc, err := NewMailboxService(db, WithMailboxScheduler(sched), WithMailboxEvents(pub))
+		if err != nil {
+			t.Fatalf("NewMailboxService: %v", err)
+		}
+		defer mailSvc.Close()
+
+		type askOut struct {
+			res *MailAskResult
+			err error
+		}
+		doneCh := make(chan askOut, 1)
+		go func() {
+			r, aErr := mailSvc.Ask(context.Background(), MailAskInput{
+				FromSessionID: alice.SessionID,
+				FromBotID:     alice.BotID,
+				To:            bob.SessionID,
+				Question:      "Ready to ship?",
+				Wait:          true,
+				Timeout:       60 * time.Second,
+			})
+			doneCh <- askOut{res: r, err: aErr}
+		}()
+
+		// Wait until the Ask goroutine is durably blocked on the waiter channel.
+		synctest.Wait()
+		if mailSvc.PendingWaiterCount() != 1 {
+			t.Fatalf("expected 1 active waiter, got %d", mailSvc.PendingWaiterCount())
+		}
+
+		// Bob reads pending question from inbox and replies immediately.
+		inbox, err := mailSvc.Inbox(context.Background(), MailInboxInput{
+			SessionID:    bob.SessionID,
+			BotID:        bob.BotID,
+			MarkConsumed: false,
+		})
+		if err != nil || len(inbox) != 1 {
+			t.Fatalf("expected 1 question in Bob inbox, got len=%d err=%v", len(inbox), err)
+		}
+
+		replyRes, err := mailSvc.Reply(context.Background(), MailReplyInput{
+			ReplyToMsgID:  inbox[0].ID,
+			FromSessionID: bob.SessionID,
+			FromBotID:     bob.BotID,
+			Body:          "All green, ready to ship.",
+		})
+		if err != nil {
+			t.Fatalf("Reply: %v", err)
+		}
+		if replyRes.DeliveryDisposition == nil || *replyRes.DeliveryDisposition != "hot_woken" {
+			t.Fatalf("expected hot_woken disposition, got %v", replyRes.DeliveryDisposition)
+		}
+
+		out := <-doneCh
+		if out.err != nil {
+			t.Fatalf("Ask returned error: %v", out.err)
+		}
+		if out.res.Status != MailAskReplied || out.res.WakeMode != MailWakeHot || out.res.Reply == nil {
+			t.Fatalf("expected replied/hot with reply, got %+v", out.res)
+		}
+		if out.res.Reply.ID != replyRes.Message.ID {
+			t.Fatalf("reply ID mismatch: got %s want %s", out.res.Reply.ID, replyRes.Message.ID)
+		}
+		if mailSvc.PendingWaiterCount() != 0 {
+			t.Fatalf("expected 0 pending waiters after hot wake, got %d", mailSvc.PendingWaiterCount())
+		}
+	})
+}
+
+func TestMailboxAskCancelAndMutualDeadlockSynctest(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	alice := seedBotAndSession(t, db, "alice-cyc", "native", nil, nil)
+	bob := seedBotAndSession(t, db, "bob-cyc", "native", nil, nil)
+
+	synctest.Test(t, func(t *testing.T) {
+		mailSvc, err := NewMailboxService(db)
+		if err != nil {
+			t.Fatalf("NewMailboxService: %v", err)
+		}
+		defer mailSvc.Close()
+
+		ctxA, cancelA := context.WithCancel(context.Background())
+		resACh := make(chan *MailAskResult, 1)
+		go func() {
+			r, _ := mailSvc.Ask(ctxA, MailAskInput{
+				FromSessionID: alice.SessionID,
+				FromBotID:     alice.BotID,
+				To:            bob.SessionID,
+				Question:      "Alice asks Bob",
+				Wait:          true,
+				Timeout:       60 * time.Second,
+			})
+			resACh <- r
+		}()
+		synctest.Wait()
+
+		// Mutual A->B->A wait breaks deadlock immediately via cold_fallback.
+		resB, err := mailSvc.Ask(context.Background(), MailAskInput{
+			FromSessionID: bob.SessionID,
+			FromBotID:     bob.BotID,
+			To:            alice.SessionID,
+			Question:      "Bob asks Alice back",
+			Wait:          true,
+			Timeout:       60 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("mutual Ask B->A: %v", err)
+		}
+		if resB.Status != MailAskPending || resB.WakeMode != MailWakeColdFallback {
+			t.Fatalf("expected deadlock broken via pending/cold_fallback, got %s/%s", resB.Status, resB.WakeMode)
+		}
+
+		// Cancelling ctxA unblocks Alice cleanly with zero goroutine leaks.
+		cancelA()
+		resA := <-resACh
+		if resA == nil || resA.Status != MailAskCancelled {
+			t.Fatalf("expected cancelled for Alice, got %+v", resA)
+		}
+	})
+}

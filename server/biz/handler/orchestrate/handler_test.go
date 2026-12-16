@@ -1,0 +1,420 @@
+package orchestrate
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"testing"
+
+	"github.com/cloudwego/hertz/pkg/app"
+	"github.com/cloudwego/hertz/pkg/common/config"
+	"github.com/cloudwego/hertz/pkg/common/ut"
+	"github.com/cloudwego/hertz/pkg/route"
+
+	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/pack"
+	svc "github.com/LunaY77/ello/server/biz/service/orchestrate"
+	"github.com/LunaY77/ello/server/pkg/constants"
+	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+type stubTokenVerifier struct {
+	tokens map[string]*mw.Principal
+}
+
+func (v stubTokenVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*mw.Principal, error) {
+	if p, ok := v.tokens[rawToken]; ok {
+		cp := *p
+		return &cp, nil
+	}
+	return nil, errno.Unauthorized
+}
+
+func (v stubTokenVerifier) VerifyStreamTicket(ctx context.Context, ticket, addr string) (*mw.Principal, error) {
+	return v.VerifyBearerToken(ctx, ticket, addr)
+}
+
+type blockingExecutor struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (e *blockingExecutor) Execute(ctx context.Context, _ svc.WorkflowExecutionRequest) (svc.WorkflowExecutionOutcome, error) {
+	if e.started != nil {
+		select {
+		case e.started <- struct{}{}:
+		default:
+		}
+	}
+	if e.release != nil {
+		select {
+		case <-e.release:
+		case <-ctx.Done():
+			return svc.WorkflowExecutionOutcome{Status: "failed"}, ctx.Err()
+		}
+	}
+	return svc.WorkflowExecutionOutcome{Status: "completed", Summary: "done"}, nil
+}
+
+type e2eEnv struct {
+	engine   *route.Engine
+	db       *dal.DBPair
+	wfEngine *svc.WorkflowEngine
+	mailSvc  *svc.MailboxService
+	exec     *blockingExecutor
+	lead     actorFixture
+	dev      actorFixture
+	reviewer actorFixture
+	projID   string
+	wtID     string
+	scopes   map[string]*svc.CallerScope
+}
+
+type actorFixture struct {
+	botID  string
+	sessID string
+}
+
+func newE2EEnv(t *testing.T) *e2eEnv {
+	t.Helper()
+	ctx := context.Background()
+	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	rootDir := t.TempDir()
+	projID, wtID := seedWorkspace(t, db, rootDir)
+	lead := seedActor(t, db, "lead", &projID, &wtID)
+	dev := seedActor(t, db, "dev", &projID, &wtID)
+	rev := seedActor(t, db, "reviewer", &projID, &wtID)
+
+	exec := &blockingExecutor{}
+	swarmSvc, err := svc.NewSwarmService(db)
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+	mailSvc, err := svc.NewMailboxService(db)
+	if err != nil {
+		t.Fatalf("NewMailboxService: %v", err)
+	}
+	t.Cleanup(mailSvc.Close)
+	wfEng, err := svc.NewWorkflowEngine(db, svc.WithWorkflowExecutor(exec), svc.WithWorkflowWorkspaceRoot(rootDir))
+	if err != nil {
+		t.Fatalf("NewWorkflowEngine: %v", err)
+	}
+	t.Cleanup(wfEng.Close)
+
+	verifier := stubTokenVerifier{
+		tokens: map[string]*mw.Principal{
+			"admin-tok": {DeviceID: "dev_admin", Role: mw.RoleLocalAdmin, Scopes: []string{"*"}},
+			"ui-tok":    {DeviceID: "dev_ui", Role: mw.RoleUIClient, Scopes: []string{"*"}},
+			"node-tok":  {DeviceID: "dev_node", Role: mw.RoleExecutionNode, Scopes: []string{"*"}},
+		},
+	}
+
+	env := &e2eEnv{
+		db:       db,
+		wfEngine: wfEng,
+		mailSvc:  mailSvc,
+		exec:     exec,
+		lead:     lead,
+		dev:      dev,
+		reviewer: rev,
+		projID:   projID,
+		wtID:     wtID,
+		scopes: map[string]*svc.CallerScope{
+			"lead-run": {RunID: "run_lead", SessionID: lead.sessID, BotID: lead.botID},
+			"dev-run":  {RunID: "run_dev", SessionID: dev.sessID, BotID: dev.botID},
+			"rev-run":  {RunID: "run_rev", SessionID: rev.sessID, BotID: rev.botID},
+		},
+	}
+
+	opt := config.NewOptions(nil)
+	opt.CustomBinder = pack.NewStrictBinder()
+	engine := route.NewEngine(opt)
+
+	h := NewHandler(Config{
+		Swarm:    swarmSvc,
+		Mailbox:  mailSvc,
+		Workflow: wfEng,
+		Verifier: verifier,
+	})
+	h.RegisterRoutes(engine)
+	h.RegisterInternalRoutes(engine, func(reqCtx context.Context, c *app.RequestContext) {
+		if sc, ok := env.scopes[string(c.GetHeader("X-Test-Run-Token"))]; ok {
+			c.Set(callerScopeReqKey, sc)
+		}
+		c.Next(reqCtx)
+	})
+	env.engine = engine
+	return env
+}
+
+func seedWorkspace(t *testing.T, db *dal.DBPair, root string) (string, string) {
+	t.Helper()
+	ctx := context.Background()
+	projID, _ := constants.NewPrefixedID(constants.PrefixProject)
+	wtID, _ := constants.NewPrefixedID(constants.PrefixWorktree)
+	now := db.NowISO()
+	if err := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.Project.WithContext(ctx).Create(&model.Project{
+			ID: projID, Name: "E2E", RootPath: root, IsGitRepo: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		return nil, tx.Worktree.WithContext(ctx).Create(&model.Worktree{
+			ID: wtID, ProjectID: projID, Path: root, Branch: "main", IsPrimary: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+		})
+	}); err != nil {
+		t.Fatalf("seedWorkspace: %v", err)
+	}
+	return projID, wtID
+}
+
+func seedActor(t *testing.T, db *dal.DBPair, name string, projID, wtID *string) actorFixture {
+	t.Helper()
+	ctx := context.Background()
+	botID, _ := constants.NewPrefixedID(constants.PrefixBot)
+	sessID, _ := constants.NewPrefixedID(constants.PrefixSession)
+	now := db.NowISO()
+	if err := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
+			ID: botID, Name: name, NameKey: name, DefaultHarnessID: "native", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		return nil, tx.Session.WithContext(ctx).Create(&model.Session{
+			ID: sessID, SessionKind: "home", BotID: botID, ProjectID: projID, WorktreeID: wtID, HarnessID: "native", Title: name, Revision: 1, CreatedAt: now, UpdatedAt: now,
+		})
+	}); err != nil {
+		t.Fatalf("seedActor(%s): %v", name, err)
+	}
+	return actorFixture{botID: botID, sessID: sessID}
+}
+
+func doJSON(engine *route.Engine, method, path, body string, headers ...ut.Header) *ut.ResponseRecorder {
+	var b *ut.Body
+	if body != "" {
+		raw := []byte(body)
+		b = &ut.Body{Body: bytes.NewReader(raw), Len: len(raw)}
+		headers = append(headers, ut.Header{Key: "Content-Type", Value: "application/json"})
+	}
+	return ut.PerformRequest(engine, method, path, b, headers...)
+}
+
+func authHeader(tok string) ut.Header {
+	return ut.Header{Key: "Authorization", Value: "Bearer " + tok}
+}
+
+func TestPublicWorkflowRoutesRBACStrictJSONNullClearAndOverlap(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+
+	// 1. Auth 401 and RBAC 403 (execution_node rejected, ui_client allowed).
+	if rec := doJSON(env.engine, http.MethodGet, "/v1/workflows", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /v1/workflows = %d, want 401", rec.Code)
+	}
+	if rec := doJSON(env.engine, http.MethodGet, "/v1/workflows", "", authHeader("node-tok")); rec.Code != http.StatusForbidden {
+		t.Fatalf("execution_node GET /v1/workflows = %d, want 403", rec.Code)
+	}
+	if rec := doJSON(env.engine, http.MethodGet, "/v1/workflows", "", authHeader("ui-tok")); rec.Code != http.StatusOK {
+		t.Fatalf("ui_client GET /v1/workflows = %d, want 200", rec.Code)
+	}
+
+	// 2. Strict JSON validation: case-variant key & null on non-nullable field -> 422.
+	caseVarBody := `{"Name":"BadCase","bot_id":"` + env.lead.botID + `","trigger_kind":"manual","prompt":"hi"}`
+	if rec := doJSON(env.engine, http.MethodPost, "/v1/workflows", caseVarBody, authHeader("admin-tok")); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("case-variant key POST /v1/workflows = %d, want 422: %s", rec.Code, rec.Body.String())
+	}
+	nullNameBody := `{"name":null,"bot_id":"` + env.lead.botID + `","trigger_kind":"manual","prompt":"hi"}`
+	if rec := doJSON(env.engine, http.MethodPost, "/v1/workflows", nullNameBody, authHeader("admin-tok")); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("null non-nullable POST /v1/workflows = %d, want 422: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Create workflow (201) -> Get (200) -> Patch SQL NULL clear (200).
+	createBody := `{"name":"CI Patrol","bot_id":"` + env.lead.botID + `","project_id":"` + env.projID + `","worktree_id":"` + env.wtID + `","trigger_kind":"event","schedule_expr":"github.pr_*","precheck_cmd":"git status","overlap_policy":"skip","prompt":"Check PR"}`
+	rec := doJSON(env.engine, http.MethodPost, "/v1/workflows", createBody, authHeader("admin-tok"))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /v1/workflows = %d, want 201: %s", rec.Code, rec.Body.String())
+	}
+	var created svc.WorkflowView
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal created: %v", err)
+	}
+
+	// Static prefix POST /v1/workflows/events/:event_name must route ahead of /:wf_id.
+	evRec := doJSON(env.engine, http.MethodPost, "/v1/workflows/events/github.pr_opened", `{"payload":{"pr":203}}`, authHeader("admin-tok"))
+	if evRec.Code != http.StatusAccepted {
+		t.Fatalf("POST /v1/workflows/events/github.pr_opened = %d, want 202: %s", evRec.Code, evRec.Body.String())
+	}
+	_ = env.wfEngine.WaitIdle(context.Background())
+
+	// GET /v1/workflows/:wf_id
+	getRec := doJSON(env.engine, http.MethodGet, "/v1/workflows/"+created.ID, "", authHeader("admin-tok"))
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/workflows/:wf_id = %d, want 200", getRec.Code)
+	}
+
+	// PATCH /v1/workflows/:wf_id clearing nullable fields to SQL NULL.
+	patchBody := `{"expected_revision":1,"trigger_kind":"manual","project_id":null,"worktree_id":null,"schedule_expr":null,"precheck_cmd":null}`
+	patchRec := doJSON(env.engine, http.MethodPatch, "/v1/workflows/"+created.ID, patchBody, authHeader("admin-tok"))
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("PATCH /v1/workflows/:wf_id = %d, want 200: %s", patchRec.Code, patchRec.Body.String())
+	}
+	var patched svc.WorkflowView
+	if err := json.Unmarshal(patchRec.Body.Bytes(), &patched); err != nil {
+		t.Fatalf("unmarshal patched: %v", err)
+	}
+	if patched.ProjectID != nil || patched.WorktreeID != nil || patched.ScheduleExpr != nil || patched.PrecheckCmd != nil {
+		t.Fatalf("expected nullable fields cleared via PATCH null, got %+v", patched)
+	}
+
+	// 4. POST /v1/workflows/:wf_id/run -> 202 Accepted, second overlapping run -> 409 WORKFLOW_OVERLAP_SKIPPED.
+	env.exec.started = make(chan struct{}, 2)
+	env.exec.release = make(chan struct{})
+	run1 := doJSON(env.engine, http.MethodPost, "/v1/workflows/"+created.ID+"/run", `{}`, authHeader("admin-tok"))
+	if run1.Code != http.StatusAccepted {
+		t.Fatalf("POST /v1/workflows/:wf_id/run #1 = %d, want 202: %s", run1.Code, run1.Body.String())
+	}
+	<-env.exec.started
+	run2 := doJSON(env.engine, http.MethodPost, "/v1/workflows/"+created.ID+"/run", `{}`, authHeader("admin-tok"))
+	if run2.Code != http.StatusConflict {
+		t.Fatalf("POST /v1/workflows/:wf_id/run overlap = %d, want 409: %s", run2.Code, run2.Body.String())
+	}
+	close(env.exec.release)
+	_ = env.wfEngine.WaitIdle(context.Background())
+
+	// 5. GET /v1/workflows/:wf_id/runs pagination + 400 WORKFLOW_INVALID_CURSOR.
+	runsRec := doJSON(env.engine, http.MethodGet, "/v1/workflows/"+created.ID+"/runs?limit=1", "", authHeader("admin-tok"))
+	if runsRec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/workflows/:wf_id/runs = %d, want 200", runsRec.Code)
+	}
+	badCur := doJSON(env.engine, http.MethodGet, "/v1/workflows/"+created.ID+"/runs?cursor=bad!!", "", authHeader("admin-tok"))
+	if badCur.Code != http.StatusBadRequest {
+		t.Fatalf("GET /v1/workflows/:wf_id/runs invalid cursor = %d, want 400", badCur.Code)
+	}
+
+	// 6. DELETE /v1/workflows/:wf_id -> 204 No Content.
+	delRec := doJSON(env.engine, http.MethodDelete, "/v1/workflows/"+created.ID, "", authHeader("admin-tok"))
+	if delRec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE /v1/workflows/:wf_id = %d, want 204", delRec.Code)
+	}
+}
+
+func TestInternalSwarmMailAndPublicSwarmReadRoutes(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+
+	// 1. Missing internal scope -> 401; spoofed X-Ello-Bot-Id -> 403 SWARM_SCOPE_FORBIDDEN.
+	if rec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/status", `{}`); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("missing scope status = %d, want 401", rec.Code)
+	}
+	spoofRec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/status", `{}`,
+		ut.Header{Key: "X-Test-Run-Token", Value: "lead-run"},
+		ut.Header{Key: "X-Ello-Bot-Id", Value: "bot_spoofed"},
+	)
+	if spoofRec.Code != http.StatusForbidden {
+		t.Fatalf("spoofed X-Ello-Bot-Id = %d, want 403", spoofRec.Code)
+	}
+
+	leadHdr := ut.Header{Key: "X-Test-Run-Token", Value: "lead-run"}
+
+	// 2. POST /internal/v1/swarm/spawn (case-variant rejected 422, valid succeeds 200).
+	if rec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/spawn", `{"To":"dev","title":"X"}`, leadHdr); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("case-variant spawn = %d, want 422", rec.Code)
+	}
+	spawnRec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/spawn",
+		`{"to":"dev","title":"Build feature","dispatch_run":false}`, leadHdr)
+	if spawnRec.Code != http.StatusOK {
+		t.Fatalf("POST /internal/v1/swarm/spawn = %d, want 200: %s", spawnRec.Code, spawnRec.Body.String())
+	}
+	var spResp InternalSwarmSpawnResponse
+	if err := json.Unmarshal(spawnRec.Body.Bytes(), &spResp); err != nil || spResp.Task == nil || spResp.Dispatch == nil {
+		t.Fatalf("unmarshal spawn resp: %v (%s)", err, spawnRec.Body.String())
+	}
+	swarmID := spResp.SwarmID
+	firstDispID := spResp.Dispatch.ID
+
+	// 3. POST /internal/v1/swarm/status -> 200.
+	if rec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/status", `{"swarm_id":"`+swarmID+`"}`, leadHdr); rec.Code != http.StatusOK {
+		t.Fatalf("POST /internal/v1/swarm/status = %d, want 200", rec.Code)
+	}
+
+	// 4. POST /internal/v1/swarm/reassign -> 200 (invalidates firstDispID).
+	reassRec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/reassign",
+		`{"task_id":"`+spResp.Task.ID+`","to":"dev","reason":"retry","dispatch_run":false}`, leadHdr)
+	if reassRec.Code != http.StatusOK {
+		t.Fatalf("POST /internal/v1/swarm/reassign = %d, want 200: %s", reassRec.Code, reassRec.Body.String())
+	}
+	var reassResp InternalSwarmReassignResponse
+	if err := json.Unmarshal(reassRec.Body.Bytes(), &reassResp); err != nil {
+		t.Fatalf("unmarshal reassign: %v", err)
+	}
+
+	// 5. POST /internal/v1/swarm/complete with stale dispatch -> 409 STALE_DISPATCH.
+	staleRec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/complete",
+		`{"task_id":"`+spResp.Task.ID+`","dispatch_id":"`+firstDispID+`","status":"completed"}`, leadHdr)
+	if staleRec.Code != http.StatusConflict {
+		t.Fatalf("stale POST /internal/v1/swarm/complete = %d, want 409: %s", staleRec.Code, staleRec.Body.String())
+	}
+
+	// Active dispatch submit -> 200 verified_completed (no policy configured).
+	subBody := `{"task_id":"` + spResp.Task.ID + `","dispatch_id":"` + reassResp.Dispatch.ID + `","handoff_payload":{"schema_version":"1.0","task_id":"` + spResp.Task.ID + `","dispatch_id":"` + reassResp.Dispatch.ID + `","summary":"Done","changed_files":[],"unresolved_risks":[]}}`
+	subRec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/submit", subBody, leadHdr)
+	if subRec.Code != http.StatusOK {
+		t.Fatalf("POST /internal/v1/swarm/submit = %d, want 200: %s", subRec.Code, subRec.Body.String())
+	}
+
+	// Spawn a second task to exercise /complete (active) and /review (validation path).
+	sp2Rec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/spawn",
+		`{"swarm_id":"`+swarmID+`","to":"dev","title":"Second task","dispatch_run":false}`, leadHdr)
+	var sp2 InternalSwarmSpawnResponse
+	_ = json.Unmarshal(sp2Rec.Body.Bytes(), &sp2)
+	if rec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/complete",
+		`{"task_id":"`+sp2.Task.ID+`","dispatch_id":"`+sp2.Dispatch.ID+`","status":"completed","summary":"ok"}`, leadHdr); rec.Code != http.StatusOK {
+		t.Fatalf("active POST /internal/v1/swarm/complete = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	// /review on completed task cleanly returns 409 SWARM_INVALID_STATE (verifies route wiring).
+	if rec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/review",
+		`{"task_id":"`+sp2.Task.ID+`","receipt_id":"vrcp_none","verdict":"approved"}`,
+		ut.Header{Key: "X-Test-Run-Token", Value: "rev-run"}); rec.Code != http.StatusConflict {
+		t.Fatalf("POST /internal/v1/swarm/review on completed task = %d, want 409: %s", rec.Code, rec.Body.String())
+	}
+
+	// 6. All 4 internal Mail routes: send, ask, inbox, reply.
+	if rec := doJSON(env.engine, http.MethodPost, "/internal/v1/mail/send",
+		`{"to":"`+env.dev.sessID+`","swarm_id":"`+swarmID+`","kind":"status","body":"hello","wake_target":false}`, leadHdr); rec.Code != http.StatusOK {
+		t.Fatalf("POST /internal/v1/mail/send = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	askRec := doJSON(env.engine, http.MethodPost, "/internal/v1/mail/ask",
+		`{"to":"`+env.dev.sessID+`","swarm_id":"`+swarmID+`","question":"ETA?","wait":false}`, leadHdr)
+	if askRec.Code != http.StatusOK {
+		t.Fatalf("POST /internal/v1/mail/ask = %d, want 200: %s", askRec.Code, askRec.Body.String())
+	}
+	var askResp InternalMailAskResponse
+	_ = json.Unmarshal(askRec.Body.Bytes(), &askResp)
+
+	devHdr := ut.Header{Key: "X-Test-Run-Token", Value: "dev-run"}
+	if rec := doJSON(env.engine, http.MethodPost, "/internal/v1/mail/inbox",
+		`{"swarm_id":"`+swarmID+`","mark_consumed":false}`, devHdr); rec.Code != http.StatusOK {
+		t.Fatalf("POST /internal/v1/mail/inbox = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if rec := doJSON(env.engine, http.MethodPost, "/internal/v1/mail/reply",
+		`{"reply_to_msg_id":"`+askResp.Message.ID+`","body":"5 minutes"}`, devHdr); rec.Code != http.StatusOK {
+		t.Fatalf("POST /internal/v1/mail/reply = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+
+	// 7. Public read routes: GET /v1/swarms/:swarm_id/{tasks,messages}.
+	if rec := doJSON(env.engine, http.MethodGet, "/v1/swarms/"+swarmID+"/tasks", "", authHeader("ui-tok")); rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/swarms/:swarm_id/tasks = %d, want 200", rec.Code)
+	}
+	if rec := doJSON(env.engine, http.MethodGet, "/v1/swarms/"+swarmID+"/messages", "", authHeader("ui-tok")); rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/swarms/:swarm_id/messages = %d, want 200", rec.Code)
+	}
+}
