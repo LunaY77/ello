@@ -17,7 +17,11 @@ import (
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	"github.com/LunaY77/ello/server/biz/mw"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
+	autosvc "github.com/LunaY77/ello/server/biz/service/automation"
+	connsvc "github.com/LunaY77/ello/server/biz/service/connector"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
+	hbsvc "github.com/LunaY77/ello/server/biz/service/hostbridge"
+	orchsvc "github.com/LunaY77/ello/server/biz/service/orchestrate"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
 	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
@@ -52,6 +56,14 @@ type App struct {
 	Harnesses        *harnesssvc.Registry
 	Skills           *harnesssvc.SkillService
 	Observability    *harnesssvc.ObservabilityService
+	HostBridge       *hbsvc.Bridge
+	Swarm            *orchsvc.SwarmService
+	Mailbox          *orchsvc.MailboxService
+	Workflows        *orchsvc.WorkflowEngine
+	Browser          *autosvc.BrowserService
+	Computer         *autosvc.ComputerService
+	Connectors       *connsvc.Manager
+	GitHub           *connsvc.GitHubService
 	RecoveryReport   sessionsvc.StartupRecoveryReport
 	Drain            *DrainState
 
@@ -67,11 +79,13 @@ type App struct {
 }
 
 type multiRevocationNotifier struct {
-	hub   *realtime.Hub
-	ptyWS *realtime.PTYWSGateway
+	hub        *realtime.Hub
+	ptyWS      *realtime.PTYWSGateway
+	hostBridge *hbsvc.Bridge
 }
 
-// KickDevice closes all active WS connections for deviceID across Hub and PTY WS.
+// KickDevice closes all active WS connections for deviceID across Hub, PTY WS,
+// and HostBridge.
 func (n *multiRevocationNotifier) KickDevice(deviceID string, closeCode int, reason string) int {
 	total := 0
 	if n.hub != nil {
@@ -79,6 +93,9 @@ func (n *multiRevocationNotifier) KickDevice(deviceID string, closeCode int, rea
 	}
 	if n.ptyWS != nil {
 		total += n.ptyWS.KickDevice(deviceID, closeCode, reason)
+	}
+	if n.hostBridge != nil {
+		total += n.hostBridge.KickDevice(deviceID, closeCode, reason)
 	}
 	return total
 }
@@ -88,7 +105,10 @@ func (n *multiRevocationNotifier) HasDeviceConnections(deviceID string) bool {
 	if n.hub != nil && n.hub.HasDeviceConnections(deviceID) {
 		return true
 	}
-	return n.ptyWS != nil && n.ptyWS.HasDeviceConnections(deviceID)
+	if n.ptyWS != nil && n.ptyWS.HasDeviceConnections(deviceID) {
+		return true
+	}
+	return n.hostBridge != nil && n.hostBridge.HasDeviceConnections(deviceID)
 }
 
 type globalEventBusAdapter struct {
@@ -195,16 +215,17 @@ func wireSubsystems(
 	idemStore := NewIdempotencyStoreAdapter(pair, dal.DefaultIdempotencyTTL)
 	drain := &DrainState{}
 	wsTracker := newWSShutdownTracker()
-	changePub := makeHubPublisher(hub, redactor)
+	revNotifier := &multiRevocationNotifier{hub: hub}
+	changePub := makeHubPublisher(hub, revNotifier, redactor)
 	pair.SetOnCommittedChange(changePub)
 
-	domains, err := assembleDomains(ctx, opts, dataDir, pair, hub, redactor, idemStore, errWriter)
+	domains, err := assembleDomains(ctx, opts, dataDir, pair, hub, drain, redactor, idemStore, errWriter)
 	if err != nil {
 		_ = ln.Close()
 		return nil, err
 	}
+	revNotifier.hostBridge = domains.hostBridge
 
-	revNotifier := &multiRevocationNotifier{hub: hub}
 	deviceSvc := authsvc.NewDeviceAuthService(authsvc.DeviceAuthConfig{
 		APIToken:           apiToken,
 		DB:                 pair,
@@ -220,7 +241,32 @@ func wireSubsystems(
 	h := buildPublicServer(opts, version, ln, redactor, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, domains, hub, wsTracker, drain, idemStore, errWriter)
 	revNotifier.ptyWS = domains.ptyWSGateway
 
-	a := &App{
+	a := buildAppInstance(opts, version, ln, boundAddr, baseURL, tokenPath, apiToken, pair, hub, redactor, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, domains, h, drain, wsTracker, shutdownTracer)
+	h.OnShutdown = append(h.OnShutdown, func(shutdownCtx context.Context) {
+		a.closeRealtime(shutdownCtx)
+	})
+	return a, nil
+}
+
+func buildAppInstance(
+	opts Options,
+	version string,
+	ln net.Listener,
+	boundAddr, baseURL, tokenPath, apiToken string,
+	pair *dal.DBPair,
+	hub *realtime.Hub,
+	redactor *SecretRedactorAdapter,
+	deviceSvc *authsvc.DeviceAuthService,
+	settingsSvc *authsvc.SettingsService,
+	eventsSvc *authsvc.EventsService,
+	bootstrapSvc *authsvc.BootstrapService,
+	domains *domainBundle,
+	h *server.Hertz,
+	drain *DrainState,
+	wsTracker *wsShutdownTracker,
+	shutdownTracer func(context.Context) error,
+) *App {
+	return &App{
 		Hertz:            h,
 		Listener:         ln,
 		Addr:             boundAddr,
@@ -247,6 +293,14 @@ func wireSubsystems(
 		Harnesses:        domains.harnessRegistry,
 		Skills:           domains.skillSvc,
 		Observability:    domains.observabilitySvc,
+		HostBridge:       domains.hostBridge,
+		Swarm:            domains.swarmSvc,
+		Mailbox:          domains.mailboxSvc,
+		Workflows:        domains.workflowEngine,
+		Browser:          domains.browserSvc,
+		Computer:         domains.computerSvc,
+		Connectors:       domains.connectorMgr,
+		GitHub:           domains.githubSvc,
 		RecoveryReport:   domains.recoveryReport,
 		Drain:            drain,
 		version:          version,
@@ -257,10 +311,6 @@ func wireSubsystems(
 		wsTracker:        wsTracker,
 		shutdownTracer:   shutdownTracer,
 	}
-	h.OnShutdown = append(h.OnShutdown, func(shutdownCtx context.Context) {
-		a.closeRealtime(shutdownCtx)
-	})
-	return a, nil
 }
 
 func initPublicListenerAndHub(

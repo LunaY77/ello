@@ -16,6 +16,12 @@ import (
 // Agent Bridge Hertz server until ctx is cancelled, then performs graceful shutdown.
 func (a *App) Serve(ctx context.Context) error {
 	a.started.Store(true)
+	if a.domains != nil && a.domains.workflowEngine != nil {
+		if err := a.domains.workflowEngine.Start(ctx); err != nil {
+			_ = a.Shutdown(context.WithoutCancel(ctx))
+			return err
+		}
+	}
 	runErrCh := make(chan error, 2)
 	go func() { runErrCh <- a.Hertz.Run() }()
 	if a.InternalHertz != nil {

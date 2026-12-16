@@ -20,6 +20,7 @@ import (
 	authhandler "github.com/LunaY77/ello/server/biz/handler/auth"
 	bothandler "github.com/LunaY77/ello/server/biz/handler/bot"
 	harnesshandler "github.com/LunaY77/ello/server/biz/handler/harness"
+	hbhandler "github.com/LunaY77/ello/server/biz/handler/hostbridge"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	workspacehandler "github.com/LunaY77/ello/server/biz/handler/workspace"
 	wsrthandler "github.com/LunaY77/ello/server/biz/handler/workspacert"
@@ -95,10 +96,15 @@ func buildPublicServer(
 		otelMw,
 		mw.NetworkBoundary(peerClassifier),
 		loopbackCORSMiddleware(),
-		mw.BodyLimit(mw.BodyLimitConfig{DefaultMaxBytes: maxBody}),
+		mw.BodyLimit(mw.BodyLimitConfig{
+			DefaultMaxBytes: maxBody,
+			RouteOverrides: []mw.RouteBodyLimit{
+				hbhandler.ArtifactBodyLimitOverride(),
+			},
+		}),
 	)
 
-	mountPublicDomainRouters(h, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, domains, hub, drain, idemStore)
+	mountPublicDomainRouters(h, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, domains, hub, drain, idemStore, redactor)
 
 	h.GET("/healthz", func(_ context.Context, c *hertzapp.RequestContext) {
 		pack.OK(c, healthzResponse{OK: true, Version: version})
@@ -110,7 +116,6 @@ func buildPublicServer(
 		hub.CancelHandler(),
 	)
 	h.GET("/v1/ws", wrapTrackedWSHandler(hub, wsTracker, makeWSAuthenticator(deviceSvc, "events", false)))
-	h.GET("/v1/hosts/bridge", wrapTrackedWSHandler(hub, wsTracker, makeWSAuthenticator(deviceSvc, "host_bridge", true)))
 	return h
 }
 
@@ -124,8 +129,9 @@ func mountPublicDomainRouters(
 	hub *realtime.Hub,
 	drain *DrainState,
 	idemStore mw.IdempotencyStore,
+	redactor *SecretRedactorAdapter,
 ) {
-	// Mount all 6 public control-plane domains via explicit constructor injection;
+	// Mount all 10 public control-plane domains via explicit constructor injection;
 	// NEVER mount /internal/v1/* on the public listener.
 	authHandler := authhandler.NewHandler(deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, hub)
 	authrouter.RegisterProtected(h, authHandler, authrouter.MiddlewareConfig{
@@ -161,6 +167,7 @@ func mountPublicDomainRouters(
 		Authenticator: makePTYWSAuthenticator(deviceSvc),
 	})
 	h.GET("/v1/terminals/:tid/ws", domains.ptyWSGateway.HertzHandler())
+	mountExtendedPublicRouters(h, deviceSvc, domains, drain, idemStore, redactor)
 }
 
 func controlPlaneMiddleware(
@@ -188,13 +195,21 @@ func controlPlaneMiddleware(
 	return chain
 }
 
-func makeHubPublisher(hub *realtime.Hub, redactor *SecretRedactorAdapter) func(*model.ChangeEvent) {
+func makeHubPublisher(
+	hub *realtime.Hub,
+	revNotifier *multiRevocationNotifier,
+	redactor *SecretRedactorAdapter,
+) func(*model.ChangeEvent) {
 	return func(row *model.ChangeEvent) {
 		if row == nil {
 			return
 		}
 		if row.Entity == "device" && row.Action == dal.ChangeActionDeleted && row.EntityID != "" {
-			hub.KickDevice(row.EntityID, constants.WSCloseDeviceRevoked, "Device revoked")
+			if revNotifier != nil {
+				revNotifier.KickDevice(row.EntityID, constants.WSCloseDeviceRevoked, "Device revoked")
+			} else {
+				hub.KickDevice(row.EntityID, constants.WSCloseDeviceRevoked, "Device revoked")
+			}
 		}
 		payload := decodePatchPayload(row.PatchJSON)
 		payload["db_seq"] = row.Seq
@@ -247,7 +262,8 @@ func decodePatchPayload(raw *string) map[string]any {
 }
 
 func resolveGlobalSSEEventName(entity, action string) string {
-	if entity == "device" {
+	switch entity {
+	case "device":
 		switch action {
 		case dal.ChangeActionCreated:
 			return "device.created"
@@ -256,8 +272,18 @@ func resolveGlobalSSEEventName(entity, action string) string {
 		default:
 			return "device.updated"
 		}
+	case "swarm_task":
+		return "swarm.task_updated"
+	case "swarm_dispatch":
+		return "swarm.dispatch_updated"
+	case "bot_message":
+		if action == dal.ChangeActionCreated {
+			return "bot.message_created"
+		}
+		return "bot.message_consumed"
+	default:
+		return "entity.changed"
 	}
-	return "entity.changed"
 }
 
 func makeWSAuthenticator(deviceSvc *authsvc.DeviceAuthService, channel string, requireHostBridge bool) realtime.WSAuthenticator {

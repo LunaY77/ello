@@ -30,7 +30,14 @@ type MiddlewareConfig struct {
 // explicit dependency injection, Run Token authentication, 6-header scope
 // anti-forgery validation, and optional idempotency replay protection.
 func RegisterProtected(r *server.Hertz, h ServiceHandler, cfg MiddlewareConfig) {
-	RegisterWithMiddleware(r, h, nil, cfg.authMw()...)
+	RegisterWithMiddleware(r, h, nil, AuthMiddleware(cfg)...)
+}
+
+// AuthMiddleware builds the Run Token authentication, 6-header scope
+// anti-forgery, and optional idempotency middleware chain shared across all
+// local-only Internal Agent Bridge domains.
+func AuthMiddleware(cfg MiddlewareConfig) []app.HandlerFunc {
+	return cfg.authMw()
 }
 
 func (cfg MiddlewareConfig) authMw() []app.HandlerFunc {
