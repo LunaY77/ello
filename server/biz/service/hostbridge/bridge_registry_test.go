@@ -550,3 +550,47 @@ func TestBridge_RejectsCaseVariantTopLevelRPCFrame(t *testing.T) {
 		t.Fatal("expected case-variant top-level RPCFrame to be dropped without registering host")
 	}
 }
+
+type panicClosePeerConn struct {
+	*fakePeerConn
+	panicOnReason string
+	panicked      atomic.Bool
+}
+
+func (p *panicClosePeerConn) Close(code int, reason string) error {
+	if reason == p.panicOnReason && p.panicked.CompareAndSwap(false, true) {
+		panic("injected watchdog close panic")
+	}
+	return p.fakePeerConn.Close(code, reason)
+}
+
+func TestBridge_HeartbeatWatchdogRecoversPanicAndJoinsCleanly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		bridge := NewBridge(Config{
+			HeartbeatTimeout: 150 * time.Millisecond,
+			RPCTimeout:       time.Second,
+		})
+		peer := &panicClosePeerConn{
+			fakePeerConn:  newFakePeerConn("conn-panic", "dev_panic", "execution_node", "host-panic"),
+			panicOnReason: "context_cancelled",
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		serveDone := make(chan error, 1)
+		go func() {
+			serveDone <- bridge.ServeConnection(ctx, peer, peer)
+		}()
+
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+
+		if !peer.panicked.Load() {
+			t.Fatal("expected watchdog to trigger injected panic on PeerConn.Close")
+		}
+		_ = peer.fakePeerConn.Close(1000, "test_done")
+		if err := <-serveDone; err != nil {
+			t.Fatalf("expected ServeConnection to exit cleanly after watchdog panic recovery, got %v", err)
+		}
+	})
+}

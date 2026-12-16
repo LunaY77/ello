@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -389,8 +392,16 @@ func (b *Bridge) startHeartbeatWatchdog(ctx context.Context, bc *bridgeConn, con
 		interval = 5 * time.Second
 	}
 	done := make(chan struct{})
+	// Run in a direct goroutine rather than the global worker pool so the
+	// watchdog stays inside the caller's testing/synctest bubble and is joined
+	// synchronously via done when ServeConnection exits.
 	go func() {
 		defer close(done)
+		defer func() {
+			if r := recover(); r != nil {
+				b.logRecoveredWatchdogPanic(r)
+			}
+		}()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -413,4 +424,12 @@ func (b *Bridge) startHeartbeatWatchdog(ctx context.Context, bc *bridgeConn, con
 		}
 	}()
 	return done
+}
+
+func (b *Bridge) logRecoveredWatchdogPanic(recovered any) {
+	msg := fmt.Sprintf("hostbridge heartbeat watchdog panic recovered: %v\n%s\n", recovered, string(debug.Stack()))
+	if b.redactor != nil {
+		msg = b.redactor.RedactText(msg)
+	}
+	_, _ = io.WriteString(os.Stderr, msg)
 }
