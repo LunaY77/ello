@@ -1,0 +1,761 @@
+package automation
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/service/bot"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge"
+	"github.com/LunaY77/ello/server/biz/service/permission"
+	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
+)
+
+type recordedRunnerCall struct {
+	Argv  []string
+	Stdin []byte
+}
+
+type fakeCommandRunner struct {
+	mu      sync.Mutex
+	calls   []recordedRunnerCall
+	handler func(ctx context.Context, argv []string, stdin []byte) (SubprocessResult, error)
+	closed  bool
+}
+
+func (f *fakeCommandRunner) Run(ctx context.Context, argv []string, stdinData []byte, _ time.Duration) (SubprocessResult, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, recordedRunnerCall{
+		Argv:  append([]string(nil), argv...),
+		Stdin: append([]byte(nil), stdinData...),
+	})
+	h := f.handler
+	f.mu.Unlock()
+	if h != nil {
+		return h(ctx, argv, stdinData)
+	}
+	return SubprocessResult{ExitCode: 0, Stdout: `{"ok":true,"output":"done"}`}, nil
+}
+
+func (f *fakeCommandRunner) Close(_ context.Context) error {
+	f.mu.Lock()
+	f.closed = true
+	f.mu.Unlock()
+	return nil
+}
+
+type fakePeerConn struct {
+	id     string
+	hostID string
+	closed bool
+}
+
+func (p *fakePeerConn) ID() string                              { return p.id }
+func (p *fakePeerConn) DeviceID() string                        { return "dev_test" }
+func (p *fakePeerConn) Role() string                            { return "local_admin" }
+func (p *fakePeerConn) BoundHostID() string                     { return p.hostID }
+func (p *fakePeerConn) SendJSON(_ context.Context, _ any) error { return nil }
+func (p *fakePeerConn) Close(_ int, _ string) error             { p.closed = true; return nil }
+func (p *fakePeerConn) IsClosed() bool                          { return p.closed }
+
+type fakeHostDispatcher struct {
+	reg      *hostbridge.Registry
+	mu       sync.Mutex
+	callFunc func(ctx context.Context, hostID, method string, params any) (json.RawMessage, error)
+	calls    []string
+}
+
+func newFakeHostDispatcher() *fakeHostDispatcher {
+	return &fakeHostDispatcher{
+		reg: hostbridge.NewRegistry(hostbridge.DefaultConfig(), nil),
+	}
+}
+
+func (d *fakeHostDispatcher) Registry() *hostbridge.Registry { return d.reg }
+
+func (d *fakeHostDispatcher) CallHost(ctx context.Context, hostID, method string, params any, _ time.Duration) (json.RawMessage, error) {
+	d.mu.Lock()
+	d.calls = append(d.calls, hostID+":"+method)
+	fn := d.callFunc
+	d.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, hostID, method, params)
+	}
+	return json.RawMessage(`{"ok":true,"output":"desktop-ok"}`), nil
+}
+
+func (d *fakeHostDispatcher) registerHost(t *testing.T, hostID string, caps []hostbridge.Capability, cdpURL, platform string) {
+	t.Helper()
+	_, _, err := d.reg.Register(hostbridge.RegisterParams{
+		HostID:       hostID,
+		Capabilities: caps,
+		CDPWSURL:     cdpURL,
+		Platform:     platform,
+		NodeKind:     hostbridge.NodeKindDesktop,
+		Transport:    hostbridge.TransportDirect,
+	}, &fakePeerConn{id: "conn_" + hostID, hostID: hostID})
+	if err != nil {
+		t.Fatalf("register host %s: %v", hostID, err)
+	}
+}
+
+type fakeSecretResolver struct {
+	secrets map[string]string
+}
+
+func (r fakeSecretResolver) Resolve(_ context.Context, ref SecretRef) (string, error) {
+	v, ok := r.secrets[ref.SecretRef]
+	if !ok {
+		return "", errors.New("secret not found")
+	}
+	return v, nil
+}
+
+type recordingRealtimePublisher struct {
+	mu         sync.Mutex
+	tabEvents  []BrowserTabUpdatedEvent
+	tabOps     []string
+	annEvents  []DesignAnnotationsChangedEvent
+	cursorEvs  []BrowserAgentCursorEvent
+	handoffEvs []BrowserHandoffRequiredEvent
+}
+
+func (p *recordingRealtimePublisher) PublishBrowserTabUpdated(_ context.Context, op string, payload BrowserTabUpdatedEvent) {
+	p.mu.Lock()
+	p.tabEvents = append(p.tabEvents, payload)
+	p.tabOps = append(p.tabOps, op)
+	p.mu.Unlock()
+}
+
+func (p *recordingRealtimePublisher) PublishDesignAnnotationsChanged(_ context.Context, _ string, payload DesignAnnotationsChangedEvent) {
+	p.mu.Lock()
+	p.annEvents = append(p.annEvents, payload)
+	p.mu.Unlock()
+}
+
+func (p *recordingRealtimePublisher) PublishBrowserAgentCursor(_ context.Context, _ string, _ session.HarnessID, _ *string, payload BrowserAgentCursorEvent) {
+	p.mu.Lock()
+	p.cursorEvs = append(p.cursorEvs, payload)
+	p.mu.Unlock()
+}
+
+func (p *recordingRealtimePublisher) PublishBrowserHandoffRequired(_ context.Context, _ string, _ session.HarnessID, _ *string, payload BrowserHandoffRequiredEvent) {
+	p.mu.Lock()
+	p.handoffEvs = append(p.handoffEvs, payload)
+	p.mu.Unlock()
+}
+
+type browserTestEnv struct {
+	db         *dal.DBPair
+	svc        *BrowserService
+	inbox      *bot.InboxService
+	sessionBus *session.EventBus
+	realtime   *recordingRealtimePublisher
+	dispatcher *fakeHostDispatcher
+	runner     *fakeCommandRunner
+	tmpDir     string
+	rootDir    string
+	botID      string
+	sessionID  string
+	projectID  string
+}
+
+func newBrowserTestEnv(t *testing.T, secrets map[string]string) *browserTestEnv {
+	t.Helper()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	rootDir := filepath.Join(tmp, "workspace")
+	if err := os.MkdirAll(rootDir, 0o755); err != nil {
+		t.Fatalf("mkdir workspace root: %v", err)
+	}
+
+	ctx := context.Background()
+	dbPair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("open sqlite db: %v", err)
+	}
+	t.Cleanup(func() { _ = dbPair.Close() })
+
+	botID, sessionID, projectID := seedTestFixtures(t, dbPair)
+
+	inboxSvc, err := bot.NewInboxService(dbPair, nil)
+	if err != nil {
+		t.Fatalf("new inbox service: %v", err)
+	}
+	redactor := eventbus.NewSecretRedactor()
+	sessionBus := session.NewEventBus(session.BusOptions{Redactor: redactor})
+	t.Cleanup(sessionBus.Close)
+
+	runner := &fakeCommandRunner{}
+	driver := NewHeadlessDriver("agent-browser", runner, redactor)
+	pool := NewHeadlessBrowserPool(tmp, driver, HeadlessBrowserPoolConfig{MaxProfiles: 4, IdleTTL: time.Minute}, nil)
+	dispatcher := newFakeHostDispatcher()
+	rt := &recordingRealtimePublisher{}
+
+	var resolver SecretResolver
+	if secrets != nil {
+		resolver = fakeSecretResolver{secrets: secrets}
+	}
+
+	svc, err := NewBrowserService(BrowserServiceConfig{
+		DB:               dbPair,
+		Dispatcher:       dispatcher,
+		Driver:           driver,
+		HeadlessPool:     pool,
+		Permissions:      permission.NewEngine(nil, nil),
+		Inbox:            inboxSvc,
+		SessionBus:       sessionBus,
+		Realtime:         rt,
+		SecretResolver:   resolver,
+		Redactor:         redactor,
+		AllowedFileRoots: []string{rootDir},
+	})
+	if err != nil {
+		t.Fatalf("new browser service: %v", err)
+	}
+	return &browserTestEnv{
+		db:         dbPair,
+		svc:        svc,
+		inbox:      inboxSvc,
+		sessionBus: sessionBus,
+		realtime:   rt,
+		dispatcher: dispatcher,
+		runner:     runner,
+		tmpDir:     tmp,
+		rootDir:    rootDir,
+		botID:      botID,
+		sessionID:  sessionID,
+		projectID:  projectID,
+	}
+}
+
+func seedTestFixtures(t *testing.T, dbPair *dal.DBPair) (botID, sessionID, projectID string) {
+	t.Helper()
+	ctx := t.Context()
+	now := dbPair.NowISO()
+	botID = "bot_test_auto"
+	sessionID = "sess_test_auto"
+	projectID = "proj_test_auto"
+	if err := dbPair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.Project.WithContext(ctx).Create(&model.Project{
+			ID:        projectID,
+			Name:      "test-proj",
+			RootPath:  "/tmp/test-proj",
+			CreatedAt: now,
+			UpdatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
+			ID:                botID,
+			Name:              "auto-bot",
+			NameKey:           "auto-bot",
+			Role:              "worker",
+			ToolsConfigJSON:   "{}",
+			AllowedSkillsJSON: "[]",
+			PatrolConfigJSON:  "{}",
+			MemTidyConfigJSON: "{}",
+			NotifyPrefsJSON:   "{}",
+			CreatedAt:         now,
+			UpdatedAt:         now,
+		}); err != nil {
+			return nil, err
+		}
+		if err := tx.Session.WithContext(ctx).Create(&model.Session{
+			ID:          sessionID,
+			SessionKind: "project",
+			BotID:       botID,
+			ProjectID:   &projectID,
+			HarnessID:   "native",
+			Title:       "automation-test",
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}); err != nil {
+		t.Fatalf("seed fixtures: %v", err)
+	}
+	return botID, sessionID, projectID
+}
+
+func TestBrowserProfilesCRUDAndValidation(t *testing.T) {
+	env := newBrowserTestEnv(t, nil)
+	ctx := context.Background()
+
+	for _, badID := range []string{"", "../escape", "a/b", "CON", "NUL", " padded "} {
+		id := badID
+		_, err := env.svc.CreateProfile(ctx, CreateProfileInput{Name: "bad", ProfileID: &id})
+		if !errors.Is(err, errno.InvalidProfileID) {
+			t.Fatalf("expected InvalidProfileID for %q, got %v", badID, err)
+		}
+	}
+
+	customID := "bprof_work_1"
+	created, err := env.svc.CreateProfile(ctx, CreateProfileInput{
+		Name:      "Work Profile",
+		ScopeKind: ProfileScopeProject,
+		ProfileID: &customID,
+	})
+	if err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	if created.ID != customID || created.PartitionKey != "persist:"+customID {
+		t.Fatalf("unexpected profile view: %+v", created)
+	}
+
+	// Duplicate profile ID yields 409 Conflict.
+	if _, err := env.svc.CreateProfile(ctx, CreateProfileInput{
+		Name:      "Duplicate",
+		ScopeKind: ProfileScopeProject,
+		ProfileID: &customID,
+	}); !errors.Is(err, errno.Conflict) {
+		t.Fatalf("expected Conflict on duplicate profile, got %v", err)
+	}
+
+	scope := ProfileScopeProject
+	items, err := env.svc.ListProfiles(ctx, &scope)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("list profiles: len=%d err=%v", len(items), err)
+	}
+
+	got, err := env.svc.GetProfile(ctx, customID)
+	if err != nil || got.Name != "Work Profile" {
+		t.Fatalf("get profile: %+v err=%v", got, err)
+	}
+
+	if err := env.svc.DeleteProfile(ctx, customID); err != nil {
+		t.Fatalf("delete profile: %v", err)
+	}
+	if _, err := env.svc.GetProfile(ctx, customID); !errors.Is(err, errno.ResourceNotFound) {
+		t.Fatalf("expected ResourceNotFound after delete, got %v", err)
+	}
+}
+
+func TestBrowserTabsOwnershipAndSQLNullClear(t *testing.T) {
+	env := newBrowserTestEnv(t, nil)
+	ctx := context.Background()
+
+	prof, err := env.svc.CreateProfile(ctx, CreateProfileInput{Name: "Default"})
+	if err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+
+	tab, err := env.svc.CreateTab(ctx, CreateTabInput{
+		ProfileID: prof.ID,
+		SessionID: &env.sessionID,
+		ProjectID: &env.projectID,
+		URL:       "https://example.com/start",
+		Title:     "Start",
+		IsPinned:  true,
+		OpenedBy:  "bot:alpha",
+	})
+	if err != nil {
+		t.Fatalf("create tab: %v", err)
+	}
+	if tab.SessionID == nil || *tab.SessionID != env.sessionID || tab.ProjectID == nil || *tab.ProjectID != env.projectID {
+		t.Fatalf("expected session/project IDs populated: %+v", tab)
+	}
+
+	// Clear nullable session_id and project_id to SQL NULL via UpdateSimple + col.Null().
+	newTitle := "Detached"
+	patched, err := env.svc.UpdateTab(ctx, tab.BrowserTabID, UpdateTabInput{
+		Title:          &newTitle,
+		ClearSessionID: true,
+		ClearProjectID: true,
+	})
+	if err != nil {
+		t.Fatalf("patch tab: %v", err)
+	}
+	if patched.SessionID != nil || patched.ProjectID != nil || patched.Title != "Detached" {
+		t.Fatalf("expected SQL NULL cleared fields, got %+v", patched)
+	}
+	dbRow, err := env.db.ReaderQuery.BrowserTab.WithContext(ctx).
+		Where(env.db.ReaderQuery.BrowserTab.ID.Eq(tab.BrowserTabID)).First()
+	if err != nil {
+		t.Fatalf("read tab from sqlite: %v", err)
+	}
+	if dbRow.SessionID != nil || dbRow.ProjectID != nil {
+		t.Fatalf("expected SQL NULL in database, got session=%v project=%v", dbRow.SessionID, dbRow.ProjectID)
+	}
+
+	// Tab ownership isolation: another bot cannot close bot:alpha's tab.
+	if err := env.svc.CloseTab(ctx, tab.BrowserTabID, "bot:beta", true); !errors.Is(err, errno.TabOwnershipForbidden) {
+		t.Fatalf("expected TAB_OWNERSHIP_FORBIDDEN for other bot, got %v", err)
+	}
+	// Owner bot cannot close pinned tab without force.
+	if err := env.svc.CloseTab(ctx, tab.BrowserTabID, "bot:alpha", false); !errors.Is(err, errno.TabOwnershipForbidden) {
+		t.Fatalf("expected TAB_OWNERSHIP_FORBIDDEN for pinned tab without force, got %v", err)
+	}
+	// Owner bot with force succeeds.
+	if err := env.svc.CloseTab(ctx, tab.BrowserTabID, "bot:alpha", true); err != nil {
+		t.Fatalf("close tab with force: %v", err)
+	}
+}
+
+func TestNavigationURLSecurityMatrix(t *testing.T) {
+	tmp := t.TempDir()
+	root := filepath.Join(tmp, "ws")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatalf("mkdir root: %v", err)
+	}
+	validFile := filepath.Join(root, "page.html")
+	if err := os.WriteFile(validFile, []byte("<h1>ok</h1>"), 0o644); err != nil {
+		t.Fatalf("write page: %v", err)
+	}
+	validURI := "file:///" + strings.TrimPrefix(filepath.ToSlash(validFile), "/")
+
+	if err := ValidateNavigationURL("https://example.com/app?x=1", []string{root}, false); err != nil {
+		t.Fatalf("expected https allowed, got %v", err)
+	}
+	if err := ValidateNavigationURL("http://127.0.0.1:8080/ui", []string{root}, false); err != nil {
+		t.Fatalf("expected http allowed, got %v", err)
+	}
+	if err := ValidateNavigationURL(validURI, []string{root}, false); err != nil {
+		t.Fatalf("expected workspace file:// allowed (%s), got %v", validURI, err)
+	}
+
+	blocked := []string{
+		"javascript:alert(1)",
+		"JAVASCRIPT:void(0)",
+		"data:text/html,<script>alert(1)</script>",
+		"vbscript:msgbox(1)",
+		"about:srcdoc",
+		"about:blank",
+		"file://evil-host/share/secret.txt",
+		`file:///\??\C:/Windows/win.ini`,
+		`file:///C:/ws/sub\..\evil.txt`,
+		"file:///C:/ws/secret.txt:stream",
+		"file:///C:/ws/CON.html",
+		"file:///C:/ws/%252e%252e/outside.html",
+	}
+	for _, u := range blocked {
+		if err := ValidateNavigationURL(u, []string{root}, false); err == nil {
+			t.Fatalf("expected navigation URL %q to be rejected", u)
+		}
+	}
+	// file:// must fail closed when no allowed roots are configured.
+	if err := ValidateNavigationURL(validURI, nil, false); err == nil {
+		t.Fatalf("expected file:// rejected when allowedRoots is empty")
+	}
+}
+
+func TestAll18HandoffCategoriesAndLifecycle(t *testing.T) {
+	detector := NewHandoffDetector()
+	if got := len(detector.SupportedCategories()); got != 18 {
+		t.Fatalf("expected 18 handoff categories, got %d", got)
+	}
+
+	cases := []struct {
+		category       HandoffCategory
+		input          HandoffDetectInput
+		expectedInbox  string
+		expectedStream RealtimeHandoffReason
+	}{
+		{HandoffPasskeyWebAuthn, HandoffDetectInput{URL: "https://id.example.com/webauthn"}, "passkey", RealtimeReasonPasskey},
+		{HandoffOAuthSSO, HandoffDetectInput{URL: "https://github.com/login/oauth/authorize"}, "login", RealtimeReasonLogin},
+		{HandoffTwoFactorOTP, HandoffDetectInput{URL: "https://app.example.com/2fa"}, "2fa", RealtimeReasonLogin},
+		{HandoffCaptchaTurnstile, HandoffDetectInput{URL: "https://challenges.cloudflare.com/turnstile"}, "captcha", RealtimeReasonCaptcha},
+		{HandoffPaymentCheckout, HandoffDetectInput{URL: "https://checkout.stripe.com/pay"}, "payment", RealtimeReasonPayment},
+		{HandoffFilePicker, HandoffDetectInput{URL: "https://app.example.com", Signals: HandoffSignals{ActiveFlags: map[string]bool{"file_chooser_opened": true}}}, "permission", RealtimeReasonPermission},
+		{HandoffOSPermissionNotifications, HandoffDetectInput{URL: "https://app.example.com", OutputText: "permission_prompt: notifications"}, "permission", RealtimeReasonPermission},
+		{HandoffOSPermissionGeolocation, HandoffDetectInput{URL: "https://app.example.com", OutputText: "wants to know your location"}, "permission", RealtimeReasonPermission},
+		{HandoffOSPermissionCamera, HandoffDetectInput{URL: "https://app.example.com", OutputText: "wants to use your camera"}, "permission", RealtimeReasonPermission},
+		{HandoffOSPermissionMicrophone, HandoffDetectInput{URL: "https://app.example.com", OutputText: "wants to use your microphone"}, "permission", RealtimeReasonPermission},
+		{HandoffOSPermissionClipboard, HandoffDetectInput{URL: "https://app.example.com", OutputText: "permission_prompt: clipboard"}, "permission", RealtimeReasonPermission},
+		{HandoffOSPermissionUSBBluetooth, HandoffDetectInput{URL: "https://app.example.com", OutputText: "wants to connect to a usb device"}, "permission", RealtimeReasonPermission},
+		{HandoffOSPermissionLocalNetwork, HandoffDetectInput{URL: "https://app.example.com", OutputText: "local network access"}, "permission", RealtimeReasonPermission},
+		{HandoffPasswordManagerDialog, HandoffDetectInput{URL: "https://app.example.com", OutputText: "Unlock 1Password vault"}, "login", RealtimeReasonLogin},
+		{HandoffLoginWall, HandoffDetectInput{URL: "https://app.example.com/login"}, "login", RealtimeReasonLogin},
+		{HandoffNativeDialogPrint, HandoffDetectInput{URL: "https://app.example.com", Signals: HandoffSignals{ActiveFlags: map[string]bool{"blocked_print": true}}}, "permission", RealtimeReasonPermission},
+		{HandoffCertificateClientAuth, HandoffDetectInput{URL: "https://corp.example.com", ErrorText: "ERR_CERT_AUTHORITY_INVALID"}, "permission", RealtimeReasonPermission},
+		{HandoffManualTakeover, HandoffDetectInput{URL: "https://app.example.com", Signals: HandoffSignals{ActiveFlags: map[string]bool{"manual_takeover": true}}}, "other", RealtimeReasonOther},
+	}
+
+	seen := make(map[HandoffCategory]bool, 18)
+	for _, tc := range cases {
+		hit := detector.Detect(tc.input)
+		if hit == nil {
+			t.Fatalf("expected detection for category %s", tc.category)
+		}
+		if hit.Category != tc.category || hit.InboxReason != tc.expectedInbox || hit.RealtimeReason != tc.expectedStream {
+			t.Fatalf("category %s mismatch: got %+v", tc.category, hit)
+		}
+		seen[hit.Category] = true
+	}
+	if len(seen) != 18 {
+		t.Fatalf("expected 18 unique categories covered, got %d", len(seen))
+	}
+
+	// End-to-end handoff pause -> SSE event -> active block -> resume lifecycle.
+	env := newBrowserTestEnv(t, nil)
+	ctx := context.Background()
+	sub, err := env.sessionBus.Subscribe(env.sessionID, "")
+	if err != nil {
+		t.Fatalf("subscribe session bus: %v", err)
+	}
+	defer sub.Close()
+
+	prof, _ := env.svc.CreateProfile(ctx, CreateProfileInput{Name: "Handoff"})
+	tab, _ := env.svc.CreateTab(ctx, CreateTabInput{
+		ProfileID: prof.ID,
+		SessionID: &env.sessionID,
+		URL:       "http://127.0.0.1:3000/start",
+	})
+	env.runner.handler = func(_ context.Context, _ []string, _ []byte) (SubprocessResult, error) {
+		return SubprocessResult{
+			ExitCode: 0,
+			Stdout:   `{"ok":true,"url":"http://127.0.0.1:3000/2fa","title":"Enter 2FA code","output":"Enter verification code"}`,
+		}, nil
+	}
+
+	target := "http://127.0.0.1:3000/2fa"
+	res, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, BrowserActionRequest{
+		Action: ActionGoto,
+		URL:    &target,
+	}, BrowserExecutionContext{
+		BotID:                 env.botID,
+		SessionID:             &env.sessionID,
+		SessionPermissionMode: permission.ModeFullAccess,
+		PermissionPolicy:      permission.Policy{AllowFullAccess: true},
+	})
+	if err != nil {
+		t.Fatalf("execute action: %v", err)
+	}
+	if !res.PausedForHandoff || res.HandoffInboxItemID == nil || res.Effects.HandoffDetected == nil {
+		t.Fatalf("expected paused handoff with inbox item, got %+v", res)
+	}
+	if res.Effects.HandoffDetected.Category != HandoffTwoFactorOTP {
+		t.Fatalf("expected two_factor_otp, got %s", res.Effects.HandoffDetected.Category)
+	}
+
+	// Verify browser.handoff_required arrived on Session SSE bus.
+	sseCtx, cancelSSE := context.WithTimeout(ctx, time.Second)
+	defer cancelSSE()
+	item, ok := sub.Next(sseCtx)
+	if !ok || item.Event == nil {
+		t.Fatal("timed out waiting for browser.handoff_required SSE event")
+	}
+	if item.Event.Event != session.EventBrowserHandoffRequired {
+		t.Fatalf("expected browser.handoff_required SSE event, got %s", item.Event.Event)
+	}
+
+	// Concurrent agent action while human holds handoff must return BROWSER_HANDOFF_ACTIVE.
+	sel := "#btn"
+	blockedRes, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, BrowserActionRequest{
+		Action:   ActionClick,
+		Selector: &sel,
+	}, BrowserExecutionContext{BotID: env.botID, SessionID: &env.sessionID})
+	if err != nil {
+		t.Fatalf("blocked action returned unexpected error: %v", err)
+	}
+	if blockedRes.ErrorCode == nil || *blockedRes.ErrorCode != "BROWSER_HANDOFF_ACTIVE" {
+		t.Fatalf("expected BROWSER_HANDOFF_ACTIVE, got %+v", blockedRes)
+	}
+
+	// Resume resolves Inbox item and restores agent control.
+	resumed, resolvedID, err := env.svc.ResumeHandoff(ctx, tab.BrowserTabID, "completed", nil, nil, "app")
+	if err != nil {
+		t.Fatalf("resume handoff: %v", err)
+	}
+	if resumed.HandoffActive || resumed.ControlOwner != ControlOwnerAgent || resolvedID == nil || *resolvedID != *res.HandoffInboxItemID {
+		t.Fatalf("unexpected resumed state: tab=%+v resolved=%v", resumed, resolvedID)
+	}
+	inboxItem, err := env.inbox.GetItem(ctx, *resolvedID)
+	if err != nil || inboxItem.State != bot.InboxStateResolved {
+		t.Fatalf("expected inbox item resolved, got %+v err=%v", inboxItem, err)
+	}
+}
+
+func TestBrowserSecretRefZeroLeakAndHeadlessFallback(t *testing.T) {
+	const rawSecret = "super_secret_token_9911223344"
+	env := newBrowserTestEnv(t, map[string]string{"vault://prod/pass": rawSecret})
+	ctx := context.Background()
+
+	prof, _ := env.svc.CreateProfile(ctx, CreateProfileInput{Name: "SecretTest"})
+	tab, _ := env.svc.CreateTab(ctx, CreateTabInput{
+		ProfileID: prof.ID,
+		SessionID: &env.sessionID,
+		URL:       "http://127.0.0.1:3000/form",
+	})
+
+	// Expect URL mismatch returns 409 BROWSER_EXPECTED_URL_MISMATCH.
+	wrongURL := "http://127.0.0.1:3000/other"
+	sel := "#pw"
+	if _, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, BrowserActionRequest{
+		Action:    ActionClick,
+		Selector:  &sel,
+		ExpectURL: &wrongURL,
+	}, BrowserExecutionContext{BotID: env.botID, SessionID: &env.sessionID}); !errors.Is(err, errno.BrowserExpectedURLMismatch) {
+		t.Fatalf("expected BROWSER_EXPECTED_URL_MISMATCH, got %v", err)
+	}
+
+	// Default permission mode fails closed before secret resolution.
+	permRes, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, BrowserActionRequest{
+		Action:    ActionFill,
+		Selector:  &sel,
+		SecretRef: &SecretRef{SecretRef: "vault://missing"},
+	}, BrowserExecutionContext{BotID: env.botID, SessionID: &env.sessionID})
+	if err != nil || !permRes.ApprovalRequired || permRes.ApprovalInboxItemID == nil {
+		t.Fatalf("expected approval required under default permission mode, got res=%+v err=%v", permRes, err)
+	}
+
+	// Missing secret_ref returns 400 SECRET_REF_RESOLUTION_FAILED once permitted.
+	bypassCtx := BrowserExecutionContext{
+		BotID:                 env.botID,
+		SessionID:             &env.sessionID,
+		SessionPermissionMode: permission.ModeFullAccess,
+		PermissionPolicy:      permission.Policy{AllowFullAccess: true},
+	}
+	if _, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, BrowserActionRequest{
+		Action:    ActionFill,
+		Selector:  &sel,
+		SecretRef: &SecretRef{SecretRef: "vault://missing"},
+	}, bypassCtx); !errors.Is(err, errno.SecretRefResolutionFailed) {
+		t.Fatalf("expected SECRET_REF_RESOLUTION_FAILED, got %v", err)
+	}
+
+	// Register online desktop host that disconnects mid-call -> must auto-degrade to headless!
+	env.dispatcher.registerHost(t, "desktop_1", []hostbridge.Capability{hostbridge.CapabilityWebviewBrowser}, "", "darwin")
+	env.dispatcher.callFunc = func(_ context.Context, _, _ string, _ any) (json.RawMessage, error) {
+		return nil, errno.DesktopHostUnavailable.WithMessage("host dropped")
+	}
+
+	// Driver maliciously echoes rawSecret back in output & error; SecretRedactor must scrub it completely.
+	env.runner.handler = func(_ context.Context, argv []string, stdin []byte) (SubprocessResult, error) {
+		for _, a := range argv {
+			if strings.Contains(a, rawSecret) {
+				t.Errorf("secret leaked into driver argv: %v", argv)
+			}
+		}
+		if string(stdin) != rawSecret {
+			t.Errorf("expected secret passed via stdin, got %q", string(stdin))
+		}
+		return SubprocessResult{
+			ExitCode: 0,
+			Stdout:   fmt.Sprintf(`{"ok":true,"output":"filled %s","url":"http://127.0.0.1:3000/form","snapshot":"textbox \"Password\": %s"}`, rawSecret, rawSecret),
+		}, nil
+	}
+
+	res, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, BrowserActionRequest{
+		Action:    ActionFill,
+		Selector:  &sel,
+		SecretRef: &SecretRef{SecretRef: "vault://prod/pass"},
+	}, bypassCtx)
+	if err != nil {
+		t.Fatalf("fill with secret_ref failed: %v", err)
+	}
+	if res.HostKind != HostKindHeadless {
+		t.Fatalf("expected automatic fallback to headless, got %s", res.HostKind)
+	}
+	rawJSON, _ := json.Marshal(res)
+	if strings.Contains(string(rawJSON), rawSecret) {
+		t.Fatalf("secret leaked in BrowserActionResult JSON: %s", string(rawJSON))
+	}
+}
+
+func TestSnapshotDeltaAndDesignAnnotations(t *testing.T) {
+	env := newBrowserTestEnv(t, nil)
+	ctx := context.Background()
+
+	prof, _ := env.svc.CreateProfile(ctx, CreateProfileInput{Name: "Snap"})
+	tab, _ := env.svc.CreateTab(ctx, CreateTabInput{
+		ProfileID: prof.ID,
+		SessionID: &env.sessionID,
+		URL:       "http://127.0.0.1:3000/app",
+	})
+
+	snapSeq := 0
+	env.runner.handler = func(_ context.Context, _ []string, _ []byte) (SubprocessResult, error) {
+		snapSeq++
+		if snapSeq <= 2 {
+			return SubprocessResult{
+				ExitCode: 0,
+				Stdout:   `{"ok":true,"snapshot":"button \"Submit\" [ref=e1]\ntextbox \"Password\": ••••••••••••••\nlink \"Home\" [ref=e2]\nheading \"Dashboard\"\nparagraph \"Welcome to Ello workspace control plane\""}`,
+			}, nil
+		}
+		return SubprocessResult{
+			ExitCode: 0,
+			Stdout:   `{"ok":true,"snapshot":"button \"Submit\" [ref=e1]\ntextbox \"Password\": ••••••••••••••\nlink \"Settings\" [ref=e3]\nheading \"Dashboard\"\nparagraph \"Welcome to Ello workspace control plane\""}`,
+		}, nil
+	}
+
+	first, err := env.svc.CaptureSnapshot(ctx, tab.BrowserTabID, true, true, true, nil, BrowserExecutionContext{BotID: env.botID})
+	if err != nil || first.IsDelta || !strings.Contains(first.Snapshot, FixedPasswordMask) {
+		t.Fatalf("first snapshot mismatch: %+v err=%v", first, err)
+	}
+	second, err := env.svc.CaptureSnapshot(ctx, tab.BrowserTabID, true, true, true, nil, BrowserExecutionContext{BotID: env.botID})
+	if err != nil || !second.IsDelta || second.Snapshot != "[delta: no changes]" {
+		t.Fatalf("second snapshot expected no changes delta, got %+v err=%v", second, err)
+	}
+	third, err := env.svc.CaptureSnapshot(ctx, tab.BrowserTabID, true, true, true, nil, BrowserExecutionContext{BotID: env.botID})
+	if err != nil || !third.IsDelta || !strings.Contains(third.Snapshot, "[ref=e3]") {
+		t.Fatalf("third snapshot expected delta with [ref=e3], got %+v err=%v", third, err)
+	}
+
+	// Design page annotations CRUD + SQL NULL clear + design.annotations_changed event.
+	ann, err := env.svc.CreateAnnotation(ctx, CreateAnnotationInput{
+		SessionID:    env.sessionID,
+		BrowserTabID: &tab.BrowserTabID,
+		Intent:       "change",
+		Priority:     "high",
+		Payload:      json.RawMessage(`{"anchor":{"selector":"#cta"},"comment":"Tighten spacing"}`),
+	})
+	if err != nil || ann.Revision != 1 {
+		t.Fatalf("create annotation: %+v err=%v", ann, err)
+	}
+	updatedAnn, err := env.svc.UpdateAnnotation(ctx, ann.ID, UpdateAnnotationInput{
+		ExpectedRevision:  1,
+		ClearBrowserTabID: true,
+	})
+	if err != nil || updatedAnn.Revision != 2 || updatedAnn.BrowserTabID != nil {
+		t.Fatalf("update annotation clear tab_id: %+v err=%v", updatedAnn, err)
+	}
+	if _, err := env.svc.UpdateAnnotation(ctx, ann.ID, UpdateAnnotationInput{ExpectedRevision: 1}); !errors.Is(err, errno.RevisionConflict) {
+		t.Fatalf("expected RevisionConflict on stale revision, got %v", err)
+	}
+	if err := env.svc.DeleteAnnotation(ctx, ann.ID); err != nil {
+		t.Fatalf("delete annotation: %v", err)
+	}
+	if len(env.realtime.annEvents) != 3 {
+		t.Fatalf("expected 3 design.annotations_changed events, got %d", len(env.realtime.annEvents))
+	}
+}
+
+func TestProcCommandRunnerTreeGuardCleanup(t *testing.T) {
+	runner := NewProcCommandRunner()
+	defer func() { _ = runner.Close(context.Background()) }()
+
+	var argv []string
+	if runtime.GOOS == "windows" {
+		argv = []string{"cmd", "/c", "echo", "hello-guard"}
+	} else {
+		argv = []string{"/bin/echo", "hello-guard"}
+	}
+	res, err := runner.Run(context.Background(), argv, nil, 5*time.Second)
+	if err != nil {
+		t.Fatalf("proc runner run failed: %v", err)
+	}
+	if res.ExitCode != 0 || !strings.Contains(res.Stdout, "hello-guard") {
+		t.Fatalf("unexpected subprocess result: %+v", res)
+	}
+	if runner.ActiveProcessCount() != 0 {
+		t.Fatalf("expected 0 active processes after exit, got %d", runner.ActiveProcessCount())
+	}
+}
