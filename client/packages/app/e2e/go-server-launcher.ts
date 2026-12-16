@@ -9,6 +9,8 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -435,6 +437,165 @@ interface WorkItemCreatePayload {
   title: string;
 }
 
+interface SessionCreatePayload {
+  id: string;
+  title: string;
+}
+
+interface MockOpenAIHandle {
+  readonly url: string;
+  stop(): Promise<void>;
+}
+
+async function startMockOpenAIServer(
+  targetFilePath: string,
+): Promise<MockOpenAIHandle> {
+  const server: Server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => {
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      let hasToolOutput = false;
+      let sawExpectedToken = false;
+      try {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+          messages?: { role?: string; content?: unknown }[];
+        };
+        for (const msg of parsed.messages ?? []) {
+          if (msg.role === 'tool') {
+            hasToolOutput = true;
+            if (
+              typeof msg.content === 'string' &&
+              msg.content.includes('ELLO_REPLAY_TOKEN_42')
+            ) {
+              sawExpectedToken = true;
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed body and fall back to turn 1.
+      }
+
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+      });
+
+      const writeChunk = (payload: unknown) => {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      };
+
+      if (!hasToolOutput) {
+        writeChunk({
+          id: 'chatcmpl-replay-1',
+          object: 'chat.completion.chunk',
+          created: 1_760_000_001,
+          model: 'gpt-5.2',
+          choices: [
+            {
+              index: 0,
+              delta: {
+                role: 'assistant',
+                reasoning_content: 'Inspecting hello-replay.txt before replying',
+              },
+              finish_reason: null,
+            },
+          ],
+        });
+        writeChunk({
+          id: 'chatcmpl-replay-1',
+          object: 'chat.completion.chunk',
+          created: 1_760_000_001,
+          model: 'gpt-5.2',
+          choices: [
+            {
+              index: 0,
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'call_e2e_read_1',
+                    type: 'function',
+                    function: {
+                      name: 'read',
+                      arguments: JSON.stringify({ file_path: targetFilePath }),
+                    },
+                  },
+                ],
+              },
+              finish_reason: null,
+            },
+          ],
+        });
+        writeChunk({
+          id: 'chatcmpl-replay-1',
+          object: 'chat.completion.chunk',
+          created: 1_760_000_001,
+          model: 'gpt-5.2',
+          choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+          usage: {
+            prompt_tokens: 1200,
+            completion_tokens: 80,
+            total_tokens: 1280,
+          },
+        });
+      } else {
+        const replyText = sawExpectedToken
+          ? 'Verified workspace file: ELLO_REPLAY_TOKEN_42'
+          : 'Tool output missing expected token';
+        writeChunk({
+          id: 'chatcmpl-replay-2',
+          object: 'chat.completion.chunk',
+          created: 1_760_000_002,
+          model: 'gpt-5.2',
+          choices: [
+            {
+              index: 0,
+              delta: { role: 'assistant', content: replyText },
+              finish_reason: null,
+            },
+          ],
+        });
+        writeChunk({
+          id: 'chatcmpl-replay-2',
+          object: 'chat.completion.chunk',
+          created: 1_760_000_002,
+          model: 'gpt-5.2',
+          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+          usage: {
+            prompt_tokens: 1650,
+            completion_tokens: 45,
+            total_tokens: 1695,
+          },
+        });
+      }
+      res.write('data: [DONE]\n\n');
+      res.end();
+    });
+  });
+
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once('error', rejectListen);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', rejectListen);
+      resolveListen();
+    });
+  });
+  const addr = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${addr.port}/v1`,
+    stop: async () => {
+      await new Promise<void>((resolveClose) => {
+        server.close(() => {
+          resolveClose();
+        });
+      });
+    },
+  };
+}
+
 let activeServer: GoServerHandle | null = null;
 
 test.beforeAll(() => {
@@ -584,4 +745,102 @@ test('Go ello-server Smoke E2E: Bot Space, Inspector tabs, inline Folder persist
   ).toBeVisible();
 
   expect(failures).toEqual([]);
+});
+
+test('Go ello-server Reload Replay E2E: Native dialogue + tool call replays after page.reload(), live Context bar updates, and zero pending badge remains', async ({
+  page,
+}) => {
+  const mockOpenAI = await startMockOpenAIServer('hello-replay.txt');
+  try {
+    activeServer = await startGoServer({
+      extraEnv: {
+        OPENAI_API_KEY: 'sk-local-go-e2e-mock',
+        OPENAI_BASE_URL: mockOpenAI.url,
+        ELLO_OPENAI_MODEL: 'gpt-5.2',
+      },
+    });
+    writeFileSync(
+      join(activeServer.workDir, 'hello-replay.txt'),
+      'ELLO_REPLAY_TOKEN_42\n',
+      'utf8',
+    );
+
+    const botResp = await activeServer.apiJson('POST', '/v1/bots', {
+      name: 'Go Replay Bot',
+      role: 'Records v4 replay verification',
+      default_harness_id: 'native',
+      default_model: 'openai',
+      default_permission_mode: 'accept_edits',
+    });
+    expect(botResp.status).toBe(201);
+    const createdBot = botResp.data as BotCreatePayload;
+
+    const sessResp = await activeServer.apiJson('POST', '/v1/sessions', {
+      bot_id: createdBot.id,
+      session_kind: 'project',
+      harness_id: 'native',
+      title: 'Reload Replay Verification',
+    });
+    expect(sessResp.status).toBe(201);
+    const createdSession = sessResp.data as SessionCreatePayload;
+
+    const failures = trackBrowserErrors(page, activeServer.url);
+    await connectToShell(page, activeServer.url, activeServer.token);
+
+    // Navigate directly to the created session and wait for Composer.
+    const nav = page.getByRole('navigation', { name: 'Bots' });
+    await expect(nav.getByText('Go Replay Bot').first()).toBeVisible();
+    await page.goto(`/#/s/${createdSession.id}`);
+    const composer = page.getByRole('textbox', { name: '消息' });
+    await expect(composer).toBeVisible();
+
+    const userPrompt = 'Check hello-replay.txt and report the token';
+    await composer.click();
+    await page.keyboard.type(userPrompt);
+    await page.keyboard.press('Enter');
+
+    // 1. Live assertions (before reload):
+    // - Assistant reply renders
+    // - User prompt renders with ZERO "已送达，等待处理" pending badge residue
+    // - Composer Context bar updates live to non-zero tokens without reload
+    await expect(
+      page.getByText('Verified workspace file: ELLO_REPLAY_TOKEN_42'),
+    ).toBeVisible({ timeout: 25_000 });
+    await expect(page.getByText(userPrompt)).toBeVisible();
+    await expect(page.getByText('已送达，等待处理')).toHaveCount(0);
+
+    const ctxTrigger = page.getByTestId('context-popover-trigger');
+    await expect(ctxTrigger).toBeVisible();
+    await expect(ctxTrigger).toHaveAttribute(
+      'aria-label',
+      /Context [1-9].*\/200k/,
+      { timeout: 15_000 },
+    );
+
+    // 2. Full page reload -> Records v4 replay must reconstruct user message,
+    // reasoning/tool-call trace, and assistant reply with zero pending badge.
+    await page.reload();
+    await expect(page.getByRole('textbox', { name: '消息' })).toBeVisible({
+      timeout: 20_000,
+    });
+    await expect(page.getByText(userPrompt)).toBeVisible();
+    await expect(
+      page.getByText('Verified workspace file: ELLO_REPLAY_TOKEN_42'),
+    ).toBeVisible();
+    await expect(page.getByText('已送达，等待处理')).toHaveCount(0);
+
+    const processTrace = page.getByTestId('process-trace').first();
+    await expect(processTrace).toBeVisible();
+    await processTrace.locator('button').first().click();
+    await expect(
+      page.getByText('Inspecting hello-replay.txt before replying'),
+    ).toBeVisible();
+    await expect(page.getByText('hello-replay.txt').first()).toBeVisible();
+
+    expect(failures).toEqual([]);
+  } finally {
+    await mockOpenAI.stop();
+    await activeServer?.stop();
+    activeServer = null;
+  }
 });

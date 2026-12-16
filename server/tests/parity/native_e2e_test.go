@@ -14,6 +14,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/app"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
+	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/pkg/agent"
 	"github.com/LunaY77/ello/server/pkg/agent/provider"
 )
@@ -323,6 +324,203 @@ func TestWiredAppCustomDataDirBlocksL3ElloDBWithoutEnv(t *testing.T) {
 		}
 	}
 	t.Fatal("timed out waiting for custom dataDir L3 test completion")
+}
+
+func TestWiredAppNativeRecordsV4ToolReplayAndContextSSE(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	samplePath := filepath.Join(tmp, "note.txt")
+	if err := os.WriteFile(samplePath, []byte("RECORDS_V4_REPLAY_OK\n"), 0o600); err != nil {
+		t.Fatalf("write note.txt: %v", err)
+	}
+
+	cfg := app.DefaultConfig()
+	cfg.Server.Addr = "127.0.0.1:0"
+	cfg.Database.Path = filepath.Join(tmp, "ello.db")
+
+	application, err := app.New(ctx, app.Options{
+		Version: "0.2.0-test",
+		Config:  cfg,
+		DataDir: tmp,
+	})
+	if err != nil {
+		t.Fatalf("app.New error = %v", err)
+	}
+
+	readArgs, _ := json.Marshal(struct {
+		FilePath string `json:"file_path"`
+	}{FilePath: samplePath})
+	script := provider.NewScriptedProvider(
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{ThinkingDelta: "Reading note.txt to verify replay"},
+				{ToolCallDelta: &agent.ToolCallDelta{
+					Index: 0, ID: "call_replay_read", Name: "read",
+					ArgumentsDelta: string(readArgs),
+				}},
+				{Usage: &agent.Usage{InputTokens: 400, OutputTokens: 50}, StopReason: agent.StopReasonToolUse, ResponseID: "resp_turn_1", Done: true},
+			},
+		},
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{TextDelta: "Verified note: RECORDS_V4_REPLAY_OK"},
+				{Usage: &agent.Usage{InputTokens: 650, OutputTokens: 35}, StopReason: agent.StopReasonEndTurn, ResponseID: "resp_turn_2", Done: true},
+			},
+		},
+	)
+	application.Harnesses.Register(harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+		Resolver: provider.StaticResolver{
+			Model: provider.ResolvedModel{
+				Profile:  provider.ModelProfile{Name: "kimi-k3.1-pro", Vendor: provider.VendorOpenAI, APIModel: "kimi-k3.1-pro", ContextWindow: 1000000},
+				Provider: script,
+			},
+		},
+		DB:                 application.DB,
+		JournalCoordinator: application.Sessions.Journal(),
+		Skills:             application.Skills,
+		DefaultWorkDir:     tmp,
+	}))
+
+	serveCtx, stopServe := context.WithCancel(ctx)
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- application.Serve(serveCtx) }()
+	t.Cleanup(func() {
+		stopServe()
+		if sErr := <-serveDone; sErr != nil {
+			t.Logf("serve exited: %v", sErr)
+		}
+	})
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	waitHealthz(t, client, application.BaseURL)
+
+	status, body := doAuthJSON(ctx, t, client, application.APIToken, http.MethodPost, application.BaseURL+"/v1/bots", struct {
+		Name                  string `json:"name"`
+		DefaultHarnessID      string `json:"default_harness_id"`
+		DefaultPermissionMode string `json:"default_permission_mode"`
+	}{
+		Name:                  "Replay E2E Bot",
+		DefaultHarnessID:      "native",
+		DefaultPermissionMode: "accept_edits",
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("POST /v1/bots = %d %s", status, body)
+	}
+	var createdBot struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal([]byte(body), &createdBot)
+
+	status, body = doAuthJSON(ctx, t, client, application.APIToken, http.MethodPost, application.BaseURL+"/v1/sessions", struct {
+		BotID       string `json:"bot_id"`
+		SessionKind string `json:"session_kind"`
+		HarnessID   string `json:"harness_id"`
+		Title       string `json:"title"`
+	}{
+		BotID:       createdBot.ID,
+		SessionKind: "project",
+		HarnessID:   "native",
+		Title:       "Records v4 Replay Chat",
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("POST /v1/sessions = %d %s", status, body)
+	}
+	var createdSess struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal([]byte(body), &createdSess)
+
+	sub, err := application.Sessions.Bus().Subscribe(createdSess.ID, "")
+	if err != nil {
+		t.Fatalf("Subscribe session bus: %v", err)
+	}
+	defer sub.Close()
+
+	status, body = doAuthJSON(ctx, t, client, application.APIToken, http.MethodPost, application.BaseURL+"/v1/sessions/"+createdSess.ID+"/messages", struct {
+		Segments []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"segments"`
+	}{
+		Segments: []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}{{Type: "text", Text: "Read note.txt"}},
+	})
+	if status != http.StatusAccepted {
+		t.Fatalf("POST /v1/sessions/:sid/messages = %d %s", status, body)
+	}
+	var msgResp struct {
+		InputID string `json:"input_id"`
+	}
+	_ = json.Unmarshal([]byte(body), &msgResp)
+
+	// Wait for terminal run.state via SSE and verify context.updated carried non-zero tokens + window.
+	var sawContextSSE bool
+	for {
+		item, ok := sub.Next(ctx)
+		if !ok || item.Event == nil {
+			t.Fatal("session SSE closed before terminal run.state")
+		}
+		if item.Event.Event == sessionsvc.EventContextUpdated {
+			var ctxPayload sessionsvc.ContextUpdatedEventPayload
+			if uErr := json.Unmarshal(item.Event.Payload, &ctxPayload); uErr == nil &&
+				ctxPayload.Tokens >= 685 && ctxPayload.Window == 1000000 {
+				sawContextSSE = true
+			}
+		}
+		if item.Event.Event == sessionsvc.EventRunState && strings.Contains(string(item.Event.Payload), `"completed"`) {
+			break
+		}
+	}
+	if !sawContextSSE {
+		t.Fatal("expected context.updated SSE event with tokens >= 685 and window = 1000000")
+	}
+
+	status, recBody := doAuthJSON(ctx, t, client, application.APIToken, http.MethodGet, application.BaseURL+"/v1/sessions/"+createdSess.ID+"/records", nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET records = %d %s", status, recBody)
+	}
+	var recs sessionsvc.RecordsResponse
+	if err := json.Unmarshal([]byte(recBody), &recs); err != nil {
+		t.Fatalf("unmarshal records response: %v", err)
+	}
+	// Exact sequence: user message, reasoning, function_call, function_call_output, assistant message (5 items, zero duplicates).
+	if len(recs.Items) != 5 {
+		t.Fatalf("expected 5 active Records v4 items (user, reasoning, function_call, function_call_output, assistant), got %d: %s", len(recs.Items), recBody)
+	}
+	var types []string
+	for _, it := range recs.Items {
+		var d struct {
+			Item struct {
+				Type string `json:"type"`
+				Role string `json:"role"`
+			} `json:"item"`
+			Meta struct {
+				At      string `json:"at"`
+				InputID string `json:"input_id"`
+			} `json:"meta"`
+		}
+		if err := json.Unmarshal(it.Data, &d); err != nil {
+			t.Fatalf("unmarshal record item: %v", err)
+		}
+		if d.Meta.At == "" {
+			t.Fatalf("record seq=%d missing meta.at: %s", it.Seq, string(it.Data))
+		}
+		if d.Item.Type == "message" && d.Item.Role == "user" && d.Meta.InputID != msgResp.InputID {
+			t.Fatalf("user record meta.input_id=%q, want %q", d.Meta.InputID, msgResp.InputID)
+		}
+		types = append(types, d.Item.Type+":"+d.Item.Role)
+	}
+	wantTypes := "message:user,reasoning:,function_call:,function_call_output:,message:assistant"
+	if strings.Join(types, ",") != wantTypes {
+		t.Fatalf("unexpected Records v4 sequence: got %q, want %q", strings.Join(types, ","), wantTypes)
+	}
 }
 
 func waitHealthz(t *testing.T, client *http.Client, baseURL string) {

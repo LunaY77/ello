@@ -272,14 +272,103 @@ func TestNativeAdapterProbeAndStreamingWithToolsAndSubagents(t *testing.T) {
 		t.Fatalf("expected persisted work item, got %+v (err=%v)", items, err)
 	}
 
-	// Verify tool records were persisted to JSONL v4 journal.
-	jPath, err := jStore.SessionPath("sess_nat")
-	if err != nil {
-		t.Fatalf("SessionPath: %v", err)
+	// Verify context.updated SSE payload carries tokens, window, and full breakdown.
+	var sawContextBreakdown bool
+	for _, ev := range sink.snapshot() {
+		if ev.EventType != session.EventContextUpdated {
+			continue
+		}
+		var ctxEv session.ContextUpdatedEventPayload
+		if uErr := json.Unmarshal(ev.Payload, &ctxEv); uErr == nil &&
+			ctxEv.Tokens > 0 && ctxEv.Window == 1000000 &&
+			ctxEv.ContextTokens == ctxEv.Tokens && ctxEv.ContextWindow == ctxEv.Window &&
+			ctxEv.Breakdown != nil && ctxEv.Breakdown.Messages > 0 {
+			sawContextBreakdown = true
+			break
+		}
 	}
-	jBytes, err := os.ReadFile(jPath)
-	if err != nil || !strings.Contains(string(jBytes), `"tool_name":"memory_write"`) {
-		t.Fatalf("expected JSONL v4 tool snapshot in %s (err=%v)", jPath, err)
+	if !sawContextBreakdown {
+		t.Fatalf("expected context.updated SSE payload with tokens/window/breakdown; captured=%+v", sink.snapshot())
+	}
+
+	// Verify Records v4 reasoning, function_call, function_call_output, and
+	// assistant message were atomically persisted through JournalCoordinator
+	// into both JSONL v4 and SQLite session_nodes with strictly monotonic seq > 0.
+	if !outcome.AssistantPersisted {
+		t.Fatal("expected NativeAdapter to persist assistant message through JournalCoordinator")
+	}
+	jCoord := session.NewJournalCoordinator(pair, jStore)
+	nodes, recs, err := jCoord.ReadActiveRecords(ctx, "sess_nat")
+	if err != nil {
+		t.Fatalf("ReadActiveRecords: %v", err)
+	}
+	if len(nodes) < 8 || len(nodes) != len(recs) {
+		t.Fatalf("expected >=8 active indexed Records v4 items, got nodes=%d recs=%d", len(nodes), len(recs))
+	}
+	var prevSeq int64
+	var sawReasoning, sawFuncCall, sawFuncOutput, sawAssistantMsg bool
+	for i, n := range nodes {
+		if n.Seq <= prevSeq {
+			t.Fatalf("expected strictly monotonic seq > %d, got %d at index %d", prevSeq, n.Seq, i)
+		}
+		prevSeq = n.Seq
+		if n.Kind != journal.KindItem {
+			t.Fatalf("expected KindItem for native run record, got %q", n.Kind)
+		}
+		rawStr := string(recs[i].Data)
+		if strings.Contains(rawStr, secretVal) {
+			t.Fatalf("secret leaked into persisted journal record %d: %s", i, rawStr)
+		}
+		var env struct {
+			Item struct {
+				Type      string `json:"type"`
+				Role      string `json:"role"`
+				CallID    string `json:"call_id"`
+				Name      string `json:"name"`
+				Arguments string `json:"arguments"`
+				Content   []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+				Summary []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"summary"`
+			} `json:"item"`
+			Meta struct {
+				At      string `json:"at"`
+				RunID   string `json:"run_id"`
+				Outcome string `json:"outcome"`
+			} `json:"meta"`
+		}
+		if uErr := json.Unmarshal(recs[i].Data, &env); uErr != nil {
+			t.Fatalf("unmarshal record %d: %v", i, uErr)
+		}
+		if env.Meta.At == "" || env.Meta.RunID != "run_nat_1" {
+			t.Fatalf("expected meta.at and meta.run_id=run_nat_1, got %+v", env.Meta)
+		}
+		switch env.Item.Type {
+		case "reasoning":
+			if len(env.Item.Summary) == 1 && env.Item.Summary[0].Type == "summary_text" && strings.Contains(env.Item.Summary[0].Text, "Planning memory") {
+				sawReasoning = true
+			}
+		case "function_call":
+			if env.Item.CallID == "call_mem" && env.Item.Name == "memory_write" && strings.Contains(env.Item.Arguments, `"name":"pref"`) {
+				sawFuncCall = true
+			}
+		case "function_call_output":
+			if env.Item.CallID == "call_mem" && env.Meta.Outcome == "success" {
+				sawFuncOutput = true
+			}
+		case "message":
+			if env.Item.Role == "assistant" && len(env.Item.Content) == 1 && env.Item.Content[0].Type == "output_text" && strings.Contains(env.Item.Content[0].Text, "All done!") {
+				sawAssistantMsg = true
+			}
+		}
+	}
+	if !sawReasoning || !sawFuncCall || !sawFuncOutput || !sawAssistantMsg {
+		t.Fatalf("missing Records v4 items: reasoning=%v function_call=%v function_call_output=%v assistant_message=%v",
+			sawReasoning, sawFuncCall, sawFuncOutput, sawAssistantMsg)
 	}
 }
 

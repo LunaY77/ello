@@ -255,6 +255,19 @@ func (s *Service) CompactSession(ctx context.Context, sessionID string, req Comp
 	if err != nil {
 		return nil, err
 	}
+	if s.bus != nil && !s.bus.IsClosed() {
+		prev := tokensBefore
+		_, _ = s.bus.Publish(sessionID, EventContextUpdated, harnessID, nil, ContextUpdatedEventPayload{
+			Tokens:        tokensAfter,
+			PrevTokens:    &prev,
+			Window:        sessRow.ContextWindow,
+			ContextTokens: tokensAfter,
+			ContextWindow: sessRow.ContextWindow,
+			Kind:          "context_compacted",
+			TokensBefore:  tokensBefore,
+			TokensAfter:   tokensAfter,
+		})
+	}
 	return &CompactSessionResponse{
 		SessionID:        sessionID,
 		HarnessID:        harnessID,

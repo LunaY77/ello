@@ -44,30 +44,44 @@ func main() {
 	}
 }
 
+type versionReport struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
 func newRootCmd() *cobra.Command {
+	var asJSON bool
 	root := &cobra.Command{
 		Use:           "ello-node",
 		Short:         "Stateless Ello remote execution node",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
+	root.PersistentFlags().BoolVar(&asJSON, "json", false, "Output structured JSON")
 	root.AddCommand(
-		newJoinCmd(),
+		newJoinCmd(&asJSON),
 		newStartCmd(),
-		newStatusCmd(),
-		newDoctorCmd(),
-		newVersionCmd(),
-		newProbeCmd(),
+		newStatusCmd(&asJSON),
+		newDoctorCmd(&asJSON),
+		newVersionCmd(&asJSON),
+		newProbeCmd(&asJSON),
 	)
 	return root
 }
 
-func newVersionCmd() *cobra.Command {
+func newVersionCmd(asJSON *bool) *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
 		Short: "Print ello-node build version",
-		Run: func(cmd *cobra.Command, _ []string) {
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if asJSON != nil && *asJSON {
+				return writeIndentedJSON(cmd, versionReport{
+					Name:    "ello-node",
+					Version: Version,
+				})
+			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "ello-node %s\n", Version)
+			return nil
 		},
 	}
 }

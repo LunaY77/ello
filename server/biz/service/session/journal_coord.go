@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 
 	"gorm.io/gen/field"
 	"gorm.io/gorm"
@@ -20,8 +21,9 @@ import (
 // JournalCoordinator synchronizes append-only JSONL v4 journal files with
 // SQLite session_nodes byte-offset indexes and session head pointers.
 type JournalCoordinator struct {
-	db    *dal.DBPair
-	store *journal.Store
+	db       *dal.DBPair
+	store    *journal.Store
+	appendMu sync.Mutex
 }
 
 // NewJournalCoordinator constructs a JournalCoordinator backed by db and store.
@@ -40,22 +42,6 @@ type sessionCreatedRecordData struct {
 	Model            string `json:"model"`
 	ParentSessionID  string `json:"parent_session_id,omitempty"`
 	ForkedFromNodeID string `json:"forked_from_node_id,omitempty"`
-}
-
-type journalItemBody struct {
-	Type    string `json:"type"`
-	Role    string `json:"role"`
-	Content any    `json:"content"`
-}
-
-type journalItemMeta struct {
-	Metadata any    `json:"metadata,omitempty"`
-	RunID    string `json:"run_id,omitempty"`
-}
-
-type journalItemRecordData struct {
-	Item journalItemBody `json:"item"`
-	Meta journalItemMeta `json:"meta"`
 }
 
 type journalNoticeRecordData struct {
@@ -136,69 +122,6 @@ func (j *JournalCoordinator) InitSession(
 		return nil, err
 	}
 	return node, nil
-}
-
-// AppendItemParams specifies fields for appending a dialogue item record.
-type AppendItemParams struct {
-	SessionID         string
-	Role              string
-	Content           any
-	Metadata          any
-	ReplyToNodeID     *string
-	RunID             *string
-	InputID           *string
-	SourceKind        *string
-	SourceConnectorID *string
-	GitCheckpointRef  *string
-	HasFileChanges    bool
-	HasImages         bool
-}
-
-// AppendItem appends a records_v4 KindItem record to the session journal and
-// atomically updates session_nodes and sessions head/seq pointers.
-func (j *JournalCoordinator) AppendItem(ctx context.Context, p AppendItemParams) (*model.SessionNode, error) {
-	itemType := "message"
-	switch p.Role {
-	case "user":
-		itemType = "user_message"
-	case "assistant":
-		itemType = "assistant_message"
-	}
-	meta := journalItemMeta{Metadata: p.Metadata}
-	if p.RunID != nil {
-		meta.RunID = *p.RunID
-	}
-	nested := journalItemRecordData{
-		Item: journalItemBody{
-			Type:    itemType,
-			Role:    p.Role,
-			Content: p.Content,
-		},
-		Meta: meta,
-	}
-	raw, err := json.Marshal(nested)
-	if err != nil {
-		return nil, fmt.Errorf("marshal item record data: %w", err)
-	}
-	role := p.Role
-	tokEst := int64((len(raw) + 3) / 4)
-	return j.appendRecord(ctx, appendRecordParams{
-		SessionID:         p.SessionID,
-		Kind:              journal.KindItem,
-		Role:              &role,
-		ReplyToNodeID:     p.ReplyToNodeID,
-		RunID:             p.RunID,
-		InputID:           p.InputID,
-		SourceKind:        p.SourceKind,
-		SourceConnectorID: p.SourceConnectorID,
-		GitCheckpointRef:  p.GitCheckpointRef,
-		HasFileChanges:    p.HasFileChanges,
-		HasImages:         p.HasImages,
-		TokenEstimate:     tokEst,
-		OnActiveBranch:    true,
-		AdvanceHead:       true,
-		Data:              raw,
-	})
 }
 
 // AppendNotice appends a KindSystemNotice record on the active branch.
@@ -289,10 +212,14 @@ type appendRecordParams struct {
 	TokenEstimate     int64
 	OnActiveBranch    bool
 	AdvanceHead       bool
+	CreatedAt         string
 	Data              json.RawMessage
 }
 
 func (j *JournalCoordinator) appendRecord(ctx context.Context, p appendRecordParams) (*model.SessionNode, error) {
+	j.appendMu.Lock()
+	defer j.appendMu.Unlock()
+
 	sessRow, err := j.db.ReaderQuery.Session.WithContext(ctx).
 		Where(j.db.ReaderQuery.Session.ID.Eq(p.SessionID)).
 		First()
@@ -307,7 +234,10 @@ func (j *JournalCoordinator) appendRecord(ctx context.Context, p appendRecordPar
 	if err != nil {
 		return nil, err
 	}
-	now := j.db.NowISO()
+	now := p.CreatedAt
+	if now == "" {
+		now = j.db.NowISO()
+	}
 	nodeID := constants.MustNewPrefixedID(constants.PrefixSessionNode)
 	parentID := cloneStringPtr(sessRow.ActiveHeadNodeID)
 

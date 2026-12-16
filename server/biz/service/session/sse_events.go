@@ -134,6 +134,24 @@ type QueueUpdatedEventPayload struct {
 	Position     int64  `json:"position"`
 }
 
+// ContextUpdatedEventPayload is the typed SSE payload for context.updated events.
+// It carries both canonical tokens/window fields and context_tokens/context_window
+// aliases alongside the structured breakdown so clients can refresh the context
+// indicator immediately without reloading the session.
+type ContextUpdatedEventPayload struct {
+	Tokens        int64             `json:"tokens"`
+	PrevTokens    *int64            `json:"prev_tokens,omitempty"`
+	Window        int64             `json:"window"`
+	ContextTokens int64             `json:"context_tokens"`
+	ContextWindow int64             `json:"context_window"`
+	Breakdown     *ContextBreakdown `json:"breakdown,omitempty"`
+	Kind          string            `json:"kind,omitempty"`
+	Trigger       string            `json:"trigger,omitempty"`
+	TokensBefore  int64             `json:"tokens_before,omitempty"`
+	TokensAfter   int64             `json:"tokens_after,omitempty"`
+	Pruned        int               `json:"pruned,omitempty"`
+}
+
 type botOfferNoticeEventPayload struct {
 	Code    string `json:"code"`
 	OfferID string `json:"offer_id"`

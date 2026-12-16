@@ -23,7 +23,7 @@ func TestElloNodeCLI_VersionProbeJoinPairStatusAndDoctor(t *testing.T) {
 	t.Setenv("USERPROFILE", tmp)
 	t.Setenv("ELLO_HOME", tmp)
 
-	// 1. version command.
+	// 1. version command (text and global --json both before and after subcommand).
 	var out bytes.Buffer
 	root := newRootCmd()
 	root.SetOut(&out)
@@ -35,7 +35,19 @@ func TestElloNodeCLI_VersionProbeJoinPairStatusAndDoctor(t *testing.T) {
 		t.Fatalf("unexpected version output: %q", out.String())
 	}
 
-	// 2. probe command.
+	out.Reset()
+	root = newRootCmd()
+	root.SetOut(&out)
+	root.SetArgs([]string{"version", "--json"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("version --json failed: %v", err)
+	}
+	var verJSON versionReport
+	if err := json.Unmarshal(out.Bytes(), &verJSON); err != nil || verJSON.Name != "ello-node" || verJSON.Version != Version {
+		t.Fatalf("unexpected version --json output: %q (err=%v)", out.String(), err)
+	}
+
+	// 2. probe command (text, subcommand --json, and root persistent --json).
 	out.Reset()
 	root = newRootCmd()
 	root.SetOut(&out)
@@ -45,6 +57,21 @@ func TestElloNodeCLI_VersionProbeJoinPairStatusAndDoctor(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "loopback=true") {
 		t.Fatalf("unexpected probe output: %q", out.String())
+	}
+
+	for _, args := range [][]string{{"probe", "--json"}, {"--json", "probe"}} {
+		out.Reset()
+		root = newRootCmd()
+		root.SetOut(&out)
+		root.SetArgs(args)
+		if err := root.Execute(); err != nil {
+			t.Fatalf("probe %v failed: %v", args, err)
+		}
+		var probeJSON probeReport
+		if err := json.Unmarshal(out.Bytes(), &probeJSON); err != nil ||
+			!probeJSON.OK || !probeJSON.TreeGuardOK || !probeJSON.LoopbackOK || probeJSON.Name != "ello-node" {
+			t.Fatalf("unexpected probe %v JSON output: %q (err=%v)", args, out.String(), err)
+		}
 	}
 
 	// 3. status when unconfigured returns non-zero exitError and configured=false JSON.

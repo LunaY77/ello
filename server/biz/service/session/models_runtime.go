@@ -189,6 +189,7 @@ type RunUsage struct {
 type RunOutcome struct {
 	Status             RunStatus
 	AssistantText      string
+	AssistantPersisted bool
 	HarnessRef         *string
 	Usage              *RunUsage
 	CostUSDEst         float64

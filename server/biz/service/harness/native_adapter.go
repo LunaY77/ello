@@ -25,22 +25,23 @@ const defaultNativeMaxTurns = 40
 
 // NativeOptions configures the in-process NativeAdapter backed by pkg/agent.
 type NativeOptions struct {
-	Resolver        provider.Resolver
-	Catalog         *NativeModelCatalog
-	DB              *dal.DBPair
-	Journal         *journal.Store
-	Skills          *SkillService
-	Domain          NativeDomainServices
-	MCPManager      *mcp.Manager
-	ExtraTools      []tool.Tool
-	WebSearcher     builtin.WebSearcher
-	Compaction      *compaction.Policy
-	MaxTurns        int
-	DefaultWorkDir  string
-	Redactor        *eventbus.SecretRedactor
-	Clock           func() time.Time
-	EnvLookup       func(string) string
-	AllowFullAccess bool
+	Resolver           provider.Resolver
+	Catalog            *NativeModelCatalog
+	DB                 *dal.DBPair
+	Journal            *journal.Store
+	JournalCoordinator *session.JournalCoordinator
+	Skills             *SkillService
+	Domain             NativeDomainServices
+	MCPManager         *mcp.Manager
+	ExtraTools         []tool.Tool
+	WebSearcher        builtin.WebSearcher
+	Compaction         *compaction.Policy
+	MaxTurns           int
+	DefaultWorkDir     string
+	Redactor           *eventbus.SecretRedactor
+	Clock              func() time.Time
+	EnvLookup          func(string) string
+	AllowFullAccess    bool
 }
 
 // NativeAdapter bridges Ello's Session runtime directly to the domain-agnostic
@@ -52,6 +53,7 @@ type NativeAdapter struct {
 	catalog         NativeModelCatalog
 	db              *dal.DBPair
 	journal         *journal.Store
+	journalCoord    *session.JournalCoordinator
 	skills          *SkillService
 	domain          NativeDomainServices
 	mcpManager      *mcp.Manager
@@ -90,11 +92,20 @@ func NewNativeAdapter(opts NativeOptions) *NativeAdapter {
 	if maxTurns <= 0 {
 		maxTurns = defaultNativeMaxTurns
 	}
+	jStore := opts.Journal
+	jCoord := opts.JournalCoordinator
+	if jCoord == nil && opts.DB != nil && jStore != nil {
+		jCoord = session.NewJournalCoordinator(opts.DB, jStore)
+	}
+	if jStore == nil && jCoord != nil {
+		jStore = jCoord.Store()
+	}
 	return &NativeAdapter{
 		resolver:        resolver,
 		catalog:         catalog,
 		db:              opts.DB,
-		journal:         opts.Journal,
+		journal:         jStore,
+		journalCoord:    jCoord,
 		skills:          opts.Skills,
 		domain:          opts.Domain,
 		mcpManager:      opts.MCPManager,
