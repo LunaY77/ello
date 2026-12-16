@@ -1,19 +1,19 @@
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import {
-  computeFlyoutSide,
-  computeFlyoutTop,
-  isRowVisibleInScrollContainer,
-} from './flyout-position';
+import { ContextPopover } from './ContextPopover';
 import { ModelPickerPopover } from './ModelPickerPopover';
 
+import type { ReasoningEffort } from '@/lib/api';
 import {
   buildHarnessCapabilityCatalog,
   type HarnessCapabilitySchema,
   type ModelCapabilitySchema,
 } from '@/lib/composer';
+import { getOverlaysState } from '@/store/overlays';
+import { FakeBackend } from '@/testing/fake-backend';
 import { createDefaultHarnesses } from '@/testing/fake-seed';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
@@ -64,78 +64,6 @@ function makeDomRect(
     toJSON: () => ({}),
   };
 }
-
-describe('flyout-position math', () => {
-  it('aligns top and middle rows directly beside the hovered row and clamps bottom rows to menu bottom', () => {
-    const base = {
-      containerTop: 300,
-      containerBottom: 700,
-      containerBorderTop: 1,
-      flyoutHeight: 196,
-      viewportHeight: 820,
-    };
-
-    // Top row (rowTop = 334 -> desired = 328 -> relative top = 27)
-    expect(computeFlyoutTop({ ...base, rowTop: 334 })).toBe(27);
-    // Middle row (rowTop = 486 -> desired = 480 -> relative top = 179)
-    expect(computeFlyoutTop({ ...base, rowTop: 486 })).toBe(179);
-    // Bottom row (rowTop = 656 -> desired = 650 -> clamped to 700 - 196 = 504 -> relative top = 203)
-    expect(computeFlyoutTop({ ...base, rowTop: 656 })).toBe(203);
-  });
-
-  it('clamps to viewport top and bottom margins when the container extends near viewport edges', () => {
-    // Near bottom of a tight 720px viewport
-    expect(
-      computeFlyoutTop({
-        containerTop: 340,
-        containerBottom: 740,
-        containerBorderTop: 1,
-        rowTop: 690,
-        flyoutHeight: 200,
-        viewportHeight: 720,
-      }),
-    ).toBe(512 - 341);
-
-    // Near top of viewport when containerTop is clipped above viewport
-    expect(
-      computeFlyoutTop({
-        containerTop: -20,
-        containerBottom: 380,
-        containerBorderTop: 1,
-        rowTop: 4,
-        flyoutHeight: 180,
-        viewportHeight: 720,
-      }),
-    ).toBe(8 - -19);
-  });
-
-  it('keeps bottom flush with container for short menus shorter than the flyout', () => {
-    // Short 3-model menu (height 150 < flyoutHeight 200)
-    expect(
-      computeFlyoutTop({
-        containerTop: 500,
-        containerBottom: 650,
-        containerBorderTop: 1,
-        rowTop: 534,
-        flyoutHeight: 200,
-        viewportHeight: 820,
-      }),
-    ).toBe(450 - 501);
-  });
-
-  it('flips flyout side to left when right viewport space is insufficient', () => {
-    expect(computeFlyoutSide(100, 376, 1280)).toBe('right');
-    expect(computeFlyoutSide(700, 976, 1024)).toBe('left');
-    expect(computeFlyoutSide(100, 376, 400)).toBe('right');
-  });
-
-  it('checks scrollport visibility safely including unmeasured zero-height rects', () => {
-    expect(isRowVisibleInScrollContainer(0, 0, 0, 0)).toBe(true);
-    expect(isRowVisibleInScrollContainer(400, 436, 340, 700)).toBe(true);
-    expect(isRowVisibleInScrollContainer(300, 336, 340, 700)).toBe(false);
-    expect(isRowVisibleInScrollContainer(704, 740, 340, 700)).toBe(false);
-  });
-});
 
 describe('ModelPickerPopover long-list scroll & dynamic flyout alignment', () => {
   afterEach(() => {
@@ -303,5 +231,216 @@ describe('ModelPickerPopover long-list scroll & dynamic flyout alignment', () =>
     const trigger = screen.getByTestId('model-picker-trigger');
     expect(trigger).toHaveTextContent('zai/glm-5.4[1m]');
     expect(trigger).not.toHaveTextContent('claude-model-01');
+  });
+
+  it('shows unavailable model fallback CTA inside right flyout for Claude harness without cluttering main list', async () => {
+    const onChange = vi.fn();
+    const user = userEvent.setup();
+    const catalog = buildHarnessCapabilityCatalog(
+      createDefaultHarnesses('2026-12-02T08:00:00Z'),
+    );
+
+    renderWithProviders(
+      <ModelPickerPopover
+        engine="claude"
+        model="Claude Opus 5.5"
+        effort="medium"
+        fast={false}
+        catalog={catalog}
+        onChange={onChange}
+      />,
+    );
+
+    await user.click(screen.getByTestId('model-picker-trigger'));
+    const menu = await screen.findByTestId('model-picker-menu');
+    const unavailableRow = within(menu).getByRole('menuitemradio', {
+      name: /Claude Fable 5\.1.*不可用/,
+    });
+    await user.hover(unavailableRow);
+
+    const flyout = await screen.findByTestId('thinking-effort-flyout');
+    const fallbackBtn = within(flyout).getByRole('button', {
+      name: /切换至 Claude Sonnet 5\.5/,
+    });
+    await user.click(fallbackBtn);
+
+    expect(onChange).toHaveBeenCalledWith({
+      model: 'Claude Sonnet 5.5',
+      effort: 'medium',
+      fast: false,
+      ultracode: false,
+      engine: 'claude',
+    });
+  });
+
+  it('keeps thinking effort strictly independent per model and checks the hovered non-active model effort in the right flyout', async () => {
+    const user = userEvent.setup();
+
+    function IndependentEffortHarness() {
+      const [selection, setSelection] = useState<{
+        model: string;
+        effort: ReasoningEffort;
+        fast: boolean;
+      }>({
+        model: 'Claude Opus 5.5',
+        effort: 'low',
+        fast: false,
+      });
+      const [effortByModel, setEffortByModel] = useState<
+        Record<string, ReasoningEffort>
+      >({
+        'Claude Opus 5.5': 'low',
+        'Claude Sonnet 5.5': 'high',
+        'Claude Haiku 5.5': 'medium',
+      });
+
+      return (
+        <ModelPickerPopover
+          engine="claude"
+          model={selection.model}
+          effort={selection.effort}
+          fast={selection.fast}
+          catalog={buildHarnessCapabilityCatalog(
+            createDefaultHarnesses('2026-12-02T08:00:00Z'),
+          )}
+          effortByModel={effortByModel}
+          onChange={(next) => {
+            setEffortByModel((prev) => ({
+              ...prev,
+              [selection.model]: selection.effort,
+              [next.model]: next.effort,
+            }));
+            setSelection({
+              model: next.model,
+              effort: next.effort,
+              fast: next.fast,
+            });
+          }}
+        />
+      );
+    }
+
+    renderWithProviders(<IndependentEffortHarness />);
+
+    await user.click(screen.getByTestId('model-picker-trigger'));
+    let menu = await screen.findByTestId('model-picker-menu');
+    const opusRow = within(menu).getByRole('menuitemradio', {
+      name: /Claude Opus 5\.5/,
+    });
+    expect(opusRow).toHaveTextContent('低');
+    expect(
+      within(menu).getByRole('menuitemradio', { name: /Claude Sonnet 5\.5/ }),
+    ).toHaveTextContent('高');
+    expect(
+      within(menu).getByRole('menuitemradio', { name: /Claude Haiku 5\.5/ }),
+    ).toHaveTextContent('中');
+
+    await user.hover(opusRow);
+    let flyout = await screen.findByTestId('thinking-effort-flyout');
+    expect(
+      within(flyout).getByRole('menuitemradio', { name: '低' }),
+    ).toHaveAttribute('aria-checked', 'true');
+    await user.click(
+      within(flyout).getByRole('menuitemradio', { name: '超高' }),
+    );
+
+    await user.click(screen.getByTestId('model-picker-trigger'));
+    menu = await screen.findByTestId('model-picker-menu');
+    expect(
+      within(menu).getByRole('menuitemradio', { name: /Claude Opus 5\.5/ }),
+    ).toHaveTextContent('超高');
+    const sonnetRow = within(menu).getByRole('menuitemradio', {
+      name: /Claude Sonnet 5\.5/,
+    });
+    expect(sonnetRow).toHaveTextContent('高');
+    expect(
+      within(menu).getByRole('menuitemradio', { name: /Claude Haiku 5\.5/ }),
+    ).toHaveTextContent('中');
+
+    await user.hover(sonnetRow);
+    flyout = await screen.findByTestId('thinking-effort-flyout');
+    const highItem = within(flyout).getByRole('menuitemradio', { name: '高' });
+    expect(highItem).toHaveAttribute('aria-checked', 'true');
+    expect(highItem.querySelector('svg')).not.toBeNull();
+    expect(
+      within(flyout).getByRole('menuitemradio', { name: '超高' }),
+    ).toHaveAttribute('aria-checked', 'false');
+
+    await user.click(sonnetRow);
+    const trigger = screen.getByTestId('model-picker-trigger');
+    expect(trigger).toHaveTextContent('Claude Sonnet 5.5');
+    expect(trigger).toHaveTextContent('高');
+  });
+
+  it('C16: supports ModelPicker search >= 8 models, nativeBrowserOccludedCount, and ContextPopover 92%/96% tones', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const baseCatalog = buildHarnessCapabilityCatalog(backend.harnesses);
+    const manyModels: ModelCapabilitySchema[] = Array.from(
+      { length: 10 },
+      (_, idx) => ({
+        id: `claude-model-${idx + 1}`,
+        name: `Claude Model ${idx + 1}`,
+        harness: 'claude',
+        contextWindow: 200_000,
+        effort_levels: ['low', 'medium', 'high'],
+        defaultEffort: 'medium',
+        fast: idx % 2 === 0,
+        ultracode: false,
+        available: true,
+      }),
+    );
+    const catalog: Record<keyof typeof baseCatalog, HarnessCapabilitySchema> = {
+      ...baseCatalog,
+      claude: {
+        ...baseCatalog.claude,
+        models: manyModels,
+      },
+    };
+
+    renderWithProviders(
+      <>
+        <ModelPickerPopover
+          engine="claude"
+          model="claude-model-1"
+          effort="medium"
+          fast={false}
+          catalog={catalog}
+          onChange={vi.fn()}
+        />
+        <ContextPopover
+          ctxTokens={920_000}
+          ctxPrevTokens={920_000}
+          ctxWindow={1_000_000}
+          running={false}
+        />
+        <ContextPopover
+          ctxTokens={960_000}
+          ctxPrevTokens={960_000}
+          ctxWindow={1_000_000}
+          running={false}
+        />
+      </>,
+    );
+
+    const trigger = screen.getByTestId('model-picker-trigger');
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+    await user.click(trigger);
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    const searchInput = await screen.findByTestId('model-picker-search');
+    expect(searchInput.getAttribute('placeholder')).not.toContain('{harness}');
+    expect(searchInput.getAttribute('aria-label')).not.toContain('{harness}');
+    await user.type(searchInput, 'Model 9');
+    expect(
+      within(screen.getByTestId('model-picker-menu')).getByText(
+        'Claude Model 9',
+      ),
+    ).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    const ctxTriggers = screen.getAllByTestId('context-popover-trigger');
+    expect(ctxTriggers[0]).toHaveAttribute('data-context-tone', 'warning');
+    expect(ctxTriggers[1]).toHaveAttribute('data-context-tone', 'critical');
   });
 });

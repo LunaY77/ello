@@ -36,7 +36,7 @@ afterEach(async () => {
   }
 });
 
-describe('DesktopApiProxy security validation (parity with proxy.rs)', () => {
+describe('DesktopApiProxy security validation', () => {
   it('enforces local loopback-only, manual HTTPS/loopback-HTTP, and /v1 path restrictions', () => {
     // local 仅允许 loopback + /v1
     expect(
@@ -251,5 +251,250 @@ describe('DesktopApiProxy security validation (parity with proxy.rs)', () => {
     });
     expect(sseStreamClosed).toBe(true);
     proxy.dispose();
+  });
+
+  it('allows Tailscale/private LAN HTTP, isolates per-profile tokens, and restricts anonymous proxy to POST /v1/pairing/exchange', async () => {
+    // Tailscale CGNAT / IPv6 / RFC1918 LAN HTTP 放行，公网明文 HTTP 仍拒绝
+    expect(
+      validateProxyTargetUrl('paired', 'http://100.64.12.8:8765', '/v1/devices')
+        .href,
+    ).toBe('http://100.64.12.8:8765/v1/devices');
+    expect(
+      validateProxyTargetUrl(
+        'paired',
+        'http://[fd7a:115c:a1e0::12]:8765',
+        '/v1/hosts',
+      ).href,
+    ).toBe('http://[fd7a:115c:a1e0::12]:8765/v1/hosts');
+    expect(
+      validateProxyTargetUrl('manual', 'http://192.168.1.50:8765', '/v1/health')
+        .href,
+    ).toBe('http://192.168.1.50:8765/v1/health');
+    expect(() =>
+      validateProxyTargetUrl('paired', 'http://8.8.8.8:8765', '/v1/devices'),
+    ).toThrow(/HTTPS/);
+    expect(() =>
+      validateProxyTargetUrl(
+        'paired',
+        'http://100.64.1.1.evil.example',
+        '/v1/devices',
+      ),
+    ).toThrow(/HTTPS/);
+
+    const userDataDir = mkdtempSync(path.join(tmpdir(), 'ello-proxy-multi-'));
+    tempDirs.push(userDataDir);
+    const tokenStore = new DesktopTokenStore({
+      userDataDir,
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: (plain) => Buffer.from(`enc:${plain}`, 'utf8'),
+        decryptString: (buf) => buf.toString('utf8').slice('enc:'.length),
+      },
+    });
+    tokenStore.saveRemoteToken('tok-alpha', 'host_alpha');
+    tokenStore.saveRemoteToken('tok-beta', 'host_beta');
+
+    const observedAuths: (string | null)[] = [];
+    const proxy = new DesktopApiProxy({
+      tokenStore,
+      fetchImpl: (_input, init) => {
+        const headers = new Headers(init?.headers);
+        observedAuths.push(headers.get('authorization'));
+        return Promise.resolve(
+          new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+      },
+    });
+
+    expect(proxy.hasToken('paired', 'host_alpha')).toBe(true);
+    expect(proxy.hasToken('paired', 'host_missing')).toBe(false);
+
+    await proxy.proxyHttp({
+      source: 'paired',
+      baseUrl: 'http://100.64.12.8:8765',
+      profileId: 'host_alpha',
+      method: 'GET',
+      path: '/v1/devices',
+    });
+    await proxy.proxyHttp({
+      source: 'paired',
+      baseUrl: 'http://100.64.12.9:8765',
+      profileId: 'host_beta',
+      method: 'GET',
+      path: '/v1/devices',
+    });
+    // 匿名代理仅放行 POST /v1/pairing/exchange，且不注入 Authorization 头
+    await proxy.proxyHttp({
+      source: 'paired',
+      baseUrl: 'http://100.64.12.8:8765',
+      method: 'POST',
+      path: '/v1/pairing/exchange',
+      anonymous: true,
+      headers: { Authorization: 'Bearer spoofed' },
+      body: JSON.stringify({ code: 'abc' }),
+    });
+    expect(observedAuths).toEqual([
+      'Bearer tok-alpha',
+      'Bearer tok-beta',
+      null,
+    ]);
+
+    await expect(
+      proxy.proxyHttp({
+        source: 'paired',
+        baseUrl: 'http://100.64.12.8:8765',
+        method: 'GET',
+        path: '/v1/devices',
+        anonymous: true,
+      }),
+    ).rejects.toThrow(/pairing\/exchange/);
+  });
+
+  it('blocks baseUrl query/hash/path traversal bypasses and enforces normalized finalUrl.pathname on anonymous and authenticated proxy calls', async () => {
+    const userDataDir = mkdtempSync(path.join(tmpdir(), 'ello-proxy-sec-'));
+    tempDirs.push(userDataDir);
+    const tokenStore = new DesktopTokenStore({
+      userDataDir,
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: (plain) => Buffer.from(`enc:${plain}`, 'utf8'),
+        decryptString: (buf) => buf.toString('utf8').slice('enc:'.length),
+      },
+    });
+    tokenStore.saveRemoteToken('tok-secret', 'host_sec');
+
+    let fetchCalls = 0;
+    const proxy = new DesktopApiProxy({
+      tokenStore,
+      fetchImpl: () => {
+        fetchCalls += 1;
+        return Promise.resolve(
+          new Response(JSON.stringify({ ok: true }), { status: 200 }),
+        );
+      },
+    });
+
+    // 1. 匿名白名单绕过向量：baseUrl 携带 `#` 或 `?` 试图劫持真实路径，全部拒绝
+    await expect(
+      proxy.proxyHttp({
+        source: 'paired',
+        baseUrl: 'http://100.64.12.8:8765/v1/devices#',
+        method: 'POST',
+        path: '/v1/pairing/exchange',
+        anonymous: true,
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      proxy.proxyHttp({
+        source: 'paired',
+        baseUrl: 'http://100.64.12.8:8765/admin/reset?x=1',
+        method: 'POST',
+        path: '/v1/pairing/exchange',
+        anonymous: true,
+      }),
+    ).rejects.toThrow();
+
+    // 2. reqPath 相对段穿越 / 片段 / 查询参数绕过匿名白名单，全部拒绝
+    await expect(
+      proxy.proxyHttp({
+        source: 'paired',
+        baseUrl: 'http://100.64.12.8:8765',
+        method: 'POST',
+        path: '/v1/pairing/exchange/../devices',
+        anonymous: true,
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      proxy.proxyHttp({
+        source: 'paired',
+        baseUrl: 'http://100.64.12.8:8765',
+        method: 'POST',
+        path: '/v1/pairing/exchange?foo=1',
+        anonymous: true,
+      }),
+    ).rejects.toThrow(/pairing\/exchange/);
+
+    await expect(
+      proxy.proxyHttp({
+        source: 'paired',
+        baseUrl: 'http://100.64.12.8:8765',
+        method: 'POST',
+        path: '/v1/pairing/exchange?',
+        anonymous: true,
+      }),
+    ).rejects.toThrow(/pairing\/exchange/);
+
+    await expect(
+      proxy.proxyHttp({
+        source: 'paired',
+        baseUrl: 'http://100.64.12.8:8765',
+        method: 'POST',
+        path: '/v1/pairing/exchange#frag',
+        anonymous: true,
+      }),
+    ).rejects.toThrow(/非法字符/);
+
+    // 3. 非匿名请求经由 baseUrl `#` / `?` / `..` / `/v1/*` 前缀或 reqPath `#` 逃逸 `/v1/*`，全部拒绝
+    for (const badBase of [
+      'http://100.64.12.8:8765/non-v1/secret#',
+      'http://100.64.12.8:8765/non-v1/secret?a=1',
+      'http://100.64.12.8:8765/non-v1/secret?',
+      'http://100.64.12.8:8765/v1/devices',
+      'http://100.64.12.8:8765/proxy/../admin',
+      'http://100.64.12.8:8765/proxy/%2e%2e/admin',
+      'http://100.64.12.8:8765\\admin',
+    ]) {
+      expect(() =>
+        validateProxyTargetUrl('paired', badBase, '/v1/health'),
+      ).toThrow();
+      await expect(
+        proxy.proxyHttp({
+          source: 'paired',
+          baseUrl: badBase,
+          profileId: 'host_sec',
+          method: 'GET',
+          path: '/v1/health',
+        }),
+      ).rejects.toThrow();
+    }
+
+    expect(() =>
+      validateProxyTargetUrl(
+        'local',
+        'http://127.0.0.1:8765/sub',
+        '/v1/health',
+      ),
+    ).toThrow(/子路径/);
+    expect(() =>
+      validateProxyTargetUrl(
+        'paired',
+        'http://100.64.12.8:8765',
+        '/v1/health#frag',
+      ),
+    ).toThrow(/非法字符/);
+    expect(() =>
+      validateProxyTargetUrl(
+        'paired',
+        'http://100.64.12.8:8765',
+        '/v1/pairing/exchange/../devices',
+      ),
+    ).toThrow(/相对跳转/);
+
+    // 所有拒绝场景均不应触发任何底层网络请求
+    expect(fetchCalls).toBe(0);
+
+    // 4. 合法 HTTPS 反向代理子路径仍正常工作且严格限定 `${basePath}/v1/*`
+    expect(
+      validateProxyTargetUrl(
+        'manual',
+        'https://ello.example.com/proxy/ello/v1/',
+        '/v1/health',
+      ).href,
+    ).toBe('https://ello.example.com/proxy/ello/v1/health');
   });
 });

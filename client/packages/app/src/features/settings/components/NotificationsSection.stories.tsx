@@ -155,38 +155,6 @@ export const Overflow: Story = {
   ],
 };
 
-export const Light: Story = {
-  decorators: [
-    (Story) => (
-      <SettingsStoryBoundary
-        agents={{ byName: SAMPLE_AGENTS, status: 'ready' }}
-        notifications={OVERNIGHT_DND}
-        notificationPermission="granted"
-        theme="light"
-      >
-        <Story />
-      </SettingsStoryBoundary>
-    ),
-  ],
-};
-
-export const Dark: Story = {
-  decorators: [
-    (Story) => (
-      <div className="dark rounded-xl bg-background p-6 text-foreground">
-        <SettingsStoryBoundary
-          agents={{ byName: SAMPLE_AGENTS, status: 'ready' }}
-          notifications={OVERNIGHT_DND}
-          notificationPermission="granted"
-          theme="dark"
-        >
-          <Story />
-        </SettingsStoryBoundary>
-      </div>
-    ),
-  ],
-};
-
 export const WorstCase: Story = {
   decorators: [
     (Story) => (
@@ -195,7 +163,6 @@ export const WorstCase: Story = {
           agents={{ byName: MUTED_OVERFLOW_AGENTS, status: 'ready' }}
           notifications={WORST_CASE_PREFS}
           notificationPermission="denied"
-          theme="light"
         >
           <Story />
         </SettingsStoryBoundary>

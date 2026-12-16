@@ -160,7 +160,7 @@ export interface CreateBrowserHandoffApiOptions {
 }
 
 /**
- * 局部浏览器人工接管 API 封装（对接 BE-Wave 1 `POST /v1/browser/tabs/{browser_tab_id}/handoff/takeover`
+ * 局部浏览器人工接管 API 封装（对接 `POST /v1/browser/tabs/{browser_tab_id}/handoff/takeover`
  * 与 `/handoff/resume`，携带 `expected_control_epoch` 与 `Idempotency-Key`，遇 `409` 自动刷新同步）。
  */
 export function createBrowserHandoffApi({

@@ -201,7 +201,7 @@ export function MissionControlPage({
   const childrenQueryParentIds = useMemo(() => {
     const ids = new Set<string>();
     for (const item of allRootItems) {
-      if ((item.progress?.total ?? 0) > 0) {
+      if (item.progress.total > 0) {
         ids.add(item.id);
       }
     }
@@ -231,7 +231,7 @@ export function MissionControlPage({
   // Auto-expand parent rows that contain needs_you children
   useEffect(() => {
     const parentsNeedingExpand = allRootItems.filter(
-      (item) => (item.progress?.needs_you ?? 0) > 0,
+      (item) => item.progress.needs_you > 0,
     );
     if (parentsNeedingExpand.length === 0) return;
 
@@ -957,7 +957,7 @@ export function MissionControlPage({
                               )}
                               hasChildren={
                                 entry.variant === 'parent' &&
-                                ((entry.item.progress?.total ?? 0) > 0 ||
+                                (entry.item.progress.total > 0 ||
                                   (childrenByParent[entry.item.id]?.length ??
                                     0) > 0)
                               }

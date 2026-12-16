@@ -1,61 +1,119 @@
-import { useEffect, useId, useState } from 'react';
-import { toast } from 'sonner';
+import { useMemo, useState } from 'react';
 
-import { validateConnectionUrl } from './connection-validation';
+import { AddDeviceModal } from './AddDeviceModal';
+import { DevicesPanel } from './DevicesPanel';
 import {
   SettingsGroup,
-  SettingsInlineError,
   SettingsRow,
   SettingsSectionHeader,
-  SettingsStatusBadge,
-  type SettingsStatusTone,
 } from './SettingsParts';
 
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useConnection } from '@/features/connection';
+import { useConnection, type HostVisualStatus } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import { describeError } from '@/lib/errors';
-import { isMac } from '@/lib/platform';
+import type {
+  DesktopHostInfo,
+  DeviceView,
+  PairingCodeResponse,
+} from '@/lib/api';
 import { useConnectionPhase, useHealth } from '@/store/connection';
+import {
+  deriveDefaultHostName,
+  HOST_PROFILE_ID_LOCAL,
+  useActiveHostProfile,
+  useHostProfiles,
+  type SavedHostProfile,
+} from '@/store/prefs';
+import { cn } from '@/utils/cn';
 
-/** C31 · 服务连接：统一迁入 SettingsGroup，含 3 档中性微标、URL/Token `aria-invalid` 校验与宽锁 `loading` 重试。 */
-export function ConnectionSection() {
+function formatHostPort(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.host || rawUrl;
+  } catch {
+    return rawUrl;
+  }
+}
+
+function dotClass(status: HostVisualStatus): string {
+  if (status === 'live') return 'bg-[var(--success)]';
+  if (status === 'connecting') return 'bg-[var(--input)]';
+  return 'bg-[var(--destructive)]';
+}
+
+export interface ConnectionSectionProps {
+  /** 仅用于 Storybook/测试覆盖已配对设备清单。 */
+  devicesOverride?: readonly DeviceView[];
+  /** 仅用于 Storybook/测试覆盖在线执行宿主清单。 */
+  hostsOverride?: readonly DesktopHostInfo[];
+  /** 仅用于 Storybook/测试覆盖已保存主机列表。 */
+  profilesOverride?: readonly SavedHostProfile[];
+  /** 仅用于 Storybook/测试覆盖当前本机 `device_id`。 */
+  currentDeviceIdOverride?: string | null;
+  /** 仅用于 Storybook/测试覆盖每个主机状态圆点。 */
+  statusByProfileId?: Readonly<Record<string, HostVisualStatus>>;
+  /** 仅用于 Storybook/测试固定相对时间基准毫秒戳。 */
+  nowMsOverride?: number;
+  /** 仅用于 Storybook 默认打开「添加设备」弹窗。 */
+  defaultAddDeviceOpen?: boolean;
+  /** 仅用于 Storybook 注入静态配对码。 */
+  initialCodeOverride?: PairingCodeResponse | null;
+  /** 仅用于 Storybook 锁定倒计时秒数。 */
+  remainingSecondsOverride?: number;
+}
+
+/**
+ * `Settings → 服务连接`。
+ * - 页面标题下方零灰色副标题，全部分组严格零控件下方灰色解释段落；
+ * - 三大分组：`当前主脑`（右上角 `添加主机`）、`已配对设备与执行节点`（`+ 添加设备` 弹窗）、`已保存主机`（一键 `切换`）。
+ */
+export function ConnectionSection({
+  devicesOverride,
+  hostsOverride,
+  profilesOverride,
+  currentDeviceIdOverride,
+  statusByProfileId,
+  nowMsOverride,
+  defaultAddDeviceOpen = false,
+  initialCodeOverride,
+  remainingSecondsOverride,
+}: ConnectionSectionProps) {
   const { pick } = useI18n();
-  const { boot, connect, probe, disconnect } = useConnection();
+  const { boot, switchProfile, openAddHost, disconnect } = useConnection();
   const health = useHealth();
   const phase = useConnectionPhase();
+  const storedProfiles = useHostProfiles();
+  const activeProfile = useActiveHostProfile();
+  const [addDeviceOpen, setAddDeviceOpen] = useState(defaultAddDeviceOpen);
 
-  const initialUrl = boot.kind === 'ready' ? boot.connection.baseUrl : '';
-  const [urlDraft, setUrlDraft] = useState(initialUrl);
-  const [tokenDraft, setTokenDraft] = useState('');
-  const [urlError, setUrlError] = useState<string | null>(null);
-  const [tokenError, setTokenError] = useState<string | null>(null);
-  const [testing, setTesting] = useState(false);
-  const [testError, setTestError] = useState<string | null>(null);
-  const [testPassed, setTestPassed] = useState(false);
-
-  const urlInputId = useId();
-  const tokenInputId = useId();
-
-  useEffect(() => {
+  const profiles = useMemo<readonly SavedHostProfile[]>(() => {
+    if (profilesOverride) return profilesOverride;
+    if (storedProfiles.length > 0) return storedProfiles;
     if (boot.kind === 'ready') {
-      setUrlDraft(boot.connection.baseUrl);
+      const conn = boot.connection;
+      return [
+        {
+          id:
+            conn.profileId ??
+            (conn.source === 'local' ? HOST_PROFILE_ID_LOCAL : 'host_active'),
+          name: conn.name ?? deriveDefaultHostName(conn.source, conn.baseUrl),
+          source: conn.source,
+          baseUrl: conn.baseUrl,
+          ...(conn.deviceId ? { deviceId: conn.deviceId } : {}),
+        },
+      ];
     }
-  }, [boot]);
+    return [];
+  }, [boot, profilesOverride, storedProfiles]);
 
   if (boot.kind === 'loading') {
     return (
-      <div className="flex flex-col gap-5">
+      <div className="flex flex-col gap-4">
         <SettingsSectionHeader
           title={pick({ zh: '服务连接', en: 'Connection' })}
-          description={pick({
-            zh: '正在读取当前控制面连接与凭据状态…',
-            en: 'Loading active control-plane connection details…',
-          })}
         />
-        <SettingsGroup title={pick({ zh: '连接状态', en: 'Status' })}>
+        <SettingsGroup title={pick({ zh: '当前主脑', en: 'Active host' })}>
           <div className="flex flex-col gap-2.5 p-4" aria-busy="true">
             <Skeleton className="h-4 w-44" />
             <Skeleton className="h-4 w-64" />
@@ -67,21 +125,21 @@ export function ConnectionSection() {
 
   if (boot.kind !== 'ready') {
     return (
-      <div className="flex flex-col gap-5">
+      <div className="flex flex-col gap-4">
         <SettingsSectionHeader
           title={pick({ zh: '服务连接', en: 'Connection' })}
-          description={pick({
-            zh: '尚未建立控制面连接。',
-            en: 'Not connected to a control-plane service.',
-          })}
         />
-        <SettingsGroup title={pick({ zh: '连接状态', en: 'Status' })}>
+        <SettingsGroup title={pick({ zh: '当前主脑', en: 'Active host' })}>
           <SettingsRow
-            title={pick({ zh: '当前状态', en: 'State' })}
+            title={pick({ zh: '连接状态', en: 'State' })}
             control={
-              <SettingsStatusBadge tone="neutral">
-                {pick({ zh: '未配置', en: 'Not configured' })}
-              </SettingsStatusBadge>
+              <span className="inline-flex h-[22px] items-center gap-1.5 rounded-[5px] bg-muted px-2 text-[11.5px] font-medium text-muted-foreground">
+                <span
+                  aria-hidden="true"
+                  className="size-[7px] shrink-0 rounded-full bg-[var(--input)]"
+                />
+                <span>{pick({ zh: '未连接', en: 'Disconnected' })}</span>
+              </span>
             }
           />
         </SettingsGroup>
@@ -90,81 +148,96 @@ export function ConnectionSection() {
   }
 
   const { connection } = boot;
-  const local = connection.source === 'local';
+  const activeHostId =
+    activeProfile?.id ??
+    connection.profileId ??
+    profiles[0]?.id ??
+    HOST_PROFILE_ID_LOCAL;
+  const activeHostName =
+    activeProfile?.name ??
+    connection.name ??
+    deriveDefaultHostName(connection.source, connection.baseUrl);
+  const currentDeviceId =
+    currentDeviceIdOverride !== undefined
+      ? currentDeviceIdOverride
+      : (activeProfile?.deviceId ?? connection.deviceId ?? null);
 
-  const statusTone: SettingsStatusTone =
+  const activeStatus: HostVisualStatus =
     phase === 'live' && (!health || health.status === 'ok')
-      ? 'ready'
+      ? 'live'
       : phase === 'connecting'
-        ? 'neutral'
-        : 'error';
-  const statusLabel =
-    statusTone === 'ready'
-      ? pick({ zh: '已就绪 · Online', en: 'Online' })
-      : statusTone === 'neutral'
+        ? 'connecting'
+        : 'offline';
+
+  const activeStatusLabel =
+    activeStatus === 'live'
+      ? pick({ zh: '在线', en: 'Online' })
+      : activeStatus === 'connecting'
         ? pick({ zh: '连接中', en: 'Connecting' })
-        : pick({ zh: '异常 / 离线', en: 'Offline' });
+        : pick({ zh: '离线', en: 'Offline' });
 
-  const runProbeAndConnect = async () => {
-    if (testing) return;
-    const nextUrlError = validateConnectionUrl(urlDraft);
-    const trimmedToken = tokenDraft.trim();
-    const nextTokenError = !trimmedToken ? '请填写访问 Token' : null;
-    setUrlError(nextUrlError);
-    setTokenError(nextTokenError);
-    setTestPassed(false);
-    if (nextUrlError || nextTokenError) return;
+  const credentialSourceLabel =
+    connection.source === 'paired'
+      ? pick({ zh: '设备令牌', en: 'Device token' })
+      : connection.source === 'local'
+        ? pick({ zh: '本机服务', en: 'Local token' })
+        : pick({ zh: '手动令牌', en: 'Manual token' });
 
-    setTesting(true);
-    setTestError(null);
-    const normalizedUrl = urlDraft.trim().replace(/\/+$/, '');
-    try {
-      await probe(normalizedUrl, trimmedToken);
-      await connect({ source: 'manual', baseUrl: normalizedUrl }, trimmedToken);
-      setTestPassed(true);
-      toast.success(
-        pick({ zh: '连接验证通过并已切换', en: 'Connected successfully' }),
-      );
-    } catch (error) {
-      const message = describeError(error).text;
-      setTestError(message);
-    } finally {
-      setTesting(false);
+  const handleOpenAddHost = () => {
+    if (openAddHost) {
+      openAddHost();
+    } else {
+      void disconnect(false);
     }
   };
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex flex-col gap-4">
       <SettingsSectionHeader
         title={pick({ zh: '服务连接', en: 'Connection' })}
-        description={pick({
-          zh: '查看当前连接的 Ello 控制面端点、凭据来源，或测试并切换至其他服务端地址。',
-          en: 'Inspect the active Ello control-plane endpoint, credential source, or verify a new server address.',
-        })}
       />
 
-      <SettingsGroup title={pick({ zh: '当前服务', en: 'Active service' })}>
+      {/* 分组 1：当前主脑 */}
+      <SettingsGroup
+        title={pick({ zh: '当前主脑', en: 'Active host' })}
+        actions={
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="connection-add-host-btn"
+            onClick={handleOpenAddHost}
+            className="h-7 rounded-[6px] px-2.5 text-[12px]"
+          >
+            {pick({ zh: '添加主机', en: 'Add host' })}
+          </Button>
+        }
+      >
         <SettingsRow
-          title={pick({ zh: '连接状态', en: 'Status' })}
-          description={
-            health
-              ? pick({
-                  zh: `健康度 ${health.status} · 活跃运行 ${health.active_runs}`,
-                  en: `Health ${health.status} · ${health.active_runs} active runs`,
-                })
-              : pick({
-                  zh: '等待控制面健康检查响应',
-                  en: 'Waiting for control-plane health response',
-                })
-          }
+          title={pick({ zh: '主脑名称', en: 'Host name' })}
           control={
-            <SettingsStatusBadge tone={statusTone}>
-              {statusLabel}
-            </SettingsStatusBadge>
+            <div className="flex items-center gap-2">
+              <span className="truncate text-[13px] font-medium text-foreground">
+                {activeHostName}
+              </span>
+              <span
+                data-testid="connection-active-status"
+                className="inline-flex h-[22px] shrink-0 items-center gap-1.5 rounded-[5px] bg-muted px-2 text-[11.5px] font-medium text-foreground"
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'size-[7px] shrink-0 rounded-full',
+                    dotClass(activeStatus),
+                  )}
+                />
+                <span>{activeStatusLabel}</span>
+              </span>
+            </div>
           }
         />
         <SettingsRow
-          title={pick({ zh: '地址', en: 'Endpoint' })}
+          title={pick({ zh: '服务地址', en: 'Endpoint' })}
           control={
             <span className="max-w-full min-w-0 text-left font-mono text-[12px] [overflow-wrap:anywhere] break-all text-foreground sm:max-w-[360px] sm:text-right">
               {connection.baseUrl}
@@ -172,163 +245,104 @@ export function ConnectionSection() {
           }
         />
         <SettingsRow
-          title="Token"
+          title={pick({ zh: '凭据来源', en: 'Credential' })}
           control={
-            <span className="max-w-full min-w-0 text-[12px] [overflow-wrap:anywhere] text-muted-foreground">
-              {local
-                ? pick({
-                    zh: isMac()
-                      ? '每次启动从这台 Mac 上的 Ello 读取'
-                      : '每次启动从这台电脑上的 Ello 读取',
-                    en: 'Loaded automatically from local Ello on startup',
-                  })
-                : pick({
-                    zh: '手工填写，保存在本机',
-                    en: 'Entered manually and stored locally',
-                  })}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="inline-flex h-5 items-center rounded-[5px] border border-border bg-secondary px-1.5 text-[11px] font-medium text-muted-foreground">
+                {credentialSourceLabel}
+              </span>
+              {currentDeviceId && (
+                <span className="font-mono text-[11.5px] text-muted-foreground">
+                  {currentDeviceId}
+                </span>
+              )}
+            </div>
           }
         />
-        {health && (
-          <SettingsRow
-            title={pick({ zh: '服务版本', en: 'Server version' })}
-            control={
-              <span className="max-w-full min-w-0 font-mono text-[12px] [overflow-wrap:anywhere] break-all text-foreground tabular-nums sm:max-w-[360px] sm:text-right">
-                {health.version} (API v{health.api_schema_version})
-              </span>
-            }
-          />
-        )}
       </SettingsGroup>
 
-      <SettingsGroup
-        title={pick({ zh: '测试或切换端点', en: 'Verify or switch endpoint' })}
-        actions={
-          testPassed ? (
-            <span
-              role="status"
-              className="text-[11px] font-medium text-muted-foreground"
-            >
-              {pick({ zh: '连接已验证', en: 'Verified' })}
-            </span>
-          ) : undefined
-        }
-      >
-        <div className="flex flex-col gap-3 px-4 py-3">
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor={urlInputId}
-              className="text-[12px] font-medium text-foreground"
-            >
-              {pick({ zh: '服务端地址', en: 'Server URL' })}
-            </label>
-            <Input
-              id={urlInputId}
-              type="url"
-              value={urlDraft}
-              aria-invalid={Boolean(urlError) || undefined}
-              placeholder="http://127.0.0.1:8765"
-              className="h-7 font-mono text-[12px]"
-              onChange={(event) => {
-                setUrlDraft(event.target.value);
-                if (urlError) {
-                  setUrlError(validateConnectionUrl(event.target.value));
-                }
-              }}
-            />
-            {urlError && (
-              <p role="alert" className="text-[11px] text-[var(--destructive)]">
-                {urlError}
-              </p>
-            )}
-          </div>
+      {/* 分组 2：已配对设备与执行节点 */}
+      <DevicesPanel
+        onAddDevice={() => {
+          setAddDeviceOpen(true);
+        }}
+        devicesOverride={devicesOverride}
+        hostsOverride={hostsOverride}
+        currentDeviceIdOverride={currentDeviceId}
+        nowMsOverride={nowMsOverride}
+      />
 
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor={tokenInputId}
-              className="text-[12px] font-medium text-foreground"
-            >
-              {pick({ zh: '访问 Token', en: 'Access token' })}
-            </label>
-            <Input
-              id={tokenInputId}
-              type="password"
-              value={tokenDraft}
-              aria-invalid={Boolean(tokenError) || undefined}
-              placeholder={pick({
-                zh: '输入手动连接 Token',
-                en: 'Enter access token',
-              })}
-              className="h-7 font-mono text-[12px]"
-              onChange={(event) => {
-                setTokenDraft(event.target.value);
-                if (tokenError && event.target.value.trim()) {
-                  setTokenError(null);
-                }
-              }}
-            />
-            {tokenError && (
-              <p role="alert" className="text-[11px] text-[var(--destructive)]">
-                {tokenError}
-              </p>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 pt-0.5">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              loading={testing}
-              onClick={() => {
-                void runProbeAndConnect();
-              }}
-            >
-              {pick({ zh: '测试并连接', en: 'Test & connect' })}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                void disconnect();
-              }}
-            >
-              {pick({ zh: '更改连接', en: 'Change connection' })}
-            </Button>
-            {!local && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  void disconnect(true);
-                }}
+      {/* 分组 3：已保存主机 */}
+      <SettingsGroup title={pick({ zh: '已保存主机', en: 'Saved hosts' })}>
+        <ul
+          aria-label={pick({ zh: '已保存主机', en: 'Saved hosts' })}
+          className="divide-y divide-border/70"
+        >
+          {profiles.map((profile) => {
+            const isCurrent = profile.id === activeHostId;
+            const rowStatus: HostVisualStatus =
+              statusByProfileId?.[profile.id] ??
+              (isCurrent ? activeStatus : 'live');
+            return (
+              <li
+                key={profile.id}
+                data-testid={`saved-host-row-${profile.id}`}
+                className="flex h-[44px] items-center justify-between gap-3 px-4 transition-colors hover:bg-accent/45"
               >
-                {pick({
-                  zh: '断开并清除 Token',
-                  en: 'Disconnect & clear token',
-                })}
-              </Button>
-            )}
-          </div>
-        </div>
+                <div className="flex min-w-0 flex-1 items-center gap-[9px]">
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'size-[7px] shrink-0 rounded-full',
+                      dotClass(rowStatus),
+                    )}
+                  />
+                  <span className="truncate text-[13px] font-medium text-foreground">
+                    {profile.name}
+                  </span>
+                  <span className="truncate font-mono text-[11.5px] text-muted-foreground">
+                    {formatHostPort(profile.baseUrl)}
+                  </span>
+                </div>
 
-        {testError && (
-          <SettingsInlineError
-            message={pick({
-              zh: '连接测试失败',
-              en: 'Connection test failed',
-            })}
-            detail={testError}
-            retrying={testing}
-            retryLabel={pick({ zh: '重试', en: 'Retry' })}
-            onRetry={() => {
-              void runProbeAndConnect();
-            }}
-          />
-        )}
+                <div className="flex shrink-0 items-center">
+                  {isCurrent ? (
+                    <span
+                      data-testid={`saved-host-current-${profile.id}`}
+                      className="inline-flex h-5 items-center rounded-[5px] border border-border bg-accent px-1.5 text-[11px] font-medium text-foreground"
+                    >
+                      {pick({ zh: '当前', en: 'Current' })}
+                    </span>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      data-testid={`saved-host-switch-${profile.id}`}
+                      onClick={() => {
+                        if (switchProfile) {
+                          void switchProfile(profile);
+                        }
+                      }}
+                      className="h-6 rounded-[5px] px-2.5 text-[12px]"
+                    >
+                      {pick({ zh: '切换', en: 'Switch' })}
+                    </Button>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
       </SettingsGroup>
+
+      {/* 场景 4：「添加设备」QR 配对码弹窗 */}
+      <AddDeviceModal
+        open={addDeviceOpen}
+        onOpenChange={setAddDeviceOpen}
+        initialCodeOverride={initialCodeOverride}
+        remainingSecondsOverride={remainingSecondsOverride}
+      />
     </div>
   );
 }

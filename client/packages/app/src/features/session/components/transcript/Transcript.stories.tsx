@@ -184,9 +184,6 @@ export const Loading: Story = {
   },
 };
 
-/** 兼容旧 Story 名称 Running。 */
-export const Running: Story = Loading;
-
 /** 异常态：失败运行与 Zen 模式下报错永不隐藏。 */
 export const ErrorState: Story = {
   args: {

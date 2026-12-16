@@ -97,7 +97,7 @@ function sessionActivityRank(
 }
 
 /**
- * 右侧 Bot 栏「会话（Chats）」总览页（对齐 Orca `BotChatsPanel` + Wave 1 R2 设计规范 §2.2）：
+ * 右侧 Bot 栏「会话（Chats）」总览页：
  * - 顶部紧凑搜索框 + `+ 新建` 按钮（直接开启主工作区子会话草稿）；
  * - 第 1 行固定置顶当前 Bot 的 `主会话 / Home`；下方按活跃态（待确认 / 运行中 / 含活跃子派发）优先 + `updated_at` 倒序排列；
  * - 支持子派发会话（`parent_session_id`）独立折叠展开、单行纯文本摘要、原位时间/`⋯` 切换与 20 条渐进展开；

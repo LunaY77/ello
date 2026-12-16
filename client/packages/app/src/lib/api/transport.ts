@@ -59,23 +59,83 @@ function parseHttpUrl(raw: string): URL | null {
   }
 }
 
+function parseIpv4Octets(
+  hostname: string,
+): [number, number, number, number] | null {
+  const parts = hostname.split('.');
+  if (parts.length !== 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(part)) return null;
+    const value = Number(part);
+    if (value < 0 || value > 255) return null;
+    nums.push(value);
+  }
+  const [a, b, c, d] = nums;
+  if (
+    a === undefined ||
+    b === undefined ||
+    c === undefined ||
+    d === undefined
+  ) {
+    return null;
+  }
+  return [a, b, c, d];
+}
+
 /** 本机服务的地址：`http://127.0.0.1`、`http://localhost` 或 `http://[::1]`，端口任意。 */
 export function isLoopbackUrl(raw: string): boolean {
   const url = parseHttpUrl(raw.trim());
   if (!url || url.protocol !== 'http:') return false;
-  return (
-    url.hostname === '127.0.0.1' ||
-    url.hostname === 'localhost' ||
-    url.hostname === '[::1]' ||
-    url.hostname === '::1'
-  );
+  const host = url.hostname.toLowerCase();
+  if (
+    host === '127.0.0.1' ||
+    host === 'localhost' ||
+    host === '[::1]' ||
+    host === '::1'
+  ) {
+    return true;
+  }
+  const octets = parseIpv4Octets(host);
+  return octets !== null && octets[0] === 127;
 }
 
-/** App 能连的地址：本机的 http 或任意 https（支持 IPv6 与反代子路径）。 */
+/** 是否属于受信任的 Tailscale（100.64.0.0/10、fd7a::、*.ts.net）或局域网 RFC1918 私网 HTTP 端点。 */
+export function isPrivateOrTailscaleUrl(raw: string): boolean {
+  const url = parseHttpUrl(raw.trim());
+  if (!url || url.protocol !== 'http:') return false;
+  if (isLoopbackUrl(raw)) return true;
+  const host = url.hostname.toLowerCase();
+  if (host.endsWith('.ts.net') || host.endsWith('.local')) {
+    return !host.startsWith('.') && !host.includes('..');
+  }
+  const octets = parseIpv4Octets(host);
+  if (octets) {
+    const [a, b] = octets;
+    if (a === 10) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  const unbracketed =
+    host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  if (unbracketed.includes(':')) {
+    const firstHextet = unbracketed.split(':')[0] ?? '';
+    if (/^[0-9a-f]{1,4}$/.test(firstHextet)) {
+      const value = Number.parseInt(firstHextet, 16);
+      if ((value & 0xfe00) === 0xfc00) return true;
+      if ((value & 0xffc0) === 0xfe80) return true;
+    }
+  }
+  return false;
+}
+
+/** App 能连的地址：任意 `https:`，或本机回环 / Tailscale / RFC1918 私网 `http:`（支持 IPv6 与反代子路径）。 */
 export function isAllowedBaseUrl(raw: string): boolean {
   const url = parseHttpUrl(raw.trim());
   if (!url) return false;
-  return isLoopbackUrl(raw) || url.protocol === 'https:';
+  return url.protocol === 'https:' || isPrivateOrTailscaleUrl(raw);
 }
 
 /** 读流或请求被取消：统一成 `AbortError`，调用方用 `isAbort` 判断。 */

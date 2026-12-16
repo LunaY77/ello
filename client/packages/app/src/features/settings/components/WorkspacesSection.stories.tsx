@@ -25,34 +25,16 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const Light: Story = {
+export const Default: Story = {
   decorators: [
     (Story) => (
       <SettingsStoryBoundary
         connection={connectionOf({ health: HEALTHY_HEALTH })}
         projects={SAMPLE_PROJECTS}
         worktrees={SAMPLE_WORKTREES}
-        theme="light"
       >
         <Story />
       </SettingsStoryBoundary>
-    ),
-  ],
-};
-
-export const Dark: Story = {
-  decorators: [
-    (Story) => (
-      <div className="dark rounded-xl bg-background p-6 text-foreground">
-        <SettingsStoryBoundary
-          connection={connectionOf({ health: HEALTHY_HEALTH })}
-          projects={SAMPLE_PROJECTS}
-          worktrees={SAMPLE_WORKTREES}
-          theme="dark"
-        >
-          <Story />
-        </SettingsStoryBoundary>
-      </div>
     ),
   ],
 };
@@ -64,7 +46,6 @@ export const Empty: Story = {
         connection={connectionOf({ health: HEALTHY_HEALTH })}
         projects={[]}
         worktrees={[]}
-        theme="light"
       >
         <Story />
       </SettingsStoryBoundary>
@@ -79,7 +60,6 @@ export const WorstCase20PlusRepos: Story = {
         connection={connectionOf({ health: HEALTHY_HEALTH })}
         projects={OVERFLOW_PROJECTS}
         worktrees={SAMPLE_WORKTREES}
-        theme="light"
       >
         <Story />
       </SettingsStoryBoundary>

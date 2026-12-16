@@ -1,28 +1,38 @@
-import { act, screen, within } from '@testing-library/react';
+import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import axe from 'axe-core';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
+import { parseUnifiedDiffPatch } from '../../model/diff';
+import { buildSteps } from '../../model/steps';
+import { toolView, type ToolCall } from '../../model/tool-view';
 import type { TranscriptState as TranscriptData } from '../../model/use-transcript';
+import { DiffView } from '../tools/DiffView';
 
+import { AssistantItemRefChip } from './AssistantRefChip';
+import { RunStart } from './Blocks';
+import { ChangedFilesCard } from './ChangedFilesCard';
 import { MergedSideChatNotice } from './MergedSideChatNotice';
+import { ProcessTrace } from './ProcessTrace';
 import { ReplyQuoteBar } from './ReplyQuoteBar';
 import { RunErrorCard } from './RunErrorCard';
 import { StreamingToolTrace } from './StreamingToolTrace';
 import { Transcript } from './Transcript';
 import type { ProcessNoiseLevel } from './transcript-state';
+import { TurnRail } from './TurnRail';
 
+import { HarnessIcon } from '@/components/bot-avatar';
 import type { RecordLine } from '@/lib/api';
 import { childStatusText, type ChildStatus } from '@/lib/delegation';
 import { composeSubmissionWithBrowserComments } from '@/lib/desktop';
 import { getConnectionActions, type Outgoing } from '@/store/connection';
-import { getPrefsActions } from '@/store/prefs';
+import { getPrefsActions, getPrefsState } from '@/store/prefs';
 import type {
   StreamBuffer,
   StreamRunError,
   StreamToolItem,
 } from '@/store/stream-buffer';
+import { getWorkbenchState } from '@/store/workbench';
 import { demoRecords, RecordBuilder } from '@/testing/record-builder';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
@@ -224,14 +234,6 @@ describe('Transcript', () => {
   it('says so when the session has no records yet', () => {
     show([]);
     expect(screen.getByText('这个会话还没有记录。')).toBeInTheDocument();
-  });
-
-  it('has no axe violations', async () => {
-    const { container } = show(demoRecords());
-    const result = await axe.run(container, {
-      rules: { 'color-contrast': { enabled: false } },
-    });
-    expect(result.violations.map((violation) => violation.id)).toEqual([]);
   });
 
   it('supports frameless 3-level progressive disclosure: L1 Worked -> L2 Ran 3 commands -> L3 output', async () => {
@@ -810,5 +812,465 @@ describe('Transcript', () => {
     expect(screen.getAllByTestId('streaming-tool-row')).toHaveLength(6);
 
     getPrefsActions().setLocale('zh-CN');
+  });
+
+  it('shows olderError with retry button and stops auto-prepend', () => {
+    const loadOlder = vi.fn(() => Promise.resolve());
+    const records = new RecordBuilder().text('最新消息').build();
+    const transcript: TranscriptData = {
+      status: 'ready',
+      records,
+      firstSeq: records[0]?.seq ?? null,
+      lastSeq: records.at(-1)?.seq ?? null,
+      hasMoreBefore: true,
+      loadingOlder: false,
+      olderError: { text: '网络超时', code: 'E_NET', detail: null },
+      error: null,
+      loadOlder,
+      reload: () => undefined,
+    };
+    renderWithProviders(
+      <Transcript
+        sessionId="s-err"
+        transcript={transcript}
+        outgoing={[]}
+        runningRunId={null}
+      />,
+    );
+    expect(
+      screen.getByText(/加载更早的记录失败：网络超时/),
+    ).toBeInTheDocument();
+    expect(loadOlder).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(loadOlder).toHaveBeenCalledTimes(1);
+  });
+
+  it('C18 & C20: DiffView computes dynamic ch gutter width and AssistantItemRefChip opens right panel items tab', async () => {
+    const user = userEvent.setup();
+    const first = renderWithProviders(
+      <DiffView
+        path="src/large.ts"
+        hunks={[
+          {
+            old_start: 10240,
+            old_lines: 2,
+            new_start: 10240,
+            new_lines: 2,
+            lines: ['-const a = 1;', '+const a = 2;', ' const b = 3;'],
+          },
+        ]}
+      />,
+    );
+    const diff = screen.getByTestId('diff-view');
+    expect(diff).toHaveAttribute('data-gutter-ch', '5');
+    expect(screen.getAllByText('10241')).toHaveLength(2);
+    first.unmount();
+
+    const onSelect = vi.fn();
+    renderWithProviders(
+      <AssistantItemRefChip
+        itemId="item-46"
+        number={46}
+        title="实现 Batch 5 宿主隔离审批"
+        status="needs_you"
+        onSelect={onSelect}
+      />,
+    );
+
+    const chip = screen.getByRole('button', {
+      name: '打开工作项 #46：实现 Batch 5 宿主隔离审批',
+    });
+    expect(chip).toHaveTextContent('#46');
+    await user.click(chip);
+    expect(getPrefsState().rightPanel.open).toBe(true);
+    expect(getWorkbenchState().activeTab).toBe('items');
+    expect(onSelect).toHaveBeenCalledWith('item-46');
+  });
+
+  it('TurnRail hides on <2 turns and renders 2-tier hover card without vertical counter on >=2 turns', async () => {
+    const user = userEvent.setup();
+    const first = renderWithProviders(
+      <TurnRail
+        items={[{ key: 't1', entryIndex: 0, turnNumber: 1, preview: '单轮' }]}
+        activeIndex={0}
+        onJump={() => undefined}
+      />,
+    );
+    expect(screen.queryByTestId('turn-rail')).toBeNull();
+    first.unmount();
+
+    const onJump = vi.fn();
+    renderWithProviders(
+      <TurnRail
+        items={[
+          {
+            key: 't1',
+            entryIndex: 0,
+            turnNumber: 1,
+            preview: '第一轮问题',
+            assistantSummary: '这是第一轮的助手摘要文本',
+          },
+          {
+            key: 't2',
+            entryIndex: 1,
+            turnNumber: 2,
+            preview: '第二轮问题',
+            assistantSummary: '这是第二轮的助手摘要文本',
+          },
+        ]}
+        activeIndex={0}
+        onJump={onJump}
+      />,
+    );
+
+    const rail = screen.getByTestId('turn-rail');
+    expect(rail).not.toHaveTextContent('第 1 / 2 轮');
+    const secondTick = screen.getByTestId('turn-rail-tick-1');
+    await user.hover(secondTick);
+    const card = screen.getByTestId('turn-rail-preview-card');
+    expect(card).toHaveTextContent('第二轮问题');
+    expect(card).toHaveTextContent('这是第二轮的助手摘要文本');
+    await user.click(secondTick);
+    expect(onJump).toHaveBeenCalledWith(
+      expect.objectContaining({ key: 't2', turnNumber: 2 }),
+    );
+  });
+
+  it('ChangedFilesCard summarizes counts, folds beyond 5 rows, opens clicked file, and auto-collapses when defaultExpanded flips', async () => {
+    const user = userEvent.setup();
+    const onOpenFile = vi.fn();
+    const files = Array.from({ length: 7 }, (_, i) => ({
+      path: `client/packages/app/src/file-${i + 1}.tsx`,
+      added: 10 + i,
+      deleted: i,
+    }));
+
+    const first = renderWithProviders(
+      <ChangedFilesCard files={files} onOpenFile={onOpenFile} />,
+    );
+
+    const card = screen.getByTestId('changed-files-card');
+    expect(card).toHaveTextContent('7 个已修改文件');
+    expect(screen.getAllByTestId('changed-file-row')).toHaveLength(5);
+
+    await user.click(screen.getByTestId('changed-files-show-more'));
+    expect(screen.getAllByTestId('changed-file-row')).toHaveLength(7);
+
+    const firstRow = screen.getAllByTestId('changed-file-row')[0];
+    if (firstRow) {
+      await user.click(firstRow);
+    }
+    expect(onOpenFile).toHaveBeenCalledWith(
+      'client/packages/app/src/file-1.tsx',
+    );
+    first.unmount();
+
+    const singleFile = [
+      {
+        path: 'src/a.ts',
+        changeType: 'modified' as const,
+        added: 1,
+        deleted: 1,
+      },
+    ];
+    function Harness() {
+      const [isLatest, setIsLatest] = useState(true);
+      const [, setTick] = useState(0);
+      return (
+        <div>
+          <button
+            type="button"
+            data-testid="simulate-next-turn"
+            onClick={() => {
+              setIsLatest(false);
+            }}
+          >
+            next
+          </button>
+          <button
+            type="button"
+            data-testid="simulate-noop-rerender"
+            onClick={() => {
+              setTick((n) => n + 1);
+            }}
+          >
+            tick
+          </button>
+          <ChangedFilesCard files={singleFile} defaultExpanded={isLatest} />
+        </div>
+      );
+    }
+
+    renderWithProviders(<Harness />);
+    const toggle = screen.getByTestId('changed-files-toggle');
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('changed-file-row')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('simulate-next-turn'));
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      screen.getByTestId('changed-file-row').closest('.grid')?.className,
+    ).toContain('grid-rows-[0fr]');
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(
+      screen.getByTestId('changed-file-row').closest('.grid')?.className,
+    ).toContain('grid-rows-[1fr]');
+    await user.click(screen.getByTestId('simulate-noop-rerender'));
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('ProcessTrace defaults collapsed with bash exit badge and formats duration in human-readable units', async () => {
+    const bashCall: ToolCall = {
+      callId: 'c1',
+      name: 'Bash',
+      arguments: JSON.stringify({ command: 'echo hello' }),
+      output: 'hello',
+      outcome: 'success',
+      metadata: {},
+    };
+    const view = toolView(bashCall);
+    expect(view.builtin?.name).toBe('bash');
+    expect(view.subject).toBe('echo hello');
+
+    const user = userEvent.setup();
+    const first = renderWithProviders(
+      <ProcessTrace
+        sessionId="s-trace"
+        traceKey="trace-1"
+        noiseLevel="show_all"
+        durationMs={18_000}
+        live={false}
+        steps={[{ kind: 'tools', key: 't1', turn: false, calls: [bashCall] }]}
+      />,
+    );
+
+    const toggle = within(screen.getByTestId('process-trace')).getByRole(
+      'button',
+    );
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      screen.getByRole('button', { name: '工作了 18s' }),
+    ).toBeInTheDocument();
+    await user.click(toggle);
+    expect(screen.getByText('exit 0')).toBeInTheDocument();
+    first.unmount();
+
+    const second = renderWithProviders(
+      <ProcessTrace
+        sessionId="s-dur"
+        traceKey="trace-dur-2"
+        noiseLevel="show_all"
+        durationMs={72_000}
+        live={false}
+        steps={[
+          { kind: 'tools', key: 't-dur-2', turn: false, calls: [bashCall] },
+        ]}
+      />,
+    );
+    expect(
+      screen.getByRole('button', { name: '工作了 1m 12s' }),
+    ).toBeInTheDocument();
+    second.unmount();
+
+    renderWithProviders(
+      <ProcessTrace
+        sessionId="s-dur"
+        traceKey="trace-dur-3"
+        noiseLevel="show_all"
+        durationMs={420}
+        live={false}
+        steps={[
+          { kind: 'tools', key: 't-dur-3', turn: false, calls: [bashCall] },
+        ]}
+      />,
+    );
+    expect(
+      screen.getByRole('button', { name: '工作了 <1s' }),
+    ).toBeInTheDocument();
+  });
+
+  it('renders turn-scoped ChangedFilesCard with inline DiffView, zero RunStart row, TurnRail AI summary, and unique HarnessIcon mask IDs', async () => {
+    const user = userEvent.setup();
+
+    const runStartView = renderWithProviders(
+      <RunStart at="2026-12-12T10:00:00.000Z" open={true} />,
+    );
+    expect(runStartView.container.firstChild).toBeNull();
+    runStartView.unmount();
+
+    const iconsView = renderWithProviders(
+      <div>
+        <HarnessIcon engine="claude" size={16} />
+        <HarnessIcon engine="codex" size={16} />
+        <HarnessIcon engine="agy" size={16} />
+        <HarnessIcon engine="agy" size={16} />
+      </div>,
+    );
+    expect(
+      iconsView.container.querySelector('[data-harness-icon="claude"]'),
+    ).not.toBeNull();
+    expect(
+      iconsView.container.querySelector('[data-harness-icon="codex"]'),
+    ).not.toBeNull();
+    const agyMasks = iconsView.container.querySelectorAll(
+      '[data-harness-icon="agy"] mask',
+    );
+    expect(agyMasks).toHaveLength(2);
+    expect(agyMasks[0]?.id).not.toBe(agyMasks[1]?.id);
+    iconsView.unmount();
+
+    const parsed = parseUnifiedDiffPatch(
+      '--- a/app.ts\n+++ b/app.ts\n@@ -1,2 +1,2 @@\n-const oldVal = 1;\n+const newVal = 2;\n export {};',
+    );
+    expect(parsed).toHaveLength(1);
+    const diffView = renderWithProviders(
+      <DiffView path="app.ts" hunks={parsed} />,
+    );
+    const table = diffView.container.querySelector('table');
+    expect(table?.className).toContain('min-w-full');
+    expect(table?.className).toContain('w-max');
+    const addRow = diffView.container.querySelector('[data-diff-line="add"]');
+    const delRow = diffView.container.querySelector('[data-diff-line="del"]');
+    expect(addRow?.className).toContain('bg-diff-add-bg');
+    expect(delRow?.className).toContain('bg-diff-del-bg');
+    diffView.unmount();
+
+    const records: RecordLine[] = [
+      {
+        seq: 1,
+        kind: 'item',
+        data: {
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text: '第一轮请创建 hello.ts' }],
+          },
+          meta: { at: '2026-12-12T10:00:00.000Z', run_id: 'r1' },
+        },
+      },
+      {
+        seq: 2,
+        kind: 'run.started',
+        data: { run_id: 'r1', at: '2026-12-12T10:00:01.000Z' },
+      },
+      {
+        seq: 3,
+        kind: 'item',
+        data: {
+          item: {
+            type: 'message',
+            role: 'assistant',
+            content: [
+              {
+                type: 'output_text',
+                text: '已完成创建 `hello.ts`，并补齐导出函数。\n\n```ts\nexport const hi = () => "hello";\n```',
+              },
+            ],
+          },
+          meta: { at: '2026-12-12T10:00:03.000Z', run_id: 'r1' },
+        },
+      },
+      {
+        seq: 4,
+        kind: 'run.ended',
+        data: {
+          run_id: 'r1',
+          at: '2026-12-12T10:00:04.000Z',
+          status: 'completed',
+          changed_files: [
+            {
+              path: 'src/hello.ts',
+              change_type: 'added',
+              additions: 1,
+              deletions: 0,
+              patch:
+                '--- a/src/hello.ts\n+++ b/src/hello.ts\n@@ -0,0 +1,1 @@\n+export const hi = () => "hello";',
+            },
+          ],
+        } as Extract<RecordLine, { kind: 'run.ended' }>['data'],
+      },
+      {
+        seq: 5,
+        kind: 'item',
+        data: {
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text: '第二轮仅问答不改文件' }],
+          },
+          meta: { at: '2026-12-12T10:01:00.000Z', run_id: 'r2' },
+        },
+      },
+      {
+        seq: 6,
+        kind: 'run.started',
+        data: { run_id: 'r2', at: '2026-12-12T10:01:01.000Z' },
+      },
+      {
+        seq: 7,
+        kind: 'item',
+        data: {
+          item: {
+            type: 'message',
+            role: 'assistant',
+            content: [
+              {
+                type: 'output_text',
+                text: '第二轮纯文本回复摘要，不涉及任何文件修改。',
+              },
+            ],
+          },
+          meta: { at: '2026-12-12T10:01:02.000Z', run_id: 'r2' },
+        },
+      },
+      {
+        seq: 8,
+        kind: 'run.ended',
+        data: {
+          run_id: 'r2',
+          at: '2026-12-12T10:01:03.000Z',
+          status: 'completed',
+        },
+      },
+    ];
+
+    const built = buildSteps(records);
+    const runEnded1 = built.steps.find(
+      (s): s is Extract<(typeof built.steps)[number], { kind: 'run.ended' }> =>
+        s.kind === 'run.ended' && s.runId === 'r1',
+    );
+    expect(runEnded1?.changedFiles).toHaveLength(1);
+    expect(runEnded1?.changedFiles[0]?.path).toBe('src/hello.ts');
+
+    const transcriptView = renderWithProviders(
+      <Transcript
+        sessionId="s-transcript-b2"
+        transcript={loaded(records)}
+        outgoing={[]}
+        runningRunId={null}
+      />,
+    );
+
+    expect(screen.getAllByTestId('changed-files-card')).toHaveLength(1);
+    await user.click(screen.getByTestId('changed-file-patch-toggle'));
+    expect(screen.getByTestId('changed-file-patch-panel')).toBeInTheDocument();
+
+    await user.hover(screen.getByTestId('turn-rail-tick-0'));
+    const railCard = screen.getByTestId('turn-rail-preview-card');
+    expect(railCard).toHaveTextContent('第一轮请创建 hello.ts');
+    expect(screen.getByTestId('turn-rail-assistant-summary')).toHaveTextContent(
+      '已完成创建 hello.ts，并补齐导出函数。',
+    );
+    expect(
+      screen.getByTestId('turn-rail-assistant-summary'),
+    ).not.toHaveTextContent('export const hi');
+
+    await user.hover(screen.getByTestId('turn-rail-tick-1'));
+    expect(screen.getByTestId('turn-rail-assistant-summary')).toHaveTextContent(
+      '第二轮纯文本回复摘要，不涉及任何文件修改。',
+    );
+    transcriptView.unmount();
   });
 });

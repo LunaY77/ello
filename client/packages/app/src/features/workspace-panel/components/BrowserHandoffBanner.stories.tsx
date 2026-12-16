@@ -84,22 +84,6 @@ export const SubmittingLoading: Story = {
   },
 };
 
-export const DarkMode: Story = {
-  globals: { theme: 'dark' },
-  args: {
-    browserTabId: 'btab_dark_01',
-    controlOwner: 'human',
-    controlEpoch: 8,
-    handoff: {
-      browser_tab_id: 'btab_dark_01',
-      reason: 'login',
-      origin: 'https://sso.internal.example.com',
-    },
-    onContinue: () => undefined,
-    onCancel: () => undefined,
-  },
-};
-
 export const WorstCase: Story = {
   args: {
     widthClass: 'w-[320px]',

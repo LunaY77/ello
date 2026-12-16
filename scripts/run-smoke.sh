@@ -9,7 +9,7 @@ if [[ -z "${ELLO_SMOKE_APP_PORT:-}" || -z "${ELLO_SMOKE_SHELL_PORT:-}" ]]; then
   ports=()
   while IFS= read -r p; do
     ports+=("$p")
-  done < <(python3 "$SCRIPT_DIR/free-port.py" 2)
+  done < <(node "$SCRIPT_DIR/free-port.mjs" 2)
   export ELLO_SMOKE_APP_PORT="${ELLO_SMOKE_APP_PORT:-${ports[0]}}"
   export ELLO_SMOKE_SHELL_PORT="${ELLO_SMOKE_SHELL_PORT:-${ports[1]}}"
 fi

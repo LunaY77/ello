@@ -33,6 +33,7 @@ import {
   splitMermaidBlocks,
 } from './markdown-preview-helpers';
 
+import { apiHunksToSimpleHunks, PierreDiffViewer } from '@/components/diff';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -574,24 +575,15 @@ export function MarkdownRichPreview({
     [isNarrow],
   );
 
-  const diffLines = useMemo(() => {
-    if (diffOverride !== undefined) {
-      return diffOverride.split('\n');
-    }
-    const files = diffQuery.data?.files ?? [];
-    const target = files[0];
-    if (!target) return [];
-    const out: string[] = [];
-    for (const hunk of target.hunks ?? []) {
-      if (hunk.header) out.push(hunk.header);
-      for (const line of hunk.lines ?? []) {
-        const prefix =
-          line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' ';
-        out.push(`${prefix}${line.text}`);
-      }
-    }
-    return out;
-  }, [diffOverride, diffQuery.data?.files]);
+  const markdownDiffEntry = diffQuery.data?.files[0] ?? null;
+  const markdownDiffHunks = useMemo(
+    () => apiHunksToSimpleHunks(markdownDiffEntry?.hunks),
+    [markdownDiffEntry?.hunks],
+  );
+  const hasMarkdownDiff =
+    (diffOverride !== undefined && diffOverride.trim().length > 0) ||
+    markdownDiffHunks.length > 0 ||
+    Boolean(markdownDiffEntry?.is_binary);
 
   const fileName = filePath.split('/').pop() || filePath;
 
@@ -718,34 +710,29 @@ export function MarkdownRichPreview({
           )}
         </div>
       ) : viewMode === 'diff' ? (
-        <div className="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs">
-          {diffLines.length === 0 ? (
-            <div className="flex h-full items-center justify-center text-muted-foreground">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-3">
+          {!hasMarkdownDiff ? (
+            <div className="flex h-full items-center justify-center font-sans text-xs text-muted-foreground">
               {pick({
                 zh: '当前文件无未提交差异',
                 en: 'No uncommitted diff for this file',
               })}
             </div>
           ) : (
-            <div className="overflow-hidden rounded-md border border-border">
-              {diffLines.map((line, index) => {
-                const isAdd = line.startsWith('+') && !line.startsWith('+++');
-                const isDel = line.startsWith('-') && !line.startsWith('---');
-                return (
-                  <div
-                    key={index}
-                    className={cn(
-                      'px-3 py-0.5 whitespace-pre',
-                      isAdd && 'bg-diff-add-bg text-diff-add-fg',
-                      isDel && 'bg-diff-del-bg text-diff-del-fg',
-                      !isAdd && !isDel && 'text-muted-foreground',
-                    )}
-                  >
-                    {line || ' '}
-                  </div>
-                );
+            <PierreDiffViewer
+              path={resolvedDiffPath}
+              prevPath={markdownDiffEntry?.old_path}
+              hunks={diffOverride === undefined ? markdownDiffHunks : undefined}
+              patch={diffOverride}
+              isBinary={Boolean(markdownDiffEntry?.is_binary)}
+              maxHeightClassName="min-h-0 flex-1"
+              className="h-full"
+              testId="markdown-diff-view"
+              emptyLabel={pick({
+                zh: '当前文件无未提交差异',
+                en: 'No uncommitted diff for this file',
               })}
-            </div>
+            />
           )}
         </div>
       ) : (

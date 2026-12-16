@@ -1,0 +1,550 @@
+syntax = "proto3";
+
+package ello.public.workspacert;
+
+import "api/api.proto";
+import "google/api/annotations.proto";
+
+option go_package = "public/workspacert";
+
+// WorkspaceRuntimeEmptyResponse represents an empty HTTP 204 No Content response.
+message WorkspaceRuntimeEmptyResponse {}
+
+// ============================================================================
+// Code Comments
+// ============================================================================
+
+// AnnotationRectView holds optional normalized bounding coordinates for anchors.
+message AnnotationRectView {
+  double x = 1 [(api.go_tag) = 'json:"x"'];
+  double y = 2 [(api.go_tag) = 'json:"y"'];
+  double width = 3 [(api.go_tag) = 'json:"width"'];
+  double height = 4 [(api.go_tag) = 'json:"height"'];
+}
+
+// AnnotationAnchorView is the canonical ello:// anchor attached to a code comment.
+message AnnotationAnchorView {
+  string kind = 1 [(api.go_tag) = 'json:"kind"'];
+  string uri = 2 [(api.go_tag) = 'json:"uri"'];
+  optional string quote = 3;
+  optional string selector = 4;
+  optional AnnotationRectView rect = 5;
+}
+
+// CodeCommentView represents a persisted line-level code review comment.
+message CodeCommentView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string session_id = 2 [(api.go_tag) = 'json:"session_id"'];
+  string project_id = 3 [(api.go_tag) = 'json:"project_id"'];
+  string worktree_id = 4 [(api.go_tag) = 'json:"worktree_id"'];
+  string file_path = 5 [(api.go_tag) = 'json:"file_path"'];
+  optional string commit_sha = 6;
+  int64 start_line = 7 [(api.go_tag) = 'json:"start_line"'];
+  int64 end_line = 8 [(api.go_tag) = 'json:"end_line"'];
+  string side = 9 [(api.go_tag) = 'json:"side"'];
+  string body = 10 [(api.go_tag) = 'json:"body"'];
+  string status = 11 [(api.go_tag) = 'json:"status"'];
+  int64 revision = 12 [(api.go_tag) = 'json:"revision"'];
+  AnnotationAnchorView anchor = 13 [(api.go_tag) = 'json:"anchor"'];
+  string created_at = 14 [(api.go_tag) = 'json:"created_at"'];
+  string updated_at = 15 [(api.go_tag) = 'json:"updated_at"'];
+}
+
+// ListCodeCommentsRequest filters and paginates code review comments.
+message ListCodeCommentsRequest {
+  string session_id = 1 [(api.query) = "session_id"];
+  string worktree_id = 2 [(api.query) = "worktree_id"];
+  string project_id = 3 [(api.query) = "project_id"];
+  string file_path = 4 [(api.query) = "file_path"];
+  string status = 5 [(api.query) = "status"];
+  string cursor = 6 [(api.query) = "cursor"];
+  optional int32 limit = 7 [(api.query) = "limit"];
+}
+
+// CodeCommentListResponse returns keyset-paginated code review comments.
+message CodeCommentListResponse {
+  repeated CodeCommentView items = 1 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 2;
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// CreateCodeCommentRequest creates a new line-level code comment.
+message CreateCodeCommentRequest {
+  string session_id = 1 [(api.body) = "session_id"];
+  string worktree_id = 2 [(api.body) = "worktree_id"];
+  optional string project_id = 3 [(api.body) = "project_id"];
+  string file_path = 4 [(api.body) = "file_path"];
+  optional string commit_sha = 5 [(api.body) = "commit_sha"];
+  int64 start_line = 6 [(api.body) = "start_line"];
+  int64 end_line = 7 [(api.body) = "end_line"];
+  string side = 8 [(api.body) = "side"];
+  string body = 9 [(api.body) = "body"];
+}
+
+// GetCodeCommentRequest fetches a single code comment by ID.
+message GetCodeCommentRequest {
+  string comment_id = 1 [(api.path) = "comment_id"];
+}
+
+// UpdateCodeCommentRequest patches a code comment under optimistic revision CAS.
+message UpdateCodeCommentRequest {
+  string comment_id = 1 [(api.path) = "comment_id"];
+  int64 expected_revision = 2 [(api.body) = "expected_revision"];
+  optional string body = 3 [(api.body) = "body"];
+  optional string status = 4 [(api.body) = "status"];
+}
+
+// DeleteCodeCommentRequest deletes a single code comment by ID.
+message DeleteCodeCommentRequest {
+  string comment_id = 1 [(api.path) = "comment_id"];
+}
+
+// BatchSendCodeCommentsRequest transitions open code comments to sent atomically.
+message BatchSendCodeCommentsRequest {
+  repeated string comment_ids = 1 [(api.body) = "comment_ids"];
+  optional string session_id = 2 [(api.body) = "session_id"];
+}
+
+// BatchSendCodeCommentsResponse summarizes the atomic batch-send transition.
+message BatchSendCodeCommentsResponse {
+  repeated string sent_ids = 1 [(api.go_tag) = 'json:"sent_ids"'];
+  repeated string skipped_ids = 2 [(api.go_tag) = 'json:"skipped_ids"'];
+  int32 updated_count = 3 [(api.go_tag) = 'json:"updated_count"'];
+  repeated CodeCommentView items = 4 [(api.go_tag) = 'json:"items"'];
+}
+
+// ============================================================================
+// Managed PTY Terminals & Active Listening Ports
+// ============================================================================
+
+// ForegroundProcessView describes an active foreground process inside a PTY.
+message ForegroundProcessView {
+  int32 pid = 1 [(api.go_tag) = 'json:"pid"'];
+  string name = 2 [(api.go_tag) = 'json:"name"'];
+  string cmdline = 3 [(api.go_tag) = 'json:"cmdline"'];
+}
+
+// TerminalSnapshotView represents the runtime snapshot of a managed PTY terminal.
+message TerminalSnapshotView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string worktree_id = 2 [(api.go_tag) = 'json:"worktree_id"'];
+  string cwd = 3 [(api.go_tag) = 'json:"cwd"'];
+  string shell = 4 [(api.go_tag) = 'json:"shell"'];
+  string title = 5 [(api.go_tag) = 'json:"title"'];
+  int32 cols = 6 [(api.go_tag) = 'json:"cols"'];
+  int32 rows = 7 [(api.go_tag) = 'json:"rows"'];
+  string status = 8 [(api.go_tag) = 'json:"status"'];
+  int32 pid = 9 [(api.go_tag) = 'json:"pid"'];
+  int32 pgid = 10 [(api.go_tag) = 'json:"pgid"'];
+  optional int32 exit_code = 11;
+  bool has_active_foreground_process = 12 [(api.go_tag) = 'json:"has_active_foreground_process"'];
+  optional ForegroundProcessView foreground_process = 13;
+  int32 active_process_count = 14 [(api.go_tag) = 'json:"active_process_count"'];
+  int32 attached_clients = 15 [(api.go_tag) = 'json:"attached_clients"'];
+  string created_at = 16 [(api.go_tag) = 'json:"created_at"'];
+  optional string exited_at = 17;
+}
+
+// ListTerminalsRequest lists PTY terminals attached to a worktree.
+message ListTerminalsRequest {
+  string wid = 1 [(api.path) = "wid"];
+  bool include_exited = 2 [(api.query) = "include_exited"];
+}
+
+// TerminalListResponse returns managed PTY terminals for a worktree.
+message TerminalListResponse {
+  repeated TerminalSnapshotView items = 1 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 2;
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// CreateTerminalRequest spawns a new managed PTY terminal in a worktree.
+message CreateTerminalRequest {
+  string wid = 1 [(api.path) = "wid"];
+  optional string cwd = 2 [(api.body) = "cwd"];
+  optional int32 cols = 3 [(api.body) = "cols"];
+  optional int32 rows = 4 [(api.body) = "rows"];
+  optional string shell = 5 [(api.body) = "shell"];
+  optional string title = 6 [(api.body) = "title"];
+}
+
+// DeleteTerminalRequest terminates and deletes a managed PTY terminal.
+message DeleteTerminalRequest {
+  string tid = 1 [(api.path) = "tid"];
+}
+
+// DeleteTerminalResponse confirms termination of a managed PTY terminal.
+message DeleteTerminalResponse {
+  bool deleted = 1 [(api.go_tag) = 'json:"deleted"'];
+  TerminalSnapshotView terminal = 2 [(api.go_tag) = 'json:"terminal"'];
+}
+
+// ResizeTerminalRequest updates the cols/rows of a managed PTY terminal.
+message ResizeTerminalRequest {
+  string tid = 1 [(api.path) = "tid"];
+  int32 cols = 2 [(api.body) = "cols"];
+  int32 rows = 3 [(api.body) = "rows"];
+}
+
+// SignalTerminalRequest sends a POSIX/ConPTY signal to a managed PTY terminal.
+message SignalTerminalRequest {
+  string tid = 1 [(api.path) = "tid"];
+  string signal = 2 [(api.body) = "signal"];
+}
+
+// SignalTerminalResponse confirms signal delivery to a managed PTY terminal.
+message SignalTerminalResponse {
+  string signal = 1 [(api.go_tag) = 'json:"signal"'];
+  TerminalSnapshotView terminal = 2 [(api.go_tag) = 'json:"terminal"'];
+}
+
+// ListWorktreePortsRequest scans active TCP listening sockets owned by a worktree.
+message ListWorktreePortsRequest {
+  string wid = 1 [(api.path) = "wid"];
+  bool refresh = 2 [(api.query) = "refresh"];
+}
+
+// ListeningPortView describes an active TCP listening socket owned by a worktree.
+message ListeningPortView {
+  int32 port = 1 [(api.go_tag) = 'json:"port"'];
+  string host = 2 [(api.go_tag) = 'json:"host"'];
+  int32 pid = 3 [(api.go_tag) = 'json:"pid"'];
+  string process_name = 4 [(api.go_tag) = 'json:"process_name"'];
+  string url = 5 [(api.go_tag) = 'json:"url"'];
+  string worktree_id = 6 [(api.go_tag) = 'json:"worktree_id"'];
+  optional string terminal_id = 7;
+}
+
+// ListeningPortListResponse returns discovered listening ports for a worktree.
+message ListeningPortListResponse {
+  string worktree_id = 1 [(api.go_tag) = 'json:"worktree_id"'];
+  repeated ListeningPortView items = 2 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 3;
+  bool has_more = 4 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// ============================================================================
+// Worktree Files, Tree & Search
+// ============================================================================
+
+// TreeNodeView represents one lazy-loaded directory tree node.
+message TreeNodeView {
+  string name = 1 [(api.go_tag) = 'json:"name"'];
+  string path = 2 [(api.go_tag) = 'json:"path"'];
+  string kind = 3 [(api.go_tag) = 'json:"kind"'];
+  optional int64 size_bytes = 4;
+  optional string language = 5;
+  bool ignored = 6 [(api.go_tag) = 'json:"ignored"'];
+  bool has_children = 7 [(api.go_tag) = 'json:"has_children"'];
+  repeated TreeNodeView children = 8 [(api.go_tag) = 'json:"children"'];
+}
+
+// GetWorktreeTreeRequest queries a sandboxed directory tree inside a worktree.
+message GetWorktreeTreeRequest {
+  string worktree_id = 1 [(api.path) = "worktree_id"];
+  string path = 2 [(api.query) = "path"];
+  optional int32 depth = 3 [(api.query) = "depth"];
+  bool include_ignored = 4 [(api.query) = "include_ignored"];
+  optional int32 max_entries = 5 [(api.query) = "max_entries"];
+}
+
+// TreeResponse returns a lazy-loaded worktree directory tree.
+message TreeResponse {
+  optional string worktree_id = 1;
+  string path = 2 [(api.go_tag) = 'json:"path"'];
+  int32 depth = 3 [(api.go_tag) = 'json:"depth"'];
+  bool include_ignored = 4 [(api.go_tag) = 'json:"include_ignored"'];
+  bool truncated = 5 [(api.go_tag) = 'json:"truncated"'];
+  repeated TreeNodeView entries = 6 [(api.go_tag) = 'json:"entries"'];
+}
+
+// SearchSubmatchView represents one rune-indexed match span in a content line.
+message SearchSubmatchView {
+  int32 start = 1 [(api.go_tag) = 'json:"start"'];
+  int32 end = 2 [(api.go_tag) = 'json:"end"'];
+  string text = 3 [(api.go_tag) = 'json:"text"'];
+}
+
+// SearchMatchItemView represents a single file-name or content match.
+message SearchMatchItemView {
+  string path = 1 [(api.go_tag) = 'json:"path"'];
+  string kind = 2 [(api.go_tag) = 'json:"kind"'];
+  string language = 3 [(api.go_tag) = 'json:"language"'];
+  optional int32 line_number = 4;
+  optional string line_text = 5;
+  repeated SearchSubmatchView submatches = 6 [(api.go_tag) = 'json:"submatches"'];
+}
+
+// SearchWorktreeRequest executes file-name or file-content search inside a worktree.
+message SearchWorktreeRequest {
+  string worktree_id = 1 [(api.path) = "worktree_id"];
+  string mode = 2 [(api.query) = "mode"];
+  string q = 3 [(api.query) = "q"];
+  bool case_sensitive = 4 [(api.query) = "case_sensitive"];
+  bool whole_word = 5 [(api.query) = "whole_word"];
+  optional int32 limit = 6 [(api.query) = "limit"];
+}
+
+// SearchResponse returns worktree search matches and engine metadata.
+message SearchResponse {
+  optional string worktree_id = 1;
+  string mode = 2 [(api.go_tag) = 'json:"mode"'];
+  string query = 3 [(api.go_tag) = 'json:"query"'];
+  bool case_sensitive = 4 [(api.go_tag) = 'json:"case_sensitive"'];
+  bool whole_word = 5 [(api.go_tag) = 'json:"whole_word"'];
+  int32 limit = 6 [(api.go_tag) = 'json:"limit"'];
+  bool truncated = 7 [(api.go_tag) = 'json:"truncated"'];
+  string engine = 8 [(api.go_tag) = 'json:"engine"'];
+  repeated SearchMatchItemView items = 9 [(api.go_tag) = 'json:"items"'];
+}
+
+// ReadWorktreeFileRequest reads a single sandboxed worktree file with strong ETag.
+message ReadWorktreeFileRequest {
+  string worktree_id = 1 [(api.path) = "worktree_id"];
+  string path = 2 [(api.query) = "path"];
+  bool allow_truncated = 3 [(api.query) = "allow_truncated"];
+}
+
+// WriteWorktreeFileRequest writes a worktree file under strong expected_etag CAS.
+message WriteWorktreeFileRequest {
+  string worktree_id = 1 [(api.path) = "worktree_id"];
+  string path = 2 [(api.body) = "path"];
+  string content = 3 [(api.body) = "content"];
+  string expected_etag = 4 [(api.body) = "expected_etag"];
+}
+
+// CreateWorktreeFileRequest creates a new file inside a worktree sandbox.
+message CreateWorktreeFileRequest {
+  string worktree_id = 1 [(api.path) = "worktree_id"];
+  string path = 2 [(api.body) = "path"];
+  string content = 3 [(api.body) = "content"];
+  optional bool create_parents = 4 [(api.body) = "create_parents"];
+}
+
+// FileContentResponse returns file content, language, binary flag, and strong ETag.
+message FileContentResponse {
+  string path = 1 [(api.go_tag) = 'json:"path"'];
+  string language = 2 [(api.go_tag) = 'json:"language"'];
+  string etag = 3 [(api.go_tag) = 'json:"etag"'];
+  int64 size_bytes = 4 [(api.go_tag) = 'json:"size_bytes"'];
+  bool is_binary = 5 [(api.go_tag) = 'json:"is_binary"'];
+  bool truncated = 6 [(api.go_tag) = 'json:"truncated"'];
+  optional string content = 7;
+}
+
+// CreateWorktreeDirRequest creates a new directory inside a worktree sandbox.
+message CreateWorktreeDirRequest {
+  string worktree_id = 1 [(api.path) = "worktree_id"];
+  string path = 2 [(api.body) = "path"];
+  optional bool parents = 3 [(api.body) = "parents"];
+}
+
+// DirectoryCreateResponse confirms sandboxed directory creation.
+message DirectoryCreateResponse {
+  string path = 1 [(api.go_tag) = 'json:"path"'];
+  string kind = 2 [(api.go_tag) = 'json:"kind"'];
+}
+
+// RenameWorktreePathRequest renames or moves a worktree file or directory.
+message RenameWorktreePathRequest {
+  string worktree_id = 1 [(api.path) = "worktree_id"];
+  string src_path = 2 [(api.body) = "src_path"];
+  string dst_path = 3 [(api.body) = "dst_path"];
+  bool overwrite = 4 [(api.body) = "overwrite"];
+}
+
+// RenamePathResponse confirms a sandboxed rename/move.
+message RenamePathResponse {
+  string src_path = 1 [(api.go_tag) = 'json:"src_path"'];
+  string dst_path = 2 [(api.go_tag) = 'json:"dst_path"'];
+  string kind = 3 [(api.go_tag) = 'json:"kind"'];
+}
+
+// DeleteWorktreePathRequest deletes a file, symlink/junction, or directory safely.
+message DeleteWorktreePathRequest {
+  string worktree_id = 1 [(api.path) = "worktree_id"];
+  string path = 2 [(api.query) = "path"];
+  bool recursive = 3 [(api.query) = "recursive"];
+  string expected_etag = 4 [(api.query) = "expected_etag"];
+}
+
+// ============================================================================
+// Workbench Command Ack
+// ============================================================================
+
+// WorkbenchAckRequest confirms frontend application of a workbench.command event.
+message WorkbenchAckRequest {
+  string command_id = 1 [(api.body) = "command_id"];
+  string status = 2 [(api.body) = "status"];
+  optional string detail = 3 [(api.body) = "detail"];
+}
+
+// WorkbenchAckResponse confirms receipt of a workbench command acknowledgement.
+message WorkbenchAckResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+}
+
+// WorkspaceRuntimeService exposes the 21 public Workspace Runtime control-plane routes.
+service WorkspaceRuntimeService {
+  // --- Code Comments ---
+  rpc ListCodeComments(ListCodeCommentsRequest) returns (CodeCommentListResponse) {
+    option (api.get) = "/v1/code-comments";
+    option (google.api.http) = {
+      get: "/v1/code-comments"
+    };
+  }
+
+  rpc CreateCodeComment(CreateCodeCommentRequest) returns (CodeCommentView) {
+    option (api.post) = "/v1/code-comments";
+    option (google.api.http) = {
+      post: "/v1/code-comments"
+      body: "*"
+    };
+  }
+
+  rpc BatchSendCodeComments(BatchSendCodeCommentsRequest) returns (BatchSendCodeCommentsResponse) {
+    option (api.post) = "/v1/code-comments/batch-send";
+    option (google.api.http) = {
+      post: "/v1/code-comments/batch-send"
+      body: "*"
+    };
+  }
+
+  rpc GetCodeComment(GetCodeCommentRequest) returns (CodeCommentView) {
+    option (api.get) = "/v1/code-comments/:comment_id";
+    option (google.api.http) = {
+      get: "/v1/code-comments/{comment_id}"
+    };
+  }
+
+  rpc UpdateCodeComment(UpdateCodeCommentRequest) returns (CodeCommentView) {
+    option (api.patch) = "/v1/code-comments/:comment_id";
+    option (google.api.http) = {
+      patch: "/v1/code-comments/{comment_id}"
+      body: "*"
+    };
+  }
+
+  rpc DeleteCodeComment(DeleteCodeCommentRequest) returns (WorkspaceRuntimeEmptyResponse) {
+    option (api.delete) = "/v1/code-comments/:comment_id";
+    option (google.api.http) = {
+      delete: "/v1/code-comments/{comment_id}"
+    };
+  }
+
+  // --- Terminals & Listening Ports ---
+  rpc ListTerminals(ListTerminalsRequest) returns (TerminalListResponse) {
+    option (api.get) = "/v1/worktrees/:wid/terminals";
+    option (google.api.http) = {
+      get: "/v1/worktrees/{wid}/terminals"
+    };
+  }
+
+  rpc CreateTerminal(CreateTerminalRequest) returns (TerminalSnapshotView) {
+    option (api.post) = "/v1/worktrees/:wid/terminals";
+    option (google.api.http) = {
+      post: "/v1/worktrees/{wid}/terminals"
+      body: "*"
+    };
+  }
+
+  rpc DeleteTerminal(DeleteTerminalRequest) returns (DeleteTerminalResponse) {
+    option (api.delete) = "/v1/terminals/:tid";
+    option (google.api.http) = {
+      delete: "/v1/terminals/{tid}"
+    };
+  }
+
+  rpc ResizeTerminal(ResizeTerminalRequest) returns (TerminalSnapshotView) {
+    option (api.post) = "/v1/terminals/:tid/resize";
+    option (google.api.http) = {
+      post: "/v1/terminals/{tid}/resize"
+      body: "*"
+    };
+  }
+
+  rpc SignalTerminal(SignalTerminalRequest) returns (SignalTerminalResponse) {
+    option (api.post) = "/v1/terminals/:tid/signal";
+    option (google.api.http) = {
+      post: "/v1/terminals/{tid}/signal"
+      body: "*"
+    };
+  }
+
+  rpc ListWorktreePorts(ListWorktreePortsRequest) returns (ListeningPortListResponse) {
+    option (api.get) = "/v1/worktrees/:wid/ports";
+    option (google.api.http) = {
+      get: "/v1/worktrees/{wid}/ports"
+    };
+  }
+
+  // --- Worktree Files, Tree & Search ---
+  rpc GetWorktreeTree(GetWorktreeTreeRequest) returns (TreeResponse) {
+    option (api.get) = "/v1/worktrees/:worktree_id/tree";
+    option (google.api.http) = {
+      get: "/v1/worktrees/{worktree_id}/tree"
+    };
+  }
+
+  rpc SearchWorktree(SearchWorktreeRequest) returns (SearchResponse) {
+    option (api.get) = "/v1/worktrees/:worktree_id/search";
+    option (google.api.http) = {
+      get: "/v1/worktrees/{worktree_id}/search"
+    };
+  }
+
+  rpc ReadWorktreeFile(ReadWorktreeFileRequest) returns (FileContentResponse) {
+    option (api.get) = "/v1/worktrees/:worktree_id/files/content";
+    option (google.api.http) = {
+      get: "/v1/worktrees/{worktree_id}/files/content"
+    };
+  }
+
+  rpc WriteWorktreeFile(WriteWorktreeFileRequest) returns (FileContentResponse) {
+    option (api.put) = "/v1/worktrees/:worktree_id/files/content";
+    option (google.api.http) = {
+      put: "/v1/worktrees/{worktree_id}/files/content"
+      body: "*"
+    };
+  }
+
+  rpc CreateWorktreeFile(CreateWorktreeFileRequest) returns (FileContentResponse) {
+    option (api.post) = "/v1/worktrees/:worktree_id/files";
+    option (google.api.http) = {
+      post: "/v1/worktrees/{worktree_id}/files"
+      body: "*"
+    };
+  }
+
+  rpc DeleteWorktreePath(DeleteWorktreePathRequest) returns (WorkspaceRuntimeEmptyResponse) {
+    option (api.delete) = "/v1/worktrees/:worktree_id/files";
+    option (google.api.http) = {
+      delete: "/v1/worktrees/{worktree_id}/files"
+    };
+  }
+
+  rpc RenameWorktreePath(RenameWorktreePathRequest) returns (RenamePathResponse) {
+    option (api.post) = "/v1/worktrees/:worktree_id/files/rename";
+    option (google.api.http) = {
+      post: "/v1/worktrees/{worktree_id}/files/rename"
+      body: "*"
+    };
+  }
+
+  rpc CreateWorktreeDir(CreateWorktreeDirRequest) returns (DirectoryCreateResponse) {
+    option (api.post) = "/v1/worktrees/:worktree_id/dirs";
+    option (google.api.http) = {
+      post: "/v1/worktrees/{worktree_id}/dirs"
+      body: "*"
+    };
+  }
+
+  // --- Workbench Command Ack ---
+  rpc AckWorkbenchCommand(WorkbenchAckRequest) returns (WorkbenchAckResponse) {
+    option (api.post) = "/v1/workbench/ack";
+    option (google.api.http) = {
+      post: "/v1/workbench/ack"
+      body: "*"
+    };
+  }
+}

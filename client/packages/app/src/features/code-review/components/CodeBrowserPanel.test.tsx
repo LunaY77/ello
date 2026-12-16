@@ -304,6 +304,7 @@ describe('CodeBrowserPanel', () => {
                                 kind: 'file',
                                 has_children: false,
                                 ignored: false,
+                                children: [],
                               },
                             ],
                           },
@@ -424,6 +425,140 @@ describe('CodeBrowserPanel', () => {
     await waitFor(() => {
       const chips = getComposerDraftsState().composerChips['s-acl'] ?? [];
       expect(chips.some((c) => c.id === `file:${SAMPLE_FILE}#L11`)).toBe(true);
+    });
+  });
+
+  it('supports Contents (rg) search with Case Sensitive and Whole Word toggles and jumps to line on click', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(
+      <CodeBrowserPanel
+        file={SAMPLE_FILE}
+        sessionId="s-acl"
+        worktreeId={SEED_WORKTREE_IDS.elloMain}
+      />,
+    );
+
+    await screen.findByRole('region', { name: '__init__.py' });
+
+    await user.click(screen.getByRole('button', { name: '全文搜索' }));
+    const drawer = await screen.findByRole('navigation', { name: '工作区' });
+    const searchInput = within(drawer).getByPlaceholderText(/rg 全文检索/);
+
+    await user.type(searchInput, 'permission');
+    expect(await within(drawer).findByText(/处匹配/)).toBeInTheDocument();
+
+    const caseBtn = within(drawer).getByRole('button', { name: '区分大小写' });
+    await user.click(caseBtn);
+    expect(caseBtn).toHaveAttribute('aria-pressed', 'true');
+
+    const wholeWordBtn = within(drawer).getByRole('button', {
+      name: '全词匹配',
+    });
+    await user.click(wholeWordBtn);
+    expect(wholeWordBtn).toHaveAttribute('aria-pressed', 'true');
+
+    await user.clear(searchInput);
+    await user.type(searchInput, 'PermissionMode');
+    await within(drawer).findByText(/StrEnum/);
+    const hitButtons = within(drawer)
+      .getAllByRole('button')
+      .filter((btn) => btn.textContent.includes('StrEnum'));
+    expect(hitButtons.length).toBeGreaterThan(0);
+    const firstHit = hitButtons[0];
+    if (!firstHit) throw new Error('missing search hit button');
+    await user.click(firstHit);
+
+    await waitFor(() => {
+      expect(getWorkbenchState().activeTab).toBe(
+        'file:python/ello/agents/permissions.py',
+      );
+    });
+  });
+
+  it('switches to Diff mode with Split/Unified toggle, Hunk stage/unstage/discard, and inline CodeCommentCard review', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    renderWithProviders(
+      <CodeBrowserPanel
+        file={SAMPLE_FILE}
+        sessionId="s-acl"
+        worktreeId={SEED_WORKTREE_IDS.elloMain}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    const diffTab = await screen.findByTestId('code-browser-mode-diff');
+    await user.click(diffTab);
+
+    const diffViewer = await screen.findByTestId('code-browser-pierre-diff');
+    expect(diffViewer).toHaveAttribute('data-diff-style', 'unified');
+
+    // Toggle to Split view and back
+    await user.click(within(diffViewer).getByTestId('diff-mode-split'));
+    expect(diffViewer).toHaveAttribute('data-diff-style', 'split');
+    await user.click(within(diffViewer).getByTestId('diff-mode-unified'));
+    expect(diffViewer).toHaveAttribute('data-diff-style', 'unified');
+
+    // Select an addition line in Diff mode and add an inline CodeCommentCard
+    const addRow = diffViewer.querySelector<HTMLElement>(
+      'tr[data-diff-line="add"]',
+    );
+    if (!addRow) throw new Error('missing diff add row');
+    fireEvent.click(addRow);
+
+    await user.click(screen.getByRole('button', { name: '批注' }));
+    const editor = screen.getByPlaceholderText('写下批注…');
+    await user.type(editor, 'Diff 行内审阅意见');
+    await user.click(screen.getByRole('button', { name: '保存' }));
+
+    expect(await screen.findByText('Diff 行内审阅意见')).toBeInTheDocument();
+
+    // Select a deletion line in Diff mode, open inline comment editor on deletions side, and save
+    const delRow = diffViewer.querySelector<HTMLElement>(
+      'tr[data-diff-line="del"]',
+    );
+    if (!delRow) throw new Error('missing diff del row');
+    fireEvent.click(delRow);
+
+    await user.click(screen.getByRole('button', { name: '批注' }));
+    const delEditor = await screen.findByPlaceholderText('写下批注…');
+    expect(delEditor).toBeVisible();
+    await user.type(delEditor, '删除行批注回显验证');
+    await user.click(screen.getByRole('button', { name: '保存' }));
+
+    expect(await screen.findByText('删除行批注回显验证')).toBeInTheDocument();
+    expect(
+      backend.codeComments.some(
+        (c) => c.body === '删除行批注回显验证' && c.side === 'old',
+      ),
+    ).toBe(true);
+
+    // Hunk-level Stage -> Unstage -> Discard against FakeBackend
+    await user.click(
+      within(diffViewer).getByRole('button', { name: '暂存变更块 #1' }),
+    );
+    await waitFor(() => {
+      expect(
+        within(diffViewer).getByRole('button', { name: '取消暂存变更块 #1' }),
+      ).toBeInTheDocument();
+    });
+
+    await user.click(
+      within(diffViewer).getByRole('button', { name: '取消暂存变更块 #1' }),
+    );
+    await waitFor(() => {
+      expect(
+        within(diffViewer).getByRole('button', { name: '暂存变更块 #1' }),
+      ).toBeInTheDocument();
+    });
+
+    await user.click(
+      within(diffViewer).getByRole('button', { name: '丢弃变更块 #1' }),
+    );
+    await waitFor(() => {
+      expect(
+        within(diffViewer).getByTestId('diff-empty-placeholder'),
+      ).toBeInTheDocument();
     });
   });
 });

@@ -2,6 +2,24 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 
 import { DiffView } from './DiffView';
 
+const LARGE_VIRTUALIZED_HUNKS = [
+  {
+    old_start: 1,
+    old_lines: 578,
+    new_start: 1,
+    new_lines: 578,
+    lines: Array.from({ length: 620 }, (_, idx) => {
+      if (idx % 15 === 3) {
+        return `-export function dispatch_${idx}(input: string) { return input.trim(); }`;
+      }
+      if (idx % 15 === 4) {
+        return `+export function dispatch_${idx}(input: string, strict = true) { return strict ? input.trim() : input; }`;
+      }
+      return ` const slot_${idx} = resolveRouteHandler(${idx});`;
+    }),
+  },
+];
+
 const meta = {
   title: 'Session/DiffView',
   component: DiffView,
@@ -34,6 +52,21 @@ type Story = StoryObj<typeof meta>;
 
 export const Default: Story = {};
 
+export const SplitView: Story = {
+  args: {
+    defaultDiffStyle: 'split',
+  },
+  decorators: [(Story) => <div className="w-[880px]">{Story()}</div>],
+};
+
+export const LargeVirtualizedDiff: Story = {
+  args: {
+    path: 'client/packages/app/src/runtime/dispatch-table.ts',
+    hunks: LARGE_VIRTUALIZED_HUNKS,
+  },
+  decorators: [(Story) => <div className="w-[760px]">{Story()}</div>],
+};
+
 /** C18：万行文件动态 `ch` 行号槽（5 位行号绝不裁切）+ 横向滚动超长代码行。 */
 export const TenThousandLinesWorstCase: Story = {
   args: {
@@ -41,9 +74,9 @@ export const TenThousandLinesWorstCase: Story = {
     hunks: [
       {
         old_start: 10240,
-        old_lines: 4,
+        old_lines: 3,
         new_start: 10240,
-        new_lines: 5,
+        new_lines: 4,
         lines: [
           '   const maxLineNo = computeMaxLineNumberFromAllParsedHunks(parsedHunks);',
           '-  const gutterClass = "w-[4ch] min-w-[4ch] px-1 text-right";',
@@ -57,18 +90,6 @@ export const TenThousandLinesWorstCase: Story = {
   decorators: [
     (Story) => (
       <div className="w-[360px]">
-        <Story />
-      </div>
-    ),
-  ],
-};
-
-/** 宽容器万行 Diff 对比度验证（自动双主题巡检）。 */
-export const WideTenThousandLines: Story = {
-  args: TenThousandLinesWorstCase.args,
-  decorators: [
-    (Story) => (
-      <div className="w-[680px] rounded-lg bg-background p-4">
         <Story />
       </div>
     ),

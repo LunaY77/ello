@@ -1,11 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import {
-  SHELL_TOKEN,
-  SHELL_URL,
-  startFakeShell,
-  type FakeShell,
-} from './fake-shell';
+import { connectToShell } from './connect-helper';
+import { startFakeShell, type FakeShell } from './fake-shell';
 
 const SAMPLE_PNG_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
@@ -17,17 +13,8 @@ test.afterEach(async () => {
   shell = null;
 });
 
-async function connectAndOpenBrowser(page: Page) {
-  await page.goto('/');
-  await expect(page.getByRole('heading', { name: '连接 Ello' })).toBeVisible();
-  const remoteBtn = page.getByRole('button', { name: '连接远端的 Ello…' });
-  if (await remoteBtn.isVisible().catch(() => false)) {
-    await remoteBtn.click();
-  }
-  await page.getByLabel('地址').fill(SHELL_URL);
-  await page.getByLabel('Token').fill(SHELL_TOKEN);
-  await page.getByRole('button', { name: '连接', exact: true }).click();
-  await expect(page.getByRole('navigation', { name: 'Bots' })).toBeVisible();
+async function connectAndOpenBrowser(page: Page, url: string) {
+  await connectToShell(page, url);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav.getByText('AgentCatalog 权限审查').first().click();
@@ -43,7 +30,7 @@ async function connectAndOpenBrowser(page: Page) {
   await expect(addressInput).toHaveValue('http://localhost:5173');
 }
 
-test('embedded BrowserTab Web/Headless mode: Antigravity single-row toolbar, navigation, validation, and bilingual parity', async ({
+test('embedded BrowserTab Web/Headless mode: Antigravity single-row toolbar, navigation, validation, and bilingual labels', async ({
   page,
 }) => {
   const consoleErrors: string[] = [];
@@ -55,7 +42,7 @@ test('embedded BrowserTab Web/Headless mode: Antigravity single-row toolbar, nav
 
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connectAndOpenBrowser(page);
+  await connectAndOpenBrowser(page, shell.url);
 
   // Honest Headless fallback mode & Antigravity single-row toolbar (exactly 3 right actions, zero jargon)
   const browserTab = page.getByTestId('browser-tab');
@@ -93,7 +80,7 @@ test('embedded BrowserTab Web/Headless mode: Antigravity single-row toolbar, nav
   );
   expect(hasOverflow).toBe(false);
 
-  // Switch to English and verify full bilingual parity
+  // Switch to English and verify full bilingual labels
   await page.getByTestId('rail-account').click();
   await page.getByRole('radio', { name: 'EN', exact: true }).click();
   await page.keyboard.press('Escape');
@@ -423,7 +410,7 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
 
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connectAndOpenBrowser(page);
+  await connectAndOpenBrowser(page, shell.url);
 
   const browserTab = page.getByTestId('browser-tab');
   await expect(browserTab).toHaveAttribute('data-browser-mode', 'desktop');

@@ -162,10 +162,11 @@ export function createSessionsApi(transport: ApiTransport) {
       signal?: AbortSignal,
       idempotencyKey = createIdempotencyKey(),
     ): Promise<MessageIngressResponse> => {
+      const { segments, ...rest } = body;
       return transport.unwrap(
         transport.client.POST('/v1/sessions/{sid}/messages', {
           params: { path: { sid } },
-          body,
+          body: segments ? { ...rest, segments } : rest,
           headers: { 'Idempotency-Key': idempotencyKey },
           signal,
         }),

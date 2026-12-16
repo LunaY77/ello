@@ -1,133 +1,99 @@
 # 全栈开发实战：一条消息的全链路与新增功能 8 步走
 
 > **Agent 速查卡**
-> - **源码入口**：`python/packages/ello/src/ello/`（`models/`、`services/`、`api/v1/`、`core/database.py`、`services/realtime/`）；`client/packages/app/src/`（`lib/api/`、`testing/fake-backend.ts`）；`client/packages/app/scripts/fake-backend.ts`
-> - **核心职责**：用端到端视角串讲一次用户发消息如何穿越前后端与双通道 SSE 最终落盘；给出新增全栈功能的 8 步标准 Checklist 与线上 3 步日志串查法。
-> - **不可违反的边界**：每次改完公开 API 必须执行 `make openapi` 并重新生成前端 `schema.d.ts`；前端存在**两份** fake-backend（单测与 E2E/Storybook），新增端点必须同步更新两份；禁止在 `db.uow()` 事务内调用 LLM 或外部网络。
-> - **相关文档**：[服务端控制面](../backend/control-plane.md) · [前端与桌面端架构](../frontend/client-architecture.md) · [配置、错误码与可观测性](../operations/config-errors-and-observability.md) · [开发与验收 SOP](../sop/development-and-qa.md)
-> - **验证命令**：`cd python && uv run pytest tests/integration/test_control_plane_assembly.py -q`
+> - **源码入口**：契约 `idl/public/*.proto`；服务端 `server/biz/{dal,service,handler,router,pack,app}`；独立 CLI `cli/internal/`；前端 `client/packages/app/src/{lib/api,features,store}`；两份假后端 `client/packages/app/src/testing/fake-backend.ts` 与 `client/packages/app/scripts/fake-backend.ts`
+> - **核心职责**：串讲一条用户消息如何穿越前端、Go 控制面、双通道 SSE 与 SQLite/JSONL 最终落盘；给出新增全栈功能的 8 步标准流程与排障方法
+> - **不可违反的边界**：修改公开接口必须从 `idl/public/*.proto` 出发，执行 `make openapi`（`bash server/script/gen_idl.sh`）并重新生成前端 `schema.d.ts`；新增端点须同步更新单测与 E2E 两份 `fake-backend`；严禁在 `DBPair.WriteTx` 写事务内调用大模型或外部网络
+> - **相关文档**：[控制面与服务架构](../backend/control-plane.md) · [前端与桌面端架构](../frontend/client-architecture.md) · [配置、错误码与可观测性](../operations/config-errors-and-observability.md) · [研发与测试 SOP](../sop/development-and-qa.md)
+> - **验证命令**：`make check && make app-go-e2e`
 
 ---
 
-## 1. 一条消息的全链路：从按下回车到终态落盘
+## 1. 一条消息的全链路：从按下回车到落盘同步
 
-当你在 Web 或 Electron 界面里敲下一条消息并按下回车，这条消息会穿过 5 个环节，通过**两条独立的 SSE 通道**把流式文字和结构化状态分别推回界面，最后用持久化后的完整历史替换掉临时草稿。
+在 Web 或 Electron 界面提交一条消息后，请求穿过控制面、调度器、执行引擎与双通道 SSE，最终由落盘记录替换前端流式草稿：
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant UI as "React UI (Composer / Transcript)"
-    participant Proxy as "HTTP / Electron 主进程代理"
-    participant API as "FastAPI /v1/sessions/{sid}/messages"
-    participant Svc as "SessionService & RunScheduler"
-    participant DB as "SQLite (uow.track) & JSONL v4"
-    participant Harness as "Native / Claude / Codex / Agy"
+    participant UI as "React 19 UI (Composer / Transcript)"
+    participant API as "Hertz /v1/sessions/:sid/messages (StrictBinder)"
+    participant Svc as "SessionService & Scheduler"
+    participant DB as "DBPair (WriterDB + Outbox) & JSONL v4"
+    participant Harness as "Native (pkg/agent) / Claude / Codex / Agy"
     participant SSE as "双通道 SSE (Global Delta + Session Stream)"
 
-    UI->>UI: "乐观插入 outgoing(client_id) 占位消息"
-    UI->>Proxy: "POST /v1/sessions/{sid}/messages (携带 Idempotency-Key)"
-    Proxy->>API: "透传 Bearer Token 与 W3C traceparent"
-    API->>Svc: "校验会话锁、权限与输入"
-    Svc->>DB: "uow 写入 user 节点 + change_events (session_delta)"
-    Svc->>Harness: "获取 ConcurrencyGate 槽位并启动 Run"
-    API-->>UI: "202 / 200 返回 message + run_id"
+    UI->>UI: "以 UUID 作为 Idempotency-Key 插入待发状态"
+    UI->>API: "POST /v1/sessions/:sid/messages (Bearer + traceparent)"
+    API->>Svc: "pack.Bind -> 校验会话状态与权限"
+    Svc->>DB: "WriteTx 写入节点与 change_events + 追加 .v4.jsonl"
+    Svc->>Harness: "获取引擎并发槽并启动 Run"
+    API-->>UI: "202 Accepted (run_id / queue_item_id)"
 
-    par 通道 A: Global Delta SSE (/v1/events/stream)
-        DB-->>SSE: "推送实体增量 (session/run 状态变更, cursor)"
-        SSE-->>UI: "ChangeSyncBridge 触发 TanStack Query 精准失效"
-    and 通道 B: Per-Session SSE (/v1/sessions/{sid}/stream)
-        loop 模型流式输出 & 工具调用
-            Harness-->>SSE: "推送 text/reasoning delta 与 tool 事件"
-            SSE-->>UI: "实时更新内存 drafts (不碰持久化 transcript)"
+    par 通道一: Global Delta SSE (/v1/events/stream)
+        DB-->>SSE: "SetOnCommittedChange 按 seq 推送实体增量"
+        SSE-->>UI: "ChangeSyncBridge 精准 patch / invalidate QueryClient"
+    and 通道二: Per-Session SSE (/v1/sessions/:sid/stream)
+        loop 模型流式输出与工具调用
+            Harness-->>SSE: "text.delta / thinking.delta / tool.* / approval.*"
+            SSE-->>UI: "写入 store/stream-buffer 逐字渲染"
         end
     end
 
-    Harness-->>Svc: "Run 终态 (completed / failed / cancelled)"
-    Svc->>DB: "追加 assistant/tool 节点至 .v4.jsonl + SQLite + uow.track()"
-    DB-->>SSE: "推送 run 终态 delta"
-    SSE-->>UI: "清理 outgoing 与 drafts，整步刷新持久化 transcript"
+    Harness-->>Svc: "Run 到达终态 (completed / failed / cancelled)"
+    Svc->>DB: "WriteTx 更新 Run 终态 + 写 .v4.jsonl + Outbox"
+    DB-->>SSE: "广播终态增量与 run.state"
+    SSE-->>UI: "失效 transcript，用落盘记录整步替换临时草稿"
 ```
 
-记住三个最容易踩坑的设计直觉：
-1. **为什么要拆“双通道 SSE”？** Global Delta SSE（`/v1/events/stream`）只传轻量元数据变更（会话列表、未读数、审批数量、Run 状态），靠游标保证断线重连不丢状态；Per-Session SSE（`/v1/sessions/{sid}/stream`）专职承载高吞吐的流式 token 与工具卡片，写入前端内存 `drafts`。两者互不阻塞。
-2. **`outgoing(client_id)` 与 `drafts` 都是临时视图**：发送瞬间前端先用 `client_id` 乐观渲染 `outgoing`；流式期间把增量画进 `drafts`；一旦 Run 结束、后端把最终节点写入 `.v4.jsonl` 和 SQLite，前端会用权威的 `transcript` 整步替换，彻底避免“重复消息”或“半截草稿残留”。
-3. **Electron 与 Web 的网络差异**：Electron 渲染进程走主进程代理访问后端，不走浏览器 CORS；Web 浏览器直连后端，因此受 `[api].cors_origins` 约束。
+关键设计直觉：
+1. **双通道解耦**：Global Delta SSE 负责低频元数据同步与断线补偿（`/v1/events/changes`），Per-Session SSE 承载高频文本与工具流，两者互不阻塞且均带 15 秒 `: ping\n\n` 心跳。
+2. **草稿与落盘分离**：流式增量写进内存 `store/stream-buffer.ts`，Run 终态后再拉取落盘记录整步替换，避免重复消息或断流残影。
 
 ---
 
-## 2. 新增一个全栈功能的 8 步 Checklist
+## 2. 新增全栈功能的 8 步标准流程
 
-以“为 Bot 或 Session 新增一个带持久化和前端展示的字段/接口”为例，按以下 8 步推进，能避开 90% 的联调返工：
+以“为 Bot 或 Session 新增带持久化和前端展示的字段/接口”为例：
 
-| 步骤 | 目标位置 | 必须完成的动作 | 常见踩坑 |
+| 步骤 | 目标位置 | 核心动作 | 常见踩坑 |
 | :-: | :--- | :--- | :--- |
-| **1. 数据层与迁移** | `python/packages/ello/src/ello/models/` + `migrations/` | 在对应领域 ORM 表加列/建表，并生成 Alembic 迁移脚本 | 忘了把新表导入 `models/__init__.py`，导致 Alembic 扫描不到 |
-| **2. 领域服务与事件追踪** | `python/packages/ello/src/ello/services/<domain>/` | 在 `async with self._db.uow() as uow:` 内完成 DB 变更，**务必调用 `uow.track(entity, action, id, scope=..., revision=...)`** 写入 `change_events` | 漏写 `uow.track()` 会导致前端 Global SSE 收不到增量，必须手动 F5 才刷新；在 `uow` 里做网络请求会触发 `SlowTransactionError` |
-| **3. Schema、依赖与薄路由** | `schemas/`、`api/deps.py`、`api/v1/<domain>.py` | 定义 Pydantic `Request`/`Response`（`extra="forbid"`），在 `deps.py` 暴露依赖，路由层只做参数绑定与调用 Service | 不要在路由里直接拼 SQL 或吞异常；领域错误一律抛 `DomainError` 子类 |
-| **4. 同步 OpenAPI 契约** | `docs/openapi.json` | 在仓库根目录运行 `make openapi` | 漏跑会导致 CI 的 OpenAPI 漂移检查失败 |
-| **5. 生成前端强类型** | `client/packages/app/src/lib/api/schema.d.ts` | 运行 `pnpm --dir client --filter @ello/app gen:api` | 严禁手改 `schema.d.ts`；前端所有 API 封装应直接引用生成的 `paths` / `components` 类型 |
-| **6. 同步更新两份 Fake Backend** | `client/packages/app/src/testing/fake-backend.ts`（单测）<br>`client/packages/app/scripts/fake-backend.ts`（E2E/Storybook） | **两份 mock 都要加上新路由与默认响应** | 只改了其中一份是最常见的隐形坑：单测全绿但 Storybook 或 Playwright 冒烟 404 |
-| **7. 接入实时同步与查询缓存** | `client/packages/app/src/`（`ChangeSyncBridge` + TanStack Query） | 编写 Query Hook 消费新接口，并在 `ChangeSyncBridge` 里把步骤 2 发的 `entity` 变更映射到对应 `queryKey` 失效 | 写操作成功后忘记处理乐观锁 `expected_revision` 与 `409 REVISION_CONFLICT` 提示 |
-| **8. 分层测试验证** | 见下表 | 按“单测 → Storybook → Mock 冒烟 → 全栈冒烟 → 真实模型”逐层验证 | 别一上来就跑真模型 E2E，先把离线层跑绿再测真后端 |
+| **1. Schema 与 DAL** | `server/biz/dal/migrations/` + `bash server/script/gen_dal.sh` | 新增编号递增的 `goose` SQL 脚本，运行 `gen_dal.sh` 生成 `biz/dal/{model,query}` | 切勿修改已发布的旧 SQL；加索引后确认 `PRAGMA foreign_key_check` 通过 |
+| **2. Protobuf 契约** | `idl/public/<domain>.proto` | 在对应公开 `.proto` 定义请求/响应 DTO 与 HTTP 路由注解 | 公开接口严禁放进 `idl/internal/`；需要 PATCH 区分省略与 `null` 时使用 `pack.BindPatch` |
+| **3. 生成路由、OpenAPI 与 CLI** | `bash server/script/gen_idl.sh`（或 `make openapi`） | 一键生成 `server/biz/{model,router}/*/routes_gen.go`、`docs/openapi.json` 与 `cli/internal/api/` | 连续运行两次必须零 `git diff`；严禁手改 `routes_gen.go` 与 `docs/openapi.json` |
+| **4. 实现 Service 与薄 Handler** | `server/biz/service/<domain>/`、`server/biz/handler/<domain>/` | 在 `DBPair.WriteTx` 内完成写库并返回 `[]dal.OutboxEvent`；Handler 只做 `pack.Bind` → 调 Service → `pack.OK/Error` | 漏返 `OutboxEvent` 会导致前端不自动刷新；写事务内禁止网络/子进程慢 IO；单文件不超过 500 行 |
+| **5. 生成前端强类型** | `client/packages/app/src/lib/api/schema.d.ts` | 执行 `pnpm --dir client --filter @ello/app gen:api` | 严禁手改 `schema.d.ts` |
+| **6. 同步两份 Fake Backend** | `client/packages/app/src/testing/fake-backend.ts` 与 `client/packages/app/scripts/fake-backend.ts` | 为单测与离线 E2E/Storybook 同步补齐新路由与默认数据 | 只改一份会导致单测全绿但 Playwright 离线冒烟 404 |
+| **7. 接入前端 Query 与实时同步** | `client/packages/app/src/features/` & `ChangeSyncBridge` | 编写 TanStack Query Hook、中英双语 UI、五态 Story，并把步骤 4 的实体变更映射到对应 Query Key 失效 | 记得处理 `expected_revision` 乐观锁与 `409 REVISION_CONFLICT` 提示 |
+| **8. 分层门禁验证** | 见下方命令清单 | 依次跑通 Go 架构门禁、全仓离线检查、Storybook 与 Go 全栈 E2E | 先离线再全栈，避免直接跑高耗时真模型测试 |
 
-### 步骤 8 分层测试命令速查
+### 步骤 8 常用验证命令
 
 ```bash
-# L1：后端全量离线门禁（Ruff + Pyright strict + pytest）
-make python-check
+# 1. Go 架构隔离 + lint + 格式化 + 全量单测
+make go-check
 
-# L2：前端类型检查 + ESLint + 单元测试 + 构建
+# 2. 前端类型检查 + ESLint + Prettier + Vitest + 构建
 make client-check
 
-# L3：Storybook 亮/暗双主题渲染与无障碍巡检（改 UI 时必跑）
+# 3. Storybook 10 双主题渲染与 a11y 巡检（涉及 UI 时必跑）
 make storybook-check
 
-# L4：Web 对着 scripts/fake-backend.ts 的离线 Playwright 冒烟
-./scripts/run-smoke.sh            # 或 make app-smoke
+# 4. 离线 Playwright 冒烟（fake-backend）
+./scripts/run-smoke.sh
 
-# L5：前后端真联调离线全栈冒烟（真实 ello serve + 真实 SQLite）
-./scripts/run-fullstack-smoke.sh
+# 5. 编译版 Go ello-server 全栈 E2E（零外部模型费用）
+make app-go-e2e
+# 或：./scripts/run-fullstack-smoke.sh
 
-# L6：调用真实模型的端到端验收（仅在需要验证真实 LLM 链路时运行）
-make app-live
+# 6. 真模型端到端验收（改动模型/工具/流式解析时按需运行）
+./scripts/run-live.sh app-live
 ```
 
 ---
 
-## 3. 线上 / 联调排障 3 步日志串查法
+## 3. 联调排障 3 步定位法
 
-Ello 服务端默认把结构化 JSON 日志写入 `$ELLO_HOME/logs/ello.log`，每条日志都自动带上了 `event_name`、`trace_id`、`request_id`、`session_id`、`run_id`、`bot_id`。排查任何疑难杂症按下面 3 步串查即可定位：
-
-### 第 1 步：先记住最常用的核心 `event_name`
-
-| 阶段 | 关键 `event_name` | 排查用途 |
-| :--- | :--- | :--- |
-| 请求与鉴权 | `http_request_completed`、`api_domain_error`、`api_unhandled_error` | 快速找 4xx/5xx 请求对应的 `request_id` 与 `trace_id` |
-| 并发与调度 | `run_slot_acquired`、`run_slot_released`、`run_harness_stagger_waited` | 查 Run 是否卡在并发闸门或外部 CLI 启动错峰 |
-| 会话与分叉 | `session_btw_promoted`、`session_rewound`、`session_restored` | 核对 DAG 头指针切换、Rewind/Restore 与 `btw` 转正 |
-| 记忆与评分 | `memory_tidy_completed`、`run_score_recorded` | 查记忆整理耗时、变更数与 Langfuse 评分上报状态 |
-
-### 第 2 步：按 `run_id` / `session_id` / `trace_id` 用 `jq` 串查全链路
-
-```bash
-LOG="$ELLO_HOME/logs/ello.log"
-
-# 1) 找出最近 10 条报错日志，拿到它的 trace_id 或 run_id
-jq -r 'select(.record.level.name == "ERROR" or .record.level.name == "WARNING")
-  | [.record.time.repr, .record.level.name, .record.extra.event_name, .record.extra.trace_id, .record.extra.run_id, .record.message]
-  | @tsv' "$LOG" | tail -n 10
-
-# 2) 按 run_id 拉出该次运行的完整时间线
-jq -r --arg rid "run_替换为你的ID" 'select(.record.extra.run_id == $rid)
-  | [.record.time.repr, .record.level.name, .record.extra.event_name, .record.message]
-  | @tsv' "$LOG"
-
-# 3) 按 trace_id 跨 HTTP -> 调度器 -> 子进程回呼全链路串查
-jq -r --arg tid "替换为32位trace_id" 'select(.record.extra.trace_id == $tid)
-  | [.record.time.repr, .record.extra.event_name, .record.extra.span_id, .record.message]
-  | @tsv' "$LOG"
-```
-
-### 第 3 步：结合 `/v1/observability/status` 与 Langfuse 深链
-
-如果开启了 `[tracing] exporter = "langfuse"`，直接拿第 2 步查到的 `trace_id` 拼进 `<langfuse_base_url>/trace/<trace_id>` 即可在 Langfuse 查看完整的多 Harness Span 耗时树、首 Token 延迟（`ttft_ms`）与 Token 成本明细；若页面没数据，先调 `GET /v1/observability/status` 确认导出健康状态。
+1. **检查请求头与错误信封**：每次响应均带 `X-Request-ID`，异常响应返回标准 `{"error": {"code", "message", "retryable", "details"}}`（96 项 `pkg/errno` 错误码见 [配置、错误码与可观测性](../operations/config-errors-and-observability.md)）。
+2. **核对控制面状态与可观测健康**：通过 `curl -sS http://127.0.0.1:18421/healthz` 与 `GET /v1/observability/status` 检查服务健康、导出器状态与最近错误信息。
+3. **串联 W3C `traceparent` 与 Langfuse**：开启 OTLP 导出后，按请求返回的 `trace_id` 在 Langfuse v4 查看完整的 Hertz → Scheduler → Provider / Tool Span 树与耗时分布。

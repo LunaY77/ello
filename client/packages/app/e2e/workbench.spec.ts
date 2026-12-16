@@ -1,11 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import {
-  SHELL_TOKEN,
-  SHELL_URL,
-  startFakeShell,
-  type FakeShell,
-} from './fake-shell';
+import { connectToShell } from './connect-helper';
+import { startFakeShell, type FakeShell } from './fake-shell';
 
 let shell: FakeShell | null = null;
 
@@ -14,13 +10,8 @@ test.afterEach(async () => {
   shell = null;
 });
 
-async function connect(page: Page) {
-  await page.goto('/');
-  await expect(page.getByRole('heading', { name: '连接 Ello' })).toBeVisible();
-  await page.getByLabel('地址').fill(SHELL_URL);
-  await page.getByLabel('Token').fill(SHELL_TOKEN);
-  await page.getByRole('button', { name: '连接' }).click();
-  await expect(page.getByRole('navigation', { name: 'Bots' })).toBeVisible();
+async function connect(page: Page, url: string) {
+  await connectToShell(page, url);
 }
 
 test('home inbox, @Bot dispatch, and synchronized Bot × Project sidebar', async ({
@@ -28,7 +19,7 @@ test('home inbox, @Bot dispatch, and synchronized Bot × Project sidebar', async
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
   await expect(page.getByTestId('home-bot-picker')).toBeVisible();
   await expect(page.getByTestId('top-chrome-left')).toContainText('Ello');
@@ -61,7 +52,7 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav.getByText('AgentCatalog 权限审查').first().click();
@@ -142,7 +133,7 @@ test('Radix Select and DND TimePickerInput have zero horizontal shift under pref
   shell = await startFakeShell();
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 1280, height: 720 });
-  await connect(page);
+  await connect(page, shell.url);
 
   await page.getByTestId('rail-account').click();
   await page.getByRole('button', { name: '设置…' }).click();

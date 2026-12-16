@@ -77,7 +77,7 @@ export interface NewTabLauncherProps {
   contextSessionId?: string | null;
   worktreeId?: string | null;
   worktreePath?: string | null;
-  /** Optional legacy callback retained for Storybook compatibility. */
+  /** Optional compatibility callback retained for Storybook fixtures. */
   browserUrl?: string;
   onOpenBrowserUrl?: (url: string) => void;
 }
@@ -102,7 +102,7 @@ function collectFiles(nodes: readonly TreeNode[], max = 40): string[] {
       if (out.length >= max) return;
       if (node.kind === 'file') {
         out.push(node.path);
-      } else if (node.children?.length) {
+      } else if (node.children.length) {
         walk(node.children);
       }
     }

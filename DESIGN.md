@@ -386,8 +386,8 @@ macOS 主修饰键为 `⌘`，Windows/Linux 对应 `Ctrl`；所有快捷键在�
 ### 6.3 端到端冒烟与全栈验收门禁
 
 - **离线 Playwright 冒烟（`./scripts/run-smoke.sh`）**：自动分配动态空闲端口对接本地假后端（`scripts/fake-backend.ts`），运行 `client/packages/app/e2e/*.spec.ts` 全部离线回归用例（覆盖 Bot 文件夹分类、Bot Space 分屏、内置浏览器、输入器、Mission Control、对话交互与工作台面板）。
-- **零模型费用全栈冒烟（`./scripts/run-fullstack-smoke.sh`）**：在独立临时 `ELLO_HOME` 与动态端口启动真实 `ello serve` + `@ello/app`，验证前后端真实契约且不消耗模型额度。
-- **真机全栈 E2E（`make app-live`）**：在隔离临时 `ELLO_HOME` 启动真实 Ello 服务端（`ello serve`）并调用真实模型，运行 `client/packages/app/e2e/live/*.spec.ts` 全部全栈回归用例。
+- **零模型费用全栈冒烟（`./scripts/run-fullstack-smoke.sh`）**：在独立临时 `ELLO_HOME` 与动态端口启动编译版 Go `ello-server serve` + `@ello/app`，验证前后端真实契约且不消耗模型额度。
+- **真机全栈 E2E（`make app-live`）**：在隔离临时 `ELLO_HOME` 启动编译版 Go 服务端（`ello-server serve`）并调用真实模型，运行 `client/packages/app/e2e/live/*.spec.ts` 全部全栈回归用例。
 
 ### 6.4 设计走查 5 项标尺
 

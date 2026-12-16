@@ -1,0 +1,354 @@
+syntax = "proto3";
+
+package ello.internal.orchestrate;
+
+import "api/api.proto";
+import "google/protobuf/struct.proto";
+
+option go_package = "orchestratebridge";
+
+// InternalSwarmTaskView is the redacted read-only projection of a Swarm task.
+message InternalSwarmTaskView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string swarm_id = 2 [(api.go_tag) = 'json:"swarm_id"'];
+  string coordinator_session_id = 3 [(api.go_tag) = 'json:"coordinator_session_id"'];
+  optional string origin_bot_id = 4;
+  optional string origin_bot_name = 5;
+  string title = 6 [(api.go_tag) = 'json:"title"'];
+  google.protobuf.Struct spec = 7 [(api.go_tag) = 'json:"spec"'];
+  string status = 8 [(api.go_tag) = 'json:"status"'];
+  optional string active_dispatch_id = 9;
+  optional string assigned_bot_id = 10;
+  optional string assigned_bot_name = 11;
+  optional string assigned_session_id = 12;
+  optional string worktree_id = 13;
+  optional string worktree_branch = 14;
+  google.protobuf.Struct result = 15 [(api.go_tag) = 'json:"result,omitempty"'];
+  int64 revision = 16 [(api.go_tag) = 'json:"revision"'];
+  string created_at = 17 [(api.go_tag) = 'json:"created_at"'];
+  string updated_at = 18 [(api.go_tag) = 'json:"updated_at"'];
+}
+
+// InternalSwarmDispatchView is the read-only projection of a Swarm dispatch attempt.
+message InternalSwarmDispatchView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string task_id = 2 [(api.go_tag) = 'json:"task_id"'];
+  optional string run_id = 3;
+  string session_id = 4 [(api.go_tag) = 'json:"session_id"'];
+  string bot_id = 5 [(api.go_tag) = 'json:"bot_id"'];
+  int64 attempt = 6 [(api.go_tag) = 'json:"attempt"'];
+  string status = 7 [(api.go_tag) = 'json:"status"'];
+  optional string traceparent = 8;
+  optional string tracestate = 9;
+  string started_at = 10 [(api.go_tag) = 'json:"started_at"'];
+  optional string ended_at = 11;
+}
+
+// InternalResolvedPeerTarget describes the resolved target Bot and scoped session.
+message InternalResolvedPeerTarget {
+  string bot_id = 1 [(api.go_tag) = 'json:"bot_id"'];
+  string bot_name = 2 [(api.go_tag) = 'json:"bot_name"'];
+  string session_id = 3 [(api.go_tag) = 'json:"session_id"'];
+  string swarm_id = 4 [(api.go_tag) = 'json:"swarm_id"'];
+  bool created_session = 5 [(api.go_tag) = 'json:"created_session"'];
+  string resolution_scope = 6 [(api.go_tag) = 'json:"resolution_scope"'];
+}
+
+// InternalSwarmSpawnResult summarizes one spawned Swarm task and its dispatch.
+message InternalSwarmSpawnResult {
+  InternalSwarmTaskView task = 1 [(api.go_tag) = 'json:"task"'];
+  InternalSwarmDispatchView dispatch = 2 [(api.go_tag) = 'json:"dispatch"'];
+  InternalResolvedPeerTarget target = 3 [(api.go_tag) = 'json:"target"'];
+  optional string woke_run_id = 4;
+  optional string delivery_disposition = 5;
+}
+
+// InternalVerificationReceiptView is the read-only projection of a verification receipt.
+message InternalVerificationReceiptView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string task_id = 2 [(api.go_tag) = 'json:"task_id"'];
+  string dispatch_id = 3 [(api.go_tag) = 'json:"dispatch_id"'];
+  string head_sha = 4 [(api.go_tag) = 'json:"head_sha"'];
+  string command = 5 [(api.go_tag) = 'json:"command"'];
+  int64 exit_code = 6 [(api.go_tag) = 'json:"exit_code"'];
+  string stdout_tail = 7 [(api.go_tag) = 'json:"stdout_tail"'];
+  optional string reviewer_bot_id = 8;
+  optional string review_verdict = 9;
+  optional string review_notes = 10;
+  string verified_at = 11 [(api.go_tag) = 'json:"verified_at"'];
+}
+
+// InternalSwarmVerificationOutcome reports the result of swarm submit or review.
+message InternalSwarmVerificationOutcome {
+  InternalSwarmTaskView task = 1 [(api.go_tag) = 'json:"task"'];
+  InternalSwarmDispatchView dispatch = 2 [(api.go_tag) = 'json:"dispatch"'];
+  optional InternalVerificationReceiptView receipt = 3;
+  string verdict = 4 [(api.go_tag) = 'json:"verdict"'];
+  optional int64 failure_count = 5;
+  repeated string promoted_task_ids = 6 [(api.go_tag) = 'json:"promoted_task_ids"'];
+}
+
+// InternalBotMessageView is the redacted read-only projection of a Bot mailbox message.
+message InternalBotMessageView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string swarm_id = 2 [(api.go_tag) = 'json:"swarm_id"'];
+  optional string from_session_id = 3;
+  string from_bot_id = 4 [(api.go_tag) = 'json:"from_bot_id"'];
+  optional string to_session_id = 5;
+  string to_bot_id = 6 [(api.go_tag) = 'json:"to_bot_id"'];
+  optional string thread_id = 7;
+  optional string reply_to_msg_id = 8;
+  string kind = 9 [(api.go_tag) = 'json:"kind"'];
+  google.protobuf.Struct payload = 10 [(api.go_tag) = 'json:"payload"'];
+  string status = 11 [(api.go_tag) = 'json:"status"'];
+  optional string dispatch_id = 12;
+  optional string traceparent = 13;
+  optional string tracestate = 14;
+  string created_at = 15 [(api.go_tag) = 'json:"created_at"'];
+  optional string delivered_at = 16;
+  optional string consumed_at = 17;
+}
+
+// InternalSwarmSpawnItemRequest defines one task inside a batch spawn request.
+message InternalSwarmSpawnItemRequest {
+  string to = 1 [(api.body) = "to", (api.go_tag) = 'json:"to"'];
+  string title = 2 [(api.body) = "title", (api.go_tag) = 'json:"title"'];
+  google.protobuf.Struct spec = 3 [(api.body) = "spec"];
+  optional string worktree_id = 4 [(api.body) = "worktree_id"];
+  string worktree_mode = 5 [(api.body) = "worktree_mode"];
+  optional string work_item_id = 6 [(api.body) = "work_item_id"];
+  repeated string depends_on_task_ids = 7 [(api.body) = "depends_on_task_ids"];
+  google.protobuf.Struct verification_policy = 8 [(api.body) = "verification_policy"];
+  int64 max_attempts = 9 [(api.body) = "max_attempts"];
+}
+
+// InternalSwarmSpawnRequest binds POST /internal/v1/swarm/spawn.
+message InternalSwarmSpawnRequest {
+  optional string swarm_id = 1 [(api.body) = "swarm_id"];
+  optional string to = 2 [(api.body) = "to"];
+  optional string title = 3 [(api.body) = "title"];
+  google.protobuf.Struct spec = 4 [(api.body) = "spec"];
+  optional string worktree_id = 5 [(api.body) = "worktree_id"];
+  string worktree_mode = 6 [(api.body) = "worktree_mode"];
+  optional string work_item_id = 7 [(api.body) = "work_item_id"];
+  repeated string depends_on_task_ids = 8 [(api.body) = "depends_on_task_ids"];
+  google.protobuf.Struct verification_policy = 9 [(api.body) = "verification_policy"];
+  int64 max_attempts = 10 [(api.body) = "max_attempts"];
+  repeated InternalSwarmSpawnItemRequest items = 11 [(api.body) = "items"];
+  optional bool dispatch_run = 12 [(api.body) = "dispatch_run"];
+  optional string traceparent = 13 [(api.body) = "traceparent"];
+  optional string tracestate = 14 [(api.body) = "tracestate"];
+}
+
+// InternalSwarmSpawnResponse is the response envelope for POST /internal/v1/swarm/spawn.
+message InternalSwarmSpawnResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string swarm_id = 2 [(api.go_tag) = 'json:"swarm_id"'];
+  repeated InternalSwarmSpawnResult items = 3 [(api.go_tag) = 'json:"items"'];
+  optional InternalSwarmTaskView task = 4;
+  optional InternalSwarmDispatchView dispatch = 5;
+}
+
+// InternalSwarmStatusRequest binds POST /internal/v1/swarm/status.
+message InternalSwarmStatusRequest {
+  optional string swarm_id = 1 [(api.body) = "swarm_id"];
+  optional string status = 2 [(api.body) = "status"];
+  optional int32 limit = 3 [(api.body) = "limit"];
+}
+
+// InternalSwarmStatusResponse is the response envelope for POST /internal/v1/swarm/status.
+message InternalSwarmStatusResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string swarm_id = 2 [(api.go_tag) = 'json:"swarm_id"'];
+  repeated InternalSwarmTaskView tasks = 3 [(api.go_tag) = 'json:"tasks"'];
+  repeated InternalSwarmDispatchView dispatches = 4 [(api.go_tag) = 'json:"dispatches"'];
+  map<string, int32> counts_by_status = 5 [(api.go_tag) = 'json:"counts_by_status"'];
+}
+
+// InternalSwarmReassignRequest binds POST /internal/v1/swarm/reassign.
+message InternalSwarmReassignRequest {
+  string task_id = 1 [(api.body) = "task_id"];
+  string to = 2 [(api.body) = "to"];
+  optional string swarm_id = 3 [(api.body) = "swarm_id"];
+  optional string worktree_id = 4 [(api.body) = "worktree_id"];
+  optional string reason = 5 [(api.body) = "reason"];
+  optional bool dispatch_run = 6 [(api.body) = "dispatch_run"];
+  optional string traceparent = 7 [(api.body) = "traceparent"];
+  optional string tracestate = 8 [(api.body) = "tracestate"];
+}
+
+// InternalSwarmReassignResponse is the response envelope for POST /internal/v1/swarm/reassign.
+message InternalSwarmReassignResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  InternalSwarmTaskView task = 2 [(api.go_tag) = 'json:"task"'];
+  InternalSwarmDispatchView dispatch = 3 [(api.go_tag) = 'json:"dispatch"'];
+  optional string woke_run_id = 4;
+  optional string delivery_disposition = 5;
+}
+
+// InternalSwarmCompleteRequest binds POST /internal/v1/swarm/complete.
+message InternalSwarmCompleteRequest {
+  string task_id = 1 [(api.body) = "task_id"];
+  string dispatch_id = 2 [(api.body) = "dispatch_id"];
+  string status = 3 [(api.body) = "status"];
+  google.protobuf.Struct result = 4 [(api.body) = "result"];
+  optional string summary = 5 [(api.body) = "summary"];
+  optional string swarm_id = 6 [(api.body) = "swarm_id"];
+}
+
+// InternalSwarmCompleteResponse is the response envelope for POST /internal/v1/swarm/complete.
+message InternalSwarmCompleteResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  InternalSwarmTaskView task = 2 [(api.go_tag) = 'json:"task"'];
+  InternalSwarmDispatchView dispatch = 3 [(api.go_tag) = 'json:"dispatch"'];
+}
+
+// InternalSwarmSubmitRequest binds POST /internal/v1/swarm/submit.
+message InternalSwarmSubmitRequest {
+  string task_id = 1 [(api.body) = "task_id"];
+  string dispatch_id = 2 [(api.body) = "dispatch_id"];
+  google.protobuf.Struct handoff_payload = 3 [(api.body) = "handoff_payload"];
+  optional string swarm_id = 4 [(api.body) = "swarm_id"];
+}
+
+// InternalSwarmSubmitResponse is the response envelope for POST /internal/v1/swarm/submit.
+message InternalSwarmSubmitResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  InternalSwarmVerificationOutcome data = 2 [(api.go_tag) = 'json:"data"'];
+}
+
+// InternalSwarmReviewRequest binds POST /internal/v1/swarm/review.
+message InternalSwarmReviewRequest {
+  string task_id = 1 [(api.body) = "task_id"];
+  string receipt_id = 2 [(api.body) = "receipt_id"];
+  string verdict = 3 [(api.body) = "verdict"];
+  optional string notes = 4 [(api.body) = "notes"];
+}
+
+// InternalSwarmReviewResponse is the response envelope for POST /internal/v1/swarm/review.
+message InternalSwarmReviewResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  InternalSwarmVerificationOutcome data = 2 [(api.go_tag) = 'json:"data"'];
+}
+
+// InternalMailSendRequest binds POST /internal/v1/mail/send.
+message InternalMailSendRequest {
+  string to = 1 [(api.body) = "to"];
+  string body = 2 [(api.body) = "body"];
+  string kind = 3 [(api.body) = "kind"];
+  google.protobuf.Struct payload = 4 [(api.body) = "payload"];
+  optional string swarm_id = 5 [(api.body) = "swarm_id"];
+  optional string thread_id = 6 [(api.body) = "thread_id"];
+  optional string worktree_id = 7 [(api.body) = "worktree_id"];
+  optional bool wake_target = 8 [(api.body) = "wake_target"];
+  optional string traceparent = 9 [(api.body) = "traceparent"];
+  optional string tracestate = 10 [(api.body) = "tracestate"];
+}
+
+// InternalMailSendResponse is the response envelope for POST /internal/v1/mail/send.
+message InternalMailSendResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  InternalBotMessageView message = 2 [(api.go_tag) = 'json:"message"'];
+  optional string woke_session_id = 3;
+  optional string woke_run_id = 4;
+  optional string delivery_disposition = 5;
+}
+
+// InternalMailAskRequest binds POST /internal/v1/mail/ask.
+message InternalMailAskRequest {
+  string to = 1 [(api.body) = "to"];
+  string question = 2 [(api.body) = "question"];
+  google.protobuf.Struct payload = 3 [(api.body) = "payload"];
+  optional string swarm_id = 4 [(api.body) = "swarm_id"];
+  optional string thread_id = 5 [(api.body) = "thread_id"];
+  optional string worktree_id = 6 [(api.body) = "worktree_id"];
+  bool wait = 7 [(api.body) = "wait"];
+  optional double timeout_seconds = 8 [(api.body) = "timeout_seconds"];
+  optional string traceparent = 9 [(api.body) = "traceparent"];
+  optional string tracestate = 10 [(api.body) = "tracestate"];
+}
+
+// InternalMailAskResponse is the response envelope for POST /internal/v1/mail/ask.
+message InternalMailAskResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string status = 2 [(api.go_tag) = 'json:"status"'];
+  string wake_mode = 3 [(api.go_tag) = 'json:"wake_mode"'];
+  InternalBotMessageView message = 4 [(api.go_tag) = 'json:"message"'];
+  optional InternalBotMessageView reply = 5;
+}
+
+// InternalMailInboxRequest binds POST /internal/v1/mail/inbox.
+message InternalMailInboxRequest {
+  optional string swarm_id = 1 [(api.body) = "swarm_id"];
+  bool mark_consumed = 2 [(api.body) = "mark_consumed"];
+  optional int32 limit = 3 [(api.body) = "limit"];
+}
+
+// InternalMailInboxResponse is the response envelope for POST /internal/v1/mail/inbox.
+message InternalMailInboxResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  repeated InternalBotMessageView items = 2 [(api.go_tag) = 'json:"items"'];
+}
+
+// InternalMailReplyRequest binds POST /internal/v1/mail/reply.
+message InternalMailReplyRequest {
+  string reply_to_msg_id = 1 [(api.body) = "reply_to_msg_id"];
+  string body = 2 [(api.body) = "body"];
+  google.protobuf.Struct payload = 3 [(api.body) = "payload"];
+  optional string swarm_id = 4 [(api.body) = "swarm_id"];
+  optional string traceparent = 5 [(api.body) = "traceparent"];
+  optional string tracestate = 6 [(api.body) = "tracestate"];
+}
+
+// InternalMailReplyResponse is the response envelope for POST /internal/v1/mail/reply.
+message InternalMailReplyResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  InternalBotMessageView message = 2 [(api.go_tag) = 'json:"message"'];
+  optional string woke_session_id = 3;
+  optional string woke_run_id = 4;
+  optional string delivery_disposition = 5;
+}
+
+// InternalOrchestrateService exposes local-only Swarm and Bot Mailbox routes
+// under /internal/v1/swarm and /internal/v1/mail.
+service InternalOrchestrateService {
+  rpc InternalSwarmSpawn(InternalSwarmSpawnRequest) returns (InternalSwarmSpawnResponse) {
+    option (api.post) = "/internal/v1/swarm/spawn";
+  }
+
+  rpc InternalSwarmStatus(InternalSwarmStatusRequest) returns (InternalSwarmStatusResponse) {
+    option (api.post) = "/internal/v1/swarm/status";
+  }
+
+  rpc InternalSwarmReassign(InternalSwarmReassignRequest) returns (InternalSwarmReassignResponse) {
+    option (api.post) = "/internal/v1/swarm/reassign";
+  }
+
+  rpc InternalSwarmComplete(InternalSwarmCompleteRequest) returns (InternalSwarmCompleteResponse) {
+    option (api.post) = "/internal/v1/swarm/complete";
+  }
+
+  rpc InternalSwarmSubmit(InternalSwarmSubmitRequest) returns (InternalSwarmSubmitResponse) {
+    option (api.post) = "/internal/v1/swarm/submit";
+  }
+
+  rpc InternalSwarmReview(InternalSwarmReviewRequest) returns (InternalSwarmReviewResponse) {
+    option (api.post) = "/internal/v1/swarm/review";
+  }
+
+  rpc InternalMailSend(InternalMailSendRequest) returns (InternalMailSendResponse) {
+    option (api.post) = "/internal/v1/mail/send";
+  }
+
+  rpc InternalMailAsk(InternalMailAskRequest) returns (InternalMailAskResponse) {
+    option (api.post) = "/internal/v1/mail/ask";
+  }
+
+  rpc InternalMailInbox(InternalMailInboxRequest) returns (InternalMailInboxResponse) {
+    option (api.post) = "/internal/v1/mail/inbox";
+  }
+
+  rpc InternalMailReply(InternalMailReplyRequest) returns (InternalMailReplyResponse) {
+    option (api.post) = "/internal/v1/mail/reply";
+  }
+}

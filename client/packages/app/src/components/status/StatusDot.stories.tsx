@@ -24,8 +24,6 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const Running: Story = {};
-
 /** 空闲不显示点：只有例外才占用注意力。 */
 export const AllStates: Story = {
   render: () => (

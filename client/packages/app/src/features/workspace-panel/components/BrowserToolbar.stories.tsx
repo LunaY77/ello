@@ -125,21 +125,6 @@ export const LoadingAndError: Story = {
   },
 };
 
-export const DarkMode: Story = {
-  globals: { theme: 'dark' },
-  args: {
-    widthClass: 'w-[420px]',
-    initialUrl: 'https://github.com/LunaY77/ello/issues/82',
-    urlError: null,
-    canGoBack: true,
-    canGoForward: false,
-    loading: false,
-    inspectMode: false,
-    capturingScreenshot: false,
-    devtoolsOpen: true,
-  },
-};
-
 export const WorstCase: Story = {
   args: {
     widthClass: 'w-[320px]',

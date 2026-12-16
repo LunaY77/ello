@@ -4,6 +4,7 @@ export {
   DEFAULT_TIMEOUT_MS,
   isAllowedBaseUrl,
   isLoopbackUrl,
+  isPrivateOrTailscaleUrl,
   normalizeBaseUrl,
   normalizeRecordsPage,
   type ApiTarget,

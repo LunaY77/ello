@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, dev]
   pull_request:
     branches: [master, dev]
   workflow_dispatch:
@@ -20,10 +20,13 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       ci: ${{ steps.filter.outputs.ci }}
-      python: ${{ steps.filter.outputs.python }}
-      client: ${{ steps.filter.outputs.client }}
+      openapi_contract: ${{ steps.filter.outputs.openapi_contract }}
+      client_app: ${{ steps.filter.outputs.client_app }}
+      client_desktop: ${{ steps.filter.outputs.client_desktop }}
+      magpie: ${{ steps.filter.outputs.magpie }}
       storybook: ${{ steps.filter.outputs.storybook }}
       e2e: ${{ steps.filter.outputs.e2e }}
+      go_e2e: ${{ steps.filter.outputs.go_e2e }}
     steps:
       - name: Checkout repository
         if: github.event_name == 'pull_request'
@@ -38,170 +41,166 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          python3 - <<'PY'
-          import os
-          import subprocess
-          import sys
+          node - <<'NODE'
+          const { execFileSync } = require('node:child_process');
+          const fs = require('node:fs');
+          const path = require('node:path');
 
-          event_name = os.environ.get("EVENT_NAME", "")
-          base_sha = os.environ.get("BASE_SHA", "")
-          head_sha = os.environ.get("HEAD_SHA", "")
-          output_path = os.environ["GITHUB_OUTPUT"]
+          const eventName = process.env.EVENT_NAME || '';
+          const baseSha = process.env.BASE_SHA || '';
+          const headSha = process.env.HEAD_SHA || '';
+          const outputPath = process.env.GITHUB_OUTPUT;
 
-          def write_outputs(values: dict[str, bool]) -> None:
-              with open(output_path, "a", encoding="utf-8") as fh:
-                  for key, val in values.items():
-                      line = f"{key}={'true' if val else 'false'}"
-                      print(line)
-                      fh.write(line + "\n")
-
-          all_true = {
-              "ci": True,
-              "python": True,
-              "client": True,
-              "storybook": True,
-              "e2e": True,
+          function writeOutputs(values) {
+            const lines = Object.entries(values).map(([k, v]) => `${k}=${v ? 'true' : 'false'}`);
+            for (const line of lines) console.log(line);
+            fs.appendFileSync(outputPath, `${lines.join('\n')}\n`, 'utf8');
           }
 
-          if event_name != "pull_request":
-              print(f"Event '{event_name}' triggers full CI run.")
-              write_outputs(all_true)
-              sys.exit(0)
+          const allTrue = {
+            ci: true,
+            openapi_contract: true,
+            client_app: true,
+            client_desktop: true,
+            magpie: true,
+            storybook: true,
+            e2e: true,
+            go_e2e: true,
+          };
 
-          if not base_sha or not head_sha:
-              print("Missing base/head SHA; failing open to full CI run.")
-              write_outputs(all_true)
-              sys.exit(0)
-
-          proc = subprocess.run(
-              ["git", "diff", "--name-only", f"{base_sha}...{head_sha}"],
-              capture_output=True,
-              text=True,
-          )
-          if proc.returncode != 0:
-              print(
-                  f"git diff failed ({proc.returncode}): {proc.stderr.strip()}; "
-                  "failing open to full CI run."
-              )
-              write_outputs(all_true)
-              sys.exit(0)
-
-          files = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
-          print(f"Changed files ({len(files)}):")
-          for path in files:
-              print(f"  - {path}")
-
-          client_root_manifests = {
-              "client/package.json",
-              "client/pnpm-lock.yaml",
-              "client/pnpm-workspace.yaml",
+          if (eventName !== 'pull_request') {
+            console.log(`Event '${eventName}' triggers full CI run.`);
+            writeOutputs(allTrue);
+            process.exit(0);
           }
 
-          result = {
-              "ci": any(
-                  f == ".github/workflows/ci.yml"
-                  or f == "Makefile"
-                  or f.startswith("scripts/")
-                  for f in files
-              ),
-              "python": any(
-                  f.startswith("python/") or f == "docs/openapi.json"
-                  for f in files
-              ),
-              "client": any(
-                  f.startswith("client/")
-                  or f == "docs/openapi.json"
-                  or f == "scripts/run-smoke.sh"
-                  or f.startswith("integrations/magpie/")
-                  for f in files
-              ),
-              "storybook": any(
-                  (
-                      f.startswith("client/packages/app/")
-                      and not f.startswith("client/packages/app/e2e/")
-                  )
-                  or f in client_root_manifests
-                  for f in files
-              ),
-              "e2e": any(
-                  f.startswith("client/") or f == "scripts/run-smoke.sh"
-                  for f in files
-              ),
+          if (!baseSha || !headSha) {
+            console.log('Missing base/head SHA; failing open to full CI run.');
+            writeOutputs(allTrue);
+            process.exit(0);
           }
 
-          write_outputs(result)
-          PY
+          let files = [];
+          try {
+            const out = execFileSync('git', ['diff', '--name-only', `${baseSha}...${headSha}`], {
+              encoding: 'utf8',
+            });
+            files = out
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .filter(Boolean);
+          } catch (err) {
+            console.log(`git diff failed (${err.message}); failing open to full CI run.`);
+            writeOutputs(allTrue);
+            process.exit(0);
+          }
 
-  python:
-    name: Python (ruff, pyright, pytest, openapi)
-    needs: changes
-    if: needs.changes.outputs.ci == 'true' || needs.changes.outputs.python == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+          console.log(`Changed files (${files.length}):`);
+          for (const f of files) console.log(`  - ${f}`);
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          enable-cache: true
-          cache-dependency-glob: "python/uv.lock"
+          const clientRootManifests = new Set([
+            'client/package.json',
+            'client/pnpm-lock.yaml',
+            'client/pnpm-workspace.yaml',
+          ]);
+          const schemaDts = 'client/packages/app/src/lib/api/schema.d.ts';
+          const isTestFile = (p) => {
+            const base = path.basename(p);
+            return base.includes('.test.') || base.includes('.spec.');
+          };
+          const isStoryFile = (p) => path.basename(p).includes('.stories.');
+          const isMarkdown = (p) => p.endsWith('.md');
 
-      - name: Set up Python 3.13
-        run: uv python install 3.13
+          const clientE2eChanged = files.some(
+            (f) =>
+              f.startsWith('client/packages/app/e2e/') ||
+              f === 'client/packages/app/scripts/fake-backend.ts' ||
+              f === 'client/packages/app/playwright.config.ts' ||
+              f === 'client/packages/app/package.json' ||
+              f === 'client/packages/app/index.html' ||
+              f === 'client/packages/app/vite.config.ts' ||
+              (f.startsWith('client/packages/app/src/') &&
+                f !== schemaDts &&
+                !isTestFile(f) &&
+                !isStoryFile(f) &&
+                !isMarkdown(f)) ||
+              (f.startsWith('client/packages/desktop-contract/src/') && !isTestFile(f)) ||
+              clientRootManifests.has(f) ||
+              f === 'scripts/run-smoke.sh',
+          );
 
-      - name: Sync dependencies
-        working-directory: python
-        run: uv sync --locked
+          const goServerChanged = files.some(
+            (f) =>
+              f === 'go.work' ||
+              f.startsWith('server/') ||
+              f.startsWith('idl/') ||
+              f === 'docs/openapi.json' ||
+              f === 'client/packages/app/playwright.go-server.config.ts' ||
+              f === 'client/packages/app/e2e/go-server-launcher.ts',
+          );
 
-      - name: Run Python checks
-        run: make python-check
+          const result = {
+            ci: files.some(
+              (f) =>
+                f === '.github/workflows/ci.yml' ||
+                f === 'Makefile' ||
+                f.startsWith('scripts/'),
+            ),
+            openapi_contract: files.some((f) => f === 'docs/openapi.json' || f === schemaDts),
+            client_app: files.some(
+              (f) =>
+                (f.startsWith('client/packages/app/') &&
+                  !f.startsWith('client/packages/app/e2e/') &&
+                  f !== schemaDts &&
+                  !isMarkdown(f)) ||
+                clientRootManifests.has(f),
+            ),
+            client_desktop: files.some(
+              (f) =>
+                f.startsWith('client/packages/desktop-electron/') ||
+                f.startsWith('client/packages/desktop-contract/') ||
+                clientRootManifests.has(f),
+            ),
+            magpie: files.some((f) => f.startsWith('integrations/magpie/')),
+            storybook: files.some(
+              (f) =>
+                f.startsWith('client/packages/app/.storybook/') ||
+                f === 'client/packages/app/scripts/verify-storybook.mjs' ||
+                f === 'client/packages/app/index.html' ||
+                f === 'client/packages/app/public/theme-boot.js' ||
+                f === 'client/packages/app/package.json' ||
+                f === 'client/packages/app/vite.config.ts' ||
+                (f.startsWith('client/packages/desktop-contract/src/') && !isTestFile(f)) ||
+                (f.startsWith('client/packages/app/src/') &&
+                  f !== schemaDts &&
+                  !isTestFile(f) &&
+                  !isMarkdown(f) &&
+                  (f.endsWith('.tsx') ||
+                    f.endsWith('.css') ||
+                    isStoryFile(f) ||
+                    f.startsWith('client/packages/app/src/testing/') ||
+                    f.startsWith('client/packages/app/src/components/') ||
+                    (f.endsWith('.ts') &&
+                      f.slice('client/packages/app/src/'.length).toLowerCase().includes('theme')))) ||
+                clientRootManifests.has(f),
+            ),
+            e2e: clientE2eChanged,
+            go_e2e: clientE2eChanged || goServerChanged,
+          };
 
-      - name: Verify OpenAPI schema is in sync
-        run: |
-          make openapi
-          git diff --exit-code docs/openapi.json
-
-  windows-python:
-    name: Windows Python (ruff, lint-imports, pytest)
-    needs: changes
-    if: needs.changes.outputs.ci == 'true' || needs.changes.outputs.python == 'true'
-    runs-on: windows-latest
-    steps:
-      - name: Preserve LF line endings on Windows checkout
-        run: git config --global core.autocrlf false
-
-      - uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          enable-cache: true
-          cache-dependency-glob: "python/uv.lock"
-
-      - name: Set up Python 3.13
-        run: uv python install 3.13
-
-      - name: Sync dependencies
-        working-directory: python
-        run: uv sync --frozen
-
-      - name: Lint and import boundaries
-        working-directory: python
-        run: |
-          uv run ruff check .
-          uv run lint-imports
-
-      - name: Run full pytest suite on Windows
-        working-directory: python
-        run: uv run pytest -q
+          writeOutputs(result);
+          NODE
 
   client:
     name: Client (typecheck, lint, test, build, magpie)
     needs: changes
     if: >-
       needs.changes.outputs.ci == 'true' ||
-      needs.changes.outputs.client == 'true' ||
-      needs.changes.outputs.python == 'true'
+      needs.changes.outputs.client_app == 'true' ||
+      needs.changes.outputs.client_desktop == 'true' ||
+      needs.changes.outputs.openapi_contract == 'true' ||
+      needs.changes.outputs.e2e == 'true' ||
+      needs.changes.outputs.magpie == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -221,20 +220,96 @@ jobs:
       - name: Install client dependencies
         run: pnpm --dir client install --frozen-lockfile
 
-      - name: Typecheck, lint, unit test, and build
-        run: |
-          pnpm --dir client typecheck
-          pnpm --dir client lint
-          pnpm --dir client test
-          pnpm --dir client --filter @ello/desktop-electron build
-          pnpm --dir client --filter @ello/app build
+      - name: Build shared desktop contract once
+        run: pnpm --dir client --filter @ello/desktop-contract build
 
       - name: Verify OpenAPI TypeScript client is in sync
+        if: >-
+          needs.changes.outputs.ci == 'true' ||
+          needs.changes.outputs.client_app == 'true' ||
+          needs.changes.outputs.client_desktop == 'true' ||
+          needs.changes.outputs.openapi_contract == 'true'
         run: |
           pnpm --dir client --filter @ello/app gen:api
           git diff --exit-code client/packages/app/src/lib/api/schema.d.ts
 
+      - name: Typecheck
+        run: pnpm --dir client typecheck
+
+      - name: Lint and format check
+        if: >-
+          needs.changes.outputs.ci == 'true' ||
+          needs.changes.outputs.client_app == 'true' ||
+          needs.changes.outputs.client_desktop == 'true' ||
+          needs.changes.outputs.e2e == 'true' ||
+          needs.changes.outputs.magpie == 'true'
+        run: |
+          pnpm --dir client -r --if-present lint --no-cache
+          pnpm --dir client -r --if-present format:check
+
+      - name: Unit tests and slowest test summary
+        if: >-
+          needs.changes.outputs.ci == 'true' ||
+          needs.changes.outputs.client_app == 'true' ||
+          needs.changes.outputs.client_desktop == 'true' ||
+          needs.changes.outputs.magpie == 'true'
+        run: |
+          pnpm --dir client --filter @ello/desktop-contract test
+          pnpm --dir client --filter @ello/desktop-electron test
+          set +e
+          pnpm --dir client --filter @ello/app exec vitest run --reporter=default --reporter=json --outputFile.json=.vitest-report.json
+          APP_EXIT=$?
+          set -e
+          node -e '
+            const fs = require("node:fs");
+            const path = "client/packages/app/.vitest-report.json";
+            if (!fs.existsSync(path)) process.exit(0);
+            const report = JSON.parse(fs.readFileSync(path, "utf8"));
+            const files = (report.testResults || [])
+              .map((r) => ({
+                name: String(r.name || "").replace(/^.*client\/packages\/app\//, ""),
+                ms: Math.max(0, (r.endTime || 0) - (r.startTime || 0)),
+                count: (r.assertionResults || []).length,
+              }))
+              .sort((a, b) => b.ms - a.ms)
+              .slice(0, 10);
+            const cases = (report.testResults || [])
+              .flatMap((r) =>
+                (r.assertionResults || []).map((a) => ({
+                  name: `${String(r.name || "").replace(/^.*client\/packages\/app\//, "")} :: ${a.fullName || a.title}`,
+                  ms: Number(a.duration || 0),
+                })),
+              )
+              .sort((a, b) => b.ms - a.ms)
+              .slice(0, 10);
+            console.log("\n=== Top 10 slowest @ello/app test files ===");
+            for (const f of files) {
+              console.log(`  ${String(Math.round(f.ms)).padStart(6)} ms  (${f.count} tests)  ${f.name}`);
+            }
+            console.log("\n=== Top 10 slowest @ello/app test cases ===");
+            for (const c of cases) {
+              console.log(`  ${String(Math.round(c.ms)).padStart(6)} ms  ${c.name}`);
+            }
+            fs.rmSync(path, { force: true });
+          '
+          exit $APP_EXIT
+
+      - name: Build desktop-electron and app (without duplicate tsc)
+        if: >-
+          needs.changes.outputs.ci == 'true' ||
+          needs.changes.outputs.client_app == 'true' ||
+          needs.changes.outputs.client_desktop == 'true' ||
+          needs.changes.outputs.magpie == 'true'
+        run: |
+          pnpm --dir client --filter @ello/desktop-electron build:only
+          pnpm --dir client --filter @ello/app build:vite
+
       - name: Run Magpie integration tests
+        if: >-
+          needs.changes.outputs.ci == 'true' ||
+          needs.changes.outputs.client_app == 'true' ||
+          needs.changes.outputs.client_desktop == 'true' ||
+          needs.changes.outputs.magpie == 'true'
         run: make magpie-check
 
   windows-client:
@@ -242,8 +317,9 @@ jobs:
     needs: changes
     if: >-
       needs.changes.outputs.ci == 'true' ||
-      needs.changes.outputs.client == 'true' ||
-      needs.changes.outputs.python == 'true'
+      needs.changes.outputs.client_app == 'true' ||
+      needs.changes.outputs.client_desktop == 'true' ||
+      needs.changes.outputs.magpie == 'true'
     runs-on: windows-latest
     steps:
       - name: Preserve LF line endings on Windows checkout
@@ -266,20 +342,28 @@ jobs:
       - name: Install client dependencies
         run: pnpm --dir client install --frozen-lockfile
 
-      - name: Typecheck
-        run: pnpm --dir client typecheck
+      - name: Build desktop-contract and desktop-electron
+        run: |
+          pnpm --dir client --filter @ello/desktop-contract build
+          pnpm --dir client --filter @ello/desktop-electron build:only
 
-      - name: Lint and format check
-        run: pnpm --dir client lint
+      - name: Run Windows-sensitive unit tests (PR fast path)
+        if: >-
+          github.event_name != 'schedule' &&
+          github.event_name != 'workflow_dispatch' &&
+          !(github.event_name == 'push' && github.ref == 'refs/heads/master')
+        run: |
+          pnpm --dir client --filter @ello/desktop-electron test
+          pnpm --dir client --filter @ello/app exec vitest run src/testing/fake-backend-server.test.ts
 
-      - name: Unit tests
-        run: pnpm --dir client test
-
-      - name: Build desktop-electron
-        run: pnpm --dir client --filter @ello/desktop-electron build
-
-      - name: Build app
-        run: pnpm --dir client --filter @ello/app build
+      - name: Run full client unit tests and app build (master / schedule)
+        if: >-
+          github.event_name == 'schedule' ||
+          github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/master')
+        run: |
+          pnpm --dir client -r test
+          pnpm --dir client --filter @ello/app build:vite
 
       - name: Run Magpie integration tests
         working-directory: integrations/magpie
@@ -314,16 +398,18 @@ jobs:
           PW_VERSION="$(pnpm --dir client --filter @ello/app exec node -p "require('@playwright/test/package.json').version")"
           echo "version=${PW_VERSION}" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Playwright Chromium
+      - name: Cache Playwright Chromium headless shell
         id: playwright-cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+          key: playwright-shell-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}-storybook
+          restore-keys: |
+            playwright-shell-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}-
 
-      - name: Install Playwright Chromium (cache miss)
+      - name: Install Playwright Chromium headless shell (cache miss)
         if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: pnpm --dir client --filter @ello/app exec playwright install --with-deps chromium
+        run: pnpm --dir client --filter @ello/app exec playwright install --only-shell --with-deps chromium
 
       - name: Install Playwright OS dependencies (cache hit)
         if: steps.playwright-cache.outputs.cache-hit == 'true'
@@ -361,16 +447,18 @@ jobs:
           PW_VERSION="$(pnpm --dir client --filter @ello/app exec node -p "require('@playwright/test/package.json').version")"
           echo "version=${PW_VERSION}" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Playwright Chromium
+      - name: Cache Playwright Chromium headless shell
         id: playwright-cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+          key: playwright-shell-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}-e2e
+          restore-keys: |
+            playwright-shell-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}-
 
-      - name: Install Playwright Chromium (cache miss)
+      - name: Install Playwright Chromium headless shell (cache miss)
         if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: pnpm --dir client --filter @ello/app exec playwright install --with-deps chromium
+        run: pnpm --dir client --filter @ello/app exec playwright install --only-shell --with-deps chromium
 
       - name: Install Playwright OS dependencies (cache hit)
         if: steps.playwright-cache.outputs.cache-hit == 'true'
@@ -387,4 +475,83 @@ jobs:
           path: |
             client/packages/app/e2e/.artifacts/
             client/packages/app/playwright-report/
+          include-hidden-files: true
+          retention-days: 7
+
+  go-e2e:
+    name: Go Server Playwright E2E
+    needs: changes
+    if: needs.changes.outputs.ci == 'true' || needs.changes.outputs.go_e2e == 'true'
+    runs-on: ubuntu-latest
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go 1.25.x
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache: true
+          cache-dependency-path: |
+            cli/go.sum
+            server/go.sum
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: client/package.json
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+          cache-dependency-path: client/pnpm-lock.yaml
+
+      - name: Install client dependencies
+        run: pnpm --dir client install --frozen-lockfile
+
+      - name: Get Playwright version
+        id: playwright-version
+        run: |
+          PW_VERSION="$(pnpm --dir client --filter @ello/app exec node -p "require('@playwright/test/package.json').version")"
+          echo "version=${PW_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Chromium headless shell
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-shell-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}-go-e2e
+          restore-keys: |
+            playwright-shell-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}-
+
+      - name: Install Playwright Chromium headless shell (cache miss)
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: pnpm --dir client --filter @ello/app exec playwright install --only-shell --with-deps chromium
+
+      - name: Install Playwright OS dependencies (cache hit)
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: pnpm --dir client --filter @ello/app exec playwright install-deps chromium
+
+      - name: Build Go ello-server binary (CGO_ENABLED=0)
+        run: |
+          set -euo pipefail
+          OUT_ROOT="${RUNNER_TEMP}/ello-go-e2e-bin"
+          bash server/script/build.sh --out-dir "${OUT_ROOT}"
+          echo "ELLO_GO_SERVER_BIN=${OUT_ROOT}/linux-amd64/ello-server" >> "$GITHUB_ENV"
+
+      - name: Run compiled Go ello-server Playwright E2E
+        run: pnpm --dir client --filter @ello/app exec playwright test --config playwright.go-server.config.ts
+
+      - name: Upload Playwright artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-go-e2e-artifacts
+          path: |
+            client/packages/app/e2e/.artifacts/
+            client/packages/app/playwright-report/
+          include-hidden-files: true
           retention-days: 7

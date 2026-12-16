@@ -1,5 +1,5 @@
 [Unit]
-Description=Ello 个人助手
+Description=Ello Control Plane (ello-server)
 After=network-online.target
 Wants=network-online.target
 
@@ -7,12 +7,14 @@ Wants=network-online.target
 Type=exec
 User=ello
 Group=ello
-WorkingDirectory=/opt/ello/python
+WorkingDirectory=/var/lib/ello
 StateDirectory=ello
 StateDirectoryMode=0700
 Environment=ELLO_HOME=/var/lib/ello
+Environment=ELLO_DATA_DIR=/var/lib/ello
+Environment=ELLO_CONFIG=/var/lib/ello/config.yaml
 EnvironmentFile=/etc/ello/ello.env
-ExecStart=/usr/local/bin/uv run --offline --no-sync ello serve
+ExecStart=/usr/local/bin/ello-server serve --config /var/lib/ello/config.yaml --data-dir /var/lib/ello
 Restart=on-failure
 RestartSec=5s
 KillMode=mixed

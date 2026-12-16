@@ -1,0 +1,443 @@
+package orchestrate
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+func TestSwarmLifecycleFencingAndScopeIsolation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+	pub := &recordingEventPublisher{}
+	sched := newStubScheduler()
+
+	coord := seedBotAndSession(t, db, "lead", "native", nil, nil)
+	devA := seedBotAndSession(t, db, "dev-a", "native", nil, nil)
+	devB := seedBotAndSession(t, db, "dev-b", "native", nil, nil)
+	outsider := seedBotAndSession(t, db, "outsider", "native", nil, nil)
+
+	swarmSvc, err := NewSwarmService(db, WithSwarmScheduler(sched), WithSwarmEvents(pub))
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+
+	var committedTasks, committedDispatches int
+	db.SetOnCommittedChange(func(ev *model.ChangeEvent) {
+		if ev.Entity == "swarm_task" {
+			committedTasks++
+		}
+		if ev.Entity == "swarm_dispatch" {
+			committedDispatches++
+		}
+	})
+
+	// 1. Spawn task 1 -> running, single Outbox commit (no manual double publish).
+	sp1, err := swarmSvc.Spawn(ctx, SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		Spec: SwarmSpawnSpec{
+			To:    "@dev-a",
+			Title: "Implement backend API",
+			Spec:  json.RawMessage(`{"slice":"api"}`),
+		},
+		DispatchRun: true,
+	})
+	if err != nil {
+		t.Fatalf("Spawn 1: %v", err)
+	}
+	if sp1.Task.Status != SwarmTaskRunning || sp1.Dispatch.Attempt != 1 {
+		t.Fatalf("unexpected initial state: task=%s attempt=%d", sp1.Task.Status, sp1.Dispatch.Attempt)
+	}
+	if countOutboxEvents(t, db, "swarm_task", sp1.Task.ID) != 1 || committedTasks != 1 || committedDispatches != 1 {
+		t.Fatalf("expected single SetOnCommittedChange outbox emit for task/dispatch, got tasks=%d dispatches=%d", committedTasks, committedDispatches)
+	}
+	if pub.hasEvent("swarm.task_updated", sp1.Task.ID) || pub.hasEvent("swarm.dispatch_updated", sp1.Dispatch.ID) {
+		t.Fatalf("expected zero manual PublishNamed double-emit after WriteTx Outbox")
+	}
+
+	// 2. Spawn dependent task 2 -> pending until task 1 completes.
+	sp2, err := swarmSvc.Spawn(ctx, SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		SwarmID:              &sp1.Task.SwarmID,
+		Spec: SwarmSpawnSpec{
+			To:               devB.BotID,
+			Title:            "Integration tests",
+			DependsOnTaskIDs: []string{sp1.Task.ID},
+		},
+		DispatchRun: false,
+	})
+	if err != nil {
+		t.Fatalf("Spawn 2: %v", err)
+	}
+	if sp2.Task.Status != SwarmTaskPending {
+		t.Fatalf("expected dependent task pending, got %s", sp2.Task.Status)
+	}
+
+	// 3. Reassign task 1 to dev-b -> dispatch 1 becomes stale, dispatch 2 active.
+	reass, err := swarmSvc.Reassign(ctx, ReassignTaskInput{
+		TaskID:          sp1.Task.ID,
+		To:              "dev-b",
+		CallerSessionID: coord.SessionID,
+		CallerBotID:     coord.BotID,
+		Reason:          strPtr("load balance"),
+		DispatchRun:     true,
+	})
+	if err != nil {
+		t.Fatalf("Reassign: %v", err)
+	}
+	if reass.Dispatch.Attempt != 2 || reass.Task.ActiveDispatchID == nil || *reass.Task.ActiveDispatchID != reass.Dispatch.ID {
+		t.Fatalf("expected attempt=2 active dispatch=%s, got %+v", reass.Dispatch.ID, reass.Task.ActiveDispatchID)
+	}
+
+	// 4. Stale dispatch 1 attempts Complete -> 409 STALE_DISPATCH fencing.
+	_, err = swarmSvc.Complete(ctx, CompleteTaskInput{
+		TaskID:          sp1.Task.ID,
+		DispatchID:      sp1.Dispatch.ID,
+		Status:          SwarmTaskCompleted,
+		CallerSessionID: sp1.Target.SessionID,
+		CallerBotID:     devA.BotID,
+		Summary:         strPtr("late report"),
+	})
+	if !errors.Is(err, errno.StaleDispatch) {
+		t.Fatalf("expected 409 STALE_DISPATCH for stale dispatch, got %v", err)
+	}
+
+	// 5. Outsider in another swarm tries to inspect/mutate -> 403 SWARM_SCOPE_FORBIDDEN.
+	otherSwarm := "swm_foreign_001"
+	_, err = swarmSvc.Spawn(ctx, SpawnTaskInput{
+		CoordinatorSessionID: outsider.SessionID,
+		CoordinatorBotID:     outsider.BotID,
+		SwarmID:              &otherSwarm,
+		Spec:                 SwarmSpawnSpec{To: "dev-a", Title: "Foreign task"},
+		DispatchRun:          false,
+	})
+	if err != nil {
+		t.Fatalf("outsider spawn: %v", err)
+	}
+	if _, err := swarmSvc.Status(ctx, SwarmStatusInput{
+		SwarmID:         &sp1.Task.SwarmID,
+		CallerSessionID: outsider.SessionID,
+	}); !errors.Is(err, errno.SwarmScopeForbidden) {
+		t.Fatalf("expected 403 SWARM_SCOPE_FORBIDDEN for cross-swarm status, got %v", err)
+	}
+	// Cross-swarm Complete/Submit with nonexistent dispatch_id MUST return 403 and NEVER leak active_dispatch_id.
+	_, crossCompErr := swarmSvc.Complete(ctx, CompleteTaskInput{
+		TaskID:          sp1.Task.ID,
+		DispatchID:      "sdsp_nonexistent_probe",
+		Status:          SwarmTaskCompleted,
+		CallerSessionID: outsider.SessionID,
+		CallerBotID:     outsider.BotID,
+	})
+	if !errors.Is(crossCompErr, errno.SwarmScopeForbidden) {
+		t.Fatalf("expected 403 SWARM_SCOPE_FORBIDDEN for cross-swarm Complete(nonexistent dispatch), got %v", crossCompErr)
+	}
+	if appErr := errno.FromError(crossCompErr); appErr.Details["active_dispatch_id"] != "" {
+		t.Fatalf("cross-swarm Complete leaked active_dispatch_id: %+v", appErr.Details)
+	}
+	_, crossSubErr := swarmSvc.Submit(ctx, SubmitTaskInput{
+		TaskID:          sp1.Task.ID,
+		DispatchID:      "sdsp_nonexistent_probe",
+		HandoffPayload:  mustJSONRaw(t, HandoffPayload{SchemaVersion: "1.0", TaskID: sp1.Task.ID, DispatchID: "sdsp_nonexistent_probe", Summary: "probe", ChangedFiles: []HandoffChangedFile{}, UnresolvedRisks: []string{}}),
+		CallerSessionID: outsider.SessionID,
+		CallerBotID:     outsider.BotID,
+	})
+	if !errors.Is(crossSubErr, errno.SwarmScopeForbidden) {
+		t.Fatalf("expected 403 SWARM_SCOPE_FORBIDDEN for cross-swarm Submit(nonexistent dispatch), got %v", crossSubErr)
+	}
+	if appErr := errno.FromError(crossSubErr); appErr.Details["active_dispatch_id"] != "" {
+		t.Fatalf("cross-swarm Submit leaked active_dispatch_id: %+v", appErr.Details)
+	}
+
+	// 6. Missing target -> 404 SWARM_TARGET_NOT_FOUND.
+	if _, err := swarmSvc.Spawn(ctx, SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		Spec:                 SwarmSpawnSpec{To: "ghost-bot", Title: "Ghost"},
+	}); !errors.Is(err, errno.SwarmTargetNotFound) {
+		t.Fatalf("expected 404 SWARM_TARGET_NOT_FOUND, got %v", err)
+	}
+
+	// 7. Active dispatch 2 completes task 1 -> promotes dependent task 2 to ready.
+	comp, err := swarmSvc.Complete(ctx, CompleteTaskInput{
+		TaskID:          sp1.Task.ID,
+		DispatchID:      reass.Dispatch.ID,
+		Status:          SwarmTaskCompleted,
+		CallerSessionID: reass.Target.SessionID,
+		CallerBotID:     devB.BotID,
+		Summary:         strPtr("done"),
+	})
+	if err != nil {
+		t.Fatalf("Complete active dispatch: %v", err)
+	}
+	if comp.Task.Status != SwarmTaskCompleted {
+		t.Fatalf("expected completed, got %s", comp.Task.Status)
+	}
+
+	// Illegal state transition: reassigning a completed task -> 409 SWARM_INVALID_STATE.
+	if _, err := swarmSvc.Reassign(ctx, ReassignTaskInput{
+		TaskID:          sp1.Task.ID,
+		To:              "dev-a",
+		CallerSessionID: coord.SessionID,
+		CallerBotID:     coord.BotID,
+	}); !errors.Is(err, errno.SwarmInvalidState) {
+		t.Fatalf("expected 409 SWARM_INVALID_STATE on terminal reassign, got %v", err)
+	}
+
+	// Verify task 2 promoted in SQLite from pending -> ready, and projects to pending in public view.
+	dbTask2, err := db.ReaderQuery.SwarmTask.WithContext(ctx).Where(db.ReaderQuery.SwarmTask.ID.Eq(sp2.Task.ID)).First()
+	if err != nil {
+		t.Fatalf("read task 2 from db: %v", err)
+	}
+	if dbTask2.Status != string(SwarmTaskReady) || dbTask2.Revision != 2 {
+		t.Fatalf("expected DB task 2 status=ready rev=2, got status=%s rev=%d", dbTask2.Status, dbTask2.Revision)
+	}
+	listResp, err := swarmSvc.ListTasks(ctx, ListSwarmTasksInput{SwarmID: sp1.Task.SwarmID, Limit: 10})
+	if err != nil {
+		t.Fatalf("ListTasks: %v", err)
+	}
+	foundTask2 := false
+	for _, item := range listResp.Items {
+		if item.ID == sp2.Task.ID && item.Status == SwarmTaskPending && item.Revision == 2 {
+			foundTask2 = true
+		}
+	}
+	if !foundTask2 {
+		t.Fatalf("expected task %s projected in ListTasks, got %+v", sp2.Task.ID, listResp.Items)
+	}
+}
+
+func TestSwarmReverseCloseGate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+
+	coord := seedBotAndSession(t, db, "coord", "native", nil, nil)
+	worker := seedBotAndSession(t, db, "worker", "native", nil, nil)
+	helper := seedBotAndSession(t, db, "helper", "native", nil, nil)
+
+	swarmSvc, err := NewSwarmService(db)
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+
+	parent, err := swarmSvc.Spawn(ctx, SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		Spec:                 SwarmSpawnSpec{To: worker.BotID, Title: "Parent task"},
+	})
+	if err != nil {
+		t.Fatalf("spawn parent: %v", err)
+	}
+
+	// Worker spawns a nested child task inside the same swarm.
+	child, err := swarmSvc.Spawn(ctx, SpawnTaskInput{
+		CoordinatorSessionID: parent.Target.SessionID,
+		CoordinatorBotID:     worker.BotID,
+		SwarmID:              &parent.Task.SwarmID,
+		Spec:                 SwarmSpawnSpec{To: helper.BotID, Title: "Child task"},
+	})
+	if err != nil {
+		t.Fatalf("spawn child: %v", err)
+	}
+
+	// Parent tries to close while child is still running -> 409 SWARM_INVALID_STATE.
+	if _, err := swarmSvc.Complete(ctx, CompleteTaskInput{
+		TaskID:          parent.Task.ID,
+		DispatchID:      parent.Dispatch.ID,
+		Status:          SwarmTaskCompleted,
+		CallerSessionID: parent.Target.SessionID,
+		CallerBotID:     worker.BotID,
+	}); !errors.Is(err, errno.SwarmInvalidState) {
+		t.Fatalf("expected reverse close gate 409 SWARM_INVALID_STATE, got %v", err)
+	}
+
+	// Complete child first, then parent close succeeds.
+	if _, err := swarmSvc.Complete(ctx, CompleteTaskInput{
+		TaskID:          child.Task.ID,
+		DispatchID:      child.Dispatch.ID,
+		Status:          SwarmTaskCompleted,
+		CallerSessionID: child.Target.SessionID,
+		CallerBotID:     helper.BotID,
+	}); err != nil {
+		t.Fatalf("complete child: %v", err)
+	}
+	if _, err := swarmSvc.Complete(ctx, CompleteTaskInput{
+		TaskID:          parent.Task.ID,
+		DispatchID:      parent.Dispatch.ID,
+		Status:          SwarmTaskCompleted,
+		CallerSessionID: parent.Target.SessionID,
+		CallerBotID:     worker.BotID,
+	}); err != nil {
+		t.Fatalf("parent complete after child settled: %v", err)
+	}
+}
+
+func TestSwarmVerifierReworkCircuitBreakerAndIndependentReview(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+
+	wtDir := t.TempDir()
+	projID, wtID, _ := seedProjectWorktreeConnector(t, db, wtDir)
+	coord := seedBotAndSession(t, db, "lead", "native", &projID, &wtID)
+	worker := seedBotAndSession(t, db, "dev", "native", &projID, &wtID)
+	reviewer := seedBotAndSession(t, db, "reviewer", "native", &projID, &wtID)
+
+	// Stub verifier command execution so tests run deterministically in milliseconds.
+	failNext := true
+	gate := NewSwarmVerifierGate(db)
+	gate.runExec = func(_ context.Context, argv []string, _ string, _ time.Duration) (int, string) {
+		if len(argv) >= 2 && argv[0] == "git" && argv[1] == "rev-parse" {
+			return 0, "abc123def456"
+		}
+		if len(argv) >= 2 && argv[0] == "git" && argv[1] == "status" {
+			return 0, ""
+		}
+		if failNext {
+			return 1, "unit test failed"
+		}
+		return 0, "all tests passed"
+	}
+
+	swarmSvc, err := NewSwarmService(db, WithSwarmVerifier(gate))
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+
+	// Circuit breaker test (max_attempts=2): fail once -> rework_dispatched; fail twice -> circuit_broken.
+	cbTask, err := swarmSvc.Spawn(ctx, SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		Spec: SwarmSpawnSpec{
+			To:                 worker.BotID,
+			Title:              "Circuit breaker task",
+			WorktreeID:         &wtID,
+			WorktreeMode:       WorktreeModeExistingExclusive,
+			MaxAttempts:        2,
+			VerificationPolicy: json.RawMessage(`{"command":"go test ./...","require_clean_git":true}`),
+		},
+	})
+	if err != nil {
+		t.Fatalf("spawn cbTask: %v", err)
+	}
+
+	// Direct Complete must be blocked when verification_policy is set.
+	if _, err := swarmSvc.Complete(ctx, CompleteTaskInput{
+		TaskID:          cbTask.Task.ID,
+		DispatchID:      cbTask.Dispatch.ID,
+		Status:          SwarmTaskCompleted,
+		CallerSessionID: cbTask.Target.SessionID,
+		CallerBotID:     worker.BotID,
+	}); !errors.Is(err, errno.SwarmInvalidState) {
+		t.Fatalf("expected direct complete blocked when policy set, got %v", err)
+	}
+
+	makeHandoff := func(taskID, dispID string) json.RawMessage {
+		return mustJSONRaw(t, HandoffPayload{
+			SchemaVersion:   "1.0",
+			TaskID:          taskID,
+			DispatchID:      dispID,
+			Summary:         "Implemented fix and verified locally.",
+			ChangedFiles:    []HandoffChangedFile{{Path: "main.go", Added: 10, Removed: 2}},
+			UnresolvedRisks: []string{},
+		})
+	}
+
+	// Attempt 1 fails deterministic gate -> rework_dispatched with attempt=2.
+	out1, err := swarmSvc.Submit(ctx, SubmitTaskInput{
+		TaskID:          cbTask.Task.ID,
+		DispatchID:      cbTask.Dispatch.ID,
+		HandoffPayload:  makeHandoff(cbTask.Task.ID, cbTask.Dispatch.ID),
+		CallerSessionID: cbTask.Target.SessionID,
+		CallerBotID:     worker.BotID,
+	})
+	if err != nil {
+		t.Fatalf("Submit attempt 1: %v", err)
+	}
+	if out1.Verdict != "rework_dispatched" || out1.Dispatch.Attempt != 2 {
+		t.Fatalf("expected rework_dispatched attempt=2, got verdict=%s attempt=%d", out1.Verdict, out1.Dispatch.Attempt)
+	}
+
+	// Attempt 2 fails deterministic gate -> circuit_broken + task failed.
+	out2, err := swarmSvc.Submit(ctx, SubmitTaskInput{
+		TaskID:          cbTask.Task.ID,
+		DispatchID:      out1.Dispatch.ID,
+		HandoffPayload:  makeHandoff(cbTask.Task.ID, out1.Dispatch.ID),
+		CallerSessionID: *out1.Task.AssignedSessionID,
+		CallerBotID:     worker.BotID,
+	})
+	if err != nil {
+		t.Fatalf("Submit attempt 2: %v", err)
+	}
+	if out2.Verdict != "circuit_broken" || out2.Task.Status != SwarmTaskFailed || out2.Dispatch.Status != SwarmDispatchCircuitBroken {
+		t.Fatalf("expected circuit_broken/failed, got verdict=%s task=%s disp=%s", out2.Verdict, out2.Task.Status, out2.Dispatch.Status)
+	}
+
+	// Independent review test: pass deterministic gate -> awaiting_independent_review;
+	// worker self-review rejected 403; reviewer approves -> verified_completed.
+	failNext = false
+	if err := os.WriteFile(filepath.Join(wtDir, "ok.txt"), []byte("ok"), 0o600); err != nil {
+		t.Fatalf("write ok.txt: %v", err)
+	}
+	revTask, err := swarmSvc.Spawn(ctx, SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		SwarmID:              &cbTask.Task.SwarmID,
+		Spec: SwarmSpawnSpec{
+			To:                 worker.BotID,
+			Title:              "Independent review task",
+			WorktreeID:         &wtID,
+			WorktreeMode:       WorktreeModeExistingExclusive,
+			VerificationPolicy: mustJSONRaw(t, VerificationPolicy{Command: strPtr("go test"), TimeoutSeconds: 60, RequireCleanGit: true, RequireIndependentReview: true, ReviewerBotID: &reviewer.BotID}),
+		},
+	})
+	if err != nil {
+		t.Fatalf("spawn revTask: %v", err)
+	}
+	subRes, err := swarmSvc.Submit(ctx, SubmitTaskInput{
+		TaskID:          revTask.Task.ID,
+		DispatchID:      revTask.Dispatch.ID,
+		HandoffPayload:  makeHandoff(revTask.Task.ID, revTask.Dispatch.ID),
+		CallerSessionID: revTask.Target.SessionID,
+		CallerBotID:     worker.BotID,
+	})
+	if err != nil || subRes.Verdict != "awaiting_independent_review" || subRes.Receipt == nil {
+		t.Fatalf("expected awaiting_independent_review with receipt, got res=%+v err=%v", subRes, err)
+	}
+
+	// Worker cannot self-review -> 403 SWARM_SCOPE_FORBIDDEN.
+	if _, err := swarmSvc.Review(ctx, ReviewTaskInput{
+		TaskID:          revTask.Task.ID,
+		ReceiptID:       subRes.Receipt.ID,
+		ReviewerBotID:   worker.BotID,
+		Verdict:         VerdictApproved,
+		CallerSessionID: revTask.Target.SessionID,
+		ExpectedSwarmID: &cbTask.Task.SwarmID,
+	}); !errors.Is(err, errno.SwarmScopeForbidden) {
+		t.Fatalf("expected 403 on self-review, got %v", err)
+	}
+
+	// Designated independent reviewer approves -> verified_completed.
+	approved, err := swarmSvc.Review(ctx, ReviewTaskInput{
+		TaskID:          revTask.Task.ID,
+		ReceiptID:       subRes.Receipt.ID,
+		ReviewerBotID:   reviewer.BotID,
+		Verdict:         VerdictApproved,
+		Notes:           strPtr("LGTM"),
+		CallerSessionID: reviewer.SessionID,
+		ExpectedSwarmID: &cbTask.Task.SwarmID,
+	})
+	if err != nil || approved.Verdict != "verified_completed" || approved.Task.Status != SwarmTaskCompleted {
+		t.Fatalf("expected verified_completed, got %+v err=%v", approved, err)
+	}
+}

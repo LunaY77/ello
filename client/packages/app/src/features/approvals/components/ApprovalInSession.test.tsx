@@ -1,6 +1,8 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+import { NeedsYouInlinePrompt } from './NeedsYouInlinePrompt';
 
 import { SessionView } from '@/features/session';
 import type { InboxItem } from '@/lib/api';
@@ -375,5 +377,43 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     await screen.findByRole('region', { name: '等你批准 #inb-cmd-1' });
     expect(screen.getAllByTestId('approval-call-card')).toHaveLength(1);
     expect(screen.queryByTestId('transcript-live-approvals')).toBeNull();
+  });
+
+  it('C20 R5.6: NeedsYouInlinePrompt renders single-line [Needs you] [Open], opens right panel items tab, and converges when resolved', async () => {
+    const user = userEvent.setup();
+    const onOpen = vi.fn();
+    const { unmount } = renderWithProviders(
+      <NeedsYouInlinePrompt
+        itemId="item-188"
+        title="是否合入 PR #96 R2 重构？"
+        onOpen={onOpen}
+      />,
+    );
+
+    expect(screen.getByTestId('needs-you-inline-pill')).toHaveTextContent(
+      'Needs you',
+    );
+    expect(screen.getByText('是否合入 PR #96 R2 重构？')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('needs-you-inline-open-btn'));
+    expect(getPrefsState().rightPanel.open).toBe(true);
+    expect(getWorkbenchState().activeTab).toBe('items');
+    expect(onOpen).toHaveBeenCalledWith('item-188');
+
+    unmount();
+    renderWithProviders(
+      <NeedsYouInlinePrompt
+        itemId="item-188"
+        title="是否合入 PR #96 R2 重构？"
+        resolvedAnswer="确认直接合入"
+        onOpen={onOpen}
+      />,
+    );
+    const resolved = screen.getByTestId('needs-you-inline-resolved');
+    expect(resolved).toHaveTextContent('已答复');
+    expect(resolved).toHaveTextContent('确认直接合入');
+    expect(screen.getByTestId('needs-you-inline-view-btn')).toHaveTextContent(
+      'View',
+    );
   });
 });

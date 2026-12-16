@@ -1,0 +1,375 @@
+// Package orchestrate implements multi-bot Swarm orchestration, persistent Bot
+// Mailbox communication, and the Workflow / Cron / once-wait automation engine.
+package orchestrate
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"strings"
+
+	"gorm.io/gen/field"
+
+	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+// AuthMode describes the authentication mode of a Bot harness.
+type AuthMode string
+
+// Supported harness authentication modes for workflow compliance enforcement.
+const (
+	AuthModeAPIKey        AuthMode = "api_key"
+	AuthModeEnterpriseADC AuthMode = "enterprise_adc"
+	AuthModeSubscription  AuthMode = "subscription"
+	AuthModeUnknown       AuthMode = "unknown"
+)
+
+// CallerScope carries the authenticated internal run token scope across
+// Swarm and Mailbox operations.
+type CallerScope struct {
+	RunID      string
+	SessionID  string
+	BotID      string
+	ProjectID  *string
+	SwarmID    *string
+	DispatchID *string
+}
+
+// RunSubmissionRequest describes an inbound message submitted to a target
+// session via RunSchedulerPort.
+type RunSubmissionRequest struct {
+	SessionID    string
+	InputID      string
+	Text         string
+	SourceKind   string
+	TriggerKind  string
+	DeliveryMode string
+	SwarmID      *string
+	DispatchID   *string
+	Traceparent  *string
+	Tracestate   *string
+	EventPayload json.RawMessage
+}
+
+// RunSubmissionResult reports how RunSchedulerPort accepted a submission.
+type RunSubmissionResult struct {
+	RunID       *string
+	QueueItemID *string
+	Disposition string
+}
+
+// RunSchedulerPort is the narrow seam used by Swarm and Mailbox services to
+// wake target Bot sessions and release/reacquire LLM concurrency slots.
+type RunSchedulerPort interface {
+	SubmitMessage(ctx context.Context, req RunSubmissionRequest) (RunSubmissionResult, error)
+	IsRunActive(runID string) bool
+	ActiveRunID(sessionID string) string
+	ReleaseLLMSlot(ctx context.Context, runID, status, eventID, sender string) error
+	ReacquireLLMSlot(ctx context.Context, runID, eventID string, messageCount int) error
+}
+
+// WorktreePort is the optional seam for creating isolated child worktrees and
+// managing exclusive or shared-readonly worktree leases.
+type WorktreePort interface {
+	CreateChildWorktree(ctx context.Context, projectID string, parentWorktreeID *string, branch, displayName string) (string, error)
+	AcquireLease(ctx context.Context, worktreeID, holderDispatchID, holderSessionID, mode string) error
+	ReleaseDispatchLeases(ctx context.Context, dispatchID string) error
+}
+
+// EventPublisher publishes strongly-typed real-time events onto the global
+// event bus after SQLite commits.
+type EventPublisher interface {
+	PublishNamed(
+		eventName string,
+		entity string,
+		entityID string,
+		op string,
+		revision *int64,
+		payload any,
+		scope map[string]string,
+		explicitSeq int64,
+	)
+}
+
+// SecretRedactor masks sensitive tokens and credentials in outgoing views and
+// error messages.
+type SecretRedactor interface {
+	RedactText(text string, extraSecrets ...string) string
+}
+
+// DrainChecker reports whether the server is draining and refusing new work.
+type DrainChecker interface {
+	IsDraining() bool
+}
+
+// AuthModeResolver resolves the authentication mode of a harness identifier.
+type AuthModeResolver interface {
+	ResolveAuthMode(ctx context.Context, harnessID string) (AuthMode, error)
+}
+
+// WorkflowExecutionRequest carries parameters for running a workflow turn.
+type WorkflowExecutionRequest struct {
+	WorkflowID       string
+	WorkflowRunID    string
+	BotID            string
+	HarnessID        string
+	Prompt           string
+	TriggerSource    WorkflowRunSource
+	WorkflowName     string
+	ProjectID        *string
+	WorktreeID       *string
+	PrecheckOutput   *string
+	EventName        *string
+	EventPayload     json.RawMessage
+	Traceparent      *string
+	Tracestate       *string
+	OnSessionCreated func(ctx context.Context, sessionID string, runID *string) error
+}
+
+// WorkflowExecutionOutcome summarizes the completion of a workflow run turn.
+type WorkflowExecutionOutcome struct {
+	Status       string
+	SessionID    *string
+	RunID        *string
+	Summary      string
+	IsAlert      bool
+	ErrorCode    *string
+	ErrorMessage *string
+}
+
+// WorkflowExecutorPort executes the agent turn for a triggered workflow run.
+type WorkflowExecutorPort interface {
+	Execute(ctx context.Context, req WorkflowExecutionRequest) (WorkflowExecutionOutcome, error)
+}
+
+// WorkflowDeliveryRequest carries a completed workflow summary to an outbound
+// connector destination.
+type WorkflowDeliveryRequest struct {
+	WorkflowID    string
+	WorkflowRunID string
+	BotID         string
+	ConnectorID   string
+	PeerID        string
+	Summary       string
+	IdemKey       string
+	SessionID     *string
+	RunID         *string
+	IsAlert       bool
+}
+
+// WorkflowDeliveryResult reports whether outbound connector delivery succeeded.
+type WorkflowDeliveryResult struct {
+	Delivered    bool
+	ErrorCode    *string
+	ErrorMessage *string
+	Retryable    bool
+}
+
+// DeliveryPort delivers workflow summaries to external messaging connectors.
+type DeliveryPort interface {
+	Deliver(ctx context.Context, req WorkflowDeliveryRequest) (WorkflowDeliveryResult, error)
+}
+
+// InboxFailureInput describes a workflow failure alert recorded in the Inbox.
+type InboxFailureInput struct {
+	BotID        string
+	RefID        string
+	Title        string
+	ErrorCode    string
+	ErrorMessage string
+	SessionID    *string
+	RunID        *string
+	ConnectorID  *string
+	HarnessID    *string
+	Retryable    bool
+}
+
+// InboxFailureRecorder records workflow execution or delivery failures in Inbox.
+type InboxFailureRecorder interface {
+	RecordFailure(ctx context.Context, in InboxFailureInput) error
+}
+
+func nullableStringAssign(col field.String, val *string) field.AssignExpr {
+	if val == nil {
+		return col.Null()
+	}
+	return col.Value(*val)
+}
+
+func cleanOptionalText(val *string) *string {
+	if val == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*val)
+	if trimmed == "" {
+		return nil
+	}
+	return &trimmed
+}
+
+func normalizeJSONObject(raw json.RawMessage, allowNil bool) (json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		if allowNil {
+			return nil, nil
+		}
+		return json.RawMessage("{}"), nil
+	}
+	if trimmed[0] != '{' || !json.Valid(trimmed) {
+		return nil, errno.ValidationError.WithMessage("JSON payload must be a valid JSON object.")
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, trimmed); err != nil {
+		return nil, errno.ValidationError.WithMessage("JSON payload must be a valid JSON object.")
+	}
+	return json.RawMessage(compact.Bytes()), nil
+}
+
+func parseStoredJSONObject(raw string) json.RawMessage {
+	trimmed := bytes.TrimSpace([]byte(raw))
+	if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
+		return json.RawMessage("{}")
+	}
+	return json.RawMessage(trimmed)
+}
+
+func parseOptionalStoredJSONObject(raw *string) json.RawMessage {
+	if raw == nil {
+		return nil
+	}
+	return parseStoredJSONObject(*raw)
+}
+
+// redactJSONObject scrubs all string values and sensitive keys inside a JSON
+// object while preserving strongly typed JSON raw values.
+func redactJSONObject(raw json.RawMessage, redactor SecretRedactor) json.RawMessage {
+	if redactor == nil || len(bytes.TrimSpace(raw)) == 0 {
+		return raw
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	out, err := redactJSONToken(dec, redactor, 0)
+	if err != nil {
+		return raw
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return raw
+	}
+	return json.RawMessage(out)
+}
+
+func redactJSONToken(dec *json.Decoder, redactor SecretRedactor, depth int) ([]byte, error) {
+	if depth > 32 {
+		return json.Marshal("[REDACTED]")
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	switch v := tok.(type) {
+	case json.Delim:
+		if v == '{' {
+			return redactJSONMap(dec, redactor, depth+1)
+		}
+		if v == '[' {
+			return redactJSONArray(dec, redactor, depth+1)
+		}
+		return json.Marshal("[REDACTED]")
+	case string:
+		return marshalJSONNoEscape(redactor.RedactText(v))
+	case json.Number:
+		return []byte(v.String()), nil
+	case bool:
+		if v {
+			return []byte("true"), nil
+		}
+		return []byte("false"), nil
+	case nil:
+		return []byte("null"), nil
+	default:
+		return marshalJSONNoEscape(v)
+	}
+}
+
+func redactJSONMap(dec *json.Decoder, redactor SecretRedactor, depth int) ([]byte, error) {
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	first := true
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return nil, errno.ValidationError.WithMessage("invalid JSON object key")
+		}
+		valBytes, err := redactJSONToken(dec, redactor, depth)
+		if err != nil {
+			return nil, err
+		}
+		if isSensitiveFieldName(key) && len(valBytes) > 0 && valBytes[0] == '"' && string(valBytes) != `""` {
+			valBytes = []byte(`"[REDACTED]"`)
+		}
+		if !first {
+			buf.WriteByte(',')
+		}
+		first = false
+		kb, err := marshalJSONNoEscape(redactor.RedactText(key))
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(kb)
+		buf.WriteByte(':')
+		buf.Write(valBytes)
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, err
+	}
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
+
+func redactJSONArray(dec *json.Decoder, redactor SecretRedactor, depth int) ([]byte, error) {
+	var buf bytes.Buffer
+	buf.WriteByte('[')
+	first := true
+	for dec.More() {
+		item, err := redactJSONToken(dec, redactor, depth)
+		if err != nil {
+			return nil, err
+		}
+		if !first {
+			buf.WriteByte(',')
+		}
+		first = false
+		buf.Write(item)
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, err
+	}
+	buf.WriteByte(']')
+	return buf.Bytes(), nil
+}
+
+func isSensitiveFieldName(key string) bool {
+	norm := strings.ToLower(strings.TrimSpace(key))
+	switch norm {
+	case "password", "passwd", "secret", "token", "api_key", "apikey",
+		"access_token", "refresh_token", "private_key", "authorization", "cookie":
+		return true
+	default:
+		return false
+	}
+}
+
+func marshalJSONNoEscape(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte{'\n'}), nil
+}

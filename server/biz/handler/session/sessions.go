@@ -1,0 +1,310 @@
+package session
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+
+	"github.com/cloudwego/hertz/pkg/app"
+	"github.com/cloudwego/hertz/pkg/protocol/consts"
+	"google.golang.org/protobuf/types/known/structpb"
+
+	sessionmodel "github.com/LunaY77/ello/server/biz/model/public/session"
+	"github.com/LunaY77/ello/server/biz/pack"
+	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+// ListSessions handles GET /v1/sessions.
+func (h *Handler) ListSessions(ctx context.Context, c *app.RequestContext) {
+	var req sessionmodel.ListSessionsRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	limit, err := boundedInt("limit", req.Limit, 50, 1, 200)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	resp, err := h.svc.ListSessions(ctx, sessionsvc.ListRequest{
+		BotID:            req.GetBotId(),
+		ProjectID:        req.GetProjectId(),
+		WorktreeID:       req.GetWorktreeId(),
+		SessionKind:      sessionsvc.Kind(strings.TrimSpace(req.GetSessionKind())),
+		IncludeEphemeral: req.GetIncludeEphemeral(),
+		IncludeArchived:  req.GetIncludeArchived(),
+		IncludeHome:      req.IncludeHome,
+		UnreadOnly:       req.GetUnreadOnly(),
+		Query:            req.GetQ(),
+		Cursor:           req.GetCursor(),
+		Limit:            limit,
+	})
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
+// CreateSession handles POST /v1/sessions (HTTP 201 Created).
+func (h *Handler) CreateSession(ctx context.Context, c *app.RequestContext) {
+	var req sessionmodel.CreateSessionRequest
+	fields, err := pack.BindPatch(c, &req)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	if !fields.Has("bot_id") || strings.TrimSpace(req.GetBotId()) == "" {
+		pack.Error(c, errno.ValidationError.WithMessage("bot_id is required."))
+		return
+	}
+	var harnessPtr *sessionsvc.HarnessID
+	if req.HarnessId != nil {
+		hid := sessionsvc.HarnessID(*req.HarnessId)
+		harnessPtr = &hid
+	}
+	svcReq := sessionsvc.CreateRequest{
+		BotID:                  req.GetBotId(),
+		SessionKind:            sessionsvc.Kind(req.GetSessionKind()),
+		ProjectID:              req.ProjectId,
+		WorktreeID:             req.WorktreeId,
+		HarnessID:              harnessPtr,
+		Title:                  req.GetTitle(),
+		Ephemeral:              req.Ephemeral,
+		ModelOverride:          req.ModelOverride,
+		EffortOverride:         req.EffortOverride,
+		FastOverride:           req.FastOverride,
+		PermissionModeOverride: req.PermissionModeOverride,
+		ComputerTargetOverride: req.ComputerTargetOverride,
+	}
+	resp, err := h.svc.CreateSession(ctx, svcReq, strings.TrimSpace(req.GetIdempotencyKey()))
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.Created(c, resp)
+}
+
+// GetSession handles GET /v1/sessions/:sid.
+func (h *Handler) GetSession(ctx context.Context, c *app.RequestContext) {
+	var req sessionmodel.GetSessionRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	resp, err := h.svc.GetSession(ctx, req.GetSid())
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
+// PatchSession handles PATCH /v1/sessions/:sid.
+func (h *Handler) PatchSession(ctx context.Context, c *app.RequestContext) {
+	var req sessionmodel.PatchSessionRequest
+	fields, err := pack.BindPatch(c, &req)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	if !fields.Has("expected_revision") || req.GetExpectedRevision() < 1 {
+		pack.Error(c, errno.ValidationError.WithMessage("expected_revision >= 1 is required."))
+		return
+	}
+	svcReq := sessionsvc.PatchRequest{
+		ExpectedRevision:       req.GetExpectedRevision(),
+		Title:                  optField(fields, "title", req.Title),
+		ProjectID:              optField(fields, "project_id", req.ProjectId),
+		WorktreeID:             optField(fields, "worktree_id", req.WorktreeId),
+		Pinned:                 optField(fields, "pinned", req.Pinned),
+		Muted:                  optField(fields, "muted", req.Muted),
+		Archived:               optField(fields, "archived", req.Archived),
+		MarkReadSeq:            optField(fields, "mark_read_seq", req.MarkReadSeq),
+		ModelOverride:          optField(fields, "model_override", req.ModelOverride),
+		EffortOverride:         optField(fields, "effort_override", req.EffortOverride),
+		FastOverride:           optField(fields, "fast_override", req.FastOverride),
+		PermissionModeOverride: optField(fields, "permission_mode_override", req.PermissionModeOverride),
+		ComputerTargetOverride: optField(fields, "computer_target_override", req.ComputerTargetOverride),
+	}
+	resp, err := h.svc.PatchSession(ctx, req.GetSid(), svcReq)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
+// DeleteSession handles DELETE /v1/sessions/:sid (HTTP 204).
+func (h *Handler) DeleteSession(ctx context.Context, c *app.RequestContext) {
+	var req sessionmodel.DeleteSessionRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	if err := h.svc.DeleteSession(ctx, req.GetSid()); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.NoContent(c)
+}
+
+// ListSessionRecords handles GET /v1/sessions/:sid/records.
+func (h *Handler) ListSessionRecords(ctx context.Context, c *app.RequestContext) {
+	var req sessionmodel.ListSessionRecordsRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	if req.AfterSeq != nil && *req.AfterSeq < 0 {
+		pack.Error(c, errno.ValidationError.WithMessage("after_seq must be an integer >= 0."))
+		return
+	}
+	if req.BeforeSeq != nil && *req.BeforeSeq < 0 {
+		pack.Error(c, errno.ValidationError.WithMessage("before_seq must be an integer >= 0."))
+		return
+	}
+	limit, err := boundedInt("limit", req.Limit, 50, 1, 200)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	branch := sessionsvc.RecordBranchMode(strings.TrimSpace(req.GetBranch()))
+	if branch == "" {
+		branch = sessionsvc.RecordBranchActive
+	}
+	if branch != sessionsvc.RecordBranchActive && branch != sessionsvc.RecordBranchAll {
+		pack.Error(c, errno.ValidationError.WithMessage("branch must be 'active' or 'all'."))
+		return
+	}
+	resp, err := h.svc.ListRecords(ctx, req.GetSid(), sessionsvc.RecordsRequest{
+		AfterSeq:  req.AfterSeq,
+		BeforeSeq: req.BeforeSeq,
+		Cursor:    req.GetCursor(),
+		Limit:     limit,
+		Branch:    branch,
+	})
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
+// SendSessionMessage handles POST /v1/sessions/:sid/messages (HTTP 202 Accepted).
+func (h *Handler) SendSessionMessage(ctx context.Context, c *app.RequestContext) {
+	var req sessionmodel.SendSessionMessageRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	parts, err := toServiceParts(req.GetParts())
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	svcReq := sessionsvc.MessageIngressRequest{
+		Parts:         parts,
+		Segments:      toServiceSegments(req.GetSegments()),
+		DeliveryMode:  sessionsvc.DeliveryMode(req.GetDeliveryMode()),
+		ReplyToNodeID: req.ReplyToNodeId,
+	}
+	resp, err := h.svc.SendMessage(ctx, req.GetSid(), svcReq, strings.TrimSpace(req.GetIdempotencyKey()))
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.JSON(c, consts.StatusAccepted, resp)
+}
+
+// ListSessionQueue handles GET /v1/sessions/:sid/queue.
+func (h *Handler) ListSessionQueue(ctx context.Context, c *app.RequestContext) {
+	var req sessionmodel.ListSessionQueueRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	resp, err := h.svc.ListQueue(ctx, req.GetSid())
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
+// PatchSessionQueueItem handles PATCH /v1/sessions/:sid/queue/:qid.
+func (h *Handler) PatchSessionQueueItem(ctx context.Context, c *app.RequestContext) {
+	var req sessionmodel.PatchSessionQueueItemRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	parts, err := toServiceParts(req.GetParts())
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	svcReq := sessionsvc.QueueItemPatchRequest{
+		Parts:    parts,
+		Segments: toServiceSegments(req.GetSegments()),
+	}
+	if req.DeliveryMode != nil {
+		dm := sessionsvc.DeliveryMode(*req.DeliveryMode)
+		svcReq.DeliveryMode = &dm
+	}
+	resp, err := h.svc.PatchQueueItem(ctx, req.GetSid(), req.GetQid(), svcReq)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
+// DeleteSessionQueueItem handles DELETE /v1/sessions/:sid/queue/:qid (HTTP 204).
+func (h *Handler) DeleteSessionQueueItem(ctx context.Context, c *app.RequestContext) {
+	var req sessionmodel.DeleteSessionQueueItemRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	if err := h.svc.DeleteQueueItem(ctx, req.GetSid(), req.GetQid()); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.NoContent(c)
+}
+
+// PromoteSessionQueueItem handles POST /v1/sessions/:sid/queue/:qid/promote.
+func (h *Handler) PromoteSessionQueueItem(ctx context.Context, c *app.RequestContext) {
+	var req sessionmodel.PromoteSessionQueueItemRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	resp, err := h.svc.PromoteQueueItem(ctx, req.GetSid(), req.GetQid())
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
+func toServiceParts(parts []*structpb.Struct) ([]json.RawMessage, error) {
+	if len(parts) == 0 {
+		return nil, nil
+	}
+	out := make([]json.RawMessage, 0, len(parts))
+	for _, p := range parts {
+		if p == nil {
+			out = append(out, json.RawMessage("null"))
+			continue
+		}
+		raw, err := p.MarshalJSON()
+		if err != nil {
+			return nil, errno.InvalidParameter.WithMessage("invalid structured part payload")
+		}
+		out = append(out, json.RawMessage(raw))
+	}
+	return out, nil
+}

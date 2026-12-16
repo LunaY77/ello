@@ -88,7 +88,7 @@ describe('CommandPaletteDialog (C28 0ms ⌘K)', () => {
       '@dev-lead',
     );
 
-    // BE-Wave 1 full search includes archived Home session for that bot
+    // Full search includes archived Home session for that bot
     await waitFor(() => {
       expect(screen.getByText('旧主会话归档样本')).toBeInTheDocument();
       expect(screen.getByText('已归档')).toBeInTheDocument();

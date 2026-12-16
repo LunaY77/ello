@@ -4,8 +4,15 @@ services:
     image: ${IMAGE:-ello:local}
     env_file: !reset []
     environment:
-      - MAGPIE_KEY
+      - ELLO_CONFIG=/data/config.yaml
       - ELLO_API_TOKEN
+      - TZ=Asia/Shanghai
+      - KIMI_API_KEY
+      - KIMI_BASE_URL
+      - ELLO_KIMI_MODEL
+      - OPENAI_API_KEY
+      - OPENAI_BASE_URL
+      - ELLO_OPENAI_MODEL
     ports: !override
-      - "127.0.0.1::8765"
+      - "127.0.0.1::18421"
     restart: "no"

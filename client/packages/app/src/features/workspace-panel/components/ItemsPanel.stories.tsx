@@ -323,31 +323,16 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** 1. 纯净 Bot Home（Light） */
-export const BotHomeLight: Story = {};
+/** 1. 纯净 Bot Home（自动接受全局 Light/Dark 巡检） */
+export const BotHome: Story = {};
 
-/** 2. 纯净 Bot Home（Dark） */
-export const BotHomeDark: Story = {
-  globals: { theme: 'dark' },
-};
-
-/** 3. 纯净 Bot Home（360px 窄右栏压测） */
+/** 2. 纯净 Bot Home（360px 窄右栏压测） */
 export const BotHomeNarrow360px: Story = {
   args: { paneWidthClass: 'w-[360px]' },
 };
 
-/** 4. 1:1 Orca 结构 Bot Settings（Light） */
-export const BotSettingsLight: Story = {
-  args: {
-    renderContent: () => (
-      <BotInfoPanel botId={SEED_BOT_IDS.devLead} initialSettingsOpen />
-    ),
-  },
-};
-
-/** 5. 1:1 Orca 结构 Bot Settings（Dark） */
-export const BotSettingsDark: Story = {
-  globals: { theme: 'dark' },
+/** 3. 1:1 Orca 结构 Bot Settings */
+export const BotSettings: Story = {
   args: {
     renderContent: () => (
       <BotInfoPanel botId={SEED_BOT_IDS.devLead} initialSettingsOpen />
@@ -399,17 +384,6 @@ export const ItemDetailSingleStep: Story = {
         children: [],
         comments: { wi_188: [] },
       });
-    },
-  },
-};
-
-/** 9. 方案 A+ ItemDetail（Dark 主题） */
-export const ItemDetailDark: Story = {
-  globals: { theme: 'dark' },
-  args: {
-    initialSelectedId: 'wi_183',
-    setup: (backend) => {
-      seedStoryBackend(backend, { children: SUB_ITEMS_WITH_PLANNED_NEXT });
     },
   },
 };

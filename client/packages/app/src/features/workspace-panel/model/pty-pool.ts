@@ -1,9 +1,5 @@
-import { FitAddon } from '@xterm/addon-fit';
-import { SearchAddon } from '@xterm/addon-search';
-import { WebLinksAddon } from '@xterm/addon-web-links';
-import { Terminal as XTerm } from '@xterm/xterm';
-
-import { createTerminalFileLinkProvider } from '../components/terminal-links';
+import type { SearchAddon } from '@xterm/addon-search';
+import type { Terminal as XTerm } from '@xterm/xterm';
 
 import { resolveXtermTheme } from './pty-theme';
 import {
@@ -13,9 +9,17 @@ import {
   type PtyLogEntry,
   type PtyTransport,
 } from './pty-transport';
+import type { XtermWebglAddonLike } from './pty-webgl';
+import {
+  createXtermRendererAdapter,
+  resolveTerminalRendererAdapter,
+  type GhosttyWebModuleLike,
+  type TerminalAdapterOptions,
+  type TerminalRendererAdapter,
+} from './terminal-renderer-adapter';
 
 import { isMac } from '@/lib/platform';
-import { resolveTerminalFontFamily, type TerminalPrefs } from '@/store/prefs';
+import type { TerminalPrefs, TerminalRendererBackend } from '@/store/prefs';
 
 export const PTY_RESIZE_THROTTLE_MS = 50;
 
@@ -34,6 +38,10 @@ export interface PtyPoolListener {
   onOpenUrl?: (url: string) => void;
   onOpenSearch?: () => void;
   onCloseSearch?: () => void;
+  onRendererChange?: (
+    backend: TerminalRendererBackend | null,
+    mounted: boolean,
+  ) => void;
   isSearchOpen?: () => boolean;
   isPaneActive?: () => boolean;
   getTerminalPrefs?: () => TerminalPrefs;
@@ -49,6 +57,10 @@ export interface PtyPoolAcquireOptions {
   prefersReducedMotion?: boolean;
   supportsXterm?: boolean;
   initialLogs?: PtyLogEntry[];
+  /** 可选 WebGL 插件工厂（仅供单测注入，生产默认走真实 `WebglAddon`）。 */
+  createWebglAddon?: () => XtermWebglAddonLike;
+  /** 可选 `ghostty-web` 懒加载模块工厂（仅供单测注入，生产走动态 `import('ghostty-web')`）。 */
+  loadGhosttyModule?: () => Promise<GhosttyWebModuleLike>;
 }
 
 export interface PtyPoolSnapshot {
@@ -59,6 +71,8 @@ export interface PtyPoolSnapshot {
   runningProcess: string | null;
   exitState: PtyExitInfo | null;
   xtermMounted: boolean;
+  webglActive: boolean;
+  activeBackend: TerminalRendererBackend | null;
 }
 
 interface InternalPtyPoolEntry {
@@ -73,11 +87,19 @@ interface InternalPtyPoolEntry {
   exitState: PtyExitInfo | null;
   xtermMounted: boolean;
   containerEl: HTMLDivElement | null;
-  term: XTerm | null;
-  fitAddon: FitAddon | null;
-  searchAddon: SearchAddon | null;
+  adapter: TerminalRendererAdapter | null;
+  requestedBackend: TerminalRendererBackend;
+  supportsXterm: boolean;
+  terminalPrefs: TerminalPrefs;
+  prefersReducedMotion: boolean;
+  rendererBootSeq: number;
+  initialLogsSeeded: boolean;
+  pendingInitialLogs: PtyLogEntry[] | undefined;
+  pendingOutputs: string[];
+  createWebglAddon?: () => XtermWebglAddonLike;
+  loadGhosttyModule?: () => Promise<GhosttyWebModuleLike>;
   transport: PtyTransport | null;
-  disposers: (() => void)[];
+  themeObserver: MutationObserver | null;
   listener: PtyPoolListener | null;
   connectCancelled: boolean;
   resizeTimer: ReturnType<typeof setTimeout> | null;
@@ -104,6 +126,8 @@ function toSnapshot(entry: InternalPtyPoolEntry): PtyPoolSnapshot {
     runningProcess: entry.runningProcess,
     exitState: entry.exitState,
     xtermMounted: entry.xtermMounted,
+    webglActive: Boolean(entry.adapter?.webglActive),
+    activeBackend: entry.adapter?.backend ?? null,
   };
 }
 
@@ -125,6 +149,221 @@ function formatInitialLogs(entries: readonly PtyLogEntry[]): string {
     .join('\r\n');
 }
 
+function buildAdapterOptions(
+  entry: InternalPtyPoolEntry,
+): TerminalAdapterOptions {
+  return {
+    prefs: entry.terminalPrefs,
+    prefersReducedMotion: entry.prefersReducedMotion,
+    theme: resolveXtermTheme(),
+    onData: (chunk) => {
+      sendPtyPoolInput(entry.poolKey, chunk);
+    },
+    onSelectionChange: (selected) => {
+      const curPrefs =
+        entry.listener?.getTerminalPrefs?.() ?? entry.terminalPrefs;
+      if (!curPrefs.copyOnSelect) return;
+      if (selected && typeof navigator !== 'undefined') {
+        void navigator.clipboard.writeText(selected).catch(() => undefined);
+      }
+    },
+    onOpenFile: (filePath, line) => {
+      entry.listener?.onOpenFile?.(filePath, line);
+    },
+    onOpenUrl: (url) => {
+      entry.listener?.onOpenUrl?.(url);
+    },
+    onSearchResults: (resultIndex, resultCount) => {
+      entry.listener?.onSearchResults?.(resultIndex, resultCount);
+    },
+    customKeyEventHandler: (event) => {
+      if (event.type !== 'keydown') return true;
+      if (entry.listener?.isPaneActive && !entry.listener.isPaneActive()) {
+        return true;
+      }
+      const mod = isMac()
+        ? event.metaKey && !event.ctrlKey
+        : event.ctrlKey && !event.metaKey;
+      if (mod && !event.altKey && event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        entry.listener?.onOpenSearch?.();
+        return false;
+      }
+      if (event.key === 'Escape' && entry.listener?.isSearchOpen?.()) {
+        event.preventDefault();
+        entry.listener.onCloseSearch?.();
+        return false;
+      }
+      if (entry.listener?.isSearchOpen?.()) {
+        return false;
+      }
+      return true;
+    },
+    createWebglAddon: entry.createWebglAddon,
+  };
+}
+
+function ensureThemeObserver(entry: InternalPtyPoolEntry): void {
+  if (
+    entry.themeObserver ||
+    typeof document === 'undefined' ||
+    typeof MutationObserver === 'undefined'
+  ) {
+    return;
+  }
+  const observer = new MutationObserver(() => {
+    entry.adapter?.setTheme(resolveXtermTheme());
+  });
+  observer.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['class'],
+  });
+  entry.themeObserver = observer;
+}
+
+function flushBufferedOutputsToAdapter(entry: InternalPtyPoolEntry): void {
+  const adapter = entry.adapter;
+  if (!adapter || !entry.xtermMounted) return;
+  if (
+    !entry.initialLogsSeeded &&
+    entry.pendingInitialLogs &&
+    entry.pendingInitialLogs.length > 0
+  ) {
+    entry.initialLogsSeeded = true;
+    adapter.write(`\r\n${formatInitialLogs(entry.pendingInitialLogs)}\r\n`);
+  }
+  if (entry.pendingOutputs.length > 0) {
+    const queued = entry.pendingOutputs.splice(0, entry.pendingOutputs.length);
+    for (const chunk of queued) {
+      adapter.write(chunk);
+    }
+  }
+}
+
+function openAdapterIntoContainer(entry: InternalPtyPoolEntry): void {
+  if (entry.destroyed || !entry.containerEl || !entry.adapter) return;
+  if (!entry.containerEl.parentNode) return;
+  if (!entry.xtermMounted) {
+    try {
+      entry.adapter.open(entry.containerEl);
+      entry.xtermMounted = true;
+    } catch {
+      // ghostty-web open 失败时静默回退至 xterm，绝不抛控制台异常
+      if (entry.adapter.backend === 'ghostty') {
+        entry.adapter.dispose();
+        entry.containerEl.innerHTML = '';
+        try {
+          const fallback = createXtermRendererAdapter(
+            buildAdapterOptions(entry),
+          );
+          fallback.open(entry.containerEl);
+          entry.adapter = fallback;
+          entry.xtermMounted = true;
+        } catch {
+          entry.adapter = null;
+          entry.xtermMounted = false;
+          return;
+        }
+      } else {
+        entry.xtermMounted = false;
+        return;
+      }
+    }
+    flushBufferedOutputsToAdapter(entry);
+  } else {
+    entry.adapter.resumeGpu();
+  }
+  entry.adapter.setTheme(resolveXtermTheme());
+  syncPtyEntrySizeNow(entry.poolKey);
+  entry.listener?.onRendererChange?.(entry.adapter.backend, entry.xtermMounted);
+}
+
+function initRendererForEntry(
+  entry: InternalPtyPoolEntry,
+  replayLogs: boolean,
+): void {
+  if (
+    entry.destroyed ||
+    !entry.supportsXterm ||
+    typeof document === 'undefined'
+  ) {
+    return;
+  }
+
+  entry.rendererBootSeq += 1;
+  const bootSeq = entry.rendererBootSeq;
+
+  if (entry.adapter) {
+    entry.adapter.dispose();
+    entry.adapter = null;
+  }
+  entry.xtermMounted = false;
+
+  if (!entry.containerEl) {
+    const container = document.createElement('div');
+    container.className = 'h-full w-full';
+    entry.containerEl = container;
+  } else {
+    entry.containerEl.innerHTML = '';
+  }
+
+  ensureThemeObserver(entry);
+
+  if (replayLogs && entry.logs.length > 0) {
+    entry.pendingOutputs.push(`\r\n${formatInitialLogs(entry.logs)}\r\n`);
+  }
+
+  const adapterOpts = buildAdapterOptions(entry);
+
+  // 默认 `'xterm'` 保持 100% 同步快路径，零微任务延迟，零 ghostty-web chunk 加载
+  if (entry.requestedBackend !== 'ghostty') {
+    try {
+      entry.adapter = createXtermRendererAdapter(adapterOpts);
+    } catch {
+      entry.adapter = null;
+      entry.xtermMounted = false;
+      return;
+    }
+    if (entry.containerEl.parentNode) {
+      openAdapterIntoContainer(entry);
+    }
+    return;
+  }
+
+  // Feature Flag 灰度 `'ghostty'`：异步懒加载 `ghostty-web` WASM，失败静默回退至 `xterm`
+  void resolveTerminalRendererAdapter({
+    ...adapterOpts,
+    requestedBackend: 'ghostty',
+    loadGhosttyModule: entry.loadGhosttyModule,
+  })
+    .then((adapter) => {
+      if (entry.destroyed || entry.rendererBootSeq !== bootSeq) {
+        adapter.dispose();
+        return;
+      }
+      entry.adapter = adapter;
+      if (entry.containerEl?.parentNode) {
+        openAdapterIntoContainer(entry);
+      } else {
+        entry.listener?.onRendererChange?.(adapter.backend, false);
+      }
+      notifyPoolSubscribers();
+    })
+    .catch(() => {
+      if (entry.destroyed || entry.rendererBootSeq !== bootSeq) return;
+      try {
+        entry.adapter = createXtermRendererAdapter(buildAdapterOptions(entry));
+        if (entry.containerEl?.parentNode) {
+          openAdapterIntoContainer(entry);
+        }
+      } catch {
+        entry.adapter = null;
+        entry.xtermMounted = false;
+      }
+      notifyPoolSubscribers();
+    });
+}
+
 function bootTransport(
   entry: InternalPtyPoolEntry,
   wsUrl: string | null,
@@ -136,7 +375,14 @@ function bootTransport(
     branch: entry.branch,
     wsUrl,
     onOutput: (chunk) => {
-      entry.term?.write(chunk);
+      if (entry.adapter && entry.xtermMounted) {
+        entry.adapter.write(chunk);
+      } else if (entry.supportsXterm) {
+        entry.pendingOutputs.push(chunk);
+        if (entry.pendingOutputs.length > 512) {
+          entry.pendingOutputs.splice(0, entry.pendingOutputs.length - 512);
+        }
+      }
     },
     onLog: (logEntry) => {
       entry.logs = [...entry.logs.slice(-199), logEntry];
@@ -144,7 +390,8 @@ function bootTransport(
     },
     onClear: () => {
       entry.logs = [];
-      entry.term?.clear();
+      entry.pendingOutputs = [];
+      entry.adapter?.clear();
       entry.listener?.onLogsChange?.([]);
     },
     onModeChange: (nextMode) => {
@@ -178,126 +425,6 @@ function bootTransport(
   }
 }
 
-function createXtermForEntry(
-  entry: InternalPtyPoolEntry,
-  options: PtyPoolAcquireOptions,
-): void {
-  const canMount = options.supportsXterm ?? defaultSupportsXterm();
-  if (!canMount || typeof document === 'undefined') return;
-  try {
-    const container = document.createElement('div');
-    container.className = 'h-full w-full';
-    const prefs = options.terminalPrefs;
-    const term = new XTerm({
-      allowProposedApi: true,
-      cursorBlink: options.prefersReducedMotion ? false : prefs.cursorBlink,
-      cursorStyle: prefs.cursorStyle,
-      cursorInactiveStyle: 'outline',
-      convertEol: true,
-      fontSize: prefs.fontSize,
-      lineHeight: prefs.lineHeight,
-      fontFamily: resolveTerminalFontFamily(prefs),
-      scrollOnUserInput: prefs.scrollOnUserInput,
-      macOptionIsMeta: prefs.macOptionAsMeta !== 'off',
-      drawBoldTextInBrightColors: prefs.drawBoldTextInBrightColors,
-      theme: resolveXtermTheme(),
-      scrollback: prefs.scrollback,
-    });
-    const fitAddon = new FitAddon();
-    const searchAddon = new SearchAddon();
-    const webLinksAddon = new WebLinksAddon((_event, uri) => {
-      entry.listener?.onOpenUrl?.(uri);
-    });
-
-    term.loadAddon(fitAddon);
-    term.loadAddon(searchAddon);
-    term.loadAddon(webLinksAddon);
-
-    const fileLinkSub = term.registerLinkProvider(
-      createTerminalFileLinkProvider(term, (filePath, line) => {
-        entry.listener?.onOpenFile?.(filePath, line);
-      }),
-    );
-    const searchSub = searchAddon.onDidChangeResults((ev) => {
-      entry.listener?.onSearchResults?.(ev.resultIndex, ev.resultCount);
-    });
-    const selectionSub = term.onSelectionChange(() => {
-      const curPrefs = entry.listener?.getTerminalPrefs?.() ?? prefs;
-      if (!curPrefs.copyOnSelect) return;
-      const selected = term.getSelection();
-      if (selected && typeof navigator !== 'undefined') {
-        void navigator.clipboard.writeText(selected).catch(() => undefined);
-      }
-    });
-    const dataSub = term.onData((chunk) => {
-      sendPtyPoolInput(entry.poolKey, chunk);
-    });
-
-    term.attachCustomKeyEventHandler((event) => {
-      if (event.type !== 'keydown') return true;
-      if (entry.listener?.isPaneActive && !entry.listener.isPaneActive()) {
-        return true;
-      }
-      const mod = isMac()
-        ? event.metaKey && !event.ctrlKey
-        : event.ctrlKey && !event.metaKey;
-      if (mod && !event.altKey && event.key.toLowerCase() === 'f') {
-        event.preventDefault();
-        entry.listener?.onOpenSearch?.();
-        return false;
-      }
-      if (event.key === 'Escape' && entry.listener?.isSearchOpen?.()) {
-        event.preventDefault();
-        entry.listener.onCloseSearch?.();
-        return false;
-      }
-      if (entry.listener?.isSearchOpen?.()) {
-        return false;
-      }
-      return true;
-    });
-
-    const themeObserver = new MutationObserver(() => {
-      term.options.theme = resolveXtermTheme();
-      if (term.rows > 0) {
-        term.refresh(0, term.rows - 1);
-      }
-    });
-    themeObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['class'],
-    });
-
-    entry.containerEl = container;
-    entry.term = term;
-    entry.fitAddon = fitAddon;
-    entry.searchAddon = searchAddon;
-    entry.disposers.push(
-      () => {
-        fileLinkSub.dispose();
-      },
-      () => {
-        searchSub.dispose();
-      },
-      () => {
-        selectionSub.dispose();
-      },
-      () => {
-        dataSub.dispose();
-      },
-      () => {
-        themeObserver.disconnect();
-      },
-    );
-  } catch {
-    entry.containerEl = null;
-    entry.term = null;
-    entry.fitAddon = null;
-    entry.searchAddon = null;
-    entry.xtermMounted = false;
-  }
-}
-
 /**
  * 获取或创建独立于 React 组件树的常驻 PTY 实例（按 `poolKey` 索引）。
  * 切换标签或切换 Bot Space 时绝不销毁后端 `zsh` 进程，完整保留输出缓冲与 WebSocket。
@@ -311,9 +438,13 @@ export function acquirePtyEntry(
     if (options.onDisconnectPty) {
       existing.onDisconnectPty = options.onDisconnectPty;
     }
+    if (options.loadGhosttyModule) {
+      existing.loadGhosttyModule = options.loadGhosttyModule;
+    }
     return toSnapshot(existing);
   }
 
+  const canMount = options.supportsXterm ?? defaultSupportsXterm();
   const entry: InternalPtyPoolEntry = {
     poolKey,
     cwd: options.cwd,
@@ -326,11 +457,19 @@ export function acquirePtyEntry(
     exitState: null,
     xtermMounted: false,
     containerEl: null,
-    term: null,
-    fitAddon: null,
-    searchAddon: null,
+    adapter: null,
+    requestedBackend: options.terminalPrefs.terminalRenderer,
+    supportsXterm: canMount,
+    terminalPrefs: options.terminalPrefs,
+    prefersReducedMotion: Boolean(options.prefersReducedMotion),
+    rendererBootSeq: 0,
+    initialLogsSeeded: false,
+    pendingInitialLogs: options.initialLogs,
+    pendingOutputs: [],
+    createWebglAddon: options.createWebglAddon,
+    loadGhosttyModule: options.loadGhosttyModule,
     transport: null,
-    disposers: [],
+    themeObserver: null,
     listener: null,
     connectCancelled: false,
     resizeTimer: null,
@@ -339,7 +478,7 @@ export function acquirePtyEntry(
     destroyed: false,
   };
   pool.set(poolKey, entry);
-  createXtermForEntry(entry, options);
+  initRendererForEntry(entry, false);
 
   if (options.wsUrl) {
     bootTransport(entry, options.wsUrl);
@@ -373,7 +512,7 @@ export function acquirePtyEntry(
   return toSnapshot(entry);
 }
 
-/** 将常驻 PTY 实例的 xterm DOM 容器零重连挂载到当前可见分屏宿主节点。 */
+/** 将常驻 PTY 实例的终端 DOM 容器零重连挂载到当前可见分屏宿主节点。 */
 export function attachPtyEntry(
   poolKey: string,
   hostEl: HTMLElement | null,
@@ -383,25 +522,18 @@ export function attachPtyEntry(
   const entry = pool.get(poolKey);
   if (!entry || entry.destroyed) return null;
   entry.listener = listener;
+  if (initialLogs && !entry.initialLogsSeeded) {
+    entry.pendingInitialLogs = initialLogs;
+  }
 
-  if (hostEl && entry.containerEl && entry.term) {
+  if (hostEl && entry.containerEl) {
     if (entry.containerEl.parentNode !== hostEl) {
       hostEl.innerHTML = '';
       hostEl.appendChild(entry.containerEl);
     }
-    if (!entry.xtermMounted) {
-      try {
-        entry.term.open(entry.containerEl);
-        entry.xtermMounted = true;
-        if (initialLogs && initialLogs.length > 0) {
-          entry.term.write(`\r\n${formatInitialLogs(initialLogs)}\r\n`);
-        }
-      } catch {
-        entry.xtermMounted = false;
-      }
+    if (entry.adapter) {
+      openAdapterIntoContainer(entry);
     }
-    entry.term.options.theme = resolveXtermTheme();
-    syncPtyEntrySizeNow(poolKey);
   }
 
   return toSnapshot(entry);
@@ -409,7 +541,8 @@ export function attachPtyEntry(
 
 /**
  * 切走标签页或切换 Bot Space 时仅解绑 DOM 与 UI 监听：
- * 绝不销毁 xterm、不关 WebSocket、不杀后端 `zsh` 进程。
+ * 绝不销毁终端缓冲、不关 WebSocket、不杀后端 `zsh` 进程；
+ * 同步释放 WebGL 上下文槽位（回退默认渲染器保活），避免多终端耗尽浏览器 WebGL 上限。
  */
 export function detachPtyEntry(
   poolKey: string,
@@ -418,30 +551,44 @@ export function detachPtyEntry(
 ): void {
   const entry = pool.get(poolKey);
   if (!entry || entry.destroyed) return;
-  if (entry.listener === listener) {
+  const ownsListener = entry.listener === listener;
+  const ownsHost = Boolean(
+    hostEl && entry.containerEl && entry.containerEl.parentNode === hostEl,
+  );
+  if (ownsListener) {
     entry.listener = null;
   }
-  if (hostEl && entry.containerEl && entry.containerEl.parentNode === hostEl) {
+  // 仅当调用方仍拥有当前 DOM 宿主（或拥有当前监听且已无宿主挂载）时才释放 WebGL，
+  // 避免分屏移动/重组时旧面板延迟 cleanup 误杀新面板正在使用的活 WebGL 渲染器。
+  if (
+    entry.adapter &&
+    (ownsHost || (ownsListener && (!hostEl || !entry.containerEl?.parentNode)))
+  ) {
+    entry.adapter.suspendGpu();
+  }
+  if (ownsHost && hostEl && entry.containerEl) {
     hostEl.removeChild(entry.containerEl);
   }
 }
 
-/** 立即重新 fit xterm 并向后端 PTY 同步 `cols/rows`。 */
+/** 立即重新 fit 终端并向后端 PTY 同步 `cols/rows`。 */
 export function syncPtyEntrySizeNow(poolKey: string): void {
   const entry = pool.get(poolKey);
-  if (!entry || entry.destroyed || !entry.xtermMounted) return;
+  if (!entry || entry.destroyed || !entry.xtermMounted || !entry.adapter) {
+    return;
+  }
   const host = entry.containerEl?.parentElement;
   if (!host || host.clientWidth === 0 || host.clientHeight === 0) return;
   if (entry.listener?.isPaneActive && !entry.listener.isPaneActive()) return;
   try {
-    entry.fitAddon?.fit();
-    if (entry.term && entry.term.cols > 0 && entry.term.rows > 0) {
+    const dims = entry.adapter.fit();
+    if (dims && dims.cols > 0 && dims.rows > 0) {
       if (entry.transport) {
-        entry.transport.resize(entry.term.cols, entry.term.rows);
+        entry.transport.resize(dims.cols, dims.rows);
       } else {
-        entry.pendingResize = { cols: entry.term.cols, rows: entry.term.rows };
+        entry.pendingResize = { cols: dims.cols, rows: dims.rows };
       }
-      entry.term.refresh(0, entry.term.rows - 1);
+      entry.adapter.refresh();
     }
   } catch {
     // 忽略容器动画期 0 尺寸异常
@@ -462,42 +609,33 @@ export function resizePtyEntryThrottled(
   }, delayMs);
 }
 
-/** 将最新 `prefs.terminal` 实时同步到已存在的常驻 xterm 实例。 */
+/** 将最新 `prefs.terminal` 实时同步到已存在的常驻终端实例；切换渲染引擎时无缝热切换且不杀后端 PTY。 */
 export function syncPtyEntryPrefs(
   poolKey: string,
   prefs: TerminalPrefs,
   prefersReducedMotion: boolean,
 ): void {
   const entry = pool.get(poolKey);
-  const term = entry?.term;
-  if (!entry || !term || entry.destroyed) return;
-  const nextFontFamily = resolveTerminalFontFamily(prefs);
-  const nextBlink = prefersReducedMotion ? false : prefs.cursorBlink;
-  const geometryChanged =
-    term.options.fontFamily !== nextFontFamily ||
-    term.options.fontSize !== prefs.fontSize ||
-    term.options.lineHeight !== prefs.lineHeight;
+  if (!entry || entry.destroyed) return;
+  entry.terminalPrefs = prefs;
+  entry.prefersReducedMotion = prefersReducedMotion;
 
-  term.options.fontFamily = nextFontFamily;
-  term.options.fontSize = prefs.fontSize;
-  term.options.lineHeight = prefs.lineHeight;
-  term.options.cursorStyle = prefs.cursorStyle;
-  term.options.cursorInactiveStyle = 'outline';
-  term.options.cursorBlink = nextBlink;
-  term.options.scrollOnUserInput = prefs.scrollOnUserInput;
-  term.options.macOptionIsMeta = prefs.macOptionAsMeta !== 'off';
-  term.options.drawBoldTextInBrightColors = prefs.drawBoldTextInBrightColors;
-  term.options.scrollback = prefs.scrollback;
+  if (entry.requestedBackend !== prefs.terminalRenderer) {
+    entry.requestedBackend = prefs.terminalRenderer;
+    initRendererForEntry(entry, true);
+    return;
+  }
 
+  const adapter = entry.adapter;
+  if (!adapter) return;
+  const { geometryChanged } = adapter.applyPrefs(prefs, prefersReducedMotion);
   if (geometryChanged) {
     syncPtyEntrySizeNow(poolKey);
-  }
-  if (term.rows > 0) {
-    term.refresh(0, term.rows - 1);
   }
 }
 
 export function getPtyEntryRuntime(poolKey: string): {
+  adapter: TerminalRendererAdapter | null;
   term: XTerm | null;
   searchAddon: SearchAddon | null;
   transport: PtyTransport | null;
@@ -505,8 +643,9 @@ export function getPtyEntryRuntime(poolKey: string): {
   const entry = pool.get(poolKey);
   if (!entry || entry.destroyed) return null;
   return {
-    term: entry.term,
-    searchAddon: entry.searchAddon,
+    adapter: entry.adapter,
+    term: entry.adapter?.rawXterm ?? null,
+    searchAddon: entry.adapter?.rawSearchAddon ?? null,
     transport: entry.transport,
   };
 }
@@ -522,7 +661,7 @@ export function restartPtyEntry(
 
 /**
  * 唯一销毁时机（用户主动关标签 / 删除 Bot / 退出 App）：
- * 释放 xterm、关闭 WebSocket 并调用后端 `deleteTerminal` 终止 `zsh` 进程。
+ * 释放渲染适配器（含 WebGL / WASM 内存）、关闭 WebSocket 并调用后端 `deleteTerminal` 终止 `zsh` 进程。
  */
 export function destroyPtyEntry(
   poolKey: string,
@@ -531,23 +670,21 @@ export function destroyPtyEntry(
   const entry = pool.get(poolKey);
   if (!entry) return false;
   entry.destroyed = true;
+  entry.rendererBootSeq += 1;
   entry.connectCancelled = true;
   entry.pendingInputs = [];
+  entry.pendingOutputs = [];
   entry.pendingResize = null;
   if (entry.resizeTimer !== null) {
     clearTimeout(entry.resizeTimer);
     entry.resizeTimer = null;
   }
-  for (const dispose of entry.disposers) {
-    dispose();
-  }
-  entry.disposers = [];
+  entry.themeObserver?.disconnect();
+  entry.themeObserver = null;
   entry.transport?.dispose();
   entry.transport = null;
-  entry.term?.dispose();
-  entry.term = null;
-  entry.fitAddon = null;
-  entry.searchAddon = null;
+  entry.adapter?.dispose();
+  entry.adapter = null;
   entry.containerEl?.remove();
   entry.containerEl = null;
   entry.listener = null;

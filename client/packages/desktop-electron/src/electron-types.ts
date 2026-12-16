@@ -49,6 +49,7 @@ export interface ElectronWebContents {
     canGoForward(): boolean;
     goBack(): void;
     goForward(): void;
+    clear?(): void;
   };
   loadURL(url: string): Promise<void>;
   reload(): void;
@@ -66,6 +67,8 @@ export interface ElectronWebContents {
   closeDevTools(): void;
   isDevToolsOpened(): boolean;
   isDestroyed(): boolean;
+  isCrashed?(): boolean;
+  close?(): void;
   destroy?(): void;
   setWindowOpenHandler?(
     handler: (details: { url: string }) => { action: 'allow' | 'deny' },
@@ -78,6 +81,7 @@ export interface ElectronWebContents {
   send(channel: string, ...args: unknown[]): void;
   on(event: string, listener: (...args: unknown[]) => void): void;
   removeListener(event: string, listener: (...args: unknown[]) => void): void;
+  removeAllListeners?(event?: string): void;
 }
 
 /** Electron 30+ `WebContentsView` 最小受控接口。 */

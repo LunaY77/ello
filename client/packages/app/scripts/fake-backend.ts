@@ -24,7 +24,14 @@ import {
   type FakeRequest,
 } from '../src/testing/fake-backend.ts';
 
-const PORT = Number(process.env.FAKE_BACKEND_PORT ?? 8765);
+const rawPort = process.env.FAKE_BACKEND_PORT?.trim();
+const PORT = rawPort ? Number(rawPort) : 8765;
+if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) {
+  throw new Error(
+    `FAKE_BACKEND_PORT 必须为 0 到 65535 之间的整数，当前为：${String(process.env.FAKE_BACKEND_PORT)}`,
+  );
+}
+let boundPort = PORT;
 const DEV_TOKEN = 'dev-token';
 const TOKEN = process.env.FAKE_BACKEND_TOKEN || DEV_TOKEN;
 const STEP_MS = Number(process.env.FAKE_BACKEND_STEP_MS ?? 400);
@@ -124,7 +131,7 @@ function schedule(sessionId: string, userText: string): void {
 }
 
 async function fakeRun(sessionId: string, userText: string): Promise<void> {
-  await pause(120);
+  await pause(Math.min(120, STEP_MS));
   const runId = backend.startRun(sessionId);
   const session = backend.session(sessionId);
   if (session && !session.title && userText) {
@@ -722,7 +729,7 @@ const server = createServer((request, response) => {
       response.end();
       return;
     }
-    const url = new URL(request.url ?? '/', `http://127.0.0.1:${PORT}`);
+    const url = new URL(request.url ?? '/', `http://127.0.0.1:${boundPort}`);
     const controller = new AbortController();
     response.on('close', () => {
       controller.abort();
@@ -771,7 +778,7 @@ const server = createServer((request, response) => {
 });
 
 server.on('upgrade', (req, socket) => {
-  const url = new URL(req.url ?? '/', `http://127.0.0.1:${PORT}`);
+  const url = new URL(req.url ?? '/', `http://127.0.0.1:${boundPort}`);
   if (/^\/v1\/terminals\/[^/]+\/ws$/.test(url.pathname)) {
     handleTerminalWsUpgrade(req, socket);
     return;
@@ -780,9 +787,15 @@ server.on('upgrade', (req, socket) => {
 });
 
 server.listen(PORT, '127.0.0.1', () => {
+  const addr = server.address();
+  if (addr && typeof addr !== 'string') {
+    boundPort = addr.port;
+  }
+  const baseUrl = `http://127.0.0.1:${boundPort}`;
   const shown =
     TOKEN === DEV_TOKEN ? DEV_TOKEN : '（FAKE_BACKEND_TOKEN 里的值）';
-  console.log(`模拟服务：http://127.0.0.1:${PORT}  Token：${shown}`);
+  console.log(`READY ${baseUrl}`);
+  console.log(`模拟服务：${baseUrl}  Token：${shown}`);
 });
 
 const heartbeat = setInterval(() => {

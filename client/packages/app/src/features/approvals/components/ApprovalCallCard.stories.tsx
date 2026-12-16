@@ -206,9 +206,9 @@ export const ResolvedInline: Story = {
             run_id: null,
             state: 'resolved',
             outcome: 'approved',
-            title: '运行迁移脚本',
-            summary: 'alembic upgrade head',
-            payload: { tool: 'bash', command: 'alembic upgrade head' },
+            title: '运行数据库初始化',
+            summary: 'ello-server db migrate',
+            payload: { tool: 'bash', command: 'ello-server db migrate' },
             resolution: {
               kind: 'cmd',
               decision: 'allow',

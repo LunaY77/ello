@@ -1,0 +1,179 @@
+syntax = "proto3";
+
+package ello.internal.connector;
+
+import "api/api.proto";
+import "google/protobuf/struct.proto";
+
+option go_package = "connectorbridge";
+
+// InternalGitHubAccountBinding binds a project to a specific GitHub host and account.
+message InternalGitHubAccountBinding {
+  string host = 1 [(api.go_tag) = 'json:"host"'];
+  string user = 2 [(api.go_tag) = 'json:"user"'];
+}
+
+// InternalGhAccountInfo describes an authenticated account discovered from gh auth status.
+message InternalGhAccountInfo {
+  string host = 1 [(api.go_tag) = 'json:"host"'];
+  string user = 2 [(api.go_tag) = 'json:"user"'];
+  bool active = 3 [(api.go_tag) = 'json:"active"'];
+  string source = 4 [(api.go_tag) = 'json:"source"'];
+  repeated string scopes = 5 [(api.go_tag) = 'json:"scopes"'];
+  bool token_valid = 6 [(api.go_tag) = 'json:"token_valid"'];
+  optional string error = 7;
+}
+
+// InternalGhScopeCheck reports presence of a GitHub token scope.
+message InternalGhScopeCheck {
+  string scope = 1 [(api.go_tag) = 'json:"scope"'];
+  bool required = 2 [(api.go_tag) = 'json:"required"'];
+  bool present = 3 [(api.go_tag) = 'json:"present"'];
+}
+
+// InternalGitHubRateLimitSnapshot captures GitHub core REST API rate-limit state.
+message InternalGitHubRateLimitSnapshot {
+  string host = 1 [(api.go_tag) = 'json:"host"'];
+  string account = 2 [(api.go_tag) = 'json:"account"'];
+  int32 limit = 3 [(api.go_tag) = 'json:"limit"'];
+  int32 remaining = 4 [(api.go_tag) = 'json:"remaining"'];
+  int32 used = 5 [(api.go_tag) = 'json:"used"'];
+  optional string reset_at = 6;
+  optional string retry_after_until = 7;
+  bool degraded = 8 [(api.go_tag) = 'json:"degraded"'];
+}
+
+// InternalGitHubRepoMappingView maps a managed project remote to a canonical GitHub repo.
+message InternalGitHubRepoMappingView {
+  string project_id = 1 [(api.go_tag) = 'json:"project_id"'];
+  string project_name = 2 [(api.go_tag) = 'json:"project_name"'];
+  string raw_host = 3 [(api.go_tag) = 'json:"raw_host"'];
+  string resolved_host = 4 [(api.go_tag) = 'json:"resolved_host"'];
+  string full_name = 5 [(api.go_tag) = 'json:"full_name"'];
+  bool aliased = 6 [(api.go_tag) = 'json:"aliased"'];
+  optional InternalGitHubAccountBinding bound_account = 7;
+}
+
+// InternalGitHubStatusRequest queries local gh auth and quota status via GET /internal/v1/github/status.
+message InternalGitHubStatusRequest {
+  bool require_workflow_scope = 1 [(api.query) = "require_workflow_scope"];
+}
+
+// InternalGitHubStatusResponse is returned by GET /internal/v1/github/status.
+message InternalGitHubStatusResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string auth_mode = 2 [(api.go_tag) = 'json:"auth_mode"'];
+  string transport_mode = 3 [(api.go_tag) = 'json:"transport_mode"'];
+  string host = 4 [(api.go_tag) = 'json:"host"'];
+  optional string active_user = 5;
+  optional string owner_github_id = 6;
+  repeated InternalGhAccountInfo accounts = 7 [(api.go_tag) = 'json:"accounts"'];
+  repeated InternalGhScopeCheck scope_checks = 8 [(api.go_tag) = 'json:"scope_checks"'];
+  map<string, string> refresh_commands = 9 [(api.go_tag) = 'json:"refresh_commands"'];
+  optional InternalGitHubRateLimitSnapshot rate_limit = 10;
+  repeated InternalGitHubRepoMappingView repo_mappings = 11 [(api.go_tag) = 'json:"repo_mappings"'];
+  int32 active_watches = 12 [(api.go_tag) = 'json:"active_watches"'];
+  optional string webhook_path = 13;
+  optional string error = 14;
+}
+
+// InternalGitHubPRRequest queries a pull request snapshot via GET /internal/v1/github/pr.
+message InternalGitHubPRRequest {
+  string ref = 1 [(api.query) = "ref"];
+  string host = 2 [(api.query) = "host"];
+  bool refresh = 3 [(api.query) = "refresh"];
+}
+
+// InternalGitHubPRSnapshotView represents a synced GitHub PR or Issue snapshot.
+message InternalGitHubPRSnapshotView {
+  string host = 1 [(api.go_tag) = 'json:"host"'];
+  string owner = 2 [(api.go_tag) = 'json:"owner"'];
+  string repo = 3 [(api.go_tag) = 'json:"repo"'];
+  string kind = 4 [(api.go_tag) = 'json:"kind"'];
+  int64 number = 5 [(api.go_tag) = 'json:"number"'];
+  string title = 6 [(api.go_tag) = 'json:"title"'];
+  string url = 7 [(api.go_tag) = 'json:"url"'];
+  string state = 8 [(api.go_tag) = 'json:"state"'];
+  string mergeable = 9 [(api.go_tag) = 'json:"mergeable"'];
+  string ci_status = 10 [(api.go_tag) = 'json:"ci_status"'];
+  string ci_summary = 11 [(api.go_tag) = 'json:"ci_summary"'];
+  int64 unresolved_threads = 12 [(api.go_tag) = 'json:"unresolved_threads"'];
+  optional string head_sha = 13;
+  optional string base_branch = 14;
+  string synced_at = 15 [(api.go_tag) = 'json:"synced_at"'];
+}
+
+// InternalGitHubPRViewResponse bundles a PR snapshot alongside conditional-request telemetry.
+message InternalGitHubPRViewResponse {
+  InternalGitHubPRSnapshotView snapshot = 1 [(api.go_tag) = 'json:"snapshot"'];
+  bool not_modified = 2 [(api.go_tag) = 'json:"not_modified"'];
+  int32 spend = 3 [(api.go_tag) = 'json:"spend"'];
+  InternalGitHubRateLimitSnapshot rate_limit = 4 [(api.go_tag) = 'json:"rate_limit"'];
+}
+
+// InternalGitHubWatchPRRequest registers a one-shot PR watch via POST /internal/v1/github/watch-pr.
+message InternalGitHubWatchPRRequest {
+  string subject = 1 [(api.body) = "subject"];
+  optional string bot = 2 [(api.body) = "bot"];
+  optional string item_id = 3 [(api.body) = "item_id"];
+  optional int32 timeout_seconds = 4 [(api.body) = "timeout_seconds"];
+  optional int32 max_fix = 5 [(api.body) = "max_fix"];
+  optional int32 fix_attempt = 6 [(api.body) = "fix_attempt"];
+  optional string host = 7 [(api.body) = "host"];
+  optional string prompt = 8 [(api.body) = "prompt"];
+}
+
+// InternalGitHubWatchPRView represents an armed or cancelled watch-pr record.
+message InternalGitHubWatchPRView {
+  string wait_id = 1 [(api.go_tag) = 'json:"wait_id"'];
+  string host = 2 [(api.go_tag) = 'json:"host"'];
+  string repo = 3 [(api.go_tag) = 'json:"repo"'];
+  int64 number = 4 [(api.go_tag) = 'json:"number"'];
+  string subject = 5 [(api.go_tag) = 'json:"subject"'];
+  string owner_bot_id = 6 [(api.go_tag) = 'json:"owner_bot_id"'];
+  optional string owner_session_id = 7;
+  optional string work_item_id = 8;
+  repeated string events = 9 [(api.go_tag) = 'json:"events"'];
+  string deadline_at = 10 [(api.go_tag) = 'json:"deadline_at"'];
+  int32 fix_attempt = 11 [(api.go_tag) = 'json:"fix_attempt"'];
+  int32 max_fix = 12 [(api.go_tag) = 'json:"max_fix"'];
+  string state = 13 [(api.go_tag) = 'json:"state"'];
+}
+
+// InternalGitHubCancelWatchPRRequest binds :wait_id for DELETE /internal/v1/github/watch-pr/:wait_id.
+message InternalGitHubCancelWatchPRRequest {
+  string wait_id = 1 [(api.path) = "wait_id"];
+}
+
+// InternalGitHubCancelWatchResponse is returned after cancelling a watch-pr record.
+message InternalGitHubCancelWatchResponse {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string owner_bot_id = 2 [(api.go_tag) = 'json:"owner_bot_id"'];
+  optional string owner_session_id = 3;
+  optional string work_item_id = 4;
+  string event_type = 5 [(api.go_tag) = 'json:"event_type"'];
+  google.protobuf.Struct event_filter = 6 [(api.go_tag) = 'json:"event_filter"'];
+  string deadline_at = 7 [(api.go_tag) = 'json:"deadline_at"'];
+  string state = 8 [(api.go_tag) = 'json:"state"'];
+  optional string consumed_at = 9;
+}
+
+// InternalConnectorService exposes local-only Internal Agent Bridge GitHub
+// routes under /internal/v1/github.
+service InternalConnectorService {
+  rpc InternalGitHubStatus(InternalGitHubStatusRequest) returns (InternalGitHubStatusResponse) {
+    option (api.get) = "/internal/v1/github/status";
+  }
+
+  rpc InternalGitHubPRView(InternalGitHubPRRequest) returns (InternalGitHubPRViewResponse) {
+    option (api.get) = "/internal/v1/github/pr";
+  }
+
+  rpc InternalGitHubWatchPR(InternalGitHubWatchPRRequest) returns (InternalGitHubWatchPRView) {
+    option (api.post) = "/internal/v1/github/watch-pr";
+  }
+
+  rpc InternalGitHubCancelWatchPR(InternalGitHubCancelWatchPRRequest) returns (InternalGitHubCancelWatchResponse) {
+    option (api.delete) = "/internal/v1/github/watch-pr/:wait_id";
+  }
+}
