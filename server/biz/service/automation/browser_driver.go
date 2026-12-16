@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -130,6 +130,7 @@ func (r *ProcCommandRunner) Run(
 	}
 
 	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
+	cmd.Env = buildCleanDriverEnv(os.Environ())
 	guard.ConfigureCmd(cmd)
 	if len(stdinData) > 0 {
 		cmd.Stdin = bytes.NewReader(stdinData)
@@ -274,15 +275,23 @@ func (d *HeadlessDriver) ExecuteAction(
 	resolvedSecret string,
 	hasSecret bool,
 ) (DriverOutput, error) {
+	if err := validateDriverBaseArgs(cdpWSURL, profileDir); err != nil {
+		return DriverOutput{}, err
+	}
+	if req.ExpectURL != nil && *req.ExpectURL != "" {
+		if err := validateDriverURLArg("expect_url", *req.ExpectURL, true); err != nil {
+			return DriverOutput{}, err
+		}
+	}
 	base := d.BuildBaseArgv(cdpWSURL, profileDir, true, headless)
 	subcmd, stdinData, err := buildActionSubcommand(req, resolvedSecret, hasSecret)
 	if err != nil {
 		return DriverOutput{}, err
 	}
-	argv := append(base, subcmd...)
 	if req.ExpectURL != nil && *req.ExpectURL != "" {
-		argv = append(argv, "--expect-url", *req.ExpectURL)
+		subcmd = appendBeforeTerminator(subcmd, "--expect-url", strings.TrimSpace(*req.ExpectURL))
 	}
+	argv := append(base, subcmd...)
 	timeout := time.Duration(req.EffectiveTimeoutMS()) * time.Millisecond
 	if timeout < time.Second {
 		timeout = time.Second
@@ -322,15 +331,46 @@ func (d *HeadlessDriver) ExecuteBatch(
 	headless bool,
 	resolvedSecrets map[int]string,
 ) ([]DriverBatchStepOutput, error) {
-	base := d.BuildBaseArgv(cdpWSURL, profileDir, true, headless)
-	argv := append(base, "batch")
+	if err := validateDriverBaseArgs(cdpWSURL, profileDir); err != nil {
+		return nil, err
+	}
+	if expectURL != nil && *expectURL != "" {
+		if err := validateDriverURLArg("expect_url", *expectURL, true); err != nil {
+			return nil, err
+		}
+	}
+	argv := d.buildBatchArgv(cdpWSURL, profileDir, headless, bail, expectURL)
+	wireSteps, extraSecrets, totalTimeout, err := buildBatchWireSteps(steps, resolvedSecrets)
+	if err != nil {
+		return nil, err
+	}
+	stdinPayload, err := json.Marshal(wireSteps)
+	if err != nil {
+		return nil, fmt.Errorf("encode batch steps: %w", err)
+	}
+	totalTimeout = clampBatchTimeout(totalTimeout, d.defaultTimeout)
+	res, err := d.runner.Run(ctx, argv, stdinPayload, totalTimeout)
+	if err != nil {
+		return nil, d.redactErrMulti(err, extraSecrets)
+	}
+	return d.parseBatchResult(res, extraSecrets), nil
+}
+
+func (d *HeadlessDriver) buildBatchArgv(cdpWSURL, profileDir string, headless, bail bool, expectURL *string) []string {
+	argv := append(d.BuildBaseArgv(cdpWSURL, profileDir, true, headless), "batch")
 	if bail {
 		argv = append(argv, "--bail")
 	}
 	if expectURL != nil && *expectURL != "" {
-		argv = append(argv, "--expect-url", *expectURL)
+		argv = append(argv, "--expect-url", strings.TrimSpace(*expectURL))
 	}
+	return argv
+}
 
+func buildBatchWireSteps(
+	steps []BrowserActionRequest,
+	resolvedSecrets map[int]string,
+) ([][]string, []string, time.Duration, error) {
 	wireSteps := make([][]string, 0, len(steps))
 	extraSecrets := make([]string, 0, len(resolvedSecrets))
 	totalTimeout := time.Duration(0)
@@ -340,33 +380,35 @@ func (d *HeadlessDriver) ExecuteBatch(
 		if hasSec && sec != "" {
 			extraSecrets = append(extraSecrets, sec)
 		}
-		if (step.Action == ActionFill || step.Action == ActionType) && hasSec {
-			wireSteps = append(wireSteps, []string{string(step.Action), targetSelector(step), sec})
-			continue
-		}
-		sub, _, err := buildActionSubcommand(step, "", false)
+		sub, err := buildSingleBatchWireStep(step, sec, hasSec)
 		if err != nil {
-			return nil, err
+			return nil, nil, 0, err
 		}
 		wireSteps = append(wireSteps, sub)
 	}
+	return wireSteps, extraSecrets, totalTimeout, nil
+}
 
-	stdinPayload, err := json.Marshal(wireSteps)
-	if err != nil {
-		return nil, fmt.Errorf("encode batch steps: %w", err)
+func buildSingleBatchWireStep(step BrowserActionRequest, sec string, hasSec bool) ([]string, error) {
+	if (step.Action == ActionFill || step.Action == ActionType) && hasSec {
+		target := targetSelector(step)
+		if err := validateDriverArg("selector", target); err != nil {
+			return nil, err
+		}
+		return []string{string(step.Action), "--", target, sec}, nil
 	}
-	if totalTimeout < d.defaultTimeout {
-		totalTimeout = d.defaultTimeout
-	}
-	if totalTimeout > 180*time.Second {
-		totalTimeout = 180 * time.Second
-	}
+	sub, _, err := buildActionSubcommand(step, "", false)
+	return sub, err
+}
 
-	res, err := d.runner.Run(ctx, argv, stdinPayload, totalTimeout)
-	if err != nil {
-		return nil, d.redactErrMulti(err, extraSecrets)
+func clampBatchTimeout(total, minTimeout time.Duration) time.Duration {
+	if total < minTimeout {
+		return minTimeout
 	}
-	return d.parseBatchResult(res, extraSecrets), nil
+	if total > 180*time.Second {
+		return 180 * time.Second
+	}
+	return total
 }
 
 // Close terminates any active driver subprocesses.
@@ -390,103 +432,4 @@ func (d *HeadlessDriver) redactErrMulti(err error, extraSecrets []string) error 
 	return errno.BrowserDriverError.WithMessage(
 		NormalizePasswordMasks(d.redactor.RedactText(err.Error(), extraSecrets...)),
 	)
-}
-
-func buildActionSubcommand(req BrowserActionRequest, resolvedSecret string, hasSecret bool) ([]string, []byte, error) {
-	target := targetSelector(req)
-	switch req.Action {
-	case ActionFill, ActionType:
-		if hasSecret {
-			return []string{string(req.Action), target, "--value-stdin"}, []byte(resolvedSecret), nil
-		}
-		return []string{string(req.Action), target, derefStr(req.Value)}, nil, nil
-	case ActionSnapshot:
-		cmd := []string{"snapshot"}
-		if req.EffectiveInteractiveOnly() {
-			cmd = append(cmd, "-i")
-		}
-		if req.EffectiveCompact() {
-			cmd = append(cmd, "-c")
-		}
-		if req.EffectiveDelta() {
-			cmd = append(cmd, "--delta")
-		}
-		if target != "" {
-			cmd = append(cmd, "--selector", target)
-		}
-		return cmd, nil, nil
-	case ActionGoto:
-		if req.URL == nil || strings.TrimSpace(*req.URL) == "" {
-			return nil, nil, errno.ValidationError.WithMessage("'goto' action requires non-empty 'url'.")
-		}
-		return []string{"open", *req.URL}, nil, nil
-	case ActionScreenshot:
-		cmd := []string{"screenshot"}
-		if req.ExtraArgs != nil && req.ExtraArgs.Annotate {
-			cmd = append(cmd, "--annotate")
-		}
-		return cmd, nil, nil
-	default:
-		return buildSimpleActionSubcommand(req, target), nil, nil
-	}
-}
-
-func buildSimpleActionSubcommand(req BrowserActionRequest, target string) []string {
-	switch req.Action {
-	case ActionClick:
-		return []string{"click", target}
-	case ActionHover:
-		return []string{"hover", target}
-	case ActionSelect:
-		return []string{"select", target, derefStr(req.Value)}
-	case ActionPress:
-		key := firstNonEmpty(derefStr(req.Key), derefStr(req.Value), "Enter")
-		return []string{"press", key}
-	case ActionScroll:
-		dir := "down"
-		amt := 400
-		if req.ExtraArgs != nil {
-			if req.ExtraArgs.Direction != "" {
-				dir = req.ExtraArgs.Direction
-			}
-			if req.ExtraArgs.Amount > 0 {
-				amt = req.ExtraArgs.Amount
-			}
-		}
-		return []string{"scroll", dir, strconv.Itoa(amt)}
-	case ActionWait:
-		if target != "" {
-			return []string{"wait", target}
-		}
-		ms := 500
-		if req.ExtraArgs != nil && req.ExtraArgs.MS > 0 {
-			ms = req.ExtraArgs.MS
-		}
-		return []string{"wait", strconv.Itoa(ms)}
-	case ActionUpload:
-		return []string{"upload", target, derefStr(req.Value)}
-	case ActionDialog:
-		return []string{"dialog", firstNonEmpty(derefStr(req.Value), "accept")}
-	case ActionEval:
-		return []string{"eval", derefStr(req.Value)}
-	default:
-		return []string{"read"}
-	}
-}
-
-func targetSelector(req BrowserActionRequest) string {
-	if req.Ref != nil && strings.TrimSpace(*req.Ref) != "" {
-		return strings.TrimSpace(*req.Ref)
-	}
-	if req.Selector != nil {
-		return strings.TrimSpace(*req.Selector)
-	}
-	return ""
-}
-
-func derefStr(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return *p
 }

@@ -320,8 +320,39 @@ type InternalBrowserResponse struct {
 	Data   any    `json:"data"`
 }
 
-// ValidateStrictNestedStepKeys ensures nested step objects in a batch request
-// reject case-variant keys and explicit JSON null on non-nullable fields.
+var (
+	allowedSecretRefKeys = map[string]struct{}{"secret_ref": {}}
+	nonNullSecretRefKeys = map[string]struct{}{"secret_ref": {}}
+	allowedCursorKeys    = map[string]struct{}{"x": {}, "y": {}, "label": {}}
+	nonNullCursorKeys    = map[string]struct{}{"x": {}, "y": {}}
+	allowedExtraArgsKeys = map[string]struct{}{"annotate": {}, "direction": {}, "amount": {}, "ms": {}}
+	nonNullExtraArgsKeys = map[string]struct{}{"annotate": {}, "direction": {}, "amount": {}, "ms": {}}
+	allowedBatchStepKeys = map[string]struct{}{
+		"action": {}, "url": {}, "selector": {}, "ref": {}, "value": {},
+		"secret_ref": {}, "key": {}, "expect_url": {}, "delta": {},
+		"interactive_only": {}, "compact": {}, "timeout_ms": {},
+		"cursor": {}, "extra_args": {},
+	}
+)
+
+// ValidateStrictActionPayloadJSON verifies that nested secret_ref, cursor, and
+// extra_args objects in an action request use exact case-sensitive keys and
+// never assign explicit JSON null to non-pointer fields.
+func ValidateStrictActionPayloadJSON(rawBody []byte) error {
+	trimmed := bytes.TrimSpace(rawBody)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil
+	}
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &root); err != nil {
+		return nil
+	}
+	return validateNestedActionObjects(root, "")
+}
+
+// ValidateStrictNestedStepKeys ensures nested step objects (and their nested
+// secret_ref, cursor, and extra_args objects) in a batch request reject
+// case-variant keys and explicit JSON null on non-nullable fields.
 func ValidateStrictNestedStepKeys(rawBody []byte) error {
 	trimmed := bytes.TrimSpace(rawBody)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
@@ -342,21 +373,15 @@ func ValidateStrictNestedStepKeys(rawBody []byte) error {
 	if err := json.Unmarshal(rawSteps, &steps); err != nil {
 		return errno.ValidationError.WithMessage("field \"steps\" must be a JSON array")
 	}
-	allowedStepKeys := map[string]struct{}{
-		"action": {}, "url": {}, "selector": {}, "ref": {}, "value": {},
-		"secret_ref": {}, "key": {}, "expect_url": {}, "delta": {},
-		"interactive_only": {}, "compact": {}, "timeout_ms": {},
-		"cursor": {}, "extra_args": {},
-	}
 	for i, stepRaw := range steps {
-		if err := validateSingleBatchStepJSON(i, stepRaw, allowedStepKeys); err != nil {
+		if err := validateSingleBatchStepJSON(i, stepRaw); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validateSingleBatchStepJSON(idx int, stepRaw json.RawMessage, allowed map[string]struct{}) error {
+func validateSingleBatchStepJSON(idx int, stepRaw json.RawMessage) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(bytes.TrimSpace(stepRaw), &fields); err != nil || fields == nil {
 		return errno.ValidationError.WithMessage(fmt.Sprintf("steps[%d] must be a JSON object", idx))
@@ -365,11 +390,61 @@ func validateSingleBatchStepJSON(idx int, stepRaw json.RawMessage, allowed map[s
 		if strings.EqualFold(k, "browser_page_id") {
 			return errno.ValidationError.WithMessage("Use 'browser_tab_id' instead of forbidden 'browser_page_id'.")
 		}
-		if _, ok := allowed[k]; !ok {
+		if _, ok := allowedBatchStepKeys[k]; !ok {
 			return errno.ValidationError.WithMessage(fmt.Sprintf("json: unknown field %q in steps[%d]", k, idx))
 		}
 		if isNonNullableBatchStepKey(k) && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
 			return errno.ValidationError.WithMessage(fmt.Sprintf("field %q in steps[%d] must not be null", k, idx))
+		}
+	}
+	return validateNestedActionObjects(fields, fmt.Sprintf("steps[%d].", idx))
+}
+
+func validateNestedActionObjects(fields map[string]json.RawMessage, prefix string) error {
+	nestedSpecs := []struct {
+		key     string
+		allowed map[string]struct{}
+		nonNull map[string]struct{}
+	}{
+		{"secret_ref", allowedSecretRefKeys, nonNullSecretRefKeys},
+		{"cursor", allowedCursorKeys, nonNullCursorKeys},
+		{"extra_args", allowedExtraArgsKeys, nonNullExtraArgsKeys},
+	}
+	for _, spec := range nestedSpecs {
+		raw, ok := fields[spec.key]
+		if !ok {
+			continue
+		}
+		if err := validateStrictJSONObject(raw, prefix+spec.key, spec.allowed, spec.nonNull); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateStrictJSONObject(
+	raw json.RawMessage,
+	path string,
+	allowed map[string]struct{},
+	nonNull map[string]struct{},
+) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil {
+		return errno.ValidationError.WithMessage(fmt.Sprintf("field %q must be a JSON object", path))
+	}
+	for k, v := range obj {
+		if strings.EqualFold(k, "browser_page_id") {
+			return errno.ValidationError.WithMessage("Use 'browser_tab_id' instead of forbidden 'browser_page_id'.")
+		}
+		if _, ok := allowed[k]; !ok {
+			return errno.ValidationError.WithMessage(fmt.Sprintf("json: unknown field %q in %s", k, path))
+		}
+		if _, mustNonNull := nonNull[k]; mustNonNull && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			return errno.ValidationError.WithMessage(fmt.Sprintf("field %q in %s must not be null", k, path))
 		}
 	}
 	return nil

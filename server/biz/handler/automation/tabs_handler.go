@@ -144,13 +144,22 @@ func (h *Handler) ExecuteTabAction(ctx context.Context, c *app.RequestContext) {
 	if !h.ensureBrowser(c) {
 		return
 	}
+	if err := svc.ValidateStrictActionPayloadJSON(c.Request.Body()); err != nil {
+		pack.Error(c, err)
+		return
+	}
 	var req svc.TabActionHTTPRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		pack.Error(c, err)
 		return
 	}
-	if err := rejectNullFields(fields, "action", "delta", "interactive_only", "compact", "timeout_ms", "bot_id", "allow_full_access", "is_background_workflow", "actor"); err != nil {
+	if err := rejectNullFields(
+		fields,
+		"action", "delta", "interactive_only", "compact", "timeout_ms",
+		"bot_id", "session_permission_mode", "bot_permission_mode",
+		"allow_full_access", "is_background_workflow", "harness", "actor",
+	); err != nil {
 		pack.Error(c, err)
 		return
 	}
@@ -182,7 +191,11 @@ func (h *Handler) ExecuteTabBatch(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	if err := rejectNullFields(fields, "steps", "bail", "bot_id", "allow_full_access", "is_background_workflow", "actor"); err != nil {
+	if err := rejectNullFields(
+		fields,
+		"steps", "bail", "bot_id", "session_permission_mode", "bot_permission_mode",
+		"allow_full_access", "is_background_workflow", "harness", "actor",
+	); err != nil {
 		pack.Error(c, err)
 		return
 	}

@@ -164,6 +164,9 @@ func (h *Handler) internalSnapshot(ctx context.Context, c *app.RequestContext, s
 }
 
 func (h *Handler) internalAction(ctx context.Context, c *app.RequestContext, scope *botsvc.InternalCallerScope) (any, error) {
+	if err := svc.ValidateStrictActionPayloadJSON(c.Request.Body()); err != nil {
+		return nil, err
+	}
 	var req svc.InternalBrowserActionRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {

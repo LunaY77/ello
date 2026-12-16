@@ -318,6 +318,35 @@ func TestHertzAll15AutomationRoutesE2E(t *testing.T) {
 		t.Fatalf("POST /action with missing secret_ref expected 400, got %d body=%s", w.Code, w.Body.String())
 	}
 
+	// Non-pointer null fields and nested object case/null strictness -> 422 on public action & batch.
+	for _, badActionBody := range []string{
+		`{"action":"click","session_permission_mode":null}`,
+		`{"action":"click","bot_permission_mode":null}`,
+		`{"action":"click","harness":null}`,
+		`{"action":"fill","selector":"#pw","secret_ref":{"SECRET_REF":"vault://http/pw"}}`,
+		`{"action":"fill","selector":"#pw","secret_ref":{"secret_ref":null}}`,
+		`{"action":"click","selector":"#a","cursor":{"X":10,"Y":20}}`,
+		`{"action":"click","selector":"#a","cursor":{"x":null,"y":0}}`,
+		`{"action":"scroll","extra_args":{"DIRECTION":"up","AMOUNT":10}}`,
+		`{"action":"scroll","extra_args":{"direction":null}}`,
+	} {
+		if w := doReq(h.engine, http.MethodPost, "/v1/browser/tabs/"+tabView.BrowserTabID+"/action", badActionBody, authAdmin); w.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("POST /action body %s expected 422, got %d body=%s", badActionBody, w.Code, w.Body.String())
+		}
+	}
+	for _, badBatchBody := range []string{
+		`{"steps":[{"action":"click"}],"session_permission_mode":null}`,
+		`{"steps":[{"action":"click"}],"bot_permission_mode":null}`,
+		`{"steps":[{"action":"click"}],"harness":null}`,
+		`{"steps":[{"action":"fill","selector":"#pw","secret_ref":{"SECRET_REF":"vault://http/pw"}}]}`,
+		`{"steps":[{"action":"click","cursor":{"x":null,"y":0}}]}`,
+		`{"steps":[{"action":"scroll","extra_args":{"DIRECTION":"up"}}]}`,
+	} {
+		if w := doReq(h.engine, http.MethodPost, "/v1/browser/tabs/"+tabView.BrowserTabID+"/batch", badBatchBody, authAdmin); w.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("POST /batch body %s expected 422, got %d body=%s", badBatchBody, w.Code, w.Body.String())
+		}
+	}
+
 	// Takeover -> subsequent action & batch return 409 BROWSER_HANDOFF_ACTIVE -> Resume restores agent control!
 	if w := doReq(h.engine, http.MethodPost, "/v1/browser/tabs/"+tabView.BrowserTabID+"/handoff/takeover", `{"reason":"manual"}`, authAdmin); w.Code != http.StatusOK {
 		t.Fatalf("POST /handoff/takeover expected 200, got %d body=%s", w.Code, w.Body.String())
@@ -363,8 +392,14 @@ func TestHertzAll15AutomationRoutesE2E(t *testing.T) {
 	if w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/action", `{"browser_tab_id":"`+intTab.BrowserTabID+`","action":"click","selector":"#go"}`, runHdr); w.Code != http.StatusOK {
 		t.Fatalf("internal /action expected 200, got %d body=%s", w.Code, w.Body.String())
 	}
+	if w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/action", `{"browser_tab_id":"`+intTab.BrowserTabID+`","action":"click","cursor":{"X":1,"Y":2}}`, runHdr); w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("internal /action uppercase cursor key expected 422, got %d body=%s", w.Code, w.Body.String())
+	}
 	if w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/batch", `{"browser_tab_id":"`+intTab.BrowserTabID+`","steps":[{"action":"click","selector":"#go"}]}`, runHdr); w.Code != http.StatusOK {
 		t.Fatalf("internal /batch expected 200, got %d body=%s", w.Code, w.Body.String())
+	}
+	if w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/batch", `{"browser_tab_id":"`+intTab.BrowserTabID+`","steps":[{"action":"click","cursor":{"x":null,"y":0}}]}`, runHdr); w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("internal /batch null cursor.x expected 422, got %d body=%s", w.Code, w.Body.String())
 	}
 	if w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/handoff_resume", `{"browser_tab_id":"`+intTab.BrowserTabID+`","action":"completed"}`, runHdr); w.Code != http.StatusOK {
 		t.Fatalf("internal /handoff_resume expected 200, got %d body=%s", w.Code, w.Body.String())

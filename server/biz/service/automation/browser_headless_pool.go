@@ -2,6 +2,7 @@ package automation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -28,6 +29,7 @@ type profileLease struct {
 // <elloHome>/browser/profiles/<profile_id>, serializes operations per profile,
 // and tears down child processes cleanly on Close.
 type HeadlessBrowserPool struct {
+	elloHome     string
 	profilesRoot string
 	driver       *HeadlessDriver
 	maxProfiles  int
@@ -58,8 +60,10 @@ func NewHeadlessBrowserPool(
 	if clock == nil {
 		clock = func() time.Time { return time.Now().UTC() }
 	}
+	cleanHome := filepath.Clean(elloHome)
 	return &HeadlessBrowserPool{
-		profilesRoot: filepath.Join(elloHome, "browser", "profiles"),
+		elloHome:     cleanHome,
+		profilesRoot: filepath.Join(cleanHome, "browser", "profiles"),
 		driver:       driver,
 		maxProfiles:  cfg.MaxProfiles,
 		idleTTL:      cfg.IdleTTL,
@@ -176,6 +180,12 @@ func (p *HeadlessBrowserPool) acquireLease(profileID string) (*profileLease, err
 	if existing, ok := p.leases[safeID]; ok {
 		existing.lastUsed = p.clock()
 		p.mu.Unlock()
+		if err := p.verifyProfileDirSafe(existing.profileDir, true); err != nil {
+			p.mu.Lock()
+			delete(p.leases, safeID)
+			p.mu.Unlock()
+			return nil, err
+		}
 		return existing, nil
 	}
 	p.evictStaleLocked()
@@ -185,8 +195,14 @@ func (p *HeadlessBrowserPool) acquireLease(profileID string) (*profileLease, err
 	p.mu.Unlock()
 
 	profileDir := filepath.Join(p.profilesRoot, safeID)
+	if err := p.verifyProfileDirSafe(profileDir, false); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(profileDir, 0o700); err != nil {
 		return nil, errno.BrowserDriverError.WithMessage(fmt.Sprintf("Create headless profile directory: %v", err))
+	}
+	if err := p.verifyProfileDirSafe(profileDir, true); err != nil {
+		return nil, err
 	}
 
 	p.mu.Lock()
@@ -233,4 +249,43 @@ func (p *HeadlessBrowserPool) evictOldestLocked() {
 	if oldestID != "" {
 		delete(p.leases, oldestID)
 	}
+}
+
+// verifyProfileDirSafe walks from profileDir up through profilesRoot to elloHome
+// using os.Lstat and OS reparse-point inspection (never EvalSymlinks) to reject
+// any symlink or NTFS junction before passing --profile to the driver.
+func (p *HeadlessBrowserPool) verifyProfileDirSafe(profileDir string, mustExist bool) error {
+	cleanTarget := filepath.Clean(profileDir)
+	cleanStop := filepath.Clean(p.elloHome)
+	cur := cleanTarget
+	for cur != "" && cur != "." {
+		isLink, err := isSymlinkOrReparsePoint(cur)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return errno.PathAccessDenied.WithMessage(fmt.Sprintf("Inspect headless profile path failed: %v", err))
+		}
+		if isLink {
+			return errno.SymlinkNotAllowed.WithMessage(
+				"Symbolic links and NTFS junctions are forbidden in headless browser profile paths.",
+			)
+		}
+		if samePathEqual(cur, cleanStop) {
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	fi, err := os.Lstat(cleanTarget)
+	if err != nil {
+		if !mustExist && errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return errno.PathAccessDenied.WithMessage(fmt.Sprintf("Inspect headless profile directory failed: %v", err))
+	}
+	if !fi.IsDir() {
+		return errno.PathAccessDenied.WithMessage("Headless browser profile path must be a real directory.")
+	}
+	return nil
 }

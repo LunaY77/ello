@@ -122,7 +122,6 @@ func (s *BrowserService) CreateTab(ctx context.Context, in CreateTabInput) (Brow
 		return BrowserTabView{}, err
 	}
 	view := tabRowToView(row, &entry)
-	s.broadcastTabUpdated(ctx, dal.ChangeActionCreated, view, "")
 	return view, nil
 }
 
@@ -180,8 +179,8 @@ func (s *BrowserService) insertBrowserTabRow(ctx context.Context, row *model.Bro
 }
 
 // UpdateTab applies partial metadata updates via GORM Gen UpdateSimple (using
-// col.Null() for explicit SQL NULL clearing of nullable columns) and emits
-// browser Outbox + browser.tab_updated events.
+// col.Null() for explicit SQL NULL clearing of nullable columns) and records a
+// browser Outbox event emitted through DBPair.SetOnCommittedChange.
 func (s *BrowserService) UpdateTab(ctx context.Context, browserTabID string, in UpdateTabInput) (BrowserTabView, error) {
 	validID, err := ValidateBrowserTabID(browserTabID)
 	if err != nil {
@@ -247,7 +246,6 @@ func (s *BrowserService) UpdateTab(ctx context.Context, browserTabID string, in 
 		return BrowserTabView{}, err
 	}
 	view := tabRowToView(updatedRow, &entry)
-	s.broadcastTabUpdated(ctx, dal.ChangeActionUpdated, view, "")
 	return view, nil
 }
 
@@ -280,7 +278,8 @@ func buildTabUpdateAssigns(tx *query.Query, in UpdateTabInput, safeURL *string, 
 }
 
 // CloseTab enforces PageLedger ownership isolation, deletes the browser_tabs
-// row, clears snapshot baselines, and broadcasts browser.tab_updated (closed).
+// row with an Outbox event emitted via DBPair.SetOnCommittedChange, and clears
+// snapshot baselines.
 func (s *BrowserService) CloseTab(ctx context.Context, browserTabID, actor string, force bool) error {
 	validID, err := ValidateBrowserTabID(browserTabID)
 	if err != nil {
@@ -323,12 +322,10 @@ func (s *BrowserService) CloseTab(ctx context.Context, browserTabID, actor strin
 		return err
 	}
 
-	closedEntry, err := s.ledger.RecordClose(validID, actor, force)
-	if err != nil {
+	if _, err := s.ledger.RecordClose(validID, actor, force); err != nil {
 		return err
 	}
 	s.snapshots.Clear(validID)
-	s.broadcastTabUpdated(ctx, dal.ChangeActionDeleted, closedEntry.ToTabView(), "closed")
 	return nil
 }
 

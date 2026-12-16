@@ -152,8 +152,7 @@ func (s *BrowserService) pauseForHandoff(
 	if sessionID != nil && strings.TrimSpace(*sessionID) != "" {
 		if s.sessionBus != nil {
 			_, _ = s.sessionBus.Publish(*sessionID, session.EventBrowserHandoffRequired, execCtx.Harness, execCtx.RunID, ev)
-		}
-		if s.realtime != nil {
+		} else if s.realtime != nil {
 			s.realtime.PublishBrowserHandoffRequired(ctx, *sessionID, execCtx.Harness, execCtx.RunID, ev)
 		}
 	}
@@ -197,8 +196,7 @@ func (s *BrowserService) broadcastAgentCursor(
 	}
 	if s.sessionBus != nil {
 		_, _ = s.sessionBus.Publish(*sessionID, session.EventBrowserAgentCursor, execCtx.Harness, execCtx.RunID, ev)
-	}
-	if s.realtime != nil {
+	} else if s.realtime != nil {
 		s.realtime.PublishBrowserAgentCursor(ctx, *sessionID, execCtx.Harness, execCtx.RunID, ev)
 	}
 }

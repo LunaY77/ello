@@ -123,13 +123,12 @@ func (s *BrowserService) CreateAnnotation(ctx context.Context, in CreateAnnotati
 		return PageAnnotationView{}, err
 	}
 	view := annotationRowToView(row)
-	s.broadcastAnnotationChanged(ctx, dal.ChangeActionCreated, view)
 	return view, nil
 }
 
 // UpdateAnnotation updates a page annotation with optimistic revision locking,
-// GORM Gen UpdateSimple + col.Null() for nullable browser_tab_id, and broadcasts
-// design.annotations_changed.
+// GORM Gen UpdateSimple + col.Null() for nullable browser_tab_id, and records a
+// design Outbox event emitted through DBPair.SetOnCommittedChange.
 func (s *BrowserService) UpdateAnnotation(ctx context.Context, annotationID string, in UpdateAnnotationInput) (PageAnnotationView, error) {
 	if err := prepareUpdateAnnotationInput(&in); err != nil {
 		return PageAnnotationView{}, err
@@ -138,9 +137,7 @@ func (s *BrowserService) UpdateAnnotation(ctx context.Context, annotationID stri
 	if err != nil {
 		return PageAnnotationView{}, err
 	}
-	view := annotationRowToView(updated)
-	s.broadcastAnnotationChanged(ctx, dal.ChangeActionUpdated, view)
-	return view, nil
+	return annotationRowToView(updated), nil
 }
 
 func prepareUpdateAnnotationInput(in *UpdateAnnotationInput) error {
@@ -224,11 +221,10 @@ func buildAnnotationUpdateAssigns(tx *query.Query, in UpdateAnnotationInput, nex
 	return assigns
 }
 
-// DeleteAnnotation deletes a page annotation, emits design Outbox, and
-// broadcasts design.annotations_changed.
+// DeleteAnnotation deletes a page annotation and records a design Outbox event
+// emitted through DBPair.SetOnCommittedChange.
 func (s *BrowserService) DeleteAnnotation(ctx context.Context, annotationID string) error {
-	var removed *model.PageAnnotation
-	err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		existing, gErr := tx.PageAnnotation.WithContext(ctx).Where(tx.PageAnnotation.ID.Eq(annotationID)).First()
 		if gErr != nil {
 			if errors.Is(gErr, gorm.ErrRecordNotFound) {
@@ -236,7 +232,6 @@ func (s *BrowserService) DeleteAnnotation(ctx context.Context, annotationID stri
 			}
 			return nil, gErr
 		}
-		removed = existing
 		if _, dErr := tx.PageAnnotation.WithContext(ctx).Where(tx.PageAnnotation.ID.Eq(annotationID)).Delete(); dErr != nil {
 			return nil, dErr
 		}
@@ -246,26 +241,6 @@ func (s *BrowserService) DeleteAnnotation(ctx context.Context, annotationID stri
 			EntityID: annotationID,
 			Scope:    designOutboxScope{SessionID: existing.SessionID},
 		}}, nil
-	})
-	if err != nil {
-		return err
-	}
-	s.broadcastAnnotationChanged(ctx, dal.ChangeActionDeleted, annotationRowToView(removed))
-	return nil
-}
-
-func (s *BrowserService) broadcastAnnotationChanged(ctx context.Context, op string, view PageAnnotationView) {
-	if s.realtime == nil {
-		return
-	}
-	s.realtime.PublishDesignAnnotationsChanged(ctx, op, DesignAnnotationsChangedEvent{
-		AnnotationID: view.ID,
-		SessionID:    view.SessionID,
-		BrowserTabID: cloneStrPtr(view.BrowserTabID),
-		Intent:       view.Intent,
-		Priority:     view.Priority,
-		Status:       view.Status,
-		Revision:     view.Revision,
 	})
 }
 

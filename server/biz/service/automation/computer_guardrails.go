@@ -107,6 +107,7 @@ var (
 
 		"escape": "esc", "esc": "esc",
 		"backspace": "backspace", "delete": "backspace", "del": "backspace", "forwarddelete": "backspace",
+		"space": "space", "spacebar": "space", "space_bar": "space",
 	}
 
 	explicitWinModifiers = map[string]struct{}{
@@ -127,9 +128,11 @@ var (
 		"cmd+shift+q":         "macOS Log Out (Cmd+Shift+Q)",
 		"cmd+alt+esc":         "macOS Force Quit Applications (Cmd+Alt+Esc)",
 		"cmd+shift+backspace": "macOS Empty Trash (Cmd+Shift+Backspace)",
+		"cmd+space":           "System Launcher / Spotlight (Cmd+Space)",
 		"alt+f4":              "Windows Close Window (Alt+F4)",
 		"cmd+l":               "Windows Lock Screen (Win+L)",
 		"ctrl+shift+esc":      "Windows Task Manager (Ctrl+Shift+Esc)",
+		"ctrl+alt+backspace":  "System Attention Sequence (Ctrl+Alt+Del)",
 	}
 )
 
@@ -264,7 +267,7 @@ func NormalizeKeyCombo(keys []string) string {
 func AssertNotBlockedHotkey(keys []string, key *string, modifiers []string, platform string) error {
 	cleanKeys := nonBlankTokens(keys)
 	cleanMods := nonBlankTokens(modifiers)
-	singleKey := strings.TrimSpace(derefStr(key))
+	singleKey := normalizeSingleKeyToken(key)
 
 	candidates := make([][]string, 0, 3)
 	if len(cleanKeys) > 0 {
@@ -356,11 +359,25 @@ func tokenizeKeyInput(raw string) []string {
 func nonBlankTokens(items []string) []string {
 	out := make([]string, 0, len(items))
 	for _, item := range items {
+		if item == " " {
+			out = append(out, "space")
+			continue
+		}
 		if strings.TrimSpace(item) != "" {
 			out = append(out, item)
 		}
 	}
 	return out
+}
+
+func normalizeSingleKeyToken(key *string) string {
+	if key == nil {
+		return ""
+	}
+	if *key == " " {
+		return "space"
+	}
+	return strings.TrimSpace(*key)
 }
 
 func modifierOrderOrDefault(tok string) int {

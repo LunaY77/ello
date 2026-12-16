@@ -292,3 +292,37 @@ func TestComputerUseFourLayerGuardrails(t *testing.T) {
 		t.Fatalf("expected HARD_BLOCKED_L3 on L3 window title snapshot, got %v", err)
 	}
 }
+
+func TestComputerUseBlockedHotkeysTable(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+	cases := []struct {
+		name      string
+		keys      []string
+		key       *string
+		modifiers []string
+		platform  string
+		wantBlock bool
+	}{
+		{"ctrl+alt+del string windows", []string{"ctrl+alt+del"}, nil, nil, "windows", true},
+		{"DEL+Alt+CTRL reversed windows", []string{"DEL", "Alt", "CTRL"}, nil, nil, "windows", true},
+		{"ctrl+alt+del unknown platform", []string{"ctrl+alt+del"}, nil, nil, "", true},
+		{"Control+Option+Delete darwin", []string{"Control", "Option", "Delete"}, nil, nil, "darwin", true},
+		{"Command+Space darwin", []string{"Command", "Space"}, nil, nil, "darwin", true},
+		{"cmd+space unknown platform", []string{"cmd+space"}, nil, nil, "", true},
+		{"SPACE+Meta reversed", []string{"SPACE", "Meta"}, nil, nil, "linux", true},
+		{"symbol cmd + literal space", []string{"\u2318", " "}, nil, nil, "darwin", true},
+		{"press key Space + Super modifier", nil, strPtr("Space"), []string{"Super"}, "", true},
+		{"press key literal space + Command", nil, strPtr(" "), []string{"Command"}, "darwin", true},
+		{"benign cmd+c", []string{"cmd", "c"}, nil, nil, "darwin", false},
+		{"benign ctrl+v", []string{"ctrl", "v"}, nil, nil, "windows", false},
+	}
+	for _, tc := range cases {
+		err := AssertNotBlockedHotkey(tc.keys, tc.key, tc.modifiers, tc.platform)
+		if tc.wantBlock && !errors.Is(err, errno.HardBlockedL3) {
+			t.Errorf("%s: expected HARD_BLOCKED_L3, got %v", tc.name, err)
+		}
+		if !tc.wantBlock && err != nil {
+			t.Errorf("%s: expected nil, got %v", tc.name, err)
+		}
+	}
+}

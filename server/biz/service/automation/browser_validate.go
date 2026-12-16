@@ -108,6 +108,16 @@ func (r BrowserActionRequest) Validate(allowedRoots []string) error {
 	if err := r.validateActionURL(allowedRoots); err != nil {
 		return err
 	}
+	if r.ExpectURL != nil && strings.TrimSpace(*r.ExpectURL) != "" {
+		if err := ValidateNavigationURL(*r.ExpectURL, allowedRoots, true); err != nil {
+			return err
+		}
+	}
+	if r.ExtraArgs != nil && strings.TrimSpace(r.ExtraArgs.Direction) != "" {
+		if _, err := validateDriverDirection(r.ExtraArgs.Direction); err != nil {
+			return err
+		}
+	}
 	if r.TimeoutMS != 0 && (r.TimeoutMS < 100 || r.TimeoutMS > 120_000) {
 		return errno.ValidationError.WithMessage("timeout_ms must be between 100 and 120000.")
 	}
@@ -143,10 +153,15 @@ func (r BrowserActionRequest) validateActionURL(allowedRoots []string) error {
 	return nil
 }
 
-// Validate checks batch step count and validates every step.
+// Validate checks batch step count, expect_url, and validates every step.
 func (b BrowserBatchRequest) Validate(allowedRoots []string) error {
 	if len(b.Steps) == 0 || len(b.Steps) > 50 {
 		return errno.ValidationError.WithMessage("Batch request requires between 1 and 50 steps.")
+	}
+	if b.ExpectURL != nil && strings.TrimSpace(*b.ExpectURL) != "" {
+		if err := ValidateNavigationURL(*b.ExpectURL, allowedRoots, true); err != nil {
+			return err
+		}
 	}
 	for i, step := range b.Steps {
 		if err := step.Validate(allowedRoots); err != nil {

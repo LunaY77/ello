@@ -3,6 +3,7 @@
 package automation
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
 func createTestNTFSJunction(t *testing.T, linkPath, targetDir string) {
@@ -115,4 +117,62 @@ func TestValidateNavigationURLRejectsNTFSJunction(t *testing.T) {
 		t.Fatalf("expected SymlinkNotAllowed for NTFS junction file:// URI %s, got %v", escapedURI, err)
 	}
 	_ = unsafe.Sizeof(0)
+}
+
+func TestHeadlessBrowserPoolRejectsProfileJunction(t *testing.T) {
+	ctx := context.Background()
+	outside := t.TempDir()
+	invoked := 0
+	runner := &fakeCommandRunner{
+		handler: func(_ context.Context, _ []string, _ []byte) (SubprocessResult, error) {
+			invoked++
+			return SubprocessResult{ExitCode: 0, Stdout: `{"ok":true}`}, nil
+		},
+	}
+	driver := NewHeadlessDriver("agent-browser", runner, eventbus.NewSecretRedactor())
+	sel := "#ok"
+
+	// Case 1: target profile directory itself is an NTFS junction.
+	home1 := t.TempDir()
+	profilesRoot1 := filepath.Join(home1, "browser", "profiles")
+	if err := os.MkdirAll(profilesRoot1, 0o755); err != nil {
+		t.Fatalf("mkdir profilesRoot1: %v", err)
+	}
+	createTestNTFSJunction(t, filepath.Join(profilesRoot1, "bprof_junc"), outside)
+	pool1 := NewHeadlessBrowserPool(home1, driver, HeadlessBrowserPoolConfig{}, nil)
+	if _, err := pool1.ExecuteAction(ctx, "bprof_junc", BrowserActionRequest{Action: ActionClick, Selector: &sel}, "", false); !errors.Is(err, errno.SymlinkNotAllowed) {
+		t.Fatalf("expected SymlinkNotAllowed for profileDir junction, got %v", err)
+	}
+
+	// Case 2: profilesRoot itself is an NTFS junction.
+	home2 := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home2, "browser"), 0o755); err != nil {
+		t.Fatalf("mkdir browser dir: %v", err)
+	}
+	createTestNTFSJunction(t, filepath.Join(home2, "browser", "profiles"), outside)
+	pool2 := NewHeadlessBrowserPool(home2, driver, HeadlessBrowserPoolConfig{}, nil)
+	if _, err := pool2.ExecuteAction(ctx, "bprof_under_root_junc", BrowserActionRequest{Action: ActionClick, Selector: &sel}, "", false); !errors.Is(err, errno.SymlinkNotAllowed) {
+		t.Fatalf("expected SymlinkNotAllowed for profilesRoot junction, got %v", err)
+	}
+	if invoked != 0 {
+		t.Fatalf("driver must never run when profile path contains junction, invoked=%d", invoked)
+	}
+
+	// Case 3: cached lease replaced by a junction between calls is rejected before execution.
+	home3 := t.TempDir()
+	pool3 := NewHeadlessBrowserPool(home3, driver, HeadlessBrowserPoolConfig{}, nil)
+	if _, err := pool3.ExecuteAction(ctx, "bprof_cached", BrowserActionRequest{Action: ActionClick, Selector: &sel}, "", false); err != nil {
+		t.Fatalf("initial valid execution failed: %v", err)
+	}
+	profDir3 := filepath.Join(home3, "browser", "profiles", "bprof_cached")
+	if err := os.RemoveAll(profDir3); err != nil {
+		t.Fatalf("remove profDir3: %v", err)
+	}
+	createTestNTFSJunction(t, profDir3, outside)
+	if _, err := pool3.ExecuteAction(ctx, "bprof_cached", BrowserActionRequest{Action: ActionClick, Selector: &sel}, "", false); !errors.Is(err, errno.SymlinkNotAllowed) {
+		t.Fatalf("expected SymlinkNotAllowed after cached profile replaced by junction, got %v", err)
+	}
+	if invoked != 1 {
+		t.Fatalf("expected exactly 1 valid invocation before junction swap, got %d", invoked)
+	}
 }

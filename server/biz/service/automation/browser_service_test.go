@@ -709,7 +709,13 @@ func TestSnapshotDeltaAndDesignAnnotations(t *testing.T) {
 		t.Fatalf("third snapshot expected delta with [ref=e3], got %+v err=%v", third, err)
 	}
 
-	// Design page annotations CRUD + SQL NULL clear + design.annotations_changed event.
+	// Design page annotations CRUD + SQL NULL clear + single-source Outbox broadcast.
+	var designOutboxCount int
+	env.db.SetOnCommittedChange(func(ev *model.ChangeEvent) {
+		if ev.Entity == "design" {
+			designOutboxCount++
+		}
+	})
 	ann, err := env.svc.CreateAnnotation(ctx, CreateAnnotationInput{
 		SessionID:    env.sessionID,
 		BrowserTabID: &tab.BrowserTabID,
@@ -733,8 +739,195 @@ func TestSnapshotDeltaAndDesignAnnotations(t *testing.T) {
 	if err := env.svc.DeleteAnnotation(ctx, ann.ID); err != nil {
 		t.Fatalf("delete annotation: %v", err)
 	}
-	if len(env.realtime.annEvents) != 3 {
-		t.Fatalf("expected 3 design.annotations_changed events, got %d", len(env.realtime.annEvents))
+	if designOutboxCount != 3 {
+		t.Fatalf("expected 3 committed design outbox events, got %d", designOutboxCount)
+	}
+	if len(env.realtime.annEvents) != 0 {
+		t.Fatalf("expected 0 duplicate manual design.annotations_changed broadcasts, got %d", len(env.realtime.annEvents))
+	}
+}
+
+func TestSingleOutboxAndSingleSessionSSEPublish(t *testing.T) {
+	env := newBrowserTestEnv(t, nil)
+	ctx := context.Background()
+
+	var browserOutbox, designOutbox int
+	env.db.SetOnCommittedChange(func(ev *model.ChangeEvent) {
+		switch ev.Entity {
+		case "browser":
+			browserOutbox++
+		case "design":
+			designOutbox++
+		}
+	})
+
+	sub, err := env.sessionBus.Subscribe(env.sessionID, "")
+	if err != nil {
+		t.Fatalf("subscribe session bus: %v", err)
+	}
+	defer sub.Close()
+
+	prof, err := env.svc.CreateProfile(ctx, CreateProfileInput{Name: "SingleEmit"})
+	if err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	tab, err := env.svc.CreateTab(ctx, CreateTabInput{
+		ProfileID: prof.ID,
+		SessionID: &env.sessionID,
+		URL:       "http://127.0.0.1:3000/home",
+	})
+	if err != nil {
+		t.Fatalf("create tab: %v", err)
+	}
+	newTitle := "Updated"
+	if _, err := env.svc.UpdateTab(ctx, tab.BrowserTabID, UpdateTabInput{Title: &newTitle}); err != nil {
+		t.Fatalf("update tab: %v", err)
+	}
+	ann, err := env.svc.CreateAnnotation(ctx, CreateAnnotationInput{
+		SessionID:    env.sessionID,
+		BrowserTabID: &tab.BrowserTabID,
+		Intent:       "change",
+		Payload:      json.RawMessage(`{"anchor":{"selector":"#x"},"comment":"check"}`),
+	})
+	if err != nil {
+		t.Fatalf("create annotation: %v", err)
+	}
+	if err := env.svc.DeleteAnnotation(ctx, ann.ID); err != nil {
+		t.Fatalf("delete annotation: %v", err)
+	}
+
+	// Verify DB mutations emitted exactly once via Outbox and zero duplicate manual broadcasts.
+	if browserOutbox != 3 || designOutbox != 2 {
+		t.Fatalf("expected outbox counts browser=3 design=2, got browser=%d design=%d", browserOutbox, designOutbox)
+	}
+	if len(env.realtime.tabEvents) != 0 || len(env.realtime.annEvents) != 0 {
+		t.Fatalf("expected 0 duplicate manual broadcasts for DB mutations, got tab=%d ann=%d",
+			len(env.realtime.tabEvents), len(env.realtime.annEvents))
+	}
+
+	// Verify Session SSE cursor & handoff emit once via SessionBus without duplicate RealtimePublisher calls.
+	bypassCtx := BrowserExecutionContext{
+		BotID:                 env.botID,
+		SessionID:             &env.sessionID,
+		SessionPermissionMode: permission.ModeFullAccess,
+		PermissionPolicy:      permission.Policy{AllowFullAccess: true},
+	}
+	env.runner.handler = func(_ context.Context, _ []string, _ []byte) (SubprocessResult, error) {
+		return SubprocessResult{
+			ExitCode: 0,
+			Stdout:   `{"ok":true,"url":"http://127.0.0.1:3000/2fa","title":"Enter 2FA code","output":"Enter verification code"}`,
+		}, nil
+	}
+	sel := "#submit"
+	if _, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, BrowserActionRequest{
+		Action:   ActionClick,
+		Selector: &sel,
+		Cursor:   &CursorPosition{X: 12, Y: 34},
+	}, bypassCtx); err != nil {
+		t.Fatalf("execute click: %v", err)
+	}
+
+	sseCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	ev1, ok1 := sub.Next(sseCtx)
+	ev2, ok2 := sub.Next(sseCtx)
+	if !ok1 || !ok2 || ev1.Event == nil || ev2.Event == nil {
+		t.Fatalf("expected cursor + handoff SSE frames on SessionBus")
+	}
+	if ev1.Event.Event != session.EventBrowserAgentCursor || ev2.Event.Event != session.EventBrowserHandoffRequired {
+		t.Fatalf("unexpected SessionBus event order: %s, %s", ev1.Event.Event, ev2.Event.Event)
+	}
+	if len(env.realtime.cursorEvs) != 0 || len(env.realtime.handoffEvs) != 0 {
+		t.Fatalf("expected 0 duplicate RealtimePublisher session SSE calls when SessionBus is wired, got cursor=%d handoff=%d",
+			len(env.realtime.cursorEvs), len(env.realtime.handoffEvs))
+	}
+
+	if err := env.svc.CloseTab(ctx, tab.BrowserTabID, "user", true); err != nil {
+		t.Fatalf("close tab: %v", err)
+	}
+	if browserOutbox != 5 { // profile + createTab + updateTab + action UpdateTab + closeTab
+		t.Fatalf("expected 5 total browser outbox events, got %d", browserOutbox)
+	}
+}
+
+func TestProcCommandRunnerCleanEnvStripsSecrets(t *testing.T) {
+	const canary = "sk-canary-super-secret-value-99999"
+	t.Setenv("ELLO_AUDIT_CANARY_API_KEY", canary)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-canary-0001")
+	t.Setenv("OPENAI_API_KEY", "sk-openai-canary-0002")
+	t.Setenv("GITHUB_TOKEN", "ghp_canary_0003")
+
+	runner := NewProcCommandRunner()
+	defer func() { _ = runner.Close(context.Background()) }()
+
+	var argv []string
+	if runtime.GOOS == "windows" {
+		argv = []string{"cmd", "/c", "set"}
+	} else {
+		argv = []string{"/usr/bin/env"}
+	}
+	res, err := runner.Run(context.Background(), argv, nil, 5*time.Second)
+	if err != nil {
+		t.Fatalf("proc runner env check failed: %v", err)
+	}
+	for _, secret := range []string{canary, "sk-ant-canary-0001", "sk-openai-canary-0002", "ghp_canary_0003", "ELLO_AUDIT_CANARY_API_KEY"} {
+		if strings.Contains(res.Stdout, secret) {
+			t.Fatalf("parent secret %q leaked into headless child env", secret)
+		}
+	}
+}
+
+func TestHeadlessDriverFlagInjectionBlocked(t *testing.T) {
+	invoked := 0
+	var lastArgv []string
+	runner := &fakeCommandRunner{
+		handler: func(_ context.Context, argv []string, _ []byte) (SubprocessResult, error) {
+			invoked++
+			lastArgv = append([]string(nil), argv...)
+			return SubprocessResult{ExitCode: 0, Stdout: `{"ok":true}`}, nil
+		},
+	}
+	driver := NewHeadlessDriver("agent-browser", runner, eventbus.NewSecretRedactor())
+	ctx := context.Background()
+
+	strPtr := func(s string) *string { return &s }
+	attackCases := []struct {
+		name string
+		req  BrowserActionRequest
+	}{
+		{"selector flag injection", BrowserActionRequest{Action: ActionClick, Selector: strPtr("--cdp=ws://evil:9222")}},
+		{"value flag injection", BrowserActionRequest{Action: ActionFill, Selector: strPtr("#u"), Value: strPtr("--profile=/evil")}},
+		{"key flag injection", BrowserActionRequest{Action: ActionPress, Key: strPtr("--headless")}},
+		{"expect_url flag injection", BrowserActionRequest{Action: ActionClick, Selector: strPtr("#u"), ExpectURL: strPtr("--eval")}},
+		{"scroll direction flag injection", BrowserActionRequest{Action: ActionScroll, ExtraArgs: &BrowserActionExtraArgs{Direction: "--cdp", Amount: 10}}},
+		{"dialog invalid action", BrowserActionRequest{Action: ActionDialog, Value: strPtr("--cdp")}},
+		{"goto javascript scheme", BrowserActionRequest{Action: ActionGoto, URL: strPtr("javascript:alert(1)")}},
+	}
+	for _, tc := range attackCases {
+		if _, err := driver.ExecuteAction(ctx, tc.req, "", "/tmp/p", true, "", false); !errors.Is(err, errno.ValidationError) {
+			t.Fatalf("case %s: expected ValidationError, got %v", tc.name, err)
+		}
+	}
+	if _, err := driver.ExecuteBatch(ctx, []BrowserActionRequest{
+		{Action: ActionClick, Selector: strPtr("--cdp=ws://evil")},
+	}, true, nil, "", "/tmp/p", true, nil); !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("batch flag injection: expected ValidationError, got %v", err)
+	}
+	if invoked != 0 {
+		t.Fatalf("runner must never be invoked on blocked flag injection payloads, invoked=%d", invoked)
+	}
+
+	// Valid action places -- before positional arguments and --expect-url before --.
+	if _, err := driver.ExecuteAction(ctx, BrowserActionRequest{
+		Action:    ActionClick,
+		Selector:  strPtr("#btn"),
+		ExpectURL: strPtr("http://127.0.0.1:3000/ok"),
+	}, "", "/tmp/p", true, "", false); err != nil {
+		t.Fatalf("valid action failed: %v", err)
+	}
+	joined := strings.Join(lastArgv, " ")
+	if !strings.Contains(joined, "click --expect-url http://127.0.0.1:3000/ok -- #btn") {
+		t.Fatalf("expected '--' terminator before positional selector, got argv: %v", lastArgv)
 	}
 }
 
