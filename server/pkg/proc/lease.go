@@ -12,7 +12,7 @@ import (
 // LeaseLevel classifies the 4-tier lifecycle policy for managed process leases.
 type LeaseLevel string
 
-// Supported 4-tier lease levels aligned with legacy WorkbenchLeaseManager.
+// Supported 4-tier process lease lifecycle policies.
 const (
 	// LeaseLevelRun reclaims processes immediately when an agent run finishes.
 	LeaseLevelRun LeaseLevel = "run"
@@ -270,7 +270,7 @@ func (m *LeaseManager) AttachTerminal(leaseID string, att TerminalAttachment) (L
 	bindMu.Lock()
 	defer bindMu.Unlock()
 
-	existingGuard, err := m.readTerminalGuard(leaseID, att.TerminalID)
+	existingGuard, _, err := m.readTerminalGuard(leaseID, att.TerminalID)
 	if err != nil {
 		return LeaseSnapshot{}, err
 	}
@@ -289,17 +289,17 @@ func (m *LeaseManager) AttachTerminal(leaseID string, att TerminalAttachment) (L
 	return snap, err
 }
 
-func (m *LeaseManager) readTerminalGuard(leaseID, terminalID string) (TreeGuard, error) {
+func (m *LeaseManager) readTerminalGuard(leaseID, terminalID string) (TreeGuard, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rec, err := m.activeLeaseLocked(leaseID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if tr, ok := rec.terminals[terminalID]; ok {
-		return tr.guard, nil
+		return tr.guard, tr.guard != nil, nil
 	}
-	return nil, nil
+	return nil, false, nil
 }
 
 func (m *LeaseManager) ensureBoundGuard(existing TreeGuard, att TerminalAttachment) (TreeGuard, bool, error) {

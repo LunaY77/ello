@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -32,6 +33,20 @@ type HandoffPackInput struct {
 type portableTurn struct {
 	role string
 	text string
+}
+
+type storedJournalItem struct {
+	Type    string          `json:"type"`
+	Role    string          `json:"role"`
+	Content json.RawMessage `json:"content"`
+}
+
+type storedJournalItemEnvelope struct {
+	Item *storedJournalItem `json:"item"`
+}
+
+type storedContentPart struct {
+	Text json.RawMessage `json:"text"`
 }
 
 // CompileHandoffPack compiles portable dialogue turns into a structured
@@ -219,25 +234,21 @@ func projectPortableTurns(records []*journal.Record) []portableTurn {
 }
 
 func extractItemTurn(raw json.RawMessage) (portableTurn, bool) {
-	var payload struct {
-		Item map[string]any `json:"item"`
-	}
+	var payload storedJournalItemEnvelope
 	if err := json.Unmarshal(raw, &payload); err != nil || payload.Item == nil {
 		return portableTurn{}, false
 	}
-	itemType, _ := payload.Item["type"].(string)
-	if itemType == "reasoning" {
+	if payload.Item.Type == "reasoning" {
 		return portableTurn{}, false
 	}
-	role, _ := payload.Item["role"].(string)
-	text := strings.TrimSpace(extractContentText(payload.Item["content"]))
-	if role == "user" || itemType == "user_message" {
+	text := strings.TrimSpace(extractContentText(payload.Item.Content))
+	if payload.Item.Role == "user" || payload.Item.Type == "user_message" {
 		if text != "" {
 			return portableTurn{role: "user", text: text}, true
 		}
 		return portableTurn{}, false
 	}
-	if role == "assistant" || itemType == "assistant_message" {
+	if payload.Item.Role == "assistant" || payload.Item.Type == "assistant_message" {
 		if text != "" {
 			return portableTurn{role: "assistant", text: text}, true
 		}
@@ -246,18 +257,31 @@ func extractItemTurn(raw json.RawMessage) (portableTurn, bool) {
 	return portableTurn{}, false
 }
 
-func extractContentText(content any) string {
-	switch c := content.(type) {
-	case string:
-		return c
-	case []any:
-		var parts []string
-		for _, elem := range c {
-			m, ok := elem.(map[string]any)
-			if !ok {
+func extractContentText(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	switch trimmed[0] {
+	case '"':
+		s, _ := extractStrictJSONString(trimmed)
+		return s
+	case '[':
+		var elems []json.RawMessage
+		if err := json.Unmarshal(trimmed, &elems); err != nil {
+			return ""
+		}
+		parts := make([]string, 0, len(elems))
+		for _, elem := range elems {
+			elemTrimmed := bytes.TrimSpace(elem)
+			if len(elemTrimmed) == 0 || elemTrimmed[0] != '{' {
 				continue
 			}
-			if txt, ok := m["text"].(string); ok && txt != "" {
+			var part storedContentPart
+			if err := json.Unmarshal(elemTrimmed, &part); err != nil {
+				continue
+			}
+			if txt, ok := extractStrictJSONString(part.Text); ok && txt != "" {
 				parts = append(parts, txt)
 			}
 		}

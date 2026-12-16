@@ -2,10 +2,12 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	sessionmodel "github.com/LunaY77/ello/server/biz/model/public/session"
 	"github.com/LunaY77/ello/server/biz/pack"
@@ -197,17 +199,16 @@ func (h *Handler) SendSessionMessage(ctx context.Context, c *app.RequestContext)
 		pack.Error(c, err)
 		return
 	}
+	parts, err := toServiceParts(req.GetParts())
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
 	svcReq := sessionsvc.MessageIngressRequest{
+		Parts:         parts,
 		Segments:      toServiceSegments(req.GetSegments()),
 		DeliveryMode:  sessionsvc.DeliveryMode(req.GetDeliveryMode()),
 		ReplyToNodeID: req.ReplyToNodeId,
-	}
-	for _, p := range req.GetParts() {
-		if p == nil {
-			svcReq.Parts = append(svcReq.Parts, nil)
-		} else {
-			svcReq.Parts = append(svcReq.Parts, p.AsMap())
-		}
 	}
 	resp, err := h.svc.SendMessage(ctx, req.GetSid(), svcReq, strings.TrimSpace(req.GetIdempotencyKey()))
 	if err != nil {
@@ -239,15 +240,14 @@ func (h *Handler) PatchSessionQueueItem(ctx context.Context, c *app.RequestConte
 		pack.Error(c, err)
 		return
 	}
-	svcReq := sessionsvc.QueueItemPatchRequest{
-		Segments: toServiceSegments(req.GetSegments()),
+	parts, err := toServiceParts(req.GetParts())
+	if err != nil {
+		pack.Error(c, err)
+		return
 	}
-	for _, p := range req.GetParts() {
-		if p == nil {
-			svcReq.Parts = append(svcReq.Parts, nil)
-		} else {
-			svcReq.Parts = append(svcReq.Parts, p.AsMap())
-		}
+	svcReq := sessionsvc.QueueItemPatchRequest{
+		Parts:    parts,
+		Segments: toServiceSegments(req.GetSegments()),
 	}
 	if req.DeliveryMode != nil {
 		dm := sessionsvc.DeliveryMode(*req.DeliveryMode)
@@ -288,4 +288,23 @@ func (h *Handler) PromoteSessionQueueItem(ctx context.Context, c *app.RequestCon
 		return
 	}
 	pack.OK(c, resp)
+}
+
+func toServiceParts(parts []*structpb.Struct) ([]json.RawMessage, error) {
+	if len(parts) == 0 {
+		return nil, nil
+	}
+	out := make([]json.RawMessage, 0, len(parts))
+	for _, p := range parts {
+		if p == nil {
+			out = append(out, json.RawMessage("null"))
+			continue
+		}
+		raw, err := p.MarshalJSON()
+		if err != nil {
+			return nil, errno.InvalidParameter.WithMessage("invalid structured part payload")
+		}
+		out = append(out, json.RawMessage(raw))
+	}
+	return out, nil
 }

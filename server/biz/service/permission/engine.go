@@ -105,8 +105,7 @@ func (e *Engine) decideInternal(
 
 	var shellAnalysis *ShellAnalysisResult
 	if _, isShell := ShellTools[normalizedTool]; isShell {
-		cmdText := ExtractCommandText(arguments)
-		analyzed := e.analyzer.Analyze(ctx, cmdText, &policy)
+		analyzed := e.analyzeShellCandidates(ctx, arguments, &policy)
 		shellAnalysis = &analyzed
 		if analyzed.RiskLevel == RiskL3 {
 			reason := "Shell command hit L3 guardrail."
@@ -119,6 +118,31 @@ func (e *Engine) decideInternal(
 	}
 
 	return decidePostL3(tool, normalizedTool, policy, meta, requestedMode, effectiveMode, fallbackApplied, fallbackCode, pathChecks, shellAnalysis), nil
+}
+
+// analyzeShellCandidates evaluates every candidate shell command extracted from
+// arguments (including case-variant shadowed keys) and returns the highest-risk
+// analysis result, short-circuiting immediately on L3.
+func (e *Engine) analyzeShellCandidates(ctx context.Context, arguments ToolInput, policy *Policy) ShellAnalysisResult {
+	cmds := CollectCommands(arguments)
+	if len(cmds) == 0 {
+		return e.analyzer.Analyze(ctx, "", policy)
+	}
+	worst := e.analyzer.Analyze(ctx, cmds[0], policy)
+	if worst.RiskLevel == RiskL3 {
+		return worst
+	}
+	for _, cmd := range cmds[1:] {
+		cur := e.analyzer.Analyze(ctx, cmd, policy)
+		if cur.RiskLevel == RiskL3 {
+			return cur
+		}
+		if cur.RiskLevel.Severity() > worst.RiskLevel.Severity() ||
+			(cur.RiskLevel == worst.RiskLevel && !cur.IsSafeL1 && worst.IsSafeL1) {
+			worst = cur
+		}
+	}
+	return worst
 }
 
 func inspectTargetPaths(arguments ToolInput, meta RiskMetadata, normalizedTool string, policy Policy) []PathCheckResult {

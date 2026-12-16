@@ -48,7 +48,7 @@ var computerWriteTools = map[string]struct{}{
 
 var pathArgKeys = []string{"file_path", "path", "target_path", "destination", "dest", "src", "source"}
 
-var commandArgKeys = []string{"command", "cmd", "script", "CommandLine", "command_line", "commandLine"}
+var commandArgKeys = []string{"command", "cmd", "script", "commandline", "command_line"}
 
 // ResolvePermissionMode resolves the effective requested mode following the
 // 4-layer precedence: session override > bot config > project default > global default.
@@ -77,18 +77,17 @@ func ResolveEffectiveMode(requested Mode, policy Policy, meta RiskMetadata) (eff
 	return requested, false, ""
 }
 
-// CollectPaths extracts all unique target paths from tool arguments and RiskMetadata
-// while preserving first-seen order.
+// CollectPaths extracts all unique target paths from tool arguments (scanning
+// all case variants of standard path keys) and RiskMetadata while preserving
+// first-seen order.
 func CollectPaths(arguments ToolInput, meta RiskMetadata) []string {
 	collected := make([]string, 0, len(meta.TargetPaths)+len(arguments.Paths)+2)
 	collected = appendNonBlank(collected, meta.TargetPaths...)
 	collected = appendNonBlank(collected, arguments.Paths...)
 	for _, key := range pathArgKeys {
-		if s, ok := arguments.StringField(key); ok {
-			collected = appendNonBlank(collected, s)
-		}
+		collected = appendNonBlank(collected, arguments.StringFieldsFold(key)...)
 	}
-	collected = appendNonBlank(collected, arguments.StringSliceField("paths")...)
+	collected = appendNonBlank(collected, arguments.StringSliceFieldsFold("paths")...)
 	return dedupeStrings(collected)
 }
 
@@ -101,17 +100,31 @@ func appendNonBlank(dst []string, vals ...string) []string {
 	return dst
 }
 
-// ExtractCommandText extracts the shell command string from standard argument keys.
-func ExtractCommandText(arguments ToolInput) string {
+// CollectCommands extracts all unique candidate shell commands from arguments,
+// scanning every case variant of standard command keys so shadowed keys (such
+// as {"command":"ls","COMMAND":"rm -rf /"}) are all evaluated.
+func CollectCommands(arguments ToolInput) []string {
+	collected := make([]string, 0, 2)
 	if arguments.Command != "" {
-		return arguments.Command
+		collected = append(collected, arguments.Command)
 	}
 	for _, key := range commandArgKeys {
-		if s, ok := arguments.StringField(key); ok {
-			return s
+		for _, s := range arguments.StringFieldsFold(key) {
+			if s != "" {
+				collected = append(collected, s)
+			}
 		}
 	}
-	return ""
+	return dedupeStrings(collected)
+}
+
+// ExtractCommandText extracts the primary shell command string from standard argument keys.
+func ExtractCommandText(arguments ToolInput) string {
+	cmds := CollectCommands(arguments)
+	if len(cmds) == 0 {
+		return ""
+	}
+	return cmds[0]
 }
 
 // InferIsWrite infers whether a tool invocation carries write side effects.

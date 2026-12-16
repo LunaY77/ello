@@ -20,12 +20,12 @@ import (
 )
 
 type fakeLoginProcess struct {
-	pr      *io.PipeReader
-	pw      *io.PipeWriter
-	errPR   *io.PipeReader
-	errPW   *io.PipeWriter
-	doneCh  chan struct{}
-	once    sync.Once
+	pr     *io.PipeReader
+	pw     *io.PipeWriter
+	errPR  *io.PipeReader
+	errPW  *io.PipeWriter
+	doneCh chan struct{}
+	once   sync.Once
 }
 
 func newFakeLoginProcess() *fakeLoginProcess {
@@ -38,13 +38,15 @@ func newFakeLoginProcess() *fakeLoginProcess {
 	return p
 }
 
-func (f *fakeLoginProcess) Stdout() io.Reader                                  { return f.pr }
-func (f *fakeLoginProcess) Stderr() io.Reader                                  { return f.errPR }
-func (f *fakeLoginProcess) WriteLine(_ []byte) error                           { return nil }
-func (f *fakeLoginProcess) CloseStdin()                                        {}
-func (f *fakeLoginProcess) StderrText() string                                 { return "" }
-func (f *fakeLoginProcess) Wait() (int, error)                                 { <-f.doneCh; return 1, nil }
+func (f *fakeLoginProcess) Stdout() io.Reader        { return f.pr }
+func (f *fakeLoginProcess) Stderr() io.Reader        { return f.errPR }
+func (f *fakeLoginProcess) WriteLine(_ []byte) error { return nil }
+func (f *fakeLoginProcess) CloseStdin()              {}
+func (f *fakeLoginProcess) StderrText() string       { return "" }
+func (f *fakeLoginProcess) Wait() (int, error)       { <-f.doneCh; return 1, nil }
+
 func (f *fakeLoginProcess) Terminate(_ context.Context, _ time.Duration) error { return f.ForceKill() }
+
 func (f *fakeLoginProcess) ForceKill() error {
 	f.once.Do(func() {
 		_ = f.pw.Close()
@@ -57,7 +59,7 @@ func (f *fakeLoginProcess) ForceKill() error {
 func TestAgyGuardComplianceAndCircuitBreaker(t *testing.T) {
 	// Honest clientInfo succeeds; spoofed Google/Antigravity names are rejected.
 	info, err := harness.BuildAgyClientInfo("ello", "0.2.0")
-	if err != nil || info["name"] != "ello" {
+	if err != nil || info.Name != "ello" {
 		t.Fatalf("BuildAgyClientInfo honest failed: info=%+v err=%v", info, err)
 	}
 	if _, err := harness.BuildAgyClientInfo("antigravity", "1.0"); !errors.Is(err, errno.InvalidRequest) {
@@ -530,7 +532,7 @@ func TestAgyACPPoolLifecycleAndConcurrentRunIsolation(t *testing.T) {
 	sink1 := &recordingSink{
 		onEvent: func(ev session.StreamEvent) {
 			if ev.Event == session.EventTextDelta {
-				if d, _ := ev.Payload["delta"].(string); strings.HasPrefix(d, "WAITING:") {
+				if d := eventDelta(ev); strings.HasPrefix(d, "WAITING:") {
 					select {
 					case run1Waiting <- struct{}{}:
 					default:
@@ -565,7 +567,7 @@ func TestAgyACPPoolLifecycleAndConcurrentRunIsolation(t *testing.T) {
 	sink2 := &recordingSink{
 		onEvent: func(ev session.StreamEvent) {
 			if ev.Event == session.EventTextDelta {
-				if d, _ := ev.Payload["delta"].(string); strings.Contains(d, "RUN2_STARTED") {
+				if d := eventDelta(ev); strings.Contains(d, "RUN2_STARTED") {
 					select {
 					case run2Started <- struct{}{}:
 					default:
@@ -825,14 +827,17 @@ func (h *blockingTestRunHandle) PID() int      { return 0 }
 func (h *blockingTestRunHandle) Steer(context.Context, session.RunInputItem) (bool, error) {
 	return false, nil
 }
+
 func (h *blockingTestRunHandle) Cancel(context.Context) error {
 	h.cancelled.Store(true)
 	return nil
 }
+
 func (h *blockingTestRunHandle) ForceKill(context.Context) error {
 	h.cancelled.Store(true)
 	return nil
 }
+
 func (h *blockingTestRunHandle) Wait(ctx context.Context) (session.RunOutcome, error) {
 	select {
 	case <-h.releaseCh:
@@ -956,5 +961,46 @@ func TestAgyACPPoolEvictsSingleRunTokenClientOnRelease(t *testing.T) {
 	}
 	if proc.IsProcessAlive(pid) {
 		t.Fatalf("expected single-run AGY ACP subprocess PID %d to be terminated on Release", pid)
+	}
+}
+
+func TestAgyProtocolAndUsageStrictJSONNullRejection(t *testing.T) {
+	badInit := []json.RawMessage{
+		json.RawMessage(`null`),
+		json.RawMessage(`[]`),
+		json.RawMessage(`"1"`),
+		json.RawMessage(`{"protocolVersion":null}`),
+		json.RawMessage(`{"protocolVersion":true}`),
+		json.RawMessage(`{"protocolVersion":"1"}`),
+		json.RawMessage(`{"protocolVersion":0}`),
+		json.RawMessage(`{"protocolVersion":1.5}`),
+	}
+	for _, raw := range badInit {
+		if pv, err := harness.ValidateInitializeResult(raw); err == nil {
+			t.Fatalf("expected ValidateInitializeResult error for %s, got pv=%d", string(raw), pv)
+		}
+	}
+	if pv, err := harness.ValidateInitializeResult(json.RawMessage(`{"protocolVersion":1}`)); err != nil || pv != 1 {
+		t.Fatalf("expected valid protocolVersion=1, got pv=%d err=%v", pv, err)
+	}
+	if pv, err := harness.ValidateInitializeResult(json.RawMessage(`{"protocol_version":2}`)); err != nil || pv != 2 {
+		t.Fatalf("expected valid protocol_version=2, got pv=%d err=%v", pv, err)
+	}
+
+	// ParseAgyUsageJSON: boolean num_turns does not trip billing guard; null remaining_fraction is skipped; null groups fails.
+	boolTurnsJSON := []byte(`{"status":"SUCCESS","num_turns":true,"command":{"name":"usage","data":{"groups":[{"name":"Gemini","buckets":[{"id":"b_null","remaining_fraction":null,"window":"5h"},{"id":"b_ok","remaining_fraction":0.75,"window":"5h"}]}]}}}`)
+	buckets, billed, err := harness.ParseAgyUsageJSON(boolTurnsJSON)
+	if err != nil || billed || len(buckets) != 1 || buckets[0].ID != "b_ok" || buckets[0].UsedPercent != 25 {
+		t.Fatalf("unexpected ParseAgyUsageJSON result: buckets=%+v billed=%v err=%v", buckets, billed, err)
+	}
+
+	nullGroupsJSON := []byte(`{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":null}}}`)
+	if _, _, err := harness.ParseAgyUsageJSON(nullGroupsJSON); err == nil {
+		t.Fatalf("expected error when command.data.groups is JSON null")
+	}
+
+	billedTurnsJSON := []byte(`{"status":"SUCCESS","num_turns":1,"command":{"name":"usage","data":{"groups":[]}}}`)
+	if _, billed, err := harness.ParseAgyUsageJSON(billedTurnsJSON); !billed || !errors.Is(err, errno.TosViolation) {
+		t.Fatalf("expected billing guard TosViolation for num_turns=1, got billed=%v err=%v", billed, err)
 	}
 }

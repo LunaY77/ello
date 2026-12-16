@@ -11,7 +11,7 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// AGY compliance constants aligned with legacy agy_guard.py.
+// AGY compliance constants governing client identity, concurrency, and appeal routing.
 const (
 	MinAgyVersion        = "0.1.0"
 	AgyClientName        = "ello"
@@ -35,15 +35,15 @@ var AgyProhibitedSpoofNames = map[string]struct{}{
 // AgyStrippedACPEnvNames lists proxy/override env variables stripped before
 // launching `agy --acp` to enforce honest direct official transport.
 var AgyStrippedACPEnvNames = map[string]struct{}{
-	"AGY_API_BASE_URL":        {},
-	"AGY_ENDPOINT":            {},
-	"AGY_CUSTOM_ENDPOINT":     {},
-	"ANTIGRAVITY_BASE_URL":    {},
-	"ANTIGRAVITY_API_URL":     {},
-	"GOOGLE_CLOUDCODE_URL":    {},
-	"CLOUDCODE_BASE_URL":      {},
-	"HTTP_PROXY_OVERRIDE":     {},
-	"HTTPS_PROXY_OVERRIDE":    {},
+	"AGY_API_BASE_URL":             {},
+	"AGY_ENDPOINT":                 {},
+	"AGY_CUSTOM_ENDPOINT":          {},
+	"ANTIGRAVITY_BASE_URL":         {},
+	"ANTIGRAVITY_API_URL":          {},
+	"GOOGLE_CLOUDCODE_URL":         {},
+	"CLOUDCODE_BASE_URL":           {},
+	"HTTP_PROXY_OVERRIDE":          {},
+	"HTTPS_PROXY_OVERRIDE":         {},
 	"NODE_TLS_REJECT_UNAUTHORIZED": {},
 }
 
@@ -107,24 +107,31 @@ var (
 	agyAppealURLPattern = regexp.MustCompile(`https://[^\s"'<>]+`)
 )
 
+// AgyClientInfo identifies Ello honestly during ACP initialize handshakes.
+type AgyClientInfo struct {
+	Name    string `json:"name"`
+	Title   string `json:"title"`
+	Version string `json:"version"`
+}
+
 // BuildAgyClientInfo builds an honest ACP `clientInfo` payload and rejects any
 // attempt to spoof Google / Antigravity client names.
-func BuildAgyClientInfo(name, version string) (map[string]any, error) {
+func BuildAgyClientInfo(name, version string) (AgyClientInfo, error) {
 	n := strings.TrimSpace(name)
 	if n == "" {
 		n = AgyClientName
 	}
 	if _, forbidden := AgyProhibitedSpoofNames[strings.ToLower(n)]; forbidden {
-		return nil, errno.InvalidRequest.WithMessage(fmt.Sprintf("prohibited spoofed ACP clientInfo name %q", n))
+		return AgyClientInfo{}, errno.InvalidRequest.WithMessage(fmt.Sprintf("prohibited spoofed ACP clientInfo name %q", n))
 	}
 	v := strings.TrimSpace(version)
 	if v == "" {
 		v = AgyClientVersion
 	}
-	return map[string]any{
-		"name":    n,
-		"title":   AgyClientTitle,
-		"version": v,
+	return AgyClientInfo{
+		Name:    n,
+		Title:   AgyClientTitle,
+		Version: v,
 	}, nil
 }
 

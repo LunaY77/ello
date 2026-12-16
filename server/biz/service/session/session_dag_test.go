@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -138,8 +139,8 @@ func newTestFixture(t *testing.T, runner session.RunnerPort, quotaFn func() *ses
 	}
 }
 
-func strPtr(s string) *string                      { return &s }
-func boolPtr(b bool) *bool                         { return &b }
+func strPtr(s string) *string                           { return &s }
+func boolPtr(b bool) *bool                              { return &b }
 func harnessPtr(h session.HarnessID) *session.HarnessID { return &h }
 
 func textSegments(s string) []session.MessageSegment {
@@ -605,5 +606,120 @@ func TestSessionHandoverModesAndCompact(t *testing.T) {
 	}
 	if compacted.CheckpointNodeID == nil || *compacted.CheckpointNodeID == "" || compacted.SummaryPreview == "" {
 		t.Fatalf("unexpected compact response: %+v", compacted)
+	}
+}
+
+func TestSessionUpdateSimpleSQLNullAndExplicitZeroValues(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t, nil, nil)
+
+	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID:                  fx.botA,
+		ProjectID:              &fx.projID,
+		WorktreeID:             &fx.wtID,
+		HarnessID:              harnessPtr(session.HarnessClaude),
+		Title:                  "Initial Title",
+		ModelOverride:          strPtr("claude-opus-4-6"),
+		EffortOverride:         strPtr("high"),
+		FastOverride:           boolPtr(true),
+		PermissionModeOverride: strPtr("accept_edits"),
+		ComputerTargetOverride: strPtr("local"),
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	// First set pinned=true, muted=true, archived=true so clearing to false/NULL is observable.
+	updated, err := fx.svc.PatchSession(ctx, sess.ID, session.PatchRequest{
+		ExpectedRevision: sess.Revision,
+		Pinned:           session.OptionalField[bool]{Set: true, Value: boolPtr(true)},
+		Muted:            session.OptionalField[bool]{Set: true, Value: boolPtr(true)},
+		Archived:         session.OptionalField[bool]{Set: true, Value: boolPtr(true)},
+	})
+	if err != nil {
+		t.Fatalf("PatchSession set flags: %v", err)
+	}
+	if !updated.Pinned || !updated.Muted || updated.ArchivedAt == nil {
+		t.Fatalf("expected pinned/muted/archived set, got %+v", updated)
+	}
+
+	// Clear every nullable column via UpdateSimple col.Null() and write explicit zero values.
+	empty := ""
+	cleared, err := fx.svc.PatchSession(ctx, sess.ID, session.PatchRequest{
+		ExpectedRevision:       updated.Revision,
+		Title:                  session.OptionalField[string]{Set: true, Value: &empty},
+		ProjectID:              session.OptionalField[string]{Set: true, Value: nil},
+		WorktreeID:             session.OptionalField[string]{Set: true, Value: nil},
+		Pinned:                 session.OptionalField[bool]{Set: true, Value: boolPtr(false)},
+		Muted:                  session.OptionalField[bool]{Set: true, Value: boolPtr(false)},
+		Archived:               session.OptionalField[bool]{Set: true, Value: boolPtr(false)},
+		ModelOverride:          session.OptionalField[string]{Set: true, Value: nil},
+		EffortOverride:         session.OptionalField[string]{Set: true, Value: nil},
+		FastOverride:           session.OptionalField[bool]{Set: true, Value: nil},
+		PermissionModeOverride: session.OptionalField[string]{Set: true, Value: nil},
+		ComputerTargetOverride: session.OptionalField[string]{Set: true, Value: nil},
+	})
+	if err != nil {
+		t.Fatalf("PatchSession clear nullable and zero values: %v", err)
+	}
+	if cleared.Title != "" || cleared.Pinned || cleared.Muted || cleared.ArchivedAt != nil ||
+		cleared.ProjectID != nil || cleared.WorktreeID != nil ||
+		cleared.Overrides.Model != nil || cleared.Overrides.Effort != nil || cleared.Overrides.Fast != nil ||
+		cleared.Overrides.PermissionMode != nil || cleared.Overrides.ComputerTarget != nil {
+		t.Fatalf("expected cleared fields in response, got %+v", cleared)
+	}
+
+	// Verify real SQL NULL storage and explicit zero values directly in SQLite.
+	var row struct {
+		ProjectNull    int
+		WorktreeNull   int
+		ModelNull      int
+		EffortNull     int
+		FastNull       int
+		PermNull       int
+		ComputerNull   int
+		ArchivedAtNull int
+		Pinned         int
+		Muted          int
+		Title          string
+	}
+	sqlQuery := `SELECT
+		project_id IS NULL AS project_null,
+		worktree_id IS NULL AS worktree_null,
+		model_override IS NULL AS model_null,
+		effort_override IS NULL AS effort_null,
+		fast_override IS NULL AS fast_null,
+		permission_mode_override IS NULL AS perm_null,
+		computer_target_override IS NULL AS computer_null,
+		archived_at IS NULL AS archived_at_null,
+		pinned,
+		muted,
+		title
+		FROM sessions WHERE id = ?`
+	if err := fx.db.ReaderDB.WithContext(ctx).Raw(sqlQuery, sess.ID).Scan(&row).Error; err != nil {
+		t.Fatalf("raw SQLite verify: %v", err)
+	}
+	if row.ProjectNull != 1 || row.WorktreeNull != 1 ||
+		row.ModelNull != 1 || row.EffortNull != 1 || row.FastNull != 1 ||
+		row.PermNull != 1 || row.ComputerNull != 1 || row.ArchivedAtNull != 1 {
+		t.Fatalf("expected real SQL NULL for all cleared nullable columns, got %+v", row)
+	}
+	if row.Pinned != 0 || row.Muted != 0 || row.Title != "" {
+		t.Fatalf("expected explicit zero values written to SQLite, got %+v", row)
+	}
+
+	// Verify wire JSON uses [] (never null) for empty structured slices.
+	rawQueue, err := json.Marshal(session.FormatQueueItemResponse(&model.RunQueueItem{
+		ID:           "rq_wire_1",
+		SessionID:    sess.ID,
+		Status:       string(session.QueueStatusQueued),
+		DeliveryMode: string(session.DeliveryQueue),
+		PayloadJSON:  `{"text":"hi"}`,
+	}))
+	if err != nil {
+		t.Fatalf("marshal queue response: %v", err)
+	}
+	if !strings.Contains(string(rawQueue), `"parts":[]`) || !strings.Contains(string(rawQueue), `"segments":[]`) {
+		t.Fatalf("expected empty JSON arrays [] in wire JSON, got %s", string(rawQueue))
 	}
 }

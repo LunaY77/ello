@@ -1,10 +1,12 @@
 package harness
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"sync/atomic"
 
@@ -13,9 +15,9 @@ import (
 
 // JSONRPCError represents a JSON-RPC 2.0 error object returned by a peer.
 type JSONRPCError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-	Data    any    `json:"data,omitempty"`
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
 }
 
 // Error implements the error interface.
@@ -27,14 +29,55 @@ func (e *JSONRPCError) Error() string {
 }
 
 // RPCRequestHandler handles inbound JSON-RPC 2.0 requests initiated by the peer.
-type RPCRequestHandler func(ctx context.Context, method string, params map[string]any) (any, *JSONRPCError)
+// params is guaranteed to be a valid JSON object (`{...}`).
+type RPCRequestHandler func(ctx context.Context, method string, params json.RawMessage) (any, *JSONRPCError)
 
 // RPCNotificationHandler handles inbound JSON-RPC 2.0 notifications (no id).
-type RPCNotificationHandler func(method string, params map[string]any)
+// params is guaranteed to be a valid JSON object (`{...}`).
+type RPCNotificationHandler func(method string, params json.RawMessage)
 
 type rpcOutcome struct {
-	result any
+	result json.RawMessage
 	err    error
+}
+
+type jsonRPCRequestFrame struct {
+	JSONRPC string `json:"jsonrpc"`
+	ID      int64  `json:"id"`
+	Method  string `json:"method"`
+	Params  any    `json:"params,omitempty"`
+}
+
+type jsonRPCNotifyFrame struct {
+	JSONRPC string `json:"jsonrpc"`
+	Method  string `json:"method"`
+	Params  any    `json:"params,omitempty"`
+}
+
+type jsonRPCResultResponseFrame struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result"`
+}
+
+type jsonRPCErrorResponseFrame struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Error   *JSONRPCError   `json:"error"`
+}
+
+type jsonRPCInboundFrame struct {
+	ID     json.RawMessage `json:"id"`
+	Method json.RawMessage `json:"method"`
+	Params json.RawMessage `json:"params"`
+	Result json.RawMessage `json:"result"`
+	Error  json.RawMessage `json:"error"`
+}
+
+type jsonRPCErrorPayload struct {
+	Code    json.RawMessage `json:"code"`
+	Message json.RawMessage `json:"message"`
+	Data    json.RawMessage `json:"data"`
 }
 
 // JSONRPCClient implements concurrency-safe bidirectional JSON-RPC 2.0 framing
@@ -76,7 +119,7 @@ func NewJSONRPCClient(
 
 // Call sends a JSON-RPC 2.0 request and awaits the correlated peer response,
 // unblocking cleanly if ctx is cancelled or the peer disconnects.
-func (c *JSONRPCClient) Call(ctx context.Context, method string, params any) (any, error) {
+func (c *JSONRPCClient) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	id := c.nextID.Add(1)
 	ch := make(chan rpcOutcome, 1)
 
@@ -89,13 +132,11 @@ func (c *JSONRPCClient) Call(ctx context.Context, method string, params any) (an
 	c.pending[id] = ch
 	c.mu.Unlock()
 
-	frame := map[string]any{
-		"jsonrpc": "2.0",
-		"id":      id,
-		"method":  method,
-	}
-	if params != nil {
-		frame["params"] = params
+	frame := jsonRPCRequestFrame{
+		JSONRPC: "2.0",
+		ID:      id,
+		Method:  method,
+		Params:  params,
 	}
 	raw, err := MarshalCanonicalJSON(frame)
 	if err != nil {
@@ -126,12 +167,10 @@ func (c *JSONRPCClient) Notify(method string, params any) error {
 	}
 	c.mu.Unlock()
 
-	frame := map[string]any{
-		"jsonrpc": "2.0",
-		"method":  method,
-	}
-	if params != nil {
-		frame["params"] = params
+	frame := jsonRPCNotifyFrame{
+		JSONRPC: "2.0",
+		Method:  method,
+		Params:  params,
 	}
 	raw, err := MarshalCanonicalJSON(frame)
 	if err != nil {
@@ -165,37 +204,37 @@ func (c *JSONRPCClient) readLoop(ctx context.Context) {
 }
 
 func (c *JSONRPCClient) dispatchLine(ctx context.Context, line []byte) {
-	frame, ok := decodeJSONObject(line)
-	if !ok {
+	trimmed := bytes.TrimSpace(line)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return
 	}
-	method, hasMethod := frame["method"].(string)
-	rawID, hasIDKey := frame["id"]
-	hasID := hasIDKey && rawID != nil
+	var frame jsonRPCInboundFrame
+	if err := json.Unmarshal(trimmed, &frame); err != nil {
+		return
+	}
+	method, hasMethod := extractStrictJSONString(frame.Method)
+	hasID := hasNonNullJSON(frame.ID)
 
 	if hasMethod && !hasID {
 		if c.onNotify != nil {
-			params, _ := frame["params"].(map[string]any)
-			c.onNotify(method, params)
+			c.onNotify(method, normalizeJSONObjectRaw(frame.Params))
 		}
 		return
 	}
 	if hasMethod && hasID {
+		rawID := cloneRawJSON(frame.ID)
+		params := normalizeJSONObjectRaw(frame.Params)
 		gopool.CtxGo(ctx, func() {
-			c.handleServerRequest(ctx, rawID, method, frame["params"])
+			c.handleServerRequest(ctx, rawID, method, params)
 		})
 		return
 	}
 	if hasID {
-		c.resolveResponse(rawID, frame)
+		c.resolveResponse(frame)
 	}
 }
 
-func (c *JSONRPCClient) handleServerRequest(ctx context.Context, rawID any, method string, rawParams any) {
-	params, _ := rawParams.(map[string]any)
-	if params == nil {
-		params = map[string]any{}
-	}
+func (c *JSONRPCClient) handleServerRequest(ctx context.Context, rawID json.RawMessage, method string, params json.RawMessage) {
 	if c.onRequest == nil {
 		c.sendErrorResponse(rawID, &JSONRPCError{Code: -32601, Message: "method not supported"})
 		return
@@ -205,29 +244,29 @@ func (c *JSONRPCClient) handleServerRequest(ctx context.Context, rawID any, meth
 		c.sendErrorResponse(rawID, rpcErr)
 		return
 	}
-	resp := map[string]any{
-		"jsonrpc": "2.0",
-		"id":      rawID,
-		"result":  result,
+	resp := jsonRPCResultResponseFrame{
+		JSONRPC: "2.0",
+		ID:      rawID,
+		Result:  result,
 	}
 	if raw, err := MarshalCanonicalJSON(resp); err == nil {
 		_ = c.mp.writeLine(raw)
 	}
 }
 
-func (c *JSONRPCClient) sendErrorResponse(rawID any, rpcErr *JSONRPCError) {
-	resp := map[string]any{
-		"jsonrpc": "2.0",
-		"id":      rawID,
-		"error":   rpcErr,
+func (c *JSONRPCClient) sendErrorResponse(rawID json.RawMessage, rpcErr *JSONRPCError) {
+	resp := jsonRPCErrorResponseFrame{
+		JSONRPC: "2.0",
+		ID:      rawID,
+		Error:   rpcErr,
 	}
 	if raw, err := MarshalCanonicalJSON(resp); err == nil {
 		_ = c.mp.writeLine(raw)
 	}
 }
 
-func (c *JSONRPCClient) resolveResponse(rawID any, frame map[string]any) {
-	id, ok := parseRPCID(rawID)
+func (c *JSONRPCClient) resolveResponse(frame jsonRPCInboundFrame) {
+	id, ok := parseRPCID(frame.ID)
 	if !ok {
 		return
 	}
@@ -240,11 +279,11 @@ func (c *JSONRPCClient) resolveResponse(rawID any, frame map[string]any) {
 	if !exists {
 		return
 	}
-	if rawErr, hasErr := frame["error"]; hasErr && rawErr != nil {
-		ch <- rpcOutcome{err: decodeJSONRPCError(rawErr)}
+	if hasNonNullJSON(frame.Error) {
+		ch <- rpcOutcome{err: decodeJSONRPCError(frame.Error)}
 		return
 	}
-	ch <- rpcOutcome{result: frame["result"]}
+	ch <- rpcOutcome{result: cloneRawJSON(frame.Result)}
 }
 
 func (c *JSONRPCClient) removePending(id int64) {
@@ -277,31 +316,47 @@ func (c *JSONRPCClient) disconnectErrLocked() error {
 	return errors.New("jsonrpc peer disconnected")
 }
 
-func parseRPCID(raw any) (int64, bool) {
-	switch v := raw.(type) {
-	case float64:
-		return int64(v), true
-	case int64:
-		return v, true
-	case int:
-		return int64(v), true
-	case json.Number:
-		i, err := v.Int64()
-		return i, err == nil
-	default:
-		return 0, false
-	}
+func hasNonNullJSON(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
 }
 
-func decodeJSONRPCError(raw any) *JSONRPCError {
-	m, ok := raw.(map[string]any)
-	if !ok {
-		return &JSONRPCError{Code: -32000, Message: fmt.Sprintf("%v", raw)}
+func cloneRawJSON(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil
 	}
-	code := int(firstPositiveInt64(m, "code"))
-	if f, ok := m["code"].(float64); ok {
+	cp := make([]byte, len(trimmed))
+	copy(cp, trimmed)
+	return json.RawMessage(cp)
+}
+
+func parseRPCID(raw json.RawMessage) (int64, bool) {
+	f, ok := parseStrictJSONNumber(raw)
+	if !ok || math.Trunc(f) != f {
+		return 0, false
+	}
+	return int64(f), true
+}
+
+func decodeJSONRPCError(raw json.RawMessage) *JSONRPCError {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return &JSONRPCError{Code: -32000, Message: string(trimmed)}
+	}
+	var payload jsonRPCErrorPayload
+	if err := json.Unmarshal(trimmed, &payload); err != nil {
+		return &JSONRPCError{Code: -32000, Message: string(trimmed)}
+	}
+	code := 0
+	if f, ok := parseStrictJSONNumber(payload.Code); ok {
 		code = int(f)
 	}
-	msg := firstNonEmpty(asString(m["message"]), "jsonrpc error")
-	return &JSONRPCError{Code: code, Message: msg, Data: m["data"]}
+	msg, _ := extractStrictJSONString(payload.Message)
+	msg = firstNonEmpty(msg, "jsonrpc error")
+	return &JSONRPCError{
+		Code:    code,
+		Message: msg,
+		Data:    cloneRawJSON(payload.Data),
+	}
 }

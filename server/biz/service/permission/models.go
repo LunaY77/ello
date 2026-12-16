@@ -6,6 +6,8 @@ package permission
 import (
 	"bytes"
 	"encoding/json"
+	"sort"
+	"strings"
 
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -266,17 +268,101 @@ func ToolInputFromAny(raw any) ToolInput {
 	return ToolInputFromJSON(encoded)
 }
 
-// StringField extracts a JSON string field by key from input.Fields.
-// Non-string JSON tokens (including JSON null, which encoding/json otherwise
-// silently decodes into "") return ("", false).
+// StringField extracts a JSON string field by key from input.Fields (matching
+// case-insensitively with exact-case precedence). Non-string JSON tokens
+// (including JSON null, which encoding/json otherwise silently decodes into "")
+// return ("", false).
 func (t ToolInput) StringField(key string) (string, bool) {
+	vals := t.StringFieldsFold(key)
+	if len(vals) == 0 {
+		return "", false
+	}
+	return vals[0], true
+}
+
+// StringFieldsFold extracts all JSON string values from input.Fields whose key
+// matches key case-insensitively (exact match first, then sorted key order).
+// Non-string JSON tokens (including JSON null) are skipped rather than decoded
+// into empty strings so case-variant shadowing cannot hide dangerous inputs.
+func (t ToolInput) StringFieldsFold(key string) []string {
 	if len(t.Fields) == 0 {
-		return "", false
+		return nil
 	}
-	raw, ok := t.Fields[key]
-	if !ok {
-		return "", false
+	keys := matchingFoldKeys(t.Fields, key)
+	if len(keys) == 0 {
+		return nil
 	}
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if s, ok := decodeStrictJSONString(t.Fields[k]); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// StringSliceField extracts all JSON string elements from every JSON array field
+// matching key case-insensitively. Non-array values (including JSON null) and
+// non-string array elements (including JSON null) are skipped.
+func (t ToolInput) StringSliceField(key string) []string {
+	return t.StringSliceFieldsFold(key)
+}
+
+// StringSliceFieldsFold extracts all JSON string elements from every JSON array
+// field in input.Fields whose key matches key case-insensitively (exact match
+// first, then sorted key order).
+func (t ToolInput) StringSliceFieldsFold(key string) []string {
+	if len(t.Fields) == 0 {
+		return nil
+	}
+	keys := matchingFoldKeys(t.Fields, key)
+	if len(keys) == 0 {
+		return nil
+	}
+	var out []string
+	for _, k := range keys {
+		trimmed := bytes.TrimSpace(t.Fields[k])
+		if len(trimmed) == 0 || trimmed[0] != '[' {
+			continue
+		}
+		var items []json.RawMessage
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			continue
+		}
+		for _, item := range items {
+			if s, ok := decodeStrictJSONString(item); ok {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+func matchingFoldKeys(fields map[string]json.RawMessage, key string) []string {
+	var matched []string
+	hasExact := false
+	for k := range fields {
+		if k == key {
+			hasExact = true
+			continue
+		}
+		if strings.EqualFold(k, key) {
+			matched = append(matched, k)
+		}
+	}
+	if len(matched) > 1 {
+		sort.Strings(matched)
+	}
+	if hasExact {
+		out := make([]string, 0, len(matched)+1)
+		out = append(out, key)
+		out = append(out, matched...)
+		return out
+	}
+	return matched
+}
+
+func decodeStrictJSONString(raw json.RawMessage) (string, bool) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '"' {
 		return "", false
@@ -286,37 +372,4 @@ func (t ToolInput) StringField(key string) (string, bool) {
 		return "", false
 	}
 	return s, true
-}
-
-// StringSliceField extracts all JSON string elements from a JSON array field by key.
-// Non-array values (including JSON null) return nil, and non-string array
-// elements (including JSON null) are skipped rather than decoded as "".
-func (t ToolInput) StringSliceField(key string) []string {
-	if len(t.Fields) == 0 {
-		return nil
-	}
-	raw, ok := t.Fields[key]
-	if !ok {
-		return nil
-	}
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || trimmed[0] != '[' {
-		return nil
-	}
-	var items []json.RawMessage
-	if err := json.Unmarshal(trimmed, &items); err != nil {
-		return nil
-	}
-	out := make([]string, 0, len(items))
-	for _, item := range items {
-		itemTrimmed := bytes.TrimSpace(item)
-		if len(itemTrimmed) == 0 || itemTrimmed[0] != '"' {
-			continue
-		}
-		var s string
-		if err := json.Unmarshal(itemTrimmed, &s); err == nil {
-			out = append(out, s)
-		}
-	}
-	return out
 }

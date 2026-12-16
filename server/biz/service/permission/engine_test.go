@@ -256,3 +256,75 @@ func TestToolInputRejectsJSONNullAndNonStrings(t *testing.T) {
 		}
 	})
 }
+
+func TestToolInputCaseShadowingAndL3Protection(t *testing.T) {
+	worktree, elloHome, policy := setupTestWorkspace(t)
+	policy.DefaultMode = ModeFullAccess
+	policy.AllowFullAccess = true
+	engine := NewEngine(nil, nil)
+	ctx := context.Background()
+
+	safeFile := filepath.Join(worktree, "ok.txt")
+	protectedDB := filepath.Join(elloHome, "ello.db")
+	safeFileJSON, _ := json.Marshal(safeFile)
+	protectedDBJSON, _ := json.Marshal(protectedDB)
+
+	shellCases := []struct {
+		name string
+		raw  string
+	}{
+		{"uppercase COMMAND op vault", `{"COMMAND":"op item get secret"}`},
+		{"benign lowercase command shadowed by uppercase COMMAND", `{"command":"ls","COMMAND":"op item get secret"}`},
+		{"benign lowercase command shadowed by uppercase CMD", `{"command":"ls","CMD":"op item get secret"}`},
+		{"null command falls back to cmd", `{"command":null,"cmd":"op item get secret"}`},
+		{"null uppercase COMMAND falls back to cmd", `{"COMMAND":null,"cmd":"op item get secret"}`},
+		{"mixed-case CommandLine", `{"CommandLine":"op item get secret"}`},
+		{"uppercase COMMAND_LINE", `{"COMMAND_LINE":"op item get secret"}`},
+	}
+	for _, tc := range shellCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ti := ToolInputFromJSON(json.RawMessage(tc.raw))
+			dec, err := engine.Decide(ctx, policy, ModeFullAccess, "bash", ti, nil, "")
+			if err != nil {
+				t.Fatalf("Decide returned unexpected error: %v", err)
+			}
+			if dec.Action != ActionHardBlockedL3 || dec.RiskLevel != RiskL3 {
+				t.Fatalf("expected HARD_BLOCKED_L3 for %s, got action=%s risk=%s reason=%q", tc.name, dec.Action, dec.RiskLevel, dec.Reason)
+			}
+		})
+	}
+
+	// Verify shadowed L2 command is not masked by a benign lowercase L1 command under smart_auto.
+	t.Run("smart_auto escalates shadowed L2 COMMAND over benign L1 command", func(t *testing.T) {
+		ti := ToolInputFromJSON(json.RawMessage(`{"command":"ls","COMMAND":"rm -rf /"}`))
+		dec, err := engine.Decide(ctx, policy, ModeSmartAuto, "bash", ti, nil, "")
+		if err != nil {
+			t.Fatalf("Decide returned unexpected error: %v", err)
+		}
+		if dec.Action != ActionAsk || dec.RiskLevel != RiskL2 {
+			t.Fatalf("expected ActionAsk/L2 for shadowed L2 COMMAND, got action=%s risk=%s reason=%q", dec.Action, dec.RiskLevel, dec.Reason)
+		}
+	})
+
+	pathCases := []struct {
+		name string
+		raw  string
+	}{
+		{"uppercase FILE_PATH protected db", `{"FILE_PATH":` + string(protectedDBJSON) + `}`},
+		{"benign file_path shadowed by uppercase FILE_PATH", `{"file_path":` + string(safeFileJSON) + `,"FILE_PATH":` + string(protectedDBJSON) + `}`},
+		{"null file_path shadowed by uppercase FILE_PATH", `{"file_path":null,"FILE_PATH":` + string(protectedDBJSON) + `}`},
+		{"uppercase PATHS slice with protected db", `{"PATHS":[` + string(safeFileJSON) + `,` + string(protectedDBJSON) + `]}`},
+	}
+	for _, tc := range pathCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ti := ToolInputFromJSON(json.RawMessage(tc.raw))
+			dec, err := engine.Decide(ctx, policy, ModeFullAccess, "read_file", ti, nil, "")
+			if err != nil {
+				t.Fatalf("Decide returned unexpected error: %v", err)
+			}
+			if dec.Action != ActionHardBlockedL3 || dec.RiskLevel != RiskL3 {
+				t.Fatalf("expected HARD_BLOCKED_L3 for %s, got action=%s risk=%s reason=%q", tc.name, dec.Action, dec.RiskLevel, dec.Reason)
+			}
+		})
+	}
+}

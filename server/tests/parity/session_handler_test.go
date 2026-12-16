@@ -82,14 +82,17 @@ func (f *controllableRunHandle) Steer(_ context.Context, item sessionsvc.RunInpu
 	f.steerCh <- item
 	return true, nil
 }
+
 func (f *controllableRunHandle) Cancel(context.Context) error {
 	f.once.Do(func() { close(f.cancelCh) })
 	return nil
 }
+
 func (f *controllableRunHandle) ForceKill(context.Context) error {
 	f.once.Do(func() { close(f.cancelCh) })
 	return nil
 }
+
 func (f *controllableRunHandle) Wait(ctx context.Context) (sessionsvc.RunOutcome, error) {
 	select {
 	case out := <-f.releaseCh:
@@ -287,7 +290,7 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 	// HTTP-143 POST /v1/sessions/{sid}/resume starts a fresh resumed run with fallback_model.
 	runner.setAutoComplete(true)
 	rec = performSess(h, http.MethodPost, "/v1/sessions/"+created.ID+"/resume", map[string]any{
-		"fallback_model":        "claude-opus-4-6",
+		"fallback_model":         "claude-opus-4-6",
 		"allow_in_place_handoff": true,
 	})
 	if rec.Code != http.StatusAccepted {
@@ -375,7 +378,7 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 
 	// HTTP-134 Handover
 	if rec = performSess(h, http.MethodPost, "/v1/sessions/"+created.ID+"/handover", map[string]any{
-		"target_bot_id": bot2,
+		"target_bot_id":  bot2,
 		"auto_start_run": false,
 	}); rec.Code != http.StatusOK {
 		t.Fatalf("POST handover = %d %s", rec.Code, rec.Body.String())

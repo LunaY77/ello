@@ -96,32 +96,38 @@ func ntohsPort(raw uint32) int {
 	return int(((raw & 0xFF) << 8) | ((raw >> 8) & 0xFF))
 }
 
-func scanWinTCP4Listeners(pidToTerm map[int]*string, names map[int]string) []RawListeningSocket {
-	buf, ok := callGetExtendedTCPTable(winAFInet)
+func scanWinTCPListeners[T any](
+	family uint32,
+	pidToTerm map[int]*string,
+	names map[int]string,
+	extract func(row *T) (state, owningPID, localPort uint32, addr netip.Addr),
+) []RawListeningSocket {
+	buf, ok := callGetExtendedTCPTable(family)
 	if !ok || len(buf) < 4 {
 		return nil
 	}
 	count := int(binary.LittleEndian.Uint32(buf[:4]))
-	rowSize := int(unsafe.Sizeof(mibTCPRowOwnerPID{}))
+	var zero T
+	rowSize := int(unsafe.Sizeof(zero))
 	if count <= 0 || 4+count*rowSize > len(buf) {
 		return nil
 	}
 	var out []RawListeningSocket
 	for i := 0; i < count; i++ {
 		offset := 4 + i*rowSize
-		row := (*mibTCPRowOwnerPID)(unsafe.Pointer(&buf[offset]))
-		pid := int(row.OwningPID)
-		if row.State != winMIBTCPStateListen {
+		row := (*T)(unsafe.Pointer(&buf[offset]))
+		state, owningPID, localPort, addr := extract(row)
+		if state != winMIBTCPStateListen {
 			continue
 		}
+		pid := int(owningPID)
 		if _, owned := pidToTerm[pid]; !owned {
 			continue
 		}
-		port := ntohsPort(row.LocalPort)
+		port := ntohsPort(localPort)
 		if port < 1 || port > 65535 {
 			continue
 		}
-		addr := netip.AddrFrom4(row.LocalAddr)
 		out = append(out, RawListeningSocket{
 			PID:         pid,
 			ProcessName: names[pid],
@@ -132,38 +138,14 @@ func scanWinTCP4Listeners(pidToTerm map[int]*string, names map[int]string) []Raw
 	return out
 }
 
+func scanWinTCP4Listeners(pidToTerm map[int]*string, names map[int]string) []RawListeningSocket {
+	return scanWinTCPListeners(winAFInet, pidToTerm, names, func(row *mibTCPRowOwnerPID) (uint32, uint32, uint32, netip.Addr) {
+		return row.State, row.OwningPID, row.LocalPort, netip.AddrFrom4(row.LocalAddr)
+	})
+}
+
 func scanWinTCP6Listeners(pidToTerm map[int]*string, names map[int]string) []RawListeningSocket {
-	buf, ok := callGetExtendedTCPTable(winAFInet6)
-	if !ok || len(buf) < 4 {
-		return nil
-	}
-	count := int(binary.LittleEndian.Uint32(buf[:4]))
-	rowSize := int(unsafe.Sizeof(mibTCP6RowOwnerPID{}))
-	if count <= 0 || 4+count*rowSize > len(buf) {
-		return nil
-	}
-	var out []RawListeningSocket
-	for i := 0; i < count; i++ {
-		offset := 4 + i*rowSize
-		row := (*mibTCP6RowOwnerPID)(unsafe.Pointer(&buf[offset]))
-		pid := int(row.OwningPID)
-		if row.State != winMIBTCPStateListen {
-			continue
-		}
-		if _, owned := pidToTerm[pid]; !owned {
-			continue
-		}
-		port := ntohsPort(row.LocalPort)
-		if port < 1 || port > 65535 {
-			continue
-		}
-		addr := netip.AddrFrom16(row.LocalAddr)
-		out = append(out, RawListeningSocket{
-			PID:         pid,
-			ProcessName: names[pid],
-			Host:        addr.String(),
-			Port:        port,
-		})
-	}
-	return out
+	return scanWinTCPListeners(winAFInet6, pidToTerm, names, func(row *mibTCP6RowOwnerPID) (uint32, uint32, uint32, netip.Addr) {
+		return row.State, row.OwningPID, row.LocalPort, netip.AddrFrom16(row.LocalAddr)
+	})
 }

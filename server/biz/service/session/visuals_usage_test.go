@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -229,5 +230,91 @@ func TestUsageAggregationAndQuotaLimits(t *testing.T) {
 	}
 	if !foundAgyBucket {
 		t.Fatalf("expected AGY quota bucket in limits, got %+v", report.Limits)
+	}
+}
+
+func TestUsageReportOverflowSaturationAndNullFallback(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t, nil, nil)
+
+	sessNull, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessClaude), Title: "Usage Null Fallback",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession sessNull: %v", err)
+	}
+	sessHuge, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botB, HarnessID: harnessPtr(session.HarnessCodex), Title: "Usage Huge Int",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession sessHuge: %v", err)
+	}
+	sessExp, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botB, HarnessID: harnessPtr(session.HarnessAgy), Title: "Usage 1e20",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession sessExp: %v", err)
+	}
+
+	nowISO := dal.FormatISO(time.Now().UTC())
+	uNull := `{"input_tokens":null,"prompt_tokens":120,"output_tokens":null,"completion_tokens":45,"cache_read_tokens":-5,"cache_write_tokens":10}`
+	uHuge := `{"input_tokens":9223372036854775808,"output_tokens":0}`
+	uExp := `{"input_tokens":0,"output_tokens":1e20}`
+
+	if err := fx.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		for _, r := range []*model.Run{
+			{
+				ID: "run_u_null", SessionID: sessNull.ID, BotID: fx.botA,
+				HarnessID: string(session.HarnessClaude), Status: string(session.RunStatusCompleted),
+				TriggerKind: "user", Priority: session.PriorityInteractive,
+				UsageJSON: &uNull, StartedAt: &nowISO, EndedAt: &nowISO, CreatedAt: nowISO,
+			},
+			{
+				ID: "run_u_huge", SessionID: sessHuge.ID, BotID: fx.botB,
+				HarnessID: string(session.HarnessCodex), Status: string(session.RunStatusCompleted),
+				TriggerKind: "user", Priority: session.PriorityInteractive,
+				UsageJSON: &uHuge, StartedAt: &nowISO, EndedAt: &nowISO, CreatedAt: nowISO,
+			},
+			{
+				ID: "run_u_exp", SessionID: sessExp.ID, BotID: fx.botB,
+				HarnessID: string(session.HarnessAgy), Status: string(session.RunStatusCompleted),
+				TriggerKind: "user", Priority: session.PriorityInteractive,
+				UsageJSON: &uExp, StartedAt: &nowISO, EndedAt: &nowISO, CreatedAt: nowISO,
+			},
+		} {
+			if err := tx.Run.WithContext(ctx).Create(r); err != nil {
+				return nil, err
+			}
+		}
+		return nil, nil
+	}); err != nil {
+		t.Fatalf("seed edge usage runs: %v", err)
+	}
+
+	// 1. JSON null input_tokens/output_tokens fall back to prompt_tokens/completion_tokens, negative clamps to 0.
+	repNull, err := fx.svc.GetUsage(ctx, session.UsageQuery{Window: session.UsageWindow7d, BotID: fx.botA})
+	if err != nil {
+		t.Fatalf("GetUsage null fallback: %v", err)
+	}
+	if repNull.InputTokens != 120 || repNull.OutputTokens != 45 || repNull.CacheReadTokens != 0 || repNull.CacheWriteTokens != 10 || repNull.TotalTokens != 175 {
+		t.Fatalf("unexpected null-fallback usage report: %+v", repNull)
+	}
+
+	// 2. 9223372036854775808 saturates to math.MaxInt64 (never negative).
+	repHuge, err := fx.svc.GetUsage(ctx, session.UsageQuery{Window: session.UsageWindow7d, Harness: session.HarnessCodex})
+	if err != nil {
+		t.Fatalf("GetUsage huge int: %v", err)
+	}
+	if repHuge.InputTokens != math.MaxInt64 || repHuge.TotalTokens != math.MaxInt64 {
+		t.Fatalf("expected 9223372036854775808 saturated to MaxInt64, got input=%d total=%d", repHuge.InputTokens, repHuge.TotalTokens)
+	}
+
+	// 3. 1e20 saturates to math.MaxInt64 (never negative).
+	repExp, err := fx.svc.GetUsage(ctx, session.UsageQuery{Window: session.UsageWindow7d, Harness: session.HarnessAgy})
+	if err != nil {
+		t.Fatalf("GetUsage 1e20: %v", err)
+	}
+	if repExp.OutputTokens != math.MaxInt64 || repExp.TotalTokens != math.MaxInt64 {
+		t.Fatalf("expected 1e20 saturated to MaxInt64, got output=%d total=%d", repExp.OutputTokens, repExp.TotalTokens)
 	}
 }
