@@ -1,20 +1,40 @@
-FROM python:3.12-slim-bookworm AS build
-WORKDIR /src
-RUN pip install --no-cache-dir uv==0.11.16
-ENV UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON_DOWNLOADS=never
-COPY python/ ./
-RUN uv sync --locked --no-dev --no-editable --python /usr/local/bin/python
+# syntax=docker/dockerfile:1
 
-FROM python:3.12-slim-bookworm
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bash curl git tzdata \
+FROM golang:1.25-bookworm AS build
+ARG ELLO_VERSION=0.1.0
+WORKDIR /src
+
+# 先复制模块声明以最大化 Go 依赖层缓存
+COPY go.work ./
+COPY server/go.mod server/go.sum ./server/
+COPY cli/go.mod cli/go.sum ./cli/
+RUN cd /src/server && go mod download \
+    && cd /src/cli && go mod download
+
+COPY idl/ ./idl/
+COPY server/ ./server/
+COPY cli/ ./cli/
+
+# 编译静态 Go 二进制（CGO_ENABLED=0，-trimpath，禁用 UPX）
+RUN cd /src/server \
+    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.Version=${ELLO_VERSION}" -o /out/ello-server ./cmd/ello-server \
+    && cd /src/cli \
+    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.Version=${ELLO_VERSION}" -o /out/ello ./cmd/ello
+
+FROM debian:bookworm-slim
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        bash ca-certificates curl git ripgrep tzdata \
     && rm -rf /var/lib/apt/lists/* \
-    && groupadd --gid 10001 ello && useradd --uid 10001 --gid ello --create-home ello \
+    && groupadd --gid 10001 ello \
+    && useradd --uid 10001 --gid ello --create-home ello \
     && install -d -m 0700 -o ello -g ello /data
-# rg 由锁定的 ripgrep-bin 随虚拟环境安装，不重复装系统包。
-COPY --from=build /opt/venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH" ELLO_HOME=/data PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+
+COPY --from=build /out/ello-server /usr/local/bin/ello-server
+COPY --from=build /out/ello /usr/local/bin/ello
+
+ENV ELLO_HOME=/data ELLO_DATA_DIR=/data
 USER ello:ello
 WORKDIR /data
 VOLUME ["/data"]
-EXPOSE 8765
-ENTRYPOINT ["ello", "serve"]
+EXPOSE 18421
+ENTRYPOINT ["ello-server", "serve"]

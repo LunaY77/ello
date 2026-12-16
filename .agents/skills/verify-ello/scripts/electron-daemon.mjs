@@ -79,6 +79,7 @@ async function main() {
   delete launchEnv.ELECTRON_RUN_AS_NODE;
   delete launchEnv.ELLO_DESKTOP_APP_URL;
   launchEnv.ELLO_HOME = config.elloHome;
+  launchEnv.ELLO_DATA_DIR = config.elloHome;
   launchEnv.ELLO_DESKTOP_DIST_HTML = distHtmlPath;
   launchEnv.ELLO_DESKTOP_DISABLE_SINGLE_INSTANCE = '1';
   launchEnv.ELLO_DESKTOP_DISABLE_TRAY = '1';
