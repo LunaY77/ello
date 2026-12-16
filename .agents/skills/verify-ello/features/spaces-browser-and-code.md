@@ -15,4 +15,4 @@
 - **Silent `mock-zsh` without bound Git project**: Register `ctx.state.sampleRepoDir` first; otherwise `TerminalTab` falls back to `mock-zsh.ts` and `CodeBrowserPanel` renders `[data-testid="code-browser-unbound"]`.
 - **Native `WebContentsView` screenshots**: `page.screenshot()` captures only the React frame; pair it with `ctx.saveBrowserTabScreenshot(browserTabId, slug)` (`window.elloDesktop.captureBrowserScreenshot(tabId)`) to prove embedded page rendering.
 - **Closed Shadow DOM element annotation**: `inspect-script.ts` mounts inside `div[data-ello-inspect-host="1"]` with `mode: "closed"`. After clicking target element coordinates, rely on auto-focused `textarea` + `page.keyboard.type(...)` + `Enter`.
-- **Clean up spawned dev servers**: Always stop background `python3 -m http.server` processes via `Ctrl+C` or `control-ello.mjs cleanup`.
+- **Clean up spawned dev servers**: Always stop background local HTTP dev server processes via `Ctrl+C` or `control-ello.mjs cleanup`.
