@@ -7,32 +7,44 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 
+	connmodel "github.com/LunaY77/ello/server/biz/model/public/connector"
 	"github.com/LunaY77/ello/server/biz/pack"
 	svc "github.com/LunaY77/ello/server/biz/service/connector"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// ListWhitelist handles GET /v1/connectors/:cid/whitelist.
-func (h *Handler) ListWhitelist(ctx context.Context, c *app.RequestContext) {
+// ListConnectorWhitelist handles GET /v1/connectors/:cid/whitelist.
+func (h *Handler) ListConnectorWhitelist(ctx context.Context, c *app.RequestContext) {
 	if h.manager == nil {
 		h.writeError(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
 		return
 	}
-	var req IDPathRequest
+	var req connmodel.ListConnectorWhitelistRequest
 	if err := pack.Bind(c, &req); err != nil {
 		h.writeError(c, err)
 		return
 	}
-	items, err := h.manager.ListWhitelist(ctx, req.CID)
+	items, err := h.manager.ListWhitelist(ctx, req.GetCid())
 	if err != nil {
 		h.writeError(c, err)
 		return
 	}
-	pack.OK(c, WhitelistListResponse{Items: items})
+	out := make([]*connmodel.ConnectorWhitelistMemberView, 0, len(items))
+	for _, it := range items {
+		out = append(out, &connmodel.ConnectorWhitelistMemberView{
+			ConnectorId: it.ConnectorID,
+			PeerId:      it.PeerID,
+			PeerKind:    string(it.PeerKind),
+			DisplayName: it.DisplayName,
+			Note:        it.Note,
+			CreatedAt:   it.CreatedAt,
+		})
+	}
+	pack.OK(c, &connmodel.ConnectorWhitelistListResponse{Items: out})
 }
 
-// UpsertWhitelistMember handles POST /v1/connectors/:cid/whitelist.
-func (h *Handler) UpsertWhitelistMember(ctx context.Context, c *app.RequestContext) {
+// UpsertConnectorWhitelistMember handles POST /v1/connectors/:cid/whitelist.
+func (h *Handler) UpsertConnectorWhitelistMember(ctx context.Context, c *app.RequestContext) {
 	if h.manager == nil {
 		h.writeError(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
 		return
@@ -41,7 +53,7 @@ func (h *Handler) UpsertWhitelistMember(ctx context.Context, c *app.RequestConte
 		h.writeError(c, errno.ServerDraining)
 		return
 	}
-	var req UpsertWhitelistRequest
+	var req connmodel.UpsertConnectorWhitelistRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		h.writeError(c, err)
@@ -51,11 +63,11 @@ func (h *Handler) UpsertWhitelistMember(ctx context.Context, c *app.RequestConte
 		h.writeError(c, err)
 		return
 	}
-	view, err := h.manager.UpsertWhitelistMember(ctx, req.CID, svc.WhitelistMemberInput{
-		PeerID:      req.PeerID,
-		PeerKind:    svc.PeerKind(strings.TrimSpace(req.PeerKind)),
-		DisplayName: req.DisplayName,
-		Note:        req.Note,
+	view, err := h.manager.UpsertWhitelistMember(ctx, req.GetCid(), svc.WhitelistMemberInput{
+		PeerID:      req.GetPeerId(),
+		PeerKind:    svc.PeerKind(strings.TrimSpace(req.GetPeerKind())),
+		DisplayName: req.GetDisplayName(),
+		Note:        req.GetNote(),
 	})
 	if err != nil {
 		h.writeError(c, err)
@@ -64,8 +76,8 @@ func (h *Handler) UpsertWhitelistMember(ctx context.Context, c *app.RequestConte
 	pack.Created(c, view)
 }
 
-// RemoveWhitelistMember handles DELETE /v1/connectors/:cid/whitelist/:peer_id.
-func (h *Handler) RemoveWhitelistMember(ctx context.Context, c *app.RequestContext) {
+// RemoveConnectorWhitelistMember handles DELETE /v1/connectors/:cid/whitelist/:peer_id.
+func (h *Handler) RemoveConnectorWhitelistMember(ctx context.Context, c *app.RequestContext) {
 	if h.manager == nil {
 		h.writeError(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
 		return
@@ -74,39 +86,46 @@ func (h *Handler) RemoveWhitelistMember(ctx context.Context, c *app.RequestConte
 		h.writeError(c, errno.ServerDraining)
 		return
 	}
-	var req WhitelistPeerPathRequest
+	var req connmodel.RemoveConnectorWhitelistRequest
 	if err := pack.Bind(c, &req); err != nil {
 		h.writeError(c, err)
 		return
 	}
-	if err := h.manager.RemoveWhitelistMember(ctx, req.CID, req.PeerID); err != nil {
+	if err := h.manager.RemoveWhitelistMember(ctx, req.GetCid(), req.GetPeerId()); err != nil {
 		h.writeError(c, err)
 		return
 	}
 	pack.NoContent(c)
 }
 
-// ListBotACL handles GET /v1/connectors/:cid/bot-acl.
-func (h *Handler) ListBotACL(ctx context.Context, c *app.RequestContext) {
+// ListConnectorBotACL handles GET /v1/connectors/:cid/bot-acl.
+func (h *Handler) ListConnectorBotACL(ctx context.Context, c *app.RequestContext) {
 	if h.manager == nil {
 		h.writeError(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
 		return
 	}
-	var req IDPathRequest
+	var req connmodel.ListConnectorBotACLRequest
 	if err := pack.Bind(c, &req); err != nil {
 		h.writeError(c, err)
 		return
 	}
-	items, err := h.manager.ListBotACL(ctx, req.CID)
+	items, err := h.manager.ListBotACL(ctx, req.GetCid())
 	if err != nil {
 		h.writeError(c, err)
 		return
 	}
-	pack.OK(c, BotACLListResponse{Items: items})
+	out := make([]*connmodel.ConnectorBotACLEntryView, 0, len(items))
+	for _, it := range items {
+		out = append(out, &connmodel.ConnectorBotACLEntryView{
+			ConnectorId: it.ConnectorID,
+			BotId:       it.BotID,
+		})
+	}
+	pack.OK(c, &connmodel.ConnectorBotACLListResponse{Items: out})
 }
 
-// GrantBotACLPost handles POST /v1/connectors/:cid/bot-acl.
-func (h *Handler) GrantBotACLPost(ctx context.Context, c *app.RequestContext) {
+// GrantConnectorBotACLPost handles POST /v1/connectors/:cid/bot-acl.
+func (h *Handler) GrantConnectorBotACLPost(ctx context.Context, c *app.RequestContext) {
 	if h.manager == nil {
 		h.writeError(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
 		return
@@ -115,7 +134,7 @@ func (h *Handler) GrantBotACLPost(ctx context.Context, c *app.RequestContext) {
 		h.writeError(c, errno.ServerDraining)
 		return
 	}
-	var req GrantBotACLRequest
+	var req connmodel.GrantConnectorBotACLRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		h.writeError(c, err)
@@ -125,7 +144,7 @@ func (h *Handler) GrantBotACLPost(ctx context.Context, c *app.RequestContext) {
 		h.writeError(c, err)
 		return
 	}
-	entry, err := h.manager.GrantBotACL(ctx, req.CID, req.BotID)
+	entry, err := h.manager.GrantBotACL(ctx, req.GetCid(), req.GetBotId())
 	if err != nil {
 		h.writeError(c, err)
 		return
@@ -133,8 +152,8 @@ func (h *Handler) GrantBotACLPost(ctx context.Context, c *app.RequestContext) {
 	pack.Created(c, entry)
 }
 
-// GrantBotACLPut handles idempotent PUT /v1/connectors/:cid/bot-acl/:bot_id.
-func (h *Handler) GrantBotACLPut(ctx context.Context, c *app.RequestContext) {
+// GrantConnectorBotACLPut handles idempotent PUT /v1/connectors/:cid/bot-acl/:bot_id.
+func (h *Handler) GrantConnectorBotACLPut(ctx context.Context, c *app.RequestContext) {
 	if h.manager == nil {
 		h.writeError(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
 		return
@@ -143,12 +162,12 @@ func (h *Handler) GrantBotACLPut(ctx context.Context, c *app.RequestContext) {
 		h.writeError(c, errno.ServerDraining)
 		return
 	}
-	var req BotACLPathRequest
+	var req connmodel.PutConnectorBotACLRequest
 	if err := pack.Bind(c, &req); err != nil {
 		h.writeError(c, err)
 		return
 	}
-	entry, err := h.manager.GrantBotACL(ctx, req.CID, req.BotID)
+	entry, err := h.manager.GrantBotACL(ctx, req.GetCid(), req.GetBotId())
 	if err != nil {
 		h.writeError(c, err)
 		return
@@ -156,8 +175,8 @@ func (h *Handler) GrantBotACLPut(ctx context.Context, c *app.RequestContext) {
 	pack.OK(c, entry)
 }
 
-// RevokeBotACL handles DELETE /v1/connectors/:cid/bot-acl/:bot_id.
-func (h *Handler) RevokeBotACL(ctx context.Context, c *app.RequestContext) {
+// RevokeConnectorBotACL handles DELETE /v1/connectors/:cid/bot-acl/:bot_id.
+func (h *Handler) RevokeConnectorBotACL(ctx context.Context, c *app.RequestContext) {
 	if h.manager == nil {
 		h.writeError(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
 		return
@@ -166,39 +185,40 @@ func (h *Handler) RevokeBotACL(ctx context.Context, c *app.RequestContext) {
 		h.writeError(c, errno.ServerDraining)
 		return
 	}
-	var req BotACLPathRequest
+	var req connmodel.RevokeConnectorBotACLRequest
 	if err := pack.Bind(c, &req); err != nil {
 		h.writeError(c, err)
 		return
 	}
-	if err := h.manager.RevokeBotACL(ctx, req.CID, req.BotID); err != nil {
+	if err := h.manager.RevokeBotACL(ctx, req.GetCid(), req.GetBotId()); err != nil {
 		h.writeError(c, err)
 		return
 	}
 	pack.NoContent(c)
 }
 
-// GetGitHubStatus handles GET /v1/connectors/:cid/github/status.
-func (h *Handler) GetGitHubStatus(ctx context.Context, c *app.RequestContext) {
+// GetConnectorGitHubStatus handles GET /v1/connectors/:cid/github/status.
+func (h *Handler) GetConnectorGitHubStatus(ctx context.Context, c *app.RequestContext) {
 	if h.manager == nil {
 		h.writeError(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
 		return
 	}
-	var req IDPathRequest
+	var req connmodel.GetConnectorGitHubStatusRequest
 	if err := pack.Bind(c, &req); err != nil {
 		h.writeError(c, err)
 		return
 	}
-	view, err := h.manager.Get(ctx, req.CID)
+	cid := req.GetCid()
+	view, err := h.manager.Get(ctx, cid)
 	if err != nil {
 		h.writeError(c, err)
 		return
 	}
 	if view.Kind != svc.KindGitHub {
-		h.writeError(c, errno.InvalidRequest.WithMessage(fmt.Sprintf("Connector %q is not a github connector.", req.CID)))
+		h.writeError(c, errno.InvalidRequest.WithMessage(fmt.Sprintf("Connector %q is not a github connector.", cid)))
 		return
 	}
-	ghAdapter, cleanup, err := h.resolveGitHubAdapter(ctx, req.CID)
+	ghAdapter, cleanup, err := h.resolveGitHubAdapter(ctx, cid)
 	if err != nil {
 		h.writeError(c, err)
 		return
@@ -228,21 +248,22 @@ func (h *Handler) ReceiveGitHubWebhook(ctx context.Context, c *app.RequestContex
 		h.writeError(c, errno.ServerDraining)
 		return
 	}
-	var req IDPathRequest
+	var req connmodel.ReceiveGitHubWebhookRequest
 	if err := pack.Bind(c, &req); err != nil {
 		h.writeError(c, err)
 		return
 	}
-	view, err := h.manager.Get(ctx, req.CID)
+	cid := req.GetCid()
+	view, err := h.manager.Get(ctx, cid)
 	if err != nil {
 		h.writeError(c, err)
 		return
 	}
 	if view.Kind != svc.KindGitHub {
-		h.writeError(c, errno.InvalidRequest.WithMessage(fmt.Sprintf("Connector %q is not a github connector.", req.CID)))
+		h.writeError(c, errno.InvalidRequest.WithMessage(fmt.Sprintf("Connector %q is not a github connector.", cid)))
 		return
 	}
-	whitelist, err := h.manager.ListWhitelist(ctx, req.CID)
+	whitelist, err := h.manager.ListWhitelist(ctx, cid)
 	if err != nil {
 		h.writeError(c, err)
 		return
@@ -252,7 +273,7 @@ func (h *Handler) ReceiveGitHubWebhook(ctx context.Context, c *app.RequestContex
 		peerIDs[i] = w.PeerID
 	}
 
-	ghAdapter, cleanup, err := h.resolveGitHubAdapter(ctx, req.CID)
+	ghAdapter, cleanup, err := h.resolveGitHubAdapter(ctx, cid)
 	if err != nil {
 		h.writeError(c, err)
 		return
@@ -268,12 +289,12 @@ func (h *Handler) ReceiveGitHubWebhook(ctx context.Context, c *app.RequestContex
 		h.writeError(c, err)
 		return
 	}
-	pack.OK(c, GitHubWebhookResponse{
+	pack.OK(c, &connmodel.GitHubWebhookResponse{
 		Accepted:     res.Accepted,
 		Duplicate:    res.Duplicate,
-		DeliveryID:   res.DeliveryID,
-		GitHubEvent:  res.GitHubEvent,
-		EmittedCount: res.EmittedCount,
+		DeliveryId:   res.DeliveryID,
+		GithubEvent:  res.GitHubEvent,
+		EmittedCount: int32(res.EmittedCount),
 	})
 }
 

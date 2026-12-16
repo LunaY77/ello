@@ -25,9 +25,12 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/mw"
 	"github.com/LunaY77/ello/server/biz/pack"
+	hbrouter "github.com/LunaY77/ello/server/biz/router/hostbridge"
 	svc "github.com/LunaY77/ello/server/biz/service/hostbridge"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
+
+var _ hbrouter.BridgeHandler = (*Handler)(nil)
 
 type stubTokenVerifier struct {
 	mu          sync.Mutex
@@ -98,7 +101,10 @@ func startTestHertzHostBridgeServer(
 		DrainChecker:  stubDrainChecker{},
 		ArtifactsRoot: artifactsRoot,
 	})
-	h.RegisterRoutes(engine)
+	hbrouter.RegisterProtected(engine, h, hbrouter.MiddlewareConfig{
+		Verifier:   verifier,
+		DrainCheck: stubDrainChecker{},
+	})
 
 	errCh := make(chan error, 1)
 	go func() {

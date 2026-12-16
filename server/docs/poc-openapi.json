@@ -362,6 +362,11 @@
         },
         "type": "object"
       },
+      "AutomationEmptyResponse": {
+        "description": "AutomationEmptyResponse represents an empty HTTP 204 No Content response.",
+        "properties": {},
+        "type": "object"
+      },
       "BatchSendCodeCommentsRequest": {
         "description": "BatchSendCodeCommentsRequest transitions open code comments to sent atomically.",
         "properties": {
@@ -892,6 +897,63 @@
         },
         "type": "object"
       },
+      "BotMessageView": {
+        "description": "BotMessageView is the redacted read-only projection of a persistent Bot mailbox message.",
+        "properties": {
+          "consumed_at": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "delivered_at": {
+            "type": "string"
+          },
+          "dispatch_id": {
+            "type": "string"
+          },
+          "from_bot_id": {
+            "type": "string"
+          },
+          "from_session_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object"
+          },
+          "reply_to_msg_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "swarm_id": {
+            "type": "string"
+          },
+          "thread_id": {
+            "type": "string"
+          },
+          "to_bot_id": {
+            "type": "string"
+          },
+          "to_session_id": {
+            "type": "string"
+          },
+          "traceparent": {
+            "type": "string"
+          },
+          "tracestate": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "BotNotifyPrefs": {
         "description": "BotNotifyPrefs configures system notification preferences for a Bot.",
         "properties": {
@@ -1180,6 +1242,466 @@
         },
         "type": "object"
       },
+      "BrowserActionEffects": {
+        "description": "BrowserActionEffects summarizes redacted side effects of a browser action.",
+        "properties": {
+          "blocked_print": {
+            "type": "boolean"
+          },
+          "console_errors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "delta_snapshot": {
+            "type": "string"
+          },
+          "dialogs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "downloads": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "handoff_detected": {
+            "$ref": "#/components/schemas/BrowserHandoffDetection"
+          },
+          "navigated": {
+            "type": "boolean"
+          },
+          "new_tab_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "BrowserActionExtraArgs": {
+        "description": "BrowserActionExtraArgs carries typed action-specific options.",
+        "properties": {
+          "amount": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "annotate": {
+            "type": "boolean"
+          },
+          "direction": {
+            "type": "string"
+          },
+          "ms": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "BrowserActionResult": {
+        "description": "BrowserActionResult is the redacted outcome of a single browser action.",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "approval_inbox_item_id": {
+            "type": "string"
+          },
+          "approval_required": {
+            "type": "boolean"
+          },
+          "browser_tab_id": {
+            "type": "string"
+          },
+          "effects": {
+            "$ref": "#/components/schemas/BrowserActionEffects"
+          },
+          "error_code": {
+            "type": "string"
+          },
+          "error_message": {
+            "type": "string"
+          },
+          "handoff_inbox_item_id": {
+            "type": "string"
+          },
+          "host_kind": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "output": {
+            "type": "string"
+          },
+          "paused_for_handoff": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "BrowserActionStep": {
+        "description": "BrowserActionStep describes a single browser action step inside a batch request.",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "compact": {
+            "type": "boolean"
+          },
+          "cursor": {
+            "$ref": "#/components/schemas/BrowserCursorPosition"
+          },
+          "delta": {
+            "type": "boolean"
+          },
+          "expect_url": {
+            "type": "string"
+          },
+          "extra_args": {
+            "$ref": "#/components/schemas/BrowserActionExtraArgs"
+          },
+          "interactive_only": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "secret_ref": {
+            "$ref": "#/components/schemas/BrowserSecretRefPayload"
+          },
+          "selector": {
+            "type": "string"
+          },
+          "timeout_ms": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "url": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "BrowserBatchResult": {
+        "description": "BrowserBatchResult aggregates step results and final effects for a batch.",
+        "properties": {
+          "approval_inbox_item_id": {
+            "type": "string"
+          },
+          "approval_required": {
+            "type": "boolean"
+          },
+          "bail": {
+            "type": "boolean"
+          },
+          "browser_tab_id": {
+            "type": "string"
+          },
+          "completed_steps": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "error_code": {
+            "type": "string"
+          },
+          "error_message": {
+            "type": "string"
+          },
+          "final_effects": {
+            "$ref": "#/components/schemas/BrowserActionEffects"
+          },
+          "handoff_inbox_item_id": {
+            "type": "string"
+          },
+          "host_kind": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "paused_for_handoff": {
+            "type": "boolean"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/BrowserBatchStepResult"
+            },
+            "type": "array"
+          },
+          "stopped_at_index": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "total_steps": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "BrowserBatchStepResult": {
+        "description": "BrowserBatchStepResult records a single step inside a batch execution.",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "effects": {
+            "$ref": "#/components/schemas/BrowserActionEffects"
+          },
+          "error_code": {
+            "type": "string"
+          },
+          "error_message": {
+            "type": "string"
+          },
+          "index": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "output": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "BrowserCursorPosition": {
+        "description": "BrowserCursorPosition carries optional virtual cursor coordinates.",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "x": {
+            "format": "double",
+            "type": "number"
+          },
+          "y": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "BrowserHandoffDetection": {
+        "description": "BrowserHandoffDetection describes a matched human-handoff boundary event.",
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "inbox_reason": {
+            "type": "string"
+          },
+          "instruction": {
+            "type": "string"
+          },
+          "matched_signal": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "realtime_reason": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "BrowserHandoffResumeResponse": {
+        "description": "BrowserHandoffResumeResponse is returned by POST /v1/browser/tabs/:browser_tab_id/handoff/resume.",
+        "properties": {
+          "resolved_inbox_item_id": {
+            "type": "string"
+          },
+          "tab": {
+            "$ref": "#/components/schemas/BrowserTabView"
+          }
+        },
+        "type": "object"
+      },
+      "BrowserHandoffTakeoverResponse": {
+        "description": "BrowserHandoffTakeoverResponse is returned by POST /v1/browser/tabs/:browser_tab_id/handoff/takeover.",
+        "properties": {
+          "tab": {
+            "$ref": "#/components/schemas/BrowserTabView"
+          }
+        },
+        "type": "object"
+      },
+      "BrowserProfileListResponse": {
+        "description": "BrowserProfileListResponse wraps browser profile summaries.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BrowserProfileView"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "BrowserProfileView": {
+        "description": "BrowserProfileView is the read-only projection of a browser profile partition.",
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "partition_key": {
+            "type": "string"
+          },
+          "scope_kind": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "BrowserSecretRefPayload": {
+        "description": "BrowserSecretRefPayload wraps an opaque credential handle for fill/type actions.",
+        "properties": {
+          "secret_ref": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "BrowserSnapshotResult": {
+        "description": "BrowserSnapshotResult holds a compacted or delta DOM/accessibility snapshot.",
+        "properties": {
+          "browser_tab_id": {
+            "type": "string"
+          },
+          "changed_lines": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "full_char_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "host_kind": {
+            "type": "string"
+          },
+          "is_delta": {
+            "type": "boolean"
+          },
+          "output_char_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "preserved_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "savings_ratio": {
+            "format": "double",
+            "type": "number"
+          },
+          "snapshot": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "BrowserTabListResponse": {
+        "description": "BrowserTabListResponse wraps controlled browser tab summaries.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BrowserTabView"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "BrowserTabView": {
+        "description": "BrowserTabView is the read-only projection of a controlled browser tab.",
+        "properties": {
+          "browser_tab_id": {
+            "type": "string"
+          },
+          "control_epoch": {
+            "type": "string"
+          },
+          "control_owner": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "handoff_active": {
+            "type": "boolean"
+          },
+          "handoff_inbox_item_id": {
+            "type": "string"
+          },
+          "host_kind": {
+            "type": "string"
+          },
+          "is_pinned": {
+            "type": "boolean"
+          },
+          "last_active_at": {
+            "type": "string"
+          },
+          "opened_by": {
+            "type": "string"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ChangeEventItem": {
         "description": "ChangeEventItem represents one incremental control-plane delta record.",
         "properties": {
@@ -1422,6 +1944,309 @@
         },
         "type": "object"
       },
+      "ConnectorBotACLEntryView": {
+        "description": "ConnectorBotACLEntryView represents an authorized (connector_id, bot_id) binding.",
+        "properties": {
+          "bot_id": {
+            "type": "string"
+          },
+          "connector_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ConnectorBotACLListResponse": {
+        "description": "ConnectorBotACLListResponse wraps Bot ACL entries for a connector.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorBotACLEntryView"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "ConnectorEmptyResponse": {
+        "description": "ConnectorEmptyResponse represents an empty HTTP 204 No Content response.",
+        "properties": {},
+        "type": "object"
+      },
+      "ConnectorGhAccountInfo": {
+        "description": "ConnectorGhAccountInfo describes an authenticated account discovered from gh auth status.",
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "source": {
+            "type": "string"
+          },
+          "token_valid": {
+            "type": "boolean"
+          },
+          "user": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ConnectorGhScopeCheck": {
+        "description": "ConnectorGhScopeCheck reports presence of a GitHub token scope.",
+        "properties": {
+          "present": {
+            "type": "boolean"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "scope": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ConnectorGitHubAccountBinding": {
+        "description": "ConnectorGitHubAccountBinding binds a project to a specific GitHub host and account.",
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ConnectorGitHubRepoMappingView": {
+        "description": "ConnectorGitHubRepoMappingView maps a managed project remote to a canonical GitHub repo.",
+        "properties": {
+          "aliased": {
+            "type": "boolean"
+          },
+          "bound_account": {
+            "$ref": "#/components/schemas/ConnectorGitHubAccountBinding"
+          },
+          "full_name": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "project_name": {
+            "type": "string"
+          },
+          "raw_host": {
+            "type": "string"
+          },
+          "resolved_host": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ConnectorListResponse": {
+        "description": "ConnectorListResponse holds a cursor-paginated list of connectors.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ConnectorProbeResult": {
+        "description": "ConnectorProbeResult captures the outcome of a connector probe.",
+        "properties": {
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "latency_ms": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "ConnectorRateLimitSnapshot": {
+        "description": "ConnectorRateLimitSnapshot captures GitHub core REST API rate-limit state.",
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "degraded": {
+            "type": "boolean"
+          },
+          "host": {
+            "type": "string"
+          },
+          "limit": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "remaining": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "reset_at": {
+            "type": "string"
+          },
+          "retry_after_until": {
+            "type": "string"
+          },
+          "used": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ConnectorView": {
+        "description": "ConnectorView is the sanitized control-plane view of an external connector.",
+        "properties": {
+          "allowed_bot_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "app_id": {
+            "type": "string"
+          },
+          "config": {
+            "type": "object"
+          },
+          "connection_state": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "default_bot_id": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "encrypt_key_source": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "has_encrypt_key": {
+            "type": "boolean"
+          },
+          "has_secret": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "last_connected_at": {
+            "type": "string"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "mark": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "secret_source": {
+            "type": "string"
+          },
+          "transport_mode": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "whitelist_count": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ConnectorWhitelistListResponse": {
+        "description": "ConnectorWhitelistListResponse wraps whitelisted peer entries for a connector.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorWhitelistMemberView"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "ConnectorWhitelistMemberView": {
+        "description": "ConnectorWhitelistMemberView is the public view of a whitelisted external peer.",
+        "properties": {
+          "connector_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "peer_id": {
+            "type": "string"
+          },
+          "peer_kind": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ContextBreakdownView": {
         "description": "ContextBreakdownView stores the 7-row context window breakdown.",
         "properties": {
@@ -1575,6 +2400,63 @@
         },
         "type": "object"
       },
+      "CreateBrowserProfileRequest": {
+        "description": "CreateBrowserProfileRequest creates a new isolated browser profile.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "partition_key": {
+            "type": "string"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "scope_kind": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CreateBrowserTabRequest": {
+        "description": "CreateBrowserTabRequest opens a new controlled browser tab.",
+        "properties": {
+          "computer_target": {
+            "type": "string"
+          },
+          "is_background_workflow": {
+            "type": "boolean"
+          },
+          "is_pinned": {
+            "type": "boolean"
+          },
+          "opened_by": {
+            "type": "string"
+          },
+          "preferred_host_id": {
+            "type": "string"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "CreateCodeCommentRequest": {
         "description": "CreateCodeCommentRequest creates a new line-level code comment.",
         "properties": {
@@ -1603,6 +2485,54 @@
             "type": "string"
           },
           "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CreateConnectorRequest": {
+        "description": "CreateConnectorRequest creates a new external connector.",
+        "properties": {
+          "app_id": {
+            "type": "string"
+          },
+          "app_secret": {
+            "type": "string"
+          },
+          "auto_start": {
+            "type": "boolean"
+          },
+          "config": {
+            "type": "object"
+          },
+          "default_bot_id": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "encrypt_key": {
+            "type": "string"
+          },
+          "encrypt_key_ref": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "mark": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "secret_ref": {
+            "type": "string"
+          },
+          "transport_mode": {
             "type": "string"
           }
         },
@@ -1765,6 +2695,69 @@
             "type": "string"
           },
           "waiting_note": {
+            "type": "string"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CreateWorkflowRequest": {
+        "description": "CreateWorkflowRequest creates a workflow definition via POST /v1/workflows.",
+        "properties": {
+          "bot_id": {
+            "type": "string"
+          },
+          "deadline_at": {
+            "type": "string"
+          },
+          "delivery_policy": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "event_filter": {
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "once": {
+            "type": "boolean"
+          },
+          "overlap_policy": {
+            "type": "string"
+          },
+          "precheck_cmd": {
+            "type": "string"
+          },
+          "precheck_timeout_s": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "schedule_expr": {
+            "type": "string"
+          },
+          "target_connector_id": {
+            "type": "string"
+          },
+          "target_peer_id": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "trigger_kind": {
+            "type": "string"
+          },
+          "work_item_id": {
             "type": "string"
           },
           "worktree_id": {
@@ -2102,6 +3095,139 @@
       "EmptyResponse": {
         "description": "EmptyResponse represents an empty HTTP 204 No Content response.",
         "properties": {},
+        "type": "object"
+      },
+      "ExecuteBrowserTabActionRequest": {
+        "description": "ExecuteBrowserTabActionRequest executes a single controlled browser action.",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actor": {
+            "type": "string"
+          },
+          "allow_full_access": {
+            "type": "boolean"
+          },
+          "bot_id": {
+            "type": "string"
+          },
+          "bot_permission_mode": {
+            "type": "string"
+          },
+          "compact": {
+            "type": "boolean"
+          },
+          "computer_target": {
+            "type": "string"
+          },
+          "cursor": {
+            "$ref": "#/components/schemas/BrowserCursorPosition"
+          },
+          "delta": {
+            "type": "boolean"
+          },
+          "expect_url": {
+            "type": "string"
+          },
+          "extra_args": {
+            "$ref": "#/components/schemas/BrowserActionExtraArgs"
+          },
+          "harness": {
+            "type": "string"
+          },
+          "interactive_only": {
+            "type": "boolean"
+          },
+          "is_background_workflow": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          },
+          "preferred_host_id": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "secret_ref": {
+            "$ref": "#/components/schemas/BrowserSecretRefPayload"
+          },
+          "selector": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "session_permission_mode": {
+            "type": "string"
+          },
+          "timeout_ms": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "url": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ExecuteBrowserTabBatchRequest": {
+        "description": "ExecuteBrowserTabBatchRequest executes an ordered sequence of browser actions.",
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "allow_full_access": {
+            "type": "boolean"
+          },
+          "bail": {
+            "type": "boolean"
+          },
+          "bot_id": {
+            "type": "string"
+          },
+          "bot_permission_mode": {
+            "type": "string"
+          },
+          "computer_target": {
+            "type": "string"
+          },
+          "expect_url": {
+            "type": "string"
+          },
+          "harness": {
+            "type": "string"
+          },
+          "is_background_workflow": {
+            "type": "boolean"
+          },
+          "preferred_host_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "session_permission_mode": {
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/BrowserActionStep"
+            },
+            "type": "array"
+          }
+        },
         "type": "object"
       },
       "ExportHealthView": {
@@ -2488,6 +3614,67 @@
         },
         "type": "object"
       },
+      "GitHubConnectorStatusView": {
+        "description": "GitHubConnectorStatusView is the structured diagnostic snapshot for a GitHub connector.",
+        "properties": {
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorGhAccountInfo"
+            },
+            "type": "array"
+          },
+          "active_user": {
+            "type": "string"
+          },
+          "active_watches": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "auth_mode": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "owner_github_id": {
+            "type": "string"
+          },
+          "rate_limit": {
+            "$ref": "#/components/schemas/ConnectorRateLimitSnapshot"
+          },
+          "refresh_commands": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "repo_mappings": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorGitHubRepoMappingView"
+            },
+            "type": "array"
+          },
+          "scope_checks": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorGhScopeCheck"
+            },
+            "type": "array"
+          },
+          "transport_mode": {
+            "type": "string"
+          },
+          "webhook_path": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "GitHubLinkSnapshotView": {
         "description": "GitHubLinkSnapshotView is a read-only PR/Issue status snapshot attached to work items/links.",
         "properties": {
@@ -2536,6 +3723,28 @@
             "type": "integer"
           },
           "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GitHubWebhookResponse": {
+        "description": "GitHubWebhookResponse is returned by POST /v1/connectors/:cid/webhooks/github.",
+        "properties": {
+          "accepted": {
+            "type": "boolean"
+          },
+          "delivery_id": {
+            "type": "string"
+          },
+          "duplicate": {
+            "type": "boolean"
+          },
+          "emitted_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "github_event": {
             "type": "string"
           }
         },
@@ -2802,6 +4011,15 @@
         },
         "type": "object"
       },
+      "GrantConnectorBotACLRequest": {
+        "description": "GrantConnectorBotACLRequest grants a Bot access to a connector via POST body.",
+        "properties": {
+          "bot_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "HandoverSessionRequest": {
         "description": "HandoverSessionRequest hands a session over to another Bot or Harness.",
         "properties": {
@@ -3044,6 +4262,121 @@
           },
           "session": {
             "$ref": "#/components/schemas/SessionResponse"
+          }
+        },
+        "type": "object"
+      },
+      "HostArtifactUploadResponse": {
+        "description": "HostArtifactUploadResponse is returned with HTTP 201 Created by POST /v1/hosts/:host_id/artifacts.",
+        "properties": {
+          "artifact_id": {
+            "type": "string"
+          },
+          "mime_type": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "HostInfo": {
+        "description": "HostInfo is an immutable snapshot of a connected execution host.",
+        "properties": {
+          "active_jobs": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "arch": {
+            "type": "string"
+          },
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "cdp_ws_url": {
+            "type": "string"
+          },
+          "connected_at": {
+            "type": "string"
+          },
+          "connection_id": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "healthy": {
+            "type": "boolean"
+          },
+          "host_id": {
+            "type": "string"
+          },
+          "last_heartbeat_at": {
+            "type": "string"
+          },
+          "lease": {
+            "$ref": "#/components/schemas/HostLeaseMetadata"
+          },
+          "lease_epoch": {
+            "type": "string"
+          },
+          "node_kind": {
+            "type": "string"
+          },
+          "os": {
+            "type": "string"
+          },
+          "transport": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "HostLeaseMetadata": {
+        "description": "HostLeaseMetadata holds desktop CDP lease details and host runtime metadata.",
+        "properties": {
+          "app_version": {
+            "type": "string"
+          },
+          "cdp_token_header": {
+            "type": "string"
+          },
+          "cdp_ws_url": {
+            "type": "string"
+          },
+          "electron_version": {
+            "type": "string"
+          },
+          "lease_id": {
+            "type": "string"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "platform": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "HostListResponse": {
+        "description": "HostListResponse is returned by GET /v1/hosts.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/HostInfo"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -3661,6 +4994,11 @@
         },
         "type": "object"
       },
+      "OrchestrateEmptyResponse": {
+        "description": "OrchestrateEmptyResponse represents an empty HTTP 204 No Content response.",
+        "properties": {},
+        "type": "object"
+      },
       "PairingCodeResponse": {
         "description": "PairingCodeResponse is returned by POST /v1/pairing/codes.",
         "properties": {
@@ -3743,6 +5081,30 @@
             "type": "string"
           },
           "server_public_key": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PatchBrowserTabRequest": {
+        "description": "PatchBrowserTabRequest partially updates controlled browser tab metadata.",
+        "properties": {
+          "host_kind": {
+            "type": "string"
+          },
+          "is_pinned": {
+            "type": "boolean"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
             "type": "string"
           }
         },
@@ -4552,6 +5914,24 @@
         },
         "type": "object"
       },
+      "ResumeBrowserTabHandoffRequest": {
+        "description": "ResumeBrowserTabHandoffRequest returns tab control from human back to agent.",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "decided_via": {
+            "type": "string"
+          },
+          "expected_args_hash": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ResumeSessionRequest": {
         "description": "ResumeSessionRequest resumes an interrupted or failed session run.",
         "properties": {
@@ -4655,6 +6035,18 @@
             "type": "string"
           },
           "trace_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RunWorkflowRequest": {
+        "description": "RunWorkflowRequest manually triggers a workflow run with optional payload/prompt overrides.",
+        "properties": {
+          "event_payload": {
+            "type": "object"
+          },
+          "override_prompt": {
             "type": "string"
           }
         },
@@ -5388,6 +6780,114 @@
         },
         "type": "object"
       },
+      "SwarmMessageListResponse": {
+        "description": "SwarmMessageListResponse returns paginated Swarm mailbox messages.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BotMessageView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SwarmTaskListResponse": {
+        "description": "SwarmTaskListResponse returns paginated Swarm tasks.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SwarmTaskView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SwarmTaskView": {
+        "description": "SwarmTaskView is the redacted read-only projection of a Swarm task.",
+        "properties": {
+          "active_dispatch_id": {
+            "type": "string"
+          },
+          "assigned_bot_id": {
+            "type": "string"
+          },
+          "assigned_bot_name": {
+            "type": "string"
+          },
+          "assigned_session_id": {
+            "type": "string"
+          },
+          "coordinator_session_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "origin_bot_id": {
+            "type": "string"
+          },
+          "origin_bot_name": {
+            "type": "string"
+          },
+          "result": {
+            "type": "object"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "spec": {
+            "type": "object"
+          },
+          "status": {
+            "type": "string"
+          },
+          "swarm_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "worktree_branch": {
+            "type": "string"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "TakeoverBrowserTabHandoffRequest": {
+        "description": "TakeoverBrowserTabHandoffRequest transfers control of a tab to a human operator.",
+        "properties": {
+          "note": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "TerminalListResponse": {
         "description": "TerminalListResponse returns managed PTY terminals for a worktree.",
         "properties": {
@@ -5600,6 +7100,61 @@
         },
         "type": "object"
       },
+      "TriggerEventResponse": {
+        "description": "TriggerEventResponse summarizes all event workflows matched by an event name.",
+        "properties": {
+          "event_name": {
+            "type": "string"
+          },
+          "matched_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "triggered": {
+            "items": {
+              "$ref": "#/components/schemas/TriggerWorkflowResponse"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "TriggerEventWorkflowsRequest": {
+        "description": "TriggerEventWorkflowsRequest dispatches a named event to matching event workflows.",
+        "properties": {
+          "payload": {
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "TriggerWorkflowResponse": {
+        "description": "TriggerWorkflowResponse reports an asynchronous workflow trigger outcome.",
+        "properties": {
+          "accepted": {
+            "type": "boolean"
+          },
+          "active_workflow_run_id": {
+            "type": "string"
+          },
+          "disposition": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "workflow_id": {
+            "type": "string"
+          },
+          "workflow_run_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "UndoBotTidyRunRequest": {
         "description": "UndoBotTidyRunRequest rolls back a completed tidy run.",
         "properties": {
@@ -5768,6 +7323,57 @@
         },
         "type": "object"
       },
+      "UpdateConnectorRequest": {
+        "description": "UpdateConnectorRequest updates a connector under optimistic expected_revision.",
+        "properties": {
+          "app_id": {
+            "type": "string"
+          },
+          "app_secret": {
+            "type": "string"
+          },
+          "clear_encrypt_key": {
+            "type": "boolean"
+          },
+          "clear_secret": {
+            "type": "boolean"
+          },
+          "config": {
+            "type": "object"
+          },
+          "default_bot_id": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "encrypt_key": {
+            "type": "string"
+          },
+          "encrypt_key_ref": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "string"
+          },
+          "mark": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "secret_ref": {
+            "type": "string"
+          },
+          "transport_mode": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "UpdateWorkItemRequest": {
         "description": "UpdateWorkItemRequest applies optimistic-locked updates to a work item.",
         "properties": {
@@ -5808,6 +7414,75 @@
             "type": "string"
           },
           "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateWorkflowRequest": {
+        "description": "UpdateWorkflowRequest updates a workflow under optimistic expected_revision.",
+        "properties": {
+          "delivery_policy": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "expected_revision": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "overlap_policy": {
+            "type": "string"
+          },
+          "precheck_cmd": {
+            "type": "string"
+          },
+          "precheck_timeout_s": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "schedule_expr": {
+            "type": "string"
+          },
+          "target_connector_id": {
+            "type": "string"
+          },
+          "target_peer_id": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "trigger_kind": {
+            "type": "string"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "UpsertConnectorWhitelistRequest": {
+        "description": "UpsertConnectorWhitelistRequest adds or updates a whitelisted peer entry.",
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "peer_id": {
+            "type": "string"
+          },
+          "peer_kind": {
             "type": "string"
           }
         },
@@ -6465,6 +8140,168 @@
         "properties": {
           "ok": {
             "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "WorkflowPage": {
+        "description": "WorkflowPage returns cursor-paginated workflows.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "WorkflowRunPage": {
+        "description": "WorkflowRunPage returns cursor-paginated workflow runs.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowRunView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "WorkflowRunView": {
+        "description": "WorkflowRunView is the immutable read-only projection of a workflow run.",
+        "properties": {
+          "delivery_status": {
+            "type": "string"
+          },
+          "duration_ms": {
+            "type": "string"
+          },
+          "ended_at": {
+            "type": "string"
+          },
+          "error_message": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "precheck_exit": {
+            "type": "string"
+          },
+          "precheck_output": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "trigger_source": {
+            "type": "string"
+          },
+          "workflow_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "WorkflowView": {
+        "description": "WorkflowView is the immutable read-only projection of a workflow definition.",
+        "properties": {
+          "bot_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "deadline_at": {
+            "type": "string"
+          },
+          "delivery_policy": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_run_id": {
+            "type": "string"
+          },
+          "last_status": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next_fire_at": {
+            "type": "string"
+          },
+          "once": {
+            "type": "boolean"
+          },
+          "overlap_policy": {
+            "type": "string"
+          },
+          "precheck_cmd": {
+            "type": "string"
+          },
+          "precheck_timeout_s": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "schedule_expr": {
+            "type": "string"
+          },
+          "target_connector_id": {
+            "type": "string"
+          },
+          "target_peer_id": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "trigger_kind": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "work_item_id": {
+            "type": "string"
+          },
+          "worktree_id": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -7922,6 +9759,541 @@
         ]
       }
     },
+    "/v1/browser/profiles": {
+      "get": {
+        "operationId": "AutomationService_ListBrowserProfiles",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "scope_kind",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserProfileListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AutomationService"
+        ]
+      },
+      "post": {
+        "operationId": "AutomationService_CreateBrowserProfile",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateBrowserProfileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserProfileView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AutomationService"
+        ]
+      }
+    },
+    "/v1/browser/profiles/{profile_id}": {
+      "delete": {
+        "operationId": "AutomationService_DeleteBrowserProfile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "profile_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationEmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AutomationService"
+        ]
+      },
+      "get": {
+        "operationId": "AutomationService_GetBrowserProfile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "profile_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserProfileView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AutomationService"
+        ]
+      }
+    },
+    "/v1/browser/tabs": {
+      "get": {
+        "operationId": "AutomationService_ListBrowserTabs",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "session_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project_id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserTabListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AutomationService"
+        ]
+      },
+      "post": {
+        "operationId": "AutomationService_CreateBrowserTab",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateBrowserTabRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserTabView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AutomationService"
+        ]
+      }
+    },
+    "/v1/browser/tabs/{browser_tab_id}": {
+      "delete": {
+        "operationId": "AutomationService_DeleteBrowserTab",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "browser_tab_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "actor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "force",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationEmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AutomationService"
+        ]
+      },
+      "get": {
+        "operationId": "AutomationService_GetBrowserTab",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "browser_tab_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserTabView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AutomationService"
+        ]
+      },
+      "patch": {
+        "operationId": "AutomationService_PatchBrowserTab",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "browser_tab_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchBrowserTabRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserTabView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AutomationService"
+        ]
+      }
+    },
+    "/v1/browser/tabs/{browser_tab_id}/action": {
+      "post": {
+        "operationId": "AutomationService_ExecuteBrowserTabAction",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "browser_tab_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExecuteBrowserTabActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserActionResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AutomationService"
+        ]
+      }
+    },
+    "/v1/browser/tabs/{browser_tab_id}/batch": {
+      "post": {
+        "operationId": "AutomationService_ExecuteBrowserTabBatch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "browser_tab_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExecuteBrowserTabBatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserBatchResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AutomationService"
+        ]
+      }
+    },
+    "/v1/browser/tabs/{browser_tab_id}/handoff/resume": {
+      "post": {
+        "operationId": "AutomationService_ResumeBrowserTabHandoff",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "browser_tab_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResumeBrowserTabHandoffRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserHandoffResumeResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AutomationService"
+        ]
+      }
+    },
+    "/v1/browser/tabs/{browser_tab_id}/handoff/takeover": {
+      "post": {
+        "operationId": "AutomationService_TakeoverBrowserTabHandoff",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "browser_tab_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TakeoverBrowserTabHandoffRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserHandoffTakeoverResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AutomationService"
+        ]
+      }
+    },
+    "/v1/browser/tabs/{browser_tab_id}/snapshot": {
+      "get": {
+        "operationId": "AutomationService_GetBrowserTabSnapshot",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "browser_tab_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "delta",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "interactive_only",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "compact",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "selector",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "bot_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "session_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "session_permission_mode",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "computer_target",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserSnapshotResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AutomationService"
+        ]
+      }
+    },
     "/v1/code-comments": {
       "get": {
         "description": "--- Code Comments (HTTP-046..051) ---",
@@ -8146,6 +10518,609 @@
         },
         "tags": [
           "WorkspaceRuntimeService"
+        ]
+      }
+    },
+    "/v1/connectors": {
+      "get": {
+        "operationId": "ConnectorService_ListConnectors",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "enabled_only",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "ConnectorService"
+        ]
+      },
+      "post": {
+        "operationId": "ConnectorService_CreateConnector",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateConnectorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "ConnectorService"
+        ]
+      }
+    },
+    "/v1/connectors/{cid}": {
+      "delete": {
+        "operationId": "ConnectorService_DeleteConnector",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorEmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "ConnectorService"
+        ]
+      },
+      "get": {
+        "operationId": "ConnectorService_GetConnector",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "ConnectorService"
+        ]
+      },
+      "patch": {
+        "operationId": "ConnectorService_UpdateConnector",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateConnectorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "ConnectorService"
+        ]
+      }
+    },
+    "/v1/connectors/{cid}/bot-acl": {
+      "get": {
+        "operationId": "ConnectorService_ListConnectorBotACL",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorBotACLListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "ConnectorService"
+        ]
+      },
+      "post": {
+        "operationId": "ConnectorService_GrantConnectorBotACLPost",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantConnectorBotACLRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorBotACLEntryView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "ConnectorService"
+        ]
+      }
+    },
+    "/v1/connectors/{cid}/bot-acl/{bot_id}": {
+      "delete": {
+        "operationId": "ConnectorService_RevokeConnectorBotACL",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorEmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "ConnectorService"
+        ]
+      },
+      "put": {
+        "operationId": "ConnectorService_GrantConnectorBotACLPut",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorBotACLEntryView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "ConnectorService"
+        ]
+      }
+    },
+    "/v1/connectors/{cid}/github/status": {
+      "get": {
+        "operationId": "ConnectorService_GetConnectorGitHubStatus",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitHubConnectorStatusView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "ConnectorService"
+        ]
+      }
+    },
+    "/v1/connectors/{cid}/probe": {
+      "post": {
+        "operationId": "ConnectorService_ProbeConnector",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorProbeResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "ConnectorService"
+        ]
+      }
+    },
+    "/v1/connectors/{cid}/reconnect": {
+      "post": {
+        "operationId": "ConnectorService_ReconnectConnector",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "ConnectorService"
+        ]
+      }
+    },
+    "/v1/connectors/{cid}/start": {
+      "post": {
+        "operationId": "ConnectorService_StartConnector",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "ConnectorService"
+        ]
+      }
+    },
+    "/v1/connectors/{cid}/stop": {
+      "post": {
+        "operationId": "ConnectorService_StopConnector",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "ConnectorService"
+        ]
+      }
+    },
+    "/v1/connectors/{cid}/webhooks/github": {
+      "post": {
+        "operationId": "ConnectorService_ReceiveGitHubWebhook",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitHubWebhookResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "ConnectorService"
+        ]
+      }
+    },
+    "/v1/connectors/{cid}/whitelist": {
+      "get": {
+        "operationId": "ConnectorService_ListConnectorWhitelist",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorWhitelistListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "ConnectorService"
+        ]
+      },
+      "post": {
+        "operationId": "ConnectorService_UpsertConnectorWhitelistMember",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertConnectorWhitelistRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorWhitelistMemberView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "ConnectorService"
+        ]
+      }
+    },
+    "/v1/connectors/{cid}/whitelist/{peer_id}": {
+      "delete": {
+        "operationId": "ConnectorService_RemoveConnectorWhitelistMember",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "peer_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorEmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "ConnectorService"
         ]
       }
     },
@@ -8626,6 +11601,56 @@
         },
         "tags": [
           "AuthControlPlaneService"
+        ]
+      }
+    },
+    "/v1/hosts": {
+      "get": {
+        "operationId": "HostBridgeService_ListHosts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "HostBridgeService"
+        ]
+      }
+    },
+    "/v1/hosts/{host_id}/artifacts": {
+      "post": {
+        "operationId": "HostBridgeService_UploadArtifact",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostArtifactUploadResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "HostBridgeService"
         ]
       }
     },
@@ -11255,6 +14280,124 @@
         ]
       }
     },
+    "/v1/swarms/{swarm_id}/messages": {
+      "get": {
+        "operationId": "OrchestrateService_ListSwarmMessages",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "swarm_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "thread_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SwarmMessageListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "OrchestrateService"
+        ]
+      }
+    },
+    "/v1/swarms/{swarm_id}/tasks": {
+      "get": {
+        "operationId": "OrchestrateService_ListSwarmTasks",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "swarm_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SwarmTaskListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "OrchestrateService"
+        ]
+      }
+    },
     "/v1/terminals/{tid}": {
       "delete": {
         "operationId": "WorkspaceRuntimeService_DeleteTerminal",
@@ -11436,6 +14579,313 @@
         },
         "tags": [
           "WorkspaceRuntimeService"
+        ]
+      }
+    },
+    "/v1/workflows": {
+      "get": {
+        "operationId": "OrchestrateService_ListWorkflows",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "bot_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "enabled_only",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "trigger_kind",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowPage"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "OrchestrateService"
+        ]
+      },
+      "post": {
+        "operationId": "OrchestrateService_CreateWorkflow",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWorkflowRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "OrchestrateService"
+        ]
+      }
+    },
+    "/v1/workflows/events/{event_name}": {
+      "post": {
+        "operationId": "OrchestrateService_TriggerEventWorkflows",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "event_name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TriggerEventWorkflowsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriggerEventResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "OrchestrateService"
+        ]
+      }
+    },
+    "/v1/workflows/{wf_id}": {
+      "delete": {
+        "operationId": "OrchestrateService_DeleteWorkflow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wf_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrchestrateEmptyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "OrchestrateService"
+        ]
+      },
+      "get": {
+        "operationId": "OrchestrateService_GetWorkflow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wf_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "OrchestrateService"
+        ]
+      },
+      "patch": {
+        "operationId": "OrchestrateService_UpdateWorkflow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wf_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateWorkflowRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "OrchestrateService"
+        ]
+      }
+    },
+    "/v1/workflows/{wf_id}/run": {
+      "post": {
+        "operationId": "OrchestrateService_RunWorkflow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wf_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunWorkflowRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriggerWorkflowResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "OrchestrateService"
+        ]
+      }
+    },
+    "/v1/workflows/{wf_id}/runs": {
+      "get": {
+        "operationId": "OrchestrateService_ListWorkflowRuns",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wf_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowRunPage"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "OrchestrateService"
         ]
       }
     },
@@ -12801,11 +16251,27 @@
       "name": "AuthControlPlaneService"
     },
     {
+      "description": "AutomationService exposes all 14 public browser profile, tab, action, batch,\n snapshot, and human-handoff routes under /v1/browser.",
+      "name": "AutomationService"
+    },
+    {
       "name": "BotService"
+    },
+    {
+      "description": "ConnectorService exposes all 18 public external connector management,\n whitelist, Bot ACL, GitHub diagnostic, and HMAC webhook routes under /v1/connectors.",
+      "name": "ConnectorService"
     },
     {
       "description": "HarnessService exposes the 9 public Harness control-plane routes (HTTP-076..084).",
       "name": "HarnessService"
+    },
+    {
+      "description": "HostBridgeService exposes multi-host discovery and remote execution artifact\n upload routes under /v1/hosts.",
+      "name": "HostBridgeService"
+    },
+    {
+      "description": "OrchestrateService exposes public Swarm read-only endpoints and Workflow\n control-plane endpoints under /v1/swarms and /v1/workflows.",
+      "name": "OrchestrateService"
     },
     {
       "description": "SessionService exposes the 26 Session control-plane routes (HTTP-124..149)\n plus GET /v1/usage (HTTP-158).",

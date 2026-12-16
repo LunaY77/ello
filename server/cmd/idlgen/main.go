@@ -37,8 +37,14 @@ func run() error {
 		return err
 	}
 	serviceProtos := make([]string, 0, len(publicProtos)+len(internalProtos))
+	seenBasenames := make(map[string]string, len(publicProtos)+len(internalProtos))
 	for _, p := range append(append([]string{}, publicProtos...), internalProtos...) {
-		if filepath.Base(p) == "base.proto" {
+		base := filepath.Base(p)
+		if prev, dup := seenBasenames[base]; dup {
+			return fmt.Errorf("duplicate proto basename %q (%s and %s) would collide in protoregistry", base, prev, p)
+		}
+		seenBasenames[base] = p
+		if base == "base.proto" {
 			continue
 		}
 		serviceProtos = append(serviceProtos, p)

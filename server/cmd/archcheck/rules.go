@@ -34,8 +34,12 @@ var (
 	migratedDIHandlerPkgs = map[string]bool{
 		"biz/handler/agentbridge": true,
 		"biz/handler/auth":        true,
+		"biz/handler/automation":  true,
 		"biz/handler/bot":         true,
+		"biz/handler/connector":   true,
 		"biz/handler/harness":     true,
+		"biz/handler/hostbridge":  true,
+		"biz/handler/orchestrate": true,
 		"biz/handler/session":     true,
 		"biz/handler/workspace":   true,
 		"biz/handler/workspacert": true,

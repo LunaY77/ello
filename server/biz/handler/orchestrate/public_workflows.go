@@ -7,6 +7,7 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 
+	orchmodel "github.com/LunaY77/ello/server/biz/model/public/orchestrate"
 	"github.com/LunaY77/ello/server/biz/pack"
 	svc "github.com/LunaY77/ello/server/biz/service/orchestrate"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -22,7 +23,7 @@ func (h *Handler) TriggerEventWorkflows(ctx context.Context, c *app.RequestConte
 		pack.Error(c, errno.ServerDraining)
 		return
 	}
-	var req TriggerEventRequest
+	var req orchmodel.TriggerEventWorkflowsRequest
 	fields, err := bindStrictOptionalObject(c, &req)
 	if err != nil {
 		pack.Error(c, err)
@@ -32,7 +33,12 @@ func (h *Handler) TriggerEventWorkflows(ctx context.Context, c *app.RequestConte
 		pack.Error(c, err)
 		return
 	}
-	resp, err := h.workflow.TriggerEvent(ctx, req.EventName, req.Payload)
+	payloadRaw, err := structToRawJSON(req.GetPayload())
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	resp, err := h.workflow.TriggerEvent(ctx, req.GetEventName(), payloadRaw)
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -54,7 +60,7 @@ func (h *Handler) RunWorkflow(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	var req RunWorkflowRequest
+	var req orchmodel.RunWorkflowRequest
 	fields, err := bindStrictOptionalObject(c, &req)
 	if err != nil {
 		pack.Error(c, err)
@@ -64,9 +70,15 @@ func (h *Handler) RunWorkflow(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, errno.ValidationError.WithMessage("override_prompt must not be empty."))
 		return
 	}
-	resp, err := h.workflow.TriggerWorkflow(ctx, req.WorkflowID, svc.TriggerWorkflowInput{
+	eventPayload, err := structToRawJSON(req.GetEventPayload())
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	wfID := req.GetWfId()
+	resp, err := h.workflow.TriggerWorkflow(ctx, wfID, svc.TriggerWorkflowInput{
 		Source:         svc.WorkflowSourceManual,
-		EventPayload:   req.EventPayload,
+		EventPayload:   eventPayload,
 		OverridePrompt: req.OverridePrompt,
 	})
 	if err != nil {
@@ -74,7 +86,7 @@ func (h *Handler) RunWorkflow(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	if !resp.Accepted {
-		details := map[string]string{"workflow_id": req.WorkflowID}
+		details := map[string]string{"workflow_id": wfID}
 		if resp.ActiveWorkflowRunID != nil {
 			details["active_workflow_run_id"] = *resp.ActiveWorkflowRunID
 		}
@@ -90,18 +102,18 @@ func (h *Handler) ListWorkflowRuns(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, errno.ServiceUnavailable.WithMessage("Workflow engine is not configured."))
 		return
 	}
-	var req ListWorkflowRunsRequest
+	var req orchmodel.ListWorkflowRunsRequest
 	if err := pack.Bind(c, &req); err != nil {
 		pack.Error(c, err)
 		return
 	}
-	limit, err := validatePageLimit(req.Limit, 50, 200)
+	limit, err := validatePageLimit32(req.Limit, 50, 200)
 	if err != nil {
 		pack.Error(c, err)
 		return
 	}
-	page, err := h.workflow.ListWorkflowRuns(ctx, req.WorkflowID, svc.ListWorkflowRunsOptions{
-		Cursor: req.Cursor,
+	page, err := h.workflow.ListWorkflowRuns(ctx, req.GetWfId(), svc.ListWorkflowRunsOptions{
+		Cursor: req.GetCursor(),
 		Limit:  limit,
 	})
 	if err != nil {
@@ -117,12 +129,12 @@ func (h *Handler) ListWorkflows(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, errno.ServiceUnavailable.WithMessage("Workflow engine is not configured."))
 		return
 	}
-	var req ListWorkflowsRequest
+	var req orchmodel.ListWorkflowsRequest
 	if err := pack.Bind(c, &req); err != nil {
 		pack.Error(c, err)
 		return
 	}
-	limit, err := validatePageLimit(req.Limit, 50, 200)
+	limit, err := validatePageLimit32(req.Limit, 50, 200)
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -133,10 +145,10 @@ func (h *Handler) ListWorkflows(ctx context.Context, c *app.RequestContext) {
 		kindPtr = &k
 	}
 	page, err := h.workflow.ListWorkflows(ctx, svc.ListWorkflowsOptions{
-		BotID:       req.BotID,
-		EnabledOnly: req.EnabledOnly,
+		BotID:       req.BotId,
+		EnabledOnly: req.GetEnabledOnly(),
 		TriggerKind: kindPtr,
-		Cursor:      req.Cursor,
+		Cursor:      req.GetCursor(),
 		Limit:       limit,
 	})
 	if err != nil {
@@ -160,7 +172,7 @@ func (h *Handler) CreateWorkflow(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	var req CreateWorkflowRequest
+	var req orchmodel.CreateWorkflowRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		pack.Error(c, err)
@@ -177,26 +189,31 @@ func (h *Handler) CreateWorkflow(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, errno.ValidationError.WithMessage("Fields 'name', 'bot_id', 'trigger_kind', and 'prompt' are required."))
 		return
 	}
+	eventFilter, err := structToRawJSON(req.GetEventFilter())
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
 	view, err := h.workflow.CreateWorkflow(ctx, svc.CreateWorkflowInput{
-		Name:              req.Name,
-		BotID:             req.BotID,
-		ProjectID:         req.ProjectID,
-		WorktreeID:        req.WorktreeID,
-		TriggerKind:       svc.WorkflowTriggerKind(strings.TrimSpace(req.TriggerKind)),
+		Name:              req.GetName(),
+		BotID:             req.GetBotId(),
+		ProjectID:         req.ProjectId,
+		WorktreeID:        req.WorktreeId,
+		TriggerKind:       svc.WorkflowTriggerKind(strings.TrimSpace(req.GetTriggerKind())),
 		ScheduleExpr:      req.ScheduleExpr,
-		Timezone:          req.Timezone,
-		OverlapPolicy:     svc.WorkflowOverlapPolicy(strings.TrimSpace(req.OverlapPolicy)),
+		Timezone:          req.GetTimezone(),
+		OverlapPolicy:     svc.WorkflowOverlapPolicy(strings.TrimSpace(req.GetOverlapPolicy())),
 		PrecheckCmd:       req.PrecheckCmd,
-		PrecheckTimeoutS:  req.PrecheckTimeoutS,
-		Prompt:            req.Prompt,
-		DeliveryPolicy:    svc.WorkflowDeliveryPolicy(strings.TrimSpace(req.DeliveryPolicy)),
-		TargetConnectorID: req.TargetConnectorID,
-		TargetPeerID:      req.TargetPeerID,
+		PrecheckTimeoutS:  req.GetPrecheckTimeoutS(),
+		Prompt:            req.GetPrompt(),
+		DeliveryPolicy:    svc.WorkflowDeliveryPolicy(strings.TrimSpace(req.GetDeliveryPolicy())),
+		TargetConnectorID: req.TargetConnectorId,
+		TargetPeerID:      req.TargetPeerId,
 		Enabled:           req.Enabled,
-		EventFilter:       req.EventFilter,
-		Once:              req.Once,
+		EventFilter:       eventFilter,
+		Once:              req.GetOnce(),
 		DeadlineAt:        req.DeadlineAt,
-		WorkItemID:        req.WorkItemID,
+		WorkItemID:        req.WorkItemId,
 	})
 	if err != nil {
 		pack.Error(c, err)
@@ -211,12 +228,12 @@ func (h *Handler) GetWorkflow(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, errno.ServiceUnavailable.WithMessage("Workflow engine is not configured."))
 		return
 	}
-	var req WorkflowIDPathRequest
+	var req orchmodel.GetWorkflowRequest
 	if err := pack.Bind(c, &req); err != nil {
 		pack.Error(c, err)
 		return
 	}
-	view, err := h.workflow.GetWorkflow(ctx, req.WorkflowID)
+	view, err := h.workflow.GetWorkflow(ctx, req.GetWfId())
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -235,7 +252,7 @@ func (h *Handler) UpdateWorkflow(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, errno.ServerDraining)
 		return
 	}
-	var req UpdateWorkflowRequest
+	var req orchmodel.UpdateWorkflowRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		pack.Error(c, err)
@@ -254,12 +271,12 @@ func (h *Handler) UpdateWorkflow(ctx context.Context, c *app.RequestContext) {
 	}
 
 	in := svc.UpdateWorkflowInput{
-		ExpectedRevision:     req.ExpectedRevision,
+		ExpectedRevision:     req.GetExpectedRevision(),
 		Name:                 req.Name,
 		SetProjectID:         fields.Has("project_id"),
-		ProjectID:            req.ProjectID,
+		ProjectID:            req.ProjectId,
 		SetWorktreeID:        fields.Has("worktree_id"),
-		WorktreeID:           req.WorktreeID,
+		WorktreeID:           req.WorktreeId,
 		SetScheduleExpr:      fields.Has("schedule_expr"),
 		ScheduleExpr:         req.ScheduleExpr,
 		Timezone:             req.Timezone,
@@ -268,9 +285,9 @@ func (h *Handler) UpdateWorkflow(ctx context.Context, c *app.RequestContext) {
 		PrecheckTimeoutS:     req.PrecheckTimeoutS,
 		Prompt:               req.Prompt,
 		SetTargetConnectorID: fields.Has("target_connector_id"),
-		TargetConnectorID:    req.TargetConnectorID,
+		TargetConnectorID:    req.TargetConnectorId,
 		SetTargetPeerID:      fields.Has("target_peer_id"),
-		TargetPeerID:         req.TargetPeerID,
+		TargetPeerID:         req.TargetPeerId,
 		Enabled:              req.Enabled,
 	}
 	if req.TriggerKind != nil {
@@ -285,7 +302,7 @@ func (h *Handler) UpdateWorkflow(ctx context.Context, c *app.RequestContext) {
 		dp := svc.WorkflowDeliveryPolicy(strings.TrimSpace(*req.DeliveryPolicy))
 		in.DeliveryPolicy = &dp
 	}
-	view, err := h.workflow.UpdateWorkflow(ctx, req.WorkflowID, in)
+	view, err := h.workflow.UpdateWorkflow(ctx, req.GetWfId(), in)
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -303,12 +320,12 @@ func (h *Handler) DeleteWorkflow(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, errno.ServerDraining)
 		return
 	}
-	var req WorkflowIDPathRequest
+	var req orchmodel.DeleteWorkflowRequest
 	if err := pack.Bind(c, &req); err != nil {
 		pack.Error(c, err)
 		return
 	}
-	if err := h.workflow.DeleteWorkflow(ctx, req.WorkflowID); err != nil {
+	if err := h.workflow.DeleteWorkflow(ctx, req.GetWfId()); err != nil {
 		pack.Error(c, err)
 		return
 	}

@@ -1,13 +1,17 @@
+// Package connector provides thin Hertz HTTP handlers for the 18 public
+// connector control-plane/webhook routes (/v1/connectors/*) and 4 internal
+// GitHub Agent Bridge routes (/internal/v1/github/*).
 package connector
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/cloudwego/hertz/pkg/route"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/LunaY77/ello/server/biz/mw"
 	"github.com/LunaY77/ello/server/biz/pack"
@@ -18,7 +22,6 @@ import (
 
 const (
 	callerScopeReqKey     = "ello.internal_caller_scope"
-	maxWebhookBodyBytes   = 1 << 20 // 1 MiB cap for incoming GitHub webhook payloads
 	defaultConnectorLimit = 50
 	maxConnectorLimit     = 200
 )
@@ -29,21 +32,17 @@ const callerScopeKey callerScopeCtxKey = 1
 
 // Config injects domain services and middleware ports into Handler.
 type Config struct {
-	Manager          *svc.Manager
-	GitHub           *svc.GitHubService
-	Verifier         mw.TokenVerifier
-	DrainChecker     mw.DrainChecker
-	IdempotencyStore mw.IdempotencyStore
-	Redactor         svc.SecretRedactor
+	Manager      *svc.Manager
+	GitHub       *svc.GitHubService
+	DrainChecker mw.DrainChecker
+	Redactor     svc.SecretRedactor
 }
 
 // Handler wires the 18 public connector routes and 4 internal GitHub routes.
 type Handler struct {
 	manager      *svc.Manager
 	github       *svc.GitHubService
-	verifier     mw.TokenVerifier
 	drainChecker mw.DrainChecker
-	idemStore    mw.IdempotencyStore
 	redactor     svc.SecretRedactor
 }
 
@@ -52,87 +51,18 @@ func NewHandler(cfg Config) *Handler {
 	return &Handler{
 		manager:      cfg.Manager,
 		github:       cfg.GitHub,
-		verifier:     cfg.Verifier,
 		drainChecker: cfg.DrainChecker,
-		idemStore:    cfg.IdempotencyStore,
 		redactor:     cfg.Redactor,
 	}
 }
 
-// RegisterRoutes mounts all 17 RBAC-protected connector control-plane routes
-// (local_admin and ui_client only; execution_node rejected with 403) and the
-// 1 HMAC-authenticated GitHub webhook route onto r.
-func (h *Handler) RegisterRoutes(r route.IRouter, extraMW ...app.HandlerFunc) {
-	base := make([]app.HandlerFunc, 0, len(extraMW)+3)
-	base = append(base, extraMW...)
-	if h.verifier != nil {
-		var authOpts []mw.AuthOption
-		if h.drainChecker != nil {
-			authOpts = append(authOpts, mw.WithDrainChecker(h.drainChecker))
-		}
-		base = append(base, mw.Auth(h.verifier, authOpts...))
-	}
-	base = append(base, mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient))
-
-	withBase := func(fn app.HandlerFunc) []app.HandlerFunc {
-		chain := make([]app.HandlerFunc, 0, len(base)+1)
-		chain = append(chain, base...)
-		return append(chain, fn)
-	}
-	withIdem := func(fn app.HandlerFunc) []app.HandlerFunc {
-		chain := make([]app.HandlerFunc, 0, len(base)+2)
-		chain = append(chain, base...)
-		if h.idemStore != nil {
-			chain = append(chain, mw.Idempotency(h.idemStore))
-		}
-		return append(chain, fn)
-	}
-
-	// 17 management control-plane routes.
-	r.GET("/v1/connectors", withBase(h.ListConnectors)...)
-	r.POST("/v1/connectors", withIdem(h.CreateConnector)...)
-	r.GET("/v1/connectors/:cid", withBase(h.GetConnector)...)
-	r.PATCH("/v1/connectors/:cid", withBase(h.UpdateConnector)...)
-	r.DELETE("/v1/connectors/:cid", withBase(h.DeleteConnector)...)
-
-	r.POST("/v1/connectors/:cid/start", withBase(h.StartConnector)...)
-	r.POST("/v1/connectors/:cid/stop", withBase(h.StopConnector)...)
-	r.POST("/v1/connectors/:cid/reconnect", withBase(h.ReconnectConnector)...)
-	r.POST("/v1/connectors/:cid/probe", withBase(h.ProbeConnector)...)
-
-	r.GET("/v1/connectors/:cid/whitelist", withBase(h.ListWhitelist)...)
-	r.POST("/v1/connectors/:cid/whitelist", withBase(h.UpsertWhitelistMember)...)
-	r.DELETE("/v1/connectors/:cid/whitelist/:peer_id", withBase(h.RemoveWhitelistMember)...)
-
-	r.GET("/v1/connectors/:cid/bot-acl", withBase(h.ListBotACL)...)
-	r.POST("/v1/connectors/:cid/bot-acl", withBase(h.GrantBotACLPost)...)
-	r.PUT("/v1/connectors/:cid/bot-acl/:bot_id", withBase(h.GrantBotACLPut)...)
-	r.DELETE("/v1/connectors/:cid/bot-acl/:bot_id", withBase(h.RevokeBotACL)...)
-
-	r.GET("/v1/connectors/:cid/github/status", withBase(h.GetGitHubStatus)...)
-
-	// 1 direct GitHub webhook route: authenticated via X-Hub-Signature-256 HMAC-SHA256
-	// without Bearer token middleware, protected by body limit and drain guard.
-	webhookChain := make([]app.HandlerFunc, 0, len(extraMW)+3)
-	webhookChain = append(webhookChain, extraMW...)
-	if h.drainChecker != nil {
-		webhookChain = append(webhookChain, mw.RequireWriteNotDraining(h.drainChecker))
-	}
-	webhookChain = append(webhookChain, mw.BodyLimit(mw.BodyLimitConfig{DefaultMaxBytes: maxWebhookBodyBytes}), h.ReceiveGitHubWebhook)
-	r.POST("/v1/connectors/:cid/webhooks/github", webhookChain...)
-}
-
-// RegisterInternalRoutes mounts all 4 local-only Internal Agent Bridge GitHub routes.
-func (h *Handler) RegisterInternalRoutes(r route.IRouter, extraMW ...app.HandlerFunc) {
-	withMW := func(fn app.HandlerFunc) []app.HandlerFunc {
-		chain := make([]app.HandlerFunc, 0, len(extraMW)+1)
-		chain = append(chain, extraMW...)
-		return append(chain, fn)
-	}
-	r.GET("/internal/v1/github/status", withMW(h.InternalGitHubStatus)...)
-	r.GET("/internal/v1/github/pr", withMW(h.InternalGitHubPRView)...)
-	r.POST("/internal/v1/github/watch-pr", withMW(h.InternalGitHubWatchPR)...)
-	r.DELETE("/internal/v1/github/watch-pr/:wait_id", withMW(h.InternalGitHubCancelWatchPR)...)
+// InternalErrorResponse matches the canonical Internal Agent Bridge error envelope.
+type InternalErrorResponse struct {
+	OK        bool              `json:"ok"`
+	ErrorCode string            `json:"error_code"`
+	Message   string            `json:"message"`
+	Retryable bool              `json:"retryable"`
+	Details   map[string]string `json:"details"`
 }
 
 // SetCallerScope attaches the authenticated internal run token scope to c.
@@ -289,14 +219,26 @@ func rejectNullFields(fields pack.FieldSet, baseErr errno.ErrNo, keys ...string)
 	return nil
 }
 
-func validatePageLimit(raw *int) (int, error) {
+func validatePageLimit32(raw *int32) (int, error) {
 	if raw == nil {
 		return defaultConnectorLimit, nil
 	}
-	if *raw < 1 || *raw > maxConnectorLimit {
+	val := int(*raw)
+	if val < 1 || val > maxConnectorLimit {
 		return 0, errno.ValidationError.WithMessage(fmt.Sprintf("limit must be between 1 and %d.", maxConnectorLimit))
 	}
-	return *raw, nil
+	return val, nil
+}
+
+func structToRawJSON(st *structpb.Struct) (json.RawMessage, error) {
+	if st == nil {
+		return nil, nil
+	}
+	raw, err := st.MarshalJSON()
+	if err != nil {
+		return nil, errno.ValidationError.WithMessage("JSON object field could not be serialized.")
+	}
+	return json.RawMessage(raw), nil
 }
 
 func derefTrimmed(p *string) string {

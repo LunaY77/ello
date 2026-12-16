@@ -134,7 +134,9 @@ func closeRawWS(conn *websocket.Conn, code int, reason string) {
 	_ = conn.Close()
 }
 
-type wsPeerAdapter struct {
+// WSPeerAdapter bridges an upgraded gorilla/websocket connection to the
+// HostBridge service PeerConn and FrameReader interfaces with serialized writes.
+type WSPeerAdapter struct {
 	id          string
 	deviceID    string
 	role        string
@@ -146,12 +148,12 @@ type wsPeerAdapter struct {
 }
 
 var (
-	_ svc.PeerConn    = (*wsPeerAdapter)(nil)
-	_ svc.FrameReader = (*wsPeerAdapter)(nil)
+	_ svc.PeerConn    = (*WSPeerAdapter)(nil)
+	_ svc.FrameReader = (*WSPeerAdapter)(nil)
 )
 
-func newWSPeerAdapter(connID string, principal *mw.Principal, conn *websocket.Conn) *wsPeerAdapter {
-	return &wsPeerAdapter{
+func newWSPeerAdapter(connID string, principal *mw.Principal, conn *websocket.Conn) *WSPeerAdapter {
+	return &WSPeerAdapter{
 		id:          connID,
 		deviceID:    principal.DeviceID,
 		role:        string(principal.Role),
@@ -161,22 +163,22 @@ func newWSPeerAdapter(connID string, principal *mw.Principal, conn *websocket.Co
 }
 
 // ID returns the server-assigned WebSocket connection identifier.
-func (a *wsPeerAdapter) ID() string { return a.id }
+func (a *WSPeerAdapter) ID() string { return a.id }
 
 // DeviceID returns the authenticated paired device identifier, if any.
-func (a *wsPeerAdapter) DeviceID() string { return a.deviceID }
+func (a *WSPeerAdapter) DeviceID() string { return a.deviceID }
 
 // Role returns the authenticated caller role string.
-func (a *wsPeerAdapter) Role() string { return a.role }
+func (a *WSPeerAdapter) Role() string { return a.role }
 
 // BoundHostID returns the host_id pinned to an execution_node token, if set.
-func (a *wsPeerAdapter) BoundHostID() string { return a.boundHostID }
+func (a *WSPeerAdapter) BoundHostID() string { return a.boundHostID }
 
 // IsClosed reports whether the underlying WebSocket connection has been closed.
-func (a *wsPeerAdapter) IsClosed() bool { return a.closed.Load() }
+func (a *WSPeerAdapter) IsClosed() bool { return a.closed.Load() }
 
 // SendJSON serializes and writes a single JSON text frame to the peer.
-func (a *wsPeerAdapter) SendJSON(ctx context.Context, payload any) error {
+func (a *WSPeerAdapter) SendJSON(ctx context.Context, payload any) error {
 	if a.closed.Load() {
 		return net.ErrClosed
 	}
@@ -195,7 +197,7 @@ func (a *wsPeerAdapter) SendJSON(ctx context.Context, payload any) error {
 }
 
 // ReadFrame blocks until the next WebSocket frame arrives from the peer.
-func (a *wsPeerAdapter) ReadFrame() ([]byte, error) {
+func (a *WSPeerAdapter) ReadFrame() ([]byte, error) {
 	_, payload, err := a.conn.ReadMessage()
 	if err != nil {
 		a.closed.Store(true)
@@ -205,7 +207,7 @@ func (a *wsPeerAdapter) ReadFrame() ([]byte, error) {
 }
 
 // Close idempotently sends a WebSocket close control frame and closes the socket.
-func (a *wsPeerAdapter) Close(code int, reason string) error {
+func (a *WSPeerAdapter) Close(code int, reason string) error {
 	if !a.closed.CompareAndSwap(false, true) {
 		return nil
 	}

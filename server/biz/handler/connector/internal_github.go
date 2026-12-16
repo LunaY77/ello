@@ -7,6 +7,7 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 
+	bridgemodel "github.com/LunaY77/ello/server/biz/model/connectorbridge"
 	"github.com/LunaY77/ello/server/biz/pack"
 	svc "github.com/LunaY77/ello/server/biz/service/connector"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -21,13 +22,13 @@ func (h *Handler) InternalGitHubStatus(ctx context.Context, c *app.RequestContex
 		WriteInternalError(c, http.StatusServiceUnavailable, "GITHUB_SERVICE_UNAVAILABLE", "GitHub service is not configured on internal bridge.", false, nil)
 		return
 	}
-	var req InternalGitHubStatusRequest
+	var req bridgemodel.InternalGitHubStatusRequest
 	if err := pack.Bind(c, &req); err != nil {
 		h.writeInternalDomainError(c, err)
 		return
 	}
 	view, err := h.github.BuildStatus(ctx, svc.GitHubStatusOptions{
-		RequireWorkflowScope: req.RequireWorkflowScope,
+		RequireWorkflowScope: req.GetRequireWorkflowScope(),
 		FailOnAuthError:      true,
 	})
 	if err != nil {
@@ -50,20 +51,20 @@ func (h *Handler) InternalGitHubPRView(ctx context.Context, c *app.RequestContex
 		WriteInternalError(c, http.StatusServiceUnavailable, "GITHUB_SERVICE_UNAVAILABLE", "GitHub service is not configured on internal bridge.", false, nil)
 		return
 	}
-	var req InternalGitHubPRRequest
+	var req bridgemodel.InternalGitHubPRRequest
 	if err := pack.Bind(c, &req); err != nil {
 		h.writeInternalDomainError(c, err)
 		return
 	}
-	if strings.TrimSpace(req.Ref) == "" {
+	if strings.TrimSpace(req.GetRef()) == "" {
 		h.writeInternalDomainError(c, errno.GitHubValidationError.WithMessage("Query parameter 'ref' is required."))
 		return
 	}
-	host := strings.TrimSpace(req.Host)
+	host := strings.TrimSpace(req.GetHost())
 	if host == "" {
 		host = "github.com"
 	}
-	res, err := h.github.ViewPR(ctx, req.Ref, host, req.Refresh)
+	res, err := h.github.ViewPR(ctx, req.GetRef(), host, req.GetRefresh())
 	if err != nil {
 		h.writeInternalDomainError(c, err)
 		return
@@ -81,7 +82,7 @@ func (h *Handler) InternalGitHubWatchPR(ctx context.Context, c *app.RequestConte
 		WriteInternalError(c, http.StatusServiceUnavailable, "GITHUB_SERVICE_UNAVAILABLE", "GitHub service is not configured on internal bridge.", false, nil)
 		return
 	}
-	var req InternalWatchPRRequest
+	var req bridgemodel.InternalGitHubWatchPRRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		h.writeInternalDomainError(c, err)
@@ -91,7 +92,7 @@ func (h *Handler) InternalGitHubWatchPR(ctx context.Context, c *app.RequestConte
 		h.writeInternalDomainError(c, err)
 		return
 	}
-	if strings.TrimSpace(req.Subject) == "" {
+	if strings.TrimSpace(req.GetSubject()) == "" {
 		h.writeInternalDomainError(c, errno.GitHubValidationError.WithMessage("subject is required."))
 		return
 	}
@@ -104,15 +105,15 @@ func (h *Handler) InternalGitHubWatchPR(ctx context.Context, c *app.RequestConte
 
 	timeoutSec := svc.DefaultWatchPRTimeoutSeconds
 	if req.TimeoutSeconds != nil {
-		timeoutSec = *req.TimeoutSeconds
+		timeoutSec = int(*req.TimeoutSeconds)
 	}
 	maxFix := 2
 	if req.MaxFix != nil {
-		maxFix = *req.MaxFix
+		maxFix = int(*req.MaxFix)
 	}
 	fixAttempt := 1
 	if req.FixAttempt != nil {
-		fixAttempt = *req.FixAttempt
+		fixAttempt = int(*req.FixAttempt)
 	}
 	host := "github.com"
 	if req.Host != nil && strings.TrimSpace(*req.Host) != "" {
@@ -125,10 +126,10 @@ func (h *Handler) InternalGitHubWatchPR(ctx context.Context, c *app.RequestConte
 	}
 
 	view, err := h.github.WatchPR(ctx, svc.WatchPRInput{
-		Subject:        req.Subject,
+		Subject:        req.GetSubject(),
 		BotID:          targetBotID,
 		SessionID:      sessPtr,
-		WorkItemID:     req.ItemID,
+		WorkItemID:     req.ItemId,
 		TimeoutSeconds: timeoutSec,
 		MaxFix:         maxFix,
 		FixAttempt:     fixAttempt,
@@ -152,12 +153,12 @@ func (h *Handler) InternalGitHubCancelWatchPR(ctx context.Context, c *app.Reques
 		WriteInternalError(c, http.StatusServiceUnavailable, "GITHUB_SERVICE_UNAVAILABLE", "GitHub service is not configured on internal bridge.", false, nil)
 		return
 	}
-	var req InternalCancelWatchPRRequest
+	var req bridgemodel.InternalGitHubCancelWatchPRRequest
 	if err := pack.Bind(c, &req); err != nil {
 		h.writeInternalDomainError(c, err)
 		return
 	}
-	cancelled, err := h.github.CancelWatchPR(ctx, req.WaitID, scope.BotID)
+	cancelled, err := h.github.CancelWatchPR(ctx, req.GetWaitId(), scope.BotID)
 	if err != nil {
 		h.writeInternalDomainError(c, err)
 		return

@@ -7,6 +7,7 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 
+	orchmodel "github.com/LunaY77/ello/server/biz/model/public/orchestrate"
 	"github.com/LunaY77/ello/server/biz/pack"
 	svc "github.com/LunaY77/ello/server/biz/service/orchestrate"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -18,12 +19,12 @@ func (h *Handler) ListSwarmTasks(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, errno.ServiceUnavailable.WithMessage("Swarm service is not configured."))
 		return
 	}
-	var req ListSwarmTasksRequest
+	var req orchmodel.ListSwarmTasksRequest
 	if err := pack.Bind(c, &req); err != nil {
 		pack.Error(c, err)
 		return
 	}
-	limit, err := validatePageLimit(req.Limit, 50, 200)
+	limit, err := validatePageLimit32(req.Limit, 50, 200)
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -38,9 +39,9 @@ func (h *Handler) ListSwarmTasks(ctx context.Context, c *app.RequestContext) {
 		statusPtr = &st
 	}
 	resp, err := h.swarm.ListTasks(ctx, svc.ListSwarmTasksInput{
-		SwarmID: req.SwarmID,
+		SwarmID: req.GetSwarmId(),
 		Status:  statusPtr,
-		Cursor:  req.Cursor,
+		Cursor:  req.GetCursor(),
 		Limit:   limit,
 	})
 	if err != nil {
@@ -56,12 +57,12 @@ func (h *Handler) ListSwarmMessages(ctx context.Context, c *app.RequestContext) 
 		pack.Error(c, errno.ServiceUnavailable.WithMessage("Mailbox service is not configured."))
 		return
 	}
-	var req ListSwarmMessagesRequest
+	var req orchmodel.ListSwarmMessagesRequest
 	if err := pack.Bind(c, &req); err != nil {
 		pack.Error(c, err)
 		return
 	}
-	limit, err := validatePageLimit(req.Limit, 50, 200)
+	limit, err := validatePageLimit32(req.Limit, 50, 200)
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -77,11 +78,11 @@ func (h *Handler) ListSwarmMessages(ctx context.Context, c *app.RequestContext) 
 		statusPtr = &st
 	}
 	resp, err := h.mailbox.ListMessages(ctx, svc.ListSwarmMessagesInput{
-		SwarmID:  req.SwarmID,
-		ThreadID: req.ThreadID,
+		SwarmID:  req.GetSwarmId(),
+		ThreadID: req.ThreadId,
 		Kind:     kindPtr,
 		Status:   statusPtr,
-		Cursor:   req.Cursor,
+		Cursor:   req.GetCursor(),
 		Limit:    limit,
 	})
 	if err != nil {
@@ -89,16 +90,6 @@ func (h *Handler) ListSwarmMessages(ctx context.Context, c *app.RequestContext) 
 		return
 	}
 	pack.OK(c, resp)
-}
-
-func validatePageLimit(raw *int, defaultVal, maxVal int) (int, error) {
-	if raw == nil {
-		return defaultVal, nil
-	}
-	if *raw < 1 || *raw > maxVal {
-		return 0, errno.ValidationError.WithMessage(fmt.Sprintf("limit must be between 1 and %d.", maxVal))
-	}
-	return *raw, nil
 }
 
 func isValidPublicSwarmTaskStatus(st svc.SwarmTaskStatus) bool {

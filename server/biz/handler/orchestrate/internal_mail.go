@@ -8,13 +8,14 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 
+	bridgemodel "github.com/LunaY77/ello/server/biz/model/orchestratebridge"
 	"github.com/LunaY77/ello/server/biz/pack"
 	svc "github.com/LunaY77/ello/server/biz/service/orchestrate"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// MailSend handles POST /internal/v1/mail/send.
-func (h *Handler) MailSend(ctx context.Context, c *app.RequestContext) {
+// InternalMailSend handles POST /internal/v1/mail/send.
+func (h *Handler) InternalMailSend(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireInternalScope(ctx, c)
 	if !ok {
 		return
@@ -23,7 +24,7 @@ func (h *Handler) MailSend(ctx context.Context, c *app.RequestContext) {
 		WriteInternalError(c, http.StatusServiceUnavailable, "MAILBOX_PORT_UNAVAILABLE", "Mailbox service port is not configured.", false, nil)
 		return
 	}
-	var req InternalMailSendRequest
+	var req bridgemodel.InternalMailSendRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		writeInternalDomainError(c, err)
@@ -33,11 +34,16 @@ func (h *Handler) MailSend(ctx context.Context, c *app.RequestContext) {
 		writeInternalDomainError(c, err)
 		return
 	}
-	if strings.TrimSpace(req.To) == "" {
+	if strings.TrimSpace(req.GetTo()) == "" {
 		writeInternalDomainError(c, errno.ValidationError.WithMessage("to is required."))
 		return
 	}
-	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmID)
+	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmId)
+	if err != nil {
+		writeInternalDomainError(c, err)
+		return
+	}
+	payloadRaw, err := structToRawJSON(req.GetPayload())
 	if err != nil {
 		writeInternalDomainError(c, err)
 		return
@@ -51,14 +57,14 @@ func (h *Handler) MailSend(ctx context.Context, c *app.RequestContext) {
 	res, err := h.mailbox.Send(ctx, svc.MailSendInput{
 		FromBotID:     scope.BotID,
 		FromSessionID: scope.SessionID,
-		To:            req.To,
-		Kind:          svc.BotMessageKind(strings.TrimSpace(req.Kind)),
-		Body:          req.Body,
-		Payload:       req.Payload,
+		To:            req.GetTo(),
+		Kind:          svc.BotMessageKind(strings.TrimSpace(req.GetKind())),
+		Body:          req.GetBody(),
+		Payload:       payloadRaw,
 		SwarmID:       optionalStringPtr(scopedSwarm),
-		ThreadID:      req.ThreadID,
+		ThreadID:      req.ThreadId,
 		DispatchID:    scope.DispatchID,
-		WorktreeID:    req.WorktreeID,
+		WorktreeID:    req.WorktreeId,
 		CallerRunID:   &runID,
 		Traceparent:   tp,
 		Tracestate:    ts,
@@ -77,8 +83,8 @@ func (h *Handler) MailSend(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
-// MailAsk handles POST /internal/v1/mail/ask.
-func (h *Handler) MailAsk(ctx context.Context, c *app.RequestContext) {
+// InternalMailAsk handles POST /internal/v1/mail/ask.
+func (h *Handler) InternalMailAsk(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireInternalScope(ctx, c)
 	if !ok {
 		return
@@ -87,7 +93,7 @@ func (h *Handler) MailAsk(ctx context.Context, c *app.RequestContext) {
 		WriteInternalError(c, http.StatusServiceUnavailable, "MAILBOX_PORT_UNAVAILABLE", "Mailbox service port is not configured.", false, nil)
 		return
 	}
-	var req InternalMailAskRequest
+	var req bridgemodel.InternalMailAskRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		writeInternalDomainError(c, err)
@@ -97,11 +103,11 @@ func (h *Handler) MailAsk(ctx context.Context, c *app.RequestContext) {
 		writeInternalDomainError(c, err)
 		return
 	}
-	if strings.TrimSpace(req.To) == "" || strings.TrimSpace(req.Question) == "" {
+	if strings.TrimSpace(req.GetTo()) == "" || strings.TrimSpace(req.GetQuestion()) == "" {
 		writeInternalDomainError(c, errno.ValidationError.WithMessage("to and question are required."))
 		return
 	}
-	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmID)
+	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmId)
 	if err != nil {
 		writeInternalDomainError(c, err)
 		return
@@ -114,19 +120,24 @@ func (h *Handler) MailAsk(ctx context.Context, c *app.RequestContext) {
 		}
 		timeout = time.Duration(*req.TimeoutSeconds * float64(time.Second))
 	}
+	payloadRaw, err := structToRawJSON(req.GetPayload())
+	if err != nil {
+		writeInternalDomainError(c, err)
+		return
+	}
 	tp, ts := extractTraceHeaders(c, req.Traceparent, req.Tracestate)
 	runID := scope.RunID
 	res, err := h.mailbox.Ask(ctx, svc.MailAskInput{
 		FromBotID:     scope.BotID,
 		FromSessionID: scope.SessionID,
-		To:            req.To,
-		Question:      req.Question,
-		Payload:       req.Payload,
+		To:            req.GetTo(),
+		Question:      req.GetQuestion(),
+		Payload:       payloadRaw,
 		SwarmID:       optionalStringPtr(scopedSwarm),
-		ThreadID:      req.ThreadID,
+		ThreadID:      req.ThreadId,
 		DispatchID:    scope.DispatchID,
-		WorktreeID:    req.WorktreeID,
-		Wait:          req.Wait,
+		WorktreeID:    req.WorktreeId,
+		Wait:          req.GetWait(),
 		Timeout:       timeout,
 		CallerRunID:   &runID,
 		Traceparent:   tp,
@@ -145,8 +156,8 @@ func (h *Handler) MailAsk(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
-// MailInbox handles POST /internal/v1/mail/inbox.
-func (h *Handler) MailInbox(ctx context.Context, c *app.RequestContext) {
+// InternalMailInbox handles POST /internal/v1/mail/inbox.
+func (h *Handler) InternalMailInbox(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireInternalScope(ctx, c)
 	if !ok {
 		return
@@ -155,7 +166,7 @@ func (h *Handler) MailInbox(ctx context.Context, c *app.RequestContext) {
 		WriteInternalError(c, http.StatusServiceUnavailable, "MAILBOX_PORT_UNAVAILABLE", "Mailbox service port is not configured.", false, nil)
 		return
 	}
-	var req InternalMailInboxRequest
+	var req bridgemodel.InternalMailInboxRequest
 	fields, err := bindStrictOptionalObject(c, &req)
 	if err != nil {
 		writeInternalDomainError(c, err)
@@ -165,12 +176,12 @@ func (h *Handler) MailInbox(ctx context.Context, c *app.RequestContext) {
 		writeInternalDomainError(c, err)
 		return
 	}
-	limit, err := validatePageLimit(req.Limit, 50, 200)
+	limit, err := validatePageLimit32(req.Limit, 50, 200)
 	if err != nil {
 		writeInternalDomainError(c, err)
 		return
 	}
-	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmID)
+	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmId)
 	if err != nil {
 		writeInternalDomainError(c, err)
 		return
@@ -179,7 +190,7 @@ func (h *Handler) MailInbox(ctx context.Context, c *app.RequestContext) {
 		SessionID:    scope.SessionID,
 		BotID:        scope.BotID,
 		SwarmID:      optionalStringPtr(scopedSwarm),
-		MarkConsumed: req.MarkConsumed,
+		MarkConsumed: req.GetMarkConsumed(),
 		Limit:        limit,
 	})
 	if err != nil {
@@ -192,8 +203,8 @@ func (h *Handler) MailInbox(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
-// MailReply handles POST /internal/v1/mail/reply.
-func (h *Handler) MailReply(ctx context.Context, c *app.RequestContext) {
+// InternalMailReply handles POST /internal/v1/mail/reply.
+func (h *Handler) InternalMailReply(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireInternalScope(ctx, c)
 	if !ok {
 		return
@@ -202,7 +213,7 @@ func (h *Handler) MailReply(ctx context.Context, c *app.RequestContext) {
 		WriteInternalError(c, http.StatusServiceUnavailable, "MAILBOX_PORT_UNAVAILABLE", "Mailbox service port is not configured.", false, nil)
 		return
 	}
-	var req InternalMailReplyRequest
+	var req bridgemodel.InternalMailReplyRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		writeInternalDomainError(c, err)
@@ -212,11 +223,16 @@ func (h *Handler) MailReply(ctx context.Context, c *app.RequestContext) {
 		writeInternalDomainError(c, err)
 		return
 	}
-	if strings.TrimSpace(req.ReplyToMsgID) == "" || strings.TrimSpace(req.Body) == "" {
+	if strings.TrimSpace(req.GetReplyToMsgId()) == "" || strings.TrimSpace(req.GetBody()) == "" {
 		writeInternalDomainError(c, errno.ValidationError.WithMessage("reply_to_msg_id and body are required."))
 		return
 	}
-	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmID)
+	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmId)
+	if err != nil {
+		writeInternalDomainError(c, err)
+		return
+	}
+	payloadRaw, err := structToRawJSON(req.GetPayload())
 	if err != nil {
 		writeInternalDomainError(c, err)
 		return
@@ -225,9 +241,9 @@ func (h *Handler) MailReply(ctx context.Context, c *app.RequestContext) {
 	res, err := h.mailbox.Reply(ctx, svc.MailReplyInput{
 		FromBotID:       scope.BotID,
 		FromSessionID:   scope.SessionID,
-		ReplyToMsgID:    req.ReplyToMsgID,
-		Body:            req.Body,
-		Payload:         req.Payload,
+		ReplyToMsgID:    req.GetReplyToMsgId(),
+		Body:            req.GetBody(),
+		Payload:         payloadRaw,
 		ExpectedSwarmID: optionalStringPtr(scopedSwarm),
 		DispatchID:      scope.DispatchID,
 		Traceparent:     tp,

@@ -17,9 +17,15 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/mw"
 	"github.com/LunaY77/ello/server/biz/pack"
+	orchrouter "github.com/LunaY77/ello/server/biz/router/orchestrate"
 	svc "github.com/LunaY77/ello/server/biz/service/orchestrate"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+var (
+	_ orchrouter.ServiceHandler         = (*Handler)(nil)
+	_ orchrouter.InternalServiceHandler = (*Handler)(nil)
 )
 
 type stubTokenVerifier struct {
@@ -143,10 +149,11 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 		Swarm:    swarmSvc,
 		Mailbox:  mailSvc,
 		Workflow: wfEng,
+	})
+	orchrouter.RegisterProtected(engine, h, orchrouter.MiddlewareConfig{
 		Verifier: verifier,
 	})
-	h.RegisterRoutes(engine)
-	h.RegisterInternalRoutes(engine, func(reqCtx context.Context, c *app.RequestContext) {
+	orchrouter.RegisterInternal(engine, h, func(reqCtx context.Context, c *app.RequestContext) {
 		if sc, ok := env.scopes[string(c.GetHeader("X-Test-Run-Token"))]; ok {
 			c.Set(callerScopeReqKey, sc)
 		}
@@ -488,5 +495,52 @@ func TestInternalRoutesCrossSwarmTokenScopeAndZeroLeak(t *testing.T) {
 		if bytes.Contains(rec.Body.Bytes(), []byte(spB.Dispatch.ID)) || errResp.Details["active_dispatch_id"] != "" {
 			t.Fatalf("probe %s leaked active_dispatch_id: %s", tc.name, rec.Body.String())
 		}
+	}
+}
+
+func TestInternalSwarmSpawnBatchNestedStrictValidationAndNilGuard(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	leadHdr := ut.Header{Key: "X-Test-Run-Token", Value: "lead-run"}
+
+	invalidCases := []struct {
+		name string
+		body string
+	}{
+		{name: "null_item_element", body: `{"items":[null]}`},
+		{name: "second_item_null", body: `{"items":[{"to":"dev","title":"ok"},null]}`},
+		{name: "non_object_item", body: `{"items":["not-an-object"]}`},
+		{name: "case_variant_keys", body: `{"items":[{"To":"dev","Title":"smuggled"}]}`},
+		{name: "unknown_nested_key", body: `{"items":[{"to":"dev","title":"ok","extra_field":1}]}`},
+		{name: "null_to", body: `{"items":[{"to":null,"title":"ok"}]}`},
+		{name: "null_title", body: `{"items":[{"to":"dev","title":null}]}`},
+		{name: "null_spec", body: `{"items":[{"to":"dev","title":"ok","spec":null}]}`},
+		{name: "null_worktree_mode", body: `{"items":[{"to":"dev","title":"ok","worktree_mode":null}]}`},
+		{name: "null_depends_on_task_ids", body: `{"items":[{"to":"dev","title":"ok","depends_on_task_ids":null}]}`},
+		{name: "null_verification_policy", body: `{"items":[{"to":"dev","title":"ok","verification_policy":null}]}`},
+		{name: "null_max_attempts", body: `{"items":[{"to":"dev","title":"ok","max_attempts":null}]}`},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/spawn", tc.body, leadHdr)
+			if rec.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("POST /internal/v1/swarm/spawn (%s) = HTTP %d, want 422: %s", tc.name, rec.Code, rec.Body.String())
+			}
+			var errResp InternalErrorResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+				t.Fatalf("unmarshal error response for %s: %v", tc.name, err)
+			}
+			if errResp.ErrorCode != "VALIDATION_ERROR" {
+				t.Fatalf("case %s error_code=%q, want VALIDATION_ERROR", tc.name, errResp.ErrorCode)
+			}
+		})
+	}
+
+	// Valid batch spawn with nullable worktree_id/work_item_id explicitly null must succeed.
+	validBody := `{"items":[{"to":"dev","title":"Batch item 1","worktree_id":null,"work_item_id":null}],"dispatch_run":false}`
+	rec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/spawn", validBody, leadHdr)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid batch spawn = HTTP %d, want 200: %s", rec.Code, rec.Body.String())
 	}
 }

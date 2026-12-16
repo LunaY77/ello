@@ -15,8 +15,8 @@ import (
 	"sync/atomic"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/cloudwego/hertz/pkg/route"
 
+	hbmodel "github.com/LunaY77/ello/server/biz/model/public/hostbridge"
 	"github.com/LunaY77/ello/server/biz/mw"
 	"github.com/LunaY77/ello/server/biz/pack"
 	svc "github.com/LunaY77/ello/server/biz/service/hostbridge"
@@ -65,30 +65,6 @@ func NewHandler(cfg Config) *Handler {
 	}
 }
 
-// RegisterRoutes mounts all HostBridge HTTP and WebSocket routes onto r.
-// HTTP routes apply mw.Auth (with drain enforcement) when Verifier is configured;
-// the WebSocket route authenticates inside the upgrade handler so rejected
-// connections receive deterministic 4401/4403/1001 close frames.
-func (h *Handler) RegisterRoutes(r route.IRouter, extraMW ...app.HandlerFunc) {
-	httpChain := make([]app.HandlerFunc, 0, len(extraMW)+2)
-	httpChain = append(httpChain, extraMW...)
-	if h.verifier != nil {
-		var opts []mw.AuthOption
-		if h.drainChecker != nil {
-			opts = append(opts, mw.WithDrainChecker(h.drainChecker))
-		}
-		httpChain = append(httpChain, mw.Auth(h.verifier, opts...))
-	}
-
-	hostsChain := make([]app.HandlerFunc, 0, len(httpChain)+2)
-	hostsChain = append(hostsChain, httpChain...)
-	hostsChain = append(hostsChain, mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient), h.ListHosts)
-
-	r.GET("/v1/hosts", hostsChain...)
-	r.POST(ArtifactUploadRoutePath, append(append([]app.HandlerFunc(nil), httpChain...), h.UploadArtifact)...)
-	r.GET("/v1/hosts/bridge", append(append([]app.HandlerFunc(nil), extraMW...), h.WSBridgeHandler())...)
-}
-
 // ListHosts handles GET /v1/hosts, pruning stale hosts before returning the
 // currently online host snapshots. Only control-plane callers (local_admin and
 // ui_client) are permitted; execution nodes are rejected with 403.
@@ -108,6 +84,11 @@ func (h *Handler) ListHosts(ctx context.Context, c *app.RequestContext) {
 	}
 	if !principal.CanManageControlPlane() {
 		pack.Error(c, errno.Forbidden.WithMessage("Caller role is not permitted to list hosts."))
+		return
+	}
+	var req hbmodel.ListHostsRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
 		return
 	}
 	h.bridge.PruneStaleHosts()
@@ -137,12 +118,12 @@ func (h *Handler) UploadArtifact(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	var pathParams svc.ArtifactUploadPathParams
-	if err := pack.Bind(c, &pathParams); err != nil {
+	var req hbmodel.UploadHostArtifactRequest
+	if err := pack.Bind(c, &req); err != nil {
 		pack.Error(c, err)
 		return
 	}
-	safeHostID, err := svc.ValidateSafeHostID(pathParams.HostID)
+	safeHostID, err := svc.ValidateSafeHostID(req.GetHostId())
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -178,9 +159,9 @@ func (h *Handler) UploadArtifact(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	pack.Created(c, svc.ArtifactUploadResponse{
-		ArtifactID: stored.ArtifactID,
-		SHA256:     stored.SHA256,
+	pack.Created(c, &hbmodel.HostArtifactUploadResponse{
+		ArtifactId: stored.ArtifactID,
+		Sha256:     stored.SHA256,
 		SizeBytes:  stored.SizeBytes,
 		MimeType:   stored.MimeType,
 	})

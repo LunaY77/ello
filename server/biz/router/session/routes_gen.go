@@ -6,7 +6,7 @@ import (
 	"context"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/cloudwego/hertz/pkg/app/server"
+	"github.com/cloudwego/hertz/pkg/route"
 )
 
 // ServiceHandler defines the strongly typed Hertz handler contract for SessionService.
@@ -41,14 +41,14 @@ type ServiceHandler interface {
 }
 
 // Register mounts all SessionService routes onto r with optional common middleware.
-func Register(r *server.Hertz, h ServiceHandler, mw ...app.HandlerFunc) {
+func Register(r route.IRouter, h ServiceHandler, mw ...app.HandlerFunc) {
 	RegisterWithMiddleware(r, h, nil, mw...)
 }
 
 // RegisterWithMiddleware mounts all SessionService routes onto r, applying commonMW
 // followed by any per-operation middleware returned by routeMW.
 func RegisterWithMiddleware(
-	r *server.Hertz,
+	r route.IRouter,
 	h ServiceHandler,
 	routeMW func(method string) []app.HandlerFunc,
 	commonMW ...app.HandlerFunc,
@@ -62,31 +62,31 @@ func RegisterWithMiddleware(
 		chain = append(chain, fn)
 		r.Handle(httpMethod, routePath, chain...)
 	}
-	mount("POST", "/v1/sessions/:sid/cancel", "CancelSession", h.CancelSession)
-	mount("POST", "/v1/sessions/:sid/compact", "CompactSession", h.CompactSession)
+	mount("GET", "/v1/sessions", "ListSessions", h.ListSessions)
 	mount("POST", "/v1/sessions", "CreateSession", h.CreateSession)
 	mount("DELETE", "/v1/sessions/:sid", "DeleteSession", h.DeleteSession)
-	mount("DELETE", "/v1/sessions/:sid/queue/:qid", "DeleteSessionQueueItem", h.DeleteSessionQueueItem)
-	mount("POST", "/v1/sessions/:sid/fork", "ForkSession", h.ForkSession)
 	mount("GET", "/v1/sessions/:sid", "GetSession", h.GetSession)
-	mount("GET", "/v1/sessions/:sid/visuals/:filename", "GetSessionVisual", h.GetSessionVisual)
-	mount("GET", "/v1/sessions/:sid/visuals/image", "GetSessionVisualImage", h.GetSessionVisualImage)
-	mount("GET", "/v1/usage", "GetUsage", h.GetUsage)
-	mount("POST", "/v1/sessions/:sid/handover", "HandoverSession", h.HandoverSession)
-	mount("GET", "/v1/sessions/:sid/branches", "ListSessionBranches", h.ListSessionBranches)
-	mount("GET", "/v1/sessions/:sid/queue", "ListSessionQueue", h.ListSessionQueue)
-	mount("GET", "/v1/sessions/:sid/records", "ListSessionRecords", h.ListSessionRecords)
-	mount("GET", "/v1/sessions", "ListSessions", h.ListSessions)
-	mount("POST", "/v1/sessions/:sid/side-chats/:side_id/merge", "MergeSideChat", h.MergeSideChat)
 	mount("PATCH", "/v1/sessions/:sid", "PatchSession", h.PatchSession)
-	mount("PATCH", "/v1/sessions/:sid/queue/:qid", "PatchSessionQueueItem", h.PatchSessionQueueItem)
-	mount("POST", "/v1/sessions/:sid/promote", "PromoteSession", h.PromoteSession)
-	mount("POST", "/v1/sessions/:sid/queue/:qid/promote", "PromoteSessionQueueItem", h.PromoteSessionQueueItem)
 	mount("POST", "/v1/sessions/:sid/bot-offers/:offer_id", "ResolveBotOffer", h.ResolveBotOffer)
+	mount("GET", "/v1/sessions/:sid/branches", "ListSessionBranches", h.ListSessionBranches)
+	mount("POST", "/v1/sessions/:sid/cancel", "CancelSession", h.CancelSession)
+	mount("POST", "/v1/sessions/:sid/compact", "CompactSession", h.CompactSession)
+	mount("POST", "/v1/sessions/:sid/fork", "ForkSession", h.ForkSession)
+	mount("POST", "/v1/sessions/:sid/handover", "HandoverSession", h.HandoverSession)
+	mount("POST", "/v1/sessions/:sid/messages", "SendSessionMessage", h.SendSessionMessage)
+	mount("POST", "/v1/sessions/:sid/promote", "PromoteSession", h.PromoteSession)
+	mount("GET", "/v1/sessions/:sid/queue", "ListSessionQueue", h.ListSessionQueue)
+	mount("DELETE", "/v1/sessions/:sid/queue/:qid", "DeleteSessionQueueItem", h.DeleteSessionQueueItem)
+	mount("PATCH", "/v1/sessions/:sid/queue/:qid", "PatchSessionQueueItem", h.PatchSessionQueueItem)
+	mount("POST", "/v1/sessions/:sid/queue/:qid/promote", "PromoteSessionQueueItem", h.PromoteSessionQueueItem)
+	mount("GET", "/v1/sessions/:sid/records", "ListSessionRecords", h.ListSessionRecords)
 	mount("POST", "/v1/sessions/:sid/restore", "RestoreSession", h.RestoreSession)
 	mount("POST", "/v1/sessions/:sid/resume", "ResumeSession", h.ResumeSession)
 	mount("POST", "/v1/sessions/:sid/rewind", "RewindSession", h.RewindSession)
-	mount("POST", "/v1/sessions/:sid/messages", "SendSessionMessage", h.SendSessionMessage)
+	mount("POST", "/v1/sessions/:sid/side-chats/:side_id/merge", "MergeSideChat", h.MergeSideChat)
 	mount("POST", "/v1/sessions/:sid/stop", "StopSession", h.StopSession)
 	mount("GET", "/v1/sessions/:sid/stream", "StreamSession", h.StreamSession)
+	mount("GET", "/v1/sessions/:sid/visuals/image", "GetSessionVisualImage", h.GetSessionVisualImage)
+	mount("GET", "/v1/sessions/:sid/visuals/:filename", "GetSessionVisual", h.GetSessionVisual)
+	mount("GET", "/v1/usage", "GetUsage", h.GetUsage)
 }

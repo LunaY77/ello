@@ -1,0 +1,80 @@
+syntax = "proto3";
+
+package ello.public.hostbridge;
+
+import "api/api.proto";
+import "google/api/annotations.proto";
+import "google/protobuf/struct.proto";
+
+option go_package = "public/hostbridge";
+
+// HostLeaseMetadata holds desktop CDP lease details and host runtime metadata.
+message HostLeaseMetadata {
+  string lease_id = 1 [(api.go_tag) = 'json:"lease_id,omitempty"'];
+  string cdp_ws_url = 2 [(api.go_tag) = 'json:"cdp_ws_url,omitempty"'];
+  string cdp_token_header = 3 [(api.go_tag) = 'json:"cdp_token_header,omitempty"'];
+  string electron_version = 4 [(api.go_tag) = 'json:"electron_version,omitempty"'];
+  string platform = 5 [(api.go_tag) = 'json:"platform,omitempty"'];
+  string app_version = 6 [(api.go_tag) = 'json:"app_version,omitempty"'];
+  google.protobuf.Struct metadata = 7 [(api.go_tag) = 'json:"metadata,omitempty"'];
+}
+
+// HostInfo is an immutable snapshot of a connected execution host.
+message HostInfo {
+  string host_id = 1 [(api.go_tag) = 'json:"host_id"'];
+  string connection_id = 2 [(api.go_tag) = 'json:"connection_id"'];
+  repeated string capabilities = 3 [(api.go_tag) = 'json:"capabilities"'];
+  string cdp_ws_url = 4 [(api.go_tag) = 'json:"cdp_ws_url,omitempty"'];
+  HostLeaseMetadata lease = 5 [(api.go_tag) = 'json:"lease"'];
+  string connected_at = 6 [(api.go_tag) = 'json:"connected_at"'];
+  string last_heartbeat_at = 7 [(api.go_tag) = 'json:"last_heartbeat_at"'];
+  bool healthy = 8 [(api.go_tag) = 'json:"healthy"'];
+  string display_name = 9 [(api.go_tag) = 'json:"display_name,omitempty"'];
+  string device_id = 10 [(api.go_tag) = 'json:"device_id,omitempty"'];
+  string node_kind = 11 [(api.go_tag) = 'json:"node_kind"'];
+  string os = 12 [(api.go_tag) = 'json:"os,omitempty"'];
+  string arch = 13 [(api.go_tag) = 'json:"arch,omitempty"'];
+  string transport = 14 [(api.go_tag) = 'json:"transport"'];
+  int32 active_jobs = 15 [(api.go_tag) = 'json:"active_jobs"'];
+  int64 lease_epoch = 16 [(api.go_tag) = 'json:"lease_epoch"'];
+}
+
+// ListHostsRequest queries currently online execution hosts.
+message ListHostsRequest {}
+
+// HostListResponse is returned by GET /v1/hosts.
+message HostListResponse {
+  repeated HostInfo items = 1 [(api.go_tag) = 'json:"items"'];
+}
+
+// UploadHostArtifactRequest binds the host_id path parameter for streaming
+// binary artifact uploads (raw body is streamed directly without JSON decoding).
+message UploadHostArtifactRequest {
+  string host_id = 1 [(api.path) = "host_id"];
+}
+
+// HostArtifactUploadResponse is returned with HTTP 201 Created by POST /v1/hosts/:host_id/artifacts.
+message HostArtifactUploadResponse {
+  string artifact_id = 1 [(api.go_tag) = 'json:"artifact_id"'];
+  string sha256 = 2 [(api.go_tag) = 'json:"sha256"'];
+  int64 size_bytes = 3 [(api.go_tag) = 'json:"size_bytes"'];
+  string mime_type = 4 [(api.go_tag) = 'json:"mime_type"'];
+}
+
+// HostBridgeService exposes multi-host discovery and remote execution artifact
+// upload routes under /v1/hosts.
+service HostBridgeService {
+  rpc ListHosts(ListHostsRequest) returns (HostListResponse) {
+    option (api.get) = "/v1/hosts";
+    option (google.api.http) = {
+      get: "/v1/hosts"
+    };
+  }
+
+  rpc UploadArtifact(UploadHostArtifactRequest) returns (HostArtifactUploadResponse) {
+    option (api.post) = "/v1/hosts/:host_id/artifacts";
+    option (google.api.http) = {
+      post: "/v1/hosts/{host_id}/artifacts"
+    };
+  }
+}

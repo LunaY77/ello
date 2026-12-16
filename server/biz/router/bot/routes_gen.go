@@ -6,7 +6,7 @@ import (
 	"context"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/cloudwego/hertz/pkg/app/server"
+	"github.com/cloudwego/hertz/pkg/route"
 )
 
 // ServiceHandler defines the strongly typed Hertz handler contract for BotService.
@@ -62,14 +62,14 @@ type ServiceHandler interface {
 }
 
 // Register mounts all BotService routes onto r with optional common middleware.
-func Register(r *server.Hertz, h ServiceHandler, mw ...app.HandlerFunc) {
+func Register(r route.IRouter, h ServiceHandler, mw ...app.HandlerFunc) {
 	RegisterWithMiddleware(r, h, nil, mw...)
 }
 
 // RegisterWithMiddleware mounts all BotService routes onto r, applying commonMW
 // followed by any per-operation middleware returned by routeMW.
 func RegisterWithMiddleware(
-	r *server.Hertz,
+	r route.IRouter,
 	h ServiceHandler,
 	routeMW func(method string) []app.HandlerFunc,
 	commonMW ...app.HandlerFunc,
@@ -83,52 +83,52 @@ func RegisterWithMiddleware(
 		chain = append(chain, fn)
 		r.Handle(httpMethod, routePath, chain...)
 	}
-	mount("POST", "/v1/items/:item_id/comments", "AddWorkItemComment", h.AddWorkItemComment)
-	mount("POST", "/v1/items/:item_id/dependencies", "AddWorkItemDependency", h.AddWorkItemDependency)
-	mount("POST", "/v1/items/:item_id/links", "AddWorkItemLink", h.AddWorkItemLink)
-	mount("POST", "/v1/bots", "CreateBot", h.CreateBot)
-	mount("POST", "/v1/bot-folders", "CreateBotFolder", h.CreateBotFolder)
-	mount("POST", "/v1/items", "CreateWorkItem", h.CreateWorkItem)
-	mount("DELETE", "/v1/bots/:bot_id", "DeleteBot", h.DeleteBot)
-	mount("DELETE", "/v1/bot-folders/:folder_id", "DeleteBotFolder", h.DeleteBotFolder)
-	mount("DELETE", "/v1/bots/:bot_id/memory/:topic", "DeleteBotMemoryTopic", h.DeleteBotMemoryTopic)
-	mount("DELETE", "/v1/projects/:project_id/memory/:topic", "DeleteProjectMemoryTopic", h.DeleteProjectMemoryTopic)
-	mount("DELETE", "/v1/items/:item_id", "DeleteWorkItem", h.DeleteWorkItem)
-	mount("DELETE", "/v1/items/:item_id/links/:link_id", "DeleteWorkItemLink", h.DeleteWorkItemLink)
-	mount("GET", "/v1/bots/:bot_id", "GetBot", h.GetBot)
-	mount("GET", "/v1/bots/:bot_id/memory/:topic", "GetBotMemoryTopic", h.GetBotMemoryTopic)
-	mount("GET", "/v1/bots/:bot_id/soul", "GetBotSoul", h.GetBotSoul)
-	mount("GET", "/v1/bots/:bot_id/memory/tidy-runs/:run_id", "GetBotTidyRun", h.GetBotTidyRun)
-	mount("GET", "/v1/inbox/:item_id", "GetInboxItem", h.GetInboxItem)
-	mount("GET", "/v1/projects/:project_id/memory/:topic", "GetProjectMemoryTopic", h.GetProjectMemoryTopic)
-	mount("GET", "/v1/items/:item_id", "GetWorkItem", h.GetWorkItem)
-	mount("GET", "/v1/items/:item_id/attachments/:filename", "GetWorkItemAttachment", h.GetWorkItemAttachment)
-	mount("PUT", "/v1/bots/:bot_id/projects/:project_id", "GrantBotProject", h.GrantBotProject)
 	mount("GET", "/v1/bot-folders", "ListBotFolders", h.ListBotFolders)
-	mount("GET", "/v1/bots/:bot_id/memory", "ListBotMemory", h.ListBotMemory)
-	mount("GET", "/v1/bots/:bot_id/projects", "ListBotProjects", h.ListBotProjects)
-	mount("GET", "/v1/bots/:bot_id/memory/tidy-runs", "ListBotTidyRuns", h.ListBotTidyRuns)
-	mount("GET", "/v1/bots", "ListBots", h.ListBots)
-	mount("GET", "/v1/inbox", "ListInboxItems", h.ListInboxItems)
-	mount("GET", "/v1/projects/:project_id/memory", "ListProjectMemory", h.ListProjectMemory)
-	mount("GET", "/v1/items/:item_id/comments", "ListWorkItemComments", h.ListWorkItemComments)
-	mount("GET", "/v1/items", "ListWorkItems", h.ListWorkItems)
+	mount("POST", "/v1/bot-folders", "CreateBotFolder", h.CreateBotFolder)
+	mount("POST", "/v1/bot-folders/reorder", "ReorderBotFolders", h.ReorderBotFolders)
+	mount("DELETE", "/v1/bot-folders/:folder_id", "DeleteBotFolder", h.DeleteBotFolder)
+	mount("PATCH", "/v1/bot-folders/:folder_id", "UpdateBotFolder", h.UpdateBotFolder)
 	mount("POST", "/v1/bot-folders/:folder_id/mark-read", "MarkBotFolderRead", h.MarkBotFolderRead)
+	mount("GET", "/v1/bots", "ListBots", h.ListBots)
+	mount("POST", "/v1/bots", "CreateBot", h.CreateBot)
+	mount("DELETE", "/v1/bots/:bot_id", "DeleteBot", h.DeleteBot)
+	mount("GET", "/v1/bots/:bot_id", "GetBot", h.GetBot)
+	mount("PATCH", "/v1/bots/:bot_id", "UpdateBot", h.UpdateBot)
+	mount("POST", "/v1/bots/:bot_id/home-session/reset", "ResetBotHomeSession", h.ResetBotHomeSession)
+	mount("GET", "/v1/bots/:bot_id/memory", "ListBotMemory", h.ListBotMemory)
+	mount("POST", "/v1/bots/:bot_id/memory/tidy", "TriggerBotMemoryTidy", h.TriggerBotMemoryTidy)
+	mount("GET", "/v1/bots/:bot_id/memory/tidy-runs", "ListBotTidyRuns", h.ListBotTidyRuns)
+	mount("GET", "/v1/bots/:bot_id/memory/tidy-runs/:run_id", "GetBotTidyRun", h.GetBotTidyRun)
+	mount("POST", "/v1/bots/:bot_id/memory/tidy-runs/:run_id/undo", "UndoBotTidyRun", h.UndoBotTidyRun)
+	mount("DELETE", "/v1/bots/:bot_id/memory/:topic", "DeleteBotMemoryTopic", h.DeleteBotMemoryTopic)
+	mount("GET", "/v1/bots/:bot_id/memory/:topic", "GetBotMemoryTopic", h.GetBotMemoryTopic)
+	mount("PUT", "/v1/bots/:bot_id/memory/:topic", "PutBotMemoryTopic", h.PutBotMemoryTopic)
 	mount("POST", "/v1/bots/:bot_id/mute", "MuteBot", h.MuteBot)
 	mount("POST", "/v1/bots/:bot_id/pause", "PauseBot", h.PauseBot)
-	mount("PUT", "/v1/bots/:bot_id/memory/:topic", "PutBotMemoryTopic", h.PutBotMemoryTopic)
-	mount("PUT", "/v1/bots/:bot_id/soul", "PutBotSoul", h.PutBotSoul)
-	mount("PUT", "/v1/projects/:project_id/memory/:topic", "PutProjectMemoryTopic", h.PutProjectMemoryTopic)
-	mount("DELETE", "/v1/items/:item_id/dependencies/:depends_on_item_id", "RemoveWorkItemDependency", h.RemoveWorkItemDependency)
-	mount("POST", "/v1/bot-folders/reorder", "ReorderBotFolders", h.ReorderBotFolders)
-	mount("POST", "/v1/bots/:bot_id/home-session/reset", "ResetBotHomeSession", h.ResetBotHomeSession)
-	mount("POST", "/v1/inbox/:item_id/resolve", "ResolveInboxItem", h.ResolveInboxItem)
-	mount("POST", "/v1/bots/:bot_id/resume", "ResumeBot", h.ResumeBot)
+	mount("GET", "/v1/bots/:bot_id/projects", "ListBotProjects", h.ListBotProjects)
 	mount("DELETE", "/v1/bots/:bot_id/projects/:project_id", "RevokeBotProject", h.RevokeBotProject)
-	mount("POST", "/v1/bots/:bot_id/memory/tidy", "TriggerBotMemoryTidy", h.TriggerBotMemoryTidy)
-	mount("POST", "/v1/bots/:bot_id/memory/tidy-runs/:run_id/undo", "UndoBotTidyRun", h.UndoBotTidyRun)
+	mount("PUT", "/v1/bots/:bot_id/projects/:project_id", "GrantBotProject", h.GrantBotProject)
+	mount("POST", "/v1/bots/:bot_id/resume", "ResumeBot", h.ResumeBot)
+	mount("GET", "/v1/bots/:bot_id/soul", "GetBotSoul", h.GetBotSoul)
+	mount("PUT", "/v1/bots/:bot_id/soul", "PutBotSoul", h.PutBotSoul)
 	mount("POST", "/v1/bots/:bot_id/unmute", "UnmuteBot", h.UnmuteBot)
-	mount("PATCH", "/v1/bots/:bot_id", "UpdateBot", h.UpdateBot)
-	mount("PATCH", "/v1/bot-folders/:folder_id", "UpdateBotFolder", h.UpdateBotFolder)
+	mount("GET", "/v1/inbox", "ListInboxItems", h.ListInboxItems)
+	mount("GET", "/v1/inbox/:item_id", "GetInboxItem", h.GetInboxItem)
+	mount("POST", "/v1/inbox/:item_id/resolve", "ResolveInboxItem", h.ResolveInboxItem)
+	mount("GET", "/v1/items", "ListWorkItems", h.ListWorkItems)
+	mount("POST", "/v1/items", "CreateWorkItem", h.CreateWorkItem)
+	mount("DELETE", "/v1/items/:item_id", "DeleteWorkItem", h.DeleteWorkItem)
+	mount("GET", "/v1/items/:item_id", "GetWorkItem", h.GetWorkItem)
 	mount("PATCH", "/v1/items/:item_id", "UpdateWorkItem", h.UpdateWorkItem)
+	mount("GET", "/v1/items/:item_id/attachments/:filename", "GetWorkItemAttachment", h.GetWorkItemAttachment)
+	mount("GET", "/v1/items/:item_id/comments", "ListWorkItemComments", h.ListWorkItemComments)
+	mount("POST", "/v1/items/:item_id/comments", "AddWorkItemComment", h.AddWorkItemComment)
+	mount("POST", "/v1/items/:item_id/dependencies", "AddWorkItemDependency", h.AddWorkItemDependency)
+	mount("DELETE", "/v1/items/:item_id/dependencies/:depends_on_item_id", "RemoveWorkItemDependency", h.RemoveWorkItemDependency)
+	mount("POST", "/v1/items/:item_id/links", "AddWorkItemLink", h.AddWorkItemLink)
+	mount("DELETE", "/v1/items/:item_id/links/:link_id", "DeleteWorkItemLink", h.DeleteWorkItemLink)
+	mount("GET", "/v1/projects/:project_id/memory", "ListProjectMemory", h.ListProjectMemory)
+	mount("DELETE", "/v1/projects/:project_id/memory/:topic", "DeleteProjectMemoryTopic", h.DeleteProjectMemoryTopic)
+	mount("GET", "/v1/projects/:project_id/memory/:topic", "GetProjectMemoryTopic", h.GetProjectMemoryTopic)
+	mount("PUT", "/v1/projects/:project_id/memory/:topic", "PutProjectMemoryTopic", h.PutProjectMemoryTopic)
 }

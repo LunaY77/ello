@@ -61,7 +61,21 @@ func generateCLIClient(repoRoot, idlDir, thirdPartyDir string, protos []string) 
 
 func extractCLISchema(fds *descriptorpb.FileDescriptorSet) ([]cliMessage, []cliMethod, error) {
 	msgByFullName, messages := collectElloMessages(fds)
+	seenMsgs := make(map[string]struct{}, len(messages))
+	for _, msg := range messages {
+		if _, dup := seenMsgs[msg.GoName]; dup {
+			return nil, nil, fmt.Errorf("duplicate CLI DTO message name %q across idl/*.proto", msg.GoName)
+		}
+		seenMsgs[msg.GoName] = struct{}{}
+	}
 	methods := collectElloMethods(fds, msgByFullName)
+	seenMethods := make(map[string]struct{}, len(methods))
+	for _, m := range methods {
+		if _, dup := seenMethods[m.Name]; dup {
+			return nil, nil, fmt.Errorf("duplicate CLI method name %q across idl/*.proto", m.Name)
+		}
+		seenMethods[m.Name] = struct{}{}
+	}
 	return messages, methods, nil
 }
 

@@ -2,18 +2,20 @@ package orchestrate
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
 
+	bridgemodel "github.com/LunaY77/ello/server/biz/model/orchestratebridge"
 	"github.com/LunaY77/ello/server/biz/pack"
 	svc "github.com/LunaY77/ello/server/biz/service/orchestrate"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// SwarmSpawn handles POST /internal/v1/swarm/spawn.
-func (h *Handler) SwarmSpawn(ctx context.Context, c *app.RequestContext) {
+// InternalSwarmSpawn handles POST /internal/v1/swarm/spawn.
+func (h *Handler) InternalSwarmSpawn(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireInternalScope(ctx, c)
 	if !ok {
 		return
@@ -22,7 +24,7 @@ func (h *Handler) SwarmSpawn(ctx context.Context, c *app.RequestContext) {
 		WriteInternalError(c, http.StatusServiceUnavailable, "SWARM_PORT_UNAVAILABLE", "Swarm service port is not configured.", false, nil)
 		return
 	}
-	var req InternalSwarmSpawnRequest
+	var req bridgemodel.InternalSwarmSpawnRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		writeInternalDomainError(c, err)
@@ -34,8 +36,12 @@ func (h *Handler) SwarmSpawn(ctx context.Context, c *app.RequestContext) {
 		writeInternalDomainError(c, err)
 		return
 	}
+	if err := validateStrictSwarmSpawnItems(fields); err != nil {
+		writeInternalDomainError(c, err)
+		return
+	}
 
-	hasBatch := len(req.Items) > 0
+	hasBatch := len(req.GetItems()) > 0
 	hasSingle := req.To != nil || req.Title != nil
 	if hasBatch && hasSingle {
 		writeInternalDomainError(c, errno.ValidationError.WithMessage("Provide either single ('to'+'title') or batch 'items', not both."))
@@ -45,12 +51,12 @@ func (h *Handler) SwarmSpawn(ctx context.Context, c *app.RequestContext) {
 		writeInternalDomainError(c, errno.ValidationError.WithMessage("Single spawn requires both 'to' and 'title', or provide non-empty 'items'."))
 		return
 	}
-	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmID)
+	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmId)
 	if err != nil {
 		writeInternalDomainError(c, err)
 		return
 	}
-	req.SwarmID = optionalStringPtr(scopedSwarm)
+	req.SwarmId = optionalStringPtr(scopedSwarm)
 
 	dispatchRun := true
 	if req.DispatchRun != nil {
@@ -58,43 +64,58 @@ func (h *Handler) SwarmSpawn(ctx context.Context, c *app.RequestContext) {
 	}
 	tp, ts := extractTraceHeaders(c, req.Traceparent, req.Tracestate)
 	if hasBatch {
-		h.handleSwarmSpawnBatch(ctx, c, scope, req, tp, ts, dispatchRun)
+		h.handleSwarmSpawnBatch(ctx, c, scope, &req, tp, ts, dispatchRun)
 		return
 	}
-	h.handleSwarmSpawnSingle(ctx, c, scope, req, tp, ts, dispatchRun)
+	h.handleSwarmSpawnSingle(ctx, c, scope, &req, tp, ts, dispatchRun)
 }
 
 func (h *Handler) handleSwarmSpawnBatch(
 	ctx context.Context,
 	c *app.RequestContext,
 	scope *svc.CallerScope,
-	req InternalSwarmSpawnRequest,
+	req *bridgemodel.InternalSwarmSpawnRequest,
 	tp, ts *string,
 	dispatchRun bool,
 ) {
-	specs := make([]svc.SwarmSpawnSpec, len(req.Items))
-	for i, item := range req.Items {
-		wtMode, err := parseWorktreeMode(item.WorktreeMode)
+	items := req.GetItems()
+	specs := make([]svc.SwarmSpawnSpec, len(items))
+	for i, item := range items {
+		if item == nil {
+			writeInternalDomainError(c, errno.ValidationError.WithMessage(fmt.Sprintf("items[%d] must be a non-null JSON object.", i)))
+			return
+		}
+		wtMode, err := parseWorktreeMode(item.GetWorktreeMode())
+		if err != nil {
+			writeInternalDomainError(c, err)
+			return
+		}
+		specRaw, err := structToRawJSON(item.GetSpec())
+		if err != nil {
+			writeInternalDomainError(c, err)
+			return
+		}
+		policyRaw, err := structToRawJSON(item.GetVerificationPolicy())
 		if err != nil {
 			writeInternalDomainError(c, err)
 			return
 		}
 		specs[i] = svc.SwarmSpawnSpec{
-			To:                 item.To,
-			Title:              item.Title,
-			Spec:               item.Spec,
-			WorktreeID:         item.WorktreeID,
+			To:                 item.GetTo(),
+			Title:              item.GetTitle(),
+			Spec:               specRaw,
+			WorktreeID:         item.WorktreeId,
 			WorktreeMode:       wtMode,
-			WorkItemID:         item.WorkItemID,
-			DependsOnTaskIDs:   item.DependsOnTaskIDs,
-			VerificationPolicy: item.VerificationPolicy,
-			MaxAttempts:        item.MaxAttempts,
+			WorkItemID:         item.WorkItemId,
+			DependsOnTaskIDs:   item.GetDependsOnTaskIds(),
+			VerificationPolicy: policyRaw,
+			MaxAttempts:        item.GetMaxAttempts(),
 		}
 	}
 	results, err := h.swarm.SpawnBatch(ctx, svc.SpawnBatchInput{
 		CoordinatorSessionID: scope.SessionID,
 		CoordinatorBotID:     scope.BotID,
-		SwarmID:              req.SwarmID,
+		SwarmID:              req.SwarmId,
 		Items:                specs,
 		Traceparent:          tp,
 		Tracestate:           ts,
@@ -104,7 +125,7 @@ func (h *Handler) handleSwarmSpawnBatch(
 		writeInternalDomainError(c, err)
 		return
 	}
-	resolvedSwarm := derefTrimmed(req.SwarmID)
+	resolvedSwarm := derefTrimmed(req.SwarmId)
 	if len(results) > 0 {
 		resolvedSwarm = results[0].Task.SwarmID
 	}
@@ -115,11 +136,21 @@ func (h *Handler) handleSwarmSpawnSingle(
 	ctx context.Context,
 	c *app.RequestContext,
 	scope *svc.CallerScope,
-	req InternalSwarmSpawnRequest,
+	req *bridgemodel.InternalSwarmSpawnRequest,
 	tp, ts *string,
 	dispatchRun bool,
 ) {
-	wtMode, err := parseWorktreeMode(req.WorktreeMode)
+	wtMode, err := parseWorktreeMode(req.GetWorktreeMode())
+	if err != nil {
+		writeInternalDomainError(c, err)
+		return
+	}
+	specRaw, err := structToRawJSON(req.GetSpec())
+	if err != nil {
+		writeInternalDomainError(c, err)
+		return
+	}
+	policyRaw, err := structToRawJSON(req.GetVerificationPolicy())
 	if err != nil {
 		writeInternalDomainError(c, err)
 		return
@@ -127,17 +158,17 @@ func (h *Handler) handleSwarmSpawnSingle(
 	res, err := h.swarm.Spawn(ctx, svc.SpawnTaskInput{
 		CoordinatorSessionID: scope.SessionID,
 		CoordinatorBotID:     scope.BotID,
-		SwarmID:              req.SwarmID,
+		SwarmID:              req.SwarmId,
 		Spec: svc.SwarmSpawnSpec{
 			To:                 *req.To,
 			Title:              *req.Title,
-			Spec:               req.Spec,
-			WorktreeID:         req.WorktreeID,
+			Spec:               specRaw,
+			WorktreeID:         req.WorktreeId,
 			WorktreeMode:       wtMode,
-			WorkItemID:         req.WorkItemID,
-			DependsOnTaskIDs:   req.DependsOnTaskIDs,
-			VerificationPolicy: req.VerificationPolicy,
-			MaxAttempts:        req.MaxAttempts,
+			WorkItemID:         req.WorkItemId,
+			DependsOnTaskIDs:   req.GetDependsOnTaskIds(),
+			VerificationPolicy: policyRaw,
+			MaxAttempts:        req.GetMaxAttempts(),
 		},
 		Traceparent: tp,
 		Tracestate:  ts,
@@ -158,8 +189,8 @@ func (h *Handler) handleSwarmSpawnSingle(
 	})
 }
 
-// SwarmStatus handles POST /internal/v1/swarm/status.
-func (h *Handler) SwarmStatus(ctx context.Context, c *app.RequestContext) {
+// InternalSwarmStatus handles POST /internal/v1/swarm/status.
+func (h *Handler) InternalSwarmStatus(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireInternalScope(ctx, c)
 	if !ok {
 		return
@@ -168,7 +199,7 @@ func (h *Handler) SwarmStatus(ctx context.Context, c *app.RequestContext) {
 		WriteInternalError(c, http.StatusServiceUnavailable, "SWARM_PORT_UNAVAILABLE", "Swarm service port is not configured.", false, nil)
 		return
 	}
-	var req InternalSwarmStatusRequest
+	var req bridgemodel.InternalSwarmStatusRequest
 	fields, err := bindStrictOptionalObject(c, &req)
 	if err != nil {
 		writeInternalDomainError(c, err)
@@ -178,7 +209,7 @@ func (h *Handler) SwarmStatus(ctx context.Context, c *app.RequestContext) {
 		writeInternalDomainError(c, err)
 		return
 	}
-	limit, err := validatePageLimit(req.Limit, 100, 200)
+	limit, err := validatePageLimit32(req.Limit, 100, 200)
 	if err != nil {
 		writeInternalDomainError(c, err)
 		return
@@ -192,7 +223,7 @@ func (h *Handler) SwarmStatus(ctx context.Context, c *app.RequestContext) {
 		}
 		statusPtr = &st
 	}
-	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmID)
+	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmId)
 	if err != nil {
 		writeInternalDomainError(c, err)
 		return
@@ -216,8 +247,8 @@ func (h *Handler) SwarmStatus(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
-// SwarmReassign handles POST /internal/v1/swarm/reassign.
-func (h *Handler) SwarmReassign(ctx context.Context, c *app.RequestContext) {
+// InternalSwarmReassign handles POST /internal/v1/swarm/reassign.
+func (h *Handler) InternalSwarmReassign(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireInternalScope(ctx, c)
 	if !ok {
 		return
@@ -226,7 +257,7 @@ func (h *Handler) SwarmReassign(ctx context.Context, c *app.RequestContext) {
 		WriteInternalError(c, http.StatusServiceUnavailable, "SWARM_PORT_UNAVAILABLE", "Swarm service port is not configured.", false, nil)
 		return
 	}
-	var req InternalSwarmReassignRequest
+	var req bridgemodel.InternalSwarmReassignRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		writeInternalDomainError(c, err)
@@ -236,11 +267,11 @@ func (h *Handler) SwarmReassign(ctx context.Context, c *app.RequestContext) {
 		writeInternalDomainError(c, err)
 		return
 	}
-	if strings.TrimSpace(req.TaskID) == "" || strings.TrimSpace(req.To) == "" {
+	if strings.TrimSpace(req.GetTaskId()) == "" || strings.TrimSpace(req.GetTo()) == "" {
 		writeInternalDomainError(c, errno.ValidationError.WithMessage("task_id and to are required."))
 		return
 	}
-	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmID)
+	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmId)
 	if err != nil {
 		writeInternalDomainError(c, err)
 		return
@@ -251,12 +282,12 @@ func (h *Handler) SwarmReassign(ctx context.Context, c *app.RequestContext) {
 	}
 	tp, ts := extractTraceHeaders(c, req.Traceparent, req.Tracestate)
 	res, err := h.swarm.Reassign(ctx, svc.ReassignTaskInput{
-		TaskID:          req.TaskID,
-		To:              req.To,
+		TaskID:          req.GetTaskId(),
+		To:              req.GetTo(),
 		CallerSessionID: scope.SessionID,
 		CallerBotID:     scope.BotID,
 		ExpectedSwarmID: optionalStringPtr(scopedSwarm),
-		WorktreeID:      req.WorktreeID,
+		WorktreeID:      req.WorktreeId,
 		Reason:          req.Reason,
 		Traceparent:     tp,
 		Tracestate:      ts,
@@ -275,8 +306,8 @@ func (h *Handler) SwarmReassign(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
-// SwarmComplete handles POST /internal/v1/swarm/complete.
-func (h *Handler) SwarmComplete(ctx context.Context, c *app.RequestContext) {
+// InternalSwarmComplete handles POST /internal/v1/swarm/complete.
+func (h *Handler) InternalSwarmComplete(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireInternalScope(ctx, c)
 	if !ok {
 		return
@@ -285,7 +316,7 @@ func (h *Handler) SwarmComplete(ctx context.Context, c *app.RequestContext) {
 		WriteInternalError(c, http.StatusServiceUnavailable, "SWARM_PORT_UNAVAILABLE", "Swarm service port is not configured.", false, nil)
 		return
 	}
-	var req InternalSwarmCompleteRequest
+	var req bridgemodel.InternalSwarmCompleteRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		writeInternalDomainError(c, err)
@@ -295,32 +326,37 @@ func (h *Handler) SwarmComplete(ctx context.Context, c *app.RequestContext) {
 		writeInternalDomainError(c, err)
 		return
 	}
-	if strings.TrimSpace(req.TaskID) == "" || strings.TrimSpace(req.DispatchID) == "" {
+	if strings.TrimSpace(req.GetTaskId()) == "" || strings.TrimSpace(req.GetDispatchId()) == "" {
 		writeInternalDomainError(c, errno.ValidationError.WithMessage("task_id and dispatch_id are required."))
 		return
 	}
 	status := svc.SwarmTaskCompleted
-	if strings.TrimSpace(req.Status) != "" {
-		st := svc.SwarmTaskStatus(strings.TrimSpace(req.Status))
+	if strings.TrimSpace(req.GetStatus()) != "" {
+		st := svc.SwarmTaskStatus(strings.TrimSpace(req.GetStatus()))
 		if !isWorkerReportableStatus(st) {
 			writeInternalDomainError(c, errno.ValidationError.WithMessage("status must be one of running, blocked, completed, or failed."))
 			return
 		}
 		status = st
 	}
-	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmID)
+	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmId)
+	if err != nil {
+		writeInternalDomainError(c, err)
+		return
+	}
+	resultRaw, err := structToRawJSON(req.GetResult())
 	if err != nil {
 		writeInternalDomainError(c, err)
 		return
 	}
 	res, err := h.swarm.Complete(ctx, svc.CompleteTaskInput{
-		TaskID:           req.TaskID,
-		DispatchID:       req.DispatchID,
+		TaskID:           req.GetTaskId(),
+		DispatchID:       req.GetDispatchId(),
 		Status:           status,
 		CallerSessionID:  scope.SessionID,
 		CallerBotID:      scope.BotID,
 		CallerDispatchID: scope.DispatchID,
-		Result:           req.Result,
+		Result:           resultRaw,
 		Summary:          req.Summary,
 		ExpectedSwarmID:  optionalStringPtr(scopedSwarm),
 	})
@@ -335,8 +371,8 @@ func (h *Handler) SwarmComplete(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
-// SwarmSubmit handles POST /internal/v1/swarm/submit.
-func (h *Handler) SwarmSubmit(ctx context.Context, c *app.RequestContext) {
+// InternalSwarmSubmit handles POST /internal/v1/swarm/submit.
+func (h *Handler) InternalSwarmSubmit(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireInternalScope(ctx, c)
 	if !ok {
 		return
@@ -345,7 +381,7 @@ func (h *Handler) SwarmSubmit(ctx context.Context, c *app.RequestContext) {
 		WriteInternalError(c, http.StatusServiceUnavailable, "SWARM_PORT_UNAVAILABLE", "Swarm service port is not configured.", false, nil)
 		return
 	}
-	var req InternalSwarmSubmitRequest
+	var req bridgemodel.InternalSwarmSubmitRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		writeInternalDomainError(c, err)
@@ -355,19 +391,24 @@ func (h *Handler) SwarmSubmit(ctx context.Context, c *app.RequestContext) {
 		writeInternalDomainError(c, err)
 		return
 	}
-	if strings.TrimSpace(req.TaskID) == "" || strings.TrimSpace(req.DispatchID) == "" || !fields.Has("handoff_payload") {
+	if strings.TrimSpace(req.GetTaskId()) == "" || strings.TrimSpace(req.GetDispatchId()) == "" || !fields.Has("handoff_payload") {
 		writeInternalDomainError(c, errno.ValidationError.WithMessage("task_id, dispatch_id, and handoff_payload are required."))
 		return
 	}
-	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmID)
+	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmId)
+	if err != nil {
+		writeInternalDomainError(c, err)
+		return
+	}
+	handoffRaw, err := structToRawJSON(req.GetHandoffPayload())
 	if err != nil {
 		writeInternalDomainError(c, err)
 		return
 	}
 	res, err := h.swarm.Submit(ctx, svc.SubmitTaskInput{
-		TaskID:           req.TaskID,
-		DispatchID:       req.DispatchID,
-		HandoffPayload:   req.HandoffPayload,
+		TaskID:           req.GetTaskId(),
+		DispatchID:       req.GetDispatchId(),
+		HandoffPayload:   handoffRaw,
 		CallerSessionID:  scope.SessionID,
 		CallerBotID:      scope.BotID,
 		CallerDispatchID: scope.DispatchID,
@@ -380,8 +421,8 @@ func (h *Handler) SwarmSubmit(ctx context.Context, c *app.RequestContext) {
 	pack.OK(c, InternalSwarmSubmitResponse{OK: true, Data: *res})
 }
 
-// SwarmReview handles POST /internal/v1/swarm/review.
-func (h *Handler) SwarmReview(ctx context.Context, c *app.RequestContext) {
+// InternalSwarmReview handles POST /internal/v1/swarm/review.
+func (h *Handler) InternalSwarmReview(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireInternalScope(ctx, c)
 	if !ok {
 		return
@@ -390,7 +431,7 @@ func (h *Handler) SwarmReview(ctx context.Context, c *app.RequestContext) {
 		WriteInternalError(c, http.StatusServiceUnavailable, "SWARM_PORT_UNAVAILABLE", "Swarm service port is not configured.", false, nil)
 		return
 	}
-	var req InternalSwarmReviewRequest
+	var req bridgemodel.InternalSwarmReviewRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
 		writeInternalDomainError(c, err)
@@ -400,7 +441,7 @@ func (h *Handler) SwarmReview(ctx context.Context, c *app.RequestContext) {
 		writeInternalDomainError(c, err)
 		return
 	}
-	if strings.TrimSpace(req.TaskID) == "" || strings.TrimSpace(req.ReceiptID) == "" || strings.TrimSpace(req.Verdict) == "" {
+	if strings.TrimSpace(req.GetTaskId()) == "" || strings.TrimSpace(req.GetReceiptId()) == "" || strings.TrimSpace(req.GetVerdict()) == "" {
 		writeInternalDomainError(c, errno.ValidationError.WithMessage("task_id, receipt_id, and verdict are required."))
 		return
 	}
@@ -410,10 +451,10 @@ func (h *Handler) SwarmReview(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	res, err := h.swarm.Review(ctx, svc.ReviewTaskInput{
-		TaskID:          req.TaskID,
-		ReceiptID:       req.ReceiptID,
+		TaskID:          req.GetTaskId(),
+		ReceiptID:       req.GetReceiptId(),
 		ReviewerBotID:   scope.BotID,
-		Verdict:         svc.VerificationVerdict(strings.TrimSpace(req.Verdict)),
+		Verdict:         svc.VerificationVerdict(strings.TrimSpace(req.GetVerdict())),
 		Notes:           req.Notes,
 		CallerSessionID: scope.SessionID,
 		ExpectedSwarmID: optionalStringPtr(scopedSwarm),

@@ -6,7 +6,7 @@ import (
 	"context"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/cloudwego/hertz/pkg/app/server"
+	"github.com/cloudwego/hertz/pkg/route"
 )
 
 // ServiceHandler defines the strongly typed Hertz handler contract for HarnessService.
@@ -26,14 +26,14 @@ type ServiceHandler interface {
 }
 
 // Register mounts all HarnessService routes onto r with optional common middleware.
-func Register(r *server.Hertz, h ServiceHandler, mw ...app.HandlerFunc) {
+func Register(r route.IRouter, h ServiceHandler, mw ...app.HandlerFunc) {
 	RegisterWithMiddleware(r, h, nil, mw...)
 }
 
 // RegisterWithMiddleware mounts all HarnessService routes onto r, applying commonMW
 // followed by any per-operation middleware returned by routeMW.
 func RegisterWithMiddleware(
-	r *server.Hertz,
+	r route.IRouter,
 	h ServiceHandler,
 	routeMW func(method string) []app.HandlerFunc,
 	commonMW ...app.HandlerFunc,
@@ -47,16 +47,16 @@ func RegisterWithMiddleware(
 		chain = append(chain, fn)
 		r.Handle(httpMethod, routePath, chain...)
 	}
+	mount("GET", "/v1/harnesses", "ListHarnesses", h.ListHarnesses)
 	mount("POST", "/v1/harnesses/agy/auth/cancel", "CancelAgyAuthLogin", h.CancelAgyAuthLogin)
 	mount("POST", "/v1/harnesses/agy/auth/complete", "CompleteAgyAuthLogin", h.CompleteAgyAuthLogin)
-	mount("POST", "/v1/runs/:run_id/score", "CreateRunScore", h.CreateRunScore)
-	mount("GET", "/v1/harnesses/agy/auth/status", "GetAgyAuthStatus", h.GetAgyAuthStatus)
-	mount("GET", "/v1/harnesses/agy/quota", "GetAgyQuota", h.GetAgyQuota)
-	mount("GET", "/v1/observability/status", "GetObservabilityStatus", h.GetObservabilityStatus)
-	mount("GET", "/v1/harnesses", "ListHarnesses", h.ListHarnesses)
-	mount("GET", "/v1/skills", "ListSkills", h.ListSkills)
-	mount("POST", "/v1/harnesses/probe", "ProbeHarnesses", h.ProbeHarnesses)
-	mount("POST", "/v1/harnesses/agy/quota/refresh", "RefreshAgyQuota", h.RefreshAgyQuota)
-	mount("POST", "/v1/harnesses/agy/circuit-breaker/reset", "ResetAgyCircuitBreaker", h.ResetAgyCircuitBreaker)
 	mount("POST", "/v1/harnesses/agy/auth/login", "StartAgyAuthLogin", h.StartAgyAuthLogin)
+	mount("GET", "/v1/harnesses/agy/auth/status", "GetAgyAuthStatus", h.GetAgyAuthStatus)
+	mount("POST", "/v1/harnesses/agy/circuit-breaker/reset", "ResetAgyCircuitBreaker", h.ResetAgyCircuitBreaker)
+	mount("GET", "/v1/harnesses/agy/quota", "GetAgyQuota", h.GetAgyQuota)
+	mount("POST", "/v1/harnesses/agy/quota/refresh", "RefreshAgyQuota", h.RefreshAgyQuota)
+	mount("POST", "/v1/harnesses/probe", "ProbeHarnesses", h.ProbeHarnesses)
+	mount("GET", "/v1/observability/status", "GetObservabilityStatus", h.GetObservabilityStatus)
+	mount("POST", "/v1/runs/:run_id/score", "CreateRunScore", h.CreateRunScore)
+	mount("GET", "/v1/skills", "ListSkills", h.ListSkills)
 }
