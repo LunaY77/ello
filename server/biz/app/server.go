@@ -94,6 +94,7 @@ func buildPublicServer(
 		mw.RequestID(),
 		otelMw,
 		mw.NetworkBoundary(peerClassifier),
+		loopbackCORSMiddleware(),
 		mw.BodyLimit(mw.BodyLimitConfig{DefaultMaxBytes: maxBody}),
 	)
 
@@ -139,7 +140,11 @@ func mountPublicDomainRouters(
 		domains.codeComments, domains.fileSvc, domains.searchSvc, domains.terminalSvc, domains.portScanner, domains.workbenchSvc,
 	)
 	wsrtrouter.RegisterWithMiddleware(h, wsrtHandler, nil, cpMW...)
-	hHandler := harnesshandler.NewHandler(domains.harnessRegistry)
+	hHandler := harnesshandler.NewHandler(
+		domains.harnessRegistry,
+		harnesshandler.WithSkillService(domains.skillSvc),
+		harnesshandler.WithObservabilityService(domains.observabilitySvc),
+	)
 	harnessrouter.RegisterWithMiddleware(h, hHandler, nil, cpMW...)
 	botHandler := bothandler.NewHandler(domains.botSvc, domains.folderSvc, domains.memorySvc, domains.workItemSvc, domains.inboxSvc, domains.askWaiters)
 	botrouter.RegisterWithMiddleware(h, botHandler, nil, cpMW...)

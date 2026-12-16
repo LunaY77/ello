@@ -1627,6 +1627,36 @@
         },
         "type": "object"
       },
+      "CreateRunScoreRequest": {
+        "description": "CreateRunScoreRequest records a local run score audit entry and forwards to Langfuse.",
+        "properties": {
+          "comment": {
+            "type": "string"
+          },
+          "data_type": {
+            "type": "string"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "observation_id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "trace_id": {
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/components/schemas/GoogleProtobufValue"
+          }
+        },
+        "type": "object"
+      },
       "CreateSessionRequest": {
         "description": "CreateSessionRequest creates a new session with optional Idempotency-Key.",
         "properties": {
@@ -2072,6 +2102,30 @@
       "EmptyResponse": {
         "description": "EmptyResponse represents an empty HTTP 204 No Content response.",
         "properties": {},
+        "type": "object"
+      },
+      "ExportHealthView": {
+        "description": "ExportHealthView reports process-level span export counters and sanitized errors.",
+        "properties": {
+          "dropped_spans": {
+            "type": "string"
+          },
+          "exported_spans": {
+            "type": "string"
+          },
+          "failed_exports": {
+            "type": "string"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "last_error_at": {
+            "type": "string"
+          },
+          "last_export_at": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "FileContentResponse": {
@@ -2735,6 +2789,9 @@
           }
         },
         "type": "object"
+      },
+      "GoogleProtobufValue": {
+        "description": "Represents a dynamically typed value which can be either null, a number, a string, a boolean, a recursive struct value, or a list of values."
       },
       "GrantBotProjectRequest": {
         "description": "GrantBotProjectRequest grants or updates a Bot's access_role on project_id.",
@@ -3575,6 +3632,30 @@
             "type": "string"
           },
           "remote_url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ObservabilityStatusResponse": {
+        "description": "ObservabilityStatusResponse returns sanitized exporter configuration and health.",
+        "properties": {
+          "content_policy": {
+            "type": "string"
+          },
+          "export_health": {
+            "$ref": "#/components/schemas/ExportHealthView"
+          },
+          "exporter": {
+            "type": "string"
+          },
+          "langfuse_base_url": {
+            "type": "string"
+          },
+          "langfuse_configured": {
+            "type": "boolean"
+          },
+          "trace_url_template": {
             "type": "string"
           }
         },
@@ -4549,6 +4630,36 @@
         },
         "type": "object"
       },
+      "RunScoreResponse": {
+        "description": "RunScoreResponse reports local persistence and Langfuse forwarding results.",
+        "properties": {
+          "data_type": {
+            "type": "string"
+          },
+          "langfuse_error": {
+            "type": "string"
+          },
+          "langfuse_forwarded": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "recorded_locally": {
+            "type": "boolean"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "score_id": {
+            "type": "string"
+          },
+          "trace_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "SearchMatchItemView": {
         "description": "SearchMatchItemView represents a single file-name or content match.",
         "properties": {
@@ -5105,6 +5216,81 @@
           },
           "terminal": {
             "$ref": "#/components/schemas/TerminalSnapshotView"
+          }
+        },
+        "type": "object"
+      },
+      "SkillDescriptorView": {
+        "description": "SkillDescriptorView describes a single discovered skill and its slash mirror.",
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "harness_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "model_invocable": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "slash_command": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SkillListResponse": {
+        "description": "SkillListResponse wraps discovered skills, scan problems, and scanned roots.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SkillDescriptorView"
+            },
+            "type": "array"
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/components/schemas/SkillScanProblemView"
+            },
+            "type": "array"
+          },
+          "roots_scanned": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "SkillScanProblemView": {
+        "description": "SkillScanProblemView records a non-fatal SKILL.md validation or I/O diagnostic.",
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -9081,6 +9267,26 @@
         ]
       }
     },
+    "/v1/observability/status": {
+      "get": {
+        "operationId": "HarnessService_GetObservabilityStatus",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObservabilityStatusResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "HarnessService"
+        ]
+      }
+    },
     "/v1/pairing/codes": {
       "post": {
         "operationId": "AuthControlPlaneService_CreatePairingCode",
@@ -9834,6 +10040,46 @@
         },
         "tags": [
           "BotService"
+        ]
+      }
+    },
+    "/v1/runs/{run_id}/score": {
+      "post": {
+        "operationId": "HarnessService_CreateRunScore",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRunScoreRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunScoreResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "HarnessService"
         ]
       }
     },
@@ -10949,6 +11195,63 @@
         },
         "tags": [
           "AuthControlPlaneService"
+        ]
+      }
+    },
+    "/v1/skills": {
+      "get": {
+        "operationId": "HarnessService_ListSkills",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "harness_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project_root",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "bot_root",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "HarnessService"
         ]
       }
     },
