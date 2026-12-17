@@ -9,7 +9,7 @@ import (
 
 	bridgemodel "github.com/LunaY77/ello/server/biz/model/connectorbridge"
 	"github.com/LunaY77/ello/server/biz/pack"
-	svc "github.com/LunaY77/ello/server/biz/service/connector"
+	conngh "github.com/LunaY77/ello/server/biz/service/connector/github"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -27,7 +27,7 @@ func (h *Handler) InternalGitHubStatus(ctx context.Context, c *app.RequestContex
 		h.writeInternalDomainError(c, err)
 		return
 	}
-	view, err := h.github.BuildStatus(ctx, svc.GitHubStatusOptions{
+	view, err := h.github.BuildStatus(ctx, conngh.StatusOptions{
 		RequireWorkflowScope: req.GetRequireWorkflowScope(),
 		FailOnAuthError:      true,
 	})
@@ -103,7 +103,7 @@ func (h *Handler) InternalGitHubWatchPR(ctx context.Context, c *app.RequestConte
 		return
 	}
 
-	timeoutSec := svc.DefaultWatchPRTimeoutSeconds
+	timeoutSec := conngh.DefaultWatchPRTimeoutSeconds
 	if req.TimeoutSeconds != nil {
 		timeoutSec = int(*req.TimeoutSeconds)
 	}
@@ -125,7 +125,7 @@ func (h *Handler) InternalGitHubWatchPR(ctx context.Context, c *app.RequestConte
 		sessPtr = &s
 	}
 
-	view, err := h.github.WatchPR(ctx, svc.WatchPRInput{
+	view, err := h.github.WatchPR(ctx, conngh.WatchPRInput{
 		Subject:        req.GetSubject(),
 		BotID:          targetBotID,
 		SessionID:      sessPtr,

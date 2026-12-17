@@ -16,7 +16,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/LunaY77/ello/server/biz/middleware"
-	svc "github.com/LunaY77/ello/server/biz/service/hostbridge"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -148,8 +148,8 @@ type WSPeerAdapter struct {
 }
 
 var (
-	_ svc.PeerConn    = (*WSPeerAdapter)(nil)
-	_ svc.FrameReader = (*WSPeerAdapter)(nil)
+	_ hub.PeerConn    = (*WSPeerAdapter)(nil)
+	_ hub.FrameReader = (*WSPeerAdapter)(nil)
 )
 
 func newWSPeerAdapter(connID string, principal *middleware.Principal, conn *websocket.Conn) *WSPeerAdapter {

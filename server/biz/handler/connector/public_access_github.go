@@ -9,7 +9,8 @@ import (
 
 	connmodel "github.com/LunaY77/ello/server/biz/model/public/connector"
 	"github.com/LunaY77/ello/server/biz/pack"
-	svc "github.com/LunaY77/ello/server/biz/service/connector"
+	conncore "github.com/LunaY77/ello/server/biz/service/connector/core"
+	conngh "github.com/LunaY77/ello/server/biz/service/connector/github"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -63,9 +64,9 @@ func (h *Handler) UpsertConnectorWhitelistMember(ctx context.Context, c *app.Req
 		h.writeError(c, err)
 		return
 	}
-	view, err := h.manager.UpsertWhitelistMember(ctx, req.GetCid(), svc.WhitelistMemberInput{
+	view, err := h.manager.UpsertWhitelistMember(ctx, req.GetCid(), conncore.WhitelistMemberInput{
 		PeerID:      req.GetPeerId(),
-		PeerKind:    svc.PeerKind(strings.TrimSpace(req.GetPeerKind())),
+		PeerKind:    conncore.PeerKind(strings.TrimSpace(req.GetPeerKind())),
 		DisplayName: req.GetDisplayName(),
 		Note:        req.GetNote(),
 	})
@@ -214,7 +215,7 @@ func (h *Handler) GetConnectorGitHubStatus(ctx context.Context, c *app.RequestCo
 		h.writeError(c, err)
 		return
 	}
-	if view.Kind != svc.KindGitHub {
+	if view.Kind != conngh.KindGitHub {
 		h.writeError(c, errno.InvalidRequest.WithMessage(fmt.Sprintf("Connector %q is not a github connector.", cid)))
 		return
 	}
@@ -259,7 +260,7 @@ func (h *Handler) ReceiveGitHubWebhook(ctx context.Context, c *app.RequestContex
 		h.writeError(c, err)
 		return
 	}
-	if view.Kind != svc.KindGitHub {
+	if view.Kind != conngh.KindGitHub {
 		h.writeError(c, errno.InvalidRequest.WithMessage(fmt.Sprintf("Connector %q is not a github connector.", cid)))
 		return
 	}
@@ -298,9 +299,9 @@ func (h *Handler) ReceiveGitHubWebhook(ctx context.Context, c *app.RequestContex
 	})
 }
 
-func (h *Handler) resolveGitHubAdapter(ctx context.Context, cid string) (*svc.GitHubAdapter, func(), error) {
+func (h *Handler) resolveGitHubAdapter(ctx context.Context, cid string) (*conngh.Adapter, func(), error) {
 	if running := h.manager.GetAdapter(cid); running != nil {
-		if gh, ok := running.(*svc.GitHubAdapter); ok {
+		if gh, ok := running.(*conngh.Adapter); ok {
 			return gh, func() {}, nil
 		}
 		return nil, func() {}, errno.InvalidRequest.WithMessage("Registered github adapter does not support GitHub diagnostics or webhooks.")
@@ -313,7 +314,7 @@ func (h *Handler) resolveGitHubAdapter(ctx context.Context, cid string) (*svc.Gi
 	if err != nil {
 		return nil, func() {}, err
 	}
-	gh, ok := adapter.(*svc.GitHubAdapter)
+	gh, ok := adapter.(*conngh.Adapter)
 	if !ok {
 		_ = adapter.Disconnect(context.WithoutCancel(ctx))
 		return nil, func() {}, errno.InvalidRequest.WithMessage("Registered github adapter does not support GitHub diagnostics or webhooks.")
