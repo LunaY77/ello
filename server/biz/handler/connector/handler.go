@@ -16,7 +16,8 @@ import (
 	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
-	svc "github.com/LunaY77/ello/server/biz/service/connector"
+	conncore "github.com/LunaY77/ello/server/biz/service/connector/core"
+	conngh "github.com/LunaY77/ello/server/biz/service/connector/github"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -32,18 +33,18 @@ const callerScopeKey callerScopeCtxKey = 1
 
 // Config injects domain services and middleware ports into Handler.
 type Config struct {
-	Manager      *svc.Manager
-	GitHub       *svc.GitHubService
+	Manager      *conncore.Manager
+	GitHub       *conngh.Service
 	DrainChecker middleware.DrainChecker
-	Redactor     svc.SecretRedactor
+	Redactor     conncore.SecretRedactor
 }
 
 // Handler wires the 18 public connector routes and 4 internal GitHub routes.
 type Handler struct {
-	manager      *svc.Manager
-	github       *svc.GitHubService
+	manager      *conncore.Manager
+	github       *conngh.Service
 	drainChecker middleware.DrainChecker
-	redactor     svc.SecretRedactor
+	redactor     conncore.SecretRedactor
 }
 
 // NewHandler constructs a thin Connector Hertz Handler.
@@ -66,25 +67,25 @@ type InternalErrorResponse struct {
 }
 
 // SetCallerScope attaches the authenticated internal run token scope to c.
-func SetCallerScope(c *app.RequestContext, scope *svc.CallerScope) {
+func SetCallerScope(c *app.RequestContext, scope *conncore.CallerScope) {
 	if c != nil && scope != nil {
 		c.Set(callerScopeReqKey, scope)
 	}
 }
 
 // WithCallerScope attaches the authenticated internal run token scope to ctx.
-func WithCallerScope(ctx context.Context, scope *svc.CallerScope) context.Context {
+func WithCallerScope(ctx context.Context, scope *conncore.CallerScope) context.Context {
 	return context.WithValue(ctx, callerScopeKey, scope)
 }
 
-func resolveCallerScope(ctx context.Context, c *app.RequestContext) (*svc.CallerScope, bool) {
+func resolveCallerScope(ctx context.Context, c *app.RequestContext) (*conncore.CallerScope, bool) {
 	if c != nil {
 		if v, ok := c.Get(callerScopeReqKey); ok {
-			if s, ok2 := v.(*svc.CallerScope); ok2 && s != nil {
+			if s, ok2 := v.(*conncore.CallerScope); ok2 && s != nil {
 				return s, true
 			}
 			if b, ok2 := v.(*botsvc.InternalCallerScope); ok2 && b != nil {
-				return &svc.CallerScope{
+				return &conncore.CallerScope{
 					RunID:      b.RunID,
 					SessionID:  b.SessionID,
 					BotID:      b.BotID,
@@ -96,7 +97,7 @@ func resolveCallerScope(ctx context.Context, c *app.RequestContext) (*svc.Caller
 		}
 	}
 	if ctx != nil {
-		if s, ok := ctx.Value(callerScopeKey).(*svc.CallerScope); ok && s != nil {
+		if s, ok := ctx.Value(callerScopeKey).(*conncore.CallerScope); ok && s != nil {
 			return s, true
 		}
 	}
@@ -118,7 +119,7 @@ func WriteInternalError(c *app.RequestContext, status int, errorCode, message st
 	})
 }
 
-func (h *Handler) activeRedactor() svc.SecretRedactor {
+func (h *Handler) activeRedactor() conncore.SecretRedactor {
 	if h.redactor != nil {
 		return h.redactor
 	}
@@ -162,7 +163,7 @@ func (h *Handler) writeInternalDomainError(c *app.RequestContext, err error) {
 	WriteInternalError(c, e.HTTPStatus, e.Key, e.Message, e.Retryable, e.Details)
 }
 
-func (h *Handler) requireInternalScope(ctx context.Context, c *app.RequestContext) (*svc.CallerScope, bool) {
+func (h *Handler) requireInternalScope(ctx context.Context, c *app.RequestContext) (*conncore.CallerScope, bool) {
 	scope, ok := resolveCallerScope(ctx, c)
 	if !ok {
 		WriteInternalError(c, http.StatusUnauthorized, "INVALID_RUN_TOKEN", "Missing, invalid, expired, or revoked ELLO_RUN_TOKEN.", false, nil)
@@ -179,7 +180,7 @@ func (h *Handler) requireInternalScope(ctx context.Context, c *app.RequestContex
 	return scope, true
 }
 
-func assertScopeHeadersMatch(c *app.RequestContext, scope *svc.CallerScope) error {
+func assertScopeHeadersMatch(c *app.RequestContext, scope *conncore.CallerScope) error {
 	checks := [][2]string{
 		{"X-Ello-Run-Id", scope.RunID},
 		{"X-Ello-Session-Id", scope.SessionID},

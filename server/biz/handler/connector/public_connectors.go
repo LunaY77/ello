@@ -8,7 +8,7 @@ import (
 
 	connmodel "github.com/LunaY77/ello/server/biz/model/public/connector"
 	"github.com/LunaY77/ello/server/biz/pack"
-	svc "github.com/LunaY77/ello/server/biz/service/connector"
+	conncore "github.com/LunaY77/ello/server/biz/service/connector/core"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -28,7 +28,7 @@ func (h *Handler) ListConnectors(ctx context.Context, c *app.RequestContext) {
 		h.writeError(c, err)
 		return
 	}
-	res, err := h.manager.List(ctx, svc.ListFilter{
+	res, err := h.manager.List(ctx, conncore.ListFilter{
 		Kind:        req.Kind,
 		EnabledOnly: req.GetEnabledOnly(),
 		Cursor:      req.GetCursor(),
@@ -73,12 +73,12 @@ func (h *Handler) CreateConnector(ctx context.Context, c *app.RequestContext) {
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
-	var tm *svc.TransportMode
+	var tm *conncore.TransportMode
 	if req.TransportMode != nil {
-		v := svc.TransportMode(strings.TrimSpace(*req.TransportMode))
+		v := conncore.TransportMode(strings.TrimSpace(*req.TransportMode))
 		tm = &v
 	}
-	view, err := h.manager.Create(ctx, svc.CreateInput{
+	view, err := h.manager.Create(ctx, conncore.CreateInput{
 		Kind:          req.GetKind(),
 		Name:          req.GetName(),
 		Mark:          req.GetMark(),
@@ -155,7 +155,7 @@ func (h *Handler) UpdateConnector(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	in := svc.UpdateInput{
+	in := conncore.UpdateInput{
 		ExpectedRevision: req.GetExpectedRevision(),
 		HasName:          fields.Has("name"),
 		Name:             req.Name,
@@ -180,7 +180,7 @@ func (h *Handler) UpdateConnector(ctx context.Context, c *app.RequestContext) {
 		DefaultBotID:     req.DefaultBotId,
 	}
 	if in.HasTransportMode && req.TransportMode != nil {
-		v := svc.TransportMode(strings.TrimSpace(*req.TransportMode))
+		v := conncore.TransportMode(strings.TrimSpace(*req.TransportMode))
 		in.TransportMode = &v
 	}
 

@@ -19,7 +19,8 @@ import (
 	"github.com/LunaY77/ello/server/biz/middleware"
 	hbmodel "github.com/LunaY77/ello/server/biz/model/public/hostbridge"
 	"github.com/LunaY77/ello/server/biz/pack"
-	svc "github.com/LunaY77/ello/server/biz/service/hostbridge"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -39,7 +40,7 @@ func ArtifactBodyLimitOverride() middleware.RouteBodyLimit {
 
 // Config configures the thin HostBridge Hertz Handler via explicit dependency injection.
 type Config struct {
-	Bridge        *svc.Bridge
+	Bridge        *hub.Bridge
 	Verifier      middleware.TokenVerifier
 	DrainChecker  middleware.DrainChecker
 	ArtifactsRoot string
@@ -48,7 +49,7 @@ type Config struct {
 // Handler wires GET /v1/hosts, POST /v1/hosts/:host_id/artifacts, and
 // GET /v1/hosts/bridge (WebSocket) to the hostbridge domain service.
 type Handler struct {
-	bridge        *svc.Bridge
+	bridge        *hub.Bridge
 	verifier      middleware.TokenVerifier
 	drainChecker  middleware.DrainChecker
 	artifactsRoot string
@@ -93,7 +94,7 @@ func (h *Handler) ListHosts(ctx context.Context, c *app.RequestContext) {
 	}
 	h.bridge.PruneStaleHosts()
 	items := h.bridge.Registry().ListHosts("", true)
-	pack.OK(c, svc.HostListResponse{Items: items})
+	pack.OK(c, protocol.HostListResponse{Items: items})
 }
 
 // UploadArtifact handles POST /v1/hosts/:host_id/artifacts with strict role and
@@ -123,7 +124,7 @@ func (h *Handler) UploadArtifact(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	safeHostID, err := svc.ValidateSafeHostID(req.GetHostId())
+	safeHostID, err := protocol.ValidateSafeHostID(req.GetHostId())
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -145,14 +146,14 @@ func (h *Handler) UploadArtifact(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	store, err := svc.NewArtifactStore(remoteRoot, maxBytes)
+	store, err := hub.NewArtifactStore(remoteRoot, maxBytes)
 	if err != nil {
 		pack.Error(c, err)
 		return
 	}
 
 	bodyReader := requestBodyReader(c)
-	mimeType := svc.NormalizeArtifactMimeType(string(c.Request.Header.Peek("Content-Type")))
+	mimeType := protocol.NormalizeArtifactMimeType(string(c.Request.Header.Peek("Content-Type")))
 	stored, err := store.SaveStream(ctx, safeHostID, bodyReader, mimeType, maxBytes)
 	if err != nil {
 		pack.Error(c, err)
