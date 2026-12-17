@@ -2,31 +2,41 @@ package session
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 
+	"gorm.io/gen/field"
 	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal"
-	"github.com/LunaY77/ello/server/biz/dal/journal"
+	daljournal "github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
+	sessionjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/biz/service/session/visuals"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 const (
-	defaultPageLimit = 50
-	maxPageLimit     = 200
+	defaultPageLimit                    = 50
+	maxPageLimit                        = 200
+	defaultCompactionBufferTokens int64 = 20000
 )
 
 // Options configures the unified Session control-plane Service.
 type Options struct {
 	DB               *dal.DBPair
-	JournalStore     *journal.Store
+	JournalStore     *daljournal.Store
 	Journal          *JournalCoordinator
 	Runner           RunnerPort
 	Bus              *EventBus
@@ -40,12 +50,12 @@ type Options struct {
 // Service is the unified Session DAG, Run Queue, SSE, Visuals, and Usage facade.
 type Service struct {
 	db            *dal.DBPair
-	journal       *JournalCoordinator
-	scheduler     *RunScheduler
-	runner        RunnerPort
-	bus           *EventBus
-	gitCheckpoint GitCheckpointPort
-	visuals       *VisualScratchService
+	journal       *sessionjournal.Coordinator
+	scheduler     *scheduler.RunScheduler
+	runner        scheduler.RunnerPort
+	bus           *sse.EventBus
+	gitCheckpoint scheduler.GitCheckpointPort
+	visuals       *visuals.VisualScratchService
 	usage         *UsageService
 	elloHome      string
 	logger        *slog.Logger
@@ -65,11 +75,11 @@ func NewService(opts Options) (*Service, error) {
 	}
 	bus := opts.Bus
 	if bus == nil {
-		bus = NewEventBus(BusOptions{})
+		bus = sse.NewEventBus(sse.BusOptions{})
 	}
 	gate := opts.Gate
 	if gate == nil {
-		gate = NewConcurrencyGate(nil, nil)
+		gate = scheduler.NewConcurrencyGate(nil, nil)
 	}
 	logger := opts.Logger
 	if logger == nil {
@@ -77,9 +87,9 @@ func NewService(opts Options) (*Service, error) {
 	}
 	jCoord := opts.Journal
 	if jCoord == nil {
-		jCoord = NewJournalCoordinator(opts.DB, opts.JournalStore)
+		jCoord = sessionjournal.NewCoordinator(opts.DB, opts.JournalStore)
 	}
-	sched := NewRunScheduler(RunSchedulerOptions{
+	sched := scheduler.NewRunScheduler(scheduler.RunSchedulerOptions{
 		DB:            opts.DB,
 		Journal:       jCoord,
 		Runner:        opts.Runner,
@@ -88,9 +98,9 @@ func NewService(opts Options) (*Service, error) {
 		GitCheckpoint: opts.GitCheckpoint,
 		Logger:        logger,
 	})
-	var visuals *VisualScratchService
+	var vis *visuals.VisualScratchService
 	if strings.TrimSpace(opts.ElloHome) != "" {
-		visuals = NewVisualScratchService(opts.ElloHome)
+		vis = visuals.NewVisualScratchService(opts.ElloHome)
 	}
 	usageSvc := NewUsageService(UsageOptions{
 		DB:               opts.DB,
@@ -104,7 +114,7 @@ func NewService(opts Options) (*Service, error) {
 		runner:        opts.Runner,
 		bus:           bus,
 		gitCheckpoint: opts.GitCheckpoint,
-		visuals:       visuals,
+		visuals:       vis,
 		usage:         usageSvc,
 		elloHome:      opts.ElloHome,
 		logger:        logger,
@@ -125,6 +135,8 @@ func (s *Service) Scheduler() *RunScheduler {
 func (s *Service) Journal() *JournalCoordinator {
 	return s.journal
 }
+
+// --- Session CRUD ---
 
 // CreateSession creates a session, initializes its JSONL v4 journal, and
 // supports optional Idempotency-Key deduplication (POST /v1/sessions).
@@ -150,14 +162,16 @@ func (s *Service) CreateSession(ctx context.Context, req CreateRequest, idempote
 			return nil, err
 		}
 		if raw, mErr := json.Marshal(resp); mErr == nil {
-			_, _ = s.db.Idempotency().Save(ctx, &model.IdempotencyKey{
+			if _, sErr := s.db.Idempotency().Save(ctx, &model.IdempotencyKey{
 				IdemKey:      idempotencyKey,
 				Method:       "POST",
 				Route:        "/v1/sessions",
 				RequestHash:  hash,
 				StatusCode:   201,
 				ResponseJSON: string(raw),
-			}, dal.DefaultIdempotencyTTL)
+			}, dal.DefaultIdempotencyTTL); sErr != nil {
+				s.logger.WarnContext(ctx, "failed to save create-session idempotency key", "error", sErr)
+			}
 		}
 		return resp, nil
 	}
@@ -207,11 +221,11 @@ func (s *Service) createSessionInner(ctx context.Context, req CreateRequest) (*R
 		HarnessID:              string(harnessID),
 		Ephemeral:              boolToInt64(ephemeral),
 		Title:                  strings.TrimSpace(req.Title),
-		ModelOverride:          cloneStringPtr(req.ModelOverride),
-		EffortOverride:         cloneStringPtr(req.EffortOverride),
+		ModelOverride:          sse.CloneStringPtr(req.ModelOverride),
+		EffortOverride:         sse.CloneStringPtr(req.EffortOverride),
 		FastOverride:           fastOverride,
-		PermissionModeOverride: cloneStringPtr(req.PermissionModeOverride),
-		ComputerTargetOverride: cloneStringPtr(req.ComputerTargetOverride),
+		PermissionModeOverride: sse.CloneStringPtr(req.PermissionModeOverride),
+		ComputerTargetOverride: sse.CloneStringPtr(req.ComputerTargetOverride),
 		Revision:               1,
 		CreatedAt:              now,
 		UpdatedAt:              now,
@@ -345,12 +359,12 @@ func (s *Service) PatchSession(ctx context.Context, sessionID string, req PatchR
 	return s.GetSession(ctx, sessionID)
 }
 
-// DeleteSession deletes a non-home session while holding its session lock
-// and rejecting deletion when an active run exists (DELETE /v1/sessions/{sid}).
+// DeleteSession deletes a non-home session while holding its session lock,
+// rejecting deletion when an active run exists, and synchronously cleans up
+// the session's JSONL v4 journal file and chat-scratch directory.
 func (s *Service) DeleteSession(ctx context.Context, sessionID string) error {
-	mu := s.scheduler.SessionLock(sessionID)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := s.scheduler.LockSession(sessionID)
+	defer unlock()
 
 	existing, err := s.requireSession(ctx, sessionID)
 	if err != nil {
@@ -359,7 +373,7 @@ func (s *Service) DeleteSession(ctx context.Context, sessionID string) error {
 	if existing.SessionKind == string(KindHome) {
 		return errno.Conflict.WithMessage("Bot home session cannot be deleted.")
 	}
-	if err := s.scheduler.assertNoActiveRun(ctx, sessionID); err != nil {
+	if err := s.scheduler.AssertNoActiveRun(ctx, sessionID); err != nil {
 		return err
 	}
 
@@ -378,6 +392,25 @@ func (s *Service) DeleteSession(ctx context.Context, sessionID string) error {
 		return err
 	}
 	s.bus.ClearSession(sessionID)
+
+	// Clean up on-disk session journal and visual scratch artifacts so deleted
+	// sessions do not accumulate orphaned files on disk.
+	if s.journal != nil {
+		if jErr := s.journal.DeleteSessionJournal(sessionID); jErr != nil {
+			s.logger.WarnContext(ctx, "failed to remove deleted session journal file", "session_id", sessionID, "error", jErr)
+		}
+	}
+	if s.visuals != nil {
+		if vErr := s.visuals.DeleteScratchDir(sessionID); vErr != nil {
+			s.logger.WarnContext(ctx, "failed to remove deleted session scratch dir", "session_id", sessionID, "error", vErr)
+		}
+	} else if scratchDir := safefs.ScratchDirFor(s.elloHome, sessionID); scratchDir != "" {
+		if isLink, lErr := safefs.IsSymlinkOrReparsePoint(scratchDir); lErr == nil && !isLink {
+			if rErr := os.RemoveAll(scratchDir); rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
+				s.logger.WarnContext(ctx, "failed to remove deleted session scratch dir", "session_id", sessionID, "error", rErr)
+			}
+		}
+	}
 	return nil
 }
 
@@ -466,4 +499,764 @@ func (s *Service) GetSessionVisualImage(ctx context.Context, sessionID, rawPath 
 // GetUsage aggregates FinOps token/cost/heatmap/limit metrics (GET /v1/usage).
 func (s *Service) GetUsage(ctx context.Context, q UsageQuery) (*UsageReportResponse, error) {
 	return s.usage.GetUsage(ctx, q)
+}
+
+// --- Message ingress, queue, run control, and compaction ---
+
+// SendMessage accepts user segments[]/parts[], validates reply_to_node_id,
+// enforces Idempotency-Key replay, and submits to RunScheduler (POST /v1/sessions/{sid}/messages).
+func (s *Service) SendMessage(
+	ctx context.Context,
+	sessionID string,
+	req MessageIngressRequest,
+	idempotencyKey string,
+) (*MessageIngressResponse, error) {
+	route := "/v1/sessions/" + sessionID + "/messages"
+	if strings.TrimSpace(idempotencyKey) != "" {
+		hash, err := hashRequestPayload(req)
+		if err != nil {
+			return nil, err
+		}
+		if existing, found, err := s.db.Idempotency().Lookup(ctx, idempotencyKey, "POST", route, hash); err != nil {
+			return nil, err
+		} else if found && existing != nil {
+			var cached MessageIngressResponse
+			if uErr := json.Unmarshal([]byte(existing.ResponseJSON), &cached); uErr == nil {
+				cached.Replayed = true
+				return &cached, nil
+			}
+		}
+		resp, err := s.sendMessageInner(ctx, sessionID, req)
+		if err != nil {
+			return nil, err
+		}
+		if raw, mErr := json.Marshal(resp); mErr == nil {
+			if _, sErr := s.db.Idempotency().Save(ctx, &model.IdempotencyKey{
+				IdemKey:      idempotencyKey,
+				Method:       "POST",
+				Route:        route,
+				RequestHash:  hash,
+				StatusCode:   202,
+				ResponseJSON: string(raw),
+			}, dal.DefaultIdempotencyTTL); sErr != nil {
+				s.logger.WarnContext(ctx, "failed to save send-message idempotency key", "error", sErr)
+			}
+		}
+		return resp, nil
+	}
+	return s.sendMessageInner(ctx, sessionID, req)
+}
+
+func (s *Service) sendMessageInner(ctx context.Context, sessionID string, req MessageIngressRequest) (*MessageIngressResponse, error) {
+	sessRow, err := s.requireSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if req.ReplyToNodeID != nil && strings.TrimSpace(*req.ReplyToNodeID) != "" {
+		if err := s.verifyNodeBelongsToSession(ctx, sessionID, *req.ReplyToNodeID); err != nil {
+			return nil, err
+		}
+	}
+	compiled, err := CompileMessagePayload(ctx, s.db, sessRow, req.Segments, req.Parts)
+	if err != nil {
+		return nil, err
+	}
+	inputID := constants.MustNewPrefixedID("inp_")
+	botIDs := make([]string, 0, len(compiled.MentionedBots))
+	for _, m := range compiled.MentionedBots {
+		botIDs = append(botIDs, m.BotID)
+	}
+	runInput := RunInputItem{
+		InputID:         inputID,
+		Text:            compiled.FullText,
+		Parts:           compiled.Parts,
+		Segments:        compiled.SerializedSegments,
+		MentionedBotIDs: botIDs,
+		ReplyToNodeID:   sse.CloneStringPtr(req.ReplyToNodeID),
+		SourceKind:      "app",
+	}
+	mode := req.DeliveryMode
+	if mode == "" {
+		mode = DeliveryAuto
+	}
+	sub, err := s.scheduler.SubmitMessage(ctx, sessionID, runInput, mode, "user", nil)
+	if err != nil {
+		return nil, err
+	}
+	return &MessageIngressResponse{
+		SessionID:     sessionID,
+		Disposition:   sub.Disposition,
+		DeliveryMode:  sub.DeliveryMode,
+		InputID:       inputID,
+		RunID:         sub.RunID,
+		NodeID:        sub.NodeID,
+		QueueItemID:   sub.QueueItemID,
+		RenderedText:  compiled.RenderedText,
+		MentionedBots: compiled.MentionedBots,
+		FileMentions:  compiled.FileMentions,
+		ChatMentions:  compiled.ChatMentions,
+		Commands:      compiled.Commands,
+		Skills:        compiled.Skills,
+		Replayed:      false,
+	}, nil
+}
+
+// ListQueue lists pending Steer/Queue entries (GET /v1/sessions/{sid}/queue).
+func (s *Service) ListQueue(ctx context.Context, sessionID string) (*QueueListResponse, error) {
+	rows, err := s.scheduler.ListQueue(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]QueueItemResponse, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, FormatQueueItemResponse(r))
+	}
+	return &QueueListResponse{Items: items}, nil
+}
+
+// PatchQueueItem edits a queued item's content or delivery mode (PATCH /v1/sessions/{sid}/queue/{qid}).
+func (s *Service) PatchQueueItem(ctx context.Context, sessionID, queueItemID string, req QueueItemPatchRequest) (*QueueItemResponse, error) {
+	sessRow, err := s.requireSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	var compiledInput *RunInputItem
+	if len(req.Segments) > 0 || len(req.Parts) > 0 {
+		compiled, cErr := CompileMessagePayload(ctx, s.db, sessRow, req.Segments, req.Parts)
+		if cErr != nil {
+			return nil, cErr
+		}
+		botIDs := make([]string, 0, len(compiled.MentionedBots))
+		for _, m := range compiled.MentionedBots {
+			botIDs = append(botIDs, m.BotID)
+		}
+		compiledInput = &RunInputItem{
+			InputID:         constants.MustNewPrefixedID("inp_"),
+			Text:            compiled.FullText,
+			Parts:           compiled.Parts,
+			Segments:        compiled.SerializedSegments,
+			MentionedBotIDs: botIDs,
+			SourceKind:      "app",
+		}
+	}
+	updated, err := s.scheduler.UpdateQueueItem(ctx, sessionID, queueItemID, compiledInput, req.DeliveryMode)
+	if err != nil {
+		return nil, err
+	}
+	resp := FormatQueueItemResponse(updated)
+	return &resp, nil
+}
+
+// DeleteQueueItem cancels a queued message (DELETE /v1/sessions/{sid}/queue/{qid}).
+func (s *Service) DeleteQueueItem(ctx context.Context, sessionID, queueItemID string) error {
+	_, err := s.scheduler.DeleteQueueItem(ctx, sessionID, queueItemID)
+	return err
+}
+
+// PromoteQueueItem promotes a queued item to front and tries live steer / immediate run
+// (POST /v1/sessions/{sid}/queue/{qid}/promote).
+func (s *Service) PromoteQueueItem(ctx context.Context, sessionID, queueItemID string) (*QueueItemResponse, error) {
+	promoted, err := s.scheduler.PromoteQueueItem(ctx, sessionID, queueItemID)
+	if err != nil {
+		return nil, err
+	}
+	resp := FormatQueueItemResponse(promoted)
+	return &resp, nil
+}
+
+// StopSession stops the session's active run (POST /v1/sessions/{sid}/stop).
+func (s *Service) StopSession(ctx context.Context, sessionID string) (*StopSessionResponse, error) {
+	runRow, stopped, err := s.scheduler.StopSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if !stopped || runRow == nil {
+		return &StopSessionResponse{SessionID: sessionID, Stopped: false}, nil
+	}
+	st := RunStatus(runRow.Status)
+	return &StopSessionResponse{
+		SessionID: sessionID,
+		RunID:     &runRow.ID,
+		Status:    &st,
+		Stopped:   true,
+	}, nil
+}
+
+// CancelSession aliases StopSession (POST /v1/sessions/{sid}/cancel).
+func (s *Service) CancelSession(ctx context.Context, sessionID string) (*StopSessionResponse, error) {
+	return s.StopSession(ctx, sessionID)
+}
+
+// ResumeSession resumes an interrupted session (POST /v1/sessions/{sid}/resume).
+func (s *Service) ResumeSession(ctx context.Context, sessionID string, req ResumeSessionRequest) (*ResumeSessionResponse, error) {
+	runRow, err := s.scheduler.ResumeSession(ctx, sessionID, req)
+	if err != nil {
+		return nil, err
+	}
+	updated, err := s.requireSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return &ResumeSessionResponse{
+		SessionID:     sessionID,
+		RunID:         runRow.ID,
+		Status:        RunStatus(runRow.Status),
+		ModelOverride: sse.CloneStringPtr(updated.ModelOverride),
+	}, nil
+}
+
+// CompactSession writes a DAG v4 compaction checkpoint and updates context token
+// watermarks using offline BPE token estimation (POST /v1/sessions/{sid}/compact).
+func (s *Service) CompactSession(ctx context.Context, sessionID string, req CompactSessionRequest) (*CompactSessionResponse, error) {
+	unlock := s.scheduler.LockSession(sessionID)
+	defer unlock()
+
+	sessRow, err := s.requireSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.scheduler.AssertNoActiveRun(ctx, sessionID); err != nil {
+		return nil, err
+	}
+	harnessID := NormalizeHarnessID(sessRow.HarnessID)
+	itemRecs, estTokens, err := s.loadActiveItemRecords(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	tokensBefore := max(sessRow.ContextTokens, estTokens)
+	if len(itemRecs) == 0 {
+		return &CompactSessionResponse{
+			SessionID:    sessionID,
+			HarnessID:    harnessID,
+			Compacted:    false,
+			TokensBefore: tokensBefore,
+			TokensAfter:  tokensBefore,
+			Revision:     sessRow.Revision,
+		}, nil
+	}
+
+	summary := buildCompactionSummaryText(sessionID, itemRecs, req.Instructions)
+	lastItem := itemRecs[len(itemRecs)-1]
+	cpNode, err := s.journal.AppendCompaction(ctx, sessionID, summary, lastItem.NodeID, tokensBefore)
+	if err != nil {
+		return nil, err
+	}
+	summaryTokens := max(int64(1), sessionjournal.EstimateTokenCount(summary))
+	lastItemTokens := sessionjournal.EstimateTokenCount(string(lastItem.Data))
+	tokensAfter := min(tokensBefore, summaryTokens+lastItemTokens)
+	breakdown := buildCompactedContextBreakdown(sessRow, tokensAfter)
+	newRev, err := s.commitCompactionTx(ctx, sessionID, cpNode.NodeID, tokensBefore, tokensAfter, breakdown)
+	if err != nil {
+		return nil, err
+	}
+	if s.bus != nil && !s.bus.IsClosed() {
+		prev := tokensBefore
+		_, _ = s.bus.Publish(sessionID, EventContextUpdated, harnessID, nil, ContextUpdatedEventPayload{
+			Tokens:        tokensAfter,
+			PrevTokens:    &prev,
+			Window:        sessRow.ContextWindow,
+			ContextTokens: tokensAfter,
+			ContextWindow: sessRow.ContextWindow,
+			Breakdown:     breakdown,
+			Kind:          "context_compacted",
+			TokensBefore:  tokensBefore,
+			TokensAfter:   tokensAfter,
+		})
+	}
+	return &CompactSessionResponse{
+		SessionID:        sessionID,
+		HarnessID:        harnessID,
+		Compacted:        true,
+		TokensBefore:     tokensBefore,
+		TokensAfter:      tokensAfter,
+		SavedTokens:      max(int64(0), tokensBefore-tokensAfter),
+		CheckpointNodeID: &cpNode.NodeID,
+		SummaryPreview:   sessionjournal.TruncateRunes(summary, 280),
+		Revision:         newRev,
+	}, nil
+}
+
+// --- Internal helpers & scope validation ---
+
+func (s *Service) loadActiveItemRecords(ctx context.Context, sessionID string) ([]*daljournal.Record, int64, error) {
+	_, recs, err := s.journal.ReadActiveRecords(ctx, sessionID)
+	if err != nil {
+		return nil, 0, err
+	}
+	itemRecs := make([]*daljournal.Record, 0, len(recs))
+	var estTokens int64
+	for _, r := range recs {
+		if r != nil && r.Kind == daljournal.KindItem {
+			itemRecs = append(itemRecs, r)
+			estTokens += sessionjournal.EstimateTokenCount(string(r.Data))
+		}
+	}
+	return itemRecs, estTokens, nil
+}
+
+func buildCompactionSummaryText(sessionID string, itemRecs []*daljournal.Record, instructions *string) string {
+	summary := CompileHandoffPack(HandoffPackInput{
+		Strategy:        HandoffLatestStatus,
+		SourceSessionID: sessionID,
+		Records:         itemRecs,
+	})
+	if instructions != nil && strings.TrimSpace(*instructions) != "" {
+		return fmt.Sprintf("Compaction focus: %s\n\n%s", strings.TrimSpace(*instructions), summary)
+	}
+	return summary
+}
+
+func buildCompactedContextBreakdown(sessRow *model.Session, tokensAfter int64) *ContextBreakdown {
+	existing := parseContextBreakdown(sessRow.ContextBreakdownJSON)
+	buffer := defaultCompactionBufferTokens
+	var sysPrompt, sysTools, skills, memFiles int64
+	if existing != nil {
+		if existing.AutocompactBuffer > 0 {
+			buffer = existing.AutocompactBuffer
+		}
+		fixedOverhead := existing.SystemPrompt + existing.SystemTools + existing.Skills + existing.MemoryFiles
+		if fixedOverhead > 0 && fixedOverhead <= tokensAfter {
+			sysPrompt = existing.SystemPrompt
+			sysTools = existing.SystemTools
+			skills = existing.Skills
+			memFiles = existing.MemoryFiles
+		}
+	}
+	messages := max(int64(0), tokensAfter-sysPrompt-sysTools-skills-memFiles)
+	freeSpace := max(int64(0), sessRow.ContextWindow-tokensAfter-buffer)
+	return &ContextBreakdown{
+		Precision:         "estimated",
+		SystemPrompt:      sysPrompt,
+		SystemTools:       sysTools,
+		Skills:            skills,
+		MemoryFiles:       memFiles,
+		Messages:          messages,
+		AutocompactBuffer: buffer,
+		FreeSpace:         freeSpace,
+	}
+}
+
+func (s *Service) commitCompactionTx(
+	ctx context.Context,
+	sessionID, checkpointNodeID string,
+	tokensBefore, tokensAfter int64,
+	breakdown *ContextBreakdown,
+) (int64, error) {
+	now := s.db.NowISO()
+	var newRev int64
+	err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		live, lErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessionID)).First()
+		if lErr != nil {
+			return nil, fmt.Errorf("reload session %q for compaction: %w", sessionID, lErr)
+		}
+		newRev = live.Revision + 1
+		assigns := []field.AssignExpr{
+			tx.Session.ContextPrevTokens.Value(tokensBefore),
+			tx.Session.ContextTokens.Value(tokensAfter),
+			tx.Session.Revision.Value(newRev),
+			tx.Session.UpdatedAt.Value(now),
+		}
+		if breakdown != nil {
+			if raw, mErr := json.Marshal(breakdown); mErr == nil {
+				assigns = append(assigns, tx.Session.ContextBreakdownJSON.Value(string(raw)))
+			}
+		}
+		if _, uErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessionID)).UpdateSimple(assigns...); uErr != nil {
+			return nil, fmt.Errorf("update session %q context after compaction: %w", sessionID, uErr)
+		}
+		return []dal.OutboxEvent{{
+			Entity:   "session",
+			Action:   dal.ChangeActionUpdated,
+			EntityID: sessionID,
+			Scope:    map[string]string{"bot_id": live.BotID, "session_id": sessionID},
+			Revision: &newRev,
+			Patch: sessionCompactionPatch{
+				ContextTokens:     tokensAfter,
+				ContextPrevTokens: tokensBefore,
+				CheckpointNodeID:  checkpointNodeID,
+			},
+		}}, nil
+	})
+	return newRev, err
+}
+
+func (s *Service) resolveSessionWorkspaceRoots(ctx context.Context, sessRow *model.Session) []string {
+	var roots []string
+	if sessRow.WorktreeID != nil && *sessRow.WorktreeID != "" {
+		if wt, err := s.db.ReaderQuery.Worktree.WithContext(ctx).Where(s.db.ReaderQuery.Worktree.ID.Eq(*sessRow.WorktreeID)).First(); err == nil && wt.Path != "" {
+			roots = append(roots, wt.Path)
+		}
+	}
+	if sessRow.ProjectID != nil && *sessRow.ProjectID != "" {
+		if p, err := s.db.ReaderQuery.Project.WithContext(ctx).Where(s.db.ReaderQuery.Project.ID.Eq(*sessRow.ProjectID)).First(); err == nil && p.RootPath != "" {
+			roots = append(roots, p.RootPath)
+		}
+	}
+	return roots
+}
+
+func (s *Service) querySessionsPage(
+	ctx context.Context,
+	req ListRequest,
+	cursor *Cursor,
+	limit int,
+) ([]*model.Session, error) {
+	db := s.db.ReaderDB.WithContext(ctx).Model(&model.Session{})
+	if req.BotID != "" {
+		db = db.Where("bot_id = ?", req.BotID)
+	}
+	if req.ProjectID != "" {
+		db = db.Where("project_id = ?", req.ProjectID)
+	}
+	if req.WorktreeID != "" {
+		db = db.Where("worktree_id = ?", req.WorktreeID)
+	}
+	if req.SessionKind != "" {
+		db = db.Where("session_kind = ?", string(req.SessionKind))
+	} else if req.IncludeHome != nil && !*req.IncludeHome {
+		db = db.Where("session_kind != ?", string(KindHome))
+	}
+	if !req.IncludeEphemeral {
+		db = db.Where("ephemeral = 0")
+	}
+	if !req.IncludeArchived {
+		db = db.Where("archived_at IS NULL")
+	}
+	if req.UnreadOnly {
+		db = db.Where("latest_seq > last_read_seq")
+	}
+	if q := strings.TrimSpace(req.Query); q != "" {
+		like := "%" + strings.ToLower(q) + "%"
+		db = db.Where("LOWER(title) LIKE ?", like)
+	}
+	if cursor != nil {
+		db = db.Where(
+			"(pinned < ?) OR (pinned = ? AND updated_at < ?) OR (pinned = ? AND updated_at = ? AND id < ?)",
+			cursor.Pinned, cursor.Pinned, cursor.UpdatedAt, cursor.Pinned, cursor.UpdatedAt, cursor.ID,
+		)
+	}
+	var rows []*model.Session
+	if err := db.Order("pinned DESC, updated_at DESC, id DESC").Limit(limit + 1).Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list sessions: %w", err)
+	}
+	return rows, nil
+}
+
+func (s *Service) validateSessionScope(
+	ctx context.Context,
+	kind Kind,
+	botID string,
+	projectID, worktreeID *string,
+) (*string, *model.Worktree, error) {
+	if kind == KindHome {
+		return nil, nil, s.validateHomeScope(ctx, botID, projectID, worktreeID)
+	}
+	resolvedProject, wt, err := s.resolveWorktreeScope(ctx, projectID, worktreeID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := s.ensureProjectExists(ctx, resolvedProject); err != nil {
+		return nil, nil, err
+	}
+	return resolvedProject, wt, nil
+}
+
+func (s *Service) validateHomeScope(ctx context.Context, botID string, projectID, worktreeID *string) error {
+	if (projectID != nil && *projectID != "") || (worktreeID != nil && *worktreeID != "") {
+		return errno.InvalidRequest.WithMessage("Home session must not bind a project_id or worktree_id.")
+	}
+	sess := s.db.ReaderQuery.Session
+	existing, err := sess.WithContext(ctx).
+		Where(sess.BotID.Eq(botID), sess.SessionKind.Eq(string(KindHome)), sess.ArchivedAt.IsNull()).
+		First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return fmt.Errorf("check existing home session for bot %q: %w", botID, err)
+	}
+	if existing != nil {
+		return errno.Conflict.WithMessage(fmt.Sprintf("Bot %q already has an active home session %q.", botID, existing.ID))
+	}
+	return nil
+}
+
+func (s *Service) resolveWorktreeScope(ctx context.Context, projectID, worktreeID *string) (*string, *model.Worktree, error) {
+	resolvedProject := sse.CloneStringPtr(projectID)
+	if worktreeID == nil || *worktreeID == "" {
+		return resolvedProject, nil, nil
+	}
+	row, err := s.db.ReaderQuery.Worktree.WithContext(ctx).Where(s.db.ReaderQuery.Worktree.ID.Eq(*worktreeID)).First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Worktree %q not found.", *worktreeID))
+		}
+		return nil, nil, fmt.Errorf("load worktree %q: %w", *worktreeID, err)
+	}
+	if resolvedProject != nil && *resolvedProject != "" && row.ProjectID != *resolvedProject {
+		return nil, nil, errno.InvalidRequest.WithMessage(
+			fmt.Sprintf("Worktree %q does not belong to project %q.", *worktreeID, *resolvedProject),
+		)
+	}
+	pid := row.ProjectID
+	return &pid, row, nil
+}
+
+func (s *Service) ensureProjectExists(ctx context.Context, projectID *string) error {
+	if projectID == nil || *projectID == "" {
+		return nil
+	}
+	if _, err := s.db.ReaderQuery.Project.WithContext(ctx).Where(s.db.ReaderQuery.Project.ID.Eq(*projectID)).First(); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Project %q not found.", *projectID))
+		}
+		return fmt.Errorf("load project %q: %w", *projectID, err)
+	}
+	return nil
+}
+
+func (s *Service) resolveWorkspacePatch(
+	ctx context.Context,
+	req PatchRequest,
+) (OptionalField[string], OptionalField[string], error) {
+	proj := req.ProjectID
+	wt := req.WorktreeID
+	if wt.Set && wt.Value != nil && *wt.Value != "" {
+		row, err := s.db.ReaderQuery.Worktree.WithContext(ctx).Where(s.db.ReaderQuery.Worktree.ID.Eq(*wt.Value)).First()
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return proj, wt, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Worktree %q not found.", *wt.Value))
+			}
+			return proj, wt, fmt.Errorf("load worktree %q: %w", *wt.Value, err)
+		}
+		if !proj.Set || proj.Value == nil {
+			pid := row.ProjectID
+			proj = OptionalField[string]{Set: true, Value: &pid}
+		} else if *proj.Value != row.ProjectID {
+			return proj, wt, errno.InvalidRequest.WithMessage(
+				fmt.Sprintf("Worktree %q does not belong to project %q.", *wt.Value, *proj.Value),
+			)
+		}
+	} else if proj.Set && proj.Value == nil && !wt.Set {
+		wt = OptionalField[string]{Set: true, Value: nil}
+	}
+	if proj.Set {
+		if err := s.ensureProjectExists(ctx, proj.Value); err != nil {
+			return proj, wt, err
+		}
+	}
+	return proj, wt, nil
+}
+
+func buildSessionPatchAssigns(
+	tx *query.Query,
+	req PatchRequest,
+	proj, wt OptionalField[string],
+	nextRev int64,
+	now string,
+) ([]field.AssignExpr, map[string]json.RawMessage) {
+	sess := tx.Session
+	assigns := []field.AssignExpr{
+		sess.Revision.Value(nextRev),
+		sess.UpdatedAt.Value(now),
+	}
+	patch := map[string]json.RawMessage{
+		"revision":   mustRawJSON(nextRev),
+		"updated_at": mustRawJSON(now),
+	}
+	assigns = appendMetadataPatchAssigns(tx, assigns, patch, req, proj, wt, now)
+	assigns = appendOverridePatchAssigns(tx, assigns, patch, req)
+	return assigns, patch
+}
+
+func appendMetadataPatchAssigns(
+	tx *query.Query,
+	assigns []field.AssignExpr,
+	patch map[string]json.RawMessage,
+	req PatchRequest,
+	proj, wt OptionalField[string],
+	now string,
+) []field.AssignExpr {
+	sess := tx.Session
+	if req.Title.Set && req.Title.Value != nil {
+		title := strings.TrimSpace(*req.Title.Value)
+		assigns = append(assigns, sess.Title.Value(title))
+		patch["title"] = mustRawJSON(title)
+	}
+	if proj.Set {
+		assigns = append(assigns, nullableStringAssign(sess.ProjectID, proj.Value))
+		patch["project_id"] = mustRawJSON(proj.Value)
+	}
+	if wt.Set {
+		assigns = append(assigns, nullableStringAssign(sess.WorktreeID, wt.Value))
+		patch["worktree_id"] = mustRawJSON(wt.Value)
+	}
+	if req.Pinned.Set && req.Pinned.Value != nil {
+		v := boolToInt64(*req.Pinned.Value)
+		assigns = append(assigns, sess.Pinned.Value(v))
+		patch["pinned"] = mustRawJSON(v)
+	}
+	if req.Muted.Set && req.Muted.Value != nil {
+		v := boolToInt64(*req.Muted.Value)
+		assigns = append(assigns, sess.Muted.Value(v))
+		patch["muted"] = mustRawJSON(v)
+	}
+	if req.Archived.Set {
+		if req.Archived.Value != nil && *req.Archived.Value {
+			assigns = append(assigns, sess.ArchivedAt.Value(now))
+			patch["archived_at"] = mustRawJSON(now)
+		} else {
+			assigns = append(assigns, sess.ArchivedAt.Null())
+			patch["archived_at"] = json.RawMessage(`null`)
+		}
+	}
+	if req.MarkReadSeq.Set && req.MarkReadSeq.Value != nil {
+		assigns = append(assigns, sess.LastReadSeq.Value(*req.MarkReadSeq.Value))
+		patch["last_read_seq"] = mustRawJSON(*req.MarkReadSeq.Value)
+	}
+	return assigns
+}
+
+func appendOverridePatchAssigns(
+	tx *query.Query,
+	assigns []field.AssignExpr,
+	patch map[string]json.RawMessage,
+	req PatchRequest,
+) []field.AssignExpr {
+	sess := tx.Session
+	if req.ModelOverride.Set {
+		assigns = append(assigns, nullableStringAssign(sess.ModelOverride, req.ModelOverride.Value))
+		patch["model_override"] = mustRawJSON(req.ModelOverride.Value)
+	}
+	if req.EffortOverride.Set {
+		assigns = append(assigns, nullableStringAssign(sess.EffortOverride, req.EffortOverride.Value))
+		patch["effort_override"] = mustRawJSON(req.EffortOverride.Value)
+	}
+	if req.FastOverride.Set {
+		assigns = append(assigns, nullableBoolInt64Assign(sess.FastOverride, req.FastOverride.Value))
+		if req.FastOverride.Value != nil {
+			patch["fast_override"] = mustRawJSON(boolToInt64(*req.FastOverride.Value))
+		} else {
+			patch["fast_override"] = json.RawMessage(`null`)
+		}
+	}
+	if req.PermissionModeOverride.Set {
+		assigns = append(assigns, nullableStringAssign(sess.PermissionModeOverride, req.PermissionModeOverride.Value))
+		patch["permission_mode_override"] = mustRawJSON(req.PermissionModeOverride.Value)
+	}
+	if req.ComputerTargetOverride.Set {
+		assigns = append(assigns, nullableStringAssign(sess.ComputerTargetOverride, req.ComputerTargetOverride.Value))
+		patch["computer_target_override"] = mustRawJSON(req.ComputerTargetOverride.Value)
+	}
+	return assigns
+}
+
+func mustRawJSON(v any) json.RawMessage {
+	raw, err := sse.MarshalCanonicalJSONBytes(v)
+	if err != nil {
+		return json.RawMessage(`null`)
+	}
+	return json.RawMessage(raw)
+}
+
+func (s *Service) requireSession(ctx context.Context, sessionID string) (*model.Session, error) {
+	return s.scheduler.RequireSession(ctx, sessionID)
+}
+
+func (s *Service) requireBot(ctx context.Context, botID string) (*model.Bot, error) {
+	row, err := s.db.ReaderQuery.Bot.WithContext(ctx).Where(s.db.ReaderQuery.Bot.ID.Eq(botID)).First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q not found.", botID))
+		}
+		return nil, fmt.Errorf("load bot %q: %w", botID, err)
+	}
+	return row, nil
+}
+
+func clampPageLimit(limit int) (int, error) {
+	if limit == 0 {
+		return defaultPageLimit, nil
+	}
+	if limit < 1 || limit > maxPageLimit {
+		return 0, errno.InvalidParameter.WithMessage(fmt.Sprintf("Pagination limit must be between 1 and %d.", maxPageLimit))
+	}
+	return limit, nil
+}
+
+func hashRequestPayload(v any) (string, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "", fmt.Errorf("marshal payload for idempotency hash: %w", err)
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func nullableStringAssign(col field.String, val *string) field.AssignExpr {
+	if val == nil {
+		return col.Null()
+	}
+	return col.Value(*val)
+}
+
+func nullableBoolInt64Assign(col field.Int64, val *bool) field.AssignExpr {
+	if val == nil {
+		return col.Null()
+	}
+	return col.Value(boolToInt64(*val))
+}
+
+func boolToInt64(v bool) int64 {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+// --- Outbox patch payload types ---
+
+type sessionCreatedPatch struct {
+	SessionKind string `json:"session_kind"`
+	HarnessID   string `json:"harness_id"`
+}
+
+type sessionForkedPatch struct {
+	ForkedFromSessionID string `json:"forked_from_session_id"`
+	SessionKind         string `json:"session_kind"`
+}
+
+type sessionPromotedPatch struct {
+	SessionKind string `json:"session_kind"`
+	Ephemeral   bool   `json:"ephemeral"`
+}
+
+type sessionArchivedPatch struct {
+	ArchivedAt string `json:"archived_at"`
+}
+
+type sessionHandoverPatch struct {
+	BotID                string  `json:"bot_id"`
+	PendingHarnessSwitch *string `json:"pending_harness_switch"`
+}
+
+type sessionCompactionPatch struct {
+	ContextTokens     int64  `json:"context_tokens"`
+	ContextPrevTokens int64  `json:"context_prev_tokens"`
+	CheckpointNodeID  string `json:"checkpoint_node_id"`
+}
+
+type sessionRewindPatch struct {
+	RewindID        string  `json:"rewind_id"`
+	NewHeadNodeID   *string `json:"new_head_node_id"`
+	DiskChangesKept bool    `json:"disk_changes_kept"`
+}
+
+type sessionRestorePatch struct {
+	RestoredRewindID   string `json:"restored_rewind_id"`
+	RestoredHeadNodeID string `json:"restored_head_node_id"`
+}
+
+type worktreeOwnerPatch struct {
+	OwnerBotID string `json:"owner_bot_id"`
 }

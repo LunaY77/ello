@@ -1,0 +1,738 @@
+package scheduler
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/bytedance/gopkg/util/gopool"
+	"gorm.io/gorm"
+
+	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/pkg/constants"
+	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+// ErrNoRecoverableRun is returned (HTTP 409 NO_RECOVERABLE_RUN) when
+// ResumeSession is invoked on an idle session with no failed/interrupted run,
+// no pending queue items, and no fallback_model.
+var ErrNoRecoverableRun = errno.New(
+	40926,
+	"NO_RECOVERABLE_RUN",
+	http.StatusConflict,
+	false,
+	"Session has no interrupted or failed run to resume.",
+)
+
+// ErrRunnerUnavailable is recorded when RunScheduler attempts to execute a run
+// without a wired RunnerPort implementation.
+var ErrRunnerUnavailable = errno.New(
+	50311,
+	"RUNNER_UNAVAILABLE",
+	http.StatusServiceUnavailable,
+	true,
+	"No harness runner is configured for this session scheduler.",
+)
+
+// RunStatus represents the persisted lifecycle state of a run.
+type RunStatus string
+
+// Canonical RunStatus values enforced by ck_runs_status.
+const (
+	RunStatusQueued         RunStatus = "queued"
+	RunStatusRunning        RunStatus = "running"
+	RunStatusWaitingForUser RunStatus = "waiting_for_user"
+	RunStatusWaitingForPeer RunStatus = "waiting_for_peer"
+	RunStatusCompleted      RunStatus = "completed"
+	RunStatusFailed         RunStatus = "failed"
+	RunStatusCancelled      RunStatus = "cancelled"
+	RunStatusInterrupted    RunStatus = "interrupted"
+)
+
+// DeliveryMode controls how mid-run messages are handled.
+type DeliveryMode string
+
+// Supported message delivery modes.
+const (
+	DeliveryAuto      DeliveryMode = "auto"
+	DeliverySteer     DeliveryMode = "steer"
+	DeliveryQueue     DeliveryMode = "queue"
+	DeliveryInterrupt DeliveryMode = "interrupt"
+)
+
+// QueueItemStatus represents the lifecycle state of a run_queue_items row.
+type QueueItemStatus string
+
+// Canonical QueueItemStatus values enforced by ck_run_queue_status.
+const (
+	QueueStatusQueued    QueueItemStatus = "queued"
+	QueueStatusSteering  QueueItemStatus = "steering"
+	QueueStatusInjected  QueueItemStatus = "injected"
+	QueueStatusConsumed  QueueItemStatus = "consumed"
+	QueueStatusCancelled QueueItemStatus = "cancelled"
+)
+
+// SubmissionDisposition describes the outcome of submitting a message.
+type SubmissionDisposition string
+
+// Supported message submission dispositions.
+const (
+	DispositionStarted      SubmissionDisposition = "started"
+	DispositionSteered      SubmissionDisposition = "steered"
+	DispositionQueued       SubmissionDisposition = "queued"
+	DispositionInterrupting SubmissionDisposition = "interrupting"
+)
+
+// Priority tiers for run scheduling.
+const (
+	PriorityInteractive int64 = 100
+	PriorityDelegation  int64 = 80
+	PriorityConnector   int64 = 60
+	PriorityBackground  int64 = 20
+)
+
+// DefaultPriorityForTrigger returns the canonical scheduling priority for triggerKind.
+func DefaultPriorityForTrigger(triggerKind string) int64 {
+	switch triggerKind {
+	case "user", "approval_resume":
+		return PriorityInteractive
+	case "delegation", "mailbox_wake":
+		return PriorityDelegation
+	case "connector":
+		return PriorityConnector
+	default:
+		return PriorityBackground
+	}
+}
+
+// IsBackgroundTrigger reports whether triggerKind counts against background quota.
+func IsBackgroundTrigger(triggerKind string) bool {
+	return triggerKind == "workflow" || triggerKind == "memory_tidy"
+}
+
+// EffectiveConfig captures resolved runtime configuration for a session.
+type EffectiveConfig struct {
+	Model          *string `json:"model"`
+	FallbackModel  *string `json:"fallback_model"`
+	Effort         string  `json:"effort"`
+	Fast           bool    `json:"fast"`
+	PermissionMode string  `json:"permission_mode"`
+	ComputerTarget string  `json:"computer_target"`
+}
+
+// ResolveEffectiveConfig merges session overrides onto bot defaults.
+func ResolveEffectiveConfig(row *model.Session, bot *model.Bot) EffectiveConfig {
+	effModel := sse.CloneStringPtr(row.ModelOverride)
+	var fallback *string
+	effort := "medium"
+	fast := false
+	permMode := "accept_edits"
+	compTarget := "local"
+
+	if bot != nil {
+		if effModel == nil {
+			effModel = sse.CloneStringPtr(bot.DefaultModel)
+		}
+		fallback = sse.CloneStringPtr(bot.FallbackModel)
+		if bot.DefaultEffort != "" {
+			effort = bot.DefaultEffort
+		}
+		fast = bot.DefaultFast != 0
+		if bot.DefaultPermissionMode != "" && bot.DefaultPermissionMode != "inherit" {
+			permMode = bot.DefaultPermissionMode
+		}
+		if bot.ComputerTarget != "" {
+			compTarget = bot.ComputerTarget
+		}
+	}
+	if row.EffortOverride != nil && *row.EffortOverride != "" {
+		effort = *row.EffortOverride
+	}
+	if row.FastOverride != nil {
+		fast = *row.FastOverride != 0
+	}
+	if row.PermissionModeOverride != nil && *row.PermissionModeOverride != "" {
+		permMode = *row.PermissionModeOverride
+	}
+	if row.ComputerTargetOverride != nil && *row.ComputerTargetOverride != "" {
+		compTarget = *row.ComputerTargetOverride
+	}
+	return EffectiveConfig{
+		Model:          effModel,
+		FallbackModel:  fallback,
+		Effort:         effort,
+		Fast:           fast,
+		PermissionMode: permMode,
+		ComputerTarget: compTarget,
+	}
+}
+
+// ResumeSessionRequest defines parameters for POST /v1/sessions/{sid}/resume.
+type ResumeSessionRequest struct {
+	FallbackModel       *string `json:"fallback_model,omitempty"`
+	AllowInPlaceHandoff bool    `json:"allow_in_place_handoff,omitempty"`
+}
+
+// QueueItemResponse represents a pending Steer/Queue entry for GET/PATCH/POST queue routes.
+type QueueItemResponse struct {
+	ID           string            `json:"id"`
+	SessionID    string            `json:"session_id"`
+	DeliveryMode DeliveryMode      `json:"delivery_mode"`
+	Status       QueueItemStatus   `json:"status"`
+	InputID      string            `json:"input_id"`
+	SourceKind   string            `json:"source_kind"`
+	Text         string            `json:"text"`
+	Parts        []json.RawMessage `json:"parts"`
+	Segments     []json.RawMessage `json:"segments"`
+	Position     int64             `json:"position"`
+	CreatedAt    string            `json:"created_at"`
+	UpdatedAt    string            `json:"updated_at"`
+}
+
+// RunInputItem is the normalized turn input passed to RunScheduler and RunnerPort.
+type RunInputItem struct {
+	InputID           string            `json:"input_id"`
+	Text              string            `json:"text"`
+	Parts             []json.RawMessage `json:"parts,omitempty"`
+	Segments          []json.RawMessage `json:"segments,omitempty"`
+	MentionedBotIDs   []string          `json:"mentioned_bot_ids,omitempty"`
+	ReplyToNodeID     *string           `json:"reply_to_node_id,omitempty"`
+	SourceKind        string            `json:"source_kind,omitempty"`
+	SourceConnectorID *string           `json:"source_connector_id,omitempty"`
+}
+
+// RunSubmissionResult reports how RunScheduler accepted a message submission.
+type RunSubmissionResult struct {
+	Disposition  SubmissionDisposition
+	SessionID    string
+	RunID        *string
+	NodeID       *string
+	QueueItemID  *string
+	DeliveryMode DeliveryMode
+}
+
+// StartupRecoveryReport summarizes work done by RecoverOnStartup.
+type StartupRecoveryReport struct {
+	InterruptedRunIDs           []string `json:"interrupted_run_ids"`
+	InterruptedSessionIDs       []string `json:"interrupted_session_ids"`
+	AutoResumedSessionIDs       []string `json:"auto_resumed_session_ids"`
+	ContinueThreadsAfterRestart bool     `json:"continue_threads_after_restart"`
+	RecoveredDispatchIDs        []string `json:"recovered_dispatch_ids"`
+	DrainedQueueSessionIDs      []string `json:"drained_queue_session_ids"`
+}
+
+// RunnerCapabilities declares runtime features supported by a harness backend.
+type RunnerCapabilities struct {
+	LiveSteer           bool
+	NativeRewindAnyNode bool
+	NativeForkAtHead    bool
+	NativeCompact       bool
+}
+
+// RunToolsPolicy carries bot-level tool enablement toggles forwarded from
+// RunScheduler through SessionRunnerBridge into concrete harness runners.
+type RunToolsPolicy struct {
+	Web         bool `json:"web"`
+	Browser     bool `json:"browser"`
+	Terminal    bool `json:"terminal"`
+	ComputerUse bool `json:"computer_use"`
+}
+
+// DefaultRunToolsPolicy returns the canonical bot tools defaults aligned with
+// bot.DefaultToolsConfig().
+func DefaultRunToolsPolicy() RunToolsPolicy {
+	return RunToolsPolicy{
+		Web:         true,
+		Browser:     false,
+		Terminal:    true,
+		ComputerUse: false,
+	}
+}
+
+// RunExecRequest provides all context required by RunnerPort to execute a single run.
+type RunExecRequest struct {
+	RunID           string
+	SessionID       string
+	BotID           string
+	HarnessID       sse.HarnessID
+	HarnessRef      *string
+	Model           string
+	FallbackModel   string
+	Effort          string
+	Fast            bool
+	PermissionMode  string
+	SystemPrompt    string
+	CWD             string
+	BoundaryRoots   []string
+	AllowFullAccess bool
+	ToolsPolicy     *RunToolsPolicy
+	Inputs          []RunInputItem
+	HandoffMarkdown string
+	EventBus        *sse.EventBus
+}
+
+// RunUsage holds token counts reported by a completed run.
+type RunUsage struct {
+	InputTokens      int64 `json:"input_tokens"`
+	OutputTokens     int64 `json:"output_tokens"`
+	CacheReadTokens  int64 `json:"cache_read_tokens"`
+	CacheWriteTokens int64 `json:"cache_write_tokens"`
+	ReasoningTokens  int64 `json:"reasoning_tokens,omitempty"`
+}
+
+// RunOutcome summarizes the terminal result of an executed run.
+type RunOutcome struct {
+	Status             RunStatus
+	AssistantText      string
+	AssistantPersisted bool
+	ContextEmitted     bool
+	HarnessRef         *string
+	Usage              *RunUsage
+	CostUSDEst         float64
+	CacheSavingsUSDEst float64
+	ContextTokens      int64
+	ContextWindow      int64
+	ContextBreakdown   *sse.ContextBreakdown
+	LastSuggestion     *string
+	HasFileChanges     bool
+	ErrorCode          *string
+	ErrorMessage       *string
+}
+
+// RunHandle controls a live executing run spawned by RunnerPort.
+type RunHandle interface {
+	RunID() string
+	PID() int
+	Steer(ctx context.Context, item RunInputItem) (bool, error)
+	Cancel(ctx context.Context) error
+	ForceKill(ctx context.Context) error
+	Wait(ctx context.Context) (RunOutcome, error)
+}
+
+// RunnerPort decouples RunScheduler from concrete external/native harness implementations.
+type RunnerPort interface {
+	Capabilities(harnessID sse.HarnessID) RunnerCapabilities
+	StartRun(ctx context.Context, req RunExecRequest) (RunHandle, error)
+}
+
+// GitCheckpointPort abstracts worktree checkpoint creation and restoration for Rewind/Restore.
+type GitCheckpointPort interface {
+	CreateCheckpoint(ctx context.Context, worktreePath, label string) (string, error)
+	RestoreCheckpoint(ctx context.Context, worktreePath, checkpointRef string) error
+}
+
+// --- Managed run lifecycle ---
+
+func (s *RunScheduler) spawnManagedRunLocked(
+	ctx context.Context,
+	sessRow *model.Session,
+	inputs []RunInputItem,
+	triggerKind string,
+	priority int64,
+	runID string,
+	dispatchID *string,
+) error {
+	return s.spawnManagedRunWithHandoffLocked(ctx, sessRow, inputs, triggerKind, priority, runID, dispatchID, "")
+}
+
+func (s *RunScheduler) spawnManagedRunWithHandoffLocked(
+	ctx context.Context,
+	sessRow *model.Session,
+	inputs []RunInputItem,
+	triggerKind string,
+	priority int64,
+	runID string,
+	dispatchID *string,
+	handoffContext string,
+) error {
+	freshSess, switchHandoff, err := s.applyPendingHarnessSwitch(ctx, sessRow, runID)
+	if err != nil {
+		return err
+	}
+	sessRow = freshSess
+	mergedHandoff := joinNonEmpty("\n\n", switchHandoff, handoffContext)
+
+	now := s.db.NowISO()
+	runRow := &model.Run{
+		ID:          runID,
+		SessionID:   sessRow.ID,
+		BotID:       sessRow.BotID,
+		HarnessID:   sessRow.HarnessID,
+		Status:      string(RunStatusQueued),
+		TriggerKind: triggerKind,
+		Priority:    priority,
+		CreatedAt:   now,
+		DispatchID:  sse.CloneStringPtr(dispatchID),
+	}
+	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if cErr := tx.Run.WithContext(ctx).Create(runRow); cErr != nil {
+			return nil, fmt.Errorf("insert run %q: %w", runID, cErr)
+		}
+		return []dal.OutboxEvent{{
+			Entity:   "run",
+			Action:   dal.ChangeActionCreated,
+			EntityID: runID,
+			Scope:    map[string]string{"bot_id": sessRow.BotID, "session_id": sessRow.ID, "run_id": runID},
+			Patch:    runStatusPatch{Status: string(RunStatusQueued)},
+		}}, nil
+	})
+	if err != nil {
+		return err
+	}
+
+	harnessID := sse.NormalizeHarnessID(sessRow.HarnessID)
+	s.publishRunState(sessRow.ID, harnessID, runID, RunStatusQueued)
+
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	active := &activeRunState{
+		runID:            runID,
+		sessionID:        sessRow.ID,
+		botID:            sessRow.BotID,
+		harnessID:        harnessID,
+		dispatchID:       sse.CloneStringPtr(dispatchID),
+		cancelFunc:       cancel,
+		drainQueueOnExit: true,
+		done:             make(chan struct{}),
+	}
+	s.activeMu.Lock()
+	s.activeBySession[sessRow.ID] = active
+	s.activeByRun[runID] = active
+	s.activeMu.Unlock()
+
+	sessCopy := *sessRow
+	gopool.CtxGo(runCtx, func() {
+		s.executeRun(runCtx, &sessCopy, active, inputs, triggerKind, priority, mergedHandoff)
+	})
+	return nil
+}
+
+func joinNonEmpty(sep string, parts ...string) string {
+	kept := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			kept = append(kept, trimmed)
+		}
+	}
+	return strings.Join(kept, sep)
+}
+
+func (s *RunScheduler) executeRun(
+	ctx context.Context,
+	sessRow *model.Session,
+	active *activeRunState,
+	inputs []RunInputItem,
+	triggerKind string,
+	priority int64,
+	handoffMarkdown string,
+) {
+	defer s.finalizeActiveRun(ctx, active)
+
+	persistCtx := context.WithoutCancel(ctx)
+	permit, err := s.gate.Acquire(ctx, active.runID, active.botID, active.harnessID, priority, IsBackgroundTrigger(triggerKind))
+	if err != nil {
+		s.persistTerminalOutcome(persistCtx, sessRow, active, RunOutcome{Status: RunStatusCancelled})
+		return
+	}
+	defer s.gate.Release(permit)
+
+	if _, staggerErr := s.gate.ApplyLaunchStagger(ctx, active.harnessID); staggerErr != nil {
+		s.persistTerminalOutcome(persistCtx, sessRow, active, RunOutcome{Status: RunStatusCancelled})
+		return
+	}
+
+	if _, uErr := s.updateRunStatus(ctx, active.runID, sessRow.ID, sessRow.BotID, RunStatusRunning, nil, nil); uErr != nil {
+		s.logger.WarnContext(ctx, "failed to mark run running", "run_id", active.runID, "error", uErr)
+	}
+	s.publishRunState(sessRow.ID, active.harnessID, active.runID, RunStatusRunning)
+
+	outcome := s.invokeRunner(ctx, sessRow, active, inputs, handoffMarkdown)
+	s.persistTerminalOutcome(persistCtx, sessRow, active, outcome)
+}
+
+func (s *RunScheduler) invokeRunner(
+	ctx context.Context,
+	sessRow *model.Session,
+	active *activeRunState,
+	inputs []RunInputItem,
+	handoffMarkdown string,
+) RunOutcome {
+	// Never fabricate a fake completed outcome when no runner is wired: surface
+	// an explicit RunStatusFailed with ErrRunnerUnavailable so callers and UI
+	// detect missing execution wiring immediately.
+	if s.runner == nil {
+		code := ErrRunnerUnavailable.Key
+		msg := ErrRunnerUnavailable.Message
+		s.logger.ErrorContext(ctx, "run cannot execute: scheduler runner is nil",
+			"run_id", active.runID,
+			"session_id", sessRow.ID,
+			"harness_id", string(active.harnessID),
+		)
+		s.publishError(sessRow.ID, active.harnessID, &active.runID, code, msg)
+		return RunOutcome{
+			Status:       RunStatusFailed,
+			ErrorCode:    &code,
+			ErrorMessage: &msg,
+		}
+	}
+	req := s.buildRunExecRequest(ctx, sessRow, active, inputs, handoffMarkdown)
+	handle, err := s.runner.StartRun(ctx, req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return RunOutcome{Status: RunStatusCancelled}
+		}
+		msg := err.Error()
+		code := "HARNESS_PROCESS_ERROR"
+		return RunOutcome{Status: RunStatusFailed, ErrorCode: &code, ErrorMessage: &msg}
+	}
+
+	active.mu.Lock()
+	active.handle = handle
+	cancelled := active.cancelRequested
+	active.mu.Unlock()
+	if cancelled {
+		_ = handle.Cancel(context.WithoutCancel(ctx))
+	}
+	if pid := handle.PID(); pid > 0 {
+		s.recordRunPID(ctx, active.runID, int64(pid))
+	}
+
+	outcome, waitErr := handle.Wait(ctx)
+	if waitErr != nil {
+		if ctx.Err() != nil {
+			return RunOutcome{Status: RunStatusCancelled}
+		}
+		msg := waitErr.Error()
+		code := "HARNESS_PROCESS_ERROR"
+		return RunOutcome{Status: RunStatusFailed, ErrorCode: &code, ErrorMessage: &msg}
+	}
+	if outcome.Status == "" {
+		outcome.Status = RunStatusCompleted
+	}
+	return outcome
+}
+
+func (s *RunScheduler) buildRunExecRequest(
+	ctx context.Context,
+	sessRow *model.Session,
+	active *activeRunState,
+	inputs []RunInputItem,
+	handoffMarkdown string,
+) RunExecRequest {
+	var botRow *model.Bot
+	if b, err := s.db.ReaderQuery.Bot.WithContext(ctx).Where(s.db.ReaderQuery.Bot.ID.Eq(sessRow.BotID)).First(); err == nil {
+		botRow = b
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		s.logger.WarnContext(ctx, "failed to load bot config for run", "bot_id", sessRow.BotID, "run_id", active.runID, "error", err)
+	}
+	eff := ResolveEffectiveConfig(sessRow, botRow)
+	modelName := ""
+	if eff.Model != nil {
+		modelName = *eff.Model
+	}
+	fallbackModel := ""
+	if eff.FallbackModel != nil {
+		fallbackModel = *eff.FallbackModel
+	}
+	toolsPolicy := parseBotToolsPolicy(botRow)
+
+	cwd := ""
+	var boundaryRoots []string
+	if sessRow.WorktreeID != nil {
+		if wt, err := s.db.ReaderQuery.Worktree.WithContext(ctx).Where(s.db.ReaderQuery.Worktree.ID.Eq(*sessRow.WorktreeID)).First(); err == nil {
+			cwd = wt.Path
+			if wt.Path != "" {
+				boundaryRoots = append(boundaryRoots, wt.Path)
+			}
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			s.logger.WarnContext(ctx, "failed to load worktree for run", "worktree_id", *sessRow.WorktreeID, "run_id", active.runID, "error", err)
+		}
+	}
+	if sessRow.ProjectID != nil && *sessRow.ProjectID != "" {
+		if p, err := s.db.ReaderQuery.Project.WithContext(ctx).Where(s.db.ReaderQuery.Project.ID.Eq(*sessRow.ProjectID)).First(); err == nil && p.RootPath != "" {
+			if cwd == "" {
+				cwd = p.RootPath
+			}
+			if p.RootPath != cwd {
+				boundaryRoots = append(boundaryRoots, p.RootPath)
+			}
+		} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			s.logger.WarnContext(ctx, "failed to load project for run", "project_id", *sessRow.ProjectID, "run_id", active.runID, "error", err)
+		}
+	}
+
+	var harnessRef *string
+	if sessRow.HarnessRefStale == 0 {
+		harnessRef = sse.CloneStringPtr(sessRow.HarnessRef)
+	}
+	return RunExecRequest{
+		RunID:           active.runID,
+		SessionID:       sessRow.ID,
+		BotID:           sessRow.BotID,
+		HarnessID:       active.harnessID,
+		HarnessRef:      harnessRef,
+		Model:           modelName,
+		FallbackModel:   fallbackModel,
+		Effort:          eff.Effort,
+		Fast:            eff.Fast,
+		PermissionMode:  eff.PermissionMode,
+		CWD:             cwd,
+		BoundaryRoots:   boundaryRoots,
+		AllowFullAccess: eff.PermissionMode == "full_access",
+		ToolsPolicy:     &toolsPolicy,
+		HandoffMarkdown: handoffMarkdown,
+		Inputs:          inputs,
+		EventBus:        s.bus,
+	}
+}
+
+func parseBotToolsPolicy(botRow *model.Bot) RunToolsPolicy {
+	policy := DefaultRunToolsPolicy()
+	if botRow == nil || strings.TrimSpace(botRow.ToolsConfigJSON) == "" {
+		return policy
+	}
+	_ = json.Unmarshal([]byte(botRow.ToolsConfigJSON), &policy)
+	return policy
+}
+
+func (s *RunScheduler) finalizeActiveRun(ctx context.Context, active *activeRunState) {
+	s.activeMu.Lock()
+	if s.activeBySession[active.sessionID] == active {
+		delete(s.activeBySession, active.sessionID)
+	}
+	if s.activeByRun[active.runID] == active {
+		delete(s.activeByRun, active.runID)
+	}
+	s.activeMu.Unlock()
+
+	active.mu.Lock()
+	shouldDrain := active.drainQueueOnExit
+	cancelFn := active.cancelFunc
+	active.mu.Unlock()
+	if cancelFn != nil {
+		cancelFn()
+	}
+	close(active.done)
+
+	if shouldDrain {
+		s.scheduleQueueDrain(ctx, active.sessionID)
+	}
+}
+
+func (s *RunScheduler) scheduleQueueDrain(ctx context.Context, sessionID string) {
+	drainCtx := context.WithoutCancel(ctx)
+	gopool.CtxGo(drainCtx, func() {
+		s.drainNextQueuedItem(drainCtx, sessionID)
+	})
+}
+
+// drainNextQueuedItem pops the next due queued message for an idle session and
+// launches a managed run. If launching the run fails after consuming the queue
+// item, the queue item is rolled back to QueueStatusQueued and an explicit
+// SSE error event is broadcast so queued user messages are never silently lost.
+func (s *RunScheduler) drainNextQueuedItem(ctx context.Context, sessionID string) {
+	unlock := s.LockSession(sessionID)
+	defer unlock()
+
+	s.activeMu.Lock()
+	busy := s.activeBySession[sessionID] != nil
+	s.activeMu.Unlock()
+	if busy {
+		return
+	}
+	sessRow, err := s.RequireSession(ctx, sessionID)
+	if err != nil {
+		if !errors.Is(err, errno.ResourceNotFound) {
+			s.logger.ErrorContext(ctx, "failed to load session while draining queue", "session_id", sessionID, "error", err)
+		}
+		return
+	}
+	rq := s.db.ReaderQuery.RunQueueItem
+	rows, err := rq.WithContext(ctx).
+		Where(rq.SessionID.Eq(sessionID), rq.Status.Eq(string(QueueStatusQueued))).
+		Order(rq.Position.Asc(), rq.CreatedAt.Asc()).
+		Find()
+	if err != nil {
+		s.logger.ErrorContext(ctx, "failed to query queued items for drain", "session_id", sessionID, "error", err)
+		s.publishError(sessionID, sse.NormalizeHarnessID(sessRow.HarnessID), nil, "QUEUE_DISPATCH_FAILED", fmt.Sprintf("Failed to load queued messages: %v", err))
+		return
+	}
+	now := s.db.NowISO()
+	var nextRow *model.RunQueueItem
+	for _, row := range rows {
+		if row.NotBeforeAt == nil || *row.NotBeforeAt <= now {
+			nextRow = row
+			break
+		}
+	}
+	if nextRow == nil {
+		return
+	}
+	consumed, runID, err := s.consumeQueuedItemLocked(ctx, sessRow, nextRow)
+	if err != nil {
+		s.logger.ErrorContext(ctx, "failed to consume queued item for drain", "session_id", sessionID, "queue_item_id", nextRow.ID, "error", err)
+		s.publishError(sessionID, sse.NormalizeHarnessID(sessRow.HarnessID), nil, "QUEUE_DISPATCH_FAILED", fmt.Sprintf("Failed to prepare queued message: %v", err))
+		return
+	}
+	nextInput := deserializeQueueInput(consumed)
+	if err := s.spawnManagedRunLocked(ctx, sessRow, []RunInputItem{nextInput}, consumed.TriggerKind, consumed.Priority, runID, consumed.DispatchID); err != nil {
+		s.logger.ErrorContext(ctx, "failed to spawn run for drained queue item; rolling back queue item",
+			"session_id", sessionID,
+			"queue_item_id", consumed.ID,
+			"run_id", runID,
+			"error", err,
+		)
+		s.rollbackConsumedQueueItemLocked(ctx, sessRow, consumed.ID, err)
+		s.publishError(sessionID, sse.NormalizeHarnessID(sessRow.HarnessID), &runID, "QUEUE_DISPATCH_FAILED", fmt.Sprintf("Failed to start queued run: %v", err))
+	}
+}
+
+func (s *RunScheduler) consumeQueuedItemLocked(
+	ctx context.Context,
+	sessRow *model.Session,
+	qRow *model.RunQueueItem,
+) (*model.RunQueueItem, string, error) {
+	runID := constants.MustNewPrefixedID(constants.PrefixRun)
+	nextInput := deserializeQueueInput(qRow)
+	if _, err := s.appendUserTurnNode(ctx, sessRow, nextInput, &runID); err != nil {
+		return nil, "", err
+	}
+	consumedStatus := string(QueueStatusConsumed)
+	consumed, err := s.applyQueueItemUpdates(ctx, sessRow, qRow.ID, queueItemUpdateSpec{
+		status:    &consumedStatus,
+		updatedAt: s.db.NowISO(),
+	}, dal.ChangeActionStateChanged)
+	if err != nil {
+		return nil, "", err
+	}
+	s.publishQueueUpdated(sessRow, consumed)
+	return consumed, runID, nil
+}
+
+func (s *RunScheduler) rollbackConsumedQueueItemLocked(
+	ctx context.Context,
+	sessRow *model.Session,
+	queueItemID string,
+	cause error,
+) {
+	queuedStatus := string(QueueStatusQueued)
+	reverted, rbErr := s.applyQueueItemUpdates(ctx, sessRow, queueItemID, queueItemUpdateSpec{
+		status:    &queuedStatus,
+		updatedAt: s.db.NowISO(),
+	}, dal.ChangeActionStateChanged)
+	if rbErr != nil {
+		s.logger.ErrorContext(ctx, "failed to roll back consumed queue item after spawn error",
+			"session_id", sessRow.ID,
+			"queue_item_id", queueItemID,
+			"spawn_error", cause,
+			"rollback_error", rbErr,
+		)
+		return
+	}
+	s.publishQueueUpdated(sessRow, reverted)
+}

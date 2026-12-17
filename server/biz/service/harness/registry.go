@@ -1,3 +1,13 @@
+// Package harness provides the unified harness Registry, SessionRunnerBridge,
+// run observability service, and backward-compatible type aliases over its
+// sub-packages (core, claude, codex, agy, native, skills).
+//
+// Concurrency invariants:
+//   - Registry.mu guards adapters, cached probe snapshots, and per-harness
+//     monotonic cache epochs. Adapter freshness checks (IsProbeCacheStale) and
+//     concurrent Probe calls NEVER execute while holding Registry.mu.
+//   - Write-back into cached requires r.epochs[id] == p.epoch so an older
+//     in-flight probe cannot overwrite a newer Register or InvalidateCache call.
 package harness
 
 import (
@@ -7,12 +17,16 @@ import (
 
 	"github.com/bytedance/gopkg/util/gopool"
 
+	"github.com/LunaY77/ello/server/biz/service/harness/agy"
+	"github.com/LunaY77/ello/server/biz/service/harness/claude"
+	"github.com/LunaY77/ello/server/biz/service/harness/codex"
+	"github.com/LunaY77/ello/server/biz/service/harness/core"
 	"github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 type refreshableProber interface {
-	ProbeFresh(ctx context.Context) (ProbeResult, error)
+	ProbeFresh(ctx context.Context) (core.ProbeResult, error)
 }
 
 // cacheFreshnessChecker allows adapters that maintain their own invalidation
@@ -31,8 +45,10 @@ var CanonicalHarnessOrder = []session.HarnessID{
 	session.HarnessAgy,
 }
 
-// NativeProbeAdapter provides capability and probe metadata for Ello's built-in
-// native harness when no concrete native runner has been registered yet.
+// NativeProbeAdapter provides honest unwired-placeholder metadata for Ello's
+// built-in native harness when no concrete NativeAdapter has been registered.
+// Because Start() returns ServiceUnavailable, Probe() explicitly reports
+// Healthy=false and Authenticated=false instead of falsely advertising readiness.
 type NativeProbeAdapter struct {
 	clock func() time.Time
 }
@@ -47,9 +63,10 @@ func (a *NativeProbeAdapter) ID() session.HarnessID {
 	return session.HarnessNative
 }
 
-// Capabilities declares Ello Native harness runtime capabilities.
-func (a *NativeProbeAdapter) Capabilities() Capabilities {
-	return Capabilities{
+// Capabilities declares Ello Native harness runtime capabilities aligned with
+// the concrete NativeAdapter.
+func (a *NativeProbeAdapter) Capabilities() core.Capabilities {
+	return core.Capabilities{
 		StreamingText:         true,
 		StreamingReasoning:    true,
 		StreamingToolEvents:   true,
@@ -61,32 +78,33 @@ func (a *NativeProbeAdapter) Capabilities() Capabilities {
 		NativeCompact:         true,
 		InlineToolApproval:    true,
 		ExactContextBreakdown: true,
-		PromptSuggestions:     true,
+		PromptSuggestions:     false,
 		SupportsSmartAuto:     true,
 	}
 }
 
-// Probe returns healthy local metadata for Ello's built-in native runtime.
-func (a *NativeProbeAdapter) Probe(_ context.Context) (ProbeResult, error) {
-	t := true
-	return ProbeResult{
+// Probe reports that the native runtime placeholder is installed in-binary
+// but neither wired nor authenticated until a concrete NativeAdapter is registered.
+func (a *NativeProbeAdapter) Probe(_ context.Context) (core.ProbeResult, error) {
+	unwired := false
+	return core.ProbeResult{
 		HarnessID:        session.HarnessNative,
 		Installed:        true,
-		Healthy:          true,
-		Authenticated:    &t,
-		AuthMode:         AuthModeAPIKey,
+		Healthy:          false,
+		Authenticated:    &unwired,
+		AuthMode:         core.AuthModeAPIKey,
 		Capabilities:     a.Capabilities(),
-		Models:           []ModelCapabilitySchema{},
-		ProviderCommands: []SlashCommandSpec{},
+		Models:           []core.ModelCapabilitySchema{},
+		ProviderCommands: []core.SlashCommandSpec{},
 		SkillRoots:       []string{},
-		CircuitBreaker:   CircuitBreakerSnapshot{State: "closed"},
-		ProbedAt:         nowISO(a.clock),
+		CircuitBreaker:   core.CircuitBreakerSnapshot{State: "closed"},
+		ProbedAt:         core.NowISO(a.clock),
 	}, nil
 }
 
 // Start returns ServiceUnavailable because concrete native agent execution is
-// supplied by the native service layer (`pkg/agent` + `biz/service/native`).
-func (a *NativeProbeAdapter) Start(_ context.Context, _ RunRequest) (RunHandle, error) {
+// supplied by the native sub-package (`biz/service/harness/native`).
+func (a *NativeProbeAdapter) Start(_ context.Context, _ core.RunRequest) (core.RunHandle, error) {
 	return nil, errno.ServiceUnavailable.WithMessage("Native runner is not wired into this Registry.")
 }
 
@@ -97,10 +115,10 @@ func (a *NativeProbeAdapter) Close() error {
 
 // RegistryOptions configures a Registry instance.
 type RegistryOptions struct {
-	Claude *ClaudeAdapter
-	Codex  *CodexAdapter
-	AGY    *AgyAdapter
-	Native Runner
+	Claude *claude.Adapter
+	Codex  *codex.Adapter
+	AGY    *agy.Adapter
+	Native core.Runner
 	Clock  func() time.Time
 }
 
@@ -109,56 +127,56 @@ type RegistryOptions struct {
 // and adapter lookup for SessionRunnerBridge.
 type Registry struct {
 	mu       sync.RWMutex
-	adapters map[session.HarnessID]Runner
-	cached   map[session.HarnessID]ProbeResult
+	adapters map[session.HarnessID]core.Runner
+	cached   map[session.HarnessID]core.ProbeResult
 	epochs   map[session.HarnessID]uint64
-	agy      *AgyAdapter
+	agy      *agy.Adapter
 }
 
 // NewRegistry constructs a Registry with default or injected adapters.
 func NewRegistry(opts RegistryOptions) *Registry {
-	claude := opts.Claude
-	if claude == nil {
-		claude = NewClaudeAdapter(ClaudeOptions{Clock: opts.Clock})
+	cl := opts.Claude
+	if cl == nil {
+		cl = claude.NewAdapter(claude.Options{Clock: opts.Clock})
 	}
-	codex := opts.Codex
-	if codex == nil {
-		codex = NewCodexAdapter(CodexOptions{Clock: opts.Clock})
+	cx := opts.Codex
+	if cx == nil {
+		cx = codex.NewAdapter(codex.Options{Clock: opts.Clock})
 	}
-	agy := opts.AGY
-	if agy == nil {
-		agy = NewAgyAdapter(AgyOptions{Clock: opts.Clock})
+	ag := opts.AGY
+	if ag == nil {
+		ag = agy.NewAdapter(agy.Options{Clock: opts.Clock})
 	}
-	native := opts.Native
-	if native == nil {
-		native = NewNativeProbeAdapter(opts.Clock)
+	nat := opts.Native
+	if nat == nil {
+		nat = NewNativeProbeAdapter(opts.Clock)
 	}
 	reg := &Registry{
-		adapters: map[session.HarnessID]Runner{
-			session.HarnessNative: native,
-			session.HarnessClaude: claude,
-			session.HarnessCodex:  codex,
-			session.HarnessAgy:    agy,
+		adapters: map[session.HarnessID]core.Runner{
+			session.HarnessNative: nat,
+			session.HarnessClaude: cl,
+			session.HarnessCodex:  cx,
+			session.HarnessAgy:    ag,
 		},
-		cached: make(map[session.HarnessID]ProbeResult, 4),
+		cached: make(map[session.HarnessID]core.ProbeResult, 4),
 		epochs: make(map[session.HarnessID]uint64, 4),
-		agy:    agy,
+		agy:    ag,
 	}
-	reg.bindAgyInvalidation(agy)
+	reg.bindAgyInvalidation(ag)
 	return reg
 }
 
 // Register replaces or adds a Runner implementation for adapter.ID().
-func (r *Registry) Register(adapter Runner) {
+func (r *Registry) Register(adapter core.Runner) {
 	if adapter == nil {
 		return
 	}
-	var newAgy *AgyAdapter
+	var newAgy *agy.Adapter
 	r.mu.Lock()
 	r.adapters[adapter.ID()] = adapter
-	if agy, ok := adapter.(*AgyAdapter); ok {
-		r.agy = agy
-		newAgy = agy
+	if ag, ok := adapter.(*agy.Adapter); ok {
+		r.agy = ag
+		newAgy = ag
 	}
 	r.epochs[adapter.ID()]++
 	delete(r.cached, adapter.ID())
@@ -177,17 +195,17 @@ func (r *Registry) InvalidateCache(harnessID session.HarnessID) {
 	r.mu.Unlock()
 }
 
-func (r *Registry) bindAgyInvalidation(agy *AgyAdapter) {
-	if agy == nil {
+func (r *Registry) bindAgyInvalidation(ag *agy.Adapter) {
+	if ag == nil {
 		return
 	}
-	agy.setProbeCacheInvalidatedHook(func() {
+	ag.SetProbeCacheInvalidatedHook(func() {
 		r.InvalidateCache(session.HarnessAgy)
 	})
 }
 
 // Get retrieves the registered Runner for harnessID.
-func (r *Registry) Get(harnessID session.HarnessID) (Runner, error) {
+func (r *Registry) Get(harnessID session.HarnessID) (core.Runner, error) {
 	r.mu.RLock()
 	adapter, ok := r.adapters[harnessID]
 	r.mu.RUnlock()
@@ -200,20 +218,20 @@ func (r *Registry) Get(harnessID session.HarnessID) (Runner, error) {
 type pendingHarnessProbe struct {
 	slot    int
 	id      session.HarnessID
-	adapter Runner
+	adapter core.Runner
 	epoch   uint64
 }
 
 // ListHarnesses serves `GET /v1/harnesses`, returning fresh cached probe
 // results or probing uncached/stale registered adapters concurrently via
 // gopool.CtxGo while preserving CanonicalHarnessOrder.
-func (r *Registry) ListHarnesses(ctx context.Context) (ListResponse, error) {
+func (r *Registry) ListHarnesses(ctx context.Context) (core.ListResponse, error) {
 	slots, present, pending := r.snapshotCachedOrPending()
 	if len(pending) > 0 {
 		results, errs := probeAdaptersConcurrently(ctx, pending, false)
 		for i, err := range errs {
 			if err != nil {
-				return ListResponse{}, err
+				return core.ListResponse{}, err
 			}
 			slots[pending[i].slot] = results[i]
 			present[pending[i].slot] = true
@@ -227,31 +245,31 @@ func (r *Registry) ListHarnesses(ctx context.Context) (ListResponse, error) {
 		r.mu.Unlock()
 	}
 
-	items := make([]ProbeResult, 0, len(CanonicalHarnessOrder))
+	items := make([]core.ProbeResult, 0, len(CanonicalHarnessOrder))
 	for i := range CanonicalHarnessOrder {
 		if present[i] {
 			items = append(items, slots[i])
 		}
 	}
-	return ListResponse{Items: items}, nil
+	return core.ListResponse{Items: items}, nil
 }
 
-func (r *Registry) snapshotCachedOrPending() ([]ProbeResult, []bool, []pendingHarnessProbe) {
-	slots := make([]ProbeResult, len(CanonicalHarnessOrder))
+func (r *Registry) snapshotCachedOrPending() ([]core.ProbeResult, []bool, []pendingHarnessProbe) {
+	slots := make([]core.ProbeResult, len(CanonicalHarnessOrder))
 	present := make([]bool, len(CanonicalHarnessOrder))
 	pending := make([]pendingHarnessProbe, 0, len(CanonicalHarnessOrder))
 
 	type slotSnapshot struct {
 		id        session.HarnessID
-		adapter   Runner
-		cached    ProbeResult
+		adapter   core.Runner
+		cached    core.ProbeResult
 		hasCached bool
 		epoch     uint64
 	}
 	snaps := make([]slotSnapshot, len(CanonicalHarnessOrder))
 
 	r.mu.RLock()
-	agy := r.agy
+	ag := r.agy
 	for i, id := range CanonicalHarnessOrder {
 		cached, hasCached := r.cached[id]
 		snaps[i] = slotSnapshot{
@@ -264,8 +282,6 @@ func (r *Registry) snapshotCachedOrPending() ([]ProbeResult, []bool, []pendingHa
 	}
 	r.mu.RUnlock()
 
-	// Evaluate adapter freshness outside r.mu so filesystem stat checks and
-	// adapter-internal locks never nest under the registry lock.
 	for i, s := range snaps {
 		stale := false
 		if s.hasCached && s.adapter != nil {
@@ -275,8 +291,8 @@ func (r *Registry) snapshotCachedOrPending() ([]ProbeResult, []bool, []pendingHa
 		}
 		if s.hasCached && !stale {
 			cached := s.cached
-			if s.id == session.HarnessAgy && agy != nil {
-				cached.CircuitBreaker = agy.Breaker.Snapshot()
+			if s.id == session.HarnessAgy && ag != nil {
+				cached.CircuitBreaker = ag.Breaker.Snapshot()
 				authedOK := cached.Authenticated == nil || *cached.Authenticated
 				cached.Healthy = cached.Installed && cached.CircuitBreaker.State == "closed" && authedOK
 			}
@@ -297,9 +313,9 @@ func (r *Registry) snapshotCachedOrPending() ([]ProbeResult, []bool, []pendingHa
 }
 
 // ProbeHarnesses serves `POST /v1/harnesses/probe`, concurrently forcing a
-// fresh probe of requested (or all) harnesses via gopool.CtxGo (bypassing
-// adapter-internal caches) and updating the cached snapshot.
-func (r *Registry) ProbeHarnesses(ctx context.Context, req ProbeRequest) (ListResponse, error) {
+// fresh probe of requested (or all) harnesses via gopool.CtxGo and updating
+// the cached snapshot.
+func (r *Registry) ProbeHarnesses(ctx context.Context, req core.ProbeRequest) (core.ListResponse, error) {
 	targets := req.HarnessIDs
 	if len(targets) == 0 {
 		targets = CanonicalHarnessOrder
@@ -310,7 +326,7 @@ func (r *Registry) ProbeHarnesses(ctx context.Context, req ProbeRequest) (ListRe
 		adapter, ok := r.adapters[id]
 		if !ok {
 			r.mu.RUnlock()
-			return ListResponse{}, errno.ResourceNotFound.WithMessage("Unknown harness: " + string(id))
+			return core.ListResponse{}, errno.ResourceNotFound.WithMessage("Unknown harness: " + string(id))
 		}
 		pending = append(pending, pendingHarnessProbe{
 			slot:    i,
@@ -324,7 +340,7 @@ func (r *Registry) ProbeHarnesses(ctx context.Context, req ProbeRequest) (ListRe
 	results, errs := probeAdaptersConcurrently(ctx, pending, true)
 	for _, err := range errs {
 		if err != nil {
-			return ListResponse{}, err
+			return core.ListResponse{}, err
 		}
 	}
 
@@ -335,15 +351,15 @@ func (r *Registry) ProbeHarnesses(ctx context.Context, req ProbeRequest) (ListRe
 		}
 	}
 	r.mu.Unlock()
-	return ListResponse{Items: results}, nil
+	return core.ListResponse{Items: results}, nil
 }
 
 func probeAdaptersConcurrently(
 	ctx context.Context,
 	jobs []pendingHarnessProbe,
 	forceRefresh bool,
-) ([]ProbeResult, []error) {
-	results := make([]ProbeResult, len(jobs))
+) ([]core.ProbeResult, []error) {
+	results := make([]core.ProbeResult, len(jobs))
 	errs := make([]error, len(jobs))
 	var wg sync.WaitGroup
 	wg.Add(len(jobs))
@@ -364,86 +380,86 @@ func probeAdaptersConcurrently(
 }
 
 // StartAgyAuthLogin starts or joins an active AGY Google OAuth sign-in flow.
-func (r *Registry) StartAgyAuthLogin(ctx context.Context, req ...AgyAuthLoginRequest) (AgyAuthFlowStatus, error) {
-	agy, err := r.requireAgy()
+func (r *Registry) StartAgyAuthLogin(ctx context.Context, req ...agy.AuthLoginRequest) (agy.AuthFlowStatus, error) {
+	ag, err := r.requireAgy()
 	if err != nil {
-		return AgyAuthFlowStatus{}, err
+		return agy.AuthFlowStatus{}, err
 	}
-	return agy.SignIn.Start(ctx, req...)
+	return ag.SignIn.Start(ctx, req...)
 }
 
 // GetAgyAuthStatus returns the current secret-free AGY authentication status.
-func (r *Registry) GetAgyAuthStatus(_ context.Context) (AgyAuthStatusResponse, error) {
-	agy, err := r.requireAgy()
+func (r *Registry) GetAgyAuthStatus(_ context.Context) (agy.AuthStatusResponse, error) {
+	ag, err := r.requireAgy()
 	if err != nil {
-		return AgyAuthStatusResponse{}, err
+		return agy.AuthStatusResponse{}, err
 	}
-	return agy.SignIn.Status(), nil
+	return ag.SignIn.Status(), nil
 }
 
 // CompleteAgyAuthLogin validates and delivers an OAuth callback URL or code to
 // the active AGY login flow.
-func (r *Registry) CompleteAgyAuthLogin(ctx context.Context, req AgyAuthCompleteRequest) (AgyAuthFlowStatus, error) {
-	agy, err := r.requireAgy()
+func (r *Registry) CompleteAgyAuthLogin(ctx context.Context, req agy.AuthCompleteRequest) (agy.AuthFlowStatus, error) {
+	ag, err := r.requireAgy()
 	if err != nil {
-		return AgyAuthFlowStatus{}, err
+		return agy.AuthFlowStatus{}, err
 	}
-	return agy.SignIn.Complete(ctx, req)
+	return ag.SignIn.Complete(ctx, req)
 }
 
 // CancelAgyAuthLogin cancels the active AGY login flow if one is running.
-func (r *Registry) CancelAgyAuthLogin(ctx context.Context, flowID ...string) (*AgyAuthFlowStatus, error) {
-	agy, err := r.requireAgy()
+func (r *Registry) CancelAgyAuthLogin(ctx context.Context, flowID ...string) (*agy.AuthFlowStatus, error) {
+	ag, err := r.requireAgy()
 	if err != nil {
 		return nil, err
 	}
-	return agy.SignIn.Cancel(ctx, flowID...)
+	return ag.SignIn.Cancel(ctx, flowID...)
 }
 
 // ResetAgyCircuitBreaker resets a tripped AGY ToS circuit breaker back to closed.
-func (r *Registry) ResetAgyCircuitBreaker(_ context.Context) (CircuitBreakerSnapshot, error) {
-	agy, err := r.requireAgy()
+func (r *Registry) ResetAgyCircuitBreaker(_ context.Context) (core.CircuitBreakerSnapshot, error) {
+	ag, err := r.requireAgy()
 	if err != nil {
-		return CircuitBreakerSnapshot{}, err
+		return core.CircuitBreakerSnapshot{}, err
 	}
-	snap := agy.Breaker.Reset()
-	agy.InvalidateProbeCache()
+	snap := ag.Breaker.Reset()
+	ag.InvalidateProbeCache()
 	r.InvalidateCache(session.HarnessAgy)
 	return snap, nil
 }
 
 // GetAgyQuota returns the cached AGY quota snapshot (refreshing if needed).
-func (r *Registry) GetAgyQuota(ctx context.Context) (AgyQuotaSnapshot, error) {
-	agy, err := r.requireAgy()
+func (r *Registry) GetAgyQuota(ctx context.Context) (agy.QuotaSnapshot, error) {
+	ag, err := r.requireAgy()
 	if err != nil {
-		return AgyQuotaSnapshot{}, err
+		return agy.QuotaSnapshot{}, err
 	}
-	return agy.Quota.Get(ctx)
+	return ag.Quota.Get(ctx)
 }
 
 // RefreshAgyQuota triggers a force-guarded AGY quota refresh.
-func (r *Registry) RefreshAgyQuota(ctx context.Context) (AgyQuotaSnapshot, error) {
-	agy, err := r.requireAgy()
+func (r *Registry) RefreshAgyQuota(ctx context.Context) (agy.QuotaSnapshot, error) {
+	ag, err := r.requireAgy()
 	if err != nil {
-		return AgyQuotaSnapshot{}, err
+		return agy.QuotaSnapshot{}, err
 	}
-	return agy.Quota.Refresh(ctx)
+	return ag.Quota.Refresh(ctx)
 }
 
 // QuotaForUsage returns live AGY quota buckets for session.UsageService without
 // circular imports.
 func (r *Registry) QuotaForUsage(ctx context.Context) *session.QuotaSnapshotForUsage {
-	agy, err := r.requireAgy()
+	ag, err := r.requireAgy()
 	if err != nil {
 		return nil
 	}
-	return agy.Quota.ToUsageLimits(ctx)
+	return ag.Quota.ToUsageLimits(ctx)
 }
 
 // Close shuts down all registered harness adapters cleanly.
 func (r *Registry) Close() error {
 	r.mu.RLock()
-	adapters := make([]Runner, 0, len(r.adapters))
+	adapters := make([]core.Runner, 0, len(r.adapters))
 	for _, a := range r.adapters {
 		adapters = append(adapters, a)
 	}
@@ -458,12 +474,12 @@ func (r *Registry) Close() error {
 	return firstErr
 }
 
-func (r *Registry) requireAgy() (*AgyAdapter, error) {
+func (r *Registry) requireAgy() (*agy.Adapter, error) {
 	r.mu.RLock()
-	agy := r.agy
+	ag := r.agy
 	r.mu.RUnlock()
-	if agy == nil {
+	if ag == nil {
 		return nil, errno.ServiceUnavailable.WithMessage("AGY harness adapter is not registered.")
 	}
-	return agy, nil
+	return ag, nil
 }

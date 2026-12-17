@@ -1,9 +1,12 @@
-package harness
+package harness_test
 
 import (
 	"encoding/json"
 	"math"
 	"testing"
+
+	"github.com/LunaY77/ello/server/biz/service/harness/claude"
+	"github.com/LunaY77/ello/server/biz/service/harness/core"
 )
 
 func TestParsePositiveJSONInt64OverflowSaturationAndValidation(t *testing.T) {
@@ -22,24 +25,24 @@ func TestParsePositiveJSONInt64OverflowSaturationAndValidation(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := parsePositiveJSONInt64(tc.raws...); got != tc.want {
-				t.Fatalf("parsePositiveJSONInt64(%s) = %d, want %d", tc.name, got, tc.want)
+			if got := core.ParsePositiveJSONInt64(tc.raws...); got != tc.want {
+				t.Fatalf("ParsePositiveJSONInt64(%s) = %d, want %d", tc.name, got, tc.want)
 			}
 		})
 	}
 
 	// Verify Claude stream usage extraction never produces negative token counts on huge JSON numbers.
-	st := newClaudeStreamState(1_000_000)
-	st.translateFrame(json.RawMessage(
+	st := claude.NewStreamState(1_000_000)
+	st.TranslateFrame(json.RawMessage(
 		`{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":9223372036854775808,"output_tokens":1e20,"cache_read_input_tokens":-5}}`,
-	), RunRequest{RunID: "run_huge"}, defaultRedactor(nil))
-	if st.inputTokens != math.MaxInt64 {
-		t.Fatalf("expected inputTokens saturated to MaxInt64, got %d", st.inputTokens)
+	), core.RunRequest{RunID: "run_huge"}, core.DefaultRedactor(nil))
+	if st.InputTokens() != math.MaxInt64 {
+		t.Fatalf("expected InputTokens saturated to MaxInt64, got %d", st.InputTokens())
 	}
-	if st.outputTokens != math.MaxInt64 {
-		t.Fatalf("expected outputTokens saturated to MaxInt64, got %d", st.outputTokens)
+	if st.OutputTokens() != math.MaxInt64 {
+		t.Fatalf("expected OutputTokens saturated to MaxInt64, got %d", st.OutputTokens())
 	}
-	if st.cacheReadTokens != 0 {
-		t.Fatalf("expected negative cacheReadTokens ignored (0), got %d", st.cacheReadTokens)
+	if st.CacheReadTokens() != 0 {
+		t.Fatalf("expected negative CacheReadTokens ignored (0), got %d", st.CacheReadTokens())
 	}
 }

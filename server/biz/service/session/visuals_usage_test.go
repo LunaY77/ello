@@ -318,3 +318,78 @@ func TestUsageReportOverflowSaturationAndNullFallback(t *testing.T) {
 		t.Fatalf("expected 1e20 saturated to MaxInt64, got output=%d total=%d", repExp.OutputTokens, repExp.TotalTokens)
 	}
 }
+
+func TestBuildCLIResumeCommandCrossPlatform(t *testing.T) {
+	safeID := "sess_123"
+	gotSafe := session.BuildCLIResumeCommandForOS("darwin", string(session.HarnessClaude), &safeID, false)
+	if gotSafe == nil || *gotSafe != "claude --resume=sess_123" {
+		t.Fatalf("unexpected safe POSIX resume command: %v", gotSafe)
+	}
+	spacedID := "sess 123"
+	gotPOSIX := session.BuildCLIResumeCommandForOS("darwin", string(session.HarnessClaude), &spacedID, false)
+	if gotPOSIX == nil || *gotPOSIX != "claude --resume='sess 123'" {
+		t.Fatalf("unexpected quoted POSIX resume command: %v", gotPOSIX)
+	}
+	gotWin := session.BuildCLIResumeCommandForOS("windows", string(session.HarnessCodex), &spacedID, false)
+	if gotWin == nil || *gotWin != `codex resume -- "sess 123"` {
+		t.Fatalf("unexpected Windows resume command: %v", gotWin)
+	}
+	gotNative := session.BuildCLIResumeCommandForOS("windows", string(session.HarnessNative), &safeID, false)
+	if gotNative != nil {
+		t.Fatalf("expected nil for native harness, got %v", *gotNative)
+	}
+	gotStale := session.BuildCLIResumeCommandForOS("darwin", string(session.HarnessClaude), &safeID, true)
+	if gotStale != nil {
+		t.Fatalf("expected nil for stale harness ref, got %v", *gotStale)
+	}
+}
+
+func TestVisualsHTMLTokenizerEdgeCases(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t, nil, nil)
+
+	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botA, ProjectID: &fx.projID, WorktreeID: &fx.wtID,
+		HarnessID: harnessPtr(session.HarnessClaude),
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	visSvc := session.NewVisualScratchService(fx.tmpDir)
+	scratchDir, err := visSvc.ScratchDirFor(sess.ID)
+	if err != nil {
+		t.Fatalf("ScratchDirFor: %v", err)
+	}
+	if err := os.MkdirAll(scratchDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(scratchDir, "a.png"), minimalValidPNG, 0o644); err != nil {
+		t.Fatalf("write a.png: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(scratchDir, "b.png"), minimalValidPNG, 0o644); err != nil {
+		t.Fatalf("write b.png: %v", err)
+	}
+	// Multi-line tag, unquoted src, single-quoted src, and remote URL (must not be hydrated).
+	htmlDoc := "<html><body>" +
+		"<img\n  alt=\"one\"\n  src='a.png' />" +
+		"<img src=b.png>" +
+		`<img src="https://example.com/remote.png">` +
+		"</body></html>"
+	if err := os.WriteFile(filepath.Join(scratchDir, "multi.html"), []byte(htmlDoc), 0o644); err != nil {
+		t.Fatalf("write multi.html: %v", err)
+	}
+
+	resp, err := fx.svc.GetSessionVisual(ctx, sess.ID, "multi.html")
+	if err != nil {
+		t.Fatalf("GetSessionVisual multi.html: %v", err)
+	}
+	if !resp.HasLocalImages {
+		t.Fatalf("expected HasLocalImages=true")
+	}
+	if len(resp.LocalImages) != 2 || !strings.HasPrefix(resp.LocalImages["a.png"], "data:image/png;base64,") || !strings.HasPrefix(resp.LocalImages["b.png"], "data:image/png;base64,") {
+		t.Fatalf("expected both a.png and b.png hydrated in LocalImages, got %+v", resp.LocalImages)
+	}
+	if _, hasRemote := resp.LocalImages["https://example.com/remote.png"]; hasRemote {
+		t.Fatalf("expected remote URL not hydrated in LocalImages")
+	}
+}

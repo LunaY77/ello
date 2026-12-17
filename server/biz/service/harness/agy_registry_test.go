@@ -1115,3 +1115,158 @@ func TestRegistryConcurrentListAndForceProbeOrder(t *testing.T) {
 		}
 	}
 }
+
+type captureRunRequestRunner struct {
+	harness.NativeProbeAdapter
+	mu      sync.Mutex
+	lastReq harness.RunRequest
+}
+
+func (r *captureRunRequestRunner) Start(_ context.Context, req harness.RunRequest) (harness.RunHandle, error) {
+	r.mu.Lock()
+	r.lastReq = req
+	r.mu.Unlock()
+	h := &blockingTestRunHandle{runID: req.RunID, releaseCh: make(chan struct{})}
+	close(h.releaseCh)
+	return h, nil
+}
+
+func TestNativeProbeAdapterUnwiredAndSessionRunnerBridgeForwarding(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Unwired NativeProbeAdapter must report Healthy=false, Authenticated=false, PromptSuggestions=false.
+	probe, err := harness.NewNativeProbeAdapter(nil).Probe(ctx)
+	if err != nil {
+		t.Fatalf("NativeProbeAdapter.Probe: %v", err)
+	}
+	if probe.Healthy || probe.Authenticated == nil || *probe.Authenticated {
+		t.Fatalf("unwired NativeProbeAdapter must report Healthy=false and Authenticated=false, got %+v", probe)
+	}
+	if probe.Capabilities.PromptSuggestions {
+		t.Fatalf("NativeProbeAdapter must align PromptSuggestions=false with NativeAdapter")
+	}
+
+	// 2. SessionRunnerBridge forwards ToolsPolicy, SystemPrompt, FallbackModel, BoundaryRoots, AllowFullAccess.
+	capRunner := &captureRunRequestRunner{}
+	reg := harness.NewRegistry(harness.RegistryOptions{Native: capRunner})
+	defer func() { _ = reg.Close() }()
+
+	bridge := &harness.SessionRunnerBridge{Registry: reg}
+	h, err := bridge.StartRun(ctx, session.RunExecRequest{
+		RunID:           "run_bridge_fwd",
+		SessionID:       "sess_bridge_fwd",
+		BotID:           "bot_1",
+		HarnessID:       session.HarnessNative,
+		Model:           "kimi-k3.1-pro",
+		FallbackModel:   "kimi-k3",
+		SystemPrompt:    "Be concise.",
+		CWD:             "/workspace/repo",
+		BoundaryRoots:   []string{"/workspace/repo", "/workspace/shared"},
+		AllowFullAccess: true,
+		ToolsPolicy: &session.RunToolsPolicy{
+			Web:         false,
+			Browser:     false,
+			Terminal:    true,
+			ComputerUse: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	_, _ = h.Wait(ctx)
+
+	capRunner.mu.Lock()
+	got := capRunner.lastReq
+	capRunner.mu.Unlock()
+	if got.FallbackModel != "kimi-k3" || got.SystemPrompt != "Be concise." {
+		t.Fatalf("expected FallbackModel and SystemPrompt forwarded, got %+v", got)
+	}
+	if got.ToolsPolicy.Web || got.ToolsPolicy.Browser || !got.ToolsPolicy.Terminal || !got.ToolsPolicy.ComputerUse {
+		t.Fatalf("expected ToolsPolicy forwarded faithfully, got %+v", got.ToolsPolicy)
+	}
+	if !got.Boundary.AllowFullAccess || len(got.Boundary.Roots) != 2 {
+		t.Fatalf("expected Boundary roots and AllowFullAccess forwarded, got %+v", got.Boundary)
+	}
+}
+
+func TestAgyLoadSessionFailsOnAuthErrorAndFallsBackOnlyOnNotFound(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	oldRef := "acp_expired_1"
+
+	// 1. Non-not-found error (auth) fails the run instead of silently starting a fresh session.
+	authAdapter := harness.NewAgyAdapter(harness.AgyOptions{
+		Binary:           "agy",
+		CmdFactory:       helperCmdFactory("agy-load-auth-err"),
+		DisableLiveProbe: true,
+		StopGrace:        100 * time.Millisecond,
+	})
+	defer func() { _ = authAdapter.Close() }()
+
+	hAuth, err := authAdapter.Start(ctx, harness.RunRequest{
+		RunID:      "run_agy_load_auth",
+		SessionID:  "sess_agy_load_auth",
+		HarnessRef: &oldRef,
+		Inputs:     []session.RunInputItem{{Text: "hello"}},
+		Boundary:   harness.ExecutionBoundary{CWD: t.TempDir()},
+	})
+	if err != nil {
+		t.Fatalf("Agy Start auth test: %v", err)
+	}
+	outAuth, err := hAuth.Wait(ctx)
+	if err != nil || outAuth.Status != session.RunStatusFailed {
+		t.Fatalf("expected failed run on session/load auth error, got out=%+v err=%v", outAuth, err)
+	}
+
+	// 2. Not-found error falls back to session/new and emits EventSystemNotice.
+	bus := session.NewEventBus(session.BusOptions{})
+	defer bus.Close()
+	sub, err := bus.Subscribe("sess_agy_load_nf", "")
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	defer sub.Close()
+
+	nfAdapter := harness.NewAgyAdapter(harness.AgyOptions{
+		Binary:           "agy",
+		CmdFactory:       helperCmdFactory("agy-load-not-found"),
+		DisableLiveProbe: true,
+		StopGrace:        100 * time.Millisecond,
+	})
+	defer func() { _ = nfAdapter.Close() }()
+
+	hNF, err := nfAdapter.Start(ctx, harness.RunRequest{
+		RunID:      "run_agy_load_nf",
+		SessionID:  "sess_agy_load_nf",
+		HarnessRef: &oldRef,
+		Inputs:     []session.RunInputItem{{Text: "hello"}},
+		Boundary:   harness.ExecutionBoundary{CWD: t.TempDir()},
+		EventSink:  &harness.SessionBusSink{Bus: bus},
+	})
+	if err != nil {
+		t.Fatalf("Agy Start not-found test: %v", err)
+	}
+	outNF, err := hNF.Wait(ctx)
+	if err != nil || outNF.Status != session.RunStatusCompleted || outNF.AssistantText != "fresh-agy-ok" {
+		t.Fatalf("expected fallback completion on session/load not-found, got out=%+v err=%v", outNF, err)
+	}
+	if outNF.HarnessRef == nil || *outNF.HarnessRef != "acp_fresh_fallback" {
+		t.Fatalf("expected new HarnessRef acp_fresh_fallback, got %v", outNF.HarnessRef)
+	}
+	sawNotice := false
+	drainCtx, drainCancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer drainCancel()
+	for {
+		item, ok := sub.Next(drainCtx)
+		if !ok {
+			break
+		}
+		if item.Event != nil && item.Event.Event == session.EventSystemNotice && strings.Contains(string(item.Event.Payload), "HARNESS_SESSION_RECREATED") {
+			sawNotice = true
+			break
+		}
+	}
+	if !sawNotice {
+		t.Fatalf("expected EventSystemNotice with HARNESS_SESSION_RECREATED")
+	}
+}
