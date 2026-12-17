@@ -42,11 +42,16 @@ func runGitTest(t *testing.T, dir string, args ...string) string {
 		"GIT_COMMITTER_NAME":  "Test Dev",
 		"GIT_COMMITTER_EMAIL": "dev@example.com",
 	})
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, string(out))
+	// Capture stdout and stderr separately (matching production DefaultSubprocessRunner)
+	// so Windows core.autocrlf=true stderr advisories never contaminate captured
+	// `git diff` or `git rev-parse` stdout.
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("git %v in %s failed: %v\nstdout:\n%s\nstderr:\n%s", args, dir, err, stdout.String(), stderr.String())
 	}
-	return strings.TrimSpace(string(out))
+	return strings.TrimSpace(stdout.String())
 }
 
 func initTestRepo(t *testing.T, dir string) string {

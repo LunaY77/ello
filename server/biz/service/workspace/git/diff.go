@@ -1055,6 +1055,10 @@ func ValidateAndNormalizePatch(repoDir, patch string) ([]byte, error) {
 		})
 	}
 
+	// Normalize CRLF -> LF strictly for header inspection and go-gitdiff parsing
+	// (bare CR remains intact so CR header injection is still blocked), while the
+	// returned patch bytes preserve original body line endings so `git apply`
+	// matches CRLF repository files cleanly on Windows.
 	normalizedLF := strings.ReplaceAll(patch, "\r\n", "\n")
 	if !strings.HasSuffix(normalizedLF, "\n") {
 		normalizedLF += "\n"
@@ -1064,7 +1068,7 @@ func ValidateAndNormalizePatch(repoDir, patch string) ([]byte, error) {
 	// no symlink mode 120000, no binary headers, no CR injection) and L3 path
 	// containment before handing off structural parsing to go-gitdiff so
 	// security hard-blocks always take precedence over syntax diagnostics.
-	headerPaths, err := inspectRawPatchHeaders(normalizedLF)
+	headerPaths, hasDiffGit, err := inspectRawPatchHeaders(normalizedLF)
 	if err != nil {
 		return nil, err
 	}
@@ -1108,10 +1112,10 @@ func ValidateAndNormalizePatch(repoDir, patch string) ([]byte, error) {
 			totalFragments++
 		}
 		if f.OldName != "" {
-			extraPaths = append(extraPaths, f.OldName)
+			extraPaths = append(extraPaths, stripTraditionalDiffPrefix(f.OldName, hasDiffGit))
 		}
 		if f.NewName != "" {
-			extraPaths = append(extraPaths, f.NewName)
+			extraPaths = append(extraPaths, stripTraditionalDiffPrefix(f.NewName, hasDiffGit))
 		}
 	}
 	if totalFragments == 0 {
@@ -1143,13 +1147,29 @@ func isSymlinkFileMode(m os.FileMode) bool {
 	return m&os.ModeSymlink != 0 || (m&0o170000) == 0o120000
 }
 
+// stripTraditionalDiffPrefix removes a single `a/` or `b/` `-p1` prefix from
+// names parsed by go-gitdiff's ParseTraditionalFileHeader (which uses p=0).
+// When `diff --git` headers are present, go-gitdiff already strips one prefix
+// component via ParseGitFileHeader (p=1), so the path is returned unchanged.
+func stripTraditionalDiffPrefix(rel string, hasDiffGit bool) string {
+	if hasDiffGit {
+		return rel
+	}
+	if trimmed, ok := strings.CutPrefix(rel, "a/"); ok {
+		return trimmed
+	}
+	if trimmed, ok := strings.CutPrefix(rel, "b/"); ok {
+		return trimmed
+	}
+	return rel
+}
+
 // inspectRawPatchHeaders validates patch header lines outside hunk bodies to
 // enforce Ello's strict `git apply -p1` prefix policy and L3 security blocks
 // that permissive unified diff parsers would otherwise accept.
-func inspectRawPatchHeaders(normalizedLF string) ([]string, error) {
+func inspectRawPatchHeaders(normalizedLF string) (paths []string, hasDiffGit bool, err error) {
 	lines := strings.Split(strings.TrimSuffix(normalizedLF, "\n"), "\n")
 	var (
-		paths  []string
 		hasOld bool
 		hasNew bool
 		oldRem int
@@ -1163,50 +1183,51 @@ func inspectRawPatchHeaders(normalizedLF string) ([]string, error) {
 			switch {
 			case strings.HasPrefix(line, "+"):
 				if newRem <= 0 {
-					return nil, errno.InvalidRequest.WithMessage("Malformed hunk patch: unexpected added line beyond hunk count.")
+					return nil, false, errno.InvalidRequest.WithMessage("Malformed hunk patch: unexpected added line beyond hunk count.")
 				}
 				newRem--
 			case strings.HasPrefix(line, "-"):
 				if oldRem <= 0 {
-					return nil, errno.InvalidRequest.WithMessage("Malformed hunk patch: unexpected deleted line beyond hunk count.")
+					return nil, false, errno.InvalidRequest.WithMessage("Malformed hunk patch: unexpected deleted line beyond hunk count.")
 				}
 				oldRem--
 			case strings.HasPrefix(line, " "), line == "":
 				if oldRem <= 0 || newRem <= 0 {
-					return nil, errno.InvalidRequest.WithMessage("Malformed hunk patch: unexpected context line beyond hunk count.")
+					return nil, false, errno.InvalidRequest.WithMessage("Malformed hunk patch: unexpected context line beyond hunk count.")
 				}
 				oldRem--
 				newRem--
 			default:
-				return nil, errno.InvalidRequest.WithMessage("Malformed hunk patch: unexpected non-diff line inside hunk body.")
+				return nil, false, errno.InvalidRequest.WithMessage("Malformed hunk patch: unexpected non-diff line inside hunk body.")
 			}
 			continue
 		}
 
 		if symlinkModeRe.MatchString(line) {
-			return nil, errno.HardBlockedL3.WithMessage("Symlink mode (120000) is forbidden in hunk patches.").
+			return nil, false, errno.HardBlockedL3.WithMessage("Symlink mode (120000) is forbidden in hunk patches.").
 				WithDetails(map[string]string{"line": line})
 		}
 		if strings.HasPrefix(line, "GIT binary patch") || strings.HasPrefix(line, "Binary files ") {
-			return nil, errno.InvalidWorkspacePath.WithMessage("Binary patches are not supported for hunk operations.")
+			return nil, false, errno.InvalidWorkspacePath.WithMessage("Binary patches are not supported for hunk operations.")
 		}
 		switch {
 		case line == "diff --git" || strings.HasPrefix(line, "diff --git ") || strings.HasPrefix(line, "diff --git\t"):
+			hasDiffGit = true
 			if err := rejectQuotedHeaderPath(line); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			if strings.ContainsRune(line, '\r') {
-				return nil, errno.PathAccessDenied.WithMessage("Malformed diff --git header: CR bytes are forbidden.")
+				return nil, false, errno.PathAccessDenied.WithMessage("Malformed diff --git header: CR bytes are forbidden.")
 			}
 			m := diffGitHeaderRe.FindStringSubmatch(line)
 			if len(m) != 3 {
-				return nil, errno.PathAccessDenied.WithMessage(
+				return nil, false, errno.PathAccessDenied.WithMessage(
 					"Malformed diff --git header: must match 'diff --git a/<old> b/<new>'.",
 				).WithDetails(map[string]string{"header": line})
 			}
 			paths = append(paths, m[1], m[2])
 		case strings.HasPrefix(line, "---\t") || strings.HasPrefix(line, "+++\t"):
-			return nil, errno.PathAccessDenied.WithMessage("Malformed patch file header: space required after ---/+++.")
+			return nil, false, errno.PathAccessDenied.WithMessage("Malformed patch file header: space required after ---/+++.")
 		case strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ "):
 			prefix := "b/"
 			if strings.HasPrefix(line, "--- ") {
@@ -1217,7 +1238,7 @@ func inspectRawPatchHeaders(normalizedLF string) ([]string, error) {
 			}
 			rel, ok, err := extractPatchSidePath(line[4:], prefix)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			if ok {
 				paths = append(paths, rel)
@@ -1226,32 +1247,32 @@ func inspectRawPatchHeaders(normalizedLF string) ([]string, error) {
 			strings.HasPrefix(line, "copy from "), strings.HasPrefix(line, "copy to "):
 			parts := strings.SplitN(line, " ", 3)
 			if len(parts) < 3 || parts[2] == "" || strings.ContainsRune(parts[2], '\r') {
-				return nil, errno.PathAccessDenied.WithMessage("Invalid rename/copy header in hunk patch.").
+				return nil, false, errno.PathAccessDenied.WithMessage("Invalid rename/copy header in hunk patch.").
 					WithDetails(map[string]string{"header": line})
 			}
 			if err := rejectQuotedHeaderPath(parts[2]); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			paths = append(paths, parts[2])
 		case strings.HasPrefix(line, "@@ "):
 			oc, nc, err := parseHunkCountsForHeaderScan(line)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			oldRem, newRem = oc, nc
 		}
 	}
 	if oldRem != 0 || newRem != 0 {
-		return nil, errno.InvalidRequest.WithMessage(
+		return nil, false, errno.InvalidRequest.WithMessage(
 			"Malformed hunk patch: hunk body ended before declared line counts were satisfied.",
 		)
 	}
 	if !hasOld || !hasNew {
-		return nil, errno.InvalidRequest.WithMessage(
+		return nil, false, errno.InvalidRequest.WithMessage(
 			"Patch must be a valid unified diff containing ---/+++ headers and @@ hunk headers.",
 		)
 	}
-	return paths, nil
+	return paths, hasDiffGit, nil
 }
 
 func parseHunkCountsForHeaderScan(line string) (oldCount, newCount int, err error) {
