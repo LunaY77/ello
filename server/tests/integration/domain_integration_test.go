@@ -26,6 +26,8 @@ import (
 	"github.com/LunaY77/ello/server/biz/pack"
 	sessionrouter "github.com/LunaY77/ello/server/biz/router/session"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/biz/service/session/visuals"
 	"github.com/LunaY77/ello/server/pkg/constants"
 )
 
@@ -470,7 +472,7 @@ func TestBinarySessionsSSEVisualsHarnessesAndUsage(t *testing.T) {
 	}
 
 	// Visuals: PNG 200 with nosniff + sandbox CSP; SVG 415 blocked.
-	vs := sessionsvc.NewVisualScratchService(srv.DataDir)
+	vs := visuals.NewVisualScratchService(srv.DataDir)
 	scratchDir, err := vs.EnsureScratchDir(sess.ID)
 	if err != nil {
 		t.Fatalf("EnsureScratchDir: %v", err)
@@ -525,7 +527,7 @@ func TestSessionSSE512ReplayAndResyncOverLiveHertz(t *testing.T) {
 	}).Error
 
 	js, _ := journal.NewStore(journal.Options{BaseDir: filepath.Join(tmp, "sessions")})
-	bus := sessionsvc.NewEventBus(sessionsvc.BusOptions{HeartbeatInterval: 40 * time.Millisecond})
+	bus := sse.NewEventBus(sse.BusOptions{HeartbeatInterval: 40 * time.Millisecond})
 	t.Cleanup(bus.Close)
 	svc, err := sessionsvc.NewService(sessionsvc.Options{DB: db, JournalStore: js, Bus: bus, ElloHome: tmp})
 	if err != nil {
@@ -534,7 +536,7 @@ func TestSessionSSE512ReplayAndResyncOverLiveHertz(t *testing.T) {
 
 	// Publish 520 frames so ring holds [9..520] (capacity 512).
 	for i := 1; i <= 520; i++ {
-		if _, pErr := bus.Publish("sess_sse", sessionsvc.EventTextDelta, sessionsvc.HarnessNative, nil, map[string]any{
+		if _, pErr := bus.Publish("sess_sse", sse.EventTextDelta, sse.HarnessNative, nil, map[string]any{
 			"delta": fmt.Sprintf("chunk-%d", i),
 		}); pErr != nil {
 			t.Fatalf("Publish %d: %v", i, pErr)

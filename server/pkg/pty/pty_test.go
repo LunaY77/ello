@@ -28,21 +28,24 @@ func sleepShellCmd() (string, []string) {
 	return "sh", []string{"-c", "sleep 30"}
 }
 
-// TestPoC4PTYHighThroughputAndGrandchildKill verifies that aymanbagabas/go-pty
+// TestPTYHighThroughputAndGrandchildKill verifies that aymanbagabas/go-pty
 // combined with Windows JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (POSIX PGID on
 // Linux/macOS) streams high-throughput output without deadlock and kills both
 // parent and spawned grandchild processes cleanly on Close.
-func TestPoC4PTYHighThroughputAndGrandchildKill(t *testing.T) {
+func TestPTYHighThroughputAndGrandchildKill(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
 	var name string
 	var args []string
 
 	if runtime.GOOS == "windows" {
+		// Use [Console]::WriteLine inside a plain loop rather than PowerShell's
+		// Write-Output pipeline so >115KB streams directly into ConPTY at high
+		// throughput without PowerShell formatter overhead under -race CI load.
 		script := "$gc = Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 60' -PassThru -WindowStyle Hidden; " +
 			"Set-Content -Path '" + pidFile + "' -Value $gc.Id; " +
-			"Write-Output ('GRANDCHILD_PID=' + $gc.Id); " +
-			"1..1500 | ForEach-Object { Write-Output ('BURST_LINE_' + $_ + '_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX') }; " +
-			"Write-Output 'BURST_DONE'; " +
+			"[Console]::WriteLine('GRANDCHILD_PID=' + $gc.Id); " +
+			"for ($i = 1; $i -le 1500; $i++) { [Console]::WriteLine('BURST_LINE_' + $i + '_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX') }; " +
+			"[Console]::WriteLine('BURST_DONE'); " +
 			"Start-Sleep -Seconds 60"
 		name = "powershell.exe"
 		args = []string{"-NoProfile", "-Command", script}
@@ -72,13 +75,27 @@ func TestPoC4PTYHighThroughputAndGrandchildKill(t *testing.T) {
 		gcPID     int
 	}
 	resCh := make(chan readResult, 1)
+	startedCh := make(chan struct{}, 1)
+	progressCh := make(chan struct{}, 1)
 	go func() {
 		var buf bytes.Buffer
 		tmp := make([]byte, 8192)
 		var gcPID int
+		signaledStart := false
 		for {
 			n, rErr := sess.Read(tmp)
 			if n > 0 {
+				if !signaledStart {
+					signaledStart = true
+					select {
+					case startedCh <- struct{}{}:
+					default:
+					}
+				}
+				select {
+				case progressCh <- struct{}{}:
+				default:
+				}
 				buf.Write(tmp[:n])
 				text := buf.String()
 				if gcPID == 0 {
@@ -98,11 +115,52 @@ func TestPoC4PTYHighThroughputAndGrandchildKill(t *testing.T) {
 		}
 	}()
 
+	// Decouple shell/ConPTY cold-start from high-throughput streaming so heavy
+	// Windows -race CI load does not trip a false timeout before the shell emits
+	// its first byte, while a stalled ConPTY reader still fails quickly.
+	startupTimeout := 15 * time.Second
+	burstTimeout := 20 * time.Second
+	stallTimeout := 15 * time.Second
+	if runtime.GOOS == "windows" {
+		startupTimeout = 45 * time.Second
+		burstTimeout = 45 * time.Second
+	}
+
 	var res readResult
+	gotResult := false
+	startupTimer := time.NewTimer(startupTimeout)
 	select {
 	case res = <-resCh:
-	case <-time.After(25 * time.Second):
-		t.Fatal("timed out waiting for high-throughput PTY burst (possible ConPTY deadlock)")
+		gotResult = true
+	case <-startedCh:
+	case <-startupTimer.C:
+		t.Fatalf("timed out after %v waiting for PTY shell startup output", startupTimeout)
+	}
+	startupTimer.Stop()
+
+	if !gotResult {
+		burstTimer := time.NewTimer(burstTimeout)
+		defer burstTimer.Stop()
+		stallTimer := time.NewTimer(stallTimeout)
+		defer stallTimer.Stop()
+		for !gotResult {
+			select {
+			case res = <-resCh:
+				gotResult = true
+			case <-progressCh:
+				if !stallTimer.Stop() {
+					select {
+					case <-stallTimer.C:
+					default:
+					}
+				}
+				stallTimer.Reset(stallTimeout)
+			case <-stallTimer.C:
+				t.Fatalf("PTY stream stalled for %v before BURST_DONE (possible ConPTY deadlock)", stallTimeout)
+			case <-burstTimer.C:
+				t.Fatalf("timed out after %v waiting for high-throughput PTY burst (possible ConPTY deadlock)", burstTimeout)
+			}
+		}
 	}
 
 	if !res.burstDone || res.bytesRead < 64*1024 {

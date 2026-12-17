@@ -188,7 +188,7 @@ func InspectPath(rawPath string, policy Policy, isWrite bool) PathCheckResult {
 	if strings.ContainsRune(rawPath, '\x00') {
 		return PathCheckResult{
 			RawPath:    rawPath,
-			RiskLevel:  RiskL3,
+			RiskLevel:  shell.RiskL3,
 			ReasonCode: "l3_null_byte_path",
 			Reason:     "Null byte in path is forbidden.",
 		}
@@ -215,7 +215,7 @@ func InspectPath(rawPath string, policy Policy, isWrite bool) PathCheckResult {
 			RawPath:            rawPath,
 			ResolvedPath:       resolved,
 			WithinAllowedRoots: withinRoots,
-			RiskLevel:          RiskL3,
+			RiskLevel:          shell.RiskL3,
 			ReasonCode:         code,
 			Reason:             reason,
 		}
@@ -226,7 +226,7 @@ func InspectPath(rawPath string, policy Policy, isWrite bool) PathCheckResult {
 			RawPath:         rawPath,
 			ResolvedPath:    resolved,
 			IsSymlinkEscape: true,
-			RiskLevel:       RiskL3,
+			RiskLevel:       shell.RiskL3,
 			ReasonCode:      "l3_symlink_escape",
 			Reason:          fmt.Sprintf("Hard-blocked L3 symlink/junction escape outside allowed roots: '%s' -> '%s'.", rawPath, resolved),
 		}
@@ -241,7 +241,7 @@ func InspectPath(rawPath string, policy Policy, isWrite bool) PathCheckResult {
 			RawPath:            rawPath,
 			ResolvedPath:       resolved,
 			WithinAllowedRoots: withinRoots,
-			RiskLevel:          RiskL2,
+			RiskLevel:          shell.RiskL2,
 			ReasonCode:         code,
 			Reason:             reason,
 		}
@@ -251,10 +251,10 @@ func InspectPath(rawPath string, policy Policy, isWrite bool) PathCheckResult {
 		return res
 	}
 
-	risk := RiskL0
+	risk := shell.RiskL0
 	reasonCode := "workspace_read"
 	if isWrite {
-		risk = RiskL1
+		risk = shell.RiskL1
 		reasonCode = "workspace_write"
 	}
 	return PathCheckResult{
@@ -273,7 +273,7 @@ func inspectDriveRelativePath(rawPath string, policy Policy) PathCheckResult {
 		return PathCheckResult{
 			RawPath:      rawPath,
 			ResolvedPath: resolved,
-			RiskLevel:    RiskL3,
+			RiskLevel:    shell.RiskL3,
 			ReasonCode:   code,
 			Reason:       reason,
 		}
@@ -281,7 +281,7 @@ func inspectDriveRelativePath(rawPath string, policy Policy) PathCheckResult {
 	return PathCheckResult{
 		RawPath:      rawPath,
 		ResolvedPath: resolved,
-		RiskLevel:    RiskL2,
+		RiskLevel:    shell.RiskL2,
 		ReasonCode:   "l2_windows_drive_relative_path",
 		Reason: fmt.Sprintf(
 			"Windows drive-relative path '%s' is outside safe workspace containment and requires L2 approval.",
@@ -309,7 +309,7 @@ func inspectOutOfRootPath(
 			RawPath:         rawPath,
 			ResolvedPath:    resolved,
 			IsSymlinkEscape: true,
-			RiskLevel:       RiskL3,
+			RiskLevel:       shell.RiskL3,
 			ReasonCode:      "l3_symlink_escape",
 			Reason:          fmt.Sprintf("Hard-blocked L3 symlink escape outside allowed roots: '%s' -> '%s'.", rawPath, resolved),
 		}
@@ -317,7 +317,7 @@ func inspectOutOfRootPath(
 	return PathCheckResult{
 		RawPath:      rawPath,
 		ResolvedPath: resolved,
-		RiskLevel:    RiskL2,
+		RiskLevel:    shell.RiskL2,
 		ReasonCode:   "l2_out_of_root",
 		Reason:       fmt.Sprintf("Path '%s' resolves outside allowed workspace roots ('%s').", rawPath, resolved),
 	}
@@ -333,17 +333,17 @@ func checkWindowsPathSmuggling(rawPath, resolved string, withinRoots bool) (Path
 			RawPath:            rawPath,
 			ResolvedPath:       resolved,
 			WithinAllowedRoots: effectiveWithin,
-			RiskLevel:          RiskL2,
+			RiskLevel:          shell.RiskL2,
 			ReasonCode:         "l2_windows_extended_prefix",
 			Reason:             fmt.Sprintf("Windows extended device path prefix '%s' requires L2 approval.", rawPath),
 		}, true
 	}
-	if HasNTFSADSSyntax(rawPath) {
+	if shell.HasNTFSADSSyntax(rawPath) {
 		return PathCheckResult{
 			RawPath:            rawPath,
 			ResolvedPath:       resolved,
 			WithinAllowedRoots: withinRoots,
-			RiskLevel:          RiskL2,
+			RiskLevel:          shell.RiskL2,
 			ReasonCode:         "l2_ntfs_ads_path",
 			Reason:             fmt.Sprintf("NTFS alternate data stream path '%s' requires L2 approval.", rawPath),
 		}, true
@@ -353,7 +353,7 @@ func checkWindowsPathSmuggling(rawPath, resolved string, withinRoots bool) (Path
 			RawPath:            rawPath,
 			ResolvedPath:       resolved,
 			WithinAllowedRoots: withinRoots,
-			RiskLevel:          RiskL2,
+			RiskLevel:          shell.RiskL2,
 			ReasonCode:         "l2_windows_reserved_device_name",
 			Reason:             fmt.Sprintf("Windows reserved device name in path '%s' requires L2 approval.", rawPath),
 		}, true
@@ -363,7 +363,7 @@ func checkWindowsPathSmuggling(rawPath, resolved string, withinRoots bool) (Path
 			RawPath:            rawPath,
 			ResolvedPath:       resolved,
 			WithinAllowedRoots: withinRoots,
-			RiskLevel:          RiskL2,
+			RiskLevel:          shell.RiskL2,
 			ReasonCode:         "l2_windows_trailing_dot_space",
 			Reason:             fmt.Sprintf("Windows trailing dot/space smuggling path '%s' requires L2 approval.", rawPath),
 		}, true

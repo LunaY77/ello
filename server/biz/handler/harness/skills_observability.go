@@ -11,6 +11,7 @@ import (
 	harnessmodel "github.com/LunaY77/ello/server/biz/model/public/harness"
 	"github.com/LunaY77/ello/server/biz/pack"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
+	"github.com/LunaY77/ello/server/biz/service/harness/skills"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/tracer"
 )
@@ -24,9 +25,9 @@ func (h *Handler) ListSkills(ctx context.Context, c *app.RequestContext) {
 	}
 	svc := h.skills
 	if svc == nil {
-		svc = harnesssvc.NewSkillService(harnesssvc.SkillServiceOptions{})
+		svc = skills.NewSkillService(skills.SkillServiceOptions{})
 	}
-	resp, err := svc.ListSkills(ctx, harnesssvc.SkillListQuery{
+	resp, err := svc.ListSkills(ctx, skills.SkillListQuery{
 		HarnessID:   req.GetHarnessId(),
 		Source:      req.GetSource(),
 		ProjectRoot: req.GetProjectRoot(),

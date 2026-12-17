@@ -573,15 +573,18 @@ func parseGHAPIFlag(args []string, i int) ghAPIFlagParsed {
 		return ghAPIFlagParsed{step: 1, hasBody: true, isInputFile: true}
 	}
 	if _, ok := ghBodyFieldFlags[cur]; ok && i+1 < len(args) {
-		return parseGHFieldKV(args[i+1], 2)
+		return parseGHFieldKV(args[i+1], 2, cur == "-F" || cur == "--field")
 	}
-	if strings.HasPrefix(cur, "--raw-field=") || strings.HasPrefix(cur, "--field=") ||
-		(len(cur) > 2 && (strings.HasPrefix(cur, "-f") || strings.HasPrefix(cur, "-F"))) {
-		rawVal := cur[2:]
-		if idx := strings.IndexByte(cur, '='); idx >= 0 {
-			rawVal = cur[idx+1:]
-		}
-		return parseGHFieldKV(rawVal, 1)
+	if strings.HasPrefix(cur, "--raw-field=") {
+		return parseGHFieldKV(strings.TrimPrefix(cur, "--raw-field="), 1, false)
+	}
+	if strings.HasPrefix(cur, "--field=") {
+		return parseGHFieldKV(strings.TrimPrefix(cur, "--field="), 1, true)
+	}
+	if len(cur) > 2 && (strings.HasPrefix(cur, "-f") || strings.HasPrefix(cur, "-F")) {
+		isTypedField := strings.HasPrefix(cur, "-F")
+		rawVal := strings.TrimPrefix(cur[2:], "=")
+		return parseGHFieldKV(rawVal, 1, isTypedField)
 	}
 	if strings.Contains(cur, "=") {
 		return ghAPIFlagParsed{step: 1}
@@ -592,7 +595,14 @@ func parseGHAPIFlag(args []string, i int) ghAPIFlagParsed {
 	return ghAPIFlagParsed{step: 1}
 }
 
-func parseGHFieldKV(rawVal string, step int) ghAPIFlagParsed {
+// parseGHFieldKV inspects a single `key=value` payload passed to `gh api`
+// `-f/--raw-field` or `-F/--field`.
+//
+// Security invariant: `-F/--field` interprets values prefixed with `@` (including
+// `@-` for stdin) as reading opaque external content. When `query=@...` or
+// `force=@...` is supplied via `-F/--field`, mark it as opaque/forced so
+// GraphQL mutation guards and forced-ref guards fail closed.
+func parseGHFieldKV(rawVal string, step int, isTypedField bool) ghAPIFlagParsed {
 	trimmed := strings.TrimSpace(rawVal)
 	lower := strings.ToLower(trimmed)
 	out := ghAPIFlagParsed{
@@ -600,8 +610,22 @@ func parseGHFieldKV(rawVal string, step int) ghAPIFlagParsed {
 		hasBody: true,
 		isForce: lower == "force=true" || lower == "force=1",
 	}
-	if k, v, ok := strings.Cut(trimmed, "="); ok && strings.EqualFold(strings.TrimSpace(k), "query") {
-		out.queryValue = strings.TrimSpace(v)
+	if k, v, ok := strings.Cut(trimmed, "="); ok {
+		key := strings.TrimSpace(k)
+		val := strings.TrimSpace(v)
+		if isTypedField && strings.HasPrefix(val, "@") {
+			if strings.EqualFold(key, "query") {
+				out.isInputFile = true
+				return out
+			}
+			if strings.EqualFold(key, "force") {
+				out.isForce = true
+				return out
+			}
+		}
+		if strings.EqualFold(key, "query") {
+			out.queryValue = val
+		}
 	}
 	return out
 }
@@ -629,16 +653,47 @@ func checkGitPushArgv(args []string) error {
 			WithDetails(map[string]string{"operation": "git_push_implicit_refspec"})
 	}
 	for _, spec := range refspecs {
-		target := spec
-		if idx := strings.LastIndexByte(spec, ':'); idx >= 0 {
-			target = spec[idx+1:]
+		if err := validateGitPushRefspec(spec); err != nil {
+			return err
 		}
-		target = strings.TrimLeft(target, "+")
-		if IsProtectedBranch(target) {
+	}
+	return nil
+}
+
+// validateGitPushRefspec rejects matching/empty-destination refspecs (`:`),
+// glob wildcards (`refs/heads/*:refs/heads/*`), implicit `HEAD`/`@` targets
+// whose resolved branch cannot be proven non-protected from argv alone, and
+// any direct push targeting a protected branch.
+func validateGitPushRefspec(rawSpec string) error {
+	spec := strings.TrimLeft(strings.TrimSpace(rawSpec), "+")
+	if spec == "" {
+		return errno.GitHubForbiddenOperation.
+			WithMessage("Empty git push refspec is strictly forbidden.").
+			WithDetails(map[string]string{"operation": "git_push_implicit_refspec"})
+	}
+	if strings.Contains(spec, "*") {
+		return errno.GitHubForbiddenOperation.
+			WithMessage(fmt.Sprintf("Wildcard git push refspec %q is strictly forbidden because it may match protected branches.", rawSpec)).
+			WithDetails(map[string]string{"operation": "git_push_wildcard_refspec", "refspec": rawSpec})
+	}
+	target := spec
+	if _, dst, hasColon := strings.Cut(spec, ":"); hasColon {
+		if dst == "" {
 			return errno.GitHubForbiddenOperation.
-				WithMessage(fmt.Sprintf("Direct push to protected branch %q is strictly forbidden.", target)).
-				WithDetails(map[string]string{"operation": "git_push_protected_branch", "branch": target})
+				WithMessage(fmt.Sprintf("Matching or empty-destination git push refspec %q is strictly forbidden.", rawSpec)).
+				WithDetails(map[string]string{"operation": "git_push_implicit_refspec", "refspec": rawSpec})
 		}
+		target = dst
+	}
+	if strings.EqualFold(target, "HEAD") || target == "@" {
+		return errno.GitHubForbiddenOperation.
+			WithMessage(fmt.Sprintf("Implicit git push refspec %q is strictly forbidden; specify an explicit non-protected destination branch.", rawSpec)).
+			WithDetails(map[string]string{"operation": "git_push_implicit_refspec", "refspec": rawSpec})
+	}
+	if IsProtectedBranch(target) {
+		return errno.GitHubForbiddenOperation.
+			WithMessage(fmt.Sprintf("Direct push to protected branch %q is strictly forbidden.", target)).
+			WithDetails(map[string]string{"operation": "git_push_protected_branch", "branch": target})
 	}
 	return nil
 }

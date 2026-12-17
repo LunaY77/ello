@@ -7,7 +7,8 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
 	"github.com/LunaY77/ello/server/biz/service/permission"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
@@ -34,7 +35,7 @@ func (h *cleanupRunHandle) RunID() string { return h.inner.RunID() }
 func (h *cleanupRunHandle) PID() int { return h.inner.PID() }
 
 // Steer delegates live steering to the wrapped RunHandle.
-func (h *cleanupRunHandle) Steer(ctx context.Context, item session.RunInputItem) (bool, error) {
+func (h *cleanupRunHandle) Steer(ctx context.Context, item scheduler.RunInputItem) (bool, error) {
 	return h.inner.Steer(ctx, item)
 }
 
@@ -51,22 +52,22 @@ func (h *cleanupRunHandle) ForceKill(ctx context.Context) error {
 }
 
 // Wait awaits run completion on the wrapped RunHandle and revokes per-run credentials once.
-func (h *cleanupRunHandle) Wait(ctx context.Context) (session.RunOutcome, error) {
+func (h *cleanupRunHandle) Wait(ctx context.Context) (scheduler.RunOutcome, error) {
 	defer h.once.Do(h.cleanup)
 	return h.inner.Wait(ctx)
 }
 
 // Capabilities exposes session.RunnerCapabilities for harnessID.
-func (b *SessionRunnerBridge) Capabilities(harnessID session.HarnessID) session.RunnerCapabilities {
+func (b *SessionRunnerBridge) Capabilities(harnessID sse.HarnessID) scheduler.RunnerCapabilities {
 	if b == nil || b.Registry == nil {
-		return session.RunnerCapabilities{}
+		return scheduler.RunnerCapabilities{}
 	}
 	adapter, err := b.Registry.Get(harnessID)
 	if err != nil {
-		return session.RunnerCapabilities{}
+		return scheduler.RunnerCapabilities{}
 	}
 	caps := adapter.Capabilities()
-	return session.RunnerCapabilities{
+	return scheduler.RunnerCapabilities{
 		LiveSteer:           caps.LiveSteer,
 		NativeRewindAnyNode: caps.NativeRewindAnyNode,
 		NativeForkAtHead:    caps.NativeForkAtHead,
@@ -77,7 +78,7 @@ func (b *SessionRunnerBridge) Capabilities(harnessID session.HarnessID) session.
 // StartRun adapts session.RunExecRequest into core.RunRequest — forwarding the
 // caller's resolved ToolsPolicy, SystemPrompt, FallbackModel, and execution
 // boundary settings — and launches the target adapter.
-func (b *SessionRunnerBridge) StartRun(ctx context.Context, req session.RunExecRequest) (session.RunHandle, error) {
+func (b *SessionRunnerBridge) StartRun(ctx context.Context, req scheduler.RunExecRequest) (scheduler.RunHandle, error) {
 	if b == nil || b.Registry == nil {
 		return nil, errno.ServiceUnavailable.WithMessage("Harness registry is not configured.")
 	}
@@ -139,9 +140,9 @@ func (b *SessionRunnerBridge) StartRun(ctx context.Context, req session.RunExecR
 	return handle, nil
 }
 
-func resolveToolsPolicy(in *session.RunToolsPolicy) core.ToolsPolicy {
+func resolveToolsPolicy(in *scheduler.RunToolsPolicy) core.ToolsPolicy {
 	if in == nil {
-		def := session.DefaultRunToolsPolicy()
+		def := scheduler.DefaultRunToolsPolicy()
 		return core.ToolsPolicy{
 			Web:         def.Web,
 			Browser:     def.Browser,

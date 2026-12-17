@@ -30,7 +30,7 @@ import (
 	"time"
 
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -522,7 +522,7 @@ func (a *Adapter) probeWithRefresh(ctx context.Context, forceRefresh bool) (core
 		authMode = core.AuthModePersonalSubscription
 	}
 	return core.ProbeResult{
-		HarnessID:        session.HarnessAgy,
+		HarnessID:        sse.HarnessAgy,
 		Installed:        installed,
 		Healthy:          healthy,
 		Authenticated:    authBool,

@@ -14,6 +14,8 @@ import (
 	bridgemodel "github.com/LunaY77/ello/server/biz/model/agentbridge"
 	"github.com/LunaY77/ello/server/biz/pack"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -41,7 +43,7 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 
 	var (
 		preItemID string
-		waitCh    <-chan *botsvc.InboxResolutionResult
+		waitCh    <-chan *inbox.ResolutionResult
 	)
 	if req.GetWait() {
 		preItemID, err = constants.NewPrefixedID(constants.PrefixInboxItem)
@@ -64,7 +66,7 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	if !req.GetWait() {
-		pack.OK(c, botsvc.AskUserResult{
+		pack.OK(c, inbox.AskUserResult{
 			OK:          true,
 			InboxItemID: item.ID,
 			Status:      "pending",
@@ -76,7 +78,7 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 	pack.OK(c, resp)
 }
 
-func validateAskRequest(req *bridgemodel.AskUserRequest) ([]botsvc.ChoiceOption, error) {
+func validateAskRequest(req *bridgemodel.AskUserRequest) ([]inbox.ChoiceOption, error) {
 	question := req.GetQuestion()
 	if strings.TrimSpace(question) == "" || utf8.RuneCountInString(question) > 4000 {
 		return nil, errno.ValidationError.WithMessage("question length must be between 1 and 4000 characters.")
@@ -102,10 +104,10 @@ func validateAskRequest(req *bridgemodel.AskUserRequest) ([]botsvc.ChoiceOption,
 	if len(options) == 0 {
 		options = []string{"Approve", "Deny"}
 	}
-	choiceOpts := make([]botsvc.ChoiceOption, len(options))
+	choiceOpts := make([]inbox.ChoiceOption, len(options))
 	for i, label := range options {
 		rec := req.Recommended != nil && label == *req.Recommended
-		choiceOpts[i] = botsvc.ChoiceOption{
+		choiceOpts[i] = inbox.ChoiceOption{
 			ID:          fmt.Sprintf("opt_%d", i+1),
 			Label:       label,
 			Recommended: rec,
@@ -116,18 +118,18 @@ func validateAskRequest(req *bridgemodel.AskUserRequest) ([]botsvc.ChoiceOption,
 
 func (h *Handler) createAskInboxItem(
 	ctx context.Context,
-	scope *botsvc.InternalCallerScope,
+	scope *workitem.InternalCallerScope,
 	preItemID string,
 	req *bridgemodel.AskUserRequest,
-	choiceOpts []botsvc.ChoiceOption,
-) (*botsvc.InboxItemView, error) {
+	choiceOpts []inbox.ChoiceOption,
+) (*inbox.ItemView, error) {
 	question := req.GetQuestion()
 	title := truncateRunes(question, 120)
 	summary := truncateRunes(question, 200)
 	if req.Note != nil && strings.TrimSpace(*req.Note) != "" {
 		summary = *req.Note
 	}
-	return h.inbox.CreateChoiceItem(ctx, botsvc.ChoiceInboxInput{
+	return h.inbox.CreateChoiceItem(ctx, inbox.ChoiceInboxInput{
 		ID:          preItemID,
 		BotID:       scope.BotID,
 		SessionID:   nonEmptyPtr(scope.SessionID),
@@ -143,15 +145,15 @@ func (h *Handler) createAskInboxItem(
 
 func (h *Handler) waitForAskResolution(
 	ctx context.Context,
-	scope botsvc.InternalCallerScope,
-	item *botsvc.InboxItemView,
-	ch <-chan *botsvc.InboxResolutionResult,
+	scope workitem.InternalCallerScope,
+	item *inbox.ItemView,
+	ch <-chan *inbox.ResolutionResult,
 	timeoutSeconds *float64,
-) botsvc.AskUserResult {
+) inbox.AskUserResult {
 	if ch == nil {
 		approved := false
 		note := "Ask waiter registry is not configured."
-		return botsvc.AskUserResult{OK: true, InboxItemID: item.ID, Status: "cancelled", Approved: &approved, Note: &note}
+		return inbox.AskUserResult{OK: true, InboxItemID: item.ID, Status: "cancelled", Approved: &approved, Note: &note}
 	}
 
 	slotReleased := false
@@ -179,19 +181,19 @@ func (h *Handler) waitForAskResolution(
 	case <-waitCtx.Done():
 		approved := false
 		if ctx.Err() != nil {
-			return botsvc.AskUserResult{OK: true, InboxItemID: item.ID, Status: "cancelled", Approved: &approved}
+			return inbox.AskUserResult{OK: true, InboxItemID: item.ID, Status: "cancelled", Approved: &approved}
 		}
 		note := "Timed out waiting for user decision."
-		return botsvc.AskUserResult{OK: true, InboxItemID: item.ID, Status: "timeout", Approved: &approved, Note: &note}
+		return inbox.AskUserResult{OK: true, InboxItemID: item.ID, Status: "timeout", Approved: &approved, Note: &note}
 	}
 }
 
-func (h *Handler) buildAskResolutionResponse(inboxItemID string, res *botsvc.InboxResolutionResult) botsvc.AskUserResult {
+func (h *Handler) buildAskResolutionResponse(inboxItemID string, res *inbox.ResolutionResult) inbox.AskUserResult {
 	if res == nil {
 		approved := false
-		return botsvc.AskUserResult{OK: true, InboxItemID: inboxItemID, Status: "cancelled", Approved: &approved}
+		return inbox.AskUserResult{OK: true, InboxItemID: inboxItemID, Status: "cancelled", Approved: &approved}
 	}
-	approved, choice, note := botsvc.ExtractChoiceOutcome(res)
+	approved, choice, note := inbox.ExtractChoiceOutcome(res)
 	status := "cancelled"
 	if approved {
 		status = "resolved"
@@ -205,7 +207,7 @@ func (h *Handler) buildAskResolutionResponse(inboxItemID string, res *botsvc.Inb
 		redacted := h.redactText(note)
 		notePtr = &redacted
 	}
-	return botsvc.AskUserResult{
+	return inbox.AskUserResult{
 		OK:          true,
 		InboxItemID: inboxItemID,
 		Status:      status,

@@ -23,6 +23,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/pack"
 	sessionrouter "github.com/LunaY77/ello/server/biz/router/session"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 )
 
 func readSessionSSEFrame(t *testing.T, br *bufio.Reader) (id, event, data string) {
@@ -83,7 +84,7 @@ func TestSessionSSEEmptyStreamImmediateConnectedHeaderAndFirstEvent(t *testing.T
 			Name:                  "FastSSEBot",
 			NameKey:               "fastssebot",
 			Enabled:               1,
-			DefaultHarnessID:      string(sessionsvc.HarnessClaude),
+			DefaultHarnessID:      string(sse.HarnessClaude),
 			DefaultPermissionMode: "accept_edits",
 			DefaultEffort:         "medium",
 			ComputerTarget:        "local",
@@ -111,7 +112,7 @@ func TestSessionSSEEmptyStreamImmediateConnectedHeaderAndFirstEvent(t *testing.T
 	}
 	defer svc.Bus().Close()
 
-	claudeID := sessionsvc.HarnessClaude
+	claudeID := sse.HarnessClaude
 	sess, err := svc.CreateSession(ctx, sessionsvc.CreateRequest{
 		BotID:     botID,
 		HarnessID: &claudeID,
@@ -188,14 +189,14 @@ func TestSessionSSEEmptyStreamImmediateConnectedHeaderAndFirstEvent(t *testing.T
 	}
 
 	// Publish immediately after receiving ": connected" to verify zero first-event loss.
-	if _, err := svc.Bus().Publish(sess.ID, sessionsvc.EventTextDelta, sessionsvc.HarnessClaude, nil, struct {
+	if _, err := svc.Bus().Publish(sess.ID, sse.EventTextDelta, sse.HarnessClaude, nil, struct {
 		Delta string `json:"delta"`
 	}{Delta: "first-token-after-open"}); err != nil {
 		t.Fatalf("Publish first event: %v", err)
 	}
 
 	id, evType, data := readSessionSSEFrame(t, br)
-	if id != "1" || evType != string(sessionsvc.EventTextDelta) || !strings.Contains(data, "first-token-after-open") {
+	if id != "1" || evType != string(sse.EventTextDelta) || !strings.Contains(data, "first-token-after-open") {
 		t.Fatalf("unexpected first session SSE frame: id=%q event=%q data=%q", id, evType, data)
 	}
 

@@ -19,10 +19,12 @@ import (
 	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	autorouter "github.com/LunaY77/ello/server/biz/router/automation"
-	svc "github.com/LunaY77/ello/server/biz/service/automation"
-	"github.com/LunaY77/ello/server/biz/service/bot"
+	"github.com/LunaY77/ello/server/biz/service/automation/browser"
+	"github.com/LunaY77/ello/server/biz/service/automation/ports"
+	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/biz/service/permission"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
@@ -76,21 +78,21 @@ func (v stubVerifier) VerifyStreamTicket(ctx context.Context, ticket, _ string) 
 }
 
 type stubRunner struct {
-	fn func(argv []string, stdin []byte) (svc.SubprocessResult, error)
+	fn func(argv []string, stdin []byte) (browser.SubprocessResult, error)
 }
 
-func (r *stubRunner) Run(_ context.Context, argv []string, stdin []byte, _ time.Duration) (svc.SubprocessResult, error) {
+func (r *stubRunner) Run(_ context.Context, argv []string, stdin []byte, _ time.Duration) (browser.SubprocessResult, error) {
 	if r.fn != nil {
 		return r.fn(argv, stdin)
 	}
-	return svc.SubprocessResult{ExitCode: 0, Stdout: `{"ok":true,"output":"headless-ok","snapshot":"button \"Go\" [ref=e1]"}`}, nil
+	return browser.SubprocessResult{ExitCode: 0, Stdout: `{"ok":true,"output":"headless-ok","snapshot":"button \"Go\" [ref=e1]"}`}, nil
 }
 
 func (r *stubRunner) Close(_ context.Context) error { return nil }
 
 type mapSecrets map[string]string
 
-func (m mapSecrets) Resolve(_ context.Context, ref svc.SecretRef) (string, error) {
+func (m mapSecrets) Resolve(_ context.Context, ref ports.SecretRef) (string, error) {
 	v, ok := m[ref.SecretRef]
 	if !ok {
 		return "", errno.SecretRefResolutionFailed
@@ -145,18 +147,18 @@ func newHertzTestHarness(t *testing.T) *hertzTestHarness {
 		t.Fatalf("seed db: %v", err)
 	}
 
-	inboxSvc, err := bot.NewInboxService(dbPair, nil)
+	inboxSvc, err := inbox.NewService(dbPair, nil)
 	if err != nil {
 		t.Fatalf("inbox svc: %v", err)
 	}
 	redactor := eventbus.NewSecretRedactor()
 	runner := &stubRunner{}
-	driver := svc.NewHeadlessDriver("agent-browser", runner, redactor)
-	pool := svc.NewHeadlessBrowserPool(tmp, driver, svc.HeadlessBrowserPoolConfig{}, nil)
-	sessionBus := session.NewEventBus(session.BusOptions{Redactor: redactor})
+	driver := browser.NewHeadlessDriver("agent-browser", runner, redactor)
+	pool := browser.NewHeadlessBrowserPool(tmp, driver, browser.HeadlessBrowserPoolConfig{}, nil)
+	sessionBus := sse.NewEventBus(sse.BusOptions{Redactor: redactor})
 	t.Cleanup(sessionBus.Close)
 
-	browserSvc, err := svc.NewBrowserService(svc.BrowserServiceConfig{
+	browserSvc, err := browser.NewBrowserService(browser.ServiceConfig{
 		DB:             dbPair,
 		Driver:         driver,
 		HeadlessPool:   pool,
@@ -185,7 +187,7 @@ func newHertzTestHarness(t *testing.T) *hertzTestHarness {
 	autorouter.RegisterInternalProtected(engine, h, func(ctx context.Context, c *app.RequestContext) {
 		if string(c.Request.Header.Peek("X-Test-Run-Token")) == "valid-run" {
 			pid := projectID
-			SetInternalCallerScope(c, &bot.InternalCallerScope{
+			SetInternalCallerScope(c, &workitem.InternalCallerScope{
 				RunID:     "run_1",
 				SessionID: sessionID,
 				BotID:     botID,
@@ -266,7 +268,7 @@ func TestHertzAll15AutomationRoutesE2E(t *testing.T) {
 	if w.Code != http.StatusCreated {
 		t.Fatalf("POST /tabs expected 201, got %d body=%s", w.Code, w.Body.String())
 	}
-	var tabView svc.BrowserTabView
+	var tabView browser.TabView
 	if err := json.Unmarshal(w.Body.Bytes(), &tabView); err != nil || tabView.BrowserTabID == "" {
 		t.Fatalf("decode tab view: %v body=%s", err, w.Body.String())
 	}
@@ -285,7 +287,7 @@ func TestHertzAll15AutomationRoutesE2E(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("PATCH clear nullable expected 200, got %d body=%s", w.Code, w.Body.String())
 	}
-	var patched svc.BrowserTabView
+	var patched browser.TabView
 	_ = json.Unmarshal(w.Body.Bytes(), &patched)
 	if patched.SessionID != nil || patched.ProjectID != nil || patched.Title != "Cleared" {
 		t.Fatalf("expected SQL NULL cleared in PATCH response, got %+v", patched)
@@ -297,8 +299,8 @@ func TestHertzAll15AutomationRoutesE2E(t *testing.T) {
 	}
 
 	// 5. Action + SecretRef zero leak + Batch + Handoff Takeover/Active 409/Resume.
-	h.runner.fn = func(_ []string, _ []byte) (svc.SubprocessResult, error) {
-		return svc.SubprocessResult{ExitCode: 0, Stdout: `{"ok":true,"output":"secret=ultra_secret_http_pw_777"}`}, nil
+	h.runner.fn = func(_ []string, _ []byte) (browser.SubprocessResult, error) {
+		return browser.SubprocessResult{ExitCode: 0, Stdout: `{"ok":true,"output":"secret=ultra_secret_http_pw_777"}`}, nil
 	}
 	w = doReq(h.engine, http.MethodPost, "/v1/browser/tabs/"+tabView.BrowserTabID+"/action",
 		`{"action":"fill","selector":"#pw","secret_ref":{"secret_ref":"vault://http/pw"},"bot_id":"bot_hertz"}`, authAdmin)
@@ -381,9 +383,9 @@ func TestHertzAll15AutomationRoutesE2E(t *testing.T) {
 		t.Fatalf("internal /open expected 200, got %d body=%s", wOpen.Code, wOpen.Body.String())
 	}
 	var intOpenResp struct {
-		OK     bool               `json:"ok"`
-		Action string             `json:"action"`
-		Data   svc.BrowserTabView `json:"data"`
+		OK     bool            `json:"ok"`
+		Action string          `json:"action"`
+		Data   browser.TabView `json:"data"`
 	}
 	if err := json.Unmarshal(wOpen.Body.Bytes(), &intOpenResp); err != nil || !intOpenResp.OK || intOpenResp.Data.BrowserTabID == "" {
 		t.Fatalf("decode internal opened tab: %v body=%s", err, wOpen.Body.String())

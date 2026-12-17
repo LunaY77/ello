@@ -38,6 +38,7 @@ var cliForbiddenDeps = []string{
 
 var nodeForbiddenImportPrefixes = []string{
 	"github.com/LunaY77/ello/server/biz/dal",
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/hub",
 	"gorm.io/",
 	"github.com/ncruces/go-sqlite3",
 	"github.com/cloudwego/hertz",
@@ -51,7 +52,7 @@ type openAPIDocument struct {
 // ScanIsolation enforces repository-level contract and isolation invariants:
 //   - Canonical docs/openapi.json is valid OpenAPI 3.x with non-empty operations and zero /internal/ routes
 //   - cli/go.mod has zero dependency on server/ or heavy backend packages
-//   - cmd/ello-node has zero direct or transitive dependency on SQLite, GORM, Hertz, or biz/dal
+//   - cmd/ello-node has zero direct or transitive dependency on hostbridge/hub, SQLite, GORM, Hertz, or biz/dal
 //   - server/ and cli/ production Go files contain zero stub/placeholder markers
 func ScanIsolation(repoRoot, serverRoot string) ([]Finding, error) {
 	var findings []Finding
@@ -170,8 +171,8 @@ func checkCLIGoModIsolation(repoRoot string) []Finding {
 }
 
 // checkNodeStatelessIsolation walks cmd/ello-node and all transitive local
-// server packages it imports to guarantee zero SQLite, GORM, Hertz, or biz/dal
-// dependencies in the stateless execution node binary.
+// server packages it imports to guarantee zero hostbridge/hub, SQLite, GORM,
+// Hertz, or biz/dal dependencies in the stateless execution node binary.
 func checkNodeStatelessIsolation(serverRoot string) ([]Finding, error) {
 	nodeDir := filepath.Join(serverRoot, "cmd", "ello-node")
 	if _, err := os.Stat(nodeDir); os.IsNotExist(err) {

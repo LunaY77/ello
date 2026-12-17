@@ -22,10 +22,17 @@ import (
 	hbrouter "github.com/LunaY77/ello/server/biz/router/hostbridge"
 	orchrouter "github.com/LunaY77/ello/server/biz/router/orchestrate"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
-	autosvc "github.com/LunaY77/ello/server/biz/service/automation"
-	connsvc "github.com/LunaY77/ello/server/biz/service/connector"
-	hbsvc "github.com/LunaY77/ello/server/biz/service/hostbridge"
-	orchsvc "github.com/LunaY77/ello/server/biz/service/orchestrate"
+	"github.com/LunaY77/ello/server/biz/service/automation/browser"
+	"github.com/LunaY77/ello/server/biz/service/automation/computer"
+	"github.com/LunaY77/ello/server/biz/service/connector/core"
+	"github.com/LunaY77/ello/server/biz/service/connector/feishu"
+	"github.com/LunaY77/ello/server/biz/service/connector/github"
+	hbhub "github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/routing"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
 )
 
 func initExtendedDomains(
@@ -43,17 +50,12 @@ func initExtendedDomains(
 		hub:     hub,
 		sessBus: b.sessionSvc.Bus(),
 	}
-	b.hostBridge = hbsvc.NewBridge(
-		hbsvc.Config{},
-		hbsvc.WithEventPublisher(hbPub),
-		hbsvc.WithSecretRedactor(redactor.Redactor()),
-		hbsvc.WithArtifactsRoot(artifactsRoot),
-		hbsvc.WithHostEventHook(func(evCtx context.Context, eventName string, payload json.RawMessage) error {
-			if b.browserSvc == nil {
-				return nil
-			}
-			return b.browserSvc.HandleHostEvent(evCtx, eventName, payload)
-		}),
+	b.hostBridge = hbhub.NewBridge(protocol.Config{}, hbhub.WithEventPublisher(hbPub), hbhub.WithSecretRedactor(redactor.Redactor()), hbhub.WithArtifactsRoot(artifactsRoot), hbhub.WithHostEventHook(func(evCtx context.Context, eventName string, payload json.RawMessage) error {
+		if b.browserSvc == nil {
+			return nil
+		}
+		return b.browserSvc.HandleHostEvent(evCtx, eventName, payload)
+	}),
 	)
 
 	if err := initAutomationDomain(ctx, dataDir, pair, hub, redactor, b); err != nil {
@@ -73,14 +75,14 @@ func initAutomationDomain(
 	redactor *SecretRedactorAdapter,
 	b *domainBundle,
 ) error {
-	driver := autosvc.NewHeadlessDriver("", nil, redactor.Redactor())
-	pool := autosvc.NewHeadlessBrowserPool(dataDir, driver, autosvc.HeadlessBrowserPoolConfig{}, nil)
-	ledger := autosvc.NewPageLedger(filepath.Join(dataDir, "browser", "ledger.json"))
+	driver := browser.NewHeadlessDriver("", nil, redactor.Redactor())
+	pool := browser.NewHeadlessBrowserPool(dataDir, driver, browser.HeadlessBrowserPoolConfig{}, nil)
+	ledger := browser.NewPageLedger(filepath.Join(dataDir, "browser", "ledger.json"))
 	rtBridge := &browserRealtimeBridge{
 		hub:     hub,
 		sessBus: b.sessionSvc.Bus(),
 	}
-	browserSvc, err := autosvc.NewBrowserService(autosvc.BrowserServiceConfig{
+	browserSvc, err := browser.NewBrowserService(browser.ServiceConfig{
 		DB:           pair,
 		Dispatcher:   b.hostBridge,
 		Driver:       driver,
@@ -96,7 +98,7 @@ func initAutomationDomain(
 		_ = pool.Close(context.WithoutCancel(ctx))
 		return fmt.Errorf("init browser service: %w", err)
 	}
-	computerSvc := autosvc.NewComputerService(autosvc.ComputerServiceConfig{
+	computerSvc := computer.NewComputerService(computer.ServiceConfig{
 		ElloHome:    dataDir,
 		Dispatcher:  b.hostBridge,
 		Permissions: b.permissionEng,
@@ -124,14 +126,14 @@ func initConnectorDomain(
 		return fmt.Errorf("init connector master key: %w", err)
 	}
 
-	ghSvc := connsvc.NewGitHubService(pair, nil, nil, redactor.Redactor())
-	adapters := connsvc.NewAdapterRegistry()
-	if err := connsvc.RegisterFeishuAdapter(adapters, &connsvc.FeishuAdapterFactory{}, true); err != nil {
+	ghSvc := github.NewGitHubService(pair, nil, nil, redactor.Redactor())
+	adapters := core.NewAdapterRegistry()
+	if err := feishu.RegisterFeishuAdapter(adapters, &feishu.AdapterFactory{}, true); err != nil {
 		return fmt.Errorf("register feishu connector adapter: %w", err)
 	}
-	if err := connsvc.RegisterGitHubAdapter(adapters, &connsvc.GitHubAdapterFactory{
+	if err := github.RegisterGitHubAdapter(adapters, &github.AdapterFactory{
 		GitHubService: ghSvc,
-		OnEvent: func(evCtx context.Context, ev connsvc.GitHubNormalizedEvent) error {
+		OnEvent: func(evCtx context.Context, ev github.NormalizedEvent) error {
 			if b.workflowEngine == nil || strings.TrimSpace(ev.EventType) == "" {
 				return nil
 			}
@@ -146,20 +148,16 @@ func initConnectorDomain(
 		return fmt.Errorf("register github connector adapter: %w", err)
 	}
 
-	connMgr, err := connsvc.NewManager(
+	connMgr, err := core.NewManager(
 		pair,
-		adapters,
-		connsvc.WithMasterKey(masterKey),
-		connsvc.WithRedactor(redactor.Redactor()),
-		connsvc.WithSecretRegistrar(redactor),
-		connsvc.WithDrainChecker(drain),
+		adapters, core.WithMasterKey(masterKey), core.WithRedactor(redactor.Redactor()), core.WithSecretRegistrar(redactor), core.WithDrainChecker(drain),
 	)
 	if err != nil {
 		return fmt.Errorf("init connector manager: %w", err)
 	}
 
 	b.connectorMgr = connMgr
-	b.connectorOutbox = connsvc.NewOutbox(pair, connMgr, connsvc.OutboxConfig{}, redactor.Redactor())
+	b.connectorOutbox = core.NewOutbox(pair, connMgr, core.OutboxConfig{}, redactor.Redactor())
 	b.githubSvc = ghSvc
 	return nil
 }
@@ -172,40 +170,25 @@ func initOrchestrateDomain(
 	redactor *SecretRedactorAdapter,
 	b *domainBundle,
 ) error {
-	botRouter := orchsvc.NewScopedBotRouter(pair)
+	botRouter := routing.NewScopedBotRouter(pair)
 	schedAdapter := &orchestrateSchedulerAdapter{db: pair, sessions: b.sessionSvc}
 	wtAdapter := &swarmWorktreeAdapter{db: pair, workspace: b.workspaceSvc}
 	globalPub := globalEventBusAdapter{bus: hub.Bus()}
 
-	swarmSvc, err := orchsvc.NewSwarmService(
-		pair,
-		orchsvc.WithSwarmRouter(botRouter),
-		orchsvc.WithSwarmScheduler(schedAdapter),
-		orchsvc.WithSwarmWorktreePort(wtAdapter),
-		orchsvc.WithSwarmEvents(globalPub),
-		orchsvc.WithSwarmRedactor(redactor.Redactor()),
+	swarmSvc, err := swarm.NewSwarmService(
+		pair, swarm.WithSwarmRouter(botRouter), swarm.WithSwarmScheduler(schedAdapter), swarm.WithSwarmWorktreePort(wtAdapter), swarm.WithSwarmEvents(globalPub), swarm.WithSwarmRedactor(redactor.Redactor()),
 	)
 	if err != nil {
 		return fmt.Errorf("init swarm service: %w", err)
 	}
-	mailboxSvc, err := orchsvc.NewMailboxService(
-		pair,
-		orchsvc.WithMailboxRouter(botRouter),
-		orchsvc.WithMailboxScheduler(schedAdapter),
-		orchsvc.WithMailboxRedactor(redactor.Redactor()),
+	mailboxSvc, err := mailbox.NewMailboxService(
+		pair, mailbox.WithMailboxRouter(botRouter), mailbox.WithMailboxScheduler(schedAdapter), mailbox.WithMailboxRedactor(redactor.Redactor()),
 	)
 	if err != nil {
 		return fmt.Errorf("init mailbox service: %w", err)
 	}
-	wfEngine, err := orchsvc.NewWorkflowEngine(
-		pair,
-		orchsvc.WithWorkflowExecutor(&workflowExecutorAdapter{sessions: b.sessionSvc}),
-		orchsvc.WithWorkflowDelivery(&workflowDeliveryAdapter{outbox: b.connectorOutbox}),
-		orchsvc.WithWorkflowAuthResolver(&harnessAuthModeAdapter{registry: b.harnessRegistry}),
-		orchsvc.WithWorkflowInboxRecorder(&workflowInboxAdapter{inbox: b.inboxSvc}),
-		orchsvc.WithWorkflowRedactor(redactor.Redactor()),
-		orchsvc.WithWorkflowDrainChecker(drain),
-		orchsvc.WithWorkflowWorkspaceRoot(dataDir),
+	wfEngine, err := workflow.NewWorkflowEngine(
+		pair, workflow.WithWorkflowExecutor(&workflowExecutorAdapter{sessions: b.sessionSvc}), workflow.WithWorkflowDelivery(&workflowDeliveryAdapter{outbox: b.connectorOutbox}), workflow.WithWorkflowAuthResolver(&harnessAuthModeAdapter{registry: b.harnessRegistry}), workflow.WithWorkflowInboxRecorder(&workflowInboxAdapter{inbox: b.inboxSvc}), workflow.WithWorkflowRedactor(redactor.Redactor()), workflow.WithWorkflowDrainChecker(drain), workflow.WithWorkflowWorkspaceRoot(dataDir),
 	)
 	if err != nil {
 		return fmt.Errorf("init workflow engine: %w", err)

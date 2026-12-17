@@ -17,6 +17,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	sessionjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -28,8 +29,8 @@ const maxBranchAncestorHops = 64
 
 type forkPlan struct {
 	mode       ForkMode
-	strategy   HandoffStrategy
-	harness    HarnessID
+	strategy   sessionjournal.HandoffStrategy
+	harness    sse.HarnessID
 	kind       Kind
 	ephemeral  bool
 	forkPoint  *string
@@ -88,7 +89,7 @@ func buildForkPlan(source *model.Session, targetBot *model.Bot, req ForkRequest)
 	}
 	strategy := req.HandoffStrategy
 	if strategy == "" {
-		strategy = HandoffLatestStatus
+		strategy = sessionjournal.HandoffLatestStatus
 	}
 	targetHarness := resolveForkHarness(source, targetBot, req)
 	kind := KindProject
@@ -326,14 +327,14 @@ func buildBranchGroup(anchorNodeID string, rows []*model.Session, currentID, act
 	}
 }
 
-func resolveForkHarness(source *model.Session, targetBot *model.Bot, req ForkRequest) HarnessID {
-	if req.TargetHarness != nil && IsValidHarnessID(string(*req.TargetHarness)) {
+func resolveForkHarness(source *model.Session, targetBot *model.Bot, req ForkRequest) sse.HarnessID {
+	if req.TargetHarness != nil && sse.IsValidHarnessID(string(*req.TargetHarness)) {
 		return *req.TargetHarness
 	}
 	if req.TargetBotID != nil && strings.TrimSpace(*req.TargetBotID) != "" {
-		return NormalizeHarnessID(targetBot.DefaultHarnessID)
+		return sse.NormalizeHarnessID(targetBot.DefaultHarnessID)
 	}
-	return NormalizeHarnessID(source.HarnessID)
+	return sse.NormalizeHarnessID(source.HarnessID)
 }
 
 func defaultForkTitle(source *model.Session, mode ForkMode) string {
@@ -780,7 +781,7 @@ func (s *Service) requiresHarnessResetOnRewind(sessRow *model.Session) bool {
 	if s.runner == nil {
 		return true
 	}
-	return !s.runner.Capabilities(NormalizeHarnessID(sessRow.HarnessID)).NativeRewindAnyNode
+	return !s.runner.Capabilities(sse.NormalizeHarnessID(sessRow.HarnessID)).NativeRewindAnyNode
 }
 
 func (s *Service) extractPrefillFromNode(ctx context.Context, sessionID string, targetNode *model.SessionNode) (string, []json.RawMessage, []json.RawMessage) {
@@ -1029,11 +1030,11 @@ func (s *Service) submitOptionalInstruction(ctx context.Context, sessionID strin
 	if instruction == nil || strings.TrimSpace(*instruction) == "" {
 		return nil, nil, nil
 	}
-	sub, err := s.scheduler.SubmitMessage(ctx, sessionID, RunInputItem{
+	sub, err := s.scheduler.SubmitMessage(ctx, sessionID, scheduler.RunInputItem{
 		InputID:    constants.MustNewPrefixedID("inp_"),
 		Text:       strings.TrimSpace(*instruction),
 		SourceKind: "app",
-	}, DeliveryAuto, "user", nil)
+	}, scheduler.DeliveryAuto, "user", nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1103,11 +1104,11 @@ func (s *Service) createHandoverForkLocked(
 	}
 	strategy := req.HandoffStrategy
 	if strategy == "" {
-		strategy = HandoffLatestStatus
+		strategy = sessionjournal.HandoffLatestStatus
 	}
 	forkPoint := sse.CloneStringPtr(liveSource.ActiveHeadNodeID)
 	title := buildHandoverTitle(liveSource, sourceBot, targetBot)
-	newRow, err := s.insertForkedSessionRow(ctx, liveSource, targetBot, NormalizeHarnessID(targetBot.DefaultHarnessID), KindProject, false, forkPoint, title, true)
+	newRow, err := s.insertForkedSessionRow(ctx, liveSource, targetBot, sse.NormalizeHarnessID(targetBot.DefaultHarnessID), KindProject, false, forkPoint, title, true)
 	if err != nil {
 		return nil, err
 	}
@@ -1159,7 +1160,7 @@ func (s *Service) writeBidirectionalHandoverNotices(
 	target *model.Session,
 	targetBot *model.Bot,
 	forkPoint *string,
-	strategy HandoffStrategy,
+	strategy sessionjournal.HandoffStrategy,
 	cwd, effModel, note string,
 ) (string, error) {
 	if _, err := s.journal.InitSession(ctx, target.ID, cwd, targetBot.Name, effModel, &source.ID, forkPoint); err != nil {
@@ -1169,7 +1170,7 @@ func (s *Service) writeBidirectionalHandoverNotices(
 	if err != nil {
 		return "", err
 	}
-	summary := CompileHandoffPack(HandoffPackInput{
+	summary := sessionjournal.CompileHandoffPack(sessionjournal.HandoffPackInput{
 		Strategy:           strategy,
 		SourceSessionID:    source.ID,
 		ForkedAtNodeID:     forkPoint,
@@ -1206,7 +1207,7 @@ func (s *Service) initHandoffSession(
 	ctx context.Context,
 	source, target *model.Session,
 	forkPoint *string,
-	strategy HandoffStrategy,
+	strategy sessionjournal.HandoffStrategy,
 	cwd, agent, effModel string,
 ) (string, int, error) {
 	if _, err := s.journal.InitSession(ctx, target.ID, cwd, agent, effModel, &source.ID, forkPoint); err != nil {
@@ -1216,7 +1217,7 @@ func (s *Service) initHandoffSession(
 	if err != nil {
 		return "", 0, err
 	}
-	summary := CompileHandoffPack(HandoffPackInput{
+	summary := sessionjournal.CompileHandoffPack(sessionjournal.HandoffPackInput{
 		Strategy:        strategy,
 		SourceSessionID: source.ID,
 		ForkedAtNodeID:  forkPoint,
@@ -1236,7 +1237,7 @@ func (s *Service) insertForkedSessionRow(
 	ctx context.Context,
 	source *model.Session,
 	targetBot *model.Bot,
-	targetHarness HarnessID,
+	targetHarness sse.HarnessID,
 	kind Kind,
 	ephemeral bool,
 	forkPoint *string,
@@ -1461,7 +1462,7 @@ func (s *Service) MergeSideChat(
 
 	mode := req.Mode
 	if mode == "" {
-		mode = SideChatMergeSummary
+		mode = sessionjournal.SideChatMergeSummary
 	}
 	_, sideRecs, err := s.journal.ReadActiveRecords(ctx, sideRow.ID)
 	if err != nil {
@@ -1471,7 +1472,7 @@ func (s *Service) MergeSideChat(
 	if err != nil {
 		return nil, err
 	}
-	summary, turnsMerged := CompileSideChatMerge(sideRecs, sideRow.ID, prefixCount, mode, req.Conclusion)
+	summary, turnsMerged := sessionjournal.CompileSideChatMerge(sideRecs, sideRow.ID, prefixCount, mode, req.Conclusion)
 
 	mergedNode, err := s.journal.AppendNotice(ctx, mainRow.ID, "side_chat.merged", summary, sideChatMergedNoticeMeta{
 		SideChatSessionID: sideRow.ID,
@@ -1615,7 +1616,7 @@ func (s *Service) CreateBotOffer(
 	}
 
 	if s.bus != nil && !s.bus.IsClosed() {
-		_, _ = s.bus.Publish(sessionID, EventSystemNotice, NormalizeHarnessID(sessRow.HarnessID), runID, sse.BotOfferNoticeEventPayload{
+		_, _ = s.bus.Publish(sessionID, sse.EventSystemNotice, sse.NormalizeHarnessID(sessRow.HarnessID), runID, sse.BotOfferNoticeEventPayload{
 			Code:    BotCreateOfferCode,
 			OfferID: offerID,
 			NodeID:  node.NodeID,
@@ -1657,7 +1658,7 @@ func (s *Service) buildOfferProposal(
 	if req.ToolsConfig != nil {
 		tools = *req.ToolsConfig
 	}
-	if inheritedHarness == HarnessAgy {
+	if inheritedHarness == sse.HarnessAgy {
 		tools.Web = true
 	}
 	effort := strings.TrimSpace(req.DefaultEffort)
@@ -1721,7 +1722,7 @@ func (s *Service) ResolveBotOffer(
 	}
 
 	if s.bus != nil && !s.bus.IsClosed() {
-		_, _ = s.bus.Publish(sessionID, EventSystemNotice, NormalizeHarnessID(sessRow.HarnessID), nil, sse.BotOfferResolvedEventPayload{
+		_, _ = s.bus.Publish(sessionID, sse.EventSystemNotice, sse.NormalizeHarnessID(sessRow.HarnessID), nil, sse.BotOfferResolvedEventPayload{
 			Code:         BotCreateOfferResolvedCode,
 			OfferID:      cleanOfferID,
 			Status:       string(req.Status),
@@ -1756,14 +1757,14 @@ func validateOfferBotName(raw string) (string, error) {
 	return clean, nil
 }
 
-func resolveOfferHarness(reqHarness *HarnessID, botDefault *string, sessionHarness string) HarnessID {
-	if reqHarness != nil && IsValidHarnessID(string(*reqHarness)) {
+func resolveOfferHarness(reqHarness *sse.HarnessID, botDefault *string, sessionHarness string) sse.HarnessID {
+	if reqHarness != nil && sse.IsValidHarnessID(string(*reqHarness)) {
 		return *reqHarness
 	}
-	if botDefault != nil && IsValidHarnessID(*botDefault) {
-		return HarnessID(*botDefault)
+	if botDefault != nil && sse.IsValidHarnessID(*botDefault) {
+		return sse.HarnessID(*botDefault)
 	}
-	return NormalizeHarnessID(sessionHarness)
+	return sse.NormalizeHarnessID(sessionHarness)
 }
 
 func (s *Service) resolveProjectRefs(ctx context.Context, rawRefs []string) []string {

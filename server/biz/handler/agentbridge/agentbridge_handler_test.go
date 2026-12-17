@@ -25,14 +25,16 @@ import (
 	bridgerouter "github.com/LunaY77/ello/server/biz/router/agentbridge"
 	botrouter "github.com/LunaY77/ello/server/biz/router/bot"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 type mapRunVerifier struct {
-	scopes map[string]*botsvc.InternalCallerScope
+	scopes map[string]*workitem.InternalCallerScope
 }
 
-func (v mapRunVerifier) VerifyRunToken(_ context.Context, rawToken string) (*botsvc.InternalCallerScope, error) {
+func (v mapRunVerifier) VerifyRunToken(_ context.Context, rawToken string) (*workitem.InternalCallerScope, error) {
 	if s, ok := v.scopes[rawToken]; ok {
 		return s, nil
 	}
@@ -65,12 +67,12 @@ type countingSlotReleaser struct {
 	reacquired atomic.Int32
 }
 
-func (s *countingSlotReleaser) ReleaseSlot(_ context.Context, _ botsvc.InternalCallerScope, _ string) error {
+func (s *countingSlotReleaser) ReleaseSlot(_ context.Context, _ workitem.InternalCallerScope, _ string) error {
 	s.released.Add(1)
 	return nil
 }
 
-func (s *countingSlotReleaser) ReacquireSlot(_ context.Context, _ botsvc.InternalCallerScope, _ string) error {
+func (s *countingSlotReleaser) ReacquireSlot(_ context.Context, _ workitem.InternalCallerScope, _ string) error {
 	s.reacquired.Add(1)
 	return nil
 }
@@ -209,7 +211,7 @@ func TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E(t *testing.T) {
 	projID := "proj_bridge"
 	slots := &countingSlotReleaser{}
 	verifier := mapRunVerifier{
-		scopes: map[string]*botsvc.InternalCallerScope{
+		scopes: map[string]*workitem.InternalCallerScope{
 			"run-tok-a": {
 				RunID:     "run_a",
 				SessionID: *botA.HomeSessionID,
@@ -377,7 +379,7 @@ func TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E(t *testing.T) {
 	for time.Now().Before(deadline) {
 		pr, pb := doReq(t, http.MethodGet, pubBase+"/v1/inbox?state=pending&kind=choice&bot_id="+botA.ID, "admin-tok", nil, nil)
 		if pr.StatusCode == http.StatusOK {
-			var page botsvc.InboxPage
+			var page inbox.Page
 			if json.Unmarshal(pb, &page) == nil {
 				for _, it := range page.Items {
 					if it.Title == "Pick rollout strategy?" {
@@ -423,7 +425,7 @@ func TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E(t *testing.T) {
 	if r.StatusCode != http.StatusCreated {
 		t.Fatalf("POST /internal/v1/items = %d, want 201 (%s)", r.StatusCode, string(b))
 	}
-	var itemA botsvc.WorkItemView
+	var itemA workitem.View
 	if err := json.Unmarshal(b, &itemA); err != nil {
 		t.Fatalf("unmarshal itemA: %v", err)
 	}
@@ -485,14 +487,14 @@ type hookSlotReleaser struct {
 	onRelease func(inboxItemID string)
 }
 
-func (s *hookSlotReleaser) ReleaseSlot(_ context.Context, _ botsvc.InternalCallerScope, inboxItemID string) error {
+func (s *hookSlotReleaser) ReleaseSlot(_ context.Context, _ workitem.InternalCallerScope, inboxItemID string) error {
 	if s.onRelease != nil {
 		s.onRelease(inboxItemID)
 	}
 	return nil
 }
 
-func (s *hookSlotReleaser) ReacquireSlot(_ context.Context, _ botsvc.InternalCallerScope, _ string) error {
+func (s *hookSlotReleaser) ReacquireSlot(_ context.Context, _ workitem.InternalCallerScope, _ string) error {
 	return nil
 }
 
@@ -522,7 +524,7 @@ func TestInternalBridgeScopeHeaderAntiSpoofingAllRoutes(t *testing.T) {
 	seedTestRun(t, bundle, "run_spoof", *botA.HomeSessionID, botA.ID)
 	swarmA := "swm_alpha"
 	verifier := mapRunVerifier{
-		scopes: map[string]*botsvc.InternalCallerScope{
+		scopes: map[string]*workitem.InternalCallerScope{
 			"run-tok-spoof": {
 				RunID:     "run_spoof",
 				SessionID: *botA.HomeSessionID,
@@ -643,7 +645,7 @@ func TestAskWaiterPreRegistrationAndResetHomeSessionWakeup(t *testing.T) {
 	}
 
 	verifier := mapRunVerifier{
-		scopes: map[string]*botsvc.InternalCallerScope{
+		scopes: map[string]*workitem.InternalCallerScope{
 			"run-tok-race": {
 				RunID:     "run_race",
 				SessionID: *botA.HomeSessionID,
@@ -718,7 +720,7 @@ func TestAskWaiterPreRegistrationAndResetHomeSessionWakeup(t *testing.T) {
 	if ir.StatusCode != http.StatusOK {
 		t.Fatalf("GET /v1/inbox/%s = %d (%s)", blockedItemID, ir.StatusCode, string(ib))
 	}
-	var itemView botsvc.InboxItemView
+	var itemView inbox.ItemView
 	if err := json.Unmarshal(ib, &itemView); err != nil {
 		t.Fatalf("unmarshal ignored inbox item: %v", err)
 	}
@@ -726,7 +728,7 @@ func TestAskWaiterPreRegistrationAndResetHomeSessionWakeup(t *testing.T) {
 		Reason string `json:"reason"`
 	}
 	_ = json.Unmarshal(itemView.Resolution, &resMeta)
-	if itemView.State != botsvc.InboxStateIgnored || itemView.Outcome == nil || *itemView.Outcome != botsvc.InboxOutcomeDismissed ||
+	if itemView.State != inbox.StateIgnored || itemView.Outcome == nil || *itemView.Outcome != inbox.OutcomeDismissed ||
 		resMeta.Reason != "home_session_reset" {
 		t.Fatalf("ignored inbox audit incomplete: state=%s outcome=%v resolution=%s", itemView.State, itemView.Outcome, string(itemView.Resolution))
 	}
@@ -751,7 +753,7 @@ func TestCreateBotOfferValidation(t *testing.T) {
 		t.Fatalf("Create botA: %v", err)
 	}
 	verifier := mapRunVerifier{
-		scopes: map[string]*botsvc.InternalCallerScope{
+		scopes: map[string]*workitem.InternalCallerScope{
 			"run-tok-offer": {
 				RunID:     "run_offer",
 				SessionID: *botA.HomeSessionID,

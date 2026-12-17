@@ -14,6 +14,9 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/session"
+	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -54,7 +57,7 @@ type testFixture struct {
 	wtPath string
 }
 
-func newTestFixture(t *testing.T, runner session.RunnerPort, quotaFn func() *session.QuotaSnapshotForUsage) *testFixture {
+func newTestFixture(t *testing.T, runner scheduler.RunnerPort, quotaFn func() *session.QuotaSnapshotForUsage) *testFixture {
 	t.Helper()
 	ctx := context.Background()
 	tmpDir := t.TempDir()
@@ -80,7 +83,7 @@ func newTestFixture(t *testing.T, runner session.RunnerPort, quotaFn func() *ses
 		for _, b := range []*model.Bot{
 			{
 				ID: botA, Name: "Alpha", NameKey: "alpha", Enabled: 1,
-				DefaultHarnessID: string(session.HarnessClaude), DefaultModel: strPtr("claude-sonnet-4-6"),
+				DefaultHarnessID: string(sse.HarnessClaude), DefaultModel: strPtr("claude-sonnet-4-6"),
 				DefaultPermissionMode: "accept_edits", DefaultEffort: "medium",
 				ComputerTarget: "local", WhoCanAsk: "owner_only",
 				ToolsConfigJSON: "{}", AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}",
@@ -89,7 +92,7 @@ func newTestFixture(t *testing.T, runner session.RunnerPort, quotaFn func() *ses
 			},
 			{
 				ID: botB, Name: "Beta", NameKey: "beta", Enabled: 1,
-				DefaultHarnessID: string(session.HarnessCodex), DefaultModel: strPtr("gpt-5.4"),
+				DefaultHarnessID: string(sse.HarnessCodex), DefaultModel: strPtr("gpt-5.4"),
 				DefaultPermissionMode: "accept_edits", DefaultEffort: "medium",
 				ComputerTarget: "local", WhoCanAsk: "owner_only",
 				ToolsConfigJSON: "{}", AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}",
@@ -139,9 +142,9 @@ func newTestFixture(t *testing.T, runner session.RunnerPort, quotaFn func() *ses
 	}
 }
 
-func strPtr(s string) *string                           { return &s }
-func boolPtr(b bool) *bool                              { return &b }
-func harnessPtr(h session.HarnessID) *session.HarnessID { return &h }
+func strPtr(s string) *string                   { return &s }
+func boolPtr(b bool) *bool                      { return &b }
+func harnessPtr(h sse.HarnessID) *sse.HarnessID { return &h }
 
 func textSegments(s string) []session.MessageSegment {
 	return []session.MessageSegment{{Type: "text", Text: s}}
@@ -149,7 +152,7 @@ func textSegments(s string) []session.MessageSegment {
 
 func appendTurn(t *testing.T, fx *testFixture, sessID, role string, content any, hasFiles bool) *model.SessionNode {
 	t.Helper()
-	n, err := fx.svc.Journal().AppendItem(context.Background(), session.AppendItemParams{
+	n, err := fx.svc.Journal().AppendItem(context.Background(), sessjournal.AppendItemParams{
 		SessionID:      sessID,
 		Role:           role,
 		Content:        content,
@@ -170,13 +173,13 @@ func TestSessionCRUDAndPagination(t *testing.T) {
 		BotID:      fx.botA,
 		ProjectID:  &fx.projID,
 		WorktreeID: &fx.wtID,
-		HarnessID:  harnessPtr(session.HarnessClaude),
+		HarnessID:  harnessPtr(sse.HarnessClaude),
 		Title:      "Initial Architecture",
 	}, "idem-create-1")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
-	if created.ID == "" || created.Revision != 1 || created.HarnessID != string(session.HarnessClaude) {
+	if created.ID == "" || created.Revision != 1 || created.HarnessID != string(sse.HarnessClaude) {
 		t.Fatalf("unexpected created session: %+v", created)
 	}
 
@@ -184,7 +187,7 @@ func TestSessionCRUDAndPagination(t *testing.T) {
 		BotID:      fx.botA,
 		ProjectID:  &fx.projID,
 		WorktreeID: &fx.wtID,
-		HarnessID:  harnessPtr(session.HarnessClaude),
+		HarnessID:  harnessPtr(sse.HarnessClaude),
 		Title:      "Initial Architecture",
 	}, "idem-create-1")
 	if err != nil {
@@ -196,7 +199,7 @@ func TestSessionCRUDAndPagination(t *testing.T) {
 
 	if _, err := fx.svc.CreateSession(ctx, session.CreateRequest{
 		BotID:     fx.botB,
-		HarnessID: harnessPtr(session.HarnessCodex),
+		HarnessID: harnessPtr(sse.HarnessCodex),
 		Title:     "Different Payload",
 	}, "idem-create-1"); !errors.Is(err, errno.IdempotencyConflict) {
 		t.Fatalf("expected IdempotencyConflict, got %v", err)
@@ -230,7 +233,7 @@ func TestSessionCRUDAndPagination(t *testing.T) {
 
 	// ListSessions keyset cursor pagination & tampered cursor rejection.
 	second, err := fx.svc.CreateSession(ctx, session.CreateRequest{
-		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessClaude), Title: "Second Session",
+		BotID: fx.botA, HarnessID: harnessPtr(sse.HarnessClaude), Title: "Second Session",
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession second: %v", err)
@@ -256,7 +259,7 @@ func TestSessionCRUDAndPagination(t *testing.T) {
 	// P1-3 #5: ListSessions includes home sessions by default (IncludeHome == nil),
 	// and hides them only when IncludeHome is explicitly false.
 	homeSess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
-		BotID: fx.botA, SessionKind: session.KindHome, HarnessID: harnessPtr(session.HarnessClaude), Title: "Home Session",
+		BotID: fx.botA, SessionKind: session.KindHome, HarnessID: harnessPtr(sse.HarnessClaude), Title: "Home Session",
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession home: %v", err)
@@ -286,11 +289,11 @@ func TestSessionCRUDAndPagination(t *testing.T) {
 
 	// P1-2 presenter: BuildCLIResumeCommand must reject '-' option injection.
 	badRef := "--dangerously-skip-permissions"
-	if cmd := session.BuildCLIResumeCommand(string(session.HarnessClaude), &badRef, false); cmd != nil {
+	if cmd := session.BuildCLIResumeCommand(string(sse.HarnessClaude), &badRef, false); cmd != nil {
 		t.Fatalf("expected nil resume command for '-' prefixed harness_ref, got %q", *cmd)
 	}
 	goodRef := "sess_abc_123"
-	if cmd := session.BuildCLIResumeCommand(string(session.HarnessClaude), &goodRef, false); cmd == nil || *cmd != "claude --resume=sess_abc_123" {
+	if cmd := session.BuildCLIResumeCommand(string(sse.HarnessClaude), &goodRef, false); cmd == nil || *cmd != "claude --resume=sess_abc_123" {
 		t.Fatalf("unexpected safe Claude resume command: %v", cmd)
 	}
 
@@ -317,7 +320,7 @@ func TestSessionRecordsPaginationAndActiveFilter(t *testing.T) {
 	fx := newTestFixture(t, nil, nil)
 
 	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
-		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessClaude), Title: "Records Test",
+		BotID: fx.botA, HarnessID: harnessPtr(sse.HarnessClaude), Title: "Records Test",
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
@@ -364,7 +367,7 @@ func TestSessionBotOffersLifecycle(t *testing.T) {
 	fx := newTestFixture(t, nil, nil)
 
 	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
-		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessClaude),
+		BotID: fx.botA, HarnessID: harnessPtr(sse.HarnessClaude),
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
@@ -404,7 +407,7 @@ func TestSessionForkBranchesPromoteAndSideChatMerge(t *testing.T) {
 
 	root, err := fx.svc.CreateSession(ctx, session.CreateRequest{
 		BotID: fx.botA, ProjectID: &fx.projID, WorktreeID: &fx.wtID,
-		HarnessID: harnessPtr(session.HarnessClaude), Title: "Main Thread",
+		HarnessID: harnessPtr(sse.HarnessClaude), Title: "Main Thread",
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
@@ -447,7 +450,7 @@ func TestSessionForkBranchesPromoteAndSideChatMerge(t *testing.T) {
 	appendTurn(t, fx, btwFork.Session.ID, "user", "check edge case", false)
 	appendTurn(t, fx, btwFork.Session.ID, "assistant", "edge case verified", false)
 	merged, err := fx.svc.MergeSideChat(ctx, root.ID, btwFork.Session.ID, session.MergeSideChatRequest{
-		Mode: session.SideChatMergeSummary,
+		Mode: sessjournal.SideChatMergeSummary,
 	})
 	if err != nil {
 		t.Fatalf("MergeSideChat: %v", err)
@@ -480,14 +483,14 @@ func TestSessionRewindAndRestore(t *testing.T) {
 
 	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
 		BotID: fx.botA, ProjectID: &fx.projID, WorktreeID: &fx.wtID,
-		HarnessID: harnessPtr(session.HarnessClaude),
+		HarnessID: harnessPtr(sse.HarnessClaude),
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
 	n1 := appendTurn(t, fx, sess.ID, "user", "step 1", false)
 	n2 := appendTurn(t, fx, sess.ID, "assistant", "step 1 reply", true)
-	n3, err := fx.svc.Journal().AppendItem(ctx, session.AppendItemParams{
+	n3, err := fx.svc.Journal().AppendItem(ctx, sessjournal.AppendItemParams{
 		SessionID:        sess.ID,
 		Role:             "user",
 		Content:          "step 2 mistake",
@@ -544,7 +547,7 @@ func TestSessionHandoverModesAndCompact(t *testing.T) {
 
 	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
 		BotID: fx.botA, ProjectID: &fx.projID, WorktreeID: &fx.wtID,
-		HarnessID: harnessPtr(session.HarnessClaude), Title: "Handover Source",
+		HarnessID: harnessPtr(sse.HarnessClaude), Title: "Handover Source",
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
@@ -556,7 +559,7 @@ func TestSessionHandoverModesAndCompact(t *testing.T) {
 	forkHO, err := fx.svc.HandoverSession(ctx, sess.ID, session.HandoverRequest{
 		TargetBotID:      fx.botB,
 		HarnessPolicy:    session.HandoverForkNewSession,
-		HandoffStrategy:  session.HandoffRecentTurns,
+		HandoffStrategy:  sessjournal.HandoffRecentTurns,
 		TransferWorktree: boolPtr(true),
 		AutoStartRun:     boolPtr(false),
 	})
@@ -617,7 +620,7 @@ func TestSessionUpdateSimpleSQLNullAndExplicitZeroValues(t *testing.T) {
 		BotID:                  fx.botA,
 		ProjectID:              &fx.projID,
 		WorktreeID:             &fx.wtID,
-		HarnessID:              harnessPtr(session.HarnessClaude),
+		HarnessID:              harnessPtr(sse.HarnessClaude),
 		Title:                  "Initial Title",
 		ModelOverride:          strPtr("claude-opus-4-6"),
 		EffortOverride:         strPtr("high"),
@@ -709,11 +712,11 @@ func TestSessionUpdateSimpleSQLNullAndExplicitZeroValues(t *testing.T) {
 	}
 
 	// Verify wire JSON uses [] (never null) for empty structured slices.
-	rawQueue, err := json.Marshal(session.FormatQueueItemResponse(&model.RunQueueItem{
+	rawQueue, err := json.Marshal(scheduler.FormatQueueItemResponse(&model.RunQueueItem{
 		ID:           "rq_wire_1",
 		SessionID:    sess.ID,
-		Status:       string(session.QueueStatusQueued),
-		DeliveryMode: string(session.DeliveryQueue),
+		Status:       string(scheduler.QueueStatusQueued),
+		DeliveryMode: string(scheduler.DeliveryQueue),
 		PayloadJSON:  `{"text":"hi"}`,
 	}))
 	if err != nil {
@@ -727,13 +730,13 @@ func TestSessionUpdateSimpleSQLNullAndExplicitZeroValues(t *testing.T) {
 func TestRecordsV4WireSchemaAndContextUpdatedSSE(t *testing.T) {
 	ctx := context.Background()
 	runner := newFakeRunnerPort(false)
-	runner.autoReply = &session.RunOutcome{
-		Status:        session.RunStatusCompleted,
+	runner.autoReply = &scheduler.RunOutcome{
+		Status:        scheduler.RunStatusCompleted,
 		AssistantText: "Records v4 reply",
-		Usage:         &session.RunUsage{InputTokens: 900, OutputTokens: 120},
+		Usage:         &scheduler.RunUsage{InputTokens: 900, OutputTokens: 120},
 		ContextTokens: 1020,
 		ContextWindow: 200000,
-		ContextBreakdown: &session.ContextBreakdown{
+		ContextBreakdown: &sse.ContextBreakdown{
 			Precision:         "exact",
 			SystemPrompt:      200,
 			Messages:          820,
@@ -744,7 +747,7 @@ func TestRecordsV4WireSchemaAndContextUpdatedSSE(t *testing.T) {
 	fx := newTestFixture(t, runner, nil)
 
 	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
-		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessNative), Title: "Records v4 Contract",
+		BotID: fx.botA, HarnessID: harnessPtr(sse.HarnessNative), Title: "Records v4 Contract",
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
@@ -769,7 +772,7 @@ func TestRecordsV4WireSchemaAndContextUpdatedSSE(t *testing.T) {
 
 	// Append reasoning, function_call, function_call_output, and refusal items via JournalCoordinator.
 	runID := *sendResp.RunID
-	if _, err := fx.svc.Journal().AppendReasoning(ctx, session.AppendReasoningParams{
+	if _, err := fx.svc.Journal().AppendReasoning(ctx, sessjournal.AppendReasoningParams{
 		SessionID:   sess.ID,
 		SummaryText: "Checking schema fields",
 		RunID:       &runID,
@@ -777,7 +780,7 @@ func TestRecordsV4WireSchemaAndContextUpdatedSSE(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AppendReasoning: %v", err)
 	}
-	if _, err := fx.svc.Journal().AppendFunctionCall(ctx, session.AppendFunctionCallParams{
+	if _, err := fx.svc.Journal().AppendFunctionCall(ctx, sessjournal.AppendFunctionCallParams{
 		SessionID:  sess.ID,
 		CallID:     "call_read_1",
 		Name:       "read",
@@ -787,7 +790,7 @@ func TestRecordsV4WireSchemaAndContextUpdatedSSE(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AppendFunctionCall: %v", err)
 	}
-	if _, err := fx.svc.Journal().AppendFunctionCallOutput(ctx, session.AppendFunctionCallOutputParams{
+	if _, err := fx.svc.Journal().AppendFunctionCallOutput(ctx, sessjournal.AppendFunctionCallOutputParams{
 		SessionID: sess.ID,
 		CallID:    "call_read_1",
 		Output:    "README contents",
@@ -796,7 +799,7 @@ func TestRecordsV4WireSchemaAndContextUpdatedSSE(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AppendFunctionCallOutput: %v", err)
 	}
-	if _, err := fx.svc.Journal().AppendItem(ctx, session.AppendItemParams{
+	if _, err := fx.svc.Journal().AppendItem(ctx, sessjournal.AppendItemParams{
 		SessionID: sess.ID,
 		Role:      "assistant",
 		Refusal:   "Cannot disclose restricted key",
@@ -894,8 +897,8 @@ func TestRecordsV4WireSchemaAndContextUpdatedSSE(t *testing.T) {
 		if !ok || item.Event == nil {
 			break
 		}
-		if item.Event.Event == session.EventContextUpdated {
-			var payload session.ContextUpdatedEventPayload
+		if item.Event.Event == sse.EventContextUpdated {
+			var payload sse.ContextUpdatedEventPayload
 			if uErr := json.Unmarshal(item.Event.Payload, &payload); uErr != nil {
 				t.Fatalf("unmarshal context.updated payload: %v", uErr)
 			}
@@ -905,7 +908,7 @@ func TestRecordsV4WireSchemaAndContextUpdatedSSE(t *testing.T) {
 				sawContextSSE = true
 			}
 		}
-		if item.Event.Event == session.EventRunState && strings.Contains(string(item.Event.Payload), `"completed"`) {
+		if item.Event.Event == sse.EventRunState && strings.Contains(string(item.Event.Payload), `"completed"`) {
 			break
 		}
 	}
@@ -928,14 +931,14 @@ type contextEmittingRunner struct {
 	emitPrev int64
 	emitToks int64
 	emitWin  int64
-	emitBD   *session.ContextBreakdown
+	emitBD   *sse.ContextBreakdown
 }
 
-func (r *contextEmittingRunner) StartRun(ctx context.Context, req session.RunExecRequest) (session.RunHandle, error) {
+func (r *contextEmittingRunner) StartRun(ctx context.Context, req scheduler.RunExecRequest) (scheduler.RunHandle, error) {
 	if req.EventBus != nil {
 		prev := r.emitPrev
 		rid := req.RunID
-		_, _ = req.EventBus.Publish(req.SessionID, session.EventContextUpdated, req.HarnessID, &rid, session.ContextUpdatedEventPayload{
+		_, _ = req.EventBus.Publish(req.SessionID, sse.EventContextUpdated, req.HarnessID, &rid, sse.ContextUpdatedEventPayload{
 			Tokens:        r.emitToks,
 			PrevTokens:    &prev,
 			Window:        r.emitWin,
@@ -949,7 +952,7 @@ func (r *contextEmittingRunner) StartRun(ctx context.Context, req session.RunExe
 
 func TestContextUpdatedSingleEmissionAndCompactBreakdown(t *testing.T) {
 	ctx := context.Background()
-	bd := &session.ContextBreakdown{
+	bd := &sse.ContextBreakdown{
 		Precision:         "exact",
 		SystemPrompt:      20,
 		Messages:          1180,
@@ -957,11 +960,11 @@ func TestContextUpdatedSingleEmissionAndCompactBreakdown(t *testing.T) {
 		FreeSpace:         178800,
 	}
 	baseRunner := newFakeRunnerPort(false)
-	baseRunner.autoReply = &session.RunOutcome{
-		Status:           session.RunStatusCompleted,
+	baseRunner.autoReply = &scheduler.RunOutcome{
+		Status:           scheduler.RunStatusCompleted,
 		AssistantText:    "Detailed explanation with plenty of words so compaction shrinks context tokens measurably.",
 		ContextEmitted:   true,
-		Usage:            &session.RunUsage{InputTokens: 1000, OutputTokens: 200},
+		Usage:            &scheduler.RunUsage{InputTokens: 1000, OutputTokens: 200},
 		ContextTokens:    1200,
 		ContextWindow:    200000,
 		ContextBreakdown: bd,
@@ -976,7 +979,7 @@ func TestContextUpdatedSingleEmissionAndCompactBreakdown(t *testing.T) {
 	fx := newTestFixture(t, runner, nil)
 
 	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
-		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessNative), Title: "Context Single Emit & Compact",
+		BotID: fx.botA, HarnessID: harnessPtr(sse.HarnessNative), Title: "Context Single Emit & Compact",
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
@@ -999,20 +1002,20 @@ func TestContextUpdatedSingleEmissionAndCompactBreakdown(t *testing.T) {
 	}
 
 	// Verify context.updated was emitted exactly once with real prev_tokens=400 (no duplicate prev_tokens=0).
-	var runContextPayloads []session.ContextUpdatedEventPayload
+	var runContextPayloads []sse.ContextUpdatedEventPayload
 	for {
 		item, ok := sub.Next(ctx)
 		if !ok || item.Event == nil {
 			break
 		}
-		if item.Event.Event == session.EventContextUpdated {
-			var p session.ContextUpdatedEventPayload
+		if item.Event.Event == sse.EventContextUpdated {
+			var p sse.ContextUpdatedEventPayload
 			if uErr := json.Unmarshal(item.Event.Payload, &p); uErr != nil {
 				t.Fatalf("unmarshal context.updated: %v", uErr)
 			}
 			runContextPayloads = append(runContextPayloads, p)
 		}
-		if item.Event.Event == session.EventRunState && strings.Contains(string(item.Event.Payload), `"completed"`) {
+		if item.Event.Event == sse.EventRunState && strings.Contains(string(item.Event.Payload), `"completed"`) {
 			break
 		}
 	}
@@ -1033,10 +1036,10 @@ func TestContextUpdatedSingleEmissionAndCompactBreakdown(t *testing.T) {
 	}
 
 	item, ok := sub.Next(ctx)
-	if !ok || item.Event == nil || item.Event.Event != session.EventContextUpdated {
+	if !ok || item.Event == nil || item.Event.Event != sse.EventContextUpdated {
 		t.Fatalf("expected context.updated SSE after CompactSession, got %+v (ok=%v)", item, ok)
 	}
-	var compactEv session.ContextUpdatedEventPayload
+	var compactEv sse.ContextUpdatedEventPayload
 	if err := json.Unmarshal(item.Event.Payload, &compactEv); err != nil {
 		t.Fatalf("unmarshal compact context.updated: %v", err)
 	}

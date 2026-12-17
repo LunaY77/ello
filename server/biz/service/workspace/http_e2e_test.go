@@ -25,6 +25,8 @@ import (
 	"github.com/LunaY77/ello/server/biz/pack"
 	wsrouter "github.com/LunaY77/ello/server/biz/router/workspace"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
+	"github.com/LunaY77/ello/server/biz/service/workspace/git"
+	"github.com/LunaY77/ello/server/biz/service/workspace/prs"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -57,7 +59,7 @@ func startFullWorkspaceHTTPServer(t *testing.T, rootReal string) (addr string, d
 		Browser:          br,
 		WorktreesBaseDir: filepath.Join(rootReal, ".wt-e2e"),
 	})
-	prSvc := wssvc.NewPrService(wssvc.PrServiceConfig{Workspace: svc})
+	prSvc := prs.NewService(prs.Config{Workspace: svc})
 
 	t.Setenv("HOME", rootReal)
 	t.Setenv("USERPROFILE", rootReal)
@@ -140,7 +142,7 @@ func doHTTPJSON(t *testing.T, method, url string, body any, headers map[string]s
 // backed by real SQLite WAL (with FK enforcement) and real temporary Git repos.
 func TestAll36WorkspaceGitRoutesEndToEnd(t *testing.T) {
 	root := t.TempDir()
-	rootReal, _ := wssvc.CanonicalizePath(root)
+	rootReal, _ := git.CanonicalizePath(root)
 	t.Setenv("HOME", rootReal)
 	t.Setenv("USERPROFILE", rootReal)
 

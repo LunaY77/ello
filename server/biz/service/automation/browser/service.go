@@ -15,9 +15,9 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/automation/ports"
-	"github.com/LunaY77/ello/server/biz/service/bot"
+	botinbox "github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/permission"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
@@ -31,7 +31,7 @@ type ServiceConfig struct {
 	HeadlessPool     *HeadlessBrowserPool
 	Permissions      ports.PermissionEvaluator
 	Inbox            ports.InboxStore
-	SessionBus       *session.EventBus
+	SessionBus       *sse.EventBus
 	Realtime         RealtimePublisher
 	SecretResolver   ports.SecretResolver
 	Redactor         *eventbus.SecretRedactor
@@ -52,7 +52,7 @@ type Service struct {
 	headlessPool     *HeadlessBrowserPool
 	permissions      ports.PermissionEvaluator
 	inbox            ports.InboxStore
-	sessionBus       *session.EventBus
+	sessionBus       *sse.EventBus
 	realtime         RealtimePublisher
 	secretResolver   ports.SecretResolver
 	redactor         *eventbus.SecretRedactor
@@ -690,10 +690,10 @@ func (s *Service) resolvePendingHandoffInbox(
 		}
 		return "", false, err
 	}
-	if existing.State != bot.InboxStatePending {
+	if existing.State != botinbox.StatePending {
 		return id, true, nil
 	}
-	res, err := s.inbox.Resolve(ctx, id, bot.ResolveInboxInput{
+	res, err := s.inbox.Resolve(ctx, id, botinbox.ResolveInput{
 		Decision:         action,
 		ExpectedArgsHash: expectedArgsHash,
 		DecidedVia:       decidedVia,

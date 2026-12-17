@@ -13,7 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -37,24 +37,19 @@ var skillSourcePriority = map[SkillSource]int{
 	SkillSourceProject:  4,
 }
 
-var defaultSkillHarnessIDs = []session.HarnessID{
-	session.HarnessNative,
-	session.HarnessClaude,
-	session.HarnessCodex,
-	session.HarnessAgy,
-}
+var defaultSkillHarnessIDs = []sse.HarnessID{sse.HarnessNative, sse.HarnessClaude, sse.HarnessCodex, sse.HarnessAgy}
 
 // SkillDescriptor describes a discovered skill and its `/skill:<name>` slash mirror.
 type SkillDescriptor struct {
-	ID             string              `json:"id"`
-	Name           string              `json:"name"`
-	Description    string              `json:"description"`
-	Summary        string              `json:"summary"`
-	Source         SkillSource         `json:"source"`
-	SlashCommand   string              `json:"slash_command"`
-	Path           string              `json:"path"`
-	ModelInvocable bool                `json:"model_invocable"`
-	HarnessIDs     []session.HarnessID `json:"harness_ids"`
+	ID             string          `json:"id"`
+	Name           string          `json:"name"`
+	Description    string          `json:"description"`
+	Summary        string          `json:"summary"`
+	Source         SkillSource     `json:"source"`
+	SlashCommand   string          `json:"slash_command"`
+	Path           string          `json:"path"`
+	ModelInvocable bool            `json:"model_invocable"`
+	HarnessIDs     []sse.HarnessID `json:"harness_ids"`
 }
 
 // SkillScanProblem records a non-fatal validation or filesystem error encountered during discovery.
@@ -75,7 +70,7 @@ type SkillListResponse struct {
 type SkillRootSpec struct {
 	Path       string
 	Source     SkillSource
-	HarnessIDs []session.HarnessID
+	HarnessIDs []sse.HarnessID
 }
 
 // SkillListQuery captures optional query filters for GET /v1/skills.
@@ -198,7 +193,7 @@ func (s *SkillService) RootPaths() []string {
 }
 
 func validateSkillQuery(q SkillListQuery) (
-	harnessFilter session.HarnessID,
+	harnessFilter sse.HarnessID,
 	sourceFilter SkillSource,
 	projectRoot string,
 	botRoot string,
@@ -206,10 +201,10 @@ func validateSkillQuery(q SkillListQuery) (
 	err error,
 ) {
 	if rawH := strings.TrimSpace(q.HarnessID); rawH != "" {
-		if !session.IsValidHarnessID(rawH) {
+		if !sse.IsValidHarnessID(rawH) {
 			return "", "", "", "", "", errno.ValidationError.WithMessage(fmt.Sprintf("Invalid harness_id %q.", rawH))
 		}
-		harnessFilter = session.HarnessID(rawH)
+		harnessFilter = sse.HarnessID(rawH)
 	}
 	if rawS := strings.TrimSpace(q.Source); rawS != "" {
 		src := SkillSource(rawS)
@@ -278,7 +273,7 @@ func rejectForbiddenRootPrefix(candidate, label string) error {
 }
 
 func (s *SkillService) effectiveRoots(
-	harnessFilter session.HarnessID,
+	harnessFilter sse.HarnessID,
 	sourceFilter SkillSource,
 	projectRoot, botRoot string,
 ) []SkillRootSpec {

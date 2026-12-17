@@ -16,10 +16,11 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
-	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
-	connsvc "github.com/LunaY77/ello/server/biz/service/connector"
-	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
-	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	conncore "github.com/LunaY77/ello/server/biz/service/connector/core"
+	"github.com/LunaY77/ello/server/biz/service/connector/github"
+	"github.com/LunaY77/ello/server/biz/service/harness/core"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/pkg/configs"
 )
 
@@ -86,13 +87,13 @@ func TestInternalBridgeRunTokenSubprocessEnvAndIsolation(t *testing.T) {
 		t.Fatal("missing PTY WS route GET /v1/terminals/:tid/ws on public Hertz engine")
 	}
 
-	envMap, extraPass, cleanup := MintRunSubprocessEnv(ctx, rt.DB, rt.RunTokens, rt.InternalURL, sessionsvc.RunExecRequest{
+	envMap, extraPass, cleanup := MintRunSubprocessEnv(ctx, rt.DB, rt.RunTokens, rt.InternalURL, scheduler.RunExecRequest{
 		RunID: "run_env_1", SessionID: "sess_env_1", BotID: "bot_env_1",
 	})
 	if envMap == nil || cleanup == nil {
 		t.Fatal("expected non-nil envMap and cleanup from mintRunSubprocessEnv")
 	}
-	filtered := harnesssvc.FilterSubprocessEnv(
+	filtered := core.FilterSubprocessEnv(
 		[]string{"PATH=/usr/bin", "ELLO_API_TOKEN=master_host_secret_123456"},
 		envMap,
 		extraPass,
@@ -157,7 +158,7 @@ func TestInternalBridgeRunTokenSubprocessEnvAndIsolation(t *testing.T) {
 	_ = rt.DB.WriterDB.Create(&model.Session{
 		ID: "sess_int_1", SessionKind: "home", BotID: "bot_int_1", HarnessID: "native", Title: "Home", Revision: 1, CreatedAt: now, UpdatedAt: now,
 	}).Error
-	tok, err := rt.RunTokens.Issue(botsvc.InternalCallerScope{
+	tok, err := rt.RunTokens.Issue(workitem.InternalCallerScope{
 		RunID: "run_int_1", SessionID: "sess_int_1", BotID: "bot_int_1",
 	}, DefaultRunTokenTTL)
 	if err != nil {
@@ -593,8 +594,8 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 	// 5. Verify GitHub webhook requires NO Bearer auth, enforces 1 MiB cap, and
 	//    verifies HMAC signatures end-to-end.
 	whSecret := "whsec_live_assembly_test_secret_987654"
-	ghConn, err := rt.Connectors.Create(ctx, connsvc.CreateInput{
-		Kind:      connsvc.KindGitHub,
+	ghConn, err := rt.Connectors.Create(ctx, conncore.CreateInput{
+		Kind:      github.KindGitHub,
 		Name:      "Assembly GitHub",
 		Enabled:   true,
 		AppSecret: &whSecret,
@@ -615,7 +616,7 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 		t.Fatalf("invalid webhook HMAC = %d, want 401", st)
 	}
 	// Valid signature accepted without Bearer token.
-	sig := connsvc.ComputeGitHubSignature256(whSecret, whBody)
+	sig := github.ComputeGitHubSignature256(whSecret, whBody)
 	st, raw = doReq(http.MethodPost, whURL, "", whBody, map[string]string{
 		"X-GitHub-Event":      "pull_request",
 		"X-GitHub-Delivery":   "deliv-ok-1",
@@ -634,7 +635,7 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 		ID: "sess_full_1", SessionKind: "home", BotID: "bot_full_1", HarnessID: "native", Title: "Home", Revision: 1, CreatedAt: now, UpdatedAt: now,
 	}).Error
 	swarmID := "swarm_scoped_1"
-	runTok, err := rt.RunTokens.Issue(botsvc.InternalCallerScope{
+	runTok, err := rt.RunTokens.Issue(workitem.InternalCallerScope{
 		RunID:     "run_full_1",
 		SessionID: "sess_full_1",
 		BotID:     "bot_full_1",

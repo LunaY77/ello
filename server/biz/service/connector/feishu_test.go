@@ -12,23 +12,24 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LunaY77/ello/server/biz/service/connector"
+	"github.com/LunaY77/ello/server/biz/service/connector/core"
+	"github.com/LunaY77/ello/server/biz/service/connector/feishu"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 type fakeFeishuSocketRunner struct {
-	started chan connector.FeishuSocketParams
+	started chan feishu.SocketParams
 	exited  chan struct{}
 }
 
 func newFakeFeishuSocketRunner() *fakeFeishuSocketRunner {
 	return &fakeFeishuSocketRunner{
-		started: make(chan connector.FeishuSocketParams, 4),
+		started: make(chan feishu.SocketParams, 4),
 		exited:  make(chan struct{}, 4),
 	}
 }
 
-func (r *fakeFeishuSocketRunner) Run(ctx context.Context, params connector.FeishuSocketParams) error {
+func (r *fakeFeishuSocketRunner) Run(ctx context.Context, params feishu.SocketParams) error {
 	if params.OnReady != nil {
 		params.OnReady()
 	}
@@ -41,22 +42,22 @@ func (r *fakeFeishuSocketRunner) Run(ctx context.Context, params connector.Feish
 type fakeFeishuAPI struct {
 	mu        sync.Mutex
 	reactions []string
-	sent      []connector.OutboundPayload
+	sent      []core.OutboundPayload
 	closed    bool
 }
 
 func (f *fakeFeishuAPI) IsConfigured() bool { return true }
-func (f *fakeFeishuAPI) Probe(_ context.Context) connector.AdapterProbeResult {
+func (f *fakeFeishuAPI) Probe(_ context.Context) core.AdapterProbeResult {
 	d := "tenant_access_token_verified"
-	return connector.AdapterProbeResult{OK: true, Kind: connector.KindFeishu, Detail: &d, Capabilities: []string{"dm"}}
+	return core.AdapterProbeResult{OK: true, Kind: feishu.KindFeishu, Detail: &d, Capabilities: []string{"dm"}}
 }
 
-func (f *fakeFeishuAPI) SendMessage(_ context.Context, _ string, payload connector.OutboundPayload) (connector.DeliveryReceipt, error) {
+func (f *fakeFeishuAPI) SendMessage(_ context.Context, _ string, payload core.OutboundPayload) (core.DeliveryReceipt, error) {
 	f.mu.Lock()
 	f.sent = append(f.sent, payload)
 	f.mu.Unlock()
 	id := "om_sent_1"
-	return connector.DeliveryReceipt{ExternalMessageID: &id}, nil
+	return core.DeliveryReceipt{ExternalMessageID: &id}, nil
 }
 
 func (f *fakeFeishuAPI) AddReaction(_ context.Context, messageID, emojiType string) error {
@@ -75,14 +76,14 @@ func (f *fakeFeishuAPI) Close() error {
 
 type recordingInboundSink struct {
 	mu   sync.Mutex
-	msgs []connector.InboundMessage
+	msgs []core.InboundMessage
 }
 
-func (s *recordingInboundSink) HandleInbound(_ context.Context, msg connector.InboundMessage) (connector.InboundDispatchResult, error) {
+func (s *recordingInboundSink) HandleInbound(_ context.Context, msg core.InboundMessage) (core.InboundDispatchResult, error) {
 	s.mu.Lock()
 	s.msgs = append(s.msgs, msg)
 	s.mu.Unlock()
-	return connector.InboundDispatchResult{Action: "dispatched", ConnectorID: msg.ConnectorID, PeerID: msg.PeerID}, nil
+	return core.InboundDispatchResult{Action: "dispatched", ConnectorID: msg.ConnectorID, PeerID: msg.PeerID}, nil
 }
 
 func TestFeishuAdapterLifecycleDedupeWhitelistAndACL(t *testing.T) {
@@ -92,25 +93,22 @@ func TestFeishuAdapterLifecycleDedupeWhitelistAndACL(t *testing.T) {
 	fakeAPI := &fakeFeishuAPI{}
 	sink := &recordingInboundSink{}
 
-	adapters := connector.NewAdapterRegistry()
-	if err := connector.RegisterFeishuAdapter(adapters, &connector.FeishuAdapterFactory{
-		APIFactory: func(_, _, _ string) connector.FeishuAPI { return fakeAPI },
+	adapters := core.NewAdapterRegistry()
+	if err := feishu.RegisterFeishuAdapter(adapters, &feishu.AdapterFactory{
+		APIFactory: func(_, _, _ string) feishu.API { return fakeAPI },
 		Runner:     runner,
 	}, false); err != nil {
 		t.Fatalf("RegisterFeishuAdapter: %v", err)
 	}
 
-	mgr, err := connector.NewManager(db, adapters,
-		connector.WithMasterKey([]byte("feishu-test-master-key")),
-		connector.WithInboundSink(sink),
-	)
+	mgr, err := core.NewManager(db, adapters, core.WithMasterKey([]byte("feishu-test-master-key")), core.WithInboundSink(sink))
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
 	t.Cleanup(func() { _ = mgr.Close(ctx) })
 
 	// Missing credentials must fail with ConnectorSecretError.
-	noCred, err := mgr.Create(ctx, connector.CreateInput{Kind: connector.KindFeishu, Name: "NoCred", Enabled: true})
+	noCred, err := mgr.Create(ctx, core.CreateInput{Kind: feishu.KindFeishu, Name: "NoCred", Enabled: true})
 	if err != nil {
 		t.Fatalf("Create noCred: %v", err)
 	}
@@ -119,8 +117,8 @@ func TestFeishuAdapterLifecycleDedupeWhitelistAndACL(t *testing.T) {
 	}
 
 	bot := seedTestBot(t, db, "feishu-bot", "native", "any_connector_peer")
-	conn, err := mgr.Create(ctx, connector.CreateInput{
-		Kind:         connector.KindFeishu,
+	conn, err := mgr.Create(ctx, core.CreateInput{
+		Kind:         feishu.KindFeishu,
 		Name:         "Feishu WS",
 		Enabled:      true,
 		AppID:        strPtr("cli_app_001"),
@@ -130,21 +128,21 @@ func TestFeishuAdapterLifecycleDedupeWhitelistAndACL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create feishu: %v", err)
 	}
-	if _, err := mgr.UpsertWhitelistMember(ctx, conn.ID, connector.WhitelistMemberInput{
-		PeerID: "ou_allowed", PeerKind: connector.PeerKindDM,
+	if _, err := mgr.UpsertWhitelistMember(ctx, conn.ID, core.WhitelistMemberInput{
+		PeerID: "ou_allowed", PeerKind: core.PeerKindDM,
 	}); err != nil {
 		t.Fatalf("UpsertWhitelistMember: %v", err)
 	}
 
 	started, err := mgr.Start(ctx, conn.ID)
-	if err != nil || started.ConnectionState != connector.StateConnected {
+	if err != nil || started.ConnectionState != core.StateConnected {
 		t.Fatalf("Start feishu = (%+v, %v), want connected", started, err)
 	}
 
 	params := <-runner.started
 
 	// 1. Non-whitelisted peer is silently dropped.
-	if err := params.OnFrame(ctx, connector.FeishuInboundFrame{
+	if err := params.OnFrame(ctx, feishu.InboundFrame{
 		SenderOpenID: "ou_stranger",
 		MessageID:    "om_1",
 		MessageType:  "text",
@@ -155,7 +153,7 @@ func TestFeishuAdapterLifecycleDedupeWhitelistAndACL(t *testing.T) {
 	}
 
 	// 2. Whitelisted peer rich-text post is parsed and dispatched once; duplicate message_id ignored.
-	postFrame := connector.FeishuInboundFrame{
+	postFrame := feishu.InboundFrame{
 		SenderOpenID: "ou_allowed",
 		MessageID:    "om_2",
 		MessageType:  "post",
@@ -174,7 +172,7 @@ func TestFeishuAdapterLifecycleDedupeWhitelistAndACL(t *testing.T) {
 	if err := mgr.RevokeBotACL(ctx, conn.ID, bot.ID); err != nil {
 		t.Fatalf("RevokeBotACL: %v", err)
 	}
-	if err := params.OnFrame(ctx, connector.FeishuInboundFrame{
+	if err := params.OnFrame(ctx, feishu.InboundFrame{
 		SenderOpenID: "ou_allowed",
 		MessageID:    "om_3",
 		MessageType:  "text",
@@ -203,7 +201,7 @@ func TestFeishuAdapterLifecycleDedupeWhitelistAndACL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get before default_bot_id patch: %v", err)
 	}
-	if _, err := mgr.Update(ctx, conn.ID, connector.UpdateInput{
+	if _, err := mgr.Update(ctx, conn.ID, core.UpdateInput{
 		ExpectedRevision: curView.Revision,
 		HasDefaultBotID:  true,
 		DefaultBotID:     &botB.ID,
@@ -211,7 +209,7 @@ func TestFeishuAdapterLifecycleDedupeWhitelistAndACL(t *testing.T) {
 		t.Fatalf("Update default_bot_id while running: %v", err)
 	}
 	reloadedParams := <-runner.started
-	if err := reloadedParams.OnFrame(ctx, connector.FeishuInboundFrame{
+	if err := reloadedParams.OnFrame(ctx, feishu.InboundFrame{
 		SenderOpenID: "ou_allowed",
 		MessageID:    "om_4",
 		MessageType:  "text",
@@ -284,15 +282,15 @@ func TestSDKFeishuClientOfflineProbeAndFallbackSend(t *testing.T) {
 		},
 	}
 
-	client := connector.NewSDKFeishuClient("cli_123", "sec_456", connector.WithFeishuHTTPClient(mockHTTP))
+	client := feishu.NewSDKFeishuClient("cli_123", "sec_456", feishu.WithFeishuHTTPClient(mockHTTP))
 	probe := client.Probe(ctx)
 	if !probe.OK {
 		t.Fatalf("Probe = %+v, want OK=true", probe)
 	}
 
-	receipt, err := client.SendMessage(ctx, "ou_user_1", connector.OutboundPayload{
+	receipt, err := client.SendMessage(ctx, "ou_user_1", core.OutboundPayload{
 		Text:    "hello fallback",
-		Kind:    connector.OutboxKindProactive,
+		Kind:    core.OutboxKindProactive,
 		IdemKey: "idem_fb_1",
 	})
 	if err != nil {

@@ -17,7 +17,8 @@ import (
 	"github.com/bytedance/gopkg/util/gopool"
 
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
@@ -88,8 +89,8 @@ func NewAdapter(opts Options) *Adapter {
 }
 
 // ID returns session.HarnessClaude.
-func (a *Adapter) ID() session.HarnessID {
-	return session.HarnessClaude
+func (a *Adapter) ID() sse.HarnessID {
+	return sse.HarnessClaude
 }
 
 // Capabilities declares Claude Code's runtime capabilities.
@@ -115,7 +116,7 @@ func (a *Adapter) Capabilities() core.Capabilities {
 // dynamically discovered model schemas from local settings.
 func (a *Adapter) Probe(ctx context.Context) (core.ProbeResult, error) {
 	return core.ProbeCLIHarness(ctx, core.CLIProbeSpec{
-		HarnessID:       session.HarnessClaude,
+		HarnessID:       sse.HarnessClaude,
 		DisplayName:     "Claude CLI",
 		Binary:          a.binary,
 		MinVersion:      MinClaudeVersion,
@@ -235,7 +236,7 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 	if err := ValidateRunRequest(req); err != nil {
 		return nil, err
 	}
-	req.HarnessID = session.HarnessClaude
+	req.HarnessID = sse.HarnessClaude
 	redactor := core.DefaultRedactor(req.Redactor)
 	if req.Redactor == nil {
 		redactor = a.redactor
@@ -329,7 +330,7 @@ type claudeHandle struct {
 
 	mu        sync.Mutex
 	cancelled bool
-	outcome   session.RunOutcome
+	outcome   scheduler.RunOutcome
 	waitErr   error
 	done      chan struct{}
 }
@@ -341,7 +342,7 @@ func (h *claudeHandle) RunID() string { return h.runID }
 func (h *claudeHandle) PID() int { return h.mp.PID() }
 
 // Steer injects a live user message frame into Claude CLI's stream-json stdin.
-func (h *claudeHandle) Steer(_ context.Context, item session.RunInputItem) (bool, error) {
+func (h *claudeHandle) Steer(_ context.Context, item scheduler.RunInputItem) (bool, error) {
 	text := strings.TrimSpace(item.Text)
 	if text == "" {
 		return false, nil
@@ -373,7 +374,7 @@ func (h *claudeHandle) ForceKill(_ context.Context) error {
 }
 
 // Wait blocks until the Claude run completes or ctx is cancelled.
-func (h *claudeHandle) Wait(ctx context.Context) (session.RunOutcome, error) {
+func (h *claudeHandle) Wait(ctx context.Context) (scheduler.RunOutcome, error) {
 	select {
 	case <-h.done:
 		return h.outcome, h.waitErr
@@ -412,9 +413,7 @@ func (h *claudeHandle) handleApproval(ctx context.Context, ctrl *ControlRequest)
 	decision := core.DecideApprovalWithEvents(
 		ctx,
 		h.req,
-		h.redactor,
-		session.HarnessClaude,
-		ctrl.RequestID,
+		h.redactor, sse.HarnessClaude, ctrl.RequestID,
 		ctrl.ToolName,
 		ctrl.Arguments,
 		ctrl.RawArguments,
@@ -465,19 +464,19 @@ func (h *claudeHandle) handleApproval(ctx context.Context, ctrl *ControlRequest)
 	return nil
 }
 
-func (h *claudeHandle) buildFinalOutcome(ctx context.Context, exitCode int, readErr, waitErr error) (session.RunOutcome, error) {
+func (h *claudeHandle) buildFinalOutcome(ctx context.Context, exitCode int, readErr, waitErr error) (scheduler.RunOutcome, error) {
 	h.mu.Lock()
 	cancelled := h.cancelled
 	h.mu.Unlock()
 
-	usage := &session.RunUsage{
+	usage := &scheduler.RunUsage{
 		InputTokens:      h.state.InputTokens(),
 		OutputTokens:     h.state.OutputTokens(),
 		CacheReadTokens:  h.state.CacheReadTokens(),
 		CacheWriteTokens: h.state.CacheWriteTokens(),
 	}
-	outcome := session.RunOutcome{
-		Status:         session.RunStatusCompleted,
+	outcome := scheduler.RunOutcome{
+		Status:         scheduler.RunStatusCompleted,
 		AssistantText:  strings.Join(h.state.textChunks, ""),
 		HarnessRef:     core.StrPtr(h.state.harnessRef),
 		Usage:          usage,
@@ -486,11 +485,11 @@ func (h *claudeHandle) buildFinalOutcome(ctx context.Context, exitCode int, read
 		LastSuggestion: core.StrPtr(h.state.suggestion),
 	}
 	if cancelled || ctx.Err() != nil {
-		outcome.Status = session.RunStatusCancelled
+		outcome.Status = scheduler.RunStatusCancelled
 		return outcome, nil
 	}
 	if h.state.terminalErr != nil {
-		outcome.Status = session.RunStatusFailed
+		outcome.Status = scheduler.RunStatusFailed
 		code := core.ExtractErrKey(h.state.terminalErr)
 		msg := h.redactor.RedactText(h.state.terminalErr.Error())
 		outcome.ErrorCode = &code
@@ -511,7 +510,7 @@ func (h *claudeHandle) buildFinalOutcome(ctx context.Context, exitCode int, read
 			code = classified.Key
 			errText = classified.Message
 		}
-		outcome.Status = session.RunStatusFailed
+		outcome.Status = scheduler.RunStatusFailed
 		outcome.ErrorCode = &code
 		outcome.ErrorMessage = &errText
 		return outcome, nil

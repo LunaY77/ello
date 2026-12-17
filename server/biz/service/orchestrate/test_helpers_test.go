@@ -1,4 +1,4 @@
-package orchestrate
+package orchestrate_test
 
 import (
 	"context"
@@ -11,6 +11,8 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
 	"github.com/LunaY77/ello/server/pkg/constants"
 )
 
@@ -177,7 +179,7 @@ func (p *recordingEventPublisher) hasEvent(eventName, entityID string) bool {
 
 type stubScheduler struct {
 	mu          sync.Mutex
-	submissions []RunSubmissionRequest
+	submissions []ports.RunSubmissionRequest
 	activeRuns  map[string]string
 	seq         int
 }
@@ -186,13 +188,13 @@ func newStubScheduler() *stubScheduler {
 	return &stubScheduler{activeRuns: make(map[string]string)}
 }
 
-func (s *stubScheduler) SubmitMessage(_ context.Context, req RunSubmissionRequest) (RunSubmissionResult, error) {
+func (s *stubScheduler) SubmitMessage(_ context.Context, req ports.RunSubmissionRequest) (ports.RunSubmissionResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.seq++
 	s.submissions = append(s.submissions, req)
 	runID := fmt.Sprintf("run_stub_%d", s.seq)
-	return RunSubmissionResult{RunID: &runID, Disposition: "started"}, nil
+	return ports.RunSubmissionResult{RunID: &runID, Disposition: "started"}, nil
 }
 
 func (s *stubScheduler) IsRunActive(_ string) bool { return false }
@@ -208,40 +210,40 @@ func (s *stubScheduler) ReleaseLLMSlot(_ context.Context, _, _, _, _ string) err
 func (s *stubScheduler) ReacquireLLMSlot(_ context.Context, _, _ string, _ int) error { return nil }
 
 type stubAuthResolver struct {
-	modes map[string]AuthMode
+	modes map[string]ports.AuthMode
 }
 
-func (r stubAuthResolver) ResolveAuthMode(_ context.Context, harnessID string) (AuthMode, error) {
+func (r stubAuthResolver) ResolveAuthMode(_ context.Context, harnessID string) (ports.AuthMode, error) {
 	if m, ok := r.modes[harnessID]; ok {
 		return m, nil
 	}
-	return AuthModeUnknown, nil
+	return ports.AuthModeUnknown, nil
 }
 
 type stubPrecheckRunner struct {
-	fn func(ctx context.Context, cmd, cwd string, timeout time.Duration) PrecheckResult
+	fn func(ctx context.Context, cmd, cwd string, timeout time.Duration) workflow.PrecheckResult
 }
 
-func (r stubPrecheckRunner) Run(ctx context.Context, cmd, cwd string, timeout time.Duration) PrecheckResult {
+func (r stubPrecheckRunner) Run(ctx context.Context, cmd, cwd string, timeout time.Duration) workflow.PrecheckResult {
 	return r.fn(ctx, cmd, cwd, timeout)
 }
 
 type stubExecutor struct {
-	fn func(ctx context.Context, req WorkflowExecutionRequest) (WorkflowExecutionOutcome, error)
+	fn func(ctx context.Context, req ports.WorkflowExecutionRequest) (ports.WorkflowExecutionOutcome, error)
 }
 
-func (e stubExecutor) Execute(ctx context.Context, req WorkflowExecutionRequest) (WorkflowExecutionOutcome, error) {
+func (e stubExecutor) Execute(ctx context.Context, req ports.WorkflowExecutionRequest) (ports.WorkflowExecutionOutcome, error) {
 	return e.fn(ctx, req)
 }
 
 type stubDelivery struct {
 	mu       sync.Mutex
-	requests []WorkflowDeliveryRequest
-	res      WorkflowDeliveryResult
+	requests []ports.WorkflowDeliveryRequest
+	res      ports.WorkflowDeliveryResult
 	err      error
 }
 
-func (d *stubDelivery) Deliver(_ context.Context, req WorkflowDeliveryRequest) (WorkflowDeliveryResult, error) {
+func (d *stubDelivery) Deliver(_ context.Context, req ports.WorkflowDeliveryRequest) (ports.WorkflowDeliveryResult, error) {
 	d.mu.Lock()
 	d.requests = append(d.requests, req)
 	d.mu.Unlock()

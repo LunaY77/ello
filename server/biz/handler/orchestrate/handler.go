@@ -16,7 +16,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
-	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
 	orchports "github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
@@ -79,7 +79,7 @@ func resolveCallerScope(ctx context.Context, c *app.RequestContext) (*orchports.
 			if s, ok2 := v.(*orchports.CallerScope); ok2 && s != nil {
 				return s, true
 			}
-			if b, ok2 := v.(*botsvc.InternalCallerScope); ok2 && b != nil {
+			if b, ok2 := v.(*workitem.InternalCallerScope); ok2 && b != nil {
 				return &orchports.CallerScope{
 					RunID:      b.RunID,
 					SessionID:  b.SessionID,

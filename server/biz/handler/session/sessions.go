@@ -12,6 +12,8 @@ import (
 	sessionmodel "github.com/LunaY77/ello/server/biz/model/public/session"
 	"github.com/LunaY77/ello/server/biz/pack"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -59,9 +61,9 @@ func (h *Handler) CreateSession(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, errno.ValidationError.WithMessage("bot_id is required."))
 		return
 	}
-	var harnessPtr *sessionsvc.HarnessID
+	var harnessPtr *sse.HarnessID
 	if req.HarnessId != nil {
-		hid := sessionsvc.HarnessID(*req.HarnessId)
+		hid := sse.HarnessID(*req.HarnessId)
 		harnessPtr = &hid
 	}
 	svcReq := sessionsvc.CreateRequest{
@@ -207,7 +209,7 @@ func (h *Handler) SendSessionMessage(ctx context.Context, c *app.RequestContext)
 	svcReq := sessionsvc.MessageIngressRequest{
 		Parts:         parts,
 		Segments:      toServiceSegments(req.GetSegments()),
-		DeliveryMode:  sessionsvc.DeliveryMode(req.GetDeliveryMode()),
+		DeliveryMode:  scheduler.DeliveryMode(req.GetDeliveryMode()),
 		ReplyToNodeID: req.ReplyToNodeId,
 	}
 	resp, err := h.svc.SendMessage(ctx, req.GetSid(), svcReq, strings.TrimSpace(req.GetIdempotencyKey()))
@@ -250,7 +252,7 @@ func (h *Handler) PatchSessionQueueItem(ctx context.Context, c *app.RequestConte
 		Segments: toServiceSegments(req.GetSegments()),
 	}
 	if req.DeliveryMode != nil {
-		dm := sessionsvc.DeliveryMode(*req.DeliveryMode)
+		dm := scheduler.DeliveryMode(*req.DeliveryMode)
 		svcReq.DeliveryMode = &dm
 	}
 	resp, err := h.svc.PatchQueueItem(ctx, req.GetSid(), req.GetQid(), svcReq)

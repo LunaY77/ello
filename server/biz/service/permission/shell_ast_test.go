@@ -10,6 +10,7 @@ import (
 	"testing"
 	"unicode/utf16"
 
+	"github.com/LunaY77/ello/server/biz/service/permission/shell"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -98,7 +99,7 @@ func TestShellASTPreservesL1ForColonCommandsAcrossModes(t *testing.T) {
 		p.PreserveWinBackslash = boolPtr(winMode)
 		for _, cmd := range commands {
 			res := analyzer.Analyze(ctx, cmd, &p)
-			if !res.IsSafeL1 || res.RiskLevel != RiskL1 || res.ParseError != "" {
+			if !res.IsSafeL1 || res.RiskLevel != shell.RiskL1 || res.ParseError != "" {
 				t.Errorf("winMode=%v cmd=%q: expected L1 safe, got risk=%s isSafeL1=%v parseErr=%q reasons=%v",
 					winMode, cmd, res.RiskLevel, res.IsSafeL1, res.ParseError, res.Reasons)
 			}
@@ -147,7 +148,7 @@ func TestShellASTBlocksRealNTFSADSAndWindowsSmuggling(t *testing.T) {
 	for _, tc := range l2Cases {
 		t.Run(tc.name, func(t *testing.T) {
 			res := analyzer.Analyze(ctx, tc.cmd, &policy)
-			if res.RiskLevel.Severity() < RiskL2.Severity() || res.IsSafeL1 {
+			if res.RiskLevel.Severity() < shell.RiskL2.Severity() || res.IsSafeL1 {
 				t.Errorf("cmd=%q: expected >= L2, got risk=%s isSafeL1=%v reasons=%v",
 					tc.cmd, res.RiskLevel, res.IsSafeL1, res.Reasons)
 			}
@@ -168,7 +169,7 @@ func TestShellASTBlocksRealNTFSADSAndWindowsSmuggling(t *testing.T) {
 	for _, tc := range l3Cases {
 		t.Run(tc.name, func(t *testing.T) {
 			res := analyzer.Analyze(ctx, tc.cmd, &policy)
-			if res.RiskLevel != RiskL3 || res.IsSafeL1 {
+			if res.RiskLevel != shell.RiskL3 || res.IsSafeL1 {
 				t.Errorf("cmd=%q: expected L3, got risk=%s isSafeL1=%v reasons=%v",
 					tc.cmd, res.RiskLevel, res.IsSafeL1, res.Reasons)
 			}
@@ -182,7 +183,7 @@ func TestShellASTWin32BackslashAndNestedShellL3(t *testing.T) {
 	ctx := context.Background()
 
 	// Cross-platform verification of Windows backslash preservation in syntax parser.
-	parsedWin, err := ParseShellAST(`cat C:\Users\alice\.ssh\id_rsa ..\Outside\secret.txt`, boolPtr(true))
+	parsedWin, err := shell.ParseAST(`cat C:\Users\alice\.ssh\id_rsa ..\Outside\secret.txt`, boolPtr(true))
 	if err != nil {
 		t.Fatalf("ParseShellAST failed: %v", err)
 	}
@@ -223,7 +224,7 @@ func TestShellASTWin32BackslashAndNestedShellL3(t *testing.T) {
 
 	for _, cmd := range l3Cmds {
 		res := analyzer.Analyze(ctx, cmd, &basePolicy)
-		if res.RiskLevel != RiskL3 || res.IsSafeL1 {
+		if res.RiskLevel != shell.RiskL3 || res.IsSafeL1 {
 			t.Errorf("cmd=%q: expected L3, got risk=%s reasons=%v", cmd, res.RiskLevel, res.Reasons)
 		}
 	}
@@ -234,7 +235,7 @@ func TestShellASTWin32BackslashAndNestedShellL3(t *testing.T) {
 		"powershell.exe -NoProfile -File script.ps1",
 	} {
 		res := analyzer.Analyze(ctx, cmd, &basePolicy)
-		if res.RiskLevel != RiskL2 || res.IsSafeL1 {
+		if res.RiskLevel != shell.RiskL2 || res.IsSafeL1 {
 			t.Errorf("cmd=%q: expected L2, got risk=%s reasons=%v", cmd, res.RiskLevel, res.Reasons)
 		}
 	}
@@ -247,7 +248,7 @@ func TestShellASTWin32BackslashAndNestedShellL3(t *testing.T) {
 		`C:\Tools\OP.EXE read op://vault/secret`,
 	} {
 		res := analyzer.Analyze(ctx, cmd, &winPolicy)
-		if res.RiskLevel != RiskL3 || res.IsSafeL1 {
+		if res.RiskLevel != shell.RiskL3 || res.IsSafeL1 {
 			t.Errorf("winMode cmd=%q: expected L3, got risk=%s reasons=%v", cmd, res.RiskLevel, res.Reasons)
 		}
 	}
@@ -269,7 +270,7 @@ func TestShellASTElloHostPrimitiveAndStructuralEscalations(t *testing.T) {
 		"ello bot create --name helper",
 	} {
 		res := analyzer.Analyze(ctx, safeEllo, &policy)
-		if res.RiskLevel != RiskL0 || !res.IsElloHostPrimitive || !res.IsSafeL1 {
+		if res.RiskLevel != shell.RiskL0 || !res.IsElloHostPrimitive || !res.IsSafeL1 {
 			t.Errorf("cmd=%q: expected L0 host primitive, got %+v", safeEllo, res)
 		}
 	}
@@ -296,7 +297,7 @@ func TestShellASTElloHostPrimitiveAndStructuralEscalations(t *testing.T) {
 		"ls 'unclosed",
 	} {
 		res := analyzer.Analyze(ctx, escalated, &policy)
-		if res.RiskLevel != RiskL2 || res.IsSafeL1 {
+		if res.RiskLevel != shell.RiskL2 || res.IsSafeL1 {
 			t.Errorf("cmd=%q: expected L2 escalation, got risk=%s reasons=%v", escalated, res.RiskLevel, res.Reasons)
 		}
 	}
@@ -395,7 +396,7 @@ func TestShellASTHardensWrappersQuotesBOMAndDepthUnderFullAccess(t *testing.T) {
 			if errno.FromError(err).HTTPStatus != http.StatusForbidden {
 				t.Fatalf("cmd=%q: expected HTTP 403, got %d", tc.cmd, errno.FromError(err).HTTPStatus)
 			}
-			if decision.RiskLevel != RiskL3 || decision.Action != ActionHardBlockedL3 {
+			if decision.RiskLevel != shell.RiskL3 || decision.Action != ActionHardBlockedL3 {
 				t.Fatalf("cmd=%q: expected L3/HARD_BLOCKED_L3, got %+v", tc.cmd, decision)
 			}
 		})
@@ -409,7 +410,7 @@ func TestShellASTHardensWrappersQuotesBOMAndDepthUnderFullAccess(t *testing.T) {
 		`cmd /c "echo it's && echo don't"`,
 	} {
 		benignRes := NewShellCommandAnalyzer().Analyze(ctx, benignCmd, &benignPolicy)
-		if benignRes.RiskLevel != RiskL2 || benignRes.IsSafeL1 {
+		if benignRes.RiskLevel != shell.RiskL2 || benignRes.IsSafeL1 {
 			t.Fatalf("benign cmd %q: expected L2, got risk=%s reasons=%v", benignCmd, benignRes.RiskLevel, benignRes.Reasons)
 		}
 	}
@@ -424,13 +425,13 @@ func TestInspectPathSanitizesLinuxSensitiveADSAndDeviceNamespace(t *testing.T) {
 		"/etc/sudoers::$DATA",
 	} {
 		res := InspectPath(raw, policy, false)
-		if res.RiskLevel != RiskL3 || res.ReasonCode != "l3_keychain_or_vault" {
+		if res.RiskLevel != shell.RiskL3 || res.ReasonCode != "l3_keychain_or_vault" {
 			t.Errorf("InspectPath(%q): expected L3 l3_keychain_or_vault, got %+v", raw, res)
 		}
 	}
 
 	pipeRes := InspectPath(`\\.\pipe\docker_engine`, policy, false)
-	if pipeRes.RiskLevel != RiskL2 || pipeRes.WithinAllowedRoots {
+	if pipeRes.RiskLevel != shell.RiskL2 || pipeRes.WithinAllowedRoots {
 		t.Errorf("InspectPath(named pipe): expected L2 WithinAllowedRoots=false, got %+v", pipeRes)
 	}
 }
@@ -466,11 +467,11 @@ func TestShellRedTeamHerestringCompoundHeredocAndFlagPrefixedVaultL3(t *testing.
 	for _, tc := range blockedInFullAccess {
 		t.Run(tc.name, func(t *testing.T) {
 			res := analyzer.Analyze(ctx, tc.cmd, &policy)
-			if res.RiskLevel != RiskL3 {
+			if res.RiskLevel != shell.RiskL3 {
 				t.Fatalf("Analyze(%q): got risk=%s reasons=%v, want L3", tc.cmd, res.RiskLevel, res.Reasons)
 			}
 			decision, err := engine.Enforce(ctx, policy, ModeFullAccess, "bash", ToolInput{Command: tc.cmd}, nil, "")
-			if !errors.Is(err, errno.HardBlockedL3) || decision.RiskLevel != RiskL3 {
+			if !errors.Is(err, errno.HardBlockedL3) || decision.RiskLevel != shell.RiskL3 {
 				t.Fatalf("ModeFullAccess Enforce(%q): got decision=%+v err=%v, want HardBlockedL3/L3", tc.cmd, decision, err)
 			}
 		})
@@ -484,7 +485,7 @@ func TestShellRedTeamHerestringCompoundHeredocAndFlagPrefixedVaultL3(t *testing.
 		`env -S "cat" <<< "op item get secret"`,
 	} {
 		res := analyzer.Analyze(ctx, benign, &policy)
-		if res.RiskLevel == RiskL3 {
+		if res.RiskLevel == shell.RiskL3 {
 			t.Fatalf("benign command %q unexpectedly classified as L3: reasons=%v", benign, res.Reasons)
 		}
 	}

@@ -22,7 +22,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 	"github.com/LunaY77/ello/server/pkg/tracer"
@@ -444,7 +444,7 @@ func (s *ObservabilityService) mergeAndRedactMetadata(raw json.RawMessage, runID
 	if err != nil {
 		return nil, errno.ValidationError.WithMessage("failed to encode score metadata.")
 	}
-	return session.RedactEventPayload(s.redactor, encoded), nil
+	return sse.RedactEventPayload(s.redactor, encoded), nil
 }
 
 func (s *ObservabilityService) redactText(text string) string {

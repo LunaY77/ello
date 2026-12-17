@@ -8,14 +8,14 @@ import (
 
 	bridgemodel "github.com/LunaY77/ello/server/biz/model/agentbridge"
 	"github.com/LunaY77/ello/server/biz/pack"
-	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
-	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	"github.com/LunaY77/ello/server/biz/service/workspacert/workbench"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/proc"
 )
 
-func toWorkbenchCallerScope(scope *botsvc.InternalCallerScope) wsrt.WorkbenchCallerScope {
-	return wsrt.WorkbenchCallerScope{
+func toWorkbenchCallerScope(scope *workitem.InternalCallerScope) workbench.CallerScope {
+	return workbench.CallerScope{
 		RunID:     scope.RunID,
 		SessionID: scope.SessionID,
 		BotID:     scope.BotID,
@@ -23,7 +23,7 @@ func toWorkbenchCallerScope(scope *botsvc.InternalCallerScope) wsrt.WorkbenchCal
 	}
 }
 
-func (h *Handler) requireWorkbenchService(c *app.RequestContext) (*wsrt.WorkbenchService, bool) {
+func (h *Handler) requireWorkbenchService(c *app.RequestContext) (*workbench.Service, bool) {
 	if h == nil || h.workbench == nil {
 		WriteInternalError(
 			c,
@@ -58,7 +58,7 @@ func (h *Handler) InternalWorkbenchTerminalRun(ctx context.Context, c *app.Reque
 		WriteDomainError(c, errno.ValidationError.WithMessage("cmd is required."))
 		return
 	}
-	resp, err := svc.TerminalRun(ctx, toWorkbenchCallerScope(scope), wsrt.SpaceTerminalRunRequest{
+	resp, err := svc.TerminalRun(ctx, toWorkbenchCallerScope(scope), workbench.SpaceTerminalRunRequest{
 		Cmd:         req.GetCmd(),
 		Name:        req.GetName(),
 		Reuse:       boolWithDefault(req.Reuse, true),
@@ -103,7 +103,7 @@ func (h *Handler) InternalWorkbenchBrowserOpen(ctx context.Context, c *app.Reque
 		WriteDomainError(c, errno.ValidationError.WithMessage("url is required."))
 		return
 	}
-	resp, err := svc.BrowserOpen(ctx, toWorkbenchCallerScope(scope), wsrt.SpaceBrowserOpenRequest{
+	resp, err := svc.BrowserOpen(ctx, toWorkbenchCallerScope(scope), workbench.SpaceBrowserOpenRequest{
 		URL:         req.GetUrl(),
 		Split:       req.GetSplit(),
 		ReuseOrigin: boolWithDefault(req.ReuseOrigin, true),
@@ -142,7 +142,7 @@ func (h *Handler) InternalWorkbenchFileOpen(ctx context.Context, c *app.RequestC
 		WriteDomainError(c, errno.ValidationError.WithMessage("path is required."))
 		return
 	}
-	resp, err := svc.FileOpen(ctx, toWorkbenchCallerScope(scope), wsrt.SpaceFileOpenRequest{
+	resp, err := svc.FileOpen(ctx, toWorkbenchCallerScope(scope), workbench.SpaceFileOpenRequest{
 		Path:       req.GetPath(),
 		Line:       intPtrFromInt32(req.Line),
 		Mode:       req.GetMode(),
@@ -180,7 +180,7 @@ func (h *Handler) InternalWorkbenchStage(ctx context.Context, c *app.RequestCont
 		WriteDomainError(c, errno.ValidationError.WithMessage("cmd and url are required."))
 		return
 	}
-	resp, err := svc.Stage(ctx, toWorkbenchCallerScope(scope), wsrt.SpaceStageRequest{
+	resp, err := svc.Stage(ctx, toWorkbenchCallerScope(scope), workbench.SpaceStageRequest{
 		Cmd:         req.GetCmd(),
 		Name:        req.GetName(),
 		Reuse:       boolWithDefault(req.Reuse, true),
@@ -246,7 +246,7 @@ func (h *Handler) InternalWorkbenchCleanup(ctx context.Context, c *app.RequestCo
 		WriteDomainError(c, err)
 		return
 	}
-	resp, err := svc.Cleanup(ctx, toWorkbenchCallerScope(scope), wsrt.SpaceCleanupRequest{
+	resp, err := svc.Cleanup(ctx, toWorkbenchCallerScope(scope), workbench.SpaceCleanupRequest{
 		LeaseID:   req.GetLeaseId(),
 		AllOwned:  req.GetAllOwned(),
 		BotID:     req.GetBotId(),

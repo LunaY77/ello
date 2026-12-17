@@ -23,7 +23,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/service/automation/ports"
 	"github.com/LunaY77/ello/server/biz/service/permission"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -513,7 +513,7 @@ type ExecutionContext struct {
 	BotPermissionMode     permission.Mode
 	PermissionPolicy      permission.Policy
 	PreferredHostID       *string
-	Harness               session.HarnessID
+	Harness               sse.HarnessID
 	CallerKey             string
 }
 
@@ -530,7 +530,7 @@ func (c ExecutionContext) Normalized() ExecutionContext {
 		out.BotPermissionMode = permission.ModeInherit
 	}
 	if out.Harness == "" {
-		out.Harness = session.HarnessNative
+		out.Harness = sse.HarnessNative
 	}
 	if strings.TrimSpace(out.CallerKey) == "" {
 		out.CallerKey = out.BotID

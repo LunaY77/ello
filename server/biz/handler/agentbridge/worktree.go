@@ -9,12 +9,12 @@ import (
 
 	bridgemodel "github.com/LunaY77/ello/server/biz/model/agentbridge"
 	"github.com/LunaY77/ello/server/biz/pack"
-	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-func toInternalWorktreeScope(scope *botsvc.InternalCallerScope) wsrt.InternalWorktreeScope {
+func toInternalWorktreeScope(scope *workitem.InternalCallerScope) wsrt.InternalWorktreeScope {
 	return wsrt.InternalWorktreeScope{
 		RunID:      scope.RunID,
 		SessionID:  scope.SessionID,

@@ -18,7 +18,10 @@ import (
 	wsrthandler "github.com/LunaY77/ello/server/biz/handler/workspacert"
 	"github.com/LunaY77/ello/server/biz/pack"
 	wsrtrouter "github.com/LunaY77/ello/server/biz/router/workspacert"
-	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
+	wsfiles "github.com/LunaY77/ello/server/biz/service/workspacert/files"
+	wsports "github.com/LunaY77/ello/server/biz/service/workspacert/ports"
+	"github.com/LunaY77/ello/server/biz/service/workspacert/terminal"
+	"github.com/LunaY77/ello/server/biz/service/workspacert/workbench"
 )
 
 type testWorkspaceRTEnv struct {
@@ -28,7 +31,7 @@ type testWorkspaceRTEnv struct {
 	worktreeID string
 	sessionID  string
 	wtRoot     string
-	terminals  *wsrt.TerminalService
+	terminals  *terminal.Service
 }
 
 func setupWorkspaceRTEnv(t *testing.T) *testWorkspaceRTEnv {
@@ -75,19 +78,19 @@ func setupWorkspaceRTEnv(t *testing.T) *testWorkspaceRTEnv {
 		t.Fatalf("seed session: %v", err)
 	}
 
-	comments := wsrt.NewCodeCommentService(wsrt.CodeCommentServiceConfig{DB: db})
-	files := wsrt.NewFileService(db, wsrt.FileServiceConfig{})
-	search := wsrt.NewSearchService(db, wsrt.SearchServiceConfig{})
-	ports := wsrt.NewPortScanner(wsrt.PortScanConfig{
+	comments := wsfiles.NewCodeCommentService(wsfiles.CodeCommentServiceConfig{DB: db})
+	files := wsfiles.NewFileService(db, wsfiles.FileServiceConfig{})
+	search := wsfiles.NewSearchService(db, wsfiles.SearchServiceConfig{})
+	ports := wsports.NewScanner(wsports.Config{
 		DB: db,
-		SocketScanner: func(_ context.Context, _ map[int]*string) []wsrt.RawListeningSocket {
+		SocketScanner: func(_ context.Context, _ map[int]*string) []wsports.RawListeningSocket {
 			return nil
 		},
 	})
-	terms := wsrt.NewTerminalService(wsrt.TerminalServiceConfig{DB: db, PortInvalidator: ports.Invalidate})
+	terms := terminal.NewService(terminal.ServiceConfig{DB: db, PortInvalidator: ports.Invalidate})
 	t.Cleanup(func() { _ = terms.Close() })
 	ports.AddPIDProvider(terms)
-	wb := wsrt.NewWorkbenchService(wsrt.WorkbenchServiceConfig{DB: db, ElloHome: tmp, Terminals: terms})
+	wb := workbench.NewService(workbench.ServiceConfig{DB: db, ElloHome: tmp, Terminals: terms})
 
 	h := server.New(server.WithCustomBinder(pack.NewStrictBinder()))
 	wsrtrouter.Register(h, wsrthandler.NewHandler(comments, files, search, terms, ports, wb))
@@ -131,7 +134,7 @@ func TestWorkspaceRuntime21PublicRoutesEndToEnd(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("POST /v1/code-comments = %d %s", rec.Code, rec.Body.String())
 	}
-	var created wsrt.CodeCommentView
+	var created wsfiles.CodeCommentView
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
 		t.Fatalf("unmarshal comment: %v", err)
 	}
@@ -175,7 +178,7 @@ func TestWorkspaceRuntime21PublicRoutesEndToEnd(t *testing.T) {
 	}); rec.Code != http.StatusCreated {
 		t.Fatalf("POST files = %d %s", rec.Code, rec.Body.String())
 	}
-	var fileRes wsrt.FileContentResponse
+	var fileRes wsfiles.FileContentResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &fileRes)
 	if rec = performWSRT(env.engine, http.MethodGet, "/v1/worktrees/"+env.worktreeID+"/files/content?path=sub/dir/note.txt", nil); rec.Code != http.StatusOK {
 		t.Fatalf("GET files/content = %d %s", rec.Code, rec.Body.String())
@@ -212,7 +215,7 @@ func TestWorkspaceRuntime21PublicRoutesEndToEnd(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("POST terminals = %d %s", rec.Code, rec.Body.String())
 	}
-	var termSnap wsrt.TerminalSnapshot
+	var termSnap terminal.Snapshot
 	_ = json.Unmarshal(rec.Body.Bytes(), &termSnap)
 
 	if rec = performWSRT(env.engine, http.MethodGet, "/v1/worktrees/"+env.worktreeID+"/terminals", nil); rec.Code != http.StatusOK {

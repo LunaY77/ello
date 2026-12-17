@@ -9,7 +9,7 @@ import (
 
 	botmodel "github.com/LunaY77/ello/server/biz/model/public/bot"
 	"github.com/LunaY77/ello/server/biz/pack"
-	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -20,7 +20,7 @@ func (h *Handler) ListWorkItems(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	limit, err := boundedInt("limit", req.Limit, botsvc.DefaultItemsPageLimit, 1, botsvc.MaxItemsPageLimit)
+	limit, err := boundedInt("limit", req.Limit, workitem.DefaultItemsPageLimit, 1, workitem.MaxItemsPageLimit)
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -29,12 +29,12 @@ func (h *Handler) ListWorkItems(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, errno.ValidationError.WithMessage("q must be <= 256 characters."))
 		return
 	}
-	var statusPtr *botsvc.WorkItemStatus
+	var statusPtr *workitem.Status
 	if rawStatus := nonEmptyPtr(req.GetStatus()); rawStatus != nil {
-		st := botsvc.WorkItemStatus(*rawStatus)
+		st := workitem.Status(*rawStatus)
 		statusPtr = &st
 	}
-	resp, err := h.items.ListItems(ctx, botsvc.ListWorkItemsOptions{
+	resp, err := h.items.ListItems(ctx, workitem.ListOptions{
 		Status:       statusPtr,
 		OwnerBotID:   nonEmptyPtr(req.GetOwnerBotId()),
 		OriginBotID:  nonEmptyPtr(req.GetOriginBotId()),
@@ -59,7 +59,7 @@ func (h *Handler) CreateWorkItem(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	resp, err := h.items.CreateItem(ctx, botsvc.CreateWorkItemInput{
+	resp, err := h.items.CreateItem(ctx, workitem.CreateInput{
 		OwnerBotID:       req.GetOwnerBotId(),
 		OriginBotID:      req.OriginBotId,
 		ParentItemID:     req.ParentItemId,
@@ -70,9 +70,9 @@ func (h *Handler) CreateWorkItem(ctx context.Context, c *app.RequestContext) {
 		Title:            req.GetTitle(),
 		Description:      req.GetDescription(),
 		DoneMeans:        req.GetDoneMeans(),
-		Status:           botsvc.WorkItemStatus(req.GetStatus()),
+		Status:           workitem.Status(req.GetStatus()),
 		WaitingNote:      req.WaitingNote,
-		Priority:         botsvc.WorkItemPriority(req.GetPriority()),
+		Priority:         workitem.Priority(req.GetPriority()),
 		DependsOnItemIDs: req.GetDependsOnItemIds(),
 	})
 	if err != nil {
@@ -105,17 +105,17 @@ func (h *Handler) UpdateWorkItem(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	var statusPtr *botsvc.WorkItemStatus
+	var statusPtr *workitem.Status
 	if req.Status != nil {
-		st := botsvc.WorkItemStatus(*req.Status)
+		st := workitem.Status(*req.Status)
 		statusPtr = &st
 	}
-	var prioPtr *botsvc.WorkItemPriority
+	var prioPtr *workitem.Priority
 	if req.Priority != nil {
-		pr := botsvc.WorkItemPriority(*req.Priority)
+		pr := workitem.Priority(*req.Priority)
 		prioPtr = &pr
 	}
-	resp, err := h.items.UpdateItem(ctx, req.GetItemId(), botsvc.UpdateWorkItemInput{
+	resp, err := h.items.UpdateItem(ctx, req.GetItemId(), workitem.UpdateInput{
 		ExpectedRevision: req.GetExpectedRevision(),
 		Title:            req.Title,
 		Description:      req.Description,
@@ -164,7 +164,7 @@ func (h *Handler) ListWorkItemComments(ctx context.Context, c *app.RequestContex
 		pack.Error(c, err)
 		return
 	}
-	limit, err := boundedInt("limit", req.Limit, botsvc.DefaultItemsPageLimit, 1, botsvc.MaxItemsPageLimit)
+	limit, err := boundedInt("limit", req.Limit, workitem.DefaultItemsPageLimit, 1, workitem.MaxItemsPageLimit)
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -184,8 +184,8 @@ func (h *Handler) AddWorkItemComment(ctx context.Context, c *app.RequestContext)
 		pack.Error(c, err)
 		return
 	}
-	resp, err := h.items.AddComment(ctx, req.GetItemId(), botsvc.CreateWorkItemCommentInput{
-		AuthorKind:  botsvc.WorkItemCommentAuthorKind(req.GetAuthorKind()),
+	resp, err := h.items.AddComment(ctx, req.GetItemId(), workitem.CreateCommentInput{
+		AuthorKind:  workitem.CommentAuthorKind(req.GetAuthorKind()),
 		AuthorBotID: req.AuthorBotId,
 		Body:        req.GetBody(),
 		Attachments: req.GetAttachments(),
@@ -237,8 +237,8 @@ func (h *Handler) AddWorkItemLink(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	resp, err := h.items.AddLink(ctx, req.GetItemId(), botsvc.CreateWorkItemLinkInput{
-		LinkKind:    botsvc.WorkItemLinkKind(req.GetLinkKind()),
+	resp, err := h.items.AddLink(ctx, req.GetItemId(), workitem.CreateLinkInput{
+		LinkKind:    workitem.LinkKind(req.GetLinkKind()),
 		TargetRef:   req.GetTargetRef(),
 		InboxItemID: req.InboxItemId,
 		Label:       req.GetLabel(),

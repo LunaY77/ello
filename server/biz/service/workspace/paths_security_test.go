@@ -11,7 +11,9 @@ import (
 	"testing"
 
 	wsmodel "github.com/LunaY77/ello/server/biz/model/public/workspace"
+	"github.com/LunaY77/ello/server/biz/service/workspace/git"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 // TestPathSandboxAndExtendedPrefix validates path sandbox guardrails:
@@ -19,7 +21,7 @@ import (
 // traversal, and os.Root containment.
 func TestPathSandboxAndExtendedPrefix(t *testing.T) {
 	root := t.TempDir()
-	rootReal, err := CanonicalizePath(root)
+	rootReal, err := git.CanonicalizePath(root)
 	if err != nil {
 		t.Fatalf("CanonicalizePath: %v", err)
 	}
@@ -27,18 +29,18 @@ func TestPathSandboxAndExtendedPrefix(t *testing.T) {
 		t.Fatalf("write hello.txt: %v", err)
 	}
 
-	if got := StripWindowsExtendedPrefix(`\\?\C:\Users\demo`); got != `C:\Users\demo` {
+	if got := git.StripWindowsExtendedPrefix(`\\?\C:\Users\demo`); got != `C:\Users\demo` {
 		t.Fatalf("StripWindowsExtendedPrefix(\\?\\) = %q", got)
 	}
-	if got := StripWindowsExtendedPrefix(`\\?\UNC\server\share\dir`); got != `\\server\share\dir` {
+	if got := git.StripWindowsExtendedPrefix(`\\?\UNC\server\share\dir`); got != `\\server\share\dir` {
 		t.Fatalf("StripWindowsExtendedPrefix(\\?\\UNC\\) = %q", got)
 	}
-	if got := StripWindowsExtendedPrefix(`\\.\C:\repo`); got != `C:\repo` {
+	if got := git.StripWindowsExtendedPrefix(`\\.\C:\repo`); got != `C:\repo` {
 		t.Fatalf("StripWindowsExtendedPrefix(\\.\\) = %q", got)
 	}
 
 	// Verify Go 1.25 os.Root sandbox blocks escape while allowing in-root read.
-	osRoot, err := OpenDirRoot(rootReal)
+	osRoot, err := git.OpenDirRoot(rootReal)
 	if err != nil {
 		t.Fatalf("OpenDirRoot: %v", err)
 	}
@@ -71,7 +73,7 @@ func TestPathSandboxAndExtendedPrefix(t *testing.T) {
 		forbiddenBrowse = append(forbiddenBrowse, `/root-relative`, `\root-relative`)
 	}
 	for _, raw := range forbiddenBrowse {
-		if _, rErr := ResolveBrowsePath(raw, []string{rootReal}); rErr == nil {
+		if _, rErr := git.ResolveBrowsePath(raw, []string{rootReal}); rErr == nil {
 			t.Fatalf("ResolveBrowsePath(%q) unexpectedly succeeded", raw)
 		}
 	}
@@ -85,7 +87,7 @@ func TestPathSandboxAndExtendedPrefix(t *testing.T) {
 		"file\x00.txt",
 	}
 	for _, rel := range forbiddenRel {
-		if _, cErr := ResolveContainedPath(rootReal, rel, "path"); cErr == nil {
+		if _, cErr := git.ResolveContainedPath(rootReal, rel, "path"); cErr == nil {
 			t.Fatalf("ResolveContainedPath(%q) unexpectedly succeeded", rel)
 		}
 	}
@@ -95,7 +97,7 @@ func TestPathSandboxAndExtendedPrefix(t *testing.T) {
 // NTFS ADS streams, trailing dots/spaces, and Windows reserved device names.
 func TestNTFSADSReservedNamesAndTrailingDotSpace(t *testing.T) {
 	root := t.TempDir()
-	rootReal, err := CanonicalizePath(root)
+	rootReal, err := git.CanonicalizePath(root)
 	if err != nil {
 		t.Fatalf("CanonicalizePath: %v", err)
 	}
@@ -121,13 +123,13 @@ func TestNTFSADSReservedNamesAndTrailingDotSpace(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, rErr := ResolveContainedPath(rootReal, tc.rel, "path"); rErr == nil {
+			if _, rErr := git.ResolveContainedPath(rootReal, tc.rel, "path"); rErr == nil {
 				t.Fatalf("ResolveContainedPath(%q) should have been rejected", tc.rel)
 			}
-			if _, sErr := ResolveContainedPathStrict(rootReal, tc.rel); sErr == nil {
+			if _, sErr := git.ResolveContainedPathStrict(rootReal, tc.rel); sErr == nil {
 				t.Fatalf("ResolveContainedPathStrict(%q) should have been rejected", tc.rel)
 			}
-			if _, gErr := ValidateGitPathspec(tc.rel, "path"); gErr == nil {
+			if _, gErr := git.ValidateGitPathspec(tc.rel, "path"); gErr == nil {
 				t.Fatalf("ValidateGitPathspec(%q) should have been rejected", tc.rel)
 			}
 		})
@@ -154,17 +156,17 @@ func TestSEC002NTFSJunctionAndSymlinkEscape(t *testing.T) {
 	escapeLink := filepath.Join(sandbox, "escape_dir")
 	createDirLinkForTest(t, escapeLink, outside)
 
-	isLink, err := IsSymlinkOrReparsePoint(escapeLink)
+	isLink, err := safefs.IsSymlinkOrReparsePoint(escapeLink)
 	if err != nil || !isLink {
 		t.Fatalf("IsSymlinkOrReparsePoint(%q) = (%v, %v), want (true, nil)", escapeLink, isLink, err)
 	}
 
-	sandboxReal, _ := CanonicalizePath(sandbox)
+	sandboxReal, _ := git.CanonicalizePath(sandbox)
 	// 1. ResolveContainedPath & ResolveContainedPathStrict MUST reject escape.
-	if _, cErr := ResolveContainedPath(sandboxReal, "escape_dir/secret.txt", "path"); cErr == nil {
+	if _, cErr := git.ResolveContainedPath(sandboxReal, "escape_dir/secret.txt", "path"); cErr == nil {
 		t.Fatal("ResolveContainedPath allowed escape through junction/symlink")
 	}
-	if _, sErr := ResolveContainedPathStrict(sandboxReal, "escape_dir/secret.txt"); !errors.Is(sErr, errno.HardBlockedL3) {
+	if _, sErr := git.ResolveContainedPathStrict(sandboxReal, "escape_dir/secret.txt"); !errors.Is(sErr, errno.HardBlockedL3) {
 		t.Fatalf("ResolveContainedPathStrict err = %v, want HARD_BLOCKED_L3", sErr)
 	}
 
@@ -198,7 +200,7 @@ func TestSEC002NTFSJunctionAndSymlinkEscape(t *testing.T) {
 		"@@ -1 +1 @@\n" +
 		"-top-secret\n" +
 		"+pwned\n"
-	if _, pErr := ValidateAndNormalizePatch(sandboxReal, maliciousPatch); !errors.Is(pErr, errno.HardBlockedL3) {
+	if _, pErr := git.ValidateAndNormalizePatch(sandboxReal, maliciousPatch); !errors.Is(pErr, errno.HardBlockedL3) {
 		t.Fatalf("ValidateAndNormalizePatch through junction err = %v, want HARD_BLOCKED_L3", pErr)
 	}
 }
@@ -207,7 +209,7 @@ func TestSEC002NTFSJunctionAndSymlinkEscape(t *testing.T) {
 // Git refs, pathspecs, clone URLs, file:// single-decode, and hunk patches.
 func TestGitInjectionAndCloneURLSecurity(t *testing.T) {
 	sandbox := t.TempDir()
-	sandboxReal, _ := CanonicalizePath(sandbox)
+	sandboxReal, _ := git.CanonicalizePath(sandbox)
 
 	badRefs := []string{
 		"",
@@ -223,7 +225,7 @@ func TestGitInjectionAndCloneURLSecurity(t *testing.T) {
 		"bad\x00ref",
 	}
 	for _, ref := range badRefs {
-		if _, err := ValidateGitRefArg(ref, "branch"); err == nil {
+		if _, err := git.ValidateGitRefArg(ref, "branch"); err == nil {
 			t.Fatalf("ValidateGitRefArg(%q) unexpectedly accepted", ref)
 		}
 	}
@@ -238,7 +240,7 @@ func TestGitInjectionAndCloneURLSecurity(t *testing.T) {
 		"file\x00.go",
 	}
 	for _, ps := range badPathspecs {
-		if _, err := ValidateGitPathspec(ps, "path"); err == nil {
+		if _, err := git.ValidateGitPathspec(ps, "path"); err == nil {
 			t.Fatalf("ValidateGitPathspec(%q) unexpectedly accepted", ps)
 		}
 	}
@@ -286,11 +288,11 @@ func TestGitInjectionAndCloneURLSecurity(t *testing.T) {
 	if strings.Contains(cloneSummary, "SuperSecret") || strings.Contains(cloneSummary, "alice") || !strings.Contains(cloneSummary, "https://github.com/org/repo.git/") {
 		t.Fatalf("ClassifyCloneError leaked password with '@': %q", cloneSummary)
 	}
-	gitErr := buildClassifiedGitErr("remote: Invalid credentials for https://bob:p@ss@word@github.com/org/repo.git", []string{"push"}, 128)
+	gitErr := git.BuildClassifiedGitErr("remote: Invalid credentials for https://bob:p@ss@word@github.com/org/repo.git", []string{"push"}, 128)
 	if strings.Contains(gitErr.Message, "p@ss") || strings.Contains(gitErr.Message, "word") || strings.Contains(gitErr.Details["stderr"], "word") {
 		t.Fatalf("buildClassifiedGitErr leaked embedded credentials: msg=%q details=%+v", gitErr.Message, gitErr.Details)
 	}
-	if got := RedactURLCredentialsInText("keep https://github.com/org/@scope/pkg.git intact"); got != "keep https://github.com/org/@scope/pkg.git intact" {
+	if got := git.RedactURLCredentialsInText("keep https://github.com/org/@scope/pkg.git intact"); got != "keep https://github.com/org/@scope/pkg.git intact" {
 		t.Fatalf("RedactURLCredentialsInText corrupted '@' in URL path: %q", got)
 	}
 
@@ -329,7 +331,7 @@ func TestGitInjectionAndCloneURLSecurity(t *testing.T) {
 	}
 	for _, tc := range badPatches {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, pErr := ValidateAndNormalizePatch(sandboxReal, tc.patch); pErr == nil {
+			if _, pErr := git.ValidateAndNormalizePatch(sandboxReal, tc.patch); pErr == nil {
 				t.Fatalf("ValidateAndNormalizePatch(%s) unexpectedly succeeded", tc.name)
 			}
 		})

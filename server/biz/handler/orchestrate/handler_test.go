@@ -18,7 +18,10 @@ import (
 	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	orchrouter "github.com/LunaY77/ello/server/biz/router/orchestrate"
-	svc "github.com/LunaY77/ello/server/biz/service/orchestrate"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -49,7 +52,7 @@ type blockingExecutor struct {
 	release chan struct{}
 }
 
-func (e *blockingExecutor) Execute(ctx context.Context, _ svc.WorkflowExecutionRequest) (svc.WorkflowExecutionOutcome, error) {
+func (e *blockingExecutor) Execute(ctx context.Context, _ ports.WorkflowExecutionRequest) (ports.WorkflowExecutionOutcome, error) {
 	if e.started != nil {
 		select {
 		case e.started <- struct{}{}:
@@ -60,24 +63,24 @@ func (e *blockingExecutor) Execute(ctx context.Context, _ svc.WorkflowExecutionR
 		select {
 		case <-e.release:
 		case <-ctx.Done():
-			return svc.WorkflowExecutionOutcome{Status: "failed"}, ctx.Err()
+			return ports.WorkflowExecutionOutcome{Status: "failed"}, ctx.Err()
 		}
 	}
-	return svc.WorkflowExecutionOutcome{Status: "completed", Summary: "done"}, nil
+	return ports.WorkflowExecutionOutcome{Status: "completed", Summary: "done"}, nil
 }
 
 type e2eEnv struct {
 	engine   *route.Engine
 	db       *dal.DBPair
-	wfEngine *svc.WorkflowEngine
-	mailSvc  *svc.MailboxService
+	wfEngine *workflow.Engine
+	mailSvc  *mailbox.Service
 	exec     *blockingExecutor
 	lead     actorFixture
 	dev      actorFixture
 	reviewer actorFixture
 	projID   string
 	wtID     string
-	scopes   map[string]*svc.CallerScope
+	scopes   map[string]*ports.CallerScope
 }
 
 type actorFixture struct {
@@ -101,16 +104,16 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 	rev := seedActor(t, db, "reviewer", &projID, &wtID)
 
 	exec := &blockingExecutor{}
-	swarmSvc, err := svc.NewSwarmService(db)
+	swarmSvc, err := swarm.NewSwarmService(db)
 	if err != nil {
 		t.Fatalf("NewSwarmService: %v", err)
 	}
-	mailSvc, err := svc.NewMailboxService(db)
+	mailSvc, err := mailbox.NewMailboxService(db)
 	if err != nil {
 		t.Fatalf("NewMailboxService: %v", err)
 	}
 	t.Cleanup(mailSvc.Close)
-	wfEng, err := svc.NewWorkflowEngine(db, svc.WithWorkflowExecutor(exec), svc.WithWorkflowWorkspaceRoot(rootDir))
+	wfEng, err := workflow.NewWorkflowEngine(db, workflow.WithWorkflowExecutor(exec), workflow.WithWorkflowWorkspaceRoot(rootDir))
 	if err != nil {
 		t.Fatalf("NewWorkflowEngine: %v", err)
 	}
@@ -134,7 +137,7 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 		reviewer: rev,
 		projID:   projID,
 		wtID:     wtID,
-		scopes: map[string]*svc.CallerScope{
+		scopes: map[string]*ports.CallerScope{
 			"lead-run": {RunID: "run_lead", SessionID: lead.sessID, BotID: lead.botID},
 			"dev-run":  {RunID: "run_dev", SessionID: dev.sessID, BotID: dev.botID},
 			"rev-run":  {RunID: "run_rev", SessionID: rev.sessID, BotID: rev.botID},
@@ -250,7 +253,7 @@ func TestPublicWorkflowRoutesRBACStrictJSONNullClearAndOverlap(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("POST /v1/workflows = %d, want 201: %s", rec.Code, rec.Body.String())
 	}
-	var created svc.WorkflowView
+	var created workflow.View
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
 		t.Fatalf("unmarshal created: %v", err)
 	}
@@ -274,7 +277,7 @@ func TestPublicWorkflowRoutesRBACStrictJSONNullClearAndOverlap(t *testing.T) {
 	if patchRec.Code != http.StatusOK {
 		t.Fatalf("PATCH /v1/workflows/:wf_id = %d, want 200: %s", patchRec.Code, patchRec.Body.String())
 	}
-	var patched svc.WorkflowView
+	var patched workflow.View
 	if err := json.Unmarshal(patchRec.Body.Bytes(), &patched); err != nil {
 		t.Fatalf("unmarshal patched: %v", err)
 	}
@@ -454,7 +457,7 @@ func TestInternalRoutesCrossSwarmTokenScopeAndZeroLeak(t *testing.T) {
 	// (no DB records yet, and client omits X-Ello-Swarm-Id header).
 	swarmA := "swm_token_scoped_A"
 	scopedActor := seedActor(t, env.db, "scoped-a", &env.projID, &env.wtID)
-	env.scopes["scoped-a-run"] = &svc.CallerScope{
+	env.scopes["scoped-a-run"] = &ports.CallerScope{
 		RunID:     "run_scoped_a",
 		SessionID: scopedActor.sessID,
 		BotID:     scopedActor.botID,

@@ -10,13 +10,13 @@ import (
 
 	bridgehandler "github.com/LunaY77/ello/server/biz/handler/agentbridge"
 	"github.com/LunaY77/ello/server/biz/middleware"
-	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 )
 
 // RunTokenVerifier validates a single-run ELLO_RUN_TOKEN on the local-only
 // Internal Agent Bridge listener and returns the bound caller scope.
 type RunTokenVerifier interface {
-	VerifyRunToken(ctx context.Context, rawToken string) (*botsvc.InternalCallerScope, error)
+	VerifyRunToken(ctx context.Context, rawToken string) (*workitem.InternalCallerScope, error)
 }
 
 // MiddlewareConfig holds security middlewares mounted exclusively on the local

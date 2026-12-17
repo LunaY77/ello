@@ -16,6 +16,9 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/biz/service/session/visuals"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -38,13 +41,13 @@ func TestVisualsHTMLAndImageSecurityDefenses(t *testing.T) {
 
 	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
 		BotID: fx.botA, ProjectID: &fx.projID, WorktreeID: &fx.wtID,
-		HarnessID: harnessPtr(session.HarnessClaude),
+		HarnessID: harnessPtr(sse.HarnessClaude),
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
 
-	visSvc := session.NewVisualScratchService(fx.tmpDir)
+	visSvc := visuals.NewVisualScratchService(fx.tmpDir)
 	scratchDir, err := visSvc.ScratchDirFor(sess.ID)
 	if err != nil {
 		t.Fatalf("ScratchDirFor: %v", err)
@@ -62,7 +65,7 @@ func TestVisualsHTMLAndImageSecurityDefenses(t *testing.T) {
 		t.Fatalf("write html: %v", err)
 	}
 	// Oversized HTML (>512 KiB) must be rejected.
-	if err := os.WriteFile(filepath.Join(scratchDir, "huge.html"), bytes.Repeat([]byte("a"), session.VisualMaxHTMLBytes+10), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(scratchDir, "huge.html"), bytes.Repeat([]byte("a"), visuals.VisualMaxHTMLBytes+10), 0o644); err != nil {
 		t.Fatalf("write huge html: %v", err)
 	}
 	// Fake PNG (wrong magic bytes) must be rejected.
@@ -158,13 +161,13 @@ func TestUsageAggregationAndQuotaLimits(t *testing.T) {
 	fx := newTestFixture(t, nil, quotaFn)
 
 	sessA, err := fx.svc.CreateSession(ctx, session.CreateRequest{
-		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessClaude),
+		BotID: fx.botA, HarnessID: harnessPtr(sse.HarnessClaude),
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession A: %v", err)
 	}
 	sessB, err := fx.svc.CreateSession(ctx, session.CreateRequest{
-		BotID: fx.botB, HarnessID: harnessPtr(session.HarnessCodex),
+		BotID: fx.botB, HarnessID: harnessPtr(sse.HarnessCodex),
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession B: %v", err)
@@ -183,15 +186,15 @@ func TestUsageAggregationAndQuotaLimits(t *testing.T) {
 		for _, r := range []*model.Run{
 			{
 				ID: "run_u1", SessionID: sessA.ID, BotID: fx.botA,
-				HarnessID: string(session.HarnessClaude), Status: string(session.RunStatusCompleted),
-				TriggerKind: "user", Priority: session.PriorityInteractive,
+				HarnessID: string(sse.HarnessClaude), Status: string(scheduler.RunStatusCompleted),
+				TriggerKind: "user", Priority: scheduler.PriorityInteractive,
 				UsageJSON: &u1Str, CostUSDEst: cost1, CacheSavingsUSDEst: save1,
 				StartedAt: &day0, EndedAt: &day0, CreatedAt: day0,
 			},
 			{
 				ID: "run_u2", SessionID: sessB.ID, BotID: fx.botB,
-				HarnessID: string(session.HarnessCodex), Status: string(session.RunStatusCompleted),
-				TriggerKind: "user", Priority: session.PriorityInteractive,
+				HarnessID: string(sse.HarnessCodex), Status: string(scheduler.RunStatusCompleted),
+				TriggerKind: "user", Priority: scheduler.PriorityInteractive,
 				UsageJSON: &u2Str, CostUSDEst: cost2,
 				StartedAt: &day1, EndedAt: &day1, CreatedAt: day1,
 			},
@@ -238,19 +241,19 @@ func TestUsageReportOverflowSaturationAndNullFallback(t *testing.T) {
 	fx := newTestFixture(t, nil, nil)
 
 	sessNull, err := fx.svc.CreateSession(ctx, session.CreateRequest{
-		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessClaude), Title: "Usage Null Fallback",
+		BotID: fx.botA, HarnessID: harnessPtr(sse.HarnessClaude), Title: "Usage Null Fallback",
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession sessNull: %v", err)
 	}
 	sessHuge, err := fx.svc.CreateSession(ctx, session.CreateRequest{
-		BotID: fx.botB, HarnessID: harnessPtr(session.HarnessCodex), Title: "Usage Huge Int",
+		BotID: fx.botB, HarnessID: harnessPtr(sse.HarnessCodex), Title: "Usage Huge Int",
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession sessHuge: %v", err)
 	}
 	sessExp, err := fx.svc.CreateSession(ctx, session.CreateRequest{
-		BotID: fx.botB, HarnessID: harnessPtr(session.HarnessAgy), Title: "Usage 1e20",
+		BotID: fx.botB, HarnessID: harnessPtr(sse.HarnessAgy), Title: "Usage 1e20",
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession sessExp: %v", err)
@@ -265,20 +268,20 @@ func TestUsageReportOverflowSaturationAndNullFallback(t *testing.T) {
 		for _, r := range []*model.Run{
 			{
 				ID: "run_u_null", SessionID: sessNull.ID, BotID: fx.botA,
-				HarnessID: string(session.HarnessClaude), Status: string(session.RunStatusCompleted),
-				TriggerKind: "user", Priority: session.PriorityInteractive,
+				HarnessID: string(sse.HarnessClaude), Status: string(scheduler.RunStatusCompleted),
+				TriggerKind: "user", Priority: scheduler.PriorityInteractive,
 				UsageJSON: &uNull, StartedAt: &nowISO, EndedAt: &nowISO, CreatedAt: nowISO,
 			},
 			{
 				ID: "run_u_huge", SessionID: sessHuge.ID, BotID: fx.botB,
-				HarnessID: string(session.HarnessCodex), Status: string(session.RunStatusCompleted),
-				TriggerKind: "user", Priority: session.PriorityInteractive,
+				HarnessID: string(sse.HarnessCodex), Status: string(scheduler.RunStatusCompleted),
+				TriggerKind: "user", Priority: scheduler.PriorityInteractive,
 				UsageJSON: &uHuge, StartedAt: &nowISO, EndedAt: &nowISO, CreatedAt: nowISO,
 			},
 			{
 				ID: "run_u_exp", SessionID: sessExp.ID, BotID: fx.botB,
-				HarnessID: string(session.HarnessAgy), Status: string(session.RunStatusCompleted),
-				TriggerKind: "user", Priority: session.PriorityInteractive,
+				HarnessID: string(sse.HarnessAgy), Status: string(scheduler.RunStatusCompleted),
+				TriggerKind: "user", Priority: scheduler.PriorityInteractive,
 				UsageJSON: &uExp, StartedAt: &nowISO, EndedAt: &nowISO, CreatedAt: nowISO,
 			},
 		} {
@@ -301,7 +304,7 @@ func TestUsageReportOverflowSaturationAndNullFallback(t *testing.T) {
 	}
 
 	// 2. 9223372036854775808 saturates to math.MaxInt64 (never negative).
-	repHuge, err := fx.svc.GetUsage(ctx, session.UsageQuery{Window: session.UsageWindow7d, Harness: session.HarnessCodex})
+	repHuge, err := fx.svc.GetUsage(ctx, session.UsageQuery{Window: session.UsageWindow7d, Harness: sse.HarnessCodex})
 	if err != nil {
 		t.Fatalf("GetUsage huge int: %v", err)
 	}
@@ -310,7 +313,7 @@ func TestUsageReportOverflowSaturationAndNullFallback(t *testing.T) {
 	}
 
 	// 3. 1e20 saturates to math.MaxInt64 (never negative).
-	repExp, err := fx.svc.GetUsage(ctx, session.UsageQuery{Window: session.UsageWindow7d, Harness: session.HarnessAgy})
+	repExp, err := fx.svc.GetUsage(ctx, session.UsageQuery{Window: session.UsageWindow7d, Harness: sse.HarnessAgy})
 	if err != nil {
 		t.Fatalf("GetUsage 1e20: %v", err)
 	}
@@ -321,32 +324,32 @@ func TestUsageReportOverflowSaturationAndNullFallback(t *testing.T) {
 
 func TestBuildCLIResumeCommandCrossPlatform(t *testing.T) {
 	safeID := "sess_123"
-	gotSafe := session.BuildCLIResumeCommandForOS("darwin", string(session.HarnessClaude), &safeID, false)
+	gotSafe := session.BuildCLIResumeCommandForOS("darwin", string(sse.HarnessClaude), &safeID, false)
 	if gotSafe == nil || *gotSafe != "claude --resume=sess_123" {
 		t.Fatalf("unexpected safe POSIX resume command: %v", gotSafe)
 	}
-	gotSafeWin := session.BuildCLIResumeCommandForOS("windows", string(session.HarnessClaude), &safeID, false)
+	gotSafeWin := session.BuildCLIResumeCommandForOS("windows", string(sse.HarnessClaude), &safeID, false)
 	if gotSafeWin == nil || *gotSafeWin != "claude --resume=sess_123" {
 		t.Fatalf("unexpected safe Windows resume command: %v", gotSafeWin)
 	}
 	spacedID := "sess 123"
-	gotPOSIX := session.BuildCLIResumeCommandForOS("darwin", string(session.HarnessClaude), &spacedID, false)
+	gotPOSIX := session.BuildCLIResumeCommandForOS("darwin", string(sse.HarnessClaude), &spacedID, false)
 	if gotPOSIX == nil || *gotPOSIX != "claude --resume='sess 123'" {
 		t.Fatalf("unexpected quoted POSIX resume command: %v", gotPOSIX)
 	}
-	gotWinCodex := session.BuildCLIResumeCommandForOS("windows", string(session.HarnessCodex), &spacedID, false)
+	gotWinCodex := session.BuildCLIResumeCommandForOS("windows", string(sse.HarnessCodex), &spacedID, false)
 	if gotWinCodex == nil || *gotWinCodex != `codex resume -- "sess 123"` {
 		t.Fatalf("unexpected Windows Codex resume command: %v", gotWinCodex)
 	}
-	gotWinClaude := session.BuildCLIResumeCommandForOS("windows", string(session.HarnessClaude), &spacedID, false)
+	gotWinClaude := session.BuildCLIResumeCommandForOS("windows", string(sse.HarnessClaude), &spacedID, false)
 	if gotWinClaude == nil || *gotWinClaude != `claude --resume="sess 123"` {
 		t.Fatalf("unexpected Windows Claude resume command: %v", gotWinClaude)
 	}
-	gotNative := session.BuildCLIResumeCommandForOS("windows", string(session.HarnessNative), &safeID, false)
+	gotNative := session.BuildCLIResumeCommandForOS("windows", string(sse.HarnessNative), &safeID, false)
 	if gotNative != nil {
 		t.Fatalf("expected nil for native harness, got %v", *gotNative)
 	}
-	gotStale := session.BuildCLIResumeCommandForOS("darwin", string(session.HarnessClaude), &safeID, true)
+	gotStale := session.BuildCLIResumeCommandForOS("darwin", string(sse.HarnessClaude), &safeID, true)
 	if gotStale != nil {
 		t.Fatalf("expected nil for stale harness ref, got %v", *gotStale)
 	}
@@ -378,7 +381,7 @@ func TestBuildCLIResumeCommandCrossPlatform(t *testing.T) {
 	for _, tc := range dangerousWindowsRefs {
 		t.Run("windows_reject_"+tc.name, func(t *testing.T) {
 			ref := tc.ref
-			for _, h := range []session.HarnessID{session.HarnessClaude, session.HarnessCodex, session.HarnessAgy} {
+			for _, h := range []sse.HarnessID{sse.HarnessClaude, sse.HarnessCodex, sse.HarnessAgy} {
 				if got := session.BuildCLIResumeCommandForOS("windows", string(h), &ref, false); got != nil {
 					t.Fatalf("expected nil for Windows harness %s ref %q, got %q", h, ref, *got)
 				}
@@ -393,12 +396,12 @@ func TestVisualsHTMLTokenizerEdgeCases(t *testing.T) {
 
 	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
 		BotID: fx.botA, ProjectID: &fx.projID, WorktreeID: &fx.wtID,
-		HarnessID: harnessPtr(session.HarnessClaude),
+		HarnessID: harnessPtr(sse.HarnessClaude),
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
-	visSvc := session.NewVisualScratchService(fx.tmpDir)
+	visSvc := visuals.NewVisualScratchService(fx.tmpDir)
 	scratchDir, err := visSvc.ScratchDirFor(sess.ID)
 	if err != nil {
 		t.Fatalf("ScratchDirFor: %v", err)

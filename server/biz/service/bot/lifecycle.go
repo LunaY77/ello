@@ -441,7 +441,7 @@ func (s *Service) ResetHomeSession(ctx context.Context, botID string, in HomeSes
 		botRow      *model.Bot
 		archivedID  string
 		createdHome *model.Session
-		ignoredRes  []*InboxResolutionResult
+		ignoredRes  []*inbox.ResolutionResult
 	)
 	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		bRow, oldHome, clearedInbox, events, txErr := rotateHomeSessionInTx(ctx, tx, botID, newSessionID, in, now)
@@ -487,7 +487,7 @@ func rotateHomeSessionInTx(
 	botID, newSessionID string,
 	in HomeSessionResetInput,
 	now string,
-) (*model.Bot, *model.Session, []*InboxResolutionResult, []dal.OutboxEvent, error) {
+) (*model.Bot, *model.Session, []*inbox.ResolutionResult, []dal.OutboxEvent, error) {
 	bRow, err := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(botID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -568,7 +568,7 @@ func checkAndClearHomeBusyInTx(
 	botID, sessionID string,
 	forceStop bool,
 	now string,
-) ([]dal.OutboxEvent, []*InboxResolutionResult, error) {
+) ([]dal.OutboxEvent, []*inbox.ResolutionResult, error) {
 	activeRuns, err := tx.Run.WithContext(ctx).
 		Where(tx.Run.SessionID.Eq(sessionID), tx.Run.Status.In("running", "waiting_for_user", "queued")).
 		Find()
@@ -576,7 +576,7 @@ func checkAndClearHomeBusyInTx(
 		return nil, nil, err
 	}
 	pendingItems, err := tx.InboxItem.WithContext(ctx).
-		Where(tx.InboxItem.SessionID.Eq(sessionID), tx.InboxItem.State.Eq(string(InboxStatePending))).
+		Where(tx.InboxItem.SessionID.Eq(sessionID), tx.InboxItem.State.Eq(string(inbox.StatePending))).
 		Find()
 	if err != nil {
 		return nil, nil, err
@@ -607,10 +607,10 @@ func checkAndClearHomeBusyInTx(
 		}
 	}
 
-	var results []*InboxResolutionResult
+	var results []*inbox.ResolutionResult
 	if len(pendingItems) > 0 {
 		resBytes, err := inbox.MarshalCanonicalJSON(inbox.SystemDismissedResolution{
-			Outcome: InboxOutcomeDismissed,
+			Outcome: inbox.OutcomeDismissed,
 			Reason:  "home_session_reset",
 		})
 		if err != nil {
@@ -619,13 +619,13 @@ func checkAndClearHomeBusyInTx(
 		resStr := string(resBytes)
 		resRaw := json.RawMessage(resBytes)
 		via := "system"
-		results = make([]*InboxResolutionResult, 0, len(pendingItems))
+		results = make([]*inbox.ResolutionResult, 0, len(pendingItems))
 		for _, row := range pendingItems {
 			nextRev := row.Revision + 1
 			if _, err := tx.InboxItem.WithContext(ctx).
-				Where(tx.InboxItem.ID.Eq(row.ID), tx.InboxItem.State.Eq(string(InboxStatePending))).
+				Where(tx.InboxItem.ID.Eq(row.ID), tx.InboxItem.State.Eq(string(inbox.StatePending))).
 				UpdateSimple(
-					tx.InboxItem.State.Value(string(InboxStateIgnored)),
+					tx.InboxItem.State.Value(string(inbox.StateIgnored)),
 					tx.InboxItem.ResolutionJSON.Value(resStr),
 					tx.InboxItem.DecidedVia.Value(via),
 					tx.InboxItem.ResolvedAt.Value(now),
@@ -633,7 +633,7 @@ func checkAndClearHomeBusyInTx(
 				); err != nil {
 				return nil, nil, err
 			}
-			row.State = string(InboxStateIgnored)
+			row.State = string(inbox.StateIgnored)
 			row.ResolutionJSON = &resStr
 			row.DecidedVia = &via
 			row.ResolvedAt = &now
@@ -644,11 +644,11 @@ func checkAndClearHomeBusyInTx(
 				EntityID: row.ID,
 				Scope:    map[string]string{"bot_id": row.BotID, "session_id": sessionID},
 				Revision: &nextRev,
-				Patch:    inbox.StatePatch{State: InboxStateIgnored, Outcome: InboxOutcomeDismissed, Reason: "home_session_reset"},
+				Patch:    inbox.StatePatch{State: inbox.StateIgnored, Outcome: inbox.OutcomeDismissed, Reason: "home_session_reset"},
 			})
-			results = append(results, &InboxResolutionResult{
+			results = append(results, &inbox.ResolutionResult{
 				Item:       inbox.RowToView(row),
-				Outcome:    InboxOutcomeDismissed,
+				Outcome:    inbox.OutcomeDismissed,
 				Resolution: resRaw,
 			})
 		}

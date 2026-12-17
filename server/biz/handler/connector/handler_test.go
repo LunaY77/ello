@@ -23,7 +23,9 @@ import (
 	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	connrouter "github.com/LunaY77/ello/server/biz/router/connector"
-	svc "github.com/LunaY77/ello/server/biz/service/connector"
+	"github.com/LunaY77/ello/server/biz/service/connector/core"
+	"github.com/LunaY77/ello/server/biz/service/connector/feishu"
+	"github.com/LunaY77/ello/server/biz/service/connector/github"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
@@ -55,17 +57,17 @@ func (testVerifier) VerifyStreamTicket(_ context.Context, _, _ string) (*middlew
 
 type testCmdRunner struct{}
 
-func (testCmdRunner) Run(_ context.Context, argv []string, _ []string, _ time.Duration) (svc.CommandResult, error) {
+func (testCmdRunner) Run(_ context.Context, argv []string, _ []string, _ time.Duration) (github.CommandResult, error) {
 	if len(argv) >= 3 && argv[1] == "auth" && argv[2] == "status" {
-		return svc.CommandResult{
+		return github.CommandResult{
 			ExitCode: 0,
 			Stdout:   "github.com\n  ✓ Logged in to github.com account LunaY77 (keyring)\n  - Active account: true\n  - Token scopes: 'repo', 'read:org'\n",
 		}, nil
 	}
 	if len(argv) >= 3 && argv[1] == "auth" && argv[2] == "token" {
-		return svc.CommandResult{ExitCode: 0, Stdout: "gho_handler_token_999\n"}, nil
+		return github.CommandResult{ExitCode: 0, Stdout: "gho_handler_token_999\n"}, nil
 	}
-	return svc.CommandResult{ExitCode: 1}, nil
+	return github.CommandResult{ExitCode: 1}, nil
 }
 
 type rtFunc func(req *http.Request) (*http.Response, error)
@@ -82,7 +84,7 @@ func httpJSON(status int, body string, headers ...[2]string) *http.Response {
 
 type fakeSocketRunner struct{}
 
-func (fakeSocketRunner) Run(ctx context.Context, params svc.FeishuSocketParams) error {
+func (fakeSocketRunner) Run(ctx context.Context, params feishu.SocketParams) error {
 	if params.OnReady != nil {
 		params.OnReady()
 	}
@@ -93,19 +95,19 @@ func (fakeSocketRunner) Run(ctx context.Context, params svc.FeishuSocketParams) 
 type fakeFeishuAPI struct{}
 
 func (fakeFeishuAPI) IsConfigured() bool { return true }
-func (fakeFeishuAPI) Probe(_ context.Context) svc.AdapterProbeResult {
+func (fakeFeishuAPI) Probe(_ context.Context) core.AdapterProbeResult {
 	d := "ok"
-	return svc.AdapterProbeResult{OK: true, Kind: svc.KindFeishu, Detail: &d, Capabilities: []string{"dm"}}
+	return core.AdapterProbeResult{OK: true, Kind: feishu.KindFeishu, Detail: &d, Capabilities: []string{"dm"}}
 }
 
-func (fakeFeishuAPI) SendMessage(_ context.Context, _ string, _ svc.OutboundPayload) (svc.DeliveryReceipt, error) {
+func (fakeFeishuAPI) SendMessage(_ context.Context, _ string, _ core.OutboundPayload) (core.DeliveryReceipt, error) {
 	id := "om_1"
-	return svc.DeliveryReceipt{ExternalMessageID: &id}, nil
+	return core.DeliveryReceipt{ExternalMessageID: &id}, nil
 }
 func (fakeFeishuAPI) AddReaction(_ context.Context, _, _ string) error { return nil }
 func (fakeFeishuAPI) Close() error                                     { return nil }
 
-func setupTestEngine(t *testing.T) (*route.Engine, *dal.DBPair, *svc.Manager, *[]*model.ChangeEvent, *sync.Mutex) {
+func setupTestEngine(t *testing.T) (*route.Engine, *dal.DBPair, *core.Manager, *[]*model.ChangeEvent, *sync.Mutex) {
 	t.Helper()
 	db, err := dal.Open(context.Background(), dal.Options{Path: ":memory:"})
 	if err != nil {
@@ -141,18 +143,18 @@ func setupTestEngine(t *testing.T) (*route.Engine, *dal.DBPair, *svc.Manager, *[
 		}),
 	}
 
-	authSvc := svc.NewGhAuthService(testCmdRunner{}, httpClient, db.Now)
-	ghClient := svc.NewGitHubHTTPClient(httpClient, svc.NewGitHubRateLimitTracker(50, db.Now), nil)
-	ghSvc := svc.NewGitHubService(db, authSvc, ghClient, nil)
+	authSvc := github.NewGhAuthService(testCmdRunner{}, httpClient, db.Now)
+	ghClient := github.NewGitHubHTTPClient(httpClient, github.NewGitHubRateLimitTracker(50, db.Now), nil)
+	ghSvc := github.NewGitHubService(db, authSvc, ghClient, nil)
 
-	reg := svc.NewAdapterRegistry()
-	_ = svc.RegisterFeishuAdapter(reg, &svc.FeishuAdapterFactory{
-		APIFactory: func(_, _, _ string) svc.FeishuAPI { return fakeFeishuAPI{} },
+	reg := core.NewAdapterRegistry()
+	_ = feishu.RegisterFeishuAdapter(reg, &feishu.AdapterFactory{
+		APIFactory: func(_, _, _ string) feishu.API { return fakeFeishuAPI{} },
 		Runner:     fakeSocketRunner{},
 	}, false)
-	_ = svc.RegisterGitHubAdapter(reg, &svc.GitHubAdapterFactory{GitHubService: ghSvc}, false)
+	_ = github.RegisterGitHubAdapter(reg, &github.AdapterFactory{GitHubService: ghSvc}, false)
 
-	mgr, err := svc.NewManager(db, reg, svc.WithMasterKey([]byte("handler-e2e-key")))
+	mgr, err := core.NewManager(db, reg, core.WithMasterKey([]byte("handler-e2e-key")))
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
@@ -178,9 +180,9 @@ func setupTestEngine(t *testing.T) (*route.Engine, *dal.DBPair, *svc.Manager, *[
 	// Mount internal routes with a test middleware that resolves scope from test headers.
 	connrouter.RegisterInternal(engine, h, func(ctx context.Context, c *app.RequestContext) {
 		if c.Request.Header.Peek("X-Test-Empty-Bot") != nil {
-			handler.SetCallerScope(c, &svc.CallerScope{RunID: "run_empty", BotID: "   "})
+			handler.SetCallerScope(c, &core.CallerScope{RunID: "run_empty", BotID: "   "})
 		} else if raw := strings.TrimSpace(string(c.Request.Header.Peek("X-Test-Bot"))); raw != "" {
-			handler.SetCallerScope(c, &svc.CallerScope{
+			handler.SetCallerScope(c, &core.CallerScope{
 				RunID:     "run_test_1",
 				SessionID: strings.TrimSpace(string(c.Request.Header.Peek("X-Test-Session"))),
 				BotID:     raw,
@@ -270,7 +272,7 @@ func TestAll18PublicRoutesRBACStrictBindingAndWebhook(t *testing.T) {
 	if strings.Contains(wCreate.Body.String(), feishuSecret) {
 		t.Fatalf("POST response leaked plaintext secret")
 	}
-	var created svc.View
+	var created core.View
 	_ = json.Unmarshal(wCreate.Body.Bytes(), &created)
 
 	// 4. GET single + List + Start + Probe + Reconnect + Stop.
@@ -290,7 +292,7 @@ func TestAll18PublicRoutesRBACStrictBindingAndWebhook(t *testing.T) {
 	if wStop.Code != 200 {
 		t.Fatalf("POST stop = %d (%s)", wStop.Code, wStop.Body.String())
 	}
-	var stopped svc.View
+	var stopped core.View
 	_ = json.Unmarshal(wStop.Body.Bytes(), &stopped)
 
 	// 5. PATCH SQL NULL clearing + cid body-smuggling rejection.
@@ -302,7 +304,7 @@ func TestAll18PublicRoutesRBACStrictBindingAndWebhook(t *testing.T) {
 	if wPatch.Code != 200 {
 		t.Fatalf("PATCH clear NULL = %d (%s)", wPatch.Code, wPatch.Body.String())
 	}
-	var patched svc.View
+	var patched core.View
 	_ = json.Unmarshal(wPatch.Body.Bytes(), &patched)
 	if patched.Endpoint != nil || patched.AppID != nil || patched.TransportMode != nil || patched.DefaultBotID != nil {
 		t.Fatalf("PATCH did not clear nullable fields to NULL: %+v", patched)
@@ -345,7 +347,7 @@ func TestAll18PublicRoutesRBACStrictBindingAndWebhook(t *testing.T) {
 	if wGH.Code != 201 {
 		t.Fatalf("POST github connector = %d (%s)", wGH.Code, wGH.Body.String())
 	}
-	var ghConn svc.View
+	var ghConn core.View
 	_ = json.Unmarshal(wGH.Body.Bytes(), &ghConn)
 
 	if w := doReq(engine, "GET", "/v1/connectors/"+ghConn.ID+"/github/status", "", authHdr("admin-token")); w.Code != 200 {
@@ -363,7 +365,7 @@ func TestAll18PublicRoutesRBACStrictBindingAndWebhook(t *testing.T) {
 		t.Fatalf("invalid webhook HMAC = %d, want 401", w.Code)
 	}
 	// Valid HMAC succeeds without Bearer token, replay is deduplicated.
-	sig := svc.ComputeGitHubSignature256(whSecret, []byte(whBody))
+	sig := github.ComputeGitHubSignature256(whSecret, []byte(whBody))
 	wWH1 := doReq(engine, "POST", "/v1/connectors/"+ghConn.ID+"/webhooks/github", whBody,
 		jsonHdr(),
 		ut.Header{Key: "X-GitHub-Event", Value: "pull_request"},
@@ -459,7 +461,7 @@ func TestAll4InternalGitHubRoutesScopeAndOwnership(t *testing.T) {
 	if wWatch.Code != 201 {
 		t.Fatalf("POST watch-pr = %d (%s)", wWatch.Code, wWatch.Body.String())
 	}
-	var watchView svc.WatchPRView
+	var watchView github.WatchPRView
 	_ = json.Unmarshal(wWatch.Body.Bytes(), &watchView)
 	if watchView.OwnerSessionID == nil || *watchView.OwnerSessionID != sessA {
 		t.Fatalf("expected owner_session_id %q, got %v", sessA, watchView.OwnerSessionID)

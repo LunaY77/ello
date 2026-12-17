@@ -72,7 +72,7 @@ var openAPIEnumDefs = map[string]openAPIEnumDef{
 	"ResumeMode":                {Type: "string", Values: []any{"inline", "durable_resume", "none"}},
 	"RunStatus":                 {Type: "string", Values: []any{"queued", "running", "waiting_for_user", "waiting_for_peer", "completed", "failed", "cancelled", "interrupted"}},
 	"ScoreDataType":             {Type: "string", Values: []any{"NUMERIC", "BOOLEAN", "CATEGORICAL"}},
-	"SearchEngine":              {Type: "string", Values: []any{"rg", "python"}},
+	"SearchEngine":              {Type: "string", Values: []any{"rg", "go"}},
 	"SearchMode":                {Type: "string", Values: []any{"names", "contents"}},
 	"SecretSource":              {Type: "string", Values: []any{"keyring", "env", "none"}},
 	"SessionKind":               {Type: "string", Values: []any{"home", "project", "btw", "delegation", "workflow"}},

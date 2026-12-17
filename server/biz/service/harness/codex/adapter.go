@@ -15,7 +15,8 @@ import (
 	"github.com/bytedance/gopkg/util/gopool"
 
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
@@ -115,8 +116,8 @@ func NewAdapter(opts Options) *Adapter {
 }
 
 // ID returns session.HarnessCodex.
-func (a *Adapter) ID() session.HarnessID {
-	return session.HarnessCodex
+func (a *Adapter) ID() sse.HarnessID {
+	return sse.HarnessCodex
 }
 
 // Capabilities declares Codex app-server's runtime capabilities.
@@ -163,7 +164,7 @@ func (a *Adapter) probeWithRefresh(ctx context.Context, forceRPC bool) (core.Pro
 	}
 	models := a.discoverModels(ctx, outcome.Installed && outcome.Healthy, forceRPC)
 	return core.ProbeCLIHarness(ctx, core.CLIProbeSpec{
-		HarnessID:       session.HarnessCodex,
+		HarnessID:       sse.HarnessCodex,
 		DisplayName:     "Codex CLI",
 		Binary:          a.binary,
 		MinVersion:      MinCodexVersion,
@@ -181,7 +182,7 @@ func (a *Adapter) probeWithRefresh(ctx context.Context, forceRPC bool) (core.Pro
 // `initialized` -> `thread/start|thread/resume` -> `turn/start`), and returns
 // a live RunHandle streaming notifications into req.EventSink.
 func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandle, error) {
-	req.HarnessID = session.HarnessCodex
+	req.HarnessID = sse.HarnessCodex
 	redactor := core.DefaultRedactor(req.Redactor)
 	if req.Redactor == nil {
 		redactor = a.redactor
@@ -246,7 +247,7 @@ type codexHandle struct {
 	terminalErr    error
 	turnCompleted  bool
 	cancelled      bool
-	outcome        session.RunOutcome
+	outcome        scheduler.RunOutcome
 	waitErr        error
 	turnOnce       sync.Once
 	turnDone       chan struct{}
@@ -331,7 +332,7 @@ func (h *codexHandle) startOrResumeThread(ctx context.Context) (string, error) {
 			"thread_id", ref,
 			"error", err,
 		)
-		core.EmitEvent(h.req, session.EventSystemNotice, core.SystemNoticeEventPayload{
+		core.EmitEvent(h.req, sse.EventSystemNotice, core.SystemNoticeEventPayload{
 			Code:    "HARNESS_SESSION_RECREATED",
 			Message: "Previous Codex thread expired or was not found; started a fresh thread.",
 		})
@@ -354,7 +355,7 @@ func (h *codexHandle) startOrResumeThread(ctx context.Context) (string, error) {
 }
 
 // Steer sends a live turn/steer JSON-RPC call to the active Codex turn.
-func (h *codexHandle) Steer(ctx context.Context, item session.RunInputItem) (bool, error) {
+func (h *codexHandle) Steer(ctx context.Context, item scheduler.RunInputItem) (bool, error) {
 	text := strings.TrimSpace(item.Text)
 	if text == "" {
 		return false, nil
@@ -407,7 +408,7 @@ func (h *codexHandle) ForceKill(_ context.Context) error {
 }
 
 // Wait blocks until the Codex turn finishes or ctx is cancelled.
-func (h *codexHandle) Wait(ctx context.Context) (session.RunOutcome, error) {
+func (h *codexHandle) Wait(ctx context.Context) (scheduler.RunOutcome, error) {
 	select {
 	case <-h.done:
 		return h.outcome, h.waitErr
@@ -440,14 +441,14 @@ func (h *codexHandle) waitLoop(ctx context.Context) {
 	h.outcome, h.waitErr = h.buildOutcome(ctx, exitCode, waitErr)
 }
 
-func (h *codexHandle) buildOutcome(ctx context.Context, exitCode int, waitErr error) (session.RunOutcome, error) {
+func (h *codexHandle) buildOutcome(ctx context.Context, exitCode int, waitErr error) (scheduler.RunOutcome, error) {
 	h.mu.Lock()
 	cancelled := h.cancelled
 	termErr := h.terminalErr
 	turnCompleted := h.turnCompleted
 	text := strings.Join(h.textChunks, "")
 	tid := h.threadID
-	usage := &session.RunUsage{
+	usage := &scheduler.RunUsage{
 		InputTokens:     h.inputTokens,
 		OutputTokens:    h.outputTokens,
 		CacheReadTokens: h.cacheRead,
@@ -456,8 +457,8 @@ func (h *codexHandle) buildOutcome(ctx context.Context, exitCode int, waitErr er
 	ctxWin := h.contextWindow
 	h.mu.Unlock()
 
-	outcome := session.RunOutcome{
-		Status:        session.RunStatusCompleted,
+	outcome := scheduler.RunOutcome{
+		Status:        scheduler.RunStatusCompleted,
 		AssistantText: text,
 		HarnessRef:    core.StrPtr(tid),
 		Usage:         usage,
@@ -465,11 +466,11 @@ func (h *codexHandle) buildOutcome(ctx context.Context, exitCode int, waitErr er
 		ContextWindow: ctxWin,
 	}
 	if cancelled || ctx.Err() != nil {
-		outcome.Status = session.RunStatusCancelled
+		outcome.Status = scheduler.RunStatusCancelled
 		return outcome, nil
 	}
 	if termErr != nil {
-		outcome.Status = session.RunStatusFailed
+		outcome.Status = scheduler.RunStatusFailed
 		code := core.ExtractErrKey(termErr)
 		msg := h.redactor.RedactText(termErr.Error())
 		outcome.ErrorCode = &code
@@ -483,7 +484,7 @@ func (h *codexHandle) buildOutcome(ctx context.Context, exitCode int, waitErr er
 			msg = h.redactor.RedactText(waitErr.Error())
 		}
 		code := errno.HarnessProcessError.Key
-		outcome.Status = session.RunStatusFailed
+		outcome.Status = scheduler.RunStatusFailed
 		outcome.ErrorCode = &code
 		outcome.ErrorMessage = &msg
 		return outcome, nil

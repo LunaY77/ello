@@ -16,13 +16,18 @@ import (
 	"time"
 
 	"github.com/LunaY77/ello/server/biz/service/harness"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	hagy "github.com/LunaY77/ello/server/biz/service/harness/agy"
+	"github.com/LunaY77/ello/server/biz/service/harness/claude"
+	"github.com/LunaY77/ello/server/biz/service/harness/codex"
+	"github.com/LunaY77/ello/server/biz/service/harness/core"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/proc"
 )
 
 const agyProbeHelperEnvKey = "ELLO_AGY_PROBE_TEST_HELPER_MODE"
 
-func agyProbeHelperCmdFactory(mode string, extraEnv ...string) harness.CommandFactory {
+func agyProbeHelperCmdFactory(mode string, extraEnv ...string) core.CommandFactory {
 	return func(ctx context.Context, _ string, args ...string) *exec.Cmd {
 		cmdArgs := append([]string{"-test.run=^TestAgyProbeHelperProcess$", "--"}, args...)
 		cmd := exec.CommandContext(ctx, os.Args[0], cmdArgs...)
@@ -75,7 +80,7 @@ func runAgyProbeMock(variant string) {
 		case "initialize":
 			params, _ := req["params"].(map[string]any)
 			ci, _ := params["clientInfo"].(map[string]any)
-			if ci["name"] != harness.AgyClientName || ci["title"] != harness.AgyClientTitle {
+			if ci["name"] != hagy.ClientName || ci["title"] != hagy.ClientTitle {
 				fmt.Fprintf(os.Stderr, "unexpected clientInfo: %+v\n", ci)
 				os.Exit(22)
 			}
@@ -151,7 +156,7 @@ func verifyIsolatedProbeEnvironment() error {
 	if len(args) == 0 || args[0] != "acp" {
 		return fmt.Errorf("expected first arg 'acp', got %v", args)
 	}
-	if err := harness.AssertNotToollessProxyArgv(args); err != nil {
+	if err := hagy.AssertNotToollessProxyArgv(args); err != nil {
 		return err
 	}
 	if os.Getenv("AGY_CLI_DISABLE_AUTO_UPDATE") != "true" {
@@ -298,7 +303,7 @@ func extractHelperArgs() []string {
 }
 
 func TestFoldAgyACPDiscovery(t *testing.T) {
-	available := []harness.ACPAvailableModel{
+	available := []hagy.ACPAvailableModel{
 		{ModelID: "gemini-4-neon-high", Name: "Gemini 4 Neon (High)"},
 		{ModelID: "gemini-4-neon-xhigh", Name: "Gemini 4 Neon (XHigh)"},
 		{ModelID: "gemini-4-neon-low", Name: "Gemini 4 Neon (Low)"},
@@ -311,14 +316,14 @@ func TestFoldAgyACPDiscovery(t *testing.T) {
 		{ModelID: "claude-opus-5-5-medium", Name: "Claude Opus 5.5 (Medium)"},
 		{ModelID: "gemini-unlisted-max", Name: "Gemini Unlisted (Max)"},
 	}
-	cfgOpts := []harness.ACPConfigOption{
+	cfgOpts := []hagy.ACPConfigOption{
 		{
 			ID:       "model",
 			Category: "model",
-			Options: []harness.ACPConfigOptionChoice{
+			Options: []hagy.ACPConfigOptionChoice{
 				{
 					Group: "Gemini",
-					Options: []harness.ACPConfigOptionChoice{
+					Options: []hagy.ACPConfigOptionChoice{
 						{Value: "gemini-4-neon", Name: "Gemini 4 Neon"},
 						{Value: "gemini-4-flash", Name: "Gemini 4 Flash"},
 						{Value: "gemini-pro-orchestrator-neon", Name: "Orchestrator (Neon)"},
@@ -329,7 +334,7 @@ func TestFoldAgyACPDiscovery(t *testing.T) {
 		},
 	}
 
-	folded := harness.FoldAgyACPDiscovery(available, cfgOpts)
+	folded := hagy.FoldACPDiscovery(available, cfgOpts)
 	if len(folded) != 5 {
 		t.Fatalf("expected 5 folded families, got %d: %+v", len(folded), folded)
 	}
@@ -394,7 +399,7 @@ func TestAgyIsolatedACPProbeComplianceAndCleanup(t *testing.T) {
 
 	metaPath := filepath.Join(t.TempDir(), "probe_meta.txt")
 	closeMarker := filepath.Join(t.TempDir(), "session_closed.txt")
-	adapter := harness.NewAgyAdapter(harness.AgyOptions{
+	adapter := hagy.NewAdapter(hagy.Options{
 		Binary:  "agy",
 		HomeDir: fakeHome,
 		VersionProber: func(_ context.Context, _ string) (bool, string) {
@@ -475,7 +480,7 @@ func TestAgyIsolatedACPProbeCacheAndForceRefresh(t *testing.T) {
 		return baseFactory(c, name, args...)
 	}
 
-	adapter := harness.NewAgyAdapter(harness.AgyOptions{
+	adapter := hagy.NewAdapter(hagy.Options{
 		Binary:     "agy",
 		HomeDir:    t.TempDir(),
 		Clock:      clockFn,
@@ -525,7 +530,7 @@ func TestAgyIsolatedACPProbeAuthRequiredToSAndFallback(t *testing.T) {
 	defer cancel()
 
 	// 1. Unauthenticated (-32000) -> Authenticated=false, Healthy=false, fallback models unavailable.
-	authAdapter := harness.NewAgyAdapter(harness.AgyOptions{
+	authAdapter := hagy.NewAdapter(hagy.Options{
 		Binary:        "agy",
 		HomeDir:       t.TempDir(),
 		VersionProber: func(_ context.Context, _ string) (bool, string) { return true, "1.5.31" },
@@ -539,14 +544,14 @@ func TestAgyIsolatedACPProbeAuthRequiredToSAndFallback(t *testing.T) {
 	if authRes.Authenticated == nil || *authRes.Authenticated || authRes.Healthy {
 		t.Fatalf("expected Authenticated=false & Healthy=false, got %+v", authRes)
 	}
-	if len(authRes.Models) != len(harness.DefaultAgyModels) || authRes.Models[0].Available {
+	if len(authRes.Models) != len(hagy.DefaultAgyModels) || authRes.Models[0].Available {
 		t.Fatalf("expected unavailable DefaultAgyModels fallback, got %+v", authRes.Models)
 	}
 
 	// 2. ToS violation during probe trips Breaker immediately and blocks next probe spawn.
 	var tosSpawns atomic.Int32
 	baseToS := agyProbeHelperCmdFactory("probe-tos")
-	tosAdapter := harness.NewAgyAdapter(harness.AgyOptions{
+	tosAdapter := hagy.NewAdapter(hagy.Options{
 		Binary:        "agy",
 		HomeDir:       t.TempDir(),
 		VersionProber: func(_ context.Context, _ string) (bool, string) { return true, "1.5.31" },
@@ -569,7 +574,7 @@ func TestAgyIsolatedACPProbeAuthRequiredToSAndFallback(t *testing.T) {
 	}
 
 	// 3. Empty discovery falls back to DefaultAgyModels.
-	emptyAdapter := harness.NewAgyAdapter(harness.AgyOptions{
+	emptyAdapter := hagy.NewAdapter(hagy.Options{
 		Binary:        "agy",
 		HomeDir:       t.TempDir(),
 		VersionProber: func(_ context.Context, _ string) (bool, string) { return true, "1.5.31" },
@@ -580,7 +585,7 @@ func TestAgyIsolatedACPProbeAuthRequiredToSAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("empty Probe error = %v", err)
 	}
-	if !emptyRes.Healthy || len(emptyRes.Models) != len(harness.DefaultAgyModels) {
+	if !emptyRes.Healthy || len(emptyRes.Models) != len(hagy.DefaultAgyModels) {
 		t.Fatalf("expected DefaultAgyModels fallback on empty discovery, got %+v", emptyRes)
 	}
 }
@@ -590,26 +595,26 @@ func TestAgyHandleAppliesModelAndEffortConfigOptions(t *testing.T) {
 	defer cancel()
 
 	// 1. configOptions present -> calls session/set_config_option for both model and thought_level.
-	adapter := harness.NewAgyAdapter(harness.AgyOptions{
+	adapter := hagy.NewAdapter(hagy.Options{
 		Binary:     "agy",
 		CmdFactory: agyProbeHelperCmdFactory("runtime-config-options"),
 		RPCTimeout: 5 * time.Second,
 	})
 	defer func() { _ = adapter.Close() }()
 
-	h, err := adapter.Start(ctx, harness.RunRequest{
+	h, err := adapter.Start(ctx, core.RunRequest{
 		RunID:     "run_cfg_1",
 		SessionID: "sess_cfg_1",
 		Model:     "gemini-4-carbon",
 		Effort:    "medium",
-		Inputs:    []session.RunInputItem{{Text: "hello"}},
-		Boundary:  harness.ExecutionBoundary{CWD: t.TempDir()},
+		Inputs:    []scheduler.RunInputItem{{Text: "hello"}},
+		Boundary:  core.ExecutionBoundary{CWD: t.TempDir()},
 	})
 	if err != nil {
 		t.Fatalf("Start (configOptions): %v", err)
 	}
 	out, err := h.Wait(ctx)
-	if err != nil || out.Status != session.RunStatusCompleted {
+	if err != nil || out.Status != scheduler.RunStatusCompleted {
 		t.Fatalf("Wait (configOptions): out=%+v err=%v", out, err)
 	}
 	if out.AssistantText != "model=gemini-4-carbon|effort=medium|set_model=false" {
@@ -617,25 +622,25 @@ func TestAgyHandleAppliesModelAndEffortConfigOptions(t *testing.T) {
 	}
 
 	// 2. No model configOption -> falls back to session/set_model.
-	fallbackAdapter := harness.NewAgyAdapter(harness.AgyOptions{
+	fallbackAdapter := hagy.NewAdapter(hagy.Options{
 		Binary:     "agy",
 		CmdFactory: agyProbeHelperCmdFactory("runtime-set-model-fallback"),
 		RPCTimeout: 5 * time.Second,
 	})
 	defer func() { _ = fallbackAdapter.Close() }()
 
-	h2, err := fallbackAdapter.Start(ctx, harness.RunRequest{
+	h2, err := fallbackAdapter.Start(ctx, core.RunRequest{
 		RunID:     "run_cfg_2",
 		SessionID: "sess_cfg_2",
 		Model:     "gemini-4-neon",
-		Inputs:    []session.RunInputItem{{Text: "hello"}},
-		Boundary:  harness.ExecutionBoundary{CWD: t.TempDir()},
+		Inputs:    []scheduler.RunInputItem{{Text: "hello"}},
+		Boundary:  core.ExecutionBoundary{CWD: t.TempDir()},
 	})
 	if err != nil {
 		t.Fatalf("Start (set_model fallback): %v", err)
 	}
 	out2, err := h2.Wait(ctx)
-	if err != nil || out2.Status != session.RunStatusCompleted {
+	if err != nil || out2.Status != scheduler.RunStatusCompleted {
 		t.Fatalf("Wait (set_model fallback): out=%+v err=%v", out2, err)
 	}
 	if out2.AssistantText != "model=gemini-4-neon|effort=default|set_model=true" {
@@ -675,7 +680,7 @@ func TestRegistryListHarnessesHonorsAgyTTLAndSignInInvalidation(t *testing.T) {
 	}
 
 	mockOff := func(_ context.Context, _ string) (bool, string) { return false, "" }
-	agy := harness.NewAgyAdapter(harness.AgyOptions{
+	agy := hagy.NewAdapter(hagy.Options{
 		Binary:        "agy",
 		HomeDir:       t.TempDir(),
 		Clock:         clockFn,
@@ -683,20 +688,20 @@ func TestRegistryListHarnessesHonorsAgyTTLAndSignInInvalidation(t *testing.T) {
 		VersionProber: func(_ context.Context, _ string) (bool, string) { return true, "1.5.32" },
 	})
 	reg := harness.NewRegistry(harness.RegistryOptions{
-		Claude: harness.NewClaudeAdapter(harness.ClaudeOptions{VersionProber: mockOff}),
-		Codex:  harness.NewCodexAdapter(harness.CodexOptions{VersionProber: mockOff}),
+		Claude: claude.NewAdapter(claude.Options{VersionProber: mockOff}),
+		Codex:  codex.NewAdapter(codex.Options{VersionProber: mockOff}),
 		AGY:    agy,
 	})
 	defer func() { _ = reg.Close() }()
 
-	findAgy := func(resp harness.ListResponse) harness.ProbeResult {
+	findAgy := func(resp core.ListResponse) core.ProbeResult {
 		for _, item := range resp.Items {
-			if item.HarnessID == session.HarnessAgy {
+			if item.HarnessID == sse.HarnessAgy {
 				return item
 			}
 		}
 		t.Fatalf("AGY harness missing from ListHarnesses: %+v", resp.Items)
-		return harness.ProbeResult{}
+		return core.ProbeResult{}
 	}
 
 	// 1. Initial ListHarnesses spawns 1 ACP probe -> unauthenticated.
@@ -734,14 +739,14 @@ func TestRegistryListHarnessesHonorsAgyTTLAndSignInInvalidation(t *testing.T) {
 	// both AgyAdapter.probeCache and Registry.cached[HarnessAgy] immediately.
 	probeMode.Store("probe-ok")
 	startFlow, err := reg.StartAgyAuthLogin(ctx)
-	if err != nil || startFlow.Phase != harness.AgySignInWaiting {
+	if err != nil || startFlow.Phase != hagy.SignInWaiting {
 		t.Fatalf("StartAgyAuthLogin failed: flow=%+v err=%v", startFlow, err)
 	}
-	doneFlow, err := reg.CompleteAgyAuthLogin(ctx, harness.AgyAuthCompleteRequest{
+	doneFlow, err := reg.CompleteAgyAuthLogin(ctx, hagy.AuthCompleteRequest{
 		FlowID:    startFlow.FlowID,
 		CodeOrURL: "https://antigravity.google/oauth-callback?code=ok_code_1&state=test_csrf_state_123",
 	})
-	if err != nil || doneFlow.Phase != harness.AgySignInSignedIn {
+	if err != nil || doneFlow.Phase != hagy.SignInSignedIn {
 		t.Fatalf("CompleteAgyAuthLogin failed: flow=%+v err=%v", doneFlow, err)
 	}
 

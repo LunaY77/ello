@@ -12,7 +12,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/biz/service/automation/browser"
 	autoports "github.com/LunaY77/ello/server/biz/service/automation/ports"
-	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -23,14 +23,14 @@ type internalScopeCtxKey int
 const internalScopeKey internalScopeCtxKey = 1
 
 // SetInternalCallerScope attaches the authenticated run token scope to c.
-func SetInternalCallerScope(c *app.RequestContext, scope *botsvc.InternalCallerScope) {
+func SetInternalCallerScope(c *app.RequestContext, scope *workitem.InternalCallerScope) {
 	if c != nil && scope != nil {
 		c.Set(internalCallerScopeReqKey, scope)
 	}
 }
 
 // WithInternalCallerScope attaches the authenticated run token scope to ctx.
-func WithInternalCallerScope(ctx context.Context, scope *botsvc.InternalCallerScope) context.Context {
+func WithInternalCallerScope(ctx context.Context, scope *workitem.InternalCallerScope) context.Context {
 	return context.WithValue(ctx, internalScopeKey, scope)
 }
 
@@ -72,7 +72,7 @@ func (h *Handler) dispatchInternalAction(
 	ctx context.Context,
 	c *app.RequestContext,
 	action string,
-	scope *botsvc.InternalCallerScope,
+	scope *workitem.InternalCallerScope,
 ) (any, error) {
 	switch action {
 	case "tabs":
@@ -94,7 +94,7 @@ func (h *Handler) dispatchInternalAction(
 	}
 }
 
-func (h *Handler) internalTabs(ctx context.Context, c *app.RequestContext, scope *botsvc.InternalCallerScope) (any, error) {
+func (h *Handler) internalTabs(ctx context.Context, c *app.RequestContext, scope *workitem.InternalCallerScope) (any, error) {
 	var req bridgemodel.InternalBrowserTabsPayload
 	if _, err := pack.BindOptional(c, &req); err != nil {
 		return nil, err
@@ -113,7 +113,7 @@ func (h *Handler) internalTabs(ctx context.Context, c *app.RequestContext, scope
 	return browser.TabListResponse{Items: items}, nil
 }
 
-func (h *Handler) internalOpen(ctx context.Context, c *app.RequestContext, scope *botsvc.InternalCallerScope) (any, error) {
+func (h *Handler) internalOpen(ctx context.Context, c *app.RequestContext, scope *workitem.InternalCallerScope) (any, error) {
 	var req bridgemodel.InternalBrowserOpenPayload
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
@@ -137,7 +137,7 @@ func (h *Handler) internalOpen(ctx context.Context, c *app.RequestContext, scope
 	})
 }
 
-func (h *Handler) internalSnapshot(ctx context.Context, c *app.RequestContext, scope *botsvc.InternalCallerScope) (any, error) {
+func (h *Handler) internalSnapshot(ctx context.Context, c *app.RequestContext, scope *workitem.InternalCallerScope) (any, error) {
 	var req bridgemodel.InternalBrowserSnapshotPayload
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
@@ -155,7 +155,7 @@ func (h *Handler) internalSnapshot(ctx context.Context, c *app.RequestContext, s
 	)
 }
 
-func (h *Handler) internalAction(ctx context.Context, c *app.RequestContext, scope *botsvc.InternalCallerScope) (any, error) {
+func (h *Handler) internalAction(ctx context.Context, c *app.RequestContext, scope *workitem.InternalCallerScope) (any, error) {
 	if err := browser.ValidateStrictActionPayloadJSON(c.Request.Body()); err != nil {
 		return nil, err
 	}
@@ -198,7 +198,7 @@ func (h *Handler) internalAction(ctx context.Context, c *app.RequestContext, sco
 	return res, nil
 }
 
-func (h *Handler) internalBatch(ctx context.Context, c *app.RequestContext, scope *botsvc.InternalCallerScope) (any, error) {
+func (h *Handler) internalBatch(ctx context.Context, c *app.RequestContext, scope *workitem.InternalCallerScope) (any, error) {
 	if err := browser.ValidateStrictNestedStepKeys(c.Request.Body()); err != nil {
 		return nil, err
 	}
@@ -252,7 +252,7 @@ func (h *Handler) internalBatch(ctx context.Context, c *app.RequestContext, scop
 	return res, nil
 }
 
-func (h *Handler) internalClose(ctx context.Context, c *app.RequestContext, scope *botsvc.InternalCallerScope) (any, error) {
+func (h *Handler) internalClose(ctx context.Context, c *app.RequestContext, scope *workitem.InternalCallerScope) (any, error) {
 	var req bridgemodel.InternalBrowserClosePayload
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
@@ -317,7 +317,7 @@ func internalExtraArgsToDomain(ex *bridgemodel.InternalBrowserActionExtraArgs) *
 }
 
 func buildInternalExecCtx(
-	scope *botsvc.InternalCallerScope,
+	scope *workitem.InternalCallerScope,
 	computerTarget *string,
 	isBackgroundWorkflow bool,
 	preferredHostID *string,
@@ -335,16 +335,16 @@ func buildInternalExecCtx(
 	}
 }
 
-func resolveInternalCallerScope(ctx context.Context, c *app.RequestContext) (*botsvc.InternalCallerScope, bool) {
+func resolveInternalCallerScope(ctx context.Context, c *app.RequestContext) (*workitem.InternalCallerScope, bool) {
 	if c != nil {
 		if v, ok := c.Get(internalCallerScopeReqKey); ok {
-			if s, ok2 := v.(*botsvc.InternalCallerScope); ok2 && s != nil {
+			if s, ok2 := v.(*workitem.InternalCallerScope); ok2 && s != nil {
 				return s, true
 			}
 		}
 	}
 	if ctx != nil {
-		if s, ok := ctx.Value(internalScopeKey).(*botsvc.InternalCallerScope); ok && s != nil {
+		if s, ok := ctx.Value(internalScopeKey).(*workitem.InternalCallerScope); ok && s != nil {
 			return s, true
 		}
 	}

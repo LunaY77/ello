@@ -1,6 +1,6 @@
-// Package workspacert implements Ello's Workspace Runtime domain service layer:
-// internal Agent Bridge worktree lease orchestration plus transition aliases
-// re-exporting its cohesive sub-packages (files, terminal, ports, workbench).
+// Package workspacert implements Ello's internal Agent Bridge worktree lease
+// orchestration alongside cohesive runtime subpackages (files, terminal,
+// ports, and workbench).
 package workspacert
 
 import (

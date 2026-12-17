@@ -13,7 +13,8 @@ import (
 
 	botmodel "github.com/LunaY77/ello/server/biz/model/public/bot"
 	"github.com/LunaY77/ello/server/biz/pack"
-	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	"github.com/LunaY77/ello/server/biz/service/bot/memory"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 )
 
 // GetWorkItemAttachment streams a work item attachment with RFC 9110 Range
@@ -28,12 +29,12 @@ func (h *Handler) GetWorkItemAttachment(ctx context.Context, c *app.RequestConte
 		pack.Error(c, err)
 		return
 	}
-	itemID, err := botsvc.ValidateSafeSegment(req.GetItemId(), "item_id")
+	itemID, err := memory.ValidateSafeSegment(req.GetItemId(), "item_id")
 	if err != nil {
 		pack.Error(c, err)
 		return
 	}
-	filename, err := botsvc.ValidateSafeSegment(req.GetFilename(), "filename")
+	filename, err := memory.ValidateSafeSegment(req.GetFilename(), "filename")
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -127,7 +128,7 @@ func safeAttachmentContentType(filename, contentType string) string {
 	return contentType
 }
 
-func writeAttachmentRangeResponse(c *app.RequestContext, filename string, res *botsvc.AttachmentRangeResult) {
+func writeAttachmentRangeResponse(c *app.RequestContext, filename string, res *workitem.AttachmentRangeResult) {
 	effectiveCT := safeAttachmentContentType(filename, res.ContentType)
 	c.Response.Header.Set("Accept-Ranges", res.AcceptRanges)
 	c.Response.Header.Set("Content-Type", effectiveCT)

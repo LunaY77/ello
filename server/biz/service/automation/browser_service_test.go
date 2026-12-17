@@ -1,4 +1,4 @@
-package automation
+package automation_test
 
 import (
 	"context"
@@ -16,10 +16,13 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
-	"github.com/LunaY77/ello/server/biz/service/bot"
-	"github.com/LunaY77/ello/server/biz/service/hostbridge"
+	"github.com/LunaY77/ello/server/biz/service/automation/browser"
+	"github.com/LunaY77/ello/server/biz/service/automation/ports"
+	botinbox "github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
 	"github.com/LunaY77/ello/server/biz/service/permission"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
@@ -32,11 +35,11 @@ type recordedRunnerCall struct {
 type fakeCommandRunner struct {
 	mu      sync.Mutex
 	calls   []recordedRunnerCall
-	handler func(ctx context.Context, argv []string, stdin []byte) (SubprocessResult, error)
+	handler func(ctx context.Context, argv []string, stdin []byte) (browser.SubprocessResult, error)
 	closed  bool
 }
 
-func (f *fakeCommandRunner) Run(ctx context.Context, argv []string, stdinData []byte, _ time.Duration) (SubprocessResult, error) {
+func (f *fakeCommandRunner) Run(ctx context.Context, argv []string, stdinData []byte, _ time.Duration) (browser.SubprocessResult, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, recordedRunnerCall{
 		Argv:  append([]string(nil), argv...),
@@ -47,7 +50,7 @@ func (f *fakeCommandRunner) Run(ctx context.Context, argv []string, stdinData []
 	if h != nil {
 		return h(ctx, argv, stdinData)
 	}
-	return SubprocessResult{ExitCode: 0, Stdout: `{"ok":true,"output":"done"}`}, nil
+	return browser.SubprocessResult{ExitCode: 0, Stdout: `{"ok":true,"output":"done"}`}, nil
 }
 
 func (f *fakeCommandRunner) Close(_ context.Context) error {
@@ -72,7 +75,7 @@ func (p *fakePeerConn) Close(_ int, _ string) error             { p.closed = tru
 func (p *fakePeerConn) IsClosed() bool                          { return p.closed }
 
 type fakeHostDispatcher struct {
-	reg      *hostbridge.Registry
+	reg      *hub.Registry
 	mu       sync.Mutex
 	callFunc func(ctx context.Context, hostID, method string, params any) (json.RawMessage, error)
 	calls    []string
@@ -80,11 +83,11 @@ type fakeHostDispatcher struct {
 
 func newFakeHostDispatcher() *fakeHostDispatcher {
 	return &fakeHostDispatcher{
-		reg: hostbridge.NewRegistry(hostbridge.DefaultConfig(), nil),
+		reg: hub.NewRegistry(protocol.DefaultConfig(), nil),
 	}
 }
 
-func (d *fakeHostDispatcher) Registry() *hostbridge.Registry { return d.reg }
+func (d *fakeHostDispatcher) Registry() *hub.Registry { return d.reg }
 
 func (d *fakeHostDispatcher) CallHost(ctx context.Context, hostID, method string, params any, _ time.Duration) (json.RawMessage, error) {
 	d.mu.Lock()
@@ -97,15 +100,15 @@ func (d *fakeHostDispatcher) CallHost(ctx context.Context, hostID, method string
 	return json.RawMessage(`{"ok":true,"output":"desktop-ok"}`), nil
 }
 
-func (d *fakeHostDispatcher) registerHost(t *testing.T, hostID string, caps []hostbridge.Capability, cdpURL, platform string) {
+func (d *fakeHostDispatcher) registerHost(t *testing.T, hostID string, caps []protocol.Capability, cdpURL, platform string) {
 	t.Helper()
-	_, _, err := d.reg.Register(hostbridge.RegisterParams{
+	_, _, err := d.reg.Register(protocol.RegisterParams{
 		HostID:       hostID,
 		Capabilities: caps,
 		CDPWSURL:     cdpURL,
 		Platform:     platform,
-		NodeKind:     hostbridge.NodeKindDesktop,
-		Transport:    hostbridge.TransportDirect,
+		NodeKind:     protocol.NodeKindDesktop,
+		Transport:    protocol.TransportDirect,
 	}, &fakePeerConn{id: "conn_" + hostID, hostID: hostID})
 	if err != nil {
 		t.Fatalf("register host %s: %v", hostID, err)
@@ -116,7 +119,7 @@ type fakeSecretResolver struct {
 	secrets map[string]string
 }
 
-func (r fakeSecretResolver) Resolve(_ context.Context, ref SecretRef) (string, error) {
+func (r fakeSecretResolver) Resolve(_ context.Context, ref ports.SecretRef) (string, error) {
 	v, ok := r.secrets[ref.SecretRef]
 	if !ok {
 		return "", errors.New("secret not found")
@@ -126,33 +129,33 @@ func (r fakeSecretResolver) Resolve(_ context.Context, ref SecretRef) (string, e
 
 type recordingRealtimePublisher struct {
 	mu         sync.Mutex
-	tabEvents  []BrowserTabUpdatedEvent
+	tabEvents  []browser.TabUpdatedEvent
 	tabOps     []string
-	annEvents  []DesignAnnotationsChangedEvent
-	cursorEvs  []BrowserAgentCursorEvent
-	handoffEvs []BrowserHandoffRequiredEvent
+	annEvents  []browser.DesignAnnotationsChangedEvent
+	cursorEvs  []browser.AgentCursorEvent
+	handoffEvs []browser.HandoffRequiredEvent
 }
 
-func (p *recordingRealtimePublisher) PublishBrowserTabUpdated(_ context.Context, op string, payload BrowserTabUpdatedEvent) {
+func (p *recordingRealtimePublisher) PublishBrowserTabUpdated(_ context.Context, op string, payload browser.TabUpdatedEvent) {
 	p.mu.Lock()
 	p.tabEvents = append(p.tabEvents, payload)
 	p.tabOps = append(p.tabOps, op)
 	p.mu.Unlock()
 }
 
-func (p *recordingRealtimePublisher) PublishDesignAnnotationsChanged(_ context.Context, _ string, payload DesignAnnotationsChangedEvent) {
+func (p *recordingRealtimePublisher) PublishDesignAnnotationsChanged(_ context.Context, _ string, payload browser.DesignAnnotationsChangedEvent) {
 	p.mu.Lock()
 	p.annEvents = append(p.annEvents, payload)
 	p.mu.Unlock()
 }
 
-func (p *recordingRealtimePublisher) PublishBrowserAgentCursor(_ context.Context, _ string, _ session.HarnessID, _ *string, payload BrowserAgentCursorEvent) {
+func (p *recordingRealtimePublisher) PublishBrowserAgentCursor(_ context.Context, _ string, _ sse.HarnessID, _ *string, payload browser.AgentCursorEvent) {
 	p.mu.Lock()
 	p.cursorEvs = append(p.cursorEvs, payload)
 	p.mu.Unlock()
 }
 
-func (p *recordingRealtimePublisher) PublishBrowserHandoffRequired(_ context.Context, _ string, _ session.HarnessID, _ *string, payload BrowserHandoffRequiredEvent) {
+func (p *recordingRealtimePublisher) PublishBrowserHandoffRequired(_ context.Context, _ string, _ sse.HarnessID, _ *string, payload browser.HandoffRequiredEvent) {
 	p.mu.Lock()
 	p.handoffEvs = append(p.handoffEvs, payload)
 	p.mu.Unlock()
@@ -160,9 +163,9 @@ func (p *recordingRealtimePublisher) PublishBrowserHandoffRequired(_ context.Con
 
 type browserTestEnv struct {
 	db         *dal.DBPair
-	svc        *BrowserService
-	inbox      *bot.InboxService
-	sessionBus *session.EventBus
+	svc        *browser.Service
+	inbox      *botinbox.Service
+	sessionBus *sse.EventBus
 	realtime   *recordingRealtimePublisher
 	dispatcher *fakeHostDispatcher
 	runner     *fakeCommandRunner
@@ -193,26 +196,26 @@ func newBrowserTestEnv(t *testing.T, secrets map[string]string) *browserTestEnv 
 
 	botID, sessionID, projectID := seedTestFixtures(t, dbPair)
 
-	inboxSvc, err := bot.NewInboxService(dbPair, nil)
+	inboxSvc, err := botinbox.NewService(dbPair, nil)
 	if err != nil {
 		t.Fatalf("new inbox service: %v", err)
 	}
 	redactor := eventbus.NewSecretRedactor()
-	sessionBus := session.NewEventBus(session.BusOptions{Redactor: redactor})
+	sessionBus := sse.NewEventBus(sse.BusOptions{Redactor: redactor})
 	t.Cleanup(sessionBus.Close)
 
 	runner := &fakeCommandRunner{}
-	driver := NewHeadlessDriver("agent-browser", runner, redactor)
-	pool := NewHeadlessBrowserPool(tmp, driver, HeadlessBrowserPoolConfig{MaxProfiles: 4, IdleTTL: time.Minute}, nil)
+	driver := browser.NewHeadlessDriver("agent-browser", runner, redactor)
+	pool := browser.NewHeadlessBrowserPool(tmp, driver, browser.HeadlessBrowserPoolConfig{MaxProfiles: 4, IdleTTL: time.Minute}, nil)
 	dispatcher := newFakeHostDispatcher()
 	rt := &recordingRealtimePublisher{}
 
-	var resolver SecretResolver
+	var resolver ports.SecretResolver
 	if secrets != nil {
 		resolver = fakeSecretResolver{secrets: secrets}
 	}
 
-	svc, err := NewBrowserService(BrowserServiceConfig{
+	svc, err := browser.NewBrowserService(browser.ServiceConfig{
 		DB:               dbPair,
 		Dispatcher:       dispatcher,
 		Driver:           driver,
@@ -301,16 +304,16 @@ func TestBrowserProfilesCRUDAndValidation(t *testing.T) {
 
 	for _, badID := range []string{"", "../escape", "a/b", "CON", "NUL", " padded "} {
 		id := badID
-		_, err := env.svc.CreateProfile(ctx, CreateProfileInput{Name: "bad", ProfileID: &id})
+		_, err := env.svc.CreateProfile(ctx, browser.CreateProfileInput{Name: "bad", ProfileID: &id})
 		if !errors.Is(err, errno.InvalidProfileID) {
 			t.Fatalf("expected InvalidProfileID for %q, got %v", badID, err)
 		}
 	}
 
 	customID := "bprof_work_1"
-	created, err := env.svc.CreateProfile(ctx, CreateProfileInput{
+	created, err := env.svc.CreateProfile(ctx, browser.CreateProfileInput{
 		Name:      "Work Profile",
-		ScopeKind: ProfileScopeProject,
+		ScopeKind: browser.ProfileScopeProject,
 		ProfileID: &customID,
 	})
 	if err != nil {
@@ -321,15 +324,15 @@ func TestBrowserProfilesCRUDAndValidation(t *testing.T) {
 	}
 
 	// Duplicate profile ID yields 409 Conflict.
-	if _, err := env.svc.CreateProfile(ctx, CreateProfileInput{
+	if _, err := env.svc.CreateProfile(ctx, browser.CreateProfileInput{
 		Name:      "Duplicate",
-		ScopeKind: ProfileScopeProject,
+		ScopeKind: browser.ProfileScopeProject,
 		ProfileID: &customID,
 	}); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected Conflict on duplicate profile, got %v", err)
 	}
 
-	scope := ProfileScopeProject
+	scope := browser.ProfileScopeProject
 	items, err := env.svc.ListProfiles(ctx, &scope)
 	if err != nil || len(items) != 1 {
 		t.Fatalf("list profiles: len=%d err=%v", len(items), err)
@@ -352,12 +355,12 @@ func TestBrowserTabsOwnershipAndSQLNullClear(t *testing.T) {
 	env := newBrowserTestEnv(t, nil)
 	ctx := context.Background()
 
-	prof, err := env.svc.CreateProfile(ctx, CreateProfileInput{Name: "Default"})
+	prof, err := env.svc.CreateProfile(ctx, browser.CreateProfileInput{Name: "Default"})
 	if err != nil {
 		t.Fatalf("create profile: %v", err)
 	}
 
-	tab, err := env.svc.CreateTab(ctx, CreateTabInput{
+	tab, err := env.svc.CreateTab(ctx, browser.CreateTabInput{
 		ProfileID: prof.ID,
 		SessionID: &env.sessionID,
 		ProjectID: &env.projectID,
@@ -375,7 +378,7 @@ func TestBrowserTabsOwnershipAndSQLNullClear(t *testing.T) {
 
 	// Clear nullable session_id and project_id to SQL NULL via UpdateSimple + col.Null().
 	newTitle := "Detached"
-	patched, err := env.svc.UpdateTab(ctx, tab.BrowserTabID, UpdateTabInput{
+	patched, err := env.svc.UpdateTab(ctx, tab.BrowserTabID, browser.UpdateTabInput{
 		Title:          &newTitle,
 		ClearSessionID: true,
 		ClearProjectID: true,
@@ -421,13 +424,13 @@ func TestNavigationURLSecurityMatrix(t *testing.T) {
 	}
 	validURI := "file:///" + strings.TrimPrefix(filepath.ToSlash(validFile), "/")
 
-	if err := ValidateNavigationURL("https://example.com/app?x=1", []string{root}, false); err != nil {
+	if err := browser.ValidateNavigationURL("https://example.com/app?x=1", []string{root}, false); err != nil {
 		t.Fatalf("expected https allowed, got %v", err)
 	}
-	if err := ValidateNavigationURL("http://127.0.0.1:8080/ui", []string{root}, false); err != nil {
+	if err := browser.ValidateNavigationURL("http://127.0.0.1:8080/ui", []string{root}, false); err != nil {
 		t.Fatalf("expected http allowed, got %v", err)
 	}
-	if err := ValidateNavigationURL(validURI, []string{root}, false); err != nil {
+	if err := browser.ValidateNavigationURL(validURI, []string{root}, false); err != nil {
 		t.Fatalf("expected workspace file:// allowed (%s), got %v", validURI, err)
 	}
 
@@ -446,49 +449,49 @@ func TestNavigationURLSecurityMatrix(t *testing.T) {
 		"file:///C:/ws/%252e%252e/outside.html",
 	}
 	for _, u := range blocked {
-		if err := ValidateNavigationURL(u, []string{root}, false); err == nil {
+		if err := browser.ValidateNavigationURL(u, []string{root}, false); err == nil {
 			t.Fatalf("expected navigation URL %q to be rejected", u)
 		}
 	}
 	// file:// must fail closed when no allowed roots are configured.
-	if err := ValidateNavigationURL(validURI, nil, false); err == nil {
+	if err := browser.ValidateNavigationURL(validURI, nil, false); err == nil {
 		t.Fatalf("expected file:// rejected when allowedRoots is empty")
 	}
 }
 
 func TestAll18HandoffCategoriesAndLifecycle(t *testing.T) {
-	detector := NewHandoffDetector()
+	detector := browser.NewHandoffDetector()
 	if got := len(detector.SupportedCategories()); got != 18 {
 		t.Fatalf("expected 18 handoff categories, got %d", got)
 	}
 
 	cases := []struct {
-		category       HandoffCategory
-		input          HandoffDetectInput
+		category       browser.HandoffCategory
+		input          browser.HandoffDetectInput
 		expectedInbox  string
-		expectedStream RealtimeHandoffReason
+		expectedStream browser.RealtimeHandoffReason
 	}{
-		{HandoffPasskeyWebAuthn, HandoffDetectInput{URL: "https://id.example.com/webauthn"}, "passkey", RealtimeReasonPasskey},
-		{HandoffOAuthSSO, HandoffDetectInput{URL: "https://github.com/login/oauth/authorize"}, "login", RealtimeReasonLogin},
-		{HandoffTwoFactorOTP, HandoffDetectInput{URL: "https://app.example.com/2fa"}, "2fa", RealtimeReasonLogin},
-		{HandoffCaptchaTurnstile, HandoffDetectInput{URL: "https://challenges.cloudflare.com/turnstile"}, "captcha", RealtimeReasonCaptcha},
-		{HandoffPaymentCheckout, HandoffDetectInput{URL: "https://checkout.stripe.com/pay"}, "payment", RealtimeReasonPayment},
-		{HandoffFilePicker, HandoffDetectInput{URL: "https://app.example.com", Signals: HandoffSignals{ActiveFlags: map[string]bool{"file_chooser_opened": true}}}, "permission", RealtimeReasonPermission},
-		{HandoffOSPermissionNotifications, HandoffDetectInput{URL: "https://app.example.com", OutputText: "permission_prompt: notifications"}, "permission", RealtimeReasonPermission},
-		{HandoffOSPermissionGeolocation, HandoffDetectInput{URL: "https://app.example.com", OutputText: "wants to know your location"}, "permission", RealtimeReasonPermission},
-		{HandoffOSPermissionCamera, HandoffDetectInput{URL: "https://app.example.com", OutputText: "wants to use your camera"}, "permission", RealtimeReasonPermission},
-		{HandoffOSPermissionMicrophone, HandoffDetectInput{URL: "https://app.example.com", OutputText: "wants to use your microphone"}, "permission", RealtimeReasonPermission},
-		{HandoffOSPermissionClipboard, HandoffDetectInput{URL: "https://app.example.com", OutputText: "permission_prompt: clipboard"}, "permission", RealtimeReasonPermission},
-		{HandoffOSPermissionUSBBluetooth, HandoffDetectInput{URL: "https://app.example.com", OutputText: "wants to connect to a usb device"}, "permission", RealtimeReasonPermission},
-		{HandoffOSPermissionLocalNetwork, HandoffDetectInput{URL: "https://app.example.com", OutputText: "local network access"}, "permission", RealtimeReasonPermission},
-		{HandoffPasswordManagerDialog, HandoffDetectInput{URL: "https://app.example.com", OutputText: "Unlock 1Password vault"}, "login", RealtimeReasonLogin},
-		{HandoffLoginWall, HandoffDetectInput{URL: "https://app.example.com/login"}, "login", RealtimeReasonLogin},
-		{HandoffNativeDialogPrint, HandoffDetectInput{URL: "https://app.example.com", Signals: HandoffSignals{ActiveFlags: map[string]bool{"blocked_print": true}}}, "permission", RealtimeReasonPermission},
-		{HandoffCertificateClientAuth, HandoffDetectInput{URL: "https://corp.example.com", ErrorText: "ERR_CERT_AUTHORITY_INVALID"}, "permission", RealtimeReasonPermission},
-		{HandoffManualTakeover, HandoffDetectInput{URL: "https://app.example.com", Signals: HandoffSignals{ActiveFlags: map[string]bool{"manual_takeover": true}}}, "other", RealtimeReasonOther},
+		{browser.HandoffPasskeyWebAuthn, browser.HandoffDetectInput{URL: "https://id.example.com/webauthn"}, "passkey", browser.RealtimeReasonPasskey},
+		{browser.HandoffOAuthSSO, browser.HandoffDetectInput{URL: "https://github.com/login/oauth/authorize"}, "login", browser.RealtimeReasonLogin},
+		{browser.HandoffTwoFactorOTP, browser.HandoffDetectInput{URL: "https://app.example.com/2fa"}, "2fa", browser.RealtimeReasonLogin},
+		{browser.HandoffCaptchaTurnstile, browser.HandoffDetectInput{URL: "https://challenges.cloudflare.com/turnstile"}, "captcha", browser.RealtimeReasonCaptcha},
+		{browser.HandoffPaymentCheckout, browser.HandoffDetectInput{URL: "https://checkout.stripe.com/pay"}, "payment", browser.RealtimeReasonPayment},
+		{browser.HandoffFilePicker, browser.HandoffDetectInput{URL: "https://app.example.com", Signals: browser.HandoffSignals{ActiveFlags: map[string]bool{"file_chooser_opened": true}}}, "permission", browser.RealtimeReasonPermission},
+		{browser.HandoffOSPermissionNotifications, browser.HandoffDetectInput{URL: "https://app.example.com", OutputText: "permission_prompt: notifications"}, "permission", browser.RealtimeReasonPermission},
+		{browser.HandoffOSPermissionGeolocation, browser.HandoffDetectInput{URL: "https://app.example.com", OutputText: "wants to know your location"}, "permission", browser.RealtimeReasonPermission},
+		{browser.HandoffOSPermissionCamera, browser.HandoffDetectInput{URL: "https://app.example.com", OutputText: "wants to use your camera"}, "permission", browser.RealtimeReasonPermission},
+		{browser.HandoffOSPermissionMicrophone, browser.HandoffDetectInput{URL: "https://app.example.com", OutputText: "wants to use your microphone"}, "permission", browser.RealtimeReasonPermission},
+		{browser.HandoffOSPermissionClipboard, browser.HandoffDetectInput{URL: "https://app.example.com", OutputText: "permission_prompt: clipboard"}, "permission", browser.RealtimeReasonPermission},
+		{browser.HandoffOSPermissionUSBBluetooth, browser.HandoffDetectInput{URL: "https://app.example.com", OutputText: "wants to connect to a usb device"}, "permission", browser.RealtimeReasonPermission},
+		{browser.HandoffOSPermissionLocalNetwork, browser.HandoffDetectInput{URL: "https://app.example.com", OutputText: "local network access"}, "permission", browser.RealtimeReasonPermission},
+		{browser.HandoffPasswordManagerDialog, browser.HandoffDetectInput{URL: "https://app.example.com", OutputText: "Unlock 1Password vault"}, "login", browser.RealtimeReasonLogin},
+		{browser.HandoffLoginWall, browser.HandoffDetectInput{URL: "https://app.example.com/login"}, "login", browser.RealtimeReasonLogin},
+		{browser.HandoffNativeDialogPrint, browser.HandoffDetectInput{URL: "https://app.example.com", Signals: browser.HandoffSignals{ActiveFlags: map[string]bool{"blocked_print": true}}}, "permission", browser.RealtimeReasonPermission},
+		{browser.HandoffCertificateClientAuth, browser.HandoffDetectInput{URL: "https://corp.example.com", ErrorText: "ERR_CERT_AUTHORITY_INVALID"}, "permission", browser.RealtimeReasonPermission},
+		{browser.HandoffManualTakeover, browser.HandoffDetectInput{URL: "https://app.example.com", Signals: browser.HandoffSignals{ActiveFlags: map[string]bool{"manual_takeover": true}}}, "other", browser.RealtimeReasonOther},
 	}
 
-	seen := make(map[HandoffCategory]bool, 18)
+	seen := make(map[browser.HandoffCategory]bool, 18)
 	for _, tc := range cases {
 		hit := detector.Detect(tc.input)
 		if hit == nil {
@@ -512,24 +515,24 @@ func TestAll18HandoffCategoriesAndLifecycle(t *testing.T) {
 	}
 	defer sub.Close()
 
-	prof, _ := env.svc.CreateProfile(ctx, CreateProfileInput{Name: "Handoff"})
-	tab, _ := env.svc.CreateTab(ctx, CreateTabInput{
+	prof, _ := env.svc.CreateProfile(ctx, browser.CreateProfileInput{Name: "Handoff"})
+	tab, _ := env.svc.CreateTab(ctx, browser.CreateTabInput{
 		ProfileID: prof.ID,
 		SessionID: &env.sessionID,
 		URL:       "http://127.0.0.1:3000/start",
 	})
-	env.runner.handler = func(_ context.Context, _ []string, _ []byte) (SubprocessResult, error) {
-		return SubprocessResult{
+	env.runner.handler = func(_ context.Context, _ []string, _ []byte) (browser.SubprocessResult, error) {
+		return browser.SubprocessResult{
 			ExitCode: 0,
 			Stdout:   `{"ok":true,"url":"http://127.0.0.1:3000/2fa","title":"Enter 2FA code","output":"Enter verification code"}`,
 		}, nil
 	}
 
 	target := "http://127.0.0.1:3000/2fa"
-	res, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, BrowserActionRequest{
-		Action: ActionGoto,
+	res, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{
+		Action: browser.ActionGoto,
 		URL:    &target,
-	}, BrowserExecutionContext{
+	}, browser.ExecutionContext{
 		BotID:                 env.botID,
 		SessionID:             &env.sessionID,
 		SessionPermissionMode: permission.ModeFullAccess,
@@ -541,7 +544,7 @@ func TestAll18HandoffCategoriesAndLifecycle(t *testing.T) {
 	if !res.PausedForHandoff || res.HandoffInboxItemID == nil || res.Effects.HandoffDetected == nil {
 		t.Fatalf("expected paused handoff with inbox item, got %+v", res)
 	}
-	if res.Effects.HandoffDetected.Category != HandoffTwoFactorOTP {
+	if res.Effects.HandoffDetected.Category != browser.HandoffTwoFactorOTP {
 		t.Fatalf("expected two_factor_otp, got %s", res.Effects.HandoffDetected.Category)
 	}
 
@@ -552,16 +555,16 @@ func TestAll18HandoffCategoriesAndLifecycle(t *testing.T) {
 	if !ok || item.Event == nil {
 		t.Fatal("timed out waiting for browser.handoff_required SSE event")
 	}
-	if item.Event.Event != session.EventBrowserHandoffRequired {
+	if item.Event.Event != sse.EventBrowserHandoffRequired {
 		t.Fatalf("expected browser.handoff_required SSE event, got %s", item.Event.Event)
 	}
 
 	// Concurrent agent action while human holds handoff must return BROWSER_HANDOFF_ACTIVE.
 	sel := "#btn"
-	blockedRes, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, BrowserActionRequest{
-		Action:   ActionClick,
+	blockedRes, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{
+		Action:   browser.ActionClick,
 		Selector: &sel,
-	}, BrowserExecutionContext{BotID: env.botID, SessionID: &env.sessionID})
+	}, browser.ExecutionContext{BotID: env.botID, SessionID: &env.sessionID})
 	if err != nil {
 		t.Fatalf("blocked action returned unexpected error: %v", err)
 	}
@@ -574,11 +577,11 @@ func TestAll18HandoffCategoriesAndLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resume handoff: %v", err)
 	}
-	if resumed.HandoffActive || resumed.ControlOwner != ControlOwnerAgent || resolvedID == nil || *resolvedID != *res.HandoffInboxItemID {
+	if resumed.HandoffActive || resumed.ControlOwner != browser.ControlOwnerAgent || resolvedID == nil || *resolvedID != *res.HandoffInboxItemID {
 		t.Fatalf("unexpected resumed state: tab=%+v resolved=%v", resumed, resolvedID)
 	}
 	inboxItem, err := env.inbox.GetItem(ctx, *resolvedID)
-	if err != nil || inboxItem.State != bot.InboxStateResolved {
+	if err != nil || inboxItem.State != botinbox.StateResolved {
 		t.Fatalf("expected inbox item resolved, got %+v err=%v", inboxItem, err)
 	}
 }
@@ -588,8 +591,8 @@ func TestBrowserSecretRefZeroLeakAndHeadlessFallback(t *testing.T) {
 	env := newBrowserTestEnv(t, map[string]string{"vault://prod/pass": rawSecret})
 	ctx := context.Background()
 
-	prof, _ := env.svc.CreateProfile(ctx, CreateProfileInput{Name: "SecretTest"})
-	tab, _ := env.svc.CreateTab(ctx, CreateTabInput{
+	prof, _ := env.svc.CreateProfile(ctx, browser.CreateProfileInput{Name: "SecretTest"})
+	tab, _ := env.svc.CreateTab(ctx, browser.CreateTabInput{
 		ProfileID: prof.ID,
 		SessionID: &env.sessionID,
 		URL:       "http://127.0.0.1:3000/form",
@@ -598,47 +601,47 @@ func TestBrowserSecretRefZeroLeakAndHeadlessFallback(t *testing.T) {
 	// Expect URL mismatch returns 409 BROWSER_EXPECTED_URL_MISMATCH.
 	wrongURL := "http://127.0.0.1:3000/other"
 	sel := "#pw"
-	if _, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, BrowserActionRequest{
-		Action:    ActionClick,
+	if _, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{
+		Action:    browser.ActionClick,
 		Selector:  &sel,
 		ExpectURL: &wrongURL,
-	}, BrowserExecutionContext{BotID: env.botID, SessionID: &env.sessionID}); !errors.Is(err, errno.BrowserExpectedURLMismatch) {
+	}, browser.ExecutionContext{BotID: env.botID, SessionID: &env.sessionID}); !errors.Is(err, errno.BrowserExpectedURLMismatch) {
 		t.Fatalf("expected BROWSER_EXPECTED_URL_MISMATCH, got %v", err)
 	}
 
 	// Default permission mode fails closed before secret resolution.
-	permRes, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, BrowserActionRequest{
-		Action:    ActionFill,
+	permRes, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{
+		Action:    browser.ActionFill,
 		Selector:  &sel,
-		SecretRef: &SecretRef{SecretRef: "vault://missing"},
-	}, BrowserExecutionContext{BotID: env.botID, SessionID: &env.sessionID})
+		SecretRef: &ports.SecretRef{SecretRef: "vault://missing"},
+	}, browser.ExecutionContext{BotID: env.botID, SessionID: &env.sessionID})
 	if err != nil || !permRes.ApprovalRequired || permRes.ApprovalInboxItemID == nil {
 		t.Fatalf("expected approval required under default permission mode, got res=%+v err=%v", permRes, err)
 	}
 
 	// Missing secret_ref returns 400 SECRET_REF_RESOLUTION_FAILED once permitted.
-	bypassCtx := BrowserExecutionContext{
+	bypassCtx := browser.ExecutionContext{
 		BotID:                 env.botID,
 		SessionID:             &env.sessionID,
 		SessionPermissionMode: permission.ModeFullAccess,
 		PermissionPolicy:      permission.Policy{AllowFullAccess: true},
 	}
-	if _, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, BrowserActionRequest{
-		Action:    ActionFill,
+	if _, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{
+		Action:    browser.ActionFill,
 		Selector:  &sel,
-		SecretRef: &SecretRef{SecretRef: "vault://missing"},
+		SecretRef: &ports.SecretRef{SecretRef: "vault://missing"},
 	}, bypassCtx); !errors.Is(err, errno.SecretRefResolutionFailed) {
 		t.Fatalf("expected SECRET_REF_RESOLUTION_FAILED, got %v", err)
 	}
 
 	// Register online desktop host that disconnects mid-call -> must auto-degrade to headless!
-	env.dispatcher.registerHost(t, "desktop_1", []hostbridge.Capability{hostbridge.CapabilityWebviewBrowser}, "", "darwin")
+	env.dispatcher.registerHost(t, "desktop_1", []protocol.Capability{protocol.CapabilityWebviewBrowser}, "", "darwin")
 	env.dispatcher.callFunc = func(_ context.Context, _, _ string, _ any) (json.RawMessage, error) {
 		return nil, errno.DesktopHostUnavailable.WithMessage("host dropped")
 	}
 
 	// Driver maliciously echoes rawSecret back in output & error; SecretRedactor must scrub it completely.
-	env.runner.handler = func(_ context.Context, argv []string, stdin []byte) (SubprocessResult, error) {
+	env.runner.handler = func(_ context.Context, argv []string, stdin []byte) (browser.SubprocessResult, error) {
 		for _, a := range argv {
 			if strings.Contains(a, rawSecret) {
 				t.Errorf("secret leaked into driver argv: %v", argv)
@@ -647,21 +650,21 @@ func TestBrowserSecretRefZeroLeakAndHeadlessFallback(t *testing.T) {
 		if string(stdin) != rawSecret {
 			t.Errorf("expected secret passed via stdin, got %q", string(stdin))
 		}
-		return SubprocessResult{
+		return browser.SubprocessResult{
 			ExitCode: 0,
 			Stdout:   fmt.Sprintf(`{"ok":true,"output":"filled %s","url":"http://127.0.0.1:3000/form","snapshot":"textbox \"Password\": %s"}`, rawSecret, rawSecret),
 		}, nil
 	}
 
-	res, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, BrowserActionRequest{
-		Action:    ActionFill,
+	res, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{
+		Action:    browser.ActionFill,
 		Selector:  &sel,
-		SecretRef: &SecretRef{SecretRef: "vault://prod/pass"},
+		SecretRef: &ports.SecretRef{SecretRef: "vault://prod/pass"},
 	}, bypassCtx)
 	if err != nil {
 		t.Fatalf("fill with secret_ref failed: %v", err)
 	}
-	if res.HostKind != HostKindHeadless {
+	if res.HostKind != browser.HostKindHeadless {
 		t.Fatalf("expected automatic fallback to headless, got %s", res.HostKind)
 	}
 	rawJSON, _ := json.Marshal(res)
@@ -674,37 +677,37 @@ func TestSnapshotDeltaAndDesignAnnotations(t *testing.T) {
 	env := newBrowserTestEnv(t, nil)
 	ctx := context.Background()
 
-	prof, _ := env.svc.CreateProfile(ctx, CreateProfileInput{Name: "Snap"})
-	tab, _ := env.svc.CreateTab(ctx, CreateTabInput{
+	prof, _ := env.svc.CreateProfile(ctx, browser.CreateProfileInput{Name: "Snap"})
+	tab, _ := env.svc.CreateTab(ctx, browser.CreateTabInput{
 		ProfileID: prof.ID,
 		SessionID: &env.sessionID,
 		URL:       "http://127.0.0.1:3000/app",
 	})
 
 	snapSeq := 0
-	env.runner.handler = func(_ context.Context, _ []string, _ []byte) (SubprocessResult, error) {
+	env.runner.handler = func(_ context.Context, _ []string, _ []byte) (browser.SubprocessResult, error) {
 		snapSeq++
 		if snapSeq <= 2 {
-			return SubprocessResult{
+			return browser.SubprocessResult{
 				ExitCode: 0,
 				Stdout:   `{"ok":true,"snapshot":"button \"Submit\" [ref=e1]\ntextbox \"Password\": ••••••••••••••\nlink \"Home\" [ref=e2]\nheading \"Dashboard\"\nparagraph \"Welcome to Ello workspace control plane\""}`,
 			}, nil
 		}
-		return SubprocessResult{
+		return browser.SubprocessResult{
 			ExitCode: 0,
 			Stdout:   `{"ok":true,"snapshot":"button \"Submit\" [ref=e1]\ntextbox \"Password\": ••••••••••••••\nlink \"Settings\" [ref=e3]\nheading \"Dashboard\"\nparagraph \"Welcome to Ello workspace control plane\""}`,
 		}, nil
 	}
 
-	first, err := env.svc.CaptureSnapshot(ctx, tab.BrowserTabID, true, true, true, nil, BrowserExecutionContext{BotID: env.botID})
-	if err != nil || first.IsDelta || !strings.Contains(first.Snapshot, FixedPasswordMask) {
+	first, err := env.svc.CaptureSnapshot(ctx, tab.BrowserTabID, true, true, true, nil, browser.ExecutionContext{BotID: env.botID})
+	if err != nil || first.IsDelta || !strings.Contains(first.Snapshot, ports.FixedPasswordMask) {
 		t.Fatalf("first snapshot mismatch: %+v err=%v", first, err)
 	}
-	second, err := env.svc.CaptureSnapshot(ctx, tab.BrowserTabID, true, true, true, nil, BrowserExecutionContext{BotID: env.botID})
+	second, err := env.svc.CaptureSnapshot(ctx, tab.BrowserTabID, true, true, true, nil, browser.ExecutionContext{BotID: env.botID})
 	if err != nil || !second.IsDelta || second.Snapshot != "[delta: no changes]" {
 		t.Fatalf("second snapshot expected no changes delta, got %+v err=%v", second, err)
 	}
-	third, err := env.svc.CaptureSnapshot(ctx, tab.BrowserTabID, true, true, true, nil, BrowserExecutionContext{BotID: env.botID})
+	third, err := env.svc.CaptureSnapshot(ctx, tab.BrowserTabID, true, true, true, nil, browser.ExecutionContext{BotID: env.botID})
 	if err != nil || !third.IsDelta || !strings.Contains(third.Snapshot, "[ref=e3]") {
 		t.Fatalf("third snapshot expected delta with [ref=e3], got %+v err=%v", third, err)
 	}
@@ -716,7 +719,7 @@ func TestSnapshotDeltaAndDesignAnnotations(t *testing.T) {
 			designOutboxCount++
 		}
 	})
-	ann, err := env.svc.CreateAnnotation(ctx, CreateAnnotationInput{
+	ann, err := env.svc.CreateAnnotation(ctx, browser.CreateAnnotationInput{
 		SessionID:    env.sessionID,
 		BrowserTabID: &tab.BrowserTabID,
 		Intent:       "change",
@@ -726,14 +729,14 @@ func TestSnapshotDeltaAndDesignAnnotations(t *testing.T) {
 	if err != nil || ann.Revision != 1 {
 		t.Fatalf("create annotation: %+v err=%v", ann, err)
 	}
-	updatedAnn, err := env.svc.UpdateAnnotation(ctx, ann.ID, UpdateAnnotationInput{
+	updatedAnn, err := env.svc.UpdateAnnotation(ctx, ann.ID, browser.UpdateAnnotationInput{
 		ExpectedRevision:  1,
 		ClearBrowserTabID: true,
 	})
 	if err != nil || updatedAnn.Revision != 2 || updatedAnn.BrowserTabID != nil {
 		t.Fatalf("update annotation clear tab_id: %+v err=%v", updatedAnn, err)
 	}
-	if _, err := env.svc.UpdateAnnotation(ctx, ann.ID, UpdateAnnotationInput{ExpectedRevision: 1}); !errors.Is(err, errno.RevisionConflict) {
+	if _, err := env.svc.UpdateAnnotation(ctx, ann.ID, browser.UpdateAnnotationInput{ExpectedRevision: 1}); !errors.Is(err, errno.RevisionConflict) {
 		t.Fatalf("expected RevisionConflict on stale revision, got %v", err)
 	}
 	if err := env.svc.DeleteAnnotation(ctx, ann.ID); err != nil {
@@ -767,11 +770,11 @@ func TestSingleOutboxAndSingleSessionSSEPublish(t *testing.T) {
 	}
 	defer sub.Close()
 
-	prof, err := env.svc.CreateProfile(ctx, CreateProfileInput{Name: "SingleEmit"})
+	prof, err := env.svc.CreateProfile(ctx, browser.CreateProfileInput{Name: "SingleEmit"})
 	if err != nil {
 		t.Fatalf("create profile: %v", err)
 	}
-	tab, err := env.svc.CreateTab(ctx, CreateTabInput{
+	tab, err := env.svc.CreateTab(ctx, browser.CreateTabInput{
 		ProfileID: prof.ID,
 		SessionID: &env.sessionID,
 		URL:       "http://127.0.0.1:3000/home",
@@ -780,10 +783,10 @@ func TestSingleOutboxAndSingleSessionSSEPublish(t *testing.T) {
 		t.Fatalf("create tab: %v", err)
 	}
 	newTitle := "Updated"
-	if _, err := env.svc.UpdateTab(ctx, tab.BrowserTabID, UpdateTabInput{Title: &newTitle}); err != nil {
+	if _, err := env.svc.UpdateTab(ctx, tab.BrowserTabID, browser.UpdateTabInput{Title: &newTitle}); err != nil {
 		t.Fatalf("update tab: %v", err)
 	}
-	ann, err := env.svc.CreateAnnotation(ctx, CreateAnnotationInput{
+	ann, err := env.svc.CreateAnnotation(ctx, browser.CreateAnnotationInput{
 		SessionID:    env.sessionID,
 		BrowserTabID: &tab.BrowserTabID,
 		Intent:       "change",
@@ -806,23 +809,23 @@ func TestSingleOutboxAndSingleSessionSSEPublish(t *testing.T) {
 	}
 
 	// Verify Session SSE cursor & handoff emit once via SessionBus without duplicate RealtimePublisher calls.
-	bypassCtx := BrowserExecutionContext{
+	bypassCtx := browser.ExecutionContext{
 		BotID:                 env.botID,
 		SessionID:             &env.sessionID,
 		SessionPermissionMode: permission.ModeFullAccess,
 		PermissionPolicy:      permission.Policy{AllowFullAccess: true},
 	}
-	env.runner.handler = func(_ context.Context, _ []string, _ []byte) (SubprocessResult, error) {
-		return SubprocessResult{
+	env.runner.handler = func(_ context.Context, _ []string, _ []byte) (browser.SubprocessResult, error) {
+		return browser.SubprocessResult{
 			ExitCode: 0,
 			Stdout:   `{"ok":true,"url":"http://127.0.0.1:3000/2fa","title":"Enter 2FA code","output":"Enter verification code"}`,
 		}, nil
 	}
 	sel := "#submit"
-	if _, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, BrowserActionRequest{
-		Action:   ActionClick,
+	if _, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{
+		Action:   browser.ActionClick,
 		Selector: &sel,
-		Cursor:   &CursorPosition{X: 12, Y: 34},
+		Cursor:   &browser.CursorPosition{X: 12, Y: 34},
 	}, bypassCtx); err != nil {
 		t.Fatalf("execute click: %v", err)
 	}
@@ -834,7 +837,7 @@ func TestSingleOutboxAndSingleSessionSSEPublish(t *testing.T) {
 	if !ok1 || !ok2 || ev1.Event == nil || ev2.Event == nil {
 		t.Fatalf("expected cursor + handoff SSE frames on SessionBus")
 	}
-	if ev1.Event.Event != session.EventBrowserAgentCursor || ev2.Event.Event != session.EventBrowserHandoffRequired {
+	if ev1.Event.Event != sse.EventBrowserAgentCursor || ev2.Event.Event != sse.EventBrowserHandoffRequired {
 		t.Fatalf("unexpected SessionBus event order: %s, %s", ev1.Event.Event, ev2.Event.Event)
 	}
 	if len(env.realtime.cursorEvs) != 0 || len(env.realtime.handoffEvs) != 0 {
@@ -857,7 +860,7 @@ func TestProcCommandRunnerCleanEnvStripsSecrets(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "sk-openai-canary-0002")
 	t.Setenv("GITHUB_TOKEN", "ghp_canary_0003")
 
-	runner := NewProcCommandRunner()
+	runner := browser.NewProcCommandRunner()
 	defer func() { _ = runner.Close(context.Background()) }()
 
 	var argv []string
@@ -881,35 +884,35 @@ func TestHeadlessDriverFlagInjectionBlocked(t *testing.T) {
 	invoked := 0
 	var lastArgv []string
 	runner := &fakeCommandRunner{
-		handler: func(_ context.Context, argv []string, _ []byte) (SubprocessResult, error) {
+		handler: func(_ context.Context, argv []string, _ []byte) (browser.SubprocessResult, error) {
 			invoked++
 			lastArgv = append([]string(nil), argv...)
-			return SubprocessResult{ExitCode: 0, Stdout: `{"ok":true}`}, nil
+			return browser.SubprocessResult{ExitCode: 0, Stdout: `{"ok":true}`}, nil
 		},
 	}
-	driver := NewHeadlessDriver("agent-browser", runner, eventbus.NewSecretRedactor())
+	driver := browser.NewHeadlessDriver("agent-browser", runner, eventbus.NewSecretRedactor())
 	ctx := context.Background()
 
 	strPtr := func(s string) *string { return &s }
 	attackCases := []struct {
 		name string
-		req  BrowserActionRequest
+		req  browser.ActionRequest
 	}{
-		{"selector flag injection", BrowserActionRequest{Action: ActionClick, Selector: strPtr("--cdp=ws://evil:9222")}},
-		{"value flag injection", BrowserActionRequest{Action: ActionFill, Selector: strPtr("#u"), Value: strPtr("--profile=/evil")}},
-		{"key flag injection", BrowserActionRequest{Action: ActionPress, Key: strPtr("--headless")}},
-		{"expect_url flag injection", BrowserActionRequest{Action: ActionClick, Selector: strPtr("#u"), ExpectURL: strPtr("--eval")}},
-		{"scroll direction flag injection", BrowserActionRequest{Action: ActionScroll, ExtraArgs: &BrowserActionExtraArgs{Direction: "--cdp", Amount: 10}}},
-		{"dialog invalid action", BrowserActionRequest{Action: ActionDialog, Value: strPtr("--cdp")}},
-		{"goto javascript scheme", BrowserActionRequest{Action: ActionGoto, URL: strPtr("javascript:alert(1)")}},
+		{"selector flag injection", browser.ActionRequest{Action: browser.ActionClick, Selector: strPtr("--cdp=ws://evil:9222")}},
+		{"value flag injection", browser.ActionRequest{Action: browser.ActionFill, Selector: strPtr("#u"), Value: strPtr("--profile=/evil")}},
+		{"key flag injection", browser.ActionRequest{Action: browser.ActionPress, Key: strPtr("--headless")}},
+		{"expect_url flag injection", browser.ActionRequest{Action: browser.ActionClick, Selector: strPtr("#u"), ExpectURL: strPtr("--eval")}},
+		{"scroll direction flag injection", browser.ActionRequest{Action: browser.ActionScroll, ExtraArgs: &browser.ActionExtraArgs{Direction: "--cdp", Amount: 10}}},
+		{"dialog invalid action", browser.ActionRequest{Action: browser.ActionDialog, Value: strPtr("--cdp")}},
+		{"goto javascript scheme", browser.ActionRequest{Action: browser.ActionGoto, URL: strPtr("javascript:alert(1)")}},
 	}
 	for _, tc := range attackCases {
 		if _, err := driver.ExecuteAction(ctx, tc.req, "", "/tmp/p", true, "", false); !errors.Is(err, errno.ValidationError) {
 			t.Fatalf("case %s: expected ValidationError, got %v", tc.name, err)
 		}
 	}
-	if _, err := driver.ExecuteBatch(ctx, []BrowserActionRequest{
-		{Action: ActionClick, Selector: strPtr("--cdp=ws://evil")},
+	if _, err := driver.ExecuteBatch(ctx, []browser.ActionRequest{
+		{Action: browser.ActionClick, Selector: strPtr("--cdp=ws://evil")},
 	}, true, nil, "", "/tmp/p", true, nil); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("batch flag injection: expected ValidationError, got %v", err)
 	}
@@ -918,8 +921,8 @@ func TestHeadlessDriverFlagInjectionBlocked(t *testing.T) {
 	}
 
 	// Valid action places -- before positional arguments and --expect-url before --.
-	if _, err := driver.ExecuteAction(ctx, BrowserActionRequest{
-		Action:    ActionClick,
+	if _, err := driver.ExecuteAction(ctx, browser.ActionRequest{
+		Action:    browser.ActionClick,
 		Selector:  strPtr("#btn"),
 		ExpectURL: strPtr("http://127.0.0.1:3000/ok"),
 	}, "", "/tmp/p", true, "", false); err != nil {
@@ -932,7 +935,7 @@ func TestHeadlessDriverFlagInjectionBlocked(t *testing.T) {
 }
 
 func TestProcCommandRunnerTreeGuardCleanup(t *testing.T) {
-	runner := NewProcCommandRunner()
+	runner := browser.NewProcCommandRunner()
 	defer func() { _ = runner.Close(context.Background()) }()
 
 	var argv []string
@@ -958,13 +961,13 @@ func TestBrowserDriverFailClosedEmptyHomeAndSnapshotRPC(t *testing.T) {
 	env := newBrowserTestEnv(t, nil)
 
 	// 1. Empty elloHome MUST fail closed instead of polluting CWD ("./browser/profiles").
-	emptyPool := NewHeadlessBrowserPool("", NewHeadlessDriver("agent-browser", env.runner, env.svc.Redactor()), HeadlessBrowserPoolConfig{}, nil)
+	emptyPool := browser.NewHeadlessBrowserPool("", browser.NewHeadlessDriver("agent-browser", env.runner, env.svc.Redactor()), browser.HeadlessBrowserPoolConfig{}, nil)
 	if _, err := emptyPool.ProfileDirFor("bprof_cwd"); !errors.Is(err, errno.BrowserDriverError) {
 		t.Fatalf("expected BrowserDriverError for empty elloHome, got %v", err)
 	}
 
 	// 2. Non-JSON, malformed JSON, empty batch results, and corrupted batch steps MUST fail closed.
-	driver := NewHeadlessDriver("agent-browser", env.runner, env.svc.Redactor())
+	driver := browser.NewHeadlessDriver("agent-browser", env.runner, env.svc.Redactor())
 	sel := "#btn"
 	for _, tc := range []struct {
 		name   string
@@ -973,27 +976,27 @@ func TestBrowserDriverFailClosedEmptyHomeAndSnapshotRPC(t *testing.T) {
 		{"plain text stdout", "not json at all"},
 		{"truncated json", `{"ok":true`},
 	} {
-		env.runner.handler = func(_ context.Context, _ []string, _ []byte) (SubprocessResult, error) {
-			return SubprocessResult{ExitCode: 0, Stdout: tc.stdout}, nil
+		env.runner.handler = func(_ context.Context, _ []string, _ []byte) (browser.SubprocessResult, error) {
+			return browser.SubprocessResult{ExitCode: 0, Stdout: tc.stdout}, nil
 		}
-		if _, err := driver.ExecuteAction(ctx, BrowserActionRequest{Action: ActionClick, Selector: &sel}, "", env.tmpDir, true, "", false); !errors.Is(err, errno.BrowserDriverError) {
+		if _, err := driver.ExecuteAction(ctx, browser.ActionRequest{Action: browser.ActionClick, Selector: &sel}, "", env.tmpDir, true, "", false); !errors.Is(err, errno.BrowserDriverError) {
 			t.Fatalf("%s: expected BrowserDriverError, got %v", tc.name, err)
 		}
 	}
 	// Missing "ok" field MUST fail closed (OK == false).
-	env.runner.handler = func(_ context.Context, _ []string, _ []byte) (SubprocessResult, error) {
-		return SubprocessResult{ExitCode: 0, Stdout: `{"output":"missing-ok"}`}, nil
+	env.runner.handler = func(_ context.Context, _ []string, _ []byte) (browser.SubprocessResult, error) {
+		return browser.SubprocessResult{ExitCode: 0, Stdout: `{"output":"missing-ok"}`}, nil
 	}
-	outMissingOK, err := driver.ExecuteAction(ctx, BrowserActionRequest{Action: ActionClick, Selector: &sel}, "", env.tmpDir, true, "", false)
+	outMissingOK, err := driver.ExecuteAction(ctx, browser.ActionRequest{Action: browser.ActionClick, Selector: &sel}, "", env.tmpDir, true, "", false)
 	if err != nil || outMissingOK.OK {
 		t.Fatalf("expected OK=false when ok field omitted, got out=%+v err=%v", outMissingOK, err)
 	}
 	// Batch with empty results array or corrupted step MUST fail closed.
 	for _, badBatch := range []string{`{"results":[]}`, `{"results":["corrupt-step"]}`, `not-json`} {
-		env.runner.handler = func(_ context.Context, _ []string, _ []byte) (SubprocessResult, error) {
-			return SubprocessResult{ExitCode: 0, Stdout: badBatch}, nil
+		env.runner.handler = func(_ context.Context, _ []string, _ []byte) (browser.SubprocessResult, error) {
+			return browser.SubprocessResult{ExitCode: 0, Stdout: badBatch}, nil
 		}
-		if _, err := driver.ExecuteBatch(ctx, []BrowserActionRequest{{Action: ActionClick, Selector: &sel}}, true, nil, "", env.tmpDir, true, nil); !errors.Is(err, errno.BrowserDriverError) {
+		if _, err := driver.ExecuteBatch(ctx, []browser.ActionRequest{{Action: browser.ActionClick, Selector: &sel}}, true, nil, "", env.tmpDir, true, nil); !errors.Is(err, errno.BrowserDriverError) {
 			t.Fatalf("batch %s: expected BrowserDriverError, got %v", badBatch, err)
 		}
 	}
@@ -1001,16 +1004,16 @@ func TestBrowserDriverFailClosedEmptyHomeAndSnapshotRPC(t *testing.T) {
 	// 3. Missing workspace root MUST fail closed for file:// URLs.
 	missingRoot := filepath.Join(env.tmpDir, "does-not-exist-root")
 	missingFileURI := "file:///" + strings.TrimPrefix(filepath.ToSlash(filepath.Join(missingRoot, "index.html")), "/")
-	if err := ValidateNavigationURL(missingFileURI, []string{missingRoot}, false); !errors.Is(err, errno.PathAccessDenied) {
+	if err := browser.ValidateNavigationURL(missingFileURI, []string{missingRoot}, false); !errors.Is(err, errno.PathAccessDenied) {
 		t.Fatalf("expected PathAccessDenied when file:// workspace root does not exist, got %v", err)
 	}
 
 	// 4. Desktop host online WITHOUT CDPWSURL routes snapshot over browser.snapshot RPC (never silently skipped).
-	prof, err := env.svc.CreateProfile(ctx, CreateProfileInput{Name: "DesktopSnap"})
+	prof, err := env.svc.CreateProfile(ctx, browser.CreateProfileInput{Name: "DesktopSnap"})
 	if err != nil {
 		t.Fatalf("create profile: %v", err)
 	}
-	tab, err := env.svc.CreateTab(ctx, CreateTabInput{
+	tab, err := env.svc.CreateTab(ctx, browser.CreateTabInput{
 		ProfileID: prof.ID,
 		SessionID: &env.sessionID,
 		URL:       "http://127.0.0.1:3000/desk",
@@ -1018,20 +1021,20 @@ func TestBrowserDriverFailClosedEmptyHomeAndSnapshotRPC(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create tab: %v", err)
 	}
-	env.dispatcher.registerHost(t, "desk_rpc_1", []hostbridge.Capability{hostbridge.CapabilityWebviewBrowser}, "", "darwin")
+	env.dispatcher.registerHost(t, "desk_rpc_1", []protocol.Capability{protocol.CapabilityWebviewBrowser}, "", "darwin")
 	env.dispatcher.callFunc = func(_ context.Context, _, method string, _ any) (json.RawMessage, error) {
 		if method == "browser.snapshot" {
 			return json.RawMessage(`{"ok":true,"snapshot":"button \"Desktop\" [ref=e9]","url":"http://127.0.0.1:3000/desk"}`), nil
 		}
 		return json.RawMessage(`{"ok":true}`), nil
 	}
-	snap, err := env.svc.CaptureSnapshot(ctx, tab.BrowserTabID, true, true, true, nil, BrowserExecutionContext{BotID: env.botID})
-	if err != nil || snap.HostKind != HostKindDesktop || !strings.Contains(snap.Snapshot, "[ref=e9]") {
+	snap, err := env.svc.CaptureSnapshot(ctx, tab.BrowserTabID, true, true, true, nil, browser.ExecutionContext{BotID: env.botID})
+	if err != nil || snap.HostKind != browser.HostKindDesktop || !strings.Contains(snap.Snapshot, "[ref=e9]") {
 		t.Fatalf("expected desktop RPC snapshot with [ref=e9], got snap=%+v err=%v", snap, err)
 	}
 
 	// 5. Ordered go-udiff detects line reordering + golang-lru/v2 bounds tracked tabs.
-	tracker := NewSnapshotDeltaTracker(2, 6000, 200, 0.99)
+	tracker := browser.NewSnapshotDeltaTracker(2, 6000, 200, 0.99)
 	tracker.ComputeDelta("btab_a", "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8", true)
 	reordered := tracker.ComputeDelta("btab_a", "line 1\nline 3\nline 2\nline 4\nline 5\nline 6\nline 7\nline 8", true)
 	if !reordered.IsDelta || reordered.ChangedLines == 0 || reordered.Text == "[delta: no changes]" {
@@ -1047,8 +1050,8 @@ func TestBrowserDriverFailClosedEmptyHomeAndSnapshotRPC(t *testing.T) {
 func TestHeadlessBrowserPoolConcurrentRaceAndEviction(t *testing.T) {
 	ctx := context.Background()
 	runner := &fakeCommandRunner{}
-	driver := NewHeadlessDriver("agent-browser", runner, eventbus.NewSecretRedactor())
-	pool := NewHeadlessBrowserPool(t.TempDir(), driver, HeadlessBrowserPoolConfig{
+	driver := browser.NewHeadlessDriver("agent-browser", runner, eventbus.NewSecretRedactor())
+	pool := browser.NewHeadlessBrowserPool(t.TempDir(), driver, browser.HeadlessBrowserPoolConfig{
 		MaxProfiles: 2,
 		IdleTTL:     time.Nanosecond,
 	}, nil)
@@ -1063,7 +1066,7 @@ func TestHeadlessBrowserPoolConcurrentRaceAndEviction(t *testing.T) {
 			defer wg.Done()
 			prof := fmt.Sprintf("bprof_conc_%d", id%3)
 			for range 10 {
-				if _, err := pool.ExecuteAction(ctx, prof, BrowserActionRequest{Action: ActionClick, Selector: &sel}, "", false); err != nil {
+				if _, err := pool.ExecuteAction(ctx, prof, browser.ActionRequest{Action: browser.ActionClick, Selector: &sel}, "", false); err != nil {
 					errCh <- err
 					return
 				}
@@ -1084,11 +1087,11 @@ func TestHeadlessBrowserPoolConcurrentRaceAndEviction(t *testing.T) {
 func TestBrowserCaptureSnapshotRespectsDenyAndAskTools(t *testing.T) {
 	ctx := context.Background()
 	env := newBrowserTestEnv(t, nil)
-	prof, err := env.svc.CreateProfile(ctx, CreateProfileInput{Name: "PermSnap"})
+	prof, err := env.svc.CreateProfile(ctx, browser.CreateProfileInput{Name: "PermSnap"})
 	if err != nil {
 		t.Fatalf("create profile: %v", err)
 	}
-	tab, err := env.svc.CreateTab(ctx, CreateTabInput{
+	tab, err := env.svc.CreateTab(ctx, browser.CreateTabInput{
 		ProfileID: prof.ID,
 		SessionID: &env.sessionID,
 		URL:       "http://127.0.0.1:3000/secret",
@@ -1098,9 +1101,9 @@ func TestBrowserCaptureSnapshotRespectsDenyAndAskTools(t *testing.T) {
 	}
 
 	called := 0
-	env.runner.handler = func(_ context.Context, _ []string, _ []byte) (SubprocessResult, error) {
+	env.runner.handler = func(_ context.Context, _ []string, _ []byte) (browser.SubprocessResult, error) {
 		called++
-		return SubprocessResult{ExitCode: 0, Stdout: `{"ok":true,"snapshot":"SECRET PAGE CONTENT"}`}, nil
+		return browser.SubprocessResult{ExitCode: 0, Stdout: `{"ok":true,"snapshot":"SECRET PAGE CONTENT"}`}, nil
 	}
 
 	for _, tc := range []struct {
@@ -1116,7 +1119,7 @@ func TestBrowserCaptureSnapshotRespectsDenyAndAskTools(t *testing.T) {
 			policy: permission.Policy{AskTools: map[string]struct{}{"browser_snapshot": {}}},
 		},
 	} {
-		if _, err := env.svc.CaptureSnapshot(ctx, tab.BrowserTabID, true, true, true, nil, BrowserExecutionContext{
+		if _, err := env.svc.CaptureSnapshot(ctx, tab.BrowserTabID, true, true, true, nil, browser.ExecutionContext{
 			BotID:            env.botID,
 			SessionID:        &env.sessionID,
 			PermissionPolicy: tc.policy,
@@ -1133,7 +1136,7 @@ func TestProcCommandRunnerTimeoutKillsGrandchildPromptly(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell grandchild timeout test")
 	}
-	runner := NewProcCommandRunner()
+	runner := browser.NewProcCommandRunner()
 	defer func() { _ = runner.Close(context.Background()) }()
 
 	start := time.Now()

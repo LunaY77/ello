@@ -22,6 +22,9 @@ import (
 	"github.com/LunaY77/ello/server/biz/pack"
 	sessionrouter "github.com/LunaY77/ello/server/biz/router/session"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/biz/service/session/visuals"
 )
 
 type controllableRunnerPort struct {
@@ -43,25 +46,25 @@ func (r *controllableRunnerPort) setAutoComplete(v bool) {
 	r.mu.Unlock()
 }
 
-func (r *controllableRunnerPort) Capabilities(sessionsvc.HarnessID) sessionsvc.RunnerCapabilities {
-	return sessionsvc.RunnerCapabilities{LiveSteer: true, NativeForkAtHead: true, NativeCompact: true}
+func (r *controllableRunnerPort) Capabilities(sse.HarnessID) scheduler.RunnerCapabilities {
+	return scheduler.RunnerCapabilities{LiveSteer: true, NativeForkAtHead: true, NativeCompact: true}
 }
 
-func (r *controllableRunnerPort) StartRun(_ context.Context, req sessionsvc.RunExecRequest) (sessionsvc.RunHandle, error) {
+func (r *controllableRunnerPort) StartRun(_ context.Context, req scheduler.RunExecRequest) (scheduler.RunHandle, error) {
 	r.mu.Lock()
 	auto := r.autoComplete
 	r.mu.Unlock()
 	h := &controllableRunHandle{
 		runID:     req.RunID,
-		releaseCh: make(chan sessionsvc.RunOutcome, 1),
-		steerCh:   make(chan sessionsvc.RunInputItem, 8),
+		releaseCh: make(chan scheduler.RunOutcome, 1),
+		steerCh:   make(chan scheduler.RunInputItem, 8),
 		cancelCh:  make(chan struct{}),
 	}
 	if auto {
-		h.releaseCh <- sessionsvc.RunOutcome{
-			Status:        sessionsvc.RunStatusCompleted,
+		h.releaseCh <- scheduler.RunOutcome{
+			Status:        scheduler.RunStatusCompleted,
 			AssistantText: "hello from fake runner",
-			Usage:         &sessionsvc.RunUsage{InputTokens: 10, OutputTokens: 5},
+			Usage:         &scheduler.RunUsage{InputTokens: 10, OutputTokens: 5},
 		}
 	}
 	r.startedCh <- h
@@ -70,15 +73,15 @@ func (r *controllableRunnerPort) StartRun(_ context.Context, req sessionsvc.RunE
 
 type controllableRunHandle struct {
 	runID     string
-	releaseCh chan sessionsvc.RunOutcome
-	steerCh   chan sessionsvc.RunInputItem
+	releaseCh chan scheduler.RunOutcome
+	steerCh   chan scheduler.RunInputItem
 	cancelCh  chan struct{}
 	once      sync.Once
 }
 
 func (f *controllableRunHandle) RunID() string { return f.runID }
 func (f *controllableRunHandle) PID() int      { return 0 }
-func (f *controllableRunHandle) Steer(_ context.Context, item sessionsvc.RunInputItem) (bool, error) {
+func (f *controllableRunHandle) Steer(_ context.Context, item scheduler.RunInputItem) (bool, error) {
 	f.steerCh <- item
 	return true, nil
 }
@@ -93,14 +96,14 @@ func (f *controllableRunHandle) ForceKill(context.Context) error {
 	return nil
 }
 
-func (f *controllableRunHandle) Wait(ctx context.Context) (sessionsvc.RunOutcome, error) {
+func (f *controllableRunHandle) Wait(ctx context.Context) (scheduler.RunOutcome, error) {
 	select {
 	case out := <-f.releaseCh:
 		return out, nil
 	case <-f.cancelCh:
-		return sessionsvc.RunOutcome{Status: sessionsvc.RunStatusCancelled}, nil
+		return scheduler.RunOutcome{Status: scheduler.RunStatusCancelled}, nil
 	case <-ctx.Done():
-		return sessionsvc.RunOutcome{Status: sessionsvc.RunStatusCancelled}, ctx.Err()
+		return scheduler.RunOutcome{Status: scheduler.RunStatusCancelled}, ctx.Err()
 	}
 }
 
@@ -129,7 +132,7 @@ func setupSessionHandlerEnv(t *testing.T) (*server.Hertz, *sessionsvc.Service, *
 	if err != nil {
 		t.Fatalf("journal.NewStore: %v", err)
 	}
-	bus := sessionsvc.NewEventBus(sessionsvc.BusOptions{HeartbeatInterval: 20 * time.Millisecond})
+	bus := sse.NewEventBus(sse.BusOptions{HeartbeatInterval: 20 * time.Millisecond})
 	t.Cleanup(bus.Close)
 	runner := newControllableRunnerPort()
 	svc, err := sessionsvc.NewService(sessionsvc.Options{
@@ -241,7 +244,7 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PATCH queue/{qid} = %d %s", rec.Code, rec.Body.String())
 	}
-	var patchedQ sessionsvc.QueueItemResponse
+	var patchedQ scheduler.QueueItemResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &patchedQ); err != nil || patchedQ.ID != *qMsg2.QueueItemID || patchedQ.Text != "urgent edited task" {
 		t.Fatalf("unexpected patched queue item: %s (err=%v)", rec.Body.String(), err)
 	}
@@ -251,8 +254,8 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST queue/{qid}/promote = %d %s", rec.Code, rec.Body.String())
 	}
-	var promotedQ sessionsvc.QueueItemResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &promotedQ); err != nil || promotedQ.ID != *qMsg2.QueueItemID || promotedQ.Status != sessionsvc.QueueStatusInjected {
+	var promotedQ scheduler.QueueItemResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &promotedQ); err != nil || promotedQ.ID != *qMsg2.QueueItemID || promotedQ.Status != scheduler.QueueStatusInjected {
 		t.Fatalf("unexpected promoted queue item: %s (err=%v)", rec.Body.String(), err)
 	}
 	steered := <-activeHandle.steerCh
@@ -385,7 +388,7 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 	}
 
 	// Visual HTML + Image (PNG allowed, SVG forbidden 415).
-	vs := sessionsvc.NewVisualScratchService(elloHome)
+	vs := visuals.NewVisualScratchService(elloHome)
 	scratchDir, err := vs.EnsureScratchDir(created.ID)
 	if err != nil {
 		t.Fatalf("EnsureScratchDir: %v", err)

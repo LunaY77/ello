@@ -169,49 +169,49 @@ func isWhitelistedApp(policy Policy, meta RiskMetadata) bool {
 	return false
 }
 
-func classifyBrowser(tool string, meta RiskMetadata) (cat Category, risk RiskLevel, code, reason string, matched bool) {
+func classifyBrowser(tool string, meta RiskMetadata) (cat Category, risk shell.RiskLevel, code, reason string, matched bool) {
 	if _, isHandoff := browserHandoffTools[tool]; isHandoff || strings.TrimSpace(meta.HandoffReason) != "" {
-		return CategoryBrowserHandoff, RiskL2, "browser_handoff_required",
+		return CategoryBrowserHandoff, shell.RiskL2, "browser_handoff_required",
 			"Human handoff is required for passkey, 2FA, CAPTCHA, login, or payment.", true
 	}
 	if _, isRead := browserReadTools[tool]; isRead {
-		return CategoryReadOnly, RiskL0, "browser_readonly_l0", "Read-only browser observation.", true
+		return CategoryReadOnly, shell.RiskL0, "browser_readonly_l0", "Read-only browser observation.", true
 	}
 	if _, isWrite := browserWriteTools[tool]; !isWrite {
 		return "", "", "", "", false
 	}
 	if IsLocalhostOrigin(meta.URLOrigin) {
-		return CategoryBrowserLocalhostWrite, RiskL1, "browser_localhost_l1",
+		return CategoryBrowserLocalhostWrite, shell.RiskL1, "browser_localhost_l1",
 			fmt.Sprintf("Localhost browser interaction (%s).", meta.URLOrigin), true
 	}
 	originLabel := meta.URLOrigin
 	if strings.TrimSpace(originLabel) == "" {
 		originLabel = "unknown origin"
 	}
-	return CategoryBrowserExternalWrite, RiskL2, "browser_external_write_l2",
+	return CategoryBrowserExternalWrite, shell.RiskL2, "browser_external_write_l2",
 		fmt.Sprintf("External-site browser write (%s) requires L2 approval.", originLabel), true
 }
 
-func classifyComputer(tool string, policy Policy, meta RiskMetadata) (cat Category, risk RiskLevel, code, reason string, matched bool) {
+func classifyComputer(tool string, policy Policy, meta RiskMetadata) (cat Category, risk shell.RiskLevel, code, reason string, matched bool) {
 	if _, isRead := computerReadTools[tool]; isRead {
 		if meta.RequiresForeground {
-			return CategoryComputerForeground, RiskL2, "computer_foreground_l2",
+			return CategoryComputerForeground, shell.RiskL2, "computer_foreground_l2",
 				"Foreground window restoration requires L2 approval.", true
 		}
 		if isWhitelistedApp(policy, meta) || (strings.TrimSpace(meta.AppBundleID) == "" && strings.TrimSpace(meta.AppName) == "") {
-			return CategoryReadOnly, RiskL0, "computer_readonly_l0", "Read-only computer inspection.", true
+			return CategoryReadOnly, shell.RiskL0, "computer_readonly_l0", "Read-only computer inspection.", true
 		}
-		return CategoryComputerForeground, RiskL2, "computer_unlisted_app_l2",
+		return CategoryComputerForeground, shell.RiskL2, "computer_unlisted_app_l2",
 			"Non-whitelisted desktop app access requires L2 approval.", true
 	}
 	if _, isWrite := computerWriteTools[tool]; !isWrite {
 		return "", "", "", "", false
 	}
 	if meta.RequiresForeground || !isWhitelistedApp(policy, meta) {
-		return CategoryComputerForeground, RiskL2, "computer_foreground_l2",
+		return CategoryComputerForeground, shell.RiskL2, "computer_foreground_l2",
 			"Foreground or non-whitelisted computer action requires L2 approval.", true
 	}
-	return CategoryComputerBackgroundWrite, RiskL1, "computer_background_write_l1",
+	return CategoryComputerBackgroundWrite, shell.RiskL1, "computer_background_write_l1",
 		"Whitelisted background semantic computer action.", true
 }
 
@@ -222,32 +222,32 @@ func ClassifyAction(
 	policy Policy,
 	meta RiskMetadata,
 	pathChecks []PathCheckResult,
-	shellAnalysis *ShellAnalysisResult,
-) (Category, RiskLevel, string, string) {
+	shellAnalysis *shell.AnalysisResult,
+) (Category, shell.RiskLevel, string, string) {
 	for _, chk := range pathChecks {
-		if chk.RiskLevel == RiskL2 {
+		if chk.RiskLevel == shell.RiskL2 {
 			cat := CategorySensitivePath
 			if !chk.WithinAllowedRoots {
 				cat = CategoryOutOfRootAccess
 			}
-			return cat, RiskL2, chk.ReasonCode, chk.Reason
+			return cat, shell.RiskL2, chk.ReasonCode, chk.Reason
 		}
 	}
 
 	if shellAnalysis != nil {
-		if shellAnalysis.RiskLevel == RiskL0 && shellAnalysis.IsElloHostPrimitive {
-			return CategoryReadOnly, RiskL0, "shell_ello_host_primitive_l0",
+		if shellAnalysis.RiskLevel == shell.RiskL0 && shellAnalysis.IsElloHostPrimitive {
+			return CategoryReadOnly, shell.RiskL0, "shell_ello_host_primitive_l0",
 				"Shell AST verified controlled built-in ello host primitive."
 		}
 		if shellAnalysis.IsSafeL1 {
-			return CategoryShellCommand, RiskL1, "shell_safe_l1",
+			return CategoryShellCommand, shell.RiskL1, "shell_safe_l1",
 				"Shell AST verified all subcommands safe."
 		}
 		reason := "Shell command requires L2 approval."
 		if len(shellAnalysis.Reasons) > 0 {
 			reason = shellAnalysis.Reasons[0]
 		}
-		return CategoryShellCommand, RiskL2, "shell_escalated_l2", reason
+		return CategoryShellCommand, shell.RiskL2, "shell_escalated_l2", reason
 	}
 
 	if cat, risk, code, reason, ok := classifyBrowser(tool, meta); ok {
@@ -257,13 +257,13 @@ func ClassifyAction(
 		return cat, risk, code, reason
 	}
 	if _, ok := ReadonlyTools[tool]; ok {
-		return CategoryReadOnly, RiskL0, "readonly_l0", "Read-only workspace operation."
+		return CategoryReadOnly, shell.RiskL0, "readonly_l0", "Read-only workspace operation."
 	}
 	if _, ok := WorkspaceWriteTools[tool]; ok {
-		return CategoryWorkspaceFileEdit, RiskL1, "workspace_file_edit_l1",
+		return CategoryWorkspaceFileEdit, shell.RiskL1, "workspace_file_edit_l1",
 			"Workspace file edit contained within allowed roots."
 	}
-	return CategoryOutOfRootAccess, RiskL2, "unknown_tool_l2",
+	return CategoryOutOfRootAccess, shell.RiskL2, "unknown_tool_l2",
 		fmt.Sprintf("Unclassified tool '%s' escalates to L2.", tool)
 }
 
@@ -273,7 +273,7 @@ func ClassifyAction(
 func ApplyPermissionMatrix(
 	effectiveMode Mode,
 	category Category,
-	riskLevel RiskLevel,
+	riskLevel shell.RiskLevel,
 	detailCode string,
 	detailReason string,
 	fallbackCode string,
@@ -281,20 +281,20 @@ func ApplyPermissionMatrix(
 	if category == CategoryBrowserHandoff {
 		return ActionAsk, detailCode, detailReason
 	}
-	if riskLevel == RiskL0 {
+	if riskLevel == shell.RiskL0 {
 		return ActionAllow, detailCode, detailReason
 	}
 	if effectiveMode == ModeFullAccess {
 		return ActionAllow, "full_access_" + detailCode, detailReason
 	}
 	if effectiveMode == ModeSmartAuto {
-		if riskLevel == RiskL1 {
+		if riskLevel == shell.RiskL1 {
 			return ActionAllow, "smart_auto_" + detailCode, detailReason
 		}
 		return ActionAsk, detailCode, detailReason
 	}
 	if effectiveMode == ModeAcceptEdits {
-		if category == CategoryWorkspaceFileEdit && riskLevel == RiskL1 {
+		if category == CategoryWorkspaceFileEdit && riskLevel == shell.RiskL1 {
 			return ActionAllow, "accept_edits_workspace_edit", detailReason
 		}
 		return ActionAsk, detailCode, detailReason

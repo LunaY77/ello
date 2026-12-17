@@ -77,16 +77,32 @@ func TestGitHubGraphQLAndGitPushGuards(t *testing.T) {
 		}
 	}
 
-	// CLI guards must block GraphQL mutations, --input on graphql, and implicit/bulk git push.
+	// CLI guards must block GraphQL mutations, opaque file inputs (-F query=@... / --input),
+	// and implicit/bulk/wildcard git push refspecs.
 	blockedCLI := [][]string{
 		{"gh", "api", "graphql", "-f", "query=mutation { mergePullRequest(input:{}) { clientMutationId } }"},
+		{"gh", "api", "graphql", "-fquery=mutation { mergePullRequest(input:{}) { clientMutationId } }"},
+		{"gh", "api", "graphql", "-F", "query=@{evil}.gql"},
+		{"gh", "api", "graphql", "--field=query=@{evil}.gql"},
+		{"gh", "api", "graphql", "-Fquery=@{evil}.gql"},
+		{"gh", "api", "graphql", "-F", "query=@-"},
 		{"gh", "api", "graphql", "--input", "/tmp/payload.json"},
 		{"gh", "api", "-X", "POST", "/graphql"},
+		{"gh", "api", "-X", "PATCH", "/repos/LunaY77/ello/git/refs/heads/feat/x", "-F", "force=@flag.txt"},
 		{"git", "push"},
 		{"git", "push", "origin"},
 		{"git", "push", "--all", "origin"},
 		{"git", "push", "--branches", "origin"},
 		{"git", "push", "--mirror", "origin"},
+		{"git", "push", "origin", "HEAD"},
+		{"git", "push", "origin", "+HEAD"},
+		{"git", "push", "origin", "@"},
+		{"git", "push", "origin", "feat/x:HEAD"},
+		{"git", "push", "origin", ":"},
+		{"git", "push", "origin", "HEAD:"},
+		{"git", "push", "origin", "refs/heads/*:refs/heads/*"},
+		{"git", "push", "origin", "refs/heads/*"},
+		{"git", "push", "origin", "feat/x:refs/heads/main"},
 	}
 	for _, argv := range blockedCLI {
 		if err := gh.AssertGitHubCLIArgvAllowed(argv); !errors.Is(err, errno.GitHubForbiddenOperation) {
@@ -96,7 +112,10 @@ func TestGitHubGraphQLAndGitPushGuards(t *testing.T) {
 
 	allowedCLI := [][]string{
 		{"gh", "api", "graphql", "-f", "query=query { viewer { login } }"},
+		{"gh", "api", "graphql", "-F", "query=query { viewer { login } }", "-F", "variables=@vars.json"},
 		{"git", "push", "origin", "feat/safe-branch"},
+		{"git", "push", "origin", "HEAD:feat/safe-branch"},
+		{"git", "push", "origin", "HEAD:refs/heads/feat/safe-branch"},
 	}
 	for _, argv := range allowedCLI {
 		if err := gh.AssertGitHubCLIArgvAllowed(argv); err != nil {

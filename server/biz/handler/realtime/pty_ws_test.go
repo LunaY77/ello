@@ -20,7 +20,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	"github.com/LunaY77/ello/server/biz/middleware"
-	"github.com/LunaY77/ello/server/biz/service/workspacert"
+	"github.com/LunaY77/ello/server/biz/service/workspacert/terminal"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/pty"
 )
@@ -562,7 +562,7 @@ func TestPTYWSDuplexFramesReplayProcessExitAndErrors(t *testing.T) {
 func TestPTYWSRealManagedTerminalAndPongTimeout(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
-	termSvc := workspacert.NewTerminalService(workspacert.TerminalServiceConfig{})
+	termSvc := terminal.NewService(terminal.ServiceConfig{})
 	defer func() { _ = termSvc.Close() }()
 
 	var sh string
@@ -574,7 +574,7 @@ func TestPTYWSRealManagedTerminalAndPongTimeout(t *testing.T) {
 		sh = "/bin/sh"
 		args = []string{"-c", "echo REAL_PTY_WS_OK; exit 0"}
 	}
-	snap, err := termSvc.CreateTerminal(ctx, workspacert.CreateTerminalInput{
+	snap, err := termSvc.CreateTerminal(ctx, terminal.CreateInput{
 		WorktreeID:   "wt_real_ws",
 		WorktreePath: root,
 		Shell:        sh,
@@ -681,14 +681,14 @@ func TestPTYWSRealManagedTerminalAndPongTimeout(t *testing.T) {
 func TestPTYWSRapidExitAlwaysDeliversExitFrame(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
-	termSvc := workspacert.NewTerminalService(workspacert.TerminalServiceConfig{})
+	termSvc := terminal.NewService(terminal.ServiceConfig{})
 	defer func() { _ = termSvc.Close() }()
 
 	sh, args := "/bin/sh", []string{"-c", "echo FAST_EXIT_OK; exit 0"}
 	if runtime.GOOS == "windows" {
 		sh, args = "cmd.exe", []string{"/d", "/c", "echo FAST_EXIT_OK & exit 0"}
 	}
-	snap, err := termSvc.CreateTerminal(ctx, workspacert.CreateTerminalInput{
+	snap, err := termSvc.CreateTerminal(ctx, terminal.CreateInput{
 		WorktreeID:   "wt_fast_exit",
 		WorktreePath: root,
 		Shell:        sh,

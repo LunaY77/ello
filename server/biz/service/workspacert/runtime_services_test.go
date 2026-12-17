@@ -23,6 +23,10 @@ import (
 	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/service/workspace"
 	"github.com/LunaY77/ello/server/biz/service/workspacert"
+	"github.com/LunaY77/ello/server/biz/service/workspacert/files"
+	"github.com/LunaY77/ello/server/biz/service/workspacert/ports"
+	"github.com/LunaY77/ello/server/biz/service/workspacert/terminal"
+	"github.com/LunaY77/ello/server/biz/service/workspacert/workbench"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 	"github.com/LunaY77/ello/server/pkg/proc"
@@ -61,7 +65,7 @@ type workbenchShellCmdBuilder struct {
 
 func newWorkbenchShellCmdBuilder(t *testing.T, defaultShell string) workbenchShellCmdBuilder {
 	t.Helper()
-	resolved, err := workspacert.ResolveShell("", defaultShell)
+	resolved, err := terminal.ResolveShell("", defaultShell)
 	if err != nil {
 		t.Fatalf("ResolveShell failed: %v", err)
 	}
@@ -150,7 +154,7 @@ func TestTerminalServiceLifecycleAndEnvFilter(t *testing.T) {
 	// 1. CredentialFilter strips blocked names, prefixes, and registered secret values.
 	reg := eventbus.NewInMemorySecretRegistry(0, 0, "super_secret_runtime_token_999")
 	redactor := eventbus.NewSecretRedactor(eventbus.WithRegistry(reg))
-	cf := workspacert.NewCredentialFilter(workspacert.CredentialFilterConfig{Redactor: redactor})
+	cf := terminal.NewCredentialFilter(terminal.CredentialFilterConfig{Redactor: redactor})
 	sanitized := cf.SanitizeEnv(
 		[]string{
 			"PATH=/usr/bin",
@@ -182,7 +186,7 @@ func TestTerminalServiceLifecycleAndEnvFilter(t *testing.T) {
 	// 2. Real PTY lifecycle via TerminalService.
 	var invalidated []string
 	bus := &fakeGlobalBus{}
-	svc := workspacert.NewTerminalService(workspacert.TerminalServiceConfig{
+	svc := terminal.NewService(terminal.ServiceConfig{
 		DB:               db,
 		CredentialFilter: cf,
 		GlobalBus:        bus,
@@ -191,7 +195,7 @@ func TestTerminalServiceLifecycleAndEnvFilter(t *testing.T) {
 	defer func() { _ = svc.Close() }()
 
 	// Reject escaping CWD before spawning PTY.
-	if _, err := svc.CreateTerminal(ctx, workspacert.CreateTerminalInput{
+	if _, err := svc.CreateTerminal(ctx, terminal.CreateInput{
 		WorktreeID: wtID,
 		Cwd:        "../outside",
 	}); !errors.Is(err, errno.HardBlockedL3) {
@@ -199,7 +203,7 @@ func TestTerminalServiceLifecycleAndEnvFilter(t *testing.T) {
 	}
 
 	sh, args := shellEchoSleepCmd("PTY_HELLO_187")
-	snap, err := svc.CreateTerminal(ctx, workspacert.CreateTerminalInput{
+	snap, err := svc.CreateTerminal(ctx, terminal.CreateInput{
 		WorktreeID: wtID,
 		Shell:      sh,
 		Args:       args,
@@ -210,7 +214,7 @@ func TestTerminalServiceLifecycleAndEnvFilter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTerminal: %v", err)
 	}
-	if !strings.HasPrefix(snap.ID, workspacert.PrefixTerminal) || snap.Cols != 100 || snap.Rows != 30 || snap.Status != "running" {
+	if !strings.HasPrefix(snap.ID, terminal.PrefixTerminal) || snap.Cols != 100 || snap.Rows != 30 || snap.Status != "running" {
 		t.Fatalf("unexpected terminal snapshot: %+v", snap)
 	}
 
@@ -249,10 +253,10 @@ func TestTerminalServiceLifecycleAndEnvFilter(t *testing.T) {
 }
 
 type staticPIDProvider struct {
-	entries map[string][]workspacert.RootPIDEntry
+	entries map[string][]terminal.RootPIDEntry
 }
 
-func (p staticPIDProvider) GetWorktreeRootPIDs(worktreeID string) []workspacert.RootPIDEntry {
+func (p staticPIDProvider) GetWorktreeRootPIDs(worktreeID string) []terminal.RootPIDEntry {
 	return p.entries[worktreeID]
 }
 
@@ -263,22 +267,22 @@ func TestPortScannerDiscoveryAndCacheTTL(t *testing.T) {
 
 	// 1. Verify lsof parser (both -F pcn and table format) + BuildPortURL.
 	fieldOut := "p1234\ncnode\nn*:3000\nn[::1]:8443\np5678\ncpython3\nn127.0.0.1:443\n"
-	parsedField := workspacert.ParseLsofOutput(fieldOut)
+	parsedField := ports.ParseLsofOutput(fieldOut)
 	if len(parsedField) != 3 || parsedField[0].Port != 3000 || parsedField[1].Host != "::1" || parsedField[2].Port != 443 {
 		t.Fatalf("ParseLsofOutput(-F pcn) = %+v", parsedField)
 	}
 	tableOut := "COMMAND  PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\nnode\\x20js 1234 user 20u IPv4 0x1 0t0 TCP 0.0.0.0:5173 (LISTEN)\n"
-	parsedTable := workspacert.ParseLsofOutput(tableOut)
+	parsedTable := ports.ParseLsofOutput(tableOut)
 	if len(parsedTable) != 1 || parsedTable[0].ProcessName != "node js" || parsedTable[0].Port != 5173 {
 		t.Fatalf("ParseLsofOutput(table) = %+v", parsedTable)
 	}
-	if u := workspacert.BuildPortURL("0.0.0.0", 5173); u != "http://localhost:5173" {
+	if u := ports.BuildPortURL("0.0.0.0", 5173); u != "http://localhost:5173" {
 		t.Fatalf("BuildPortURL(0.0.0.0, 5173) = %q", u)
 	}
-	if u := workspacert.BuildPortURL("127.0.0.1", 443); u != "https://127.0.0.1:443" {
+	if u := ports.BuildPortURL("127.0.0.1", 443); u != "https://127.0.0.1:443" {
 		t.Fatalf("BuildPortURL(127.0.0.1, 443) = %q", u)
 	}
-	if u := workspacert.BuildPortURL("::1", 8080); u != "http://[::1]:8080" {
+	if u := ports.BuildPortURL("::1", 8080); u != "http://[::1]:8080" {
 		t.Fatalf("BuildPortURL(::1, 8080) = %q", u)
 	}
 
@@ -291,9 +295,9 @@ func TestPortScannerDiscoveryAndCacheTTL(t *testing.T) {
 	listenPort := ln.Addr().(*net.TCPAddr).Port
 	termID := "term_self"
 
-	liveScanner := workspacert.NewPortScanner(workspacert.PortScanConfig{
-		PIDProviders: []workspacert.WorktreePIDProvider{
-			staticPIDProvider{entries: map[string][]workspacert.RootPIDEntry{
+	liveScanner := ports.NewScanner(ports.Config{
+		PIDProviders: []terminal.WorktreePIDProvider{
+			staticPIDProvider{entries: map[string][]terminal.RootPIDEntry{
 				"wt_live": {{TerminalID: &termID, PID: os.Getpid()}},
 			}},
 		},
@@ -315,20 +319,20 @@ func TestPortScannerDiscoveryAndCacheTTL(t *testing.T) {
 	// 3. Deterministic 5s TTL cache hit & expiry using virtual clock (zero time.Sleep).
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	scanCalls := 0
-	cachedScanner := workspacert.NewPortScanner(workspacert.PortScanConfig{
+	cachedScanner := ports.NewScanner(ports.Config{
 		CacheTTL: 5 * time.Second,
 		Clock:    func() time.Time { return now },
-		PIDProviders: []workspacert.WorktreePIDProvider{
-			staticPIDProvider{entries: map[string][]workspacert.RootPIDEntry{
+		PIDProviders: []terminal.WorktreePIDProvider{
+			staticPIDProvider{entries: map[string][]terminal.RootPIDEntry{
 				"wt_cache": {{TerminalID: &termID, PID: 4242}},
 			}},
 		},
-		PIDTreeResolver: func(_ context.Context, roots []workspacert.RootPIDEntry) map[int]*string {
+		PIDTreeResolver: func(_ context.Context, roots []terminal.RootPIDEntry) map[int]*string {
 			return map[int]*string{4242: roots[0].TerminalID}
 		},
-		CommandRunner: func(_ context.Context, _ []string, _ time.Duration) (workspacert.CommandOutput, error) {
+		CommandRunner: func(_ context.Context, _ []string, _ time.Duration) (ports.CommandOutput, error) {
 			scanCalls++
-			return workspacert.CommandOutput{ReturnCode: 0, Stdout: "p4242\ncvite\nn127.0.0.1:5173\n"}, nil
+			return ports.CommandOutput{ReturnCode: 0, Stdout: "p4242\ncvite\nn127.0.0.1:5173\n"}, nil
 		},
 	})
 	if _, err := cachedScanner.ScanWorktree(ctx, "wt_cache", false); err != nil {
@@ -372,7 +376,7 @@ func TestWatcherBridgeDebouncedGlobalSSEAndCallbacks(t *testing.T) {
 		},
 	}
 
-	bridge := workspacert.NewWatcherBridge(workspacert.WatcherBridgeConfig{
+	bridge := files.NewWatcherBridge(files.WatcherBridgeConfig{
 		GlobalBus: bus,
 		WatcherConfig: watcher.Config{
 			Debounce:    40 * time.Millisecond,
@@ -381,8 +385,8 @@ func TestWatcherBridgeDebouncedGlobalSSEAndCallbacks(t *testing.T) {
 	})
 	defer func() { _ = bridge.Close() }()
 
-	cbCh := make(chan workspacert.FsChangeBatch, 4)
-	cbID, err := bridge.RegisterCallback(func(batch workspacert.FsChangeBatch) {
+	cbCh := make(chan files.FsChangeBatch, 4)
+	cbID, err := bridge.RegisterCallback(func(batch files.FsChangeBatch) {
 		cbCh <- batch
 	}, "wt_watch", []string{"*.md"})
 	if err != nil {
@@ -484,13 +488,13 @@ func TestWorkbenchServiceAllEndpointsAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	termSvc := workspacert.NewTerminalService(workspacert.TerminalServiceConfig{DB: db})
+	termSvc := terminal.NewService(terminal.ServiceConfig{DB: db})
 	defer func() { _ = termSvc.Close() }()
 
 	reg := eventbus.NewInMemorySecretRegistry(0, 0, "wb_top_secret_value_888")
 	redactor := eventbus.NewSecretRedactor(eventbus.WithRegistry(reg))
 
-	var wbSvc *workspacert.WorkbenchService
+	var wbSvc *workbench.Service
 	pub := &fakeSessionPublisher{
 		subs: map[string]int{sessID: 1},
 		onEvent: func(_ string, eventType string, payload map[string]any) {
@@ -501,7 +505,7 @@ func TestWorkbenchServiceAllEndpointsAndRollback(t *testing.T) {
 			}
 		},
 	}
-	wbSvc = workspacert.NewWorkbenchService(workspacert.WorkbenchServiceConfig{
+	wbSvc = workbench.NewService(workbench.ServiceConfig{
 		DB:               db,
 		ElloHome:         elloHome,
 		Terminals:        termSvc,
@@ -512,7 +516,7 @@ func TestWorkbenchServiceAllEndpointsAndRollback(t *testing.T) {
 		ProbeInterval:    25 * time.Millisecond,
 	})
 
-	caller := workspacert.WorkbenchCallerScope{
+	caller := workbench.CallerScope{
 		RunID:      "run_wb_1",
 		SessionID:  sessID,
 		BotID:      botID,
@@ -529,7 +533,7 @@ func TestWorkbenchServiceAllEndpointsAndRollback(t *testing.T) {
 	}
 
 	// 2. browser/open: http(s), bound-worktree .html, reject ello-preview:// and scratch HTML.
-	bHTTP, err := wbSvc.BrowserOpen(ctx, caller, workspacert.SpaceBrowserOpenRequest{
+	bHTTP, err := wbSvc.BrowserOpen(ctx, caller, workbench.SpaceBrowserOpenRequest{
 		URL:         "http://127.0.0.1:5173/app",
 		Split:       "right",
 		ReuseOrigin: true,
@@ -537,28 +541,28 @@ func TestWorkbenchServiceAllEndpointsAndRollback(t *testing.T) {
 	if err != nil || bHTTP.Pane != "secondary" || bHTTP.TabKind != "browser" || bHTTP.AckStatus != "layout_applied" {
 		t.Fatalf("BrowserOpen(http): (%+v, %v)", bHTTP, err)
 	}
-	bHTML, err := wbSvc.BrowserOpen(ctx, caller, workspacert.SpaceBrowserOpenRequest{URL: "preview.html"})
+	bHTML, err := wbSvc.BrowserOpen(ctx, caller, workbench.SpaceBrowserOpenRequest{URL: "preview.html"})
 	if err != nil || !strings.HasPrefix(bHTML.URL, "file://") {
 		t.Fatalf("BrowserOpen(local html): (%+v, %v)", bHTML, err)
 	}
-	if _, err := wbSvc.BrowserOpen(ctx, caller, workspacert.SpaceBrowserOpenRequest{URL: "ello-preview://foo"}); !errors.Is(err, errno.ValidationError) {
+	if _, err := wbSvc.BrowserOpen(ctx, caller, workbench.SpaceBrowserOpenRequest{URL: "ello-preview://foo"}); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected ValidationError for removed ello-preview://, got %v", err)
 	}
-	if _, err := wbSvc.BrowserOpen(ctx, caller, workspacert.SpaceBrowserOpenRequest{URL: filepath.Join(scratchDir, "card.html")}); !errors.Is(err, errno.ValidationError) {
+	if _, err := wbSvc.BrowserOpen(ctx, caller, workbench.SpaceBrowserOpenRequest{URL: filepath.Join(scratchDir, "card.html")}); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected ValidationError blocking scratch dir local file://, got %v", err)
 	}
 
 	// 3. file/open: HTML -> browser, Markdown -> preview, line -> source.
-	fHTML, err := wbSvc.FileOpen(ctx, caller, workspacert.SpaceFileOpenRequest{Path: "preview.html"})
+	fHTML, err := wbSvc.FileOpen(ctx, caller, workbench.SpaceFileOpenRequest{Path: "preview.html"})
 	if err != nil || fHTML.TabKind != "browser" {
 		t.Fatalf("FileOpen(html) should open browser tab: (%+v, %v)", fHTML, err)
 	}
-	fMD, err := wbSvc.FileOpen(ctx, caller, workspacert.SpaceFileOpenRequest{Path: "README.md"})
+	fMD, err := wbSvc.FileOpen(ctx, caller, workbench.SpaceFileOpenRequest{Path: "README.md"})
 	if err != nil || fMD.TabKind != "file" || fMD.ViewMode == nil || *fMD.ViewMode != "preview" {
 		t.Fatalf("FileOpen(md) expected preview mode: (%+v, %v)", fMD, err)
 	}
 	line2 := 2
-	fLine, err := wbSvc.FileOpen(ctx, caller, workspacert.SpaceFileOpenRequest{Path: "README.md", Line: &line2})
+	fLine, err := wbSvc.FileOpen(ctx, caller, workbench.SpaceFileOpenRequest{Path: "README.md", Line: &line2})
 	if err != nil || fLine.ViewMode == nil || *fLine.ViewMode != "source" {
 		t.Fatalf("FileOpen(md, line=2) expected source mode: (%+v, %v)", fLine, err)
 	}
@@ -572,7 +576,7 @@ func TestWorkbenchServiceAllEndpointsAndRollback(t *testing.T) {
 
 	shellCmds := newWorkbenchShellCmdBuilder(t, termSvc.DefaultShell())
 	keepAliveCmd := shellCmds.keepAlive("READY_WB_187")
-	stageRes, err := wbSvc.Stage(ctx, caller, workspacert.SpaceStageRequest{
+	stageRes, err := wbSvc.Stage(ctx, caller, workbench.SpaceStageRequest{
 		Cmd:         keepAliveCmd,
 		Name:        "dev-server",
 		WaitPort:    &srvPort,
@@ -586,7 +590,7 @@ func TestWorkbenchServiceAllEndpointsAndRollback(t *testing.T) {
 	}
 
 	// Reuse active named terminal.
-	reusedRes, err := wbSvc.TerminalRun(ctx, caller, workspacert.SpaceTerminalRunRequest{
+	reusedRes, err := wbSvc.TerminalRun(ctx, caller, workbench.SpaceTerminalRunRequest{
 		Cmd:   keepAliveCmd,
 		Name:  "dev-server",
 		Reuse: true,
@@ -602,13 +606,13 @@ func TestWorkbenchServiceAllEndpointsAndRollback(t *testing.T) {
 	}
 
 	// Cross-scope cleanup must return 403.
-	otherCaller := workspacert.WorkbenchCallerScope{RunID: "run_other", SessionID: "sess_other", BotID: "bot_other"}
-	if _, err := wbSvc.Cleanup(ctx, otherCaller, workspacert.SpaceCleanupRequest{LeaseID: stageRes.LeaseID}); !errors.Is(err, errno.WorkbenchScopeForbidden) {
+	otherCaller := workbench.CallerScope{RunID: "run_other", SessionID: "sess_other", BotID: "bot_other"}
+	if _, err := wbSvc.Cleanup(ctx, otherCaller, workbench.SpaceCleanupRequest{LeaseID: stageRes.LeaseID}); !errors.Is(err, errno.WorkbenchScopeForbidden) {
 		t.Fatalf("expected WorkbenchScopeForbidden for cross-scope cleanup, got %v", err)
 	}
 
 	// Cleanup owned lease stops terminal and clears active leases.
-	cleanRes, err := wbSvc.Cleanup(ctx, caller, workspacert.SpaceCleanupRequest{LeaseID: stageRes.LeaseID})
+	cleanRes, err := wbSvc.Cleanup(ctx, caller, workbench.SpaceCleanupRequest{LeaseID: stageRes.LeaseID})
 	if err != nil || !cleanRes.OK || cleanRes.Report.StoppedCount != 1 {
 		t.Fatalf("Cleanup failed: (%+v, %v)", cleanRes, err)
 	}
@@ -616,7 +620,7 @@ func TestWorkbenchServiceAllEndpointsAndRollback(t *testing.T) {
 	// Premature crash during probe rolls back lease, preserves exact exit_code=2,
 	// redacts secrets in tail_output, and leaves zero active leases in ListSpace.
 	crashCmd := shellCmds.crashExit("FAIL_wb_top_secret_value_888", 2)
-	_, probeErr := wbSvc.TerminalRun(ctx, caller, workspacert.SpaceTerminalRunRequest{
+	_, probeErr := wbSvc.TerminalRun(ctx, caller, workbench.SpaceTerminalRunRequest{
 		Cmd:         crashCmd,
 		Name:        "crashing-srv",
 		WaitPattern: "NEVER_PRINTED",
@@ -658,7 +662,7 @@ func TestWorkbenchServicePrematureAttachESRCHAndLeaseCleanup(t *testing.T) {
 	db := openTestDB(t)
 	_, wtID, botID, sessID := seedWorktreeAndSession(t, db, root)
 
-	caller := workspacert.WorkbenchCallerScope{
+	caller := workbench.CallerScope{
 		RunID:      "run_wb_esrch",
 		SessionID:  sessID,
 		BotID:      botID,
@@ -671,7 +675,7 @@ func TestWorkbenchServicePrematureAttachESRCHAndLeaseCleanup(t *testing.T) {
 	// 1. Simulated ESRCH during AttachTerminal degrades cleanly to PID=0 ->
 	// WorkbenchProbeFailed with exit_code=2, redacted output, and zero leases.
 	t.Run("premature_exit_esrch_degrades_to_probe_failed", func(t *testing.T) {
-		termSvc := workspacert.NewTerminalService(workspacert.TerminalServiceConfig{DB: db})
+		termSvc := terminal.NewService(terminal.ServiceConfig{DB: db})
 		defer func() { _ = termSvc.Close() }()
 		shellCmds := newWorkbenchShellCmdBuilder(t, termSvc.DefaultShell())
 
@@ -687,7 +691,7 @@ func TestWorkbenchServicePrematureAttachESRCHAndLeaseCleanup(t *testing.T) {
 				}, nil
 			}),
 		)
-		wbSvc := workspacert.NewWorkbenchService(workspacert.WorkbenchServiceConfig{
+		wbSvc := workbench.NewService(workbench.ServiceConfig{
 			DB:            db,
 			ElloHome:      elloHome,
 			Terminals:     termSvc,
@@ -696,7 +700,7 @@ func TestWorkbenchServicePrematureAttachESRCHAndLeaseCleanup(t *testing.T) {
 			ProbeInterval: 25 * time.Millisecond,
 		})
 
-		_, probeErr := wbSvc.TerminalRun(ctx, caller, workspacert.SpaceTerminalRunRequest{
+		_, probeErr := wbSvc.TerminalRun(ctx, caller, workbench.SpaceTerminalRunRequest{
 			Cmd:         shellCmds.crashExit("EARLY_wb_esrch_secret_999", 2),
 			Name:        "early-exit-esrch",
 			WaitPattern: "NEVER_PRINTED",
@@ -726,7 +730,7 @@ func TestWorkbenchServicePrematureAttachESRCHAndLeaseCleanup(t *testing.T) {
 
 	// 2. Non-exit AttachTerminal error cleans up both spawned terminal and new lease.
 	t.Run("attach_non_exit_error_reclaims_lease_and_terminal", func(t *testing.T) {
-		termSvc := workspacert.NewTerminalService(workspacert.TerminalServiceConfig{DB: db})
+		termSvc := terminal.NewService(terminal.ServiceConfig{DB: db})
 		defer func() { _ = termSvc.Close() }()
 		shellCmds := newWorkbenchShellCmdBuilder(t, termSvc.DefaultShell())
 
@@ -739,7 +743,7 @@ func TestWorkbenchServicePrematureAttachESRCHAndLeaseCleanup(t *testing.T) {
 				}, nil
 			}),
 		)
-		wbSvc := workspacert.NewWorkbenchService(workspacert.WorkbenchServiceConfig{
+		wbSvc := workbench.NewService(workbench.ServiceConfig{
 			DB:            db,
 			ElloHome:      elloHome,
 			Terminals:     termSvc,
@@ -747,7 +751,7 @@ func TestWorkbenchServicePrematureAttachESRCHAndLeaseCleanup(t *testing.T) {
 			ProbeInterval: 25 * time.Millisecond,
 		})
 
-		_, runErr := wbSvc.TerminalRun(ctx, caller, workspacert.SpaceTerminalRunRequest{
+		_, runErr := wbSvc.TerminalRun(ctx, caller, workbench.SpaceTerminalRunRequest{
 			Cmd:     shellCmds.keepAlive("ATTACH_FAIL_CLEANUP"),
 			Name:    "attach-fail-srv",
 			Timeout: 5 * time.Second,
@@ -767,10 +771,10 @@ func TestWorkbenchServicePrematureAttachESRCHAndLeaseCleanup(t *testing.T) {
 
 	// 3. ResolveShell failure reclaims newly created lease (zero leaked leases).
 	t.Run("resolve_shell_failure_reclaims_lease", func(t *testing.T) {
-		termSvc := workspacert.NewTerminalService(workspacert.TerminalServiceConfig{DB: db})
+		termSvc := terminal.NewService(terminal.ServiceConfig{DB: db})
 		defer func() { _ = termSvc.Close() }()
 
-		wbSvc := workspacert.NewWorkbenchService(workspacert.WorkbenchServiceConfig{
+		wbSvc := workbench.NewService(workbench.ServiceConfig{
 			DB:        db,
 			ElloHome:  elloHome,
 			Terminals: termSvc,
@@ -780,7 +784,7 @@ func TestWorkbenchServicePrematureAttachESRCHAndLeaseCleanup(t *testing.T) {
 			},
 		})
 
-		_, runErr := wbSvc.TerminalRun(ctx, caller, workspacert.SpaceTerminalRunRequest{
+		_, runErr := wbSvc.TerminalRun(ctx, caller, workbench.SpaceTerminalRunRequest{
 			Cmd:  "echo noop",
 			Name: "bad-shell",
 		})
@@ -796,17 +800,17 @@ func TestWorkbenchServicePrematureAttachESRCHAndLeaseCleanup(t *testing.T) {
 	// 4. CreateTerminal failure reclaims newly created lease without touching an
 	// already-active caller lease passed via req.LeaseID.
 	t.Run("create_terminal_failure_reclaims_new_lease_only", func(t *testing.T) {
-		termSvc := workspacert.NewTerminalService(workspacert.TerminalServiceConfig{DB: db})
+		termSvc := terminal.NewService(terminal.ServiceConfig{DB: db})
 		defer func() { _ = termSvc.Close() }()
 
-		wbSvc := workspacert.NewWorkbenchService(workspacert.WorkbenchServiceConfig{
+		wbSvc := workbench.NewService(workbench.ServiceConfig{
 			DB:        db,
 			ElloHome:  elloHome,
 			Terminals: termSvc,
 			Leases:    proc.NewLeaseManager(proc.WithTermGrace(200 * time.Millisecond)),
 		})
 
-		_, runErr := wbSvc.TerminalRun(ctx, caller, workspacert.SpaceTerminalRunRequest{
+		_, runErr := wbSvc.TerminalRun(ctx, caller, workbench.SpaceTerminalRunRequest{
 			Cmd:  "echo noop",
 			Name: "bad-cwd",
 			Cwd:  "../outside",
@@ -830,7 +834,7 @@ func TestWorkbenchServicePrematureAttachESRCHAndLeaseCleanup(t *testing.T) {
 		if err != nil {
 			t.Fatalf("seed existing lease: %v", err)
 		}
-		_, runErr = wbSvc.TerminalRun(ctx, caller, workspacert.SpaceTerminalRunRequest{
+		_, runErr = wbSvc.TerminalRun(ctx, caller, workbench.SpaceTerminalRunRequest{
 			Cmd:     "echo noop",
 			Name:    "bad-cwd-reuse-lease",
 			Cwd:     "../outside",
@@ -843,7 +847,7 @@ func TestWorkbenchServicePrematureAttachESRCHAndLeaseCleanup(t *testing.T) {
 		if err != nil || len(listRes.Leases) != 1 || listRes.Leases[0].LeaseID != existing.LeaseID {
 			t.Fatalf("expected pre-existing lease preserved after CreateTerminal failure, got (%+v, %v)", listRes, err)
 		}
-		if _, err := wbSvc.Cleanup(ctx, caller, workspacert.SpaceCleanupRequest{LeaseID: existing.LeaseID}); err != nil {
+		if _, err := wbSvc.Cleanup(ctx, caller, workbench.SpaceCleanupRequest{LeaseID: existing.LeaseID}); err != nil {
 			t.Fatalf("cleanup existing lease: %v", err)
 		}
 	})
@@ -859,13 +863,13 @@ func TestWorkbenchAckTimeoutSynctest(t *testing.T) {
 			t.Fatal(err)
 		}
 		pub := &fakeSessionPublisher{subs: map[string]int{"sess_sync": 1}}
-		wb := workspacert.NewWorkbenchService(workspacert.WorkbenchServiceConfig{
+		wb := workbench.NewService(workbench.ServiceConfig{
 			ElloHome:         elloHome,
 			SessionPublisher: pub,
 			AckWaitTimeout:   1500 * time.Millisecond,
 		})
-		caller := workspacert.WorkbenchCallerScope{RunID: "run_s", SessionID: "sess_sync", BotID: "bot_s"}
-		res, err := wb.BrowserOpen(context.Background(), caller, workspacert.SpaceBrowserOpenRequest{
+		caller := workbench.CallerScope{RunID: "run_s", SessionID: "sess_sync", BotID: "bot_s"}
+		res, err := wb.BrowserOpen(context.Background(), caller, workbench.SpaceBrowserOpenRequest{
 			URL: "http://127.0.0.1:3000",
 		})
 		if err != nil {

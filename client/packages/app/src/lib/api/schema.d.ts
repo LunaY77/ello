@@ -5055,7 +5055,7 @@ export interface components {
     /** @enum {string} */
     ScoreDataType: 'NUMERIC' | 'BOOLEAN' | 'CATEGORICAL';
     /** @enum {string} */
-    SearchEngine: 'rg' | 'python';
+    SearchEngine: 'rg' | 'go';
     /** @description SearchMatchItemView represents a single file-name or content match. */
     SearchMatchItemView: {
       kind: string;

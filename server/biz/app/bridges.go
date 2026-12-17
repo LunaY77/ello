@@ -13,9 +13,11 @@ import (
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
-	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
-	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
+	"github.com/LunaY77/ello/server/biz/service/workspace/git"
+	"github.com/LunaY77/ello/server/biz/service/workspacert/workbench"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/tracer"
 )
@@ -23,10 +25,10 @@ import (
 // SessionEventBusBridge adapts session.EventBus to workspacert.SessionEventPublisher
 // so WorkbenchService emits workbench.command frames onto the live Session SSE stream.
 type SessionEventBusBridge struct {
-	Bus *sessionsvc.EventBus
+	Bus *sse.EventBus
 }
 
-var _ wsrt.SessionEventPublisher = (*SessionEventBusBridge)(nil)
+var _ workbench.SessionEventPublisher = (*SessionEventBusBridge)(nil)
 
 // SubscriberCount reports the active SSE subscriber count for sessionID.
 func (b *SessionEventBusBridge) SubscriberCount(sessionID string) int {
@@ -50,10 +52,7 @@ func (b *SessionEventBusBridge) PublishSessionEvent(
 		runPtr = &r
 	}
 	_, _ = b.Bus.Publish(
-		sessionID,
-		sessionsvc.SSEEventType(eventType),
-		sessionsvc.NormalizeHarnessID(harness),
-		runPtr,
+		sessionID, sse.EventType(eventType), sse.NormalizeHarnessID(harness), runPtr,
 		payload,
 	)
 }
@@ -65,7 +64,7 @@ type GitCheckpointAdapter struct {
 	Workspace *wssvc.Service
 }
 
-var _ sessionsvc.GitCheckpointPort = (*GitCheckpointAdapter)(nil)
+var _ scheduler.GitCheckpointPort = (*GitCheckpointAdapter)(nil)
 
 // CreateCheckpoint resolves the worktree ID for worktreePath and creates a Git
 // checkpoint commit/ref via workspace.Service.
@@ -108,7 +107,7 @@ func (a *GitCheckpointAdapter) lookupWorktreeIDByPath(ctx context.Context, workt
 	if err == nil && row != nil {
 		return row.ID, nil
 	}
-	if canonical, cErr := wssvc.CanonicalizePath(cleaned); cErr == nil && canonical != cleaned {
+	if canonical, cErr := git.CanonicalizePath(cleaned); cErr == nil && canonical != cleaned {
 		row, err = wtQ.WithContext(ctx).Where(wtQ.Path.Eq(canonical)).First()
 		if err == nil && row != nil {
 			return row.ID, nil

@@ -15,9 +15,15 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
-	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
+	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	"github.com/LunaY77/ello/server/biz/service/bot/memory"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	"github.com/LunaY77/ello/server/biz/service/harness/core"
+	"github.com/LunaY77/ello/server/biz/service/harness/native"
 	"github.com/LunaY77/ello/server/biz/service/permission"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/agent"
 	"github.com/LunaY77/ello/server/pkg/agent/provider"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
@@ -25,7 +31,7 @@ import (
 )
 
 type recordedSSEEvent struct {
-	EventType session.SSEEventType
+	EventType sse.EventType
 	Payload   json.RawMessage
 }
 
@@ -43,13 +49,13 @@ func newCapturingSink(redactor *eventbus.SecretRedactor) *capturingSink {
 	}
 }
 
-func (s *capturingSink) Emit(_ string, evType session.SSEEventType, _ session.HarnessID, _ *string, payload any) {
-	raw, err := session.NormalizeEventPayload(payload)
+func (s *capturingSink) Emit(_ string, evType sse.EventType, _ sse.HarnessID, _ *string, payload any) {
+	raw, err := sse.NormalizeEventPayload(payload)
 	if err != nil {
 		return
 	}
 	if s.redactor != nil {
-		raw = session.RedactEventPayload(s.redactor, raw)
+		raw = sse.RedactEventPayload(s.redactor, raw)
 	}
 	rec := recordedSSEEvent{EventType: evType, Payload: raw}
 	s.mu.Lock()
@@ -69,7 +75,7 @@ func (s *capturingSink) snapshot() []recordedSSEEvent {
 	return cp
 }
 
-func (s *capturingSink) hasEvent(t session.SSEEventType) bool {
+func (s *capturingSink) hasEvent(t sse.EventType) bool {
 	for _, ev := range s.snapshot() {
 		if ev.EventType == t {
 			return true
@@ -122,11 +128,17 @@ func TestNativeAdapterProbeAndStreamingWithToolsAndSubagents(t *testing.T) {
 	defer func() { _ = pair.Close() }()
 	seedBotAndSession(ctx, t, pair, "bot_nat", "sess_nat", "run_nat_1")
 
-	memSvc, err := botsvc.NewMemoryService(pair, filepath.Join(tmp, "bots"), nil)
+	inboxSvc, err := inbox.NewService(pair, nil)
 	if err != nil {
-		t.Fatalf("NewMemoryService: %v", err)
+		t.Fatalf("inbox.NewService: %v", err)
 	}
-	itemSvc, err := botsvc.NewWorkItemService(pair, filepath.Join(tmp, "attachments"), nil)
+	memSvc, err := memory.NewService(pair, filepath.Join(tmp, "bots"), nil,
+		memory.WithCandidatePublisher(botsvc.NewInboxCandidatePublisher(inboxSvc)),
+	)
+	if err != nil {
+		t.Fatalf("memory.NewService: %v", err)
+	}
+	itemSvc, err := workitem.NewService(pair, filepath.Join(tmp, "attachments"), nil)
 	if err != nil {
 		t.Fatalf("NewWorkItemService: %v", err)
 	}
@@ -184,11 +196,11 @@ func TestNativeAdapterProbeAndStreamingWithToolsAndSubagents(t *testing.T) {
 			Provider: script,
 		},
 	}
-	adapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+	adapter := native.NewAdapter(native.Options{
 		Resolver: resolver,
 		DB:       pair,
 		Journal:  jStore,
-		Domain: harnesssvc.NativeDomainServices{
+		Domain: native.DomainServices{
 			Memory:    memSvc,
 			WorkItems: itemSvc,
 		},
@@ -212,20 +224,20 @@ func TestNativeAdapterProbeAndStreamingWithToolsAndSubagents(t *testing.T) {
 	}
 
 	sink := newCapturingSink(redactor)
-	permBridge := &harnesssvc.PermissionApprovalBridge{
+	permBridge := &core.PermissionApprovalBridge{
 		Engine: permission.NewEngine(nil, nil),
 		Policy: permission.Policy{CWD: tmp, AllowedRoots: []string{tmp}},
 	}
-	handle, err := adapter.Start(ctx, harnesssvc.RunRequest{
+	handle, err := adapter.Start(ctx, core.RunRequest{
 		RunID:          "run_nat_1",
 		SessionID:      "sess_nat",
 		BotID:          "bot_nat",
-		HarnessID:      session.HarnessNative,
+		HarnessID:      sse.HarnessNative,
 		Model:          "kimi-k3.1-pro",
 		PermissionMode: permission.ModeAcceptEdits,
-		Inputs:         []session.RunInputItem{{InputID: "in_1", Text: "Run everything"}},
-		ToolsPolicy:    harnesssvc.ToolsPolicy{Web: true, Terminal: true},
-		Boundary:       harnesssvc.ExecutionBoundary{CWD: tmp},
+		Inputs:         []scheduler.RunInputItem{{InputID: "in_1", Text: "Run everything"}},
+		ToolsPolicy:    core.ToolsPolicy{Web: true, Terminal: true},
+		Boundary:       core.ExecutionBoundary{CWD: tmp},
 		EventSink:      sink,
 		Approval:       permBridge,
 		Redactor:       redactor,
@@ -238,7 +250,7 @@ func TestNativeAdapterProbeAndStreamingWithToolsAndSubagents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Wait error = %v", err)
 	}
-	if outcome.Status != session.RunStatusCompleted {
+	if outcome.Status != scheduler.RunStatusCompleted {
 		t.Fatalf("expected completed, got %+v", outcome)
 	}
 	if strings.Contains(outcome.AssistantText, secretVal) || !strings.Contains(outcome.AssistantText, "All done!") {
@@ -248,16 +260,7 @@ func TestNativeAdapterProbeAndStreamingWithToolsAndSubagents(t *testing.T) {
 		t.Fatalf("expected accumulated usage, got %+v", outcome.Usage)
 	}
 
-	for _, wantEv := range []session.SSEEventType{
-		session.EventThinkingDelta,
-		session.EventTextDelta,
-		session.EventToolStarted,
-		session.EventToolFinished,
-		session.EventContextUpdated,
-		session.EventSubagentStarted,
-		session.EventSubagentProgress,
-		session.EventSubagentCompleted,
-	} {
+	for _, wantEv := range []sse.EventType{sse.EventThinkingDelta, sse.EventTextDelta, sse.EventToolStarted, sse.EventToolFinished, sse.EventContextUpdated, sse.EventSubagentStarted, sse.EventSubagentProgress, sse.EventSubagentCompleted} {
 		if !sink.hasEvent(wantEv) {
 			t.Fatalf("missing expected SSE event %q; captured=%+v", wantEv, sink.snapshot())
 		}
@@ -268,7 +271,7 @@ func TestNativeAdapterProbeAndStreamingWithToolsAndSubagents(t *testing.T) {
 	if err != nil || !strings.Contains(topic.Body, "Likes Go") {
 		t.Fatalf("expected persisted bot memory topic, got %+v (err=%v)", topic, err)
 	}
-	items, err := itemSvc.ListItems(ctx, botsvc.ListWorkItemsOptions{})
+	items, err := itemSvc.ListItems(ctx, workitem.ListOptions{})
 	if err != nil || len(items.Items) != 1 || items.Items[0].Title != "Deliver Native Adapter" {
 		t.Fatalf("expected persisted work item, got %+v (err=%v)", items, err)
 	}
@@ -276,10 +279,10 @@ func TestNativeAdapterProbeAndStreamingWithToolsAndSubagents(t *testing.T) {
 	// Verify context.updated SSE payload carries tokens, window, and full breakdown.
 	var sawContextBreakdown bool
 	for _, ev := range sink.snapshot() {
-		if ev.EventType != session.EventContextUpdated {
+		if ev.EventType != sse.EventContextUpdated {
 			continue
 		}
-		var ctxEv session.ContextUpdatedEventPayload
+		var ctxEv sse.ContextUpdatedEventPayload
 		if uErr := json.Unmarshal(ev.Payload, &ctxEv); uErr == nil &&
 			ctxEv.Tokens > 0 && ctxEv.Window == 1000000 &&
 			ctxEv.ContextTokens == ctxEv.Tokens && ctxEv.ContextWindow == ctxEv.Window &&
@@ -298,7 +301,7 @@ func TestNativeAdapterProbeAndStreamingWithToolsAndSubagents(t *testing.T) {
 	if !outcome.AssistantPersisted {
 		t.Fatal("expected NativeAdapter to persist assistant message through JournalCoordinator")
 	}
-	jCoord := session.NewJournalCoordinator(pair, jStore)
+	jCoord := sessjournal.NewCoordinator(pair, jStore)
 	nodes, recs, err := jCoord.ReadActiveRecords(ctx, "sess_nat")
 	if err != nil {
 		t.Fatalf("ReadActiveRecords: %v", err)
@@ -387,11 +390,11 @@ func TestNativeAdapterL3CaseShadowingBlockedAndInboxHITLApproval(t *testing.T) {
 	defer func() { _ = pair.Close() }()
 	seedBotAndSession(ctx, t, pair, "bot_hitl", "sess_hitl", "run_hitl_1")
 
-	inboxSvc, err := botsvc.NewInboxService(pair, nil)
+	inboxSvc, err := inbox.NewService(pair, nil)
 	if err != nil {
 		t.Fatalf("NewInboxService: %v", err)
 	}
-	waiters := botsvc.NewAskWaiterRegistry()
+	waiters := inbox.NewAskWaiterRegistry()
 
 	// Turn 1 attempts an L3 bypass using JSON null + case-variant shadowing ("command": null, "Command": "rm -rf /"),
 	// and also calls a safe edit tool in ModeAsk which MUST suspend on Inbox HITL approval.
@@ -418,34 +421,34 @@ func TestNativeAdapterL3CaseShadowingBlockedAndInboxHITLApproval(t *testing.T) {
 		},
 	)
 
-	adapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+	adapter := native.NewAdapter(native.Options{
 		Resolver: provider.StaticResolver{
 			Model: provider.ResolvedModel{
 				Profile:  provider.ModelProfile{Vendor: provider.VendorOpenAI, APIModel: "test-model"},
 				Provider: script,
 			},
 		},
-		Domain:         harnesssvc.NativeDomainServices{Inbox: inboxSvc, AskWaiters: waiters},
+		Domain:         native.DomainServices{Inbox: inboxSvc, AskWaiters: waiters},
 		DefaultWorkDir: tmp,
 	})
 
 	sink := newCapturingSink(nil)
-	permBridge := &harnesssvc.PermissionApprovalBridge{
+	permBridge := &core.PermissionApprovalBridge{
 		Engine:              permission.NewEngine(nil, nil),
 		Policy:              permission.Policy{CWD: tmp, AllowedRoots: []string{tmp}},
-		InteractiveApprover: harnesssvc.NewInboxInteractiveApprover(inboxSvc, waiters),
+		InteractiveApprover: native.NewInboxInteractiveApprover(inboxSvc, waiters),
 	}
 
-	handle, err := adapter.Start(ctx, harnesssvc.RunRequest{
+	handle, err := adapter.Start(ctx, core.RunRequest{
 		RunID:          "run_hitl_1",
 		SessionID:      "sess_hitl",
 		BotID:          "bot_hitl",
-		HarnessID:      session.HarnessNative,
+		HarnessID:      sse.HarnessNative,
 		Model:          "test-model",
 		PermissionMode: permission.ModeAsk,
-		Inputs:         []session.RunInputItem{{InputID: "in_hitl", Text: "Test L3 and HITL"}},
-		ToolsPolicy:    harnesssvc.ToolsPolicy{Terminal: true},
-		Boundary:       harnesssvc.ExecutionBoundary{CWD: tmp},
+		Inputs:         []scheduler.RunInputItem{{InputID: "in_hitl", Text: "Test L3 and HITL"}},
+		ToolsPolicy:    core.ToolsPolicy{Terminal: true},
+		Boundary:       core.ExecutionBoundary{CWD: tmp},
 		EventSink:      sink,
 		Approval:       permBridge,
 	})
@@ -458,7 +461,7 @@ func TestNativeAdapterL3CaseShadowingBlockedAndInboxHITLApproval(t *testing.T) {
 	for !sawApprovalReq {
 		select {
 		case ev := <-sink.notifyCh:
-			if ev.EventType == session.EventApprovalRequested {
+			if ev.EventType == sse.EventApprovalRequested {
 				sawApprovalReq = true
 			}
 		case <-ctx.Done():
@@ -467,11 +470,11 @@ func TestNativeAdapterL3CaseShadowingBlockedAndInboxHITLApproval(t *testing.T) {
 	}
 
 	// Poll pending inbox items via event-driven check once approval.requested was emitted.
-	pendingState := botsvc.InboxStatePending
-	var pendingItem *botsvc.InboxItemView
+	pendingState := inbox.StatePending
+	var pendingItem *inbox.ItemView
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		page, lErr := inboxSvc.ListItems(ctx, botsvc.ListInboxOptions{State: &pendingState})
+		page, lErr := inboxSvc.ListItems(ctx, inbox.ListOptions{State: &pendingState})
 		if lErr == nil && len(page.Items) > 0 {
 			pendingItem = &page.Items[0]
 			break
@@ -484,7 +487,7 @@ func TestNativeAdapterL3CaseShadowingBlockedAndInboxHITLApproval(t *testing.T) {
 		t.Fatalf("L3 bash command must be hard-blocked before creating Inbox item, got %s", string(pendingItem.Payload))
 	}
 
-	res, err := inboxSvc.Resolve(ctx, pendingItem.ID, botsvc.ResolveInboxInput{
+	res, err := inboxSvc.Resolve(ctx, pendingItem.ID, inbox.ResolveInput{
 		Decision:         "allow",
 		ExpectedArgsHash: pendingItem.ArgsHash,
 	})
@@ -497,14 +500,14 @@ func TestNativeAdapterL3CaseShadowingBlockedAndInboxHITLApproval(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Wait error = %v", err)
 	}
-	if outcome.Status != session.RunStatusCompleted || !outcome.HasFileChanges {
+	if outcome.Status != scheduler.RunStatusCompleted || !outcome.HasFileChanges {
 		t.Fatalf("expected completed run with file changes, got %+v", outcome)
 	}
 	raw, err := os.ReadFile(targetFile)
 	if err != nil || string(raw) != "approved-write" {
 		t.Fatalf("expected approved write output, got %q (err=%v)", string(raw), err)
 	}
-	if !sink.hasEvent(session.EventApprovalResolved) {
+	if !sink.hasEvent(sse.EventApprovalResolved) {
 		t.Fatal("expected approval.resolved SSE event")
 	}
 }
@@ -523,11 +526,11 @@ func TestNativeAdapterAskUserSuspendResumeAndFailClosedDenial(t *testing.T) {
 	defer func() { _ = pair.Close() }()
 	seedBotAndSession(ctx, t, pair, "bot_ask", "sess_ask", "run_ask_1")
 
-	inboxSvc, err := botsvc.NewInboxService(pair, nil)
+	inboxSvc, err := inbox.NewService(pair, nil)
 	if err != nil {
 		t.Fatalf("NewInboxService: %v", err)
 	}
-	waiters := botsvc.NewAskWaiterRegistry()
+	waiters := inbox.NewAskWaiterRegistry()
 
 	// Turn 1 calls ask_user (must create Inbox choice card and block until user selects),
 	// and write (must create Inbox cmd card and fail-closed when user denies).
@@ -553,34 +556,34 @@ func TestNativeAdapterAskUserSuspendResumeAndFailClosedDenial(t *testing.T) {
 		},
 	)
 
-	adapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+	adapter := native.NewAdapter(native.Options{
 		Resolver: provider.StaticResolver{
 			Model: provider.ResolvedModel{
 				Profile:  provider.ModelProfile{Vendor: provider.VendorOpenAI, APIModel: "test-model"},
 				Provider: script,
 			},
 		},
-		Domain:         harnesssvc.NativeDomainServices{Inbox: inboxSvc, AskWaiters: waiters},
+		Domain:         native.DomainServices{Inbox: inboxSvc, AskWaiters: waiters},
 		DefaultWorkDir: tmp,
 	})
 
 	sink := newCapturingSink(nil)
-	permBridge := &harnesssvc.PermissionApprovalBridge{
+	permBridge := &core.PermissionApprovalBridge{
 		Engine:              permission.NewEngine(nil, nil),
 		Policy:              permission.Policy{CWD: tmp, AllowedRoots: []string{tmp}},
-		InteractiveApprover: harnesssvc.NewInboxInteractiveApprover(inboxSvc, waiters),
+		InteractiveApprover: native.NewInboxInteractiveApprover(inboxSvc, waiters),
 	}
 
-	handle, err := adapter.Start(ctx, harnesssvc.RunRequest{
+	handle, err := adapter.Start(ctx, core.RunRequest{
 		RunID:          "run_ask_1",
 		SessionID:      "sess_ask",
 		BotID:          "bot_ask",
-		HarnessID:      session.HarnessNative,
+		HarnessID:      sse.HarnessNative,
 		Model:          "test-model",
 		PermissionMode: permission.ModeAsk,
-		Inputs:         []session.RunInputItem{{InputID: "in_ask", Text: "Ask and write"}},
-		ToolsPolicy:    harnesssvc.ToolsPolicy{Terminal: true},
-		Boundary:       harnesssvc.ExecutionBoundary{CWD: tmp},
+		Inputs:         []scheduler.RunInputItem{{InputID: "in_ask", Text: "Ask and write"}},
+		ToolsPolicy:    core.ToolsPolicy{Terminal: true},
+		Boundary:       core.ExecutionBoundary{CWD: tmp},
 		EventSink:      sink,
 		Approval:       permBridge,
 	})
@@ -588,19 +591,19 @@ func TestNativeAdapterAskUserSuspendResumeAndFailClosedDenial(t *testing.T) {
 		t.Fatalf("Start error = %v", err)
 	}
 
-	pendingState := botsvc.InboxStatePending
+	pendingState := inbox.StatePending
 	resolvedAsk := false
 	resolvedCmd := false
 	deadline := time.Now().Add(5 * time.Second)
 	for (!resolvedAsk || !resolvedCmd) && time.Now().Before(deadline) {
-		page, lErr := inboxSvc.ListItems(ctx, botsvc.ListInboxOptions{State: &pendingState})
+		page, lErr := inboxSvc.ListItems(ctx, inbox.ListOptions{State: &pendingState})
 		if lErr != nil {
 			continue
 		}
 		for _, item := range page.Items {
 			switch item.Kind {
-			case botsvc.InboxKindChoice:
-				res, rErr := inboxSvc.Resolve(ctx, item.ID, botsvc.ResolveInboxInput{
+			case inbox.KindChoice:
+				res, rErr := inboxSvc.Resolve(ctx, item.ID, inbox.ResolveInput{
 					Decision: json.RawMessage(`{"selected_option_ids":["yes"]}`),
 				})
 				if rErr != nil {
@@ -608,8 +611,8 @@ func TestNativeAdapterAskUserSuspendResumeAndFailClosedDenial(t *testing.T) {
 				}
 				waiters.Notify(item.ID, res)
 				resolvedAsk = true
-			case botsvc.InboxKindCmd:
-				res, rErr := inboxSvc.Resolve(ctx, item.ID, botsvc.ResolveInboxInput{
+			case inbox.KindCmd:
+				res, rErr := inboxSvc.Resolve(ctx, item.ID, inbox.ResolveInput{
 					Decision:         "deny",
 					ExpectedArgsHash: item.ArgsHash,
 				})
@@ -629,7 +632,7 @@ func TestNativeAdapterAskUserSuspendResumeAndFailClosedDenial(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Wait error = %v", err)
 	}
-	if outcome.Status != session.RunStatusCompleted {
+	if outcome.Status != scheduler.RunStatusCompleted {
 		t.Fatalf("expected completed after fail-closed denial, got %+v", outcome)
 	}
 	if _, statErr := os.Stat(filepath.Join(tmp, "denied.txt")); !os.IsNotExist(statErr) {
@@ -684,7 +687,7 @@ func TestNativeAdapterNilApprovalEnforcesL3AndFailClosedL2(t *testing.T) {
 		},
 	)
 
-	adapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+	adapter := native.NewAdapter(native.Options{
 		Resolver: provider.StaticResolver{
 			Model: provider.ResolvedModel{
 				Profile:  provider.ModelProfile{Vendor: provider.VendorOpenAI, APIModel: "test-model"},
@@ -695,16 +698,16 @@ func TestNativeAdapterNilApprovalEnforcesL3AndFailClosedL2(t *testing.T) {
 	})
 
 	sink := newCapturingSink(nil)
-	handle, err := adapter.Start(ctx, harnesssvc.RunRequest{
+	handle, err := adapter.Start(ctx, core.RunRequest{
 		RunID:          "run_nil_apr",
 		SessionID:      "sess_nil_apr",
 		BotID:          "bot_nil_apr",
-		HarnessID:      session.HarnessNative,
+		HarnessID:      sse.HarnessNative,
 		Model:          "test-model",
 		PermissionMode: permission.ModeFullAccess,
-		Inputs:         []session.RunInputItem{{InputID: "in_nil", Text: "Attempt L3 and escape"}},
-		ToolsPolicy:    harnesssvc.ToolsPolicy{Terminal: true},
-		Boundary:       harnesssvc.ExecutionBoundary{CWD: workDir, Roots: []string{workDir}, AllowFullAccess: true},
+		Inputs:         []scheduler.RunInputItem{{InputID: "in_nil", Text: "Attempt L3 and escape"}},
+		ToolsPolicy:    core.ToolsPolicy{Terminal: true},
+		Boundary:       core.ExecutionBoundary{CWD: workDir, Roots: []string{workDir}, AllowFullAccess: true},
 		EventSink:      sink,
 		Approval:       nil,
 	})
@@ -715,7 +718,7 @@ func TestNativeAdapterNilApprovalEnforcesL3AndFailClosedL2(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Wait error = %v", err)
 	}
-	if outcome.Status != session.RunStatusCompleted {
+	if outcome.Status != scheduler.RunStatusCompleted {
 		t.Fatalf("expected completed outcome, got %+v", outcome)
 	}
 	if _, statErr := os.Stat(outsideFile); !os.IsNotExist(statErr) {
@@ -723,7 +726,7 @@ func TestNativeAdapterNilApprovalEnforcesL3AndFailClosedL2(t *testing.T) {
 	}
 	failedCount := 0
 	for _, ev := range sink.snapshot() {
-		if ev.EventType != session.EventToolFinished {
+		if ev.EventType != sse.EventToolFinished {
 			continue
 		}
 		if strings.Contains(string(ev.Payload), "SECRET_SQLITE_BYTES") {
@@ -755,7 +758,7 @@ func TestNativeAdapterNilApprovalEnforcesL3AndFailClosedL2(t *testing.T) {
 			},
 		},
 	)
-	askAdapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+	askAdapter := native.NewAdapter(native.Options{
 		Resolver: provider.StaticResolver{
 			Model: provider.ResolvedModel{
 				Profile:  provider.ModelProfile{Vendor: provider.VendorOpenAI, APIModel: "test-model"},
@@ -764,15 +767,15 @@ func TestNativeAdapterNilApprovalEnforcesL3AndFailClosedL2(t *testing.T) {
 		},
 		DefaultWorkDir: workDir,
 	})
-	askHandle, err := askAdapter.Start(ctx, harnesssvc.RunRequest{
+	askHandle, err := askAdapter.Start(ctx, core.RunRequest{
 		RunID:          "run_nil_ask",
 		SessionID:      "sess_nil_ask",
 		BotID:          "bot_nil_ask",
-		HarnessID:      session.HarnessNative,
+		HarnessID:      sse.HarnessNative,
 		Model:          "test-model",
 		PermissionMode: permission.ModeAsk,
-		Inputs:         []session.RunInputItem{{InputID: "in_nil_ask", Text: "Attempt write in ModeAsk without approver"}},
-		Boundary:       harnesssvc.ExecutionBoundary{CWD: workDir, Roots: []string{workDir}},
+		Inputs:         []scheduler.RunInputItem{{InputID: "in_nil_ask", Text: "Attempt write in ModeAsk without approver"}},
+		Boundary:       core.ExecutionBoundary{CWD: workDir, Roots: []string{workDir}},
 		Approval:       nil,
 	})
 	if err != nil {
@@ -831,7 +834,7 @@ func TestNativeAdapterSubagentInheritsParentToolsPolicy(t *testing.T) {
 		},
 	)
 
-	adapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+	adapter := native.NewAdapter(native.Options{
 		Resolver: provider.StaticResolver{
 			Model: provider.ResolvedModel{
 				Profile:  provider.ModelProfile{Vendor: provider.VendorOpenAI, APIModel: "test-model"},
@@ -842,16 +845,16 @@ func TestNativeAdapterSubagentInheritsParentToolsPolicy(t *testing.T) {
 	})
 
 	sink := newCapturingSink(nil)
-	handle, err := adapter.Start(ctx, harnesssvc.RunRequest{
+	handle, err := adapter.Start(ctx, core.RunRequest{
 		RunID:          "run_sub_policy",
 		SessionID:      "sess_sub_policy",
 		BotID:          "bot_sub_policy",
-		HarnessID:      session.HarnessNative,
+		HarnessID:      sse.HarnessNative,
 		Model:          "test-model",
 		PermissionMode: permission.ModeAcceptEdits,
-		Inputs:         []session.RunInputItem{{InputID: "in_sub", Text: "Spawn subagent without terminal"}},
-		ToolsPolicy:    harnesssvc.ToolsPolicy{Terminal: false, Web: false},
-		Boundary:       harnesssvc.ExecutionBoundary{CWD: tmp, Roots: []string{tmp}},
+		Inputs:         []scheduler.RunInputItem{{InputID: "in_sub", Text: "Spawn subagent without terminal"}},
+		ToolsPolicy:    core.ToolsPolicy{Terminal: false, Web: false},
+		Boundary:       core.ExecutionBoundary{CWD: tmp, Roots: []string{tmp}},
 		EventSink:      sink,
 	})
 	if err != nil {
@@ -861,13 +864,13 @@ func TestNativeAdapterSubagentInheritsParentToolsPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Wait error = %v", err)
 	}
-	if outcome.Status != session.RunStatusCompleted {
+	if outcome.Status != scheduler.RunStatusCompleted {
 		t.Fatalf("expected completed run, got %+v", outcome)
 	}
 	if _, statErr := os.Stat(markerFile); !os.IsNotExist(statErr) {
 		t.Fatalf("subagent executed bash despite parent ToolsPolicy.Terminal=false")
 	}
-	if !sink.hasEvent(session.EventSubagentCompleted) {
+	if !sink.hasEvent(sse.EventSubagentCompleted) {
 		t.Fatal("expected subagent.completed event")
 	}
 }
@@ -886,11 +889,11 @@ func TestNativeAdapterInboxPreRegisteredWaiterZeroLostWakeup(t *testing.T) {
 	defer func() { _ = pair.Close() }()
 	seedBotAndSession(ctx, t, pair, "bot_race", "sess_race", "run_race_1")
 
-	inboxSvc, err := botsvc.NewInboxService(pair, nil)
+	inboxSvc, err := inbox.NewService(pair, nil)
 	if err != nil {
 		t.Fatalf("NewInboxService: %v", err)
 	}
-	waiters := botsvc.NewAskWaiterRegistry()
+	waiters := inbox.NewAskWaiterRegistry()
 
 	// Fire Notify synchronously inside the DB commit callback BEFORE CreateItem
 	// returns to its caller. Only pre-registered waiters can catch this wakeup.
@@ -900,11 +903,11 @@ func TestNativeAdapterInboxPreRegisteredWaiterZeroLostWakeup(t *testing.T) {
 		if ev == nil || ev.Entity != "inbox" || ev.Action != dal.ChangeActionCreated {
 			return
 		}
-		var res *botsvc.InboxResolutionResult
+		var res *inbox.ResolutionResult
 		if ev.PatchJSON != nil && strings.Contains(*ev.PatchJSON, `"choice"`) {
-			res = &botsvc.InboxResolutionResult{Outcome: botsvc.InboxOutcomeSelected}
+			res = &inbox.ResolutionResult{Outcome: inbox.OutcomeSelected}
 		} else {
-			res = &botsvc.InboxResolutionResult{Outcome: botsvc.InboxOutcomeApproved}
+			res = &inbox.ResolutionResult{Outcome: inbox.OutcomeApproved}
 		}
 		if waiters.Notify(ev.EntityID, res) {
 			mu.Lock()
@@ -935,32 +938,32 @@ func TestNativeAdapterInboxPreRegisteredWaiterZeroLostWakeup(t *testing.T) {
 		},
 	)
 
-	adapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+	adapter := native.NewAdapter(native.Options{
 		Resolver: provider.StaticResolver{
 			Model: provider.ResolvedModel{
 				Profile:  provider.ModelProfile{Vendor: provider.VendorOpenAI, APIModel: "test-model"},
 				Provider: script,
 			},
 		},
-		Domain:         harnesssvc.NativeDomainServices{Inbox: inboxSvc, AskWaiters: waiters},
+		Domain:         native.DomainServices{Inbox: inboxSvc, AskWaiters: waiters},
 		DefaultWorkDir: tmp,
 	})
 
-	permBridge := &harnesssvc.PermissionApprovalBridge{
+	permBridge := &core.PermissionApprovalBridge{
 		Engine:              permission.NewEngine(nil, nil),
 		Policy:              permission.Policy{CWD: tmp, AllowedRoots: []string{tmp}},
-		InteractiveApprover: harnesssvc.NewInboxInteractiveApprover(inboxSvc, waiters),
+		InteractiveApprover: native.NewInboxInteractiveApprover(inboxSvc, waiters),
 	}
-	handle, err := adapter.Start(ctx, harnesssvc.RunRequest{
+	handle, err := adapter.Start(ctx, core.RunRequest{
 		RunID:          "run_race_1",
 		SessionID:      "sess_race",
 		BotID:          "bot_race",
-		HarnessID:      session.HarnessNative,
+		HarnessID:      sse.HarnessNative,
 		Model:          "test-model",
 		PermissionMode: permission.ModeAsk,
-		Inputs:         []session.RunInputItem{{InputID: "in_race", Text: "Test zero lost wakeup"}},
-		ToolsPolicy:    harnesssvc.ToolsPolicy{Terminal: true},
-		Boundary:       harnesssvc.ExecutionBoundary{CWD: tmp, Roots: []string{tmp}},
+		Inputs:         []scheduler.RunInputItem{{InputID: "in_race", Text: "Test zero lost wakeup"}},
+		ToolsPolicy:    core.ToolsPolicy{Terminal: true},
+		Boundary:       core.ExecutionBoundary{CWD: tmp, Roots: []string{tmp}},
 		Approval:       permBridge,
 	})
 	if err != nil {
@@ -970,7 +973,7 @@ func TestNativeAdapterInboxPreRegisteredWaiterZeroLostWakeup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Wait error = %v", err)
 	}
-	if outcome.Status != session.RunStatusCompleted {
+	if outcome.Status != scheduler.RunStatusCompleted {
 		t.Fatalf("expected completed run, got %+v", outcome)
 	}
 	mu.Lock()
@@ -1017,7 +1020,7 @@ func TestNativeHistoryReconstructionAndRecursiveToolRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("journal.NewStore: %v", err)
 	}
-	jCoord := session.NewJournalCoordinator(pair, jStore)
+	jCoord := sessjournal.NewCoordinator(pair, jStore)
 	now := pair.NowISO()
 	if err := pair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
@@ -1080,7 +1083,7 @@ func TestNativeHistoryReconstructionAndRecursiveToolRedaction(t *testing.T) {
 	)
 
 	redactor := eventbus.NewSecretRedactor()
-	adapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+	adapter := native.NewAdapter(native.Options{
 		Resolver: provider.StaticResolver{
 			Model: provider.ResolvedModel{
 				Profile:  provider.ModelProfile{Name: "kimi-k3.1-pro", Vendor: provider.VendorOpenAI, APIModel: "kimi-k3.1-pro", ContextWindow: 200000},
@@ -1103,7 +1106,7 @@ func TestNativeHistoryReconstructionAndRecursiveToolRedaction(t *testing.T) {
 	// Persist Turn 1 user message as RunScheduler does.
 	inp1 := "in_hist_1"
 	run1 := "run_hist_1"
-	if _, err := jCoord.AppendItem(ctx, session.AppendItemParams{
+	if _, err := jCoord.AppendItem(ctx, sessjournal.AppendItemParams{
 		SessionID: "sess_hist",
 		Role:      "user",
 		Content:   "Run credential check",
@@ -1114,22 +1117,22 @@ func TestNativeHistoryReconstructionAndRecursiveToolRedaction(t *testing.T) {
 	}
 
 	sink := newCapturingSink(redactor)
-	permBridge := &harnesssvc.PermissionApprovalBridge{
+	permBridge := &core.PermissionApprovalBridge{
 		Engine: permission.NewEngine(nil, nil),
 		Policy: permission.Policy{CWD: tmp, AllowedRoots: []string{tmp}},
-		InteractiveApprover: func(_ context.Context, _ harnesssvc.ApprovalRequest) (harnesssvc.ApprovalDecision, error) {
-			return harnesssvc.ApprovalDecision{Approved: true}, nil
+		InteractiveApprover: func(_ context.Context, _ core.ApprovalRequest) (core.ApprovalDecision, error) {
+			return core.ApprovalDecision{Approved: true}, nil
 		},
 	}
-	h1, err := adapter.Start(ctx, harnesssvc.RunRequest{
+	h1, err := adapter.Start(ctx, core.RunRequest{
 		RunID:          run1,
 		SessionID:      "sess_hist",
 		BotID:          "bot_hist",
-		HarnessID:      session.HarnessNative,
+		HarnessID:      sse.HarnessNative,
 		Model:          "kimi-k3.1-pro",
 		PermissionMode: permission.ModeAcceptEdits,
-		Inputs:         []session.RunInputItem{{InputID: inp1, Text: "Run credential check"}},
-		Boundary:       harnesssvc.ExecutionBoundary{CWD: tmp},
+		Inputs:         []scheduler.RunInputItem{{InputID: inp1, Text: "Run credential check"}},
+		Boundary:       core.ExecutionBoundary{CWD: tmp},
 		EventSink:      sink,
 		Approval:       permBridge,
 		Redactor:       redactor,
@@ -1138,7 +1141,7 @@ func TestNativeHistoryReconstructionAndRecursiveToolRedaction(t *testing.T) {
 		t.Fatalf("Start run 1: %v", err)
 	}
 	out1, err := h1.Wait(ctx)
-	if err != nil || out1.Status != session.RunStatusCompleted {
+	if err != nil || out1.Status != scheduler.RunStatusCompleted {
 		t.Fatalf("Wait run 1: out=%+v err=%v", out1, err)
 	}
 	if !out1.ContextEmitted {
@@ -1186,7 +1189,7 @@ func TestNativeHistoryReconstructionAndRecursiveToolRedaction(t *testing.T) {
 	//    into a single RoleAssistant message and restores RoleTool.ToolName="secret_echo".
 	inp2 := "in_hist_2"
 	run2 := "run_hist_2"
-	if _, err := jCoord.AppendItem(ctx, session.AppendItemParams{
+	if _, err := jCoord.AppendItem(ctx, sessjournal.AppendItemParams{
 		SessionID: "sess_hist",
 		Role:      "user",
 		Content:   "Follow up now",
@@ -1195,15 +1198,15 @@ func TestNativeHistoryReconstructionAndRecursiveToolRedaction(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AppendItem user 2: %v", err)
 	}
-	h2, err := adapter.Start(ctx, harnesssvc.RunRequest{
+	h2, err := adapter.Start(ctx, core.RunRequest{
 		RunID:          run2,
 		SessionID:      "sess_hist",
 		BotID:          "bot_hist",
-		HarnessID:      session.HarnessNative,
+		HarnessID:      sse.HarnessNative,
 		Model:          "kimi-k3.1-pro",
 		PermissionMode: permission.ModeAcceptEdits,
-		Inputs:         []session.RunInputItem{{InputID: inp2, Text: "Follow up now"}},
-		Boundary:       harnesssvc.ExecutionBoundary{CWD: tmp},
+		Inputs:         []scheduler.RunInputItem{{InputID: inp2, Text: "Follow up now"}},
+		Boundary:       core.ExecutionBoundary{CWD: tmp},
 		EventSink:      sink,
 		Approval:       permBridge,
 		Redactor:       redactor,
@@ -1211,7 +1214,7 @@ func TestNativeHistoryReconstructionAndRecursiveToolRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start run 2: %v", err)
 	}
-	if out2, wErr := h2.Wait(ctx); wErr != nil || out2.Status != session.RunStatusCompleted {
+	if out2, wErr := h2.Wait(ctx); wErr != nil || out2.Status != scheduler.RunStatusCompleted {
 		t.Fatalf("Wait run 2: out=%+v err=%v", out2, wErr)
 	}
 

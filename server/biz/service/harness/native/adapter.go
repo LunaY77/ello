@@ -19,7 +19,8 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
 	"github.com/LunaY77/ello/server/biz/service/permission"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/agent/builtin"
 	"github.com/LunaY77/ello/server/pkg/agent/compaction"
 	"github.com/LunaY77/ello/server/pkg/agent/mcp"
@@ -40,7 +41,7 @@ type Options struct {
 	DisableGatewayDiscovery bool
 	DB                      *dal.DBPair
 	Journal                 *journal.Store
-	JournalCoordinator      *session.JournalCoordinator
+	JournalCoordinator      *sessjournal.Coordinator
 	Skills                  core.SkillRootProvider
 	Domain                  DomainServices
 	MCPManager              *mcp.Manager
@@ -75,7 +76,7 @@ type Adapter struct {
 	gatewayProbed           bool
 	db                      *dal.DBPair
 	journal                 *journal.Store
-	journalCoord            *session.JournalCoordinator
+	journalCoord            *sessjournal.Coordinator
 	skills                  core.SkillRootProvider
 	domain                  DomainServices
 	mcpManager              *mcp.Manager
@@ -128,7 +129,7 @@ func NewAdapter(opts Options) *Adapter {
 	jStore := opts.Journal
 	jCoord := opts.JournalCoordinator
 	if jCoord == nil && opts.DB != nil && jStore != nil {
-		jCoord = session.NewJournalCoordinator(opts.DB, jStore)
+		jCoord = sessjournal.NewCoordinator(opts.DB, jStore)
 	}
 	if jStore == nil && jCoord != nil {
 		jStore = jCoord.Store()
@@ -179,8 +180,8 @@ func NewAdapter(opts Options) *Adapter {
 }
 
 // ID returns session.HarnessNative.
-func (a *Adapter) ID() session.HarnessID {
-	return session.HarnessNative
+func (a *Adapter) ID() sse.HarnessID {
+	return sse.HarnessNative
 }
 
 // Capabilities declares Ello Native harness runtime features.
@@ -231,7 +232,7 @@ func (a *Adapter) Probe(ctx context.Context) (core.ProbeResult, error) {
 		skillRoots = skills.RootPaths()
 	}
 	return core.ProbeResult{
-		HarnessID:        session.HarnessNative,
+		HarnessID:        sse.HarnessNative,
 		Installed:        true,
 		Healthy:          true,
 		Authenticated:    &auth,

@@ -139,7 +139,28 @@ func TestHubKickDevice4401TargetedWSAndSSEDisconnect(t *testing.T) {
 	wsB1 := dialWS("c-b1", "dev_B")
 	defer func() { _ = wsB1.Close() }()
 
-	// Open a Global SSE stream for dev_A and seed one event so headers flush immediately.
+	// Confirm every upgraded WebSocket has completed server-side registerWS
+	// before calling KickDevice; HTTP 101 completes before registerWS runs, so
+	// an echo round-trip eliminates scheduling races under heavy CI load.
+	confirmWSRegistered := func(name string, conn *websocket.Conn, token string) {
+		t.Helper()
+		if wErr := conn.WriteMessage(websocket.TextMessage, []byte(token)); wErr != nil {
+			t.Fatalf("%s handshake echo write: %v", name, wErr)
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, got, rErr := conn.ReadMessage()
+		if rErr != nil || string(got) != token {
+			t.Fatalf("%s handshake echo read = (%q, %v), want %q", name, string(got), rErr, token)
+		}
+		_ = conn.SetReadDeadline(time.Time{})
+	}
+	confirmWSRegistered("wsA1", wsA1, "ready-a1")
+	confirmWSRegistered("wsA2", wsA2, "ready-a2")
+	confirmWSRegistered("wsB1", wsB1, "ready-b1")
+
+	// Open a Global SSE stream for dev_A and confirm both the initial :connected
+	// comment (written strictly after registerStream + bus.Subscribe) and the
+	// seeded backlog event before kicking dev_A.
 	hub.Bus().Publish("device", "dev_A", "created", nil, map[string]any{"device_id": "dev_A"}, nil)
 	sseReq, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+addr+"/v1/events/stream?device_id=dev_A&after=0", nil)
 	sseResp, err := http.DefaultClient.Do(sseReq)
@@ -148,6 +169,13 @@ func TestHubKickDevice4401TargetedWSAndSSEDisconnect(t *testing.T) {
 	}
 	defer func() { _ = sseResp.Body.Close() }()
 	sseBR := bufio.NewReader(sseResp.Body)
+	connectedLine, err := sseBR.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read initial SSE connected comment: %v", err)
+	}
+	if got := strings.TrimRight(connectedLine, "\r\n"); !strings.HasPrefix(got, ":") || strings.TrimSpace(strings.TrimPrefix(got, ":")) != "connected" {
+		t.Fatalf("first SSE line = %q, want ':connected' or ': connected'", got)
+	}
 	firstFrame := readSSEFrame(t, sseBR)
 	if firstFrame.event != "entity.changed" || firstFrame.id != "1" {
 		t.Fatalf("unexpected initial SSE frame: %+v", firstFrame)

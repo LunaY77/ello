@@ -12,10 +12,13 @@ import (
 
 	"github.com/google/uuid"
 
-	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	botinbox "github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	"github.com/LunaY77/ello/server/biz/service/bot/memory"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
 	"github.com/LunaY77/ello/server/biz/service/permission"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/permission/shell"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/agent"
 	"github.com/LunaY77/ello/server/pkg/agent/builtin"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
@@ -26,18 +29,18 @@ import (
 // DomainServices supplies optional in-process business service dependencies
 // for Native Adapter tool callbacks and Inbox HITL approval suspension/resumption.
 type DomainServices struct {
-	Memory     *botsvc.MemoryService
-	WorkItems  *botsvc.WorkItemService
-	Inbox      *botsvc.InboxService
-	AskWaiters *botsvc.AskWaiterRegistry
+	Memory     *memory.Service
+	WorkItems  *workitem.Service
+	Inbox      *botinbox.Service
+	AskWaiters *botinbox.AskWaiterRegistry
 }
 
 // NewInboxInteractiveApprover constructs a Fail-Closed interactive HITL approver
 // backed by InboxService and AskWaiterRegistry. Waiters are pre-registered
 // before persisting the pending `cmd` Inbox item to prevent lost wakeups.
 func NewInboxInteractiveApprover(
-	inbox *botsvc.InboxService,
-	waiters *botsvc.AskWaiterRegistry,
+	inbox *botinbox.Service,
+	waiters *botinbox.AskWaiterRegistry,
 ) func(ctx context.Context, req core.ApprovalRequest) (core.ApprovalDecision, error) {
 	return func(ctx context.Context, req core.ApprovalRequest) (core.ApprovalDecision, error) {
 		if inbox == nil || waiters == nil {
@@ -57,9 +60,9 @@ func NewInboxInteractiveApprover(
 		sessID := req.SessionID
 		runID := req.RunID
 		callID := req.RequestID
-		if _, err := inbox.CreateItem(ctx, botsvc.CreateInboxItemInput{
+		if _, err := inbox.CreateItem(ctx, botinbox.CreateItemInput{
 			ID:        itemID,
-			Kind:      botsvc.InboxKindCmd,
+			Kind:      botinbox.KindCmd,
 			BotID:     req.BotID,
 			SessionID: &sessID,
 			RunID:     &runID,
@@ -103,7 +106,7 @@ func buildCmdInboxPayload(req core.ApprovalRequest) (string, json.RawMessage, er
 		Tool:          req.ToolName,
 		CommandOrArgs: commandOrArgs,
 		CWD:           cwdPtr,
-		RiskLevel:     string(permission.RiskL2),
+		RiskLevel:     string(shell.RiskL2),
 		TargetPaths:   targetPaths,
 	})
 	if err != nil {
@@ -112,10 +115,10 @@ func buildCmdInboxPayload(req core.ApprovalRequest) (string, json.RawMessage, er
 	return cmdText, json.RawMessage(payload), nil
 }
 
-func waitInboxApprovalDecision(ctx context.Context, ch <-chan *botsvc.InboxResolutionResult) (core.ApprovalDecision, error) {
+func waitInboxApprovalDecision(ctx context.Context, ch <-chan *botinbox.ResolutionResult) (core.ApprovalDecision, error) {
 	select {
 	case res := <-ch:
-		if res != nil && res.Outcome == botsvc.InboxOutcomeApproved {
+		if res != nil && res.Outcome == botinbox.OutcomeApproved {
 			return core.ApprovalDecision{Approved: true, Reason: "Approved via Inbox."}, nil
 		}
 		reason := "Denied by user."
@@ -160,7 +163,7 @@ func buildNativeApprovalHook(req core.RunRequest, redactor *eventbus.SecretRedac
 			RunID:          req.RunID,
 			SessionID:      req.SessionID,
 			BotID:          req.BotID,
-			HarnessID:      session.HarnessNative,
+			HarnessID:      sse.HarnessNative,
 			ToolName:       areq.ToolName,
 			Arguments:      toolInput,
 			RawArguments:   rawArgs,
@@ -183,10 +186,10 @@ func buildNativeApprovalHook(req core.RunRequest, redactor *eventbus.SecretRedac
 			}, nil
 		}
 
-		core.EmitEvent(req, session.EventApprovalRequested, core.ApprovalRequestedEventPayload{
+		core.EmitEvent(req, sse.EventApprovalRequested, core.ApprovalRequestedEventPayload{
 			RequestID: requestID,
 			ToolName:  areq.ToolName,
-			Arguments: session.RedactEventPayload(redactor, rawArgs),
+			Arguments: sse.RedactEventPayload(redactor, rawArgs),
 		})
 		return resolveInteractiveApproval(ctx, req, approvalReq, redactor)
 	})
@@ -201,14 +204,14 @@ func resolveInteractiveApproval(
 	dec, err := req.Approval.Decide(ctx, approvalReq)
 	if err != nil {
 		reason := redactor.RedactText(err.Error())
-		core.EmitEvent(req, session.EventApprovalResolved, core.ApprovalResolvedEventPayload{
+		core.EmitEvent(req, sse.EventApprovalResolved, core.ApprovalResolvedEventPayload{
 			RequestID: approvalReq.RequestID,
 			Approved:  false,
 			Reason:    reason,
 		})
 		return agent.ApprovalDecision{Action: agent.ApprovalDeny, Reason: reason}, nil
 	}
-	core.EmitEvent(req, session.EventApprovalResolved, core.ApprovalResolvedEventPayload{
+	core.EmitEvent(req, sse.EventApprovalResolved, core.ApprovalResolvedEventPayload{
 		RequestID: approvalReq.RequestID,
 		Approved:  dec.Approved,
 		Reason:    redactor.RedactText(dec.Reason),
@@ -282,7 +285,7 @@ func extractApprovalCommandText(req core.ApprovalRequest) string {
 // --- Bot Memory & Domain Control Tools ---
 
 type botMemoryBridge struct {
-	svc       *botsvc.MemoryService
+	svc       *memory.Service
 	botID     string
 	projectID string
 }
@@ -337,14 +340,14 @@ func (m *botMemoryBridge) Write(ctx context.Context, input builtin.MemoryWriteIn
 	if trimmed := strings.TrimSpace(input.ExpectedRevision); trimmed != "" {
 		expRev = &trimmed
 	}
-	put := botsvc.PutTopicInput{
+	put := memory.PutTopicInput{
 		Description:      input.Description,
-		Type:             botsvc.MemoryType(input.Type),
+		Type:             memory.Type(input.Type),
 		Body:             input.Body,
 		ExpectedRevision: expRev,
 	}
 	var (
-		detail *botsvc.MemoryTopicDetail
+		detail *memory.TopicDetail
 		err    error
 	)
 	if input.Scope == "project" && m.projectID != "" {
@@ -443,7 +446,7 @@ var itemReadSchema = json.RawMessage(`{
   "additionalProperties": false
 }`)
 
-func newWorkItemReadTool(svc *botsvc.WorkItemService) tool.Tool {
+func newWorkItemReadTool(svc *workitem.Service) tool.Tool {
 	return &domainFuncTool{
 		name:           "item_read",
 		description:    "Read a work item's status, description, links, and comments.",
@@ -485,7 +488,7 @@ var itemCreateSchema = json.RawMessage(`{
   "additionalProperties": false
 }`)
 
-func newWorkItemCreateTool(svc *botsvc.WorkItemService, req core.RunRequest) tool.Tool {
+func newWorkItemCreateTool(svc *workitem.Service, req core.RunRequest) tool.Tool {
 	return &domainFuncTool{
 		name:        "item_create",
 		description: "Create a tracked work item in Ello WorkItemService.",
@@ -508,15 +511,15 @@ func newWorkItemCreateTool(svc *botsvc.WorkItemService, req core.RunRequest) too
 				ownerID = req.BotID
 			}
 			sessID := req.SessionID
-			created, err := svc.CreateItem(ctx, botsvc.CreateWorkItemInput{
+			created, err := svc.CreateItem(ctx, workitem.CreateInput{
 				Title:        args.Title,
 				Description:  args.Description,
 				DoneMeans:    args.DoneMeans,
 				OwnerBotID:   ownerID,
 				ParentItemID: args.ParentItemID,
 				SessionID:    &sessID,
-				Status:       botsvc.WorkItemStatus(args.Status),
-				Priority:     botsvc.WorkItemPriority(args.Priority),
+				Status:       workitem.Status(args.Status),
+				Priority:     workitem.Priority(args.Priority),
 			})
 			if err != nil {
 				return tool.Result{}, err
@@ -545,7 +548,7 @@ var itemUpdateSchema = json.RawMessage(`{
   "additionalProperties": false
 }`)
 
-func newWorkItemUpdateTool(svc *botsvc.WorkItemService) tool.Tool {
+func newWorkItemUpdateTool(svc *workitem.Service) tool.Tool {
 	return &domainFuncTool{
 		name:        "item_update",
 		description: "Update a work item's status, fields, or priority.",
@@ -573,13 +576,13 @@ func newWorkItemUpdateTool(svc *botsvc.WorkItemService) tool.Tool {
 				}
 				rev = cur.Revision
 			}
-			in := botsvc.UpdateWorkItemInput{
+			in := workitem.UpdateInput{
 				ExpectedRevision: rev,
 				Title:            args.Title,
 				Description:      args.Description,
 			}
 			if args.Status != nil {
-				st := botsvc.WorkItemStatus(*args.Status)
+				st := workitem.Status(*args.Status)
 				in.Status = &st
 			}
 			if args.WaitingNote != nil {
@@ -587,7 +590,7 @@ func newWorkItemUpdateTool(svc *botsvc.WorkItemService) tool.Tool {
 				in.WaitingNote = args.WaitingNote
 			}
 			if args.Priority != nil {
-				pr := botsvc.WorkItemPriority(*args.Priority)
+				pr := workitem.Priority(*args.Priority)
 				in.Priority = &pr
 			}
 			updated, err := svc.UpdateItem(ctx, strings.TrimSpace(args.ItemID), in)
@@ -613,7 +616,7 @@ var itemCommentSchema = json.RawMessage(`{
   "additionalProperties": false
 }`)
 
-func newWorkItemCommentTool(svc *botsvc.WorkItemService, botID string) tool.Tool {
+func newWorkItemCommentTool(svc *workitem.Service, botID string) tool.Tool {
 	return &domainFuncTool{
 		name:        "item_comment",
 		description: "Append a progress or verdict comment onto a work item.",
@@ -627,8 +630,8 @@ func newWorkItemCommentTool(svc *botsvc.WorkItemService, botID string) tool.Tool
 				return tool.Result{}, agent.WrapError(agent.ErrKindTool, "invalid item_comment arguments", err)
 			}
 			author := botID
-			comment, err := svc.AddComment(ctx, strings.TrimSpace(args.ItemID), botsvc.CreateWorkItemCommentInput{
-				AuthorKind:  botsvc.CommentAuthorBot,
+			comment, err := svc.AddComment(ctx, strings.TrimSpace(args.ItemID), workitem.CreateCommentInput{
+				AuthorKind:  workitem.CommentAuthorBot,
 				AuthorBotID: &author,
 				Body:        args.Text,
 			})
@@ -670,17 +673,17 @@ var askUserSchema = json.RawMessage(`{
   "additionalProperties": false
 }`)
 
-func newAskUserTool(inbox *botsvc.InboxService, waiters *botsvc.AskWaiterRegistry, req core.RunRequest) tool.Tool {
+func newAskUserTool(inbox *botinbox.Service, waiters *botinbox.AskWaiterRegistry, req core.RunRequest) tool.Tool {
 	return &domainFuncTool{
 		name:        "ask_user",
 		description: "Suspend execution and ask the user a structured choice question via Inbox.",
 		schema:      askUserSchema,
 		execFn: func(ctx context.Context, rawArgs json.RawMessage) (tool.Result, error) {
 			var args struct {
-				Question    string                `json:"question"`
-				Options     []botsvc.ChoiceOption `json:"options"`
-				MultiSelect bool                  `json:"multi_select"`
-				AllowNote   bool                  `json:"allow_note"`
+				Question    string                  `json:"question"`
+				Options     []botinbox.ChoiceOption `json:"options"`
+				MultiSelect bool                    `json:"multi_select"`
+				AllowNote   bool                    `json:"allow_note"`
 			}
 			if err := json.Unmarshal(rawArgs, &args); err != nil {
 				return tool.Result{}, agent.WrapError(agent.ErrKindTool, "invalid ask_user arguments", err)
@@ -698,9 +701,9 @@ func newAskUserTool(inbox *botsvc.InboxService, waiters *botsvc.AskWaiterRegistr
 
 			sessID := req.SessionID
 			runID := req.RunID
-			if _, err := inbox.CreateItem(ctx, botsvc.CreateInboxItemInput{
+			if _, err := inbox.CreateItem(ctx, botinbox.CreateItemInput{
 				ID:        itemID,
-				Kind:      botsvc.InboxKindChoice,
+				Kind:      botinbox.KindChoice,
 				BotID:     req.BotID,
 				SessionID: &sessID,
 				RunID:     &runID,

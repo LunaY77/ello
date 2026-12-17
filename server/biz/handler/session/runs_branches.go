@@ -10,6 +10,9 @@ import (
 	sessionmodel "github.com/LunaY77/ello/server/biz/model/public/session"
 	"github.com/LunaY77/ello/server/biz/pack"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/journal"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -52,7 +55,7 @@ func (h *Handler) ResumeSession(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	resp, err := h.svc.ResumeSession(ctx, req.GetSid(), sessionsvc.ResumeSessionRequest{
+	resp, err := h.svc.ResumeSession(ctx, req.GetSid(), scheduler.ResumeSessionRequest{
 		FallbackModel:       req.FallbackModel,
 		AllowInPlaceHandoff: req.GetAllowInPlaceHandoff(),
 	})
@@ -132,9 +135,9 @@ func (h *Handler) ForkSession(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	var targetHarness *sessionsvc.HarnessID
+	var targetHarness *sse.HarnessID
 	if req.TargetHarness != nil {
-		hid := sessionsvc.HarnessID(*req.TargetHarness)
+		hid := sse.HarnessID(*req.TargetHarness)
 		targetHarness = &hid
 	}
 	resp, err := h.svc.ForkSession(ctx, req.GetSid(), sessionsvc.ForkRequest{
@@ -142,7 +145,7 @@ func (h *Handler) ForkSession(ctx context.Context, c *app.RequestContext) {
 		UpToNodeID:      req.UpToNodeId,
 		TargetBotID:     req.TargetBotId,
 		TargetHarness:   targetHarness,
-		HandoffStrategy: sessionsvc.HandoffStrategy(req.GetHandoffStrategy()),
+		HandoffStrategy: journal.HandoffStrategy(req.GetHandoffStrategy()),
 		Title:           req.Title,
 	})
 	if err != nil {
@@ -193,7 +196,7 @@ func (h *Handler) MergeSideChat(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp, err := h.svc.MergeSideChat(ctx, req.GetSid(), req.GetSideId(), sessionsvc.MergeSideChatRequest{
-		Mode:       sessionsvc.SideChatMergeMode(req.GetMode()),
+		Mode:       journal.SideChatMergeMode(req.GetMode()),
 		Conclusion: req.Conclusion,
 	})
 	if err != nil {
@@ -219,7 +222,7 @@ func (h *Handler) HandoverSession(ctx context.Context, c *app.RequestContext) {
 		TargetBotID:      req.GetTargetBotId(),
 		Instruction:      req.Instruction,
 		HarnessPolicy:    sessionsvc.HandoverHarnessPolicy(req.GetHarnessPolicy()),
-		HandoffStrategy:  sessionsvc.HandoffStrategy(req.GetHandoffStrategy()),
+		HandoffStrategy:  journal.HandoffStrategy(req.GetHandoffStrategy()),
 		TransferWorktree: req.TransferWorktree,
 		AutoStartRun:     req.AutoStartRun,
 		ExpectedRevision: req.ExpectedRevision,
@@ -275,13 +278,13 @@ func (h *Handler) GetUsage(ctx context.Context, c *app.RequestContext) {
 		}
 	}
 	rawHarness := strings.TrimSpace(req.GetHarness())
-	var harnessID sessionsvc.HarnessID
+	var harnessID sse.HarnessID
 	if rawHarness != "" {
-		if !sessionsvc.IsValidHarnessID(rawHarness) {
+		if !sse.IsValidHarnessID(rawHarness) {
 			pack.Error(c, errno.ValidationError.WithMessage("harness must be one of native, claude, codex, agy."))
 			return
 		}
-		harnessID = sessionsvc.HarnessID(rawHarness)
+		harnessID = sse.HarnessID(rawHarness)
 	}
 	resp, err := h.svc.GetUsage(ctx, sessionsvc.UsageQuery{
 		Window:  window,

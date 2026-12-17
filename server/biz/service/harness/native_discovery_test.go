@@ -17,8 +17,14 @@ import (
 	"time"
 
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
+	"github.com/LunaY77/ello/server/biz/service/harness/agy"
+	"github.com/LunaY77/ello/server/biz/service/harness/claude"
+	"github.com/LunaY77/ello/server/biz/service/harness/codex"
+	"github.com/LunaY77/ello/server/biz/service/harness/core"
+	hnative "github.com/LunaY77/ello/server/biz/service/harness/native"
 	"github.com/LunaY77/ello/server/biz/service/permission"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/agent/provider"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
@@ -48,7 +54,7 @@ func TestNativeDiscoveryModelsJSONHotReloadAndOrder(t *testing.T) {
 		t.Fatalf("write models.json: %v", err)
 	}
 
-	adapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+	adapter := hnative.NewAdapter(hnative.Options{
 		ElloHome:                elloHome,
 		DisableGatewayDiscovery: true,
 		EnvLookup:               func(string) string { return "" },
@@ -198,7 +204,7 @@ func TestNativeDiscoveryGatewayV1ModelsAndStartExecution(t *testing.T) {
 		t.Fatalf("write models.json: %v", err)
 	}
 
-	adapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+	adapter := hnative.NewAdapter(hnative.Options{
 		ElloHome:          elloHome,
 		GatewayHTTPClient: gw.Client(),
 		DefaultWorkDir:    tmp,
@@ -231,21 +237,21 @@ func TestNativeDiscoveryGatewayV1ModelsAndStartExecution(t *testing.T) {
 	}
 
 	// Execute Start() against the gateway-only discovered model -> must resolve & stream cleanly!
-	handle, err := adapter.Start(ctx, harnesssvc.RunRequest{
+	handle, err := adapter.Start(ctx, core.RunRequest{
 		RunID:          "run_gw_1",
 		SessionID:      "sess_gw_1",
 		BotID:          "bot_gw_1",
-		HarnessID:      session.HarnessNative,
+		HarnessID:      sse.HarnessNative,
 		Model:          "magpie/gateway-only",
 		PermissionMode: permission.ModeAsk,
-		Inputs:         []session.RunInputItem{{InputID: "in_1", Text: "Say hi"}},
-		Boundary:       harnesssvc.ExecutionBoundary{CWD: tmp},
+		Inputs:         []scheduler.RunInputItem{{InputID: "in_1", Text: "Say hi"}},
+		Boundary:       core.ExecutionBoundary{CWD: tmp},
 	})
 	if err != nil {
 		t.Fatalf("Start with gateway-discovered model failed: %v", err)
 	}
 	outcome, err := handle.Wait(ctx)
-	if err != nil || outcome.Status != session.RunStatusCompleted {
+	if err != nil || outcome.Status != scheduler.RunStatusCompleted {
 		t.Fatalf("Wait failed: outcome=%+v err=%v", outcome, err)
 	}
 	if !strings.Contains(outcome.AssistantText, "Hello from magpie/gateway-only") {
@@ -276,7 +282,7 @@ func TestNativeDiscoveryGatewayBlocksRedirectsAndDegradesOffline(t *testing.T) {
 	}))
 	defer redirector.Close()
 
-	adapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+	adapter := hnative.NewAdapter(hnative.Options{
 		GatewayHTTPClient: redirector.Client(),
 		EnvLookup: func(k string) string {
 			switch k {
@@ -310,7 +316,7 @@ func TestNativeDiscoveryGatewayBlocksRedirectsAndDegradesOffline(t *testing.T) {
 	}))
 	defer failingGW.Close()
 
-	offlineAdapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+	offlineAdapter := hnative.NewAdapter(hnative.Options{
 		GatewayHTTPClient: failingGW.Client(),
 		EnvLookup: func(k string) string {
 			if k == "OPENAI_BASE_URL" {
@@ -342,7 +348,7 @@ func TestNativeDiscoveryStaticCatalogBackwardCompatibility(t *testing.T) {
 	}
 	t.Setenv("ELLO_HOME", elloHome)
 
-	cat := harnesssvc.NativeModelCatalog{
+	cat := hnative.ModelCatalog{
 		Profiles: map[string]provider.ModelProfile{
 			"custom-static": {
 				Name:          "Custom Static",
@@ -353,7 +359,7 @@ func TestNativeDiscoveryStaticCatalogBackwardCompatibility(t *testing.T) {
 			},
 		},
 	}
-	adapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+	adapter := hnative.NewAdapter(hnative.Options{
 		Catalog: &cat,
 	})
 	defer func() { _ = adapter.Close() }()
@@ -404,7 +410,7 @@ func TestRegistryListHarnessesHotReloadsNativeModelsJSON(t *testing.T) {
 	}
 	writeModels("magpie/v1", 0)
 
-	native := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+	native := hnative.NewAdapter(hnative.Options{
 		ElloHome:          elloHome,
 		GatewayHTTPClient: gw.Client(),
 		EnvLookup:         func(string) string { return "" },
@@ -412,15 +418,15 @@ func TestRegistryListHarnessesHotReloadsNativeModelsJSON(t *testing.T) {
 	mockProber := func(_ context.Context, _ string) (bool, string) { return false, "" }
 	reg := harnesssvc.NewRegistry(harnesssvc.RegistryOptions{
 		Native: native,
-		Claude: harnesssvc.NewClaudeAdapter(harnesssvc.ClaudeOptions{VersionProber: mockProber}),
-		Codex:  harnesssvc.NewCodexAdapter(harnesssvc.CodexOptions{VersionProber: mockProber}),
-		AGY:    harnesssvc.NewAgyAdapter(harnesssvc.AgyOptions{VersionProber: mockProber, DisableLiveProbe: true}),
+		Claude: claude.NewAdapter(claude.Options{VersionProber: mockProber}),
+		Codex:  codex.NewAdapter(codex.Options{VersionProber: mockProber}),
+		AGY:    agy.NewAdapter(agy.Options{VersionProber: mockProber, DisableLiveProbe: true}),
 	})
 	defer func() { _ = reg.Close() }()
 
-	findNativeModels := func(resp harnesssvc.ListResponse) []string {
+	findNativeModels := func(resp core.ListResponse) []string {
 		for _, item := range resp.Items {
-			if item.HarnessID == session.HarnessNative {
+			if item.HarnessID == sse.HarnessNative {
 				ids := make([]string, 0, len(item.Models))
 				for _, m := range item.Models {
 					ids = append(ids, m.ModelID)
@@ -466,7 +472,7 @@ func TestRegistryListHarnessesHotReloadsNativeModelsJSON(t *testing.T) {
 
 	// Even if Start() syncs models.json first, the subsequent ListHarnesses MUST still refresh.
 	writeModels("magpie/after-start-v3", 4*time.Second)
-	_, _ = native.Start(ctx, harnesssvc.RunRequest{Model: "nonexistent-model-check"})
+	_, _ = native.Start(ctx, core.RunRequest{Model: "nonexistent-model-check"})
 	list4, err := reg.ListHarnesses(ctx)
 	if err != nil {
 		t.Fatalf("ListHarnesses #4: %v", err)
@@ -511,7 +517,7 @@ func TestNativeDiscoveryUnsafeURLLogAndCustomAPIKeyRedaction(t *testing.T) {
 		t.Fatalf("write models.json: %v", err)
 	}
 
-	adapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+	adapter := hnative.NewAdapter(hnative.Options{
 		ElloHome:  elloHome,
 		Redactor:  eventbus.NewSecretRedactor(),
 		EnvLookup: func(string) string { return "" },
@@ -533,11 +539,11 @@ func TestNativeDiscoveryUnsafeURLLogAndCustomAPIKeyRedaction(t *testing.T) {
 
 	// Verify Start() error path redacts custom non-sk api_key even when an
 	// external SecretRedactor without SecretRegistrar is injected.
-	_, err := adapter.Start(ctx, harnesssvc.RunRequest{
+	_, err := adapter.Start(ctx, core.RunRequest{
 		RunID:     "run_redact_1",
 		SessionID: "sess_redact_1",
 		Model:     "missing-" + customAPIKey,
-		Boundary:  harnesssvc.ExecutionBoundary{CWD: tmp},
+		Boundary:  core.ExecutionBoundary{CWD: tmp},
 	})
 	if err == nil {
 		t.Fatal("expected Start error for missing model")
@@ -571,7 +577,7 @@ func TestNativeDiscoveryUnsafeURLLogAndCustomAPIKeyRedaction(t *testing.T) {
 	future := time.Now().Add(2 * time.Second)
 	_ = os.Chtimes(modelsPath, future, future)
 
-	errAdapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+	errAdapter := hnative.NewAdapter(hnative.Options{
 		ElloHome:          elloHome,
 		GatewayHTTPClient: echoErrGW.Client(),
 		Redactor:          eventbus.NewSecretRedactor(),
@@ -579,19 +585,19 @@ func TestNativeDiscoveryUnsafeURLLogAndCustomAPIKeyRedaction(t *testing.T) {
 	})
 	defer func() { _ = errAdapter.Close() }()
 
-	h, err := errAdapter.Start(ctx, harnesssvc.RunRequest{
+	h, err := errAdapter.Start(ctx, core.RunRequest{
 		RunID:          "run_redact_2",
 		SessionID:      "sess_redact_2",
 		Model:          "magpie/err-model",
 		PermissionMode: permission.ModeAsk,
-		Inputs:         []session.RunInputItem{{InputID: "in_1", Text: "trigger error"}},
-		Boundary:       harnesssvc.ExecutionBoundary{CWD: tmp},
+		Inputs:         []scheduler.RunInputItem{{InputID: "in_1", Text: "trigger error"}},
+		Boundary:       core.ExecutionBoundary{CWD: tmp},
 	})
 	if err != nil {
 		t.Fatalf("Start err-model: %v", err)
 	}
 	outcome, err := h.Wait(ctx)
-	if err != nil || outcome.Status != session.RunStatusFailed || outcome.ErrorMessage == nil {
+	if err != nil || outcome.Status != scheduler.RunStatusFailed || outcome.ErrorMessage == nil {
 		t.Fatalf("expected failed outcome with ErrorMessage, got outcome=%+v err=%v", outcome, err)
 	}
 	if strings.Contains(*outcome.ErrorMessage, customAPIKey) {
@@ -624,7 +630,7 @@ func TestNativeDiscoveryGatewayOverridesUnauthenticatedBaselineModelOnStart(t *t
 		t.Fatalf("write models.json: %v", err)
 	}
 
-	adapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+	adapter := hnative.NewAdapter(hnative.Options{
 		ElloHome:          elloHome,
 		GatewayHTTPClient: gw.Client(),
 		DefaultWorkDir:    tmp,
@@ -648,19 +654,19 @@ func TestNativeDiscoveryGatewayOverridesUnauthenticatedBaselineModelOnStart(t *t
 
 	// Start() with explicit kimi-k3.1-pro MUST execute against the local gateway,
 	// NOT fail with "missing environment variable MOONSHOT_API_KEY".
-	h, err := adapter.Start(ctx, harnesssvc.RunRequest{
+	h, err := adapter.Start(ctx, core.RunRequest{
 		RunID:          "run_kimi_override",
 		SessionID:      "sess_kimi_override",
 		Model:          "kimi-k3.1-pro",
 		PermissionMode: permission.ModeAsk,
-		Inputs:         []session.RunInputItem{{InputID: "in_1", Text: "ping"}},
-		Boundary:       harnesssvc.ExecutionBoundary{CWD: tmp},
+		Inputs:         []scheduler.RunInputItem{{InputID: "in_1", Text: "ping"}},
+		Boundary:       core.ExecutionBoundary{CWD: tmp},
 	})
 	if err != nil {
 		t.Fatalf("Start(kimi-k3.1-pro) failed: %v", err)
 	}
 	out, err := h.Wait(ctx)
-	if err != nil || out.Status != session.RunStatusCompleted || !strings.Contains(out.AssistantText, "Hello from kimi-k3.1-pro") {
+	if err != nil || out.Status != scheduler.RunStatusCompleted || !strings.Contains(out.AssistantText, "Hello from kimi-k3.1-pro") {
 		t.Fatalf("Wait(kimi-k3.1-pro) failed: out=%+v err=%v", out, err)
 	}
 	if got, _ := lastChatModel.Load().(string); got != "kimi-k3.1-pro" {
@@ -683,7 +689,7 @@ func TestNativeDiscoveryKeylessLocalGatewayProbeAndStart(t *testing.T) {
 	gw := newMockOpenAIGateway(t, []string{"local/qwen3-32b"}, &lastChatModel)
 	defer gw.Close()
 
-	adapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+	adapter := hnative.NewAdapter(hnative.Options{
 		GatewayHTTPClient: gw.Client(),
 		DefaultWorkDir:    tmp,
 		EnvLookup: func(k string) string {
@@ -706,19 +712,19 @@ func TestNativeDiscoveryKeylessLocalGatewayProbeAndStart(t *testing.T) {
 	// Both explicit model and default (empty Model -> primary alias) MUST succeed
 	// without demanding OPENAI_API_KEY.
 	for _, reqModel := range []string{"local/qwen3-32b", ""} {
-		h, err := adapter.Start(ctx, harnesssvc.RunRequest{
+		h, err := adapter.Start(ctx, core.RunRequest{
 			RunID:          "run_keyless_" + reqModel,
 			SessionID:      "sess_keyless",
 			Model:          reqModel,
 			PermissionMode: permission.ModeAsk,
-			Inputs:         []session.RunInputItem{{InputID: "in_1", Text: "hello local"}},
-			Boundary:       harnesssvc.ExecutionBoundary{CWD: tmp},
+			Inputs:         []scheduler.RunInputItem{{InputID: "in_1", Text: "hello local"}},
+			Boundary:       core.ExecutionBoundary{CWD: tmp},
 		})
 		if err != nil {
 			t.Fatalf("Start(model=%q) failed on keyless gateway: %v", reqModel, err)
 		}
 		out, err := h.Wait(ctx)
-		if err != nil || out.Status != session.RunStatusCompleted || !strings.Contains(out.AssistantText, "Hello from local/qwen3-32b") {
+		if err != nil || out.Status != scheduler.RunStatusCompleted || !strings.Contains(out.AssistantText, "Hello from local/qwen3-32b") {
 			t.Fatalf("Wait(model=%q) failed: out=%+v err=%v", reqModel, out, err)
 		}
 	}

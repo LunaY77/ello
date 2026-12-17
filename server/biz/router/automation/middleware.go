@@ -9,7 +9,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
-	svc "github.com/LunaY77/ello/server/biz/service/automation"
+	"github.com/LunaY77/ello/server/biz/service/automation/browser"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -60,7 +60,7 @@ func RejectForbiddenBrowserPageIDMiddleware() app.HandlerFunc {
 			c.Abort()
 			return
 		}
-		if err := svc.RejectBrowserPageIDJSON(c.Request.Body()); err != nil {
+		if err := browser.RejectBrowserPageIDJSON(c.Request.Body()); err != nil {
 			pack.Error(c, err)
 			c.Abort()
 			return

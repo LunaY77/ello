@@ -10,10 +10,10 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/service/automation/ports"
-	"github.com/LunaY77/ello/server/biz/service/bot"
-	"github.com/LunaY77/ello/server/biz/service/hostbridge"
+	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
 	"github.com/LunaY77/ello/server/biz/service/permission"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -543,7 +543,7 @@ func (s *Service) dispatchBrowserAction(
 	hasSecret bool,
 ) (HostKind, DriverOutput, error) {
 	route := ports.ResolveBrowserRoute(s.dispatcher, ports.DerefStr(execCtx.ComputerTarget), execCtx.IsBackgroundWorkflow, ports.DerefStr(execCtx.PreferredHostID))
-	if route.Target == hostbridge.BrowserTargetDesktop && route.HostID != "" {
+	if route.Target == protocol.BrowserTargetDesktop && route.HostID != "" {
 		out, err := s.runDesktopAction(ctx, route.HostID, route.CDPWSURL, tab, req, resolvedSecret, hasSecret)
 		if err == nil {
 			return HostKindDesktop, out, nil
@@ -604,12 +604,12 @@ func (s *Service) runDesktopAction(
 
 func (s *Service) dispatchSnapshot(
 	ctx context.Context,
-	route hostbridge.RouteDecision,
+	route protocol.RouteDecision,
 	tab TabView,
 	delta, interactiveOnly, compact bool,
 	selector *string,
 ) (HostKind, DriverOutput, error) {
-	if route.Target == hostbridge.BrowserTargetDesktop && route.HostID != "" {
+	if route.Target == protocol.BrowserTargetDesktop && route.HostID != "" {
 		var (
 			out DriverOutput
 			err error
@@ -669,7 +669,7 @@ func (s *Service) dispatchBatchStep(
 		stepSecrets[0] = resolvedSecret
 	}
 
-	if route.Target == hostbridge.BrowserTargetDesktop && route.HostID != "" {
+	if route.Target == protocol.BrowserTargetDesktop && route.HostID != "" {
 		out, ok, err := s.tryDesktopBatchStep(ctx, route, tab, idx, step, batchReq.EffectiveBail(), expectURL, resolvedSecret, hasSecret, stepSecrets)
 		if err != nil {
 			return HostKindDesktop, DriverBatchStepOutput{}, err
@@ -692,7 +692,7 @@ func (s *Service) dispatchBatchStep(
 
 func (s *Service) tryDesktopBatchStep(
 	ctx context.Context,
-	route hostbridge.RouteDecision,
+	route protocol.RouteDecision,
 	tab TabView,
 	idx int,
 	step ActionRequest,
@@ -815,8 +815,8 @@ func (s *Service) checkBrowserPermission(
 	if sessionID == nil {
 		sessionID = tab.SessionID
 	}
-	item, err := s.inbox.CreateItem(ctx, bot.CreateInboxItemInput{
-		Kind:      bot.InboxKindBrowserWrite,
+	item, err := s.inbox.CreateItem(ctx, inbox.CreateItemInput{
+		Kind:      inbox.KindBrowserWrite,
 		BotID:     execCtx.BotID,
 		SessionID: sessionID,
 		RunID:     execCtx.RunID,
@@ -852,8 +852,8 @@ func (s *Service) pauseForHandoff(
 		if err != nil {
 			return nil, fmt.Errorf("encode browser_handoff payload: %w", err)
 		}
-		item, err := s.inbox.CreateItem(ctx, bot.CreateInboxItemInput{
-			Kind:      bot.InboxKindBrowserHandoff,
+		item, err := s.inbox.CreateItem(ctx, inbox.CreateItemInput{
+			Kind:      inbox.KindBrowserHandoff,
 			BotID:     execCtx.BotID,
 			SessionID: sessionID,
 			RunID:     execCtx.RunID,
@@ -881,7 +881,7 @@ func (s *Service) pauseForHandoff(
 	}
 	if sessionID != nil && strings.TrimSpace(*sessionID) != "" {
 		if s.sessionBus != nil {
-			if _, pErr := s.sessionBus.Publish(*sessionID, session.EventBrowserHandoffRequired, execCtx.Harness, execCtx.RunID, ev); pErr != nil {
+			if _, pErr := s.sessionBus.Publish(*sessionID, sse.EventBrowserHandoffRequired, execCtx.Harness, execCtx.RunID, ev); pErr != nil {
 				s.logger.WarnContext(ctx, "publish browser.handoff_required failed", "session_id", *sessionID, "err", pErr)
 			}
 		} else if s.realtime != nil {
@@ -927,7 +927,7 @@ func (s *Service) broadcastAgentCursor(
 		Label:        label,
 	}
 	if s.sessionBus != nil {
-		if _, pErr := s.sessionBus.Publish(*sessionID, session.EventBrowserAgentCursor, execCtx.Harness, execCtx.RunID, ev); pErr != nil {
+		if _, pErr := s.sessionBus.Publish(*sessionID, sse.EventBrowserAgentCursor, execCtx.Harness, execCtx.RunID, ev); pErr != nil {
 			s.logger.WarnContext(ctx, "publish browser.agent_cursor failed", "session_id", *sessionID, "err", pErr)
 		}
 	} else if s.realtime != nil {
@@ -1031,12 +1031,12 @@ func isHostFallbackError(err error) bool {
 	if errors.Is(err, errno.DesktopHostUnavailable) {
 		return true
 	}
-	var disc *hostbridge.HostDisconnectedError
+	var disc *protocol.HostDisconnectedError
 	if errors.As(err, &disc) {
 		return true
 	}
-	var rpcErr *hostbridge.RPCError
-	return errors.As(err, &rpcErr) && rpcErr.Code == hostbridge.JSONRPCMethodNotFound
+	var rpcErr *protocol.RPCError
+	return errors.As(err, &rpcErr) && rpcErr.Code == protocol.JSONRPCMethodNotFound
 }
 
 func expectURLMismatchErr(tabID, expected, actual string) error {

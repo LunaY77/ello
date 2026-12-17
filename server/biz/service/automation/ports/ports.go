@@ -17,8 +17,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/LunaY77/ello/server/biz/service/bot"
-	"github.com/LunaY77/ello/server/biz/service/hostbridge"
+	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
 	"github.com/LunaY77/ello/server/biz/service/permission"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
@@ -27,8 +28,8 @@ import (
 
 // Compile-time assertions guaranteeing direct injection without wrapper glue.
 var (
-	_ HostBridgeDispatcher = (*hostbridge.Bridge)(nil)
-	_ InboxStore           = (*bot.InboxService)(nil)
+	_ HostBridgeDispatcher = (*hub.Bridge)(nil)
+	_ InboxStore           = (*inbox.Service)(nil)
 	_ PermissionEvaluator  = (*permission.Engine)(nil)
 )
 
@@ -45,7 +46,7 @@ var (
 // the hostbridge package so a live *hostbridge.Bridge can be injected directly
 // during application assembly.
 type HostBridgeDispatcher interface {
-	Registry() *hostbridge.Registry
+	Registry() *hub.Registry
 	CallHost(ctx context.Context, hostID, method string, params any, timeout time.Duration) (json.RawMessage, error)
 }
 
@@ -64,9 +65,9 @@ type SecretResolver interface {
 // InboxStore abstracts Inbox card creation and resolution for browser handoff,
 // browser write approval, and computer foreground approval flows.
 type InboxStore interface {
-	CreateItem(ctx context.Context, in bot.CreateInboxItemInput) (*bot.InboxItemView, error)
-	GetItem(ctx context.Context, itemID string) (*bot.InboxItemView, error)
-	Resolve(ctx context.Context, itemID string, in bot.ResolveInboxInput) (*bot.InboxResolutionResult, error)
+	CreateItem(ctx context.Context, in inbox.CreateItemInput) (*inbox.ItemView, error)
+	GetItem(ctx context.Context, itemID string) (*inbox.ItemView, error)
+	Resolve(ctx context.Context, itemID string, in inbox.ResolveInput) (*inbox.ResolutionResult, error)
 }
 
 // PermissionEvaluator abstracts the unified four-level permission policy engine.
@@ -98,10 +99,10 @@ func ResolveBrowserRoute(
 	computerTarget string,
 	isBackgroundWorkflow bool,
 	preferredHostID string,
-) hostbridge.RouteDecision {
+) protocol.RouteDecision {
 	if isBackgroundWorkflow {
-		return hostbridge.RouteDecision{
-			Target: hostbridge.BrowserTargetHeadless,
+		return protocol.RouteDecision{
+			Target: protocol.BrowserTargetHeadless,
 			Reason: "background_workflow_headless",
 		}
 	}
@@ -110,32 +111,30 @@ func ResolveBrowserRoute(
 		norm = "local"
 	}
 	if norm == "headless" || norm == "cloud" {
-		return hostbridge.RouteDecision{
-			Target: hostbridge.BrowserTargetHeadless,
+		return protocol.RouteDecision{
+			Target: protocol.BrowserTargetHeadless,
 			Reason: "session_target_" + norm,
 		}
 	}
 	if dispatcher == nil || dispatcher.Registry() == nil {
-		return hostbridge.RouteDecision{
-			Target: hostbridge.BrowserTargetHeadless,
+		return protocol.RouteDecision{
+			Target: protocol.BrowserTargetHeadless,
 			Reason: "desktop_offline_headless_degrade",
 		}
 	}
-	info, _, ok := dispatcher.Registry().FindCapableHost(
-		hostbridge.CapabilityWebviewBrowser,
-		preferredHostID,
+	info, _, ok := dispatcher.Registry().FindCapableHost(protocol.CapabilityWebviewBrowser, preferredHostID,
 		preferredHostID != "",
 	)
 	if ok {
-		return hostbridge.RouteDecision{
-			Target:   hostbridge.BrowserTargetDesktop,
+		return protocol.RouteDecision{
+			Target:   protocol.BrowserTargetDesktop,
 			HostID:   info.HostID,
 			CDPWSURL: info.CDPWSURL,
 			Reason:   "desktop_webview_browser_online",
 		}
 	}
-	return hostbridge.RouteDecision{
-		Target: hostbridge.BrowserTargetHeadless,
+	return protocol.RouteDecision{
+		Target: protocol.BrowserTargetHeadless,
 		Reason: "desktop_offline_headless_degrade",
 	}
 }
@@ -143,32 +142,29 @@ func ResolveBrowserRoute(
 // ResolveComputerRoute resolves an online desktop host advertising the
 // macos_computer_use capability. If no matching host is online, it honestly
 // returns errno.DesktopHostUnavailable (HTTP 503).
-func ResolveComputerRoute(dispatcher HostBridgeDispatcher, preferredHostID string) (hostbridge.HostInfo, error) {
+func ResolveComputerRoute(dispatcher HostBridgeDispatcher, preferredHostID string) (protocol.HostInfo, error) {
 	if dispatcher == nil || dispatcher.Registry() == nil {
-		return hostbridge.HostInfo{}, computerHostUnavailableErr(preferredHostID)
+		return protocol.HostInfo{}, computerHostUnavailableErr(preferredHostID)
 	}
-	info, _, ok := dispatcher.Registry().FindCapableHost(
-		hostbridge.CapabilityMacOSComputerUse,
-		preferredHostID,
+	info, _, ok := dispatcher.Registry().FindCapableHost(protocol.CapabilityMacOSComputerUse, preferredHostID,
 		preferredHostID != "",
 	)
 	if !ok {
-		return hostbridge.HostInfo{}, computerHostUnavailableErr(preferredHostID)
+		return protocol.HostInfo{}, computerHostUnavailableErr(preferredHostID)
 	}
 	return info, nil
 }
 
 func computerHostUnavailableErr(preferredHostID string) error {
 	details := map[string]string{
-		"required_capability": string(hostbridge.CapabilityMacOSComputerUse),
+		"required_capability": string(protocol.CapabilityMacOSComputerUse),
 	}
 	msg := "Computer Use requires an online desktop host with 'macos_computer_use' capability."
 	if strings.TrimSpace(preferredHostID) != "" {
 		details["preferred_host_id"] = preferredHostID
 		msg = fmt.Sprintf(
 			"Target host %q is offline or lacks required capability %q.",
-			preferredHostID,
-			hostbridge.CapabilityMacOSComputerUse,
+			preferredHostID, protocol.CapabilityMacOSComputerUse,
 		)
 	}
 	return errno.DesktopHostUnavailable.WithMessage(msg).WithDetails(details)

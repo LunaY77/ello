@@ -1,8 +1,8 @@
 // Command ello-node runs the stateless remote execution node.
 //
 // Architectural invariants:
-//   - Stateless isolation: operates without any local database, GORM, SQLite,
-//     Hertz, or biz/dal dependency (enforced by cmd/archcheck and depguard).
+//   - Stateless isolation: operates without any local database, hostbridge/hub,
+//     GORM, SQLite, Hertz, or biz/dal dependency (enforced by cmd/archcheck).
 //   - Authenticated control-plane trust: pairs with ello-server via Ed25519
 //     challenge verification, persists credentials under owner-only file
 //     permissions, and verifies both reachability and live node-token

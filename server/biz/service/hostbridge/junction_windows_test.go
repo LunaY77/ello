@@ -1,6 +1,6 @@
 //go:build windows
 
-package hostbridge
+package hostbridge_test
 
 import (
 	"bytes"
@@ -11,6 +11,10 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/node"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
 )
 
 // createNTFSJunction creates a real Windows NTFS Directory Junction via Win32
@@ -125,11 +129,11 @@ func TestWindowsNTFSJunction_BlocksActiveAndDanglingAcrossNodeConfigFSAndArtifac
 	activeHomeJunction := filepath.Join(tmp, "ello-home-junction")
 	createNTFSJunction(t, activeHomeJunction, outside)
 	t.Setenv("ELLO_HOME", activeHomeJunction)
-	if _, err := ResolveDefaultNodeConfigPath(); err == nil {
+	if _, err := node.ResolveDefaultNodeConfigPath(); err == nil {
 		t.Fatal("expected ResolveDefaultNodeConfigPath to reject active NTFS junction ELLO_HOME")
 	}
 	cfgPath := filepath.Join(activeHomeJunction, "node.json")
-	if err := SaveNodeConfig(cfgPath, sampleTestNodeConfig()); err == nil {
+	if err := node.SaveNodeConfig(cfgPath, sampleTestNodeConfig()); err == nil {
 		t.Fatal("expected SaveNodeConfig to reject active NTFS junction parent")
 	}
 
@@ -144,10 +148,10 @@ func TestWindowsNTFSJunction_BlocksActiveAndDanglingAcrossNodeConfigFSAndArtifac
 		t.Fatalf("remove dangling target: %v", err)
 	}
 	t.Setenv("ELLO_HOME", danglingJunction)
-	if _, err := ResolveDefaultNodeConfigPath(); err == nil {
+	if _, err := node.ResolveDefaultNodeConfigPath(); err == nil {
 		t.Fatal("expected ResolveDefaultNodeConfigPath to reject dangling NTFS junction ELLO_HOME")
 	}
-	if err := SaveNodeConfig(filepath.Join(danglingJunction, "node.json"), sampleTestNodeConfig()); err == nil {
+	if err := node.SaveNodeConfig(filepath.Join(danglingJunction, "node.json"), sampleTestNodeConfig()); err == nil {
 		t.Fatal("expected SaveNodeConfig to reject dangling NTFS junction parent")
 	}
 
@@ -159,13 +163,13 @@ func TestWindowsNTFSJunction_BlocksActiveAndDanglingAcrossNodeConfigFSAndArtifac
 	wsJunction := filepath.Join(wsRoot, "escape-link")
 	createNTFSJunction(t, wsJunction, outside)
 
-	if _, err := ValidateFSPath(filepath.Join(wsJunction, "secret.txt"), wsRoot); err == nil {
+	if _, err := protocol.ValidateFSPath(filepath.Join(wsJunction, "secret.txt"), wsRoot); err == nil {
 		t.Fatal("expected ValidateFSPath with workspaceRoot to reject active NTFS junction")
 	}
-	if _, err := ValidateFSPath(filepath.Join(wsJunction, "secret.txt"), ""); err == nil {
+	if _, err := protocol.ValidateFSPath(filepath.Join(wsJunction, "secret.txt"), ""); err == nil {
 		t.Fatal("expected ValidateFSPath without workspaceRoot to reject active NTFS junction")
 	}
-	if _, err := ValidateFSPath(filepath.Join(danglingJunction, "file.txt"), ""); err == nil {
+	if _, err := protocol.ValidateFSPath(filepath.Join(danglingJunction, "file.txt"), ""); err == nil {
 		t.Fatal("expected ValidateFSPath without workspaceRoot to reject dangling NTFS junction")
 	}
 
@@ -177,7 +181,7 @@ func TestWindowsNTFSJunction_BlocksActiveAndDanglingAcrossNodeConfigFSAndArtifac
 	hostJunction := filepath.Join(artRoot, "node-junc")
 	createNTFSJunction(t, hostJunction, outside)
 
-	store, err := NewArtifactStore(artRoot, 1024*1024)
+	store, err := hub.NewArtifactStore(artRoot, 1024*1024)
 	if err != nil {
 		t.Fatalf("NewArtifactStore: %v", err)
 	}
@@ -194,8 +198,8 @@ func TestWindowsNTFSJunction_BlocksActiveAndDanglingAcrossNodeConfigFSAndArtifac
 	_ = unsafe.Sizeof(uint32(0))
 }
 
-func sampleTestNodeConfig() NodeConfig {
-	return NodeConfig{
+func sampleTestNodeConfig() node.Config {
+	return node.Config{
 		Version:           1,
 		Endpoint:          "http://127.0.0.1:18765",
 		DeviceID:          "dev_test01",
@@ -205,7 +209,7 @@ func sampleTestNodeConfig() NodeConfig {
 		ServerID:          "srv_01",
 		ServerPublicKey:   "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
 		ServerFingerprint: "AAAAAAAAAAA",
-		Capabilities:      DefaultNodeCapabilities(),
-		Transport:         TransportDirect,
+		Capabilities:      node.DefaultNodeCapabilities(),
+		Transport:         protocol.TransportDirect,
 	}
 }

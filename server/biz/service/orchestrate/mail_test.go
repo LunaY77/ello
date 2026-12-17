@@ -1,4 +1,4 @@
-package orchestrate
+package orchestrate_test
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -22,7 +23,7 @@ func TestMailboxSendDedupeHopScopeAndInbox(t *testing.T) {
 	bob := seedBotAndSession(t, db, "bob", "native", nil, nil)
 	eve := seedBotAndSession(t, db, "eve", "native", nil, nil)
 
-	mailSvc, err := NewMailboxService(db, WithMailboxScheduler(sched), WithMailboxEvents(pub), WithMailboxTimeouts(30*time.Second, 32, 2))
+	mailSvc, err := mailbox.NewMailboxService(db, mailbox.WithMailboxScheduler(sched), mailbox.WithMailboxEvents(pub), mailbox.WithMailboxTimeouts(30*time.Second, 32, 2))
 	if err != nil {
 		t.Fatalf("NewMailboxService: %v", err)
 	}
@@ -36,11 +37,11 @@ func TestMailboxSendDedupeHopScopeAndInbox(t *testing.T) {
 	})
 
 	// 1. Silent status message never wakes recipient scheduler, emits exactly 1 Outbox event (zero manual double emit).
-	stRes, err := mailSvc.Send(ctx, MailSendInput{
+	stRes, err := mailSvc.Send(ctx, mailbox.MailSendInput{
 		FromSessionID: alice.SessionID,
 		FromBotID:     alice.BotID,
 		To:            bob.SessionID,
-		Kind:          BotMessageKindStatus,
+		Kind:          mailbox.BotMessageKindStatus,
 		Body:          "progress 50%",
 		WakeTarget:    true,
 	})
@@ -59,12 +60,12 @@ func TestMailboxSendDedupeHopScopeAndInbox(t *testing.T) {
 
 	// 2. Same-turn SHA-256 deduplication returns existing message.
 	runID := "run_same_turn_1"
-	first, err := mailSvc.Send(ctx, MailSendInput{
+	first, err := mailSvc.Send(ctx, mailbox.MailSendInput{
 		FromSessionID: alice.SessionID,
 		FromBotID:     alice.BotID,
 		To:            bob.SessionID,
 		SwarmID:       &stRes.Message.SwarmID,
-		Kind:          BotMessageKindHandoff,
+		Kind:          mailbox.BotMessageKindHandoff,
 		Body:          "please review PR",
 		CallerRunID:   &runID,
 		WakeTarget:    false,
@@ -72,12 +73,12 @@ func TestMailboxSendDedupeHopScopeAndInbox(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Send handoff 1: %v", err)
 	}
-	second, err := mailSvc.Send(ctx, MailSendInput{
+	second, err := mailSvc.Send(ctx, mailbox.MailSendInput{
 		FromSessionID: alice.SessionID,
 		FromBotID:     alice.BotID,
 		To:            bob.SessionID,
 		SwarmID:       &stRes.Message.SwarmID,
-		Kind:          BotMessageKindHandoff,
+		Kind:          mailbox.BotMessageKindHandoff,
 		Body:          "please review PR",
 		CallerRunID:   &runID,
 		WakeTarget:    false,
@@ -90,7 +91,7 @@ func TestMailboxSendDedupeHopScopeAndInbox(t *testing.T) {
 	}
 
 	// 3. Unauthorized bot cannot reply to Bob's message -> 403 SWARM_SCOPE_FORBIDDEN.
-	if _, err := mailSvc.Reply(ctx, MailReplyInput{
+	if _, err := mailSvc.Reply(ctx, mailbox.MailReplyInput{
 		ReplyToMsgID:    first.Message.ID,
 		FromSessionID:   eve.SessionID,
 		FromBotID:       eve.BotID,
@@ -102,7 +103,7 @@ func TestMailboxSendDedupeHopScopeAndInbox(t *testing.T) {
 
 	// 4. Bob reads Inbox with mark_consumed=true -> commits Outbox update via SetOnCommittedChange without double publish.
 	beforeConsumed := len(committedMsgIDs)
-	msgs, err := mailSvc.Inbox(ctx, MailInboxInput{
+	msgs, err := mailSvc.Inbox(ctx, mailbox.MailInboxInput{
 		SessionID:    bob.SessionID,
 		BotID:        bob.BotID,
 		SwarmID:      &stRes.Message.SwarmID,
@@ -116,7 +117,7 @@ func TestMailboxSendDedupeHopScopeAndInbox(t *testing.T) {
 	}
 
 	// 5. ListMessages paginates swarm history.
-	page, err := mailSvc.ListMessages(ctx, ListSwarmMessagesInput{
+	page, err := mailSvc.ListMessages(ctx, mailbox.ListSwarmMessagesInput{
 		SwarmID: stRes.Message.SwarmID,
 		Limit:   1,
 	})
@@ -132,14 +133,14 @@ func TestMailboxAskTimeoutSynctest(t *testing.T) {
 	bob := seedBotAndSession(t, db, "bob-to", "native", nil, nil)
 
 	synctest.Test(t, func(t *testing.T) {
-		mailSvc, err := NewMailboxService(db, WithMailboxTimeouts(30*time.Second, 32, 6))
+		mailSvc, err := mailbox.NewMailboxService(db, mailbox.WithMailboxTimeouts(30*time.Second, 32, 6))
 		if err != nil {
 			t.Fatalf("NewMailboxService: %v", err)
 		}
 		defer mailSvc.Close()
 
 		// Virtual 25-second timeout completes instantaneously inside synctest bubble.
-		res, err := mailSvc.Ask(context.Background(), MailAskInput{
+		res, err := mailSvc.Ask(context.Background(), mailbox.MailAskInput{
 			FromSessionID: alice.SessionID,
 			FromBotID:     alice.BotID,
 			To:            bob.SessionID,
@@ -150,7 +151,7 @@ func TestMailboxAskTimeoutSynctest(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Ask timeout: %v", err)
 		}
-		if res.Status != MailAskTimeout || res.WakeMode != MailWakeColdFallback {
+		if res.Status != mailbox.MailAskTimeout || res.WakeMode != mailbox.MailWakeColdFallback {
 			t.Fatalf("expected timeout/cold_fallback, got status=%s wake=%s", res.Status, res.WakeMode)
 		}
 		if mailSvc.PendingWaiterCount() != 0 {
@@ -168,19 +169,19 @@ func TestMailboxAskConcurrentReplySynctest(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		sched := newStubScheduler()
-		mailSvc, err := NewMailboxService(db, WithMailboxScheduler(sched), WithMailboxEvents(pub))
+		mailSvc, err := mailbox.NewMailboxService(db, mailbox.WithMailboxScheduler(sched), mailbox.WithMailboxEvents(pub))
 		if err != nil {
 			t.Fatalf("NewMailboxService: %v", err)
 		}
 		defer mailSvc.Close()
 
 		type askOut struct {
-			res *MailAskResult
+			res *mailbox.MailAskResult
 			err error
 		}
 		doneCh := make(chan askOut, 1)
 		go func() {
-			r, aErr := mailSvc.Ask(context.Background(), MailAskInput{
+			r, aErr := mailSvc.Ask(context.Background(), mailbox.MailAskInput{
 				FromSessionID: alice.SessionID,
 				FromBotID:     alice.BotID,
 				To:            bob.SessionID,
@@ -198,7 +199,7 @@ func TestMailboxAskConcurrentReplySynctest(t *testing.T) {
 		}
 
 		// Bob reads pending question from inbox and replies immediately.
-		inbox, err := mailSvc.Inbox(context.Background(), MailInboxInput{
+		inbox, err := mailSvc.Inbox(context.Background(), mailbox.MailInboxInput{
 			SessionID:    bob.SessionID,
 			BotID:        bob.BotID,
 			MarkConsumed: false,
@@ -207,7 +208,7 @@ func TestMailboxAskConcurrentReplySynctest(t *testing.T) {
 			t.Fatalf("expected 1 question in Bob inbox, got len=%d err=%v", len(inbox), err)
 		}
 
-		replyRes, err := mailSvc.Reply(context.Background(), MailReplyInput{
+		replyRes, err := mailSvc.Reply(context.Background(), mailbox.MailReplyInput{
 			ReplyToMsgID:  inbox[0].ID,
 			FromSessionID: bob.SessionID,
 			FromBotID:     bob.BotID,
@@ -224,7 +225,7 @@ func TestMailboxAskConcurrentReplySynctest(t *testing.T) {
 		if out.err != nil {
 			t.Fatalf("Ask returned error: %v", out.err)
 		}
-		if out.res.Status != MailAskReplied || out.res.WakeMode != MailWakeHot || out.res.Reply == nil {
+		if out.res.Status != mailbox.MailAskReplied || out.res.WakeMode != mailbox.MailWakeHot || out.res.Reply == nil {
 			t.Fatalf("expected replied/hot with reply, got %+v", out.res)
 		}
 		if out.res.Reply.ID != replyRes.Message.ID {
@@ -243,16 +244,16 @@ func TestMailboxAskCancelAndMutualDeadlockSynctest(t *testing.T) {
 	bob := seedBotAndSession(t, db, "bob-cyc", "native", nil, nil)
 
 	synctest.Test(t, func(t *testing.T) {
-		mailSvc, err := NewMailboxService(db)
+		mailSvc, err := mailbox.NewMailboxService(db)
 		if err != nil {
 			t.Fatalf("NewMailboxService: %v", err)
 		}
 		defer mailSvc.Close()
 
 		ctxA, cancelA := context.WithCancel(context.Background())
-		resACh := make(chan *MailAskResult, 1)
+		resACh := make(chan *mailbox.MailAskResult, 1)
 		go func() {
-			r, _ := mailSvc.Ask(ctxA, MailAskInput{
+			r, _ := mailSvc.Ask(ctxA, mailbox.MailAskInput{
 				FromSessionID: alice.SessionID,
 				FromBotID:     alice.BotID,
 				To:            bob.SessionID,
@@ -265,7 +266,7 @@ func TestMailboxAskCancelAndMutualDeadlockSynctest(t *testing.T) {
 		synctest.Wait()
 
 		// Mutual A->B->A wait breaks deadlock immediately via cold_fallback.
-		resB, err := mailSvc.Ask(context.Background(), MailAskInput{
+		resB, err := mailSvc.Ask(context.Background(), mailbox.MailAskInput{
 			FromSessionID: bob.SessionID,
 			FromBotID:     bob.BotID,
 			To:            alice.SessionID,
@@ -276,14 +277,14 @@ func TestMailboxAskCancelAndMutualDeadlockSynctest(t *testing.T) {
 		if err != nil {
 			t.Fatalf("mutual Ask B->A: %v", err)
 		}
-		if resB.Status != MailAskPending || resB.WakeMode != MailWakeColdFallback {
+		if resB.Status != mailbox.MailAskPending || resB.WakeMode != mailbox.MailWakeColdFallback {
 			t.Fatalf("expected deadlock broken via pending/cold_fallback, got %s/%s", resB.Status, resB.WakeMode)
 		}
 
 		// Cancelling ctxA unblocks Alice cleanly with zero goroutine leaks.
 		cancelA()
 		resA := <-resACh
-		if resA == nil || resA.Status != MailAskCancelled {
+		if resA == nil || resA.Status != mailbox.MailAskCancelled {
 			t.Fatalf("expected cancelled for Alice, got %+v", resA)
 		}
 	})

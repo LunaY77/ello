@@ -10,10 +10,12 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
-	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
-	connsvc "github.com/LunaY77/ello/server/biz/service/connector"
-	orchsvc "github.com/LunaY77/ello/server/biz/service/orchestrate"
+	botinbox "github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	"github.com/LunaY77/ello/server/biz/service/connector/core"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -25,12 +27,12 @@ type orchestrateSchedulerAdapter struct {
 	sessions *sessionsvc.Service
 }
 
-var _ orchsvc.RunSchedulerPort = (*orchestrateSchedulerAdapter)(nil)
+var _ ports.RunSchedulerPort = (*orchestrateSchedulerAdapter)(nil)
 
 // SubmitMessage submits a message turn into the target session scheduler.
-func (a *orchestrateSchedulerAdapter) SubmitMessage(ctx context.Context, req orchsvc.RunSubmissionRequest) (orchsvc.RunSubmissionResult, error) {
+func (a *orchestrateSchedulerAdapter) SubmitMessage(ctx context.Context, req ports.RunSubmissionRequest) (ports.RunSubmissionResult, error) {
 	if a == nil || a.sessions == nil || a.sessions.Scheduler() == nil {
-		return orchsvc.RunSubmissionResult{}, errno.ServiceUnavailable.WithMessage("Session scheduler is not configured.")
+		return ports.RunSubmissionResult{}, errno.ServiceUnavailable.WithMessage("Session scheduler is not configured.")
 	}
 	inputID := strings.TrimSpace(req.InputID)
 	if inputID == "" {
@@ -38,20 +40,17 @@ func (a *orchestrateSchedulerAdapter) SubmitMessage(ctx context.Context, req orc
 	}
 	res, err := a.sessions.Scheduler().SubmitMessage(
 		ctx,
-		req.SessionID,
-		sessionsvc.RunInputItem{
+		req.SessionID, scheduler.RunInputItem{
 			InputID:    inputID,
 			Text:       req.Text,
 			SourceKind: req.SourceKind,
-		},
-		sessionsvc.DeliveryMode(req.DeliveryMode),
-		req.TriggerKind,
+		}, scheduler.DeliveryMode(req.DeliveryMode), req.TriggerKind,
 		req.DispatchID,
 	)
 	if err != nil {
-		return orchsvc.RunSubmissionResult{}, err
+		return ports.RunSubmissionResult{}, err
 	}
-	return orchsvc.RunSubmissionResult{
+	return ports.RunSubmissionResult{
 		RunID:       res.RunID,
 		QueueItemID: res.QueueItemID,
 		Disposition: string(res.Disposition),
@@ -98,7 +97,7 @@ type swarmWorktreeAdapter struct {
 	workspace *wssvc.Service
 }
 
-var _ orchsvc.WorktreePort = (*swarmWorktreeAdapter)(nil)
+var _ ports.WorktreePort = (*swarmWorktreeAdapter)(nil)
 
 // CreateChildWorktree allocates a new child Git worktree for a Swarm task.
 func (a *swarmWorktreeAdapter) CreateChildWorktree(
@@ -194,13 +193,13 @@ func (a *swarmWorktreeAdapter) ReleaseDispatchLeases(ctx context.Context, dispat
 
 // workflowInboxAdapter records workflow trigger/delivery failures into the Bot Inbox.
 type workflowInboxAdapter struct {
-	inbox *botsvc.InboxService
+	inbox *botinbox.Service
 }
 
-var _ orchsvc.InboxFailureRecorder = (*workflowInboxAdapter)(nil)
+var _ ports.InboxFailureRecorder = (*workflowInboxAdapter)(nil)
 
 // RecordFailure inserts a pending failure notice into the Inbox service.
-func (a *workflowInboxAdapter) RecordFailure(ctx context.Context, in orchsvc.InboxFailureInput) error {
+func (a *workflowInboxAdapter) RecordFailure(ctx context.Context, in ports.InboxFailureInput) error {
 	if a == nil || a.inbox == nil {
 		return nil
 	}
@@ -223,8 +222,8 @@ func (a *workflowInboxAdapter) RecordFailure(ctx context.Context, in orchsvc.Inb
 	if err != nil {
 		return err
 	}
-	_, err = a.inbox.CreateItem(ctx, botsvc.CreateInboxItemInput{
-		Kind:      botsvc.InboxKindFail,
+	_, err = a.inbox.CreateItem(ctx, botinbox.CreateItemInput{
+		Kind:      botinbox.KindFail,
 		Title:     in.Title,
 		Summary:   in.ErrorMessage,
 		BotID:     in.BotID,
@@ -237,24 +236,24 @@ func (a *workflowInboxAdapter) RecordFailure(ctx context.Context, in orchsvc.Inb
 
 // workflowDeliveryAdapter routes workflow summaries through connector.Outbox.
 type workflowDeliveryAdapter struct {
-	outbox *connsvc.Outbox
+	outbox *core.Outbox
 }
 
-var _ orchsvc.DeliveryPort = (*workflowDeliveryAdapter)(nil)
+var _ ports.DeliveryPort = (*workflowDeliveryAdapter)(nil)
 
 // Deliver enqueues and attempts delivery of a workflow run summary.
-func (a *workflowDeliveryAdapter) Deliver(ctx context.Context, req orchsvc.WorkflowDeliveryRequest) (orchsvc.WorkflowDeliveryResult, error) {
+func (a *workflowDeliveryAdapter) Deliver(ctx context.Context, req ports.WorkflowDeliveryRequest) (ports.WorkflowDeliveryResult, error) {
 	if a == nil || a.outbox == nil {
 		msg := "Connector outbox is not configured."
 		code := errno.ServiceUnavailable.Key
-		return orchsvc.WorkflowDeliveryResult{Delivered: false, ErrorCode: &code, ErrorMessage: &msg}, nil
+		return ports.WorkflowDeliveryResult{Delivered: false, ErrorCode: &code, ErrorMessage: &msg}, nil
 	}
-	item, err := a.outbox.Enqueue(ctx, connsvc.OutboxEnqueueInput{
+	item, err := a.outbox.Enqueue(ctx, core.OutboxEnqueueInput{
 		ConnectorID: req.ConnectorID,
 		PeerID:      req.PeerID,
 		Text:        req.Summary,
 		IdemKey:     req.IdemKey,
-		Kind:        connsvc.OutboxKindWorkflow,
+		Kind:        core.OutboxKindWorkflow,
 		SessionID:   req.SessionID,
 		RunID:       req.RunID,
 		Metadata: map[string]string{
@@ -265,7 +264,7 @@ func (a *workflowDeliveryAdapter) Deliver(ctx context.Context, req orchsvc.Workf
 	})
 	if err != nil {
 		appErr := errno.FromError(err)
-		return orchsvc.WorkflowDeliveryResult{
+		return ports.WorkflowDeliveryResult{
 			Delivered:    false,
 			ErrorCode:    &appErr.Key,
 			ErrorMessage: &appErr.Message,
@@ -275,15 +274,15 @@ func (a *workflowDeliveryAdapter) Deliver(ctx context.Context, req orchsvc.Workf
 	res, err := a.outbox.DeliverItem(ctx, item.ID)
 	if err != nil {
 		appErr := errno.FromError(err)
-		return orchsvc.WorkflowDeliveryResult{
+		return ports.WorkflowDeliveryResult{
 			Delivered:    false,
 			ErrorCode:    &appErr.Key,
 			ErrorMessage: &appErr.Message,
 			Retryable:    appErr.Retryable,
 		}, nil
 	}
-	return orchsvc.WorkflowDeliveryResult{
-		Delivered: res.Status == connsvc.OutboxStatusSent,
+	return ports.WorkflowDeliveryResult{
+		Delivered: res.Status == core.OutboxStatusSent,
 	}, nil
 }
 
@@ -292,17 +291,17 @@ type workflowExecutorAdapter struct {
 	sessions *sessionsvc.Service
 }
 
-var _ orchsvc.WorkflowExecutorPort = (*workflowExecutorAdapter)(nil)
+var _ ports.WorkflowExecutorPort = (*workflowExecutorAdapter)(nil)
 
 // Execute creates a dedicated session for the workflow run and submits the prompt.
-func (a *workflowExecutorAdapter) Execute(ctx context.Context, req orchsvc.WorkflowExecutionRequest) (orchsvc.WorkflowExecutionOutcome, error) {
+func (a *workflowExecutorAdapter) Execute(ctx context.Context, req ports.WorkflowExecutionRequest) (ports.WorkflowExecutionOutcome, error) {
 	if a == nil || a.sessions == nil {
-		return orchsvc.WorkflowExecutionOutcome{}, errno.ServiceUnavailable.WithMessage("Session service is not configured.")
+		return ports.WorkflowExecutionOutcome{}, errno.ServiceUnavailable.WithMessage("Session service is not configured.")
 	}
 	title := fmt.Sprintf("Workflow: %s", strings.TrimSpace(req.WorkflowName))
-	var harnessPtr *sessionsvc.HarnessID
+	var harnessPtr *sse.HarnessID
 	if trimmed := strings.TrimSpace(req.HarnessID); trimmed != "" {
-		hid := sessionsvc.NormalizeHarnessID(trimmed)
+		hid := sse.NormalizeHarnessID(trimmed)
 		harnessPtr = &hid
 	}
 	sessResp, err := a.sessions.CreateSession(ctx, sessionsvc.CreateRequest{
@@ -313,33 +312,30 @@ func (a *workflowExecutorAdapter) Execute(ctx context.Context, req orchsvc.Workf
 		Title:      title,
 	}, "")
 	if err != nil {
-		return orchsvc.WorkflowExecutionOutcome{}, err
+		return ports.WorkflowExecutionOutcome{}, err
 	}
 	sessID := sessResp.ID
 	if req.OnSessionCreated != nil {
 		if err := req.OnSessionCreated(ctx, sessID, nil); err != nil {
-			return orchsvc.WorkflowExecutionOutcome{}, err
+			return ports.WorkflowExecutionOutcome{}, err
 		}
 	}
 	subRes, err := a.sessions.Scheduler().SubmitMessage(
 		ctx,
-		sessID,
-		sessionsvc.RunInputItem{
+		sessID, scheduler.RunInputItem{
 			InputID:    constants.MustNewPrefixedID(constants.PrefixWorkflowRun),
 			Text:       req.Prompt,
 			SourceKind: "workflow",
-		},
-		sessionsvc.DeliveryAuto,
-		"workflow",
+		}, scheduler.DeliveryAuto, "workflow",
 		nil,
 	)
 	if err != nil {
-		return orchsvc.WorkflowExecutionOutcome{}, err
+		return ports.WorkflowExecutionOutcome{}, err
 	}
 	if req.OnSessionCreated != nil && subRes.RunID != nil {
 		_ = req.OnSessionCreated(ctx, sessID, subRes.RunID)
 	}
-	return orchsvc.WorkflowExecutionOutcome{
+	return ports.WorkflowExecutionOutcome{
 		Status:    "completed",
 		SessionID: &sessID,
 		RunID:     subRes.RunID,

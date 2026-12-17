@@ -22,6 +22,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/pack"
 	wsrouter "github.com/LunaY77/ello/server/biz/router/workspace"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
+	"github.com/LunaY77/ello/server/biz/service/workspace/git"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -133,7 +134,7 @@ func TestWorkspaceHandlerValidationAndOpenAPIContract(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", root)
 	t.Setenv("USERPROFILE", root)
-	rootReal, _ := wssvc.CanonicalizePath(root)
+	rootReal, _ := git.CanonicalizePath(root)
 	addr, cleanup := startHandlerTestServer(t, rootReal)
 	defer cleanup()
 
