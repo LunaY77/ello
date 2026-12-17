@@ -27,6 +27,9 @@ import (
 	botrouter "github.com/LunaY77/ello/server/biz/router/bot"
 	wsrouter "github.com/LunaY77/ello/server/biz/router/workspace"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	"github.com/LunaY77/ello/server/biz/service/bot/memory"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -360,8 +363,8 @@ func TestBotFoldersAndBotsLifecycleRoutesE2E(t *testing.T) {
 
 	// 5. Home Session Reset including HOME_SESSION_BUSY (409) & force_stop=true.
 	oldHomeID := *botA.HomeSessionID
-	if _, err := env.bundle.Inbox.CreateItem(context.Background(), botsvc.CreateInboxItemInput{
-		Kind:      botsvc.InboxKindFail,
+	if _, err := env.bundle.Inbox.CreateItem(context.Background(), inbox.CreateItemInput{
+		Kind:      inbox.KindFail,
 		BotID:     botA.ID,
 		SessionID: &oldHomeID,
 		Title:     "Pending alert",
@@ -422,7 +425,7 @@ func TestSoulMemoryTidyAndProjectMemoryRoutesE2E(t *testing.T) {
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("GET soul = %d, want 200 (%s)", r.StatusCode, string(b))
 	}
-	var soul botsvc.SoulDocument
+	var soul memory.SoulDocument
 	mustUnmarshal(t, b, &soul)
 
 	r, b = doReq(t, http.MethodPut, env.baseURL+"/v1/bots/"+botView.ID+"/soul", env.token, nil, map[string]any{
@@ -450,7 +453,7 @@ func TestSoulMemoryTidyAndProjectMemoryRoutesE2E(t *testing.T) {
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("PUT bot topic = %d, want 200 (%s)", r.StatusCode, string(b))
 	}
-	var topic botsvc.MemoryTopicDetail
+	var topic memory.TopicDetail
 	mustUnmarshal(t, b, &topic)
 
 	r, b = doReq(t, http.MethodGet, env.baseURL+"/v1/bots/"+botView.ID+"/memory", env.token, nil, nil)
@@ -478,19 +481,19 @@ func TestSoulMemoryTidyAndProjectMemoryRoutesE2E(t *testing.T) {
 	}
 
 	// Condition-wait until async gopool tidy completes (zero fixed sleep).
-	var runView botsvc.MemoryTidyRunView
+	var runView memory.TidyRunView
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		r, b = doReq(t, http.MethodGet, env.baseURL+"/v1/bots/"+botView.ID+"/memory/tidy-runs/"+trig.TidyRunID, env.token, nil, nil)
 		if r.StatusCode == http.StatusOK {
 			mustUnmarshal(t, b, &runView)
-			if runView.Status == botsvc.TidyStatusCompleted {
+			if runView.Status == memory.TidyStatusCompleted {
 				break
 			}
 		}
 		runtime.Gosched()
 	}
-	if runView.Status != botsvc.TidyStatusCompleted {
+	if runView.Status != memory.TidyStatusCompleted {
 		t.Fatalf("tidy run did not complete in time: %+v", runView)
 	}
 
@@ -530,7 +533,7 @@ func TestSoulMemoryTidyAndProjectMemoryRoutesE2E(t *testing.T) {
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("PUT project topic = %d, want 200 (%s)", r.StatusCode, string(b))
 	}
-	var projTopic botsvc.MemoryTopicDetail
+	var projTopic memory.TopicDetail
 	mustUnmarshal(t, b, &projTopic)
 
 	r, b = doReq(t, http.MethodGet, env.baseURL+"/v1/projects/proj_mem/memory", env.token, nil, nil)
@@ -571,7 +574,7 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 	if r.StatusCode != http.StatusCreated {
 		t.Fatalf("POST /v1/items = %d, want 201 (%s)", r.StatusCode, string(b))
 	}
-	var parent botsvc.WorkItemView
+	var parent workitem.View
 	mustUnmarshal(t, b, &parent)
 
 	r, b = doReq(t, http.MethodPost, env.baseURL+"/v1/items", env.token, nil, map[string]any{
@@ -582,7 +585,7 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 	if r.StatusCode != http.StatusCreated {
 		t.Fatalf("POST child item = %d, want 201 (%s)", r.StatusCode, string(b))
 	}
-	var child botsvc.WorkItemView
+	var child workitem.View
 	mustUnmarshal(t, b, &child)
 
 	r, b = doReq(t, http.MethodGet, env.baseURL+"/v1/items?root_only=true&q=Parent", env.token, nil, nil)
@@ -637,7 +640,7 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 	if r.StatusCode != http.StatusCreated {
 		t.Fatalf("POST link = %d, want 201 (%s)", r.StatusCode, string(b))
 	}
-	var link botsvc.WorkItemLinkView
+	var link workitem.LinkView
 	mustUnmarshal(t, b, &link)
 	r, b = doReq(t, http.MethodDelete, env.baseURL+"/v1/items/"+parent.ID+"/links/"+link.ID, env.token, nil, nil)
 	if r.StatusCode != http.StatusNoContent {
@@ -696,8 +699,8 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 	}
 
 	// 3. Unified Inbox Routes: LIST / GET / RESOLVE.
-	cmdItem, err := env.bundle.Inbox.CreateItem(context.Background(), botsvc.CreateInboxItemInput{
-		Kind:    botsvc.InboxKindCmd,
+	cmdItem, err := env.bundle.Inbox.CreateItem(context.Background(), inbox.CreateItemInput{
+		Kind:    inbox.KindCmd,
 		BotID:   botView.ID,
 		Title:   "Run git push",
 		Summary: "Push branch to origin",
@@ -967,7 +970,7 @@ func TestAttachmentSafeDispositionAndSVGHTMLDowngrade(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create bot: %v", err)
 	}
-	itemView, err := env.bundle.Items.CreateItem(context.Background(), botsvc.CreateWorkItemInput{
+	itemView, err := env.bundle.Items.CreateItem(context.Background(), workitem.CreateInput{
 		OwnerBotID: botView.ID,
 		Title:      "XSS Guard Attachment Item",
 	})

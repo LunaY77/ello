@@ -15,12 +15,15 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/biz/service/session/visuals"
 )
 
 type fakeRunHandle struct {
 	runID     string
-	releaseCh chan session.RunOutcome
-	steerCh   chan session.RunInputItem
+	releaseCh chan scheduler.RunOutcome
+	steerCh   chan scheduler.RunInputItem
 	cancelCh  chan struct{}
 	once      sync.Once
 }
@@ -28,8 +31,8 @@ type fakeRunHandle struct {
 func newFakeRunHandle(runID string) *fakeRunHandle {
 	return &fakeRunHandle{
 		runID:     runID,
-		releaseCh: make(chan session.RunOutcome, 1),
-		steerCh:   make(chan session.RunInputItem, 8),
+		releaseCh: make(chan scheduler.RunOutcome, 1),
+		steerCh:   make(chan scheduler.RunInputItem, 8),
 		cancelCh:  make(chan struct{}),
 	}
 }
@@ -37,7 +40,7 @@ func newFakeRunHandle(runID string) *fakeRunHandle {
 func (h *fakeRunHandle) RunID() string { return h.runID }
 func (h *fakeRunHandle) PID() int      { return 4242 }
 
-func (h *fakeRunHandle) Steer(_ context.Context, item session.RunInputItem) (bool, error) {
+func (h *fakeRunHandle) Steer(_ context.Context, item scheduler.RunInputItem) (bool, error) {
 	h.steerCh <- item
 	return true, nil
 }
@@ -52,40 +55,40 @@ func (h *fakeRunHandle) ForceKill(_ context.Context) error {
 	return nil
 }
 
-func (h *fakeRunHandle) Wait(ctx context.Context) (session.RunOutcome, error) {
+func (h *fakeRunHandle) Wait(ctx context.Context) (scheduler.RunOutcome, error) {
 	select {
 	case out := <-h.releaseCh:
 		return out, nil
 	case <-h.cancelCh:
-		return session.RunOutcome{Status: session.RunStatusCancelled}, nil
+		return scheduler.RunOutcome{Status: scheduler.RunStatusCancelled}, nil
 	case <-ctx.Done():
-		return session.RunOutcome{Status: session.RunStatusCancelled}, ctx.Err()
+		return scheduler.RunOutcome{Status: scheduler.RunStatusCancelled}, ctx.Err()
 	}
 }
 
 type fakeRunnerPort struct {
-	caps      session.RunnerCapabilities
+	caps      scheduler.RunnerCapabilities
 	startedCh chan *fakeRunHandle
-	calledCh  chan session.RunExecRequest
+	calledCh  chan scheduler.RunExecRequest
 	mu        sync.Mutex
-	requests  []session.RunExecRequest
-	autoReply *session.RunOutcome
+	requests  []scheduler.RunExecRequest
+	autoReply *scheduler.RunOutcome
 	startErr  error
 }
 
 func newFakeRunnerPort(liveSteer bool) *fakeRunnerPort {
 	return &fakeRunnerPort{
-		caps:      session.RunnerCapabilities{LiveSteer: liveSteer, NativeCompact: true},
+		caps:      scheduler.RunnerCapabilities{LiveSteer: liveSteer, NativeCompact: true},
 		startedCh: make(chan *fakeRunHandle, 16),
-		calledCh:  make(chan session.RunExecRequest, 16),
+		calledCh:  make(chan scheduler.RunExecRequest, 16),
 	}
 }
 
-func (r *fakeRunnerPort) Capabilities(_ session.HarnessID) session.RunnerCapabilities {
+func (r *fakeRunnerPort) Capabilities(_ sse.HarnessID) scheduler.RunnerCapabilities {
 	return r.caps
 }
 
-func (r *fakeRunnerPort) StartRun(_ context.Context, req session.RunExecRequest) (session.RunHandle, error) {
+func (r *fakeRunnerPort) StartRun(_ context.Context, req scheduler.RunExecRequest) (scheduler.RunHandle, error) {
 	r.mu.Lock()
 	r.requests = append(r.requests, req)
 	auto := r.autoReply
@@ -107,7 +110,7 @@ func (r *fakeRunnerPort) StartRun(_ context.Context, req session.RunExecRequest)
 	return h, nil
 }
 
-func (r *fakeRunnerPort) lastRequest() session.RunExecRequest {
+func (r *fakeRunnerPort) lastRequest() scheduler.RunExecRequest {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.requests[len(r.requests)-1]
@@ -119,7 +122,7 @@ func TestSchedulerSerialRunSteerAndQueueOps(t *testing.T) {
 	fx := newTestFixture(t, runner, nil)
 
 	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
-		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessClaude),
+		BotID: fx.botA, HarnessID: harnessPtr(sse.HarnessClaude),
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
@@ -132,7 +135,7 @@ func TestSchedulerSerialRunSteerAndQueueOps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SendMessage #1: %v", err)
 	}
-	if sub1.Disposition != session.DispositionStarted || sub1.RunID == nil {
+	if sub1.Disposition != scheduler.DispositionStarted || sub1.RunID == nil {
 		t.Fatalf("expected started run, got %+v", sub1)
 	}
 	h1 := <-runner.startedCh
@@ -140,12 +143,12 @@ func TestSchedulerSerialRunSteerAndQueueOps(t *testing.T) {
 	// Mid-run live steer delivers into active handle.
 	steerRes, err := fx.svc.SendMessage(ctx, sess.ID, session.MessageIngressRequest{
 		Segments:     textSegments("also support comments"),
-		DeliveryMode: session.DeliverySteer,
+		DeliveryMode: scheduler.DeliverySteer,
 	}, "")
 	if err != nil {
 		t.Fatalf("SendMessage steer: %v", err)
 	}
-	if steerRes.Disposition != session.DispositionSteered {
+	if steerRes.Disposition != scheduler.DispositionSteered {
 		t.Fatalf("expected steered disposition, got %+v", steerRes)
 	}
 	steeredItem := <-h1.steerCh
@@ -155,13 +158,13 @@ func TestSchedulerSerialRunSteerAndQueueOps(t *testing.T) {
 
 	// Mid-run queued items: list/patch/delete/promote.
 	q1, err := fx.svc.SendMessage(ctx, sess.ID, session.MessageIngressRequest{
-		Segments: textSegments("second task"), DeliveryMode: session.DeliveryQueue,
+		Segments: textSegments("second task"), DeliveryMode: scheduler.DeliveryQueue,
 	}, "")
-	if err != nil || q1.Disposition != session.DispositionQueued || q1.QueueItemID == nil {
+	if err != nil || q1.Disposition != scheduler.DispositionQueued || q1.QueueItemID == nil {
 		t.Fatalf("queue #1 failed: res=%+v err=%v", q1, err)
 	}
 	q2, err := fx.svc.SendMessage(ctx, sess.ID, session.MessageIngressRequest{
-		Segments: textSegments("urgent third task"), DeliveryMode: session.DeliveryQueue,
+		Segments: textSegments("urgent third task"), DeliveryMode: scheduler.DeliveryQueue,
 	}, "")
 	if err != nil || q2.QueueItemID == nil {
 		t.Fatalf("queue #2 failed: res=%+v err=%v", q2, err)
@@ -179,7 +182,7 @@ func TestSchedulerSerialRunSteerAndQueueOps(t *testing.T) {
 	}
 	// PromoteQueueItem immediately steers q2 into the live-steer-capable run.
 	promoted, err := fx.svc.PromoteQueueItem(ctx, sess.ID, *q2.QueueItemID)
-	if err != nil || promoted.Status != session.QueueStatusInjected {
+	if err != nil || promoted.Status != scheduler.QueueStatusInjected {
 		t.Fatalf("PromoteQueueItem expected injected via live steer, got %+v err=%v", promoted, err)
 	}
 	promotedSteer := <-h1.steerCh
@@ -189,7 +192,7 @@ func TestSchedulerSerialRunSteerAndQueueOps(t *testing.T) {
 
 	// Enqueue q3 and delete q1 so q3 remains to test post-run auto-drain.
 	q3, err := fx.svc.SendMessage(ctx, sess.ID, session.MessageIngressRequest{
-		Segments: textSegments("auto drain task"), DeliveryMode: session.DeliveryQueue,
+		Segments: textSegments("auto drain task"), DeliveryMode: scheduler.DeliveryQueue,
 	}, "")
 	if err != nil || q3.QueueItemID == nil {
 		t.Fatalf("queue #3 failed: %+v err=%v", q3, err)
@@ -199,16 +202,16 @@ func TestSchedulerSerialRunSteerAndQueueOps(t *testing.T) {
 	}
 
 	// Finish run #1 -> scheduler auto-drains promoted q2 into run #2.
-	h1.releaseCh <- session.RunOutcome{
-		Status:        session.RunStatusCompleted,
+	h1.releaseCh <- scheduler.RunOutcome{
+		Status:        scheduler.RunStatusCompleted,
 		AssistantText: "parser built",
-		Usage:         &session.RunUsage{InputTokens: 100, OutputTokens: 50},
+		Usage:         &scheduler.RunUsage{InputTokens: 100, OutputTokens: 50},
 	}
 
 	select {
 	case h2 := <-runner.startedCh:
-		h2.releaseCh <- session.RunOutcome{
-			Status:        session.RunStatusCompleted,
+		h2.releaseCh <- scheduler.RunOutcome{
+			Status:        scheduler.RunStatusCompleted,
 			AssistantText: "urgent task done",
 		}
 	case <-time.After(3 * time.Second):
@@ -230,7 +233,7 @@ func TestSchedulerStopCancelAndResume(t *testing.T) {
 	fx := newTestFixture(t, runner, nil)
 
 	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
-		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessClaude),
+		BotID: fx.botA, HarnessID: harnessPtr(sse.HarnessClaude),
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
@@ -252,11 +255,11 @@ func TestSchedulerStopCancelAndResume(t *testing.T) {
 	}
 
 	// ResumeSession with fallback_model starts a fresh resumed run.
-	runner.autoReply = &session.RunOutcome{
-		Status:        session.RunStatusCompleted,
+	runner.autoReply = &scheduler.RunOutcome{
+		Status:        scheduler.RunStatusCompleted,
 		AssistantText: "resumed ok",
 	}
-	resumed, err := fx.svc.ResumeSession(ctx, sess.ID, session.ResumeSessionRequest{
+	resumed, err := fx.svc.ResumeSession(ctx, sess.ID, scheduler.ResumeSessionRequest{
 		FallbackModel:       strPtr("claude-opus-4-6"),
 		AllowInPlaceHandoff: true,
 	})
@@ -275,17 +278,17 @@ func TestSchedulerStopCancelAndResume(t *testing.T) {
 func TestSchedulerCrashRecoveryOnStartup(t *testing.T) {
 	ctx := context.Background()
 	runner := newFakeRunnerPort(false)
-	runner.autoReply = &session.RunOutcome{Status: session.RunStatusCompleted, AssistantText: "recovered"}
+	runner.autoReply = &scheduler.RunOutcome{Status: scheduler.RunStatusCompleted, AssistantText: "recovered"}
 	fx := newTestFixture(t, runner, nil)
 
 	sess1, err := fx.svc.CreateSession(ctx, session.CreateRequest{
-		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessClaude), Title: "Crashed Running",
+		BotID: fx.botA, HarnessID: harnessPtr(sse.HarnessClaude), Title: "Crashed Running",
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession sess1: %v", err)
 	}
 	sess2, err := fx.svc.CreateSession(ctx, session.CreateRequest{
-		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessClaude), Title: "Idle With Queue",
+		BotID: fx.botA, HarnessID: harnessPtr(sse.HarnessClaude), Title: "Idle With Queue",
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession sess2: %v", err)
@@ -296,8 +299,8 @@ func TestSchedulerCrashRecoveryOnStartup(t *testing.T) {
 	if err := fx.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		if err := tx.Run.WithContext(ctx).Create(&model.Run{
 			ID: lingeringRunID, SessionID: sess1.ID, BotID: fx.botA,
-			HarnessID: string(session.HarnessClaude), Status: string(session.RunStatusRunning),
-			TriggerKind: "user", Priority: session.PriorityInteractive,
+			HarnessID: string(sse.HarnessClaude), Status: string(scheduler.RunStatusRunning),
+			TriggerKind: "user", Priority: scheduler.PriorityInteractive,
 			StartedAt: &now, CreatedAt: now,
 		}); err != nil {
 			return nil, err
@@ -305,7 +308,7 @@ func TestSchedulerCrashRecoveryOnStartup(t *testing.T) {
 		if err := tx.RunQueueItem.WithContext(ctx).Create(&model.RunQueueItem{
 			ID: "qi_idle_1", SessionID: sess2.ID, Position: 0, InputID: "inp_idle_1",
 			PayloadJSON: `{"text":"queued before crash"}`, DeliveryMode: "queue", Status: "queued",
-			TriggerKind: "user", Priority: session.PriorityInteractive,
+			TriggerKind: "user", Priority: scheduler.PriorityInteractive,
 			CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			return nil, err
@@ -331,7 +334,7 @@ func TestSchedulerCrashRecoveryOnStartup(t *testing.T) {
 	if err := fx.db.ReaderDB.Where("id = ?", lingeringRunID).First(&runRow).Error; err != nil {
 		t.Fatalf("reload lingering run: %v", err)
 	}
-	if runRow.Status != string(session.RunStatusInterrupted) {
+	if runRow.Status != string(scheduler.RunStatusInterrupted) {
 		t.Fatalf("expected interrupted status, got %s", runRow.Status)
 	}
 	if err := fx.svc.Scheduler().WaitActiveRun(ctx, sess2.ID); err != nil {
@@ -342,26 +345,26 @@ func TestSchedulerCrashRecoveryOnStartup(t *testing.T) {
 func TestConcurrencyGatePriorityAndStaggerSynctest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
-		policy := session.DefaultConcurrencyPolicy()
+		policy := scheduler.DefaultConcurrencyPolicy()
 		policy.MaxGlobalRuns = 2
 		policy.LaunchStagger = 300 * time.Millisecond
-		gate := session.NewConcurrencyGate(&policy, time.Now)
+		gate := scheduler.NewConcurrencyGate(&policy, time.Now)
 
 		start := time.Now()
-		waited1, err := gate.ApplyLaunchStagger(ctx, session.HarnessAgy)
+		waited1, err := gate.ApplyLaunchStagger(ctx, sse.HarnessAgy)
 		if err != nil || waited1 != 0 {
 			t.Fatalf("first stagger: waited=%v err=%v", waited1, err)
 		}
-		waited2, err := gate.ApplyLaunchStagger(ctx, session.HarnessAgy)
+		waited2, err := gate.ApplyLaunchStagger(ctx, sse.HarnessAgy)
 		if err != nil || waited2 < 300*time.Millisecond || time.Since(start) < 300*time.Millisecond {
 			t.Fatalf("expected >=300ms per-harness stagger, waited=%v elapsed=%v err=%v", waited2, time.Since(start), err)
 		}
 
-		p1, err := gate.Acquire(ctx, "r1", "b1", session.HarnessAgy, session.PriorityInteractive, false)
+		p1, err := gate.Acquire(ctx, "r1", "b1", sse.HarnessAgy, scheduler.PriorityInteractive, false)
 		if err != nil {
 			t.Fatalf("Acquire p1: %v", err)
 		}
-		p2, err := gate.Acquire(ctx, "r2", "b2", session.HarnessAgy, session.PriorityInteractive, false)
+		p2, err := gate.Acquire(ctx, "r2", "b2", sse.HarnessAgy, scheduler.PriorityInteractive, false)
 		if err != nil {
 			t.Fatalf("Acquire p2: %v", err)
 		}
@@ -370,7 +373,7 @@ func TestConcurrencyGatePriorityAndStaggerSynctest(t *testing.T) {
 		// releasing one slot must wake Interactive before Background.
 		order := make(chan string, 2)
 		go func() {
-			p, aErr := gate.Acquire(ctx, "r3", "b3", session.HarnessClaude, session.PriorityBackground, false)
+			p, aErr := gate.Acquire(ctx, "r3", "b3", sse.HarnessClaude, scheduler.PriorityBackground, false)
 			if aErr == nil {
 				order <- "low"
 				gate.Release(p)
@@ -378,7 +381,7 @@ func TestConcurrencyGatePriorityAndStaggerSynctest(t *testing.T) {
 		}()
 		synctest.Wait()
 		go func() {
-			p, aErr := gate.Acquire(ctx, "r4", "b4", session.HarnessClaude, session.PriorityInteractive, false)
+			p, aErr := gate.Acquire(ctx, "r4", "b4", sse.HarnessClaude, scheduler.PriorityInteractive, false)
 			if aErr == nil {
 				order <- "high"
 				gate.Release(p)
@@ -410,12 +413,12 @@ func TestSessionServiceEdgeCases(t *testing.T) {
 
 	// 1. P1-3 #3: ResumeSession on fresh idle session returns 409 NO_RECOVERABLE_RUN.
 	idleSess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
-		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessClaude), Title: "Fresh Idle",
+		BotID: fx.botA, HarnessID: harnessPtr(sse.HarnessClaude), Title: "Fresh Idle",
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession idle: %v", err)
 	}
-	if _, err := fx.svc.ResumeSession(ctx, idleSess.ID, session.ResumeSessionRequest{}); !errors.Is(err, session.ErrNoRecoverableRun) {
+	if _, err := fx.svc.ResumeSession(ctx, idleSess.ID, scheduler.ResumeSessionRequest{}); !errors.Is(err, scheduler.ErrNoRecoverableRun) {
 		t.Fatalf("expected 409 NO_RECOVERABLE_RUN on idle session, got %v", err)
 	}
 
@@ -423,17 +426,17 @@ func TestSessionServiceEdgeCases(t *testing.T) {
 	now := fx.db.NowISO()
 	if err := fx.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		return nil, tx.RunQueueItem.WithContext(ctx).Create(&model.RunQueueItem{
-			ID: "rqi_resume_1", SessionID: idleSess.ID, Status: string(session.QueueStatusQueued),
-			DeliveryMode: string(session.DeliveryQueue), InputID: "inp_r1",
+			ID: "rqi_resume_1", SessionID: idleSess.ID, Status: string(scheduler.QueueStatusQueued),
+			DeliveryMode: string(scheduler.DeliveryQueue), InputID: "inp_r1",
 			PayloadJSON: `{"input_id":"inp_r1","text":"queued resume prompt","source_kind":"app"}`,
-			TriggerKind: "user", Priority: session.PriorityInteractive, Position: 1,
+			TriggerKind: "user", Priority: scheduler.PriorityInteractive, Position: 1,
 			CreatedAt: now, UpdatedAt: now,
 		})
 	}); err != nil {
 		t.Fatalf("seed queue item for resume: %v", err)
 	}
-	runner.autoReply = &session.RunOutcome{Status: session.RunStatusCompleted, AssistantText: "resumed queue ok"}
-	resumed, err := fx.svc.ResumeSession(ctx, idleSess.ID, session.ResumeSessionRequest{})
+	runner.autoReply = &scheduler.RunOutcome{Status: scheduler.RunStatusCompleted, AssistantText: "resumed queue ok"}
+	resumed, err := fx.svc.ResumeSession(ctx, idleSess.ID, scheduler.ResumeSessionRequest{})
 	if err != nil || resumed.RunID == "" {
 		t.Fatalf("ResumeSession with pending queue failed: %+v err=%v", resumed, err)
 	}
@@ -447,7 +450,7 @@ func TestSessionServiceEdgeCases(t *testing.T) {
 
 	// 2. P1-3 #2: HandoverSwitchOnNextTurn consumes pending_harness_switch on next turn + compiles HandoffMarkdown.
 	hoSess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
-		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessClaude), Title: "Switch Next Turn",
+		BotID: fx.botA, HarnessID: harnessPtr(sse.HarnessClaude), Title: "Switch Next Turn",
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession hoSess: %v", err)
@@ -458,7 +461,7 @@ func TestSessionServiceEdgeCases(t *testing.T) {
 		TargetBotID:   fx.botB, // botB defaults to codex
 		HarnessPolicy: session.HandoverSwitchOnNextTurn,
 	})
-	if err != nil || hoRes.PendingHarnessSwitch == nil || *hoRes.PendingHarnessSwitch != string(session.HarnessCodex) {
+	if err != nil || hoRes.PendingHarnessSwitch == nil || *hoRes.PendingHarnessSwitch != string(sse.HarnessCodex) {
 		t.Fatalf("HandoverSwitchOnNextTurn failed: %+v err=%v", hoRes, err)
 	}
 	if _, err := fx.svc.SendMessage(ctx, hoSess.ID, session.MessageIngressRequest{
@@ -471,21 +474,21 @@ func TestSessionServiceEdgeCases(t *testing.T) {
 		t.Fatalf("WaitActiveRun handover switch: %v", err)
 	}
 	lastReq := runner.lastRequest()
-	if lastReq.HarnessID != session.HarnessCodex {
+	if lastReq.HarnessID != sse.HarnessCodex {
 		t.Fatalf("expected next turn to run on codex, got %s", lastReq.HarnessID)
 	}
 	if len(lastReq.HandoffMarkdown) == 0 {
 		t.Fatalf("expected non-empty HandoffMarkdown after pending_harness_switch consumption")
 	}
 	dbSess, err := fx.db.ReaderQuery.Session.WithContext(ctx).Where(fx.db.ReaderQuery.Session.ID.Eq(hoSess.ID)).First()
-	if err != nil || dbSess.HarnessID != string(session.HarnessCodex) || dbSess.PendingHarnessSwitch != nil {
+	if err != nil || dbSess.HarnessID != string(sse.HarnessCodex) || dbSess.PendingHarnessSwitch != nil {
 		t.Fatalf("expected DB harness_id=codex and pending_harness_switch=nil, got harness=%s pending=%v err=%v", dbSess.HarnessID, dbSess.PendingHarnessSwitch, err)
 	}
 
 	// 3. P1-3 #4: drainNextQueuedItem skips future NotBeforeAt item without starving ready item behind it.
 	runner.autoReply = nil
 	qSess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
-		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessClaude), Title: "NotBeforeAt Skip",
+		BotID: fx.botA, HarnessID: harnessPtr(sse.HarnessClaude), Title: "NotBeforeAt Skip",
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession qSess: %v", err)
@@ -501,17 +504,17 @@ func TestSessionServiceEdgeCases(t *testing.T) {
 	if err := fx.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		for _, item := range []*model.RunQueueItem{
 			{
-				ID: "rqi_delayed_head", SessionID: qSess.ID, Status: string(session.QueueStatusQueued),
-				DeliveryMode: string(session.DeliveryQueue), InputID: "inp_d1",
+				ID: "rqi_delayed_head", SessionID: qSess.ID, Status: string(scheduler.QueueStatusQueued),
+				DeliveryMode: string(scheduler.DeliveryQueue), InputID: "inp_d1",
 				PayloadJSON: `{"input_id":"inp_d1","text":"delayed item 1","source_kind":"app"}`,
-				TriggerKind: "user", Priority: session.PriorityInteractive, Position: 1,
+				TriggerKind: "user", Priority: scheduler.PriorityInteractive, Position: 1,
 				NotBeforeAt: &futureISO, CreatedAt: now, UpdatedAt: now,
 			},
 			{
-				ID: "rqi_ready_second", SessionID: qSess.ID, Status: string(session.QueueStatusQueued),
-				DeliveryMode: string(session.DeliveryQueue), InputID: "inp_r2",
+				ID: "rqi_ready_second", SessionID: qSess.ID, Status: string(scheduler.QueueStatusQueued),
+				DeliveryMode: string(scheduler.DeliveryQueue), InputID: "inp_r2",
 				PayloadJSON: `{"input_id":"inp_r2","text":"ready item 2","source_kind":"app"}`,
-				TriggerKind: "user", Priority: session.PriorityInteractive, Position: 2,
+				TriggerKind: "user", Priority: scheduler.PriorityInteractive, Position: 2,
 				CreatedAt: now, UpdatedAt: now,
 			},
 		} {
@@ -525,10 +528,10 @@ func TestSessionServiceEdgeCases(t *testing.T) {
 	}
 
 	// Complete blocking run 1 -> drainNextQueuedItem must skip rqi_delayed_head and run rqi_ready_second!
-	hBlock.releaseCh <- session.RunOutcome{Status: session.RunStatusCompleted, AssistantText: "run 1 done"}
+	hBlock.releaseCh <- scheduler.RunOutcome{Status: scheduler.RunStatusCompleted, AssistantText: "run 1 done"}
 	select {
 	case hReady := <-runner.startedCh:
-		hReady.releaseCh <- session.RunOutcome{Status: session.RunStatusCompleted, AssistantText: "ready 2 done"}
+		hReady.releaseCh <- scheduler.RunOutcome{Status: scheduler.RunStatusCompleted, AssistantText: "ready 2 done"}
 	case <-time.After(3 * time.Second):
 		t.Fatalf("ready item 2 was starved by future NotBeforeAt head item!")
 	}
@@ -550,7 +553,7 @@ func TestSchedulerNilRunnerFailsAndQueueDrainRollback(t *testing.T) {
 	// 1. Nil runner must fail the run (never fake completed) and emit SSE error.
 	fxNil := newTestFixture(t, nil, nil)
 	sessNil, err := fxNil.svc.CreateSession(ctx, session.CreateRequest{
-		BotID: fxNil.botA, HarnessID: harnessPtr(session.HarnessClaude), Title: "Nil Runner",
+		BotID: fxNil.botA, HarnessID: harnessPtr(sse.HarnessClaude), Title: "Nil Runner",
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession nil runner: %v", err)
@@ -573,7 +576,7 @@ func TestSchedulerNilRunnerFailsAndQueueDrainRollback(t *testing.T) {
 	if err != nil || len(runs) != 1 {
 		t.Fatalf("expected 1 run row, got %d err=%v", len(runs), err)
 	}
-	if runs[0].Status != string(session.RunStatusFailed) {
+	if runs[0].Status != string(scheduler.RunStatusFailed) {
 		t.Fatalf("nil runner must persist failed status, got %q", runs[0].Status)
 	}
 	sawErrEvent := false
@@ -597,7 +600,7 @@ func TestSchedulerNilRunnerFailsAndQueueDrainRollback(t *testing.T) {
 	runner := newFakeRunnerPort(false)
 	fxQ := newTestFixture(t, runner, nil)
 	sessQ, err := fxQ.svc.CreateSession(ctx, session.CreateRequest{
-		BotID: fxQ.botA, HarnessID: harnessPtr(session.HarnessClaude), Title: "Queue Drain Failure",
+		BotID: fxQ.botA, HarnessID: harnessPtr(sse.HarnessClaude), Title: "Queue Drain Failure",
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession queue drain failure: %v", err)
@@ -613,7 +616,7 @@ func TestSchedulerNilRunnerFailsAndQueueDrainRollback(t *testing.T) {
 
 	if _, err := fxQ.svc.SendMessage(ctx, sessQ.ID, session.MessageIngressRequest{
 		Segments:     textSegments("queued run 2"),
-		DeliveryMode: session.DeliveryQueue,
+		DeliveryMode: scheduler.DeliveryQueue,
 	}, ""); err != nil {
 		t.Fatalf("SendMessage queued run 2: %v", err)
 	}
@@ -623,7 +626,7 @@ func TestSchedulerNilRunnerFailsAndQueueDrainRollback(t *testing.T) {
 	runner.startErr = errors.New("backend temporarily unavailable")
 	runner.mu.Unlock()
 
-	h1.releaseCh <- session.RunOutcome{Status: session.RunStatusCompleted, AssistantText: "run 1 ok"}
+	h1.releaseCh <- scheduler.RunOutcome{Status: scheduler.RunStatusCompleted, AssistantText: "run 1 ok"}
 	select {
 	case req2 := <-runner.calledCh:
 		if len(req2.Inputs) != 1 || req2.Inputs[0].Text != "queued run 2" {
@@ -642,12 +645,12 @@ func TestSchedulerNilRunnerFailsAndQueueDrainRollback(t *testing.T) {
 	if err != nil || len(runsQ) != 2 {
 		t.Fatalf("expected 2 run rows for sessQ, got %d err=%v", len(runsQ), err)
 	}
-	if runsQ[1].Status != string(session.RunStatusFailed) {
+	if runsQ[1].Status != string(scheduler.RunStatusFailed) {
 		t.Fatalf("expected drained run 2 to record failed status, got %q", runsQ[1].Status)
 	}
 
 	// 3. DeleteSession removes both session journal file and chat-scratch directory.
-	scratchDir, err := session.NewVisualScratchService(fxQ.tmpDir).ScratchDirFor(sessQ.ID)
+	scratchDir, err := visuals.NewVisualScratchService(fxQ.tmpDir).ScratchDirFor(sessQ.ID)
 	if err != nil {
 		t.Fatalf("ScratchDirFor: %v", err)
 	}

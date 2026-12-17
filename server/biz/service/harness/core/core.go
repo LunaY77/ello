@@ -13,7 +13,8 @@ import (
 	"strings"
 
 	"github.com/LunaY77/ello/server/biz/service/permission"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
@@ -114,7 +115,7 @@ type CircuitBreakerSnapshot struct {
 // ProbeResult summarizes one harness's install, version, capability, model,
 // and circuit-breaker health status.
 type ProbeResult struct {
-	HarnessID        session.HarnessID       `json:"harness_id"`
+	HarnessID        sse.HarnessID           `json:"harness_id"`
 	Installed        bool                    `json:"installed"`
 	Healthy          bool                    `json:"healthy"`
 	Authenticated    *bool                   `json:"authenticated,omitempty"`
@@ -138,7 +139,7 @@ type ListResponse struct {
 
 // ProbeRequest specifies an optional subset of harness IDs for POST /v1/harnesses/probe.
 type ProbeRequest struct {
-	HarnessIDs []session.HarnessID `json:"harness_ids,omitempty"`
+	HarnessIDs []sse.HarnessID `json:"harness_ids,omitempty"`
 }
 
 // ToolsPolicy specifies per-run tool enablement flags passed to external CLIs
@@ -169,7 +170,7 @@ type ApprovalRequest struct {
 	RunID          string
 	SessionID      string
 	BotID          string
-	HarnessID      session.HarnessID
+	HarnessID      sse.HarnessID
 	ToolName       string
 	Arguments      permission.ToolInput
 	RawArguments   json.RawMessage
@@ -199,13 +200,13 @@ type SkillRootProvider interface {
 // EventSink receives strongly-typed session SSE events emitted by a Runner.
 // payload must be a JSON-object struct or canonical json.RawMessage.
 type EventSink interface {
-	Emit(sessionID string, eventType session.SSEEventType, harnessID session.HarnessID, runID *string, payload any)
+	Emit(sessionID string, eventType sse.EventType, harnessID sse.HarnessID, runID *string, payload any)
 }
 
 // SessionBusSink adapts session.EventBus to EventSink with JSON-safe
 // SecretRedactor scrubbing.
 type SessionBusSink struct {
-	Bus      *session.EventBus
+	Bus      *sse.EventBus
 	Redactor *eventbus.SecretRedactor
 }
 
@@ -213,20 +214,20 @@ type SessionBusSink struct {
 // redaction, and publishes the event to Bus.
 func (s *SessionBusSink) Emit(
 	sessionID string,
-	eventType session.SSEEventType,
-	harnessID session.HarnessID,
+	eventType sse.EventType,
+	harnessID sse.HarnessID,
 	runID *string,
 	payload any,
 ) {
 	if s == nil || s.Bus == nil || s.Bus.IsClosed() {
 		return
 	}
-	raw, err := session.NormalizeEventPayload(payload)
+	raw, err := sse.NormalizeEventPayload(payload)
 	if err != nil {
 		return
 	}
 	if s.Redactor != nil {
-		raw = session.RedactEventPayload(s.Redactor, raw)
+		raw = sse.RedactEventPayload(s.Redactor, raw)
 	}
 	_, _ = s.Bus.Publish(sessionID, eventType, harnessID, runID, raw)
 }
@@ -236,7 +237,7 @@ type RunRequest struct {
 	RunID             string
 	SessionID         string
 	BotID             string
-	HarnessID         session.HarnessID
+	HarnessID         sse.HarnessID
 	HarnessRef        *string
 	Model             string
 	FallbackModel     string
@@ -246,7 +247,7 @@ type RunRequest struct {
 	SystemPrompt      string
 	HandoffMarkdown   string
 	PromptSuggestions bool
-	Inputs            []session.RunInputItem
+	Inputs            []scheduler.RunInputItem
 	ToolsPolicy       ToolsPolicy
 	Boundary          ExecutionBoundary
 	EventSink         EventSink
@@ -258,16 +259,16 @@ type RunRequest struct {
 type RunHandle interface {
 	RunID() string
 	PID() int
-	Steer(ctx context.Context, item session.RunInputItem) (bool, error)
+	Steer(ctx context.Context, item scheduler.RunInputItem) (bool, error)
 	Cancel(ctx context.Context) error
 	ForceKill(ctx context.Context) error
-	Wait(ctx context.Context) (session.RunOutcome, error)
+	Wait(ctx context.Context) (scheduler.RunOutcome, error)
 }
 
 // Runner is the unified interface implemented by Claude, Codex, AGY, and Native
 // harness adapters.
 type Runner interface {
-	ID() session.HarnessID
+	ID() sse.HarnessID
 	Capabilities() Capabilities
 	Probe(ctx context.Context) (ProbeResult, error)
 	Start(ctx context.Context, req RunRequest) (RunHandle, error)
@@ -299,7 +300,7 @@ type DetailedVersionProber func(ctx context.Context, binary string) VersionProbe
 // as a single-run ELLO_RUN_TOKEN + ELLO_INTERNAL_URL) along with explicit
 // FilterSubprocessEnv extraPass allowlist entries and a cleanup callback invoked
 // when the run terminates or fails to start.
-type RunEnvBuilder func(ctx context.Context, req session.RunExecRequest) (env map[string]string, extraPass map[string]struct{}, cleanup func())
+type RunEnvBuilder func(ctx context.Context, req scheduler.RunExecRequest) (env map[string]string, extraPass map[string]struct{}, cleanup func())
 
 // PermissionApprovalBridge evaluates harness tool prompts against permission.Engine
 // before optionally falling back to an interactive human approver callback.
@@ -409,7 +410,7 @@ type SystemNoticeEventPayload struct {
 }
 
 // EmitEvent emits a typed SSE event for req when req.EventSink is configured.
-func EmitEvent(req RunRequest, evType session.SSEEventType, payload any) {
+func EmitEvent(req RunRequest, evType sse.EventType, payload any) {
 	if req.EventSink == nil {
 		return
 	}
@@ -424,7 +425,7 @@ func DecideApprovalWithEvents(
 	ctx context.Context,
 	req RunRequest,
 	redactor *eventbus.SecretRedactor,
-	harnessID session.HarnessID,
+	harnessID sse.HarnessID,
 	requestID string,
 	toolName string,
 	arguments permission.ToolInput,
@@ -432,7 +433,7 @@ func DecideApprovalWithEvents(
 ) ApprovalDecision {
 	r := DefaultRedactor(redactor)
 	normArgs := NormalizeJSONObjectRaw(rawArguments)
-	EmitEvent(req, session.EventApprovalRequested, ApprovalRequestedEventPayload{
+	EmitEvent(req, sse.EventApprovalRequested, ApprovalRequestedEventPayload{
 		RequestID: requestID,
 		ToolName:  toolName,
 		Arguments: NormalizeJSONObjectRaw(RedactRawJSON(r, normArgs)),
@@ -468,7 +469,7 @@ func DecideApprovalWithEvents(
 		}
 	}
 
-	EmitEvent(req, session.EventApprovalResolved, ApprovalResolvedEventPayload{
+	EmitEvent(req, sse.EventApprovalResolved, ApprovalResolvedEventPayload{
 		RequestID: requestID,
 		Approved:  decision.Approved,
 		Reason:    decision.Reason,

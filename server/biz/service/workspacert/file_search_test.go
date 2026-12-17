@@ -12,7 +12,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
-	"github.com/LunaY77/ello/server/biz/service/workspacert"
+	"github.com/LunaY77/ello/server/biz/service/workspacert/files"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -203,20 +203,20 @@ func TestFileServiceTreeCRUDAndETag(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	svc := workspacert.NewFileService(db, workspacert.FileServiceConfig{
+	svc := files.NewFileService(db, files.FileServiceConfig{
 		MaxFileBytes: 1024,
 		PreviewBytes: 32,
 	})
 
 	// 1. GET tree: respects .gitignore, hides .git, sets has_children at depth=1.
-	tree, err := svc.GetTree(ctx, wtID, workspacert.GetTreeInput{Depth: 1, IncludeIgnored: false})
+	tree, err := svc.GetTree(ctx, wtID, files.GetTreeInput{Depth: 1, IncludeIgnored: false})
 	if err != nil {
 		t.Fatalf("GetTree: %v", err)
 	}
 	if tree.WorktreeID == nil || *tree.WorktreeID != wtID {
 		t.Fatalf("unexpected worktree_id: %v", tree.WorktreeID)
 	}
-	names := make(map[string]*workspacert.TreeNode)
+	names := make(map[string]*files.TreeNode)
 	for _, n := range tree.Entries {
 		names[n.Name] = n
 	}
@@ -231,7 +231,7 @@ func TestFileServiceTreeCRUDAndETag(t *testing.T) {
 	}
 
 	// IncludeIgnored=true reveals ignored entries marked ignored=true.
-	treeAll, err := svc.GetTree(ctx, wtID, workspacert.GetTreeInput{Depth: 2, IncludeIgnored: true})
+	treeAll, err := svc.GetTree(ctx, wtID, files.GetTreeInput{Depth: 2, IncludeIgnored: true})
 	if err != nil {
 		t.Fatalf("GetTree include_ignored: %v", err)
 	}
@@ -246,7 +246,7 @@ func TestFileServiceTreeCRUDAndETag(t *testing.T) {
 	}
 
 	// 2. GET files/content: text, binary, and large file 413 vs allow_truncated.
-	readRes, err := svc.ReadFile(ctx, wtID, workspacert.ReadFileInput{Path: "src/main.go"})
+	readRes, err := svc.ReadFile(ctx, wtID, files.ReadFileInput{Path: "src/main.go"})
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
@@ -254,7 +254,7 @@ func TestFileServiceTreeCRUDAndETag(t *testing.T) {
 		t.Fatalf("unexpected read result: %+v", readRes)
 	}
 
-	binRes, err := svc.ReadFile(ctx, wtID, workspacert.ReadFileInput{Path: "bin.dat"})
+	binRes, err := svc.ReadFile(ctx, wtID, files.ReadFileInput{Path: "bin.dat"})
 	if err != nil {
 		t.Fatalf("ReadFile binary: %v", err)
 	}
@@ -266,23 +266,23 @@ func TestFileServiceTreeCRUDAndETag(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "large.txt"), []byte(largePayload), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ReadFile(ctx, wtID, workspacert.ReadFileInput{Path: "large.txt"}); !errors.Is(err, errno.FileTooLarge) {
+	if _, err := svc.ReadFile(ctx, wtID, files.ReadFileInput{Path: "large.txt"}); !errors.Is(err, errno.FileTooLarge) {
 		t.Fatalf("expected FileTooLarge for oversized file, got %v", err)
 	}
-	truncRes, err := svc.ReadFile(ctx, wtID, workspacert.ReadFileInput{Path: "large.txt", AllowTruncated: true})
+	truncRes, err := svc.ReadFile(ctx, wtID, files.ReadFileInput{Path: "large.txt", AllowTruncated: true})
 	if err != nil || !truncRes.Truncated || truncRes.ETag != "" || truncRes.Content == nil || len(*truncRes.Content) != 32 {
 		t.Fatalf("expected 32-byte truncated preview, got (%+v, %v)", truncRes, err)
 	}
 
 	// 3. PUT files/content: ETag CAS + conflict 409.
-	if _, err := svc.WriteFile(ctx, wtID, workspacert.WriteFileInput{
+	if _, err := svc.WriteFile(ctx, wtID, files.WriteFileInput{
 		Path:         "src/main.go",
 		Content:      "package main\n// updated\n",
 		ExpectedETag: "0000000000000000",
 	}); !errors.Is(err, errno.EtagConflict) {
 		t.Fatalf("expected EtagConflict on stale ETag, got %v", err)
 	}
-	writeRes, err := svc.WriteFile(ctx, wtID, workspacert.WriteFileInput{
+	writeRes, err := svc.WriteFile(ctx, wtID, files.WriteFileInput{
 		Path:         "src/main.go",
 		Content:      "package main\n// updated\n",
 		ExpectedETag: readRes.ETag,
@@ -292,14 +292,14 @@ func TestFileServiceTreeCRUDAndETag(t *testing.T) {
 	}
 
 	// 4. POST files + POST dirs + conflict 409.
-	dirRes, err := svc.CreateDir(ctx, wtID, workspacert.CreateDirInput{Path: "pkg/sub", Parents: true})
+	dirRes, err := svc.CreateDir(ctx, wtID, files.CreateDirInput{Path: "pkg/sub", Parents: true})
 	if err != nil || dirRes.Kind != "dir" || dirRes.Path != "pkg/sub" {
 		t.Fatalf("CreateDir failed: (%+v, %v)", dirRes, err)
 	}
-	if _, err := svc.CreateDir(ctx, wtID, workspacert.CreateDirInput{Path: "pkg/sub", Parents: true}); !errors.Is(err, errno.Conflict) {
+	if _, err := svc.CreateDir(ctx, wtID, files.CreateDirInput{Path: "pkg/sub", Parents: true}); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected Conflict on duplicate dir, got %v", err)
 	}
-	createdFile, err := svc.CreateFile(ctx, wtID, workspacert.CreateFileInput{
+	createdFile, err := svc.CreateFile(ctx, wtID, files.CreateFileInput{
 		Path:          "pkg/sub/hello.ts",
 		Content:       "export const x = 1;\n",
 		CreateParents: false,
@@ -307,19 +307,19 @@ func TestFileServiceTreeCRUDAndETag(t *testing.T) {
 	if err != nil || createdFile.Language != "typescript" {
 		t.Fatalf("CreateFile failed: (%+v, %v)", createdFile, err)
 	}
-	if _, err := svc.CreateFile(ctx, wtID, workspacert.CreateFileInput{Path: "pkg/sub/hello.ts"}); !errors.Is(err, errno.Conflict) {
+	if _, err := svc.CreateFile(ctx, wtID, files.CreateFileInput{Path: "pkg/sub/hello.ts"}); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected Conflict on duplicate file, got %v", err)
 	}
 
 	// 5. POST files/rename.
-	renRes, err := svc.RenamePath(ctx, wtID, workspacert.RenamePathInput{
+	renRes, err := svc.RenamePath(ctx, wtID, files.RenamePathInput{
 		SrcPath: "pkg/sub/hello.ts",
 		DstPath: "pkg/sub/renamed.ts",
 	})
 	if err != nil || renRes.Kind != "file" || renRes.DstPath != "pkg/sub/renamed.ts" {
 		t.Fatalf("RenamePath failed: (%+v, %v)", renRes, err)
 	}
-	if _, err := svc.RenamePath(ctx, wtID, workspacert.RenamePathInput{
+	if _, err := svc.RenamePath(ctx, wtID, files.RenamePathInput{
 		SrcPath: "pkg",
 		DstPath: "pkg/inside",
 	}); !errors.Is(err, errno.InvalidWorkspacePath) {
@@ -327,29 +327,29 @@ func TestFileServiceTreeCRUDAndETag(t *testing.T) {
 	}
 
 	// 6. DELETE files: requires ETag on file, recursive on non-empty dir.
-	if err := svc.DeletePath(ctx, wtID, workspacert.DeletePathInput{Path: "pkg/sub/renamed.ts"}); !errors.Is(err, errno.InvalidRequest) {
+	if err := svc.DeletePath(ctx, wtID, files.DeletePathInput{Path: "pkg/sub/renamed.ts"}); !errors.Is(err, errno.InvalidRequest) {
 		t.Fatalf("expected InvalidRequest when deleting file without expected_etag, got %v", err)
 	}
 	badETag := "deadbeefdeadbeef"
-	if err := svc.DeletePath(ctx, wtID, workspacert.DeletePathInput{
+	if err := svc.DeletePath(ctx, wtID, files.DeletePathInput{
 		Path:         "pkg/sub/renamed.ts",
 		ExpectedETag: &badETag,
 	}); !errors.Is(err, errno.EtagConflict) {
 		t.Fatalf("expected EtagConflict on delete ETag mismatch, got %v", err)
 	}
-	if err := svc.DeletePath(ctx, wtID, workspacert.DeletePathInput{
+	if err := svc.DeletePath(ctx, wtID, files.DeletePathInput{
 		Path:      "pkg",
 		Recursive: false,
 	}); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected Conflict deleting non-empty dir without recursive=true, got %v", err)
 	}
-	if err := svc.DeletePath(ctx, wtID, workspacert.DeletePathInput{
+	if err := svc.DeletePath(ctx, wtID, files.DeletePathInput{
 		Path:         "pkg/sub/renamed.ts",
 		ExpectedETag: &createdFile.ETag,
 	}); err != nil {
 		t.Fatalf("DeletePath file with valid ETag: %v", err)
 	}
-	if err := svc.DeletePath(ctx, wtID, workspacert.DeletePathInput{
+	if err := svc.DeletePath(ctx, wtID, files.DeletePathInput{
 		Path:      "pkg",
 		Recursive: true,
 	}); err != nil {
@@ -361,7 +361,7 @@ func TestFileServiceTreeCRUDAndETag(t *testing.T) {
 func TestFileServicePathSandboxSecurity(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
-	svc := workspacert.NewFileService(nil, workspacert.FileServiceConfig{})
+	svc := files.NewFileService(nil, files.FileServiceConfig{})
 
 	badPaths := []string{
 		"../outside.txt",
@@ -388,10 +388,10 @@ func TestFileServicePathSandboxSecurity(t *testing.T) {
 		"bad\x00name.txt",
 	}
 	for _, p := range badPaths {
-		if _, err := svc.ReadFileAt(ctx, root, workspacert.ReadFileInput{Path: p}); err == nil {
+		if _, err := svc.ReadFileAt(ctx, root, files.ReadFileInput{Path: p}); err == nil {
 			t.Errorf("ReadFileAt(%q) unexpectedly succeeded", p)
 		}
-		if _, err := svc.CreateFileAt(ctx, root, workspacert.CreateFileInput{Path: p, Content: "x"}); err == nil {
+		if _, err := svc.CreateFileAt(ctx, root, files.CreateFileInput{Path: p, Content: "x"}); err == nil {
 			t.Errorf("CreateFileAt(%q) unexpectedly succeeded", p)
 		}
 	}
@@ -415,11 +415,11 @@ func TestSearchServiceNamesContentsRGAndGoFallback(t *testing.T) {
 	}
 
 	for _, disableRG := range []bool{false, true} {
-		svc := workspacert.NewSearchService(db, workspacert.SearchServiceConfig{DisableRG: disableRG})
+		svc := files.NewSearchService(db, files.SearchServiceConfig{DisableRG: disableRG})
 
 		// Flag injection safety: query "-e" must be searched literally after `--`.
-		flagRes, err := svc.Search(ctx, wtID, workspacert.SearchInput{
-			Mode:  workspacert.SearchModeContents,
+		flagRes, err := svc.Search(ctx, wtID, files.SearchInput{
+			Mode:  files.SearchModeContents,
 			Query: "-e",
 		})
 		if err != nil {
@@ -428,13 +428,13 @@ func TestSearchServiceNamesContentsRGAndGoFallback(t *testing.T) {
 		if len(flagRes.Items) != 1 || flagRes.Items[0].Path != "src/alpha.go" {
 			t.Fatalf("Search(-e, disableRG=%v) items=%+v", disableRG, flagRes.Items)
 		}
-		if disableRG && (flagRes.Engine != workspacert.SearchEngineGo || string(flagRes.Engine) != "go") {
+		if disableRG && (flagRes.Engine != files.SearchEngineGo || string(flagRes.Engine) != "go") {
 			t.Fatalf("expected pure-Go fallback engine 'go', got %q", flagRes.Engine)
 		}
 
 		// UTF-8 rune submatch offsets.
-		utf8Res, err := svc.Search(ctx, wtID, workspacert.SearchInput{
-			Mode:  workspacert.SearchModeContents,
+		utf8Res, err := svc.Search(ctx, wtID, files.SearchInput{
+			Mode:  files.SearchModeContents,
 			Query: "ElloRT",
 		})
 		if err != nil || len(utf8Res.Items) != 1 || len(utf8Res.Items[0].Submatches) != 1 {
@@ -447,8 +447,8 @@ func TestSearchServiceNamesContentsRGAndGoFallback(t *testing.T) {
 		}
 
 		// Whole-word case-sensitive search.
-		wwRes, err := svc.Search(ctx, wtID, workspacert.SearchInput{
-			Mode:          workspacert.SearchModeContents,
+		wwRes, err := svc.Search(ctx, wtID, files.SearchInput{
+			Mode:          files.SearchModeContents,
 			Query:         "hello",
 			CaseSensitive: true,
 			WholeWord:     true,
@@ -466,8 +466,8 @@ func TestSearchServiceNamesContentsRGAndGoFallback(t *testing.T) {
 			{query: "--flag", line: 3},
 			{query: "foo()", line: 4},
 		} {
-			pRes, pErr := svc.Search(ctx, wtID, workspacert.SearchInput{
-				Mode:      workspacert.SearchModeContents,
+			pRes, pErr := svc.Search(ctx, wtID, files.SearchInput{
+				Mode:      files.SearchModeContents,
 				Query:     tc.query,
 				WholeWord: true,
 			})
@@ -480,8 +480,8 @@ func TestSearchServiceNamesContentsRGAndGoFallback(t *testing.T) {
 		}
 
 		// Names mode ranking.
-		nameRes, err := svc.Search(ctx, wtID, workspacert.SearchInput{
-			Mode:  workspacert.SearchModeNames,
+		nameRes, err := svc.Search(ctx, wtID, files.SearchInput{
+			Mode:  files.SearchModeNames,
 			Query: "alpha",
 		})
 		if err != nil || len(nameRes.Items) != 1 || nameRes.Items[0].Path != "src/alpha.go" {
@@ -490,7 +490,7 @@ func TestSearchServiceNamesContentsRGAndGoFallback(t *testing.T) {
 	}
 
 	// Verify rg argv always places `--` before query.
-	argv := workspacert.BuildRGContentArgs(200, "--pre=evil", false, false)
+	argv := files.BuildRGContentArgs(200, "--pre=evil", false, false)
 	dashIdx := -1
 	for i, a := range argv {
 		if a == "--" {
@@ -507,17 +507,17 @@ func TestSearchServiceNamesContentsRGAndGoFallback(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "src", "huge.txt"), []byte(hugeLine), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cappedSvc := workspacert.NewSearchService(db, workspacert.SearchServiceConfig{
+	cappedSvc := files.NewSearchService(db, files.SearchServiceConfig{
 		MaxOutputBytes: 256,
 	})
-	cappedRes, err := cappedSvc.Search(ctx, wtID, workspacert.SearchInput{
-		Mode:  workspacert.SearchModeContents,
+	cappedRes, err := cappedSvc.Search(ctx, wtID, files.SearchInput{
+		Mode:  files.SearchModeContents,
 		Query: "HUGE_NEEDLE",
 	})
 	if err != nil {
 		t.Fatalf("capped rg Search failed: %v", err)
 	}
-	if cappedRes.Engine == workspacert.SearchEngineRG && !cappedRes.Truncated {
+	if cappedRes.Engine == files.SearchEngineRG && !cappedRes.Truncated {
 		t.Fatalf("expected rg search with oversized single line (>MaxOutputBytes) to truncate cleanly, got %+v", cappedRes)
 	}
 }
@@ -534,7 +534,7 @@ func TestCodeCommentServiceCRUDAndBatchSend(t *testing.T) {
 	projID, wtID, _, sessID := seedWorktreeAndSession(t, db, root)
 	bus := &fakeGlobalBus{}
 	var outboxCount int
-	svc := workspacert.NewCodeCommentService(workspacert.CodeCommentServiceConfig{
+	svc := files.NewCodeCommentService(files.CodeCommentServiceConfig{
 		DB:        db,
 		GlobalBus: bus,
 		OnChangeEvent: func(ev *model.ChangeEvent) {
@@ -545,7 +545,7 @@ func TestCodeCommentServiceCRUDAndBatchSend(t *testing.T) {
 	})
 
 	// Reject traversal & invalid line range.
-	if _, err := svc.CreateComment(ctx, workspacert.CreateCodeCommentInput{
+	if _, err := svc.CreateComment(ctx, files.CreateCodeCommentInput{
 		SessionID:  sessID,
 		WorktreeID: wtID,
 		FilePath:   "../escape.go",
@@ -555,7 +555,7 @@ func TestCodeCommentServiceCRUDAndBatchSend(t *testing.T) {
 	}); !errors.Is(err, errno.HardBlockedL3) {
 		t.Fatalf("expected HardBlockedL3 for traversal file_path, got %v", err)
 	}
-	if _, err := svc.CreateComment(ctx, workspacert.CreateCodeCommentInput{
+	if _, err := svc.CreateComment(ctx, files.CreateCodeCommentInput{
 		SessionID:  sessID,
 		WorktreeID: wtID,
 		FilePath:   "app.go",
@@ -567,7 +567,7 @@ func TestCodeCommentServiceCRUDAndBatchSend(t *testing.T) {
 	}
 
 	// POST /v1/code-comments.
-	c1, err := svc.CreateComment(ctx, workspacert.CreateCodeCommentInput{
+	c1, err := svc.CreateComment(ctx, files.CreateCodeCommentInput{
 		SessionID:  sessID,
 		WorktreeID: wtID,
 		FilePath:   "app.go",
@@ -583,7 +583,7 @@ func TestCodeCommentServiceCRUDAndBatchSend(t *testing.T) {
 	if c1.Anchor.Kind != "code_line" || c1.Anchor.URI != wantURI {
 		t.Fatalf("unexpected anchor: %+v (want %s)", c1.Anchor, wantURI)
 	}
-	c2, err := svc.CreateComment(ctx, workspacert.CreateCodeCommentInput{
+	c2, err := svc.CreateComment(ctx, files.CreateCodeCommentInput{
 		SessionID:  sessID,
 		WorktreeID: wtID,
 		FilePath:   "app.go",
@@ -602,11 +602,11 @@ func TestCodeCommentServiceCRUDAndBatchSend(t *testing.T) {
 	}
 
 	// GET /v1/code-comments with cursor pagination.
-	page1, err := svc.ListComments(ctx, workspacert.ListCodeCommentsInput{SessionID: &sessID, Limit: 1})
+	page1, err := svc.ListComments(ctx, files.ListCodeCommentsInput{SessionID: &sessID, Limit: 1})
 	if err != nil || len(page1.Items) != 1 || !page1.HasMore || page1.NextCursor == nil {
 		t.Fatalf("ListComments page1: (%+v, %v)", page1, err)
 	}
-	page2, err := svc.ListComments(ctx, workspacert.ListCodeCommentsInput{SessionID: &sessID, Cursor: *page1.NextCursor, Limit: 1})
+	page2, err := svc.ListComments(ctx, files.ListCodeCommentsInput{SessionID: &sessID, Cursor: *page1.NextCursor, Limit: 1})
 	if err != nil || len(page2.Items) != 1 || page2.HasMore {
 		t.Fatalf("ListComments page2: (%+v, %v)", page2, err)
 	}
@@ -614,13 +614,13 @@ func TestCodeCommentServiceCRUDAndBatchSend(t *testing.T) {
 	// PATCH /v1/code-comments/{id} with optimistic lock.
 	newBody := "Updated body"
 	resolvedStatus := "resolved"
-	if _, err := svc.UpdateComment(ctx, c2.ID, workspacert.UpdateCodeCommentInput{
+	if _, err := svc.UpdateComment(ctx, c2.ID, files.UpdateCodeCommentInput{
 		ExpectedRevision: 99,
 		Body:             &newBody,
 	}); !errors.Is(err, errno.RevisionConflict) {
 		t.Fatalf("expected RevisionConflict on stale revision, got %v", err)
 	}
-	c2Updated, err := svc.UpdateComment(ctx, c2.ID, workspacert.UpdateCodeCommentInput{
+	c2Updated, err := svc.UpdateComment(ctx, c2.ID, files.UpdateCodeCommentInput{
 		ExpectedRevision: c2.Revision,
 		Body:             &newBody,
 		Status:           &resolvedStatus,
@@ -630,7 +630,7 @@ func TestCodeCommentServiceCRUDAndBatchSend(t *testing.T) {
 	}
 
 	// POST /v1/code-comments/batch-send: c1 (open -> sent), c2 (resolved -> skipped).
-	batchRes, err := svc.BatchSendComments(ctx, workspacert.BatchSendCodeCommentsInput{
+	batchRes, err := svc.BatchSendComments(ctx, files.BatchSendCodeCommentsInput{
 		CommentIDs: []string{c1.ID, c1.ID, c2.ID},
 		SessionID:  &sessID,
 	})
@@ -679,14 +679,14 @@ func TestFileServiceRenameRejectsSymlinkSourceAndDestination(t *testing.T) {
 		t.Skipf("symlink creation unavailable on host: %v", err)
 	}
 
-	svc := workspacert.NewFileService(nil, workspacert.FileServiceConfig{})
-	if _, err := svc.RenamePathAt(ctx, root, workspacert.RenamePathInput{
+	svc := files.NewFileService(nil, files.FileServiceConfig{})
+	if _, err := svc.RenamePathAt(ctx, root, files.RenamePathInput{
 		SrcPath: "dangling_link",
 		DstPath: "renamed_link",
 	}); !errors.Is(err, errno.HardBlockedL3) {
 		t.Fatalf("expected HardBlockedL3 renaming dangling symlink, got %v", err)
 	}
-	if _, err := svc.RenamePathAt(ctx, root, workspacert.RenamePathInput{
+	if _, err := svc.RenamePathAt(ctx, root, files.RenamePathInput{
 		SrcPath:   "safe.txt",
 		DstPath:   "escape_link",
 		Overwrite: true,

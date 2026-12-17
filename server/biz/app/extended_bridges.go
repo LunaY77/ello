@@ -7,12 +7,14 @@ import (
 	"strings"
 
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
-	autosvc "github.com/LunaY77/ello/server/biz/service/automation"
-	connsvc "github.com/LunaY77/ello/server/biz/service/connector"
+	"github.com/LunaY77/ello/server/biz/service/automation/browser"
+	"github.com/LunaY77/ello/server/biz/service/connector/core"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
-	hbsvc "github.com/LunaY77/ello/server/biz/service/hostbridge"
-	orchsvc "github.com/LunaY77/ello/server/biz/service/orchestrate"
-	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
+	hbhub "github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -20,14 +22,14 @@ import (
 // Global SSE bus and streaming remote execution chunks onto the Session SSE bus.
 type hostBridgeEventPublisher struct {
 	hub     *realtime.Hub
-	sessBus *sessionsvc.EventBus
+	sessBus *sse.EventBus
 }
 
-var _ hbsvc.EventPublisher = (*hostBridgeEventPublisher)(nil)
+var _ hbhub.EventPublisher = (*hostBridgeEventPublisher)(nil)
 
 // PublishHostDelta broadcasts an in-memory host_bridge lifecycle delta onto the
 // Global SSE event bus without touching SQLite change_events.
-func (p *hostBridgeEventPublisher) PublishHostDelta(op string, info hbsvc.HostInfo, payload hbsvc.HostEventPayload) {
+func (p *hostBridgeEventPublisher) PublishHostDelta(op string, info protocol.HostInfo, payload hbhub.HostEventPayload) {
 	if p == nil || p.hub == nil || p.hub.Bus() == nil {
 		return
 	}
@@ -40,7 +42,7 @@ func (p *hostBridgeEventPublisher) PublishHostDelta(op string, info hbsvc.HostIn
 }
 
 // PublishToolDelta forwards a redacted remote execution chunk onto Session SSE.
-func (p *hostBridgeEventPublisher) PublishToolDelta(ev hbsvc.ToolDeltaEvent) {
+func (p *hostBridgeEventPublisher) PublishToolDelta(ev hbhub.ToolDeltaEvent) {
 	if p == nil || p.sessBus == nil || p.sessBus.IsClosed() || strings.TrimSpace(ev.SessionID) == "" {
 		return
 	}
@@ -49,10 +51,7 @@ func (p *hostBridgeEventPublisher) PublishToolDelta(ev hbsvc.ToolDeltaEvent) {
 		runPtr = &trimmed
 	}
 	_, _ = p.sessBus.Publish(
-		ev.SessionID,
-		sessionsvc.EventToolDelta,
-		sessionsvc.NormalizeHarnessID(ev.Harness),
-		runPtr,
+		ev.SessionID, sse.EventToolDelta, sse.NormalizeHarnessID(ev.Harness), runPtr,
 		ev,
 	)
 }
@@ -61,13 +60,13 @@ func (p *hostBridgeEventPublisher) PublishToolDelta(ev hbsvc.ToolDeltaEvent) {
 // Global SSE and Session SSE streams.
 type browserRealtimeBridge struct {
 	hub     *realtime.Hub
-	sessBus *sessionsvc.EventBus
+	sessBus *sse.EventBus
 }
 
-var _ autosvc.RealtimePublisher = (*browserRealtimeBridge)(nil)
+var _ browser.RealtimePublisher = (*browserRealtimeBridge)(nil)
 
 // PublishBrowserTabUpdated broadcasts a browser.tab_updated event on Global SSE.
-func (b *browserRealtimeBridge) PublishBrowserTabUpdated(_ context.Context, op string, payload autosvc.BrowserTabUpdatedEvent) {
+func (b *browserRealtimeBridge) PublishBrowserTabUpdated(_ context.Context, op string, payload browser.TabUpdatedEvent) {
 	if b == nil || b.hub == nil || b.hub.Bus() == nil {
 		return
 	}
@@ -82,7 +81,7 @@ func (b *browserRealtimeBridge) PublishBrowserTabUpdated(_ context.Context, op s
 }
 
 // PublishDesignAnnotationsChanged broadcasts a design.annotations_changed event on Global SSE.
-func (b *browserRealtimeBridge) PublishDesignAnnotationsChanged(_ context.Context, op string, payload autosvc.DesignAnnotationsChangedEvent) {
+func (b *browserRealtimeBridge) PublishDesignAnnotationsChanged(_ context.Context, op string, payload browser.DesignAnnotationsChangedEvent) {
 	if b == nil || b.hub == nil || b.hub.Bus() == nil {
 		return
 	}
@@ -98,42 +97,42 @@ func (b *browserRealtimeBridge) PublishDesignAnnotationsChanged(_ context.Contex
 func (b *browserRealtimeBridge) PublishBrowserAgentCursor(
 	_ context.Context,
 	sessionID string,
-	harness sessionsvc.HarnessID,
+	harness sse.HarnessID,
 	runID *string,
-	payload autosvc.BrowserAgentCursorEvent,
+	payload browser.AgentCursorEvent,
 ) {
 	if b == nil || b.sessBus == nil || b.sessBus.IsClosed() || strings.TrimSpace(sessionID) == "" {
 		return
 	}
-	_, _ = b.sessBus.Publish(sessionID, sessionsvc.EventBrowserAgentCursor, sessionsvc.NormalizeHarnessID(string(harness)), runID, payload)
+	_, _ = b.sessBus.Publish(sessionID, sse.EventBrowserAgentCursor, sse.NormalizeHarnessID(string(harness)), runID, payload)
 }
 
 // PublishBrowserHandoffRequired broadcasts a browser.handoff_required frame on Session SSE.
 func (b *browserRealtimeBridge) PublishBrowserHandoffRequired(
 	_ context.Context,
 	sessionID string,
-	harness sessionsvc.HarnessID,
+	harness sse.HarnessID,
 	runID *string,
-	payload autosvc.BrowserHandoffRequiredEvent,
+	payload browser.HandoffRequiredEvent,
 ) {
 	if b == nil || b.sessBus == nil || b.sessBus.IsClosed() || strings.TrimSpace(sessionID) == "" {
 		return
 	}
-	_, _ = b.sessBus.Publish(sessionID, sessionsvc.EventBrowserHandoffRequired, sessionsvc.NormalizeHarnessID(string(harness)), runID, payload)
+	_, _ = b.sessBus.Publish(sessionID, sse.EventBrowserHandoffRequired, sse.NormalizeHarnessID(string(harness)), runID, payload)
 }
 
 // connectorInboundWorkflowBridge forwards validated connector inbound messages
 // into WorkflowEngine event triggers.
 type connectorInboundWorkflowBridge struct {
-	engine *orchsvc.WorkflowEngine
+	engine *workflow.Engine
 }
 
-var _ connsvc.InboundSink = (*connectorInboundWorkflowBridge)(nil)
+var _ core.InboundSink = (*connectorInboundWorkflowBridge)(nil)
 
 // HandleInbound triggers matching event workflows when an external connector
 // receives an authorized inbound message.
-func (b *connectorInboundWorkflowBridge) HandleInbound(ctx context.Context, msg connsvc.InboundMessage) (connsvc.InboundDispatchResult, error) {
-	res := connsvc.InboundDispatchResult{
+func (b *connectorInboundWorkflowBridge) HandleInbound(ctx context.Context, msg core.InboundMessage) (core.InboundDispatchResult, error) {
+	res := core.InboundDispatchResult{
 		Action:      "accepted",
 		ConnectorID: msg.ConnectorID,
 		PeerID:      msg.PeerID,
@@ -161,15 +160,15 @@ type harnessAuthModeAdapter struct {
 	registry *harnesssvc.Registry
 }
 
-var _ orchsvc.AuthModeResolver = (*harnessAuthModeAdapter)(nil)
+var _ ports.AuthModeResolver = (*harnessAuthModeAdapter)(nil)
 
 // ResolveAuthMode returns the authentication mode for harnessID.
-func (a *harnessAuthModeAdapter) ResolveAuthMode(_ context.Context, harnessID string) (orchsvc.AuthMode, error) {
+func (a *harnessAuthModeAdapter) ResolveAuthMode(_ context.Context, harnessID string) (ports.AuthMode, error) {
 	if a == nil || a.registry == nil {
-		return orchsvc.AuthModeUnknown, nil
+		return ports.AuthModeUnknown, nil
 	}
 	if strings.EqualFold(strings.TrimSpace(harnessID), "native") {
-		return orchsvc.AuthModeAPIKey, nil
+		return ports.AuthModeAPIKey, nil
 	}
-	return orchsvc.AuthModeUnknown, nil
+	return ports.AuthModeUnknown, nil
 }

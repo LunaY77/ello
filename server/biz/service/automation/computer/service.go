@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/LunaY77/ello/server/biz/service/automation/ports"
-	"github.com/LunaY77/ello/server/biz/service/bot"
-	"github.com/LunaY77/ello/server/biz/service/hostbridge"
+	botinbox "github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
 	"github.com/LunaY77/ello/server/biz/service/permission"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
@@ -449,7 +449,7 @@ func (s *Service) checkActionPreDispatchGuards(
 
 func (s *Service) dispatchComputerAction(
 	ctx context.Context,
-	host hostbridge.HostInfo,
+	host protocol.HostInfo,
 	req ActionRequest,
 	execCtx ExecutionContext,
 	auditArgs json.RawMessage,
@@ -700,8 +700,8 @@ func (s *Service) checkApprovalGate(
 	if err != nil {
 		return false, nil, "", fmt.Errorf("encode computer_foreground payload: %w", err)
 	}
-	item, err := s.inbox.CreateItem(ctx, bot.CreateInboxItemInput{
-		Kind:      bot.InboxKindComputerForeground,
+	item, err := s.inbox.CreateItem(ctx, botinbox.CreateItemInput{
+		Kind:      botinbox.KindComputerForeground,
 		BotID:     execCtx.BotID,
 		SessionID: execCtx.SessionID,
 		RunID:     execCtx.RunID,

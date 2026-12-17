@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/biz/service/session/visuals"
 )
 
 func TestVisualsRejectsWindowsNTFSJunctionAndDanglingJunction(t *testing.T) {
@@ -17,13 +19,13 @@ func TestVisualsRejectsWindowsNTFSJunctionAndDanglingJunction(t *testing.T) {
 	fx := newTestFixture(t, nil, nil)
 
 	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
-		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessClaude),
+		BotID: fx.botA, HarnessID: harnessPtr(sse.HarnessClaude),
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
 
-	visSvc := session.NewVisualScratchService(fx.tmpDir)
+	visSvc := visuals.NewVisualScratchService(fx.tmpDir)
 	scratchDir, err := visSvc.ScratchDirFor(sess.ID)
 	if err != nil {
 		t.Fatalf("ScratchDirFor: %v", err)
@@ -70,7 +72,7 @@ func TestVisualsRejectsWindowsNTFSJunctionAndDanglingJunction(t *testing.T) {
 
 	// 3. Ancestor scratch directory itself replaced by a Junction -> HTML read must also fail!
 	sess2, err := fx.svc.CreateSession(ctx, session.CreateRequest{
-		BotID: fx.botA, HarnessID: harnessPtr(session.HarnessClaude),
+		BotID: fx.botA, HarnessID: harnessPtr(sse.HarnessClaude),
 	}, "")
 	if err != nil {
 		t.Fatalf("CreateSession sess2: %v", err)

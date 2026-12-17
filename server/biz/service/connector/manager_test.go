@@ -13,7 +13,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
-	"github.com/LunaY77/ello/server/biz/service/connector"
+	"github.com/LunaY77/ello/server/biz/service/connector/core"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
@@ -22,11 +22,11 @@ import (
 type stubAdapter struct {
 	kind       string
 	connectErr error
-	probeRes   connector.AdapterProbeResult
-	sendFn     func(ctx context.Context, peerID string, payload connector.OutboundPayload) (connector.DeliveryReceipt, error)
+	probeRes   core.AdapterProbeResult
+	sendFn     func(ctx context.Context, peerID string, payload core.OutboundPayload) (core.DeliveryReceipt, error)
 
 	mu         sync.Mutex
-	state      connector.ConnectionState
+	state      core.ConnectionState
 	connectCnt int
 	discCnt    int
 }
@@ -35,15 +35,15 @@ func (a *stubAdapter) Kind() string                { return a.kind }
 func (a *stubAdapter) ChunkLimit() int             { return 20 }
 func (a *stubAdapter) DedupeWindow() time.Duration { return time.Minute }
 
-func (a *stubAdapter) Connect(_ context.Context, _ connector.RuntimeContext) error {
+func (a *stubAdapter) Connect(_ context.Context, _ core.RuntimeContext) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.connectCnt++
 	if a.connectErr != nil {
-		a.state = connector.StateError
+		a.state = core.StateError
 		return a.connectErr
 	}
-	a.state = connector.StateConnected
+	a.state = core.StateConnected
 	return nil
 }
 
@@ -51,42 +51,42 @@ func (a *stubAdapter) Disconnect(_ context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.discCnt++
-	a.state = connector.StateDisconnected
+	a.state = core.StateDisconnected
 	return nil
 }
 
-func (a *stubAdapter) Health(_ context.Context) connector.AdapterHealth {
+func (a *stubAdapter) Health(_ context.Context) core.AdapterHealth {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return connector.AdapterHealth{State: a.state, Ready: a.state == connector.StateConnected}
+	return core.AdapterHealth{State: a.state, Ready: a.state == core.StateConnected}
 }
 
-func (a *stubAdapter) Send(ctx context.Context, peerID string, payload connector.OutboundPayload) (connector.DeliveryReceipt, error) {
+func (a *stubAdapter) Send(ctx context.Context, peerID string, payload core.OutboundPayload) (core.DeliveryReceipt, error) {
 	if a.sendFn != nil {
 		return a.sendFn(ctx, peerID, payload)
 	}
 	id := "ext_" + payload.IdemKey
-	return connector.DeliveryReceipt{ExternalMessageID: &id, DeliveredAt: dal.FormatISO(time.Now().UTC())}, nil
+	return core.DeliveryReceipt{ExternalMessageID: &id, DeliveredAt: dal.FormatISO(time.Now().UTC())}, nil
 }
 
-func (a *stubAdapter) Probe(_ context.Context) connector.AdapterProbeResult {
+func (a *stubAdapter) Probe(_ context.Context) core.AdapterProbeResult {
 	if a.probeRes.Kind != "" {
 		return a.probeRes
 	}
-	return connector.AdapterProbeResult{OK: true, Kind: a.kind, Capabilities: []string{"dm"}}
+	return core.AdapterProbeResult{OK: true, Kind: a.kind, Capabilities: []string{"dm"}}
 }
 
 type stubFactory struct {
 	kind  string
-	build func(cfg connector.RuntimeConfig, secrets connector.SecretStore) *stubAdapter
+	build func(cfg core.RuntimeConfig, secrets core.SecretStore) *stubAdapter
 }
 
 func (f *stubFactory) Kind() string { return f.kind }
-func (f *stubFactory) Create(cfg connector.RuntimeConfig, secrets connector.SecretStore) (connector.Adapter, error) {
+func (f *stubFactory) Create(cfg core.RuntimeConfig, secrets core.SecretStore) (core.Adapter, error) {
 	if f.build != nil {
 		return f.build(cfg, secrets), nil
 	}
-	return &stubAdapter{kind: f.kind, state: connector.StateDisconnected}, nil
+	return &stubAdapter{kind: f.kind, state: core.StateDisconnected}, nil
 }
 
 func openTestDB(t *testing.T) *dal.DBPair {
@@ -131,14 +131,14 @@ func TestAESGCMVaultEncryptionAndTamperRejection(t *testing.T) {
 	db.SetOnCommittedChange(func(*model.ChangeEvent) { outboxCount.Add(1) })
 
 	// Persistent vault must fail closed when masterKey is empty; in-memory vault succeeds.
-	if _, err := connector.NewAESGCMVault(db, nil); !errors.Is(err, errno.ConnectorSecretError) {
+	if _, err := core.NewAESGCMVault(db, nil); !errors.Is(err, errno.ConnectorSecretError) {
 		t.Fatalf("NewAESGCMVault(db, nil) err = %v, want ConnectorSecretError", err)
 	}
-	if _, err := connector.NewAESGCMVault(nil, nil); err != nil {
+	if _, err := core.NewAESGCMVault(nil, nil); err != nil {
 		t.Fatalf("NewAESGCMVault(nil, nil) err = %v, want nil", err)
 	}
 
-	vault, err := connector.NewAESGCMVault(db, []byte("master-key-alpha"))
+	vault, err := core.NewAESGCMVault(db, []byte("master-key-alpha"))
 	if err != nil {
 		t.Fatalf("NewAESGCMVault: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestAESGCMVaultEncryptionAndTamperRejection(t *testing.T) {
 	}
 
 	// Wrong master key must fail with ConnectorSecretError.
-	wrongVault, err := connector.NewAESGCMVault(db, []byte("different-master-key"))
+	wrongVault, err := core.NewAESGCMVault(db, []byte("different-master-key"))
 	if err != nil {
 		t.Fatalf("NewAESGCMVault wrong key: %v", err)
 	}
@@ -203,16 +203,16 @@ func TestManagerCRUDLifecycleOutboxAndSecrets(t *testing.T) {
 
 	reg := eventbus.NewInMemorySecretRegistry(128, 6)
 	redactor := eventbus.NewSecretRedactor(eventbus.WithRegistry(reg))
-	adapters := connector.NewAdapterRegistry()
+	adapters := core.NewAdapterRegistry()
 	const plainSecret = "sk-secret-connector-val-42"
 	errWithSecret := "upstream failed using " + plainSecret
 	if err := adapters.Register(&stubFactory{
 		kind: "mock",
-		build: func(_ connector.RuntimeConfig, _ connector.SecretStore) *stubAdapter {
+		build: func(_ core.RuntimeConfig, _ core.SecretStore) *stubAdapter {
 			return &stubAdapter{
 				kind:  "mock",
-				state: connector.StateDisconnected,
-				probeRes: connector.AdapterProbeResult{
+				state: core.StateDisconnected,
+				probeRes: core.AdapterProbeResult{
 					OK:           false,
 					Kind:         "mock",
 					Error:        &errWithSecret,
@@ -224,23 +224,19 @@ func TestManagerCRUDLifecycleOutboxAndSecrets(t *testing.T) {
 		t.Fatalf("register adapter: %v", err)
 	}
 
-	mgr, err := connector.NewManager(db, adapters,
-		connector.WithMasterKey([]byte("unit-test-key")),
-		connector.WithRedactor(redactor),
-		connector.WithSecretRegistrar(&testRegistrar{reg: reg}),
-	)
+	mgr, err := core.NewManager(db, adapters, core.WithMasterKey([]byte("unit-test-key")), core.WithRedactor(redactor), core.WithSecretRegistrar(&testRegistrar{reg: reg}))
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
 	t.Cleanup(func() { _ = mgr.Close(ctx) })
 
 	// Unregistered adapter must return ConnectorAdapterNotRegistered.
-	if _, err := mgr.Create(ctx, connector.CreateInput{Kind: "unknown", Name: "bad", Enabled: true}); !errors.Is(err, errno.ConnectorAdapterNotRegistered) {
+	if _, err := mgr.Create(ctx, core.CreateInput{Kind: "unknown", Name: "bad", Enabled: true}); !errors.Is(err, errno.ConnectorAdapterNotRegistered) {
 		t.Fatalf("unregistered adapter err = %v, want ConnectorAdapterNotRegistered", err)
 	}
 
 	// Plaintext secret key in config must return ConnectorSecretError.
-	if _, err := mgr.Create(ctx, connector.CreateInput{
+	if _, err := mgr.Create(ctx, core.CreateInput{
 		Kind: "mock", Name: "leak", Enabled: true,
 		Config: json.RawMessage(`{"app_secret":"oops"}`),
 	}); !errors.Is(err, errno.ConnectorSecretError) {
@@ -248,8 +244,8 @@ func TestManagerCRUDLifecycleOutboxAndSecrets(t *testing.T) {
 	}
 
 	bot := seedTestBot(t, db, "dev-bot", "native", "any_connector_peer")
-	tm := connector.TransportWebsocket
-	created, err := mgr.Create(ctx, connector.CreateInput{
+	tm := core.TransportWebsocket
+	created, err := mgr.Create(ctx, core.CreateInput{
 		Kind:          "mock",
 		Name:          "Primary Mock",
 		Enabled:       true,
@@ -262,7 +258,7 @@ func TestManagerCRUDLifecycleOutboxAndSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if !created.HasSecret || created.SecretSource != connector.SecretSourceVault {
+	if !created.HasSecret || created.SecretSource != core.SecretSourceVault {
 		t.Fatalf("secret view = (%v, %s), want (true, keyring)", created.HasSecret, created.SecretSource)
 	}
 	rawView, _ := json.Marshal(created)
@@ -284,7 +280,7 @@ func TestManagerCRUDLifecycleOutboxAndSecrets(t *testing.T) {
 		t.Fatalf("Stop when disconnected err = %v, want ConnectorStateError", err)
 	}
 	started, err := mgr.Start(ctx, created.ID)
-	if err != nil || started.ConnectionState != connector.StateConnected {
+	if err != nil || started.ConnectionState != core.StateConnected {
 		t.Fatalf("Start = (%+v, %v), want connected", started, err)
 	}
 	// Duplicate Start -> 409 ConnectorStateError.
@@ -292,19 +288,19 @@ func TestManagerCRUDLifecycleOutboxAndSecrets(t *testing.T) {
 		t.Fatalf("duplicate Start err = %v, want ConnectorStateError", err)
 	}
 	reconnected, err := mgr.Reconnect(ctx, created.ID)
-	if err != nil || reconnected.ConnectionState != connector.StateConnected {
+	if err != nil || reconnected.ConnectionState != core.StateConnected {
 		t.Fatalf("Reconnect = (%+v, %v), want connected", reconnected, err)
 	}
 	stopped, err := mgr.Stop(ctx, created.ID)
-	if err != nil || stopped.ConnectionState != connector.StateDisconnected {
+	if err != nil || stopped.ConnectionState != core.StateDisconnected {
 		t.Fatalf("Stop = (%+v, %v), want disconnected", stopped, err)
 	}
 
 	// PATCH SQL NULL clearing with optimistic lock check.
-	if _, err := mgr.Update(ctx, created.ID, connector.UpdateInput{ExpectedRevision: 1}); !errors.Is(err, errno.RevisionConflict) {
+	if _, err := mgr.Update(ctx, created.ID, core.UpdateInput{ExpectedRevision: 1}); !errors.Is(err, errno.RevisionConflict) {
 		t.Fatalf("stale revision err = %v, want RevisionConflict", err)
 	}
-	patched, err := mgr.Update(ctx, created.ID, connector.UpdateInput{
+	patched, err := mgr.Update(ctx, created.ID, core.UpdateInput{
 		ExpectedRevision: stopped.Revision,
 		HasEndpoint:      true,
 		Endpoint:         nil,
@@ -323,10 +319,7 @@ func TestManagerCRUDLifecycleOutboxAndSecrets(t *testing.T) {
 	}
 
 	// Probe must still scrub app_secret even when external WithRedactor has no WithSecretRegistrar.
-	noRegMgr, err := connector.NewManager(db, adapters,
-		connector.WithMasterKey([]byte("unit-test-key")),
-		connector.WithRedactor(eventbus.NewSecretRedactor()),
-	)
+	noRegMgr, err := core.NewManager(db, adapters, core.WithMasterKey([]byte("unit-test-key")), core.WithRedactor(eventbus.NewSecretRedactor()))
 	if err != nil {
 		t.Fatalf("NewManager without registrar: %v", err)
 	}
@@ -357,17 +350,17 @@ func TestComplianceACLWhitelistAndOutbox(t *testing.T) {
 	redactor := eventbus.NewSecretRedactor(eventbus.WithRegistry(reg))
 
 	var sentTexts []string
-	adapters := connector.NewAdapterRegistry()
+	adapters := core.NewAdapterRegistry()
 	_ = adapters.Register(&stubFactory{
 		kind: "mock",
-		build: func(_ connector.RuntimeConfig, _ connector.SecretStore) *stubAdapter {
+		build: func(_ core.RuntimeConfig, _ core.SecretStore) *stubAdapter {
 			return &stubAdapter{
 				kind:  "mock",
-				state: connector.StateDisconnected,
-				sendFn: func(_ context.Context, _ string, payload connector.OutboundPayload) (connector.DeliveryReceipt, error) {
+				state: core.StateDisconnected,
+				sendFn: func(_ context.Context, _ string, payload core.OutboundPayload) (core.DeliveryReceipt, error) {
 					if strings.Contains(payload.Text, "FAIL_NOW") {
-						return connector.DeliveryReceipt{}, &connector.DeliveryError{
-							Outcome:   connector.DeliveryOutcomeRejected,
+						return core.DeliveryReceipt{}, &core.DeliveryError{
+							Outcome:   core.DeliveryOutcomeRejected,
 							Retryable: false,
 							ErrorCode: "MOCK_REFUSED",
 							Message:   "refused with top-secret-token-xyz",
@@ -375,22 +368,19 @@ func TestComplianceACLWhitelistAndOutbox(t *testing.T) {
 					}
 					sentTexts = append(sentTexts, payload.Text)
 					id := "m_" + payload.IdemKey
-					return connector.DeliveryReceipt{ExternalMessageID: &id, DeliveredAt: dal.FormatISO(time.Now().UTC())}, nil
+					return core.DeliveryReceipt{ExternalMessageID: &id, DeliveredAt: dal.FormatISO(time.Now().UTC())}, nil
 				},
 			}
 		},
 	}, false)
 
-	mgr, err := connector.NewManager(db, adapters,
-		connector.WithMasterKey([]byte("compliance-test-key")),
-		connector.WithRedactor(redactor),
-	)
+	mgr, err := core.NewManager(db, adapters, core.WithMasterKey([]byte("compliance-test-key")), core.WithRedactor(redactor))
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
 	t.Cleanup(func() { _ = mgr.Close(ctx) })
 
-	created, err := mgr.Create(ctx, connector.CreateInput{Kind: "mock", Name: "ACL Test", Enabled: true})
+	created, err := mgr.Create(ctx, core.CreateInput{Kind: "mock", Name: "ACL Test", Enabled: true})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -410,18 +400,18 @@ func TestComplianceACLWhitelistAndOutbox(t *testing.T) {
 	if _, err := mgr.GrantBotACL(ctx, created.ID, ownerCLIBot.ID); err != nil {
 		t.Fatalf("idempotent GrantBotACL: %v", err)
 	}
-	if _, err := mgr.UpsertWhitelistMember(ctx, created.ID, connector.WhitelistMemberInput{
-		PeerID: "grp_1", PeerKind: connector.PeerKindGroup,
+	if _, err := mgr.UpsertWhitelistMember(ctx, created.ID, core.WhitelistMemberInput{
+		PeerID: "grp_1", PeerKind: core.PeerKindGroup,
 	}); !errors.Is(err, errno.TosViolation) {
 		t.Fatalf("group whitelist on personal CLI err = %v, want TosViolation", err)
 	}
-	if _, err := mgr.UpsertWhitelistMember(ctx, created.ID, connector.WhitelistMemberInput{
-		PeerID: "ou_owner", PeerKind: connector.PeerKindDM, DisplayName: "Owner",
+	if _, err := mgr.UpsertWhitelistMember(ctx, created.ID, core.WhitelistMemberInput{
+		PeerID: "ou_owner", PeerKind: core.PeerKindDM, DisplayName: "Owner",
 	}); err != nil {
 		t.Fatalf("UpsertWhitelistMember owner DM: %v", err)
 	}
-	if _, err := mgr.UpsertWhitelistMember(ctx, created.ID, connector.WhitelistMemberInput{
-		PeerID: "ou_other", PeerKind: connector.PeerKindDM,
+	if _, err := mgr.UpsertWhitelistMember(ctx, created.ID, core.WhitelistMemberInput{
+		PeerID: "ou_other", PeerKind: core.PeerKindDM,
 	}); !errors.Is(err, errno.TosViolation) {
 		t.Fatalf("second DM whitelist on personal CLI err = %v, want TosViolation", err)
 	}
@@ -430,8 +420,8 @@ func TestComplianceACLWhitelistAndOutbox(t *testing.T) {
 	if _, err := mgr.Start(ctx, created.ID); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	outbox := connector.NewOutbox(db, mgr, connector.OutboxConfig{MaxAttempts: 2}, redactor)
-	row, err := outbox.Enqueue(ctx, connector.OutboxEnqueueInput{
+	outbox := core.NewOutbox(db, mgr, core.OutboxConfig{MaxAttempts: 2}, redactor)
+	row, err := outbox.Enqueue(ctx, core.OutboxEnqueueInput{
 		ConnectorID: created.ID,
 		PeerID:      "ou_owner",
 		Text:        "hello top-secret-token-xyz world",
@@ -441,7 +431,7 @@ func TestComplianceACLWhitelistAndOutbox(t *testing.T) {
 		t.Fatalf("Enqueue: %v", err)
 	}
 	res, err := outbox.DeliverItem(ctx, row.ID)
-	if err != nil || res.Status != connector.OutboxStatusSent {
+	if err != nil || res.Status != core.OutboxStatusSent {
 		t.Fatalf("DeliverItem = (%+v, %v), want sent", res, err)
 	}
 	joined := strings.Join(sentTexts, "")
@@ -449,7 +439,7 @@ func TestComplianceACLWhitelistAndOutbox(t *testing.T) {
 		t.Fatalf("outbox text not properly redacted: %q", joined)
 	}
 
-	failRow, err := outbox.Enqueue(ctx, connector.OutboxEnqueueInput{
+	failRow, err := outbox.Enqueue(ctx, core.OutboxEnqueueInput{
 		ConnectorID: created.ID,
 		PeerID:      "ou_owner",
 		Text:        "FAIL_NOW",
@@ -459,7 +449,7 @@ func TestComplianceACLWhitelistAndOutbox(t *testing.T) {
 		t.Fatalf("Enqueue fail: %v", err)
 	}
 	failRes, err := outbox.DeliverItem(ctx, failRow.ID)
-	if !errors.Is(err, errno.DeliveryFailed) || failRes.Status != connector.OutboxStatusDead {
+	if !errors.Is(err, errno.DeliveryFailed) || failRes.Status != core.OutboxStatusDead {
 		t.Fatalf("DeliverItem failure = (%+v, %v), want DeliveryFailed + dead", failRes, err)
 	}
 	if failRes.LastError == nil || strings.Contains(*failRes.LastError, "top-secret-token-xyz") {

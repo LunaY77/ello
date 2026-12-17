@@ -1,4 +1,4 @@
-package orchestrate
+package orchestrate_test
 
 import (
 	"context"
@@ -14,6 +14,8 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -26,10 +28,8 @@ func TestWorkflowCRUDNullClearRevisionAndCursor(t *testing.T) {
 	bot := seedBotAndSession(t, db, "ops-bot", "native", &projID, &wtID)
 
 	cliBot := seedBotAndSession(t, db, "claude-bot", "claude", &projID, &wtID)
-	eng, err := NewWorkflowEngine(
-		db,
-		WithWorkflowWorkspaceRoot(tmpRoot),
-		WithWorkflowAuthResolver(stubAuthResolver{modes: map[string]AuthMode{"claude": AuthModeSubscription}}),
+	eng, err := workflow.NewWorkflowEngine(
+		db, workflow.WithWorkflowWorkspaceRoot(tmpRoot), workflow.WithWorkflowAuthResolver(stubAuthResolver{modes: map[string]ports.AuthMode{"claude": ports.AuthModeSubscription}}),
 	)
 	if err != nil {
 		t.Fatalf("NewWorkflowEngine: %v", err)
@@ -37,28 +37,28 @@ func TestWorkflowCRUDNullClearRevisionAndCursor(t *testing.T) {
 	defer eng.Close()
 
 	// CLI compliance gate at workflow creation time rejects <15m interval on personal subscription CLI.
-	if _, cErr := eng.CreateWorkflow(ctx, CreateWorkflowInput{
+	if _, cErr := eng.CreateWorkflow(ctx, workflow.CreateWorkflowInput{
 		Name:         "Too Frequent CLI",
 		BotID:        cliBot.BotID,
-		TriggerKind:  WorkflowTriggerInterval,
+		TriggerKind:  workflow.WorkflowTriggerInterval,
 		ScheduleExpr: strPtr("5m"),
 		Prompt:       "Ping",
 	}); !errors.Is(cErr, errno.WorkflowCLIComplianceViolation) {
 		t.Fatalf("expected 422 WORKFLOW_CLI_COMPLIANCE_VIOLATION, got %v", cErr)
 	}
 
-	wf, err := eng.CreateWorkflow(ctx, CreateWorkflowInput{
+	wf, err := eng.CreateWorkflow(ctx, workflow.CreateWorkflowInput{
 		Name:              "Daily Audit",
 		BotID:             bot.BotID,
 		ProjectID:         &projID,
 		WorktreeID:        &wtID,
-		TriggerKind:       WorkflowTriggerInterval,
+		TriggerKind:       workflow.WorkflowTriggerInterval,
 		ScheduleExpr:      strPtr("15m"),
 		Timezone:          "UTC",
-		OverlapPolicy:     WorkflowOverlapSkip,
+		OverlapPolicy:     workflow.WorkflowOverlapSkip,
 		PrecheckCmd:       strPtr("git status"),
 		Prompt:            "Check repo health",
-		DeliveryPolicy:    WorkflowDeliveryOnNonEmpty,
+		DeliveryPolicy:    workflow.WorkflowDeliveryOnNonEmpty,
 		TargetConnectorID: &connID,
 		TargetPeerID:      strPtr("chat_42"),
 		Enabled:           boolPtr(true),
@@ -71,7 +71,7 @@ func TestWorkflowCRUDNullClearRevisionAndCursor(t *testing.T) {
 	}
 
 	// Optimistic lock mismatch -> 409 REVISION_CONFLICT.
-	if _, err := eng.UpdateWorkflow(ctx, wf.ID, UpdateWorkflowInput{
+	if _, err := eng.UpdateWorkflow(ctx, wf.ID, workflow.UpdateWorkflowInput{
 		ExpectedRevision: 99,
 		Name:             strPtr("Stale"),
 	}); !errors.Is(err, errno.RevisionConflict) {
@@ -79,8 +79,8 @@ func TestWorkflowCRUDNullClearRevisionAndCursor(t *testing.T) {
 	}
 
 	// SQL NULL clearing regression: explicitly clear nullable fields via UpdateWorkflow.
-	manual := WorkflowTriggerManual
-	updated, err := eng.UpdateWorkflow(ctx, wf.ID, UpdateWorkflowInput{
+	manual := workflow.WorkflowTriggerManual
+	updated, err := eng.UpdateWorkflow(ctx, wf.ID, workflow.UpdateWorkflowInput{
 		ExpectedRevision:     1,
 		TriggerKind:          &manual,
 		SetProjectID:         true,
@@ -115,7 +115,7 @@ func TestWorkflowCRUDNullClearRevisionAndCursor(t *testing.T) {
 	}
 
 	// Malformed cursor -> 400 WORKFLOW_INVALID_CURSOR.
-	if _, err := eng.ListWorkflowRuns(ctx, wf.ID, ListWorkflowRunsOptions{Cursor: "not-valid-base64!!!"}); !errors.Is(err, errno.WorkflowInvalidCursor) {
+	if _, err := eng.ListWorkflowRuns(ctx, wf.ID, workflow.ListWorkflowRunsOptions{Cursor: "not-valid-base64!!!"}); !errors.Is(err, errno.WorkflowInvalidCursor) {
 		t.Fatalf("expected 400 WORKFLOW_INVALID_CURSOR, got %v", err)
 	}
 	if err := eng.DeleteWorkflow(ctx, wf.ID); err != nil {
@@ -136,31 +136,27 @@ func TestWorkflowPrecheckSkipAndDelivery(t *testing.T) {
 
 	var execCount atomic.Int32
 	precheckExit := 1
-	deliv := &stubDelivery{res: WorkflowDeliveryResult{Delivered: true}}
-	eng, err := NewWorkflowEngine(
-		db,
-		WithWorkflowWorkspaceRoot(tmpRoot),
-		WithWorkflowPrecheck(stubPrecheckRunner{fn: func(_ context.Context, _, _ string, _ time.Duration) PrecheckResult {
-			return PrecheckResult{ExitCode: precheckExit, Output: "diff_lines=3", DurationMS: 5}
-		}}),
-		WithWorkflowExecutor(stubExecutor{fn: func(_ context.Context, _ WorkflowExecutionRequest) (WorkflowExecutionOutcome, error) {
+	deliv := &stubDelivery{res: ports.WorkflowDeliveryResult{Delivered: true}}
+	eng, err := workflow.NewWorkflowEngine(
+		db, workflow.WithWorkflowWorkspaceRoot(tmpRoot), workflow.WithWorkflowPrecheck(stubPrecheckRunner{fn: func(_ context.Context, _, _ string, _ time.Duration) workflow.PrecheckResult {
+			return workflow.PrecheckResult{ExitCode: precheckExit, Output: "diff_lines=3", DurationMS: 5}
+		}}), workflow.WithWorkflowExecutor(stubExecutor{fn: func(_ context.Context, _ ports.WorkflowExecutionRequest) (ports.WorkflowExecutionOutcome, error) {
 			execCount.Add(1)
-			return WorkflowExecutionOutcome{Status: "completed", Summary: "Patrol alert: 3 changes", IsAlert: true}, nil
-		}}),
-		WithWorkflowDelivery(deliv),
+			return ports.WorkflowExecutionOutcome{Status: "completed", Summary: "Patrol alert: 3 changes", IsAlert: true}, nil
+		}}), workflow.WithWorkflowDelivery(deliv),
 	)
 	if err != nil {
 		t.Fatalf("NewWorkflowEngine: %v", err)
 	}
 	defer eng.Close()
 
-	wf, err := eng.CreateWorkflow(ctx, CreateWorkflowInput{
+	wf, err := eng.CreateWorkflow(ctx, workflow.CreateWorkflowInput{
 		Name:              "Precheck Patrol",
 		BotID:             bot.BotID,
-		TriggerKind:       WorkflowTriggerManual,
+		TriggerKind:       workflow.WorkflowTriggerManual,
 		PrecheckCmd:       strPtr("git status"),
 		Prompt:            "Inspect {{precheck_output}}",
-		DeliveryPolicy:    WorkflowDeliveryOnAlert,
+		DeliveryPolicy:    workflow.WorkflowDeliveryOnAlert,
 		TargetConnectorID: &connID,
 		TargetPeerID:      strPtr("peer_1"),
 	})
@@ -169,7 +165,7 @@ func TestWorkflowPrecheckSkipAndDelivery(t *testing.T) {
 	}
 
 	// Non-zero precheck short-circuits executor without burning LLM tokens.
-	if _, err := eng.TriggerWorkflow(ctx, wf.ID, TriggerWorkflowInput{Source: WorkflowSourceManual}); err != nil {
+	if _, err := eng.TriggerWorkflow(ctx, wf.ID, workflow.TriggerWorkflowInput{Source: ports.WorkflowSourceManual}); err != nil {
 		t.Fatalf("TriggerWorkflow skip: %v", err)
 	}
 	if err := eng.WaitIdle(ctx); err != nil {
@@ -181,7 +177,7 @@ func TestWorkflowPrecheckSkipAndDelivery(t *testing.T) {
 
 	// Zero precheck executes workflow and delivers alert summary.
 	precheckExit = 0
-	if _, err := eng.TriggerWorkflow(ctx, wf.ID, TriggerWorkflowInput{Source: WorkflowSourceManual}); err != nil {
+	if _, err := eng.TriggerWorkflow(ctx, wf.ID, workflow.TriggerWorkflowInput{Source: ports.WorkflowSourceManual}); err != nil {
 		t.Fatalf("TriggerWorkflow pass: %v", err)
 	}
 	if err := eng.WaitIdle(ctx); err != nil {
@@ -204,20 +200,16 @@ func TestWorkflowSchedulerCronAndOverlapSynctest(t *testing.T) {
 		releaseRun := make(chan struct{})
 		var ranCount atomic.Int32
 
-		eng, err := NewWorkflowEngine(
-			db,
-			WithWorkflowWorkspaceRoot(tmpRoot),
-			WithWorkflowPollInterval(5*time.Second),
-			WithWorkflowSpawner(func(_ context.Context, fn func()) { go fn() }),
-			WithWorkflowExecutor(stubExecutor{fn: func(execCtx context.Context, _ WorkflowExecutionRequest) (WorkflowExecutionOutcome, error) {
+		eng, err := workflow.NewWorkflowEngine(
+			db, workflow.WithWorkflowWorkspaceRoot(tmpRoot), workflow.WithWorkflowPollInterval(5*time.Second), workflow.WithWorkflowSpawner(func(_ context.Context, fn func()) { go fn() }), workflow.WithWorkflowExecutor(stubExecutor{fn: func(execCtx context.Context, _ ports.WorkflowExecutionRequest) (ports.WorkflowExecutionOutcome, error) {
 				ranCount.Add(1)
 				runStarted <- struct{}{}
 				select {
 				case <-releaseRun:
 				case <-execCtx.Done():
-					return WorkflowExecutionOutcome{Status: "failed"}, execCtx.Err()
+					return ports.WorkflowExecutionOutcome{Status: "failed"}, execCtx.Err()
 				}
-				return WorkflowExecutionOutcome{Status: "completed", Summary: "tick ok"}, nil
+				return ports.WorkflowExecutionOutcome{Status: "completed", Summary: "tick ok"}, nil
 			}}),
 		)
 		if err != nil {
@@ -225,12 +217,12 @@ func TestWorkflowSchedulerCronAndOverlapSynctest(t *testing.T) {
 		}
 
 		// Create a 30s interval workflow with overlap_policy=skip.
-		wf, err := eng.CreateWorkflow(ctx, CreateWorkflowInput{
+		wf, err := eng.CreateWorkflow(ctx, workflow.CreateWorkflowInput{
 			Name:          "Interval Watcher",
 			BotID:         bot.BotID,
-			TriggerKind:   WorkflowTriggerInterval,
+			TriggerKind:   workflow.WorkflowTriggerInterval,
 			ScheduleExpr:  strPtr("30s"),
-			OverlapPolicy: WorkflowOverlapSkip,
+			OverlapPolicy: workflow.WorkflowOverlapSkip,
 			Prompt:        "Check queue",
 			Enabled:       boolPtr(true),
 		})
@@ -248,11 +240,11 @@ func TestWorkflowSchedulerCronAndOverlapSynctest(t *testing.T) {
 		<-runStarted
 
 		// While run #1 is still blocked in executor, manual trigger is skipped due to overlap.
-		skipResp, err := eng.TriggerWorkflow(ctx, wf.ID, TriggerWorkflowInput{Source: WorkflowSourceManual})
+		skipResp, err := eng.TriggerWorkflow(ctx, wf.ID, workflow.TriggerWorkflowInput{Source: ports.WorkflowSourceManual})
 		if err != nil {
 			t.Fatalf("TriggerWorkflow overlap: %v", err)
 		}
-		if skipResp.Accepted || skipResp.Disposition != TriggerDispositionSkippedOverlap {
+		if skipResp.Accepted || skipResp.Disposition != workflow.TriggerDispositionSkippedOverlap {
 			t.Fatalf("expected skipped_overlap while run active, got %+v", skipResp)
 		}
 
@@ -268,7 +260,7 @@ func TestWorkflowSchedulerCronAndOverlapSynctest(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetWorkflow after tick: %v", err)
 		}
-		if reloaded.LastStatus != WorkflowLastCompleted || reloaded.NextFireAt == nil {
+		if reloaded.LastStatus != workflow.WorkflowLastCompleted || reloaded.NextFireAt == nil {
 			t.Fatalf("expected completed status and advanced next_fire_at, got %+v", reloaded)
 		}
 	})
@@ -283,17 +275,13 @@ func TestOnceWaitEventVsDeadlineSynctest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
 		var wakeCount atomic.Int32
-		wokeCh := make(chan WorkflowRunSource, 4)
+		wokeCh := make(chan ports.WorkflowRunSource, 4)
 
-		eng, err := NewWorkflowEngine(
-			db,
-			WithWorkflowWorkspaceRoot(tmpRoot),
-			WithWorkflowPollInterval(5*time.Second),
-			WithWorkflowSpawner(func(_ context.Context, fn func()) { go fn() }),
-			WithWorkflowExecutor(stubExecutor{fn: func(_ context.Context, req WorkflowExecutionRequest) (WorkflowExecutionOutcome, error) {
+		eng, err := workflow.NewWorkflowEngine(
+			db, workflow.WithWorkflowWorkspaceRoot(tmpRoot), workflow.WithWorkflowPollInterval(5*time.Second), workflow.WithWorkflowSpawner(func(_ context.Context, fn func()) { go fn() }), workflow.WithWorkflowExecutor(stubExecutor{fn: func(_ context.Context, req ports.WorkflowExecutionRequest) (ports.WorkflowExecutionOutcome, error) {
 				wakeCount.Add(1)
 				wokeCh <- req.TriggerSource
-				return WorkflowExecutionOutcome{Status: "completed"}, nil
+				return ports.WorkflowExecutionOutcome{Status: "completed"}, nil
 			}}),
 		)
 		if err != nil {
@@ -301,7 +289,7 @@ func TestOnceWaitEventVsDeadlineSynctest(t *testing.T) {
 		}
 
 		// Case 1: Event arrives before 10m deadline -> fires once on event; passing deadline never double-fires.
-		w1, err := eng.OnceWaits().CreateWait(ctx, CreateOnceWaitInput{
+		w1, err := eng.OnceWaits().CreateWait(ctx, workflow.CreateOnceWaitInput{
 			OwnerBotID:  bot.BotID,
 			EventType:   "github.pr_merged",
 			EventFilter: json.RawMessage(`{"repo":"LunaY77/ello"}`),
@@ -313,7 +301,7 @@ func TestOnceWaitEventVsDeadlineSynctest(t *testing.T) {
 		}
 
 		// Case 2: No event arrives before 2m deadline -> expires once via scheduler sweep.
-		w2, err := eng.OnceWaits().CreateWait(ctx, CreateOnceWaitInput{
+		w2, err := eng.OnceWaits().CreateWait(ctx, workflow.CreateOnceWaitInput{
 			OwnerBotID: bot.BotID,
 			EventType:  "github.ci_finished",
 			Prompt:     "Escalate missing CI signal",
@@ -332,14 +320,14 @@ func TestOnceWaitEventVsDeadlineSynctest(t *testing.T) {
 			t.Fatalf("TriggerEvent: %v", err)
 		}
 		synctest.Wait()
-		if src := <-wokeCh; src != WorkflowSourceEvent {
+		if src := <-wokeCh; src != ports.WorkflowSourceEvent {
 			t.Fatalf("expected event wake for w1, got %s", src)
 		}
 
 		// Advance virtual clock 11 minutes -> w2 expires once; w1 is already fired and never double-fires.
 		<-time.After(11 * time.Minute)
 		synctest.Wait()
-		if src := <-wokeCh; src != WorkflowSourceSchedule {
+		if src := <-wokeCh; src != ports.WorkflowSourceSchedule {
 			t.Fatalf("expected deadline schedule wake for w2, got %s", src)
 		}
 
@@ -361,7 +349,7 @@ func TestOnceWaitEventVsDeadlineSynctest(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read w2: %v", err)
 		}
-		if row1.State != string(OnceWaitFired) || row2.State != string(OnceWaitExpired) {
+		if row1.State != string(workflow.OnceWaitFired) || row2.State != string(workflow.OnceWaitExpired) {
 			t.Fatalf("expected w1=fired w2=expired, got w1=%s w2=%s", row1.State, row2.State)
 		}
 	})
@@ -375,16 +363,14 @@ func TestOnceWorkflowAtomicCASConcurrency(t *testing.T) {
 	bot := seedBotAndSession(t, db, "once-cas-bot", "native", nil, nil)
 
 	var eventExecs, deadlineExecs atomic.Int32
-	eng, err := NewWorkflowEngine(
-		db,
-		WithWorkflowWorkspaceRoot(tmpRoot),
-		WithWorkflowExecutor(stubExecutor{fn: func(_ context.Context, req WorkflowExecutionRequest) (WorkflowExecutionOutcome, error) {
-			if req.TriggerSource == WorkflowSourceEvent {
+	eng, err := workflow.NewWorkflowEngine(
+		db, workflow.WithWorkflowWorkspaceRoot(tmpRoot), workflow.WithWorkflowExecutor(stubExecutor{fn: func(_ context.Context, req ports.WorkflowExecutionRequest) (ports.WorkflowExecutionOutcome, error) {
+			if req.TriggerSource == ports.WorkflowSourceEvent {
 				eventExecs.Add(1)
 			} else {
 				deadlineExecs.Add(1)
 			}
-			return WorkflowExecutionOutcome{Status: "completed"}, nil
+			return ports.WorkflowExecutionOutcome{Status: "completed"}, nil
 		}}),
 	)
 	if err != nil {
@@ -393,10 +379,10 @@ func TestOnceWorkflowAtomicCASConcurrency(t *testing.T) {
 	defer eng.Close()
 
 	// 1. 8 concurrent TriggerEvent calls on an once=true event workflow -> strictly 1 run.
-	evWF, err := eng.CreateWorkflow(ctx, CreateWorkflowInput{
+	evWF, err := eng.CreateWorkflow(ctx, workflow.CreateWorkflowInput{
 		Name:         "Once Event CAS",
 		BotID:        bot.BotID,
-		TriggerKind:  WorkflowTriggerEvent,
+		TriggerKind:  workflow.WorkflowTriggerEvent,
 		ScheduleExpr: strPtr("github.pr_merged"),
 		Prompt:       "Handle merge once",
 		Once:         true,
@@ -420,7 +406,7 @@ func TestOnceWorkflowAtomicCASConcurrency(t *testing.T) {
 	if err := eng.WaitIdle(ctx); err != nil {
 		t.Fatalf("WaitIdle event: %v", err)
 	}
-	evRuns, err := eng.ListWorkflowRuns(ctx, evWF.ID, ListWorkflowRunsOptions{Limit: 20})
+	evRuns, err := eng.ListWorkflowRuns(ctx, evWF.ID, workflow.ListWorkflowRunsOptions{Limit: 20})
 	if err != nil {
 		t.Fatalf("ListWorkflowRuns event: %v", err)
 	}
@@ -430,10 +416,10 @@ func TestOnceWorkflowAtomicCASConcurrency(t *testing.T) {
 
 	// 2. 8 concurrent TickDue calls on an once=true expired-deadline workflow -> strictly 1 run.
 	pastDeadline := dal.FormatISO(time.Now().UTC().Add(-time.Minute))
-	dlWF, err := eng.CreateWorkflow(ctx, CreateWorkflowInput{
+	dlWF, err := eng.CreateWorkflow(ctx, workflow.CreateWorkflowInput{
 		Name:         "Once Deadline CAS",
 		BotID:        bot.BotID,
-		TriggerKind:  WorkflowTriggerEvent,
+		TriggerKind:  workflow.WorkflowTriggerEvent,
 		ScheduleExpr: strPtr("github.never"),
 		Prompt:       "Handle deadline once",
 		Once:         true,
@@ -457,7 +443,7 @@ func TestOnceWorkflowAtomicCASConcurrency(t *testing.T) {
 	if err := eng.WaitIdle(ctx); err != nil {
 		t.Fatalf("WaitIdle deadline: %v", err)
 	}
-	dlRuns, err := eng.ListWorkflowRuns(ctx, dlWF.ID, ListWorkflowRunsOptions{Limit: 20})
+	dlRuns, err := eng.ListWorkflowRuns(ctx, dlWF.ID, workflow.ListWorkflowRunsOptions{Limit: 20})
 	if err != nil {
 		t.Fatalf("ListWorkflowRuns deadline: %v", err)
 	}
@@ -486,16 +472,16 @@ func TestWorkflowOutboxSingleEmitAndPromptBoundary(t *testing.T) {
 		}
 	})
 
-	eng, err := NewWorkflowEngine(db, WithWorkflowWorkspaceRoot(tmpRoot), WithWorkflowEvents(pub))
+	eng, err := workflow.NewWorkflowEngine(db, workflow.WithWorkflowWorkspaceRoot(tmpRoot), workflow.WithWorkflowEvents(pub))
 	if err != nil {
 		t.Fatalf("NewWorkflowEngine: %v", err)
 	}
 	defer eng.Close()
 
-	wf, err := eng.CreateWorkflow(ctx, CreateWorkflowInput{
+	wf, err := eng.CreateWorkflow(ctx, workflow.CreateWorkflowInput{
 		Name:        "Single Emit WF",
 		BotID:       bot.BotID,
-		TriggerKind: WorkflowTriggerManual,
+		TriggerKind: workflow.WorkflowTriggerManual,
 		Prompt:      "Run check",
 	})
 	if err != nil {
@@ -504,7 +490,7 @@ func TestWorkflowOutboxSingleEmitAndPromptBoundary(t *testing.T) {
 	if committedCount != 1 || len(pub.events) != 0 {
 		t.Fatalf("expected 1 SetOnCommittedChange and 0 manual PublishNamed, got committed=%d manual=%d", committedCount, len(pub.events))
 	}
-	if _, err := eng.UpdateWorkflow(ctx, wf.ID, UpdateWorkflowInput{ExpectedRevision: 1, Name: strPtr("Renamed")}); err != nil {
+	if _, err := eng.UpdateWorkflow(ctx, wf.ID, workflow.UpdateWorkflowInput{ExpectedRevision: 1, Name: strPtr("Renamed")}); err != nil {
 		t.Fatalf("UpdateWorkflow: %v", err)
 	}
 	if err := eng.DeleteWorkflow(ctx, wf.ID); err != nil {
@@ -516,7 +502,7 @@ func TestWorkflowOutboxSingleEmitAndPromptBoundary(t *testing.T) {
 
 	// RenderWorkflowPrompt trust header outside fence + 8192-char recursive truncation.
 	// Untrusted actor_level inside eventPayload MUST be ignored unless server-verified trust is passed.
-	longText := strings.Repeat("a", MaxUntrustedEventFieldChars+2000)
+	longText := strings.Repeat("a", workflow.MaxUntrustedEventFieldChars+2000)
 	payload := mustJSONRaw(t, struct {
 		ActorLevel string `json:"actor_level"`
 		Source     string `json:"source"`
@@ -531,11 +517,11 @@ func TestWorkflowOutboxSingleEmitAndPromptBoundary(t *testing.T) {
 		Body:       longText,
 	})
 	evName := "github.pr_comment"
-	unverifiedRendered := RenderWorkflowPrompt("Review event", nil, &evName, payload)
+	unverifiedRendered := workflow.RenderWorkflowPrompt("Review event", nil, &evName, payload)
 	if strings.Contains(unverifiedRendered, "[Ello trust:") {
 		t.Fatalf("untrusted payload forged trust header:\n%s", unverifiedRendered[:min(len(unverifiedRendered), 400)])
 	}
-	rendered := RenderWorkflowPrompt("Review event", nil, &evName, payload, &EventTrustContext{
+	rendered := workflow.RenderWorkflowPrompt("Review event", nil, &evName, payload, &workflow.EventTrustContext{
 		ActorLevel: "other",
 		Source:     "github",
 		Repo:       "LunaY77/ello",
@@ -547,9 +533,9 @@ func TestWorkflowOutboxSingleEmitAndPromptBoundary(t *testing.T) {
 		t.Fatalf("expected actor_level=other trust header before SECURITY BOUNDARY fence, got:\n%s", rendered[:min(len(rendered), 400)])
 	}
 	if !strings.Contains(rendered, "...[truncated]") || strings.Contains(rendered, longText) {
-		t.Fatalf("expected untrusted body field truncated to %d runes", MaxUntrustedEventFieldChars)
+		t.Fatalf("expected untrusted body field truncated to %d runes", workflow.MaxUntrustedEventFieldChars)
 	}
-	if utf8.RuneCountInString(rendered) >= MaxUntrustedEventFieldChars+1000 {
+	if utf8.RuneCountInString(rendered) >= workflow.MaxUntrustedEventFieldChars+1000 {
 		t.Fatalf("expected rendered prompt bounded by field truncation, got %d runes", utf8.RuneCountInString(rendered))
 	}
 }
@@ -561,50 +547,50 @@ func TestWorkflowNilExecutorFailsClosedAndCronDSTEdgeCases(t *testing.T) {
 	bot := seedBotAndSession(t, db, "wf-nil-exec", "native", nil, nil)
 
 	// 1. Engine with nil executor MUST fail closed (never fake completed status).
-	eng, err := NewWorkflowEngine(db, WithWorkflowSpawner(func(_ context.Context, fn func()) { fn() }))
+	eng, err := workflow.NewWorkflowEngine(db, workflow.WithWorkflowSpawner(func(_ context.Context, fn func()) { fn() }))
 	if err != nil {
 		t.Fatalf("NewWorkflowEngine: %v", err)
 	}
 	defer eng.Close()
 
-	wf, err := eng.CreateWorkflow(ctx, CreateWorkflowInput{
+	wf, err := eng.CreateWorkflow(ctx, workflow.CreateWorkflowInput{
 		Name:        "No Executor WF",
 		BotID:       bot.BotID,
-		TriggerKind: WorkflowTriggerManual,
+		TriggerKind: workflow.WorkflowTriggerManual,
 		Prompt:      "Should fail closed",
 	})
 	if err != nil {
 		t.Fatalf("CreateWorkflow: %v", err)
 	}
-	trig, err := eng.TriggerWorkflow(ctx, wf.ID, TriggerWorkflowInput{Source: WorkflowSourceManual})
+	trig, err := eng.TriggerWorkflow(ctx, wf.ID, workflow.TriggerWorkflowInput{Source: ports.WorkflowSourceManual})
 	if err != nil || !trig.Accepted {
 		t.Fatalf("TriggerWorkflow: trig=%+v err=%v", trig, err)
 	}
 
-	runs, err := eng.ListWorkflowRuns(ctx, wf.ID, ListWorkflowRunsOptions{Limit: 10})
+	runs, err := eng.ListWorkflowRuns(ctx, wf.ID, workflow.ListWorkflowRunsOptions{Limit: 10})
 	if err != nil || len(runs.Items) != 1 {
 		t.Fatalf("ListWorkflowRuns: %+v err=%v", runs, err)
 	}
-	if runs.Items[0].Status != WorkflowRunFailed {
+	if runs.Items[0].Status != workflow.WorkflowRunFailed {
 		t.Fatalf("expected workflow run with nil executor to end failed, got %q", runs.Items[0].Status)
 	}
 
 	// 2. Cron wrapper (robfig/cron/v3) handles Sunday=7, rejects TZ= prefix & Feb 30, and respects DST.
-	if _, err := ParseCron("CRON_TZ=UTC 0 9 * * *"); !errors.Is(err, errno.WorkflowInvalidSchedule) {
+	if _, err := workflow.ParseCron("CRON_TZ=UTC 0 9 * * *"); !errors.Is(err, errno.WorkflowInvalidSchedule) {
 		t.Fatalf("expected CRON_TZ prefix rejected, got %v", err)
 	}
-	if _, err := ParseCron("0 0 30 2 *"); !errors.Is(err, errno.WorkflowInvalidSchedule) {
+	if _, err := workflow.ParseCron("0 0 30 2 *"); !errors.Is(err, errno.WorkflowInvalidSchedule) {
 		t.Fatalf("expected impossible Feb 30 rejected, got %v", err)
 	}
 	// Sunday=7 (and 5-7 range).
-	sunNext, err := NextCronFire("0 9 * * 7", "UTC", time.Date(2026, 3, 6, 12, 0, 0, 0, time.UTC))
+	sunNext, err := workflow.NextCronFire("0 9 * * 7", "UTC", time.Date(2026, 3, 6, 12, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatalf("Sunday=7 cron failed: %v", err)
 	}
 	if sunNext.Weekday() != time.Sunday || sunNext.Hour() != 9 {
 		t.Fatalf("expected Sunday 09:00 UTC, got %s (%s)", sunNext, sunNext.Weekday())
 	}
-	rangeNext, err := NextCronFire("0 9 * * 5-7", "UTC", time.Date(2026, 3, 7, 10, 0, 0, 0, time.UTC))
+	rangeNext, err := workflow.NextCronFire("0 9 * * 5-7", "UTC", time.Date(2026, 3, 7, 10, 0, 0, 0, time.UTC))
 	if err != nil || rangeNext.Weekday() != time.Sunday {
 		t.Fatalf("expected 5-7 range to include Sunday, got %s err=%v", rangeNext, err)
 	}
@@ -615,7 +601,7 @@ func TestWorkflowNilExecutorFailsClosedAndCronDSTEdgeCases(t *testing.T) {
 		t.Fatalf("load America/New_York: %v", err)
 	}
 	springAfter := time.Date(2026, 3, 8, 1, 30, 0, 0, loc).UTC()
-	springNext, err := NextCronFire("30 2 * * *", "America/New_York", springAfter)
+	springNext, err := workflow.NextCronFire("30 2 * * *", "America/New_York", springAfter)
 	if err != nil {
 		t.Fatalf("DST spring-forward NextCronFire: %v", err)
 	}
@@ -625,11 +611,11 @@ func TestWorkflowNilExecutorFailsClosedAndCronDSTEdgeCases(t *testing.T) {
 
 	// DST fall-back in America/New_York (2026-11-01 01:30 repeats; must advance monotonically).
 	fallAfter := time.Date(2026, 11, 1, 0, 30, 0, 0, loc).UTC()
-	fall1, err := NextCronFire("30 1 * * *", "America/New_York", fallAfter)
+	fall1, err := workflow.NextCronFire("30 1 * * *", "America/New_York", fallAfter)
 	if err != nil {
 		t.Fatalf("DST fall-back fire 1: %v", err)
 	}
-	fall2, err := NextCronFire("30 1 * * *", "America/New_York", fall1)
+	fall2, err := workflow.NextCronFire("30 1 * * *", "America/New_York", fall1)
 	if err != nil {
 		t.Fatalf("DST fall-back fire 2: %v", err)
 	}
@@ -651,7 +637,7 @@ func TestCronDowSevenValidationAndIntervalOverflowGuard(t *testing.T) {
 		"0 9 * * *-7",
 		"0 9 * * 7-5",
 	} {
-		if _, err := ParseCron(badCron); !errors.Is(err, errno.WorkflowInvalidSchedule) {
+		if _, err := workflow.ParseCron(badCron); !errors.Is(err, errno.WorkflowInvalidSchedule) {
 			t.Fatalf("expected %q rejected with WorkflowInvalidSchedule, got %v", badCron, err)
 		}
 	}
@@ -659,7 +645,7 @@ func TestCronDowSevenValidationAndIntervalOverflowGuard(t *testing.T) {
 	// Single-day stepped "7/2" MUST fire strictly on Sundays (NOT Tue/Thu/Sat).
 	cur := time.Date(2026, 3, 6, 12, 0, 0, 0, time.UTC)
 	for i := range 3 {
-		next, err := NextCronFire("0 9 * * 7/2", "UTC", cur)
+		next, err := workflow.NextCronFire("0 9 * * 7/2", "UTC", cur)
 		if err != nil {
 			t.Fatalf("NextCronFire 7/2 iter %d: %v", i, err)
 		}
@@ -677,11 +663,11 @@ func TestCronDowSevenValidationAndIntervalOverflowGuard(t *testing.T) {
 		"366d",
 		"0s",
 	} {
-		if sec, err := ParseIntervalSeconds(badInterval); !errors.Is(err, errno.WorkflowInvalidSchedule) {
+		if sec, err := workflow.ParseIntervalSeconds(badInterval); !errors.Is(err, errno.WorkflowInvalidSchedule) {
 			t.Fatalf("expected interval %q rejected with WorkflowInvalidSchedule, got sec=%d err=%v", badInterval, sec, err)
 		}
 	}
-	if sec, err := ParseIntervalSeconds("365d"); err != nil || sec != MaxIntervalSeconds {
-		t.Fatalf("expected 365d == %d, got sec=%d err=%v", MaxIntervalSeconds, sec, err)
+	if sec, err := workflow.ParseIntervalSeconds("365d"); err != nil || sec != workflow.MaxIntervalSeconds {
+		t.Fatalf("expected 365d == %d, got sec=%d err=%v", workflow.MaxIntervalSeconds, sec, err)
 	}
 }

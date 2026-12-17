@@ -7,6 +7,9 @@ import (
 
 	"github.com/bytedance/sonic"
 	"gorm.io/gen/field"
+
+	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	"github.com/LunaY77/ello/server/biz/service/bot/memory"
 )
 
 // DeleteMode controls whether deleting a Bot performs soft archival or hard deletion.
@@ -89,7 +92,7 @@ type View struct {
 // DetailView extends View with lightweight memory stats (without topic bodies).
 type DetailView struct {
 	View
-	MemoryStats MemoryStats `json:"memory_stats"`
+	MemoryStats memory.Stats `json:"memory_stats"`
 }
 
 // Page holds a keyset-paginated slice of View items.
@@ -253,7 +256,7 @@ type HomeSessionResetInput struct {
 	ForceStop        bool
 	// Waiters optionally overrides the service's AskWaiterRegistry so blocked
 	// POST /internal/v1/ask --wait callers wake immediately after ForceStop commits.
-	Waiters *AskWaiterRegistry
+	Waiters *inbox.AskWaiterRegistry
 }
 
 // SessionOverridesView mirrors SessionOverrides in docs/openapi.json.

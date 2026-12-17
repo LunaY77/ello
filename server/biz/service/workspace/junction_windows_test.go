@@ -114,11 +114,11 @@ func TestWindowsNTFSJunctionMklinkSandboxBlock(t *testing.T) {
 	sandbox := t.TempDir()
 	outside := t.TempDir()
 
-	sandboxReal, err := CanonicalizePath(sandbox)
+	sandboxReal, err := wsgit.CanonicalizePath(sandbox)
 	if err != nil {
 		t.Fatalf("CanonicalizePath(sandbox): %v", err)
 	}
-	outsideReal, err := CanonicalizePath(outside)
+	outsideReal, err := wsgit.CanonicalizePath(outside)
 	if err != nil {
 		t.Fatalf("CanonicalizePath(outside): %v", err)
 	}
@@ -130,17 +130,17 @@ func TestWindowsNTFSJunctionMklinkSandboxBlock(t *testing.T) {
 	juncEscape := filepath.Join(sandboxReal, "junc_escape")
 	createMklinkJunctionForTest(t, juncEscape, outsideReal)
 
-	resolvedEscape, err := CanonicalizePath(juncEscape)
+	resolvedEscape, err := wsgit.CanonicalizePath(juncEscape)
 	if err != nil {
 		t.Fatalf("CanonicalizePath(juncEscape) unexpected err: %v", err)
 	}
 	if wsgit.NormPathKey(resolvedEscape) != wsgit.NormPathKey(outsideReal) {
 		t.Fatalf("CanonicalizePath(juncEscape) = %q, want %q", resolvedEscape, outsideReal)
 	}
-	if _, err := ResolveBrowsePath(juncEscape, []string{sandboxReal}); !errors.Is(err, errno.PathAccessDenied) {
+	if _, err := wsgit.ResolveBrowsePath(juncEscape, []string{sandboxReal}); !errors.Is(err, errno.PathAccessDenied) {
 		t.Fatalf("ResolveBrowsePath(juncEscape) err = %v, want PATH_ACCESS_DENIED", err)
 	}
-	if _, err := ResolveBrowsePath(filepath.Join(juncEscape, "nested", "future"), []string{sandboxReal}); !errors.Is(err, errno.PathAccessDenied) {
+	if _, err := wsgit.ResolveBrowsePath(filepath.Join(juncEscape, "nested", "future"), []string{sandboxReal}); !errors.Is(err, errno.PathAccessDenied) {
 		t.Fatalf("ResolveBrowsePath(juncEscape/nested/future) err = %v, want PATH_ACCESS_DENIED", err)
 	}
 
@@ -167,7 +167,7 @@ func TestWindowsNTFSJunctionMklinkSandboxBlock(t *testing.T) {
 	juncChain1 := filepath.Join(sandboxReal, "junc_chain_1")
 	createMklinkJunctionForTest(t, juncChain2, outsideReal)
 	createMklinkJunctionForTest(t, juncChain1, juncChain2)
-	if _, err := ResolveBrowsePath(juncChain1, []string{sandboxReal}); !errors.Is(err, errno.PathAccessDenied) {
+	if _, err := wsgit.ResolveBrowsePath(juncChain1, []string{sandboxReal}); !errors.Is(err, errno.PathAccessDenied) {
 		t.Fatalf("ResolveBrowsePath(juncChain1) err = %v, want PATH_ACCESS_DENIED", err)
 	}
 
@@ -175,10 +175,10 @@ func TestWindowsNTFSJunctionMklinkSandboxBlock(t *testing.T) {
 	juncDangling := filepath.Join(sandboxReal, "junc_dangling")
 	createMklinkJunctionForTest(t, juncDangling, filepath.Join(outsideReal, "not_created_yet"))
 
-	if _, err := CanonicalizePath(juncDangling); !errors.Is(err, errno.PathAccessDenied) {
+	if _, err := wsgit.CanonicalizePath(juncDangling); !errors.Is(err, errno.PathAccessDenied) {
 		t.Fatalf("CanonicalizePath(juncDangling) err = %v, want PATH_ACCESS_DENIED", err)
 	}
-	if _, err := ResolveBrowsePath(juncDangling, []string{sandboxReal}); !errors.Is(err, errno.PathAccessDenied) {
+	if _, err := wsgit.ResolveBrowsePath(juncDangling, []string{sandboxReal}); !errors.Is(err, errno.PathAccessDenied) {
 		t.Fatalf("ResolveBrowsePath(juncDangling) err = %v, want PATH_ACCESS_DENIED", err)
 	}
 	if _, err := browser.ListDirs(ctx, juncDangling, true, 100); !errors.Is(err, errno.PathAccessDenied) {
@@ -193,7 +193,7 @@ func TestWindowsNTFSJunctionMklinkSandboxBlock(t *testing.T) {
 	loopB := filepath.Join(sandboxReal, "loop_b")
 	createMklinkJunctionForTest(t, loopA, loopB)
 	createMklinkJunctionForTest(t, loopB, loopA)
-	if _, err := CanonicalizePath(loopA); !errors.Is(err, errno.PathAccessDenied) {
+	if _, err := wsgit.CanonicalizePath(loopA); !errors.Is(err, errno.PathAccessDenied) {
 		t.Fatalf("CanonicalizePath(loopA) err = %v, want PATH_ACCESS_DENIED", err)
 	}
 }
@@ -206,7 +206,7 @@ func initGitRepoForJunctionTest(t *testing.T, repoDir string) {
 	runGit := func(args ...string) {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = repoDir
-		cmd.Env = BuildSafeSubprocessEnv(map[string]string{
+		cmd.Env = wsgit.BuildSafeSubprocessEnv(map[string]string{
 			"GIT_AUTHOR_NAME":     "Test Dev",
 			"GIT_AUTHOR_EMAIL":    "dev@example.com",
 			"GIT_COMMITTER_NAME":  "Test Dev",
@@ -234,11 +234,11 @@ func TestWindowsNTFSJunctionHunkPatchPrefixSmugglingBlock(t *testing.T) {
 	sandbox := t.TempDir()
 	outside := t.TempDir()
 
-	sandboxReal, err := CanonicalizePath(sandbox)
+	sandboxReal, err := wsgit.CanonicalizePath(sandbox)
 	if err != nil {
 		t.Fatalf("CanonicalizePath(sandbox): %v", err)
 	}
-	outsideReal, err := CanonicalizePath(outside)
+	outsideReal, err := wsgit.CanonicalizePath(outside)
 	if err != nil {
 		t.Fatalf("CanonicalizePath(outside): %v", err)
 	}

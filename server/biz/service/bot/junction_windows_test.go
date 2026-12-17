@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -91,10 +92,7 @@ func TestMemoryAndAttachmentBlockWindowsNTFSJunction(t *testing.T) {
 		t.Fatalf("write outside file: %v", err)
 	}
 
-	memSvc, err := NewMemoryService(db, home, nil)
-	if err != nil {
-		t.Fatalf("NewMemoryService: %v", err)
-	}
+	memSvc := newTestMemoryService(t, db, home)
 	botSvc, err := NewService(db, home, memSvc, nil)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -120,7 +118,7 @@ func TestMemoryAndAttachmentBlockWindowsNTFSJunction(t *testing.T) {
 	attRoot := t.TempDir()
 	junctionSub := filepath.Join(attRoot, "mounted")
 	createJunctionForTest(t, junctionSub, outside)
-	attStore, err := NewAttachmentStore(attRoot)
+	attStore, err := workitem.NewAttachmentStore(attRoot)
 	if err != nil {
 		t.Fatalf("NewAttachmentStore: %v", err)
 	}

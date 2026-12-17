@@ -18,7 +18,8 @@ import (
 	"golang.org/x/mod/semver"
 
 	"github.com/LunaY77/ello/server/biz/dal"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
@@ -145,7 +146,7 @@ func MarshalCanonicalJSON(v any) ([]byte, error) {
 }
 
 // RenderRunInputs flattens structured session.RunInputItem entries into plain prompt text.
-func RenderRunInputs(inputs []session.RunInputItem) string {
+func RenderRunInputs(inputs []scheduler.RunInputItem) string {
 	chunks := make([]string, 0, len(inputs))
 	for _, item := range inputs {
 		if t := strings.TrimSpace(item.Text); t != "" {
@@ -212,7 +213,7 @@ func DefaultVersionProber(cmdFactory CommandFactory) VersionProber {
 
 // CLIProbeSpec parameterizes ProbeCLIHarness across CLI-backed adapters.
 type CLIProbeSpec struct {
-	HarnessID       session.HarnessID
+	HarnessID       sse.HarnessID
 	DisplayName     string
 	Binary          string
 	MinVersion      string
@@ -371,7 +372,7 @@ func RedactRawJSON(r *eventbus.SecretRedactor, raw json.RawMessage) json.RawMess
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || !json.Valid(trimmed) {
 		return nil
 	}
-	return session.RedactEventPayload(r, trimmed)
+	return sse.RedactEventPayload(r, trimmed)
 }
 
 // ExtractStrictJSONString decodes raw only when it is a JSON string token.

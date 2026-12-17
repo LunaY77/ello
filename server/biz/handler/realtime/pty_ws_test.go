@@ -20,7 +20,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	"github.com/LunaY77/ello/server/biz/middleware"
-	"github.com/LunaY77/ello/server/biz/service/workspacert"
+	"github.com/LunaY77/ello/server/biz/service/workspacert/terminal"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/pty"
 )
@@ -562,7 +562,7 @@ func TestPTYWSDuplexFramesReplayProcessExitAndErrors(t *testing.T) {
 func TestPTYWSRealManagedTerminalAndPongTimeout(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
-	termSvc := workspacert.NewTerminalService(workspacert.TerminalServiceConfig{})
+	termSvc := terminal.NewService(terminal.ServiceConfig{})
 	defer func() { _ = termSvc.Close() }()
 
 	var sh string
@@ -574,7 +574,7 @@ func TestPTYWSRealManagedTerminalAndPongTimeout(t *testing.T) {
 		sh = "/bin/sh"
 		args = []string{"-c", "echo REAL_PTY_WS_OK; exit 0"}
 	}
-	snap, err := termSvc.CreateTerminal(ctx, workspacert.CreateTerminalInput{
+	snap, err := termSvc.CreateTerminal(ctx, terminal.CreateInput{
 		WorktreeID:   "wt_real_ws",
 		WorktreePath: root,
 		Shell:        sh,
@@ -632,6 +632,7 @@ func TestPTYWSRealManagedTerminalAndPongTimeout(t *testing.T) {
 	if !sawReplayDone || !sawExit || !strings.Contains(captured.String(), "REAL_PTY_WS_OK") {
 		t.Fatalf("real PTY WS stream incomplete: replayDone=%v exit=%v output=%q", sawReplayDone, sawExit, captured.String())
 	}
+	_ = c.Close()
 
 	// Verify Pong timeout disconnects an unresponsive client cleanly.
 	fakeSess := newFakePTYSession("term_pong", nil)
@@ -665,9 +666,9 @@ func TestPTYWSRealManagedTerminalAndPongTimeout(t *testing.T) {
 			break
 		}
 	}
-	// Wait briefly for server unregister cleanup via pollingActiveConnections (zero time.Sleep).
+	// Wait briefly for server unregister cleanup across both gateways (zero time.Sleep).
 	waitEnd := time.Now().Add(2 * time.Second)
-	for time.Now().Before(waitEnd) && gw2.ActiveConnections() > 0 {
+	for time.Now().Before(waitEnd) && (gw2.ActiveConnections() > 0 || gw.ActiveConnections() > 0) {
 		runtime.Gosched()
 	}
 	if gw2.ActiveConnections() != 0 || gw.ActiveConnections() != 0 {
@@ -681,14 +682,14 @@ func TestPTYWSRealManagedTerminalAndPongTimeout(t *testing.T) {
 func TestPTYWSRapidExitAlwaysDeliversExitFrame(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
-	termSvc := workspacert.NewTerminalService(workspacert.TerminalServiceConfig{})
+	termSvc := terminal.NewService(terminal.ServiceConfig{})
 	defer func() { _ = termSvc.Close() }()
 
 	sh, args := "/bin/sh", []string{"-c", "echo FAST_EXIT_OK; exit 0"}
 	if runtime.GOOS == "windows" {
 		sh, args = "cmd.exe", []string{"/d", "/c", "echo FAST_EXIT_OK & exit 0"}
 	}
-	snap, err := termSvc.CreateTerminal(ctx, workspacert.CreateTerminalInput{
+	snap, err := termSvc.CreateTerminal(ctx, terminal.CreateInput{
 		WorktreeID:   "wt_fast_exit",
 		WorktreePath: root,
 		Shell:        sh,

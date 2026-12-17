@@ -15,6 +15,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
+	"github.com/LunaY77/ello/server/biz/service/harness/skills"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 	"github.com/LunaY77/ello/server/pkg/tracer"
@@ -46,12 +47,12 @@ func TestSkillServicePrecedenceProblemsAndValidation(t *testing.T) {
 	writeSkillFile(t, projectSkills, "review-pr", "---\nname: review-pr\ndescription: Project review override\ndetails: Extra hover guidance\n---\nProject body\n")
 	writeSkillFile(t, personalRoot, "broken-skill", "---\nname: wrong-name\ndescription: Mismatched name\n---\nBody\n")
 
-	svc := harnesssvc.NewSkillService(harnesssvc.SkillServiceOptions{
+	svc := skills.NewSkillService(skills.SkillServiceOptions{
 		BuiltinRoots:  []string{builtinRoot},
 		PersonalRoots: []string{personalRoot},
 	})
 
-	resp, err := svc.ListSkills(context.Background(), harnesssvc.SkillListQuery{
+	resp, err := svc.ListSkills(context.Background(), skills.SkillListQuery{
 		ProjectRoot: projectRoot,
 		Query:       "override",
 	})
@@ -62,7 +63,7 @@ func TestSkillServicePrecedenceProblemsAndValidation(t *testing.T) {
 		t.Fatalf("expected 1 merged skill, got %d (%+v)", len(resp.Items), resp.Items)
 	}
 	item := resp.Items[0]
-	if item.Source != harnesssvc.SkillSourceProject || item.SlashCommand != "/skill:review-pr" {
+	if item.Source != skills.SkillSourceProject || item.SlashCommand != "/skill:review-pr" {
 		t.Fatalf("unexpected merged skill: %+v", item)
 	}
 	if !strings.Contains(item.Description, "Extra hover guidance") || item.Summary != "Project review override" {
@@ -72,7 +73,7 @@ func TestSkillServicePrecedenceProblemsAndValidation(t *testing.T) {
 		t.Fatalf("expected 1 scan problem, got %+v", resp.Problems)
 	}
 
-	if _, err := svc.ListSkills(context.Background(), harnesssvc.SkillListQuery{ProjectRoot: "relative/path"}); !errors.Is(err, errno.InvalidRequest) {
+	if _, err := svc.ListSkills(context.Background(), skills.SkillListQuery{ProjectRoot: "relative/path"}); !errors.Is(err, errno.InvalidRequest) {
 		t.Fatalf("expected InvalidRequest for relative project_root, got %v", err)
 	}
 	forbiddenRoots := []struct {
@@ -90,15 +91,15 @@ func TestSkillServicePrecedenceProblemsAndValidation(t *testing.T) {
 	}
 	for _, tc := range forbiddenRoots {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := svc.ListSkills(context.Background(), harnesssvc.SkillListQuery{ProjectRoot: tc.root}); !errors.Is(err, errno.InvalidRequest) {
+			if _, err := svc.ListSkills(context.Background(), skills.SkillListQuery{ProjectRoot: tc.root}); !errors.Is(err, errno.InvalidRequest) {
 				t.Fatalf("expected InvalidRequest for project_root=%q, got %v", tc.root, err)
 			}
-			if _, err := svc.ListSkills(context.Background(), harnesssvc.SkillListQuery{BotRoot: tc.root}); !errors.Is(err, errno.InvalidRequest) {
+			if _, err := svc.ListSkills(context.Background(), skills.SkillListQuery{BotRoot: tc.root}); !errors.Is(err, errno.InvalidRequest) {
 				t.Fatalf("expected InvalidRequest for bot_root=%q, got %v", tc.root, err)
 			}
 		})
 	}
-	if _, err := svc.ListSkills(context.Background(), harnesssvc.SkillListQuery{HarnessID: "invalid"}); !errors.Is(err, errno.ValidationError) {
+	if _, err := svc.ListSkills(context.Background(), skills.SkillListQuery{HarnessID: "invalid"}); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected ValidationError for invalid harness_id, got %v", err)
 	}
 }
@@ -231,20 +232,20 @@ func TestSkillServiceScansClaudeAndCodexRoots(t *testing.T) {
 	writeSkill(filepath.Join(projDir, ".claude", "skills"), "project-claude-skill")
 	writeSkill(filepath.Join(projDir, ".codex", "skills"), "project-codex-skill")
 
-	svc := harnesssvc.NewSkillService(harnesssvc.SkillServiceOptions{})
-	resp, err := svc.ListSkills(context.Background(), harnesssvc.SkillListQuery{ProjectRoot: projDir})
+	svc := skills.NewSkillService(skills.SkillServiceOptions{})
+	resp, err := svc.ListSkills(context.Background(), skills.SkillListQuery{ProjectRoot: projDir})
 	if err != nil {
 		t.Fatalf("ListSkills: %v", err)
 	}
-	found := make(map[string]harnesssvc.SkillSource, len(resp.Items))
+	found := make(map[string]skills.SkillSource, len(resp.Items))
 	for _, item := range resp.Items {
 		found[item.Name] = item.Source
 	}
-	want := map[string]harnesssvc.SkillSource{
-		"personal-claude-skill": harnesssvc.SkillSourcePersonal,
-		"personal-codex-skill":  harnesssvc.SkillSourcePersonal,
-		"project-claude-skill":  harnesssvc.SkillSourceProject,
-		"project-codex-skill":   harnesssvc.SkillSourceProject,
+	want := map[string]skills.SkillSource{
+		"personal-claude-skill": skills.SkillSourcePersonal,
+		"personal-codex-skill":  skills.SkillSourcePersonal,
+		"project-claude-skill":  skills.SkillSourceProject,
+		"project-codex-skill":   skills.SkillSourceProject,
 	}
 	for name, wantSrc := range want {
 		if gotSrc, ok := found[name]; !ok || gotSrc != wantSrc {

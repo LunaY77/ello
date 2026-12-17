@@ -15,12 +15,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LunaY77/ello/server/biz/service/harness"
+	"github.com/LunaY77/ello/server/biz/service/harness/codex"
+	"github.com/LunaY77/ello/server/biz/service/harness/core"
 )
 
 func boolPtr(v bool) *bool { return &v }
 
-func codexModelHelperFactory(mode string, calls *atomic.Int32) harness.CommandFactory {
+func codexModelHelperFactory(mode string, calls *atomic.Int32) core.CommandFactory {
 	return func(ctx context.Context, _ string, args ...string) *exec.Cmd {
 		if calls != nil {
 			calls.Add(1)
@@ -170,7 +171,7 @@ model = "ignored-non-profile-model"
 	}
 	var rpcCalls atomic.Int32
 
-	adapter := harness.NewCodexAdapter(harness.CodexOptions{
+	adapter := codex.NewAdapter(codex.Options{
 		Binary:              "codex",
 		CmdFactory:          codexModelHelperFactory("paginated", &rpcCalls),
 		VersionProber:       mockInstalledProber("0.42.0"),
@@ -292,7 +293,7 @@ func TestCodexDynamicModelDiscoveryFallbacksAndTestSafety(t *testing.T) {
 
 	// 1. Unit test safety: injecting VersionProber without EnableLiveDiscovery MUST NOT spawn subprocess.
 	var unexpectedCalls atomic.Int32
-	stubOnly := harness.NewCodexAdapter(harness.CodexOptions{
+	stubOnly := codex.NewAdapter(codex.Options{
 		Binary:        "codex",
 		CmdFactory:    codexModelHelperFactory("paginated", &unexpectedCalls),
 		VersionProber: mockInstalledProber("0.42.0"),
@@ -306,8 +307,8 @@ func TestCodexDynamicModelDiscoveryFallbacksAndTestSafety(t *testing.T) {
 	if unexpectedCalls.Load() != 0 {
 		t.Fatalf("expected 0 subprocess spawns when VersionProber is stubbed without EnableLiveDiscovery, got %d", unexpectedCalls.Load())
 	}
-	if len(resFallback.Models) != len(harness.DefaultCodexModels) {
-		t.Fatalf("expected fallback to DefaultCodexModels (%d), got %d", len(harness.DefaultCodexModels), len(resFallback.Models))
+	if len(resFallback.Models) != len(codex.DefaultCodexModels) {
+		t.Fatalf("expected fallback to DefaultCodexModels (%d), got %d", len(codex.DefaultCodexModels), len(resFallback.Models))
 	}
 
 	// 2. Hanging codex app-server is terminated cleanly on short DiscoveryTimeout,
@@ -316,7 +317,7 @@ func TestCodexDynamicModelDiscoveryFallbacksAndTestSafety(t *testing.T) {
 	writeTestFile(t, filepath.Join(cfgDir, "config.toml"), `model_catalog_json = "magpie-models.json"`)
 	writeTestFile(t, filepath.Join(cfgDir, "magpie-models.json"), `{"data":[{"id":"local-fallback-model","displayName":"Local Fallback","contextWindow":256000}]}`)
 	var hangCalls atomic.Int32
-	hangAdapter := harness.NewCodexAdapter(harness.CodexOptions{
+	hangAdapter := codex.NewAdapter(codex.Options{
 		Binary:              "codex",
 		CmdFactory:          codexModelHelperFactory("hang", &hangCalls),
 		VersionProber:       mockInstalledProber("0.42.0"),
@@ -350,7 +351,7 @@ func TestCodexDynamicModelDiscoveryFallbacksAndTestSafety(t *testing.T) {
 	// 3. CODEX_HOME env resolution works when ConfigDir is empty.
 	envDir := t.TempDir()
 	writeTestFile(t, filepath.Join(envDir, "config.toml"), `model = "codex-home-model"`)
-	envAdapter := harness.NewCodexAdapter(harness.CodexOptions{
+	envAdapter := codex.NewAdapter(codex.Options{
 		VersionProber: mockInstalledProber("0.42.0"),
 		LookupEnv:     mapLookupEnv(map[string]string{"CODEX_HOME": envDir}),
 	})
@@ -370,7 +371,7 @@ func TestCodexConfigTOMLMalformedOversizedAndBOM(t *testing.T) {
 	malformedDir := t.TempDir()
 	writeTestFile(t, filepath.Join(malformedDir, "config.toml"), "model = \"unterminated\n[profiles.broken\n")
 	writeTestFile(t, filepath.Join(malformedDir, "magpie-models.json"), `{"models":[{"id":"unused-magpie-model"}]}`)
-	badAdapter := harness.NewCodexAdapter(harness.CodexOptions{
+	badAdapter := codex.NewAdapter(codex.Options{
 		VersionProber: mockInstalledProber("0.42.0"),
 		ConfigDir:     malformedDir,
 		LookupEnv:     emptyLookupEnv,
@@ -379,7 +380,7 @@ func TestCodexConfigTOMLMalformedOversizedAndBOM(t *testing.T) {
 	if err != nil {
 		t.Fatalf("malformed config.toml Probe error: %v", err)
 	}
-	if len(resBad.Models) != len(harness.DefaultCodexModels) {
+	if len(resBad.Models) != len(codex.DefaultCodexModels) {
 		t.Fatalf("expected DefaultCodexModels fallback on malformed config.toml, got %+v", resBad.Models)
 	}
 
@@ -387,7 +388,7 @@ func TestCodexConfigTOMLMalformedOversizedAndBOM(t *testing.T) {
 	oversizedDir := t.TempDir()
 	oversized := "model = \"should-not-be-read\"\n# " + strings.Repeat("A", 2*1024*1024+128) + "\n"
 	writeTestFile(t, filepath.Join(oversizedDir, "config.toml"), oversized)
-	oversizedAdapter := harness.NewCodexAdapter(harness.CodexOptions{
+	oversizedAdapter := codex.NewAdapter(codex.Options{
 		VersionProber: mockInstalledProber("0.42.0"),
 		ConfigDir:     oversizedDir,
 		LookupEnv:     emptyLookupEnv,
@@ -396,7 +397,7 @@ func TestCodexConfigTOMLMalformedOversizedAndBOM(t *testing.T) {
 	if err != nil {
 		t.Fatalf("oversized config.toml Probe error: %v", err)
 	}
-	if len(resOversized.Models) != len(harness.DefaultCodexModels) {
+	if len(resOversized.Models) != len(codex.DefaultCodexModels) {
 		t.Fatalf("expected DefaultCodexModels fallback for oversized config.toml, got %+v", resOversized.Models)
 	}
 
@@ -407,7 +408,7 @@ func TestCodexConfigTOMLMalformedOversizedAndBOM(t *testing.T) {
 		"[profiles.alpha]\r\nmodel = \"a-model\"\r\n" +
 		"[profiles.alpha.nested]\r\nmodel = \"ignored-nested-profile-model\"\r\n"
 	writeTestFile(t, filepath.Join(bomDir, "config.toml"), bomTOML)
-	bomAdapter := harness.NewCodexAdapter(harness.CodexOptions{
+	bomAdapter := codex.NewAdapter(codex.Options{
 		VersionProber: mockInstalledProber("0.42.0"),
 		ConfigDir:     bomDir,
 		LookupEnv:     emptyLookupEnv,
@@ -450,7 +451,7 @@ model_provider = "magpie"
 `)
 
 	var rpcCalls atomic.Int32
-	adapter := harness.NewCodexAdapter(harness.CodexOptions{
+	adapter := codex.NewAdapter(codex.Options{
 		Binary:              "codex",
 		CmdFactory:          codexModelHelperFactory("paginated", &rpcCalls),
 		VersionProber:       mockInstalledProber("0.172.0"),

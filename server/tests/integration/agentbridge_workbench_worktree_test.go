@@ -19,9 +19,12 @@ import (
 	bridgehandler "github.com/LunaY77/ello/server/biz/handler/agentbridge"
 	"github.com/LunaY77/ello/server/biz/pack"
 	agentbridgerouter "github.com/LunaY77/ello/server/biz/router/agentbridge"
-	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
+	"github.com/LunaY77/ello/server/biz/service/workspace/git"
 	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
+	"github.com/LunaY77/ello/server/biz/service/workspacert/terminal"
+	"github.com/LunaY77/ello/server/biz/service/workspacert/workbench"
 )
 
 func initBridgeTestGitRepo(t *testing.T, dir string) {
@@ -62,7 +65,7 @@ func TestInternalWorkbenchAndWorktree10RoutesEndToEnd(t *testing.T) {
 		t.Fatalf("mkdir repo: %v", err)
 	}
 	initBridgeTestGitRepo(t, repoDir)
-	repoReal, _ := wssvc.CanonicalizePath(repoDir)
+	repoReal, _ := git.CanonicalizePath(repoDir)
 
 	browser, err := wssvc.NewDirectoryBrowser(wssvc.DirectoryBrowserConfig{
 		AllowedBrowseRoots: []string{tmp},
@@ -73,7 +76,7 @@ func TestInternalWorkbenchAndWorktree10RoutesEndToEnd(t *testing.T) {
 	wsSvc := wssvc.NewService(wssvc.ServiceConfig{
 		DB:               db,
 		Browser:          browser,
-		GitRunner:        wssvc.NewGitRunner(nil),
+		GitRunner:        git.NewRunner(nil),
 		WorktreesBaseDir: filepath.Join(tmp, "worktrees"),
 	})
 	demoName := "demo"
@@ -105,13 +108,13 @@ func TestInternalWorkbenchAndWorktree10RoutesEndToEnd(t *testing.T) {
 		t.Fatalf("seed session: %v", err)
 	}
 
-	terms := wsrt.NewTerminalService(wsrt.TerminalServiceConfig{DB: db})
+	terms := terminal.NewService(terminal.ServiceConfig{DB: db})
 	t.Cleanup(func() { _ = terms.Close() })
-	wbSvc := wsrt.NewWorkbenchService(wsrt.WorkbenchServiceConfig{DB: db, ElloHome: tmp, Terminals: terms})
+	wbSvc := workbench.NewService(workbench.ServiceConfig{DB: db, ElloHome: tmp, Terminals: terms})
 	wtInternal := wsrt.NewInternalWorktreeService(db, wsSvc)
 
 	tokens := app.NewRunTokenStore()
-	runTok, err := tokens.Issue(botsvc.InternalCallerScope{
+	runTok, err := tokens.Issue(workitem.InternalCallerScope{
 		RunID: "run_wb1", SessionID: sid, BotID: b1, ProjectID: &pid,
 	}, app.DefaultRunTokenTTL)
 	if err != nil {

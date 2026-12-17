@@ -10,7 +10,7 @@ import (
 
 	bridgemodel "github.com/LunaY77/ello/server/biz/model/agentbridge"
 	"github.com/LunaY77/ello/server/biz/pack"
-	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -29,7 +29,7 @@ func (h *Handler) InternalListWorkItems(ctx context.Context, c *app.RequestConte
 		WriteDomainError(c, err)
 		return
 	}
-	limit, err := boundedInt("limit", req.Limit, botsvc.DefaultItemsPageLimit, 1, botsvc.MaxItemsPageLimit)
+	limit, err := boundedInt("limit", req.Limit, workitem.DefaultItemsPageLimit, 1, workitem.MaxItemsPageLimit)
 	if err != nil {
 		WriteDomainError(c, err)
 		return
@@ -38,12 +38,12 @@ func (h *Handler) InternalListWorkItems(ctx context.Context, c *app.RequestConte
 		WriteDomainError(c, errno.ValidationError.WithMessage("q must be <= 256 characters."))
 		return
 	}
-	var statusPtr *botsvc.WorkItemStatus
+	var statusPtr *workitem.Status
 	if s := nonEmptyPtr(req.GetStatus()); s != nil {
-		st := botsvc.WorkItemStatus(*s)
+		st := workitem.Status(*s)
 		statusPtr = &st
 	}
-	resp, err := h.items.InternalListItems(ctx, *scope, botsvc.ListWorkItemsOptions{
+	resp, err := h.items.InternalListItems(ctx, *scope, workitem.ListOptions{
 		Status:       statusPtr,
 		ParentItemID: nonEmptyPtr(req.GetParentItemId()),
 		RootOnly:     req.GetRootOnly(),
@@ -88,7 +88,7 @@ func (h *Handler) InternalCreateWorkItem(ctx context.Context, c *app.RequestCont
 		s := scope.SessionID
 		sessionID = &s
 	}
-	resp, err := h.items.InternalCreateItem(ctx, *scope, botsvc.CreateWorkItemInput{
+	resp, err := h.items.InternalCreateItem(ctx, *scope, workitem.CreateInput{
 		OwnerBotID:       ownerID,
 		OriginBotID:      &originID,
 		ParentItemID:     req.ParentItemId,
@@ -99,9 +99,9 @@ func (h *Handler) InternalCreateWorkItem(ctx context.Context, c *app.RequestCont
 		Title:            req.GetTitle(),
 		Description:      req.GetDescription(),
 		DoneMeans:        req.GetDoneMeans(),
-		Status:           botsvc.WorkItemStatus(req.GetStatus()),
+		Status:           workitem.Status(req.GetStatus()),
 		WaitingNote:      req.WaitingNote,
-		Priority:         botsvc.WorkItemPriority(req.GetPriority()),
+		Priority:         workitem.Priority(req.GetPriority()),
 		DependsOnItemIDs: req.GetDependsOnItemIds(),
 	})
 	if err != nil {
@@ -159,17 +159,17 @@ func (h *Handler) InternalUpdateWorkItem(ctx context.Context, c *app.RequestCont
 		}
 		ownerBotID = &resolved
 	}
-	var statusPtr *botsvc.WorkItemStatus
+	var statusPtr *workitem.Status
 	if req.Status != nil {
-		st := botsvc.WorkItemStatus(*req.Status)
+		st := workitem.Status(*req.Status)
 		statusPtr = &st
 	}
-	var prioPtr *botsvc.WorkItemPriority
+	var prioPtr *workitem.Priority
 	if req.Priority != nil {
-		pr := botsvc.WorkItemPriority(*req.Priority)
+		pr := workitem.Priority(*req.Priority)
 		prioPtr = &pr
 	}
-	resp, err := h.items.InternalUpdateItem(ctx, *scope, req.GetItemId(), botsvc.UpdateWorkItemInput{
+	resp, err := h.items.InternalUpdateItem(ctx, *scope, req.GetItemId(), workitem.UpdateInput{
 		ExpectedRevision: req.GetExpectedRevision(),
 		Title:            req.Title,
 		Description:      req.Description,
@@ -235,8 +235,8 @@ func (h *Handler) InternalAddWorkItemLink(ctx context.Context, c *app.RequestCon
 		WriteDomainError(c, err)
 		return
 	}
-	resp, err := h.items.InternalAddLink(ctx, *scope, req.GetItemId(), botsvc.CreateWorkItemLinkInput{
-		LinkKind:    botsvc.WorkItemLinkKind(req.GetLinkKind()),
+	resp, err := h.items.InternalAddLink(ctx, *scope, req.GetItemId(), workitem.CreateLinkInput{
+		LinkKind:    workitem.LinkKind(req.GetLinkKind()),
 		TargetRef:   req.GetTargetRef(),
 		InboxItemID: req.InboxItemId,
 		Label:       req.GetLabel(),

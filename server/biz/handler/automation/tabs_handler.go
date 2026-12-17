@@ -10,7 +10,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/automation/browser"
 	autoports "github.com/LunaY77/ello/server/biz/service/automation/ports"
 	"github.com/LunaY77/ello/server/biz/service/permission"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -333,7 +333,7 @@ func publicActionToDomain(req *automodel.ExecuteBrowserTabActionRequest) (browse
 		ComputerTarget:        req.ComputerTarget,
 		IsBackgroundWorkflow:  req.GetIsBackgroundWorkflow(),
 		PreferredHostID:       req.PreferredHostId,
-		Harness:               session.HarnessID(req.GetHarness()),
+		Harness:               sse.HarnessID(req.GetHarness()),
 		Actor:                 req.GetActor(),
 	}
 }
@@ -375,7 +375,7 @@ func publicBatchToDomain(req *automodel.ExecuteBrowserTabBatchRequest) (browser.
 		ComputerTarget:        req.ComputerTarget,
 		IsBackgroundWorkflow:  req.GetIsBackgroundWorkflow(),
 		PreferredHostID:       req.PreferredHostId,
-		Harness:               session.HarnessID(req.GetHarness()),
+		Harness:               sse.HarnessID(req.GetHarness()),
 		Actor:                 req.GetActor(),
 	}
 }

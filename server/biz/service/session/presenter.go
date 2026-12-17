@@ -53,12 +53,12 @@ func BuildCLIResumeCommandForOS(goos, harnessID string, harnessRef *string, harn
 		return nil
 	}
 	var cmd string
-	switch HarnessID(harnessID) {
-	case HarnessClaude:
+	switch sse.HarnessID(harnessID) {
+	case sse.HarnessClaude:
 		cmd = "claude --resume=" + quoted
-	case HarnessCodex:
+	case sse.HarnessCodex:
 		cmd = "codex resume -- " + quoted
-	case HarnessAgy:
+	case sse.HarnessAgy:
 		cmd = "agy --conversation=" + quoted
 	default:
 		return nil
@@ -256,10 +256,10 @@ func loadRunsQueuesAndSideChats(
 		Where(
 			r.SessionID.In(sessionIDs...),
 			r.Status.In(
-				string(RunStatusQueued),
-				string(RunStatusRunning),
-				string(RunStatusWaitingForUser),
-				string(RunStatusWaitingForPeer),
+				string(scheduler.RunStatusQueued),
+				string(scheduler.RunStatusRunning),
+				string(scheduler.RunStatusWaitingForUser),
+				string(scheduler.RunStatusWaitingForPeer),
 			),
 		).
 		Find()
@@ -274,7 +274,7 @@ func loadRunsQueuesAndSideChats(
 	qRows, err := rq.WithContext(ctx).
 		Where(
 			rq.SessionID.In(sessionIDs...),
-			rq.Status.In(string(QueueStatusQueued), string(QueueStatusSteering)),
+			rq.Status.In(string(scheduler.QueueStatusQueued), string(scheduler.QueueStatusSteering)),
 		).
 		Find()
 	if err != nil {
@@ -331,7 +331,7 @@ func assembleSessionResponse(row *model.Session, hctx *hydrateContext) Response 
 	if activeRun := hctx.activeRuns[row.ID]; activeRun != nil {
 		activeSummary = &ActiveRunSummary{
 			ID:        activeRun.ID,
-			Status:    RunStatus(activeRun.Status),
+			Status:    scheduler.RunStatus(activeRun.Status),
 			StartedAt: sse.CloneStringPtr(activeRun.StartedAt),
 		}
 	}
@@ -397,11 +397,11 @@ func buildOverrides(row *model.Session) Overrides {
 	}
 }
 
-func parseContextBreakdown(raw *string) *ContextBreakdown {
+func parseContextBreakdown(raw *string) *sse.ContextBreakdown {
 	if raw == nil || strings.TrimSpace(*raw) == "" {
 		return nil
 	}
-	var out ContextBreakdown
+	var out sse.ContextBreakdown
 	if err := json.Unmarshal([]byte(*raw), &out); err != nil {
 		return nil
 	}

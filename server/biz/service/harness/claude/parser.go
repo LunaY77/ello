@@ -24,7 +24,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
 	"github.com/LunaY77/ello/server/biz/service/permission"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
@@ -342,7 +342,7 @@ func (st *StreamState) TranslateFrame(
 		s2, _ := core.ExtractStrictJSONString(frame.Text)
 		if text := strings.TrimSpace(core.FirstNonEmpty(s1, s2)); text != "" {
 			st.suggestion = text
-			core.EmitEvent(req, session.EventSuggestionGenerated, core.SuggestionEventPayload{Suggestion: text})
+			core.EmitEvent(req, sse.EventSuggestionGenerated, core.SuggestionEventPayload{Suggestion: text})
 		}
 	case "result":
 		st.handleResultFrame(frame, req, redactor)
@@ -370,7 +370,7 @@ func (st *StreamState) handleStreamDelta(frame claudeStreamFrame, req core.RunRe
 		if txt, ok := core.ExtractStrictJSONString(delta.Text); ok && txt != "" {
 			st.textChunks = append(st.textChunks, txt)
 			st.streamedText = true
-			core.EmitEvent(req, session.EventTextDelta, core.DeltaEventPayload{Delta: txt})
+			core.EmitEvent(req, sse.EventTextDelta, core.DeltaEventPayload{Delta: txt})
 		}
 	case "thinking_delta":
 		t1, _ := core.ExtractStrictJSONString(delta.Thinking)
@@ -378,7 +378,7 @@ func (st *StreamState) handleStreamDelta(frame claudeStreamFrame, req core.RunRe
 		if th := core.FirstNonEmpty(t1, t2); th != "" {
 			st.thinkingChunks = append(st.thinkingChunks, th)
 			st.streamedThinking = true
-			core.EmitEvent(req, session.EventThinkingDelta, core.DeltaEventPayload{Delta: th})
+			core.EmitEvent(req, sse.EventThinkingDelta, core.DeltaEventPayload{Delta: th})
 		}
 	}
 }
@@ -436,14 +436,14 @@ func (st *StreamState) handleAssistantBlock(block claudeContentBlock, req core.R
 			t2, _ := core.ExtractStrictJSONString(block.Text)
 			if th := core.FirstNonEmpty(t1, t2); th != "" {
 				st.thinkingChunks = append(st.thinkingChunks, th)
-				core.EmitEvent(req, session.EventThinkingDelta, core.DeltaEventPayload{Delta: th})
+				core.EmitEvent(req, sse.EventThinkingDelta, core.DeltaEventPayload{Delta: th})
 			}
 		}
 	case "text":
 		if !st.streamedText {
 			if txt, ok := core.ExtractStrictJSONString(block.Text); ok && txt != "" {
 				st.textChunks = append(st.textChunks, txt)
-				core.EmitEvent(req, session.EventTextDelta, core.DeltaEventPayload{Delta: txt})
+				core.EmitEvent(req, sse.EventTextDelta, core.DeltaEventPayload{Delta: txt})
 			}
 		}
 	case "tool_use":
@@ -453,7 +453,7 @@ func (st *StreamState) handleAssistantBlock(block claudeContentBlock, req core.R
 		toolName := core.FirstNonEmpty(bName, "tool")
 		callID := core.FirstNonEmpty(bID, fmt.Sprintf("call_%d", st.toolCalls))
 		st.toolNamesByID[callID] = toolName
-		core.EmitEvent(req, session.EventToolStarted, core.ToolStartedEventPayload{
+		core.EmitEvent(req, sse.EventToolStarted, core.ToolStartedEventPayload{
 			CallID:       callID,
 			Name:         toolName,
 			DisplayTitle: toolName,
@@ -497,7 +497,7 @@ func (st *StreamState) emitToolResultBlock(block claudeContentBlock, req core.Ru
 	if isErr, ok := core.ParseStrictJSONBool(block.IsError); ok && isErr {
 		outcome = "failed"
 	}
-	core.EmitEvent(req, session.EventToolFinished, core.ToolFinishedEventPayload{
+	core.EmitEvent(req, sse.EventToolFinished, core.ToolFinishedEventPayload{
 		CallID:  callID,
 		Name:    toolName,
 		Outcome: outcome,
@@ -517,7 +517,7 @@ func (st *StreamState) handleResultFrame(frame claudeStreamFrame, req core.RunRe
 		} else {
 			st.terminalErr = errno.HarnessProcessError.WithMessage(errMsg)
 		}
-		core.EmitEvent(req, session.EventError, core.ErrorEventPayload{
+		core.EmitEvent(req, sse.EventError, core.ErrorEventPayload{
 			Code:    core.MapErrCode(st.terminalErr),
 			Message: errMsg,
 		})
@@ -525,12 +525,12 @@ func (st *StreamState) handleResultFrame(frame claudeStreamFrame, req core.RunRe
 	}
 	if finalText, ok := core.ExtractStrictJSONString(frame.Result); ok && finalText != "" && len(st.textChunks) == 0 {
 		st.textChunks = append(st.textChunks, finalText)
-		core.EmitEvent(req, session.EventTextDelta, core.DeltaEventPayload{Delta: finalText})
+		core.EmitEvent(req, sse.EventTextDelta, core.DeltaEventPayload{Delta: finalText})
 	}
 	if suggestion, ok := core.ExtractStrictJSONString(frame.PromptSuggestion); ok {
 		if trimmed := strings.TrimSpace(suggestion); trimmed != "" {
 			st.suggestion = trimmed
-			core.EmitEvent(req, session.EventSuggestionGenerated, core.SuggestionEventPayload{Suggestion: trimmed})
+			core.EmitEvent(req, sse.EventSuggestionGenerated, core.SuggestionEventPayload{Suggestion: trimmed})
 		}
 	}
 }
@@ -582,7 +582,7 @@ func (st *StreamState) recordUsage(req core.RunRequest, inp, out, cr, cw, window
 		autocompact = min(int64(48_000), window/10)
 	}
 	free := max(int64(0), window-total-autocompact)
-	core.EmitEvent(req, session.EventContextUpdated, core.ContextUpdatedEventPayload{
+	core.EmitEvent(req, sse.EventContextUpdated, core.ContextUpdatedEventPayload{
 		Tokens:     total,
 		PrevTokens: &prev,
 		Window:     window,

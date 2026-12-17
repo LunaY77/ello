@@ -15,7 +15,11 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	botinbox "github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	botmemory "github.com/LunaY77/ello/server/biz/service/bot/memory"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
+	wsworkbench "github.com/LunaY77/ello/server/biz/service/workspacert/workbench"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -36,8 +40,8 @@ type SecretRedactor interface {
 // SlotReleaser optionally releases and reacquires an LLM concurrency slot while
 // POST /internal/v1/ask blocks with wait=true.
 type SlotReleaser interface {
-	ReleaseSlot(ctx context.Context, scope botsvc.InternalCallerScope, inboxItemID string) error
-	ReacquireSlot(ctx context.Context, scope botsvc.InternalCallerScope, inboxItemID string) error
+	ReleaseSlot(ctx context.Context, scope workitem.InternalCallerScope, inboxItemID string) error
+	ReacquireSlot(ctx context.Context, scope workitem.InternalCallerScope, inboxItemID string) error
 }
 
 // WorktreeEnvelope wraps internal worktree bridge payloads in {ok: true, data: ...}.
@@ -50,11 +54,11 @@ type WorktreeEnvelope struct {
 // biz/service/bot and biz/service/workspacert via explicit constructor injection.
 type Handler struct {
 	bots      *botsvc.Service
-	memory    *botsvc.MemoryService
-	items     *botsvc.WorkItemService
-	inbox     *botsvc.InboxService
-	waiters   *botsvc.AskWaiterRegistry
-	workbench *wsrt.WorkbenchService
+	memory    *botmemory.Service
+	items     *workitem.Service
+	inbox     *botinbox.Service
+	waiters   *botinbox.AskWaiterRegistry
+	workbench *wsworkbench.Service
 	worktrees *wsrt.InternalWorktreeService
 	redactor  SecretRedactor
 	slots     SlotReleaser
@@ -78,7 +82,7 @@ func WithSlotReleaser(s SlotReleaser) HandlerOption {
 }
 
 // WithWorkbench attaches a WorkbenchService for /internal/v1/workbench/*.
-func WithWorkbench(w *wsrt.WorkbenchService) HandlerOption {
+func WithWorkbench(w *wsworkbench.Service) HandlerOption {
 	return func(h *Handler) {
 		h.workbench = w
 	}
@@ -94,10 +98,10 @@ func WithWorktree(w *wsrt.InternalWorktreeService) HandlerOption {
 // NewHandler constructs a thin Internal Agent Bridge Handler.
 func NewHandler(
 	bots *botsvc.Service,
-	memory *botsvc.MemoryService,
-	items *botsvc.WorkItemService,
-	inbox *botsvc.InboxService,
-	waiters *botsvc.AskWaiterRegistry,
+	memory *botmemory.Service,
+	items *workitem.Service,
+	inbox *botinbox.Service,
+	waiters *botinbox.AskWaiterRegistry,
 	opts ...HandlerOption,
 ) *Handler {
 	h := &Handler{
@@ -116,27 +120,27 @@ func NewHandler(
 }
 
 // SetCallerScope attaches the authenticated Run token scope to c.
-func SetCallerScope(c *app.RequestContext, scope *botsvc.InternalCallerScope) {
+func SetCallerScope(c *app.RequestContext, scope *workitem.InternalCallerScope) {
 	if c != nil && scope != nil {
 		c.Set(callerScopeReqKey, scope)
 	}
 }
 
 // WithCallerScope attaches the authenticated Run token scope to ctx.
-func WithCallerScope(ctx context.Context, scope *botsvc.InternalCallerScope) context.Context {
+func WithCallerScope(ctx context.Context, scope *workitem.InternalCallerScope) context.Context {
 	return context.WithValue(ctx, callerScopeKey, scope)
 }
 
-func callerScopeFromRequest(ctx context.Context, c *app.RequestContext) (*botsvc.InternalCallerScope, bool) {
+func callerScopeFromRequest(ctx context.Context, c *app.RequestContext) (*workitem.InternalCallerScope, bool) {
 	if c != nil {
 		if v, ok := c.Get(callerScopeReqKey); ok {
-			if s, ok2 := v.(*botsvc.InternalCallerScope); ok2 && s != nil {
+			if s, ok2 := v.(*workitem.InternalCallerScope); ok2 && s != nil {
 				return s, true
 			}
 		}
 	}
 	if ctx != nil {
-		if s, ok := ctx.Value(callerScopeKey).(*botsvc.InternalCallerScope); ok && s != nil {
+		if s, ok := ctx.Value(callerScopeKey).(*workitem.InternalCallerScope); ok && s != nil {
 			return s, true
 		}
 	}
@@ -180,7 +184,7 @@ func WriteDomainError(c *app.RequestContext, err error) {
 	WriteInternalError(c, e.HTTPStatus, e.Key, e.Message, e.Retryable, e.Details)
 }
 
-func requireCallerScope(ctx context.Context, c *app.RequestContext) (*botsvc.InternalCallerScope, bool) {
+func requireCallerScope(ctx context.Context, c *app.RequestContext) (*workitem.InternalCallerScope, bool) {
 	scope, ok := callerScopeFromRequest(ctx, c)
 	if !ok {
 		WriteInternalError(c, http.StatusUnauthorized, "INVALID_RUN_TOKEN", "Missing, invalid, expired, or revoked ELLO_RUN_TOKEN.", false, nil)
@@ -203,7 +207,7 @@ func derefScopeStr(p *string) string {
 // AssertScopeHeadersMatch verifies that any caller-supplied X-Ello-* scope
 // headers match the authenticated run token scope, rejecting forged headers
 // with HTTP 403 SWARM_SCOPE_FORBIDDEN across all /internal/v1/* routes.
-func AssertScopeHeadersMatch(c *app.RequestContext, scope *botsvc.InternalCallerScope) error {
+func AssertScopeHeadersMatch(c *app.RequestContext, scope *workitem.InternalCallerScope) error {
 	checks := [][2]string{
 		{"X-Ello-Run-Id", scope.RunID},
 		{"X-Ello-Session-Id", scope.SessionID},

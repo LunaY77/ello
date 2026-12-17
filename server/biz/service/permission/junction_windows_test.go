@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/LunaY77/ello/server/biz/service/permission/shell"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -95,13 +96,13 @@ func TestInspectPathBlocksWindowsNTFSJunctionEscapeAndDotDotBypass(t *testing.T)
 
 	// Direct read through junction -> L3 symlink escape.
 	res1 := InspectPath(`junc\secret.txt`, policy, false)
-	if res1.RiskLevel != RiskL3 || !res1.IsSymlinkEscape || res1.ReasonCode != "l3_symlink_escape" {
+	if res1.RiskLevel != shell.RiskL3 || !res1.IsSymlinkEscape || res1.ReasonCode != "l3_symlink_escape" {
 		t.Fatalf("expected L3 symlink escape through junction, got %+v", res1)
 	}
 
 	// Junction followed by '..' must NOT lexically collapse back into worktree!
 	res2 := InspectPath(`junc\..\sibling.txt`, policy, false)
-	if res2.RiskLevel != RiskL3 || !res2.IsSymlinkEscape || res2.ReasonCode != "l3_symlink_escape" {
+	if res2.RiskLevel != shell.RiskL3 || !res2.IsSymlinkEscape || res2.ReasonCode != "l3_symlink_escape" {
 		t.Fatalf("expected L3 symlink escape for junction\\..\\sibling.txt, got %+v", res2)
 	}
 }
@@ -122,7 +123,7 @@ func TestInspectPathBlocksDanglingWindowsNTFSJunctionFailClosed(t *testing.T) {
 
 	for _, isWrite := range []bool{false, true} {
 		res := InspectPath(`dangling_junc\secret.txt`, policy, isWrite)
-		if res.RiskLevel != RiskL3 || res.WithinAllowedRoots || !res.IsSymlinkEscape || res.ReasonCode != "l3_symlink_escape" {
+		if res.RiskLevel != shell.RiskL3 || res.WithinAllowedRoots || !res.IsSymlinkEscape || res.ReasonCode != "l3_symlink_escape" {
 			t.Fatalf("isWrite=%v: expected L3 l3_symlink_escape for dangling junction, got %+v", isWrite, res)
 		}
 	}

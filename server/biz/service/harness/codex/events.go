@@ -16,7 +16,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
 	"github.com/LunaY77/ello/server/biz/service/permission"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -270,9 +270,7 @@ func (h *codexHandle) decideApprovalRPC(ctx context.Context, method string, rawP
 	decision := core.DecideApprovalWithEvents(
 		ctx,
 		h.req,
-		h.redactor,
-		session.HarnessCodex,
-		reqID,
+		h.redactor, sse.HarnessCodex, reqID,
 		toolName,
 		permission.ToolInputFromJSON(normParams),
 		normParams,
@@ -290,14 +288,14 @@ func (h *codexHandle) handleNotification(method string, params json.RawMessage) 
 			h.mu.Lock()
 			h.textChunks = append(h.textChunks, delta)
 			h.mu.Unlock()
-			core.EmitEvent(h.req, session.EventTextDelta, core.DeltaEventPayload{Delta: delta})
+			core.EmitEvent(h.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: delta})
 		}
 	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
 		if delta := extractCodexDelta(params); delta != "" {
 			h.mu.Lock()
 			h.thinkingChunks = append(h.thinkingChunks, delta)
 			h.mu.Unlock()
-			core.EmitEvent(h.req, session.EventThinkingDelta, core.DeltaEventPayload{Delta: delta})
+			core.EmitEvent(h.req, sse.EventThinkingDelta, core.DeltaEventPayload{Delta: delta})
 		}
 	case "item/started":
 		h.handleItemStarted(params)
@@ -339,7 +337,7 @@ func (h *codexHandle) handleItemStarted(params json.RawMessage) {
 	}
 	id, _ := core.ExtractStrictJSONString(item.ID)
 	callID := core.FirstNonEmpty(id, itemType)
-	core.EmitEvent(h.req, session.EventToolStarted, core.ToolStartedEventPayload{
+	core.EmitEvent(h.req, sse.EventToolStarted, core.ToolStartedEventPayload{
 		CallID:       callID,
 		Name:         itemType,
 		DisplayTitle: itemType,
@@ -366,7 +364,7 @@ func (h *codexHandle) handleItemCompleted(params json.RawMessage) {
 			}
 			h.mu.Unlock()
 			if empty {
-				core.EmitEvent(h.req, session.EventTextDelta, core.DeltaEventPayload{Delta: text})
+				core.EmitEvent(h.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: text})
 			}
 		}
 		return
@@ -380,7 +378,7 @@ func (h *codexHandle) handleItemCompleted(params json.RawMessage) {
 	if status, _ := core.ExtractStrictJSONString(item.Status); status == "failed" || status == "declined" {
 		outcome = "failed"
 	}
-	core.EmitEvent(h.req, session.EventToolFinished, core.ToolFinishedEventPayload{
+	core.EmitEvent(h.req, sse.EventToolFinished, core.ToolFinishedEventPayload{
 		CallID:  callID,
 		Name:    itemType,
 		Outcome: outcome,
@@ -425,7 +423,7 @@ func (h *codexHandle) handleTokenUsage(params json.RawMessage) {
 	h.contextTokens = inp + out
 	h.contextWindow = win
 	h.mu.Unlock()
-	core.EmitEvent(h.req, session.EventContextUpdated, core.ContextUpdatedEventPayload{
+	core.EmitEvent(h.req, sse.EventContextUpdated, core.ContextUpdatedEventPayload{
 		Tokens:     inp + out,
 		PrevTokens: &prev,
 		Window:     win,
@@ -468,7 +466,7 @@ func (h *codexHandle) handleTurnError(raw json.RawMessage) {
 	h.mu.Lock()
 	h.terminalErr = errno.HarnessProcessError.WithMessage(msg)
 	h.mu.Unlock()
-	core.EmitEvent(h.req, session.EventError, core.ErrorEventPayload{
+	core.EmitEvent(h.req, sse.EventError, core.ErrorEventPayload{
 		Code:    errno.HarnessProcessError.Key,
 		Message: msg,
 	})

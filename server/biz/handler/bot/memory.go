@@ -11,7 +11,7 @@ import (
 
 	botmodel "github.com/LunaY77/ello/server/biz/model/public/bot"
 	"github.com/LunaY77/ello/server/biz/pack"
-	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	"github.com/LunaY77/ello/server/biz/service/bot/memory"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -24,25 +24,25 @@ func buildMemoryTopicPutInput(
 	fields pack.FieldSet,
 	desc, memType, body string,
 	expectedRev, maintenance *string,
-) (botsvc.PutTopicInput, error) {
+) (memory.PutTopicInput, error) {
 	if !fields.Has("description") || !fields.Has("type") || !fields.Has("body") {
-		return botsvc.PutTopicInput{}, errno.ValidationError.WithMessage("description, type, and body are required.")
+		return memory.PutTopicInput{}, errno.ValidationError.WithMessage("description, type, and body are required.")
 	}
 	descRunes := utf8.RuneCountInString(desc)
 	if strings.TrimSpace(desc) == "" || descRunes > maxMemoryTopicDescriptionRunes {
-		return botsvc.PutTopicInput{}, errno.ValidationError.WithMessage("description length must be between 1 and 120 characters.")
+		return memory.PutTopicInput{}, errno.ValidationError.WithMessage("description length must be between 1 and 120 characters.")
 	}
 	bodyRunes := utf8.RuneCountInString(body)
 	if strings.TrimSpace(body) == "" || bodyRunes > maxMemoryTopicBodyRunes {
-		return botsvc.PutTopicInput{}, errno.ValidationError.WithMessage("body length must be between 1 and 8000 characters.")
+		return memory.PutTopicInput{}, errno.ValidationError.WithMessage("body length must be between 1 and 8000 characters.")
 	}
-	maint := botsvc.MemoryMaintenanceAuto
+	maint := memory.MaintenanceAuto
 	if maintenance != nil && *maintenance != "" {
-		maint = botsvc.MemoryMaintenance(*maintenance)
+		maint = memory.Maintenance(*maintenance)
 	}
-	return botsvc.PutTopicInput{
+	return memory.PutTopicInput{
 		Description:      desc,
-		Type:             botsvc.MemoryType(memType),
+		Type:             memory.Type(memType),
 		Body:             body,
 		ExpectedRevision: expectedRev,
 		Maintenance:      maint,
@@ -120,9 +120,9 @@ func (h *Handler) TriggerBotMemoryTidy(ctx context.Context, c *app.RequestContex
 	runID := prepared.ID
 	bgCtx := context.WithoutCancel(ctx)
 	gopool.CtxGo(bgCtx, func() {
-		_, _ = memSvc.ExecutePreparedTidy(bgCtx, runID, botsvc.TidyPlan{})
+		_, _ = memSvc.ExecutePreparedTidy(bgCtx, runID, memory.TidyPlan{})
 	})
-	pack.JSON(c, http.StatusAccepted, botsvc.MemoryTidyTriggerView{
+	pack.JSON(c, http.StatusAccepted, memory.TidyTriggerView{
 		TidyRunID: prepared.ID,
 		BotID:     prepared.BotID,
 		Status:    prepared.Status,
@@ -171,9 +171,9 @@ func (h *Handler) UndoBotTidyRun(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	scope := botsvc.UndoScopeIndexOnly
+	scope := memory.UndoScopeIndexOnly
 	if req.Scope != nil && *req.Scope != "" {
-		scope = botsvc.UndoScope(*req.Scope)
+		scope = memory.UndoScope(*req.Scope)
 	}
 	resp, err := h.memory.UndoTidyRun(ctx, req.GetBotId(), req.GetRunId(), scope)
 	if err != nil {

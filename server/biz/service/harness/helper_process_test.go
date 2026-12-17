@@ -12,12 +12,12 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/LunaY77/ello/server/biz/service/harness"
+	"github.com/LunaY77/ello/server/biz/service/harness/core"
 )
 
 const helperEnvKey = "ELLO_HARNESS_TEST_HELPER_MODE"
 
-func helperCmdFactory(mode string, extraEnv ...string) harness.CommandFactory {
+func helperCmdFactory(mode string, extraEnv ...string) core.CommandFactory {
 	return func(ctx context.Context, _ string, args ...string) *exec.Cmd {
 		cmdArgs := append([]string{"-test.run=^TestHelperProcess$", "--"}, args...)
 		cmd := exec.CommandContext(ctx, os.Args[0], cmdArgs...)
@@ -81,7 +81,7 @@ func TestHelperProcess(t *testing.T) {
 }
 
 func emitJSONLine(v any) {
-	b, _ := harness.MarshalCanonicalJSON(v)
+	b, _ := core.MarshalCanonicalJSON(v)
 	_, _ = fmt.Fprintln(os.Stdout, string(b))
 }
 

@@ -28,7 +28,9 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/agent"
 	"github.com/LunaY77/ello/server/pkg/agent/builtin"
 	"github.com/LunaY77/ello/server/pkg/agent/compaction"
@@ -47,7 +49,7 @@ type nativeRunHandle struct {
 	done   chan struct{}
 
 	mu      sync.Mutex
-	outcome session.RunOutcome
+	outcome scheduler.RunOutcome
 	err     error
 }
 
@@ -162,10 +164,10 @@ func (a *Adapter) executeRun(
 	)
 	defer span.End()
 
-	core.EmitEvent(req, session.EventRunState, nativeRunStatePayload{State: "streaming"})
+	core.EmitEvent(req, sse.EventRunState, nativeRunStatePayload{State: "streaming"})
 	res, err := eng.Run(spanCtx, runState, userInput)
 
-	var outcome session.RunOutcome
+	var outcome scheduler.RunOutcome
 	extraSecrets := a.dynamicSecretsSnapshot()
 	switch {
 	case err == nil:
@@ -175,7 +177,7 @@ func (a *Adapter) executeRun(
 	default:
 		code := classifyAgentErrorCode(err)
 		safeMsg := redactor.RedactText(err.Error(), extraSecrets...)
-		core.EmitEvent(req, session.EventError, core.ErrorEventPayload{Code: code, Message: safeMsg})
+		core.EmitEvent(req, sse.EventError, core.ErrorEventPayload{Code: code, Message: safeMsg})
 		outcome = buildFailedOutcome(runState, forwarder, code, safeMsg)
 	}
 
@@ -189,7 +191,7 @@ func (a *Adapter) executeRun(
 	)
 	outcome.AssistantPersisted = persisted
 	if persistErr != nil {
-		core.EmitEvent(req, session.EventError, core.ErrorEventPayload{
+		core.EmitEvent(req, sse.EventError, core.ErrorEventPayload{
 			Code:    "JOURNAL_PERSISTENCE_FAILED",
 			Message: "Failed to persist one or more native run journal items.",
 		})
@@ -291,7 +293,7 @@ func (h *nativeRunHandle) RunID() string { return h.runID }
 func (h *nativeRunHandle) PID() int { return 0 }
 
 // Steer pushes a mid-run user steering message into the live ReAct SteerQueue.
-func (h *nativeRunHandle) Steer(_ context.Context, item session.RunInputItem) (bool, error) {
+func (h *nativeRunHandle) Steer(_ context.Context, item scheduler.RunInputItem) (bool, error) {
 	select {
 	case <-h.done:
 		return false, nil
@@ -318,7 +320,7 @@ func (h *nativeRunHandle) ForceKill(ctx context.Context) error {
 }
 
 // Wait blocks until the in-process run finishes or ctx is cancelled.
-func (h *nativeRunHandle) Wait(ctx context.Context) (session.RunOutcome, error) {
+func (h *nativeRunHandle) Wait(ctx context.Context) (scheduler.RunOutcome, error) {
 	select {
 	case <-h.done:
 		h.mu.Lock()
@@ -326,7 +328,7 @@ func (h *nativeRunHandle) Wait(ctx context.Context) (session.RunOutcome, error) 
 		return h.outcome, h.err
 	case <-ctx.Done():
 		_ = h.Cancel(ctx)
-		return session.RunOutcome{Status: session.RunStatusCancelled}, ctx.Err()
+		return scheduler.RunOutcome{Status: scheduler.RunStatusCancelled}, ctx.Err()
 	}
 }
 
@@ -335,9 +337,9 @@ func buildCompletedOutcome(
 	fwd *nativeEventForwarder,
 	redactor *eventbus.SecretRedactor,
 	extraSecrets []string,
-) session.RunOutcome {
+) scheduler.RunOutcome {
 	text := ""
-	var usage *session.RunUsage
+	var usage *scheduler.RunUsage
 	hasChanges := false
 	if res != nil {
 		text = redactor.RedactText(res.Text, extraSecrets...)
@@ -345,8 +347,8 @@ func buildCompletedOutcome(
 		hasChanges = detectChangedFiles(res.Messages)
 	}
 	ctxTokens, ctxWindow, breakdown, ctxEmitted := fwd.latestContextSnapshot()
-	return session.RunOutcome{
-		Status:           session.RunStatusCompleted,
+	return scheduler.RunOutcome{
+		Status:           scheduler.RunStatusCompleted,
 		AssistantText:    text,
 		ContextEmitted:   ctxEmitted,
 		Usage:            usage,
@@ -357,10 +359,10 @@ func buildCompletedOutcome(
 	}
 }
 
-func buildCancelledOutcome(state *loop.RunState, fwd *nativeEventForwarder) session.RunOutcome {
+func buildCancelledOutcome(state *loop.RunState, fwd *nativeEventForwarder) scheduler.RunOutcome {
 	ctxTokens, ctxWindow, breakdown, ctxEmitted := fwd.latestContextSnapshot()
-	return session.RunOutcome{
-		Status:           session.RunStatusCancelled,
+	return scheduler.RunOutcome{
+		Status:           scheduler.RunStatusCancelled,
 		ContextEmitted:   ctxEmitted,
 		Usage:            toSessionRunUsage(state.Usage),
 		ContextTokens:    ctxTokens,
@@ -369,12 +371,12 @@ func buildCancelledOutcome(state *loop.RunState, fwd *nativeEventForwarder) sess
 	}
 }
 
-func buildFailedOutcome(state *loop.RunState, fwd *nativeEventForwarder, code, msg string) session.RunOutcome {
+func buildFailedOutcome(state *loop.RunState, fwd *nativeEventForwarder, code, msg string) scheduler.RunOutcome {
 	ctxTokens, ctxWindow, breakdown, ctxEmitted := fwd.latestContextSnapshot()
 	c := code
 	m := msg
-	return session.RunOutcome{
-		Status:           session.RunStatusFailed,
+	return scheduler.RunOutcome{
+		Status:           scheduler.RunStatusFailed,
 		ContextEmitted:   ctxEmitted,
 		Usage:            toSessionRunUsage(state.Usage),
 		ContextTokens:    ctxTokens,
@@ -398,8 +400,8 @@ func (a *Adapter) loadSessionContextTokens(ctx context.Context, sessionID string
 	return row.ContextTokens
 }
 
-func toSessionRunUsage(u agent.UsageTotals) *session.RunUsage {
-	return &session.RunUsage{
+func toSessionRunUsage(u agent.UsageTotals) *scheduler.RunUsage {
+	return &scheduler.RunUsage{
 		InputTokens:      int64(u.InputTokens),
 		OutputTokens:     int64(u.OutputTokens),
 		CacheReadTokens:  int64(u.CachedTokens),
@@ -549,7 +551,7 @@ func (a *Adapter) persistAssistantTurn(
 	}
 	var firstErr error
 	if reasoning := strings.TrimSpace(redactor.RedactText(msg.Reasoning)); reasoning != "" {
-		if _, err := a.journalCoord.AppendReasoning(ctx, session.AppendReasoningParams{
+		if _, err := a.journalCoord.AppendReasoning(ctx, sessjournal.AppendReasoningParams{
 			SessionID:   sessionID,
 			SummaryText: reasoning,
 			RunID:       runID,
@@ -567,10 +569,10 @@ func (a *Adapter) persistAssistantTurn(
 
 	finalPersisted := false
 	if text := redactor.RedactText(msg.Text()); strings.TrimSpace(text) != "" {
-		_, err := a.journalCoord.AppendItem(ctx, session.AppendItemParams{
+		_, err := a.journalCoord.AppendItem(ctx, sessjournal.AppendItemParams{
 			SessionID:      sessionID,
 			Role:           "assistant",
-			Content:        []session.OutputContentPart{{Type: "output_text", Text: text}},
+			Content:        []sessjournal.OutputContentPart{{Type: "output_text", Text: text}},
 			RunID:          runID,
 			ResponseID:     msg.ResponseID,
 			Model:          modelName,
@@ -592,7 +594,7 @@ func (a *Adapter) persistAssistantTurn(
 	}
 
 	for _, tc := range msg.ToolCalls {
-		if _, err := a.journalCoord.AppendFunctionCall(ctx, session.AppendFunctionCallParams{
+		if _, err := a.journalCoord.AppendFunctionCall(ctx, sessjournal.AppendFunctionCallParams{
 			SessionID:  sessionID,
 			CallID:     tc.ID,
 			Name:       tc.Name,
@@ -627,11 +629,11 @@ func (a *Adapter) persistToolOutputTurn(
 	var safeMeta json.RawMessage
 	if len(msg.Metadata) > 0 {
 		if raw, err := json.Marshal(msg.Metadata); err == nil {
-			safeMeta = session.RedactEventPayload(redactor, json.RawMessage(raw))
+			safeMeta = sse.RedactEventPayload(redactor, json.RawMessage(raw))
 		}
 	}
 	changedFiles := msg.Outcome == agent.OutcomeSuccess && (msg.ToolName == "write" || msg.ToolName == "edit")
-	if _, err := a.journalCoord.AppendFunctionCallOutput(ctx, session.AppendFunctionCallOutputParams{
+	if _, err := a.journalCoord.AppendFunctionCallOutput(ctx, sessjournal.AppendFunctionCallOutputParams{
 		SessionID:      sessionID,
 		CallID:         msg.ToolCallID,
 		Output:         safeOutput,
@@ -675,16 +677,16 @@ func redactJSONOrText(redactor *eventbus.SecretRedactor, raw string) string {
 		return raw
 	}
 	if (trimmed[0] == '{' || trimmed[0] == '[') && json.Valid([]byte(trimmed)) {
-		return string(session.RedactEventPayload(redactor, json.RawMessage(trimmed)))
+		return string(sse.RedactEventPayload(redactor, json.RawMessage(trimmed)))
 	}
 	return redactor.RedactText(raw)
 }
 
-func toJournalItemUsage(u *agent.Usage) *session.ItemUsage {
+func toJournalItemUsage(u *agent.Usage) *sessjournal.ItemUsage {
 	if u == nil {
 		return nil
 	}
-	return &session.ItemUsage{
+	return &sessjournal.ItemUsage{
 		InputTokens:     int64(u.InputTokens),
 		OutputTokens:    int64(u.OutputTokens),
 		CachedTokens:    int64(u.CachedTokens),
@@ -882,7 +884,7 @@ type nativeEventForwarder struct {
 	mu             sync.Mutex
 	prevTokens     int64
 	latestTokens   int64
-	latestBreak    *session.ContextBreakdown
+	latestBreak    *sse.ContextBreakdown
 	contextEmitted bool
 }
 
@@ -904,10 +906,10 @@ func (f *nativeEventForwarder) Emit(ev loop.Event) {
 	switch ev.Kind {
 	case loop.EventModelDelta:
 		if ev.TextDelta != "" {
-			core.EmitEvent(f.req, session.EventTextDelta, core.DeltaEventPayload{Delta: ev.TextDelta})
+			core.EmitEvent(f.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: ev.TextDelta})
 		}
 		if ev.ThinkingDelta != "" {
-			core.EmitEvent(f.req, session.EventThinkingDelta, core.DeltaEventPayload{Delta: ev.ThinkingDelta})
+			core.EmitEvent(f.req, sse.EventThinkingDelta, core.DeltaEventPayload{Delta: ev.ThinkingDelta})
 		}
 	case loop.EventToolCalled:
 		f.emitToolCalled(ev)
@@ -916,7 +918,7 @@ func (f *nativeEventForwarder) Emit(ev loop.Event) {
 	case loop.EventModelCompleted:
 		f.emitContextUpdate()
 	case loop.EventModelRetrying:
-		core.EmitEvent(f.req, session.EventRunState, nativeRunStatePayload{
+		core.EmitEvent(f.req, sse.EventRunState, nativeRunStatePayload{
 			State:     "retrying",
 			Attempt:   ev.RetryAttempt,
 			DelaySec:  ev.RetryDelay.Seconds(),
@@ -925,14 +927,14 @@ func (f *nativeEventForwarder) Emit(ev loop.Event) {
 	case loop.EventContextPruned:
 		f.emitCompactionContextUpdate("context_pruned", "", ev.TokensBefore, ev.TokensAfter, ev.PrunedCount)
 	case loop.EventCompactionStarted:
-		core.EmitEvent(f.req, session.EventRunState, nativeRunStatePayload{
+		core.EmitEvent(f.req, sse.EventRunState, nativeRunStatePayload{
 			State:   "compacting",
 			Trigger: string(ev.CompactionKind),
 		})
 	case loop.EventContextCompacted:
 		f.emitCompactionContextUpdate("context_compacted", string(ev.CompactionKind), ev.TokensBefore, ev.TokensAfter, 0)
 	case loop.EventCompactionFailed:
-		core.EmitEvent(f.req, session.EventRunState, nativeRunStatePayload{
+		core.EmitEvent(f.req, sse.EventRunState, nativeRunStatePayload{
 			State:     "compaction_failed",
 			Trigger:   string(ev.CompactionKind),
 			ErrorCode: classifyAgentErrorCode(ev.Err),
@@ -955,9 +957,9 @@ func (f *nativeEventForwarder) emitToolCalled(ev loop.Event) {
 	}
 	var rawArgs json.RawMessage
 	if trimmed := strings.TrimSpace(ev.ToolCall.Arguments); trimmed != "" && json.Valid([]byte(trimmed)) {
-		rawArgs = session.RedactEventPayload(f.redactor, json.RawMessage(trimmed))
+		rawArgs = sse.RedactEventPayload(f.redactor, json.RawMessage(trimmed))
 	}
-	core.EmitEvent(f.req, session.EventToolStarted, nativeToolStartedPayload{
+	core.EmitEvent(f.req, sse.EventToolStarted, nativeToolStartedPayload{
 		CallID:          ev.ToolCall.ID,
 		Name:            ev.ToolCall.Name,
 		DisplayTitle:    title,
@@ -992,7 +994,7 @@ func (f *nativeEventForwarder) emitToolFinished(ev loop.Event) {
 		outputText = redactJSONOrText(f.redactor, ev.ToolResult.Text())
 	}
 	encodedOutput, _ := json.Marshal(outputText)
-	core.EmitEvent(f.req, session.EventToolFinished, nativeToolFinishedPayload{
+	core.EmitEvent(f.req, sse.EventToolFinished, nativeToolFinishedPayload{
 		CallID:  callID,
 		Name:    name,
 		Outcome: outcome,
@@ -1006,7 +1008,7 @@ func (f *nativeEventForwarder) emitCompactionContextUpdate(kind, trigger string,
 	before := int64(max(0, tokensBefore))
 	buffer := int64(compaction.DefaultCompactBufferTokens)
 	freeSpace := max(int64(0), f.contextWindow-after-buffer)
-	breakdown := &session.ContextBreakdown{
+	breakdown := &sse.ContextBreakdown{
 		Precision:         "estimated",
 		Messages:          after,
 		AutocompactBuffer: buffer,
@@ -1019,7 +1021,7 @@ func (f *nativeEventForwarder) emitCompactionContextUpdate(kind, trigger string,
 	f.contextEmitted = true
 	f.mu.Unlock()
 
-	core.EmitEvent(f.req, session.EventContextUpdated, session.ContextUpdatedEventPayload{
+	core.EmitEvent(f.req, sse.EventContextUpdated, sse.ContextUpdatedEventPayload{
 		Tokens:        after,
 		PrevTokens:    &before,
 		Window:        f.contextWindow,
@@ -1046,7 +1048,7 @@ func (f *nativeEventForwarder) emitContextUpdate() {
 	}
 	buffer := int64(compaction.DefaultCompactBufferTokens)
 	freeSpace := max(int64(0), f.contextWindow-total-buffer)
-	breakdown := &session.ContextBreakdown{
+	breakdown := &sse.ContextBreakdown{
 		Precision:         "exact",
 		SystemPrompt:      sysTokens,
 		Messages:          msgTokens,
@@ -1067,7 +1069,7 @@ func (f *nativeEventForwarder) emitContextUpdate() {
 		p := prev
 		prevPtr = &p
 	}
-	core.EmitEvent(f.req, session.EventContextUpdated, session.ContextUpdatedEventPayload{
+	core.EmitEvent(f.req, sse.EventContextUpdated, sse.ContextUpdatedEventPayload{
 		Tokens:        total,
 		PrevTokens:    prevPtr,
 		Window:        f.contextWindow,
@@ -1092,7 +1094,7 @@ func latestTurnUsageTokens(state *loop.RunState) int64 {
 	return 0
 }
 
-func (f *nativeEventForwarder) latestContextSnapshot() (tokens, window int64, breakdown *session.ContextBreakdown, emitted bool) {
+func (f *nativeEventForwarder) latestContextSnapshot() (tokens, window int64, breakdown *sse.ContextBreakdown, emitted bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.latestBreak == nil {
@@ -1115,7 +1117,7 @@ type nativeSubagentRunner struct {
 func (r *nativeSubagentRunner) RunSubagent(ctx context.Context, subReq builtin.SubagentRequest) (builtin.SubagentResponse, error) {
 	subID := "sub_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 	preview := truncatePreview(r.redactor.RedactText(subReq.Prompt), 240)
-	core.EmitEvent(r.req, session.EventSubagentStarted, subagentStartedPayload{
+	core.EmitEvent(r.req, sse.EventSubagentStarted, subagentStartedPayload{
 		SubagentID:    subID,
 		Role:          subReq.Role,
 		PromptPreview: preview,
@@ -1134,7 +1136,7 @@ func (r *nativeSubagentRunner) RunSubagent(ctx context.Context, subReq builtin.S
 		switch ev.Kind {
 		case loop.EventToolCalled:
 			if ev.ToolCall != nil {
-				core.EmitEvent(r.req, session.EventSubagentProgress, subagentProgressPayload{
+				core.EmitEvent(r.req, sse.EventSubagentProgress, subagentProgressPayload{
 					SubagentID: subID,
 					Role:       subReq.Role,
 					Turns:      ev.Turn,
@@ -1143,7 +1145,7 @@ func (r *nativeSubagentRunner) RunSubagent(ctx context.Context, subReq builtin.S
 				})
 			}
 		case loop.EventModelCompleted:
-			core.EmitEvent(r.req, session.EventSubagentProgress, subagentProgressPayload{
+			core.EmitEvent(r.req, sse.EventSubagentProgress, subagentProgressPayload{
 				SubagentID: subID,
 				Role:       subReq.Role,
 				Turns:      ev.Turn,
@@ -1192,7 +1194,7 @@ func (r *nativeSubagentRunner) finalizeSubagent(
 		usage = res.Usage
 	}
 
-	core.EmitEvent(r.req, session.EventSubagentCompleted, subagentCompletedPayload{
+	core.EmitEvent(r.req, sse.EventSubagentCompleted, subagentCompletedPayload{
 		SubagentID: subID,
 		Role:       role,
 		Status:     status,

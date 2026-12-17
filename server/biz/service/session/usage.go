@@ -12,6 +12,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -25,7 +26,7 @@ const (
 // UsageOptions configures a UsageService instance.
 type UsageOptions struct {
 	DB               *dal.DBPair
-	Gate             *ConcurrencyGate
+	Gate             *scheduler.ConcurrencyGate
 	AgyQuotaProvider func() *QuotaSnapshotForUsage
 	Clock            func() time.Time
 }
@@ -34,7 +35,7 @@ type UsageOptions struct {
 // 44x7 heatmap, streak, and concurrency/quota limit snapshots for GET /v1/usage.
 type UsageService struct {
 	db               *dal.DBPair
-	gate             *ConcurrencyGate
+	gate             *scheduler.ConcurrencyGate
 	agyQuotaProvider func() *QuotaSnapshotForUsage
 	clock            func() time.Time
 }
@@ -67,7 +68,7 @@ func (u *UsageService) GetUsage(ctx context.Context, q UsageQuery) (*UsageReport
 	if err != nil {
 		return nil, err
 	}
-	if q.Harness != "" && !IsValidHarnessID(string(q.Harness)) {
+	if q.Harness != "" && !sse.IsValidHarnessID(string(q.Harness)) {
 		return nil, errno.InvalidParameter.WithMessage(fmt.Sprintf("Unsupported harness filter %q.", q.Harness))
 	}
 
@@ -92,7 +93,7 @@ func (u *UsageService) GetUsage(ctx context.Context, q UsageQuery) (*UsageReport
 		b := q.BotID
 		botFilter = &b
 	}
-	var harnessFilter *HarnessID
+	var harnessFilter *sse.HarnessID
 	if q.Harness != "" {
 		h := q.Harness
 		harnessFilter = &h
@@ -126,7 +127,7 @@ func (u *UsageService) GetUsage(ctx context.Context, q UsageQuery) (*UsageReport
 func (u *UsageService) loadRunsAndBots(
 	ctx context.Context,
 	sinceISO, untilISO, botID string,
-	harness HarnessID,
+	harness sse.HarnessID,
 ) ([]*model.Run, map[string]*model.Bot, error) {
 	r := u.db.ReaderQuery.Run
 	rq := r.WithContext(ctx).Where(r.CreatedAt.Gte(sinceISO), r.CreatedAt.Lte(untilISO))
@@ -152,8 +153,8 @@ func (u *UsageService) loadRunsAndBots(
 }
 
 func (u *UsageService) buildUsageLimits() []UsageLimitItem {
-	policy := DefaultConcurrencyPolicy()
-	var snap *ConcurrencySnapshot
+	policy := scheduler.DefaultConcurrencyPolicy()
+	var snap *scheduler.ConcurrencySnapshot
 	if u.gate != nil {
 		policy = u.gate.Policy()
 		s := u.gate.Snapshot()
@@ -171,7 +172,7 @@ func (u *UsageService) buildUsageLimits() []UsageLimitItem {
 		UsedPercent: roundTo2(min(100.0, float64(globalUsed)/float64(policy.MaxGlobalRuns)*100.0)),
 		Unit:        "concurrent_runs",
 	}}
-	for _, hid := range CanonicalHarnessOrder {
+	for _, hid := range sse.CanonicalHarnessOrder {
 		limit := policy.LimitForHarness(hid)
 		used := 0
 		if snap != nil {
@@ -191,7 +192,7 @@ func (u *UsageService) buildUsageLimits() []UsageLimitItem {
 	if u.agyQuotaProvider != nil {
 		if qSnap := u.agyQuotaProvider(); qSnap != nil {
 			for _, b := range qSnap.Buckets {
-				agy := HarnessAgy
+				agy := sse.HarnessAgy
 				items = append(items, UsageLimitItem{
 					ID:          "agy:" + b.ID,
 					Harness:     &agy,
@@ -356,7 +357,7 @@ func newDayAcc() *dayAcc {
 type usageAccumulators struct {
 	total     *bucketAcc
 	byBot     map[string]*bucketAcc
-	byHarness map[HarnessID]*bucketAcc
+	byHarness map[sse.HarnessID]*bucketAcc
 	daily     map[string]*dayAcc
 	heatmap   map[string]*bucketAcc
 }
@@ -365,14 +366,14 @@ func accumulateUsageRuns(runs []*model.Run, todayUTC time.Time, windowStartISO, 
 	acc := &usageAccumulators{
 		total:     newBucketAcc(),
 		byBot:     make(map[string]*bucketAcc),
-		byHarness: make(map[HarnessID]*bucketAcc),
+		byHarness: make(map[sse.HarnessID]*bucketAcc),
 		daily:     make(map[string]*dayAcc),
 		heatmap:   make(map[string]*bucketAcc),
 	}
 	for _, run := range runs {
 		tok := parseRunUsageTokens(run.UsageJSON)
 		dayKey := extractUTCDay(run.CreatedAt, todayUTC)
-		hid := NormalizeHarnessID(run.HarnessID)
+		hid := sse.NormalizeHarnessID(run.HarnessID)
 		if run.CreatedAt >= heatmapStartISO {
 			getOrCreateBucket(acc.heatmap, dayKey).add(run, tok)
 		}
@@ -453,10 +454,10 @@ func buildUsageByBot(byBotAcc map[string]*bucketAcc, botsByID map[string]*model.
 	return items
 }
 
-func buildUsageByHarness(byHarnessAcc map[HarnessID]*bucketAcc, total *bucketAcc) []UsageByHarnessItem {
+func buildUsageByHarness(byHarnessAcc map[sse.HarnessID]*bucketAcc, total *bucketAcc) []UsageByHarnessItem {
 	items := make([]UsageByHarnessItem, 0, len(byHarnessAcc))
 	totalTokens := total.totalTokens()
-	for _, hid := range CanonicalHarnessOrder {
+	for _, hid := range sse.CanonicalHarnessOrder {
 		acc, ok := byHarnessAcc[hid]
 		if !ok {
 			continue

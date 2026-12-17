@@ -13,8 +13,9 @@ import (
 	"time"
 
 	"github.com/LunaY77/ello/server/biz/app"
-	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
+	"github.com/LunaY77/ello/server/biz/service/harness/native"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/agent"
 	"github.com/LunaY77/ello/server/pkg/agent/provider"
 )
@@ -60,7 +61,7 @@ func TestWiredAppNativeSkillsObservabilityAndCORS(t *testing.T) {
 			{Usage: &agent.Usage{InputTokens: 12, OutputTokens: 6}, StopReason: agent.StopReasonEndTurn, Done: true},
 		},
 	})
-	application.Harnesses.Register(harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+	application.Harnesses.Register(native.NewAdapter(native.Options{
 		Resolver: provider.StaticResolver{
 			Model: provider.ResolvedModel{
 				Profile:  provider.ModelProfile{Name: "kimi-k3.1-pro", Vendor: provider.VendorOpenAI, APIModel: "kimi-k3.1-pro"},
@@ -229,7 +230,7 @@ func TestWiredAppCustomDataDirBlocksL3ElloDBWithoutEnv(t *testing.T) {
 			},
 		},
 	)
-	application.Harnesses.Register(harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+	application.Harnesses.Register(native.NewAdapter(native.Options{
 		Resolver: provider.StaticResolver{
 			Model: provider.ResolvedModel{
 				Profile:  provider.ModelProfile{Name: "kimi-k3.1-pro", Vendor: provider.VendorOpenAI, APIModel: "kimi-k3.1-pro"},
@@ -373,7 +374,7 @@ func TestWiredAppNativeRecordsV4ToolReplayAndContextSSE(t *testing.T) {
 			},
 		},
 	)
-	application.Harnesses.Register(harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+	application.Harnesses.Register(native.NewAdapter(native.Options{
 		Resolver: provider.StaticResolver{
 			Model: provider.ResolvedModel{
 				Profile:  provider.ModelProfile{Name: "kimi-k3.1-pro", Vendor: provider.VendorOpenAI, APIModel: "kimi-k3.1-pro", ContextWindow: 1000000},
@@ -467,14 +468,14 @@ func TestWiredAppNativeRecordsV4ToolReplayAndContextSSE(t *testing.T) {
 		if !ok || item.Event == nil {
 			t.Fatal("session SSE closed before terminal run.state")
 		}
-		if item.Event.Event == sessionsvc.EventContextUpdated {
-			var ctxPayload sessionsvc.ContextUpdatedEventPayload
+		if item.Event.Event == sse.EventContextUpdated {
+			var ctxPayload sse.ContextUpdatedEventPayload
 			if uErr := json.Unmarshal(item.Event.Payload, &ctxPayload); uErr == nil &&
 				ctxPayload.Tokens >= 685 && ctxPayload.Window == 1000000 {
 				sawContextSSE = true
 			}
 		}
-		if item.Event.Event == sessionsvc.EventRunState && strings.Contains(string(item.Event.Payload), `"completed"`) {
+		if item.Event.Event == sse.EventRunState && strings.Contains(string(item.Event.Payload), `"completed"`) {
 			break
 		}
 	}

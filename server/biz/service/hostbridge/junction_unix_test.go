@@ -1,6 +1,6 @@
 //go:build !windows
 
-package hostbridge
+package hostbridge_test
 
 import (
 	"bytes"
@@ -8,6 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/node"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
 )
 
 func TestUnixSymlink_BlocksActiveAndDanglingAcrossNodeConfigFSAndArtifacts(t *testing.T) {
@@ -28,7 +32,7 @@ func TestUnixSymlink_BlocksActiveAndDanglingAcrossNodeConfigFSAndArtifacts(t *te
 		t.Fatalf("symlink active: %v", err)
 	}
 	t.Setenv("ELLO_HOME", activeLink)
-	if _, err := ResolveDefaultNodeConfigPath(); err == nil {
+	if _, err := node.ResolveDefaultNodeConfigPath(); err == nil {
 		t.Fatal("expected ResolveDefaultNodeConfigPath to reject symlink ELLO_HOME")
 	}
 
@@ -37,14 +41,14 @@ func TestUnixSymlink_BlocksActiveAndDanglingAcrossNodeConfigFSAndArtifacts(t *te
 		t.Fatalf("symlink dangling: %v", err)
 	}
 	t.Setenv("ELLO_HOME", danglingLink)
-	if _, err := ResolveDefaultNodeConfigPath(); err == nil {
+	if _, err := node.ResolveDefaultNodeConfigPath(); err == nil {
 		t.Fatal("expected ResolveDefaultNodeConfigPath to reject dangling symlink ELLO_HOME")
 	}
 
-	if _, err := ValidateFSPath(filepath.Join(activeLink, "secret.txt"), ""); err == nil {
+	if _, err := protocol.ValidateFSPath(filepath.Join(activeLink, "secret.txt"), ""); err == nil {
 		t.Fatal("expected ValidateFSPath without workspaceRoot to reject symlink")
 	}
-	if _, err := ValidateFSPath(filepath.Join(danglingLink, "file.txt"), ""); err == nil {
+	if _, err := protocol.ValidateFSPath(filepath.Join(danglingLink, "file.txt"), ""); err == nil {
 		t.Fatal("expected ValidateFSPath without workspaceRoot to reject dangling symlink")
 	}
 
@@ -55,7 +59,7 @@ func TestUnixSymlink_BlocksActiveAndDanglingAcrossNodeConfigFSAndArtifacts(t *te
 	if err := os.Symlink(outside, filepath.Join(artRoot, "node-link")); err != nil {
 		t.Fatalf("symlink artifact host dir: %v", err)
 	}
-	store, err := NewArtifactStore(artRoot, 1024*1024)
+	store, err := hub.NewArtifactStore(artRoot, 1024*1024)
 	if err != nil {
 		t.Fatalf("NewArtifactStore: %v", err)
 	}

@@ -15,7 +15,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
-	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	conncore "github.com/LunaY77/ello/server/biz/service/connector/core"
 	conngh "github.com/LunaY77/ello/server/biz/service/connector/github"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -84,7 +84,7 @@ func resolveCallerScope(ctx context.Context, c *app.RequestContext) (*conncore.C
 			if s, ok2 := v.(*conncore.CallerScope); ok2 && s != nil {
 				return s, true
 			}
-			if b, ok2 := v.(*botsvc.InternalCallerScope); ok2 && b != nil {
+			if b, ok2 := v.(*workitem.InternalCallerScope); ok2 && b != nil {
 				return &conncore.CallerScope{
 					RunID:      b.RunID,
 					SessionID:  b.SessionID,

@@ -13,7 +13,9 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/LunaY77/ello/server/biz/service/workspacert"
+	"github.com/LunaY77/ello/server/biz/service/workspacert/files"
+	"github.com/LunaY77/ello/server/biz/service/workspacert/terminal"
+	"github.com/LunaY77/ello/server/biz/service/workspacert/workbench"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/safefs"
 )
@@ -62,10 +64,10 @@ func TestWindowsNTFSJunctionGuardsAcrossServices(t *testing.T) {
 		t.Fatalf("remove dangling target: %v", err)
 	}
 
-	fileSvc := workspacert.NewFileService(nil, workspacert.FileServiceConfig{})
+	fileSvc := files.NewFileService(nil, files.FileServiceConfig{})
 
 	// Tree must exclude escaping, chained, and dangling junctions.
-	tree, err := fileSvc.GetTreeAt(ctx, root, workspacert.GetTreeInput{Depth: 2, IncludeIgnored: true})
+	tree, err := fileSvc.GetTreeAt(ctx, root, files.GetTreeInput{Depth: 2, IncludeIgnored: true})
 	if err != nil {
 		t.Fatalf("GetTreeAt: %v", err)
 	}
@@ -77,22 +79,22 @@ func TestWindowsNTFSJunctionGuardsAcrossServices(t *testing.T) {
 
 	// FileService read/write/create must fail-closed on all three junctions.
 	for _, rel := range []string{"junc_escape/secret.txt", "junc_chain/secret.txt", "junc_dangling/new.txt"} {
-		if _, err := fileSvc.ReadFileAt(ctx, root, workspacert.ReadFileInput{Path: rel}); err == nil {
+		if _, err := fileSvc.ReadFileAt(ctx, root, files.ReadFileInput{Path: rel}); err == nil {
 			t.Errorf("ReadFileAt(%q) unexpectedly bypassed NTFS junction guard", rel)
 		}
-		if _, err := fileSvc.WriteFileAt(ctx, root, workspacert.WriteFileInput{Path: rel, Content: "pwn"}); err == nil {
+		if _, err := fileSvc.WriteFileAt(ctx, root, files.WriteFileInput{Path: rel, Content: "pwn"}); err == nil {
 			t.Errorf("WriteFileAt(%q) unexpectedly bypassed NTFS junction guard", rel)
 		}
-		if _, err := fileSvc.CreateFileAt(ctx, root, workspacert.CreateFileInput{Path: rel, Content: "pwn"}); err == nil {
+		if _, err := fileSvc.CreateFileAt(ctx, root, files.CreateFileInput{Path: rel, Content: "pwn"}); err == nil {
 			t.Errorf("CreateFileAt(%q) unexpectedly bypassed NTFS junction guard", rel)
 		}
 	}
 
 	// SearchService (both rg and Go fallback) must never return secret from outside.
 	for _, disableRG := range []bool{false, true} {
-		searchSvc := workspacert.NewSearchService(nil, workspacert.SearchServiceConfig{DisableRG: disableRG})
-		res, err := searchSvc.SearchAt(ctx, root, workspacert.SearchInput{
-			Mode:  workspacert.SearchModeContents,
+		searchSvc := files.NewSearchService(nil, files.SearchServiceConfig{DisableRG: disableRG})
+		res, err := searchSvc.SearchAt(ctx, root, files.SearchInput{
+			Mode:  files.SearchModeContents,
 			Query: "TOP_SECRET_NEEDLE",
 		})
 		if err != nil {
@@ -105,7 +107,7 @@ func TestWindowsNTFSJunctionGuardsAcrossServices(t *testing.T) {
 
 	// ValidateTerminalCwd must reject escaping, chained, and dangling junctions.
 	for _, cwd := range []string{"junc_escape", "junc_chain", "junc_dangling"} {
-		if _, err := workspacert.ValidateTerminalCwd(root, cwd); err == nil {
+		if _, err := terminal.ValidateTerminalCwd(root, cwd); err == nil {
 			t.Errorf("ValidateTerminalCwd(%q) unexpectedly allowed NTFS junction escape", cwd)
 		}
 	}
@@ -113,32 +115,32 @@ func TestWindowsNTFSJunctionGuardsAcrossServices(t *testing.T) {
 	// Workbench FileOpen / BrowserOpen must reject escaping junctions.
 	db := openTestDB(t)
 	_, wtID, botID, sessID := seedWorktreeAndSession(t, db, root)
-	wbSvc := workspacert.NewWorkbenchService(workspacert.WorkbenchServiceConfig{
+	wbSvc := workbench.NewService(workbench.ServiceConfig{
 		DB:       db,
 		ElloHome: t.TempDir(),
 	})
-	caller := workspacert.WorkbenchCallerScope{RunID: "run_1", SessionID: sessID, BotID: botID, WorktreeID: wtID}
-	if _, err := wbSvc.FileOpen(ctx, caller, workspacert.SpaceFileOpenRequest{Path: "junc_escape/secret.txt"}); err == nil {
+	caller := workbench.CallerScope{RunID: "run_1", SessionID: sessID, BotID: botID, WorktreeID: wtID}
+	if _, err := wbSvc.FileOpen(ctx, caller, workbench.SpaceFileOpenRequest{Path: "junc_escape/secret.txt"}); err == nil {
 		t.Fatal("Workbench FileOpen unexpectedly allowed escaping junction")
 	}
-	if _, err := wbSvc.BrowserOpen(ctx, caller, workspacert.SpaceBrowserOpenRequest{URL: "junc_escape/evil.html"}); err == nil {
+	if _, err := wbSvc.BrowserOpen(ctx, caller, workbench.SpaceBrowserOpenRequest{URL: "junc_escape/evil.html"}); err == nil {
 		t.Fatal("Workbench BrowserOpen unexpectedly allowed escaping junction")
 	}
 
 	// RenamePathAt must reject dangling/escaping junction sources and overwrite=true onto a junction destination.
-	if _, err := fileSvc.RenamePathAt(ctx, root, workspacert.RenamePathInput{
+	if _, err := fileSvc.RenamePathAt(ctx, root, files.RenamePathInput{
 		SrcPath: "junc_dangling",
 		DstPath: "renamed_dangling",
 	}); !errors.Is(err, errno.HardBlockedL3) {
 		t.Fatalf("RenamePathAt(junc_dangling -> renamed_dangling) expected HardBlockedL3, got %v", err)
 	}
-	if _, err := fileSvc.RenamePathAt(ctx, root, workspacert.RenamePathInput{
+	if _, err := fileSvc.RenamePathAt(ctx, root, files.RenamePathInput{
 		SrcPath: "junc_escape",
 		DstPath: "renamed_escape",
 	}); !errors.Is(err, errno.HardBlockedL3) {
 		t.Fatalf("RenamePathAt(junc_escape -> renamed_escape) expected HardBlockedL3, got %v", err)
 	}
-	if _, err := fileSvc.RenamePathAt(ctx, root, workspacert.RenamePathInput{
+	if _, err := fileSvc.RenamePathAt(ctx, root, files.RenamePathInput{
 		SrcPath:   "safe.txt",
 		DstPath:   "junc_escape",
 		Overwrite: true,
@@ -150,7 +152,7 @@ func TestWindowsNTFSJunctionGuardsAcrossServices(t *testing.T) {
 	}
 
 	// DeletePathAt on a junction must unlink ONLY the junction, preserving outside/secret.txt!
-	if err := fileSvc.DeletePathAt(ctx, root, workspacert.DeletePathInput{Path: "junc_escape"}); err != nil {
+	if err := fileSvc.DeletePathAt(ctx, root, files.DeletePathInput{Path: "junc_escape"}); err != nil {
 		t.Fatalf("DeletePathAt(junc_escape): %v", err)
 	}
 	if _, err := os.Lstat(juncEscape); !os.IsNotExist(err) {
@@ -219,11 +221,11 @@ func TestWindowsWorkbenchShortPath83AndJunctionGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	wbSvc := workspacert.NewWorkbenchService(workspacert.WorkbenchServiceConfig{
+	wbSvc := workbench.NewService(workbench.ServiceConfig{
 		DB:       db,
 		ElloHome: elloHome,
 	})
-	caller := workspacert.WorkbenchCallerScope{
+	caller := workbench.CallerScope{
 		RunID:      "run_short_83",
 		SessionID:  sessID,
 		BotID:      botID,
@@ -234,7 +236,7 @@ func TestWindowsWorkbenchShortPath83AndJunctionGuard(t *testing.T) {
 	shortScratch := toWindowsShortPath(t, scratchDir)
 
 	// FileOpen via 8.3 short worktree path must succeed and normalize display path.
-	fRes, err := wbSvc.FileOpen(ctx, caller, workspacert.SpaceFileOpenRequest{
+	fRes, err := wbSvc.FileOpen(ctx, caller, workbench.SpaceFileOpenRequest{
 		Path: filepath.Join(shortWT, "note.txt"),
 	})
 	if err != nil || fRes.TabKind != "file" || fRes.FilePath == nil || *fRes.FilePath != "note.txt" {
@@ -242,7 +244,7 @@ func TestWindowsWorkbenchShortPath83AndJunctionGuard(t *testing.T) {
 	}
 
 	// BrowserOpen via 8.3 short worktree HTML path must succeed.
-	bRes, err := wbSvc.BrowserOpen(ctx, caller, workspacert.SpaceBrowserOpenRequest{
+	bRes, err := wbSvc.BrowserOpen(ctx, caller, workbench.SpaceBrowserOpenRequest{
 		URL: filepath.Join(shortWT, "preview.html"),
 	})
 	if err != nil || !strings.HasPrefix(bRes.URL, "file://") {
@@ -250,21 +252,21 @@ func TestWindowsWorkbenchShortPath83AndJunctionGuard(t *testing.T) {
 	}
 
 	// BrowserOpen via 8.3 short chat-scratch path must hit ValidationError (422), NOT 403.
-	if _, err := wbSvc.BrowserOpen(ctx, caller, workspacert.SpaceBrowserOpenRequest{
+	if _, err := wbSvc.BrowserOpen(ctx, caller, workbench.SpaceBrowserOpenRequest{
 		URL: filepath.Join(shortScratch, "card.html"),
 	}); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("BrowserOpen(shortScratch/card.html) expected ValidationError, got %v", err)
 	}
 
 	// Missing file inside 8.3 short worktree path must return ResourceNotFound (404), NOT 403.
-	if _, err := wbSvc.FileOpen(ctx, caller, workspacert.SpaceFileOpenRequest{
+	if _, err := wbSvc.FileOpen(ctx, caller, workbench.SpaceFileOpenRequest{
 		Path: filepath.Join(shortWT, "does_not_exist.txt"),
 	}); !errors.Is(err, errno.ResourceNotFound) {
 		t.Fatalf("FileOpen(shortWT/does_not_exist.txt) expected ResourceNotFound, got %v", err)
 	}
 
 	// Escaping NTFS junction accessed through 8.3 short path must still be blocked with 403.
-	if _, err := wbSvc.FileOpen(ctx, caller, workspacert.SpaceFileOpenRequest{
+	if _, err := wbSvc.FileOpen(ctx, caller, workbench.SpaceFileOpenRequest{
 		Path: filepath.Join(shortWT, "junc_escape", "secret.txt"),
 	}); !errors.Is(err, errno.WorkbenchPathForbidden) {
 		t.Fatalf("FileOpen(shortWT/junc_escape/secret.txt) expected WorkbenchPathForbidden, got %v", err)

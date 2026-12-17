@@ -12,7 +12,10 @@ import (
 	harnessmodel "github.com/LunaY77/ello/server/biz/model/public/harness"
 	"github.com/LunaY77/ello/server/biz/pack"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
-	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/harness/agy"
+	"github.com/LunaY77/ello/server/biz/service/harness/core"
+	hskills "github.com/LunaY77/ello/server/biz/service/harness/skills"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -20,7 +23,7 @@ import (
 type HandlerOption func(*Handler)
 
 // WithSkillService injects SkillService for GET /v1/skills.
-func WithSkillService(svc *harnesssvc.SkillService) HandlerOption {
+func WithSkillService(svc *hskills.SkillService) HandlerOption {
 	return func(h *Handler) {
 		h.skills = svc
 	}
@@ -37,7 +40,7 @@ func WithObservabilityService(svc *harnesssvc.ObservabilityService) HandlerOptio
 // explicit constructor injection.
 type Handler struct {
 	registry      *harnesssvc.Registry
-	skills        *harnesssvc.SkillService
+	skills        *hskills.SkillService
 	observability *harnesssvc.ObservabilityService
 }
 
@@ -64,11 +67,11 @@ func (h *Handler) ListHarnesses(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	var (
-		resp harnesssvc.ListResponse
+		resp core.ListResponse
 		err  error
 	)
 	if req.GetRefresh() {
-		resp, err = h.registry.ProbeHarnesses(ctx, harnesssvc.ProbeRequest{})
+		resp, err = h.registry.ProbeHarnesses(ctx, core.ProbeRequest{})
 	} else {
 		resp, err = h.registry.ListHarnesses(ctx)
 	}
@@ -80,14 +83,14 @@ func (h *Handler) ListHarnesses(ctx context.Context, c *app.RequestContext) {
 }
 
 func (h *Handler) writeSingleHarness(ctx context.Context, c *app.RequestContext, rawID string, refresh bool) {
-	hid := sessionsvc.HarnessID(rawID)
+	hid := sse.HarnessID(rawID)
 	if _, err := h.registry.Get(hid); err != nil {
 		pack.Error(c, err)
 		return
 	}
 	if refresh {
-		resp, err := h.registry.ProbeHarnesses(ctx, harnesssvc.ProbeRequest{
-			HarnessIDs: []sessionsvc.HarnessID{hid},
+		resp, err := h.registry.ProbeHarnesses(ctx, core.ProbeRequest{
+			HarnessIDs: []sse.HarnessID{hid},
 		})
 		if err != nil {
 			pack.Error(c, err)
@@ -103,7 +106,7 @@ func (h *Handler) writeSingleHarness(ctx context.Context, c *app.RequestContext,
 	}
 	for _, item := range all.Items {
 		if item.HarnessID == hid {
-			pack.OK(c, harnesssvc.ListResponse{Items: []harnesssvc.ProbeResult{item}})
+			pack.OK(c, core.ListResponse{Items: []core.ProbeResult{item}})
 			return
 		}
 	}
@@ -117,11 +120,11 @@ func (h *Handler) ProbeHarnesses(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	ids := make([]sessionsvc.HarnessID, 0, len(req.GetHarnessIds()))
+	ids := make([]sse.HarnessID, 0, len(req.GetHarnessIds()))
 	for _, id := range req.GetHarnessIds() {
-		ids = append(ids, sessionsvc.HarnessID(id))
+		ids = append(ids, sse.HarnessID(id))
 	}
-	resp, err := h.registry.ProbeHarnesses(ctx, harnesssvc.ProbeRequest{HarnessIDs: ids})
+	resp, err := h.registry.ProbeHarnesses(ctx, core.ProbeRequest{HarnessIDs: ids})
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -137,10 +140,10 @@ func (h *Handler) StartAgyAuthLogin(ctx context.Context, c *app.RequestContext) 
 		pack.Error(c, err)
 		return
 	}
-	var status harnesssvc.AgyAuthFlowStatus
+	var status agy.AuthFlowStatus
 	if fields.Has("intent") && req.Intent != nil {
-		status, err = h.registry.StartAgyAuthLogin(ctx, harnesssvc.AgyAuthLoginRequest{
-			Intent: harnesssvc.AgySignInIntent(*req.Intent),
+		status, err = h.registry.StartAgyAuthLogin(ctx, agy.AuthLoginRequest{
+			Intent: agy.SignInIntent(*req.Intent),
 		})
 	} else {
 		status, err = h.registry.StartAgyAuthLogin(ctx)
@@ -178,7 +181,7 @@ func (h *Handler) CompleteAgyAuthLogin(ctx context.Context, c *app.RequestContex
 		pack.Error(c, errno.ValidationError.WithMessage("code_or_url is required."))
 		return
 	}
-	resp, err := h.registry.CompleteAgyAuthLogin(ctx, harnesssvc.AgyAuthCompleteRequest{
+	resp, err := h.registry.CompleteAgyAuthLogin(ctx, agy.AuthCompleteRequest{
 		FlowID:    req.GetFlowId(),
 		CodeOrURL: req.GetCodeOrUrl(),
 	})
@@ -197,7 +200,7 @@ func (h *Handler) CancelAgyAuthLogin(ctx context.Context, c *app.RequestContext)
 		return
 	}
 	var (
-		status *harnesssvc.AgyAuthFlowStatus
+		status *agy.AuthFlowStatus
 		err    error
 	)
 	if flowID := strings.TrimSpace(req.GetFlowId()); flowID != "" {
@@ -219,8 +222,8 @@ func (h *Handler) ResetAgyCircuitBreaker(ctx context.Context, c *app.RequestCont
 		pack.Error(c, err)
 		return
 	}
-	probed, err := h.registry.ProbeHarnesses(ctx, harnesssvc.ProbeRequest{
-		HarnessIDs: []sessionsvc.HarnessID{sessionsvc.HarnessAgy},
+	probed, err := h.registry.ProbeHarnesses(ctx, core.ProbeRequest{
+		HarnessIDs: []sse.HarnessID{sse.HarnessAgy},
 	})
 	if err != nil {
 		pack.Error(c, err)

@@ -8,7 +8,7 @@ import (
 	"runtime"
 	"testing"
 
-	connsvc "github.com/LunaY77/ello/server/biz/service/connector"
+	"github.com/LunaY77/ello/server/biz/service/connector/core"
 )
 
 // TestConnectorMasterKeyPersistenceAcrossRestart verifies that connector.key is
@@ -138,7 +138,7 @@ func TestConnectorMasterKeyInMemoryAndPathGuards(t *testing.T) {
 	}
 
 	// Ensure persistent vault never accepts nil key directly.
-	if _, err := connsvc.NewAESGCMVault(nil, k1); err != nil {
+	if _, err := core.NewAESGCMVault(nil, k1); err != nil {
 		t.Fatalf("NewAESGCMVault in-memory with explicit key: %v", err)
 	}
 }

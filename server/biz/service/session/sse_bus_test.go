@@ -11,65 +11,65 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
 func TestSSEBusAll19EventTypesAndBrowserTabIDContract(t *testing.T) {
-	bus := session.NewEventBus(session.BusOptions{})
+	bus := sse.NewEventBus(sse.BusOptions{})
 	defer bus.Close()
 
 	runID := "run_sse_all"
 	allEvents := []struct {
-		evType  session.SSEEventType
+		evType  sse.EventType
 		payload map[string]any
 	}{
-		{session.EventRunState, map[string]any{"status": "running"}},
-		{session.EventTextDelta, map[string]any{"delta": "hello & <world>"}},
-		{session.EventThinkingDelta, map[string]any{"delta": "step 1"}},
-		{session.EventToolStarted, map[string]any{"call_id": "c1", "name": "bash"}},
-		{session.EventToolDelta, map[string]any{"call_id": "c1", "delta": "out"}},
-		{session.EventToolFinished, map[string]any{"call_id": "c1", "outcome": "ok"}},
-		{session.EventApprovalRequested, map[string]any{"request_id": "r1", "tool_name": "bash"}},
-		{session.EventApprovalResolved, map[string]any{"request_id": "r1", "approved": true}},
-		{session.EventContextUpdated, map[string]any{"tokens": 1200, "window": 1000000}},
-		{session.EventSubagentStarted, map[string]any{"subagent_id": "sa1"}},
-		{session.EventSubagentProgress, map[string]any{"subagent_id": "sa1", "pct": 50}},
-		{session.EventSubagentCompleted, map[string]any{"subagent_id": "sa1", "status": "ok"}},
-		{session.EventQueueUpdated, map[string]any{"count": 1}},
-		{session.EventBrowserAgentCursor, map[string]any{"browser_tab_id": "tab_1", "x": 10, "y": 20}},
-		{session.EventBrowserHandoffRequired, map[string]any{"browser_tab_id": "tab_1", "reason": "captcha"}},
-		{session.EventWorkbenchCommand, map[string]any{"command": "open_file", "path": "main.go"}},
-		{session.EventSuggestionGenerated, map[string]any{"suggestion": "Run tests"}},
-		{session.EventSystemNotice, map[string]any{"code": "info", "message": "API key sk-proj-1234567890abcdefghijklmnop"}},
-		{session.EventError, map[string]any{"code": "HARNESS_PROCESS_ERROR", "message": "boom"}},
+		{sse.EventRunState, map[string]any{"status": "running"}},
+		{sse.EventTextDelta, map[string]any{"delta": "hello & <world>"}},
+		{sse.EventThinkingDelta, map[string]any{"delta": "step 1"}},
+		{sse.EventToolStarted, map[string]any{"call_id": "c1", "name": "bash"}},
+		{sse.EventToolDelta, map[string]any{"call_id": "c1", "delta": "out"}},
+		{sse.EventToolFinished, map[string]any{"call_id": "c1", "outcome": "ok"}},
+		{sse.EventApprovalRequested, map[string]any{"request_id": "r1", "tool_name": "bash"}},
+		{sse.EventApprovalResolved, map[string]any{"request_id": "r1", "approved": true}},
+		{sse.EventContextUpdated, map[string]any{"tokens": 1200, "window": 1000000}},
+		{sse.EventSubagentStarted, map[string]any{"subagent_id": "sa1"}},
+		{sse.EventSubagentProgress, map[string]any{"subagent_id": "sa1", "pct": 50}},
+		{sse.EventSubagentCompleted, map[string]any{"subagent_id": "sa1", "status": "ok"}},
+		{sse.EventQueueUpdated, map[string]any{"count": 1}},
+		{sse.EventBrowserAgentCursor, map[string]any{"browser_tab_id": "tab_1", "x": 10, "y": 20}},
+		{sse.EventBrowserHandoffRequired, map[string]any{"browser_tab_id": "tab_1", "reason": "captcha"}},
+		{sse.EventWorkbenchCommand, map[string]any{"command": "open_file", "path": "main.go"}},
+		{sse.EventSuggestionGenerated, map[string]any{"suggestion": "Run tests"}},
+		{sse.EventSystemNotice, map[string]any{"code": "info", "message": "API key sk-proj-1234567890abcdefghijklmnop"}},
+		{sse.EventError, map[string]any{"code": "HARNESS_PROCESS_ERROR", "message": "boom"}},
 	}
 
 	for _, tc := range allEvents {
-		ev, err := bus.Publish("sess_1", tc.evType, session.HarnessClaude, &runID, tc.payload)
+		ev, err := bus.Publish("sess_1", tc.evType, sse.HarnessClaude, &runID, tc.payload)
 		if err != nil {
 			t.Fatalf("Publish(%s): %v", tc.evType, err)
 		}
-		wire, err := (session.StreamItem{Event: &ev}).FormatSSE(nil)
+		wire, err := (sse.StreamItem{Event: &ev}).FormatSSE(nil)
 		if err != nil {
 			t.Fatalf("FormatSSE(%s): %v", tc.evType, err)
 		}
 		if !strings.Contains(wire, fmt.Sprintf("event: %s\n", tc.evType)) {
 			t.Fatalf("missing event header for %s: %s", tc.evType, wire)
 		}
-		if tc.evType == session.EventTextDelta && !strings.Contains(wire, "hello & <world>") {
+		if tc.evType == sse.EventTextDelta && !strings.Contains(wire, "hello & <world>") {
 			t.Fatalf("expected SetEscapeHTML(false) literal characters, got %s", wire)
 		}
 	}
 
 	// Browser contract: reject forbidden browser_page_id and invalid handoff reason.
-	if _, err := bus.Publish("sess_1", session.EventBrowserAgentCursor, session.HarnessClaude, &runID, map[string]any{
+	if _, err := bus.Publish("sess_1", sse.EventBrowserAgentCursor, sse.HarnessClaude, &runID, map[string]any{
 		"browser_page_id": "stale_page",
 	}); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected ValidationError for browser_page_id, got %v", err)
 	}
-	if _, err := bus.Publish("sess_1", session.EventBrowserHandoffRequired, session.HarnessClaude, &runID, map[string]any{
+	if _, err := bus.Publish("sess_1", sse.EventBrowserHandoffRequired, sse.HarnessClaude, &runID, map[string]any{
 		"browser_tab_id": "tab_1",
 		"reason":         "invalid_reason",
 	}); !errors.Is(err, errno.ValidationError) {
@@ -79,14 +79,14 @@ func TestSSEBusAll19EventTypesAndBrowserTabIDContract(t *testing.T) {
 
 func TestSSEBusRingReplayAndOverflowResync(t *testing.T) {
 	ctx := context.Background()
-	bus := session.NewEventBus(session.BusOptions{
+	bus := sse.NewEventBus(sse.BusOptions{
 		MaxReplay: 512,
 	})
 	defer bus.Close()
 
 	// Publish 520 events into a 512-frame bounded ring -> seqs 1..8 evicted, 9..520 retained.
 	for i := 1; i <= 520; i++ {
-		if _, err := bus.Publish("sess_ring", session.EventTextDelta, session.HarnessClaude, nil, map[string]any{"i": i}); err != nil {
+		if _, err := bus.Publish("sess_ring", sse.EventTextDelta, sse.HarnessClaude, nil, map[string]any{"i": i}); err != nil {
 			t.Fatalf("Publish %d: %v", i, err)
 		}
 	}
@@ -111,7 +111,7 @@ func TestSSEBusRingReplayAndOverflowResync(t *testing.T) {
 	}
 	evictedItem, ok := subEvicted.Next(ctx)
 	subEvicted.Close()
-	if !ok || evictedItem.Resync == nil || evictedItem.Resync.Reason != session.ResyncCursorEvicted {
+	if !ok || evictedItem.Resync == nil || evictedItem.Resync.Reason != sse.ResyncCursorEvicted {
 		t.Fatalf("expected cursor_evicted resync, got %+v", evictedItem)
 	}
 
@@ -122,7 +122,7 @@ func TestSSEBusRingReplayAndOverflowResync(t *testing.T) {
 	}
 	aheadItem, ok := subAhead.Next(ctx)
 	subAhead.Close()
-	if !ok || aheadItem.Resync == nil || aheadItem.Resync.Reason != session.ResyncCursorAhead {
+	if !ok || aheadItem.Resync == nil || aheadItem.Resync.Reason != sse.ResyncCursorAhead {
 		t.Fatalf("expected cursor_ahead resync, got %+v", aheadItem)
 	}
 
@@ -133,7 +133,7 @@ func TestSSEBusRingReplayAndOverflowResync(t *testing.T) {
 	}
 	badItem, ok := subBad.Next(ctx)
 	subBad.Close()
-	if !ok || badItem.Resync == nil || badItem.Resync.Reason != session.ResyncInvalidCursor {
+	if !ok || badItem.Resync == nil || badItem.Resync.Reason != sse.ResyncInvalidCursor {
 		t.Fatalf("expected invalid_cursor resync, got %+v", badItem)
 	}
 	wire, err := badItem.FormatSSE(nil)
@@ -152,7 +152,7 @@ func TestSSEBusRingReplayAndOverflowResync(t *testing.T) {
 
 func TestSSEBusHeartbeat15sSynctest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		bus := session.NewEventBus(session.BusOptions{
+		bus := sse.NewEventBus(sse.BusOptions{
 			HeartbeatInterval: 15 * time.Second,
 			Clock:             time.Now,
 		})
@@ -185,7 +185,7 @@ func TestSSEBusHeartbeat15sSynctest(t *testing.T) {
 			initialFrame = frames[0]
 		}
 		mu.Unlock()
-		if initialCount != 1 || initialFrame != session.SSEConnectedFrame {
+		if initialCount != 1 || initialFrame != sse.SSEConnectedFrame {
 			t.Fatalf("expected immediate ': connected\\n\\n' frame at t=0, got count=%d frame=%q", initialCount, initialFrame)
 		}
 
@@ -201,9 +201,9 @@ func TestSSEBusHeartbeat15sSynctest(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		if len(frames) < 3 ||
-			frames[0] != session.SSEConnectedFrame ||
-			frames[1] != session.SSEHeartbeatFrame ||
-			frames[2] != session.SSEHeartbeatFrame {
+			frames[0] != sse.SSEConnectedFrame ||
+			frames[1] != sse.SSEHeartbeatFrame ||
+			frames[2] != sse.SSEHeartbeatFrame {
 			t.Fatalf("expected connected + 2 ': ping\\n\\n' heartbeats, got %q", frames)
 		}
 	})
@@ -211,7 +211,7 @@ func TestSSEBusHeartbeat15sSynctest(t *testing.T) {
 
 func TestSSEBusSlowConsumerEvictionNoDeadlock(t *testing.T) {
 	ctx := context.Background()
-	bus := session.NewEventBus(session.BusOptions{
+	bus := sse.NewEventBus(sse.BusOptions{
 		MaxReplay:         64,
 		SubscriberBufSize: 4,
 	})
@@ -244,7 +244,7 @@ func TestSSEBusSlowConsumerEvictionNoDeadlock(t *testing.T) {
 	}()
 
 	for i := 1; i <= 20; i++ {
-		if _, err := bus.Publish("sess_slow", session.EventTextDelta, session.HarnessClaude, nil, map[string]any{"i": i}); err != nil {
+		if _, err := bus.Publish("sess_slow", sse.EventTextDelta, sse.HarnessClaude, nil, map[string]any{"i": i}); err != nil {
 			t.Fatalf("Publish %d: %v", i, err)
 		}
 		<-ackCh
@@ -267,12 +267,12 @@ func TestSSEBusSlowConsumerEvictionNoDeadlock(t *testing.T) {
 
 func TestSSEBusJSONSafeRedactionAndBrowserValidation(t *testing.T) {
 	redactor := eventbus.NewSecretRedactor(eventbus.WithReplacement(`[MASK"ED\n]`))
-	bus := session.NewEventBus(session.BusOptions{Redactor: redactor})
+	bus := sse.NewEventBus(sse.BusOptions{Redactor: redactor})
 	defer bus.Close()
 
 	// 1. JSON-safe redaction preserves valid JSON and SetEscapeHTML(false) even when
 	// secrets and custom replacement placeholders contain quotes, backslashes, or HTML.
-	ev, err := bus.Publish("sess_redact", session.EventToolFinished, session.HarnessClaude, nil, struct {
+	ev, err := bus.Publish("sess_redact", sse.EventToolFinished, sse.HarnessClaude, nil, struct {
 		APIKey string `json:"api_key"`
 		Output string `json:"output"`
 		Nested struct {
@@ -303,7 +303,7 @@ func TestSSEBusJSONSafeRedactionAndBrowserValidation(t *testing.T) {
 	if !strings.Contains(payloadStr, "a < b & c > d") {
 		t.Fatalf("expected SetEscapeHTML(false) literal HTML chars, got %s", payloadStr)
 	}
-	wire, err := (session.StreamItem{Event: &ev}).FormatSSE(redactor)
+	wire, err := (sse.StreamItem{Event: &ev}).FormatSSE(redactor)
 	if err != nil {
 		t.Fatalf("FormatSSE redacted event: %v", err)
 	}
@@ -316,7 +316,7 @@ func TestSSEBusJSONSafeRedactionAndBrowserValidation(t *testing.T) {
 	}
 
 	// Nil payload falls back to canonical {}.
-	emptyEv, err := bus.Publish("sess_redact", session.EventRunState, session.HarnessClaude, nil, nil)
+	emptyEv, err := bus.Publish("sess_redact", sse.EventRunState, sse.HarnessClaude, nil, nil)
 	if err != nil || string(emptyEv.Payload) != "{}" {
 		t.Fatalf("expected {} fallback for nil payload, got payload=%s err=%v", string(emptyEv.Payload), err)
 	}
@@ -325,27 +325,27 @@ func TestSSEBusJSONSafeRedactionAndBrowserValidation(t *testing.T) {
 	// browser_tab_id, JSON null / non-string / blank browser_tab_id, and null/invalid reason.
 	invalidCases := []struct {
 		name    string
-		evType  session.SSEEventType
+		evType  sse.EventType
 		payload json.RawMessage
 	}{
-		{"lowercase browser_page_id", session.EventBrowserAgentCursor, json.RawMessage(`{"browser_page_id":"p1","browser_tab_id":"t1"}`)},
-		{"uppercase BROWSER_PAGE_ID", session.EventBrowserAgentCursor, json.RawMessage(`{"BROWSER_PAGE_ID":"p1","browser_tab_id":"t1"}`)},
-		{"mixed Browser_Page_Id", session.EventBrowserHandoffRequired, json.RawMessage(`{"Browser_Page_Id":"p1","browser_tab_id":"t1","reason":"captcha"}`)},
-		{"mixed Browser_Tab_Id", session.EventBrowserAgentCursor, json.RawMessage(`{"Browser_Tab_Id":"t1"}`)},
-		{"null browser_tab_id", session.EventBrowserAgentCursor, json.RawMessage(`{"browser_tab_id":null}`)},
-		{"numeric browser_tab_id", session.EventBrowserAgentCursor, json.RawMessage(`{"browser_tab_id":42}`)},
-		{"blank browser_tab_id", session.EventBrowserAgentCursor, json.RawMessage(`{"browser_tab_id":"   "}`)},
-		{"null handoff reason", session.EventBrowserHandoffRequired, json.RawMessage(`{"browser_tab_id":"t1","reason":null}`)},
-		{"invalid handoff reason", session.EventBrowserHandoffRequired, json.RawMessage(`{"browser_tab_id":"t1","reason":"unknown"}`)},
+		{"lowercase browser_page_id", sse.EventBrowserAgentCursor, json.RawMessage(`{"browser_page_id":"p1","browser_tab_id":"t1"}`)},
+		{"uppercase BROWSER_PAGE_ID", sse.EventBrowserAgentCursor, json.RawMessage(`{"BROWSER_PAGE_ID":"p1","browser_tab_id":"t1"}`)},
+		{"mixed Browser_Page_Id", sse.EventBrowserHandoffRequired, json.RawMessage(`{"Browser_Page_Id":"p1","browser_tab_id":"t1","reason":"captcha"}`)},
+		{"mixed Browser_Tab_Id", sse.EventBrowserAgentCursor, json.RawMessage(`{"Browser_Tab_Id":"t1"}`)},
+		{"null browser_tab_id", sse.EventBrowserAgentCursor, json.RawMessage(`{"browser_tab_id":null}`)},
+		{"numeric browser_tab_id", sse.EventBrowserAgentCursor, json.RawMessage(`{"browser_tab_id":42}`)},
+		{"blank browser_tab_id", sse.EventBrowserAgentCursor, json.RawMessage(`{"browser_tab_id":"   "}`)},
+		{"null handoff reason", sse.EventBrowserHandoffRequired, json.RawMessage(`{"browser_tab_id":"t1","reason":null}`)},
+		{"invalid handoff reason", sse.EventBrowserHandoffRequired, json.RawMessage(`{"browser_tab_id":"t1","reason":"unknown"}`)},
 	}
 	for _, tc := range invalidCases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := bus.Publish("sess_browser", tc.evType, session.HarnessNative, nil, tc.payload); !errors.Is(err, errno.ValidationError) {
+			if _, err := bus.Publish("sess_browser", tc.evType, sse.HarnessNative, nil, tc.payload); !errors.Is(err, errno.ValidationError) {
 				t.Fatalf("expected ValidationError for %s, got %v", tc.name, err)
 			}
 		})
 	}
-	if _, err := bus.Publish("sess_browser", session.EventBrowserHandoffRequired, session.HarnessNative, nil, json.RawMessage(`{"browser_tab_id":"tab_ok","reason":"captcha"}`)); err != nil {
+	if _, err := bus.Publish("sess_browser", sse.EventBrowserHandoffRequired, sse.HarnessNative, nil, json.RawMessage(`{"browser_tab_id":"tab_ok","reason":"captcha"}`)); err != nil {
 		t.Fatalf("expected valid browser handoff event to pass, got %v", err)
 	}
 }

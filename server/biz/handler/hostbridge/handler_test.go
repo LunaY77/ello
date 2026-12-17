@@ -26,7 +26,9 @@ import (
 	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	hbrouter "github.com/LunaY77/ello/server/biz/router/hostbridge"
-	svc "github.com/LunaY77/ello/server/biz/service/hostbridge"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/node"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -62,7 +64,7 @@ func (stubDrainChecker) IsDraining() bool { return false }
 
 func startTestHertzHostBridgeServer(
 	t *testing.T,
-	bridge *svc.Bridge,
+	bridge *hub.Bridge,
 	verifier middleware.TokenVerifier,
 	artifactsRoot string,
 ) (string, func()) {
@@ -149,7 +151,7 @@ func waitServerReady(t *testing.T, baseURL string) {
 	}
 }
 
-func waitHostOnline(t *testing.T, bridge *svc.Bridge, hostID string) svc.HostInfo {
+func waitHostOnline(t *testing.T, bridge *hub.Bridge, hostID string) protocol.HostInfo {
 	t.Helper()
 	deadline := time.NewTimer(5 * time.Second)
 	defer deadline.Stop()
@@ -200,12 +202,12 @@ func TestHertzHostBridge_EndToEndNodeExecArtifactsAndRevocation(t *testing.T) {
 		},
 	}
 
-	bridge := svc.NewBridge(svc.DefaultConfig(), svc.WithArtifactsRoot(artRoot))
+	bridge := hub.NewBridge(protocol.DefaultConfig(), hub.WithArtifactsRoot(artRoot))
 	baseURL, shutdown := startTestHertzHostBridgeServer(t, bridge, verifier, artRoot)
 	defer shutdown()
 
 	// Start real NodeAgent connecting over real WebSocket via DirectWSTransport.
-	nodeCfg := svc.NodeConfig{
+	nodeCfg := node.Config{
 		Version:           1,
 		Endpoint:          baseURL,
 		DeviceID:          "dev_node_1",
@@ -215,12 +217,12 @@ func TestHertzHostBridge_EndToEndNodeExecArtifactsAndRevocation(t *testing.T) {
 		ServerID:          "srv_e2e",
 		ServerPublicKey:   "pub",
 		ServerFingerprint: "fp",
-		Capabilities:      []svc.Capability{svc.CapabilityLocalFS, svc.CapabilityLinuxShell},
-		Transport:         svc.TransportDirect,
+		Capabilities:      []protocol.Capability{protocol.CapabilityLocalFS, protocol.CapabilityLinuxShell},
+		Transport:         protocol.TransportDirect,
 	}
 
 	// Verify DirectWSTransport NEVER places the token in the WebSocket URL query.
-	trCheck, err := svc.NewDirectWSTransport(baseURL, nodeCfg.DeviceToken, nil)
+	trCheck, err := node.NewDirectWSTransport(baseURL, nodeCfg.DeviceToken, nil)
 	if err != nil {
 		t.Fatalf("NewDirectWSTransport: %v", err)
 	}
@@ -230,7 +232,7 @@ func TestHertzHostBridge_EndToEndNodeExecArtifactsAndRevocation(t *testing.T) {
 
 	agentCtx, cancelAgent := context.WithCancel(context.Background())
 	defer cancelAgent()
-	agent := svc.NewNodeAgent(svc.NodeAgentOptions{
+	agent := node.NewNodeAgent(node.AgentOptions{
 		Config:            nodeCfg,
 		WorkspaceRoot:     wsDir,
 		LedgerPath:        filepath.Join(tmp, "node-jobs.json"),
@@ -289,7 +291,7 @@ func TestHertzHostBridge_EndToEndNodeExecArtifactsAndRevocation(t *testing.T) {
 	if err != nil || respHosts.StatusCode != http.StatusOK {
 		t.Fatalf("GET /v1/hosts failed: err=%v status=%v", err, respHosts)
 	}
-	var hostList svc.HostListResponse
+	var hostList protocol.HostListResponse
 	_ = json.NewDecoder(respHosts.Body).Decode(&hostList)
 	_ = respHosts.Body.Close()
 	if len(hostList.Items) != 1 || hostList.Items[0].HostID != "node-e2e-1" {
@@ -297,30 +299,30 @@ func TestHertzHostBridge_EndToEndNodeExecArtifactsAndRevocation(t *testing.T) {
 	}
 
 	// 2. End-to-end local_fs.read small inline (<= 256 KiB).
-	smallOut, err := bridge.ExecOnHost(context.Background(), svc.ExecRequest{
+	smallOut, err := bridge.ExecOnHost(context.Background(), hub.ExecRequest{
 		HostID:     "node-e2e-1",
-		Capability: svc.CapabilityLocalFS,
+		Capability: protocol.CapabilityLocalFS,
 		Action:     "read",
-		Args:       svc.ExecArgs{Path: "small.txt", MimeType: "text/plain"},
+		Args:       protocol.ExecArgs{Path: "small.txt", MimeType: "text/plain"},
 	})
 	if err != nil {
 		t.Fatalf("ExecOnHost small local_fs.read: %v", err)
 	}
-	if smallOut.Status != svc.ExecStatusOK || len(smallOut.Artifacts) != 1 || smallOut.Artifacts[0].InlineBase64 == "" {
+	if smallOut.Status != protocol.ExecStatusOK || len(smallOut.Artifacts) != 1 || smallOut.Artifacts[0].InlineBase64 == "" {
 		t.Fatalf("expected inline artifact for small.txt, got %+v", smallOut)
 	}
 
 	// 3. End-to-end local_fs.read large (> 256 KiB -> HTTP POST /v1/hosts/node-e2e-1/artifacts).
-	largeOut, err := bridge.ExecOnHost(context.Background(), svc.ExecRequest{
+	largeOut, err := bridge.ExecOnHost(context.Background(), hub.ExecRequest{
 		HostID:     "node-e2e-1",
-		Capability: svc.CapabilityLocalFS,
+		Capability: protocol.CapabilityLocalFS,
 		Action:     "read",
-		Args:       svc.ExecArgs{Path: "large.bin", MimeType: "application/octet-stream"},
+		Args:       protocol.ExecArgs{Path: "large.bin", MimeType: "application/octet-stream"},
 	})
 	if err != nil {
 		t.Fatalf("ExecOnHost large local_fs.read: %v", err)
 	}
-	if largeOut.Status != svc.ExecStatusOK || len(largeOut.Artifacts) != 1 || largeOut.Artifacts[0].ArtifactID == "" {
+	if largeOut.Status != protocol.ExecStatusOK || len(largeOut.Artifacts) != 1 || largeOut.Artifacts[0].ArtifactID == "" {
 		t.Fatalf("expected HTTP-uploaded artifact_id for large.bin, got %+v", largeOut)
 	}
 	wantSum := sha256.Sum256(largeBytes)
@@ -343,8 +345,8 @@ func TestHertzHostBridge_EndToEndNodeExecArtifactsAndRevocation(t *testing.T) {
 	}
 
 	// 5. ui_client attempting WS /v1/hosts/bridge receives WS 4403 and NodeAgent stops immediately (exit 43).
-	uiAgent := svc.NewNodeAgent(svc.NodeAgentOptions{
-		Config: svc.NodeConfig{
+	uiAgent := node.NewNodeAgent(node.AgentOptions{
+		Config: node.Config{
 			Version:           1,
 			Endpoint:          baseURL,
 			DeviceID:          "dev_ui",
@@ -354,8 +356,8 @@ func TestHertzHostBridge_EndToEndNodeExecArtifactsAndRevocation(t *testing.T) {
 			ServerID:          "srv_e2e",
 			ServerPublicKey:   "pub",
 			ServerFingerprint: "fp",
-			Capabilities:      svc.DefaultNodeCapabilities(),
-			Transport:         svc.TransportDirect,
+			Capabilities:      node.DefaultNodeCapabilities(),
+			Transport:         protocol.TransportDirect,
 		},
 	})
 	uiCode, uiErr := uiAgent.Run(context.Background())
@@ -364,8 +366,8 @@ func TestHertzHostBridge_EndToEndNodeExecArtifactsAndRevocation(t *testing.T) {
 	}
 
 	// 6. Verifier returning errno.Forbidden maps to WS 4403 (not 4401) and stops immediately (exit 43).
-	forbAgent := svc.NewNodeAgent(svc.NodeAgentOptions{
-		Config: svc.NodeConfig{
+	forbAgent := node.NewNodeAgent(node.AgentOptions{
+		Config: node.Config{
 			Version:           1,
 			Endpoint:          baseURL,
 			DeviceID:          "dev_forb",
@@ -375,8 +377,8 @@ func TestHertzHostBridge_EndToEndNodeExecArtifactsAndRevocation(t *testing.T) {
 			ServerID:          "srv_e2e",
 			ServerPublicKey:   "pub",
 			ServerFingerprint: "fp",
-			Capabilities:      svc.DefaultNodeCapabilities(),
-			Transport:         svc.TransportDirect,
+			Capabilities:      node.DefaultNodeCapabilities(),
+			Transport:         protocol.TransportDirect,
 		},
 	})
 	forbCode, forbErr := forbAgent.Run(context.Background())
@@ -401,7 +403,7 @@ func TestHertzHostBridge_ImmediateAuthRejectPreserves4401And4403CloseFrame(t *te
 		},
 	}
 
-	bridge := svc.NewBridge(svc.DefaultConfig(), svc.WithArtifactsRoot(artRoot))
+	bridge := hub.NewBridge(protocol.DefaultConfig(), hub.WithArtifactsRoot(artRoot))
 	baseURL, shutdown := startTestHertzHostBridgeServer(t, bridge, verifier, artRoot)
 	defer shutdown()
 
@@ -435,8 +437,8 @@ func TestHertzHostBridge_ImmediateAuthRejectPreserves4401And4403CloseFrame(t *te
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			for round := range stressRounds {
-				agent := svc.NewNodeAgent(svc.NodeAgentOptions{
-					Config: svc.NodeConfig{
+				agent := node.NewNodeAgent(node.AgentOptions{
+					Config: node.Config{
 						Version:           1,
 						Endpoint:          baseURL,
 						DeviceID:          "dev_reject",
@@ -446,8 +448,8 @@ func TestHertzHostBridge_ImmediateAuthRejectPreserves4401And4403CloseFrame(t *te
 						ServerID:          "srv_reject",
 						ServerPublicKey:   "pub",
 						ServerFingerprint: "fp",
-						Capabilities:      svc.DefaultNodeCapabilities(),
-						Transport:         svc.TransportDirect,
+						Capabilities:      node.DefaultNodeCapabilities(),
+						Transport:         protocol.TransportDirect,
 					},
 					WorkspaceRoot: tmp,
 					LedgerPath:    filepath.Join(tmp, "node-jobs.json"),
@@ -482,15 +484,15 @@ func TestHertzHostBridge_ArtifactAuthAndStreaming26MBAnd51MBBodyLimits(t *testin
 		},
 	}
 
-	bridge := svc.NewBridge(svc.DefaultConfig(), svc.WithArtifactsRoot(artRoot))
+	bridge := hub.NewBridge(protocol.DefaultConfig(), hub.WithArtifactsRoot(artRoot))
 	baseURL, shutdown := startTestHertzHostBridgeServer(t, bridge, verifier, artRoot)
 	defer shutdown()
 
 	// Connect node-art-1 so it is registered online and owned by dev_node_1.
 	agentCtx, cancelAgent := context.WithCancel(context.Background())
 	defer cancelAgent()
-	agent := svc.NewNodeAgent(svc.NodeAgentOptions{
-		Config: svc.NodeConfig{
+	agent := node.NewNodeAgent(node.AgentOptions{
+		Config: node.Config{
 			Version:           1,
 			Endpoint:          baseURL,
 			DeviceID:          "dev_node_1",
@@ -500,8 +502,8 @@ func TestHertzHostBridge_ArtifactAuthAndStreaming26MBAnd51MBBodyLimits(t *testin
 			ServerID:          "srv_art",
 			ServerPublicKey:   "pub",
 			ServerFingerprint: "fp",
-			Capabilities:      []svc.Capability{svc.CapabilityLocalFS},
-			Transport:         svc.TransportDirect,
+			Capabilities:      []protocol.Capability{protocol.CapabilityLocalFS},
+			Transport:         protocol.TransportDirect,
 		},
 	})
 	go func() {
@@ -571,7 +573,7 @@ func TestHertzHostBridge_ArtifactAuthAndStreaming26MBAnd51MBBodyLimits(t *testin
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("expected 201 Created for 26MB artifact upload, got %d: %s", resp.StatusCode, string(raw26))
 	}
-	var uploaded26 svc.ArtifactUploadResponse
+	var uploaded26 protocol.ArtifactUploadResponse
 	if err := json.Unmarshal(raw26, &uploaded26); err != nil {
 		t.Fatalf("decode 26MB response: %v", err)
 	}

@@ -1,4 +1,4 @@
-package automation
+package automation_test
 
 import (
 	"context"
@@ -12,15 +12,17 @@ import (
 	"time"
 
 	"github.com/LunaY77/ello/server/biz/dal"
-	"github.com/LunaY77/ello/server/biz/service/bot"
-	"github.com/LunaY77/ello/server/biz/service/hostbridge"
+	"github.com/LunaY77/ello/server/biz/service/automation/computer"
+	"github.com/LunaY77/ello/server/biz/service/automation/ports"
+	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
 	"github.com/LunaY77/ello/server/biz/service/permission"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
-func newComputerTestSetup(t *testing.T, secrets map[string]string, bounds *ScreenRegionBounds, maxOps int) (
-	*ComputerService, *fakeHostDispatcher, *bot.InboxService, *time.Time, string,
+func newComputerTestSetup(t *testing.T, secrets map[string]string, bounds *computer.ScreenRegionBounds, maxOps int) (
+	*computer.Service, *fakeHostDispatcher, *inbox.Service, *time.Time, string,
 ) {
 	t.Helper()
 	tmp := t.TempDir()
@@ -35,7 +37,7 @@ func newComputerTestSetup(t *testing.T, secrets map[string]string, bounds *Scree
 	t.Cleanup(func() { _ = dbPair.Close() })
 	botID, _, _ := seedTestFixtures(t, dbPair)
 
-	inboxSvc, err := bot.NewInboxService(dbPair, nil)
+	inboxSvc, err := inbox.NewService(dbPair, nil)
 	if err != nil {
 		t.Fatalf("new inbox service: %v", err)
 	}
@@ -43,12 +45,12 @@ func newComputerTestSetup(t *testing.T, secrets map[string]string, bounds *Scree
 	clock := func() time.Time { return now }
 
 	dispatcher := newFakeHostDispatcher()
-	var resolver SecretResolver
+	var resolver ports.SecretResolver
 	if secrets != nil {
 		resolver = fakeSecretResolver{secrets: secrets}
 	}
 
-	svc := NewComputerService(ComputerServiceConfig{
+	svc := computer.NewComputerService(computer.ServiceConfig{
 		ElloHome:       tmp,
 		Dispatcher:     dispatcher,
 		Permissions:    permission.NewEngine(nil, nil),
@@ -56,7 +58,7 @@ func newComputerTestSetup(t *testing.T, secrets map[string]string, bounds *Scree
 		SecretResolver: resolver,
 		Redactor:       eventbus.NewSecretRedactor(),
 		ScreenBounds:   bounds,
-		RateLimiter:    NewComputerRateLimiter(maxOps, time.Minute, clock),
+		RateLimiter:    computer.NewComputerRateLimiter(maxOps, time.Minute, clock),
 		LookupEnv:      func(string) (string, bool) { return "", false },
 		Clock:          clock,
 	})
@@ -73,10 +75,10 @@ func TestComputerUseMasterToggleAndOffline503(t *testing.T) {
 		t.Fatalf("expected default-off offline status, got %+v", st)
 	}
 	appName := "Notes"
-	if _, err := svc.ExecuteAction(ctx, ComputerActionRequest{
-		Action: ComputerActionClick,
+	if _, err := svc.ExecuteAction(ctx, computer.ActionRequest{
+		Action: computer.ComputerActionClick,
 		App:    &appName,
-	}, ComputerExecutionContext{BotID: botID}); !errors.Is(err, errno.Forbidden) {
+	}, computer.ExecutionContext{BotID: botID}); !errors.Is(err, errno.Forbidden) {
 		t.Fatalf("expected 403 COMPUTER_USE_DISABLED when disabled, got %v", err)
 	}
 
@@ -87,11 +89,11 @@ func TestComputerUseMasterToggleAndOffline503(t *testing.T) {
 	}
 
 	// Host with only webview_browser (no macos_computer_use) -> honest 503 DESKTOP_HOST_UNAVAILABLE.
-	dispatcher.registerHost(t, "browser_only", []hostbridge.Capability{hostbridge.CapabilityWebviewBrowser}, "", "darwin")
-	if _, err := svc.ExecuteAction(ctx, ComputerActionRequest{
-		Action: ComputerActionClick,
+	dispatcher.registerHost(t, "browser_only", []protocol.Capability{protocol.CapabilityWebviewBrowser}, "", "darwin")
+	if _, err := svc.ExecuteAction(ctx, computer.ActionRequest{
+		Action: computer.ComputerActionClick,
 		App:    &appName,
-	}, ComputerExecutionContext{
+	}, computer.ExecutionContext{
 		BotID:                 botID,
 		SessionPermissionMode: permission.ModeFullAccess,
 		PermissionPolicy:      permission.Policy{AllowFullAccess: true},
@@ -102,15 +104,15 @@ func TestComputerUseMasterToggleAndOffline503(t *testing.T) {
 
 func TestComputerUseFourLayerGuardrails(t *testing.T) {
 	const secretVal = "cua_secret_987654321"
-	bounds := &ScreenRegionBounds{MinX: 0, MinY: 0, MaxX: 1920, MaxY: 1080}
+	bounds := &computer.ScreenRegionBounds{MinX: 0, MinY: 0, MaxX: 1920, MaxY: 1080}
 	svc, dispatcher, _, clockPtr, botID := newComputerTestSetup(t, map[string]string{"vault://mac/key": secretVal}, bounds, 3)
 	ctx := context.Background()
 	if _, err := svc.SetEnabled(true); err != nil {
 		t.Fatalf("enable: %v", err)
 	}
-	dispatcher.registerHost(t, "mac_desktop", []hostbridge.Capability{hostbridge.CapabilityMacOSComputerUse}, "", "darwin")
+	dispatcher.registerHost(t, "mac_desktop", []protocol.Capability{protocol.CapabilityMacOSComputerUse}, "", "darwin")
 
-	fullAccessCtx := ComputerExecutionContext{
+	fullAccessCtx := computer.ExecutionContext{
 		BotID:                 botID,
 		SessionPermissionMode: permission.ModeFullAccess,
 		PermissionPolicy:      permission.Policy{AllowFullAccess: true},
@@ -128,8 +130,8 @@ func TestComputerUseFourLayerGuardrails(t *testing.T) {
 		{"SomeApp", "com.apple.SecurityAgent"},
 	} {
 		a, b := tc.app, tc.bundle
-		if _, err := svc.ExecuteAction(ctx, ComputerActionRequest{
-			Action:   ComputerActionClick,
+		if _, err := svc.ExecuteAction(ctx, computer.ActionRequest{
+			Action:   computer.ComputerActionClick,
 			App:      &a,
 			BundleID: &b,
 		}, fullAccessCtx); !errors.Is(err, errno.HardBlockedL3) {
@@ -140,8 +142,8 @@ func TestComputerUseFourLayerGuardrails(t *testing.T) {
 	// Layer 2b: Screen region bounds and dangerous hotkeys (case/order normalized).
 	notes := "Notes"
 	outX, outY := 2500.0, 500.0
-	if _, err := svc.ExecuteAction(ctx, ComputerActionRequest{
-		Action: ComputerActionClick,
+	if _, err := svc.ExecuteAction(ctx, computer.ActionRequest{
+		Action: computer.ComputerActionClick,
 		App:    &notes,
 		X:      &outX,
 		Y:      &outY,
@@ -159,8 +161,8 @@ func TestComputerUseFourLayerGuardrails(t *testing.T) {
 		{"Win", "L"},
 	}
 	for _, combo := range badHotkeys {
-		if _, err := svc.ExecuteAction(ctx, ComputerActionRequest{
-			Action: ComputerActionHotkey,
+		if _, err := svc.ExecuteAction(ctx, computer.ActionRequest{
+			Action: computer.ComputerActionHotkey,
 			App:    &notes,
 			Keys:   combo,
 		}, fullAccessCtx); !errors.Is(err, errno.HardBlockedL3) {
@@ -169,11 +171,11 @@ func TestComputerUseFourLayerGuardrails(t *testing.T) {
 	}
 
 	// Layer 3: Sensitive foreground operation triggers HITL computer_foreground Inbox card under accept_edits.
-	fgRes, err := svc.ExecuteAction(ctx, ComputerActionRequest{
-		Action:       ComputerActionClick,
+	fgRes, err := svc.ExecuteAction(ctx, computer.ActionRequest{
+		Action:       computer.ComputerActionClick,
 		App:          &notes,
-		DeliveryMode: DeliveryForeground,
-	}, ComputerExecutionContext{
+		DeliveryMode: computer.DeliveryForeground,
+	}, computer.ExecutionContext{
 		BotID:                 botID,
 		SessionPermissionMode: permission.ModeAcceptEdits,
 		CallerKey:             "caller_fg",
@@ -186,14 +188,14 @@ func TestComputerUseFourLayerGuardrails(t *testing.T) {
 	}
 
 	// Layer 3 Fail-Closed: nil PermissionEvaluator MUST refuse.
-	failClosedSvc := NewComputerService(ComputerServiceConfig{
+	failClosedSvc := computer.NewComputerService(computer.ServiceConfig{
 		ElloHome:    t.TempDir(),
 		Dispatcher:  dispatcher,
 		Permissions: nil,
 		LookupEnv:   func(string) (string, bool) { return "1", true },
 	})
-	fcRes, err := failClosedSvc.ExecuteAction(ctx, ComputerActionRequest{
-		Action: ComputerActionClick,
+	fcRes, err := failClosedSvc.ExecuteAction(ctx, computer.ActionRequest{
+		Action: computer.ComputerActionClick,
 		App:    &notes,
 	}, fullAccessCtx)
 	if err != nil || fcRes.OK {
@@ -208,16 +210,16 @@ func TestComputerUseFourLayerGuardrails(t *testing.T) {
 		return json.RawMessage(`{"ok":true}`), nil
 	}
 	ref := "elem_1"
-	okRes, err := svc.ExecuteAction(ctx, ComputerActionRequest{
-		Action:    ComputerActionSetValue,
+	okRes, err := svc.ExecuteAction(ctx, computer.ActionRequest{
+		Action:    computer.ComputerActionSetValue,
 		App:       &notes,
 		Ref:       &ref,
-		SecretRef: &SecretRef{SecretRef: "vault://mac/key"},
+		SecretRef: &ports.SecretRef{SecretRef: "vault://mac/key"},
 	}, fullAccessCtx)
 	if err != nil {
 		t.Fatalf("set_value with secret_ref failed: %v", err)
 	}
-	if !okRes.OK || okRes.Verification.State != VerificationVerified {
+	if !okRes.OK || okRes.Verification.State != computer.VerificationVerified {
 		t.Fatalf("expected verified result, got %+v", okRes)
 	}
 	resJSON, _ := json.Marshal(okRes)
@@ -234,8 +236,8 @@ func TestComputerUseFourLayerGuardrails(t *testing.T) {
 		return json.RawMessage(`{"ok":true,"effect":"confirmed","route":"ax_direct","observed_value":"wrong_value"}`), nil
 	}
 	wantVal := "expected_value"
-	if _, err := svc.ExecuteAction(ctx, ComputerActionRequest{
-		Action:        ComputerActionSetValue,
+	if _, err := svc.ExecuteAction(ctx, computer.ActionRequest{
+		Action:        computer.ComputerActionSetValue,
 		App:           &notes,
 		Ref:           &ref,
 		Value:         &wantVal,
@@ -248,15 +250,15 @@ func TestComputerUseFourLayerGuardrails(t *testing.T) {
 	dispatcher.callFunc = func(_ context.Context, _, _ string, _ any) (json.RawMessage, error) {
 		return json.RawMessage(`{"ok":true,"effect":"unverifiable","route":"synthetic_events"}`), nil
 	}
-	unvRes, err := svc.ExecuteAction(ctx, ComputerActionRequest{Action: ComputerActionClick, App: &notes}, fullAccessCtx)
-	if err != nil || unvRes.Verification.State != VerificationUnverified {
+	unvRes, err := svc.ExecuteAction(ctx, computer.ActionRequest{Action: computer.ComputerActionClick, App: &notes}, fullAccessCtx)
+	if err != nil || unvRes.Verification.State != computer.VerificationUnverified {
 		t.Fatalf("expected honest unverified outcome, got %+v err=%v", unvRes, err)
 	}
-	if _, err := svc.ExecuteAction(ctx, ComputerActionRequest{Action: ComputerActionClick, App: &notes}, fullAccessCtx); !errors.Is(err, errno.RateLimited) {
+	if _, err := svc.ExecuteAction(ctx, computer.ActionRequest{Action: computer.ComputerActionClick, App: &notes}, fullAccessCtx); !errors.Is(err, errno.RateLimited) {
 		t.Fatalf("expected 429 RATE_LIMITED on 4th call, got %v", err)
 	}
 	*clockPtr = clockPtr.Add(2 * time.Minute)
-	if _, err := svc.ExecuteAction(ctx, ComputerActionRequest{Action: ComputerActionClick, App: &notes}, fullAccessCtx); err != nil {
+	if _, err := svc.ExecuteAction(ctx, computer.ActionRequest{Action: computer.ComputerActionClick, App: &notes}, fullAccessCtx); err != nil {
 		t.Fatalf("expected rate limit reset after window, got %v", err)
 	}
 
@@ -281,17 +283,17 @@ func TestComputerUseFourLayerGuardrails(t *testing.T) {
 	}
 
 	// CaptureSnapshot redacts secrets + normalizes password masks, and blocks L3 window titles returned by driver.
-	snapRes, err := svc.CaptureSnapshot(ctx, ComputerSnapshotRequest{App: &notes}, fullAccessCtx)
+	snapRes, err := svc.CaptureSnapshot(ctx, computer.SnapshotRequest{App: &notes}, fullAccessCtx)
 	if err != nil || !snapRes.OK {
 		t.Fatalf("CaptureSnapshot failed: %+v err=%v", snapRes, err)
 	}
-	if strings.Contains(snapRes.TreeMarkdown, "sk-ant-api03") || strings.Contains(snapRes.TreeMarkdown, "••••••••••••") || !strings.Contains(snapRes.TreeMarkdown, FixedPasswordMask) {
+	if strings.Contains(snapRes.TreeMarkdown, "sk-ant-api03") || strings.Contains(snapRes.TreeMarkdown, "••••••••••••") || !strings.Contains(snapRes.TreeMarkdown, ports.FixedPasswordMask) {
 		t.Fatalf("expected secret redacted and password masked in snapshot, got %q", snapRes.TreeMarkdown)
 	}
 	dispatcher.callFunc = func(_ context.Context, _, _ string, _ any) (json.RawMessage, error) {
 		return json.RawMessage(`{"ok":true,"app_name":"Notes","window_title":"Keychain Unlock","tree_markdown":"secret"}`), nil
 	}
-	if _, err := svc.CaptureSnapshot(ctx, ComputerSnapshotRequest{App: &notes}, fullAccessCtx); !errors.Is(err, errno.HardBlockedL3) {
+	if _, err := svc.CaptureSnapshot(ctx, computer.SnapshotRequest{App: &notes}, fullAccessCtx); !errors.Is(err, errno.HardBlockedL3) {
 		t.Fatalf("expected HARD_BLOCKED_L3 on L3 window title snapshot, got %v", err)
 	}
 }
@@ -320,7 +322,7 @@ func TestComputerUseBlockedHotkeysTable(t *testing.T) {
 		{"benign ctrl+v", []string{"ctrl", "v"}, nil, nil, "windows", false},
 	}
 	for _, tc := range cases {
-		err := AssertNotBlockedHotkey(tc.keys, tc.key, tc.modifiers, tc.platform)
+		err := computer.AssertNotBlockedHotkey(tc.keys, tc.key, tc.modifiers, tc.platform)
 		if tc.wantBlock && !errors.Is(err, errno.HardBlockedL3) {
 			t.Errorf("%s: expected HARD_BLOCKED_L3, got %v", tc.name, err)
 		}
@@ -336,8 +338,8 @@ func TestComputerFailClosedRPCAndToggleAndCrossPlatformL3(t *testing.T) {
 	if _, err := svc.SetEnabled(true); err != nil {
 		t.Fatalf("enable: %v", err)
 	}
-	dispatcher.registerHost(t, "mac_fc", []hostbridge.Capability{hostbridge.CapabilityMacOSComputerUse}, "", "darwin")
-	fullCtx := ComputerExecutionContext{
+	dispatcher.registerHost(t, "mac_fc", []protocol.Capability{protocol.CapabilityMacOSComputerUse}, "", "darwin")
+	fullCtx := computer.ExecutionContext{
 		BotID:                 botID,
 		SessionPermissionMode: permission.ModeFullAccess,
 		PermissionPolicy:      permission.Policy{AllowFullAccess: true},
@@ -356,13 +358,13 @@ func TestComputerFailClosedRPCAndToggleAndCrossPlatformL3(t *testing.T) {
 	if _, err := svc.ListApps(ctx, true, true, fullCtx); !errors.Is(err, errno.BrowserDriverError) {
 		t.Fatalf("expected BrowserDriverError on malformed computer.apps, got %v", err)
 	}
-	if _, err := svc.CaptureSnapshot(ctx, ComputerSnapshotRequest{App: &notes}, fullCtx); !errors.Is(err, errno.BrowserDriverError) {
+	if _, err := svc.CaptureSnapshot(ctx, computer.SnapshotRequest{App: &notes}, fullCtx); !errors.Is(err, errno.BrowserDriverError) {
 		t.Fatalf("expected BrowserDriverError on malformed computer.snapshot, got %v", err)
 	}
-	if _, err := svc.CaptureScreenshot(ctx, ComputerScreenshotRequest{App: &notes}, fullCtx); !errors.Is(err, errno.BrowserDriverError) {
+	if _, err := svc.CaptureScreenshot(ctx, computer.ScreenshotRequest{App: &notes}, fullCtx); !errors.Is(err, errno.BrowserDriverError) {
 		t.Fatalf("expected BrowserDriverError on malformed computer.screenshot, got %v", err)
 	}
-	if _, err := svc.ExecuteAction(ctx, ComputerActionRequest{Action: ComputerActionClick, App: &notes}, fullCtx); !errors.Is(err, errno.BrowserDriverError) {
+	if _, err := svc.ExecuteAction(ctx, computer.ActionRequest{Action: computer.ComputerActionClick, App: &notes}, fullCtx); !errors.Is(err, errno.BrowserDriverError) {
 		t.Fatalf("expected BrowserDriverError on malformed computer.action, got %v", err)
 	}
 
@@ -373,10 +375,10 @@ func TestComputerFailClosedRPCAndToggleAndCrossPlatformL3(t *testing.T) {
 	if apps, err := svc.ListApps(ctx, true, false, fullCtx); err != nil || apps.OK {
 		t.Fatalf("expected ListApps OK=false when ok omitted, got %+v err=%v", apps, err)
 	}
-	if snap, err := svc.CaptureSnapshot(ctx, ComputerSnapshotRequest{App: &notes}, fullCtx); err != nil || snap.OK {
+	if snap, err := svc.CaptureSnapshot(ctx, computer.SnapshotRequest{App: &notes}, fullCtx); err != nil || snap.OK {
 		t.Fatalf("expected CaptureSnapshot OK=false when ok omitted, got %+v err=%v", snap, err)
 	}
-	if act, err := svc.ExecuteAction(ctx, ComputerActionRequest{Action: ComputerActionClick, App: &notes}, fullCtx); err != nil || act.OK {
+	if act, err := svc.ExecuteAction(ctx, computer.ActionRequest{Action: computer.ComputerActionClick, App: &notes}, fullCtx); err != nil || act.OK {
 		t.Fatalf("expected ExecuteAction OK=false when ok omitted, got %+v err=%v", act, err)
 	}
 
@@ -384,13 +386,13 @@ func TestComputerFailClosedRPCAndToggleAndCrossPlatformL3(t *testing.T) {
 	dispatcher.callFunc = func(_ context.Context, _, _ string, _ any) (json.RawMessage, error) {
 		return json.RawMessage(`{"ok":true,"app_name":"Notes","window_title":"User Account Control","data_base64":"AAAA","frame_valid":true}`), nil
 	}
-	if _, err := svc.CaptureScreenshot(ctx, ComputerScreenshotRequest{App: &notes}, fullCtx); !errors.Is(err, errno.HardBlockedL3) {
+	if _, err := svc.CaptureScreenshot(ctx, computer.ScreenshotRequest{App: &notes}, fullCtx); !errors.Is(err, errno.HardBlockedL3) {
 		t.Fatalf("expected HARD_BLOCKED_L3 on Windows UAC screenshot title, got %v", err)
 	}
 	dispatcher.callFunc = func(_ context.Context, _, _ string, _ any) (json.RawMessage, error) {
 		return json.RawMessage(`{"ok":true,"app_name":"Notes","window_title":"Draft","mime_type":"image/png","data_base64":"iVBORw0=","frame_valid":true}`), nil
 	}
-	shot, err := svc.CaptureScreenshot(ctx, ComputerScreenshotRequest{App: &notes}, fullCtx)
+	shot, err := svc.CaptureScreenshot(ctx, computer.ScreenshotRequest{App: &notes}, fullCtx)
 	if err != nil || !shot.OK || !shot.FrameValid || shot.DataBase64 != "iVBORw0=" {
 		t.Fatalf("unexpected valid CaptureScreenshot result: %+v err=%v", shot, err)
 	}
@@ -406,24 +408,24 @@ func TestComputerFailClosedRPCAndToggleAndCrossPlatformL3(t *testing.T) {
 		"kwalletmanager",
 		"polkit-gnome-authentication-agent",
 	} {
-		if err := AssertNotL3BlockedTarget(blockedApp, "", ""); !errors.Is(err, errno.HardBlockedL3) {
+		if err := computer.AssertNotL3BlockedTarget(blockedApp, "", ""); !errors.Is(err, errno.HardBlockedL3) {
 			t.Fatalf("expected HARD_BLOCKED_L3 for %q, got %v", blockedApp, err)
 		}
 	}
 
 	// 5. ComputerToggleStore MUST fail closed on corrupted JSON and symlink without env fallback.
 	corruptHome := t.TempDir()
-	corruptCfg := filepath.Join(corruptHome, ComputerUseConfigFilename)
+	corruptCfg := filepath.Join(corruptHome, computer.ComputerUseConfigFilename)
 	if err := os.WriteFile(corruptCfg, []byte(`{not-valid-json`), 0o600); err != nil {
 		t.Fatalf("write corrupt config: %v", err)
 	}
 	envTrue := func(k string) (string, bool) {
-		if k == ComputerUseEnvVar {
+		if k == computer.ComputerUseEnvVar {
 			return "1", true
 		}
 		return "", false
 	}
-	corruptStore := NewComputerToggleStore(corruptHome, envTrue, nil)
+	corruptStore := computer.NewComputerToggleStore(corruptHome, envTrue, nil)
 	if st := corruptStore.ReadState(); st.Enabled || st.Source != "config_error" {
 		t.Fatalf("expected fail-closed config_error on corrupt JSON despite env=1, got %+v", st)
 	}
@@ -433,17 +435,17 @@ func TestComputerFailClosedRPCAndToggleAndCrossPlatformL3(t *testing.T) {
 		if err := os.WriteFile(targetFile, []byte(`{"enabled":true}`), 0o600); err != nil {
 			t.Fatalf("write targetFile: %v", err)
 		}
-		if err := os.Symlink(targetFile, filepath.Join(symHome, ComputerUseConfigFilename)); err != nil {
+		if err := os.Symlink(targetFile, filepath.Join(symHome, computer.ComputerUseConfigFilename)); err != nil {
 			t.Fatalf("create symlink: %v", err)
 		}
-		symStore := NewComputerToggleStore(symHome, envTrue, nil)
+		symStore := computer.NewComputerToggleStore(symHome, envTrue, nil)
 		if st := symStore.ReadState(); st.Enabled || st.Source != "config_error" {
 			t.Fatalf("expected fail-closed config_error on symlink despite env=1, got %+v", st)
 		}
 	}
 
 	// 6. ComputerRateLimiter (x/time/rate) evicts idle caller buckets after 2*window.
-	lim := NewComputerRateLimiter(2, time.Minute, func() time.Time { return *clockPtr })
+	lim := computer.NewComputerRateLimiter(2, time.Minute, func() time.Time { return *clockPtr })
 	if err := lim.Allow("caller_a"); err != nil {
 		t.Fatalf("allow caller_a: %v", err)
 	}
@@ -468,8 +470,8 @@ func TestComputerExecuteActionPIDOnlyBlocksL3Response(t *testing.T) {
 	if _, err := svc.SetEnabled(true); err != nil {
 		t.Fatalf("enable: %v", err)
 	}
-	dispatcher.registerHost(t, "mac_pid_l3", []hostbridge.Capability{hostbridge.CapabilityMacOSComputerUse}, "", "darwin")
-	fullCtx := ComputerExecutionContext{
+	dispatcher.registerHost(t, "mac_pid_l3", []protocol.Capability{protocol.CapabilityMacOSComputerUse}, "", "darwin")
+	fullCtx := computer.ExecutionContext{
 		BotID:                 botID,
 		SessionPermissionMode: permission.ModeFullAccess,
 		PermissionPolicy:      permission.Policy{AllowFullAccess: true},
@@ -497,8 +499,8 @@ func TestComputerExecuteActionPIDOnlyBlocksL3Response(t *testing.T) {
 		dispatcher.callFunc = func(_ context.Context, _, _ string, _ any) (json.RawMessage, error) {
 			return json.RawMessage(tc.resp), nil
 		}
-		if _, err := svc.ExecuteAction(ctx, ComputerActionRequest{
-			Action: ComputerActionClick,
+		if _, err := svc.ExecuteAction(ctx, computer.ActionRequest{
+			Action: computer.ComputerActionClick,
 			PID:    &pid,
 		}, fullCtx); !errors.Is(err, errno.HardBlockedL3) {
 			t.Fatalf("%s: expected HARD_BLOCKED_L3, got %v", tc.name, err)

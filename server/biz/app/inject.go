@@ -33,14 +33,21 @@ import (
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	"github.com/LunaY77/ello/server/biz/middleware"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
-	autosvc "github.com/LunaY77/ello/server/biz/service/automation"
-	connsvc "github.com/LunaY77/ello/server/biz/service/connector"
+	"github.com/LunaY77/ello/server/biz/service/automation/browser"
+	"github.com/LunaY77/ello/server/biz/service/automation/computer"
+	"github.com/LunaY77/ello/server/biz/service/connector/core"
+	"github.com/LunaY77/ello/server/biz/service/connector/github"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
-	hbsvc "github.com/LunaY77/ello/server/biz/service/hostbridge"
-	orchsvc "github.com/LunaY77/ello/server/biz/service/orchestrate"
+	"github.com/LunaY77/ello/server/biz/service/harness/skills"
+	hbhub "github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
-	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
+	"github.com/LunaY77/ello/server/biz/service/workspacert/terminal"
+	"github.com/LunaY77/ello/server/biz/service/workspacert/workbench"
 	"github.com/LunaY77/ello/server/pkg/tracer"
 )
 
@@ -66,21 +73,21 @@ type App struct {
 	Events           *authsvc.EventsService
 	Bootstrap        *authsvc.BootstrapService
 	Workspace        *wssvc.Service
-	Terminals        *wsrt.TerminalService
-	Workbench        *wsrt.WorkbenchService
+	Terminals        *terminal.Service
+	Workbench        *workbench.Service
 	Sessions         *sessionsvc.Service
 	Harnesses        *harnesssvc.Registry
-	Skills           *harnesssvc.SkillService
+	Skills           *skills.SkillService
 	Observability    *harnesssvc.ObservabilityService
-	HostBridge       *hbsvc.Bridge
-	Swarm            *orchsvc.SwarmService
-	Mailbox          *orchsvc.MailboxService
-	Workflows        *orchsvc.WorkflowEngine
-	Browser          *autosvc.BrowserService
-	Computer         *autosvc.ComputerService
-	Connectors       *connsvc.Manager
-	GitHub           *connsvc.GitHubService
-	RecoveryReport   sessionsvc.StartupRecoveryReport
+	HostBridge       *hbhub.Bridge
+	Swarm            *swarm.Service
+	Mailbox          *mailbox.Service
+	Workflows        *workflow.Engine
+	Browser          *browser.Service
+	Computer         *computer.Service
+	Connectors       *core.Manager
+	GitHub           *github.Service
+	RecoveryReport   scheduler.StartupRecoveryReport
 	Drain            *DrainState
 
 	version        string
@@ -97,7 +104,7 @@ type App struct {
 type multiRevocationNotifier struct {
 	hub        *realtime.Hub
 	ptyWS      *realtime.PTYWSGateway
-	hostBridge *hbsvc.Bridge
+	hostBridge *hbhub.Bridge
 }
 
 // KickDevice closes all active WS connections for deviceID across Hub, PTY WS,

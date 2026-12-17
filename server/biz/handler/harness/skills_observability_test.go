@@ -13,6 +13,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/pack"
 	harnessrouter "github.com/LunaY77/ello/server/biz/router/harness"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
+	"github.com/LunaY77/ello/server/biz/service/harness/skills"
 )
 
 func TestSkillsAndObservabilityHTTPHandlers(t *testing.T) {
@@ -35,7 +36,7 @@ func TestSkillsAndObservabilityHTTPHandlers(t *testing.T) {
 
 	reg := harnesssvc.NewRegistry(harnesssvc.RegistryOptions{})
 	t.Cleanup(func() { _ = reg.Close() })
-	skillSvc := harnesssvc.NewSkillService(harnesssvc.SkillServiceOptions{
+	skillSvc := skills.NewSkillService(skills.SkillServiceOptions{
 		PersonalRoots: []string{skillsRoot},
 	})
 	obsSvc := harnesssvc.NewObservabilityService(harnesssvc.ObservabilityOptions{
@@ -54,7 +55,7 @@ func TestSkillsAndObservabilityHTTPHandlers(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /v1/skills = %d %s", rec.Code, rec.Body.String())
 	}
-	var skillsResp harnesssvc.SkillListResponse
+	var skillsResp skills.SkillListResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &skillsResp); err != nil || len(skillsResp.Items) != 1 {
 		t.Fatalf("unexpected /v1/skills response: %s (err=%v)", rec.Body.String(), err)
 	}

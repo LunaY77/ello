@@ -20,6 +20,10 @@ import (
 	"github.com/LunaY77/ello/server/biz/pack"
 	harnessrouter "github.com/LunaY77/ello/server/biz/router/harness"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
+	hagy "github.com/LunaY77/ello/server/biz/service/harness/agy"
+	"github.com/LunaY77/ello/server/biz/service/harness/claude"
+	"github.com/LunaY77/ello/server/biz/service/harness/codex"
+	"github.com/LunaY77/ello/server/biz/service/harness/core"
 )
 
 const (
@@ -27,7 +31,7 @@ const (
 	handlerOAuthTestState   = "handler_csrf_state_1"
 )
 
-func fakeAgyLoginCmdFactory() harnesssvc.CommandFactory {
+func fakeAgyLoginCmdFactory() core.CommandFactory {
 	return func(ctx context.Context, _ string, args ...string) *exec.Cmd {
 		cmdArgs := append([]string{"-test.run=^TestHelperProcess$", "--"}, args...)
 		cmd := exec.CommandContext(ctx, os.Args[0], cmdArgs...)
@@ -70,7 +74,7 @@ func setupHarnessTestServer(t *testing.T) *server.Hertz {
 	prober := func(_ context.Context, binary string) (bool, string) {
 		return true, "2.5.0"
 	}
-	agy := harnesssvc.NewAgyAdapter(harnesssvc.AgyOptions{
+	agy := hagy.NewAdapter(hagy.Options{
 		Binary:        "agy",
 		CmdFactory:    fakeAgyLoginCmdFactory(),
 		StopGrace:     100 * time.Millisecond,
@@ -80,8 +84,8 @@ func setupHarnessTestServer(t *testing.T) *server.Hertz {
 		},
 	})
 	reg := harnesssvc.NewRegistry(harnesssvc.RegistryOptions{
-		Claude: harnesssvc.NewClaudeAdapter(harnesssvc.ClaudeOptions{VersionProber: prober}),
-		Codex:  harnesssvc.NewCodexAdapter(harnesssvc.CodexOptions{VersionProber: prober}),
+		Claude: claude.NewAdapter(claude.Options{VersionProber: prober}),
+		Codex:  codex.NewAdapter(codex.Options{VersionProber: prober}),
 		AGY:    agy,
 	})
 	t.Cleanup(func() { _ = reg.Close() })
@@ -110,7 +114,7 @@ func TestAll9HarnessRoutesEndToEnd(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /v1/harnesses = %d %s", rec.Code, rec.Body.String())
 	}
-	var listResp harnesssvc.ListResponse
+	var listResp core.ListResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil || len(listResp.Items) != 4 {
 		t.Fatalf("expected 4 harnesses, got %d (err=%v)", len(listResp.Items), err)
 	}
@@ -142,8 +146,8 @@ func TestAll9HarnessRoutesEndToEnd(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /v1/harnesses/agy/auth/login = %d %s", rec.Code, rec.Body.String())
 	}
-	var startedFlow harnesssvc.AgyAuthFlowStatus
-	if err := json.Unmarshal(rec.Body.Bytes(), &startedFlow); err != nil || startedFlow.FlowID == "" || startedFlow.Phase != harnesssvc.AgySignInWaiting || startedFlow.URL == nil {
+	var startedFlow hagy.AuthFlowStatus
+	if err := json.Unmarshal(rec.Body.Bytes(), &startedFlow); err != nil || startedFlow.FlowID == "" || startedFlow.Phase != hagy.SignInWaiting || startedFlow.URL == nil {
 		t.Fatalf("unexpected login flow response: %s (err=%v)", rec.Body.String(), err)
 	}
 
@@ -152,8 +156,8 @@ func TestAll9HarnessRoutesEndToEnd(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /v1/harnesses/agy/auth/status (waiting) = %d %s", rec.Code, rec.Body.String())
 	}
-	var waitingStatus harnesssvc.AgyAuthStatusResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &waitingStatus); err != nil || waitingStatus.Flow == nil || waitingStatus.Flow.FlowID != startedFlow.FlowID || waitingStatus.Flow.Phase != harnesssvc.AgySignInWaiting {
+	var waitingStatus hagy.AuthStatusResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &waitingStatus); err != nil || waitingStatus.Flow == nil || waitingStatus.Flow.FlowID != startedFlow.FlowID || waitingStatus.Flow.Phase != hagy.SignInWaiting {
 		t.Fatalf("unexpected waiting auth status: %s (err=%v)", rec.Body.String(), err)
 	}
 
@@ -169,8 +173,8 @@ func TestAll9HarnessRoutesEndToEnd(t *testing.T) {
 	if strings.Contains(rec.Body.String(), secretCode) {
 		t.Fatalf("OAuth secret code leaked in complete response: %s", rec.Body.String())
 	}
-	var completedFlow harnesssvc.AgyAuthFlowStatus
-	if err := json.Unmarshal(rec.Body.Bytes(), &completedFlow); err != nil || completedFlow.Phase != harnesssvc.AgySignInSignedIn {
+	var completedFlow hagy.AuthFlowStatus
+	if err := json.Unmarshal(rec.Body.Bytes(), &completedFlow); err != nil || completedFlow.Phase != hagy.SignInSignedIn {
 		t.Fatalf("expected signedIn phase, got %s (err=%v)", rec.Body.String(), err)
 	}
 
@@ -179,8 +183,8 @@ func TestAll9HarnessRoutesEndToEnd(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /v1/harnesses/agy/auth/status (signedIn) = %d %s", rec.Code, rec.Body.String())
 	}
-	var signedStatus harnesssvc.AgyAuthStatusResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &signedStatus); err != nil || signedStatus.Authenticated == nil || !*signedStatus.Authenticated || signedStatus.Flow == nil || signedStatus.Flow.Phase != harnesssvc.AgySignInSignedIn {
+	var signedStatus hagy.AuthStatusResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &signedStatus); err != nil || signedStatus.Authenticated == nil || !*signedStatus.Authenticated || signedStatus.Flow == nil || signedStatus.Flow.Phase != hagy.SignInSignedIn {
 		t.Fatalf("unexpected signedIn auth status: %s (err=%v)", rec.Body.String(), err)
 	}
 
@@ -189,16 +193,16 @@ func TestAll9HarnessRoutesEndToEnd(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /v1/harnesses/agy/auth/login (cancel flow) = %d %s", rec.Code, rec.Body.String())
 	}
-	var cancelTarget harnesssvc.AgyAuthFlowStatus
-	if err := json.Unmarshal(rec.Body.Bytes(), &cancelTarget); err != nil || cancelTarget.FlowID == "" || cancelTarget.Phase != harnesssvc.AgySignInWaiting {
+	var cancelTarget hagy.AuthFlowStatus
+	if err := json.Unmarshal(rec.Body.Bytes(), &cancelTarget); err != nil || cancelTarget.FlowID == "" || cancelTarget.Phase != hagy.SignInWaiting {
 		t.Fatalf("unexpected second login flow response: %s (err=%v)", rec.Body.String(), err)
 	}
 	rec = performHarness(h, http.MethodPost, "/v1/harnesses/agy/auth/cancel", map[string]any{"flow_id": cancelTarget.FlowID})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /v1/harnesses/agy/auth/cancel = %d %s", rec.Code, rec.Body.String())
 	}
-	var cancelledFlow harnesssvc.AgyAuthFlowStatus
-	if err := json.Unmarshal(rec.Body.Bytes(), &cancelledFlow); err != nil || cancelledFlow.Phase != harnesssvc.AgySignInCancelled {
+	var cancelledFlow hagy.AuthFlowStatus
+	if err := json.Unmarshal(rec.Body.Bytes(), &cancelledFlow); err != nil || cancelledFlow.Phase != hagy.SignInCancelled {
 		t.Fatalf("expected cancelled phase, got %s (err=%v)", rec.Body.String(), err)
 	}
 
@@ -207,7 +211,7 @@ func TestAll9HarnessRoutesEndToEnd(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /v1/harnesses/agy/circuit-breaker/reset = %d %s", rec.Code, rec.Body.String())
 	}
-	var probe harnesssvc.ProbeResult
+	var probe core.ProbeResult
 	if err := json.Unmarshal(rec.Body.Bytes(), &probe); err != nil || probe.HarnessID != "agy" || probe.CircuitBreaker.State != "closed" {
 		t.Fatalf("unexpected reset response: %s (err=%v)", rec.Body.String(), err)
 	}

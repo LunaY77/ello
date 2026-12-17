@@ -15,16 +15,35 @@ import (
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	sessionhandler "github.com/LunaY77/ello/server/biz/handler/session"
 	"github.com/LunaY77/ello/server/biz/middleware"
-	autosvc "github.com/LunaY77/ello/server/biz/service/automation"
+	"github.com/LunaY77/ello/server/biz/service/automation/browser"
+	"github.com/LunaY77/ello/server/biz/service/automation/computer"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
-	connsvc "github.com/LunaY77/ello/server/biz/service/connector"
+	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	"github.com/LunaY77/ello/server/biz/service/bot/memory"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	"github.com/LunaY77/ello/server/biz/service/connector/core"
+	"github.com/LunaY77/ello/server/biz/service/connector/github"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
-	hbsvc "github.com/LunaY77/ello/server/biz/service/hostbridge"
-	orchsvc "github.com/LunaY77/ello/server/biz/service/orchestrate"
+	hcore "github.com/LunaY77/ello/server/biz/service/harness/core"
+	"github.com/LunaY77/ello/server/biz/service/harness/native"
+	"github.com/LunaY77/ello/server/biz/service/harness/skills"
+	hbhub "github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
 	"github.com/LunaY77/ello/server/biz/service/permission"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
+	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
+	"github.com/LunaY77/ello/server/biz/service/workspace/git"
+	"github.com/LunaY77/ello/server/biz/service/workspace/prs"
 	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
+	"github.com/LunaY77/ello/server/biz/service/workspacert/files"
+	"github.com/LunaY77/ello/server/biz/service/workspacert/ports"
+	"github.com/LunaY77/ello/server/biz/service/workspacert/terminal"
+	"github.com/LunaY77/ello/server/biz/service/workspacert/workbench"
 	"github.com/LunaY77/ello/server/pkg/proc"
 	"github.com/LunaY77/ello/server/pkg/tracer"
 )
@@ -32,37 +51,37 @@ import (
 type domainBundle struct {
 	workspaceSvc     *wssvc.Service
 	dirBrowser       *wssvc.DirectoryBrowser
-	prSvc            *wssvc.PrService
-	codeComments     *wsrt.CodeCommentService
-	fileSvc          *wsrt.FileService
-	searchSvc        *wsrt.SearchService
-	terminalSvc      *wsrt.TerminalService
-	portScanner      *wsrt.PortScanner
-	watcherBridge    *wsrt.WatcherBridge
-	workbenchSvc     *wsrt.WorkbenchService
+	prSvc            *prs.Service
+	codeComments     *files.CodeCommentService
+	fileSvc          *files.FileService
+	searchSvc        *files.SearchService
+	terminalSvc      *terminal.Service
+	portScanner      *ports.Scanner
+	watcherBridge    *files.WatcherBridge
+	workbenchSvc     *workbench.Service
 	internalWorktree *wsrt.InternalWorktreeService
 	botSvc           *botsvc.Service
 	folderSvc        *botsvc.FolderService
-	memorySvc        *botsvc.MemoryService
-	workItemSvc      *botsvc.WorkItemService
-	inboxSvc         *botsvc.InboxService
-	askWaiters       *botsvc.AskWaiterRegistry
+	memorySvc        *memory.Service
+	workItemSvc      *workitem.Service
+	inboxSvc         *inbox.Service
+	askWaiters       *inbox.AskWaiterRegistry
 	permissionEng    *permission.Engine
-	skillSvc         *harnesssvc.SkillService
+	skillSvc         *skills.SkillService
 	observabilitySvc *harnesssvc.ObservabilityService
 	harnessRegistry  *harnesssvc.Registry
 	sessionSvc       *sessionsvc.Service
 	sessionHandler   *sessionhandler.Handler
-	hostBridge       *hbsvc.Bridge
-	swarmSvc         *orchsvc.SwarmService
-	mailboxSvc       *orchsvc.MailboxService
-	workflowEngine   *orchsvc.WorkflowEngine
-	headlessPool     *autosvc.HeadlessBrowserPool
-	browserSvc       *autosvc.BrowserService
-	computerSvc      *autosvc.ComputerService
-	connectorMgr     *connsvc.Manager
-	connectorOutbox  *connsvc.Outbox
-	githubSvc        *connsvc.GitHubService
+	hostBridge       *hbhub.Bridge
+	swarmSvc         *swarm.Service
+	mailboxSvc       *mailbox.Service
+	workflowEngine   *workflow.Engine
+	headlessPool     *browser.HeadlessBrowserPool
+	browserSvc       *browser.Service
+	computerSvc      *computer.Service
+	connectorMgr     *core.Manager
+	connectorOutbox  *core.Outbox
+	githubSvc        *github.Service
 	ptyWSGateway     *realtime.PTYWSGateway
 	runTokens        *RunTokenStore
 	internalHertz    *server.Hertz
@@ -70,7 +89,7 @@ type domainBundle struct {
 	internalAddr     string
 	internalURL      string
 	internalUnixPath string
-	recoveryReport   sessionsvc.StartupRecoveryReport
+	recoveryReport   scheduler.StartupRecoveryReport
 }
 
 func assembleDomains(
@@ -127,9 +146,9 @@ func initWorkspaceAndRuntime(
 	}
 
 	globalPub := globalEventBusAdapter{bus: hub.Bus()}
-	b.watcherBridge = wsrt.NewWatcherBridge(wsrt.WatcherBridgeConfig{GlobalBus: globalPub})
-	b.portScanner = wsrt.NewPortScanner(wsrt.PortScanConfig{DB: pair})
-	b.terminalSvc = wsrt.NewTerminalService(wsrt.TerminalServiceConfig{
+	b.watcherBridge = files.NewWatcherBridge(files.WatcherBridgeConfig{GlobalBus: globalPub})
+	b.portScanner = ports.NewScanner(ports.Config{DB: pair})
+	b.terminalSvc = terminal.NewService(terminal.ServiceConfig{
 		DB:              pair,
 		GlobalBus:       globalPub,
 		PortInvalidator: b.portScanner.Invalidate,
@@ -142,7 +161,7 @@ func initWorkspaceAndRuntime(
 	b.workspaceSvc = wssvc.NewService(wssvc.ServiceConfig{
 		DB:               pair,
 		Browser:          dirBrowser,
-		GitRunner:        wssvc.NewGitRunner(nil),
+		GitRunner:        git.NewRunner(nil),
 		WorktreesBaseDir: worktreesBaseDir,
 		OnWorktreeSleep: func(sleepCtx context.Context, worktreeID string) error {
 			b.terminalSvc.SleepWorktree(sleepCtx, worktreeID)
@@ -151,15 +170,15 @@ func initWorkspaceAndRuntime(
 			return nil
 		},
 	})
-	b.prSvc = wssvc.NewPrService(wssvc.PrServiceConfig{Workspace: b.workspaceSvc})
+	b.prSvc = prs.NewService(prs.Config{Workspace: b.workspaceSvc})
 	// Leave OnChangeEvent and GlobalBus nil: all code_comment mutations write
 	// change_events via WriteTxWithEvents and publish once through DBPair's
 	// committed-change hook with the exact SQLite seq.
-	b.codeComments = wsrt.NewCodeCommentService(wsrt.CodeCommentServiceConfig{
+	b.codeComments = files.NewCodeCommentService(files.CodeCommentServiceConfig{
 		DB: pair,
 	})
-	b.fileSvc = wsrt.NewFileService(pair, wsrt.FileServiceConfig{})
-	b.searchSvc = wsrt.NewSearchService(pair, wsrt.SearchServiceConfig{})
+	b.fileSvc = files.NewFileService(pair, files.FileServiceConfig{})
+	b.searchSvc = files.NewSearchService(pair, files.SearchServiceConfig{})
 	b.internalWorktree = wsrt.NewInternalWorktreeService(pair, b.workspaceSvc)
 	return nil
 }
@@ -179,9 +198,9 @@ func initBotAndSessionAndHarness(
 	if err != nil {
 		return fmt.Errorf("init session journal store: %w", err)
 	}
-	journalCoord := sessionsvc.NewJournalCoordinator(pair, journalStore)
+	journalCoord := sessjournal.NewCoordinator(pair, journalStore)
 	b.permissionEng = permission.NewEngine(nil, nil)
-	b.skillSvc = harnesssvc.NewSkillService(harnesssvc.SkillServiceOptions{})
+	b.skillSvc = skills.NewSkillService(skills.SkillServiceOptions{})
 	b.observabilitySvc = buildObservabilityService(dataDir, pair, redactor)
 	nativeAdapter := buildNativeAdapter(dataDir, pair, journalStore, journalCoord, redactor, b)
 	b.harnessRegistry = harnesssvc.NewRegistry(harnesssvc.RegistryOptions{
@@ -189,22 +208,22 @@ func initBotAndSessionAndHarness(
 	})
 	runnerBridge := &harnesssvc.SessionRunnerBridge{
 		Registry: b.harnessRegistry,
-		Approval: &harnesssvc.PermissionApprovalBridge{
+		Approval: &hcore.PermissionApprovalBridge{
 			Engine:              b.permissionEng,
 			Policy:              permission.Policy{ElloHome: dataDir},
-			InteractiveApprover: harnesssvc.NewInboxInteractiveApprover(b.inboxSvc, b.askWaiters),
+			InteractiveApprover: native.NewInboxInteractiveApprover(b.inboxSvc, b.askWaiters),
 		},
 		Redactor: redactor.Redactor(),
-		EnvBuilder: func(runCtx context.Context, req sessionsvc.RunExecRequest) (map[string]string, map[string]struct{}, func()) {
+		EnvBuilder: func(runCtx context.Context, req scheduler.RunExecRequest) (map[string]string, map[string]struct{}, func()) {
 			return MintRunSubprocessEnv(runCtx, pair, b.runTokens, b.internalURL, req)
 		},
 	}
 
-	sessBus := sessionsvc.NewEventBus(sessionsvc.BusOptions{
+	sessBus := sse.NewEventBus(sse.BusOptions{
 		HeartbeatInterval: opts.Config.Server.SSEHeartbeatInterval(),
 		Redactor:          redactor.Redactor(),
 	})
-	b.workbenchSvc = wsrt.NewWorkbenchService(wsrt.WorkbenchServiceConfig{
+	b.workbenchSvc = workbench.NewService(workbench.ServiceConfig{
 		DB:               pair,
 		ElloHome:         dataDir,
 		Terminals:        b.terminalSvc,
@@ -220,7 +239,7 @@ func initBotAndSessionAndHarness(
 		Journal:       journalCoord,
 		Runner:        runnerBridge,
 		Bus:           sessBus,
-		Gate:          sessionsvc.NewConcurrencyGate(nil, nil),
+		Gate:          scheduler.NewConcurrencyGate(nil, nil),
 		GitCheckpoint: &GitCheckpointAdapter{DB: pair, Workspace: b.workspaceSvc},
 		ElloHome:      dataDir,
 		AgyQuotaProvider: func() *sessionsvc.QuotaSnapshotForUsage {
@@ -253,7 +272,13 @@ func initBotServices(dataDir string, pair *dal.DBPair, b *domainBundle) error {
 	if err := os.MkdirAll(attachRoot, 0o755); err != nil {
 		return fmt.Errorf("create attachments dir: %w", err)
 	}
-	memSvc, err := botsvc.NewMemoryService(pair, botsRoot, nil)
+	inboxSvc, err := inbox.NewService(pair, nil)
+	if err != nil {
+		return fmt.Errorf("init inbox service: %w", err)
+	}
+	memSvc, err := memory.NewService(pair, botsRoot, nil,
+		memory.WithCandidatePublisher(botsvc.NewInboxCandidatePublisher(inboxSvc)),
+	)
 	if err != nil {
 		return fmt.Errorf("init memory service: %w", err)
 	}
@@ -265,20 +290,16 @@ func initBotServices(dataDir string, pair *dal.DBPair, b *domainBundle) error {
 	if err != nil {
 		return fmt.Errorf("init folder service: %w", err)
 	}
-	itemSvc, err := botsvc.NewWorkItemService(pair, attachRoot, nil)
+	itemSvc, err := workitem.NewService(pair, attachRoot, nil)
 	if err != nil {
 		return fmt.Errorf("init work item service: %w", err)
-	}
-	inboxSvc, err := botsvc.NewInboxService(pair, nil)
-	if err != nil {
-		return fmt.Errorf("init inbox service: %w", err)
 	}
 	b.memorySvc = memSvc
 	b.botSvc = botSvc
 	b.folderSvc = folderSvc
 	b.workItemSvc = itemSvc
 	b.inboxSvc = inboxSvc
-	b.askWaiters = botsvc.NewAskWaiterRegistry()
+	b.askWaiters = inbox.NewAskWaiterRegistry()
 	return nil
 }
 
@@ -318,17 +339,17 @@ func buildNativeAdapter(
 	dataDir string,
 	pair *dal.DBPair,
 	journalStore *journal.Store,
-	journalCoord *sessionsvc.JournalCoordinator,
+	journalCoord *sessjournal.Coordinator,
 	redactor *SecretRedactorAdapter,
 	b *domainBundle,
-) *harnesssvc.NativeAdapter {
-	return harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+) *native.Adapter {
+	return native.NewAdapter(native.Options{
 		ElloHome:           dataDir,
 		DB:                 pair,
 		Journal:            journalStore,
 		JournalCoordinator: journalCoord,
 		Skills:             b.skillSvc,
-		Domain: harnesssvc.NativeDomainServices{
+		Domain: native.DomainServices{
 			Memory:     b.memorySvc,
 			WorkItems:  b.workItemSvc,
 			Inbox:      b.inboxSvc,

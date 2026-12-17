@@ -10,7 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/LunaY77/ello/server/biz/service/harness"
+	"github.com/LunaY77/ello/server/biz/service/harness/claude"
+	"github.com/LunaY77/ello/server/biz/service/harness/core"
 )
 
 func emptyLookupEnv(string) string { return "" }
@@ -19,7 +20,7 @@ func mapLookupEnv(values map[string]string) func(string) string {
 	return func(k string) string { return values[k] }
 }
 
-func mockInstalledProber(ver string) harness.VersionProber {
+func mockInstalledProber(ver string) core.VersionProber {
 	return func(_ context.Context, _ string) (bool, string) {
 		return true, ver
 	}
@@ -35,13 +36,13 @@ func writeTestFile(t *testing.T, path, content string) {
 	}
 }
 
-func findModelByID(models []harness.ModelCapabilitySchema, id string) (harness.ModelCapabilitySchema, bool) {
+func findModelByID(models []core.ModelCapabilitySchema, id string) (core.ModelCapabilitySchema, bool) {
 	for _, m := range models {
 		if m.ModelID == id {
 			return m, true
 		}
 	}
-	return harness.ModelCapabilitySchema{}, false
+	return core.ModelCapabilitySchema{}, false
 }
 
 func TestClaudeDynamicModelDiscoveryPriorityLabelsAndOverrides(t *testing.T) {
@@ -108,7 +109,7 @@ func TestClaudeDynamicModelDiscoveryPriorityLabelsAndOverrides(t *testing.T) {
 		"CLAUDE_CODE_MODEL_CAPABILITIES": "qwen/qwen3-coder=context:256k,efforts:low|xhigh,fast:true,vision:false,label:Qwen3 Coder,routing_group:Qwen;dsl-only/model-b=context:1m,thinking:false,ultracode",
 	})
 
-	adapter := harness.NewClaudeAdapter(harness.ClaudeOptions{
+	adapter := claude.NewAdapter(claude.Options{
 		VersionProber: mockInstalledProber("2.1.0"),
 		ConfigDir:     cfgDir,
 		LookupEnv:     env,
@@ -136,7 +137,7 @@ func TestClaudeDynamicModelDiscoveryPriorityLabelsAndOverrides(t *testing.T) {
 	if !ok {
 		t.Fatal("missing kimi-code-cn/k3.1-pro[1m]")
 	}
-	if kimi.DisplayName != "Kimi K3.1 Pro 1M" || kimi.ContextWindow != 1_000_000 || kimi.PricingPerMTok != nil || len(kimi.ProviderCommands) != len(harness.DefaultClaudeCommands) {
+	if kimi.DisplayName != "Kimi K3.1 Pro 1M" || kimi.ContextWindow != 1_000_000 || kimi.PricingPerMTok != nil || len(kimi.ProviderCommands) != len(claude.DefaultClaudeCommands) {
 		t.Fatalf("unexpected kimi metadata: %+v", kimi)
 	}
 
@@ -225,7 +226,7 @@ func TestClaudeDynamicModelDiscoveryScaleCapAndSecurityGuards(t *testing.T) {
 	}
 	writeTestFile(t, filepath.Join(dir75, "settings.json"), fmt.Sprintf(`{"modelPicker":{"options":[%s]}}`, strings.Join(opts75, ",")))
 
-	adapter75 := harness.NewClaudeAdapter(harness.ClaudeOptions{
+	adapter75 := claude.NewAdapter(claude.Options{
 		VersionProber: mockInstalledProber("2.0.0"),
 		ConfigDir:     dir75,
 		LookupEnv:     emptyLookupEnv,
@@ -242,7 +243,7 @@ func TestClaudeDynamicModelDiscoveryScaleCapAndSecurityGuards(t *testing.T) {
 		opts550 = append(opts550, fmt.Sprintf(`"bulk/model-%04d"`, i))
 	}
 	writeTestFile(t, filepath.Join(dirCap, "settings.json"), fmt.Sprintf(`{"availableModels":[%s]}`, strings.Join(opts550, ",")))
-	adapterCap := harness.NewClaudeAdapter(harness.ClaudeOptions{
+	adapterCap := claude.NewAdapter(claude.Options{
 		VersionProber: mockInstalledProber("2.0.0"),
 		ConfigDir:     dirCap,
 		LookupEnv:     emptyLookupEnv,
@@ -272,7 +273,7 @@ func TestClaudeDynamicModelDiscoveryScaleCapAndSecurityGuards(t *testing.T) {
 			"opusplan"
 		]
 	}`, longID))
-	adapterBad := harness.NewClaudeAdapter(harness.ClaudeOptions{
+	adapterBad := claude.NewAdapter(claude.Options{
 		VersionProber: mockInstalledProber("2.0.0"),
 		ConfigDir:     dirBad,
 		LookupEnv:     emptyLookupEnv,
@@ -281,8 +282,8 @@ func TestClaudeDynamicModelDiscoveryScaleCapAndSecurityGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Probe adversarial: %v", err)
 	}
-	if len(resBad.Models) != len(harness.DefaultClaudeModels) {
-		t.Fatalf("expected fallback to DefaultClaudeModels (%d), got %d: %+v", len(harness.DefaultClaudeModels), len(resBad.Models), resBad.Models)
+	if len(resBad.Models) != len(claude.DefaultClaudeModels) {
+		t.Fatalf("expected fallback to DefaultClaudeModels (%d), got %d: %+v", len(claude.DefaultClaudeModels), len(resBad.Models), resBad.Models)
 	}
 
 	// 4. Malformed JSON, oversized (>2 MiB) file, and directory at settings.json degrade silently to DefaultClaudeModels.
@@ -306,13 +307,13 @@ func TestClaudeDynamicModelDiscoveryScaleCapAndSecurityGuards(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			tc.setup(dir)
-			ad := harness.NewClaudeAdapter(harness.ClaudeOptions{
+			ad := claude.NewAdapter(claude.Options{
 				VersionProber: mockInstalledProber("2.0.0"),
 				ConfigDir:     dir,
 				LookupEnv:     emptyLookupEnv,
 			})
 			res, err := ad.Probe(ctx)
-			if err != nil || len(res.Models) != len(harness.DefaultClaudeModels) {
+			if err != nil || len(res.Models) != len(claude.DefaultClaudeModels) {
 				t.Fatalf("%s: expected fallback to DefaultClaudeModels, got len=%d err=%v", tc.name, len(res.Models), err)
 			}
 		})
@@ -321,7 +322,7 @@ func TestClaudeDynamicModelDiscoveryScaleCapAndSecurityGuards(t *testing.T) {
 	// 5. CLAUDE_CONFIG_DIR env resolution works when ConfigDir is empty.
 	dirEnv := t.TempDir()
 	writeTestFile(t, filepath.Join(dirEnv, "settings.json"), `{"model":"env-dir/custom-model[1m]"}`)
-	adapterEnv := harness.NewClaudeAdapter(harness.ClaudeOptions{
+	adapterEnv := claude.NewAdapter(claude.Options{
 		VersionProber: mockInstalledProber("2.0.0"),
 		LookupEnv:     mapLookupEnv(map[string]string{"CLAUDE_CONFIG_DIR": dirEnv}),
 	})
@@ -332,7 +333,7 @@ func TestClaudeDynamicModelDiscoveryScaleCapAndSecurityGuards(t *testing.T) {
 
 	// 6. JSON format in CLAUDE_CODE_MODEL_CAPABILITIES env var.
 	dirJSONEnv := t.TempDir()
-	adapterJSONEnv := harness.NewClaudeAdapter(harness.ClaudeOptions{
+	adapterJSONEnv := claude.NewAdapter(claude.Options{
 		VersionProber: mockInstalledProber("2.0.0"),
 		ConfigDir:     dirJSONEnv,
 		LookupEnv: mapLookupEnv(map[string]string{
@@ -372,7 +373,7 @@ func TestClaudeBareEffortFlagsColonSpecOrderAndCacheStaleness(t *testing.T) {
 	settingsPath := filepath.Join(cfgDir, "settings.json")
 	writeTestFile(t, settingsPath, settings)
 
-	adapter := harness.NewClaudeAdapter(harness.ClaudeOptions{
+	adapter := claude.NewAdapter(claude.Options{
 		VersionProber: mockInstalledProber("2.1.0"),
 		ConfigDir:     cfgDir,
 		LookupEnv:     emptyLookupEnv,

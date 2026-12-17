@@ -11,13 +11,11 @@
 //   - bot/workitem: WorkItem hierarchy (depth <= 3), bounded-BFS DAG
 //     dependencies, 5-gate done closing verification, internal agent bridge
 //     scoping, and Range-streaming attachment store.
-//
-// Transitional type aliases and constructors are exported from aliases.go so
-// sibling packages continue compiling without cross-domain edits.
 package bot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -31,6 +29,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/memory"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -57,13 +56,13 @@ var (
 type Service struct {
 	db      *dal.DBPair
 	sandbox *memory.RootSandbox
-	memory  *MemoryService
-	waiters *AskWaiterRegistry
+	memory  *memory.Service
+	waiters *inbox.AskWaiterRegistry
 	logger  *slog.Logger
 }
 
 // NewService constructs a Bot Service backed by db and homeDir.
-func NewService(db *dal.DBPair, homeDir string, memSvc *MemoryService, logger *slog.Logger) (*Service, error) {
+func NewService(db *dal.DBPair, homeDir string, memSvc *memory.Service, logger *slog.Logger) (*Service, error) {
 	if db == nil {
 		return nil, errno.InternalError.WithMessage("database pair is required")
 	}
@@ -75,8 +74,14 @@ func NewService(db *dal.DBPair, homeDir string, memSvc *MemoryService, logger *s
 		logger = slog.Default()
 	}
 	if memSvc == nil {
+		inboxSvc, iErr := inbox.NewService(db, logger)
+		if iErr != nil {
+			return nil, iErr
+		}
 		var mErr error
-		memSvc, mErr = NewMemoryService(db, homeDir, logger)
+		memSvc, mErr = memory.NewService(db, homeDir, logger,
+			memory.WithCandidatePublisher(NewInboxCandidatePublisher(inboxSvc)),
+		)
 		if mErr != nil {
 			return nil, mErr
 		}
@@ -92,7 +97,7 @@ func NewService(db *dal.DBPair, homeDir string, memSvc *MemoryService, logger *s
 // SetAskWaiters attaches an optional AskWaiterRegistry so ResetHomeSession
 // with ForceStop=true wakes blocked POST /internal/v1/ask --wait callers
 // immediately after committing ignored inbox transitions.
-func (s *Service) SetAskWaiters(waiters *AskWaiterRegistry) {
+func (s *Service) SetAskWaiters(waiters *inbox.AskWaiterRegistry) {
 	if s != nil {
 		s.waiters = waiters
 	}
@@ -135,7 +140,7 @@ func (s *Service) Create(ctx context.Context, in CreateBotInput) (*View, error) 
 		return nil, fmt.Errorf("generate home session id: %w", err)
 	}
 
-	initialSoul := DefaultSoulContent(name, defaults.role)
+	initialSoul := memory.DefaultSoulContent(name, defaults.role)
 	if in.InitialSoul != nil {
 		initialSoul = *in.InitialSoul
 	}
@@ -213,7 +218,7 @@ func (s *Service) GetDetail(ctx context.Context, botID string) (*DetailView, err
 // List returns a cursor-paginated page of Bots with batched runtime hydration.
 func (s *Service) List(ctx context.Context, opts ListBotsOptions) (*Page, error) {
 	limit := inbox.ClampPageLimit(opts.Limit, 50, 200)
-	curCreatedAt, curID, hasCursor, err := DecodePairCursor(opts.Cursor)
+	curCreatedAt, curID, hasCursor, err := inbox.DecodePairCursor(opts.Cursor)
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +256,7 @@ func (s *Service) List(ctx context.Context, opts ListBotsOptions) (*Page, error)
 	var nextCursor *string
 	if hasMore && len(rows) > 0 {
 		last := rows[len(rows)-1]
-		encoded := EncodeCursor(last.CreatedAt, last.ID)
+		encoded := inbox.EncodeCursor(last.CreatedAt, last.ID)
 		nextCursor = &encoded
 	}
 	return &Page{
@@ -1208,10 +1213,10 @@ type SQLiteBundle struct {
 	db      *dal.DBPair
 	Bots    *Service
 	Folders *FolderService
-	Memory  *MemoryService
-	Items   *WorkItemService
-	Inbox   *InboxService
-	Waiters *AskWaiterRegistry
+	Memory  *memory.Service
+	Items   *workitem.Service
+	Inbox   *inbox.Service
+	Waiters *inbox.AskWaiterRegistry
 }
 
 // OpenSQLiteBundle opens a real SQLite WAL DBPair (supporting ":memory:") and
@@ -1225,7 +1230,7 @@ func OpenSQLiteBundle(ctx context.Context, cfg SQLiteBundleConfig) (*SQLiteBundl
 	if err != nil {
 		return nil, fmt.Errorf("open bot sqlite db: %w", err)
 	}
-	inboxSvc, err := NewInboxService(pair, cfg.Logger)
+	inboxSvc, err := inbox.NewService(pair, cfg.Logger)
 	if err != nil {
 		_ = pair.Close()
 		return nil, err
@@ -1247,12 +1252,12 @@ func OpenSQLiteBundle(ctx context.Context, cfg SQLiteBundleConfig) (*SQLiteBundl
 		_ = pair.Close()
 		return nil, err
 	}
-	itemSvc, err := NewWorkItemService(pair, cfg.AttachmentsDir, cfg.Logger)
+	itemSvc, err := workitem.NewService(pair, cfg.AttachmentsDir, cfg.Logger)
 	if err != nil {
 		_ = pair.Close()
 		return nil, err
 	}
-	waiters := NewAskWaiterRegistry()
+	waiters := inbox.NewAskWaiterRegistry()
 	botSvc.SetAskWaiters(waiters)
 	return &SQLiteBundle{
 		db:      pair,
@@ -1279,6 +1284,57 @@ func (b *SQLiteBundle) Close() error {
 		return nil
 	}
 	return b.db.Close()
+}
+
+// NewInboxCandidatePublisher returns a memory.CandidatePublisher that creates
+// pending memory_candidate approval cards in inboxSvc without introducing a
+// direct package dependency from bot/memory to bot/inbox.
+func NewInboxCandidatePublisher(inboxSvc *inbox.Service) memory.CandidatePublisher {
+	return &inboxCandidatePublisher{inbox: inboxSvc}
+}
+
+type inboxCandidatePublisher struct {
+	inbox *inbox.Service
+}
+
+// PublishMemoryCandidate implements memory.CandidatePublisher by creating a
+// pending memory_candidate Inbox approval card.
+func (p *inboxCandidatePublisher) PublishMemoryCandidate(
+	ctx context.Context,
+	botID string,
+	sessionID *string,
+	c memory.InferredCandidate,
+) error {
+	sessID := c.SourceSessionID
+	if sessID == nil {
+		sessID = sessionID
+	}
+	conf := c.Confidence
+	payloadBytes, err := inbox.MarshalCanonicalJSON(struct {
+		BotID           string   `json:"bot_id"`
+		TopicName       string   `json:"topic_name"`
+		ProposedDiff    string   `json:"proposed_diff"`
+		SourceSessionID *string  `json:"source_session_id,omitempty"`
+		Confidence      *float64 `json:"confidence"`
+	}{
+		BotID:           botID,
+		TopicName:       c.TopicName,
+		ProposedDiff:    c.Body,
+		SourceSessionID: sessID,
+		Confidence:      &conf,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = p.inbox.CreateItem(ctx, inbox.CreateItemInput{
+		Kind:      inbox.KindMemoryCandidate,
+		BotID:     botID,
+		SessionID: sessID,
+		Title:     fmt.Sprintf("Review inferred memory: %s", c.TopicName),
+		Summary:   c.Description,
+		Payload:   json.RawMessage(payloadBytes),
+	})
+	return err
 }
 
 func dedupeIDs(in []string) []string {

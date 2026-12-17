@@ -13,8 +13,13 @@ import (
 	"time"
 
 	"github.com/LunaY77/ello/server/biz/service/harness"
+	hagy "github.com/LunaY77/ello/server/biz/service/harness/agy"
+	"github.com/LunaY77/ello/server/biz/service/harness/claude"
+	"github.com/LunaY77/ello/server/biz/service/harness/codex"
+	"github.com/LunaY77/ello/server/biz/service/harness/core"
 	"github.com/LunaY77/ello/server/biz/service/permission"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/proc"
 )
@@ -58,23 +63,23 @@ func (f *fakeLoginProcess) ForceKill() error {
 
 func TestAgyGuardComplianceAndCircuitBreaker(t *testing.T) {
 	// Honest clientInfo succeeds; spoofed Google/Antigravity names are rejected.
-	info, err := harness.BuildAgyClientInfo("ello", "0.2.0")
+	info, err := hagy.BuildClientInfo("ello", "0.2.0")
 	if err != nil || info.Name != "ello" {
 		t.Fatalf("BuildAgyClientInfo honest failed: info=%+v err=%v", info, err)
 	}
-	if _, err := harness.BuildAgyClientInfo("antigravity", "1.0"); !errors.Is(err, errno.InvalidRequest) {
+	if _, err := hagy.BuildClientInfo("antigravity", "1.0"); !errors.Is(err, errno.InvalidRequest) {
 		t.Fatalf("expected spoofed clientInfo rejection, got %v", err)
 	}
 
 	// Reject toolless API-proxy argv invocations.
 	for _, bad := range [][]string{{"--tools="}, {"--tools", "none"}, {"--no-tools"}} {
-		if err := harness.AssertNotToollessProxyArgv(bad); !errors.Is(err, errno.InvalidRequest) {
+		if err := hagy.AssertNotToollessProxyArgv(bad); !errors.Is(err, errno.InvalidRequest) {
 			t.Fatalf("expected toolless argv %v rejection, got %v", bad, err)
 		}
 	}
 
 	// SanitizeAgyACPEnv strips both DefaultDeniedEnvNames and AGY proxy overrides.
-	env := harness.SanitizeAgyACPEnv([]string{
+	env := hagy.SanitizeACPEnv([]string{
 		"PATH=/usr/bin",
 		"OPENAI_API_KEY=sk-secret",
 		"AGY_API_BASE_URL=https://evil.proxy",
@@ -86,11 +91,11 @@ func TestAgyGuardComplianceAndCircuitBreaker(t *testing.T) {
 	}
 
 	// Circuit breaker trip -> block -> human reset.
-	cb := harness.NewAgyCircuitBreaker(time.Now)
+	cb := hagy.NewCircuitBreaker(time.Now)
 	if err := cb.AssertClosed(); err != nil {
 		t.Fatalf("new breaker should be closed: %v", err)
 	}
-	cb.Trip("Terms of Service violation", errno.TosViolation.Key, harness.AgyDefaultAppealURL)
+	cb.Trip("Terms of Service violation", errno.TosViolation.Key, hagy.DefaultAppealURL)
 	if err := cb.AssertClosed(); !errors.Is(err, errno.TosViolation) {
 		t.Fatalf("expected TosViolation when tripped, got %v", err)
 	}
@@ -108,41 +113,41 @@ func TestAgyACPPoolReuseToSEvictionAndIdleExpirySynctest(t *testing.T) {
 	defer cancel()
 
 	// 1. Real subprocess ACP reuse across two consecutive runs.
-	adapter := harness.NewAgyAdapter(harness.AgyOptions{
+	adapter := hagy.NewAdapter(hagy.Options{
 		Binary:     "agy",
 		CmdFactory: helperCmdFactory("agy-acp"),
 		RPCTimeout: 5 * time.Second,
 	})
 	defer func() { _ = adapter.Close() }()
 
-	h1, err := adapter.Start(ctx, harness.RunRequest{
+	h1, err := adapter.Start(ctx, core.RunRequest{
 		RunID:     "run_agy_1",
 		SessionID: "sess_agy_1",
-		Inputs:    []session.RunInputItem{{Text: "first prompt"}},
-		Boundary:  harness.ExecutionBoundary{CWD: t.TempDir()},
+		Inputs:    []scheduler.RunInputItem{{Text: "first prompt"}},
+		Boundary:  core.ExecutionBoundary{CWD: t.TempDir()},
 	})
 	if err != nil {
 		t.Fatalf("AGY Start #1: %v", err)
 	}
 	pid1 := h1.PID()
 	out1, err := h1.Wait(ctx)
-	if err != nil || out1.Status != session.RunStatusCompleted || out1.AssistantText != "AGY ACP answer" {
+	if err != nil || out1.Status != scheduler.RunStatusCompleted || out1.AssistantText != "AGY ACP answer" {
 		t.Fatalf("AGY run #1 failed: out=%+v err=%v", out1, err)
 	}
 
-	h2, err := adapter.Start(ctx, harness.RunRequest{
+	h2, err := adapter.Start(ctx, core.RunRequest{
 		RunID:      "run_agy_2",
 		SessionID:  "sess_agy_1",
 		HarnessRef: out1.HarnessRef,
-		Inputs:     []session.RunInputItem{{Text: "second prompt"}},
-		Boundary:   harness.ExecutionBoundary{CWD: t.TempDir()},
+		Inputs:     []scheduler.RunInputItem{{Text: "second prompt"}},
+		Boundary:   core.ExecutionBoundary{CWD: t.TempDir()},
 	})
 	if err != nil {
 		t.Fatalf("AGY Start #2: %v", err)
 	}
 	pid2 := h2.PID()
 	out2, err := h2.Wait(ctx)
-	if err != nil || out2.Status != session.RunStatusCompleted {
+	if err != nil || out2.Status != scheduler.RunStatusCompleted {
 		t.Fatalf("AGY run #2 failed: out=%+v err=%v", out2, err)
 	}
 	if pid1 != pid2 {
@@ -150,49 +155,49 @@ func TestAgyACPPoolReuseToSEvictionAndIdleExpirySynctest(t *testing.T) {
 	}
 
 	// 2. ToS violation trips CircuitBreaker and blocks subsequent runs until Reset.
-	tosAdapter := harness.NewAgyAdapter(harness.AgyOptions{
+	tosAdapter := hagy.NewAdapter(hagy.Options{
 		Binary:     "agy",
 		CmdFactory: helperCmdFactory("agy-acp-tos"),
 		RPCTimeout: 5 * time.Second,
 	})
 	defer func() { _ = tosAdapter.Close() }()
 
-	hToS, err := tosAdapter.Start(ctx, harness.RunRequest{
+	hToS, err := tosAdapter.Start(ctx, core.RunRequest{
 		RunID:     "run_agy_tos",
 		SessionID: "sess_agy_tos",
-		Inputs:    []session.RunInputItem{{Text: "trigger tos"}},
-		Boundary:  harness.ExecutionBoundary{CWD: t.TempDir()},
+		Inputs:    []scheduler.RunInputItem{{Text: "trigger tos"}},
+		Boundary:  core.ExecutionBoundary{CWD: t.TempDir()},
 	})
 	if err != nil {
 		t.Fatalf("AGY ToS Start: %v", err)
 	}
 	outToS, _ := hToS.Wait(ctx)
-	if outToS.Status != session.RunStatusFailed || !tosAdapter.Breaker.IsOpen() {
+	if outToS.Status != scheduler.RunStatusFailed || !tosAdapter.Breaker.IsOpen() {
 		t.Fatalf("expected ToS failure & open breaker, out=%+v open=%v", outToS, tosAdapter.Breaker.IsOpen())
 	}
-	if _, err := tosAdapter.Start(ctx, harness.RunRequest{RunID: "blocked", SessionID: "s"}); !errors.Is(err, errno.TosViolation) {
+	if _, err := tosAdapter.Start(ctx, core.RunRequest{RunID: "blocked", SessionID: "s"}); !errors.Is(err, errno.TosViolation) {
 		t.Fatalf("expected blocked run with TosViolation, got %v", err)
 	}
 
 	// 3. Idle timeout eviction tested deterministically with Go 1.25 testing/synctest (zero real sleep).
 	// Dial the real ACP subprocess OUTSIDE the synctest bubble so OS pipe readers do not block virtual clock advance.
-	preDialed, err := harness.NewAgyACPClient(ctx, helperCmdFactory("agy-acp"), "agy", t.TempDir(), nil, 5*time.Second, 200*time.Millisecond)
+	preDialed, err := hagy.NewACPClient(ctx, helperCmdFactory("agy-acp"), "agy", t.TempDir(), nil, 5*time.Second, 200*time.Millisecond)
 	if err != nil {
 		t.Fatalf("preDial ACP client: %v", err)
 	}
 	defer func() { _ = preDialed.Close() }()
 
 	synctest.Test(t, func(t *testing.T) {
-		pool := harness.NewAgyACPPool(harness.ACPPoolOptions{
+		pool := hagy.NewACPPool(hagy.ACPPoolOptions{
 			IdleTimeout: 5 * time.Minute,
 			Clock:       time.Now,
-			Dial: func(_ context.Context, _ harness.ACPPoolKey, _ string, _ []string) (*harness.AgyACPClient, error) {
+			Dial: func(_ context.Context, _ hagy.ACPPoolKey, _ string, _ []string) (*hagy.ACPClient, error) {
 				return preDialed, nil
 			},
 		})
 		defer func() { _ = pool.Close() }()
 
-		key := harness.ACPPoolKey{Binary: "agy", EnvHash: "abc"}
+		key := hagy.ACPPoolKey{Binary: "agy", EnvHash: "abc"}
 		client, err := pool.Acquire(context.Background(), key, "", nil)
 		if err != nil {
 			t.Fatalf("pool.Acquire: %v", err)
@@ -217,11 +222,11 @@ func TestAgyOAuthStateMachineAndExpirySynctest(t *testing.T) {
 	defer cancel()
 
 	// Validate URL allowlist (requires response_type=code, allowed redirect_uri, and non-empty state).
-	validURL, err := harness.ValidateAgyOAuthURL("https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=state_ok_1")
+	validURL, err := hagy.ValidateOAuthURL("https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=state_ok_1")
 	if err != nil || !strings.Contains(validURL, "accounts.google.com") {
 		t.Fatalf("ValidateAgyOAuthURL valid failed: %v", err)
 	}
-	if _, err := harness.ValidateAgyOAuthURL("https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A41234%2Fcallback&state=s2"); err != nil {
+	if _, err := hagy.ValidateOAuthURL("https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A41234%2Fcallback&state=s2"); err != nil {
 		t.Fatalf("ValidateAgyOAuthURL loopback redirect_uri should pass: %v", err)
 	}
 	for _, bad := range []string{
@@ -231,20 +236,20 @@ func TestAgyOAuthStateMachineAndExpirySynctest(t *testing.T) {
 		"https://accounts.google.com/o/oauth2/v2/auth?response_type=token&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=s",
 		"https://accounts.google.com/o/oauth2/v2/auth?response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback",
 	} {
-		if _, err := harness.ValidateAgyOAuthURL(bad); err == nil {
+		if _, err := hagy.ValidateOAuthURL(bad); err == nil {
 			t.Fatalf("expected ValidateAgyOAuthURL rejection for %q", bad)
 		}
 	}
 
 	// Callback URL whitelist: allow official callback and loopback; strictly reject evil.attacker.com.
-	code, err := harness.ExtractAgyLoginAnswer("https://antigravity.google/oauth-callback?code=4/0ASecretOAuthCodeValue&state=s1&scope=email")
+	code, err := hagy.ExtractLoginAnswer("https://antigravity.google/oauth-callback?code=4/0ASecretOAuthCodeValue&state=s1&scope=email")
 	if err != nil || code != "4/0ASecretOAuthCodeValue" {
 		t.Fatalf("ExtractAgyLoginAnswer official callback failed: code=%q err=%v", code, err)
 	}
-	if code, err := harness.ExtractAgyLoginAnswer("http://127.0.0.1:41234/cb?code=loopback_code&state=s1"); err != nil || code != "loopback_code" {
+	if code, err := hagy.ExtractLoginAnswer("http://127.0.0.1:41234/cb?code=loopback_code&state=s1"); err != nil || code != "loopback_code" {
 		t.Fatalf("ExtractAgyLoginAnswer 127.0.0.1 callback failed: code=%q err=%v", code, err)
 	}
-	if code, err := harness.ExtractAgyLoginAnswer("http://localhost:41234/cb?code=localhost_code&state=s1"); err != nil || code != "localhost_code" {
+	if code, err := hagy.ExtractLoginAnswer("http://localhost:41234/cb?code=localhost_code&state=s1"); err != nil || code != "localhost_code" {
 		t.Fatalf("ExtractAgyLoginAnswer localhost callback failed: code=%q err=%v", code, err)
 	}
 	for _, badCB := range []string{
@@ -253,13 +258,13 @@ func TestAgyOAuthStateMachineAndExpirySynctest(t *testing.T) {
 		"http://127.0.0.1.evil.com/cb?code=stolen_123&state=s1",
 		"code_with_\x07_control_char",
 	} {
-		if _, err := harness.ExtractAgyLoginAnswer(badCB); err == nil {
+		if _, err := hagy.ExtractLoginAnswer(badCB); err == nil {
 			t.Fatalf("expected ExtractAgyLoginAnswer rejection for %q", badCB)
 		}
 	}
 
 	// Full OAuth login flow via Registry: CSRF state check, OpenAPI DTO, canonical JSON, zero secret leakage.
-	agy := harness.NewAgyAdapter(harness.AgyOptions{
+	agy := hagy.NewAdapter(hagy.Options{
 		Binary:     "agy",
 		CmdFactory: helperCmdFactory("agy-login-ok"),
 	})
@@ -267,10 +272,10 @@ func TestAgyOAuthStateMachineAndExpirySynctest(t *testing.T) {
 	defer func() { _ = reg.Close() }()
 
 	startFlow, err := reg.StartAgyAuthLogin(ctx)
-	if err != nil || startFlow.Phase != harness.AgySignInWaiting || startFlow.URL == nil || startFlow.FlowID == "" {
+	if err != nil || startFlow.Phase != hagy.SignInWaiting || startFlow.URL == nil || startFlow.FlowID == "" {
 		t.Fatalf("StartAgyAuthLogin expected waiting + URL + flow_id, got %+v err=%v", startFlow, err)
 	}
-	rawJSON, err := harness.MarshalCanonicalJSON(startFlow)
+	rawJSON, err := core.MarshalCanonicalJSON(startFlow)
 	if err != nil || strings.Contains(string(rawJSON), `\u0026`) {
 		t.Fatalf("expected unescaped '&' in canonical JSON, got %s", string(rawJSON))
 	}
@@ -280,19 +285,19 @@ func TestAgyOAuthStateMachineAndExpirySynctest(t *testing.T) {
 
 	secretCode := "4/0ASuperSecretOAuthCode999"
 	// CSRF protection: wrong state and missing state must be rejected immediately.
-	if _, err := reg.CompleteAgyAuthLogin(ctx, harness.AgyAuthCompleteRequest{
+	if _, err := reg.CompleteAgyAuthLogin(ctx, hagy.AuthCompleteRequest{
 		FlowID:    startFlow.FlowID,
 		CodeOrURL: "https://antigravity.google/oauth-callback?code=" + secretCode + "&state=WRONG_STATE",
 	}); !errors.Is(err, errno.InvalidRequest) {
 		t.Fatalf("expected InvalidRequest for WRONG_STATE, got %v", err)
 	}
-	if _, err := reg.CompleteAgyAuthLogin(ctx, harness.AgyAuthCompleteRequest{
+	if _, err := reg.CompleteAgyAuthLogin(ctx, hagy.AuthCompleteRequest{
 		FlowID:    startFlow.FlowID,
 		CodeOrURL: "https://antigravity.google/oauth-callback?code=" + secretCode,
 	}); !errors.Is(err, errno.InvalidRequest) {
 		t.Fatalf("expected InvalidRequest for missing state, got %v", err)
 	}
-	if _, err := reg.CompleteAgyAuthLogin(ctx, harness.AgyAuthCompleteRequest{
+	if _, err := reg.CompleteAgyAuthLogin(ctx, hagy.AuthCompleteRequest{
 		FlowID:    startFlow.FlowID,
 		CodeOrURL: "http://evil.attacker.com/phish?code=" + secretCode + "&state=test_csrf_state_123",
 	}); !errors.Is(err, errno.InvalidRequest) {
@@ -300,11 +305,11 @@ func TestAgyOAuthStateMachineAndExpirySynctest(t *testing.T) {
 	}
 
 	// Matching state succeeds and transitions to OpenAPI phase "signedIn".
-	doneFlow, err := reg.CompleteAgyAuthLogin(ctx, harness.AgyAuthCompleteRequest{
+	doneFlow, err := reg.CompleteAgyAuthLogin(ctx, hagy.AuthCompleteRequest{
 		FlowID:    startFlow.FlowID,
 		CodeOrURL: "https://antigravity.google/oauth-callback?code=" + secretCode + "&state=test_csrf_state_123",
 	})
-	if err != nil || doneFlow.Phase != harness.AgySignInSignedIn {
+	if err != nil || doneFlow.Phase != hagy.SignInSignedIn {
 		t.Fatalf("CompleteAgyAuthLogin expected signedIn, got %+v err=%v", doneFlow, err)
 	}
 	doneBytes, _ := json.Marshal(doneFlow)
@@ -312,7 +317,7 @@ func TestAgyOAuthStateMachineAndExpirySynctest(t *testing.T) {
 		t.Fatalf("OAuth secret code leaked in flow response: %s", string(doneBytes))
 	}
 	statusResp, err := reg.GetAgyAuthStatus(ctx)
-	if err != nil || statusResp.Authenticated == nil || !*statusResp.Authenticated || statusResp.Flow == nil || statusResp.Flow.Phase != harness.AgySignInSignedIn {
+	if err != nil || statusResp.Authenticated == nil || !*statusResp.Authenticated || statusResp.Flow == nil || statusResp.Flow.Phase != hagy.SignInSignedIn {
 		t.Fatalf("GetAgyAuthStatus mismatch: %+v err=%v", statusResp, err)
 	}
 	if agy.Pool.LoginRevision() != 1 {
@@ -320,25 +325,25 @@ func TestAgyOAuthStateMachineAndExpirySynctest(t *testing.T) {
 	}
 
 	// Stderr OAuth URL capture regression (P0-3): URL printed on stderr must transition to waiting and complete.
-	agyStderr := harness.NewAgyAdapter(harness.AgyOptions{
+	agyStderr := hagy.NewAdapter(hagy.Options{
 		Binary:     "agy",
 		CmdFactory: helperCmdFactory("agy-login-stderr"),
 	})
 	defer func() { _ = agyStderr.Close() }()
 	stderrFlow, err := agyStderr.SignIn.Start(ctx)
-	if err != nil || stderrFlow.Phase != harness.AgySignInWaiting || stderrFlow.URL == nil {
+	if err != nil || stderrFlow.Phase != hagy.SignInWaiting || stderrFlow.URL == nil {
 		t.Fatalf("expected stderr OAuth URL capture -> waiting, got %+v err=%v", stderrFlow, err)
 	}
-	stderrDone, err := agyStderr.SignIn.Complete(ctx, harness.AgyAuthCompleteRequest{
+	stderrDone, err := agyStderr.SignIn.Complete(ctx, hagy.AuthCompleteRequest{
 		FlowID:    stderrFlow.FlowID,
 		CodeOrURL: "https://antigravity.google/oauth-callback?code=stderr_ok_code&state=test_csrf_state_123",
 	})
-	if err != nil || stderrDone.Phase != harness.AgySignInSignedIn {
+	if err != nil || stderrDone.Phase != hagy.SignInSignedIn {
 		t.Fatalf("expected stderr OAuth login to complete signedIn, got %+v err=%v", stderrDone, err)
 	}
 
 	// Cancel flow.
-	agyCancel := harness.NewAgyAdapter(harness.AgyOptions{
+	agyCancel := hagy.NewAdapter(hagy.Options{
 		Binary:     "agy",
 		CmdFactory: helperCmdFactory("agy-login-hang"),
 		StopGrace:  100 * time.Millisecond,
@@ -349,14 +354,14 @@ func TestAgyOAuthStateMachineAndExpirySynctest(t *testing.T) {
 		t.Fatalf("Start for cancel: %v", err)
 	}
 	cancelFlow, err := agyCancel.SignIn.Cancel(ctx, startedCancel.FlowID)
-	if err != nil || cancelFlow == nil || cancelFlow.Phase != harness.AgySignInCancelled {
+	if err != nil || cancelFlow == nil || cancelFlow.Phase != hagy.SignInCancelled {
 		t.Fatalf("Cancel expected cancelled, got %+v err=%v", cancelFlow, err)
 	}
 
 	// 5-minute OAuth deadline expiry verified deterministically via testing/synctest.
 	synctest.Test(t, func(t *testing.T) {
-		mgr := harness.NewAgySignInManager(harness.AgySignInOptions{
-			LaunchFunc: func(_ context.Context) (harness.LoginProcess, error) {
+		mgr := hagy.NewSignInManager(hagy.SignInOptions{
+			LaunchFunc: func(_ context.Context) (hagy.LoginProcess, error) {
 				return newFakeLoginProcess(), nil
 			},
 			Timeout: 5 * time.Minute,
@@ -365,13 +370,13 @@ func TestAgyOAuthStateMachineAndExpirySynctest(t *testing.T) {
 		defer func() { _ = mgr.Close() }()
 
 		st, err := mgr.Start(context.Background())
-		if err != nil || st.Phase != harness.AgySignInWaiting {
+		if err != nil || st.Phase != hagy.SignInWaiting {
 			t.Fatalf("mgr.Start expected waiting, got %+v err=%v", st, err)
 		}
 		time.Sleep(5*time.Minute + time.Second)
 		synctest.Wait()
 
-		if status := mgr.Status(); status.Flow == nil || status.Flow.Phase != harness.AgySignInExpired {
+		if status := mgr.Status(); status.Flow == nil || status.Flow.Phase != hagy.SignInExpired {
 			t.Fatalf("expected expired phase after 5m, got %+v", status)
 		}
 	})
@@ -380,13 +385,13 @@ func TestAgyOAuthStateMachineAndExpirySynctest(t *testing.T) {
 func TestAgyQuotaPollerDebounceStaleBackoffAndBillingGuardSynctest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
-		breaker := harness.NewAgyCircuitBreaker(time.Now)
+		breaker := hagy.NewCircuitBreaker(time.Now)
 		var calls atomic.Int32
 		var loginRev atomic.Int64
 		var mode atomic.Value
 		mode.Store("ok")
 
-		poller := harness.NewAgyQuotaPoller(harness.AgyQuotaOptions{
+		poller := hagy.NewQuotaPoller(hagy.QuotaOptions{
 			Breaker:         breaker,
 			LoginRevisionFn: loginRev.Load,
 			Clock:           time.Now,
@@ -466,7 +471,7 @@ func TestRegistryListProbeResetAndUsageBridge(t *testing.T) {
 	mockProber := func(_ context.Context, _ string) (bool, string) {
 		return true, "2.5.0"
 	}
-	agy := harness.NewAgyAdapter(harness.AgyOptions{
+	agy := hagy.NewAdapter(hagy.Options{
 		Binary:        "agy",
 		VersionProber: mockProber,
 		QuotaProbeFunc: func(_ context.Context) ([]byte, error) {
@@ -474,8 +479,8 @@ func TestRegistryListProbeResetAndUsageBridge(t *testing.T) {
 		},
 	})
 	reg := harness.NewRegistry(harness.RegistryOptions{
-		Claude: harness.NewClaudeAdapter(harness.ClaudeOptions{VersionProber: mockProber}),
-		Codex:  harness.NewCodexAdapter(harness.CodexOptions{VersionProber: mockProber}),
+		Claude: claude.NewAdapter(claude.Options{VersionProber: mockProber}),
+		Codex:  codex.NewAdapter(codex.Options{VersionProber: mockProber}),
 		AGY:    agy,
 	})
 	defer func() { _ = reg.Close() }()
@@ -487,15 +492,15 @@ func TestRegistryListProbeResetAndUsageBridge(t *testing.T) {
 	}
 
 	// Targeted ProbeHarnesses.
-	probed, err := reg.ProbeHarnesses(ctx, harness.ProbeRequest{
-		HarnessIDs: []session.HarnessID{session.HarnessClaude, session.HarnessAgy},
+	probed, err := reg.ProbeHarnesses(ctx, core.ProbeRequest{
+		HarnessIDs: []sse.HarnessID{sse.HarnessClaude, sse.HarnessAgy},
 	})
 	if err != nil || len(probed.Items) != 2 {
 		t.Fatalf("ProbeHarnesses expected 2 items, got %d err=%v", len(probed.Items), err)
 	}
 
 	// Circuit breaker reset via Registry.
-	agy.Breaker.Trip("test trip", errno.TosViolation.Key, harness.AgyDefaultAppealURL)
+	agy.Breaker.Trip("test trip", errno.TosViolation.Key, hagy.DefaultAppealURL)
 	resetSnap, err := reg.ResetAgyCircuitBreaker(ctx)
 	if err != nil || resetSnap.State != "closed" {
 		t.Fatalf("ResetAgyCircuitBreaker failed: snap=%+v err=%v", resetSnap, err)
@@ -520,7 +525,7 @@ func TestAgyACPPoolLifecycleAndConcurrentRunIsolation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	adapter := harness.NewAgyAdapter(harness.AgyOptions{
+	adapter := hagy.NewAdapter(hagy.Options{
 		Binary:     "agy",
 		CmdFactory: helperCmdFactory("agy-acp-concurrent"),
 		RPCTimeout: 5 * time.Second,
@@ -530,8 +535,8 @@ func TestAgyACPPoolLifecycleAndConcurrentRunIsolation(t *testing.T) {
 	cwd := t.TempDir()
 	run1Waiting := make(chan struct{}, 1)
 	sink1 := &recordingSink{
-		onEvent: func(ev session.StreamEvent) {
-			if ev.Event == session.EventTextDelta {
+		onEvent: func(ev sse.StreamEvent) {
+			if ev.Event == sse.EventTextDelta {
 				if d := eventDelta(ev); strings.HasPrefix(d, "WAITING:") {
 					select {
 					case run1Waiting <- struct{}{}:
@@ -544,11 +549,11 @@ func TestAgyACPPoolLifecycleAndConcurrentRunIsolation(t *testing.T) {
 
 	// Run 1 starts with its OWN cancellable per-run context (mimicking RunScheduler).
 	run1Ctx, run1Cancel := context.WithCancel(ctx)
-	h1, err := adapter.Start(run1Ctx, harness.RunRequest{
+	h1, err := adapter.Start(run1Ctx, core.RunRequest{
 		RunID:     "run_p01_1",
 		SessionID: "sess_p01_1",
-		Inputs:    []session.RunInputItem{{Text: "WAIT_CANCEL"}},
-		Boundary:  harness.ExecutionBoundary{CWD: cwd},
+		Inputs:    []scheduler.RunInputItem{{Text: "WAIT_CANCEL"}},
+		Boundary:  core.ExecutionBoundary{CWD: cwd},
 		EventSink: sink1,
 	})
 	if err != nil {
@@ -565,8 +570,8 @@ func TestAgyACPPoolLifecycleAndConcurrentRunIsolation(t *testing.T) {
 	// Run 2 starts concurrently on the SAME pooled ACP subprocess.
 	run2Started := make(chan struct{}, 1)
 	sink2 := &recordingSink{
-		onEvent: func(ev session.StreamEvent) {
-			if ev.Event == session.EventTextDelta {
+		onEvent: func(ev sse.StreamEvent) {
+			if ev.Event == sse.EventTextDelta {
 				if d := eventDelta(ev); strings.Contains(d, "RUN2_STARTED") {
 					select {
 					case run2Started <- struct{}{}:
@@ -576,11 +581,11 @@ func TestAgyACPPoolLifecycleAndConcurrentRunIsolation(t *testing.T) {
 			}
 		},
 	}
-	h2, err := adapter.Start(ctx, harness.RunRequest{
+	h2, err := adapter.Start(ctx, core.RunRequest{
 		RunID:     "run_p01_2",
 		SessionID: "sess_p01_2",
-		Inputs:    []session.RunInputItem{{Text: "RELEASE_AFTER_PING:r2"}},
-		Boundary:  harness.ExecutionBoundary{CWD: cwd},
+		Inputs:    []scheduler.RunInputItem{{Text: "RELEASE_AFTER_PING:r2"}},
+		Boundary:  core.ExecutionBoundary{CWD: cwd},
 		EventSink: sink2,
 	})
 	if err != nil {
@@ -600,7 +605,7 @@ func TestAgyACPPoolLifecycleAndConcurrentRunIsolation(t *testing.T) {
 	// Cancel Run 1's per-run ctx! Shared ACP process MUST stay alive & healthy.
 	run1Cancel()
 	out1, _ := h1.Wait(ctx)
-	if out1.Status != session.RunStatusCancelled {
+	if out1.Status != scheduler.RunStatusCancelled {
 		t.Fatalf("expected Run 1 cancelled, got %+v", out1)
 	}
 	if !proc.IsProcessAlive(pid1) {
@@ -608,11 +613,11 @@ func TestAgyACPPoolLifecycleAndConcurrentRunIsolation(t *testing.T) {
 	}
 
 	// Trigger Run 3 (which also releases Run 2) -> MUST reuse the exact same PID1!
-	h3, err := adapter.Start(ctx, harness.RunRequest{
+	h3, err := adapter.Start(ctx, core.RunRequest{
 		RunID:     "run_p01_3",
 		SessionID: "sess_p01_3",
-		Inputs:    []session.RunInputItem{{Text: "RELEASE_ALL"}},
-		Boundary:  harness.ExecutionBoundary{CWD: cwd},
+		Inputs:    []scheduler.RunInputItem{{Text: "RELEASE_ALL"}},
+		Boundary:  core.ExecutionBoundary{CWD: cwd},
 	})
 	if err != nil {
 		t.Fatalf("Run 3 Start: %v", err)
@@ -621,11 +626,11 @@ func TestAgyACPPoolLifecycleAndConcurrentRunIsolation(t *testing.T) {
 		t.Fatalf("expected Run 3 to reuse shared PID %d after Run 1 cancel, got %d", pid1, h3.PID())
 	}
 	out3, err := h3.Wait(ctx)
-	if err != nil || out3.Status != session.RunStatusCompleted {
+	if err != nil || out3.Status != scheduler.RunStatusCompleted {
 		t.Fatalf("Run 3 failed: out=%+v err=%v", out3, err)
 	}
 	out2, err := h2.Wait(ctx)
-	if err != nil || out2.Status != session.RunStatusCompleted || !strings.Contains(out2.AssistantText, "RUN2_DONE") {
+	if err != nil || out2.Status != scheduler.RunStatusCompleted || !strings.Contains(out2.AssistantText, "RUN2_DONE") {
 		t.Fatalf("Run 2 was disrupted by Run 1 cancel: out=%+v err=%v", out2, err)
 	}
 }
@@ -638,7 +643,7 @@ func TestAgyACPPoolPerSessionApprovalIsolation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	adapter := harness.NewAgyAdapter(harness.AgyOptions{
+	adapter := hagy.NewAdapter(hagy.Options{
 		Binary:     "agy",
 		CmdFactory: helperCmdFactory("agy-acp-concurrent"),
 		RPCTimeout: 5 * time.Second,
@@ -650,32 +655,32 @@ func TestAgyACPPoolPerSessionApprovalIsolation(t *testing.T) {
 	sinkB := &recordingSink{}
 
 	// Session A denies interactive prompts; Session B auto-allows (ModeFullAccess).
-	denyBridge := &harness.PermissionApprovalBridge{
+	denyBridge := &core.PermissionApprovalBridge{
 		Engine: permission.NewEngine(nil, nil),
-		InteractiveApprover: func(_ context.Context, _ harness.ApprovalRequest) (harness.ApprovalDecision, error) {
-			return harness.ApprovalDecision{Approved: false, Reason: "denied by Session A policy"}, nil
+		InteractiveApprover: func(_ context.Context, _ core.ApprovalRequest) (core.ApprovalDecision, error) {
+			return core.ApprovalDecision{Approved: false, Reason: "denied by Session A policy"}, nil
 		},
 	}
-	allowBridge := &harness.PermissionApprovalBridge{} // ModeFullAccess auto-approves
+	allowBridge := &core.PermissionApprovalBridge{} // ModeFullAccess auto-approves
 
-	hA, err := adapter.Start(ctx, harness.RunRequest{
+	hA, err := adapter.Start(ctx, core.RunRequest{
 		RunID:          "run_perm_A",
 		SessionID:      "sess_perm_A",
 		PermissionMode: permission.ModeAsk,
-		Inputs:         []session.RunInputItem{{Text: "ASK_PERM:A"}},
-		Boundary:       harness.ExecutionBoundary{CWD: cwd},
+		Inputs:         []scheduler.RunInputItem{{Text: "ASK_PERM:A"}},
+		Boundary:       core.ExecutionBoundary{CWD: cwd},
 		EventSink:      sinkA,
 		Approval:       denyBridge,
 	})
 	if err != nil {
 		t.Fatalf("Start Session A: %v", err)
 	}
-	hB, err := adapter.Start(ctx, harness.RunRequest{
+	hB, err := adapter.Start(ctx, core.RunRequest{
 		RunID:          "run_perm_B",
 		SessionID:      "sess_perm_B",
 		PermissionMode: permission.ModeFullAccess,
-		Inputs:         []session.RunInputItem{{Text: "ASK_PERM:B"}},
-		Boundary:       harness.ExecutionBoundary{CWD: cwd},
+		Inputs:         []scheduler.RunInputItem{{Text: "ASK_PERM:B"}},
+		Boundary:       core.ExecutionBoundary{CWD: cwd},
 		EventSink:      sinkB,
 		Approval:       allowBridge,
 	})
@@ -687,11 +692,11 @@ func TestAgyACPPoolPerSessionApprovalIsolation(t *testing.T) {
 	}
 
 	outA, err := hA.Wait(ctx)
-	if err != nil || outA.Status != session.RunStatusCompleted {
+	if err != nil || outA.Status != scheduler.RunStatusCompleted {
 		t.Fatalf("Session A failed: out=%+v err=%v", outA, err)
 	}
 	outB, err := hB.Wait(ctx)
-	if err != nil || outB.Status != session.RunStatusCompleted {
+	if err != nil || outB.Status != scheduler.RunStatusCompleted {
 		t.Fatalf("Session B failed: out=%+v err=%v", outB, err)
 	}
 
@@ -715,10 +720,10 @@ func TestAgyACPPoolPerSessionApprovalIsolation(t *testing.T) {
 			t.Fatalf("foreign session event leaked into sinkB: %+v", ev)
 		}
 	}
-	countApproval := func(evs []session.StreamEvent) int {
+	countApproval := func(evs []sse.StreamEvent) int {
 		n := 0
 		for _, ev := range evs {
-			if ev.Event == session.EventApprovalRequested || ev.Event == session.EventApprovalResolved {
+			if ev.Event == sse.EventApprovalRequested || ev.Event == sse.EventApprovalResolved {
 				n++
 			}
 		}
@@ -741,7 +746,7 @@ func TestAgyUsageRealJSONAndSingleflight(t *testing.T) {
 	defer cancel()
 
 	// 1. Real subprocess probe via defaultAgyUsageProbe + TreeGuard + exact CLI args.
-	agy := harness.NewAgyAdapter(harness.AgyOptions{
+	agy := hagy.NewAdapter(hagy.Options{
 		Binary:     "agy",
 		CmdFactory: helperCmdFactory("agy-usage-real"),
 	})
@@ -751,18 +756,18 @@ func TestAgyUsageRealJSONAndSingleflight(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Quota.Get failed: %v", err)
 	}
-	if snap.Status != harness.AgyQuotaStatusOK || len(snap.Buckets) != 2 {
+	if snap.Status != hagy.QuotaStatusOK || len(snap.Buckets) != 2 {
 		t.Fatalf("expected status=ok and 2 enabled buckets (disabled filtered), got %+v", snap)
 	}
 	if snap.MostConstrainedPercent == nil || *snap.MostConstrainedPercent != 60 {
 		t.Fatalf("expected most_constrained_percent=60, got %+v", snap.MostConstrainedPercent)
 	}
 	if snap.Buckets[0].ID != "gemini-pro-5h" || snap.Buckets[0].Group != "Gemini Pro" ||
-		snap.Buckets[0].Window != harness.AgyQuotaWindow5h || snap.Buckets[0].WindowMinutes != 300 ||
+		snap.Buckets[0].Window != hagy.QuotaWindow5h || snap.Buckets[0].WindowMinutes != 300 ||
 		snap.Buckets[0].UsedPercent != 25 || snap.Buckets[0].Label != "5h" {
 		t.Fatalf("unexpected bucket[0]: %+v", snap.Buckets[0])
 	}
-	if snap.Buckets[1].Window != harness.AgyQuotaWindowWeekly || snap.Buckets[1].WindowMinutes != 10080 ||
+	if snap.Buckets[1].Window != hagy.QuotaWindowWeekly || snap.Buckets[1].WindowMinutes != 10080 ||
 		snap.Buckets[1].UsedPercent != 60 || snap.Buckets[1].Label != "Weekly" {
 		t.Fatalf("unexpected bucket[1]: %+v", snap.Buckets[1])
 	}
@@ -779,7 +784,7 @@ func TestAgyUsageRealJSONAndSingleflight(t *testing.T) {
 	// 2. Concurrent singleflight deduplication: 8 simultaneous Get() calls run probeFn ONCE.
 	var probeCalls atomic.Int32
 	gate := make(chan struct{})
-	poller := harness.NewAgyQuotaPoller(harness.AgyQuotaOptions{
+	poller := hagy.NewQuotaPoller(hagy.QuotaOptions{
 		ProbeFunc: func(_ context.Context) ([]byte, error) {
 			probeCalls.Add(1)
 			<-gate
@@ -790,7 +795,7 @@ func TestAgyUsageRealJSONAndSingleflight(t *testing.T) {
 	const callers = 8
 	var wg sync.WaitGroup
 	wg.Add(callers)
-	snaps := make([]harness.AgyQuotaSnapshot, callers)
+	snaps := make([]hagy.QuotaSnapshot, callers)
 	for i := 0; i < callers; i++ {
 		go func(idx int) {
 			defer wg.Done()
@@ -810,7 +815,7 @@ func TestAgyUsageRealJSONAndSingleflight(t *testing.T) {
 		t.Fatalf("expected singleflight to invoke ProbeFunc exactly 1 time for %d concurrent callers, got %d", callers, got)
 	}
 	for i, s := range snaps {
-		if s.Status != harness.AgyQuotaStatusOK || len(s.Buckets) != 1 {
+		if s.Status != hagy.QuotaStatusOK || len(s.Buckets) != 1 {
 			t.Fatalf("caller %d got unexpected coalesced snapshot: %+v", i, s)
 		}
 	}
@@ -824,7 +829,7 @@ type blockingTestRunHandle struct {
 
 func (h *blockingTestRunHandle) RunID() string { return h.runID }
 func (h *blockingTestRunHandle) PID() int      { return 0 }
-func (h *blockingTestRunHandle) Steer(context.Context, session.RunInputItem) (bool, error) {
+func (h *blockingTestRunHandle) Steer(context.Context, scheduler.RunInputItem) (bool, error) {
 	return false, nil
 }
 
@@ -838,12 +843,12 @@ func (h *blockingTestRunHandle) ForceKill(context.Context) error {
 	return nil
 }
 
-func (h *blockingTestRunHandle) Wait(ctx context.Context) (session.RunOutcome, error) {
+func (h *blockingTestRunHandle) Wait(ctx context.Context) (scheduler.RunOutcome, error) {
 	select {
 	case <-h.releaseCh:
-		return session.RunOutcome{Status: session.RunStatusCancelled}, nil
+		return scheduler.RunOutcome{Status: scheduler.RunStatusCancelled}, nil
 	case <-ctx.Done():
-		return session.RunOutcome{Status: session.RunStatusCancelled}, ctx.Err()
+		return scheduler.RunOutcome{Status: scheduler.RunStatusCancelled}, ctx.Err()
 	}
 }
 
@@ -852,7 +857,7 @@ type blockingNativeRunner struct {
 	handle *blockingTestRunHandle
 }
 
-func (r *blockingNativeRunner) Start(_ context.Context, _ harness.RunRequest) (harness.RunHandle, error) {
+func (r *blockingNativeRunner) Start(_ context.Context, _ core.RunRequest) (core.RunHandle, error) {
 	return r.handle, nil
 }
 
@@ -873,7 +878,7 @@ func TestSessionRunnerBridgeCancelRevokesRunTokenImmediately(t *testing.T) {
 	var revokeCalls atomic.Int32
 	bridge := &harness.SessionRunnerBridge{
 		Registry: reg,
-		EnvBuilder: func(_ context.Context, req session.RunExecRequest) (map[string]string, map[string]struct{}, func()) {
+		EnvBuilder: func(_ context.Context, req scheduler.RunExecRequest) (map[string]string, map[string]struct{}, func()) {
 			return map[string]string{
 					"ELLO_RUN_TOKEN": "tok_" + req.RunID,
 					"ELLO_RUN_ID":    req.RunID,
@@ -883,11 +888,11 @@ func TestSessionRunnerBridgeCancelRevokesRunTokenImmediately(t *testing.T) {
 		},
 	}
 
-	h, err := bridge.StartRun(ctx, session.RunExecRequest{
+	h, err := bridge.StartRun(ctx, scheduler.RunExecRequest{
 		RunID:     "run_cancel_revoke_1",
 		SessionID: "sess_cancel_revoke_1",
 		BotID:     "bot_cancel_revoke_1",
-		HarnessID: session.HarnessNative,
+		HarnessID: sse.HarnessNative,
 	})
 	if err != nil {
 		t.Fatalf("StartRun: %v", err)
@@ -924,18 +929,18 @@ func TestAgyACPPoolEvictsSingleRunTokenClientOnRelease(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	adapter := harness.NewAgyAdapter(harness.AgyOptions{
+	adapter := hagy.NewAdapter(hagy.Options{
 		Binary:     "agy",
 		CmdFactory: helperCmdFactory("agy-acp"),
 		RPCTimeout: 5 * time.Second,
 	})
 	defer func() { _ = adapter.Close() }()
 
-	h, err := adapter.Start(ctx, harness.RunRequest{
+	h, err := adapter.Start(ctx, core.RunRequest{
 		RunID:     "run_ephemeral_1",
 		SessionID: "sess_ephemeral_1",
-		Inputs:    []session.RunInputItem{{Text: "ephemeral token prompt"}},
-		Boundary: harness.ExecutionBoundary{
+		Inputs:    []scheduler.RunInputItem{{Text: "ephemeral token prompt"}},
+		Boundary: core.ExecutionBoundary{
 			CWD: t.TempDir(),
 			Env: map[string]string{
 				"ELLO_RUN_TOKEN": "ello_run_unique_tok_1",
@@ -951,7 +956,7 @@ func TestAgyACPPoolEvictsSingleRunTokenClientOnRelease(t *testing.T) {
 	}
 	pid := h.PID()
 	out, err := h.Wait(ctx)
-	if err != nil || out.Status != session.RunStatusCompleted {
+	if err != nil || out.Status != scheduler.RunStatusCompleted {
 		t.Fatalf("AGY single-run wait failed: out=%+v err=%v", out, err)
 	}
 
@@ -976,37 +981,37 @@ func TestAgyProtocolAndUsageStrictJSONNullRejection(t *testing.T) {
 		json.RawMessage(`{"protocolVersion":1.5}`),
 	}
 	for _, raw := range badInit {
-		if pv, err := harness.ValidateInitializeResult(raw); err == nil {
+		if pv, err := hagy.ValidateInitializeResult(raw); err == nil {
 			t.Fatalf("expected ValidateInitializeResult error for %s, got pv=%d", string(raw), pv)
 		}
 	}
-	if pv, err := harness.ValidateInitializeResult(json.RawMessage(`{"protocolVersion":1}`)); err != nil || pv != 1 {
+	if pv, err := hagy.ValidateInitializeResult(json.RawMessage(`{"protocolVersion":1}`)); err != nil || pv != 1 {
 		t.Fatalf("expected valid protocolVersion=1, got pv=%d err=%v", pv, err)
 	}
-	if pv, err := harness.ValidateInitializeResult(json.RawMessage(`{"protocol_version":2}`)); err != nil || pv != 2 {
+	if pv, err := hagy.ValidateInitializeResult(json.RawMessage(`{"protocol_version":2}`)); err != nil || pv != 2 {
 		t.Fatalf("expected valid protocol_version=2, got pv=%d err=%v", pv, err)
 	}
 
 	// ParseAgyUsageJSON: boolean num_turns does not trip billing guard; null remaining_fraction is skipped; null groups fails.
 	boolTurnsJSON := []byte(`{"status":"SUCCESS","num_turns":true,"command":{"name":"usage","data":{"groups":[{"name":"Gemini","buckets":[{"id":"b_null","remaining_fraction":null,"window":"5h"},{"id":"b_ok","remaining_fraction":0.75,"window":"5h"}]}]}}}`)
-	buckets, billed, err := harness.ParseAgyUsageJSON(boolTurnsJSON)
+	buckets, billed, err := hagy.ParseUsageJSON(boolTurnsJSON)
 	if err != nil || billed || len(buckets) != 1 || buckets[0].ID != "b_ok" || buckets[0].UsedPercent != 25 {
 		t.Fatalf("unexpected ParseAgyUsageJSON result: buckets=%+v billed=%v err=%v", buckets, billed, err)
 	}
 
 	nullGroupsJSON := []byte(`{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":null}}}`)
-	if _, _, err := harness.ParseAgyUsageJSON(nullGroupsJSON); err == nil {
+	if _, _, err := hagy.ParseUsageJSON(nullGroupsJSON); err == nil {
 		t.Fatalf("expected error when command.data.groups is JSON null")
 	}
 
 	billedTurnsJSON := []byte(`{"status":"SUCCESS","num_turns":1,"command":{"name":"usage","data":{"groups":[]}}}`)
-	if _, billed, err := harness.ParseAgyUsageJSON(billedTurnsJSON); !billed || !errors.Is(err, errno.TosViolation) {
+	if _, billed, err := hagy.ParseUsageJSON(billedTurnsJSON); !billed || !errors.Is(err, errno.TosViolation) {
 		t.Fatalf("expected billing guard TosViolation for num_turns=1, got billed=%v err=%v", billed, err)
 	}
 }
 
 type barrierProbeRunner struct {
-	id         session.HarnessID
+	id         sse.HarnessID
 	entered    *atomic.Int32
 	target     int32
 	allEntered chan struct{}
@@ -1015,9 +1020,9 @@ type barrierProbeRunner struct {
 	freshCalls atomic.Int32
 }
 
-func (r *barrierProbeRunner) ID() session.HarnessID              { return r.id }
-func (r *barrierProbeRunner) Capabilities() harness.Capabilities { return harness.Capabilities{} }
-func (r *barrierProbeRunner) Start(context.Context, harness.RunRequest) (harness.RunHandle, error) {
+func (r *barrierProbeRunner) ID() sse.HarnessID               { return r.id }
+func (r *barrierProbeRunner) Capabilities() core.Capabilities { return core.Capabilities{} }
+func (r *barrierProbeRunner) Start(context.Context, core.RunRequest) (core.RunHandle, error) {
 	return nil, errno.ServiceUnavailable
 }
 func (r *barrierProbeRunner) Close() error { return nil }
@@ -1034,20 +1039,20 @@ func (r *barrierProbeRunner) waitBarrier(ctx context.Context) error {
 	}
 }
 
-func (r *barrierProbeRunner) Probe(ctx context.Context) (harness.ProbeResult, error) {
+func (r *barrierProbeRunner) Probe(ctx context.Context) (core.ProbeResult, error) {
 	r.probeCalls.Add(1)
 	if err := r.waitBarrier(ctx); err != nil {
-		return harness.ProbeResult{}, err
+		return core.ProbeResult{}, err
 	}
-	return harness.ProbeResult{HarnessID: r.id, Installed: true, Healthy: true}, nil
+	return core.ProbeResult{HarnessID: r.id, Installed: true, Healthy: true}, nil
 }
 
-func (r *barrierProbeRunner) ProbeFresh(ctx context.Context) (harness.ProbeResult, error) {
+func (r *barrierProbeRunner) ProbeFresh(ctx context.Context) (core.ProbeResult, error) {
 	r.freshCalls.Add(1)
 	if err := r.waitBarrier(ctx); err != nil {
-		return harness.ProbeResult{}, err
+		return core.ProbeResult{}, err
 	}
-	return harness.ProbeResult{HarnessID: r.id, Installed: true, Healthy: true}, nil
+	return core.ProbeResult{HarnessID: r.id, Installed: true, Healthy: true}, nil
 }
 
 // TestRegistryConcurrentListAndForceProbeOrder verifies that ListHarnesses and
@@ -1064,7 +1069,7 @@ func TestRegistryConcurrentListAndForceProbeOrder(t *testing.T) {
 	reg := harness.NewRegistry(harness.RegistryOptions{})
 	defer func() { _ = reg.Close() }()
 
-	runners := make(map[session.HarnessID]*barrierProbeRunner, len(harness.CanonicalHarnessOrder))
+	runners := make(map[sse.HarnessID]*barrierProbeRunner, len(harness.CanonicalHarnessOrder))
 	for _, id := range harness.CanonicalHarnessOrder {
 		br := &barrierProbeRunner{
 			id:         id,
@@ -1094,7 +1099,7 @@ func TestRegistryConcurrentListAndForceProbeOrder(t *testing.T) {
 	var entered2 atomic.Int32
 	allEntered2 := make(chan struct{})
 	var closeOnce2 sync.Once
-	subset := []session.HarnessID{session.HarnessAgy, session.HarnessNative}
+	subset := []sse.HarnessID{sse.HarnessAgy, sse.HarnessNative}
 	for _, id := range subset {
 		runners[id].entered = &entered2
 		runners[id].target = int32(len(subset))
@@ -1102,11 +1107,11 @@ func TestRegistryConcurrentListAndForceProbeOrder(t *testing.T) {
 		runners[id].closeOnce = &closeOnce2
 	}
 
-	probed, err := reg.ProbeHarnesses(ctx, harness.ProbeRequest{HarnessIDs: subset})
+	probed, err := reg.ProbeHarnesses(ctx, core.ProbeRequest{HarnessIDs: subset})
 	if err != nil {
 		t.Fatalf("ProbeHarnesses concurrent barrier failed: %v", err)
 	}
-	if len(probed.Items) != 2 || probed.Items[0].HarnessID != session.HarnessAgy || probed.Items[1].HarnessID != session.HarnessNative {
+	if len(probed.Items) != 2 || probed.Items[0].HarnessID != sse.HarnessAgy || probed.Items[1].HarnessID != sse.HarnessNative {
 		t.Fatalf("ProbeHarnesses did not preserve requested order: %+v", probed.Items)
 	}
 	for _, id := range subset {
@@ -1119,10 +1124,10 @@ func TestRegistryConcurrentListAndForceProbeOrder(t *testing.T) {
 type captureRunRequestRunner struct {
 	harness.NativeProbeAdapter
 	mu      sync.Mutex
-	lastReq harness.RunRequest
+	lastReq core.RunRequest
 }
 
-func (r *captureRunRequestRunner) Start(_ context.Context, req harness.RunRequest) (harness.RunHandle, error) {
+func (r *captureRunRequestRunner) Start(_ context.Context, req core.RunRequest) (core.RunHandle, error) {
 	r.mu.Lock()
 	r.lastReq = req
 	r.mu.Unlock()
@@ -1152,18 +1157,18 @@ func TestNativeProbeAdapterUnwiredAndSessionRunnerBridgeForwarding(t *testing.T)
 	defer func() { _ = reg.Close() }()
 
 	bridge := &harness.SessionRunnerBridge{Registry: reg}
-	h, err := bridge.StartRun(ctx, session.RunExecRequest{
+	h, err := bridge.StartRun(ctx, scheduler.RunExecRequest{
 		RunID:           "run_bridge_fwd",
 		SessionID:       "sess_bridge_fwd",
 		BotID:           "bot_1",
-		HarnessID:       session.HarnessNative,
+		HarnessID:       sse.HarnessNative,
 		Model:           "kimi-k3.1-pro",
 		FallbackModel:   "kimi-k3",
 		SystemPrompt:    "Be concise.",
 		CWD:             "/workspace/repo",
 		BoundaryRoots:   []string{"/workspace/repo", "/workspace/shared"},
 		AllowFullAccess: true,
-		ToolsPolicy: &session.RunToolsPolicy{
+		ToolsPolicy: &scheduler.RunToolsPolicy{
 			Web:         false,
 			Browser:     false,
 			Terminal:    true,
@@ -1195,7 +1200,7 @@ func TestAgyLoadSessionFailsOnAuthErrorAndFallsBackOnlyOnNotFound(t *testing.T) 
 	oldRef := "acp_expired_1"
 
 	// 1. Non-not-found error (auth) fails the run instead of silently starting a fresh session.
-	authAdapter := harness.NewAgyAdapter(harness.AgyOptions{
+	authAdapter := hagy.NewAdapter(hagy.Options{
 		Binary:           "agy",
 		CmdFactory:       helperCmdFactory("agy-load-auth-err"),
 		DisableLiveProbe: true,
@@ -1203,23 +1208,23 @@ func TestAgyLoadSessionFailsOnAuthErrorAndFallsBackOnlyOnNotFound(t *testing.T) 
 	})
 	defer func() { _ = authAdapter.Close() }()
 
-	hAuth, err := authAdapter.Start(ctx, harness.RunRequest{
+	hAuth, err := authAdapter.Start(ctx, core.RunRequest{
 		RunID:      "run_agy_load_auth",
 		SessionID:  "sess_agy_load_auth",
 		HarnessRef: &oldRef,
-		Inputs:     []session.RunInputItem{{Text: "hello"}},
-		Boundary:   harness.ExecutionBoundary{CWD: t.TempDir()},
+		Inputs:     []scheduler.RunInputItem{{Text: "hello"}},
+		Boundary:   core.ExecutionBoundary{CWD: t.TempDir()},
 	})
 	if err != nil {
 		t.Fatalf("Agy Start auth test: %v", err)
 	}
 	outAuth, err := hAuth.Wait(ctx)
-	if err != nil || outAuth.Status != session.RunStatusFailed {
+	if err != nil || outAuth.Status != scheduler.RunStatusFailed {
 		t.Fatalf("expected failed run on session/load auth error, got out=%+v err=%v", outAuth, err)
 	}
 
 	// 2. Not-found error falls back to session/new and emits EventSystemNotice.
-	bus := session.NewEventBus(session.BusOptions{})
+	bus := sse.NewEventBus(sse.BusOptions{})
 	defer bus.Close()
 	sub, err := bus.Subscribe("sess_agy_load_nf", "")
 	if err != nil {
@@ -1227,7 +1232,7 @@ func TestAgyLoadSessionFailsOnAuthErrorAndFallsBackOnlyOnNotFound(t *testing.T) 
 	}
 	defer sub.Close()
 
-	nfAdapter := harness.NewAgyAdapter(harness.AgyOptions{
+	nfAdapter := hagy.NewAdapter(hagy.Options{
 		Binary:           "agy",
 		CmdFactory:       helperCmdFactory("agy-load-not-found"),
 		DisableLiveProbe: true,
@@ -1235,19 +1240,19 @@ func TestAgyLoadSessionFailsOnAuthErrorAndFallsBackOnlyOnNotFound(t *testing.T) 
 	})
 	defer func() { _ = nfAdapter.Close() }()
 
-	hNF, err := nfAdapter.Start(ctx, harness.RunRequest{
+	hNF, err := nfAdapter.Start(ctx, core.RunRequest{
 		RunID:      "run_agy_load_nf",
 		SessionID:  "sess_agy_load_nf",
 		HarnessRef: &oldRef,
-		Inputs:     []session.RunInputItem{{Text: "hello"}},
-		Boundary:   harness.ExecutionBoundary{CWD: t.TempDir()},
-		EventSink:  &harness.SessionBusSink{Bus: bus},
+		Inputs:     []scheduler.RunInputItem{{Text: "hello"}},
+		Boundary:   core.ExecutionBoundary{CWD: t.TempDir()},
+		EventSink:  &core.SessionBusSink{Bus: bus},
 	})
 	if err != nil {
 		t.Fatalf("Agy Start not-found test: %v", err)
 	}
 	outNF, err := hNF.Wait(ctx)
-	if err != nil || outNF.Status != session.RunStatusCompleted || outNF.AssistantText != "fresh-agy-ok" {
+	if err != nil || outNF.Status != scheduler.RunStatusCompleted || outNF.AssistantText != "fresh-agy-ok" {
 		t.Fatalf("expected fallback completion on session/load not-found, got out=%+v err=%v", outNF, err)
 	}
 	if outNF.HarnessRef == nil || *outNF.HarnessRef != "acp_fresh_fallback" {
@@ -1261,7 +1266,7 @@ func TestAgyLoadSessionFailsOnAuthErrorAndFallsBackOnlyOnNotFound(t *testing.T) 
 		if !ok {
 			break
 		}
-		if item.Event != nil && item.Event.Event == session.EventSystemNotice && strings.Contains(string(item.Event.Payload), "HARNESS_SESSION_RECREATED") {
+		if item.Event != nil && item.Event.Event == sse.EventSystemNotice && strings.Contains(string(item.Event.Payload), "HARNESS_SESSION_RECREATED") {
 			sawNotice = true
 			break
 		}
@@ -1283,7 +1288,7 @@ func TestAgyQuotaPollerSingleflightFirstCallerCancelDoesNotBreakSibling(t *testi
 		var probeCalls atomic.Int32
 		var probeSawCancel atomic.Bool
 
-		poller := harness.NewAgyQuotaPoller(harness.AgyQuotaOptions{
+		poller := hagy.NewQuotaPoller(hagy.QuotaOptions{
 			ProbeFunc: func(probeCtx context.Context) ([]byte, error) {
 				probeCalls.Add(1)
 				close(probeStarted)
@@ -1309,7 +1314,7 @@ func TestAgyQuotaPollerSingleflightFirstCallerCancelDoesNotBreakSibling(t *testi
 		<-probeStarted
 
 		type getRes struct {
-			snap harness.AgyQuotaSnapshot
+			snap hagy.QuotaSnapshot
 			err  error
 		}
 		resCh2 := make(chan getRes, 1)
@@ -1346,7 +1351,7 @@ func TestAgyQuotaPollerSingleflightFirstCallerCancelDoesNotBreakSibling(t *testi
 		if res2.err != nil {
 			t.Fatalf("expected caller 2 to succeed, got err=%v", res2.err)
 		}
-		if res2.snap.Status != harness.AgyQuotaStatusOK || len(res2.snap.Buckets) != 1 || res2.snap.Buckets[0].UsedPercent != 25 {
+		if res2.snap.Status != hagy.QuotaStatusOK || len(res2.snap.Buckets) != 1 || res2.snap.Buckets[0].UsedPercent != 25 {
 			t.Fatalf("unexpected caller 2 snapshot: %+v", res2.snap)
 		}
 		if got := probeCalls.Load(); got != 1 {

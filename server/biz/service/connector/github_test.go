@@ -21,16 +21,17 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
-	"github.com/LunaY77/ello/server/biz/service/connector"
+	"github.com/LunaY77/ello/server/biz/service/connector/core"
+	"github.com/LunaY77/ello/server/biz/service/connector/github"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 type stubCommandRunner struct {
-	runFn func(ctx context.Context, argv []string, env []string, timeout time.Duration) (connector.CommandResult, error)
+	runFn func(ctx context.Context, argv []string, env []string, timeout time.Duration) (github.CommandResult, error)
 }
 
-func (r *stubCommandRunner) Run(ctx context.Context, argv []string, env []string, timeout time.Duration) (connector.CommandResult, error) {
+func (r *stubCommandRunner) Run(ctx context.Context, argv []string, env []string, timeout time.Duration) (github.CommandResult, error) {
 	return r.runFn(ctx, argv, env, timeout)
 }
 
@@ -59,11 +60,11 @@ func TestGitHubGuardsAndSafeSubprocessEnv(t *testing.T) {
 		{"GET", "/repos/LunaY77/ello/pulls/1\\..\\merge", false},
 	}
 	for _, tc := range forbiddenHTTP {
-		if err := connector.AssertGitHubHTTPOperationAllowed(tc.method, tc.path, tc.force); !errors.Is(err, errno.GitHubForbiddenOperation) {
+		if err := github.AssertGitHubHTTPOperationAllowed(tc.method, tc.path, tc.force); !errors.Is(err, errno.GitHubForbiddenOperation) {
 			t.Errorf("AssertGitHubHTTPOperationAllowed(%s, %s, %v) = %v, want GitHubForbiddenOperation", tc.method, tc.path, tc.force, err)
 		}
 	}
-	if err := connector.AssertGitHubHTTPOperationAllowed("POST", "/repos/LunaY77/ello/issues/42/comments", false); err != nil {
+	if err := github.AssertGitHubHTTPOperationAllowed("POST", "/repos/LunaY77/ello/issues/42/comments", false); err != nil {
 		t.Errorf("low-risk comment POST should be allowed, got: %v", err)
 	}
 
@@ -77,28 +78,28 @@ func TestGitHubGuardsAndSafeSubprocessEnv(t *testing.T) {
 		{"git", "push", "origin", "+refs/heads/release/1.0"},
 	}
 	for _, argv := range forbiddenCLI {
-		if err := connector.AssertGitHubCLIArgvAllowed(argv); !errors.Is(err, errno.GitHubForbiddenOperation) {
+		if err := github.AssertGitHubCLIArgvAllowed(argv); !errors.Is(err, errno.GitHubForbiddenOperation) {
 			t.Errorf("AssertGitHubCLIArgvAllowed(%v) = %v, want GitHubForbiddenOperation", argv, err)
 		}
 	}
-	if err := connector.AssertGitHubCLIArgvAllowed([]string{"gh", "pr", "view", "42"}); err != nil {
+	if err := github.AssertGitHubCLIArgvAllowed([]string{"gh", "pr", "view", "42"}); err != nil {
 		t.Errorf("gh pr view should be allowed, got: %v", err)
 	}
 
 	// Ref & host validation rejects injection and non-positive PR numbers.
 	badRefs := []string{"", "owner/repo#0", "owner/repo#-1", "--flag/repo#1", "../repo#2", "bad host/a/b#3"}
 	for _, bad := range badRefs {
-		if _, err := connector.ParseGitHubRef(bad, "github.com", "pr"); !errors.Is(err, errno.GitHubValidationError) {
+		if _, err := github.ParseGitHubRef(bad, "github.com", "pr"); !errors.Is(err, errno.GitHubValidationError) {
 			t.Errorf("ParseGitHubRef(%q) err = %v, want GitHubValidationError", bad, err)
 		}
 	}
-	parsed, err := connector.ParseGitHubRef("LunaY77/ello#221", "github.com", "pr")
+	parsed, err := github.ParseGitHubRef("LunaY77/ello#221", "github.com", "pr")
 	if err != nil || parsed.Owner != "LunaY77" || parsed.Repo != "ello" || parsed.Number != 221 {
 		t.Fatalf("ParseGitHubRef valid = (%+v, %v)", parsed, err)
 	}
 
 	// Safe subprocess env strips host secrets, Ello tokens, and GH_TOKEN.
-	env := connector.BuildSafeSubprocessEnv([]string{
+	env := github.BuildSafeSubprocessEnv([]string{
 		"PATH=/usr/bin",
 		"ELLO_API_TOKEN=secret_ello",
 		"OPENAI_API_KEY=sk-123456",
@@ -120,9 +121,9 @@ func TestGitHubGuardsAndSafeSubprocessEnv(t *testing.T) {
 func TestGitHubWebhookHMACDedupAndNormalization(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
-	vault, _ := connector.NewAESGCMVault(db, []byte("webhook-key"))
-	store, _ := connector.NewPluggableSecretStore(vault)
-	ghSvc := connector.NewGitHubService(db, nil, nil, nil)
+	vault, _ := core.NewAESGCMVault(db, []byte("webhook-key"))
+	store, _ := core.NewPluggableSecretStore(vault)
+	ghSvc := github.NewGitHubService(db, nil, nil, nil)
 
 	const secret = "whsec_test_github_987654"
 	secretRef, err := store.Put(ctx, "con_gh_1:encrypt_key", secret)
@@ -130,19 +131,18 @@ func TestGitHubWebhookHMACDedupAndNormalization(t *testing.T) {
 		t.Fatalf("store.Put: %v", err)
 	}
 	cfgBytes, _ := json.Marshal(map[string]string{
-		connector.EncryptKeyRefField: secretRef,
-		"host":                       "github.com",
-		"owner_github_id":            "gh_uid:1001",
+		core.EncryptKeyRefField: secretRef, "host": "github.com",
+		"owner_github_id": "gh_uid:1001",
 	})
 
-	var received []connector.GitHubNormalizedEvent
-	adapter, err := connector.NewGitHubAdapter(connector.RuntimeConfig{
+	var received []github.NormalizedEvent
+	adapter, err := github.NewGitHubAdapter(core.RuntimeConfig{
 		ConnectorID: "con_gh_1",
-		Kind:        connector.KindGitHub,
+		Kind:        github.KindGitHub,
 		Name:        "GitHub",
 		Enabled:     true,
 		ConfigJSON:  cfgBytes,
-	}, store, ghSvc, func(_ context.Context, ev connector.GitHubNormalizedEvent) error {
+	}, store, ghSvc, func(_ context.Context, ev github.NormalizedEvent) error {
 		received = append(received, ev)
 		return nil
 	})
@@ -151,7 +151,7 @@ func TestGitHubWebhookHMACDedupAndNormalization(t *testing.T) {
 	}
 
 	body := []byte(`{"action":"closed","repository":{"full_name":"LunaY77/ello","html_url":"https://github.com/LunaY77/ello"},"sender":{"id":1001,"login":"LunaY77"},"pull_request":{"number":221,"title":"Connectors","body":"desc","html_url":"https://github.com/LunaY77/ello/pull/221","state":"closed","merged":true,"head":{"sha":"abc123"},"base":{"ref":"dev"}}}`)
-	validSig := connector.ComputeGitHubSignature256(secret, body)
+	validSig := github.ComputeGitHubSignature256(secret, body)
 
 	// Invalid / missing / uppercase-hex signature fails closed.
 	if _, err := adapter.HandleWebhook(ctx, body, "pull_request", "deliv-1", "sha256=deadbeef", nil); !errors.Is(err, errno.GitHubWebhookSignatureInvalid) {
@@ -166,9 +166,9 @@ func TestGitHubWebhookHMACDedupAndNormalization(t *testing.T) {
 	}
 
 	// Empty secret connector fails closed even with a signature computed over empty string.
-	noSecretAdapter, err := connector.NewGitHubAdapter(connector.RuntimeConfig{
+	noSecretAdapter, err := github.NewGitHubAdapter(core.RuntimeConfig{
 		ConnectorID: "con_gh_nosec",
-		Kind:        connector.KindGitHub,
+		Kind:        github.KindGitHub,
 		Name:        "NoSecret",
 		Enabled:     true,
 		ConfigJSON:  json.RawMessage(`{}`),
@@ -176,7 +176,7 @@ func TestGitHubWebhookHMACDedupAndNormalization(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewGitHubAdapter no secret: %v", err)
 	}
-	emptySig := connector.ComputeGitHubSignature256("", body)
+	emptySig := github.ComputeGitHubSignature256("", body)
 	if _, err := noSecretAdapter.HandleWebhook(ctx, body, "pull_request", "deliv-x", emptySig, nil); !errors.Is(err, errno.GitHubWebhookSignatureInvalid) {
 		t.Fatalf("empty secret webhook err = %v, want GitHubWebhookSignatureInvalid", err)
 	}
@@ -186,7 +186,7 @@ func TestGitHubWebhookHMACDedupAndNormalization(t *testing.T) {
 	if err != nil || !res1.Accepted || res1.Duplicate || res1.EmittedCount != 1 {
 		t.Fatalf("first webhook = (%+v, %v), want accepted, non-duplicate, 1 event", res1, err)
 	}
-	if len(received) != 1 || received[0].EventType != "github.pr_merged" || received[0].ActorLevel != connector.GitHubActorOwner || !received[0].UntrustedBoundary {
+	if len(received) != 1 || received[0].EventType != "github.pr_merged" || received[0].ActorLevel != github.GitHubActorOwner || !received[0].UntrustedBoundary {
 		t.Fatalf("unexpected normalized event: %+v", received)
 	}
 
@@ -217,23 +217,23 @@ func TestGitHubServiceStatusETag304RateLimitAndWatchPR(t *testing.T) {
 	var loggedIn atomic.Bool
 	loggedIn.Store(true)
 	runner := &stubCommandRunner{
-		runFn: func(_ context.Context, argv []string, _ []string, _ time.Duration) (connector.CommandResult, error) {
+		runFn: func(_ context.Context, argv []string, _ []string, _ time.Duration) (github.CommandResult, error) {
 			if len(argv) >= 3 && argv[1] == "auth" && argv[2] == "status" {
 				if !loggedIn.Load() {
-					return connector.CommandResult{ExitCode: 1, Stderr: "You are not logged into any GitHub hosts."}, nil
+					return github.CommandResult{ExitCode: 1, Stderr: "You are not logged into any GitHub hosts."}, nil
 				}
-				return connector.CommandResult{
+				return github.CommandResult{
 					ExitCode: 0,
 					Stdout:   "github.com\n  ✓ Logged in to github.com account LunaY77 (keyring)\n  - Active account: true\n  - Token scopes: 'repo', 'read:org'\n",
 				}, nil
 			}
 			if len(argv) >= 3 && argv[1] == "auth" && argv[2] == "token" {
 				if !loggedIn.Load() {
-					return connector.CommandResult{ExitCode: 1}, nil
+					return github.CommandResult{ExitCode: 1}, nil
 				}
-				return connector.CommandResult{ExitCode: 0, Stdout: "gho_test_token_123\n"}, nil
+				return github.CommandResult{ExitCode: 0, Stdout: "gho_test_token_123\n"}, nil
 			}
-			return connector.CommandResult{ExitCode: 1}, nil
+			return github.CommandResult{ExitCode: 1}, nil
 		},
 	}
 
@@ -266,12 +266,12 @@ func TestGitHubServiceStatusETag304RateLimitAndWatchPR(t *testing.T) {
 		}),
 	}
 
-	authSvc := connector.NewGhAuthService(runner, httpClient, db.Now)
-	ghHTTP := connector.NewGitHubHTTPClient(httpClient, connector.NewGitHubRateLimitTracker(50, db.Now), nil)
-	ghSvc := connector.NewGitHubService(db, authSvc, ghHTTP, nil)
+	authSvc := github.NewGhAuthService(runner, httpClient, db.Now)
+	ghHTTP := github.NewGitHubHTTPClient(httpClient, github.NewGitHubRateLimitTracker(50, db.Now), nil)
+	ghSvc := github.NewGitHubService(db, authSvc, ghHTTP, nil)
 
 	// Status when logged in succeeds.
-	status, err := ghSvc.BuildStatus(ctx, connector.GitHubStatusOptions{FailOnAuthError: true})
+	status, err := ghSvc.BuildStatus(ctx, github.StatusOptions{FailOnAuthError: true})
 	if err != nil || !status.OK || status.RateLimit == nil || status.RateLimit.Remaining != 4990 {
 		t.Fatalf("BuildStatus = (%+v, %v), want OK with remaining=4990", status, err)
 	}
@@ -296,12 +296,12 @@ func TestGitHubServiceStatusETag304RateLimitAndWatchPR(t *testing.T) {
 	// Unauthenticated gh CLI maps to GitHubAuthError when FailOnAuthError=true.
 	loggedIn.Store(false)
 	authSvc.ClearCache()
-	if _, err := ghSvc.BuildStatus(ctx, connector.GitHubStatusOptions{FailOnAuthError: true}); !errors.Is(err, errno.GitHubAuthError) {
+	if _, err := ghSvc.BuildStatus(ctx, github.StatusOptions{FailOnAuthError: true}); !errors.Is(err, errno.GitHubAuthError) {
 		t.Fatalf("unauthenticated BuildStatus err = %v, want GitHubAuthError", err)
 	}
 
 	// WatchPR arms once_wait, auto-links work_item, and enforces owner bot on cancel.
-	watch, err := ghSvc.WatchPR(ctx, connector.WatchPRInput{
+	watch, err := ghSvc.WatchPR(ctx, github.WatchPRInput{
 		Subject:        "LunaY77/ello#221",
 		BotID:          botA.ID,
 		WorkItemID:     &itemID,
@@ -335,7 +335,7 @@ func TestSignGitHubAppJWTKeySizeEnforcement(t *testing.T) {
 		t.Fatalf("generate 2048 key: %v", err)
 	}
 	pem2048 := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key2048)}))
-	tok, err := connector.SignGitHubAppJWT("12345", pem2048, time.Unix(1700000000, 0).UTC())
+	tok, err := github.SignGitHubAppJWT("12345", pem2048, time.Unix(1700000000, 0).UTC())
 	if err != nil || strings.Count(tok, ".") != 2 {
 		t.Fatalf("SignGitHubAppJWT(2048) = (%q, %v)", tok, err)
 	}
@@ -345,7 +345,7 @@ func TestSignGitHubAppJWTKeySizeEnforcement(t *testing.T) {
 		t.Fatalf("generate 1024 key: %v", err)
 	}
 	pem1024 := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key1024)}))
-	if _, err := connector.SignGitHubAppJWT("12345", pem1024, time.Unix(1700000000, 0).UTC()); !errors.Is(err, errno.GitHubAuthError) {
+	if _, err := github.SignGitHubAppJWT("12345", pem1024, time.Unix(1700000000, 0).UTC()); !errors.Is(err, errno.GitHubAuthError) {
 		t.Fatalf("SignGitHubAppJWT(1024) err = %v, want GitHubAuthError", err)
 	}
 }
@@ -386,7 +386,7 @@ func TestGitHubHTTPClientsBlockRedirectsWithoutLeakingAuth(t *testing.T) {
 		},
 	}
 
-	ghHTTP := connector.NewGitHubHTTPClient(callerClient, nil, nil)
+	ghHTTP := github.NewGitHubHTTPClient(callerClient, nil, nil)
 	if _, err := ghHTTP.GetJSON(ctx, "github.com", "acct", "gho_secret_bearer", "/repos/LunaY77/ello/pulls/1", true); err == nil {
 		t.Fatalf("expected GetJSON to reject 302 redirect")
 	}
@@ -400,11 +400,11 @@ func TestGitHubHTTPClientsBlockRedirectsWithoutLeakingAuth(t *testing.T) {
 		t.Fatalf("generate 2048 key: %v", err)
 	}
 	pem2048 := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key2048)}))
-	vault, _ := connector.NewAESGCMVault(nil, nil)
-	store, _ := connector.NewPluggableSecretStore(vault)
+	vault, _ := core.NewAESGCMVault(nil, nil)
+	store, _ := core.NewPluggableSecretStore(vault)
 	ref, _ := store.Put(ctx, "app:key", pem2048)
-	authSvc := connector.NewGhAuthService(nil, callerClient, nil)
-	if _, _, err := authSvc.ResolveToken(ctx, connector.GitHubAuthApp, "github.com", nil, store, &ref, "12345", "67890"); !errors.Is(err, errno.GitHubAuthError) {
+	authSvc := github.NewGhAuthService(nil, callerClient, nil)
+	if _, _, err := authSvc.ResolveToken(ctx, github.GitHubAuthApp, "github.com", nil, store, &ref, "12345", "67890"); !errors.Is(err, errno.GitHubAuthError) {
 		t.Fatalf("ResolveToken App redirect err = %v, want GitHubAuthError", err)
 	}
 
@@ -422,8 +422,8 @@ func TestGitHubMutateJSONBlocksForcePushAndRateLimitCircuit(t *testing.T) {
 			return jsonHTTPResp(200, `{"ref":"refs/heads/main"}`), nil
 		}),
 	}
-	rl := connector.NewGitHubRateLimitTracker(50, func() time.Time { return time.Unix(1700000000, 0).UTC() })
-	ghHTTP := connector.NewGitHubHTTPClient(httpClient, rl, nil)
+	rl := github.NewGitHubRateLimitTracker(50, func() time.Time { return time.Unix(1700000000, 0).UTC() })
+	ghHTTP := github.NewGitHubHTTPClient(httpClient, rl, nil)
 
 	// Force-push payloads (including case-variant FORCE) on any branch must be rejected before HTTP send.
 	for _, body := range []string{`{"sha":"abc123","force":true}`, `{"sha":"abc123","FORCE":true}`} {

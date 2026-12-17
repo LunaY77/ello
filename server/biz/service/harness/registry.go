@@ -22,6 +22,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/harness/codex"
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
 	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -38,12 +39,7 @@ type cacheFreshnessChecker interface {
 }
 
 // CanonicalHarnessOrder defines deterministic listing order for GET /v1/harnesses.
-var CanonicalHarnessOrder = []session.HarnessID{
-	session.HarnessNative,
-	session.HarnessClaude,
-	session.HarnessCodex,
-	session.HarnessAgy,
-}
+var CanonicalHarnessOrder = []sse.HarnessID{sse.HarnessNative, sse.HarnessClaude, sse.HarnessCodex, sse.HarnessAgy}
 
 // NativeProbeAdapter provides honest unwired-placeholder metadata for Ello's
 // built-in native harness when no concrete NativeAdapter has been registered.
@@ -59,8 +55,8 @@ func NewNativeProbeAdapter(clock func() time.Time) *NativeProbeAdapter {
 }
 
 // ID returns session.HarnessNative.
-func (a *NativeProbeAdapter) ID() session.HarnessID {
-	return session.HarnessNative
+func (a *NativeProbeAdapter) ID() sse.HarnessID {
+	return sse.HarnessNative
 }
 
 // Capabilities declares Ello Native harness runtime capabilities aligned with
@@ -88,7 +84,7 @@ func (a *NativeProbeAdapter) Capabilities() core.Capabilities {
 func (a *NativeProbeAdapter) Probe(_ context.Context) (core.ProbeResult, error) {
 	unwired := false
 	return core.ProbeResult{
-		HarnessID:        session.HarnessNative,
+		HarnessID:        sse.HarnessNative,
 		Installed:        true,
 		Healthy:          false,
 		Authenticated:    &unwired,
@@ -127,9 +123,9 @@ type RegistryOptions struct {
 // and adapter lookup for SessionRunnerBridge.
 type Registry struct {
 	mu       sync.RWMutex
-	adapters map[session.HarnessID]core.Runner
-	cached   map[session.HarnessID]core.ProbeResult
-	epochs   map[session.HarnessID]uint64
+	adapters map[sse.HarnessID]core.Runner
+	cached   map[sse.HarnessID]core.ProbeResult
+	epochs   map[sse.HarnessID]uint64
 	agy      *agy.Adapter
 }
 
@@ -152,15 +148,10 @@ func NewRegistry(opts RegistryOptions) *Registry {
 		nat = NewNativeProbeAdapter(opts.Clock)
 	}
 	reg := &Registry{
-		adapters: map[session.HarnessID]core.Runner{
-			session.HarnessNative: nat,
-			session.HarnessClaude: cl,
-			session.HarnessCodex:  cx,
-			session.HarnessAgy:    ag,
-		},
-		cached: make(map[session.HarnessID]core.ProbeResult, 4),
-		epochs: make(map[session.HarnessID]uint64, 4),
-		agy:    ag,
+		adapters: map[sse.HarnessID]core.Runner{sse.HarnessNative: nat, sse.HarnessClaude: cl, sse.HarnessCodex: cx, sse.HarnessAgy: ag},
+		cached:   make(map[sse.HarnessID]core.ProbeResult, 4),
+		epochs:   make(map[sse.HarnessID]uint64, 4),
+		agy:      ag,
 	}
 	reg.bindAgyInvalidation(ag)
 	return reg
@@ -188,7 +179,7 @@ func (r *Registry) Register(adapter core.Runner) {
 
 // InvalidateCache evicts any cached ProbeResult for harnessID and advances its
 // cache epoch so an older in-flight probe cannot overwrite the invalidation.
-func (r *Registry) InvalidateCache(harnessID session.HarnessID) {
+func (r *Registry) InvalidateCache(harnessID sse.HarnessID) {
 	r.mu.Lock()
 	r.epochs[harnessID]++
 	delete(r.cached, harnessID)
@@ -200,12 +191,12 @@ func (r *Registry) bindAgyInvalidation(ag *agy.Adapter) {
 		return
 	}
 	ag.SetProbeCacheInvalidatedHook(func() {
-		r.InvalidateCache(session.HarnessAgy)
+		r.InvalidateCache(sse.HarnessAgy)
 	})
 }
 
 // Get retrieves the registered Runner for harnessID.
-func (r *Registry) Get(harnessID session.HarnessID) (core.Runner, error) {
+func (r *Registry) Get(harnessID sse.HarnessID) (core.Runner, error) {
 	r.mu.RLock()
 	adapter, ok := r.adapters[harnessID]
 	r.mu.RUnlock()
@@ -217,7 +208,7 @@ func (r *Registry) Get(harnessID session.HarnessID) (core.Runner, error) {
 
 type pendingHarnessProbe struct {
 	slot    int
-	id      session.HarnessID
+	id      sse.HarnessID
 	adapter core.Runner
 	epoch   uint64
 }
@@ -260,7 +251,7 @@ func (r *Registry) snapshotCachedOrPending() ([]core.ProbeResult, []bool, []pend
 	pending := make([]pendingHarnessProbe, 0, len(CanonicalHarnessOrder))
 
 	type slotSnapshot struct {
-		id        session.HarnessID
+		id        sse.HarnessID
 		adapter   core.Runner
 		cached    core.ProbeResult
 		hasCached bool
@@ -291,7 +282,7 @@ func (r *Registry) snapshotCachedOrPending() ([]core.ProbeResult, []bool, []pend
 		}
 		if s.hasCached && !stale {
 			cached := s.cached
-			if s.id == session.HarnessAgy && ag != nil {
+			if s.id == sse.HarnessAgy && ag != nil {
 				cached.CircuitBreaker = ag.Breaker.Snapshot()
 				authedOK := cached.Authenticated == nil || *cached.Authenticated
 				cached.Healthy = cached.Installed && cached.CircuitBreaker.State == "closed" && authedOK
@@ -424,7 +415,7 @@ func (r *Registry) ResetAgyCircuitBreaker(_ context.Context) (core.CircuitBreake
 	}
 	snap := ag.Breaker.Reset()
 	ag.InvalidateProbeCache()
-	r.InvalidateCache(session.HarnessAgy)
+	r.InvalidateCache(sse.HarnessAgy)
 	return snap, nil
 }
 

@@ -223,6 +223,21 @@ func TestArchcheckAllRulesInterceptViolations(t *testing.T) {
 			wantRule: ruleNodeIsolation,
 		},
 		{
+			name: "node_imports_hostbridge_hub_directly",
+			setup: func(t *testing.T, _, serverRoot string) {
+				writeFixture(t, serverRoot, "cmd/ello-node/bad_hub.go", "package main\n\nimport _ \"github.com/LunaY77/ello/server/biz/service/hostbridge/hub\"\n")
+			},
+			wantRule: ruleNodeIsolation,
+		},
+		{
+			name: "node_imports_hostbridge_hub_transitively",
+			setup: func(t *testing.T, _, serverRoot string) {
+				writeFixture(t, serverRoot, "cmd/ello-node/node_ref.go", "package main\n\nimport _ \"github.com/LunaY77/ello/server/biz/service/hostbridge/node\"\n")
+				writeFixture(t, serverRoot, "biz/service/hostbridge/node/agent.go", "package node\n\nimport _ \"github.com/LunaY77/ello/server/biz/service/hostbridge/hub\"\n")
+			},
+			wantRule: ruleNodeIsolation,
+		},
+		{
 			name: "stub_marker_in_server",
 			setup: func(t *testing.T, _, serverRoot string) {
 				writeFixture(t, serverRoot, "biz/service/auth/stub.go", "package auth\n\n// "+"TO"+"DO: finish later\nfunc Stub() {}\n")
@@ -262,6 +277,10 @@ func TestArchcheckLegitimatePatternsPass(t *testing.T) {
 	largeService := "package demo\n\nfunc DynamicPayload() (map[string]any, map[string]interface{}) { return nil, nil }\n" +
 		strings.Repeat("// cohesive domain logic line\n", 600)
 	writeFixture(t, serverRoot, "biz/service/demo/large.go", largeService)
+	// cmd/ello-node may import hostbridge/node and hostbridge/protocol without violating isolation.
+	writeFixture(t, serverRoot, "cmd/ello-node/allowed_bridge.go", "package main\n\nimport (\n\t_ \"github.com/LunaY77/ello/server/biz/service/hostbridge/node\"\n\t_ \"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol\"\n)\n")
+	writeFixture(t, serverRoot, "biz/service/hostbridge/node/agent.go", "package node\n\nimport _ \"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol\"\n")
+	writeFixture(t, serverRoot, "biz/service/hostbridge/protocol/models.go", "package protocol\n")
 	var out bytes.Buffer
 	if err := run([]string{"--root", serverRoot}, &out, &out); err != nil {
 		t.Fatalf("expected legitimate interface assertion, real generated file, >500-line file, and service map[string]any to pass, got: %v", err)

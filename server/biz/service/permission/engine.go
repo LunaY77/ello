@@ -27,6 +27,26 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
+// ShellCommandAnalyzer adapts permission/shell.Analyzer to accept
+// permission.Policy and delegate candidate path checks back into InspectPath.
+type ShellCommandAnalyzer struct {
+	inner *shell.Analyzer
+}
+
+// NewShellCommandAnalyzer returns a ready-to-use ShellCommandAnalyzer.
+func NewShellCommandAnalyzer() *ShellCommandAnalyzer {
+	return &ShellCommandAnalyzer{inner: shell.NewAnalyzer()}
+}
+
+// Analyze parses and evaluates a single shell command against policy.
+func (a *ShellCommandAnalyzer) Analyze(ctx context.Context, command string, policy *Policy) shell.AnalysisResult {
+	inner := a.inner
+	if inner == nil {
+		inner = shell.NewAnalyzer()
+	}
+	return inner.Analyze(ctx, command, buildShellAnalyzeOptions(policy))
+}
+
 // Engine is the unified 4-level permission policy engine combining L3 metadata
 // guardrails, realpath/symlink/NTFS-junction containment, POSIX/Windows Shell
 // AST analysis (permission/shell), and the 4-tier mode matrix.
@@ -118,18 +138,18 @@ func (e *Engine) decideInternal(
 	// Stage 2: Target path inspection (symlink/junction escape, L3 protected paths, L2 sensitivity).
 	pathChecks := inspectTargetPaths(arguments, meta, normalizedTool, policy)
 	for _, chk := range pathChecks {
-		if chk.RiskLevel == RiskL3 {
+		if chk.RiskLevel == shell.RiskL3 {
 			d := buildL3Decision(requestedMode, effectiveMode, chk.ReasonCode, chk.Reason, nil, pathChecks, fallbackApplied)
 			return e.finalizeL3(ctx, d, raiseOnL3, tool)
 		}
 	}
 
 	// Stage 3: Shell AST analysis across all case-variant command fields.
-	var shellAnalysis *ShellAnalysisResult
+	var shellAnalysis *shell.AnalysisResult
 	if _, isShell := ShellTools[normalizedTool]; isShell {
 		analyzed := e.analyzeShellCandidates(ctx, arguments, &policy)
 		shellAnalysis = &analyzed
-		if analyzed.RiskLevel == RiskL3 {
+		if analyzed.RiskLevel == shell.RiskL3 {
 			reason := "Shell command hit L3 guardrail."
 			if len(analyzed.Reasons) > 0 {
 				reason = analyzed.Reasons[0]
@@ -146,18 +166,18 @@ func (e *Engine) decideInternal(
 // analyzeShellCandidates evaluates every candidate shell command extracted from
 // arguments (including case-variant shadowed keys) and returns the highest-risk
 // analysis result, short-circuiting immediately on L3.
-func (e *Engine) analyzeShellCandidates(ctx context.Context, arguments ToolInput, policy *Policy) ShellAnalysisResult {
+func (e *Engine) analyzeShellCandidates(ctx context.Context, arguments ToolInput, policy *Policy) shell.AnalysisResult {
 	cmds := CollectCommands(arguments)
 	if len(cmds) == 0 {
 		return e.analyzer.Analyze(ctx, "", policy)
 	}
 	worst := e.analyzer.Analyze(ctx, cmds[0], policy)
-	if worst.RiskLevel == RiskL3 {
+	if worst.RiskLevel == shell.RiskL3 {
 		return worst
 	}
 	for _, cmd := range cmds[1:] {
 		cur := e.analyzer.Analyze(ctx, cmd, policy)
-		if cur.RiskLevel == RiskL3 {
+		if cur.RiskLevel == shell.RiskL3 {
 			return cur
 		}
 		if cur.RiskLevel.Severity() > worst.RiskLevel.Severity() ||
@@ -189,12 +209,12 @@ func decidePostL3(
 	fallbackApplied bool,
 	fallbackCode string,
 	pathChecks []PathCheckResult,
-	shellAnalysis *ShellAnalysisResult,
+	shellAnalysis *shell.AnalysisResult,
 ) Decision {
 	if isToolInSet(tool, normalizedTool, policy.DenyTools) {
 		return Decision{
 			Action:          ActionDeny,
-			RiskLevel:       RiskL2,
+			RiskLevel:       shell.RiskL2,
 			EffectiveMode:   effectiveMode,
 			RequestedMode:   requestedMode,
 			Category:        CategoryHardBlocked,
@@ -210,10 +230,10 @@ func decidePostL3(
 		normalizedTool, policy, meta, pathChecks, shellAnalysis,
 	)
 
-	if isToolInSet(tool, normalizedTool, policy.AskTools) && riskLevel != RiskL3 {
+	if isToolInSet(tool, normalizedTool, policy.AskTools) && riskLevel != shell.RiskL3 {
 		return Decision{
 			Action:          ActionAsk,
-			RiskLevel:       MaxRisk(riskLevel, RiskL1),
+			RiskLevel:       shell.MaxRisk(riskLevel, shell.RiskL1),
 			EffectiveMode:   effectiveMode,
 			RequestedMode:   requestedMode,
 			Category:        category,
@@ -256,14 +276,14 @@ func isToolInSet(tool, normalizedTool string, set map[string]struct{}) bool {
 func buildL3Decision(
 	requestedMode, effectiveMode Mode,
 	reasonCode, reason string,
-	shellAnalysis *ShellAnalysisResult,
+	shellAnalysis *shell.AnalysisResult,
 	pathChecks []PathCheckResult,
 	fallbackApplied bool,
 ) Decision {
 	errCode := errno.HardBlockedL3
 	return Decision{
 		Action:          ActionHardBlockedL3,
-		RiskLevel:       RiskL3,
+		RiskLevel:       shell.RiskL3,
 		EffectiveMode:   effectiveMode,
 		RequestedMode:   requestedMode,
 		Category:        CategoryHardBlocked,

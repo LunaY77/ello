@@ -25,7 +25,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/service/automation/ports"
 	"github.com/LunaY77/ello/server/biz/service/permission"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/safefs"
@@ -148,8 +148,8 @@ type HandoffRequiredEvent struct {
 type RealtimePublisher interface {
 	PublishBrowserTabUpdated(ctx context.Context, op string, payload TabUpdatedEvent)
 	PublishDesignAnnotationsChanged(ctx context.Context, op string, payload DesignAnnotationsChangedEvent)
-	PublishBrowserAgentCursor(ctx context.Context, sessionID string, harness session.HarnessID, runID *string, payload AgentCursorEvent)
-	PublishBrowserHandoffRequired(ctx context.Context, sessionID string, harness session.HarnessID, runID *string, payload HandoffRequiredEvent)
+	PublishBrowserAgentCursor(ctx context.Context, sessionID string, harness sse.HarnessID, runID *string, payload AgentCursorEvent)
+	PublishBrowserHandoffRequired(ctx context.Context, sessionID string, harness sse.HarnessID, runID *string, payload HandoffRequiredEvent)
 }
 
 // ProfileView is the read-only projection of a browser profile partition.
@@ -425,7 +425,7 @@ type ExecutionContext struct {
 	ComputerTarget        *string
 	IsBackgroundWorkflow  bool
 	PreferredHostID       *string
-	Harness               session.HarnessID
+	Harness               sse.HarnessID
 	Actor                 string
 }
 
@@ -442,7 +442,7 @@ func (c ExecutionContext) Normalized() (ExecutionContext, error) {
 		out.BotPermissionMode = permission.ModeInherit
 	}
 	if out.Harness == "" {
-		out.Harness = session.HarnessNative
+		out.Harness = sse.HarnessNative
 	}
 	if strings.TrimSpace(out.Actor) == "" {
 		out.Actor = "user"

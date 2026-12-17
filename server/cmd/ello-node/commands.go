@@ -17,7 +17,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/LunaY77/ello/server/biz/service/hostbridge"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/node"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
 	"github.com/LunaY77/ello/server/pkg/netguard"
 	"github.com/LunaY77/ello/server/pkg/proc"
 )
@@ -43,7 +44,7 @@ func newJoinCmd(asJSON *bool) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			nodeCfg, err := hostbridge.JoinNode(cmd.Context(), hostbridge.JoinNodeOptions{
+			nodeCfg, err := node.JoinNode(cmd.Context(), node.JoinNodeOptions{
 				PairingURI:   args[0],
 				ConfigPath:   resolvedCfg,
 				DeviceName:   name,
@@ -93,7 +94,7 @@ func newStartCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			nodeCfg, err := hostbridge.LoadNodeConfig(resolvedCfg)
+			nodeCfg, err := node.LoadNodeConfig(resolvedCfg)
 			if err != nil {
 				return err
 			}
@@ -105,7 +106,7 @@ func newStartCmd() *cobra.Command {
 
 			workspaceRoot := ""
 			if strings.TrimSpace(cwd) != "" {
-				validated, valErr := hostbridge.ValidateFSPath(cwd, "")
+				validated, valErr := protocol.ValidateFSPath(cwd, "")
 				if valErr != nil {
 					return valErr
 				}
@@ -113,7 +114,7 @@ func newStartCmd() *cobra.Command {
 			}
 
 			ledgerPath := filepath.Join(filepath.Dir(resolvedCfg), "node-jobs.json")
-			agent := hostbridge.NewNodeAgent(hostbridge.NodeAgentOptions{
+			agent := node.NewNodeAgent(node.AgentOptions{
 				Config:            nodeCfg,
 				HeartbeatInterval: heartbeatInterval,
 				WorkspaceRoot:     workspaceRoot,
@@ -137,7 +138,7 @@ func newStartCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&configPath, "config", "", "Path to node.json (defaults to $ELLO_HOME/node.json)")
 	cmd.Flags().StringSliceVarP(&caps, "capability", "c", nil, "Override advertised capabilities for this run")
-	cmd.Flags().DurationVar(&heartbeatInterval, "heartbeat-interval", hostbridge.DefaultHeartbeatInterval, "Interval between host.heartbeat frames (1s..60s)")
+	cmd.Flags().DurationVar(&heartbeatInterval, "heartbeat-interval", protocol.DefaultHeartbeatInterval, "Interval between host.heartbeat frames (1s..60s)")
 	cmd.Flags().StringVar(&cwd, "cwd", "", "Optional workspace root confining local_fs and subprocess cwd")
 	return cmd
 }
@@ -152,11 +153,11 @@ func newStatusCmd(asJSON *bool) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			nodeCfg, err := hostbridge.LoadNodeConfig(resolvedCfg)
+			nodeCfg, err := node.LoadNodeConfig(resolvedCfg)
 			if err != nil {
 				if errors.Is(err, os.ErrNotExist) {
 					if asJSON != nil && *asJSON {
-						_ = writeIndentedJSON(cmd, hostbridge.NodeConfigSummary{
+						_ = writeIndentedJSON(cmd, node.ConfigSummary{
 							Configured: false,
 							ConfigPath: resolvedCfg,
 						})
@@ -281,7 +282,7 @@ func runNodeDoctor(ctx context.Context, configPath string) doctorReport {
 		return report
 	}
 
-	cfg, err := hostbridge.LoadNodeConfig(configPath)
+	cfg, err := node.LoadNodeConfig(configPath)
 	if err != nil {
 		report.Error = err.Error()
 		return report
@@ -340,9 +341,9 @@ func runNodeDoctor(ctx context.Context, configPath string) doctorReport {
 
 func resolveConfigPathArg(raw string) (string, error) {
 	if strings.TrimSpace(raw) == "" {
-		return hostbridge.ResolveDefaultNodeConfigPath()
+		return node.ResolveDefaultNodeConfigPath()
 	}
-	if err := hostbridge.ValidatePathSyntax(raw); err != nil {
+	if err := protocol.ValidatePathSyntax(raw); err != nil {
 		return "", err
 	}
 	absPath, err := filepath.Abs(raw)
@@ -350,26 +351,26 @@ func resolveConfigPathArg(raw string) (string, error) {
 		return "", err
 	}
 	cleanPath := filepath.Clean(absPath)
-	if err := hostbridge.AssertNoReparseChain(cleanPath, ""); err != nil {
+	if err := protocol.AssertNoReparseChain(cleanPath, ""); err != nil {
 		return "", err
 	}
 	return cleanPath, nil
 }
 
-func parseCapabilityFlags(rawFlags []string) ([]hostbridge.Capability, error) {
+func parseCapabilityFlags(rawFlags []string) ([]protocol.Capability, error) {
 	if len(rawFlags) == 0 {
 		return nil, nil
 	}
-	seen := make(map[hostbridge.Capability]struct{}, len(rawFlags))
-	out := make([]hostbridge.Capability, 0, len(rawFlags))
+	seen := make(map[protocol.Capability]struct{}, len(rawFlags))
+	out := make([]protocol.Capability, 0, len(rawFlags))
 	for _, item := range rawFlags {
 		for _, part := range strings.Split(item, ",") {
 			trimmed := strings.TrimSpace(part)
 			if trimmed == "" {
 				continue
 			}
-			capVal := hostbridge.Capability(trimmed)
-			if !hostbridge.IsValidCapability(capVal) {
+			capVal := protocol.Capability(trimmed)
+			if !protocol.IsValidCapability(capVal) {
 				return nil, fmt.Errorf("unsupported host capability %q", trimmed)
 			}
 			if _, dup := seen[capVal]; dup {
@@ -382,7 +383,7 @@ func parseCapabilityFlags(rawFlags []string) ([]hostbridge.Capability, error) {
 	return out, nil
 }
 
-func joinCapabilities(caps []hostbridge.Capability) string {
+func joinCapabilities(caps []protocol.Capability) string {
 	parts := make([]string, len(caps))
 	for i, c := range caps {
 		parts[i] = string(c)
@@ -403,7 +404,7 @@ func writeIndentedJSONWriter(w io.Writer, v any) error {
 	return err
 }
 
-func printNodeStatusText(cmd *cobra.Command, s hostbridge.NodeConfigSummary) {
+func printNodeStatusText(cmd *cobra.Command, s node.ConfigSummary) {
 	out := cmd.OutOrStdout()
 	_, _ = fmt.Fprintf(out, "host_id:            %s\n", s.HostID)
 	_, _ = fmt.Fprintf(out, "display_name:       %s\n", s.DisplayName)

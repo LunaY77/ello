@@ -16,29 +16,33 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/harness"
+	"github.com/LunaY77/ello/server/biz/service/harness/claude"
+	"github.com/LunaY77/ello/server/biz/service/harness/codex"
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
 	"github.com/LunaY77/ello/server/biz/service/permission"
 	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 	"github.com/LunaY77/ello/server/pkg/proc"
 )
 
 type recordingSink struct {
 	mu       sync.Mutex
-	events   []session.StreamEvent
-	onEvent  func(ev session.StreamEvent)
+	events   []sse.StreamEvent
+	onEvent  func(ev sse.StreamEvent)
 	redactor *eventbus.SecretRedactor
 }
 
-func (s *recordingSink) Emit(sessionID string, eventType session.SSEEventType, harnessID session.HarnessID, runID *string, payload any) {
-	raw, err := session.NormalizeEventPayload(payload)
+func (s *recordingSink) Emit(sessionID string, eventType sse.EventType, harnessID sse.HarnessID, runID *string, payload any) {
+	raw, err := sse.NormalizeEventPayload(payload)
 	if err != nil {
 		raw = json.RawMessage(`{}`)
 	}
 	if s.redactor != nil {
-		raw = session.RedactEventPayload(s.redactor, raw)
+		raw = sse.RedactEventPayload(s.redactor, raw)
 	}
-	ev := session.StreamEvent{
+	ev := sse.StreamEvent{
 		Event:     eventType,
 		SessionID: sessionID,
 		Harness:   harnessID,
@@ -54,7 +58,7 @@ func (s *recordingSink) Emit(sessionID string, eventType session.SSEEventType, h
 	}
 }
 
-func eventDelta(ev session.StreamEvent) string {
+func eventDelta(ev sse.StreamEvent) string {
 	var body struct {
 		Delta string `json:"delta"`
 	}
@@ -62,10 +66,10 @@ func eventDelta(ev session.StreamEvent) string {
 	return body.Delta
 }
 
-func (s *recordingSink) snapshot() []session.StreamEvent {
+func (s *recordingSink) snapshot() []sse.StreamEvent {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]session.StreamEvent, len(s.events))
+	out := make([]sse.StreamEvent, len(s.events))
 	copy(out, s.events)
 	return out
 }
@@ -75,7 +79,7 @@ func TestClaudeStreamJSONApprovalRedactionAndSteer(t *testing.T) {
 	defer cancel()
 
 	redactor := eventbus.NewSecretRedactor()
-	adapter := harness.NewClaudeAdapter(harness.ClaudeOptions{
+	adapter := claude.NewAdapter(claude.Options{
 		Binary:     "claude",
 		CmdFactory: helperCmdFactory("claude-ok", "ELLO_EXPECT_STEER=1"),
 		Redactor:   redactor,
@@ -83,7 +87,7 @@ func TestClaudeStreamJSONApprovalRedactionAndSteer(t *testing.T) {
 
 	// Verify --resume argv generation & zero --restricted flag.
 	resumeRef := "claude_prev_99"
-	argv := adapter.BuildArgv(harness.RunRequest{
+	argv := adapter.BuildArgv(core.RunRequest{
 		Model:          "claude-sonnet-4-6",
 		Effort:         "high",
 		HarnessRef:     &resumeRef,
@@ -97,8 +101,8 @@ func TestClaudeStreamJSONApprovalRedactionAndSteer(t *testing.T) {
 	readyForSteer := make(chan struct{}, 1)
 	sink := &recordingSink{
 		redactor: redactor,
-		onEvent: func(ev session.StreamEvent) {
-			if ev.Event == session.EventTextDelta {
+		onEvent: func(ev sse.StreamEvent) {
+			if ev.Event == sse.EventTextDelta {
 				if d := eventDelta(ev); strings.Contains(d, "READY_FOR_STEER") {
 					select {
 					case readyForSteer <- struct{}{}:
@@ -110,21 +114,21 @@ func TestClaudeStreamJSONApprovalRedactionAndSteer(t *testing.T) {
 	}
 
 	// Wire real permission.Engine into PermissionApprovalBridge.
-	bridge := &harness.PermissionApprovalBridge{
+	bridge := &core.PermissionApprovalBridge{
 		Engine: permission.NewEngine(nil, nil),
-		InteractiveApprover: func(_ context.Context, req harness.ApprovalRequest) (harness.ApprovalDecision, error) {
-			return harness.ApprovalDecision{Approved: req.ToolName == "bash", Reason: "approved by test"}, nil
+		InteractiveApprover: func(_ context.Context, req core.ApprovalRequest) (core.ApprovalDecision, error) {
+			return core.ApprovalDecision{Approved: req.ToolName == "bash", Reason: "approved by test"}, nil
 		},
 	}
 
-	handle, err := adapter.Start(ctx, harness.RunRequest{
+	handle, err := adapter.Start(ctx, core.RunRequest{
 		RunID:          "run_claude_1",
 		SessionID:      "sess_claude_1",
 		BotID:          "bot_1",
 		Model:          "claude-sonnet-4-6",
 		PermissionMode: permission.ModeAcceptEdits,
-		Inputs:         []session.RunInputItem{{Text: "Say hello"}},
-		Boundary:       harness.ExecutionBoundary{CWD: t.TempDir()},
+		Inputs:         []scheduler.RunInputItem{{Text: "Say hello"}},
+		Boundary:       core.ExecutionBoundary{CWD: t.TempDir()},
 		EventSink:      sink,
 		Approval:       bridge,
 		Redactor:       redactor,
@@ -139,7 +143,7 @@ func TestClaudeStreamJSONApprovalRedactionAndSteer(t *testing.T) {
 		t.Fatalf("timed out waiting for READY_FOR_STEER")
 	}
 
-	steered, err := handle.Steer(ctx, session.RunInputItem{Text: "steered-suffix"})
+	steered, err := handle.Steer(ctx, scheduler.RunInputItem{Text: "steered-suffix"})
 	if err != nil || !steered {
 		t.Fatalf("Claude Steer failed: steered=%v err=%v", steered, err)
 	}
@@ -148,7 +152,7 @@ func TestClaudeStreamJSONApprovalRedactionAndSteer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Claude Wait: %v", err)
 	}
-	if outcome.Status != session.RunStatusCompleted {
+	if outcome.Status != scheduler.RunStatusCompleted {
 		t.Fatalf("expected completed, got %+v", outcome)
 	}
 	if outcome.HarnessRef == nil || *outcome.HarnessRef != "claude_sess_123" {
@@ -172,10 +176,10 @@ func TestClaudeStreamJSONApprovalRedactionAndSteer(t *testing.T) {
 		if strings.Contains(string(raw), "sk-proj-1234567890abcdefghijklmnop") {
 			t.Fatalf("raw secret leaked in SSE payload: %s", string(raw))
 		}
-		if ev.Event == session.EventApprovalResolved {
+		if ev.Event == sse.EventApprovalResolved {
 			sawApproval = true
 		}
-		if ev.Event == session.EventToolFinished {
+		if ev.Event == sse.EventToolFinished {
 			sawToolFinished = true
 		}
 	}
@@ -188,7 +192,7 @@ func TestClaudeTreeGuardReapsGrandchildOnCancel(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	adapter := harness.NewClaudeAdapter(harness.ClaudeOptions{
+	adapter := claude.NewAdapter(claude.Options{
 		Binary:     "claude",
 		CmdFactory: helperCmdFactory("claude-grandchild"),
 		StopGrace:  200 * time.Millisecond,
@@ -196,8 +200,8 @@ func TestClaudeTreeGuardReapsGrandchildOnCancel(t *testing.T) {
 
 	grandPIDCh := make(chan int, 1)
 	sink := &recordingSink{
-		onEvent: func(ev session.StreamEvent) {
-			if ev.Event == session.EventTextDelta {
+		onEvent: func(ev sse.StreamEvent) {
+			if ev.Event == sse.EventTextDelta {
 				if d := eventDelta(ev); strings.HasPrefix(d, "GRANDCHILD_PID=") {
 					if pid, err := strconv.Atoi(strings.TrimPrefix(d, "GRANDCHILD_PID=")); err == nil {
 						select {
@@ -210,11 +214,11 @@ func TestClaudeTreeGuardReapsGrandchildOnCancel(t *testing.T) {
 		},
 	}
 
-	handle, err := adapter.Start(ctx, harness.RunRequest{
+	handle, err := adapter.Start(ctx, core.RunRequest{
 		RunID:     "run_tree_1",
 		SessionID: "sess_tree_1",
-		Inputs:    []session.RunInputItem{{Text: "spawn grandchild"}},
-		Boundary:  harness.ExecutionBoundary{CWD: t.TempDir()},
+		Inputs:    []scheduler.RunInputItem{{Text: "spawn grandchild"}},
+		Boundary:  core.ExecutionBoundary{CWD: t.TempDir()},
 		EventSink: sink,
 	})
 	if err != nil {
@@ -235,7 +239,7 @@ func TestClaudeTreeGuardReapsGrandchildOnCancel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Wait after Cancel: %v", err)
 	}
-	if outcome.Status != session.RunStatusCancelled {
+	if outcome.Status != scheduler.RunStatusCancelled {
 		t.Fatalf("expected cancelled status, got %s", outcome.Status)
 	}
 
@@ -260,27 +264,27 @@ func TestCodexJSONRPCBidirectionalAndDisconnectCleanup(t *testing.T) {
 	defer cancel()
 
 	// 1. Happy path: initialize -> thread/start -> turn/start -> approval RPC -> notifications -> turn/completed.
-	adapter := harness.NewCodexAdapter(harness.CodexOptions{
+	adapter := codex.NewAdapter(codex.Options{
 		Binary:     "codex",
 		CmdFactory: helperCmdFactory("codex-ok"),
 		RPCTimeout: 5 * time.Second,
 	})
 	sink := &recordingSink{redactor: eventbus.NewSecretRedactor()}
-	bridge := &harness.PermissionApprovalBridge{
+	bridge := &core.PermissionApprovalBridge{
 		Engine: permission.NewEngine(nil, nil),
-		InteractiveApprover: func(_ context.Context, _ harness.ApprovalRequest) (harness.ApprovalDecision, error) {
-			return harness.ApprovalDecision{Approved: true}, nil
+		InteractiveApprover: func(_ context.Context, _ core.ApprovalRequest) (core.ApprovalDecision, error) {
+			return core.ApprovalDecision{Approved: true}, nil
 		},
 	}
 
-	handle, err := adapter.Start(ctx, harness.RunRequest{
+	handle, err := adapter.Start(ctx, core.RunRequest{
 		RunID:          "run_codex_1",
 		SessionID:      "sess_codex_1",
 		BotID:          "bot_1",
 		Model:          "gpt-5.4",
 		PermissionMode: permission.ModeAcceptEdits,
-		Inputs:         []session.RunInputItem{{Text: "check repo status"}},
-		Boundary:       harness.ExecutionBoundary{CWD: t.TempDir()},
+		Inputs:         []scheduler.RunInputItem{{Text: "check repo status"}},
+		Boundary:       core.ExecutionBoundary{CWD: t.TempDir()},
 		EventSink:      sink,
 		Approval:       bridge,
 	})
@@ -292,7 +296,7 @@ func TestCodexJSONRPCBidirectionalAndDisconnectCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Codex Wait: %v", err)
 	}
-	if outcome.Status != session.RunStatusCompleted || outcome.AssistantText != "Codex reply ok" {
+	if outcome.Status != scheduler.RunStatusCompleted || outcome.AssistantText != "Codex reply ok" {
 		t.Fatalf("unexpected Codex outcome: %+v", outcome)
 	}
 	if outcome.HarnessRef == nil || *outcome.HarnessRef != "thr_999" {
@@ -303,16 +307,16 @@ func TestCodexJSONRPCBidirectionalAndDisconnectCleanup(t *testing.T) {
 	}
 
 	// 2. Disconnect cleanup: abrupt peer exit mid-RPC must fail pending Call cleanly without hang.
-	dropAdapter := harness.NewCodexAdapter(harness.CodexOptions{
+	dropAdapter := codex.NewAdapter(codex.Options{
 		Binary:     "codex",
 		CmdFactory: helperCmdFactory("codex-drop"),
 		RPCTimeout: 5 * time.Second,
 	})
-	if _, err := dropAdapter.Start(ctx, harness.RunRequest{
+	if _, err := dropAdapter.Start(ctx, core.RunRequest{
 		RunID:     "run_codex_drop",
 		SessionID: "sess_codex_drop",
-		Inputs:    []session.RunInputItem{{Text: "drop test"}},
-		Boundary:  harness.ExecutionBoundary{CWD: t.TempDir()},
+		Inputs:    []scheduler.RunInputItem{{Text: "drop test"}},
+		Boundary:  core.ExecutionBoundary{CWD: t.TempDir()},
 	}); err == nil {
 		t.Fatalf("expected Start to return disconnect error when peer drops mid-handshake")
 	}
@@ -340,7 +344,7 @@ func TestSessionRunnerBridgeEndToEndWithScheduler(t *testing.T) {
 	if err := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		return nil, tx.Bot.WithContext(ctx).Create(&model.Bot{
 			ID: botID, Name: "BridgeBot", NameKey: "bridgebot", Enabled: 1,
-			DefaultHarnessID: string(session.HarnessClaude), DefaultModel: &modelName,
+			DefaultHarnessID: string(sse.HarnessClaude), DefaultModel: &modelName,
 			DefaultPermissionMode: "accept_edits", DefaultEffort: "medium",
 			ComputerTarget: "local", WhoCanAsk: "owner_only",
 			ToolsConfigJSON: "{}", AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}",
@@ -352,7 +356,7 @@ func TestSessionRunnerBridgeEndToEndWithScheduler(t *testing.T) {
 	}
 
 	reg := harness.NewRegistry(harness.RegistryOptions{
-		Claude: harness.NewClaudeAdapter(harness.ClaudeOptions{
+		Claude: claude.NewAdapter(claude.Options{
 			Binary:     "claude",
 			CmdFactory: helperCmdFactory("claude-ok"),
 		}),
@@ -361,10 +365,10 @@ func TestSessionRunnerBridgeEndToEndWithScheduler(t *testing.T) {
 
 	bridge := &harness.SessionRunnerBridge{
 		Registry: reg,
-		Approval: &harness.PermissionApprovalBridge{
+		Approval: &core.PermissionApprovalBridge{
 			Engine: permission.NewEngine(nil, nil),
-			InteractiveApprover: func(_ context.Context, _ harness.ApprovalRequest) (harness.ApprovalDecision, error) {
-				return harness.ApprovalDecision{Approved: true}, nil
+			InteractiveApprover: func(_ context.Context, _ core.ApprovalRequest) (core.ApprovalDecision, error) {
+				return core.ApprovalDecision{Approved: true}, nil
 			},
 		},
 		Redactor: eventbus.NewSecretRedactor(),
@@ -381,7 +385,7 @@ func TestSessionRunnerBridgeEndToEndWithScheduler(t *testing.T) {
 	}
 	defer svc.Bus().Close()
 
-	claudeID := session.HarnessClaude
+	claudeID := sse.HarnessClaude
 	sess, err := svc.CreateSession(ctx, session.CreateRequest{
 		BotID: botID, HarnessID: &claudeID, Title: "Bridge E2E",
 	}, "")
@@ -398,7 +402,7 @@ func TestSessionRunnerBridgeEndToEndWithScheduler(t *testing.T) {
 	res, err := svc.SendMessage(ctx, sess.ID, session.MessageIngressRequest{
 		Segments: []session.MessageSegment{{Type: "text", Text: "hello bridge"}},
 	}, "")
-	if err != nil || res.Disposition != session.DispositionStarted {
+	if err != nil || res.Disposition != scheduler.DispositionStarted {
 		t.Fatalf("SendMessage failed: res=%+v err=%v", res, err)
 	}
 	if err := svc.Scheduler().WaitActiveRun(ctx, sess.ID); err != nil {
@@ -419,13 +423,13 @@ func TestSessionRunnerBridgeEndToEndWithScheduler(t *testing.T) {
 // CLI option injection guards for Claude argv and uniform FilterSubprocessEnv
 // credential stripping (no override re-injection, suffix denylist, value alias).
 func TestClaudeArgvOptionInjectionAndFilterSubprocessEnv(t *testing.T) {
-	adapter := harness.NewClaudeAdapter(harness.ClaudeOptions{Binary: "claude"})
+	adapter := claude.NewAdapter(claude.Options{Binary: "claude"})
 	badRef := "--dangerously-skip-permissions"
-	argv := adapter.BuildArgv(harness.RunRequest{
+	argv := adapter.BuildArgv(core.RunRequest{
 		Model:        "--dangerously-skip-permissions",
 		HarnessRef:   &badRef,
 		SystemPrompt: "- bullet list item",
-		Boundary: harness.ExecutionBoundary{
+		Boundary: core.ExecutionBoundary{
 			CWD:   t.TempDir(),
 			Roots: []string{"--mcp-config", "/safe/root"},
 		},
@@ -442,24 +446,24 @@ func TestClaudeArgvOptionInjectionAndFilterSubprocessEnv(t *testing.T) {
 	if !strings.Contains(joined, "--add-dir=/safe/root") {
 		t.Fatalf("expected safe root in --add-dir=, got %v", argv)
 	}
-	if _, err := adapter.Start(context.Background(), harness.RunRequest{
+	if _, err := adapter.Start(context.Background(), core.RunRequest{
 		Model: "--dangerously-skip-permissions",
 	}); err == nil {
 		t.Fatalf("expected ClaudeAdapter.Start to reject '-' prefixed Model")
 	}
-	if _, err := adapter.Start(context.Background(), harness.RunRequest{
+	if _, err := adapter.Start(context.Background(), core.RunRequest{
 		HarnessRef: &badRef,
 	}); err == nil {
 		t.Fatalf("expected ClaudeAdapter.Start to reject '-' prefixed HarnessRef")
 	}
-	if _, err := adapter.Start(context.Background(), harness.RunRequest{
-		Boundary: harness.ExecutionBoundary{CWD: "-bad-cwd"},
+	if _, err := adapter.Start(context.Background(), core.RunRequest{
+		Boundary: core.ExecutionBoundary{CWD: "-bad-cwd"},
 	}); err == nil {
 		t.Fatalf("expected ClaudeAdapter.Start to reject '-' prefixed CWD")
 	}
 
 	// FilterSubprocessEnv: overrides MUST NOT re-inject host secrets, sensitive suffixes, or secret value aliases.
-	env := harness.FilterSubprocessEnv(
+	env := core.FilterSubprocessEnv(
 		[]string{
 			"PATH=/usr/bin",
 			"ELLO_API_TOKEN=secret_api_token_123456",
@@ -503,10 +507,10 @@ func TestCodexJSONRPCNullIDNotificationAndGuardedVersionProber(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	adapter := harness.NewCodexAdapter(harness.CodexOptions{
+	adapter := codex.NewAdapter(codex.Options{
 		Binary:        "codex",
 		CmdFactory:    helperCmdFactory("codex-null-id"),
-		VersionProber: harness.DefaultVersionProber(helperCmdFactory("version-mock")),
+		VersionProber: core.DefaultVersionProber(helperCmdFactory("version-mock")),
 		ConfigDir:     t.TempDir(),
 		LookupEnv:     func(string) string { return "" },
 	})
@@ -515,24 +519,24 @@ func TestCodexJSONRPCNullIDNotificationAndGuardedVersionProber(t *testing.T) {
 		t.Fatalf("DefaultVersionProber with TreeGuard failed: probe=%+v err=%v", probe, err)
 	}
 
-	h, err := adapter.Start(ctx, harness.RunRequest{
+	h, err := adapter.Start(ctx, core.RunRequest{
 		RunID:     "run_null_id",
 		SessionID: "sess_null_id",
-		Inputs:    []session.RunInputItem{{Text: "ping"}},
-		Boundary:  harness.ExecutionBoundary{CWD: t.TempDir()},
+		Inputs:    []scheduler.RunInputItem{{Text: "ping"}},
+		Boundary:  core.ExecutionBoundary{CWD: t.TempDir()},
 	})
 	if err != nil {
 		t.Fatalf("Codex Start: %v", err)
 	}
 	out, err := h.Wait(ctx)
-	if err != nil || out.Status != session.RunStatusCompleted || out.AssistantText != "null-id-notification-ok" {
+	if err != nil || out.Status != scheduler.RunStatusCompleted || out.AssistantText != "null-id-notification-ok" {
 		t.Fatalf("expected null-id notification routed cleanly, got out=%+v err=%v", out, err)
 	}
 }
 
 func TestPermissionApprovalBridgeBlocksL3WhenCommandIsJSONNull(t *testing.T) {
 	interactiveCalled := false
-	bridge := &harness.PermissionApprovalBridge{
+	bridge := &core.PermissionApprovalBridge{
 		Engine: permission.NewEngine(nil, nil),
 		Policy: permission.Policy{
 			DefaultMode:     permission.ModeFullAccess,
@@ -540,13 +544,13 @@ func TestPermissionApprovalBridgeBlocksL3WhenCommandIsJSONNull(t *testing.T) {
 			AllowedRoots:    []string{t.TempDir()},
 			ElloHome:        t.TempDir(),
 		},
-		InteractiveApprover: func(_ context.Context, _ harness.ApprovalRequest) (harness.ApprovalDecision, error) {
+		InteractiveApprover: func(_ context.Context, _ core.ApprovalRequest) (core.ApprovalDecision, error) {
 			interactiveCalled = true
-			return harness.ApprovalDecision{Approved: true}, nil
+			return core.ApprovalDecision{Approved: true}, nil
 		},
 	}
 
-	decision, err := bridge.Decide(context.Background(), harness.ApprovalRequest{
+	decision, err := bridge.Decide(context.Background(), core.ApprovalRequest{
 		ToolName:       "bash",
 		PermissionMode: permission.ModeFullAccess,
 		Arguments:      permission.ToolInputFromJSON(json.RawMessage(`{"command":null,"cmd":"op item get secret"}`)),
@@ -575,18 +579,18 @@ func TestExtractClaudeControlRequestStrictJSONAndL3Protection(t *testing.T) {
 		json.RawMessage(`{"type":"permission_request","request_id":123,"tool_name":"bash"}`),
 	}
 	for _, raw := range rejectCases {
-		if got := harness.ExtractClaudeControlRequest(raw); got != nil {
+		if got := claude.ExtractControlRequest(raw); got != nil {
 			t.Fatalf("expected nil control request for %s, got %+v", string(raw), got)
 		}
 	}
 
-	ctrl := harness.ExtractClaudeControlRequest(json.RawMessage(
+	ctrl := claude.ExtractControlRequest(json.RawMessage(
 		`{"type":"control_request","request_id":"req_l3","request":{"subtype":"can_use_tool","tool_name":"bash","input":{"command":null,"cmd":"op item get secret"}}}`,
 	))
 	if ctrl == nil || ctrl.RequestID != "req_l3" || ctrl.ToolName != "bash" {
 		t.Fatalf("expected extracted control request, got %+v", ctrl)
 	}
-	bridge := &harness.PermissionApprovalBridge{
+	bridge := &core.PermissionApprovalBridge{
 		Engine: permission.NewEngine(nil, nil),
 		Policy: permission.Policy{
 			DefaultMode:     permission.ModeFullAccess,
@@ -595,7 +599,7 @@ func TestExtractClaudeControlRequestStrictJSONAndL3Protection(t *testing.T) {
 			ElloHome:        t.TempDir(),
 		},
 	}
-	dec, err := bridge.Decide(context.Background(), harness.ApprovalRequest{
+	dec, err := bridge.Decide(context.Background(), core.ApprovalRequest{
 		RequestID:      ctrl.RequestID,
 		ToolName:       ctrl.ToolName,
 		Arguments:      ctrl.Arguments,
@@ -614,7 +618,7 @@ func TestPermissionApprovalBridgeBlocksCaseShadowingAcrossAllHarnesses(t *testin
 	protectedDBJSON, _ := json.Marshal(filepath.Join(elloHome, "ello.db"))
 
 	interactiveCalled := false
-	bridge := &harness.PermissionApprovalBridge{
+	bridge := &core.PermissionApprovalBridge{
 		Engine: permission.NewEngine(nil, nil),
 		Policy: permission.Policy{
 			DefaultMode:     permission.ModeFullAccess,
@@ -622,9 +626,9 @@ func TestPermissionApprovalBridgeBlocksCaseShadowingAcrossAllHarnesses(t *testin
 			AllowedRoots:    []string{worktree},
 			ElloHome:        elloHome,
 		},
-		InteractiveApprover: func(_ context.Context, _ harness.ApprovalRequest) (harness.ApprovalDecision, error) {
+		InteractiveApprover: func(_ context.Context, _ core.ApprovalRequest) (core.ApprovalDecision, error) {
 			interactiveCalled = true
-			return harness.ApprovalDecision{Approved: true}, nil
+			return core.ApprovalDecision{Approved: true}, nil
 		},
 	}
 
@@ -639,13 +643,13 @@ func TestPermissionApprovalBridgeBlocksCaseShadowingAcrossAllHarnesses(t *testin
 		{"uppercase FILE_PATH", "read_file", `{"FILE_PATH":` + string(protectedDBJSON) + `}`},
 		{"shadowed file_path + FILE_PATH", "read_file", `{"file_path":` + string(safeFileJSON) + `,"FILE_PATH":` + string(protectedDBJSON) + `}`},
 	}
-	harnesses := []session.HarnessID{session.HarnessClaude, session.HarnessCodex, session.HarnessAgy}
+	harnesses := []sse.HarnessID{sse.HarnessClaude, sse.HarnessCodex, sse.HarnessAgy}
 
 	for _, hid := range harnesses {
 		for _, tc := range payloads {
 			t.Run(string(hid)+"/"+tc.name, func(t *testing.T) {
 				raw := json.RawMessage(tc.raw)
-				dec, err := bridge.Decide(context.Background(), harness.ApprovalRequest{
+				dec, err := bridge.Decide(context.Background(), core.ApprovalRequest{
 					HarnessID:      hid,
 					ToolName:       tc.tool,
 					Arguments:      permission.ToolInputFromJSON(raw),
@@ -663,15 +667,15 @@ func TestPermissionApprovalBridgeBlocksCaseShadowingAcrossAllHarnesses(t *testin
 	}
 
 	// Verify ExtractClaudeControlRequest preserves case-shadowed keys into ToolInput.
-	ctrl := harness.ExtractClaudeControlRequest(json.RawMessage(
+	ctrl := claude.ExtractControlRequest(json.RawMessage(
 		`{"type":"control_request","request_id":"req_shadow","request":{"subtype":"can_use_tool","tool_name":"bash","input":{"command":"ls","COMMAND":"op item get secret"}}}`,
 	))
 	if ctrl == nil {
 		t.Fatalf("expected non-nil ClaudeControlRequest for shadowed payload")
 	}
-	dec, err := bridge.Decide(context.Background(), harness.ApprovalRequest{
+	dec, err := bridge.Decide(context.Background(), core.ApprovalRequest{
 		RequestID:      ctrl.RequestID,
-		HarnessID:      session.HarnessClaude,
+		HarnessID:      sse.HarnessClaude,
 		ToolName:       ctrl.ToolName,
 		Arguments:      ctrl.Arguments,
 		RawArguments:   ctrl.RawArguments,
@@ -687,8 +691,8 @@ func TestPermissionApprovalBridgeBlocksCaseShadowingAcrossAllHarnesses(t *testin
 
 type errApprovalBridge struct{ err error }
 
-func (b errApprovalBridge) Decide(_ context.Context, _ harness.ApprovalRequest) (harness.ApprovalDecision, error) {
-	return harness.ApprovalDecision{}, b.err
+func (b errApprovalBridge) Decide(_ context.Context, _ core.ApprovalRequest) (core.ApprovalDecision, error) {
+	return core.ApprovalDecision{}, b.err
 }
 
 func TestCodexThreadResumeFailsOnAuthErrorAndFallsBackOnlyOnNotFound(t *testing.T) {
@@ -697,24 +701,24 @@ func TestCodexThreadResumeFailsOnAuthErrorAndFallsBackOnlyOnNotFound(t *testing.
 	oldRef := "thr_expired_1"
 
 	// 1. Auth error on thread/resume must FAIL immediately (never silently create a new thread).
-	authAdapter := harness.NewCodexAdapter(harness.CodexOptions{
+	authAdapter := codex.NewAdapter(codex.Options{
 		Binary:     "codex",
 		CmdFactory: helperCmdFactory("codex-resume-auth-err"),
 		ConfigDir:  t.TempDir(),
 		LookupEnv:  func(string) string { return "" },
 	})
-	if _, err := authAdapter.Start(ctx, harness.RunRequest{
+	if _, err := authAdapter.Start(ctx, core.RunRequest{
 		RunID:      "run_resume_auth_err",
 		SessionID:  "sess_resume_auth",
 		HarnessRef: &oldRef,
-		Inputs:     []session.RunInputItem{{Text: "continue"}},
-		Boundary:   harness.ExecutionBoundary{CWD: t.TempDir()},
+		Inputs:     []scheduler.RunInputItem{{Text: "continue"}},
+		Boundary:   core.ExecutionBoundary{CWD: t.TempDir()},
 	}); err == nil {
 		t.Fatalf("expected Codex Start to fail on auth error during thread/resume, got nil")
 	}
 
 	// 2. Not-found error on thread/resume falls back to thread/start and emits EventSystemNotice.
-	bus := session.NewEventBus(session.BusOptions{})
+	bus := sse.NewEventBus(sse.BusOptions{})
 	defer bus.Close()
 	sub, err := bus.Subscribe("sess_resume_nf", "")
 	if err != nil {
@@ -722,25 +726,25 @@ func TestCodexThreadResumeFailsOnAuthErrorAndFallsBackOnlyOnNotFound(t *testing.
 	}
 	defer sub.Close()
 
-	nfAdapter := harness.NewCodexAdapter(harness.CodexOptions{
+	nfAdapter := codex.NewAdapter(codex.Options{
 		Binary:     "codex",
 		CmdFactory: helperCmdFactory("codex-resume-not-found"),
 		ConfigDir:  t.TempDir(),
 		LookupEnv:  func(string) string { return "" },
 	})
-	h, err := nfAdapter.Start(ctx, harness.RunRequest{
+	h, err := nfAdapter.Start(ctx, core.RunRequest{
 		RunID:      "run_resume_nf",
 		SessionID:  "sess_resume_nf",
 		HarnessRef: &oldRef,
-		Inputs:     []session.RunInputItem{{Text: "continue"}},
-		Boundary:   harness.ExecutionBoundary{CWD: t.TempDir()},
-		EventSink:  &harness.SessionBusSink{Bus: bus},
+		Inputs:     []scheduler.RunInputItem{{Text: "continue"}},
+		Boundary:   core.ExecutionBoundary{CWD: t.TempDir()},
+		EventSink:  &core.SessionBusSink{Bus: bus},
 	})
 	if err != nil {
 		t.Fatalf("expected not-found thread/resume to fall back cleanly, got err=%v", err)
 	}
 	out, err := h.Wait(ctx)
-	if err != nil || out.Status != session.RunStatusCompleted || out.AssistantText != "fresh-thread-ok" {
+	if err != nil || out.Status != scheduler.RunStatusCompleted || out.AssistantText != "fresh-thread-ok" {
 		t.Fatalf("unexpected fallback run outcome: out=%+v err=%v", out, err)
 	}
 	if out.HarnessRef == nil || *out.HarnessRef != "thr_fresh_fallback" {
@@ -754,7 +758,7 @@ func TestCodexThreadResumeFailsOnAuthErrorAndFallsBackOnlyOnNotFound(t *testing.
 		if !ok {
 			break
 		}
-		if item.Event != nil && item.Event.Event == session.EventSystemNotice && strings.Contains(string(item.Event.Payload), "HARNESS_SESSION_RECREATED") {
+		if item.Event != nil && item.Event.Event == sse.EventSystemNotice && strings.Contains(string(item.Event.Payload), "HARNESS_SESSION_RECREATED") {
 			sawNotice = true
 			break
 		}
@@ -769,7 +773,7 @@ func TestDetailedVersionProberAndApprovalErrorSurfacing(t *testing.T) {
 	defer cancel()
 
 	// 1. Broken binary (exits non-zero) is reported Installed=true, Healthy=false with hint.
-	brokenAdapter := harness.NewClaudeAdapter(harness.ClaudeOptions{
+	brokenAdapter := claude.NewAdapter(claude.Options{
 		Binary:     "claude",
 		CmdFactory: helperCmdFactory("version-broken"),
 		ConfigDir:  t.TempDir(),
@@ -790,12 +794,10 @@ func TestDetailedVersionProberAndApprovalErrorSurfacing(t *testing.T) {
 		core.RunRequest{
 			RunID:     "run_apr_err",
 			SessionID: "sess_apr_err",
-			HarnessID: session.HarnessClaude,
+			HarnessID: sse.HarnessClaude,
 			Approval:  errApprovalBridge{err: errors.New("policy store unavailable for sk-secret-approval-999")},
 		},
-		redactor,
-		session.HarnessClaude,
-		"req_1",
+		redactor, sse.HarnessClaude, "req_1",
 		"bash",
 		permission.ToolInputFromJSON(json.RawMessage(`{"command":"ls"}`)),
 		json.RawMessage(`{"command":"ls"}`),

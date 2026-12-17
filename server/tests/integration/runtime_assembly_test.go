@@ -17,8 +17,10 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/app"
 	"github.com/LunaY77/ello/server/biz/dal/model"
-	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
-	hbsvc "github.com/LunaY77/ello/server/biz/service/hostbridge"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/node"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
 )
 
 func normHertzRoute(p string) string {
@@ -276,12 +278,12 @@ func TestAssembledServerWithLiveElloNodeEndToEnd(t *testing.T) {
 
 	// 2. Join via real ello-node Ed25519 challenge-signature verification.
 	nodeCfgPath := filepath.Join(tmp, "node-e2e.json")
-	nodeCfg, err := hbsvc.JoinNode(ctx, hbsvc.JoinNodeOptions{
+	nodeCfg, err := node.JoinNode(ctx, node.JoinNodeOptions{
 		PairingURI:   sessionOut.URI,
 		ConfigPath:   nodeCfgPath,
 		HostID:       "node-e2e-1",
 		DeviceName:   "E2E Execution Node",
-		Capabilities: []hbsvc.Capability{hbsvc.CapabilityLinuxShell, hbsvc.CapabilityLocalFS},
+		Capabilities: []protocol.Capability{protocol.CapabilityLinuxShell, protocol.CapabilityLocalFS},
 	})
 	if err != nil {
 		t.Fatalf("hbsvc.JoinNode: %v", err)
@@ -295,7 +297,7 @@ func TestAssembledServerWithLiveElloNodeEndToEnd(t *testing.T) {
 	if err := os.MkdirAll(nodeWorkDir, 0o755); err != nil {
 		t.Fatalf("mkdir node-workspace: %v", err)
 	}
-	agent := hbsvc.NewNodeAgent(hbsvc.NodeAgentOptions{
+	agent := node.NewNodeAgent(node.AgentOptions{
 		Config:            nodeCfg,
 		WorkspaceRoot:     nodeWorkDir,
 		LedgerPath:        filepath.Join(tmp, "node-ledger.json"),
@@ -351,18 +353,18 @@ func TestAssembledServerWithLiveElloNodeEndToEnd(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(nodeWorkDir, "probe.txt"), []byte("NODE_E2E_EXEC_OK\n"), 0o600); err != nil {
 		t.Fatalf("write probe.txt: %v", err)
 	}
-	outcome, err := rt.HostBridge.ExecOnHost(ctx, hbsvc.ExecRequest{
+	outcome, err := rt.HostBridge.ExecOnHost(ctx, hub.ExecRequest{
 		HostID:     "node-e2e-1",
-		Capability: hbsvc.CapabilityLocalFS,
+		Capability: protocol.CapabilityLocalFS,
 		Action:     "read",
 		Cwd:        nodeWorkDir,
-		Args:       hbsvc.ExecArgs{Path: "probe.txt"},
+		Args:       protocol.ExecArgs{Path: "probe.txt"},
 		Timeout:    10 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("ExecOnHost: %v", err)
 	}
-	if outcome.Status != hbsvc.ExecStatusOK || len(outcome.Artifacts) == 0 || !strings.Contains(string(outcome.Result), `"size_bytes":17`) {
+	if outcome.Status != protocol.ExecStatusOK || len(outcome.Artifacts) == 0 || !strings.Contains(string(outcome.Result), `"size_bytes":17`) {
 		t.Fatalf("unexpected remote exec outcome: status=%s artifacts=%d result=%s", outcome.Status, len(outcome.Artifacts), string(outcome.Result))
 	}
 
@@ -456,7 +458,7 @@ func TestAssembledServerWithRealElloCLIBinary(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("seed session: %v", err)
 	}
-	runTok, err := rt.RunTokens.Issue(botsvc.InternalCallerScope{
+	runTok, err := rt.RunTokens.Issue(workitem.InternalCallerScope{
 		RunID:     "run_cli_e2e",
 		SessionID: "sess_cli_e2e",
 		BotID:     "bot_cli_e2e",

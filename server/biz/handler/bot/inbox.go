@@ -10,7 +10,6 @@ import (
 
 	botmodel "github.com/LunaY77/ello/server/biz/model/public/bot"
 	"github.com/LunaY77/ello/server/biz/pack"
-	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -39,17 +38,17 @@ func (h *Handler) ListInboxItems(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	var statePtr *botsvc.InboxState
+	var statePtr *inbox.State
 	if s := nonEmptyPtr(req.GetState()); s != nil {
-		st := botsvc.InboxState(*s)
+		st := inbox.State(*s)
 		statePtr = &st
 	}
-	var kindPtr *botsvc.InboxKind
+	var kindPtr *inbox.Kind
 	if k := nonEmptyPtr(req.GetKind()); k != nil {
-		kd := botsvc.InboxKind(*k)
+		kd := inbox.Kind(*k)
 		kindPtr = &kd
 	}
-	resp, err := h.inbox.ListItems(ctx, botsvc.ListInboxOptions{
+	resp, err := h.inbox.ListItems(ctx, inbox.ListOptions{
 		State:     statePtr,
 		Kind:      kindPtr,
 		BotID:     nonEmptyPtr(req.GetBotId()),
@@ -112,14 +111,14 @@ func (h *Handler) ResolveInboxItem(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
-func validateInboxIdempotencyHeader(c *app.RequestContext, kind botsvc.InboxKind) error {
+func validateInboxIdempotencyHeader(c *app.RequestContext, kind inbox.Kind) error {
 	rawHdr := c.Request.Header.Peek("Idempotency-Key")
 	hasHdr := len(rawHdr) > 0 || c.Request.Header.Get("Idempotency-Key") != ""
 	trimmed := strings.TrimSpace(string(rawHdr))
 	if hasHdr && trimmed == "" {
 		return errno.InvalidRequest.WithMessage("Idempotency-Key header must not be empty.")
 	}
-	if botsvc.IsHighRiskInboxKind(kind) && trimmed == "" {
+	if inbox.IsHighRiskKind(kind) && trimmed == "" {
 		return errIdempotencyKeyRequired.WithMessage(
 			fmt.Sprintf("Idempotency-Key header is required when resolving high-risk inbox item of kind %q.", kind),
 		)
@@ -127,26 +126,26 @@ func validateInboxIdempotencyHeader(c *app.RequestContext, kind botsvc.InboxKind
 	return nil
 }
 
-func buildInboxResolveInput(req *botmodel.ResolveInboxItemRequest, fields pack.FieldSet) (botsvc.ResolveInboxInput, botsvc.InboxKind, error) {
-	kind := botsvc.InboxKind(strings.TrimSpace(req.GetKind()))
+func buildInboxResolveInput(req *botmodel.ResolveInboxItemRequest, fields pack.FieldSet) (inbox.ResolveInput, inbox.Kind, error) {
+	kind := inbox.Kind(strings.TrimSpace(req.GetKind()))
 	decision, err := buildKindSpecificDecision(kind, req, fields)
 	if err != nil {
-		return botsvc.ResolveInboxInput{}, "", err
+		return inbox.ResolveInput{}, "", err
 	}
 	if req.ExpectedRevision != nil && *req.ExpectedRevision < 1 {
-		return botsvc.ResolveInboxInput{}, "", errno.ValidationError.WithMessage("expected_revision must be >= 1.")
+		return inbox.ResolveInput{}, "", errno.ValidationError.WithMessage("expected_revision must be >= 1.")
 	}
 	if req.ExpectedArgsHash != nil && strings.TrimSpace(*req.ExpectedArgsHash) == "" {
-		return botsvc.ResolveInboxInput{}, "", errno.ValidationError.WithMessage("expected_args_hash must not be empty.")
+		return inbox.ResolveInput{}, "", errno.ValidationError.WithMessage("expected_args_hash must not be empty.")
 	}
 	decidedVia := "app"
 	if req.DecidedVia != nil {
 		if _, ok := validInboxDecidedVia[*req.DecidedVia]; !ok {
-			return botsvc.ResolveInboxInput{}, "", errno.ValidationError.WithMessage(fmt.Sprintf("Invalid decided_via %q.", *req.DecidedVia))
+			return inbox.ResolveInput{}, "", errno.ValidationError.WithMessage(fmt.Sprintf("Invalid decided_via %q.", *req.DecidedVia))
 		}
 		decidedVia = *req.DecidedVia
 	}
-	return botsvc.ResolveInboxInput{
+	return inbox.ResolveInput{
 		Decision:            decision,
 		ExpectedArgsHash:    req.ExpectedArgsHash,
 		ExpectedRevision:    req.ExpectedRevision,
@@ -176,50 +175,50 @@ func rejectDisallowedFields(fields pack.FieldSet, allowed ...string) error {
 	return nil
 }
 
-func buildKindSpecificDecision(kind botsvc.InboxKind, req *botmodel.ResolveInboxItemRequest, fields pack.FieldSet) (any, error) {
+func buildKindSpecificDecision(kind inbox.Kind, req *botmodel.ResolveInboxItemRequest, fields pack.FieldSet) (any, error) {
 	switch kind {
-	case botsvc.InboxKindCmd:
+	case inbox.KindCmd:
 		if err := rejectDisallowedFields(fields, "decision", "remember_scope"); err != nil {
 			return nil, err
 		}
-		return botsvc.CmdResolutionDecision{
+		return inbox.CmdResolutionDecision{
 			Kind:          string(kind),
 			Decision:      req.GetDecision(),
 			RememberScope: req.RememberScope,
 		}, nil
-	case botsvc.InboxKindChoice:
+	case inbox.KindChoice:
 		if err := rejectDisallowedFields(fields, "decision", "selected_option_ids"); err != nil {
 			return nil, err
 		}
-		return botsvc.ChoiceResolutionDecision{
+		return inbox.ChoiceResolutionDecision{
 			Kind:              string(kind),
 			Decision:          req.Decision,
 			SelectedOptionIDs: req.GetSelectedOptionIds(),
 		}, nil
-	case botsvc.InboxKindFail:
+	case inbox.KindFail:
 		if err := rejectDisallowedFields(fields, "action"); err != nil {
 			return nil, err
 		}
-		return botsvc.FailResolutionDecision{Kind: string(kind), Action: req.GetAction()}, nil
-	case botsvc.InboxKindMemoryCandidate:
+		return inbox.FailResolutionDecision{Kind: string(kind), Action: req.GetAction()}, nil
+	case inbox.KindMemoryCandidate:
 		if err := rejectDisallowedFields(fields, "action", "edited_body"); err != nil {
 			return nil, err
 		}
-		return botsvc.MemoryCandidateResolutionDecision{
+		return inbox.MemoryCandidateResolutionDecision{
 			Kind:       string(kind),
 			Action:     req.GetAction(),
 			EditedBody: req.EditedBody,
 		}, nil
-	case botsvc.InboxKindBrowserHandoff:
+	case inbox.KindBrowserHandoff:
 		if err := rejectDisallowedFields(fields, "action"); err != nil {
 			return nil, err
 		}
-		return botsvc.BrowserHandoffResolutionDecision{Kind: string(kind), Action: req.GetAction()}, nil
-	case botsvc.InboxKindBrowserWrite, botsvc.InboxKindComputerForeground:
+		return inbox.BrowserHandoffResolutionDecision{Kind: string(kind), Action: req.GetAction()}, nil
+	case inbox.KindBrowserWrite, inbox.KindComputerForeground:
 		if err := rejectDisallowedFields(fields, "decision"); err != nil {
 			return nil, err
 		}
-		return botsvc.AllowDenyResolutionDecision{Kind: string(kind), Decision: req.GetDecision()}, nil
+		return inbox.AllowDenyResolutionDecision{Kind: string(kind), Decision: req.GetDecision()}, nil
 	default:
 		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Unsupported or missing inbox kind %q.", kind))
 	}

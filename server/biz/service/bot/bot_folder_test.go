@@ -9,6 +9,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -83,10 +84,7 @@ func TestBotServiceLifecycleOptimisticLockAndDeletePolicy(t *testing.T) {
 	db := openTestDBPair(t)
 	home := t.TempDir()
 
-	memSvc, err := NewMemoryService(db, home, nil)
-	if err != nil {
-		t.Fatalf("NewMemoryService: %v", err)
-	}
+	memSvc := newTestMemoryService(t, db, home)
 	svc, err := NewService(db, home, memSvc, nil)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -271,11 +269,11 @@ func TestResetHomeSessionForceStopEmitsRunAndInboxOutboxAndWakesWaiters(t *testi
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	inboxSvc, err := NewInboxService(db, nil)
+	inboxSvc, err := inbox.NewService(db, nil)
 	if err != nil {
 		t.Fatalf("NewInboxService: %v", err)
 	}
-	waiters := NewAskWaiterRegistry()
+	waiters := inbox.NewAskWaiterRegistry()
 	botSvc.SetAskWaiters(waiters)
 
 	created, err := botSvc.Create(ctx, CreateBotInput{Name: "reset_outbox_bot"})
@@ -301,9 +299,9 @@ func TestResetHomeSessionForceStopEmitsRunAndInboxOutboxAndWakesWaiters(t *testi
 	waitCh := waiters.Register(itemID)
 	defer waiters.Discard(itemID)
 
-	if _, err := inboxSvc.CreateItem(ctx, CreateInboxItemInput{
+	if _, err := inboxSvc.CreateItem(ctx, inbox.CreateItemInput{
 		ID:        itemID,
-		Kind:      InboxKindChoice,
+		Kind:      inbox.KindChoice,
 		BotID:     created.ID,
 		SessionID: &homeID,
 		RunID:     &runID,
@@ -329,7 +327,7 @@ func TestResetHomeSessionForceStopEmitsRunAndInboxOutboxAndWakesWaiters(t *testi
 		if res != nil {
 			_ = json.Unmarshal(res.Resolution, &resMeta)
 		}
-		if res == nil || res.Item.State != InboxStateIgnored || res.Outcome != InboxOutcomeDismissed || resMeta.Reason != "home_session_reset" {
+		if res == nil || res.Item.State != inbox.StateIgnored || res.Outcome != inbox.OutcomeDismissed || resMeta.Reason != "home_session_reset" {
 			t.Fatalf("unexpected waiter notification: %+v", res)
 		}
 	default:

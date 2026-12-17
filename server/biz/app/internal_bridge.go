@@ -21,8 +21,8 @@ import (
 	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	agentbridgerouter "github.com/LunaY77/ello/server/biz/router/agentbridge"
-	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
-	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/pkg/netguard"
 )
 
@@ -33,12 +33,12 @@ func MintRunSubprocessEnv(
 	pair *dal.DBPair,
 	tokens *RunTokenStore,
 	internalURL string,
-	req sessionsvc.RunExecRequest,
+	req scheduler.RunExecRequest,
 ) (map[string]string, map[string]struct{}, func()) {
 	if tokens == nil || req.RunID == "" || req.SessionID == "" || req.BotID == "" {
 		return nil, nil, nil
 	}
-	scope := botsvc.InternalCallerScope{
+	scope := workitem.InternalCallerScope{
 		RunID:     req.RunID,
 		SessionID: req.SessionID,
 		BotID:     req.BotID,

@@ -9,7 +9,13 @@
 //   - session/visuals: os.Root-confined visual HTML and local image reader
 package session
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/LunaY77/ello/server/biz/service/session/journal"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
+)
 
 // Kind identifies the lifecycle category of a session row.
 type Kind string
@@ -83,9 +89,9 @@ const (
 
 // ActiveRunSummary summarizes a session's currently active run.
 type ActiveRunSummary struct {
-	ID        string    `json:"id"`
-	Status    RunStatus `json:"status"`
-	StartedAt *string   `json:"started_at"`
+	ID        string              `json:"id"`
+	Status    scheduler.RunStatus `json:"status"`
+	StartedAt *string             `json:"started_at"`
 }
 
 // SideChatSummary summarizes a btw side-chat attached to a main session.
@@ -107,46 +113,46 @@ type Overrides struct {
 
 // ContextStats holds real-time context window usage stats for a session.
 type ContextStats struct {
-	Tokens     int64             `json:"tokens"`
-	PrevTokens int64             `json:"prev_tokens"`
-	Window     int64             `json:"window"`
-	Breakdown  *ContextBreakdown `json:"breakdown"`
+	Tokens     int64                 `json:"tokens"`
+	PrevTokens int64                 `json:"prev_tokens"`
+	Window     int64                 `json:"window"`
+	Breakdown  *sse.ContextBreakdown `json:"breakdown"`
 }
 
 // Response is the hydrated control-plane view of a session.
 type Response struct {
-	ID                  string            `json:"id"`
-	SessionKind         Kind              `json:"session_kind"`
-	BotID               string            `json:"bot_id"`
-	BotName             string            `json:"bot_name"`
-	ProjectID           *string           `json:"project_id"`
-	WorktreeID          *string           `json:"worktree_id"`
-	Branch              *string           `json:"branch"`
-	HarnessID           string            `json:"harness_id"`
-	HarnessRefValid     bool              `json:"harness_ref_valid"`
-	CLIResumeCommand    *string           `json:"cli_resume_command"`
-	ParentSessionID     *string           `json:"parent_session_id"`
-	ParentCallID        *string           `json:"parent_call_id"`
-	ForkedFromSessionID *string           `json:"forked_from_session_id"`
-	ForkedAtNodeID      *string           `json:"forked_at_node_id"`
-	Ephemeral           bool              `json:"ephemeral"`
-	Title               string            `json:"title"`
-	Pinned              bool              `json:"pinned"`
-	Muted               bool              `json:"muted"`
-	ArchivedAt          *string           `json:"archived_at"`
-	LatestSeq           int64             `json:"latest_seq"`
-	LastReadSeq         int64             `json:"last_read_seq"`
-	UnreadCount         int64             `json:"unread_count"`
-	ActiveRun           *ActiveRunSummary `json:"active_run"`
-	QueuedCount         int64             `json:"queued_count"`
-	SideChats           []SideChatSummary `json:"side_chats"`
-	EffectiveConfig     EffectiveConfig   `json:"effective_config"`
-	Overrides           Overrides         `json:"overrides"`
-	Context             ContextStats      `json:"context"`
-	LastSuggestion      *string           `json:"last_suggestion"`
-	Revision            int64             `json:"revision"`
-	CreatedAt           string            `json:"created_at"`
-	UpdatedAt           string            `json:"updated_at"`
+	ID                  string                    `json:"id"`
+	SessionKind         Kind                      `json:"session_kind"`
+	BotID               string                    `json:"bot_id"`
+	BotName             string                    `json:"bot_name"`
+	ProjectID           *string                   `json:"project_id"`
+	WorktreeID          *string                   `json:"worktree_id"`
+	Branch              *string                   `json:"branch"`
+	HarnessID           string                    `json:"harness_id"`
+	HarnessRefValid     bool                      `json:"harness_ref_valid"`
+	CLIResumeCommand    *string                   `json:"cli_resume_command"`
+	ParentSessionID     *string                   `json:"parent_session_id"`
+	ParentCallID        *string                   `json:"parent_call_id"`
+	ForkedFromSessionID *string                   `json:"forked_from_session_id"`
+	ForkedAtNodeID      *string                   `json:"forked_at_node_id"`
+	Ephemeral           bool                      `json:"ephemeral"`
+	Title               string                    `json:"title"`
+	Pinned              bool                      `json:"pinned"`
+	Muted               bool                      `json:"muted"`
+	ArchivedAt          *string                   `json:"archived_at"`
+	LatestSeq           int64                     `json:"latest_seq"`
+	LastReadSeq         int64                     `json:"last_read_seq"`
+	UnreadCount         int64                     `json:"unread_count"`
+	ActiveRun           *ActiveRunSummary         `json:"active_run"`
+	QueuedCount         int64                     `json:"queued_count"`
+	SideChats           []SideChatSummary         `json:"side_chats"`
+	EffectiveConfig     scheduler.EffectiveConfig `json:"effective_config"`
+	Overrides           Overrides                 `json:"overrides"`
+	Context             ContextStats              `json:"context"`
+	LastSuggestion      *string                   `json:"last_suggestion"`
+	Revision            int64                     `json:"revision"`
+	CreatedAt           string                    `json:"created_at"`
+	UpdatedAt           string                    `json:"updated_at"`
 }
 
 // ListRequest defines filter and pagination parameters for GET /v1/sessions.
@@ -173,18 +179,18 @@ type ListResponse struct {
 
 // CreateRequest defines parameters for POST /v1/sessions.
 type CreateRequest struct {
-	BotID                  string     `json:"bot_id"`
-	SessionKind            Kind       `json:"session_kind,omitempty"`
-	ProjectID              *string    `json:"project_id,omitempty"`
-	WorktreeID             *string    `json:"worktree_id,omitempty"`
-	HarnessID              *HarnessID `json:"harness_id,omitempty"`
-	Title                  string     `json:"title,omitempty"`
-	Ephemeral              *bool      `json:"ephemeral,omitempty"`
-	ModelOverride          *string    `json:"model_override,omitempty"`
-	EffortOverride         *string    `json:"effort_override,omitempty"`
-	FastOverride           *bool      `json:"fast_override,omitempty"`
-	PermissionModeOverride *string    `json:"permission_mode_override,omitempty"`
-	ComputerTargetOverride *string    `json:"computer_target_override,omitempty"`
+	BotID                  string         `json:"bot_id"`
+	SessionKind            Kind           `json:"session_kind,omitempty"`
+	ProjectID              *string        `json:"project_id,omitempty"`
+	WorktreeID             *string        `json:"worktree_id,omitempty"`
+	HarnessID              *sse.HarnessID `json:"harness_id,omitempty"`
+	Title                  string         `json:"title,omitempty"`
+	Ephemeral              *bool          `json:"ephemeral,omitempty"`
+	ModelOverride          *string        `json:"model_override,omitempty"`
+	EffortOverride         *string        `json:"effort_override,omitempty"`
+	FastOverride           *bool          `json:"fast_override,omitempty"`
+	PermissionModeOverride *string        `json:"permission_mode_override,omitempty"`
+	ComputerTargetOverride *string        `json:"computer_target_override,omitempty"`
 }
 
 // OptionalField tracks explicit field presence (including explicit null) in PATCH requests.
@@ -295,56 +301,56 @@ type ResolvedChatMention struct {
 
 // MessageIngressRequest is the payload for POST /v1/sessions/{sid}/messages.
 type MessageIngressRequest struct {
-	Segments      []MessageSegment  `json:"segments,omitempty"`
-	Parts         []json.RawMessage `json:"parts,omitempty"`
-	DeliveryMode  DeliveryMode      `json:"delivery_mode,omitempty"`
-	ReplyToNodeID *string           `json:"reply_to_node_id,omitempty"`
+	Segments      []MessageSegment       `json:"segments,omitempty"`
+	Parts         []json.RawMessage      `json:"parts,omitempty"`
+	DeliveryMode  scheduler.DeliveryMode `json:"delivery_mode,omitempty"`
+	ReplyToNodeID *string                `json:"reply_to_node_id,omitempty"`
 }
 
 // MessageIngressResponse is the response for POST /v1/sessions/{sid}/messages.
 type MessageIngressResponse struct {
-	SessionID     string                `json:"session_id"`
-	Disposition   SubmissionDisposition `json:"disposition"`
-	DeliveryMode  DeliveryMode          `json:"delivery_mode"`
-	InputID       string                `json:"input_id"`
-	RunID         *string               `json:"run_id"`
-	NodeID        *string               `json:"node_id"`
-	QueueItemID   *string               `json:"queue_item_id"`
-	RenderedText  string                `json:"rendered_text"`
-	MentionedBots []ResolvedBotMention  `json:"mentioned_bots"`
-	FileMentions  []ResolvedFileMention `json:"file_mentions"`
-	ChatMentions  []ResolvedChatMention `json:"chat_mentions"`
-	Commands      []string              `json:"commands"`
-	Skills        []string              `json:"skills"`
-	Replayed      bool                  `json:"replayed"`
+	SessionID     string                          `json:"session_id"`
+	Disposition   scheduler.SubmissionDisposition `json:"disposition"`
+	DeliveryMode  scheduler.DeliveryMode          `json:"delivery_mode"`
+	InputID       string                          `json:"input_id"`
+	RunID         *string                         `json:"run_id"`
+	NodeID        *string                         `json:"node_id"`
+	QueueItemID   *string                         `json:"queue_item_id"`
+	RenderedText  string                          `json:"rendered_text"`
+	MentionedBots []ResolvedBotMention            `json:"mentioned_bots"`
+	FileMentions  []ResolvedFileMention           `json:"file_mentions"`
+	ChatMentions  []ResolvedChatMention           `json:"chat_mentions"`
+	Commands      []string                        `json:"commands"`
+	Skills        []string                        `json:"skills"`
+	Replayed      bool                            `json:"replayed"`
 }
 
 // QueueListResponse wraps pending queue items for GET /v1/sessions/{sid}/queue.
 type QueueListResponse struct {
-	Items []QueueItemResponse `json:"items"`
+	Items []scheduler.QueueItemResponse `json:"items"`
 }
 
 // QueueItemPatchRequest defines fields editable on a queued item.
 type QueueItemPatchRequest struct {
-	Segments     []MessageSegment  `json:"segments,omitempty"`
-	Parts        []json.RawMessage `json:"parts,omitempty"`
-	DeliveryMode *DeliveryMode     `json:"delivery_mode,omitempty"`
+	Segments     []MessageSegment        `json:"segments,omitempty"`
+	Parts        []json.RawMessage       `json:"parts,omitempty"`
+	DeliveryMode *scheduler.DeliveryMode `json:"delivery_mode,omitempty"`
 }
 
 // StopSessionResponse is returned by POST /v1/sessions/{sid}/stop and /cancel.
 type StopSessionResponse struct {
-	SessionID string     `json:"session_id"`
-	RunID     *string    `json:"run_id"`
-	Status    *RunStatus `json:"status"`
-	Stopped   bool       `json:"stopped"`
+	SessionID string               `json:"session_id"`
+	RunID     *string              `json:"run_id"`
+	Status    *scheduler.RunStatus `json:"status"`
+	Stopped   bool                 `json:"stopped"`
 }
 
 // ResumeSessionResponse is returned by POST /v1/sessions/{sid}/resume.
 type ResumeSessionResponse struct {
-	SessionID     string    `json:"session_id"`
-	RunID         string    `json:"run_id"`
-	Status        RunStatus `json:"status"`
-	ModelOverride *string   `json:"model_override"`
+	SessionID     string              `json:"session_id"`
+	RunID         string              `json:"run_id"`
+	Status        scheduler.RunStatus `json:"status"`
+	ModelOverride *string             `json:"model_override"`
 }
 
 // CompactSessionRequest defines parameters for POST /v1/sessions/{sid}/compact.
@@ -354,15 +360,15 @@ type CompactSessionRequest struct {
 
 // CompactSessionResponse is returned by POST /v1/sessions/{sid}/compact.
 type CompactSessionResponse struct {
-	SessionID        string    `json:"session_id"`
-	HarnessID        HarnessID `json:"harness_id"`
-	Compacted        bool      `json:"compacted"`
-	TokensBefore     int64     `json:"tokens_before"`
-	TokensAfter      int64     `json:"tokens_after"`
-	SavedTokens      int64     `json:"saved_tokens"`
-	CheckpointNodeID *string   `json:"checkpoint_node_id"`
-	SummaryPreview   string    `json:"summary_preview"`
-	Revision         int64     `json:"revision"`
+	SessionID        string        `json:"session_id"`
+	HarnessID        sse.HarnessID `json:"harness_id"`
+	Compacted        bool          `json:"compacted"`
+	TokensBefore     int64         `json:"tokens_before"`
+	TokensAfter      int64         `json:"tokens_after"`
+	SavedTokens      int64         `json:"saved_tokens"`
+	CheckpointNodeID *string       `json:"checkpoint_node_id"`
+	SummaryPreview   string        `json:"summary_preview"`
+	Revision         int64         `json:"revision"`
 }
 
 // RewindRequest defines parameters for POST /v1/sessions/{sid}/rewind.
@@ -399,22 +405,22 @@ type RestoreResponse struct {
 
 // ForkRequest defines parameters for POST /v1/sessions/{sid}/fork.
 type ForkRequest struct {
-	Mode            ForkMode        `json:"mode,omitempty"`
-	UpToNodeID      *string         `json:"up_to_node_id,omitempty"`
-	TargetBotID     *string         `json:"target_bot_id,omitempty"`
-	TargetHarness   *HarnessID      `json:"target_harness,omitempty"`
-	HandoffStrategy HandoffStrategy `json:"handoff_strategy,omitempty"`
-	Title           *string         `json:"title,omitempty"`
+	Mode            ForkMode                `json:"mode,omitempty"`
+	UpToNodeID      *string                 `json:"up_to_node_id,omitempty"`
+	TargetBotID     *string                 `json:"target_bot_id,omitempty"`
+	TargetHarness   *sse.HarnessID          `json:"target_harness,omitempty"`
+	HandoffStrategy journal.HandoffStrategy `json:"handoff_strategy,omitempty"`
+	Title           *string                 `json:"title,omitempty"`
 }
 
 // ForkResponse returns the newly forked session and lineage metadata.
 type ForkResponse struct {
-	Session             Response         `json:"session"`
-	ForkedFromSessionID string           `json:"forked_from_session_id"`
-	ForkedAtNodeID      *string          `json:"forked_at_node_id"`
-	CopiedNodes         int              `json:"copied_nodes"`
-	HandoffStrategy     *HandoffStrategy `json:"handoff_strategy"`
-	HandoffSummary      *string          `json:"handoff_summary"`
+	Session             Response                 `json:"session"`
+	ForkedFromSessionID string                   `json:"forked_from_session_id"`
+	ForkedAtNodeID      *string                  `json:"forked_at_node_id"`
+	CopiedNodes         int                      `json:"copied_nodes"`
+	HandoffStrategy     *journal.HandoffStrategy `json:"handoff_strategy"`
+	HandoffSummary      *string                  `json:"handoff_summary"`
 }
 
 // BranchSummary describes one sibling branch at a fork anchor.
@@ -452,8 +458,8 @@ type PromoteSessionRequest struct {
 
 // MergeSideChatRequest defines parameters for POST /v1/sessions/{sid}/side-chats/{side_id}/merge.
 type MergeSideChatRequest struct {
-	Mode       SideChatMergeMode `json:"mode,omitempty"`
-	Conclusion *string           `json:"conclusion,omitempty"`
+	Mode       journal.SideChatMergeMode `json:"mode,omitempty"`
+	Conclusion *string                   `json:"conclusion,omitempty"`
 }
 
 // MergeSideChatResponse summarizes merging a btw side-chat back into its parent session.
@@ -469,13 +475,13 @@ type MergeSideChatResponse struct {
 
 // HandoverRequest defines parameters for POST /v1/sessions/{sid}/handover.
 type HandoverRequest struct {
-	TargetBotID      string                `json:"target_bot_id"`
-	Instruction      *string               `json:"instruction,omitempty"`
-	HarnessPolicy    HandoverHarnessPolicy `json:"harness_policy,omitempty"`
-	HandoffStrategy  HandoffStrategy       `json:"handoff_strategy,omitempty"`
-	TransferWorktree *bool                 `json:"transfer_worktree,omitempty"`
-	AutoStartRun     *bool                 `json:"auto_start_run,omitempty"`
-	ExpectedRevision *int64                `json:"expected_revision,omitempty"`
+	TargetBotID      string                  `json:"target_bot_id"`
+	Instruction      *string                 `json:"instruction,omitempty"`
+	HarnessPolicy    HandoverHarnessPolicy   `json:"harness_policy,omitempty"`
+	HandoffStrategy  journal.HandoffStrategy `json:"handoff_strategy,omitempty"`
+	TransferWorktree *bool                   `json:"transfer_worktree,omitempty"`
+	AutoStartRun     *bool                   `json:"auto_start_run,omitempty"`
+	ExpectedRevision *int64                  `json:"expected_revision,omitempty"`
 }
 
 // HandoverResponse summarizes session handover completion.
@@ -506,7 +512,7 @@ type BotCreateOfferProposal struct {
 	Role                  string              `json:"role"`
 	AvatarRef             *string             `json:"avatar_ref"`
 	InitialSoul           string              `json:"initial_soul"`
-	DefaultHarnessID      HarnessID           `json:"default_harness_id"`
+	DefaultHarnessID      sse.HarnessID       `json:"default_harness_id"`
 	DefaultModel          *string             `json:"default_model"`
 	DefaultEffort         string              `json:"default_effort"`
 	DefaultFast           bool                `json:"default_fast"`
@@ -522,7 +528,7 @@ type BotCreateOfferRequest struct {
 	Role                  string               `json:"role,omitempty"`
 	AvatarRef             *string              `json:"avatar_ref,omitempty"`
 	InitialSoul           string               `json:"initial_soul,omitempty"`
-	DefaultHarnessID      *HarnessID           `json:"default_harness_id,omitempty"`
+	DefaultHarnessID      *sse.HarnessID       `json:"default_harness_id,omitempty"`
 	DefaultModel          *string              `json:"default_model,omitempty"`
 	DefaultEffort         string               `json:"default_effort,omitempty"`
 	DefaultFast           bool                 `json:"default_fast,omitempty"`
@@ -585,7 +591,7 @@ type QuotaSnapshotForUsage struct {
 type UsageQuery struct {
 	Window  UsageWindow
 	BotID   string
-	Harness HarnessID
+	Harness sse.HarnessID
 }
 
 // UsageByBotItem aggregates FinOps totals for a single bot.
@@ -605,18 +611,18 @@ type UsageByBotItem struct {
 
 // UsageByHarnessItem aggregates FinOps totals and shares for a single harness.
 type UsageByHarnessItem struct {
-	Harness            HarnessID `json:"harness"`
-	RunCount           int64     `json:"run_count"`
-	SessionCount       int64     `json:"session_count"`
-	CostUSDEst         float64   `json:"cost_usd_est"`
-	CacheSavingsUSDEst float64   `json:"cache_savings_usd_est"`
-	CostShare          float64   `json:"cost_share"`
-	InputTokens        int64     `json:"input_tokens"`
-	OutputTokens       int64     `json:"output_tokens"`
-	CacheReadTokens    int64     `json:"cache_read_tokens"`
-	CacheWriteTokens   int64     `json:"cache_write_tokens"`
-	TotalTokens        int64     `json:"total_tokens"`
-	TokenShare         float64   `json:"token_share"`
+	Harness            sse.HarnessID `json:"harness"`
+	RunCount           int64         `json:"run_count"`
+	SessionCount       int64         `json:"session_count"`
+	CostUSDEst         float64       `json:"cost_usd_est"`
+	CacheSavingsUSDEst float64       `json:"cache_savings_usd_est"`
+	CostShare          float64       `json:"cost_share"`
+	InputTokens        int64         `json:"input_tokens"`
+	OutputTokens       int64         `json:"output_tokens"`
+	CacheReadTokens    int64         `json:"cache_read_tokens"`
+	CacheWriteTokens   int64         `json:"cache_write_tokens"`
+	TotalTokens        int64         `json:"total_tokens"`
+	TokenShare         float64       `json:"token_share"`
 }
 
 // UsageDailyPoint represents one UTC calendar day in GET /v1/usage daily_series.
@@ -647,14 +653,14 @@ type UsageHeatmapDay struct {
 
 // UsageLimitItem reports one concurrency or external quota utilization bar.
 type UsageLimitItem struct {
-	ID          string     `json:"id"`
-	Harness     *HarnessID `json:"harness"`
-	Label       string     `json:"label"`
-	Used        int        `json:"used"`
-	Limit       int        `json:"limit"`
-	UsedPercent float64    `json:"used_percent"`
-	Unit        string     `json:"unit"`
-	ResetsAt    *string    `json:"resets_at"`
+	ID          string         `json:"id"`
+	Harness     *sse.HarnessID `json:"harness"`
+	Label       string         `json:"label"`
+	Used        int            `json:"used"`
+	Limit       int            `json:"limit"`
+	UsedPercent float64        `json:"used_percent"`
+	Unit        string         `json:"unit"`
+	ResetsAt    *string        `json:"resets_at"`
 }
 
 // UsageReportResponse is the complete GET /v1/usage FinOps aggregation payload.
@@ -663,7 +669,7 @@ type UsageReportResponse struct {
 	WindowStart        string               `json:"window_start"`
 	WindowEnd          string               `json:"window_end"`
 	BotID              *string              `json:"bot_id"`
-	Harness            *HarnessID           `json:"harness"`
+	Harness            *sse.HarnessID       `json:"harness"`
 	CostUSDEst         float64              `json:"cost_usd_est"`
 	CacheSavingsUSDEst float64              `json:"cache_savings_usd_est"`
 	InputTokens        int64                `json:"input_tokens"`

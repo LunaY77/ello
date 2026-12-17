@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/LunaY77/ello/server/biz/service/permission/shell"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -59,12 +60,12 @@ func TestPermissionEngineModeResolutionAndMatrix(t *testing.T) {
 	// accept_edits allows L1 workspace edit but asks for L1 shell.
 	dEdit, err := engine.Decide(ctx, basePolicy, ModeAcceptEdits, "edit_file",
 		NewPathInput(filepath.Join(worktree, "notes.txt")), nil, ModeInherit)
-	if err != nil || dEdit.Action != ActionAllow || dEdit.RiskLevel != RiskL1 {
+	if err != nil || dEdit.Action != ActionAllow || dEdit.RiskLevel != shell.RiskL1 {
 		t.Fatalf("expected accept_edits allow L1 edit, got %+v err=%v", dEdit, err)
 	}
 	dShellAsk, err := engine.Decide(ctx, basePolicy, ModeAcceptEdits, "bash",
 		NewCommandInput("git status"), nil, ModeInherit)
-	if err != nil || dShellAsk.Action != ActionAsk || dShellAsk.RiskLevel != RiskL1 {
+	if err != nil || dShellAsk.Action != ActionAsk || dShellAsk.RiskLevel != shell.RiskL1 {
 		t.Fatalf("expected accept_edits ask on L1 shell, got %+v err=%v", dShellAsk, err)
 	}
 
@@ -83,7 +84,7 @@ func TestPermissionEngineModeResolutionAndMatrix(t *testing.T) {
 	dBrowserExt, err := engine.Decide(ctx, basePolicy, ModeSmartAuto, "browser_act", ToolInput{}, &RiskMetadata{
 		URLOrigin: "https://localhost.evil.com",
 	}, ModeInherit)
-	if err != nil || dBrowserExt.Action != ActionAsk || dBrowserExt.RiskLevel != RiskL2 {
+	if err != nil || dBrowserExt.Action != ActionAsk || dBrowserExt.RiskLevel != shell.RiskL2 {
 		t.Fatalf("expected external lookalike origin to ask L2, got %+v err=%v", dBrowserExt, err)
 	}
 	dHandoff, err := engine.Decide(ctx, Policy{AllowFullAccess: true}, ModeFullAccess, "browser_handoff", ToolInput{}, &RiskMetadata{
@@ -96,7 +97,7 @@ func TestPermissionEngineModeResolutionAndMatrix(t *testing.T) {
 		AppBundleID:        "com.apple.TextEdit",
 		RequiresForeground: false,
 	}, ModeInherit)
-	if err != nil || dCompBG.Action != ActionAllow || dCompBG.RiskLevel != RiskL1 {
+	if err != nil || dCompBG.Action != ActionAllow || dCompBG.RiskLevel != shell.RiskL1 {
 		t.Fatalf("expected whitelisted background computer action allow, got %+v err=%v", dCompBG, err)
 	}
 }
@@ -157,7 +158,7 @@ func TestPermissionEngineEnforceHardBlocksL3With403(t *testing.T) {
 			if errNo.HTTPStatus != http.StatusForbidden {
 				t.Fatalf("expected HTTP 403, got %d", errNo.HTTPStatus)
 			}
-			if decision.Action != ActionHardBlockedL3 || decision.RiskLevel != RiskL3 {
+			if decision.Action != ActionHardBlockedL3 || decision.RiskLevel != shell.RiskL3 {
 				t.Fatalf("expected HARD_BLOCKED_L3 / L3, got %+v", decision)
 			}
 		})
@@ -288,7 +289,7 @@ func TestToolInputCaseShadowingAndL3Protection(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Decide returned unexpected error: %v", err)
 			}
-			if dec.Action != ActionHardBlockedL3 || dec.RiskLevel != RiskL3 {
+			if dec.Action != ActionHardBlockedL3 || dec.RiskLevel != shell.RiskL3 {
 				t.Fatalf("expected HARD_BLOCKED_L3 for %s, got action=%s risk=%s reason=%q", tc.name, dec.Action, dec.RiskLevel, dec.Reason)
 			}
 		})
@@ -301,7 +302,7 @@ func TestToolInputCaseShadowingAndL3Protection(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Decide returned unexpected error: %v", err)
 		}
-		if dec.Action != ActionAsk || dec.RiskLevel != RiskL2 {
+		if dec.Action != ActionAsk || dec.RiskLevel != shell.RiskL2 {
 			t.Fatalf("expected ActionAsk/L2 for shadowed L2 COMMAND, got action=%s risk=%s reason=%q", dec.Action, dec.RiskLevel, dec.Reason)
 		}
 	})
@@ -322,7 +323,7 @@ func TestToolInputCaseShadowingAndL3Protection(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Decide returned unexpected error: %v", err)
 			}
-			if dec.Action != ActionHardBlockedL3 || dec.RiskLevel != RiskL3 {
+			if dec.Action != ActionHardBlockedL3 || dec.RiskLevel != shell.RiskL3 {
 				t.Fatalf("expected HARD_BLOCKED_L3 for %s, got action=%s risk=%s reason=%q", tc.name, dec.Action, dec.RiskLevel, dec.Reason)
 			}
 		})
@@ -348,7 +349,7 @@ func TestWindowsDPAPIAndCredentialVaultL3Protection(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Decide returned unexpected error: %v", err)
 			}
-			if dec.Action != ActionHardBlockedL3 || dec.RiskLevel != RiskL3 {
+			if dec.Action != ActionHardBlockedL3 || dec.RiskLevel != shell.RiskL3 {
 				t.Fatalf("expected HARD_BLOCKED_L3 for %q, got action=%s risk=%s reason=%q", p, dec.Action, dec.RiskLevel, dec.Reason)
 			}
 		})

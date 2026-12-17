@@ -26,7 +26,8 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
 	"github.com/LunaY77/ello/server/biz/service/permission"
-	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
@@ -156,8 +157,8 @@ func NewAdapter(opts Options) *Adapter {
 }
 
 // ID returns session.HarnessAgy.
-func (a *Adapter) ID() session.HarnessID {
-	return session.HarnessAgy
+func (a *Adapter) ID() sse.HarnessID {
+	return sse.HarnessAgy
 }
 
 // Capabilities declares AGY ACP's runtime capabilities.
@@ -219,7 +220,7 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 	if err := a.Breaker.AssertClosed(); err != nil {
 		return nil, err
 	}
-	req.HarnessID = session.HarnessAgy
+	req.HarnessID = sse.HarnessAgy
 	redactor := core.DefaultRedactor(req.Redactor)
 	if req.Redactor == nil {
 		redactor = a.redactor
@@ -339,7 +340,7 @@ type agyHandle struct {
 	textChunks   []string
 	thinkingText []string
 	cancelled    bool
-	outcome      session.RunOutcome
+	outcome      scheduler.RunOutcome
 	waitErr      error
 	done         chan struct{}
 }
@@ -351,7 +352,7 @@ func (h *agyHandle) RunID() string { return h.runID }
 func (h *agyHandle) PID() int { return h.client.PID() }
 
 // Steer reports false because AGY ACP does not support mid-turn steering.
-func (h *agyHandle) Steer(_ context.Context, _ session.RunInputItem) (bool, error) {
+func (h *agyHandle) Steer(_ context.Context, _ scheduler.RunInputItem) (bool, error) {
 	return false, nil
 }
 
@@ -377,7 +378,7 @@ func (h *agyHandle) ForceKill(_ context.Context) error {
 }
 
 // Wait blocks until the AGY run finishes or ctx is cancelled.
-func (h *agyHandle) Wait(ctx context.Context) (session.RunOutcome, error) {
+func (h *agyHandle) Wait(ctx context.Context) (scheduler.RunOutcome, error) {
 	select {
 	case <-h.done:
 		return h.outcome, h.waitErr
@@ -395,8 +396,8 @@ func (h *agyHandle) execute(ctx context.Context) {
 	sid, err := h.openOrResumeSession(ctx)
 	if err != nil {
 		if ctx.Err() != nil && h.client.IsHealthy() {
-			h.outcome = session.RunOutcome{
-				Status:        session.RunStatusCancelled,
+			h.outcome = scheduler.RunOutcome{
+				Status:        scheduler.RunStatusCancelled,
 				AssistantText: h.joinedText(),
 			}
 			return
@@ -425,8 +426,8 @@ func (h *agyHandle) execute(ctx context.Context) {
 			if !cancelled {
 				_ = h.client.CancelSession(sid)
 			}
-			h.outcome = session.RunOutcome{
-				Status:        session.RunStatusCancelled,
+			h.outcome = scheduler.RunOutcome{
+				Status:        scheduler.RunStatusCancelled,
 				AssistantText: h.joinedText(),
 				HarnessRef:    core.StrPtr(sid),
 			}
@@ -465,7 +466,7 @@ func (h *agyHandle) openOrResumeSession(ctx context.Context) (string, error) {
 			"acp_session_id", ref,
 			"error", err,
 		)
-		core.EmitEvent(h.req, session.EventSystemNotice, core.SystemNoticeEventPayload{
+		core.EmitEvent(h.req, sse.EventSystemNotice, core.SystemNoticeEventPayload{
 			Code:    "HARNESS_SESSION_RECREATED",
 			Message: "Previous AGY session expired or was not found; started a fresh session.",
 		})
@@ -595,17 +596,17 @@ func (h *agyHandle) handleNotification(n ACPNotification) {
 			h.mu.Lock()
 			h.textChunks = append(h.textChunks, upd.Text)
 			h.mu.Unlock()
-			core.EmitEvent(h.req, session.EventTextDelta, core.DeltaEventPayload{Delta: upd.Text})
+			core.EmitEvent(h.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: upd.Text})
 		}
 	case "agent_thought_chunk", "thinking_delta":
 		if upd.Text != "" {
 			h.mu.Lock()
 			h.thinkingText = append(h.thinkingText, upd.Text)
 			h.mu.Unlock()
-			core.EmitEvent(h.req, session.EventThinkingDelta, core.DeltaEventPayload{Delta: upd.Text})
+			core.EmitEvent(h.req, sse.EventThinkingDelta, core.DeltaEventPayload{Delta: upd.Text})
 		}
 	case "tool_call":
-		core.EmitEvent(h.req, session.EventToolStarted, core.ToolStartedEventPayload{
+		core.EmitEvent(h.req, sse.EventToolStarted, core.ToolStartedEventPayload{
 			CallID:       upd.ToolID,
 			Name:         upd.ToolName,
 			DisplayTitle: upd.ToolName,
@@ -617,7 +618,7 @@ func (h *agyHandle) handleNotification(n ACPNotification) {
 			if upd.Status != "completed" {
 				outStatus = "failed"
 			}
-			core.EmitEvent(h.req, session.EventToolFinished, core.ToolFinishedEventPayload{
+			core.EmitEvent(h.req, sse.EventToolFinished, core.ToolFinishedEventPayload{
 				CallID:  upd.ToolID,
 				Name:    upd.ToolName,
 				Outcome: outStatus,
@@ -651,9 +652,7 @@ func (h *agyHandle) handleACPApproval(ctx context.Context, method string, rawPar
 	decision := core.DecideApprovalWithEvents(
 		ctx,
 		h.req,
-		h.redactor,
-		session.HarnessAgy,
-		reqID,
+		h.redactor, sse.HarnessAgy, reqID,
 		toolName,
 		permission.ToolInputFromJSON(rawArgs),
 		rawArgs,
@@ -667,15 +666,15 @@ func (h *agyHandle) handleACPApproval(ctx context.Context, method string, rawPar
 }
 
 func (h *agyHandle) finishSuccess(sid string, res ACPPromptResult) {
-	var usage *session.RunUsage
+	var usage *scheduler.RunUsage
 	if res.Usage != nil {
-		usage = &session.RunUsage{
+		usage = &scheduler.RunUsage{
 			InputTokens:     core.ParsePositiveJSONInt64(res.Usage.InputTokens, res.Usage.InputTokensSnake),
 			OutputTokens:    core.ParsePositiveJSONInt64(res.Usage.OutputTokens, res.Usage.OutputTokensSnake),
 			CacheReadTokens: core.ParsePositiveJSONInt64(res.Usage.CacheReadTokens, res.Usage.CacheReadTokensSnake),
 		}
 		total := usage.InputTokens + usage.OutputTokens
-		core.EmitEvent(h.req, session.EventContextUpdated, core.ContextUpdatedEventPayload{
+		core.EmitEvent(h.req, sse.EventContextUpdated, core.ContextUpdatedEventPayload{
 			Tokens: total,
 			Window: h.contextWindow,
 		})
@@ -683,14 +682,14 @@ func (h *agyHandle) finishSuccess(sid string, res ACPPromptResult) {
 	text := h.joinedText()
 	if text == "" && res.Text != "" {
 		text = res.Text
-		core.EmitEvent(h.req, session.EventTextDelta, core.DeltaEventPayload{Delta: res.Text})
+		core.EmitEvent(h.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: res.Text})
 	}
 	var ctxTok int64
 	if usage != nil {
 		ctxTok = usage.InputTokens + usage.OutputTokens
 	}
-	h.outcome = session.RunOutcome{
-		Status:        session.RunStatusCompleted,
+	h.outcome = scheduler.RunOutcome{
+		Status:        scheduler.RunStatusCompleted,
 		AssistantText: text,
 		HarnessRef:    core.StrPtr(sid),
 		Usage:         usage,
@@ -704,12 +703,12 @@ func (h *agyHandle) finishError(err error) {
 	classified := h.adapter.classifyAndMaybeTrip(combined, err)
 	code := core.ExtractErrKey(classified)
 	msg := h.redactor.RedactText(classified.Error())
-	core.EmitEvent(h.req, session.EventError, core.ErrorEventPayload{
+	core.EmitEvent(h.req, sse.EventError, core.ErrorEventPayload{
 		Code:    code,
 		Message: msg,
 	})
-	h.outcome = session.RunOutcome{
-		Status:        session.RunStatusFailed,
+	h.outcome = scheduler.RunOutcome{
+		Status:        scheduler.RunStatusFailed,
 		AssistantText: h.joinedText(),
 		HarnessRef:    core.StrPtr(h.acpSessionID),
 		ErrorCode:     &code,

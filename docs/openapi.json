@@ -8552,7 +8552,7 @@
       "SearchEngine": {
         "enum": [
           "rg",
-          "python"
+          "go"
         ],
         "type": "string"
       },

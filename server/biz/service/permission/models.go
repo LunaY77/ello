@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/LunaY77/ello/server/biz/service/permission/shell"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -101,28 +102,28 @@ func (p Policy) effectiveDefaultMode() Mode {
 // PathCheckResult summarizes realpath containment, symlink/junction escape,
 // Windows path smuggling, and sensitive-path classification for one path.
 type PathCheckResult struct {
-	RawPath            string    `json:"raw_path"`
-	ResolvedPath       string    `json:"resolved_path"`
-	WithinAllowedRoots bool      `json:"within_allowed_roots"`
-	IsSymlinkEscape    bool      `json:"is_symlink_escape"`
-	RiskLevel          RiskLevel `json:"risk_level"`
-	ReasonCode         string    `json:"reason_code"`
-	Reason             string    `json:"reason"`
+	RawPath            string          `json:"raw_path"`
+	ResolvedPath       string          `json:"resolved_path"`
+	WithinAllowedRoots bool            `json:"within_allowed_roots"`
+	IsSymlinkEscape    bool            `json:"is_symlink_escape"`
+	RiskLevel          shell.RiskLevel `json:"risk_level"`
+	ReasonCode         string          `json:"reason_code"`
+	Reason             string          `json:"reason"`
 }
 
 // Decision represents the final 4-level permission engine verdict.
 type Decision struct {
-	Action          Action               `json:"action"`
-	RiskLevel       RiskLevel            `json:"risk_level"`
-	EffectiveMode   Mode                 `json:"effective_mode"`
-	RequestedMode   Mode                 `json:"requested_mode"`
-	Category        Category             `json:"category"`
-	Reason          string               `json:"reason"`
-	ReasonCode      string               `json:"reason_code"`
-	ErrorCode       *errno.ErrNo         `json:"error_code,omitempty"`
-	ShellAnalysis   *ShellAnalysisResult `json:"shell_analysis,omitempty"`
-	PathChecks      []PathCheckResult    `json:"path_checks,omitempty"`
-	FallbackApplied bool                 `json:"fallback_applied"`
+	Action          Action                `json:"action"`
+	RiskLevel       shell.RiskLevel       `json:"risk_level"`
+	EffectiveMode   Mode                  `json:"effective_mode"`
+	RequestedMode   Mode                  `json:"requested_mode"`
+	Category        Category              `json:"category"`
+	Reason          string                `json:"reason"`
+	ReasonCode      string                `json:"reason_code"`
+	ErrorCode       *errno.ErrNo          `json:"error_code,omitempty"`
+	ShellAnalysis   *shell.AnalysisResult `json:"shell_analysis,omitempty"`
+	PathChecks      []PathCheckResult     `json:"path_checks,omitempty"`
+	FallbackApplied bool                  `json:"fallback_applied"`
 }
 
 // ToolInput carries strongly-typed tool arguments inspected by the permission

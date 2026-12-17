@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -24,7 +24,7 @@ const (
 
 type runTokenEntry struct {
 	hash      string
-	scope     botsvc.InternalCallerScope
+	scope     workitem.InternalCallerScope
 	expiresAt time.Time
 }
 
@@ -74,7 +74,7 @@ func NewRunTokenStore(opts ...RunTokenStoreOption) *RunTokenStore {
 }
 
 // Issue mints a cryptographically random single-run ELLO_RUN_TOKEN bound to scope.
-func (s *RunTokenStore) Issue(scope botsvc.InternalCallerScope, ttl time.Duration) (string, error) {
+func (s *RunTokenStore) Issue(scope workitem.InternalCallerScope, ttl time.Duration) (string, error) {
 	if strings.TrimSpace(scope.RunID) == "" || strings.TrimSpace(scope.SessionID) == "" || strings.TrimSpace(scope.BotID) == "" {
 		return "", errors.New("run token scope requires non-empty run_id, session_id, and bot_id")
 	}
@@ -110,7 +110,7 @@ func (s *RunTokenStore) Issue(scope botsvc.InternalCallerScope, ttl time.Duratio
 
 // RegisterStatic registers a caller-supplied run token for local integration or
 // black-box runtime tests, returning an error if rawToken or scope is invalid.
-func (s *RunTokenStore) RegisterStatic(rawToken string, scope botsvc.InternalCallerScope, ttl time.Duration) error {
+func (s *RunTokenStore) RegisterStatic(rawToken string, scope workitem.InternalCallerScope, ttl time.Duration) error {
 	trimmed := strings.TrimSpace(rawToken)
 	if trimmed == "" {
 		return errors.New("run token must not be empty")
@@ -145,7 +145,7 @@ func (s *RunTokenStore) RegisterStatic(rawToken string, scope botsvc.InternalCal
 
 // VerifyRunToken validates rawToken and returns a defensive copy of its bound
 // InternalCallerScope, rejecting missing, unknown, or expired tokens.
-func (s *RunTokenStore) VerifyRunToken(_ context.Context, rawToken string) (*botsvc.InternalCallerScope, error) {
+func (s *RunTokenStore) VerifyRunToken(_ context.Context, rawToken string) (*workitem.InternalCallerScope, error) {
 	trimmed := strings.TrimSpace(rawToken)
 	if trimmed == "" {
 		return nil, errno.Unauthorized.WithMessage("Missing ELLO_RUN_TOKEN.")
@@ -218,8 +218,8 @@ func hashRunToken(raw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func cloneCallerScope(in botsvc.InternalCallerScope) botsvc.InternalCallerScope {
-	out := botsvc.InternalCallerScope{
+func cloneCallerScope(in workitem.InternalCallerScope) workitem.InternalCallerScope {
+	out := workitem.InternalCallerScope{
 		RunID:     in.RunID,
 		SessionID: in.SessionID,
 		BotID:     in.BotID,

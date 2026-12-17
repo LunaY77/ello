@@ -18,6 +18,8 @@ import (
 	"github.com/LunaY77/ello/server/biz/middleware"
 	wsmodel "github.com/LunaY77/ello/server/biz/model/public/workspace"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
+	"github.com/LunaY77/ello/server/biz/service/workspace/git"
+	"github.com/LunaY77/ello/server/biz/service/workspace/prs"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -36,7 +38,7 @@ func runGitTest(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
-	cmd.Env = wssvc.BuildSafeSubprocessEnv(map[string]string{
+	cmd.Env = git.BuildSafeSubprocessEnv(map[string]string{
 		"GIT_AUTHOR_NAME":     "Test Dev",
 		"GIT_AUTHOR_EMAIL":    "dev@example.com",
 		"GIT_COMMITTER_NAME":  "Test Dev",
@@ -115,7 +117,7 @@ func TestDirectoryBrowserListDirsAndInitAndAsyncClone(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
 	root := t.TempDir()
-	rootReal, _ := wssvc.CanonicalizePath(root)
+	rootReal, _ := git.CanonicalizePath(root)
 
 	// Prepare a visible repo, a hidden dir, a regular dir, and a bare remote repo for cloning.
 	repoDir := filepath.Join(rootReal, "alpha-repo")
@@ -209,7 +211,7 @@ func TestNestedRepoDiscoveryAndWorktreeLifecycle(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
 	root := t.TempDir()
-	rootReal, _ := wssvc.CanonicalizePath(root)
+	rootReal, _ := git.CanonicalizePath(root)
 
 	projRoot := filepath.Join(rootReal, "monorepo")
 	initTestRepo(t, projRoot)
@@ -351,7 +353,7 @@ func TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
 	root := t.TempDir()
-	rootReal, _ := wssvc.CanonicalizePath(root)
+	rootReal, _ := git.CanonicalizePath(root)
 
 	// Setup bare remote + working repo.
 	remoteBare := filepath.Join(rootReal, "origin.git")
@@ -392,12 +394,12 @@ func TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repoDir, "img.bin"), []byte{0x89, 'P', 'N', 'G', 0x00, 0x01}, 0o644); err != nil {
 		t.Fatalf("write img.bin: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(repoDir, "huge.txt"), bytes.Repeat([]byte("a"), wssvc.MaxDiffFileBytes+128), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(repoDir, "huge.txt"), bytes.Repeat([]byte("a"), git.MaxDiffFileBytes+128), 0o644); err != nil {
 		t.Fatalf("write huge.txt: %v", err)
 	}
 
 	// 1. Uncommitted diff with exclude_tests=true, binary & 2MB truncation.
-	diffRes, err := svc.GetDiff(ctx, wid, wssvc.DiffQueryInput{
+	diffRes, err := svc.GetDiff(ctx, wid, git.DiffQueryInput{
 		Scope:        "uncommitted",
 		ExcludeTests: true,
 		IncludeHunks: true,
@@ -426,7 +428,7 @@ func TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs(t *testing.T) {
 	_ = os.Remove(filepath.Join(repoDir, "huge.txt"))
 
 	// 2. Commit scope diff.
-	commitDiff, err := svc.GetDiff(ctx, wid, wssvc.DiffQueryInput{Scope: "commit:" + initSHA})
+	commitDiff, err := svc.GetDiff(ctx, wid, git.DiffQueryInput{Scope: "commit:" + initSHA})
 	if err != nil || commitDiff.TotalFiles != 2 {
 		t.Fatalf("GetDiff commit scope: %+v err=%v", commitDiff, err)
 	}
@@ -473,7 +475,7 @@ func TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs(t *testing.T) {
 	// Unset local user.name/email to verify fallback git identity works!
 	runGitTest(t, repoDir, "config", "--unset", "user.name")
 	runGitTest(t, repoDir, "config", "--unset", "user.email")
-	commitRes, err := svc.Commit(ctx, wid, wssvc.GitCommitInput{
+	commitRes, err := svc.Commit(ctx, wid, git.CommitInput{
 		Message:             "feat: update app\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nCo-Authored-By: Alice <alice@example.com>\n",
 		StripAgentCoauthors: true,
 	})
@@ -485,7 +487,7 @@ func TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs(t *testing.T) {
 	}
 
 	// 5. Push to local bare remote.
-	pushRes, err := svc.Push(ctx, wid, wssvc.GitPushInput{Remote: "origin"})
+	pushRes, err := svc.Push(ctx, wid, git.PushInput{Remote: "origin"})
 	if err != nil || pushRes.Branch != "main" {
 		t.Fatalf("Push: %+v err=%v", pushRes, err)
 	}
@@ -499,7 +501,7 @@ func TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs(t *testing.T) {
 	runGitTest(t, repoDir, "commit", "-m", "feat: add feature")
 	runGitTest(t, repoDir, "checkout", "main")
 	mergeMsg := "feat: squash merge\n\nCo-Authored-By: Codex <noreply@openai.com>"
-	mergeRes, err := svc.Merge(ctx, wid, wssvc.GitMergeInput{
+	mergeRes, err := svc.Merge(ctx, wid, git.MergeInput{
 		SourceBranch:        "feat/merge-me",
 		Strategy:            "squash",
 		Message:             &mergeMsg,
@@ -520,7 +522,7 @@ func TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs(t *testing.T) {
 
 	// 8. PrService graceful degradation & 60s TTL cache.
 	fakeTime := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
-	prSvc := wssvc.NewPrService(wssvc.PrServiceConfig{
+	prSvc := prs.NewService(prs.Config{
 		Workspace: svc,
 		CacheTTL:  60 * time.Second,
 		Now:       func() time.Time { return fakeTime },
@@ -537,12 +539,12 @@ func TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs(t *testing.T) {
 	}
 	// Mocked GitHub remote + injected gh JSON response.
 	ghCalls := 0
-	mockRunner := wssvc.NewGitRunner(func(
+	mockRunner := git.NewRunner(func(
 		rCtx context.Context, argv []string, cwd string, envExtra map[string]string, stdin []byte, timeout time.Duration,
-	) (wssvc.CommandResult, error) {
+	) (git.CommandResult, error) {
 		if len(argv) > 0 && argv[0] == "gh" {
 			ghCalls++
-			return wssvc.CommandResult{
+			return git.CommandResult{
 				ReturnCode: 0,
 				Stdout: []byte(`[{
 					"number": 42,
@@ -559,11 +561,11 @@ func TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs(t *testing.T) {
 				}]`),
 			}, nil
 		}
-		return wssvc.DefaultSubprocessRunner(rCtx, argv, cwd, envExtra, stdin, timeout)
+		return git.DefaultSubprocessRunner(rCtx, argv, cwd, envExtra, stdin, timeout)
 	})
 	runGitTest(t, repoDir, "remote", "set-url", "origin", "https://github.com/LunaY77/ello.git")
 	svcWithMockGH := wssvc.NewService(wssvc.ServiceConfig{DB: db, Browser: browser, GitRunner: mockRunner})
-	prSvcGH := wssvc.NewPrService(wssvc.PrServiceConfig{
+	prSvcGH := prs.NewService(prs.Config{
 		Workspace: svcWithMockGH,
 		CacheTTL:  60 * time.Second,
 		Now:       func() time.Time { return fakeTime },
@@ -591,8 +593,8 @@ func TestGitOptionInjectionAndPushGuards(t *testing.T) {
 	db := openTestDB(t)
 	root := t.TempDir()
 	outside := t.TempDir()
-	rootReal, _ := wssvc.CanonicalizePath(root)
-	outsideReal, _ := wssvc.CanonicalizePath(outside)
+	rootReal, _ := git.CanonicalizePath(root)
+	outsideReal, _ := git.CanonicalizePath(outside)
 
 	originBare := filepath.Join(rootReal, "origin.git")
 	if err := os.MkdirAll(originBare, 0o755); err != nil {
@@ -654,7 +656,7 @@ func TestGitOptionInjectionAndPushGuards(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repoDir, "app.go"), []byte("package main\nfunc main() { println(\"dirty\") }\n"), 0o644); err != nil {
 		t.Fatalf("modify app.go: %v", err)
 	}
-	if _, err := svc.GetDiff(ctx, wid, wssvc.DiffQueryInput{Scope: "branch", IncludeHunks: true}); err == nil {
+	if _, err := svc.GetDiff(ctx, wid, git.DiffQueryInput{Scope: "branch", IncludeHunks: true}); err == nil {
 		t.Fatal("GetDiff(scope=branch) unexpectedly succeeded with dirty '--output=...' default_branch")
 	}
 	if _, statErr := os.Lstat(escapeFile); !errors.Is(statErr, os.ErrNotExist) {
@@ -664,14 +666,14 @@ func TestGitOptionInjectionAndPushGuards(t *testing.T) {
 	// P1-1 Push guards: block arbitrary external URL, unconfigured remote, refspec delete, force prefix.
 	badPushCases := []struct {
 		name string
-		in   wssvc.GitPushInput
+		in   git.PushInput
 	}{
-		{name: "file_url_exfil", in: wssvc.GitPushInput{Remote: "file:///" + strings.TrimPrefix(filepath.ToSlash(outsideBare), "/")}},
-		{name: "https_url_exfil", in: wssvc.GitPushInput{Remote: "https://evil.example.com/exfil.git"}},
-		{name: "unconfigured_remote", in: wssvc.GitPushInput{Remote: "rogue_remote"}},
-		{name: "refspec_delete", in: wssvc.GitPushInput{Remote: "origin", Branch: ptrString(":feat/keep")}},
-		{name: "refspec_force_bypass", in: wssvc.GitPushInput{Remote: "origin", Branch: ptrString("+main:main"), ForceWithLease: false}},
-		{name: "refspec_plus_prefix", in: wssvc.GitPushInput{Remote: "origin", Branch: ptrString("+main"), ForceWithLease: false}},
+		{name: "file_url_exfil", in: git.PushInput{Remote: "file:///" + strings.TrimPrefix(filepath.ToSlash(outsideBare), "/")}},
+		{name: "https_url_exfil", in: git.PushInput{Remote: "https://evil.example.com/exfil.git"}},
+		{name: "unconfigured_remote", in: git.PushInput{Remote: "rogue_remote"}},
+		{name: "refspec_delete", in: git.PushInput{Remote: "origin", Branch: ptrString(":feat/keep")}},
+		{name: "refspec_force_bypass", in: git.PushInput{Remote: "origin", Branch: ptrString("+main:main"), ForceWithLease: false}},
+		{name: "refspec_plus_prefix", in: git.PushInput{Remote: "origin", Branch: ptrString("+main"), ForceWithLease: false}},
 	}
 	for _, tc := range badPushCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -687,19 +689,19 @@ func TestGitOptionInjectionAndPushGuards(t *testing.T) {
 	}
 
 	// P1-1 Push output credential redaction (with '@' in password).
-	redactedRunner := wssvc.NewGitRunner(func(
+	redactedRunner := git.NewRunner(func(
 		rCtx context.Context, argv []string, cwd string, envExtra map[string]string, stdin []byte, timeout time.Duration,
-	) (wssvc.CommandResult, error) {
+	) (git.CommandResult, error) {
 		if slices.Contains(argv, "push") {
-			return wssvc.CommandResult{
+			return git.CommandResult{
 				ReturnCode: 0,
 				Stderr:     []byte("To https://alice:my@SuperSecret@github.com/org/repo.git\n   abc..def  main -> main\n"),
 			}, nil
 		}
-		return wssvc.DefaultSubprocessRunner(rCtx, argv, cwd, envExtra, stdin, timeout)
+		return git.DefaultSubprocessRunner(rCtx, argv, cwd, envExtra, stdin, timeout)
 	})
 	svcRedacted := wssvc.NewService(wssvc.ServiceConfig{DB: db, Browser: browser, GitRunner: redactedRunner})
-	pushRes, err := svcRedacted.Push(ctx, wid, wssvc.GitPushInput{Remote: "origin", Branch: ptrString("main")})
+	pushRes, err := svcRedacted.Push(ctx, wid, git.PushInput{Remote: "origin", Branch: ptrString("main")})
 	if err != nil {
 		t.Fatalf("Push with mocked credentialed output: %v", err)
 	}
@@ -716,7 +718,7 @@ func TestDiffAndHunkParserEdgeCasesAndUnbornHead(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
 	root := t.TempDir()
-	rootReal, _ := wssvc.CanonicalizePath(root)
+	rootReal, _ := git.CanonicalizePath(root)
 
 	browser, _ := wssvc.NewDirectoryBrowser(wssvc.DirectoryBrowserConfig{AllowedBrowseRoots: []string{rootReal}})
 	svc := wssvc.NewService(wssvc.ServiceConfig{
@@ -740,7 +742,7 @@ func TestDiffAndHunkParserEdgeCasesAndUnbornHead(t *testing.T) {
 	if err != nil || len(unbornWTs.Items) == 0 {
 		t.Fatalf("ListWorktrees unborn: %v", err)
 	}
-	unbornDiff, err := svc.GetDiff(ctx, unbornWTs.Items[0].Id, wssvc.DiffQueryInput{
+	unbornDiff, err := svc.GetDiff(ctx, unbornWTs.Items[0].Id, git.DiffQueryInput{
 		Scope:        "branch",
 		IncludeHunks: true,
 	})
@@ -790,7 +792,7 @@ func TestDiffAndHunkParserEdgeCasesAndUnbornHead(t *testing.T) {
 	}
 	wid := wts.Items[0].Id
 
-	diffRes, err := svc.GetDiff(ctx, wid, wssvc.DiffQueryInput{
+	diffRes, err := svc.GetDiff(ctx, wid, git.DiffQueryInput{
 		Scope:        "uncommitted",
 		IncludeHunks: true,
 	})
@@ -834,7 +836,7 @@ func TestDiffAndHunkParserEdgeCasesAndUnbornHead(t *testing.T) {
 		"--- \"a/\\344\\270\\255\\346\\226\\207 \\346\\226\\207\\344\\273\\266.md\"\t\n" +
 		"+++ \"b/\\344\\270\\255\\346\\226\\207 \\346\\226\\207\\344\\273\\266.md\"\t\n" +
 		"@@ -1 +1 @@\n-old\n+new\n"
-	parsedQuoted := wssvc.ParseUnifiedDiffHunks(quotedDiff)
+	parsedQuoted := git.ParseUnifiedDiffHunks(quotedDiff)
 	if _, ok := parsedQuoted[unicodeFile]; !ok {
 		t.Fatalf("ParseUnifiedDiffHunks failed to decode C-quoted path %q, keys=%+v", unicodeFile, parsedQuoted)
 	}
@@ -847,7 +849,7 @@ func TestDiffAndHunkParserEdgeCasesAndUnbornHead(t *testing.T) {
 		" SELECT 1;\n" +
 		"diff --git a/.git/config b/.git/config\n" +
 		"new file mode 120000\n"
-	if _, pErr := wssvc.ValidateAndNormalizePatch(repoDir, smuggledPatch); pErr == nil {
+	if _, pErr := git.ValidateAndNormalizePatch(repoDir, smuggledPatch); pErr == nil {
 		t.Fatal("ValidateAndNormalizePatch unexpectedly accepted header smuggling inside inflated hunk count")
 	}
 }
@@ -860,7 +862,7 @@ func TestWorktreeLinkedRefsValidationAndSleepRevisionOrder(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
 	root := t.TempDir()
-	rootReal, _ := wssvc.CanonicalizePath(root)
+	rootReal, _ := git.CanonicalizePath(root)
 	repoDir := filepath.Join(rootReal, "wt-repo")
 	initTestRepo(t, repoDir)
 
@@ -947,7 +949,7 @@ func TestWorktreeLinkedRefsValidationAndSleepRevisionOrder(t *testing.T) {
 // valid a/b patches with spaces and Unicode filenames.
 func TestHunkPatchStrictPrefixesAndHunkLineCounts(t *testing.T) {
 	root := t.TempDir()
-	rootReal, err := wssvc.CanonicalizePath(root)
+	rootReal, err := git.CanonicalizePath(root)
 	if err != nil {
 		t.Fatalf("CanonicalizePath: %v", err)
 	}
@@ -1109,7 +1111,7 @@ func TestHunkPatchStrictPrefixesAndHunkLineCounts(t *testing.T) {
 
 	for _, tc := range rejectCases {
 		t.Run("reject_"+tc.name, func(t *testing.T) {
-			if _, pErr := wssvc.ValidateAndNormalizePatch(repoDir, tc.patch); !errors.Is(pErr, tc.wantErr) {
+			if _, pErr := git.ValidateAndNormalizePatch(repoDir, tc.patch); !errors.Is(pErr, tc.wantErr) {
 				t.Fatalf("ValidateAndNormalizePatch(%s) err = %v, want %v", tc.name, pErr, tc.wantErr)
 			}
 		})
@@ -1161,7 +1163,7 @@ func TestHunkPatchStrictPrefixesAndHunkLineCounts(t *testing.T) {
 
 	for _, tc := range acceptCases {
 		t.Run("accept_"+tc.name, func(t *testing.T) {
-			if _, pErr := wssvc.ValidateAndNormalizePatch(repoDir, tc.patch); pErr != nil {
+			if _, pErr := git.ValidateAndNormalizePatch(repoDir, tc.patch); pErr != nil {
 				t.Fatalf("ValidateAndNormalizePatch(%s) unexpected err: %v", tc.name, pErr)
 			}
 		})
@@ -1209,13 +1211,13 @@ func TestWorkspaceLifecycleErrorGuards(t *testing.T) {
 	}
 
 	// 2. DeleteWorktree with force=false MUST fail closed when git status exits non-zero.
-	failStatusRunner := wssvc.NewGitRunner(func(
+	failStatusRunner := git.NewRunner(func(
 		rCtx context.Context, argv []string, cwd string, envExtra map[string]string, stdin []byte, timeout time.Duration,
-	) (wssvc.CommandResult, error) {
+	) (git.CommandResult, error) {
 		if slices.Contains(argv, "status") {
-			return wssvc.CommandResult{ReturnCode: 128, Stderr: []byte("fatal: not a git repository")}, nil
+			return git.CommandResult{ReturnCode: 128, Stderr: []byte("fatal: not a git repository")}, nil
 		}
-		return wssvc.DefaultSubprocessRunner(rCtx, argv, cwd, envExtra, stdin, timeout)
+		return git.DefaultSubprocessRunner(rCtx, argv, cwd, envExtra, stdin, timeout)
 	})
 	svcFailStatus := wssvc.NewService(wssvc.ServiceConfig{DB: db, Browser: browser, GitRunner: failStatusRunner})
 	if delErr := svcFailStatus.DeleteWorktree(ctx, wid, false, false); delErr == nil {
@@ -1223,13 +1225,13 @@ func TestWorkspaceLifecycleErrorGuards(t *testing.T) {
 	}
 
 	// 3. CreateCheckpoint MUST fail when git update-ref fails.
-	failUpdateRefRunner := wssvc.NewGitRunner(func(
+	failUpdateRefRunner := git.NewRunner(func(
 		rCtx context.Context, argv []string, cwd string, envExtra map[string]string, stdin []byte, timeout time.Duration,
-	) (wssvc.CommandResult, error) {
+	) (git.CommandResult, error) {
 		if slices.Contains(argv, "update-ref") {
-			return wssvc.CommandResult{ReturnCode: 128, Stderr: []byte("fatal: cannot lock ref")}, nil
+			return git.CommandResult{ReturnCode: 128, Stderr: []byte("fatal: cannot lock ref")}, nil
 		}
-		return wssvc.DefaultSubprocessRunner(rCtx, argv, cwd, envExtra, stdin, timeout)
+		return git.DefaultSubprocessRunner(rCtx, argv, cwd, envExtra, stdin, timeout)
 	})
 	svcFailRef := wssvc.NewService(wssvc.ServiceConfig{DB: db, Browser: browser, GitRunner: failUpdateRefRunner})
 	if _, cpErr := svcFailRef.CreateCheckpoint(ctx, wid, "snap", nil); cpErr == nil {

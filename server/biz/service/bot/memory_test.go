@@ -11,19 +11,33 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/memory"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
+
+func newTestMemoryService(t *testing.T, db *dal.DBPair, home string) *memory.Service {
+	t.Helper()
+	inboxSvc, err := inbox.NewService(db, nil)
+	if err != nil {
+		t.Fatalf("inbox.NewService: %v", err)
+	}
+	memSvc, err := memory.NewService(db, home, nil,
+		memory.WithCandidatePublisher(NewInboxCandidatePublisher(inboxSvc)),
+	)
+	if err != nil {
+		t.Fatalf("memory.NewService: %v", err)
+	}
+	return memSvc
+}
 
 func TestMemorySoulTopicsAndSandboxSecurity(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDBPair(t)
 	home := t.TempDir()
 
-	memSvc, err := NewMemoryService(db, home, nil)
-	if err != nil {
-		t.Fatalf("NewMemoryService: %v", err)
-	}
+	memSvc := newTestMemoryService(t, db, home)
 	botSvc, err := NewService(db, home, memSvc, nil)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -47,18 +61,18 @@ func TestMemorySoulTopicsAndSandboxSecurity(t *testing.T) {
 	}
 
 	// Bot topic CRUD + revision conflict + Project shared memory.
-	t1, err := memSvc.PutBotTopic(ctx, b.ID, "go_rules", PutTopicInput{
+	t1, err := memSvc.PutBotTopic(ctx, b.ID, "go_rules", memory.PutTopicInput{
 		Description: "Go engineering rules",
-		Type:        MemoryTypeFeedback,
+		Type:        memory.TypeFeedback,
 		Body:        "Always use os.OpenRoot for sandboxes.",
-		Maintenance: MemoryMaintenanceManual,
+		Maintenance: memory.MaintenanceManual,
 	})
-	if err != nil || t1.Maintenance != MemoryMaintenanceManual {
+	if err != nil || t1.Maintenance != memory.MaintenanceManual {
 		t.Fatalf("PutBotTopic failed: %+v err=%v", t1, err)
 	}
-	if _, err := memSvc.PutBotTopic(ctx, b.ID, "go_rules", PutTopicInput{
+	if _, err := memSvc.PutBotTopic(ctx, b.ID, "go_rules", memory.PutTopicInput{
 		Description:      "conflict",
-		Type:             MemoryTypeFeedback,
+		Type:             memory.TypeFeedback,
 		Body:             "nope",
 		ExpectedRevision: strPtr("wrongrev"),
 	}); !errors.Is(err, errno.MemoryConflict) {
@@ -66,12 +80,12 @@ func TestMemorySoulTopicsAndSandboxSecurity(t *testing.T) {
 	}
 
 	projID := seedTestProject(t, db, "SharedMem")
-	pt, err := memSvc.PutProjectTopic(ctx, projID, "arch_notes", PutTopicInput{
+	pt, err := memSvc.PutProjectTopic(ctx, projID, "arch_notes", memory.PutTopicInput{
 		Description: "Architecture notes",
-		Type:        MemoryTypeProject,
+		Type:        memory.TypeProject,
 		Body:        "Dual-pool SQLite WAL.",
 	})
-	if err != nil || pt.URI != ProjectMemoryURI(projID, "arch_notes") {
+	if err != nil || pt.URI != memory.ProjectURI(projID, "arch_notes") {
 		t.Fatalf("PutProjectTopic failed: %+v err=%v", pt, err)
 	}
 
@@ -110,10 +124,7 @@ func TestMemoryTidySnapshotDiffAndUndo(t *testing.T) {
 	db := openTestDBPair(t)
 	home := t.TempDir()
 
-	memSvc, err := NewMemoryService(db, home, nil)
-	if err != nil {
-		t.Fatalf("NewMemoryService: %v", err)
-	}
+	memSvc := newTestMemoryService(t, db, home)
 	botSvc, err := NewService(db, home, memSvc, nil)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -124,46 +135,46 @@ func TestMemoryTidySnapshotDiffAndUndo(t *testing.T) {
 	}
 
 	// Seed one manual topic (must be skipped) and two auto topics (one updated, one deleted).
-	_, err = memSvc.PutBotTopic(ctx, b.ID, "pinned_manual", PutTopicInput{
+	_, err = memSvc.PutBotTopic(ctx, b.ID, "pinned_manual", memory.PutTopicInput{
 		Description: "Pinned manual memory",
-		Type:        MemoryTypeUser,
+		Type:        memory.TypeUser,
 		Body:        "Never auto-edit this.",
-		Maintenance: MemoryMaintenanceManual,
+		Maintenance: memory.MaintenanceManual,
 	})
 	if err != nil {
 		t.Fatalf("PutBotTopic manual: %v", err)
 	}
-	_, err = memSvc.PutBotTopic(ctx, b.ID, "auto_update", PutTopicInput{
+	_, err = memSvc.PutBotTopic(ctx, b.ID, "auto_update", memory.PutTopicInput{
 		Description: "Old desc",
-		Type:        MemoryTypeProject,
+		Type:        memory.TypeProject,
 		Body:        "Old body",
 	})
 	if err != nil {
 		t.Fatalf("PutBotTopic auto_update: %v", err)
 	}
-	_, err = memSvc.PutBotTopic(ctx, b.ID, "auto_delete", PutTopicInput{
+	_, err = memSvc.PutBotTopic(ctx, b.ID, "auto_delete", memory.PutTopicInput{
 		Description: "Stale topic",
-		Type:        MemoryTypeReference,
+		Type:        memory.TypeReference,
 		Body:        "To be removed",
 	})
 	if err != nil {
 		t.Fatalf("PutBotTopic auto_delete: %v", err)
 	}
 
-	run, err := memSvc.RunTidy(ctx, b.ID, b.HomeSessionID, TidyPlan{
+	run, err := memSvc.RunTidy(ctx, b.ID, b.HomeSessionID, memory.TidyPlan{
 		SessionsScanned: 3,
-		Adds: []TopicDraft{{
+		Adds: []memory.TopicDraft{{
 			Name:        "auto_added",
 			Description: "New learned fact",
-			Type:        MemoryTypeFeedback,
+			Type:        memory.TypeFeedback,
 			Body:        "Use Go 1.25 os.OpenRoot.",
 		}},
-		Updates: []TopicDraft{
-			{Name: "pinned_manual", Description: "Try overwrite", Type: MemoryTypeUser, Body: "Should skip"},
-			{Name: "auto_update", Description: "New desc", Type: MemoryTypeProject, Body: "New body"},
+		Updates: []memory.TopicDraft{
+			{Name: "pinned_manual", Description: "Try overwrite", Type: memory.TypeUser, Body: "Should skip"},
+			{Name: "auto_update", Description: "New desc", Type: memory.TypeProject, Body: "New body"},
 		},
 		Deletes: []string{"pinned_manual", "auto_delete"},
-		InferredCandidates: []InferredMemoryCandidate{{
+		InferredCandidates: []memory.InferredCandidate{{
 			TopicName:   "inferred_pref",
 			Description: "Prefers concise Chinese summaries",
 			Body:        "User prefers concise Chinese reports.",
@@ -173,7 +184,7 @@ func TestMemoryTidySnapshotDiffAndUndo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunTidy: %v", err)
 	}
-	if run.Status != TidyStatusCompleted || run.ChangesCount != 3 {
+	if run.Status != memory.TidyStatusCompleted || run.ChangesCount != 3 {
 		t.Fatalf("expected completed with 3 changes, got %+v", run)
 	}
 	if len(run.DiffSummary.Adds) != 1 || len(run.DiffSummary.Updates) != 1 || len(run.DiffSummary.Deletes) != 1 {
@@ -199,7 +210,7 @@ func TestMemoryTidySnapshotDiffAndUndo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetBotTopic auto_added: %v", err)
 	}
-	if _, err := memSvc.PutBotTopic(ctx, b.ID, "auto_added", PutTopicInput{
+	if _, err := memSvc.PutBotTopic(ctx, b.ID, "auto_added", memory.PutTopicInput{
 		Description:      addedCur.Description,
 		Type:             addedCur.Type,
 		Body:             "User manually refined this after tidy.",
@@ -208,7 +219,7 @@ func TestMemoryTidySnapshotDiffAndUndo(t *testing.T) {
 		t.Fatalf("manual post-tidy edit: %v", err)
 	}
 
-	undoRes, err := memSvc.UndoTidyRun(ctx, b.ID, run.ID, UndoScopeFull)
+	undoRes, err := memSvc.UndoTidyRun(ctx, b.ID, run.ID, memory.UndoScopeFull)
 	if err != nil {
 		t.Fatalf("UndoTidyRun: %v", err)
 	}
@@ -224,19 +235,19 @@ func TestMemoryTidySnapshotDiffAndUndo(t *testing.T) {
 	}
 
 	// Second undo returns TidyRunStateConflict (409).
-	if _, err := memSvc.UndoTidyRun(ctx, b.ID, run.ID, UndoScopeFull); !errors.Is(err, errno.TidyRunStateConflict) {
+	if _, err := memSvc.UndoTidyRun(ctx, b.ID, run.ID, memory.UndoScopeFull); !errors.Is(err, errno.TidyRunStateConflict) {
 		t.Fatalf("expected TidyRunStateConflict on double undo, got %v", err)
 	}
 
 	// Missing snapshot returns TidySnapshotMissing (409).
-	run2, err := memSvc.RunTidy(ctx, b.ID, nil, TidyPlan{})
+	run2, err := memSvc.RunTidy(ctx, b.ID, nil, memory.TidyPlan{})
 	if err != nil {
 		t.Fatalf("RunTidy 2: %v", err)
 	}
 	if err := os.RemoveAll(filepath.Join(home, filepath.FromSlash(run2.SnapshotDir))); err != nil {
 		t.Fatalf("remove snapshot dir: %v", err)
 	}
-	_, err = memSvc.UndoTidyRun(ctx, b.ID, run2.ID, UndoScopeIndexOnly)
+	_, err = memSvc.UndoTidyRun(ctx, b.ID, run2.ID, memory.UndoScopeIndexOnly)
 	if !errors.Is(err, errno.TidySnapshotMissing) {
 		t.Fatalf("expected TidySnapshotMissing (409), got %v", err)
 	}
@@ -250,10 +261,7 @@ func TestMemoryProjectConcurrencyLockAndTidyStateGuard(t *testing.T) {
 	db := openTestDBPair(t)
 	home := t.TempDir()
 
-	memSvc, err := NewMemoryService(db, home, nil)
-	if err != nil {
-		t.Fatalf("NewMemoryService: %v", err)
-	}
+	memSvc := newTestMemoryService(t, db, home)
 	botSvc, err := NewService(db, home, memSvc, nil)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -268,21 +276,21 @@ func TestMemoryProjectConcurrencyLockAndTidyStateGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareTidy: %v", err)
 	}
-	completed, err := memSvc.ExecutePreparedTidy(ctx, prepared.ID, TidyPlan{SessionsScanned: 1})
-	if err != nil || completed.Status != TidyStatusCompleted {
+	completed, err := memSvc.ExecutePreparedTidy(ctx, prepared.ID, memory.TidyPlan{SessionsScanned: 1})
+	if err != nil || completed.Status != memory.TidyStatusCompleted {
 		t.Fatalf("first ExecutePreparedTidy: %+v err=%v", completed, err)
 	}
-	if _, err := memSvc.ExecutePreparedTidy(ctx, prepared.ID, TidyPlan{SessionsScanned: 99}); !errors.Is(err, errno.TidyRunStateConflict) {
+	if _, err := memSvc.ExecutePreparedTidy(ctx, prepared.ID, memory.TidyPlan{SessionsScanned: 99}); !errors.Is(err, errno.TidyRunStateConflict) {
 		t.Fatalf("expected TidyRunStateConflict on re-executing completed tidy run, got %v", err)
 	}
-	if _, err := memSvc.UndoTidyRun(ctx, b.ID, prepared.ID, UndoScopeFull); err != nil {
+	if _, err := memSvc.UndoTidyRun(ctx, b.ID, prepared.ID, memory.UndoScopeFull); err != nil {
 		t.Fatalf("UndoTidyRun: %v", err)
 	}
-	if _, err := memSvc.ExecutePreparedTidy(ctx, prepared.ID, TidyPlan{SessionsScanned: 5}); !errors.Is(err, errno.TidyRunStateConflict) {
+	if _, err := memSvc.ExecutePreparedTidy(ctx, prepared.ID, memory.TidyPlan{SessionsScanned: 5}); !errors.Is(err, errno.TidyRunStateConflict) {
 		t.Fatalf("expected TidyRunStateConflict on re-executing undone tidy run, got %v", err)
 	}
 	after, err := memSvc.GetTidyRun(ctx, b.ID, prepared.ID)
-	if err != nil || after.Status != TidyStatusUndone {
+	if err != nil || after.Status != memory.TidyStatusUndone {
 		t.Fatalf("expected tidy run status to remain undone, got %+v err=%v", after, err)
 	}
 
@@ -299,9 +307,9 @@ func TestMemoryProjectConcurrencyLockAndTidyStateGuard(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			topic := fmt.Sprintf("topic_%d", idx)
-			created, pErr := memSvc.PutProjectTopic(ctx, projID, topic, PutTopicInput{
+			created, pErr := memSvc.PutProjectTopic(ctx, projID, topic, memory.PutTopicInput{
 				Description: fmt.Sprintf("Concurrent topic %d", idx),
-				Type:        MemoryTypeProject,
+				Type:        memory.TypeProject,
 				Body:        fmt.Sprintf("Body %d", idx),
 			})
 			if pErr != nil {

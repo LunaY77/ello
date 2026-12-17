@@ -37,11 +37,11 @@ const (
 type Options struct {
 	DB               *dal.DBPair
 	JournalStore     *daljournal.Store
-	Journal          *JournalCoordinator
-	Runner           RunnerPort
-	Bus              *EventBus
-	Gate             *ConcurrencyGate
-	GitCheckpoint    GitCheckpointPort
+	Journal          *sessionjournal.Coordinator
+	Runner           scheduler.RunnerPort
+	Bus              *sse.EventBus
+	Gate             *scheduler.ConcurrencyGate
+	GitCheckpoint    scheduler.GitCheckpointPort
 	ElloHome         string
 	AgyQuotaProvider func() *QuotaSnapshotForUsage
 	Logger           *slog.Logger
@@ -122,17 +122,17 @@ func NewService(opts Options) (*Service, error) {
 }
 
 // Bus returns the single-session SSE event bus.
-func (s *Service) Bus() *EventBus {
+func (s *Service) Bus() *sse.EventBus {
 	return s.bus
 }
 
 // Scheduler returns the underlying RunScheduler.
-func (s *Service) Scheduler() *RunScheduler {
+func (s *Service) Scheduler() *scheduler.RunScheduler {
 	return s.scheduler
 }
 
 // Journal returns the underlying JournalCoordinator.
-func (s *Service) Journal() *JournalCoordinator {
+func (s *Service) Journal() *sessionjournal.Coordinator {
 	return s.journal
 }
 
@@ -191,8 +191,8 @@ func (s *Service) createSessionInner(ctx context.Context, req CreateRequest) (*R
 	if err != nil {
 		return nil, err
 	}
-	harnessID := NormalizeHarnessID(bot.DefaultHarnessID)
-	if req.HarnessID != nil && IsValidHarnessID(string(*req.HarnessID)) {
+	harnessID := sse.NormalizeHarnessID(bot.DefaultHarnessID)
+	if req.HarnessID != nil && sse.IsValidHarnessID(string(*req.HarnessID)) {
 		harnessID = *req.HarnessID
 	}
 	ephemeral := kind == KindBtw
@@ -470,7 +470,7 @@ func (s *Service) StreamSession(
 
 // GetSessionVisual reads an os.Root-confined visual HTML file for sessionID
 // (GET /v1/sessions/{sid}/visuals/{filename}).
-func (s *Service) GetSessionVisual(ctx context.Context, sessionID, filename string) (*VisualResponse, error) {
+func (s *Service) GetSessionVisual(ctx context.Context, sessionID, filename string) (*visuals.VisualResponse, error) {
 	sessRow, err := s.requireSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -484,7 +484,7 @@ func (s *Service) GetSessionVisual(ctx context.Context, sessionID, filename stri
 
 // GetSessionVisualImage safely reads a magic-byte-verified image referenced
 // by a visual card (GET /v1/sessions/{sid}/visuals/image).
-func (s *Service) GetSessionVisualImage(ctx context.Context, sessionID, rawPath string) (*SafeImageReadResult, error) {
+func (s *Service) GetSessionVisualImage(ctx context.Context, sessionID, rawPath string) (*visuals.SafeImageReadResult, error) {
 	sessRow, err := s.requireSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -566,7 +566,7 @@ func (s *Service) sendMessageInner(ctx context.Context, sessionID string, req Me
 	for _, m := range compiled.MentionedBots {
 		botIDs = append(botIDs, m.BotID)
 	}
-	runInput := RunInputItem{
+	runInput := scheduler.RunInputItem{
 		InputID:         inputID,
 		Text:            compiled.FullText,
 		Parts:           compiled.Parts,
@@ -577,7 +577,7 @@ func (s *Service) sendMessageInner(ctx context.Context, sessionID string, req Me
 	}
 	mode := req.DeliveryMode
 	if mode == "" {
-		mode = DeliveryAuto
+		mode = scheduler.DeliveryAuto
 	}
 	sub, err := s.scheduler.SubmitMessage(ctx, sessionID, runInput, mode, "user", nil)
 	if err != nil {
@@ -607,20 +607,20 @@ func (s *Service) ListQueue(ctx context.Context, sessionID string) (*QueueListRe
 	if err != nil {
 		return nil, err
 	}
-	items := make([]QueueItemResponse, 0, len(rows))
+	items := make([]scheduler.QueueItemResponse, 0, len(rows))
 	for _, r := range rows {
-		items = append(items, FormatQueueItemResponse(r))
+		items = append(items, scheduler.FormatQueueItemResponse(r))
 	}
 	return &QueueListResponse{Items: items}, nil
 }
 
 // PatchQueueItem edits a queued item's content or delivery mode (PATCH /v1/sessions/{sid}/queue/{qid}).
-func (s *Service) PatchQueueItem(ctx context.Context, sessionID, queueItemID string, req QueueItemPatchRequest) (*QueueItemResponse, error) {
+func (s *Service) PatchQueueItem(ctx context.Context, sessionID, queueItemID string, req QueueItemPatchRequest) (*scheduler.QueueItemResponse, error) {
 	sessRow, err := s.requireSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	var compiledInput *RunInputItem
+	var compiledInput *scheduler.RunInputItem
 	if len(req.Segments) > 0 || len(req.Parts) > 0 {
 		compiled, cErr := CompileMessagePayload(ctx, s.db, sessRow, req.Segments, req.Parts)
 		if cErr != nil {
@@ -630,7 +630,7 @@ func (s *Service) PatchQueueItem(ctx context.Context, sessionID, queueItemID str
 		for _, m := range compiled.MentionedBots {
 			botIDs = append(botIDs, m.BotID)
 		}
-		compiledInput = &RunInputItem{
+		compiledInput = &scheduler.RunInputItem{
 			InputID:         constants.MustNewPrefixedID("inp_"),
 			Text:            compiled.FullText,
 			Parts:           compiled.Parts,
@@ -643,7 +643,7 @@ func (s *Service) PatchQueueItem(ctx context.Context, sessionID, queueItemID str
 	if err != nil {
 		return nil, err
 	}
-	resp := FormatQueueItemResponse(updated)
+	resp := scheduler.FormatQueueItemResponse(updated)
 	return &resp, nil
 }
 
@@ -655,12 +655,12 @@ func (s *Service) DeleteQueueItem(ctx context.Context, sessionID, queueItemID st
 
 // PromoteQueueItem promotes a queued item to front and tries live steer / immediate run
 // (POST /v1/sessions/{sid}/queue/{qid}/promote).
-func (s *Service) PromoteQueueItem(ctx context.Context, sessionID, queueItemID string) (*QueueItemResponse, error) {
+func (s *Service) PromoteQueueItem(ctx context.Context, sessionID, queueItemID string) (*scheduler.QueueItemResponse, error) {
 	promoted, err := s.scheduler.PromoteQueueItem(ctx, sessionID, queueItemID)
 	if err != nil {
 		return nil, err
 	}
-	resp := FormatQueueItemResponse(promoted)
+	resp := scheduler.FormatQueueItemResponse(promoted)
 	return &resp, nil
 }
 
@@ -673,7 +673,7 @@ func (s *Service) StopSession(ctx context.Context, sessionID string) (*StopSessi
 	if !stopped || runRow == nil {
 		return &StopSessionResponse{SessionID: sessionID, Stopped: false}, nil
 	}
-	st := RunStatus(runRow.Status)
+	st := scheduler.RunStatus(runRow.Status)
 	return &StopSessionResponse{
 		SessionID: sessionID,
 		RunID:     &runRow.ID,
@@ -688,7 +688,7 @@ func (s *Service) CancelSession(ctx context.Context, sessionID string) (*StopSes
 }
 
 // ResumeSession resumes an interrupted session (POST /v1/sessions/{sid}/resume).
-func (s *Service) ResumeSession(ctx context.Context, sessionID string, req ResumeSessionRequest) (*ResumeSessionResponse, error) {
+func (s *Service) ResumeSession(ctx context.Context, sessionID string, req scheduler.ResumeSessionRequest) (*ResumeSessionResponse, error) {
 	runRow, err := s.scheduler.ResumeSession(ctx, sessionID, req)
 	if err != nil {
 		return nil, err
@@ -700,7 +700,7 @@ func (s *Service) ResumeSession(ctx context.Context, sessionID string, req Resum
 	return &ResumeSessionResponse{
 		SessionID:     sessionID,
 		RunID:         runRow.ID,
-		Status:        RunStatus(runRow.Status),
+		Status:        scheduler.RunStatus(runRow.Status),
 		ModelOverride: sse.CloneStringPtr(updated.ModelOverride),
 	}, nil
 }
@@ -718,7 +718,7 @@ func (s *Service) CompactSession(ctx context.Context, sessionID string, req Comp
 	if err := s.scheduler.AssertNoActiveRun(ctx, sessionID); err != nil {
 		return nil, err
 	}
-	harnessID := NormalizeHarnessID(sessRow.HarnessID)
+	harnessID := sse.NormalizeHarnessID(sessRow.HarnessID)
 	itemRecs, estTokens, err := s.loadActiveItemRecords(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -751,7 +751,7 @@ func (s *Service) CompactSession(ctx context.Context, sessionID string, req Comp
 	}
 	if s.bus != nil && !s.bus.IsClosed() {
 		prev := tokensBefore
-		_, _ = s.bus.Publish(sessionID, EventContextUpdated, harnessID, nil, ContextUpdatedEventPayload{
+		_, _ = s.bus.Publish(sessionID, sse.EventContextUpdated, harnessID, nil, sse.ContextUpdatedEventPayload{
 			Tokens:        tokensAfter,
 			PrevTokens:    &prev,
 			Window:        sessRow.ContextWindow,
@@ -795,8 +795,8 @@ func (s *Service) loadActiveItemRecords(ctx context.Context, sessionID string) (
 }
 
 func buildCompactionSummaryText(sessionID string, itemRecs []*daljournal.Record, instructions *string) string {
-	summary := CompileHandoffPack(HandoffPackInput{
-		Strategy:        HandoffLatestStatus,
+	summary := sessionjournal.CompileHandoffPack(sessionjournal.HandoffPackInput{
+		Strategy:        sessionjournal.HandoffLatestStatus,
 		SourceSessionID: sessionID,
 		Records:         itemRecs,
 	})
@@ -806,7 +806,7 @@ func buildCompactionSummaryText(sessionID string, itemRecs []*daljournal.Record,
 	return summary
 }
 
-func buildCompactedContextBreakdown(sessRow *model.Session, tokensAfter int64) *ContextBreakdown {
+func buildCompactedContextBreakdown(sessRow *model.Session, tokensAfter int64) *sse.ContextBreakdown {
 	existing := parseContextBreakdown(sessRow.ContextBreakdownJSON)
 	buffer := defaultCompactionBufferTokens
 	var sysPrompt, sysTools, skills, memFiles int64
@@ -824,7 +824,7 @@ func buildCompactedContextBreakdown(sessRow *model.Session, tokensAfter int64) *
 	}
 	messages := max(int64(0), tokensAfter-sysPrompt-sysTools-skills-memFiles)
 	freeSpace := max(int64(0), sessRow.ContextWindow-tokensAfter-buffer)
-	return &ContextBreakdown{
+	return &sse.ContextBreakdown{
 		Precision:         "estimated",
 		SystemPrompt:      sysPrompt,
 		SystemTools:       sysTools,
@@ -840,7 +840,7 @@ func (s *Service) commitCompactionTx(
 	ctx context.Context,
 	sessionID, checkpointNodeID string,
 	tokensBefore, tokensAfter int64,
-	breakdown *ContextBreakdown,
+	breakdown *sse.ContextBreakdown,
 ) (int64, error) {
 	now := s.db.NowISO()
 	var newRev int64
