@@ -6,15 +6,9 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
-)
 
-var windowsReservedDeviceNames = map[string]struct{}{
-	"CON": {}, "PRN": {}, "AUX": {}, "NUL": {},
-	"COM1": {}, "COM2": {}, "COM3": {}, "COM4": {}, "COM5": {},
-	"COM6": {}, "COM7": {}, "COM8": {}, "COM9": {},
-	"LPT1": {}, "LPT2": {}, "LPT3": {}, "LPT4": {}, "LPT5": {},
-	"LPT6": {}, "LPT7": {}, "LPT8": {}, "LPT9": {},
-}
+	"github.com/LunaY77/ello/server/pkg/safefs"
+)
 
 var (
 	ntfsADSTypeRe            = regexp.MustCompile(`^\$[A-Za-z_][A-Za-z0-9_]*$`)
@@ -22,41 +16,22 @@ var (
 )
 
 func isASCIIAlpha(b byte) bool {
-	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+	return safefs.IsASCIIAlpha(b)
 }
 
-// hasWindowsExtendedPrefix reports whether raw starts with \\?\, \\.\, //?/, or //./.
+// hasWindowsExtendedPrefix delegates to safefs.HasExtendedOrNTPrefix.
 func hasWindowsExtendedPrefix(raw string) bool {
-	if len(raw) < 4 {
-		return false
-	}
-	p := raw[:4]
-	return p == `\\?\` || p == `\\.\` || p == `//?/` || p == `//./`
+	return safefs.HasExtendedOrNTPrefix(raw)
 }
 
-// stripWindowsExtendedPrefix strips \??\UNC\, \??\, \\?\UNC\, \\?\, and \\.\
-// prefixes for safe path normalization.
+// stripWindowsExtendedPrefix delegates to safefs.StripExtendedPrefix.
 func stripWindowsExtendedPrefix(raw string) string {
-	if len(raw) >= 8 && (raw[:4] == `\\?\` || raw[:4] == `//?/` || raw[:4] == `\??\`) {
-		upper := strings.ToUpper(raw[4:8])
-		if upper == `UNC\` || upper == `UNC/` {
-			return `\\` + raw[8:]
-		}
-	}
-	if len(raw) >= 4 && raw[:4] == `\??\` {
-		return raw[4:]
-	}
-	if hasWindowsExtendedPrefix(raw) {
-		return raw[4:]
-	}
-	return raw
+	return safefs.StripExtendedPrefix(raw)
 }
 
-// isWindowsDriveRelativePath detects drive-relative paths like "C:foo", "E:..\secret", or "C:".
+// isWindowsDriveRelativePath delegates to safefs.IsWindowsDriveRelative.
 func isWindowsDriveRelativePath(raw string) bool {
-	stripped := stripWindowsExtendedPrefix(raw)
-	return len(stripped) >= 2 && isASCIIAlpha(stripped[0]) && stripped[1] == ':' &&
-		(len(stripped) == 2 || (stripped[2] != '/' && stripped[2] != '\\'))
+	return safefs.IsWindowsDriveRelative(raw)
 }
 
 func stripDrivePrefixForADS(raw string) string {
@@ -163,12 +138,7 @@ func hasTrailingDotOrSpace(rawPath string) bool {
 func hasWindowsReservedDeviceName(rawPath string) bool {
 	rem := stripDrivePrefixForADS(rawPath)
 	for _, seg := range splitSlashSegments(rem) {
-		if seg == "." || seg == ".." {
-			continue
-		}
-		cleaned := cleanWinFilenameSegment(seg)
-		stem, _, _ := strings.Cut(cleaned, ".")
-		if _, reserved := windowsReservedDeviceNames[strings.ToUpper(stem)]; reserved {
+		if safefs.IsWindowsReservedDeviceName(seg) {
 			return true
 		}
 	}
@@ -353,7 +323,7 @@ func hasSymlinkComponentInsideRoot(lexicalMapped, realRoot string) bool {
 	cursor := realRoot
 	for _, part := range splitSlashSegments(rel) {
 		cursor = filepath.Join(cursor, part)
-		if isLink, lErr := isSymlinkOrReparsePoint(cursor); lErr == nil && isLink {
+		if isLink, lErr := safefs.IsSymlinkOrReparsePoint(cursor); lErr == nil && isLink {
 			return true
 		}
 	}
@@ -394,7 +364,7 @@ func readDanglingLinkTarget(linkPath string) (string, bool) {
 }
 
 func resolveLinkStep(cursor string, parentInRoot bool, realRoots []string) (nextCursor string, escaped bool) {
-	if target, resolvedOK := resolveReparseTarget(cursor); resolvedOK {
+	if target, resolvedOK := safefs.ResolveReparseTarget(cursor); resolvedOK {
 		return target, parentInRoot && len(realRoots) > 0 && !anyRelativeTo(target, realRoots)
 	}
 	if danglingTarget, readOK := readDanglingLinkTarget(cursor); readOK {
@@ -428,7 +398,7 @@ func resolveUnnormalizedPath(
 		}
 		parentInRoot := anyRelativeTo(cursor, realRoots)
 		cursor = filepath.Join(cursor, part)
-		isLink, err := isSymlinkOrReparsePoint(cursor)
+		isLink, err := safefs.IsSymlinkOrReparsePoint(cursor)
 		if err != nil || !isLink {
 			continue
 		}

@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/LunaY77/ello/server/pkg/agent"
-	"github.com/LunaY77/ello/server/pkg/agent/internal/pathguard"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 const (
@@ -106,7 +106,7 @@ func (t *EditTool) Execute(_ context.Context, rawArgs json.RawMessage) (tool.Res
 		return tool.Result{}, agent.NewError(agent.ErrKindTool, "new_string must differ from old_string")
 	}
 
-	sb, err := pathguard.Open(t.rootDir)
+	sb, err := safefs.Open(t.rootDir)
 	if err != nil {
 		return tool.Result{}, agent.WrapError(agent.ErrKindSecurity, "invalid workspace root", err)
 	}

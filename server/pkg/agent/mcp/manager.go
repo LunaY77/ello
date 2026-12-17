@@ -15,8 +15,8 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/LunaY77/ello/server/pkg/agent"
-	"github.com/LunaY77/ello/server/pkg/agent/internal/envguard"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
+	"github.com/LunaY77/ello/server/pkg/envguard"
 	"github.com/LunaY77/ello/server/pkg/proc"
 )
 
@@ -107,7 +107,7 @@ func (m *Manager) Connect(ctx context.Context, cfg ServerConfig) ([]DiscoveredTo
 	if err != nil {
 		return nil, err
 	}
-	discovered, err := listServerTools(ctx, cfg.Name, srv.session)
+	discovered, err := listServerTools(ctx, cfg.Name, cfg.TrustReadOnlyAnnotations, srv.session)
 	if err != nil {
 		_ = closeManagedServer(ctx, srv)
 		return nil, agent.WrapError(agent.ErrKindMCP, fmt.Sprintf("discover tools from %q", cfg.Name), err)
@@ -375,14 +375,27 @@ func closeManagedServer(ctx context.Context, srv *managedServer) error {
 	if srv.stdout != nil {
 		_ = srv.stdout.Close()
 	}
+
+	// Reap srv.cmd concurrently while terminating its process tree so a child
+	// that exited cleanly on pipe EOF does not linger as a zombie during PGID
+	// signaling (which returns EPERM on macOS).
+	var waitDone chan struct{}
+	if srv.cmd != nil {
+		waitDone = make(chan struct{})
+		go func() {
+			defer close(waitDone)
+			_ = srv.cmd.Wait()
+		}()
+	}
+
 	if srv.guard != nil {
 		termCtx := context.WithoutCancel(ctx)
 		if _, err := srv.guard.Terminate(termCtx, defaultStopGrace); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	if srv.cmd != nil {
-		_ = srv.cmd.Wait()
+	if waitDone != nil {
+		<-waitDone
 	}
 	return errors.Join(errs...)
 }

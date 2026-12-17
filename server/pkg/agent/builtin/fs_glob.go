@@ -11,16 +11,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bmatcuk/doublestar/v4"
+
 	"github.com/LunaY77/ello/server/pkg/agent"
-	"github.com/LunaY77/ello/server/pkg/agent/internal/pathguard"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 // GlobLimit caps the number of file paths returned by a single glob call.
-const (
-	GlobLimit          = 100
-	maxBraceExpansions = 128
-)
+const GlobLimit = 100
 
 var excludedDirNames = map[string]struct{}{
 	".git":          {},
@@ -107,7 +106,7 @@ func (t *GlobTool) Execute(ctx context.Context, rawArgs json.RawMessage) (tool.R
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return tool.Result{}, agent.WrapError(agent.ErrKindTool, "invalid glob arguments", err)
 	}
-	sb, err := pathguard.Open(t.rootDir)
+	sb, err := safefs.Open(t.rootDir)
 	if err != nil {
 		return tool.Result{}, agent.WrapError(agent.ErrKindSecurity, "invalid workspace root", err)
 	}
@@ -166,7 +165,7 @@ func (t *GlobTool) Execute(ctx context.Context, rawArgs json.RawMessage) (tool.R
 	}, nil
 }
 
-func walkSandboxFiles(ctx context.Context, sb *pathguard.Sandbox, startRel, pattern string) ([]matchedFile, error) {
+func walkSandboxFiles(ctx context.Context, sb *safefs.Sandbox, startRel, pattern string) ([]matchedFile, error) {
 	var matches []matchedFile
 	rootFS := sb.OSRoot().FS()
 	err := fs.WalkDir(rootFS, startRel, func(p string, d fs.DirEntry, walkErr error) error {
@@ -200,7 +199,7 @@ func walkSandboxFiles(ctx context.Context, sb *pathguard.Sandbox, startRel, patt
 
 func inspectWalkEntry(rootDir, relPath string, d fs.DirEntry) (bool, error) {
 	absCandidate := filepath.Join(rootDir, filepath.FromSlash(relPath))
-	isLink, linkErr := pathguard.IsLinkOrReparse(absCandidate)
+	isLink, linkErr := safefs.IsSymlinkOrReparsePoint(absCandidate)
 	if linkErr != nil || isLink {
 		if d.IsDir() {
 			return true, fs.SkipDir
@@ -216,80 +215,18 @@ func inspectWalkEntry(rootDir, relPath string, d fs.DirEntry) (bool, error) {
 	return false, nil
 }
 
-// matchGlobPattern supports `**`, `*`, `?`, character classes, and simple
-// `{a,b}` brace alternation. Patterns without `/` match the file basename at any depth.
+// matchGlobPattern matches relPath against pattern using doublestar/v4,
+// supporting recursive `**`, `*`, `?`, character classes, and `{a,b}` brace
+// alternation. Patterns without `/` match the file basename at any depth.
 func matchGlobPattern(pattern, relPath string) bool {
-	for _, pat := range expandBraces(strings.ReplaceAll(pattern, `\`, "/")) {
-		if matchSingleGlob(pat, relPath) {
-			return true
-		}
+	pat := strings.TrimPrefix(strings.ReplaceAll(pattern, `\`, "/"), "./")
+	if pat == "" {
+		return false
 	}
-	return false
-}
-
-func matchSingleGlob(pat, relPath string) bool {
-	pat = strings.TrimPrefix(pat, "./")
+	target := relPath
 	if !strings.Contains(pat, "/") {
-		ok, err := path.Match(pat, path.Base(relPath))
-		return err == nil && ok
+		target = path.Base(relPath)
 	}
-	return matchSegments(strings.Split(pat, "/"), strings.Split(relPath, "/"))
-}
-
-func matchSegments(patSegs, pathSegs []string) bool {
-	if len(patSegs) == 0 {
-		return len(pathSegs) == 0
-	}
-	if patSegs[0] == "**" {
-		if matchSegments(patSegs[1:], pathSegs) {
-			return true
-		}
-		if len(pathSegs) > 0 {
-			return matchSegments(patSegs, pathSegs[1:])
-		}
-		return false
-	}
-	if len(pathSegs) == 0 {
-		return false
-	}
-	ok, err := path.Match(patSegs[0], pathSegs[0])
-	if err != nil || !ok {
-		return false
-	}
-	return matchSegments(patSegs[1:], pathSegs[1:])
-}
-
-func expandBraces(pat string) []string {
-	work := []string{pat}
-	for {
-		expanded := false
-		next := make([]string, 0, len(work))
-		for _, cur := range work {
-			openIdx := strings.IndexByte(cur, '{')
-			if openIdx < 0 {
-				next = append(next, cur)
-				continue
-			}
-			closeIdx := strings.IndexByte(cur[openIdx:], '}')
-			if closeIdx < 0 {
-				next = append(next, cur)
-				continue
-			}
-			closeIdx += openIdx
-			prefix := cur[:openIdx]
-			suffix := cur[closeIdx+1:]
-			alts := strings.Split(cur[openIdx+1:closeIdx], ",")
-			expanded = true
-			for _, alt := range alts {
-				next = append(next, prefix+alt+suffix)
-				if len(next) >= maxBraceExpansions {
-					return next[:maxBraceExpansions]
-				}
-			}
-		}
-		work = next
-		if !expanded {
-			return work
-		}
-	}
+	ok, err := doublestar.Match(pat, target)
+	return err == nil && ok
 }

@@ -11,6 +11,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/LunaY77/ello/server/pkg/pairing"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 // ServerIdentity holds the persistent Ed25519 keypair, server_id, and 32-byte
@@ -29,9 +32,7 @@ type ServerIdentity struct {
 // SignPairingExchange signs the canonical pairing exchange payload with the
 // server's Ed25519 private key and returns an unpadded base64url signature.
 func (id *ServerIdentity) SignPairingExchange(challenge, deviceID, codeSHA256Hex string) string {
-	msg := BuildPairingExchangeMessage(challenge, id.ServerID, deviceID, codeSHA256Hex)
-	sig := ed25519.Sign(id.PrivateKey, msg)
-	return B64URLEncodeNoPad(sig)
+	return pairing.SignExchange(id.PrivateKey, challenge, id.ServerID, deviceID, codeSHA256Hex)
 }
 
 // VerifyPairingExchangeSignature verifies both that SHA-256(serverPublicKey)[:8]
@@ -46,17 +47,15 @@ func VerifyPairingExchangeSignature(
 	codeSHA256Hex string,
 	challengeSignature string,
 ) bool {
-	rawPub, okPub := B64URLDecodeNoPad(serverPublicKey)
-	rawSig, okSig := B64URLDecodeNoPad(challengeSignature)
-	if !okPub || len(rawPub) != ed25519.PublicKeySize || !okSig || len(rawSig) != ed25519.SignatureSize {
-		return false
-	}
-	actualFP, err := ComputePublicKeyFingerprint(rawPub)
-	if err != nil || actualFP != expectedFingerprint {
-		return false
-	}
-	msg := BuildPairingExchangeMessage(challenge, serverID, deviceID, codeSHA256Hex)
-	return ed25519.Verify(ed25519.PublicKey(rawPub), msg, rawSig)
+	return pairing.VerifyExchangeSignature(
+		serverPublicKey,
+		expectedFingerprint,
+		challenge,
+		serverID,
+		deviceID,
+		codeSHA256Hex,
+		challengeSignature,
+	)
 }
 
 type persistedServerIdentity struct {
@@ -107,10 +106,10 @@ func (s *ServerIdentityStore) LoadOrCreate() (*ServerIdentity, error) {
 	if s.cached != nil {
 		return s.cached, nil
 	}
-	if err := validateIdentityFilePath(s.path); err != nil {
+	if err := safefs.ValidateSecretFilePath(s.path); err != nil {
 		return nil, err
 	}
-	if err := assertSafeParentDirChain(filepath.Dir(s.path)); err != nil {
+	if err := safefs.AssertSafeParentDirChain(filepath.Dir(s.path)); err != nil {
 		return nil, err
 	}
 
@@ -147,13 +146,15 @@ func (s *ServerIdentityStore) registerSecrets(pepperB64, privB64 string) {
 
 func (s *ServerIdentityStore) readExisting(fi os.FileInfo) (*ServerIdentity, string, string, error) {
 	parent := filepath.Dir(s.path)
-	if err := assertSafeParentDirChain(parent); err != nil {
+	if err := safefs.AssertSafeParentDirChain(parent); err != nil {
 		return nil, "", "", err
 	}
-	if err := assertSafeRegularFile(s.path, fi); err != nil {
+	if err := safefs.AssertSafeRegularFile(s.path, fi); err != nil {
 		return nil, "", "", err
 	}
-	_ = tightenExistingFilePermissions(s.path, fi)
+	if err := safefs.TightenExistingSecretPermissions(s.path, fi); err != nil {
+		return nil, "", "", fmt.Errorf("tighten server identity permissions: %w", err)
+	}
 	root, err := os.OpenRoot(parent)
 	if err != nil {
 		return nil, "", "", fmt.Errorf("open identity directory root: %w", err)
@@ -219,7 +220,10 @@ func (s *ServerIdentityStore) parseIdentity(raw []byte) (*ServerIdentity, string
 
 func (s *ServerIdentityStore) generateAndPersist() (*ServerIdentity, string, string, error) {
 	now := s.nowFunc()
-	serverID := GenerateIDAt(IDPrefixServer, now)
+	serverID, err := GenerateIDAtChecked(IDPrefixServer, now)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("generate server_id: %w", err)
+	}
 	serverName := s.serverNameOverride
 	if serverName == "" {
 		serverName = defaultServerName()
@@ -258,7 +262,7 @@ func (s *ServerIdentityStore) generateAndPersist() (*ServerIdentity, string, str
 	}
 	serialized = append(serialized, '\n')
 
-	published, err := writeSecretFileExclusive(s.path, serialized)
+	published, err := safefs.WriteSecretFileExclusive(s.path, serialized)
 	if err != nil {
 		return nil, "", "", err
 	}

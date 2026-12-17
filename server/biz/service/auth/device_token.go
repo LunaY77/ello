@@ -5,7 +5,9 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/bytedance/gopkg/util/gopool"
 
@@ -75,7 +77,10 @@ func (s *DeviceAuthService) IssueStreamTicket(
 	if err != nil {
 		return nil, err
 	}
-	ticket, expiresAt := s.streamTickets.Issue(allowed, principal.DeviceID, string(principal.Role))
+	ticket, expiresAt, err := s.streamTickets.Issue(allowed, principal.DeviceID, string(principal.Role))
+	if err != nil {
+		return nil, fmt.Errorf("issue stream ticket: %w", err)
+	}
 	return &authmodel.StreamTicketResponse{
 		Ticket:     ticket,
 		ExpiresAt:  expiresAt,
@@ -122,19 +127,23 @@ func (s *DeviceAuthService) VerifyStreamTicket(ctx context.Context, ticket, chan
 			WithDetails(map[string]string{"channel": channel, "role": rec.Role})
 	}
 	if rec.DeviceID != "" {
-		active, err := s.IsDeviceActive(ctx, rec.DeviceID)
-		if err != nil || !active {
+		entry, active, err := s.loadActiveDevice(ctx, rec.DeviceID)
+		if err != nil || !active || entry == nil {
 			return nil, errno.Unauthorized.WithMessage("Device has been revoked.")
 		}
-		role := rec.Role
+		role := entry.role
+		if role == "" {
+			role = rec.Role
+		}
 		if role == "" {
 			role = string(mw.RoleUIClient)
 		}
 		return &mw.Principal{
 			Kind:     "device",
-			DeviceID: rec.DeviceID,
+			DeviceID: entry.deviceID,
 			Role:     mw.Role(role),
-			Scopes:   DefaultRoleScopes(role),
+			Scopes:   append([]string(nil), entry.scopes...),
+			HostID:   entry.hostID,
 		}, nil
 	}
 	return mw.LocalAdminPrincipal(), nil
@@ -152,8 +161,11 @@ func (s *DeviceAuthService) ClearCache() {
 	s.cacheMu.Lock()
 	s.revocationGen++
 	clear(s.activeCache)
+	clear(s.activeElems)
+	s.activeOrder.Init()
 	clear(s.lastSeenAt)
 	clear(s.revokedDevices)
+	s.revokedOrder.Init()
 	s.cacheMu.Unlock()
 }
 
@@ -229,14 +241,47 @@ func (s *DeviceAuthService) cachePut(entry *cachedDevice, expectedGen *uint64) b
 	if expectedGen != nil && s.revocationGen != *expectedGen {
 		return false
 	}
+	if elem, exists := s.activeElems[entry.deviceID]; exists {
+		s.activeCache[entry.deviceID] = entry
+		s.activeOrder.MoveToBack(elem)
+		return true
+	}
+	for len(s.activeCache) >= s.maxCacheEntries {
+		front := s.activeOrder.Front()
+		if front == nil {
+			break
+		}
+		evictedID := front.Value.(string)
+		s.activeOrder.Remove(front)
+		delete(s.activeElems, evictedID)
+		delete(s.activeCache, evictedID)
+	}
 	s.activeCache[entry.deviceID] = entry
+	s.activeElems[entry.deviceID] = s.activeOrder.PushBack(entry.deviceID)
 	return true
 }
 
 func (s *DeviceAuthService) cacheEvictRevoked(deviceID string) {
 	s.cacheMu.Lock()
 	s.revocationGen++
-	s.revokedDevices[deviceID] = struct{}{}
+	if elem, exists := s.revokedDevices[deviceID]; exists {
+		s.revokedOrder.MoveToBack(elem)
+	} else {
+		for len(s.revokedDevices) >= s.maxCacheEntries {
+			front := s.revokedOrder.Front()
+			if front == nil {
+				break
+			}
+			oldID := front.Value.(string)
+			s.revokedOrder.Remove(front)
+			delete(s.revokedDevices, oldID)
+		}
+		s.revokedDevices[deviceID] = s.revokedOrder.PushBack(deviceID)
+	}
+	if elem, ok := s.activeElems[deviceID]; ok {
+		s.activeOrder.Remove(elem)
+		delete(s.activeElems, deviceID)
+	}
 	delete(s.activeCache, deviceID)
 	delete(s.lastSeenAt, deviceID)
 	s.cacheMu.Unlock()
@@ -258,6 +303,9 @@ func (s *DeviceAuthService) scheduleLastSeenTouch(ctx context.Context, deviceID,
 		s.cacheMu.Unlock()
 		return
 	}
+	if !exists && len(s.lastSeenAt) >= s.maxCacheEntries {
+		s.pruneLastSeenLocked(now)
+	}
 	s.lastSeenAt[deviceID] = now
 	s.cacheMu.Unlock()
 
@@ -269,6 +317,30 @@ func (s *DeviceAuthService) scheduleLastSeenTouch(ctx context.Context, deviceID,
 	}
 	bgCtx := context.WithoutCancel(ctx)
 	gopool.CtxGo(bgCtx, func() {
-		_ = s.devices.TouchLastSeen(bgCtx, deviceID, ts, ipPtr)
+		if err := s.devices.TouchLastSeen(bgCtx, deviceID, ts, ipPtr); err != nil {
+			slog.Warn("touch paired device last_seen failed", "device_id", deviceID, "error", err)
+		}
 	})
+}
+
+func (s *DeviceAuthService) pruneLastSeenLocked(now time.Time) {
+	for id, ts := range s.lastSeenAt {
+		if now.Sub(ts) >= lastSeenThrottleWindow {
+			delete(s.lastSeenAt, id)
+		}
+	}
+	if len(s.lastSeenAt) < s.maxCacheEntries {
+		return
+	}
+	var oldestID string
+	var oldestTS time.Time
+	for id, ts := range s.lastSeenAt {
+		if oldestID == "" || ts.Before(oldestTS) {
+			oldestID = id
+			oldestTS = ts
+		}
+	}
+	if oldestID != "" {
+		delete(s.lastSeenAt, oldestID)
+	}
 }

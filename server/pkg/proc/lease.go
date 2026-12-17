@@ -24,10 +24,12 @@ const (
 	LeaseLevelManual LeaseLevel = "manual"
 )
 
-// Default timing parameters for 4-level lease lifecycle management.
+// Default timing and retention parameters for 4-level lease lifecycle management.
 const (
-	DefaultAcceptanceTTL = 2 * time.Hour
-	DefaultTermGrace     = 3 * time.Second
+	DefaultAcceptanceTTL            = 2 * time.Hour
+	DefaultTermGrace                = 3 * time.Second
+	DefaultReleasedLeaseRetention   = 10 * time.Minute
+	DefaultMaxRetainedReleasedLease = 256
 )
 
 // Valid reports whether l is one of the four supported lease tiers.
@@ -149,6 +151,7 @@ type leaseRecord struct {
 	terminals  map[string]*trackedTerminal
 	createdAt  time.Time
 	lastActive time.Time
+	releasedAt time.Time
 	ttl        time.Duration
 	released   bool
 }
@@ -162,23 +165,27 @@ type bindKey struct {
 // TreeGuard attachment and lock-free reclamation. Global locks are never held
 // while terminating process trees or running stop hooks.
 type LeaseManager struct {
-	mu            sync.Mutex
-	leases        map[string]*leaseRecord
-	bindLocks     map[bindKey]*sync.Mutex
-	acceptanceTTL time.Duration
-	termGrace     time.Duration
-	guardFactory  func() (TreeGuard, error)
-	nextSeq       atomic.Uint64
+	mu                sync.Mutex
+	leases            map[string]*leaseRecord
+	bindLocks         map[bindKey]*sync.Mutex
+	acceptanceTTL     time.Duration
+	termGrace         time.Duration
+	releasedRetention time.Duration
+	maxRetained       int
+	guardFactory      func() (TreeGuard, error)
+	nextSeq           atomic.Uint64
 }
 
 // NewLeaseManager constructs a 4-level LeaseManager ready for concurrent use.
 func NewLeaseManager(opts ...LeaseManagerOption) *LeaseManager {
 	m := &LeaseManager{
-		leases:        make(map[string]*leaseRecord),
-		bindLocks:     make(map[bindKey]*sync.Mutex),
-		acceptanceTTL: DefaultAcceptanceTTL,
-		termGrace:     DefaultTermGrace,
-		guardFactory:  NewTreeGuard,
+		leases:            make(map[string]*leaseRecord),
+		bindLocks:         make(map[bindKey]*sync.Mutex),
+		acceptanceTTL:     DefaultAcceptanceTTL,
+		termGrace:         DefaultTermGrace,
+		releasedRetention: DefaultReleasedLeaseRetention,
+		maxRetained:       DefaultMaxRetainedReleasedLease,
+		guardFactory:      NewTreeGuard,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -198,6 +205,7 @@ func (m *LeaseManager) CreateOrReuse(spec LeaseSpec) (LeaseSnapshot, error) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.pruneReleasedLocked(now)
 
 	if spec.LeaseID != "" {
 		if existing, ok := m.leases[spec.LeaseID]; ok && !existing.released {

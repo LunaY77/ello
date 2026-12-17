@@ -15,8 +15,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cloudwego/hertz/pkg/app"
+	"github.com/cloudwego/hertz/pkg/app/server"
+	"github.com/cloudwego/hertz/pkg/common/ut"
+	"github.com/cloudwego/hertz/pkg/network/standard"
+	"github.com/cloudwego/hertz/pkg/protocol/consts"
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 	"github.com/LunaY77/ello/server/pkg/tracer"
@@ -93,7 +100,7 @@ func TestLangfuseOTLPExporterAndFailureRedaction(t *testing.T) {
 		gotAuth     string
 		gotVersion  string
 		gotPath     string
-		gotBody     string
+		gotBody     []byte
 		failRequest bool
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -102,7 +109,7 @@ func TestLangfuseOTLPExporterAndFailureRedaction(t *testing.T) {
 		gotAuth = r.Header.Get("Authorization")
 		gotVersion = r.Header.Get(tracer.LangfuseIngestionHeader)
 		gotPath = r.URL.Path
-		gotBody = string(body)
+		gotBody = body
 		shouldFail := failRequest
 		mu.Unlock()
 		if shouldFail {
@@ -110,8 +117,10 @@ func TestLangfuseOTLPExporterAndFailureRedaction(t *testing.T) {
 			_, _ = w.Write([]byte("upstream failed with " + secKey))
 			return
 		}
+		w.Header().Set("Content-Type", "application/x-protobuf")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"partialSuccess":{}}`))
+		respBytes, _ := proto.Marshal(&coltracepb.ExportTraceServiceResponse{})
+		_, _ = w.Write(respBytes)
 	}))
 	defer srv.Close()
 
@@ -146,8 +155,22 @@ func TestLangfuseOTLPExporterAndFailureRedaction(t *testing.T) {
 	if gotPath != tracer.LangfuseOTLPPath {
 		t.Fatalf("path = %q, want %q", gotPath, tracer.LangfuseOTLPPath)
 	}
-	if !strings.Contains(gotBody, `"resourceSpans"`) || !strings.Contains(gotBody, `"ello.native.run"`) {
-		t.Fatalf("unexpected OTLP body: %s", gotBody)
+	var reqPB coltracepb.ExportTraceServiceRequest
+	if err := proto.Unmarshal(gotBody, &reqPB); err != nil {
+		t.Fatalf("unmarshal OTLP protobuf body: %v", err)
+	}
+	foundSpan := false
+	for _, rs := range reqPB.GetResourceSpans() {
+		for _, ss := range rs.GetScopeSpans() {
+			for _, spPB := range ss.GetSpans() {
+				if spPB.GetName() == "ello.native.run" {
+					foundSpan = true
+				}
+			}
+		}
+	}
+	if !foundSpan {
+		t.Fatalf("OTLP protobuf payload missing expected span 'ello.native.run': %+v", &reqPB)
 	}
 	failRequest = true
 	mu.Unlock()
@@ -289,5 +312,58 @@ func TestTracerBlocksHTTPRedirectSSRF(t *testing.T) {
 	}
 	if got := targetHits.Load(); got != 0 {
 		t.Fatalf("scores client followed HTTP 302 redirect to target (%d hits)", got)
+	}
+}
+
+func TestScoresClientRejectsInvalidScoreValuesWithoutZeroing(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"should_not_send"}`))
+	}))
+	defer srv.Close()
+
+	client, err := tracer.NewLangfuseScoresClient(tracer.LangfuseScoresConfig{
+		BaseURL:   srv.URL,
+		PublicKey: "pk-lf-val",
+		SecretKey: "sk-lf-val",
+		Timeout:   2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewLangfuseScoresClient: %v", err)
+	}
+
+	invalidCases := []tracer.ScoreSubmission{
+		{TraceID: "t1", Name: "bad_num", Value: "not-a-number", DataType: tracer.ScoreDataTypeNumeric},
+		{TraceID: "t1", Name: "bad_bool", Value: "maybe", DataType: tracer.ScoreDataTypeBoolean},
+		{TraceID: "t1", Name: "bad_bool_int", Value: 2, DataType: tracer.ScoreDataTypeBoolean},
+		{TraceID: "t1", Name: "bad_cat", Value: "", DataType: tracer.ScoreDataTypeCategorical},
+		{TraceID: "t1", Name: "bad_type", Value: 1, DataType: tracer.ScoreDataType("UNKNOWN")},
+	}
+	for _, sub := range invalidCases {
+		res := client.SubmitScore(context.Background(), sub)
+		if res.Delivered || res.Error == nil {
+			t.Errorf("SubmitScore(%s) = %+v, want Delivered=false with explicit error", sub.Name, res)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("expected 0 HTTP requests for invalid scores, got %d", hits.Load())
+	}
+}
+
+func TestNewHertzSuiteCreatesRealServerTracerAndMiddleware(t *testing.T) {
+	opt, mwFn := tracer.NewHertzSuite()
+	if opt.F == nil || mwFn == nil {
+		t.Fatal("expected non-nil server option and middleware from NewHertzSuite")
+	}
+	h := server.New(opt, server.WithTransport(standard.NewTransporter))
+	h.Use(mwFn)
+	h.GET("/ping", func(_ context.Context, c *app.RequestContext) {
+		c.String(consts.StatusOK, "pong")
+	})
+	w := ut.PerformRequest(h.Engine, consts.MethodGet, "/ping", nil)
+	if w.Code != http.StatusOK || w.Body.String() != "pong" {
+		t.Fatalf("GET /ping = (%d, %q), want (200, pong)", w.Code, w.Body.String())
 	}
 }

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/cloudwego/hertz/pkg/app"
+	serverconfig "github.com/cloudwego/hertz/pkg/common/config"
 	hertztracing "github.com/hertz-contrib/obs-opentelemetry/tracing"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -108,7 +110,7 @@ func Init(cfg Config) (ShutdownFunc, error) {
 		return func(context.Context) error { return nil }, nil
 	}
 
-	exp, expName, err := buildExporter(resolved, health)
+	exp, err := buildExporter(resolved, health)
 	if err != nil {
 		return nil, err
 	}
@@ -141,15 +143,15 @@ func Init(cfg Config) (ShutdownFunc, error) {
 		LangfuseConfigured: resolved.Exporter == ExporterLangfuse && sanitizedBase != nil,
 		LangfuseBaseURL:    sanitizedBase,
 	})
-	_ = expName
 	return tp.Shutdown, nil
 }
 
-// NewHertzSuite returns the official hertz-contrib/obs-opentelemetry server
-// option and middleware pair for Hertz servers.
-func NewHertzSuite() (hertztracing.Option, func()) {
-	opt := hertztracing.WithCustomResponseHandler(nil)
-	return opt, func() {}
+// NewHertzSuite constructs the official hertz-contrib/obs-opentelemetry server
+// tracer option and Hertz middleware pair. When no OTel SDK provider is
+// installed globally, it runs in zero-overhead no-op mode.
+func NewHertzSuite(opts ...hertztracing.Option) (serverconfig.Option, app.HandlerFunc) {
+	tracerOpt, cfg := hertztracing.NewServerTracer(opts...)
+	return tracerOpt, hertztracing.ServerMiddleware(cfg)
 }
 
 // StartSpan begins an OpenTelemetry span on the global tracer provider. When no
@@ -219,14 +221,14 @@ func resolveConfig(cfg Config) Config {
 	return out
 }
 
-func buildExporter(cfg Config, health *ExportHealth) (sdktrace.SpanExporter, string, error) {
+func buildExporter(cfg Config, health *ExportHealth) (sdktrace.SpanExporter, error) {
 	switch cfg.Exporter {
 	case ExporterFile:
 		if strings.TrimSpace(cfg.FileDir) == "" {
-			return nil, "", fmt.Errorf("file trace exporter requires FileDir")
+			return nil, fmt.Errorf("file trace exporter requires FileDir")
 		}
 		raw := NewJSONLSpanExporter(cfg.FileDir, nil)
-		return NewInstrumentedSpanExporter(raw, health, cfg.Redactor, "file_jsonl"), "file_jsonl", nil
+		return NewInstrumentedSpanExporter(raw, health, cfg.Redactor, "file_jsonl"), nil
 	case ExporterLangfuse:
 		endpoint := strings.TrimSpace(cfg.OTLPEndpoint)
 		if endpoint == "" {
@@ -239,11 +241,11 @@ func buildExporter(cfg Config, health *ExportHealth) (sdktrace.SpanExporter, str
 			HTTPClient: cfg.HTTPClient,
 		})
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
-		return NewInstrumentedSpanExporter(raw, health, cfg.Redactor, "langfuse_otlp"), "langfuse_otlp", nil
+		return NewInstrumentedSpanExporter(raw, health, cfg.Redactor, "langfuse_otlp"), nil
 	default:
-		return nil, "", fmt.Errorf("unsupported trace exporter %q", cfg.Exporter)
+		return nil, fmt.Errorf("unsupported trace exporter %q", cfg.Exporter)
 	}
 }
 

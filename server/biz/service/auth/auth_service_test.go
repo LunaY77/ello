@@ -707,3 +707,208 @@ func TestEventsServiceListChangesWireJSONPatchNeverOmitted(t *testing.T) {
 		t.Fatalf("wire JSON patch = %s, want {} (%s)", got, string(raw))
 	}
 }
+
+type fakeBootstrapObservability struct {
+	summary *authmodel.BootstrapObservabilitySummary
+}
+
+func (f fakeBootstrapObservability) ObservabilitySummary() *authmodel.BootstrapObservabilitySummary {
+	return f.summary
+}
+
+type fakeBootstrapHarnesses struct {
+	items []*authmodel.BootstrapHarnessSummary
+}
+
+func (f fakeBootstrapHarnesses) ListBootstrapHarnesses(_ context.Context) ([]*authmodel.BootstrapHarnessSummary, error) {
+	return f.items, nil
+}
+
+// TestStreamTicketPreservesHostIDAndCustomScopes verifies that VerifyStreamTicket
+// hydrates the full active device record (including HostID and persisted Scopes)
+// so execution_node stream tickets cannot bypass cross-host isolation or forge
+// default scopes.
+func TestStreamTicketPreservesHostIDAndCustomScopes(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	pair := openAuthTestDB(t, func() time.Time { return now })
+	idStore := authsvc.NewServerIdentityStore(filepath.Join(t.TempDir(), "server_identity.json"), "Brain", nil)
+	svc := authsvc.NewDeviceAuthService(authsvc.DeviceAuthConfig{
+		DB:            pair,
+		IdentityStore: idStore,
+		NowFunc:       func() time.Time { return now },
+	})
+
+	// Default endpoint must use port 18421 (not obsolete 8765).
+	codeResp, err := svc.CreatePairingCode(ctx, &authmodel.CreatePairingCodeRequest{Role: "execution_node"})
+	if err != nil {
+		t.Fatalf("CreatePairingCode: %v", err)
+	}
+	parsedURI, err := authsvc.ParsePairingURI(codeResp.GetUri())
+	if err != nil {
+		t.Fatalf("ParsePairingURI: %v", err)
+	}
+	if parsedURI.Endpoint != "http://127.0.0.1:18421" {
+		t.Fatalf("default pairing endpoint = %q, want http://127.0.0.1:18421", parsedURI.Endpoint)
+	}
+
+	var chalBytes [16]byte
+	chalBytes[0] = 0x55
+	exch, err := svc.ExchangePairingCode(ctx, &authmodel.PairingExchangeRequest{
+		Code:       parsedURI.Code,
+		Challenge:  authsvc.B64URLEncodeNoPad(chalBytes[:]),
+		DeviceName: "Node Worker",
+		Platform:   "linux",
+		HostId:     ptrString("host_real_worker_01"),
+	}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("ExchangePairingCode: %v", err)
+	}
+
+	// Override persisted scopes in SQLite to a narrower custom scope set and clear cache.
+	if err := pair.WriterDB.WithContext(ctx).
+		Model(&model.PairedDevice{}).
+		Where("id = ?", exch.GetDeviceId()).
+		Update("scopes_json", `["host:bridge"]`).Error; err != nil {
+		t.Fatalf("update custom scopes: %v", err)
+	}
+	svc.ClearCache()
+
+	principal, err := svc.VerifyBearerToken(ctx, exch.GetDeviceToken(), "127.0.0.1")
+	if err != nil {
+		t.Fatalf("VerifyBearerToken: %v", err)
+	}
+	if principal.HostID != "host_real_worker_01" {
+		t.Fatalf("bearer principal.HostID = %q, want host_real_worker_01", principal.HostID)
+	}
+
+	ticketResp, err := svc.IssueStreamTicket(ctx, principal, "host_bridge")
+	if err != nil {
+		t.Fatalf("IssueStreamTicket: %v", err)
+	}
+	ticketPrincipal, err := svc.VerifyStreamTicket(ctx, ticketResp.GetTicket(), "host_bridge")
+	if err != nil {
+		t.Fatalf("VerifyStreamTicket: %v", err)
+	}
+	if ticketPrincipal.HostID != "host_real_worker_01" {
+		t.Fatalf("stream ticket principal.HostID = %q, want host_real_worker_01", ticketPrincipal.HostID)
+	}
+	if len(ticketPrincipal.Scopes) != 1 || ticketPrincipal.Scopes[0] != "host:bridge" {
+		t.Fatalf("stream ticket principal.Scopes = %v, want [host:bridge]", ticketPrincipal.Scopes)
+	}
+}
+
+// TestBootstrapNilDBDegradedAndOptionalProviders verifies that BootstrapService
+// reports db_ok=false / status=degraded when db is nil and reflects injected
+// observability and harness providers in GetHealth and GetBootstrap.
+func TestBootstrapNilDBDegradedAndOptionalProviders(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+
+	nilDBBoot := authsvc.NewBootstrapService(
+		"1.2.3",
+		nil,
+		nil,
+		nil,
+		nil,
+		func() time.Time { return now },
+		authsvc.WithObservabilityProvider(fakeBootstrapObservability{
+			summary: &authmodel.BootstrapObservabilitySummary{
+				Enabled:            true,
+				Exporter:           "otlp",
+				ContentPolicy:      "full",
+				LangfuseConfigured: true,
+			},
+		}),
+		authsvc.WithHarnessProvider(fakeBootstrapHarnesses{
+			items: []*authmodel.BootstrapHarnessSummary{
+				{HarnessId: "native", Installed: true, Healthy: true, ModelCount: 2},
+			},
+		}),
+	)
+
+	health, err := nilDBBoot.GetHealth(ctx)
+	if err != nil {
+		t.Fatalf("GetHealth(nil db): %v", err)
+	}
+	if health.GetDbOk() || health.GetStatus() != "degraded" {
+		t.Fatalf("GetHealth(nil db) = (db_ok=%v, status=%q), want (false, degraded)", health.GetDbOk(), health.GetStatus())
+	}
+	if health.GetObservability() == nil || !health.GetObservability().GetEnabled() || health.GetObservability().GetExporter() != "otlp" {
+		t.Fatalf("expected injected observability summary in health, got %+v", health.GetObservability())
+	}
+
+	boot, err := nilDBBoot.GetBootstrap(ctx)
+	if err != nil {
+		t.Fatalf("GetBootstrap(nil db): %v", err)
+	}
+	if len(boot.GetHarnesses()) != 1 || boot.GetHarnesses()[0].GetHarnessId() != "native" || !boot.GetHarnesses()[0].GetHealthy() {
+		t.Fatalf("expected injected harness summary in bootstrap, got %+v", boot.GetHarnesses())
+	}
+	if boot.GetObservability() == nil || !boot.GetObservability().GetLangfuseConfigured() {
+		t.Fatalf("expected injected observability summary in bootstrap, got %+v", boot.GetObservability())
+	}
+}
+
+// TestDeviceAuthBoundedCachesRespectCapacity verifies that pairing, verifying,
+// and revoking more devices than MaxCacheEntries remains functionally correct
+// without unbounded cache growth.
+func TestDeviceAuthBoundedCachesRespectCapacity(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	pair := openAuthTestDB(t, func() time.Time { return now })
+	idStore := authsvc.NewServerIdentityStore(filepath.Join(t.TempDir(), "server_identity.json"), "Brain", nil)
+	svc := authsvc.NewDeviceAuthService(authsvc.DeviceAuthConfig{
+		DB:              pair,
+		IdentityStore:   idStore,
+		RateLimiter:     authsvc.NewPairingExchangeRateLimiter(20, time.Minute, 16, func() time.Time { return now }),
+		NowFunc:         func() time.Time { return now },
+		MaxCacheEntries: 3,
+	})
+
+	type paired struct {
+		id    string
+		token string
+	}
+	var all []paired
+	for i := range 6 {
+		codeResp, err := svc.CreatePairingCode(ctx, &authmodel.CreatePairingCodeRequest{Role: "ui_client"})
+		if err != nil {
+			t.Fatalf("CreatePairingCode[%d]: %v", i, err)
+		}
+		uri, err := authsvc.ParsePairingURI(codeResp.GetUri())
+		if err != nil {
+			t.Fatalf("ParsePairingURI[%d]: %v", i, err)
+		}
+		var chal [16]byte
+		chal[0] = byte(i + 1)
+		exch, err := svc.ExchangePairingCode(ctx, &authmodel.PairingExchangeRequest{
+			Code:       uri.Code,
+			Challenge:  authsvc.B64URLEncodeNoPad(chal[:]),
+			DeviceName: "Device",
+			Platform:   "macos",
+		}, "127.0.0.1")
+		if err != nil {
+			t.Fatalf("ExchangePairingCode[%d]: %v", i, err)
+		}
+		all = append(all, paired{id: exch.GetDeviceId(), token: exch.GetDeviceToken()})
+	}
+
+	// All 6 devices must still authenticate (evicted ones transparently reload from DB).
+	for i, d := range all {
+		if _, err := svc.VerifyBearerToken(ctx, d.token, "127.0.0.1"); err != nil {
+			t.Fatalf("VerifyBearerToken[%d] failed: %v", i, err)
+		}
+	}
+	// Revoking all 6 devices must reject all of them (even when tombstones roll over cap).
+	for i, d := range all {
+		if _, err := svc.RevokeDevice(ctx, d.id); err != nil {
+			t.Fatalf("RevokeDevice[%d] failed: %v", i, err)
+		}
+	}
+	for i, d := range all {
+		if _, err := svc.VerifyBearerToken(ctx, d.token, "127.0.0.1"); err == nil {
+			t.Fatalf("revoked device[%d] unexpectedly verified after tombstone rollover", i)
+		}
+	}
+}

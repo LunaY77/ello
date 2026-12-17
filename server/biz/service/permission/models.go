@@ -1,6 +1,3 @@
-// Package permission implements Ello's 4-level (L0-L3) unified permission
-// policy engine, POSIX/Windows Shell Token/AST security analyzer, and
-// cross-platform realpath / symlink / NTFS ADS / Junction guardrails.
 package permission
 
 import (

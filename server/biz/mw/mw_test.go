@@ -575,6 +575,88 @@ func TestAuthAndRoleHardIsolation(t *testing.T) {
 	}
 }
 
+func TestPrincipalHasScopeAndRequireScopeMiddleware(t *testing.T) {
+	admin := mw.LocalAdminPrincipal()
+	if !admin.HasScope("api:write") || !admin.HasAllScopes("api:read", "host:bridge") {
+		t.Fatal("local_admin wildcard '*' must satisfy all scopes")
+	}
+
+	readOnly := &mw.Principal{
+		Kind:   "device",
+		Role:   mw.RoleUIClient,
+		Scopes: []string{"api:read", "host:*"},
+	}
+	if !readOnly.HasScope("api:read") || readOnly.HasScope("api:write") {
+		t.Fatalf("unexpected exact scope evaluation for %+v", readOnly.Scopes)
+	}
+	if !readOnly.HasScope("host:bridge") || !readOnly.HasScope("host:artifact_upload") || readOnly.HasScope("hosting:read") {
+		t.Fatalf("unexpected namespace wildcard evaluation for %+v", readOnly.Scopes)
+	}
+	var nilPrincipal *mw.Principal
+	if nilPrincipal.HasScope("api:read") || nilPrincipal.HasAllScopes("api:read") {
+		t.Fatal("nil principal must never satisfy scopes")
+	}
+
+	verifier := &fakeVerifier{
+		bearer: map[string]*mw.Principal{
+			"tok-admin":     admin,
+			"tok-read-only": readOnly,
+			"tok-writer":    {Kind: "device", DeviceID: "dev_w", Role: mw.RoleUIClient, Scopes: []string{"api:read", "api:write"}},
+		},
+	}
+
+	h := server.New(server.WithTransport(standard.NewTransporter))
+	h.POST("/v1/scoped-write",
+		mw.Auth(verifier),
+		mw.RequireScope("api:read", "api:write"),
+		func(_ context.Context, c *app.RequestContext) {
+			c.JSON(consts.StatusOK, map[string]bool{"ok": true})
+		},
+	)
+	h.OPTIONS("/v1/scoped-write",
+		mw.RequireScope("api:read", "api:write"),
+		func(_ context.Context, c *app.RequestContext) {
+			c.Status(consts.StatusNoContent)
+		},
+	)
+	h.GET("/v1/unauth-scope",
+		mw.RequireScope("api:read"),
+		func(_ context.Context, c *app.RequestContext) {
+			c.JSON(consts.StatusOK, map[string]bool{"ok": true})
+		},
+	)
+
+	// Missing principal -> 401 MISSING_AUTH.
+	wUnauth := ut.PerformRequest(h.Engine, consts.MethodGet, "/v1/unauth-scope", nil)
+	if wUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("RequireScope without Auth status = %d, want 401", wUnauth.Code)
+	}
+	if env := decodeErrEnvelope(t, wUnauth.Body.Bytes()); env.Error.Key != errno.MissingAuth.Key {
+		t.Fatalf("expected MISSING_AUTH, got %+v", env)
+	}
+
+	// Missing api:write -> 403 FORBIDDEN with required_scope detail.
+	wDenied := ut.PerformRequest(h.Engine, consts.MethodPost, "/v1/scoped-write", nil, ut.Header{Key: "Authorization", Value: "Bearer tok-read-only"})
+	if wDenied.Code != http.StatusForbidden {
+		t.Fatalf("read-only token on scoped write status = %d, want 403", wDenied.Code)
+	}
+	env := decodeErrEnvelope(t, wDenied.Body.Bytes())
+	if env.Error.Key != errno.Forbidden.Key || env.Error.Details["required_scope"] != "api:write" {
+		t.Fatalf("expected FORBIDDEN with required_scope=api:write, got %+v", env)
+	}
+
+	// Exact scopes and wildcard admin both pass.
+	if w := ut.PerformRequest(h.Engine, consts.MethodPost, "/v1/scoped-write", nil, ut.Header{Key: "Authorization", Value: "Bearer tok-writer"}); w.Code != http.StatusOK {
+		t.Fatalf("writer token on scoped write status = %d, want 200", w.Code)
+	}
+	if w := ut.PerformRequest(h.Engine, consts.MethodPost, "/v1/scoped-write", nil, ut.Header{Key: "Authorization", Value: "Bearer tok-admin"}); w.Code != http.StatusOK {
+		t.Fatalf("admin token on scoped write status = %d, want 200", w.Code)
+	}
+	if w := ut.PerformRequest(h.Engine, consts.MethodOptions, "/v1/scoped-write", nil); w.Code != http.StatusNoContent {
+		t.Fatalf("OPTIONS status = %d, want 204", w.Code)
+	}
+}
+
 type fakeNetConn struct {
 	network.Conn
 	remote net.Addr

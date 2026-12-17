@@ -26,15 +26,37 @@ type botCountRow struct {
 	Cnt   int64  `gorm:"column:cnt"`
 }
 
+// BootstrapOption configures optional runtime providers on BootstrapService
+// without breaking existing constructor call sites.
+type BootstrapOption func(*BootstrapService)
+
+// WithObservabilityProvider injects a live observability summary provider used
+// by GetHealth and GetBootstrap.
+func WithObservabilityProvider(p ObservabilityStatusProvider) BootstrapOption {
+	return func(s *BootstrapService) {
+		s.observability = p
+	}
+}
+
+// WithHarnessProvider injects a live harness summary provider used by
+// GetBootstrap.
+func WithHarnessProvider(p HarnessSummaryProvider) BootstrapOption {
+	return func(s *BootstrapService) {
+		s.harnesses = p
+	}
+}
+
 // BootstrapService implements GET /v1/health and GET /v1/bootstrap directly
 // over SQLite WAL ReaderDB and narrow runtime seams.
 type BootstrapService struct {
-	version      string
-	db           *dal.DBPair
-	settings     *SettingsService
-	onlineHosts  OnlineHostProvider
-	drainChecker mw.DrainChecker
-	nowFunc      func() time.Time
+	version       string
+	db            *dal.DBPair
+	settings      *SettingsService
+	onlineHosts   OnlineHostProvider
+	drainChecker  mw.DrainChecker
+	observability ObservabilityStatusProvider
+	harnesses     HarnessSummaryProvider
+	nowFunc       func() time.Time
 }
 
 // NewBootstrapService constructs a BootstrapService backed by db.
@@ -45,6 +67,7 @@ func NewBootstrapService(
 	onlineHosts OnlineHostProvider,
 	drainChecker mw.DrainChecker,
 	nowFunc func() time.Time,
+	opts ...BootstrapOption,
 ) *BootstrapService {
 	if version == "" {
 		version = "0.1.0"
@@ -52,7 +75,7 @@ func NewBootstrapService(
 	if nowFunc == nil {
 		nowFunc = func() time.Time { return time.Now().UTC() }
 	}
-	return &BootstrapService{
+	svc := &BootstrapService{
 		version:      version,
 		db:           db,
 		settings:     settings,
@@ -60,6 +83,35 @@ func NewBootstrapService(
 		drainChecker: drainChecker,
 		nowFunc:      nowFunc,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(svc)
+		}
+	}
+	return svc
+}
+
+func (s *BootstrapService) observabilitySummary() *authmodel.BootstrapObservabilitySummary {
+	if s.observability != nil {
+		if summary := s.observability.ObservabilitySummary(); summary != nil {
+			return summary
+		}
+	}
+	return defaultObservabilitySummary()
+}
+
+func (s *BootstrapService) listHarnesses(ctx context.Context) ([]*authmodel.BootstrapHarnessSummary, error) {
+	if s.harnesses == nil {
+		return []*authmodel.BootstrapHarnessSummary{}, nil
+	}
+	items, err := s.harnesses.ListBootstrapHarnesses(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list bootstrap harnesses: %w", err)
+	}
+	if items == nil {
+		return []*authmodel.BootstrapHarnessSummary{}, nil
+	}
+	return items, nil
 }
 
 func defaultObservabilitySummary() *authmodel.BootstrapObservabilitySummary {
@@ -94,13 +146,13 @@ func (s *BootstrapService) GetHealth(ctx context.Context) (*authmodel.HealthResp
 		ActiveRuns:          activeRuns,
 		ConnectorsConnected: connectors,
 		DesktopHostOnline:   desktopOnline,
-		Observability:       defaultObservabilitySummary(),
+		Observability:       s.observabilitySummary(),
 	}, nil
 }
 
 func (s *BootstrapService) probeDatabase(ctx context.Context) (bool, int32, int32) {
 	if s.db == nil {
-		return true, 0, 0
+		return false, 0, 0
 	}
 	var probeVal int
 	if err := s.db.ReaderDB.WithContext(ctx).Raw("SELECT 1").Scan(&probeVal).Error; err != nil || probeVal != 1 {
@@ -130,6 +182,11 @@ func (s *BootstrapService) GetBootstrap(ctx context.Context) (*authmodel.Bootstr
 		settingsView = loaded
 	}
 
+	harnesses, err := s.listHarnesses(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	resp := &authmodel.BootstrapResponse{
 		ApiSchemaVersion: 2,
 		ServerTime:       FormatUTCISO(s.nowFunc()),
@@ -137,8 +194,8 @@ func (s *BootstrapService) GetBootstrap(ctx context.Context) (*authmodel.Bootstr
 		BotFolders:       []*authmodel.BotFolderView{},
 		Projects:         []*authmodel.BootstrapProjectSummary{},
 		Settings:         settingsView,
-		Harnesses:        []*authmodel.BootstrapHarnessSummary{},
-		Observability:    defaultObservabilitySummary(),
+		Harnesses:        harnesses,
+		Observability:    s.observabilitySummary(),
 	}
 	if s.db == nil {
 		return resp, nil

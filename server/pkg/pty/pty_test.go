@@ -318,3 +318,48 @@ func TestPTYManagerLifecycleAndSubscription(t *testing.T) {
 		t.Fatalf("mgr.Delete: %v", err)
 	}
 }
+
+func TestPTYDefaultEnvSanitizesHostSecrets(t *testing.T) {
+	t.Setenv("ELLO_API_TOKEN", "pty-secret-api-token-123")
+	t.Setenv("OPENAI_API_KEY", "sk-pty-secret-openai-456")
+
+	var cmd string
+	var args []string
+	if runtime.GOOS == "windows" {
+		cmd = "powershell.exe"
+		args = []string{"-NoProfile", "-Command", "Write-Output ('TOK=' + $env:ELLO_API_TOKEN + ';OAI=' + $env:OPENAI_API_KEY); exit 0"}
+	} else {
+		cmd = "sh"
+		args = []string{"-c", "echo TOK=$ELLO_API_TOKEN; echo OAI=$OPENAI_API_KEY; exit 0"}
+	}
+
+	sess, err := pty.Start(80, 24, cmd, args...)
+	if err != nil {
+		t.Fatalf("pty.Start: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	var out bytes.Buffer
+	tmp := make([]byte, 4096)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			n, rErr := sess.Read(tmp)
+			if n > 0 {
+				out.Write(tmp[:n])
+			}
+			if rErr != nil {
+				return
+			}
+		}
+	}()
+	_ = sess.Wait()
+	_ = sess.Close()
+	<-done
+
+	text := out.String()
+	if strings.Contains(text, "pty-secret-api-token-123") || strings.Contains(text, "sk-pty-secret-openai-456") {
+		t.Fatalf("PTY leaked host secrets into default subprocess env: %q", text)
+	}
+}

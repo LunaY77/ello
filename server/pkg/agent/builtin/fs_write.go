@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/LunaY77/ello/server/pkg/agent"
-	"github.com/LunaY77/ello/server/pkg/agent/internal/pathguard"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 var writeSchema = json.RawMessage(`{
@@ -84,7 +84,7 @@ func (t *WriteTool) Execute(_ context.Context, rawArgs json.RawMessage) (tool.Re
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return tool.Result{}, agent.WrapError(agent.ErrKindTool, "invalid write arguments", err)
 	}
-	sb, err := pathguard.Open(t.rootDir)
+	sb, err := safefs.Open(t.rootDir)
 	if err != nil {
 		return tool.Result{}, agent.WrapError(agent.ErrKindSecurity, "invalid workspace root", err)
 	}

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/LunaY77/ello/server/pkg/agent"
-	"github.com/LunaY77/ello/server/pkg/agent/internal/netpolicy"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
 	"github.com/LunaY77/ello/server/pkg/netguard"
 )
@@ -337,7 +336,7 @@ func NewSafeWebSearchHTTPClient(timeout time.Duration, requireHTTPS bool) *http.
 	if timeout <= 0 {
 		timeout = 25 * time.Second
 	}
-	return netpolicy.NewPublicSSRFHTTPClient(timeout, requireHTTPS)
+	return netguard.NewPublicSSRFHTTPClient(timeout, requireHTTPS)
 }
 
 // Execute validates any explicit endpoint URL against public-IP SSRF rules
@@ -353,7 +352,7 @@ func (t *WebSearchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (t
 		return tool.Result{}, agent.WrapError(agent.ErrKindTool, "invalid web_search arguments", err)
 	}
 	if strings.TrimSpace(req.Endpoint) != "" {
-		if _, err := netpolicy.ValidatePublicHTTPURL(req.Endpoint, t.policy.HasCredentials); err != nil {
+		if _, err := netguard.ValidatePublicHTTPURL(req.Endpoint, t.policy.HasCredentials); err != nil {
 			return tool.Result{}, agent.WrapError(agent.ErrKindSecurity, "web_search endpoint URL blocked by SSRF policy", err)
 		}
 	}
@@ -364,7 +363,7 @@ func (t *WebSearchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (t
 
 	safeSources := make([]WebSearchSource, 0, len(resp.Sources))
 	for _, src := range resp.Sources {
-		if _, vErr := netpolicy.ValidatePublicHTTPURL(src.URL, false); vErr == nil {
+		if _, vErr := netguard.ValidatePublicHTTPURL(src.URL, false); vErr == nil {
 			safeSources = append(safeSources, src)
 		}
 	}

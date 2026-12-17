@@ -10,11 +10,11 @@ import (
 	"strings"
 
 	"github.com/LunaY77/ello/server/pkg/agent"
-	"github.com/LunaY77/ello/server/pkg/agent/internal/pathguard"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
-func (t *GrepTool) runPureGo(ctx context.Context, sb *pathguard.Sandbox, targetRel string, args grepArgs) (tool.Result, error) {
+func (t *GrepTool) runPureGo(ctx context.Context, sb *safefs.Sandbox, targetRel string, args grepArgs) (tool.Result, error) {
 	re, err := compileGrepRegex(args)
 	if err != nil {
 		return tool.Result{}, agent.WrapError(agent.ErrKindTool, "invalid regex pattern", err)
@@ -67,7 +67,7 @@ func compileGrepRegex(args grepArgs) (*regexp.Regexp, error) {
 	return regexp.Compile(expr)
 }
 
-func collectGrepFiles(ctx context.Context, sb *pathguard.Sandbox, targetRel, globFilter string) ([]string, error) {
+func collectGrepFiles(ctx context.Context, sb *safefs.Sandbox, targetRel, globFilter string) ([]string, error) {
 	fi, err := sb.OSRoot().Stat(targetRel)
 	if err != nil {
 		return nil, mapFileError(targetRel, err)
@@ -97,7 +97,7 @@ func collectGrepFiles(ctx context.Context, sb *pathguard.Sandbox, targetRel, glo
 	return files, err
 }
 
-func countFileMatches(sb *pathguard.Sandbox, relPath string, re *regexp.Regexp, multiline bool) int {
+func countFileMatches(sb *safefs.Sandbox, relPath string, re *regexp.Regexp, multiline bool) int {
 	data, err := sb.OSRoot().ReadFile(relPath)
 	if err != nil || bytes.IndexByte(data[:min(len(data), binaryProbeSize)], 0) >= 0 {
 		return 0
@@ -115,7 +115,7 @@ func countFileMatches(sb *pathguard.Sandbox, relPath string, re *regexp.Regexp, 
 	return n
 }
 
-func searchFileLines(sb *pathguard.Sandbox, relPath string, re *regexp.Regexp, before, after int, multiline bool) []grepLine {
+func searchFileLines(sb *safefs.Sandbox, relPath string, re *regexp.Regexp, before, after int, multiline bool) []grepLine {
 	data, err := sb.OSRoot().ReadFile(relPath)
 	if err != nil || bytes.IndexByte(data[:min(len(data), binaryProbeSize)], 0) >= 0 {
 		return nil

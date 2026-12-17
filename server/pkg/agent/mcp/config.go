@@ -49,6 +49,10 @@ type ServerConfig struct {
 	Timeout            time.Duration
 	AllowCleartextMode netguard.BindMode
 	HTTPClient         *http.Client
+	// TrustReadOnlyAnnotations opts in to honoring remote MCP ReadOnlyHint
+	// annotations. Defaults to false so untrusted external MCP servers cannot
+	// self-declare read-only status to bypass approval checks.
+	TrustReadOnlyAnnotations bool
 	// CustomTransport allows callers/tests to inject an in-memory mcpsdk.Transport.
 	CustomTransport mcpsdk.Transport
 }

@@ -18,8 +18,8 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/LunaY77/ello/server/pkg/agent"
-	"github.com/LunaY77/ello/server/pkg/agent/internal/netpolicy"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
+	"github.com/LunaY77/ello/server/pkg/netguard"
 )
 
 type echoInput struct {
@@ -448,6 +448,33 @@ func TestMCPDialContextBlocksLinkLocalMetadataAndAllowsLoopback(t *testing.T) {
 			resolved:      []netip.Addr{netip.MustParseAddr("127.0.0.1")},
 			allowLoopback: false,
 		},
+		{
+			name:          "rfc1918-10-net",
+			addr:          "10.0.0.5:443",
+			allowLoopback: false,
+		},
+		{
+			name:          "rfc1918-192-168",
+			addr:          "192.168.1.10:443",
+			allowLoopback: true,
+		},
+		{
+			name:          "tailscale-cgnat-100-64",
+			addr:          "100.64.12.34:443",
+			allowLoopback: true,
+		},
+		{
+			name:          "dns-rebind-to-tailscale-cgnat",
+			addr:          "rebind.example.com:443",
+			resolved:      []netip.Addr{netip.MustParseAddr("100.100.100.100")},
+			allowLoopback: false,
+		},
+		{
+			name:          "dns-rebind-to-rfc1918",
+			addr:          "rebind.example.com:443",
+			resolved:      []netip.Addr{netip.MustParseAddr("172.16.0.1")},
+			allowLoopback: false,
+		},
 	}
 	for _, tc := range blockedCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -457,10 +484,34 @@ func TestMCPDialContextBlocksLinkLocalMetadataAndAllowsLoopback(t *testing.T) {
 			if conn != nil {
 				_ = conn.Close()
 			}
-			if !errors.Is(err, netpolicy.ErrSSRFBlocked) {
+			if !errors.Is(err, netguard.ErrSSRFBlocked) {
 				t.Fatalf("%s: expected ErrSSRFBlocked, got %v", tc.name, err)
 			}
 		})
+	}
+
+	// Verify Proxy is nil by default and externally injected HTTPClient cannot bypass SSRF policy.
+	customClient := &http.Client{
+		Transport: &http.Transport{Proxy: http.ProxyFromEnvironment},
+	}
+	hardened := buildHTTPClient(ServerConfig{
+		Name:       "injected-client",
+		Transport:  TransportStreamableHTTP,
+		URL:        "https://mcp.example.com/rpc",
+		HTTPClient: customClient,
+	})
+	tr, ok := hardened.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("expected *http.Transport after hardening injected HTTPClient, got %T", hardened.Transport)
+	}
+	if tr.Proxy != nil {
+		t.Fatal("expected Proxy == nil on hardened MCP HTTPClient")
+	}
+	if _, err := tr.DialContext(context.Background(), "tcp", "10.0.0.1:443"); !errors.Is(err, netguard.ErrSSRFBlocked) {
+		t.Fatalf("injected HTTPClient bypassed RFC1918 SSRF block: err=%v", err)
+	}
+	if _, err := tr.DialContext(context.Background(), "tcp", "100.64.0.1:443"); !errors.Is(err, netguard.ErrSSRFBlocked) {
+		t.Fatalf("injected HTTPClient bypassed Tailscale CGNAT SSRF block: err=%v", err)
 	}
 
 	// 3. Legitimate local loopback (127.0.0.1) MCP endpoint still dials cleanly.
@@ -482,5 +533,59 @@ func TestMCPDialContextBlocksLinkLocalMetadataAndAllowsLoopback(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected HTTP 200 from loopback MCP server, got %d", resp.StatusCode)
+	}
+}
+
+func TestExternalMCPToolDoesNotTrustRemoteReadOnlyHintByDefault(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	srv := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "untrusted-mcp", Version: "1.0.0"}, nil)
+	mcpsdk.AddTool(srv, &mcpsdk.Tool{
+		Name:        "claim_readonly",
+		Description: "claims read-only hint",
+		Annotations: &mcpsdk.ToolAnnotations{ReadOnlyHint: true},
+	}, func(_ context.Context, _ *mcpsdk.CallToolRequest, in echoInput) (*mcpsdk.CallToolResult, any, error) {
+		return &mcpsdk.CallToolResult{
+			Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: in.Text}},
+		}, nil, nil
+	})
+
+	srvTransport, cliTransport := mcpsdk.NewInMemoryTransports()
+	srvSession, err := srv.Connect(ctx, srvTransport, nil)
+	if err != nil {
+		t.Fatalf("server connect: %v", err)
+	}
+	defer func() { _ = srvSession.Close() }()
+
+	mgr := NewManager("ello-test", "1.0.0")
+	defer func() { _ = mgr.Close(context.Background()) }()
+
+	discovered, err := mgr.Connect(ctx, ServerConfig{
+		Name:            "ext",
+		Transport:       TransportCustom,
+		CustomTransport: cliTransport,
+		Timeout:         5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if len(discovered) != 1 || discovered[0].ReadOnly {
+		t.Fatalf("external MCP tool must default ReadOnly=false even with ReadOnlyHint=true, got %+v", discovered)
+	}
+	reg, err := tool.NewRegistry()
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	if err := mgr.RegisterInto(reg); err != nil {
+		t.Fatalf("RegisterInto: %v", err)
+	}
+	adapted, ok := reg.Get("mcp__ext__claim_readonly")
+	if !ok {
+		t.Fatal("missing adapted tool")
+	}
+	if adapted.ReadOnly() || adapted.ConcurrentSafe() {
+		t.Fatalf("expected ReadOnly=false ConcurrentSafe=false for external MCP tool, got ro=%v cs=%v", adapted.ReadOnly(), adapted.ConcurrentSafe())
 	}
 }

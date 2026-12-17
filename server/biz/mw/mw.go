@@ -1,6 +1,6 @@
 // Package mw provides composable Hertz HTTP middlewares (RequestID, Recovery,
-// OTelTracing, NetworkBoundary, BodyLimit, Idempotency, Auth, RequireRole) and
-// ByteDance gopool panic handler registration.
+// OTelTracing, NetworkBoundary, BodyLimit, Idempotency, Auth, RequireRole,
+// RequireScope) and ByteDance gopool panic handler registration.
 package mw
 
 import (

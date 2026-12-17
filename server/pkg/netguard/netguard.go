@@ -1,6 +1,3 @@
-// Package netguard enforces Loopback, LAN, and Tailscale network boundaries,
-// single-decode file:// and outbound HTTP/URL anti-smuggling guards, and a
-// pure-stdlib Tailscale LocalAPI WhoIs client (zero tsnet dependency).
 package netguard
 
 import (

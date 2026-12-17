@@ -16,6 +16,14 @@ import (
 	"github.com/LunaY77/ello/server/pkg/proc"
 )
 
+const (
+	// defaultExitedShellTTL bounds how long completed background shells remain
+	// readable before automatic eviction.
+	defaultExitedShellTTL = 10 * time.Minute
+	// maxRetainedExitedShells caps retained completed background shells in memory.
+	maxRetainedExitedShells = 64
+)
+
 type backgroundShell struct {
 	mu           sync.Mutex
 	cmd          *exec.Cmd
@@ -26,18 +34,26 @@ type backgroundShell struct {
 	done         chan struct{}
 	notify       chan struct{}
 	exitCode     *int
+	exitedAt     time.Time
 }
 
 // ShellManager owns background shell subprocesses bound to proc.TreeGuard so
-// every spawned command tree is deterministically reaped on cancel or Close.
+// every spawned command tree is deterministically reaped on cancel or Close,
+// while completed entries are bounded by TTL and capacity limits.
 type ShellManager struct {
-	mu     sync.RWMutex
-	shells map[string]*backgroundShell
+	mu              sync.RWMutex
+	shells          map[string]*backgroundShell
+	exitedTTL       time.Duration
+	maxRetainedExit int
 }
 
-// NewShellManager creates an empty ShellManager.
+// NewShellManager creates an empty ShellManager with bounded exited-shell retention.
 func NewShellManager() *ShellManager {
-	return &ShellManager{shells: make(map[string]*backgroundShell, 4)}
+	return &ShellManager{
+		shells:          make(map[string]*backgroundShell, 4),
+		exitedTTL:       defaultExitedShellTTL,
+		maxRetainedExit: maxRetainedExitedShells,
+	}
 }
 
 // Start launches command in the background under proc.TreeGuard and returns its task_id.
@@ -92,6 +108,7 @@ func (m *ShellManager) Start(ctx context.Context, workDir, command string) (stri
 		notify: make(chan struct{}, 1),
 	}
 	m.mu.Lock()
+	m.pruneExitedLocked(time.Now())
 	m.shells[taskID] = sh
 	m.mu.Unlock()
 
@@ -111,10 +128,12 @@ func (m *ShellManager) Start(ctx context.Context, workDir, command string) (stri
 		code := extractExitCode(waitErr)
 		sh.mu.Lock()
 		sh.exitCode = &code
+		sh.exitedAt = time.Now()
 		sh.mu.Unlock()
 		_ = guard.Close()
 		close(sh.done)
 		sh.signal()
+		m.pruneExited()
 	})
 	return taskID, nil
 }
@@ -144,7 +163,80 @@ func (m *ShellManager) ReadNew(ctx context.Context, taskID string, stdinText *st
 		case <-timer.C:
 		}
 	}
-	return sh.consumeUnread()
+	out, exitCode, err := sh.consumeUnread()
+	if exitCode != nil {
+		m.pruneExited()
+	}
+	return out, exitCode, err
+}
+
+// PruneExited removes completed background shells older than maxAge (or all
+// completed shells when maxAge <= 0) and returns the number of removed entries.
+func (m *ShellManager) PruneExited(maxAge time.Duration) int {
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	removed := 0
+	for id, sh := range m.shells {
+		exited, exitedAt := sh.exitState()
+		if !exited {
+			continue
+		}
+		if maxAge <= 0 || now.Sub(exitedAt) >= maxAge {
+			delete(m.shells, id)
+			removed++
+		}
+	}
+	return removed
+}
+
+func (m *ShellManager) pruneExited() {
+	m.mu.Lock()
+	m.pruneExitedLocked(time.Now())
+	m.mu.Unlock()
+}
+
+func (m *ShellManager) pruneExitedLocked(now time.Time) {
+	ttl := m.exitedTTL
+	if ttl <= 0 {
+		ttl = defaultExitedShellTTL
+	}
+	capLimit := m.maxRetainedExit
+	if capLimit <= 0 {
+		capLimit = maxRetainedExitedShells
+	}
+
+	type exitedEntry struct {
+		id       string
+		exitedAt time.Time
+	}
+	var retained []exitedEntry
+	for id, sh := range m.shells {
+		exited, exitedAt := sh.exitState()
+		if !exited {
+			continue
+		}
+		if now.Sub(exitedAt) >= ttl {
+			delete(m.shells, id)
+			continue
+		}
+		retained = append(retained, exitedEntry{id: id, exitedAt: exitedAt})
+	}
+	if len(retained) <= capLimit {
+		return
+	}
+	// Evict oldest exited shells until within capacity limit.
+	for len(retained) > capLimit {
+		oldestIdx := 0
+		for i := 1; i < len(retained); i++ {
+			if retained[i].exitedAt.Before(retained[oldestIdx].exitedAt) {
+				oldestIdx = i
+			}
+		}
+		delete(m.shells, retained[oldestIdx].id)
+		retained = append(retained[:oldestIdx], retained[oldestIdx+1:]...)
+	}
 }
 
 // Cancel terminates a background shell's entire process tree.
@@ -273,6 +365,15 @@ func (s *backgroundShell) consumeUnread() (string, *int, error) {
 	s.mu.Unlock()
 
 	return truncateTailBytesUTF8(raw, dropped, MaxShellOutputBytes), code, nil
+}
+
+func (s *backgroundShell) exitState() (bool, time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.exitCode == nil {
+		return false, time.Time{}
+	}
+	return true, s.exitedAt
 }
 
 func (s *backgroundShell) signal() {
