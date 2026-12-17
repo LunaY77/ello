@@ -397,21 +397,39 @@ func (s *RunScheduler) updateRunStatus(
 }
 
 func (s *RunScheduler) recordRunPID(ctx context.Context, runID string, pid int64) {
-	var lastErr error
-	for attempt := range pidPersistMaxAttempts {
-		lastErr = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-			_, err := tx.Run.WithContext(ctx).Where(tx.Run.ID.Eq(runID)).Update(tx.Run.HarnessPID, pid)
+	s.recordRunPIDWith(ctx, runID, pid, func(txCtx context.Context) error {
+		return s.db.WriteTx(txCtx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+			_, err := tx.Run.WithContext(txCtx).Where(tx.Run.ID.Eq(runID)).Update(tx.Run.HarnessPID, pid)
 			return nil, err
 		})
+	})
+}
+
+func (s *RunScheduler) recordRunPIDWith(ctx context.Context, runID string, pid int64, writeFn func(context.Context) error) {
+	var lastErr error
+	for attempt := range pidPersistMaxAttempts {
+		if ctx.Err() != nil {
+			lastErr = ctx.Err()
+			break
+		}
+		lastErr = writeFn(ctx)
 		if lastErr == nil {
 			return
 		}
-		if attempt == 0 {
+		if attempt+1 < pidPersistMaxAttempts {
+			if ctx.Err() != nil {
+				break
+			}
 			timer := time.NewTimer(10 * time.Millisecond)
 			select {
 			case <-ctx.Done():
 				timer.Stop()
-				break
+				s.logger.ErrorContext(ctx, "failed to record harness subprocess PID for run",
+					"run_id", runID,
+					"pid", pid,
+					"error", lastErr,
+				)
+				return
 			case <-timer.C:
 			}
 		}

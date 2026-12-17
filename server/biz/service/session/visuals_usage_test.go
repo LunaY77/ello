@@ -325,14 +325,22 @@ func TestBuildCLIResumeCommandCrossPlatform(t *testing.T) {
 	if gotSafe == nil || *gotSafe != "claude --resume=sess_123" {
 		t.Fatalf("unexpected safe POSIX resume command: %v", gotSafe)
 	}
+	gotSafeWin := session.BuildCLIResumeCommandForOS("windows", string(session.HarnessClaude), &safeID, false)
+	if gotSafeWin == nil || *gotSafeWin != "claude --resume=sess_123" {
+		t.Fatalf("unexpected safe Windows resume command: %v", gotSafeWin)
+	}
 	spacedID := "sess 123"
 	gotPOSIX := session.BuildCLIResumeCommandForOS("darwin", string(session.HarnessClaude), &spacedID, false)
 	if gotPOSIX == nil || *gotPOSIX != "claude --resume='sess 123'" {
 		t.Fatalf("unexpected quoted POSIX resume command: %v", gotPOSIX)
 	}
-	gotWin := session.BuildCLIResumeCommandForOS("windows", string(session.HarnessCodex), &spacedID, false)
-	if gotWin == nil || *gotWin != `codex resume -- "sess 123"` {
-		t.Fatalf("unexpected Windows resume command: %v", gotWin)
+	gotWinCodex := session.BuildCLIResumeCommandForOS("windows", string(session.HarnessCodex), &spacedID, false)
+	if gotWinCodex == nil || *gotWinCodex != `codex resume -- "sess 123"` {
+		t.Fatalf("unexpected Windows Codex resume command: %v", gotWinCodex)
+	}
+	gotWinClaude := session.BuildCLIResumeCommandForOS("windows", string(session.HarnessClaude), &spacedID, false)
+	if gotWinClaude == nil || *gotWinClaude != `claude --resume="sess 123"` {
+		t.Fatalf("unexpected Windows Claude resume command: %v", gotWinClaude)
 	}
 	gotNative := session.BuildCLIResumeCommandForOS("windows", string(session.HarnessNative), &safeID, false)
 	if gotNative != nil {
@@ -341,6 +349,41 @@ func TestBuildCLIResumeCommandCrossPlatform(t *testing.T) {
 	gotStale := session.BuildCLIResumeCommandForOS("darwin", string(session.HarnessClaude), &safeID, true)
 	if gotStale != nil {
 		t.Fatalf("expected nil for stale harness ref, got %v", *gotStale)
+	}
+
+	// Windows MUST fail closed (return nil) for any harness_ref containing shell
+	// metacharacters, trailing/embedded backslashes, tabs, or control bytes.
+	dangerousWindowsRefs := []struct {
+		name string
+		ref  string
+	}{
+		{name: "double_quote_cmd_chain", ref: `sess" && calc.exe`},
+		{name: "percent_env_expansion", ref: `sess%USERPROFILE%`},
+		{name: "trailing_backslash", ref: `sess\`},
+		{name: "embedded_backslash", ref: `dir\sess`},
+		{name: "powershell_subexpr", ref: `sess$(calc)`},
+		{name: "powershell_backtick", ref: "sess`calc"},
+		{name: "ampersand", ref: `sess&calc`},
+		{name: "pipe", ref: `sess|calc`},
+		{name: "semicolon", ref: `sess;calc`},
+		{name: "redirect_in", ref: `sess<in`},
+		{name: "redirect_out", ref: `sess>out`},
+		{name: "caret_escape", ref: `sess^calc`},
+		{name: "delayed_expansion_bang", ref: `sess!PATH!`},
+		{name: "open_paren", ref: `sess(1)`},
+		{name: "close_paren", ref: `sess)1`},
+		{name: "tab_char", ref: "sess\t123"},
+		{name: "control_char", ref: "sess\x07bell"},
+	}
+	for _, tc := range dangerousWindowsRefs {
+		t.Run("windows_reject_"+tc.name, func(t *testing.T) {
+			ref := tc.ref
+			for _, h := range []session.HarnessID{session.HarnessClaude, session.HarnessCodex, session.HarnessAgy} {
+				if got := session.BuildCLIResumeCommandForOS("windows", string(h), &ref, false); got != nil {
+					t.Fatalf("expected nil for Windows harness %s ref %q, got %q", h, ref, *got)
+				}
+			}
+		})
 	}
 }
 

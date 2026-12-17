@@ -1270,3 +1270,87 @@ func TestAgyLoadSessionFailsOnAuthErrorAndFallsBackOnlyOnNotFound(t *testing.T) 
 		t.Fatalf("expected EventSystemNotice with HARNESS_SESSION_RECREATED")
 	}
 }
+
+// TestAgyQuotaPollerSingleflightFirstCallerCancelDoesNotBreakSibling verifies
+// that cancelling the first caller's context in a coalesced singleflight fetch
+// unblocks the first caller immediately with context.Canceled while allowing
+// the detached shared probe to succeed for a concurrent second waiter without
+// triggering spurious backoff.
+func TestAgyQuotaPollerSingleflightFirstCallerCancelDoesNotBreakSibling(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		probeStarted := make(chan struct{})
+		releaseProbe := make(chan struct{})
+		var probeCalls atomic.Int32
+		var probeSawCancel atomic.Bool
+
+		poller := harness.NewAgyQuotaPoller(harness.AgyQuotaOptions{
+			ProbeFunc: func(probeCtx context.Context) ([]byte, error) {
+				probeCalls.Add(1)
+				close(probeStarted)
+				select {
+				case <-releaseProbe:
+				case <-probeCtx.Done():
+					probeSawCancel.Store(true)
+					return nil, probeCtx.Err()
+				}
+				return []byte(`{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"AGY","buckets":[{"id":"b1","name":"5h","window":"5h","remaining_fraction":0.75}]}]}}}`), nil
+			},
+		})
+
+		ctx1, cancel1 := context.WithCancel(context.Background())
+		defer cancel1()
+		ctx2 := context.Background()
+
+		errCh1 := make(chan error, 1)
+		go func() {
+			_, err := poller.Get(ctx1)
+			errCh1 <- err
+		}()
+		<-probeStarted
+
+		type getRes struct {
+			snap harness.AgyQuotaSnapshot
+			err  error
+		}
+		resCh2 := make(chan getRes, 1)
+		go func() {
+			snap, err := poller.Get(ctx2)
+			resCh2 <- getRes{snap: snap, err: err}
+		}()
+
+		// Wait until caller 2 is parked waiting on the same singleflight group.
+		synctest.Wait()
+
+		// Cancel caller 1: caller 1 must abort immediately, but the shared probe
+		// must remain alive for caller 2.
+		cancel1()
+		synctest.Wait()
+
+		select {
+		case err1 := <-errCh1:
+			if !errors.Is(err1, context.Canceled) {
+				t.Fatalf("expected caller 1 context.Canceled, got %v", err1)
+			}
+		default:
+			t.Fatal("expected caller 1 to unblock immediately on cancel")
+		}
+		if probeSawCancel.Load() {
+			t.Fatal("expected detached singleflight probe context NOT to be cancelled by caller 1")
+		}
+
+		// Release the shared probe: caller 2 must receive the fresh OK snapshot.
+		close(releaseProbe)
+		synctest.Wait()
+
+		res2 := <-resCh2
+		if res2.err != nil {
+			t.Fatalf("expected caller 2 to succeed, got err=%v", res2.err)
+		}
+		if res2.snap.Status != harness.AgyQuotaStatusOK || len(res2.snap.Buckets) != 1 || res2.snap.Buckets[0].UsedPercent != 25 {
+			t.Fatalf("unexpected caller 2 snapshot: %+v", res2.snap)
+		}
+		if got := probeCalls.Load(); got != 1 {
+			t.Fatalf("expected single coalesced probe call, got %d", got)
+		}
+	})
+}

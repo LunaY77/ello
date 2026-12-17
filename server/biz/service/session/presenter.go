@@ -30,9 +30,16 @@ func BuildCLIResumeCommand(harnessID string, harnessRef *string, harnessRefStale
 	return BuildCLIResumeCommandForOS(runtime.GOOS, harnessID, harnessRef, harnessRefStale)
 }
 
-// BuildCLIResumeCommandForOS builds a platform-adapted CLI resume command:
-// POSIX shells use single-quote escaping (`'\”`), while Windows uses
-// double-quote escaping safe for cmd.exe and PowerShell.
+// BuildCLIResumeCommandForOS builds a platform-adapted CLI resume command.
+//
+// Security invariants:
+//   - Rejects blank, stale, flag-like (`-` prefix), or CR/LF/NUL-containing refs.
+//   - On POSIX shells, wraps non-trivial values in single quotes (`'\”`).
+//   - On Windows, fails closed (returns nil) whenever harnessRef contains any
+//     character outside the cmd.exe + PowerShell mutually-safe allowlist
+//     (`[a-zA-Z0-9_\-./:@ ]`), blocking `"`, `%`, `\`, backtick, `$`, `&`, `|`,
+//     `;`, `<`, `>`, `^`, `!`, `(`, `)`, `\t`, and control characters from quote
+//     escape or command injection. Benign spaces are wrapped in double quotes.
 func BuildCLIResumeCommandForOS(goos, harnessID string, harnessRef *string, harnessRefStale bool) *string {
 	if harnessRef == nil || harnessRefStale {
 		return nil
@@ -41,7 +48,10 @@ func BuildCLIResumeCommandForOS(goos, harnessID string, harnessRef *string, harn
 	if ref == "" || strings.HasPrefix(ref, "-") || strings.ContainsAny(ref, "\r\n\x00") {
 		return nil
 	}
-	quoted := quoteCLIArgForOS(goos, ref)
+	quoted, ok := quoteCLIArgForOS(goos, ref)
+	if !ok {
+		return nil
+	}
 	var cmd string
 	switch HarnessID(harnessID) {
 	case HarnessClaude:
@@ -61,12 +71,9 @@ func isShellSafeChar(c byte) bool {
 		c == '_' || c == '-' || c == '.' || c == '/' || c == ':' || c == '@'
 }
 
-func quoteCLIArgForOS(goos, s string) string {
+func quoteCLIArgForOS(goos, s string) (string, bool) {
 	if s == "" {
-		if goos == "windows" {
-			return `""`
-		}
-		return "''"
+		return "", false
 	}
 	safe := true
 	for i := 0; i < len(s); i++ {
@@ -76,29 +83,21 @@ func quoteCLIArgForOS(goos, s string) string {
 		}
 	}
 	if safe {
-		return s
+		return s, true
 	}
 	if goos == "windows" {
-		// Escape backslashes preceding quotes, embedded double quotes, and cmd/PowerShell
-		// variable expansion characters (`%`, `$`, backtick) inside double quotes.
-		var b strings.Builder
-		b.WriteByte('"')
+		// Fail closed on any character that cannot be quoted safely and identically
+		// across both cmd.exe and PowerShell (`"`, `%`, `\`, backtick, `$`, `&`, `|`,
+		// `;`, `<`, `>`, `^`, `!`, `(`, `)`, `\t`, and control/non-ASCII bytes).
 		for i := 0; i < len(s); i++ {
-			switch s[i] {
-			case '"':
-				b.WriteString(`\"`)
-			case '`':
-				b.WriteString("``")
-			case '$':
-				b.WriteString("`$")
-			default:
-				b.WriteByte(s[i])
+			c := s[i]
+			if !isShellSafeChar(c) && c != ' ' {
+				return "", false
 			}
 		}
-		b.WriteByte('"')
-		return b.String()
+		return `"` + s + `"`, true
 	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'", true
 }
 
 // Cursor is the decoded keyset pagination tuple (pinned, updated_at, id).

@@ -974,8 +974,20 @@ func (p *QuotaPoller) Refresh(ctx context.Context) (QuotaSnapshot, error) {
 }
 
 func (p *QuotaPoller) doSingleflightFetch(ctx context.Context, startRev int64) (QuotaSnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		p.mu.Lock()
+		snap := p.snapshotWithStaleLocked(p.clock())
+		p.mu.Unlock()
+		return snap, err
+	}
+	// Detach the shared singleflight fetch from the first caller's cancellation
+	// so one aborted request cannot cancel an in-flight probe (or trigger backoff)
+	// for coalesced sibling callers. Bound the detached context by agyUsageTimeout
+	// while still honoring each caller's own ctx.Done() in the select below.
 	ch := p.flight.DoChan("quota", func() (any, error) {
-		return p.fetch(ctx, startRev)
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agyUsageTimeout)
+		defer cancel()
+		return p.fetch(fetchCtx, startRev)
 	})
 	select {
 	case res := <-ch:
