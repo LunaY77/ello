@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/oklog/ulid/v2"
 
+	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/pairing"
@@ -34,6 +36,65 @@ const (
 	// PairingURIVersion is the supported pairing protocol URI version.
 	PairingURIVersion = pairing.URIVersion
 )
+
+// RevocationNotifier disconnects active realtime channels (WebSocket with 4401
+// and active Global SSE subscriptions) when a device is revoked.
+type RevocationNotifier interface {
+	KickDevice(deviceID string, closeCode int, reason string) int
+	HasDeviceConnections(deviceID string) bool
+}
+
+// OnlineHostInfo summarizes an online execution node for GET /v1/devices.
+type OnlineHostInfo struct {
+	HostID       string
+	DeviceID     string
+	Capabilities []string
+}
+
+// OnlineHostProvider exposes live execution host summaries for device listing
+// and control-plane health checks.
+type OnlineHostProvider interface {
+	ListOnlineHosts() []OnlineHostInfo
+}
+
+// ObservabilityStatusProvider exposes live tracer/exporter configuration for
+// GET /v1/health and GET /v1/bootstrap.
+type ObservabilityStatusProvider interface {
+	ObservabilitySummary() *authmodel.BootstrapObservabilitySummary
+}
+
+// HarnessSummaryProvider exposes discovered harness summaries for
+// GET /v1/bootstrap without coupling auth to harness internals.
+type HarnessSummaryProvider interface {
+	ListBootstrapHarnesses(ctx context.Context) ([]*authmodel.BootstrapHarnessSummary, error)
+}
+
+// SecretRegistrar is an optional narrow seam allowing ServerIdentityStore and
+// DeviceAuthService to register high-entropy secrets with an external redactor.
+type SecretRegistrar interface {
+	RegisterSecret(secret string)
+}
+
+// ParsedPairingURI holds the validated fields decoded from ello://pair?v=1&....
+type ParsedPairingURI = pairing.ParsedURI
+
+// FormatPairingURI builds a canonical ello://pair?v=1&e=...&c=...&fp=...&r=<u|n>&x=<unix>[&m=r] URI.
+func FormatPairingURI(endpoint, code, fingerprint, role string, expiresUnix int64, transportHint string) (string, error) {
+	return pairing.FormatURI(endpoint, code, fingerprint, role, expiresUnix, transportHint)
+}
+
+// ParsePairingURI strictly parses and validates an ello://pair?v=1&... URI,
+// rejecting authority smuggling (userinfo/port/fragment), duplicate query keys,
+// malleable base64url, endpoint URL smuggling, and public cleartext HTTP.
+func ParsePairingURI(rawURI string) (*ParsedPairingURI, error) {
+	return pairing.ParseURI(rawURI)
+}
+
+// NormalizePairingEndpoint normalizes a configured pairing address or listen
+// host/port into a clean endpoint URL without a trailing slash using pkg/netguard.
+func NormalizePairingEndpoint(pairingAddress, fallbackHost string, fallbackPort int) string {
+	return pairing.NormalizeEndpoint(pairingAddress, fallbackHost, fallbackPort)
+}
 
 // DefaultRoleScopes maps canonical roles to their immutable default scope lists.
 func DefaultRoleScopes(role string) []string {
@@ -236,4 +297,19 @@ func ParseUTCISO(raw string) (time.Time, error) {
 		return time.Time{}, err
 	}
 	return t.UTC(), nil
+}
+
+func cloneStringPtr(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func derefString(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/network/standard"
 
+	"github.com/LunaY77/ello/server/biz/dal/model"
 	authhandler "github.com/LunaY77/ello/server/biz/handler/auth"
 	bothandler "github.com/LunaY77/ello/server/biz/handler/bot"
 	wshandler "github.com/LunaY77/ello/server/biz/handler/workspace"
@@ -118,6 +119,22 @@ func startBotTestServer(t *testing.T) *botTestEnv {
 	}
 }
 
+func seedTestProject(t *testing.T, bundle *botsvc.SQLiteBundle, id, name, rootPath string) {
+	t.Helper()
+	now := bundle.DB().NowISO()
+	if err := bundle.DB().WriterQuery.Project.WithContext(context.Background()).Create(&model.Project{
+		ID:        id,
+		Name:      name,
+		RootPath:  rootPath,
+		HostID:    "local",
+		Revision:  1,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed project %s: %v", id, err)
+	}
+}
+
 func doReq(t *testing.T, method, url, token string, headers map[string]string, body any) (*http.Response, []byte) {
 	t.Helper()
 	var reader io.Reader
@@ -174,9 +191,7 @@ func TestBotFoldersAndBotsLifecycleRoutesE2E(t *testing.T) {
 	}
 
 	// Seed a project for grant/revoke routes.
-	if err := env.bundle.SeedProject(context.Background(), "proj_01", "ello", t.TempDir()); err != nil {
-		t.Fatalf("SeedProject: %v", err)
-	}
+	seedTestProject(t, env.bundle, "proj_01", "ello", t.TempDir())
 
 	// 1. Create two Bots + duplicate name conflict (409) + unknown field (422).
 	r, b := doReq(t, http.MethodPost, env.baseURL+"/v1/bots", env.token, nil, map[string]any{
@@ -396,9 +411,7 @@ func TestSoulMemoryTidyAndProjectMemoryRoutesE2E(t *testing.T) {
 	env := startBotTestServer(t)
 	defer env.cleanup()
 
-	if err := env.bundle.SeedProject(context.Background(), "proj_mem", "memproj", t.TempDir()); err != nil {
-		t.Fatalf("SeedProject: %v", err)
-	}
+	seedTestProject(t, env.bundle, "proj_mem", "memproj", t.TempDir())
 	botView, err := env.bundle.Bots.Create(context.Background(), botsvc.CreateBotInput{Name: "membot", Role: "Memory tester"})
 	if err != nil {
 		t.Fatalf("Create bot: %v", err)
@@ -1089,9 +1102,7 @@ func TestPutMemoryTopicLengthValidation(t *testing.T) {
 	env := startBotTestServer(t)
 	defer env.cleanup()
 
-	if err := env.bundle.SeedProject(context.Background(), "proj_memlen", "memlen", t.TempDir()); err != nil {
-		t.Fatalf("SeedProject: %v", err)
-	}
+	seedTestProject(t, env.bundle, "proj_memlen", "memlen", t.TempDir())
 	botView, err := env.bundle.Bots.Create(context.Background(), botsvc.CreateBotInput{Name: "memlen_bot"})
 	if err != nil {
 		t.Fatalf("Create bot: %v", err)

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/LunaY77/ello/server/biz/service/bot/memory"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -80,10 +81,10 @@ func TestMemorySoulTopicsAndSandboxSecurity(t *testing.T) {
 			t.Errorf("GetBotTopic(%q): expected MemoryInvalid, got %v", badTopic, err)
 		}
 	}
-	sandbox, _ := newRootSandbox(home)
+	sandbox, _ := memory.NewRootSandbox(home)
 	for _, badRel := range []string{"../outside.md", "bots/CON.md", "bots/a.md::$DATA", `\\?\C:\secret`, "C:foo", "bots/a.md."} {
-		if _, _, _, err := sandbox.readRegularFile(badRel); !errors.Is(err, errno.InvalidPathSegment) {
-			t.Errorf("readRegularFile(%q): expected InvalidPathSegment, got %v", badRel, err)
+		if _, _, _, err := sandbox.ReadRegularFile(badRel); !errors.Is(err, errno.InvalidPathSegment) {
+			t.Errorf("ReadRegularFile(%q): expected InvalidPathSegment, got %v", badRel, err)
 		}
 	}
 
@@ -180,6 +181,11 @@ func TestMemoryTidySnapshotDiffAndUndo(t *testing.T) {
 	}
 	if run.DiffSummary.MemoryMDDiff == "" {
 		t.Fatalf("expected non-empty MEMORY.md unified diff")
+	}
+	if !strings.Contains(run.DiffSummary.MemoryMDDiff, "--- MEMORY.md (before)") ||
+		!strings.Contains(run.DiffSummary.MemoryMDDiff, "+++ MEMORY.md (after)") ||
+		!strings.Contains(run.DiffSummary.MemoryMDDiff, "@@ ") {
+		t.Fatalf("expected true unified diff output, got:\n%s", run.DiffSummary.MemoryMDDiff)
 	}
 
 	// Manual topic must remain untouched.

@@ -11,6 +11,7 @@ import (
 	botmodel "github.com/LunaY77/ello/server/biz/model/public/bot"
 	"github.com/LunaY77/ello/server/biz/pack"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -105,9 +106,9 @@ func (h *Handler) ResolveInboxItem(ctx context.Context, c *app.RequestContext) {
 	if h.waiters != nil && h.waiters.Notify(itemID, res) {
 		resumedVia = "inline"
 	}
-	pack.OK(c, botsvc.InboxResolveView{
-		InboxResolutionResult: *res,
-		ResumedVia:            resumedVia,
+	pack.OK(c, inbox.ResolveView{
+		ResolutionResult: *res,
+		ResumedVia:       resumedVia,
 	})
 }
 

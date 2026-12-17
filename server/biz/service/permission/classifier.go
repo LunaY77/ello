@@ -3,6 +3,8 @@ package permission
 import (
 	"fmt"
 	"strings"
+
+	"github.com/LunaY77/ello/server/biz/service/permission/shell"
 )
 
 // ReadonlyTools lists workspace and memory tools that perform strictly read-only operations.
@@ -24,31 +26,27 @@ var ShellTools = map[string]struct{}{
 	"bash": {}, "shell": {}, "run_command": {}, "exec_command": {}, "terminal_exec": {},
 }
 
-var browserReadTools = map[string]struct{}{
-	"browser_tabs": {}, "browser_snapshot": {}, "browser_read_markdown": {},
-	"browser_screenshot": {}, "browser_logs": {}, "browser_annotations_read": {},
-}
-
-var browserWriteTools = map[string]struct{}{
-	"browser_goto": {}, "browser_act": {}, "browser_batch": {}, "browser_write": {},
-}
-
-var browserHandoffTools = map[string]struct{}{
-	"browser_handoff": {},
-}
-
-var computerReadTools = map[string]struct{}{
-	"computer_capabilities": {}, "computer_apps": {}, "computer_windows": {},
-	"computer_state": {}, "computer_wait": {},
-}
-
-var computerWriteTools = map[string]struct{}{
-	"computer_act": {}, "computer_foreground": {},
-}
-
-var pathArgKeys = []string{"file_path", "path", "target_path", "destination", "dest", "src", "source"}
-
-var commandArgKeys = []string{"command", "cmd", "script", "commandline", "command_line"}
+var (
+	browserReadTools = map[string]struct{}{
+		"browser_tabs": {}, "browser_snapshot": {}, "browser_read_markdown": {},
+		"browser_screenshot": {}, "browser_logs": {}, "browser_annotations_read": {},
+	}
+	browserWriteTools = map[string]struct{}{
+		"browser_goto": {}, "browser_act": {}, "browser_batch": {}, "browser_write": {},
+	}
+	browserHandoffTools = map[string]struct{}{
+		"browser_handoff": {},
+	}
+	computerReadTools = map[string]struct{}{
+		"computer_capabilities": {}, "computer_apps": {}, "computer_windows": {},
+		"computer_state": {}, "computer_wait": {},
+	}
+	computerWriteTools = map[string]struct{}{
+		"computer_act": {}, "computer_foreground": {},
+	}
+	pathArgKeys    = []string{"file_path", "path", "target_path", "destination", "dest", "src", "source"}
+	commandArgKeys = []string{"command", "cmd", "script", "commandline", "command_line"}
+)
 
 // ResolvePermissionMode resolves the effective requested mode following the
 // 4-layer precedence: session override > bot config > project default > global default.
@@ -88,7 +86,7 @@ func CollectPaths(arguments ToolInput, meta RiskMetadata) []string {
 		collected = appendNonBlank(collected, arguments.StringFieldsFold(key)...)
 	}
 	collected = appendNonBlank(collected, arguments.StringSliceFieldsFold("paths")...)
-	return dedupeStrings(collected)
+	return shell.DedupeStrings(collected)
 }
 
 func appendNonBlank(dst []string, vals ...string) []string {
@@ -115,7 +113,7 @@ func CollectCommands(arguments ToolInput) []string {
 			}
 		}
 	}
-	return dedupeStrings(collected)
+	return shell.DedupeStrings(collected)
 }
 
 // ExtractCommandText extracts the primary shell command string from standard argument keys.
@@ -270,7 +268,8 @@ func ClassifyAction(
 }
 
 // ApplyPermissionMatrix evaluates the 4-tier permission mode matrix against
-// action category and risk level.
+// action category and risk level. Browser handoffs always require human action
+// regardless of effectiveMode.
 func ApplyPermissionMatrix(
 	effectiveMode Mode,
 	category Category,

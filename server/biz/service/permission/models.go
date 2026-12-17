@@ -9,48 +9,6 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// RiskLevel classifies operation impact from read-only (L0) to non-bypassable
-// hard-blocked security boundaries (L3).
-type RiskLevel string
-
-// Canonical operation risk levels in ascending severity order.
-const (
-	RiskL0 RiskLevel = "L0"
-	RiskL1 RiskLevel = "L1"
-	RiskL2 RiskLevel = "L2"
-	RiskL3 RiskLevel = "L3"
-)
-
-// Severity returns the comparable numeric severity (0..3) of r.
-func (r RiskLevel) Severity() int {
-	switch r {
-	case RiskL0:
-		return 0
-	case RiskL1:
-		return 1
-	case RiskL2:
-		return 2
-	case RiskL3:
-		return 3
-	default:
-		return 2
-	}
-}
-
-// MaxRisk returns the highest severity RiskLevel from levels, or RiskL0 when empty.
-func MaxRisk(levels ...RiskLevel) RiskLevel {
-	if len(levels) == 0 {
-		return RiskL0
-	}
-	best := levels[0]
-	for _, lv := range levels[1:] {
-		if lv.Severity() > best.Severity() {
-			best = lv
-		}
-	}
-	return best
-}
-
 // Action represents the final enforcement decision emitted by the permission engine.
 type Action string
 
@@ -133,7 +91,6 @@ type Policy struct {
 	PreserveWinBackslash *bool
 }
 
-// effectiveDefaultMode returns the normalized fallback default mode ("accept_edits").
 func (p Policy) effectiveDefaultMode() Mode {
 	if p.DefaultMode == "" || p.DefaultMode == ModeInherit {
 		return ModeAcceptEdits
@@ -151,48 +108,6 @@ type PathCheckResult struct {
 	RiskLevel          RiskLevel `json:"risk_level"`
 	ReasonCode         string    `json:"reason_code"`
 	Reason             string    `json:"reason"`
-}
-
-// ShellRedirectionInfo describes a parsed POSIX shell redirection node.
-type ShellRedirectionInfo struct {
-	Operator string `json:"operator"`
-	FD       string `json:"fd,omitempty"`
-	Target   string `json:"target"`
-	IsOutput bool   `json:"is_output"`
-}
-
-// ShellSubcommandInfo summarizes a single parsed simple shell command.
-type ShellSubcommandInfo struct {
-	Executable     string                 `json:"executable,omitempty"`
-	Argv           []string               `json:"argv,omitempty"`
-	EnvAssignments []string               `json:"env_assignments,omitempty"`
-	Redirections   []ShellRedirectionInfo `json:"redirections,omitempty"`
-	InSubshell     bool                   `json:"in_subshell"`
-	IsSafe         bool                   `json:"is_safe"`
-	Reason         string                 `json:"reason,omitempty"`
-}
-
-// ShellAnalysisResult contains the complete Shell Token/AST security verdict.
-type ShellAnalysisResult struct {
-	RawCommand             string                `json:"raw_command"`
-	Subcommands            []ShellSubcommandInfo `json:"subcommands,omitempty"`
-	Operators              []string              `json:"operators,omitempty"`
-	ParseError             string                `json:"parse_error,omitempty"`
-	HasCompound            bool                  `json:"has_compound"`
-	HasPipe                bool                  `json:"has_pipe"`
-	HasSubshell            bool                  `json:"has_subshell"`
-	HasCommandSubstitution bool                  `json:"has_command_substitution"`
-	HasVariableExpansion   bool                  `json:"has_variable_expansion"`
-	HasProcessSubstitution bool                  `json:"has_process_substitution"`
-	HasOutputRedirection   bool                  `json:"has_output_redirection"`
-	HasBackground          bool                  `json:"has_background"`
-	HasEnvOverride         bool                  `json:"has_env_override"`
-	HasWrapperExec         bool                  `json:"has_wrapper_exec"`
-	ReferencedPaths        []string              `json:"referenced_paths,omitempty"`
-	RiskLevel              RiskLevel             `json:"risk_level"`
-	IsSafeL1               bool                  `json:"is_safe_l1"`
-	IsElloHostPrimitive    bool                  `json:"is_ello_host_primitive"`
-	Reasons                []string              `json:"reasons,omitempty"`
 }
 
 // Decision represents the final 4-level permission engine verdict.
