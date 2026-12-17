@@ -24,6 +24,11 @@ type CodexOptions struct {
 	RPCTimeout           time.Duration
 	Redactor             *eventbus.SecretRedactor
 	Clock                func() time.Time
+	ConfigDir            string
+	LookupEnv            func(string) string
+	EnableLiveDiscovery  *bool
+	DiscoveryTimeout     time.Duration
+	DiscoveryCacheTTL    time.Duration
 }
 
 // CodexAdapter bridges Ello runs to `codex app-server` over bidirectional
@@ -38,6 +43,14 @@ type CodexAdapter struct {
 	rpcTimeout           time.Duration
 	redactor             *eventbus.SecretRedactor
 	clock                func() time.Time
+	configDir            string
+	lookupEnv            func(string) string
+	liveDiscovery        bool
+	discoveryTimeout     time.Duration
+	discoveryTTL         time.Duration
+
+	discoveryMu    sync.Mutex
+	discoveryCache codexDiscoveryCache
 }
 
 // NewCodexAdapter constructs a CodexAdapter.
@@ -59,8 +72,20 @@ func NewCodexAdapter(opts CodexOptions) *CodexAdapter {
 		rpcTimeout = 20 * time.Second
 	}
 	prober := opts.VersionProber
+	liveDiscovery := opts.VersionProber == nil
+	if opts.EnableLiveDiscovery != nil {
+		liveDiscovery = *opts.EnableLiveDiscovery
+	}
 	if prober == nil {
 		prober = DefaultVersionProber(opts.CmdFactory)
+	}
+	discoveryTimeout := opts.DiscoveryTimeout
+	if discoveryTimeout <= 0 {
+		discoveryTimeout = defaultCodexDiscoveryTimeout
+	}
+	discoveryTTL := opts.DiscoveryCacheTTL
+	if discoveryTTL <= 0 {
+		discoveryTTL = defaultCodexDiscoveryCacheTTL
 	}
 	return &CodexAdapter{
 		binary:               bin,
@@ -71,6 +96,11 @@ func NewCodexAdapter(opts CodexOptions) *CodexAdapter {
 		rpcTimeout:           rpcTimeout,
 		redactor:             defaultRedactor(opts.Redactor),
 		clock:                opts.Clock,
+		configDir:            opts.ConfigDir,
+		lookupEnv:            opts.LookupEnv,
+		liveDiscovery:        liveDiscovery,
+		discoveryTimeout:     discoveryTimeout,
+		discoveryTTL:         discoveryTTL,
 	}
 }
 
@@ -98,18 +128,24 @@ func (a *CodexAdapter) Capabilities() Capabilities {
 	}
 }
 
-// Probe inspects local `codex` CLI availability, version, and model schemas.
+// Probe inspects local `codex` CLI availability, version, and dynamically
+// discovered model schemas from `codex app-server` (`model/list`) and local
+// `$CODEX_HOME` / `~/.codex` configuration.
 func (a *CodexAdapter) Probe(ctx context.Context) (ProbeResult, error) {
+	installed, ver := a.versionProber(ctx, a.binary)
+	models := a.discoverModels(ctx, installed)
 	return probeCLIHarness(ctx, cliProbeSpec{
 		harnessID:       session.HarnessCodex,
 		displayName:     "Codex CLI",
 		binary:          a.binary,
 		minVersion:      MinCodexVersion,
 		capabilities:    a.Capabilities(),
-		defaultModels:   DefaultCodexModels,
+		defaultModels:   models,
 		defaultCommands: DefaultCodexCommands,
-		versionProber:   a.versionProber,
-		clock:           a.clock,
+		versionProber: func(_ context.Context, _ string) (bool, string) {
+			return installed, ver
+		},
+		clock: a.clock,
 	}), nil
 }
 

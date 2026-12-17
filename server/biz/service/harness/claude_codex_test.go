@@ -505,6 +505,8 @@ func TestCodexJSONRPCNullIDNotificationAndGuardedVersionProber(t *testing.T) {
 		Binary:        "codex",
 		CmdFactory:    helperCmdFactory("codex-null-id"),
 		VersionProber: harness.DefaultVersionProber(helperCmdFactory("version-mock")),
+		ConfigDir:     t.TempDir(),
+		LookupEnv:     func(string) string { return "" },
 	})
 	probe, err := adapter.Probe(ctx)
 	if err != nil || !probe.Installed || probe.CLIVersion == nil || *probe.CLIVersion != "2.3.4" {

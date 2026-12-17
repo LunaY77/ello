@@ -2,7 +2,9 @@ package harness
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/LunaY77/ello/server/biz/service/permission"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -177,4 +179,140 @@ func ClassifyClaudeErrorText(text string) *errno.ErrNo {
 		}
 	}
 	return nil
+}
+
+const (
+	maxDiscoveredModels = 512
+	maxModelIDBytes     = 256
+)
+
+var canonicalEffortOrder = []string{
+	"none",
+	"minimal",
+	"low",
+	"medium",
+	"high",
+	"xhigh",
+	"max",
+}
+
+var canonicalEffortRank = map[string]int{
+	"none":    0,
+	"minimal": 1,
+	"low":     2,
+	"medium":  3,
+	"high":    4,
+	"xhigh":   5,
+	"max":     6,
+}
+
+func parseContextWindowRaw(raws ...json.RawMessage) int64 {
+	for _, raw := range raws {
+		if n := parsePositiveJSONInt64(raw); n > 0 {
+			return n
+		}
+		if s, ok := extractStrictJSONString(raw); ok {
+			if n, valid := parseContextWindowString(s); valid && n > 0 {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+func parseContextWindowString(raw string) (int64, bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return 0, false
+	}
+	var mult int64 = 1
+	switch {
+	case strings.HasSuffix(s, "m"):
+		mult = 1_000_000
+		s = strings.TrimSuffix(s, "m")
+	case strings.HasSuffix(s, "k"):
+		mult = 1_000
+		s = strings.TrimSuffix(s, "k")
+	}
+	if s == "" {
+		return 0, false
+	}
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 {
+		return n * mult, true
+	}
+	if f, err := strconv.ParseFloat(s, 64); err == nil && f > 0 && mult > 1 {
+		n := int64(f * float64(mult))
+		if n > 0 {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+func isCanonicalEffort(raw string) (string, bool) {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if _, ok := canonicalEffortRank[lower]; ok {
+		return lower, true
+	}
+	return "", false
+}
+
+func canonicalizeEffortLevels(raw []string) []string {
+	seen := make(map[string]struct{}, len(raw))
+	for _, item := range raw {
+		if canon, ok := isCanonicalEffort(item); ok {
+			seen[canon] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for _, level := range canonicalEffortOrder {
+		if _, ok := seen[level]; ok {
+			out = append(out, level)
+		}
+	}
+	return out
+}
+
+func sanitizeModelID(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > maxModelIDBytes || strings.HasPrefix(trimmed, "-") {
+		return "", false
+	}
+	for _, r := range trimmed {
+		if r == 0 || r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return "", false
+		}
+	}
+	return trimmed, true
+}
+
+func firstStrictJSONString(raws ...json.RawMessage) string {
+	for _, raw := range raws {
+		if s, ok := extractStrictJSONString(raw); ok {
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
+}
+
+func firstStrictJSONBool(raws ...json.RawMessage) (bool, bool) {
+	for _, raw := range raws {
+		if b, ok := parseStrictJSONBool(raw); ok {
+			return b, true
+		}
+	}
+	return false, false
+}
+
+func parseLooseBool(raw string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true, true
+	case "0", "false", "no", "off":
+		return false, true
+	default:
+		return false, false
+	}
 }

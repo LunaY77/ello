@@ -1,7 +1,10 @@
 package harness
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/LunaY77/ello/server/biz/service/permission"
 )
@@ -74,6 +77,17 @@ type codexInitializeParams struct {
 }
 
 type codexEmptyParams struct{}
+
+type codexModelListParams struct {
+	Cursor string `json:"cursor,omitempty"`
+}
+
+type codexModelListResult struct {
+	Data          []json.RawMessage `json:"data"`
+	Models        []json.RawMessage `json:"models"`
+	NextCursor    json.RawMessage   `json:"nextCursor"`
+	NextCursorSnk json.RawMessage   `json:"next_cursor"`
+}
 
 type codexTextInput struct {
 	Type string `json:"type"`
@@ -165,4 +179,191 @@ func extractNestedJSONID(raw json.RawMessage) string {
 	}
 	id, _ := extractStrictJSONString(nested.ID)
 	return id
+}
+
+const maxCodexModelListPages = 5
+
+type codexModelRecord struct {
+	id              string
+	key             string
+	displayName     string
+	contextWindow   int64
+	effortLevels    []string
+	hasEffortLevels bool
+	supportsVision  bool
+	hasVision       bool
+	hidden          bool
+	isDefault       bool
+}
+
+type codexRawModelEntry struct {
+	ID                        json.RawMessage `json:"id"`
+	Model                     json.RawMessage `json:"model"`
+	Slug                      json.RawMessage `json:"slug"`
+	DisplayName               json.RawMessage `json:"displayName"`
+	DisplayNameSnake          json.RawMessage `json:"display_name"`
+	Name                      json.RawMessage `json:"name"`
+	SupportedReasoningEfforts json.RawMessage `json:"supportedReasoningEfforts"`
+	SupportedReasoningLevels  json.RawMessage `json:"supported_reasoning_levels"`
+	ReasoningEfforts          json.RawMessage `json:"reasoningEfforts"`
+	EffortLevels              json.RawMessage `json:"effortLevels"`
+	EffortLevelsSnake         json.RawMessage `json:"effort_levels"`
+	Efforts                   json.RawMessage `json:"efforts"`
+	ContextWindow             json.RawMessage `json:"contextWindow"`
+	ContextWindowSnake        json.RawMessage `json:"context_window"`
+	Context                   json.RawMessage `json:"context"`
+	InputModalities           json.RawMessage `json:"inputModalities"`
+	InputModalitiesSnake      json.RawMessage `json:"input_modalities"`
+	SupportsVision            json.RawMessage `json:"supportsVision"`
+	SupportsVisionSnake       json.RawMessage `json:"supports_vision"`
+	Images                    json.RawMessage `json:"images"`
+	Hidden                    json.RawMessage `json:"hidden"`
+	IsDefault                 json.RawMessage `json:"isDefault"`
+	IsDefaultSnake            json.RawMessage `json:"is_default"`
+}
+
+type codexCatalogEnvelope struct {
+	Models []json.RawMessage `json:"models"`
+	Data   []json.RawMessage `json:"data"`
+}
+
+func fetchCodexModelListPages(ctx context.Context, rpc *JSONRPCClient) []codexModelRecord {
+	var records []codexModelRecord
+	cursor := ""
+	for range maxCodexModelListPages {
+		rawRes, err := rpc.Call(ctx, "model/list", codexModelListParams{Cursor: cursor})
+		if err != nil || !isJSONObject(rawRes) {
+			break
+		}
+		var pageRes codexModelListResult
+		if err := json.Unmarshal(rawRes, &pageRes); err != nil {
+			break
+		}
+		items := pageRes.Data
+		if len(items) == 0 {
+			items = pageRes.Models
+		}
+		for _, item := range items {
+			if rec, ok := parseCodexModelRecord(item); ok {
+				records = append(records, rec)
+				if len(records) >= maxDiscoveredModels {
+					return records
+				}
+			}
+		}
+		nextCursor := firstStrictJSONString(pageRes.NextCursor, pageRes.NextCursorSnk)
+		if nextCursor == "" || nextCursor == cursor {
+			break
+		}
+		cursor = nextCursor
+	}
+	return records
+}
+
+func loadCodexCatalogFile(path string) []codexModelRecord {
+	raw, ok := readRegularFileLimited(path, maxLocalConfigFileBytes)
+	if !ok {
+		return nil
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	var items []json.RawMessage
+	switch trimmed[0] {
+	case '[':
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return nil
+		}
+	case '{':
+		var env codexCatalogEnvelope
+		if err := json.Unmarshal(trimmed, &env); err != nil {
+			return nil
+		}
+		items = env.Models
+		if len(items) == 0 {
+			items = env.Data
+		}
+	default:
+		return nil
+	}
+	out := make([]codexModelRecord, 0, len(items))
+	for _, item := range items {
+		if rec, valid := parseCodexModelRecord(item); valid {
+			out = append(out, rec)
+			if len(out) >= maxDiscoveredModels {
+				break
+			}
+		}
+	}
+	return out
+}
+
+func parseCodexModelRecord(raw json.RawMessage) (codexModelRecord, bool) {
+	if !isJSONObject(raw) {
+		return codexModelRecord{}, false
+	}
+	var entry codexRawModelEntry
+	if err := json.Unmarshal(raw, &entry); err != nil {
+		return codexModelRecord{}, false
+	}
+	rawID := firstStrictJSONString(entry.ID, entry.Model, entry.Slug)
+	id, ok := sanitizeModelID(rawID)
+	if !ok {
+		return codexModelRecord{}, false
+	}
+	rec := codexModelRecord{
+		id:            id,
+		key:           strings.ToLower(id),
+		displayName:   firstStrictJSONString(entry.DisplayName, entry.DisplayNameSnake, entry.Name),
+		contextWindow: parseContextWindowRaw(entry.ContextWindow, entry.ContextWindowSnake, entry.Context),
+	}
+	if levels, has := parseEffortFieldRaw(
+		entry.SupportedReasoningEfforts,
+		entry.SupportedReasoningLevels,
+		entry.ReasoningEfforts,
+		entry.EffortLevels,
+		entry.EffortLevelsSnake,
+		entry.Efforts,
+	); has {
+		rec.hasEffortLevels = true
+		rec.effortLevels = levels
+	}
+	if v, has := parseCodexVision(entry); has {
+		rec.hasVision = true
+		rec.supportsVision = v
+	}
+	if h, ok := firstStrictJSONBool(entry.Hidden); ok {
+		rec.hidden = h
+	}
+	if d, ok := firstStrictJSONBool(entry.IsDefault, entry.IsDefaultSnake); ok {
+		rec.isDefault = d
+	}
+	return rec, true
+}
+
+func parseCodexVision(entry codexRawModelEntry) (bool, bool) {
+	if v, ok := firstStrictJSONBool(entry.SupportsVision, entry.SupportsVisionSnake, entry.Images); ok {
+		return v, true
+	}
+	for _, raw := range []json.RawMessage{entry.InputModalities, entry.InputModalitiesSnake} {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || trimmed[0] != '[' {
+			continue
+		}
+		var mods []json.RawMessage
+		if err := json.Unmarshal(trimmed, &mods); err != nil {
+			continue
+		}
+		for _, m := range mods {
+			if s, ok := extractStrictJSONString(m); ok {
+				lower := strings.ToLower(strings.TrimSpace(s))
+				if lower == "image" || lower == "images" || lower == "vision" {
+					return true, true
+				}
+			}
+		}
+		return false, true
+	}
+	return false, false
 }

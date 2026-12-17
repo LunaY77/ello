@@ -169,14 +169,26 @@ func TestSSEBusHeartbeat15sSynctest(t *testing.T) {
 				frames = append(frames, frame)
 				count := len(frames)
 				mu.Unlock()
-				if count >= 2 {
+				if count >= 3 {
 					cancel()
 				}
 				return nil
 			})
 		}()
 
+		// Initial ": connected\n\n" comment flushes immediately at t=0.
 		synctest.Wait()
+		mu.Lock()
+		initialCount := len(frames)
+		var initialFrame string
+		if initialCount > 0 {
+			initialFrame = frames[0]
+		}
+		mu.Unlock()
+		if initialCount != 1 || initialFrame != session.SSEConnectedFrame {
+			t.Fatalf("expected immediate ': connected\\n\\n' frame at t=0, got count=%d frame=%q", initialCount, initialFrame)
+		}
+
 		time.Sleep(15 * time.Second)
 		synctest.Wait()
 		time.Sleep(15 * time.Second)
@@ -184,12 +196,15 @@ func TestSSEBusHeartbeat15sSynctest(t *testing.T) {
 
 		err := <-doneCh
 		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("expected context.Canceled after 2 heartbeats, got %v", err)
+			t.Fatalf("expected context.Canceled after connected + 2 heartbeats, got %v", err)
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		if len(frames) < 2 || frames[0] != session.SSEHeartbeatFrame || frames[1] != session.SSEHeartbeatFrame {
-			t.Fatalf("expected 2 ': ping\\n\\n' heartbeats, got %q", frames)
+		if len(frames) < 3 ||
+			frames[0] != session.SSEConnectedFrame ||
+			frames[1] != session.SSEHeartbeatFrame ||
+			frames[2] != session.SSEHeartbeatFrame {
+			t.Fatalf("expected connected + 2 ': ping\\n\\n' heartbeats, got %q", frames)
 		}
 	})
 }
