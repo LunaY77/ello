@@ -1,5 +1,11 @@
 package auth
 
+import (
+	"context"
+
+	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
+)
+
 // RevocationNotifier disconnects active realtime channels (WebSocket with 4401
 // and active Global SSE subscriptions) when a device is revoked.
 type RevocationNotifier interface {
@@ -18,6 +24,18 @@ type OnlineHostInfo struct {
 // and control-plane health checks.
 type OnlineHostProvider interface {
 	ListOnlineHosts() []OnlineHostInfo
+}
+
+// ObservabilityStatusProvider exposes live tracer/exporter configuration for
+// GET /v1/health and GET /v1/bootstrap.
+type ObservabilityStatusProvider interface {
+	ObservabilitySummary() *authmodel.BootstrapObservabilitySummary
+}
+
+// HarnessSummaryProvider exposes discovered harness summaries for
+// GET /v1/bootstrap without coupling auth to harness internals.
+type HarnessSummaryProvider interface {
+	ListBootstrapHarnesses(ctx context.Context) ([]*authmodel.BootstrapHarnessSummary, error)
 }
 
 // SecretRegistrar is an optional narrow seam allowing ServerIdentityStore and

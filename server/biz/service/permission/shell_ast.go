@@ -19,7 +19,15 @@ func NewShellCommandAnalyzer() *ShellCommandAnalyzer {
 
 // Analyze parses and evaluates a single shell command against policy.
 func (a *ShellCommandAnalyzer) Analyze(ctx context.Context, command string, policy *Policy) ShellAnalysisResult {
-	_ = ctx
+	if ctx != nil && ctx.Err() != nil {
+		return ShellAnalysisResult{
+			RawCommand: command,
+			ParseError: ctx.Err().Error(),
+			RiskLevel:  RiskL2,
+			IsSafeL1:   false,
+			Reasons:    []string{"Shell analysis cancelled before completion; escalating to L2 approval."},
+		}
+	}
 	return a.analyzeDepth(command, policy, 0)
 }
 
@@ -47,15 +55,11 @@ func (a *ShellCommandAnalyzer) analyzeDepth(command string, policy *Policy, dept
 	if policy != nil {
 		preserveWin = policy.PreserveWinBackslash
 	}
-	tokens, err := TokenizePOSIX(command, preserveWin)
+	parsed, err := ParseShellAST(command, preserveWin)
 	if err != nil {
 		return a.parseFailureResult(command, err, policy, depth)
 	}
-	parsedCmds, operators, hasSubshell, err := ParseTokens(tokens)
-	if err != nil {
-		return a.parseFailureResult(command, err, policy, depth)
-	}
-	if len(parsedCmds) == 0 {
+	if len(parsed.Commands) == 0 {
 		return ShellAnalysisResult{
 			RawCommand: command,
 			ParseError: "No executable command found.",
@@ -64,7 +68,7 @@ func (a *ShellCommandAnalyzer) analyzeDepth(command string, policy *Policy, dept
 			Reasons:    []string{"Command contains no executable subcommands."},
 		}
 	}
-	return a.evaluateAST(command, parsedCmds, operators, hasSubshell, policy, depth)
+	return a.evaluateAST(command, parsed, policy, depth)
 }
 
 type structuralFlags struct {
@@ -80,12 +84,12 @@ type structuralFlags struct {
 	hasEnvOverride bool
 }
 
-func collectStructuralFlags(parsedCmds []ParsedCommand, operators []string, hasSubshell bool) structuralFlags {
+func collectStructuralFlags(parsed *ParsedShellAST) structuralFlags {
 	flags := structuralFlags{
-		hasCompound: len(parsedCmds) > 1,
-		hasSubshell: hasSubshell,
+		hasCompound: parsed.HasCompound || len(parsed.Commands) > 1,
+		hasSubshell: parsed.HasSubshell,
 	}
-	for _, op := range operators {
+	for _, op := range parsed.Operators {
 		switch op {
 		case "&&", "||", ";", "\n":
 			flags.hasCompound = true
@@ -95,7 +99,7 @@ func collectStructuralFlags(parsedCmds []ParsedCommand, operators []string, hasS
 			flags.hasBackground = true
 		}
 	}
-	for _, cmd := range parsedCmds {
+	for _, cmd := range parsed.Commands {
 		mergeCommandStructuralFlags(&flags, cmd)
 	}
 	return flags
@@ -144,9 +148,7 @@ func (f structuralFlags) reasons() []string {
 
 func (a *ShellCommandAnalyzer) evaluateAST(
 	rawCommand string,
-	parsedCmds []ParsedCommand,
-	operators []string,
-	hasSubshell bool,
+	parsed *ParsedShellAST,
 	policy *Policy,
 	depth int,
 ) ShellAnalysisResult {
@@ -154,12 +156,12 @@ func (a *ShellCommandAnalyzer) evaluateAST(
 	if policy != nil {
 		effectivePolicy = *policy
 	}
-	if IsSafeElloHostPrimitive(parsedCmds, operators, hasSubshell, &effectivePolicy) {
+	if !parsed.HasCompound && IsSafeElloHostPrimitive(parsed.Commands, parsed.Operators, parsed.HasSubshell, &effectivePolicy) {
 		return ShellAnalysisResult{
 			RawCommand: rawCommand,
 			Subcommands: []ShellSubcommandInfo{{
 				Executable: "ello",
-				Argv:       append([]string(nil), parsedCmds[0].Argv...),
+				Argv:       append([]string(nil), parsed.Commands[0].Argv...),
 				IsSafe:     true,
 			}},
 			RiskLevel:           RiskL0,
@@ -168,7 +170,7 @@ func (a *ShellCommandAnalyzer) evaluateAST(
 		}
 	}
 
-	flags := collectStructuralFlags(parsedCmds, operators, hasSubshell)
+	flags := collectStructuralFlags(parsed)
 	reasons := flags.reasons()
 	highestRisk := RiskL1
 	if len(reasons) > 0 {
@@ -176,11 +178,11 @@ func (a *ShellCommandAnalyzer) evaluateAST(
 	}
 
 	scanCWD := ResolveCWDForScan(&effectivePolicy)
-	subInfos := make([]ShellSubcommandInfo, 0, len(parsedCmds))
+	subInfos := make([]ShellSubcommandInfo, 0, len(parsed.Commands))
 	var refPaths []string
 	hasWrapper := false
 
-	for _, cmd := range parsedCmds {
+	for _, cmd := range parsed.Commands {
 		info, cmdRisk, isWrap := evaluateSubcommand(cmd, effectivePolicy.ExtraSafeCommands, &reasons)
 		subInfos = append(subInfos, info)
 		highestRisk = MaxRisk(highestRisk, cmdRisk)
@@ -193,7 +195,7 @@ func (a *ShellCommandAnalyzer) evaluateAST(
 	return ShellAnalysisResult{
 		RawCommand:             rawCommand,
 		Subcommands:            subInfos,
-		Operators:              append([]string(nil), operators...),
+		Operators:              append([]string(nil), parsed.Operators...),
 		HasCompound:            flags.hasCompound,
 		HasPipe:                flags.hasPipe,
 		HasSubshell:            flags.hasSubshell,
@@ -230,6 +232,19 @@ func evaluateSubcommand(
 	exe := NormalizeExecutableName(cmd.Argv[0])
 	args := cmd.Argv[1:]
 	_, isWrap := WrapperExecutables[NormalizeExecutableName(cmd.Argv[0], true)]
+
+	if reason, hit := checkDynamicCommandHeadL3(cmd, args); hit {
+		*reasons = append(*reasons, reason)
+		return ShellSubcommandInfo{
+			Executable:     exe,
+			Argv:           append([]string(nil), cmd.Argv...),
+			EnvAssignments: append([]string(nil), cmd.EnvAssignments...),
+			Redirections:   append([]ShellRedirectionInfo(nil), cmd.Redirections...),
+			InSubshell:     cmd.InSubshell,
+			IsSafe:         false,
+			Reason:         reason,
+		}, RiskL3, isWrap
+	}
 
 	if l3Reason, hit := IsL3ShellCommand(exe, args); hit {
 		*reasons = append(*reasons, l3Reason)
@@ -307,8 +322,36 @@ func (a *ShellCommandAnalyzer) analyzeArgv(argv []string, policy *Policy, depth 
 			}
 		}
 	}
-	parsedCmds := []ParsedCommand{{Argv: append([]string(nil), argv...)}}
-	return a.evaluateAST(strings.Join(argv, " "), parsedCmds, nil, false, policy, depth)
+	parsed := &ParsedShellAST{Commands: []ParsedCommand{{Argv: append([]string(nil), argv...)}}}
+	return a.evaluateAST(strings.Join(argv, " "), parsed, policy, depth)
+}
+
+// checkDynamicCommandHeadL3 conservatively blocks command-substitution
+// obfuscation in executable position (e.g. `$(printf op) item get secret`) and
+// unresolved variable command heads combined with vault/keychain subcommand
+// signatures so dynamic first words cannot evade L3 blocking.
+func checkDynamicCommandHeadL3(cmd ParsedCommand, args []string) (string, bool) {
+	if cmd.Argv0HasCmdSub {
+		return "Hard-blocked L3 dynamic command substitution in executable position.", true
+	}
+	if !cmd.Argv0UnresolvedVar {
+		return "", false
+	}
+	for _, arg := range args {
+		if strings.HasPrefix(strings.ToLower(arg), "op://") {
+			return "Hard-blocked L3 dynamic executable referencing credential vault URI.", true
+		}
+	}
+	if len(args) > 0 {
+		sub := strings.ToLower(args[0])
+		if _, isSec := l3SecuritySubcommands[sub]; isSec {
+			return "Hard-blocked L3 dynamic executable invoking keychain subcommand.", true
+		}
+		if len(args) >= 2 && sub == "item" && strings.EqualFold(args[1], "get") {
+			return "Hard-blocked L3 dynamic executable invoking vault item retrieval.", true
+		}
+	}
+	return "", false
 }
 
 func (a *ShellCommandAnalyzer) checkNestedScripts(

@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 type fakeBackend struct {
@@ -197,7 +199,7 @@ func TestFSWatcherDoesNotFollowJunctionOrSymlinkEscape(t *testing.T) {
 		t.Fatalf("normalizeEventRelPath for deleted normal file = (%q, %v), want (\"src/deleted.go\", true)", rel, ok)
 	}
 
-	isLink, err := isSymlinkOrReparsePoint(escapeLink)
+	isLink, err := safefs.IsSymlinkOrReparsePoint(escapeLink)
 	if err != nil || !isLink {
 		t.Fatalf("isSymlinkOrReparsePoint(%q) = (%v, %v), want (true, nil)", escapeLink, isLink, err)
 	}
@@ -331,6 +333,52 @@ func TestFSWatcherWatchCloseUnblocksSlowConsumer(t *testing.T) {
 
 		// Drain buffered event and confirm events channel closes cleanly.
 		for range events {
+		}
+	})
+}
+
+func TestFSWatcherBackendErrorMarksOverflowAndUnregistersCancel(t *testing.T) {
+	root, err := ValidateRootPath(t.TempDir())
+	if err != nil {
+		t.Fatalf("ValidateRootPath: %v", err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		fb := newFakeBackend()
+		w := New(Config{
+			Debounce: 20 * time.Millisecond,
+			backendFactory: func() (rawBackend, error) {
+				return fb, nil
+			},
+		})
+		defer func() { _ = w.Close() }()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		batches, err := w.WatchBatches(ctx, root)
+		if err != nil {
+			t.Fatalf("WatchBatches: %v", err)
+		}
+
+		wantErr := errors.New("watch queue overflow ENOSPC")
+		fb.errsCh <- wantErr
+
+		time.Sleep(25 * time.Millisecond)
+		synctest.Wait()
+
+		batch := <-batches
+		if !batch.Overflow || !errors.Is(batch.Error, wantErr) {
+			t.Fatalf("expected Overflow=true and backend error, got %+v", batch)
+		}
+
+		// Canceling watch context must clean up w.cancels without calling Close.
+		cancel()
+		for range batches {
+		}
+		synctest.Wait()
+		w.mu.Lock()
+		remaining := len(w.cancels)
+		w.mu.Unlock()
+		if remaining != 0 {
+			t.Fatalf("expected 0 retained cancel entries after watch exit, got %d", remaining)
 		}
 	})
 }

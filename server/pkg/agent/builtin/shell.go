@@ -14,8 +14,8 @@ import (
 	"github.com/bytedance/gopkg/util/gopool"
 
 	"github.com/LunaY77/ello/server/pkg/agent"
-	"github.com/LunaY77/ello/server/pkg/agent/internal/envguard"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
+	"github.com/LunaY77/ello/server/pkg/envguard"
 	"github.com/LunaY77/ello/server/pkg/proc"
 )
 

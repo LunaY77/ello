@@ -66,6 +66,17 @@ func TestRegistryAndSchemaValidation(t *testing.T) {
 		}
 	}
 
+	// Corrupted or unresolvable tool schemas must fail closed (never silently pass).
+	for _, badSchema := range []string{
+		`{not-valid-json`,
+		`{"type":12345}`,
+		`{"$ref":"#/definitions/does_not_exist"}`,
+	} {
+		if err := ValidateArgs(json.RawMessage(badSchema), json.RawMessage(`{"path":"a.go"}`)); err == nil {
+			t.Fatalf("expected fail-closed validation error for corrupted schema %s", badSchema)
+		}
+	}
+
 	reg, err := NewRegistry(&stubTool{name: "alpha"}, &stubTool{name: "beta"})
 	if err != nil {
 		t.Fatalf("NewRegistry failed: %v", err)

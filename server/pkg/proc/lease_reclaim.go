@@ -24,8 +24,10 @@ func (m *LeaseManager) ReclaimLease(ctx context.Context, leaseID, ownerScope, re
 		return CleanupReport{LeaseIDs: []string{leaseID}, Reason: reason}, nil
 	}
 	rec.released = true
+	rec.releasedAt = time.Now()
 	jobs := extractStopJobsLocked([]*leaseRecord{rec})
 	m.cleanupBindLocksLocked([]*leaseRecord{rec})
+	m.pruneReleasedLocked(rec.releasedAt)
 	m.mu.Unlock()
 
 	return m.reclaimJobs(ctx, []string{rec.leaseID}, jobs, reason), nil
@@ -93,16 +95,19 @@ func (m *LeaseManager) reclaimMatching(
 	m.mu.Lock()
 	targets := make([]*leaseRecord, 0, 4)
 	leaseIDs := make([]string, 0, 4)
+	now := time.Now()
 	for _, rec := range m.leases {
 		if rec.released || !pred(rec) {
 			continue
 		}
 		rec.released = true
+		rec.releasedAt = now
 		targets = append(targets, rec)
 		leaseIDs = append(leaseIDs, rec.leaseID)
 	}
 	jobs := extractStopJobsLocked(targets)
 	m.cleanupBindLocksLocked(targets)
+	m.pruneReleasedLocked(now)
 	m.mu.Unlock()
 
 	if len(targets) == 0 {
@@ -215,6 +220,63 @@ func (m *LeaseManager) cleanupBindLocksLocked(records []*leaseRecord) {
 		if _, ok := released[k.leaseID]; ok {
 			delete(m.bindLocks, k)
 		}
+	}
+}
+
+// PruneReleased removes released lease records older than maxAge (or all
+// released leases when maxAge <= 0) and returns the number of removed records.
+func (m *LeaseManager) PruneReleased(maxAge time.Duration) int {
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	removed := 0
+	for id, rec := range m.leases {
+		if !rec.released {
+			continue
+		}
+		if maxAge <= 0 || now.Sub(rec.releasedAt) >= maxAge {
+			delete(m.leases, id)
+			removed++
+		}
+	}
+	return removed
+}
+
+func (m *LeaseManager) pruneReleasedLocked(now time.Time) {
+	retention := m.releasedRetention
+	if retention <= 0 {
+		retention = DefaultReleasedLeaseRetention
+	}
+	capLimit := m.maxRetained
+	if capLimit <= 0 {
+		capLimit = DefaultMaxRetainedReleasedLease
+	}
+
+	type releasedItem struct {
+		id         string
+		releasedAt time.Time
+	}
+	var retained []releasedItem
+	for id, rec := range m.leases {
+		if !rec.released {
+			continue
+		}
+		if !rec.releasedAt.IsZero() && now.Sub(rec.releasedAt) >= retention {
+			delete(m.leases, id)
+			continue
+		}
+		retained = append(retained, releasedItem{id: id, releasedAt: rec.releasedAt})
+	}
+	for len(retained) > capLimit {
+		oldestIdx := 0
+		for i := 1; i < len(retained); i++ {
+			if retained[i].releasedAt.Before(retained[oldestIdx].releasedAt) {
+				oldestIdx = i
+			}
+		}
+		delete(m.leases, retained[oldestIdx].id)
+		retained = append(retained[:oldestIdx], retained[oldestIdx+1:]...)
 	}
 }
 

@@ -1,9 +1,6 @@
 package permission
 
-import (
-	"fmt"
-	"strings"
-)
+import "strings"
 
 func (a *ShellCommandAnalyzer) parseFailureResult(
 	command string,
@@ -25,15 +22,14 @@ func (a *ShellCommandAnalyzer) parseFailureResult(
 		ParseError: err.Error(),
 		RiskLevel:  RiskL2,
 		IsSafeL1:   false,
-		Reasons:    []string{fmt.Sprintf("Shell parse failure escalates to L2 approval: %s", err.Error())},
+		Reasons:    []string{formatParseFailure(err)},
 	}
 }
 
-// scanRawCommandForL3 performs a best-effort fail-closed L3 scan on shell text
-// that failed strict POSIX tokenization (for example an apostrophe inside a
-// cmd/bash snippet such as `echo it's && op item get secret`) so syntax
-// mismatches can never downgrade an embedded L3 CLI, nested shell, wrapper, or
-// protected path to L2.
+// scanRawCommandForL3 performs a fail-closed L3 scan when strict Bash syntax
+// parsing fails (for example Windows cmd.exe apostrophes such as
+// `echo it's && op item get secret`) so syntax mismatches can never downgrade
+// an embedded L3 CLI, nested shell, wrapper, or protected path to L2.
 func (a *ShellCommandAnalyzer) scanRawCommandForL3(command string, policy *Policy, depth int) []string {
 	effectivePolicy := Policy{}
 	if policy != nil {
@@ -56,15 +52,11 @@ func (a *ShellCommandAnalyzer) tryStrictSegmentL3(
 	if depth >= maxNestedShellDepth {
 		return []string{"Nested shell/wrapper recursion depth exceeded maximum limit; hard-blocked (L3)."}, true
 	}
-	tokens, tokErr := TokenizePOSIX(seg, effectivePolicy.PreserveWinBackslash)
-	if tokErr != nil {
+	parsed, err := ParseShellAST(seg, effectivePolicy.PreserveWinBackslash)
+	if err != nil || len(parsed.Commands) == 0 {
 		return nil, false
 	}
-	parsedCmds, operators, hasSubshell, parseErr := ParseTokens(tokens)
-	if parseErr != nil || len(parsedCmds) == 0 {
-		return nil, false
-	}
-	res := a.evaluateAST(seg, parsedCmds, operators, hasSubshell, effectivePolicy, depth+1)
+	res := a.evaluateAST(seg, parsed, effectivePolicy, depth+1)
 	if res.RiskLevel == RiskL3 {
 		return res.Reasons, true
 	}
@@ -76,9 +68,6 @@ func (a *ShellCommandAnalyzer) scanRawSegmentForL3(
 	effectivePolicy Policy,
 	depth int,
 ) []string {
-	// If the split segment is strictly smaller than the failing input and parses
-	// cleanly, delegate to the full AST/nested analyzer so multi-layer wrappers,
-	// -enc payloads, find -exec, and nested shells cannot bypass L3.
 	if seg != trimmedCommand {
 		if strictReasons, parsed := a.tryStrictSegmentL3(seg, &effectivePolicy, depth); parsed {
 			return strictReasons
@@ -119,7 +108,7 @@ func splitRawShellSegments(command string) []string {
 	}
 	for i := 0; i < len(command); i++ {
 		ch := command[i]
-		if ch == ';' || ch == '\n' || ch == '|' || ch == '&' || ch == '(' || ch == ')' {
+		if ch == ';' || ch == '\n' || ch == '|' || ch == '&' || ch == '(' || ch == ')' || ch == '{' || ch == '}' {
 			flush()
 			continue
 		}

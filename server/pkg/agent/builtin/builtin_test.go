@@ -16,7 +16,6 @@ import (
 
 	"github.com/LunaY77/ello/server/pkg/agent"
 	"github.com/LunaY77/ello/server/pkg/agent/compaction"
-	"github.com/LunaY77/ello/server/pkg/agent/internal/netpolicy"
 	"github.com/LunaY77/ello/server/pkg/agent/skill"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
@@ -464,7 +463,7 @@ func TestWebSearchBlocksAllSSRFEndpointsAndSafeHTTPClient(t *testing.T) {
 	if client == nil || client.CheckRedirect == nil {
 		t.Fatal("expected non-nil SSRF-safe HTTP client with CheckRedirect")
 	}
-	dialFn := netpolicy.NewPublicSSRFDialContext(nil, stubResolver{ips: []netip.Addr{netip.MustParseAddr("127.0.0.1")}})
+	dialFn := netguard.NewPublicSSRFDialContext(nil, stubResolver{ips: []netip.Addr{netip.MustParseAddr("127.0.0.1")}})
 	if _, dErr := dialFn(context.Background(), "tcp", "rebind.example.com:443"); dErr == nil {
 		t.Fatal("expected DialContext to reject DNS resolution to 127.0.0.1")
 	}
@@ -649,12 +648,100 @@ func TestGrepRGJSONHyphenColonPureGoMultilineAndNegatedGlob(t *testing.T) {
 	}
 }
 
-func TestGlobExpandBracesBounded(t *testing.T) {
+func TestGlobMultiSegmentAndBraceMatching(t *testing.T) {
 	t.Parallel()
-	// 2^12 = 4096 combinations must be capped at maxBraceExpansions (128).
-	pat := strings.Repeat("{a,b}", 12)
-	expanded := expandBraces(pat)
-	if len(expanded) != maxBraceExpansions {
-		t.Fatalf("expected expandBraces capped at %d, got %d", maxBraceExpansions, len(expanded))
+	dir := t.TempDir()
+	files := []string{
+		"main.go",
+		"README.md",
+		"pkg/a/service.go",
+		"pkg/a/service_test.go",
+		"pkg/a/notes.txt",
+		"pkg/b/handler.ts",
+		"pkg/b/handler.tsx",
+	}
+	for _, rel := range files {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(full, []byte("package demo\n// NEEDLE_TOKEN\n"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+
+	globTool := NewGlobTool(dir)
+	res, err := globTool.Execute(context.Background(), json.RawMessage(`{"pattern":"**/*.go"}`))
+	if err != nil {
+		t.Fatalf("glob **/*.go failed: %v", err)
+	}
+	for _, want := range []string{"main.go", "pkg/a/service.go", "pkg/a/service_test.go"} {
+		if !strings.Contains(res.Content, want) {
+			t.Errorf("glob **/*.go missing %q in:\n%s", want, res.Content)
+		}
+	}
+	for _, unwanted := range []string{"README.md", "notes.txt", "handler.ts", "handler.tsx"} {
+		if strings.Contains(res.Content, unwanted) {
+			t.Errorf("glob **/*.go falsely matched %q in:\n%s", unwanted, res.Content)
+		}
+	}
+
+	braceRes, err := globTool.Execute(context.Background(), json.RawMessage(`{"pattern":"pkg/**/*.{ts,tsx}"}`))
+	if err != nil {
+		t.Fatalf("glob brace alternation failed: %v", err)
+	}
+	if !strings.Contains(braceRes.Content, "pkg/b/handler.ts") || !strings.Contains(braceRes.Content, "pkg/b/handler.tsx") {
+		t.Fatalf("glob brace missing expected files: %s", braceRes.Content)
+	}
+	if strings.Contains(braceRes.Content, "service.go") || strings.Contains(braceRes.Content, "notes.txt") {
+		t.Fatalf("glob brace falsely matched non-ts files: %s", braceRes.Content)
+	}
+
+	// Verify pure-Go grep multi-segment glob filter excludes non-matching files at the same depth.
+	pureGrep := NewPureGoGrepTool(dir)
+	gRes, err := pureGrep.Execute(context.Background(), json.RawMessage(`{"pattern":"NEEDLE_TOKEN","glob":"**/*.go,!**/*_test.go"}`))
+	if err != nil {
+		t.Fatalf("pure-Go grep **/*.go failed: %v", err)
+	}
+	if !strings.Contains(gRes.Content, "pkg/a/service.go") || !strings.Contains(gRes.Content, "main.go") {
+		t.Fatalf("pure-Go grep missing expected .go files: %s", gRes.Content)
+	}
+	for _, excluded := range []string{"service_test.go", "notes.txt", "README.md", "handler.ts"} {
+		if strings.Contains(gRes.Content, excluded) {
+			t.Fatalf("pure-Go grep falsely matched %q: %s", excluded, gRes.Content)
+		}
+	}
+}
+
+func TestShellManagerPrunesExitedShells(t *testing.T) {
+	t.Parallel()
+	mgr := NewShellManager()
+	mgr.maxRetainedExit = 2
+
+	dir := t.TempDir()
+	ctx := context.Background()
+	for range 4 {
+		id, err := mgr.Start(ctx, dir, "echo done")
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		for {
+			_, code, err := mgr.ReadNew(ctx, id, nil, false, 5*time.Second)
+			if err != nil {
+				t.Fatalf("ReadNew(%s): %v", id, err)
+			}
+			if code != nil {
+				break
+			}
+		}
+	}
+	mgr.mu.RLock()
+	count := len(mgr.shells)
+	mgr.mu.RUnlock()
+	if count > 2 {
+		t.Fatalf("expected exited shells bounded to <= 2, got %d", count)
+	}
+	if pruned := mgr.PruneExited(0); pruned != count {
+		t.Fatalf("PruneExited(0) = %d, want %d", pruned, count)
 	}
 }

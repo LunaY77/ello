@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 var safeGitGlobalBoolFlags = map[string]struct{}{
@@ -60,47 +62,66 @@ var safeGitBranchFlags = map[string]struct{}{
 	"--no-contains":  {},
 }
 
-var safeElloHostSubcommands = map[string]struct{}{
-	"memory":   {},
-	"ask":      {},
-	"mail":     {},
-	"swarm":    {},
-	"items":    {},
-	"worktree": {},
-	"bot":      {},
-}
+var (
+	safeElloSubcommandActions = map[string]map[string]struct{}{
+		"memory": {
+			"search": {},
+			"read":   {},
+			"write":  {},
+			"--help": {},
+			"-h":     {},
+		},
+		"bot": {
+			"create": {},
+			"--help": {},
+			"-h":     {},
+		},
+		"worktree": {
+			"list":   {},
+			"--help": {},
+			"-h":     {},
+		},
+		"swarm": {
+			"status": {},
+			"--help": {},
+			"-h":     {},
+		},
+		"items": {
+			"list":   {},
+			"show":   {},
+			"--help": {},
+			"-h":     {},
+		},
+		"mail": {
+			"inbox":  {},
+			"--help": {},
+			"-h":     {},
+		},
+		"ask": {
+			"--help": {},
+			"-h":     {},
+		},
+	}
 
-var safeElloMemoryActions = map[string]struct{}{
-	"search": {},
-	"read":   {},
-	"write":  {},
-	"--help": {},
-	"-h":     {},
-}
-
-var safeElloBotActions = map[string]struct{}{
-	"create": {},
-	"--help": {},
-	"-h":     {},
-}
-
-var dangerousElloFlags = map[string]struct{}{
-	"-o":           {},
-	"-f":           {},
-	"--output":     {},
-	"--file":       {},
-	"--config":     {},
-	"--env":        {},
-	"--exec":       {},
-	"--shell":      {},
-	"--eval":       {},
-	"--cmd":        {},
-	"--command":    {},
-	"--bridge-url": {},
-	"--token":      {},
-	"--run-token":  {},
-	"--api-token":  {},
-}
+	dangerousElloFlags = map[string]struct{}{
+		"-o":           {},
+		"-f":           {},
+		"--on":         {},
+		"--output":     {},
+		"--file":       {},
+		"--config":     {},
+		"--env":        {},
+		"--exec":       {},
+		"--shell":      {},
+		"--eval":       {},
+		"--cmd":        {},
+		"--command":    {},
+		"--bridge-url": {},
+		"--token":      {},
+		"--run-token":  {},
+		"--api-token":  {},
+	}
+)
 
 func scanGitGlobalFlags(args []string) (idx int, ok bool, reason string) {
 	for idx < len(args) && strings.HasPrefix(args[idx], "-") {
@@ -213,7 +234,7 @@ func trustedHostElloPaths(policy *Policy) map[string]struct{} {
 		candidates[normCasePath(realpathClean(whichEllo))] = struct{}{}
 	}
 	if policy != nil && strings.TrimSpace(policy.ElloHome) != "" {
-		homeBin := filepath.Join(expandHome(stripWindowsExtendedPrefix(policy.ElloHome)), "run", "bin")
+		homeBin := filepath.Join(expandHome(safefs.StripExtendedPrefix(policy.ElloHome)), "run", "bin")
 		for _, name := range binNames {
 			candidates[normCasePath(realpathClean(filepath.Join(homeBin, name)))] = struct{}{}
 		}
@@ -263,8 +284,9 @@ func hasDangerousElloFlag(args []string) bool {
 }
 
 // IsSafeElloHostPrimitive reports whether the parsed AST is a single strictly
-// controlled built-in "ello memory|ask|mail|swarm|items|worktree|bot" command
-// eligible for L0 automatic allow.
+// controlled built-in "ello <subcommand> <action>" command eligible for L0
+// automatic allow. Destructive subcommand actions and remote routing (--on)
+// are always escalated to L2.
 func IsSafeElloHostPrimitive(cmds []ParsedCommand, ops []string, hasSubshell bool, policy *Policy) bool {
 	if len(cmds) != 1 || len(ops) > 0 || hasSubshell {
 		return false
@@ -274,29 +296,15 @@ func IsSafeElloHostPrimitive(cmds []ParsedCommand, ops []string, hasSubshell boo
 		cmd.HasCmdSub || cmd.HasVarExp || cmd.HasProcSub || len(cmd.EmbeddedSnippets) > 0 {
 		return false
 	}
-	if len(cmd.Argv) < 2 || !isControlledElloExecutable(cmd.Argv[0], policy) {
+	if len(cmd.Argv) < 3 || !isControlledElloExecutable(cmd.Argv[0], policy) {
 		return false
 	}
-	sub := cmd.Argv[1]
-	if _, ok := safeElloHostSubcommands[sub]; !ok {
+	allowedActions, ok := safeElloSubcommandActions[cmd.Argv[1]]
+	if !ok {
 		return false
 	}
-	rest := cmd.Argv[2:]
-	if sub == "memory" {
-		if len(rest) == 0 {
-			return false
-		}
-		if _, ok := safeElloMemoryActions[rest[0]]; !ok {
-			return false
-		}
+	if _, actionAllowed := allowedActions[cmd.Argv[2]]; !actionAllowed {
+		return false
 	}
-	if sub == "bot" {
-		if len(rest) == 0 {
-			return false
-		}
-		if _, ok := safeElloBotActions[rest[0]]; !ok {
-			return false
-		}
-	}
-	return !hasDangerousElloFlag(rest)
+	return !hasDangerousElloFlag(cmd.Argv[2:])
 }

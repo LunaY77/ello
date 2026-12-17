@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -128,14 +129,15 @@ func NewLangfuseScoresClient(cfg LangfuseScoresConfig) (*LangfuseScoresClient, e
 	if cfg.Policy != nil {
 		policy = *cfg.Policy
 	}
-	if _, err := netguard.ValidateOutboundURL(*clean, policy); err != nil {
+	parsedURL, err := netguard.ValidateOutboundURL(*clean, policy)
+	if err != nil {
 		return nil, fmt.Errorf("invalid langfuse base_url: %w", err)
 	}
 	timeout := cfg.Timeout
 	if timeout <= 0 {
 		timeout = DefaultScoresTimeout
 	}
-	client := newNoRedirectHTTPClient(cfg.HTTPClient, timeout)
+	client := newHardenedNoRedirectHTTPClient(cfg.HTTPClient, parsedURL, timeout)
 	token := base64.StdEncoding.EncodeToString([]byte(pk + ":" + sk))
 	return &LangfuseScoresClient{
 		baseURL:    *clean,
@@ -172,11 +174,16 @@ func (c *LangfuseScoresClient) SubmitScore(ctx context.Context, sub ScoreSubmiss
 		msg := "Langfuse scores client is not configured"
 		return ScoreResult{Delivered: false, Error: &msg}
 	}
+	wireValue, err := normalizeScoreWireValue(sub.Value, sub.DataType)
+	if err != nil {
+		msg := c.redact(err.Error())
+		return ScoreResult{Delivered: false, Error: &msg}
+	}
 	wire := langfuseScoreWirePayload{
 		ID:            sub.ScoreID,
 		TraceID:       sub.TraceID,
 		Name:          c.redact(sub.Name),
-		Value:         normalizeScoreWireValue(sub.Value, sub.DataType),
+		Value:         wireValue,
 		DataType:      sub.DataType,
 		ObservationID: sub.ObservationID,
 	}
@@ -257,70 +264,97 @@ func extractReturnedScoreID(body []byte) string {
 	return strings.TrimSpace(parsed.ID)
 }
 
-func normalizeScoreWireValue(val any, dataType ScoreDataType) any {
+func normalizeScoreWireValue(val any, dataType ScoreDataType) (any, error) {
 	switch dataType {
 	case ScoreDataTypeBoolean:
 		return normalizeBoolScoreValue(val)
 	case ScoreDataTypeNumeric:
 		return normalizeNumericScoreValue(val)
+	case ScoreDataTypeCategorical:
+		if val == nil {
+			return nil, fmt.Errorf("categorical score value must not be nil")
+		}
+		s := strings.TrimSpace(fmt.Sprint(val))
+		if s == "" {
+			return nil, fmt.Errorf("categorical score value must not be empty")
+		}
+		return s, nil
 	default:
-		return fmt.Sprint(val)
+		return nil, fmt.Errorf("unsupported score data_type %q", dataType)
 	}
 }
 
-func normalizeBoolScoreValue(val any) int {
+func normalizeBoolScoreValue(val any) (int, error) {
 	switch v := val.(type) {
 	case bool:
 		if v {
-			return 1
+			return 1, nil
 		}
-		return 0
+		return 0, nil
 	case float64:
-		if v != 0 {
-			return 1
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, fmt.Errorf("invalid non-finite boolean score value")
 		}
-		return 0
+		if v == 1 {
+			return 1, nil
+		}
+		if v == 0 {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("boolean score numeric value must be 0 or 1, got %v", v)
 	case int64:
-		if v != 0 {
-			return 1
+		if v == 1 {
+			return 1, nil
 		}
-		return 0
+		if v == 0 {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("boolean score integer value must be 0 or 1, got %d", v)
 	case int:
-		if v != 0 {
-			return 1
+		if v == 1 {
+			return 1, nil
 		}
-		return 0
+		if v == 0 {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("boolean score integer value must be 0 or 1, got %d", v)
 	case string:
 		switch strings.ToLower(strings.TrimSpace(v)) {
 		case "1", "true", "yes", "up", "pass", "passed":
-			return 1
+			return 1, nil
+		case "0", "false", "no", "down", "fail", "failed":
+			return 0, nil
 		default:
-			return 0
+			return 0, fmt.Errorf("invalid boolean score value %q", v)
 		}
 	default:
-		return 0
+		return 0, fmt.Errorf("invalid boolean score value of type %T", val)
 	}
 }
 
-func normalizeNumericScoreValue(val any) float64 {
+func normalizeNumericScoreValue(val any) (float64, error) {
 	switch v := val.(type) {
 	case bool:
 		if v {
-			return 1.0
+			return 1.0, nil
 		}
-		return 0.0
+		return 0.0, nil
 	case float64:
-		return v
-	case int64:
-		return float64(v)
-	case int:
-		return float64(v)
-	case string:
-		if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
-			return f
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, fmt.Errorf("invalid non-finite numeric score value")
 		}
-		return 0.0
+		return v, nil
+	case int64:
+		return float64(v), nil
+	case int:
+		return float64(v), nil
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, fmt.Errorf("invalid numeric score value %q", v)
+		}
+		return f, nil
 	default:
-		return 0.0
+		return 0, fmt.Errorf("invalid numeric score value of type %T", val)
 	}
 }

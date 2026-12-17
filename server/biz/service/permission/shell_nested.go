@@ -342,6 +342,7 @@ func extractNestedTargets(cmd ParsedCommand) nestedExecTargets {
 		return targets
 	case "sh", "bash", "zsh", "dash", "fish", "ksh", "csh", "tcsh", "su":
 		targets.scripts = append(targets.scripts, extractShellDashC(args)...)
+		targets.scripts = append(targets.scripts, cmd.HeredocScripts...)
 		return targets
 	case "cmd":
 		targets.cmdScripts = append(targets.cmdScripts, extractCmdNestedScripts(args)...)

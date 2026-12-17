@@ -12,7 +12,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/LunaY77/ello/server/pkg/agent/internal/pathguard"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 const (
@@ -212,7 +212,7 @@ func scanSourceDir(src SourceDir) ([]LoadedSkill, []Problem) {
 	if linkErr != nil || isLink {
 		return nil, []Problem{{Path: src.Dir, Message: "skills root directory or ancestor is a symlink, junction, or unreadable"}}
 	}
-	sb, err := pathguard.Open(src.Dir)
+	sb, err := safefs.Open(src.Dir)
 	if err != nil {
 		return nil, []Problem{{Path: src.Dir, Message: err.Error()}}
 	}
@@ -256,7 +256,7 @@ func loadSingleFromSource(src SourceDir, name string) (*LoadedSkill, *Problem) {
 	if linkErr != nil || isLink {
 		return nil, &Problem{Path: src.Dir, Message: "skills root directory or ancestor is a symlink, junction, or unreadable"}
 	}
-	sb, err := pathguard.Open(src.Dir)
+	sb, err := safefs.Open(src.Dir)
 	if err != nil {
 		return nil, &Problem{Path: src.Dir, Message: err.Error()}
 	}
@@ -274,7 +274,7 @@ func hasLinkInSourceAncestors(rawDir string) (bool, error) {
 	}
 	cur := filepath.Clean(abs)
 	for !isDarwinSystemLinkRoot(cur) {
-		isLink, lErr := pathguard.IsLinkOrReparse(cur)
+		isLink, lErr := safefs.IsSymlinkOrReparsePoint(cur)
 		if lErr != nil {
 			return false, lErr
 		}
@@ -294,13 +294,13 @@ func isDarwinSystemLinkRoot(p string) bool {
 	return runtime.GOOS == "darwin" && (p == "/var" || p == "/tmp" || p == "/etc")
 }
 
-func loadInsideSandbox(sb *pathguard.Sandbox, level Level, dirName string) (*LoadedSkill, *Problem) {
+func loadInsideSandbox(sb *safefs.Sandbox, level Level, dirName string) (*LoadedSkill, *Problem) {
 	dirAbs := filepath.Join(sb.RootDir(), dirName)
 	skillRel := dirName + "/" + SkillFileName
 	skillAbs := filepath.Join(dirAbs, SkillFileName)
 
 	// Fail closed if the skill subdirectory itself is a symlink or NTFS Junction (including dangling).
-	isDirLink, linkErr := pathguard.IsLinkOrReparse(dirAbs)
+	isDirLink, linkErr := safefs.IsSymlinkOrReparsePoint(dirAbs)
 	if linkErr != nil {
 		if errors.Is(linkErr, os.ErrNotExist) {
 			return nil, nil
@@ -318,7 +318,7 @@ func loadInsideSandbox(sb *pathguard.Sandbox, level Level, dirName string) (*Loa
 
 	// Reject symlink/junction SKILL.md or missing SKILL.md cleanly.
 	if _, lstatErr := os.Lstat(skillAbs); errors.Is(lstatErr, os.ErrNotExist) {
-		if isFileLink, rErr := pathguard.IsLinkOrReparse(skillAbs); rErr == nil && isFileLink {
+		if isFileLink, rErr := safefs.IsSymlinkOrReparsePoint(skillAbs); rErr == nil && isFileLink {
 			return nil, &Problem{Path: skillAbs, Message: "dangling symlink or junction SKILL.md is forbidden"}
 		}
 		return nil, nil
@@ -334,7 +334,7 @@ func loadInsideSandbox(sb *pathguard.Sandbox, level Level, dirName string) (*Loa
 	return parseSkillFile(string(data), dirName, dirAbs, skillAbs, level)
 }
 
-func readBoundedSkillFile(sb *pathguard.Sandbox, skillRel, skillAbs string) ([]byte, *Problem) {
+func readBoundedSkillFile(sb *safefs.Sandbox, skillRel, skillAbs string) ([]byte, *Problem) {
 	if _, _, err := sb.Resolve(skillRel, false); err != nil {
 		return nil, &Problem{Path: skillAbs, Message: err.Error()}
 	}

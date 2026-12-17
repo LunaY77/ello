@@ -1,5 +1,3 @@
-// Package envguard scrubs sensitive host credentials from subprocess
-// environments while preserving explicit caller-supplied overrides.
 package envguard
 
 import (

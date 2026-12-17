@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/LunaY77/ello/server/pkg/agent"
-	"github.com/LunaY77/ello/server/pkg/agent/internal/pathguard"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
 	"github.com/LunaY77/ello/server/pkg/proc"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 const (
@@ -124,7 +124,7 @@ func (t *GrepTool) Execute(ctx context.Context, rawArgs json.RawMessage) (tool.R
 	if err != nil {
 		return tool.Result{}, err
 	}
-	sb, err := pathguard.Open(t.rootDir)
+	sb, err := safefs.Open(t.rootDir)
 	if err != nil {
 		return tool.Result{}, agent.WrapError(agent.ErrKindSecurity, "invalid workspace root", err)
 	}
@@ -166,7 +166,7 @@ func parseGrepArgs(rawArgs json.RawMessage) (grepArgs, error) {
 	return args, nil
 }
 
-func resolveGrepTarget(sb *pathguard.Sandbox, rawPath string) (string, error) {
+func resolveGrepTarget(sb *safefs.Sandbox, rawPath string) (string, error) {
 	if strings.TrimSpace(rawPath) == "" {
 		return ".", nil
 	}
@@ -182,7 +182,7 @@ func resolveGrepTarget(sb *pathguard.Sandbox, rawPath string) (string, error) {
 
 func (t *GrepTool) runWithRipgrep(
 	ctx context.Context,
-	sb *pathguard.Sandbox,
+	sb *safefs.Sandbox,
 	rgPath, targetRel string,
 	args grepArgs,
 ) (tool.Result, bool, error) {
@@ -272,7 +272,7 @@ func buildRGArgs(args grepArgs, targetRel string) []string {
 	return opts
 }
 
-func parseRGOutput(sb *pathguard.Sandbox, args grepArgs, stdout string) (tool.Result, error) {
+func parseRGOutput(sb *safefs.Sandbox, args grepArgs, stdout string) (tool.Result, error) {
 	rawLines := splitLines(stdout)
 	switch args.OutputMode {
 	case "count":
@@ -284,7 +284,7 @@ func parseRGOutput(sb *pathguard.Sandbox, args grepArgs, stdout string) (tool.Re
 	}
 }
 
-func formatGrepFiles(sb *pathguard.Sandbox, rawLines []string, args grepArgs) (tool.Result, error) {
+func formatGrepFiles(sb *safefs.Sandbox, rawLines []string, args grepArgs) (tool.Result, error) {
 	var safePaths []string
 	for _, line := range rawLines {
 		clean := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(line), "./"))
@@ -299,7 +299,7 @@ func formatGrepFiles(sb *pathguard.Sandbox, rawLines []string, args grepArgs) (t
 	return paginateFiles(safePaths, args)
 }
 
-func formatGrepCounts(sb *pathguard.Sandbox, rawLines []string, args grepArgs) (tool.Result, error) {
+func formatGrepCounts(sb *safefs.Sandbox, rawLines []string, args grepArgs) (tool.Result, error) {
 	var counts []grepCount
 	totalMatches := 0
 	for _, line := range rawLines {
@@ -337,12 +337,12 @@ type rgJSONLineData struct {
 	LineNumber int `json:"line_number"`
 }
 
-func formatRGContent(sb *pathguard.Sandbox, rawLines []string, args grepArgs) (tool.Result, error) {
+func formatRGContent(sb *safefs.Sandbox, rawLines []string, args grepArgs) (tool.Result, error) {
 	items := parseRGJSONLines(sb, rawLines)
 	return paginateContent(items, args)
 }
 
-func parseRGJSONLines(sb *pathguard.Sandbox, rawLines []string) []grepLine {
+func parseRGJSONLines(sb *safefs.Sandbox, rawLines []string) []grepLine {
 	var items []grepLine
 	for _, line := range rawLines {
 		trimmed := strings.TrimSpace(line)

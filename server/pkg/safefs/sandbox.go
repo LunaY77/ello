@@ -1,9 +1,4 @@
-// Package pathguard provides Go 1.25 os.OpenRoot path confinement hardened
-// against Windows extended prefixes, NT object paths (\??\), UNC paths,
-// drive-relative/root-relative paths, NTFS Alternate Data Streams, trailing
-// dots/spaces, reserved Windows device names (including "CON .txt"), and
-// ancestor symlinks or NTFS Directory Junctions (including dangling junctions).
-package pathguard
+package safefs
 
 import (
 	"errors"
@@ -15,17 +10,6 @@ import (
 	"slices"
 	"strings"
 )
-
-// ErrUnsafePath indicates a path violated sandbox confinement or syntax rules.
-var ErrUnsafePath = errors.New("unsafe or disallowed path")
-
-var windowsReservedNames = map[string]struct{}{
-	"CON": {}, "PRN": {}, "AUX": {}, "NUL": {},
-	"COM1": {}, "COM2": {}, "COM3": {}, "COM4": {}, "COM5": {},
-	"COM6": {}, "COM7": {}, "COM8": {}, "COM9": {},
-	"LPT1": {}, "LPT2": {}, "LPT3": {}, "LPT4": {}, "LPT5": {},
-	"LPT6": {}, "LPT7": {}, "LPT8": {}, "LPT9": {},
-}
 
 // Sandbox confines filesystem operations to an existing canonical root directory
 // backed by Go 1.25 os.Root plus explicit ancestor symlink/reparse-point checks.
@@ -84,7 +68,7 @@ func ValidateRootDir(rawRoot string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%w: resolve root: %w", ErrUnsafePath, err)
 	}
-	realPath = stripExtendedPrefix(filepath.Clean(realPath))
+	realPath = StripExtendedPrefix(filepath.Clean(realPath))
 	fi, err := os.Stat(realPath)
 	if err != nil || !fi.IsDir() {
 		return "", fmt.Errorf("%w: root is not an existing directory", ErrUnsafePath)
@@ -103,6 +87,14 @@ func (s *Sandbox) Resolve(rawPath string, allowRoot bool) (relSlash string, absP
 	if s == nil || s.osRoot == nil {
 		return "", "", fmt.Errorf("%w: sandbox is closed", ErrUnsafePath)
 	}
+	return NormalizePathUnderRoot(s.rootReal, rawPath, allowRoot)
+}
+
+// NormalizePathUnderRoot validates rawPath relative to a canonical rootReal
+// directory (or as an absolute path inside rootReal) without opening os.Root.
+// Any forbidden syntax, symlink/NTFS junction (including dangling junctions),
+// EvalSymlinks failure, or root escape fails closed with ErrUnsafePath.
+func NormalizePathUnderRoot(rootReal, rawPath string, allowRoot bool) (relSlash string, absPath string, err error) {
 	if err := RejectForbiddenRawSyntax(rawPath); err != nil {
 		return "", "", err
 	}
@@ -115,9 +107,9 @@ func (s *Sandbox) Resolve(rawPath string, allowRoot bool) (relSlash string, absP
 
 	candidate := rawPath
 	if !filepath.IsAbs(candidate) {
-		candidate = filepath.Join(s.rootReal, candidate)
+		candidate = filepath.Join(rootReal, candidate)
 	}
-	candidate = filepath.Clean(stripExtendedPrefix(candidate))
+	candidate = filepath.Clean(StripExtendedPrefix(candidate))
 
 	existing, tail, ok := splitExistingPrefix(candidate)
 	if !ok {
@@ -128,7 +120,7 @@ func (s *Sandbox) Resolve(rawPath string, allowRoot bool) (relSlash string, absP
 			return "", "", fmt.Errorf("%w: forbidden path segment %q", ErrUnsafePath, seg)
 		}
 	}
-	if !verifyAncestorsNoLink(s.rootReal, existing) {
+	if !verifyAncestorsNoLink(rootReal, existing) {
 		return "", "", fmt.Errorf("%w: symlink, junction, or root escape detected", ErrUnsafePath)
 	}
 
@@ -136,8 +128,8 @@ func (s *Sandbox) Resolve(rawPath string, allowRoot bool) (relSlash string, absP
 	if err != nil {
 		return "", "", fmt.Errorf("%w: fail-closed symlink evaluation: %w", ErrUnsafePath, err)
 	}
-	resolvedClean := filepath.Clean(stripExtendedPrefix(resolvedExisting))
-	if !isWithinRoot(s.rootReal, resolvedClean) {
+	resolvedClean := filepath.Clean(StripExtendedPrefix(resolvedExisting))
+	if !isWithinRoot(rootReal, resolvedClean) {
 		return "", "", fmt.Errorf("%w: resolved path escapes root", ErrUnsafePath)
 	}
 
@@ -145,7 +137,7 @@ func (s *Sandbox) Resolve(rawPath string, allowRoot bool) (relSlash string, absP
 	for _, seg := range tail {
 		canonical = filepath.Join(canonical, seg)
 	}
-	rel, within := relWithinRoot(s.rootReal, canonical)
+	rel, within := relWithinRoot(rootReal, canonical)
 	if !within {
 		return "", "", fmt.Errorf("%w: path escapes sandbox root", ErrUnsafePath)
 	}
@@ -154,7 +146,7 @@ func (s *Sandbox) Resolve(rawPath string, allowRoot bool) (relSlash string, absP
 		if !allowRoot {
 			return "", "", fmt.Errorf("%w: target path points to root directory", ErrUnsafePath)
 		}
-		return ".", s.rootReal, nil
+		return ".", rootReal, nil
 	}
 	if HasUnsafeSegment(relSlash) {
 		return "", "", fmt.Errorf("%w: unsafe segment in %q", ErrUnsafePath, relSlash)
@@ -231,126 +223,9 @@ func (s *Sandbox) mkdirAll(relDir string) error {
 	return nil
 }
 
-// RejectForbiddenRawSyntax rejects empty strings, NUL/control characters,
-// Windows extended/NT prefixes (\\?\, \\.\, \??\), UNC paths, drive-relative
-// paths (C:foo), and NTFS Alternate Data Streams (foo:stream / ::$DATA).
-func RejectForbiddenRawSyntax(raw string) error {
-	if strings.TrimSpace(raw) == "" {
-		return fmt.Errorf("%w: empty path", ErrUnsafePath)
-	}
-	if strings.ContainsRune(raw, '\x00') {
-		return fmt.Errorf("%w: NUL byte in path", ErrUnsafePath)
-	}
-	if HasExtendedOrNTPrefix(raw) {
-		return fmt.Errorf("%w: Windows extended or NT device prefix is forbidden", ErrUnsafePath)
-	}
-	if IsUNCPath(raw) {
-		return fmt.Errorf("%w: UNC network path is forbidden", ErrUnsafePath)
-	}
-	if IsWindowsDriveRelative(raw) {
-		return fmt.Errorf("%w: Windows drive-relative path is forbidden", ErrUnsafePath)
-	}
-	if HasNTFSADS(raw) {
-		return fmt.Errorf("%w: NTFS alternate data stream syntax is forbidden", ErrUnsafePath)
-	}
-	return nil
-}
-
-// HasExtendedOrNTPrefix reports whether raw starts with \\?\, \\.\, //?/, //./, \??\, or /??/.
-func HasExtendedOrNTPrefix(raw string) bool {
-	if len(raw) < 4 {
-		return false
-	}
-	p := raw[:4]
-	return p == `\\?\` || p == `\\.\` || p == `//?/` || p == `//./` || p == `\??\` || p == `/??/`
-}
-
-// IsUNCPath reports whether raw starts with \\ or // (Windows SMB/UNC path).
-func IsUNCPath(raw string) bool {
-	return strings.HasPrefix(raw, `\\`) || strings.HasPrefix(raw, `//`)
-}
-
-// IsWindowsDriveRelative reports paths like "C:foo" or "C:" without a slash after ':'.
-func IsWindowsDriveRelative(raw string) bool {
-	return len(raw) >= 2 && isASCIIAlpha(raw[0]) && raw[1] == ':' &&
-		(len(raw) == 2 || (raw[2] != '\\' && raw[2] != '/'))
-}
-
-// HasNTFSADS reports whether raw contains an NTFS Alternate Data Stream colon.
-func HasNTFSADS(raw string) bool {
-	if len(raw) >= 3 && isASCIIAlpha(raw[0]) && raw[1] == ':' && (raw[2] == '\\' || raw[2] == '/') {
-		return strings.ContainsRune(raw[2:], ':')
-	}
-	return strings.ContainsRune(raw, ':')
-}
-
-func isWindowsRootRelative(raw string) bool {
-	if runtime.GOOS != "windows" {
-		return false
-	}
-	return strings.HasPrefix(raw, `\`) || strings.HasPrefix(raw, `/`)
-}
-
-func validateRawSegments(raw string) error {
-	normalized := strings.ReplaceAll(raw, `\`, "/")
-	rest := normalized
-	if len(rest) >= 3 && isASCIIAlpha(rest[0]) && rest[1] == ':' && rest[2] == '/' {
-		rest = rest[3:]
-	}
-	for _, seg := range strings.Split(rest, "/") {
-		if seg == "" || seg == "." {
-			continue
-		}
-		if HasUnsafeSegment(seg) {
-			return fmt.Errorf("%w: forbidden path segment %q", ErrUnsafePath, seg)
-		}
-	}
-	return nil
-}
-
-// HasUnsafeSegment reports whether any slash-delimited segment contains "..",
-// trailing dot/space, or a Windows reserved device name (including "CON .txt").
-func HasUnsafeSegment(relSlash string) bool {
-	for _, seg := range strings.Split(relSlash, "/") {
-		if seg == "" || seg == "." {
-			continue
-		}
-		if seg == ".." {
-			return true
-		}
-		if strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
-			return true
-		}
-		base := seg
-		if dot := strings.IndexByte(base, '.'); dot >= 0 {
-			base = base[:dot]
-		}
-		base = strings.TrimRight(base, " ")
-		if _, reserved := windowsReservedNames[strings.ToUpper(base)]; reserved {
-			return true
-		}
-	}
-	return false
-}
-
-// IsLinkOrReparse exposes platform-specific symlink + Windows NTFS reparse-point checks.
-func IsLinkOrReparse(path string) (bool, error) {
-	return isSymlinkOrReparsePoint(path)
-}
-
-func stripExtendedPrefix(raw string) string {
-	if len(raw) >= 8 && (raw[:4] == `\\?\` || raw[:4] == `//?/`) {
-		upper := strings.ToUpper(raw[4:8])
-		if upper == `UNC\` || upper == `UNC/` {
-			return `\\` + raw[8:]
-		}
-	}
-	if HasExtendedOrNTPrefix(raw) {
-		return raw[4:]
-	}
-	return raw
-}
-
+// splitExistingPrefix walks upward via os.Lstat and Windows reparse checks to
+// locate the deepest existing path prefix. Dangling NTFS junctions or any
+// non-ENOENT stat error fail closed immediately.
 func splitExistingPrefix(candidate string) (string, []string, bool) {
 	cur := candidate
 	var revTail []string
@@ -361,12 +236,9 @@ func splitExistingPrefix(candidate string) (string, []string, bool) {
 			return cur, revTail, true
 		}
 		if !errors.Is(err, os.ErrNotExist) {
-			// On Windows, a dangling NTFS Junction may report ERROR_FILE_NOT_FOUND
-			// on Stat, while Lstat succeeds or GetFileAttributes reports REPARSE_POINT.
-			// Fail closed on any non-ENOENT error (or reparse check).
 			return "", nil, false
 		}
-		if isLink, rErr := isSymlinkOrReparsePoint(cur); rErr == nil && isLink {
+		if isLink, rErr := IsSymlinkOrReparsePoint(cur); rErr == nil && isLink {
 			return "", nil, false
 		}
 		parent := filepath.Dir(cur)
@@ -384,7 +256,7 @@ func verifyAncestorsNoLink(rootReal, existing string) bool {
 		if pathsEqual(cur, rootReal) {
 			return true
 		}
-		isLink, err := isSymlinkOrReparsePoint(cur)
+		isLink, err := IsSymlinkOrReparsePoint(cur)
 		if err != nil || isLink {
 			return false
 		}
@@ -414,7 +286,7 @@ func checkAliasContainment(rootReal, cur string) (reachedRoot bool, ok bool) {
 	if err != nil {
 		return false, false
 	}
-	resolvedClean := filepath.Clean(stripExtendedPrefix(resolved))
+	resolvedClean := filepath.Clean(StripExtendedPrefix(resolved))
 	if pathsEqual(resolvedClean, rootReal) {
 		return true, true
 	}
@@ -453,8 +325,4 @@ func relWithinRoot(rootReal, target string) (string, bool) {
 		}
 	}
 	return rel, true
-}
-
-func isASCIIAlpha(b byte) bool {
-	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
 }

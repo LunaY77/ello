@@ -44,6 +44,12 @@ const (
 // required for cross-platform (especially Windows) disconnect detection.
 const DefaultSSEHeartbeatInterval = 15 * time.Second
 
+// Default network listening port and loopback endpoint shared across control-plane services.
+const (
+	DefaultListenPort       = 18421
+	DefaultLoopbackEndpoint = "http://127.0.0.1:18421"
+)
+
 // WebSocket close codes enforced across Terminal WS and HostBridge WS.
 const (
 	WSCloseNormal        = 1000

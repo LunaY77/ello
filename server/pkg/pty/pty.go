@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 
 	gopty "github.com/aymanbagabas/go-pty"
 
+	"github.com/LunaY77/ello/server/pkg/envguard"
 	"github.com/LunaY77/ello/server/pkg/proc"
 )
 
@@ -143,6 +145,9 @@ func StartWithOptions(opts StartOptions) (*Session, error) {
 	}
 	if len(opts.Env) > 0 {
 		cmd.Env = opts.Env
+	} else {
+		// Strip sensitive host credentials by default when no curated Env is provided.
+		cmd.Env = envguard.SanitizeEnv(os.Environ())
 	}
 	if err := cmd.Start(); err != nil {
 		_ = guard.Close()

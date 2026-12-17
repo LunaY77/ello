@@ -53,6 +53,42 @@ func (p *Principal) CanConnectHostBridge() bool {
 	return cls == RoleLocalAdmin || cls == RoleExecutionNode
 }
 
+// HasScope reports whether p holds the required permission scope. Wildcard
+// "*" grants all scopes, and namespace wildcards of the form "<prefix>:*" grant
+// every scope starting with "<prefix>:".
+func (p *Principal) HasScope(required string) bool {
+	if p == nil {
+		return false
+	}
+	req := strings.TrimSpace(required)
+	if req == "" {
+		return false
+	}
+	for _, granted := range p.Scopes {
+		s := strings.TrimSpace(granted)
+		if s == "*" || s == req {
+			return true
+		}
+		if strings.HasSuffix(s, ":*") && strings.HasPrefix(req, strings.TrimSuffix(s, "*")) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasAllScopes reports whether p holds every scope in required.
+func (p *Principal) HasAllScopes(required ...string) bool {
+	if p == nil {
+		return false
+	}
+	for _, scope := range required {
+		if !p.HasScope(scope) {
+			return false
+		}
+	}
+	return true
+}
+
 // LocalAdminPrincipal returns a fresh Principal representing the local daemon admin.
 func LocalAdminPrincipal() *Principal {
 	return &Principal{
@@ -275,6 +311,46 @@ func RequireRole(allowed ...Role) app.HandlerFunc {
 				WithMessage("Caller role is not permitted to access this endpoint.").
 				WithDetails(map[string]string{"role": string(principal.Role)}))
 			return
+		}
+		c.Next(ctx)
+	}
+}
+
+// RequireScope enforces fine-grained token scope authorization on
+// authenticated routes. Every scope in required must be satisfied by the
+// authenticated Principal (exact match, "<prefix>:*" namespace wildcard, or
+// global "*"). Unauthenticated requests fail with 401 MISSING_AUTH; missing
+// scopes fail with 403 FORBIDDEN.
+func RequireScope(required ...string) app.HandlerFunc {
+	reqs := make([]string, 0, len(required))
+	for _, scope := range required {
+		if trimmed := strings.TrimSpace(scope); trimmed != "" {
+			reqs = append(reqs, trimmed)
+		}
+	}
+	return func(ctx context.Context, c *app.RequestContext) {
+		if strings.EqualFold(string(c.Request.Header.Method()), http.MethodOptions) {
+			c.Next(ctx)
+			return
+		}
+		principal, ok := PrincipalFromRequest(c)
+		if !ok {
+			principal, ok = PrincipalFromContext(ctx)
+		}
+		if !ok || principal == nil {
+			WriteError(c, errno.MissingAuth)
+			return
+		}
+		for _, scope := range reqs {
+			if !principal.HasScope(scope) {
+				WriteError(c, errno.Forbidden.
+					WithMessage("Caller token does not include the required scope.").
+					WithDetails(map[string]string{
+						"role":           string(principal.Role),
+						"required_scope": scope,
+					}))
+				return
+			}
 		}
 		c.Next(ctx)
 	}

@@ -1,25 +1,21 @@
-// Package auth implements Ello's Ed25519 server identity, one-time pairing
-// protocol (ello://pair?v=1), revocable device tokens with anti-resurrection
-// cache invalidation, one-time stream tickets, and control-plane services
-// (devices, pairing, settings, events, health, and bootstrap).
 package auth
 
 import (
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math/big"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/oklog/ulid/v2"
+
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/pairing"
 )
 
 const (
@@ -30,16 +26,14 @@ const (
 	// DeviceTokenPrefix prefixes revocable device Bearer tokens.
 	DeviceTokenPrefix = "ello_dev_"
 	// PairingExchangeSignPrefix is the domain separator for Ed25519 challenge signatures.
-	PairingExchangeSignPrefix = "pairing_exchange_v1"
+	PairingExchangeSignPrefix = pairing.ExchangeSignPrefix
 	// PairingURIScheme is the custom URI scheme for QR/deep-link pairing.
-	PairingURIScheme = "ello"
+	PairingURIScheme = pairing.URIScheme
 	// PairingURIHost is the authority host in ello://pair?v=1&... URIs.
-	PairingURIHost = "pair"
+	PairingURIHost = pairing.URIHost
 	// PairingURIVersion is the supported pairing protocol URI version.
-	PairingURIVersion = "1"
+	PairingURIVersion = pairing.URIVersion
 )
-
-const crockfordAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 // DefaultRoleScopes maps canonical roles to their immutable default scope lists.
 func DefaultRoleScopes(role string) []string {
@@ -72,7 +66,7 @@ func IsValidDevicePlatform(platform string) bool {
 
 // IsValidTransportHint reports whether hint is "direct" or "relay".
 func IsValidTransportHint(hint string) bool {
-	return hint == "direct" || hint == "relay"
+	return pairing.IsValidTransportHint(hint)
 }
 
 // IsValidStreamChannel reports whether channel is a supported SSE/WS stream channel.
@@ -85,133 +79,67 @@ func IsValidStreamChannel(channel string) bool {
 	}
 }
 
-// GenerateID generates a prefixed Crockford Base32 ULID.
+// GenerateID generates a prefixed Crockford Base32 ULID using oklog/ulid/v2.
 func GenerateID(prefix string) string {
 	return GenerateIDAt(prefix, time.Now().UTC())
 }
 
-// GenerateIDAt generates a prefixed Crockford Base32 ULID using a supplied clock.
+// GenerateIDAt generates a prefixed Crockford Base32 ULID using a supplied
+// clock and panics only if prefix is invalid or CSPRNG entropy fails.
 func GenerateIDAt(prefix string, now time.Time) string {
-	tsMS := uint64(now.UnixMilli()) & ((1 << 48) - 1)
-	var randBytes [10]byte
-	_, _ = rand.Read(randBytes[:])
-	randInt := new(big.Int).SetBytes(randBytes[:])
-
-	var b strings.Builder
-	b.Grow(len(prefix) + 26)
-	b.WriteString(prefix)
-	b.WriteString(encodeCrockfordUint64(tsMS, 10))
-	b.WriteString(encodeCrockfordBigInt(randInt, 16))
-	return b.String()
+	id, err := GenerateIDAtChecked(prefix, now)
+	if err != nil {
+		panic(err)
+	}
+	return id
 }
 
-func encodeCrockfordUint64(val uint64, length int) string {
-	buf := make([]byte, length)
-	for i := length - 1; i >= 0; i-- {
-		buf[i] = crockfordAlphabet[val&0x1f]
-		val >>= 5
-	}
-	return string(buf)
-}
-
-func encodeCrockfordBigInt(val *big.Int, length int) string {
-	buf := make([]byte, length)
-	mask := big.NewInt(0x1f)
-	tmp := new(big.Int).Set(val)
-	rem := new(big.Int)
-	for i := length - 1; i >= 0; i-- {
-		rem.And(tmp, mask)
-		buf[i] = crockfordAlphabet[rem.Int64()]
-		tmp.Rsh(tmp, 5)
-	}
-	return string(buf)
+// GenerateIDAtChecked generates a cryptographically random prefixed ULID
+// anchored to now, propagating any prefix validation or CSPRNG failure.
+func GenerateIDAtChecked(prefix string, now time.Time) (string, error) {
+	return constants.NewPrefixedIDAt(prefix, now)
 }
 
 // B64URLEncodeNoPad encodes bytes into canonical unpadded URL-safe Base64.
 func B64URLEncodeNoPad(data []byte) string {
-	return base64.RawURLEncoding.EncodeToString(data)
+	return pairing.B64URLEncodeNoPad(data)
 }
 
 // B64URLDecodeNoPad strictly decodes unpadded URL-safe Base64 and rejects
 // non-canonical trailing padding bits (anti-malleability).
 func B64URLDecodeNoPad(value string) ([]byte, bool) {
-	if value == "" || !isURLSafeBase64Chars(value) || len(value)%4 == 1 {
-		return nil, false
-	}
-	decoded, err := base64.RawURLEncoding.DecodeString(value)
-	if err != nil || B64URLEncodeNoPad(decoded) != value {
-		return nil, false
-	}
-	return decoded, true
-}
-
-func isURLSafeBase64Chars(s string) bool {
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		ok := (c >= 'A' && c <= 'Z') ||
-			(c >= 'a' && c <= 'z') ||
-			(c >= '0' && c <= '9') ||
-			c == '-' || c == '_'
-		if !ok {
-			return false
-		}
-	}
-	return true
+	return pairing.B64URLDecodeNoPad(value)
 }
 
 func isValidULID(s string) bool {
-	if len(s) != 26 {
+	if len(s) != ulid.EncodedSize {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		valid := (c >= '0' && c <= '9') ||
-			(c >= 'A' && c <= 'H') ||
-			(c >= 'J' && c <= 'K') ||
-			(c >= 'M' && c <= 'N') ||
-			(c >= 'P' && c <= 'T') ||
-			(c >= 'V' && c <= 'Z')
-		if !valid {
-			return false
-		}
-	}
-	return true
+	parsed, err := ulid.ParseStrict(s)
+	return err == nil && parsed.String() == s
 }
 
 // ComputePublicKeyFingerprint returns the canonical 11-char unpadded base64url
 // encoding of SHA-256(rawPublicKey)[:8].
 func ComputePublicKeyFingerprint(rawPublicKey []byte) (string, error) {
-	if len(rawPublicKey) != 32 {
-		return "", errors.New("ed25519 raw public key must be exactly 32 bytes")
-	}
-	sum := sha256.Sum256(rawPublicKey)
-	return B64URLEncodeNoPad(sum[:8]), nil
+	return pairing.ComputePublicKeyFingerprint(rawPublicKey)
 }
 
 // IsValidChallenge reports whether challenge is a canonical 128-bit (22-char)
 // unpadded base64url string.
 func IsValidChallenge(challenge string) bool {
-	if len(challenge) != 22 {
-		return false
-	}
-	raw, ok := B64URLDecodeNoPad(challenge)
-	return ok && len(raw) == 16
+	return pairing.IsValidChallenge(challenge)
 }
 
 // IsValidPairingCode reports whether code is a canonical 128-bit (22-char)
 // unpadded base64url pairing secret.
 func IsValidPairingCode(code string) bool {
-	if len(code) != 22 {
-		return false
-	}
-	raw, ok := B64URLDecodeNoPad(code)
-	return ok && len(raw) == 16
+	return pairing.IsValidCode(code)
 }
 
 // ComputeCodeHash returns the lowercase hex SHA-256 digest of a pairing code.
 func ComputeCodeHash(code string) string {
-	sum := sha256.Sum256([]byte(code))
-	return hex.EncodeToString(sum[:])
+	return pairing.ComputeCodeHash(code)
 }
 
 // ComputeTokenHash computes the HMAC-SHA256 hex digest of rawSecret keyed by
@@ -232,7 +160,7 @@ func BuildDeviceToken(deviceID, rawSecret string) (string, error) {
 	if !isValidULID(ulidPart) {
 		return "", errors.New("device_id must contain a valid 26-char ULID suffix")
 	}
-	if len(rawSecret) != 43 || !isURLSafeBase64Chars(rawSecret) {
+	if len(rawSecret) != 43 || !pairing.IsURLSafeBase64Chars(rawSecret) {
 		return "", errors.New("raw_secret must be a 43-char urlsafe secret")
 	}
 	return DeviceTokenPrefix + ulidPart + "." + rawSecret, nil
@@ -248,7 +176,7 @@ func ParseDeviceToken(rawToken string) (deviceID string, rawSecret string, ok bo
 	if !found || strings.Contains(secretPart, ".") || !isValidULID(ulidPart) {
 		return "", "", false
 	}
-	if len(secretPart) != 43 || !isURLSafeBase64Chars(secretPart) {
+	if len(secretPart) != 43 || !pairing.IsURLSafeBase64Chars(secretPart) {
 		return "", "", false
 	}
 	return constants.PrefixDevice + ulidPart, secretPart, true
@@ -265,20 +193,14 @@ func ExtractTokenPrefix(deviceID string) string {
 
 // FormatCodePreview generates a masked display preview without revealing the full code.
 func FormatCodePreview(code string) string {
-	if len(code) <= 8 {
-		if len(code) <= 2 {
-			return code + "..."
-		}
-		return code[:2] + "..."
-	}
-	return code[:4] + "..." + code[len(code)-4:]
+	return pairing.FormatCodePreview(code)
 }
 
 // BuildPairingExchangeMessage builds the exact byte payload signed by the
 // server's Ed25519 private key during POST /v1/pairing/exchange:
 // pairing_exchange_v1|<challenge>|<server_id>|<device_id>|<sha256_hex(code)>.
 func BuildPairingExchangeMessage(challenge, serverID, deviceID, codeSHA256Hex string) []byte {
-	return []byte(PairingExchangeSignPrefix + "|" + challenge + "|" + serverID + "|" + deviceID + "|" + codeSHA256Hex)
+	return pairing.BuildExchangeMessage(challenge, serverID, deviceID, codeSHA256Hex)
 }
 
 // ValidateDeviceName trims and validates a device display name, rejecting

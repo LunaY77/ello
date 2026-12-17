@@ -2,12 +2,15 @@ package watcher
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 type pendingState struct {
@@ -15,6 +18,7 @@ type pendingState struct {
 	overflowCount int
 	overflow      bool
 	gitDirty      bool
+	lastErr       error
 	firstAt       time.Time
 }
 
@@ -25,7 +29,7 @@ func newPendingState() *pendingState {
 }
 
 func (p *pendingState) hasPending() bool {
-	return len(p.events) > 0 || p.gitDirty
+	return len(p.events) > 0 || p.gitDirty || p.overflow || p.lastErr != nil
 }
 
 func (p *pendingState) record(relSlash string, op Op, maxPaths int) {
@@ -43,6 +47,18 @@ func (p *pendingState) record(relSlash string, op Op, maxPaths int) {
 	}
 	p.overflow = true
 	p.overflowCount++
+}
+
+func (p *pendingState) recordBackendError(err error) {
+	if err == nil {
+		return
+	}
+	if p.firstAt.IsZero() {
+		p.firstAt = time.Now()
+	}
+	p.overflow = true
+	p.overflowCount++
+	p.lastErr = err
 }
 
 func (p *pendingState) drain(root string) Batch {
@@ -65,11 +81,13 @@ func (p *pendingState) drain(root string) Batch {
 		Overflow:   p.overflow,
 		TotalCount: len(events) + p.overflowCount,
 		GitDirty:   p.gitDirty,
+		Error:      p.lastErr,
 	}
 	clear(p.events)
 	p.overflowCount = 0
 	p.overflow = false
 	p.gitDirty = false
+	p.lastErr = nil
 	p.firstAt = time.Time{}
 	return batch
 }
@@ -112,12 +130,14 @@ func (d *debounceTimer) schedule(debounce, maxDebounce time.Duration, firstAt ti
 
 func (w *FSWatcher) runLoop(
 	ctx context.Context,
+	watchID uint64,
 	cancel context.CancelFunc,
 	rootReal string,
 	backend rawBackend,
 	out chan<- Batch,
 ) {
 	defer w.wg.Done()
+	defer w.unregisterWatch(watchID)
 	defer cancel()
 	defer close(out)
 	defer func() {
@@ -139,9 +159,17 @@ func (w *FSWatcher) runLoop(
 			if w.handleRawEvent(backend, rootReal, rawEv, state) {
 				dt.schedule(w.cfg.Debounce, w.cfg.MaxDebounce, state.firstAt)
 			}
-		case _, ok := <-backend.errors():
+		case watchErr, ok := <-backend.errors():
 			if !ok {
 				return
+			}
+			if watchErr != nil {
+				slog.Warn("filesystem watcher backend error; marking batch overflow for resync",
+					"root", rootReal,
+					"error", watchErr,
+				)
+				state.recordBackendError(watchErr)
+				dt.schedule(w.cfg.Debounce, w.cfg.MaxDebounce, state.firstAt)
 			}
 		case <-dt.ch:
 			dt.ch = nil
@@ -187,7 +215,7 @@ func (w *FSWatcher) handleRawEvent(
 }
 
 func (w *FSWatcher) maybeWatchNewDir(backend rawBackend, rootReal, candidate string) {
-	isLink, err := isSymlinkOrReparsePoint(candidate)
+	isLink, err := safefs.IsSymlinkOrReparsePoint(candidate)
 	if err != nil || isLink {
 		return
 	}

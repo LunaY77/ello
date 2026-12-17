@@ -6,18 +6,18 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/trace"
 
 	"github.com/LunaY77/ello/server/pkg/netguard"
 )
@@ -100,7 +100,7 @@ func (e *JSONLSpanExporter) Shutdown(_ context.Context) error {
 	return nil
 }
 
-// LangfuseOTLPConfig configures the Langfuse v4 OTLP/HTTP JSON span exporter.
+// LangfuseOTLPConfig configures the Langfuse v4 OTLP/HTTP span exporter.
 type LangfuseOTLPConfig struct {
 	Endpoint   string
 	PublicKey  string
@@ -110,16 +110,18 @@ type LangfuseOTLPConfig struct {
 	Policy     *netguard.OutboundPolicy
 }
 
-// LangfuseOTLPExporter exports OpenTelemetry spans over OTLP/HTTP JSON to a
-// Langfuse v4 endpoint with HTTP Basic authentication and ingestion v4 header.
+// LangfuseOTLPExporter exports OpenTelemetry spans over official OTLP/HTTP
+// (otlptracehttp) to a Langfuse v4 endpoint with HTTP Basic authentication,
+// ingestion v4 header, disabled redirects, and netguard SSRF DialContext.
 type LangfuseOTLPExporter struct {
-	endpoint   string
-	authHeader string
-	client     *http.Client
+	inner   *otlptrace.Exporter
+	mu      sync.Mutex
+	started bool
 }
 
 // NewLangfuseOTLPExporter validates endpoint against SSRF/cleartext policy and
-// constructs a Langfuse v4 OTLP/HTTP span exporter.
+// constructs an official OTLP/HTTP span exporter backed by a netguard-hardened
+// HTTP client (no proxies, no redirects, DNS-rebinding-safe DialContext).
 func NewLangfuseOTLPExporter(cfg LangfuseOTLPConfig) (*LangfuseOTLPExporter, error) {
 	endpoint := strings.TrimSpace(cfg.Endpoint)
 	if endpoint == "" {
@@ -135,61 +137,72 @@ func NewLangfuseOTLPExporter(cfg LangfuseOTLPConfig) (*LangfuseOTLPExporter, err
 	if cfg.Policy != nil {
 		policy = *cfg.Policy
 	}
-	if _, err := netguard.ValidateOutboundURL(endpoint, policy); err != nil {
+	parsedURL, err := netguard.ValidateOutboundURL(endpoint, policy)
+	if err != nil {
 		return nil, fmt.Errorf("invalid otlp endpoint: %w", err)
 	}
 	timeout := cfg.Timeout
 	if timeout <= 0 {
 		timeout = DefaultOTLPTimeout
 	}
-	client := newNoRedirectHTTPClient(cfg.HTTPClient, timeout)
-	var authHeader string
+	client := newHardenedNoRedirectHTTPClient(cfg.HTTPClient, parsedURL, timeout)
+
+	headers := map[string]string{
+		LangfuseIngestionHeader: LangfuseIngestionVersion,
+	}
 	if cfg.PublicKey != "" || cfg.SecretKey != "" {
 		token := base64.StdEncoding.EncodeToString([]byte(cfg.PublicKey + ":" + cfg.SecretKey))
-		authHeader = "Basic " + token
+		headers["Authorization"] = "Basic " + token
 	}
-	return &LangfuseOTLPExporter{
-		endpoint:   endpoint,
-		authHeader: authHeader,
-		client:     client,
-	}, nil
+
+	inner := otlptracehttp.NewUnstarted(
+		otlptracehttp.WithEndpointURL(endpoint),
+		otlptracehttp.WithHeaders(headers),
+		otlptracehttp.WithHTTPClient(client),
+		otlptracehttp.WithTimeout(timeout),
+		otlptracehttp.WithCompression(otlptracehttp.NoCompression),
+		otlptracehttp.WithRetry(otlptracehttp.RetryConfig{Enabled: false}),
+	)
+	return &LangfuseOTLPExporter{inner: inner}, nil
 }
 
-// ExportSpans serializes spans into an OTLP/HTTP JSON ExportTraceServiceRequest
-// and POSTs it to the configured Langfuse v4 OTLP endpoint.
+// ExportSpans lazily starts the underlying OTLP/HTTP exporter with the caller's
+// context and delegates span serialization and transport to OpenTelemetry.
 func (e *LangfuseOTLPExporter) ExportSpans(ctx context.Context, spans []sdktrace.ReadOnlySpan) error {
 	if len(spans) == 0 {
 		return nil
 	}
-	payload, err := marshalOTLPTraceRequest(spans)
-	if err != nil {
-		return fmt.Errorf("marshal otlp spans: %w", err)
+	if err := e.ensureStarted(ctx); err != nil {
+		return fmt.Errorf("start otlptracehttp exporter: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return fmt.Errorf("build otlp request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(LangfuseIngestionHeader, LangfuseIngestionVersion)
-	if e.authHeader != "" {
-		req.Header.Set("Authorization", e.authHeader)
-	}
-	resp, err := e.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("post otlp spans: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return nil
-	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-	return fmt.Errorf("otlp export rejected with HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	return e.inner.ExportSpans(ctx, spans)
 }
 
-// Shutdown implements sdktrace.SpanExporter.
-func (e *LangfuseOTLPExporter) Shutdown(_ context.Context) error {
+func (e *LangfuseOTLPExporter) ensureStarted(ctx context.Context) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.started {
+		return nil
+	}
+	if err := e.inner.Start(ctx); err != nil {
+		return err
+	}
+	e.started = true
 	return nil
+}
+
+// Shutdown flushes and shuts down the underlying OTLP exporter if started.
+func (e *LangfuseOTLPExporter) Shutdown(ctx context.Context) error {
+	if e == nil || e.inner == nil {
+		return nil
+	}
+	e.mu.Lock()
+	wasStarted := e.started
+	e.mu.Unlock()
+	if !wasStarted {
+		return nil
+	}
+	return e.inner.Shutdown(ctx)
 }
 
 // InstrumentedSpanExporter wraps a SpanExporter to update ExportHealth counters
@@ -242,173 +255,31 @@ func (e *InstrumentedSpanExporter) Shutdown(ctx context.Context) error {
 	return e.inner.Shutdown(ctx)
 }
 
-type otlpExportTraceRequest struct {
-	ResourceSpans []otlpResourceSpans `json:"resourceSpans"`
-}
-
-type otlpResourceSpans struct {
-	Resource   otlpResource     `json:"resource"`
-	ScopeSpans []otlpScopeSpans `json:"scopeSpans"`
-}
-
-type otlpResource struct {
-	Attributes []otlpKeyValue `json:"attributes,omitempty"`
-}
-
-type otlpScopeSpans struct {
-	Scope otlpScope  `json:"scope"`
-	Spans []otlpSpan `json:"spans"`
-}
-
-type otlpScope struct {
-	Name    string `json:"name,omitempty"`
-	Version string `json:"version,omitempty"`
-}
-
-type otlpSpan struct {
-	TraceID           string         `json:"traceId"`
-	SpanID            string         `json:"spanId"`
-	ParentSpanID      string         `json:"parentSpanId,omitempty"`
-	Name              string         `json:"name"`
-	Kind              int            `json:"kind"`
-	StartTimeUnixNano string         `json:"startTimeUnixNano"`
-	EndTimeUnixNano   string         `json:"endTimeUnixNano"`
-	Attributes        []otlpKeyValue `json:"attributes,omitempty"`
-	Status            otlpStatus     `json:"status"`
-}
-
-type otlpStatus struct {
-	Code    int    `json:"code"`
-	Message string `json:"message,omitempty"`
-}
-
-type otlpKeyValue struct {
-	Key   string       `json:"key"`
-	Value otlpAnyValue `json:"value"`
-}
-
-type otlpAnyValue struct {
-	StringValue *string  `json:"stringValue,omitempty"`
-	IntValue    *string  `json:"intValue,omitempty"`
-	DoubleValue *float64 `json:"doubleValue,omitempty"`
-	BoolValue   *bool    `json:"boolValue,omitempty"`
-}
-
-func marshalOTLPTraceRequest(spans []sdktrace.ReadOnlySpan) ([]byte, error) {
-	var resAttrs []otlpKeyValue
-	if len(spans) > 0 && spans[0].Resource() != nil {
-		resAttrs = toOTLPAttributes(spans[0].Resource().Attributes())
-	}
-	otlpSpans := make([]otlpSpan, 0, len(spans))
-	scopeName := "ello-server"
-	scopeVersion := ""
-	for i, sp := range spans {
-		if i == 0 && sp.InstrumentationScope().Name != "" {
-			scopeName = sp.InstrumentationScope().Name
-			scopeVersion = sp.InstrumentationScope().Version
-		}
-		sc := sp.SpanContext()
-		var parentID string
-		if sp.Parent().IsValid() {
-			parentID = sp.Parent().SpanID().String()
-		}
-		otlpSpans = append(otlpSpans, otlpSpan{
-			TraceID:           sc.TraceID().String(),
-			SpanID:            sc.SpanID().String(),
-			ParentSpanID:      parentID,
-			Name:              sp.Name(),
-			Kind:              otlpSpanKind(sp.SpanKind()),
-			StartTimeUnixNano: strconv.FormatInt(sp.StartTime().UnixNano(), 10),
-			EndTimeUnixNano:   strconv.FormatInt(sp.EndTime().UnixNano(), 10),
-			Attributes:        toOTLPAttributes(sp.Attributes()),
-			Status: otlpStatus{
-				Code:    int(sp.Status().Code),
-				Message: sp.Status().Description,
-			},
-		})
-	}
-	req := otlpExportTraceRequest{
-		ResourceSpans: []otlpResourceSpans{{
-			Resource: otlpResource{Attributes: resAttrs},
-			ScopeSpans: []otlpScopeSpans{{
-				Scope: otlpScope{Name: scopeName, Version: scopeVersion},
-				Spans: otlpSpans,
-			}},
-		}},
-	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(req); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
-}
-
-func otlpSpanKind(k trace.SpanKind) int {
-	switch k {
-	case trace.SpanKindInternal:
-		return 1
-	case trace.SpanKindServer:
-		return 2
-	case trace.SpanKindClient:
-		return 3
-	case trace.SpanKindProducer:
-		return 4
-	case trace.SpanKindConsumer:
-		return 5
-	default:
-		return 0
+func dialPolicyForEndpoint(target *url.URL) netguard.DialPolicy {
+	return netguard.DialPolicy{
+		AllowLoopback: target != nil && netguard.IsLoopbackHost(target.Hostname()),
+		AllowPrivate:  false,
 	}
 }
 
-func toOTLPAttributes(attrs []attribute.KeyValue) []otlpKeyValue {
-	if len(attrs) == 0 {
-		return nil
+func newHardenedNoRedirectHTTPClient(base *http.Client, target *url.URL, timeout time.Duration) *http.Client {
+	policy := dialPolicyForEndpoint(target)
+	noRedirect := func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
 	}
-	out := make([]otlpKeyValue, 0, len(attrs))
-	for _, kv := range attrs {
-		out = append(out, otlpKeyValue{
-			Key:   string(kv.Key),
-			Value: toOTLPAnyValue(kv.Value),
-		})
-	}
-	return out
-}
-
-func toOTLPAnyValue(v attribute.Value) otlpAnyValue {
-	switch v.Type() {
-	case attribute.BOOL:
-		b := v.AsBool()
-		return otlpAnyValue{BoolValue: &b}
-	case attribute.INT64:
-		s := strconv.FormatInt(v.AsInt64(), 10)
-		return otlpAnyValue{IntValue: &s}
-	case attribute.FLOAT64:
-		f := v.AsFloat64()
-		return otlpAnyValue{DoubleValue: &f}
-	default:
-		s := fmt.Sprint(v.AsInterface())
-		return otlpAnyValue{StringValue: &s}
-	}
-}
-
-func newNoRedirectHTTPClient(base *http.Client, timeout time.Duration) *http.Client {
 	if base == nil {
 		return &http.Client{
-			Timeout: timeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
+			Transport:     netguard.NewSafeHTTPTransport(min(timeout, 10*time.Second), policy),
+			Timeout:       timeout,
+			CheckRedirect: noRedirect,
 		}
 	}
 	cloned := *base
 	if cloned.Timeout <= 0 {
 		cloned.Timeout = timeout
 	}
-	cloned.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
+	cloned.Transport = netguard.WrapRoundTripperWithPolicy(cloned.Transport, net.DefaultResolver, policy)
+	cloned.CheckRedirect = noRedirect
 	return &cloned
 }
 

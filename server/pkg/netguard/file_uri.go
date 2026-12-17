@@ -6,15 +6,9 @@ import (
 	"path"
 	"runtime"
 	"strings"
-)
 
-var winReservedDeviceNames = map[string]struct{}{
-	"CON": {}, "PRN": {}, "AUX": {}, "NUL": {},
-	"COM1": {}, "COM2": {}, "COM3": {}, "COM4": {}, "COM5": {},
-	"COM6": {}, "COM7": {}, "COM8": {}, "COM9": {},
-	"LPT1": {}, "LPT2": {}, "LPT3": {}, "LPT4": {}, "LPT5": {},
-	"LPT6": {}, "LPT7": {}, "LPT8": {}, "LPT9": {},
-}
+	"github.com/LunaY77/ello/server/pkg/safefs"
+)
 
 // FileURIOptions configures optional constraints on ValidateFileURI.
 type FileURIOptions struct {
@@ -130,13 +124,13 @@ func validateRemoteFileHost(host, decodedPath string) (string, error) {
 }
 
 func validateDecodedLocalPath(localPath string) error {
-	if hasExtendedPrefix(localPath) {
-		return fmt.Errorf("%w: Windows extended device prefix is forbidden", ErrInvalidFileURI)
+	if safefs.HasExtendedOrNTPrefix(localPath) {
+		return fmt.Errorf("%w: Windows extended or NT device prefix is forbidden", ErrInvalidFileURI)
 	}
-	if isDriveRelative(localPath) {
+	if safefs.IsWindowsDriveRelative(localPath) {
 		return fmt.Errorf("%w: Windows drive-relative path is forbidden", ErrInvalidFileURI)
 	}
-	if hasNTFSADS(localPath) {
+	if safefs.HasNTFSADS(localPath) {
 		return fmt.Errorf("%w: NTFS alternate data stream is forbidden", ErrInvalidFileURI)
 	}
 	if strings.ContainsRune(localPath, '\\') {
@@ -161,40 +155,17 @@ func validateLocalSegment(seg string) error {
 	if seg == "." || seg == ".." {
 		return fmt.Errorf("%w: path traversal segment %q is forbidden", ErrInvalidFileURI, seg)
 	}
-	if strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
+	if safefs.HasTrailingDotOrSpace(seg) {
 		return fmt.Errorf("%w: trailing dot or space in segment %q is forbidden", ErrInvalidFileURI, seg)
 	}
-	base := seg
-	if dot := strings.IndexByte(base, '.'); dot >= 0 {
-		base = base[:dot]
-	}
-	if _, reserved := winReservedDeviceNames[strings.ToUpper(base)]; reserved {
+	if safefs.IsWindowsReservedDeviceName(seg) {
 		return fmt.Errorf("%w: Windows reserved device name %q is forbidden", ErrInvalidFileURI, seg)
 	}
 	return nil
 }
 
 func isDriveLetterHost(host string) bool {
-	return len(host) == 2 && isASCIIAlpha(host[0]) && host[1] == ':'
-}
-
-func hasExtendedPrefix(p string) bool {
-	if len(p) < 4 {
-		return false
-	}
-	pref := p[:4]
-	return pref == `\\?\` || pref == `\\.\` || pref == `//?/` || pref == `//./`
-}
-
-func isDriveRelative(p string) bool {
-	return len(p) >= 2 && isASCIIAlpha(p[0]) && p[1] == ':' && (len(p) == 2 || (p[2] != '/' && p[2] != '\\'))
-}
-
-func hasNTFSADS(p string) bool {
-	if len(p) >= 3 && isASCIIAlpha(p[0]) && p[1] == ':' && (p[2] == '/' || p[2] == '\\') {
-		return strings.ContainsRune(p[2:], ':')
-	}
-	return strings.ContainsRune(p, ':')
+	return len(host) == 2 && safefs.IsASCIIAlpha(host[0]) && host[1] == ':'
 }
 
 func containsDoubleEncodedTraversal(s string) bool {
@@ -242,16 +213,7 @@ func splitPathSegments(p string) []string {
 
 func stripExtendedPrefixForRoot(raw string) string {
 	trimmed := strings.TrimSpace(raw)
-	if len(trimmed) >= 8 && (trimmed[:4] == `\\?\` || trimmed[:4] == `//?/`) {
-		upper := strings.ToUpper(trimmed[4:8])
-		if upper == `UNC\` || upper == `UNC/` {
-			return "//" + trimmed[8:]
-		}
-	}
-	if hasExtendedPrefix(trimmed) {
-		return trimmed[4:]
-	}
-	return trimmed
+	return strings.ReplaceAll(safefs.StripExtendedPrefix(trimmed), `\`, "/")
 }
 
 func normalizePathForRootCompare(raw string) string {

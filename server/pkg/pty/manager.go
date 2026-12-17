@@ -14,16 +14,20 @@ const (
 	DefaultMaxPerWorktree      = 16
 	DefaultMaxTotalTerminals   = 64
 	DefaultSubscriberQueueSize = 256
+	DefaultExitedRetention     = 5 * time.Minute
+	DefaultMaxRetainedExited   = 64
 	defaultReadChunkBytes      = 8192
 	exitOutputDrainWindow      = 100 * time.Millisecond
 )
 
-// ManagerConfig controls quotas and buffering for a PTY Manager.
+// ManagerConfig controls quotas, exited-session retention, and buffering for a PTY Manager.
 type ManagerConfig struct {
 	MaxPerWorktree      int
 	MaxTotal            int
 	RingBufferBytes     int
 	SubscriberQueueSize int
+	ExitedRetention     time.Duration
+	MaxRetainedExited   int
 }
 
 // CreateRequest describes a managed PTY session to spawn.
@@ -70,6 +74,7 @@ type ManagedSession struct {
 	readDone chan struct{}
 	doneCh   chan struct{}
 	exited   bool
+	exitedAt time.Time
 	code     int
 }
 
@@ -129,6 +134,7 @@ func (m *ManagedSession) superviseLoop() {
 func (m *ManagedSession) markExited(code int) {
 	m.subMu.Lock()
 	m.exited = true
+	m.exitedAt = time.Now()
 	m.code = code
 	targets := make([]chan StreamEvent, 0, len(m.subs))
 	for _, ch := range m.subs {
@@ -142,6 +148,13 @@ func (m *ManagedSession) markExited(code int) {
 		sendDropOldest(ch, ev)
 		close(ch)
 	}
+}
+
+// ExitedState reports whether the session has exited and when exit was observed.
+func (m *ManagedSession) ExitedState() (bool, time.Time) {
+	m.subMu.Lock()
+	defer m.subMu.Unlock()
+	return m.exited, m.exitedAt
 }
 
 func (m *ManagedSession) broadcast(ev StreamEvent) {
@@ -251,15 +264,23 @@ func NewManager(cfg ManagerConfig) *Manager {
 	if cfg.SubscriberQueueSize <= 0 {
 		cfg.SubscriberQueueSize = DefaultSubscriberQueueSize
 	}
+	if cfg.ExitedRetention <= 0 {
+		cfg.ExitedRetention = DefaultExitedRetention
+	}
+	if cfg.MaxRetainedExited <= 0 {
+		cfg.MaxRetainedExited = DefaultMaxRetainedExited
+	}
 	return &Manager{
 		cfg:      cfg,
 		sessions: make(map[string]*ManagedSession),
 	}
 }
 
-// Create spawns and registers a new ManagedSession after checking quotas.
+// Create spawns and registers a new ManagedSession after pruning expired
+// exited sessions and checking quotas.
 func (m *Manager) Create(_ context.Context, req CreateRequest) (*ManagedSession, error) {
 	m.mu.Lock()
+	m.pruneExitedLocked(time.Now())
 	if err := m.checkQuotaLocked(req.WorktreeID); err != nil {
 		m.mu.Unlock()
 		return nil, err
@@ -287,6 +308,7 @@ func (m *Manager) Create(_ context.Context, req CreateRequest) (*ManagedSession,
 	}
 
 	m.mu.Lock()
+	m.pruneExitedLocked(time.Now())
 	if err := m.checkQuotaLocked(req.WorktreeID); err != nil {
 		m.mu.Unlock()
 		_ = sess.Close()
@@ -322,6 +344,56 @@ func (m *Manager) checkQuotaLocked(worktreeID string) error {
 		return fmt.Errorf("%w: worktree %q count=%d", ErrSessionLimitReached, worktreeID, m.cfg.MaxPerWorktree)
 	}
 	return nil
+}
+
+// PruneExited removes exited sessions older than maxAge (or all exited
+// sessions when maxAge <= 0) and returns the number of removed entries.
+func (m *Manager) PruneExited(maxAge time.Duration) int {
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	removed := 0
+	for id, ms := range m.sessions {
+		exited, exitedAt := ms.ExitedState()
+		if !exited {
+			continue
+		}
+		if maxAge <= 0 || now.Sub(exitedAt) >= maxAge {
+			delete(m.sessions, id)
+			removed++
+		}
+	}
+	return removed
+}
+
+func (m *Manager) pruneExitedLocked(now time.Time) {
+	type exitedItem struct {
+		id       string
+		exitedAt time.Time
+	}
+	var retained []exitedItem
+	for id, ms := range m.sessions {
+		exited, exitedAt := ms.ExitedState()
+		if !exited {
+			continue
+		}
+		if now.Sub(exitedAt) >= m.cfg.ExitedRetention {
+			delete(m.sessions, id)
+			continue
+		}
+		retained = append(retained, exitedItem{id: id, exitedAt: exitedAt})
+	}
+	for len(retained) > m.cfg.MaxRetainedExited {
+		oldestIdx := 0
+		for i := 1; i < len(retained); i++ {
+			if retained[i].exitedAt.Before(retained[oldestIdx].exitedAt) {
+				oldestIdx = i
+			}
+		}
+		delete(m.sessions, retained[oldestIdx].id)
+		retained = append(retained[:oldestIdx], retained[oldestIdx+1:]...)
+	}
 }
 
 // Get retrieves a registered ManagedSession by ID.

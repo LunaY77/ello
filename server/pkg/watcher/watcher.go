@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 // Op describes the kind of file-system mutation observed.
@@ -68,13 +70,14 @@ type Event struct {
 }
 
 // Batch aggregates debounced file-system mutations emitted during one debounce
-// window along with overflow and git-dirty indicators.
+// window along with overflow, backend error, and git-dirty indicators.
 type Batch struct {
 	Root       string
 	Events     []Event
 	Overflow   bool
 	TotalCount int
 	GitDirty   bool
+	Error      error
 }
 
 // Watcher streams normalized file-system events for a rooted workspace.
@@ -110,7 +113,8 @@ type FSWatcher struct {
 
 	mu      sync.Mutex
 	closed  bool
-	cancels []context.CancelFunc
+	nextID  uint64
+	cancels map[uint64]context.CancelFunc
 	wg      sync.WaitGroup
 }
 
@@ -161,6 +165,7 @@ func New(cfg Config) *FSWatcher {
 		cfg:            cfg,
 		ignoreDirs:     ignoreSet,
 		ignoreGitPaths: cleanGit,
+		cancels:        make(map[uint64]context.CancelFunc),
 	}
 }
 
@@ -226,13 +231,21 @@ func (w *FSWatcher) startWatch(ctx context.Context, root string, extraWG int) (<
 		_ = backend.close()
 		return nil, nil, ErrWatcherClosed
 	}
-	w.cancels = append(w.cancels, cancel)
+	w.nextID++
+	watchID := w.nextID
+	w.cancels[watchID] = cancel
 	w.wg.Add(1 + extraWG)
 	w.mu.Unlock()
 
 	out := make(chan Batch, w.cfg.BufferSize)
-	go w.runLoop(watchCtx, cancel, rootReal, backend, out)
+	go w.runLoop(watchCtx, watchID, cancel, rootReal, backend, out)
 	return out, watchCtx, nil
+}
+
+func (w *FSWatcher) unregisterWatch(watchID uint64) {
+	w.mu.Lock()
+	delete(w.cancels, watchID)
+	w.mu.Unlock()
 }
 
 // Close cancels all active watch loops and blocks until every internal
@@ -240,8 +253,11 @@ func (w *FSWatcher) startWatch(ctx context.Context, root string, extraWG int) (<
 func (w *FSWatcher) Close() error {
 	w.mu.Lock()
 	w.closed = true
-	cancels := w.cancels
-	w.cancels = nil
+	cancels := make([]context.CancelFunc, 0, len(w.cancels))
+	for _, cancel := range w.cancels {
+		cancels = append(cancels, cancel)
+	}
+	clear(w.cancels)
 	w.mu.Unlock()
 
 	for _, cancel := range cancels {
@@ -272,7 +288,7 @@ func (w *FSWatcher) registerTree(backend rawBackend, rootReal, dir string) error
 		childPath := filepath.Join(dir, entry.Name())
 		// Check reparse/symlink FIRST via os.Lstat + Windows attributes before
 		// inspecting IsDir(), because NTFS junctions report IsDir() == true.
-		isLink, lErr := isSymlinkOrReparsePoint(childPath)
+		isLink, lErr := safefs.IsSymlinkOrReparsePoint(childPath)
 		if lErr != nil || isLink {
 			continue
 		}

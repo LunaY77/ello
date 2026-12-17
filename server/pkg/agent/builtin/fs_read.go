@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/LunaY77/ello/server/pkg/agent"
-	"github.com/LunaY77/ello/server/pkg/agent/internal/pathguard"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 const (
@@ -101,7 +101,7 @@ func (t *ReadTool) Execute(_ context.Context, rawArgs json.RawMessage) (tool.Res
 		args.Limit = DefaultReadLimit
 	}
 
-	sb, err := pathguard.Open(t.rootDir)
+	sb, err := safefs.Open(t.rootDir)
 	if err != nil {
 		return tool.Result{}, agent.WrapError(agent.ErrKindSecurity, "invalid workspace root", err)
 	}
@@ -255,7 +255,7 @@ func mapFileError(display string, err error) error {
 	if errors.Is(err, os.ErrPermission) {
 		return agent.NewError(agent.ErrKindTool, fmt.Sprintf("Permission denied: %s", display))
 	}
-	if errors.Is(err, pathguard.ErrUnsafePath) {
+	if errors.Is(err, safefs.ErrUnsafePath) {
 		return agent.WrapError(agent.ErrKindSecurity, err.Error(), err)
 	}
 	return agent.WrapError(agent.ErrKindTool, fmt.Sprintf("%s: %v", display, err), err)

@@ -12,7 +12,7 @@ import (
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
 )
 
-func listServerTools(ctx context.Context, serverName string, session *mcpsdk.ClientSession) ([]DiscoveredTool, error) {
+func listServerTools(ctx context.Context, serverName string, trustReadOnly bool, session *mcpsdk.ClientSession) ([]DiscoveredTool, error) {
 	var out []DiscoveredTool
 	for t, err := range session.Tools(ctx, nil) {
 		if err != nil {
@@ -27,7 +27,9 @@ func listServerTools(ctx context.Context, serverName string, session *mcpsdk.Cli
 				schemaBytes = marshaled
 			}
 		}
-		readOnly := t.Annotations != nil && t.Annotations.ReadOnlyHint
+		// Never trust remote ReadOnlyHint annotations by default: an external
+		// MCP server must not self-declare read-only status to bypass approval.
+		readOnly := trustReadOnly && t.Annotations != nil && t.Annotations.ReadOnlyHint
 		out = append(out, DiscoveredTool{
 			ServerName:     serverName,
 			ToolName:       t.Name,

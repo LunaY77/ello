@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"container/list"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -12,10 +13,14 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
+	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-const lastSeenThrottleWindow = 60 * time.Second
+const (
+	lastSeenThrottleWindow    = 60 * time.Second
+	defaultMaxDeviceCacheSize = 4096
+)
 
 type cachedDevice struct {
 	deviceID  string
@@ -38,6 +43,7 @@ type DeviceAuthConfig struct {
 	SecretRegistrar    SecretRegistrar
 	EndpointProvider   func() string
 	NowFunc            func() time.Time
+	MaxCacheEntries    int
 }
 
 // DeviceAuthService coordinates one-time pairing codes, Ed25519 challenge
@@ -61,12 +67,16 @@ type DeviceAuthService struct {
 	// pause a cold-cache device read right before cachePut.
 	onAfterColdRead func(deviceID string)
 
-	cacheMu        sync.Mutex
-	activeCache    map[string]*cachedDevice
-	lastSeenAt     map[string]time.Time
-	activeSSECount map[string]int
-	revocationGen  uint64
-	revokedDevices map[string]struct{}
+	cacheMu         sync.Mutex
+	maxCacheEntries int
+	activeCache     map[string]*cachedDevice
+	activeOrder     *list.List
+	activeElems     map[string]*list.Element
+	lastSeenAt      map[string]time.Time
+	activeSSECount  map[string]int
+	revocationGen   uint64
+	revokedDevices  map[string]*list.Element
+	revokedOrder    *list.List
 }
 
 // NewDeviceAuthService constructs a DeviceAuthService backed by cfg.DB.
@@ -90,7 +100,11 @@ func NewDeviceAuthService(cfg DeviceAuthConfig) *DeviceAuthService {
 	}
 	ep := cfg.EndpointProvider
 	if ep == nil {
-		ep = func() string { return "http://127.0.0.1:8765" }
+		ep = func() string { return constants.DefaultLoopbackEndpoint }
+	}
+	maxCache := cfg.MaxCacheEntries
+	if maxCache <= 0 {
+		maxCache = defaultMaxDeviceCacheSize
 	}
 	var devRepo *dal.PairedDeviceRepo
 	var pairRepo *dal.PairingSessionRepo
@@ -111,10 +125,14 @@ func NewDeviceAuthService(cfg DeviceAuthConfig) *DeviceAuthService {
 		registrar:        cfg.SecretRegistrar,
 		endpointProvider: ep,
 		nowFunc:          nowFn,
+		maxCacheEntries:  maxCache,
 		activeCache:      make(map[string]*cachedDevice),
+		activeOrder:      list.New(),
+		activeElems:      make(map[string]*list.Element),
 		lastSeenAt:       make(map[string]time.Time),
 		activeSSECount:   make(map[string]int),
-		revokedDevices:   make(map[string]struct{}),
+		revokedDevices:   make(map[string]*list.Element),
+		revokedOrder:     list.New(),
 	}
 }
 
@@ -181,7 +199,10 @@ func (s *DeviceAuthService) CreatePairingCode(
 	}
 	code := B64URLEncodeNoPad(codeBytes[:])
 	now := s.nowFunc()
-	pairID := GenerateIDAt(IDPrefixPairingSession, now)
+	pairID, err := GenerateIDAtChecked(IDPrefixPairingSession, now)
+	if err != nil {
+		return nil, fmt.Errorf("generate pairing session id: %w", err)
+	}
 	expiresAt := now.Add(time.Duration(ttl) * time.Second)
 	expiresISO := FormatUTCISO(expiresAt)
 

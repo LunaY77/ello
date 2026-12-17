@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -159,7 +160,11 @@ func unmarshalScopesJSON(raw string) []string {
 		return []string{}
 	}
 	var out []string
-	if err := json.Unmarshal([]byte(raw), &out); err != nil || out == nil {
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		slog.Warn("malformed device scopes_json; falling back to empty scopes", "error", err)
+		return []string{}
+	}
+	if out == nil {
 		return []string{}
 	}
 	return out
@@ -172,7 +177,10 @@ func buildPairedDeviceRow(
 	deviceName, clientIP string,
 	now time.Time,
 ) (*model.PairedDevice, []string, string, string, error) {
-	deviceID := GenerateIDAt(constants.PrefixDevice, now)
+	deviceID, err := GenerateIDAtChecked(constants.PrefixDevice, now)
+	if err != nil {
+		return nil, nil, "", "", fmt.Errorf("generate device id: %w", err)
+	}
 	var secretBytes [32]byte
 	if _, err := rand.Read(secretBytes[:]); err != nil {
 		return nil, nil, "", "", fmt.Errorf("generate device token secret: %w", err)

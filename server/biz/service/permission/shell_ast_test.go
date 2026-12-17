@@ -181,13 +181,15 @@ func TestShellASTWin32BackslashAndNestedShellL3(t *testing.T) {
 	analyzer := NewShellCommandAnalyzer()
 	ctx := context.Background()
 
-	// Cross-platform verification of Windows backslash preservation in lexer.
-	tokens, err := TokenizePOSIX(`cat C:\Users\alice\.ssh\id_rsa ..\Outside\secret.txt`, boolPtr(true))
+	// Cross-platform verification of Windows backslash preservation in syntax parser.
+	parsedWin, err := ParseShellAST(`cat C:\Users\alice\.ssh\id_rsa ..\Outside\secret.txt`, boolPtr(true))
 	if err != nil {
-		t.Fatalf("TokenizePOSIX failed: %v", err)
+		t.Fatalf("ParseShellAST failed: %v", err)
 	}
-	if len(tokens) != 3 || tokens[1].Value != `C:\Users\alice\.ssh\id_rsa` || tokens[2].Value != `..\Outside\secret.txt` {
-		t.Fatalf("unexpected win tokens: %+v", tokens)
+	if len(parsedWin.Commands) != 1 || len(parsedWin.Commands[0].Argv) != 3 ||
+		parsedWin.Commands[0].Argv[1] != `C:\Users\alice\.ssh\id_rsa` ||
+		parsedWin.Commands[0].Argv[2] != `..\Outside\secret.txt` {
+		t.Fatalf("unexpected win parsed commands: %+v", parsedWin.Commands)
 	}
 
 	encodedOp := encodeUTF16LEBase64("op item get secret")
@@ -259,6 +261,11 @@ func TestShellASTElloHostPrimitiveAndStructuralEscalations(t *testing.T) {
 	for _, safeEllo := range []string{
 		"ello memory search --query golang",
 		"ello items list",
+		"ello items show witem_1",
+		"ello worktree list",
+		"ello swarm status",
+		"ello mail inbox",
+		"ello ask --help",
 		"ello bot create --name helper",
 	} {
 		res := analyzer.Analyze(ctx, safeEllo, &policy)
@@ -270,6 +277,14 @@ func TestShellASTElloHostPrimitiveAndStructuralEscalations(t *testing.T) {
 	for _, escalated := range []string{
 		"ello memory read --token leaked",
 		"ello memory read && ls",
+		"ello worktree remove --force",
+		"ello worktree create --branch feat/x",
+		"ello worktree list --on remote-win",
+		"ello items list --on=remote-mac",
+		"ello items create --title x",
+		"ello swarm spawn --name w1",
+		"ello mail send --to bot:ops",
+		"ello ask --question 'approve?'",
 		"ls > out.txt",
 		"echo $(whoami)",
 		"echo $SECRET",
@@ -343,6 +358,28 @@ func TestShellASTHardensWrappersQuotesBOMAndDepthUnderFullAccess(t *testing.T) {
 		{"sudo_dashdash_assign_l3", `sudo -- FOO=1 op item get secret`, false},
 		{"env_i_dashdash_multi_assign_l3", `env -i -- FOO=1 BAR=2 op item get secret`, false},
 		{"env_dash_assign_l3", `env - FOO=1 op item get secret`, false},
+		// Compound statements, negation, heredocs, arithmetic, ANSI-C escapes, and dynamic head obfuscation.
+		{"brace_group_l3", `{ op item get secret; }`, false},
+		{"brace_group_win_l3", `{ op item get secret; }`, true},
+		{"if_then_l3", `if true; then op item get secret; fi`, false},
+		{"if_else_l3", `if false; then echo ok; else op item get secret; fi`, false},
+		{"for_loop_l3", `for x in 1; do op item get secret; done`, false},
+		{"while_loop_l3", `while true; do op item get secret; break; done`, false},
+		{"case_stmt_l3", `case x in x) op item get secret;; esac`, false},
+		{"negated_cmd_l3", `! op item get secret`, false},
+		{"func_decl_l3", `f() { op item get secret; }; f`, false},
+		{"ansic_hex_l3", `$'\x6f\x70' item get secret`, false},
+		{"ansic_hex_win_l3", `$'\x6f\x70' item get secret`, true},
+		{"ansic_octal_l3", `$'\157\160' item get secret`, false},
+		{"ansic_unicode_l3", `$'\u006f\u0070' item get secret`, false},
+		{"ansic_mixed_lit_l3", `$'\x6f'p item get secret`, false},
+		{"backslash_escaped_exe_l3", `o\p item get secret`, false},
+		{"arithm_cmdsubst_l3", `echo $(( $(op item get secret) ))`, false},
+		{"heredoc_shell_l3", "sh <<EOF\nop item get secret\nEOF", false},
+		{"heredoc_cmdsubst_l3", "cat <<EOF\n$(op item get secret)\nEOF", false},
+		{"var_indirection_l3", `CMD=op; $CMD item get secret`, false},
+		{"var_concat_indirection_l3", `A=o; B=p; $A$B item get secret`, false},
+		{"cmdsubst_head_l3", `$(printf op) item get secret`, false},
 	}
 
 	for _, tc := range cases {

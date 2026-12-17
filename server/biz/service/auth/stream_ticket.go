@@ -3,6 +3,7 @@ package auth
 import (
 	"container/list"
 	"crypto/rand"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -75,13 +76,16 @@ func (s *StreamTicketStore) TTLSeconds() float64 {
 	return s.ttl.Seconds()
 }
 
-// Issue creates and stores a one-time stream ticket and returns (ticket, expiresAtISO).
-func (s *StreamTicketStore) Issue(allowedChannels []string, deviceID, role string) (string, string) {
+// Issue creates and stores a one-time stream ticket and returns (ticket,
+// expiresAtISO, error), propagating any CSPRNG read failure.
+func (s *StreamTicketStore) Issue(allowedChannels []string, deviceID, role string) (string, string, error) {
 	now := s.nowFunc()
 	expiresAt := now.Add(s.ttl)
 
 	var raw [32]byte
-	_, _ = rand.Read(raw[:])
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", "", fmt.Errorf("generate stream ticket entropy: %w", err)
+	}
 	ticket := StreamTicketPrefix + B64URLEncodeNoPad(raw[:])
 
 	var channelSet map[string]struct{}
@@ -115,7 +119,7 @@ func (s *StreamTicketStore) Issue(allowedChannels []string, deviceID, role strin
 	s.tickets[ticket] = elem
 	s.mu.Unlock()
 
-	return ticket, FormatUTCISO(expiresAt)
+	return ticket, FormatUTCISO(expiresAt), nil
 }
 
 // ConsumeRecord atomically validates and consumes ticket for channel.
