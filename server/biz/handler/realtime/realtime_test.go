@@ -20,13 +20,13 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/pkg/constants"
 )
 
 func startTestHertzServer(t *testing.T, heartbeat time.Duration) (string, *realtime.Hub, func()) {
 	t.Helper()
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -41,7 +41,7 @@ func startTestHertzServer(t *testing.T, heartbeat time.Duration) (string, *realt
 		server.WithStreamBody(true),
 		server.WithExitWaitTime(500*time.Millisecond),
 	)
-	h.Use(mw.Recovery(), mw.RequestID())
+	h.Use(middleware.Recovery(), middleware.RequestID())
 	h.GET("/v1/ws", hub.EchoWSHandler())
 	h.GET("/v1/events/stream", hub.SSEStreamHandler())
 	h.POST("/v1/events/cancel", hub.CancelHandler())
@@ -222,7 +222,7 @@ func TestHubDuplicateStreamIDTakeoverAndZeroTimeoutShutdown(t *testing.T) {
 		t.Fatalf("listen 127.0.0.1:0: %v", err)
 	}
 	addr := ln.Addr().String()
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 
 	hub := realtime.NewHub(50 * time.Millisecond)
 	h := server.New(
@@ -231,7 +231,7 @@ func TestHubDuplicateStreamIDTakeoverAndZeroTimeoutShutdown(t *testing.T) {
 		server.WithStreamBody(true),
 		server.WithExitWaitTime(2*time.Second),
 	)
-	h.Use(mw.Recovery(), mw.RequestID())
+	h.Use(middleware.Recovery(), middleware.RequestID())
 	h.GET("/v1/events/stream", hub.SSEStreamHandler())
 	h.POST("/v1/events/cancel", hub.CancelHandler())
 	h.OnShutdown = append(h.OnShutdown, func(_ context.Context) {

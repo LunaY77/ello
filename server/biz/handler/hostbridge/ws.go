@@ -15,7 +15,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/common/adaptor"
 	"github.com/gorilla/websocket"
 
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	svc "github.com/LunaY77/ello/server/biz/service/hostbridge"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -68,14 +68,14 @@ func (h *Handler) serveUpgradedBridgeConn(ctx context.Context, r *http.Request, 
 	_ = h.bridge.ServeConnection(context.WithoutCancel(ctx), adapter, adapter)
 }
 
-func (h *Handler) authenticateWS(ctx context.Context, r *http.Request) (*mw.Principal, int, string) {
+func (h *Handler) authenticateWS(ctx context.Context, r *http.Request) (*middleware.Principal, int, string) {
 	if h.verifier == nil {
-		return mw.LocalAdminPrincipal(), constants.WSCloseNormal, ""
+		return middleware.LocalAdminPrincipal(), constants.WSCloseNormal, ""
 	}
 	clientIP := extractHTTPClientIP(r)
 
 	var (
-		principal *mw.Principal
+		principal *middleware.Principal
 		err       error
 	)
 	if token, ok := parseBearerAuth(r.Header.Get("Authorization")); ok {
@@ -152,7 +152,7 @@ var (
 	_ svc.FrameReader = (*WSPeerAdapter)(nil)
 )
 
-func newWSPeerAdapter(connID string, principal *mw.Principal, conn *websocket.Conn) *WSPeerAdapter {
+func newWSPeerAdapter(connID string, principal *middleware.Principal, conn *websocket.Conn) *WSPeerAdapter {
 	return &WSPeerAdapter{
 		id:          connID,
 		deviceID:    principal.DeviceID,

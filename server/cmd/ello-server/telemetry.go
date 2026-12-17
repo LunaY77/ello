@@ -1,4 +1,4 @@
-package app
+package main
 
 import (
 	"bufio"
@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -22,9 +21,11 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"github.com/LunaY77/ello/server/biz/app"
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 const (
@@ -122,7 +123,7 @@ func runTelemetryExport(ctx context.Context, cmd *cobra.Command, gopts *globalCL
 	if err != nil {
 		return err
 	}
-	dataDir, _, _ := ResolvePaths(Options{Config: cfg, DataDir: gopts.dataDir})
+	dataDir, _, _ := app.ResolvePaths(app.Options{Config: cfg, DataDir: gopts.dataDir})
 	if err := validateSafeTelemetryDir(dataDir); err != nil {
 		return err
 	}
@@ -370,60 +371,22 @@ func writeTelemetryOutput(outputPath string, data []byte, stdout io.Writer) erro
 		_, err := stdout.Write(data)
 		return err
 	}
-	absPath, parent, err := prepareSafeTelemetryOutputPath(trimmed)
+	absPath, _, err := prepareSafeTelemetryOutputPath(trimmed)
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(parent, ".telemetry-export-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temporary export file: %w", err)
-	}
-	tmpPath, ok := tmp.Name(), false
-	defer func() {
-		if !ok {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, absPath); err != nil {
-		return fmt.Errorf("commit telemetry export file: %w", err)
-	}
-	ok = true
-	return nil
+	return safefs.ReplaceFileAtomic(absPath, data, 0o640, false)
 }
 
-func inspectSafeTelemetryPath(path string, isDir bool) (string, os.FileInfo, bool, error) {
-	norm := strings.ReplaceAll(path, `\`, "/")
-	if strings.ContainsRune(path, '\x00') || strings.HasPrefix(norm, "//") || strings.HasPrefix(norm, "/??/") {
-		return "", nil, false, fmt.Errorf("invalid telemetry path: %s", path)
-	}
-	if !isDir {
-		if err := validateSecretFilePath(path); err != nil {
-			return "", nil, false, fmt.Errorf("invalid telemetry path: %w", err)
-		}
-	} else if isWindowsDriveRelativePath(path) || (runtime.GOOS == "windows" && isWindowsRootRelativePath(path)) {
-		return "", nil, false, fmt.Errorf("invalid telemetry directory path: %s", path)
-	}
-	for _, seg := range strings.FieldsFunc(strings.TrimPrefix(path, filepath.VolumeName(path)), func(r rune) bool { return r == '/' || r == '\\' }) {
-		if seg == ".." || (isDir && seg != "." && (strings.Contains(seg, ":") || strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") || isWindowsReservedName(seg))) {
-			return "", nil, false, fmt.Errorf("unsafe telemetry path segment %q in %s", seg, path)
-		}
+func inspectSafeTelemetryPath(path string) (string, os.FileInfo, bool, error) {
+	if err := safefs.ValidateSecretFilePath(path); err != nil {
+		return "", nil, false, fmt.Errorf("invalid telemetry path: %w", err)
 	}
 	absPath, err := filepath.Abs(path)
 	if err != nil {
 		return "", nil, false, fmt.Errorf("resolve telemetry path: %w", err)
 	}
-	if err := assertSafeTokenParentDirChain(filepath.Dir(absPath)); err != nil {
+	if err := safefs.AssertSafeParentDirChain(filepath.Dir(absPath)); err != nil {
 		return "", nil, false, fmt.Errorf("unsafe telemetry parent directory: %w", err)
 	}
 	fi, err := os.Lstat(absPath)
@@ -433,19 +396,19 @@ func inspectSafeTelemetryPath(path string, isDir bool) (string, os.FileInfo, boo
 	if err != nil {
 		return "", nil, false, fmt.Errorf("lstat telemetry path %q: %w", path, err)
 	}
-	return absPath, fi, true, assertNotTokenReparseOrSymlink(absPath, fi)
+	return absPath, fi, true, safefs.AssertNotReparseOrSymlink(absPath, fi)
 }
 
 func statSafeExistingRegularFile(path string) (os.FileInfo, bool, error) {
-	absPath, fi, exists, err := inspectSafeTelemetryPath(path, false)
+	absPath, fi, exists, err := inspectSafeTelemetryPath(path)
 	if err != nil || !exists {
 		return nil, false, err
 	}
-	return fi, true, assertSafeTokenRegularFile(absPath, fi)
+	return fi, true, safefs.AssertSafeRegularFile(absPath, fi)
 }
 
 func validateSafeTelemetryDir(dir string) error {
-	_, fi, exists, err := inspectSafeTelemetryPath(dir, true)
+	_, fi, exists, err := inspectSafeTelemetryPath(dir)
 	if err != nil || !exists {
 		return err
 	}
@@ -456,7 +419,7 @@ func validateSafeTelemetryDir(dir string) error {
 }
 
 func prepareSafeTelemetryOutputPath(path string) (string, string, error) {
-	absPath, fi, exists, err := inspectSafeTelemetryPath(path, false)
+	absPath, fi, exists, err := inspectSafeTelemetryPath(path)
 	if err != nil {
 		return "", "", err
 	}

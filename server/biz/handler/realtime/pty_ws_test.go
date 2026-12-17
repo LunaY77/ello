@@ -19,7 +19,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/service/workspacert"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/pty"
@@ -198,7 +198,7 @@ func (f *fakePTYSession) AttachClient() func() {
 
 func startPTYWSServer(t *testing.T, cfg realtime.PTYWSGatewayConfig) (string, *realtime.PTYWSGateway, *realtime.Hub, func()) {
 	t.Helper()
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -219,7 +219,7 @@ func startPTYWSServer(t *testing.T, cfg realtime.PTYWSGatewayConfig) (string, *r
 		server.WithStreamBody(true),
 		server.WithExitWaitTime(500*time.Millisecond),
 	)
-	h.Use(mw.Recovery(), mw.RequestID())
+	h.Use(middleware.Recovery(), middleware.RequestID())
 	h.GET("/v1/terminals/:tid/ws", gw.HertzHandler())
 	h.OnShutdown = append(h.OnShutdown, func(ctx context.Context) {
 		_ = gw.Shutdown(ctx)

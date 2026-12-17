@@ -20,7 +20,7 @@ import (
 	authhandler "github.com/LunaY77/ello/server/biz/handler/auth"
 	bothandler "github.com/LunaY77/ello/server/biz/handler/bot"
 	wshandler "github.com/LunaY77/ello/server/biz/handler/workspace"
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	authrouter "github.com/LunaY77/ello/server/biz/router/auth"
 	botrouter "github.com/LunaY77/ello/server/biz/router/bot"
@@ -33,14 +33,14 @@ type staticVerifier struct {
 	token string
 }
 
-func (v staticVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*mw.Principal, error) {
+func (v staticVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*middleware.Principal, error) {
 	if rawToken != v.token {
 		return nil, errno.Unauthorized
 	}
-	return &mw.Principal{DeviceID: "local_admin", Role: mw.RoleLocalAdmin, Scopes: []string{"*"}}, nil
+	return &middleware.Principal{DeviceID: "local_admin", Role: middleware.RoleLocalAdmin, Scopes: []string{"*"}}, nil
 }
 
-func (v staticVerifier) VerifyStreamTicket(_ context.Context, _, _ string) (*mw.Principal, error) {
+func (v staticVerifier) VerifyStreamTicket(_ context.Context, _, _ string) (*middleware.Principal, error) {
 	return nil, errno.Unauthorized
 }
 
@@ -54,7 +54,7 @@ type botTestEnv struct {
 
 func startBotTestServer(t *testing.T) *botTestEnv {
 	t.Helper()
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 
 	homeDir := filepath.Join(t.TempDir(), "home")
 	attDir := filepath.Join(t.TempDir(), "attachments")
@@ -83,14 +83,14 @@ func startBotTestServer(t *testing.T) *botTestEnv {
 		server.WithStreamBody(true),
 		server.WithExitWaitTime(500*time.Millisecond),
 	)
-	h.Use(mw.Recovery(), mw.RequestID())
+	h.Use(middleware.Recovery(), middleware.RequestID())
 	botrouter.RegisterWithMiddleware(
 		h,
 		botHandler,
 		nil,
-		mw.Auth(staticVerifier{token: "bot-admin-token"}),
-		mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient),
-		mw.Idempotency(mw.NewMemoryIdempotencyStore()),
+		middleware.Auth(staticVerifier{token: "bot-admin-token"}),
+		middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient),
+		middleware.Idempotency(middleware.NewMemoryIdempotencyStore()),
 	)
 
 	go func() { _ = h.Run() }()

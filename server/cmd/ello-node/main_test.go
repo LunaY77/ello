@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -99,6 +100,11 @@ func TestElloNodeCLI_VersionProbeJoinPairStatusAndDoctor(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/health" {
+			if r.Header.Get("Authorization") != "Bearer ello_dev_cli.topsecret999" {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"code":"UNAUTHORIZED"}}`))
+				return
+			}
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"status":"ok"}`))
 			return
@@ -175,6 +181,114 @@ func TestElloNodeCLI_VersionProbeJoinPairStatusAndDoctor(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"ok": true`) {
 		t.Fatalf("expected doctor ok=true, got %q", out.String())
+	}
+}
+
+func TestRunNodeDoctorAuthAndStatusCodes(t *testing.T) {
+	const validToken = "ello_dev_doctor.secret123"
+
+	cases := []struct {
+		name           string
+		statusCode     int
+		location       string
+		wantOK         bool
+		wantReach      string
+		wantErrContain string
+	}{
+		{
+			name:       "200_authenticated_ok",
+			statusCode: http.StatusOK,
+			wantOK:     true,
+			wantReach:  "http_200",
+		},
+		{
+			name:           "401_revoked_token_fails",
+			statusCode:     http.StatusUnauthorized,
+			wantOK:         false,
+			wantReach:      "http_401",
+			wantErrContain: "401",
+		},
+		{
+			name:           "403_forbidden_role_fails",
+			statusCode:     http.StatusForbidden,
+			wantOK:         false,
+			wantReach:      "http_403",
+			wantErrContain: "403",
+		},
+		{
+			name:           "404_missing_route_fails",
+			statusCode:     http.StatusNotFound,
+			wantOK:         false,
+			wantReach:      "http_404",
+			wantErrContain: "404",
+		},
+		{
+			name:           "302_redirect_not_followed_and_fails",
+			statusCode:     http.StatusFound,
+			location:       "https://evil.example/steal",
+			wantOK:         false,
+			wantReach:      "http_302",
+			wantErrContain: "302",
+		},
+		{
+			name:           "503_draining_or_unavailable_fails",
+			statusCode:     http.StatusServiceUnavailable,
+			wantOK:         false,
+			wantReach:      "http_503",
+			wantErrContain: "503",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotAuth string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/health" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				gotAuth = r.Header.Get("Authorization")
+				if tc.location != "" {
+					w.Header().Set("Location", tc.location)
+				}
+				w.WriteHeader(tc.statusCode)
+			}))
+			defer srv.Close()
+
+			cfgPath := filepath.Join(t.TempDir(), "node.json")
+			rawCfg := fmt.Sprintf(`{
+				"version": 1,
+				"host_id": "node-doctor-test",
+				"display_name": "Doctor Test Node",
+				"device_id": "dev_doctor_1",
+				"device_token": %q,
+				"endpoint": %q,
+				"server_id": "srv_1",
+				"server_public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+				"server_fingerprint": "deadbeef1234",
+				"capabilities": ["local_fs"]
+			}`, validToken, srv.URL)
+			if err := os.WriteFile(cfgPath, []byte(rawCfg), 0o600); err != nil {
+				t.Fatalf("write node.json: %v", err)
+			}
+
+			report := runNodeDoctor(context.Background(), cfgPath)
+			if gotAuth != "Bearer "+validToken {
+				t.Fatalf("doctor Authorization header = %q, want %q", gotAuth, "Bearer "+validToken)
+			}
+			if report.OK != tc.wantOK {
+				t.Fatalf("report.OK = %v, want %v (report=%+v)", report.OK, tc.wantOK, report)
+			}
+			if report.EndpointReach != tc.wantReach {
+				t.Fatalf("report.EndpointReach = %q, want %q", report.EndpointReach, tc.wantReach)
+			}
+			if tc.wantErrContain != "" && !strings.Contains(report.Error, tc.wantErrContain) {
+				t.Fatalf("report.Error = %q, want substring %q", report.Error, tc.wantErrContain)
+			}
+			if tc.wantOK && report.Error != "" {
+				t.Fatalf("expected empty error when ok=true, got %q", report.Error)
+			}
+		})
 	}
 }
 

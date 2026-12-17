@@ -20,8 +20,8 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	wshandler "github.com/LunaY77/ello/server/biz/handler/workspace"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	wsmodel "github.com/LunaY77/ello/server/biz/model/public/workspace"
-	"github.com/LunaY77/ello/server/biz/mw"
 	"github.com/LunaY77/ello/server/biz/pack"
 	wsrouter "github.com/LunaY77/ello/server/biz/router/workspace"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
@@ -32,20 +32,20 @@ type staticAdminVerifier struct {
 	token string
 }
 
-func (v staticAdminVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*mw.Principal, error) {
+func (v staticAdminVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*middleware.Principal, error) {
 	if rawToken != v.token {
 		return nil, errno.Unauthorized
 	}
-	return &mw.Principal{DeviceID: "local_admin", Role: mw.RoleLocalAdmin, Scopes: []string{"*"}}, nil
+	return &middleware.Principal{DeviceID: "local_admin", Role: middleware.RoleLocalAdmin, Scopes: []string{"*"}}, nil
 }
 
-func (v staticAdminVerifier) VerifyStreamTicket(_ context.Context, _, _ string) (*mw.Principal, error) {
+func (v staticAdminVerifier) VerifyStreamTicket(_ context.Context, _, _ string) (*middleware.Principal, error) {
 	return nil, errno.Unauthorized
 }
 
 func startFullWorkspaceHTTPServer(t *testing.T, rootReal string) (addr string, db *dal.DBPair, browser *wssvc.DirectoryBrowser, cleanup func()) {
 	t.Helper()
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 
 	pair := openTestDB(t)
 	br, err := wssvc.NewDirectoryBrowser(wssvc.DirectoryBrowserConfig{AllowedBrowseRoots: []string{rootReal}})
@@ -73,14 +73,14 @@ func startFullWorkspaceHTTPServer(t *testing.T, rootReal string) (addr string, d
 		server.WithCustomBinder(pack.NewStrictBinder()),
 		server.WithExitWaitTime(500*time.Millisecond),
 	)
-	h.Use(mw.Recovery(), mw.RequestID())
+	h.Use(middleware.Recovery(), middleware.RequestID())
 	wsrouter.RegisterWithMiddleware(
 		h,
 		handler,
 		nil,
-		mw.Auth(staticAdminVerifier{token: "ws-admin-token"}),
-		mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient),
-		mw.Idempotency(mw.NewMemoryIdempotencyStore()),
+		middleware.Auth(staticAdminVerifier{token: "ws-admin-token"}),
+		middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient),
+		middleware.Idempotency(middleware.NewMemoryIdempotencyStore()),
 	)
 
 	go func() { _ = h.Run() }()

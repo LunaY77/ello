@@ -4,7 +4,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/route"
 
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 )
 
 // BridgeHandler extends the generated HTTP ServiceHandler with the WebSocket
@@ -17,8 +17,8 @@ type BridgeHandler interface {
 // MiddlewareConfig configures authentication and drain enforcement for the
 // HostBridge HTTP routes.
 type MiddlewareConfig struct {
-	Verifier   mw.TokenVerifier
-	DrainCheck mw.DrainChecker
+	Verifier   middleware.TokenVerifier
+	DrainCheck middleware.DrainChecker
 }
 
 // RegisterProtected mounts the generated HostBridge HTTP routes with per-route
@@ -35,14 +35,14 @@ func RegisterProtected(r route.IRouter, h BridgeHandler, cfg MiddlewareConfig, e
 func (cfg MiddlewareConfig) routeMiddleware(op string) []app.HandlerFunc {
 	chain := make([]app.HandlerFunc, 0, 2)
 	if cfg.Verifier != nil {
-		var opts []mw.AuthOption
+		var opts []middleware.AuthOption
 		if cfg.DrainCheck != nil {
-			opts = append(opts, mw.WithDrainChecker(cfg.DrainCheck))
+			opts = append(opts, middleware.WithDrainChecker(cfg.DrainCheck))
 		}
-		chain = append(chain, mw.Auth(cfg.Verifier, opts...))
+		chain = append(chain, middleware.Auth(cfg.Verifier, opts...))
 	}
 	if op == "ListHosts" {
-		chain = append(chain, mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient))
+		chain = append(chain, middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient))
 	}
 	return chain
 }

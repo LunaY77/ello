@@ -1,4 +1,4 @@
-package mw
+package middleware
 
 import (
 	"bytes"
@@ -118,6 +118,10 @@ func marshalCanonicalJSON(v any) ([]byte, error) {
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
+// keyLocker provides per-Idempotency-Key mutual exclusion so concurrent retries
+// of the same key wait for the first execution to finish and replay its cached
+// response instead of double-executing side effects. Reference counting removes
+// map entries as soon as the last waiter unlocks, keeping memory bounded.
 type keyLocker struct {
 	mu    sync.Mutex
 	locks map[string]*keyLockEntry

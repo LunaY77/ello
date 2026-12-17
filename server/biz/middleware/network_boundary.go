@@ -1,4 +1,4 @@
-package mw
+package middleware
 
 import (
 	"context"
@@ -19,7 +19,10 @@ var (
 // PeerClassifier decides whether a real transport peer IP address is permitted
 // under the active network boundary policy (Loopback / LAN / Tailscale / WhoIs).
 // Implementations in server/pkg/netguard can satisfy this narrow interface
-// without creating a direct dependency from biz/mw.
+// without creating a direct dependency from biz/middleware.
+//
+// Security invariant: callers must always pass the unmapped transport peer
+// address from ExtractRealClientIP (never X-Forwarded-For or X-Real-IP).
 type PeerClassifier interface {
 	IsAllowedPeer(ctx context.Context, peerAddr netip.Addr) (allowed bool, reason string)
 }

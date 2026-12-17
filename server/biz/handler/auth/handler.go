@@ -11,8 +11,8 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
-	"github.com/LunaY77/ello/server/biz/mw"
 	"github.com/LunaY77/ello/server/biz/pack"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -239,10 +239,10 @@ func (h *Handler) PatchSettings(ctx context.Context, c *app.RequestContext) {
 	pack.OK(c, resp)
 }
 
-func resolvePrincipal(ctx context.Context, c *app.RequestContext) (*mw.Principal, bool) {
-	if p, ok := mw.PrincipalFromRequest(c); ok && p != nil {
+func resolvePrincipal(ctx context.Context, c *app.RequestContext) (*middleware.Principal, bool) {
+	if p, ok := middleware.PrincipalFromRequest(c); ok && p != nil {
 		return p, true
 	}
-	p, ok := mw.PrincipalFromContext(ctx)
+	p, ok := middleware.PrincipalFromContext(ctx)
 	return p, ok && p != nil
 }

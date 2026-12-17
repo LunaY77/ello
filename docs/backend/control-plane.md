@@ -1,7 +1,7 @@
 # `ello-server` 控制面架构（Control Plane）
 
 > **Agent 速查卡**
-> - **源码入口**：`server/cmd/ello-server/main.go`、`server/biz/app/`（`server.go`、`serve.go`、`domains.go`、`domains_extended.go`、`internal_bridge.go`、`shutdown.go`、`cli_ops.go`）、`server/biz/mw/`、`server/biz/pack/pack.go`
+> - **源码入口**：`server/cmd/ello-server/`（`main.go`、`cli.go`、`telemetry.go`）、`server/biz/app/`（`inject.go`、`server.go`、`serve.go`、`domains.go`、`domains_extended.go`、`internal_bridge.go`、`shutdown.go`）、`server/biz/middleware/`、`server/biz/pack/pack.go`
 > - **关键数据表 / API**：公开 HTTP/SSE 契约以 `docs/openapi.json`（**154 条路径 / 201 个操作 / 0 `/internal/` 路径**）为准；3 条 WebSocket 端点（`WS /v1/ws`、`WS /v1/terminals/:tid/ws`、`WS /v1/hosts/bridge`）及 `/v1/events/cancel` 挂载于公开 Hertz 实例，详见 [实时流与 WS 协议](./realtime-streaming-protocols.md)
 > - **不可违反的边界**：全平台统一使用 Hertz `standard.NewTransporter`（Windows 禁用 `netpoll`）；公开监听绝不挂载 `/internal/v1/*`；所有写事务必须经 `dal.DBPair.WriteTx` 原子写入 `change_events` 并通过 `SetOnCommittedChange` 有序广播；停机时先置 `DrainState` 拒绝新写入（`503`），再原子关闭 WS、回收子进程并逆序释放资源
 > - **专题索引**：[数据库与 Schema](./database-schema-and-migrations.md) · [实时流与 WS](./realtime-streaming-protocols.md) · [多 Bot、Swarm 与工作流](./bots-swarm-and-workflows.md) · [工作区与 PTY](./workspace-and-pty.md) · [多引擎执行协议](./harness-protocols.md) · [浏览器与宿主桥接](./browser-and-host-bridge.md) · [本机 Internal Agent Bridge](./internal-agent-bridge.md) · [权限与收件箱](./permissions-and-inbox.md) · [外部渠道连接器](./connectors.md)
@@ -17,7 +17,7 @@
 
 | 架构层次 | 对应模块 | 核心职责 | 深入专题 |
 | :--- | :--- | :--- | :--- |
-| **入口与传输层** | 公开 Hertz 实例 + 本机 Internal Agent Bridge + `biz/mw/` + `biz/pack/` | 承接前端与 `ello` CLI 的 `/v1/*`（154 条 OpenAPI 路径 + 3 条 WS + `/healthz` + `/v1/events/cancel`）以及外部 Agent 子进程的 36 条 `/internal/v1/*` 回呼；统一完成严格 JSON 绑定、鉴权、网络边界校验、请求体限制与幂等保护 | [实时流与 WS](./realtime-streaming-protocols.md)、[Internal Agent Bridge](./internal-agent-bridge.md) |
+| **入口与传输层** | 公开 Hertz 实例 + 本机 Internal Agent Bridge + `biz/middleware/` + `biz/pack/` | 承接前端与 `ello` CLI 的 `/v1/*`（154 条 OpenAPI 路径 + 3 条 WS + `/healthz` + `/v1/events/cancel`）以及外部 Agent 子进程的 36 条 `/internal/v1/*` 回呼；统一完成严格 JSON 绑定、鉴权、网络边界校验、请求体限制与幂等保护 | [实时流与 WS](./realtime-streaming-protocols.md)、[Internal Agent Bridge](./internal-agent-bridge.md) |
 | **领域编排层** | `server/biz/router/*` + `server/biz/handler/*` + `server/biz/service/*` | 11 个强类型 DI 路由与 Handler（10 个公开域 + 1 个内部桥接域）配合 11 个领域服务：多 Bot 与文件夹、WorkItem、Swarm 与邮箱、Run 调度与 4 Harness 适配、权限 AST 引擎、收件箱、工作区 Git/文件/PTY、工作流与外部渠道 | [多 Bot 与工作流](./bots-swarm-and-workflows.md)、[多引擎执行协议](./harness-protocols.md)、[工作区与 PTY](./workspace-and-pty.md) |
 | **基础设施层** | `server/biz/dal/` + `server/pkg/` | `DBPair`（`WriterDB(1)` + `ReaderDB(4)` SQLite WAL 双池）、`goose` 嵌入式 Schema、JSONL v4 会话日志、领域无关 `pkg/agent/`、`SecretRedactor`、`pkg/pty`、`pkg/watcher`、`pkg/proc` 与 OpenTelemetry / Langfuse v4 | [数据库与 Schema](./database-schema-and-migrations.md)、[配置与可观测性](../operations/config-errors-and-observability.md) |
 

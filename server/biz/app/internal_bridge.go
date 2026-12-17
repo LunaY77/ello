@@ -18,7 +18,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	bridgehandler "github.com/LunaY77/ello/server/biz/handler/agentbridge"
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	agentbridgerouter "github.com/LunaY77/ello/server/biz/router/agentbridge"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
@@ -123,7 +123,7 @@ func buildInternalBridgeServer(
 	b *domainBundle,
 	drain *DrainState,
 	redactor *SecretRedactorAdapter,
-	idemStore mw.IdempotencyStore,
+	idemStore middleware.IdempotencyStore,
 	errWriter io.Writer,
 ) *server.Hertz {
 	bh := bridgehandler.NewHandler(
@@ -139,9 +139,14 @@ func buildInternalBridgeServer(
 
 	maxBody := opts.Config.Server.MaxBodyBytes
 	if maxBody <= 0 {
-		maxBody = mw.DefaultMaxBodyBytes
+		maxBody = middleware.DefaultMaxBodyBytes
 	}
+	// Security invariant: the Internal Agent Bridge accepts callbacks exclusively
+	// from local agent subprocesses over loopback TCP or Unix domain sockets.
+	// BindMode: netguard.BindModeLoopback ensures LAN and Tailscale peers are
+	// unconditionally rejected even if a socket is ever exposed beyond loopback.
 	loopbackOnly := NewNetGuardPeerClassifier(PeerClassifierConfig{
+		BindMode: netguard.BindModeLoopback,
 		Policy: netguard.SourcePolicy{
 			AllowPublic:  false,
 			RefusePublic: true,
@@ -155,13 +160,13 @@ func buildInternalBridgeServer(
 		server.WithExitWaitTime(2*time.Second),
 	)
 	ih.Use(
-		mw.RecoveryWithHook(func(_ context.Context, _ *hertzapp.RequestContext, r any, stack []byte) {
+		middleware.RecoveryWithHook(func(_ context.Context, _ *hertzapp.RequestContext, r any, stack []byte) {
 			msg := redactor.RedactText(fmt.Sprintf("internal bridge panic recovered: %v\n%s\n", r, string(stack)))
 			_, _ = io.WriteString(errWriter, msg)
 		}),
-		mw.RequestID(),
-		mw.NetworkBoundary(loopbackOnly),
-		mw.BodyLimit(mw.BodyLimitConfig{DefaultMaxBytes: maxBody}),
+		middleware.RequestID(),
+		middleware.NetworkBoundary(loopbackOnly),
+		middleware.BodyLimit(middleware.BodyLimitConfig{DefaultMaxBytes: maxBody}),
 	)
 	bridgeMWCfg := agentbridgerouter.MiddlewareConfig{
 		RunTokens:   b.runTokens,

@@ -12,7 +12,7 @@
 
 浏览器的原生 `EventSource` 与 `WebSocket` API 无法附加自定义 `Authorization: Bearer` 请求头。若直接把主控制面 Token 放进 URL 查询参数，代理日志、浏览器历史和抓包工具都会留存敏感凭据。
 
-`server/biz/service/auth/stream_ticket.go` 与 `server/biz/mw/auth.go` 提供双通道校验：
+`server/biz/service/auth/stream_ticket.go` 与 `server/biz/middleware/auth.go` 提供双通道校验：
 1. **浏览器推荐通道（一次性短票据）**：客户端先携带 `Authorization: Bearer <token>` 请求 `POST /v1/auth/stream-ticket`，服务端签发带作用域（如 `events` / `session` / `terminal`）的 `stk_*` 票据：
    - 有效期 **30 秒**，进程内有界容量，满时按 FIFO 淘汰最旧项；
    - 建连时原子消费并立即作废，**单次有效不可重放**。

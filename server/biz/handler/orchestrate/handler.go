@@ -14,7 +14,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"google.golang.org/protobuf/types/known/structpb"
 
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	svc "github.com/LunaY77/ello/server/biz/service/orchestrate"
@@ -33,7 +33,7 @@ type Config struct {
 	Swarm        *svc.SwarmService
 	Mailbox      *svc.MailboxService
 	Workflow     *svc.WorkflowEngine
-	DrainChecker mw.DrainChecker
+	DrainChecker middleware.DrainChecker
 	Redactor     svc.SecretRedactor
 }
 
@@ -43,7 +43,7 @@ type Handler struct {
 	swarm        *svc.SwarmService
 	mailbox      *svc.MailboxService
 	workflow     *svc.WorkflowEngine
-	drainChecker mw.DrainChecker
+	drainChecker middleware.DrainChecker
 	redactor     svc.SecretRedactor
 }
 
@@ -234,13 +234,13 @@ func bindStrictOptionalObject(c *app.RequestContext, req any) (pack.FieldSet, er
 }
 
 func checkBlankIdempotencyHeader(c *app.RequestContext) error {
-	raw := c.Request.Header.Peek(mw.IdempotencyKeyHeader)
+	raw := c.Request.Header.Peek(middleware.IdempotencyKeyHeader)
 	if len(raw) == 0 {
 		return nil
 	}
 	if strings.TrimSpace(string(raw)) == "" {
 		return errno.WorkflowValidationError.WithMessage("Idempotency-Key header must not be empty.").
-			WithDetails(map[string]string{"header": mw.IdempotencyKeyHeader})
+			WithDetails(map[string]string{"header": middleware.IdempotencyKeyHeader})
 	}
 	return nil
 }

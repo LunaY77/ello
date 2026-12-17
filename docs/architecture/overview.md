@@ -130,7 +130,7 @@ erDiagram
 | --- | --- | --- | --- |
 | 顶层契约 | `idl/{public,internal}/` | 11 份公开 Protobuf 与 4 份内部桥接 Protobuf，定义全部 HTTP 路径、请求/响应结构与枚举 | 接口契约定义 |
 | 控制面装配 | `server/biz/app/` | 构造器 DI 装配、`ello-server` Cobra 命令、公开/内部 Hertz 实例、Token/身份管理与有序停机 | 进程级共享资源与生命周期 |
-| 路由与协议绑定 | `server/biz/router/`、`biz/pack/`、`biz/mw/`、`biz/handler/` | 11 域强类型 DI 路由、`StrictBinder` 严格解码、鉴权/网络边界/限流/幂等/OTel 中间件与 Realtime Hub | HTTP/SSE/WS 连接与鉴权上下文 |
+| 路由与协议绑定 | `server/biz/router/`、`biz/pack/`、`biz/middleware/`、`biz/handler/` | 11 域强类型 DI 路由、`StrictBinder` 严格解码、鉴权/网络边界/限流/幂等/OTel 中间件与 Realtime Hub | HTTP/SSE/WS 连接与鉴权上下文 |
 | 领域服务层 | `server/biz/service/` | 11 个内聚业务域：`auth`、`automation`、`bot`、`connector`、`harness`、`hostbridge`、`orchestrate`、`permission`、`session`、`workspace`、`workspacert` | 领域业务规则与编排状态 |
 | 数据访问层 | `server/biz/dal/` | `DBPair`（`WriterDB(1)` / `ReaderDB(4)`）、`WriteTx` 事务与 Outbox 广播、`goose` 嵌入式 Schema 与 JSONL v4 日志读写 | `ello.db` 持久化与 `.v4.jsonl` |
 | Agent 工具箱 | `server/pkg/agent/` | 领域无关的 `loop`、`provider`、`tool`、`builtin`（17 工具）、`compaction`、`mcp`、`skill` 与内部安全护栏 | 单次运行内存状态 |

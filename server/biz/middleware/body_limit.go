@@ -1,4 +1,4 @@
-package mw
+package middleware
 
 import (
 	"context"
@@ -16,7 +16,8 @@ const (
 	DefaultMaxBodyBytes int64 = 25 * 1024 * 1024
 
 	// ArtifactUploadMaxBodyBytes is the standard route-level override ceiling
-	// (50 MiB) reserved for artifact upload pass-through routes (PR #165 lesson 5).
+	// (50 MiB) reserved for artifact upload pass-through routes without raising
+	// the global 25 MiB default ceiling for regular JSON APIs.
 	ArtifactUploadMaxBodyBytes int64 = 50 * 1024 * 1024
 )
 

@@ -4,7 +4,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/route"
 
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 )
 
 const maxWebhookBodyBytes = 1 << 20 // 1 MiB cap for incoming GitHub webhook payloads
@@ -12,9 +12,9 @@ const maxWebhookBodyBytes = 1 << 20 // 1 MiB cap for incoming GitHub webhook pay
 // MiddlewareConfig configures authentication, RBAC, drain enforcement, and
 // idempotency for the 18 public /v1/connectors/* routes.
 type MiddlewareConfig struct {
-	Verifier    mw.TokenVerifier
-	DrainCheck  mw.DrainChecker
-	Idempotency mw.IdempotencyStore
+	Verifier    middleware.TokenVerifier
+	DrainCheck  middleware.DrainChecker
+	Idempotency middleware.IdempotencyStore
 }
 
 // RegisterProtected mounts all 17 RBAC-protected connector control-plane routes
@@ -28,22 +28,22 @@ func (cfg MiddlewareConfig) routeMiddleware(op string) []app.HandlerFunc {
 	if op == "ReceiveGitHubWebhook" {
 		chain := make([]app.HandlerFunc, 0, 2)
 		if cfg.DrainCheck != nil {
-			chain = append(chain, mw.RequireWriteNotDraining(cfg.DrainCheck))
+			chain = append(chain, middleware.RequireWriteNotDraining(cfg.DrainCheck))
 		}
-		chain = append(chain, mw.BodyLimit(mw.BodyLimitConfig{DefaultMaxBytes: maxWebhookBodyBytes}))
+		chain = append(chain, middleware.BodyLimit(middleware.BodyLimitConfig{DefaultMaxBytes: maxWebhookBodyBytes}))
 		return chain
 	}
 	chain := make([]app.HandlerFunc, 0, 3)
 	if cfg.Verifier != nil {
-		var opts []mw.AuthOption
+		var opts []middleware.AuthOption
 		if cfg.DrainCheck != nil {
-			opts = append(opts, mw.WithDrainChecker(cfg.DrainCheck))
+			opts = append(opts, middleware.WithDrainChecker(cfg.DrainCheck))
 		}
-		chain = append(chain, mw.Auth(cfg.Verifier, opts...))
+		chain = append(chain, middleware.Auth(cfg.Verifier, opts...))
 	}
-	chain = append(chain, mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient))
+	chain = append(chain, middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient))
 	if op == "CreateConnector" && cfg.Idempotency != nil {
-		chain = append(chain, mw.Idempotency(cfg.Idempotency))
+		chain = append(chain, middleware.Idempotency(cfg.Idempotency))
 	}
 	return chain
 }

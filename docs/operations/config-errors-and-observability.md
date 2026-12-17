@@ -54,7 +54,7 @@ telemetry:
 
 ## 2. 统一错误码体系（`server/pkg/errno/` · 共 96 项）
 
-所有业务错误使用 `errno.ErrNo` 定义，由 `server/biz/mw/mw.go` 的 `WriteError`（以及 `pack.Error`）统一输出规范 JSON 信封，并在 `429 RATE_LIMITED` 时自动附带 `Retry-After` 响应头：
+所有业务错误使用 `errno.ErrNo` 定义，由 `server/biz/middleware/middleware.go` 的 `WriteError`（以及 `pack.Error`）统一输出规范 JSON 信封，并在 `429 RATE_LIMITED` 时自动附带 `Retry-After` 响应头：
 
 ```json
 {

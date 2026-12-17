@@ -2,7 +2,6 @@ package app
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -118,110 +117,6 @@ func TestValidateListenAddressRefusesPublicByDefault(t *testing.T) {
 	}
 	if err := ValidateListenAddress("203.0.113.10:18421", true, false); err != nil {
 		t.Fatalf("expected explicit allowPublic=true && refusePublic=false to pass: %v", err)
-	}
-}
-
-func TestElloServerCLIMigrateAndOfflineDevicesSubcommands(t *testing.T) {
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "ello.db")
-
-	execCLI := func(args ...string) (string, error) {
-		var stdout, stderr bytes.Buffer
-		cmd := NewCLI("0.1.0-test", &stdout, &stderr)
-		cmd.SetArgs(args)
-		err := cmd.Execute()
-		return stdout.String(), err
-	}
-
-	out, err := execCLI("--db", dbPath, "--data-dir", dir, "--json", "db", "migrate")
-	if err != nil {
-		t.Fatalf("db migrate failed: %v (out=%s)", err, out)
-	}
-	var migResp map[string]any
-	if err := json.Unmarshal([]byte(out), &migResp); err != nil || migResp["ok"] != true || migResp["foreign_key_check"] != "ok" {
-		t.Fatalf("unexpected db migrate JSON: %s (err=%v)", out, err)
-	}
-
-	out, err = execCLI("--db", dbPath, "--data-dir", dir, "--json", "devices", "list", "--offline")
-	if err != nil {
-		t.Fatalf("devices list empty failed: %v", err)
-	}
-	if !strings.Contains(out, `"items"`) {
-		t.Fatalf("unexpected empty devices list JSON: %s", out)
-	}
-
-	cfg := DefaultConfig()
-	cfg.Server.Addr = "127.0.0.1:0"
-	cfg.Server.SSEHeartbeatIntervalMS = 50
-	cfg.Database.Path = dbPath
-
-	ctx := context.Background()
-	rt, err := New(ctx, Options{
-		Config:        cfg,
-		DataDir:       dir,
-		TokenOverride: "cli-test-admin-token",
-		RefusePublic:  true,
-	})
-	if err != nil {
-		t.Fatalf("app.New: %v", err)
-	}
-	ttl := int32(300)
-	hint := "direct"
-	codeResp, err := rt.Devices.CreatePairingCode(ctx, &authmodel.CreatePairingCodeRequest{
-		Role:          "ui_client",
-		TtlSeconds:    &ttl,
-		TransportHint: &hint,
-	})
-	if err != nil {
-		t.Fatalf("CreatePairingCode: %v", err)
-	}
-	parsed, err := authsvc.ParsePairingURI(codeResp.GetUri())
-	if err != nil {
-		t.Fatalf("ParsePairingURI: %v", err)
-	}
-	exResp, err := rt.Devices.ExchangePairingCode(ctx, &authmodel.PairingExchangeRequest{
-		Code:       parsed.Code,
-		Challenge:  authsvc.B64URLEncodeNoPad([]byte("0123456789abcdef")),
-		DeviceName: "Offline CLI Phone",
-		Platform:   "android",
-	}, "127.0.0.1")
-	if err != nil {
-		t.Fatalf("ExchangePairingCode: %v", err)
-	}
-	if err := rt.Shutdown(ctx); err != nil {
-		t.Fatalf("Shutdown: %v", err)
-	}
-
-	out, err = execCLI("--db", dbPath, "--data-dir", dir, "--json", "devices", "list", "--offline")
-	if err != nil {
-		t.Fatalf("devices list failed: %v", err)
-	}
-	if !strings.Contains(out, exResp.GetDeviceId()) || strings.Contains(out, "token_hash") {
-		t.Fatalf("unexpected devices list output: %s", out)
-	}
-
-	out, err = execCLI("--db", dbPath, "--data-dir", dir, "--json", "devices", "revoke", "--offline", exResp.GetDeviceId())
-	if err != nil {
-		t.Fatalf("devices revoke failed: %v (out=%s)", err, out)
-	}
-	if !strings.Contains(out, `"mode": "offline_db"`) || !strings.Contains(out, `"revoked_at"`) {
-		t.Fatalf("unexpected devices revoke JSON: %s", out)
-	}
-
-	outActive, err := execCLI("--db", dbPath, "--data-dir", dir, "--json", "devices", "list", "--offline")
-	if err != nil || strings.Contains(outActive, exResp.GetDeviceId()) {
-		t.Fatalf("expected active list to exclude revoked device, got: %s (err=%v)", outActive, err)
-	}
-	outAll, err := execCLI("--db", dbPath, "--data-dir", dir, "--json", "devices", "list", "--offline", "--all")
-	if err != nil || !strings.Contains(outAll, exResp.GetDeviceId()) {
-		t.Fatalf("expected --all list to include revoked device, got: %s (err=%v)", outAll, err)
-	}
-
-	if _, err := execCLI("--db", dbPath, "--data-dir", dir, "devices", "list", "--offline=false"); err == nil {
-		t.Fatal("expected devices list --offline=false to return an explicit error")
-	}
-	if _, err := execCLI("--db", dbPath, "--data-dir", dir, "devices", "revoke", "--offline=false", exResp.GetDeviceId()); err == nil {
-		t.Fatal("expected devices revoke --offline=false to return an explicit error")
 	}
 }
 

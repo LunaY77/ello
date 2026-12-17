@@ -1,6 +1,8 @@
 package safefs_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -165,5 +167,49 @@ func TestValidateSecretFilePathRejectsTrailingSpaceAndAncestorReservedNames(t *t
 	}
 	if err := safefs.ValidateSecretFilePath(filepath.Join(dir, "nested", "server_identity.json")); err != nil {
 		t.Fatalf("ValidateSecretFilePath(valid) unexpected error: %v", err)
+	}
+	for _, mixedUNC := range []string{`/\evil.example/share`, `\/evil.example\share`} {
+		if err := safefs.RejectForbiddenRawSyntax(mixedUNC); !errors.Is(err, safefs.ErrUnsafePath) {
+			t.Errorf("RejectForbiddenRawSyntax(%q) = %v, want ErrUnsafePath", mixedUNC, err)
+		}
+	}
+}
+
+func TestScratchDirForDeterministicHashedLayout(t *testing.T) {
+	t.Parallel()
+
+	home := filepath.Join(t.TempDir(), "ello-home")
+	const sessionID = "sess_01JABCXYZ"
+
+	got := safefs.ScratchDirFor(home, sessionID)
+	sum := sha256.Sum256([]byte(sessionID))
+	want := filepath.Join(home, "chat-scratch", hex.EncodeToString(sum[:])[:32])
+	if got != want {
+		t.Fatalf("ScratchDirFor(%q, %q) = %q, want %q", home, sessionID, got, want)
+	}
+
+	// Whitespace around inputs is trimmed before hashing/joining.
+	if trimmed := safefs.ScratchDirFor("  "+home+"  ", "  "+sessionID+"  "); trimmed != want {
+		t.Fatalf("ScratchDirFor with surrounding spaces = %q, want %q", trimmed, want)
+	}
+
+	// Distinct session IDs map to distinct hashed directories.
+	other := safefs.ScratchDirFor(home, "sess_other")
+	if other == "" || other == got {
+		t.Fatalf("expected distinct scratch dir for other session, got %q", other)
+	}
+
+	// Traversal-like session IDs still hash to a flat 32-hex leaf inside chat-scratch.
+	weird := safefs.ScratchDirFor(home, "../../CON:ads")
+	if filepath.Dir(weird) != filepath.Join(home, "chat-scratch") || len(filepath.Base(weird)) != 32 {
+		t.Fatalf("unexpected scratch dir for traversal session ID: %q", weird)
+	}
+
+	// Blank home or session ID returns empty string.
+	if got := safefs.ScratchDirFor("", sessionID); got != "" {
+		t.Fatalf("ScratchDirFor empty home = %q, want empty", got)
+	}
+	if got := safefs.ScratchDirFor(home, "   "); got != "" {
+		t.Fatalf("ScratchDirFor blank session = %q, want empty", got)
 	}
 }

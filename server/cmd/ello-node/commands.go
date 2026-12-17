@@ -289,6 +289,16 @@ func runNodeDoctor(ctx context.Context, configPath string) doctorReport {
 	report.Configured = true
 	report.Endpoint = cfg.Endpoint
 
+	token := strings.TrimSpace(cfg.DeviceToken)
+	if token == "" {
+		report.EndpointReach = "missing_token"
+		report.Error = "node config is missing device_token"
+		return report
+	}
+
+	// Verify both control-plane reachability and real node-token authentication
+	// against the protected /v1/health endpoint. Redirects are disabled so the
+	// Bearer token can never be forwarded to a third-party Location target.
 	healthURL := strings.TrimRight(cfg.Endpoint, "/") + "/v1/health"
 	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -298,16 +308,31 @@ func runNodeDoctor(ctx context.Context, configPath string) doctorReport {
 		report.Error = reqErr.Error()
 		return report
 	}
-	resp, doErr := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	client := &http.Client{
+		Timeout: 5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, doErr := client.Do(req)
 	if doErr != nil {
 		report.EndpointReach = "unreachable"
 		report.Error = doErr.Error()
 		return report
 	}
 	_ = resp.Body.Close()
+
 	report.EndpointReach = fmt.Sprintf("http_%d", resp.StatusCode)
-	report.OK = report.TreeGuardOK && report.LoopbackOK && resp.StatusCode < 500
-	if !report.OK {
+	switch resp.StatusCode {
+	case http.StatusOK:
+		report.OK = report.TreeGuardOK && report.LoopbackOK
+	case http.StatusUnauthorized, http.StatusForbidden:
+		report.OK = false
+		report.Error = fmt.Sprintf("control plane rejected node token with HTTP %d (revoked or unauthorized)", resp.StatusCode)
+	default:
+		report.OK = false
 		report.Error = fmt.Sprintf("control plane health check returned HTTP %d", resp.StatusCode)
 	}
 	return report

@@ -1,7 +1,28 @@
-// Package mw provides composable Hertz HTTP middlewares (RequestID, Recovery,
-// OTelTracing, NetworkBoundary, BodyLimit, Idempotency, Auth, RequireRole,
-// RequireScope) and ByteDance gopool panic handler registration.
-package mw
+// Package middleware provides composable Hertz HTTP middlewares for the Ello
+// control-plane and Internal Agent Bridge servers:
+//   - RequestID: propagates or mints a sanitized X-Request-ID header, stripping
+//     control characters to prevent HTTP response splitting.
+//   - Recovery / RecoveryWithHook: converts handler panics into sanitized 500
+//     INTERNAL_ERROR envelopes without leaking stack traces or secrets.
+//   - OTelTracing: integrates hertz-contrib/obs-opentelemetry with zero-cost
+//     no-op fallback when no SDK exporter is configured.
+//   - NetworkBoundary: enforces real peer-IP classification (Loopback / LAN /
+//     Tailscale / Unix socket) strictly from transport RemoteAddr, ignoring
+//     spoofable X-Forwarded-For / X-Real-IP headers.
+//   - BodyLimit: enforces fail-closed global and per-route request body caps
+//     for both buffered and streamed Hertz payloads.
+//   - Auth / RequireRole / RequireScope / RequireWriteNotDraining: verifies
+//     Bearer tokens or one-time channel-bound stream tickets, enforces role
+//     isolation and fine-grained scope checks, and rejects mutating requests
+//     with 503 SERVER_DRAINING during graceful shutdown.
+//   - Idempotency: serializes concurrent mutating requests sharing an
+//     Idempotency-Key and binds cached responses to (method, route,
+//     canonical_body_sha256) with 409 IDEMPOTENCY_CONFLICT on drift.
+//
+// Concurrency invariant: all middlewares are stateless or guard shared state
+// with per-key reference-counted locks / atomics, safe for concurrent Hertz
+// requests without global handler singletons.
+package middleware
 
 import (
 	"context"

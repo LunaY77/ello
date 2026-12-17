@@ -22,13 +22,13 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/pkg/constants"
 )
 
 func startGlobalRealtimeServer(t *testing.T, heartbeat time.Duration) (string, *realtime.Hub, func()) {
 	t.Helper()
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -43,7 +43,7 @@ func startGlobalRealtimeServer(t *testing.T, heartbeat time.Duration) (string, *
 		server.WithStreamBody(true),
 		server.WithExitWaitTime(500*time.Millisecond),
 	)
-	h.Use(mw.Recovery(), mw.RequestID())
+	h.Use(middleware.Recovery(), middleware.RequestID())
 	h.GET("/v1/ws", hub.DeviceWSHandler(nil))
 	h.GET("/v1/events/stream", func(ctx context.Context, c *app.RequestContext) {
 		cursor := strings.TrimSpace(string(c.Request.Header.Peek("Last-Event-ID")))
@@ -448,7 +448,7 @@ drained:
 //  2. When authFn != nil returns an empty deviceID (local_admin), untrusted
 //     ?device_id=victim query params must be strictly ignored.
 func TestHubMultiWSWithoutConnIDAllKickedWith4401AndQuerySpoofBlocked(t *testing.T) {
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -463,7 +463,7 @@ func TestHubMultiWSWithoutConnIDAllKickedWith4401AndQuerySpoofBlocked(t *testing
 		server.WithStreamBody(true),
 		server.WithExitWaitTime(500*time.Millisecond),
 	)
-	h.Use(mw.Recovery(), mw.RequestID())
+	h.Use(middleware.Recovery(), middleware.RequestID())
 	h.GET("/v1/ws-echo", hub.EchoWSHandler())
 	h.GET("/v1/ws-auth", hub.DeviceWSHandler(func(r *http.Request) (string, int, string) {
 		switch r.Header.Get("Authorization") {

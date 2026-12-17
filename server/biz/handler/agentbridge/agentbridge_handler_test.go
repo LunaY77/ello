@@ -19,7 +19,7 @@ import (
 
 	bridgehandler "github.com/LunaY77/ello/server/biz/handler/agentbridge"
 	bothandler "github.com/LunaY77/ello/server/biz/handler/bot"
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	bridgerouter "github.com/LunaY77/ello/server/biz/router/agentbridge"
 	botrouter "github.com/LunaY77/ello/server/biz/router/bot"
@@ -42,14 +42,14 @@ type staticAdminVerifier struct {
 	token string
 }
 
-func (v staticAdminVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*mw.Principal, error) {
+func (v staticAdminVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*middleware.Principal, error) {
 	if rawToken != v.token {
 		return nil, errno.Unauthorized
 	}
-	return &mw.Principal{DeviceID: "local_admin", Role: mw.RoleLocalAdmin, Scopes: []string{"*"}}, nil
+	return &middleware.Principal{DeviceID: "local_admin", Role: middleware.RoleLocalAdmin, Scopes: []string{"*"}}, nil
 }
 
-func (v staticAdminVerifier) VerifyStreamTicket(_ context.Context, _, _ string) (*mw.Principal, error) {
+func (v staticAdminVerifier) VerifyStreamTicket(_ context.Context, _, _ string) (*middleware.Principal, error) {
 	return nil, errno.Unauthorized
 }
 
@@ -87,7 +87,7 @@ func startHertz(t *testing.T, registerFn func(*server.Hertz)) (string, func()) {
 		server.WithCustomBinder(pack.NewStrictBinder()),
 		server.WithExitWaitTime(500*time.Millisecond),
 	)
-	h.Use(mw.Recovery(), mw.RequestID())
+	h.Use(middleware.Recovery(), middleware.RequestID())
 	registerFn(h)
 	go func() { _ = h.Run() }()
 
@@ -149,7 +149,7 @@ func doReq(t *testing.T, method, url, token string, headers map[string]string, b
 // scope isolation (403 WORK_ITEM_SCOPE_FORBIDDEN), fail-closed memory scopes,
 // inline Ask --wait wakeup via public Inbox resolve, and zero silent Bot creation.
 func TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E(t *testing.T) {
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 
 	bundle, err := botsvc.OpenSQLiteBundle(context.Background(), botsvc.SQLiteBundleConfig{
 		DBPath:  ":memory:",
@@ -208,7 +208,7 @@ func TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E(t *testing.T) {
 	bridgeBase, stopBridge := startHertz(t, func(h *server.Hertz) {
 		bridgerouter.RegisterProtected(h, bh, bridgerouter.MiddlewareConfig{
 			RunTokens:   verifier,
-			Idempotency: mw.NewMemoryIdempotencyStore(),
+			Idempotency: middleware.NewMemoryIdempotencyStore(),
 		})
 	})
 	defer stopBridge()
@@ -217,9 +217,9 @@ func TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E(t *testing.T) {
 			h,
 			botH,
 			nil,
-			mw.Auth(staticAdminVerifier{token: "admin-tok"}),
-			mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient),
-			mw.Idempotency(mw.NewMemoryIdempotencyStore()),
+			middleware.Auth(staticAdminVerifier{token: "admin-tok"}),
+			middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient),
+			middleware.Idempotency(middleware.NewMemoryIdempotencyStore()),
 		)
 	})
 	defer stopPub()
@@ -472,7 +472,7 @@ func (s *hookSlotReleaser) ReacquireSlot(_ context.Context, _ botsvc.InternalCal
 // X-Ello-Bot-Id and X-Ello-Swarm-Id headers are rejected with 403
 // SWARM_SCOPE_FORBIDDEN by requireRunTokenMiddleware on all 11 /internal/v1/* routes.
 func TestInternalBridgeScopeHeaderAntiSpoofingAllRoutes(t *testing.T) {
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 
 	bundle, err := botsvc.OpenSQLiteBundle(context.Background(), botsvc.SQLiteBundleConfig{
 		DBPath:  ":memory:",
@@ -561,7 +561,7 @@ func TestInternalBridgeScopeHeaderAntiSpoofingAllRoutes(t *testing.T) {
 // (2) ResetHomeSession(force_stop=true) writes resolution_json and immediately
 // wakes a blocked ask --wait request as status="cancelled".
 func TestAskWaiterPreRegistrationAndResetHomeSessionWakeup(t *testing.T) {
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 
 	bundle, err := botsvc.OpenSQLiteBundle(context.Background(), botsvc.SQLiteBundleConfig{
 		DBPath:  ":memory:",
@@ -588,8 +588,8 @@ func TestAskWaiterPreRegistrationAndResetHomeSessionWakeup(t *testing.T) {
 			h,
 			botH,
 			nil,
-			mw.Auth(staticAdminVerifier{token: "admin-tok"}),
-			mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient),
+			middleware.Auth(staticAdminVerifier{token: "admin-tok"}),
+			middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient),
 		)
 	})
 	defer stopPub()
@@ -711,7 +711,7 @@ func TestAskWaiterPreRegistrationAndResetHomeSessionWakeup(t *testing.T) {
 // TestCreateBotOfferValidation verifies P1-3: invalid default_harness_id,
 // invalid default_effort, and oversized fields all return 422 VALIDATION_ERROR.
 func TestCreateBotOfferValidation(t *testing.T) {
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 
 	bundle, err := botsvc.OpenSQLiteBundle(context.Background(), botsvc.SQLiteBundleConfig{
 		DBPath:  ":memory:",

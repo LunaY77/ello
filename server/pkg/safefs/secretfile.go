@@ -17,6 +17,9 @@ func ValidateSecretFilePath(path string) error {
 	if err := RejectForbiddenRawSyntax(path); err != nil {
 		return err
 	}
+	if isWindowsRootRelative(path) {
+		return fmt.Errorf("%w: Windows root-relative path is forbidden", ErrUnsafePath)
+	}
 	return validateRawSegments(path)
 }
 
