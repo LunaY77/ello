@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/LunaY77/ello/server/biz/service/automation/ports"
@@ -160,6 +161,16 @@ func (r *ProcCommandRunner) Run(
 
 	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
 	cmd.Env = buildCleanDriverEnv(os.Environ())
+	cmd.WaitDelay = defaultProcessStopGrace
+	cmd.Cancel = func() error {
+		termCtx, termCancel := context.WithTimeout(context.WithoutCancel(ctx), defaultProcessStopGrace)
+		defer termCancel()
+		sig, termErr := guard.Terminate(termCtx, defaultProcessStopGrace)
+		if sig == proc.StopSignalNone && cmd.Process != nil {
+			return cmd.Process.Kill()
+		}
+		return termErr
+	}
 	guard.ConfigureCmd(cmd)
 	if len(stdinData) > 0 {
 		cmd.Stdin = bytes.NewReader(stdinData)
@@ -1013,10 +1024,18 @@ type HeadlessBrowserPoolConfig struct {
 }
 
 type profileLease struct {
-	profileID  string
-	profileDir string
-	mu         sync.Mutex
-	lastUsed   time.Time
+	profileID        string
+	profileDir       string
+	mu               sync.Mutex
+	lastUsedUnixNano atomic.Int64
+}
+
+func (l *profileLease) touch(t time.Time) {
+	l.lastUsedUnixNano.Store(t.UnixNano())
+}
+
+func (l *profileLease) lastUsedTime() time.Time {
+	return time.Unix(0, l.lastUsedUnixNano.Load()).UTC()
 }
 
 // HeadlessBrowserPool isolates per-profile disk directories under
@@ -1108,7 +1127,7 @@ func (p *HeadlessBrowserPool) ExecuteAction(
 	}
 	lease.mu.Lock()
 	defer lease.mu.Unlock()
-	lease.lastUsed = p.clock()
+	lease.touch(p.clock())
 	return p.driver.ExecuteAction(ctx, req, "", lease.profileDir, true, resolvedSecret, hasSecret)
 }
 
@@ -1127,7 +1146,7 @@ func (p *HeadlessBrowserPool) ExecuteBatch(
 	}
 	lease.mu.Lock()
 	defer lease.mu.Unlock()
-	lease.lastUsed = p.clock()
+	lease.touch(p.clock())
 	return p.driver.ExecuteBatch(ctx, steps, bail, expectURL, "", lease.profileDir, true, resolvedSecrets)
 }
 
@@ -1144,7 +1163,7 @@ func (p *HeadlessBrowserPool) ExecuteSnapshot(
 	}
 	lease.mu.Lock()
 	defer lease.mu.Unlock()
-	lease.lastUsed = p.clock()
+	lease.touch(p.clock())
 	return p.driver.ExecuteSnapshot(ctx, "", lease.profileDir, true, delta, interactiveOnly, compact, selector)
 }
 
@@ -1187,7 +1206,7 @@ func (p *HeadlessBrowserPool) acquireLease(profileID string) (*profileLease, err
 		return nil, errno.BrowserDriverError.WithMessage("Headless browser pool is closed.")
 	}
 	if existing, ok := p.leases[safeID]; ok {
-		existing.lastUsed = p.clock()
+		existing.touch(p.clock())
 		p.mu.Unlock()
 		if err := p.verifyProfileDirSafe(existing.profileDir, true); err != nil {
 			p.mu.Lock()
@@ -1220,14 +1239,14 @@ func (p *HeadlessBrowserPool) acquireLease(profileID string) (*profileLease, err
 		return nil, errno.BrowserDriverError.WithMessage("Headless browser pool is closed.")
 	}
 	if existing, ok := p.leases[safeID]; ok {
-		existing.lastUsed = p.clock()
+		existing.touch(p.clock())
 		return existing, nil
 	}
 	lease := &profileLease{
 		profileID:  safeID,
 		profileDir: profileDir,
-		lastUsed:   p.clock(),
 	}
+	lease.touch(p.clock())
 	p.leases[safeID] = lease
 	return lease, nil
 }
@@ -1235,7 +1254,7 @@ func (p *HeadlessBrowserPool) acquireLease(profileID string) (*profileLease, err
 func (p *HeadlessBrowserPool) evictStaleLocked() {
 	now := p.clock()
 	for id, lease := range p.leases {
-		if now.Sub(lease.lastUsed) >= p.idleTTL && lease.mu.TryLock() {
+		if now.Sub(lease.lastUsedTime()) >= p.idleTTL && lease.mu.TryLock() {
 			lease.mu.Unlock()
 			delete(p.leases, id)
 		}
@@ -1250,9 +1269,10 @@ func (p *HeadlessBrowserPool) evictOldestLocked() {
 			continue
 		}
 		lease.mu.Unlock()
-		if oldestID == "" || lease.lastUsed.Before(oldestTime) {
+		usedAt := lease.lastUsedTime()
+		if oldestID == "" || usedAt.Before(oldestTime) {
 			oldestID = id
-			oldestTime = lease.lastUsed
+			oldestTime = usedAt
 		}
 	}
 	if oldestID != "" {

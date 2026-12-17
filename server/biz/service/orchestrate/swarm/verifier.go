@@ -435,6 +435,16 @@ func defaultVerifierExec(ctx context.Context, argv []string, cwd string, timeout
 	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
 	cmd.Dir = cwd
 	cmd.Env = envguard.SanitizeEnv(nil)
+	cmd.WaitDelay = verifierKillGrace
+	cmd.Cancel = func() error {
+		termCtx, termCancel := context.WithTimeout(context.WithoutCancel(ctx), verifierKillGrace)
+		defer termCancel()
+		sig, termErr := guard.Terminate(termCtx, verifierKillGrace)
+		if sig == proc.StopSignalNone && cmd.Process != nil {
+			return cmd.Process.Kill()
+		}
+		return termErr
+	}
 	guard.ConfigureCmd(cmd)
 
 	var outBuf bytes.Buffer

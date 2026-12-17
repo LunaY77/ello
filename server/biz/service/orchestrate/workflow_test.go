@@ -637,3 +637,51 @@ func TestWorkflowNilExecutorFailsClosedAndCronDSTEdgeCases(t *testing.T) {
 		t.Fatalf("expected monotonic advance across DST fall-back, got fall1=%s fall2=%s", fall1, fall2)
 	}
 }
+
+func TestCronDowSevenValidationAndIntervalOverflowGuard(t *testing.T) {
+	t.Parallel()
+
+	// Invalid Sunday=7 step/range expressions MUST fail closed.
+	for _, badCron := range []string{
+		"0 9 * * 7-7/0",
+		"0 9 * * 7-7/bogus",
+		"0 9 * * 7/0",
+		"0 9 * * 7/bogus",
+		"0 9 * * 7/1/2",
+		"0 9 * * *-7",
+		"0 9 * * 7-5",
+	} {
+		if _, err := ParseCron(badCron); !errors.Is(err, errno.WorkflowInvalidSchedule) {
+			t.Fatalf("expected %q rejected with WorkflowInvalidSchedule, got %v", badCron, err)
+		}
+	}
+
+	// Single-day stepped "7/2" MUST fire strictly on Sundays (NOT Tue/Thu/Sat).
+	cur := time.Date(2026, 3, 6, 12, 0, 0, 0, time.UTC)
+	for i := range 3 {
+		next, err := NextCronFire("0 9 * * 7/2", "UTC", cur)
+		if err != nil {
+			t.Fatalf("NextCronFire 7/2 iter %d: %v", i, err)
+		}
+		if next.Weekday() != time.Sunday || next.Hour() != 9 {
+			t.Fatalf("expected 7/2 iter %d on Sunday 09:00 UTC, got %s (%s)", i, next, next.Weekday())
+		}
+		cur = next
+	}
+
+	// Overflowing or out-of-range interval expressions MUST fail closed.
+	for _, badInterval := range []string{
+		"213503982334602d",
+		"9223372036854775807s",
+		"9999999999999999999999s",
+		"366d",
+		"0s",
+	} {
+		if sec, err := ParseIntervalSeconds(badInterval); !errors.Is(err, errno.WorkflowInvalidSchedule) {
+			t.Fatalf("expected interval %q rejected with WorkflowInvalidSchedule, got sec=%d err=%v", badInterval, sec, err)
+		}
+	}
+	if sec, err := ParseIntervalSeconds("365d"); err != nil || sec != MaxIntervalSeconds {
+		t.Fatalf("expected 365d == %d, got sec=%d err=%v", MaxIntervalSeconds, sec, err)
+	}
+}

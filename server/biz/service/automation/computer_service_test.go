@@ -461,3 +461,47 @@ func TestComputerFailClosedRPCAndToggleAndCrossPlatformL3(t *testing.T) {
 		t.Fatalf("expected idle buckets evicted leaving 1 bucket, got %d", lim.BucketCount())
 	}
 }
+
+func TestComputerExecuteActionPIDOnlyBlocksL3Response(t *testing.T) {
+	ctx := context.Background()
+	svc, dispatcher, _, _, botID := newComputerTestSetup(t, nil, nil, 10)
+	if _, err := svc.SetEnabled(true); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	dispatcher.registerHost(t, "mac_pid_l3", []hostbridge.Capability{hostbridge.CapabilityMacOSComputerUse}, "", "darwin")
+	fullCtx := ComputerExecutionContext{
+		BotID:                 botID,
+		SessionPermissionMode: permission.ModeFullAccess,
+		PermissionPolicy:      permission.Policy{AllowFullAccess: true},
+		CallerKey:             "caller_pid_l3",
+	}
+	pid := 4242
+
+	for _, tc := range []struct {
+		name string
+		resp string
+	}{
+		{
+			name: "PID-only resolves to 1Password app/bundle",
+			resp: `{"ok":true,"app_name":"1Password","bundle_id":"com.1password.1password","effect":"confirmed","route":"ax_direct"}`,
+		},
+		{
+			name: "PID-only resolves to Keychain process_name",
+			resp: `{"ok":true,"app_name":"Helper","process_name":"Keychain Access","effect":"confirmed","route":"ax_direct"}`,
+		},
+		{
+			name: "PID-only resolves to OS security prompt window_title",
+			resp: `{"ok":true,"app_name":"Notes","window_title":"Touch ID Authentication","effect":"confirmed","route":"ax_direct"}`,
+		},
+	} {
+		dispatcher.callFunc = func(_ context.Context, _, _ string, _ any) (json.RawMessage, error) {
+			return json.RawMessage(tc.resp), nil
+		}
+		if _, err := svc.ExecuteAction(ctx, ComputerActionRequest{
+			Action: ComputerActionClick,
+			PID:    &pid,
+		}, fullCtx); !errors.Is(err, errno.HardBlockedL3) {
+			t.Fatalf("%s: expected HARD_BLOCKED_L3, got %v", tc.name, err)
+		}
+	}
+}

@@ -1043,3 +1043,109 @@ func TestBrowserDriverFailClosedEmptyHomeAndSnapshotRPC(t *testing.T) {
 		t.Fatalf("expected LRU tracker capped at 2 tabs, got %d", got)
 	}
 }
+
+func TestHeadlessBrowserPoolConcurrentRaceAndEviction(t *testing.T) {
+	ctx := context.Background()
+	runner := &fakeCommandRunner{}
+	driver := NewHeadlessDriver("agent-browser", runner, eventbus.NewSecretRedactor())
+	pool := NewHeadlessBrowserPool(t.TempDir(), driver, HeadlessBrowserPoolConfig{
+		MaxProfiles: 2,
+		IdleTTL:     time.Nanosecond,
+	}, nil)
+	defer func() { _ = pool.Close(ctx) }()
+
+	sel := "#ok"
+	var wg sync.WaitGroup
+	errCh := make(chan error, 32)
+	for g := range 8 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			prof := fmt.Sprintf("bprof_conc_%d", id%3)
+			for range 10 {
+				if _, err := pool.ExecuteAction(ctx, prof, BrowserActionRequest{Action: ActionClick, Selector: &sel}, "", false); err != nil {
+					errCh <- err
+					return
+				}
+				if _, err := pool.ExecuteSnapshot(ctx, prof, true, true, true, nil); err != nil {
+					errCh <- err
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent HeadlessBrowserPool error: %v", err)
+	}
+}
+
+func TestBrowserCaptureSnapshotRespectsDenyAndAskTools(t *testing.T) {
+	ctx := context.Background()
+	env := newBrowserTestEnv(t, nil)
+	prof, err := env.svc.CreateProfile(ctx, CreateProfileInput{Name: "PermSnap"})
+	if err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	tab, err := env.svc.CreateTab(ctx, CreateTabInput{
+		ProfileID: prof.ID,
+		SessionID: &env.sessionID,
+		URL:       "http://127.0.0.1:3000/secret",
+	})
+	if err != nil {
+		t.Fatalf("create tab: %v", err)
+	}
+
+	called := 0
+	env.runner.handler = func(_ context.Context, _ []string, _ []byte) (SubprocessResult, error) {
+		called++
+		return SubprocessResult{ExitCode: 0, Stdout: `{"ok":true,"snapshot":"SECRET PAGE CONTENT"}`}, nil
+	}
+
+	for _, tc := range []struct {
+		name   string
+		policy permission.Policy
+	}{
+		{
+			name:   "DenyTools blocks browser_snapshot",
+			policy: permission.Policy{DenyTools: map[string]struct{}{"browser_snapshot": {}}},
+		},
+		{
+			name:   "AskTools fails closed on browser_snapshot",
+			policy: permission.Policy{AskTools: map[string]struct{}{"browser_snapshot": {}}},
+		},
+	} {
+		if _, err := env.svc.CaptureSnapshot(ctx, tab.BrowserTabID, true, true, true, nil, BrowserExecutionContext{
+			BotID:            env.botID,
+			SessionID:        &env.sessionID,
+			PermissionPolicy: tc.policy,
+		}); !errors.Is(err, errno.Forbidden) {
+			t.Fatalf("%s: expected Forbidden, got %v", tc.name, err)
+		}
+	}
+	if called != 0 {
+		t.Fatalf("driver must never run when browser_snapshot is denied/ask, called=%d", called)
+	}
+}
+
+func TestProcCommandRunnerTimeoutKillsGrandchildPromptly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell grandchild timeout test")
+	}
+	runner := NewProcCommandRunner()
+	defer func() { _ = runner.Close(context.Background()) }()
+
+	start := time.Now()
+	_, err := runner.Run(context.Background(), []string{"/bin/sh", "-c", "sleep 10 & wait"}, nil, 300*time.Millisecond)
+	elapsed := time.Since(start)
+	if !errors.Is(err, errno.BrowserDriverError) {
+		t.Fatalf("expected BrowserDriverError timeout, got %v", err)
+	}
+	if elapsed > 4*time.Second {
+		t.Fatalf("expected timeout to reap grandchild promptly (<4s), took %s", elapsed)
+	}
+	if runner.ActiveProcessCount() != 0 {
+		t.Fatalf("expected 0 active processes after timeout, got %d", runner.ActiveProcessCount())
+	}
+}

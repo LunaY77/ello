@@ -203,7 +203,7 @@ func (s *Service) CaptureSnapshot(
 	}
 
 	isWrite := false
-	if _, err := s.permissions.Enforce(
+	decision, err := s.permissions.Enforce(
 		ctx,
 		normCtx.PermissionPolicy,
 		normCtx.SessionPermissionMode,
@@ -214,8 +214,19 @@ func (s *Service) CaptureSnapshot(
 		}{BrowserTabID: tab.BrowserTabID, Delta: delta}),
 		&permission.RiskMetadata{URLOrigin: tab.URL, IsWriteAction: &isWrite},
 		normCtx.BotPermissionMode,
-	); err != nil {
+	)
+	if err != nil {
 		return SnapshotResult{}, err
+	}
+	if decision.Action != permission.ActionAllow {
+		msg := ports.FirstNonEmpty(decision.Reason, "Browser snapshot requires approval or was denied.")
+		return SnapshotResult{}, errno.Forbidden.
+			WithMessage(msg).
+			WithDetails(map[string]string{
+				"browser_tab_id": tab.BrowserTabID,
+				"tool":           "browser_snapshot",
+				"decision":       string(decision.Action),
+			})
 	}
 
 	route := ports.ResolveBrowserRoute(s.dispatcher, ports.DerefStr(normCtx.ComputerTarget), normCtx.IsBackgroundWorkflow, ports.DerefStr(normCtx.PreferredHostID))

@@ -497,6 +497,18 @@ func (s *Service) finalizeComputerActionResponse(
 		s.recordAudit(execCtx, "computer.action", string(req.Action), hostID, "blocked", l3Err, auditArgs, extraSecrets...)
 		return ActionResult{}, l3Err
 	}
+	resolvedAppName := ports.FirstNonEmpty(resp.AppName, resp.ProcessName, ports.DerefStr(req.App))
+	resolvedBundleID := ports.FirstNonEmpty(resp.BundleID, ports.DerefStr(req.BundleID))
+	if err := AssertNotL3BlockedTarget(resolvedAppName, resolvedBundleID, resp.WindowTitle); err != nil {
+		s.recordAudit(execCtx, "computer.action", string(req.Action), hostID, "blocked", err, auditArgs, extraSecrets...)
+		return ActionResult{}, err
+	}
+	if resp.ProcessName != "" && resp.ProcessName != resolvedAppName {
+		if err := AssertNotL3BlockedTarget(resp.ProcessName, resolvedBundleID, resp.WindowTitle); err != nil {
+			s.recordAudit(execCtx, "computer.action", string(req.Action), hostID, "blocked", err, auditArgs, extraSecrets...)
+			return ActionResult{}, err
+		}
+	}
 
 	expectedVal := req.ExpectedValue
 	if expectedVal == nil && req.Action == ComputerActionSetValue {
@@ -846,8 +858,10 @@ type wireComputerActionResp struct {
 	ObservedValue *string                `json:"observed_value"`
 	Summary       string                 `json:"summary"`
 	AppName       string                 `json:"app_name"`
+	ProcessName   string                 `json:"process_name"`
 	BundleID      string                 `json:"bundle_id"`
 	WindowID      string                 `json:"window_id"`
+	WindowTitle   string                 `json:"window_title"`
 	ErrorCode     string                 `json:"error_code"`
 	ErrorMessage  string                 `json:"error_message"`
 }

@@ -166,7 +166,7 @@ func MinCronIntervalSeconds(expr string, earlyStopBelow int) (int, bool, error) 
 }
 
 // ParseIntervalSeconds parses positive interval expressions (e.g. "60", "15m",
-// "1h", "1d") within [1, MaxIntervalSeconds].
+// "1h", "1d") within [1, MaxIntervalSeconds] without integer overflow.
 func ParseIntervalSeconds(expr string) (int, error) {
 	cleaned := strings.TrimSpace(expr)
 	m := intervalExprRe.FindStringSubmatch(cleaned)
@@ -175,11 +175,13 @@ func ParseIntervalSeconds(expr string) (int, error) {
 			fmt.Sprintf("Invalid interval expression %q; expected positive seconds or suffix s/m/h/d.", expr),
 		).WithDetails(map[string]string{"schedule_expr": expr})
 	}
-	amount, err := strconv.Atoi(m[1])
+	amount, err := strconv.ParseInt(m[1], 10, 64)
 	if err != nil {
-		return 0, errno.WorkflowInvalidSchedule.WithMessage(fmt.Sprintf("Invalid interval expression %q.", expr))
+		return 0, errno.WorkflowInvalidSchedule.WithMessage(
+			fmt.Sprintf("Interval %q exceeds allowed range [1, %d] seconds.", expr, MaxIntervalSeconds),
+		).WithDetails(map[string]string{"schedule_expr": expr})
 	}
-	mult := 1
+	var mult int64 = 1
 	switch strings.ToLower(m[2]) {
 	case "m":
 		mult = 60
@@ -188,13 +190,12 @@ func ParseIntervalSeconds(expr string) (int, error) {
 	case "d":
 		mult = 86400
 	}
-	seconds := amount * mult
-	if seconds < 1 || seconds > MaxIntervalSeconds {
+	if amount < 1 || amount > int64(MaxIntervalSeconds)/mult {
 		return 0, errno.WorkflowInvalidSchedule.WithMessage(
-			fmt.Sprintf("Interval must be between 1 and %d seconds, got %d.", MaxIntervalSeconds, seconds),
+			fmt.Sprintf("Interval %q must be between 1 and %d seconds.", expr, MaxIntervalSeconds),
 		).WithDetails(map[string]string{"schedule_expr": expr})
 	}
-	return seconds, nil
+	return int(amount * mult), nil
 }
 
 // ValidateEventPattern validates an event name or glob pattern for event triggers.
@@ -297,7 +298,12 @@ func ComputeNextFireAt(triggerKind TriggerKind, scheduleExpr *string, timezone s
 
 // normalizeDowSeven maps standard Vixie Sunday value 7 into robfig/cron/v3's
 // canonical 0 across comma-separated list elements, ranges (e.g. 5-7 -> 5-6,0),
-// and stepped expressions while preserving validation of invalid syntax.
+// and stepped expressions while strictly validating step syntax and bounds
+// before rewriting.
+//
+// Invariant: single-day stepped expressions such as "7/2" or "7-7/2" validate
+// a positive integer step and map strictly to Sunday ("0") rather than "0/2"
+// (which robfig/cron would expand across Sun/Tue/Thu/Sat).
 func normalizeDowSeven(raw string) (string, error) {
 	if !strings.Contains(raw, "7") {
 		return raw, nil
@@ -306,29 +312,44 @@ func normalizeDowSeven(raw string) (string, error) {
 	out := make([]string, 0, len(parts)+1)
 	for _, part := range parts {
 		base, step, hasStep := strings.Cut(part, "/")
-		if base == "7" {
-			if hasStep {
-				out = append(out, "0/"+step)
-			} else {
-				out = append(out, "0")
+		var stepNum int
+		if hasStep {
+			if strings.Contains(step, "/") {
+				return "", fmt.Errorf("invalid step %q", step)
 			}
+			parsedStep, err := strconv.Atoi(step)
+			if err != nil || parsedStep < 1 {
+				return "", fmt.Errorf("invalid step %q", step)
+			}
+			stepNum = parsedStep
+		}
+
+		if base == "7" {
+			out = append(out, "0")
 			continue
 		}
+
 		left, right, hasDash := strings.Cut(base, "-")
-		if hasDash && right == "7" {
-			if left == "7" {
+		if !hasDash {
+			out = append(out, part)
+			continue
+		}
+		if strings.Contains(right, "-") {
+			return "", fmt.Errorf("invalid range %q", base)
+		}
+		if left == "7" {
+			if right == "7" {
 				out = append(out, "0")
 				continue
 			}
+			return "", fmt.Errorf("invalid range %q", base)
+		}
+		if right == "7" {
+			startNum, err := parseDowAtom(left)
+			if err != nil || startNum < 0 || startNum > 6 {
+				return "", fmt.Errorf("invalid range %q", base)
+			}
 			if hasStep {
-				stepNum, err := strconv.Atoi(step)
-				if err != nil || stepNum < 1 {
-					return "", fmt.Errorf("invalid step %q", step)
-				}
-				startNum, err := parseDowAtom(left)
-				if err != nil || startNum > 7 {
-					return "", fmt.Errorf("invalid range %q", base)
-				}
 				for v := startNum; v <= 7; v += stepNum {
 					if v == 7 {
 						out = append(out, "0")
@@ -338,7 +359,11 @@ func normalizeDowSeven(raw string) (string, error) {
 				}
 				continue
 			}
-			out = append(out, left+"-6", "0")
+			if startNum == 0 {
+				out = append(out, "0-6")
+			} else {
+				out = append(out, strconv.Itoa(startNum)+"-6", "0")
+			}
 			continue
 		}
 		out = append(out, part)
