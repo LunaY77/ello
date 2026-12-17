@@ -19,41 +19,33 @@ import (
 )
 
 const (
-	agyDiscoveryCacheTTL     = 60 * time.Second
-	agyDiscoveryTimeout      = 15 * time.Second
+	// agyDiscoveryCacheTTL bounds how long a successful or auth-required AGY
+	// isolated ACP probe snapshot is reused across GET /v1/harnesses calls.
+	agyDiscoveryCacheTTL = 60 * time.Second
+	// agyDiscoveryTimeout caps one isolated `agy acp` discovery subprocess run.
+	agyDiscoveryTimeout = 15 * time.Second
+	// agyDiscoveryCloseTimeout bounds the best-effort `session/close` RPC before
+	// tearing down the isolated probe subprocess.
 	agyDiscoveryCloseTimeout = 2 * time.Second
+	// agyProbeSeedFileMaxBytes caps individual seed files copied read-only from
+	// `$HOME/.gemini` into the ephemeral probe directory at 1 MiB.
 	agyProbeSeedFileMaxBytes = 1024 * 1024
-	agyDefaultContextWindow  = 1_000_000
+	// agyDefaultContextWindow is the standard context window advertised for
+	// dynamically discovered AGY model families.
+	agyDefaultContextWindow = 1_000_000
 )
 
-var agyEffortRank = map[string]int{
-	"none":    0,
-	"minimal": 1,
-	"low":     2,
-	"medium":  3,
-	"high":    4,
-	"xhigh":   5,
-	"max":     6,
-}
-
-var agyDisplayEffortSuffixes = map[string]struct{}{
-	"none":     {},
-	"minimal":  {},
-	"low":      {},
-	"medium":   {},
-	"high":     {},
-	"xhigh":    {},
-	"max":      {},
-	"extra":    {},
-	"thinking": {},
-}
-
+// agyDiscoverySnapshot stores the folded model catalog and authentication state
+// observed by one isolated `agy acp` probe.
 type agyDiscoverySnapshot struct {
 	models    []ModelCapabilitySchema
 	authKnown bool
 	authed    bool
 }
 
+// agyProbeCache provides mutex-protected, TTL-bounded caching of
+// agyDiscoverySnapshot values with deep-cloned reads and writes so concurrent
+// callers never share mutable slice headers.
 type agyProbeCache struct {
 	mu       sync.Mutex
 	hasValue bool
@@ -61,10 +53,12 @@ type agyProbeCache struct {
 	snapshot agyDiscoverySnapshot
 }
 
+// newAgyProbeCache constructs an empty agyProbeCache.
 func newAgyProbeCache() *agyProbeCache {
 	return &agyProbeCache{}
 }
 
+// get returns a deep-cloned snapshot when a non-expired cache entry exists.
 func (c *agyProbeCache) get(now time.Time) (agyDiscoverySnapshot, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -74,6 +68,14 @@ func (c *agyProbeCache) get(now time.Time) (agyDiscoverySnapshot, bool) {
 	return cloneAgyDiscoverySnapshot(c.snapshot), true
 }
 
+// isFresh reports whether the cache currently holds a non-expired snapshot.
+func (c *agyProbeCache) isFresh(now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hasValue && now.Sub(c.probedAt) < agyDiscoveryCacheTTL
+}
+
+// set records a deep-cloned snapshot stamped with now.
 func (c *agyProbeCache) set(now time.Time, snap agyDiscoverySnapshot) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -82,6 +84,8 @@ func (c *agyProbeCache) set(now time.Time, snap agyDiscoverySnapshot) {
 	c.snapshot = cloneAgyDiscoverySnapshot(snap)
 }
 
+// invalidate clears the cached discovery snapshot immediately (e.g. after AGY
+// Google OAuth sign-in or ToS circuit-breaker reset).
 func (c *agyProbeCache) invalidate() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -90,6 +94,8 @@ func (c *agyProbeCache) invalidate() {
 	c.snapshot = agyDiscoverySnapshot{}
 }
 
+// cloneAgyDiscoverySnapshot deep-copies nested capability slices so callers can
+// mutate returned ProbeResult.Models safely.
 func cloneAgyDiscoverySnapshot(in agyDiscoverySnapshot) agyDiscoverySnapshot {
 	out := agyDiscoverySnapshot{
 		authKnown: in.authKnown,
@@ -111,6 +117,22 @@ func cloneAgyDiscoverySnapshot(in agyDiscoverySnapshot) agyDiscoverySnapshot {
 	return out
 }
 
+// IsProbeCacheStale reports whether Registry's cached AGY ProbeResult should be
+// refreshed because the adapter's 60s discovery TTL has expired or been
+// invalidated. When live ACP discovery is disabled (e.g. stubbed unit tests)
+// or the ToS circuit breaker is tripped open, Registry reuses its cached entry
+// until explicit invalidation (sign-in or circuit-breaker reset).
+func (a *AgyAdapter) IsProbeCacheStale() bool {
+	if !a.liveProbeEnabled || a.probeCache == nil || a.Breaker.IsOpen() {
+		return false
+	}
+	return !a.probeCache.isFresh(a.currentTime())
+}
+
+// probeWithRefresh gathers local `agy` binary installation, version, auth
+// state, dynamically discovered & folded ACP model families, and ToS
+// circuit-breaker status. When forceRefresh is false, cached discovery results
+// within agyDiscoveryCacheTTL are reused.
 func (a *AgyAdapter) probeWithRefresh(ctx context.Context, forceRefresh bool) (ProbeResult, error) {
 	installed, ver := a.versionProber(ctx, a.binary)
 	var cliVer *string
@@ -183,6 +205,8 @@ func (a *AgyAdapter) probeWithRefresh(ctx context.Context, forceRefresh bool) (P
 	}, nil
 }
 
+// resolveAgyDiscovery returns a cached snapshot when valid and !forceRefresh,
+// otherwise invokes an isolated ACP probe and caches cacheable outcomes.
 func (a *AgyAdapter) resolveAgyDiscovery(ctx context.Context, forceRefresh bool) agyDiscoverySnapshot {
 	now := a.currentTime()
 	if !forceRefresh && a.probeCache != nil {
@@ -197,6 +221,12 @@ func (a *AgyAdapter) resolveAgyDiscovery(ctx context.Context, forceRefresh bool)
 	return snap
 }
 
+// runIsolatedAgyACPProbe spawns a short-lived `agy acp` subprocess inside a
+// dedicated `--app-data-dir` and ephemeral `--gemini-dir` so probing never
+// mutates the user's host `~/.gemini` state or conversation DB, disables CLI
+// auto-update, runs `initialize` + `session/new`, closes the session cleanly,
+// and folds the advertised model families. The temp dir and child process are
+// always torn down on return.
 func (a *AgyAdapter) runIsolatedAgyACPProbe(ctx context.Context) (agyDiscoverySnapshot, bool) {
 	if err := a.Breaker.AssertClosed(); err != nil {
 		return agyDiscoverySnapshot{}, false
@@ -249,6 +279,11 @@ func (a *AgyAdapter) runIsolatedAgyACPProbe(ctx context.Context) (agyDiscoverySn
 	return snap, len(models) > 0
 }
 
+// handleAgyProbeError classifies isolated probe failures after secret
+// redaction: ToS violations immediately trip the circuit breaker and evict the
+// ACP pool (uncached), auth-required errors (-32000 / HarnessAuthRequired)
+// cache `authed=false` for the TTL window, and transient errors stay uncached
+// so subsequent probes can recover.
 func (a *AgyAdapter) handleAgyProbeError(err error, stderrText string) (agyDiscoverySnapshot, bool) {
 	combined := strings.TrimSpace(a.redactor.RedactText(err.Error() + " " + stderrText))
 	if match := DetectToSViolation(combined); match != nil {
@@ -262,6 +297,8 @@ func (a *AgyAdapter) handleAgyProbeError(err error, stderrText string) (agyDisco
 	return agyDiscoverySnapshot{}, false
 }
 
+// isAgyAuthProbeError reports whether err/combined represents an
+// unauthenticated AGY CLI session (ACP JSON-RPC -32000 or auth error wording).
 func isAgyAuthProbeError(err error, combined string) bool {
 	var rpcErr *JSONRPCError
 	if errors.As(err, &rpcErr) && rpcErr.Code == -32000 {
@@ -271,6 +308,10 @@ func isAgyAuthProbeError(err error, combined string) bool {
 	return classified != nil && classified.Key == errno.HarnessAuthRequired.Key
 }
 
+// prepareAgyDiscoveryTempDir creates a 0700 ephemeral directory tree for one
+// isolated ACP probe and copies only non-sensitive read-only seed files
+// (`settings.json` and the keyring fallback marker) from `$HOME/.gemini`,
+// never touching conversation databases or credential stores.
 func (a *AgyAdapter) prepareAgyDiscoveryTempDir() (string, string, error) {
 	tmpRoot, err := os.MkdirTemp("", "agy-discovery-*")
 	if err != nil {
@@ -299,6 +340,8 @@ func (a *AgyAdapter) prepareAgyDiscoveryTempDir() (string, string, error) {
 	return tmpRoot, discoveryGemini, nil
 }
 
+// copyProbeSeedFile copies a single regular file <= 1 MiB using os.Lstat so
+// symlinks, junctions, devices, and oversized files are safely skipped.
 func copyProbeSeedFile(srcPath, dstPath string) {
 	fi, err := os.Lstat(srcPath)
 	if err != nil || !fi.Mode().IsRegular() || fi.Size() > agyProbeSeedFileMaxBytes {
@@ -320,6 +363,8 @@ func copyProbeSeedFile(srcPath, dstPath string) {
 	_ = os.WriteFile(dstPath, data, 0o600)
 }
 
+// randomProbeSuffix generates a 16-hex-character random suffix to isolate
+// concurrent `--app-data-dir` instances across probes.
 func randomProbeSuffix() string {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -333,161 +378,4 @@ func (a *AgyAdapter) currentTime() time.Time {
 		return a.clock()
 	}
 	return time.Now()
-}
-
-type agyFoldEntry struct {
-	id          string
-	displayName string
-	efforts     map[string]struct{}
-}
-
-// FoldAgyACPDiscovery folds ACP `session/new` availableModels variants and
-// configOptions model families into canonical UI-ready ModelCapabilitySchema
-// entries with deterministically ordered effort levels and routing groups.
-func FoldAgyACPDiscovery(availableModels []ACPAvailableModel, configOptions []ACPConfigOption) []ModelCapabilitySchema {
-	order, families, declaredSet := collectDeclaredAgyFamilies(configOptions, len(availableModels))
-	order = mergeAgyAvailableModels(order, families, declaredSet, availableModels)
-
-	out := make([]ModelCapabilitySchema, 0, len(order))
-	for _, famID := range order {
-		entry := families[famID]
-		lowerID := strings.ToLower(entry.id)
-		out = append(out, ModelCapabilitySchema{
-			ModelID:          entry.id,
-			DisplayName:      entry.displayName,
-			RoutingGroup:     strPtr(deriveAgyRoutingGroup(entry.id, entry.displayName)),
-			ContextWindow:    agyDefaultContextWindow,
-			Available:        true,
-			EffortLevels:     sortAgyEfforts(entry.efforts),
-			Fast:             isAgyFastModel(lowerID),
-			Ultracode:        isAgyUltracodeModel(lowerID),
-			SupportsVision:   true,
-			ProviderCommands: slices.Clone(DefaultAgyCommands),
-		})
-	}
-	return out
-}
-
-func collectDeclaredAgyFamilies(
-	configOptions []ACPConfigOption,
-	hintCap int,
-) ([]string, map[string]*agyFoldEntry, map[string]struct{}) {
-	order := make([]string, 0, hintCap)
-	families := make(map[string]*agyFoldEntry, hintCap)
-	declaredSet := make(map[string]struct{})
-	modelOpt, ok := findACPConfigOption(configOptions, "model")
-	if !ok {
-		return order, families, declaredSet
-	}
-	for _, ch := range modelOpt.FlatChoices() {
-		famID := strings.TrimSpace(ch.Value)
-		if famID == "" {
-			continue
-		}
-		declaredSet[famID] = struct{}{}
-		if _, exists := families[famID]; exists {
-			continue
-		}
-		name := cleanAgyDisplayName(ch.Name)
-		if name == "" {
-			name = famID
-		}
-		families[famID] = &agyFoldEntry{id: famID, displayName: name, efforts: make(map[string]struct{})}
-		order = append(order, famID)
-	}
-	return order, families, declaredSet
-}
-
-func mergeAgyAvailableModels(
-	order []string,
-	families map[string]*agyFoldEntry,
-	declaredSet map[string]struct{},
-	availableModels []ACPAvailableModel,
-) []string {
-	for _, am := range availableModels {
-		rawID := am.EffectiveID()
-		if rawID == "" {
-			continue
-		}
-		baseID, effort := splitAgyModelVariant(rawID, declaredSet)
-		entry, exists := families[baseID]
-		if !exists {
-			name := cleanAgyDisplayName(am.EffectiveName())
-			if name == "" {
-				name = baseID
-			}
-			entry = &agyFoldEntry{id: baseID, displayName: name, efforts: make(map[string]struct{})}
-			families[baseID] = entry
-			order = append(order, baseID)
-		} else if entry.displayName == "" || entry.displayName == entry.id {
-			if cleaned := cleanAgyDisplayName(am.EffectiveName()); cleaned != "" {
-				entry.displayName = cleaned
-			}
-		}
-		if effort != "" {
-			entry.efforts[effort] = struct{}{}
-		}
-	}
-	return order
-}
-
-func splitAgyModelVariant(rawID string, declaredSet map[string]struct{}) (string, string) {
-	if _, exact := declaredSet[rawID]; exact {
-		return rawID, ""
-	}
-	idx := strings.LastIndexAny(rawID, "-:")
-	if idx <= 0 || idx >= len(rawID)-1 {
-		return rawID, ""
-	}
-	suffix := strings.ToLower(strings.TrimSpace(rawID[idx+1:]))
-	if _, ok := agyEffortRank[suffix]; !ok {
-		return rawID, ""
-	}
-	return strings.TrimSpace(rawID[:idx]), suffix
-}
-
-func cleanAgyDisplayName(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || !strings.HasSuffix(trimmed, ")") {
-		return trimmed
-	}
-	openIdx := strings.LastIndexByte(trimmed, '(')
-	if openIdx <= 0 {
-		return trimmed
-	}
-	inner := strings.ToLower(strings.TrimSpace(trimmed[openIdx+1 : len(trimmed)-1]))
-	if _, isEffortTag := agyDisplayEffortSuffixes[inner]; !isEffortTag {
-		return trimmed
-	}
-	return strings.TrimSpace(trimmed[:openIdx])
-}
-
-func sortAgyEfforts(set map[string]struct{}) []string {
-	if len(set) == 0 {
-		return []string{}
-	}
-	out := make([]string, 0, len(set))
-	for level := range set {
-		out = append(out, level)
-	}
-	slices.SortFunc(out, func(a, b string) int {
-		ra, rb := agyEffortRank[a], agyEffortRank[b]
-		if ra != rb {
-			return ra - rb
-		}
-		return strings.Compare(a, b)
-	})
-	return out
-}
-
-func isAgyFastModel(lowerID string) bool {
-	return strings.Contains(lowerID, "flash") ||
-		strings.Contains(lowerID, "fast") ||
-		strings.Contains(lowerID, "haiku")
-}
-
-func isAgyUltracodeModel(lowerID string) bool {
-	return strings.Contains(lowerID, "ultracode") ||
-		strings.Contains(lowerID, "opus") ||
-		strings.Contains(lowerID, "orchestrator")
 }

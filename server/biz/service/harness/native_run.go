@@ -140,14 +140,15 @@ func (a *NativeAdapter) executeRun(
 	res, err := eng.Run(spanCtx, runState, userInput)
 
 	var outcome session.RunOutcome
+	extraSecrets := a.dynamicSecretsSnapshot()
 	switch {
 	case err == nil:
-		outcome = buildCompletedOutcome(res, forwarder, redactor)
+		outcome = buildCompletedOutcome(res, forwarder, redactor, extraSecrets)
 	case errors.Is(err, context.Canceled) || agent.IsKind(err, agent.ErrKindCancelled):
 		outcome = buildCancelledOutcome(runState, forwarder)
 	default:
 		code := classifyAgentErrorCode(err)
-		safeMsg := redactor.RedactText(err.Error())
+		safeMsg := redactor.RedactText(err.Error(), extraSecrets...)
 		emitEvent(req, session.EventError, errorEventPayload{Code: code, Message: safeMsg})
 		outcome = buildFailedOutcome(runState, forwarder, code, safeMsg)
 	}
@@ -296,12 +297,17 @@ func (h *nativeRunHandle) Wait(ctx context.Context) (session.RunOutcome, error) 
 	}
 }
 
-func buildCompletedOutcome(res *loop.Result, fwd *nativeEventForwarder, redactor *eventbus.SecretRedactor) session.RunOutcome {
+func buildCompletedOutcome(
+	res *loop.Result,
+	fwd *nativeEventForwarder,
+	redactor *eventbus.SecretRedactor,
+	extraSecrets []string,
+) session.RunOutcome {
 	text := ""
 	var usage *session.RunUsage
 	hasChanges := false
 	if res != nil {
-		text = redactor.RedactText(res.Text)
+		text = redactor.RedactText(res.Text, extraSecrets...)
 		usage = toSessionRunUsage(res.Usage)
 		hasChanges = detectChangedFiles(res.Messages)
 	}

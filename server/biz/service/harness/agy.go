@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bytedance/gopkg/util/gopool"
@@ -35,17 +36,19 @@ type AgyOptions struct {
 // ACP processes, Google OAuth sign-in state machine, ToS circuit breaker, and
 // zero-billing `/usage` quota polling.
 type AgyAdapter struct {
-	binary               string
-	homeDir              string
-	cmdFactory           CommandFactory
-	versionProber        VersionProber
-	liveProbeEnabled     bool
-	defaultContextWindow int64
-	stopGrace            time.Duration
-	rpcTimeout           time.Duration
-	redactor             *eventbus.SecretRedactor
-	clock                func() time.Time
-	probeCache           *agyProbeCache
+	binary                  string
+	homeDir                 string
+	cmdFactory              CommandFactory
+	versionProber           VersionProber
+	liveProbeEnabled        bool
+	defaultContextWindow    int64
+	stopGrace               time.Duration
+	rpcTimeout              time.Duration
+	redactor                *eventbus.SecretRedactor
+	clock                   func() time.Time
+	probeCache              *agyProbeCache
+	hookMu                  sync.Mutex
+	onProbeCacheInvalidated func()
 
 	Breaker *AgyCircuitBreaker
 	Pool    *AgyACPPool
@@ -127,6 +130,7 @@ func NewAgyAdapter(opts AgyOptions) *AgyAdapter {
 		OnSignedIn: func() {
 			adapter.Pool.EvictAll(true)
 			adapter.Quota.InvalidateOnSignIn()
+			// Clears both the 60s ACP discovery cache and any bound Registry entry.
 			adapter.InvalidateProbeCache()
 		},
 	})
@@ -169,11 +173,24 @@ func (a *AgyAdapter) ProbeFresh(ctx context.Context) (ProbeResult, error) {
 	return a.probeWithRefresh(ctx, true)
 }
 
-// InvalidateProbeCache clears any cached dynamic AGY model discovery snapshot.
+// InvalidateProbeCache clears any cached dynamic AGY model discovery snapshot
+// and notifies any bound Registry to evict its cached AGY ProbeResult.
 func (a *AgyAdapter) InvalidateProbeCache() {
 	if a.probeCache != nil {
 		a.probeCache.invalidate()
 	}
+	a.hookMu.Lock()
+	hook := a.onProbeCacheInvalidated
+	a.hookMu.Unlock()
+	if hook != nil {
+		hook()
+	}
+}
+
+func (a *AgyAdapter) setProbeCacheInvalidatedHook(fn func()) {
+	a.hookMu.Lock()
+	a.onProbeCacheInvalidated = fn
+	a.hookMu.Unlock()
 }
 
 // Start acquires a pooled `agy acp` client (after asserting the ToS circuit

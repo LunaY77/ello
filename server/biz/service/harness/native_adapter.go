@@ -44,6 +44,7 @@ type NativeOptions struct {
 	MaxTurns                int
 	DefaultWorkDir          string
 	Redactor                *eventbus.SecretRedactor
+	SecretRegistrar         func(string)
 	Clock                   func() time.Time
 	EnvLookup               func(string) string
 	AllowFullAccess         bool
@@ -60,6 +61,7 @@ type NativeAdapter struct {
 	catalog                 NativeModelCatalog
 	staticCatalogOnly       bool
 	modelsCache             *nativeModelsFileCache
+	lastProbeFileGen        uint64
 	gatewayDiscoveryClient  *http.Client
 	gatewayRuntimeClient    *http.Client
 	disableGatewayDiscovery bool
@@ -77,6 +79,9 @@ type NativeAdapter struct {
 	maxTurns                int
 	defaultWorkDir          string
 	redactor                *eventbus.SecretRedactor
+	localSecretReg          *eventbus.InMemorySecretRegistry
+	secretRegistrar         func(string)
+	dynamicSecrets          []string
 	clock                   func() time.Time
 	envLookup               func(string) string
 	allowFullAccess         bool
@@ -122,6 +127,13 @@ func NewNativeAdapter(opts NativeOptions) *NativeAdapter {
 	if jStore == nil && jCoord != nil {
 		jStore = jCoord.Store()
 	}
+	var localSecretReg *eventbus.InMemorySecretRegistry
+	redactor := opts.Redactor
+	if redactor == nil {
+		localSecretReg = eventbus.NewInMemorySecretRegistry(64, eventbus.DefaultMinSecretLength)
+		redactor = eventbus.NewSecretRedactor(eventbus.WithRegistry(localSecretReg))
+	}
+
 	adapter := &NativeAdapter{
 		customResolver:          opts.Resolver,
 		baseCatalog:             baseCatalog,
@@ -142,7 +154,9 @@ func NewNativeAdapter(opts NativeOptions) *NativeAdapter {
 		compaction:              compPolicy,
 		maxTurns:                maxTurns,
 		defaultWorkDir:          opts.DefaultWorkDir,
-		redactor:                defaultRedactor(opts.Redactor),
+		redactor:                redactor,
+		localSecretReg:          localSecretReg,
+		secretRegistrar:         opts.SecretRegistrar,
 		clock:                   opts.Clock,
 		envLookup:               envLookup,
 		allowFullAccess:         opts.AllowFullAccess,
@@ -200,7 +214,7 @@ func (a *NativeAdapter) Probe(ctx context.Context) (ProbeResult, error) {
 		auth = baseCatalog.HasAnyAuthenticated(envLookup)
 		models = baseCatalog.DiscoverSchemas(envLookup)
 	} else {
-		res := a.refreshDynamicDiscovery(ctx)
+		res := a.refreshDynamicDiscovery(ctx, true)
 		auth = res.authenticated
 		models = res.schemas
 	}
@@ -232,6 +246,20 @@ func (a *NativeAdapter) ProbeFresh(ctx context.Context) (ProbeResult, error) {
 	return a.Probe(ctx)
 }
 
+// IsProbeCacheStale reports whether `$ELLO_HOME/models.json` has changed on
+// disk (or been reloaded during Start) since the last Probe call, allowing
+// Registry.ListHarnesses to hot-reload Native models without requiring an
+// explicit POST /v1/harnesses/probe.
+func (a *NativeAdapter) IsProbeCacheStale() bool {
+	if a.staticCatalogOnly || a.modelsCache == nil {
+		return false
+	}
+	a.mu.RLock()
+	lastGen := a.lastProbeFileGen
+	a.mu.RUnlock()
+	return a.modelsCache.hasChangedSince(lastGen)
+}
+
 // Start validates execution boundaries and model availability, then launches an
 // asynchronous in-process ReAct execution handle via gopool.CtxGo.
 func (a *NativeAdapter) Start(ctx context.Context, req RunRequest) (RunHandle, error) {
@@ -249,14 +277,14 @@ func (a *NativeAdapter) Start(ctx context.Context, req RunRequest) (RunHandle, e
 
 	effectiveModel, resolved, err := resolveModelWithFallback(ctx, resolver, req.Model, req.FallbackModel)
 	if err != nil && a.customResolver == nil && !a.staticCatalogOnly && !a.disableGatewayDiscovery && !gatewayProbed {
-		a.refreshDynamicDiscovery(ctx)
+		a.refreshDynamicDiscovery(ctx, false)
 		a.mu.RLock()
 		resolver = a.resolver
 		a.mu.RUnlock()
 		effectiveModel, resolved, err = resolveModelWithFallback(ctx, resolver, req.Model, req.FallbackModel)
 	}
 	if err != nil {
-		safeMsg := a.redactor.RedactText(fmt.Sprintf("Native model %q is unavailable: %v", effectiveModel, err))
+		safeMsg := a.redactText(a.redactor, fmt.Sprintf("Native model %q is unavailable: %v", effectiveModel, err))
 		return nil, errno.ModelUnavailable.WithMessage(safeMsg)
 	}
 	return a.launchHandle(ctx, req, effectiveModel, resolved)
@@ -269,11 +297,51 @@ func (a *NativeAdapter) resolverClientOpts() []provider.ClientOption {
 	return []provider.ClientOption{provider.WithHTTPClient(a.gatewayRuntimeClient)}
 }
 
+func (a *NativeAdapter) recordDynamicSecret(secret string) {
+	trimmed := strings.TrimSpace(secret)
+	if trimmed == "" {
+		return
+	}
+	if a.localSecretReg != nil {
+		a.localSecretReg.Register(trimmed)
+	}
+	if a.secretRegistrar != nil {
+		a.secretRegistrar(trimmed)
+	}
+	a.mu.Lock()
+	if !slices.Contains(a.dynamicSecrets, trimmed) {
+		const maxDynamicSecrets = 64
+		if len(a.dynamicSecrets) >= maxDynamicSecrets {
+			a.dynamicSecrets = append(a.dynamicSecrets[1:], trimmed)
+		} else {
+			a.dynamicSecrets = append(a.dynamicSecrets, trimmed)
+		}
+	}
+	a.mu.Unlock()
+}
+
+func (a *NativeAdapter) dynamicSecretsSnapshot() []string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return slices.Clone(a.dynamicSecrets)
+}
+
+func (a *NativeAdapter) redactText(redactor *eventbus.SecretRedactor, text string) string {
+	r := redactor
+	if r == nil {
+		r = a.redactor
+	}
+	return r.RedactText(text, a.dynamicSecretsSnapshot()...)
+}
+
 func (a *NativeAdapter) syncModelsFileOnDisk() {
 	if a.modelsCache == nil {
 		return
 	}
-	mf, changed := a.modelsCache.load()
+	mf, changed, _ := a.modelsCache.loadWithGen()
+	if mf != nil && mf.APIKey != "" {
+		a.recordDynamicSecret(mf.APIKey)
+	}
 	if !changed {
 		return
 	}
@@ -299,16 +367,21 @@ func (a *NativeAdapter) syncModelsFileOnDisk() {
 	a.mu.Unlock()
 }
 
-func (a *NativeAdapter) refreshDynamicDiscovery(ctx context.Context) nativeDiscoveryResult {
+func (a *NativeAdapter) refreshDynamicDiscovery(ctx context.Context, recordProbeGen bool) nativeDiscoveryResult {
 	var mf *NativeModelsFile
+	var fileGen uint64
 	if a.modelsCache != nil {
-		mf, _ = a.modelsCache.load()
+		mf, _, fileGen = a.modelsCache.loadWithGen()
+	}
+	if mf != nil && mf.APIKey != "" {
+		a.recordDynamicSecret(mf.APIKey)
 	}
 	var gatewayModels []nativeGatewayModel
 	if !a.disableGatewayDiscovery {
 		targets := collectGatewayTargets(mf, a.envLookup)
+		extraSecrets := a.dynamicSecretsSnapshot()
 		for _, target := range targets {
-			discovered := fetchGatewayModels(ctx, a.gatewayDiscoveryClient, target)
+			discovered := fetchGatewayModels(ctx, a.gatewayDiscoveryClient, target, a.redactor, extraSecrets)
 			gatewayModels = append(gatewayModels, discovered...)
 		}
 	}
@@ -318,6 +391,9 @@ func (a *NativeAdapter) refreshDynamicDiscovery(ctx context.Context) nativeDisco
 	a.catalog = res.catalog
 	a.lastGatewayModels = gatewayModels
 	a.gatewayProbed = true
+	if recordProbeGen {
+		a.lastProbeFileGen = fileGen
+	}
 	if a.customResolver == nil {
 		a.resolver = res.catalog.BuildResolver(a.resolverClientOpts()...)
 	}

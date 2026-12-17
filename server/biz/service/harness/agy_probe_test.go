@@ -642,3 +642,122 @@ func TestAgyHandleAppliesModelAndEffortConfigOptions(t *testing.T) {
 		t.Fatalf("expected session/set_model fallback, got %q", out2.AssistantText)
 	}
 }
+
+func TestRegistryListHarnessesHonorsAgyTTLAndSignInInvalidation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 17, 13, 0, 0, 0, time.UTC)
+	clockFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	var probeMode atomic.Value
+	probeMode.Store("probe-auth-required")
+	var probeSpawns atomic.Int32
+
+	loginFactory := helperCmdFactory("agy-login-ok")
+	routerFactory := func(c context.Context, name string, args ...string) *exec.Cmd {
+		if len(args) >= 2 && args[0] == "acp" && args[1] == "--login" {
+			return loginFactory(c, name, args...)
+		}
+		probeSpawns.Add(1)
+		mode, _ := probeMode.Load().(string)
+		return agyProbeHelperCmdFactory(mode)(c, name, args...)
+	}
+
+	mockOff := func(_ context.Context, _ string) (bool, string) { return false, "" }
+	agy := harness.NewAgyAdapter(harness.AgyOptions{
+		Binary:        "agy",
+		HomeDir:       t.TempDir(),
+		Clock:         clockFn,
+		CmdFactory:    routerFactory,
+		VersionProber: func(_ context.Context, _ string) (bool, string) { return true, "1.5.32" },
+	})
+	reg := harness.NewRegistry(harness.RegistryOptions{
+		Claude: harness.NewClaudeAdapter(harness.ClaudeOptions{VersionProber: mockOff}),
+		Codex:  harness.NewCodexAdapter(harness.CodexOptions{VersionProber: mockOff}),
+		AGY:    agy,
+	})
+	defer func() { _ = reg.Close() }()
+
+	findAgy := func(resp harness.ListResponse) harness.ProbeResult {
+		for _, item := range resp.Items {
+			if item.HarnessID == session.HarnessAgy {
+				return item
+			}
+		}
+		t.Fatalf("AGY harness missing from ListHarnesses: %+v", resp.Items)
+		return harness.ProbeResult{}
+	}
+
+	// 1. Initial ListHarnesses spawns 1 ACP probe -> unauthenticated.
+	list1, err := reg.ListHarnesses(ctx)
+	if err != nil {
+		t.Fatalf("ListHarnesses #1: %v", err)
+	}
+	agy1 := findAgy(list1)
+	if agy1.Healthy || agy1.Authenticated == nil || *agy1.Authenticated {
+		t.Fatalf("expected initial AGY unauthenticated/unhealthy, got %+v", agy1)
+	}
+	if got := probeSpawns.Load(); got != 1 {
+		t.Fatalf("expected 1 AGY probe spawn, got %d", got)
+	}
+
+	// 2. Within 60s TTL, ListHarnesses serves Registry cache without spawning another ACP probe.
+	advance(30 * time.Second)
+	if _, err := reg.ListHarnesses(ctx); err != nil {
+		t.Fatalf("ListHarnesses #2: %v", err)
+	}
+	if got := probeSpawns.Load(); got != 1 {
+		t.Fatalf("expected Registry cache hit within 60s TTL (spawns=1), got %d", got)
+	}
+
+	// 3. Past 60s TTL, ListHarnesses MUST re-probe AGY (TTL honored through GET /v1/harnesses).
+	advance(31 * time.Second)
+	if _, err := reg.ListHarnesses(ctx); err != nil {
+		t.Fatalf("ListHarnesses #3: %v", err)
+	}
+	if got := probeSpawns.Load(); got != 2 {
+		t.Fatalf("expected ListHarnesses to re-probe AGY past 60s TTL (spawns=2), got %d", got)
+	}
+
+	// 4. Completing Google OAuth sign-in triggers OnSignedIn, which MUST evict
+	// both AgyAdapter.probeCache and Registry.cached[HarnessAgy] immediately.
+	probeMode.Store("probe-ok")
+	startFlow, err := reg.StartAgyAuthLogin(ctx)
+	if err != nil || startFlow.Phase != harness.AgySignInWaiting {
+		t.Fatalf("StartAgyAuthLogin failed: flow=%+v err=%v", startFlow, err)
+	}
+	doneFlow, err := reg.CompleteAgyAuthLogin(ctx, harness.AgyAuthCompleteRequest{
+		FlowID:    startFlow.FlowID,
+		CodeOrURL: "https://antigravity.google/oauth-callback?code=ok_code_1&state=test_csrf_state_123",
+	})
+	if err != nil || doneFlow.Phase != harness.AgySignInSignedIn {
+		t.Fatalf("CompleteAgyAuthLogin failed: flow=%+v err=%v", doneFlow, err)
+	}
+
+	// Immediately call ListHarnesses WITHOUT advancing clock -> MUST reflect signed-in discovered models!
+	list4, err := reg.ListHarnesses(ctx)
+	if err != nil {
+		t.Fatalf("ListHarnesses #4 after sign-in: %v", err)
+	}
+	agy4 := findAgy(list4)
+	if !agy4.Healthy || agy4.Authenticated == nil || !*agy4.Authenticated {
+		t.Fatalf("expected AGY healthy & authenticated immediately after OnSignedIn, got %+v", agy4)
+	}
+	if len(agy4.Models) != 3 || agy4.Models[0].ModelID != "gemini-4-neon" {
+		t.Fatalf("expected discovered AGY models after sign-in, got %+v", agy4.Models)
+	}
+	if got := probeSpawns.Load(); got != 3 {
+		t.Fatalf("expected 3rd AGY probe spawn after sign-in invalidation, got %d", got)
+	}
+}

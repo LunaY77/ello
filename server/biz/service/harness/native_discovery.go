@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,8 +17,11 @@ import (
 )
 
 const (
-	nativeModelsJSONFileName  = "models.json"
-	nativeModelsJSONMaxBytes  = 2 * 1024 * 1024
+	// nativeModelsJSONFileName is the user/plugin model catalog filename under $ELLO_HOME.
+	nativeModelsJSONFileName = "models.json"
+	// nativeModelsJSONMaxBytes bounds models.json reads to 2 MiB to prevent memory abuse.
+	nativeModelsJSONMaxBytes = 2 * 1024 * 1024
+	// nativeMaxDiscoveredModels caps merged Native schemas returned by Probe().
 	nativeMaxDiscoveredModels = 512
 )
 
@@ -40,15 +44,22 @@ type NativeModelsFile struct {
 	Models  []NativeModelsFileEntry `json:"models"`
 }
 
+// nativeModelsFileCache caches parsed `$ELLO_HOME/models.json` keyed by
+// `(modTime, size)` and tracks a monotonic generation counter so both Start()
+// and Registry.ListHarnesses() detect hot-reloads without re-reading unchanged
+// files on every call.
 type nativeModelsFileCache struct {
 	path    string
 	mu      sync.Mutex
 	loaded  bool
 	modTime time.Time
 	size    int64
+	gen     uint64
 	file    *NativeModelsFile
 }
 
+// newNativeModelsFileCache constructs a file cache bound to `$ELLO_HOME/models.json`.
+// Returns nil when elloHome is blank.
 func newNativeModelsFileCache(elloHome string) *nativeModelsFileCache {
 	trimmed := strings.TrimSpace(elloHome)
 	if trimmed == "" {
@@ -59,12 +70,13 @@ func newNativeModelsFileCache(elloHome string) *nativeModelsFileCache {
 	}
 }
 
-// load inspects `$ELLO_HOME/models.json` via os.Lstat (regular file + <= 2 MiB)
-// and reloads only when mtime or size has changed. Returns the cloned snapshot
-// and whether the cached file state changed.
-func (c *nativeModelsFileCache) load() (*NativeModelsFile, bool) {
+// loadWithGen inspects `$ELLO_HOME/models.json` via os.Lstat (rejecting
+// symlinks, non-regular files, and files over 2 MiB) and reloads only when
+// mtime or size changed. It returns a deep-cloned snapshot, whether the cached
+// file state changed, and the cache's current monotonic generation counter.
+func (c *nativeModelsFileCache) loadWithGen() (*NativeModelsFile, bool, uint64) {
 	if c == nil || c.path == "" {
-		return nil, false
+		return nil, false, 0
 	}
 	fi, err := os.Lstat(c.path)
 	if err != nil {
@@ -85,8 +97,9 @@ func (c *nativeModelsFileCache) load() (*NativeModelsFile, bool) {
 	c.mu.Lock()
 	if c.loaded && c.modTime.Equal(fi.ModTime()) && c.size == fi.Size() {
 		snap := cloneNativeModelsFile(c.file)
+		gen := c.gen
 		c.mu.Unlock()
-		return snap, false
+		return snap, false, gen
 	}
 	c.mu.Unlock()
 
@@ -99,34 +112,74 @@ func (c *nativeModelsFileCache) load() (*NativeModelsFile, bool) {
 	c.loaded = true
 	c.modTime = fi.ModTime()
 	c.size = fi.Size()
+	c.gen++
 	c.file = parsed
+	gen := c.gen
 	snap := cloneNativeModelsFile(parsed)
 	c.mu.Unlock()
-	return snap, true
+	return snap, true, gen
 }
 
-func (c *nativeModelsFileCache) clearIfNeeded() (*NativeModelsFile, bool) {
+// hasChangedSince reports whether `$ELLO_HOME/models.json` differs on disk
+// from the last cached metadata or has already been reloaded past lastGen
+// (for instance, by NativeAdapter.Start before Registry.ListHarnesses).
+func (c *nativeModelsFileCache) hasChangedSince(lastGen uint64) bool {
+	if c == nil || c.path == "" {
+		return false
+	}
+	fi, err := os.Lstat(c.path)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gen != lastGen {
+		return true
+	}
+	if err != nil {
+		return c.loaded && c.file != nil
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > nativeModelsJSONMaxBytes {
+		return !c.loaded || !c.modTime.Equal(fi.ModTime()) || c.size != fi.Size() || c.file != nil
+	}
+	return !c.loaded || !c.modTime.Equal(fi.ModTime()) || c.size != fi.Size()
+}
+
+// clearIfNeeded resets cached state when models.json is removed or unreadable,
+// advancing gen only when a previously valid snapshot was cleared.
+func (c *nativeModelsFileCache) clearIfNeeded() (*NativeModelsFile, bool, uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	changed := c.loaded && c.file != nil
+	if changed {
+		c.gen++
+	}
 	c.loaded = false
 	c.modTime = time.Time{}
 	c.size = 0
 	c.file = nil
-	return nil, changed
+	return nil, changed, c.gen
 }
 
-func (c *nativeModelsFileCache) storeMalformed(modTime time.Time, size int64) (*NativeModelsFile, bool) {
+// storeMalformed remembers the `(modTime, size)` of an invalid or oversized
+// file so repeated probes do not re-parse or spam warnings until the file
+// changes again.
+func (c *nativeModelsFileCache) storeMalformed(modTime time.Time, size int64) (*NativeModelsFile, bool, uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	changed := c.file != nil
+	if changed {
+		c.gen++
+	}
 	c.loaded = true
 	c.modTime = modTime
 	c.size = size
 	c.file = nil
-	return nil, changed
+	return nil, changed, c.gen
 }
 
+// readAndParseNativeModelsFile opens path, re-validates regular-file status
+// and the 2 MiB cap on the opened descriptor to guard against TOCTOU swaps,
+// and unmarshals the JSON payload without ever logging raw file contents or
+// credentials.
 func readAndParseNativeModelsFile(path string) (*NativeModelsFile, bool) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -156,6 +209,8 @@ func readAndParseNativeModelsFile(path string) (*NativeModelsFile, bool) {
 	return &parsed, true
 }
 
+// cloneNativeModelsFile returns an isolated deep copy of in so callers cannot
+// mutate cached slices concurrently.
 func cloneNativeModelsFile(in *NativeModelsFile) *NativeModelsFile {
 	if in == nil {
 		return nil
@@ -180,24 +235,50 @@ type nativeDiscoveryResult struct {
 	authenticated bool
 }
 
+// mergeNativeDiscovery combines three model sources in strict precedence order:
+//  1. Explicit `$ELLO_HOME/models.json` entries (preserving rich metadata and
+//     hoisting `default` to the first slot),
+//  2. Live OpenAI-compatible gateway `/v1/models` discoveries (permitted to
+//     override unauthenticated baseline catalog stubs so Probe and Start stay
+//     consistent),
+//  3. Authenticated baseline catalog profiles (or the full baseline catalog
+//     when no dynamic models were discovered).
+//
+// When neither `models.json` nor the baseline catalog supplies an authenticated
+// primary model, the default alias is pointed at the first discovered gateway
+// model so runs without an explicit model ID execute cleanly.
 func mergeNativeDiscovery(
 	baseCatalog NativeModelCatalog,
 	mf *NativeModelsFile,
 	gatewayModels []nativeGatewayModel,
 	lookupEnv func(string) string,
 ) nativeDiscoveryResult {
-	profiles := cloneProfileMap(baseCatalog.Profiles)
-	aliases := cloneStringMap(baseCatalog.Aliases)
+	profiles := maps.Clone(baseCatalog.Profiles)
+	if profiles == nil {
+		profiles = make(map[string]provider.ModelProfile)
+	}
+	aliases := maps.Clone(baseCatalog.Aliases)
+	if aliases == nil {
+		aliases = make(map[string]string)
+	}
 	schemas := make([]ModelCapabilitySchema, 0, 16)
 	seen := make(map[string]struct{}, 16)
-	authenticated := baseCatalog.HasAnyAuthenticated(lookupEnv)
+	baseAuthed := baseCatalog.HasAnyAuthenticated(lookupEnv)
 
 	var fileDynamic, fileAuthed bool
 	schemas, fileDynamic, fileAuthed = applyModelsFileDiscovery(mf, profiles, aliases, schemas, seen)
 	var gwDynamic, gwAuthed bool
 	schemas, gwDynamic, gwAuthed = applyGatewayDiscovery(gatewayModels, profiles, schemas, seen)
 
-	authenticated = authenticated || fileAuthed || gwAuthed
+	if mf != nil && mf.Default != "" {
+		if _, ok := profiles[mf.Default]; ok {
+			aliases[defaultNativeModelRef] = mf.Default
+		}
+	} else if !fileDynamic && !baseAuthed && len(gatewayModels) > 0 {
+		aliases[defaultNativeModelRef] = gatewayModels[0].id
+	}
+
+	authenticated := baseAuthed || fileAuthed || gwAuthed
 	if fileDynamic || gwDynamic {
 		schemas = appendAuthenticatedBaseSchemas(schemas, seen, baseCatalog, lookupEnv)
 	} else {
@@ -211,6 +292,9 @@ func mergeNativeDiscovery(
 	}
 }
 
+// applyModelsFileDiscovery projects explicit `$ELLO_HOME/models.json` entries
+// into profiles, aliases, and schemas, recording each declared ID in seen so
+// subsequent gateway or baseline passes never clobber user-provided metadata.
 func applyModelsFileDiscovery(
 	mf *NativeModelsFile,
 	profiles map[string]provider.ModelProfile,
@@ -243,6 +327,12 @@ func applyModelsFileDiscovery(
 	return schemas, hasDynamic, fileAvail
 }
 
+// applyGatewayDiscovery overlays live `/v1/models` discoveries onto profiles
+// and schemas. Only IDs already in seen (explicitly declared in models.json or
+// claimed by an earlier higher-priority gateway) are protected; baseline
+// catalog stubs such as unauthenticated kimi-k3.1-pro are intentionally
+// replaced by the reachable gateway profile so Probe() and Start() never
+// diverge.
 func applyGatewayDiscovery(
 	gatewayModels []nativeGatewayModel,
 	profiles map[string]provider.ModelProfile,
@@ -253,18 +343,21 @@ func applyGatewayDiscovery(
 		return schemas, false, false
 	}
 	for _, gm := range gatewayModels {
-		if _, exists := profiles[gm.id]; !exists {
-			profiles[gm.id] = profileFromGatewayModel(gm)
-		}
-		if _, dup := seen[gm.id]; dup || len(schemas) >= nativeMaxDiscoveredModels {
+		if _, dup := seen[gm.id]; dup {
 			continue
 		}
 		seen[gm.id] = struct{}{}
-		schemas = append(schemas, schemaFromGatewayModel(gm))
+		profiles[gm.id] = profileFromGatewayModel(gm)
+		if len(schemas) < nativeMaxDiscoveredModels {
+			schemas = append(schemas, schemaFromGatewayModel(gm))
+		}
 	}
 	return schemas, true, true
 }
 
+// orderedNativeModelsEntries deduplicates models.json entries while hoisting
+// mf.Default to index 0 when present (or synthesizing an entry when only
+// mf.Default is specified).
 func orderedNativeModelsEntries(mf *NativeModelsFile) []NativeModelsFileEntry {
 	out := make([]NativeModelsFileEntry, 0, len(mf.Models)+1)
 	seen := make(map[string]struct{}, len(mf.Models)+1)
@@ -305,6 +398,8 @@ func orderedNativeModelsEntries(mf *NativeModelsFile) []NativeModelsFileEntry {
 	return out
 }
 
+// schemaFromModelsFileEntry converts a models.json entry into a secret-free
+// UI-facing ModelCapabilitySchema.
 func schemaFromModelsFileEntry(entry NativeModelsFileEntry, available bool) ModelCapabilitySchema {
 	win := int64(entry.Context)
 	if win <= 0 {
@@ -333,6 +428,8 @@ func schemaFromModelsFileEntry(entry NativeModelsFileEntry, available bool) Mode
 	}
 }
 
+// profileFromModelsFileEntry builds an executable OpenAI-compatible
+// ModelProfile backed by the models.json base_url and api_key.
 func profileFromModelsFileEntry(entry NativeModelsFileEntry, baseURL, apiKey string) provider.ModelProfile {
 	ctxWin := entry.Context
 	if ctxWin <= 0 {
@@ -358,6 +455,8 @@ func profileFromModelsFileEntry(entry NativeModelsFileEntry, baseURL, apiKey str
 	}
 }
 
+// appendAuthenticatedBaseSchemas appends any remaining host-authenticated
+// baseline profiles not already shadowed by models.json or gateway discoveries.
 func appendAuthenticatedBaseSchemas(
 	schemas []ModelCapabilitySchema,
 	seen map[string]struct{},
@@ -375,20 +474,4 @@ func appendAuthenticatedBaseSchemas(
 		schemas = append(schemas, s)
 	}
 	return schemas
-}
-
-func cloneProfileMap(in map[string]provider.ModelProfile) map[string]provider.ModelProfile {
-	out := make(map[string]provider.ModelProfile, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
-}
-
-func cloneStringMap(in map[string]string) map[string]string {
-	out := make(map[string]string, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
 }
