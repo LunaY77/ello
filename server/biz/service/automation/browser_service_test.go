@@ -952,3 +952,94 @@ func TestProcCommandRunnerTreeGuardCleanup(t *testing.T) {
 		t.Fatalf("expected 0 active processes after exit, got %d", runner.ActiveProcessCount())
 	}
 }
+
+func TestBrowserDriverFailClosedEmptyHomeAndSnapshotRPC(t *testing.T) {
+	ctx := context.Background()
+	env := newBrowserTestEnv(t, nil)
+
+	// 1. Empty elloHome MUST fail closed instead of polluting CWD ("./browser/profiles").
+	emptyPool := NewHeadlessBrowserPool("", NewHeadlessDriver("agent-browser", env.runner, env.svc.Redactor()), HeadlessBrowserPoolConfig{}, nil)
+	if _, err := emptyPool.ProfileDirFor("bprof_cwd"); !errors.Is(err, errno.BrowserDriverError) {
+		t.Fatalf("expected BrowserDriverError for empty elloHome, got %v", err)
+	}
+
+	// 2. Non-JSON, malformed JSON, empty batch results, and corrupted batch steps MUST fail closed.
+	driver := NewHeadlessDriver("agent-browser", env.runner, env.svc.Redactor())
+	sel := "#btn"
+	for _, tc := range []struct {
+		name   string
+		stdout string
+	}{
+		{"plain text stdout", "not json at all"},
+		{"truncated json", `{"ok":true`},
+	} {
+		env.runner.handler = func(_ context.Context, _ []string, _ []byte) (SubprocessResult, error) {
+			return SubprocessResult{ExitCode: 0, Stdout: tc.stdout}, nil
+		}
+		if _, err := driver.ExecuteAction(ctx, BrowserActionRequest{Action: ActionClick, Selector: &sel}, "", env.tmpDir, true, "", false); !errors.Is(err, errno.BrowserDriverError) {
+			t.Fatalf("%s: expected BrowserDriverError, got %v", tc.name, err)
+		}
+	}
+	// Missing "ok" field MUST fail closed (OK == false).
+	env.runner.handler = func(_ context.Context, _ []string, _ []byte) (SubprocessResult, error) {
+		return SubprocessResult{ExitCode: 0, Stdout: `{"output":"missing-ok"}`}, nil
+	}
+	outMissingOK, err := driver.ExecuteAction(ctx, BrowserActionRequest{Action: ActionClick, Selector: &sel}, "", env.tmpDir, true, "", false)
+	if err != nil || outMissingOK.OK {
+		t.Fatalf("expected OK=false when ok field omitted, got out=%+v err=%v", outMissingOK, err)
+	}
+	// Batch with empty results array or corrupted step MUST fail closed.
+	for _, badBatch := range []string{`{"results":[]}`, `{"results":["corrupt-step"]}`, `not-json`} {
+		env.runner.handler = func(_ context.Context, _ []string, _ []byte) (SubprocessResult, error) {
+			return SubprocessResult{ExitCode: 0, Stdout: badBatch}, nil
+		}
+		if _, err := driver.ExecuteBatch(ctx, []BrowserActionRequest{{Action: ActionClick, Selector: &sel}}, true, nil, "", env.tmpDir, true, nil); !errors.Is(err, errno.BrowserDriverError) {
+			t.Fatalf("batch %s: expected BrowserDriverError, got %v", badBatch, err)
+		}
+	}
+
+	// 3. Missing workspace root MUST fail closed for file:// URLs.
+	missingRoot := filepath.Join(env.tmpDir, "does-not-exist-root")
+	missingFileURI := "file:///" + strings.TrimPrefix(filepath.ToSlash(filepath.Join(missingRoot, "index.html")), "/")
+	if err := ValidateNavigationURL(missingFileURI, []string{missingRoot}, false); !errors.Is(err, errno.PathAccessDenied) {
+		t.Fatalf("expected PathAccessDenied when file:// workspace root does not exist, got %v", err)
+	}
+
+	// 4. Desktop host online WITHOUT CDPWSURL routes snapshot over browser.snapshot RPC (never silently skipped).
+	prof, err := env.svc.CreateProfile(ctx, CreateProfileInput{Name: "DesktopSnap"})
+	if err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	tab, err := env.svc.CreateTab(ctx, CreateTabInput{
+		ProfileID: prof.ID,
+		SessionID: &env.sessionID,
+		URL:       "http://127.0.0.1:3000/desk",
+	})
+	if err != nil {
+		t.Fatalf("create tab: %v", err)
+	}
+	env.dispatcher.registerHost(t, "desk_rpc_1", []hostbridge.Capability{hostbridge.CapabilityWebviewBrowser}, "", "darwin")
+	env.dispatcher.callFunc = func(_ context.Context, _, method string, _ any) (json.RawMessage, error) {
+		if method == "browser.snapshot" {
+			return json.RawMessage(`{"ok":true,"snapshot":"button \"Desktop\" [ref=e9]","url":"http://127.0.0.1:3000/desk"}`), nil
+		}
+		return json.RawMessage(`{"ok":true}`), nil
+	}
+	snap, err := env.svc.CaptureSnapshot(ctx, tab.BrowserTabID, true, true, true, nil, BrowserExecutionContext{BotID: env.botID})
+	if err != nil || snap.HostKind != HostKindDesktop || !strings.Contains(snap.Snapshot, "[ref=e9]") {
+		t.Fatalf("expected desktop RPC snapshot with [ref=e9], got snap=%+v err=%v", snap, err)
+	}
+
+	// 5. Ordered go-udiff detects line reordering + golang-lru/v2 bounds tracked tabs.
+	tracker := NewSnapshotDeltaTracker(2, 6000, 200, 0.99)
+	tracker.ComputeDelta("btab_a", "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8", true)
+	reordered := tracker.ComputeDelta("btab_a", "line 1\nline 3\nline 2\nline 4\nline 5\nline 6\nline 7\nline 8", true)
+	if !reordered.IsDelta || reordered.ChangedLines == 0 || reordered.Text == "[delta: no changes]" {
+		t.Fatalf("expected ordered unified diff to detect line reordering, got %+v", reordered)
+	}
+	tracker.ComputeDelta("btab_b", "page b", true)
+	tracker.ComputeDelta("btab_c", "page c", true)
+	if got := tracker.TrackedTabCount(); got != 2 {
+		t.Fatalf("expected LRU tracker capped at 2 tabs, got %d", got)
+	}
+}

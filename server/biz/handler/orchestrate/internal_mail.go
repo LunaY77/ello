@@ -10,7 +10,7 @@ import (
 
 	bridgemodel "github.com/LunaY77/ello/server/biz/model/orchestratebridge"
 	"github.com/LunaY77/ello/server/biz/pack"
-	svc "github.com/LunaY77/ello/server/biz/service/orchestrate"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -54,11 +54,11 @@ func (h *Handler) InternalMailSend(ctx context.Context, c *app.RequestContext) {
 	}
 	tp, ts := extractTraceHeaders(c, req.Traceparent, req.Tracestate)
 	runID := scope.RunID
-	res, err := h.mailbox.Send(ctx, svc.MailSendInput{
+	res, err := h.mailbox.Send(ctx, mailbox.MailSendInput{
 		FromBotID:     scope.BotID,
 		FromSessionID: scope.SessionID,
 		To:            req.GetTo(),
-		Kind:          svc.BotMessageKind(strings.TrimSpace(req.GetKind())),
+		Kind:          mailbox.BotMessageKind(strings.TrimSpace(req.GetKind())),
 		Body:          req.GetBody(),
 		Payload:       payloadRaw,
 		SwarmID:       optionalStringPtr(scopedSwarm),
@@ -127,7 +127,7 @@ func (h *Handler) InternalMailAsk(ctx context.Context, c *app.RequestContext) {
 	}
 	tp, ts := extractTraceHeaders(c, req.Traceparent, req.Tracestate)
 	runID := scope.RunID
-	res, err := h.mailbox.Ask(ctx, svc.MailAskInput{
+	res, err := h.mailbox.Ask(ctx, mailbox.MailAskInput{
 		FromBotID:     scope.BotID,
 		FromSessionID: scope.SessionID,
 		To:            req.GetTo(),
@@ -186,7 +186,7 @@ func (h *Handler) InternalMailInbox(ctx context.Context, c *app.RequestContext) 
 		writeInternalDomainError(c, err)
 		return
 	}
-	items, err := h.mailbox.Inbox(ctx, svc.MailInboxInput{
+	items, err := h.mailbox.Inbox(ctx, mailbox.MailInboxInput{
 		SessionID:    scope.SessionID,
 		BotID:        scope.BotID,
 		SwarmID:      optionalStringPtr(scopedSwarm),
@@ -238,7 +238,7 @@ func (h *Handler) InternalMailReply(ctx context.Context, c *app.RequestContext) 
 		return
 	}
 	tp, ts := extractTraceHeaders(c, req.Traceparent, req.Tracestate)
-	res, err := h.mailbox.Reply(ctx, svc.MailReplyInput{
+	res, err := h.mailbox.Reply(ctx, mailbox.MailReplyInput{
 		FromBotID:       scope.BotID,
 		FromSessionID:   scope.SessionID,
 		ReplyToMsgID:    req.GetReplyToMsgId(),

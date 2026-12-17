@@ -10,7 +10,8 @@ import (
 	"github.com/LunaY77/ello/server/biz/handler/agentbridge"
 	bridgemodel "github.com/LunaY77/ello/server/biz/model/automationbridge"
 	"github.com/LunaY77/ello/server/biz/pack"
-	svc "github.com/LunaY77/ello/server/biz/service/automation"
+	"github.com/LunaY77/ello/server/biz/service/automation/browser"
+	autoports "github.com/LunaY77/ello/server/biz/service/automation/ports"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -60,7 +61,7 @@ func (h *Handler) HandleInternalBrowser(ctx context.Context, c *app.RequestConte
 		pack.Error(c, err)
 		return
 	}
-	pack.OK(c, svc.InternalBrowserResponse{
+	pack.OK(c, browser.InternalBrowserResponse{
 		OK:     true,
 		Action: action,
 		Data:   data,
@@ -109,7 +110,7 @@ func (h *Handler) internalTabs(ctx context.Context, c *app.RequestContext, scope
 	if err != nil {
 		return nil, err
 	}
-	return svc.BrowserTabListResponse{Items: items}, nil
+	return browser.TabListResponse{Items: items}, nil
 }
 
 func (h *Handler) internalOpen(ctx context.Context, c *app.RequestContext, scope *botsvc.InternalCallerScope) (any, error) {
@@ -122,7 +123,7 @@ func (h *Handler) internalOpen(ctx context.Context, c *app.RequestContext, scope
 		return nil, err
 	}
 	sessionID := scope.SessionID
-	return h.browser.CreateTab(ctx, svc.CreateTabInput{
+	return h.browser.CreateTab(ctx, browser.CreateTabInput{
 		ProfileID:            req.GetProfileId(),
 		SessionID:            &sessionID,
 		ProjectID:            scope.ProjectID,
@@ -155,7 +156,7 @@ func (h *Handler) internalSnapshot(ctx context.Context, c *app.RequestContext, s
 }
 
 func (h *Handler) internalAction(ctx context.Context, c *app.RequestContext, scope *botsvc.InternalCallerScope) (any, error) {
-	if err := svc.ValidateStrictActionPayloadJSON(c.Request.Body()); err != nil {
+	if err := browser.ValidateStrictActionPayloadJSON(c.Request.Body()); err != nil {
 		return nil, err
 	}
 	var req bridgemodel.InternalBrowserActionPayload
@@ -170,8 +171,8 @@ func (h *Handler) internalAction(ctx context.Context, c *app.RequestContext, sco
 	res, err := h.browser.ExecuteAction(
 		ctx,
 		tabID,
-		svc.BrowserActionRequest{
-			Action:          svc.BrowserActionKind(req.GetAction()),
+		browser.ActionRequest{
+			Action:          browser.ActionKind(req.GetAction()),
 			URL:             req.Url,
 			Selector:        req.Selector,
 			Ref:             req.Ref,
@@ -198,7 +199,7 @@ func (h *Handler) internalAction(ctx context.Context, c *app.RequestContext, sco
 }
 
 func (h *Handler) internalBatch(ctx context.Context, c *app.RequestContext, scope *botsvc.InternalCallerScope) (any, error) {
-	if err := svc.ValidateStrictNestedStepKeys(c.Request.Body()); err != nil {
+	if err := browser.ValidateStrictNestedStepKeys(c.Request.Body()); err != nil {
 		return nil, err
 	}
 	var req bridgemodel.InternalBrowserBatchPayload
@@ -209,13 +210,13 @@ func (h *Handler) internalBatch(ctx context.Context, c *app.RequestContext, scop
 	if err := rejectNullFields(fields, "browser_tab_id", "steps", "bail", "is_background_workflow"); err != nil {
 		return nil, err
 	}
-	steps := make([]svc.BrowserActionRequest, 0, len(req.GetSteps()))
+	steps := make([]browser.ActionRequest, 0, len(req.GetSteps()))
 	for _, st := range req.GetSteps() {
 		if st == nil {
 			continue
 		}
-		steps = append(steps, svc.BrowserActionRequest{
-			Action:          svc.BrowserActionKind(st.GetAction()),
+		steps = append(steps, browser.ActionRequest{
+			Action:          browser.ActionKind(st.GetAction()),
 			URL:             st.Url,
 			Selector:        st.Selector,
 			Ref:             st.Ref,
@@ -235,7 +236,7 @@ func (h *Handler) internalBatch(ctx context.Context, c *app.RequestContext, scop
 	res, err := h.browser.ExecuteBatch(
 		ctx,
 		tabID,
-		svc.BrowserBatchRequest{
+		browser.BatchRequest{
 			Steps:     steps,
 			Bail:      req.Bail,
 			ExpectURL: req.ExpectUrl,
@@ -264,7 +265,7 @@ func (h *Handler) internalClose(ctx context.Context, c *app.RequestContext, scop
 	if err := h.browser.CloseTab(ctx, tabID, "bot:"+scope.BotID, req.GetForce()); err != nil {
 		return nil, err
 	}
-	return svc.InternalBrowserCloseData{BrowserTabID: tabID, Closed: true}, nil
+	return browser.InternalBrowserCloseData{BrowserTabID: tabID, Closed: true}, nil
 }
 
 func (h *Handler) internalHandoffResume(ctx context.Context, c *app.RequestContext) (any, error) {
@@ -286,28 +287,28 @@ func (h *Handler) internalHandoffResume(ctx context.Context, c *app.RequestConte
 	if err != nil {
 		return nil, err
 	}
-	return svc.HandoffResumeResponse{Tab: tab, ResolvedInboxItemID: resolvedID}, nil
+	return browser.HandoffResumeResponse{Tab: tab, ResolvedInboxItemID: resolvedID}, nil
 }
 
-func internalSecretRefToDomain(ref *bridgemodel.InternalBrowserSecretRef) *svc.SecretRef {
+func internalSecretRefToDomain(ref *bridgemodel.InternalBrowserSecretRef) *autoports.SecretRef {
 	if ref == nil {
 		return nil
 	}
-	return &svc.SecretRef{SecretRef: ref.GetSecretRef()}
+	return &autoports.SecretRef{SecretRef: ref.GetSecretRef()}
 }
 
-func internalCursorToDomain(cur *bridgemodel.InternalBrowserCursorPosition) *svc.CursorPosition {
+func internalCursorToDomain(cur *bridgemodel.InternalBrowserCursorPosition) *browser.CursorPosition {
 	if cur == nil {
 		return nil
 	}
-	return &svc.CursorPosition{X: cur.GetX(), Y: cur.GetY(), Label: cur.Label}
+	return &browser.CursorPosition{X: cur.GetX(), Y: cur.GetY(), Label: cur.Label}
 }
 
-func internalExtraArgsToDomain(ex *bridgemodel.InternalBrowserActionExtraArgs) *svc.BrowserActionExtraArgs {
+func internalExtraArgsToDomain(ex *bridgemodel.InternalBrowserActionExtraArgs) *browser.ActionExtraArgs {
 	if ex == nil {
 		return nil
 	}
-	return &svc.BrowserActionExtraArgs{
+	return &browser.ActionExtraArgs{
 		Annotate:  ex.GetAnnotate(),
 		Direction: ex.GetDirection(),
 		Amount:    int(ex.GetAmount()),
@@ -320,10 +321,10 @@ func buildInternalExecCtx(
 	computerTarget *string,
 	isBackgroundWorkflow bool,
 	preferredHostID *string,
-) svc.BrowserExecutionContext {
+) browser.ExecutionContext {
 	sessionID := scope.SessionID
 	runID := scope.RunID
-	return svc.BrowserExecutionContext{
+	return browser.ExecutionContext{
 		BotID:                scope.BotID,
 		SessionID:            &sessionID,
 		RunID:                &runID,

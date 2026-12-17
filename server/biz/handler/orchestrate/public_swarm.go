@@ -9,7 +9,8 @@ import (
 
 	orchmodel "github.com/LunaY77/ello/server/biz/model/public/orchestrate"
 	"github.com/LunaY77/ello/server/biz/pack"
-	svc "github.com/LunaY77/ello/server/biz/service/orchestrate"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -29,16 +30,16 @@ func (h *Handler) ListSwarmTasks(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	var statusPtr *svc.SwarmTaskStatus
+	var statusPtr *swarm.TaskStatus
 	if req.Status != nil && strings.TrimSpace(*req.Status) != "" {
-		st := svc.SwarmTaskStatus(strings.TrimSpace(*req.Status))
+		st := swarm.TaskStatus(strings.TrimSpace(*req.Status))
 		if !isValidPublicSwarmTaskStatus(st) {
 			pack.Error(c, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid swarm task status %q.", *req.Status)))
 			return
 		}
 		statusPtr = &st
 	}
-	resp, err := h.swarm.ListTasks(ctx, svc.ListSwarmTasksInput{
+	resp, err := h.swarm.ListTasks(ctx, swarm.ListSwarmTasksInput{
 		SwarmID: req.GetSwarmId(),
 		Status:  statusPtr,
 		Cursor:  req.GetCursor(),
@@ -67,17 +68,17 @@ func (h *Handler) ListSwarmMessages(ctx context.Context, c *app.RequestContext) 
 		pack.Error(c, err)
 		return
 	}
-	var kindPtr *svc.BotMessageKind
+	var kindPtr *mailbox.BotMessageKind
 	if req.Kind != nil && strings.TrimSpace(*req.Kind) != "" {
-		k := svc.BotMessageKind(strings.TrimSpace(*req.Kind))
+		k := mailbox.BotMessageKind(strings.TrimSpace(*req.Kind))
 		kindPtr = &k
 	}
-	var statusPtr *svc.BotMessageStatus
+	var statusPtr *mailbox.BotMessageStatus
 	if req.Status != nil && strings.TrimSpace(*req.Status) != "" {
-		st := svc.BotMessageStatus(strings.TrimSpace(*req.Status))
+		st := mailbox.BotMessageStatus(strings.TrimSpace(*req.Status))
 		statusPtr = &st
 	}
-	resp, err := h.mailbox.ListMessages(ctx, svc.ListSwarmMessagesInput{
+	resp, err := h.mailbox.ListMessages(ctx, mailbox.ListSwarmMessagesInput{
 		SwarmID:  req.GetSwarmId(),
 		ThreadID: req.ThreadId,
 		Kind:     kindPtr,
@@ -92,11 +93,11 @@ func (h *Handler) ListSwarmMessages(ctx context.Context, c *app.RequestContext) 
 	pack.OK(c, resp)
 }
 
-func isValidPublicSwarmTaskStatus(st svc.SwarmTaskStatus) bool {
+func isValidPublicSwarmTaskStatus(st swarm.TaskStatus) bool {
 	switch st {
-	case svc.SwarmTaskPending, svc.SwarmTaskReady, svc.SwarmTaskRunning,
-		svc.SwarmTaskAwaitingVerification, svc.SwarmTaskBlocked,
-		svc.SwarmTaskCompleted, svc.SwarmTaskFailed, svc.SwarmTaskCancelled:
+	case swarm.SwarmTaskPending, swarm.SwarmTaskReady, swarm.SwarmTaskRunning,
+		swarm.SwarmTaskAwaitingVerification, swarm.SwarmTaskBlocked,
+		swarm.SwarmTaskCompleted, swarm.SwarmTaskFailed, swarm.SwarmTaskCancelled:
 		return true
 	default:
 		return false

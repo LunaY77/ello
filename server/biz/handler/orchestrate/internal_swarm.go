@@ -10,7 +10,8 @@ import (
 
 	bridgemodel "github.com/LunaY77/ello/server/biz/model/orchestratebridge"
 	"github.com/LunaY77/ello/server/biz/pack"
-	svc "github.com/LunaY77/ello/server/biz/service/orchestrate"
+	orchports "github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -73,13 +74,13 @@ func (h *Handler) InternalSwarmSpawn(ctx context.Context, c *app.RequestContext)
 func (h *Handler) handleSwarmSpawnBatch(
 	ctx context.Context,
 	c *app.RequestContext,
-	scope *svc.CallerScope,
+	scope *orchports.CallerScope,
 	req *bridgemodel.InternalSwarmSpawnRequest,
 	tp, ts *string,
 	dispatchRun bool,
 ) {
 	items := req.GetItems()
-	specs := make([]svc.SwarmSpawnSpec, len(items))
+	specs := make([]swarm.SpawnSpec, len(items))
 	for i, item := range items {
 		if item == nil {
 			writeInternalDomainError(c, errno.ValidationError.WithMessage(fmt.Sprintf("items[%d] must be a non-null JSON object.", i)))
@@ -100,7 +101,7 @@ func (h *Handler) handleSwarmSpawnBatch(
 			writeInternalDomainError(c, err)
 			return
 		}
-		specs[i] = svc.SwarmSpawnSpec{
+		specs[i] = swarm.SpawnSpec{
 			To:                 item.GetTo(),
 			Title:              item.GetTitle(),
 			Spec:               specRaw,
@@ -112,7 +113,7 @@ func (h *Handler) handleSwarmSpawnBatch(
 			MaxAttempts:        item.GetMaxAttempts(),
 		}
 	}
-	results, err := h.swarm.SpawnBatch(ctx, svc.SpawnBatchInput{
+	results, err := h.swarm.SpawnBatch(ctx, swarm.SpawnBatchInput{
 		CoordinatorSessionID: scope.SessionID,
 		CoordinatorBotID:     scope.BotID,
 		SwarmID:              req.SwarmId,
@@ -135,7 +136,7 @@ func (h *Handler) handleSwarmSpawnBatch(
 func (h *Handler) handleSwarmSpawnSingle(
 	ctx context.Context,
 	c *app.RequestContext,
-	scope *svc.CallerScope,
+	scope *orchports.CallerScope,
 	req *bridgemodel.InternalSwarmSpawnRequest,
 	tp, ts *string,
 	dispatchRun bool,
@@ -155,11 +156,11 @@ func (h *Handler) handleSwarmSpawnSingle(
 		writeInternalDomainError(c, err)
 		return
 	}
-	res, err := h.swarm.Spawn(ctx, svc.SpawnTaskInput{
+	res, err := h.swarm.Spawn(ctx, swarm.SpawnTaskInput{
 		CoordinatorSessionID: scope.SessionID,
 		CoordinatorBotID:     scope.BotID,
 		SwarmID:              req.SwarmId,
-		Spec: svc.SwarmSpawnSpec{
+		Spec: swarm.SpawnSpec{
 			To:                 *req.To,
 			Title:              *req.Title,
 			Spec:               specRaw,
@@ -183,7 +184,7 @@ func (h *Handler) handleSwarmSpawnSingle(
 	pack.OK(c, InternalSwarmSpawnResponse{
 		OK:       true,
 		SwarmID:  res.Task.SwarmID,
-		Items:    []svc.SwarmSpawnResult{*res},
+		Items:    []swarm.SpawnResult{*res},
 		Task:     &taskCopy,
 		Dispatch: &dispCopy,
 	})
@@ -214,9 +215,9 @@ func (h *Handler) InternalSwarmStatus(ctx context.Context, c *app.RequestContext
 		writeInternalDomainError(c, err)
 		return
 	}
-	var statusPtr *svc.SwarmTaskStatus
+	var statusPtr *swarm.TaskStatus
 	if req.Status != nil && strings.TrimSpace(*req.Status) != "" {
-		st := svc.SwarmTaskStatus(strings.TrimSpace(*req.Status))
+		st := swarm.TaskStatus(strings.TrimSpace(*req.Status))
 		if !isValidPublicSwarmTaskStatus(st) {
 			writeInternalDomainError(c, errno.ValidationError.WithMessage("Invalid swarm task status."))
 			return
@@ -228,7 +229,7 @@ func (h *Handler) InternalSwarmStatus(ctx context.Context, c *app.RequestContext
 		writeInternalDomainError(c, err)
 		return
 	}
-	snap, err := h.swarm.Status(ctx, svc.SwarmStatusInput{
+	snap, err := h.swarm.Status(ctx, swarm.StatusInput{
 		SwarmID:         optionalStringPtr(scopedSwarm),
 		CallerSessionID: scope.SessionID,
 		Status:          statusPtr,
@@ -281,7 +282,7 @@ func (h *Handler) InternalSwarmReassign(ctx context.Context, c *app.RequestConte
 		dispatchRun = *req.DispatchRun
 	}
 	tp, ts := extractTraceHeaders(c, req.Traceparent, req.Tracestate)
-	res, err := h.swarm.Reassign(ctx, svc.ReassignTaskInput{
+	res, err := h.swarm.Reassign(ctx, swarm.ReassignTaskInput{
 		TaskID:          req.GetTaskId(),
 		To:              req.GetTo(),
 		CallerSessionID: scope.SessionID,
@@ -330,9 +331,9 @@ func (h *Handler) InternalSwarmComplete(ctx context.Context, c *app.RequestConte
 		writeInternalDomainError(c, errno.ValidationError.WithMessage("task_id and dispatch_id are required."))
 		return
 	}
-	status := svc.SwarmTaskCompleted
+	status := swarm.SwarmTaskCompleted
 	if strings.TrimSpace(req.GetStatus()) != "" {
-		st := svc.SwarmTaskStatus(strings.TrimSpace(req.GetStatus()))
+		st := swarm.TaskStatus(strings.TrimSpace(req.GetStatus()))
 		if !isWorkerReportableStatus(st) {
 			writeInternalDomainError(c, errno.ValidationError.WithMessage("status must be one of running, blocked, completed, or failed."))
 			return
@@ -349,7 +350,7 @@ func (h *Handler) InternalSwarmComplete(ctx context.Context, c *app.RequestConte
 		writeInternalDomainError(c, err)
 		return
 	}
-	res, err := h.swarm.Complete(ctx, svc.CompleteTaskInput{
+	res, err := h.swarm.Complete(ctx, swarm.CompleteTaskInput{
 		TaskID:           req.GetTaskId(),
 		DispatchID:       req.GetDispatchId(),
 		Status:           status,
@@ -405,7 +406,7 @@ func (h *Handler) InternalSwarmSubmit(ctx context.Context, c *app.RequestContext
 		writeInternalDomainError(c, err)
 		return
 	}
-	res, err := h.swarm.Submit(ctx, svc.SubmitTaskInput{
+	res, err := h.swarm.Submit(ctx, swarm.SubmitTaskInput{
 		TaskID:           req.GetTaskId(),
 		DispatchID:       req.GetDispatchId(),
 		HandoffPayload:   handoffRaw,
@@ -450,11 +451,11 @@ func (h *Handler) InternalSwarmReview(ctx context.Context, c *app.RequestContext
 		writeInternalDomainError(c, err)
 		return
 	}
-	res, err := h.swarm.Review(ctx, svc.ReviewTaskInput{
+	res, err := h.swarm.Review(ctx, swarm.ReviewTaskInput{
 		TaskID:          req.GetTaskId(),
 		ReceiptID:       req.GetReceiptId(),
 		ReviewerBotID:   scope.BotID,
-		Verdict:         svc.VerificationVerdict(strings.TrimSpace(req.GetVerdict())),
+		Verdict:         swarm.VerificationVerdict(strings.TrimSpace(req.GetVerdict())),
 		Notes:           req.Notes,
 		CallerSessionID: scope.SessionID,
 		ExpectedSwarmID: optionalStringPtr(scopedSwarm),
@@ -466,22 +467,22 @@ func (h *Handler) InternalSwarmReview(ctx context.Context, c *app.RequestContext
 	pack.OK(c, InternalSwarmReviewResponse{OK: true, Data: *res})
 }
 
-func parseWorktreeMode(raw string) (svc.SwarmWorktreeMode, error) {
+func parseWorktreeMode(raw string) (swarm.WorktreeMode, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return svc.WorktreeModeNewChild, nil
+		return swarm.WorktreeModeNewChild, nil
 	}
-	switch svc.SwarmWorktreeMode(trimmed) {
-	case svc.WorktreeModeNewChild, svc.WorktreeModeExistingSharedReadonly, svc.WorktreeModeExistingExclusive:
-		return svc.SwarmWorktreeMode(trimmed), nil
+	switch swarm.WorktreeMode(trimmed) {
+	case swarm.WorktreeModeNewChild, swarm.WorktreeModeExistingSharedReadonly, swarm.WorktreeModeExistingExclusive:
+		return swarm.WorktreeMode(trimmed), nil
 	default:
 		return "", errno.ValidationError.WithMessage("Invalid worktree_mode.")
 	}
 }
 
-func isWorkerReportableStatus(st svc.SwarmTaskStatus) bool {
+func isWorkerReportableStatus(st swarm.TaskStatus) bool {
 	switch st {
-	case svc.SwarmTaskRunning, svc.SwarmTaskBlocked, svc.SwarmTaskCompleted, svc.SwarmTaskFailed:
+	case swarm.SwarmTaskRunning, swarm.SwarmTaskBlocked, swarm.SwarmTaskCompleted, swarm.SwarmTaskFailed:
 		return true
 	default:
 		return false
