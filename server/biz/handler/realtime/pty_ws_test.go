@@ -632,6 +632,7 @@ func TestPTYWSRealManagedTerminalAndPongTimeout(t *testing.T) {
 	if !sawReplayDone || !sawExit || !strings.Contains(captured.String(), "REAL_PTY_WS_OK") {
 		t.Fatalf("real PTY WS stream incomplete: replayDone=%v exit=%v output=%q", sawReplayDone, sawExit, captured.String())
 	}
+	_ = c.Close()
 
 	// Verify Pong timeout disconnects an unresponsive client cleanly.
 	fakeSess := newFakePTYSession("term_pong", nil)
@@ -665,9 +666,9 @@ func TestPTYWSRealManagedTerminalAndPongTimeout(t *testing.T) {
 			break
 		}
 	}
-	// Wait briefly for server unregister cleanup via pollingActiveConnections (zero time.Sleep).
+	// Wait briefly for server unregister cleanup across both gateways (zero time.Sleep).
 	waitEnd := time.Now().Add(2 * time.Second)
-	for time.Now().Before(waitEnd) && gw2.ActiveConnections() > 0 {
+	for time.Now().Before(waitEnd) && (gw2.ActiveConnections() > 0 || gw.ActiveConnections() > 0) {
 		runtime.Gosched()
 	}
 	if gw2.ActiveConnections() != 0 || gw.ActiveConnections() != 0 {
