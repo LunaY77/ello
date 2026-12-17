@@ -74,7 +74,7 @@ func runCodexModelListPaginatedHelper() {
 		case "model/list":
 			switch req.Params.Cursor {
 			case "":
-				fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"data":[{"id":"gpt-5.4-pro","displayName":"GPT-5.4 Pro","supportedReasoningEfforts":["xhigh","low","medium"],"contextWindow":400000,"inputModalities":["text","image"],"isDefault":true},{"id":"internal-hidden-model","displayName":"Hidden","hidden":true},{"id":"--injected-flag","displayName":"Bad"}],"nextCursor":"page-2"}}`+"\n", string(req.ID))
+				fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"data":[{"id":"gpt-5.4-pro","displayName":"GPT-5.4 Pro","supportedReasoningEfforts":["ultra","xhigh","low","medium"],"contextWindow":400000,"inputModalities":["text","image"],"isDefault":true},{"id":"internal-hidden-model","displayName":"Hidden","hidden":true},{"id":"--injected-flag","displayName":"Bad"}],"nextCursor":"page-2"}}`+"\n", string(req.ID))
 			case "page-2":
 				fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"models":[{"slug":"o4-mini-codex","display_name":"o4 Mini Codex","supported_reasoning_levels":[{"effort":"max"},{"value":"minimal"},{"reasoningEffort":"high"}],"context_window":200000,"supportsVision":false}],"next_cursor":""}}`+"\n", string(req.ID))
 			}
@@ -112,6 +112,7 @@ func TestCodexDynamicModelDiscoveryDualLayerMergeCacheAndSecurity(t *testing.T) 
 	configTOML := `
 # User Codex config
 model = "custom-primary-codex" # inline comment
+model_provider = "magpie"
 model_reasoning_effort = "xhigh"
 model_catalog_json = "extra-catalog.json"
 openai_api_key = "sk-codex-secret-must-never-leak"
@@ -211,6 +212,11 @@ model = "ignored-non-profile-model"
 	}
 
 	// Page 2 RPC model with object-style efforts sorted canonically and supportsVision=false.
+	// Also verify page-1 RPC model preserves canonical "ultra" effort tier.
+	gpt54, ok := findModelByID(res.Models, "gpt-5.4-pro")
+	if !ok || !reflect.DeepEqual(gpt54.EffortLevels, []string{"low", "medium", "xhigh", "ultra"}) {
+		t.Fatalf("unexpected page-1 model gpt-5.4-pro efforts: ok=%v model=%+v", ok, gpt54)
+	}
 	o4, ok := findModelByID(res.Models, "o4-mini-codex")
 	if !ok || o4.DisplayName != "o4 Mini Codex" || o4.ContextWindow != 200_000 ||
 		o4.SupportsVision || !reflect.DeepEqual(o4.EffortLevels, []string{"minimal", "high", "max"}) {
@@ -242,7 +248,10 @@ model = "ignored-non-profile-model"
 		}
 	}
 
-	// 60s cache: Probe within 59s reuses cache without spawning codex app-server again.
+	// 60s RPC cache: Probe within 59s reuses RPC cache without spawning codex app-server again.
+	if adapter.IsProbeCacheStale() {
+		t.Fatal("expected IsProbeCacheStale() == false right after healthy Probe")
+	}
 	mu.Lock()
 	now = now.Add(59 * time.Second)
 	mu.Unlock()
@@ -254,15 +263,26 @@ model = "ignored-non-profile-model"
 		t.Fatalf("expected cache hit (1 total RPC call), got %d", rpcCalls.Load())
 	}
 
-	// After 61s total, cache expires and triggers fresh RPC discovery.
+	// ProbeFresh explicitly bypasses the 60s RPC cache even before TTL expiry.
+	if _, err := adapter.ProbeFresh(ctx); err != nil {
+		t.Fatalf("ProbeFresh: %v", err)
+	}
+	if rpcCalls.Load() != 2 {
+		t.Fatalf("expected ProbeFresh to trigger a new RPC call (2 total), got %d", rpcCalls.Load())
+	}
+
+	// After 61s total from last refresh, cache expires -> IsProbeCacheStale() is true and Probe refreshes RPC.
 	mu.Lock()
-	now = now.Add(2 * time.Second)
+	now = now.Add(61 * time.Second)
 	mu.Unlock()
+	if !adapter.IsProbeCacheStale() {
+		t.Fatal("expected IsProbeCacheStale() == true after 60s RPC TTL expiry")
+	}
 	if _, err := adapter.Probe(ctx); err != nil {
 		t.Fatalf("post-TTL Probe: %v", err)
 	}
-	if rpcCalls.Load() != 2 {
-		t.Fatalf("expected cache refresh after 60s TTL (2 total RPC calls), got %d", rpcCalls.Load())
+	if rpcCalls.Load() != 3 {
+		t.Fatalf("expected cache refresh after 60s TTL (3 total RPC calls), got %d", rpcCalls.Load())
 	}
 }
 
@@ -290,17 +310,20 @@ func TestCodexDynamicModelDiscoveryFallbacksAndTestSafety(t *testing.T) {
 		t.Fatalf("expected fallback to DefaultCodexModels (%d), got %d", len(harness.DefaultCodexModels), len(resFallback.Models))
 	}
 
-	// 2. Hanging codex app-server is terminated cleanly on short DiscoveryTimeout and falls back to local config.
+	// 2. Hanging codex app-server is terminated cleanly on short DiscoveryTimeout,
+	// falls back to explicit local catalog, and NEVER caches the failed RPC result.
 	cfgDir := t.TempDir()
+	writeTestFile(t, filepath.Join(cfgDir, "config.toml"), `model_catalog_json = "magpie-models.json"`)
 	writeTestFile(t, filepath.Join(cfgDir, "magpie-models.json"), `{"data":[{"id":"local-fallback-model","displayName":"Local Fallback","contextWindow":256000}]}`)
+	var hangCalls atomic.Int32
 	hangAdapter := harness.NewCodexAdapter(harness.CodexOptions{
 		Binary:              "codex",
-		CmdFactory:          codexModelHelperFactory("hang", nil),
+		CmdFactory:          codexModelHelperFactory("hang", &hangCalls),
 		VersionProber:       mockInstalledProber("0.42.0"),
 		ConfigDir:           cfgDir,
 		LookupEnv:           emptyLookupEnv,
 		EnableLiveDiscovery: boolPtr(true),
-		DiscoveryTimeout:    300 * time.Millisecond,
+		DiscoveryTimeout:    250 * time.Millisecond,
 	})
 	start := time.Now()
 	resHang, err := hangAdapter.Probe(ctx)
@@ -312,7 +335,16 @@ func TestCodexDynamicModelDiscoveryFallbacksAndTestSafety(t *testing.T) {
 		t.Fatalf("hanging codex app-server probe took too long to abort: %v", elapsed)
 	}
 	if len(resHang.Models) != 1 || resHang.Models[0].ModelID != "local-fallback-model" {
-		t.Fatalf("expected fallback to local magpie-models.json after RPC timeout, got %+v", resHang.Models)
+		t.Fatalf("expected fallback to local catalog after RPC timeout, got %+v", resHang.Models)
+	}
+	if !hangAdapter.IsProbeCacheStale() {
+		t.Fatal("expected IsProbeCacheStale() == true after failed/degraded RPC (must never cache failures)")
+	}
+	if _, err := hangAdapter.Probe(ctx); err != nil {
+		t.Fatalf("second hangAdapter Probe: %v", err)
+	}
+	if hangCalls.Load() != 2 {
+		t.Fatalf("expected failed RPC not to be cached (want 2 RPC attempts, got %d)", hangCalls.Load())
 	}
 
 	// 3. CODEX_HOME env resolution works when ConfigDir is empty.
@@ -334,10 +366,10 @@ func TestCodexDynamicModelDiscoveryFallbacksAndTestSafety(t *testing.T) {
 func TestCodexConfigTOMLMalformedOversizedAndBOM(t *testing.T) {
 	ctx := context.Background()
 
-	// 1. Malformed config.toml degrades cleanly without failing Probe and falls back to magpie-models.json.
+	// 1. Malformed config.toml degrades cleanly without failing Probe and does not load unconfigured magpie-models.json.
 	malformedDir := t.TempDir()
 	writeTestFile(t, filepath.Join(malformedDir, "config.toml"), "model = \"unterminated\n[profiles.broken\n")
-	writeTestFile(t, filepath.Join(malformedDir, "magpie-models.json"), `{"models":[{"id":"fallback-after-bad-toml"}]}`)
+	writeTestFile(t, filepath.Join(malformedDir, "magpie-models.json"), `{"models":[{"id":"unused-magpie-model"}]}`)
 	badAdapter := harness.NewCodexAdapter(harness.CodexOptions{
 		VersionProber: mockInstalledProber("0.42.0"),
 		ConfigDir:     malformedDir,
@@ -347,8 +379,8 @@ func TestCodexConfigTOMLMalformedOversizedAndBOM(t *testing.T) {
 	if err != nil {
 		t.Fatalf("malformed config.toml Probe error: %v", err)
 	}
-	if len(resBad.Models) != 1 || resBad.Models[0].ModelID != "fallback-after-bad-toml" {
-		t.Fatalf("expected magpie-models.json fallback on malformed config.toml, got %+v", resBad.Models)
+	if len(resBad.Models) != len(harness.DefaultCodexModels) {
+		t.Fatalf("expected DefaultCodexModels fallback on malformed config.toml, got %+v", resBad.Models)
 	}
 
 	// 2. Oversized config.toml (> 2 MiB) is rejected before parsing and falls back to DefaultCodexModels.
@@ -391,5 +423,106 @@ func TestCodexConfigTOMLMalformedOversizedAndBOM(t *testing.T) {
 	wantIDs := []string{"primary-bom-model", "a-model", "z-model"}
 	if !reflect.DeepEqual(gotIDs, wantIDs) {
 		t.Fatalf("BOM + sorted profiles = %v, want %v", gotIDs, wantIDs)
+	}
+}
+
+// TestCodexHotReloadCacheInvalidationAndMagpieGating verifies:
+//  1. Unconfigured/stray magpie-models.json is NEVER merged unless config.toml
+//     activates model_provider = "magpie" (root or active profile) or names it
+//     via model_catalog_json.
+//  2. Modifying config.toml or catalog JSON immediately flips IsProbeCacheStale()
+//     and is reflected on the very next Probe call without waiting for the 60s TTL.
+func TestCodexHotReloadCacheInvalidationAndMagpieGating(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	cfgDir := t.TempDir()
+	cfgPath := filepath.Join(cfgDir, "config.toml")
+	magpiePath := filepath.Join(cfgDir, "magpie-models.json")
+	catalogPath := filepath.Join(cfgDir, "custom-catalog.json")
+
+	// Seed stray magpie-models.json alongside native (non-magpie) config.toml.
+	writeTestFile(t, magpiePath, `{"models":[{"id":"magpie/should-stay-hidden"}]}`)
+	writeTestFile(t, cfgPath, `
+model = "audit-codex-v1"
+[profiles.magpie]
+model_provider = "magpie"
+`)
+
+	var rpcCalls atomic.Int32
+	adapter := harness.NewCodexAdapter(harness.CodexOptions{
+		Binary:              "codex",
+		CmdFactory:          codexModelHelperFactory("paginated", &rpcCalls),
+		VersionProber:       mockInstalledProber("0.172.0"),
+		ConfigDir:           cfgDir,
+		LookupEnv:           emptyLookupEnv,
+		EnableLiveDiscovery: boolPtr(true),
+		DiscoveryTimeout:    5 * time.Second,
+		DiscoveryCacheTTL:   60 * time.Second,
+	})
+
+	// 1. Initial probe sees audit-codex-v1 + RPC models, and MUST exclude stray magpie-models.json.
+	res1, err := adapter.Probe(ctx)
+	if err != nil {
+		t.Fatalf("Probe v1: %v", err)
+	}
+	if _, found := findModelByID(res1.Models, "audit-codex-v1"); !found {
+		t.Fatalf("expected audit-codex-v1 in %+v", res1.Models)
+	}
+	if _, leaked := findModelByID(res1.Models, "magpie/should-stay-hidden"); leaked {
+		t.Fatalf("unused magpie-models.json leaked when model_provider != magpie: %+v", res1.Models)
+	}
+	if rpcCalls.Load() != 1 {
+		t.Fatalf("expected 1 RPC call, got %d", rpcCalls.Load())
+	}
+	if adapter.IsProbeCacheStale() {
+		t.Fatal("expected IsProbeCacheStale() == false after initial Probe")
+	}
+
+	// 2. Edit config.toml to v2 AND activate profile = "magpie" + custom-catalog.json within 60s TTL.
+	writeTestFile(t, catalogPath, `{"models":[{"id":"catalog-v1"}]}`)
+	writeTestFile(t, cfgPath, `
+model = "audit-codex-v2-hotreload"
+profile = "magpie"
+model_catalog_json = "custom-catalog.json"
+
+[profiles.magpie]
+model_provider = "magpie"
+`)
+	if !adapter.IsProbeCacheStale() {
+		t.Fatal("expected IsProbeCacheStale() == true immediately after editing config.toml")
+	}
+	res2, err := adapter.Probe(ctx)
+	if err != nil {
+		t.Fatalf("Probe v2: %v", err)
+	}
+	if len(res2.Models) == 0 || res2.Models[0].ModelID != "audit-codex-v2-hotreload" {
+		t.Fatalf("expected hot-reloaded primary model audit-codex-v2-hotreload first, got %+v", res2.Models)
+	}
+	if _, found := findModelByID(res2.Models, "magpie/should-stay-hidden"); !found {
+		t.Fatalf("expected magpie-models.json to load once active profile selects model_provider=magpie")
+	}
+	if _, found := findModelByID(res2.Models, "catalog-v1"); !found {
+		t.Fatalf("expected catalog-v1 from model_catalog_json")
+	}
+	if rpcCalls.Load() != 2 {
+		t.Fatalf("expected config.toml edit to invalidate RPC cache (2 total calls), got %d", rpcCalls.Load())
+	}
+
+	// 3. Edit ONLY custom-catalog.json (without changing config.toml): IsProbeCacheStale flips true
+	// and Probe immediately surfaces catalog-v2 while reusing the healthy RPC cache.
+	writeTestFile(t, catalogPath, `{"models":[{"id":"catalog-v2-hotreload"}]}`)
+	if !adapter.IsProbeCacheStale() {
+		t.Fatal("expected IsProbeCacheStale() == true after modifying custom-catalog.json")
+	}
+	res3, err := adapter.Probe(ctx)
+	if err != nil {
+		t.Fatalf("Probe v3: %v", err)
+	}
+	if _, found := findModelByID(res3.Models, "catalog-v2-hotreload"); !found {
+		t.Fatalf("expected catalog-v2-hotreload immediately on Probe, got %+v", res3.Models)
+	}
+	if rpcCalls.Load() != 2 {
+		t.Fatalf("expected catalog-only edit to reuse healthy RPC cache (still 2 calls), got %d", rpcCalls.Load())
 	}
 }

@@ -41,6 +41,8 @@ type ClaudeAdapter struct {
 	clock                func() time.Time
 	configDir            string
 	lookupEnv            func(string) string
+	probeMu              sync.Mutex
+	lastProbeSnap        claudeLocalSnapshot
 }
 
 // NewClaudeAdapter constructs a ClaudeAdapter.

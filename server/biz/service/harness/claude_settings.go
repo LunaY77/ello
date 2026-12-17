@@ -11,7 +11,6 @@ package harness
 
 import (
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -86,6 +85,50 @@ type claudeModelCollector struct {
 	entries map[string]*claudeDiscoveredEntry
 }
 
+// claudeLocalSnapshot records the stat fingerprints and allowlisted env values
+// observed during the last Probe so IsProbeCacheStale can detect hot edits.
+type claudeLocalSnapshot struct {
+	valid          bool
+	configDir      string
+	baseSettings   fileStatFingerprint
+	localSettings  fileStatFingerprint
+	envFingerprint string
+}
+
+func (a *ClaudeAdapter) captureLocalSnapshot() claudeLocalSnapshot {
+	dir := a.resolveConfigDir()
+	envParts := []string{
+		a.getenv("CLAUDE_CONFIG_DIR"),
+		a.getenv("ANTHROPIC_MODEL"),
+		a.getenv("ANTHROPIC_DEFAULT_OPUS_MODEL"),
+		a.getenv("ANTHROPIC_DEFAULT_SONNET_MODEL"),
+		a.getenv("ANTHROPIC_DEFAULT_HAIKU_MODEL"),
+		a.getenv("ANTHROPIC_DEFAULT_FABLE_MODEL"),
+		a.getenv("ANTHROPIC_SMALL_FAST_MODEL"),
+		a.getenv("CLAUDE_CODE_SUBAGENT_MODEL"),
+		a.getenv("CLAUDE_CODE_MODEL_CAPABILITIES"),
+	}
+	return claudeLocalSnapshot{
+		valid:          true,
+		configDir:      dir,
+		baseSettings:   statFileFingerprint(filepath.Join(dir, "settings.json")),
+		localSettings:  statFileFingerprint(filepath.Join(dir, "settings.local.json")),
+		envFingerprint: strings.Join(envParts, "\x00"),
+	}
+}
+
+// IsProbeCacheStale reports whether local Claude settings files or allowlisted
+// model environment variables changed since the last Probe call.
+func (a *ClaudeAdapter) IsProbeCacheStale() bool {
+	a.probeMu.Lock()
+	prev := a.lastProbeSnap
+	a.probeMu.Unlock()
+	if !prev.valid {
+		return true
+	}
+	return a.captureLocalSnapshot() != prev
+}
+
 func newClaudeModelCollector() *claudeModelCollector {
 	return &claudeModelCollector{
 		entries: make(map[string]*claudeDiscoveredEntry),
@@ -125,9 +168,14 @@ func (c *claudeModelCollector) add(rawSpec, label string) {
 // capability-override entries), falling back to DefaultClaudeModels only when
 // no local models are configured.
 func (a *ClaudeAdapter) discoverModels() []ModelCapabilitySchema {
-	configDir := a.resolveConfigDir()
+	snap := a.captureLocalSnapshot()
+	configDir := snap.configDir
 	baseSettings := loadClaudeSettingsFile(filepath.Join(configDir, "settings.json"))
 	localSettings := loadClaudeSettingsFile(filepath.Join(configDir, "settings.local.json"))
+
+	a.probeMu.Lock()
+	a.lastProbeSnap = snap
+	a.probeMu.Unlock()
 
 	collector := newClaudeModelCollector()
 	a.collectPrimaryClaudeModels(collector, baseSettings, localSettings)
@@ -314,9 +362,9 @@ func buildClaudeModelSchema(
 	explicitlyClearedEfforts := false
 	if ov != nil {
 		applyClaudeOverrideToSchema(&schema, ov)
-		explicitlyClearedEfforts = ov.hasEffortLevels && len(ov.effortLevels) == 0
+		explicitlyClearedEfforts = ov.hasEffortLevels && len(ov.effortLevels) == 0 && len(ov.addedEfforts) == 0
 	}
-	if entry.spec.effort != "" && !explicitlyClearedEfforts {
+	if entry.spec.effort != "" && !explicitlyClearedEfforts && (ov == nil || !ov.isEffortRemoved(entry.spec.effort)) {
 		schema.EffortLevels = append(schema.EffortLevels, entry.spec.effort)
 	}
 	schema.EffortLevels = canonicalizeEffortLevels(schema.EffortLevels)
@@ -337,6 +385,18 @@ func applyClaudeOverrideToSchema(schema *ModelCapabilitySchema, ov *claudeCapOve
 	if ov.hasEffortLevels {
 		schema.EffortLevels = append([]string{}, ov.effortLevels...)
 	}
+	for level := range ov.addedEfforts {
+		schema.EffortLevels = append(schema.EffortLevels, level)
+	}
+	if len(ov.removedEfforts) > 0 {
+		filtered := make([]string, 0, len(schema.EffortLevels))
+		for _, level := range schema.EffortLevels {
+			if !ov.isEffortRemoved(level) {
+				filtered = append(filtered, level)
+			}
+		}
+		schema.EffortLevels = filtered
+	}
 	if ov.fast != nil {
 		schema.Fast = *ov.fast
 	}
@@ -348,36 +408,39 @@ func applyClaudeOverrideToSchema(schema *ModelCapabilitySchema, ov *claudeCapOve
 	}
 }
 
-// parseClaudeModelSpec parses a Claude model specification with optional
-// context suffix (`[1m]` / `[200k]`) and effort suffix (`:high`), rejecting
-// bare aliases (such as "sonnet" or "auto") and leading '-' flag injections.
+// parseClaudeModelSpec parses a Claude model specification supporting both
+// `model[ctx]:effort` and `model:effort[ctx]` (for example
+// `zero-cat/claude-opus-5-5:medium[1m]` -> ModelID `zero-cat/claude-opus-5-5[1m]`,
+// baseID `zero-cat/claude-opus-5-5`, effort `medium`, contextWindow `1_000_000`).
+// It rejects bare aliases (such as "sonnet" or "auto") and leading '-' flag injections.
 func parseClaudeModelSpec(raw string) (parsedClaudeSpec, bool) {
 	sanitized, ok := sanitizeModelID(raw)
 	if !ok {
 		return parsedClaudeSpec{}, false
 	}
 
-	modelID := sanitized
+	rest := sanitized
 	effort := ""
-	if colonIdx := strings.LastIndexByte(modelID, ':'); colonIdx > 0 {
-		if canon, valid := isCanonicalEffort(modelID[colonIdx+1:]); valid {
-			effort = canon
-			modelID = modelID[:colonIdx]
-		}
-	}
-
-	baseID := modelID
+	ctxSuffix := ""
 	var ctxWin int64
-	if strings.HasSuffix(modelID, "]") {
-		if openIdx := strings.LastIndexByte(modelID, '['); openIdx > 0 {
-			inner := modelID[openIdx+1 : len(modelID)-1]
-			if parsedWin, valid := parseContextWindowString(inner); valid && parsedWin > 0 {
-				ctxWin = parsedWin
-				baseID = modelID[:openIdx]
-			}
+
+	if prefix, canon, matched := splitTrailingEffort(rest); matched {
+		effort = canon
+		rest = prefix
+	}
+	if prefix, suffix, parsedWin, matched := splitTrailingContextSuffix(rest); matched {
+		ctxSuffix = suffix
+		ctxWin = parsedWin
+		rest = prefix
+	}
+	if effort == "" && ctxSuffix != "" {
+		if prefix, canon, matched := splitTrailingEffort(rest); matched {
+			effort = canon
+			rest = prefix
 		}
 	}
 
+	baseID := rest
 	if baseID == "" || strings.HasPrefix(baseID, "-") {
 		return parsedClaudeSpec{}, false
 	}
@@ -386,7 +449,7 @@ func parseClaudeModelSpec(raw string) (parsedClaudeSpec, bool) {
 		return parsedClaudeSpec{}, false
 	}
 	return parsedClaudeSpec{
-		modelID:       modelID,
+		modelID:       baseID + ctxSuffix,
 		baseID:        baseID,
 		baseKey:       baseKey,
 		contextWindow: ctxWin,
@@ -404,83 +467,4 @@ func loadClaudeSettingsFile(path string) claudeSettingsFile {
 		return claudeSettingsFile{}
 	}
 	return parsed
-}
-
-// readRegularFileLimited reads path up to maxBytes after verifying that the
-// resolved target is a regular file (supporting user dotfiles symlinks while
-// blocking FIFOs, sockets, devices, directories, and oversized files).
-func readRegularFileLimited(path string, maxBytes int64) ([]byte, bool) {
-	cleanPath := strings.TrimSpace(path)
-	if cleanPath == "" || strings.ContainsRune(cleanPath, '\x00') {
-		return nil, false
-	}
-	info, err := os.Stat(cleanPath)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxBytes {
-		return nil, false
-	}
-	f, err := os.Open(cleanPath)
-	if err != nil {
-		return nil, false
-	}
-	defer func() { _ = f.Close() }()
-
-	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxBytes {
-		return nil, false
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	if err != nil || int64(len(data)) > maxBytes {
-		return nil, false
-	}
-	return data, true
-}
-
-func indexDefaultModels(defaults []ModelCapabilitySchema) map[string]*ModelCapabilitySchema {
-	idx := make(map[string]*ModelCapabilitySchema, len(defaults))
-	for i := range defaults {
-		key := strings.ToLower(defaults[i].ModelID)
-		m := defaults[i]
-		idx[key] = &m
-	}
-	return idx
-}
-
-func cloneModelSchemas(in []ModelCapabilitySchema) []ModelCapabilitySchema {
-	out := make([]ModelCapabilitySchema, 0, len(in))
-	for _, m := range in {
-		out = append(out, cloneModelSchema(m))
-	}
-	return out
-}
-
-func cloneModelSchema(m ModelCapabilitySchema) ModelCapabilitySchema {
-	cp := m
-	if m.RoutingGroup != nil {
-		g := *m.RoutingGroup
-		cp.RoutingGroup = &g
-	}
-	if m.CLIVersion != nil {
-		v := *m.CLIVersion
-		cp.CLIVersion = &v
-	}
-	if m.UpgradeHint != nil {
-		h := *m.UpgradeHint
-		cp.UpgradeHint = &h
-	}
-	if m.EffortLevels != nil {
-		cp.EffortLevels = append([]string{}, m.EffortLevels...)
-	} else {
-		cp.EffortLevels = []string{}
-	}
-	if m.PricingPerMTok != nil {
-		p := make(map[string]float64, len(m.PricingPerMTok))
-		for k, v := range m.PricingPerMTok {
-			p[k] = v
-		}
-		cp.PricingPerMTok = p
-	}
-	if m.ProviderCommands != nil {
-		cp.ProviderCommands = append([]SlashCommandSpec{}, m.ProviderCommands...)
-	}
-	return cp
 }

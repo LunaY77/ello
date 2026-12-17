@@ -349,3 +349,97 @@ func TestClaudeDynamicModelDiscoveryScaleCapAndSecurityGuards(t *testing.T) {
 		t.Fatalf("unexpected JSON env model: %+v", m)
 	}
 }
+
+// TestClaudeBareEffortFlagsColonSpecOrderAndCacheStaleness verifies real-world
+// CLAUDE_CODE_MODEL_CAPABILITIES bare effort flags (effort, xhigh_effort,
+// max_effort, and negations), `model:effort[ctx]` spec normalization +
+// deduplication, and ClaudeAdapter.IsProbeCacheStale() hot-reload detection.
+func TestClaudeBareEffortFlagsColonSpecOrderAndCacheStaleness(t *testing.T) {
+	ctx := context.Background()
+	cfgDir := t.TempDir()
+
+	settings := `{
+		"model": "zero-cat/claude-opus-5-5[1m]",
+		"env": {
+			"ANTHROPIC_DEFAULT_OPUS_MODEL": "zero-cat/claude-opus-5-5:medium[1m]",
+			"ANTHROPIC_DEFAULT_SONNET_MODEL": "zero-cat/claude-sonnet-5-5:medium[1m]",
+			"ANTHROPIC_SMALL_FAST_MODEL": "fastai-deepseek/deepseek-v4.1-flash:medium[1m]",
+			"ANTHROPIC_DEFAULT_HAIKU_MODEL": "sonnet:medium[1m]",
+			"CLAUDE_CODE_SUBAGENT_MODEL": "--injected:high[1m]",
+			"CLAUDE_CODE_MODEL_CAPABILITIES": "zero-cat/claude-opus-5-5=effort,xhigh_effort,max_effort;zero-cat/claude-sonnet-5-5=xhigh_effort,effort;neg/no-max=effort,xhigh_effort,max_effort,!max_effort;neg/dash-xhigh=effort,xhigh_effort,max_effort,-xhigh_effort;neg/disabled=effort,xhigh_effort,no-effort"
+		}
+	}`
+	settingsPath := filepath.Join(cfgDir, "settings.json")
+	writeTestFile(t, settingsPath, settings)
+
+	adapter := harness.NewClaudeAdapter(harness.ClaudeOptions{
+		VersionProber: mockInstalledProber("2.1.0"),
+		ConfigDir:     cfgDir,
+		LookupEnv:     emptyLookupEnv,
+	})
+
+	if !adapter.IsProbeCacheStale() {
+		t.Fatal("expected IsProbeCacheStale() == true before first Probe")
+	}
+
+	res, err := adapter.Probe(ctx)
+	if err != nil {
+		t.Fatalf("ClaudeAdapter.Probe: %v", err)
+	}
+	if adapter.IsProbeCacheStale() {
+		t.Fatal("expected IsProbeCacheStale() == false immediately after Probe with unchanged settings")
+	}
+
+	// Ensure zero malformed `:medium` ModelIDs and zero duplicate entries for zero-cat/claude-opus-5-5.
+	opusCount := 0
+	for _, m := range res.Models {
+		if strings.Contains(m.ModelID, ":medium") || strings.Contains(m.ModelID, ":high") {
+			t.Fatalf("malformed effort suffix leaked into ModelID: %q", m.ModelID)
+		}
+		if strings.HasPrefix(m.ModelID, "zero-cat/claude-opus-5-5") {
+			opusCount++
+		}
+	}
+	if opusCount != 1 {
+		t.Fatalf("expected exactly 1 deduplicated zero-cat/claude-opus-5-5 entry, got %d (%+v)", opusCount, res.Models)
+	}
+
+	// Verify bare effort flags and base_id matching on normalized `:medium[1m]` specs.
+	wantEfforts := map[string]struct {
+		ctxWin  int64
+		efforts []string
+	}{
+		"zero-cat/claude-opus-5-5[1m]":            {1_000_000, []string{"low", "medium", "high", "xhigh", "max"}},
+		"zero-cat/claude-sonnet-5-5[1m]":          {1_000_000, []string{"low", "medium", "high", "xhigh"}},
+		"fastai-deepseek/deepseek-v4.1-flash[1m]": {1_000_000, []string{"low", "medium", "high"}},
+		"neg/no-max":     {200_000, []string{"low", "medium", "high", "xhigh"}},
+		"neg/dash-xhigh": {200_000, []string{"low", "medium", "high", "max"}},
+		"neg/disabled":   {200_000, []string{}},
+	}
+	for id, want := range wantEfforts {
+		m, ok := findModelByID(res.Models, id)
+		if !ok {
+			t.Fatalf("missing expected model %q in %+v", id, res.Models)
+		}
+		if m.ContextWindow != want.ctxWin || !reflect.DeepEqual(m.EffortLevels, want.efforts) {
+			t.Fatalf("model %q got ctx=%d efforts=%v, want ctx=%d efforts=%v",
+				id, m.ContextWindow, m.EffortLevels, want.ctxWin, want.efforts)
+		}
+	}
+
+	// Updating settings.json flips IsProbeCacheStale() to true and next Probe returns v2.
+	writeTestFile(t, settingsPath, `{"model":"audit-claude/v2-hotreload[1m]"}`)
+	if !adapter.IsProbeCacheStale() {
+		t.Fatal("expected IsProbeCacheStale() == true after modifying settings.json")
+	}
+	resV2, err := adapter.Probe(ctx)
+	if err != nil {
+		t.Fatalf("Probe v2: %v", err)
+	}
+	if _, ok := findModelByID(resV2.Models, "audit-claude/v2-hotreload[1m]"); !ok {
+		t.Fatalf("expected hot-reloaded model audit-claude/v2-hotreload[1m], got %+v", resV2.Models)
+	}
+	if adapter.IsProbeCacheStale() {
+		t.Fatal("expected IsProbeCacheStale() == false after re-probing updated settings.json")
+	}
+}

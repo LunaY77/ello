@@ -39,7 +39,7 @@ func (h *Hub) ServeGlobalSSE(ctx context.Context, c *app.RequestContext, lastEve
 	sub := h.bus.Subscribe(lastEventID, deviceID)
 	writer := sse.NewWriter(c)
 
-	// Flush HTTP 200 OK headers and an initial ":connected\n\n" comment frame
+	// Flush HTTP 200 OK headers and an initial ":connected\n" comment frame
 	// immediately after subscribing so idle streams never block until the first
 	// 15s heartbeat while guaranteeing subscription happens-before client onOpen.
 	if err := writer.WriteComment("connected"); err != nil {

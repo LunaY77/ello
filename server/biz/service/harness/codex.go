@@ -130,10 +130,22 @@ func (a *CodexAdapter) Capabilities() Capabilities {
 
 // Probe inspects local `codex` CLI availability, version, and dynamically
 // discovered model schemas from `codex app-server` (`model/list`) and local
-// `$CODEX_HOME` / `~/.codex` configuration.
+// `$CODEX_HOME` / `~/.codex` configuration. Local config files are always read
+// fresh while successful live RPC results are cached for DiscoveryCacheTTL
+// until config.toml changes or the TTL expires.
 func (a *CodexAdapter) Probe(ctx context.Context) (ProbeResult, error) {
+	return a.probeWithRefresh(ctx, false)
+}
+
+// ProbeFresh bypasses the in-memory RPC model cache and forces a live
+// `codex app-server` discovery probe alongside fresh local config reads.
+func (a *CodexAdapter) ProbeFresh(ctx context.Context) (ProbeResult, error) {
+	return a.probeWithRefresh(ctx, true)
+}
+
+func (a *CodexAdapter) probeWithRefresh(ctx context.Context, forceRPC bool) (ProbeResult, error) {
 	installed, ver := a.versionProber(ctx, a.binary)
-	models := a.discoverModels(ctx, installed)
+	models := a.discoverModels(ctx, installed, forceRPC)
 	return probeCLIHarness(ctx, cliProbeSpec{
 		harnessID:       session.HarnessCodex,
 		displayName:     "Codex CLI",

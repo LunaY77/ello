@@ -374,3 +374,115 @@ func parseCodexVision(entry codexRawModelEntry) (bool, bool) {
 	}
 	return false, false
 }
+
+func backfillCodexRecord(dst *codexModelRecord, src codexModelRecord) {
+	if dst.displayName == "" && src.displayName != "" {
+		dst.displayName = src.displayName
+	}
+	if dst.contextWindow == 0 && src.contextWindow > 0 {
+		dst.contextWindow = src.contextWindow
+	}
+	if !dst.hasEffortLevels && src.hasEffortLevels {
+		dst.hasEffortLevels = true
+		dst.effortLevels = append([]string{}, src.effortLevels...)
+	}
+	if !dst.hasVision && src.hasVision {
+		dst.hasVision = true
+		dst.supportsVision = src.supportsVision
+	}
+	if !dst.isDefault && src.isDefault {
+		dst.isDefault = true
+	}
+}
+
+// prioritizeCodexKeys excludes hidden models (unless explicitly configured as
+// the user's primary model), caps the result at maxDiscoveredModels, and ranks
+// primary model first, followed by isDefault entries, then remaining models in
+// discovery order.
+func prioritizeCodexKeys(order []string, byKey map[string]*codexModelRecord, primaryKey string) []string {
+	visible := make([]string, 0, len(order))
+	for _, key := range order {
+		rec := byKey[key]
+		if rec == nil || (rec.hidden && key != primaryKey) {
+			continue
+		}
+		visible = append(visible, key)
+	}
+	if len(visible) == 0 {
+		return nil
+	}
+
+	out := make([]string, 0, len(visible))
+	added := make(map[string]struct{}, len(visible))
+	appendKey := func(key string) {
+		if len(out) >= maxDiscoveredModels {
+			return
+		}
+		if _, ok := added[key]; ok {
+			return
+		}
+		added[key] = struct{}{}
+		out = append(out, key)
+	}
+
+	if primaryKey != "" {
+		if rec, ok := byKey[primaryKey]; ok && rec != nil {
+			appendKey(primaryKey)
+		}
+	}
+	for _, key := range visible {
+		if byKey[key].isDefault {
+			appendKey(key)
+		}
+	}
+	for _, key := range visible {
+		appendKey(key)
+	}
+	return out
+}
+
+func buildCodexModelSchema(
+	rec *codexModelRecord,
+	known *ModelCapabilitySchema,
+	defaultCtxWin int64,
+	extraEffort string,
+) ModelCapabilitySchema {
+	var schema ModelCapabilitySchema
+	if known != nil {
+		schema = cloneModelSchema(*known)
+	} else {
+		if defaultCtxWin <= 0 {
+			defaultCtxWin = 400_000
+		}
+		schema = ModelCapabilitySchema{
+			RoutingGroup:     strPtr("Codex"),
+			ContextWindow:    defaultCtxWin,
+			Available:        true,
+			EffortLevels:     []string{"low", "medium", "high"},
+			SupportsVision:   true,
+			PricingPerMTok:   nil,
+			ProviderCommands: DefaultCodexCommands,
+		}
+	}
+	schema.ModelID = rec.id
+	schema.Available = true
+	if rec.displayName != "" {
+		schema.DisplayName = rec.displayName
+	} else if schema.DisplayName == "" {
+		schema.DisplayName = rec.id
+	}
+	if rec.contextWindow > 0 {
+		schema.ContextWindow = rec.contextWindow
+	}
+	if rec.hasEffortLevels {
+		schema.EffortLevels = append([]string{}, rec.effortLevels...)
+	}
+	if rec.hasVision {
+		schema.SupportsVision = rec.supportsVision
+	}
+	if extraEffort != "" {
+		schema.EffortLevels = append(schema.EffortLevels, extraEffort)
+	}
+	schema.EffortLevels = canonicalizeEffortLevels(schema.EffortLevels)
+	return schema
+}

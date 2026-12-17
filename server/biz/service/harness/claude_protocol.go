@@ -2,6 +2,8 @@ package harness
 
 import (
 	"encoding/json"
+	"io"
+	"os"
 	"strconv"
 	"strings"
 	"unicode"
@@ -194,6 +196,7 @@ var canonicalEffortOrder = []string{
 	"high",
 	"xhigh",
 	"max",
+	"ultra",
 }
 
 var canonicalEffortRank = map[string]int{
@@ -204,6 +207,7 @@ var canonicalEffortRank = map[string]int{
 	"high":    4,
 	"xhigh":   5,
 	"max":     6,
+	"ultra":   7,
 }
 
 func parseContextWindowRaw(raws ...json.RawMessage) int64 {
@@ -322,4 +326,136 @@ func parseLooseBool(raw string) (bool, bool) {
 	default:
 		return false, false
 	}
+}
+
+// fileStatFingerprint captures lightweight metadata for a local config file so
+// adapters can detect on-disk modifications via os.Stat without reading bytes.
+type fileStatFingerprint struct {
+	path        string
+	exists      bool
+	size        int64
+	modTimeNano int64
+}
+
+func statFileFingerprint(path string) fileStatFingerprint {
+	clean := strings.TrimSpace(path)
+	if clean == "" || strings.ContainsRune(clean, '\x00') {
+		return fileStatFingerprint{}
+	}
+	info, err := os.Stat(clean)
+	if err != nil {
+		return fileStatFingerprint{path: clean}
+	}
+	return fileStatFingerprint{
+		path:        clean,
+		exists:      true,
+		size:        info.Size(),
+		modTimeNano: info.ModTime().UnixNano(),
+	}
+}
+
+func splitTrailingEffort(s string) (prefix, effort string, ok bool) {
+	colonIdx := strings.LastIndexByte(s, ':')
+	if colonIdx <= 0 {
+		return s, "", false
+	}
+	if canon, valid := isCanonicalEffort(s[colonIdx+1:]); valid {
+		return s[:colonIdx], canon, true
+	}
+	return s, "", false
+}
+
+func splitTrailingContextSuffix(s string) (prefix, suffix string, ctxWin int64, ok bool) {
+	if !strings.HasSuffix(s, "]") {
+		return s, "", 0, false
+	}
+	openIdx := strings.LastIndexByte(s, '[')
+	if openIdx <= 0 {
+		return s, "", 0, false
+	}
+	inner := s[openIdx+1 : len(s)-1]
+	parsedWin, valid := parseContextWindowString(inner)
+	if !valid || parsedWin <= 0 {
+		return s, "", 0, false
+	}
+	return s[:openIdx], s[openIdx:], parsedWin, true
+}
+
+// readRegularFileLimited reads path up to maxBytes after verifying that the
+// resolved target is a regular file (supporting user dotfiles symlinks while
+// blocking FIFOs, sockets, devices, directories, and oversized files).
+func readRegularFileLimited(path string, maxBytes int64) ([]byte, bool) {
+	cleanPath := strings.TrimSpace(path)
+	if cleanPath == "" || strings.ContainsRune(cleanPath, '\x00') {
+		return nil, false
+	}
+	info, err := os.Stat(cleanPath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxBytes {
+		return nil, false
+	}
+	f, err := os.Open(cleanPath)
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = f.Close() }()
+
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxBytes {
+		return nil, false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil || int64(len(data)) > maxBytes {
+		return nil, false
+	}
+	return data, true
+}
+
+func indexDefaultModels(defaults []ModelCapabilitySchema) map[string]*ModelCapabilitySchema {
+	idx := make(map[string]*ModelCapabilitySchema, len(defaults))
+	for i := range defaults {
+		key := strings.ToLower(defaults[i].ModelID)
+		m := defaults[i]
+		idx[key] = &m
+	}
+	return idx
+}
+
+func cloneModelSchemas(in []ModelCapabilitySchema) []ModelCapabilitySchema {
+	out := make([]ModelCapabilitySchema, 0, len(in))
+	for _, m := range in {
+		out = append(out, cloneModelSchema(m))
+	}
+	return out
+}
+
+func cloneModelSchema(m ModelCapabilitySchema) ModelCapabilitySchema {
+	cp := m
+	if m.RoutingGroup != nil {
+		g := *m.RoutingGroup
+		cp.RoutingGroup = &g
+	}
+	if m.CLIVersion != nil {
+		v := *m.CLIVersion
+		cp.CLIVersion = &v
+	}
+	if m.UpgradeHint != nil {
+		h := *m.UpgradeHint
+		cp.UpgradeHint = &h
+	}
+	if m.EffortLevels != nil {
+		cp.EffortLevels = append([]string{}, m.EffortLevels...)
+	} else {
+		cp.EffortLevels = []string{}
+	}
+	if m.PricingPerMTok != nil {
+		p := make(map[string]float64, len(m.PricingPerMTok))
+		for k, v := range m.PricingPerMTok {
+			p[k] = v
+		}
+		cp.PricingPerMTok = p
+	}
+	if m.ProviderCommands != nil {
+		cp.ProviderCommands = append([]SlashCommandSpec{}, m.ProviderCommands...)
+	}
+	return cp
 }

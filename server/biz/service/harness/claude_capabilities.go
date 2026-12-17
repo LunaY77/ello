@@ -19,9 +19,56 @@ type claudeCapOverride struct {
 	contextWindow   *int64
 	effortLevels    []string
 	hasEffortLevels bool
+	addedEfforts    map[string]struct{}
+	removedEfforts  map[string]struct{}
 	fast            *bool
 	ultracode       *bool
 	supportsVision  *bool
+}
+
+func (ov *claudeCapOverride) isEffortRemoved(level string) bool {
+	if ov == nil || len(ov.removedEfforts) == 0 {
+		return false
+	}
+	_, ok := ov.removedEfforts[strings.ToLower(strings.TrimSpace(level))]
+	return ok
+}
+
+func (ov *claudeCapOverride) addEffortTier(level string) {
+	canon, ok := isCanonicalEffort(level)
+	if !ok {
+		return
+	}
+	delete(ov.removedEfforts, canon)
+	if ov.hasEffortLevels {
+		ov.effortLevels = canonicalizeEffortLevels(append(ov.effortLevels, canon))
+		return
+	}
+	if ov.addedEfforts == nil {
+		ov.addedEfforts = make(map[string]struct{})
+	}
+	ov.addedEfforts[canon] = struct{}{}
+}
+
+func (ov *claudeCapOverride) removeEffortTier(level string) {
+	canon, ok := isCanonicalEffort(level)
+	if !ok {
+		return
+	}
+	delete(ov.addedEfforts, canon)
+	if ov.hasEffortLevels {
+		filtered := make([]string, 0, len(ov.effortLevels))
+		for _, existing := range ov.effortLevels {
+			if existing != canon {
+				filtered = append(filtered, existing)
+			}
+		}
+		ov.effortLevels = filtered
+	}
+	if ov.removedEfforts == nil {
+		ov.removedEfforts = make(map[string]struct{})
+	}
+	ov.removedEfforts[canon] = struct{}{}
 }
 
 type claudeCapEntry struct {
@@ -70,6 +117,14 @@ func mergeClaudeCapOverride(dst *claudeCapOverride, src claudeCapOverride) {
 	if src.hasEffortLevels {
 		dst.hasEffortLevels = true
 		dst.effortLevels = append([]string{}, src.effortLevels...)
+		dst.addedEfforts = nil
+		dst.removedEfforts = nil
+	}
+	for level := range src.addedEfforts {
+		dst.addEffortTier(level)
+	}
+	for level := range src.removedEfforts {
+		dst.removeEffortTier(level)
 	}
 	if src.fast != nil {
 		dst.fast = src.fast
@@ -262,14 +317,12 @@ func applyClaudeCapDSLAttr(ov *claudeCapOverride, key, val string, hasVal bool) 
 	}
 }
 
+// applyClaudeCapDSLBareFlag parses bare capability flags and their negated
+// forms (`!flag`, `no-flag`, `no_flag`, `-flag`). Effort flags (`effort`,
+// `xhigh_effort`, `max_effort`, `thinking`) merge cumulatively within a rule
+// so `effort,xhigh_effort,max_effort` preserves all tiers in any order.
 func applyClaudeCapDSLBareFlag(ov *claudeCapOverride, flag string) {
-	neg := false
-	name := flag
-	if rest, ok := strings.CutPrefix(flag, "!"); ok {
-		neg, name = true, rest
-	} else if rest, ok := strings.CutPrefix(flag, "no-"); ok {
-		neg, name = true, rest
-	}
+	neg, name := splitDSLBareNegation(flag)
 	val := !neg
 	switch name {
 	case "fast":
@@ -278,14 +331,50 @@ func applyClaudeCapDSLBareFlag(ov *claudeCapOverride, flag string) {
 		ov.ultracode = &val
 	case "supports_vision", "vision", "images":
 		ov.supportsVision = &val
-	case "thinking":
-		ov.hasEffortLevels = true
-		if val {
-			ov.effortLevels = []string{"low", "medium", "high"}
-		} else {
-			ov.effortLevels = []string{}
+	case "thinking", "effort":
+		applyBaseEffortFlag(ov, val)
+	case "xhigh_effort":
+		applyEffortTierFlag(ov, "xhigh", val)
+	case "max_effort":
+		applyEffortTierFlag(ov, "max", val)
+	}
+}
+
+func splitDSLBareNegation(flag string) (neg bool, name string) {
+	for _, prefix := range []string{"!", "no-", "no_", "-"} {
+		if rest, ok := strings.CutPrefix(flag, prefix); ok && rest != "" {
+			return true, rest
 		}
 	}
+	return false, flag
+}
+
+func applyBaseEffortFlag(ov *claudeCapOverride, enabled bool) {
+	if !enabled {
+		ov.hasEffortLevels = true
+		ov.effortLevels = []string{}
+		ov.addedEfforts = nil
+		ov.removedEfforts = nil
+		return
+	}
+	ov.hasEffortLevels = true
+	for _, base := range []string{"low", "medium", "high"} {
+		delete(ov.removedEfforts, base)
+		ov.effortLevels = append(ov.effortLevels, base)
+	}
+	for level := range ov.addedEfforts {
+		ov.effortLevels = append(ov.effortLevels, level)
+	}
+	ov.addedEfforts = nil
+	ov.effortLevels = canonicalizeEffortLevels(ov.effortLevels)
+}
+
+func applyEffortTierFlag(ov *claudeCapOverride, tier string, enabled bool) {
+	if enabled {
+		ov.addEffortTier(tier)
+		return
+	}
+	ov.removeEffortTier(tier)
 }
 
 func applyEffortDSLValue(ov *claudeCapOverride, val string) {
