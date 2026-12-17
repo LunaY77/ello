@@ -203,7 +203,7 @@ func TestL1HostBridgeWSAndElloNodeBinary(t *testing.T) {
 		t.Fatalf("unexpected ello-node doctor report: %s", docOut)
 	}
 
-	// Ensure paired device_token is never leaked in doctor output or server logs.
+	// Ensure paired device_token is never leaked in join/doctor outputs or server logs.
 	rawNodeCfg, err := os.ReadFile(nodeCfgPath)
 	if err != nil {
 		t.Fatalf("read node.json: %v", err)
@@ -214,6 +214,7 @@ func TestL1HostBridgeWSAndElloNodeBinary(t *testing.T) {
 	if err := json.Unmarshal(rawNodeCfg, &nodeCfg); err != nil || nodeCfg.DeviceToken == "" {
 		t.Fatalf("decode node.json: %v", err)
 	}
+	assertNoSecretLeak(t, "ello-node join output", joinOut+joinErr, nodeCfg.DeviceToken)
 	assertNoSecretLeak(t, "ello-node doctor output", docOut+docErr, nodeCfg.DeviceToken)
 	assertNoSecretLeak(t, "ello-server logs after ello-node doctor", srv.CombinedLogs(), nodeCfg.DeviceToken)
 }
@@ -286,12 +287,13 @@ func TestL1CoreBusinessWorkflowAndRestartPersistence(t *testing.T) {
 	})
 
 	// 1. Initialize a clean temporary Git repository inside fakeHome with
-	// core.autocrlf=false for deterministic LF diffs on Windows/macOS/Linux.
+	// isolated Git config and signing disabled for deterministic commits across
+	// developer machines with global commit.gpgsign=true and Windows CRLF defaults.
 	repoDir := filepath.Join(fakeHome, "l1-repo")
 	if err := os.MkdirAll(repoDir, 0o755); err != nil {
 		t.Fatalf("mkdir repoDir: %v", err)
 	}
-	initGitRepo(t, repoDir)
+	initGitRepo(t, repoDir, fakeHome, elloHome)
 
 	// 2. Create Project and child Worktree.
 	projResp, projBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/projects", srv.APIToken, map[string]any{
@@ -527,17 +529,22 @@ func TestL1CoreBusinessWorkflowAndRestartPersistence(t *testing.T) {
 	}
 }
 
-func initGitRepo(t *testing.T, dir string) {
+func initGitRepo(t *testing.T, dir, homeDir, elloHome string) {
 	t.Helper()
+	ensureEmptyGitConfig(t, homeDir)
+	gitEnv := withEnvOverrides(minimalSystemEnv(os.Environ()), isolatedEnvMap(homeDir, elloHome))
 	runGit := func(args ...string) {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = dir
+		cmd.Env = gitEnv
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, string(out))
 		}
 	}
 	runGit("init", "-b", "main")
 	runGit("config", "core.autocrlf", "false")
+	runGit("config", "commit.gpgsign", "false")
+	runGit("config", "tag.gpgsign", "false")
 	runGit("config", "user.email", "l1-test@ello.local")
 	runGit("config", "user.name", "Ello L1 Test")
 	initial := "package main\n\n// l1-pure-go-search-needle\nfunc main() {\n\tprintln(\"initial\")\n}\n"

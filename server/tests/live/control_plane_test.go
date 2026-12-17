@@ -339,6 +339,7 @@ func TestL1HarnessModelsHotReloadAndSecretRedaction(t *testing.T) {
 		t.Fatalf("GET /v1/harnesses #2 = %d (%s)", resp2.StatusCode, string(body2))
 	}
 	assertNativeModelsContain(t, body2, "l1-custom/model-beta")
+	assertNativeModelsNotContain(t, body2, "l1-custom/model-alpha")
 	assertNoSecretLeak(t, "GET /v1/harnesses #2", string(body2), secretAPIKey)
 	assertNoSecretLeak(t, "ello-server logs after models.json hot reload", srv.CombinedLogs(), secretAPIKey)
 }
@@ -370,6 +371,33 @@ func assertNativeModelsContain(t *testing.T, raw []byte, wantModelID string) {
 			}
 		}
 		t.Fatalf("native harness models missing %q: %s", wantModelID, string(raw))
+	}
+	t.Fatalf("native harness entry missing from /v1/harnesses: %s", string(raw))
+}
+
+func assertNativeModelsNotContain(t *testing.T, raw []byte, forbiddenModelID string) {
+	t.Helper()
+	var parsed struct {
+		Items []struct {
+			HarnessID string `json:"harness_id"`
+			Models    []struct {
+				ModelID string `json:"model_id"`
+			} `json:"models"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("decode /v1/harnesses: %v (%s)", err, string(raw))
+	}
+	for _, item := range parsed.Items {
+		if item.HarnessID != "native" {
+			continue
+		}
+		for _, m := range item.Models {
+			if m.ModelID == forbiddenModelID {
+				t.Fatalf("stale model %q still present in native harness after hot reload: %s", forbiddenModelID, string(raw))
+			}
+		}
+		return
 	}
 	t.Fatalf("native harness entry missing from /v1/harnesses: %s", string(raw))
 }

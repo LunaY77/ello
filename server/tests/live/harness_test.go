@@ -10,11 +10,12 @@
 //     Windows .exe suffixes automatically) and falls back to building all three
 //     decoupled CGO_ENABLED=0 binaries once into a temporary directory cleaned
 //     up in TestMain.
-//   - Every server instance runs inside an isolated temporary ELLO_HOME with
-//     HOME, USERPROFILE, ELLO_HOME, and ELLO_DATA_DIR overridden and host
-//     credential/provider environment variables scrubbed, guaranteeing zero
-//     reads/writes against ~/.ello, ~/.claude, or ~/.codex and zero outbound
-//     network traffic.
+//   - Every server instance runs inside an isolated temporary ELLO_HOME with a
+//     strict minimal OS environment allowlist plus explicit HOME, USERPROFILE,
+//     ELLO_HOME, ELLO_DATA_DIR, XDG_*, APPDATA/LOCALAPPDATA, and isolated Git
+//     config overrides (GIT_CONFIG_NOSYSTEM=1, empty GIT_CONFIG_GLOBAL),
+//     guaranteeing zero reads/writes against ~/.ello, ~/.claude, ~/.codex, or
+//     host gitconfig and zero outbound network traffic or credential leakage.
 //   - Listeners always bind to 127.0.0.1:0, publish readiness via --ready-file
 //     (ready.json), and are torn down deterministically by exact process PID in
 //     t.Cleanup with post-exit liveness verification.
@@ -234,6 +235,7 @@ func startLiveServer(t *testing.T, opts liveServerOpts) *liveServer {
 	readyFile := filepath.Join(readyDir, "ready.json")
 	dbPath := filepath.Join(elloHome, "ello.db")
 
+	ensureEmptyGitConfig(t, homeDir)
 	envMap := isolatedEnvMap(homeDir, elloHome)
 	if opts.DisableRG {
 		envMap["PATH"] = buildPathWithoutRG(t)
@@ -252,7 +254,7 @@ func startLiveServer(t *testing.T, opts liveServerOpts) *liveServer {
 	}
 	cmd := exec.Command(bins.Server, args...)
 	cmd.Dir = elloHome
-	cmd.Env = withEnvOverrides(scrubHostSensitiveEnv(os.Environ()), envMap)
+	cmd.Env = withEnvOverrides(minimalSystemEnv(os.Environ()), envMap)
 
 	stdoutBuf := &lockedBuffer{}
 	stderrBuf := &lockedBuffer{}
@@ -363,54 +365,83 @@ func waitForReadyFile(readyPath string, waitDone <-chan struct{}, timeout time.D
 	}
 }
 
-// scrubHostSensitiveEnv strips host LLM provider keys, GitHub tokens, and
-// ELLO_* overrides so child processes never talk to external endpoints or read
-// developer credentials outside the isolated temp directory.
-func scrubHostSensitiveEnv(base []string) []string {
-	dropPrefixes := []string{
-		"ELLO_",
-		"OPENAI_",
-		"ANTHROPIC_",
-		"GEMINI_",
-		"GOOGLE_API_KEY",
-		"CLAUDE_",
-		"CODEX_",
-		"LANGFUSE_",
-		"GH_",
-		"GITHUB_",
+// minimalSystemEnv filters the host environment down to a strict minimal OS
+// allowlist (case-insensitive for Windows compatibility) so no host API keys,
+// LLM provider endpoints, proxies, connectors, or developer credentials can
+// ever leak into spawned ello-server, ello, ello-node, or git child processes.
+func minimalSystemEnv(base []string) []string {
+	allowedExact := map[string]struct{}{
+		"PATH":                 {},
+		"SYSTEMROOT":           {},
+		"SYSTEMDRIVE":          {},
+		"WINDIR":               {},
+		"COMSPEC":              {},
+		"PATHEXT":              {},
+		"TEMP":                 {},
+		"TMP":                  {},
+		"TMPDIR":               {},
+		"LANG":                 {},
+		"TZ":                   {},
+		"TERM":                 {},
+		"USER":                 {},
+		"USERNAME":             {},
+		"LOGNAME":              {},
+		"OS":                   {},
+		"NUMBER_OF_PROCESSORS": {},
 	}
-	out := make([]string, 0, len(base))
+	allowedPrefixes := []string{
+		"LC_",
+		"PROCESSOR_",
+	}
+	out := make([]string, 0, len(allowedExact)+4)
 	for _, kv := range base {
 		key, _, ok := strings.Cut(kv, "=")
-		if !ok {
+		if !ok || key == "" {
 			continue
 		}
 		upper := strings.ToUpper(key)
-		skip := false
-		for _, prefix := range dropPrefixes {
+		if _, keep := allowedExact[upper]; keep {
+			out = append(out, kv)
+			continue
+		}
+		for _, prefix := range allowedPrefixes {
 			if strings.HasPrefix(upper, prefix) {
-				skip = true
+				out = append(out, kv)
 				break
 			}
-		}
-		if !skip {
-			out = append(out, kv)
 		}
 	}
 	return out
 }
 
+func emptyGitConfigPath(homeDir string) string {
+	return filepath.Join(homeDir, "empty.gitconfig")
+}
+
+func ensureEmptyGitConfig(t *testing.T, homeDir string) string {
+	t.Helper()
+	p := emptyGitConfigPath(homeDir)
+	if _, err := os.Stat(p); os.IsNotExist(err) {
+		if wErr := os.WriteFile(p, nil, 0o600); wErr != nil {
+			t.Fatalf("create empty gitconfig %s: %v", p, wErr)
+		}
+	}
+	return p
+}
+
 func isolatedEnvMap(homeDir, elloHome string) map[string]string {
 	return map[string]string{
-		"HOME":            homeDir,
-		"USERPROFILE":     homeDir,
-		"ELLO_HOME":       elloHome,
-		"ELLO_DATA_DIR":   elloHome,
-		"XDG_CONFIG_HOME": filepath.Join(homeDir, ".config"),
-		"XDG_DATA_HOME":   filepath.Join(homeDir, ".local", "share"),
-		"XDG_CACHE_HOME":  filepath.Join(homeDir, ".cache"),
-		"APPDATA":         filepath.Join(homeDir, "AppData", "Roaming"),
-		"LOCALAPPDATA":    filepath.Join(homeDir, "AppData", "Local"),
+		"HOME":                homeDir,
+		"USERPROFILE":         homeDir,
+		"ELLO_HOME":           elloHome,
+		"ELLO_DATA_DIR":       elloHome,
+		"XDG_CONFIG_HOME":     filepath.Join(homeDir, ".config"),
+		"XDG_DATA_HOME":       filepath.Join(homeDir, ".local", "share"),
+		"XDG_CACHE_HOME":      filepath.Join(homeDir, ".cache"),
+		"APPDATA":             filepath.Join(homeDir, "AppData", "Roaming"),
+		"LOCALAPPDATA":        filepath.Join(homeDir, "AppData", "Local"),
+		"GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_CONFIG_GLOBAL":   emptyGitConfigPath(homeDir),
 	}
 }
 
@@ -545,7 +576,7 @@ func runBinaryCmd(
 	if workDir != "" {
 		cmd.Dir = workDir
 	}
-	cmd.Env = withEnvOverrides(scrubHostSensitiveEnv(os.Environ()), envOverrides)
+	cmd.Env = withEnvOverrides(minimalSystemEnv(os.Environ()), envOverrides)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
