@@ -32,6 +32,15 @@ func (a *ShellCommandAnalyzer) Analyze(ctx context.Context, command string, poli
 }
 
 func (a *ShellCommandAnalyzer) analyzeDepth(command string, policy *Policy, depth int) ShellAnalysisResult {
+	return a.analyzeDepthWithHeredocs(command, nil, policy, depth)
+}
+
+func (a *ShellCommandAnalyzer) analyzeDepthWithHeredocs(
+	command string,
+	inheritedHeredocs []string,
+	policy *Policy,
+	depth int,
+) ShellAnalysisResult {
 	if strings.TrimSpace(command) == "" {
 		return ShellAnalysisResult{
 			RawCommand: command,
@@ -66,6 +75,13 @@ func (a *ShellCommandAnalyzer) analyzeDepth(command string, policy *Policy, dept
 			RiskLevel:  RiskL2,
 			IsSafeL1:   false,
 			Reasons:    []string{"Command contains no executable subcommands."},
+		}
+	}
+	if len(inheritedHeredocs) > 0 {
+		for i := range parsed.Commands {
+			if len(parsed.Commands[i].Argv) > 0 {
+				parsed.Commands[i].HeredocScripts = append(parsed.Commands[i].HeredocScripts, inheritedHeredocs...)
+			}
 		}
 	}
 	return a.evaluateAST(command, parsed, policy, depth)
@@ -302,7 +318,7 @@ func checkCommandPaths(
 	return highest
 }
 
-func (a *ShellCommandAnalyzer) analyzeArgv(argv []string, policy *Policy, depth int) ShellAnalysisResult {
+func (a *ShellCommandAnalyzer) analyzeArgv(argv, heredocs []string, policy *Policy, depth int) ShellAnalysisResult {
 	if len(argv) == 0 {
 		return ShellAnalysisResult{
 			ParseError: "Empty wrapped command.",
@@ -322,7 +338,10 @@ func (a *ShellCommandAnalyzer) analyzeArgv(argv []string, policy *Policy, depth 
 			}
 		}
 	}
-	parsed := &ParsedShellAST{Commands: []ParsedCommand{{Argv: append([]string(nil), argv...)}}}
+	parsed := &ParsedShellAST{Commands: []ParsedCommand{{
+		Argv:           append([]string(nil), argv...),
+		HeredocScripts: append([]string(nil), heredocs...),
+	}}}
 	return a.evaluateAST(strings.Join(argv, " "), parsed, policy, depth)
 }
 
@@ -376,7 +395,7 @@ func (a *ShellCommandAnalyzer) checkNestedScripts(
 	reasons *[]string,
 ) RiskLevel {
 	targets := extractNestedTargets(cmd)
-	if len(targets.scripts) == 0 && len(targets.cmdScripts) == 0 && len(targets.argvs) == 0 {
+	if len(targets.scripts) == 0 && len(targets.stdinScripts) == 0 && len(targets.cmdScripts) == 0 && len(targets.argvs) == 0 {
 		return current
 	}
 	// Fail-closed when wrapper/shell nesting exceeds the recursion budget so
@@ -388,6 +407,13 @@ func (a *ShellCommandAnalyzer) checkNestedScripts(
 	highest := current
 	for _, nested := range targets.scripts {
 		res := a.analyzeDepth(nested, effectivePolicy, depth+1)
+		if res.RiskLevel == RiskL3 {
+			highest = RiskL3
+			*reasons = append(*reasons, res.Reasons...)
+		}
+	}
+	for _, nested := range targets.stdinScripts {
+		res := a.analyzeDepthWithHeredocs(nested, cmd.HeredocScripts, effectivePolicy, depth+1)
 		if res.RiskLevel == RiskL3 {
 			highest = RiskL3
 			*reasons = append(*reasons, res.Reasons...)
@@ -410,8 +436,8 @@ func (a *ShellCommandAnalyzer) checkNestedScripts(
 			}
 		}
 	}
-	for _, argv := range targets.argvs {
-		res := a.analyzeArgv(argv, effectivePolicy, depth+1)
+	for _, item := range targets.argvs {
+		res := a.analyzeArgv(item.argv, item.heredocs, effectivePolicy, depth+1)
 		if res.RiskLevel == RiskL3 {
 			highest = RiskL3
 			*reasons = append(*reasons, res.Reasons...)

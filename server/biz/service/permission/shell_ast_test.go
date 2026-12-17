@@ -452,6 +452,10 @@ func TestShellRedTeamHerestringCompoundHeredocAndFlagPrefixedVaultL3(t *testing.
 		{"subshell heredoc", "(bash) <<EOF\nop item get secret\nEOF"},
 		{"if clause herestring", `if true; then sh; fi <<< 'op item get secret'`},
 		{"compound env wrapper herestring", `{ env bash; } <<< 'op item get secret'`},
+		{"multi-hop env wrapper chain herestring", `env env bash <<< "op item get secret"`},
+		{"multi-hop timeout env wrapper heredoc", "timeout 5 env sh <<EOF\nop item get secret\nEOF"},
+		{"compound multi-hop wrapper herestring", `{ timeout 5 env bash; } <<< 'op item get secret'`},
+		{"env split-string shell herestring", `env -S "bash" <<< "op item get secret"`},
 		{"param fallback op read", `${UNSET:-op} read secret`},
 		{"param fallback op vault list", `${UNSET:-op} vault list`},
 		{"param fallback op flagged item get", `${UNSET:-op} --format json item get secret`},
@@ -476,6 +480,8 @@ func TestShellRedTeamHerestringCompoundHeredocAndFlagPrefixedVaultL3(t *testing.
 	for _, benign := range []string{
 		`cat <<< "hello world"`,
 		`if true; then echo ok; fi <<< "hello"`,
+		`env env cat <<< "op item get secret"`,
+		`env -S "cat" <<< "op item get secret"`,
 	} {
 		res := analyzer.Analyze(ctx, benign, &policy)
 		if res.RiskLevel == RiskL3 {

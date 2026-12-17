@@ -30,13 +30,19 @@ var (
 	}
 )
 
+type nestedArgvTarget struct {
+	argv     []string
+	heredocs []string
+}
+
 // nestedExecTargets separates raw script strings (which require shell lexing)
 // from pre-tokenized argv slices (which are evaluated directly without
 // shellQuoteJoin round-tripping across POSIX/Windows quote semantics).
 type nestedExecTargets struct {
-	scripts    []string
-	cmdScripts []string
-	argvs      [][]string
+	scripts      []string
+	stdinScripts []string
+	cmdScripts   []string
+	argvs        []nestedArgvTarget
 }
 
 func extractEnvSplitString(args []string, idx int) (string, int, bool) {
@@ -351,37 +357,38 @@ func extractNestedTargets(cmd ParsedCommand) nestedExecTargets {
 		targets.scripts = append(targets.scripts, extractPowerShellNestedScripts(args)...)
 		return targets
 	case "find":
-		targets.argvs = append(targets.argvs, extractFindExecArgvs(args)...)
+		for _, a := range extractFindExecArgvs(args) {
+			targets.argvs = append(targets.argvs, nestedArgvTarget{argv: a})
+		}
 		return targets
 	case "fd":
-		targets.argvs = append(targets.argvs, extractFDExecArgvs(args)...)
+		for _, a := range extractFDExecArgvs(args) {
+			targets.argvs = append(targets.argvs, nestedArgvTarget{argv: a})
+		}
 		return targets
 	case "rg":
 		rgScripts, rgArgvs := extractRGPreTargets(args)
 		targets.scripts = append(targets.scripts, rgScripts...)
-		targets.argvs = append(targets.argvs, rgArgvs...)
+		for _, a := range rgArgvs {
+			targets.argvs = append(targets.argvs, nestedArgvTarget{argv: a})
+		}
 		return targets
 	default:
 		if _, isWrap := WrapperExecutables[exe]; isWrap {
 			wrapped, extra := unwrapWrapperArgv(exe, args)
-			targets.scripts = append(targets.scripts, extra...)
+			if len(cmd.HeredocScripts) > 0 {
+				targets.stdinScripts = append(targets.stdinScripts, extra...)
+			} else {
+				targets.scripts = append(targets.scripts, extra...)
+			}
 			if len(wrapped) > 0 {
-				targets.argvs = append(targets.argvs, wrapped)
-				if isShellInterpreter(NormalizeExecutableName(wrapped[0], true)) {
-					targets.scripts = append(targets.scripts, cmd.HeredocScripts...)
-				}
+				targets.argvs = append(targets.argvs, nestedArgvTarget{
+					argv:     wrapped,
+					heredocs: cmd.HeredocScripts,
+				})
 			}
 		}
 		return targets
-	}
-}
-
-func isShellInterpreter(exe string) bool {
-	switch exe {
-	case "sh", "bash", "zsh", "dash", "fish", "ksh", "csh", "tcsh", "su":
-		return true
-	default:
-		return false
 	}
 }
 
@@ -390,11 +397,12 @@ func isShellInterpreter(exe string) bool {
 // find -exec / fd -x / rg --pre, and wrapper executables (env, sudo, timeout, xargs, etc.).
 func ExtractNestedScripts(cmd ParsedCommand) []string {
 	targets := extractNestedTargets(cmd)
-	nested := make([]string, 0, len(targets.scripts)+len(targets.cmdScripts)+len(targets.argvs))
+	nested := make([]string, 0, len(targets.scripts)+len(targets.stdinScripts)+len(targets.cmdScripts)+len(targets.argvs))
 	nested = append(nested, targets.scripts...)
+	nested = append(nested, targets.stdinScripts...)
 	nested = append(nested, targets.cmdScripts...)
-	for _, argv := range targets.argvs {
-		nested = append(nested, shellQuoteJoin(argv))
+	for _, item := range targets.argvs {
+		nested = append(nested, shellQuoteJoin(item.argv))
 	}
 	return nested
 }
