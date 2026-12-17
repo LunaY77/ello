@@ -1,13 +1,28 @@
 package harness
 
+// Codex dynamic model discovery combines two read-only layers with a 60s
+// in-memory TTL cache:
+//  1. Protocol layer: spawns a short-lived `codex app-server` subprocess over
+//     JSON-RPC 2.0 (`initialize` -> `initialized` -> paginated `model/list`)
+//     under a bounded timeout and TreeGuard process-tree cleanup.
+//  2. Local config layer: reads non-secret model keys from `$CODEX_HOME/config.toml`
+//     (or `~/.codex/config.toml`) via `github.com/pelletier/go-toml/v2` and model
+//     catalog JSON files (`magpie-models.json` and `model_catalog_json`).
+//
+// Security invariant: credentials and provider keys are intentionally absent
+// from the TOML decode structs so they are never extracted or retained.
+
 import (
+	"bytes"
 	"context"
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
+
+	toml "github.com/pelletier/go-toml/v2"
 )
 
 const (
@@ -15,6 +30,8 @@ const (
 	defaultCodexDiscoveryCacheTTL = 60 * time.Second
 )
 
+// codexDiscoveryCache stores the last discovered model list for a given
+// installation state so repeated Probe calls reuse results within discoveryTTL.
 type codexDiscoveryCache struct {
 	valid     bool
 	installed bool
@@ -22,11 +39,28 @@ type codexDiscoveryCache struct {
 	models    []ModelCapabilitySchema
 }
 
+// codexLocalConfig holds only sanitized, non-secret model preferences extracted
+// from Codex's local config.toml.
 type codexLocalConfig struct {
 	primaryModel     string
 	reasoningEffort  string
 	modelCatalogJSON string
 	profileModels    []string
+}
+
+// codexConfigTOMLFile is a strict allowlist schema decoded by go-toml/v2.
+// Provider credentials, API keys, and unrelated tables (such as [mcp_servers.*])
+// are intentionally omitted and ignored during unmarshaling.
+type codexConfigTOMLFile struct {
+	Model                string                            `toml:"model"`
+	ModelReasoningEffort string                            `toml:"model_reasoning_effort"`
+	ModelCatalogJSON     string                            `toml:"model_catalog_json"`
+	Profiles             map[string]codexProfileTOMLConfig `toml:"profiles"`
+}
+
+// codexProfileTOMLConfig decodes only the model identifier from a [profiles.<name>] table.
+type codexProfileTOMLConfig struct {
+	Model string `toml:"model"`
 }
 
 func (a *CodexAdapter) now() time.Time {
@@ -57,6 +91,9 @@ func (a *CodexAdapter) resolveConfigDir() string {
 	return filepath.Join(home, ".codex")
 }
 
+// discoverModels returns merged Codex model schemas, serving cached results
+// within discoveryTTL. Concurrency invariant: discoveryMu is acquired only
+// around cache reads and writes, never held across subprocess RPC or disk I/O.
 func (a *CodexAdapter) discoverModels(ctx context.Context, installed bool) []ModelCapabilitySchema {
 	now := a.now()
 	a.discoveryMu.Lock()
@@ -87,6 +124,9 @@ func (a *CodexAdapter) discoverModels(ctx context.Context, installed bool) []Mod
 	return merged
 }
 
+// discoverModelsViaRPC spawns a short-lived `codex app-server` subprocess with
+// a filtered environment and bounded discoveryTimeout, queries paginated
+// `model/list`, and guarantees process-tree termination before returning.
 func (a *CodexAdapter) discoverModelsViaRPC(ctx context.Context) []codexModelRecord {
 	if a.cmdFactory == nil {
 		if _, err := exec.LookPath(a.binary); err != nil {
@@ -119,6 +159,9 @@ func (a *CodexAdapter) discoverModelsViaRPC(ctx context.Context) []codexModelRec
 	return fetchCodexModelListPages(probeCtx, rpc)
 }
 
+// shutdownCodexProbeProcess closes stdin first for a clean exit, then escalates
+// through TreeGuard graceful terminate -> forceKill -> wait so no probe child
+// or grandchild process leaks on timeout or cancellation.
 func shutdownCodexProbeProcess(ctx context.Context, mp *managedProcess, rpc *JSONRPCClient) {
 	rpc.Close()
 	graceTimer := time.NewTimer(500 * time.Millisecond)
@@ -139,6 +182,8 @@ func shutdownCodexProbeProcess(ctx context.Context, mp *managedProcess, rpc *JSO
 	_, _ = mp.wait()
 }
 
+// discoverModelsFromLocalConfig performs bounded, read-only parsing of local
+// config.toml and model catalog JSON files under the resolved Codex home dir.
 func (a *CodexAdapter) discoverModelsFromLocalConfig() (codexLocalConfig, []codexModelRecord) {
 	dir := a.resolveConfigDir()
 	if dir == "" {
@@ -160,6 +205,8 @@ func (a *CodexAdapter) discoverModelsFromLocalConfig() (codexLocalConfig, []code
 	return cfg, catalog
 }
 
+// resolveCodexCatalogPath resolves a config-specified catalog path relative to
+// configDir (or user home for "~/" / "~\" prefixes) while rejecting NUL bytes.
 func resolveCodexCatalogPath(configDir, rawPath string) string {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" || strings.ContainsRune(trimmed, '\x00') {
@@ -177,130 +224,51 @@ func resolveCodexCatalogPath(configDir, rawPath string) string {
 	return filepath.Join(configDir, trimmed)
 }
 
-// parseCodexConfigTOML reads ONLY allowlisted non-secret model configuration
-// keys from config.toml (root model, model_reasoning_effort,
-// model_catalog_json, and [profiles.*] model). Credentials and provider keys
-// are never extracted or retained.
+// parseCodexConfigTOML decodes ONLY allowlisted non-secret model configuration
+// keys from config.toml via github.com/pelletier/go-toml/v2 (root model,
+// model_reasoning_effort, model_catalog_json, and [profiles.<name>] model).
+// Credentials and provider keys are never extracted or retained, malformed TOML
+// degrades cleanly to an empty config, and profile names are sorted so model
+// ordering is deterministic across runs.
 func parseCodexConfigTOML(raw []byte) codexLocalConfig {
+	// Strip an optional UTF-8 BOM that some editors write on Windows.
+	cleanRaw := bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+
+	var doc codexConfigTOMLFile
+	if err := toml.Unmarshal(cleanRaw, &doc); err != nil {
+		return codexLocalConfig{}
+	}
+
 	var cfg codexLocalConfig
-	section := ""
-	for _, line := range strings.Split(string(raw), "\n") {
-		cleaned := strings.TrimSpace(stripTOMLComment(line))
-		if cleaned == "" {
-			continue
+	if id, ok := sanitizeModelID(doc.Model); ok {
+		cfg.primaryModel = id
+	}
+	if effort, ok := isCanonicalEffort(doc.ModelReasoningEffort); ok {
+		cfg.reasoningEffort = effort
+	}
+	cfg.modelCatalogJSON = strings.TrimSpace(doc.ModelCatalogJSON)
+
+	if len(doc.Profiles) > 0 {
+		names := make([]string, 0, len(doc.Profiles))
+		for name := range doc.Profiles {
+			names = append(names, name)
 		}
-		if strings.HasPrefix(cleaned, "[") && strings.HasSuffix(cleaned, "]") {
-			if strings.HasPrefix(cleaned, "[[") {
-				section = "__array__"
-				continue
+		sort.Strings(names)
+		cfg.profileModels = make([]string, 0, len(names))
+		for _, name := range names {
+			if id, ok := sanitizeModelID(doc.Profiles[name].Model); ok {
+				cfg.profileModels = append(cfg.profileModels, id)
 			}
-			section = strings.TrimSpace(cleaned[1 : len(cleaned)-1])
-			continue
 		}
-		kRaw, vRaw, ok := strings.Cut(cleaned, "=")
-		if !ok {
-			continue
-		}
-		key := strings.TrimSpace(kRaw)
-		val, ok := parseTOMLStringValue(strings.TrimSpace(vRaw))
-		if !ok {
-			continue
-		}
-		applyCodexTOMLKey(&cfg, section, key, val)
 	}
 	return cfg
 }
 
-func applyCodexTOMLKey(cfg *codexLocalConfig, section, key, val string) {
-	if section == "" {
-		switch key {
-		case "model":
-			if id, ok := sanitizeModelID(val); ok {
-				cfg.primaryModel = id
-			}
-		case "model_reasoning_effort":
-			if effort, ok := isCanonicalEffort(val); ok {
-				cfg.reasoningEffort = effort
-			}
-		case "model_catalog_json":
-			cfg.modelCatalogJSON = strings.TrimSpace(val)
-		}
-		return
-	}
-	if key == "model" && isCodexProfileSection(section) {
-		if id, ok := sanitizeModelID(val); ok {
-			cfg.profileModels = append(cfg.profileModels, id)
-		}
-	}
-}
-
-func isCodexProfileSection(section string) bool {
-	rest, ok := strings.CutPrefix(section, "profiles.")
-	if !ok || strings.TrimSpace(rest) == "" {
-		return false
-	}
-	rest = strings.TrimSpace(rest)
-	if (strings.HasPrefix(rest, `"`) && strings.HasSuffix(rest, `"`)) ||
-		(strings.HasPrefix(rest, `'`) && strings.HasSuffix(rest, `'`)) {
-		return len(rest) >= 2
-	}
-	return !strings.Contains(rest, ".")
-}
-
-func stripTOMLComment(line string) string {
-	inSingle := false
-	inDouble := false
-	escaped := false
-	for i := 0; i < len(line); i++ {
-		ch := line[i]
-		if inDouble {
-			if escaped {
-				escaped = false
-				continue
-			}
-			switch ch {
-			case '\\':
-				escaped = true
-			case '"':
-				inDouble = false
-			}
-			continue
-		}
-		if inSingle {
-			if ch == '\'' {
-				inSingle = false
-			}
-			continue
-		}
-		switch ch {
-		case '"':
-			inDouble = true
-		case '\'':
-			inSingle = true
-		case '#':
-			return line[:i]
-		}
-	}
-	return line
-}
-
-func parseTOMLStringValue(raw string) (string, bool) {
-	if len(raw) < 2 {
-		return "", false
-	}
-	if raw[0] == '"' && raw[len(raw)-1] == '"' {
-		var s string
-		if err := json.Unmarshal([]byte(raw), &s); err == nil {
-			return s, true
-		}
-		return "", false
-	}
-	if raw[0] == '\'' && raw[len(raw)-1] == '\'' {
-		return raw[1 : len(raw)-1], true
-	}
-	return "", false
-}
-
+// mergeCodexModels combines RPC records, local catalog records, and config.toml
+// preferences into deduplicated ModelCapabilitySchema entries. Metadata from
+// higher-precedence sources (RPC > catalog > config.toml) wins while lower
+// layers backfill missing fields; DefaultCodexModels is used only when every
+// discovery layer yields zero visible models.
 func mergeCodexModels(
 	rpcRecords []codexModelRecord,
 	catalogRecords []codexModelRecord,
@@ -372,6 +340,10 @@ func backfillCodexRecord(dst *codexModelRecord, src codexModelRecord) {
 	}
 }
 
+// prioritizeCodexKeys excludes hidden models (unless explicitly configured as
+// the user's primary model), caps the result at maxDiscoveredModels, and ranks
+// primary model first, followed by isDefault entries, then remaining models in
+// discovery order.
 func prioritizeCodexKeys(order []string, byKey map[string]*codexModelRecord, primaryKey string) []string {
 	visible := make([]string, 0, len(order))
 	for _, key := range order {

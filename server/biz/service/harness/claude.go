@@ -24,8 +24,8 @@ type ClaudeOptions struct {
 	StopGrace            time.Duration
 	Redactor             *eventbus.SecretRedactor
 	Clock                func() time.Time
-	ConfigDir            string
-	LookupEnv            func(string) string
+	ConfigDir            string              // Optional override for $CLAUDE_CONFIG_DIR / ~/.claude (used for isolation in tests).
+	LookupEnv            func(string) string // Optional env lookup override for isolated unit tests.
 }
 
 // ClaudeAdapter bridges Ello runs to the official `claude` CLI over

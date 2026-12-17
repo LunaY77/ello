@@ -36,13 +36,18 @@ import (
 
 func startFullAuthTestServer(t *testing.T) (string, *realtime.Hub, func()) {
 	t.Helper()
+	return startFullAuthTestServerWithHeartbeat(t, 50*time.Millisecond)
+}
+
+func startFullAuthTestServerWithHeartbeat(t *testing.T, heartbeat time.Duration) (string, *realtime.Hub, func()) {
+	t.Helper()
 	mw.RegisterGoPoolPanicHandler(nil)
 
 	pair, err := dal.Open(context.Background(), dal.Options{Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("dal.Open: %v", err)
 	}
-	hub := realtime.NewHub(50 * time.Millisecond)
+	hub := realtime.NewHub(heartbeat)
 	idStore := authsvc.NewServerIdentityStore(filepath.Join(t.TempDir(), "server_identity.json"), "ElloTestBrain", nil)
 
 	pair.SetOnCommittedChange(func(row *model.ChangeEvent) {
@@ -315,15 +320,41 @@ func TestAll13AuthRoutesEndToEndAndDeviceRevocation4401(t *testing.T) {
 
 	sseReq, _ := http.NewRequestWithContext(context.Background(), http.MethodGet,
 		fmt.Sprintf("%s/v1/events/stream?ticket=%s&after=0", base, ticket.GetTicket()), nil)
+	sseStart := time.Now()
 	sseResp, err := http.DefaultClient.Do(sseReq)
+	sseElapsed := time.Since(sseStart)
 	if err != nil || sseResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /v1/events/stream with ticket failed: resp=%v err=%v", sseResp, err)
 	}
+	if sseElapsed >= time.Second {
+		t.Fatalf("GET /v1/events/stream initial header latency = %v, want < 1s", sseElapsed)
+	}
 	defer func() { _ = sseResp.Body.Close() }()
 	sseBR := bufio.NewReader(sseResp.Body)
-	line, err := sseBR.ReadString('\n')
-	if err != nil || (!strings.HasPrefix(line, "id:") && !strings.HasPrefix(line, "event:")) {
-		t.Fatalf("unexpected first SSE line: %q err=%v", line, err)
+	firstLine, err := sseBR.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read initial SSE connected line: %v", err)
+	}
+	if trimmed := strings.TrimRight(firstLine, "\r\n"); !strings.HasPrefix(trimmed, ":") || strings.TrimSpace(strings.TrimPrefix(trimmed, ":")) != "connected" {
+		t.Fatalf("unexpected first SSE line: %q, want ':connected' or ': connected'", firstLine)
+	}
+	// Advance past the blank frame terminator after the initial ":connected" comment
+	// and verify the first replayed change event frame follows immediately.
+	var replayedLine string
+	for range 4 {
+		nextLine, readErr := sseBR.ReadString('\n')
+		if readErr != nil {
+			t.Fatalf("read first replayed SSE line: %v", readErr)
+		}
+		trimmed := strings.TrimRight(nextLine, "\r\n")
+		if trimmed == "" || strings.HasPrefix(trimmed, ":") {
+			continue
+		}
+		replayedLine = trimmed
+		break
+	}
+	if !strings.HasPrefix(replayedLine, "id:") && !strings.HasPrefix(replayedLine, "event:") {
+		t.Fatalf("unexpected first replayed SSE line: %q", replayedLine)
 	}
 
 	// Reusing the same one-time stream ticket must fail with 401.
@@ -512,4 +543,61 @@ func TestValidationAndRenameDeviceContract(t *testing.T) {
 	if _, hasName := renameSchema.Properties["name"]; !hasName {
 		t.Fatalf("docs/openapi.json RenameDeviceRequest missing body field name: %+v", renameSchema.Properties)
 	}
+}
+
+// TestGlobalSSEEmptyStreamImmediateConnectedViaAuthRoute verifies that the
+// authenticated GET /v1/events/stream route on an empty DB with the production
+// 15s heartbeat flushes HTTP 200 OK and the initial ":connected" comment frame
+// immediately (< 1s) without blocking until the first keepalive tick.
+func TestGlobalSSEEmptyStreamImmediateConnectedViaAuthRoute(t *testing.T) {
+	addr, hub, cleanup := startFullAuthTestServerWithHeartbeat(t, 0) // production 15s heartbeat
+	defer cleanup()
+
+	base := "http://" + addr
+	adminTok := "test-local-admin-token"
+
+	resp, raw := doJSONRequest(t, http.MethodPost, base+"/v1/auth/stream-ticket?channel=events", adminTok, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/auth/stream-ticket = %d %s", resp.StatusCode, string(raw))
+	}
+	var ticket authmodel.StreamTicketResponse
+	if err := json.Unmarshal(raw, &ticket); err != nil {
+		t.Fatalf("unmarshal stream ticket: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		fmt.Sprintf("%s/v1/events/stream?ticket=%s", base, ticket.GetTicket()), nil)
+	if err != nil {
+		t.Fatalf("build SSE request: %v", err)
+	}
+
+	start := time.Now()
+	sseResp, err := http.DefaultClient.Do(req)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("GET /v1/events/stream: %v", err)
+	}
+	defer func() { _ = sseResp.Body.Close() }()
+
+	if sseResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/events/stream status = %d, want 200", sseResp.StatusCode)
+	}
+	if elapsed >= time.Second {
+		t.Fatalf("empty Global SSE initial header latency = %v, want < 1s (must not wait 15s heartbeat)", elapsed)
+	}
+
+	br := bufio.NewReader(sseResp.Body)
+	firstLine, err := br.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read initial connected comment: %v", err)
+	}
+	if trimmed := strings.TrimRight(firstLine, "\r\n"); !strings.HasPrefix(trimmed, ":") || strings.TrimSpace(strings.TrimPrefix(trimmed, ":")) != "connected" {
+		t.Fatalf("first SSE line = %q, want ':connected' or ': connected'", firstLine)
+	}
+
+	// Cancel all streams so the 15s idle stream exits cleanly before cleanup.
+	hub.CancelAllStreams()
+	_, _ = io.Copy(io.Discard, br)
 }

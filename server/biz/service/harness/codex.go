@@ -24,11 +24,11 @@ type CodexOptions struct {
 	RPCTimeout           time.Duration
 	Redactor             *eventbus.SecretRedactor
 	Clock                func() time.Time
-	ConfigDir            string
-	LookupEnv            func(string) string
-	EnableLiveDiscovery  *bool
-	DiscoveryTimeout     time.Duration
-	DiscoveryCacheTTL    time.Duration
+	ConfigDir            string              // Optional override for $CODEX_HOME / ~/.codex (used for read-only isolation in tests).
+	LookupEnv            func(string) string // Optional env lookup override for isolated unit tests.
+	EnableLiveDiscovery  *bool               // Optional toggle for spawning short-lived `codex app-server` model/list discovery.
+	DiscoveryTimeout     time.Duration       // Bounded timeout for live RPC model discovery (default 8s).
+	DiscoveryCacheTTL    time.Duration       // In-memory cache TTL for discovered models (default 60s).
 }
 
 // CodexAdapter bridges Ello runs to `codex app-server` over bidirectional

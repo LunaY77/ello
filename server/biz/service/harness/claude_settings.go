@@ -1,5 +1,14 @@
 package harness
 
+// Claude Code dynamic model discovery reads only non-secret model selection and
+// capability keys from `$CLAUDE_CONFIG_DIR` (or `~/.claude`) settings files
+// (`settings.json` and `settings.local.json`) plus allowlisted model env vars.
+//
+// Security invariant: secret keys (ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY,
+// ANTHROPIC_BASE_URL, apiKeyHelper) are excluded from the decode structs, file
+// reads are bounded to regular files <= maxLocalConfigFileBytes, and model IDs
+// reject leading '-' to prevent CLI flag injection.
+
 import (
 	"encoding/json"
 	"io"
@@ -111,6 +120,10 @@ func (c *claudeModelCollector) add(rawSpec, label string) {
 	}
 }
 
+// discoverModels merges discovered Claude models in precedence order (primary
+// env/settings -> availableModels -> modelPicker.options -> tier defaults ->
+// capability-override entries), falling back to DefaultClaudeModels only when
+// no local models are configured.
 func (a *ClaudeAdapter) discoverModels() []ModelCapabilitySchema {
 	configDir := a.resolveConfigDir()
 	baseSettings := loadClaudeSettingsFile(filepath.Join(configDir, "settings.json"))
@@ -335,6 +348,9 @@ func applyClaudeOverrideToSchema(schema *ModelCapabilitySchema, ov *claudeCapOve
 	}
 }
 
+// parseClaudeModelSpec parses a Claude model specification with optional
+// context suffix (`[1m]` / `[200k]`) and effort suffix (`:high`), rejecting
+// bare aliases (such as "sonnet" or "auto") and leading '-' flag injections.
 func parseClaudeModelSpec(raw string) (parsedClaudeSpec, bool) {
 	sanitized, ok := sanitizeModelID(raw)
 	if !ok {

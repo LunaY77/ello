@@ -1,5 +1,10 @@
 package harness
 
+// Claude capability override parsing merges strongly-typed metadata overrides
+// from `modelSettings`, `modelCapabilities`, and `CLAUDE_CODE_MODEL_CAPABILITIES`
+// (supporting both JSON object maps and semicolon/newline-delimited DSL rules).
+// Map keys are sorted before merging so discovery order stays deterministic.
+
 import (
 	"bytes"
 	"encoding/json"
@@ -99,6 +104,8 @@ type claudeCapJSONEntry struct {
 	RoutingGroupCC   json.RawMessage `json:"routingGroup"`
 }
 
+// parseClaudeCapMap iterates rawMap in sorted key order and merges each valid
+// capability override object into store.
 func parseClaudeCapMap(rawMap map[string]json.RawMessage, store *claudeCapStore) {
 	if len(rawMap) == 0 {
 		return
@@ -151,6 +158,8 @@ func parseClaudeCapJSONObject(raw json.RawMessage) (claudeCapOverride, bool) {
 	return ov, true
 }
 
+// parseClaudeCapEnvValue decodes CLAUDE_CODE_MODEL_CAPABILITIES as a JSON map
+// when the value starts with '{', otherwise falling back to the compact DSL.
 func parseClaudeCapEnvValue(raw string, store *claudeCapStore) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -299,6 +308,8 @@ func applyEffortDSLValue(ov *claudeCapOverride, val string) {
 	}
 }
 
+// parseEffortFieldRaw extracts canonical reasoning effort levels from a bool
+// toggle, a delimited string, or a JSON array of effort strings/objects.
 func parseEffortFieldRaw(raws ...json.RawMessage) ([]string, bool) {
 	for _, raw := range raws {
 		trimmed := bytes.TrimSpace(raw)

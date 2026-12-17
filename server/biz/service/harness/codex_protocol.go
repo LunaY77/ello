@@ -227,6 +227,9 @@ type codexCatalogEnvelope struct {
 	Data   []json.RawMessage `json:"data"`
 }
 
+// fetchCodexModelListPages queries `codex app-server`'s paginated `model/list`
+// RPC up to maxCodexModelListPages pages, stopping on cursor cycles, RPC errors,
+// or when maxDiscoveredModels is reached.
 func fetchCodexModelListPages(ctx context.Context, rpc *JSONRPCClient) []codexModelRecord {
 	var records []codexModelRecord
 	cursor := ""
@@ -260,6 +263,8 @@ func fetchCodexModelListPages(ctx context.Context, rpc *JSONRPCClient) []codexMo
 	return records
 }
 
+// loadCodexCatalogFile reads a bounded local model catalog JSON file accepting
+// either a top-level array or an object with a `models` / `data` array.
 func loadCodexCatalogFile(path string) []codexModelRecord {
 	raw, ok := readRegularFileLimited(path, maxLocalConfigFileBytes)
 	if !ok {
@@ -299,6 +304,8 @@ func loadCodexCatalogFile(path string) []codexModelRecord {
 	return out
 }
 
+// parseCodexModelRecord decodes one RPC or catalog model entry into a
+// sanitized codexModelRecord, rejecting malformed entries or unsafe model IDs.
 func parseCodexModelRecord(raw json.RawMessage) (codexModelRecord, bool) {
 	if !isJSONObject(raw) {
 		return codexModelRecord{}, false

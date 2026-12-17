@@ -336,10 +336,10 @@ func TestGlobalSSELoopSynctest15sHeartbeatAndEvents(t *testing.T) {
 
 		writer.mu.Lock()
 		evCount := len(writer.events)
-		hbCount := len(writer.comments)
+		comments := append([]string(nil), writer.comments...)
 		writer.mu.Unlock()
-		if evCount != 2 || hbCount != 2 {
-			t.Fatalf("expected 2 events and 2 heartbeats after 30s virtual time, got events=%d heartbeats=%d", evCount, hbCount)
+		if evCount != 2 || len(comments) != 2 || comments[0] != "ping" || comments[1] != "ping" {
+			t.Fatalf("expected 2 events and 2 'ping' heartbeats after 30s virtual time, got events=%d comments=%q", evCount, comments)
 		}
 
 		// 3rd heartbeat fails with io.ErrClosedPipe -> loop exits cleanly without leaking.

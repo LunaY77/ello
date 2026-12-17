@@ -327,3 +327,69 @@ func TestCodexDynamicModelDiscoveryFallbacksAndTestSafety(t *testing.T) {
 		t.Fatalf("CODEX_HOME discovery failed: models=%+v err=%v", resEnv.Models, err)
 	}
 }
+
+// TestCodexConfigTOMLMalformedOversizedAndBOM verifies go-toml/v2 graceful
+// degradation on syntax errors, size-limit enforcement (> 2 MiB), UTF-8 BOM +
+// CRLF handling, nested subtable exclusion, and deterministic profile sorting.
+func TestCodexConfigTOMLMalformedOversizedAndBOM(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Malformed config.toml degrades cleanly without failing Probe and falls back to magpie-models.json.
+	malformedDir := t.TempDir()
+	writeTestFile(t, filepath.Join(malformedDir, "config.toml"), "model = \"unterminated\n[profiles.broken\n")
+	writeTestFile(t, filepath.Join(malformedDir, "magpie-models.json"), `{"models":[{"id":"fallback-after-bad-toml"}]}`)
+	badAdapter := harness.NewCodexAdapter(harness.CodexOptions{
+		VersionProber: mockInstalledProber("0.42.0"),
+		ConfigDir:     malformedDir,
+		LookupEnv:     emptyLookupEnv,
+	})
+	resBad, err := badAdapter.Probe(ctx)
+	if err != nil {
+		t.Fatalf("malformed config.toml Probe error: %v", err)
+	}
+	if len(resBad.Models) != 1 || resBad.Models[0].ModelID != "fallback-after-bad-toml" {
+		t.Fatalf("expected magpie-models.json fallback on malformed config.toml, got %+v", resBad.Models)
+	}
+
+	// 2. Oversized config.toml (> 2 MiB) is rejected before parsing and falls back to DefaultCodexModels.
+	oversizedDir := t.TempDir()
+	oversized := "model = \"should-not-be-read\"\n# " + strings.Repeat("A", 2*1024*1024+128) + "\n"
+	writeTestFile(t, filepath.Join(oversizedDir, "config.toml"), oversized)
+	oversizedAdapter := harness.NewCodexAdapter(harness.CodexOptions{
+		VersionProber: mockInstalledProber("0.42.0"),
+		ConfigDir:     oversizedDir,
+		LookupEnv:     emptyLookupEnv,
+	})
+	resOversized, err := oversizedAdapter.Probe(ctx)
+	if err != nil {
+		t.Fatalf("oversized config.toml Probe error: %v", err)
+	}
+	if len(resOversized.Models) != len(harness.DefaultCodexModels) {
+		t.Fatalf("expected DefaultCodexModels fallback for oversized config.toml, got %+v", resOversized.Models)
+	}
+
+	// 3. UTF-8 BOM + CRLF + nested [profiles.*.nested] ignored + deterministic alphabetical profile order.
+	bomDir := t.TempDir()
+	bomTOML := "\xEF\xBB\xBFmodel = \"primary-bom-model\"\r\n" +
+		"[profiles.zeta]\r\nmodel = \"z-model\"\r\n" +
+		"[profiles.alpha]\r\nmodel = \"a-model\"\r\n" +
+		"[profiles.alpha.nested]\r\nmodel = \"ignored-nested-profile-model\"\r\n"
+	writeTestFile(t, filepath.Join(bomDir, "config.toml"), bomTOML)
+	bomAdapter := harness.NewCodexAdapter(harness.CodexOptions{
+		VersionProber: mockInstalledProber("0.42.0"),
+		ConfigDir:     bomDir,
+		LookupEnv:     emptyLookupEnv,
+	})
+	resBOM, err := bomAdapter.Probe(ctx)
+	if err != nil {
+		t.Fatalf("BOM config.toml Probe error: %v", err)
+	}
+	gotIDs := make([]string, 0, len(resBOM.Models))
+	for _, m := range resBOM.Models {
+		gotIDs = append(gotIDs, m.ModelID)
+	}
+	wantIDs := []string{"primary-bom-model", "a-model", "z-model"}
+	if !reflect.DeepEqual(gotIDs, wantIDs) {
+		t.Fatalf("BOM + sorted profiles = %v, want %v", gotIDs, wantIDs)
+	}
+}

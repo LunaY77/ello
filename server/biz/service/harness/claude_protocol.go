@@ -220,6 +220,8 @@ func parseContextWindowRaw(raws ...json.RawMessage) int64 {
 	return 0
 }
 
+// parseContextWindowString parses integer or shorthand ("200k", "1m") token
+// context window sizes, returning false for non-positive or malformed inputs.
 func parseContextWindowString(raw string) (int64, bool) {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	if s == "" {
@@ -257,6 +259,8 @@ func isCanonicalEffort(raw string) (string, bool) {
 	return "", false
 }
 
+// canonicalizeEffortLevels deduplicates effort levels and orders them in the
+// canonical low-to-high progression defined by canonicalEffortOrder.
 func canonicalizeEffortLevels(raw []string) []string {
 	seen := make(map[string]struct{}, len(raw))
 	for _, item := range raw {
@@ -273,6 +277,9 @@ func canonicalizeEffortLevels(raw []string) []string {
 	return out
 }
 
+// sanitizeModelID trims raw and rejects empty values, IDs longer than
+// maxModelIDBytes, leading '-' (CLI flag injection guard), control characters,
+// and embedded whitespace.
 func sanitizeModelID(raw string) (string, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || len(trimmed) > maxModelIDBytes || strings.HasPrefix(trimmed, "-") {
