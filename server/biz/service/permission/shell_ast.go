@@ -334,21 +334,35 @@ func checkDynamicCommandHeadL3(cmd ParsedCommand, args []string) (string, bool) 
 	if cmd.Argv0HasCmdSub {
 		return "Hard-blocked L3 dynamic command substitution in executable position.", true
 	}
+	// Evaluate fallback/alternate words extracted from parameter expansions in
+	// argv[0] (e.g. `${UNSET:-op} read secret`, `${UNSET:-op} vault list`).
+	for _, cand := range cmd.Argv0Candidates {
+		if reason, hit := IsL3ShellCommand(cand, args); hit {
+			return reason, true
+		}
+	}
 	if !cmd.Argv0UnresolvedVar {
 		return "", false
 	}
+	positional := make([]string, 0, len(args))
 	for _, arg := range args {
-		if strings.HasPrefix(strings.ToLower(arg), "op://") {
+		lower := strings.ToLower(arg)
+		if strings.HasPrefix(lower, "op://") {
 			return "Hard-blocked L3 dynamic executable referencing credential vault URI.", true
 		}
+		if !strings.HasPrefix(arg, "-") {
+			positional = append(positional, lower)
+		}
 	}
-	if len(args) > 0 {
-		sub := strings.ToLower(args[0])
-		if _, isSec := l3SecuritySubcommands[sub]; isSec {
+	for i, tok := range positional {
+		if _, isSec := l3SecuritySubcommands[tok]; isSec {
 			return "Hard-blocked L3 dynamic executable invoking keychain subcommand.", true
 		}
-		if len(args) >= 2 && sub == "item" && strings.EqualFold(args[1], "get") {
+		if i+1 < len(positional) && tok == "item" && positional[i+1] == "get" {
 			return "Hard-blocked L3 dynamic executable invoking vault item retrieval.", true
+		}
+		if i+1 < len(positional) && tok == "vault" && (positional[i+1] == "list" || positional[i+1] == "get") {
+			return "Hard-blocked L3 dynamic executable invoking vault enumeration.", true
 		}
 	}
 	return "", false

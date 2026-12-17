@@ -374,8 +374,10 @@ func NewSafeHTTPTransport(dialTimeout time.Duration, policy DialPolicy) *http.Tr
 
 // WrapRoundTripperWithPolicy ensures an externally supplied RoundTripper cannot
 // bypass SSRF policy or environment proxy restrictions:
-//   - nil or *http.Transport values are cloned with Proxy: nil and DialContext
-//     hardened by policy.
+//   - nil or *http.Transport values are rebuilt into a clean *http.Transport
+//     copying only safe connection/TLS settings (preserving TLSClientConfig)
+//     while forcing Proxy: nil, leaving all legacy/TLS dial hooks unset, and
+//     enforcing DialContext via NewSafeDialContext.
 //   - Custom RoundTripper implementations are wrapped with a pre-flight
 //     ResolveVerifiedIPs check before delegating RoundTrip.
 func WrapRoundTripperWithPolicy(base http.RoundTripper, resolver IPResolver, policy DialPolicy) http.RoundTripper {
@@ -384,9 +386,28 @@ func WrapRoundTripperWithPolicy(base http.RoundTripper, resolver IPResolver, pol
 	}
 	if tr, ok := base.(*http.Transport); ok {
 		cloned := tr.Clone()
-		cloned.Proxy = nil
-		cloned.DialContext = NewSafeDialContext(nil, resolver, policy)
-		return cloned
+		// Rebuild from allowlisted non-dial fields so Proxy, Dial, DialTLS,
+		// and DialTLSContext are all nil by construction while preserving
+		// caller TLSClientConfig and pooling/timeout tuning.
+		return &http.Transport{
+			Proxy:                  nil,
+			DialContext:            NewSafeDialContext(nil, resolver, policy),
+			TLSClientConfig:        cloned.TLSClientConfig,
+			TLSHandshakeTimeout:    cloned.TLSHandshakeTimeout,
+			DisableKeepAlives:      cloned.DisableKeepAlives,
+			DisableCompression:     cloned.DisableCompression,
+			MaxIdleConns:           cloned.MaxIdleConns,
+			MaxIdleConnsPerHost:    cloned.MaxIdleConnsPerHost,
+			MaxConnsPerHost:        cloned.MaxConnsPerHost,
+			IdleConnTimeout:        cloned.IdleConnTimeout,
+			ResponseHeaderTimeout:  cloned.ResponseHeaderTimeout,
+			ExpectContinueTimeout:  cloned.ExpectContinueTimeout,
+			TLSNextProto:           cloned.TLSNextProto,
+			MaxResponseHeaderBytes: cloned.MaxResponseHeaderBytes,
+			WriteBufferSize:        cloned.WriteBufferSize,
+			ReadBufferSize:         cloned.ReadBufferSize,
+			ForceAttemptHTTP2:      cloned.ForceAttemptHTTP2,
+		}
 	}
 	return &policyRoundTripper{
 		base:     base,

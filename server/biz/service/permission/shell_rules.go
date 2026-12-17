@@ -268,23 +268,21 @@ func EvaluateExecutable(exe string, args []string, extraSafe map[string]struct{}
 }
 
 // IsL3ShellCommand blocks password manager, keychain, and OS privacy database
-// CLIs after normalizing Windows casing and executable suffixes.
+// CLIs after normalizing Windows casing and executable suffixes, scanning past
+// leading flags (e.g. `op --format json item get secret`) so flag ordering
+// cannot evade subcommand matching.
 func IsL3ShellCommand(exe string, args []string) (string, bool) {
 	normExe := NormalizeExecutableName(exe, true)
-	sub := ""
-	if len(args) > 0 {
-		sub = strings.ToLower(args[0])
-	}
 	if _, ok := l3CLIExecutables[normExe]; ok {
 		return fmt.Sprintf("Hard-blocked L3 credential/privacy CLI '%s'.", normExe), true
 	}
 	if normExe == "security" {
-		if _, ok := l3SecuritySubcommands[sub]; ok {
+		if sub, hit := findBlockedSubcommand(args, l3SecuritySubcommands); hit {
 			return fmt.Sprintf("Hard-blocked L3 macOS Keychain command 'security %s'.", sub), true
 		}
 	}
 	if subs, ok := l3VaultCLIs[normExe]; ok {
-		if _, blocked := subs[sub]; blocked {
+		if sub, hit := findBlockedSubcommand(args, subs); hit {
 			return fmt.Sprintf("Hard-blocked L3 password manager CLI '%s %s'.", normExe, sub), true
 		}
 	}
@@ -293,6 +291,19 @@ func IsL3ShellCommand(exe string, args []string) (string, bool) {
 			if reason, hit := isL3PreprocessorExecutable(pre); hit {
 				return reason, true
 			}
+		}
+	}
+	return "", false
+}
+
+func findBlockedSubcommand(args []string, blocked map[string]struct{}) (string, bool) {
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		sub := strings.ToLower(arg)
+		if _, ok := blocked[sub]; ok {
+			return sub, true
 		}
 	}
 	return "", false

@@ -2,11 +2,14 @@ package netguard
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -405,5 +408,44 @@ func TestSanitizeURLForLog(t *testing.T) {
 				t.Fatalf("SanitizeURLForLog(%q) = %q, want %q", tc.raw, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestWrapRoundTripperWithPolicyBlocksInjectedDialTLSContext(t *testing.T) {
+	t.Parallel()
+	var customTLSCalled atomic.Bool
+	base := &http.Transport{
+		TLSClientConfig: &tls.Config{ServerName: "preserved.example.com", MinVersion: tls.VersionTLS12},
+		DialTLSContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+			customTLSCalled.Store(true)
+			return nil, errors.New("custom DialTLSContext must never be invoked")
+		},
+	}
+
+	wrapped := WrapRoundTripperWithPolicy(base, nil, DialPolicy{})
+	tr, ok := wrapped.(*http.Transport)
+	if !ok {
+		t.Fatalf("expected hardened *http.Transport, got %T", wrapped)
+	}
+	if tr.DialTLSContext != nil || tr.Proxy != nil {
+		t.Fatal("expected DialTLSContext and Proxy to be nil on wrapped transport")
+	}
+	if tr.TLSClientConfig == nil || tr.TLSClientConfig.ServerName != "preserved.example.com" {
+		t.Fatalf("expected TLSClientConfig to be preserved, got %+v", tr.TLSClientConfig)
+	}
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://10.0.0.1/secret", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	resp, err := (&http.Client{Transport: wrapped}).Do(req)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("expected ErrSSRFBlocked for https://10.0.0.1/secret, got %v", err)
+	}
+	if customTLSCalled.Load() {
+		t.Fatal("injected DialTLSContext was unexpectedly called")
 	}
 }

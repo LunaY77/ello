@@ -24,23 +24,27 @@ func IsASCIIAlpha(b byte) bool {
 }
 
 // HasExtendedOrNTPrefix reports whether raw starts with a Windows extended or
-// NT object device prefix (\\?\, \\.\, //?/, //./, \??\, or /??/).
+// NT object device prefix (\\?\, \\.\, \??\, or any forward/mixed-slash
+// variant such as //?/, //./, /??/, \??/, or /??\).
 func HasExtendedOrNTPrefix(raw string) bool {
 	if len(raw) < 4 {
 		return false
 	}
-	p := raw[:4]
-	return p == `\\?\` || p == `\\.\` || p == `//?/` || p == `//./` || p == `\??\` || p == `/??/`
+	p := strings.ReplaceAll(raw[:4], "/", `\`)
+	return p == `\\?\` || p == `\\.\` || p == `\??\`
 }
 
 // StripExtendedPrefix removes Windows extended and NT object prefixes
-// (\\?\UNC\, //?/UNC/, \??\UNC\, /??/UNC/, \\?\, \\.\, \??\, and forward-slash
-// equivalents) for canonical path normalization.
+// (\\?\UNC\, \??\UNC\, \\?\, \\.\, \??\, and forward/mixed-slash equivalents)
+// for canonical path normalization.
 func StripExtendedPrefix(raw string) string {
-	if len(raw) >= 8 && (raw[:4] == `\\?\` || raw[:4] == `//?/` || raw[:4] == `\??\` || raw[:4] == `/??/`) {
-		upper := strings.ToUpper(raw[4:8])
-		if upper == `UNC\` || upper == `UNC/` {
-			return `\\` + raw[8:]
+	if len(raw) >= 8 {
+		p := strings.ReplaceAll(raw[:4], "/", `\`)
+		if p == `\\?\` || p == `\??\` {
+			upper := strings.ToUpper(raw[4:8])
+			if upper == `UNC\` || upper == `UNC/` {
+				return `\\` + raw[8:]
+			}
 		}
 	}
 	if HasExtendedOrNTPrefix(raw) {

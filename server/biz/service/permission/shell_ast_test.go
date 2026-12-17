@@ -434,3 +434,52 @@ func TestInspectPathSanitizesLinuxSensitiveADSAndDeviceNamespace(t *testing.T) {
 		t.Errorf("InspectPath(named pipe): expected L2 WithinAllowedRoots=false, got %+v", pipeRes)
 	}
 }
+
+func TestShellRedTeamHerestringCompoundHeredocAndFlagPrefixedVaultL3(t *testing.T) {
+	t.Parallel()
+	_, _, policy := setupTestWorkspace(t)
+	analyzer := NewShellCommandAnalyzer()
+	engine := NewEngine(analyzer, nil)
+	ctx := context.Background()
+
+	blockedInFullAccess := []struct {
+		name string
+		cmd  string
+	}{
+		{"bash herestring double quoted", `bash <<< "op item get secret"`},
+		{"sh herestring single quoted", `sh <<< 'op item get secret'`},
+		{"brace group heredoc", "{ sh; } <<EOF\nop item get secret\nEOF"},
+		{"subshell heredoc", "(bash) <<EOF\nop item get secret\nEOF"},
+		{"if clause herestring", `if true; then sh; fi <<< 'op item get secret'`},
+		{"compound env wrapper herestring", `{ env bash; } <<< 'op item get secret'`},
+		{"param fallback op read", `${UNSET:-op} read secret`},
+		{"param fallback op vault list", `${UNSET:-op} vault list`},
+		{"param fallback op flagged item get", `${UNSET:-op} --format json item get secret`},
+		{"flag prefixed op item get", `op --format json item get secret`},
+		{"flag prefixed op read", `op --account my.1password.com read op://vault/item/pw`},
+		{"flag prefixed security keychain", `security -q find-generic-password -s foo`},
+	}
+	for _, tc := range blockedInFullAccess {
+		t.Run(tc.name, func(t *testing.T) {
+			res := analyzer.Analyze(ctx, tc.cmd, &policy)
+			if res.RiskLevel != RiskL3 {
+				t.Fatalf("Analyze(%q): got risk=%s reasons=%v, want L3", tc.cmd, res.RiskLevel, res.Reasons)
+			}
+			decision, err := engine.Enforce(ctx, policy, ModeFullAccess, "bash", ToolInput{Command: tc.cmd}, nil, "")
+			if !errors.Is(err, errno.HardBlockedL3) || decision.RiskLevel != RiskL3 {
+				t.Fatalf("ModeFullAccess Enforce(%q): got decision=%+v err=%v, want HardBlockedL3/L3", tc.cmd, decision, err)
+			}
+		})
+	}
+
+	// Non-interpreter commands receiving benign herestring/heredoc must not false-positive as L3.
+	for _, benign := range []string{
+		`cat <<< "hello world"`,
+		`if true; then echo ok; fi <<< "hello"`,
+	} {
+		res := analyzer.Analyze(ctx, benign, &policy)
+		if res.RiskLevel == RiskL3 {
+			t.Fatalf("benign command %q unexpectedly classified as L3: reasons=%v", benign, res.Reasons)
+		}
+	}
+}

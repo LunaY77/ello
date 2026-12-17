@@ -367,9 +367,21 @@ func extractNestedTargets(cmd ParsedCommand) nestedExecTargets {
 			targets.scripts = append(targets.scripts, extra...)
 			if len(wrapped) > 0 {
 				targets.argvs = append(targets.argvs, wrapped)
+				if isShellInterpreter(NormalizeExecutableName(wrapped[0], true)) {
+					targets.scripts = append(targets.scripts, cmd.HeredocScripts...)
+				}
 			}
 		}
 		return targets
+	}
+}
+
+func isShellInterpreter(exe string) bool {
+	switch exe {
+	case "sh", "bash", "zsh", "dash", "fish", "ksh", "csh", "tcsh", "su":
+		return true
+	default:
+		return false
 	}
 }
 

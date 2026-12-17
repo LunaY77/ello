@@ -7,26 +7,17 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 )
 
 // ValidateSecretFilePath checks that path is a safe local destination for a
 // credential or identity file (rejecting empty paths, NUL bytes, extended/NT
 // prefixes, UNC paths, drive-relative paths, NTFS ADS, trailing dot/space, and
-// Windows reserved device names).
+// Windows reserved device names across all path segments).
 func ValidateSecretFilePath(path string) error {
-	cleaned := strings.TrimSpace(path)
-	if err := RejectForbiddenRawSyntax(cleaned); err != nil {
+	if err := RejectForbiddenRawSyntax(path); err != nil {
 		return err
 	}
-	base := filepath.Base(cleaned)
-	if HasTrailingDotOrSpace(base) {
-		return fmt.Errorf("%w: trailing dot or space is forbidden for path: %s", ErrUnsafePath, path)
-	}
-	if IsWindowsReservedDeviceName(base) {
-		return fmt.Errorf("%w: reserved Windows device name is forbidden for path: %s", ErrUnsafePath, path)
-	}
-	return nil
+	return validateRawSegments(path)
 }
 
 // AssertSafeParentDirChain walks existing ancestors of parent upward and

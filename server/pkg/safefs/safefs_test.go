@@ -21,6 +21,11 @@ func TestSyntaxGuardsRejectWindowsSmugglingAndReservedNames(t *testing.T) {
 		`\\.\pipe\docker_engine`,
 		`\??\C:\secret.txt`,
 		`/??/C:/secret.txt`,
+		`\??/C:/secret.txt`,
+		`/??\C:\secret.txt`,
+		`\/?\C:\secret.txt`,
+		`/\?/C:/secret.txt`,
+		`\/.\pipe\docker_engine`,
 		`\\server\share\file`,
 		`//server/share/file`,
 		`C:relative.txt`,
@@ -36,6 +41,12 @@ func TestSyntaxGuardsRejectWindowsSmugglingAndReservedNames(t *testing.T) {
 
 	if got := safefs.StripExtendedPrefix(`\??\UNC\host\share`); got != `\\host\share` {
 		t.Fatalf("StripExtendedPrefix NT UNC = %q, want \\\\host\\share", got)
+	}
+	if got := safefs.StripExtendedPrefix(`\??/UNC/host/share`); got != `\\host/share` {
+		t.Fatalf("StripExtendedPrefix mixed-slash NT UNC = %q, want \\\\host/share", got)
+	}
+	if got := safefs.StripExtendedPrefix(`/??\C:\foo`); got != `C:\foo` {
+		t.Fatalf("StripExtendedPrefix mixed-slash NT = %q, want C:\\foo", got)
 	}
 	if got := safefs.StripExtendedPrefix(`\\?\C:\foo`); got != `C:\foo` {
 		t.Fatalf("StripExtendedPrefix extended = %q, want C:\\foo", got)
@@ -132,5 +143,27 @@ func TestWriteSecretFileExclusiveAndReplaceAtomic(t *testing.T) {
 	raw3, err := os.ReadFile(dst)
 	if err != nil || string(raw3) != `{"v":3}` {
 		t.Fatalf("replaced content = (%q, %v), want v3", string(raw3), err)
+	}
+}
+
+func TestValidateSecretFilePathRejectsTrailingSpaceAndAncestorReservedNames(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	badPaths := []string{
+		filepath.Join(dir, "secret.json "),
+		filepath.Join(dir, "secret.json."),
+		filepath.Join(dir, "CON", "secret.json"),
+		filepath.Join(dir, "NUL .dir", "secret.json"),
+		filepath.Join(dir, "sub ", "secret.json"),
+		`\??/C:/ello/secret.json`,
+		`/??\C:\ello\secret.json`,
+	}
+	for _, p := range badPaths {
+		if err := safefs.ValidateSecretFilePath(p); !errors.Is(err, safefs.ErrUnsafePath) {
+			t.Errorf("ValidateSecretFilePath(%q) = %v, want ErrUnsafePath", p, err)
+		}
+	}
+	if err := safefs.ValidateSecretFilePath(filepath.Join(dir, "nested", "server_identity.json")); err != nil {
+		t.Fatalf("ValidateSecretFilePath(valid) unexpected error: %v", err)
 	}
 }

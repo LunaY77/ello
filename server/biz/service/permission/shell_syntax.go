@@ -38,6 +38,7 @@ type ParsedCommand struct {
 	HasProcSub         bool
 	Argv0HasCmdSub     bool
 	Argv0UnresolvedVar bool
+	Argv0Candidates    []string
 	EmbeddedSnippets   []string
 	HeredocScripts     []string
 }
@@ -181,6 +182,9 @@ func (w *astWalker) walkCallExpr(
 		if i == 0 {
 			cmd.Argv0HasCmdSub = argFlags.hasCmdSub
 			cmd.Argv0UnresolvedVar = argFlags.hasUnresolvedVar
+			if len(argFlags.paramFallbacks) > 0 {
+				cmd.Argv0Candidates = append(cmd.Argv0Candidates, argFlags.paramFallbacks...)
+			}
 		}
 	}
 	w.commands = append(w.commands, cmd)
@@ -230,17 +234,8 @@ func (w *astWalker) walkCompoundCmd(
 	hdocs []string,
 	redirFlags wordEvalFlags,
 ) {
-	if len(redirs) > 0 || len(redirFlags.snippets) > 0 || len(hdocs) > 0 {
-		w.commands = append(w.commands, ParsedCommand{
-			Redirections:     redirs,
-			InSubshell:       true,
-			HasCmdSub:        redirFlags.hasCmdSub,
-			HasVarExp:        redirFlags.hasVarExp,
-			HasProcSub:       redirFlags.hasProcSub,
-			EmbeddedSnippets: redirFlags.snippets,
-			HeredocScripts:   hdocs,
-		})
-	}
+	w.recordCompoundRedirs(redirs, redirFlags)
+	innerStart := len(w.commands)
 	switch node := cmd.(type) {
 	case *syntax.BinaryCmd:
 		w.operators = append(w.operators, node.Op.String())
@@ -294,6 +289,36 @@ func (w *astWalker) walkCompoundCmd(
 			w.walkArithmExpr(expr, &af)
 		}
 		w.recordExprFlags(af)
+	}
+	w.attachCompoundHeredocs(innerStart, hdocs)
+}
+
+func (w *astWalker) recordCompoundRedirs(redirs []ShellRedirectionInfo, redirFlags wordEvalFlags) {
+	if len(redirs) == 0 && len(redirFlags.snippets) == 0 {
+		return
+	}
+	w.commands = append(w.commands, ParsedCommand{
+		Redirections:     redirs,
+		InSubshell:       true,
+		HasCmdSub:        redirFlags.hasCmdSub,
+		HasVarExp:        redirFlags.hasVarExp,
+		HasProcSub:       redirFlags.hasProcSub,
+		EmbeddedSnippets: redirFlags.snippets,
+	})
+}
+
+// attachCompoundHeredocs propagates compound-level heredoc/herestring stdin
+// payloads (e.g. `{ sh; } <<EOF`, `(bash) <<EOF`, `if ...; fi <<< ...`) to
+// every inner command executed inside the compound construct so shell
+// interpreters reading inherited stdin cannot evade nested L3 analysis.
+func (w *astWalker) attachCompoundHeredocs(innerStart int, hdocs []string) {
+	if len(hdocs) == 0 {
+		return
+	}
+	for i := innerStart; i < len(w.commands); i++ {
+		if len(w.commands[i].Argv) > 0 {
+			w.commands[i].HeredocScripts = append(w.commands[i].HeredocScripts, hdocs...)
+		}
 	}
 }
 

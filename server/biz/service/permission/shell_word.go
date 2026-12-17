@@ -16,10 +16,11 @@ type wordEvalFlags struct {
 	hasProcSub       bool
 	hasUnresolvedVar bool
 	snippets         []string
+	paramFallbacks   []string
 }
 
 // evalRedirect inspects a syntax.Redirect, evaluating its target word and
-// optional heredoc body while recording whether the operator writes output.
+// optional heredoc/herestring body while recording whether the operator writes output.
 func (w *astWalker) evalRedirect(r *syntax.Redirect, flags *wordEvalFlags) (ShellRedirectionInfo, string) {
 	if r == nil {
 		return ShellRedirectionInfo{}, ""
@@ -36,6 +37,9 @@ func (w *astWalker) evalRedirect(r *syntax.Redirect, flags *wordEvalFlags) (Shel
 	hdocBody := ""
 	if r.Hdoc != nil {
 		hdocBody = w.evalWord(r.Hdoc, flags)
+	} else if r.Op == syntax.WordHdoc {
+		// Bash/zsh herestring (<<< word) feeds r.Word directly to stdin.
+		hdocBody = target
 	}
 	_, isOut := outputRedirOps[op]
 	return ShellRedirectionInfo{
@@ -112,7 +116,9 @@ func (w *astWalker) evalWordPart(part syntax.WordPart, out *strings.Builder, fla
 func (w *astWalker) evalParamExp(p *syntax.ParamExp, out *strings.Builder, flags *wordEvalFlags) {
 	flags.hasVarExp = true
 	if p.Exp != nil && p.Exp.Word != nil {
-		_ = w.evalWord(p.Exp.Word, flags)
+		if fb := strings.TrimSpace(w.evalWord(p.Exp.Word, flags)); fb != "" {
+			flags.paramFallbacks = append(flags.paramFallbacks, fb)
+		}
 	}
 	if p.Repl != nil {
 		_ = w.evalWord(p.Repl.Orig, flags)
