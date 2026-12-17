@@ -14,8 +14,8 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	wsmodel "github.com/LunaY77/ello/server/biz/model/public/workspace"
-	"github.com/LunaY77/ello/server/biz/mw"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -105,7 +105,7 @@ func seedBot(t *testing.T, db *dal.DBPair, botID, name, harness string, archived
 }
 
 func TestDirectoryBrowserListDirsAndInitAndAsyncClone(t *testing.T) {
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 	ctx := context.Background()
 	db := openTestDB(t)
 	root := t.TempDir()
@@ -199,7 +199,7 @@ func TestDirectoryBrowserListDirsAndInitAndAsyncClone(t *testing.T) {
 }
 
 func TestNestedRepoDiscoveryAndWorktreeLifecycle(t *testing.T) {
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 	ctx := context.Background()
 	db := openTestDB(t)
 	root := t.TempDir()
@@ -341,7 +341,7 @@ func TestNestedRepoDiscoveryAndWorktreeLifecycle(t *testing.T) {
 }
 
 func TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs(t *testing.T) {
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 	ctx := context.Background()
 	db := openTestDB(t)
 	root := t.TempDir()
@@ -580,7 +580,7 @@ func TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs(t *testing.T) {
 // default_branch option injection (PATCH + dirty DB diff), external push URL
 // exfiltration, refspec branch deletion/force bypass, and push output redaction.
 func TestGitOptionInjectionAndPushGuards(t *testing.T) {
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 	ctx := context.Background()
 	db := openTestDB(t)
 	root := t.TempDir()
@@ -706,7 +706,7 @@ func TestGitOptionInjectionAndPushGuards(t *testing.T) {
 // paths, C-quoted headers, and SQL/C++ "-- "/"++ " body lines in GetDiff and
 // StageHunk) and P1-4 (Unborn HEAD diff with scope=branch).
 func TestDiffAndHunkParserEdgeCasesAndUnbornHead(t *testing.T) {
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 	ctx := context.Background()
 	db := openTestDB(t)
 	root := t.TempDir()
@@ -850,7 +850,7 @@ func TestDiffAndHunkParserEdgeCasesAndUnbornHead(t *testing.T) {
 // linked_refs enforces kind allowlist + http(s):// scheme, and SleepWorktree
 // commits expected_revision CAS before invoking onWorktreeSleep.
 func TestWorktreeLinkedRefsValidationAndSleepRevisionOrder(t *testing.T) {
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 	ctx := context.Background()
 	db := openTestDB(t)
 	root := t.TempDir()

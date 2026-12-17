@@ -1,5 +1,14 @@
 // Command ello-node runs the stateless remote execution node.
-// It operates without any local database, ORM, or SQLite dependency.
+//
+// Architectural invariants:
+//   - Stateless isolation: operates without any local database, GORM, SQLite,
+//     Hertz, or biz/dal dependency (enforced by cmd/archcheck and depguard).
+//   - Authenticated control-plane trust: pairs with ello-server via Ed25519
+//     challenge verification, persists credentials under owner-only file
+//     permissions, and verifies both reachability and live node-token
+//     authentication (HTTP 200) in `ello-node doctor`.
+//   - Process lifecycle safety: validates local process-tree guards (POSIX
+//     process groups / Windows Job Objects) before executing remote jobs.
 package main
 
 import (

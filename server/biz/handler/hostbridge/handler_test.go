@@ -23,7 +23,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/network/standard"
 	"github.com/cloudwego/hertz/pkg/route"
 
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	hbrouter "github.com/LunaY77/ello/server/biz/router/hostbridge"
 	svc "github.com/LunaY77/ello/server/biz/service/hostbridge"
@@ -34,11 +34,11 @@ var _ hbrouter.BridgeHandler = (*Handler)(nil)
 
 type stubTokenVerifier struct {
 	mu          sync.Mutex
-	tokens      map[string]*mw.Principal
+	tokens      map[string]*middleware.Principal
 	tokenErrors map[string]error
 }
 
-func (v *stubTokenVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*mw.Principal, error) {
+func (v *stubTokenVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*middleware.Principal, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if err, hasErr := v.tokenErrors[rawToken]; hasErr {
@@ -52,7 +52,7 @@ func (v *stubTokenVerifier) VerifyBearerToken(_ context.Context, rawToken, _ str
 	return &copyP, nil
 }
 
-func (v *stubTokenVerifier) VerifyStreamTicket(ctx context.Context, ticket, _ string) (*mw.Principal, error) {
+func (v *stubTokenVerifier) VerifyStreamTicket(ctx context.Context, ticket, _ string) (*middleware.Principal, error) {
 	return v.VerifyBearerToken(ctx, ticket, "")
 }
 
@@ -63,7 +63,7 @@ func (stubDrainChecker) IsDraining() bool { return false }
 func startTestHertzHostBridgeServer(
 	t *testing.T,
 	bridge *svc.Bridge,
-	verifier mw.TokenVerifier,
+	verifier middleware.TokenVerifier,
 	artifactsRoot string,
 ) (string, func()) {
 	t.Helper()
@@ -83,9 +83,9 @@ func startTestHertzHostBridgeServer(
 	opt.CustomBinder = pack.NewStrictBinder()
 
 	engine := route.NewEngine(opt)
-	engine.Use(mw.BodyLimit(mw.BodyLimitConfig{
-		DefaultMaxBytes: mw.DefaultMaxBodyBytes,
-		RouteOverrides:  []mw.RouteBodyLimit{ArtifactBodyLimitOverride()},
+	engine.Use(middleware.BodyLimit(middleware.BodyLimitConfig{
+		DefaultMaxBytes: middleware.DefaultMaxBodyBytes,
+		RouteOverrides:  []middleware.RouteBodyLimit{ArtifactBodyLimitOverride()},
 	}))
 
 	// Regular route to prove global 25 MiB body limit is NOT relaxed.
@@ -189,11 +189,11 @@ func TestHertzHostBridge_EndToEndNodeExecArtifactsAndRevocation(t *testing.T) {
 	}
 
 	verifier := &stubTokenVerifier{
-		tokens: map[string]*mw.Principal{
-			"tok-admin":  mw.LocalAdminPrincipal(),
-			"tok-ui":     {Kind: "device", DeviceID: "dev_ui", Role: mw.RoleUIClient},
-			"tok-node-1": {Kind: "device", DeviceID: "dev_node_1", Role: mw.RoleExecutionNode, HostID: "node-e2e-1"},
-			"tok-node-2": {Kind: "device", DeviceID: "dev_node_2", Role: mw.RoleExecutionNode, HostID: "node-e2e-2"},
+		tokens: map[string]*middleware.Principal{
+			"tok-admin":  middleware.LocalAdminPrincipal(),
+			"tok-ui":     {Kind: "device", DeviceID: "dev_ui", Role: middleware.RoleUIClient},
+			"tok-node-1": {Kind: "device", DeviceID: "dev_node_1", Role: middleware.RoleExecutionNode, HostID: "node-e2e-1"},
+			"tok-node-2": {Kind: "device", DeviceID: "dev_node_2", Role: middleware.RoleExecutionNode, HostID: "node-e2e-2"},
 		},
 		tokenErrors: map[string]error{
 			"tok-forbidden": errno.Forbidden,
@@ -393,8 +393,8 @@ func TestHertzHostBridge_ImmediateAuthRejectPreserves4401And4403CloseFrame(t *te
 	artRoot := filepath.Join(tmp, "artifacts-remote")
 
 	verifier := &stubTokenVerifier{
-		tokens: map[string]*mw.Principal{
-			"tok-ui": {Kind: "device", DeviceID: "dev_ui", Role: mw.RoleUIClient},
+		tokens: map[string]*middleware.Principal{
+			"tok-ui": {Kind: "device", DeviceID: "dev_ui", Role: middleware.RoleUIClient},
 		},
 		tokenErrors: map[string]error{
 			"tok-forbidden": errno.Forbidden,
@@ -475,10 +475,10 @@ func TestHertzHostBridge_ArtifactAuthAndStreaming26MBAnd51MBBodyLimits(t *testin
 	artRoot := filepath.Join(tmp, "artifacts-remote")
 
 	verifier := &stubTokenVerifier{
-		tokens: map[string]*mw.Principal{
-			"tok-ui":     {Kind: "device", DeviceID: "dev_ui", Role: mw.RoleUIClient},
-			"tok-node-1": {Kind: "device", DeviceID: "dev_node_1", Role: mw.RoleExecutionNode, HostID: "node-art-1"},
-			"tok-node-2": {Kind: "device", DeviceID: "dev_node_2", Role: mw.RoleExecutionNode, HostID: "node-art-2"},
+		tokens: map[string]*middleware.Principal{
+			"tok-ui":     {Kind: "device", DeviceID: "dev_ui", Role: middleware.RoleUIClient},
+			"tok-node-1": {Kind: "device", DeviceID: "dev_node_1", Role: middleware.RoleExecutionNode, HostID: "node-art-1"},
+			"tok-node-2": {Kind: "device", DeviceID: "dev_node_2", Role: middleware.RoleExecutionNode, HostID: "node-art-2"},
 		},
 	}
 

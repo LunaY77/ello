@@ -16,7 +16,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	autorouter "github.com/LunaY77/ello/server/biz/router/automation"
 	svc "github.com/LunaY77/ello/server/biz/service/automation"
@@ -59,10 +59,10 @@ func (allowAllPerms) Enforce(
 }
 
 type stubVerifier struct {
-	tokens map[string]*mw.Principal
+	tokens map[string]*middleware.Principal
 }
 
-func (v stubVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*mw.Principal, error) {
+func (v stubVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*middleware.Principal, error) {
 	p, ok := v.tokens[rawToken]
 	if !ok {
 		return nil, errno.Unauthorized
@@ -71,7 +71,7 @@ func (v stubVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (
 	return &cp, nil
 }
 
-func (v stubVerifier) VerifyStreamTicket(ctx context.Context, ticket, _ string) (*mw.Principal, error) {
+func (v stubVerifier) VerifyStreamTicket(ctx context.Context, ticket, _ string) (*middleware.Principal, error) {
 	return v.VerifyBearerToken(ctx, ticket, "")
 }
 
@@ -170,10 +170,10 @@ func newHertzTestHarness(t *testing.T) *hertzTestHarness {
 		t.Fatalf("browser svc: %v", err)
 	}
 
-	verifier := stubVerifier{tokens: map[string]*mw.Principal{
-		"admin-tok": {Kind: "local_admin", Role: mw.RoleLocalAdmin, Scopes: []string{"*"}},
-		"ui-tok":    {Kind: "device", DeviceID: "dev_ui", Role: mw.RoleUIClient},
-		"node-tok":  {Kind: "device", DeviceID: "dev_node", Role: mw.RoleExecutionNode, HostID: "node_1"},
+	verifier := stubVerifier{tokens: map[string]*middleware.Principal{
+		"admin-tok": {Kind: "local_admin", Role: middleware.RoleLocalAdmin, Scopes: []string{"*"}},
+		"ui-tok":    {Kind: "device", DeviceID: "dev_ui", Role: middleware.RoleUIClient},
+		"node-tok":  {Kind: "device", DeviceID: "dev_node", Role: middleware.RoleExecutionNode, HostID: "node_1"},
 	}}
 
 	opt := config.NewOptions(nil)

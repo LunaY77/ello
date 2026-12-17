@@ -7,8 +7,8 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
-	"github.com/LunaY77/ello/server/biz/mw"
 )
 
 var incompleteRunStatuses = []string{
@@ -53,7 +53,7 @@ type BootstrapService struct {
 	db            *dal.DBPair
 	settings      *SettingsService
 	onlineHosts   OnlineHostProvider
-	drainChecker  mw.DrainChecker
+	drainChecker  middleware.DrainChecker
 	observability ObservabilityStatusProvider
 	harnesses     HarnessSummaryProvider
 	nowFunc       func() time.Time
@@ -65,7 +65,7 @@ func NewBootstrapService(
 	db *dal.DBPair,
 	settings *SettingsService,
 	onlineHosts OnlineHostProvider,
-	drainChecker mw.DrainChecker,
+	drainChecker middleware.DrainChecker,
 	nowFunc func() time.Time,
 	opts ...BootstrapOption,
 ) *BootstrapService {

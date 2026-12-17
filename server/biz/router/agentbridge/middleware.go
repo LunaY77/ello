@@ -9,7 +9,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 
 	bridgehandler "github.com/LunaY77/ello/server/biz/handler/agentbridge"
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 )
 
@@ -23,7 +23,7 @@ type RunTokenVerifier interface {
 // Internal Agent Bridge routes (/internal/v1/*).
 type MiddlewareConfig struct {
 	RunTokens   RunTokenVerifier
-	Idempotency mw.IdempotencyStore
+	Idempotency middleware.IdempotencyStore
 }
 
 // RegisterProtected mounts all 21 Internal Agent Bridge routes onto r with
@@ -43,7 +43,7 @@ func AuthMiddleware(cfg MiddlewareConfig) []app.HandlerFunc {
 func (cfg MiddlewareConfig) authMw() []app.HandlerFunc {
 	chain := []app.HandlerFunc{requireRunTokenMiddleware(cfg.RunTokens)}
 	if cfg.Idempotency != nil {
-		chain = append(chain, mw.Idempotency(cfg.Idempotency))
+		chain = append(chain, middleware.Idempotency(cfg.Idempotency))
 	}
 	return chain
 }

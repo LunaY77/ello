@@ -1,4 +1,4 @@
-package app
+package main
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/LunaY77/ello/server/biz/app"
 	"github.com/LunaY77/ello/server/biz/dal"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
@@ -66,8 +67,8 @@ type revokeOutput struct {
 	Device *authmodel.DeviceView `json:"device"`
 }
 
-// NewCLI builds the root Cobra command tree for ello-server.
-func NewCLI(version string, stdout, stderr io.Writer) *cobra.Command {
+// newCLI builds the root Cobra command tree for ello-server.
+func newCLI(version string, stdout, stderr io.Writer) *cobra.Command {
 	opts := &globalCLIOptions{}
 	root := &cobra.Command{
 		Use:           "ello-server",
@@ -78,7 +79,7 @@ func NewCLI(version string, stdout, stderr io.Writer) *cobra.Command {
 	root.SetOut(stdout)
 	root.SetErr(stderr)
 
-	root.PersistentFlags().StringVar(&opts.cfgPath, "config", envOrDefault("ELLO_CONFIG", DefaultConfigPath), "Path to YAML server configuration")
+	root.PersistentFlags().StringVar(&opts.cfgPath, "config", envOrDefault("ELLO_CONFIG", app.DefaultConfigPath), "Path to YAML server configuration")
 	root.PersistentFlags().StringVar(&opts.dbPath, "db", strings.TrimSpace(os.Getenv("ELLO_DB_PATH")), "Override SQLite database file path")
 	root.PersistentFlags().StringVar(&opts.dataDir, "data-dir", firstNonEmpty(os.Getenv("ELLO_DATA_DIR"), os.Getenv("ELLO_HOME")), "Override runtime data directory for api.token and server_identity.json")
 	root.PersistentFlags().BoolVar(&opts.asJSON, "json", false, "Emit structured JSON output")
@@ -263,7 +264,7 @@ func runServe(ctx context.Context, cmd *cobra.Command, version string, gopts *gl
 	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	a, err := New(sigCtx, Options{
+	a, err := app.New(sigCtx, app.Options{
 		Version:         version,
 		Config:          cfg,
 		DataDir:         gopts.dataDir,
@@ -379,7 +380,7 @@ func openCLIDB(ctx context.Context, cfg *configs.Config) (*dal.DBPair, error) {
 
 func loadCLIConfig(cmd *cobra.Command, gopts *globalCLIOptions) (*configs.Config, error) {
 	explicit := cmd.Flags().Changed("config") || strings.TrimSpace(os.Getenv("ELLO_CONFIG")) != ""
-	return LoadEffectiveConfig(gopts.cfgPath, gopts.dbPath, gopts.dataDir, explicit)
+	return app.LoadEffectiveConfig(gopts.cfgPath, gopts.dbPath, gopts.dataDir, explicit)
 }
 
 func newOfflineDeviceService(pair *dal.DBPair, gopts *globalCLIOptions, cfg *configs.Config) *authsvc.DeviceAuthService {

@@ -14,7 +14,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	sessionhandler "github.com/LunaY77/ello/server/biz/handler/session"
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	autosvc "github.com/LunaY77/ello/server/biz/service/automation"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	connsvc "github.com/LunaY77/ello/server/biz/service/connector"
@@ -81,7 +81,7 @@ func assembleDomains(
 	hub *realtime.Hub,
 	drain *DrainState,
 	redactor *SecretRedactorAdapter,
-	idemStore mw.IdempotencyStore,
+	idemStore middleware.IdempotencyStore,
 	errWriter io.Writer,
 ) (*domainBundle, error) {
 	b := &domainBundle{}

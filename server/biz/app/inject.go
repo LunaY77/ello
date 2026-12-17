@@ -1,3 +1,19 @@
+// Package app is the composition root for the Ello control-plane daemon.
+// It assembles real SQLite WAL persistence (explicit WriterDB/ReaderDB +
+// single-point post-commit ChangeEvent outbox), the public control-plane Hertz
+// engine, the strictly loopback/UDS Internal Agent Bridge Hertz engine, Ed25519
+// server identity and secret-file storage (via pkg/safefs), cross-domain narrow
+// port adapters, and graceful drain/shutdown lifecycle orchestration.
+//
+// Security and concurrency invariants:
+//   - All HTTP handlers and services are constructed and wired explicitly via
+//     constructor injection with zero global mutable handler singletons.
+//   - The Internal Agent Bridge listener and middleware enforce BindModeLoopback
+//     (loopback TCP or Unix domain socket only) and never mount /internal/v1/*
+//     routes on the public Hertz engine.
+//   - Secret files (api.token, connector.key) use pkg/safefs ancestor
+//     reparse/symlink checks, os.OpenRoot confinement, and fail-closed owner-only
+//     permissions (0600 / Windows protected user-SID DACL).
 package app
 
 import (
@@ -15,7 +31,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
 	autosvc "github.com/LunaY77/ello/server/biz/service/automation"
 	connsvc "github.com/LunaY77/ello/server/biz/service/connector"
@@ -158,7 +174,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	}
 
 	redactor := NewSecretRedactorAdapter(apiToken)
-	mw.RegisterGoPoolPanicHandler(func(_ context.Context, r any, stack []byte) {
+	middleware.RegisterGoPoolPanicHandler(func(_ context.Context, r any, stack []byte) {
 		msg := redactor.RedactText(fmt.Sprintf("gopool panic recovered: %v\n%s\n", r, string(stack)))
 		_, _ = io.WriteString(errWriter, msg)
 	})
@@ -236,7 +252,16 @@ func wireSubsystems(
 	})
 	settingsSvc := authsvc.NewSettingsService(pair, nil)
 	eventsSvc := authsvc.NewEventsService(pair)
-	bootstrapSvc := authsvc.NewBootstrapService(version, pair, settingsSvc, nil, drain, nil)
+	bootstrapSvc := authsvc.NewBootstrapService(
+		version,
+		pair,
+		settingsSvc,
+		nil,
+		drain,
+		nil,
+		authsvc.WithObservabilityProvider(&BootstrapObservabilityAdapter{Observability: domains.observabilitySvc}),
+		authsvc.WithHarnessProvider(&BootstrapHarnessAdapter{Registry: domains.harnessRegistry}),
+	)
 
 	h := buildPublicServer(opts, version, ln, redactor, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, domains, hub, wsTracker, drain, idemStore, errWriter)
 	revNotifier.ptyWS = domains.ptyWSGateway

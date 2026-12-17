@@ -15,7 +15,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	orchrouter "github.com/LunaY77/ello/server/biz/router/orchestrate"
 	svc "github.com/LunaY77/ello/server/biz/service/orchestrate"
@@ -29,10 +29,10 @@ var (
 )
 
 type stubTokenVerifier struct {
-	tokens map[string]*mw.Principal
+	tokens map[string]*middleware.Principal
 }
 
-func (v stubTokenVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*mw.Principal, error) {
+func (v stubTokenVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*middleware.Principal, error) {
 	if p, ok := v.tokens[rawToken]; ok {
 		cp := *p
 		return &cp, nil
@@ -40,7 +40,7 @@ func (v stubTokenVerifier) VerifyBearerToken(_ context.Context, rawToken, _ stri
 	return nil, errno.Unauthorized
 }
 
-func (v stubTokenVerifier) VerifyStreamTicket(ctx context.Context, ticket, addr string) (*mw.Principal, error) {
+func (v stubTokenVerifier) VerifyStreamTicket(ctx context.Context, ticket, addr string) (*middleware.Principal, error) {
 	return v.VerifyBearerToken(ctx, ticket, addr)
 }
 
@@ -117,10 +117,10 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 	t.Cleanup(wfEng.Close)
 
 	verifier := stubTokenVerifier{
-		tokens: map[string]*mw.Principal{
-			"admin-tok": {DeviceID: "dev_admin", Role: mw.RoleLocalAdmin, Scopes: []string{"*"}},
-			"ui-tok":    {DeviceID: "dev_ui", Role: mw.RoleUIClient, Scopes: []string{"*"}},
-			"node-tok":  {DeviceID: "dev_node", Role: mw.RoleExecutionNode, Scopes: []string{"*"}},
+		tokens: map[string]*middleware.Principal{
+			"admin-tok": {DeviceID: "dev_admin", Role: middleware.RoleLocalAdmin, Scopes: []string{"*"}},
+			"ui-tok":    {DeviceID: "dev_ui", Role: middleware.RoleUIClient, Scopes: []string{"*"}},
+			"node-tok":  {DeviceID: "dev_node", Role: middleware.RoleExecutionNode, Scopes: []string{"*"}},
 		},
 	}
 

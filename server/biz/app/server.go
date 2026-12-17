@@ -24,7 +24,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	workspacehandler "github.com/LunaY77/ello/server/biz/handler/workspace"
 	wsrthandler "github.com/LunaY77/ello/server/biz/handler/workspacert"
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	authrouter "github.com/LunaY77/ello/server/biz/router/auth"
 	botrouter "github.com/LunaY77/ello/server/biz/router/bot"
@@ -61,7 +61,7 @@ func buildPublicServer(
 	hub *realtime.Hub,
 	wsTracker *wsShutdownTracker,
 	drain *DrainState,
-	idemStore mw.IdempotencyStore,
+	idemStore middleware.IdempotencyStore,
 	errWriter io.Writer,
 ) *server.Hertz {
 	peerClassifier := NewNetGuardPeerClassifier(PeerClassifierConfig{
@@ -75,10 +75,10 @@ func buildPublicServer(
 
 	maxBody := opts.Config.Server.MaxBodyBytes
 	if maxBody <= 0 {
-		maxBody = mw.DefaultMaxBodyBytes
+		maxBody = middleware.DefaultMaxBodyBytes
 	}
 
-	otelOpt, otelMw := mw.NewOTelTracing()
+	otelOpt, otelMw := middleware.NewOTelTracing()
 	h := server.New(
 		server.WithListener(ln),
 		server.WithTransport(standard.NewTransporter),
@@ -88,17 +88,17 @@ func buildPublicServer(
 		otelOpt,
 	)
 	h.Use(
-		mw.RecoveryWithHook(func(_ context.Context, _ *hertzapp.RequestContext, r any, stack []byte) {
+		middleware.RecoveryWithHook(func(_ context.Context, _ *hertzapp.RequestContext, r any, stack []byte) {
 			msg := redactor.RedactText(fmt.Sprintf("http panic recovered: %v\n%s\n", r, string(stack)))
 			_, _ = io.WriteString(errWriter, msg)
 		}),
-		mw.RequestID(),
+		middleware.RequestID(),
 		otelMw,
-		mw.NetworkBoundary(peerClassifier),
+		middleware.NetworkBoundary(peerClassifier),
 		loopbackCORSMiddleware(),
-		mw.BodyLimit(mw.BodyLimitConfig{
+		middleware.BodyLimit(middleware.BodyLimitConfig{
 			DefaultMaxBytes: maxBody,
-			RouteOverrides: []mw.RouteBodyLimit{
+			RouteOverrides: []middleware.RouteBodyLimit{
 				hbhandler.ArtifactBodyLimitOverride(),
 			},
 		}),
@@ -111,8 +111,8 @@ func buildPublicServer(
 	})
 	h.POST(
 		"/v1/events/cancel",
-		mw.Auth(deviceSvc),
-		mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient),
+		middleware.Auth(deviceSvc),
+		middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient),
 		hub.CancelHandler(),
 	)
 	h.GET("/v1/ws", wrapTrackedWSHandler(hub, wsTracker, makeWSAuthenticator(deviceSvc, "events", false)))
@@ -128,7 +128,7 @@ func mountPublicDomainRouters(
 	domains *domainBundle,
 	hub *realtime.Hub,
 	drain *DrainState,
-	idemStore mw.IdempotencyStore,
+	idemStore middleware.IdempotencyStore,
 	redactor *SecretRedactorAdapter,
 ) {
 	// Mount all 10 public control-plane domains via explicit constructor injection;
@@ -171,26 +171,26 @@ func mountPublicDomainRouters(
 }
 
 func controlPlaneMiddleware(
-	verifier mw.TokenVerifier,
-	drain mw.DrainChecker,
-	idemStore mw.IdempotencyStore,
+	verifier middleware.TokenVerifier,
+	drain middleware.DrainChecker,
+	idemStore middleware.IdempotencyStore,
 ) []hertzapp.HandlerFunc {
 	if verifier == nil {
 		if idemStore != nil {
-			return []hertzapp.HandlerFunc{mw.Idempotency(idemStore)}
+			return []hertzapp.HandlerFunc{middleware.Idempotency(idemStore)}
 		}
 		return nil
 	}
-	var opts []mw.AuthOption
+	var opts []middleware.AuthOption
 	if drain != nil {
-		opts = append(opts, mw.WithDrainChecker(drain))
+		opts = append(opts, middleware.WithDrainChecker(drain))
 	}
 	chain := []hertzapp.HandlerFunc{
-		mw.Auth(verifier, opts...),
-		mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient),
+		middleware.Auth(verifier, opts...),
+		middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient),
 	}
 	if idemStore != nil {
-		chain = append(chain, mw.Idempotency(idemStore))
+		chain = append(chain, middleware.Idempotency(idemStore))
 	}
 	return chain
 }
@@ -331,7 +331,7 @@ func makePTYWSAuthenticator(deviceSvc *authsvc.DeviceAuthService) realtime.PTYWS
 	}
 }
 
-func authenticateWSRequest(r *http.Request, deviceSvc *authsvc.DeviceAuthService, channel string) (*mw.Principal, error) {
+func authenticateWSRequest(r *http.Request, deviceSvc *authsvc.DeviceAuthService, channel string) (*middleware.Principal, error) {
 	if rawAuth := strings.TrimSpace(r.Header.Get("Authorization")); rawAuth != "" {
 		parts := strings.SplitN(rawAuth, " ", 2)
 		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || strings.TrimSpace(parts[1]) == "" {

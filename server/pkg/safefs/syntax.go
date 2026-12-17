@@ -53,9 +53,13 @@ func StripExtendedPrefix(raw string) string {
 	return raw
 }
 
-// IsUNCPath reports whether raw starts with \\ or // (Windows SMB/UNC path).
+// IsUNCPath reports whether raw starts with \\ or // (including mixed-slash
+// variants such as /\ or \/ used to smuggle Windows SMB/UNC paths).
 func IsUNCPath(raw string) bool {
-	return strings.HasPrefix(raw, `\\`) || strings.HasPrefix(raw, `//`)
+	if len(raw) < 2 {
+		return false
+	}
+	return (raw[0] == '\\' || raw[0] == '/') && (raw[1] == '\\' || raw[1] == '/')
 }
 
 // IsWindowsDriveRelative reports paths like "C:foo" or "C:" without a slash

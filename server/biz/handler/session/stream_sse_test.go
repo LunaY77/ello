@@ -19,7 +19,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	sessionhandler "github.com/LunaY77/ello/server/biz/handler/session"
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	sessionrouter "github.com/LunaY77/ello/server/biz/router/session"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
@@ -61,7 +61,7 @@ func TestSessionSSEEmptyStreamImmediateConnectedHeaderAndFirstEvent(t *testing.T
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 
 	tmpDir := t.TempDir()
 	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
@@ -135,7 +135,7 @@ func TestSessionSSEEmptyStreamImmediateConnectedHeaderAndFirstEvent(t *testing.T
 		server.WithStreamBody(true),
 		server.WithExitWaitTime(500*time.Millisecond),
 	)
-	h.Use(mw.Recovery(), mw.RequestID())
+	h.Use(middleware.Recovery(), middleware.RequestID())
 	sessionrouter.Register(h, handler)
 	h.OnShutdown = append(h.OnShutdown, func(shutdownCtx context.Context) {
 		handler.CancelAllStreams(shutdownCtx)

@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
-	"github.com/LunaY77/ello/server/biz/mw"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -75,10 +75,10 @@ func TestRevocationPreventsCacheResurrectionRace(t *testing.T) {
 		t.Fatalf("ExchangePairingCode: %v", err)
 	}
 
-	ticketResp, err := svc.IssueStreamTicket(ctx, &mw.Principal{
+	ticketResp, err := svc.IssueStreamTicket(ctx, &middleware.Principal{
 		Kind:     "device",
 		DeviceID: exResp.GetDeviceId(),
-		Role:     mw.RoleUIClient,
+		Role:     middleware.RoleUIClient,
 	}, "events")
 	if err != nil {
 		t.Fatalf("IssueStreamTicket: %v", err)

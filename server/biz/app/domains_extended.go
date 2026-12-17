@@ -16,7 +16,7 @@ import (
 	hbhandler "github.com/LunaY77/ello/server/biz/handler/hostbridge"
 	orchhandler "github.com/LunaY77/ello/server/biz/handler/orchestrate"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	autorouter "github.com/LunaY77/ello/server/biz/router/automation"
 	connrouter "github.com/LunaY77/ello/server/biz/router/connector"
 	hbrouter "github.com/LunaY77/ello/server/biz/router/hostbridge"
@@ -223,7 +223,7 @@ func mountExtendedPublicRouters(
 	deviceSvc *authsvc.DeviceAuthService,
 	domains *domainBundle,
 	drain *DrainState,
-	idemStore mw.IdempotencyStore,
+	idemStore middleware.IdempotencyStore,
 	redactor *SecretRedactorAdapter,
 ) {
 	hbHandler := hbhandler.NewHandler(hbhandler.Config{

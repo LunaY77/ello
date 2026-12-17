@@ -13,7 +13,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"google.golang.org/protobuf/types/known/structpb"
 
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	svc "github.com/LunaY77/ello/server/biz/service/connector"
@@ -34,7 +34,7 @@ const callerScopeKey callerScopeCtxKey = 1
 type Config struct {
 	Manager      *svc.Manager
 	GitHub       *svc.GitHubService
-	DrainChecker mw.DrainChecker
+	DrainChecker middleware.DrainChecker
 	Redactor     svc.SecretRedactor
 }
 
@@ -42,7 +42,7 @@ type Config struct {
 type Handler struct {
 	manager      *svc.Manager
 	github       *svc.GitHubService
-	drainChecker mw.DrainChecker
+	drainChecker middleware.DrainChecker
 	redactor     svc.SecretRedactor
 }
 

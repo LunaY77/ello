@@ -13,7 +13,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/LunaY77/ello/server/biz/dal"
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -228,7 +228,7 @@ func initGitRepoForJunctionTest(t *testing.T, repoDir string) {
 // Directory Junction (mklink /J) and verifies DiscardHunk and StageHunk block
 // every variant with zero outside file creation or deletion.
 func TestWindowsNTFSJunctionHunkPatchPrefixSmugglingBlock(t *testing.T) {
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 	ctx := context.Background()
 	sandbox := t.TempDir()
 	outside := t.TempDir()

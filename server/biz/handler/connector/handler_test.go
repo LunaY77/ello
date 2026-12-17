@@ -20,7 +20,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	handler "github.com/LunaY77/ello/server/biz/handler/connector"
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	connrouter "github.com/LunaY77/ello/server/biz/router/connector"
 	svc "github.com/LunaY77/ello/server/biz/service/connector"
@@ -36,20 +36,20 @@ var (
 
 type testVerifier struct{}
 
-func (testVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*mw.Principal, error) {
+func (testVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*middleware.Principal, error) {
 	switch rawToken {
 	case "admin-token":
-		return mw.LocalAdminPrincipal(), nil
+		return middleware.LocalAdminPrincipal(), nil
 	case "ui-token":
-		return &mw.Principal{Kind: "device", DeviceID: "dev_ui", Role: mw.RoleUIClient, Scopes: []string{"*"}}, nil
+		return &middleware.Principal{Kind: "device", DeviceID: "dev_ui", Role: middleware.RoleUIClient, Scopes: []string{"*"}}, nil
 	case "node-token":
-		return &mw.Principal{Kind: "device", DeviceID: "dev_node", Role: mw.RoleExecutionNode, Scopes: []string{"host_bridge"}}, nil
+		return &middleware.Principal{Kind: "device", DeviceID: "dev_node", Role: middleware.RoleExecutionNode, Scopes: []string{"host_bridge"}}, nil
 	default:
 		return nil, errno.Unauthorized
 	}
 }
 
-func (testVerifier) VerifyStreamTicket(_ context.Context, _, _ string) (*mw.Principal, error) {
+func (testVerifier) VerifyStreamTicket(_ context.Context, _, _ string) (*middleware.Principal, error) {
 	return nil, errno.Unauthorized
 }
 

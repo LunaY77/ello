@@ -19,8 +19,8 @@ import (
 	"github.com/gorilla/websocket"
 
 	bizapp "github.com/LunaY77/ello/server/biz/app"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
-	"github.com/LunaY77/ello/server/biz/mw"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -557,7 +557,7 @@ func TestIdempotencyBodyLimitAndNetworkBoundary(t *testing.T) {
 	})
 
 	// 1. Idempotency-Key canonical JSON replay + cross-resource 409 conflict.
-	idemHeaders := map[string]string{mw.IdempotencyKeyHeader: "idem-settings-1"}
+	idemHeaders := map[string]string{middleware.IdempotencyKeyHeader: "idem-settings-1"}
 	resp1, raw1 := doHTTPJSON(t, http.MethodPatch, srv.BaseURL+"/v1/settings", srv.APIToken, idemHeaders,
 		`{"keep_awake":true,"expected_revision":1}`)
 	if resp1.StatusCode != http.StatusOK {
@@ -567,8 +567,8 @@ func TestIdempotencyBodyLimitAndNetworkBoundary(t *testing.T) {
 	// Reordered JSON keys with whitespace -> identical canonical SHA-256 -> replayed 200 with X-Idempotent-Replay: true.
 	resp2, raw2 := doHTTPJSON(t, http.MethodPatch, srv.BaseURL+"/v1/settings", srv.APIToken, idemHeaders,
 		`{ "expected_revision": 1 , "keep_awake": true }`)
-	if resp2.StatusCode != http.StatusOK || resp2.Header.Get(mw.IdempotencyReplayHeader) != "true" {
-		t.Fatalf("canonical replay = %d replayHdr=%q body=%s", resp2.StatusCode, resp2.Header.Get(mw.IdempotencyReplayHeader), string(raw2))
+	if resp2.StatusCode != http.StatusOK || resp2.Header.Get(middleware.IdempotencyReplayHeader) != "true" {
+		t.Fatalf("canonical replay = %d replayHdr=%q body=%s", resp2.StatusCode, resp2.Header.Get(middleware.IdempotencyReplayHeader), string(raw2))
 	}
 	if string(raw2) != string(raw1) {
 		t.Fatalf("replayed body mismatch: got %s want %s", string(raw2), string(raw1))
@@ -601,8 +601,8 @@ func TestIdempotencyBodyLimitAndNetworkBoundary(t *testing.T) {
 	srv2 := startRealElloServer(t, liveServerOpts{DataDir: dataDir, DBPath: dbPath})
 	resp3, _ := doHTTPJSON(t, http.MethodPatch, srv2.BaseURL+"/v1/settings", srv2.APIToken, idemHeaders,
 		`{"expected_revision":1,"keep_awake":true}`)
-	if resp3.StatusCode != http.StatusOK || resp3.Header.Get(mw.IdempotencyReplayHeader) != "true" {
-		t.Fatalf("post-restart idempotent replay failed: status=%d replayHdr=%q", resp3.StatusCode, resp3.Header.Get(mw.IdempotencyReplayHeader))
+	if resp3.StatusCode != http.StatusOK || resp3.Header.Get(middleware.IdempotencyReplayHeader) != "true" {
+		t.Fatalf("post-restart idempotent replay failed: status=%d replayHdr=%q", resp3.StatusCode, resp3.Header.Get(middleware.IdempotencyReplayHeader))
 	}
 
 	// 3. NetworkBoundary 403 FORBIDDEN:
@@ -612,12 +612,12 @@ func TestIdempotencyBodyLimitAndNetworkBoundary(t *testing.T) {
 		t.Fatalf("expected public listen host to fail, got err=%v stderr=%q", cliErr, errOut)
 	}
 
-	//    (b) Real bizapp.NetGuardPeerClassifier wired into mw.NetworkBoundary rejects public peer IP with 403
+	//    (b) Real bizapp.NetGuardPeerClassifier wired into middleware.NetworkBoundary rejects public peer IP with 403
 	//        even when spoofed X-Forwarded-For: 127.0.0.1 header is sent.
 	classifier := bizapp.NewNetGuardPeerClassifier(bizapp.PeerClassifierConfig{
 		Policy: netguard.SourcePolicy{AllowPublic: false, RefusePublic: true},
 	})
-	nbMw := mw.NetworkBoundary(classifier)
+	nbMw := middleware.NetworkBoundary(classifier)
 	rc := app.NewContext(1)
 	rc.Request.Header.SetMethod(http.MethodGet)
 	rc.Request.SetRequestURI("/v1/health")

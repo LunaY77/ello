@@ -11,20 +11,20 @@ import (
 
 	"github.com/bytedance/gopkg/util/gopool"
 
+	"github.com/LunaY77/ello/server/biz/middleware"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
-	"github.com/LunaY77/ello/server/biz/mw"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// VerifyBearerToken implements mw.TokenVerifier: it checks the local daemon
+// VerifyBearerToken implements middleware.TokenVerifier: it checks the local daemon
 // api.token in constant time, then verifies revocable ello_dev_ tokens with
 // anti-resurrection revocation caching and constant-time HMAC matching.
-func (s *DeviceAuthService) VerifyBearerToken(ctx context.Context, rawToken, clientIP string) (*mw.Principal, error) {
+func (s *DeviceAuthService) VerifyBearerToken(ctx context.Context, rawToken, clientIP string) (*middleware.Principal, error) {
 	if rawToken == "" {
 		return nil, errno.MissingAuth
 	}
 	if len(s.apiTokenBytes) > 0 && subtle.ConstantTimeCompare([]byte(rawToken), s.apiTokenBytes) == 1 {
-		return mw.LocalAdminPrincipal(), nil
+		return middleware.LocalAdminPrincipal(), nil
 	}
 	if !strings.HasPrefix(rawToken, DeviceTokenPrefix) {
 		return nil, errno.Unauthorized
@@ -50,10 +50,10 @@ func (s *DeviceAuthService) VerifyBearerToken(ctx context.Context, rawToken, cli
 	s.registerTokenSecrets(rawToken, rawSecret)
 	s.scheduleLastSeenTouch(ctx, deviceID, clientIP)
 
-	return &mw.Principal{
+	return &middleware.Principal{
 		Kind:     "device",
 		DeviceID: entry.deviceID,
-		Role:     mw.Role(entry.role),
+		Role:     middleware.Role(entry.role),
 		Scopes:   append([]string(nil), entry.scopes...),
 		HostID:   entry.hostID,
 	}, nil
@@ -62,7 +62,7 @@ func (s *DeviceAuthService) VerifyBearerToken(ctx context.Context, rawToken, cli
 // IssueStreamTicket issues a 30s single-use SSE/WS ticket scoped by caller role.
 func (s *DeviceAuthService) IssueStreamTicket(
 	_ context.Context,
-	principal *mw.Principal,
+	principal *middleware.Principal,
 	channel string,
 ) (*authmodel.StreamTicketResponse, error) {
 	if principal == nil {
@@ -88,16 +88,16 @@ func (s *DeviceAuthService) IssueStreamTicket(
 	}, nil
 }
 
-func resolveAllowedStreamChannels(role mw.Role, ch string) ([]string, error) {
+func resolveAllowedStreamChannels(role middleware.Role, ch string) ([]string, error) {
 	switch role {
-	case mw.RoleExecutionNode, mw.RoleRemoteNode:
+	case middleware.RoleExecutionNode, middleware.RoleRemoteNode:
 		if ch != "" && ch != "host_bridge" {
 			return nil, errno.Forbidden.
 				WithMessage(fmt.Sprintf("Execution nodes can only request stream tickets for 'host_bridge', not '%s'.", ch)).
 				WithDetails(map[string]string{"role": string(role), "channel": ch})
 		}
 		return []string{"host_bridge"}, nil
-	case mw.RoleUIClient, mw.RoleRemoteMobile:
+	case middleware.RoleUIClient, middleware.RoleRemoteMobile:
 		if ch == "host_bridge" {
 			return nil, errno.Forbidden.
 				WithMessage("UI clients are not permitted to request stream tickets for 'host_bridge'.").
@@ -115,8 +115,8 @@ func resolveAllowedStreamChannels(role mw.Role, ch string) ([]string, error) {
 	}
 }
 
-// VerifyStreamTicket implements mw.TokenVerifier for one-time SSE/WS tickets.
-func (s *DeviceAuthService) VerifyStreamTicket(ctx context.Context, ticket, channel string) (*mw.Principal, error) {
+// VerifyStreamTicket implements middleware.TokenVerifier for one-time SSE/WS tickets.
+func (s *DeviceAuthService) VerifyStreamTicket(ctx context.Context, ticket, channel string) (*middleware.Principal, error) {
 	rec, allowed := s.streamTickets.ConsumeRecord(ticket, channel)
 	if rec == nil {
 		return nil, errno.Unauthorized
@@ -136,17 +136,17 @@ func (s *DeviceAuthService) VerifyStreamTicket(ctx context.Context, ticket, chan
 			role = rec.Role
 		}
 		if role == "" {
-			role = string(mw.RoleUIClient)
+			role = string(middleware.RoleUIClient)
 		}
-		return &mw.Principal{
+		return &middleware.Principal{
 			Kind:     "device",
 			DeviceID: entry.deviceID,
-			Role:     mw.Role(role),
+			Role:     middleware.Role(role),
 			Scopes:   append([]string(nil), entry.scopes...),
 			HostID:   entry.hostID,
 		}, nil
 	}
-	return mw.LocalAdminPrincipal(), nil
+	return middleware.LocalAdminPrincipal(), nil
 }
 
 // IsDeviceActive reports whether deviceID currently exists and is not revoked.

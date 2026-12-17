@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/LunaY77/ello/server/biz/dal/model"
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/service/workspace"
 	"github.com/LunaY77/ello/server/biz/service/workspacert"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -140,7 +140,7 @@ func (g *stubTreeGuard) Close() error {
 // TestTerminalServiceLifecycleAndEnvFilter covers terminal lifecycle routes and env filtering,
 // CredentialFilter secret stripping, CWD sandboxing, and real pkg/pty lifecycle.
 func TestTerminalServiceLifecycleAndEnvFilter(t *testing.T) {
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 	ctx := context.Background()
 	root := t.TempDir()
 	db := openTestDB(t)
@@ -351,7 +351,7 @@ func TestPortScannerDiscoveryAndCacheTTL(t *testing.T) {
 // TestWatcherBridgeDebouncedGlobalSSEAndCallbacks covers debounced fs and git
 // global SSE events, ref-counting, glob callbacks, and zero-leak Close.
 func TestWatcherBridgeDebouncedGlobalSSEAndCallbacks(t *testing.T) {
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 	ctx := context.Background()
 	root := t.TempDir()
 
@@ -461,7 +461,7 @@ func (f *fakeSessionPublisher) PublishSessionEvent(sessionID, eventType, _, _ st
 
 // TestWorkbenchServiceAllEndpointsAndRollback covers workbench ack and all 6 internal workbench endpoints.
 func TestWorkbenchServiceAllEndpointsAndRollback(t *testing.T) {
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 	ctx := context.Background()
 	root := t.TempDir()
 	elloHome := t.TempDir()
@@ -650,7 +650,7 @@ func TestWorkbenchServiceAllEndpointsAndRollback(t *testing.T) {
 // (2) ResolveShell, CreateTerminal, and non-exit AttachTerminal failure paths
 // reclaim newly created leases cleanly without disturbing pre-existing leases.
 func TestWorkbenchServicePrematureAttachESRCHAndLeaseCleanup(t *testing.T) {
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 	ctx := context.Background()
 	root := t.TempDir()
 	elloHome := t.TempDir()
@@ -878,7 +878,7 @@ func TestWorkbenchAckTimeoutSynctest(t *testing.T) {
 
 // TestInternalWorktreeServiceAll4Routes covers all 4 internal worktree endpoints with a real Git repo.
 func TestInternalWorktreeServiceAll4Routes(t *testing.T) {
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 	ctx := context.Background()
 	repoDir := t.TempDir()
 	initRealGitRepo(t, repoDir)

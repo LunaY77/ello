@@ -4,15 +4,15 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 )
 
 // MiddlewareConfig configures authentication, role enforcement, drain guard,
 // and idempotency middlewares attached to control-plane routes.
 type MiddlewareConfig struct {
-	Verifier    mw.TokenVerifier
-	DrainCheck  mw.DrainChecker
-	Idempotency mw.IdempotencyStore
+	Verifier    middleware.TokenVerifier
+	DrainCheck  middleware.DrainChecker
+	Idempotency middleware.IdempotencyStore
 }
 
 // RegisterProtected mounts all 13 control-plane routes onto r with explicit
@@ -27,8 +27,8 @@ func (cfg MiddlewareConfig) routeMiddleware(op string) []app.HandlerFunc {
 		if cfg.DrainCheck == nil {
 			return nil
 		}
-		return []app.HandlerFunc{mw.RequireWriteNotDraining(cfg.DrainCheck)}
-	case "IssueStreamTicket":
+		return []app.HandlerFunc{middleware.RequireWriteNotDraining(cfg.DrainCheck)}
+	case "GetHealth", "IssueStreamTicket":
 		return cfg.anyAuthMw()
 	case "StreamEvents":
 		return cfg.streamAuthMw()
@@ -41,16 +41,16 @@ func (cfg MiddlewareConfig) controlPlaneAuthMw() []app.HandlerFunc {
 	if cfg.Verifier == nil {
 		return nil
 	}
-	var opts []mw.AuthOption
+	var opts []middleware.AuthOption
 	if cfg.DrainCheck != nil {
-		opts = append(opts, mw.WithDrainChecker(cfg.DrainCheck))
+		opts = append(opts, middleware.WithDrainChecker(cfg.DrainCheck))
 	}
 	chain := []app.HandlerFunc{
-		mw.Auth(cfg.Verifier, opts...),
-		mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient),
+		middleware.Auth(cfg.Verifier, opts...),
+		middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient),
 	}
 	if cfg.Idempotency != nil {
-		chain = append(chain, mw.Idempotency(cfg.Idempotency))
+		chain = append(chain, middleware.Idempotency(cfg.Idempotency))
 	}
 	return chain
 }
@@ -59,11 +59,11 @@ func (cfg MiddlewareConfig) anyAuthMw() []app.HandlerFunc {
 	if cfg.Verifier == nil {
 		return nil
 	}
-	var opts []mw.AuthOption
+	var opts []middleware.AuthOption
 	if cfg.DrainCheck != nil {
-		opts = append(opts, mw.WithDrainChecker(cfg.DrainCheck))
+		opts = append(opts, middleware.WithDrainChecker(cfg.DrainCheck))
 	}
-	return []app.HandlerFunc{mw.Auth(cfg.Verifier, opts...)}
+	return []app.HandlerFunc{middleware.Auth(cfg.Verifier, opts...)}
 }
 
 func (cfg MiddlewareConfig) streamAuthMw() []app.HandlerFunc {
@@ -71,7 +71,7 @@ func (cfg MiddlewareConfig) streamAuthMw() []app.HandlerFunc {
 		return nil
 	}
 	return []app.HandlerFunc{
-		mw.Auth(cfg.Verifier, mw.WithStreamChannel("events")),
-		mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient),
+		middleware.Auth(cfg.Verifier, middleware.WithStreamChannel("events")),
+		middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient),
 	}
 }

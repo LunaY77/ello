@@ -5,7 +5,7 @@ import (
 	"errors"
 	"net/netip"
 
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 	"github.com/LunaY77/ello/server/pkg/netguard"
@@ -21,7 +21,7 @@ type PeerClassifierConfig struct {
 }
 
 // NetGuardPeerClassifier adapts netguard.NetworkClassifier and TailscaleClient
-// to mw.PeerClassifier.
+// to middleware.PeerClassifier.
 type NetGuardPeerClassifier struct {
 	classifier            netguard.NetworkClassifier
 	policy                netguard.SourcePolicy
@@ -41,7 +41,7 @@ func NewNetGuardPeerClassifier(cfg PeerClassifierConfig) *NetGuardPeerClassifier
 	}
 }
 
-var _ mw.PeerClassifier = (*NetGuardPeerClassifier)(nil)
+var _ middleware.PeerClassifier = (*NetGuardPeerClassifier)(nil)
 
 // IsAllowedPeer classifies peerAddr through netguard.NetworkClassifier and,
 // when configured, verifies Tailscale CGNAT/ULA peers via LocalAPI WhoIs.

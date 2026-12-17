@@ -10,4 +10,6 @@
 //   - Atomic secret-file publication and strict owner-only ACL enforcement
 //     (0600 on Unix; protected user-SID DACL on Windows with fail-closed error
 //     propagation).
+//   - Canonical hashed per-session scratch directory resolution (ScratchDirFor)
+//     shared across session visuals and workbench runtime services.
 package safefs

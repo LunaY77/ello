@@ -12,7 +12,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 )
 
 type persistedIdempotencyEnvelope struct {
@@ -22,7 +22,7 @@ type persistedIdempotencyEnvelope struct {
 }
 
 // IdempotencyStoreAdapter adapts SQLite IdempotencyKeyRepo to the narrow
-// mw.IdempotencyStore interface with full Content-Type and exact body
+// middleware.IdempotencyStore interface with full Content-Type and exact body
 // round-trip preservation across server restarts.
 type IdempotencyStoreAdapter struct {
 	pair *dal.DBPair
@@ -42,10 +42,10 @@ func NewIdempotencyStoreAdapter(pair *dal.DBPair, ttl time.Duration) *Idempotenc
 	}
 }
 
-var _ mw.IdempotencyStore = (*IdempotencyStoreAdapter)(nil)
+var _ middleware.IdempotencyStore = (*IdempotencyStoreAdapter)(nil)
 
 // Get retrieves an active (non-expired) idempotency record by key from ReaderDB.
-func (a *IdempotencyStoreAdapter) Get(ctx context.Context, key string) (*mw.IdempotencyRecord, bool, error) {
+func (a *IdempotencyStoreAdapter) Get(ctx context.Context, key string) (*middleware.IdempotencyRecord, bool, error) {
 	ik := a.pair.ReaderQuery.IdempotencyKey
 	row, err := ik.WithContext(ctx).Where(ik.IdemKey.Eq(key)).First()
 	if err != nil {
@@ -60,7 +60,7 @@ func (a *IdempotencyStoreAdapter) Get(ctx context.Context, key string) (*mw.Idem
 	}
 
 	contentType, body := decodeIdempotencyPayload(row.ResponseJSON)
-	return &mw.IdempotencyRecord{
+	return &middleware.IdempotencyRecord{
 		Key:         row.IdemKey,
 		Method:      row.Method,
 		Route:       row.Route,
@@ -73,7 +73,7 @@ func (a *IdempotencyStoreAdapter) Get(ctx context.Context, key string) (*mw.Idem
 
 // Save persists record into SQLite via IdempotencyKeyRepo.Save with the
 // adapter's configured retention TTL.
-func (a *IdempotencyStoreAdapter) Save(ctx context.Context, record mw.IdempotencyRecord) error {
+func (a *IdempotencyStoreAdapter) Save(ctx context.Context, record middleware.IdempotencyRecord) error {
 	encoded, err := encodeIdempotencyPayload(record.ContentType, record.Response)
 	if err != nil {
 		return err

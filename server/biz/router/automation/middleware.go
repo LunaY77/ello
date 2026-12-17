@@ -7,7 +7,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/route"
 
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	svc "github.com/LunaY77/ello/server/biz/service/automation"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -16,8 +16,8 @@ import (
 // MiddlewareConfig configures authentication and drain enforcement for the 14
 // public /v1/browser/* routes.
 type MiddlewareConfig struct {
-	Verifier   mw.TokenVerifier
-	DrainCheck mw.DrainChecker
+	Verifier   middleware.TokenVerifier
+	DrainCheck middleware.DrainChecker
 }
 
 // RegisterProtected mounts all 14 public browser automation routes onto r with
@@ -26,13 +26,13 @@ func RegisterProtected(r route.IRouter, h ServiceHandler, cfg MiddlewareConfig, 
 	chain := make([]app.HandlerFunc, 0, len(extraMW)+3)
 	chain = append(chain, extraMW...)
 	if cfg.Verifier != nil {
-		var opts []mw.AuthOption
+		var opts []middleware.AuthOption
 		if cfg.DrainCheck != nil {
-			opts = append(opts, mw.WithDrainChecker(cfg.DrainCheck))
+			opts = append(opts, middleware.WithDrainChecker(cfg.DrainCheck))
 		}
-		chain = append(chain, mw.Auth(cfg.Verifier, opts...))
+		chain = append(chain, middleware.Auth(cfg.Verifier, opts...))
 	}
-	chain = append(chain, mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient), RejectForbiddenBrowserPageIDMiddleware())
+	chain = append(chain, middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient), RejectForbiddenBrowserPageIDMiddleware())
 	Register(r, h, chain...)
 }
 

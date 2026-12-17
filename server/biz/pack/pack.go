@@ -15,7 +15,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 	"github.com/cloudwego/hertz/pkg/route/param"
 
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -35,11 +35,11 @@ func JSON(c *app.RequestContext, status int, data any) {
 }
 
 // Error writes err as a canonical Ello REST error envelope preserving status codes.
-func Error(c *app.RequestContext, err error) { mw.WriteError(c, err) }
+func Error(c *app.RequestContext, err error) { middleware.WriteError(c, err) }
 
 // ClientIP resolves the verified client IP for rate limiting and audit, defaulting to 127.0.0.1.
 func ClientIP(c *app.RequestContext) string {
-	if addr, isUnix, ok := mw.ExtractRealClientIP(c); ok && !isUnix {
+	if addr, isUnix, ok := middleware.ExtractRealClientIP(c); ok && !isUnix {
 		return addr.String()
 	}
 	return "127.0.0.1"

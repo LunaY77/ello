@@ -16,8 +16,8 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 
+	"github.com/LunaY77/ello/server/biz/middleware"
 	hbmodel "github.com/LunaY77/ello/server/biz/model/public/hostbridge"
-	"github.com/LunaY77/ello/server/biz/mw"
 	"github.com/LunaY77/ello/server/biz/pack"
 	svc "github.com/LunaY77/ello/server/biz/service/hostbridge"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -29,19 +29,19 @@ const ArtifactUploadRoutePath = "/v1/hosts/:host_id/artifacts"
 
 // ArtifactBodyLimitOverride returns the route-level 50 MiB body limit override
 // for POST /v1/hosts/:host_id/artifacts without relaxing the global 25 MiB cap.
-func ArtifactBodyLimitOverride() mw.RouteBodyLimit {
-	return mw.RouteBodyLimit{
+func ArtifactBodyLimitOverride() middleware.RouteBodyLimit {
+	return middleware.RouteBodyLimit{
 		Method:   http.MethodPost,
 		Path:     ArtifactUploadRoutePath,
-		MaxBytes: mw.ArtifactUploadMaxBodyBytes,
+		MaxBytes: middleware.ArtifactUploadMaxBodyBytes,
 	}
 }
 
 // Config configures the thin HostBridge Hertz Handler via explicit dependency injection.
 type Config struct {
 	Bridge        *svc.Bridge
-	Verifier      mw.TokenVerifier
-	DrainChecker  mw.DrainChecker
+	Verifier      middleware.TokenVerifier
+	DrainChecker  middleware.DrainChecker
 	ArtifactsRoot string
 }
 
@@ -49,8 +49,8 @@ type Config struct {
 // GET /v1/hosts/bridge (WebSocket) to the hostbridge domain service.
 type Handler struct {
 	bridge        *svc.Bridge
-	verifier      mw.TokenVerifier
-	drainChecker  mw.DrainChecker
+	verifier      middleware.TokenVerifier
+	drainChecker  middleware.DrainChecker
 	artifactsRoot string
 	wsConnSeq     atomic.Uint64
 }
@@ -174,7 +174,7 @@ func (h *Handler) isDraining() bool {
 	return h.drainChecker != nil && h.drainChecker.IsDraining()
 }
 
-func (h *Handler) authorizeArtifactTarget(principal *mw.Principal, safeHostID string) error {
+func (h *Handler) authorizeArtifactTarget(principal *middleware.Principal, safeHostID string) error {
 	activeHost, exists := h.bridge.Registry().Get(safeHostID, false)
 	if isNodeRole(principal.Role) {
 		if principal.HostID != "" && principal.HostID != safeHostID {
@@ -213,16 +213,16 @@ func (h *Handler) resolveArtifactsRoot() (string, error) {
 	return filepath.Join(baseHome, "artifacts", "remote"), nil
 }
 
-func resolvePrincipal(ctx context.Context, c *app.RequestContext) (*mw.Principal, bool) {
-	if p, ok := mw.PrincipalFromRequest(c); ok && p != nil {
+func resolvePrincipal(ctx context.Context, c *app.RequestContext) (*middleware.Principal, bool) {
+	if p, ok := middleware.PrincipalFromRequest(c); ok && p != nil {
 		return p, true
 	}
-	return mw.PrincipalFromContext(ctx)
+	return middleware.PrincipalFromContext(ctx)
 }
 
-func isNodeRole(role mw.Role) bool {
-	norm := mw.Role(strings.ToLower(strings.TrimSpace(string(role))))
-	return norm == mw.RoleExecutionNode || norm == mw.RoleRemoteNode
+func isNodeRole(role middleware.Role) bool {
+	norm := middleware.Role(strings.ToLower(strings.TrimSpace(string(role))))
+	return norm == middleware.RoleExecutionNode || norm == middleware.RoleRemoteNode
 }
 
 func checkContentLengthHeader(c *app.RequestContext, maxBytes int64, hostID string) error {

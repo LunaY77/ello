@@ -25,8 +25,8 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	authhandler "github.com/LunaY77/ello/server/biz/handler/auth"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
-	"github.com/LunaY77/ello/server/biz/mw"
 	"github.com/LunaY77/ello/server/biz/pack"
 	authrouter "github.com/LunaY77/ello/server/biz/router/auth"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
@@ -41,7 +41,7 @@ func startFullAuthTestServer(t *testing.T) (string, *realtime.Hub, func()) {
 
 func startFullAuthTestServerWithHeartbeat(t *testing.T, heartbeat time.Duration) (string, *realtime.Hub, func()) {
 	t.Helper()
-	mw.RegisterGoPoolPanicHandler(nil)
+	middleware.RegisterGoPoolPanicHandler(nil)
 
 	pair, err := dal.Open(context.Background(), dal.Options{Path: ":memory:"})
 	if err != nil {
@@ -84,14 +84,14 @@ func startFullAuthTestServerWithHeartbeat(t *testing.T, heartbeat time.Duration)
 		server.WithExitWaitTime(500*time.Millisecond),
 	)
 	h.Use(
-		mw.Recovery(),
-		mw.RequestID(),
-		mw.NetworkBoundary(mw.DefaultPeerClassifier{AllowPublic: false, RefusePublic: true}),
-		mw.BodyLimit(mw.BodyLimitConfig{DefaultMaxBytes: mw.DefaultMaxBodyBytes}),
+		middleware.Recovery(),
+		middleware.RequestID(),
+		middleware.NetworkBoundary(middleware.DefaultPeerClassifier{AllowPublic: false, RefusePublic: true}),
+		middleware.BodyLimit(middleware.BodyLimitConfig{DefaultMaxBytes: middleware.DefaultMaxBodyBytes}),
 	)
 	authrouter.RegisterProtected(h, handler, authrouter.MiddlewareConfig{
 		Verifier:    deviceSvc,
-		Idempotency: mw.NewMemoryIdempotencyStore(),
+		Idempotency: middleware.NewMemoryIdempotencyStore(),
 	})
 	// Mount a live WebSocket channel authenticated by device Bearer token for 4401 E2E testing.
 	h.GET("/v1/ws", hub.DeviceWSHandler(func(r *http.Request) (string, int, string) {

@@ -1,4 +1,4 @@
-package mw_test
+package middleware_test
 
 import (
 	"bytes"
@@ -18,7 +18,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/network/standard"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 
-	"github.com/LunaY77/ello/server/biz/mw"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -34,19 +34,19 @@ func (f *fakePeerClassifier) IsAllowedPeer(_ context.Context, addr netip.Addr) (
 }
 
 type fakeVerifier struct {
-	bearer map[string]*mw.Principal
-	ticket map[string]*mw.Principal
+	bearer map[string]*middleware.Principal
+	ticket map[string]*middleware.Principal
 	err    error
 }
 
-func (f *fakeVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*mw.Principal, error) {
+func (f *fakeVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*middleware.Principal, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
 	return f.bearer[rawToken], nil
 }
 
-func (f *fakeVerifier) VerifyStreamTicket(_ context.Context, ticket, channel string) (*mw.Principal, error) {
+func (f *fakeVerifier) VerifyStreamTicket(_ context.Context, ticket, channel string) (*middleware.Principal, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -69,18 +69,18 @@ func decodeErrEnvelope(t *testing.T, body []byte) errno.Envelope {
 }
 
 func TestRequestIDRecoveryAndOTelTracing(t *testing.T) {
-	tracerOpt, traceMw := mw.NewOTelTracing()
+	tracerOpt, traceMw := middleware.NewOTelTracing()
 	var capturedPanic any
 	h := server.New(tracerOpt, server.WithTransport(standard.NewTransporter))
 	h.Use(
-		mw.RecoveryWithHook(func(_ context.Context, _ *app.RequestContext, r any, _ []byte) {
+		middleware.RecoveryWithHook(func(_ context.Context, _ *app.RequestContext, r any, _ []byte) {
 			capturedPanic = r
 		}),
-		mw.RequestID(),
+		middleware.RequestID(),
 		traceMw,
 	)
 	h.GET("/ok", func(_ context.Context, c *app.RequestContext) {
-		c.JSON(consts.StatusOK, map[string]string{"req_id": mw.RequestIDFromRequest(c)})
+		c.JSON(consts.StatusOK, map[string]string{"req_id": middleware.RequestIDFromRequest(c)})
 	})
 	h.GET("/panic", func(_ context.Context, _ *app.RequestContext) {
 		panic("super-secret-api-token-leaked-in-panic")
@@ -123,7 +123,7 @@ func TestRequestIDRecoveryAndOTelTracing(t *testing.T) {
 }
 
 func TestNetworkBoundaryStrictPeerClassification(t *testing.T) {
-	defaultClassifier := mw.DefaultPeerClassifier{AllowPublic: false, RefusePublic: true}
+	defaultClassifier := middleware.DefaultPeerClassifier{AllowPublic: false, RefusePublic: true}
 
 	allowedIPs := []string{
 		"127.0.0.1",
@@ -154,7 +154,7 @@ func TestNetworkBoundaryStrictPeerClassification(t *testing.T) {
 	}
 
 	// RefusePublic overrides AllowPublic.
-	refuseWins := mw.DefaultPeerClassifier{AllowPublic: true, RefusePublic: true}
+	refuseWins := middleware.DefaultPeerClassifier{AllowPublic: true, RefusePublic: true}
 	if ok, _ := refuseWins.IsAllowedPeer(context.Background(), netip.MustParseAddr("8.8.8.8")); ok {
 		t.Fatal("RefusePublic=true must override AllowPublic=true")
 	}
@@ -170,7 +170,7 @@ func TestNetworkBoundaryStrictPeerClassification(t *testing.T) {
 	// RequestContext exposes RemoteAddr() backed by conn; verify via fake conn.
 	rc.SetConn(fakeNetConn{remote: &net.TCPAddr{IP: net.ParseIP("8.8.8.8"), Port: 54321}})
 
-	handler := mw.NetworkBoundary(classifier)
+	handler := middleware.NetworkBoundary(classifier)
 	handler(context.Background(), rc)
 	if rc.Response.StatusCode() != http.StatusForbidden {
 		t.Fatalf("NetworkBoundary status = %d, want 403", rc.Response.StatusCode())
@@ -188,7 +188,7 @@ func TestNetworkBoundaryStrictPeerClassification(t *testing.T) {
 	unixRC.SetConn(fakeNetConn{remote: &net.UnixAddr{Name: "/tmp/ello.sock", Net: "unix"}})
 	called := false
 	unixRC.SetHandlers([]app.HandlerFunc{
-		mw.NetworkBoundary(classifier),
+		middleware.NetworkBoundary(classifier),
 		func(_ context.Context, c *app.RequestContext) {
 			called = true
 			c.SetStatusCode(http.StatusOK)
@@ -204,7 +204,7 @@ func TestNetworkBoundaryStrictPeerClassification(t *testing.T) {
 	unixCustomRC.SetConn(fakeNetConn{remote: fakeAddr{netName: "unix", value: ""}})
 	unixCustomCalled := false
 	unixCustomRC.SetHandlers([]app.HandlerFunc{
-		mw.NetworkBoundary(classifier),
+		middleware.NetworkBoundary(classifier),
 		func(_ context.Context, c *app.RequestContext) {
 			unixCustomCalled = true
 			c.SetStatusCode(http.StatusOK)
@@ -235,7 +235,7 @@ func TestNetworkBoundaryStrictPeerClassification(t *testing.T) {
 			badRC.SetConn(fakeNetConn{remote: tc.remote})
 			badCalled := false
 			badRC.SetHandlers([]app.HandlerFunc{
-				mw.NetworkBoundary(defaultClassifier),
+				middleware.NetworkBoundary(defaultClassifier),
 				func(_ context.Context, c *app.RequestContext) {
 					badCalled = true
 					c.SetStatusCode(http.StatusOK)
@@ -255,17 +255,17 @@ func TestNetworkBoundaryStrictPeerClassification(t *testing.T) {
 
 func TestBodyLimitDefault25MBAndRoute50MBOverride(t *testing.T) {
 	// Use small scaled ceilings in unit test AND verify exact 25MB/50MB constants.
-	if mw.DefaultMaxBodyBytes != 25*1024*1024 {
-		t.Fatalf("DefaultMaxBodyBytes = %d, want 25MiB", mw.DefaultMaxBodyBytes)
+	if middleware.DefaultMaxBodyBytes != 25*1024*1024 {
+		t.Fatalf("DefaultMaxBodyBytes = %d, want 25MiB", middleware.DefaultMaxBodyBytes)
 	}
-	if mw.ArtifactUploadMaxBodyBytes != 50*1024*1024 {
-		t.Fatalf("ArtifactUploadMaxBodyBytes = %d, want 50MiB", mw.ArtifactUploadMaxBodyBytes)
+	if middleware.ArtifactUploadMaxBodyBytes != 50*1024*1024 {
+		t.Fatalf("ArtifactUploadMaxBodyBytes = %d, want 50MiB", middleware.ArtifactUploadMaxBodyBytes)
 	}
 
 	h := server.New(server.WithTransport(standard.NewTransporter))
-	h.Use(mw.BodyLimit(mw.BodyLimitConfig{
+	h.Use(middleware.BodyLimit(middleware.BodyLimitConfig{
 		DefaultMaxBytes: 1024, // 1KB default for fast test
-		RouteOverrides: []mw.RouteBodyLimit{
+		RouteOverrides: []middleware.RouteBodyLimit{
 			{
 				Method:     consts.MethodPost,
 				PathPrefix: "/v1/artifacts/upload",
@@ -304,10 +304,10 @@ func TestBodyLimitDefault25MBAndRoute50MBOverride(t *testing.T) {
 	}
 
 	// Production 25MB/50MB Content-Length header enforcement without allocating 50MB buffers.
-	prodMW := mw.BodyLimit(mw.BodyLimitConfig{
-		DefaultMaxBytes: mw.DefaultMaxBodyBytes,
-		RouteOverrides: []mw.RouteBodyLimit{
-			{Method: consts.MethodPost, Path: "/v1/artifacts/upload", MaxBytes: mw.ArtifactUploadMaxBodyBytes},
+	prodMW := middleware.BodyLimit(middleware.BodyLimitConfig{
+		DefaultMaxBytes: middleware.DefaultMaxBodyBytes,
+		RouteOverrides: []middleware.RouteBodyLimit{
+			{Method: consts.MethodPost, Path: "/v1/artifacts/upload", MaxBytes: middleware.ArtifactUploadMaxBodyBytes},
 		},
 	})
 	rc26MB := app.NewContext(0)
@@ -346,7 +346,7 @@ func TestBodyLimitDefault25MBAndRoute50MBOverride(t *testing.T) {
 	}
 
 	// Streaming (chunked / no Content-Length) overflow returns 413 and sets Connection: close.
-	streamMW := mw.BodyLimit(mw.BodyLimitConfig{DefaultMaxBytes: 64})
+	streamMW := middleware.BodyLimit(middleware.BodyLimitConfig{DefaultMaxBytes: 64})
 	rcStream := app.NewContext(0)
 	rcStream.Request.SetMethod(consts.MethodPost)
 	rcStream.Request.SetRequestURI("/v1/normal")
@@ -361,11 +361,11 @@ func TestBodyLimitDefault25MBAndRoute50MBOverride(t *testing.T) {
 }
 
 func TestIdempotencyCanonicalReplayAndConflict(t *testing.T) {
-	store := mw.NewMemoryIdempotencyStore()
+	store := middleware.NewMemoryIdempotencyStore()
 	var executions atomic.Int32
 
 	h := server.New(server.WithTransport(standard.NewTransporter))
-	h.Use(mw.Idempotency(store))
+	h.Use(middleware.Idempotency(store))
 	h.POST("/v1/items", func(_ context.Context, c *app.RequestContext) {
 		n := executions.Add(1)
 		c.JSON(consts.StatusCreated, map[string]int32{"seq": n})
@@ -381,7 +381,7 @@ func TestIdempotencyCanonicalReplayAndConflict(t *testing.T) {
 	// 1. Initial call executes handler.
 	w1 := ut.PerformRequest(h.Engine, consts.MethodPost, "/v1/items",
 		&ut.Body{Body: strings.NewReader(body1), Len: len(body1)},
-		ut.Header{Key: mw.IdempotencyKeyHeader, Value: "idem-001"},
+		ut.Header{Key: middleware.IdempotencyKeyHeader, Value: "idem-001"},
 	)
 	if w1.Code != http.StatusCreated || executions.Load() != 1 {
 		t.Fatalf("first call status=%d execs=%d, want 201 and 1", w1.Code, executions.Load())
@@ -390,13 +390,13 @@ func TestIdempotencyCanonicalReplayAndConflict(t *testing.T) {
 	// 2. Reordered JSON with same Idempotency-Key replays cached response without re-running handler.
 	w2 := ut.PerformRequest(h.Engine, consts.MethodPost, "/v1/items",
 		&ut.Body{Body: strings.NewReader(body2CanonicalSame), Len: len(body2CanonicalSame)},
-		ut.Header{Key: mw.IdempotencyKeyHeader, Value: "idem-001"},
+		ut.Header{Key: middleware.IdempotencyKeyHeader, Value: "idem-001"},
 	)
 	if w2.Code != http.StatusCreated || executions.Load() != 1 {
 		t.Fatalf("replay status=%d execs=%d, want 201 and 1", w2.Code, executions.Load())
 	}
-	if w2.Header().Get(mw.IdempotencyReplayHeader) != "true" {
-		t.Fatalf("expected X-Idempotent-Replay: true, got %q", w2.Header().Get(mw.IdempotencyReplayHeader))
+	if w2.Header().Get(middleware.IdempotencyReplayHeader) != "true" {
+		t.Fatalf("expected X-Idempotent-Replay: true, got %q", w2.Header().Get(middleware.IdempotencyReplayHeader))
 	}
 	if w2.Body.String() != w1.Body.String() {
 		t.Fatalf("replayed body %q != original %q", w2.Body.String(), w1.Body.String())
@@ -405,7 +405,7 @@ func TestIdempotencyCanonicalReplayAndConflict(t *testing.T) {
 	// 3. Reusing key with different payload returns 409 IDEMPOTENCY_CONFLICT.
 	w3 := ut.PerformRequest(h.Engine, consts.MethodPost, "/v1/items",
 		&ut.Body{Body: strings.NewReader(body3Different), Len: len(body3Different)},
-		ut.Header{Key: mw.IdempotencyKeyHeader, Value: "idem-001"},
+		ut.Header{Key: middleware.IdempotencyKeyHeader, Value: "idem-001"},
 	)
 	if w3.Code != http.StatusConflict {
 		t.Fatalf("different body conflict status=%d, want 409", w3.Code)
@@ -417,7 +417,7 @@ func TestIdempotencyCanonicalReplayAndConflict(t *testing.T) {
 	// 4. Reusing key on a different route returns 409 IDEMPOTENCY_CONFLICT.
 	w4 := ut.PerformRequest(h.Engine, consts.MethodPost, "/v1/other",
 		&ut.Body{Body: strings.NewReader(body1), Len: len(body1)},
-		ut.Header{Key: mw.IdempotencyKeyHeader, Value: "idem-001"},
+		ut.Header{Key: middleware.IdempotencyKeyHeader, Value: "idem-001"},
 	)
 	if w4.Code != http.StatusConflict {
 		t.Fatalf("different route conflict status=%d, want 409", w4.Code)
@@ -432,34 +432,34 @@ func TestIdempotencyCanonicalReplayAndConflict(t *testing.T) {
 		c.Status(http.StatusNoContent)
 	})
 	wDelA := ut.PerformRequest(h.Engine, consts.MethodDelete, "/v1/devices/dev_AAA", nil,
-		ut.Header{Key: mw.IdempotencyKeyHeader, Value: "idem-del-device"},
+		ut.Header{Key: middleware.IdempotencyKeyHeader, Value: "idem-del-device"},
 	)
 	if wDelA.Code != http.StatusNoContent || len(deleted) != 1 || deleted[0] != "dev_AAA" {
 		t.Fatalf("DELETE dev_AAA status=%d deleted=%v, want 204 [dev_AAA]", wDelA.Code, deleted)
 	}
 	wDelB := ut.PerformRequest(h.Engine, consts.MethodDelete, "/v1/devices/dev_BBB", nil,
-		ut.Header{Key: mw.IdempotencyKeyHeader, Value: "idem-del-device"},
+		ut.Header{Key: middleware.IdempotencyKeyHeader, Value: "idem-del-device"},
 	)
 	if wDelB.Code != http.StatusConflict {
-		t.Fatalf("DELETE dev_BBB with dev_AAA key status=%d replay=%q, want 409 IDEMPOTENCY_CONFLICT", wDelB.Code, wDelB.Header().Get(mw.IdempotencyReplayHeader))
+		t.Fatalf("DELETE dev_BBB with dev_AAA key status=%d replay=%q, want 409 IDEMPOTENCY_CONFLICT", wDelB.Code, wDelB.Header().Get(middleware.IdempotencyReplayHeader))
 	}
 	if env := decodeErrEnvelope(t, wDelB.Body.Bytes()); env.Error.Key != errno.IdempotencyConflict.Key {
 		t.Fatalf("expected IDEMPOTENCY_CONFLICT on cross-entity delete, got %+v", env)
 	}
 	// Repeating DELETE /v1/devices/dev_AAA with the same key still replays 204 cleanly.
 	wDelAReplay := ut.PerformRequest(h.Engine, consts.MethodDelete, "/v1/devices/dev_AAA", nil,
-		ut.Header{Key: mw.IdempotencyKeyHeader, Value: "idem-del-device"},
+		ut.Header{Key: middleware.IdempotencyKeyHeader, Value: "idem-del-device"},
 	)
-	if wDelAReplay.Code != http.StatusNoContent || wDelAReplay.Header().Get(mw.IdempotencyReplayHeader) != "true" || len(deleted) != 1 {
-		t.Fatalf("replay DELETE dev_AAA status=%d replay=%q deleted=%v, want 204 replay=true len=1", wDelAReplay.Code, wDelAReplay.Header().Get(mw.IdempotencyReplayHeader), deleted)
+	if wDelAReplay.Code != http.StatusNoContent || wDelAReplay.Header().Get(middleware.IdempotencyReplayHeader) != "true" || len(deleted) != 1 {
+		t.Fatalf("replay DELETE dev_AAA status=%d replay=%q deleted=%v, want 204 replay=true len=1", wDelAReplay.Code, wDelAReplay.Header().Get(middleware.IdempotencyReplayHeader), deleted)
 	}
 
 	// 6. CanonicalBodySHA256 must NOT hash valid JSON with trailing garbage or extra
 	// tokens identically to valid JSON.
-	validHash := mw.CanonicalBodySHA256([]byte(`{"a":1}`))
-	validWhitespaceHash := mw.CanonicalBodySHA256([]byte("  { \"a\" : 1 } \n"))
-	trailingGarbageHash := mw.CanonicalBodySHA256([]byte(`{"a":1} trailing-garbage`))
-	trailingSecondJSONHash := mw.CanonicalBodySHA256([]byte(`{"a":1}{"b":2}`))
+	validHash := middleware.CanonicalBodySHA256([]byte(`{"a":1}`))
+	validWhitespaceHash := middleware.CanonicalBodySHA256([]byte("  { \"a\" : 1 } \n"))
+	trailingGarbageHash := middleware.CanonicalBodySHA256([]byte(`{"a":1} trailing-garbage`))
+	trailingSecondJSONHash := middleware.CanonicalBodySHA256([]byte(`{"a":1}{"b":2}`))
 	if validHash != validWhitespaceHash {
 		t.Fatalf("canonical JSON hashes differed: %s vs %s", validHash, validWhitespaceHash)
 	}
@@ -473,51 +473,51 @@ func TestIdempotencyCanonicalReplayAndConflict(t *testing.T) {
 
 func TestAuthAndRoleHardIsolation(t *testing.T) {
 	verifier := &fakeVerifier{
-		bearer: map[string]*mw.Principal{
-			"tok-admin":  mw.LocalAdminPrincipal(),
-			"tok-mobile": {Kind: "device", DeviceID: "dev_mobile", Role: mw.RoleUIClient, Scopes: []string{"api:read", "api:write"}},
-			"tok-node":   {Kind: "device", DeviceID: "dev_node", Role: mw.RoleExecutionNode, Scopes: []string{"host:bridge"}},
+		bearer: map[string]*middleware.Principal{
+			"tok-admin":  middleware.LocalAdminPrincipal(),
+			"tok-mobile": {Kind: "device", DeviceID: "dev_mobile", Role: middleware.RoleUIClient, Scopes: []string{"api:read", "api:write"}},
+			"tok-node":   {Kind: "device", DeviceID: "dev_node", Role: middleware.RoleExecutionNode, Scopes: []string{"host:bridge"}},
 		},
-		ticket: map[string]*mw.Principal{
-			"events:stk-mobile": {Kind: "device", DeviceID: "dev_mobile", Role: mw.RoleUIClient},
+		ticket: map[string]*middleware.Principal{
+			"events:stk-mobile": {Kind: "device", DeviceID: "dev_mobile", Role: middleware.RoleUIClient},
 		},
 	}
 
 	h := server.New(server.WithTransport(standard.NewTransporter))
 	h.GET("/v1/admin-only",
-		mw.Auth(verifier),
-		mw.RequireRole(mw.RoleLocalAdmin),
+		middleware.Auth(verifier),
+		middleware.RequireRole(middleware.RoleLocalAdmin),
 		func(ctx context.Context, c *app.RequestContext) {
-			p, _ := mw.PrincipalFromContext(ctx)
+			p, _ := middleware.PrincipalFromContext(ctx)
 			c.JSON(consts.StatusOK, map[string]string{"role": string(p.Role)})
 		},
 	)
 	h.GET("/v1/control",
-		mw.Auth(verifier),
-		mw.RequireRole(mw.RoleLocalAdmin, mw.RoleRemoteMobile),
+		middleware.Auth(verifier),
+		middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleRemoteMobile),
 		func(ctx context.Context, c *app.RequestContext) {
-			p, _ := mw.PrincipalFromContext(ctx)
+			p, _ := middleware.PrincipalFromContext(ctx)
 			c.JSON(consts.StatusOK, map[string]string{"role": string(p.Role)})
 		},
 	)
 	h.GET("/v1/node-only",
-		mw.Auth(verifier),
-		mw.RequireRole(mw.RoleLocalAdmin, mw.RoleRemoteNode),
+		middleware.Auth(verifier),
+		middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleRemoteNode),
 		func(ctx context.Context, c *app.RequestContext) {
-			p, _ := mw.PrincipalFromContext(ctx)
+			p, _ := middleware.PrincipalFromContext(ctx)
 			c.JSON(consts.StatusOK, map[string]string{"role": string(p.Role)})
 		},
 	)
 	h.GET("/v1/events/stream",
-		mw.Auth(verifier, mw.WithStreamChannel("events")),
-		mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient),
+		middleware.Auth(verifier, middleware.WithStreamChannel("events")),
+		middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient),
 		func(ctx context.Context, c *app.RequestContext) {
-			p, _ := mw.PrincipalFromContext(ctx)
+			p, _ := middleware.PrincipalFromContext(ctx)
 			c.JSON(consts.StatusOK, map[string]string{"device_id": p.DeviceID})
 		},
 	)
 	h.POST("/v1/draining-write",
-		mw.Auth(verifier, mw.WithDrainChecker(fakeDrainChecker{draining: true})),
+		middleware.Auth(verifier, middleware.WithDrainChecker(fakeDrainChecker{draining: true})),
 		func(_ context.Context, c *app.RequestContext) {
 			c.JSON(consts.StatusOK, map[string]bool{"ok": true})
 		},
@@ -576,14 +576,14 @@ func TestAuthAndRoleHardIsolation(t *testing.T) {
 }
 
 func TestPrincipalHasScopeAndRequireScopeMiddleware(t *testing.T) {
-	admin := mw.LocalAdminPrincipal()
+	admin := middleware.LocalAdminPrincipal()
 	if !admin.HasScope("api:write") || !admin.HasAllScopes("api:read", "host:bridge") {
 		t.Fatal("local_admin wildcard '*' must satisfy all scopes")
 	}
 
-	readOnly := &mw.Principal{
+	readOnly := &middleware.Principal{
 		Kind:   "device",
-		Role:   mw.RoleUIClient,
+		Role:   middleware.RoleUIClient,
 		Scopes: []string{"api:read", "host:*"},
 	}
 	if !readOnly.HasScope("api:read") || readOnly.HasScope("api:write") {
@@ -592,35 +592,35 @@ func TestPrincipalHasScopeAndRequireScopeMiddleware(t *testing.T) {
 	if !readOnly.HasScope("host:bridge") || !readOnly.HasScope("host:artifact_upload") || readOnly.HasScope("hosting:read") {
 		t.Fatalf("unexpected namespace wildcard evaluation for %+v", readOnly.Scopes)
 	}
-	var nilPrincipal *mw.Principal
+	var nilPrincipal *middleware.Principal
 	if nilPrincipal.HasScope("api:read") || nilPrincipal.HasAllScopes("api:read") {
 		t.Fatal("nil principal must never satisfy scopes")
 	}
 
 	verifier := &fakeVerifier{
-		bearer: map[string]*mw.Principal{
+		bearer: map[string]*middleware.Principal{
 			"tok-admin":     admin,
 			"tok-read-only": readOnly,
-			"tok-writer":    {Kind: "device", DeviceID: "dev_w", Role: mw.RoleUIClient, Scopes: []string{"api:read", "api:write"}},
+			"tok-writer":    {Kind: "device", DeviceID: "dev_w", Role: middleware.RoleUIClient, Scopes: []string{"api:read", "api:write"}},
 		},
 	}
 
 	h := server.New(server.WithTransport(standard.NewTransporter))
 	h.POST("/v1/scoped-write",
-		mw.Auth(verifier),
-		mw.RequireScope("api:read", "api:write"),
+		middleware.Auth(verifier),
+		middleware.RequireScope("api:read", "api:write"),
 		func(_ context.Context, c *app.RequestContext) {
 			c.JSON(consts.StatusOK, map[string]bool{"ok": true})
 		},
 	)
 	h.OPTIONS("/v1/scoped-write",
-		mw.RequireScope("api:read", "api:write"),
+		middleware.RequireScope("api:read", "api:write"),
 		func(_ context.Context, c *app.RequestContext) {
 			c.Status(consts.StatusNoContent)
 		},
 	)
 	h.GET("/v1/unauth-scope",
-		mw.RequireScope("api:read"),
+		middleware.RequireScope("api:read"),
 		func(_ context.Context, c *app.RequestContext) {
 			c.JSON(consts.StatusOK, map[string]bool{"ok": true})
 		},

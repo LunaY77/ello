@@ -1,6 +1,3 @@
-// Package app assembles the Ello control-plane daemon, public/internal Hertz
-// servers, real SQLite WAL persistence, graceful shutdown, local API token
-// management, and direct-SQLite maintenance operations.
 package app
 
 import (

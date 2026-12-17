@@ -4,15 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal"
+	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
+	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
+	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
 	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/tracer"
 )
 
 // SessionEventBusBridge adapts session.EventBus to workspacert.SessionEventPublisher
@@ -113,4 +118,96 @@ func (a *GitCheckpointAdapter) lookupWorktreeIDByPath(ctx context.Context, workt
 		return "", errno.ResourceNotFound.WithMessage(fmt.Sprintf("Worktree for path %q not found.", cleaned))
 	}
 	return "", fmt.Errorf("lookup worktree by path %q: %w", cleaned, err)
+}
+
+// BootstrapObservabilityAdapter adapts harness.ObservabilityService to
+// auth.ObservabilityStatusProvider so GET /v1/health and GET /v1/bootstrap
+// expose real tracer/exporter state and export health counters instead of
+// static fallback values.
+type BootstrapObservabilityAdapter struct {
+	Observability *harnesssvc.ObservabilityService
+}
+
+var _ authsvc.ObservabilityStatusProvider = (*BootstrapObservabilityAdapter)(nil)
+
+// ObservabilitySummary returns the current secret-free observability summary
+// derived from the process-wide OpenTelemetry tracer state and export health.
+func (a *BootstrapObservabilityAdapter) ObservabilitySummary() *authmodel.BootstrapObservabilitySummary {
+	if a == nil || a.Observability == nil {
+		return nil
+	}
+	st := a.Observability.GetStatus(context.Background())
+	exporter := string(st.Exporter)
+	if exporter == "" {
+		exporter = string(tracer.ExporterNone)
+	}
+	contentPolicy := string(st.ContentPolicy)
+	if contentPolicy == "" {
+		contentPolicy = string(tracer.ContentPolicyMetadata)
+	}
+	return &authmodel.BootstrapObservabilitySummary{
+		Enabled:            st.Exporter != "" && st.Exporter != tracer.ExporterNone,
+		Exporter:           exporter,
+		ContentPolicy:      contentPolicy,
+		LangfuseConfigured: st.LangfuseConfigured,
+		LangfuseBaseUrl:    cloneOptionalString(st.LangfuseBaseURL),
+		TraceUrlTemplate:   cloneOptionalString(st.TraceURLTemplate),
+		ExportedSpans:      clampInt64ToInt32(st.ExportHealth.ExportedSpans),
+		FailedExports:      clampInt64ToInt32(st.ExportHealth.FailedExports),
+	}
+}
+
+// BootstrapHarnessAdapter adapts harness.Registry to auth.HarnessSummaryProvider
+// so GET /v1/bootstrap returns live capability and model-count summaries for
+// all registered harnesses without coupling auth to harness internals.
+type BootstrapHarnessAdapter struct {
+	Registry *harnesssvc.Registry
+}
+
+var _ authsvc.HarnessSummaryProvider = (*BootstrapHarnessAdapter)(nil)
+
+// ListBootstrapHarnesses converts live harness probe results into lightweight
+// BootstrapHarnessSummary DTOs in canonical harness order.
+func (a *BootstrapHarnessAdapter) ListBootstrapHarnesses(ctx context.Context) ([]*authmodel.BootstrapHarnessSummary, error) {
+	if a == nil || a.Registry == nil {
+		return []*authmodel.BootstrapHarnessSummary{}, nil
+	}
+	res, err := a.Registry.ListHarnesses(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*authmodel.BootstrapHarnessSummary, 0, len(res.Items))
+	for _, item := range res.Items {
+		out = append(out, &authmodel.BootstrapHarnessSummary{
+			HarnessId:        string(item.HarnessID),
+			Installed:        item.Installed,
+			Healthy:          item.Healthy,
+			CliVersion:       cloneOptionalString(item.CLIVersion),
+			UpgradeAvailable: item.UpgradeAvailable,
+			ModelCount:       clampIntToInt32(len(item.Models)),
+		})
+	}
+	return out, nil
+}
+
+func cloneOptionalString(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func clampInt64ToInt32(v int64) int32 {
+	if v > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	if v < 0 {
+		return 0
+	}
+	return int32(v)
+}
+
+func clampIntToInt32(v int) int32 {
+	return clampInt64ToInt32(int64(v))
 }
