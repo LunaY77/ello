@@ -10,6 +10,7 @@ import (
 	wsmodel "github.com/LunaY77/ello/server/biz/model/public/workspace"
 	"github.com/LunaY77/ello/server/biz/pack"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
+	wsgit "github.com/LunaY77/ello/server/biz/service/workspace/git"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -108,7 +109,7 @@ func (h *Handler) CreateProject(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	if err := wssvc.RejectNullBytes(req.GetRootPath(), "root_path"); err != nil {
+	if err := wsgit.RejectNullBytes(req.GetRootPath(), "root_path"); err != nil {
 		pack.Error(c, err)
 		return
 	}

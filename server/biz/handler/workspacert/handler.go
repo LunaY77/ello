@@ -7,29 +7,32 @@ package workspacert
 import (
 	"fmt"
 
-	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
+	wsfiles "github.com/LunaY77/ello/server/biz/service/workspacert/files"
+	wsports "github.com/LunaY77/ello/server/biz/service/workspacert/ports"
+	wsterm "github.com/LunaY77/ello/server/biz/service/workspacert/terminal"
+	wswb "github.com/LunaY77/ello/server/biz/service/workspacert/workbench"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 // Handler wires Workspace Runtime routes to domain services via explicit
 // constructor injection.
 type Handler struct {
-	comments  *wsrt.CodeCommentService
-	files     *wsrt.FileService
-	search    *wsrt.SearchService
-	terminals *wsrt.TerminalService
-	ports     *wsrt.PortScanner
-	workbench *wsrt.WorkbenchService
+	comments  *wsfiles.CodeCommentService
+	files     *wsfiles.FileService
+	search    *wsfiles.SearchService
+	terminals *wsterm.Service
+	ports     *wsports.Scanner
+	workbench *wswb.Service
 }
 
 // NewHandler constructs a thin Workspace Runtime HTTP handler.
 func NewHandler(
-	comments *wsrt.CodeCommentService,
-	files *wsrt.FileService,
-	search *wsrt.SearchService,
-	terminals *wsrt.TerminalService,
-	ports *wsrt.PortScanner,
-	workbench *wsrt.WorkbenchService,
+	comments *wsfiles.CodeCommentService,
+	files *wsfiles.FileService,
+	search *wsfiles.SearchService,
+	terminals *wsterm.Service,
+	ports *wsports.Scanner,
+	workbench *wswb.Service,
 ) *Handler {
 	return &Handler{
 		comments:  comments,

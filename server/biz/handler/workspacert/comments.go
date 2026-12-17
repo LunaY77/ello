@@ -8,7 +8,7 @@ import (
 
 	wsrtmodel "github.com/LunaY77/ello/server/biz/model/public/workspacert"
 	"github.com/LunaY77/ello/server/biz/pack"
-	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
+	wsfiles "github.com/LunaY77/ello/server/biz/service/workspacert/files"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -19,12 +19,12 @@ func (h *Handler) ListCodeComments(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	limit, err := boundedInt("limit", req.Limit, wsrt.DefaultCommentsLimit, 1, wsrt.MaxCommentsLimit)
+	limit, err := boundedInt("limit", req.Limit, wsfiles.DefaultCommentsLimit, 1, wsfiles.MaxCommentsLimit)
 	if err != nil {
 		pack.Error(c, err)
 		return
 	}
-	resp, err := h.comments.ListComments(ctx, wsrt.ListCodeCommentsInput{
+	resp, err := h.comments.ListComments(ctx, wsfiles.ListCodeCommentsInput{
 		SessionID:  nonEmptyPtr(req.GetSessionId()),
 		WorktreeID: nonEmptyPtr(req.GetWorktreeId()),
 		ProjectID:  nonEmptyPtr(req.GetProjectId()),
@@ -56,7 +56,7 @@ func (h *Handler) CreateCodeComment(ctx context.Context, c *app.RequestContext) 
 	if strings.TrimSpace(side) == "" {
 		side = "new"
 	}
-	resp, err := h.comments.CreateComment(ctx, wsrt.CreateCodeCommentInput{
+	resp, err := h.comments.CreateComment(ctx, wsfiles.CreateCodeCommentInput{
 		SessionID:  req.GetSessionId(),
 		WorktreeID: req.GetWorktreeId(),
 		ProjectID:  req.ProjectId,
@@ -101,7 +101,7 @@ func (h *Handler) UpdateCodeComment(ctx context.Context, c *app.RequestContext) 
 		pack.Error(c, errno.ValidationError.WithMessage("expected_revision >= 1 is required."))
 		return
 	}
-	resp, err := h.comments.UpdateComment(ctx, req.GetCommentId(), wsrt.UpdateCodeCommentInput{
+	resp, err := h.comments.UpdateComment(ctx, req.GetCommentId(), wsfiles.UpdateCodeCommentInput{
 		ExpectedRevision: req.GetExpectedRevision(),
 		Body:             req.Body,
 		Status:           req.Status,
@@ -139,7 +139,7 @@ func (h *Handler) BatchSendCodeComments(ctx context.Context, c *app.RequestConte
 		pack.Error(c, errno.ValidationError.WithMessage("comment_ids is required."))
 		return
 	}
-	resp, err := h.comments.BatchSendComments(ctx, wsrt.BatchSendCodeCommentsInput{
+	resp, err := h.comments.BatchSendComments(ctx, wsfiles.BatchSendCodeCommentsInput{
 		CommentIDs: req.GetCommentIds(),
 		SessionID:  req.SessionId,
 	})

@@ -15,6 +15,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/service/workspacert"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 func createNTFSJunction(t *testing.T, linkPath, targetPath string) {
@@ -209,7 +210,7 @@ func TestWindowsWorkbenchShortPath83AndJunctionGuard(t *testing.T) {
 
 	db := openTestDB(t)
 	_, wtID, botID, sessID := seedWorktreeAndSession(t, db, wtRoot)
-	scratchDir := filepath.Join(elloHome, "chat-scratch", sessID)
+	scratchDir := safefs.ScratchDirFor(elloHome, sessID)
 	if err := os.MkdirAll(scratchDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

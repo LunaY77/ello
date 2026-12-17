@@ -12,6 +12,7 @@ import (
 	wsmodel "github.com/LunaY77/ello/server/biz/model/public/workspace"
 	"github.com/LunaY77/ello/server/biz/pack"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
+	wsprs "github.com/LunaY77/ello/server/biz/service/workspace/prs"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -25,11 +26,11 @@ const (
 type Handler struct {
 	browser *wssvc.DirectoryBrowser
 	svc     *wssvc.Service
-	prs     *wssvc.PrService
+	prs     *wsprs.Service
 }
 
 // NewHandler constructs a thin workspace HTTP Handler.
-func NewHandler(browser *wssvc.DirectoryBrowser, svc *wssvc.Service, prs *wssvc.PrService) *Handler {
+func NewHandler(browser *wssvc.DirectoryBrowser, svc *wssvc.Service, prs *wsprs.Service) *Handler {
 	return &Handler{
 		browser: browser,
 		svc:     svc,

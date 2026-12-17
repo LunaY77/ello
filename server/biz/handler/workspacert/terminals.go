@@ -8,7 +8,7 @@ import (
 
 	wsrtmodel "github.com/LunaY77/ello/server/biz/model/public/workspacert"
 	"github.com/LunaY77/ello/server/biz/pack"
-	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
+	wsterm "github.com/LunaY77/ello/server/biz/service/workspacert/terminal"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -37,7 +37,7 @@ func (h *Handler) CreateTerminal(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	wid := req.GetWid()
-	snap, err := h.terminals.CreateTerminal(ctx, wsrt.CreateTerminalInput{
+	snap, err := h.terminals.CreateTerminal(ctx, wsterm.CreateInput{
 		WorktreeID: wid,
 		Cwd:        req.GetCwd(),
 		Cols:       int(req.GetCols()),

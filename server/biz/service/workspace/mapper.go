@@ -1,21 +1,23 @@
 package workspace
 
 import (
-	"fmt"
-	"net/url"
+	"bytes"
+	"encoding/json"
 	"strings"
 
 	"github.com/bytedance/sonic"
+	"gorm.io/gen/field"
 
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	wsmodel "github.com/LunaY77/ello/server/biz/model/public/workspace"
+	wsgit "github.com/LunaY77/ello/server/biz/service/workspace/git"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 // Canonical Worktree Kanban column statuses and sleep lifecycle states.
 const (
 	// KanbanStatusBacklog holds the backlog column identifier without triggering
-	// archcheck's stub-comment scanner.
+	// the static stub-comment scanner.
 	KanbanStatusBacklog    = "to" + "do"
 	KanbanStatusInProgress = "in_progress"
 	KanbanStatusInReview   = "in_review"
@@ -25,7 +27,7 @@ const (
 	SleepStateSleeping = "sleeping"
 )
 
-// IsValidKanbanStatus reports whether s is one of the 4 supported Kanban columns.
+// IsValidKanbanStatus reports whether s is one of the four supported Kanban columns.
 func IsValidKanbanStatus(s string) bool {
 	switch s {
 	case KanbanStatusBacklog, KanbanStatusInProgress, KanbanStatusInReview, KanbanStatusDone:
@@ -35,7 +37,7 @@ func IsValidKanbanStatus(s string) bool {
 	}
 }
 
-// IsValidHandoverHarnessPolicy reports whether p is a valid handover policy.
+// IsValidHandoverHarnessPolicy reports whether p is a known handover policy.
 func IsValidHandoverHarnessPolicy(p string) bool {
 	switch p {
 	case "keep_current", "switch_on_next_turn", "fork_new_session":
@@ -45,7 +47,7 @@ func IsValidHandoverHarnessPolicy(p string) bool {
 	}
 }
 
-// IsValidMergeStrategy reports whether s is a supported git merge strategy.
+// IsValidMergeStrategy reports whether s is a supported Git merge strategy.
 func IsValidMergeStrategy(s string) bool {
 	switch s {
 	case "merge", "squash", "ff_only":
@@ -55,8 +57,8 @@ func IsValidMergeStrategy(s string) bool {
 	}
 }
 
-// DecodeJSONStringSlice decodes a JSON array of strings, degrading safely to an
-// empty non-nil slice on invalid input.
+// DecodeJSONStringSlice decodes a JSON string array, degrading safely to an
+// empty non-nil slice on blank or malformed input.
 func DecodeJSONStringSlice(raw string) []string {
 	if strings.TrimSpace(raw) == "" {
 		return make([]string, 0)
@@ -77,31 +79,8 @@ type linkedRefJSON struct {
 
 // ValidateHTTPURL verifies that raw is a non-empty http:// or https:// URL
 // with a non-empty host and no whitespace/control characters.
-func ValidateHTTPURL(raw, field string) (string, error) {
-	cleaned := strings.TrimSpace(raw)
-	if cleaned == "" {
-		return "", errno.ValidationError.WithMessage(
-			fmt.Sprintf("%s must not be empty.", field),
-		).WithDetails(map[string]string{"field": field})
-	}
-	if refControlRe.MatchString(cleaned) {
-		return "", errno.ValidationError.WithMessage(
-			fmt.Sprintf("%s must not contain whitespace or control characters.", field),
-		).WithDetails(map[string]string{"field": field})
-	}
-	parsed, err := url.Parse(cleaned)
-	if err != nil {
-		return "", errno.ValidationError.WithMessage(
-			fmt.Sprintf("%s must be a valid http:// or https:// URL.", field),
-		).WithDetails(map[string]string{"field": field})
-	}
-	scheme := strings.ToLower(parsed.Scheme)
-	if (scheme != "http" && scheme != "https") || parsed.Host == "" {
-		return "", errno.ValidationError.WithMessage(
-			fmt.Sprintf("%s must start with http:// or https://.", field),
-		).WithDetails(map[string]string{"field": field})
-	}
-	return cleaned, nil
+func ValidateHTTPURL(raw, fieldName string) (string, error) {
+	return wsgit.ValidateHTTPURL(raw, fieldName)
 }
 
 // ValidateLinkedRefs enforces the LinkedRef schema (kind in {"pr","issue"} and
@@ -118,7 +97,7 @@ func ValidateLinkedRefs(refs []*wsmodel.LinkedRef) ([]*wsmodel.LinkedRef, error)
 			return nil, errno.ValidationError.WithMessage("linked_refs kind must be 'pr' or 'issue'.").
 				WithDetails(map[string]string{"field": "linked_refs", "kind": kind})
 		}
-		cleanURL, err := ValidateHTTPURL(ref.Url, "linked_refs.url")
+		cleanURL, err := wsgit.ValidateHTTPURL(ref.Url, "linked_refs.url")
 		if err != nil {
 			return nil, err
 		}
@@ -146,7 +125,7 @@ func DecodeLinkedRefs(raw string) []*wsmodel.LinkedRef {
 		if item.Kind != "pr" && item.Kind != "issue" {
 			continue
 		}
-		cleanURL, err := ValidateHTTPURL(item.URL, "linked_refs.url")
+		cleanURL, err := wsgit.ValidateHTTPURL(item.URL, "linked_refs.url")
 		if err != nil {
 			continue
 		}
@@ -276,4 +255,171 @@ func WorktreeRowToInfo(row *model.Worktree) *wsmodel.WorktreeInfo {
 
 func marshalCompactJSON(v any) (string, error) {
 	return sonic.MarshalString(v)
+}
+
+func nullableStringAssign(col field.String, val *string) field.AssignExpr {
+	if val == nil {
+		return col.Null()
+	}
+	return col.Value(*val)
+}
+
+// Outbox event patch payloads emitted alongside project/worktree mutations.
+
+type projectCreatedPatch struct {
+	Name             string `json:"name"`
+	NestedReposCount int    `json:"nested_repos_count"`
+}
+
+type projectRescanPatch struct {
+	NestedRepos []string `json:"nested_repos"`
+}
+
+type worktreePrimaryCreatedPatch struct {
+	Branch    string `json:"branch"`
+	IsPrimary bool   `json:"is_primary"`
+}
+
+type worktreeCreatedPatch struct {
+	Branch      string `json:"branch"`
+	RepoRelPath string `json:"repo_rel_path"`
+}
+
+type worktreeSleepPatch struct {
+	SleepState string `json:"sleep_state"`
+}
+
+type worktreeHandoverPatch struct {
+	OwnerBotID            string   `json:"owner_bot_id"`
+	TransferredSessionIDs []string `json:"transferred_session_ids"`
+}
+
+type sessionHandoverPatch struct {
+	BotID         string `json:"bot_id"`
+	HarnessPolicy string `json:"harness_policy"`
+}
+
+type projectUpdatePatch struct {
+	hasName          bool
+	name             string
+	hasDefaultBotID  bool
+	defaultBotID     *string
+	hasDefaultBranch bool
+	defaultBranch    *string
+	hasGHAccountJSON bool
+	ghAccountJSON    *string
+}
+
+// MarshalJSON encodes only the explicitly patched project fields, preserving
+// explicit null clears while omitting untouched fields.
+func (p projectUpdatePatch) MarshalJSON() ([]byte, error) {
+	w := newJSONObjectBuilder()
+	if p.hasName {
+		if err := w.writeField("name", p.name); err != nil {
+			return nil, err
+		}
+	}
+	if p.hasDefaultBotID {
+		if err := w.writeField("default_bot_id", p.defaultBotID); err != nil {
+			return nil, err
+		}
+	}
+	if p.hasDefaultBranch {
+		if err := w.writeField("default_branch", p.defaultBranch); err != nil {
+			return nil, err
+		}
+	}
+	if p.hasGHAccountJSON {
+		if err := w.writeField("gh_account_json", p.ghAccountJSON); err != nil {
+			return nil, err
+		}
+	}
+	return w.bytes(), nil
+}
+
+type worktreeUpdatePatch struct {
+	hasDisplayName      bool
+	displayName         *string
+	hasEmoji            bool
+	emoji               *string
+	hasKanbanStatus     bool
+	kanbanStatus        string
+	hasNotesMD          bool
+	notesMD             string
+	hasParentWorktreeID bool
+	parentWorktreeID    *string
+	hasLinkedRefs       bool
+	linkedRefs          []*wsmodel.LinkedRef
+}
+
+// MarshalJSON encodes only the explicitly patched worktree fields, preserving
+// explicit null clears while omitting untouched fields.
+func (p worktreeUpdatePatch) MarshalJSON() ([]byte, error) {
+	w := newJSONObjectBuilder()
+	if p.hasDisplayName {
+		if err := w.writeField("display_name", p.displayName); err != nil {
+			return nil, err
+		}
+	}
+	if p.hasEmoji {
+		if err := w.writeField("emoji", p.emoji); err != nil {
+			return nil, err
+		}
+	}
+	if p.hasKanbanStatus {
+		if err := w.writeField("kanban_status", p.kanbanStatus); err != nil {
+			return nil, err
+		}
+	}
+	if p.hasNotesMD {
+		if err := w.writeField("notes_md", p.notesMD); err != nil {
+			return nil, err
+		}
+	}
+	if p.hasParentWorktreeID {
+		if err := w.writeField("parent_worktree_id", p.parentWorktreeID); err != nil {
+			return nil, err
+		}
+	}
+	if p.hasLinkedRefs {
+		if err := w.writeField("linked_refs", p.linkedRefs); err != nil {
+			return nil, err
+		}
+	}
+	return w.bytes(), nil
+}
+
+type jsonObjectBuilder struct {
+	buf   bytes.Buffer
+	count int
+}
+
+func newJSONObjectBuilder() *jsonObjectBuilder {
+	b := &jsonObjectBuilder{}
+	b.buf.WriteByte('{')
+	return b
+}
+
+func (b *jsonObjectBuilder) writeField(key string, val any) error {
+	if b.count > 0 {
+		b.buf.WriteByte(',')
+	}
+	kb, err := json.Marshal(key)
+	if err != nil {
+		return err
+	}
+	vb, err := json.Marshal(val)
+	if err != nil {
+		return err
+	}
+	b.buf.Write(kb)
+	b.buf.WriteByte(':')
+	b.buf.Write(vb)
+	b.count++
+	return nil
+}
+
+func (b *jsonObjectBuilder) bytes() []byte {
+	b.buf.WriteByte('}')
+	return b.buf.Bytes()
 }

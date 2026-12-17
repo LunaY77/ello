@@ -9,6 +9,7 @@ import (
 	wsmodel "github.com/LunaY77/ello/server/biz/model/public/workspace"
 	"github.com/LunaY77/ello/server/biz/pack"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
+	wsgit "github.com/LunaY77/ello/server/biz/service/workspace/git"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -119,7 +120,7 @@ func normalizePRURL(raw string) (string, error) {
 	if cleaned == "" {
 		return "", nil
 	}
-	return wssvc.ValidateHTTPURL(cleaned, "pr_url")
+	return wsgit.ValidateHTTPURL(cleaned, "pr_url")
 }
 
 // DeleteWorktree handles DELETE /v1/worktrees/:wid (HTTP 204 No Content).
