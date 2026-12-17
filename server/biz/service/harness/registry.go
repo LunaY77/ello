@@ -5,9 +5,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bytedance/gopkg/util/gopool"
+
 	"github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
+
+type refreshableProber interface {
+	ProbeFresh(ctx context.Context) (ProbeResult, error)
+}
 
 // CanonicalHarnessOrder defines deterministic listing order for GET /v1/harnesses.
 var CanonicalHarnessOrder = []session.HarnessID{
@@ -155,63 +161,127 @@ func (r *Registry) Get(harnessID session.HarnessID) (Runner, error) {
 	return adapter, nil
 }
 
-// ListHarnesses serves `GET /v1/harnesses`, returning cached probe results or
-// probing each registered adapter on first call.
-func (r *Registry) ListHarnesses(ctx context.Context) (ListResponse, error) {
-	items := make([]ProbeResult, 0, len(CanonicalHarnessOrder))
-	for _, id := range CanonicalHarnessOrder {
-		r.mu.RLock()
-		cached, hasCached := r.cached[id]
-		adapter := r.adapters[id]
-		r.mu.RUnlock()
+type pendingHarnessProbe struct {
+	slot    int
+	id      session.HarnessID
+	adapter Runner
+}
 
-		if hasCached {
-			// Always refresh live AGY circuit breaker snapshot even on cached list.
-			if id == session.HarnessAgy && r.agy != nil {
-				cached.CircuitBreaker = r.agy.Breaker.Snapshot()
-				cached.Healthy = cached.Installed && cached.CircuitBreaker.State == "closed"
+// ListHarnesses serves `GET /v1/harnesses`, returning cached probe results or
+// probing uncached registered adapters concurrently via gopool.CtxGo while
+// preserving CanonicalHarnessOrder.
+func (r *Registry) ListHarnesses(ctx context.Context) (ListResponse, error) {
+	slots, present, pending := r.snapshotCachedOrPending()
+	if len(pending) > 0 {
+		results, errs := probeAdaptersConcurrently(ctx, pending, false)
+		for i, err := range errs {
+			if err != nil {
+				return ListResponse{}, err
 			}
-			items = append(items, cached)
-			continue
-		}
-		if adapter == nil {
-			continue
-		}
-		res, err := adapter.Probe(ctx)
-		if err != nil {
-			return ListResponse{}, err
+			slots[pending[i].slot] = results[i]
+			present[pending[i].slot] = true
 		}
 		r.mu.Lock()
-		r.cached[id] = res
+		for i, p := range pending {
+			r.cached[p.id] = results[i]
+		}
 		r.mu.Unlock()
-		items = append(items, res)
+	}
+
+	items := make([]ProbeResult, 0, len(CanonicalHarnessOrder))
+	for i := range CanonicalHarnessOrder {
+		if present[i] {
+			items = append(items, slots[i])
+		}
 	}
 	return ListResponse{Items: items}, nil
 }
 
-// ProbeHarnesses serves `POST /v1/harnesses/probe`, forcing a fresh probe of
-// requested (or all) harnesses and updating the cached snapshot.
+func (r *Registry) snapshotCachedOrPending() ([]ProbeResult, []bool, []pendingHarnessProbe) {
+	slots := make([]ProbeResult, len(CanonicalHarnessOrder))
+	present := make([]bool, len(CanonicalHarnessOrder))
+	pending := make([]pendingHarnessProbe, 0, len(CanonicalHarnessOrder))
+
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	agy := r.agy
+	for i, id := range CanonicalHarnessOrder {
+		if cached, hasCached := r.cached[id]; hasCached {
+			if id == session.HarnessAgy && agy != nil {
+				cached.CircuitBreaker = agy.Breaker.Snapshot()
+				authedOK := cached.Authenticated == nil || *cached.Authenticated
+				cached.Healthy = cached.Installed && cached.CircuitBreaker.State == "closed" && authedOK
+			}
+			slots[i] = cached
+			present[i] = true
+			continue
+		}
+		if adapter := r.adapters[id]; adapter != nil {
+			pending = append(pending, pendingHarnessProbe{slot: i, id: id, adapter: adapter})
+		}
+	}
+	return slots, present, pending
+}
+
+// ProbeHarnesses serves `POST /v1/harnesses/probe`, concurrently forcing a
+// fresh probe of requested (or all) harnesses via gopool.CtxGo (bypassing
+// adapter-internal caches) and updating the cached snapshot.
 func (r *Registry) ProbeHarnesses(ctx context.Context, req ProbeRequest) (ListResponse, error) {
 	targets := req.HarnessIDs
 	if len(targets) == 0 {
 		targets = CanonicalHarnessOrder
 	}
-	items := make([]ProbeResult, 0, len(targets))
-	for _, id := range targets {
+	pending := make([]pendingHarnessProbe, 0, len(targets))
+	for i, id := range targets {
 		adapter, err := r.Get(id)
 		if err != nil {
 			return ListResponse{}, err
 		}
-		res, err := adapter.Probe(ctx)
+		pending = append(pending, pendingHarnessProbe{
+			slot:    i,
+			id:      id,
+			adapter: adapter,
+		})
+	}
+
+	results, errs := probeAdaptersConcurrently(ctx, pending, true)
+	for _, err := range errs {
 		if err != nil {
 			return ListResponse{}, err
 		}
-		r.mu.Lock()
-		r.cached[id] = res
-		r.mu.Unlock()
-		items = append(items, res)
 	}
-	return ListResponse{Items: items}, nil
+
+	r.mu.Lock()
+	for i, p := range pending {
+		r.cached[p.id] = results[i]
+	}
+	r.mu.Unlock()
+	return ListResponse{Items: results}, nil
+}
+
+func probeAdaptersConcurrently(
+	ctx context.Context,
+	jobs []pendingHarnessProbe,
+	forceRefresh bool,
+) ([]ProbeResult, []error) {
+	results := make([]ProbeResult, len(jobs))
+	errs := make([]error, len(jobs))
+	var wg sync.WaitGroup
+	wg.Add(len(jobs))
+	for idx, job := range jobs {
+		gopool.CtxGo(ctx, func() {
+			defer wg.Done()
+			if forceRefresh {
+				if rp, ok := job.adapter.(refreshableProber); ok {
+					results[idx], errs[idx] = rp.ProbeFresh(ctx)
+					return
+				}
+			}
+			results[idx], errs[idx] = job.adapter.Probe(ctx)
+		})
+	}
+	wg.Wait()
+	return results, errs
 }
 
 // StartAgyAuthLogin starts or joins an active AGY Google OAuth sign-in flow.
@@ -258,6 +328,7 @@ func (r *Registry) ResetAgyCircuitBreaker(_ context.Context) (CircuitBreakerSnap
 		return CircuitBreakerSnapshot{}, err
 	}
 	snap := agy.Breaker.Reset()
+	agy.InvalidateProbeCache()
 	r.mu.Lock()
 	delete(r.cached, session.HarnessAgy)
 	r.mu.Unlock()

@@ -2,7 +2,6 @@ package harness
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -21,6 +20,7 @@ type AgyOptions struct {
 	CmdFactory           CommandFactory
 	VersionProber        VersionProber
 	QuotaProbeFunc       AgyUsageProbeFunc
+	DisableLiveProbe     bool
 	DefaultContextWindow int64
 	StopGrace            time.Duration
 	RPCTimeout           time.Duration
@@ -39,11 +39,13 @@ type AgyAdapter struct {
 	homeDir              string
 	cmdFactory           CommandFactory
 	versionProber        VersionProber
+	liveProbeEnabled     bool
 	defaultContextWindow int64
 	stopGrace            time.Duration
 	rpcTimeout           time.Duration
 	redactor             *eventbus.SecretRedactor
 	clock                func() time.Time
+	probeCache           *agyProbeCache
 
 	Breaker *AgyCircuitBreaker
 	Pool    *AgyACPPool
@@ -73,6 +75,10 @@ func NewAgyAdapter(opts AgyOptions) *AgyAdapter {
 	if prober == nil {
 		prober = DefaultVersionProber(opts.CmdFactory)
 	}
+	// Enable isolated ACP model discovery in production (VersionProber == nil)
+	// or whenever a custom CmdFactory is injected; skip only when explicitly
+	// disabled or when unit tests stub VersionProber without a CmdFactory.
+	liveProbeEnabled := !opts.DisableLiveProbe && (opts.VersionProber == nil || opts.CmdFactory != nil)
 	redactor := defaultRedactor(opts.Redactor)
 	breaker := NewAgyCircuitBreaker(opts.Clock)
 
@@ -81,11 +87,13 @@ func NewAgyAdapter(opts AgyOptions) *AgyAdapter {
 		homeDir:              opts.HomeDir,
 		cmdFactory:           opts.CmdFactory,
 		versionProber:        prober,
+		liveProbeEnabled:     liveProbeEnabled,
 		defaultContextWindow: ctxWin,
 		stopGrace:            grace,
 		rpcTimeout:           rpcTimeout,
 		redactor:             redactor,
 		clock:                opts.Clock,
+		probeCache:           newAgyProbeCache(),
 		Breaker:              breaker,
 	}
 
@@ -119,6 +127,7 @@ func NewAgyAdapter(opts AgyOptions) *AgyAdapter {
 		OnSignedIn: func() {
 			adapter.Pool.EvictAll(true)
 			adapter.Quota.InvalidateOnSignIn()
+			adapter.InvalidateProbeCache()
 		},
 	})
 
@@ -149,58 +158,22 @@ func (a *AgyAdapter) Capabilities() Capabilities {
 	}
 }
 
-// Probe inspects local `agy` CLI availability, version, auth state, folded
-// model families, and ToS circuit-breaker status.
+// Probe inspects local `agy` CLI availability, version, auth state, dynamically
+// discovered & folded model families (cached for 60s), and ToS circuit-breaker status.
 func (a *AgyAdapter) Probe(ctx context.Context) (ProbeResult, error) {
-	installed, ver := a.versionProber(ctx, a.binary)
-	var cliVer *string
-	if ver != "" {
-		cliVer = &ver
+	return a.probeWithRefresh(ctx, false)
+}
+
+// ProbeFresh forces a fresh AGY probe bypassing the 60s discovery cache.
+func (a *AgyAdapter) ProbeFresh(ctx context.Context) (ProbeResult, error) {
+	return a.probeWithRefresh(ctx, true)
+}
+
+// InvalidateProbeCache clears any cached dynamic AGY model discovery snapshot.
+func (a *AgyAdapter) InvalidateProbeCache() {
+	if a.probeCache != nil {
+		a.probeCache.invalidate()
 	}
-	upgradeAvail := false
-	var upgradeHint *string
-	if installed && ver != "" && VersionIsBelow(ver, MinAgyVersion) {
-		upgradeAvail = true
-		hint := fmt.Sprintf("AGY CLI %s is below recommended minimum %s.", ver, MinAgyVersion)
-		upgradeHint = &hint
-	}
-	breakerSnap := a.Breaker.Snapshot()
-	healthy := installed && breakerSnap.State == "closed"
-	models := FoldAgyModelFamilies(DefaultAgyModels)
-	for i := range models {
-		models[i].Available = healthy && models[i].Available
-		models[i].CLIVersion = cliVer
-		models[i].UpgradeHint = upgradeHint
-	}
-	var authBool *bool
-	authStatus := a.SignIn.Status()
-	if authStatus.Authenticated != nil {
-		v := *authStatus.Authenticated
-		authBool = &v
-	} else if authStatus.Flow != nil && authStatus.Flow.Phase == AgySignInSignedIn {
-		t := true
-		authBool = &t
-	}
-	authMode := AuthModeUnknown
-	if installed {
-		authMode = AuthModePersonalSubscription
-	}
-	return ProbeResult{
-		HarnessID:        session.HarnessAgy,
-		Installed:        installed,
-		Healthy:          healthy,
-		Authenticated:    authBool,
-		AuthMode:         authMode,
-		CLIVersion:       cliVer,
-		UpgradeAvailable: upgradeAvail,
-		UpgradeHint:      upgradeHint,
-		Capabilities:     a.Capabilities(),
-		Models:           models,
-		ProviderCommands: DefaultAgyCommands,
-		SkillRoots:       []string{},
-		CircuitBreaker:   breakerSnap,
-		ProbedAt:         nowISO(a.clock),
-	}, nil
 }
 
 // Start acquires a pooled `agy acp` client (after asserting the ToS circuit

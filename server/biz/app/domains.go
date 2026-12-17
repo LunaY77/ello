@@ -184,6 +184,7 @@ func initBotAndSessionAndHarness(
 	b.skillSvc = harnesssvc.NewSkillService(harnesssvc.SkillServiceOptions{})
 	b.observabilitySvc = buildObservabilityService(dataDir, pair, redactor)
 	nativeAdapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+		ElloHome:           dataDir,
 		DB:                 pair,
 		Journal:            journalStore,
 		JournalCoordinator: journalCoord,

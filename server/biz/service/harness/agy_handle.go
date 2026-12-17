@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 
@@ -150,11 +151,128 @@ func (h *agyHandle) execute(ctx context.Context) {
 func (h *agyHandle) openOrResumeSession(ctx context.Context) (string, error) {
 	if h.req.HarnessRef != nil && strings.TrimSpace(*h.req.HarnessRef) != "" {
 		ref := strings.TrimSpace(*h.req.HarnessRef)
-		if err := h.client.LoadSession(ctx, ref, h.req.Boundary.CWD); err == nil {
+		if cfgOpts, err := h.client.LoadSession(ctx, ref, h.req.Boundary.CWD); err == nil {
+			if cfgErr := h.applySessionConfig(ctx, ref, cfgOpts); cfgErr != nil {
+				return "", cfgErr
+			}
 			return ref, nil
 		}
 	}
-	return h.client.NewSession(ctx, h.req.Boundary.CWD, h.req.Model)
+	sessRes, err := h.client.NewSession(ctx, h.req.Boundary.CWD, h.req.Model)
+	if err != nil {
+		return "", err
+	}
+	if cfgErr := h.applySessionConfig(ctx, sessRes.SessionID, sessRes.ConfigOptions); cfgErr != nil {
+		return "", cfgErr
+	}
+	return sessRes.SessionID, nil
+}
+
+func (h *agyHandle) applySessionConfig(ctx context.Context, sessionID string, configOpts []ACPConfigOption) error {
+	requestedModel := strings.TrimSpace(h.req.Model)
+	if requestedModel != "" {
+		updated, err := h.applyModelConfig(ctx, sessionID, requestedModel, configOpts)
+		if err != nil {
+			return err
+		}
+		if len(updated) > 0 {
+			configOpts = updated
+		}
+	}
+	requestedEffort := strings.TrimSpace(h.req.Effort)
+	if requestedEffort != "" {
+		if err := h.applyEffortConfig(ctx, sessionID, requestedEffort, configOpts); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (h *agyHandle) applyModelConfig(
+	ctx context.Context,
+	sessionID string,
+	requestedModel string,
+	configOpts []ACPConfigOption,
+) ([]ACPConfigOption, error) {
+	if modelOpt, ok := findACPConfigOption(configOpts, "model"); ok {
+		val, allowed := matchACPConfigChoice(modelOpt, requestedModel)
+		if !allowed {
+			return nil, nil
+		}
+		if strings.EqualFold(strings.TrimSpace(modelOpt.CurrentValue), val) {
+			return nil, nil
+		}
+		updated, err := h.client.SetConfigOption(ctx, sessionID, modelOpt.ID, val)
+		if err != nil && !isRPCMethodNotFound(err) {
+			return nil, err
+		}
+		return updated, nil
+	}
+	if err := h.client.SetModel(ctx, sessionID, requestedModel); err != nil && !isRPCMethodNotFound(err) {
+		return nil, err
+	}
+	return nil, nil
+}
+
+func (h *agyHandle) applyEffortConfig(
+	ctx context.Context,
+	sessionID string,
+	requestedEffort string,
+	configOpts []ACPConfigOption,
+) error {
+	effortOpt, ok := findACPConfigOption(configOpts, "thought_level")
+	if !ok {
+		return nil
+	}
+	val, allowed := matchACPConfigChoice(effortOpt, requestedEffort)
+	if !allowed {
+		return nil
+	}
+	if strings.EqualFold(strings.TrimSpace(effortOpt.CurrentValue), val) {
+		return nil
+	}
+	_, err := h.client.SetConfigOption(ctx, sessionID, effortOpt.ID, val)
+	if err != nil && !isRPCMethodNotFound(err) {
+		return err
+	}
+	return nil
+}
+
+func findACPConfigOption(opts []ACPConfigOption, categoryOrID string) (ACPConfigOption, bool) {
+	for _, opt := range opts {
+		if strings.EqualFold(strings.TrimSpace(opt.Category), categoryOrID) ||
+			strings.EqualFold(strings.TrimSpace(opt.ID), categoryOrID) {
+			return opt, true
+		}
+	}
+	return ACPConfigOption{}, false
+}
+
+func matchACPConfigChoice(opt ACPConfigOption, desired string) (string, bool) {
+	target := strings.TrimSpace(desired)
+	if target == "" {
+		return "", false
+	}
+	choices := opt.FlatChoices()
+	if len(choices) == 0 {
+		return target, true
+	}
+	for _, ch := range choices {
+		if strings.TrimSpace(ch.Value) == target {
+			return strings.TrimSpace(ch.Value), true
+		}
+	}
+	for _, ch := range choices {
+		if strings.EqualFold(strings.TrimSpace(ch.Value), target) {
+			return strings.TrimSpace(ch.Value), true
+		}
+	}
+	return "", false
+}
+
+func isRPCMethodNotFound(err error) bool {
+	var rpcErr *JSONRPCError
+	return errors.As(err, &rpcErr) && rpcErr.Code == -32601
 }
 
 func (h *agyHandle) handleNotification(n ACPNotification) {

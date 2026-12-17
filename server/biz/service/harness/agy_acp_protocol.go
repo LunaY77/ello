@@ -46,6 +46,82 @@ type ACPUpdate struct {
 	RawOutput json.RawMessage
 }
 
+// ACPAvailableModel represents one model variant returned by ACP `session/new`.
+type ACPAvailableModel struct {
+	ModelID     string `json:"modelId"`
+	ModelIDAlt  string `json:"model_id,omitempty"`
+	ID          string `json:"id,omitempty"`
+	Name        string `json:"name,omitempty"`
+	DisplayName string `json:"displayName,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// EffectiveID returns the canonical non-empty model identifier.
+func (m ACPAvailableModel) EffectiveID() string {
+	return firstNonEmpty(
+		strings.TrimSpace(m.ModelID),
+		strings.TrimSpace(m.ModelIDAlt),
+		strings.TrimSpace(m.ID),
+	)
+}
+
+// EffectiveName returns the preferred human-readable model label.
+func (m ACPAvailableModel) EffectiveName() string {
+	return firstNonEmpty(
+		strings.TrimSpace(m.Name),
+		strings.TrimSpace(m.DisplayName),
+	)
+}
+
+// ACPConfigOptionChoice represents one selectable choice (or nested group) in
+// an ACP session config option.
+type ACPConfigOptionChoice struct {
+	Value       string                  `json:"value"`
+	Name        string                  `json:"name,omitempty"`
+	Description string                  `json:"description,omitempty"`
+	Group       string                  `json:"group,omitempty"`
+	Options     []ACPConfigOptionChoice `json:"options,omitempty"`
+}
+
+// ACPConfigOption represents one strongly-typed ACP session config option
+// (such as `model` or `thought_level`).
+type ACPConfigOption struct {
+	ID           string                  `json:"id"`
+	Name         string                  `json:"name,omitempty"`
+	Category     string                  `json:"category,omitempty"`
+	Type         string                  `json:"type,omitempty"`
+	CurrentValue string                  `json:"currentValue,omitempty"`
+	Options      []ACPConfigOptionChoice `json:"options,omitempty"`
+}
+
+// FlatChoices flattens top-level and grouped option choices in declaration order.
+func (o ACPConfigOption) FlatChoices() []ACPConfigOptionChoice {
+	out := make([]ACPConfigOptionChoice, 0, len(o.Options))
+	for _, ch := range o.Options {
+		if len(ch.Options) > 0 {
+			for _, nested := range ch.Options {
+				if strings.TrimSpace(nested.Value) != "" {
+					out = append(out, nested)
+				}
+			}
+			continue
+		}
+		if strings.TrimSpace(ch.Value) != "" {
+			out = append(out, ch)
+		}
+	}
+	return out
+}
+
+// ACPSessionResult holds the strongly-typed session metadata returned by ACP
+// `session/new`, including available models and configurable session options.
+type ACPSessionResult struct {
+	SessionID       string
+	AvailableModels []ACPAvailableModel
+	CurrentModelID  string
+	ConfigOptions   []ACPConfigOption
+}
+
 type acpFSCapabilities struct {
 	ReadTextFile  bool `json:"readTextFile"`
 	WriteTextFile bool `json:"writeTextFile"`
@@ -91,6 +167,38 @@ type acpPromptParams struct {
 
 type acpSessionIDParam struct {
 	SessionID string `json:"sessionId"`
+}
+
+type acpSetConfigOptionParams struct {
+	SessionID string `json:"sessionId"`
+	ConfigID  string `json:"configId"`
+	Value     string `json:"value"`
+}
+
+type acpSetModelParams struct {
+	SessionID string `json:"sessionId"`
+	ModelID   string `json:"modelId"`
+}
+
+type acpSessionModelsRaw struct {
+	AvailableModels      []ACPAvailableModel `json:"availableModels"`
+	AvailableModelsSnake []ACPAvailableModel `json:"available_models"`
+	CurrentModelID       string              `json:"currentModelId"`
+	CurrentModelIDSnake  string              `json:"current_model_id"`
+}
+
+type acpSessionResultRaw struct {
+	SessionID          json.RawMessage   `json:"sessionId"`
+	SessionIDSnake     json.RawMessage   `json:"session_id"`
+	ID                 json.RawMessage   `json:"id"`
+	Models             json.RawMessage   `json:"models"`
+	ConfigOptions      []ACPConfigOption `json:"configOptions"`
+	ConfigOptionsSnake []ACPConfigOption `json:"config_options"`
+}
+
+type acpConfigOptionsResultRaw struct {
+	ConfigOptions      []ACPConfigOption `json:"configOptions"`
+	ConfigOptionsSnake []ACPConfigOption `json:"config_options"`
 }
 
 type acpSessionIDResult struct {
@@ -182,6 +290,59 @@ func extractACPSessionID(raw json.RawMessage) string {
 	s2, _ := extractStrictJSONString(res.SessionIDSnake)
 	s3, _ := extractStrictJSONString(res.ID)
 	return firstNonEmpty(s1, s2, s3)
+}
+
+func decodeACPSessionResult(raw json.RawMessage) ACPSessionResult {
+	if !isJSONObject(raw) {
+		return ACPSessionResult{}
+	}
+	var parsed acpSessionResultRaw
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return ACPSessionResult{}
+	}
+	s1, _ := extractStrictJSONString(parsed.SessionID)
+	s2, _ := extractStrictJSONString(parsed.SessionIDSnake)
+	s3, _ := extractStrictJSONString(parsed.ID)
+	out := ACPSessionResult{
+		SessionID: firstNonEmpty(s1, s2, s3),
+	}
+	if len(parsed.ConfigOptions) > 0 {
+		out.ConfigOptions = parsed.ConfigOptions
+	} else if len(parsed.ConfigOptionsSnake) > 0 {
+		out.ConfigOptions = parsed.ConfigOptionsSnake
+	}
+	if isJSONObject(parsed.Models) {
+		var modelsRaw acpSessionModelsRaw
+		if err := json.Unmarshal(parsed.Models, &modelsRaw); err == nil {
+			if len(modelsRaw.AvailableModels) > 0 {
+				out.AvailableModels = modelsRaw.AvailableModels
+			} else if len(modelsRaw.AvailableModelsSnake) > 0 {
+				out.AvailableModels = modelsRaw.AvailableModelsSnake
+			}
+			out.CurrentModelID = firstNonEmpty(
+				strings.TrimSpace(modelsRaw.CurrentModelID),
+				strings.TrimSpace(modelsRaw.CurrentModelIDSnake),
+			)
+		}
+	}
+	return out
+}
+
+func decodeACPConfigOptions(raw json.RawMessage) []ACPConfigOption {
+	if !isJSONObject(raw) {
+		return nil
+	}
+	var parsed acpConfigOptionsResultRaw
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil
+	}
+	if len(parsed.ConfigOptions) > 0 {
+		return parsed.ConfigOptions
+	}
+	if len(parsed.ConfigOptionsSnake) > 0 {
+		return parsed.ConfigOptionsSnake
+	}
+	return nil
 }
 
 // ComputeEnvHash returns a deterministic short hash of sorted sanitized env entries.
