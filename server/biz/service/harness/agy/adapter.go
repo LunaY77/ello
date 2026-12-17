@@ -1,0 +1,1041 @@
+// Package agy bridges Ello runs to Google Antigravity (`agy acp`) with pooled
+// ACP processes, Google OAuth sign-in state machine, ToS circuit breaker,
+// isolated ACP model discovery & family folding, and zero-billing `/usage`
+// quota polling.
+//
+// Concurrency invariants:
+//   - AgyACPPool.mu guards entries, loginRevision, eviction counters, and idle
+//     timers; client.Close() and dial() are NEVER invoked while holding pool.mu.
+//   - agyHandle executes runs over a leased pooled AgyACPClient, detaching
+//     session notification/approval routes and releasing the pool lease via
+//     defer before signalling handle.done.
+package agy
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/bytedance/gopkg/util/gopool"
+
+	"github.com/LunaY77/ello/server/biz/service/harness/core"
+	"github.com/LunaY77/ello/server/biz/service/permission"
+	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
+)
+
+// Options configures an AGY Adapter instance.
+type Options struct {
+	Binary               string
+	HomeDir              string
+	CmdFactory           core.CommandFactory
+	VersionProber        core.VersionProber
+	QuotaProbeFunc       UsageProbeFunc
+	DisableLiveProbe     bool
+	DefaultContextWindow int64
+	StopGrace            time.Duration
+	RPCTimeout           time.Duration
+	PoolIdleTimeout      time.Duration
+	PoolMaxClients       int
+	LoginTimeout         time.Duration
+	Redactor             *eventbus.SecretRedactor
+	Clock                func() time.Time
+}
+
+// Adapter bridges Ello runs to Google Antigravity (`agy acp`) with pooled ACP
+// processes, Google OAuth sign-in state machine, ToS circuit breaker, and
+// zero-billing `/usage` quota polling.
+type Adapter struct {
+	binary                  string
+	homeDir                 string
+	cmdFactory              core.CommandFactory
+	versionProber           core.VersionProber
+	detailedProber          core.DetailedVersionProber
+	liveProbeEnabled        bool
+	defaultContextWindow    int64
+	stopGrace               time.Duration
+	rpcTimeout              time.Duration
+	redactor                *eventbus.SecretRedactor
+	clock                   func() time.Time
+	probeCache              *agyProbeCache
+	hookMu                  sync.Mutex
+	onProbeCacheInvalidated func()
+
+	Breaker *CircuitBreaker
+	Pool    *ACPPool
+	SignIn  *SignInManager
+	Quota   *QuotaPoller
+}
+
+// NewAdapter constructs a fully wired AGY Adapter.
+func NewAdapter(opts Options) *Adapter {
+	bin := strings.TrimSpace(opts.Binary)
+	if bin == "" {
+		bin = "agy"
+	}
+	ctxWin := opts.DefaultContextWindow
+	if ctxWin <= 0 {
+		ctxWin = 1_000_000
+	}
+	grace := opts.StopGrace
+	if grace <= 0 {
+		grace = core.DefaultStopGrace
+	}
+	rpcTimeout := opts.RPCTimeout
+	if rpcTimeout <= 0 {
+		rpcTimeout = defaultAgyACPRPTimeout
+	}
+	var detailed core.DetailedVersionProber
+	prober := opts.VersionProber
+	if prober == nil {
+		detailed = core.DefaultDetailedVersionProber(opts.CmdFactory)
+		prober = core.DefaultVersionProber(opts.CmdFactory)
+	}
+	liveProbeEnabled := !opts.DisableLiveProbe && (opts.VersionProber == nil || opts.CmdFactory != nil)
+	redactor := core.DefaultRedactor(opts.Redactor)
+	breaker := NewCircuitBreaker(opts.Clock)
+
+	adapter := &Adapter{
+		binary:               bin,
+		homeDir:              opts.HomeDir,
+		cmdFactory:           opts.CmdFactory,
+		versionProber:        prober,
+		detailedProber:       detailed,
+		liveProbeEnabled:     liveProbeEnabled,
+		defaultContextWindow: ctxWin,
+		stopGrace:            grace,
+		rpcTimeout:           rpcTimeout,
+		redactor:             redactor,
+		clock:                opts.Clock,
+		probeCache:           newAgyProbeCache(),
+		Breaker:              breaker,
+	}
+
+	adapter.Pool = NewACPPool(ACPPoolOptions{
+		IdleTimeout: opts.PoolIdleTimeout,
+		MaxClients:  opts.PoolMaxClients,
+		Clock:       opts.Clock,
+		Dial: func(ctx context.Context, key ACPPoolKey, cwd string, env []string) (*ACPClient, error) {
+			return NewACPClient(ctx, opts.CmdFactory, key.Binary, cwd, env, rpcTimeout, grace)
+		},
+	})
+
+	adapter.Quota = NewQuotaPoller(QuotaOptions{
+		Binary:          bin,
+		CmdFactory:      opts.CmdFactory,
+		ProbeFunc:       opts.QuotaProbeFunc,
+		Breaker:         breaker,
+		LoginRevisionFn: adapter.Pool.LoginRevision,
+		Redactor:        redactor,
+		Clock:           opts.Clock,
+	})
+
+	adapter.SignIn = NewSignInManager(SignInOptions{
+		Binary:     bin,
+		CmdFactory: opts.CmdFactory,
+		Timeout:    opts.LoginTimeout,
+		StopGrace:  grace,
+		Clock:      opts.Clock,
+		Redactor:   redactor,
+		Breaker:    breaker,
+		OnSignedIn: func() {
+			adapter.Pool.EvictAll(true)
+			adapter.Quota.InvalidateOnSignIn()
+			adapter.InvalidateProbeCache()
+		},
+	})
+
+	return adapter
+}
+
+// ID returns session.HarnessAgy.
+func (a *Adapter) ID() session.HarnessID {
+	return session.HarnessAgy
+}
+
+// Capabilities declares AGY ACP's runtime capabilities.
+func (a *Adapter) Capabilities() core.Capabilities {
+	return core.Capabilities{
+		StreamingText:         true,
+		StreamingReasoning:    true,
+		StreamingToolEvents:   true,
+		LiveSteer:             false,
+		MidRunModelSwitch:     false,
+		NativeForkAtHead:      false,
+		NativeForkAnyNode:     false,
+		NativeRewindAnyNode:   false,
+		NativeCompact:         true,
+		InlineToolApproval:    true,
+		ExactContextBreakdown: false,
+		PromptSuggestions:     false,
+		SupportsSmartAuto:     true,
+	}
+}
+
+// Probe inspects local `agy` CLI availability, version, auth state, dynamically
+// discovered & folded model families (cached for 60s), and ToS circuit-breaker status.
+func (a *Adapter) Probe(ctx context.Context) (core.ProbeResult, error) {
+	return a.probeWithRefresh(ctx, false)
+}
+
+// ProbeFresh forces a fresh AGY probe bypassing the 60s discovery cache.
+func (a *Adapter) ProbeFresh(ctx context.Context) (core.ProbeResult, error) {
+	return a.probeWithRefresh(ctx, true)
+}
+
+// InvalidateProbeCache clears any cached dynamic AGY model discovery snapshot
+// and notifies any bound Registry to evict its cached AGY ProbeResult.
+func (a *Adapter) InvalidateProbeCache() {
+	if a.probeCache != nil {
+		a.probeCache.invalidate()
+	}
+	a.hookMu.Lock()
+	hook := a.onProbeCacheInvalidated
+	a.hookMu.Unlock()
+	if hook != nil {
+		hook()
+	}
+}
+
+// SetProbeCacheInvalidatedHook registers a callback invoked whenever the AGY
+// discovery cache is invalidated (used by Registry to keep its cache in sync).
+func (a *Adapter) SetProbeCacheInvalidatedHook(fn func()) {
+	a.hookMu.Lock()
+	a.onProbeCacheInvalidated = fn
+	a.hookMu.Unlock()
+}
+
+// Start acquires a pooled `agy acp` client (after asserting the ToS circuit
+// breaker is closed), initializes or resumes the ACP session, and streams
+// updates into req.EventSink via gopool.CtxGo.
+func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandle, error) {
+	if err := a.Breaker.AssertClosed(); err != nil {
+		return nil, err
+	}
+	req.HarnessID = session.HarnessAgy
+	redactor := core.DefaultRedactor(req.Redactor)
+	if req.Redactor == nil {
+		redactor = a.redactor
+	}
+	env := SanitizeACPEnvWithExtraPass(core.BaseHostEnv(), req.Boundary.Env, req.Boundary.ExtraPass)
+	key := a.buildPoolKey(env)
+	client, err := a.Pool.Acquire(ctx, key, req.Boundary.CWD, env)
+	if err != nil {
+		return nil, a.classifyAndMaybeTrip(redactor.RedactText(err.Error()), err)
+	}
+
+	h := &agyHandle{
+		runID:         req.RunID,
+		adapter:       a,
+		poolKey:       key,
+		client:        client,
+		req:           req,
+		redactor:      redactor,
+		contextWindow: a.defaultContextWindow,
+		done:          make(chan struct{}),
+	}
+
+	gopool.CtxGo(ctx, func() {
+		h.execute(ctx)
+	})
+	return h, nil
+}
+
+// Close shuts down the AGY sign-in manager and ACP pool.
+func (a *Adapter) Close() error {
+	_ = a.SignIn.Close()
+	return a.Pool.Close()
+}
+
+// buildPoolKey resolves bare binary names via exec.LookPath before calling
+// os.Stat so upgrading `agy` on $PATH updates BinaryMtimeNS and automatically
+// evicts stale pooled ACP subprocesses.
+func (a *Adapter) buildPoolKey(env []string) ACPPoolKey {
+	var mtimeNS int64
+	binPath := a.binary
+	if resolved, err := exec.LookPath(a.binary); err == nil && resolved != "" {
+		binPath = resolved
+	}
+	if fi, err := os.Stat(binPath); err == nil {
+		mtimeNS = fi.ModTime().UnixNano()
+	}
+	return ACPPoolKey{
+		Binary:        a.binary,
+		BinaryMtimeNS: mtimeNS,
+		EnvHash:       ComputeEnvHash(env),
+		HomeDir:       a.homeDir,
+		LoginRevision: a.Pool.LoginRevision(),
+		SingleRun:     hasPerRunUniqueEnv(env),
+	}
+}
+
+func hasPerRunUniqueEnv(env []string) bool {
+	for _, kv := range env {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || strings.TrimSpace(v) == "" {
+			continue
+		}
+		switch strings.ToUpper(strings.TrimSpace(k)) {
+		case "ELLO_RUN_TOKEN", "ELLO_RUN_ID":
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Adapter) classifyAndMaybeTrip(text string, cause error) error {
+	if match := DetectToSViolation(text); match != nil {
+		a.Breaker.Trip(match.Reason, match.ErrorCode, match.AppealURL)
+		a.Pool.EvictAll(false)
+		return errno.TosViolation.WithMessage(match.Reason).WithCause(cause)
+	}
+	if classified := ClassifyError(text); classified != nil {
+		return classified.WithCause(cause)
+	}
+	return errno.HarnessProcessError.WithMessage(text).WithCause(cause)
+}
+
+// --- Live AGY Run Handle ---
+
+type acpPermissionRequestParams struct {
+	RequestID json.RawMessage `json:"requestId"`
+	ToolCall  json.RawMessage `json:"toolCall"`
+}
+
+type acpPermissionToolCall struct {
+	ToolCallID json.RawMessage `json:"toolCallId"`
+	Title      json.RawMessage `json:"title"`
+	Kind       json.RawMessage `json:"kind"`
+	RawInput   json.RawMessage `json:"rawInput"`
+}
+
+type acpPermissionOutcome struct {
+	Outcome  string `json:"outcome"`
+	OptionID string `json:"optionId,omitempty"`
+}
+
+type acpPermissionResponse struct {
+	Outcome acpPermissionOutcome `json:"outcome"`
+}
+
+type agyHandle struct {
+	runID         string
+	adapter       *Adapter
+	poolKey       ACPPoolKey
+	client        *ACPClient
+	req           core.RunRequest
+	redactor      *eventbus.SecretRedactor
+	contextWindow int64
+
+	mu           sync.Mutex
+	acpSessionID string
+	textChunks   []string
+	thinkingText []string
+	cancelled    bool
+	outcome      session.RunOutcome
+	waitErr      error
+	done         chan struct{}
+}
+
+// RunID returns the active run identifier.
+func (h *agyHandle) RunID() string { return h.runID }
+
+// PID returns the OS process ID of the pooled ACP subprocess.
+func (h *agyHandle) PID() int { return h.client.PID() }
+
+// Steer reports false because AGY ACP does not support mid-turn steering.
+func (h *agyHandle) Steer(_ context.Context, _ session.RunInputItem) (bool, error) {
+	return false, nil
+}
+
+// Cancel sends an ACP session/cancel notification for the active turn.
+func (h *agyHandle) Cancel(_ context.Context) error {
+	h.mu.Lock()
+	h.cancelled = true
+	sid := h.acpSessionID
+	h.mu.Unlock()
+	if sid != "" {
+		return h.client.CancelSession(sid)
+	}
+	return nil
+}
+
+// ForceKill marks the pooled ACP client unhealthy and terminates its process tree.
+func (h *agyHandle) ForceKill(_ context.Context) error {
+	h.mu.Lock()
+	h.cancelled = true
+	h.mu.Unlock()
+	h.client.MarkUnhealthy()
+	return h.client.Close()
+}
+
+// Wait blocks until the AGY run finishes or ctx is cancelled.
+func (h *agyHandle) Wait(ctx context.Context) (session.RunOutcome, error) {
+	select {
+	case <-h.done:
+		return h.outcome, h.waitErr
+	case <-ctx.Done():
+		_ = h.Cancel(context.WithoutCancel(ctx))
+		<-h.done
+		return h.outcome, ctx.Err()
+	}
+}
+
+func (h *agyHandle) execute(ctx context.Context) {
+	defer close(h.done)
+	defer h.adapter.Pool.Release(h.poolKey, h.client)
+
+	sid, err := h.openOrResumeSession(ctx)
+	if err != nil {
+		if ctx.Err() != nil && h.client.IsHealthy() {
+			h.outcome = session.RunOutcome{
+				Status:        session.RunStatusCancelled,
+				AssistantText: h.joinedText(),
+			}
+			return
+		}
+		h.client.MarkUnhealthy()
+		h.finishError(err)
+		return
+	}
+	h.mu.Lock()
+	h.acpSessionID = sid
+	h.mu.Unlock()
+
+	h.client.RegisterSessionRoutes(sid, h.handleNotification, h.handleACPApproval)
+	defer h.client.UnregisterSessionRoutes(sid)
+
+	prompt := core.RenderRunInputs(h.req.Inputs)
+	if h.req.HandoffMarkdown != "" {
+		prompt = strings.TrimSpace(h.req.HandoffMarkdown + "\n\n" + prompt)
+	}
+	res, err := h.client.Prompt(ctx, sid, prompt)
+	if err != nil {
+		h.mu.Lock()
+		cancelled := h.cancelled
+		h.mu.Unlock()
+		if cancelled || ctx.Err() != nil {
+			if !cancelled {
+				_ = h.client.CancelSession(sid)
+			}
+			h.outcome = session.RunOutcome{
+				Status:        session.RunStatusCancelled,
+				AssistantText: h.joinedText(),
+				HarnessRef:    core.StrPtr(sid),
+			}
+			return
+		}
+		h.client.MarkUnhealthy()
+		h.finishError(err)
+		return
+	}
+	h.finishSuccess(sid, res)
+}
+
+// openOrResumeSession prefers resuming an existing ACP session via
+// `session/load` when HarnessRef is provided.
+// Context-preservation invariant: if `session/load` fails, it falls back to
+// `session/new` ONLY when the peer error clearly indicates the session no
+// longer exists (emitting an EventSystemNotice warning). Auth, ToS, network,
+// timeout, or process failures return immediately so conversation context is
+// never silently discarded.
+func (h *agyHandle) openOrResumeSession(ctx context.Context) (string, error) {
+	if h.req.HarnessRef != nil && strings.TrimSpace(*h.req.HarnessRef) != "" {
+		ref := strings.TrimSpace(*h.req.HarnessRef)
+		cfgOpts, err := h.client.LoadSession(ctx, ref, h.req.Boundary.CWD)
+		if err == nil {
+			if cfgErr := h.applySessionConfig(ctx, ref, cfgOpts); cfgErr != nil {
+				return "", cfgErr
+			}
+			return ref, nil
+		}
+		if !core.IsNotFoundSessionError(err) {
+			return "", err
+		}
+		slog.WarnContext(ctx, "AGY ACP session not found during load; starting fresh session",
+			"session_id", h.req.SessionID,
+			"run_id", h.runID,
+			"acp_session_id", ref,
+			"error", err,
+		)
+		core.EmitEvent(h.req, session.EventSystemNotice, core.SystemNoticeEventPayload{
+			Code:    "HARNESS_SESSION_RECREATED",
+			Message: "Previous AGY session expired or was not found; started a fresh session.",
+		})
+	}
+	sessRes, err := h.client.NewSession(ctx, h.req.Boundary.CWD, h.req.Model)
+	if err != nil {
+		return "", err
+	}
+	if cfgErr := h.applySessionConfig(ctx, sessRes.SessionID, sessRes.ConfigOptions); cfgErr != nil {
+		return "", cfgErr
+	}
+	return sessRes.SessionID, nil
+}
+
+func (h *agyHandle) applySessionConfig(ctx context.Context, sessionID string, configOpts []ACPConfigOption) error {
+	requestedModel := strings.TrimSpace(h.req.Model)
+	if requestedModel != "" {
+		updated, err := h.applyModelConfig(ctx, sessionID, requestedModel, configOpts)
+		if err != nil {
+			return err
+		}
+		if len(updated) > 0 {
+			configOpts = updated
+		}
+	}
+	requestedEffort := strings.TrimSpace(h.req.Effort)
+	if requestedEffort != "" {
+		if err := h.applyEffortConfig(ctx, sessionID, requestedEffort, configOpts); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (h *agyHandle) applyModelConfig(
+	ctx context.Context,
+	sessionID string,
+	requestedModel string,
+	configOpts []ACPConfigOption,
+) ([]ACPConfigOption, error) {
+	if modelOpt, ok := findACPConfigOption(configOpts, "model"); ok {
+		val, allowed := matchACPConfigChoice(modelOpt, requestedModel)
+		if !allowed {
+			return nil, nil
+		}
+		if strings.EqualFold(strings.TrimSpace(modelOpt.CurrentValue), val) {
+			return nil, nil
+		}
+		updated, err := h.client.SetConfigOption(ctx, sessionID, modelOpt.ID, val)
+		if err != nil && !isRPCMethodNotFound(err) {
+			return nil, err
+		}
+		return updated, nil
+	}
+	if err := h.client.SetModel(ctx, sessionID, requestedModel); err != nil && !isRPCMethodNotFound(err) {
+		return nil, err
+	}
+	return nil, nil
+}
+
+func (h *agyHandle) applyEffortConfig(
+	ctx context.Context,
+	sessionID string,
+	requestedEffort string,
+	configOpts []ACPConfigOption,
+) error {
+	effortOpt, ok := findACPConfigOption(configOpts, "thought_level")
+	if !ok {
+		return nil
+	}
+	val, allowed := matchACPConfigChoice(effortOpt, requestedEffort)
+	if !allowed {
+		return nil
+	}
+	if strings.EqualFold(strings.TrimSpace(effortOpt.CurrentValue), val) {
+		return nil
+	}
+	_, err := h.client.SetConfigOption(ctx, sessionID, effortOpt.ID, val)
+	if err != nil && !isRPCMethodNotFound(err) {
+		return err
+	}
+	return nil
+}
+
+func findACPConfigOption(opts []ACPConfigOption, categoryOrID string) (ACPConfigOption, bool) {
+	for _, opt := range opts {
+		if strings.EqualFold(strings.TrimSpace(opt.Category), categoryOrID) ||
+			strings.EqualFold(strings.TrimSpace(opt.ID), categoryOrID) {
+			return opt, true
+		}
+	}
+	return ACPConfigOption{}, false
+}
+
+func matchACPConfigChoice(opt ACPConfigOption, desired string) (string, bool) {
+	target := strings.TrimSpace(desired)
+	if target == "" {
+		return "", false
+	}
+	choices := opt.FlatChoices()
+	if len(choices) == 0 {
+		return target, true
+	}
+	for _, ch := range choices {
+		if strings.TrimSpace(ch.Value) == target {
+			return strings.TrimSpace(ch.Value), true
+		}
+	}
+	for _, ch := range choices {
+		if strings.EqualFold(strings.TrimSpace(ch.Value), target) {
+			return strings.TrimSpace(ch.Value), true
+		}
+	}
+	return "", false
+}
+
+func isRPCMethodNotFound(err error) bool {
+	var rpcErr *core.JSONRPCError
+	return errors.As(err, &rpcErr) && rpcErr.Code == -32601
+}
+
+func (h *agyHandle) handleNotification(n ACPNotification) {
+	upd := ParseACPUpdate(n.Params)
+	switch upd.Kind {
+	case "agent_message_chunk", "text_delta":
+		if upd.Text != "" {
+			h.mu.Lock()
+			h.textChunks = append(h.textChunks, upd.Text)
+			h.mu.Unlock()
+			core.EmitEvent(h.req, session.EventTextDelta, core.DeltaEventPayload{Delta: upd.Text})
+		}
+	case "agent_thought_chunk", "thinking_delta":
+		if upd.Text != "" {
+			h.mu.Lock()
+			h.thinkingText = append(h.thinkingText, upd.Text)
+			h.mu.Unlock()
+			core.EmitEvent(h.req, session.EventThinkingDelta, core.DeltaEventPayload{Delta: upd.Text})
+		}
+	case "tool_call":
+		core.EmitEvent(h.req, session.EventToolStarted, core.ToolStartedEventPayload{
+			CallID:       upd.ToolID,
+			Name:         upd.ToolName,
+			DisplayTitle: upd.ToolName,
+			Arguments:    core.RedactRawJSON(h.redactor, upd.RawInput),
+		})
+	case "tool_call_update":
+		if upd.Status == "completed" || upd.Status == "failed" || upd.Status == "error" {
+			outStatus := "ok"
+			if upd.Status != "completed" {
+				outStatus = "failed"
+			}
+			core.EmitEvent(h.req, session.EventToolFinished, core.ToolFinishedEventPayload{
+				CallID:  upd.ToolID,
+				Name:    upd.ToolName,
+				Outcome: outStatus,
+				Output:  core.RedactRawJSON(h.redactor, upd.RawOutput),
+			})
+		}
+	}
+}
+
+func (h *agyHandle) handleACPApproval(ctx context.Context, method string, rawParams json.RawMessage) (any, *core.JSONRPCError) {
+	if method != "session/request_permission" {
+		return acpPermissionResponse{Outcome: acpPermissionOutcome{Outcome: "cancelled"}}, nil
+	}
+	var params acpPermissionRequestParams
+	if core.IsJSONObject(rawParams) {
+		_ = json.Unmarshal(rawParams, &params)
+	}
+	var toolCall acpPermissionToolCall
+	if core.IsJSONObject(params.ToolCall) {
+		_ = json.Unmarshal(params.ToolCall, &toolCall)
+	}
+	tcID, _ := core.ExtractStrictJSONString(toolCall.ToolCallID)
+	reqIDRaw, _ := core.ExtractStrictJSONString(params.RequestID)
+	reqID := core.FirstNonEmpty(tcID, reqIDRaw, "acp_perm")
+
+	title, _ := core.ExtractStrictJSONString(toolCall.Title)
+	kind, _ := core.ExtractStrictJSONString(toolCall.Kind)
+	toolName := core.FirstNonEmpty(title, kind, "tool")
+	rawArgs := core.NormalizeJSONObjectRaw(toolCall.RawInput)
+
+	decision := core.DecideApprovalWithEvents(
+		ctx,
+		h.req,
+		h.redactor,
+		session.HarnessAgy,
+		reqID,
+		toolName,
+		permission.ToolInputFromJSON(rawArgs),
+		rawArgs,
+	)
+	if decision.Approved {
+		return acpPermissionResponse{
+			Outcome: acpPermissionOutcome{Outcome: "selected", OptionID: "allow_once"},
+		}, nil
+	}
+	return acpPermissionResponse{Outcome: acpPermissionOutcome{Outcome: "cancelled"}}, nil
+}
+
+func (h *agyHandle) finishSuccess(sid string, res ACPPromptResult) {
+	var usage *session.RunUsage
+	if res.Usage != nil {
+		usage = &session.RunUsage{
+			InputTokens:     core.ParsePositiveJSONInt64(res.Usage.InputTokens, res.Usage.InputTokensSnake),
+			OutputTokens:    core.ParsePositiveJSONInt64(res.Usage.OutputTokens, res.Usage.OutputTokensSnake),
+			CacheReadTokens: core.ParsePositiveJSONInt64(res.Usage.CacheReadTokens, res.Usage.CacheReadTokensSnake),
+		}
+		total := usage.InputTokens + usage.OutputTokens
+		core.EmitEvent(h.req, session.EventContextUpdated, core.ContextUpdatedEventPayload{
+			Tokens: total,
+			Window: h.contextWindow,
+		})
+	}
+	text := h.joinedText()
+	if text == "" && res.Text != "" {
+		text = res.Text
+		core.EmitEvent(h.req, session.EventTextDelta, core.DeltaEventPayload{Delta: res.Text})
+	}
+	var ctxTok int64
+	if usage != nil {
+		ctxTok = usage.InputTokens + usage.OutputTokens
+	}
+	h.outcome = session.RunOutcome{
+		Status:        session.RunStatusCompleted,
+		AssistantText: text,
+		HarnessRef:    core.StrPtr(sid),
+		Usage:         usage,
+		ContextTokens: ctxTok,
+		ContextWindow: h.contextWindow,
+	}
+}
+
+func (h *agyHandle) finishError(err error) {
+	combined := strings.TrimSpace(h.redactor.RedactText(err.Error() + " " + h.client.StderrText()))
+	classified := h.adapter.classifyAndMaybeTrip(combined, err)
+	code := core.ExtractErrKey(classified)
+	msg := h.redactor.RedactText(classified.Error())
+	core.EmitEvent(h.req, session.EventError, core.ErrorEventPayload{
+		Code:    code,
+		Message: msg,
+	})
+	h.outcome = session.RunOutcome{
+		Status:        session.RunStatusFailed,
+		AssistantText: h.joinedText(),
+		HarnessRef:    core.StrPtr(h.acpSessionID),
+		ErrorCode:     &code,
+		ErrorMessage:  &msg,
+	}
+}
+
+func (h *agyHandle) joinedText() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return strings.Join(h.textChunks, "")
+}
+
+// --- ACP Process Pool ---
+
+const (
+	defaultACPPoolIdleTimeout = 10 * time.Minute
+	defaultACPPoolMaxClients  = 4
+)
+
+// ACPPoolKey uniquely identifies an `agy acp` process isolation bucket.
+// When SingleRun is true (e.g. per-run unique ELLO_RUN_TOKEN / ELLO_RUN_ID env),
+// Release closes and removes the entry immediately instead of leaving an
+// unreusable idle subprocess in the pool until idle timeout or LRU eviction.
+type ACPPoolKey struct {
+	Binary        string
+	BinaryMtimeNS int64
+	EnvHash       string
+	HomeDir       string
+	LoginRevision int64
+	SingleRun     bool
+}
+
+// ACPPoolStats summarizes live pool health and eviction counters.
+type ACPPoolStats struct {
+	ActiveClients int
+	LoginRevision int64
+	Evictions     int
+	IdleEvictions int
+}
+
+// ACPClientDialer constructs a fresh ACPClient for a pool key (injectable in tests).
+type ACPClientDialer func(ctx context.Context, key ACPPoolKey, cwd string, env []string) (*ACPClient, error)
+
+type acpPoolEntry struct {
+	key       ACPPoolKey
+	client    *ACPClient
+	inFlight  int
+	lastUsed  time.Time
+	idleTimer *time.Timer
+}
+
+// ACPPool manages reusable `agy acp` subprocesses keyed by binary/env/login
+// revision, performing health eviction and virtual-clock-friendly idle expiry.
+type ACPPool struct {
+	idleTimeout time.Duration
+	maxClients  int
+	clock       func() time.Time
+	dial        ACPClientDialer
+
+	mu            sync.Mutex
+	entries       map[ACPPoolKey]*acpPoolEntry
+	loginRevision int64
+	evictions     int
+	idleEvictions int
+	closed        bool
+}
+
+// ACPPoolOptions configures ACPPool.
+type ACPPoolOptions struct {
+	IdleTimeout time.Duration
+	MaxClients  int
+	Clock       func() time.Time
+	Dial        ACPClientDialer
+}
+
+// NewACPPool creates a new ACPPool.
+func NewACPPool(opts ACPPoolOptions) *ACPPool {
+	idle := opts.IdleTimeout
+	if idle <= 0 {
+		idle = defaultACPPoolIdleTimeout
+	}
+	maxC := opts.MaxClients
+	if maxC <= 0 {
+		maxC = defaultACPPoolMaxClients
+	}
+	clk := opts.Clock
+	if clk == nil {
+		clk = time.Now
+	}
+	return &ACPPool{
+		idleTimeout: idle,
+		maxClients:  maxC,
+		clock:       clk,
+		dial:        opts.Dial,
+		entries:     make(map[ACPPoolKey]*acpPoolEntry),
+	}
+}
+
+// LoginRevision returns the current monotonic login revision counter.
+func (p *ACPPool) LoginRevision() int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.loginRevision
+}
+
+// Acquire returns a healthy pooled ACPClient for key, spawning one via Dial
+// if absent or unhealthy, and increments its in-flight lease count.
+func (p *ACPPool) Acquire(ctx context.Context, key ACPPoolKey, cwd string, env []string) (*ACPClient, error) {
+	var staleClient *ACPClient
+
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil, context.Canceled
+	}
+	key.LoginRevision = p.loginRevision
+	if entry, ok := p.entries[key]; ok {
+		if entry.client.IsHealthy() {
+			if entry.idleTimer != nil {
+				entry.idleTimer.Stop()
+				entry.idleTimer = nil
+			}
+			entry.inFlight++
+			entry.lastUsed = p.clock()
+			c := entry.client
+			p.mu.Unlock()
+			return c, nil
+		}
+		staleClient = p.removeEntryLocked(key)
+		p.evictions++
+	}
+	p.mu.Unlock()
+
+	if staleClient != nil {
+		_ = staleClient.Close()
+	}
+
+	client, err := p.dial(ctx, key, cwd, env)
+	if err != nil {
+		return nil, err
+	}
+
+	var evicted *ACPClient
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		_ = client.Close()
+		return nil, context.Canceled
+	}
+	if key.LoginRevision != p.loginRevision {
+		p.mu.Unlock()
+		return client, nil
+	}
+	if existing, ok := p.entries[key]; ok && existing.client.IsHealthy() {
+		if existing.idleTimer != nil {
+			existing.idleTimer.Stop()
+			existing.idleTimer = nil
+		}
+		existing.inFlight++
+		existing.lastUsed = p.clock()
+		c := existing.client
+		p.mu.Unlock()
+		_ = client.Close()
+		return c, nil
+	}
+	if len(p.entries) >= p.maxClients {
+		evicted = p.evictOldestIdleLocked()
+	}
+	p.entries[key] = &acpPoolEntry{
+		key:      key,
+		client:   client,
+		inFlight: 1,
+		lastUsed: p.clock(),
+	}
+	p.mu.Unlock()
+
+	if evicted != nil {
+		_ = evicted.Close()
+	}
+	return client, nil
+}
+
+// Release decrements the lease count for client and arms the idle expiry timer
+// when no runs remain in flight (or immediately evicts if unhealthy).
+func (p *ACPPool) Release(key ACPPoolKey, client *ACPClient) {
+	var toClose *ACPClient
+
+	p.mu.Lock()
+	entry, ok := p.entries[key]
+	if !ok || entry.client != client {
+		p.mu.Unlock()
+		if client != nil && (!client.IsHealthy() || key.SingleRun) {
+			_ = client.Close()
+		}
+		return
+	}
+	if entry.inFlight > 0 {
+		entry.inFlight--
+	}
+	entry.lastUsed = p.clock()
+	if !entry.client.IsHealthy() || (key.SingleRun && entry.inFlight == 0) {
+		toClose = p.removeEntryLocked(key)
+		p.evictions++
+	} else if entry.inFlight == 0 && !p.closed {
+		p.armIdleTimerLocked(entry)
+	}
+	p.mu.Unlock()
+
+	if toClose != nil {
+		_ = toClose.Close()
+	}
+}
+
+// EvictAll closes every pooled ACP process; when bumpLoginRevision is true
+// (e.g. after a fresh Google OAuth sign-in) the pool login revision increments.
+func (p *ACPPool) EvictAll(bumpLoginRevision bool) {
+	p.mu.Lock()
+	if bumpLoginRevision {
+		p.loginRevision++
+	}
+	clients := make([]*ACPClient, 0, len(p.entries))
+	for k, e := range p.entries {
+		if e.idleTimer != nil {
+			e.idleTimer.Stop()
+			e.idleTimer = nil
+		}
+		clients = append(clients, e.client)
+		delete(p.entries, k)
+		p.evictions++
+	}
+	p.mu.Unlock()
+
+	for _, c := range clients {
+		_ = c.Close()
+	}
+}
+
+// Stats returns a point-in-time snapshot of pool activity and eviction counts.
+func (p *ACPPool) Stats() ACPPoolStats {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return ACPPoolStats{
+		ActiveClients: len(p.entries),
+		LoginRevision: p.loginRevision,
+		Evictions:     p.evictions,
+		IdleEvictions: p.idleEvictions,
+	}
+}
+
+// Close shuts down the pool and terminates all pooled ACP child processes.
+func (p *ACPPool) Close() error {
+	p.mu.Lock()
+	p.closed = true
+	clients := make([]*ACPClient, 0, len(p.entries))
+	for k, e := range p.entries {
+		if e.idleTimer != nil {
+			e.idleTimer.Stop()
+			e.idleTimer = nil
+		}
+		clients = append(clients, e.client)
+		delete(p.entries, k)
+	}
+	p.mu.Unlock()
+
+	for _, c := range clients {
+		_ = c.Close()
+	}
+	return nil
+}
+
+func (p *ACPPool) armIdleTimerLocked(entry *acpPoolEntry) {
+	if entry.idleTimer != nil {
+		entry.idleTimer.Stop()
+	}
+	key := entry.key
+	target := entry.client
+	entry.idleTimer = time.AfterFunc(p.idleTimeout, func() {
+		p.onIdleTimeout(key, target)
+	})
+}
+
+func (p *ACPPool) onIdleTimeout(key ACPPoolKey, target *ACPClient) {
+	var toClose *ACPClient
+	p.mu.Lock()
+	entry, ok := p.entries[key]
+	if ok && entry.client == target && entry.inFlight == 0 {
+		toClose = p.removeEntryLocked(key)
+		p.evictions++
+		p.idleEvictions++
+	}
+	p.mu.Unlock()
+
+	if toClose != nil {
+		_ = toClose.Close()
+	}
+}
+
+func (p *ACPPool) removeEntryLocked(key ACPPoolKey) *ACPClient {
+	entry, ok := p.entries[key]
+	if !ok {
+		return nil
+	}
+	if entry.idleTimer != nil {
+		entry.idleTimer.Stop()
+		entry.idleTimer = nil
+	}
+	delete(p.entries, key)
+	return entry.client
+}
+
+func (p *ACPPool) evictOldestIdleLocked() *ACPClient {
+	var oldestKey ACPPoolKey
+	var oldest *acpPoolEntry
+	for k, e := range p.entries {
+		if e.inFlight > 0 {
+			continue
+		}
+		if oldest == nil || e.lastUsed.Before(oldest.lastUsed) {
+			oldest = e
+			oldestKey = k
+		}
+	}
+	if oldest == nil {
+		return nil
+	}
+	p.evictions++
+	return p.removeEntryLocked(oldestKey)
+}

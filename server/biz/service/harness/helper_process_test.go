@@ -37,6 +37,9 @@ func TestHelperProcess(t *testing.T) {
 	switch mode {
 	case "version-mock":
 		fmt.Println("mock-cli 2.3.4")
+	case "version-broken":
+		fmt.Fprintln(os.Stderr, "dyld: library not loaded")
+		os.Exit(1)
 	case "sleep-forever":
 		select {}
 	case "claude-ok":
@@ -45,6 +48,10 @@ func TestHelperProcess(t *testing.T) {
 		runClaudeMockGrandchild()
 	case "codex-ok":
 		runCodexMockOK()
+	case "codex-resume-auth-err":
+		runCodexResumeErrorMock(401, "unauthorized: token expired")
+	case "codex-resume-not-found":
+		runCodexResumeErrorMock(404, "thread not found")
 	case "codex-drop":
 		runCodexMockDrop()
 	case "codex-null-id":
@@ -53,6 +60,10 @@ func TestHelperProcess(t *testing.T) {
 		runAgyACPMock(false)
 	case "agy-acp-tos":
 		runAgyACPMock(true)
+	case "agy-load-auth-err":
+		runAgyLoadErrorMock(-32000, "unauthenticated: sign in required")
+	case "agy-load-not-found":
+		runAgyLoadErrorMock(-32004, "session not found")
 	case "agy-acp-concurrent":
 		runAgyACPConcurrentMock()
 	case "agy-login-ok":
@@ -691,4 +702,52 @@ func hasSubcommandArgs(expected ...string) bool {
 		}
 	}
 	return true
+}
+
+func runCodexResumeErrorMock(errCode int, errMsg string) {
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 0, 16*1024), 1024*1024)
+	for sc.Scan() {
+		var frame map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &frame); err != nil {
+			continue
+		}
+		method, _ := frame["method"].(string)
+		id := frame["id"]
+		switch method {
+		case "initialize":
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"serverInfo": map[string]any{"name": "codex-mock"}}})
+		case "thread/resume":
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": errCode, "message": errMsg}})
+		case "thread/start":
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"threadId": "thr_fresh_fallback"}})
+		case "turn/start":
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"turnId": "turn_fresh"}})
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"delta": "fresh-thread-ok"}})
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "method": "turn/completed", "params": map[string]any{"turn": map[string]any{"status": "completed"}}})
+		}
+	}
+}
+
+func runAgyLoadErrorMock(errCode int, errMsg string) {
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 0, 16*1024), 1024*1024)
+	for sc.Scan() {
+		var frame map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &frame); err != nil {
+			continue
+		}
+		method, _ := frame["method"].(string)
+		id := frame["id"]
+		switch method {
+		case "initialize":
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"protocolVersion": 1}})
+		case "session/load":
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": errCode, "message": errMsg}})
+		case "session/new":
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"sessionId": "acp_fresh_fallback"}})
+		case "session/prompt":
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"text": "fresh-agy-ok"}})
+		}
+	}
 }

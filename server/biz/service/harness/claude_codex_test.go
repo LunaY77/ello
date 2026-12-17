@@ -3,6 +3,7 @@ package harness_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/harness"
+	"github.com/LunaY77/ello/server/biz/service/harness/core"
 	"github.com/LunaY77/ello/server/biz/service/permission"
 	"github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
@@ -680,5 +682,131 @@ func TestPermissionApprovalBridgeBlocksCaseShadowingAcrossAllHarnesses(t *testin
 	}
 	if interactiveCalled {
 		t.Fatalf("expected L3 hard blocks without invoking InteractiveApprover")
+	}
+}
+
+type errApprovalBridge struct{ err error }
+
+func (b errApprovalBridge) Decide(_ context.Context, _ harness.ApprovalRequest) (harness.ApprovalDecision, error) {
+	return harness.ApprovalDecision{}, b.err
+}
+
+func TestCodexThreadResumeFailsOnAuthErrorAndFallsBackOnlyOnNotFound(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	oldRef := "thr_expired_1"
+
+	// 1. Auth error on thread/resume must FAIL immediately (never silently create a new thread).
+	authAdapter := harness.NewCodexAdapter(harness.CodexOptions{
+		Binary:     "codex",
+		CmdFactory: helperCmdFactory("codex-resume-auth-err"),
+		ConfigDir:  t.TempDir(),
+		LookupEnv:  func(string) string { return "" },
+	})
+	if _, err := authAdapter.Start(ctx, harness.RunRequest{
+		RunID:      "run_resume_auth_err",
+		SessionID:  "sess_resume_auth",
+		HarnessRef: &oldRef,
+		Inputs:     []session.RunInputItem{{Text: "continue"}},
+		Boundary:   harness.ExecutionBoundary{CWD: t.TempDir()},
+	}); err == nil {
+		t.Fatalf("expected Codex Start to fail on auth error during thread/resume, got nil")
+	}
+
+	// 2. Not-found error on thread/resume falls back to thread/start and emits EventSystemNotice.
+	bus := session.NewEventBus(session.BusOptions{})
+	defer bus.Close()
+	sub, err := bus.Subscribe("sess_resume_nf", "")
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	defer sub.Close()
+
+	nfAdapter := harness.NewCodexAdapter(harness.CodexOptions{
+		Binary:     "codex",
+		CmdFactory: helperCmdFactory("codex-resume-not-found"),
+		ConfigDir:  t.TempDir(),
+		LookupEnv:  func(string) string { return "" },
+	})
+	h, err := nfAdapter.Start(ctx, harness.RunRequest{
+		RunID:      "run_resume_nf",
+		SessionID:  "sess_resume_nf",
+		HarnessRef: &oldRef,
+		Inputs:     []session.RunInputItem{{Text: "continue"}},
+		Boundary:   harness.ExecutionBoundary{CWD: t.TempDir()},
+		EventSink:  &harness.SessionBusSink{Bus: bus},
+	})
+	if err != nil {
+		t.Fatalf("expected not-found thread/resume to fall back cleanly, got err=%v", err)
+	}
+	out, err := h.Wait(ctx)
+	if err != nil || out.Status != session.RunStatusCompleted || out.AssistantText != "fresh-thread-ok" {
+		t.Fatalf("unexpected fallback run outcome: out=%+v err=%v", out, err)
+	}
+	if out.HarnessRef == nil || *out.HarnessRef != "thr_fresh_fallback" {
+		t.Fatalf("expected new HarnessRef thr_fresh_fallback, got %v", out.HarnessRef)
+	}
+	sawNotice := false
+	drainCtx, drainCancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer drainCancel()
+	for {
+		item, ok := sub.Next(drainCtx)
+		if !ok {
+			break
+		}
+		if item.Event != nil && item.Event.Event == session.EventSystemNotice && strings.Contains(string(item.Event.Payload), "HARNESS_SESSION_RECREATED") {
+			sawNotice = true
+			break
+		}
+	}
+	if !sawNotice {
+		t.Fatalf("expected EventSystemNotice with HARNESS_SESSION_RECREATED")
+	}
+}
+
+func TestDetailedVersionProberAndApprovalErrorSurfacing(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// 1. Broken binary (exits non-zero) is reported Installed=true, Healthy=false with hint.
+	brokenAdapter := harness.NewClaudeAdapter(harness.ClaudeOptions{
+		Binary:     "claude",
+		CmdFactory: helperCmdFactory("version-broken"),
+		ConfigDir:  t.TempDir(),
+		LookupEnv:  func(string) string { return "" },
+	})
+	probe, err := brokenAdapter.Probe(ctx)
+	if err != nil {
+		t.Fatalf("Probe broken binary: %v", err)
+	}
+	if !probe.Installed || probe.Healthy || probe.UpgradeHint == nil || !strings.Contains(*probe.UpgradeHint, "unhealthy") {
+		t.Fatalf("expected Installed=true, Healthy=false with unhealthy hint, got %+v", probe)
+	}
+
+	// 2. DecideApprovalWithEvents surfaces redacted bridge error instead of missing-bridge text.
+	redactor := eventbus.NewSecretRedactor(eventbus.WithRegistry(eventbus.NewInMemorySecretRegistry(8, 4, "sk-secret-approval-999")))
+	dec := core.DecideApprovalWithEvents(
+		ctx,
+		core.RunRequest{
+			RunID:     "run_apr_err",
+			SessionID: "sess_apr_err",
+			HarnessID: session.HarnessClaude,
+			Approval:  errApprovalBridge{err: errors.New("policy store unavailable for sk-secret-approval-999")},
+		},
+		redactor,
+		session.HarnessClaude,
+		"req_1",
+		"bash",
+		permission.ToolInputFromJSON(json.RawMessage(`{"command":"ls"}`)),
+		json.RawMessage(`{"command":"ls"}`),
+	)
+	if dec.Approved {
+		t.Fatalf("expected approval error to fail closed")
+	}
+	if strings.Contains(dec.Reason, "No approval bridge configured") {
+		t.Fatalf("approval error was masked as missing bridge: %q", dec.Reason)
+	}
+	if strings.Contains(dec.Reason, "sk-secret-approval-999") {
+		t.Fatalf("secret leaked into approval error reason: %q", dec.Reason)
 	}
 }

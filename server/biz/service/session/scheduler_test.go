@@ -3,6 +3,9 @@ package session_test
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -63,15 +66,18 @@ func (h *fakeRunHandle) Wait(ctx context.Context) (session.RunOutcome, error) {
 type fakeRunnerPort struct {
 	caps      session.RunnerCapabilities
 	startedCh chan *fakeRunHandle
+	calledCh  chan session.RunExecRequest
 	mu        sync.Mutex
 	requests  []session.RunExecRequest
 	autoReply *session.RunOutcome
+	startErr  error
 }
 
 func newFakeRunnerPort(liveSteer bool) *fakeRunnerPort {
 	return &fakeRunnerPort{
 		caps:      session.RunnerCapabilities{LiveSteer: liveSteer, NativeCompact: true},
 		startedCh: make(chan *fakeRunHandle, 16),
+		calledCh:  make(chan session.RunExecRequest, 16),
 	}
 }
 
@@ -83,8 +89,16 @@ func (r *fakeRunnerPort) StartRun(_ context.Context, req session.RunExecRequest)
 	r.mu.Lock()
 	r.requests = append(r.requests, req)
 	auto := r.autoReply
+	sErr := r.startErr
 	r.mu.Unlock()
 
+	select {
+	case r.calledCh <- req:
+	default:
+	}
+	if sErr != nil {
+		return nil, sErr
+	}
 	h := newFakeRunHandle(req.RunID)
 	if auto != nil {
 		h.releaseCh <- *auto
@@ -527,5 +541,136 @@ func TestSessionServiceEdgeCases(t *testing.T) {
 	remainingQ, err := fx.svc.ListQueue(ctx, qSess.ID)
 	if err != nil || len(remainingQ.Items) != 1 || remainingQ.Items[0].ID != "rqi_delayed_head" {
 		t.Fatalf("expected only rqi_delayed_head remaining queued, got %+v err=%v", remainingQ, err)
+	}
+}
+
+func TestSchedulerNilRunnerFailsAndQueueDrainRollback(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Nil runner must fail the run (never fake completed) and emit SSE error.
+	fxNil := newTestFixture(t, nil, nil)
+	sessNil, err := fxNil.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fxNil.botA, HarnessID: harnessPtr(session.HarnessClaude), Title: "Nil Runner",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession nil runner: %v", err)
+	}
+	subNil, err := fxNil.svc.Bus().Subscribe(sessNil.ID, "")
+	if err != nil {
+		t.Fatalf("Subscribe nil runner: %v", err)
+	}
+	defer subNil.Close()
+
+	if _, err := fxNil.svc.SendMessage(ctx, sessNil.ID, session.MessageIngressRequest{
+		Segments: textSegments("hello with nil runner"),
+	}, ""); err != nil {
+		t.Fatalf("SendMessage nil runner: %v", err)
+	}
+	if err := fxNil.svc.Scheduler().WaitActiveRun(ctx, sessNil.ID); err != nil {
+		t.Fatalf("WaitActiveRun nil runner: %v", err)
+	}
+	runs, err := fxNil.db.ReaderQuery.Run.WithContext(ctx).Where(fxNil.db.ReaderQuery.Run.SessionID.Eq(sessNil.ID)).Find()
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("expected 1 run row, got %d err=%v", len(runs), err)
+	}
+	if runs[0].Status != string(session.RunStatusFailed) {
+		t.Fatalf("nil runner must persist failed status, got %q", runs[0].Status)
+	}
+	sawErrEvent := false
+	drainCtx, drainCancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer drainCancel()
+	for {
+		item, ok := subNil.Next(drainCtx)
+		if !ok {
+			break
+		}
+		if item.Event != nil && strings.Contains(string(item.Event.Payload), "RUNNER_UNAVAILABLE") {
+			sawErrEvent = true
+			break
+		}
+	}
+	if !sawErrEvent {
+		t.Fatalf("expected SSE error event containing RUNNER_UNAVAILABLE")
+	}
+
+	// 2. Queued run drained after run 1 fails explicitly when StartRun returns an error.
+	runner := newFakeRunnerPort(false)
+	fxQ := newTestFixture(t, runner, nil)
+	sessQ, err := fxQ.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fxQ.botA, HarnessID: harnessPtr(session.HarnessClaude), Title: "Queue Drain Failure",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession queue drain failure: %v", err)
+	}
+
+	if _, err := fxQ.svc.SendMessage(ctx, sessQ.ID, session.MessageIngressRequest{
+		Segments: textSegments("run 1"),
+	}, ""); err != nil {
+		t.Fatalf("SendMessage run 1: %v", err)
+	}
+	h1 := <-runner.startedCh
+	<-runner.calledCh
+
+	if _, err := fxQ.svc.SendMessage(ctx, sessQ.ID, session.MessageIngressRequest{
+		Segments:     textSegments("queued run 2"),
+		DeliveryMode: session.DeliveryQueue,
+	}, ""); err != nil {
+		t.Fatalf("SendMessage queued run 2: %v", err)
+	}
+
+	// Inject runner StartRun failure before finishing run 1.
+	runner.mu.Lock()
+	runner.startErr = errors.New("backend temporarily unavailable")
+	runner.mu.Unlock()
+
+	h1.releaseCh <- session.RunOutcome{Status: session.RunStatusCompleted, AssistantText: "run 1 ok"}
+	select {
+	case req2 := <-runner.calledCh:
+		if len(req2.Inputs) != 1 || req2.Inputs[0].Text != "queued run 2" {
+			t.Fatalf("expected drained queued run 2, got %+v", req2.Inputs)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for queued run 2 drain")
+	}
+	if err := fxQ.svc.Scheduler().WaitActiveRun(ctx, sessQ.ID); err != nil {
+		t.Fatalf("WaitActiveRun queued run 2: %v", err)
+	}
+	runsQ, err := fxQ.db.ReaderQuery.Run.WithContext(ctx).
+		Where(fxQ.db.ReaderQuery.Run.SessionID.Eq(sessQ.ID)).
+		Order(fxQ.db.ReaderQuery.Run.CreatedAt.Asc()).
+		Find()
+	if err != nil || len(runsQ) != 2 {
+		t.Fatalf("expected 2 run rows for sessQ, got %d err=%v", len(runsQ), err)
+	}
+	if runsQ[1].Status != string(session.RunStatusFailed) {
+		t.Fatalf("expected drained run 2 to record failed status, got %q", runsQ[1].Status)
+	}
+
+	// 3. DeleteSession removes both session journal file and chat-scratch directory.
+	scratchDir, err := session.NewVisualScratchService(fxQ.tmpDir).ScratchDirFor(sessQ.ID)
+	if err != nil {
+		t.Fatalf("ScratchDirFor: %v", err)
+	}
+	if err := os.MkdirAll(scratchDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll scratch: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(scratchDir, "note.html"), []byte("<p>hi</p>"), 0o644); err != nil {
+		t.Fatalf("write scratch file: %v", err)
+	}
+	journalPath, err := fxQ.svc.Journal().Store().SessionPath(sessQ.ID)
+	if err != nil {
+		t.Fatalf("SessionPath: %v", err)
+	}
+	if _, err := os.Stat(journalPath); err != nil {
+		t.Fatalf("expected journal file %s before delete: %v", journalPath, err)
+	}
+	if err := fxQ.svc.DeleteSession(ctx, sessQ.ID); err != nil {
+		t.Fatalf("DeleteSession: %v", err)
+	}
+	if _, err := os.Stat(journalPath); !os.IsNotExist(err) {
+		t.Fatalf("expected journal file removed after DeleteSession, got err=%v", err)
+	}
+	if _, err := os.Stat(scratchDir); !os.IsNotExist(err) {
+		t.Fatalf("expected scratch dir removed after DeleteSession, got err=%v", err)
 	}
 }

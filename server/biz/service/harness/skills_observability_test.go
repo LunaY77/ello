@@ -207,3 +207,48 @@ func TestObservabilityServiceStatusTraceResolutionAndScorePersistence(t *testing
 		t.Fatalf("expected resolved trace_id in audit file: %s", string(rawAudit))
 	}
 }
+
+func TestSkillServiceScansClaudeAndCodexRoots(t *testing.T) {
+	homeDir := t.TempDir()
+	projDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+
+	writeSkill := func(root, name string) {
+		t.Helper()
+		dir := filepath.Join(root, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("MkdirAll %s: %v", dir, err)
+		}
+		doc := "---\nname: " + name + "\ndescription: Test skill " + name + "\n---\nBody for " + name + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(doc), 0o644); err != nil {
+			t.Fatalf("WriteFile %s: %v", name, err)
+		}
+	}
+
+	writeSkill(filepath.Join(homeDir, ".claude", "skills"), "personal-claude-skill")
+	writeSkill(filepath.Join(homeDir, ".codex", "skills"), "personal-codex-skill")
+	writeSkill(filepath.Join(projDir, ".claude", "skills"), "project-claude-skill")
+	writeSkill(filepath.Join(projDir, ".codex", "skills"), "project-codex-skill")
+
+	svc := harnesssvc.NewSkillService(harnesssvc.SkillServiceOptions{})
+	resp, err := svc.ListSkills(context.Background(), harnesssvc.SkillListQuery{ProjectRoot: projDir})
+	if err != nil {
+		t.Fatalf("ListSkills: %v", err)
+	}
+	found := make(map[string]harnesssvc.SkillSource, len(resp.Items))
+	for _, item := range resp.Items {
+		found[item.Name] = item.Source
+	}
+	want := map[string]harnesssvc.SkillSource{
+		"personal-claude-skill": harnesssvc.SkillSourcePersonal,
+		"personal-codex-skill":  harnesssvc.SkillSourcePersonal,
+		"project-claude-skill":  harnesssvc.SkillSourceProject,
+		"project-codex-skill":   harnesssvc.SkillSourceProject,
+	}
+	for name, wantSrc := range want {
+		if gotSrc, ok := found[name]; !ok || gotSrc != wantSrc {
+			t.Fatalf("expected skill %q with source %q, got ok=%v source=%q (all=%+v)", name, wantSrc, ok, gotSrc, found)
+		}
+	}
+}

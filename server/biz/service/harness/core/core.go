@@ -1,0 +1,516 @@
+// Package core defines the shared domain-agnostic harness runtime contracts,
+// subprocess process-tree management, bidirectional JSON-RPC 2.0 transport,
+// credential-filtering environment helpers, CLI version probing, and approval
+// event helpers consumed by the claude, codex, agy, native, and skills
+// sub-packages without cyclic dependencies.
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os/exec"
+	"strings"
+
+	"github.com/LunaY77/ello/server/biz/service/permission"
+	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
+)
+
+// AuthMode describes how an external harness authenticates with its provider.
+type AuthMode string
+
+// Canonical AuthMode values for harness capability probes.
+const (
+	AuthModePersonalSubscription AuthMode = "personal_subscription"
+	AuthModeAPIKey               AuthMode = "api_key"
+	AuthModeEnterpriseADC        AuthMode = "enterprise_adc"
+	AuthModeUnknown              AuthMode = "unknown"
+)
+
+// DefaultDeniedEnvNames lists sensitive host credentials stripped from child
+// harness subprocess environments by default.
+var DefaultDeniedEnvNames = map[string]struct{}{
+	"ELLO_API_TOKEN":            {},
+	"ELLO_AUTH_TOKEN":           {},
+	"ELLO_SERVER_TOKEN":         {},
+	"ELLO_TOKEN":                {},
+	"ELLO_BRIDGE_TOKEN":         {},
+	"ELLO_RUN_TOKEN":            {},
+	"ELLO_SECRET":               {},
+	"ELLO_SECRET_KEY":           {},
+	"ELLO_ENCRYPTION_KEY":       {},
+	"ELLO_MASTER_KEY":           {},
+	"ELLO_KEYRING_SECRET":       {},
+	"ELLO_STREAM_TICKET_SECRET": {},
+	"OPENAI_API_KEY":            {},
+	"ANTHROPIC_API_KEY":         {},
+	"GEMINI_API_KEY":            {},
+	"DEEPSEEK_API_KEY":          {},
+	"LARK_APP_SECRET":           {},
+	"LARK_ENCRYPT_KEY":          {},
+	"LARK_VERIFICATION_TOKEN":   {},
+	"ONEBOT_ACCESS_TOKEN":       {},
+	"CONNECTOR_SECRET":          {},
+	"CONNECTOR_TOKEN":           {},
+	"LANGFUSE_PUBLIC_KEY":       {},
+	"LANGFUSE_SECRET_KEY":       {},
+	"AWS_SECRET_ACCESS_KEY":     {},
+	"AWS_SESSION_TOKEN":         {},
+}
+
+// SlashCommandSpec describes one provider-level slash command for Composer.
+type SlashCommandSpec struct {
+	Name        string  `json:"name"`
+	Description string  `json:"description"`
+	ArgsHint    *string `json:"args_hint,omitempty"`
+	Source      string  `json:"source"`
+}
+
+// Capabilities declares runtime features supported by a harness adapter.
+type Capabilities struct {
+	StreamingText         bool `json:"streaming_text"`
+	StreamingReasoning    bool `json:"streaming_reasoning"`
+	StreamingToolEvents   bool `json:"streaming_tool_events"`
+	LiveSteer             bool `json:"live_steer"`
+	MidRunModelSwitch     bool `json:"mid_run_model_switch"`
+	NativeForkAtHead      bool `json:"native_fork_at_head"`
+	NativeForkAnyNode     bool `json:"native_fork_any_node"`
+	NativeRewindAnyNode   bool `json:"native_rewind_any_node"`
+	NativeCompact         bool `json:"native_compact"`
+	InlineToolApproval    bool `json:"inline_tool_approval"`
+	ExactContextBreakdown bool `json:"exact_context_breakdown"`
+	PromptSuggestions     bool `json:"prompt_suggestions"`
+	SupportsSmartAuto     bool `json:"supports_smart_auto"`
+}
+
+// ModelCapabilitySchema describes one model's dynamic capability envelope.
+type ModelCapabilitySchema struct {
+	ModelID          string             `json:"model_id"`
+	DisplayName      string             `json:"display_name"`
+	RoutingGroup     *string            `json:"routing_group,omitempty"`
+	ContextWindow    int64              `json:"context_window"`
+	Available        bool               `json:"available"`
+	EffortLevels     []string           `json:"effort_levels"`
+	Fast             bool               `json:"fast"`
+	Ultracode        bool               `json:"ultracode"`
+	SupportsVision   bool               `json:"supports_vision"`
+	PricingPerMTok   map[string]float64 `json:"pricing_per_mtok_usd,omitempty"`
+	CLIVersion       *string            `json:"cli_version,omitempty"`
+	UpgradeHint      *string            `json:"upgrade_hint,omitempty"`
+	ProviderCommands []SlashCommandSpec `json:"provider_commands"`
+}
+
+// CircuitBreakerSnapshot reports read-only ToS/health circuit breaker state.
+type CircuitBreakerSnapshot struct {
+	State           string  `json:"state"`
+	TrippedAt       *string `json:"tripped_at,omitempty"`
+	Reason          *string `json:"reason,omitempty"`
+	ErrorCode       *string `json:"error_code,omitempty"`
+	AppealURL       *string `json:"appeal_url,omitempty"`
+	BlockedAttempts int     `json:"blocked_attempts"`
+}
+
+// ProbeResult summarizes one harness's install, version, capability, model,
+// and circuit-breaker health status.
+type ProbeResult struct {
+	HarnessID        session.HarnessID       `json:"harness_id"`
+	Installed        bool                    `json:"installed"`
+	Healthy          bool                    `json:"healthy"`
+	Authenticated    *bool                   `json:"authenticated,omitempty"`
+	AuthMode         AuthMode                `json:"auth_mode"`
+	CLIVersion       *string                 `json:"cli_version,omitempty"`
+	LatestVersion    *string                 `json:"latest_version,omitempty"`
+	UpgradeAvailable bool                    `json:"upgrade_available"`
+	UpgradeHint      *string                 `json:"upgrade_hint,omitempty"`
+	Capabilities     Capabilities            `json:"capabilities"`
+	Models           []ModelCapabilitySchema `json:"models"`
+	ProviderCommands []SlashCommandSpec      `json:"provider_commands"`
+	SkillRoots       []string                `json:"skill_roots"`
+	CircuitBreaker   CircuitBreakerSnapshot  `json:"circuit_breaker"`
+	ProbedAt         string                  `json:"probed_at"`
+}
+
+// ListResponse wraps harness probe results for GET /v1/harnesses and POST /v1/harnesses/probe.
+type ListResponse struct {
+	Items []ProbeResult `json:"items"`
+}
+
+// ProbeRequest specifies an optional subset of harness IDs for POST /v1/harnesses/probe.
+type ProbeRequest struct {
+	HarnessIDs []session.HarnessID `json:"harness_ids,omitempty"`
+}
+
+// ToolsPolicy specifies per-run tool enablement flags passed to external CLIs
+// and the in-process native runtime.
+type ToolsPolicy struct {
+	Web         bool
+	Browser     bool
+	Terminal    bool
+	ComputerUse bool
+}
+
+// ExecutionBoundary specifies cwd, extra writable roots, and env overrides.
+type ExecutionBoundary struct {
+	CWD             string
+	Roots           []string
+	Env             map[string]string
+	ExtraPass       map[string]struct{}
+	AllowFullAccess bool
+}
+
+// ApprovalRequest describes an interactive tool permission prompt raised by an
+// external harness subprocess or the in-process native runtime. Arguments
+// carries the strongly-typed permission ToolInput (rejecting JSON null
+// smuggling on command/path checks), while RawArguments preserves the
+// normalized JSON object payload for protocol echo.
+type ApprovalRequest struct {
+	RequestID      string
+	RunID          string
+	SessionID      string
+	BotID          string
+	HarnessID      session.HarnessID
+	ToolName       string
+	Arguments      permission.ToolInput
+	RawArguments   json.RawMessage
+	PermissionMode permission.Mode
+	CWD            string
+}
+
+// ApprovalDecision is the verdict returned to an external harness tool prompt.
+type ApprovalDecision struct {
+	Approved          bool
+	Reason            string
+	ModifiedArguments json.RawMessage
+}
+
+// ApprovalBridge resolves interactive tool approval prompts via permission.Engine
+// and optional human HITL callback.
+type ApprovalBridge interface {
+	Decide(ctx context.Context, req ApprovalRequest) (ApprovalDecision, error)
+}
+
+// SkillRootProvider decouples NativeAdapter from concrete skills.SkillService
+// so sub-packages depend only on core interfaces.
+type SkillRootProvider interface {
+	RootPaths() []string
+}
+
+// EventSink receives strongly-typed session SSE events emitted by a Runner.
+// payload must be a JSON-object struct or canonical json.RawMessage.
+type EventSink interface {
+	Emit(sessionID string, eventType session.SSEEventType, harnessID session.HarnessID, runID *string, payload any)
+}
+
+// SessionBusSink adapts session.EventBus to EventSink with JSON-safe
+// SecretRedactor scrubbing.
+type SessionBusSink struct {
+	Bus      *session.EventBus
+	Redactor *eventbus.SecretRedactor
+}
+
+// Emit normalizes payload into canonical JSON, applies JSON-safe secret
+// redaction, and publishes the event to Bus.
+func (s *SessionBusSink) Emit(
+	sessionID string,
+	eventType session.SSEEventType,
+	harnessID session.HarnessID,
+	runID *string,
+	payload any,
+) {
+	if s == nil || s.Bus == nil || s.Bus.IsClosed() {
+		return
+	}
+	raw, err := session.NormalizeEventPayload(payload)
+	if err != nil {
+		return
+	}
+	if s.Redactor != nil {
+		raw = session.RedactEventPayload(s.Redactor, raw)
+	}
+	_, _ = s.Bus.Publish(sessionID, eventType, harnessID, runID, raw)
+}
+
+// RunRequest carries all inputs and collaborators for executing a harness run.
+type RunRequest struct {
+	RunID             string
+	SessionID         string
+	BotID             string
+	HarnessID         session.HarnessID
+	HarnessRef        *string
+	Model             string
+	FallbackModel     string
+	Effort            string
+	Fast              bool
+	PermissionMode    permission.Mode
+	SystemPrompt      string
+	HandoffMarkdown   string
+	PromptSuggestions bool
+	Inputs            []session.RunInputItem
+	ToolsPolicy       ToolsPolicy
+	Boundary          ExecutionBoundary
+	EventSink         EventSink
+	Approval          ApprovalBridge
+	Redactor          *eventbus.SecretRedactor
+}
+
+// RunHandle controls a live executing harness run.
+type RunHandle interface {
+	RunID() string
+	PID() int
+	Steer(ctx context.Context, item session.RunInputItem) (bool, error)
+	Cancel(ctx context.Context) error
+	ForceKill(ctx context.Context) error
+	Wait(ctx context.Context) (session.RunOutcome, error)
+}
+
+// Runner is the unified interface implemented by Claude, Codex, AGY, and Native
+// harness adapters.
+type Runner interface {
+	ID() session.HarnessID
+	Capabilities() Capabilities
+	Probe(ctx context.Context) (ProbeResult, error)
+	Start(ctx context.Context, req RunRequest) (RunHandle, error)
+	Close() error
+}
+
+// CommandFactory constructs an *exec.Cmd for subprocess execution (injectable
+// in unit tests to spawn local Go helper processes without network/paid APIs).
+type CommandFactory func(ctx context.Context, name string, args ...string) *exec.Cmd
+
+// VersionProber probes whether a local CLI binary is installed and returns its version.
+type VersionProber func(ctx context.Context, binary string) (installed bool, version string)
+
+// VersionProbeOutcome distinguishes an absent CLI binary (`Installed: false`)
+// from an installed-but-broken/unhealthy binary (`Installed: true, Healthy: false`)
+// so probe UIs surface actionable remediation hints instead of falsely marking
+// broken installations as missing.
+type VersionProbeOutcome struct {
+	Installed bool
+	Healthy   bool
+	Version   string
+	Hint      string
+}
+
+// DetailedVersionProber inspects binary presence and `--version` health separately.
+type DetailedVersionProber func(ctx context.Context, binary string) VersionProbeOutcome
+
+// RunEnvBuilder optionally mints per-run subprocess environment variables (such
+// as a single-run ELLO_RUN_TOKEN + ELLO_INTERNAL_URL) along with explicit
+// FilterSubprocessEnv extraPass allowlist entries and a cleanup callback invoked
+// when the run terminates or fails to start.
+type RunEnvBuilder func(ctx context.Context, req session.RunExecRequest) (env map[string]string, extraPass map[string]struct{}, cleanup func())
+
+// PermissionApprovalBridge evaluates harness tool prompts against permission.Engine
+// before optionally falling back to an interactive human approver callback.
+type PermissionApprovalBridge struct {
+	Engine              *permission.Engine
+	Policy              permission.Policy
+	InteractiveApprover func(ctx context.Context, req ApprovalRequest) (ApprovalDecision, error)
+}
+
+// Decide evaluates req through permission.Engine (hard-blocking L3 and denied
+// tools, auto-allowing permitted tools, and forwarding Ask verdicts).
+func (b *PermissionApprovalBridge) Decide(ctx context.Context, req ApprovalRequest) (ApprovalDecision, error) {
+	if b == nil || b.Engine == nil {
+		if req.PermissionMode == permission.ModeFullAccess {
+			return ApprovalDecision{Approved: true}, nil
+		}
+		return ApprovalDecision{Approved: false, Reason: "No permission engine configured."}, nil
+	}
+	decision, err := b.Engine.Decide(ctx, b.Policy, req.PermissionMode, req.ToolName, req.Arguments, nil, "")
+	if err != nil {
+		return ApprovalDecision{Approved: false, Reason: err.Error()}, nil
+	}
+	switch decision.Action {
+	case permission.ActionAllow:
+		return ApprovalDecision{Approved: true}, nil
+	case permission.ActionHardBlockedL3, permission.ActionDeny:
+		return ApprovalDecision{Approved: false, Reason: decision.Reason}, nil
+	case permission.ActionAsk:
+		if b.InteractiveApprover != nil {
+			return b.InteractiveApprover(ctx, req)
+		}
+		return ApprovalDecision{Approved: false, Reason: "Requires explicit interactive user approval."}, nil
+	default:
+		return ApprovalDecision{Approved: false, Reason: decision.Reason}, nil
+	}
+}
+
+// Typed SSE event payloads shared across Claude, Codex, AGY, and Native runners.
+
+// DeltaEventPayload carries an incremental text or reasoning delta.
+type DeltaEventPayload struct {
+	Delta string `json:"delta"`
+}
+
+// SuggestionEventPayload carries a generated follow-up prompt suggestion.
+type SuggestionEventPayload struct {
+	Suggestion string `json:"suggestion"`
+}
+
+// ToolStartedEventPayload reports the start of a tool invocation.
+type ToolStartedEventPayload struct {
+	CallID       string          `json:"call_id"`
+	Name         string          `json:"name"`
+	DisplayTitle string          `json:"display_title"`
+	Arguments    json.RawMessage `json:"arguments,omitempty"`
+}
+
+// ToolFinishedEventPayload reports completion of a tool invocation.
+type ToolFinishedEventPayload struct {
+	CallID  string          `json:"call_id"`
+	Name    string          `json:"name"`
+	Outcome string          `json:"outcome"`
+	Output  json.RawMessage `json:"output"`
+}
+
+// ApprovalRequestedEventPayload reports a pending interactive tool approval.
+type ApprovalRequestedEventPayload struct {
+	RequestID string          `json:"request_id"`
+	ToolName  string          `json:"tool_name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+// ApprovalResolvedEventPayload reports the verdict of a tool approval prompt.
+type ApprovalResolvedEventPayload struct {
+	RequestID string `json:"request_id"`
+	Approved  bool   `json:"approved"`
+	Reason    string `json:"reason"`
+}
+
+// ContextBreakdownPayload breaks down estimated or exact context consumption.
+type ContextBreakdownPayload struct {
+	Precision         string `json:"precision"`
+	Messages          int64  `json:"messages"`
+	AutocompactBuffer int64  `json:"autocompact_buffer"`
+	FreeSpace         int64  `json:"free_space"`
+}
+
+// ContextUpdatedEventPayload reports updated context window usage.
+type ContextUpdatedEventPayload struct {
+	Tokens     int64                    `json:"tokens"`
+	PrevTokens *int64                   `json:"prev_tokens,omitempty"`
+	Window     int64                    `json:"window"`
+	Breakdown  *ContextBreakdownPayload `json:"breakdown,omitempty"`
+}
+
+// ErrorEventPayload reports a terminal or non-fatal runtime error over SSE.
+type ErrorEventPayload struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// SystemNoticeEventPayload communicates operational notices (such as falling
+// back from an expired remote session ID to a fresh session).
+type SystemNoticeEventPayload struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// EmitEvent emits a typed SSE event for req when req.EventSink is configured.
+func EmitEvent(req RunRequest, evType session.SSEEventType, payload any) {
+	if req.EventSink == nil {
+		return
+	}
+	rid := req.RunID
+	req.EventSink.Emit(req.SessionID, evType, req.HarnessID, &rid, payload)
+}
+
+// DecideApprovalWithEvents emits EventApprovalRequested, evaluates req.Approval
+// fail-closed (surfacing redacted Decide errors instead of masking them as a
+// missing bridge), emits EventApprovalResolved, and returns the verdict.
+func DecideApprovalWithEvents(
+	ctx context.Context,
+	req RunRequest,
+	redactor *eventbus.SecretRedactor,
+	harnessID session.HarnessID,
+	requestID string,
+	toolName string,
+	arguments permission.ToolInput,
+	rawArguments json.RawMessage,
+) ApprovalDecision {
+	r := DefaultRedactor(redactor)
+	normArgs := NormalizeJSONObjectRaw(rawArguments)
+	EmitEvent(req, session.EventApprovalRequested, ApprovalRequestedEventPayload{
+		RequestID: requestID,
+		ToolName:  toolName,
+		Arguments: NormalizeJSONObjectRaw(RedactRawJSON(r, normArgs)),
+	})
+
+	var decision ApprovalDecision
+	if req.Approval == nil {
+		decision = ApprovalDecision{Approved: false, Reason: "No approval bridge configured."}
+	} else {
+		dec, err := req.Approval.Decide(ctx, ApprovalRequest{
+			RequestID:      requestID,
+			RunID:          req.RunID,
+			SessionID:      req.SessionID,
+			BotID:          req.BotID,
+			HarnessID:      harnessID,
+			ToolName:       toolName,
+			Arguments:      arguments,
+			RawArguments:   normArgs,
+			PermissionMode: req.PermissionMode,
+			CWD:            req.Boundary.CWD,
+		})
+		if err != nil {
+			reason := strings.TrimSpace(r.RedactText(err.Error()))
+			if reason == "" {
+				reason = "Approval evaluation failed."
+			}
+			decision = ApprovalDecision{Approved: false, Reason: reason}
+		} else {
+			decision = dec
+			if decision.Reason != "" {
+				decision.Reason = r.RedactText(decision.Reason)
+			}
+		}
+	}
+
+	EmitEvent(req, session.EventApprovalResolved, ApprovalResolvedEventPayload{
+		RequestID: requestID,
+		Approved:  decision.Approved,
+		Reason:    decision.Reason,
+	})
+	return decision
+}
+
+// IsNotFoundSessionError reports whether a resume/load RPC error specifically
+// indicates that the remote thread/session no longer exists (expired or pruned)
+// so adapters only fall back to starting a fresh session on genuine not-found
+// errors and never silently drop context on auth, timeout, or process failures.
+func IsNotFoundSessionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rpcErr *JSONRPCError
+	if errors.As(err, &rpcErr) && rpcErr != nil {
+		// -32004 / 404 are common RPC not-found codes; fall through to message check as well.
+		if rpcErr.Code == 404 || rpcErr.Code == -32004 {
+			return true
+		}
+	}
+	lower := strings.ToLower(err.Error())
+	markers := []string{
+		"not found",
+		"not_found",
+		"no such thread",
+		"no such session",
+		"unknown thread",
+		"unknown session",
+		"does not exist",
+		"session expired",
+		"thread expired",
+		"could not find thread",
+		"could not find session",
+		"cannot find thread",
+		"cannot find session",
+	}
+	for _, m := range markers {
+		if strings.Contains(lower, m) {
+			return true
+		}
+	}
+	return false
+}

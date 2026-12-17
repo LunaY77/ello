@@ -1,0 +1,729 @@
+package native
+
+// In-process domain control tools (Bot Memory, WorkItems, AskUser) and
+// Fail-Closed Inbox HITL approval bridge for NativeAdapter.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	"github.com/LunaY77/ello/server/biz/service/harness/core"
+	"github.com/LunaY77/ello/server/biz/service/permission"
+	"github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/pkg/agent"
+	"github.com/LunaY77/ello/server/pkg/agent/builtin"
+	"github.com/LunaY77/ello/server/pkg/agent/tool"
+	"github.com/LunaY77/ello/server/pkg/constants"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
+)
+
+// DomainServices supplies optional in-process business service dependencies
+// for Native Adapter tool callbacks and Inbox HITL approval suspension/resumption.
+type DomainServices struct {
+	Memory     *botsvc.MemoryService
+	WorkItems  *botsvc.WorkItemService
+	Inbox      *botsvc.InboxService
+	AskWaiters *botsvc.AskWaiterRegistry
+}
+
+// NewInboxInteractiveApprover constructs a Fail-Closed interactive HITL approver
+// backed by InboxService and AskWaiterRegistry. Waiters are pre-registered
+// before persisting the pending `cmd` Inbox item to prevent lost wakeups.
+func NewInboxInteractiveApprover(
+	inbox *botsvc.InboxService,
+	waiters *botsvc.AskWaiterRegistry,
+) func(ctx context.Context, req core.ApprovalRequest) (core.ApprovalDecision, error) {
+	return func(ctx context.Context, req core.ApprovalRequest) (core.ApprovalDecision, error) {
+		if inbox == nil || waiters == nil {
+			return core.ApprovalDecision{Approved: false, Reason: "Interactive approval inbox is not configured."}, nil
+		}
+		cmdText, payload, err := buildCmdInboxPayload(req)
+		if err != nil {
+			return core.ApprovalDecision{Approved: false, Reason: err.Error()}, nil
+		}
+		itemID, err := constants.NewPrefixedID(constants.PrefixInboxItem)
+		if err != nil {
+			return core.ApprovalDecision{Approved: false, Reason: "Failed to allocate approval request ID: " + err.Error()}, nil
+		}
+		ch := waiters.Register(itemID)
+		defer waiters.Discard(itemID)
+
+		sessID := req.SessionID
+		runID := req.RunID
+		callID := req.RequestID
+		if _, err := inbox.CreateItem(ctx, botsvc.CreateInboxItemInput{
+			ID:        itemID,
+			Kind:      botsvc.InboxKindCmd,
+			BotID:     req.BotID,
+			SessionID: &sessID,
+			RunID:     &runID,
+			CallID:    &callID,
+			Title:     fmt.Sprintf("Approve %s", req.ToolName),
+			Summary:   cmdText,
+			Payload:   payload,
+		}); err != nil {
+			return core.ApprovalDecision{Approved: false, Reason: "Failed to persist approval request: " + err.Error()}, nil
+		}
+		return waitInboxApprovalDecision(ctx, ch)
+	}
+}
+
+func buildCmdInboxPayload(req core.ApprovalRequest) (string, json.RawMessage, error) {
+	cmdText := extractApprovalCommandText(req)
+	commandOrArgs := req.RawArguments
+	trimmedArgs := strings.TrimSpace(string(commandOrArgs))
+	if len(trimmedArgs) == 0 || trimmedArgs[0] != '{' || !json.Valid(commandOrArgs) {
+		encoded, err := json.Marshal(cmdText)
+		if err != nil {
+			return "", nil, fmt.Errorf("failed to encode approval command: %w", err)
+		}
+		commandOrArgs = json.RawMessage(encoded)
+	}
+	targetPaths := permission.CollectPaths(req.Arguments, permission.RiskMetadata{})
+	if targetPaths == nil {
+		targetPaths = []string{}
+	}
+	var cwdPtr *string
+	if trimmedCWD := strings.TrimSpace(req.CWD); trimmedCWD != "" {
+		cwdPtr = &trimmedCWD
+	}
+	payload, err := json.Marshal(struct {
+		Tool          string          `json:"tool"`
+		CommandOrArgs json.RawMessage `json:"command_or_args"`
+		CWD           *string         `json:"cwd,omitempty"`
+		RiskLevel     string          `json:"risk_level"`
+		TargetPaths   []string        `json:"target_paths"`
+	}{
+		Tool:          req.ToolName,
+		CommandOrArgs: commandOrArgs,
+		CWD:           cwdPtr,
+		RiskLevel:     string(permission.RiskL2),
+		TargetPaths:   targetPaths,
+	})
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to encode approval payload: %w", err)
+	}
+	return cmdText, json.RawMessage(payload), nil
+}
+
+func waitInboxApprovalDecision(ctx context.Context, ch <-chan *botsvc.InboxResolutionResult) (core.ApprovalDecision, error) {
+	select {
+	case res := <-ch:
+		if res != nil && res.Outcome == botsvc.InboxOutcomeApproved {
+			return core.ApprovalDecision{Approved: true, Reason: "Approved via Inbox."}, nil
+		}
+		reason := "Denied by user."
+		if res != nil && res.Outcome != "" {
+			reason = fmt.Sprintf("Approval %s.", res.Outcome)
+		}
+		return core.ApprovalDecision{Approved: false, Reason: reason}, nil
+	case <-ctx.Done():
+		return core.ApprovalDecision{Approved: false, Reason: "Approval cancelled before user response."}, nil
+	}
+}
+
+func buildNativeApprovalHook(req core.RunRequest, redactor *eventbus.SecretRedactor) agent.ApprovalHook {
+	bridge := req.Approval
+	hasExternalBridge := bridge != nil
+	if !hasExternalBridge {
+		roots := req.Boundary.Roots
+		if len(roots) == 0 && req.Boundary.CWD != "" {
+			roots = []string{req.Boundary.CWD}
+		}
+		bridge = &core.PermissionApprovalBridge{
+			Engine: permission.NewEngine(nil, nil),
+			Policy: permission.Policy{
+				CWD:             req.Boundary.CWD,
+				AllowedRoots:    roots,
+				AllowFullAccess: req.Boundary.AllowFullAccess,
+			},
+		}
+	}
+	return agent.ApprovalHookFunc(func(ctx context.Context, areq agent.ApprovalRequest) (agent.ApprovalDecision, error) {
+		if isInternalControlTool(areq.ToolName) {
+			return agent.ApprovalDecision{Action: agent.ApprovalAllow}, nil
+		}
+		requestID := "apr_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+		toolInput := permission.ToolInputFromJSON(areq.Arguments)
+		rawArgs := json.RawMessage(`{}`)
+		if len(areq.Arguments) > 0 && json.Valid(areq.Arguments) {
+			rawArgs = areq.Arguments
+		}
+		approvalReq := core.ApprovalRequest{
+			RequestID:      requestID,
+			RunID:          req.RunID,
+			SessionID:      req.SessionID,
+			BotID:          req.BotID,
+			HarnessID:      session.HarnessNative,
+			ToolName:       areq.ToolName,
+			Arguments:      toolInput,
+			RawArguments:   rawArgs,
+			PermissionMode: req.PermissionMode,
+			CWD:            req.Boundary.CWD,
+		}
+		if pre, handled := precheckPermissionBridge(ctx, bridge, approvalReq); handled {
+			if pre.Approved {
+				return agent.ApprovalDecision{Action: agent.ApprovalAllow}, nil
+			}
+			return agent.ApprovalDecision{
+				Action: agent.ApprovalDeny,
+				Reason: redactor.RedactText(pre.Reason),
+			}, nil
+		}
+		if !hasExternalBridge {
+			return agent.ApprovalDecision{
+				Action: agent.ApprovalDeny,
+				Reason: "Tool execution denied: no interactive approval bridge configured.",
+			}, nil
+		}
+
+		core.EmitEvent(req, session.EventApprovalRequested, core.ApprovalRequestedEventPayload{
+			RequestID: requestID,
+			ToolName:  areq.ToolName,
+			Arguments: session.RedactEventPayload(redactor, rawArgs),
+		})
+		return resolveInteractiveApproval(ctx, req, approvalReq, redactor)
+	})
+}
+
+func resolveInteractiveApproval(
+	ctx context.Context,
+	req core.RunRequest,
+	approvalReq core.ApprovalRequest,
+	redactor *eventbus.SecretRedactor,
+) (agent.ApprovalDecision, error) {
+	dec, err := req.Approval.Decide(ctx, approvalReq)
+	if err != nil {
+		reason := redactor.RedactText(err.Error())
+		core.EmitEvent(req, session.EventApprovalResolved, core.ApprovalResolvedEventPayload{
+			RequestID: approvalReq.RequestID,
+			Approved:  false,
+			Reason:    reason,
+		})
+		return agent.ApprovalDecision{Action: agent.ApprovalDeny, Reason: reason}, nil
+	}
+	core.EmitEvent(req, session.EventApprovalResolved, core.ApprovalResolvedEventPayload{
+		RequestID: approvalReq.RequestID,
+		Approved:  dec.Approved,
+		Reason:    redactor.RedactText(dec.Reason),
+	})
+	if !dec.Approved {
+		reason := strings.TrimSpace(dec.Reason)
+		if reason == "" {
+			reason = "Tool execution denied by approval policy."
+		}
+		return agent.ApprovalDecision{Action: agent.ApprovalDeny, Reason: redactor.RedactText(reason)}, nil
+	}
+	if len(dec.ModifiedArguments) > 0 {
+		return agent.ApprovalDecision{
+			Action:            agent.ApprovalModify,
+			ModifiedArguments: dec.ModifiedArguments,
+		}, nil
+	}
+	return agent.ApprovalDecision{Action: agent.ApprovalAllow}, nil
+}
+
+func precheckPermissionBridge(ctx context.Context, bridge core.ApprovalBridge, req core.ApprovalRequest) (core.ApprovalDecision, bool) {
+	pb, ok := bridge.(*core.PermissionApprovalBridge)
+	if !ok || pb == nil || pb.Engine == nil {
+		return core.ApprovalDecision{}, false
+	}
+	policy := pb.Policy
+	if policy.CWD == "" && req.CWD != "" {
+		policy.CWD = req.CWD
+	}
+	if len(policy.AllowedRoots) == 0 && req.CWD != "" {
+		policy.AllowedRoots = []string{req.CWD}
+	}
+	decision, err := pb.Engine.Decide(ctx, policy, req.PermissionMode, req.ToolName, req.Arguments, nil, "")
+	if err != nil {
+		return core.ApprovalDecision{Approved: false, Reason: err.Error()}, true
+	}
+	switch decision.Action {
+	case permission.ActionAllow:
+		return core.ApprovalDecision{Approved: true}, true
+	case permission.ActionHardBlockedL3, permission.ActionDeny:
+		return core.ApprovalDecision{Approved: false, Reason: decision.Reason}, true
+	case permission.ActionAsk:
+		return core.ApprovalDecision{}, false
+	default:
+		return core.ApprovalDecision{Approved: false, Reason: decision.Reason}, true
+	}
+}
+
+func isInternalControlTool(toolName string) bool {
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "ask_user", "item_read", "item_create", "item_update", "item_comment", "spawn_subagent":
+		return true
+	default:
+		return false
+	}
+}
+
+func extractApprovalCommandText(req core.ApprovalRequest) string {
+	if cmd, ok := req.Arguments.StringField("command"); ok && strings.TrimSpace(cmd) != "" {
+		return strings.TrimSpace(cmd)
+	}
+	if p, ok := req.Arguments.StringField("file_path"); ok && strings.TrimSpace(p) != "" {
+		return req.ToolName + " " + strings.TrimSpace(p)
+	}
+	if p, ok := req.Arguments.StringField("path"); ok && strings.TrimSpace(p) != "" {
+		return req.ToolName + " " + strings.TrimSpace(p)
+	}
+	return req.ToolName
+}
+
+// --- Bot Memory & Domain Control Tools ---
+
+type botMemoryBridge struct {
+	svc       *botsvc.MemoryService
+	botID     string
+	projectID string
+}
+
+// List returns visible Bot memory topic summaries.
+func (m *botMemoryBridge) List(ctx context.Context) ([]builtin.MemoryEntry, error) {
+	if m.svc == nil || m.botID == "" {
+		return nil, agent.NewError(agent.ErrKindTool, "bot memory service is not available")
+	}
+	list, err := m.svc.ListBotMemory(ctx, m.botID, "", 200, true)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]builtin.MemoryEntry, 0, len(list.Items))
+	for _, it := range list.Items {
+		out = append(out, builtin.MemoryEntry{
+			Name:        it.Name,
+			Type:        string(it.Type),
+			Description: it.Description,
+			Revision:    it.Revision,
+			Scope:       "global",
+			UpdatedAt:   it.UpdatedAt,
+		})
+	}
+	return out, nil
+}
+
+func (m *botMemoryBridge) Read(ctx context.Context, name string) (builtin.MemoryEntry, error) {
+	if m.svc == nil || m.botID == "" {
+		return builtin.MemoryEntry{}, agent.NewError(agent.ErrKindTool, "bot memory service is not available")
+	}
+	detail, err := m.svc.GetBotTopic(ctx, m.botID, name)
+	if err != nil {
+		return builtin.MemoryEntry{}, err
+	}
+	return builtin.MemoryEntry{
+		Name:        detail.Name,
+		Type:        string(detail.Type),
+		Description: detail.Description,
+		Revision:    detail.Revision,
+		Scope:       "global",
+		UpdatedAt:   detail.UpdatedAt,
+		Body:        detail.Body,
+	}, nil
+}
+
+func (m *botMemoryBridge) Write(ctx context.Context, input builtin.MemoryWriteInput) (builtin.MemoryWriteResult, error) {
+	if m.svc == nil || m.botID == "" {
+		return builtin.MemoryWriteResult{}, agent.NewError(agent.ErrKindTool, "bot memory service is not available")
+	}
+	var expRev *string
+	if trimmed := strings.TrimSpace(input.ExpectedRevision); trimmed != "" {
+		expRev = &trimmed
+	}
+	put := botsvc.PutTopicInput{
+		Description:      input.Description,
+		Type:             botsvc.MemoryType(input.Type),
+		Body:             input.Body,
+		ExpectedRevision: expRev,
+	}
+	var (
+		detail *botsvc.MemoryTopicDetail
+		err    error
+	)
+	if input.Scope == "project" && m.projectID != "" {
+		detail, err = m.svc.PutProjectTopic(ctx, m.projectID, input.Name, put)
+	} else {
+		detail, err = m.svc.PutBotTopic(ctx, m.botID, input.Name, put)
+	}
+	if err != nil {
+		return builtin.MemoryWriteResult{}, err
+	}
+	op := "updated"
+	if expRev == nil {
+		op = "created"
+	}
+	return builtin.MemoryWriteResult{
+		Name:      detail.Name,
+		Operation: op,
+		Revision:  detail.Revision,
+	}, nil
+}
+
+// Delete removes a Bot memory topic after optimistic revision verification.
+func (m *botMemoryBridge) Delete(ctx context.Context, name, expectedRevision string) (builtin.MemoryWriteResult, error) {
+	if m.svc == nil || m.botID == "" {
+		return builtin.MemoryWriteResult{}, agent.NewError(agent.ErrKindTool, "bot memory service is not available")
+	}
+	if err := m.svc.DeleteBotTopic(ctx, m.botID, name, expectedRevision); err != nil {
+		return builtin.MemoryWriteResult{}, err
+	}
+	return builtin.MemoryWriteResult{
+		Name:      name,
+		Operation: "deleted",
+	}, nil
+}
+
+type domainFuncTool struct {
+	name           string
+	description    string
+	schema         json.RawMessage
+	readOnly       bool
+	concurrentSafe bool
+	execFn         func(ctx context.Context, rawArgs json.RawMessage) (tool.Result, error)
+}
+
+// Name returns the registered tool identifier.
+func (t *domainFuncTool) Name() string { return t.name }
+
+// Description returns the human-readable tool description.
+func (t *domainFuncTool) Description() string { return t.description }
+
+// Schema returns the strict JSON Schema for tool arguments.
+func (t *domainFuncTool) Schema() json.RawMessage { return t.schema }
+
+// ReadOnly reports whether the tool only reads state.
+func (t *domainFuncTool) ReadOnly() bool { return t.readOnly }
+
+// ConcurrentSafe reports whether concurrent execution is safe.
+func (t *domainFuncTool) ConcurrentSafe() bool { return t.concurrentSafe }
+
+// Timeout returns 0 so the scheduler applies default lifecycle bounds.
+func (t *domainFuncTool) Timeout() time.Duration { return 0 }
+
+// Execute invokes the bound domain tool callback.
+func (t *domainFuncTool) Execute(ctx context.Context, rawArgs json.RawMessage) (tool.Result, error) {
+	return t.execFn(ctx, rawArgs)
+}
+
+func registerDomainControlTools(reg *tool.Registry, svc DomainServices, req core.RunRequest) error {
+	if svc.WorkItems != nil {
+		tools := []tool.Tool{
+			newWorkItemReadTool(svc.WorkItems),
+			newWorkItemCreateTool(svc.WorkItems, req),
+			newWorkItemUpdateTool(svc.WorkItems),
+			newWorkItemCommentTool(svc.WorkItems, req.BotID),
+		}
+		for _, t := range tools {
+			if err := reg.Replace(t); err != nil {
+				return err
+			}
+		}
+	}
+	if svc.Inbox != nil && svc.AskWaiters != nil {
+		if err := reg.Replace(newAskUserTool(svc.Inbox, svc.AskWaiters, req)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var itemReadSchema = json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "item_id": {"type": "string", "minLength": 1}
+  },
+  "required": ["item_id"],
+  "additionalProperties": false
+}`)
+
+func newWorkItemReadTool(svc *botsvc.WorkItemService) tool.Tool {
+	return &domainFuncTool{
+		name:           "item_read",
+		description:    "Read a work item's status, description, links, and comments.",
+		schema:         itemReadSchema,
+		readOnly:       true,
+		concurrentSafe: true,
+		execFn: func(ctx context.Context, rawArgs json.RawMessage) (tool.Result, error) {
+			var args struct {
+				ItemID string `json:"item_id"`
+			}
+			if err := json.Unmarshal(rawArgs, &args); err != nil {
+				return tool.Result{}, agent.WrapError(agent.ErrKindTool, "invalid item_read arguments", err)
+			}
+			detail, err := svc.GetItem(ctx, strings.TrimSpace(args.ItemID))
+			if err != nil {
+				return tool.Result{}, err
+			}
+			raw, err := json.Marshal(detail)
+			if err != nil {
+				return tool.Result{}, err
+			}
+			return tool.Result{Content: string(raw), Summary: detail.Title}, nil
+		},
+	}
+}
+
+var itemCreateSchema = json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "title": {"type": "string", "minLength": 1},
+    "description": {"type": "string"},
+    "done_means": {"type": "string"},
+    "owner_bot_id": {"type": "string"},
+    "parent_item_id": {"type": "string"},
+    "status": {"type": "string", "enum": ["planned", "in_progress"]},
+    "priority": {"type": "string", "enum": ["p0", "p1", "p2", "p3"]}
+  },
+  "required": ["title"],
+  "additionalProperties": false
+}`)
+
+func newWorkItemCreateTool(svc *botsvc.WorkItemService, req core.RunRequest) tool.Tool {
+	return &domainFuncTool{
+		name:        "item_create",
+		description: "Create a tracked work item in Ello WorkItemService.",
+		schema:      itemCreateSchema,
+		execFn: func(ctx context.Context, rawArgs json.RawMessage) (tool.Result, error) {
+			var args struct {
+				Title        string  `json:"title"`
+				Description  string  `json:"description"`
+				DoneMeans    string  `json:"done_means"`
+				OwnerBotID   string  `json:"owner_bot_id"`
+				ParentItemID *string `json:"parent_item_id"`
+				Status       string  `json:"status"`
+				Priority     string  `json:"priority"`
+			}
+			if err := json.Unmarshal(rawArgs, &args); err != nil {
+				return tool.Result{}, agent.WrapError(agent.ErrKindTool, "invalid item_create arguments", err)
+			}
+			ownerID := strings.TrimSpace(args.OwnerBotID)
+			if ownerID == "" {
+				ownerID = req.BotID
+			}
+			sessID := req.SessionID
+			created, err := svc.CreateItem(ctx, botsvc.CreateWorkItemInput{
+				Title:        args.Title,
+				Description:  args.Description,
+				DoneMeans:    args.DoneMeans,
+				OwnerBotID:   ownerID,
+				ParentItemID: args.ParentItemID,
+				SessionID:    &sessID,
+				Status:       botsvc.WorkItemStatus(args.Status),
+				Priority:     botsvc.WorkItemPriority(args.Priority),
+			})
+			if err != nil {
+				return tool.Result{}, err
+			}
+			raw, err := json.Marshal(created)
+			if err != nil {
+				return tool.Result{}, err
+			}
+			return tool.Result{Content: string(raw), Summary: created.ID}, nil
+		},
+	}
+}
+
+var itemUpdateSchema = json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "item_id": {"type": "string", "minLength": 1},
+    "expected_revision": {"type": "integer", "minimum": 1},
+    "status": {"type": "string", "enum": ["planned", "in_progress", "needs_you", "waiting", "done", "cancelled"]},
+    "title": {"type": "string"},
+    "description": {"type": "string"},
+    "waiting_note": {"type": "string"},
+    "priority": {"type": "string", "enum": ["p0", "p1", "p2", "p3"]}
+  },
+  "required": ["item_id"],
+  "additionalProperties": false
+}`)
+
+func newWorkItemUpdateTool(svc *botsvc.WorkItemService) tool.Tool {
+	return &domainFuncTool{
+		name:        "item_update",
+		description: "Update a work item's status, fields, or priority.",
+		schema:      itemUpdateSchema,
+		execFn: func(ctx context.Context, rawArgs json.RawMessage) (tool.Result, error) {
+			var args struct {
+				ItemID           string  `json:"item_id"`
+				ExpectedRevision *int64  `json:"expected_revision"`
+				Status           *string `json:"status"`
+				Title            *string `json:"title"`
+				Description      *string `json:"description"`
+				WaitingNote      *string `json:"waiting_note"`
+				Priority         *string `json:"priority"`
+			}
+			if err := json.Unmarshal(rawArgs, &args); err != nil {
+				return tool.Result{}, agent.WrapError(agent.ErrKindTool, "invalid item_update arguments", err)
+			}
+			rev := int64(0)
+			if args.ExpectedRevision != nil {
+				rev = *args.ExpectedRevision
+			} else {
+				cur, err := svc.GetItem(ctx, strings.TrimSpace(args.ItemID))
+				if err != nil {
+					return tool.Result{}, err
+				}
+				rev = cur.Revision
+			}
+			in := botsvc.UpdateWorkItemInput{
+				ExpectedRevision: rev,
+				Title:            args.Title,
+				Description:      args.Description,
+			}
+			if args.Status != nil {
+				st := botsvc.WorkItemStatus(*args.Status)
+				in.Status = &st
+			}
+			if args.WaitingNote != nil {
+				in.SetWaitingNote = true
+				in.WaitingNote = args.WaitingNote
+			}
+			if args.Priority != nil {
+				pr := botsvc.WorkItemPriority(*args.Priority)
+				in.Priority = &pr
+			}
+			updated, err := svc.UpdateItem(ctx, strings.TrimSpace(args.ItemID), in)
+			if err != nil {
+				return tool.Result{}, err
+			}
+			raw, err := json.Marshal(updated)
+			if err != nil {
+				return tool.Result{}, err
+			}
+			return tool.Result{Content: string(raw), Summary: updated.ID + " " + string(updated.Status)}, nil
+		},
+	}
+}
+
+var itemCommentSchema = json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "item_id": {"type": "string", "minLength": 1},
+    "text": {"type": "string", "minLength": 1}
+  },
+  "required": ["item_id", "text"],
+  "additionalProperties": false
+}`)
+
+func newWorkItemCommentTool(svc *botsvc.WorkItemService, botID string) tool.Tool {
+	return &domainFuncTool{
+		name:        "item_comment",
+		description: "Append a progress or verdict comment onto a work item.",
+		schema:      itemCommentSchema,
+		execFn: func(ctx context.Context, rawArgs json.RawMessage) (tool.Result, error) {
+			var args struct {
+				ItemID string `json:"item_id"`
+				Text   string `json:"text"`
+			}
+			if err := json.Unmarshal(rawArgs, &args); err != nil {
+				return tool.Result{}, agent.WrapError(agent.ErrKindTool, "invalid item_comment arguments", err)
+			}
+			author := botID
+			comment, err := svc.AddComment(ctx, strings.TrimSpace(args.ItemID), botsvc.CreateWorkItemCommentInput{
+				AuthorKind:  botsvc.CommentAuthorBot,
+				AuthorBotID: &author,
+				Body:        args.Text,
+			})
+			if err != nil {
+				return tool.Result{}, err
+			}
+			raw, err := json.Marshal(comment)
+			if err != nil {
+				return tool.Result{}, err
+			}
+			return tool.Result{Content: string(raw), Summary: comment.ID}, nil
+		},
+	}
+}
+
+var askUserSchema = json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "question": {"type": "string", "minLength": 1},
+    "options": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "label": {"type": "string", "minLength": 1},
+          "description": {"type": "string"},
+          "recommended": {"type": "boolean"}
+        },
+        "required": ["id", "label"],
+        "additionalProperties": false
+      }
+    },
+    "multi_select": {"type": "boolean"},
+    "allow_note": {"type": "boolean"}
+  },
+  "required": ["question", "options"],
+  "additionalProperties": false
+}`)
+
+func newAskUserTool(inbox *botsvc.InboxService, waiters *botsvc.AskWaiterRegistry, req core.RunRequest) tool.Tool {
+	return &domainFuncTool{
+		name:        "ask_user",
+		description: "Suspend execution and ask the user a structured choice question via Inbox.",
+		schema:      askUserSchema,
+		execFn: func(ctx context.Context, rawArgs json.RawMessage) (tool.Result, error) {
+			var args struct {
+				Question    string                `json:"question"`
+				Options     []botsvc.ChoiceOption `json:"options"`
+				MultiSelect bool                  `json:"multi_select"`
+				AllowNote   bool                  `json:"allow_note"`
+			}
+			if err := json.Unmarshal(rawArgs, &args); err != nil {
+				return tool.Result{}, agent.WrapError(agent.ErrKindTool, "invalid ask_user arguments", err)
+			}
+			payloadRaw, err := json.Marshal(args)
+			if err != nil {
+				return tool.Result{}, err
+			}
+			itemID, err := constants.NewPrefixedID(constants.PrefixInboxItem)
+			if err != nil {
+				return tool.Result{}, err
+			}
+			ch := waiters.Register(itemID)
+			defer waiters.Discard(itemID)
+
+			sessID := req.SessionID
+			runID := req.RunID
+			if _, err := inbox.CreateItem(ctx, botsvc.CreateInboxItemInput{
+				ID:        itemID,
+				Kind:      botsvc.InboxKindChoice,
+				BotID:     req.BotID,
+				SessionID: &sessID,
+				RunID:     &runID,
+				Title:     args.Question,
+				Summary:   "User decision required",
+				Payload:   json.RawMessage(payloadRaw),
+			}); err != nil {
+				return tool.Result{}, err
+			}
+
+			select {
+			case res := <-ch:
+				if res == nil {
+					return tool.Result{}, agent.NewError(agent.ErrKindCancelled, "user question dismissed without resolution")
+				}
+				raw, mErr := json.Marshal(res)
+				if mErr != nil {
+					return tool.Result{}, mErr
+				}
+				return tool.Result{Content: string(raw), Summary: string(res.Outcome)}, nil
+			case <-ctx.Done():
+				return tool.Result{}, ctx.Err()
+			}
+		},
+	}
+}
