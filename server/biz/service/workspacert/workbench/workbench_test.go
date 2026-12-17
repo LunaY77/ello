@@ -24,6 +24,28 @@ func TestScratchDirForUsesHashedSafefsLayout(t *testing.T) {
 	if strings.Contains(got, "..") || !strings.HasPrefix(got, filepath.Join(svc.elloHome, "chat-scratch")+string(filepath.Separator)) {
 		t.Fatalf("ScratchDirFor escaped chat-scratch: %q", got)
 	}
+	for _, blank := range []string{"", "   ", "\t\n"} {
+		if res := svc.ScratchDirFor(blank); res != "" {
+			t.Fatalf("default ScratchDirFor(%q) = %q, want empty string", blank, res)
+		}
+	}
+
+	// Custom ScratchBaseDir must NEVER return the shared parent directory for
+	// empty/whitespace session IDs, and must work even when ElloHome is empty.
+	customBase := t.TempDir()
+	customSvc := NewService(ServiceConfig{ScratchBaseDir: customBase})
+	customSvc.elloHome = ""
+	for _, blank := range []string{"", "   ", "\t"} {
+		if res := customSvc.ScratchDirFor(blank); res != "" {
+			t.Fatalf("custom ScratchDirFor(%q) = %q (must not leak shared base %q)", blank, res, customBase)
+		}
+	}
+	validCustom := customSvc.ScratchDirFor("sess_custom_1")
+	expectedLeaf := filepath.Base(safefs.ScratchDirFor(customBase, "sess_custom_1"))
+	wantCustom := filepath.Join(customBase, expectedLeaf)
+	if validCustom != wantCustom {
+		t.Fatalf("custom ScratchDirFor(sess_custom_1) = %q, want %q", validCustom, wantCustom)
+	}
 }
 
 func TestProbeHTTPURLBlocksSSRFAndAllowsLoopback(t *testing.T) {

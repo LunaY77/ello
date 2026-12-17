@@ -429,7 +429,7 @@ func TestSearchServiceNamesContentsRGAndGoFallback(t *testing.T) {
 			t.Fatalf("Search(-e, disableRG=%v) items=%+v", disableRG, flagRes.Items)
 		}
 		if disableRG && (flagRes.Engine != workspacert.SearchEngineGo || string(flagRes.Engine) != "go") {
-			t.Fatalf("expected OpenAPI-compatible fallback engine 'python', got %q", flagRes.Engine)
+			t.Fatalf("expected pure-Go fallback engine 'go', got %q", flagRes.Engine)
 		}
 
 		// UTF-8 rune submatch offsets.

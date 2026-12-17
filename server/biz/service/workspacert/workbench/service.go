@@ -398,10 +398,18 @@ func (s *Service) LeaseManager() *proc.LeaseManager {
 // ScratchDirFor returns the isolated deterministic SHA-256 scratch directory
 // path for sessionID via pkg/safefs.ScratchDirFor, preventing path traversal
 // from untrusted session IDs and staying 1:1 aligned with session visuals.
+// Empty or whitespace-only session IDs return "" so callers never receive the
+// shared parent scratch directory.
 func (s *Service) ScratchDirFor(sessionID string) string {
-	hashed := safefs.ScratchDirFor(s.elloHome, sessionID)
+	if strings.TrimSpace(sessionID) == "" {
+		return ""
+	}
 	if !s.customScratch {
-		return hashed
+		return safefs.ScratchDirFor(s.elloHome, sessionID)
+	}
+	hashed := safefs.ScratchDirFor(s.scratchBase, sessionID)
+	if hashed == "" {
+		return ""
 	}
 	return filepath.Join(s.scratchBase, filepath.Base(hashed))
 }

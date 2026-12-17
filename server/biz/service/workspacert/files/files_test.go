@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/LunaY77/ello/server/pkg/watcher"
@@ -114,5 +115,52 @@ func TestSearchServiceWorktreeSemaphoreReclaimedAndGoEngine(t *testing.T) {
 	svc.wtMu.Unlock()
 	if remaining != 0 {
 		t.Fatalf("expected wtSems map to be empty after search release, got %d entries", remaining)
+	}
+}
+
+func TestSearchServiceFallsBackToGoOnRGExit2(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "alpha.go"), []byte("package main\n// unique_needle_exit2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeRGDir := t.TempDir()
+	var fakeRGPath string
+	if runtime.GOOS == "windows" {
+		fakeRGPath = filepath.Join(fakeRGDir, "fake-rg.cmd")
+		if err := os.WriteFile(fakeRGPath, []byte("@echo off\r\nexit /b 2\r\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		fakeRGPath = filepath.Join(fakeRGDir, "fake-rg.sh")
+		if err := os.WriteFile(fakeRGPath, []byte("#!/bin/sh\nexit 2\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	svc := NewSearchService(nil, SearchServiceConfig{RGExecutable: fakeRGPath})
+
+	// Both content search and filename search MUST propagate rg exit code 2,
+	// log a warning, and fall back to SearchEngineGo with real matches.
+	contentRes, err := svc.SearchAt(context.Background(), root, SearchInput{
+		Mode:  SearchModeContents,
+		Query: "unique_needle_exit2",
+	})
+	if err != nil {
+		t.Fatalf("SearchAt(contents) err = %v", err)
+	}
+	if contentRes.Engine != SearchEngineGo || len(contentRes.Items) != 1 || contentRes.Items[0].Path != "alpha.go" {
+		t.Fatalf("contents fallback failed: engine=%q items=%+v", contentRes.Engine, contentRes.Items)
+	}
+
+	namesRes, err := svc.SearchAt(context.Background(), root, SearchInput{
+		Mode:  SearchModeNames,
+		Query: "alpha",
+	})
+	if err != nil {
+		t.Fatalf("SearchAt(names) err = %v", err)
+	}
+	if namesRes.Engine != SearchEngineGo || len(namesRes.Items) != 1 || namesRes.Items[0].Path != "alpha.go" {
+		t.Fatalf("names fallback failed: engine=%q items=%+v", namesRes.Engine, namesRes.Items)
 	}
 }

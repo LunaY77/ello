@@ -526,11 +526,22 @@ func (s *SearchService) listFilesRG(ctx context.Context, rootReal, rgBin string)
 	if capped {
 		cancel()
 	}
-	_ = cmd.Wait()
+	waitErr := cmd.Wait()
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) && !capped {
 		return nil, false, errno.SearchTimeout.WithMessage("Workspace search timed out.")
 	}
+	if !capped && waitErr != nil && !isRGNoMatchExit(waitErr) {
+		return nil, false, fmt.Errorf("ripgrep --files failed: %w", waitErr)
+	}
 	return filterContainedRelPaths(rootReal, paths), capped, nil
+}
+
+// isRGNoMatchExit reports whether err is ripgrep's normal "no matches" status
+// (exit code 1). Exit codes >= 2 or signal/wait errors must be propagated so
+// callers log slog.Warn and fall back to the pure-Go search scanner.
+func isRGNoMatchExit(err error) bool {
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr) && exitErr.ExitCode() == 1
 }
 
 func drainRGFileLines(r io.Reader, maxOutputBytes, maxFiles int) ([]string, bool) {
@@ -600,9 +611,12 @@ func (s *SearchService) searchContentsRG(
 	if truncated {
 		cancel()
 	}
-	_ = cmd.Wait()
+	waitErr := cmd.Wait()
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) && !truncated {
 		return nil, false, errno.SearchTimeout.WithMessage("Workspace search timed out.")
+	}
+	if !truncated && waitErr != nil && !isRGNoMatchExit(waitErr) {
+		return nil, false, fmt.Errorf("ripgrep content search failed: %w", waitErr)
 	}
 
 	uniquePaths := make([]string, 0, len(rawMatches))

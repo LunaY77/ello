@@ -91,10 +91,29 @@ func TestParseUnifiedDiffHunksViaGoGitDiff(t *testing.T) {
 		t.Fatalf("unexpected parsed file hunks: %+v", fh)
 	}
 	h := fh.Hunks[0]
+	if h.Header != "@@ -1,3 +1,4 @@ package main" {
+		t.Fatalf("hunk Header = %q, want %q", h.Header, "@@ -1,3 +1,4 @@ package main")
+	}
 	if h.OldStart != 1 || h.OldCount != 3 || h.NewStart != 1 || h.NewCount != 4 {
 		t.Fatalf("unexpected hunk range: %+v", h)
 	}
 	if len(h.Lines) != 5 {
 		t.Fatalf("expected 5 diff lines, got %d: %+v", len(h.Lines), h.Lines)
+	}
+
+	// Verify a fragment without a trailing section comment renders cleanly too.
+	noCommentDiff := strings.Join([]string{
+		"diff --git a/plain.txt b/plain.txt",
+		"--- a/plain.txt",
+		"+++ b/plain.txt",
+		"@@ -1,1 +1,1 @@",
+		"-before",
+		"+after",
+		"",
+	}, "\n")
+	plainParsed := ParseUnifiedDiffHunks(noCommentDiff)
+	pfh, ok := plainParsed["plain.txt"]
+	if !ok || len(pfh.Hunks) != 1 || pfh.Hunks[0].Header != "@@ -1,1 +1,1 @@" {
+		t.Fatalf("unexpected plain hunk header: %+v", pfh)
 	}
 }

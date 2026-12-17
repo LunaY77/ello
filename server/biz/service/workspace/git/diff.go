@@ -992,9 +992,6 @@ func convertGitDiffFragments(frags []*gitdiff.TextFragment) ([]*wsmodel.DiffHunk
 			break
 		}
 		header := frag.Header()
-		if frag.Comment != "" {
-			header += " " + frag.Comment
-		}
 		hunk := &wsmodel.DiffHunk{
 			Header:   header,
 			OldStart: int32(frag.OldPosition),
