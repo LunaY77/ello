@@ -4,7 +4,14 @@
 
 ---
 
-## 1. 多模块边界与三二进制物理隔离
+## 1. 架构北极星与三二进制物理隔离
+
+### 长期架构北极星：无头内核 + CLI 能力对等 + 薄 GUI 投影
+
+- `ello-server` 是唯一有状态控制面内核，`ello` CLI（零重依赖、默认 `--json`、非 TTY 洁净输出，可由人类与外部 Agent 独立操作）与 Electron / Android GUI 作为平等的一等投影，共同基于 `idl/` 契约与全局 SSE 协同工作。
+- 所有新能力严格遵循 **`IDL -> ello-server -> ello CLI (--json) -> Electron/Android GUI`** 顺序交付，零 GUI 专属孤岛；能力访问边界统一通过 Token Scope 收口，前端 React / Zustand 仅做状态投影，绝不承载业务状态机、重试或跨步编排。
+
+### 多模块边界与三二进制物理隔离
 
 仓库根目录通过 `go.work` 串联 `./server` 与 `./cli`，按职责彻底拆分为三个独立二进制，**严禁跨二进制 `exec` 转发**：
 
@@ -28,10 +35,11 @@
   - 严禁在 `biz/pack/` 外重复定义私有 JSON 编解码、query 解析或响应封装辅助函数。
 - **强类型 DI 路由生成（`server/cmd/idlgen`）**：
   - 顶层 `idl/public/*.proto` 与 `idl/internal/*.proto` 经 `bash server/script/gen_idl.sh` 生成 `biz/model/.../*.pb.go` 以及全部 11 个领域（10 个公开域 + 1 个内部桥接域）的强类型 DI 路由 `biz/router/<domain>/routes_gen.go`（定义 `ServiceHandler` 接口 + `Register` / `RegisterProtected` 函数）。
-  - 严禁在 `biz/handler/**` 中使用全局单例 handler、假模型占位变量、私有请求 body 结构体或 `map[string]any`。
+  - 严禁在 `biz/handler/**` 中使用全局单例 handler、假模型占位变量、私有请求 body 结构体或 `map[string]any`（强制 HTTP 接口层全部走强类型 Proto DTO）。
 - **Service 直连 `biz/dal` 与单源 Outbox**：
   - Service 层直接消费 `*dal.DBPair` 与 `biz/dal/` 仓库及 `gorm/gen` 生成查询，并通过 `DBPair.SetOnCommittedChange(func(*model.ChangeEvent))` 在内部写发布锁保护下按 `change_events.seq` 严格单调有序广播变更事件。
   - 严禁引入多余的 DAL 适配层文件。
+  - `biz/service/**` 允许在外部动态 JSON 载荷等合法场景下使用 `map[string]any`（由人工与代码审查把关），但领域配置与核心业务模型仍应保持强类型 struct，避免无谓退化。
 - **`server/pkg/agent/` 领域无关**：作为通用 Agent 运行时工具箱，**严禁 import `server/biz/**`**（由 `.golangci.yml` `depguard` 强阻断）。`server/biz/service/harness/` 作为薄业务适配层向 `pkg/agent` 注入 Bot、Session、Permission 与 Inbox 回调。
 - **DTO 与实体隔离**：`biz/model/` 仅放从 `idl/` 生成的传输层 DTO，`biz/dal/model/` 仅放 GORM 持久化实体，两者不在层间混用，在 `service` 层显式转换。
 - **Handler 瘦身**：`biz/handler/` 只负责 `pack.Bind`/`pack.BindPatch`、调用 `service` 与 `pack.OK/Created/NoContent/Error`，严禁 import `biz/dal/**` 或在 Handler 中编写业务状态机。
@@ -62,15 +70,29 @@
 
 ---
 
-## 4. 机械质量门禁（`server/script/check_arch.sh` + `golangci-lint v2`）
+## 4. Go 工程品质要求与机械质量门禁
 
-1. **生产文件规模与洁净度**：
-   - 所有非生成生产 `.go` 文件强制 **≤500 行**（推荐 ≤400 行），`server/cmd/ello-server/main.go` 强制 **≤120 行**。
-   - 业务代码严禁残留 `TODO`、`FIXME`、`not implemented`、`ErrNotImplemented` 或空 handler 桩；所有导出类型、函数、常量及非直观并发/安全不变量必须具备清晰注释。
+### 四条 Go 品质要求
+
+1. **优先成熟开源库**：TOML、Cron、POSIX Shell AST、`.gitignore`、Unified Diff 等通用解析、匹配与调度能力优先选用成熟、维护活跃的 Go 开源库，不手写造轮子。
+2. **共享底座不复制**：跨包通用工具与安全基础组件统一收拢至 `server/pkg/`，绝不跨包复制粘贴辅助逻辑。
+3. **业务子域清晰组织与充实注释**：
+   - 取消非生成生产 `.go` 文件的 500 行硬上限，**800–1,000 行仅作为软建议**，按逻辑内聚与业务子域（参照 `server/pkg/agent/`）自然划分子包与文件，不阻塞 CI。
+   - 每个业务包必须具备清晰的包头注释（置于主文件顶部，大型多入口包可使用 `doc.go`）；所有导出类型、函数、常量、核心内部函数及非直观并发/安全/协议不变量必须注释准确完整，严禁机械拆出零注释的 `*_helpers.go`。
+4. **三层 Live Test 标准**（凡涉及 HTTP/SSE/WS/Harness/Runtime 改动严禁仅凭 Mock 单测放行；全部真实进程测试在隔离 `ELLO_HOME` 下执行，绝不写入宿主机 `~/.claude`/`~/.codex`，并在 PR 中记录真实响应输出与精确 PID 清场证明）：
+   - **`L1` 无模型双二进制回归**：编译真实 `ello-server` 与 `ello` CLI，运行零 Mock 的真实 HTTP/SSE/CLI 回归（本地与双平台 CI 常规门禁）。
+   - **`L2` 真模型本地按需实测**：按需通过 `ELLO_LIVE_LLM=1` 只读复用宿主机凭证验证真实模型调用链（Harness / Agent / Runtime / Prompt 改动必跑）。
+   - **`L3` 打包态 Electron 40 联调与终验**：编译版 `ello-server` 配合打包态 Electron 40 桌面端完成端到端真实同步与交互验证（前端 / 桌面端 / 跨端改动必跑）。
+
+### 机械质量门禁（`server/script/check_arch.sh` + `golangci-lint v2`）
+
+1. **薄入口上限与零桩洁净度**：
+   - `server/cmd/ello-server/main.go` 保持强制 **≤120 行**（`max-main-lines`）；其余生产 `.go` 文件不设硬行数上限（800–1,000 行软建议）。
+   - 业务代码严禁残留 `TODO`、`FIXME`、`not implemented`、`ErrNotImplemented` 或空 handler 桩。
 2. **`server/cmd/archcheck` 全仓零豁免检查**：
-   - 由 `bash server/script/check_arch.sh` 统一调用，覆盖全部 11/11 Handler DI 路由校验、生产文件 `<= 500` 行检查、0 `map[string]any` 检查、规范 `docs/openapi.json`（合法 JSON、非空路径、0 `/internal/` 路径）检查、`cli/go.mod` 零 `server/` 依赖检查、`cmd/ello-node` 零 SQLite/Hertz/`biz/dal` 检查以及零桩检查。
+   - 由 `bash server/script/check_arch.sh` 统一调用，覆盖全部 11/11 Handler DI 路由校验（`di-handler-missing-bind`、`di-handler-private-body-struct`、`no-duplicate-handler-helper`、`no-fake-model-anchor`）、Handler 层 `handler-map-string-any` 硬拦截（放开 `biz/service/` 合法 `map[string]any`）、`cmd/ello-server/main.go` `<= 120` 行（`max-main-lines`）、`no-dal-adapters`、`no-internal-code-ids`、规范 `docs/openapi.json`（`openapi-public-contract`：合法 JSON、非空路径、0 `/internal/` 路径）、`cli/go.mod` 零 `server/` 依赖（`cli-module-isolation`）、`cmd/ello-node` 零 SQLite/Hertz/`biz/dal`（`node-stateless-isolation`）以及零桩检查（`no-stubs`）。
 3. **`golangci-lint v2` 静态与格式门禁**：
-   - `server/.golangci.yml` 与 `cli/.golangci.yml` 均使用 `version: "2"` 配置，启用 `depguard`、`dupl`、`nilnil`、`nakedret`、`funlen`、`gocognit`、`contextcheck`、`errorlint`、`revive` 等规则，以及 `gci`（三段式 import：`standard` > `default` > `prefix(github.com/LunaY77/ello)`）+ `gofumpt` 格式化，`golangci-lint fmt --diff ./...` 必须零差异。
+   - `server/.golangci.yml` 与 `cli/.golangci.yml` 均使用 `version: "2"` 配置；已关闭 `funlen` 与 `gocognit`（消除机械切碎函数与一次性碎片辅助函数），保留全部纠错、格式与依赖边界规则（`depguard`、`dupl`、`errcheck`、`errorlint`、`contextcheck`、`govet`、`ineffassign`、`nakedret`、`nilnil`、`revive`、`staticcheck`、`unused`，其中 `dupl`、`nakedret`、`nilnil` 启用在 `server/`），以及 `gci`（三段式 import：`standard` > `default` > `prefix(github.com/LunaY77/ello)`）+ `gofumpt` 格式化，`golangci-lint fmt --diff ./...` 必须零差异。
 
 ---
 

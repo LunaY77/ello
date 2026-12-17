@@ -26,8 +26,6 @@ linters:
     - errcheck
     - errorlint
     - contextcheck
-    - gocognit
-    - funlen
     - govet
     - ineffassign
     - revive
@@ -54,11 +52,6 @@ linters:
               desc: "cli must never import LLM SDKs"
             - pkg: "google.golang.org/genai"
               desc: "cli must never import LLM SDKs"
-    gocognit:
-      min-complexity: 20
-    funlen:
-      lines: 90
-      statements: 55
     revive:
       rules:
         - name: exported
@@ -71,12 +64,6 @@ linters:
   exclusions:
     generated: lax
     rules:
-      - path: _test\.go
-        linters:
-          - funlen
-          - gocognit
       - path: internal/api/.*_gen\.go
         linters:
-          - funlen
-          - gocognit
           - revive

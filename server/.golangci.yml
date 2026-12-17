@@ -29,8 +29,6 @@ linters:
     - errcheck
     - errorlint
     - contextcheck
-    - gocognit
-    - funlen
     - govet
     - ineffassign
     - nakedret
@@ -84,11 +82,6 @@ linters:
               desc: "ello-node is stateless and must never import SQLite"
     dupl:
       threshold: 150
-    gocognit:
-      min-complexity: 20
-    funlen:
-      lines: 90
-      statements: 55
     nakedret:
       max-func-lines: 30
     revive:
@@ -106,13 +99,9 @@ linters:
       - path: _test\.go
         linters:
           - dupl
-          - funlen
-          - gocognit
       - path: biz/model/
         linters:
           - dupl
-          - funlen
-          - gocognit
           - nakedret
           - nilnil
           - revive
@@ -121,8 +110,6 @@ linters:
       - path: biz/router/
         linters:
           - dupl
-          - funlen
-          - gocognit
           - nakedret
           - nilnil
           - revive
@@ -130,8 +117,6 @@ linters:
       - path: biz/dal/query/
         linters:
           - dupl
-          - funlen
-          - gocognit
           - nakedret
           - nilnil
           - revive
