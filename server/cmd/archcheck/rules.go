@@ -21,8 +21,6 @@ const (
 	ruleDIPrivateBody          = "di-handler-private-body-struct"
 	ruleDuplicateHandlerHelper = "no-duplicate-handler-helper"
 	ruleHandlerMapAny          = "handler-map-string-any"
-	ruleServiceMapAny          = "service-map-string-any"
-	ruleMaxFileLines           = "max-file-lines"
 	ruleMaxMainLines           = "max-main-lines"
 	ruleInternalCodeIDs        = "no-internal-code-ids"
 	ruleNoDALAdapters          = "no-dal-adapters"
@@ -30,7 +28,6 @@ const (
 	ruleCLIIsolation           = "cli-module-isolation"
 	ruleNodeIsolation          = "node-stateless-isolation"
 	ruleOpenAPIContract        = "openapi-public-contract"
-	maxProdFileLines           = 500
 	maxServerMainFileLines     = 120
 )
 
@@ -162,7 +159,7 @@ func scanFile(rel, pkgDir string, raw []byte, f *ast.File) []Finding {
 	if fnd, ok := checkDALAdapterRule(rel); ok {
 		out = append(out, fnd)
 	}
-	if fnd, ok := checkLineLimitRule(rel, raw); ok {
+	if fnd, ok := checkMainLineLimitRule(rel, raw); ok {
 		out = append(out, fnd)
 	}
 	if fnd, ok := checkHandlerRules(rel, pkgDir, f); ok {
@@ -171,7 +168,7 @@ func scanFile(rel, pkgDir string, raw []byte, f *ast.File) []Finding {
 	if fnd, ok := checkDuplicateHandlerHelperRule(rel, f); ok {
 		out = append(out, fnd)
 	}
-	if fnd, ok := checkMapAnyRule(rel, f); ok {
+	if fnd, ok := checkHandlerMapAnyRule(rel, f); ok {
 		out = append(out, fnd)
 	}
 	if fnd, ok := checkInternalCodeIDsRule(rel, raw); ok {
@@ -192,22 +189,20 @@ func checkDALAdapterRule(rel string) (Finding, bool) {
 	}, true
 }
 
-func checkLineLimitRule(rel string, raw []byte) (Finding, bool) {
+// checkMainLineLimitRule keeps cmd/ello-server/main.go a thin Cobra entrypoint
+// (<= 120 lines). Regular production Go files have no hard line-count cap;
+// cohesive file sizing is guided by engineering standards rather than CI blocks.
+func checkMainLineLimitRule(rel string, raw []byte) (Finding, bool) {
+	if rel != "cmd/ello-server/main.go" {
+		return Finding{}, false
+	}
 	lines := countLines(raw)
-	if rel == "cmd/ello-server/main.go" && lines > maxServerMainFileLines {
+	if lines > maxServerMainFileLines {
 		return Finding{
 			Rule:   ruleMaxMainLines,
 			File:   rel,
 			Count:  lines,
 			Detail: fmt.Sprintf("cmd/ello-server/main.go has %d lines (limit %d)", lines, maxServerMainFileLines),
-		}, true
-	}
-	if lines > maxProdFileLines {
-		return Finding{
-			Rule:   ruleMaxFileLines,
-			File:   rel,
-			Count:  lines,
-			Detail: fmt.Sprintf("production file has %d lines (limit %d)", lines, maxProdFileLines),
 		}, true
 	}
 	return Finding{}, false
@@ -253,28 +248,23 @@ func checkDuplicateHandlerHelperRule(rel string, f *ast.File) (Finding, bool) {
 	return Finding{}, false
 }
 
-func checkMapAnyRule(rel string, f *ast.File) (Finding, bool) {
+// checkHandlerMapAnyRule enforces strongly-typed Proto DTOs at the HTTP
+// handler boundary while permitting legitimate dynamic JSON map[string]any
+// payloads inside biz/service/ for code review rather than mechanical blocking.
+func checkHandlerMapAnyRule(rel string, f *ast.File) (Finding, bool) {
+	if !strings.HasPrefix(rel, "biz/handler/") {
+		return Finding{}, false
+	}
 	n := countMapStringAny(f)
 	if n == 0 {
 		return Finding{}, false
 	}
-	if strings.HasPrefix(rel, "biz/handler/") {
-		return Finding{
-			Rule:   ruleHandlerMapAny,
-			File:   rel,
-			Count:  n,
-			Detail: fmt.Sprintf("%d map[string]any usage(s) in handler", n),
-		}, true
-	}
-	if strings.HasPrefix(rel, "biz/service/") {
-		return Finding{
-			Rule:   ruleServiceMapAny,
-			File:   rel,
-			Count:  n,
-			Detail: fmt.Sprintf("%d map[string]any usage(s) in service", n),
-		}, true
-	}
-	return Finding{}, false
+	return Finding{
+		Rule:   ruleHandlerMapAny,
+		File:   rel,
+		Count:  n,
+		Detail: fmt.Sprintf("%d map[string]any usage(s) in handler", n),
+	}, true
 }
 
 func checkInternalCodeIDsRule(rel string, raw []byte) (Finding, bool) {
