@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -684,7 +685,7 @@ func TestGitOptionInjectionAndPushGuards(t *testing.T) {
 	redactedRunner := wssvc.NewGitRunner(func(
 		rCtx context.Context, argv []string, cwd string, envExtra map[string]string, stdin []byte, timeout time.Duration,
 	) (wssvc.CommandResult, error) {
-		if len(argv) >= 4 && argv[3] == "push" {
+		if slices.Contains(argv, "push") {
 			return wssvc.CommandResult{
 				ReturnCode: 0,
 				Stderr:     []byte("To https://alice:my@SuperSecret@github.com/org/repo.git\n   abc..def  main -> main\n"),
@@ -1159,6 +1160,85 @@ func TestHunkPatchStrictPrefixesAndHunkLineCounts(t *testing.T) {
 				t.Fatalf("ValidateAndNormalizePatch(%s) unexpected err: %v", tc.name, pErr)
 			}
 		})
+	}
+}
+
+// TestWorkspaceLifecycleErrorGuards validates P0/P1 lifecycle safety fixes:
+// fork_new_session explicit HTTP 501, assertWorktreeClean failing closed on
+// non-zero git status exit, deleteBranch error propagation, and checkpoint
+// update-ref error propagation.
+func TestWorkspaceLifecycleErrorGuards(t *testing.T) {
+	middleware.RegisterGoPoolPanicHandler(nil)
+	ctx := context.Background()
+	db := openTestDB(t)
+	root := t.TempDir()
+	repoDir := filepath.Join(root, "repo")
+	initTestRepo(t, repoDir)
+
+	seedBot(t, db, "bot_01GUARDAAAAAAAAAAAAAAAAA", "GuardA", "native", false)
+	seedBot(t, db, "bot_01GUARDBBBBBBBBBBBBBBBBB", "GuardB", "claude_code", false)
+
+	browser, err := wssvc.NewDirectoryBrowser(wssvc.DirectoryBrowserConfig{AllowedBrowseRoots: []string{root}})
+	if err != nil {
+		t.Fatalf("NewDirectoryBrowser: %v", err)
+	}
+	svc := wssvc.NewService(wssvc.ServiceConfig{DB: db, Browser: browser})
+	proj, err := svc.RegisterProject(ctx, repoDir, nil, ptrString("bot_01GUARDAAAAAAAAAAAAAAAAA"), "local")
+	if err != nil {
+		t.Fatalf("RegisterProject: %v", err)
+	}
+	created, err := svc.CreateWorktree(ctx, proj.Id, wssvc.WorktreeCreateInput{
+		Branch:       "feat/guard-check",
+		CreateBranch: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateWorktree: %v", err)
+	}
+	wid := created.Items[0].Id
+
+	// 1. fork_new_session MUST return HTTP 501 HANDOVER_POLICY_UNSUPPORTED instead of silently reusing sessions.
+	_, err = svc.HandoverWorktree(ctx, wid, "bot_01GUARDBBBBBBBBBBBBBBBBB", nil, "fork_new_session", nil)
+	var appErr errno.ErrNo
+	if !errors.As(err, &appErr) || appErr.HTTPStatus != 501 || appErr.Key != "HANDOVER_POLICY_UNSUPPORTED" {
+		t.Fatalf("HandoverWorktree(fork_new_session) err = %v, want HTTP 501 HANDOVER_POLICY_UNSUPPORTED", err)
+	}
+
+	// 2. DeleteWorktree with force=false MUST fail closed when git status exits non-zero.
+	failStatusRunner := wssvc.NewGitRunner(func(
+		rCtx context.Context, argv []string, cwd string, envExtra map[string]string, stdin []byte, timeout time.Duration,
+	) (wssvc.CommandResult, error) {
+		if slices.Contains(argv, "status") {
+			return wssvc.CommandResult{ReturnCode: 128, Stderr: []byte("fatal: not a git repository")}, nil
+		}
+		return wssvc.DefaultSubprocessRunner(rCtx, argv, cwd, envExtra, stdin, timeout)
+	})
+	svcFailStatus := wssvc.NewService(wssvc.ServiceConfig{DB: db, Browser: browser, GitRunner: failStatusRunner})
+	if delErr := svcFailStatus.DeleteWorktree(ctx, wid, false, false); delErr == nil {
+		t.Fatal("DeleteWorktree(force=false) succeeded despite non-zero git status exit")
+	}
+
+	// 3. CreateCheckpoint MUST fail when git update-ref fails.
+	failUpdateRefRunner := wssvc.NewGitRunner(func(
+		rCtx context.Context, argv []string, cwd string, envExtra map[string]string, stdin []byte, timeout time.Duration,
+	) (wssvc.CommandResult, error) {
+		if slices.Contains(argv, "update-ref") {
+			return wssvc.CommandResult{ReturnCode: 128, Stderr: []byte("fatal: cannot lock ref")}, nil
+		}
+		return wssvc.DefaultSubprocessRunner(rCtx, argv, cwd, envExtra, stdin, timeout)
+	})
+	svcFailRef := wssvc.NewService(wssvc.ServiceConfig{DB: db, Browser: browser, GitRunner: failUpdateRefRunner})
+	if _, cpErr := svcFailRef.CreateCheckpoint(ctx, wid, "snap", nil); cpErr == nil {
+		t.Fatal("CreateCheckpoint succeeded despite git update-ref failure")
+	}
+
+	// 4. DeleteWorktree(deleteBranch=true, force=false) MUST propagate git branch -d failure on unmerged branch.
+	if err := os.WriteFile(filepath.Join(created.Items[0].Path, "unmerged.txt"), []byte("work\n"), 0o600); err != nil {
+		t.Fatalf("write unmerged.txt: %v", err)
+	}
+	runGitTest(t, created.Items[0].Path, "add", "unmerged.txt")
+	runGitTest(t, created.Items[0].Path, "commit", "-m", "feat: unmerged commit")
+	if delErr := svc.DeleteWorktree(ctx, wid, false, true); delErr == nil {
+		t.Fatal("DeleteWorktree(deleteBranch=true, force=false) silently ignored unmerged branch deletion failure")
 	}
 }
 

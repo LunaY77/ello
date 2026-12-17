@@ -8,7 +8,7 @@ import (
 
 	wsrtmodel "github.com/LunaY77/ello/server/biz/model/public/workspacert"
 	"github.com/LunaY77/ello/server/biz/pack"
-	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
+	wsfiles "github.com/LunaY77/ello/server/biz/service/workspacert/files"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -19,17 +19,17 @@ func (h *Handler) GetWorktreeTree(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	depth, err := boundedInt("depth", req.Depth, wsrt.DefaultTreeDepth, 1, wsrt.MaxTreeDepth)
+	depth, err := boundedInt("depth", req.Depth, wsfiles.DefaultTreeDepth, 1, wsfiles.MaxTreeDepth)
 	if err != nil {
 		pack.Error(c, err)
 		return
 	}
-	maxEntries, err := boundedInt("max_entries", req.MaxEntries, wsrt.DefaultMaxTreeEntries, 1, wsrt.MaxTreeEntries)
+	maxEntries, err := boundedInt("max_entries", req.MaxEntries, wsfiles.DefaultMaxTreeEntries, 1, wsfiles.MaxTreeEntries)
 	if err != nil {
 		pack.Error(c, err)
 		return
 	}
-	resp, err := h.files.GetTree(ctx, req.GetWorktreeId(), wsrt.GetTreeInput{
+	resp, err := h.files.GetTree(ctx, req.GetWorktreeId(), wsfiles.GetTreeInput{
 		Path:           req.GetPath(),
 		Depth:          depth,
 		IncludeIgnored: req.GetIncludeIgnored(),
@@ -49,25 +49,25 @@ func (h *Handler) SearchWorktree(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	mode := wsrt.SearchMode(strings.TrimSpace(req.GetMode()))
+	mode := wsfiles.SearchMode(strings.TrimSpace(req.GetMode()))
 	if mode == "" {
-		mode = wsrt.SearchModeContents
+		mode = wsfiles.SearchModeContents
 	}
-	if mode != wsrt.SearchModeNames && mode != wsrt.SearchModeContents {
+	if mode != wsfiles.SearchModeNames && mode != wsfiles.SearchModeContents {
 		pack.Error(c, errno.InvalidSearchQuery.WithMessage("mode must be 'names' or 'contents'."))
 		return
 	}
 	query := req.GetQ()
-	if len(query) > wsrt.MaxSearchQueryLength {
+	if len(query) > wsfiles.MaxSearchQueryLength {
 		pack.Error(c, errno.InvalidSearchQuery.WithMessage("Search query exceeds maximum length."))
 		return
 	}
-	limit, err := boundedInt("limit", req.Limit, wsrt.DefaultSearchLimit, 1, wsrt.MaxSearchLimit)
+	limit, err := boundedInt("limit", req.Limit, wsfiles.DefaultSearchLimit, 1, wsfiles.MaxSearchLimit)
 	if err != nil {
 		pack.Error(c, err)
 		return
 	}
-	resp, err := h.search.Search(ctx, req.GetWorktreeId(), wsrt.SearchInput{
+	resp, err := h.search.Search(ctx, req.GetWorktreeId(), wsfiles.SearchInput{
 		Mode:          mode,
 		Query:         query,
 		CaseSensitive: req.GetCaseSensitive(),
@@ -92,7 +92,7 @@ func (h *Handler) ReadWorktreeFile(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, errno.ValidationError.WithMessage("path query parameter is required."))
 		return
 	}
-	resp, err := h.files.ReadFile(ctx, req.GetWorktreeId(), wsrt.ReadFileInput{
+	resp, err := h.files.ReadFile(ctx, req.GetWorktreeId(), wsfiles.ReadFileInput{
 		Path:           req.GetPath(),
 		AllowTruncated: req.GetAllowTruncated(),
 	})
@@ -115,7 +115,7 @@ func (h *Handler) WriteWorktreeFile(ctx context.Context, c *app.RequestContext) 
 		pack.Error(c, errno.ValidationError.WithMessage("path, content, and expected_etag are required."))
 		return
 	}
-	resp, err := h.files.WriteFile(ctx, req.GetWorktreeId(), wsrt.WriteFileInput{
+	resp, err := h.files.WriteFile(ctx, req.GetWorktreeId(), wsfiles.WriteFileInput{
 		Path:         req.GetPath(),
 		Content:      req.GetContent(),
 		ExpectedETag: req.GetExpectedEtag(),
@@ -139,7 +139,7 @@ func (h *Handler) CreateWorktreeFile(ctx context.Context, c *app.RequestContext)
 		pack.Error(c, errno.ValidationError.WithMessage("path is required."))
 		return
 	}
-	resp, err := h.files.CreateFile(ctx, req.GetWorktreeId(), wsrt.CreateFileInput{
+	resp, err := h.files.CreateFile(ctx, req.GetWorktreeId(), wsfiles.CreateFileInput{
 		Path:          req.GetPath(),
 		Content:       req.GetContent(),
 		CreateParents: boolOrDefault(req.CreateParents, true),
@@ -163,7 +163,7 @@ func (h *Handler) CreateWorktreeDir(ctx context.Context, c *app.RequestContext) 
 		pack.Error(c, errno.ValidationError.WithMessage("path is required."))
 		return
 	}
-	resp, err := h.files.CreateDir(ctx, req.GetWorktreeId(), wsrt.CreateDirInput{
+	resp, err := h.files.CreateDir(ctx, req.GetWorktreeId(), wsfiles.CreateDirInput{
 		Path:    req.GetPath(),
 		Parents: boolOrDefault(req.Parents, true),
 	})
@@ -186,7 +186,7 @@ func (h *Handler) RenameWorktreePath(ctx context.Context, c *app.RequestContext)
 		pack.Error(c, errno.ValidationError.WithMessage("src_path and dst_path are required."))
 		return
 	}
-	resp, err := h.files.RenamePath(ctx, req.GetWorktreeId(), wsrt.RenamePathInput{
+	resp, err := h.files.RenamePath(ctx, req.GetWorktreeId(), wsfiles.RenamePathInput{
 		SrcPath:   req.GetSrcPath(),
 		DstPath:   req.GetDstPath(),
 		Overwrite: req.GetOverwrite(),
@@ -209,7 +209,7 @@ func (h *Handler) DeleteWorktreePath(ctx context.Context, c *app.RequestContext)
 		pack.Error(c, errno.ValidationError.WithMessage("path query parameter is required."))
 		return
 	}
-	if err := h.files.DeletePath(ctx, req.GetWorktreeId(), wsrt.DeletePathInput{
+	if err := h.files.DeletePath(ctx, req.GetWorktreeId(), wsfiles.DeletePathInput{
 		Path:         req.GetPath(),
 		Recursive:    req.GetRecursive(),
 		ExpectedETag: nonEmptyPtr(req.GetExpectedEtag()),

@@ -8,7 +8,7 @@ import (
 
 	wsmodel "github.com/LunaY77/ello/server/biz/model/public/workspace"
 	"github.com/LunaY77/ello/server/biz/pack"
-	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
+	wsgit "github.com/LunaY77/ello/server/biz/service/workspace/git"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -38,7 +38,7 @@ func (h *Handler) GetGitDiff(ctx context.Context, c *app.RequestContext) {
 	if strings.TrimSpace(scope) == "" {
 		scope = "uncommitted"
 	}
-	resp, err := h.svc.GetDiff(ctx, req.GetWid(), wssvc.DiffQueryInput{
+	resp, err := h.svc.GetDiff(ctx, req.GetWid(), wsgit.DiffQueryInput{
 		Scope:        scope,
 		RepoPath:     nonEmptyPtr(req.GetRepoPath()),
 		BaseRef:      nonEmptyPtr(req.GetBaseRef()),
@@ -100,7 +100,7 @@ func (h *Handler) GitCommit(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, errno.ValidationError.WithMessage("Commit message must not be blank."))
 		return
 	}
-	resp, err := h.svc.Commit(ctx, req.GetWid(), wssvc.GitCommitInput{
+	resp, err := h.svc.Commit(ctx, req.GetWid(), wsgit.CommitInput{
 		Message:             req.GetMessage(),
 		StripAgentCoauthors: boolOrDefault(req.StripAgentCoauthors, true),
 		Amend:               req.GetAmend(),
@@ -130,7 +130,7 @@ func (h *Handler) GitMerge(ctx context.Context, c *app.RequestContext) {
 	if req.Strategy != nil {
 		strategy = *req.Strategy
 	}
-	resp, err := h.svc.Merge(ctx, req.GetWid(), wssvc.GitMergeInput{
+	resp, err := h.svc.Merge(ctx, req.GetWid(), wsgit.MergeInput{
 		SourceBranch:        sourceBranch,
 		Strategy:            strategy,
 		Message:             req.Message,
@@ -161,7 +161,7 @@ func (h *Handler) GitPush(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 	}
-	resp, err := h.svc.Push(ctx, req.GetWid(), wssvc.GitPushInput{
+	resp, err := h.svc.Push(ctx, req.GetWid(), wsgit.PushInput{
 		Remote:         remote,
 		Branch:         req.Branch,
 		SetUpstream:    req.GetSetUpstream(),

@@ -14,6 +14,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/middleware"
+	wsgit "github.com/LunaY77/ello/server/biz/service/workspace/git"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -133,7 +134,7 @@ func TestWindowsNTFSJunctionMklinkSandboxBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CanonicalizePath(juncEscape) unexpected err: %v", err)
 	}
-	if normPathKey(resolvedEscape) != normPathKey(outsideReal) {
+	if wsgit.NormPathKey(resolvedEscape) != wsgit.NormPathKey(outsideReal) {
 		t.Fatalf("CanonicalizePath(juncEscape) = %q, want %q", resolvedEscape, outsideReal)
 	}
 	if _, err := ResolveBrowsePath(juncEscape, []string{sandboxReal}); !errors.Is(err, errno.PathAccessDenied) {

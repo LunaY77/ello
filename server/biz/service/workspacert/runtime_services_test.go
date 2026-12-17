@@ -26,6 +26,7 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 	"github.com/LunaY77/ello/server/pkg/proc"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 	"github.com/LunaY77/ello/server/pkg/watcher"
 )
 
@@ -475,7 +476,7 @@ func TestWorkbenchServiceAllEndpointsAndRollback(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("# Doc\nline2\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	scratchDir := filepath.Join(elloHome, "chat-scratch", sessID)
+	scratchDir := safefs.ScratchDirFor(elloHome, sessID)
 	if err := os.MkdirAll(scratchDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1050,5 +1051,46 @@ func TestInternalWorktreeLeaseUpgradeConflictAndOrdering(t *testing.T) {
 	leases, err = intSvc.ListWorktreeLeases(ctx, wtID)
 	if err != nil || len(leases) != 1 || leases[0].Mode != "exclusive" {
 		t.Fatalf("expected single exclusive lease for sess_a, got (%+v, %v)", leases, err)
+	}
+}
+
+func TestInternalWorktreeCreateRollbackOnLeaseFailure(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	initRealGitRepo(t, root)
+	wtBase := t.TempDir()
+
+	db := openTestDB(t)
+	wsSvc := workspace.NewService(workspace.ServiceConfig{
+		DB:               db,
+		WorktreesBaseDir: wtBase,
+	})
+	proj, err := wsSvc.RegisterProject(ctx, root, nil, nil, "local")
+	if err != nil {
+		t.Fatalf("RegisterProject: %v", err)
+	}
+	intSvc := workspacert.NewInternalWorktreeService(db, wsSvc)
+
+	// Missing both DispatchID and SessionID causes AcquireWorktreeLease to fail;
+	// CreateWorktree MUST roll back the newly created worktree.
+	_, err = intSvc.CreateWorktree(ctx, workspacert.InternalWorktreeScope{
+		ProjectID: proj.Id,
+	}, workspacert.InternalCreateWorktreeInput{
+		ProjectID:    proj.Id,
+		Branch:       "feat/rollback-orphan",
+		CreateBranch: true,
+		AcquireLease: true,
+		LeaseMode:    "exclusive",
+	})
+	if err == nil {
+		t.Fatal("expected CreateWorktree to fail when lease acquisition fails")
+	}
+
+	listed, err := wsSvc.ListWorktrees(ctx, proj.Id, false, "", 50)
+	if err != nil {
+		t.Fatalf("ListWorktrees: %v", err)
+	}
+	if len(listed.Items) != 1 {
+		t.Fatalf("expected only primary worktree after rollback, got %d items: %+v", len(listed.Items), listed.Items)
 	}
 }

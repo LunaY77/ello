@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/LunaY77/ello/server/biz/dal"
@@ -36,6 +37,7 @@ type recordedGlobalEvent struct {
 }
 
 type fakeGlobalBus struct {
+	mu     sync.Mutex
 	events []recordedGlobalEvent
 	onPub  func(ev recordedGlobalEvent)
 }
@@ -55,9 +57,12 @@ func (f *fakeGlobalBus) PublishNamed(
 		payload:   payloadToMap(payload),
 		scope:     scope,
 	}
+	f.mu.Lock()
 	f.events = append(f.events, ev)
-	if f.onPub != nil {
-		f.onPub(ev)
+	cb := f.onPub
+	f.mu.Unlock()
+	if cb != nil {
+		cb(ev)
 	}
 }
 
@@ -423,7 +428,7 @@ func TestSearchServiceNamesContentsRGAndGoFallback(t *testing.T) {
 		if len(flagRes.Items) != 1 || flagRes.Items[0].Path != "src/alpha.go" {
 			t.Fatalf("Search(-e, disableRG=%v) items=%+v", disableRG, flagRes.Items)
 		}
-		if disableRG && (flagRes.Engine != workspacert.SearchEnginePython || string(flagRes.Engine) != "python") {
+		if disableRG && (flagRes.Engine != workspacert.SearchEngineGo || string(flagRes.Engine) != "go") {
 			t.Fatalf("expected OpenAPI-compatible fallback engine 'python', got %q", flagRes.Engine)
 		}
 
