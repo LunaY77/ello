@@ -352,19 +352,24 @@ func FoldAgyModelFamilies(models []ModelCapabilitySchema) []ModelCapabilitySchem
 	for _, m := range models {
 		mc := m
 		if mc.RoutingGroup == nil || *mc.RoutingGroup == "" {
-			lower := strings.ToLower(mc.ModelID)
-			switch {
-			case strings.Contains(lower, "flash"):
-				mc.RoutingGroup = strPtr("Gemini Flash")
-			case strings.Contains(lower, "gemini"):
-				mc.RoutingGroup = strPtr("Gemini Pro")
-			case strings.Contains(lower, "claude"):
-				mc.RoutingGroup = strPtr("Claude via AGY")
-			default:
-				mc.RoutingGroup = strPtr("AGY")
-			}
+			mc.RoutingGroup = strPtr(deriveAgyRoutingGroup(mc.ModelID, mc.DisplayName))
 		}
 		out = append(out, mc)
 	}
 	return out
+}
+
+func deriveAgyRoutingGroup(modelID, displayName string) string {
+	lowerID := strings.ToLower(strings.TrimSpace(modelID))
+	lowerName := strings.ToLower(strings.TrimSpace(displayName))
+	switch {
+	case strings.Contains(lowerID, "claude") || strings.Contains(lowerName, "claude"):
+		return "Claude"
+	case strings.Contains(lowerID, "orchestrator") || strings.Contains(lowerName, "orchestrator"):
+		return "Orchestrator"
+	case strings.Contains(lowerID, "flash") || strings.Contains(lowerName, "flash"):
+		return "Gemini Flash"
+	default:
+		return "Gemini Pro"
+	}
 }

@@ -183,19 +183,7 @@ func initBotAndSessionAndHarness(
 	b.permissionEng = permission.NewEngine(nil, nil)
 	b.skillSvc = harnesssvc.NewSkillService(harnesssvc.SkillServiceOptions{})
 	b.observabilitySvc = buildObservabilityService(dataDir, pair, redactor)
-	nativeAdapter := harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
-		DB:                 pair,
-		Journal:            journalStore,
-		JournalCoordinator: journalCoord,
-		Skills:             b.skillSvc,
-		Domain: harnesssvc.NativeDomainServices{
-			Memory:     b.memorySvc,
-			WorkItems:  b.workItemSvc,
-			Inbox:      b.inboxSvc,
-			AskWaiters: b.askWaiters,
-		},
-		Redactor: redactor.Redactor(),
-	})
+	nativeAdapter := buildNativeAdapter(dataDir, pair, journalStore, journalCoord, redactor, b)
 	b.harnessRegistry = harnesssvc.NewRegistry(harnesssvc.RegistryOptions{
 		Native: nativeAdapter,
 	})
@@ -323,5 +311,30 @@ func buildObservabilityService(dataDir string, pair *dal.DBPair, redactor *Secre
 		ScoresClient:     scoresClient,
 		Redactor:         redactor.Redactor(),
 		ExtraSecretTerms: extraSecrets,
+	})
+}
+
+func buildNativeAdapter(
+	dataDir string,
+	pair *dal.DBPair,
+	journalStore *journal.Store,
+	journalCoord *sessionsvc.JournalCoordinator,
+	redactor *SecretRedactorAdapter,
+	b *domainBundle,
+) *harnesssvc.NativeAdapter {
+	return harnesssvc.NewNativeAdapter(harnesssvc.NativeOptions{
+		ElloHome:           dataDir,
+		DB:                 pair,
+		Journal:            journalStore,
+		JournalCoordinator: journalCoord,
+		Skills:             b.skillSvc,
+		Domain: harnesssvc.NativeDomainServices{
+			Memory:     b.memorySvc,
+			WorkItems:  b.workItemSvc,
+			Inbox:      b.inboxSvc,
+			AskWaiters: b.askWaiters,
+		},
+		Redactor:        redactor.Redactor(),
+		SecretRegistrar: redactor.RegisterSecret,
 	})
 }

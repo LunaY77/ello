@@ -47,7 +47,22 @@ func NewAgyACPClient(
 	rpcTimeout time.Duration,
 	stopGrace time.Duration,
 ) (*AgyACPClient, error) {
-	argv := []string{"acp"}
+	return newAgyACPClientWithArgs(ctx, factory, binary, nil, cwd, env, rpcTimeout, stopGrace)
+}
+
+func newAgyACPClientWithArgs(
+	ctx context.Context,
+	factory CommandFactory,
+	binary string,
+	extraArgs []string,
+	cwd string,
+	env []string,
+	rpcTimeout time.Duration,
+	stopGrace time.Duration,
+) (*AgyACPClient, error) {
+	argv := make([]string, 0, 1+len(extraArgs))
+	argv = append(argv, "acp")
+	argv = append(argv, extraArgs...)
 	if err := AssertNotToollessProxyArgv(argv); err != nil {
 		return nil, err
 	}
@@ -77,7 +92,11 @@ func NewAgyACPClient(
 	client.rpc = NewJSONRPCClient(procCtx, mp, client.dispatchServerRequest, client.dispatchNotification)
 
 	if err := client.initialize(ctx); err != nil {
+		stderr := strings.TrimSpace(client.StderrText())
 		_ = client.Close()
+		if stderr != "" {
+			return nil, fmt.Errorf("%w: %s", err, stderr)
+		}
 		return nil, err
 	}
 	return client, nil
@@ -155,8 +174,9 @@ func (c *AgyACPClient) UnregisterSessionSink(sessionID string) {
 	c.UnregisterSessionRoutes(sessionID)
 }
 
-// NewSession calls ACP `session/new` and returns the provider sessionId.
-func (c *AgyACPClient) NewSession(ctx context.Context, cwd, model string) (string, error) {
+// NewSession calls ACP `session/new` and returns the strongly-typed session
+// identifier, available model list, and configurable session options.
+func (c *AgyACPClient) NewSession(ctx context.Context, cwd, model string) (ACPSessionResult, error) {
 	callCtx, cancel := context.WithTimeout(ctx, c.rpcTimeout)
 	defer cancel()
 	res, err := c.rpc.Call(callCtx, "session/new", acpNewSessionParams{
@@ -165,23 +185,55 @@ func (c *AgyACPClient) NewSession(ctx context.Context, cwd, model string) (strin
 		Model:      model,
 	})
 	if err != nil {
-		return "", err
+		return ACPSessionResult{}, err
 	}
-	sid := extractACPSessionID(res)
-	if sid == "" {
-		return "", errors.New("ACP session/new returned empty sessionId")
+	parsed := decodeACPSessionResult(res)
+	if parsed.SessionID == "" {
+		return ACPSessionResult{}, errors.New("ACP session/new returned empty sessionId")
 	}
-	return sid, nil
+	return parsed, nil
 }
 
-// LoadSession resumes an existing ACP sessionId via `session/load`.
-func (c *AgyACPClient) LoadSession(ctx context.Context, sessionID, cwd string) error {
+// LoadSession resumes an existing ACP sessionId via `session/load` and returns
+// any session configOptions reported by the server.
+func (c *AgyACPClient) LoadSession(ctx context.Context, sessionID, cwd string) ([]ACPConfigOption, error) {
 	callCtx, cancel := context.WithTimeout(ctx, c.rpcTimeout)
 	defer cancel()
-	_, err := c.rpc.Call(callCtx, "session/load", acpLoadSessionParams{
+	res, err := c.rpc.Call(callCtx, "session/load", acpLoadSessionParams{
 		SessionID:  sessionID,
 		CWD:        cwd,
 		MCPServers: []json.RawMessage{},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return decodeACPConfigOptions(res), nil
+}
+
+// SetConfigOption calls ACP `session/set_config_option` for sessionID and
+// returns the updated configOptions reported by the server when present.
+func (c *AgyACPClient) SetConfigOption(ctx context.Context, sessionID, configID, value string) ([]ACPConfigOption, error) {
+	callCtx, cancel := context.WithTimeout(ctx, c.rpcTimeout)
+	defer cancel()
+	res, err := c.rpc.Call(callCtx, "session/set_config_option", acpSetConfigOptionParams{
+		SessionID: sessionID,
+		ConfigID:  configID,
+		Value:     value,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return decodeACPConfigOptions(res), nil
+}
+
+// SetModel calls ACP `session/set_model` for sessionID when configOptions do
+// not expose a selectable model option.
+func (c *AgyACPClient) SetModel(ctx context.Context, sessionID, modelID string) error {
+	callCtx, cancel := context.WithTimeout(ctx, c.rpcTimeout)
+	defer cancel()
+	_, err := c.rpc.Call(callCtx, "session/set_model", acpSetModelParams{
+		SessionID: sessionID,
+		ModelID:   modelID,
 	})
 	return err
 }

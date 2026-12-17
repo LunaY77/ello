@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 
@@ -147,14 +148,155 @@ func (h *agyHandle) execute(ctx context.Context) {
 	h.finishSuccess(sid, res)
 }
 
+// openOrResumeSession prefers resuming an existing ACP session via
+// `session/load` when HarnessRef is provided, falling back to `session/new`
+// when resumption is unavailable, and then applies requested model and effort
+// selections before the prompt turn executes.
 func (h *agyHandle) openOrResumeSession(ctx context.Context) (string, error) {
 	if h.req.HarnessRef != nil && strings.TrimSpace(*h.req.HarnessRef) != "" {
 		ref := strings.TrimSpace(*h.req.HarnessRef)
-		if err := h.client.LoadSession(ctx, ref, h.req.Boundary.CWD); err == nil {
+		if cfgOpts, err := h.client.LoadSession(ctx, ref, h.req.Boundary.CWD); err == nil {
+			if cfgErr := h.applySessionConfig(ctx, ref, cfgOpts); cfgErr != nil {
+				return "", cfgErr
+			}
 			return ref, nil
 		}
 	}
-	return h.client.NewSession(ctx, h.req.Boundary.CWD, h.req.Model)
+	sessRes, err := h.client.NewSession(ctx, h.req.Boundary.CWD, h.req.Model)
+	if err != nil {
+		return "", err
+	}
+	if cfgErr := h.applySessionConfig(ctx, sessRes.SessionID, sessRes.ConfigOptions); cfgErr != nil {
+		return "", cfgErr
+	}
+	return sessRes.SessionID, nil
+}
+
+// applySessionConfig applies requested model selection first and then effort
+// (`thought_level`). Ordering is significant: switching models on ACP returns
+// an updated configOptions list whose allowed `thought_level` values may narrow
+// for the newly chosen model family.
+func (h *agyHandle) applySessionConfig(ctx context.Context, sessionID string, configOpts []ACPConfigOption) error {
+	requestedModel := strings.TrimSpace(h.req.Model)
+	if requestedModel != "" {
+		updated, err := h.applyModelConfig(ctx, sessionID, requestedModel, configOpts)
+		if err != nil {
+			return err
+		}
+		if len(updated) > 0 {
+			configOpts = updated
+		}
+	}
+	requestedEffort := strings.TrimSpace(h.req.Effort)
+	if requestedEffort != "" {
+		if err := h.applyEffortConfig(ctx, sessionID, requestedEffort, configOpts); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// applyModelConfig selects requestedModel using `session/set_config_option`
+// when the server advertises a `model` config option, skipping the RPC when
+// the option is already set or the requested value is not advertised. When no
+// `model` config option exists, it falls back to `session/set_model`. JSON-RPC
+// -32601 (Method Not Found) degrades gracefully for older ACP builds.
+func (h *agyHandle) applyModelConfig(
+	ctx context.Context,
+	sessionID string,
+	requestedModel string,
+	configOpts []ACPConfigOption,
+) ([]ACPConfigOption, error) {
+	if modelOpt, ok := findACPConfigOption(configOpts, "model"); ok {
+		val, allowed := matchACPConfigChoice(modelOpt, requestedModel)
+		if !allowed {
+			return nil, nil
+		}
+		if strings.EqualFold(strings.TrimSpace(modelOpt.CurrentValue), val) {
+			return nil, nil
+		}
+		updated, err := h.client.SetConfigOption(ctx, sessionID, modelOpt.ID, val)
+		if err != nil && !isRPCMethodNotFound(err) {
+			return nil, err
+		}
+		return updated, nil
+	}
+	if err := h.client.SetModel(ctx, sessionID, requestedModel); err != nil && !isRPCMethodNotFound(err) {
+		return nil, err
+	}
+	return nil, nil
+}
+
+// applyEffortConfig applies requestedEffort to the ACP `thought_level` config
+// option when present and supported by the active model. Unsupported effort
+// values and JSON-RPC -32601 (Method Not Found) are ignored without failing
+// the run so models without effort tiers still execute cleanly.
+func (h *agyHandle) applyEffortConfig(
+	ctx context.Context,
+	sessionID string,
+	requestedEffort string,
+	configOpts []ACPConfigOption,
+) error {
+	effortOpt, ok := findACPConfigOption(configOpts, "thought_level")
+	if !ok {
+		return nil
+	}
+	val, allowed := matchACPConfigChoice(effortOpt, requestedEffort)
+	if !allowed {
+		return nil
+	}
+	if strings.EqualFold(strings.TrimSpace(effortOpt.CurrentValue), val) {
+		return nil
+	}
+	_, err := h.client.SetConfigOption(ctx, sessionID, effortOpt.ID, val)
+	if err != nil && !isRPCMethodNotFound(err) {
+		return err
+	}
+	return nil
+}
+
+// findACPConfigOption locates a config option by matching either its semantic
+// Category or its explicit ID case-insensitively.
+func findACPConfigOption(opts []ACPConfigOption, categoryOrID string) (ACPConfigOption, bool) {
+	for _, opt := range opts {
+		if strings.EqualFold(strings.TrimSpace(opt.Category), categoryOrID) ||
+			strings.EqualFold(strings.TrimSpace(opt.ID), categoryOrID) {
+			return opt, true
+		}
+	}
+	return ACPConfigOption{}, false
+}
+
+// matchACPConfigChoice resolves desired against opt's flattened choices,
+// preferring exact match before case-insensitive match. When opt advertises no
+// fixed choice list, any non-empty desired value is passed through unchanged.
+func matchACPConfigChoice(opt ACPConfigOption, desired string) (string, bool) {
+	target := strings.TrimSpace(desired)
+	if target == "" {
+		return "", false
+	}
+	choices := opt.FlatChoices()
+	if len(choices) == 0 {
+		return target, true
+	}
+	for _, ch := range choices {
+		if strings.TrimSpace(ch.Value) == target {
+			return strings.TrimSpace(ch.Value), true
+		}
+	}
+	for _, ch := range choices {
+		if strings.EqualFold(strings.TrimSpace(ch.Value), target) {
+			return strings.TrimSpace(ch.Value), true
+		}
+	}
+	return "", false
+}
+
+// isRPCMethodNotFound reports whether err wraps a JSON-RPC 2.0 -32601 Method
+// Not Found error returned by ACP servers that omit optional config RPCs.
+func isRPCMethodNotFound(err error) bool {
+	var rpcErr *JSONRPCError
+	return errors.As(err, &rpcErr) && rpcErr.Code == -32601
 }
 
 func (h *agyHandle) handleNotification(n ACPNotification) {

@@ -5,9 +5,23 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bytedance/gopkg/util/gopool"
+
 	"github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
+
+type refreshableProber interface {
+	ProbeFresh(ctx context.Context) (ProbeResult, error)
+}
+
+// cacheFreshnessChecker allows adapters that maintain their own invalidation
+// criteria (such as `$ELLO_HOME/models.json` mtime/size tracking or an internal
+// discovery TTL) to signal when Registry's cached ProbeResult is stale and must
+// be re-probed during ListHarnesses.
+type cacheFreshnessChecker interface {
+	IsProbeCacheStale() bool
+}
 
 // CanonicalHarnessOrder defines deterministic listing order for GET /v1/harnesses.
 var CanonicalHarnessOrder = []session.HarnessID{
@@ -97,6 +111,7 @@ type Registry struct {
 	mu       sync.RWMutex
 	adapters map[session.HarnessID]Runner
 	cached   map[session.HarnessID]ProbeResult
+	epochs   map[session.HarnessID]uint64
 	agy      *AgyAdapter
 }
 
@@ -118,7 +133,7 @@ func NewRegistry(opts RegistryOptions) *Registry {
 	if native == nil {
 		native = NewNativeProbeAdapter(opts.Clock)
 	}
-	return &Registry{
+	reg := &Registry{
 		adapters: map[session.HarnessID]Runner{
 			session.HarnessNative: native,
 			session.HarnessClaude: claude,
@@ -126,8 +141,11 @@ func NewRegistry(opts RegistryOptions) *Registry {
 			session.HarnessAgy:    agy,
 		},
 		cached: make(map[session.HarnessID]ProbeResult, 4),
+		epochs: make(map[session.HarnessID]uint64, 4),
 		agy:    agy,
 	}
+	reg.bindAgyInvalidation(agy)
+	return reg
 }
 
 // Register replaces or adds a Runner implementation for adapter.ID().
@@ -135,13 +153,37 @@ func (r *Registry) Register(adapter Runner) {
 	if adapter == nil {
 		return
 	}
+	var newAgy *AgyAdapter
 	r.mu.Lock()
 	r.adapters[adapter.ID()] = adapter
 	if agy, ok := adapter.(*AgyAdapter); ok {
 		r.agy = agy
+		newAgy = agy
 	}
+	r.epochs[adapter.ID()]++
 	delete(r.cached, adapter.ID())
 	r.mu.Unlock()
+	if newAgy != nil {
+		r.bindAgyInvalidation(newAgy)
+	}
+}
+
+// InvalidateCache evicts any cached ProbeResult for harnessID and advances its
+// cache epoch so an older in-flight probe cannot overwrite the invalidation.
+func (r *Registry) InvalidateCache(harnessID session.HarnessID) {
+	r.mu.Lock()
+	r.epochs[harnessID]++
+	delete(r.cached, harnessID)
+	r.mu.Unlock()
+}
+
+func (r *Registry) bindAgyInvalidation(agy *AgyAdapter) {
+	if agy == nil {
+		return
+	}
+	agy.setProbeCacheInvalidatedHook(func() {
+		r.InvalidateCache(session.HarnessAgy)
+	})
 }
 
 // Get retrieves the registered Runner for harnessID.
@@ -155,63 +197,170 @@ func (r *Registry) Get(harnessID session.HarnessID) (Runner, error) {
 	return adapter, nil
 }
 
-// ListHarnesses serves `GET /v1/harnesses`, returning cached probe results or
-// probing each registered adapter on first call.
-func (r *Registry) ListHarnesses(ctx context.Context) (ListResponse, error) {
-	items := make([]ProbeResult, 0, len(CanonicalHarnessOrder))
-	for _, id := range CanonicalHarnessOrder {
-		r.mu.RLock()
-		cached, hasCached := r.cached[id]
-		adapter := r.adapters[id]
-		r.mu.RUnlock()
+type pendingHarnessProbe struct {
+	slot    int
+	id      session.HarnessID
+	adapter Runner
+	epoch   uint64
+}
 
-		if hasCached {
-			// Always refresh live AGY circuit breaker snapshot even on cached list.
-			if id == session.HarnessAgy && r.agy != nil {
-				cached.CircuitBreaker = r.agy.Breaker.Snapshot()
-				cached.Healthy = cached.Installed && cached.CircuitBreaker.State == "closed"
+// ListHarnesses serves `GET /v1/harnesses`, returning fresh cached probe
+// results or probing uncached/stale registered adapters concurrently via
+// gopool.CtxGo while preserving CanonicalHarnessOrder.
+func (r *Registry) ListHarnesses(ctx context.Context) (ListResponse, error) {
+	slots, present, pending := r.snapshotCachedOrPending()
+	if len(pending) > 0 {
+		results, errs := probeAdaptersConcurrently(ctx, pending, false)
+		for i, err := range errs {
+			if err != nil {
+				return ListResponse{}, err
 			}
-			items = append(items, cached)
-			continue
-		}
-		if adapter == nil {
-			continue
-		}
-		res, err := adapter.Probe(ctx)
-		if err != nil {
-			return ListResponse{}, err
+			slots[pending[i].slot] = results[i]
+			present[pending[i].slot] = true
 		}
 		r.mu.Lock()
-		r.cached[id] = res
+		for i, p := range pending {
+			if r.epochs[p.id] == p.epoch {
+				r.cached[p.id] = results[i]
+			}
+		}
 		r.mu.Unlock()
-		items = append(items, res)
+	}
+
+	items := make([]ProbeResult, 0, len(CanonicalHarnessOrder))
+	for i := range CanonicalHarnessOrder {
+		if present[i] {
+			items = append(items, slots[i])
+		}
 	}
 	return ListResponse{Items: items}, nil
 }
 
-// ProbeHarnesses serves `POST /v1/harnesses/probe`, forcing a fresh probe of
-// requested (or all) harnesses and updating the cached snapshot.
+func (r *Registry) snapshotCachedOrPending() ([]ProbeResult, []bool, []pendingHarnessProbe) {
+	slots := make([]ProbeResult, len(CanonicalHarnessOrder))
+	present := make([]bool, len(CanonicalHarnessOrder))
+	pending := make([]pendingHarnessProbe, 0, len(CanonicalHarnessOrder))
+
+	type slotSnapshot struct {
+		id        session.HarnessID
+		adapter   Runner
+		cached    ProbeResult
+		hasCached bool
+		epoch     uint64
+	}
+	snaps := make([]slotSnapshot, len(CanonicalHarnessOrder))
+
+	r.mu.RLock()
+	agy := r.agy
+	for i, id := range CanonicalHarnessOrder {
+		cached, hasCached := r.cached[id]
+		snaps[i] = slotSnapshot{
+			id:        id,
+			adapter:   r.adapters[id],
+			cached:    cached,
+			hasCached: hasCached,
+			epoch:     r.epochs[id],
+		}
+	}
+	r.mu.RUnlock()
+
+	// Evaluate adapter freshness outside r.mu so filesystem stat checks and
+	// adapter-internal locks never nest under the registry lock.
+	for i, s := range snaps {
+		stale := false
+		if s.hasCached && s.adapter != nil {
+			if checker, ok := s.adapter.(cacheFreshnessChecker); ok {
+				stale = checker.IsProbeCacheStale()
+			}
+		}
+		if s.hasCached && !stale {
+			cached := s.cached
+			if s.id == session.HarnessAgy && agy != nil {
+				cached.CircuitBreaker = agy.Breaker.Snapshot()
+				authedOK := cached.Authenticated == nil || *cached.Authenticated
+				cached.Healthy = cached.Installed && cached.CircuitBreaker.State == "closed" && authedOK
+			}
+			slots[i] = cached
+			present[i] = true
+			continue
+		}
+		if s.adapter != nil {
+			pending = append(pending, pendingHarnessProbe{
+				slot:    i,
+				id:      s.id,
+				adapter: s.adapter,
+				epoch:   s.epoch,
+			})
+		}
+	}
+	return slots, present, pending
+}
+
+// ProbeHarnesses serves `POST /v1/harnesses/probe`, concurrently forcing a
+// fresh probe of requested (or all) harnesses via gopool.CtxGo (bypassing
+// adapter-internal caches) and updating the cached snapshot.
 func (r *Registry) ProbeHarnesses(ctx context.Context, req ProbeRequest) (ListResponse, error) {
 	targets := req.HarnessIDs
 	if len(targets) == 0 {
 		targets = CanonicalHarnessOrder
 	}
-	items := make([]ProbeResult, 0, len(targets))
-	for _, id := range targets {
-		adapter, err := r.Get(id)
-		if err != nil {
-			return ListResponse{}, err
+	pending := make([]pendingHarnessProbe, 0, len(targets))
+	r.mu.RLock()
+	for i, id := range targets {
+		adapter, ok := r.adapters[id]
+		if !ok {
+			r.mu.RUnlock()
+			return ListResponse{}, errno.ResourceNotFound.WithMessage("Unknown harness: " + string(id))
 		}
-		res, err := adapter.Probe(ctx)
-		if err != nil {
-			return ListResponse{}, err
-		}
-		r.mu.Lock()
-		r.cached[id] = res
-		r.mu.Unlock()
-		items = append(items, res)
+		pending = append(pending, pendingHarnessProbe{
+			slot:    i,
+			id:      id,
+			adapter: adapter,
+			epoch:   r.epochs[id],
+		})
 	}
-	return ListResponse{Items: items}, nil
+	r.mu.RUnlock()
+
+	results, errs := probeAdaptersConcurrently(ctx, pending, true)
+	for _, err := range errs {
+		if err != nil {
+			return ListResponse{}, err
+		}
+	}
+
+	r.mu.Lock()
+	for i, p := range pending {
+		if r.epochs[p.id] == p.epoch {
+			r.cached[p.id] = results[i]
+		}
+	}
+	r.mu.Unlock()
+	return ListResponse{Items: results}, nil
+}
+
+func probeAdaptersConcurrently(
+	ctx context.Context,
+	jobs []pendingHarnessProbe,
+	forceRefresh bool,
+) ([]ProbeResult, []error) {
+	results := make([]ProbeResult, len(jobs))
+	errs := make([]error, len(jobs))
+	var wg sync.WaitGroup
+	wg.Add(len(jobs))
+	for idx, job := range jobs {
+		gopool.CtxGo(ctx, func() {
+			defer wg.Done()
+			if forceRefresh {
+				if rp, ok := job.adapter.(refreshableProber); ok {
+					results[idx], errs[idx] = rp.ProbeFresh(ctx)
+					return
+				}
+			}
+			results[idx], errs[idx] = job.adapter.Probe(ctx)
+		})
+	}
+	wg.Wait()
+	return results, errs
 }
 
 // StartAgyAuthLogin starts or joins an active AGY Google OAuth sign-in flow.
@@ -258,9 +407,8 @@ func (r *Registry) ResetAgyCircuitBreaker(_ context.Context) (CircuitBreakerSnap
 		return CircuitBreakerSnapshot{}, err
 	}
 	snap := agy.Breaker.Reset()
-	r.mu.Lock()
-	delete(r.cached, session.HarnessAgy)
-	r.mu.Unlock()
+	agy.InvalidateProbeCache()
+	r.InvalidateCache(session.HarnessAgy)
 	return snap, nil
 }
 

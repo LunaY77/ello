@@ -361,3 +361,49 @@ func TestTailscaleClientWhoIs(t *testing.T) {
 		t.Fatalf("expected ErrInvalidPeerAddr, got %v", err)
 	}
 }
+
+func TestSanitizeURLForLog(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "strips userinfo password",
+			raw:  "https://user:sk-test-never-leak-999@example.invalid/v1",
+			want: "https://example.invalid/v1",
+		},
+		{
+			name: "strips user-only token query and fragment",
+			raw:  "https://tok-secret@example.invalid:8443/v1/models?api_key=qs-secret#frag-secret",
+			want: "https://example.invalid:8443/v1/models",
+		},
+		{
+			name: "preserves clean loopback url",
+			raw:  "HTTP://127.0.0.1:3425/v1",
+			want: "http://127.0.0.1:3425/v1",
+		},
+		{
+			name: "replaces malformed url with placeholder",
+			raw:  "https://user:sk-bad\x00@example.invalid/v1",
+			want: "<invalid-url>",
+		},
+		{
+			name: "replaces schemeless input with placeholder",
+			raw:  "user:secret@example.invalid/v1",
+			want: "<invalid-url>",
+		},
+		{
+			name: "blank returns empty",
+			raw:  "   ",
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SanitizeURLForLog(tc.raw); got != tc.want {
+				t.Fatalf("SanitizeURLForLog(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}

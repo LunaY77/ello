@@ -1004,3 +1004,114 @@ func TestAgyProtocolAndUsageStrictJSONNullRejection(t *testing.T) {
 		t.Fatalf("expected billing guard TosViolation for num_turns=1, got billed=%v err=%v", billed, err)
 	}
 }
+
+type barrierProbeRunner struct {
+	id         session.HarnessID
+	entered    *atomic.Int32
+	target     int32
+	allEntered chan struct{}
+	closeOnce  *sync.Once
+	probeCalls atomic.Int32
+	freshCalls atomic.Int32
+}
+
+func (r *barrierProbeRunner) ID() session.HarnessID              { return r.id }
+func (r *barrierProbeRunner) Capabilities() harness.Capabilities { return harness.Capabilities{} }
+func (r *barrierProbeRunner) Start(context.Context, harness.RunRequest) (harness.RunHandle, error) {
+	return nil, errno.ServiceUnavailable
+}
+func (r *barrierProbeRunner) Close() error { return nil }
+
+func (r *barrierProbeRunner) waitBarrier(ctx context.Context) error {
+	if r.entered.Add(1) >= r.target {
+		r.closeOnce.Do(func() { close(r.allEntered) })
+	}
+	select {
+	case <-r.allEntered:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (r *barrierProbeRunner) Probe(ctx context.Context) (harness.ProbeResult, error) {
+	r.probeCalls.Add(1)
+	if err := r.waitBarrier(ctx); err != nil {
+		return harness.ProbeResult{}, err
+	}
+	return harness.ProbeResult{HarnessID: r.id, Installed: true, Healthy: true}, nil
+}
+
+func (r *barrierProbeRunner) ProbeFresh(ctx context.Context) (harness.ProbeResult, error) {
+	r.freshCalls.Add(1)
+	if err := r.waitBarrier(ctx); err != nil {
+		return harness.ProbeResult{}, err
+	}
+	return harness.ProbeResult{HarnessID: r.id, Installed: true, Healthy: true}, nil
+}
+
+// TestRegistryConcurrentListAndForceProbeOrder verifies that ListHarnesses and
+// ProbeHarnesses execute adapter probes concurrently via gopool.CtxGo, preserve
+// CanonicalHarnessOrder / requested order, and route ProbeHarnesses through ProbeFresh.
+func TestRegistryConcurrentListAndForceProbeOrder(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var entered atomic.Int32
+	allEntered := make(chan struct{})
+	var closeOnce sync.Once
+
+	reg := harness.NewRegistry(harness.RegistryOptions{})
+	defer func() { _ = reg.Close() }()
+
+	runners := make(map[session.HarnessID]*barrierProbeRunner, len(harness.CanonicalHarnessOrder))
+	for _, id := range harness.CanonicalHarnessOrder {
+		br := &barrierProbeRunner{
+			id:         id,
+			entered:    &entered,
+			target:     int32(len(harness.CanonicalHarnessOrder)),
+			allEntered: allEntered,
+			closeOnce:  &closeOnce,
+		}
+		runners[id] = br
+		reg.Register(br)
+	}
+
+	listed, err := reg.ListHarnesses(ctx)
+	if err != nil {
+		t.Fatalf("ListHarnesses concurrent barrier failed: %v", err)
+	}
+	if len(listed.Items) != len(harness.CanonicalHarnessOrder) {
+		t.Fatalf("expected %d items, got %d", len(harness.CanonicalHarnessOrder), len(listed.Items))
+	}
+	for i, wantID := range harness.CanonicalHarnessOrder {
+		if listed.Items[i].HarnessID != wantID {
+			t.Fatalf("listed.Items[%d].HarnessID = %q, want %q", i, listed.Items[i].HarnessID, wantID)
+		}
+	}
+
+	// Now test ProbeHarnesses with reverse order and a fresh 2-way barrier.
+	var entered2 atomic.Int32
+	allEntered2 := make(chan struct{})
+	var closeOnce2 sync.Once
+	subset := []session.HarnessID{session.HarnessAgy, session.HarnessNative}
+	for _, id := range subset {
+		runners[id].entered = &entered2
+		runners[id].target = int32(len(subset))
+		runners[id].allEntered = allEntered2
+		runners[id].closeOnce = &closeOnce2
+	}
+
+	probed, err := reg.ProbeHarnesses(ctx, harness.ProbeRequest{HarnessIDs: subset})
+	if err != nil {
+		t.Fatalf("ProbeHarnesses concurrent barrier failed: %v", err)
+	}
+	if len(probed.Items) != 2 || probed.Items[0].HarnessID != session.HarnessAgy || probed.Items[1].HarnessID != session.HarnessNative {
+		t.Fatalf("ProbeHarnesses did not preserve requested order: %+v", probed.Items)
+	}
+	for _, id := range subset {
+		if got := runners[id].freshCalls.Load(); got != 1 {
+			t.Fatalf("expected ProbeHarnesses to invoke ProbeFresh on %s once, got %d", id, got)
+		}
+	}
+}

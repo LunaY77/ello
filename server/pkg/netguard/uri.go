@@ -75,6 +75,27 @@ func ValidateOutboundURL(rawURL string, policy OutboundPolicy) (*url.URL, error)
 	return u, nil
 }
 
+// SanitizeURLForLog strips embedded userinfo, query parameters, and fragments
+// from rawURL so outbound URL rejection warnings never log credentials.
+// Malformed URLs or strings without a scheme and host are replaced with
+// "<invalid-url>" rather than echoing raw untrusted input.
+func SanitizeURLForLog(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "<invalid-url>"
+	}
+	clean := &url.URL{
+		Scheme: strings.ToLower(u.Scheme),
+		Host:   u.Host,
+		Path:   u.Path,
+	}
+	return clean.String()
+}
+
 func isAllowedOutboundScheme(scheme string, allowWS bool) bool {
 	if scheme == "http" || scheme == "https" {
 		return true
