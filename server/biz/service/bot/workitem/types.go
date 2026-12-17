@@ -1,0 +1,294 @@
+package workitem
+
+import "github.com/LunaY77/ello/server/biz/service/bot/inbox"
+
+// WorkItem hierarchy, DAG, and pagination safety limits.
+const (
+	MaxItemTreeDepth           = 3
+	MaxItemDependenciesPerNode = 32
+	MaxDAGTraversalNodes       = 512
+	DefaultItemsPageLimit      = 50
+	MaxItemsPageLimit          = 200
+)
+
+// Status represents a work_items lifecycle state.
+type Status string
+
+// Canonical work item statuses enforced by ck_work_items_status.
+const (
+	StatusPlanned    Status = "planned"
+	StatusInProgress Status = "in_progress"
+	StatusNeedsYou   Status = "needs_you"
+	StatusWaiting    Status = "waiting"
+	StatusDone       Status = "done"
+	StatusCancelled  Status = "cancelled"
+)
+
+// Priority represents a work_items priority tier.
+type Priority string
+
+// Canonical work item priorities enforced by ck_work_items_priority.
+const (
+	PriorityP0 Priority = "p0"
+	PriorityP1 Priority = "p1"
+	PriorityP2 Priority = "p2"
+	PriorityP3 Priority = "p3"
+)
+
+// CommentAuthorKind identifies who authored a work_item_comments row.
+type CommentAuthorKind string
+
+// Canonical work item comment author kinds.
+const (
+	CommentAuthorUser   CommentAuthorKind = "user"
+	CommentAuthorBot    CommentAuthorKind = "bot"
+	CommentAuthorSystem CommentAuthorKind = "system"
+)
+
+// LinkKind classifies a work_item_links target reference.
+type LinkKind string
+
+// Canonical work item link kinds enforced by ck_work_item_links_kind.
+const (
+	LinkKindSession       LinkKind = "session"
+	LinkKindInboxItem     LinkKind = "inbox_item"
+	LinkKindSwarmTask     LinkKind = "swarm_task"
+	LinkKindSwarmDispatch LinkKind = "swarm_dispatch"
+	LinkKindGitHubPR      LinkKind = "github_pr"
+	LinkKindGitHubIssue   LinkKind = "github_issue"
+	LinkKindBrowserTab    LinkKind = "browser_tab"
+	LinkKindURL           LinkKind = "url"
+)
+
+var (
+	validStatuses = map[Status]struct{}{
+		StatusPlanned: {}, StatusInProgress: {},
+		StatusNeedsYou: {}, StatusWaiting: {},
+		StatusDone: {}, StatusCancelled: {},
+	}
+	validPriorities = map[Priority]struct{}{
+		PriorityP0: {}, PriorityP1: {},
+		PriorityP2: {}, PriorityP3: {},
+	}
+	validCommentAuthorKinds = map[CommentAuthorKind]struct{}{
+		CommentAuthorUser: {}, CommentAuthorBot: {}, CommentAuthorSystem: {},
+	}
+	validLinkKinds = map[LinkKind]struct{}{
+		LinkKindSession: {}, LinkKindInboxItem: {}, LinkKindSwarmTask: {},
+		LinkKindSwarmDispatch: {}, LinkKindGitHubPR: {}, LinkKindGitHubIssue: {},
+		LinkKindBrowserTab: {}, LinkKindURL: {},
+	}
+)
+
+func isTerminalStatus(st Status) bool {
+	return st == StatusDone || st == StatusCancelled
+}
+
+// InternalCallerScope carries the authenticated Run token scope for internal bridge calls.
+type InternalCallerScope struct {
+	RunID      string
+	SessionID  string
+	BotID      string
+	ProjectID  *string
+	SwarmID    *string
+	DispatchID *string
+}
+
+// ProgressSummary aggregates direct child item counts by status.
+type ProgressSummary struct {
+	Total      int `json:"total"`
+	Done       int `json:"done"`
+	InProgress int `json:"in_progress"`
+	NeedsYou   int `json:"needs_you"`
+	Waiting    int `json:"waiting"`
+	Cancelled  int `json:"cancelled"`
+}
+
+// View is the canonical read-only projection of a work_items record.
+type View struct {
+	ID                string          `json:"id"`
+	ParentItemID      *string         `json:"parent_item_id,omitempty"`
+	Depth             int64           `json:"depth"`
+	OwnerBotID        string          `json:"owner_bot_id"`
+	OwnerBotName      string          `json:"owner_bot_name"`
+	OriginBotID       *string         `json:"origin_bot_id,omitempty"`
+	OriginBotName     *string         `json:"origin_bot_name,omitempty"`
+	ProjectID         *string         `json:"project_id,omitempty"`
+	WorktreeID        *string         `json:"worktree_id,omitempty"`
+	WorktreeBranch    *string         `json:"worktree_branch,omitempty"`
+	SessionID         *string         `json:"session_id,omitempty"`
+	SwarmTaskID       *string         `json:"swarm_task_id,omitempty"`
+	Title             string          `json:"title"`
+	Description       string          `json:"description"`
+	DoneMeans         string          `json:"done_means"`
+	Status            Status          `json:"status"`
+	WaitingNote       *string         `json:"waiting_note,omitempty"`
+	Priority          Priority        `json:"priority"`
+	PendingInboxCount int             `json:"pending_inbox_count"`
+	PendingInboxIDs   []string        `json:"pending_inbox_ids"`
+	BlockedByItemIDs  []string        `json:"blocked_by_item_ids"`
+	Progress          ProgressSummary `json:"progress"`
+	Revision          int64           `json:"revision"`
+	CreatedAt         string          `json:"created_at"`
+	UpdatedAt         string          `json:"updated_at"`
+	ClosedAt          *string         `json:"closed_at,omitempty"`
+}
+
+// CommentView represents a single work_item_comments entry.
+type CommentView struct {
+	ID          string            `json:"id"`
+	ItemID      string            `json:"item_id"`
+	AuthorKind  CommentAuthorKind `json:"author_kind"`
+	AuthorBotID *string           `json:"author_bot_id,omitempty"`
+	Body        string            `json:"body"`
+	Attachments []string          `json:"attachments"`
+	CreatedAt   string            `json:"created_at"`
+}
+
+// LinkView represents a single work_item_links entry.
+type LinkView struct {
+	ID          string   `json:"id"`
+	ItemID      string   `json:"item_id"`
+	LinkKind    LinkKind `json:"link_kind"`
+	TargetRef   string   `json:"target_ref"`
+	InboxItemID *string  `json:"inbox_item_id,omitempty"`
+	Label       string   `json:"label"`
+	CreatedAt   string   `json:"created_at"`
+}
+
+// DependencyView represents a single directed dependency edge.
+type DependencyView struct {
+	ItemID          string `json:"item_id"`
+	DependsOnItemID string `json:"depends_on_item_id"`
+	CreatedAt       string `json:"created_at"`
+}
+
+// DetailView extends View with children, dependencies, and links.
+type DetailView struct {
+	View
+	Children     []View           `json:"children"`
+	Dependencies []DependencyView `json:"dependencies"`
+	Links        []LinkView       `json:"links"`
+}
+
+// ListResponse holds a keyset-paginated slice of View items.
+type ListResponse struct {
+	Items      []View  `json:"items"`
+	NextCursor *string `json:"next_cursor,omitempty"`
+	HasMore    bool    `json:"has_more"`
+}
+
+// CommentListResponse holds a keyset-paginated slice of comments.
+type CommentListResponse struct {
+	Items      []CommentView `json:"items"`
+	NextCursor *string       `json:"next_cursor,omitempty"`
+	HasMore    bool          `json:"has_more"`
+}
+
+// CreateInput captures parameters for creating a work item.
+type CreateInput struct {
+	OwnerBotID       string
+	OriginBotID      *string
+	ParentItemID     *string
+	ProjectID        *string
+	WorktreeID       *string
+	SessionID        *string
+	SwarmTaskID      *string
+	Title            string
+	Description      string
+	DoneMeans        string
+	Status           Status
+	WaitingNote      *string
+	Priority         Priority
+	DependsOnItemIDs []string
+}
+
+// UpdateInput captures partial optimistic-locked work item updates.
+type UpdateInput struct {
+	ExpectedRevision int64
+	Title            *string
+	Description      *string
+	DoneMeans        *string
+	Status           *Status
+	SetWaitingNote   bool
+	WaitingNote      *string
+	Priority         *Priority
+	OwnerBotID       *string
+	SetParentItemID  bool
+	ParentItemID     *string
+	SetProjectID     bool
+	ProjectID        *string
+	SetWorktreeID    bool
+	WorktreeID       *string
+	SetSessionID     bool
+	SessionID        *string
+	SetSwarmTaskID   bool
+	SwarmTaskID      *string
+	Force            bool
+	ForceReason      *string
+}
+
+// ListOptions configures filtered, keyset-paginated work item queries.
+type ListOptions struct {
+	Status       *Status
+	OwnerBotID   *string
+	OriginBotID  *string
+	ProjectID    *string
+	ParentItemID *string
+	RootOnly     bool
+	Query        string
+	Cursor       string
+	Limit        int
+}
+
+// CreateCommentInput captures parameters for appending a comment.
+type CreateCommentInput struct {
+	AuthorKind  CommentAuthorKind
+	AuthorBotID *string
+	Body        string
+	Attachments []string
+}
+
+// CreateLinkInput captures parameters for binding a resource link.
+type CreateLinkInput struct {
+	LinkKind    LinkKind
+	TargetRef   string
+	InboxItemID *string
+	Label       string
+}
+
+// AskNeedsYouInput atomically transitions a work item to "needs_you", creates
+// a linked "choice" approval card with selectable options, and optionally
+// appends a context comment.
+type AskNeedsYouInput struct {
+	ExpectedRevision int64
+	Question         string
+	Options          []inbox.ChoiceOption
+	MultiSelect      bool
+	AllowNote        *bool
+	CommentBody      string
+	AuthorBotID      *string
+}
+
+// AskNeedsYouResult returns the updated work item, created choice inbox card,
+// and bound work_item_link.
+type AskNeedsYouResult struct {
+	Item      View           `json:"item"`
+	InboxItem inbox.ItemView `json:"inbox_item"`
+	Link      LinkView       `json:"link"`
+}
+
+type workItemPatch struct {
+	Status     string `json:"status"`
+	Title      string `json:"title"`
+	OwnerBotID string `json:"owner_bot_id,omitempty"`
+}
+
+type workItemNeedsYouPatch struct {
+	Status      Status `json:"status"`
+	InboxItemID string `json:"inbox_item_id"`
+}
+
+type workItemTouchedPatch struct {
+	UpdatedAt string `json:"updated_at"`
+}

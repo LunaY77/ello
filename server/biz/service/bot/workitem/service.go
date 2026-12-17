@@ -1,0 +1,1254 @@
+// Package workitem manages the WorkItem hierarchy (depth <= 3), bounded-BFS
+// dependency DAG, optimistic-locked state machine, 5-gate done closing
+// verification, comments, links, needs_you interactive Q&A flows, internal
+// agent bridge scoping, and sandboxed Range-streaming attachments.
+//
+// Security and concurrency invariants:
+//   - All writes run inside SQLite BEGIN IMMEDIATE transactions paired with
+//     atomic change_events Outbox records and optimistic revision checks.
+//   - Transitioning to "done" enforces all 5 closing gates (open children,
+//     upstream dependencies, pending linked Inbox items, linked swarm task
+//     completion, and verification policy/receipts). Malformed
+//     verification_policy_json fails closed rather than bypassing gates.
+//   - Internal agent bridge calls enforce strict Bot/Swarm visibility scopes,
+//     forbid unbinding swarm_task_id, and always clear Force/ForceReason.
+package workitem
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/text/cases"
+	"gorm.io/gen/field"
+	"gorm.io/gorm"
+
+	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	"github.com/LunaY77/ello/server/pkg/constants"
+	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+// Option configures optional dependencies on Service.
+type Option func(*Service)
+
+// WithBotNameNormalizer injects the canonical Bot name-key normalizer used by
+// ResolveOwnerBotID without importing the parent bot package.
+func WithBotNameNormalizer(fn func(string) (string, error)) Option {
+	return func(s *Service) {
+		if fn != nil {
+			s.normalizeBotName = fn
+		}
+	}
+}
+
+// Service manages the full WorkItem state machine, comments, links, bounded DAG
+// dependencies, needs_you interactive questions, done closing gates, internal
+// agent bridge operations, and optional sandboxed attachment Range streaming.
+type Service struct {
+	db               *dal.DBPair
+	attachments      *AttachmentStore
+	logger           *slog.Logger
+	normalizeBotName func(string) (string, error)
+}
+
+// NewService constructs a Service backed by db and optional attachmentsDir
+// (anchored via Go 1.25 os.OpenRoot for Range streaming).
+func NewService(db *dal.DBPair, attachmentsDir string, logger *slog.Logger, opts ...Option) (*Service, error) {
+	if db == nil {
+		return nil, errno.InternalError.WithMessage("database pair is required")
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	var store *AttachmentStore
+	if strings.TrimSpace(attachmentsDir) != "" {
+		var err error
+		store, err = NewAttachmentStore(attachmentsDir)
+		if err != nil {
+			return nil, err
+		}
+	}
+	s := &Service{
+		db:               db,
+		attachments:      store,
+		logger:           logger,
+		normalizeBotName: defaultNormalizeBotNameKey,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s, nil
+}
+
+func defaultNormalizeBotNameKey(raw string) (string, error) {
+	cleaned := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(raw), "@"))
+	if cleaned == "" {
+		return "", errno.InvalidBotName.WithMessage("Bot name must not be empty.")
+	}
+	return cases.Fold().String(cleaned), nil
+}
+
+// OpenAttachmentRange streams an attachment inside the configured os.OpenRoot
+// directory with full HTTP Range: bytes=start-end (200/206/416) semantics.
+func (s *Service) OpenAttachmentRange(ctx context.Context, relPath, rangeHeader string) (*AttachmentRangeResult, error) {
+	if s.attachments == nil {
+		return nil, errno.ServiceUnavailable.WithMessage("Attachment store is not configured.")
+	}
+	return s.attachments.OpenRange(ctx, relPath, rangeHeader)
+}
+
+// CreateItem creates a work item inside BEGIN IMMEDIATE, enforcing tree depth
+// <= 3 and acyclic initial dependencies.
+func (s *Service) CreateItem(ctx context.Context, in CreateInput) (*View, error) {
+	title, status, priority, err := validateCreateWorkItem(in)
+	if err != nil {
+		return nil, err
+	}
+	itemID, err := constants.NewPrefixedID(constants.PrefixWorkItem)
+	if err != nil {
+		return nil, fmt.Errorf("generate work item id: %w", err)
+	}
+	now := s.db.NowISO()
+	var closedAt *string
+	if isTerminalStatus(status) {
+		closedAt = &now
+	}
+
+	var created *model.WorkItem
+	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := ensureForeignRefsInTx(ctx, tx, &in.OwnerBotID, in.OriginBotID, in.ProjectID, in.WorktreeID, in.SessionID, in.SwarmTaskID); err != nil {
+			return nil, err
+		}
+		depth, err := resolveParentDepthInTx(ctx, tx, in.ParentItemID)
+		if err != nil {
+			return nil, err
+		}
+		row := &model.WorkItem{
+			ID:           itemID,
+			ParentItemID: in.ParentItemID,
+			Depth:        depth,
+			OwnerBotID:   in.OwnerBotID,
+			OriginBotID:  in.OriginBotID,
+			ProjectID:    in.ProjectID,
+			WorktreeID:   in.WorktreeID,
+			SessionID:    in.SessionID,
+			SwarmTaskID:  in.SwarmTaskID,
+			Title:        title,
+			Description:  in.Description,
+			DoneMeans:    in.DoneMeans,
+			Status:       string(status),
+			WaitingNote:  in.WaitingNote,
+			Priority:     string(priority),
+			Revision:     1,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+			ClosedAt:     closedAt,
+		}
+		if err := tx.WorkItem.WithContext(ctx).Create(row); err != nil {
+			return nil, err
+		}
+		for _, depID := range dedupeIDs(in.DependsOnItemIDs) {
+			if _, err := insertDependencyInTx(ctx, tx, itemID, depID, now); err != nil {
+				return nil, err
+			}
+		}
+		created = row
+		rev := int64(1)
+		return []dal.OutboxEvent{{
+			Entity:   "work_item",
+			Action:   dal.ChangeActionCreated,
+			EntityID: row.ID,
+			Scope:    workItemScope(row),
+			Revision: &rev,
+			Patch:    workItemPatch{Status: row.Status, Title: row.Title},
+		}}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	views, err := s.hydrateWorkItems(ctx, []*model.WorkItem{created})
+	if err != nil {
+		return nil, err
+	}
+	return &views[0], nil
+}
+
+// GetItem fetches a work item with hydrated children, dependencies, and links.
+func (s *Service) GetItem(ctx context.Context, itemID string) (*DetailView, error) {
+	row, err := s.loadReadRow(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	baseViews, err := s.hydrateWorkItems(ctx, []*model.WorkItem{row})
+	if err != nil {
+		return nil, err
+	}
+	childRows, err := s.db.ReaderQuery.WorkItem.WithContext(ctx).
+		Where(s.db.ReaderQuery.WorkItem.ParentItemID.Eq(itemID)).
+		Order(s.db.ReaderQuery.WorkItem.CreatedAt.Asc(), s.db.ReaderQuery.WorkItem.ID.Asc()).
+		Find()
+	if err != nil {
+		return nil, err
+	}
+	childViews, err := s.hydrateWorkItems(ctx, childRows)
+	if err != nil {
+		return nil, err
+	}
+	depRows, err := s.db.ReaderQuery.ItemDependency.WithContext(ctx).
+		Where(s.db.ReaderQuery.ItemDependency.ItemID.Eq(itemID)).
+		Order(s.db.ReaderQuery.ItemDependency.CreatedAt.Asc(), s.db.ReaderQuery.ItemDependency.DependsOnItemID.Asc()).
+		Find()
+	if err != nil {
+		return nil, err
+	}
+	deps := make([]DependencyView, len(depRows))
+	for i, d := range depRows {
+		deps[i] = DependencyView{ItemID: d.ItemID, DependsOnItemID: d.DependsOnItemID, CreatedAt: d.CreatedAt}
+	}
+	linkRows, err := s.db.ReaderQuery.WorkItemLink.WithContext(ctx).
+		Where(s.db.ReaderQuery.WorkItemLink.ItemID.Eq(itemID)).
+		Order(s.db.ReaderQuery.WorkItemLink.CreatedAt.Asc(), s.db.ReaderQuery.WorkItemLink.ID.Asc()).
+		Find()
+	if err != nil {
+		return nil, err
+	}
+	links := make([]LinkView, len(linkRows))
+	for i, l := range linkRows {
+		links[i] = LinkView{
+			ID:          l.ID,
+			ItemID:      l.ItemID,
+			LinkKind:    LinkKind(l.LinkKind),
+			TargetRef:   l.TargetRef,
+			InboxItemID: l.InboxItemID,
+			Label:       l.Label,
+			CreatedAt:   l.CreatedAt,
+		}
+	}
+	return &DetailView{
+		View:         baseViews[0],
+		Children:     childViews,
+		Dependencies: deps,
+		Links:        links,
+	}, nil
+}
+
+// ListItems returns filtered, keyset-paginated work items ordered by (updated_at DESC, id DESC).
+func (s *Service) ListItems(ctx context.Context, opts ListOptions) (*ListResponse, error) {
+	limit := inbox.ClampPageLimit(opts.Limit, DefaultItemsPageLimit, MaxItemsPageLimit)
+	curUpdated, curID, hasCursor, err := inbox.DecodePairCursor(opts.Cursor)
+	if err != nil {
+		return nil, err
+	}
+	db := s.db.ReaderDB.WithContext(ctx).Model(&model.WorkItem{})
+	db = applyListFilters(db, opts, curUpdated, curID, hasCursor)
+
+	var rows []*model.WorkItem
+	if err := db.Order("updated_at DESC, id DESC").Limit(limit + 1).Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list work items: %w", err)
+	}
+	hasMore := len(rows) > limit
+	if hasMore {
+		rows = rows[:limit]
+	}
+	views, err := s.hydrateWorkItems(ctx, rows)
+	if err != nil {
+		return nil, err
+	}
+	var nextCursor *string
+	if hasMore && len(rows) > 0 {
+		last := rows[len(rows)-1]
+		enc := inbox.EncodeCursor(last.UpdatedAt, last.ID)
+		nextCursor = &enc
+	}
+	return &ListResponse{Items: views, NextCursor: nextCursor, HasMore: hasMore}, nil
+}
+
+// UpdateItem applies optimistic-locked updates, state transition validation,
+// done closing gates, and optional reparenting.
+func (s *Service) UpdateItem(ctx context.Context, itemID string, in UpdateInput) (*View, error) {
+	if err := validateUpdateWorkItem(in); err != nil {
+		return nil, err
+	}
+	now := s.db.NowISO()
+	var updatedRow *model.WorkItem
+	err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		row, txErr := s.updateWorkItemInTx(ctx, tx, itemID, in, now)
+		if txErr != nil {
+			return nil, txErr
+		}
+		updatedRow = row
+		rev := row.Revision
+		return []dal.OutboxEvent{{
+			Entity:   "work_item",
+			Action:   dal.ChangeActionUpdated,
+			EntityID: row.ID,
+			Scope:    workItemScope(row),
+			Revision: &rev,
+			Patch:    workItemPatch{Status: row.Status, Title: row.Title, OwnerBotID: row.OwnerBotID},
+		}}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	views, err := s.hydrateWorkItems(ctx, []*model.WorkItem{updatedRow})
+	if err != nil {
+		return nil, err
+	}
+	return &views[0], nil
+}
+
+func (s *Service) updateWorkItemInTx(
+	ctx context.Context,
+	tx *query.Query,
+	itemID string,
+	in UpdateInput,
+	now string,
+) (*model.WorkItem, error) {
+	row, err := loadWorkItemOr404InTx(ctx, tx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	if row.Revision != in.ExpectedRevision {
+		return nil, errno.RevisionConflict.WithMessage(
+			fmt.Sprintf("Work item %q revision mismatch: expected %d, current %d.", itemID, in.ExpectedRevision, row.Revision),
+		)
+	}
+	effectiveTaskID := row.SwarmTaskID
+	if in.SetSwarmTaskID {
+		effectiveTaskID = in.SwarmTaskID
+	}
+	if in.Status != nil && string(*in.Status) != row.Status {
+		if err := assertLegalTransition(row, *in.Status, in.Force); err != nil {
+			return nil, err
+		}
+		if *in.Status == StatusDone {
+			if err := enforceDoneClosingGatesInTx(ctx, tx, s.logger, row, effectiveTaskID, in.Force, in.ForceReason, now); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := ensureForeignRefsInTx(
+		ctx, tx,
+		in.OwnerBotID, nil,
+		optPtr(in.SetProjectID, in.ProjectID),
+		optPtr(in.SetWorktreeID, in.WorktreeID),
+		optPtr(in.SetSessionID, in.SessionID),
+		optPtr(in.SetSwarmTaskID, in.SwarmTaskID),
+	); err != nil {
+		return nil, err
+	}
+	if in.SetParentItemID && !equalStrPtr(in.ParentItemID, row.ParentItemID) {
+		if err := reparentWorkItemInTx(ctx, tx, row, in.ParentItemID, now); err != nil {
+			return nil, err
+		}
+	}
+	applyMutFields(row, in, now)
+	row.Revision++
+	row.UpdatedAt = now
+
+	wi := tx.WorkItem
+	if _, err := wi.WithContext(ctx).
+		Where(wi.ID.Eq(itemID)).
+		UpdateSimple(
+			nullableStringAssign(wi.ParentItemID, row.ParentItemID),
+			wi.Depth.Value(row.Depth),
+			wi.OwnerBotID.Value(row.OwnerBotID),
+			nullableStringAssign(wi.ProjectID, row.ProjectID),
+			nullableStringAssign(wi.WorktreeID, row.WorktreeID),
+			nullableStringAssign(wi.SessionID, row.SessionID),
+			nullableStringAssign(wi.SwarmTaskID, row.SwarmTaskID),
+			wi.Title.Value(row.Title),
+			wi.Description.Value(row.Description),
+			wi.DoneMeans.Value(row.DoneMeans),
+			wi.Status.Value(row.Status),
+			nullableStringAssign(wi.WaitingNote, row.WaitingNote),
+			wi.Priority.Value(row.Priority),
+			nullableStringAssign(wi.ClosedAt, row.ClosedAt),
+			wi.Revision.Value(row.Revision),
+			wi.UpdatedAt.Value(now),
+		); err != nil {
+		return nil, err
+	}
+	return row, nil
+}
+
+// DeleteItem deletes a work item; rejects with errno.Conflict (409) when open
+// children or blocking dependents exist unless force=true.
+func (s *Service) DeleteItem(ctx context.Context, itemID string, force bool) error {
+	now := s.db.NowISO()
+	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		row, err := loadWorkItemOr404InTx(ctx, tx, itemID)
+		if err != nil {
+			return nil, err
+		}
+		children, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ParentItemID.Eq(itemID)).Find()
+		if err != nil {
+			return nil, err
+		}
+		if !force {
+			for _, c := range children {
+				if !isTerminalStatus(Status(c.Status)) {
+					return nil, errno.Conflict.WithMessage("Work item has open children or blocking dependents; pass force=true to delete.")
+				}
+			}
+			depCnt, err := tx.ItemDependency.WithContext(ctx).Where(tx.ItemDependency.DependsOnItemID.Eq(itemID)).Count()
+			if err != nil {
+				return nil, err
+			}
+			if depCnt > 0 {
+				return nil, errno.Conflict.WithMessage("Work item has open children or blocking dependents; pass force=true to delete.")
+			}
+		}
+		for _, child := range children {
+			if err := reparentWorkItemInTx(ctx, tx, child, nil, now); err != nil {
+				return nil, err
+			}
+			if _, err := tx.WorkItem.WithContext(ctx).
+				Where(tx.WorkItem.ID.Eq(child.ID)).
+				UpdateSimple(
+					tx.WorkItem.ParentItemID.Null(),
+					tx.WorkItem.Depth.Value(child.Depth),
+					tx.WorkItem.Revision.Value(child.Revision+1),
+					tx.WorkItem.UpdatedAt.Value(now),
+				); err != nil {
+				return nil, err
+			}
+		}
+		if _, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ID.Eq(itemID)).Delete(); err != nil {
+			return nil, err
+		}
+		rev := row.Revision
+		return []dal.OutboxEvent{{
+			Entity: "work_item", Action: dal.ChangeActionDeleted, EntityID: itemID,
+			Scope: workItemScope(row), Revision: &rev,
+		}}, nil
+	})
+}
+
+// AskNeedsYou atomically transitions a work item to "needs_you", creates a
+// linked "choice" inbox card containing selectable Q&A options, binds a
+// work_item_links(link_kind="inbox_item") record, and optionally adds a comment.
+func (s *Service) AskNeedsYou(ctx context.Context, itemID string, in AskNeedsYouInput) (*AskNeedsYouResult, error) {
+	if in.ExpectedRevision < 1 {
+		return nil, errno.ValidationError.WithMessage("expected_revision must be >= 1.")
+	}
+	rawPayload, err := inbox.MarshalCanonicalJSON(struct {
+		Question    string               `json:"question"`
+		MultiSelect bool                 `json:"multi_select"`
+		Options     []inbox.ChoiceOption `json:"options"`
+		AllowNote   *bool                `json:"allow_note,omitempty"`
+	}{
+		Question:    in.Question,
+		MultiSelect: in.MultiSelect,
+		Options:     in.Options,
+		AllowNote:   in.AllowNote,
+	})
+	if err != nil {
+		return nil, err
+	}
+	normPayload, err := inbox.ValidatePayload(inbox.KindChoice, json.RawMessage(rawPayload))
+	if err != nil {
+		return nil, err
+	}
+	digest, err := inbox.ComputeArgsHash(inbox.KindChoice, normPayload)
+	if err != nil {
+		return nil, err
+	}
+	inboxID, err := constants.NewPrefixedID(constants.PrefixInboxItem)
+	if err != nil {
+		return nil, err
+	}
+	linkID, err := constants.NewPrefixedID(constants.PrefixWorkItemLink)
+	if err != nil {
+		return nil, err
+	}
+
+	now := s.db.NowISO()
+	var (
+		updatedItem *model.WorkItem
+		createdInb  *model.InboxItem
+		createdLink *model.WorkItemLink
+	)
+	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		row, err := loadWorkItemOr404InTx(ctx, tx, itemID)
+		if err != nil {
+			return nil, err
+		}
+		if row.Revision != in.ExpectedRevision {
+			return nil, errno.RevisionConflict.WithMessage(fmt.Sprintf("Work item %q revision mismatch.", itemID))
+		}
+		if err := assertLegalTransition(row, StatusNeedsYou, false); err != nil {
+			return nil, err
+		}
+		inbRow := &model.InboxItem{
+			ID:          inboxID,
+			Kind:        string(inbox.KindChoice),
+			State:       string(inbox.StatePending),
+			BotID:       row.OwnerBotID,
+			SessionID:   row.SessionID,
+			Title:       strings.TrimSpace(in.Question),
+			Summary:     row.Title,
+			PayloadJSON: string(normPayload),
+			ArgsHash:    &digest,
+			Revision:    1,
+			CreatedAt:   now,
+		}
+		if err := tx.InboxItem.WithContext(ctx).Create(inbRow); err != nil {
+			return nil, err
+		}
+		linkRow := &model.WorkItemLink{
+			ID:          linkID,
+			ItemID:      itemID,
+			LinkKind:    string(LinkKindInboxItem),
+			TargetRef:   inboxID,
+			InboxItemID: &inboxID,
+			Label:       strings.TrimSpace(in.Question),
+			CreatedAt:   now,
+		}
+		if err := tx.WorkItemLink.WithContext(ctx).Create(linkRow); err != nil {
+			return nil, err
+		}
+		if body := strings.TrimSpace(in.CommentBody); body != "" {
+			cid, cErr := constants.NewPrefixedID(constants.PrefixWorkItemComment)
+			if cErr != nil {
+				return nil, cErr
+			}
+			authorBot := in.AuthorBotID
+			if authorBot == nil {
+				b := row.OwnerBotID
+				authorBot = &b
+			}
+			if err := tx.WorkItemComment.WithContext(ctx).Create(&model.WorkItemComment{
+				ID: cid, ItemID: row.ID, AuthorKind: string(CommentAuthorBot),
+				AuthorBotID: authorBot, Body: body, AttachmentsJSON: "[]", CreatedAt: now,
+			}); err != nil {
+				return nil, err
+			}
+		}
+		row.Status = string(StatusNeedsYou)
+		row.ClosedAt = nil
+		row.Revision++
+		row.UpdatedAt = now
+		if _, err := tx.WorkItem.WithContext(ctx).
+			Where(tx.WorkItem.ID.Eq(itemID)).
+			UpdateSimple(
+				tx.WorkItem.Status.Value(row.Status),
+				tx.WorkItem.ClosedAt.Null(),
+				tx.WorkItem.Revision.Value(row.Revision),
+				tx.WorkItem.UpdatedAt.Value(now),
+			); err != nil {
+			return nil, err
+		}
+		updatedItem, createdInb, createdLink = row, inbRow, linkRow
+		inbRev := int64(1)
+		itemRev := row.Revision
+		return []dal.OutboxEvent{
+			{
+				Entity: "inbox", Action: dal.ChangeActionCreated, EntityID: inboxID,
+				Scope: map[string]string{"bot_id": row.OwnerBotID}, Revision: &inbRev,
+				Patch: inbox.CreatedPatch{Kind: inbox.KindChoice, State: inbox.StatePending, Title: inbRow.Title},
+			},
+			{
+				Entity: "work_item", Action: dal.ChangeActionStateChanged, EntityID: itemID,
+				Scope: workItemScope(row), Revision: &itemRev,
+				Patch: workItemNeedsYouPatch{Status: StatusNeedsYou, InboxItemID: inboxID},
+			},
+		}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	views, err := s.hydrateWorkItems(ctx, []*model.WorkItem{updatedItem})
+	if err != nil {
+		return nil, err
+	}
+	return &AskNeedsYouResult{
+		Item:      views[0],
+		InboxItem: inbox.RowToView(createdInb),
+		Link: LinkView{
+			ID:          createdLink.ID,
+			ItemID:      createdLink.ItemID,
+			LinkKind:    LinkKindInboxItem,
+			TargetRef:   createdLink.TargetRef,
+			InboxItemID: createdLink.InboxItemID,
+			Label:       createdLink.Label,
+			CreatedAt:   createdLink.CreatedAt,
+		},
+	}, nil
+}
+
+// ListComments returns keyset-paginated comments ordered by (created_at ASC, id ASC).
+func (s *Service) ListComments(ctx context.Context, itemID, cursor string, limit int) (*CommentListResponse, error) {
+	clamped := inbox.ClampPageLimit(limit, DefaultItemsPageLimit, MaxItemsPageLimit)
+	curCreated, curID, hasCursor, err := inbox.DecodePairCursor(cursor)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.loadReadRow(ctx, itemID); err != nil {
+		return nil, err
+	}
+	db := s.db.ReaderDB.WithContext(ctx).Model(&model.WorkItemComment{}).Where("item_id = ?", itemID)
+	if hasCursor {
+		db = db.Where("(created_at > ?) OR (created_at = ? AND id > ?)", curCreated, curCreated, curID)
+	}
+	var rows []*model.WorkItemComment
+	if err := db.Order("created_at ASC, id ASC").Limit(clamped + 1).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	hasMore := len(rows) > clamped
+	if hasMore {
+		rows = rows[:clamped]
+	}
+	items := make([]CommentView, len(rows))
+	for i, c := range rows {
+		items[i] = CommentView{
+			ID:          c.ID,
+			ItemID:      c.ItemID,
+			AuthorKind:  CommentAuthorKind(c.AuthorKind),
+			AuthorBotID: c.AuthorBotID,
+			Body:        c.Body,
+			Attachments: parseStringSliceJSON(c.AttachmentsJSON, c.ID),
+			CreatedAt:   c.CreatedAt,
+		}
+	}
+	var nextCursor *string
+	if hasMore && len(rows) > 0 {
+		last := rows[len(rows)-1]
+		enc := inbox.EncodeCursor(last.CreatedAt, last.ID)
+		nextCursor = &enc
+	}
+	return &CommentListResponse{Items: items, NextCursor: nextCursor, HasMore: hasMore}, nil
+}
+
+// AddComment appends a comment and touches the parent work item's revision and updated_at.
+func (s *Service) AddComment(ctx context.Context, itemID string, in CreateCommentInput) (*CommentView, error) {
+	authorKind := in.AuthorKind
+	if authorKind == "" {
+		authorKind = CommentAuthorUser
+	}
+	if _, ok := validCommentAuthorKinds[authorKind]; !ok {
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid author_kind %q.", authorKind))
+	}
+	if authorKind == CommentAuthorBot && (in.AuthorBotID == nil || strings.TrimSpace(*in.AuthorBotID) == "") {
+		return nil, errno.InvalidRequest.WithMessage("author_bot_id is required when author_kind is 'bot'.")
+	}
+	if strings.TrimSpace(in.Body) == "" || utf8.RuneCountInString(in.Body) > 16000 {
+		return nil, errno.ValidationError.WithMessage("Comment body length must be between 1 and 16000 characters.")
+	}
+	attachments := in.Attachments
+	if attachments == nil {
+		attachments = []string{}
+	}
+	attBytes, err := json.Marshal(attachments)
+	if err != nil {
+		return nil, fmt.Errorf("marshal comment attachments: %w", err)
+	}
+	cid, err := constants.NewPrefixedID(constants.PrefixWorkItemComment)
+	if err != nil {
+		return nil, err
+	}
+	now := s.db.NowISO()
+	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		item, err := loadWorkItemOr404InTx(ctx, tx, itemID)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkBotExistsInTx(ctx, tx, "Bot", in.AuthorBotID); err != nil {
+			return nil, err
+		}
+		if err := tx.WorkItemComment.WithContext(ctx).Create(&model.WorkItemComment{
+			ID: cid, ItemID: itemID, AuthorKind: string(authorKind),
+			AuthorBotID: in.AuthorBotID, Body: in.Body,
+			AttachmentsJSON: string(attBytes), CreatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		return touchWorkItemInTx(ctx, tx, item, now)
+	}); err != nil {
+		return nil, err
+	}
+	return &CommentView{
+		ID: cid, ItemID: itemID, AuthorKind: authorKind,
+		AuthorBotID: in.AuthorBotID, Body: in.Body, Attachments: attachments, CreatedAt: now,
+	}, nil
+}
+
+// AddLink binds an external resource, session, or inbox card to itemID.
+func (s *Service) AddLink(ctx context.Context, itemID string, in CreateLinkInput) (*LinkView, error) {
+	if _, ok := validLinkKinds[in.LinkKind]; !ok {
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid link_kind %q.", in.LinkKind))
+	}
+	if strings.TrimSpace(in.TargetRef) == "" {
+		return nil, errno.ValidationError.WithMessage("target_ref must not be empty.")
+	}
+	inboxID := in.InboxItemID
+	if in.LinkKind == LinkKindInboxItem && inboxID == nil {
+		ref := in.TargetRef
+		inboxID = &ref
+	}
+	linkID, err := constants.NewPrefixedID(constants.PrefixWorkItemLink)
+	if err != nil {
+		return nil, err
+	}
+	now := s.db.NowISO()
+	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		item, err := loadWorkItemOr404InTx(ctx, tx, itemID)
+		if err != nil {
+			return nil, err
+		}
+		if inboxID != nil {
+			if _, err := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(*inboxID)).First(); err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Inbox item %q was not found.", *inboxID))
+				}
+				return nil, err
+			}
+		}
+		if err := tx.WorkItemLink.WithContext(ctx).Create(&model.WorkItemLink{
+			ID: linkID, ItemID: itemID, LinkKind: string(in.LinkKind),
+			TargetRef: in.TargetRef, InboxItemID: inboxID, Label: in.Label, CreatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		return touchWorkItemInTx(ctx, tx, item, now)
+	}); err != nil {
+		return nil, err
+	}
+	return &LinkView{
+		ID: linkID, ItemID: itemID, LinkKind: in.LinkKind,
+		TargetRef: in.TargetRef, InboxItemID: inboxID, Label: in.Label, CreatedAt: now,
+	}, nil
+}
+
+// DeleteLink unbinds a resource link from itemID.
+func (s *Service) DeleteLink(ctx context.Context, itemID, linkID string) error {
+	now := s.db.NowISO()
+	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		item, err := loadWorkItemOr404InTx(ctx, tx, itemID)
+		if err != nil {
+			return nil, err
+		}
+		link, err := tx.WorkItemLink.WithContext(ctx).Where(tx.WorkItemLink.ID.Eq(linkID)).First()
+		if err != nil || link.ItemID != itemID {
+			if err == nil || errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Work item link %q was not found.", linkID))
+			}
+			return nil, err
+		}
+		if _, err := tx.WorkItemLink.WithContext(ctx).Where(tx.WorkItemLink.ID.Eq(linkID)).Delete(); err != nil {
+			return nil, err
+		}
+		return touchWorkItemInTx(ctx, tx, item, now)
+	})
+}
+
+// AddDependency adds a directed dependency edge with bounded BFS cycle detection.
+func (s *Service) AddDependency(ctx context.Context, itemID, dependsOnID string) (*DependencyView, error) {
+	now := s.db.NowISO()
+	var edge *model.ItemDependency
+	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		item, err := loadWorkItemOr404InTx(ctx, tx, itemID)
+		if err != nil {
+			return nil, err
+		}
+		e, err := insertDependencyInTx(ctx, tx, itemID, dependsOnID, now)
+		if err != nil {
+			return nil, err
+		}
+		edge = e
+		return touchWorkItemInTx(ctx, tx, item, now)
+	}); err != nil {
+		return nil, err
+	}
+	return &DependencyView{
+		ItemID:          edge.ItemID,
+		DependsOnItemID: edge.DependsOnItemID,
+		CreatedAt:       edge.CreatedAt,
+	}, nil
+}
+
+// RemoveDependency removes a directed dependency edge from itemID.
+func (s *Service) RemoveDependency(ctx context.Context, itemID, dependsOnID string) error {
+	now := s.db.NowISO()
+	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		item, err := loadWorkItemOr404InTx(ctx, tx, itemID)
+		if err != nil {
+			return nil, err
+		}
+		res, err := tx.ItemDependency.WithContext(ctx).
+			Where(tx.ItemDependency.ItemID.Eq(itemID), tx.ItemDependency.DependsOnItemID.Eq(dependsOnID)).
+			Delete()
+		if err != nil {
+			return nil, err
+		}
+		if res.RowsAffected == 0 {
+			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Dependency %s->%s was not found.", itemID, dependsOnID))
+		}
+		return touchWorkItemInTx(ctx, tx, item, now)
+	})
+}
+
+// ---- Hydration, Validation & Transaction Helpers ----
+
+func (s *Service) hydrateWorkItems(ctx context.Context, rows []*model.WorkItem) ([]View, error) {
+	if len(rows) == 0 {
+		return []View{}, nil
+	}
+	itemIDs := make([]string, len(rows))
+	botIDSet := make(map[string]struct{}, len(rows)*2)
+	wtIDSet := make(map[string]struct{})
+	for i, r := range rows {
+		itemIDs[i] = r.ID
+		botIDSet[r.OwnerBotID] = struct{}{}
+		if r.OriginBotID != nil {
+			botIDSet[*r.OriginBotID] = struct{}{}
+		}
+		if r.WorktreeID != nil {
+			wtIDSet[*r.WorktreeID] = struct{}{}
+		}
+	}
+
+	botNames := make(map[string]string, len(botIDSet))
+	if len(botIDSet) > 0 {
+		bots, err := s.db.ReaderQuery.Bot.WithContext(ctx).
+			Select(s.db.ReaderQuery.Bot.ID, s.db.ReaderQuery.Bot.Name).
+			Where(s.db.ReaderQuery.Bot.ID.In(mapKeys(botIDSet)...)).
+			Find()
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range bots {
+			botNames[b.ID] = b.Name
+		}
+	}
+	wtBranches := make(map[string]string, len(wtIDSet))
+	if len(wtIDSet) > 0 {
+		wts, err := s.db.ReaderQuery.Worktree.WithContext(ctx).
+			Select(s.db.ReaderQuery.Worktree.ID, s.db.ReaderQuery.Worktree.Branch).
+			Where(s.db.ReaderQuery.Worktree.ID.In(mapKeys(wtIDSet)...)).
+			Find()
+		if err != nil {
+			return nil, err
+		}
+		for _, w := range wts {
+			wtBranches[w.ID] = w.Branch
+		}
+	}
+
+	pendingByItem, blockedByItem, progressByItem, err := s.loadItemProjections(ctx, itemIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]View, len(rows))
+	for i, r := range rows {
+		ownerName := botNames[r.OwnerBotID]
+		if ownerName == "" {
+			ownerName = r.OwnerBotID
+		}
+		pendIDs := pendingByItem[r.ID]
+		if pendIDs == nil {
+			pendIDs = []string{}
+		}
+		blkIDs := blockedByItem[r.ID]
+		if blkIDs == nil {
+			blkIDs = []string{}
+		}
+		out[i] = View{
+			ID:                r.ID,
+			ParentItemID:      r.ParentItemID,
+			Depth:             r.Depth,
+			OwnerBotID:        r.OwnerBotID,
+			OwnerBotName:      ownerName,
+			OriginBotID:       r.OriginBotID,
+			OriginBotName:     lookupOptionalMapStr(r.OriginBotID, botNames),
+			ProjectID:         r.ProjectID,
+			WorktreeID:        r.WorktreeID,
+			WorktreeBranch:    lookupOptionalMapStr(r.WorktreeID, wtBranches),
+			SessionID:         r.SessionID,
+			SwarmTaskID:       r.SwarmTaskID,
+			Title:             r.Title,
+			Description:       r.Description,
+			DoneMeans:         r.DoneMeans,
+			Status:            Status(r.Status),
+			WaitingNote:       r.WaitingNote,
+			Priority:          Priority(r.Priority),
+			PendingInboxCount: len(pendIDs),
+			PendingInboxIDs:   pendIDs,
+			BlockedByItemIDs:  blkIDs,
+			Progress:          progressByItem[r.ID],
+			Revision:          r.Revision,
+			CreatedAt:         r.CreatedAt,
+			UpdatedAt:         r.UpdatedAt,
+			ClosedAt:          r.ClosedAt,
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) loadItemProjections(
+	ctx context.Context,
+	itemIDs []string,
+) (map[string][]string, map[string][]string, map[string]ProgressSummary, error) {
+	pendingByItem := make(map[string][]string, len(itemIDs))
+	var pendPairs []struct {
+		ItemID      string
+		InboxItemID string
+	}
+	if err := s.db.ReaderDB.WithContext(ctx).
+		Table("work_item_links AS l").
+		Select("l.item_id, l.inbox_item_id").
+		Joins("JOIN inbox_items AS i ON i.id = l.inbox_item_id").
+		Where("l.item_id IN ? AND i.state = ?", itemIDs, "pending").
+		Scan(&pendPairs).Error; err != nil {
+		return nil, nil, nil, err
+	}
+	for _, p := range pendPairs {
+		pendingByItem[p.ItemID] = append(pendingByItem[p.ItemID], p.InboxItemID)
+	}
+
+	blockedByItem := make(map[string][]string, len(itemIDs))
+	var depPairs []struct {
+		ItemID          string
+		DependsOnItemID string
+	}
+	if err := s.db.ReaderDB.WithContext(ctx).
+		Table("item_dependencies AS d").
+		Select("d.item_id, d.depends_on_item_id").
+		Joins("JOIN work_items AS up ON up.id = d.depends_on_item_id").
+		Where("d.item_id IN ? AND up.status <> ?", itemIDs, "done").
+		Scan(&depPairs).Error; err != nil {
+		return nil, nil, nil, err
+	}
+	for _, dp := range depPairs {
+		blockedByItem[dp.ItemID] = append(blockedByItem[dp.ItemID], dp.DependsOnItemID)
+	}
+
+	progressByItem := make(map[string]ProgressSummary, len(itemIDs))
+	children, err := s.db.ReaderQuery.WorkItem.WithContext(ctx).
+		Select(s.db.ReaderQuery.WorkItem.ParentItemID, s.db.ReaderQuery.WorkItem.Status).
+		Where(s.db.ReaderQuery.WorkItem.ParentItemID.In(itemIDs...)).
+		Find()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for _, c := range children {
+		if c.ParentItemID == nil {
+			continue
+		}
+		prog := progressByItem[*c.ParentItemID]
+		prog.Total++
+		switch Status(c.Status) {
+		case StatusDone:
+			prog.Done++
+		case StatusInProgress:
+			prog.InProgress++
+		case StatusNeedsYou:
+			prog.NeedsYou++
+		case StatusWaiting:
+			prog.Waiting++
+		case StatusCancelled:
+			prog.Cancelled++
+		}
+		progressByItem[*c.ParentItemID] = prog
+	}
+	return pendingByItem, blockedByItem, progressByItem, nil
+}
+
+func validateCreateWorkItem(in CreateInput) (string, Status, Priority, error) {
+	title := strings.TrimSpace(in.Title)
+	if title == "" || utf8.RuneCountInString(title) > 240 {
+		return "", "", "", errno.ValidationError.WithMessage("Work item title length must be between 1 and 240 characters.")
+	}
+	if strings.TrimSpace(in.OwnerBotID) == "" {
+		return "", "", "", errno.ValidationError.WithMessage("owner_bot_id is required.")
+	}
+	status := in.Status
+	if status == "" {
+		status = StatusPlanned
+	}
+	if _, ok := validStatuses[status]; !ok {
+		return "", "", "", errno.ValidationError.WithMessage(fmt.Sprintf("Invalid work item status %q.", status))
+	}
+	priority := in.Priority
+	if priority == "" {
+		priority = PriorityP2
+	}
+	if _, ok := validPriorities[priority]; !ok {
+		return "", "", "", errno.ValidationError.WithMessage(fmt.Sprintf("Invalid work item priority %q.", priority))
+	}
+	return title, status, priority, nil
+}
+
+func validateUpdateWorkItem(in UpdateInput) error {
+	if in.ExpectedRevision < 1 {
+		return errno.ValidationError.WithMessage("expected_revision must be >= 1.")
+	}
+	if in.Title != nil {
+		t := strings.TrimSpace(*in.Title)
+		if t == "" || utf8.RuneCountInString(t) > 240 {
+			return errno.ValidationError.WithMessage("Work item title length must be between 1 and 240 characters.")
+		}
+	}
+	if in.Status != nil {
+		if _, ok := validStatuses[*in.Status]; !ok {
+			return errno.ValidationError.WithMessage(fmt.Sprintf("Invalid work item status %q.", *in.Status))
+		}
+	}
+	if in.Priority != nil {
+		if _, ok := validPriorities[*in.Priority]; !ok {
+			return errno.ValidationError.WithMessage(fmt.Sprintf("Invalid work item priority %q.", *in.Priority))
+		}
+	}
+	return nil
+}
+
+func applyMutFields(row *model.WorkItem, in UpdateInput, now string) {
+	if in.Title != nil {
+		row.Title = strings.TrimSpace(*in.Title)
+	}
+	if in.Description != nil {
+		row.Description = *in.Description
+	}
+	if in.DoneMeans != nil {
+		row.DoneMeans = *in.DoneMeans
+	}
+	if in.Priority != nil {
+		row.Priority = string(*in.Priority)
+	}
+	if in.OwnerBotID != nil {
+		row.OwnerBotID = *in.OwnerBotID
+	}
+	if in.SetWaitingNote {
+		row.WaitingNote = in.WaitingNote
+	}
+	if in.SetProjectID {
+		row.ProjectID = in.ProjectID
+	}
+	if in.SetWorktreeID {
+		row.WorktreeID = in.WorktreeID
+	}
+	if in.SetSessionID {
+		row.SessionID = in.SessionID
+	}
+	if in.SetSwarmTaskID {
+		row.SwarmTaskID = in.SwarmTaskID
+	}
+	if in.Status != nil {
+		row.Status = string(*in.Status)
+		if isTerminalStatus(*in.Status) {
+			row.ClosedAt = &now
+		} else {
+			row.ClosedAt = nil
+		}
+	}
+}
+
+func applyListFilters(db *gorm.DB, opts ListOptions, curUpdated, curID string, hasCursor bool) *gorm.DB {
+	if opts.Status != nil {
+		db = db.Where("status = ?", string(*opts.Status))
+	}
+	if opts.OwnerBotID != nil {
+		db = db.Where("owner_bot_id = ?", *opts.OwnerBotID)
+	}
+	if opts.OriginBotID != nil {
+		db = db.Where("origin_bot_id = ?", *opts.OriginBotID)
+	}
+	if opts.ProjectID != nil {
+		db = db.Where("project_id = ?", *opts.ProjectID)
+	}
+	if opts.ParentItemID != nil {
+		db = db.Where("parent_item_id = ?", *opts.ParentItemID)
+	} else if opts.RootOnly {
+		db = db.Where("parent_item_id IS NULL")
+	}
+	if q := strings.TrimSpace(opts.Query); q != "" {
+		needle := "%" + strings.ToLower(q) + "%"
+		db = db.Where("LOWER(title) LIKE ? OR LOWER(description) LIKE ? OR LOWER(done_means) LIKE ?", needle, needle, needle)
+	}
+	if hasCursor {
+		db = db.Where("(updated_at < ?) OR (updated_at = ? AND id < ?)", curUpdated, curUpdated, curID)
+	}
+	return db
+}
+
+func loadWorkItemOr404InTx(ctx context.Context, tx *query.Query, itemID string) (*model.WorkItem, error) {
+	item, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ID.Eq(itemID)).First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Work item %q was not found.", itemID))
+		}
+		return nil, err
+	}
+	return item, nil
+}
+
+func checkBotExistsInTx(ctx context.Context, tx *query.Query, label string, id *string) error {
+	if id == nil {
+		return nil
+	}
+	_, err := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(*id)).First()
+	return mapNotFoundRef(err, label, *id)
+}
+
+func mapNotFoundRef(err error, label, id string) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return errno.ResourceNotFound.WithMessage(fmt.Sprintf("%s %q was not found.", label, id))
+	}
+	return err
+}
+
+func ensureForeignRefsInTx(
+	ctx context.Context,
+	tx *query.Query,
+	ownerBotID, originBotID, projectID, worktreeID, sessionID, swarmTaskID *string,
+) error {
+	if err := checkBotExistsInTx(ctx, tx, "Bot", ownerBotID); err != nil {
+		return err
+	}
+	if err := checkBotExistsInTx(ctx, tx, "Origin bot", originBotID); err != nil {
+		return err
+	}
+	if projectID != nil {
+		if _, err := tx.Project.WithContext(ctx).Where(tx.Project.ID.Eq(*projectID)).First(); err != nil {
+			return mapNotFoundRef(err, "Project", *projectID)
+		}
+	}
+	if worktreeID != nil {
+		if _, err := tx.Worktree.WithContext(ctx).Where(tx.Worktree.ID.Eq(*worktreeID)).First(); err != nil {
+			return mapNotFoundRef(err, "Worktree", *worktreeID)
+		}
+	}
+	if sessionID != nil {
+		if _, err := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(*sessionID)).First(); err != nil {
+			return mapNotFoundRef(err, "Session", *sessionID)
+		}
+	}
+	if swarmTaskID != nil {
+		if _, err := tx.SwarmTask.WithContext(ctx).Where(tx.SwarmTask.ID.Eq(*swarmTaskID)).First(); err != nil {
+			return mapNotFoundRef(err, "Swarm task", *swarmTaskID)
+		}
+	}
+	return nil
+}
+
+func touchWorkItemInTx(ctx context.Context, tx *query.Query, item *model.WorkItem, now string) ([]dal.OutboxEvent, error) {
+	nextRev := item.Revision + 1
+	if _, err := tx.WorkItem.WithContext(ctx).
+		Where(tx.WorkItem.ID.Eq(item.ID)).
+		UpdateSimple(
+			tx.WorkItem.Revision.Value(nextRev),
+			tx.WorkItem.UpdatedAt.Value(now),
+		); err != nil {
+		return nil, err
+	}
+	return []dal.OutboxEvent{{
+		Entity:   "work_item",
+		Action:   dal.ChangeActionUpdated,
+		EntityID: item.ID,
+		Scope:    workItemScope(item),
+		Revision: &nextRev,
+		Patch:    workItemTouchedPatch{UpdatedAt: now},
+	}}, nil
+}
+
+func workItemScope(row *model.WorkItem) map[string]string {
+	scope := map[string]string{"bot_id": row.OwnerBotID, "item_id": row.ID}
+	if row.ProjectID != nil {
+		scope["project_id"] = *row.ProjectID
+	}
+	if row.SessionID != nil {
+		scope["session_id"] = *row.SessionID
+	}
+	return scope
+}
+
+func nullableStringAssign(col field.String, val *string) field.AssignExpr {
+	if val == nil {
+		return col.Null()
+	}
+	return col.Value(*val)
+}
+
+func parseStringSliceJSON(raw, commentID string) []string {
+	var out []string
+	if strings.TrimSpace(raw) == "" {
+		return []string{}
+	}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		slog.Warn("workitem: failed to decode comment attachments_json",
+			"comment_id", commentID, "error", err)
+		return []string{}
+	}
+	if out == nil {
+		return []string{}
+	}
+	return out
+}
+
+func dedupeIDs(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+func lookupOptionalMapStr(key *string, m map[string]string) *string {
+	if key == nil {
+		return nil
+	}
+	if v, ok := m[*key]; ok {
+		return &v
+	}
+	return nil
+}
+
+func mapKeys(m map[string]struct{}) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+func optPtr(set bool, p *string) *string {
+	if !set {
+		return nil
+	}
+	return p
+}
+
+func equalStrPtr(a, b *string) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}

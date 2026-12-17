@@ -17,6 +17,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/network/standard"
 
+	"github.com/LunaY77/ello/server/biz/dal/model"
 	bridgehandler "github.com/LunaY77/ello/server/biz/handler/agentbridge"
 	bothandler "github.com/LunaY77/ello/server/biz/handler/bot"
 	"github.com/LunaY77/ello/server/biz/middleware"
@@ -107,6 +108,39 @@ func startHertz(t *testing.T, registerFn func(*server.Hertz)) (string, func()) {
 	}
 }
 
+func seedTestProject(t *testing.T, bundle *botsvc.SQLiteBundle, id, name, rootPath string) {
+	t.Helper()
+	now := bundle.DB().NowISO()
+	if err := bundle.DB().WriterQuery.Project.WithContext(context.Background()).Create(&model.Project{
+		ID:        id,
+		Name:      name,
+		RootPath:  rootPath,
+		HostID:    "local",
+		Revision:  1,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed project %s: %v", id, err)
+	}
+}
+
+func seedTestRun(t *testing.T, bundle *botsvc.SQLiteBundle, id, sessionID, botID string) {
+	t.Helper()
+	now := bundle.DB().NowISO()
+	if err := bundle.DB().WriterQuery.Run.WithContext(context.Background()).Create(&model.Run{
+		ID:          id,
+		SessionID:   sessionID,
+		BotID:       botID,
+		HarnessID:   "native",
+		Status:      "running",
+		TriggerKind: "user",
+		Priority:    0,
+		CreatedAt:   now,
+	}); err != nil {
+		t.Fatalf("seed run %s: %v", id, err)
+	}
+}
+
 func doReq(t *testing.T, method, url, token string, headers map[string]string, body any) (*http.Response, []byte) {
 	t.Helper()
 	var reader io.Reader
@@ -160,9 +194,7 @@ func TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E(t *testing.T) {
 	}
 	defer func() { _ = bundle.Close() }()
 
-	if err := bundle.SeedProject(context.Background(), "proj_bridge", "ello", t.TempDir()); err != nil {
-		t.Fatalf("SeedProject: %v", err)
-	}
+	seedTestProject(t, bundle, "proj_bridge", "ello", t.TempDir())
 	botA, err := bundle.Bots.Create(context.Background(), botsvc.CreateBotInput{Name: "bridge_alpha", Role: "Alpha"})
 	if err != nil {
 		t.Fatalf("Create botA: %v", err)
@@ -171,12 +203,8 @@ func TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create botB: %v", err)
 	}
-	if err := bundle.SeedRun(context.Background(), "run_a", *botA.HomeSessionID, botA.ID); err != nil {
-		t.Fatalf("SeedRun run_a: %v", err)
-	}
-	if err := bundle.SeedRun(context.Background(), "run_b", *botB.HomeSessionID, botB.ID); err != nil {
-		t.Fatalf("SeedRun run_b: %v", err)
-	}
+	seedTestRun(t, bundle, "run_a", *botA.HomeSessionID, botA.ID)
+	seedTestRun(t, bundle, "run_b", *botB.HomeSessionID, botB.ID)
 
 	projID := "proj_bridge"
 	slots := &countingSlotReleaser{}
@@ -491,9 +519,7 @@ func TestInternalBridgeScopeHeaderAntiSpoofingAllRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create botB: %v", err)
 	}
-	if err := bundle.SeedRun(context.Background(), "run_spoof", *botA.HomeSessionID, botA.ID); err != nil {
-		t.Fatalf("SeedRun: %v", err)
-	}
+	seedTestRun(t, bundle, "run_spoof", *botA.HomeSessionID, botA.ID)
 	swarmA := "swm_alpha"
 	verifier := mapRunVerifier{
 		scopes: map[string]*botsvc.InternalCallerScope{
@@ -576,9 +602,7 @@ func TestAskWaiterPreRegistrationAndResetHomeSessionWakeup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create botA: %v", err)
 	}
-	if err := bundle.SeedRun(context.Background(), "run_race", *botA.HomeSessionID, botA.ID); err != nil {
-		t.Fatalf("SeedRun: %v", err)
-	}
+	seedTestRun(t, bundle, "run_race", *botA.HomeSessionID, botA.ID)
 
 	botH := bothandler.NewHandler(
 		bundle.Bots, bundle.Folders, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters,

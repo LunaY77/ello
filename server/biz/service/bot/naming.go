@@ -1,15 +1,14 @@
-// Package bot implements Ello's Bot, BotFolder, Memory/SOUL/Tidy, WorkItem
-// (with Range attachment streaming), and 7-kind Inbox approval domain services.
 package bot
 
 import (
-	"encoding/base64"
 	"fmt"
 	"regexp"
 	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/cases"
 
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -22,34 +21,18 @@ var (
 	fencedCodeRe   = regexp.MustCompile("(?s)(`{3,}|~{3,}).*?(`{3,}|~{3,})")
 	inlineCodeRe   = regexp.MustCompile("`+[^\\n`]*`+")
 	urlSpanRe      = regexp.MustCompile(`https?://\S+`)
+
+	forbiddenBotNameChars = map[rune]struct{}{
+		'@': {}, '/': {}, '\\': {}, '`': {}, '[': {}, ']': {}, '<': {}, '>': {},
+	}
+	validLeftOpeningPunct = map[rune]struct{}{
+		'(': {}, '[': {}, '{': {}, '（': {}, '「': {}, '『': {}, '【': {},
+		'，': {}, '。': {}, '；': {}, '、': {}, '：': {}, '！': {}, '？': {},
+		'"': {}, '\'': {}, '“': {}, '‘': {}, '\ufffc': {},
+	}
 )
 
-var forbiddenBotNameChars = map[rune]struct{}{
-	'@': {}, '/': {}, '\\': {}, '`': {}, '[': {}, ']': {}, '<': {}, '>': {},
-}
-
-var validLeftOpeningPunct = map[rune]struct{}{
-	'(': {}, '[': {}, '{': {}, '（': {}, '「': {}, '『': {}, '【': {},
-	'，': {}, '。': {}, '；': {}, '、': {}, '：': {}, '！': {}, '？': {},
-	'"': {}, '\'': {}, '“': {}, '‘': {}, '\ufffc': {},
-}
-
-func isEmailLocalChar(r rune) bool {
-	return (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') ||
-		r == '.' || r == '_' || r == '+' || r == '-'
-}
-
-func isASCIITokenChar(r rune) bool {
-	return (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') ||
-		r == '_' || r == '-'
-}
-
-func hasControlOrNewlineChar(r rune) bool {
-	if r < 32 {
-		return true
-	}
-	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r)
-}
+// ---- Naming & @mention Matching ----
 
 // ValidateBotName enforces Ello's single-name Bot policy: strips leading '@',
 // collapses horizontal whitespace, enforces 1..64 runes, and rejects forbidden
@@ -69,32 +52,24 @@ func ValidateBotName(raw string) (string, error) {
 	if runeLen > BotNameMaxLength {
 		return "", errno.InvalidBotName.WithMessage(
 			fmt.Sprintf("Invalid bot name %q: length %d exceeds %d characters.", raw, runeLen, BotNameMaxLength),
-		).WithDetails(map[string]string{
-			"name": raw,
-		})
+		).WithDetails(map[string]string{"name": raw})
 	}
 	for _, r := range collapsed {
 		if _, bad := forbiddenBotNameChars[r]; bad {
 			return "", errno.InvalidBotName.WithMessage(
 				fmt.Sprintf("Invalid bot name %q: character %q is forbidden.", raw, r),
-			).WithDetails(map[string]string{
-				"name":           raw,
-				"forbidden_char": string(r),
-			})
+			).WithDetails(map[string]string{"name": raw, "forbidden_char": string(r)})
 		}
-		if hasControlOrNewlineChar(r) {
+		if r < 32 || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
 			return "", errno.InvalidBotName.WithMessage(
 				fmt.Sprintf("Invalid bot name %q: control or newline characters are forbidden.", raw),
-			).WithDetails(map[string]string{
-				"name":   raw,
-				"reason": "control_character",
-			})
+			).WithDetails(map[string]string{"name": raw, "reason": "control_character"})
 		}
 	}
 	return collapsed, nil
 }
 
-// NormalizeBotNameKey validates raw and computes its case-insensitive unique
+// NormalizeBotNameKey validates raw and computes its Unicode case-folded unique
 // database lookup key (zero '@' prefix).
 func NormalizeBotNameKey(raw string) (string, error) {
 	cleaned, err := ValidateBotName(raw)
@@ -104,17 +79,10 @@ func NormalizeBotNameKey(raw string) (string, error) {
 	return caseFoldString(cleaned), nil
 }
 
+// caseFoldString performs standard Unicode full case-folding (including ß -> ss
+// and locale-independent folding) via golang.org/x/text/cases.
 func caseFoldString(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if r == 'ß' {
-			b.WriteString("ss")
-			continue
-		}
-		b.WriteRune(unicode.ToLower(r))
-	}
-	return b.String()
+	return cases.Fold().String(s)
 }
 
 // MentionTarget is the minimal Bot projection required for longest-prefix @mention matching.
@@ -135,33 +103,53 @@ func MaskNonMentionSpans(text string) string {
 	return urlSpanRe.ReplaceAllStringFunc(masked, blank)
 }
 
-func isValidLeftMentionBoundary(runes []rune, atIdx int) bool {
-	if atIdx == 0 {
-		return true
+// MatchBotMentionsLongest matches @mentions against active bots in descending
+// name-length order while ignoring code blocks and URLs, returning deduplicated
+// targets in first-mention order.
+func MatchBotMentionsLongest(text string, active []MentionTarget) []MentionTarget {
+	if text == "" || len(active) == 0 {
+		return nil
 	}
-	prev := runes[atIdx-1]
-	if isEmailLocalChar(prev) {
-		return false
+	origRunes := []rune(text)
+	maskedRunes := []rune(MaskNonMentionSpans(text))
+	cands := sortedMentionCandidates(active)
+	if len(cands) == 0 {
+		return nil
 	}
-	if unicode.IsSpace(prev) {
-		return true
+	seen := make(map[string]struct{})
+	var matched []MentionTarget
+	for cursor := 0; cursor < len(maskedRunes); {
+		if maskedRunes[cursor] != '@' || !isValidLeftMentionBoundary(origRunes, cursor) {
+			cursor++
+			continue
+		}
+		hit, endIdx, ok := matchLongestAt(cursor, origRunes, maskedRunes, cands)
+		if !ok {
+			cursor++
+			continue
+		}
+		if _, dup := seen[hit.ID]; !dup {
+			seen[hit.ID] = struct{}{}
+			matched = append(matched, hit)
+		}
+		cursor = endIdx
 	}
-	_, ok := validLeftOpeningPunct[prev]
-	return ok
+	return matched
 }
 
-func isValidRightMentionBoundary(botRunes []rune, textRunes []rune, endIdx int) bool {
-	if endIdx >= len(textRunes) {
-		return true
+// MatchLeadingBotMention matches a leading "@<Bot Name> [body]" prefix.
+func MatchLeadingBotMention(text string, active []MentionTarget) (target MentionTarget, body string, ok bool) {
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, "@") || len(active) == 0 {
+		return MentionTarget{}, "", false
 	}
-	next := textRunes[endIdx]
-	if next == '/' {
-		return false
+	runes := []rune(trimmed)
+	cands := sortedMentionCandidates(active)
+	hit, endIdx, found := matchLongestAt(0, runes, runes, cands)
+	if !found {
+		return MentionTarget{}, "", false
 	}
-	if len(botRunes) > 0 && isASCIITokenChar(botRunes[len(botRunes)-1]) && isASCIITokenChar(next) {
-		return false
-	}
-	return true
+	return hit, strings.TrimSpace(string(runes[endIdx:])), true
 }
 
 type mentionCandidate struct {
@@ -195,7 +183,27 @@ func sortedMentionCandidates(active []MentionTarget) []mentionCandidate {
 	return out
 }
 
+func isValidLeftMentionBoundary(runes []rune, atIdx int) bool {
+	if atIdx == 0 {
+		return true
+	}
+	prev := runes[atIdx-1]
+	isEmailLocal := (prev >= 'A' && prev <= 'Z') || (prev >= 'a' && prev <= 'z') ||
+		(prev >= '0' && prev <= '9') || prev == '.' || prev == '_' || prev == '+' || prev == '-'
+	if isEmailLocal {
+		return false
+	}
+	if unicode.IsSpace(prev) {
+		return true
+	}
+	_, ok := validLeftOpeningPunct[prev]
+	return ok
+}
+
 func matchLongestAt(atIdx int, origRunes, maskedRunes []rune, cands []mentionCandidate) (MentionTarget, int, bool) {
+	isASCIIToken := func(r rune) bool {
+		return (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-'
+	}
 	for _, c := range cands {
 		endIdx := atIdx + 1 + len(c.nameRune)
 		if endIdx > len(maskedRunes) {
@@ -205,111 +213,16 @@ func matchLongestAt(atIdx int, origRunes, maskedRunes []rune, cands []mentionCan
 		if caseFoldString(seg) != c.key {
 			continue
 		}
-		if !isValidRightMentionBoundary(c.nameRune, origRunes, endIdx) {
-			continue
+		if endIdx < len(origRunes) {
+			next := origRunes[endIdx]
+			if next == '/' {
+				continue
+			}
+			if len(c.nameRune) > 0 && isASCIIToken(c.nameRune[len(c.nameRune)-1]) && isASCIIToken(next) {
+				continue
+			}
 		}
 		return c.target, endIdx, true
 	}
 	return MentionTarget{}, 0, false
-}
-
-// MatchBotMentionsLongest matches @mentions against active bots in descending
-// name-length order while ignoring code blocks and URLs, returning deduplicated
-// targets in first-mention order.
-func MatchBotMentionsLongest(text string, active []MentionTarget) []MentionTarget {
-	if text == "" || len(active) == 0 {
-		return nil
-	}
-	origRunes := []rune(text)
-	maskedRunes := []rune(MaskNonMentionSpans(text))
-	cands := sortedMentionCandidates(active)
-	if len(cands) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{})
-	var matched []MentionTarget
-	for cursor := 0; cursor < len(maskedRunes); {
-		if maskedRunes[cursor] != '@' {
-			cursor++
-			continue
-		}
-		if !isValidLeftMentionBoundary(origRunes, cursor) {
-			cursor++
-			continue
-		}
-		hit, endIdx, ok := matchLongestAt(cursor, origRunes, maskedRunes, cands)
-		if !ok {
-			cursor++
-			continue
-		}
-		if _, dup := seen[hit.ID]; !dup {
-			seen[hit.ID] = struct{}{}
-			matched = append(matched, hit)
-		}
-		cursor = endIdx
-	}
-	return matched
-}
-
-// MatchLeadingBotMention matches a leading "@<Bot Name> [body]" prefix.
-func MatchLeadingBotMention(text string, active []MentionTarget) (target MentionTarget, body string, ok bool) {
-	trimmed := strings.TrimSpace(text)
-	if !strings.HasPrefix(trimmed, "@") || len(active) == 0 {
-		return MentionTarget{}, "", false
-	}
-	runes := []rune(trimmed)
-	cands := sortedMentionCandidates(active)
-	hit, endIdx, found := matchLongestAt(0, runes, runes, cands)
-	if !found {
-		return MentionTarget{}, "", false
-	}
-	return hit, strings.TrimSpace(string(runes[endIdx:])), true
-}
-
-// EncodeCursor encodes cursor tuple parts into URL-safe Base64.
-func EncodeCursor(parts ...string) string {
-	return base64.URLEncoding.EncodeToString([]byte(strings.Join(parts, "|")))
-}
-
-// DecodeCursor decodes a URL-safe Base64 cursor with an exact part count.
-func DecodeCursor(cursor string, expectedParts int) ([]string, error) {
-	if cursor == "" {
-		return nil, nil
-	}
-	raw, err := base64.URLEncoding.DecodeString(cursor)
-	if err != nil {
-		return nil, errno.InvalidCursor.WithMessage("Invalid pagination cursor.")
-	}
-	parts := strings.Split(string(raw), "|")
-	if len(parts) != expectedParts {
-		return nil, errno.InvalidCursor.WithMessage("Invalid pagination cursor.")
-	}
-	for _, p := range parts {
-		if p == "" {
-			return nil, errno.InvalidCursor.WithMessage("Invalid pagination cursor.")
-		}
-	}
-	return parts, nil
-}
-
-// DecodePairCursor decodes a 2-part keyset cursor (timestamp, id).
-func DecodePairCursor(cursor string) (first, second string, present bool, err error) {
-	if cursor == "" {
-		return "", "", false, nil
-	}
-	parts, err := DecodeCursor(cursor, 2)
-	if err != nil {
-		return "", "", false, err
-	}
-	return parts[0], parts[1], true, nil
-}
-
-func clampPageLimit(limit, def, max int) int {
-	if limit <= 0 {
-		return def
-	}
-	if limit > max {
-		return max
-	}
-	return limit
 }

@@ -1,0 +1,658 @@
+// Package inbox manages approval and intervention cards across all 7 canonical
+// kinds (cmd, choice, fail, memory_candidate, browser_handoff, browser_write,
+// and computer_foreground).
+//
+// Security and concurrency invariants:
+//   - Every created card payload is strictly validated (rejecting unknown keys,
+//     case-variant key smuggling, explicit JSON null values, and forbidden
+//     browser_page_id) and canonicalized into a key-sorted JSON document whose
+//     SHA-256 digest is persisted as args_hash.
+//   - Resolve verifies pending state, expiry, optimistic lock revision, stored
+//     args_hash integrity (detecting out-of-band DB payload tampering), and for
+//     high-risk kinds optional caller expected_args_hash in constant time inside
+//     a single SQLite write transaction paired with atomic change_events outbox
+//     emission.
+//   - AskWaiterRegistry coordinates blocking inline waiters for agent ask calls
+//     with HTTP resolution endpoints without leaking channels.
+package inbox
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/pkg/constants"
+	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+// Service manages Inbox card persistence, resolution, expiry, and session
+// dismissal backed by dual-pool SQLite and atomic change_events outbox writes.
+type Service struct {
+	db     *dal.DBPair
+	logger *slog.Logger
+}
+
+// NewService constructs a Service backed by db.
+func NewService(db *dal.DBPair, logger *slog.Logger) (*Service, error) {
+	if db == nil {
+		return nil, errno.InternalError.WithMessage("database pair is required")
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Service{db: db, logger: logger}, nil
+}
+
+// CreateItem validates payload for kind, computes deterministic args_hash,
+// persists the pending inbox_items row, and emits an atomic Outbox event.
+func (s *Service) CreateItem(ctx context.Context, in CreateItemInput) (*ItemView, error) {
+	if strings.TrimSpace(in.Title) == "" {
+		return nil, errno.InboxInvalidPayload.WithMessage("Inbox item title must not be blank.")
+	}
+	normalized, err := ValidatePayload(in.Kind, in.Payload)
+	if err != nil {
+		return nil, err
+	}
+	digest, err := ComputeArgsHash(in.Kind, normalized)
+	if err != nil {
+		return nil, fmt.Errorf("compute inbox args_hash: %w", err)
+	}
+	itemID := in.ID
+	if itemID == "" {
+		var idErr error
+		itemID, idErr = constants.NewPrefixedID(constants.PrefixInboxItem)
+		if idErr != nil {
+			return nil, fmt.Errorf("generate inbox item id: %w", idErr)
+		}
+	}
+	now := s.db.NowISO()
+	row := &model.InboxItem{
+		ID:          itemID,
+		Kind:        string(in.Kind),
+		State:       string(StatePending),
+		BotID:       in.BotID,
+		SessionID:   in.SessionID,
+		RunID:       in.RunID,
+		CallID:      in.CallID,
+		Title:       strings.TrimSpace(in.Title),
+		Summary:     in.Summary,
+		PayloadJSON: string(normalized),
+		ArgsHash:    &digest,
+		ExpiresAt:   in.ExpiresAt,
+		Revision:    1,
+		CreatedAt:   now,
+	}
+
+	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if _, err := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(in.BotID)).First(); err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", in.BotID))
+			}
+			return nil, err
+		}
+		if err := tx.InboxItem.WithContext(ctx).Create(row); err != nil {
+			return nil, err
+		}
+		rev := int64(1)
+		return []dal.OutboxEvent{{
+			Entity:   "inbox",
+			Action:   dal.ChangeActionCreated,
+			EntityID: itemID,
+			Scope:    outboxScope(in.BotID, in.SessionID),
+			Revision: &rev,
+			Patch:    CreatedPatch{Kind: in.Kind, State: StatePending, Title: row.Title},
+		}}, nil
+	}); err != nil {
+		return nil, err
+	}
+	v := RowToView(row)
+	return &v, nil
+}
+
+// CreateChoiceItem creates a validated "choice" Inbox item from strongly typed fields.
+func (s *Service) CreateChoiceItem(ctx context.Context, in ChoiceInboxInput) (*ItemView, error) {
+	allowNote := in.AllowNote
+	payload, err := MarshalCanonicalJSON(choicePayload{
+		Question:    in.Question,
+		MultiSelect: in.MultiSelect,
+		Options:     in.Options,
+		AllowNote:   &allowNote,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.CreateItem(ctx, CreateItemInput{
+		ID:        in.ID,
+		Kind:      KindChoice,
+		BotID:     in.BotID,
+		SessionID: in.SessionID,
+		RunID:     in.RunID,
+		Title:     in.Title,
+		Summary:   in.Summary,
+		Payload:   json.RawMessage(payload),
+	})
+}
+
+// GetItem fetches a single Inbox item by ID.
+func (s *Service) GetItem(ctx context.Context, itemID string) (*ItemView, error) {
+	row, err := s.db.ReaderQuery.InboxItem.WithContext(ctx).Where(s.db.ReaderQuery.InboxItem.ID.Eq(itemID)).First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Inbox item %q was not found.", itemID))
+		}
+		return nil, fmt.Errorf("get inbox item: %w", err)
+	}
+	v := RowToView(row)
+	return &v, nil
+}
+
+// CountPending returns the count of pending inbox items (optionally scoped to botID).
+func (s *Service) CountPending(ctx context.Context, botID *string) (int64, error) {
+	q := s.db.ReaderQuery.InboxItem.WithContext(ctx).Where(s.db.ReaderQuery.InboxItem.State.Eq(string(StatePending)))
+	if botID != nil && *botID != "" {
+		q = q.Where(s.db.ReaderQuery.InboxItem.BotID.Eq(*botID))
+	}
+	return q.Count()
+}
+
+// ListItems returns filtered, keyset-paginated Inbox items ordered by (created_at DESC, id DESC).
+func (s *Service) ListItems(ctx context.Context, opts ListOptions) (*Page, error) {
+	limit := ClampPageLimit(opts.Limit, 50, 200)
+	curCreatedAt, curID, hasCursor, err := DecodePairCursor(opts.Cursor)
+	if err != nil {
+		return nil, err
+	}
+	db := s.db.ReaderDB.WithContext(ctx).Model(&model.InboxItem{})
+	if opts.State != nil {
+		db = db.Where("state = ?", string(*opts.State))
+	}
+	if opts.Kind != nil {
+		db = db.Where("kind = ?", string(*opts.Kind))
+	}
+	if opts.BotID != nil {
+		db = db.Where("bot_id = ?", *opts.BotID)
+	}
+	if opts.SessionID != nil {
+		db = db.Where("session_id = ?", *opts.SessionID)
+	}
+	if hasCursor {
+		db = db.Where("(created_at < ?) OR (created_at = ? AND id < ?)", curCreatedAt, curCreatedAt, curID)
+	}
+	var rows []*model.InboxItem
+	if err := db.Order("created_at DESC, id DESC").Limit(limit + 1).Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list inbox items: %w", err)
+	}
+	hasMore := len(rows) > limit
+	if hasMore {
+		rows = rows[:limit]
+	}
+	items := make([]ItemView, len(rows))
+	for i, r := range rows {
+		items[i] = RowToView(r)
+	}
+	var nextCursor *string
+	if hasMore && len(rows) > 0 {
+		last := rows[len(rows)-1]
+		enc := EncodeCursor(last.CreatedAt, last.ID)
+		nextCursor = &enc
+	}
+	return &Page{Items: items, NextCursor: nextCursor, HasMore: hasMore}, nil
+}
+
+// Resolve atomically verifies pending state, expiry, optimistic lock revision,
+// stored args_hash integrity, optional caller expected_args_hash, and kind-specific
+// resolution payload before committing state + atomic change_events Outbox.
+func (s *Service) Resolve(ctx context.Context, itemID string, in ResolveInput) (*ResolutionResult, error) {
+	decidedVia := strings.TrimSpace(in.DecidedVia)
+	if decidedVia == "" {
+		decidedVia = "app"
+	}
+	nowTime := s.db.Now()
+	nowISO := dal.FormatISO(nowTime)
+
+	var (
+		result      *ResolutionResult
+		expiredItem bool
+	)
+	err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		row, err := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(itemID)).First()
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Inbox item %q was not found.", itemID))
+			}
+			return nil, err
+		}
+		if row.State != string(StatePending) {
+			return nil, errno.InboxAlreadyResolved.WithMessage(
+				fmt.Sprintf("Inbox item %q is already in terminal state %q.", row.ID, row.State),
+			)
+		}
+		if s.isExpired(ctx, row, nowTime) {
+			expiredItem = true
+			return nil, errno.InboxAlreadyResolved.WithMessage(fmt.Sprintf("Inbox item %q has expired.", row.ID))
+		}
+		if in.ExpectedRevision != nil && row.Revision != *in.ExpectedRevision {
+			return nil, errno.RevisionConflict.WithMessage(
+				fmt.Sprintf("Inbox item %q revision mismatch: expected %d, current %d.", row.ID, *in.ExpectedRevision, row.Revision),
+			)
+		}
+
+		newState, outVal, normalizedRes, err := verifyHashesAndResolution(row, in)
+		if err != nil {
+			return nil, err
+		}
+
+		nextRev := row.Revision + 1
+		upd, err := tx.InboxItem.WithContext(ctx).
+			Where(
+				tx.InboxItem.ID.Eq(itemID),
+				tx.InboxItem.State.Eq(string(StatePending)),
+				tx.InboxItem.Revision.Eq(row.Revision),
+			).
+			UpdateSimple(
+				tx.InboxItem.State.Value(string(newState)),
+				tx.InboxItem.ResolutionJSON.Value(string(normalizedRes)),
+				tx.InboxItem.DecidedVia.Value(decidedVia),
+				tx.InboxItem.ResolvedAt.Value(nowISO),
+				tx.InboxItem.Revision.Value(nextRev),
+			)
+		if err != nil {
+			return nil, err
+		}
+		if upd.RowsAffected == 0 {
+			return nil, errno.RevisionConflict.WithMessage(fmt.Sprintf("Concurrent modification on inbox item %q.", itemID))
+		}
+		updated, err := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(itemID)).First()
+		if err != nil {
+			return nil, err
+		}
+		result = &ResolutionResult{
+			Item:       RowToView(updated),
+			Outcome:    outVal,
+			Resolution: normalizedRes,
+		}
+		return []dal.OutboxEvent{{
+			Entity:   "inbox",
+			Action:   dal.ChangeActionStateChanged,
+			EntityID: itemID,
+			Scope:    outboxScope(updated.BotID, updated.SessionID),
+			Revision: &nextRev,
+			Patch:    StatePatch{State: newState, Outcome: outVal, DecidedVia: decidedVia},
+		}}, nil
+	})
+	if err != nil {
+		if expiredItem {
+			if expErr := s.expireSingleIfPending(ctx, itemID, nowISO); expErr != nil {
+				s.logger.WarnContext(ctx, "inbox: failed to persist lazy expiry transition",
+					"item_id", itemID, "error", expErr)
+			}
+		}
+		return nil, err
+	}
+	return result, nil
+}
+
+// ExpireDue marks all pending inbox items whose expires_at <= cutoff as expired
+// using RFC3339 time parsing (via dal.ParseISO) and atomic Outbox events.
+func (s *Service) ExpireDue(ctx context.Context, cutoff *time.Time) (int, error) {
+	nowTime := s.db.Now()
+	if cutoff != nil {
+		nowTime = cutoff.UTC()
+	}
+	nowISO := dal.FormatISO(nowTime)
+	expired := 0
+
+	err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		pending, txErr := tx.InboxItem.WithContext(ctx).
+			Where(tx.InboxItem.State.Eq(string(StatePending)), tx.InboxItem.ExpiresAt.IsNotNull()).
+			Find()
+		if txErr != nil {
+			return nil, txErr
+		}
+		var events []dal.OutboxEvent
+		for _, row := range pending {
+			if !s.isExpired(ctx, row, nowTime) {
+				continue
+			}
+			nextRev := row.Revision + 1
+			if _, err := tx.InboxItem.WithContext(ctx).
+				Where(tx.InboxItem.ID.Eq(row.ID), tx.InboxItem.State.Eq(string(StatePending))).
+				UpdateSimple(
+					tx.InboxItem.State.Value(string(StateExpired)),
+					tx.InboxItem.ResolvedAt.Value(nowISO),
+					tx.InboxItem.Revision.Value(nextRev),
+				); err != nil {
+				return nil, err
+			}
+			expired++
+			events = append(events, dal.OutboxEvent{
+				Entity:   "inbox",
+				Action:   dal.ChangeActionStateChanged,
+				EntityID: row.ID,
+				Scope:    map[string]string{"bot_id": row.BotID},
+				Revision: &nextRev,
+				Patch:    StatePatch{State: StateExpired},
+			})
+		}
+		return events, nil
+	})
+	return expired, err
+}
+
+// IgnorePendingForSession atomically transitions pending inbox items associated
+// with sessionID (optionally filtered by runIDs) to state="ignored".
+func (s *Service) IgnorePendingForSession(
+	ctx context.Context,
+	sessionID, reason string,
+	runIDs []string,
+) ([]ItemView, error) {
+	nowISO := s.db.NowISO()
+	resBytes, err := MarshalCanonicalJSON(SystemDismissedResolution{
+		Outcome: OutcomeDismissed,
+		Reason:  reason,
+	})
+	if err != nil {
+		return nil, err
+	}
+	resStr := string(resBytes)
+	var updated []*model.InboxItem
+	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		q := tx.InboxItem.WithContext(ctx).
+			Where(tx.InboxItem.SessionID.Eq(sessionID), tx.InboxItem.State.Eq(string(StatePending)))
+		if len(runIDs) > 0 {
+			q = q.Where(tx.InboxItem.RunID.In(runIDs...))
+		}
+		rows, txErr := q.Find()
+		if txErr != nil || len(rows) == 0 {
+			return nil, txErr
+		}
+		events := make([]dal.OutboxEvent, 0, len(rows))
+		for _, row := range rows {
+			nextRev := row.Revision + 1
+			if _, err := tx.InboxItem.WithContext(ctx).
+				Where(tx.InboxItem.ID.Eq(row.ID)).
+				UpdateSimple(
+					tx.InboxItem.State.Value(string(StateIgnored)),
+					tx.InboxItem.ResolutionJSON.Value(resStr),
+					tx.InboxItem.DecidedVia.Value("system"),
+					tx.InboxItem.ResolvedAt.Value(nowISO),
+					tx.InboxItem.Revision.Value(nextRev),
+				); err != nil {
+				return nil, err
+			}
+			via := "system"
+			row.State = string(StateIgnored)
+			row.ResolutionJSON = &resStr
+			row.DecidedVia = &via
+			row.ResolvedAt = &nowISO
+			row.Revision = nextRev
+			updated = append(updated, row)
+			events = append(events, dal.OutboxEvent{
+				Entity:   "inbox",
+				Action:   dal.ChangeActionStateChanged,
+				EntityID: row.ID,
+				Scope:    map[string]string{"bot_id": row.BotID, "session_id": sessionID},
+				Revision: &nextRev,
+				Patch:    StatePatch{State: StateIgnored, Reason: reason},
+			})
+		}
+		return events, nil
+	}); err != nil {
+		return nil, err
+	}
+
+	views := make([]ItemView, len(updated))
+	for i, r := range updated {
+		views[i] = RowToView(r)
+	}
+	return views, nil
+}
+
+func (s *Service) expireSingleIfPending(ctx context.Context, itemID, nowISO string) error {
+	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		row, err := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(itemID)).First()
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		if row.State != string(StatePending) {
+			return nil, nil
+		}
+		nextRev := row.Revision + 1
+		if _, err := tx.InboxItem.WithContext(ctx).
+			Where(tx.InboxItem.ID.Eq(itemID), tx.InboxItem.State.Eq(string(StatePending))).
+			UpdateSimple(
+				tx.InboxItem.State.Value(string(StateExpired)),
+				tx.InboxItem.ResolvedAt.Value(nowISO),
+				tx.InboxItem.Revision.Value(nextRev),
+			); err != nil {
+			return nil, err
+		}
+		return []dal.OutboxEvent{{
+			Entity:   "inbox",
+			Action:   dal.ChangeActionStateChanged,
+			EntityID: itemID,
+			Scope:    map[string]string{"bot_id": row.BotID},
+			Revision: &nextRev,
+			Patch:    StatePatch{State: StateExpired},
+		}}, nil
+	})
+}
+
+func (s *Service) isExpired(ctx context.Context, row *model.InboxItem, now time.Time) bool {
+	if row.ExpiresAt == nil || strings.TrimSpace(*row.ExpiresAt) == "" {
+		return false
+	}
+	exp, err := dal.ParseISO(*row.ExpiresAt)
+	if err != nil {
+		s.logger.WarnContext(ctx, "inbox: malformed expires_at timestamp on inbox item",
+			"item_id", row.ID, "expires_at", *row.ExpiresAt, "error", err)
+		return false
+	}
+	return !exp.After(now.UTC())
+}
+
+func verifyHashesAndResolution(
+	row *model.InboxItem,
+	in ResolveInput,
+) (State, ResolutionOutcome, json.RawMessage, error) {
+	kind := Kind(row.Kind)
+	storedPayload := parseStoredJSONObject(row.PayloadJSON)
+	computedHash, err := ComputeArgsHash(kind, storedPayload)
+	if err != nil {
+		return "", "", nil, fmt.Errorf("recompute inbox args_hash: %w", err)
+	}
+	storedHash := ""
+	if row.ArgsHash != nil {
+		storedHash = *row.ArgsHash
+	}
+	if !VerifyArgsHash(storedHash, computedHash) {
+		return "", "", nil, errno.InboxHashMismatch.WithMessage(
+			fmt.Sprintf("Stored payload for inbox item %q failed args_hash integrity verification.", row.ID),
+		).WithDetails(map[string]string{"reason": "stored_payload_tampered"})
+	}
+
+	newState, outcome, normalizedRes, err := ValidateAndNormalizeResolution(kind, storedPayload, in.Decision, in.Note)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if in.RequireHighRiskHash && IsHighRiskKind(kind) &&
+		(in.ExpectedArgsHash == nil || strings.TrimSpace(*in.ExpectedArgsHash) == "") {
+		return "", "", nil, errno.InvalidRequest.WithMessage(
+			fmt.Sprintf("expected_args_hash is required when resolving high-risk inbox item of kind %q.", kind),
+		)
+	}
+	if in.ExpectedArgsHash != nil && !VerifyArgsHash(storedHash, *in.ExpectedArgsHash) {
+		return "", "", nil, errno.InboxHashMismatch.WithMessage(
+			fmt.Sprintf("Caller expected_args_hash does not match inbox item %q.", row.ID),
+		).WithDetails(map[string]string{"reason": "expected_args_hash_mismatch"})
+	}
+	return newState, outcome, normalizedRes, nil
+}
+
+func outboxScope(botID string, sessionID *string) map[string]string {
+	scope := map[string]string{"bot_id": botID}
+	if sessionID != nil {
+		scope["session_id"] = *sessionID
+	}
+	return scope
+}
+
+func parseStoredJSONObject(raw string) json.RawMessage {
+	trimmed := bytes.TrimSpace([]byte(raw))
+	if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
+		return json.RawMessage("{}")
+	}
+	return json.RawMessage(trimmed)
+}
+
+// RowToView projects a database inbox_items row into its read-only API view.
+func RowToView(row *model.InboxItem) ItemView {
+	var resRaw json.RawMessage
+	var outcome *ResolutionOutcome
+	if row.ResolutionJSON != nil && *row.ResolutionJSON != "" {
+		resRaw = parseStoredJSONObject(*row.ResolutionJSON)
+		var meta struct {
+			Outcome string `json:"outcome"`
+		}
+		if err := json.Unmarshal(resRaw, &meta); err != nil {
+			slog.Warn("inbox: failed to decode stored resolution_json", "item_id", row.ID, "error", err)
+		} else if meta.Outcome != "" {
+			o := ResolutionOutcome(meta.Outcome)
+			outcome = &o
+		}
+	}
+	return ItemView{
+		ID:         row.ID,
+		Kind:       Kind(row.Kind),
+		State:      State(row.State),
+		Outcome:    outcome,
+		BotID:      row.BotID,
+		SessionID:  row.SessionID,
+		RunID:      row.RunID,
+		CallID:     row.CallID,
+		Title:      row.Title,
+		Summary:    row.Summary,
+		Payload:    parseStoredJSONObject(row.PayloadJSON),
+		ArgsHash:   row.ArgsHash,
+		Resolution: resRaw,
+		DecidedVia: row.DecidedVia,
+		ExpiresAt:  row.ExpiresAt,
+		Revision:   row.Revision,
+		CreatedAt:  row.CreatedAt,
+		ResolvedAt: row.ResolvedAt,
+	}
+}
+
+// AskWaiterRegistry coordinates inline waiters for POST /internal/v1/ask --wait
+// with POST /v1/inbox/:item_id/resolve so resolutions wake waiting runs immediately.
+type AskWaiterRegistry struct {
+	mu      sync.Mutex
+	waiters map[string]chan *ResolutionResult
+}
+
+// NewAskWaiterRegistry constructs an empty AskWaiterRegistry.
+func NewAskWaiterRegistry() *AskWaiterRegistry {
+	return &AskWaiterRegistry{waiters: make(map[string]chan *ResolutionResult)}
+}
+
+// Register creates a buffered notification channel for inboxItemID.
+func (r *AskWaiterRegistry) Register(inboxItemID string) <-chan *ResolutionResult {
+	ch := make(chan *ResolutionResult, 1)
+	r.mu.Lock()
+	r.waiters[inboxItemID] = ch
+	r.mu.Unlock()
+	return ch
+}
+
+// Discard removes any pending waiter channel for inboxItemID.
+func (r *AskWaiterRegistry) Discard(inboxItemID string) {
+	r.mu.Lock()
+	delete(r.waiters, inboxItemID)
+	r.mu.Unlock()
+}
+
+// Notify delivers res to a waiting caller if registered and returns true when
+// an inline waiter was woken (resumed_via="inline").
+func (r *AskWaiterRegistry) Notify(inboxItemID string, res *ResolutionResult) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	ch, ok := r.waiters[inboxItemID]
+	if ok {
+		delete(r.waiters, inboxItemID)
+	}
+	r.mu.Unlock()
+	if !ok {
+		return false
+	}
+	select {
+	case ch <- res:
+	default:
+	}
+	return true
+}
+
+// EncodeCursor encodes cursor tuple parts into URL-safe Base64.
+func EncodeCursor(parts ...string) string {
+	return base64.URLEncoding.EncodeToString([]byte(strings.Join(parts, "|")))
+}
+
+// DecodeCursor decodes a URL-safe Base64 cursor with an exact part count.
+func DecodeCursor(cursor string, expectedParts int) ([]string, error) {
+	if cursor == "" {
+		return nil, nil
+	}
+	raw, err := base64.URLEncoding.DecodeString(cursor)
+	if err != nil {
+		return nil, errno.InvalidCursor.WithMessage("Invalid pagination cursor.")
+	}
+	parts := strings.Split(string(raw), "|")
+	if len(parts) != expectedParts {
+		return nil, errno.InvalidCursor.WithMessage("Invalid pagination cursor.")
+	}
+	for _, p := range parts {
+		if p == "" {
+			return nil, errno.InvalidCursor.WithMessage("Invalid pagination cursor.")
+		}
+	}
+	return parts, nil
+}
+
+// DecodePairCursor decodes a 2-part keyset cursor (timestamp, id).
+func DecodePairCursor(cursor string) (first, second string, present bool, err error) {
+	if cursor == "" {
+		return "", "", false, nil
+	}
+	parts, err := DecodeCursor(cursor, 2)
+	if err != nil {
+		return "", "", false, err
+	}
+	return parts[0], parts[1], true, nil
+}
+
+// ClampPageLimit constrains a caller-supplied page size to [1, max], falling back to def.
+func ClampPageLimit(limit, def, max int) int {
+	if limit <= 0 {
+		return def
+	}
+	if limit > max {
+		return max
+	}
+	return limit
+}

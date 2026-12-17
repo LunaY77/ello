@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -850,5 +852,80 @@ func TestComputeArgsHashNumberCanonicalization(t *testing.T) {
 	}
 	if hBig1 == hBig2 {
 		t.Fatalf("64-bit integer precision lost in ComputeArgsHash: %s == %s", hBig1, hBig2)
+	}
+}
+
+// TestWorkItemMalformedVerificationPolicyFailsClosed verifies that corrupted
+// verification_policy_json on either work_items or linked swarm_tasks blocks
+// marking a work item done instead of silently bypassing verification gates.
+func TestWorkItemMalformedVerificationPolicyFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDBPair(t)
+	home := t.TempDir()
+
+	botSvc, err := NewService(db, home, nil, nil)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	b, err := botSvc.Create(ctx, CreateBotInput{Name: "GateBot"})
+	if err != nil {
+		t.Fatalf("Create bot: %v", err)
+	}
+	wiSvc, err := NewWorkItemService(db, "", nil)
+	if err != nil {
+		t.Fatalf("NewWorkItemService: %v", err)
+	}
+
+	// Case 1: Malformed verification_policy_json on the work item itself.
+	item1, err := wiSvc.CreateItem(ctx, CreateWorkItemInput{
+		OwnerBotID: b.ID,
+		Title:      "Item with corrupted policy",
+	})
+	if err != nil {
+		t.Fatalf("CreateItem 1: %v", err)
+	}
+	if _, err := db.WriterQuery.WorkItem.WithContext(ctx).
+		Where(db.WriterQuery.WorkItem.ID.Eq(item1.ID)).
+		Update(db.WriterQuery.WorkItem.VerificationPolicyJSON, "{not-valid-json"); err != nil {
+		t.Fatalf("corrupt work item verification_policy_json: %v", err)
+	}
+	doneSt := WorkItemStatusDone
+	if _, err := wiSvc.UpdateItem(ctx, item1.ID, UpdateWorkItemInput{
+		ExpectedRevision: item1.Revision,
+		Status:           &doneSt,
+	}); !errors.Is(err, errno.WorkItemGateFailed) {
+		t.Fatalf("expected WorkItemGateFailed for malformed item verification_policy_json, got %v", err)
+	}
+
+	// Case 2: Malformed verification_policy_json on a linked completed swarm task.
+	now := db.NowISO()
+	taskID := constants.MustNewPrefixedID(constants.PrefixSwarmTask)
+	badPolicy := `{"require_independent_review":`
+	if err := db.WriterQuery.SwarmTask.WithContext(ctx).Create(&model.SwarmTask{
+		ID:                     taskID,
+		SwarmID:                "swm_test",
+		CoordinatorSessionID:   *b.HomeSessionID,
+		Title:                  "Task with corrupted policy",
+		Status:                 "completed",
+		VerificationPolicyJSON: &badPolicy,
+		Revision:               1,
+		CreatedAt:              now,
+		UpdatedAt:              now,
+	}); err != nil {
+		t.Fatalf("seed swarm task: %v", err)
+	}
+	item2, err := wiSvc.CreateItem(ctx, CreateWorkItemInput{
+		OwnerBotID:  b.ID,
+		SwarmTaskID: &taskID,
+		Title:       "Item linked to corrupted swarm task",
+	})
+	if err != nil {
+		t.Fatalf("CreateItem 2: %v", err)
+	}
+	if _, err := wiSvc.UpdateItem(ctx, item2.ID, UpdateWorkItemInput{
+		ExpectedRevision: item2.Revision,
+		Status:           &doneSt,
+	}); !errors.Is(err, errno.WorkItemGateFailed) {
+		t.Fatalf("expected WorkItemGateFailed for malformed swarm task verification_policy_json, got %v", err)
 	}
 }

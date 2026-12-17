@@ -8,6 +8,9 @@ import (
 	"fmt"
 
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	"github.com/LunaY77/ello/server/biz/service/bot/memory"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -17,27 +20,27 @@ import (
 type Handler struct {
 	bots    *botsvc.Service
 	folders *botsvc.FolderService
-	memory  *botsvc.MemoryService
-	items   *botsvc.WorkItemService
-	inbox   *botsvc.InboxService
-	waiters *botsvc.AskWaiterRegistry
+	memory  *memory.Service
+	items   *workitem.Service
+	inbox   *inbox.Service
+	waiters *inbox.AskWaiterRegistry
 }
 
 // NewHandler constructs a thin public Bot control-plane Handler.
 func NewHandler(
 	bots *botsvc.Service,
 	folders *botsvc.FolderService,
-	memory *botsvc.MemoryService,
-	items *botsvc.WorkItemService,
-	inbox *botsvc.InboxService,
-	waiters *botsvc.AskWaiterRegistry,
+	memSvc *memory.Service,
+	items *workitem.Service,
+	inboxSvc *inbox.Service,
+	waiters *inbox.AskWaiterRegistry,
 ) *Handler {
 	return &Handler{
 		bots:    bots,
 		folders: folders,
-		memory:  memory,
+		memory:  memSvc,
 		items:   items,
-		inbox:   inbox,
+		inbox:   inboxSvc,
 		waiters: waiters,
 	}
 }

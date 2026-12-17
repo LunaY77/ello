@@ -328,3 +328,29 @@ func TestToolInputCaseShadowingAndL3Protection(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsDPAPIAndCredentialVaultL3Protection(t *testing.T) {
+	ctx := context.Background()
+	_, _, policy := setupTestWorkspace(t)
+	engine := NewEngine(nil, nil)
+
+	sensitiveWinPaths := []string{
+		`C:\Users\alice\AppData\Roaming\Microsoft\Protect\S-1-5-21-123\masterkey`,
+		`C:\Users\alice\AppData\Roaming\Microsoft\Credentials\cred1`,
+		`C:\Users\alice\AppData\Local\Microsoft\Credentials\cred2`,
+		`C:\Users\alice\AppData\Local\Microsoft\Vault\Policy.vpol`,
+	}
+	for _, p := range sensitiveWinPaths {
+		t.Run(p, func(t *testing.T) {
+			pathJSON, _ := json.Marshal(p)
+			ti := ToolInputFromJSON(json.RawMessage(`{"file_path":` + string(pathJSON) + `}`))
+			dec, err := engine.Decide(ctx, policy, ModeSmartAuto, "read_file", ti, nil, "")
+			if err != nil {
+				t.Fatalf("Decide returned unexpected error: %v", err)
+			}
+			if dec.Action != ActionHardBlockedL3 || dec.RiskLevel != RiskL3 {
+				t.Fatalf("expected HARD_BLOCKED_L3 for %q, got action=%s risk=%s reason=%q", p, dec.Action, dec.RiskLevel, dec.Reason)
+			}
+		})
+	}
+}

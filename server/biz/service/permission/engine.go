@@ -1,3 +1,20 @@
+// Package permission implements Ello's 4-tier execution permission engine
+// (ask / accept_edits / smart_auto / full_access) across four ascending risk
+// tiers (L0–L3):
+//   - L0: strictly read-only workspace/browser/computer queries and allowlisted
+//     built-in `ello` host primitives (auto-allowed in all modes).
+//   - L1: workspace-contained file edits, localhost browser actions, whitelisted
+//     background computer actions, and allowlisted read-only/verification shell
+//     commands (auto-allowed in accept_edits for file edits, or smart_auto/full_access).
+//   - L2: out-of-root paths, sensitive worktree files (.env*, .git/hooks,
+//     .git/config, key/cert files), Windows path smuggling, non-allowlisted or
+//     structurally complex shell commands, external browser writes, and
+//     foreground/unlisted desktop actions (require approval unless full_access,
+//     with browser handoff always requiring human approval).
+//   - L3 (HARD_BLOCKED_L3): non-bypassable hard security boundaries enforced
+//     even under full_access — credential vaults, OS keychains/DPAPI/privacy
+//     settings, SSH/GPG private keys, Ello control-plane SQLite DB, symlink or
+//     NTFS Directory Junction escapes, NUL bytes, and vault/keychain CLIs.
 package permission
 
 import (
@@ -6,11 +23,13 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/LunaY77/ello/server/biz/service/permission/shell"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// Engine is the unified 4-level permission policy engine (ask / accept_edits /
-// smart_auto / full_access + L0-L3 + POSIX/Windows Shell Token/AST).
+// Engine is the unified 4-level permission policy engine combining L3 metadata
+// guardrails, realpath/symlink/NTFS-junction containment, POSIX/Windows Shell
+// AST analysis (permission/shell), and the 4-tier mode matrix.
 type Engine struct {
 	analyzer *ShellCommandAnalyzer
 	logger   *slog.Logger
@@ -90,11 +109,13 @@ func (e *Engine) decideInternal(
 	requestedMode := e.ResolveMode(policy, sessionPerm, botPerm)
 	effectiveMode, fallbackApplied, fallbackCode := ResolveEffectiveMode(requestedMode, policy, meta)
 
+	// Stage 1: Non-bypassable L3 metadata guardrails (vault apps, keychains, browser vaults).
 	if code, reason, hit := CheckL3Metadata(meta); hit {
 		d := buildL3Decision(requestedMode, effectiveMode, code, reason, nil, nil, fallbackApplied)
 		return e.finalizeL3(ctx, d, raiseOnL3, tool)
 	}
 
+	// Stage 2: Target path inspection (symlink/junction escape, L3 protected paths, L2 sensitivity).
 	pathChecks := inspectTargetPaths(arguments, meta, normalizedTool, policy)
 	for _, chk := range pathChecks {
 		if chk.RiskLevel == RiskL3 {
@@ -103,6 +124,7 @@ func (e *Engine) decideInternal(
 		}
 	}
 
+	// Stage 3: Shell AST analysis across all case-variant command fields.
 	var shellAnalysis *ShellAnalysisResult
 	if _, isShell := ShellTools[normalizedTool]; isShell {
 		analyzed := e.analyzeShellCandidates(ctx, arguments, &policy)
@@ -117,6 +139,7 @@ func (e *Engine) decideInternal(
 		}
 	}
 
+	// Stage 4: Explicit deny/ask overrides and 4-tier permission matrix.
 	return decidePostL3(tool, normalizedTool, policy, meta, requestedMode, effectiveMode, fallbackApplied, fallbackCode, pathChecks, shellAnalysis), nil
 }
 
@@ -271,4 +294,25 @@ func (e *Engine) finalizeL3(ctx context.Context, d Decision, raiseOnL3 bool, too
 		})
 	}
 	return d, nil
+}
+
+func buildShellAnalyzeOptions(policy *Policy) shell.AnalyzeOptions {
+	eff := Policy{}
+	if policy != nil {
+		eff = *policy
+	}
+	return shell.AnalyzeOptions{
+		CWD:                  eff.CWD,
+		AllowedRoots:         eff.AllowedRoots,
+		ElloHome:             eff.ElloHome,
+		ExtraSafeCommands:    eff.ExtraSafeCommands,
+		PreserveWinBackslash: eff.PreserveWinBackslash,
+		InspectPath: func(rawPath string, isWrite bool) shell.PathInspection {
+			chk := InspectPath(rawPath, eff, isWrite)
+			return shell.PathInspection{
+				RiskLevel: chk.RiskLevel,
+				Reason:    chk.Reason,
+			}
+		},
+	}
 }
