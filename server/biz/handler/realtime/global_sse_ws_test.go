@@ -336,10 +336,10 @@ func TestGlobalSSELoopSynctest15sHeartbeatAndEvents(t *testing.T) {
 
 		writer.mu.Lock()
 		evCount := len(writer.events)
-		hbCount := len(writer.comments)
+		comments := append([]string(nil), writer.comments...)
 		writer.mu.Unlock()
-		if evCount != 2 || hbCount != 2 {
-			t.Fatalf("expected 2 events and 2 heartbeats after 30s virtual time, got events=%d heartbeats=%d", evCount, hbCount)
+		if evCount != 2 || len(comments) != 2 || comments[0] != "ping" || comments[1] != "ping" {
+			t.Fatalf("expected 2 events and 2 'ping' heartbeats after 30s virtual time, got events=%d comments=%q", evCount, comments)
 		}
 
 		// 3rd heartbeat fails with io.ErrClosedPipe -> loop exits cleanly without leaking.
@@ -591,4 +591,62 @@ func TestHubMultiWSWithoutConnIDAllKickedWith4401AndQuerySpoofBlocked(t *testing
 		t.Fatalf("KickDevice(dev_victim) kicked = %d, want 0", kicked)
 	}
 	assertEcho("wsAdmin-after-victim-kick", wsAdmin, "admin-alive-2")
+}
+
+// TestGlobalSSEEmptyStreamImmediateConnectedHeaderAndLiveEvent verifies that
+// GET /v1/events/stream on an empty bus with the default 15s heartbeat flushes
+// HTTP 200 OK headers and ": connected\n\n" immediately (< 1s), delivers live
+// events published right after onOpen, and cleans up cleanly on cancellation.
+func TestGlobalSSEEmptyStreamImmediateConnectedHeaderAndLiveEvent(t *testing.T) {
+	addr, hub, cleanup := startGlobalRealtimeServer(t, 0) // default 15s heartbeat
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/v1/events/stream?stream_id=empty_fast&device_id=dev_fast", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	start := time.Now()
+	resp, err := http.DefaultClient.Do(req)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("GET /v1/events/stream: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if elapsed >= time.Second {
+		t.Fatalf("initial SSE 200 OK header took %v, expected < 1s (must not block on 15s heartbeat)", elapsed)
+	}
+
+	br := bufio.NewReader(resp.Body)
+	firstLine, err := br.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read initial connected comment: %v", err)
+	}
+	if got := strings.TrimRight(firstLine, "\r\n"); !strings.HasPrefix(got, ":") || strings.TrimSpace(strings.TrimPrefix(got, ":")) != "connected" {
+		t.Fatalf("first SSE line = %q, want ':connected' or ': connected'", got)
+	}
+
+	// Publish an event immediately after receiving ": connected" and assert instant delivery.
+	hub.Bus().Publish("settings", "global", "updated", nil, map[string]any{"theme": "dark"}, nil)
+	frame := readSSEFrame(t, br)
+	if frame.id != "1" || frame.event != "entity.changed" || !strings.Contains(frame.data, `"entity":"settings"`) {
+		t.Fatalf("unexpected live SSE frame: %+v", frame)
+	}
+
+	// Cancel stream and verify zero goroutine / stream-table leak.
+	if err := hub.CancelStream("empty_fast"); err != nil {
+		t.Fatalf("CancelStream: %v", err)
+	}
+	if err := hub.WaitStreamExited(ctx, "empty_fast"); err != nil {
+		t.Fatalf("WaitStreamExited: %v", err)
+	}
+	if got := hub.ActiveStreamCount(); got != 0 {
+		t.Fatalf("ActiveStreamCount = %d after cancel, want 0", got)
+	}
 }

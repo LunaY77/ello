@@ -24,6 +24,8 @@ type ClaudeOptions struct {
 	StopGrace            time.Duration
 	Redactor             *eventbus.SecretRedactor
 	Clock                func() time.Time
+	ConfigDir            string              // Optional override for $CLAUDE_CONFIG_DIR / ~/.claude (used for isolation in tests).
+	LookupEnv            func(string) string // Optional env lookup override for isolated unit tests.
 }
 
 // ClaudeAdapter bridges Ello runs to the official `claude` CLI over
@@ -37,6 +39,10 @@ type ClaudeAdapter struct {
 	stopGrace            time.Duration
 	redactor             *eventbus.SecretRedactor
 	clock                func() time.Time
+	configDir            string
+	lookupEnv            func(string) string
+	probeMu              sync.Mutex
+	lastProbeSnap        claudeLocalSnapshot
 }
 
 // NewClaudeAdapter constructs a ClaudeAdapter.
@@ -65,6 +71,8 @@ func NewClaudeAdapter(opts ClaudeOptions) *ClaudeAdapter {
 		stopGrace:            grace,
 		redactor:             defaultRedactor(opts.Redactor),
 		clock:                opts.Clock,
+		configDir:            opts.ConfigDir,
+		lookupEnv:            opts.LookupEnv,
 	}
 }
 
@@ -100,7 +108,7 @@ func (a *ClaudeAdapter) Probe(ctx context.Context) (ProbeResult, error) {
 		binary:          a.binary,
 		minVersion:      MinClaudeVersion,
 		capabilities:    a.Capabilities(),
-		defaultModels:   DefaultClaudeModels,
+		defaultModels:   a.discoverModels(),
 		defaultCommands: DefaultClaudeCommands,
 		versionProber:   a.versionProber,
 		clock:           a.clock,

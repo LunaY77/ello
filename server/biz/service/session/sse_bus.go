@@ -14,6 +14,10 @@ import (
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
+// SSEConnectedFrame is emitted immediately after subscribing to flush HTTP
+// response headers before waiting for backlog or periodic keep-alive heartbeats.
+const SSEConnectedFrame = ": connected\n\n"
+
 // BusOptions configures an EventBus.
 type BusOptions struct {
 	MaxReplay         int
@@ -185,9 +189,9 @@ func (b *EventBus) Subscribe(sessionID, lastEventID string) (*Subscription, erro
 	return sub, nil
 }
 
-// StreamSSE streams formatted SSE frames and periodic `: ping\n\n` heartbeats
-// (15s default) to writeFrame until ctx cancels, writeFrame fails, or the
-// subscription closes.
+// StreamSSE streams an initial `: connected\n\n` handshake comment, formatted
+// SSE frames, and periodic `: ping\n\n` heartbeats (15s default) to writeFrame
+// until ctx cancels, writeFrame fails, or the subscription closes.
 func (b *EventBus) StreamSSE(
 	ctx context.Context,
 	sessionID string,
@@ -199,6 +203,12 @@ func (b *EventBus) StreamSSE(
 		return err
 	}
 	defer sub.Close()
+
+	// Emit the connected comment strictly after Subscribe so clients receive
+	// HTTP 200 headers immediately without missing events published after onOpen.
+	if err := writeFrame(SSEConnectedFrame); err != nil {
+		return err
+	}
 
 	if err := b.drainBacklogSSE(ctx, sub, writeFrame); err != nil {
 		return err
