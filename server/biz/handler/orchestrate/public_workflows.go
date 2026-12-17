@@ -9,7 +9,8 @@ import (
 
 	orchmodel "github.com/LunaY77/ello/server/biz/model/public/orchestrate"
 	"github.com/LunaY77/ello/server/biz/pack"
-	svc "github.com/LunaY77/ello/server/biz/service/orchestrate"
+	orchports "github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -76,8 +77,8 @@ func (h *Handler) RunWorkflow(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	wfID := req.GetWfId()
-	resp, err := h.workflow.TriggerWorkflow(ctx, wfID, svc.TriggerWorkflowInput{
-		Source:         svc.WorkflowSourceManual,
+	resp, err := h.workflow.TriggerWorkflow(ctx, wfID, workflow.TriggerWorkflowInput{
+		Source:         orchports.WorkflowSourceManual,
 		EventPayload:   eventPayload,
 		OverridePrompt: req.OverridePrompt,
 	})
@@ -112,7 +113,7 @@ func (h *Handler) ListWorkflowRuns(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	page, err := h.workflow.ListWorkflowRuns(ctx, req.GetWfId(), svc.ListWorkflowRunsOptions{
+	page, err := h.workflow.ListWorkflowRuns(ctx, req.GetWfId(), workflow.ListWorkflowRunsOptions{
 		Cursor: req.GetCursor(),
 		Limit:  limit,
 	})
@@ -139,12 +140,12 @@ func (h *Handler) ListWorkflows(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	var kindPtr *svc.WorkflowTriggerKind
+	var kindPtr *workflow.TriggerKind
 	if req.TriggerKind != nil && strings.TrimSpace(*req.TriggerKind) != "" {
-		k := svc.WorkflowTriggerKind(strings.TrimSpace(*req.TriggerKind))
+		k := workflow.TriggerKind(strings.TrimSpace(*req.TriggerKind))
 		kindPtr = &k
 	}
-	page, err := h.workflow.ListWorkflows(ctx, svc.ListWorkflowsOptions{
+	page, err := h.workflow.ListWorkflows(ctx, workflow.ListWorkflowsOptions{
 		BotID:       req.BotId,
 		EnabledOnly: req.GetEnabledOnly(),
 		TriggerKind: kindPtr,
@@ -194,19 +195,19 @@ func (h *Handler) CreateWorkflow(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	view, err := h.workflow.CreateWorkflow(ctx, svc.CreateWorkflowInput{
+	view, err := h.workflow.CreateWorkflow(ctx, workflow.CreateWorkflowInput{
 		Name:              req.GetName(),
 		BotID:             req.GetBotId(),
 		ProjectID:         req.ProjectId,
 		WorktreeID:        req.WorktreeId,
-		TriggerKind:       svc.WorkflowTriggerKind(strings.TrimSpace(req.GetTriggerKind())),
+		TriggerKind:       workflow.TriggerKind(strings.TrimSpace(req.GetTriggerKind())),
 		ScheduleExpr:      req.ScheduleExpr,
 		Timezone:          req.GetTimezone(),
-		OverlapPolicy:     svc.WorkflowOverlapPolicy(strings.TrimSpace(req.GetOverlapPolicy())),
+		OverlapPolicy:     workflow.OverlapPolicy(strings.TrimSpace(req.GetOverlapPolicy())),
 		PrecheckCmd:       req.PrecheckCmd,
 		PrecheckTimeoutS:  req.GetPrecheckTimeoutS(),
 		Prompt:            req.GetPrompt(),
-		DeliveryPolicy:    svc.WorkflowDeliveryPolicy(strings.TrimSpace(req.GetDeliveryPolicy())),
+		DeliveryPolicy:    workflow.DeliveryPolicy(strings.TrimSpace(req.GetDeliveryPolicy())),
 		TargetConnectorID: req.TargetConnectorId,
 		TargetPeerID:      req.TargetPeerId,
 		Enabled:           req.Enabled,
@@ -270,7 +271,7 @@ func (h *Handler) UpdateWorkflow(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	in := svc.UpdateWorkflowInput{
+	in := workflow.UpdateWorkflowInput{
 		ExpectedRevision:     req.GetExpectedRevision(),
 		Name:                 req.Name,
 		SetProjectID:         fields.Has("project_id"),
@@ -291,15 +292,15 @@ func (h *Handler) UpdateWorkflow(ctx context.Context, c *app.RequestContext) {
 		Enabled:              req.Enabled,
 	}
 	if req.TriggerKind != nil {
-		tk := svc.WorkflowTriggerKind(strings.TrimSpace(*req.TriggerKind))
+		tk := workflow.TriggerKind(strings.TrimSpace(*req.TriggerKind))
 		in.TriggerKind = &tk
 	}
 	if req.OverlapPolicy != nil {
-		op := svc.WorkflowOverlapPolicy(strings.TrimSpace(*req.OverlapPolicy))
+		op := workflow.OverlapPolicy(strings.TrimSpace(*req.OverlapPolicy))
 		in.OverlapPolicy = &op
 	}
 	if req.DeliveryPolicy != nil {
-		dp := svc.WorkflowDeliveryPolicy(strings.TrimSpace(*req.DeliveryPolicy))
+		dp := workflow.DeliveryPolicy(strings.TrimSpace(*req.DeliveryPolicy))
 		in.DeliveryPolicy = &dp
 	}
 	view, err := h.workflow.UpdateWorkflow(ctx, req.GetWfId(), in)

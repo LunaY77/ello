@@ -11,21 +11,22 @@ import (
 
 	automodel "github.com/LunaY77/ello/server/biz/model/public/automation"
 	"github.com/LunaY77/ello/server/biz/pack"
-	svc "github.com/LunaY77/ello/server/biz/service/automation"
+	"github.com/LunaY77/ello/server/biz/service/automation/browser"
+	"github.com/LunaY77/ello/server/biz/service/automation/computer"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 // Config configures the automation Hertz Handler via explicit dependency injection.
 type Config struct {
-	Browser  *svc.BrowserService
-	Computer *svc.ComputerService
+	Browser  *browser.Service
+	Computer *computer.Service
 }
 
 // Handler wires the 14 public browser routes and 1 internal agent-bridge
 // browser route to the automation domain services.
 type Handler struct {
-	browser  *svc.BrowserService
-	computer *svc.ComputerService
+	browser  *browser.Service
+	computer *computer.Service
 }
 
 // NewHandler constructs a thin automation Hertz Handler.
@@ -50,9 +51,9 @@ func (h *Handler) ListBrowserProfiles(ctx context.Context, c *app.RequestContext
 		pack.Error(c, err)
 		return
 	}
-	var scope *svc.BrowserProfileScope
+	var scope *browser.ProfileScope
 	if req.ScopeKind != nil && strings.TrimSpace(*req.ScopeKind) != "" {
-		s := svc.BrowserProfileScope(strings.TrimSpace(*req.ScopeKind))
+		s := browser.ProfileScope(strings.TrimSpace(*req.ScopeKind))
 		scope = &s
 	}
 	items, err := h.browser.ListProfiles(ctx, scope)
@@ -60,7 +61,7 @@ func (h *Handler) ListBrowserProfiles(ctx context.Context, c *app.RequestContext
 		pack.Error(c, err)
 		return
 	}
-	pack.OK(c, svc.BrowserProfileListResponse{Items: items})
+	pack.OK(c, browser.ProfileListResponse{Items: items})
 }
 
 // CreateBrowserProfile handles POST /v1/browser/profiles.
@@ -78,9 +79,9 @@ func (h *Handler) CreateBrowserProfile(ctx context.Context, c *app.RequestContex
 		pack.Error(c, err)
 		return
 	}
-	view, err := h.browser.CreateProfile(ctx, svc.CreateProfileInput{
+	view, err := h.browser.CreateProfile(ctx, browser.CreateProfileInput{
 		Name:         req.GetName(),
-		ScopeKind:    svc.BrowserProfileScope(req.GetScopeKind()),
+		ScopeKind:    browser.ProfileScope(req.GetScopeKind()),
 		OwnerID:      req.OwnerId,
 		PartitionKey: req.PartitionKey,
 		ProfileID:    req.ProfileId,

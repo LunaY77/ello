@@ -1,0 +1,523 @@
+// Package swarm implements multi-bot Swarm task orchestration: task DAG
+// creation and promotion, atomic active_dispatch_id fencing against stale
+// workers, reverse close gates, deterministic verification with rework/circuit
+// breaking, independent review, and transactional Outbox publishing.
+package swarm
+
+import (
+	"encoding/json"
+
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/routing"
+)
+
+// TaskStatus represents the persisted lifecycle state of a swarm_tasks row.
+type TaskStatus string
+
+// Canonical swarm_tasks status values.
+const (
+	SwarmTaskPending              TaskStatus = "pending"
+	SwarmTaskReady                TaskStatus = "ready"
+	SwarmTaskRunning              TaskStatus = "running"
+	SwarmTaskAwaitingVerification TaskStatus = "awaiting_verification"
+	SwarmTaskBlocked              TaskStatus = "blocked"
+	SwarmTaskCompleted            TaskStatus = "completed"
+	SwarmTaskFailed               TaskStatus = "failed"
+	SwarmTaskCancelled            TaskStatus = "cancelled"
+)
+
+// DispatchStatus represents the lifecycle state of a swarm_dispatches row.
+type DispatchStatus string
+
+// Canonical swarm_dispatches status values.
+const (
+	SwarmDispatchRunning       DispatchStatus = "running"
+	SwarmDispatchCompleted     DispatchStatus = "completed"
+	SwarmDispatchFailed        DispatchStatus = "failed"
+	SwarmDispatchStale         DispatchStatus = "stale"
+	SwarmDispatchCancelled     DispatchStatus = "cancelled"
+	SwarmDispatchCircuitBroken DispatchStatus = "circuit_broken"
+)
+
+// WorktreeMode controls how a spawned Swarm task binds to a Git worktree.
+type WorktreeMode string
+
+// Supported Swarm worktree modes.
+const (
+	WorktreeModeNewChild               WorktreeMode = "new_child"
+	WorktreeModeExistingSharedReadonly WorktreeMode = "existing_shared_readonly"
+	WorktreeModeExistingExclusive      WorktreeMode = "existing_exclusive"
+)
+
+// VerificationVerdict records an independent reviewer's decision on a receipt.
+type VerificationVerdict string
+
+// Supported independent review verdicts.
+const (
+	VerdictApproved         VerificationVerdict = "approved"
+	VerdictChangesRequested VerificationVerdict = "changes_requested"
+)
+
+// Swarm orchestration safety limits.
+const (
+	NestedWorkerMaxDepth          = 4
+	MaxHandoffPayloadBytes        = 4096
+	MaxReceiptStdoutBytes         = 8192
+	DefaultVerifierTimeoutSeconds = 300
+	DefaultMaxAttempts            = 3
+	MaxTaskAttempts               = 10
+)
+
+var terminalSwarmTaskStatuses = map[TaskStatus]struct{}{
+	SwarmTaskCompleted: {},
+	SwarmTaskFailed:    {},
+	SwarmTaskCancelled: {},
+}
+
+var legalSwarmTaskTransitions = map[TaskStatus]map[TaskStatus]struct{}{
+	SwarmTaskPending: {
+		SwarmTaskReady:     {},
+		SwarmTaskRunning:   {},
+		SwarmTaskCancelled: {},
+	},
+	SwarmTaskReady: {
+		SwarmTaskRunning:   {},
+		SwarmTaskBlocked:   {},
+		SwarmTaskCancelled: {},
+	},
+	SwarmTaskRunning: {
+		SwarmTaskAwaitingVerification: {},
+		SwarmTaskReady:                {},
+		SwarmTaskBlocked:              {},
+		SwarmTaskCompleted:            {},
+		SwarmTaskFailed:               {},
+		SwarmTaskCancelled:            {},
+	},
+	SwarmTaskAwaitingVerification: {
+		SwarmTaskCompleted: {},
+		SwarmTaskReady:     {},
+		SwarmTaskFailed:    {},
+		SwarmTaskCancelled: {},
+	},
+	SwarmTaskBlocked: {
+		SwarmTaskReady:     {},
+		SwarmTaskRunning:   {},
+		SwarmTaskFailed:    {},
+		SwarmTaskCancelled: {},
+	},
+	SwarmTaskCompleted: {},
+	SwarmTaskFailed:    {},
+	SwarmTaskCancelled: {},
+}
+
+func isTerminalSwarmTaskStatus(st TaskStatus) bool {
+	_, ok := terminalSwarmTaskStatuses[st]
+	return ok
+}
+
+func isLegalSwarmTaskTransition(from, to TaskStatus) bool {
+	if from == to {
+		return true
+	}
+	allowed, ok := legalSwarmTaskTransitions[from]
+	if !ok {
+		return false
+	}
+	_, permitted := allowed[to]
+	return permitted
+}
+
+// projectPublicSwarmTaskStatus collapses internal scheduling states (ready and
+// awaiting_verification) into the public API projection (pending and running)
+// so both task lists and Status().CountsByStatus report one consistent view.
+func projectPublicSwarmTaskStatus(raw string) TaskStatus {
+	st := TaskStatus(raw)
+	switch st {
+	case SwarmTaskReady:
+		return SwarmTaskPending
+	case SwarmTaskAwaitingVerification:
+		return SwarmTaskRunning
+	default:
+		return st
+	}
+}
+
+// TaskView is the redacted read-only projection of a swarm_tasks record.
+type TaskView struct {
+	ID                   string          `json:"id"`
+	SwarmID              string          `json:"swarm_id"`
+	CoordinatorSessionID string          `json:"coordinator_session_id"`
+	OriginBotID          *string         `json:"origin_bot_id,omitempty"`
+	OriginBotName        *string         `json:"origin_bot_name,omitempty"`
+	Title                string          `json:"title"`
+	Spec                 json.RawMessage `json:"spec"`
+	Status               TaskStatus      `json:"status"`
+	ActiveDispatchID     *string         `json:"active_dispatch_id,omitempty"`
+	AssignedBotID        *string         `json:"assigned_bot_id,omitempty"`
+	AssignedBotName      *string         `json:"assigned_bot_name,omitempty"`
+	AssignedSessionID    *string         `json:"assigned_session_id,omitempty"`
+	WorktreeID           *string         `json:"worktree_id,omitempty"`
+	WorktreeBranch       *string         `json:"worktree_branch,omitempty"`
+	Result               json.RawMessage `json:"result,omitempty"`
+	Revision             int64           `json:"revision"`
+	CreatedAt            string          `json:"created_at"`
+	UpdatedAt            string          `json:"updated_at"`
+}
+
+// DispatchView is the read-only projection of a swarm_dispatches record.
+type DispatchView struct {
+	ID          string         `json:"id"`
+	TaskID      string         `json:"task_id"`
+	RunID       *string        `json:"run_id,omitempty"`
+	SessionID   string         `json:"session_id"`
+	BotID       string         `json:"bot_id"`
+	Attempt     int64          `json:"attempt"`
+	Status      DispatchStatus `json:"status"`
+	Traceparent *string        `json:"traceparent,omitempty"`
+	Tracestate  *string        `json:"tracestate,omitempty"`
+	StartedAt   string         `json:"started_at"`
+	EndedAt     *string        `json:"ended_at,omitempty"`
+}
+
+// VerificationReceiptView is the read-only projection of a verification_receipts record.
+type VerificationReceiptView struct {
+	ID            string               `json:"id"`
+	TaskID        string               `json:"task_id"`
+	DispatchID    string               `json:"dispatch_id"`
+	HeadSHA       string               `json:"head_sha"`
+	Command       string               `json:"command"`
+	ExitCode      int64                `json:"exit_code"`
+	StdoutTail    string               `json:"stdout_tail"`
+	ReviewerBotID *string              `json:"reviewer_bot_id,omitempty"`
+	ReviewVerdict *VerificationVerdict `json:"review_verdict,omitempty"`
+	ReviewNotes   *string              `json:"review_notes,omitempty"`
+	VerifiedAt    string               `json:"verified_at"`
+}
+
+// HandoffChangedFile describes per-file line diff stats inside HandoffPayload.
+type HandoffChangedFile struct {
+	Path    string `json:"path"`
+	Added   int    `json:"added"`
+	Removed int    `json:"removed"`
+}
+
+// HandoffPayload is the structured 4 KB worker submission envelope.
+type HandoffPayload struct {
+	SchemaVersion         string               `json:"schema_version"`
+	TaskID                string               `json:"task_id"`
+	DispatchID            string               `json:"dispatch_id"`
+	WorktreeID            *string              `json:"worktree_id,omitempty"`
+	Branch                *string              `json:"branch,omitempty"`
+	BaseSHA               *string              `json:"base_sha,omitempty"`
+	HeadSHA               *string              `json:"head_sha,omitempty"`
+	Summary               string               `json:"summary"`
+	ChangedFiles          []HandoffChangedFile `json:"changed_files"`
+	VerificationReceiptID *string              `json:"verification_receipt_id,omitempty"`
+	UnresolvedRisks       []string             `json:"unresolved_risks"`
+	DetailSessionRef      *string              `json:"detail_session_ref,omitempty"`
+}
+
+// VerificationPolicy configures deterministic verification and optional
+// independent review for a Swarm task.
+type VerificationPolicy struct {
+	Command                  *string `json:"command,omitempty"`
+	TimeoutSeconds           int     `json:"timeout_seconds"`
+	RequireCleanGit          bool    `json:"require_clean_git"`
+	RequireIndependentReview bool    `json:"require_independent_review"`
+	ReviewerBotID            *string `json:"reviewer_bot_id,omitempty"`
+}
+
+// SpawnSpec defines a single Swarm task assignment.
+type SpawnSpec struct {
+	To                 string
+	Title              string
+	Spec               json.RawMessage
+	WorktreeID         *string
+	WorktreeMode       WorktreeMode
+	WorkItemID         *string
+	DependsOnTaskIDs   []string
+	VerificationPolicy json.RawMessage
+	MaxAttempts        int64
+}
+
+// SpawnTaskInput captures parameters for spawning a single Swarm task.
+type SpawnTaskInput struct {
+	CoordinatorSessionID string
+	CoordinatorBotID     string
+	SwarmID              *string
+	Spec                 SpawnSpec
+	Depth                int64
+	Traceparent          *string
+	Tracestate           *string
+	DispatchRun          bool
+}
+
+// SpawnBatchInput captures parameters for spawning a batch of Swarm tasks.
+type SpawnBatchInput struct {
+	CoordinatorSessionID string
+	CoordinatorBotID     string
+	SwarmID              *string
+	Items                []SpawnSpec
+	Traceparent          *string
+	Tracestate           *string
+	DispatchRun          bool
+}
+
+// SpawnResult summarizes a spawned or reassigned task and its dispatch.
+type SpawnResult struct {
+	Task                TaskView                   `json:"task"`
+	Dispatch            DispatchView               `json:"dispatch"`
+	Target              routing.ResolvedPeerTarget `json:"target"`
+	WokeRunID           *string                    `json:"woke_run_id,omitempty"`
+	DeliveryDisposition *string                    `json:"delivery_disposition,omitempty"`
+}
+
+// StatusInput captures query parameters for Service.Status.
+type StatusInput struct {
+	SwarmID         *string
+	CallerSessionID string
+	Status          *TaskStatus
+	Limit           int
+}
+
+// StatusSnapshot summarizes tasks, dispatches, and status counts for a Swarm.
+type StatusSnapshot struct {
+	SwarmID        string         `json:"swarm_id"`
+	Tasks          []TaskView     `json:"tasks"`
+	Dispatches     []DispatchView `json:"dispatches"`
+	CountsByStatus map[string]int `json:"counts_by_status"`
+}
+
+// TaskListResponse is the paginated response for GET /v1/swarms/:swarm_id/tasks.
+type TaskListResponse struct {
+	Items      []TaskView `json:"items"`
+	NextCursor *string    `json:"next_cursor,omitempty"`
+	HasMore    bool       `json:"has_more"`
+}
+
+// ListSwarmTasksInput configures paginated read-only task listing.
+type ListSwarmTasksInput struct {
+	SwarmID string
+	Status  *TaskStatus
+	Cursor  string
+	Limit   int
+}
+
+// ReassignTaskInput captures parameters for reassigning an active Swarm task.
+type ReassignTaskInput struct {
+	TaskID          string
+	To              string
+	CallerSessionID string
+	CallerBotID     string
+	ExpectedSwarmID *string
+	WorktreeID      *string
+	Reason          *string
+	Traceparent     *string
+	Tracestate      *string
+	DispatchRun     bool
+}
+
+// CompleteTaskInput captures parameters for fenced worker progress or completion.
+type CompleteTaskInput struct {
+	TaskID           string
+	DispatchID       string
+	Status           TaskStatus
+	CallerSessionID  string
+	CallerBotID      string
+	CallerDispatchID *string
+	Result           json.RawMessage
+	Summary          *string
+	ExpectedSwarmID  *string
+}
+
+// CompleteTaskResult returns the updated task and dispatch views.
+type CompleteTaskResult struct {
+	Task     TaskView     `json:"task"`
+	Dispatch DispatchView `json:"dispatch"`
+}
+
+// SubmitTaskInput captures parameters for submitting a 4 KB HandoffPayload.
+type SubmitTaskInput struct {
+	TaskID           string
+	DispatchID       string
+	HandoffPayload   json.RawMessage
+	CallerSessionID  string
+	CallerBotID      string
+	CallerDispatchID *string
+	ExpectedSwarmID  *string
+}
+
+// ReviewTaskInput captures parameters for an independent reviewer's verdict.
+type ReviewTaskInput struct {
+	TaskID          string
+	ReceiptID       string
+	ReviewerBotID   string
+	Verdict         VerificationVerdict
+	Notes           *string
+	CallerSessionID string
+	ExpectedSwarmID *string
+}
+
+// VerificationOutcome is the structured result returned by Submit and Review.
+type VerificationOutcome struct {
+	Task            TaskView                 `json:"task"`
+	Dispatch        DispatchView             `json:"dispatch"`
+	Receipt         *VerificationReceiptView `json:"receipt,omitempty"`
+	Verdict         string                   `json:"verdict"`
+	FailureCount    *int64                   `json:"failure_count,omitempty"`
+	PromotedTaskIDs []string                 `json:"promoted_task_ids"`
+}
+
+// DagConvergenceReport summarizes whether a Swarm task DAG has stalled.
+type DagConvergenceReport struct {
+	SwarmID        string
+	CountsByStatus map[string]int
+	Stalled        bool
+	StalledReason  string
+}
+
+// Outbox and domain event patches emitted by Swarm transactions.
+type swarmTaskCreatedPatch struct {
+	Status           string `json:"status"`
+	ActiveDispatchID string `json:"active_dispatch_id"`
+	Title            string `json:"title"`
+}
+
+type swarmTaskUpdatedPatch struct {
+	Status            string  `json:"status"`
+	ActiveDispatchID  *string `json:"active_dispatch_id,omitempty"`
+	AssignedBotID     *string `json:"assigned_bot_id,omitempty"`
+	AssignedSessionID *string `json:"assigned_session_id,omitempty"`
+	PromotedByDAG     bool    `json:"promoted_by_dag,omitempty"`
+}
+
+type swarmDispatchPatch struct {
+	TaskID  string `json:"task_id"`
+	Attempt int64  `json:"attempt,omitempty"`
+	Status  string `json:"status"`
+}
+
+type swarmDAGStalledPayload struct {
+	Event          string         `json:"event"`
+	SwarmID        string         `json:"swarm_id"`
+	CountsByStatus map[string]int `json:"counts_by_status"`
+	Reason         string         `json:"reason"`
+}
+
+type botMessageOutboxPatch struct {
+	Kind         string  `json:"kind,omitempty"`
+	Status       string  `json:"status"`
+	ThreadID     *string `json:"thread_id,omitempty"`
+	ReplyToMsgID *string `json:"reply_to_msg_id,omitempty"`
+}
+
+type linkedWorkItemSyncPatch struct {
+	Status      string  `json:"status"`
+	Title       string  `json:"title"`
+	SwarmTaskID *string `json:"swarm_task_id,omitempty"`
+	OwnerBotID  *string `json:"owner_bot_id,omitempty"`
+}
+
+type taskHydrationMaps struct {
+	sessionBotIDs    map[string]string
+	botNames         map[string]string
+	worktreeBranches map[string]string
+}
+
+func (m taskHydrationMaps) resolve(row *model.SwarmTask) (originBotID, originName, assignedName, wtBranch *string) {
+	if row.OriginBotID != nil {
+		originBotID = row.OriginBotID
+	} else if bid, ok := m.sessionBotIDs[row.CoordinatorSessionID]; ok {
+		b := bid
+		originBotID = &b
+	}
+	if originBotID != nil {
+		if name, ok := m.botNames[*originBotID]; ok {
+			n := name
+			originName = &n
+		}
+	}
+	if row.AssignedBotID != nil {
+		if name, ok := m.botNames[*row.AssignedBotID]; ok {
+			n := name
+			assignedName = &n
+		}
+	}
+	if row.WorktreeID != nil {
+		if br, ok := m.worktreeBranches[*row.WorktreeID]; ok && br != "" {
+			b := br
+			wtBranch = &b
+		}
+	}
+	return originBotID, originName, assignedName, wtBranch
+}
+
+func rowToSwarmTaskView(row *model.SwarmTask, redactor ports.SecretRedactor, originBotID, originName, assignedName, wtBranch *string) TaskView {
+	spec := ports.RedactJSONObject(ports.ParseStoredJSONObject(row.SpecJSON), redactor)
+	result := ports.ParseOptionalStoredJSONObject(row.ResultJSON)
+	if result != nil {
+		result = ports.RedactJSONObject(result, redactor)
+	}
+	resolvedOrigin := originBotID
+	if resolvedOrigin == nil {
+		resolvedOrigin = row.OriginBotID
+	}
+	return TaskView{
+		ID:                   row.ID,
+		SwarmID:              row.SwarmID,
+		CoordinatorSessionID: row.CoordinatorSessionID,
+		OriginBotID:          resolvedOrigin,
+		OriginBotName:        originName,
+		Title:                row.Title,
+		Spec:                 spec,
+		Status:               projectPublicSwarmTaskStatus(row.Status),
+		ActiveDispatchID:     row.ActiveDispatchID,
+		AssignedBotID:        row.AssignedBotID,
+		AssignedBotName:      assignedName,
+		AssignedSessionID:    row.AssignedSessionID,
+		WorktreeID:           row.WorktreeID,
+		WorktreeBranch:       wtBranch,
+		Result:               result,
+		Revision:             row.Revision,
+		CreatedAt:            row.CreatedAt,
+		UpdatedAt:            row.UpdatedAt,
+	}
+}
+
+func rowToSwarmDispatchView(row *model.SwarmDispatch) DispatchView {
+	return DispatchView{
+		ID:          row.ID,
+		TaskID:      row.TaskID,
+		RunID:       row.RunID,
+		SessionID:   row.SessionID,
+		BotID:       row.BotID,
+		Attempt:     row.Attempt,
+		Status:      DispatchStatus(row.Status),
+		Traceparent: row.Traceparent,
+		Tracestate:  row.Tracestate,
+		StartedAt:   row.StartedAt,
+		EndedAt:     row.EndedAt,
+	}
+}
+
+func rowToVerificationReceiptView(row *model.VerificationReceipt) VerificationReceiptView {
+	var verdict *VerificationVerdict
+	if row.ReviewVerdict != nil {
+		v := VerificationVerdict(*row.ReviewVerdict)
+		verdict = &v
+	}
+	return VerificationReceiptView{
+		ID:            row.ID,
+		TaskID:        row.TaskID,
+		DispatchID:    row.DispatchID,
+		HeadSHA:       row.HeadSHA,
+		Command:       row.Command,
+		ExitCode:      row.ExitCode,
+		StdoutTail:    row.StdoutTail,
+		ReviewerBotID: row.ReviewerBotID,
+		ReviewVerdict: verdict,
+		ReviewNotes:   row.ReviewNotes,
+		VerifiedAt:    row.VerifiedAt,
+	}
+}

@@ -17,7 +17,10 @@ import (
 	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
-	svc "github.com/LunaY77/ello/server/biz/service/orchestrate"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
+	orchports "github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -30,21 +33,21 @@ const callerScopeKey callerScopeCtxKey = 1
 // Config wires dependencies for the thin Orchestrate Hertz Handler via
 // explicit constructor injection.
 type Config struct {
-	Swarm        *svc.SwarmService
-	Mailbox      *svc.MailboxService
-	Workflow     *svc.WorkflowEngine
+	Swarm        *swarm.Service
+	Mailbox      *mailbox.Service
+	Workflow     *workflow.Engine
 	DrainChecker middleware.DrainChecker
-	Redactor     svc.SecretRedactor
+	Redactor     orchports.SecretRedactor
 }
 
 // Handler wires the 10 public control-plane routes and 10 internal Agent Bridge
-// routes to biz/service/orchestrate.
+// routes to biz/service/orchestrate/{swarm,mailbox,workflow}.
 type Handler struct {
-	swarm        *svc.SwarmService
-	mailbox      *svc.MailboxService
-	workflow     *svc.WorkflowEngine
+	swarm        *swarm.Service
+	mailbox      *mailbox.Service
+	workflow     *workflow.Engine
 	drainChecker middleware.DrainChecker
-	redactor     svc.SecretRedactor
+	redactor     orchports.SecretRedactor
 }
 
 // NewHandler constructs a thin Orchestrate Hertz Handler.
@@ -59,25 +62,25 @@ func NewHandler(cfg Config) *Handler {
 }
 
 // SetCallerScope attaches the authenticated run token scope to c.
-func SetCallerScope(c *app.RequestContext, scope *svc.CallerScope) {
+func SetCallerScope(c *app.RequestContext, scope *orchports.CallerScope) {
 	if c != nil && scope != nil {
 		c.Set(callerScopeReqKey, scope)
 	}
 }
 
 // WithCallerScope attaches the authenticated run token scope to ctx.
-func WithCallerScope(ctx context.Context, scope *svc.CallerScope) context.Context {
+func WithCallerScope(ctx context.Context, scope *orchports.CallerScope) context.Context {
 	return context.WithValue(ctx, callerScopeKey, scope)
 }
 
-func resolveCallerScope(ctx context.Context, c *app.RequestContext) (*svc.CallerScope, bool) {
+func resolveCallerScope(ctx context.Context, c *app.RequestContext) (*orchports.CallerScope, bool) {
 	if c != nil {
 		if v, ok := c.Get(callerScopeReqKey); ok {
-			if s, ok2 := v.(*svc.CallerScope); ok2 && s != nil {
+			if s, ok2 := v.(*orchports.CallerScope); ok2 && s != nil {
 				return s, true
 			}
 			if b, ok2 := v.(*botsvc.InternalCallerScope); ok2 && b != nil {
-				return &svc.CallerScope{
+				return &orchports.CallerScope{
 					RunID:      b.RunID,
 					SessionID:  b.SessionID,
 					BotID:      b.BotID,
@@ -89,7 +92,7 @@ func resolveCallerScope(ctx context.Context, c *app.RequestContext) (*svc.Caller
 		}
 	}
 	if ctx != nil {
-		if s, ok := ctx.Value(callerScopeKey).(*svc.CallerScope); ok && s != nil {
+		if s, ok := ctx.Value(callerScopeKey).(*orchports.CallerScope); ok && s != nil {
 			return s, true
 		}
 	}
@@ -125,7 +128,7 @@ func writeInternalDomainError(c *app.RequestContext, err error) {
 	WriteInternalError(c, e.HTTPStatus, e.Key, e.Message, e.Retryable, e.Details)
 }
 
-func requireInternalScope(ctx context.Context, c *app.RequestContext) (*svc.CallerScope, bool) {
+func requireInternalScope(ctx context.Context, c *app.RequestContext) (*orchports.CallerScope, bool) {
 	scope, ok := resolveCallerScope(ctx, c)
 	if !ok {
 		WriteInternalError(c, http.StatusUnauthorized, "INVALID_RUN_TOKEN", "Missing, invalid, expired, or revoked ELLO_RUN_TOKEN.", false, nil)
@@ -138,7 +141,7 @@ func requireInternalScope(ctx context.Context, c *app.RequestContext) (*svc.Call
 	return scope, true
 }
 
-func assertScopeHeadersMatch(c *app.RequestContext, scope *svc.CallerScope) error {
+func assertScopeHeadersMatch(c *app.RequestContext, scope *orchports.CallerScope) error {
 	checks := [][2]string{
 		{"X-Ello-Run-Id", scope.RunID},
 		{"X-Ello-Session-Id", scope.SessionID},
@@ -172,7 +175,7 @@ func derefTrimmed(p *string) string {
 // bound to a swarm (scope.SwarmID != nil), any request-body swarm_id must match
 // it exactly (otherwise 403 SWARM_SCOPE_FORBIDDEN), and omitted body swarm_id
 // inherits scope.SwarmID.
-func resolveScopedSwarmID(scope *svc.CallerScope, reqSwarmID *string) (string, error) {
+func resolveScopedSwarmID(scope *orchports.CallerScope, reqSwarmID *string) (string, error) {
 	tokSwarm := ""
 	if scope != nil {
 		tokSwarm = derefTrimmed(scope.SwarmID)

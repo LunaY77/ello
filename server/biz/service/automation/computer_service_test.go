@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -323,6 +326,182 @@ func TestComputerUseBlockedHotkeysTable(t *testing.T) {
 		}
 		if !tc.wantBlock && err != nil {
 			t.Errorf("%s: expected nil, got %v", tc.name, err)
+		}
+	}
+}
+
+func TestComputerFailClosedRPCAndToggleAndCrossPlatformL3(t *testing.T) {
+	ctx := context.Background()
+	svc, dispatcher, _, clockPtr, botID := newComputerTestSetup(t, nil, nil, 10)
+	if _, err := svc.SetEnabled(true); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	dispatcher.registerHost(t, "mac_fc", []hostbridge.Capability{hostbridge.CapabilityMacOSComputerUse}, "", "darwin")
+	fullCtx := ComputerExecutionContext{
+		BotID:                 botID,
+		SessionPermissionMode: permission.ModeFullAccess,
+		PermissionPolicy:      permission.Policy{AllowFullAccess: true},
+		CallerKey:             "caller_fc",
+	}
+	notes := "Notes"
+
+	// 1. Malformed JSON from host RPC MUST fail closed on Status, Apps, Snapshot, Screenshot, Action.
+	dispatcher.callFunc = func(_ context.Context, _, _ string, _ any) (json.RawMessage, error) {
+		return json.RawMessage(`{truncated-json`), nil
+	}
+	status := svc.GetStatus(ctx, "")
+	if status.Available || status.Error == nil {
+		t.Fatalf("expected malformed computer.status to report Available=false with Error, got %+v", status)
+	}
+	if _, err := svc.ListApps(ctx, true, true, fullCtx); !errors.Is(err, errno.BrowserDriverError) {
+		t.Fatalf("expected BrowserDriverError on malformed computer.apps, got %v", err)
+	}
+	if _, err := svc.CaptureSnapshot(ctx, ComputerSnapshotRequest{App: &notes}, fullCtx); !errors.Is(err, errno.BrowserDriverError) {
+		t.Fatalf("expected BrowserDriverError on malformed computer.snapshot, got %v", err)
+	}
+	if _, err := svc.CaptureScreenshot(ctx, ComputerScreenshotRequest{App: &notes}, fullCtx); !errors.Is(err, errno.BrowserDriverError) {
+		t.Fatalf("expected BrowserDriverError on malformed computer.screenshot, got %v", err)
+	}
+	if _, err := svc.ExecuteAction(ctx, ComputerActionRequest{Action: ComputerActionClick, App: &notes}, fullCtx); !errors.Is(err, errno.BrowserDriverError) {
+		t.Fatalf("expected BrowserDriverError on malformed computer.action, got %v", err)
+	}
+
+	// 2. Omitted "ok" boolean in valid JSON MUST fail closed (OK == false).
+	dispatcher.callFunc = func(_ context.Context, _, _ string, _ any) (json.RawMessage, error) {
+		return json.RawMessage(`{"app_name":"Notes","window_title":"Draft","effect":"confirmed","route":"ax_direct"}`), nil
+	}
+	if apps, err := svc.ListApps(ctx, true, false, fullCtx); err != nil || apps.OK {
+		t.Fatalf("expected ListApps OK=false when ok omitted, got %+v err=%v", apps, err)
+	}
+	if snap, err := svc.CaptureSnapshot(ctx, ComputerSnapshotRequest{App: &notes}, fullCtx); err != nil || snap.OK {
+		t.Fatalf("expected CaptureSnapshot OK=false when ok omitted, got %+v err=%v", snap, err)
+	}
+	if act, err := svc.ExecuteAction(ctx, ComputerActionRequest{Action: ComputerActionClick, App: &notes}, fullCtx); err != nil || act.OK {
+		t.Fatalf("expected ExecuteAction OK=false when ok omitted, got %+v err=%v", act, err)
+	}
+
+	// 3. CaptureScreenshot enforces post-response L3 window title block and succeeds on allowed window.
+	dispatcher.callFunc = func(_ context.Context, _, _ string, _ any) (json.RawMessage, error) {
+		return json.RawMessage(`{"ok":true,"app_name":"Notes","window_title":"User Account Control","data_base64":"AAAA","frame_valid":true}`), nil
+	}
+	if _, err := svc.CaptureScreenshot(ctx, ComputerScreenshotRequest{App: &notes}, fullCtx); !errors.Is(err, errno.HardBlockedL3) {
+		t.Fatalf("expected HARD_BLOCKED_L3 on Windows UAC screenshot title, got %v", err)
+	}
+	dispatcher.callFunc = func(_ context.Context, _, _ string, _ any) (json.RawMessage, error) {
+		return json.RawMessage(`{"ok":true,"app_name":"Notes","window_title":"Draft","mime_type":"image/png","data_base64":"iVBORw0=","frame_valid":true}`), nil
+	}
+	shot, err := svc.CaptureScreenshot(ctx, ComputerScreenshotRequest{App: &notes}, fullCtx)
+	if err != nil || !shot.OK || !shot.FrameValid || shot.DataBase64 != "iVBORw0=" {
+		t.Fatalf("unexpected valid CaptureScreenshot result: %+v err=%v", shot, err)
+	}
+
+	// 4. Cross-platform L3 blocklist covers Windows & Linux credential/security apps.
+	for _, blockedApp := range []string{
+		"Credential Manager",
+		"Windows Security",
+		"consent.exe",
+		"User Account Control",
+		"gnome-keyring",
+		"seahorse",
+		"kwalletmanager",
+		"polkit-gnome-authentication-agent",
+	} {
+		if err := AssertNotL3BlockedTarget(blockedApp, "", ""); !errors.Is(err, errno.HardBlockedL3) {
+			t.Fatalf("expected HARD_BLOCKED_L3 for %q, got %v", blockedApp, err)
+		}
+	}
+
+	// 5. ComputerToggleStore MUST fail closed on corrupted JSON and symlink without env fallback.
+	corruptHome := t.TempDir()
+	corruptCfg := filepath.Join(corruptHome, ComputerUseConfigFilename)
+	if err := os.WriteFile(corruptCfg, []byte(`{not-valid-json`), 0o600); err != nil {
+		t.Fatalf("write corrupt config: %v", err)
+	}
+	envTrue := func(k string) (string, bool) {
+		if k == ComputerUseEnvVar {
+			return "1", true
+		}
+		return "", false
+	}
+	corruptStore := NewComputerToggleStore(corruptHome, envTrue, nil)
+	if st := corruptStore.ReadState(); st.Enabled || st.Source != "config_error" {
+		t.Fatalf("expected fail-closed config_error on corrupt JSON despite env=1, got %+v", st)
+	}
+	if runtime.GOOS != "windows" {
+		symHome := t.TempDir()
+		targetFile := filepath.Join(symHome, "real.json")
+		if err := os.WriteFile(targetFile, []byte(`{"enabled":true}`), 0o600); err != nil {
+			t.Fatalf("write targetFile: %v", err)
+		}
+		if err := os.Symlink(targetFile, filepath.Join(symHome, ComputerUseConfigFilename)); err != nil {
+			t.Fatalf("create symlink: %v", err)
+		}
+		symStore := NewComputerToggleStore(symHome, envTrue, nil)
+		if st := symStore.ReadState(); st.Enabled || st.Source != "config_error" {
+			t.Fatalf("expected fail-closed config_error on symlink despite env=1, got %+v", st)
+		}
+	}
+
+	// 6. ComputerRateLimiter (x/time/rate) evicts idle caller buckets after 2*window.
+	lim := NewComputerRateLimiter(2, time.Minute, func() time.Time { return *clockPtr })
+	if err := lim.Allow("caller_a"); err != nil {
+		t.Fatalf("allow caller_a: %v", err)
+	}
+	if err := lim.Allow("caller_b"); err != nil {
+		t.Fatalf("allow caller_b: %v", err)
+	}
+	if lim.BucketCount() != 2 {
+		t.Fatalf("expected 2 buckets, got %d", lim.BucketCount())
+	}
+	*clockPtr = clockPtr.Add(3 * time.Minute)
+	if err := lim.Allow("caller_c"); err != nil {
+		t.Fatalf("allow caller_c after idle window: %v", err)
+	}
+	if lim.BucketCount() != 1 {
+		t.Fatalf("expected idle buckets evicted leaving 1 bucket, got %d", lim.BucketCount())
+	}
+}
+
+func TestComputerExecuteActionPIDOnlyBlocksL3Response(t *testing.T) {
+	ctx := context.Background()
+	svc, dispatcher, _, _, botID := newComputerTestSetup(t, nil, nil, 10)
+	if _, err := svc.SetEnabled(true); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	dispatcher.registerHost(t, "mac_pid_l3", []hostbridge.Capability{hostbridge.CapabilityMacOSComputerUse}, "", "darwin")
+	fullCtx := ComputerExecutionContext{
+		BotID:                 botID,
+		SessionPermissionMode: permission.ModeFullAccess,
+		PermissionPolicy:      permission.Policy{AllowFullAccess: true},
+		CallerKey:             "caller_pid_l3",
+	}
+	pid := 4242
+
+	for _, tc := range []struct {
+		name string
+		resp string
+	}{
+		{
+			name: "PID-only resolves to 1Password app/bundle",
+			resp: `{"ok":true,"app_name":"1Password","bundle_id":"com.1password.1password","effect":"confirmed","route":"ax_direct"}`,
+		},
+		{
+			name: "PID-only resolves to Keychain process_name",
+			resp: `{"ok":true,"app_name":"Helper","process_name":"Keychain Access","effect":"confirmed","route":"ax_direct"}`,
+		},
+		{
+			name: "PID-only resolves to OS security prompt window_title",
+			resp: `{"ok":true,"app_name":"Notes","window_title":"Touch ID Authentication","effect":"confirmed","route":"ax_direct"}`,
+		},
+	} {
+		dispatcher.callFunc = func(_ context.Context, _, _ string, _ any) (json.RawMessage, error) {
+			return json.RawMessage(tc.resp), nil
+		}
+		if _, err := svc.ExecuteAction(ctx, ComputerActionRequest{
+			Action: ComputerActionClick,
+			PID:    &pid,
+		}, fullCtx); !errors.Is(err, errno.HardBlockedL3) {
+			t.Fatalf("%s: expected HARD_BLOCKED_L3, got %v", tc.name, err)
 		}
 	}
 }

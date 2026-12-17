@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -296,7 +298,7 @@ func TestSwarmVerifierReworkCircuitBreakerAndIndependentReview(t *testing.T) {
 	// Stub verifier command execution so tests run deterministically in milliseconds.
 	failNext := true
 	gate := NewSwarmVerifierGate(db)
-	gate.runExec = func(_ context.Context, argv []string, _ string, _ time.Duration) (int, string) {
+	gate.SetExecFunc(func(_ context.Context, argv []string, _ string, _ time.Duration) (int, string) {
 		if len(argv) >= 2 && argv[0] == "git" && argv[1] == "rev-parse" {
 			return 0, "abc123def456"
 		}
@@ -307,7 +309,7 @@ func TestSwarmVerifierReworkCircuitBreakerAndIndependentReview(t *testing.T) {
 			return 1, "unit test failed"
 		}
 		return 0, "all tests passed"
-	}
+	})
 
 	swarmSvc, err := NewSwarmService(db, WithSwarmVerifier(gate))
 	if err != nil {
@@ -439,5 +441,230 @@ func TestSwarmVerifierReworkCircuitBreakerAndIndependentReview(t *testing.T) {
 	})
 	if err != nil || approved.Verdict != "verified_completed" || approved.Task.Status != SwarmTaskCompleted {
 		t.Fatalf("expected verified_completed, got %+v err=%v", approved, err)
+	}
+}
+
+func TestSwarmFailClosedCorruptedJSONAndCountsConsistency(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+	coord := seedBotAndSession(t, db, "coord-fc", "native", nil, nil)
+	worker := seedBotAndSession(t, db, "worker-fc", "native", nil, nil)
+
+	swarmSvc, err := NewSwarmService(db)
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+
+	makeHandoff := func(taskID, dispID string) json.RawMessage {
+		return mustJSONRaw(t, HandoffPayload{
+			SchemaVersion:   "1.0",
+			TaskID:          taskID,
+			DispatchID:      dispID,
+			Summary:         "Implemented fix and verified locally.",
+			ChangedFiles:    []HandoffChangedFile{{Path: "main.go", Added: 1, Removed: 0}},
+			UnresolvedRisks: []string{},
+		})
+	}
+
+	// 1. Corrupted verification_policy_json MUST fail closed on Submit (never auto-complete).
+	task1, err := swarmSvc.Spawn(ctx, SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		Spec: SwarmSpawnSpec{
+			To:    worker.BotID,
+			Title: "Corrupt policy task",
+		},
+	})
+	if err != nil {
+		t.Fatalf("spawn task1: %v", err)
+	}
+	if _, err := db.WriterQuery.SwarmTask.WithContext(ctx).
+		Where(db.WriterQuery.SwarmTask.ID.Eq(task1.Task.ID)).
+		Update(db.WriterQuery.SwarmTask.VerificationPolicyJSON, "{corrupt-json"); err != nil {
+		t.Fatalf("corrupt verification_policy_json: %v", err)
+	}
+	if _, err := swarmSvc.Submit(ctx, SubmitTaskInput{
+		TaskID:          task1.Task.ID,
+		DispatchID:      task1.Dispatch.ID,
+		HandoffPayload:  makeHandoff(task1.Task.ID, task1.Dispatch.ID),
+		CallerSessionID: task1.Target.SessionID,
+		CallerBotID:     worker.BotID,
+	}); err == nil {
+		t.Fatal("expected Submit to fail closed on corrupted verification_policy_json, got nil error")
+	}
+
+	// 2. RequireCleanGit with empty worktreePath MUST fail closed via Submit.
+	task2, err := swarmSvc.Spawn(ctx, SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		SwarmID:              &task1.Task.SwarmID,
+		Spec: SwarmSpawnSpec{
+			To:                 worker.BotID,
+			Title:              "Clean git no worktree",
+			VerificationPolicy: mustJSONRaw(t, VerificationPolicy{RequireCleanGit: true, TimeoutSeconds: 60}),
+			MaxAttempts:        1,
+		},
+	})
+	if err != nil {
+		t.Fatalf("spawn task2: %v", err)
+	}
+	cleanRes, err := swarmSvc.Submit(ctx, SubmitTaskInput{
+		TaskID:          task2.Task.ID,
+		DispatchID:      task2.Dispatch.ID,
+		HandoffPayload:  makeHandoff(task2.Task.ID, task2.Dispatch.ID),
+		CallerSessionID: task2.Target.SessionID,
+		CallerBotID:     worker.BotID,
+	})
+	if err != nil {
+		t.Fatalf("Submit task2 error: %v", err)
+	}
+	if cleanRes.Verdict == "verified_completed" || cleanRes.Task.Status == SwarmTaskCompleted {
+		t.Fatalf("expected RequireCleanGit with empty worktree path to fail closed, got %+v", cleanRes)
+	}
+
+	// 3. Corrupted depends_on_task_ids_json MUST fail closed when completing upstream.
+	task3, err := swarmSvc.Spawn(ctx, SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		SwarmID:              &task1.Task.SwarmID,
+		Spec: SwarmSpawnSpec{
+			To:    worker.BotID,
+			Title: "Upstream task without policy",
+		},
+	})
+	if err != nil {
+		t.Fatalf("spawn task3: %v", err)
+	}
+	depTask, err := swarmSvc.Spawn(ctx, SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		SwarmID:              &task1.Task.SwarmID,
+		Spec: SwarmSpawnSpec{
+			To:               worker.BotID,
+			Title:            "Dependent task",
+			DependsOnTaskIDs: []string{task3.Task.ID},
+		},
+	})
+	if err != nil {
+		t.Fatalf("spawn depTask: %v", err)
+	}
+
+	// Status().CountsByStatus MUST match projected Status().Tasks statuses 1:1.
+	snap, err := swarmSvc.Status(ctx, SwarmStatusInput{
+		SwarmID:         &task1.Task.SwarmID,
+		CallerSessionID: coord.SessionID,
+	})
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	projectedCounts := make(map[string]int)
+	for _, tv := range snap.Tasks {
+		projectedCounts[string(tv.Status)]++
+	}
+	for statusKey, want := range projectedCounts {
+		if snap.CountsByStatus[statusKey] != want {
+			t.Fatalf("CountsByStatus[%q]=%d mismatches projected task count=%d", statusKey, snap.CountsByStatus[statusKey], want)
+		}
+	}
+
+	if _, err := db.WriterQuery.SwarmTask.WithContext(ctx).
+		Where(db.WriterQuery.SwarmTask.ID.Eq(depTask.Task.ID)).
+		Update(db.WriterQuery.SwarmTask.DependsOnTaskIDsJSON, "{bad-array"); err != nil {
+		t.Fatalf("corrupt depends_on_task_ids_json: %v", err)
+	}
+	if _, err := swarmSvc.Complete(ctx, CompleteTaskInput{
+		TaskID:          task3.Task.ID,
+		DispatchID:      task3.Dispatch.ID,
+		Status:          SwarmTaskCompleted,
+		CallerSessionID: task3.Target.SessionID,
+		CallerBotID:     worker.BotID,
+	}); err == nil {
+		t.Fatal("expected Complete to fail closed when dependent task has corrupted depends_on_task_ids_json")
+	}
+}
+
+func TestSwarmVerifierTimeoutKillsGrandchildPromptly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell grandchild timeout test")
+	}
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+
+	wtDir := t.TempDir()
+	for _, args := range [][]string{
+		{"init"},
+		{"config", "user.email", "test@ello.local"},
+		{"config", "user.name", "Ello Test"},
+		{"commit", "--allow-empty", "-m", "init"},
+	} {
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = wtDir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, string(out))
+		}
+	}
+
+	scriptDir := t.TempDir()
+	scriptPath := filepath.Join(scriptDir, "hang.sh")
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\nsleep 10 &\nwait\n"), 0o700); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+
+	projID, wtID, _ := seedProjectWorktreeConnector(t, db, wtDir)
+	coord := seedBotAndSession(t, db, "lead", "native", &projID, &wtID)
+	worker := seedBotAndSession(t, db, "dev", "native", &projID, &wtID)
+
+	swarmSvc, err := NewSwarmService(db)
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+	policyJSON := mustJSONRaw(t, VerificationPolicy{
+		Command:         &scriptPath,
+		TimeoutSeconds:  1,
+		RequireCleanGit: true,
+	})
+	spawned, err := swarmSvc.Spawn(ctx, SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		Spec: SwarmSpawnSpec{
+			To:                 worker.BotID,
+			Title:              "Grandchild timeout test",
+			WorktreeID:         &wtID,
+			WorktreeMode:       WorktreeModeExistingExclusive,
+			MaxAttempts:        1,
+			VerificationPolicy: policyJSON,
+		},
+	})
+	if err != nil {
+		t.Fatalf("spawn task: %v", err)
+	}
+
+	handoff := mustJSONRaw(t, HandoffPayload{
+		SchemaVersion:   "1.0",
+		TaskID:          spawned.Task.ID,
+		DispatchID:      spawned.Dispatch.ID,
+		Summary:         "Trigger deterministic verifier timeout.",
+		ChangedFiles:    []HandoffChangedFile{},
+		UnresolvedRisks: []string{},
+	})
+	start := time.Now()
+	out, err := swarmSvc.Submit(ctx, SubmitTaskInput{
+		TaskID:          spawned.Task.ID,
+		DispatchID:      spawned.Dispatch.ID,
+		HandoffPayload:  handoff,
+		CallerSessionID: spawned.Target.SessionID,
+		CallerBotID:     worker.BotID,
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if out.Receipt == nil || out.Receipt.ExitCode != 124 {
+		t.Fatalf("expected timeout receipt exit_code=124, got %+v", out.Receipt)
+	}
+	if elapsed > 4*time.Second {
+		t.Fatalf("expected verifier timeout to reap grandchild promptly (<4s), took %s", elapsed)
 	}
 }

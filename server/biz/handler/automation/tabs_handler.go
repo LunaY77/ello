@@ -7,7 +7,8 @@ import (
 
 	automodel "github.com/LunaY77/ello/server/biz/model/public/automation"
 	"github.com/LunaY77/ello/server/biz/pack"
-	svc "github.com/LunaY77/ello/server/biz/service/automation"
+	"github.com/LunaY77/ello/server/biz/service/automation/browser"
+	autoports "github.com/LunaY77/ello/server/biz/service/automation/ports"
 	"github.com/LunaY77/ello/server/biz/service/permission"
 	"github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -32,7 +33,7 @@ func (h *Handler) ListBrowserTabs(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	pack.OK(c, svc.BrowserTabListResponse{Items: items})
+	pack.OK(c, browser.TabListResponse{Items: items})
 }
 
 // CreateBrowserTab handles POST /v1/browser/tabs.
@@ -50,7 +51,7 @@ func (h *Handler) CreateBrowserTab(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	view, err := h.browser.CreateTab(ctx, svc.CreateTabInput{
+	view, err := h.browser.CreateTab(ctx, browser.CreateTabInput{
 		ProfileID:            req.GetProfileId(),
 		SessionID:            req.SessionId,
 		ProjectID:            req.ProjectId,
@@ -103,12 +104,12 @@ func (h *Handler) PatchBrowserTab(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	var hostKind *svc.BrowserHostKind
+	var hostKind *browser.HostKind
 	if req.HostKind != nil {
-		hk := svc.BrowserHostKind(*req.HostKind)
+		hk := browser.HostKind(*req.HostKind)
 		hostKind = &hk
 	}
-	view, err := h.browser.UpdateTab(ctx, req.GetBrowserTabId(), svc.UpdateTabInput{
+	view, err := h.browser.UpdateTab(ctx, req.GetBrowserTabId(), browser.UpdateTabInput{
 		URL:            req.Url,
 		Title:          req.Title,
 		HostKind:       hostKind,
@@ -151,7 +152,7 @@ func (h *Handler) ExecuteBrowserTabAction(ctx context.Context, c *app.RequestCon
 	if !h.ensureBrowser(c) {
 		return
 	}
-	if err := svc.ValidateStrictActionPayloadJSON(c.Request.Body()); err != nil {
+	if err := browser.ValidateStrictActionPayloadJSON(c.Request.Body()); err != nil {
 		pack.Error(c, err)
 		return
 	}
@@ -189,7 +190,7 @@ func (h *Handler) ExecuteBrowserTabBatch(ctx context.Context, c *app.RequestCont
 	if !h.ensureBrowser(c) {
 		return
 	}
-	if err := svc.ValidateStrictNestedStepKeys(c.Request.Body()); err != nil {
+	if err := browser.ValidateStrictNestedStepKeys(c.Request.Body()); err != nil {
 		pack.Error(c, err)
 		return
 	}
@@ -241,7 +242,7 @@ func (h *Handler) GetBrowserTabSnapshot(ctx context.Context, c *app.RequestConte
 	delta := req.Delta == nil || *req.Delta
 	interactiveOnly := req.InteractiveOnly == nil || *req.InteractiveOnly
 	compact := req.Compact == nil || *req.Compact
-	execCtx := svc.BrowserExecutionContext{
+	execCtx := browser.ExecutionContext{
 		BotID:                 req.GetBotId(),
 		SessionID:             req.SessionId,
 		SessionPermissionMode: permission.Mode(req.GetSessionPermissionMode()),
@@ -278,7 +279,7 @@ func (h *Handler) TakeoverBrowserTabHandoff(ctx context.Context, c *app.RequestC
 		pack.Error(c, err)
 		return
 	}
-	pack.OK(c, svc.HandoffTakeoverResponse{Tab: tab})
+	pack.OK(c, browser.HandoffTakeoverResponse{Tab: tab})
 }
 
 // ResumeBrowserTabHandoff handles POST /v1/browser/tabs/:browser_tab_id/handoff/resume.
@@ -303,12 +304,12 @@ func (h *Handler) ResumeBrowserTabHandoff(ctx context.Context, c *app.RequestCon
 		pack.Error(c, err)
 		return
 	}
-	pack.OK(c, svc.HandoffResumeResponse{Tab: tab, ResolvedInboxItemID: resolvedID})
+	pack.OK(c, browser.HandoffResumeResponse{Tab: tab, ResolvedInboxItemID: resolvedID})
 }
 
-func publicActionToDomain(req *automodel.ExecuteBrowserTabActionRequest) (svc.BrowserActionRequest, svc.BrowserExecutionContext) {
-	return svc.BrowserActionRequest{
-		Action:          svc.BrowserActionKind(req.GetAction()),
+func publicActionToDomain(req *automodel.ExecuteBrowserTabActionRequest) (browser.ActionRequest, browser.ExecutionContext) {
+	return browser.ActionRequest{
+		Action:          browser.ActionKind(req.GetAction()),
 		URL:             req.Url,
 		Selector:        req.Selector,
 		Ref:             req.Ref,
@@ -322,7 +323,7 @@ func publicActionToDomain(req *automodel.ExecuteBrowserTabActionRequest) (svc.Br
 		TimeoutMS:       int(req.GetTimeoutMs()),
 		Cursor:          publicCursorToDomain(req.Cursor),
 		ExtraArgs:       publicExtraArgsToDomain(req.ExtraArgs),
-	}, svc.BrowserExecutionContext{
+	}, browser.ExecutionContext{
 		BotID:                 req.GetBotId(),
 		SessionID:             req.SessionId,
 		RunID:                 req.RunId,
@@ -337,14 +338,14 @@ func publicActionToDomain(req *automodel.ExecuteBrowserTabActionRequest) (svc.Br
 	}
 }
 
-func publicBatchToDomain(req *automodel.ExecuteBrowserTabBatchRequest) (svc.BrowserBatchRequest, svc.BrowserExecutionContext) {
-	steps := make([]svc.BrowserActionRequest, 0, len(req.GetSteps()))
+func publicBatchToDomain(req *automodel.ExecuteBrowserTabBatchRequest) (browser.BatchRequest, browser.ExecutionContext) {
+	steps := make([]browser.ActionRequest, 0, len(req.GetSteps()))
 	for _, st := range req.GetSteps() {
 		if st == nil {
 			continue
 		}
-		steps = append(steps, svc.BrowserActionRequest{
-			Action:          svc.BrowserActionKind(st.GetAction()),
+		steps = append(steps, browser.ActionRequest{
+			Action:          browser.ActionKind(st.GetAction()),
 			URL:             st.Url,
 			Selector:        st.Selector,
 			Ref:             st.Ref,
@@ -360,11 +361,11 @@ func publicBatchToDomain(req *automodel.ExecuteBrowserTabBatchRequest) (svc.Brow
 			ExtraArgs:       publicExtraArgsToDomain(st.ExtraArgs),
 		})
 	}
-	return svc.BrowserBatchRequest{
+	return browser.BatchRequest{
 		Steps:     steps,
 		Bail:      req.Bail,
 		ExpectURL: req.ExpectUrl,
-	}, svc.BrowserExecutionContext{
+	}, browser.ExecutionContext{
 		BotID:                 req.GetBotId(),
 		SessionID:             req.SessionId,
 		RunID:                 req.RunId,
@@ -379,25 +380,25 @@ func publicBatchToDomain(req *automodel.ExecuteBrowserTabBatchRequest) (svc.Brow
 	}
 }
 
-func publicSecretRefToDomain(ref *automodel.BrowserSecretRefPayload) *svc.SecretRef {
+func publicSecretRefToDomain(ref *automodel.BrowserSecretRefPayload) *autoports.SecretRef {
 	if ref == nil {
 		return nil
 	}
-	return &svc.SecretRef{SecretRef: ref.GetSecretRef()}
+	return &autoports.SecretRef{SecretRef: ref.GetSecretRef()}
 }
 
-func publicCursorToDomain(cur *automodel.BrowserCursorPosition) *svc.CursorPosition {
+func publicCursorToDomain(cur *automodel.BrowserCursorPosition) *browser.CursorPosition {
 	if cur == nil {
 		return nil
 	}
-	return &svc.CursorPosition{X: cur.GetX(), Y: cur.GetY(), Label: cur.Label}
+	return &browser.CursorPosition{X: cur.GetX(), Y: cur.GetY(), Label: cur.Label}
 }
 
-func publicExtraArgsToDomain(ex *automodel.BrowserActionExtraArgs) *svc.BrowserActionExtraArgs {
+func publicExtraArgsToDomain(ex *automodel.BrowserActionExtraArgs) *browser.ActionExtraArgs {
 	if ex == nil {
 		return nil
 	}
-	return &svc.BrowserActionExtraArgs{
+	return &browser.ActionExtraArgs{
 		Annotate:  ex.GetAnnotate(),
 		Direction: ex.GetDirection(),
 		Amount:    int(ex.GetAmount()),

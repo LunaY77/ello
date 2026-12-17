@@ -208,6 +208,7 @@ func TestWorkflowSchedulerCronAndOverlapSynctest(t *testing.T) {
 			db,
 			WithWorkflowWorkspaceRoot(tmpRoot),
 			WithWorkflowPollInterval(5*time.Second),
+			WithWorkflowSpawner(func(_ context.Context, fn func()) { go fn() }),
 			WithWorkflowExecutor(stubExecutor{fn: func(execCtx context.Context, _ WorkflowExecutionRequest) (WorkflowExecutionOutcome, error) {
 				ranCount.Add(1)
 				runStarted <- struct{}{}
@@ -222,8 +223,6 @@ func TestWorkflowSchedulerCronAndOverlapSynctest(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewWorkflowEngine: %v", err)
 		}
-		// Keep goroutines inside this synctest bubble rather than sharing a global worker pool across parallel bubbles.
-		eng.spawn = func(_ context.Context, fn func()) { go fn() }
 
 		// Create a 30s interval workflow with overlap_policy=skip.
 		wf, err := eng.CreateWorkflow(ctx, CreateWorkflowInput{
@@ -290,6 +289,7 @@ func TestOnceWaitEventVsDeadlineSynctest(t *testing.T) {
 			db,
 			WithWorkflowWorkspaceRoot(tmpRoot),
 			WithWorkflowPollInterval(5*time.Second),
+			WithWorkflowSpawner(func(_ context.Context, fn func()) { go fn() }),
 			WithWorkflowExecutor(stubExecutor{fn: func(_ context.Context, req WorkflowExecutionRequest) (WorkflowExecutionOutcome, error) {
 				wakeCount.Add(1)
 				wokeCh <- req.TriggerSource
@@ -299,8 +299,6 @@ func TestOnceWaitEventVsDeadlineSynctest(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewWorkflowEngine: %v", err)
 		}
-		// Keep goroutines inside this synctest bubble rather than sharing a global worker pool across parallel bubbles.
-		eng.spawn = func(_ context.Context, fn func()) { go fn() }
 
 		// Case 1: Event arrives before 10m deadline -> fires once on event; passing deadline never double-fires.
 		w1, err := eng.OnceWaits().CreateWait(ctx, CreateOnceWaitInput{
@@ -517,6 +515,7 @@ func TestWorkflowOutboxSingleEmitAndPromptBoundary(t *testing.T) {
 	}
 
 	// RenderWorkflowPrompt trust header outside fence + 8192-char recursive truncation.
+	// Untrusted actor_level inside eventPayload MUST be ignored unless server-verified trust is passed.
 	longText := strings.Repeat("a", MaxUntrustedEventFieldChars+2000)
 	payload := mustJSONRaw(t, struct {
 		ActorLevel string `json:"actor_level"`
@@ -525,23 +524,164 @@ func TestWorkflowOutboxSingleEmitAndPromptBoundary(t *testing.T) {
 		Subject    string `json:"subject"`
 		Body       string `json:"body"`
 	}{
-		ActorLevel: "other",
+		ActorLevel: "owner",
 		Source:     "github",
 		Repo:       "LunaY77/ello",
 		Subject:    "PR #220",
 		Body:       longText,
 	})
 	evName := "github.pr_comment"
-	rendered := RenderWorkflowPrompt("Review event", nil, &evName, payload)
+	unverifiedRendered := RenderWorkflowPrompt("Review event", nil, &evName, payload)
+	if strings.Contains(unverifiedRendered, "[Ello trust:") {
+		t.Fatalf("untrusted payload forged trust header:\n%s", unverifiedRendered[:min(len(unverifiedRendered), 400)])
+	}
+	rendered := RenderWorkflowPrompt("Review event", nil, &evName, payload, &EventTrustContext{
+		ActorLevel: "other",
+		Source:     "github",
+		Repo:       "LunaY77/ello",
+		Subject:    "PR #220",
+	})
 	trustIdx := strings.Index(rendered, "[Ello trust: actor_level=other")
 	fenceIdx := strings.Index(rendered, "[SECURITY BOUNDARY:")
 	if trustIdx < 0 || fenceIdx < 0 || trustIdx > fenceIdx {
 		t.Fatalf("expected actor_level=other trust header before SECURITY BOUNDARY fence, got:\n%s", rendered[:min(len(rendered), 400)])
 	}
-	if !strings.Contains(rendered, eventFieldTruncatedSuffix) || strings.Contains(rendered, longText) {
+	if !strings.Contains(rendered, "...[truncated]") || strings.Contains(rendered, longText) {
 		t.Fatalf("expected untrusted body field truncated to %d runes", MaxUntrustedEventFieldChars)
 	}
 	if utf8.RuneCountInString(rendered) >= MaxUntrustedEventFieldChars+1000 {
 		t.Fatalf("expected rendered prompt bounded by field truncation, got %d runes", utf8.RuneCountInString(rendered))
+	}
+}
+
+func TestWorkflowNilExecutorFailsClosedAndCronDSTEdgeCases(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+	bot := seedBotAndSession(t, db, "wf-nil-exec", "native", nil, nil)
+
+	// 1. Engine with nil executor MUST fail closed (never fake completed status).
+	eng, err := NewWorkflowEngine(db, WithWorkflowSpawner(func(_ context.Context, fn func()) { fn() }))
+	if err != nil {
+		t.Fatalf("NewWorkflowEngine: %v", err)
+	}
+	defer eng.Close()
+
+	wf, err := eng.CreateWorkflow(ctx, CreateWorkflowInput{
+		Name:        "No Executor WF",
+		BotID:       bot.BotID,
+		TriggerKind: WorkflowTriggerManual,
+		Prompt:      "Should fail closed",
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkflow: %v", err)
+	}
+	trig, err := eng.TriggerWorkflow(ctx, wf.ID, TriggerWorkflowInput{Source: WorkflowSourceManual})
+	if err != nil || !trig.Accepted {
+		t.Fatalf("TriggerWorkflow: trig=%+v err=%v", trig, err)
+	}
+
+	runs, err := eng.ListWorkflowRuns(ctx, wf.ID, ListWorkflowRunsOptions{Limit: 10})
+	if err != nil || len(runs.Items) != 1 {
+		t.Fatalf("ListWorkflowRuns: %+v err=%v", runs, err)
+	}
+	if runs.Items[0].Status != WorkflowRunFailed {
+		t.Fatalf("expected workflow run with nil executor to end failed, got %q", runs.Items[0].Status)
+	}
+
+	// 2. Cron wrapper (robfig/cron/v3) handles Sunday=7, rejects TZ= prefix & Feb 30, and respects DST.
+	if _, err := ParseCron("CRON_TZ=UTC 0 9 * * *"); !errors.Is(err, errno.WorkflowInvalidSchedule) {
+		t.Fatalf("expected CRON_TZ prefix rejected, got %v", err)
+	}
+	if _, err := ParseCron("0 0 30 2 *"); !errors.Is(err, errno.WorkflowInvalidSchedule) {
+		t.Fatalf("expected impossible Feb 30 rejected, got %v", err)
+	}
+	// Sunday=7 (and 5-7 range).
+	sunNext, err := NextCronFire("0 9 * * 7", "UTC", time.Date(2026, 3, 6, 12, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("Sunday=7 cron failed: %v", err)
+	}
+	if sunNext.Weekday() != time.Sunday || sunNext.Hour() != 9 {
+		t.Fatalf("expected Sunday 09:00 UTC, got %s (%s)", sunNext, sunNext.Weekday())
+	}
+	rangeNext, err := NextCronFire("0 9 * * 5-7", "UTC", time.Date(2026, 3, 7, 10, 0, 0, 0, time.UTC))
+	if err != nil || rangeNext.Weekday() != time.Sunday {
+		t.Fatalf("expected 5-7 range to include Sunday, got %s err=%v", rangeNext, err)
+	}
+
+	// DST spring-forward in America/New_York (2026-03-08 02:00 jumps to 03:00 EDT).
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("load America/New_York: %v", err)
+	}
+	springAfter := time.Date(2026, 3, 8, 1, 30, 0, 0, loc).UTC()
+	springNext, err := NextCronFire("30 2 * * *", "America/New_York", springAfter)
+	if err != nil {
+		t.Fatalf("DST spring-forward NextCronFire: %v", err)
+	}
+	if !springNext.After(springAfter) {
+		t.Fatalf("expected spring-forward fire strictly after %s, got %s", springAfter, springNext)
+	}
+
+	// DST fall-back in America/New_York (2026-11-01 01:30 repeats; must advance monotonically).
+	fallAfter := time.Date(2026, 11, 1, 0, 30, 0, 0, loc).UTC()
+	fall1, err := NextCronFire("30 1 * * *", "America/New_York", fallAfter)
+	if err != nil {
+		t.Fatalf("DST fall-back fire 1: %v", err)
+	}
+	fall2, err := NextCronFire("30 1 * * *", "America/New_York", fall1)
+	if err != nil {
+		t.Fatalf("DST fall-back fire 2: %v", err)
+	}
+	if !fall2.After(fall1) {
+		t.Fatalf("expected monotonic advance across DST fall-back, got fall1=%s fall2=%s", fall1, fall2)
+	}
+}
+
+func TestCronDowSevenValidationAndIntervalOverflowGuard(t *testing.T) {
+	t.Parallel()
+
+	// Invalid Sunday=7 step/range expressions MUST fail closed.
+	for _, badCron := range []string{
+		"0 9 * * 7-7/0",
+		"0 9 * * 7-7/bogus",
+		"0 9 * * 7/0",
+		"0 9 * * 7/bogus",
+		"0 9 * * 7/1/2",
+		"0 9 * * *-7",
+		"0 9 * * 7-5",
+	} {
+		if _, err := ParseCron(badCron); !errors.Is(err, errno.WorkflowInvalidSchedule) {
+			t.Fatalf("expected %q rejected with WorkflowInvalidSchedule, got %v", badCron, err)
+		}
+	}
+
+	// Single-day stepped "7/2" MUST fire strictly on Sundays (NOT Tue/Thu/Sat).
+	cur := time.Date(2026, 3, 6, 12, 0, 0, 0, time.UTC)
+	for i := range 3 {
+		next, err := NextCronFire("0 9 * * 7/2", "UTC", cur)
+		if err != nil {
+			t.Fatalf("NextCronFire 7/2 iter %d: %v", i, err)
+		}
+		if next.Weekday() != time.Sunday || next.Hour() != 9 {
+			t.Fatalf("expected 7/2 iter %d on Sunday 09:00 UTC, got %s (%s)", i, next, next.Weekday())
+		}
+		cur = next
+	}
+
+	// Overflowing or out-of-range interval expressions MUST fail closed.
+	for _, badInterval := range []string{
+		"213503982334602d",
+		"9223372036854775807s",
+		"9999999999999999999999s",
+		"366d",
+		"0s",
+	} {
+		if sec, err := ParseIntervalSeconds(badInterval); !errors.Is(err, errno.WorkflowInvalidSchedule) {
+			t.Fatalf("expected interval %q rejected with WorkflowInvalidSchedule, got sec=%d err=%v", badInterval, sec, err)
+		}
+	}
+	if sec, err := ParseIntervalSeconds("365d"); err != nil || sec != MaxIntervalSeconds {
+		t.Fatalf("expected 365d == %d, got sec=%d err=%v", MaxIntervalSeconds, sec, err)
 	}
 }
