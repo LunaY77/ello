@@ -1300,9 +1300,10 @@ function TurnView({
     return rows;
   };
 
-  // 若存在合流的活跃流式草稿，将尾部活态助手区域（活态时间线 + 流式正文）包入语义 group，维持无障碍与 DOM 合同
+  // 整个活态 State A 周期内（isTurnLive === true）保持尾部活态助手区（活态时间线 + 流式正文）的 data-draft 包裹稳定，
+  // 避免每次 tool.finished 刷空 liveDraft 时触发 ProcessTimeline 父节点切换与卸载重挂抖动；run.ended 后自动退场。
   let liveGroupStartIndex = -1;
-  if (activeLiveDraft !== null) {
+  if (isTurnLive) {
     let liveTimelineIdx = -1;
     for (let idx = segments.length - 1; idx >= 0; idx -= 1) {
       const seg = segments[idx];

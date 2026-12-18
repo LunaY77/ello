@@ -161,6 +161,74 @@ describe('visibleDrafts', () => {
     });
     expect(visibleDrafts([staleUnended], cancelledRecords)).toEqual([]);
   });
+
+  it('deduplicates persisted Stage 1 reasoning, commentary, and tool when baseline is null while preserving Stage 2 streaming items and cross-run isolation (PR #276 P1)', () => {
+    const records = new RecordBuilder()
+      .owner('新建会话首轮检查', 1)
+      .runStarted()
+      .reasoning('阶段一思考：先检查仓库状态')
+      .text('阶段一旁白：准备运行 git status')
+      .calls({
+        id: 'tc-null-1',
+        name: 'bash',
+        args: { command: 'git status -sb' },
+      })
+      .result('tc-null-1', 'clean')
+      .build();
+
+    const liveNullBaseline = draft({
+      id: 31,
+      runId: RUN,
+      ended: false,
+      baseline: null,
+      items: [
+        { kind: 'reasoning', itemIndex: 0, text: '阶段一思考：先检查仓库状态' },
+        { kind: 'text', itemIndex: 0, text: '阶段一旁白：准备运行 git status' },
+        {
+          kind: 'tool',
+          callId: 'tc-null-1',
+          name: 'Bash',
+          displayTitle: 'Bash',
+          argumentsSummary: 'git status -sb',
+          outputSummary: 'clean',
+          outcome: 'ok',
+          startedAt: '2026-12-18T10:00:01Z',
+          finishedAt: '2026-12-18T10:00:02Z',
+        },
+        // 即便阶段 2 新思考与阶段 1 前缀相似，因位于已落盘工具之后且仅比对 seq > maxMatchedToolSeq，绝不误删
+        { kind: 'reasoning', itemIndex: 1, text: '阶段一思考：继续检查分支' },
+        {
+          kind: 'tool',
+          callId: 'tc-null-2',
+          name: 'Bash',
+          displayTitle: 'Bash',
+          argumentsSummary: 'git branch -vv',
+          outputSummary: '',
+          outcome: 'running',
+          startedAt: '2026-12-18T10:00:03Z',
+          finishedAt: null,
+        },
+      ],
+    });
+
+    const shown = visibleDrafts([liveNullBaseline], records);
+    expect(shown).toHaveLength(1);
+    expect(shown[0]?.items).toEqual([
+      { kind: 'reasoning', itemIndex: 1, text: '阶段一思考：继续检查分支' },
+      expect.objectContaining({ kind: 'tool', callId: 'tc-null-2' }),
+    ]);
+
+    // 不同 runId 的草稿不受本轮已落盘步骤影响
+    const otherRunDraft = draft({
+      id: 32,
+      runId: '2'.padStart(32, '0'),
+      ended: false,
+      baseline: null,
+      items: liveNullBaseline.items,
+    });
+    const shownOther = visibleDrafts([otherRunDraft], records);
+    expect(shownOther).toEqual([otherRunDraft]);
+  });
 });
 
 describe('placeDrafts', () => {

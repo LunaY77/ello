@@ -902,34 +902,35 @@ function deriveThoughtDurationMs(
  * 当且仅当 `runningRunId !== null`、本轮不包含 `run.ended (runId === runningRunId)`，
  * 且本轮包含 `run.started (runId === runningRunId)` 或任一归属 `runId === runningRunId`
  * 的已落盘步骤（`reasoning` / `tools` / `text`）时，判定为活态。
+ * `effectiveOpenRun` 参数保留用于调用方签名兼容，判定逻辑以 `runningRunId` 为唯一准绳。
  */
 export function isTurnLiveForRun(
   turn: { readonly steps: readonly Step[] },
   runningRunId: string | null,
-  effectiveOpenRun: string | null = null,
+  _effectiveOpenRun: string | null = null,
 ): boolean {
   if (runningRunId === null) return false;
-  const targetRunId =
-    effectiveOpenRun !== null && effectiveOpenRun === runningRunId
-      ? effectiveOpenRun
-      : runningRunId;
   let matched = false;
   for (const step of turn.steps) {
-    if (step.kind === 'run.ended' && step.runId === targetRunId) {
+    if (step.kind === 'run.ended' && step.runId === runningRunId) {
       return false;
     }
-    if (step.kind === 'run.started' && step.runId === targetRunId) {
+    if (step.kind === 'run.started' && step.runId === runningRunId) {
       matched = true;
     } else if (
       (step.kind === 'reasoning' ||
         step.kind === 'tools' ||
         step.kind === 'text') &&
-      step.runId === targetRunId
+      step.runId === runningRunId
     ) {
       matched = true;
     }
   }
   return matched;
+}
+
+function normalizeTimelineText(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
 }
 
 /** 从两个可选 ISO 时间戳中选择较早的有效时间（单边存在时直接返回该边）。 */
@@ -967,7 +968,13 @@ export function buildTurnTimelineSegments(
   let firstAnyStepAt: string | null = null;
   let runStatus: RunEndStatus | null = null;
   let lastProcessIndex = -1;
-  const persistedToolCallIds = new Set<string>();
+  let lastPersistedToolStepIdx = -1;
+  const persistedToolStepIdxByCallId = new Map<string, number>();
+  const persistedOutputs: {
+    stepIndex: number;
+    kind: 'reasoning' | 'text';
+    normalized: string;
+  }[] = [];
 
   for (let i = 0; i < steps.length; i += 1) {
     const step = steps[i];
@@ -1001,18 +1008,31 @@ export function buildTurnTimelineSegments(
       if (!firstPersistedProcessAt && step.at) {
         firstPersistedProcessAt = step.at;
       }
+      const normalized = normalizeTimelineText(step.text);
+      if (normalized) {
+        persistedOutputs.push({ stepIndex: i, kind: 'reasoning', normalized });
+      }
     } else if (step.kind === 'tools') {
+      lastPersistedToolStepIdx = i;
       if (!firstPersistedProcessAt && step.at) {
         firstPersistedProcessAt = step.at;
       }
       for (const call of step.calls) {
-        persistedToolCallIds.add(call.callId);
+        persistedToolStepIdxByCallId.set(call.callId, i);
       }
       if (step.calls.some((call) => approvalIdOf(call.metadata) === null)) {
         lastProcessIndex = i;
       }
-    } else if (step.kind === 'text' && !firstPersistedProcessAt && step.at) {
-      firstPersistedProcessAt = step.at;
+    } else if (step.kind === 'text') {
+      if (!firstPersistedProcessAt && step.at) {
+        firstPersistedProcessAt = step.at;
+      }
+      if (!step.refusal) {
+        const normalized = normalizeTimelineText(step.text);
+        if (normalized) {
+          persistedOutputs.push({ stepIndex: i, kind: 'text', normalized });
+        }
+      }
     }
   }
 
@@ -1028,14 +1048,56 @@ export function buildTurnTimelineSegments(
     runId = activeLiveDraft.runId;
   }
 
+  // 防御性去重：即便调用方直接传入未经 visibleDrafts 剥离的 liveDraft（或 baseline=null 竞态场景），
+  // 也基于 callId 与消费计数精确剔除已落盘的 tool / reasoning / 阶段旁白，杜绝双份重复渲染。
   let firstDraftToolStartedAt: string | null = null;
+  let lastMatchedDraftToolIdx = -1;
+  let maxMatchedToolStepIdx = -1;
+  if (activeLiveDraft) {
+    for (let idx = 0; idx < activeLiveDraft.items.length; idx += 1) {
+      const item = activeLiveDraft.items[idx];
+      if (item?.kind !== 'tool') continue;
+      if (!firstDraftToolStartedAt && item.startedAt) {
+        firstDraftToolStartedAt = item.startedAt;
+      }
+      const stepIdx = persistedToolStepIdxByCallId.get(item.callId);
+      if (stepIdx !== undefined) {
+        lastMatchedDraftToolIdx = idx;
+        if (stepIdx > maxMatchedToolStepIdx) {
+          maxMatchedToolStepIdx = stepIdx;
+        }
+      }
+    }
+  }
+
+  const claimedPersistedSteps = new Set<number>();
   const filteredDraftItems = activeLiveDraft
-    ? activeLiveDraft.items.filter((item) => {
+    ? activeLiveDraft.items.filter((item, idx) => {
         if (item.kind === 'tool') {
-          if (!firstDraftToolStartedAt && item.startedAt) {
-            firstDraftToolStartedAt = item.startedAt;
+          return !persistedToolStepIdxByCallId.has(item.callId);
+        }
+        const normItem = normalizeTimelineText(item.text);
+        if (!normItem) return false;
+        const matchedOutput = persistedOutputs.find((out) => {
+          if (claimedPersistedSteps.has(out.stepIndex)) return false;
+          if (out.kind !== item.kind) return false;
+          if (lastMatchedDraftToolIdx >= 0) {
+            const inRange =
+              idx < lastMatchedDraftToolIdx
+                ? out.stepIndex < maxMatchedToolStepIdx
+                : out.stepIndex > maxMatchedToolStepIdx;
+            if (!inRange) return false;
+          } else if (
+            lastPersistedToolStepIdx >= 0 &&
+            out.stepIndex <= lastPersistedToolStepIdx
+          ) {
+            return false;
           }
-          return !persistedToolCallIds.has(item.callId);
+          return out.normalized.startsWith(normItem);
+        });
+        if (matchedOutput) {
+          claimedPersistedSteps.add(matchedOutput.stepIndex);
+          return false;
         }
         return true;
       })
@@ -1083,9 +1145,10 @@ export function buildTurnTimelineSegments(
 
   const flushTimeline = (isFinalFlush: boolean) => {
     if (bufferItems.length === 0) return;
-    const key = bufferKeys[0]
-      ? `${bufferKeys[0]}:proc`
-      : `${runId ? `run:${runId}` : 'tl'}:${timelineSeq}:proc`;
+    // 有 runId 时始终固定 key 为 run:${runId}:${timelineSeq}:proc，防止首步落盘后 key 跳变触发 ProcessTimeline 卸载重挂
+    const key = runId
+      ? `run:${runId}:${timelineSeq}:proc`
+      : `${bufferKeys[0] ?? `tl-${timelineSeq}`}:proc`;
     const timelineKey = runId ? `run:${runId}:${timelineSeq}` : `trace:${key}`;
     const hasRunningTool = bufferItems.some(
       (item) => item.kind === 'tool' && item.tool.status === 'running',

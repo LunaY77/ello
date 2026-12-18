@@ -776,4 +776,91 @@ describe('process-timeline pure model', () => {
     expect(doneTimelines[0]?.model.runningCount).toBe(0);
     expect(completedSegs.filter((s) => s.kind === 'live-text')).toHaveLength(0);
   });
+
+  it('defensively deduplicates persisted Stage 1 reasoning/commentary/tool from raw baseline=null liveDraft and keeps stable run-scoped segment.key across lifecycle (PR #276 P1 & P2)', () => {
+    const runId = '1'.padStart(32, '0');
+
+    // 阶段 0：仅有 run.started + 纯 liveDraft
+    const startOnlySteps = buildSteps(
+      new RecordBuilder('s-stable-key')
+        .owner('首轮任务', 1)
+        .runStarted()
+        .build(),
+    ).steps;
+    const rawBaselineNullDraft: StreamBuffer = {
+      id: 88,
+      runId,
+      ended: false,
+      baseline: null,
+      items: [
+        { kind: 'reasoning', itemIndex: 0, text: '阶段一思考内容' },
+        { kind: 'text', itemIndex: 0, text: '阶段一旁白内容' },
+        {
+          kind: 'tool',
+          callId: 'c-raw-1',
+          name: 'Bash',
+          displayTitle: 'Bash',
+          argumentsSummary: 'git status',
+          outputSummary: 'ok',
+          outcome: 'ok',
+          startedAt: '2026-12-18T10:00:01Z',
+          finishedAt: '2026-12-18T10:00:02Z',
+        },
+        { kind: 'reasoning', itemIndex: 1, text: '阶段二思考内容' },
+        {
+          kind: 'tool',
+          callId: 'c-raw-2',
+          name: 'Bash',
+          displayTitle: 'Bash',
+          argumentsSummary: 'git log -1',
+          outputSummary: '',
+          outcome: 'running',
+          startedAt: '2026-12-18T10:00:03Z',
+          finishedAt: null,
+        },
+        { kind: 'text', itemIndex: 2, text: '最终流式正文' },
+      ],
+    };
+
+    const segsDraftOnly = buildTurnTimelineSegments(startOnlySteps, {
+      durationMs: null,
+      live: true,
+      liveDraft: rawBaselineNullDraft,
+    });
+    const tl0 = segsDraftOnly.find((s) => s.kind === 'timeline');
+    expect(tl0?.kind).toBe('timeline');
+    expect(tl0?.key).toBe(`run:${runId}:0:proc`);
+
+    // 阶段 1 落盘后直接传入未经 visibleDrafts 剥离的 rawBaselineNullDraft -> 思考与旁白严格零双份且 segment.key 不变
+    const stage1PersistedSteps = buildSteps(
+      new RecordBuilder('s-stable-key')
+        .owner('首轮任务', 1)
+        .runStarted()
+        .reasoning('阶段一思考内容')
+        .text('阶段一旁白内容')
+        .calls({ id: 'c-raw-1', name: 'bash', args: { command: 'git status' } })
+        .result('c-raw-1', 'ok', { stdout: 'ok', stderr: '', exit_code: 0 })
+        .build(),
+    ).steps;
+
+    const segsMerged = buildTurnTimelineSegments(stage1PersistedSteps, {
+      durationMs: null,
+      live: true,
+      liveDraft: rawBaselineNullDraft,
+    });
+    const timelines = segsMerged.filter((s) => s.kind === 'timeline');
+    expect(timelines).toHaveLength(1);
+    const tl1 = timelines[0];
+    expect(tl1?.key).toBe(`run:${runId}:0:proc`);
+    expect(tl1?.timelineKey).toBe(`run:${runId}:0`);
+    expect(tl1?.model.thoughtCount).toBe(2);
+    expect(tl1?.model.commentaryCount).toBe(1);
+    expect(tl1?.model.toolCount).toBe(2);
+    expect(
+      tl1?.model.nodes.filter((n) => n.kind === 'thought').map((n) => n.text),
+    ).toEqual(['阶段一思考内容', '阶段二思考内容']);
+    expect(
+      segsMerged.filter((s) => s.kind === 'live-text').map((s) => s.text),
+    ).toEqual(['最终流式正文']);
+  });
 });

@@ -1632,4 +1632,140 @@ describe('Transcript', () => {
     expect(screen.getByText('正在输出')).toBeInTheDocument();
     hideView.unmount();
   });
+
+  it('PR #276 P1 & P2: deduplicates Stage 1 thoughts/commentary under baseline=null cold-open merge and preserves ProcessTimeline DOM identity across draft flush', async () => {
+    const user = userEvent.setup();
+    getPrefsActions().setLocale('zh-CN');
+    const runId = '1'.padStart(32, '0');
+
+    const startOnlyRecords = new RecordBuilder('s-276-null')
+      .owner('冷打开首轮检查', 1)
+      .runStarted()
+      .build();
+
+    const stage1PersistedRecords = new RecordBuilder('s-276-null')
+      .owner('冷打开首轮检查', 1)
+      .runStarted()
+      .reasoning('阶段一独特思考内容')
+      .text('阶段一独特旁白内容')
+      .calls({
+        id: 'c-null-1',
+        name: 'bash',
+        args: { command: 'git status -sb' },
+      })
+      .result('c-null-1', 'ok', { stdout: 'clean', stderr: '', exit_code: 0 })
+      .build();
+
+    const stage1OnlyDraft: StreamBuffer = {
+      id: 301,
+      runId,
+      ended: false,
+      baseline: null,
+      items: [
+        { kind: 'reasoning', itemIndex: 0, text: '阶段一独特思考内容' },
+        { kind: 'text', itemIndex: 0, text: '阶段一独特旁白内容' },
+        {
+          kind: 'tool',
+          callId: 'c-null-1',
+          name: 'Bash',
+          displayTitle: 'Bash',
+          argumentsSummary: 'git status -sb',
+          outputSummary: '',
+          outcome: 'running',
+          startedAt: '2026-12-18T10:00:01Z',
+          finishedAt: null,
+        },
+      ],
+    };
+
+    const stage2DraftWithNullBaseline: StreamBuffer = {
+      ...stage1OnlyDraft,
+      items: [
+        ...stage1OnlyDraft.items.slice(0, 2),
+        {
+          kind: 'tool',
+          callId: 'c-null-1',
+          name: 'Bash',
+          displayTitle: 'Bash',
+          argumentsSummary: 'git status -sb',
+          outputSummary: 'clean',
+          outcome: 'ok',
+          startedAt: '2026-12-18T10:00:01Z',
+          finishedAt: '2026-12-18T10:00:02Z',
+        },
+        { kind: 'reasoning', itemIndex: 1, text: '阶段二流式思考内容' },
+        {
+          kind: 'tool',
+          callId: 'c-null-2',
+          name: 'Bash',
+          displayTitle: 'Bash',
+          argumentsSummary: 'git branch -vv',
+          outputSummary: '',
+          outcome: 'running',
+          startedAt: '2026-12-18T10:00:03Z',
+          finishedAt: null,
+        },
+      ],
+    };
+
+    let setPhase!: (next: {
+      records: RecordLine[];
+      drafts: StreamBuffer[];
+    }) => void;
+
+    function ColdOpenHarness() {
+      const [state, setState] = useState<{
+        records: RecordLine[];
+        drafts: StreamBuffer[];
+      }>({
+        records: startOnlyRecords,
+        drafts: [stage1OnlyDraft],
+      });
+      setPhase = setState;
+      return (
+        <Transcript
+          sessionId="s-276-null"
+          transcript={loaded(state.records)}
+          outgoing={[]}
+          runningRunId={runId}
+          drafts={state.drafts}
+          noiseLevel="show_all"
+        />
+      );
+    }
+
+    renderWithProviders(<ColdOpenHarness />);
+    const initialTraceNode = screen.getByTestId('process-trace');
+
+    // Step 1: 阶段 1 落盘且 tool.finished 短暂刷空 drafts -> ProcessTimeline DOM 实例保持同一节点（零卸载重挂）
+    act(() => {
+      setPhase({ records: stage1PersistedRecords, drafts: [] });
+    });
+    expect(screen.getByTestId('process-trace')).toBe(initialTraceNode);
+
+    // Step 2: baseline === null 的阶段 2 草稿携带完整历史到达 -> DOM 实例仍不变，且展开全部后阶段 1 思考/旁白严格仅出现 1 次
+    act(() => {
+      setPhase({
+        records: stage1PersistedRecords,
+        drafts: [stage2DraftWithNullBaseline],
+      });
+    });
+    expect(screen.getByTestId('process-trace')).toBe(initialTraceNode);
+
+    await user.click(screen.getByTestId('timeline-live-toggle'));
+    const expandedTrace = screen.getByTestId('process-trace');
+    expect(expandedTrace).toHaveAttribute('data-live-mode', 'all');
+    expect(
+      within(expandedTrace).getAllByText('阶段一独特思考内容'),
+    ).toHaveLength(1);
+    expect(
+      within(expandedTrace).getAllByText('阶段一独特旁白内容'),
+    ).toHaveLength(1);
+    expect(
+      within(expandedTrace).getAllByText('阶段二流式思考内容'),
+    ).toHaveLength(1);
+    expect(
+      within(expandedTrace).getAllByTestId('timeline-tool-row'),
+    ).toHaveLength(2);
+  });
 });
