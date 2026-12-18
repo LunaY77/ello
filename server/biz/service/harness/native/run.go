@@ -173,12 +173,12 @@ func (a *Adapter) executeRun(
 	case err == nil:
 		outcome = buildCompletedOutcome(res, forwarder, redactor, extraSecrets)
 	case errors.Is(err, context.Canceled) || agent.IsKind(err, agent.ErrKindCancelled):
-		outcome = buildCancelledOutcome(runState, forwarder)
+		outcome = buildCancelledOutcome(runState, forwarder, redactor, extraSecrets)
 	default:
 		code := classifyAgentErrorCode(err)
 		safeMsg := redactor.RedactText(err.Error(), extraSecrets...)
 		core.EmitEvent(req, sse.EventError, core.ErrorEventPayload{Code: code, Message: safeMsg})
-		outcome = buildFailedOutcome(runState, forwarder, code, safeMsg)
+		outcome = buildFailedOutcome(runState, forwarder, redactor, extraSecrets, code, safeMsg)
 	}
 
 	persisted, persistErr := a.persistRunJournalItems(
@@ -320,6 +320,8 @@ func (h *nativeRunHandle) ForceKill(ctx context.Context) error {
 }
 
 // Wait blocks until the in-process run finishes or ctx is cancelled.
+// On cancellation, it cancels the in-process loop and waits for executeRun to
+// finish building and persisting partial outcome state before returning.
 func (h *nativeRunHandle) Wait(ctx context.Context) (scheduler.RunOutcome, error) {
 	select {
 	case <-h.done:
@@ -328,7 +330,10 @@ func (h *nativeRunHandle) Wait(ctx context.Context) (scheduler.RunOutcome, error
 		return h.outcome, h.err
 	case <-ctx.Done():
 		_ = h.Cancel(ctx)
-		return scheduler.RunOutcome{Status: scheduler.RunStatusCancelled}, ctx.Err()
+		<-h.done
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.outcome, ctx.Err()
 	}
 }
 
@@ -359,29 +364,52 @@ func buildCompletedOutcome(
 	}
 }
 
-func buildCancelledOutcome(state *loop.RunState, fwd *nativeEventForwarder) scheduler.RunOutcome {
+func buildCancelledOutcome(
+	state *loop.RunState,
+	fwd *nativeEventForwarder,
+	redactor *eventbus.SecretRedactor,
+	extraSecrets []string,
+) scheduler.RunOutcome {
 	ctxTokens, ctxWindow, breakdown, ctxEmitted := fwd.latestContextSnapshot()
+	partialText := ""
+	if raw := fwd.pendingPartialText(); raw != "" {
+		partialText = redactor.RedactText(raw, extraSecrets...)
+	}
 	return scheduler.RunOutcome{
 		Status:           scheduler.RunStatusCancelled,
+		AssistantText:    partialText,
 		ContextEmitted:   ctxEmitted,
 		Usage:            toSessionRunUsage(state.Usage),
 		ContextTokens:    ctxTokens,
 		ContextWindow:    ctxWindow,
 		ContextBreakdown: breakdown,
+		HasFileChanges:   detectChangedFiles(state.History),
 	}
 }
 
-func buildFailedOutcome(state *loop.RunState, fwd *nativeEventForwarder, code, msg string) scheduler.RunOutcome {
+func buildFailedOutcome(
+	state *loop.RunState,
+	fwd *nativeEventForwarder,
+	redactor *eventbus.SecretRedactor,
+	extraSecrets []string,
+	code, msg string,
+) scheduler.RunOutcome {
 	ctxTokens, ctxWindow, breakdown, ctxEmitted := fwd.latestContextSnapshot()
+	partialText := ""
+	if raw := fwd.pendingPartialText(); raw != "" {
+		partialText = redactor.RedactText(raw, extraSecrets...)
+	}
 	c := code
 	m := msg
 	return scheduler.RunOutcome{
 		Status:           scheduler.RunStatusFailed,
+		AssistantText:    partialText,
 		ContextEmitted:   ctxEmitted,
 		Usage:            toSessionRunUsage(state.Usage),
 		ContextTokens:    ctxTokens,
 		ContextWindow:    ctxWindow,
 		ContextBreakdown: breakdown,
+		HasFileChanges:   detectChangedFiles(state.History),
 		ErrorCode:        &c,
 		ErrorMessage:     &m,
 	}
@@ -886,6 +914,8 @@ type nativeEventForwarder struct {
 	latestTokens   int64
 	latestBreak    *sse.ContextBreakdown
 	contextEmitted bool
+	turnTextChunks []string
+	deltaPhase     core.DeltaPhaseTracker
 }
 
 func newNativeEventForwarder(req core.RunRequest, state *loop.RunState, contextWindow, initialPrevTokens int64) *nativeEventForwarder {
@@ -905,19 +935,33 @@ func newNativeEventForwarder(req core.RunRequest, state *loop.RunState, contextW
 func (f *nativeEventForwarder) Emit(ev loop.Event) {
 	switch ev.Kind {
 	case loop.EventModelDelta:
-		if ev.TextDelta != "" {
-			core.EmitEvent(f.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: ev.TextDelta})
-		}
-		if ev.ThinkingDelta != "" {
-			core.EmitEvent(f.req, sse.EventThinkingDelta, core.DeltaEventPayload{Delta: ev.ThinkingDelta})
+		if ev.TextDelta != "" || ev.ThinkingDelta != "" {
+			f.mu.Lock()
+			itemIdx := f.deltaPhase.CurrentItemIndex()
+			if ev.TextDelta != "" {
+				f.turnTextChunks = append(f.turnTextChunks, ev.TextDelta)
+			}
+			f.mu.Unlock()
+			if ev.TextDelta != "" {
+				core.EmitEvent(f.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: ev.TextDelta, ItemIndex: itemIdx})
+			}
+			if ev.ThinkingDelta != "" {
+				core.EmitEvent(f.req, sse.EventThinkingDelta, core.DeltaEventPayload{Delta: ev.ThinkingDelta, ItemIndex: itemIdx})
+			}
 		}
 	case loop.EventToolCalled:
 		f.emitToolCalled(ev)
 	case loop.EventToolFinished:
 		f.emitToolFinished(ev)
 	case loop.EventModelCompleted:
+		f.mu.Lock()
+		f.turnTextChunks = nil
+		f.mu.Unlock()
 		f.emitContextUpdate()
 	case loop.EventModelRetrying:
+		f.mu.Lock()
+		f.turnTextChunks = nil
+		f.mu.Unlock()
 		core.EmitEvent(f.req, sse.EventRunState, nativeRunStatePayload{
 			State:     "retrying",
 			Attempt:   ev.RetryAttempt,
@@ -959,6 +1003,9 @@ func (f *nativeEventForwarder) emitToolCalled(ev loop.Event) {
 	if trimmed := strings.TrimSpace(ev.ToolCall.Arguments); trimmed != "" && json.Valid([]byte(trimmed)) {
 		rawArgs = sse.RedactEventPayload(f.redactor, json.RawMessage(trimmed))
 	}
+	f.mu.Lock()
+	f.deltaPhase.MarkToolPhase()
+	f.mu.Unlock()
 	core.EmitEvent(f.req, sse.EventToolStarted, nativeToolStartedPayload{
 		CallID:          ev.ToolCall.ID,
 		Name:            ev.ToolCall.Name,
@@ -994,6 +1041,9 @@ func (f *nativeEventForwarder) emitToolFinished(ev loop.Event) {
 		outputText = redactJSONOrText(f.redactor, ev.ToolResult.Text())
 	}
 	encodedOutput, _ := json.Marshal(outputText)
+	f.mu.Lock()
+	f.deltaPhase.MarkToolPhase()
+	f.mu.Unlock()
 	core.EmitEvent(f.req, sse.EventToolFinished, nativeToolFinishedPayload{
 		CallID:  callID,
 		Name:    name,
@@ -1092,6 +1142,12 @@ func latestTurnUsageTokens(state *loop.RunState) int64 {
 		return int64(state.Usage.InputTokens)
 	}
 	return 0
+}
+
+func (f *nativeEventForwarder) pendingPartialText() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.Join(f.turnTextChunks, "")
 }
 
 func (f *nativeEventForwarder) latestContextSnapshot() (tokens, window int64, breakdown *sse.ContextBreakdown, emitted bool) {

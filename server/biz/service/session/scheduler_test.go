@@ -21,11 +21,15 @@ import (
 )
 
 type fakeRunHandle struct {
-	runID     string
-	releaseCh chan scheduler.RunOutcome
-	steerCh   chan scheduler.RunInputItem
-	cancelCh  chan struct{}
-	once      sync.Once
+	runID         string
+	releaseCh     chan scheduler.RunOutcome
+	steerCh       chan scheduler.RunInputItem
+	cancelCh      chan struct{}
+	once          sync.Once
+	mu            sync.Mutex
+	cancelOutcome *scheduler.RunOutcome
+	cancelErr     error
+	releaseErr    error
 }
 
 func newFakeRunHandle(runID string) *fakeRunHandle {
@@ -58,10 +62,26 @@ func (h *fakeRunHandle) ForceKill(_ context.Context) error {
 func (h *fakeRunHandle) Wait(ctx context.Context) (scheduler.RunOutcome, error) {
 	select {
 	case out := <-h.releaseCh:
-		return out, nil
+		h.mu.Lock()
+		rErr := h.releaseErr
+		h.mu.Unlock()
+		return out, rErr
 	case <-h.cancelCh:
-		return scheduler.RunOutcome{Status: scheduler.RunStatusCancelled}, nil
+		h.mu.Lock()
+		cOut := h.cancelOutcome
+		cErr := h.cancelErr
+		h.mu.Unlock()
+		if cOut != nil {
+			return *cOut, cErr
+		}
+		return scheduler.RunOutcome{Status: scheduler.RunStatusCancelled}, cErr
 	case <-ctx.Done():
+		h.mu.Lock()
+		cOut := h.cancelOutcome
+		h.mu.Unlock()
+		if cOut != nil {
+			return *cOut, ctx.Err()
+		}
 		return scheduler.RunOutcome{Status: scheduler.RunStatusCancelled}, ctx.Err()
 	}
 }
@@ -675,5 +695,114 @@ func TestSchedulerNilRunnerFailsAndQueueDrainRollback(t *testing.T) {
 	}
 	if _, err := os.Stat(scratchDir); !os.IsNotExist(err) {
 		t.Fatalf("expected scratch dir removed after DeleteSession, got err=%v", err)
+	}
+}
+
+func TestSchedulerCancelAndFailurePreservePartialOutcome(t *testing.T) {
+	ctx := context.Background()
+	runner := newFakeRunnerPort(false)
+	fx := newTestFixture(t, runner, nil)
+
+	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botA, HarnessID: harnessPtr(sse.HarnessAgy), Title: "Cancel Partial Outcome",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	// 1. Cancel a running handle whose Wait returns context.Canceled alongside partial AssistantText & HarnessRef.
+	if _, err := fx.svc.SendMessage(ctx, sess.ID, session.MessageIngressRequest{
+		Segments: textSegments("generate long answer"),
+	}, ""); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	h1 := <-runner.startedCh
+	<-runner.calledCh
+
+	ref1 := "acp_partial_ref_1"
+	h1.mu.Lock()
+	h1.cancelOutcome = &scheduler.RunOutcome{
+		Status:         scheduler.RunStatusCancelled,
+		AssistantText:  "partial answer before cancel",
+		HarnessRef:     &ref1,
+		Usage:          &scheduler.RunUsage{InputTokens: 120, OutputTokens: 45},
+		HasFileChanges: true,
+		ContextTokens:  165,
+	}
+	h1.cancelErr = context.Canceled
+	h1.mu.Unlock()
+
+	if _, err := fx.svc.StopSession(ctx, sess.ID); err != nil {
+		t.Fatalf("StopSession: %v", err)
+	}
+	if err := fx.svc.Scheduler().WaitActiveRun(ctx, sess.ID); err != nil {
+		t.Fatalf("WaitActiveRun cancel: %v", err)
+	}
+
+	// Verify session harness_ref and assistant partial output in .v4.jsonl were preserved.
+	sessRowAfter, err := fx.db.ReaderQuery.Session.WithContext(ctx).
+		Where(fx.db.ReaderQuery.Session.ID.Eq(sess.ID)).First()
+	if err != nil {
+		t.Fatalf("load session row: %v", err)
+	}
+	if sessRowAfter.HarnessRef == nil || *sessRowAfter.HarnessRef != ref1 {
+		t.Fatalf("expected preserved HarnessRef %q, got %v", ref1, sessRowAfter.HarnessRef)
+	}
+	recs, err := fx.svc.ListRecords(ctx, sess.ID, session.RecordsRequest{Limit: 50})
+	if err != nil {
+		t.Fatalf("ListRecords: %v", err)
+	}
+	foundPartial := false
+	for _, rec := range recs.Items {
+		if strings.Contains(string(rec.Data), "partial answer before cancel") {
+			foundPartial = true
+			break
+		}
+	}
+	if !foundPartial {
+		t.Fatalf("expected partial assistant text persisted in .v4.jsonl after cancel, got %+v", recs.Items)
+	}
+
+	// 2. Non-cancel waitErr != nil also preserves partial AssistantText and HarnessRef with failed status.
+	if _, err := fx.svc.SendMessage(ctx, sess.ID, session.MessageIngressRequest{
+		Segments: textSegments("second turn fails mid-stream"),
+	}, ""); err != nil {
+		t.Fatalf("SendMessage 2: %v", err)
+	}
+	h2 := <-runner.startedCh
+	<-runner.calledCh
+
+	ref2 := "acp_partial_ref_2"
+	h2.mu.Lock()
+	h2.releaseErr = errors.New("stream disconnected")
+	h2.mu.Unlock()
+	h2.releaseCh <- scheduler.RunOutcome{
+		AssistantText: "partial text before disconnect",
+		HarnessRef:    &ref2,
+	}
+	if err := fx.svc.Scheduler().WaitActiveRun(ctx, sess.ID); err != nil {
+		t.Fatalf("WaitActiveRun fail: %v", err)
+	}
+	sessRowAfter2, err := fx.db.ReaderQuery.Session.WithContext(ctx).
+		Where(fx.db.ReaderQuery.Session.ID.Eq(sess.ID)).First()
+	if err != nil {
+		t.Fatalf("load session row 2: %v", err)
+	}
+	if sessRowAfter2.HarnessRef == nil || *sessRowAfter2.HarnessRef != ref2 {
+		t.Fatalf("expected preserved HarnessRef %q on waitErr, got %v", ref2, sessRowAfter2.HarnessRef)
+	}
+	recs2, err := fx.svc.ListRecords(ctx, sess.ID, session.RecordsRequest{Limit: 50})
+	if err != nil {
+		t.Fatalf("ListRecords 2: %v", err)
+	}
+	foundFailPartial := false
+	for _, rec := range recs2.Items {
+		if strings.Contains(string(rec.Data), "partial text before disconnect") {
+			foundFailPartial = true
+			break
+		}
+	}
+	if !foundFailPartial {
+		t.Fatalf("expected partial assistant text persisted on waitErr, got %+v", recs2.Items)
 	}
 }

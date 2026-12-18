@@ -127,7 +127,7 @@ func buildInternalBridgeServer(
 	errWriter io.Writer,
 ) *server.Hertz {
 	bh := bridgehandler.NewHandler(
-		b.botSvc,
+		b.sessionSvc,
 		b.memorySvc,
 		b.workItemSvc,
 		b.inboxSvc,

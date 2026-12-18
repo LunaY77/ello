@@ -504,13 +504,6 @@ type sessionArchivedPatch struct {
 	ArchivedAt string `json:"archived_at"`
 }
 
-type sessionBotOfferPatch struct {
-	Code    string `json:"code"`
-	OfferID string `json:"offer_id"`
-	NodeID  string `json:"node_id"`
-	Seq     int64  `json:"seq"`
-}
-
 type sessionMarkReadPatch struct {
 	LastReadSeq int64 `json:"last_read_seq"`
 	UnreadCount int   `json:"unread_count"`

@@ -271,6 +271,7 @@ type StreamState struct {
 	thinkingChunks   []string
 	streamedText     bool
 	streamedThinking bool
+	deltaPhase       core.DeltaPhaseTracker
 	toolCalls        int
 	toolNamesByID    map[string]string
 	requests         int64
@@ -370,7 +371,10 @@ func (st *StreamState) handleStreamDelta(frame claudeStreamFrame, req core.RunRe
 		if txt, ok := core.ExtractStrictJSONString(delta.Text); ok && txt != "" {
 			st.textChunks = append(st.textChunks, txt)
 			st.streamedText = true
-			core.EmitEvent(req, sse.EventTextDelta, core.DeltaEventPayload{Delta: txt})
+			core.EmitEvent(req, sse.EventTextDelta, core.DeltaEventPayload{
+				Delta:     txt,
+				ItemIndex: st.deltaPhase.CurrentItemIndex(),
+			})
 		}
 	case "thinking_delta":
 		t1, _ := core.ExtractStrictJSONString(delta.Thinking)
@@ -378,7 +382,10 @@ func (st *StreamState) handleStreamDelta(frame claudeStreamFrame, req core.RunRe
 		if th := core.FirstNonEmpty(t1, t2); th != "" {
 			st.thinkingChunks = append(st.thinkingChunks, th)
 			st.streamedThinking = true
-			core.EmitEvent(req, sse.EventThinkingDelta, core.DeltaEventPayload{Delta: th})
+			core.EmitEvent(req, sse.EventThinkingDelta, core.DeltaEventPayload{
+				Delta:     th,
+				ItemIndex: st.deltaPhase.CurrentItemIndex(),
+			})
 		}
 	}
 }
@@ -436,18 +443,25 @@ func (st *StreamState) handleAssistantBlock(block claudeContentBlock, req core.R
 			t2, _ := core.ExtractStrictJSONString(block.Text)
 			if th := core.FirstNonEmpty(t1, t2); th != "" {
 				st.thinkingChunks = append(st.thinkingChunks, th)
-				core.EmitEvent(req, sse.EventThinkingDelta, core.DeltaEventPayload{Delta: th})
+				core.EmitEvent(req, sse.EventThinkingDelta, core.DeltaEventPayload{
+					Delta:     th,
+					ItemIndex: st.deltaPhase.CurrentItemIndex(),
+				})
 			}
 		}
 	case "text":
 		if !st.streamedText {
 			if txt, ok := core.ExtractStrictJSONString(block.Text); ok && txt != "" {
 				st.textChunks = append(st.textChunks, txt)
-				core.EmitEvent(req, sse.EventTextDelta, core.DeltaEventPayload{Delta: txt})
+				core.EmitEvent(req, sse.EventTextDelta, core.DeltaEventPayload{
+					Delta:     txt,
+					ItemIndex: st.deltaPhase.CurrentItemIndex(),
+				})
 			}
 		}
 	case "tool_use":
 		st.toolCalls++
+		st.deltaPhase.MarkToolPhase()
 		bName, _ := core.ExtractStrictJSONString(block.Name)
 		bID, _ := core.ExtractStrictJSONString(block.ID)
 		toolName := core.FirstNonEmpty(bName, "tool")
@@ -497,6 +511,7 @@ func (st *StreamState) emitToolResultBlock(block claudeContentBlock, req core.Ru
 	if isErr, ok := core.ParseStrictJSONBool(block.IsError); ok && isErr {
 		outcome = "failed"
 	}
+	st.deltaPhase.MarkToolPhase()
 	core.EmitEvent(req, sse.EventToolFinished, core.ToolFinishedEventPayload{
 		CallID:  callID,
 		Name:    toolName,
@@ -525,7 +540,10 @@ func (st *StreamState) handleResultFrame(frame claudeStreamFrame, req core.RunRe
 	}
 	if finalText, ok := core.ExtractStrictJSONString(frame.Result); ok && finalText != "" && len(st.textChunks) == 0 {
 		st.textChunks = append(st.textChunks, finalText)
-		core.EmitEvent(req, sse.EventTextDelta, core.DeltaEventPayload{Delta: finalText})
+		core.EmitEvent(req, sse.EventTextDelta, core.DeltaEventPayload{
+			Delta:     finalText,
+			ItemIndex: st.deltaPhase.CurrentItemIndex(),
+		})
 	}
 	if suggestion, ok := core.ExtractStrictJSONString(frame.PromptSuggestion); ok {
 		if trimmed := strings.TrimSpace(suggestion); trimmed != "" {

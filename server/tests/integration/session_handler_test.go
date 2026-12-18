@@ -18,13 +18,17 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	bridgehandler "github.com/LunaY77/ello/server/biz/handler/agentbridge"
 	sessionhandler "github.com/LunaY77/ello/server/biz/handler/session"
 	"github.com/LunaY77/ello/server/biz/pack"
+	bridgerouter "github.com/LunaY77/ello/server/biz/router/agentbridge"
 	sessionrouter "github.com/LunaY77/ello/server/biz/router/session"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/biz/service/session/visuals"
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 type controllableRunnerPort struct {
@@ -425,5 +429,118 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 	// Delete session
 	if rec = performSess(h, http.MethodDelete, "/v1/sessions/"+forked.Session.ID, nil); rec.Code != http.StatusNoContent {
 		t.Fatalf("DELETE /v1/sessions/{sid} = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+type staticBridgeRunVerifier struct {
+	token string
+	scope *workitem.InternalCallerScope
+}
+
+func (v staticBridgeRunVerifier) VerifyRunToken(_ context.Context, rawToken string) (*workitem.InternalCallerScope, error) {
+	if rawToken == v.token {
+		return v.scope, nil
+	}
+	return nil, errno.Unauthorized
+}
+
+func TestInternalBotOfferEndToEndJournalSSEAndResolve(t *testing.T) {
+	ctx := context.Background()
+	h, svc, _, bot1, _, _ := setupSessionHandlerEnv(t)
+
+	rec := performSess(h, http.MethodPost, "/v1/sessions", map[string]any{
+		"bot_id":     bot1,
+		"harness_id": "agy",
+		"title":      "Bot Offer E2E",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /v1/sessions = %d %s", rec.Code, rec.Body.String())
+	}
+	var created sessionsvc.Response
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal session: %v", err)
+	}
+
+	// Mount internal agent bridge backed by the exact same session.Service.
+	bridgeH := bridgehandler.NewHandler(svc, nil, nil, nil, nil)
+	internalServer := server.New(server.WithCustomBinder(pack.NewStrictBinder()))
+	bridgerouter.RegisterProtected(internalServer, bridgeH, bridgerouter.MiddlewareConfig{
+		RunTokens: staticBridgeRunVerifier{
+			token: "run-offer-e2e-tok",
+			scope: &workitem.InternalCallerScope{
+				RunID:     "run_offer_e2e",
+				SessionID: created.ID,
+				BotID:     bot1,
+			},
+		},
+	})
+
+	sub, err := svc.Bus().Subscribe(created.ID, "")
+	if err != nil {
+		t.Fatalf("Bus.Subscribe: %v", err)
+	}
+	defer sub.Close()
+
+	offerBody, _ := json.Marshal(map[string]any{
+		"name":               "research-helper",
+		"role":               "Research specialist",
+		"default_harness_id": "agy",
+		"default_effort":     "low",
+	})
+	offerRec := ut.PerformRequest(
+		internalServer.Engine,
+		http.MethodPost,
+		"/internal/v1/bots/offer",
+		&ut.Body{Body: bytes.NewReader(offerBody), Len: len(offerBody)},
+		ut.Header{Key: "Content-Type", Value: "application/json"},
+		ut.Header{Key: "Authorization", Value: "Bearer run-offer-e2e-tok"},
+	)
+	if offerRec.Code != http.StatusCreated {
+		t.Fatalf("POST /internal/v1/bots/offer = %d %s", offerRec.Code, offerRec.Body.String())
+	}
+	var offerResp sessionsvc.BotCreateOfferResponse
+	if err := json.Unmarshal(offerRec.Body.Bytes(), &offerResp); err != nil {
+		t.Fatalf("unmarshal offerResp: %v", err)
+	}
+	if offerResp.OfferID == "" || offerResp.NodeID == "" || offerResp.Seq <= 0 || offerResp.Status != sessionsvc.BotOfferPending {
+		t.Fatalf("unexpected offerResp: %+v", offerResp)
+	}
+
+	// 1. Verify Session SSE emitted system.notice for bot.create_offer.
+	sseCtx, sseCancel := context.WithTimeout(ctx, 2*time.Second)
+	defer sseCancel()
+	item, ok := sub.Next(sseCtx)
+	if !ok || item.Event == nil || item.Event.Event != sse.EventSystemNotice || !strings.Contains(string(item.Event.Payload), offerResp.OfferID) {
+		t.Fatalf("expected system.notice SSE event containing %s, got ok=%v item=%+v", offerResp.OfferID, ok, item)
+	}
+
+	// 2. Verify GET /v1/sessions/{sid}/records returns the persisted bot.create_offer node from .v4.jsonl.
+	rec = performSess(h, http.MethodGet, "/v1/sessions/"+created.ID+"/records?limit=50", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/sessions/{sid}/records = %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"bot.create_offer"`) || !strings.Contains(rec.Body.String(), offerResp.OfferID) {
+		t.Fatalf("expected bot.create_offer in GET records response, got %s", rec.Body.String())
+	}
+
+	// 3. Verify POST /v1/sessions/{sid}/bot-offers/{offer_id} persists bot.create_offer.resolved and broadcasts SSE.
+	rec = performSess(h, http.MethodPost, "/v1/sessions/"+created.ID+"/bot-offers/"+offerResp.OfferID, map[string]any{
+		"status":           "created",
+		"created_bot_id":   "bot_new_123",
+		"created_bot_name": "research-helper",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /v1/sessions/{sid}/bot-offers/{offer_id} = %d %s", rec.Code, rec.Body.String())
+	}
+	resCtx, resCancel := context.WithTimeout(ctx, 2*time.Second)
+	defer resCancel()
+	resItem, ok := sub.Next(resCtx)
+	if !ok || resItem.Event == nil || resItem.Event.Event != sse.EventSystemNotice || !strings.Contains(string(resItem.Event.Payload), "bot.create_offer.resolved") {
+		t.Fatalf("expected bot.create_offer.resolved SSE event, got ok=%v item=%+v", ok, resItem)
+	}
+
+	rec = performSess(h, http.MethodGet, "/v1/sessions/"+created.ID+"/records?limit=50", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"bot.create_offer.resolved"`) || !strings.Contains(rec.Body.String(), "bot_new_123") {
+		t.Fatalf("expected bot.create_offer.resolved persisted in GET records, got %d %s", rec.Code, rec.Body.String())
 	}
 }

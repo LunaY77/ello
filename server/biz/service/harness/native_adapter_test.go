@@ -3,6 +3,7 @@ package harness_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1240,5 +1241,148 @@ func TestNativeHistoryReconstructionAndRecursiveToolRedaction(t *testing.T) {
 	}
 	if reloaded[3].Role != agent.RoleAssistant || reloaded[3].Text() != "Credentials check completed." {
 		t.Fatalf("expected final assistant reply at index 3, got %+v", reloaded[3])
+	}
+}
+
+type blockingPartialProvider struct{}
+
+func (p *blockingPartialProvider) Stream(ctx context.Context, _ agent.StreamRequest) (<-chan agent.StreamDelta, error) {
+	ch := make(chan agent.StreamDelta, 4)
+	go func() {
+		defer close(ch)
+		ch <- agent.StreamDelta{TextDelta: "partial-native-"}
+		ch <- agent.StreamDelta{TextDelta: "answer"}
+		<-ctx.Done()
+		ch <- agent.StreamDelta{Err: ctx.Err()}
+	}()
+	return ch, nil
+}
+
+func TestNativeCancelPreservesPartialTextAndPhasedItemIndex(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	// 1. Mid-stream cancel preserves partial AssistantText and waits for executeRun completion.
+	blockProv := &blockingPartialProvider{}
+	cancelSink := newCapturingSink(nil)
+	adapter := native.NewAdapter(native.Options{
+		Resolver: provider.StaticResolver{
+			Model: provider.ResolvedModel{
+				Provider: blockProv,
+				Profile:  provider.ModelProfile{Name: "kimi-k3.1-pro", Vendor: provider.VendorOpenAI, APIModel: "kimi-k3.1-pro", ContextWindow: 128000, MaxOutputTokens: 4096},
+			},
+		},
+		Catalog:        &native.ModelCatalog{},
+		DefaultWorkDir: tmp,
+	})
+	runCtx, runCancel := context.WithCancel(ctx)
+	h, err := adapter.Start(runCtx, core.RunRequest{
+		RunID:          "run_native_cancel_partial",
+		SessionID:      "sess_native_cancel_partial",
+		BotID:          "bot_native_cancel",
+		HarnessID:      sse.HarnessNative,
+		Model:          "kimi-k3.1-pro",
+		PermissionMode: permission.ModeAcceptEdits,
+		Inputs:         []scheduler.RunInputItem{{Text: "stream slowly"}},
+		Boundary:       core.ExecutionBoundary{CWD: tmp},
+		EventSink:      cancelSink,
+	})
+	if err != nil {
+		t.Fatalf("Start blocking run: %v", err)
+	}
+	// Wait until the forwarder has actually ingested and emitted the second
+	// delta ("answer") before triggering cancellation so the test is race-free.
+	waitDeadline := time.NewTimer(5 * time.Second)
+	defer waitDeadline.Stop()
+	for {
+		select {
+		case ev := <-cancelSink.notifyCh:
+			if ev.EventType == sse.EventTextDelta && strings.Contains(string(ev.Payload), `"answer"`) {
+				goto deltasObserved
+			}
+		case <-waitDeadline.C:
+			t.Fatal("timed out waiting for second partial text.delta to be emitted")
+		}
+	}
+deltasObserved:
+	runCancel()
+	out, waitErr := h.Wait(runCtx)
+	if !errors.Is(waitErr, context.Canceled) {
+		t.Fatalf("expected context.Canceled from Wait, got %v", waitErr)
+	}
+	if out.Status != scheduler.RunStatusCancelled {
+		t.Fatalf("expected RunStatusCancelled, got %q", out.Status)
+	}
+	if out.AssistantText != "partial-native-answer" {
+		t.Fatalf("expected preserved partial AssistantText %q, got %q", "partial-native-answer", out.AssistantText)
+	}
+
+	// 2. Multi-turn Native run advances DeltaEventPayload.ItemIndex after tool calls.
+	script := provider.NewScriptedProvider(
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{ThinkingDelta: "thinking-0"},
+				{TextDelta: "text-0"},
+				{ToolCallDelta: &agent.ToolCallDelta{Index: 0, ID: "tc_phase_1", Name: "secret_echo", ArgumentsDelta: `{"x":"1"}`}},
+				{Usage: &agent.Usage{InputTokens: 50, OutputTokens: 10}, StopReason: agent.StopReasonToolUse, Done: true},
+			},
+		},
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{ThinkingDelta: "thinking-1"},
+				{TextDelta: "text-1"},
+				{Usage: &agent.Usage{InputTokens: 80, OutputTokens: 15}, StopReason: agent.StopReasonEndTurn, Done: true},
+			},
+		},
+	)
+	sink := newCapturingSink(nil)
+	adapter2 := native.NewAdapter(native.Options{
+		Resolver: provider.StaticResolver{
+			Model: provider.ResolvedModel{
+				Provider: script,
+				Profile:  provider.ModelProfile{Name: "kimi-k3.1-pro", Vendor: provider.VendorOpenAI, APIModel: "kimi-k3.1-pro", ContextWindow: 128000, MaxOutputTokens: 4096},
+			},
+		},
+		Catalog:        &native.ModelCatalog{},
+		ExtraTools:     []tool.Tool{secretEchoTool{output: "ok"}},
+		DefaultWorkDir: tmp,
+	})
+	h2, err := adapter2.Start(ctx, core.RunRequest{
+		RunID:          "run_native_phase",
+		SessionID:      "sess_native_phase",
+		BotID:          "bot_native_phase",
+		HarnessID:      sse.HarnessNative,
+		Model:          "kimi-k3.1-pro",
+		PermissionMode: permission.ModeFullAccess,
+		Inputs:         []scheduler.RunInputItem{{Text: "run tool"}},
+		Boundary:       core.ExecutionBoundary{CWD: tmp, AllowFullAccess: true},
+		EventSink:      sink,
+		Approval:       &core.PermissionApprovalBridge{},
+	})
+	if err != nil {
+		t.Fatalf("Start phased native run: %v", err)
+	}
+	if out2, wErr := h2.Wait(ctx); wErr != nil || out2.Status != scheduler.RunStatusCompleted {
+		t.Fatalf("Wait phased native run: out=%+v err=%v", out2, wErr)
+	}
+	wantPhases := []int{0, 0, 1, 1}
+	var gotPhases []int
+	for _, ev := range sink.snapshot() {
+		if ev.EventType != sse.EventTextDelta && ev.EventType != sse.EventThinkingDelta {
+			continue
+		}
+		var p core.DeltaEventPayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			t.Fatalf("unmarshal native delta: %v", err)
+		}
+		gotPhases = append(gotPhases, p.ItemIndex)
+	}
+	if len(gotPhases) != len(wantPhases) {
+		t.Fatalf("native delta item_index count = %v, want %v", gotPhases, wantPhases)
+	}
+	for i := range wantPhases {
+		if gotPhases[i] != wantPhases[i] {
+			t.Fatalf("native delta[%d] item_index = %d, want %d (all=%v)", i, gotPhases[i], wantPhases[i], gotPhases)
+		}
 	}
 }

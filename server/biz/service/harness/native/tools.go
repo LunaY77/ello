@@ -119,7 +119,11 @@ func waitInboxApprovalDecision(ctx context.Context, ch <-chan *botinbox.Resoluti
 	select {
 	case res := <-ch:
 		if res != nil && res.Outcome == botinbox.OutcomeApproved {
-			return core.ApprovalDecision{Approved: true, Reason: "Approved via Inbox."}, nil
+			return core.ApprovalDecision{
+				Approved:      true,
+				Reason:        "Approved via Inbox.",
+				RememberScope: extractInboxRememberScope(res.Resolution),
+			}, nil
 		}
 		reason := "Denied by user."
 		if res != nil && res.Outcome != "" {
@@ -129,6 +133,19 @@ func waitInboxApprovalDecision(ctx context.Context, ch <-chan *botinbox.Resoluti
 	case <-ctx.Done():
 		return core.ApprovalDecision{Approved: false, Reason: "Approval cancelled before user response."}, nil
 	}
+}
+
+func extractInboxRememberScope(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var payload struct {
+		RememberScope string `json:"remember_scope"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(payload.RememberScope)
 }
 
 func buildNativeApprovalHook(req core.RunRequest, redactor *eventbus.SecretRedactor) agent.ApprovalHook {
@@ -271,6 +288,9 @@ func isInternalControlTool(toolName string) bool {
 
 func extractApprovalCommandText(req core.ApprovalRequest) string {
 	if cmd, ok := req.Arguments.StringField("command"); ok && strings.TrimSpace(cmd) != "" {
+		return strings.TrimSpace(cmd)
+	}
+	if cmd, ok := req.Arguments.StringField("CommandLine"); ok && strings.TrimSpace(cmd) != "" {
 		return strings.TrimSpace(cmd)
 	}
 	if p, ok := req.Arguments.StringField("file_path"); ok && strings.TrimSpace(p) != "" {

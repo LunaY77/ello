@@ -179,9 +179,12 @@ type ApprovalRequest struct {
 }
 
 // ApprovalDecision is the verdict returned to an external harness tool prompt.
+// RememberScope carries the optional user-selected approval scope (such as
+// "once", "session", or "project") when resolved via Inbox HITL.
 type ApprovalDecision struct {
 	Approved          bool
 	Reason            string
+	RememberScope     string
 	ModifiedArguments json.RawMessage
 }
 
@@ -341,8 +344,38 @@ func (b *PermissionApprovalBridge) Decide(ctx context.Context, req ApprovalReque
 // Typed SSE event payloads shared across Claude, Codex, AGY, and Native runners.
 
 // DeltaEventPayload carries an incremental text or reasoning delta.
+// ItemIndex identifies the monotonic reasoning/text phase within the current
+// run (starting at 0 and advancing after each tool invocation phase so
+// post-tool deltas do not collapse back into item_index=0).
 type DeltaEventPayload struct {
-	Delta string `json:"delta"`
+	Delta     string `json:"delta"`
+	ItemIndex int    `json:"item_index,omitempty"`
+}
+
+// DeltaPhaseTracker maintains a monotonic item_index for text and reasoning
+// deltas across tool-invocation boundaries within a single run. Calling
+// MarkToolPhase on EventToolStarted or EventToolFinished latches a phase
+// boundary so the next delta advances item_index by 1, coalescing parallel
+// tool calls within the same batch into one step. Callers must synchronize
+// access if methods are invoked from multiple goroutines.
+type DeltaPhaseTracker struct {
+	itemIndex     int
+	toolPhaseSeen bool
+}
+
+// MarkToolPhase records that a tool invocation event occurred in the current phase.
+func (t *DeltaPhaseTracker) MarkToolPhase() {
+	t.toolPhaseSeen = true
+}
+
+// CurrentItemIndex returns the item_index for the next text or reasoning delta,
+// advancing the phase once if a tool invocation occurred since the last delta.
+func (t *DeltaPhaseTracker) CurrentItemIndex() int {
+	if t.toolPhaseSeen {
+		t.itemIndex++
+		t.toolPhaseSeen = false
+	}
+	return t.itemIndex
 }
 
 // SuggestionEventPayload carries a generated follow-up prompt suggestion.

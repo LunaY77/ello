@@ -399,6 +399,45 @@ func TestSessionBotOffersLifecycle(t *testing.T) {
 	}); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected ValidationError for unknown offer status, got %v", err)
 	}
+
+	// Verify antigravity alias normalization (maps to agy with web=true) and targeted project lookup.
+	agyAlias := sse.HarnessID("antigravity")
+	offerAgy, err := fx.svc.CreateBotOffer(ctx, sess.ID, fx.botA, nil, session.BotCreateOfferRequest{
+		Name:             "AGY Helper",
+		Role:             "Research assistant",
+		DefaultHarnessID: &agyAlias,
+		ProjectIDs:       []string{fx.projID, "unmatched_ref"},
+	})
+	if err != nil {
+		t.Fatalf("CreateBotOffer(antigravity): %v", err)
+	}
+	if offerAgy.Proposal.DefaultHarnessID != sse.HarnessAgy || !offerAgy.Proposal.ToolsConfig.Web {
+		t.Fatalf("expected antigravity alias normalized to agy with web=true, got %+v", offerAgy.Proposal)
+	}
+	if len(offerAgy.Proposal.ProjectIDs) != 2 || offerAgy.Proposal.ProjectIDs[0] != fx.projID || offerAgy.Proposal.ProjectIDs[1] != "unmatched_ref" {
+		t.Fatalf("unexpected resolved ProjectIDs: %+v", offerAgy.Proposal.ProjectIDs)
+	}
+
+	// Verify permission mode "inherit" is accepted to match CLI/Bot service contract.
+	offerInherit, err := fx.svc.CreateBotOffer(ctx, sess.ID, fx.botA, nil, session.BotCreateOfferRequest{
+		Name:                  "Inherit Bot",
+		DefaultPermissionMode: "inherit",
+	})
+	if err != nil {
+		t.Fatalf("CreateBotOffer(inherit): %v", err)
+	}
+	if offerInherit.Proposal.DefaultPermissionMode != "inherit" {
+		t.Fatalf("expected DefaultPermissionMode=inherit, got %q", offerInherit.Proposal.DefaultPermissionMode)
+	}
+
+	// Verify forbidden bot name characters and Unicode control/format/separator chars are rejected.
+	for _, badName := range []string{"bad/slash", `bad\back`, "bad`tick", "bad[br]", "bad<lt>", "bad\x00ctrl", "bad\u200bzero", "bad\u2028sep"} {
+		if _, err := fx.svc.CreateBotOffer(ctx, sess.ID, fx.botA, nil, session.BotCreateOfferRequest{
+			Name: badName,
+		}); !errors.Is(err, errno.InvalidBotName) {
+			t.Fatalf("CreateBotOffer(%q) = %v, want InvalidBotName", badName, err)
+		}
+	}
 }
 
 func TestSessionForkBranchesPromoteAndSideChatMerge(t *testing.T) {

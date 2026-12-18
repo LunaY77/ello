@@ -504,12 +504,23 @@ func (s *RunScheduler) invokeRunner(
 
 	outcome, waitErr := handle.Wait(ctx)
 	if waitErr != nil {
+		// Preserve partial AssistantText, HarnessRef, Usage, HasFileChanges, and
+		// ContextTokens collected before cancellation or failure so terminal
+		// persistence writes the interrupted output to the session journal.
 		if ctx.Err() != nil {
-			return RunOutcome{Status: RunStatusCancelled}
+			outcome.Status = RunStatusCancelled
+			return outcome
 		}
-		msg := waitErr.Error()
-		code := "HARNESS_PROCESS_ERROR"
-		return RunOutcome{Status: RunStatusFailed, ErrorCode: &code, ErrorMessage: &msg}
+		outcome.Status = RunStatusFailed
+		if outcome.ErrorCode == nil {
+			code := "HARNESS_PROCESS_ERROR"
+			outcome.ErrorCode = &code
+		}
+		if outcome.ErrorMessage == nil {
+			msg := waitErr.Error()
+			outcome.ErrorMessage = &msg
+		}
+		return outcome
 	}
 	if outcome.Status == "" {
 		outcome.Status = RunStatusCompleted
