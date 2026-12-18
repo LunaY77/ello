@@ -272,6 +272,7 @@ type StreamState struct {
 	streamedText     bool
 	streamedThinking bool
 	deltaPhase       core.DeltaPhaseTracker
+	recorder         *core.ProcessJournalRecorder
 	toolCalls        int
 	toolNamesByID    map[string]string
 	requests         int64
@@ -297,6 +298,12 @@ func NewStreamState(defaultWindow int64) *StreamState {
 		defaultWindow: defaultWindow,
 		contextWindow: defaultWindow,
 	}
+}
+
+// SetRecorder attaches a per-run ProcessJournalRecorder for chronological
+// persistence of reasoning, commentary, and tool events.
+func (st *StreamState) SetRecorder(r *core.ProcessJournalRecorder) {
+	st.recorder = r
 }
 
 // InputTokens returns accumulated input tokens for the run.
@@ -375,6 +382,7 @@ func (st *StreamState) handleStreamDelta(frame claudeStreamFrame, req core.RunRe
 				Delta:     txt,
 				ItemIndex: st.deltaPhase.CurrentItemIndex(),
 			})
+			st.recorder.RecordText(txt)
 		}
 	case "thinking_delta":
 		t1, _ := core.ExtractStrictJSONString(delta.Thinking)
@@ -386,6 +394,7 @@ func (st *StreamState) handleStreamDelta(frame claudeStreamFrame, req core.RunRe
 				Delta:     th,
 				ItemIndex: st.deltaPhase.CurrentItemIndex(),
 			})
+			st.recorder.RecordThinking(th)
 		}
 	}
 }
@@ -447,6 +456,7 @@ func (st *StreamState) handleAssistantBlock(block claudeContentBlock, req core.R
 					Delta:     th,
 					ItemIndex: st.deltaPhase.CurrentItemIndex(),
 				})
+				st.recorder.RecordThinking(th)
 			}
 		}
 	case "text":
@@ -457,6 +467,7 @@ func (st *StreamState) handleAssistantBlock(block claudeContentBlock, req core.R
 					Delta:     txt,
 					ItemIndex: st.deltaPhase.CurrentItemIndex(),
 				})
+				st.recorder.RecordText(txt)
 			}
 		}
 	case "tool_use":
@@ -473,6 +484,7 @@ func (st *StreamState) handleAssistantBlock(block claudeContentBlock, req core.R
 			DisplayTitle: toolName,
 			Arguments:    core.RedactRawJSON(redactor, block.Input),
 		})
+		st.recorder.RecordToolStarted(callID, toolName, block.Input)
 	}
 }
 
@@ -518,6 +530,7 @@ func (st *StreamState) emitToolResultBlock(block claudeContentBlock, req core.Ru
 		Outcome: outcome,
 		Output:  core.RedactRawJSON(redactor, block.Content),
 	})
+	st.recorder.RecordToolFinished(callID, toolName, outcome, block.Content)
 }
 
 func (st *StreamState) handleResultFrame(frame claudeStreamFrame, req core.RunRequest, redactor *eventbus.SecretRedactor) {
@@ -544,6 +557,7 @@ func (st *StreamState) handleResultFrame(frame claudeStreamFrame, req core.RunRe
 			Delta:     finalText,
 			ItemIndex: st.deltaPhase.CurrentItemIndex(),
 		})
+		st.recorder.RecordText(finalText)
 	}
 	if suggestion, ok := core.ExtractStrictJSONString(frame.PromptSuggestion); ok {
 		if trimmed := strings.TrimSpace(suggestion); trimmed != "" {

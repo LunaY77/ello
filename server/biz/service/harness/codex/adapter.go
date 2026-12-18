@@ -15,6 +15,7 @@ import (
 	"github.com/bytedance/gopkg/util/gopool"
 
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
+	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -29,6 +30,7 @@ type Options struct {
 	DefaultContextWindow int64
 	StopGrace            time.Duration
 	RPCTimeout           time.Duration
+	JournalCoordinator   *sessjournal.Coordinator
 	Redactor             *eventbus.SecretRedactor
 	Clock                func() time.Time
 	ConfigDir            string              // Optional override for $CODEX_HOME / ~/.codex (used for read-only isolation in tests).
@@ -49,6 +51,7 @@ type Adapter struct {
 	defaultContextWindow int64
 	stopGrace            time.Duration
 	rpcTimeout           time.Duration
+	journalCoord         *sessjournal.Coordinator
 	redactor             *eventbus.SecretRedactor
 	clock                func() time.Time
 	configDir            string
@@ -105,6 +108,7 @@ func NewAdapter(opts Options) *Adapter {
 		defaultContextWindow: ctxWin,
 		stopGrace:            grace,
 		rpcTimeout:           rpcTimeout,
+		journalCoord:         opts.JournalCoordinator,
 		redactor:             core.DefaultRedactor(opts.Redactor),
 		clock:                opts.Clock,
 		configDir:            opts.ConfigDir,
@@ -193,11 +197,22 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 		return nil, errno.HarnessProcessError.WithMessage(redactor.RedactText(err.Error())).WithCause(err)
 	}
 
+	recorder := core.NewProcessJournalRecorder(ctx, core.ProcessJournalConfig{
+		Coordinator: a.journalCoord,
+		SessionID:   req.SessionID,
+		RunID:       req.RunID,
+		Model:       req.Model,
+		Redactor:    redactor,
+		EventSink:   req.EventSink,
+		HarnessID:   sse.HarnessCodex,
+	})
+
 	h := &codexHandle{
 		runID:         req.RunID,
 		mp:            mp,
 		req:           req,
 		redactor:      redactor,
+		recorder:      recorder,
 		stopGrace:     a.stopGrace,
 		rpcTimeout:    a.rpcTimeout,
 		contextWindow: a.defaultContextWindow,
@@ -207,6 +222,7 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 	h.rpc = core.NewJSONRPCClient(ctx, mp, h.handleServerRPC, h.handleNotification)
 
 	if err := h.bootstrapTurn(ctx); err != nil {
+		h.recorder.Discard()
 		h.rpc.Close()
 		_ = mp.ForceKill()
 		<-h.rpc.Done()
@@ -231,6 +247,7 @@ type codexHandle struct {
 	rpc           *core.JSONRPCClient
 	req           core.RunRequest
 	redactor      *eventbus.SecretRedactor
+	recorder      *core.ProcessJournalRecorder
 	stopGrace     time.Duration
 	rpcTimeout    time.Duration
 	contextWindow int64
@@ -458,13 +475,17 @@ func (h *codexHandle) buildOutcome(ctx context.Context, exitCode int, waitErr er
 	ctxWin := h.contextWindow
 	h.mu.Unlock()
 
+	journalRes, _ := h.recorder.FlushTerminal(ctx, usage, text)
+
 	outcome := scheduler.RunOutcome{
-		Status:        scheduler.RunStatusCompleted,
-		AssistantText: text,
-		HarnessRef:    core.StrPtr(tid),
-		Usage:         usage,
-		ContextTokens: ctxTokens,
-		ContextWindow: ctxWin,
+		Status:             scheduler.RunStatusCompleted,
+		AssistantText:      text,
+		AssistantPersisted: journalRes.AssistantPersisted,
+		HarnessRef:         core.StrPtr(tid),
+		Usage:              usage,
+		ContextTokens:      ctxTokens,
+		ContextWindow:      ctxWin,
+		HasFileChanges:     journalRes.HasFileChanges,
 	}
 	if cancelled || ctx.Err() != nil {
 		outcome.Status = scheduler.RunStatusCancelled

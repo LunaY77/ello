@@ -24,6 +24,9 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/connector/core"
 	"github.com/LunaY77/ello/server/biz/service/connector/github"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
+	"github.com/LunaY77/ello/server/biz/service/harness/agy"
+	"github.com/LunaY77/ello/server/biz/service/harness/claude"
+	"github.com/LunaY77/ello/server/biz/service/harness/codex"
 	hcore "github.com/LunaY77/ello/server/biz/service/harness/core"
 	"github.com/LunaY77/ello/server/biz/service/harness/native"
 	"github.com/LunaY77/ello/server/biz/service/harness/skills"
@@ -204,6 +207,18 @@ func initBotAndSessionAndHarness(
 	b.observabilitySvc = buildObservabilityService(dataDir, pair, redactor)
 	nativeAdapter := buildNativeAdapter(dataDir, pair, journalStore, journalCoord, redactor, b)
 	b.harnessRegistry = harnesssvc.NewRegistry(harnesssvc.RegistryOptions{
+		Claude: claude.NewAdapter(claude.Options{
+			JournalCoordinator: journalCoord,
+			Redactor:           redactor.Redactor(),
+		}),
+		Codex: codex.NewAdapter(codex.Options{
+			JournalCoordinator: journalCoord,
+			Redactor:           redactor.Redactor(),
+		}),
+		AGY: agy.NewAdapter(agy.Options{
+			JournalCoordinator: journalCoord,
+			Redactor:           redactor.Redactor(),
+		}),
 		Native: nativeAdapter,
 	})
 	runnerBridge := &harnesssvc.SessionRunnerBridge{
