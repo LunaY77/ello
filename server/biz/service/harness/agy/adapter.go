@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/bytedance/gopkg/util/gopool"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
 	"github.com/LunaY77/ello/server/biz/service/permission"
@@ -69,6 +70,7 @@ type Adapter struct {
 	redactor                *eventbus.SecretRedactor
 	clock                   func() time.Time
 	probeCache              *agyProbeCache
+	probeSF                 singleflight.Group
 	hookMu                  sync.Mutex
 	onProbeCacheInvalidated func()
 
@@ -201,6 +203,10 @@ func (a *Adapter) InvalidateProbeCache() {
 	if a.probeCache != nil {
 		a.probeCache.invalidate()
 	}
+	a.notifyProbeCacheInvalidated()
+}
+
+func (a *Adapter) notifyProbeCacheInvalidated() {
 	a.hookMu.Lock()
 	hook := a.onProbeCacheInvalidated
 	a.hookMu.Unlock()
@@ -487,6 +493,7 @@ func (h *agyHandle) openOrResumeSession(ctx context.Context) (string, error) {
 		ref := strings.TrimSpace(*h.req.HarnessRef)
 		cfgOpts, err := h.client.LoadSession(ctx, ref, h.req.Boundary.CWD)
 		if err == nil {
+			h.adapter.invalidateProbeCacheIfUnhealthy()
 			if cfgErr := h.applySessionConfig(ctx, ref, cfgOpts); cfgErr != nil {
 				return "", cfgErr
 			}
@@ -510,6 +517,7 @@ func (h *agyHandle) openOrResumeSession(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	h.adapter.recordLiveSessionDiscovery(sessRes.AvailableModels, sessRes.ConfigOptions)
 	if cfgErr := h.applySessionConfig(ctx, sessRes.SessionID, sessRes.ConfigOptions); cfgErr != nil {
 		return "", cfgErr
 	}
@@ -829,6 +837,7 @@ func isACPFileMutatingKind(kind string) bool {
 }
 
 func (h *agyHandle) finishSuccess(ctx context.Context, sid string, res ACPPromptResult) {
+	h.adapter.invalidateProbeCacheIfUnhealthy()
 	var usage *scheduler.RunUsage
 	if res.Usage != nil {
 		usage = &scheduler.RunUsage{

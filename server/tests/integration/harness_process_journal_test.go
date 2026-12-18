@@ -127,14 +127,18 @@ type decodedRecordView struct {
 	CallID         string
 }
 
-func fetchSessionRecords(
+func fetchSessionRecordsByBranch(
 	ctx context.Context,
 	t *testing.T,
 	client *http.Client,
-	baseURL, token, sessionID string,
+	baseURL, token, sessionID, branch string,
 ) []decodedRecordView {
 	t.Helper()
-	status, body := doAuthJSON(ctx, t, client, token, http.MethodGet, baseURL+"/v1/sessions/"+sessionID+"/records?limit=100", nil)
+	queryStr := "?limit=100"
+	if branch != "" {
+		queryStr = "?branch=" + branch + "&limit=100"
+	}
+	status, body := doAuthJSON(ctx, t, client, token, http.MethodGet, baseURL+"/v1/sessions/"+sessionID+"/records"+queryStr, nil)
 	if status != http.StatusOK {
 		t.Fatalf("GET /v1/sessions/%s/records = %d %s", sessionID, status, body)
 	}
@@ -190,6 +194,15 @@ func fetchSessionRecords(
 		out = append(out, v)
 	}
 	return out
+}
+
+func fetchSessionRecords(
+	ctx context.Context,
+	t *testing.T,
+	client *http.Client,
+	baseURL, token, sessionID string,
+) []decodedRecordView {
+	return fetchSessionRecordsByBranch(ctx, t, client, baseURL, token, sessionID, "")
 }
 
 func waitForRunComplete(
@@ -324,34 +337,56 @@ func TestExternalHarnessesProcessJournalPersistsAcrossRestart(t *testing.T) {
 	}
 
 	assertTimeline := func(phaseLabel, baseURL, token string) {
-		wantTypes := []string{
-			"message",              // user turn
-			"reasoning",            // phase 0 thinking
-			"message",              // phase 0 commentary
-			"function_call",        // tool call
-			"function_call_output", // tool output (HasFileChanges=true)
-			"reasoning",            // phase 1 thinking
-			"message",              // final answer (HasFileChanges=true, ZERO duplicate)
+		wantActive := []struct {
+			kind     string
+			itemType string
+		}{
+			{kind: "item", itemType: "message"},              // [0] user turn
+			{kind: "run.started"},                            // [1] run.started on active branch
+			{kind: "item", itemType: "reasoning"},            // [2] phase 0 thinking
+			{kind: "item", itemType: "message"},              // [3] phase 0 commentary
+			{kind: "item", itemType: "function_call"},        // [4] tool call
+			{kind: "item", itemType: "function_call_output"}, // [5] tool output (HasFileChanges=true)
+			{kind: "item", itemType: "reasoning"},            // [6] phase 1 thinking
+			{kind: "item", itemType: "message"},              // [7] final answer (HasFileChanges=true, ZERO duplicate)
+			{kind: "run.ended"},                              // [8] run.ended on active branch
 		}
 		for _, hSpec := range harnesses {
 			sid := sessionIDs[hSpec.id]
+			// Default GET /v1/sessions/:sid/records?limit=100 (branch=active, WITHOUT branch=all)
+			// MUST return run.started and run.ended interleaved in exact chronological order.
 			recs := fetchSessionRecords(ctx, t, client, baseURL, token, sid)
-			if len(recs) != len(wantTypes) {
-				t.Fatalf("[%s] harness=%s records count=%d, want %d; recs=%+v", phaseLabel, hSpec.id, len(recs), len(wantTypes), recs)
+			if len(recs) != len(wantActive) {
+				t.Fatalf("[%s] harness=%s default active records count=%d, want %d; recs=%+v", phaseLabel, hSpec.id, len(recs), len(wantActive), recs)
 			}
-			for i, wt := range wantTypes {
-				if recs[i].ItemType != wt {
-					t.Fatalf("[%s] harness=%s rec[%d].ItemType=%q, want %q", phaseLabel, hSpec.id, i, recs[i].ItemType, wt)
+			for i, w := range wantActive {
+				if recs[i].Kind != w.kind || (w.itemType != "" && recs[i].ItemType != w.itemType) {
+					t.Fatalf("[%s] harness=%s active rec[%d]=%+v, want %+v", phaseLabel, hSpec.id, i, recs[i], w)
 				}
 			}
 			if recs[0].Role != "user" {
 				t.Fatalf("[%s] harness=%s rec[0].Role=%q, want user", phaseLabel, hSpec.id, recs[0].Role)
 			}
-			if !recs[4].HasFileChanges {
+			if !recs[5].HasFileChanges {
 				t.Fatalf("[%s] harness=%s expected tool output HasFileChanges=true", phaseLabel, hSpec.id)
 			}
-			if recs[6].Text != hSpec.finalAnswer || !recs[6].HasFileChanges {
-				t.Fatalf("[%s] harness=%s final record = %+v, want text=%q HasFileChanges=true", phaseLabel, hSpec.id, recs[6], hSpec.finalAnswer)
+			if recs[7].Text != hSpec.finalAnswer || !recs[7].HasFileChanges {
+				t.Fatalf("[%s] harness=%s final record = %+v, want text=%q HasFileChanges=true", phaseLabel, hSpec.id, recs[7], hSpec.finalAnswer)
+			}
+
+			// Verify branch=all prepends seq=0 session.created before the exact same active chain.
+			allRecs := fetchSessionRecordsByBranch(ctx, t, client, baseURL, token, sid, "all")
+			wantAll := append([]struct {
+				kind     string
+				itemType string
+			}{{kind: "session.created"}}, wantActive...)
+			if len(allRecs) != len(wantAll) {
+				t.Fatalf("[%s] harness=%s branch=all count=%d, want %d; allRecs=%+v", phaseLabel, hSpec.id, len(allRecs), len(wantAll), allRecs)
+			}
+			for i, w := range wantAll {
+				if allRecs[i].Kind != w.kind || (w.itemType != "" && allRecs[i].ItemType != w.itemType) {
+					t.Fatalf("[%s] harness=%s branch=all[%d]=%+v, want %+v", phaseLabel, hSpec.id, i, allRecs[i], w)
+				}
 			}
 		}
 	}

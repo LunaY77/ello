@@ -491,34 +491,54 @@ func TestWiredAppNativeRecordsV4ToolReplayAndContextSSE(t *testing.T) {
 	if err := json.Unmarshal([]byte(recBody), &recs); err != nil {
 		t.Fatalf("unmarshal records response: %v", err)
 	}
-	// Exact sequence: user message, reasoning, function_call, function_call_output, assistant message (5 items, zero duplicates).
-	if len(recs.Items) != 5 {
-		t.Fatalf("expected 5 active Records v4 items (user, reasoning, function_call, function_call_output, assistant), got %d: %s", len(recs.Items), recBody)
+	// Exact active-branch sequence: user message, run.started, reasoning,
+	// function_call, function_call_output, assistant message, run.ended (7 records, zero duplicates).
+	if len(recs.Items) != 7 {
+		t.Fatalf("expected 7 active Records v4 entries (user, run.started, reasoning, function_call, function_call_output, assistant, run.ended), got %d: %s", len(recs.Items), recBody)
 	}
 	var types []string
 	for _, it := range recs.Items {
-		var d struct {
-			Item struct {
-				Type string `json:"type"`
-				Role string `json:"role"`
-			} `json:"item"`
-			Meta struct {
-				At      string `json:"at"`
-				InputID string `json:"input_id"`
-			} `json:"meta"`
+		switch it.Kind {
+		case "run.started", "run.ended":
+			var ctrl struct {
+				RunID  string `json:"run_id"`
+				At     string `json:"at"`
+				Status string `json:"status"`
+			}
+			if err := json.Unmarshal(it.Data, &ctrl); err != nil {
+				t.Fatalf("unmarshal %s record: %v", it.Kind, err)
+			}
+			if ctrl.RunID == "" || ctrl.At == "" {
+				t.Fatalf("%s seq=%d missing run_id or at: %s", it.Kind, it.Seq, string(it.Data))
+			}
+			if it.Kind == "run.ended" && ctrl.Status != "completed" {
+				t.Fatalf("run.ended seq=%d status=%q, want completed", it.Seq, ctrl.Status)
+			}
+			types = append(types, it.Kind)
+		default:
+			var d struct {
+				Item struct {
+					Type string `json:"type"`
+					Role string `json:"role"`
+				} `json:"item"`
+				Meta struct {
+					At      string `json:"at"`
+					InputID string `json:"input_id"`
+				} `json:"meta"`
+			}
+			if err := json.Unmarshal(it.Data, &d); err != nil {
+				t.Fatalf("unmarshal record item: %v", err)
+			}
+			if d.Meta.At == "" {
+				t.Fatalf("record seq=%d missing meta.at: %s", it.Seq, string(it.Data))
+			}
+			if d.Item.Type == "message" && d.Item.Role == "user" && d.Meta.InputID != msgResp.InputID {
+				t.Fatalf("user record meta.input_id=%q, want %q", d.Meta.InputID, msgResp.InputID)
+			}
+			types = append(types, d.Item.Type+":"+d.Item.Role)
 		}
-		if err := json.Unmarshal(it.Data, &d); err != nil {
-			t.Fatalf("unmarshal record item: %v", err)
-		}
-		if d.Meta.At == "" {
-			t.Fatalf("record seq=%d missing meta.at: %s", it.Seq, string(it.Data))
-		}
-		if d.Item.Type == "message" && d.Item.Role == "user" && d.Meta.InputID != msgResp.InputID {
-			t.Fatalf("user record meta.input_id=%q, want %q", d.Meta.InputID, msgResp.InputID)
-		}
-		types = append(types, d.Item.Type+":"+d.Item.Role)
 	}
-	wantTypes := "message:user,reasoning:,function_call:,function_call_output:,message:assistant"
+	wantTypes := "message:user,run.started,reasoning:,function_call:,function_call_output:,message:assistant,run.ended"
 	if strings.Join(types, ",") != wantTypes {
 		t.Fatalf("unexpected Records v4 sequence: got %q, want %q", strings.Join(types, ","), wantTypes)
 	}

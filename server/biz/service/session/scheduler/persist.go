@@ -30,6 +30,13 @@ var terminalPersistBackoffs = []time.Duration{
 	30 * time.Millisecond,
 }
 
+// runStartedRecordData is the JSON payload persisted in `run.started` journal
+// control records, matching the session transcript schema (`run_id`, `at`).
+type runStartedRecordData struct {
+	RunID string `json:"run_id"`
+	At    string `json:"at"`
+}
+
 type runEndedRecordData struct {
 	RunID        string    `json:"run_id"`
 	At           string    `json:"at"`
@@ -83,6 +90,28 @@ type queueItemUpdatePatch struct {
 	PayloadJSON  *string `json:"payload_json,omitempty"`
 	Status       *string `json:"status,omitempty"`
 	UpdatedAt    string  `json:"updated_at"`
+}
+
+// appendRunStartedRecord persists the `run.started` control record once a run
+// transitions from queued to running, strictly before invoking the harness
+// runner so its journal sequence precedes any streamed reasoning, tool, or
+// assistant items. Persistence failures are logged at Warn level without
+// interrupting run execution.
+func (s *RunScheduler) appendRunStartedRecord(ctx context.Context, sessionID, runID, startedAt string) {
+	if s.journal == nil {
+		return
+	}
+	rid := runID
+	if _, err := s.journal.AppendRunLifecycleRecord(ctx, sessionID, daljournal.KindRunStarted, &rid, runStartedRecordData{
+		RunID: runID,
+		At:    startedAt,
+	}); err != nil {
+		s.logger.WarnContext(ctx, "failed to append run.started control record",
+			"run_id", runID,
+			"session_id", sessionID,
+			"error", err,
+		)
+	}
 }
 
 // persistTerminalOutcome durably commits the run's terminal status, assistant
@@ -149,7 +178,7 @@ func (s *RunScheduler) persistTerminalOutcome(
 
 	if s.journal != nil {
 		rid := active.runID
-		if _, err := s.journal.AppendControlRecord(ctx, sessRow.ID, daljournal.KindRunEnded, &rid, runEndedRecordData{
+		if _, err := s.journal.AppendRunLifecycleRecord(ctx, sessRow.ID, daljournal.KindRunEnded, &rid, runEndedRecordData{
 			RunID:        active.runID,
 			At:           now,
 			Status:       string(outcome.Status),

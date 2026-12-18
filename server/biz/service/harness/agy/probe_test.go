@@ -1,0 +1,492 @@
+package agy
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/LunaY77/ello/server/biz/service/harness/core"
+)
+
+const agyUnitProbeHelperEnv = "ELLO_AGY_UNIT_PROBE_HELPER_MODE"
+
+func agyUnitProbeCmdFactory(mode string, extraEnv ...string) core.CommandFactory {
+	return func(ctx context.Context, _ string, args ...string) *exec.Cmd {
+		cmdArgs := append([]string{"-test.run=^TestAgyUnitProbeHelperProcess$", "--"}, args...)
+		cmd := exec.CommandContext(ctx, os.Args[0], cmdArgs...)
+		cmd.Env = append([]string{agyUnitProbeHelperEnv + "=" + mode}, extraEnv...)
+		return cmd
+	}
+}
+
+// TestAgyUnitProbeHelperProcess simulates isolated `agy acp` cold-start probe
+// responses (transient `-32000` errors vs healthy dynamic model discovery).
+func TestAgyUnitProbeHelperProcess(t *testing.T) {
+	mode := os.Getenv(agyUnitProbeHelperEnv)
+	if mode == "" {
+		return
+	}
+	emit := func(v any) {
+		raw, _ := json.Marshal(v)
+		_, _ = fmt.Fprintln(os.Stdout, string(raw))
+	}
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 0, 16*1024), 1024*1024)
+	for sc.Scan() {
+		var req map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
+			continue
+		}
+		method, _ := req["method"].(string)
+		id := req["id"]
+		switch method {
+		case "initialize":
+			emit(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      id,
+				"result":  map[string]any{"protocolVersion": 1},
+			})
+		case "session/new":
+			switch mode {
+			case "transient-32000":
+				emit(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      id,
+					"error":   map[string]any{"code": -32000, "message": "backend warming up: oauth token refresh dial tcp: i/o timeout"},
+				})
+				os.Exit(0)
+			case "ok-with-delay":
+				if marker := os.Getenv("ELLO_UNIT_PROBE_STARTED_FILE"); marker != "" {
+					_ = os.WriteFile(marker, []byte("started"), 0o600)
+				}
+				if gate := os.Getenv("ELLO_UNIT_PROBE_RELEASE_FILE"); gate != "" {
+					deadline := time.Now().Add(5 * time.Second)
+					for time.Now().Before(deadline) {
+						if _, err := os.Stat(gate); err == nil {
+							break
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+				}
+				emit(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      id,
+					"result": map[string]any{
+						"sessionId": "unit_probe_sess_1",
+						"models": map[string]any{
+							"availableModels": []any{
+								map[string]any{"modelId": "claude-sonnet-5-5-low", "name": "Claude Sonnet 5.5 (Low)"},
+								map[string]any{"modelId": "claude-sonnet-5-5-high", "name": "Claude Sonnet 5.5 (High)"},
+							},
+						},
+						"configOptions": []any{
+							map[string]any{
+								"id": "model", "category": "model",
+								"options": []any{
+									map[string]any{"value": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5"},
+								},
+							},
+						},
+					},
+				})
+			}
+		case "session/close":
+			emit(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"ok": true}})
+		}
+	}
+	os.Exit(0)
+}
+
+func TestPrepareAgyDiscoveryTempDirSeedsAntigravityCLILayout(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	srcCLI := filepath.Join(home, ".gemini", agyDefaultAppDataDir)
+	if err := os.MkdirAll(filepath.Join(srcCLI, "cache"), 0o700); err != nil {
+		t.Fatalf("mkdir antigravity-cli/cache: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(srcCLI, "conversations"), 0o700); err != nil {
+		t.Fatalf("mkdir conversations: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(srcCLI, "daemon"), 0o700); err != nil {
+		t.Fatalf("mkdir daemon: %v", err)
+	}
+
+	writeFile := func(p, body string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+	writeFile(filepath.Join(srcCLI, "settings.json"), `{"colorScheme":"dark"}`)
+	writeFile(filepath.Join(srcCLI, "cache", "onboarding.json"), `{"onboardingComplete":true}`)
+	writeFile(filepath.Join(srcCLI, "cache", "default_project_id.txt"), "proj-123")
+	writeFile(filepath.Join(srcCLI, "cache", "antigravity-keyring-unavailable"), "1")
+	writeFile(filepath.Join(srcCLI, "conversation_summaries.db"), "SECRET_DB")
+	writeFile(filepath.Join(srcCLI, "conversations", "c1.db"), "SECRET_CONV")
+	writeFile(filepath.Join(srcCLI, "daemon", "cli_1.json"), `{"secret":"nope"}`)
+
+	adapter := NewAdapter(Options{HomeDir: home, DisableLiveProbe: true})
+	appDataDir := "ello-probe-unit-1"
+	tmpRoot, discoveryGemini, err := adapter.prepareAgyDiscoveryTempDir(appDataDir)
+	if err != nil {
+		t.Fatalf("prepareAgyDiscoveryTempDir: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpRoot) }()
+
+	dstApp := filepath.Join(discoveryGemini, appDataDir)
+	for _, rel := range []string{
+		"settings.json",
+		filepath.Join("cache", "onboarding.json"),
+		filepath.Join("cache", "default_project_id.txt"),
+		filepath.Join("cache", "antigravity-keyring-unavailable"),
+	} {
+		dst := filepath.Join(dstApp, rel)
+		fi, statErr := os.Stat(dst)
+		if statErr != nil {
+			t.Fatalf("expected seeded file %s: %v", rel, statErr)
+		}
+		if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+			t.Fatalf("expected 0600 permissions for %s, got %o", rel, fi.Mode().Perm())
+		}
+	}
+
+	// Sensitive DBs and daemon state MUST NEVER be copied.
+	for _, forbidden := range []string{
+		filepath.Join(dstApp, "conversation_summaries.db"),
+		filepath.Join(dstApp, "conversations", "c1.db"),
+		filepath.Join(dstApp, "daemon", "cli_1.json"),
+	} {
+		if _, statErr := os.Stat(forbidden); !os.IsNotExist(statErr) {
+			t.Fatalf("forbidden file copied into isolated probe dir: %s", forbidden)
+		}
+	}
+
+	// Symlink seed files MUST be rejected via os.Lstat.
+	if runtime.GOOS != "windows" {
+		symHome := t.TempDir()
+		symCLI := filepath.Join(symHome, ".gemini", agyDefaultAppDataDir)
+		if err := os.MkdirAll(symCLI, 0o700); err != nil {
+			t.Fatalf("mkdir symCLI: %v", err)
+		}
+		secretTarget := filepath.Join(symHome, "secret.txt")
+		writeFile(secretTarget, "TOP_SECRET")
+		if err := os.Symlink(secretTarget, filepath.Join(symCLI, "settings.json")); err != nil {
+			t.Fatalf("symlink settings.json: %v", err)
+		}
+		symAdapter := NewAdapter(Options{HomeDir: symHome, DisableLiveProbe: true})
+		sRoot, sGemini, sErr := symAdapter.prepareAgyDiscoveryTempDir("ello-probe-sym")
+		if sErr != nil {
+			t.Fatalf("prepareAgyDiscoveryTempDir symlink: %v", sErr)
+		}
+		defer func() { _ = os.RemoveAll(sRoot) }()
+		if _, statErr := os.Stat(filepath.Join(sGemini, "ello-probe-sym", "settings.json")); !os.IsNotExist(statErr) {
+			t.Fatalf("symlink settings.json MUST NOT be copied into isolated probe dir")
+		}
+	}
+}
+
+func TestHandleAgyProbeErrorDistinguishesConfirmedAuthFromTransient(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name          string
+		err           error
+		stderr        string
+		wantAuthKnown bool
+		wantAuthed    bool
+		wantCacheable bool
+		wantBreaker   bool
+	}{
+		{
+			name:          "confirmed rpc -32000 authentication required",
+			err:           &core.JSONRPCError{Code: -32000, Message: "Authentication required"},
+			wantAuthKnown: true,
+			wantAuthed:    false,
+			wantCacheable: true,
+		},
+		{
+			name:          "confirmed rpc -32000 not logged in",
+			err:           &core.JSONRPCError{Code: -32000, Message: "Authentication required: not logged in"},
+			wantAuthKnown: true,
+			wantAuthed:    false,
+			wantCacheable: true,
+		},
+		{
+			name:          "generic rpc -32000 cold start failure is NOT cached as unauthenticated",
+			err:           &core.JSONRPCError{Code: -32000, Message: "backend startup failed"},
+			wantAuthKnown: false,
+			wantCacheable: false,
+		},
+		{
+			name:          "rpc -32000 with empty message is NOT cached as unauthenticated",
+			err:           &core.JSONRPCError{Code: -32000, Message: ""},
+			wantAuthKnown: false,
+			wantCacheable: false,
+		},
+		{
+			name:          "transient oauth refresh network timeout is NOT unauthenticated",
+			err:           &core.JSONRPCError{Code: -32000, Message: `Post "https://oauth2.googleapis.com/token": dial tcp 142.250.1.1:443: i/o timeout`},
+			wantAuthKnown: false,
+			wantCacheable: false,
+		},
+		{
+			name:          "context deadline exceeded with oauth stderr is NOT unauthenticated",
+			err:           context.DeadlineExceeded,
+			stderr:        "oauth token refresh timed out",
+			wantAuthKnown: false,
+			wantCacheable: false,
+		},
+		{
+			name:          "proxyconnect error is NOT unauthenticated",
+			err:           errors.New(`Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": proxyconnect tcp: connection refused`),
+			wantAuthKnown: false,
+			wantCacheable: false,
+		},
+		{
+			name:          "temp dir path containing 401 digits is NOT misclassified as unauthenticated",
+			err:           errors.New("open /tmp/agy-discovery-384019283/gemini: permission denied"),
+			wantAuthKnown: false,
+			wantCacheable: false,
+		},
+		{
+			name:          "pid and port containing 401 digits are NOT misclassified as unauthenticated",
+			err:           &core.JSONRPCError{Code: -32000, Message: "worker pid=4012 on port 54010 exited unexpectedly"},
+			wantAuthKnown: false,
+			wantCacheable: false,
+		},
+		{
+			name:          "explicit HTTP 401 Unauthorized is confirmed unauthenticated",
+			err:           errors.New("upstream returned HTTP/1.1 401 Unauthorized"),
+			wantAuthKnown: true,
+			wantAuthed:    false,
+			wantCacheable: true,
+		},
+		{
+			name:          "explicit HTTP status code 401 is confirmed unauthenticated",
+			err:           errors.New("request rejected with status code: 401"),
+			wantAuthKnown: true,
+			wantAuthed:    false,
+			wantCacheable: true,
+		},
+		{
+			name:          "tos violation trips circuit breaker and is not cached as auth error",
+			err:           errors.New("Account has been disabled due to Terms of Service violation"),
+			wantAuthKnown: false,
+			wantCacheable: false,
+			wantBreaker:   true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			adapter := NewAdapter(Options{DisableLiveProbe: true})
+			snap, cacheable := adapter.handleAgyProbeError(context.Background(), tc.err, tc.stderr)
+			if snap.authKnown != tc.wantAuthKnown || snap.authed != tc.wantAuthed || cacheable != tc.wantCacheable {
+				t.Fatalf("handleAgyProbeError = (snap=%+v, cacheable=%v), want (authKnown=%v authed=%v cacheable=%v)",
+					snap, cacheable, tc.wantAuthKnown, tc.wantAuthed, tc.wantCacheable)
+			}
+			if adapter.Breaker.IsOpen() != tc.wantBreaker {
+				t.Fatalf("Breaker.IsOpen() = %v, want %v", adapter.Breaker.IsOpen(), tc.wantBreaker)
+			}
+		})
+	}
+}
+
+func TestAgyLiveSessionHydratesAndClearsStaleUnauthenticatedProbeCache(t *testing.T) {
+	t.Parallel()
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	adapter := NewAdapter(Options{
+		DisableLiveProbe: true,
+		Clock: func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return now
+		},
+	})
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+	var invalidations atomic.Int32
+	adapter.SetProbeCacheInvalidatedHook(func() {
+		invalidations.Add(1)
+	})
+
+	// Seed a stale negative auth cache snapshot.
+	adapter.probeCache.set(now, agyDiscoverySnapshot{authKnown: true, authed: false})
+	if !adapter.probeCache.hasFailedAuthSnapshot() {
+		t.Fatal("expected seeded failed auth snapshot")
+	}
+
+	// 1. Live session discovery hydrates cache with healthy models and notifies Registry.
+	adapter.recordLiveSessionDiscovery(
+		[]ACPAvailableModel{
+			{ModelID: "claude-sonnet-5-5-low", Name: "Claude Sonnet 5.5 (Low)"},
+		},
+		[]ACPConfigOption{
+			{
+				ID:       "model",
+				Category: "model",
+				Options:  []ACPConfigOptionChoice{{Value: "claude-sonnet-5-5", Name: "Claude Sonnet 5.5"}},
+			},
+		},
+	)
+	got, ok := adapter.probeCache.get(now)
+	if !ok || !got.authKnown || !got.authed || len(got.models) != 1 || got.models[0].ModelID != "claude-sonnet-5-5" {
+		t.Fatalf("expected hydrated healthy probeCache, got ok=%v snap=%+v", ok, got)
+	}
+	if invalidations.Load() != 1 {
+		t.Fatalf("expected 1 registry invalidation on negative->healthy transition, got %d", invalidations.Load())
+	}
+
+	// 2. invalidateProbeCacheIfUnhealthy is a no-op when cache is already healthy.
+	adapter.invalidateProbeCacheIfUnhealthy()
+	if invalidations.Load() != 1 {
+		t.Fatalf("expected healthy cache not to trigger extra invalidation, got %d", invalidations.Load())
+	}
+
+	// 3. When cache holds authed=false, invalidateProbeCacheIfUnhealthy clears it and notifies Registry.
+	adapter.probeCache.set(now, agyDiscoverySnapshot{authKnown: true, authed: false})
+	adapter.invalidateProbeCacheIfUnhealthy()
+	if _, ok := adapter.probeCache.get(now); ok {
+		t.Fatal("expected failed auth cache entry to be cleared")
+	}
+	if invalidations.Load() != 2 {
+		t.Fatalf("expected 2nd registry invalidation after clearing failed auth cache, got %d", invalidations.Load())
+	}
+
+	// 4. After TTL expiry, a live session reporting the exact same model IDs
+	// MUST still notify Registry so any degraded fallback cached during the
+	// expired window is evicted immediately.
+	models := []ACPAvailableModel{
+		{ModelID: "claude-sonnet-5-5-low", Name: "Claude Sonnet 5.5 (Low)"},
+	}
+	cfgOpts := []ACPConfigOption{
+		{
+			ID:       "model",
+			Category: "model",
+			Options:  []ACPConfigOptionChoice{{Value: "claude-sonnet-5-5", Name: "Claude Sonnet 5.5"}},
+		},
+	}
+	adapter.recordLiveSessionDiscovery(models, cfgOpts)
+	if invalidations.Load() != 3 {
+		t.Fatalf("expected 3rd registry invalidation when repopulating empty cache, got %d", invalidations.Load())
+	}
+	// Within TTL with identical models -> no redundant invalidation.
+	advance(30 * time.Second)
+	adapter.recordLiveSessionDiscovery(models, cfgOpts)
+	if invalidations.Load() != 3 {
+		t.Fatalf("expected no redundant invalidation within TTL for identical models, got %d", invalidations.Load())
+	}
+	// Past 60s TTL since the last live-session refresh (at t+30s) with identical
+	// models -> MUST invalidate Registry cache.
+	advance(61 * time.Second)
+	adapter.recordLiveSessionDiscovery(models, cfgOpts)
+	if invalidations.Load() != 4 {
+		t.Fatalf("expected 4th registry invalidation when live session refreshes expired probeCache, got %d", invalidations.Load())
+	}
+}
+
+func TestAgyProbeTransientErrorNotCachedAndConcurrentColdStartCoalesced(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	var mode atomic.Value
+	mode.Store("transient-32000")
+	var spawns atomic.Int32
+
+	startedFile := filepath.Join(t.TempDir(), "started")
+	releaseFile := filepath.Join(t.TempDir(), "release")
+
+	adapter := NewAdapter(Options{
+		Binary:  "agy",
+		HomeDir: home,
+		VersionProber: func(_ context.Context, _ string) (bool, string) {
+			return true, "1.6.0"
+		},
+		CmdFactory: func(c context.Context, name string, args ...string) *exec.Cmd {
+			spawns.Add(1)
+			m, _ := mode.Load().(string)
+			return agyUnitProbeCmdFactory(
+				m,
+				"ELLO_UNIT_PROBE_STARTED_FILE="+startedFile,
+				"ELLO_UNIT_PROBE_RELEASE_FILE="+releaseFile,
+			)(c, name, args...)
+		},
+	})
+	defer func() { _ = adapter.Close() }()
+
+	// 1. Transient -32000 error on cold start MUST NOT mark Authenticated=false or cache failure.
+	res1, err := adapter.Probe(ctx)
+	if err != nil {
+		t.Fatalf("Probe #1 error = %v", err)
+	}
+	if res1.Authenticated != nil && !*res1.Authenticated {
+		t.Fatalf("transient -32000 error must NOT mark Authenticated=false: %+v", res1)
+	}
+	if !adapter.IsProbeCacheStale() {
+		t.Fatal("expected IsProbeCacheStale() == true after transient probe failure")
+	}
+
+	// 2. Concurrent probes on subsequent call coalesce via singleflight into 1 subprocess.
+	mode.Store("ok-with-delay")
+	var wg sync.WaitGroup
+	results := make([]core.ProbeResult, 2)
+	errs := make([]error, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx], errs[idx] = adapter.Probe(ctx)
+		}(i)
+	}
+
+	// Wait until the single coalesced helper subprocess reaches session/new, then release it.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, statErr := os.Stat(startedFile); statErr == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := os.WriteFile(releaseFile, []byte("go"), 0o600); err != nil {
+		t.Fatalf("write releaseFile: %v", err)
+	}
+	wg.Wait()
+
+	for i := range 2 {
+		if errs[i] != nil {
+			t.Fatalf("concurrent Probe[%d] error = %v", i, errs[i])
+		}
+		if !results[i].Healthy || results[i].Authenticated == nil || !*results[i].Authenticated {
+			t.Fatalf("concurrent Probe[%d] expected healthy+authed, got %+v", i, results[i])
+		}
+		if len(results[i].Models) != 1 || results[i].Models[0].ModelID != "claude-sonnet-5-5" {
+			t.Fatalf("concurrent Probe[%d] unexpected models: %+v", i, results[i].Models)
+		}
+	}
+	// Spawn #1 was the transient failure; both concurrent callers in step 2 shared Spawn #2.
+	if got := spawns.Load(); got != 2 {
+		t.Fatalf("expected 2 total probe spawns (1 transient + 1 coalesced), got %d", got)
+	}
+}

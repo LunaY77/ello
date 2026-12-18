@@ -445,10 +445,22 @@ func (s *RunScheduler) executeRun(
 		s.persistTerminalOutcome(persistCtx, sessRow, active, RunOutcome{Status: RunStatusCancelled})
 		return
 	}
+	if ctx.Err() != nil {
+		s.persistTerminalOutcome(persistCtx, sessRow, active, RunOutcome{Status: RunStatusCancelled})
+		return
+	}
 
-	if _, uErr := s.updateRunStatus(ctx, active.runID, sessRow.ID, sessRow.BotID, RunStatusRunning, nil, nil); uErr != nil {
+	updatedRun, uErr := s.updateRunStatus(ctx, active.runID, sessRow.ID, sessRow.BotID, RunStatusRunning, nil, nil)
+	if uErr != nil {
 		s.logger.WarnContext(ctx, "failed to mark run running", "run_id", active.runID, "error", uErr)
 	}
+	startedAt := ""
+	if updatedRun != nil && updatedRun.StartedAt != nil && *updatedRun.StartedAt != "" {
+		startedAt = *updatedRun.StartedAt
+	} else {
+		startedAt = s.db.NowISO()
+	}
+	s.appendRunStartedRecord(ctx, sessRow.ID, active.runID, startedAt)
 	s.publishRunState(sessRow.ID, active.harnessID, active.runID, RunStatusRunning)
 
 	outcome := s.invokeRunner(ctx, sessRow, active, inputs, handoffMarkdown)
