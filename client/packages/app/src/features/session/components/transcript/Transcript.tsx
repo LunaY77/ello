@@ -20,6 +20,8 @@ import { placeOutbox, type OutboxRow } from '../../model/outbox-placement';
 import {
   buildDraftTimelineSegments,
   buildTurnTimelineSegments,
+  isTurnLiveForRun,
+  type TurnRenderSegment,
 } from '../../model/process-timeline';
 import { buildSteps, type Step, type StepsResult } from '../../model/steps';
 import {
@@ -32,6 +34,7 @@ import { ChangedFilesCard, type ChangedFileItem } from './ChangedFilesCard';
 import { DelegationStreamGroup } from './Delegation';
 import { extractDeliverables } from './deliverables';
 import { DraftView } from './DraftView';
+import { Markdown } from './Markdown';
 import { MergedSideChatNotice } from './MergedSideChatNotice';
 import { OutboxItem } from './OutboxItem';
 import { PendingMessage } from './PendingMessage';
@@ -157,7 +160,13 @@ function matchesOwnerCommentsTarget(
 
 type VirtualEntry =
   | { kind: 'leading-outbox'; key: string; row: OutboxRow }
-  | { kind: 'turn'; key: string; turn: Turn; hasPrevTurn: boolean }
+  | {
+      kind: 'turn';
+      key: string;
+      turn: Turn;
+      hasPrevTurn: boolean;
+      liveDraft: Draft | null;
+    }
   | { kind: 'tail-outbox'; key: string; row: OutboxRow }
   | { kind: 'merged-side-chat'; key: string; receipt: MergedSideChatReceipt }
   | { kind: 'promoted-turns'; key: string; turns: readonly SideChatTurn[] }
@@ -408,6 +417,35 @@ export function Transcript({
     () => placeDrafts(turns, shownDrafts, runningRunId),
     [turns, shownDrafts, runningRunId],
   );
+  // 统一活态 Turn 查找（主路径 run.started + 兜底步骤 runId 双保险）
+  const liveTurnKey = useMemo(() => {
+    if (runningRunId === null) return null;
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      const turn = turns[i];
+      if (turn && isTurnLiveForRun(turn, runningRunId, effectiveOpenRun)) {
+        return turn.key;
+      }
+    }
+    return null;
+  }, [effectiveOpenRun, runningRunId, turns]);
+  // 若活态 Turn 存在同 runId 的未结束草稿（无论锚定在 afterTurn 还是 tail），合流进该 TurnView 而不再独立渲染 DraftView
+  const mergedLiveDraft = useMemo<Draft | null>(() => {
+    if (liveTurnKey === null || runningRunId === null) return null;
+    const anchored = draftPlacement.afterTurn.get(liveTurnKey) ?? [];
+    for (let i = anchored.length - 1; i >= 0; i -= 1) {
+      const draft = anchored[i];
+      if (draft && !draft.ended && draft.runId === runningRunId) {
+        return draft;
+      }
+    }
+    for (let i = draftPlacement.tail.length - 1; i >= 0; i -= 1) {
+      const draft = draftPlacement.tail[i];
+      if (draft && !draft.ended && draft.runId === runningRunId) {
+        return draft;
+      }
+    }
+    return null;
+  }, [draftPlacement, liveTurnKey, runningRunId]);
   const entries = useMemo<VirtualEntry[]>(() => {
     const list: VirtualEntry[] = [];
     for (const row of placement.leading) {
@@ -419,10 +457,12 @@ export function Transcript({
         key: turn.key,
         turn,
         hasPrevTurn: idx > 0,
+        liveDraft: turn.key === liveTurnKey ? mergedLiveDraft : null,
       });
       const anchoredDrafts = draftPlacement.afterTurn.get(turn.key);
       if (anchoredDrafts) {
         for (const draft of anchoredDrafts) {
+          if (mergedLiveDraft && draft.id === mergedLiveDraft.id) continue;
           list.push({ kind: 'draft', key: `draft:${draft.id}`, draft });
         }
       }
@@ -445,6 +485,7 @@ export function Transcript({
       });
     }
     for (const draft of draftPlacement.tail) {
+      if (mergedLiveDraft && draft.id === mergedLiveDraft.id) continue;
       list.push({ kind: 'draft', key: `draft:${draft.id}`, draft });
     }
     for (const err of unpersistedRunErrors) {
@@ -465,6 +506,8 @@ export function Transcript({
     placement.leading,
     placement.tail,
     turns,
+    liveTurnKey,
+    mergedLiveDraft,
     draftPlacement,
     promotedTurns,
     sessionId,
@@ -503,18 +546,14 @@ export function Transcript({
         }
       }
 
-      const turnRunId = entry.turn.steps.find(
-        (step): step is Extract<Step, { kind: 'run.started' }> =>
-          step.kind === 'run.started',
-      )?.runId;
       const isLiveTurn =
-        running &&
-        ((turnRunId !== undefined && turnRunId === runningRunId) ||
-          entryIndex === entries.length - 1);
+        isTurnLiveForRun(entry.turn, runningRunId, effectiveOpenRun) ||
+        (running && entryIndex === entries.length - 1);
+      const turnLiveDraft = entry.liveDraft ?? liveDraft;
 
-      if (!assistantSummary && liveDraft && isLiveTurn) {
-        for (let i = liveDraft.items.length - 1; i >= 0; i -= 1) {
-          const item = liveDraft.items[i];
+      if (!assistantSummary && turnLiveDraft && isLiveTurn) {
+        for (let i = turnLiveDraft.items.length - 1; i >= 0; i -= 1) {
+          const item = turnLiveDraft.items[i];
           if (item?.kind === 'text' && item.text.trim().length > 0) {
             const cleaned = stripMarkdownForRail(item.text);
             if (cleaned) {
@@ -535,7 +574,7 @@ export function Transcript({
       });
     });
     return items;
-  }, [entries, pick, running, runningRunId, shownDrafts]);
+  }, [effectiveOpenRun, entries, pick, running, runningRunId, shownDrafts]);
 
   const loadOlder = useCallback(() => {
     void transcript.loadOlder();
@@ -799,7 +838,8 @@ export function Transcript({
   // 流式单状态行不变量：仅当活态 ProcessTimeline 确实可见（show_all，或 hide_successful 下存在可见失败/待审批）
   // 或已有终答正文输出时才隐藏底部 ActivityLine；在 zen / hide_successful 隐藏常规过程且尚无终答时保留 ActivityLine。
   const hasActiveTraceOrDraftContent = useMemo(() => {
-    const draftVisible = shownDrafts.some((draft) => {
+    const standaloneDraftVisible = shownDrafts.some((draft) => {
+      if (mergedLiveDraft && draft.id === mergedLiveDraft.id) return false;
       if (draft.ended || draft.items.length === 0) return false;
       if (noiseLevel === 'show_all') return true;
       const out = buildDraftTimelineSegments(draft);
@@ -809,28 +849,37 @@ export function Transcript({
       }
       return false;
     });
-    if (draftVisible) return true;
+    if (standaloneDraftVisible) return true;
 
     if (noiseLevel === 'hide_successful' && liveApprovals.length > 0) {
       return true;
     }
 
     return turns.some((turn) => {
-      const isLiveTurn = turn.steps.some(
-        (step) =>
-          step.kind === 'run.started' && step.runId === effectiveOpenRun,
-      );
-      if (!isLiveTurn) return false;
-      if (noiseLevel === 'show_all') {
-        return turn.steps.some(
-          (step) => step.kind === 'tools' || step.kind === 'reasoning',
-        );
+      if (!isTurnLiveForRun(turn, runningRunId, effectiveOpenRun)) {
+        return false;
       }
+      const turnLiveDraft = turn.key === liveTurnKey ? mergedLiveDraft : null;
       const segs = buildTurnTimelineSegments(turn.steps, {
         durationMs: null,
         live: true,
+        liveDraft: turnLiveDraft,
       });
-      if (segs.some((seg) => seg.kind === 'step' && seg.step.kind === 'text')) {
+      if (noiseLevel === 'show_all') {
+        return segs.some(
+          (seg) =>
+            seg.kind === 'timeline' ||
+            seg.kind === 'live-text' ||
+            (seg.kind === 'step' && seg.step.kind === 'text'),
+        );
+      }
+      if (
+        segs.some(
+          (seg) =>
+            seg.kind === 'live-text' ||
+            (seg.kind === 'step' && seg.step.kind === 'text'),
+        )
+      ) {
         return true;
       }
       if (noiseLevel === 'hide_successful') {
@@ -842,7 +891,16 @@ export function Transcript({
       }
       return false;
     });
-  }, [effectiveOpenRun, liveApprovals.length, noiseLevel, shownDrafts, turns]);
+  }, [
+    effectiveOpenRun,
+    liveApprovals.length,
+    liveTurnKey,
+    mergedLiveDraft,
+    noiseLevel,
+    runningRunId,
+    shownDrafts,
+    turns,
+  ]);
   return (
     <div className="@container relative min-h-0 flex-1">
       <div
@@ -942,7 +1000,9 @@ export function Transcript({
                         sessionId={sessionId}
                         turn={entry.turn}
                         hasPrevTurn={entry.hasPrevTurn}
+                        runningRunId={runningRunId}
                         openRun={effectiveOpenRun}
+                        liveDraft={entry.liveDraft}
                         noiseLevel={noiseLevel}
                         pendingApprovalIds={pendingApprovalIds}
                         highlightedStepKey={highlightedStepKey}
@@ -1095,7 +1155,9 @@ export function Transcript({
           {running && !hasActiveTraceOrDraftContent && (
             <ActivityLine
               startedAt={runStartedAt(steps, runningRunId)}
-              waiting={effectiveOpenRun !== runningRunId}
+              waiting={
+                effectiveOpenRun !== runningRunId && liveTurnKey === null
+              }
               streaming={streaming}
             />
           )}
@@ -1140,7 +1202,9 @@ function TurnView({
   sessionId,
   turn,
   hasPrevTurn,
+  runningRunId,
   openRun,
+  liveDraft = null,
   noiseLevel,
   pendingApprovalIds,
   highlightedStepKey,
@@ -1166,7 +1230,9 @@ function TurnView({
   sessionId: string;
   turn: Turn;
   hasPrevTurn: boolean;
+  runningRunId: string | null;
   openRun: string | null;
+  liveDraft?: Draft | null;
   noiseLevel: ProcessNoiseLevel;
   pendingApprovalIds: ReadonlySet<string>;
   highlightedStepKey: string | null;
@@ -1192,10 +1258,16 @@ function TurnView({
     open: boolean,
   ) => void;
 }) {
+  const { pick } = useI18n();
   const durationMs = useMemo(() => turnDurationMs(turn), [turn]);
-  const isTurnLive = turn.steps.some(
-    (step) => step.kind === 'run.started' && step.runId === openRun,
+  const isTurnLive = useMemo(
+    () => isTurnLiveForRun(turn, runningRunId, openRun),
+    [openRun, runningRunId, turn],
   );
+  const activeLiveDraft =
+    isTurnLive && liveDraft && !liveDraft.ended && liveDraft.items.length > 0
+      ? liveDraft
+      : null;
   const hasPendingApproval = useMemo(() => {
     for (const step of turn.steps) {
       if (step.kind !== 'tools') continue;
@@ -1212,8 +1284,9 @@ function TurnView({
         durationMs,
         live: isTurnLive,
         hasPendingApproval,
+        liveDraft: activeLiveDraft,
       }),
-    [durationMs, hasPendingApproval, isTurnLive, turn.steps],
+    [activeLiveDraft, durationMs, hasPendingApproval, isTurnLive, turn.steps],
   );
   const emittedOutboxKeys = new Set<string>();
   const takeOutboxRows = (keys: readonly string[]): OutboxRow[] => {
@@ -1227,123 +1300,187 @@ function TurnView({
     return rows;
   };
 
+  // 若存在合流的活跃流式草稿，将尾部活态助手区域（活态时间线 + 流式正文）包入语义 group，维持无障碍与 DOM 合同
+  let liveGroupStartIndex = -1;
+  if (activeLiveDraft !== null) {
+    let liveTimelineIdx = -1;
+    for (let idx = segments.length - 1; idx >= 0; idx -= 1) {
+      const seg = segments[idx];
+      if (seg?.kind === 'timeline' && seg.model.live) {
+        liveTimelineIdx = idx;
+        break;
+      }
+    }
+    const firstLiveTextIdx = segments.findIndex(
+      (seg) => seg.kind === 'live-text',
+    );
+    if (liveTimelineIdx >= 0 && firstLiveTextIdx >= 0) {
+      liveGroupStartIndex = Math.min(liveTimelineIdx, firstLiveTextIdx);
+    } else if (liveTimelineIdx >= 0) {
+      liveGroupStartIndex = liveTimelineIdx;
+    } else if (firstLiveTextIdx >= 0) {
+      liveGroupStartIndex = firstLiveTextIdx;
+    }
+  }
+
+  const renderSegment = (
+    segment: TurnRenderSegment,
+    isFirstInParent: boolean,
+  ): ReactNode => {
+    if (segment.kind === 'timeline') {
+      const outboxRows = takeOutboxRows(segment.sourceStepKeys);
+      return (
+        <div key={segment.key} className={cn(!isFirstInParent && 'mt-3')}>
+          <ProcessTimeline
+            sessionId={sessionId}
+            timelineKey={segment.timelineKey}
+            model={segment.model}
+            noiseLevel={noiseLevel}
+          />
+          {outboxRows.map((row) => (
+            <div key={`outbox:${row.id}`} className="mt-3">
+              <OutboxItem row={row} now={clockNow} />
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    if (segment.kind === 'live-text') {
+      return (
+        <div
+          key={segment.key}
+          className={cn(
+            !isFirstInParent && 'mt-3',
+            'w-full max-w-full min-w-0 text-[14px] leading-[1.68] text-foreground',
+          )}
+        >
+          <Markdown text={segment.text} streaming draft sessionId={sessionId} />
+        </div>
+      );
+    }
+
+    if (segment.kind === 'approval') {
+      const approvalId = approvalIdOf(segment.call.metadata);
+      const outboxRows = takeOutboxRows([segment.sourceStepKey]);
+      if (approvalId === null) return null;
+      return (
+        <div key={segment.key} className={cn(!isFirstInParent && 'mt-3')}>
+          <ApprovalCallCard
+            approvalId={approvalId}
+            tool={segment.call.name}
+            args={segment.call.arguments}
+          />
+          {outboxRows.map((row) => (
+            <div key={`outbox:${row.id}`} className="mt-3">
+              <OutboxItem row={row} now={clockNow} />
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    if (segment.kind === 'delegations') {
+      const outboxRows = takeOutboxRows(segment.steps.map((step) => step.key));
+      return (
+        <div key={segment.key} className={cn(!isFirstInParent && 'mt-3')}>
+          <DelegationStreamGroup steps={segment.steps} />
+          {outboxRows.map((row) => (
+            <div key={`outbox:${row.id}`} className="mt-3">
+              <OutboxItem row={row} now={clockNow} />
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    const { step } = segment;
+    const matchedReply =
+      step.kind === 'owner' && sentReplies
+        ? sentReplies[step.input.body.trim()]
+        : undefined;
+    return (
+      <div key={step.key} className={cn(!isFirstInParent && 'mt-3')}>
+        <StepView
+          step={step}
+          sessionId={sessionId}
+          open={step.kind === 'run.started' && step.runId === openRun}
+          noiseLevel={noiseLevel}
+          highlighted={highlightedStepKey === step.key}
+          replyQuote={matchedReply}
+          onRequestRewind={onRequestRewind}
+          onEditAndFork={onEditAndFork}
+          nativeRewindSupported={nativeRewindSupported}
+          running={running}
+          branchGroup={
+            step.kind === 'owner' && branchGroupsByNodeId
+              ? ((step.parentNodeId
+                  ? branchGroupsByNodeId.get(step.parentNodeId)
+                  : undefined) ??
+                (step.nodeId
+                  ? branchGroupsByNodeId.get(step.nodeId)
+                  : undefined))
+              : undefined
+          }
+          onSelectBranch={onSelectBranch}
+          onReply={onReply}
+          onJumpToStep={onJumpToStep}
+          browserCommentsOpen={
+            step.kind === 'owner'
+              ? matchesOwnerCommentsTarget(
+                  openCommentsTarget,
+                  step,
+                  deliveredClientByInputId,
+                )
+              : undefined
+          }
+          onBrowserCommentsOpenChange={
+            step.kind === 'owner'
+              ? (nextOpen) => {
+                  onOwnerCommentsOpenChange(step, nextOpen);
+                }
+              : undefined
+          }
+        />
+        {takeOutboxRows([step.key]).map((row) => (
+          <div key={`outbox:${row.id}`} className="mt-3">
+            <OutboxItem row={row} now={clockNow} />
+          </div>
+        ))}
+      </div>
+    );
+  };
+
   return (
     <div
       data-turn-key={turn.key}
       className={cn('group/turn flex flex-col', hasPrevTurn && 'mt-8')}
     >
-      {segments.map((segment, segIndex) => {
-        if (segment.kind === 'timeline') {
-          const outboxRows = takeOutboxRows(segment.sourceStepKeys);
-          return (
-            <div key={segment.key} className={cn(segIndex > 0 && 'mt-3')}>
-              <ProcessTimeline
-                sessionId={sessionId}
-                timelineKey={segment.timelineKey}
-                model={segment.model}
-                noiseLevel={noiseLevel}
-              />
-              {outboxRows.map((row) => (
-                <div key={`outbox:${row.id}`} className="mt-3">
-                  <OutboxItem row={row} now={clockNow} />
-                </div>
-              ))}
-            </div>
-          );
-        }
-
-        if (segment.kind === 'approval') {
-          const approvalId = approvalIdOf(segment.call.metadata);
-          const outboxRows = takeOutboxRows([segment.sourceStepKey]);
-          if (approvalId === null) return null;
-          return (
-            <div key={segment.key} className={cn(segIndex > 0 && 'mt-3')}>
-              <ApprovalCallCard
-                approvalId={approvalId}
-                tool={segment.call.name}
-                args={segment.call.arguments}
-              />
-              {outboxRows.map((row) => (
-                <div key={`outbox:${row.id}`} className="mt-3">
-                  <OutboxItem row={row} now={clockNow} />
-                </div>
-              ))}
-            </div>
-          );
-        }
-
-        if (segment.kind === 'delegations') {
-          const outboxRows = takeOutboxRows(
-            segment.steps.map((step) => step.key),
-          );
-          return (
-            <div key={segment.key} className={cn(segIndex > 0 && 'mt-3')}>
-              <DelegationStreamGroup steps={segment.steps} />
-              {outboxRows.map((row) => (
-                <div key={`outbox:${row.id}`} className="mt-3">
-                  <OutboxItem row={row} now={clockNow} />
-                </div>
-              ))}
-            </div>
-          );
-        }
-
-        const { step } = segment;
-        const matchedReply =
-          step.kind === 'owner' && sentReplies
-            ? sentReplies[step.input.body.trim()]
-            : undefined;
-        return (
-          <div key={step.key} className={cn(segIndex > 0 && 'mt-3')}>
-            <StepView
-              step={step}
-              sessionId={sessionId}
-              open={step.kind === 'run.started' && step.runId === openRun}
-              noiseLevel={noiseLevel}
-              highlighted={highlightedStepKey === step.key}
-              replyQuote={matchedReply}
-              onRequestRewind={onRequestRewind}
-              onEditAndFork={onEditAndFork}
-              nativeRewindSupported={nativeRewindSupported}
-              running={running}
-              branchGroup={
-                step.kind === 'owner' && branchGroupsByNodeId
-                  ? ((step.parentNodeId
-                      ? branchGroupsByNodeId.get(step.parentNodeId)
-                      : undefined) ??
-                    (step.nodeId
-                      ? branchGroupsByNodeId.get(step.nodeId)
-                      : undefined))
-                  : undefined
-              }
-              onSelectBranch={onSelectBranch}
-              onReply={onReply}
-              onJumpToStep={onJumpToStep}
-              browserCommentsOpen={
-                step.kind === 'owner'
-                  ? matchesOwnerCommentsTarget(
-                      openCommentsTarget,
-                      step,
-                      deliveredClientByInputId,
-                    )
-                  : undefined
-              }
-              onBrowserCommentsOpenChange={
-                step.kind === 'owner'
-                  ? (nextOpen) => {
-                      onOwnerCommentsOpenChange(step, nextOpen);
-                    }
-                  : undefined
-              }
-            />
-            {takeOutboxRows([step.key]).map((row) => (
-              <div key={`outbox:${row.id}`} className="mt-3">
-                <OutboxItem row={row} now={clockNow} />
-              </div>
-            ))}
+      {liveGroupStartIndex < 0 ? (
+        segments.map((segment, segIndex) =>
+          renderSegment(segment, segIndex === 0),
+        )
+      ) : (
+        <>
+          {segments
+            .slice(0, liveGroupStartIndex)
+            .map((segment, segIndex) => renderSegment(segment, segIndex === 0))}
+          <div
+            data-draft
+            aria-busy="true"
+            aria-label={pick({
+              zh: '正在输出的回答',
+              en: 'Streaming response',
+            })}
+            role="group"
+            className={cn('flex flex-col', liveGroupStartIndex > 0 && 'mt-3')}
+          >
+            {segments
+              .slice(liveGroupStartIndex)
+              .map((segment, offset) => renderSegment(segment, offset === 0))}
           </div>
-        );
-      })}
+        </>
+      )}
       {turnChangedFiles.length > 0 && (
         <ChangedFilesCard
           files={turnChangedFiles}

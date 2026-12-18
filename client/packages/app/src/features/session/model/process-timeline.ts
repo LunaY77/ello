@@ -196,6 +196,11 @@ export type TurnRenderSegment =
       timelineKey: string;
       model: ProcessTimelineModel;
       sourceStepKeys: readonly string[];
+    }
+  | {
+      kind: 'live-text';
+      key: string;
+      text: string;
     };
 
 export interface DraftTimelineOutput {
@@ -893,11 +898,59 @@ function deriveThoughtDurationMs(
 }
 
 /**
- * 将落盘 `Turn.steps` 切分为渲染段：
- * - 凡后续仍有 `reasoning` 或常规 `tools` 的非拒绝文本自动归类为「阶段旁白 Commentary」并入时间线；
+ * 统一活态 Turn 判定（主路径 + 兜底双保险）：
+ * 当且仅当 `runningRunId !== null`、本轮不包含 `run.ended (runId === runningRunId)`，
+ * 且本轮包含 `run.started (runId === runningRunId)` 或任一归属 `runId === runningRunId`
+ * 的已落盘步骤（`reasoning` / `tools` / `text`）时，判定为活态。
+ */
+export function isTurnLiveForRun(
+  turn: { readonly steps: readonly Step[] },
+  runningRunId: string | null,
+  effectiveOpenRun: string | null = null,
+): boolean {
+  if (runningRunId === null) return false;
+  const targetRunId =
+    effectiveOpenRun !== null && effectiveOpenRun === runningRunId
+      ? effectiveOpenRun
+      : runningRunId;
+  let matched = false;
+  for (const step of turn.steps) {
+    if (step.kind === 'run.ended' && step.runId === targetRunId) {
+      return false;
+    }
+    if (step.kind === 'run.started' && step.runId === targetRunId) {
+      matched = true;
+    } else if (
+      (step.kind === 'reasoning' ||
+        step.kind === 'tools' ||
+        step.kind === 'text') &&
+      step.runId === targetRunId
+    ) {
+      matched = true;
+    }
+  }
+  return matched;
+}
+
+/** 从两个可选 ISO 时间戳中选择较早的有效时间（单边存在时直接返回该边）。 */
+function earliestTimestamp(a: string | null, b: string | null): string | null {
+  if (!a) return b;
+  if (!b) return a;
+  const msA = Date.parse(a);
+  const msB = Date.parse(b);
+  if (Number.isFinite(msA) && Number.isFinite(msB)) {
+    return msA <= msB ? a : b;
+  }
+  return Number.isFinite(msA) ? a : b;
+}
+
+/**
+ * 将落盘 `Turn.steps`（以及可选的同轮活跃 `liveDraft`）切分为渲染段：
+ * - 凡后续仍有 `reasoning` 或常规 `tools`（含来自 `liveDraft` 的未落盘过程步骤）的非拒绝文本自动归类为「阶段旁白 Commentary」并入时间线；
+ * - 同轮活跃 `liveDraft` 的未落盘过程项按真实阶段顺序无缝接续在已落盘步骤之后，统一构建 1 条 `ProcessTimeline`（唯一呼吸点、统一 `timelineKey`）；
  * - 交互锚点（`ApprovalCallCard`、`BotCreateOfferCard`、`DelegationStreamGroup`、`RunErrorCard`）
- *   永不吞入折叠，存在锚点时自然切分为前后两段独立 `ProcessTimeline`；
- * - 最终正式答复永远留在时间线之外的最下方主信息流。
+ *   永不吞入折叠，存在锚点时自然切分为前后独立时间线；
+ * - 最终正式答复（落盘 `step:text` 或流式 `live-text`）永远留在时间线之外的最下方主信息流。
  */
 export function buildTurnTimelineSegments(
   steps: readonly Step[],
@@ -905,40 +958,123 @@ export function buildTurnTimelineSegments(
     durationMs: number | null;
     live: boolean;
     hasPendingApproval?: boolean;
+    liveDraft?: Draft | null;
   },
 ): TurnRenderSegment[] {
   let runId: string | null = null;
-  let startedAt: string | null = null;
+  let runStartedAt: string | null = null;
+  let firstPersistedProcessAt: string | null = null;
+  let firstAnyStepAt: string | null = null;
   let runStatus: RunEndStatus | null = null;
   let lastProcessIndex = -1;
+  const persistedToolCallIds = new Set<string>();
 
   for (let i = 0; i < steps.length; i += 1) {
     const step = steps[i];
     if (!step) continue;
+    if (
+      !firstAnyStepAt &&
+      'at' in step &&
+      typeof step.at === 'string' &&
+      step.at.length > 0
+    ) {
+      firstAnyStepAt = step.at;
+    }
     if (step.kind === 'run.started') {
       if (!runId) runId = step.runId;
-      if (!startedAt) startedAt = step.at;
+      if (!runStartedAt) runStartedAt = step.at;
     } else if (step.kind === 'run.ended') {
       if (!runId) runId = step.runId;
       runStatus = step.status;
+    } else if (
+      (step.kind === 'reasoning' ||
+        step.kind === 'tools' ||
+        step.kind === 'text') &&
+      step.runId &&
+      !runId
+    ) {
+      runId = step.runId;
     }
+
     if (step.kind === 'reasoning') {
       lastProcessIndex = i;
-    } else if (
-      step.kind === 'tools' &&
-      step.calls.some((call) => approvalIdOf(call.metadata) === null)
-    ) {
-      lastProcessIndex = i;
+      if (!firstPersistedProcessAt && step.at) {
+        firstPersistedProcessAt = step.at;
+      }
+    } else if (step.kind === 'tools') {
+      if (!firstPersistedProcessAt && step.at) {
+        firstPersistedProcessAt = step.at;
+      }
+      for (const call of step.calls) {
+        persistedToolCallIds.add(call.callId);
+      }
+      if (step.calls.some((call) => approvalIdOf(call.metadata) === null)) {
+        lastProcessIndex = i;
+      }
+    } else if (step.kind === 'text' && !firstPersistedProcessAt && step.at) {
+      firstPersistedProcessAt = step.at;
     }
   }
 
+  const activeLiveDraft =
+    options.live &&
+    options.liveDraft &&
+    !options.liveDraft.ended &&
+    options.liveDraft.items.length > 0
+      ? options.liveDraft
+      : null;
+
+  if (!runId && activeLiveDraft?.runId) {
+    runId = activeLiveDraft.runId;
+  }
+
+  let firstDraftToolStartedAt: string | null = null;
+  const filteredDraftItems = activeLiveDraft
+    ? activeLiveDraft.items.filter((item) => {
+        if (item.kind === 'tool') {
+          if (!firstDraftToolStartedAt && item.startedAt) {
+            firstDraftToolStartedAt = item.startedAt;
+          }
+          return !persistedToolCallIds.has(item.callId);
+        }
+        return true;
+      })
+    : [];
+
+  const draftSegments =
+    filteredDraftItems.length > 0 ? segmentDraftItems(filteredDraftItems) : [];
+
+  let draftLastProcessIndex = -1;
+  for (let j = 0; j < draftSegments.length; j += 1) {
+    const seg = draftSegments[j];
+    if (seg && (seg.kind === 'reasoning' || seg.kind === 'tools')) {
+      draftLastProcessIndex = j;
+    }
+  }
+  const draftHasProcess = draftLastProcessIndex >= 0;
+
+  // State A 计时起点：优先 run.started.at，兜底取 liveDraft 首个工具 startedAt 或已落盘首个步骤 at
+  const startedAt =
+    runStartedAt ??
+    earliestTimestamp(firstPersistedProcessAt, firstDraftToolStartedAt) ??
+    firstAnyStepAt;
+
   // 检查本轮是否存在位于所有过程之后的最终正式答复
-  const hasFinalAnswer = steps.some(
+  const hasPersistedFinalAnswer = steps.some(
     (step, idx) =>
       step.kind === 'text' &&
       step.text.trim().length > 0 &&
-      (idx > lastProcessIndex || step.refusal),
+      (step.refusal ||
+        Boolean(step.deliverables && step.deliverables.length > 0) ||
+        (!draftHasProcess && idx > lastProcessIndex)),
   );
+  const hasDraftFinalAnswer = draftSegments.some(
+    (seg, idx) =>
+      seg.kind === 'text' &&
+      idx > draftLastProcessIndex &&
+      seg.text.trim().length > 0,
+  );
+  const hasFinalAnswer = hasPersistedFinalAnswer || hasDraftFinalAnswer;
 
   const segments: TurnRenderSegment[] = [];
   let bufferItems: TimelineInputItem[] = [];
@@ -947,7 +1083,9 @@ export function buildTurnTimelineSegments(
 
   const flushTimeline = (isFinalFlush: boolean) => {
     if (bufferItems.length === 0) return;
-    const key = `${bufferKeys[0] ?? `tl-${timelineSeq}`}:proc`;
+    const key = bufferKeys[0]
+      ? `${bufferKeys[0]}:proc`
+      : `${runId ? `run:${runId}` : 'tl'}:${timelineSeq}:proc`;
     const timelineKey = runId ? `run:${runId}:${timelineSeq}` : `trace:${key}`;
     const hasRunningTool = bufferItems.some(
       (item) => item.kind === 'tool' && item.tool.status === 'running',
@@ -1023,10 +1161,10 @@ export function buildTurnTimelineSegments(
     if (
       step.kind === 'text' &&
       !step.refusal &&
-      i < lastProcessIndex &&
+      (i < lastProcessIndex || draftHasProcess) &&
       (!step.deliverables || step.deliverables.length === 0)
     ) {
-      // 位于后续 reasoning / tools 之前的阶段性文本 -> 归入时间线作为阶段旁白（Commentary）
+      // 位于后续 reasoning / tools（含同轮活跃 liveDraft 过程项）之前的阶段性文本 -> 归入时间线作为阶段旁白（Commentary）
       bufferItems.push({
         kind: 'commentary',
         id: step.key,
@@ -1066,12 +1204,56 @@ export function buildTurnTimelineSegments(
     }
 
     // 其余步骤（owner / event / 最终正文 / BotCreateOfferCard / RunErrorCard / run.ended 等）均保留在主信息流
-    flushTimeline(i > lastProcessIndex);
+    flushTimeline(!draftHasProcess && i > lastProcessIndex);
     segments.push({ kind: 'step', step, index: i });
     i += 1;
   }
 
+  // 合流同轮活跃 liveDraft 中尚未落盘的过程项与末尾流式终答
+  const liveFinalTexts: { key: string; text: string }[] = [];
+  if (activeLiveDraft && draftSegments.length > 0) {
+    for (let j = 0; j < draftSegments.length; j += 1) {
+      const seg = draftSegments[j];
+      if (!seg) continue;
+
+      if (seg.kind === 'reasoning') {
+        bufferItems.push({
+          kind: 'thought',
+          id: `draft:${activeLiveDraft.runId}:${seg.key}`,
+          text: seg.text,
+          durationMs: null,
+          streaming: j === draftSegments.length - 1,
+        });
+      } else if (seg.kind === 'tools') {
+        for (const tool of seg.tools) {
+          bufferItems.push({
+            kind: 'tool',
+            tool: streamToolToTimelineTool(tool),
+          });
+        }
+      } else if (j < draftLastProcessIndex) {
+        bufferItems.push({
+          kind: 'commentary',
+          id: `draft:${activeLiveDraft.runId}:${seg.key}`,
+          text: seg.text,
+        });
+      } else if (seg.text.length > 0) {
+        liveFinalTexts.push({
+          key: `draft:${activeLiveDraft.id}:${seg.key}`,
+          text: seg.text,
+        });
+      }
+    }
+  }
+
   flushTimeline(true);
+  for (const item of liveFinalTexts) {
+    segments.push({
+      kind: 'live-text',
+      key: item.key,
+      text: item.text,
+    });
+  }
   return segments;
 }
 

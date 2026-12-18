@@ -625,6 +625,10 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
     }
     case 'item': {
       const { item, meta } = line.data;
+      const itemRunId =
+        typeof meta.run_id === 'string' && meta.run_id.length > 0
+          ? meta.run_id
+          : undefined;
       if (item.type !== 'function_call') state.toolStepIndex = null;
       if (item.type === 'message' && item.role === 'user') {
         const { text, images } = contentParts(item.content);
@@ -704,6 +708,7 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
               index === lastTextIndex && deliverables.length > 0
                 ? deliverables
                 : undefined,
+            runId: itemRunId,
           });
         }
       } else if (item.type === 'reasoning') {
@@ -719,6 +724,7 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
             turn: false,
             text,
             at: meta.at,
+            runId: itemRunId,
           });
       } else if (item.type === 'function_call' && item.name === 'delegate') {
         state.toolStepIndex = null;
@@ -755,6 +761,7 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
           const nextStep: Extract<Step, { kind: 'tools' }> = {
             ...currentToolStep,
             calls: nextCalls,
+            runId: currentToolStep.runId ?? itemRunId,
           };
           state.steps[state.toolStepIndex] = nextStep;
           state.calls.set(item.call_id, {
@@ -769,6 +776,7 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
             turn: false,
             calls: [call],
             at: meta.at,
+            runId: itemRunId,
           };
           state.toolStepIndex = state.steps.length;
           state.toolResponse = meta.response_id;
@@ -822,6 +830,8 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
               calls: [
                 { callId: item.call_id, name: '', arguments: '', ...result },
               ],
+              at: meta.at,
+              runId: itemRunId,
             });
           }
         }

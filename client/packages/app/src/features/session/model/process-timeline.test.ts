@@ -6,6 +6,7 @@ import {
   buildTimelineModel,
   buildTurnTimelineSegments,
   formatTimelineDuration,
+  isTurnLiveForRun,
   parseThoughtParagraphs,
   thoughtPreview,
   type TimelineInputItem,
@@ -13,6 +14,7 @@ import {
 } from './process-timeline';
 import { buildSteps } from './steps';
 
+import type { RecordLine } from '@/lib/api';
 import type { StreamBuffer } from '@/store/stream-buffer';
 import { RecordBuilder } from '@/testing/record-builder';
 
@@ -573,5 +575,205 @@ describe('process-timeline pure model', () => {
     if (closedBatch?.kind === 'tool-batch') {
       expect(closedBatch.tools[0]?.status).toBe('interrupted');
     }
+  });
+
+  it('keeps live Turn running tools in State A for both run.started primary path and step.runId fallback without run.started (Issue #275)', () => {
+    const runId = '1'.padStart(32, '0');
+
+    // (a) 主路径：包含 run.started + 已落盘运行中工具 -> live: true、工具保持 running 零 interrupted
+    const primaryRecords = new RecordBuilder('s-live-primary')
+      .owner('检查状态', 1)
+      .runStarted()
+      .calls({ id: 'c-live-1', name: 'bash', args: { command: 'git status' } })
+      .build();
+    const primaryBuilt = buildSteps(primaryRecords);
+    const primaryTurn = { steps: primaryBuilt.steps };
+
+    expect(isTurnLiveForRun(primaryTurn, runId, primaryBuilt.openRun)).toBe(
+      true,
+    );
+    expect(isTurnLiveForRun(primaryTurn, null, null)).toBe(false);
+    expect(isTurnLiveForRun(primaryTurn, 'other-run', null)).toBe(false);
+
+    const primarySegs = buildTurnTimelineSegments(primaryBuilt.steps, {
+      durationMs: null,
+      live: true,
+    });
+    const primaryTimelines = primarySegs.filter((s) => s.kind === 'timeline');
+    expect(primaryTimelines).toHaveLength(1);
+    expect(primaryTimelines[0]?.timelineKey).toBe(`run:${runId}:0`);
+    expect(primaryTimelines[0]?.model.live).toBe(true);
+    expect(primaryTimelines[0]?.model.runningCount).toBe(1);
+    expect(primaryTimelines[0]?.model.startedAt).toBeTruthy();
+    const primaryBatch = primaryTimelines[0]?.model.nodes[0];
+    expect(primaryBatch?.kind).toBe('tool-batch');
+    if (primaryBatch?.kind === 'tool-batch') {
+      expect(primaryBatch.tools[0]?.status).toBe('running');
+    }
+
+    // (b) 兜底路径：缺少 run.started，但已落盘步骤携带 runId === runningRunId 且无 run.ended
+    const fallbackRecords: RecordLine[] = primaryRecords.filter(
+      (line) => line.kind !== 'run.started',
+    );
+    const fallbackBuilt = buildSteps(fallbackRecords);
+    expect(fallbackBuilt.openRun).toBeNull();
+    const toolStep = fallbackBuilt.steps.find((s) => s.kind === 'tools');
+    expect(toolStep?.kind === 'tools' ? toolStep.runId : undefined).toBe(runId);
+
+    const fallbackTurn = { steps: fallbackBuilt.steps };
+    expect(isTurnLiveForRun(fallbackTurn, runId, null)).toBe(true);
+
+    const fallbackSegs = buildTurnTimelineSegments(fallbackBuilt.steps, {
+      durationMs: null,
+      live: true,
+    });
+    const fallbackTimelines = fallbackSegs.filter((s) => s.kind === 'timeline');
+    expect(fallbackTimelines).toHaveLength(1);
+    expect(fallbackTimelines[0]?.timelineKey).toBe(`run:${runId}:0`);
+    expect(fallbackTimelines[0]?.model.live).toBe(true);
+    expect(fallbackTimelines[0]?.model.runningCount).toBe(1);
+    expect(fallbackTimelines[0]?.model.startedAt).toBe(
+      toolStep?.kind === 'tools' ? toolStep.at : null,
+    );
+    const fallbackBatch = fallbackTimelines[0]?.model.nodes[0];
+    if (fallbackBatch?.kind === 'tool-batch') {
+      expect(fallbackBatch.tools[0]?.status).toBe('running');
+    }
+  });
+
+  it('merges persisted partial steps and active liveDraft into ONE timeline, absorbs commentary, emits streaming finalText below, and converges to State B on run.ended (Issue #275)', () => {
+    const runId = '1'.padStart(32, '0');
+    const partialRecords = new RecordBuilder('s-merge-live')
+      .owner('检查分支和状态', 1)
+      .runStarted()
+      .reasoning('先检查工作区 git 状态')
+      .calls({
+        id: 'c-done-1',
+        name: 'bash',
+        args: { command: 'git status -sb' },
+      })
+      .result('c-done-1', 'clean', {
+        stdout: 'clean',
+        stderr: '',
+        exit_code: 0,
+      })
+      .text('接着查看当前分支与工作区状态。')
+      .build();
+
+    const liveDraft: StreamBuffer = {
+      id: 77,
+      runId,
+      ended: false,
+      baseline: 1,
+      items: [
+        // 防御性验证：即便 liveDraft 中仍残留已落盘同 callId 工具，合流时也自动去重
+        {
+          kind: 'tool',
+          callId: 'c-done-1',
+          name: 'Bash',
+          displayTitle: 'Bash',
+          argumentsSummary: 'git status -sb',
+          outputSummary: 'clean',
+          outcome: 'ok',
+          startedAt: '2026-12-18T10:00:01Z',
+          finishedAt: '2026-12-18T10:00:02Z',
+        },
+        { kind: 'reasoning', itemIndex: 1, text: '核对分支跟踪关系' },
+        {
+          kind: 'tool',
+          callId: 'c-stream-2',
+          name: 'Bash',
+          displayTitle: 'Bash',
+          argumentsSummary: 'git branch -vv',
+          outputSummary: '',
+          outcome: 'running',
+          startedAt: '2026-12-18T10:00:03Z',
+          finishedAt: null,
+        },
+        { kind: 'text', itemIndex: 2, text: '正在汇总最终检查结论。' },
+      ],
+    };
+
+    // (c) 已落盘 reasoning + tool(done) + commentary 与 liveDraft 合流 -> 仅 1 条 ProcessTimeline
+    const partialSteps = buildSteps(partialRecords).steps;
+    const mergedSegs = buildTurnTimelineSegments(partialSteps, {
+      durationMs: null,
+      live: true,
+      liveDraft,
+    });
+
+    const timelines = mergedSegs.filter((s) => s.kind === 'timeline');
+    expect(timelines).toHaveLength(1);
+    const tl = timelines[0];
+    expect(tl?.timelineKey).toBe(`run:${runId}:0`);
+    expect(tl?.model.live).toBe(true);
+    expect(tl?.model.toolCount).toBe(2);
+    expect(tl?.model.runningCount).toBe(1);
+    expect(tl?.model.commentaryCount).toBe(1);
+    expect(tl?.model.nodes.map((n) => n.kind)).toEqual([
+      'thought',
+      'tool-batch',
+      'commentary',
+      'thought',
+      'tool-batch',
+    ]);
+
+    // 阶段旁白已归入时间线，不会提前冒成独立 step:text；流式终答以 live-text 位于时间线下方
+    expect(
+      mergedSegs.filter((s) => s.kind === 'step' && s.step.kind === 'text'),
+    ).toHaveLength(0);
+    const liveTexts = mergedSegs.filter((s) => s.kind === 'live-text');
+    expect(liveTexts.map((t) => t.text)).toEqual(['正在汇总最终检查结论。']);
+    const tlIdx = mergedSegs.findIndex((s) => s.kind === 'timeline');
+    const liveTextIdx = mergedSegs.findIndex((s) => s.kind === 'live-text');
+    expect(liveTextIdx).toBeGreaterThan(tlIdx);
+
+    // (d) run.ended 到达后自动收敛为非活态 State B
+    const completedRecords = new RecordBuilder('s-merge-live')
+      .owner('检查分支和状态', 1)
+      .runStarted()
+      .reasoning('先检查工作区 git 状态')
+      .calls({
+        id: 'c-done-1',
+        name: 'bash',
+        args: { command: 'git status -sb' },
+      })
+      .result('c-done-1', 'clean', {
+        stdout: 'clean',
+        stderr: '',
+        exit_code: 0,
+      })
+      .text('接着查看当前分支与工作区状态。')
+      .reasoning('核对分支跟踪关系')
+      .calls({
+        id: 'c-stream-2',
+        name: 'bash',
+        args: { command: 'git branch -vv' },
+      })
+      .result('c-stream-2', 'dev', { stdout: 'dev', stderr: '', exit_code: 0 })
+      .text('最终检查结论：分支与工作区均干净。')
+      .runEnded('completed')
+      .build();
+    const completedBuilt = buildSteps(completedRecords);
+    expect(
+      isTurnLiveForRun(
+        { steps: completedBuilt.steps },
+        runId,
+        completedBuilt.openRun,
+      ),
+    ).toBe(false);
+
+    const completedSegs = buildTurnTimelineSegments(completedBuilt.steps, {
+      durationMs: 12_000,
+      live: false,
+      liveDraft,
+    });
+    const doneTimelines = completedSegs.filter((s) => s.kind === 'timeline');
+    expect(doneTimelines).toHaveLength(1);
+    expect(doneTimelines[0]?.timelineKey).toBe(`run:${runId}:0`);
+    expect(doneTimelines[0]?.model.live).toBe(false);
+    expect(doneTimelines[0]?.model.defaultOpen).toBe(false);
+    expect(doneTimelines[0]?.model.runningCount).toBe(0);
+    expect(completedSegs.filter((s) => s.kind === 'live-text')).toHaveLength(0);
   });
 });

@@ -253,6 +253,13 @@ export function placeDrafts(
     for (const step of turn.steps) {
       if (step.kind === 'run.started' || step.kind === 'run.ended') {
         runIds.add(step.runId);
+      } else if (
+        (step.kind === 'reasoning' ||
+          step.kind === 'tools' ||
+          step.kind === 'text') &&
+        step.runId
+      ) {
+        runIds.add(step.runId);
       }
       const seq = stepSeqOf(step);
       if (seq !== null && (minSeq === null || seq < minSeq)) {
