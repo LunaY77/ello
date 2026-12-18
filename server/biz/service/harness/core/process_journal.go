@@ -10,21 +10,25 @@ package core
 //   - On RecordToolStarted, any accumulated non-empty reasoning and commentary
 //     text for the current phase are enqueued before function_call so .v4.jsonl
 //     seq numbers strictly mirror chronological occurrence order.
-//   - Enqueued operations are persisted serially by a single lazily-started
-//     background worker goroutine so real-time SSE broadcasting never blocks on
-//     disk/SQLite writes while intra-run persistence stays strictly FIFO.
-//   - FlushTerminal waits for all in-flight streaming ops to drain, then
-//     flushes remaining reasoning and final assistant text using
-//     context.WithoutCancel(ctx) with a bounded timeout (default 5s) so
-//     cancelled runs still persist partial thinking and output.
+//   - Enqueued operations are persisted serially by an on-demand, drain-to-exit
+//     single background worker goroutine: zero goroutines are spawned when a
+//     run has no queued tool ops, and the worker exits atomically under mu once
+//     r.queue drains empty so unflushed or aborted recorders never leak
+//     goroutines.
+//   - Every writer call runs inside executeOpSafe with panic recovery so a
+//     writer panic is logged via slog.ErrorContext, recorded in firstErr, and
+//     surfaced via JOURNAL_PERSISTENCE_FAILED without silently dropping queued
+//     steps.
+//   - FlushTerminal enforces a single shared flushTimeout budget across queue
+//     drain and terminal reasoning/assistant writes using a cancellation-
+//     detached context so cancelled runs still persist partial output without
+//     unbounded stalls.
 //   - Every reasoning summary, assistant text, tool name, tool argument JSON,
 //     tool output, and metadata payload is scrubbed via SecretRedactor before
 //     persisting.
-//   - Every persistence error is logged via slog.ErrorContext, recorded in the
-//     returned error, and surfaced as EventError (JOURNAL_PERSISTENCE_FAILED)
-//     when EventSink is configured. AssistantPersisted is true only when the
-//     run's final assistant output (or sole persisted commentary when no final
-//     post-tool text was produced) was durably committed.
+//   - AssistantPersisted is true only when the run's final assistant output
+//     (or sole persisted commentary when no final post-tool text was produced)
+//     was durably committed.
 
 import (
 	"bytes"
@@ -146,6 +150,7 @@ type ProcessJournalRecorder struct {
 	eventSink    EventSink
 	harnessID    sse.HarnessID
 	flushTimeout time.Duration
+	spawnWorker  func(fn func(context.Context))
 
 	mu                  sync.Mutex
 	thinkingBuf         strings.Builder
@@ -158,9 +163,9 @@ type ProcessJournalRecorder struct {
 	queue               []journalOp
 	flushed             bool
 	discarded           bool
-	workerStarted       bool
+	flushDeadline       time.Time
+	workerRunning       bool
 	workerDone          chan struct{}
-	notify              chan struct{}
 	terminalDone        bool
 	terminalDoneCh      chan struct{}
 	commentaryPersisted bool
@@ -170,10 +175,9 @@ type ProcessJournalRecorder struct {
 }
 
 // NewProcessJournalRecorder constructs a per-run ProcessJournalRecorder.
-// When a journal writer is configured, a single background drain goroutine is
-// bound to context.WithoutCancel(ctx) so trace context propagates into journal
-// writes while run cancellation cannot abort in-flight commits. Callers must
-// invoke FlushTerminal or Discard when the run ends.
+// No background goroutine is spawned during construction; a single drain-to-exit
+// worker is launched lazily only when tool operations are queued, inheriting
+// trace values from a cancellation-detached copy of ctx.
 func NewProcessJournalRecorder(ctx context.Context, cfg ProcessJournalConfig) *ProcessJournalRecorder {
 	var writer ProcessJournalWriter
 	switch {
@@ -190,29 +194,25 @@ func NewProcessJournalRecorder(ctx context.Context, cfg ProcessJournalConfig) *P
 	if timeout <= 0 {
 		timeout = defaultProcessJournalFlushTimeout
 	}
-	rec := &ProcessJournalRecorder{
-		writer:           writer,
-		sessionID:        sessionID,
-		runID:            strings.TrimSpace(cfg.RunID),
-		model:            strings.TrimSpace(cfg.Model),
-		redactor:         DefaultRedactor(cfg.Redactor),
-		eventSink:        cfg.EventSink,
-		harnessID:        cfg.HarnessID,
-		flushTimeout:     timeout,
+	baseCtx := detachContext(ctx)
+	return &ProcessJournalRecorder{
+		writer:       writer,
+		sessionID:    sessionID,
+		runID:        strings.TrimSpace(cfg.RunID),
+		model:        strings.TrimSpace(cfg.Model),
+		redactor:     DefaultRedactor(cfg.Redactor),
+		eventSink:    cfg.EventSink,
+		harnessID:    cfg.HarnessID,
+		flushTimeout: timeout,
+		spawnWorker: func(fn func(context.Context)) {
+			gopool.CtxGo(baseCtx, func() {
+				fn(baseCtx)
+			})
+		},
 		toolNamesByID:    make(map[string]string),
 		toolMutatingByID: make(map[string]bool),
-		notify:           make(chan struct{}, 1),
 		terminalDoneCh:   make(chan struct{}),
 	}
-	if writer != nil {
-		baseCtx := context.WithoutCancel(ctx)
-		rec.workerStarted = true
-		rec.workerDone = make(chan struct{})
-		gopool.CtxGo(baseCtx, func() {
-			rec.drainLoop(baseCtx)
-		})
-	}
-	return rec
 }
 
 // RecordThinking appends an incremental reasoning delta to the active phase.
@@ -310,8 +310,12 @@ func (r *ProcessJournalRecorder) RecordToolStartedWithHint(
 		toolName:  safeName,
 		arguments: safeArgs,
 	})
+	startCh := r.claimWorkerLocked()
 	r.mu.Unlock()
-	r.signalWorker()
+
+	if startCh != nil {
+		r.launchWorker(startCh)
+	}
 }
 
 // RecordToolFinished enqueues a redacted function_call_output record and marks
@@ -366,23 +370,27 @@ func (r *ProcessJournalRecorder) RecordToolFinishedWithMeta(
 		metadata:       safeMeta,
 		hasFileChanges: changedFiles,
 	})
+	startCh := r.claimWorkerLocked()
 	r.mu.Unlock()
-	r.signalWorker()
+
+	if startCh != nil {
+		r.launchWorker(startCh)
+	}
 }
 
-// Discard stops any background writer goroutine without flushing remaining
-// buffered text. Intended for startup/bootstrap failure cleanup before a run
-// produces durable output.
+// Discard stops any active background writer goroutine without flushing
+// remaining buffered text. Safe to call after FlushTerminal (no-op) or from
+// deferred cleanup paths on startup/execution failure.
 func (r *ProcessJournalRecorder) Discard() {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
 	if r.flushed {
-		done := r.workerDone
+		doneCh := r.workerDone
 		r.mu.Unlock()
-		if done != nil {
-			<-done
+		if doneCh != nil {
+			<-doneCh
 		}
 		return
 	}
@@ -390,22 +398,21 @@ func (r *ProcessJournalRecorder) Discard() {
 	r.discarded = true
 	r.thinkingBuf.Reset()
 	r.textBuf.Reset()
+	clear(r.queue)
 	r.queue = nil
-	workerStarted := r.workerStarted
-	workerDone := r.workerDone
+	doneCh := r.workerDone
 	r.terminalDone = true
 	close(r.terminalDoneCh)
 	r.mu.Unlock()
 
-	if workerStarted {
-		r.signalWorker()
-		<-workerDone
+	if doneCh != nil {
+		<-doneCh
 	}
 }
 
-// FlushTerminal waits for all queued streaming journal operations to finish
-// committing in order, then flushes any remaining reasoning summary and final
-// assistant text using context.WithoutCancel(ctx) with a bounded timeout.
+// FlushTerminal waits for any active streaming worker to drain queued records,
+// then flushes remaining reasoning summary and final assistant text under a
+// single shared flushTimeout budget using a cancellation-detached context.
 // Calling FlushTerminal multiple times is safe and returns the committed result.
 func (r *ProcessJournalRecorder) FlushTerminal(
 	ctx context.Context,
@@ -415,6 +422,10 @@ func (r *ProcessJournalRecorder) FlushTerminal(
 	if r == nil {
 		return ProcessJournalResult{}, nil
 	}
+
+	flushCtx, cancel := context.WithTimeout(detachContext(ctx), r.flushTimeout)
+	defer cancel()
+	deadline, _ := flushCtx.Deadline()
 
 	r.mu.Lock()
 	if r.terminalDone {
@@ -429,7 +440,11 @@ func (r *ProcessJournalRecorder) FlushTerminal(
 	if r.flushed {
 		termDoneCh := r.terminalDoneCh
 		r.mu.Unlock()
-		<-termDoneCh
+		select {
+		case <-termDoneCh:
+		case <-flushCtx.Done():
+			return ProcessJournalResult{}, flushCtx.Err()
+		}
 		r.mu.Lock()
 		res := ProcessJournalResult{
 			AssistantPersisted: r.assistantPersisted,
@@ -441,19 +456,34 @@ func (r *ProcessJournalRecorder) FlushTerminal(
 	}
 
 	r.flushed = true
+	r.flushDeadline = deadline
 	remainingThinking := r.thinkingBuf.String()
 	r.thinkingBuf.Reset()
 	remainingText := r.textBuf.String()
 	r.textBuf.Reset()
 	sawAnyText := r.sawAnyText
 	hasChanges := r.hasFileChanges
-	workerStarted := r.workerStarted
-	workerDone := r.workerDone
+	doneCh := r.workerDone
 	r.mu.Unlock()
 
-	if workerStarted {
-		r.signalWorker()
-		<-workerDone
+	var termErr error
+	if doneCh != nil {
+		select {
+		case <-doneCh:
+		case <-flushCtx.Done():
+			termErr = fmt.Errorf("timed out waiting for process journal worker drain: %w", flushCtx.Err())
+			r.mu.Lock()
+			r.discarded = true
+			clear(r.queue)
+			r.queue = nil
+			r.mu.Unlock()
+			slog.ErrorContext(flushCtx, "timed out waiting for process journal worker drain",
+				"session_id", r.sessionID,
+				"run_id", r.runID,
+				"harness_id", string(r.harnessID),
+				"error", termErr,
+			)
+		}
 	}
 
 	if r.writer == nil {
@@ -467,48 +497,61 @@ func (r *ProcessJournalRecorder) FlushTerminal(
 		}, nil
 	}
 
-	flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.flushTimeout)
-	defer cancel()
-
-	var termErr error
-	if reasoning := strings.TrimSpace(r.redactor.RedactText(remainingThinking)); reasoning != "" {
-		if err := r.executeOp(flushCtx, journalOp{
-			kind: opReasoning,
-			text: reasoning,
-		}); err != nil && termErr == nil {
-			termErr = err
-		}
+	// Safeguard against any path that left queued operations undrained.
+	r.mu.Lock()
+	undrained := len(r.queue)
+	r.mu.Unlock()
+	if undrained > 0 && termErr == nil {
+		termErr = fmt.Errorf("process journal stopped with %d undrained queued operations", undrained)
+		slog.ErrorContext(flushCtx, "process journal queue non-empty after worker drain",
+			"session_id", r.sessionID,
+			"run_id", r.runID,
+			"harness_id", string(r.harnessID),
+			"undrained_ops", undrained,
+			"error", termErr,
+		)
 	}
-
-	finalRaw := remainingText
-	if strings.TrimSpace(finalRaw) == "" && !sawAnyText && strings.TrimSpace(fallbackText) != "" {
-		finalRaw = fallbackText
-	}
-	finalText := r.redactor.RedactText(finalRaw)
 
 	assistantPersisted := false
-	if strings.TrimSpace(finalText) != "" {
-		err := r.executeOp(flushCtx, journalOp{
-			kind:           opFinalAssistant,
-			text:           finalText,
-			usage:          toJournalItemUsage(usage),
-			hasFileChanges: hasChanges,
-		})
-		if err != nil {
-			if termErr == nil {
+	if flushCtx.Err() == nil && undrained == 0 {
+		if reasoning := strings.TrimSpace(r.redactor.RedactText(remainingThinking)); reasoning != "" {
+			if err := r.executeOpSafe(flushCtx, journalOp{
+				kind: opReasoning,
+				text: reasoning,
+			}); err != nil && termErr == nil {
 				termErr = err
 			}
-		} else {
-			assistantPersisted = true
 		}
-	} else {
-		// No post-tool assistant text was produced; if earlier commentary was
-		// persisted cleanly without any commentary write error, mark the
-		// assistant text as persisted so scheduler/persist.go does not append
-		// a duplicate assistant message containing the same commentary.
-		r.mu.Lock()
-		assistantPersisted = r.commentaryPersisted && !r.commentaryFailed
-		r.mu.Unlock()
+
+		finalRaw := remainingText
+		if strings.TrimSpace(finalRaw) == "" && !sawAnyText && strings.TrimSpace(fallbackText) != "" {
+			finalRaw = fallbackText
+		}
+		finalText := r.redactor.RedactText(finalRaw)
+
+		if strings.TrimSpace(finalText) != "" {
+			err := r.executeOpSafe(flushCtx, journalOp{
+				kind:           opFinalAssistant,
+				text:           finalText,
+				usage:          toJournalItemUsage(usage),
+				hasFileChanges: hasChanges,
+			})
+			if err != nil {
+				if termErr == nil {
+					termErr = err
+				}
+			} else {
+				assistantPersisted = true
+			}
+		} else {
+			// No post-tool assistant text was produced; if earlier commentary was
+			// persisted cleanly without any commentary write error, mark the
+			// assistant text as persisted so scheduler/persist.go does not append
+			// a duplicate assistant message containing the same commentary.
+			r.mu.Lock()
+			assistantPersisted = r.commentaryPersisted && !r.commentaryFailed
+			r.mu.Unlock()
+		}
 	}
 
 	r.mu.Lock()
@@ -539,40 +582,80 @@ func (r *ProcessJournalRecorder) FlushTerminal(
 	}, finalErr
 }
 
-func (r *ProcessJournalRecorder) signalWorker() {
-	select {
-	case r.notify <- struct{}{}:
-	default:
+// claimWorkerLocked reserves the single active worker epoch when no worker is
+// currently running, returning the new done channel to launch outside r.mu.
+func (r *ProcessJournalRecorder) claimWorkerLocked() chan struct{} {
+	if r.workerRunning || r.writer == nil {
+		return nil
 	}
+	r.workerRunning = true
+	doneCh := make(chan struct{})
+	r.workerDone = doneCh
+	return doneCh
 }
 
-func (r *ProcessJournalRecorder) drainLoop(baseCtx context.Context) {
-	defer close(r.workerDone)
+func (r *ProcessJournalRecorder) launchWorker(doneCh chan struct{}) {
+	r.spawnWorker(func(workerCtx context.Context) {
+		r.drainLoop(workerCtx, doneCh)
+	})
+}
+
+func (r *ProcessJournalRecorder) drainLoop(workerCtx context.Context, doneCh chan struct{}) {
+	closedDone := false
+	defer func() {
+		if closedDone {
+			return
+		}
+		// Safety net if drainLoop ever exits abnormally outside executeOpSafe.
+		r.mu.Lock()
+		if r.workerDone == doneCh {
+			r.workerRunning = false
+			r.workerDone = nil
+		}
+		if !r.discarded && len(r.queue) > 0 && r.firstErr == nil {
+			r.firstErr = fmt.Errorf("process journal worker exited abnormally with %d queued operations", len(r.queue))
+		}
+		close(doneCh)
+		r.mu.Unlock()
+	}()
+
 	for {
 		r.mu.Lock()
 		if r.discarded {
+			clear(r.queue)
 			r.queue = nil
+			if r.workerDone == doneCh {
+				r.workerRunning = false
+				r.workerDone = nil
+			}
+			closedDone = true
+			close(doneCh)
 			r.mu.Unlock()
 			return
 		}
 		if len(r.queue) == 0 {
-			if r.flushed {
-				r.mu.Unlock()
-				return
+			// Atomically mark idle and close doneCh while holding r.mu so no
+			// concurrent enqueue can observe workerRunning=true and strand an op.
+			if r.workerDone == doneCh {
+				r.workerRunning = false
+				r.workerDone = nil
 			}
+			closedDone = true
+			close(doneCh)
 			r.mu.Unlock()
-			<-r.notify
-			continue
+			return
 		}
 		op := r.queue[0]
+		r.queue[0] = journalOp{}
 		r.queue = r.queue[1:]
 		if len(r.queue) == 0 {
 			r.queue = nil
 		}
+		deadline := r.flushDeadline
 		r.mu.Unlock()
 
-		opCtx, cancel := context.WithTimeout(baseCtx, r.flushTimeout)
-		err := r.executeOp(opCtx, op)
+		opCtx, cancel := r.opContext(workerCtx, deadline)
+		err := r.executeOpSafe(opCtx, op)
 		cancel()
 
 		r.mu.Lock()
@@ -588,6 +671,31 @@ func (r *ProcessJournalRecorder) drainLoop(baseCtx context.Context) {
 		}
 		r.mu.Unlock()
 	}
+}
+
+func (r *ProcessJournalRecorder) opContext(baseCtx context.Context, deadline time.Time) (context.Context, context.CancelFunc) {
+	if !deadline.IsZero() {
+		return context.WithDeadline(baseCtx, deadline)
+	}
+	return context.WithTimeout(baseCtx, r.flushTimeout)
+}
+
+func (r *ProcessJournalRecorder) executeOpSafe(ctx context.Context, op journalOp) (err error) {
+	defer func() {
+		if rv := recover(); rv != nil {
+			err = fmt.Errorf("panic persisting process journal op (kind=%d): %v", op.kind, rv)
+			slog.ErrorContext(ctx, "panic recovered while persisting process journal item",
+				"session_id", r.sessionID,
+				"run_id", r.runID,
+				"harness_id", string(r.harnessID),
+				"op_kind", op.kind,
+				"call_id", op.callID,
+				"tool_name", op.toolName,
+				"panic", fmt.Sprint(rv),
+			)
+		}
+	}()
+	return r.executeOp(ctx, op)
 }
 
 func (r *ProcessJournalRecorder) executeOp(ctx context.Context, op journalOp) error {
@@ -685,6 +793,13 @@ func (r *ProcessJournalRecorder) executeOp(ctx context.Context, op journalOp) er
 	default:
 		return nil
 	}
+}
+
+func detachContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return context.WithoutCancel(ctx)
 }
 
 func redactToolArgumentsRaw(redactor *eventbus.SecretRedactor, raw json.RawMessage) string {

@@ -439,6 +439,7 @@ func (h *codexHandle) Wait(ctx context.Context) (scheduler.RunOutcome, error) {
 
 func (h *codexHandle) waitLoop(ctx context.Context) {
 	defer close(h.done)
+	defer h.recorder.Discard()
 	select {
 	case <-h.turnDone:
 		h.rpc.Close()

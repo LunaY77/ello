@@ -428,6 +428,7 @@ func (h *agyHandle) Wait(ctx context.Context) (scheduler.RunOutcome, error) {
 
 func (h *agyHandle) execute(ctx context.Context) {
 	defer close(h.done)
+	defer h.recorder.Discard()
 	defer h.adapter.Pool.Release(h.poolKey, h.client)
 
 	sid, err := h.openOrResumeSession(ctx)

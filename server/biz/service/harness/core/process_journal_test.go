@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -382,53 +383,93 @@ func TestProcessJournalRecorderNilCoordinatorDegradesGracefully(t *testing.T) {
 }
 
 type faultJournalWriter struct {
-	mu               sync.Mutex
-	gate             <-chan struct{}
-	ops              []string
-	failOnItem       error
-	failOnFuncCall   error
-	appendCallsCount int
+	mu                 sync.Mutex
+	gate               <-chan struct{}
+	respectCtxCancel   bool
+	ops                []string
+	failOnItem         error
+	failOnFuncCall     error
+	panicOnFuncCall    string
+	panicOnFuncCallSeq int
+	funcCallAttempts   int
+	panicOnItem        string
+	appendCallsCount   int
 }
 
-func (w *faultJournalWriter) waitGate() {
-	if w.gate != nil {
-		<-w.gate
+func (w *faultJournalWriter) waitGate(ctx context.Context) error {
+	if w.gate == nil {
+		return nil
 	}
+	if w.respectCtxCancel {
+		select {
+		case <-w.gate:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	<-w.gate
+	return nil
 }
 
-func (w *faultJournalWriter) AppendReasoning(_ context.Context, p sessjournal.AppendReasoningParams) (*model.SessionNode, error) {
-	w.waitGate()
+func (w *faultJournalWriter) AppendReasoning(ctx context.Context, p sessjournal.AppendReasoningParams) (*model.SessionNode, error) {
+	if err := w.waitGate(ctx); err != nil {
+		return nil, err
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.ops = append(w.ops, "reasoning:"+p.SummaryText)
 	return &model.SessionNode{NodeID: "n_r"}, nil
 }
 
-func (w *faultJournalWriter) AppendItem(_ context.Context, p sessjournal.AppendItemParams) (*model.SessionNode, error) {
-	w.waitGate()
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.appendCallsCount++
-	if w.failOnItem != nil {
-		return nil, w.failOnItem
+func (w *faultJournalWriter) AppendItem(ctx context.Context, p sessjournal.AppendItemParams) (*model.SessionNode, error) {
+	if err := w.waitGate(ctx); err != nil {
+		return nil, err
 	}
+	w.mu.Lock()
+	w.appendCallsCount++
+	panicMsg := w.panicOnItem
+	failErr := w.failOnItem
+	w.mu.Unlock()
+	if panicMsg != "" {
+		panic(panicMsg)
+	}
+	if failErr != nil {
+		return nil, failErr
+	}
+	w.mu.Lock()
 	w.ops = append(w.ops, "item:"+p.Role)
+	w.mu.Unlock()
 	return &model.SessionNode{NodeID: "n_i"}, nil
 }
 
-func (w *faultJournalWriter) AppendFunctionCall(_ context.Context, p sessjournal.AppendFunctionCallParams) (*model.SessionNode, error) {
-	w.waitGate()
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.failOnFuncCall != nil {
-		return nil, w.failOnFuncCall
+func (w *faultJournalWriter) AppendFunctionCall(ctx context.Context, p sessjournal.AppendFunctionCallParams) (*model.SessionNode, error) {
+	if err := w.waitGate(ctx); err != nil {
+		return nil, err
 	}
+	w.mu.Lock()
+	w.funcCallAttempts++
+	attempt := w.funcCallAttempts
+	panicMsg := w.panicOnFuncCall
+	panicSeq := w.panicOnFuncCallSeq
+	failErr := w.failOnFuncCall
+	w.mu.Unlock()
+	if panicMsg != "" && (panicSeq == 0 || attempt == panicSeq) {
+		panic(panicMsg)
+	}
+	if failErr != nil {
+		return nil, failErr
+	}
+	w.mu.Lock()
 	w.ops = append(w.ops, "call:"+p.CallID)
+	w.mu.Unlock()
 	return &model.SessionNode{NodeID: "n_c"}, nil
 }
 
-func (w *faultJournalWriter) AppendFunctionCallOutput(_ context.Context, p sessjournal.AppendFunctionCallOutputParams) (*model.SessionNode, error) {
-	w.waitGate()
+func (w *faultJournalWriter) AppendFunctionCallOutput(ctx context.Context, p sessjournal.AppendFunctionCallOutputParams) (*model.SessionNode, error) {
+	if err := w.waitGate(ctx); err != nil {
+		return nil, err
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.ops = append(w.ops, "out:"+p.CallID)
@@ -533,6 +574,181 @@ func TestProcessJournalRecorderErrorVisibilityAndNonBlockingQueue(t *testing.T) 
 			if gotOps[i] != wantOps[i] {
 				t.Fatalf("op[%d] = %q, want %q (all=%v)", i, gotOps[i], wantOps[i], gotOps)
 			}
+		}
+	})
+}
+
+func TestProcessJournalRecorderZeroGoroutineLeakWhenUnflushed(t *testing.T) {
+	// Warm up gopool worker baseline with one drained recorder so pool idle
+	// workers are already accounted for in baseline.
+	warm := core.NewProcessJournalRecorder(context.Background(), core.ProcessJournalConfig{
+		Writer:    &faultJournalWriter{},
+		SessionID: "sess_warm",
+		RunID:     "run_warm",
+		HarnessID: sse.HarnessAgy,
+	})
+	warm.RecordToolStarted("tc_w", "read", json.RawMessage(`{}`))
+	warm.RecordToolFinished("tc_w", "read", "ok", json.RawMessage(`"ok"`))
+	if _, err := warm.FlushTerminal(context.Background(), nil, ""); err != nil {
+		t.Fatalf("warm FlushTerminal: %v", err)
+	}
+	runtime.GC()
+	baseline := runtime.NumGoroutine()
+
+	// 1. Construct 20 recorders, cancel their contexts, and NEVER call FlushTerminal or Discard.
+	for i := range 20 {
+		ctx, cancel := context.WithCancel(context.Background())
+		rec := core.NewProcessJournalRecorder(ctx, core.ProcessJournalConfig{
+			Writer:    &faultJournalWriter{},
+			SessionID: "sess_unflushed",
+			RunID:     "run_unflushed",
+			HarnessID: sse.HarnessClaude,
+		})
+		rec.RecordThinking("never flushed")
+		rec.RecordText("never flushed")
+		if i%2 == 0 {
+			rec.RecordToolStarted("tc_auto_exit", "read", json.RawMessage(`{}`))
+			rec.RecordToolFinished("tc_auto_exit", "read", "ok", json.RawMessage(`"ok"`))
+		}
+		cancel()
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		runtime.Gosched()
+		if runtime.NumGoroutine() <= baseline {
+			break
+		}
+	}
+	if after := runtime.NumGoroutine(); after > baseline+2 {
+		t.Fatalf("goroutine leak detected for unflushed recorders: baseline=%d after=%d delta=%d", baseline, after, after-baseline)
+	}
+
+	// 2. Verify nil ctx is handled defensively in constructor and FlushTerminal.
+	var nilCtx context.Context
+	nilWriter := &faultJournalWriter{}
+	recNil := core.NewProcessJournalRecorder(nilCtx, core.ProcessJournalConfig{
+		Writer:    nilWriter,
+		SessionID: "sess_nil_ctx",
+		RunID:     "run_nil_ctx",
+		HarnessID: sse.HarnessCodex,
+	})
+	recNil.RecordText("hello nil ctx")
+	res, err := recNil.FlushTerminal(nilCtx, nil, "")
+	if err != nil || !res.AssistantPersisted {
+		t.Fatalf("nil ctx FlushTerminal = (%+v, %v), want AssistantPersisted=true nil", res, err)
+	}
+}
+
+func TestProcessJournalRecorderPanicRecoveryAndSharedFlushBudget(t *testing.T) {
+	t.Run("worker_function_call_panic_recovers_drains_rest_and_surfaces_error", func(t *testing.T) {
+		sink := &captureEventSink{}
+		writer := &faultJournalWriter{
+			panicOnFuncCall:    "simulated coordinator boom",
+			panicOnFuncCallSeq: 1,
+		}
+		rec := core.NewProcessJournalRecorder(context.Background(), core.ProcessJournalConfig{
+			Writer:    writer,
+			SessionID: "sess_panic_worker",
+			RunID:     "run_panic_worker",
+			EventSink: sink,
+			HarnessID: sse.HarnessAgy,
+		})
+
+		rec.RecordToolStarted("tc_1", "read", json.RawMessage(`{}`))
+		rec.RecordToolFinished("tc_1", "read", "ok", json.RawMessage(`"o1"`))
+		rec.RecordToolStarted("tc_2", "read", json.RawMessage(`{}`))
+		rec.RecordToolFinished("tc_2", "read", "ok", json.RawMessage(`"o2"`))
+		rec.RecordText("final text")
+
+		res, err := rec.FlushTerminal(context.Background(), nil, "")
+		if err == nil || !strings.Contains(err.Error(), "simulated coordinator boom") {
+			t.Fatalf("expected recovered panic error, got err=%v", err)
+		}
+		if len(sink.codes) != 1 || sink.codes[0] != "JOURNAL_PERSISTENCE_FAILED" {
+			t.Fatalf("expected JOURNAL_PERSISTENCE_FAILED SSE event, got %v", sink.codes)
+		}
+		// Remaining 3 queued tool ops + final assistant must NOT be silently dropped.
+		writer.mu.Lock()
+		gotOps := append([]string(nil), writer.ops...)
+		writer.mu.Unlock()
+		wantOps := []string{"out:tc_1", "call:tc_2", "out:tc_2", "item:assistant"}
+		if len(gotOps) != len(wantOps) {
+			t.Fatalf("persisted ops after recovered panic = %v, want %v (res=%+v)", gotOps, wantOps, res)
+		}
+		for i := range wantOps {
+			if gotOps[i] != wantOps[i] {
+				t.Fatalf("op[%d] = %q, want %q (all=%v)", i, gotOps[i], wantOps[i], gotOps)
+			}
+		}
+	})
+
+	t.Run("coordinator_panic_on_assistant_item_returns_assistant_persisted_false", func(t *testing.T) {
+		sink := &captureEventSink{}
+		writer := &faultJournalWriter{
+			panicOnFuncCall: "coordinator exploded on call",
+			panicOnItem:     "coordinator exploded on item",
+		}
+		rec := core.NewProcessJournalRecorder(context.Background(), core.ProcessJournalConfig{
+			Writer:    writer,
+			SessionID: "sess_panic_item",
+			RunID:     "run_panic_item",
+			EventSink: sink,
+			HarnessID: sse.HarnessClaude,
+		})
+		rec.RecordToolStarted("tc_1", "bash", json.RawMessage(`{}`))
+		rec.RecordToolFinished("tc_1", "bash", "ok", json.RawMessage(`"ok"`))
+		rec.RecordText("final reply")
+
+		res, err := rec.FlushTerminal(context.Background(), nil, "")
+		if err == nil {
+			t.Fatal("expected non-nil error when Coordinator panics")
+		}
+		if res.AssistantPersisted {
+			t.Fatal("expected AssistantPersisted=false when final AppendItem panics")
+		}
+		if len(sink.codes) != 1 || sink.codes[0] != "JOURNAL_PERSISTENCE_FAILED" {
+			t.Fatalf("expected JOURNAL_PERSISTENCE_FAILED SSE event, got %v", sink.codes)
+		}
+	})
+
+	t.Run("shared_flush_timeout_bounds_drain_and_terminal_flush", func(t *testing.T) {
+		gate := make(chan struct{})
+		defer close(gate)
+		sink := &captureEventSink{}
+		writer := &faultJournalWriter{
+			gate:             gate,
+			respectCtxCancel: true,
+		}
+		rec := core.NewProcessJournalRecorder(context.Background(), core.ProcessJournalConfig{
+			Writer:       writer,
+			SessionID:    "sess_budget",
+			RunID:        "run_budget",
+			EventSink:    sink,
+			HarnessID:    sse.HarnessCodex,
+			FlushTimeout: 80 * time.Millisecond,
+		})
+		for i := range 5 {
+			id := "tc_" + string(rune('a'+i))
+			rec.RecordToolStarted(id, "read", json.RawMessage(`{}`))
+			rec.RecordToolFinished(id, "read", "ok", json.RawMessage(`"ok"`))
+		}
+		rec.RecordText("final text behind stalled queue")
+
+		start := time.Now()
+		res, err := rec.FlushTerminal(context.Background(), nil, "")
+		elapsed := time.Since(start)
+		if err == nil {
+			t.Fatal("expected timeout error when stalled queue exceeds shared flushTimeout")
+		}
+		if res.AssistantPersisted {
+			t.Fatal("expected AssistantPersisted=false on flush timeout")
+		}
+		if elapsed > 350*time.Millisecond {
+			t.Fatalf("FlushTerminal took %v, expected bounded shared ~80ms budget", elapsed)
+		}
+		if len(sink.codes) != 1 || sink.codes[0] != "JOURNAL_PERSISTENCE_FAILED" {
+			t.Fatalf("expected JOURNAL_PERSISTENCE_FAILED SSE event, got %v", sink.codes)
 		}
 	})
 }

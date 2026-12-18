@@ -405,6 +405,7 @@ func (h *claudeHandle) Wait(ctx context.Context) (scheduler.RunOutcome, error) {
 
 func (h *claudeHandle) runLoop(ctx context.Context) {
 	defer close(h.done)
+	defer h.recorder.Discard()
 	readErr := core.ReadNDJSONLines(h.mp.Stdout(), func(line []byte) error {
 		raw := json.RawMessage(line)
 		if !core.IsJSONObject(raw) {
