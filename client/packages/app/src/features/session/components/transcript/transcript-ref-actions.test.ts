@@ -110,4 +110,61 @@ describe('transcript-ref-actions openInternalResource worktreeId & sessionId pro
     expect(localhostTab?.worktreeId).toBe('wt_b');
     expect(localhostTab?.sessionId).toBe('sess_child_2');
   });
+
+  it('never falls back to an unrelated single worktree when activeWorktreeId is explicitly null', () => {
+    getWorkbenchActions().activateBotSpace('bot_unbound', 'Home');
+
+    openInternalResource(
+      { path: 'AGENTS.md', isDir: false },
+      {
+        activeWorktreeId: null,
+        activeWorktreePath: null,
+        activeSessionId: 'sess_unbound_home',
+        worktrees: [{ id: 'wt_unrelated', path: '/Users/dev/unrelated-repo' }],
+      },
+    );
+
+    const layout = getWorkbenchState().spacesByKey[botSpaceKey('bot_unbound')];
+    const mdTab = layout?.secondary?.tabs.find(
+      (t) => t.kind === 'file' && t.filePath === 'AGENTS.md',
+    );
+    expect(mdTab).toBeDefined();
+    expect(mdTab?.worktreeId).toBeUndefined();
+    expect(mdTab?.sessionId).toBe('sess_unbound_home');
+
+    // 未绑定工作区下的相对 .html 引用也绝不借用无关工作区的 path 构造 file://
+    openInternalResource(
+      { path: 'preview.html', isDir: false },
+      {
+        activeWorktreeId: null,
+        activeWorktreePath: null,
+        activeSessionId: 'sess_unbound_home',
+        worktrees: [{ id: 'wt_unrelated', path: '/Users/dev/unrelated-repo' }],
+      },
+    );
+    const afterHtml =
+      getWorkbenchState().spacesByKey[botSpaceKey('bot_unbound')];
+    const htmlTab = afterHtml?.secondary?.tabs.find(
+      (t) => t.kind === 'browser' && t.filePath === 'preview.html',
+    );
+    expect(htmlTab?.worktreeId).toBeUndefined();
+    expect(htmlTab?.allowedLocalRoot).toBeUndefined();
+    expect(htmlTab?.url).toBe('');
+
+    // 但显式绝对路径精确命中某工作区前缀时仍正常匹配该工作区
+    openInternalResource(
+      { path: '/Users/dev/unrelated-repo/README.md', isDir: false },
+      {
+        activeWorktreeId: null,
+        activeWorktreePath: null,
+        worktrees: [{ id: 'wt_unrelated', path: '/Users/dev/unrelated-repo' }],
+      },
+    );
+    const afterAbs =
+      getWorkbenchState().spacesByKey[botSpaceKey('bot_unbound')];
+    const absTab = afterAbs?.secondary?.tabs.find(
+      (t) => t.kind === 'file' && t.filePath === 'README.md',
+    );
+    expect(absTab?.worktreeId).toBe('wt_unrelated');
+  });
 });

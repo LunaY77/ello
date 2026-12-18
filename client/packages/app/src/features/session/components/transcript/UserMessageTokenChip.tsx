@@ -1,4 +1,3 @@
-import { useQueryClient } from '@tanstack/react-query';
 import {
   BookMarked,
   Bot,
@@ -12,12 +11,12 @@ import { memo } from 'react';
 import './transcript-tokens.css';
 
 import {
-  collectTreeFilePaths,
   openBotRef,
   openChatRef,
   openWorkspaceFileRef,
   parseFilePathWithLines,
 } from './transcript-ref-actions';
+import { useScopedWorkspaceRefContext } from './use-scoped-workspace-ref-context';
 import {
   formatUserTokenDisplayLabel,
   type UserMessageSegment,
@@ -25,30 +24,12 @@ import {
 } from './user-message-tokens';
 
 import { BotAvatar } from '@/components/bot-avatar';
-import { useBots, useProjects, useSessions } from '@/features/connection';
+import { useBots, useSessions } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import type { TreeResponse } from '@/lib/api';
 import { harnessText } from '@/lib/delegation';
 import { cn } from '@/utils/cn';
 
 type TokenSegment = Exclude<UserMessageSegment, { type: 'text' }>;
-
-function readCachedFilePaths(
-  queryClient: ReturnType<typeof useQueryClient>,
-): string[] {
-  const entries = queryClient.getQueriesData<TreeResponse>({
-    queryKey: ['worktree'],
-  });
-  const paths = new Set<string>();
-  for (const [, data] of entries) {
-    if (data && Array.isArray(data.entries)) {
-      for (const filePath of collectTreeFilePaths(data.entries)) {
-        paths.add(filePath);
-      }
-    }
-  }
-  return Array.from(paths);
-}
 
 function tokenStyleClass(kind: UserMessageTokenKind): string {
   switch (kind) {
@@ -139,8 +120,7 @@ function FileMentionChip({
   displayLabel: string;
 }) {
   const { t } = useI18n();
-  const queryClient = useQueryClient();
-  const { projects } = useProjects();
+  const { buildContext } = useScopedWorkspaceRefContext();
   const parsed = parseFilePathWithLines(segment.path);
 
   return (
@@ -155,10 +135,9 @@ function FileMentionChip({
           ? t('ref.openDir', { path: segment.path })
           : t('ref.openFile', { path: segment.path })
       }
-      onClick={() => {
-        openWorkspaceFileRef(parsed, {
-          filePaths: readCachedFilePaths(queryClient),
-          projects,
+      onClick={(event) => {
+        openWorkspaceFileRef(parsed, buildContext(), {
+          openExternal: event.metaKey || event.ctrlKey,
         });
       }}
       className={cn(

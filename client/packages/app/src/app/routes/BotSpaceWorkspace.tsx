@@ -659,7 +659,12 @@ export function BotSpaceWorkspace({
         bots: botsForWorktreeFallback,
         bootstrapWorktrees,
       }),
-    [bootstrapWorktrees, botId, botsForWorktreeFallback, resolvedContextSession],
+    [
+      bootstrapWorktrees,
+      botId,
+      botsForWorktreeFallback,
+      resolvedContextSession,
+    ],
   );
   const codeWorktreePath = useMemo(() => {
     if (!codeWorktreeId) return null;

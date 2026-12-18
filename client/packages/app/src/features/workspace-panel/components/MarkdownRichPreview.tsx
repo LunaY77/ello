@@ -549,7 +549,8 @@ export function MarkdownRichPreview({
   const isPreviewLoading =
     isRemotePreview &&
     !isMissingWorktree &&
-    (fileQuery.isLoading || (!fileQuery.isError && fileQuery.data === undefined));
+    (fileQuery.isLoading ||
+      (!fileQuery.isError && fileQuery.data === undefined));
   const isPreviewError =
     isRemotePreview && !isMissingWorktree && fileQuery.isError;
   const isDocumentEmpty = isRemotePreview

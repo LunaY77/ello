@@ -158,7 +158,11 @@ describe('stream-buffer', () => {
     );
     actions.applyStreamEvent(
       's-1',
-      makeEvent(4, 'tool.finished', { call_id: 'c1', name: 'Read', outcome: 'ok' }),
+      makeEvent(4, 'tool.finished', {
+        call_id: 'c1',
+        name: 'Read',
+        outcome: 'ok',
+      }),
       0,
     );
     // Phase 2: thinking + text (item_index still 0 -> must NOT pour back into Phase 1)
@@ -252,5 +256,35 @@ describe('stream-buffer', () => {
       ended: false,
       baseline: 3,
     });
+  });
+
+  it('does not close the active open buffer when an error event belongs to a different runId', () => {
+    const actions = getStreamBufferActions();
+    actions.applyStreamEvent(
+      's-1',
+      makeEvent(1, 'text.delta', { delta: '当前活跃流式输出' }, 'run-active'),
+      1,
+    );
+    actions.applyStreamEvent(
+      's-1',
+      makeEvent(
+        2,
+        'error',
+        { code: 'STALE_ERR', message: 'late error from older run' },
+        'run-stale',
+      ),
+      1,
+    );
+
+    const buffers = getStreamBufferState().buffers['s-1'] ?? [];
+    expect(buffers).toHaveLength(1);
+    expect(buffers[0]).toMatchObject({
+      runId: 'run-active',
+      ended: false,
+    });
+    expect(getStreamBufferState().runErrors['s-1']).toHaveLength(1);
+    expect(getStreamBufferState().runErrors['s-1']?.[0]?.runId).toBe(
+      'run-stale',
+    );
   });
 });

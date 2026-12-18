@@ -550,16 +550,26 @@ function resolveResourceWorktreeContext(
   options: OpenInternalResourceOptions,
 ): { worktreeId?: string; worktreePath: string | null; sessionId?: string } {
   const matchedByPrefix = findMatchingWorktree(rawPath, ctx?.worktrees);
+  // 严格区分 activeWorktreeId === null（明确未绑定工作区）与 undefined（未传参旧入口）：
+  // 当调用方已明确声明未绑定且路径未命中绝对路径前缀时，禁止回退到 singleWorktree 或 worktrees[0].path，
+  // 避免宿主机仅存在 1 个无关工作区时静默跨项目打开并跳过「未绑定工作区」提示。
+  const explicitlyUnbound =
+    options.worktreeId === null ||
+    (options.worktreeId === undefined && ctx?.activeWorktreeId === null);
+
   const normalizedActivePath = ctx?.activeWorktreePath
     ? normalizeWorktreeRoot(ctx.activeWorktreePath)
     : '';
-  const matchedByActivePath = normalizedActivePath
-    ? (ctx?.worktrees?.find(
-        (wt) => normalizeWorktreeRoot(wt.path) === normalizedActivePath,
-      ) ?? null)
-    : null;
+  const matchedByActivePath =
+    !explicitlyUnbound && normalizedActivePath
+      ? (ctx?.worktrees?.find(
+          (wt) => normalizeWorktreeRoot(wt.path) === normalizedActivePath,
+        ) ?? null)
+      : null;
   const singleWorktree =
-    ctx?.worktrees?.length === 1 ? (ctx.worktrees[0] ?? null) : null;
+    !explicitlyUnbound && ctx?.worktrees?.length === 1
+      ? (ctx.worktrees[0] ?? null)
+      : null;
 
   const worktreeId =
     options.worktreeId?.trim() ||
@@ -575,9 +585,11 @@ function resolveResourceWorktreeContext(
   const worktreePath =
     matchedByPrefix?.path.trim() ||
     matchedById?.path.trim() ||
-    ctx?.activeWorktreePath?.trim() ||
-    ctx?.worktrees?.[0]?.path.trim() ||
-    null;
+    (explicitlyUnbound
+      ? null
+      : ctx?.activeWorktreePath?.trim() ||
+        ctx?.worktrees?.[0]?.path.trim() ||
+        null);
 
   const sessionId =
     options.sessionId?.trim() ||

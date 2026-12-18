@@ -476,7 +476,7 @@ const useStreamBufferStore = create<StreamBufferStore>()((set) => ({
             break;
           }
           case 'error': {
-            if (open) {
+            if (open && (!event.run_id || open.runId === runId)) {
               next = [...closed, { ...open, ended: true }];
             }
             const code =
