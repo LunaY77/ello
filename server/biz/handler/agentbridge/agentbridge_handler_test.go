@@ -859,9 +859,10 @@ func TestCreateBotOfferValidation(t *testing.T) {
 	}
 
 	r, b := doReq(t, http.MethodPost, bridgeBase+"/internal/v1/bots/offer", "run-tok-offer", nil, map[string]any{
-		"name":               "valid_claude_bot",
-		"default_harness_id": "claude",
-		"default_effort":     "xhigh",
+		"name":                    "valid_claude_bot",
+		"default_harness_id":      "claude",
+		"default_effort":          "xhigh",
+		"default_permission_mode": "inherit",
 	})
 	if r.StatusCode != http.StatusCreated {
 		t.Fatalf("valid offer = %d, want 201 (%s)", r.StatusCode, string(b))
@@ -870,7 +871,14 @@ func TestCreateBotOfferValidation(t *testing.T) {
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatalf("unmarshal valid offer: %v", err)
 	}
-	if got.Proposal.DefaultHarnessID != sse.HarnessClaude || got.Proposal.DefaultEffort != "xhigh" {
+	if got.Proposal.DefaultHarnessID != sse.HarnessClaude || got.Proposal.DefaultEffort != "xhigh" || got.Proposal.DefaultPermissionMode != "inherit" {
 		t.Fatalf("unexpected valid offer proposal: %+v", got.Proposal)
+	}
+
+	r, b = doReq(t, http.MethodPost, bridgeBase+"/internal/v1/bots/offer", "run-tok-offer", nil, map[string]any{
+		"name": "bad/slash",
+	})
+	if r.StatusCode != http.StatusBadRequest || !strings.Contains(string(b), "INVALID_BOT_NAME") {
+		t.Fatalf("bad/slash offer = %d, want 400 INVALID_BOT_NAME (%s)", r.StatusCode, string(b))
 	}
 }

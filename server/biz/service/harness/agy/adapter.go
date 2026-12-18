@@ -741,11 +741,32 @@ func pickAllowOptionID(rememberScope string, options []acpPermissionOption) stri
 		if id == "" {
 			continue
 		}
-		if strings.HasPrefix(strings.ToLower(id), "allow") || strings.Contains(strings.ToLower(opt.Name), "allow") {
+		if isAllowOptionText(id) || isAllowOptionText(opt.Name) {
 			return id
 		}
 	}
 	return ""
+}
+
+// isAllowOptionText matches option IDs or human labels that explicitly signify
+// approval (e.g. "allow", "Allow Once") while refusing negative words such as
+// "disallow", "deny", or "reject".
+func isAllowOptionText(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if lower == "" || strings.Contains(lower, "disallow") || strings.Contains(lower, "deny") || strings.Contains(lower, "reject") {
+		return false
+	}
+	if strings.HasPrefix(lower, "allow") {
+		return true
+	}
+	for _, tok := range strings.FieldsFunc(lower, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	}) {
+		if tok == "allow" {
+			return true
+		}
+	}
+	return false
 }
 
 func pickRejectOptionID(options []acpPermissionOption) string {

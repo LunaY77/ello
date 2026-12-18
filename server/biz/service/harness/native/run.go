@@ -959,6 +959,9 @@ func (f *nativeEventForwarder) Emit(ev loop.Event) {
 		f.mu.Unlock()
 		f.emitContextUpdate()
 	case loop.EventModelRetrying:
+		f.mu.Lock()
+		f.turnTextChunks = nil
+		f.mu.Unlock()
 		core.EmitEvent(f.req, sse.EventRunState, nativeRunStatePayload{
 			State:     "retrying",
 			Attempt:   ev.RetryAttempt,

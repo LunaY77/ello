@@ -1595,7 +1595,7 @@ var (
 		"high": {}, "xhigh": {}, "max": {}, "ultra": {},
 	}
 	validOfferPermissionModes = map[string]struct{}{
-		"ask": {}, "accept_edits": {}, "smart_auto": {}, "full_access": {},
+		"inherit": {}, "ask": {}, "accept_edits": {}, "smart_auto": {}, "full_access": {},
 	}
 )
 
@@ -1607,7 +1607,7 @@ type validatedOfferFields struct {
 }
 
 func validateBotCreateOfferRequest(req BotCreateOfferRequest) (validatedOfferFields, error) {
-	cleanName, err := validateOfferBotName(req.Name)
+	cleanName, err := constants.ValidateBotName(req.Name)
 	if err != nil {
 		return validatedOfferFields{}, err
 	}
@@ -1817,19 +1817,6 @@ func (s *Service) ResolveBotOffer(
 		CreatedBotAvatarRef: createdBotAvatar,
 		ResolvedAt:          resolvedAt,
 	}, nil
-}
-
-func validateOfferBotName(raw string) (string, error) {
-	clean := strings.TrimSpace(raw)
-	if clean == "" || strings.HasPrefix(clean, "@") || len([]rune(clean)) > 64 {
-		return "", errno.InvalidBotName.WithMessage("Bot offer name must be 1..64 chars without '@' prefix.")
-	}
-	for _, r := range clean {
-		if r < 0x20 || r == 0x7f {
-			return "", errno.InvalidBotName.WithMessage("Bot offer name contains forbidden control characters.")
-		}
-	}
-	return clean, nil
 }
 
 func resolveOfferHarness(reqHarness *sse.HarnessID, botDefault *string, sessionHarness string) sse.HarnessID {

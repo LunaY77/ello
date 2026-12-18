@@ -1244,9 +1244,7 @@ func TestNativeHistoryReconstructionAndRecursiveToolRedaction(t *testing.T) {
 	}
 }
 
-type blockingPartialProvider struct {
-	streamed chan struct{}
-}
+type blockingPartialProvider struct{}
 
 func (p *blockingPartialProvider) Stream(ctx context.Context, _ agent.StreamRequest) (<-chan agent.StreamDelta, error) {
 	ch := make(chan agent.StreamDelta, 4)
@@ -1254,7 +1252,6 @@ func (p *blockingPartialProvider) Stream(ctx context.Context, _ agent.StreamRequ
 		defer close(ch)
 		ch <- agent.StreamDelta{TextDelta: "partial-native-"}
 		ch <- agent.StreamDelta{TextDelta: "answer"}
-		close(p.streamed)
 		<-ctx.Done()
 		ch <- agent.StreamDelta{Err: ctx.Err()}
 	}()
@@ -1266,7 +1263,8 @@ func TestNativeCancelPreservesPartialTextAndPhasedItemIndex(t *testing.T) {
 	tmp := t.TempDir()
 
 	// 1. Mid-stream cancel preserves partial AssistantText and waits for executeRun completion.
-	blockProv := &blockingPartialProvider{streamed: make(chan struct{})}
+	blockProv := &blockingPartialProvider{}
+	cancelSink := newCapturingSink(nil)
 	adapter := native.NewAdapter(native.Options{
 		Resolver: provider.StaticResolver{
 			Model: provider.ResolvedModel{
@@ -1287,11 +1285,26 @@ func TestNativeCancelPreservesPartialTextAndPhasedItemIndex(t *testing.T) {
 		PermissionMode: permission.ModeAcceptEdits,
 		Inputs:         []scheduler.RunInputItem{{Text: "stream slowly"}},
 		Boundary:       core.ExecutionBoundary{CWD: tmp},
+		EventSink:      cancelSink,
 	})
 	if err != nil {
 		t.Fatalf("Start blocking run: %v", err)
 	}
-	<-blockProv.streamed
+	// Wait until the forwarder has actually ingested and emitted the second
+	// delta ("answer") before triggering cancellation so the test is race-free.
+	waitDeadline := time.NewTimer(5 * time.Second)
+	defer waitDeadline.Stop()
+	for {
+		select {
+		case ev := <-cancelSink.notifyCh:
+			if ev.EventType == sse.EventTextDelta && strings.Contains(string(ev.Payload), `"answer"`) {
+				goto deltasObserved
+			}
+		case <-waitDeadline.C:
+			t.Fatal("timed out waiting for second partial text.delta to be emitted")
+		}
+	}
+deltasObserved:
 	runCancel()
 	out, waitErr := h.Wait(runCtx)
 	if !errors.Is(waitErr, context.Canceled) {

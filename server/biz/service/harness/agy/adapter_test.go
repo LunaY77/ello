@@ -106,6 +106,23 @@ func TestSelectACPPermissionOutcome(t *testing.T) {
 			options:  realAgyOptions,
 			want:     acpPermissionOutcome{Outcome: "selected", OptionID: "allow"},
 		},
+		{
+			name:     "approve fallback does not misclassify Disallow option as allow",
+			decision: core.ApprovalDecision{Approved: true},
+			options: []acpPermissionOption{
+				{OptionID: "opt_disallow", Name: "Disallow"},
+				{OptionID: "opt_yes", Name: "Allow this run"},
+			},
+			want: acpPermissionOutcome{Outcome: "selected", OptionID: "opt_yes"},
+		},
+		{
+			name:     "approve fallback ignores lone Disallow option and defaults to allow_once",
+			decision: core.ApprovalDecision{Approved: true},
+			options: []acpPermissionOption{
+				{OptionID: "opt_disallow", Name: "Disallow"},
+			},
+			want: acpPermissionOutcome{Outcome: "selected", OptionID: "allow_once"},
+		},
 	}
 
 	for _, tc := range cases {

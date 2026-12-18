@@ -417,6 +417,27 @@ func TestSessionBotOffersLifecycle(t *testing.T) {
 	if len(offerAgy.Proposal.ProjectIDs) != 2 || offerAgy.Proposal.ProjectIDs[0] != fx.projID || offerAgy.Proposal.ProjectIDs[1] != "unmatched_ref" {
 		t.Fatalf("unexpected resolved ProjectIDs: %+v", offerAgy.Proposal.ProjectIDs)
 	}
+
+	// Verify permission mode "inherit" is accepted to match CLI/Bot service contract.
+	offerInherit, err := fx.svc.CreateBotOffer(ctx, sess.ID, fx.botA, nil, session.BotCreateOfferRequest{
+		Name:                  "Inherit Bot",
+		DefaultPermissionMode: "inherit",
+	})
+	if err != nil {
+		t.Fatalf("CreateBotOffer(inherit): %v", err)
+	}
+	if offerInherit.Proposal.DefaultPermissionMode != "inherit" {
+		t.Fatalf("expected DefaultPermissionMode=inherit, got %q", offerInherit.Proposal.DefaultPermissionMode)
+	}
+
+	// Verify forbidden bot name characters and Unicode control/format/separator chars are rejected.
+	for _, badName := range []string{"bad/slash", `bad\back`, "bad`tick", "bad[br]", "bad<lt>", "bad\x00ctrl", "bad\u200bzero", "bad\u2028sep"} {
+		if _, err := fx.svc.CreateBotOffer(ctx, sess.ID, fx.botA, nil, session.BotCreateOfferRequest{
+			Name: badName,
+		}); !errors.Is(err, errno.InvalidBotName) {
+			t.Fatalf("CreateBotOffer(%q) = %v, want InvalidBotName", badName, err)
+		}
+	}
 }
 
 func TestSessionForkBranchesPromoteAndSideChatMerge(t *testing.T) {
