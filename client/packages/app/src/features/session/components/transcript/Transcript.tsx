@@ -17,7 +17,10 @@ import {
   selectUnrenderedSessionApprovals,
 } from '../../model/live-approvals';
 import { placeOutbox, type OutboxRow } from '../../model/outbox-placement';
-import { buildTurnTimelineSegments } from '../../model/process-timeline';
+import {
+  buildDraftTimelineSegments,
+  buildTurnTimelineSegments,
+} from '../../model/process-timeline';
 import { buildSteps, type Step, type StepsResult } from '../../model/steps';
 import {
   observeVirtualRect,
@@ -793,19 +796,53 @@ export function Transcript({
 
   const empty = entries.length === 0 && liveApprovals.length === 0;
   const showTurnRail = !empty && turnRailItems.length >= 2;
-  // 流式单状态行不变量：当实时草稿或活跃轮次已展示过程轨迹/思考/正文时，隐藏底部 ActivityLine，严禁双行计时
-  const hasActiveTraceOrDraftContent =
-    shownDrafts.some((d) => !d.ended && d.items.length > 0) ||
-    turns.some(
-      (turn) =>
-        turn.steps.some(
-          (step) =>
-            step.kind === 'run.started' && step.runId === effectiveOpenRun,
-        ) &&
-        turn.steps.some(
+  // 流式单状态行不变量：仅当活态 ProcessTimeline 确实可见（show_all，或 hide_successful 下存在可见失败/待审批）
+  // 或已有终答正文输出时才隐藏底部 ActivityLine；在 zen / hide_successful 隐藏常规过程且尚无终答时保留 ActivityLine。
+  const hasActiveTraceOrDraftContent = useMemo(() => {
+    const draftVisible = shownDrafts.some((draft) => {
+      if (draft.ended || draft.items.length === 0) return false;
+      if (noiseLevel === 'show_all') return true;
+      const out = buildDraftTimelineSegments(draft);
+      if (out.finalTexts.length > 0) return true;
+      if (noiseLevel === 'hide_successful') {
+        return Boolean(out.timeline && out.timeline.abnormalTools.length > 0);
+      }
+      return false;
+    });
+    if (draftVisible) return true;
+
+    if (noiseLevel === 'hide_successful' && liveApprovals.length > 0) {
+      return true;
+    }
+
+    return turns.some((turn) => {
+      const isLiveTurn = turn.steps.some(
+        (step) =>
+          step.kind === 'run.started' && step.runId === effectiveOpenRun,
+      );
+      if (!isLiveTurn) return false;
+      if (noiseLevel === 'show_all') {
+        return turn.steps.some(
           (step) => step.kind === 'tools' || step.kind === 'reasoning',
-        ),
-    );
+        );
+      }
+      const segs = buildTurnTimelineSegments(turn.steps, {
+        durationMs: null,
+        live: true,
+      });
+      if (segs.some((seg) => seg.kind === 'step' && seg.step.kind === 'text')) {
+        return true;
+      }
+      if (noiseLevel === 'hide_successful') {
+        return segs.some(
+          (seg) =>
+            seg.kind === 'approval' ||
+            (seg.kind === 'timeline' && seg.model.abnormalTools.length > 0),
+        );
+      }
+      return false;
+    });
+  }, [effectiveOpenRun, liveApprovals.length, noiseLevel, shownDrafts, turns]);
   return (
     <div className="@container relative min-h-0 flex-1">
       <div

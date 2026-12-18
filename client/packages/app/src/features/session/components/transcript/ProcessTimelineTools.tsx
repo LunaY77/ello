@@ -16,6 +16,7 @@ import { memo, useId } from 'react';
 import {
   categoryActionKey,
   classifyToolCategory,
+  isTimelineToolExpandable,
   type TimelineToolBatchNode,
   type TimelineToolCategory,
   type TimelineToolEntry,
@@ -171,6 +172,7 @@ export const TimelineToolRow = memo(function TimelineToolRow({
       data-testid="timeline-tool-row"
       data-tool-outcome={tool.status}
       data-tool-failed={isFailed ? 'true' : 'false'}
+      data-chevron-slot={needsChevronSlot ? 'true' : 'false'}
       className="@container"
     >
       {expandable ? (
@@ -331,21 +333,26 @@ const TimelineToolGroupRow = memo(function TimelineToolGroupRow({
 
       {open && (
         <div id={groupId} className="ello-tl-group-children">
-          {group.tools.map((tool) => (
-            <TimelineToolRow
-              key={tool.id}
-              sessionId={sessionId}
-              tool={tool}
-              showChevronSlot={Boolean(tool.persistedCall)}
-            />
-          ))}
+          {(() => {
+            const groupHasExpandable = group.tools.some(
+              isTimelineToolExpandable,
+            );
+            return group.tools.map((tool) => (
+              <TimelineToolRow
+                key={tool.id}
+                sessionId={sessionId}
+                tool={tool}
+                showChevronSlot={groupHasExpandable}
+              />
+            ));
+          })()}
         </div>
       )}
     </div>
   );
 });
 
-/** 连续工具批渲染器：状态 C 使用局部归并条目，状态 D 与活态聚焦窗使用扁平直出。 */
+/** 连续工具批渲染器：状态 C 使用局部归并条目，状态 D 与活态聚焦窗使用扁平直出；混排时统一保留 11px Chevron 槽保证左图标 deltaX = 0px。 */
 export const TimelineToolBatchView = memo(function TimelineToolBatchView({
   sessionId,
   timelineKey,
@@ -357,6 +364,8 @@ export const TimelineToolBatchView = memo(function TimelineToolBatchView({
   batch: TimelineToolBatchNode;
   flat?: boolean;
 }) {
+  const batchHasExpandable = batch.tools.some(isTimelineToolExpandable);
+
   if (flat) {
     return (
       <div className="ello-tl-tool-batch">
@@ -365,7 +374,7 @@ export const TimelineToolBatchView = memo(function TimelineToolBatchView({
             key={tool.id}
             sessionId={sessionId}
             tool={tool}
-            showChevronSlot={false}
+            showChevronSlot={batchHasExpandable}
           />
         ))}
       </div>
@@ -388,7 +397,7 @@ export const TimelineToolBatchView = memo(function TimelineToolBatchView({
             sessionId={sessionId}
             tool={entry.tool}
             alignWithGroup={batch.hasGroups}
-            showChevronSlot={batch.hasGroups}
+            showChevronSlot={batch.hasGroups || batchHasExpandable}
           />
         ),
       )}

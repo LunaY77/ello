@@ -256,6 +256,13 @@ export function categoryActionKey(
   }
 }
 
+/** 判断一条工具条目是否渲染可展开的落盘 `ToolBody`（用于同批混排时统一保留 11px Chevron 槽对齐左图标）。 */
+export function isTimelineToolExpandable(tool: TimelineToolEntry): boolean {
+  if (!tool.persistedCall) return false;
+  const status = toolView(tool.persistedCall).status;
+  return status !== 'running' && status !== 'interrupted';
+}
+
 /** 跨引擎归类工具类别，用于局部连续同类非编辑归并与图标/文案映射。 */
 export function classifyToolCategory(rawName: string): TimelineToolCategory {
   const normalized = normalizeToolName(rawName);
@@ -501,6 +508,10 @@ export function buildTimelineModel(
   let pendingTools: TimelineToolEntry[] = [];
   let batchSeq = 0;
 
+  const live = meta.live;
+  const orphanFallbackStatus: ToolStatus =
+    meta.runStatus === 'cancelled' ? 'cancelled' : 'interrupted';
+
   const flushTools = () => {
     if (pendingTools.length === 0) return;
     const batchId = `batch:${batchSeq}:${pendingTools[0]?.id ?? '0'}`;
@@ -526,7 +537,11 @@ export function buildTimelineModel(
 
   for (const item of items) {
     if (item.kind === 'tool') {
-      const { tool } = item;
+      // 终态（!live）下若仍有未配对的孤儿 running 工具，收敛为已中断/已取消，绝不卡死在运行态
+      const tool: TimelineToolEntry =
+        !live && item.tool.status === 'running'
+          ? { ...item.tool, status: orphanFallbackStatus }
+          : item.tool;
       pendingTools.push(tool);
       toolCount += 1;
       if (tool.failed) failedCount += 1;
@@ -555,7 +570,7 @@ export function buildTimelineModel(
         id: item.id,
         text: item.text,
         durationMs: item.durationMs,
-        streaming: item.streaming ?? false,
+        streaming: live && Boolean(item.streaming),
       });
     } else {
       if (!item.text.trim()) continue;
@@ -570,7 +585,6 @@ export function buildTimelineModel(
   }
   flushTools();
 
-  const live = meta.live || runningCount > 0;
   const totalSteps = thoughtCount + toolCount + commentaryCount;
   const routineStepCount = Math.max(0, totalSteps - abnormalTools.length);
   const lightweightCategories: LightweightCategorySummary[] = categoryOrder.map(

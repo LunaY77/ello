@@ -5,6 +5,7 @@ import {
   buildLiveFocusWindow,
   categoryActionKey,
   formatTimelineDuration,
+  isTimelineToolExpandable,
   type ProcessTimelineModel,
   type TimelineNode,
 } from '../../model/process-timeline';
@@ -99,6 +100,10 @@ export const ProcessTimeline = memo(function ProcessTimeline({
 
   if (model.nodes.length === 0) return null;
 
+  const abnormalHasExpandable = model.abnormalTools.some(
+    isTimelineToolExpandable,
+  );
+
   // 降噪档位 3：Zen —— 隐藏全部常规过程时间线，仅直出异常工具行（审批与 RunErrorCard 在主信息流永不隐藏）
   if (noiseLevel === 'zen') {
     if (model.abnormalTools.length === 0) return null;
@@ -109,7 +114,7 @@ export const ProcessTimeline = memo(function ProcessTimeline({
             key={tool.id}
             sessionId={sessionId}
             tool={tool}
-            showChevronSlot={Boolean(tool.persistedCall)}
+            showChevronSlot={abnormalHasExpandable}
           />
         ))}
       </div>
@@ -138,7 +143,7 @@ export const ProcessTimeline = memo(function ProcessTimeline({
             key={tool.id}
             sessionId={sessionId}
             tool={tool}
-            showChevronSlot={Boolean(tool.persistedCall)}
+            showChevronSlot={abnormalHasExpandable}
           />
         ))}
         {model.routineStepCount > 0 && (
@@ -182,7 +187,12 @@ export const ProcessTimeline = memo(function ProcessTimeline({
         className="ello-tl-block"
       >
         <div className="ello-tl-header ello-tl-header--live">
-          <Breathing label={t('timeline.working')} />
+          <span
+            data-testid="timeline-live-dot-slot"
+            className="inline-flex w-[13px] shrink-0 items-center justify-center"
+          >
+            <Breathing />
+          </span>
           <span className="ello-tl-header-title">{t('timeline.working')}</span>
           {durationText && (
             <>
@@ -347,14 +357,18 @@ export const ProcessTimeline = memo(function ProcessTimeline({
                   className="ello-tl-node ello-tl-node--live-enter"
                 >
                   <div className="ello-tl-tool-batch">
-                    {liveFocus.activeTools.map((tool) => (
-                      <TimelineToolRow
-                        key={tool.id}
-                        sessionId={sessionId}
-                        tool={tool}
-                        showChevronSlot={false}
-                      />
-                    ))}
+                    {(() => {
+                      const activeToolsHaveExpandable =
+                        liveFocus.activeTools.some(isTimelineToolExpandable);
+                      return liveFocus.activeTools.map((tool) => (
+                        <TimelineToolRow
+                          key={tool.id}
+                          sessionId={sessionId}
+                          tool={tool}
+                          showChevronSlot={activeToolsHaveExpandable}
+                        />
+                      ));
+                    })()}
                   </div>
                 </div>
               )}

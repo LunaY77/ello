@@ -72,16 +72,34 @@ function ClampableThoughtBody({
 }) {
   const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const [fullExpanded, setFullExpanded] = useState(false);
   const [overflows, setOverflows] = useState(() => isLongThoughtText(text));
   const [atBottom, setAtBottom] = useState(false);
 
   const measureOverflow = useCallback(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    if (el.scrollHeight > 0) {
-      setOverflows(el.scrollHeight > CLAMP_MAX_HEIGHT_PX + 4);
-      setAtBottom(el.scrollTop + el.clientHeight >= el.scrollHeight - 4);
+    const scrollEl = scrollRef.current;
+    const contentEl = contentRef.current;
+    if (!scrollEl) return;
+
+    // 优先测量内部无 padding 包裹元素的真实正文高度，避免限高态 padding-bottom: 18px 导致 207-224px 误判溢出及展开后「收起」按钮消失
+    const naturalHeight =
+      contentEl && contentEl.scrollHeight > 0
+        ? contentEl.scrollHeight
+        : scrollEl.scrollHeight > 0
+          ? Math.max(
+              0,
+              scrollEl.scrollHeight -
+                (Number.parseFloat(getComputedStyle(scrollEl).paddingBottom) ||
+                  0),
+            )
+          : 0;
+
+    if (naturalHeight > 0) {
+      setOverflows(naturalHeight > CLAMP_MAX_HEIGHT_PX);
+      setAtBottom(
+        scrollEl.scrollTop + scrollEl.clientHeight >= scrollEl.scrollHeight - 4,
+      );
     } else {
       // jsdom 等无真实像素高度环境回退到文本行数/长度启发式
       setOverflows(isLongThoughtText(text));
@@ -93,10 +111,10 @@ function ClampableThoughtBody({
   }, [measureOverflow, fullExpanded]);
 
   useEffect(() => {
-    const el = scrollRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
+    const target = contentRef.current ?? scrollRef.current;
+    if (!target || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(measureOverflow);
-    observer.observe(el);
+    observer.observe(target);
     return () => {
       observer.disconnect();
     };
@@ -127,7 +145,13 @@ function ClampableThoughtBody({
               'ello-tl-thought-body--clamped focus-visible:outline-2 focus-visible:outline-ring',
           )}
         >
-          <ThoughtParagraphList text={text} />
+          <div
+            ref={contentRef}
+            data-testid="thought-body-content"
+            className="ello-tl-thought-content"
+          >
+            <ThoughtParagraphList text={text} />
+          </div>
         </div>
         {isClamped && (
           <div
@@ -219,7 +243,7 @@ export const TimelineThoughtRow = memo(function TimelineThoughtRow({
   );
 });
 
-/** 状态 A 活态聚焦窗中的活跃思考 3–4 行微窗（顶部 16px 渐隐，仅吐字期显示柔和光标）。 */
+/** 状态 A 活态聚焦窗中的活跃思考 3–4 行微窗（仅真实溢出且顶部有卷走内容时叠加 16px 顶部渐隐）。 */
 export const LiveActiveThoughtWindow = memo(function LiveActiveThoughtWindow({
   node,
   streaming,
@@ -229,16 +253,35 @@ export const LiveActiveThoughtWindow = memo(function LiveActiveThoughtWindow({
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(true);
+  const [showTopFade, setShowTopFade] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const bodyId = useId();
   const durationText =
     node.durationMs !== null ? formatTimelineDuration(node.durationMs) : null;
 
-  useEffect(() => {
+  const syncTopFade = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
+    const hasOverflow = el.scrollHeight > el.clientHeight + 1;
+    setShowTopFade(hasOverflow && el.scrollTop > 1);
+  }, []);
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !open) return;
     el.scrollTop = el.scrollHeight;
-  }, [node.text]);
+    syncTopFade();
+  }, [node.text, open, syncTopFade]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !open || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(syncTopFade);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+    };
+  }, [open, syncTopFade]);
 
   return (
     <div data-testid="timeline-live-thought">
@@ -272,12 +315,20 @@ export const LiveActiveThoughtWindow = memo(function LiveActiveThoughtWindow({
 
       {open && (
         <div id={bodyId} className="ello-tl-thought-live-window">
-          <div aria-hidden="true" className="ello-tl-thought-live-fade-top" />
+          {showTopFade && (
+            <div
+              aria-hidden="true"
+              data-testid="thought-live-fade-top"
+              className="ello-tl-thought-live-fade-top"
+            />
+          )}
           <div
             ref={scrollRef}
+            data-testid="thought-live-scroll"
             tabIndex={0}
             role="region"
             aria-label={t('timeline.thought')}
+            onScroll={syncTopFade}
             className="ello-tl-thought-live-scroll focus-visible:outline-2 focus-visible:outline-ring"
           >
             <ThoughtParagraphList text={node.text} />

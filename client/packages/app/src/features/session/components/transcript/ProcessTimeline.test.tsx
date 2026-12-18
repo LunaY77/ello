@@ -1,16 +1,19 @@
-import { act, screen, within } from '@testing-library/react';
+import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
+  buildDraftTimelineSegments,
   buildTimelineModel,
   type TimelineInputItem,
   type TimelineToolEntry,
 } from '../../model/process-timeline';
+import type { ToolCall } from '../../model/tool-view';
 import type { TranscriptState as TranscriptData } from '../../model/use-transcript';
 
 import { ProcessTimeline } from './ProcessTimeline';
+import { LiveActiveThoughtWindow } from './ProcessTimelineThought';
 import { Transcript } from './Transcript';
 
 import type { RecordLine } from '@/lib/api';
@@ -520,5 +523,403 @@ describe('ProcessTimeline (States A–D)', () => {
     expect(screen.getByText('提案和审批均已就绪。')).toBeInTheDocument();
     // 锚点前后自然切分为两段独立 ProcessTimeline
     expect(screen.getAllByTestId('process-trace')).toHaveLength(2);
+  });
+
+  it('Fix #1 & #7: renders orphan running tools on ended drafts as interrupted (no spinner) and keeps State A dot centered without duplicate sr-only text', () => {
+    const closedDraft: StreamBuffer = {
+      id: 41,
+      runId: 'run-ended-orphan',
+      ended: true,
+      baseline: 0,
+      items: [
+        {
+          kind: 'tool',
+          callId: 'c-orphan',
+          name: 'Bash',
+          displayTitle: 'Bash',
+          argumentsSummary: 'sleep 60',
+          outputSummary: '',
+          outcome: 'running',
+          startedAt: '2026-12-18T10:00:00Z',
+          finishedAt: null,
+        },
+      ],
+    };
+    const closedOut = buildDraftTimelineSegments(closedDraft);
+    if (!closedOut.timeline) throw new Error('expected timeline');
+
+    const closedView = renderWithProviders(
+      <ProcessTimeline
+        sessionId="s-orphan-ui"
+        timelineKey={closedOut.timelineKey}
+        model={{ ...closedOut.timeline, defaultOpen: true }}
+      />,
+    );
+    expect(screen.getByTestId('process-trace')).not.toHaveAttribute(
+      'data-timeline-state',
+      'live',
+    );
+    expect(closedView.container.querySelector('.ello-tl-spinner')).toBeNull();
+    expect(screen.getByText('被打断')).toBeInTheDocument();
+    closedView.unmount();
+
+    // Fix #7: State A 呼吸点位于 13px 居中对齐槽且不附带重复 sr-only "Working"
+    getPrefsActions().setLocale('en');
+    const liveModel = buildTimelineModel(
+      [
+        {
+          kind: 'thought',
+          id: 'th-en',
+          text: 'Checking config',
+          durationMs: null,
+        },
+      ],
+      { live: true, durationMs: 2_000, hasFinalAnswer: false },
+    );
+    renderWithProviders(
+      <ProcessTimeline
+        sessionId="s-dot-align"
+        timelineKey="run:r-dot:0"
+        model={liveModel}
+      />,
+    );
+    const dotSlot = screen.getByTestId('timeline-live-dot-slot');
+    expect(dotSlot.className).toContain('w-[13px]');
+    expect(dotSlot.querySelector('.sr-only')).toBeNull();
+    const header = dotSlot.closest('.ello-tl-header');
+    expect(header?.textContent).not.toContain('WorkingWorking');
+  });
+
+  it('Fix #2: keeps bottom ActivityLine visible during streaming in zen and routine-only hide_successful modes, hiding it once final answer or visible error arrives', () => {
+    const runId = '9'.padStart(32, '0');
+    const records = new RecordBuilder('s-noise-live')
+      .owner('执行检查', 1)
+      .runStarted()
+      .build()
+      .map((line) =>
+        line.kind === 'run.started'
+          ? { ...line, data: { ...line.data, run_id: runId } }
+          : line,
+      );
+
+    const routineOnlyDraft: StreamBuffer = {
+      id: 51,
+      runId,
+      ended: false,
+      baseline: 1,
+      items: [
+        { kind: 'reasoning', itemIndex: 0, text: '先检查代码' },
+        {
+          kind: 'tool',
+          callId: 't-ok',
+          name: 'Read',
+          displayTitle: 'Read',
+          argumentsSummary: 'README.md',
+          outputSummary: '',
+          outcome: 'running',
+          startedAt: '2026-12-18T10:00:00Z',
+          finishedAt: null,
+        },
+      ],
+    };
+
+    // show_all: 活态 ProcessTimeline 可见 -> 隐藏底部 ActivityLine
+    const showAllView = renderWithProviders(
+      <Transcript
+        sessionId="s-noise-live"
+        transcript={loaded(records)}
+        outgoing={[]}
+        runningRunId={runId}
+        drafts={[routineOnlyDraft]}
+        noiseLevel="show_all"
+      />,
+    );
+    expect(screen.getByTestId('process-trace')).toBeInTheDocument();
+    expect(screen.queryByText('正在输出')).toBeNull();
+    showAllView.unmount();
+
+    // zen（尚无终答正文）: 过程隐藏 -> 保留底部 ActivityLine
+    const zenView = renderWithProviders(
+      <Transcript
+        sessionId="s-noise-live"
+        transcript={loaded(records)}
+        outgoing={[]}
+        runningRunId={runId}
+        drafts={[routineOnlyDraft]}
+        noiseLevel="zen"
+      />,
+    );
+    expect(screen.queryByTestId('process-trace')).toBeNull();
+    expect(screen.getByText('正在输出')).toBeInTheDocument();
+    zenView.unmount();
+
+    // zen（终答正文已开始吐字）: 正文可见 -> 隐藏底部 ActivityLine
+    const zenWithFinal = renderWithProviders(
+      <Transcript
+        sessionId="s-noise-live"
+        transcript={loaded(records)}
+        outgoing={[]}
+        runningRunId={runId}
+        drafts={[
+          {
+            ...routineOnlyDraft,
+            items: [
+              ...routineOnlyDraft.items,
+              { kind: 'text', itemIndex: 1, text: '最终回复开始输出。' },
+            ],
+          },
+        ]}
+        noiseLevel="zen"
+      />,
+    );
+    expect(screen.queryByText('正在输出')).toBeNull();
+    zenWithFinal.unmount();
+
+    // hide_successful（仅常规过程无失败）: 保留底部 ActivityLine
+    const hideRoutineView = renderWithProviders(
+      <Transcript
+        sessionId="s-noise-live"
+        transcript={loaded(records)}
+        outgoing={[]}
+        runningRunId={runId}
+        drafts={[routineOnlyDraft]}
+        noiseLevel="hide_successful"
+      />,
+    );
+    expect(screen.getByText('正在输出')).toBeInTheDocument();
+    hideRoutineView.unmount();
+
+    // hide_successful（含可见失败工具）: 隐藏底部 ActivityLine
+    renderWithProviders(
+      <Transcript
+        sessionId="s-noise-live"
+        transcript={loaded(records)}
+        outgoing={[]}
+        runningRunId={runId}
+        drafts={[
+          {
+            ...routineOnlyDraft,
+            items: [
+              {
+                kind: 'tool',
+                callId: 't-fail',
+                name: 'Bash',
+                displayTitle: 'Bash',
+                argumentsSummary: 'pnpm test',
+                outputSummary: 'exit 1',
+                outcome: 'failed',
+                startedAt: '2026-12-18T10:00:00Z',
+                finishedAt: '2026-12-18T10:00:02Z',
+              },
+            ],
+          },
+        ]}
+        noiseLevel="hide_successful"
+      />,
+    );
+    expect(screen.queryByText('正在输出')).toBeNull();
+  });
+
+  it('Fix #3: measures inner content height without clamped padding so 215px does not falsely clamp and 260px keeps Show less button after expanding', async () => {
+    const user = userEvent.setup();
+    const boundaryModel = buildTimelineModel(
+      [
+        {
+          kind: 'thought',
+          id: 'th-215',
+          text: '中等长度思考内容。',
+          durationMs: 2_000,
+        },
+        { kind: 'tool', tool: makeTool('t1') },
+        { kind: 'tool', tool: makeTool('t2') },
+        { kind: 'tool', tool: makeTool('t3') },
+      ],
+      {
+        live: false,
+        durationMs: 5_000,
+        runStatus: 'completed',
+        hasFinalAnswer: true,
+      },
+    );
+
+    const view215 = renderWithProviders(
+      <ProcessTimeline
+        sessionId="s-clamp-215"
+        timelineKey="run:r-215:0"
+        model={{ ...boundaryModel, defaultOpen: true }}
+        defaultExpandedThoughtIds={['th-215']}
+      />,
+    );
+    const body215 = screen.getByTestId('thought-body');
+    const content215 = screen.getByTestId('thought-body-content');
+    // 模拟真实正文 215px（<= 220px），外层因限高 padding-bottom: 18px 达 233px
+    Object.defineProperty(body215, 'scrollHeight', {
+      value: 233,
+      configurable: true,
+    });
+    Object.defineProperty(content215, 'scrollHeight', {
+      value: 215,
+      configurable: true,
+    });
+    // 触发一次重新测量（切到展开态再验证仍未误判溢出）
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(body215).toHaveAttribute('data-clamped', 'false');
+    expect(screen.queryByTestId('thought-expand-full-btn')).toBeNull();
+    view215.unmount();
+
+    // 真实正文 260px（> 220px）：点击「展开全文」后「收起」按钮稳定保留，不消失
+    const longModel = buildTimelineModel(
+      [
+        {
+          kind: 'thought',
+          id: 'th-260',
+          text: '段落一\n\n段落二\n\n段落三\n\n段落四\n\n段落五\n\n段落六\n\n段落七',
+          durationMs: 4_000,
+        },
+        { kind: 'tool', tool: makeTool('a1') },
+        { kind: 'tool', tool: makeTool('a2') },
+        { kind: 'tool', tool: makeTool('a3') },
+      ],
+      {
+        live: false,
+        durationMs: 6_000,
+        runStatus: 'completed',
+        hasFinalAnswer: true,
+      },
+    );
+    renderWithProviders(
+      <ProcessTimeline
+        sessionId="s-clamp-260"
+        timelineKey="run:r-260:0"
+        model={{ ...longModel, defaultOpen: true }}
+        defaultExpandedThoughtIds={['th-260']}
+      />,
+    );
+    const body260 = screen.getByTestId('thought-body');
+    const content260 = screen.getByTestId('thought-body-content');
+    Object.defineProperty(content260, 'scrollHeight', {
+      value: 260,
+      configurable: true,
+    });
+    Object.defineProperty(body260, 'scrollHeight', {
+      value: 278,
+      configurable: true,
+    });
+
+    const btn = screen.getByTestId('thought-expand-full-btn');
+    expect(btn).toHaveTextContent('展开全文');
+    await user.click(btn);
+    expect(body260).toHaveAttribute('data-clamped', 'false');
+    expect(screen.getByTestId('thought-expand-full-btn')).toHaveTextContent(
+      '收起',
+    );
+  });
+
+  it('Fix #5: renders live thought top fade mask ONLY when scrolled past overflow', () => {
+    renderWithProviders(
+      <LiveActiveThoughtWindow
+        node={{
+          kind: 'thought',
+          id: 'th-live-short',
+          text: '简短的两行活跃思考。',
+          durationMs: 2_000,
+          streaming: true,
+        }}
+        streaming
+      />,
+    );
+
+    // 未溢出时严禁显示顶部渐隐遮罩
+    expect(screen.queryByTestId('thought-live-fade-top')).toBeNull();
+
+    // 模拟真实内容溢出并向下滚动后，顶部渐隐遮罩出现；滚回顶部后再次消失
+    const scroller = screen.getByTestId('thought-live-scroll');
+    Object.defineProperty(scroller, 'scrollHeight', {
+      value: 200,
+      configurable: true,
+    });
+    Object.defineProperty(scroller, 'clientHeight', {
+      value: 82,
+      configurable: true,
+    });
+    Object.defineProperty(scroller, 'scrollTop', {
+      value: 118,
+      writable: true,
+      configurable: true,
+    });
+    fireEvent.scroll(scroller);
+    expect(screen.getByTestId('thought-live-fade-top')).toBeInTheDocument();
+
+    scroller.scrollTop = 0;
+    fireEvent.scroll(scroller);
+    expect(screen.queryByTestId('thought-live-fade-top')).toBeNull();
+  });
+
+  it('Fix #6: aligns chevron slot uniformly across mixed expandable and non-expandable rows in flat and live batches', () => {
+    const completedCall: ToolCall = {
+      callId: 'c-done',
+      name: 'read',
+      arguments: JSON.stringify({ file_path: 'README.md' }),
+      output: 'hello',
+      outcome: 'success',
+      metadata: {
+        path: 'README.md',
+        start_line: 1,
+        num_lines: 1,
+        total_lines: 1,
+      },
+    };
+    const runningCall: ToolCall = {
+      callId: 'c-run',
+      name: 'bash',
+      arguments: JSON.stringify({ command: 'pnpm test' }),
+      output: null,
+      outcome: null,
+      metadata: undefined,
+    };
+
+    const mixedLiveModel = buildTimelineModel(
+      [
+        {
+          kind: 'tool',
+          tool: makeTool('c-done', {
+            name: 'read',
+            title: 'read',
+            subject: 'README.md',
+            category: 'read',
+            persistedCall: completedCall,
+          }),
+        },
+        {
+          kind: 'tool',
+          tool: makeTool('c-run', {
+            name: 'bash',
+            title: 'bash',
+            subject: 'pnpm test',
+            category: 'command',
+            status: 'running',
+            exitCode: null,
+            persistedCall: runningCall,
+          }),
+        },
+      ],
+      { live: true, durationMs: 3_000, hasFinalAnswer: false },
+    );
+
+    renderWithProviders(
+      <ProcessTimeline
+        sessionId="s-mixed-align"
+        timelineKey="run:r-mixed:0"
+        model={mixedLiveModel}
+      />,
+    );
+
+    const rows = screen.getAllByTestId('timeline-tool-row');
+    expect(rows).toHaveLength(2);
+    // 可展开已完成项与不可展开运行中项均统一保留 11px Chevron 槽，左图标 deltaX = 0px
+    expect(rows[0]).toHaveAttribute('data-chevron-slot', 'true');
+    expect(rows[1]).toHaveAttribute('data-chevron-slot', 'true');
   });
 });

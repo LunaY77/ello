@@ -498,4 +498,80 @@ describe('process-timeline pure model', () => {
       ]);
     }
   });
+
+  it('never stays live on ended turns or closed drafts containing orphan running tools (Fix #1)', () => {
+    // 1. 失败/打断落盘轮次中存在未配对 function_call（outcome === null）
+    const failedWithOrphan = new RecordBuilder('s-orphan')
+      .owner('执行耗时命令', 1)
+      .runStarted()
+      .calls({ id: 'orphan-1', name: 'bash', args: { command: 'sleep 99' } })
+      .runEnded('failed', { code: 'E_CRASH', message: 'worker crashed' })
+      .build();
+
+    const failedSegs = buildTurnTimelineSegments(
+      buildSteps(failedWithOrphan).steps,
+      { durationMs: 5_000, live: false },
+    );
+    const failedTl = failedSegs.find((s) => s.kind === 'timeline');
+    expect(failedTl?.kind).toBe('timeline');
+    if (failedTl?.kind === 'timeline') {
+      expect(failedTl.model.live).toBe(false);
+      expect(failedTl.model.runningCount).toBe(0);
+      const batch = failedTl.model.nodes[0];
+      expect(batch?.kind).toBe('tool-batch');
+      if (batch?.kind === 'tool-batch') {
+        expect(batch.tools[0]?.status).toBe('interrupted');
+      }
+    }
+
+    // 2. 已取消落盘轮次中存在未配对工具 -> 收敛为 cancelled
+    const cancelledWithOrphan = new RecordBuilder('s-orphan-cancel')
+      .owner('取消测试', 1)
+      .runStarted()
+      .calls({ id: 'orphan-2', name: 'bash', args: { command: 'sleep 99' } })
+      .runEnded('cancelled')
+      .build();
+    const cancelSegs = buildTurnTimelineSegments(
+      buildSteps(cancelledWithOrphan).steps,
+      { durationMs: 2_000, live: false },
+    );
+    const cancelTl = cancelSegs.find((s) => s.kind === 'timeline');
+    expect(cancelTl?.kind).toBe('timeline');
+    if (cancelTl?.kind === 'timeline') {
+      expect(cancelTl.model.live).toBe(false);
+      expect(cancelTl.model.runningCount).toBe(0);
+      const batch = cancelTl.model.nodes[0];
+      if (batch?.kind === 'tool-batch') {
+        expect(batch.tools[0]?.status).toBe('cancelled');
+      }
+    }
+
+    // 3. 已封口流式草稿（draft.ended === true）含未收尾 running 工具 -> 绝不卡在 live 态
+    const closedDraft: StreamBuffer = {
+      id: 7,
+      runId: 'run-closed-orphan',
+      ended: true,
+      baseline: 0,
+      items: [
+        {
+          kind: 'tool',
+          callId: 'orphan-3',
+          name: 'Bash',
+          displayTitle: 'Bash',
+          argumentsSummary: 'pnpm test',
+          outputSummary: '',
+          outcome: 'running',
+          startedAt: '2026-12-18T10:00:00Z',
+          finishedAt: null,
+        },
+      ],
+    };
+    const closedOut = buildDraftTimelineSegments(closedDraft);
+    expect(closedOut.timeline?.live).toBe(false);
+    expect(closedOut.timeline?.runningCount).toBe(0);
+    const closedBatch = closedOut.timeline?.nodes[0];
+    if (closedBatch?.kind === 'tool-batch') {
+      expect(closedBatch.tools[0]?.status).toBe('interrupted');
+    }
+  });
 });
