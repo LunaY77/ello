@@ -12,6 +12,7 @@ import { DiffView } from '../tools/DiffView';
 import { AssistantItemRefChip } from './AssistantRefChip';
 import { RunStart } from './Blocks';
 import { ChangedFilesCard } from './ChangedFilesCard';
+import { DraftView } from './DraftView';
 import { MergedSideChatNotice } from './MergedSideChatNotice';
 import { ProcessTrace } from './ProcessTrace';
 import { ReplyQuoteBar } from './ReplyQuoteBar';
@@ -1272,5 +1273,163 @@ describe('Transcript', () => {
       '第二轮纯文本回复摘要，不涉及任何文件修改。',
     );
     transcriptView.unmount();
+  });
+
+  it('never renders a cancelled Turn 1 draft below Turn 2 "继续" bubble (retires on run.ended and anchors unpersisted draft to Turn 1)', () => {
+    const run1 = '1'.padStart(32, '0');
+    const run2 = '2'.padStart(32, '0');
+
+    // Case A: Turn 1 has persisted run.ended('cancelled') -> Turn 1 stale draft retires completely
+    const cancelledRecords = new RecordBuilder('s-cancel-continue')
+      .owner('帮我调研架构', 1)
+      .runStarted()
+      .runEnded('cancelled')
+      .owner('继续', 2)
+      .runStarted()
+      .build();
+    const staleDraft: StreamBuffer = {
+      id: 1,
+      runId: run1,
+      ended: false,
+      baseline: 1,
+      items: [{ kind: 'text', itemIndex: 0, text: '第一轮残留草稿文本' }],
+    };
+
+    const viewA = renderWithProviders(
+      <Transcript
+        sessionId="s-cancel-continue"
+        transcript={loaded(cancelledRecords)}
+        outgoing={[]}
+        runningRunId={run2}
+        drafts={[staleDraft]}
+      />,
+    );
+    expect(screen.getByText('继续')).toBeInTheDocument();
+    expect(screen.queryByText('第一轮残留草稿文本')).toBeNull();
+    viewA.unmount();
+
+    // Case B: Turn 1 has NOT yet persisted run.ended, while Turn 2 "继续" already arrived ->
+    // Turn 1 draft MUST stay anchored after Turn 1 (strictly BEFORE Turn 2 "继续" in DOM order)
+    const unendedTurn1Records = new RecordBuilder('s-anchor-turn1')
+      .owner('帮我调研架构', 1)
+      .runStarted()
+      .owner('继续', 2)
+      .runStarted()
+      .build();
+    const turn1Draft: StreamBuffer = {
+      id: 2,
+      runId: run1,
+      ended: true,
+      baseline: 2,
+      items: [{ kind: 'text', itemIndex: 0, text: '第一轮锚定产出' }],
+    };
+    const turn2Draft: StreamBuffer = {
+      id: 3,
+      runId: run2,
+      ended: false,
+      baseline: 4,
+      items: [{ kind: 'text', itemIndex: 0, text: '第二轮继续输出' }],
+    };
+
+    const viewB = renderWithProviders(
+      <Transcript
+        sessionId="s-anchor-turn1"
+        transcript={loaded(unendedTurn1Records)}
+        outgoing={[]}
+        runningRunId={run2}
+        drafts={[turn1Draft, turn2Draft]}
+      />,
+    );
+
+    const findParagraph = (expected: string) =>
+      screen.getByText(
+        (_, node) =>
+          node?.tagName === 'P' && node.textContent.trim() === expected,
+      );
+
+    const turn1DraftNode = findParagraph('第一轮锚定产出');
+    const continueNode = screen.getByText('继续');
+    const turn2DraftNode = findParagraph('第二轮继续输出');
+
+    // 第一轮草稿严格位于「继续」气泡之前，第二轮草稿位于「继续」气泡之后
+    expect(
+      turn1DraftNode.compareDocumentPosition(continueNode) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      continueNode.compareDocumentPosition(turn2DraftNode) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    viewB.unmount();
+  });
+
+  it('DraftView renders multi-phase interleaved thinking -> tool -> thinking -> text -> tool -> text in real arrival order', () => {
+    const tool1: StreamToolItem = {
+      kind: 'tool',
+      callId: 'c-phase-1',
+      name: 'Read',
+      displayTitle: 'Read AGENTS.md',
+      argumentsSummary: 'AGENTS.md',
+      outputSummary: 'ok',
+      outcome: 'ok',
+      startedAt: '2026-12-18T10:00:00Z',
+      finishedAt: '2026-12-18T10:00:01Z',
+    };
+    const tool2: StreamToolItem = {
+      kind: 'tool',
+      callId: 'c-phase-2',
+      name: 'Edit',
+      displayTitle: 'Edit App.tsx',
+      argumentsSummary: 'App.tsx',
+      outputSummary: 'ok',
+      outcome: 'ok',
+      startedAt: '2026-12-18T10:00:02Z',
+      finishedAt: '2026-12-18T10:00:03Z',
+    };
+    const draft: StreamBuffer = {
+      id: 99,
+      runId: 'run-interleaved',
+      ended: false,
+      baseline: 0,
+      items: [
+        { kind: 'reasoning', itemIndex: 0, text: '阶段一思考内容' },
+        { kind: 'text', itemIndex: 0, text: '阶段一正文输出' },
+        tool1,
+        { kind: 'reasoning', itemIndex: 0, text: '阶段二思考内容' },
+        { kind: 'text', itemIndex: 0, text: '阶段二正文输出' },
+        tool2,
+        { kind: 'text', itemIndex: 0, text: '阶段三最终汇总' },
+      ],
+    };
+
+    const view = renderWithProviders(
+      <DraftView sessionId="s-interleaved" draft={draft} />,
+    );
+
+    const findParagraph = (expected: string) =>
+      screen.getByText(
+        (_, node) =>
+          node?.tagName === 'P' && node.textContent.trim() === expected,
+      );
+
+    const p1Text = findParagraph('阶段一正文输出');
+    const t1Node = screen.getByText('Read AGENTS.md');
+    const p2Text = findParagraph('阶段二正文输出');
+    const t2Node = screen.getByText('Edit App.tsx');
+    const p3Text = findParagraph('阶段三最终汇总');
+
+    expect(
+      p1Text.compareDocumentPosition(t1Node) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      t1Node.compareDocumentPosition(p2Text) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      p2Text.compareDocumentPosition(t2Node) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      t2Node.compareDocumentPosition(p3Text) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    view.unmount();
   });
 });

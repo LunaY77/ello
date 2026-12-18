@@ -1,11 +1,15 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useEffect } from 'react';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { buildSteps } from '../../model/steps';
+import { useTranscript } from '../../model/use-transcript';
 
 import { BotCreateOfferCard } from './BotCreateOfferCard';
+import { Transcript } from './Transcript';
 
+import { useShell } from '@/features/connection';
 import { NewBotDialog } from '@/features/home';
 import type { RecordLine } from '@/lib/api';
 import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
@@ -174,5 +178,84 @@ describe('BotCreateOfferCard & steps aggregation', () => {
     expect(within(dialog).getByRole('alert')).toHaveTextContent(
       '这个名称已被使用',
     );
+  });
+
+  it('renders BotCreateOfferCard in real time on Session SSE system.notice and updates live when resolved', async () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({
+      id: 'sess-offer-live-sse',
+      title: 'Live Offer SSE',
+    });
+    backend.appendOwnerMessage(session.id, '帮我新建一个发布守门员 Bot');
+
+    function LiveOfferTranscript({ sessionId }: { sessionId: string }) {
+      const shell = useShell();
+      const transcript = useTranscript(sessionId);
+      useEffect(() => shell?.openStream(sessionId), [shell, sessionId]);
+      return (
+        <Transcript
+          sessionId={sessionId}
+          transcript={transcript}
+          outgoing={[]}
+          runningRunId={null}
+        />
+      );
+    }
+
+    renderWithProviders(<LiveOfferTranscript sessionId={session.id} />, {
+      shell: createTestShell(backend),
+    });
+
+    await waitFor(() => {
+      expect(backend.streamConnections(session.id)).toBe(1);
+    });
+    expect(screen.queryByTestId('bot-create-offer-card')).toBeNull();
+
+    // Agent 侧落盘 system.notice(bot.create_offer) 并通过 Session SSE 广播
+    const notice = makeOfferNotice(0, '实时巡检助手');
+    if (notice.kind !== 'system.notice') {
+      throw new Error('expected system.notice');
+    }
+    const offerSeq = backend.appendRecord(session.id, {
+      kind: 'system.notice',
+      data: notice.data,
+    });
+    backend.emitSessionEvent(session.id, 'system.notice', {
+      code: 'bot.create_offer',
+      offer_id: 'offer_rel_01',
+      node_id: 'node_offer_live',
+      seq: offerSeq,
+    });
+
+    const card = await screen.findByTestId('bot-create-offer-card');
+    expect(card).toHaveAttribute('data-offer-state', 'pending');
+    expect(card).toHaveTextContent('实时巡检助手');
+
+    // 另一端/后端写入 bot.create_offer.resolved 并广播 SSE -> 卡片实时切换为 dismissed
+    const resolvedSeq = backend.appendRecord(session.id, {
+      kind: 'system.notice',
+      data: {
+        code: 'bot.create_offer.resolved',
+        text: 'Bot offer offer_rel_01 updated to dismissed.',
+        metadata: {
+          offer_id: 'offer_rel_01',
+          status: 'dismissed',
+          resolved_at: '2026-12-18T10:02:00Z',
+        },
+      },
+    });
+    backend.emitSessionEvent(session.id, 'system.notice', {
+      code: 'bot.create_offer.resolved',
+      offer_id: 'offer_rel_01',
+      status: 'dismissed',
+      seq: resolvedSeq,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('bot-create-offer-card')).toHaveAttribute(
+        'data-offer-state',
+        'dismissed',
+      );
+    });
   });
 });

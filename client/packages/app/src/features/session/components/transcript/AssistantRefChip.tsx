@@ -151,6 +151,8 @@ function useScopedWorkspaceRefContext(): {
       treeStale: isStale,
       projects,
       worktrees: scopedWorktrees,
+      activeWorktreeId: effectiveWorktreeId,
+      activeSessionId: effectiveSessionId,
       activeWorktreePath: effectiveWorktreePath,
       recentTurnTouchedPaths: touched.recentTurnTouchedPaths,
       recentTurnReadPaths: touched.recentTurnReadPaths,

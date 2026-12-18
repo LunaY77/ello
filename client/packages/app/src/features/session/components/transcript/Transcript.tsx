@@ -11,7 +11,7 @@ import {
 } from 'react';
 import { Streamdown } from 'streamdown';
 
-import { visibleDrafts } from '../../model/drafts';
+import { placeDrafts, visibleDrafts } from '../../model/drafts';
 import {
   collectRenderedApprovalIds,
   selectUnrenderedSessionApprovals,
@@ -473,6 +473,10 @@ export function Transcript({
     }
     prevCompletedRunsRef.current = completedRunsCount;
   }, [completedRunsCount, queryClient, worktreeId]);
+  const draftPlacement = useMemo(
+    () => placeDrafts(turns, shownDrafts, runningRunId),
+    [turns, shownDrafts, runningRunId],
+  );
   const entries = useMemo<VirtualEntry[]>(() => {
     const list: VirtualEntry[] = [];
     for (const row of placement.leading) {
@@ -485,6 +489,12 @@ export function Transcript({
         turn,
         hasPrevTurn: idx > 0,
       });
+      const anchoredDrafts = draftPlacement.afterTurn.get(turn.key);
+      if (anchoredDrafts) {
+        for (const draft of anchoredDrafts) {
+          list.push({ kind: 'draft', key: `draft:${draft.id}`, draft });
+        }
+      }
     });
     for (const row of placement.tail) {
       list.push({ kind: 'tail-outbox', key: `outbox:${row.id}`, row });
@@ -503,7 +513,7 @@ export function Transcript({
         receipt,
       });
     }
-    for (const draft of shownDrafts) {
+    for (const draft of draftPlacement.tail) {
       list.push({ kind: 'draft', key: `draft:${draft.id}`, draft });
     }
     for (const err of unpersistedRunErrors) {
@@ -524,10 +534,10 @@ export function Transcript({
     placement.leading,
     placement.tail,
     turns,
+    draftPlacement,
     promotedTurns,
     sessionId,
     mergedSideChats,
-    shownDrafts,
     unpersistedRunErrors,
     outgoing,
     deliveredInputIds,
@@ -990,6 +1000,7 @@ export function Transcript({
                           latestChangedTurnKey === entry.turn.key
                         }
                         worktrees={bootstrapWorktrees}
+                        worktreeId={worktreeId}
                         onOwnerCommentsOpenChange={(step, nextOpen) => {
                           setOpenCommentsTarget((prev) => {
                             if (nextOpen) {
@@ -1177,6 +1188,7 @@ function TurnView({
   turnChangedFiles,
   isLatestChangedTurn,
   worktrees,
+  worktreeId,
   onOwnerCommentsOpenChange,
 }: {
   sessionId: string;
@@ -1201,6 +1213,7 @@ function TurnView({
   turnChangedFiles: readonly ChangedFileItem[];
   isLatestChangedTurn: boolean;
   worktrees: readonly Pick<Worktree, 'id' | 'path'>[];
+  worktreeId?: string | null;
   onOwnerCommentsOpenChange: (
     step: Extract<Step, { kind: 'owner' }>,
     open: boolean,
@@ -1318,6 +1331,8 @@ function TurnView({
           files={turnChangedFiles}
           defaultExpanded={isLatestChangedTurn && turnChangedFiles.length <= 6}
           worktrees={worktrees}
+          worktreeId={worktreeId}
+          sessionId={sessionId}
         />
       )}
     </div>

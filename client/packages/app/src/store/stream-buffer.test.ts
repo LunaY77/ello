@@ -136,4 +136,121 @@ describe('stream-buffer', () => {
         'full_access mode requires ExecutionBoundary.allow_full_access=True.',
     });
   });
+
+  it('preserves multi-phase arrival chronology across tool barriers even when item_index stays 0', () => {
+    const actions = getStreamBufferActions();
+    // Phase 1: thinking -> text
+    actions.applyStreamEvent(
+      's-1',
+      makeEvent(1, 'thinking.delta', { delta: '第一阶段思考', item_index: 0 }),
+      0,
+    );
+    actions.applyStreamEvent(
+      's-1',
+      makeEvent(2, 'text.delta', { delta: '第一阶段正文', item_index: 0 }),
+      0,
+    );
+    // Tool batch 1
+    actions.applyStreamEvent(
+      's-1',
+      makeEvent(3, 'tool.started', { call_id: 'c1', name: 'Read' }),
+      0,
+    );
+    actions.applyStreamEvent(
+      's-1',
+      makeEvent(4, 'tool.finished', { call_id: 'c1', name: 'Read', outcome: 'ok' }),
+      0,
+    );
+    // Phase 2: thinking + text (item_index still 0 -> must NOT pour back into Phase 1)
+    actions.applyStreamEvent(
+      's-1',
+      makeEvent(5, 'thinking.delta', { delta: '第二阶段思考', item_index: 0 }),
+      0,
+    );
+    actions.applyStreamEvent(
+      's-1',
+      makeEvent(6, 'text.delta', { delta: '第二阶段正文', item_index: 0 }),
+      0,
+    );
+    actions.applyStreamEvent(
+      's-1',
+      makeEvent(7, 'text.delta', { delta: '追加', item_index: 0 }),
+      0,
+    );
+    // Tool batch 2
+    actions.applyStreamEvent(
+      's-1',
+      makeEvent(8, 'tool.started', { call_id: 'c2', name: 'Edit' }),
+      0,
+    );
+    // Phase 3: final text
+    actions.applyStreamEvent(
+      's-1',
+      makeEvent(9, 'text.delta', { delta: '最终结论' }),
+      0,
+    );
+
+    const items = getStreamBufferState().buffers['s-1']?.[0]?.items ?? [];
+    expect(items.map((item) => item.kind)).toEqual([
+      'reasoning',
+      'text',
+      'tool',
+      'reasoning',
+      'text',
+      'tool',
+      'text',
+    ]);
+    expect(items[0]).toMatchObject({ kind: 'reasoning', text: '第一阶段思考' });
+    expect(items[1]).toMatchObject({ kind: 'text', text: '第一阶段正文' });
+    expect(items[3]).toMatchObject({ kind: 'reasoning', text: '第二阶段思考' });
+    expect(items[4]).toMatchObject({ kind: 'text', text: '第二阶段正文追加' });
+    expect(items[6]).toMatchObject({ kind: 'text', text: '最终结论' });
+  });
+
+  it('starts a new segment when item_index advances within the same phase', () => {
+    const actions = getStreamBufferActions();
+    actions.applyStreamEvent(
+      's-1',
+      makeEvent(1, 'text.delta', { delta: '第一段', item_index: 0 }),
+      0,
+    );
+    actions.applyStreamEvent(
+      's-1',
+      makeEvent(2, 'text.delta', { delta: '第二段', item_index: 1 }),
+      0,
+    );
+
+    const items = getStreamBufferState().buffers['s-1']?.[0]?.items ?? [];
+    expect(items).toEqual([
+      { kind: 'text', itemIndex: 0, text: '第一段' },
+      { kind: 'text', itemIndex: 1, text: '第二段' },
+    ]);
+  });
+
+  it('closes previous open buffer cleanly when a new runId begins streaming', () => {
+    const actions = getStreamBufferActions();
+    actions.applyStreamEvent(
+      's-1',
+      makeEvent(1, 'text.delta', { delta: '旧轮半截' }, 'run-old'),
+      1,
+    );
+    actions.applyStreamEvent(
+      's-1',
+      makeEvent(2, 'text.delta', { delta: '新轮回复' }, 'run-new'),
+      3,
+    );
+
+    const buffers = getStreamBufferState().buffers['s-1'] ?? [];
+    expect(buffers).toHaveLength(2);
+    expect(buffers[0]).toMatchObject({
+      runId: 'run-old',
+      ended: true,
+      baseline: 1,
+    });
+    expect(buffers[1]).toMatchObject({
+      runId: 'run-new',
+      ended: false,
+      baseline: 3,
+    });
+  });
 });

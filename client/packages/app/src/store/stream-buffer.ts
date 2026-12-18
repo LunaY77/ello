@@ -173,15 +173,31 @@ function normalizeToolOutcome(raw: unknown): StreamToolOutcome {
   return 'ok';
 }
 
+/**
+ * 将增量文本/思考合并到当前阶段（最近一次工具调用之后）的匹配分段中；
+ * 若中间已隔着 `tool` 块或后端推进了新的 `itemIndex`，则开启新分段，绝不跨工具倒灌回顶部旧块。
+ */
 function appendText(
   items: readonly StreamBufferItem[],
   kind: StreamKind,
   itemIndex: number,
   text: string,
 ): StreamBufferItem[] {
-  const index = items.findIndex(
-    (item) => item.kind === kind && item.itemIndex === itemIndex,
-  );
+  let lastToolIndex = -1;
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    if (items[i]?.kind === 'tool') {
+      lastToolIndex = i;
+      break;
+    }
+  }
+  let index = -1;
+  for (let i = lastToolIndex + 1; i < items.length; i += 1) {
+    const item = items[i];
+    if (item && item.kind === kind && item.itemIndex === itemIndex) {
+      index = i;
+      break;
+    }
+  }
   if (index < 0) {
     return [...items, { kind, itemIndex, text }];
   }
@@ -279,6 +295,12 @@ const useStreamBufferStore = create<StreamBufferStore>()((set) => ({
         const open = last?.ended === false ? last : null;
         const closed = open ? buffers.slice(0, -1) : buffers;
         const runId = event.run_id ?? open?.runId ?? `run_${event.seq}`;
+        // 若新 runId 的事件到达而上一轮缓冲尚未收到终态事件，先把旧缓冲平稳封口（ended: true）保留归属原轮次，
+        // 避免新旧轮次内容串味，待对应持久化记录或 run.ended 到达后自动退场。
+        const priorBuffers =
+          open && open.runId !== runId
+            ? [...closed, { ...open, ended: true }]
+            : closed;
 
         const fresh = (items: readonly StreamBufferItem[]): StreamBuffer => ({
           id: nextBufferId++,
@@ -298,7 +320,7 @@ const useStreamBufferStore = create<StreamBufferStore>()((set) => ({
             const itemIndex = extractItemIndex(event.payload);
             const target = open?.runId === runId ? open : fresh([]);
             next = [
-              ...closed,
+              ...priorBuffers,
               {
                 ...target,
                 items: appendText(target.items, 'text', itemIndex, text),
@@ -312,7 +334,7 @@ const useStreamBufferStore = create<StreamBufferStore>()((set) => ({
             const itemIndex = extractItemIndex(event.payload);
             const target = open?.runId === runId ? open : fresh([]);
             next = [
-              ...closed,
+              ...priorBuffers,
               {
                 ...target,
                 items: appendText(target.items, 'reasoning', itemIndex, text),
@@ -332,7 +354,7 @@ const useStreamBufferStore = create<StreamBufferStore>()((set) => ({
             const argumentsSummary = extractToolArgsSummary(event.payload);
             const target = open?.runId === runId ? open : fresh([]);
             next = [
-              ...closed,
+              ...priorBuffers,
               {
                 ...target,
                 items: upsertToolItem(target.items, {
@@ -360,7 +382,7 @@ const useStreamBufferStore = create<StreamBufferStore>()((set) => ({
               extractStringField(event.payload, ['name', 'tool']) || 'tool';
             const target = open?.runId === runId ? open : fresh([]);
             next = [
-              ...closed,
+              ...priorBuffers,
               {
                 ...target,
                 items: updateToolItem(target.items, callId, (prev) => ({
@@ -392,7 +414,7 @@ const useStreamBufferStore = create<StreamBufferStore>()((set) => ({
             const outputSummary = extractToolOutputSummary(event.payload);
             const target = open?.runId === runId ? open : fresh([]);
             next = [
-              ...closed,
+              ...priorBuffers,
               {
                 ...target,
                 items: updateToolItem(target.items, callId, (prev) => ({
@@ -416,13 +438,16 @@ const useStreamBufferStore = create<StreamBufferStore>()((set) => ({
               'state',
             ]);
             if (status === 'running' || status === 'queued') {
+              if (open && open.runId !== runId) {
+                next = [...closed, { ...open, ended: true }];
+              }
               if (existingErrors.some((entry) => entry.runId === runId)) {
                 nextErrors = existingErrors.filter(
                   (entry) => entry.runId !== runId,
                 );
               }
             } else if (TERMINAL_RUN_STATES.has(status)) {
-              if (open) {
+              if (open && (!event.run_id || open.runId === runId)) {
                 next = [...closed, { ...open, ended: true }];
               }
               if (status === 'failed') {
