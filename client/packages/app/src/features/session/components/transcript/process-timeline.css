@@ -1,0 +1,578 @@
+/* ProcessTimeline 语义变量与动效（100% 复用 index.css Token，零硬编码色值，严禁 transition: all） */
+
+:root {
+  --tl-fg-process: color-mix(
+    in srgb,
+    var(--foreground) 84%,
+    var(--muted-foreground)
+  );
+  --tl-muted-quiet: color-mix(
+    in srgb,
+    var(--muted-foreground) 86%,
+    var(--background)
+  );
+  --tl-decor: color-mix(in srgb, var(--muted-foreground) 68%, transparent);
+  --tl-hover-bg: color-mix(in srgb, var(--muted) 65%, transparent);
+  --tl-running-bg: color-mix(in srgb, var(--muted) 72%, transparent);
+  --tl-border-subtle: color-mix(in srgb, var(--border) 75%, transparent);
+}
+
+.ello-tl-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.ello-tl-header {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 28px;
+  margin-left: -6px;
+  padding: 4px 8px 4px 6px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--muted-foreground);
+  text-align: left;
+  transition-property: background-color, color, scale;
+  transition-duration: var(--duration-micro);
+  transition-timing-function: var(--ease-out);
+}
+
+.ello-tl-header:hover {
+  background-color: var(--tl-hover-bg);
+  color: var(--foreground);
+}
+
+.ello-tl-header--live {
+  display: flex;
+  width: 100%;
+  margin-left: 0;
+  padding: 2px 0 4px;
+  border-radius: 0;
+  cursor: default;
+}
+
+.ello-tl-header--live:hover {
+  background-color: transparent;
+  color: var(--muted-foreground);
+}
+
+.ello-tl-header-title {
+  font-weight: 500;
+  color: var(--tl-fg-process);
+}
+
+.ello-tl-header[data-folded='true'] .ello-tl-header-title {
+  color: var(--muted-foreground);
+}
+
+.ello-tl-header[data-folded='true']:hover .ello-tl-header-title {
+  color: var(--foreground);
+}
+
+.ello-tl-sep {
+  color: var(--tl-decor);
+  user-select: none;
+}
+
+.ello-tl-chevron {
+  flex-shrink: 0;
+  color: var(--tl-decor);
+  transition-property: transform, color;
+  transition-duration: var(--duration-micro);
+  transition-timing-function: var(--ease-out);
+}
+
+.ello-tl-live-toggle {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  transition-property: background-color, color, scale;
+  transition-duration: var(--duration-micro);
+  transition-timing-function: var(--ease-out);
+}
+
+.ello-tl-live-toggle:hover {
+  background-color: var(--muted);
+  color: var(--foreground);
+}
+
+/* 展开 200ms / 收起 150ms 非对称节奏（Emil 规范 §5） */
+.ello-tl-collapsible {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition-property: grid-template-rows, opacity;
+  transition-duration: var(--duration-expand), var(--duration-micro);
+  transition-timing-function: var(--ease-out);
+}
+
+.ello-tl-collapsible[data-collapsed='true'] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  transition-duration: var(--duration-micro), var(--duration-micro);
+}
+
+.ello-tl-collapsible-inner {
+  overflow: hidden;
+}
+
+.ello-tl-collapsible[data-collapsed='true'] > .ello-tl-collapsible-inner {
+  visibility: hidden;
+}
+
+/* 左侧 1px 中性时间线竖轴 */
+.ello-tl-rail {
+  position: relative;
+  margin-top: 6px;
+  margin-left: 6px;
+  padding-left: 16px;
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ello-tl-rail--compact {
+  gap: 7px;
+}
+
+.ello-tl-node {
+  position: relative;
+  min-width: 0;
+}
+
+.ello-tl-node::before {
+  content: '';
+  position: absolute;
+  left: -19.5px;
+  top: 8px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background-color: var(--background);
+  border: 1.5px solid var(--tl-decor);
+}
+
+.ello-tl-node[data-node-tone='commentary']::before {
+  background-color: var(--tl-decor);
+  border-color: var(--tl-decor);
+}
+
+.ello-tl-node[data-node-tone='active']::before {
+  background-color: var(--running);
+  border-color: var(--running);
+}
+
+.ello-tl-node[data-node-tone='error']::before {
+  background-color: var(--destructive);
+  border-color: var(--destructive);
+}
+
+.ello-tl-node[data-no-dot='true']::before {
+  display: none;
+}
+
+/* 仅流式运行中新到达节点轻入场，历史会话首屏零入场动画 */
+.ello-tl-node--live-enter {
+  opacity: 1;
+  transform: translateY(0);
+  transition-property: opacity, transform;
+  transition-duration: var(--duration-morph);
+  transition-timing-function: var(--ease-out);
+  @starting-style {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+}
+
+.ello-tl-earlier-row {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 24px;
+  margin-left: -4px;
+  padding: 2px 6px 2px 4px;
+  border-radius: 5px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted-foreground);
+  text-align: left;
+  transition-property: background-color, color, scale;
+  transition-duration: var(--duration-micro);
+  transition-timing-function: var(--ease-out);
+}
+
+.ello-tl-earlier-row:hover {
+  background-color: var(--tl-hover-bg);
+  color: var(--foreground);
+}
+
+/* 阶段旁白（Commentary）：13px / 1.62 次级清晰色，弱于 14px 终答 */
+.ello-tl-commentary {
+  font-size: 13px;
+  line-height: 1.62;
+  color: var(--tl-fg-process);
+}
+
+.ello-tl-commentary .ello-markdown p {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+.ello-tl-commentary .ello-markdown p + p {
+  margin-top: 6px;
+}
+
+.ello-tl-commentary .ello-markdown :not(pre) > code {
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+/* 思考节点 */
+.ello-tl-thought-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  min-height: 22px;
+  margin-left: -4px;
+  padding: 2px 6px 2px 4px;
+  border-radius: 5px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted-foreground);
+  text-align: left;
+  transition-property: background-color, color, scale;
+  transition-duration: var(--duration-micro);
+  transition-timing-function: var(--ease-out);
+}
+
+.ello-tl-thought-trigger:hover {
+  background-color: var(--tl-hover-bg);
+  color: var(--foreground);
+}
+
+.ello-tl-thought-preview {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--tl-muted-quiet);
+}
+
+.ello-tl-thought-body-wrap {
+  position: relative;
+  margin-top: 5px;
+  margin-left: 2px;
+  padding-left: 12px;
+  border-left: 1px solid var(--tl-border-subtle);
+}
+
+.ello-tl-thought-viewport {
+  position: relative;
+}
+
+.ello-tl-thought-body {
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--muted-foreground);
+}
+
+.ello-tl-thought-body--clamped {
+  max-height: 220px;
+  overflow-y: auto;
+  padding-bottom: 18px;
+}
+
+.ello-tl-thought-body p {
+  margin: 0;
+}
+
+.ello-tl-thought-body p + p {
+  margin-top: 7px;
+}
+
+.ello-tl-thought-subhead {
+  display: block;
+  font-weight: 600;
+  color: var(--tl-fg-process);
+  margin-bottom: 2px;
+}
+
+.ello-tl-thought-code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--tl-fg-process);
+}
+
+.ello-tl-thought-fade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 36px;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--background) 0%, transparent) 0%,
+    color-mix(in srgb, var(--background) 82%, transparent) 62%,
+    var(--background) 100%
+  );
+  pointer-events: none;
+  opacity: 1;
+  transition-property: opacity;
+  transition-duration: var(--duration-micro);
+  transition-timing-function: var(--ease-out);
+}
+
+.ello-tl-thought-fade[data-at-bottom='true'] {
+  opacity: 0;
+}
+
+.ello-tl-thought-expand-row {
+  margin-top: 3px;
+}
+
+.ello-tl-thought-expand-btn {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  padding: 2px 6px;
+  margin-left: -6px;
+  border-radius: 4px;
+  transition-property: background-color, color, scale;
+  transition-duration: var(--duration-micro);
+  transition-timing-function: var(--ease-out);
+}
+
+.ello-tl-thought-expand-btn:hover {
+  color: var(--foreground);
+  background-color: var(--muted);
+}
+
+/* 活态思考 3-4 行微滚窗（顶 16px 柔和渐隐） */
+.ello-tl-thought-live-window {
+  position: relative;
+  margin-top: 5px;
+  margin-left: 2px;
+  padding-left: 12px;
+  border-left: 1px solid var(--tl-border-subtle);
+  font-size: 12.5px;
+  line-height: 1.62;
+  color: var(--muted-foreground);
+  overflow: hidden;
+}
+
+.ello-tl-thought-live-scroll {
+  max-height: 82px;
+  overflow-y: auto;
+  padding-top: 6px;
+}
+
+.ello-tl-thought-live-fade-top {
+  position: absolute;
+  top: 0;
+  left: 12px;
+  right: 0;
+  height: 16px;
+  background: linear-gradient(
+    to bottom,
+    var(--background) 0%,
+    color-mix(in srgb, var(--background) 0%, transparent) 100%
+  );
+  pointer-events: none;
+}
+
+.ello-tl-streaming-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 12px;
+  margin-left: 3px;
+  vertical-align: -1px;
+  border-radius: 1px;
+  background-color: var(--muted-foreground);
+  animation: breathe 1.4s ease-in-out infinite;
+}
+
+/* 11px 细环旋转指示器（用于运行中工具行，避免多处蓝点呼吸） */
+.ello-tl-spinner {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  border: 1.5px solid color-mix(in srgb, var(--running) 25%, transparent);
+  border-top-color: var(--running);
+  flex-shrink: 0;
+  animation: progress-spin 1.1s linear infinite;
+}
+
+/* 工具批、工具组与单条工具行 */
+.ello-tl-tool-batch {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ello-tl-group-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  margin-left: -4px;
+  padding: 0 6px 0 4px;
+  border-radius: 5px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  text-align: left;
+  transition-property: background-color, color, scale;
+  transition-duration: var(--duration-micro);
+  transition-timing-function: var(--ease-out);
+}
+
+.ello-tl-group-header:hover {
+  background-color: var(--tl-hover-bg);
+  color: var(--foreground);
+}
+
+.ello-tl-group-title {
+  flex-shrink: 0;
+  font-weight: 500;
+  color: var(--tl-fg-process);
+}
+
+.ello-tl-group-sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--tl-muted-quiet);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.ello-tl-group-children {
+  margin-top: 2px;
+  margin-left: 7px;
+  padding-left: 12px;
+  border-left: 1px solid var(--tl-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ello-tl-tool-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  padding: 0 6px 0 2px;
+  margin-left: -2px;
+  border-radius: 5px;
+  font-size: 12px;
+  text-align: left;
+  transition-property: background-color, color;
+  transition-duration: var(--duration-micro);
+  transition-timing-function: var(--ease-out);
+}
+
+.ello-tl-tool-row:hover {
+  background-color: var(--tl-hover-bg);
+}
+
+.ello-tl-tool-row--running {
+  background-color: var(--tl-running-bg);
+}
+
+.ello-tl-tool-row--align-group {
+  margin-left: -4px;
+  padding-left: 4px;
+  gap: 6px;
+}
+
+.ello-tl-tool-verb {
+  flex-shrink: 0;
+  font-weight: 500;
+  color: var(--tl-fg-process);
+}
+
+.ello-tl-tool-subject {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+
+.ello-tl-tool-row--running .ello-tl-tool-subject {
+  color: var(--foreground);
+}
+
+/* 展开态底部收口快捷口 */
+.ello-tl-footer-collapse {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  height: 22px;
+  margin-left: -4px;
+  padding: 0 6px 0 4px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  color: var(--tl-muted-quiet);
+  transition-property: background-color, color, scale;
+  transition-duration: var(--duration-micro);
+  transition-timing-function: var(--ease-out);
+}
+
+.ello-tl-footer-collapse:hover {
+  color: var(--foreground);
+  background-color: var(--tl-hover-bg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ello-tl-header,
+  .ello-tl-chevron,
+  .ello-tl-live-toggle,
+  .ello-tl-collapsible,
+  .ello-tl-node--live-enter,
+  .ello-tl-earlier-row,
+  .ello-tl-thought-trigger,
+  .ello-tl-thought-fade,
+  .ello-tl-thought-expand-btn,
+  .ello-tl-group-header,
+  .ello-tl-tool-row,
+  .ello-tl-footer-collapse {
+    transition: none !important;
+  }
+
+  .ello-tl-node--live-enter {
+    transform: none !important;
+  }
+
+  .ello-tl-spinner,
+  .ello-tl-streaming-cursor {
+    animation: none !important;
+  }
+}

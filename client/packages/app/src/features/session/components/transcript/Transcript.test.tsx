@@ -4,6 +4,10 @@ import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { parseUnifiedDiffPatch } from '../../model/diff';
+import {
+  buildDraftTimelineSegments,
+  buildTimelineModel,
+} from '../../model/process-timeline';
 import { buildSteps } from '../../model/steps';
 import { toolView, type ToolCall } from '../../model/tool-view';
 import type { TranscriptState as TranscriptData } from '../../model/use-transcript';
@@ -14,10 +18,9 @@ import { RunStart } from './Blocks';
 import { ChangedFilesCard } from './ChangedFilesCard';
 import { DraftView } from './DraftView';
 import { MergedSideChatNotice } from './MergedSideChatNotice';
-import { ProcessTrace } from './ProcessTrace';
+import { ProcessTimeline } from './ProcessTimeline';
 import { ReplyQuoteBar } from './ReplyQuoteBar';
 import { RunErrorCard } from './RunErrorCard';
-import { StreamingToolTrace } from './StreamingToolTrace';
 import { Transcript } from './Transcript';
 import type { ProcessNoiseLevel } from './transcript-state';
 import { TurnRail } from './TurnRail';
@@ -85,7 +88,7 @@ describe('Transcript', () => {
     ).toBeInTheDocument();
     // 事件头不显示。
     expect(log).not.toHaveTextContent('<event');
-    // 已完成无错轮次默认静默折叠（UAT #8），展开后呈现读折叠、写展开 diff。
+    // 已完成无错 4 步轮次默认折叠（状态 B），展开后进入状态 C（读折叠、编辑默认展开 diff、思考单行折叠）。
     const traceToggle = within(screen.getByTestId('process-trace')).getByRole(
       'button',
     );
@@ -100,10 +103,9 @@ describe('Transcript', () => {
       'true',
     );
     expect(screen.getByText(/@@ -18,3 \+18,3 @@/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /思考/ })).toHaveAttribute(
-      'aria-expanded',
-      'false',
-    );
+    expect(
+      within(screen.getByTestId('timeline-thought-node')).getByRole('button'),
+    ).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('never shows encrypted reasoning', () => {
@@ -173,7 +175,8 @@ describe('Transcript', () => {
     expect(screen.getByText(/任务被服务重启打断/)).toBeInTheDocument();
   });
 
-  it('expands failed bash output and marks interrupted calls', () => {
+  it('expands failed bash output and marks interrupted calls', async () => {
+    const user = userEvent.setup();
     show(
       new RecordBuilder()
         .runStarted()
@@ -194,6 +197,10 @@ describe('Transcript', () => {
         )
         .build(),
     );
+    const traceToggle = within(screen.getByTestId('process-trace')).getByRole(
+      'button',
+    );
+    await user.click(traceToggle);
     expect(screen.getByRole('button', { name: /^bash/ })).toHaveAttribute(
       'aria-expanded',
       'true',
@@ -237,7 +244,7 @@ describe('Transcript', () => {
     expect(screen.getByText('这个会话还没有记录。')).toBeInTheDocument();
   });
 
-  it('supports frameless 3-level progressive disclosure: L1 Worked -> L2 Ran 3 commands -> L3 output', async () => {
+  it('supports frameless 3-level progressive disclosure: L1 Worked -> L2 Ran 4 commands -> L3 output', async () => {
     const user = userEvent.setup();
     show(
       new RecordBuilder('s-3level')
@@ -247,25 +254,27 @@ describe('Transcript', () => {
           { id: 'b1', name: 'bash', args: { command: 'pnpm typecheck' } },
           { id: 'b2', name: 'bash', args: { command: 'pnpm test' } },
           { id: 'b3', name: 'bash', args: { command: 'pnpm lint' } },
+          { id: 'b4', name: 'bash', args: { command: 'pnpm build' } },
         )
         .result('b1', 'ok', { stdout: 'tsc ok\n', stderr: '', exit_code: 0 })
         .result('b2', 'ok', { stdout: 'vitest ok\n', stderr: '', exit_code: 0 })
         .result('b3', 'ok', { stdout: 'eslint ok\n', stderr: '', exit_code: 0 })
+        .result('b4', 'ok', { stdout: 'vite ok\n', stderr: '', exit_code: 0 })
         .text('全部通过。')
         .runEnded()
         .build(),
     );
 
-    // L1 collapsed by default on completed read/command-only turns
-    const l1Btn = screen.getByRole('button', { name: /工作了/ });
+    // L1 collapsed by default on completed long turns (State B)
+    const l1Btn = screen.getByRole('button', { name: /已完成/ });
     expect(l1Btn).toHaveAttribute('aria-expanded', 'false');
     expect(
-      screen.queryByRole('button', { name: /运行了 3 条命令/ }),
+      screen.queryByRole('button', { name: /执行了 4 条命令/ }),
     ).toBeNull();
 
-    // Expand L1 -> L2 group summary visible
+    // Expand L1 -> L2 local group summary visible (State C)
     await user.click(l1Btn);
-    const l2Btn = screen.getByRole('button', { name: /运行了 3 条命令/ });
+    const l2Btn = screen.getByRole('button', { name: /执行了 4 条命令/ });
     expect(l2Btn).toHaveAttribute('aria-expanded', 'false');
 
     // Expand L2 -> individual commands visible -> expand L3 output
@@ -303,7 +312,7 @@ describe('Transcript', () => {
 
     const { unmount } = show(records, { noiseLevel: 'hide_successful' });
     expect(screen.queryByText('README.md')).toBeNull();
-    expect(screen.getByText(/已隐藏 1 项成功步骤/)).toBeInTheDocument();
+    expect(screen.getByText(/已隐藏 1 步常规过程/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /pytest/ })).toBeInTheDocument();
     expect(screen.getByRole('group', { name: '审批 #77' })).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('C1003');
@@ -391,7 +400,9 @@ describe('Transcript', () => {
           .build(),
       );
 
-      await user.click(screen.getByRole('button', { name: /Worked/ }));
+      await user.click(
+        within(screen.getByTestId('process-trace')).getByRole('button'),
+      );
       expect(screen.getByLabelText('Done')).toBeInTheDocument();
       expect(screen.queryByLabelText('完成')).toBeNull();
 
@@ -653,31 +664,37 @@ describe('Transcript', () => {
 
     renderWithProviders(<LiveHarness />);
 
-    const trace = screen.getByTestId('streaming-tool-trace');
+    const trace = screen.getByTestId('process-trace');
+    expect(trace).toHaveAttribute('data-timeline-state', 'live');
     expect(trace).toHaveTextContent('Bash');
     expect(trace).toHaveTextContent('git status -sb');
     expect(trace).toHaveTextContent('Read');
     expect(trace).toHaveTextContent('src/store/stream-buffer.ts');
 
-    // 流式阶段：思考块 -> 实时工具轨迹 -> 正文严格按序排列
+    // 流式阶段：统一 ProcessTimeline 位于正在流式输出的最终正文上方（结构同构）
     const draftGroup = screen.getByRole('group', { name: '正在输出的回答' });
-    const thinkingBtnLive = within(draftGroup).getByRole('button', {
-      name: /思考/,
-    });
-    expect(draftGroup).toHaveTextContent('正在定位问题根因。');
+    const thinkingLive = within(draftGroup).getByTestId(
+      'timeline-live-thought',
+    );
+    const finalStreaming = within(draftGroup).getByText(
+      (_, node) =>
+        node?.tagName === 'P' &&
+        node.textContent.trim() === '正在定位问题根因。',
+    );
     expect(
       Boolean(
-        thinkingBtnLive.compareDocumentPosition(trace) &
+        thinkingLive.compareDocumentPosition(finalStreaming) &
         Node.DOCUMENT_POSITION_FOLLOWING,
       ),
     ).toBe(true);
-    const draftChildren = Array.from(draftGroup.children);
-    expect(draftChildren).toHaveLength(3);
-    expect(draftChildren[0]).toContainElement(thinkingBtnLive);
-    expect(draftChildren[1]).toContainElement(trace);
-    expect(draftChildren[2]).toHaveTextContent('正在定位问题根因。');
+    expect(
+      Boolean(
+        trace.compareDocumentPosition(finalStreaming) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
 
-    // 落盘完成后：思考块仍稳定在正文上方，绝不跳到正文底部
+    // 落盘完成后：ProcessTimeline 仍稳定在最终正文上方，绝不跳到正文底部
     const finishedRecords = new RecordBuilder('s-live')
       .runStarted()
       .owner('帮我排查问题', 1)
@@ -694,17 +711,16 @@ describe('Transcript', () => {
       });
     });
 
-    // ProcessTrace 承载思考过程，且必须稳定位于正文上方、绝不跳底
-    const processTrace = screen.getByTestId('process-trace');
+    const processTimeline = screen.getByTestId('process-trace');
     const finalAnswer = screen.getByText('已完成定位与修复。');
     expect(
       Boolean(
-        processTrace.compareDocumentPosition(finalAnswer) &
+        processTimeline.compareDocumentPosition(finalAnswer) &
         Node.DOCUMENT_POSITION_FOLLOWING,
       ),
     ).toBe(true);
     // 流式草稿已彻底退场，无残留孤儿草稿
-    expect(screen.queryByTestId('streaming-tool-trace')).toBeNull();
+    expect(screen.queryByRole('group', { name: '正在输出的回答' })).toBeNull();
   });
 
   it('respects English locale without leaking Chinese status labels or INTERNAL_ERROR summary in Transcript', () => {
@@ -805,12 +821,26 @@ describe('Transcript', () => {
       finishedAt: idx === 9 ? null : '2026-12-11T10:00:01.000Z',
     }));
 
-    renderWithProviders(<StreamingToolTrace tools={tools} live />);
-    const trace = screen.getByTestId('streaming-tool-trace');
-    // 早期失败项 Tool-1 与最新运行项 Tool-10 均必须保留在默认折叠视图中
+    const draftOut = buildDraftTimelineSegments({
+      id: 1,
+      runId: 'run-preserve-failed',
+      ended: false,
+      baseline: 0,
+      items: tools,
+    });
+    if (!draftOut.timeline) throw new Error('expected timeline');
+    renderWithProviders(
+      <ProcessTimeline
+        sessionId="s-preserve-failed"
+        timelineKey={draftOut.timelineKey}
+        model={draftOut.timeline}
+      />,
+    );
+    const trace = screen.getByTestId('process-trace');
+    // 早期失败项 Tool-1 与最新运行项 Tool-10 均必须保留在活态聚焦窗中（上限 4 条）
     expect(trace).toHaveTextContent('Tool-1');
     expect(trace).toHaveTextContent('Tool-10');
-    expect(screen.getAllByTestId('streaming-tool-row')).toHaveLength(6);
+    expect(screen.getAllByTestId('timeline-tool-row')).toHaveLength(4);
 
     getPrefsActions().setLocale('zh-CN');
   });
@@ -1022,7 +1052,7 @@ describe('Transcript', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
   });
 
-  it('ProcessTrace defaults collapsed with bash exit badge and formats duration in human-readable units', async () => {
+  it('ProcessTimeline formats durations in human-readable units and renders lightweight vs long headers cleanly', () => {
     const bashCall: ToolCall = {
       callId: 'c1',
       name: 'Bash',
@@ -1035,61 +1065,70 @@ describe('Transcript', () => {
     expect(view.builtin?.name).toBe('bash');
     expect(view.subject).toBe('echo hello');
 
-    const user = userEvent.setup();
+    const makeFourToolsModel = (durationMs: number) =>
+      buildTimelineModel(
+        Array.from({ length: 4 }, (_, idx) => ({
+          kind: 'tool' as const,
+          tool: {
+            id: `c-${idx}`,
+            name: 'Bash',
+            title: 'Bash',
+            subject: `echo ${idx}`,
+            category: 'command' as const,
+            status: 'ok' as const,
+            failed: false,
+            exitCode: 0,
+            summary: null,
+            diffAdded: null,
+            diffDeleted: null,
+            persistedCall: bashCall,
+          },
+        })),
+        {
+          live: false,
+          durationMs,
+          runStatus: 'completed',
+          hasFinalAnswer: true,
+        },
+      );
+
     const first = renderWithProviders(
-      <ProcessTrace
-        sessionId="s-trace"
-        traceKey="trace-1"
-        noiseLevel="show_all"
-        durationMs={18_000}
-        live={false}
-        steps={[{ kind: 'tools', key: 't1', turn: false, calls: [bashCall] }]}
+      <ProcessTimeline
+        sessionId="s-dur"
+        timelineKey="trace-dur-1"
+        model={makeFourToolsModel(18_000)}
       />,
     );
-
     const toggle = within(screen.getByTestId('process-trace')).getByRole(
       'button',
     );
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    expect(
-      screen.getByRole('button', { name: '工作了 18s' }),
-    ).toBeInTheDocument();
-    await user.click(toggle);
-    expect(screen.getByText('exit 0')).toBeInTheDocument();
+    expect(toggle).toHaveTextContent('已完成');
+    expect(toggle).toHaveTextContent('18s');
     first.unmount();
 
     const second = renderWithProviders(
-      <ProcessTrace
+      <ProcessTimeline
         sessionId="s-dur"
-        traceKey="trace-dur-2"
-        noiseLevel="show_all"
-        durationMs={72_000}
-        live={false}
-        steps={[
-          { kind: 'tools', key: 't-dur-2', turn: false, calls: [bashCall] },
-        ]}
+        timelineKey="trace-dur-2"
+        model={makeFourToolsModel(72_000)}
       />,
     );
     expect(
-      screen.getByRole('button', { name: '工作了 1m 12s' }),
-    ).toBeInTheDocument();
+      within(screen.getByTestId('process-trace')).getByRole('button'),
+    ).toHaveTextContent('1m 12s');
     second.unmount();
 
     renderWithProviders(
-      <ProcessTrace
+      <ProcessTimeline
         sessionId="s-dur"
-        traceKey="trace-dur-3"
-        noiseLevel="show_all"
-        durationMs={420}
-        live={false}
-        steps={[
-          { kind: 'tools', key: 't-dur-3', turn: false, calls: [bashCall] },
-        ]}
+        timelineKey="trace-dur-3"
+        model={makeFourToolsModel(420)}
       />,
     );
     expect(
-      screen.getByRole('button', { name: '工作了 <1s' }),
-    ).toBeInTheDocument();
+      within(screen.getByTestId('process-trace')).getByRole('button'),
+    ).toHaveTextContent('<1s');
   });
 
   it('renders turn-scoped ChangedFilesCard with inline DiffView, zero RunStart row, TurnRail AI summary, and unique HarnessIcon mask IDs', async () => {
@@ -1363,7 +1402,8 @@ describe('Transcript', () => {
     viewB.unmount();
   });
 
-  it('DraftView renders multi-phase interleaved thinking -> tool -> thinking -> text -> tool -> text in real arrival order', () => {
+  it('DraftView renders multi-phase interleaved thinking -> commentary -> tool -> thinking -> commentary -> tool -> final text in real arrival order when expanded', async () => {
+    const user = userEvent.setup();
     const tool1: StreamToolItem = {
       kind: 'tool',
       callId: 'c-phase-1',
@@ -1405,6 +1445,9 @@ describe('Transcript', () => {
     const view = renderWithProviders(
       <DraftView sessionId="s-interleaved" draft={draft} />,
     );
+
+    // 活态聚焦态展开全部历史，验证严格真实时序交错（阶段一旁白 -> tool1 -> 阶段二旁白 -> tool2 -> 阶段三终答）
+    await user.click(screen.getByTestId('timeline-live-toggle'));
 
     const findParagraph = (expected: string) =>
       screen.getByText(

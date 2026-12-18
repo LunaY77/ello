@@ -27,8 +27,12 @@ test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, 
   const log = page.getByRole('log', { name: '对话' });
   await expect(log.getByText(/AgentCatalog\.resolve/).first()).toBeVisible();
 
-  // 1. Frameless L1 -> L2 -> L3 progressive disclosure
-  const l1Trigger = log.getByRole('button', { name: /工作了/ }).first();
+  // 1. Frameless ProcessTimeline progressive disclosure (State D lightweight on s-acl)
+  const l1Trigger = log
+    .getByTestId('process-trace')
+    .first()
+    .getByRole('button')
+    .first();
   await expect(l1Trigger).toHaveAttribute('aria-expanded', 'false');
   await l1Trigger.click();
   await expect(l1Trigger).toHaveAttribute('aria-expanded', 'true');
@@ -311,13 +315,15 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
     (userMsgBox?.x ?? 0) + (userMsgBox?.width ?? 0) - 1,
   );
 
-  // Switch locale to EN and verify ProcessTrace & MemoryTidy audit modal have zero Chinese leakage and zero horizontal overflow
+  // Switch locale to EN and verify ProcessTimeline & MemoryTidy audit modal have zero Chinese leakage and zero horizontal overflow
   await page.getByTestId('rail-account').click();
   await page.getByRole('radio', { name: 'EN', exact: true }).click();
   await page.keyboard.press('Escape');
   const log = page.getByRole('log', { name: 'Transcript' });
   await log
-    .getByRole('button', { name: /Worked/ })
+    .getByTestId('process-trace')
+    .first()
+    .getByRole('button')
     .first()
     .click();
   await expect(log.getByLabel('Done').first()).toBeVisible();

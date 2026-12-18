@@ -17,12 +17,8 @@ import {
   selectUnrenderedSessionApprovals,
 } from '../../model/live-approvals';
 import { placeOutbox, type OutboxRow } from '../../model/outbox-placement';
-import {
-  buildSteps,
-  type DelegationStep,
-  type Step,
-  type StepsResult,
-} from '../../model/steps';
+import { buildTurnTimelineSegments } from '../../model/process-timeline';
+import { buildSteps, type Step, type StepsResult } from '../../model/steps';
 import {
   observeVirtualRect,
   useStickyScroll,
@@ -36,7 +32,7 @@ import { DraftView } from './DraftView';
 import { MergedSideChatNotice } from './MergedSideChatNotice';
 import { OutboxItem } from './OutboxItem';
 import { PendingMessage } from './PendingMessage';
-import { ProcessTrace, type ProcessStep } from './ProcessTrace';
+import { ProcessTimeline } from './ProcessTimeline';
 import { RunErrorCard } from './RunErrorCard';
 import { type TranscriptSelectionPayload } from './selection-toolbar-position';
 import { SelectionActionToolbar } from './SelectionActionToolbar';
@@ -53,6 +49,7 @@ import { Breathing } from '@/components/status';
 import {
   ApprovalCallCard,
   approvalArgumentsOf,
+  approvalIdOf,
   approvalToolOf,
   useWatchApprovals,
 } from '@/features/approvals';
@@ -134,21 +131,6 @@ interface Turn {
   steps: Step[];
 }
 
-type TurnSegment =
-  | { kind: 'step'; step: Step; index: number }
-  | {
-      kind: 'process';
-      key: string;
-      steps: ProcessStep[];
-      firstIndex: number;
-    }
-  | {
-      kind: 'delegations';
-      key: string;
-      steps: DelegationStep[];
-      firstIndex: number;
-    };
-
 type OpenBrowserCommentsTarget = {
   clientId?: string;
   inputId?: string;
@@ -186,64 +168,6 @@ function prefersReducedMotion(): boolean {
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches
   );
-}
-
-/** 将同一轮次内连续的 `reasoning`/`tools` 归并为 `ProcessTrace`，连续 `delegation` 归并为无框流式派发轨。 */
-function segmentTurnSteps(steps: readonly Step[]): TurnSegment[] {
-  const segments: TurnSegment[] = [];
-  let i = 0;
-  while (i < steps.length) {
-    const step = steps[i];
-    if (!step) {
-      i += 1;
-      continue;
-    }
-    if (step.kind === 'reasoning' || step.kind === 'tools') {
-      const grouped: ProcessStep[] = [step];
-      const firstIndex = i;
-      let j = i + 1;
-      while (j < steps.length) {
-        const next = steps[j];
-        if (next && (next.kind === 'reasoning' || next.kind === 'tools')) {
-          grouped.push(next);
-          j += 1;
-        } else {
-          break;
-        }
-      }
-      segments.push({
-        kind: 'process',
-        key: `${step.key}:proc`,
-        steps: grouped,
-        firstIndex,
-      });
-      i = j;
-    } else if (step.kind === 'delegation') {
-      const grouped: DelegationStep[] = [step];
-      const firstIndex = i;
-      let j = i + 1;
-      while (j < steps.length) {
-        const next = steps[j];
-        if (next && next.kind === 'delegation') {
-          grouped.push(next);
-          j += 1;
-        } else {
-          break;
-        }
-      }
-      segments.push({
-        kind: 'delegations',
-        key: `${step.key}:del`,
-        steps: grouped,
-        firstIndex,
-      });
-      i = j;
-    } else {
-      segments.push({ kind: 'step', step, index: i });
-      i += 1;
-    }
-  }
-  return segments;
 }
 
 /** 剥离 Markdown 围栏代码块、图表语法与行内格式符号，生成单行纯文本摘要。 */
@@ -398,6 +322,10 @@ export function Transcript({
     return runErrors.filter((err) => !persistedFailedRunIds.has(err.runId));
   }, [runErrors, steps]);
   const approvals = useWatchApprovals();
+  const pendingApprovalIds = useMemo(
+    () => new Set(approvals.pending.items.map((item) => item.id)),
+    [approvals.pending.items],
+  );
   const renderedApprovalIds = useMemo(
     () => collectRenderedApprovalIds(steps),
     [steps],
@@ -979,6 +907,7 @@ export function Transcript({
                         hasPrevTurn={entry.hasPrevTurn}
                         openRun={effectiveOpenRun}
                         noiseLevel={noiseLevel}
+                        pendingApprovalIds={pendingApprovalIds}
                         highlightedStepKey={highlightedStepKey}
                         placementAfter={placement.after}
                         clockNow={clockNow}
@@ -1066,7 +995,12 @@ export function Transcript({
                     )}
                     {entry.kind === 'draft' && (
                       <div className="mt-3">
-                        <DraftView sessionId={sessionId} draft={entry.draft} />
+                        <DraftView
+                          sessionId={sessionId}
+                          draft={entry.draft}
+                          startedAt={runStartedAt(steps, entry.draft.runId)}
+                          noiseLevel={noiseLevel}
+                        />
                       </div>
                     )}
                     {entry.kind === 'run-error' && (
@@ -1171,6 +1105,7 @@ function TurnView({
   hasPrevTurn,
   openRun,
   noiseLevel,
+  pendingApprovalIds,
   highlightedStepKey,
   placementAfter,
   clockNow,
@@ -1196,6 +1131,7 @@ function TurnView({
   hasPrevTurn: boolean;
   openRun: string | null;
   noiseLevel: ProcessNoiseLevel;
+  pendingApprovalIds: ReadonlySet<string>;
   highlightedStepKey: string | null;
   placementAfter: Map<string, OutboxRow[]>;
   clockNow: number;
@@ -1219,11 +1155,40 @@ function TurnView({
     open: boolean,
   ) => void;
 }) {
-  const segments = useMemo(() => segmentTurnSteps(turn.steps), [turn.steps]);
   const durationMs = useMemo(() => turnDurationMs(turn), [turn]);
   const isTurnLive = turn.steps.some(
     (step) => step.kind === 'run.started' && step.runId === openRun,
   );
+  const hasPendingApproval = useMemo(() => {
+    for (const step of turn.steps) {
+      if (step.kind !== 'tools') continue;
+      for (const call of step.calls) {
+        const aprId = approvalIdOf(call.metadata);
+        if (aprId !== null && pendingApprovalIds.has(aprId)) return true;
+      }
+    }
+    return false;
+  }, [pendingApprovalIds, turn.steps]);
+  const segments = useMemo(
+    () =>
+      buildTurnTimelineSegments(turn.steps, {
+        durationMs,
+        live: isTurnLive,
+        hasPendingApproval,
+      }),
+    [durationMs, hasPendingApproval, isTurnLive, turn.steps],
+  );
+  const emittedOutboxKeys = new Set<string>();
+  const takeOutboxRows = (keys: readonly string[]): OutboxRow[] => {
+    const rows: OutboxRow[] = [];
+    for (const key of keys) {
+      if (emittedOutboxKeys.has(key)) continue;
+      emittedOutboxKeys.add(key);
+      const attached = placementAfter.get(key);
+      if (attached) rows.push(...attached);
+    }
+    return rows;
+  };
 
   return (
     <div
@@ -1231,19 +1196,35 @@ function TurnView({
       className={cn('group/turn flex flex-col', hasPrevTurn && 'mt-8')}
     >
       {segments.map((segment, segIndex) => {
-        if (segment.kind === 'process') {
-          const outboxRows = segment.steps.flatMap(
-            (step) => placementAfter.get(step.key) ?? [],
-          );
+        if (segment.kind === 'timeline') {
+          const outboxRows = takeOutboxRows(segment.sourceStepKeys);
           return (
             <div key={segment.key} className={cn(segIndex > 0 && 'mt-3')}>
-              <ProcessTrace
+              <ProcessTimeline
                 sessionId={sessionId}
-                traceKey={segment.key}
-                steps={segment.steps}
+                timelineKey={segment.timelineKey}
+                model={segment.model}
                 noiseLevel={noiseLevel}
-                durationMs={durationMs}
-                live={isTurnLive}
+              />
+              {outboxRows.map((row) => (
+                <div key={`outbox:${row.id}`} className="mt-3">
+                  <OutboxItem row={row} now={clockNow} />
+                </div>
+              ))}
+            </div>
+          );
+        }
+
+        if (segment.kind === 'approval') {
+          const approvalId = approvalIdOf(segment.call.metadata);
+          const outboxRows = takeOutboxRows([segment.sourceStepKey]);
+          if (approvalId === null) return null;
+          return (
+            <div key={segment.key} className={cn(segIndex > 0 && 'mt-3')}>
+              <ApprovalCallCard
+                approvalId={approvalId}
+                tool={segment.call.name}
+                args={segment.call.arguments}
               />
               {outboxRows.map((row) => (
                 <div key={`outbox:${row.id}`} className="mt-3">
@@ -1255,8 +1236,8 @@ function TurnView({
         }
 
         if (segment.kind === 'delegations') {
-          const outboxRows = segment.steps.flatMap(
-            (step) => placementAfter.get(step.key) ?? [],
+          const outboxRows = takeOutboxRows(
+            segment.steps.map((step) => step.key),
           );
           return (
             <div key={segment.key} className={cn(segIndex > 0 && 'mt-3')}>
@@ -1318,7 +1299,7 @@ function TurnView({
                   : undefined
               }
             />
-            {placementAfter.get(step.key)?.map((row) => (
+            {takeOutboxRows([step.key]).map((row) => (
               <div key={`outbox:${row.id}`} className="mt-3">
                 <OutboxItem row={row} now={clockNow} />
               </div>
