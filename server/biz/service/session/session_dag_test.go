@@ -580,6 +580,140 @@ func TestSessionRewindAndRestore(t *testing.T) {
 	}
 }
 
+// TestRunLifecycleRecordsActiveBranchRewindAndRestore verifies that run.started
+// and run.ended are persisted on the active branch DAG so default branch=active
+// queries return them in chronological order, Rewind discards them atomically
+// without leaking stale lifecycle records, and Restore brings them back intact
+// while keeping rewind.applied / rewind.restored off-branch.
+func TestRunLifecycleRecordsActiveBranchRewindAndRestore(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t, nil, nil)
+
+	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botA, ProjectID: &fx.projID, WorktreeID: &fx.wtID,
+		HarnessID: harnessPtr(sse.HarnessAgy),
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	run1 := "run_dag_1"
+	run2 := "run_dag_2"
+	u1, err := fx.svc.Journal().AppendItem(ctx, sessjournal.AppendItemParams{
+		SessionID: sess.ID, Role: "user", Content: "turn 1", RunID: &run1,
+	})
+	if err != nil {
+		t.Fatalf("append u1: %v", err)
+	}
+	s1, err := fx.svc.Journal().AppendRunLifecycleRecord(ctx, sess.ID, journal.KindRunStarted, &run1, map[string]any{
+		"run_id": run1, "at": "2026-12-18T05:00:00.000Z",
+	})
+	if err != nil {
+		t.Fatalf("append run1.started: %v", err)
+	}
+	a1, err := fx.svc.Journal().AppendItem(ctx, sessjournal.AppendItemParams{
+		SessionID: sess.ID, Role: "assistant", Content: "reply 1", RunID: &run1,
+	})
+	if err != nil {
+		t.Fatalf("append a1: %v", err)
+	}
+	e1, err := fx.svc.Journal().AppendRunLifecycleRecord(ctx, sess.ID, journal.KindRunEnded, &run1, map[string]any{
+		"run_id": run1, "at": "2026-12-18T05:00:02.000Z", "status": "completed",
+	})
+	if err != nil {
+		t.Fatalf("append run1.ended: %v", err)
+	}
+
+	u2, err := fx.svc.Journal().AppendItem(ctx, sessjournal.AppendItemParams{
+		SessionID: sess.ID, Role: "user", Content: "turn 2", RunID: &run2,
+	})
+	if err != nil {
+		t.Fatalf("append u2: %v", err)
+	}
+	s2, err := fx.svc.Journal().AppendRunLifecycleRecord(ctx, sess.ID, journal.KindRunStarted, &run2, map[string]any{
+		"run_id": run2, "at": "2026-12-18T05:01:00.000Z",
+	})
+	if err != nil {
+		t.Fatalf("append run2.started: %v", err)
+	}
+	a2, err := fx.svc.Journal().AppendItem(ctx, sessjournal.AppendItemParams{
+		SessionID: sess.ID, Role: "assistant", Content: "reply 2", RunID: &run2,
+	})
+	if err != nil {
+		t.Fatalf("append a2: %v", err)
+	}
+	e2, err := fx.svc.Journal().AppendRunLifecycleRecord(ctx, sess.ID, journal.KindRunEnded, &run2, map[string]any{
+		"run_id": run2, "at": "2026-12-18T05:01:03.000Z", "status": "completed",
+	})
+	if err != nil {
+		t.Fatalf("append run2.ended: %v", err)
+	}
+
+	assertActiveIDsAndKinds := func(label string, wantIDs []string, wantKinds []string) {
+		t.Helper()
+		resp, lErr := fx.svc.ListRecords(ctx, sess.ID, session.RecordsRequest{Limit: 50})
+		if lErr != nil {
+			t.Fatalf("[%s] ListRecords(default active): %v", label, lErr)
+		}
+		if len(resp.Items) != len(wantIDs) {
+			t.Fatalf("[%s] active record count = %d, want %d; items=%+v", label, len(resp.Items), len(wantIDs), resp.Items)
+		}
+		for i := range wantIDs {
+			if resp.Items[i].NodeID != wantIDs[i] || resp.Items[i].Kind != wantKinds[i] {
+				t.Fatalf("[%s] active[%d] = (%s, %s), want (%s, %s)",
+					label, i, resp.Items[i].NodeID, resp.Items[i].Kind, wantIDs[i], wantKinds[i])
+			}
+		}
+	}
+
+	// 1. Default active query returns both turns including run.started and run.ended.
+	assertActiveIDsAndKinds("initial",
+		[]string{u1.NodeID, s1.NodeID, a1.NodeID, e1.NodeID, u2.NodeID, s2.NodeID, a2.NodeID, e2.NodeID},
+		[]string{
+			journal.KindItem, journal.KindRunStarted, journal.KindItem, journal.KindRunEnded,
+			journal.KindItem, journal.KindRunStarted, journal.KindItem, journal.KindRunEnded,
+		},
+	)
+
+	// 2. Rewind before u2 discards u2 + run2.started + a2 + run2.ended cleanly.
+	rewound, err := fx.svc.RewindSession(ctx, sess.ID, session.RewindRequest{
+		BeforeNodeID: u2.NodeID,
+		RevertFiles:  false,
+	})
+	if err != nil {
+		t.Fatalf("RewindSession before u2: %v", err)
+	}
+	if rewound.DiscardedCount != 4 {
+		t.Fatalf("expected DiscardedCount=4 (u2+run2.started+a2+run2.ended), got %d", rewound.DiscardedCount)
+	}
+	if rewound.NewHeadNodeID == nil || *rewound.NewHeadNodeID != e1.NodeID {
+		t.Fatalf("expected NewHeadNodeID=%s (run1.ended), got %v", e1.NodeID, rewound.NewHeadNodeID)
+	}
+	assertActiveIDsAndKinds("after-rewind",
+		[]string{u1.NodeID, s1.NodeID, a1.NodeID, e1.NodeID},
+		[]string{journal.KindItem, journal.KindRunStarted, journal.KindItem, journal.KindRunEnded},
+	)
+
+	// 3. Restore brings turn 2 (including run2.started and run2.ended) back intact,
+	// while rewind.applied / rewind.restored stay off-branch.
+	restored, err := fx.svc.RestoreSession(ctx, sess.ID, session.RestoreRequest{
+		RewindID: rewound.RewindID,
+	})
+	if err != nil {
+		t.Fatalf("RestoreSession: %v", err)
+	}
+	if restored.RestoredHeadNodeID != e2.NodeID {
+		t.Fatalf("expected RestoredHeadNodeID=%s (run2.ended), got %s", e2.NodeID, restored.RestoredHeadNodeID)
+	}
+	assertActiveIDsAndKinds("after-restore",
+		[]string{u1.NodeID, s1.NodeID, a1.NodeID, e1.NodeID, u2.NodeID, s2.NodeID, a2.NodeID, e2.NodeID},
+		[]string{
+			journal.KindItem, journal.KindRunStarted, journal.KindItem, journal.KindRunEnded,
+			journal.KindItem, journal.KindRunStarted, journal.KindItem, journal.KindRunEnded,
+		},
+	)
+}
+
 func TestSessionHandoverModesAndCompact(t *testing.T) {
 	ctx := context.Background()
 	fx := newTestFixture(t, nil, nil)
@@ -847,13 +981,17 @@ func TestRecordsV4WireSchemaAndContextUpdatedSSE(t *testing.T) {
 		t.Fatalf("AppendItem refusal: %v", err)
 	}
 
-	// Verify GET /v1/sessions/{sid}/records returns canonical Records v4 shapes.
+	// Verify GET /v1/sessions/{sid}/records returns canonical Records v4 shapes,
+	// including active-branch run.started and run.ended lifecycle records.
 	page, err := fx.svc.ListRecords(ctx, sess.ID, session.RecordsRequest{Limit: 20, Branch: session.RecordBranchActive})
 	if err != nil {
 		t.Fatalf("ListRecords: %v", err)
 	}
-	if len(page.Items) != 6 {
-		t.Fatalf("expected 6 Records v4 items, got %d", len(page.Items))
+	if len(page.Items) != 8 {
+		t.Fatalf("expected 8 active Records v4 records (6 items + run.started + run.ended), got %d", len(page.Items))
+	}
+	if page.Items[1].Kind != journal.KindRunStarted || page.Items[3].Kind != journal.KindRunEnded {
+		t.Fatalf("expected run.started at [1] and run.ended at [3], got %q and %q", page.Items[1].Kind, page.Items[3].Kind)
 	}
 
 	type recordDataEnvelope struct {
@@ -884,13 +1022,21 @@ func TestRecordsV4WireSchemaAndContextUpdatedSSE(t *testing.T) {
 	}
 
 	var parsed [6]recordDataEnvelope
-	for i, it := range page.Items {
-		if uErr := json.Unmarshal(it.Data, &parsed[i]); uErr != nil {
-			t.Fatalf("unmarshal item[%d]: %v (%s)", i, uErr, string(it.Data))
+	itemIdx := 0
+	for _, it := range page.Items {
+		if it.Kind != journal.KindItem {
+			continue
 		}
-		if parsed[i].Meta.At == "" {
-			t.Fatalf("item[%d] missing meta.at: %s", i, string(it.Data))
+		if uErr := json.Unmarshal(it.Data, &parsed[itemIdx]); uErr != nil {
+			t.Fatalf("unmarshal item[%d]: %v (%s)", itemIdx, uErr, string(it.Data))
 		}
+		if parsed[itemIdx].Meta.At == "" {
+			t.Fatalf("item[%d] missing meta.at: %s", itemIdx, string(it.Data))
+		}
+		itemIdx++
+	}
+	if itemIdx != 6 {
+		t.Fatalf("expected 6 KindItem records, got %d", itemIdx)
 	}
 
 	// 0: user message with item.type="message", input_text array, and meta.input_id matching POST /messages.

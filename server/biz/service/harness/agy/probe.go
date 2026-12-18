@@ -140,6 +140,7 @@ var (
 		regexp.MustCompile(`(?i)\btos_violation\b`),
 	}
 	agyAppealURLPattern = regexp.MustCompile(`https://[^\s"'<>]+`)
+	agyHTTP401Pattern   = regexp.MustCompile(`(?i)\b(?:http(?:/\d(?:\.\d)?)?\s+401|status(?:\s+code)?[\s:=]+401|401\s+unauthorized)\b`)
 )
 
 // ClientInfo identifies Ello honestly during ACP initialize handshakes.
@@ -442,7 +443,8 @@ func (c *agyProbeCache) hasFailedAuthSnapshot() bool {
 func (c *agyProbeCache) setFromLiveSession(now time.Time, snap agyDiscoverySnapshot) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	shouldNotify := !c.hasValue ||
+	wasExpired := !c.hasValue || now.Sub(c.probedAt) >= agyDiscoveryCacheTTL
+	shouldNotify := wasExpired ||
 		(c.snapshot.authKnown && !c.snapshot.authed) ||
 		len(c.snapshot.models) != len(snap.models)
 	if !shouldNotify {
@@ -765,6 +767,9 @@ func isTransientAgyProbeError(err error, combined string) bool {
 }
 
 func isConfirmedAgyAuthMessage(text string) bool {
+	if agyHTTP401Pattern.MatchString(text) {
+		return true
+	}
 	lower := strings.ToLower(text)
 	authMarkers := []string{
 		"authentication required",
@@ -776,7 +781,6 @@ func isConfirmedAgyAuthMessage(text string) bool {
 		"login required",
 		"unauthenticated",
 		"unauthorized",
-		"401",
 		"agy acp --login",
 		"agy --login",
 		"invalid_grant",

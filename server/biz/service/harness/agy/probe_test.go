@@ -255,6 +255,32 @@ func TestHandleAgyProbeErrorDistinguishesConfirmedAuthFromTransient(t *testing.T
 			wantCacheable: false,
 		},
 		{
+			name:          "temp dir path containing 401 digits is NOT misclassified as unauthenticated",
+			err:           errors.New("open /tmp/agy-discovery-384019283/gemini: permission denied"),
+			wantAuthKnown: false,
+			wantCacheable: false,
+		},
+		{
+			name:          "pid and port containing 401 digits are NOT misclassified as unauthenticated",
+			err:           &core.JSONRPCError{Code: -32000, Message: "worker pid=4012 on port 54010 exited unexpectedly"},
+			wantAuthKnown: false,
+			wantCacheable: false,
+		},
+		{
+			name:          "explicit HTTP 401 Unauthorized is confirmed unauthenticated",
+			err:           errors.New("upstream returned HTTP/1.1 401 Unauthorized"),
+			wantAuthKnown: true,
+			wantAuthed:    false,
+			wantCacheable: true,
+		},
+		{
+			name:          "explicit HTTP status code 401 is confirmed unauthenticated",
+			err:           errors.New("request rejected with status code: 401"),
+			wantAuthKnown: true,
+			wantAuthed:    false,
+			wantCacheable: true,
+		},
+		{
 			name:          "tos violation trips circuit breaker and is not cached as auth error",
 			err:           errors.New("Account has been disabled due to Terms of Service violation"),
 			wantAuthKnown: false,
@@ -282,11 +308,21 @@ func TestHandleAgyProbeErrorDistinguishesConfirmedAuthFromTransient(t *testing.T
 func TestAgyLiveSessionHydratesAndClearsStaleUnauthenticatedProbeCache(t *testing.T) {
 	t.Parallel()
 
+	var clockMu sync.Mutex
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	adapter := NewAdapter(Options{
 		DisableLiveProbe: true,
-		Clock:            func() time.Time { return now },
+		Clock: func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return now
+		},
 	})
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
 	var invalidations atomic.Int32
 	adapter.SetProbeCacheInvalidatedHook(func() {
 		invalidations.Add(1)
@@ -333,6 +369,37 @@ func TestAgyLiveSessionHydratesAndClearsStaleUnauthenticatedProbeCache(t *testin
 	}
 	if invalidations.Load() != 2 {
 		t.Fatalf("expected 2nd registry invalidation after clearing failed auth cache, got %d", invalidations.Load())
+	}
+
+	// 4. After TTL expiry, a live session reporting the exact same model IDs
+	// MUST still notify Registry so any degraded fallback cached during the
+	// expired window is evicted immediately.
+	models := []ACPAvailableModel{
+		{ModelID: "claude-sonnet-5-5-low", Name: "Claude Sonnet 5.5 (Low)"},
+	}
+	cfgOpts := []ACPConfigOption{
+		{
+			ID:       "model",
+			Category: "model",
+			Options:  []ACPConfigOptionChoice{{Value: "claude-sonnet-5-5", Name: "Claude Sonnet 5.5"}},
+		},
+	}
+	adapter.recordLiveSessionDiscovery(models, cfgOpts)
+	if invalidations.Load() != 3 {
+		t.Fatalf("expected 3rd registry invalidation when repopulating empty cache, got %d", invalidations.Load())
+	}
+	// Within TTL with identical models -> no redundant invalidation.
+	advance(30 * time.Second)
+	adapter.recordLiveSessionDiscovery(models, cfgOpts)
+	if invalidations.Load() != 3 {
+		t.Fatalf("expected no redundant invalidation within TTL for identical models, got %d", invalidations.Load())
+	}
+	// Past 60s TTL since the last live-session refresh (at t+30s) with identical
+	// models -> MUST invalidate Registry cache.
+	advance(61 * time.Second)
+	adapter.recordLiveSessionDiscovery(models, cfgOpts)
+	if invalidations.Load() != 4 {
+		t.Fatalf("expected 4th registry invalidation when live session refreshes expired probeCache, got %d", invalidations.Load())
 	}
 }
 

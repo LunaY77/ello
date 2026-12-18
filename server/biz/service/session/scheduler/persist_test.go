@@ -368,6 +368,20 @@ func TestRunStartedPersistedStrictlyBeforeRunnerStepsAndAlignedWithDB(t *testing
 	if runRow.StartedAt == nil || *runRow.StartedAt != startedData.At {
 		t.Fatalf("SQLite runs.started_at = %v, want exact match with run.started.at %q", runRow.StartedAt, startedData.At)
 	}
+
+	// Verify run.started and run.ended are threaded onto the active branch DAG
+	// so default branch=active queries return them in chronological order.
+	activeNodes, activeRecs, err := jCoord.ReadActiveRecords(ctx, sessID)
+	if err != nil {
+		t.Fatalf("ReadActiveRecords: %v", err)
+	}
+	if len(activeNodes) != len(want) || len(activeRecs) != len(want) {
+		t.Fatalf("active branch record count = %d/%d, want %d", len(activeNodes), len(activeRecs), len(want))
+	}
+	if activeRecs[1].Kind != daljournal.KindRunStarted || activeRecs[len(activeRecs)-1].Kind != daljournal.KindRunEnded {
+		t.Fatalf("expected run.started at active[1] and run.ended at active[last], got %q and %q",
+			activeRecs[1].Kind, activeRecs[len(activeRecs)-1].Kind)
+	}
 }
 
 // TestQueuedCancelDoesNotPersistRunStarted verifies that cancelling a run while

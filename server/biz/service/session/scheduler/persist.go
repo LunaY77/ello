@@ -102,7 +102,7 @@ func (s *RunScheduler) appendRunStartedRecord(ctx context.Context, sessionID, ru
 		return
 	}
 	rid := runID
-	if _, err := s.journal.AppendControlRecord(ctx, sessionID, daljournal.KindRunStarted, &rid, runStartedRecordData{
+	if _, err := s.journal.AppendRunLifecycleRecord(ctx, sessionID, daljournal.KindRunStarted, &rid, runStartedRecordData{
 		RunID: runID,
 		At:    startedAt,
 	}); err != nil {
@@ -178,7 +178,7 @@ func (s *RunScheduler) persistTerminalOutcome(
 
 	if s.journal != nil {
 		rid := active.runID
-		if _, err := s.journal.AppendControlRecord(ctx, sessRow.ID, daljournal.KindRunEnded, &rid, runEndedRecordData{
+		if _, err := s.journal.AppendRunLifecycleRecord(ctx, sessRow.ID, daljournal.KindRunEnded, &rid, runEndedRecordData{
 			RunID:        active.runID,
 			At:           now,
 			Status:       string(outcome.Status),

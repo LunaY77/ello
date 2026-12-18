@@ -369,8 +369,8 @@ func (j *Coordinator) AppendCompaction(
 	})
 }
 
-// AppendControlRecord appends a non-branch control record (e.g. rewind.applied,
-// rewind.restored, run.started, run.ended) to the journal and returns the
+// AppendControlRecord appends an off-branch audit control record (such as
+// `rewind.applied` or `rewind.restored`) to the journal and returns the
 // prepared SessionNode without modifying active_head_node_id.
 func (j *Coordinator) AppendControlRecord(
 	ctx context.Context,
@@ -388,6 +388,35 @@ func (j *Coordinator) AppendControlRecord(
 		RunID:          runID,
 		OnActiveBranch: false,
 		AdvanceHead:    false,
+		Data:           raw,
+	})
+}
+
+// AppendRunLifecycleRecord appends a run lifecycle record (`run.started` or
+// `run.ended`) onto the active branch and advances `active_head_node_id`.
+//
+// Active-branch DAG invariant: threading run lifecycle records into the
+// `ParentNodeID` chain ensures default `branch=active` queries return the full
+// `user -> run.started -> steps -> assistant -> run.ended` timeline,
+// `RewindSession` discards them atomically with the rewound turn, and
+// `RestoreSession` / `ForkJournal` reconstruct them cleanly without polluting
+// LLM context readers (which filter strictly on `KindItem`).
+func (j *Coordinator) AppendRunLifecycleRecord(
+	ctx context.Context,
+	sessionID, kind string,
+	runID *string,
+	data any,
+) (*model.SessionNode, error) {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return nil, fmt.Errorf("marshal run lifecycle record %q: %w", kind, err)
+	}
+	return j.appendRecord(ctx, appendRecordParams{
+		SessionID:      sessionID,
+		Kind:           kind,
+		RunID:          runID,
+		OnActiveBranch: true,
+		AdvanceHead:    true,
 		Data:           raw,
 	})
 }
