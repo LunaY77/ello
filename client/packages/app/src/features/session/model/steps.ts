@@ -713,7 +713,13 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
           .join('\n\n');
         // 只有加密内容、没有 summary 的推理不显示。
         if (text)
-          state.steps.push({ kind: 'reasoning', key, turn: false, text });
+          state.steps.push({
+            kind: 'reasoning',
+            key,
+            turn: false,
+            text,
+            at: meta.at,
+          });
       } else if (item.type === 'function_call' && item.name === 'delegate') {
         state.toolStepIndex = null;
         const step = delegationCall(
@@ -762,6 +768,7 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
             key,
             turn: false,
             calls: [call],
+            at: meta.at,
           };
           state.toolStepIndex = state.steps.length;
           state.toolResponse = meta.response_id;

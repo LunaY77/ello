@@ -80,7 +80,13 @@ export type Step =
       at: Timestamp;
       text: string;
     }
-  | { kind: 'reasoning'; key: string; turn: false; text: string }
+  | {
+      kind: 'reasoning';
+      key: string;
+      turn: false;
+      text: string;
+      at?: Timestamp;
+    }
   | {
       kind: 'text';
       key: string;
@@ -93,7 +99,13 @@ export type Step =
       /** 助手本轮自动采集的交付产物列表（来自 `meta.metadata.deliverables`）。 */
       deliverables?: readonly StepDeliverableItem[];
     }
-  | { kind: 'tools'; key: string; turn: false; calls: ToolCall[] }
+  | {
+      kind: 'tools';
+      key: string;
+      turn: false;
+      calls: ToolCall[];
+      at?: Timestamp;
+    }
   | {
       kind: 'run.started';
       key: string;

@@ -262,7 +262,7 @@ describe('SessionView', () => {
     });
     expect(draft).toHaveAttribute('aria-busy', 'true');
     expect(
-      within(draft).getByRole('button', { name: /思考/ }),
+      within(draft).getByTestId('timeline-live-thought'),
     ).toHaveTextContent('先看看目录');
     expect(draft).toHaveTextContent('完成。');
 

@@ -25,7 +25,7 @@ import {
 } from './Delegation';
 import { DeliverablePillsBar } from './DeliverablePillsBar';
 import { Markdown } from './Markdown';
-import { Thinking } from './Thinking';
+import { TimelineThoughtRow } from './ProcessTimelineThought';
 import type { ProcessNoiseLevel, ReplyQuote } from './transcript-state';
 import { UserMessage } from './UserMessage';
 
@@ -182,7 +182,16 @@ export const StepView = memo(function StepView({
       return <ResumeNote text={step.text} />;
     case 'reasoning':
       return (
-        <Thinking sessionId={sessionId} stepKey={step.key} text={step.text} />
+        <TimelineThoughtRow
+          sessionId={sessionId}
+          node={{
+            kind: 'thought',
+            id: step.key,
+            text: step.text,
+            durationMs: null,
+            streaming: false,
+          }}
+        />
       );
     case 'text': {
       return (
@@ -195,7 +204,7 @@ export const StepView = memo(function StepView({
         >
           <div
             className={cn(
-              'w-full max-w-full min-w-0 text-[14px] leading-[1.65]',
+              'w-full max-w-full min-w-0 text-[14px] leading-[1.68] text-foreground',
               step.refusal && 'text-muted-foreground italic',
             )}
           >
