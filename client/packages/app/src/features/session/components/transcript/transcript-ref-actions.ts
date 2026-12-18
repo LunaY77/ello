@@ -37,6 +37,10 @@ export interface WorkspaceRefContext {
   worktrees?: readonly Pick<Worktree, 'id' | 'path'>[];
   bots?: readonly Pick<Bot, 'id' | 'name'>[];
   sessions?: readonly Pick<Session, 'id'>[];
+  /** 当前会话绑定的 Worktree ID（供右分屏文件/浏览器标签精确继承目录上下文）。 */
+  activeWorktreeId?: string | null;
+  /** 当前激活的会话 ID（供右分屏标签溯源上下文会话）。 */
+  activeSessionId?: string | null;
   /** 当前绑定 Worktree 的绝对路径（用于构建本地 `file://` URL 与授权安全围栏）。 */
   activeWorktreePath?: string | null;
   /** 优先级 1a：本轮工具实际写入/编辑/新建的文件路径集合。 */
@@ -498,10 +502,102 @@ export function isImageFilePath(filePath: string): boolean {
 export interface OpenInternalResourceOptions {
   /** 显式指定目标 Bot ID；省略时取当前激活或最近激活的 Bot Space。 */
   botId?: string | null;
+  /** 显式指定目标 Worktree ID；省略时从 `ctx` 推断。 */
+  worktreeId?: string | null;
+  /** 显式指定来源会话 ID；省略时从 `ctx` 推断。 */
+  sessionId?: string | null;
   /** 按住 ⌘/Ctrl 点击时在外部打开。 */
   openExternal?: boolean;
   /** 图片文件点击时的原地 Lightbox 回调；未提供时降级为右分屏打开。 */
   onOpenImageLightbox?: (filePath: string) => void;
+}
+
+function normalizeWorktreeRoot(root: string): string {
+  return root.trim().replaceAll('\\', '/').replace(/\/+$/, '');
+}
+
+/** 若原始路径落于某个已知 Worktree 根目录下，返回命中的 Worktree 项（供精确继承 `worktreeId` 与根路径）。 */
+function findMatchingWorktree(
+  rawPath: string,
+  worktrees?: readonly Pick<Worktree, 'id' | 'path'>[],
+): Pick<Worktree, 'id' | 'path'> | null {
+  if (!worktrees?.length) return null;
+  const normalized = normalizeWorktreeRoot(rawPath);
+  if (
+    !normalized.startsWith('/') &&
+    !WIN_DRIVE_ABS_RE.test(normalized) &&
+    !WIN_UNC_ABS_RE.test(normalized)
+  ) {
+    return null;
+  }
+  for (const wt of worktrees) {
+    const wtRoot = normalizeWorktreeRoot(wt.path);
+    if (!wtRoot) continue;
+    const isWinRoot =
+      WIN_DRIVE_ABS_RE.test(wtRoot) || WIN_UNC_ABS_RE.test(wtRoot);
+    const matches = isWinRoot
+      ? normalized.toLowerCase().startsWith(`${wtRoot.toLowerCase()}/`) ||
+        normalized.toLowerCase() === wtRoot.toLowerCase()
+      : normalized.startsWith(`${wtRoot}/`) || normalized === wtRoot;
+    if (matches) return wt;
+  }
+  return null;
+}
+
+function resolveResourceWorktreeContext(
+  rawPath: string,
+  ctx: WorkspaceRefContext | null | undefined,
+  options: OpenInternalResourceOptions,
+): { worktreeId?: string; worktreePath: string | null; sessionId?: string } {
+  const matchedByPrefix = findMatchingWorktree(rawPath, ctx?.worktrees);
+  // 严格区分 activeWorktreeId === null（明确未绑定工作区）与 undefined（未传参旧入口）：
+  // 当调用方已明确声明未绑定且路径未命中绝对路径前缀时，禁止回退到 singleWorktree 或 worktrees[0].path，
+  // 避免宿主机仅存在 1 个无关工作区时静默跨项目打开并跳过「未绑定工作区」提示。
+  const explicitlyUnbound =
+    options.worktreeId === null ||
+    (options.worktreeId === undefined && ctx?.activeWorktreeId === null);
+
+  const normalizedActivePath = ctx?.activeWorktreePath
+    ? normalizeWorktreeRoot(ctx.activeWorktreePath)
+    : '';
+  const matchedByActivePath =
+    !explicitlyUnbound && normalizedActivePath
+      ? (ctx?.worktrees?.find(
+          (wt) => normalizeWorktreeRoot(wt.path) === normalizedActivePath,
+        ) ?? null)
+      : null;
+  const singleWorktree =
+    !explicitlyUnbound && ctx?.worktrees?.length === 1
+      ? (ctx.worktrees[0] ?? null)
+      : null;
+
+  const worktreeId =
+    options.worktreeId?.trim() ||
+    matchedByPrefix?.id ||
+    ctx?.activeWorktreeId?.trim() ||
+    matchedByActivePath?.id ||
+    singleWorktree?.id ||
+    undefined;
+
+  const matchedById = worktreeId
+    ? (ctx?.worktrees?.find((wt) => wt.id === worktreeId) ?? null)
+    : null;
+  const worktreePath =
+    matchedByPrefix?.path.trim() ||
+    matchedById?.path.trim() ||
+    (explicitlyUnbound
+      ? null
+      : ctx?.activeWorktreePath?.trim() ||
+        ctx?.worktrees?.[0]?.path.trim() ||
+        null);
+
+  const sessionId =
+    options.sessionId?.trim() ||
+    ctx?.activeSessionId?.trim() ||
+    (ctx?.sessions?.length === 1 ? ctx.sessions[0]?.id : undefined) ||
+    undefined;
+
+  return { worktreeId, worktreePath, sessionId };
 }
 
 /**
@@ -532,6 +628,11 @@ export function openInternalResource(
     options.botId ??
     extractBotIdFromSpaceKey(wbState.activeSpaceKey) ??
     extractBotIdFromSpaceKey(wbState.lastBotSpaceKey);
+  const {
+    worktreeId: resolvedWorktreeId,
+    worktreePath: resolvedWorktreePath,
+    sessionId: resolvedSessionId,
+  } = resolveResourceWorktreeContext(raw, ctx, options);
 
   if (LOCALHOST_URL_RE.test(raw)) {
     if (targetBotId) {
@@ -541,6 +642,8 @@ export function openInternalResource(
           kind: 'browser',
           title: raw,
           url: raw,
+          sessionId: resolvedSessionId,
+          worktreeId: resolvedWorktreeId,
           reuseOrigin: true,
         },
         'secondary',
@@ -574,10 +677,7 @@ export function openInternalResource(
   if (targetBotId) {
     const fileTitle = resolved.file.split('/').pop() || resolved.file;
     if (!resolved.isDir && HTML_EXT_RE.test(resolved.file) && !hasLine) {
-      const worktreeRoot =
-        ctx?.activeWorktreePath?.trim() ||
-        ctx?.worktrees?.[0]?.path.trim() ||
-        null;
+      const worktreeRoot = resolvedWorktreePath;
       const localFileUrl = buildLocalFileUrl(worktreeRoot, resolved.file);
       wbActions.openToolTab(
         targetBotId,
@@ -586,6 +686,8 @@ export function openInternalResource(
           title: fileTitle,
           filePath: resolved.file,
           url: localFileUrl ?? '',
+          sessionId: resolvedSessionId,
+          worktreeId: resolvedWorktreeId,
           allowedLocalRoot: worktreeRoot ?? undefined,
         },
         'secondary',
@@ -606,6 +708,8 @@ export function openInternalResource(
         kind: 'file',
         title: fileTitle,
         filePath: resolved.file,
+        sessionId: resolvedSessionId,
+        worktreeId: resolvedWorktreeId,
         viewMode,
         revealLine: hasLine ? ref.startLine : undefined,
       },

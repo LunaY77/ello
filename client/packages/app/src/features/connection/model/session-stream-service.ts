@@ -182,11 +182,25 @@ export class SessionStreamService {
         }
         break;
       }
-      case 'tool.finished':
-      case 'system.notice': {
+      case 'tool.finished': {
         void qc.invalidateQueries({
           queryKey: queryKeys.transcript(sessionId),
         });
+        break;
+      }
+      case 'system.notice': {
+        const noticeCode =
+          typeof event.payload.code === 'string' ? event.payload.code : '';
+        void qc.invalidateQueries({
+          queryKey: queryKeys.transcript(sessionId),
+        });
+        void qc.invalidateQueries({
+          queryKey: queryKeys.session(sessionId),
+        });
+        if (noticeCode === 'bot.create_offer.resolved') {
+          void qc.invalidateQueries({ queryKey: queryKeys.bots() });
+          void qc.invalidateQueries({ queryKey: queryKeys.bootstrap() });
+        }
         break;
       }
       case 'context.updated': {

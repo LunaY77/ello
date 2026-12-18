@@ -280,8 +280,19 @@ export class ChangeSyncBridge {
             this.#patchPagedLists<Session>(['sessions'], (s) =>
               s.id === id ? patchSessionRecord(s, payload, revision) : s,
             );
-            if (typeof payload.latest_seq === 'number') {
+            const noticeCode =
+              typeof payload.code === 'string' ? payload.code : '';
+            if (
+              typeof payload.latest_seq === 'number' ||
+              typeof payload.seq === 'number' ||
+              noticeCode === 'bot.create_offer' ||
+              noticeCode === 'bot.create_offer.resolved'
+            ) {
               void qc.invalidateQueries({ queryKey: queryKeys.transcript(id) });
+            }
+            if (noticeCode === 'bot.create_offer.resolved') {
+              needsBots = true;
+              needsBootstrap = true;
             }
             if (
               typeof payload.unread_count === 'number' ||

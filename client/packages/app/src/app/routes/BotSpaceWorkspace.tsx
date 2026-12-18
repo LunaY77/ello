@@ -38,7 +38,7 @@ import {
 } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
-import type { Session, Worktree } from '@/lib/api';
+import type { Bot, Session, Worktree } from '@/lib/api';
 import { buildLocalFileUrl } from '@/lib/desktop';
 import { navigate } from '@/lib/navigation';
 import { useRunEndedTreeInvalidation } from '@/lib/workbench/run-ended-tree-sync';
@@ -89,7 +89,12 @@ interface SpacePaneContentProps {
   codeWorktreeId: string | null;
   codeWorktreePath: string | null;
   terminalWorktreeId: string | null;
-  bootstrapWorktrees: readonly Pick<Worktree, 'id' | 'path'>[];
+  cachedSessions: readonly Pick<Session, 'id' | 'worktree_id' | 'project_id'>[];
+  botsForWorktreeFallback: readonly Pick<Bot, 'id' | 'project_ids'>[];
+  bootstrapWorktrees: readonly Pick<
+    Worktree,
+    'id' | 'path' | 'project_id' | 'is_primary'
+  >[];
   onBindWorktree: () => void;
   onCreateTab: (action: NewSpaceTabAction, targetPane: SpacePaneKey) => void;
 }
@@ -110,6 +115,8 @@ function SpacePaneContent({
   codeWorktreeId,
   codeWorktreePath,
   terminalWorktreeId,
+  cachedSessions,
+  botsForWorktreeFallback,
   bootstrapWorktrees,
   onBindWorktree,
   onCreateTab,
@@ -125,13 +132,25 @@ function SpacePaneContent({
     );
   }
 
-  // 工具标签携带的显式 worktreeId（经有效工作树列表校验）优先于共享回退值，防止跨标签切换或关闭源子会话后丢失目录上下文
+  // 工具标签携带的显式 worktreeId（经有效工作树列表校验）优先于共享回退值，防止跨标签切换或关闭源子会话后丢失目录上下文；
+  // 若标签未携带 worktreeId（例如历史持久化标签或旧入口打开的 file 标签），先按 tab.sessionId 反查其绑定工作区，再兜底当前工作区 codeWorktreeId。
   const tabWorktreeValid =
     Boolean(tab.worktreeId) &&
     (bootstrapWorktrees.length === 0 ||
       bootstrapWorktrees.some((wt) => wt.id === tab.worktreeId));
+  const tabSessionWorktreeId =
+    !tabWorktreeValid && tab.sessionId
+      ? resolveCodeWorktreeId({
+          contextSession: cachedSessions.find((s) => s.id === tab.sessionId),
+          botId: tab.botId ?? botId,
+          bots: botsForWorktreeFallback,
+          bootstrapWorktrees,
+        })
+      : null;
   const tabCodeWorktreeId =
-    tabWorktreeValid && tab.worktreeId ? tab.worktreeId : codeWorktreeId;
+    tabWorktreeValid && tab.worktreeId
+      ? tab.worktreeId
+      : (tabSessionWorktreeId ?? codeWorktreeId);
   const tabCodeWorktreePath =
     (tabCodeWorktreeId
       ? (bootstrapWorktrees.find((wt) => wt.id === tabCodeWorktreeId)?.path ??
@@ -388,6 +407,7 @@ function SpacePaneContent({
             filePath={filePath}
             worktreeId={tabCodeWorktreeId}
             viewMode={mode}
+            onBindWorktree={onBindWorktree}
             onViewModeChange={(nextMode) => {
               wbActions.updateSpaceTab(spaceKey, tab.id, {
                 viewMode: nextMode,
@@ -615,16 +635,36 @@ export function BotSpaceWorkspace({
   );
 
   const { data: contextSession } = useSession(contextSessionId);
+  const resolvedContextSession = useMemo(
+    () =>
+      contextSession ??
+      (contextSessionId
+        ? cachedSessions.find((s) => s.id === contextSessionId)
+        : undefined),
+    [cachedSessions, contextSession, contextSessionId],
+  );
+  const botsForWorktreeFallback = useMemo(() => {
+    if (!botDetail) return bots;
+    const exists = bots.some((b) => b.id === botDetail.id);
+    return exists
+      ? bots.map((b) => (b.id === botDetail.id ? botDetail : b))
+      : [...bots, botDetail];
+  }, [botDetail, bots]);
 
   const codeWorktreeId = useMemo(
     () =>
       resolveCodeWorktreeId({
-        contextSession,
+        contextSession: resolvedContextSession,
         botId,
-        bots,
+        bots: botsForWorktreeFallback,
         bootstrapWorktrees,
       }),
-    [bootstrapWorktrees, botId, bots, contextSession],
+    [
+      bootstrapWorktrees,
+      botId,
+      botsForWorktreeFallback,
+      resolvedContextSession,
+    ],
   );
   const codeWorktreePath = useMemo(() => {
     if (!codeWorktreeId) return null;
@@ -790,6 +830,8 @@ export function BotSpaceWorkspace({
           codeWorktreeId={codeWorktreeId}
           codeWorktreePath={codeWorktreePath}
           terminalWorktreeId={terminalWorktreeId}
+          cachedSessions={cachedSessions}
+          botsForWorktreeFallback={botsForWorktreeFallback}
           bootstrapWorktrees={bootstrapWorktrees}
           onBindWorktree={handleBindWorktree}
           onCreateTab={onCreateTab}
@@ -864,6 +906,8 @@ export function BotSpaceWorkspace({
             codeWorktreeId={codeWorktreeId}
             codeWorktreePath={codeWorktreePath}
             terminalWorktreeId={terminalWorktreeId}
+            cachedSessions={cachedSessions}
+            botsForWorktreeFallback={botsForWorktreeFallback}
             bootstrapWorktrees={bootstrapWorktrees}
             onBindWorktree={handleBindWorktree}
             onCreateTab={onCreateTab}

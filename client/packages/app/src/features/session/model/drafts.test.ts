@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { visibleDrafts } from './drafts';
+import { placeDrafts, segmentDraftItems, visibleDrafts } from './drafts';
+import { buildSteps } from './steps';
 
 import type { StreamBuffer as Draft } from '@/store/stream-buffer';
 import { RecordBuilder } from '@/testing/record-builder';
@@ -65,9 +66,15 @@ describe('visibleDrafts', () => {
     expect(
       visibleDrafts([mixed], base().reasoning('想').text('答').build()),
     ).toEqual([]);
-    // 别的运行的推理不算。
-    const other = base().runEnded().runStarted().reasoning('想').build();
-    expect(visibleDrafts([mixed], other)).toEqual([mixed]);
+    // 别的运行的推理不算（当前运行尚未落盘 run.ended 时，不因其他运行的同名思考误退场）。
+    const otherRun = new RecordBuilder().runStarted().reasoning('想').build();
+    const activeRun2Draft = draft({
+      runId: '2'.padStart(32, '0'),
+      items: mixed.items,
+    });
+    expect(visibleDrafts([activeRun2Draft], otherRun)).toEqual([
+      activeRun2Draft,
+    ]);
   });
 
   it("keeps the new draft when the previous request's record arrives late and both outputs start the same", () => {
@@ -134,5 +141,130 @@ describe('visibleDrafts', () => {
     expect(remainingStreaming[0]?.items).toEqual([
       { kind: 'reasoning', itemIndex: 0, text: '先梳理一下思路' },
     ]);
+  });
+
+  it('retires any draft immediately when persisted records already contain run.ended for its runId', () => {
+    // 即使 SSE 漏收终态事件导致 draft.ended 仍为 false，持久化记录已含该 runId 的 run.ended 时必须彻底退场
+    const cancelledRecords = new RecordBuilder()
+      .owner('第一轮任务', 1)
+      .runStarted()
+      .runEnded('cancelled')
+      .owner('继续', 2)
+      .runStarted()
+      .build();
+    const staleUnended = draft({
+      id: 21,
+      runId: RUN,
+      ended: false,
+      baseline: 1,
+      items: [{ kind: 'text', itemIndex: 0, text: '第一轮半截输出' }],
+    });
+    expect(visibleDrafts([staleUnended], cancelledRecords)).toEqual([]);
+  });
+});
+
+describe('placeDrafts', () => {
+  it('anchors an earlier run draft right after its own turn instead of below a newer user turn', () => {
+    const run1 = '1'.padStart(32, '0');
+    const run2 = '2'.padStart(32, '0');
+    const { steps } = buildSteps(
+      new RecordBuilder()
+        .owner('帮我分析', 1)
+        .runStarted()
+        .owner('继续', 2)
+        .runStarted()
+        .build(),
+    );
+    const turns = [
+      { key: steps[0]?.key ?? '1', steps: steps.slice(0, 2) },
+      { key: steps[2]?.key ?? '3', steps: steps.slice(2, 4) },
+    ];
+    const draft1 = draft({
+      id: 1,
+      runId: run1,
+      ended: true,
+      baseline: 2,
+      items: [{ kind: 'text', itemIndex: 0, text: '第一轮草稿' }],
+    });
+    const draft2 = draft({
+      id: 2,
+      runId: run2,
+      ended: false,
+      baseline: 4,
+      items: [{ kind: 'text', itemIndex: 0, text: '第二轮正在输出' }],
+    });
+
+    const placed = placeDrafts(turns, [draft1, draft2], run2);
+    const turn1Key = turns[0]?.key ?? '';
+    const turn2Key = turns[1]?.key ?? '';
+    expect(placed.afterTurn.get(turn1Key)).toEqual([draft1]);
+    expect(placed.afterTurn.get(turn2Key)).toEqual([draft2]);
+    expect(placed.tail).toEqual([]);
+  });
+
+  it('anchors an ended draft by baseline when run.started is absent and keeps a live newer draft at tail', () => {
+    const { steps } = buildSteps(
+      new RecordBuilder().owner('第一轮', 1).owner('继续', 2).build(),
+    );
+    const turns = [
+      { key: steps[0]?.key ?? '1', steps: steps.slice(0, 1) },
+      { key: steps[1]?.key ?? '2', steps: steps.slice(1, 2) },
+    ];
+    const oldEnded = draft({
+      id: 10,
+      runId: 'run-old',
+      ended: true,
+      baseline: 1,
+    });
+    const liveNew = draft({
+      id: 11,
+      runId: 'run-new',
+      ended: false,
+      baseline: 1,
+    });
+
+    const placed = placeDrafts(turns, [oldEnded, liveNew], 'run-new');
+    const turn1Key = turns[0]?.key ?? '';
+    const turn2Key = turns[1]?.key ?? '';
+    expect(placed.afterTurn.get(turn1Key)).toEqual([oldEnded]);
+    expect(placed.afterTurn.get(turn2Key)).toBeUndefined();
+    expect(placed.tail).toEqual([liveNew]);
+  });
+});
+
+describe('segmentDraftItems', () => {
+  it('keeps same-phase reasoning above same-index text without crossing a tool barrier and assigns unique keys', () => {
+    const segments = segmentDraftItems([
+      { kind: 'text', itemIndex: 0, text: '阶段1正文' },
+      { kind: 'reasoning', itemIndex: 0, text: '阶段1思考' },
+      {
+        kind: 'tool',
+        callId: 'c1',
+        name: 'Bash',
+        displayTitle: 'Bash',
+        argumentsSummary: 'ls',
+        outputSummary: '',
+        outcome: 'ok',
+        startedAt: '2026-12-18T10:00:00Z',
+        finishedAt: '2026-12-18T10:00:01Z',
+      },
+      { kind: 'text', itemIndex: 0, text: '阶段2正文' },
+      { kind: 'reasoning', itemIndex: 0, text: '阶段2思考' },
+    ]);
+
+    expect(
+      segments.map((s) =>
+        s.kind === 'tools'
+          ? `tools:${s.tools[0]?.callId ?? ''}`
+          : `${s.kind}:${s.text}`,
+      ),
+    ).toEqual([
+      'reasoning:阶段1思考',
+      'text:阶段1正文',
+      'tools:c1',
+      'reasoning:阶段2思考',
+      'text:阶段2正文',
+    ]);
+    expect(new Set(segments.map((s) => s.key)).size).toBe(segments.length);
   });
 });

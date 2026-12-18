@@ -216,6 +216,8 @@ export const DeliverablePillsBar = memo(function DeliverablePillsBar({
       treeStale: isStale,
       projects,
       worktrees: scopedWorktrees,
+      activeWorktreeId: effectiveWorktreeId,
+      activeSessionId: effectiveSessionId,
       activeWorktreePath: effectiveWorktreePath,
       recentTurnTouchedPaths: touched.recentTurnTouchedPaths,
       recentTurnReadPaths: touched.recentTurnReadPaths,

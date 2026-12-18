@@ -46,6 +46,7 @@ import {
   useWorktreeGitDiff,
 } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
+import { describeError } from '@/lib/errors';
 import type { SpaceFileViewMode } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
@@ -460,6 +461,8 @@ export interface MarkdownRichPreviewProps {
   onViewModeChange: (mode: SpaceFileViewMode) => void;
   /** 源码模式插槽（由上层路由传入 `CodeBrowserPanel`，保持单向架构）。 */
   sourceSlot?: ReactNode;
+  /** 可选：缺少工作区绑定时的引导回调。 */
+  onBindWorktree?: () => void;
   /** 测试/Storybook 直接注入 Markdown 内容。 */
   contentOverride?: string;
   /** 测试/Storybook 直接注入 Diff 文本。 */
@@ -480,6 +483,7 @@ export function MarkdownRichPreview({
   viewMode,
   onViewModeChange,
   sourceSlot,
+  onBindWorktree,
   contentOverride,
   diffOverride,
 }: MarkdownRichPreviewProps) {
@@ -537,6 +541,26 @@ export function MarkdownRichPreview({
   );
 
   const markdownContent = contentOverride ?? fileQuery.data?.content ?? '';
+  const isRemotePreview = contentOverride === undefined;
+  const isMissingWorktree =
+    isRemotePreview &&
+    !fileQuery.isReadOnlyLocal &&
+    !fileQuery.resolvedWorktreeId;
+  const isPreviewLoading =
+    isRemotePreview &&
+    !isMissingWorktree &&
+    (fileQuery.isLoading ||
+      (!fileQuery.isError && fileQuery.data === undefined));
+  const isPreviewError =
+    isRemotePreview && !isMissingWorktree && fileQuery.isError;
+  const isDocumentEmpty = isRemotePreview
+    ? fileQuery.data !== undefined && markdownContent === ''
+    : markdownContent === '';
+  const previewErrorMessage = isPreviewError
+    ? fileQuery.error
+      ? describeError(fileQuery.error).text
+      : pick({ zh: '文档加载失败', en: 'Failed to load document' })
+    : '';
   const tocItems = useMemo(
     () => extractMarkdownToc(markdownContent),
     [markdownContent],
@@ -743,12 +767,58 @@ export function MarkdownRichPreview({
               isNarrow ? 'px-3.5 py-4' : 'px-6 py-5',
             )}
           >
-            {fileQuery.isLoading && contentOverride === undefined ? (
-              <div className="text-xs text-muted-foreground">
+            {isPreviewLoading ? (
+              <div
+                data-testid="markdown-preview-loading"
+                className="text-xs text-muted-foreground"
+              >
                 {pick({ zh: '正在加载文档…', en: 'Loading document…' })}
               </div>
-            ) : !markdownContent ? (
-              <div className="text-xs text-muted-foreground">
+            ) : isMissingWorktree ? (
+              <div
+                data-testid="markdown-preview-no-workspace"
+                className="flex flex-col items-start gap-2.5 text-xs text-muted-foreground"
+              >
+                <span>
+                  {pick({
+                    zh: '未绑定工作区，无法解析文档路径',
+                    en: 'No workspace bound; unable to resolve document path',
+                  })}
+                </span>
+                {onBindWorktree && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={onBindWorktree}
+                  >
+                    {pick({ zh: '绑定工作目录', en: 'Bind workspace' })}
+                  </Button>
+                )}
+              </div>
+            ) : isPreviewError ? (
+              <div
+                role="alert"
+                data-testid="markdown-preview-error"
+                className="flex flex-col items-start gap-2.5 text-xs text-destructive"
+              >
+                <span>{previewErrorMessage}</span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => {
+                    void fileQuery.refetch();
+                  }}
+                >
+                  {pick({ zh: '重试', en: 'Retry' })}
+                </Button>
+              </div>
+            ) : isDocumentEmpty ? (
+              <div
+                data-testid="markdown-preview-empty"
+                className="text-xs text-muted-foreground"
+              >
                 {pick({ zh: '文档为空', en: 'Document is empty' })}
               </div>
             ) : (

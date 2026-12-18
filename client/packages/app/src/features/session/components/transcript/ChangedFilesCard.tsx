@@ -30,6 +30,10 @@ export interface ChangedFilesCardProps {
   defaultExpanded?: boolean;
   /** 可选：当前已知工作区列表，供点击文件行解析本地绝对路径（如 `.html` 直开内置浏览器）。 */
   worktrees?: readonly Pick<Worktree, 'id' | 'path'>[];
+  /** 可选：当前会话绑定的 Worktree ID，用于透传给右分屏代码/文档标签。 */
+  worktreeId?: string | null;
+  /** 可选：当前会话 ID，用于透传给右分屏代码/文档标签。 */
+  sessionId?: string | null;
 }
 
 const DEFAULT_VISIBLE_ROWS = 5;
@@ -78,6 +82,8 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
   onOpenFile,
   defaultExpanded = true,
   worktrees,
+  worktreeId,
+  sessionId,
 }: ChangedFilesCardProps) {
   const { pick } = useI18n();
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -196,7 +202,13 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
                 } else {
                   openInternalResource(
                     { path: item.path, isDir: false },
-                    worktrees ? { worktrees } : undefined,
+                    worktrees || worktreeId || sessionId
+                      ? {
+                          worktrees,
+                          activeWorktreeId: worktreeId,
+                          activeSessionId: sessionId,
+                        }
+                      : undefined,
                   );
                 }
               };

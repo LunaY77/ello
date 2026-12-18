@@ -645,6 +645,8 @@ export function useResolvedWorkspaceFile(
   data: FileContentResponse | undefined;
   isLoading: boolean;
   isError: boolean;
+  /** 统一文件读取错误对象，供预览页展示具体失败原因与重试入口。 */
+  error: unknown;
   resolvedPath: string;
   resolvedWorktreeId: string | null;
   isReadOnlyLocal: boolean;
@@ -747,6 +749,11 @@ export function useResolvedWorkspaceFile(
       data: localTextQuery.data,
       isLoading: localTextQuery.isLoading,
       isError: !isElectronDesktop() || localTextQuery.isError,
+      error:
+        localTextQuery.error ??
+        (!isElectronDesktop()
+          ? new Error('仅桌面端支持读取工作区外本机文件')
+          : null),
       resolvedPath: localTextQuery.data?.path ?? mapped.targetPath,
       resolvedWorktreeId: null,
       isReadOnlyLocal: true,
@@ -759,6 +766,7 @@ export function useResolvedWorkspaceFile(
       data: fallbackFileQuery.data,
       isLoading: fallbackFileQuery.isLoading,
       isError: fallbackFileQuery.isError,
+      error: fallbackFileQuery.error,
       resolvedPath: matchedFallbackPath,
       resolvedWorktreeId: mapped.targetWorktreeId,
       isReadOnlyLocal: false,
@@ -774,6 +782,7 @@ export function useResolvedWorkspaceFile(
     isError:
       primaryQuery.isError &&
       (!shouldSearchFallback || !fallbackSearchQuery.isLoading),
+    error: primaryQuery.error ?? fallbackSearchQuery.error,
     resolvedPath: mapped.targetPath,
     resolvedWorktreeId: mapped.targetWorktreeId,
     isReadOnlyLocal: false,
