@@ -287,15 +287,17 @@ func (h *codexHandle) handleNotification(method string, params json.RawMessage) 
 		if delta := extractCodexDelta(params); delta != "" {
 			h.mu.Lock()
 			h.textChunks = append(h.textChunks, delta)
+			itemIdx := h.deltaPhase.CurrentItemIndex()
 			h.mu.Unlock()
-			core.EmitEvent(h.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: delta})
+			core.EmitEvent(h.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: delta, ItemIndex: itemIdx})
 		}
 	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
 		if delta := extractCodexDelta(params); delta != "" {
 			h.mu.Lock()
 			h.thinkingChunks = append(h.thinkingChunks, delta)
+			itemIdx := h.deltaPhase.CurrentItemIndex()
 			h.mu.Unlock()
-			core.EmitEvent(h.req, sse.EventThinkingDelta, core.DeltaEventPayload{Delta: delta})
+			core.EmitEvent(h.req, sse.EventThinkingDelta, core.DeltaEventPayload{Delta: delta, ItemIndex: itemIdx})
 		}
 	case "item/started":
 		h.handleItemStarted(params)
@@ -337,6 +339,9 @@ func (h *codexHandle) handleItemStarted(params json.RawMessage) {
 	}
 	id, _ := core.ExtractStrictJSONString(item.ID)
 	callID := core.FirstNonEmpty(id, itemType)
+	h.mu.Lock()
+	h.deltaPhase.MarkToolPhase()
+	h.mu.Unlock()
 	core.EmitEvent(h.req, sse.EventToolStarted, core.ToolStartedEventPayload{
 		CallID:       callID,
 		Name:         itemType,
@@ -359,12 +364,14 @@ func (h *codexHandle) handleItemCompleted(params json.RawMessage) {
 		if text, ok := core.ExtractStrictJSONString(item.Text); ok && text != "" {
 			h.mu.Lock()
 			empty := len(h.textChunks) == 0
+			var itemIdx int
 			if empty {
 				h.textChunks = append(h.textChunks, text)
+				itemIdx = h.deltaPhase.CurrentItemIndex()
 			}
 			h.mu.Unlock()
 			if empty {
-				core.EmitEvent(h.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: text})
+				core.EmitEvent(h.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: text, ItemIndex: itemIdx})
 			}
 		}
 		return
@@ -378,6 +385,9 @@ func (h *codexHandle) handleItemCompleted(params json.RawMessage) {
 	if status, _ := core.ExtractStrictJSONString(item.Status); status == "failed" || status == "declined" {
 		outcome = "failed"
 	}
+	h.mu.Lock()
+	h.deltaPhase.MarkToolPhase()
+	h.mu.Unlock()
 	core.EmitEvent(h.req, sse.EventToolFinished, core.ToolFinishedEventPayload{
 		CallID:  callID,
 		Name:    itemType,

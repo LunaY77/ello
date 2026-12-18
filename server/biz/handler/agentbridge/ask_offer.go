@@ -13,9 +13,10 @@ import (
 
 	bridgemodel "github.com/LunaY77/ello/server/biz/model/agentbridge"
 	"github.com/LunaY77/ello/server/biz/pack"
-	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -226,12 +227,15 @@ func truncateRunes(s string, maxLen int) string {
 }
 
 // CreateBotOffer handles POST /internal/v1/bots/offer (HTTP 201 Created).
+// It delegates directly to session.Service.CreateBotOffer so the proposal is
+// written as a bot.create_offer system.notice node in the session's JSONL v4
+// journal and broadcast live over the session SSE bus.
 func (h *Handler) CreateBotOffer(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireCallerScope(ctx, c)
 	if !ok {
 		return
 	}
-	if h == nil || h.bots == nil {
+	if h == nil || h.botOffers == nil {
 		WriteInternalError(c, http.StatusServiceUnavailable, "BOT_OFFER_PORT_UNAVAILABLE", "Bot offer service is not configured on internal bridge.", false, nil)
 		return
 	}
@@ -240,23 +244,25 @@ func (h *Handler) CreateBotOffer(ctx context.Context, c *app.RequestContext) {
 		WriteDomainError(c, err)
 		return
 	}
-	var toolsCfg *botsvc.OfferToolsConfig
+	var toolsCfg *sessionsvc.BotOfferToolsConfig
 	if req.ToolsConfig != nil {
-		toolsCfg = &botsvc.OfferToolsConfig{
+		toolsCfg = &sessionsvc.BotOfferToolsConfig{
 			Web:      req.ToolsConfig.GetWeb(),
 			Browser:  req.ToolsConfig.GetBrowser(),
 			Terminal: req.ToolsConfig.GetTerminal(),
 		}
 	}
-	resp, err := h.bots.CreateBotOffer(ctx, botsvc.CreateBotOfferInput{
-		SessionID:             scope.SessionID,
-		ProposerBotID:         scope.BotID,
-		RunID:                 nonEmptyPtr(scope.RunID),
+	var harnessID *sse.HarnessID
+	if req.DefaultHarnessId != nil {
+		hid := sse.HarnessID(*req.DefaultHarnessId)
+		harnessID = &hid
+	}
+	resp, err := h.botOffers.CreateBotOffer(ctx, scope.SessionID, scope.BotID, nonEmptyPtr(scope.RunID), sessionsvc.BotCreateOfferRequest{
 		Name:                  req.GetName(),
 		Role:                  req.GetRole(),
 		AvatarRef:             req.AvatarRef,
 		InitialSoul:           req.GetInitialSoul(),
-		DefaultHarnessID:      req.DefaultHarnessId,
+		DefaultHarnessID:      harnessID,
 		DefaultModel:          req.DefaultModel,
 		DefaultEffort:         req.GetDefaultEffort(),
 		DefaultFast:           req.GetDefaultFast(),

@@ -1359,3 +1359,130 @@ func TestAgyQuotaPollerSingleflightFirstCallerCancelDoesNotBreakSibling(t *testi
 		}
 	})
 }
+
+func TestAgyLoadSessionSuppressesHistoryReplay(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	sink := newCapturingSink(nil)
+	adapter := hagy.NewAdapter(hagy.Options{
+		Binary:     "agy",
+		CmdFactory: helperCmdFactory("agy-acp-load-replay"),
+	})
+	defer func() { _ = adapter.Close() }()
+
+	ref := "acp_hist_sess_1"
+	h, err := adapter.Start(ctx, core.RunRequest{
+		RunID:      "run_load_replay",
+		SessionID:  "sess_load_replay",
+		HarnessRef: &ref,
+		Inputs:     []scheduler.RunInputItem{{Text: "retry"}},
+		Boundary:   core.ExecutionBoundary{CWD: t.TempDir()},
+		EventSink:  sink,
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	out, err := h.Wait(ctx)
+	if err != nil || out.Status != scheduler.RunStatusCompleted {
+		t.Fatalf("Wait failed: out=%+v err=%v", out, err)
+	}
+	if out.AssistantText != "FRESH_TURN_2_REPLY" {
+		t.Fatalf("expected only fresh turn 2 reply without historical replay, got %q", out.AssistantText)
+	}
+	for _, ev := range sink.snapshot() {
+		payload := string(ev.Payload)
+		if strings.Contains(payload, "HISTORICAL_") || strings.Contains(payload, "old_tool") {
+			t.Fatalf("historical replay leaked into live SSE event %s: %s", ev.EventType, payload)
+		}
+	}
+}
+
+func TestAgyApprovalDynamicOptionIDAndPhasedItemIndex(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	adapter := hagy.NewAdapter(hagy.Options{
+		Binary:     "agy",
+		CmdFactory: helperCmdFactory("agy-acp-perm-options"),
+	})
+	defer func() { _ = adapter.Close() }()
+
+	cwd := t.TempDir()
+	// 1. Approve path selects advertised optionId="allow" and increments item_index across tool boundary.
+	sinkApprove := newCapturingSink(nil)
+	hAllow, err := adapter.Start(ctx, core.RunRequest{
+		RunID:          "run_opt_allow",
+		SessionID:      "sess_opt_allow",
+		PermissionMode: permission.ModeFullAccess,
+		Inputs:         []scheduler.RunInputItem{{Text: "approve"}},
+		Boundary:       core.ExecutionBoundary{CWD: cwd},
+		EventSink:      sinkApprove,
+		Approval:       &core.PermissionApprovalBridge{},
+	})
+	if err != nil {
+		t.Fatalf("Start allow: %v", err)
+	}
+	outAllow, err := hAllow.Wait(ctx)
+	if err != nil || outAllow.Status != scheduler.RunStatusCompleted {
+		t.Fatalf("Wait allow: out=%+v err=%v", outAllow, err)
+	}
+	if !strings.Contains(outAllow.AssistantText, `"optionId":"allow"`) {
+		t.Fatalf("expected dynamic optionId=allow in ACP response, got %q", outAllow.AssistantText)
+	}
+
+	var gotDeltaPhases []struct {
+		ev    sse.EventType
+		delta string
+		idx   int
+	}
+	for _, ev := range sinkApprove.snapshot() {
+		if ev.EventType != sse.EventTextDelta && ev.EventType != sse.EventThinkingDelta {
+			continue
+		}
+		var p core.DeltaEventPayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			t.Fatalf("unmarshal delta payload: %v", err)
+		}
+		gotDeltaPhases = append(gotDeltaPhases, struct {
+			ev    sse.EventType
+			delta string
+			idx   int
+		}{ev: ev.EventType, delta: p.Delta, idx: p.ItemIndex})
+	}
+	if len(gotDeltaPhases) < 4 {
+		t.Fatalf("expected >=4 delta events across 2 phases, got %+v", gotDeltaPhases)
+	}
+	if gotDeltaPhases[0].idx != 0 || gotDeltaPhases[1].idx != 0 {
+		t.Fatalf("expected pre-tool deltas at item_index=0, got %+v", gotDeltaPhases[:2])
+	}
+	if gotDeltaPhases[2].idx != 1 || gotDeltaPhases[3].idx != 1 {
+		t.Fatalf("expected post-tool deltas at item_index=1, got %+v", gotDeltaPhases[2:4])
+	}
+
+	// 2. Deny path selects advertised reject_once optionId="deny".
+	denyBridge := &core.PermissionApprovalBridge{
+		Engine: permission.NewEngine(nil, nil),
+		InteractiveApprover: func(_ context.Context, _ core.ApprovalRequest) (core.ApprovalDecision, error) {
+			return core.ApprovalDecision{Approved: false, Reason: "blocked"}, nil
+		},
+	}
+	hDeny, err := adapter.Start(ctx, core.RunRequest{
+		RunID:          "run_opt_deny",
+		SessionID:      "sess_opt_deny",
+		PermissionMode: permission.ModeAsk,
+		Inputs:         []scheduler.RunInputItem{{Text: "deny"}},
+		Boundary:       core.ExecutionBoundary{CWD: cwd},
+		Approval:       denyBridge,
+	})
+	if err != nil {
+		t.Fatalf("Start deny: %v", err)
+	}
+	outDeny, err := hDeny.Wait(ctx)
+	if err != nil || outDeny.Status != scheduler.RunStatusCompleted {
+		t.Fatalf("Wait deny: out=%+v err=%v", outDeny, err)
+	}
+	if !strings.Contains(outDeny.AssistantText, `"optionId":"deny"`) {
+		t.Fatalf("expected dynamic reject optionId=deny in ACP response, got %q", outDeny.AssistantText)
+	}
+}

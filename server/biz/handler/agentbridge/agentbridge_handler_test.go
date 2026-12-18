@@ -17,6 +17,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/network/standard"
 
+	"github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	bridgehandler "github.com/LunaY77/ello/server/biz/handler/agentbridge"
 	bothandler "github.com/LunaY77/ello/server/biz/handler/bot"
@@ -27,6 +28,8 @@ import (
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -226,8 +229,23 @@ func TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E(t *testing.T) {
 		},
 	}
 
+	sessBus := sse.NewEventBus(sse.BusOptions{})
+	t.Cleanup(sessBus.Close)
+	jStore, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(t.TempDir(), "sessions")})
+	if err != nil {
+		t.Fatalf("journal.NewStore: %v", err)
+	}
+	sessSvc, err := sessionsvc.NewService(sessionsvc.Options{
+		DB:           bundle.DB(),
+		JournalStore: jStore,
+		Bus:          sessBus,
+	})
+	if err != nil {
+		t.Fatalf("sessionsvc.NewService: %v", err)
+	}
+
 	bh := bridgehandler.NewHandler(
-		bundle.Bots, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters,
+		sessSvc, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters,
 		bridgehandler.WithRedactor(stubRedactor{}),
 		bridgehandler.WithSlotReleaser(slots),
 	)
@@ -322,6 +340,12 @@ func TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E(t *testing.T) {
 	if r.StatusCode != http.StatusForbidden || !strings.Contains(string(b), "SWARM_SCOPE_FORBIDDEN") {
 		t.Fatalf("forged X-Ello-Bot-Id = %d, want 403 SWARM_SCOPE_FORBIDDEN (%s)", r.StatusCode, string(b))
 	}
+	sub, subErr := sessBus.Subscribe(*botA.HomeSessionID, "")
+	if subErr != nil {
+		t.Fatalf("sessBus.Subscribe: %v", subErr)
+	}
+	defer sub.Close()
+
 	r, b = doReq(t, http.MethodPost, bridgeBase+"/internal/v1/bots/offer", "run-tok-a", map[string]string{
 		"X-Ello-Bot-Id":     botA.ID,
 		"X-Ello-Session-Id": *botA.HomeSessionID,
@@ -334,12 +358,47 @@ func TestInternalAgentBridgeAll11RoutesAndScopeIsolationE2E(t *testing.T) {
 	if r.StatusCode != http.StatusCreated {
 		t.Fatalf("POST /internal/v1/bots/offer = %d, want 201 (%s)", r.StatusCode, string(b))
 	}
-	var offerResp botsvc.CreateOfferResult
+	var offerResp sessionsvc.BotCreateOfferResponse
 	if err := json.Unmarshal(b, &offerResp); err != nil {
 		t.Fatalf("unmarshal offerResp: %v", err)
 	}
-	if offerResp.Status != "pending" || len(offerResp.Proposal.ProjectIDs) != 1 || offerResp.Proposal.ProjectIDs[0] != "proj_bridge" {
+	if offerResp.Status != sessionsvc.BotOfferPending || len(offerResp.Proposal.ProjectIDs) != 1 || offerResp.Proposal.ProjectIDs[0] != "proj_bridge" {
 		t.Fatalf("unexpected offerResp: %+v", offerResp)
+	}
+	// Confirm session SSE received system.notice for bot.create_offer.
+	waitSSECtx, cancelSSE := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelSSE()
+	sseItem, ok := sub.Next(waitSSECtx)
+	if !ok || sseItem.Event == nil || sseItem.Event.Event != sse.EventSystemNotice || !strings.Contains(string(sseItem.Event.Payload), offerResp.OfferID) {
+		t.Fatalf("unexpected SSE event for bot offer: ok=%v item=%+v", ok, sseItem)
+	}
+	// Confirm .v4.jsonl journal persisted bot.create_offer system.notice and is readable via ListRecords.
+	recs, recErr := sessSvc.ListRecords(context.Background(), *botA.HomeSessionID, sessionsvc.RecordsRequest{Limit: 50})
+	if recErr != nil {
+		t.Fatalf("ListRecords: %v", recErr)
+	}
+	foundOfferRecord := false
+	for _, rec := range recs.Items {
+		if rec.Kind == journal.KindSystemNotice && strings.Contains(string(rec.Data), offerResp.OfferID) {
+			foundOfferRecord = true
+			break
+		}
+	}
+	if !foundOfferRecord {
+		t.Fatalf("expected bot.create_offer system.notice in .v4.jsonl records, got %+v", recs.Items)
+	}
+	// Confirm ResolveBotOffer persists bot.create_offer.resolved and broadcasts SSE.
+	resolved, resErr := sessSvc.ResolveBotOffer(context.Background(), *botA.HomeSessionID, offerResp.OfferID, sessionsvc.ResolveBotOfferRequest{
+		Status: sessionsvc.BotOfferDismissed,
+	})
+	if resErr != nil || resolved.Status != sessionsvc.BotOfferDismissed {
+		t.Fatalf("ResolveBotOffer failed: resp=%+v err=%v", resolved, resErr)
+	}
+	waitResolveCtx, cancelResolve := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelResolve()
+	resItem, ok := sub.Next(waitResolveCtx)
+	if !ok || resItem.Event == nil || resItem.Event.Event != sse.EventSystemNotice || !strings.Contains(string(resItem.Event.Payload), sessionsvc.BotCreateOfferResolvedCode) {
+		t.Fatalf("unexpected SSE event for ResolveBotOffer: ok=%v item=%+v", ok, resItem)
 	}
 	// Confirm qa_bot was NOT silently created in DB.
 	if _, err := bundle.Bots.GetByName(context.Background(), "qa_bot"); err == nil {
@@ -535,7 +594,7 @@ func TestInternalBridgeScopeHeaderAntiSpoofingAllRoutes(t *testing.T) {
 	}
 
 	bh := bridgehandler.NewHandler(
-		bundle.Bots, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters,
+		nil, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters,
 	)
 	bridgeBase, stopBridge := startHertz(t, func(h *server.Hertz) {
 		bridgerouter.RegisterProtected(h, bh, bridgerouter.MiddlewareConfig{RunTokens: verifier})
@@ -654,7 +713,7 @@ func TestAskWaiterPreRegistrationAndResetHomeSessionWakeup(t *testing.T) {
 		},
 	}
 	bh := bridgehandler.NewHandler(
-		bundle.Bots, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters,
+		nil, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters,
 		bridgehandler.WithSlotReleaser(slots),
 	)
 	bridgeBase, stopBridge := startHertz(t, func(h *server.Hertz) {
@@ -761,8 +820,19 @@ func TestCreateBotOfferValidation(t *testing.T) {
 			},
 		},
 	}
+	jStore, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(t.TempDir(), "sessions")})
+	if err != nil {
+		t.Fatalf("journal.NewStore: %v", err)
+	}
+	sessSvc, err := sessionsvc.NewService(sessionsvc.Options{
+		DB:           bundle.DB(),
+		JournalStore: jStore,
+	})
+	if err != nil {
+		t.Fatalf("sessionsvc.NewService: %v", err)
+	}
 	bh := bridgehandler.NewHandler(
-		bundle.Bots, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters,
+		sessSvc, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters,
 	)
 	bridgeBase, stopBridge := startHertz(t, func(h *server.Hertz) {
 		bridgerouter.RegisterProtected(h, bh, bridgerouter.MiddlewareConfig{RunTokens: verifier})
@@ -796,11 +866,11 @@ func TestCreateBotOfferValidation(t *testing.T) {
 	if r.StatusCode != http.StatusCreated {
 		t.Fatalf("valid offer = %d, want 201 (%s)", r.StatusCode, string(b))
 	}
-	var got botsvc.CreateOfferResult
+	var got sessionsvc.BotCreateOfferResponse
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatalf("unmarshal valid offer: %v", err)
 	}
-	if got.Proposal.DefaultHarnessID != "claude" || got.Proposal.DefaultEffort != "xhigh" {
+	if got.Proposal.DefaultHarnessID != sse.HarnessClaude || got.Proposal.DefaultEffort != "xhigh" {
 		t.Fatalf("unexpected valid offer proposal: %+v", got.Proposal)
 	}
 }

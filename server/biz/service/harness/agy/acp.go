@@ -157,6 +157,7 @@ type ACPClient struct {
 	sinks            map[string]ACPNotificationHandler
 	approvalHandlers map[string]core.RPCRequestHandler
 	earlyBuffer      map[string][]ACPNotification
+	suppressNotify   map[string]int
 	closed           bool
 	unhealthy        bool
 }
@@ -212,6 +213,7 @@ func newACPClientWithArgs(
 		sinks:            make(map[string]ACPNotificationHandler),
 		approvalHandlers: make(map[string]core.RPCRequestHandler),
 		earlyBuffer:      make(map[string][]ACPNotification),
+		suppressNotify:   make(map[string]int),
 	}
 	client.rpc = core.NewJSONRPCClient(procCtx, mp, client.dispatchServerRequest, client.dispatchNotification)
 
@@ -249,6 +251,14 @@ func (c *ACPClient) initialize(ctx context.Context) error {
 		return err
 	}
 	return nil
+}
+
+// ClearEarlyBuffer discards any buffered pre-route notifications for sessionID
+// (such as post-session setup or stale replay frames) before attaching live turn routes.
+func (c *ACPClient) ClearEarlyBuffer(sessionID string) {
+	c.mu.Lock()
+	delete(c.earlyBuffer, sessionID)
+	c.mu.Unlock()
 }
 
 // RegisterSessionRoutes atomically attaches both the notification consumer and
@@ -320,7 +330,29 @@ func (c *ACPClient) NewSession(ctx context.Context, cwd, model string) (ACPSessi
 
 // LoadSession resumes an existing ACP sessionId via `session/load` and returns
 // any session configOptions reported by the server.
+//
+// Replay-isolation invariant: `agy acp` replays prior turns as `session/update`
+// notifications while `session/load` executes. Because the JSON-RPC reader loop
+// delivers notifications synchronously before resolving the `session/load`
+// response, suppressing notifications for sessionID across the RPC call and
+// clearing earlyBuffer[sessionID] guarantees historical turns never leak into
+// the subsequent Prompt's live stream.
 func (c *ACPClient) LoadSession(ctx context.Context, sessionID, cwd string) ([]ACPConfigOption, error) {
+	c.mu.Lock()
+	c.suppressNotify[sessionID]++
+	delete(c.earlyBuffer, sessionID)
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		if n := c.suppressNotify[sessionID] - 1; n > 0 {
+			c.suppressNotify[sessionID] = n
+		} else {
+			delete(c.suppressNotify, sessionID)
+		}
+		delete(c.earlyBuffer, sessionID)
+		c.mu.Unlock()
+	}()
+
 	callCtx, cancel := context.WithTimeout(ctx, c.rpcTimeout)
 	defer cancel()
 	res, err := c.rpc.Call(callCtx, "session/load", acpLoadSessionParams{
@@ -429,6 +461,7 @@ func (c *ACPClient) Close() error {
 	c.sinks = make(map[string]ACPNotificationHandler)
 	c.approvalHandlers = make(map[string]core.RPCRequestHandler)
 	c.earlyBuffer = make(map[string][]ACPNotification)
+	c.suppressNotify = make(map[string]int)
 	c.mu.Unlock()
 
 	c.rpc.Close()
@@ -465,6 +498,10 @@ func (c *ACPClient) dispatchNotification(method string, params json.RawMessage) 
 	}
 	note := ACPNotification{Method: method, Params: params}
 	c.mu.Lock()
+	if c.suppressNotify[sid] > 0 {
+		c.mu.Unlock()
+		return
+	}
 	sink := c.sinks[sid]
 	if sink == nil {
 		buf := c.earlyBuffer[sid]

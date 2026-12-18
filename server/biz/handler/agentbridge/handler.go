@@ -14,10 +14,10 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 
-	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	botinbox "github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	botmemory "github.com/LunaY77/ello/server/biz/service/bot/memory"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
 	wsworkbench "github.com/LunaY77/ello/server/biz/service/workspacert/workbench"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -44,6 +44,17 @@ type SlotReleaser interface {
 	ReacquireSlot(ctx context.Context, scope workitem.InternalCallerScope, inboxItemID string) error
 }
 
+// BotOfferService persists pending inline bot creation proposals to the
+// session's JSONL v4 journal and broadcasts system.notice SSE events.
+type BotOfferService interface {
+	CreateBotOffer(
+		ctx context.Context,
+		sessionID, proposerBotID string,
+		runID *string,
+		req sessionsvc.BotCreateOfferRequest,
+	) (*sessionsvc.BotCreateOfferResponse, error)
+}
+
 // WorktreeEnvelope wraps internal worktree bridge payloads in {ok: true, data: ...}.
 type WorktreeEnvelope struct {
 	OK   bool `json:"ok"`
@@ -51,9 +62,10 @@ type WorktreeEnvelope struct {
 }
 
 // Handler wires all 21 local-only Internal Agent Bridge routes to
-// biz/service/bot and biz/service/workspacert via explicit constructor injection.
+// biz/service/session, biz/service/bot, and biz/service/workspacert via explicit
+// constructor injection.
 type Handler struct {
-	bots      *botsvc.Service
+	botOffers BotOfferService
 	memory    *botmemory.Service
 	items     *workitem.Service
 	inbox     *botinbox.Service
@@ -97,7 +109,7 @@ func WithWorktree(w *wsrt.InternalWorktreeService) HandlerOption {
 
 // NewHandler constructs a thin Internal Agent Bridge Handler.
 func NewHandler(
-	bots *botsvc.Service,
+	botOffers BotOfferService,
 	memory *botmemory.Service,
 	items *workitem.Service,
 	inbox *botinbox.Service,
@@ -105,11 +117,11 @@ func NewHandler(
 	opts ...HandlerOption,
 ) *Handler {
 	h := &Handler{
-		bots:    bots,
-		memory:  memory,
-		items:   items,
-		inbox:   inbox,
-		waiters: waiters,
+		botOffers: botOffers,
+		memory:    memory,
+		items:     items,
+		inbox:     inbox,
+		waiters:   waiters,
 	}
 	for _, opt := range opts {
 		if opt != nil {

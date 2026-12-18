@@ -305,13 +305,26 @@ func (a *Adapter) classifyAndMaybeTrip(text string, cause error) error {
 
 // --- Live AGY Run Handle ---
 
+type acpPermissionOption struct {
+	OptionID      string `json:"optionId"`
+	OptionIDSnake string `json:"option_id,omitempty"`
+	Name          string `json:"name,omitempty"`
+	Kind          string `json:"kind,omitempty"`
+}
+
+func (o acpPermissionOption) effectiveOptionID() string {
+	return core.FirstNonEmpty(strings.TrimSpace(o.OptionID), strings.TrimSpace(o.OptionIDSnake))
+}
+
 type acpPermissionRequestParams struct {
-	RequestID json.RawMessage `json:"requestId"`
-	ToolCall  json.RawMessage `json:"toolCall"`
+	RequestID json.RawMessage       `json:"requestId"`
+	ToolCall  json.RawMessage       `json:"toolCall"`
+	Options   []acpPermissionOption `json:"options"`
 }
 
 type acpPermissionToolCall struct {
 	ToolCallID json.RawMessage `json:"toolCallId"`
+	Name       json.RawMessage `json:"name"`
 	Title      json.RawMessage `json:"title"`
 	Kind       json.RawMessage `json:"kind"`
 	RawInput   json.RawMessage `json:"rawInput"`
@@ -339,6 +352,7 @@ type agyHandle struct {
 	acpSessionID string
 	textChunks   []string
 	thinkingText []string
+	deltaPhase   core.DeltaPhaseTracker
 	cancelled    bool
 	outcome      scheduler.RunOutcome
 	waitErr      error
@@ -410,6 +424,9 @@ func (h *agyHandle) execute(ctx context.Context) {
 	h.acpSessionID = sid
 	h.mu.Unlock()
 
+	// Discard any pre-prompt buffered notifications (such as config updates or
+	// session-load setup noise) before attaching the live turn consumer.
+	h.client.ClearEarlyBuffer(sid)
 	h.client.RegisterSessionRoutes(sid, h.handleNotification, h.handleACPApproval)
 	defer h.client.UnregisterSessionRoutes(sid)
 
@@ -595,17 +612,22 @@ func (h *agyHandle) handleNotification(n ACPNotification) {
 		if upd.Text != "" {
 			h.mu.Lock()
 			h.textChunks = append(h.textChunks, upd.Text)
+			itemIdx := h.deltaPhase.CurrentItemIndex()
 			h.mu.Unlock()
-			core.EmitEvent(h.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: upd.Text})
+			core.EmitEvent(h.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: upd.Text, ItemIndex: itemIdx})
 		}
 	case "agent_thought_chunk", "thinking_delta":
 		if upd.Text != "" {
 			h.mu.Lock()
 			h.thinkingText = append(h.thinkingText, upd.Text)
+			itemIdx := h.deltaPhase.CurrentItemIndex()
 			h.mu.Unlock()
-			core.EmitEvent(h.req, sse.EventThinkingDelta, core.DeltaEventPayload{Delta: upd.Text})
+			core.EmitEvent(h.req, sse.EventThinkingDelta, core.DeltaEventPayload{Delta: upd.Text, ItemIndex: itemIdx})
 		}
 	case "tool_call":
+		h.mu.Lock()
+		h.deltaPhase.MarkToolPhase()
+		h.mu.Unlock()
 		core.EmitEvent(h.req, sse.EventToolStarted, core.ToolStartedEventPayload{
 			CallID:       upd.ToolID,
 			Name:         upd.ToolName,
@@ -614,6 +636,9 @@ func (h *agyHandle) handleNotification(n ACPNotification) {
 		})
 	case "tool_call_update":
 		if upd.Status == "completed" || upd.Status == "failed" || upd.Status == "error" {
+			h.mu.Lock()
+			h.deltaPhase.MarkToolPhase()
+			h.mu.Unlock()
 			outStatus := "ok"
 			if upd.Status != "completed" {
 				outStatus = "failed"
@@ -644,9 +669,10 @@ func (h *agyHandle) handleACPApproval(ctx context.Context, method string, rawPar
 	reqIDRaw, _ := core.ExtractStrictJSONString(params.RequestID)
 	reqID := core.FirstNonEmpty(tcID, reqIDRaw, "acp_perm")
 
+	name, _ := core.ExtractStrictJSONString(toolCall.Name)
 	title, _ := core.ExtractStrictJSONString(toolCall.Title)
 	kind, _ := core.ExtractStrictJSONString(toolCall.Kind)
-	toolName := core.FirstNonEmpty(title, kind, "tool")
+	toolName := core.FirstNonEmpty(name, title, kind, "tool")
 	rawArgs := core.NormalizeJSONObjectRaw(toolCall.RawInput)
 
 	decision := core.DecideApprovalWithEvents(
@@ -657,12 +683,90 @@ func (h *agyHandle) handleACPApproval(ctx context.Context, method string, rawPar
 		permission.ToolInputFromJSON(rawArgs),
 		rawArgs,
 	)
+	return acpPermissionResponse{
+		Outcome: selectACPPermissionOutcome(decision, params.Options),
+	}, nil
+}
+
+// selectACPPermissionOutcome maps an Ello approval verdict onto the concrete
+// optionId advertised by the peer in `session/request_permission`.
+//
+// Protocol invariant: `agy acp` assigns its own optionId strings (for example
+// `"allow"` with kind `"allow_once"` and `"deny"` with kind `"reject_once"`),
+// so replying with a hardcoded `"allow_once"` causes AGY to treat the choice
+// as unrecognized and reject the tool call. Matching by `kind` ensures every
+// ACP server's optionId is echoed verbatim, falling back to `"allow_once"` /
+// `"cancelled"` only when no matching option is provided.
+func selectACPPermissionOutcome(decision core.ApprovalDecision, options []acpPermissionOption) acpPermissionOutcome {
 	if decision.Approved {
-		return acpPermissionResponse{
-			Outcome: acpPermissionOutcome{Outcome: "selected", OptionID: "allow_once"},
-		}, nil
+		if id := pickAllowOptionID(decision.RememberScope, options); id != "" {
+			return acpPermissionOutcome{Outcome: "selected", OptionID: id}
+		}
+		return acpPermissionOutcome{Outcome: "selected", OptionID: "allow_once"}
 	}
-	return acpPermissionResponse{Outcome: acpPermissionOutcome{Outcome: "cancelled"}}, nil
+	if id := pickRejectOptionID(options); id != "" {
+		return acpPermissionOutcome{Outcome: "selected", OptionID: id}
+	}
+	return acpPermissionOutcome{Outcome: "cancelled"}
+}
+
+func pickAllowOptionID(rememberScope string, options []acpPermissionOption) string {
+	preferredKinds := []string{"allow_once", "allow_always"}
+	switch strings.ToLower(strings.TrimSpace(rememberScope)) {
+	case "session", "project", "always":
+		preferredKinds = []string{"allow_always", "allow_once"}
+	}
+	for _, wantKind := range preferredKinds {
+		for _, opt := range options {
+			if strings.EqualFold(strings.TrimSpace(opt.Kind), wantKind) {
+				if id := opt.effectiveOptionID(); id != "" {
+					return id
+				}
+			}
+		}
+	}
+	for _, opt := range options {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(opt.Kind)), "allow") {
+			if id := opt.effectiveOptionID(); id != "" {
+				return id
+			}
+		}
+	}
+	for _, opt := range options {
+		lowerKind := strings.ToLower(strings.TrimSpace(opt.Kind))
+		if strings.HasPrefix(lowerKind, "reject") || strings.HasPrefix(lowerKind, "deny") {
+			continue
+		}
+		id := opt.effectiveOptionID()
+		if id == "" {
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(id), "allow") || strings.Contains(strings.ToLower(opt.Name), "allow") {
+			return id
+		}
+	}
+	return ""
+}
+
+func pickRejectOptionID(options []acpPermissionOption) string {
+	for _, wantKind := range []string{"reject_once", "reject_always"} {
+		for _, opt := range options {
+			if strings.EqualFold(strings.TrimSpace(opt.Kind), wantKind) {
+				if id := opt.effectiveOptionID(); id != "" {
+					return id
+				}
+			}
+		}
+	}
+	for _, opt := range options {
+		lowerKind := strings.ToLower(strings.TrimSpace(opt.Kind))
+		if strings.HasPrefix(lowerKind, "reject") || strings.HasPrefix(lowerKind, "deny") {
+			if id := opt.effectiveOptionID(); id != "" {
+				return id
+			}
+		}
+	}
+	return ""
 }
 
 func (h *agyHandle) finishSuccess(sid string, res ACPPromptResult) {
@@ -682,7 +786,10 @@ func (h *agyHandle) finishSuccess(sid string, res ACPPromptResult) {
 	text := h.joinedText()
 	if text == "" && res.Text != "" {
 		text = res.Text
-		core.EmitEvent(h.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: res.Text})
+		h.mu.Lock()
+		itemIdx := h.deltaPhase.CurrentItemIndex()
+		h.mu.Unlock()
+		core.EmitEvent(h.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: res.Text, ItemIndex: itemIdx})
 	}
 	var ctxTok int64
 	if usage != nil {

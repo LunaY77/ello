@@ -240,6 +240,7 @@ type codexHandle struct {
 	turnID         string
 	textChunks     []string
 	thinkingChunks []string
+	deltaPhase     core.DeltaPhaseTracker
 	inputTokens    int64
 	outputTokens   int64
 	cacheRead      int64

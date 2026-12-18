@@ -812,3 +812,94 @@ func TestDetailedVersionProberAndApprovalErrorSurfacing(t *testing.T) {
 		t.Fatalf("secret leaked into approval error reason: %q", dec.Reason)
 	}
 }
+
+func TestClaudeAndCodexPhasedDeltaItemIndex(t *testing.T) {
+	// 1. Claude StreamState increments item_index across tool_use / tool_result boundaries.
+	claudeSink := newCapturingSink(nil)
+	claudeReq := core.RunRequest{
+		RunID:     "run_claude_phase",
+		SessionID: "sess_claude_phase",
+		HarnessID: sse.HarnessClaude,
+		EventSink: claudeSink,
+	}
+	redactor := eventbus.NewSecretRedactor()
+	st := claude.NewStreamState(200_000)
+	frames := []string{
+		`{"type":"stream_event","event":{"delta":{"type":"thinking_delta","thinking":"t0"}}}`,
+		`{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"a0"}}}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call_1","name":"bash","input":{"command":"pwd"}}]}}`,
+		`{"type":"tool_result","tool_use_id":"call_1","name":"bash","content":"ok","is_error":false}`,
+		`{"type":"stream_event","event":{"delta":{"type":"thinking_delta","thinking":"t1"}}}`,
+		`{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"a1"}}}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call_2","name":"read","input":{"path":"a.go"}}]}}`,
+		`{"type":"tool_result","tool_use_id":"call_2","name":"read","content":"pkg","is_error":false}`,
+		`{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"a2"}}}`,
+	}
+	for _, f := range frames {
+		st.TranslateFrame(json.RawMessage(f), claudeReq, redactor)
+	}
+	wantClaude := []int{0, 0, 1, 1, 2}
+	var gotClaude []int
+	for _, ev := range claudeSink.snapshot() {
+		if ev.EventType != sse.EventTextDelta && ev.EventType != sse.EventThinkingDelta {
+			continue
+		}
+		var p core.DeltaEventPayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			t.Fatalf("unmarshal claude delta: %v", err)
+		}
+		gotClaude = append(gotClaude, p.ItemIndex)
+	}
+	if len(gotClaude) != len(wantClaude) {
+		t.Fatalf("claude delta item_index count = %v, want %v", gotClaude, wantClaude)
+	}
+	for i := range wantClaude {
+		if gotClaude[i] != wantClaude[i] {
+			t.Fatalf("claude delta[%d] item_index = %d, want %d (all=%v)", i, gotClaude[i], wantClaude[i], gotClaude)
+		}
+	}
+
+	// 2. Codex Adapter increments item_index across item/started + item/completed tool boundaries.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	codexSink := newCapturingSink(nil)
+	codexAdapter := codex.NewAdapter(codex.Options{
+		Binary:     "codex",
+		CmdFactory: helperCmdFactory("codex-phased"),
+		ConfigDir:  t.TempDir(),
+		LookupEnv:  func(string) string { return "" },
+	})
+	h, err := codexAdapter.Start(ctx, core.RunRequest{
+		RunID:     "run_codex_phase",
+		SessionID: "sess_codex_phase",
+		Inputs:    []scheduler.RunInputItem{{Text: "multi-step"}},
+		Boundary:  core.ExecutionBoundary{CWD: t.TempDir()},
+		EventSink: codexSink,
+	})
+	if err != nil {
+		t.Fatalf("codex Start: %v", err)
+	}
+	if out, wErr := h.Wait(ctx); wErr != nil || out.Status != scheduler.RunStatusCompleted {
+		t.Fatalf("codex Wait: out=%+v err=%v", out, wErr)
+	}
+	wantCodex := []int{0, 0, 1, 1, 2}
+	var gotCodex []int
+	for _, ev := range codexSink.snapshot() {
+		if ev.EventType != sse.EventTextDelta && ev.EventType != sse.EventThinkingDelta {
+			continue
+		}
+		var p core.DeltaEventPayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			t.Fatalf("unmarshal codex delta: %v", err)
+		}
+		gotCodex = append(gotCodex, p.ItemIndex)
+	}
+	if len(gotCodex) != len(wantCodex) {
+		t.Fatalf("codex delta item_index count = %v, want %v", gotCodex, wantCodex)
+	}
+	for i := range wantCodex {
+		if gotCodex[i] != wantCodex[i] {
+			t.Fatalf("codex delta[%d] item_index = %d, want %d (all=%v)", i, gotCodex[i], wantCodex[i], gotCodex)
+		}
+	}
+}

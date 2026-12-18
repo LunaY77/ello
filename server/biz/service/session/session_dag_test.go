@@ -399,6 +399,24 @@ func TestSessionBotOffersLifecycle(t *testing.T) {
 	}); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected ValidationError for unknown offer status, got %v", err)
 	}
+
+	// Verify antigravity alias normalization (maps to agy with web=true) and targeted project lookup.
+	agyAlias := sse.HarnessID("antigravity")
+	offerAgy, err := fx.svc.CreateBotOffer(ctx, sess.ID, fx.botA, nil, session.BotCreateOfferRequest{
+		Name:             "AGY Helper",
+		Role:             "Research assistant",
+		DefaultHarnessID: &agyAlias,
+		ProjectIDs:       []string{fx.projID, "unmatched_ref"},
+	})
+	if err != nil {
+		t.Fatalf("CreateBotOffer(antigravity): %v", err)
+	}
+	if offerAgy.Proposal.DefaultHarnessID != sse.HarnessAgy || !offerAgy.Proposal.ToolsConfig.Web {
+		t.Fatalf("expected antigravity alias normalized to agy with web=true, got %+v", offerAgy.Proposal)
+	}
+	if len(offerAgy.Proposal.ProjectIDs) != 2 || offerAgy.Proposal.ProjectIDs[0] != fx.projID || offerAgy.Proposal.ProjectIDs[1] != "unmatched_ref" {
+		t.Fatalf("unexpected resolved ProjectIDs: %+v", offerAgy.Proposal.ProjectIDs)
+	}
 }
 
 func TestSessionForkBranchesPromoteAndSideChatMerge(t *testing.T) {

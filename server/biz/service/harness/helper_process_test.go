@@ -48,6 +48,8 @@ func TestHelperProcess(t *testing.T) {
 		runClaudeMockGrandchild()
 	case "codex-ok":
 		runCodexMockOK()
+	case "codex-phased":
+		runCodexPhasedMock()
 	case "codex-resume-auth-err":
 		runCodexResumeErrorMock(401, "unauthorized: token expired")
 	case "codex-resume-not-found":
@@ -64,6 +66,10 @@ func TestHelperProcess(t *testing.T) {
 		runAgyLoadErrorMock(-32000, "unauthenticated: sign in required")
 	case "agy-load-not-found":
 		runAgyLoadErrorMock(-32004, "session not found")
+	case "agy-acp-load-replay":
+		runAgyACPLoadReplayMock()
+	case "agy-acp-perm-options":
+		runAgyACPPermOptionsMock()
 	case "agy-acp-concurrent":
 		runAgyACPConcurrentMock()
 	case "agy-login-ok":
@@ -748,6 +754,187 @@ func runAgyLoadErrorMock(errCode int, errMsg string) {
 			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"sessionId": "acp_fresh_fallback"}})
 		case "session/prompt":
 			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"text": "fresh-agy-ok"}})
+		}
+	}
+}
+
+func runCodexPhasedMock() {
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 0, 16*1024), 1024*1024)
+	for sc.Scan() {
+		var frame map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &frame); err != nil {
+			continue
+		}
+		method, _ := frame["method"].(string)
+		id := frame["id"]
+		switch method {
+		case "initialize":
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"serverInfo": map[string]any{"name": "codex-phased-mock"}}})
+		case "thread/start":
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"threadId": "thr_phased_1"}})
+		case "turn/start":
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"turnId": "turn_phased_1"}})
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "method": "item/reasoning/summaryTextDelta", "params": map[string]any{"delta": "plan-0"}})
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"delta": "text-0"}})
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "method": "item/started", "params": map[string]any{"item": map[string]any{"type": "commandExecution", "id": "cmd_1"}}})
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "method": "item/completed", "params": map[string]any{"item": map[string]any{"type": "commandExecution", "id": "cmd_1", "status": "completed", "aggregatedOutput": "ok"}}})
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "method": "item/reasoning/summaryTextDelta", "params": map[string]any{"delta": "plan-1"}})
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"delta": "text-1"}})
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "method": "item/started", "params": map[string]any{"item": map[string]any{"type": "commandExecution", "id": "cmd_2"}}})
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "method": "item/completed", "params": map[string]any{"item": map[string]any{"type": "commandExecution", "id": "cmd_2", "status": "completed", "aggregatedOutput": "ok2"}}})
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"delta": "text-2"}})
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "method": "turn/completed", "params": map[string]any{"turn": map[string]any{"status": "completed"}}})
+		}
+	}
+}
+
+func runAgyACPLoadReplayMock() {
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 0, 16*1024), 1024*1024)
+	for sc.Scan() {
+		var frame map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &frame); err != nil {
+			continue
+		}
+		method, _ := frame["method"].(string)
+		id := frame["id"]
+		params, _ := frame["params"].(map[string]any)
+		switch method {
+		case "initialize":
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"protocolVersion": 1}})
+		case "session/load":
+			sid, _ := params["sessionId"].(string)
+			// Simulate real `agy acp` replaying prior turn notifications during `session/load`.
+			emitJSONLine(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/update",
+				"params": map[string]any{
+					"sessionId": sid,
+					"update":    map[string]any{"sessionUpdate": "agent_thought_chunk", "content": map[string]any{"text": "HISTORICAL_THOUGHT_TURN_1"}},
+				},
+			})
+			emitJSONLine(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/update",
+				"params": map[string]any{
+					"sessionId": sid,
+					"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"text": "HISTORICAL_TEXT_TURN_1"}},
+				},
+			})
+			emitJSONLine(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/update",
+				"params": map[string]any{
+					"sessionId": sid,
+					"update":    map[string]any{"sessionUpdate": "tool_call", "toolCallId": "old_tc_1", "title": "old_tool", "rawInput": map[string]any{}},
+				},
+			})
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"sessionId": sid}})
+		case "session/prompt":
+			sid, _ := params["sessionId"].(string)
+			emitJSONLine(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/update",
+				"params": map[string]any{
+					"sessionId": sid,
+					"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"text": "FRESH_TURN_2_REPLY"}},
+				},
+			})
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"stopReason": "end_turn"}})
+		}
+	}
+}
+
+func runAgyACPPermOptionsMock() {
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 0, 16*1024), 1024*1024)
+	var (
+		outMu       sync.Mutex
+		permWaiters = make(map[string]chan map[string]any)
+		stateMu     sync.Mutex
+		seq         int
+	)
+	writeOut := func(v any) {
+		outMu.Lock()
+		defer outMu.Unlock()
+		emitJSONLine(v)
+	}
+	for sc.Scan() {
+		var frame map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &frame); err != nil {
+			continue
+		}
+		method, _ := frame["method"].(string)
+		id, hasID := frame["id"]
+		params, _ := frame["params"].(map[string]any)
+		if method == "" && hasID {
+			key := fmt.Sprintf("%v", id)
+			stateMu.Lock()
+			ch := permWaiters[key]
+			delete(permWaiters, key)
+			stateMu.Unlock()
+			if ch != nil {
+				ch <- frame
+			}
+			continue
+		}
+		switch method {
+		case "initialize":
+			writeOut(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"protocolVersion": 1}})
+		case "session/new":
+			seq++
+			writeOut(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"sessionId": fmt.Sprintf("acp_opts_%d", seq)}})
+		case "session/prompt":
+			sid, _ := params["sessionId"].(string)
+			seq++
+			rpcID := fmt.Sprintf("perm_%d", seq)
+			ch := make(chan map[string]any, 1)
+			stateMu.Lock()
+			permWaiters[rpcID] = ch
+			stateMu.Unlock()
+			go func(sid string, promptID any, rpcID string) {
+				// Phase 0: initial thinking + text before tool call.
+				writeOut(map[string]any{
+					"jsonrpc": "2.0", "method": "session/update",
+					"params": map[string]any{"sessionId": sid, "update": map[string]any{"sessionUpdate": "agent_thought_chunk", "content": map[string]any{"text": "think-0"}}},
+				})
+				writeOut(map[string]any{
+					"jsonrpc": "2.0", "method": "session/update",
+					"params": map[string]any{"sessionId": sid, "update": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"text": "pre-tool|"}}},
+				})
+				writeOut(map[string]any{
+					"jsonrpc": "2.0", "method": "session/update",
+					"params": map[string]any{"sessionId": sid, "update": map[string]any{"sessionUpdate": "tool_call", "toolCallId": "tc_1", "title": "echo ok", "rawInput": map[string]any{"CommandLine": "echo ok"}}},
+				})
+				writeOut(map[string]any{
+					"jsonrpc": "2.0", "id": rpcID, "method": "session/request_permission",
+					"params": map[string]any{
+						"sessionId": sid,
+						"toolCall":  map[string]any{"toolCallId": "tc_1", "name": "run_command", "title": "echo ok", "kind": "execute", "rawInput": map[string]any{"CommandLine": "echo ok"}},
+						"options": []map[string]any{
+							{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+							{"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+						},
+					},
+				})
+				resp := <-ch
+				resBytes, _ := json.Marshal(resp["result"])
+				writeOut(map[string]any{
+					"jsonrpc": "2.0", "method": "session/update",
+					"params": map[string]any{"sessionId": sid, "update": map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "tc_1", "title": "echo ok", "status": "completed", "rawOutput": map[string]any{"output": "ok"}}},
+				})
+				// Phase 1: post-tool thinking + text.
+				writeOut(map[string]any{
+					"jsonrpc": "2.0", "method": "session/update",
+					"params": map[string]any{"sessionId": sid, "update": map[string]any{"sessionUpdate": "agent_thought_chunk", "content": map[string]any{"text": "think-1"}}},
+				})
+				writeOut(map[string]any{
+					"jsonrpc": "2.0", "method": "session/update",
+					"params": map[string]any{"sessionId": sid, "update": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"text": "RES=" + string(resBytes)}}},
+				})
+				writeOut(map[string]any{"jsonrpc": "2.0", "id": promptID, "result": map[string]any{"stopReason": "end_turn"}})
+			}(sid, id, rpcID)
 		}
 	}
 }

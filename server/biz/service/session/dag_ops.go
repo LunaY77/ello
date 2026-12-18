@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"gorm.io/gen/field"
 	"gorm.io/gorm"
@@ -1581,6 +1582,80 @@ type botOfferResolvedNoticeMeta struct {
 	ResolvedAt          string  `json:"resolved_at"`
 }
 
+const (
+	maxOfferRoleRunes         = 500
+	maxOfferAvatarRefRunes    = 256
+	maxOfferInitialSoulRunes  = 8000
+	maxOfferDefaultModelRunes = 128
+)
+
+var (
+	validOfferEfforts = map[string]struct{}{
+		"none": {}, "minimal": {}, "low": {}, "medium": {},
+		"high": {}, "xhigh": {}, "max": {}, "ultra": {},
+	}
+	validOfferPermissionModes = map[string]struct{}{
+		"ask": {}, "accept_edits": {}, "smart_auto": {}, "full_access": {},
+	}
+)
+
+type validatedOfferFields struct {
+	name           string
+	harness        *sse.HarnessID
+	effort         string
+	permissionMode string
+}
+
+func validateBotCreateOfferRequest(req BotCreateOfferRequest) (validatedOfferFields, error) {
+	cleanName, err := validateOfferBotName(req.Name)
+	if err != nil {
+		return validatedOfferFields{}, err
+	}
+	if utf8.RuneCountInString(req.Role) > maxOfferRoleRunes {
+		return validatedOfferFields{}, errno.ValidationError.WithMessage(fmt.Sprintf("role length must be <= %d characters.", maxOfferRoleRunes))
+	}
+	if req.AvatarRef != nil && utf8.RuneCountInString(*req.AvatarRef) > maxOfferAvatarRefRunes {
+		return validatedOfferFields{}, errno.ValidationError.WithMessage(fmt.Sprintf("avatar_ref length must be <= %d characters.", maxOfferAvatarRefRunes))
+	}
+	if utf8.RuneCountInString(req.InitialSoul) > maxOfferInitialSoulRunes {
+		return validatedOfferFields{}, errno.ValidationError.WithMessage(fmt.Sprintf("initial_soul length must be <= %d characters.", maxOfferInitialSoulRunes))
+	}
+	if req.DefaultModel != nil && utf8.RuneCountInString(*req.DefaultModel) > maxOfferDefaultModelRunes {
+		return validatedOfferFields{}, errno.ValidationError.WithMessage(fmt.Sprintf("default_model length must be <= %d characters.", maxOfferDefaultModelRunes))
+	}
+	var harnessPtr *sse.HarnessID
+	if req.DefaultHarnessID != nil {
+		trimmed := strings.TrimSpace(string(*req.DefaultHarnessID))
+		if trimmed == "antigravity" {
+			h := sse.HarnessAgy
+			harnessPtr = &h
+		} else if sse.IsValidHarnessID(trimmed) {
+			h := sse.HarnessID(trimmed)
+			harnessPtr = &h
+		} else {
+			return validatedOfferFields{}, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid default_harness_id %q.", string(*req.DefaultHarnessID)))
+		}
+	}
+	effort := strings.TrimSpace(req.DefaultEffort)
+	if effort == "" {
+		effort = "medium"
+	} else if _, ok := validOfferEfforts[effort]; !ok {
+		return validatedOfferFields{}, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid default_effort %q.", req.DefaultEffort))
+	}
+	permMode := strings.TrimSpace(req.DefaultPermissionMode)
+	if permMode == "" {
+		permMode = "accept_edits"
+	} else if _, ok := validOfferPermissionModes[permMode]; !ok {
+		return validatedOfferFields{}, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid default_permission_mode %q.", req.DefaultPermissionMode))
+	}
+	return validatedOfferFields{
+		name:           cleanName,
+		harness:        harnessPtr,
+		effort:         effort,
+		permissionMode: permMode,
+	}, nil
+}
+
 // CreateBotOffer persists a pending inline bot creation proposal into the
 // session's JSONL v4 journal without silently creating any bot entity, and
 // broadcasts a system.notice event on EventBus.
@@ -1590,7 +1665,7 @@ func (s *Service) CreateBotOffer(
 	runID *string,
 	req BotCreateOfferRequest,
 ) (*BotCreateOfferResponse, error) {
-	cleanName, err := validateOfferBotName(req.Name)
+	validated, err := validateBotCreateOfferRequest(req)
 	if err != nil {
 		return nil, err
 	}
@@ -1598,7 +1673,10 @@ func (s *Service) CreateBotOffer(
 	if err != nil {
 		return nil, err
 	}
-	proposerName, proposal := s.buildOfferProposal(ctx, proposerBotID, sessRow.HarnessID, cleanName, req)
+	proposerName, proposal, err := s.buildOfferProposal(ctx, proposerBotID, sessRow.HarnessID, validated, req)
+	if err != nil {
+		return nil, err
+	}
 
 	offerID := constants.MustNewPrefixedID("offer_")
 	offeredAt := s.db.NowISO()
@@ -1638,9 +1716,10 @@ func (s *Service) CreateBotOffer(
 
 func (s *Service) buildOfferProposal(
 	ctx context.Context,
-	proposerBotID, sessionHarness, cleanName string,
+	proposerBotID, sessionHarness string,
+	validated validatedOfferFields,
 	req BotCreateOfferRequest,
-) (string, BotCreateOfferProposal) {
+) (string, BotCreateOfferProposal, error) {
 	proposerName := proposerBotID
 	var botDefaultHarness, botDefaultModel *string
 	if botRow, bErr := s.requireBot(ctx, proposerBotID); bErr == nil {
@@ -1649,9 +1728,9 @@ func (s *Service) buildOfferProposal(
 		botDefaultHarness = &dh
 		botDefaultModel = botRow.DefaultModel
 	}
-	inheritedHarness := resolveOfferHarness(req.DefaultHarnessID, botDefaultHarness, sessionHarness)
+	inheritedHarness := resolveOfferHarness(validated.harness, botDefaultHarness, sessionHarness)
 	inheritedModel := req.DefaultModel
-	if inheritedModel == nil && req.DefaultHarnessID == nil {
+	if inheritedModel == nil && validated.harness == nil {
 		inheritedModel = botDefaultModel
 	}
 	tools := BotOfferToolsConfig{Web: true, Browser: true, Terminal: true}
@@ -1661,28 +1740,24 @@ func (s *Service) buildOfferProposal(
 	if inheritedHarness == sse.HarnessAgy {
 		tools.Web = true
 	}
-	effort := strings.TrimSpace(req.DefaultEffort)
-	if effort == "" {
-		effort = "medium"
-	}
-	permMode := strings.TrimSpace(req.DefaultPermissionMode)
-	if permMode == "" {
-		permMode = "accept_edits"
+	projectIDs, err := s.resolveProjectRefs(ctx, req.ProjectIDs)
+	if err != nil {
+		return "", BotCreateOfferProposal{}, err
 	}
 	return proposerName, BotCreateOfferProposal{
-		Name:                  cleanName,
+		Name:                  validated.name,
 		Role:                  strings.TrimSpace(req.Role),
 		AvatarRef:             trimOptionalPtr(req.AvatarRef),
 		InitialSoul:           strings.TrimSpace(req.InitialSoul),
 		DefaultHarnessID:      inheritedHarness,
 		DefaultModel:          trimOptionalPtr(inheritedModel),
-		DefaultEffort:         effort,
+		DefaultEffort:         validated.effort,
 		DefaultFast:           req.DefaultFast,
-		DefaultPermissionMode: permMode,
-		ProjectIDs:            s.resolveProjectRefs(ctx, req.ProjectIDs),
+		DefaultPermissionMode: validated.permissionMode,
+		ProjectIDs:            projectIDs,
 		ToolsConfig:           tools,
 		ConnectorIDs:          dedupeTrimmed(req.ConnectorIDs),
-	}
+	}, nil
 }
 
 // ResolveBotOffer persists the user's resolution (created / dismissed / pending)
@@ -1767,18 +1842,31 @@ func resolveOfferHarness(reqHarness *sse.HarnessID, botDefault *string, sessionH
 	return sse.NormalizeHarnessID(sessionHarness)
 }
 
-func (s *Service) resolveProjectRefs(ctx context.Context, rawRefs []string) []string {
+// resolveProjectRefs resolves caller-supplied project IDs or case-insensitive
+// project names via a targeted WHERE query (avoiding a full projects table scan).
+func (s *Service) resolveProjectRefs(ctx context.Context, rawRefs []string) ([]string, error) {
 	cleaned := dedupeTrimmed(rawRefs)
 	if len(cleaned) == 0 {
-		return []string{}
+		return []string{}, nil
 	}
-	projects, err := s.db.ReaderQuery.Project.WithContext(ctx).Find()
-	if err != nil {
-		return cleaned
+	lowerRefs := make([]string, len(cleaned))
+	for i, r := range cleaned {
+		lowerRefs[i] = strings.ToLower(r)
 	}
-	byID := make(map[string]struct{}, len(projects))
-	byName := make(map[string]string, len(projects))
-	for _, p := range projects {
+	var rows []struct {
+		ID   string
+		Name string
+	}
+	if err := s.db.ReaderDB.WithContext(ctx).
+		Model(&model.Project{}).
+		Select("id, name").
+		Where("id IN ? OR LOWER(name) IN ?", cleaned, lowerRefs).
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	byID := make(map[string]struct{}, len(rows))
+	byName := make(map[string]string, len(rows))
+	for _, p := range rows {
 		byID[p.ID] = struct{}{}
 		byName[strings.ToLower(p.Name)] = p.ID
 	}
@@ -1796,7 +1884,7 @@ func (s *Service) resolveProjectRefs(ctx context.Context, rawRefs []string) []st
 			out = append(out, target)
 		}
 	}
-	return out
+	return out, nil
 }
 
 func dedupeTrimmed(items []string) []string {
