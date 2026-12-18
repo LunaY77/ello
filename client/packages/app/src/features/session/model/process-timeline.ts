@@ -196,6 +196,11 @@ export type TurnRenderSegment =
       timelineKey: string;
       model: ProcessTimelineModel;
       sourceStepKeys: readonly string[];
+    }
+  | {
+      kind: 'live-text';
+      key: string;
+      text: string;
     };
 
 export interface DraftTimelineOutput {
@@ -893,11 +898,60 @@ function deriveThoughtDurationMs(
 }
 
 /**
- * 将落盘 `Turn.steps` 切分为渲染段：
- * - 凡后续仍有 `reasoning` 或常规 `tools` 的非拒绝文本自动归类为「阶段旁白 Commentary」并入时间线；
+ * 统一活态 Turn 判定（主路径 + 兜底双保险）：
+ * 当且仅当 `runningRunId !== null`、本轮不包含 `run.ended (runId === runningRunId)`，
+ * 且本轮包含 `run.started (runId === runningRunId)` 或任一归属 `runId === runningRunId`
+ * 的已落盘步骤（`reasoning` / `tools` / `text`）时，判定为活态。
+ * `effectiveOpenRun` 参数保留用于调用方签名兼容，判定逻辑以 `runningRunId` 为唯一准绳。
+ */
+export function isTurnLiveForRun(
+  turn: { readonly steps: readonly Step[] },
+  runningRunId: string | null,
+  _effectiveOpenRun: string | null = null,
+): boolean {
+  if (runningRunId === null) return false;
+  let matched = false;
+  for (const step of turn.steps) {
+    if (step.kind === 'run.ended' && step.runId === runningRunId) {
+      return false;
+    }
+    if (step.kind === 'run.started' && step.runId === runningRunId) {
+      matched = true;
+    } else if (
+      (step.kind === 'reasoning' ||
+        step.kind === 'tools' ||
+        step.kind === 'text') &&
+      step.runId === runningRunId
+    ) {
+      matched = true;
+    }
+  }
+  return matched;
+}
+
+function normalizeTimelineText(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/** 从两个可选 ISO 时间戳中选择较早的有效时间（单边存在时直接返回该边）。 */
+function earliestTimestamp(a: string | null, b: string | null): string | null {
+  if (!a) return b;
+  if (!b) return a;
+  const msA = Date.parse(a);
+  const msB = Date.parse(b);
+  if (Number.isFinite(msA) && Number.isFinite(msB)) {
+    return msA <= msB ? a : b;
+  }
+  return Number.isFinite(msA) ? a : b;
+}
+
+/**
+ * 将落盘 `Turn.steps`（以及可选的同轮活跃 `liveDraft`）切分为渲染段：
+ * - 凡后续仍有 `reasoning` 或常规 `tools`（含来自 `liveDraft` 的未落盘过程步骤）的非拒绝文本自动归类为「阶段旁白 Commentary」并入时间线；
+ * - 同轮活跃 `liveDraft` 的未落盘过程项按真实阶段顺序无缝接续在已落盘步骤之后，统一构建 1 条 `ProcessTimeline`（唯一呼吸点、统一 `timelineKey`）；
  * - 交互锚点（`ApprovalCallCard`、`BotCreateOfferCard`、`DelegationStreamGroup`、`RunErrorCard`）
- *   永不吞入折叠，存在锚点时自然切分为前后两段独立 `ProcessTimeline`；
- * - 最终正式答复永远留在时间线之外的最下方主信息流。
+ *   永不吞入折叠，存在锚点时自然切分为前后独立时间线；
+ * - 最终正式答复（落盘 `step:text` 或流式 `live-text`）永远留在时间线之外的最下方主信息流。
  */
 export function buildTurnTimelineSegments(
   steps: readonly Step[],
@@ -905,40 +959,184 @@ export function buildTurnTimelineSegments(
     durationMs: number | null;
     live: boolean;
     hasPendingApproval?: boolean;
+    liveDraft?: Draft | null;
   },
 ): TurnRenderSegment[] {
   let runId: string | null = null;
-  let startedAt: string | null = null;
+  let runStartedAt: string | null = null;
+  let firstPersistedProcessAt: string | null = null;
+  let firstAnyStepAt: string | null = null;
   let runStatus: RunEndStatus | null = null;
   let lastProcessIndex = -1;
+  let lastPersistedToolStepIdx = -1;
+  const persistedToolStepIdxByCallId = new Map<string, number>();
+  const persistedOutputs: {
+    stepIndex: number;
+    kind: 'reasoning' | 'text';
+    normalized: string;
+  }[] = [];
 
   for (let i = 0; i < steps.length; i += 1) {
     const step = steps[i];
     if (!step) continue;
+    if (
+      !firstAnyStepAt &&
+      'at' in step &&
+      typeof step.at === 'string' &&
+      step.at.length > 0
+    ) {
+      firstAnyStepAt = step.at;
+    }
     if (step.kind === 'run.started') {
       if (!runId) runId = step.runId;
-      if (!startedAt) startedAt = step.at;
+      if (!runStartedAt) runStartedAt = step.at;
     } else if (step.kind === 'run.ended') {
       if (!runId) runId = step.runId;
       runStatus = step.status;
+    } else if (
+      (step.kind === 'reasoning' ||
+        step.kind === 'tools' ||
+        step.kind === 'text') &&
+      step.runId &&
+      !runId
+    ) {
+      runId = step.runId;
     }
+
     if (step.kind === 'reasoning') {
       lastProcessIndex = i;
-    } else if (
-      step.kind === 'tools' &&
-      step.calls.some((call) => approvalIdOf(call.metadata) === null)
-    ) {
-      lastProcessIndex = i;
+      if (!firstPersistedProcessAt && step.at) {
+        firstPersistedProcessAt = step.at;
+      }
+      const normalized = normalizeTimelineText(step.text);
+      if (normalized) {
+        persistedOutputs.push({ stepIndex: i, kind: 'reasoning', normalized });
+      }
+    } else if (step.kind === 'tools') {
+      lastPersistedToolStepIdx = i;
+      if (!firstPersistedProcessAt && step.at) {
+        firstPersistedProcessAt = step.at;
+      }
+      for (const call of step.calls) {
+        persistedToolStepIdxByCallId.set(call.callId, i);
+      }
+      if (step.calls.some((call) => approvalIdOf(call.metadata) === null)) {
+        lastProcessIndex = i;
+      }
+    } else if (step.kind === 'text') {
+      if (!firstPersistedProcessAt && step.at) {
+        firstPersistedProcessAt = step.at;
+      }
+      if (!step.refusal) {
+        const normalized = normalizeTimelineText(step.text);
+        if (normalized) {
+          persistedOutputs.push({ stepIndex: i, kind: 'text', normalized });
+        }
+      }
     }
   }
 
+  const activeLiveDraft =
+    options.live &&
+    options.liveDraft &&
+    !options.liveDraft.ended &&
+    options.liveDraft.items.length > 0
+      ? options.liveDraft
+      : null;
+
+  if (!runId && activeLiveDraft?.runId) {
+    runId = activeLiveDraft.runId;
+  }
+
+  // 防御性去重：即便调用方直接传入未经 visibleDrafts 剥离的 liveDraft（或 baseline=null 竞态场景），
+  // 也基于 callId 与消费计数精确剔除已落盘的 tool / reasoning / 阶段旁白，杜绝双份重复渲染。
+  let firstDraftToolStartedAt: string | null = null;
+  let lastMatchedDraftToolIdx = -1;
+  let maxMatchedToolStepIdx = -1;
+  if (activeLiveDraft) {
+    for (let idx = 0; idx < activeLiveDraft.items.length; idx += 1) {
+      const item = activeLiveDraft.items[idx];
+      if (item?.kind !== 'tool') continue;
+      if (!firstDraftToolStartedAt && item.startedAt) {
+        firstDraftToolStartedAt = item.startedAt;
+      }
+      const stepIdx = persistedToolStepIdxByCallId.get(item.callId);
+      if (stepIdx !== undefined) {
+        lastMatchedDraftToolIdx = idx;
+        if (stepIdx > maxMatchedToolStepIdx) {
+          maxMatchedToolStepIdx = stepIdx;
+        }
+      }
+    }
+  }
+
+  const claimedPersistedSteps = new Set<number>();
+  const filteredDraftItems = activeLiveDraft
+    ? activeLiveDraft.items.filter((item, idx) => {
+        if (item.kind === 'tool') {
+          return !persistedToolStepIdxByCallId.has(item.callId);
+        }
+        const normItem = normalizeTimelineText(item.text);
+        if (!normItem) return false;
+        const matchedOutput = persistedOutputs.find((out) => {
+          if (claimedPersistedSteps.has(out.stepIndex)) return false;
+          if (out.kind !== item.kind) return false;
+          if (lastMatchedDraftToolIdx >= 0) {
+            const inRange =
+              idx < lastMatchedDraftToolIdx
+                ? out.stepIndex < maxMatchedToolStepIdx
+                : out.stepIndex > maxMatchedToolStepIdx;
+            if (!inRange) return false;
+          } else if (
+            lastPersistedToolStepIdx >= 0 &&
+            out.stepIndex <= lastPersistedToolStepIdx
+          ) {
+            return false;
+          }
+          return out.normalized.startsWith(normItem);
+        });
+        if (matchedOutput) {
+          claimedPersistedSteps.add(matchedOutput.stepIndex);
+          return false;
+        }
+        return true;
+      })
+    : [];
+
+  const draftSegments =
+    filteredDraftItems.length > 0 ? segmentDraftItems(filteredDraftItems) : [];
+
+  let draftLastProcessIndex = -1;
+  for (let j = 0; j < draftSegments.length; j += 1) {
+    const seg = draftSegments[j];
+    if (seg && (seg.kind === 'reasoning' || seg.kind === 'tools')) {
+      draftLastProcessIndex = j;
+    }
+  }
+  const draftHasProcess = draftLastProcessIndex >= 0;
+
+  // State A 计时起点：优先 run.started.at，兜底取 liveDraft 首个工具 startedAt 或已落盘首个步骤 at
+  const startedAt =
+    runStartedAt ??
+    earliestTimestamp(firstPersistedProcessAt, firstDraftToolStartedAt) ??
+    firstAnyStepAt;
+
   // 检查本轮是否存在位于所有过程之后的最终正式答复
-  const hasFinalAnswer = steps.some(
+  const hasPersistedFinalAnswer = steps.some(
     (step, idx) =>
       step.kind === 'text' &&
       step.text.trim().length > 0 &&
-      (idx > lastProcessIndex || step.refusal),
+      (step.refusal ||
+        Boolean(step.deliverables && step.deliverables.length > 0) ||
+        (!draftHasProcess && idx > lastProcessIndex)),
   );
+  const hasDraftFinalAnswer = draftSegments.some(
+    (seg, idx) =>
+      seg.kind === 'text' &&
+      idx > draftLastProcessIndex &&
+      seg.text.trim().length > 0,
+  );
+  const hasFinalAnswer = hasPersistedFinalAnswer || hasDraftFinalAnswer;
 
   const segments: TurnRenderSegment[] = [];
   let bufferItems: TimelineInputItem[] = [];
@@ -947,7 +1145,10 @@ export function buildTurnTimelineSegments(
 
   const flushTimeline = (isFinalFlush: boolean) => {
     if (bufferItems.length === 0) return;
-    const key = `${bufferKeys[0] ?? `tl-${timelineSeq}`}:proc`;
+    // 有 runId 时始终固定 key 为 run:${runId}:${timelineSeq}:proc，防止首步落盘后 key 跳变触发 ProcessTimeline 卸载重挂
+    const key = runId
+      ? `run:${runId}:${timelineSeq}:proc`
+      : `${bufferKeys[0] ?? `tl-${timelineSeq}`}:proc`;
     const timelineKey = runId ? `run:${runId}:${timelineSeq}` : `trace:${key}`;
     const hasRunningTool = bufferItems.some(
       (item) => item.kind === 'tool' && item.tool.status === 'running',
@@ -1023,10 +1224,10 @@ export function buildTurnTimelineSegments(
     if (
       step.kind === 'text' &&
       !step.refusal &&
-      i < lastProcessIndex &&
+      (i < lastProcessIndex || draftHasProcess) &&
       (!step.deliverables || step.deliverables.length === 0)
     ) {
-      // 位于后续 reasoning / tools 之前的阶段性文本 -> 归入时间线作为阶段旁白（Commentary）
+      // 位于后续 reasoning / tools（含同轮活跃 liveDraft 过程项）之前的阶段性文本 -> 归入时间线作为阶段旁白（Commentary）
       bufferItems.push({
         kind: 'commentary',
         id: step.key,
@@ -1066,12 +1267,56 @@ export function buildTurnTimelineSegments(
     }
 
     // 其余步骤（owner / event / 最终正文 / BotCreateOfferCard / RunErrorCard / run.ended 等）均保留在主信息流
-    flushTimeline(i > lastProcessIndex);
+    flushTimeline(!draftHasProcess && i > lastProcessIndex);
     segments.push({ kind: 'step', step, index: i });
     i += 1;
   }
 
+  // 合流同轮活跃 liveDraft 中尚未落盘的过程项与末尾流式终答
+  const liveFinalTexts: { key: string; text: string }[] = [];
+  if (activeLiveDraft && draftSegments.length > 0) {
+    for (let j = 0; j < draftSegments.length; j += 1) {
+      const seg = draftSegments[j];
+      if (!seg) continue;
+
+      if (seg.kind === 'reasoning') {
+        bufferItems.push({
+          kind: 'thought',
+          id: `draft:${activeLiveDraft.runId}:${seg.key}`,
+          text: seg.text,
+          durationMs: null,
+          streaming: j === draftSegments.length - 1,
+        });
+      } else if (seg.kind === 'tools') {
+        for (const tool of seg.tools) {
+          bufferItems.push({
+            kind: 'tool',
+            tool: streamToolToTimelineTool(tool),
+          });
+        }
+      } else if (j < draftLastProcessIndex) {
+        bufferItems.push({
+          kind: 'commentary',
+          id: `draft:${activeLiveDraft.runId}:${seg.key}`,
+          text: seg.text,
+        });
+      } else if (seg.text.length > 0) {
+        liveFinalTexts.push({
+          key: `draft:${activeLiveDraft.id}:${seg.key}`,
+          text: seg.text,
+        });
+      }
+    }
+  }
+
   flushTimeline(true);
+  for (const item of liveFinalTexts) {
+    segments.push({
+      kind: 'live-text',
+      key: item.key,
+      text: item.text,
+    });
+  }
   return segments;
 }
 

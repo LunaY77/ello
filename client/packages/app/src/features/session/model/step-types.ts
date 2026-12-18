@@ -86,6 +86,7 @@ export type Step =
       turn: false;
       text: string;
       at?: Timestamp;
+      runId?: string;
     }
   | {
       kind: 'text';
@@ -98,6 +99,7 @@ export type Step =
       refusal: boolean;
       /** 助手本轮自动采集的交付产物列表（来自 `meta.metadata.deliverables`）。 */
       deliverables?: readonly StepDeliverableItem[];
+      runId?: string;
     }
   | {
       kind: 'tools';
@@ -105,6 +107,7 @@ export type Step =
       turn: false;
       calls: ToolCall[];
       at?: Timestamp;
+      runId?: string;
     }
   | {
       kind: 'run.started';

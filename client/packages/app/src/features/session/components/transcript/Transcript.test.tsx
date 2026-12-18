@@ -1475,4 +1475,297 @@ describe('Transcript', () => {
     ).toBeTruthy();
     view.unmount();
   });
+
+  it('Issue #275: unifies live Turn + active liveDraft into ONE State A ProcessTimeline with single breathing dot, zero interrupted/completed misread, and preserves zen/hide_successful ActivityLine', () => {
+    getPrefsActions().setLocale('zh-CN');
+    const runId = '1'.padStart(32, '0');
+
+    // 场景 1：已落盘前序步骤（含阶段旁白）+ 活跃 liveDraft（思考 + 运行中工具 + 流式终答）
+    const partialRecords = new RecordBuilder('s-275-merged')
+      .owner('核对当前分支与工作区', 1)
+      .runStarted()
+      .reasoning('先确认 git 状态')
+      .calls({
+        id: 'c-275-1',
+        name: 'bash',
+        args: { command: 'git status -sb' },
+      })
+      .result('c-275-1', 'ok', { stdout: 'clean', stderr: '', exit_code: 0 })
+      .text('接着查看当前分支与工作区状态。')
+      .build();
+
+    const activeDraft: StreamBuffer = {
+      id: 275,
+      runId,
+      ended: false,
+      baseline: 1,
+      items: [
+        { kind: 'reasoning', itemIndex: 1, text: '准备核对远程分支状态' },
+        {
+          kind: 'tool',
+          callId: 'c-275-2',
+          name: 'Bash',
+          displayTitle: 'Bash',
+          argumentsSummary: 'git branch -vv',
+          outputSummary: '',
+          outcome: 'running',
+          startedAt: '2026-12-18T10:00:05Z',
+          finishedAt: null,
+        },
+        { kind: 'text', itemIndex: 2, text: '正在输出最终汇总结论。' },
+      ],
+    };
+
+    const mergedView = renderWithProviders(
+      <Transcript
+        sessionId="s-275-merged"
+        transcript={loaded(partialRecords)}
+        outgoing={[]}
+        runningRunId={runId}
+        drafts={[activeDraft]}
+        noiseLevel="show_all"
+      />,
+    );
+
+    // 唯一 1 个活态 ProcessTimeline + 唯一 1 个蓝色呼吸点
+    const traces = screen.getAllByTestId('process-trace');
+    expect(traces).toHaveLength(1);
+    const firstTrace = traces[0];
+    if (!firstTrace) throw new Error('expected merged process-trace');
+    expect(firstTrace).toHaveAttribute('data-timeline-state', 'live');
+    expect(firstTrace).toHaveTextContent('正在执行');
+    expect(firstTrace).toHaveTextContent('2 次调用');
+    expect(
+      mergedView.container.querySelectorAll('.animate-breathe'),
+    ).toHaveLength(1);
+    // 零误判「已完成」、零「被打断」、零重复「准备运行」
+    expect(screen.queryByText('已完成')).toBeNull();
+    expect(screen.queryByText('被打断')).toBeNull();
+    expect(screen.queryByText('准备运行')).toBeNull();
+    // 阶段旁白归入时间线内部，流式终答位于时间线下方
+    const commentaryNode = within(firstTrace).getByTestId(
+      'timeline-commentary-node',
+    );
+    expect(commentaryNode).toHaveTextContent('接着查看当前分支与工作区状态。');
+    const streamingFinal = screen.getByText(
+      (_, node) =>
+        node?.tagName === 'P' &&
+        node.textContent.trim() === '正在输出最终汇总结论。',
+    );
+    expect(
+      Boolean(
+        firstTrace.compareDocumentPosition(streamingFinal) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    mergedView.unmount();
+
+    // 场景 2：缺 run.started 兜底活态 + 已落盘运行中工具 + 空草稿 -> 仍保持 State A，零「已完成 / 被打断 / 准备运行」
+    const fallbackNoStartRecords = new RecordBuilder('s-275-fallback')
+      .owner('执行测试套件', 1)
+      .runStarted()
+      .calls({
+        id: 'c-275-run',
+        name: 'bash',
+        args: { command: 'pnpm test' },
+      })
+      .build()
+      .filter((line) => line.kind !== 'run.started');
+
+    const fallbackView = renderWithProviders(
+      <Transcript
+        sessionId="s-275-fallback"
+        transcript={loaded(fallbackNoStartRecords)}
+        outgoing={[]}
+        runningRunId={runId}
+        drafts={[]}
+        noiseLevel="show_all"
+      />,
+    );
+
+    const fallbackTraces = screen.getAllByTestId('process-trace');
+    expect(fallbackTraces).toHaveLength(1);
+    expect(fallbackTraces[0]).toHaveAttribute('data-timeline-state', 'live');
+    expect(fallbackTraces[0]).toHaveTextContent('正在执行');
+    expect(fallbackTraces[0]).toHaveTextContent('执行中');
+    expect(
+      fallbackView.container.querySelectorAll('.animate-breathe'),
+    ).toHaveLength(1);
+    expect(
+      fallbackView.container.querySelectorAll('.ello-tl-spinner'),
+    ).toHaveLength(1);
+    expect(screen.queryByText('已完成')).toBeNull();
+    expect(screen.queryByText('被打断')).toBeNull();
+    expect(screen.queryByText('准备运行')).toBeNull();
+    fallbackView.unmount();
+
+    // 场景 3：合流后在 zen 与无可见异常 hide_successful 且尚无终答时，仍保留单行 ActivityLine
+    const routineOnlyLiveDraft: StreamBuffer = {
+      ...activeDraft,
+      id: 276,
+      items: activeDraft.items.filter((item) => item.kind !== 'text'),
+    };
+    const zenView = renderWithProviders(
+      <Transcript
+        sessionId="s-275-zen"
+        transcript={loaded(partialRecords)}
+        outgoing={[]}
+        runningRunId={runId}
+        drafts={[routineOnlyLiveDraft]}
+        noiseLevel="zen"
+      />,
+    );
+    expect(screen.queryByTestId('process-trace')).toBeNull();
+    expect(screen.getByText('正在输出')).toBeInTheDocument();
+    zenView.unmount();
+
+    const hideView = renderWithProviders(
+      <Transcript
+        sessionId="s-275-hide"
+        transcript={loaded(partialRecords)}
+        outgoing={[]}
+        runningRunId={runId}
+        drafts={[routineOnlyLiveDraft]}
+        noiseLevel="hide_successful"
+      />,
+    );
+    expect(screen.getByText('正在输出')).toBeInTheDocument();
+    hideView.unmount();
+  });
+
+  it('PR #276 P1 & P2: deduplicates Stage 1 thoughts/commentary under baseline=null cold-open merge and preserves ProcessTimeline DOM identity across draft flush', async () => {
+    const user = userEvent.setup();
+    getPrefsActions().setLocale('zh-CN');
+    const runId = '1'.padStart(32, '0');
+
+    const startOnlyRecords = new RecordBuilder('s-276-null')
+      .owner('冷打开首轮检查', 1)
+      .runStarted()
+      .build();
+
+    const stage1PersistedRecords = new RecordBuilder('s-276-null')
+      .owner('冷打开首轮检查', 1)
+      .runStarted()
+      .reasoning('阶段一独特思考内容')
+      .text('阶段一独特旁白内容')
+      .calls({
+        id: 'c-null-1',
+        name: 'bash',
+        args: { command: 'git status -sb' },
+      })
+      .result('c-null-1', 'ok', { stdout: 'clean', stderr: '', exit_code: 0 })
+      .build();
+
+    const stage1OnlyDraft: StreamBuffer = {
+      id: 301,
+      runId,
+      ended: false,
+      baseline: null,
+      items: [
+        { kind: 'reasoning', itemIndex: 0, text: '阶段一独特思考内容' },
+        { kind: 'text', itemIndex: 0, text: '阶段一独特旁白内容' },
+        {
+          kind: 'tool',
+          callId: 'c-null-1',
+          name: 'Bash',
+          displayTitle: 'Bash',
+          argumentsSummary: 'git status -sb',
+          outputSummary: '',
+          outcome: 'running',
+          startedAt: '2026-12-18T10:00:01Z',
+          finishedAt: null,
+        },
+      ],
+    };
+
+    const stage2DraftWithNullBaseline: StreamBuffer = {
+      ...stage1OnlyDraft,
+      items: [
+        ...stage1OnlyDraft.items.slice(0, 2),
+        {
+          kind: 'tool',
+          callId: 'c-null-1',
+          name: 'Bash',
+          displayTitle: 'Bash',
+          argumentsSummary: 'git status -sb',
+          outputSummary: 'clean',
+          outcome: 'ok',
+          startedAt: '2026-12-18T10:00:01Z',
+          finishedAt: '2026-12-18T10:00:02Z',
+        },
+        { kind: 'reasoning', itemIndex: 1, text: '阶段二流式思考内容' },
+        {
+          kind: 'tool',
+          callId: 'c-null-2',
+          name: 'Bash',
+          displayTitle: 'Bash',
+          argumentsSummary: 'git branch -vv',
+          outputSummary: '',
+          outcome: 'running',
+          startedAt: '2026-12-18T10:00:03Z',
+          finishedAt: null,
+        },
+      ],
+    };
+
+    let setPhase!: (next: {
+      records: RecordLine[];
+      drafts: StreamBuffer[];
+    }) => void;
+
+    function ColdOpenHarness() {
+      const [state, setState] = useState<{
+        records: RecordLine[];
+        drafts: StreamBuffer[];
+      }>({
+        records: startOnlyRecords,
+        drafts: [stage1OnlyDraft],
+      });
+      setPhase = setState;
+      return (
+        <Transcript
+          sessionId="s-276-null"
+          transcript={loaded(state.records)}
+          outgoing={[]}
+          runningRunId={runId}
+          drafts={state.drafts}
+          noiseLevel="show_all"
+        />
+      );
+    }
+
+    renderWithProviders(<ColdOpenHarness />);
+    const initialTraceNode = screen.getByTestId('process-trace');
+
+    // Step 1: 阶段 1 落盘且 tool.finished 短暂刷空 drafts -> ProcessTimeline DOM 实例保持同一节点（零卸载重挂）
+    act(() => {
+      setPhase({ records: stage1PersistedRecords, drafts: [] });
+    });
+    expect(screen.getByTestId('process-trace')).toBe(initialTraceNode);
+
+    // Step 2: baseline === null 的阶段 2 草稿携带完整历史到达 -> DOM 实例仍不变，且展开全部后阶段 1 思考/旁白严格仅出现 1 次
+    act(() => {
+      setPhase({
+        records: stage1PersistedRecords,
+        drafts: [stage2DraftWithNullBaseline],
+      });
+    });
+    expect(screen.getByTestId('process-trace')).toBe(initialTraceNode);
+
+    await user.click(screen.getByTestId('timeline-live-toggle'));
+    const expandedTrace = screen.getByTestId('process-trace');
+    expect(expandedTrace).toHaveAttribute('data-live-mode', 'all');
+    expect(
+      within(expandedTrace).getAllByText('阶段一独特思考内容'),
+    ).toHaveLength(1);
+    expect(
+      within(expandedTrace).getAllByText('阶段一独特旁白内容'),
+    ).toHaveLength(1);
+    expect(
+      within(expandedTrace).getAllByText('阶段二流式思考内容'),
+    ).toHaveLength(1);
+    expect(
+      within(expandedTrace).getAllByTestId('timeline-tool-row'),
+    ).toHaveLength(2);
+  });
 });

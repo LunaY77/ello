@@ -128,11 +128,61 @@ function remaining(
       (tc) => tc.runId === draft.runId,
     );
     if (!draft.ended) {
-      const sameRunToolIds = new Set(sameRunTools.map((tc) => tc.callId));
-      if (sameRunToolIds.size === 0) return draft.items;
-      const kept = draft.items.filter(
-        (item) => item.kind !== 'tool' || !sameRunToolIds.has(item.callId),
+      if (sameRunTools.length === 0) return draft.items;
+      const sameRunToolSeqById = new Map<string, number>();
+      for (const tc of sameRunTools) {
+        const prev = sameRunToolSeqById.get(tc.callId);
+        if (prev === undefined || tc.seq > prev) {
+          sameRunToolSeqById.set(tc.callId, tc.seq);
+        }
+      }
+      // 只有当草稿自身携带至少一个已落盘 tool（唯一 call_id 证实与持久化记录存在重叠）时，
+      // 才基于该锚点序号前后安全去重已落盘 reasoning / text，绝不破坏无工具草稿的基线隔离语义。
+      let lastMatchedToolIdx = -1;
+      let maxMatchedToolSeq = -1;
+      for (let idx = 0; idx < draft.items.length; idx += 1) {
+        const item = draft.items[idx];
+        if (item?.kind !== 'tool') continue;
+        const seq = sameRunToolSeqById.get(item.callId);
+        if (seq !== undefined) {
+          lastMatchedToolIdx = idx;
+          if (seq > maxMatchedToolSeq) maxMatchedToolSeq = seq;
+        }
+      }
+      if (lastMatchedToolIdx < 0) return draft.items;
+
+      const sameRunOutputs = outputs.filter(
+        (output) => output.runId === draft.runId,
       );
+      const kept: Draft['items'][number][] = [];
+      for (let idx = 0; idx < draft.items.length; idx += 1) {
+        const item = draft.items[idx];
+        if (!item) continue;
+        if (item.kind === 'tool') {
+          if (!sameRunToolSeqById.has(item.callId)) {
+            kept.push(item);
+          }
+          continue;
+        }
+        if (!item.text.trim()) continue;
+        // 位于最后一个已落盘工具之前的段只与 seq < maxMatchedToolSeq 的落盘输出比对，
+        // 位于其后的新阶段段只与 seq > maxMatchedToolSeq 的落盘输出比对，避免误删后续同前缀思考/正文。
+        const normItem = normalize(item.text);
+        const match = sameRunOutputs.find(
+          (output) =>
+            !claimed.has(output.seq) &&
+            output.kind === item.kind &&
+            (idx < lastMatchedToolIdx
+              ? output.seq < maxMatchedToolSeq
+              : output.seq > maxMatchedToolSeq) &&
+            normalize(output.text).startsWith(normItem),
+        );
+        if (match) {
+          claimed.add(match.seq);
+        } else {
+          kept.push(item);
+        }
+      }
       return kept.length === draft.items.length ? draft.items : kept;
     }
     const sameRun = outputs.filter((output) => output.runId === draft.runId);
@@ -252,6 +302,13 @@ export function placeDrafts(
     let minSeq: number | null = null;
     for (const step of turn.steps) {
       if (step.kind === 'run.started' || step.kind === 'run.ended') {
+        runIds.add(step.runId);
+      } else if (
+        (step.kind === 'reasoning' ||
+          step.kind === 'tools' ||
+          step.kind === 'text') &&
+        step.runId
+      ) {
         runIds.add(step.runId);
       }
       const seq = stepSeqOf(step);
