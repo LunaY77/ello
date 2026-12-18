@@ -127,14 +127,18 @@ type decodedRecordView struct {
 	CallID         string
 }
 
-func fetchSessionRecords(
+func fetchSessionRecordsByBranch(
 	ctx context.Context,
 	t *testing.T,
 	client *http.Client,
-	baseURL, token, sessionID string,
+	baseURL, token, sessionID, branch string,
 ) []decodedRecordView {
 	t.Helper()
-	status, body := doAuthJSON(ctx, t, client, token, http.MethodGet, baseURL+"/v1/sessions/"+sessionID+"/records?limit=100", nil)
+	queryStr := "?limit=100"
+	if branch != "" {
+		queryStr = "?branch=" + branch + "&limit=100"
+	}
+	status, body := doAuthJSON(ctx, t, client, token, http.MethodGet, baseURL+"/v1/sessions/"+sessionID+"/records"+queryStr, nil)
 	if status != http.StatusOK {
 		t.Fatalf("GET /v1/sessions/%s/records = %d %s", sessionID, status, body)
 	}
@@ -190,6 +194,15 @@ func fetchSessionRecords(
 		out = append(out, v)
 	}
 	return out
+}
+
+func fetchSessionRecords(
+	ctx context.Context,
+	t *testing.T,
+	client *http.Client,
+	baseURL, token, sessionID string,
+) []decodedRecordView {
+	return fetchSessionRecordsByBranch(ctx, t, client, baseURL, token, sessionID, "")
 }
 
 func waitForRunComplete(
@@ -352,6 +365,32 @@ func TestExternalHarnessesProcessJournalPersistsAcrossRestart(t *testing.T) {
 			}
 			if recs[6].Text != hSpec.finalAnswer || !recs[6].HasFileChanges {
 				t.Fatalf("[%s] harness=%s final record = %+v, want text=%q HasFileChanges=true", phaseLabel, hSpec.id, recs[6], hSpec.finalAnswer)
+			}
+
+			// Verify branch=all includes run.started strictly before process steps and run.ended strictly after.
+			allRecs := fetchSessionRecordsByBranch(ctx, t, client, baseURL, token, sid, "all")
+			wantAll := []struct {
+				kind     string
+				itemType string
+			}{
+				{kind: "session.created"},
+				{kind: "item", itemType: "message"},
+				{kind: "run.started"},
+				{kind: "item", itemType: "reasoning"},
+				{kind: "item", itemType: "message"},
+				{kind: "item", itemType: "function_call"},
+				{kind: "item", itemType: "function_call_output"},
+				{kind: "item", itemType: "reasoning"},
+				{kind: "item", itemType: "message"},
+				{kind: "run.ended"},
+			}
+			if len(allRecs) != len(wantAll) {
+				t.Fatalf("[%s] harness=%s branch=all count=%d, want %d; allRecs=%+v", phaseLabel, hSpec.id, len(allRecs), len(wantAll), allRecs)
+			}
+			for i, w := range wantAll {
+				if allRecs[i].Kind != w.kind || (w.itemType != "" && allRecs[i].ItemType != w.itemType) {
+					t.Fatalf("[%s] harness=%s branch=all[%d]=%+v, want %+v", phaseLabel, hSpec.id, i, allRecs[i], w)
+				}
 			}
 		}
 	}

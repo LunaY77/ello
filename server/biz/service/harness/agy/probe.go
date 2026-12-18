@@ -6,8 +6,13 @@ package agy
 // Security & compliance invariants:
 //   - Isolated probes spawn `agy acp` in an ephemeral 0700 temp directory with
 //     dedicated `--app-data-dir` and `--gemini-dir`, copying ONLY non-sensitive
-//     read-only seed files (`settings.json` and keyring-unavailable marker) via
-//     os.Lstat so host `~/.gemini` state and conversation DBs are never mutated.
+//     read-only seed files (`settings.json`, `cache/antigravity-keyring-unavailable`,
+//     `cache/onboarding.json`, `cache/default_project_id.txt`) from
+//     `~/.gemini/antigravity-cli/` (with fallback to `~/.gemini/`) via os.Lstat
+//     so host `~/.gemini` state and conversation DBs are never mutated and
+//     credentials are never copied or logged.
+//   - Transient cold-start, network, or generic JSON-RPC `-32000` errors without
+//     confirmed unauthenticated evidence NEVER report or cache `authenticated=false`.
 //   - BuildClientInfo rejects any spoofed Google/Antigravity client name, and
 //     AssertNotToollessProxyArgv rejects toolless proxy invocations.
 //   - Any ToS violation trips CircuitBreaker open and evicts the ACP pool until
@@ -20,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -44,10 +50,11 @@ const (
 	MaxConcurrentRuns    = 2
 	MinStaggerMS         = 300
 	agyDiscoveryCacheTTL = 60 * time.Second
-	agyDiscoveryTimeout  = 15 * time.Second
+	agyDiscoveryTimeout  = 25 * time.Second
 	agyDiscoveryCloseTO  = 2 * time.Second
 	agyProbeSeedMaxBytes = 1024 * 1024
 	agyDefaultCtxWindow  = 1_000_000
+	agyDefaultAppDataDir = "antigravity-cli"
 )
 
 // ProhibitedSpoofNames are clientInfo names forbidden by compliance redlines.
@@ -260,9 +267,8 @@ func ClassifyError(text string) *errno.ErrNo {
 		return &e
 	}
 	lower := strings.ToLower(text)
-	authMarkers := []string{"401", "unauthorized", "not logged in", "agy acp --login", "agy --login", "sign in required", "unauthenticated", "oauth"}
-	for _, m := range authMarkers {
-		if strings.Contains(lower, m) {
+	if !isTransientAgyProbeError(nil, text) {
+		if isConfirmedAgyAuthMessage(text) || strings.Contains(lower, "oauth") {
 			e := errno.HarnessAuthRequired.WithMessage("AGY authentication required; sign in with Google via AGY auth flow.")
 			return &e
 		}
@@ -424,6 +430,35 @@ func (c *agyProbeCache) invalidate() {
 	c.snapshot = agyDiscoverySnapshot{}
 }
 
+func (c *agyProbeCache) hasFailedAuthSnapshot() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hasValue && c.snapshot.authKnown && !c.snapshot.authed
+}
+
+// setFromLiveSession updates the cache with models observed during a live ACP
+// `session/new` call and reports whether Registry's outer cached ProbeResult
+// should be invalidated so callers immediately observe the fresh healthy state.
+func (c *agyProbeCache) setFromLiveSession(now time.Time, snap agyDiscoverySnapshot) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	shouldNotify := !c.hasValue ||
+		(c.snapshot.authKnown && !c.snapshot.authed) ||
+		len(c.snapshot.models) != len(snap.models)
+	if !shouldNotify {
+		for i := range snap.models {
+			if c.snapshot.models[i].ModelID != snap.models[i].ModelID {
+				shouldNotify = true
+				break
+			}
+		}
+	}
+	c.hasValue = true
+	c.probedAt = now
+	c.snapshot = cloneAgyDiscoverySnapshot(snap)
+	return shouldNotify
+}
+
 func cloneAgyDiscoverySnapshot(in agyDiscoverySnapshot) agyDiscoverySnapshot {
 	out := agyDiscoverySnapshot{
 		authKnown: in.authKnown,
@@ -539,6 +574,36 @@ func (a *Adapter) probeWithRefresh(ctx context.Context, forceRefresh bool) (core
 	}, nil
 }
 
+// recordLiveSessionDiscovery hydrates probeCache from a live `session/new`
+// response (or invalidates a stale unauthenticated cache entry) so a successful
+// real AGY session immediately clears any prior negative probe state.
+func (a *Adapter) recordLiveSessionDiscovery(availableModels []ACPAvailableModel, configOptions []ACPConfigOption) {
+	if a.probeCache == nil {
+		return
+	}
+	models := FoldACPDiscovery(availableModels, configOptions)
+	if len(models) > 0 {
+		snap := agyDiscoverySnapshot{
+			models:    models,
+			authKnown: true,
+			authed:    true,
+		}
+		if a.probeCache.setFromLiveSession(a.currentTime(), snap) {
+			a.notifyProbeCacheInvalidated()
+		}
+		return
+	}
+	a.invalidateProbeCacheIfUnhealthy()
+}
+
+// invalidateProbeCacheIfUnhealthy clears probeCache and notifies Registry when
+// a real AGY session succeeds while probeCache holds an unauthenticated snapshot.
+func (a *Adapter) invalidateProbeCacheIfUnhealthy() {
+	if a.probeCache != nil && a.probeCache.hasFailedAuthSnapshot() {
+		a.InvalidateProbeCache()
+	}
+}
+
 func (a *Adapter) resolveAgyDiscovery(ctx context.Context, forceRefresh bool) agyDiscoverySnapshot {
 	now := a.currentTime()
 	if !forceRefresh && a.probeCache != nil {
@@ -546,24 +611,43 @@ func (a *Adapter) resolveAgyDiscovery(ctx context.Context, forceRefresh bool) ag
 			return cached
 		}
 	}
-	snap, cacheable := a.runIsolatedAgyACPProbe(ctx)
-	if cacheable && a.probeCache != nil {
-		a.probeCache.set(a.currentTime(), snap)
+	if ctx.Err() != nil {
+		return agyDiscoverySnapshot{}
 	}
-	return snap
+
+	// Coalesce concurrent cold-start discovery probes via singleflight under a
+	// detached context so cancelling one HTTP caller does not abort a shared
+	// subprocess handshake for concurrent callers.
+	ch := a.probeSF.DoChan("discover", func() (any, error) {
+		probeCtx := context.WithoutCancel(ctx)
+		snap, cacheable := a.runIsolatedAgyACPProbe(probeCtx)
+		if cacheable && a.probeCache != nil {
+			a.probeCache.set(a.currentTime(), snap)
+		}
+		return snap, nil
+	})
+	select {
+	case res := <-ch:
+		if snap, ok := res.Val.(agyDiscoverySnapshot); ok {
+			return cloneAgyDiscoverySnapshot(snap)
+		}
+		return agyDiscoverySnapshot{}
+	case <-ctx.Done():
+		return agyDiscoverySnapshot{}
+	}
 }
 
 func (a *Adapter) runIsolatedAgyACPProbe(ctx context.Context) (agyDiscoverySnapshot, bool) {
 	if err := a.Breaker.AssertClosed(); err != nil {
 		return agyDiscoverySnapshot{}, false
 	}
-	tmpRoot, discoveryGemini, err := a.prepareAgyDiscoveryTempDir()
+	appDataDir := fmt.Sprintf("ello-probe-%d-%s", os.Getpid(), randomProbeSuffix())
+	tmpRoot, discoveryGemini, err := a.prepareAgyDiscoveryTempDir(appDataDir)
 	if err != nil {
 		return agyDiscoverySnapshot{}, false
 	}
 	defer func() { _ = os.RemoveAll(tmpRoot) }()
 
-	appDataDir := fmt.Sprintf("ello-probe-%d-%s", os.Getpid(), randomProbeSuffix())
 	extraArgs := []string{"--app-data-dir", appDataDir, "--gemini-dir", discoveryGemini}
 	env := SanitizeACPEnv(core.BaseHostEnv(), map[string]string{
 		"AGY_CLI_DISABLE_AUTO_UPDATE": "true",
@@ -583,13 +667,13 @@ func (a *Adapter) runIsolatedAgyACPProbe(ctx context.Context) (agyDiscoverySnaps
 		a.stopGrace,
 	)
 	if err != nil {
-		return a.handleAgyProbeError(err, "")
+		return a.handleAgyProbeError(ctx, err, "")
 	}
 	defer func() { _ = client.Close() }()
 
 	sessRes, err := client.NewSession(probeCtx, tmpRoot, "")
 	if err != nil {
-		return a.handleAgyProbeError(err, client.StderrText())
+		return a.handleAgyProbeError(ctx, err, client.StderrText())
 	}
 
 	closeCtx, closeCancel := context.WithTimeout(context.WithoutCancel(ctx), agyDiscoveryCloseTO)
@@ -605,36 +689,121 @@ func (a *Adapter) runIsolatedAgyACPProbe(ctx context.Context) (agyDiscoverySnaps
 	return snap, len(models) > 0
 }
 
-func (a *Adapter) handleAgyProbeError(err error, stderrText string) (agyDiscoverySnapshot, bool) {
+func (a *Adapter) handleAgyProbeError(ctx context.Context, err error, stderrText string) (agyDiscoverySnapshot, bool) {
 	combined := strings.TrimSpace(a.redactor.RedactText(err.Error() + " " + stderrText))
 	if match := DetectToSViolation(combined); match != nil {
 		a.Breaker.Trip(match.Reason, match.ErrorCode, match.AppealURL)
 		a.Pool.EvictAll(false)
+		slog.WarnContext(ctx, "isolated AGY ACP probe detected ToS violation; circuit breaker opened",
+			"error_code", match.ErrorCode,
+		)
 		return agyDiscoverySnapshot{}, false
 	}
-	if isAgyAuthProbeError(err, combined) {
+	var rpcCode int
+	var rpcErr *core.JSONRPCError
+	if errors.As(err, &rpcErr) {
+		rpcCode = rpcErr.Code
+	}
+	confirmedAuth := isAgyAuthProbeError(err, combined)
+	slog.WarnContext(ctx, "isolated AGY ACP probe failed",
+		"rpc_code", rpcCode,
+		"confirmed_unauthenticated", confirmedAuth,
+		"error", combined,
+	)
+	if confirmedAuth {
 		return agyDiscoverySnapshot{authKnown: true, authed: false}, true
 	}
 	return agyDiscoverySnapshot{}, false
 }
 
+// isAgyAuthProbeError reports whether an isolated AGY probe failure represents
+// a confirmed unauthenticated state rather than a transient cold-start,
+// network, or generic JSON-RPC server error.
+//
+// Invariant: JSON-RPC `-32000` is a generic server error code; it is treated
+// as unauthenticated ONLY when the error message or stderr carries an explicit
+// authentication-required signal and is not a transient transport/timeout error.
 func isAgyAuthProbeError(err error, combined string) bool {
+	if isTransientAgyProbeError(err, combined) {
+		return false
+	}
 	var rpcErr *core.JSONRPCError
 	if errors.As(err, &rpcErr) && rpcErr.Code == -32000 {
-		return true
+		return isConfirmedAgyAuthMessage(rpcErr.Message) || isConfirmedAgyAuthMessage(combined)
 	}
-	classified := ClassifyError(combined)
-	return classified != nil && classified.Key == errno.HarnessAuthRequired.Key
+	return isConfirmedAgyAuthMessage(combined)
 }
 
-func (a *Adapter) prepareAgyDiscoveryTempDir() (string, string, error) {
+func isTransientAgyProbeError(err error, combined string) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	lower := strings.ToLower(combined)
+	transientMarkers := []string{
+		"context deadline exceeded",
+		"context canceled",
+		"i/o timeout",
+		"timed out",
+		"dial tcp",
+		"connection refused",
+		"connection reset",
+		"broken pipe",
+		"proxyconnect",
+		"tls handshake",
+		"unexpected eof",
+		"temporary failure",
+		"502 bad gateway",
+		"503 service unavailable",
+		"504 gateway timeout",
+	}
+	for _, m := range transientMarkers {
+		if strings.Contains(lower, m) {
+			return true
+		}
+	}
+	return false
+}
+
+func isConfirmedAgyAuthMessage(text string) bool {
+	lower := strings.ToLower(text)
+	authMarkers := []string{
+		"authentication required",
+		"auth_required",
+		"not logged in",
+		"not logged into antigravity",
+		"sign in required",
+		"please sign in",
+		"login required",
+		"unauthenticated",
+		"unauthorized",
+		"401",
+		"agy acp --login",
+		"agy --login",
+		"invalid_grant",
+		"token has been expired or revoked",
+	}
+	for _, m := range authMarkers {
+		if strings.Contains(lower, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// prepareAgyDiscoveryTempDir creates an isolated 0700 temp directory with
+// `<tmpRoot>/gemini/<appDataDir>` and copies ONLY non-sensitive read-only seed
+// files from `~/.gemini/antigravity-cli/` (falling back to `~/.gemini/`).
+// Host DBs, conversations, daemon sockets, credentials, and symlinks are never
+// copied.
+func (a *Adapter) prepareAgyDiscoveryTempDir(appDataDir string) (string, string, error) {
 	tmpRoot, err := os.MkdirTemp("", "agy-discovery-*")
 	if err != nil {
 		return "", "", err
 	}
 	_ = os.Chmod(tmpRoot, 0o700)
 	discoveryGemini := filepath.Join(tmpRoot, "gemini")
-	if err := os.MkdirAll(discoveryGemini, 0o700); err != nil {
+	discoveryAppData := filepath.Join(discoveryGemini, appDataDir)
+	if err := os.MkdirAll(discoveryAppData, 0o700); err != nil {
 		_ = os.RemoveAll(tmpRoot)
 		return "", "", err
 	}
@@ -646,7 +815,36 @@ func (a *Adapter) prepareAgyDiscoveryTempDir() (string, string, error) {
 	}
 	if srcHome != "" {
 		srcGemini := filepath.Join(srcHome, ".gemini")
-		copyProbeSeedFile(filepath.Join(srcGemini, "settings.json"), filepath.Join(discoveryGemini, "settings.json"))
+		srcAppData := filepath.Join(srcGemini, agyDefaultAppDataDir)
+
+		// Seed `<discoveryGemini>/<appDataDir>` for `agy 1.6+` (`--app-data-dir`
+		// resolves under `--gemini-dir`), preferring `~/.gemini/antigravity-cli/`
+		// and falling back to `~/.gemini/` for non-sensitive settings/markers.
+		copyFirstExistingProbeSeed(
+			filepath.Join(discoveryAppData, "settings.json"),
+			filepath.Join(srcAppData, "settings.json"),
+			filepath.Join(srcGemini, "settings.json"),
+		)
+		copyFirstExistingProbeSeed(
+			filepath.Join(discoveryAppData, "cache", "antigravity-keyring-unavailable"),
+			filepath.Join(srcAppData, "cache", "antigravity-keyring-unavailable"),
+			filepath.Join(srcGemini, "cache", "antigravity-keyring-unavailable"),
+		)
+		copyProbeSeedFile(
+			filepath.Join(srcAppData, "cache", "onboarding.json"),
+			filepath.Join(discoveryAppData, "cache", "onboarding.json"),
+		)
+		copyProbeSeedFile(
+			filepath.Join(srcAppData, "cache", "default_project_id.txt"),
+			filepath.Join(discoveryAppData, "cache", "default_project_id.txt"),
+		)
+
+		// Retain root-level seed copies when present directly under `~/.gemini/`
+		// so older AGY layouts continue reading them without mutating host state.
+		copyProbeSeedFile(
+			filepath.Join(srcGemini, "settings.json"),
+			filepath.Join(discoveryGemini, "settings.json"),
+		)
 		copyProbeSeedFile(
 			filepath.Join(srcGemini, "cache", "antigravity-keyring-unavailable"),
 			filepath.Join(discoveryGemini, "cache", "antigravity-keyring-unavailable"),
@@ -655,25 +853,33 @@ func (a *Adapter) prepareAgyDiscoveryTempDir() (string, string, error) {
 	return tmpRoot, discoveryGemini, nil
 }
 
-func copyProbeSeedFile(srcPath, dstPath string) {
+func copyFirstExistingProbeSeed(dstPath string, srcPaths ...string) {
+	for _, srcPath := range srcPaths {
+		if copyProbeSeedFile(srcPath, dstPath) {
+			return
+		}
+	}
+}
+
+func copyProbeSeedFile(srcPath, dstPath string) bool {
 	fi, err := os.Lstat(srcPath)
 	if err != nil || !fi.Mode().IsRegular() || fi.Size() > agyProbeSeedMaxBytes {
-		return
+		return false
 	}
 	src, err := os.Open(srcPath)
 	if err != nil {
-		return
+		return false
 	}
 	defer func() { _ = src.Close() }()
 
 	if err := os.MkdirAll(filepath.Dir(dstPath), 0o700); err != nil {
-		return
+		return false
 	}
 	data, err := io.ReadAll(io.LimitReader(src, agyProbeSeedMaxBytes+1))
 	if err != nil || int64(len(data)) > agyProbeSeedMaxBytes {
-		return
+		return false
 	}
-	_ = os.WriteFile(dstPath, data, 0o600)
+	return os.WriteFile(dstPath, data, 0o600) == nil
 }
 
 func randomProbeSuffix() string {
