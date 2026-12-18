@@ -64,6 +64,7 @@ type ACPUpdate struct {
 	Text      string
 	ToolID    string
 	ToolName  string
+	ToolKind  string
 	Status    string
 	RawInput  json.RawMessage
 	RawOutput json.RawMessage
@@ -788,6 +789,7 @@ func ParseACPUpdate(params json.RawMessage) ACPUpdate {
 		status, _ := core.ExtractStrictJSONString(update.Status)
 		out.ToolID = core.FirstNonEmpty(tid, id, "tool")
 		out.ToolName = core.FirstNonEmpty(title, uKind, name, "tool")
+		out.ToolKind = strings.ToLower(strings.TrimSpace(uKind))
 		out.Status = strings.ToLower(strings.TrimSpace(status))
 		out.RawInput = core.CloneRawJSON(update.RawInput)
 		out.RawOutput = core.CloneRawJSON(update.RawOutput)

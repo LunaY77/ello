@@ -26,6 +26,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
 	"github.com/LunaY77/ello/server/biz/service/permission"
+	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -46,6 +47,7 @@ type Options struct {
 	PoolIdleTimeout      time.Duration
 	PoolMaxClients       int
 	LoginTimeout         time.Duration
+	JournalCoordinator   *sessjournal.Coordinator
 	Redactor             *eventbus.SecretRedactor
 	Clock                func() time.Time
 }
@@ -63,6 +65,7 @@ type Adapter struct {
 	defaultContextWindow    int64
 	stopGrace               time.Duration
 	rpcTimeout              time.Duration
+	journalCoord            *sessjournal.Coordinator
 	redactor                *eventbus.SecretRedactor
 	clock                   func() time.Time
 	probeCache              *agyProbeCache
@@ -113,6 +116,7 @@ func NewAdapter(opts Options) *Adapter {
 		defaultContextWindow: ctxWin,
 		stopGrace:            grace,
 		rpcTimeout:           rpcTimeout,
+		journalCoord:         opts.JournalCoordinator,
 		redactor:             redactor,
 		clock:                opts.Clock,
 		probeCache:           newAgyProbeCache(),
@@ -232,6 +236,16 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 		return nil, a.classifyAndMaybeTrip(redactor.RedactText(err.Error()), err)
 	}
 
+	recorder := core.NewProcessJournalRecorder(ctx, core.ProcessJournalConfig{
+		Coordinator: a.journalCoord,
+		SessionID:   req.SessionID,
+		RunID:       req.RunID,
+		Model:       req.Model,
+		Redactor:    redactor,
+		EventSink:   req.EventSink,
+		HarnessID:   sse.HarnessAgy,
+	})
+
 	h := &agyHandle{
 		runID:         req.RunID,
 		adapter:       a,
@@ -239,7 +253,9 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 		client:        client,
 		req:           req,
 		redactor:      redactor,
+		recorder:      recorder,
 		contextWindow: a.defaultContextWindow,
+		toolMetaByID:  make(map[string]agyToolMeta),
 		done:          make(chan struct{}),
 	}
 
@@ -339,6 +355,11 @@ type acpPermissionResponse struct {
 	Outcome acpPermissionOutcome `json:"outcome"`
 }
 
+type agyToolMeta struct {
+	name string
+	kind string
+}
+
 type agyHandle struct {
 	runID         string
 	adapter       *Adapter
@@ -346,6 +367,7 @@ type agyHandle struct {
 	client        *ACPClient
 	req           core.RunRequest
 	redactor      *eventbus.SecretRedactor
+	recorder      *core.ProcessJournalRecorder
 	contextWindow int64
 
 	mu           sync.Mutex
@@ -353,6 +375,7 @@ type agyHandle struct {
 	textChunks   []string
 	thinkingText []string
 	deltaPhase   core.DeltaPhaseTracker
+	toolMetaByID map[string]agyToolMeta
 	cancelled    bool
 	outcome      scheduler.RunOutcome
 	waitErr      error
@@ -405,19 +428,17 @@ func (h *agyHandle) Wait(ctx context.Context) (scheduler.RunOutcome, error) {
 
 func (h *agyHandle) execute(ctx context.Context) {
 	defer close(h.done)
+	defer h.recorder.Discard()
 	defer h.adapter.Pool.Release(h.poolKey, h.client)
 
 	sid, err := h.openOrResumeSession(ctx)
 	if err != nil {
 		if ctx.Err() != nil && h.client.IsHealthy() {
-			h.outcome = scheduler.RunOutcome{
-				Status:        scheduler.RunStatusCancelled,
-				AssistantText: h.joinedText(),
-			}
+			h.finishCancelled(ctx, "")
 			return
 		}
 		h.client.MarkUnhealthy()
-		h.finishError(err)
+		h.finishError(ctx, err)
 		return
 	}
 	h.mu.Lock()
@@ -435,6 +456,7 @@ func (h *agyHandle) execute(ctx context.Context) {
 		prompt = strings.TrimSpace(h.req.HandoffMarkdown + "\n\n" + prompt)
 	}
 	res, err := h.client.Prompt(ctx, sid, prompt)
+	h.client.UnregisterSessionRoutes(sid)
 	if err != nil {
 		h.mu.Lock()
 		cancelled := h.cancelled
@@ -443,18 +465,14 @@ func (h *agyHandle) execute(ctx context.Context) {
 			if !cancelled {
 				_ = h.client.CancelSession(sid)
 			}
-			h.outcome = scheduler.RunOutcome{
-				Status:        scheduler.RunStatusCancelled,
-				AssistantText: h.joinedText(),
-				HarnessRef:    core.StrPtr(sid),
-			}
+			h.finishCancelled(ctx, sid)
 			return
 		}
 		h.client.MarkUnhealthy()
-		h.finishError(err)
+		h.finishError(ctx, err)
 		return
 	}
-	h.finishSuccess(sid, res)
+	h.finishSuccess(ctx, sid, res)
 }
 
 // openOrResumeSession prefers resuming an existing ACP session via
@@ -615,6 +633,7 @@ func (h *agyHandle) handleNotification(n ACPNotification) {
 			itemIdx := h.deltaPhase.CurrentItemIndex()
 			h.mu.Unlock()
 			core.EmitEvent(h.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: upd.Text, ItemIndex: itemIdx})
+			h.recorder.RecordText(upd.Text)
 		}
 	case "agent_thought_chunk", "thinking_delta":
 		if upd.Text != "" {
@@ -623,10 +642,12 @@ func (h *agyHandle) handleNotification(n ACPNotification) {
 			itemIdx := h.deltaPhase.CurrentItemIndex()
 			h.mu.Unlock()
 			core.EmitEvent(h.req, sse.EventThinkingDelta, core.DeltaEventPayload{Delta: upd.Text, ItemIndex: itemIdx})
+			h.recorder.RecordThinking(upd.Text)
 		}
 	case "tool_call":
 		h.mu.Lock()
 		h.deltaPhase.MarkToolPhase()
+		h.toolMetaByID[upd.ToolID] = agyToolMeta{name: upd.ToolName, kind: upd.ToolKind}
 		h.mu.Unlock()
 		core.EmitEvent(h.req, sse.EventToolStarted, core.ToolStartedEventPayload{
 			CallID:       upd.ToolID,
@@ -634,21 +655,29 @@ func (h *agyHandle) handleNotification(n ACPNotification) {
 			DisplayTitle: upd.ToolName,
 			Arguments:    core.RedactRawJSON(h.redactor, upd.RawInput),
 		})
+		h.recorder.RecordToolStartedWithHint(upd.ToolID, upd.ToolName, upd.RawInput, isACPFileMutatingKind(upd.ToolKind))
 	case "tool_call_update":
 		if upd.Status == "completed" || upd.Status == "failed" || upd.Status == "error" {
 			h.mu.Lock()
 			h.deltaPhase.MarkToolPhase()
+			meta := h.toolMetaByID[upd.ToolID]
 			h.mu.Unlock()
+			toolName := upd.ToolName
+			if (toolName == "" || toolName == "tool") && meta.name != "" {
+				toolName = meta.name
+			}
+			toolKind := core.FirstNonEmpty(upd.ToolKind, meta.kind)
 			outStatus := "ok"
 			if upd.Status != "completed" {
 				outStatus = "failed"
 			}
 			core.EmitEvent(h.req, sse.EventToolFinished, core.ToolFinishedEventPayload{
 				CallID:  upd.ToolID,
-				Name:    upd.ToolName,
+				Name:    toolName,
 				Outcome: outStatus,
 				Output:  core.RedactRawJSON(h.redactor, upd.RawOutput),
 			})
+			h.recorder.RecordToolFinishedWithMeta(upd.ToolID, toolName, outStatus, upd.RawOutput, nil, isACPFileMutatingKind(toolKind))
 		}
 	}
 }
@@ -790,7 +819,16 @@ func pickRejectOptionID(options []acpPermissionOption) string {
 	return ""
 }
 
-func (h *agyHandle) finishSuccess(sid string, res ACPPromptResult) {
+func isACPFileMutatingKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "edit", "delete", "move":
+		return true
+	default:
+		return false
+	}
+}
+
+func (h *agyHandle) finishSuccess(ctx context.Context, sid string, res ACPPromptResult) {
 	var usage *scheduler.RunUsage
 	if res.Usage != nil {
 		usage = &scheduler.RunUsage{
@@ -812,21 +850,36 @@ func (h *agyHandle) finishSuccess(sid string, res ACPPromptResult) {
 		h.mu.Unlock()
 		core.EmitEvent(h.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: res.Text, ItemIndex: itemIdx})
 	}
+	journalRes, _ := h.recorder.FlushTerminal(ctx, usage, text)
 	var ctxTok int64
 	if usage != nil {
 		ctxTok = usage.InputTokens + usage.OutputTokens
 	}
 	h.outcome = scheduler.RunOutcome{
-		Status:        scheduler.RunStatusCompleted,
-		AssistantText: text,
-		HarnessRef:    core.StrPtr(sid),
-		Usage:         usage,
-		ContextTokens: ctxTok,
-		ContextWindow: h.contextWindow,
+		Status:             scheduler.RunStatusCompleted,
+		AssistantText:      text,
+		AssistantPersisted: journalRes.AssistantPersisted,
+		HarnessRef:         core.StrPtr(sid),
+		Usage:              usage,
+		ContextTokens:      ctxTok,
+		ContextWindow:      h.contextWindow,
+		HasFileChanges:     journalRes.HasFileChanges,
 	}
 }
 
-func (h *agyHandle) finishError(err error) {
+func (h *agyHandle) finishCancelled(ctx context.Context, sid string) {
+	text := h.joinedText()
+	journalRes, _ := h.recorder.FlushTerminal(ctx, nil, text)
+	h.outcome = scheduler.RunOutcome{
+		Status:             scheduler.RunStatusCancelled,
+		AssistantText:      text,
+		AssistantPersisted: journalRes.AssistantPersisted,
+		HarnessRef:         core.StrPtr(sid),
+		HasFileChanges:     journalRes.HasFileChanges,
+	}
+}
+
+func (h *agyHandle) finishError(ctx context.Context, err error) {
 	combined := strings.TrimSpace(h.redactor.RedactText(err.Error() + " " + h.client.StderrText()))
 	classified := h.adapter.classifyAndMaybeTrip(combined, err)
 	code := core.ExtractErrKey(classified)
@@ -835,12 +888,16 @@ func (h *agyHandle) finishError(err error) {
 		Code:    code,
 		Message: msg,
 	})
+	text := h.joinedText()
+	journalRes, _ := h.recorder.FlushTerminal(ctx, nil, text)
 	h.outcome = scheduler.RunOutcome{
-		Status:        scheduler.RunStatusFailed,
-		AssistantText: h.joinedText(),
-		HarnessRef:    core.StrPtr(h.acpSessionID),
-		ErrorCode:     &code,
-		ErrorMessage:  &msg,
+		Status:             scheduler.RunStatusFailed,
+		AssistantText:      text,
+		AssistantPersisted: journalRes.AssistantPersisted,
+		HarnessRef:         core.StrPtr(h.acpSessionID),
+		HasFileChanges:     journalRes.HasFileChanges,
+		ErrorCode:          &code,
+		ErrorMessage:       &msg,
 	}
 }
 

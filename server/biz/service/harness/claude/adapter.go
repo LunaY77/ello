@@ -17,6 +17,7 @@ import (
 	"github.com/bytedance/gopkg/util/gopool"
 
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
+	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -30,6 +31,7 @@ type Options struct {
 	VersionProber        core.VersionProber
 	DefaultContextWindow int64
 	StopGrace            time.Duration
+	JournalCoordinator   *sessjournal.Coordinator
 	Redactor             *eventbus.SecretRedactor
 	Clock                func() time.Time
 	ConfigDir            string              // Optional override for $CLAUDE_CONFIG_DIR / ~/.claude (used for isolation in tests).
@@ -46,6 +48,7 @@ type Adapter struct {
 	detailedProber       core.DetailedVersionProber
 	defaultContextWindow int64
 	stopGrace            time.Duration
+	journalCoord         *sessjournal.Coordinator
 	redactor             *eventbus.SecretRedactor
 	clock                func() time.Time
 	configDir            string
@@ -81,6 +84,7 @@ func NewAdapter(opts Options) *Adapter {
 		detailedProber:       detailed,
 		defaultContextWindow: ctxWin,
 		stopGrace:            grace,
+		journalCoord:         opts.JournalCoordinator,
 		redactor:             core.DefaultRedactor(opts.Redactor),
 		clock:                opts.Clock,
 		configDir:            opts.ConfigDir,
@@ -263,12 +267,25 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 		return nil, errno.HarnessProcessError.WithMessage("failed to send initial Claude user frame").WithCause(wErr)
 	}
 
+	recorder := core.NewProcessJournalRecorder(ctx, core.ProcessJournalConfig{
+		Coordinator: a.journalCoord,
+		SessionID:   req.SessionID,
+		RunID:       req.RunID,
+		Model:       req.Model,
+		Redactor:    redactor,
+		EventSink:   req.EventSink,
+		HarnessID:   sse.HarnessClaude,
+	})
+	streamState := NewStreamState(a.defaultContextWindow)
+	streamState.SetRecorder(recorder)
+
 	h := &claudeHandle{
 		runID:     req.RunID,
 		mp:        mp,
 		req:       req,
 		redactor:  redactor,
-		state:     NewStreamState(a.defaultContextWindow),
+		state:     streamState,
+		recorder:  recorder,
 		stopGrace: a.stopGrace,
 		done:      make(chan struct{}),
 	}
@@ -326,6 +343,7 @@ type claudeHandle struct {
 	req       core.RunRequest
 	redactor  *eventbus.SecretRedactor
 	state     *StreamState
+	recorder  *core.ProcessJournalRecorder
 	stopGrace time.Duration
 
 	mu        sync.Mutex
@@ -387,6 +405,7 @@ func (h *claudeHandle) Wait(ctx context.Context) (scheduler.RunOutcome, error) {
 
 func (h *claudeHandle) runLoop(ctx context.Context) {
 	defer close(h.done)
+	defer h.recorder.Discard()
 	readErr := core.ReadNDJSONLines(h.mp.Stdout(), func(line []byte) error {
 		raw := json.RawMessage(line)
 		if !core.IsJSONObject(raw) {
@@ -475,14 +494,19 @@ func (h *claudeHandle) buildFinalOutcome(ctx context.Context, exitCode int, read
 		CacheReadTokens:  h.state.CacheReadTokens(),
 		CacheWriteTokens: h.state.CacheWriteTokens(),
 	}
+	assistantText := strings.Join(h.state.textChunks, "")
+	journalRes, _ := h.recorder.FlushTerminal(ctx, usage, assistantText)
+
 	outcome := scheduler.RunOutcome{
-		Status:         scheduler.RunStatusCompleted,
-		AssistantText:  strings.Join(h.state.textChunks, ""),
-		HarnessRef:     core.StrPtr(h.state.harnessRef),
-		Usage:          usage,
-		ContextTokens:  h.state.contextTokens,
-		ContextWindow:  h.state.contextWindow,
-		LastSuggestion: core.StrPtr(h.state.suggestion),
+		Status:             scheduler.RunStatusCompleted,
+		AssistantText:      assistantText,
+		AssistantPersisted: journalRes.AssistantPersisted,
+		HarnessRef:         core.StrPtr(h.state.harnessRef),
+		Usage:              usage,
+		ContextTokens:      h.state.contextTokens,
+		ContextWindow:      h.state.contextWindow,
+		HasFileChanges:     journalRes.HasFileChanges,
+		LastSuggestion:     core.StrPtr(h.state.suggestion),
 	}
 	if cancelled || ctx.Err() != nil {
 		outcome.Status = scheduler.RunStatusCancelled

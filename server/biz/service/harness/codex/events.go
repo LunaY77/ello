@@ -290,6 +290,7 @@ func (h *codexHandle) handleNotification(method string, params json.RawMessage) 
 			itemIdx := h.deltaPhase.CurrentItemIndex()
 			h.mu.Unlock()
 			core.EmitEvent(h.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: delta, ItemIndex: itemIdx})
+			h.recorder.RecordText(delta)
 		}
 	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
 		if delta := extractCodexDelta(params); delta != "" {
@@ -298,6 +299,7 @@ func (h *codexHandle) handleNotification(method string, params json.RawMessage) 
 			itemIdx := h.deltaPhase.CurrentItemIndex()
 			h.mu.Unlock()
 			core.EmitEvent(h.req, sse.EventThinkingDelta, core.DeltaEventPayload{Delta: delta, ItemIndex: itemIdx})
+			h.recorder.RecordThinking(delta)
 		}
 	case "item/started":
 		h.handleItemStarted(params)
@@ -348,6 +350,7 @@ func (h *codexHandle) handleItemStarted(params json.RawMessage) {
 		DisplayTitle: itemType,
 		Arguments:    core.RedactRawJSON(h.redactor, env.Item),
 	})
+	h.recorder.RecordToolStarted(callID, itemType, env.Item)
 }
 
 func (h *codexHandle) handleItemCompleted(params json.RawMessage) {
@@ -372,6 +375,7 @@ func (h *codexHandle) handleItemCompleted(params json.RawMessage) {
 			h.mu.Unlock()
 			if empty {
 				core.EmitEvent(h.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: text, ItemIndex: itemIdx})
+				h.recorder.RecordText(text)
 			}
 		}
 		return
@@ -394,6 +398,7 @@ func (h *codexHandle) handleItemCompleted(params json.RawMessage) {
 		Outcome: outcome,
 		Output:  core.RedactRawJSON(h.redactor, item.AggregatedOutput),
 	})
+	h.recorder.RecordToolFinished(callID, itemType, outcome, item.AggregatedOutput)
 }
 
 func (h *codexHandle) handleTokenUsage(params json.RawMessage) {
