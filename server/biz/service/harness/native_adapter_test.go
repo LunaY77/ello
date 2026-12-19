@@ -1524,7 +1524,12 @@ func TestNativeAdapterBashAndSubagentReceiveRunEnvAndRedactToken(t *testing.T) {
 		if ev.EventType == sse.EventToolFinished {
 			var p core.ToolFinishedEventPayload
 			if uErr := json.Unmarshal(ev.Payload, &p); uErr == nil && p.Name == "bash" {
-				mainBashOutput = string(p.Output)
+				var decoded string
+				if dErr := json.Unmarshal(p.Output, &decoded); dErr == nil {
+					mainBashOutput = decoded
+				} else {
+					mainBashOutput = string(p.Output)
+				}
 			}
 		}
 	}
