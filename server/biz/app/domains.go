@@ -223,11 +223,7 @@ func initBotAndSessionAndHarness(
 	})
 	runnerBridge := &harnesssvc.SessionRunnerBridge{
 		Registry: b.harnessRegistry,
-		Approval: &hcore.PermissionApprovalBridge{
-			Engine:              b.permissionEng,
-			Policy:              permission.Policy{ElloHome: dataDir},
-			InteractiveApprover: native.NewInboxInteractiveApprover(b.inboxSvc, b.askWaiters),
-		},
+		Approval: buildPermissionApprovalBridge(dataDir, b),
 		Redactor: redactor.Redactor(),
 		EnvBuilder: func(runCtx context.Context, req scheduler.RunExecRequest) (map[string]string, map[string]struct{}, func()) {
 			return MintRunSubprocessEnv(runCtx, pair, b.runTokens, b.internalURL, req)
@@ -377,4 +373,20 @@ func buildNativeAdapter(
 		Redactor:        redactor.Redactor(),
 		SecretRegistrar: redactor.RegisterSecret,
 	})
+}
+
+// buildPermissionApprovalBridge constructs the daemon-wide approval bridge
+// shared across Claude, Codex, AGY, and Native harnesses. AllowFullAccess is
+// enabled so Bots explicitly configured in full_access mode execute L0-L2 tools
+// without interactive Inbox prompts while non-bypassable L3 guardrails
+// (including ElloHome SQLite protection) remain strictly enforced.
+func buildPermissionApprovalBridge(dataDir string, b *domainBundle) *hcore.PermissionApprovalBridge {
+	return &hcore.PermissionApprovalBridge{
+		Engine: b.permissionEng,
+		Policy: permission.Policy{
+			ElloHome:        dataDir,
+			AllowFullAccess: true,
+		},
+		InteractiveApprover: native.NewInboxInteractiveApprover(b.inboxSvc, b.askWaiters),
+	}
 }

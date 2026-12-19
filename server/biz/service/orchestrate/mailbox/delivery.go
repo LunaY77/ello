@@ -45,7 +45,7 @@ func (s *Service) deliverViaScheduler(ctx context.Context, row *model.BotMessage
 	sub, err := s.scheduler.SubmitMessage(ctx, ports.RunSubmissionRequest{
 		SessionID:    targetSID,
 		InputID:      "bmsg:" + row.ID,
-		Text:         fmt.Sprintf("[mail:%s] from=%s msg_id=%s swarm_id=%s\n%s", row.Kind, row.FromBotID, row.ID, row.SwarmID, row.PayloadJSON),
+		Text:         formatDeliveryText(row),
 		SourceKind:   "mailbox",
 		TriggerKind:  "mailbox_wake",
 		DeliveryMode: "auto",
@@ -109,6 +109,25 @@ func resolveDeliveryOpID(msgID string, sub ports.RunSubmissionResult) string {
 		return *sub.QueueItemID
 	}
 	return msgID
+}
+
+// formatDeliveryText renders the `[mail:<kind>]` wakeup prompt submitted to
+// the target session scheduler. When the message records a non-empty sender
+// session, `from_session_id=<id>` is appended after `swarm_id=<id>` so clients
+// can navigate directly back to the originating conversation while preserving
+// compatibility with parsers that delimit `from=` before `msg_id=`.
+func formatDeliveryText(row *model.BotMessage) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "[mail:%s] from=%s msg_id=%s swarm_id=%s", row.Kind, row.FromBotID, row.ID, row.SwarmID)
+	if row.FromSessionID != nil {
+		if fromSID := strings.TrimSpace(*row.FromSessionID); fromSID != "" {
+			b.WriteString(" from_session_id=")
+			b.WriteString(fromSID)
+		}
+	}
+	b.WriteByte('\n')
+	b.WriteString(row.PayloadJSON)
+	return b.String()
 }
 
 // claimDelivery attempts to insert a unique (session_id, message_id) receipt.
