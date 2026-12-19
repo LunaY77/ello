@@ -436,24 +436,31 @@ func newSpaceListCmd(rt *cliRuntime) *cobra.Command {
 
 func newSpaceCleanupCmd(rt *cliRuntime) *cobra.Command {
 	var (
-		leaseID  string
-		allOwned bool
+		leaseID    string
+		leaseAlias string
+		allOwned   bool
 	)
 	cmd := &cobra.Command{
 		Use:   "cleanup",
 		Short: "Terminate leased process groups and verify cleanup verdict",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello space cleanup --lease <lease_id> | --all-owned --json"
-			if strings.TrimSpace(leaseID) == "" && !allOwned {
-				return rt.failValidation("Specify --lease <lease_id> or --all-owned.", hint)
+			const hint = "ello space cleanup --lease-id <lease_id> | --all-owned --json"
+			lid := strings.TrimSpace(leaseID)
+			alias := strings.TrimSpace(leaseAlias)
+			if lid != "" && alias != "" && lid != alias {
+				return rt.failValidation("Specify either --lease-id or --lease, not conflicting values.", hint)
+			}
+			resolvedLease := firstNonEmpty(lid, alias)
+			if resolvedLease == "" && !allOwned {
+				return rt.failValidation("Specify --lease-id <lease_id> (or --lease <lease_id>) or --all-owned.", hint)
 			}
 			client, _, err := rt.bridgeClient(cmd, hint)
 			if err != nil {
 				return err
 			}
 			resp, err := client.InternalWorkbenchCleanup(cmd.Context(), &api.InternalWorkbenchCleanupRequest{
-				LeaseId:  strings.TrimSpace(leaseID),
+				LeaseId:  resolvedLease,
 				AllOwned: allOwned,
 			})
 			if err != nil {
@@ -467,7 +474,8 @@ func newSpaceCleanupCmd(rt *cliRuntime) *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&leaseID, "lease", "", "Specific lease ID to clean up")
+	cmd.Flags().StringVar(&leaseID, "lease-id", "", "Specific lease ID to clean up")
+	cmd.Flags().StringVar(&leaseAlias, "lease", "", "Backwards-compatible alias for --lease-id")
 	cmd.Flags().BoolVar(&allOwned, "all-owned", false, "Clean up all active leases owned by the caller")
 	return cmd
 }

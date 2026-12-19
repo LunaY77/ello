@@ -67,12 +67,7 @@ func newConfigCmd(rt *cliRuntime) *cobra.Command {
 func runConfigCheck(cmd *cobra.Command, rt *cliRuntime, ping bool) error {
 	const hint = "ello config check [--base-url <url>] [--internal-url <url>] [--data-dir <dir>] [--ping] [--json|--text]"
 	baseURL := rt.controlPlaneURL(cmd)
-	token := strings.TrimSpace(rt.flags.Token)
-	if !cmd.Flags().Changed("token") {
-		if envTok := firstEnv("ELLO_TOKEN", "ELLO_API_TOKEN"); envTok != "" {
-			token = envTok
-		}
-	}
+	token := rt.resolvePublicToken(cmd)
 	if err := transport.ValidateBaseURL(baseURL, token != "", false); err != nil {
 		return rt.fail("INVALID_CONFIG", err.Error(), hint, 1, nil)
 	}
@@ -191,7 +186,7 @@ func collectDoctorChecks(ctx context.Context, cmd *cobra.Command, rt *cliRuntime
 	checks = append(checks, checkDataDirStatus(rt.dataDir()))
 
 	baseURL := rt.controlPlaneURL(cmd)
-	token := strings.TrimSpace(rt.flags.Token)
+	token := rt.resolvePublicToken(cmd)
 	if err := transport.ValidateBaseURL(baseURL, token != "", false); err != nil {
 		checks = append(checks, diagnosticCheck{Name: "endpoint", OK: false, Detail: err.Error()})
 	} else {

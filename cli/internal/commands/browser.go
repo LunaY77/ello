@@ -14,9 +14,10 @@ import (
 func newBrowserCmd(rt *cliRuntime) *cobra.Command {
 	browserCmd := &cobra.Command{
 		Use:   "browser",
-		Short: "Control managed browser tabs, snapshots, actions, and handoffs",
+		Short: "Control managed browser profiles, tabs, snapshots, actions, and handoffs",
 	}
 	browserCmd.AddCommand(
+		newBrowserProfilesCmd(rt),
 		newBrowserTabsCmd(rt),
 		newBrowserOpenCmd(rt),
 		newBrowserSnapshotCmd(rt),
@@ -26,6 +27,38 @@ func newBrowserCmd(rt *cliRuntime) *cobra.Command {
 		newBrowserHandoffResumeCmd(rt),
 	)
 	return browserCmd
+}
+
+func newBrowserProfilesCmd(rt *cliRuntime) *cobra.Command {
+	var scopeKind string
+	cmd := &cobra.Command{
+		Use:   "profiles",
+		Short: "List available managed browser profiles",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			const hint = "ello browser profiles [--scope-kind global|bot|project] [--json|--text]"
+			client, err := rt.publicClient(cmd, hint)
+			if err != nil {
+				return err
+			}
+			resp, err := client.ListBrowserProfiles(cmd.Context(), &api.ListBrowserProfilesRequest{
+				ScopeKind: strings.TrimSpace(scopeKind),
+			})
+			if err != nil {
+				return rt.failAPI(err, hint)
+			}
+			if rt.isJSON() {
+				return rt.printer().WriteJSON(resp)
+			}
+			rows := make([][]string, 0, len(resp.Items))
+			for _, p := range resp.Items {
+				rows = append(rows, []string{p.Id, p.Name, p.ScopeKind, p.OwnerId, p.PartitionKey})
+			}
+			return rt.printer().WriteTable([]string{"ID", "NAME", "SCOPE_KIND", "OWNER_ID", "PARTITION_KEY"}, rows)
+		},
+	}
+	cmd.Flags().StringVar(&scopeKind, "scope-kind", "", "Optional profile scope filter: global|bot|project")
+	return cmd
 }
 
 func newBrowserTabsCmd(rt *cliRuntime) *cobra.Command {
@@ -67,21 +100,36 @@ func newBrowserOpenCmd(rt *cliRuntime) *cobra.Command {
 		computerTarget string
 	)
 	cmd := &cobra.Command{
-		Use:   "open",
-		Short: "Open a new controlled browser tab",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello browser open --profile-id '<pid>' --url 'https://...' [--title '<title>'] --json"
-			if strings.TrimSpace(profileID) == "" {
-				return rt.failValidation("--profile-id is required.", hint)
+		Use:   "open [url]",
+		Short: "Open a new controlled browser tab (auto-selecting profile if omitted)",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			const hint = "ello browser open [url] [--url 'https://...'] [--profile-id '<pid>'] [--title '<title>'] --json"
+			if len(args) == 1 && cmd.Flags().Changed("url") {
+				return rt.failValidation("Provide either positional <url> or --url, not both.", hint)
+			}
+			resolvedURL := strings.TrimSpace(targetURL)
+			if len(args) == 1 {
+				resolvedURL = strings.TrimSpace(args[0])
+			}
+			if resolvedURL == "" {
+				return rt.failValidation("Target URL must not be empty.", hint)
+			}
+			resolvedProfileID := strings.TrimSpace(profileID)
+			if resolvedProfileID == "" {
+				autoID, err := resolveDefaultBrowserProfileID(cmd, rt, hint)
+				if err != nil {
+					return err
+				}
+				resolvedProfileID = autoID
 			}
 			client, _, err := rt.bridgeClient(cmd, hint)
 			if err != nil {
 				return err
 			}
 			resp, err := client.BrowserOpen(cmd.Context(), &api.BrowserOpenRequest{
-				ProfileID:      strings.TrimSpace(profileID),
-				URL:            strings.TrimSpace(targetURL),
+				ProfileID:      resolvedProfileID,
+				URL:            resolvedURL,
 				Title:          title,
 				IsPinned:       pinned,
 				ComputerTarget: strings.TrimSpace(computerTarget),
@@ -92,12 +140,77 @@ func newBrowserOpenCmd(rt *cliRuntime) *cobra.Command {
 			return renderMapOrJSON(rt, resp, "ok", "browser_tab_id", "url", "title")
 		},
 	}
-	cmd.Flags().StringVar(&profileID, "profile-id", "", "Browser profile ID")
-	cmd.Flags().StringVar(&targetURL, "url", "about:blank", "Initial URL to open")
+	cmd.Flags().StringVar(&profileID, "profile-id", "", "Browser profile ID (auto-selected when a single or unique global/default profile exists)")
+	cmd.Flags().StringVar(&targetURL, "url", "about:blank", "Initial URL to open (also accepted as positional <url>)")
 	cmd.Flags().StringVar(&title, "title", "", "Optional tab title")
 	cmd.Flags().BoolVar(&pinned, "pinned", false, "Pin the opened tab")
 	cmd.Flags().StringVar(&computerTarget, "computer-target", "", "Optional target host policy")
 	return cmd
+}
+
+// resolveDefaultBrowserProfileID queries GET /v1/browser/profiles to pick an
+// unambiguous browser profile when --profile-id is omitted. It selects the
+// sole profile, or the unique global profile, or the unique "default"-named
+// profile; otherwise it fails with a structured listing of available IDs.
+func resolveDefaultBrowserProfileID(cmd *cobra.Command, rt *cliRuntime, hint string) (string, error) {
+	pubClient, err := rt.publicClient(cmd, hint)
+	if err != nil {
+		return "", err
+	}
+	resp, err := pubClient.ListBrowserProfiles(cmd.Context(), &api.ListBrowserProfilesRequest{})
+	if err != nil {
+		return "", rt.failAPI(err, "Pass --profile-id '<pid>' explicitly or check control-plane connectivity with 'ello browser profiles --json'.")
+	}
+	if len(resp.Items) == 0 {
+		return "", rt.fail(
+			"NO_BROWSER_PROFILE",
+			"No managed browser profiles exist; create one first or pass --profile-id.",
+			"Run 'ello browser profiles --json' after creating a profile, or pass --profile-id '<pid>'.",
+			1,
+			nil,
+		)
+	}
+	if len(resp.Items) == 1 {
+		return resp.Items[0].Id, nil
+	}
+
+	var globals []api.BrowserProfileView
+	for _, p := range resp.Items {
+		if strings.EqualFold(strings.TrimSpace(p.ScopeKind), "global") {
+			globals = append(globals, p)
+		}
+	}
+	if len(globals) == 1 {
+		return globals[0].Id, nil
+	}
+
+	var defaults []api.BrowserProfileView
+	for _, p := range resp.Items {
+		if strings.EqualFold(strings.TrimSpace(p.Name), "default") || strings.EqualFold(strings.TrimSpace(p.Id), "default") {
+			defaults = append(defaults, p)
+		}
+	}
+	if len(defaults) == 1 {
+		return defaults[0].Id, nil
+	}
+
+	ids := make([]string, 0, len(resp.Items))
+	labels := make([]string, 0, len(resp.Items))
+	for _, p := range resp.Items {
+		ids = append(ids, p.Id)
+		label := p.Id
+		if p.Name != "" || p.ScopeKind != "" {
+			label = fmt.Sprintf("%s (%s, %s)", p.Id, p.Name, p.ScopeKind)
+		}
+		labels = append(labels, label)
+	}
+	return "", rt.fail(
+		"AMBIGUOUS_BROWSER_PROFILE",
+		fmt.Sprintf("Multiple browser profiles exist and no unique default/global profile could be selected; specify --profile-id explicitly. Available profiles: %s", strings.Join(labels, ", ")),
+		fmt.Sprintf("Pass --profile-id <id> (available: %s) or inspect with 'ello browser profiles --json'.", strings.Join(ids, ", ")),
+		2,
+		map[string]any{"available_profile_ids": ids},
+	)
 }
 
 func newBrowserSnapshotCmd(rt *cliRuntime) *cobra.Command {

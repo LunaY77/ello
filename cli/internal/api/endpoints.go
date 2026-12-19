@@ -354,6 +354,13 @@ func (c *Client) CreateWorktreeWithOptions(ctx context.Context, req *WorktreeCre
 	return &resp, nil
 }
 
+// SearchMemoryRaw calls POST /internal/v1/memory/search and returns the raw
+// decoded JSON map so optional server fields (such as match snippets or
+// excerpts) are preserved verbatim alongside the standard schema fields.
+func (c *Client) SearchMemoryRaw(ctx context.Context, req *MemorySearchRequest) (map[string]any, error) {
+	return c.postMap(ctx, "SearchMemoryRaw", "/internal/v1/memory/search", req)
+}
+
 func (c *Client) postMap(ctx context.Context, op, routePath string, body any) (map[string]any, error) {
 	var resp map[string]any
 	if err := c.tr.DoJSON(ctx, http.MethodPost, routePath, nil, body, &resp); err != nil {

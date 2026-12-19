@@ -58,7 +58,7 @@ func newMemorySearchCmd(rt *cliRuntime) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			resp, err := client.SearchMemory(cmd.Context(), &api.MemorySearchRequest{
+			resp, err := client.SearchMemoryRaw(cmd.Context(), &api.MemorySearchRequest{
 				Query: resolvedQuery,
 				Scope: scope,
 				Limit: limit,
@@ -69,17 +69,63 @@ func newMemorySearchCmd(rt *cliRuntime) *cobra.Command {
 			if rt.isJSON() {
 				return rt.printer().WriteJSON(resp)
 			}
-			rows := make([][]string, 0, len(resp.Items))
-			for _, item := range resp.Items {
-				rows = append(rows, []string{item.Topic, item.Scope, item.Revision, item.Description})
-			}
-			return rt.printer().WriteTable([]string{"TOPIC", "SCOPE", "REVISION", "DESCRIPTION"}, rows)
+			return renderMemorySearchTable(rt, resp)
 		},
 	}
 	cmd.Flags().StringVarP(&query, "query", "q", "", "Search keywords")
 	cmd.Flags().StringVar(&scope, "scope", "bot", "Memory scope: bot|project|personal")
 	cmd.Flags().Int32Var(&limit, "limit", 10, "Maximum results to return (1-50)")
 	return cmd
+}
+
+func renderMemorySearchTable(rt *cliRuntime, resp map[string]any) error {
+	rawItems, _ := resp["items"].([]any)
+	rows := make([][]string, 0, len(rawItems))
+	for _, entry := range rawItems {
+		item, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		topic := mapStringField(item, "topic")
+		itemScope := mapStringField(item, "scope")
+		rev := mapStringField(item, "revision")
+		summary := formatMemorySearchSummary(item)
+		rows = append(rows, []string{topic, itemScope, rev, summary})
+	}
+	return rt.printer().WriteTable([]string{"TOPIC", "SCOPE", "REVISION", "SNIPPET"}, rows)
+}
+
+func formatMemorySearchSummary(item map[string]any) string {
+	snippet := firstNonEmpty(
+		mapStringField(item, "snippet"),
+		mapStringField(item, "excerpt"),
+		mapStringField(item, "match_snippet"),
+		mapStringField(item, "content"),
+		mapStringField(item, "body"),
+	)
+	desc := mapStringField(item, "description")
+	summary := snippet
+	if desc != "" && snippet != "" && !strings.EqualFold(desc, snippet) {
+		summary = desc + " | " + snippet
+	} else if summary == "" {
+		summary = desc
+	}
+	if summary == "" {
+		return "-"
+	}
+	return strings.Join(strings.Fields(summary), " ")
+}
+
+func mapStringField(m map[string]any, key string) string {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return ""
+	}
+	s, ok := v.(string)
+	if !ok {
+		return strings.TrimSpace(fmt.Sprint(v))
+	}
+	return strings.TrimSpace(s)
 }
 
 func newMemoryReadCmd(rt *cliRuntime) *cobra.Command {
@@ -124,7 +170,7 @@ func newMemoryReadCmd(rt *cliRuntime) *cobra.Command {
 				{"TOPIC", resp.Topic},
 				{"SCOPE", resp.Scope},
 				{"REVISION", resp.Data["revision"]},
-				{"CONTENT", resp.Data["content"]},
+				{"CONTENT", firstNonEmpty(resp.Data["body"], resp.Data["content"])},
 			})
 		},
 	}

@@ -609,3 +609,399 @@ func shortSocketPath(t *testing.T, name string) string {
 	}
 	return filepath.Join(t.TempDir(), name)
 }
+
+func TestHelpNeverLeaksTokensFromEnvAndLazyResolutionWorks(t *testing.T) {
+	mb := newMockBackend(t)
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	t.Setenv("ELLO_DATA_DIR", tmp)
+	t.Setenv("ELLO_URL", mb.server.URL)
+	t.Setenv("ELLO_INTERNAL_URL", mb.server.URL)
+	t.Setenv("ELLO_API_TOKEN", "secret_api_tok_xyz")
+	t.Setenv("ELLO_TOKEN", "")
+	t.Setenv("ELLO_RUN_TOKEN", "secret_run_tok_xyz")
+	t.Setenv("ELLO_INTERNAL_TOKEN", "")
+
+	helpInvocations := [][]string{
+		{"--help"},
+		{"mail", "--help"},
+		{"bot", "--help"},
+		{"items", "--help"},
+		{"items", "update", "--help"},
+		{"browser", "--help"},
+		{"browser", "open", "--help"},
+		{"worktree", "--help"},
+		{"space", "cleanup", "--help"},
+		{"memory", "search", "--help"},
+	}
+	for _, args := range helpInvocations {
+		out, errOut, err := runCLI(args, nil)
+		if err != nil {
+			t.Fatalf("%v failed: %v", args, err)
+		}
+		combined := out + "\n" + errOut
+		for _, secret := range []string{"secret_api_tok_xyz", "secret_run_tok_xyz"} {
+			if strings.Contains(combined, secret) {
+				t.Fatalf("%v leaked secret %q in help output:\n%s", args, secret, combined)
+			}
+		}
+	}
+
+	rootHelp, _, err := runCLI([]string{"--help"}, nil)
+	if err != nil {
+		t.Fatalf("--help failed: %v", err)
+	}
+	for _, marker := range []string{"[env: ELLO_API_TOKEN]", "[env: ELLO_RUN_TOKEN]", "/v1/workflows"} {
+		if !strings.Contains(rootHelp, marker) {
+			t.Fatalf("expected %q in root --help:\n%s", marker, rootHelp)
+		}
+	}
+	if strings.Contains(rootHelp, "\n  workflow ") {
+		t.Fatalf("root --help must not expose a fake workflow stub command:\n%s", rootHelp)
+	}
+
+	// Verify unknown `workflow` command returns structured INVALID_ARGS with clear guidance.
+	_, errOut, err := runCLI([]string{"workflow", "list"}, nil)
+	var exitErr *ExitError
+	if !errors.As(err, &exitErr) || exitErr.Code != 2 || !strings.Contains(errOut, `"error_code":"INVALID_ARGS"`) || !strings.Contains(errOut, "/v1/workflows") {
+		t.Fatalf("expected structured workflow hint error, got err=%v stderr=%q", err, errOut)
+	}
+
+	// Verify lazy env resolution still sends Bearer tokens on actual calls.
+	if _, _, err := runCLI([]string{"bot", "list"}, nil); err != nil {
+		t.Fatalf("bot list with ELLO_API_TOKEN failed: %v", err)
+	}
+	if got := mb.lastRequest(t).Headers.Get("Authorization"); got != "Bearer secret_api_tok_xyz" {
+		t.Fatalf("expected lazy ELLO_API_TOKEN auth header, got %q", got)
+	}
+	if _, _, err := runCLI([]string{"browser", "tabs"}, nil); err != nil {
+		t.Fatalf("browser tabs with ELLO_RUN_TOKEN failed: %v", err)
+	}
+	if got := mb.lastRequest(t).Headers.Get("Authorization"); got != "Bearer secret_run_tok_xyz" {
+		t.Fatalf("expected lazy ELLO_RUN_TOKEN auth header, got %q", got)
+	}
+
+	// Verify explicit CLI flags take precedence over environment variables.
+	if _, _, err := runCLI([]string{"bot", "list", "--token", "explicit_api_tok"}, nil); err != nil {
+		t.Fatalf("bot list with explicit --token failed: %v", err)
+	}
+	if got := mb.lastRequest(t).Headers.Get("Authorization"); got != "Bearer explicit_api_tok" {
+		t.Fatalf("expected explicit --token precedence, got %q", got)
+	}
+	if _, _, err := runCLI([]string{"browser", "tabs", "--internal-token", "explicit_run_tok"}, nil); err != nil {
+		t.Fatalf("browser tabs with explicit --internal-token failed: %v", err)
+	}
+	if got := mb.lastRequest(t).Headers.Get("Authorization"); got != "Bearer explicit_run_tok" {
+		t.Fatalf("expected explicit --internal-token precedence, got %q", got)
+	}
+}
+
+func TestItemsUpdateAutoRevisionCreateNeedsYouAndBlockedBy(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		requests []recordedRequest
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		requests = append(requests, recordedRequest{
+			Method:  r.Method,
+			Path:    r.URL.Path,
+			Query:   r.URL.RawQuery,
+			Headers: r.Header.Clone(),
+			Body:    string(raw),
+		})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && (r.URL.Path == "/internal/v1/items" || r.URL.Path == "/v1/items"):
+			_, _ = w.Write([]byte(`{"items":[{"id":"witem_2","title":"Blocked Task","status":"planned","priority":"p1","owner_bot_name":"developer","blocked_by_item_ids":["witem_1"],"revision":2}]}`))
+		case r.Method == http.MethodGet && (r.URL.Path == "/internal/v1/items/witem_2" || r.URL.Path == "/v1/items/witem_2"):
+			_, _ = w.Write([]byte(`{"id":"witem_2","title":"Blocked Task","status":"planned","priority":"p1","owner_bot_name":"developer","blocked_by_item_ids":["witem_1"],"revision":6}`))
+		case r.Method == http.MethodPatch && (r.URL.Path == "/internal/v1/items/witem_2" || r.URL.Path == "/v1/items/witem_2"):
+			_, _ = w.Write([]byte(`{"id":"witem_2","title":"Blocked Task","status":"in_progress","revision":7}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"NOT_FOUND","message":"not found"}}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	setupBridgeEnv(t, srv.URL)
+
+	// 1. items create --status needs_you is rejected with INVALID_ARGS without touching server.
+	_, errOut, err := runCLI([]string{"items", "create", "--title", "Orphan question", "--status", "needs_you"}, nil)
+	var exitErr *ExitError
+	if !errors.As(err, &exitErr) || exitErr.Code != 2 {
+		t.Fatalf("expected exit code 2 for --status needs_you, got err=%v", err)
+	}
+	var env output.ErrorEnvelope
+	if decErr := json.Unmarshal([]byte(errOut), &env); decErr != nil || env.ErrorCode != "INVALID_ARGS" || !strings.Contains(env.UsageHint, "ello ask") {
+		t.Fatalf("expected INVALID_ARGS with ello ask hint, got stderr=%q (decErr=%v)", errOut, decErr)
+	}
+	mu.Lock()
+	if len(requests) != 0 {
+		t.Fatalf("expected zero HTTP requests for rejected items create, got %d", len(requests))
+	}
+	mu.Unlock()
+
+	// 2. items update without --expected-revision auto-fetches revision 6 then PATCHes with 6.
+	if _, _, err := runCLI([]string{"items", "update", "witem_2", "--status", "in_progress"}, nil); err != nil {
+		t.Fatalf("items update without --expected-revision failed: %v", err)
+	}
+	mu.Lock()
+	if len(requests) != 2 || requests[0].Method != http.MethodGet || requests[0].Path != "/internal/v1/items/witem_2" ||
+		requests[1].Method != http.MethodPatch || !strings.Contains(requests[1].Body, `"expected_revision":6`) {
+		t.Fatalf("unexpected auto-revision request sequence: %+v", requests)
+	}
+	requests = nil
+	mu.Unlock()
+
+	// 3. items update with --expected-revision 0 also auto-fetches revision 6.
+	if _, _, err := runCLI([]string{"items", "update", "witem_2", "--expected-revision", "0", "--status", "in_progress"}, nil); err != nil {
+		t.Fatalf("items update --expected-revision 0 failed: %v", err)
+	}
+	mu.Lock()
+	if len(requests) != 2 || !strings.Contains(requests[1].Body, `"expected_revision":6`) {
+		t.Fatalf("expected auto-revision for --expected-revision 0, got %+v", requests)
+	}
+	requests = nil
+	mu.Unlock()
+
+	// 4. items update with explicit --expected-revision 9 strictly forwards 9 without GET.
+	if _, _, err := runCLI([]string{"items", "update", "witem_2", "--expected-revision", "9", "--status", "in_progress"}, nil); err != nil {
+		t.Fatalf("items update explicit revision failed: %v", err)
+	}
+	mu.Lock()
+	if len(requests) != 1 || requests[0].Method != http.MethodPatch || !strings.Contains(requests[0].Body, `"expected_revision":9`) {
+		t.Fatalf("expected single PATCH with expected_revision=9, got %+v", requests)
+	}
+	requests = nil
+	mu.Unlock()
+
+	// 5. items list surfaces blocked_by_item_ids in both JSON and text modes.
+	outJSON, _, err := runCLI([]string{"items", "list"}, nil)
+	if err != nil || !strings.Contains(outJSON, `"blocked_by_item_ids"`) || !strings.Contains(outJSON, `"witem_1"`) {
+		t.Fatalf("items list json missing blocked_by_item_ids: out=%q err=%v", outJSON, err)
+	}
+	outText, _, err := runCLI([]string{"items", "list", "--text"}, nil)
+	if err != nil || !strings.Contains(outText, "BLOCKED_BY") || !strings.Contains(outText, "witem_1") {
+		t.Fatalf("items list --text missing BLOCKED_BY: out=%q err=%v", outText, err)
+	}
+	showText, _, err := runCLI([]string{"items", "show", "witem_2", "--text"}, nil)
+	if err != nil || !strings.Contains(showText, "BLOCKED_BY") || !strings.Contains(showText, "witem_1") {
+		t.Fatalf("items show --text missing BLOCKED_BY: out=%q err=%v", showText, err)
+	}
+
+	// 6. Standalone public mode (no internal bridge env) falls back to /v1/work-items*.
+	t.Setenv("ELLO_INTERNAL_URL", "")
+	t.Setenv("ELLO_INTERNAL_TOKEN", "")
+	t.Setenv("ELLO_BRIDGE_URL", "")
+	t.Setenv("ELLO_RUN_TOKEN", "")
+	t.Setenv("ELLO_RUN_AUTH_FILE", "")
+	mu.Lock()
+	requests = nil
+	mu.Unlock()
+
+	if _, _, err := runCLI([]string{"items", "update", "witem_2", "--status", "in_progress"}, nil); err != nil {
+		t.Fatalf("standalone items update failed: %v", err)
+	}
+	mu.Lock()
+	if len(requests) != 2 || requests[0].Path != "/v1/items/witem_2" || requests[1].Path != "/v1/items/witem_2" || !strings.Contains(requests[1].Body, `"expected_revision":6`) {
+		t.Fatalf("unexpected standalone public items update requests: %+v", requests)
+	}
+	mu.Unlock()
+}
+
+func TestBrowserProfilesAndOpenErgonomics(t *testing.T) {
+	var (
+		mu           sync.Mutex
+		profilesJSON string
+		lastReq      recordedRequest
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		lastReq = recordedRequest{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Body: string(raw)}
+		pj := profilesJSON
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/browser/profiles":
+			_, _ = w.Write([]byte(pj))
+		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/browser/open":
+			_, _ = w.Write([]byte(`{"ok":true,"browser_tab_id":"btab_9","url":"https://example.com"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	setupBridgeEnv(t, srv.URL)
+
+	// 1. browser profiles lists profiles in JSON and text with optional --scope-kind.
+	mu.Lock()
+	profilesJSON = `{"items":[{"id":"bprof_only","name":"Main","scope_kind":"global","partition_key":"persist:main"}]}`
+	mu.Unlock()
+	outJSON, _, err := runCLI([]string{"browser", "profiles", "--scope-kind", "global"}, nil)
+	if err != nil || !strings.Contains(outJSON, "bprof_only") {
+		t.Fatalf("browser profiles json = (%q, %v)", outJSON, err)
+	}
+	mu.Lock()
+	if lastReq.Path != "/v1/browser/profiles" || !strings.Contains(lastReq.Query, "scope_kind=global") {
+		t.Fatalf("unexpected browser profiles request: %+v", lastReq)
+	}
+	mu.Unlock()
+	outText, _, err := runCLI([]string{"browser", "profiles", "--text"}, nil)
+	if err != nil || !strings.Contains(outText, "bprof_only") || !strings.Contains(outText, "SCOPE_KIND") {
+		t.Fatalf("browser profiles --text = (%q, %v)", outText, err)
+	}
+
+	// 2. browser open with positional <url> and omitted --profile-id auto-selects sole profile.
+	if _, _, err := runCLI([]string{"browser", "open", "https://example.com"}, nil); err != nil {
+		t.Fatalf("browser open positional + sole profile failed: %v", err)
+	}
+	mu.Lock()
+	if lastReq.Path != "/internal/v1/browser/open" || !strings.Contains(lastReq.Body, `"profile_id":"bprof_only"`) || !strings.Contains(lastReq.Body, `"url":"https://example.com"`) {
+		t.Fatalf("unexpected browser open body: %+v", lastReq)
+	}
+	mu.Unlock()
+
+	// 3. Reject passing both positional <url> and --url.
+	if _, errOut, err := runCLI([]string{"browser", "open", "https://a.test", "--url", "https://b.test"}, nil); err == nil || !strings.Contains(errOut, "VALIDATION_ERROR") {
+		t.Fatalf("expected VALIDATION_ERROR when both positional url and --url are set, got err=%v stderr=%q", err, errOut)
+	}
+
+	// 4. Multiple profiles with a unique global profile auto-selects the global profile.
+	mu.Lock()
+	profilesJSON = `{"items":[{"id":"bprof_bot","name":"Bot","scope_kind":"bot"},{"id":"bprof_global","name":"Global","scope_kind":"global"}]}`
+	mu.Unlock()
+	if _, _, err := runCLI([]string{"browser", "open", "https://example.org"}, nil); err != nil {
+		t.Fatalf("browser open unique global fallback failed: %v", err)
+	}
+	mu.Lock()
+	if !strings.Contains(lastReq.Body, `"profile_id":"bprof_global"`) {
+		t.Fatalf("expected unique global profile to be selected, got %s", lastReq.Body)
+	}
+	mu.Unlock()
+
+	// 5. Multiple ambiguous profiles return structured error listing available profile_ids.
+	mu.Lock()
+	profilesJSON = `{"items":[{"id":"bprof_a","name":"Alpha","scope_kind":"project"},{"id":"bprof_b","name":"Beta","scope_kind":"bot"}]}`
+	mu.Unlock()
+	_, errOut, err := runCLI([]string{"browser", "open", "https://example.net"}, nil)
+	if err == nil || !strings.Contains(errOut, "AMBIGUOUS_BROWSER_PROFILE") || !strings.Contains(errOut, "bprof_a") || !strings.Contains(errOut, "bprof_b") {
+		t.Fatalf("expected AMBIGUOUS_BROWSER_PROFILE listing bprof_a & bprof_b, got err=%v stderr=%q", err, errOut)
+	}
+
+	// 6. Zero profiles return NO_BROWSER_PROFILE.
+	mu.Lock()
+	profilesJSON = `{"items":[]}`
+	mu.Unlock()
+	_, errOut, err = runCLI([]string{"browser", "open", "https://example.net"}, nil)
+	if err == nil || !strings.Contains(errOut, "NO_BROWSER_PROFILE") {
+		t.Fatalf("expected NO_BROWSER_PROFILE, got err=%v stderr=%q", err, errOut)
+	}
+}
+
+func TestSpaceCleanupLeaseIDWorktreeFallbackAndMemorySnippet(t *testing.T) {
+	var (
+		mu           sync.Mutex
+		projectsJSON string
+		requests     []recordedRequest
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		requests = append(requests, recordedRequest{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Body: string(raw)})
+		pj := projectsJSON
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/workbench/cleanup":
+			_, _ = w.Write([]byte(`{"ok":true,"report":{"stop_verdict":"clean"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/projects":
+			_, _ = w.Write([]byte(pj))
+		case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/worktree":
+			_, _ = w.Write([]byte(`{"ok":true,"data":{"project_id":"proj_only","items":[]}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/projects/proj_only/worktrees":
+			_, _ = w.Write([]byte(`{"items":[{"id":"wt_main","project_id":"proj_only","branch":"dev","is_primary":true,"path":"/tmp/repo"}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/memory/search":
+			_, _ = w.Write([]byte(`{"ok":true,"scope":"bot","items":[{"topic":"go-arch","scope":"bot","revision":"r3","description":"Go architecture","snippet":"Use standard.NewTransporter on all OSes"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	setupBridgeEnv(t, srv.URL)
+
+	// 1. space cleanup accepts --lease-id, backwards-compatible --lease, and rejects conflicting values.
+	if _, _, err := runCLI([]string{"space", "cleanup", "--lease-id", "lease_99"}, nil); err != nil {
+		t.Fatalf("space cleanup --lease-id failed: %v", err)
+	}
+	mu.Lock()
+	if len(requests) == 0 || !strings.Contains(requests[len(requests)-1].Body, `"lease_id":"lease_99"`) {
+		t.Fatalf("unexpected space cleanup --lease-id request: %+v", requests)
+	}
+	mu.Unlock()
+	if _, _, err := runCLI([]string{"space", "cleanup", "--lease", "lease_88"}, nil); err != nil {
+		t.Fatalf("space cleanup --lease alias failed: %v", err)
+	}
+	if _, errOut, err := runCLI([]string{"space", "cleanup", "--lease-id", "lease_1", "--lease", "lease_2"}, nil); err == nil || !strings.Contains(errOut, "VALIDATION_ERROR") {
+		t.Fatalf("expected conflict error for differing --lease-id and --lease, got err=%v stderr=%q", err, errOut)
+	}
+
+	// 2. memory search displays hit snippets in both --json and --text.
+	outMemJSON, _, err := runCLI([]string{"memory", "search", "transporter"}, nil)
+	if err != nil || !strings.Contains(outMemJSON, "standard.NewTransporter") {
+		t.Fatalf("memory search json dropped snippet: out=%q err=%v", outMemJSON, err)
+	}
+	outMemText, _, err := runCLI([]string{"memory", "search", "transporter", "--text"}, nil)
+	if err != nil || !strings.Contains(outMemText, "SNIPPET") || !strings.Contains(outMemText, "standard.NewTransporter") {
+		t.Fatalf("memory search --text missing snippet: out=%q err=%v", outMemText, err)
+	}
+
+	// 3. worktree list auto-falls back to the sole project when --project and ELLO_PROJECT_ID are unset.
+	t.Setenv("ELLO_PROJECT_ID", "")
+	mu.Lock()
+	projectsJSON = `{"items":[{"id":"proj_only","name":"Ello Core"}]}`
+	requests = nil
+	mu.Unlock()
+	if _, _, err := runCLI([]string{"worktree", "list"}, nil); err != nil {
+		t.Fatalf("worktree list single-project fallback failed: %v", err)
+	}
+	mu.Lock()
+	if len(requests) != 2 || requests[0].Path != "/v1/projects" || requests[1].Path != "/internal/v1/worktree" || !strings.Contains(requests[1].Query, "project_id=proj_only") {
+		t.Fatalf("unexpected worktree list fallback requests: %+v", requests)
+	}
+	mu.Unlock()
+
+	// 4. worktree list with multiple projects fails clearly listing project IDs and names.
+	mu.Lock()
+	projectsJSON = `{"items":[{"id":"proj_a","name":"Alpha"},{"id":"proj_b","name":"Beta"}]}`
+	mu.Unlock()
+	_, errOut, err := runCLI([]string{"worktree", "list"}, nil)
+	if err == nil || !strings.Contains(errOut, "AMBIGUOUS_PROJECT") || !strings.Contains(errOut, "proj_a") || !strings.Contains(errOut, "Alpha") || !strings.Contains(errOut, "proj_b") || !strings.Contains(errOut, "Beta") {
+		t.Fatalf("expected AMBIGUOUS_PROJECT listing proj_a/Alpha and proj_b/Beta, got err=%v stderr=%q", err, errOut)
+	}
+
+	// 5. worktree list in standalone public mode (no bridge env) auto-resolves sole project via /v1/projects.
+	t.Setenv("ELLO_INTERNAL_URL", "")
+	t.Setenv("ELLO_INTERNAL_TOKEN", "")
+	t.Setenv("ELLO_BRIDGE_URL", "")
+	t.Setenv("ELLO_RUN_TOKEN", "")
+	t.Setenv("ELLO_RUN_AUTH_FILE", "")
+	mu.Lock()
+	projectsJSON = `{"items":[{"id":"proj_only","name":"Ello Core"}]}`
+	requests = nil
+	mu.Unlock()
+	outWTText, _, err := runCLI([]string{"worktree", "list", "--text"}, nil)
+	if err != nil || !strings.Contains(outWTText, "wt_main") {
+		t.Fatalf("standalone worktree list --text = (%q, %v)", outWTText, err)
+	}
+	mu.Lock()
+	if len(requests) != 2 || requests[0].Path != "/v1/projects" || requests[1].Path != "/v1/projects/proj_only/worktrees" {
+		t.Fatalf("unexpected standalone worktree list requests: %+v", requests)
+	}
+	mu.Unlock()
+}

@@ -180,14 +180,30 @@ func (r *cliRuntime) readLocalToken() (string, string, error) {
 	return tok, tokPath, nil
 }
 
+// resolvePublicToken lazily resolves the control-plane bearer token with
+// explicit --token flag taking precedence over ELLO_TOKEN / ELLO_API_TOKEN.
+func (r *cliRuntime) resolvePublicToken(cmd *cobra.Command) string {
+	if cmd != nil && cmd.Flags().Changed("token") {
+		return strings.TrimSpace(r.flags.Token)
+	}
+	if envTok := firstEnv("ELLO_TOKEN", "ELLO_API_TOKEN"); envTok != "" {
+		return envTok
+	}
+	return strings.TrimSpace(r.flags.Token)
+}
+
+// hasBridgeConfig reports whether any Internal Agent Bridge endpoint, token,
+// or run auth file is configured in the current invocation.
+func (r *cliRuntime) hasBridgeConfig(cmd *cobra.Command) bool {
+	if r.resolveBridgeURL(cmd) != "" || r.resolveBridgeToken(cmd) != "" {
+		return true
+	}
+	return strings.TrimSpace(os.Getenv("ELLO_RUN_AUTH_FILE")) != ""
+}
+
 func (r *cliRuntime) publicClient(cmd *cobra.Command, hint string) (*api.Client, error) {
 	baseURL := r.controlPlaneURL(cmd)
-	token := strings.TrimSpace(r.flags.Token)
-	if cmd == nil || !cmd.Flags().Changed("token") {
-		if envTok := firstEnv("ELLO_TOKEN", "ELLO_API_TOKEN"); envTok != "" {
-			token = envTok
-		}
-	}
+	token := r.resolvePublicToken(cmd)
 	// Only auto-load local api.token for loopback or unix socket targets so
 	// local admin credentials are never sent to remote hosts automatically.
 	if token == "" && transport.IsLocalEndpoint(baseURL) {
