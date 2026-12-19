@@ -78,8 +78,10 @@ export function selectUnrenderedSessionApprovals(
     result.push(item);
   }
 
+  // 对所有 choice 决策项保留历史记录；即便 pendingQuery 与 historyQuery 异步刷新的竞态窗口里
+  // historyItems 仍暂存旧态，也不丢弃该条目，防止对话流中的提示条短暂闪烁消失。
   for (const item of historyItems) {
-    if (item.kind !== 'choice' || item.state === 'pending') continue;
+    if (item.kind !== 'choice') continue;
     if (item.session_id !== sessionId) continue;
     if (renderedIds.has(item.id) || seen.has(item.id)) continue;
     seen.add(item.id);
@@ -178,7 +180,10 @@ export function placeSessionApprovals(
       }
     }
 
-    // 2. 缺 run_id 时若后续已有更新轮次，按创建时间戳锚定在对应历史轮次之后
+    // 2. 缺 run_id（或 run_id 未命中既有轮次）时按创建时间戳永久锚定到对应轮次：
+    //    - 独立 choice 决策项（或无 run_id 的项）只要命中不晚于其创建时间的轮次，立即锚定到该轮次
+    //      `afterTurn`，避免后续新消息开始流式输出时因落入 `tail` 而跳到正文底部遮挡回复；
+    //    - 仅带未落盘 run_id 且尚无更新轮次的实时审批留在 `tail` 紧跟当前流式草稿。
     if (createdAtMs !== null) {
       let anchorIdx = -1;
       for (let t = 0; t < turnMeta.length; t += 1) {
@@ -193,8 +198,25 @@ export function placeSessionApprovals(
           .slice(anchorIdx + 1)
           .some((meta) => meta.minAtMs !== null && meta.minAtMs > createdAtMs);
       const anchorKey = anchorIdx >= 0 ? turnMeta[anchorIdx]?.key : undefined;
-      if (hasNewerTurnAfterAnchor && anchorKey) {
+      if (
+        anchorKey &&
+        (hasNewerTurnAfterAnchor || !item.run_id || item.kind === 'choice')
+      ) {
         appendToTurn(anchorKey, item);
+        continue;
+      }
+      // 极小时间偏差导致 choice 创建时间略早于首轮但后续已有更新轮次时，锚定首轮而非落到底部
+      const firstKey = turnMeta[0]?.key;
+      const hasAnyNewerTurn = turnMeta.some(
+        (meta) => meta.minAtMs !== null && meta.minAtMs > createdAtMs,
+      );
+      if (
+        anchorIdx === -1 &&
+        item.kind === 'choice' &&
+        firstKey &&
+        hasAnyNewerTurn
+      ) {
+        appendToTurn(firstKey, item);
         continue;
       }
     }

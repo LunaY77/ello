@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  extractChoiceContext,
   extractLinkedWorkItemId,
+  extractResolvedChoiceDetail,
   formatChoiceAnswerLabel,
   isChoiceMultiSelect,
   isChoiceNoteAllowed,
@@ -85,5 +87,37 @@ describe('choice inbox helpers', () => {
 
     const pending = makeChoiceApproval({ state: 'pending' });
     expect(formatChoiceAnswerLabel(pending, 'pending')).toBeNull();
+    expect(extractResolvedChoiceDetail(item, 'resolved')).toEqual({
+      answer: '受管浏览器',
+      note: '先演示截图',
+    });
+    expect(extractResolvedChoiceDetail(pending, 'pending')).toBeNull();
+  });
+
+  it('extracts optional choice context only when non-empty and distinct from title', () => {
+    const withContext = makeChoiceApproval({
+      title: '是否放行发布？',
+      summary: '全部 48 项冒烟测试通过',
+      payload: { context: '构建产物已就绪' },
+    });
+    expect(extractChoiceContext(withContext, '是否放行发布？')).toBe(
+      '构建产物已就绪',
+    );
+
+    const withSummaryOnly = makeChoiceApproval({
+      title: '是否放行发布？',
+      summary: '全部 48 项冒烟测试通过',
+      payload: {},
+    });
+    expect(extractChoiceContext(withSummaryOnly, '是否放行发布？')).toBe(
+      '全部 48 项冒烟测试通过',
+    );
+
+    const duplicateSummary = makeChoiceApproval({
+      title: '是否放行发布？',
+      summary: '是否放行发布？',
+      payload: {},
+    });
+    expect(extractChoiceContext(duplicateSummary, '是否放行发布？')).toBeNull();
   });
 });

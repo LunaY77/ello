@@ -60,6 +60,8 @@ import { describeError } from '@/lib/errors';
 import {
   getWorkbenchActions,
   useBotDrill,
+  useSelectedInboxId,
+  useSelectedItemId,
   useWorkbenchActions,
   type InspectorTab,
 } from '@/store/workbench';
@@ -100,6 +102,8 @@ export function BotInfoPanel({
   const worktrees = useBootstrapWorktrees();
 
   const botDrill = useBotDrill();
+  const selectedInboxId = useSelectedInboxId();
+  const selectedItemId = useSelectedItemId();
   const setBotDrill = useWorkbenchActions().setBotDrill;
 
   const bot = botDetailQuery.data ?? bots.find((b) => b.id === botId) ?? null;
@@ -127,6 +131,12 @@ export function BotInfoPanel({
       setSettingsOpen(true);
     }
   }, [botDrill]);
+
+  useEffect(() => {
+    if ((selectedInboxId || selectedItemId) && !mode) {
+      setSettingsOpen(false);
+    }
+  }, [mode, selectedInboxId, selectedItemId]);
 
   useEffect(() => {
     setDeleteDialogOpen(false);

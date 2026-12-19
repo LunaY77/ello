@@ -23,7 +23,7 @@ export function findApproval(
 /** 读取统一收件箱中的审批与决策项（待处理与已处理历史，含 cmd / browser_write / computer_foreground / choice）。 */
 export function useWatchApprovals(): ApprovalLists {
   const pendingQuery = useInbox({ state: 'pending', limit: 100 });
-  const historyQuery = useInbox({ limit: 50 });
+  const historyQuery = useInbox({ limit: 100 });
 
   const pending: PagedList<InboxItem> = {
     items: pendingQuery.items,

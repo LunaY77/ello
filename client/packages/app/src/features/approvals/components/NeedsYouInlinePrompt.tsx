@@ -1,102 +1,151 @@
-import { Check } from 'lucide-react';
+import { ArrowUpRight, Check } from 'lucide-react';
 
+import { useI18n } from '@/hooks/use-i18n';
 import { getPrefsActions } from '@/store/prefs';
 import { getWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
+const INBOX_ID_PREFIX_RE = /^inb[_-]/i;
+
 export interface NeedsYouInlinePromptProps {
-  itemId: string;
+  /** 关联的真实 WorkItem ID（`witem_...` / `item-...`）；存在时打开右栏 `ItemDetailView`。 */
+  itemId?: string | null;
+  /** 独立 `ello ask` 收件箱项 ID（`inb_...`）；无有效 WorkItem ID 时打开右栏 `InboxDecisionDetail`。 */
+  inboxId?: string | null;
   title: string;
-  /** 已答复态：永久内联收拢为安静单行记录，绝不凭空消失。 */
+  /** 已答复态：永久原位收敛为安静单行记录，绝不凭空消失。 */
   resolvedAnswer?: string | null;
-  /** 当前右栏是否正聚焦该 item。 */
+  /** 当前右栏是否正聚焦该项。 */
   active?: boolean;
-  /** 点击 Open / View 定位右栏对应 ItemDetail（宽屏打开右栏，窄屏 <768px 唤起右滑 Sheet）。 */
-  onOpen?: (itemId: string) => void;
+  /** 点击整行打开右栏详情后的回调，参数为打开的目标 ID（`linkedItemId` 或 `inboxId`）。 */
+  onOpen?: (targetId: string) => void;
 }
 
 /**
- * C20 R5.6：对话流 `NeedsYou` 极简单行提示条（`NeedsYouInlinePrompt`）。
- * - 待决态：`[Needs you]`（`h-[20px]` 暖琥珀微标）+ 单行截断问题标题 + 极简中性 `Open` 钮；
- * - 点击 `Open` 联动右栏 `items` Tab 并选中该 `itemId`（`< 768px` 自动唤起右滑 Sheet 抽屉）；
- * - 已答复态：永久内联收敛为安静单行记录（`✓ 已答复 · <问题标题> → <所选答案>` + 右侧 `View` 轻钮）。
+ * 对话流 `Needs you` 极简单行提示条（1:1 复原设计稿图 9）：
+ * - 待决态：`38px` 轻中性底色整行可点按钮，左 `7px` 暖琥珀实心圆点 + 无胶囊暖琥珀粗体 `Needs you`
+ *   + 单行截断标题 + 右 `ArrowUpRight`；严禁大面积琥珀铺底与内联单选表单；
+ * - 已答复态：`34px` 安静中性底色整行可点按钮，`✓ 已答复 · <标题> → <答案>` + 右 `ArrowUpRight`，
+ *   永久锚定于产生它的 Turn 位置，点击仍可在右栏回看决策记录。
  */
 export function NeedsYouInlinePrompt({
-  itemId,
+  itemId = null,
+  inboxId = null,
   title,
   resolvedAnswer = null,
   active = false,
   onOpen,
 }: NeedsYouInlinePromptProps) {
-  const normalizedItemId = itemId.trim();
+  const { pick } = useI18n();
+  const normalizedItemId = itemId?.trim() ?? '';
   const hasValidWorkItemId =
-    normalizedItemId.length > 0 && !/^inb[_-]/i.test(normalizedItemId);
+    normalizedItemId.length > 0 && !INBOX_ID_PREFIX_RE.test(normalizedItemId);
+  const normalizedInboxId = inboxId?.trim() ?? '';
+  const targetId = hasValidWorkItemId
+    ? normalizedItemId
+    : normalizedInboxId || null;
 
   const handleOpen = () => {
-    if (!hasValidWorkItemId) return;
+    if (!targetId) return;
     getPrefsActions().setRightPanelOpen(true);
-    getWorkbenchActions().setActiveTab('items');
-    getWorkbenchActions().selectItem(normalizedItemId);
-    onOpen?.(normalizedItemId);
+    const workbench = getWorkbenchActions();
+    workbench.setActiveTab('info');
+    if (hasValidWorkItemId) {
+      workbench.selectInbox(null);
+      workbench.selectItem(normalizedItemId);
+    } else {
+      workbench.selectItem(null);
+      workbench.selectInbox(normalizedInboxId);
+    }
+    onOpen?.(targetId);
   };
 
   if (resolvedAnswer) {
+    const answeredLabel = pick({ zh: '已答复', en: 'Answered' });
     return (
-      <div
+      <button
+        type="button"
+        disabled={!targetId}
         data-testid="needs-you-inline-resolved"
-        data-item-id={itemId}
-        className="ello-enter-morph flex min-h-[30px] items-center gap-2 rounded-[7px] px-2 py-1 text-[12.5px] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.03]"
+        data-item-id={hasValidWorkItemId ? normalizedItemId : undefined}
+        data-inbox-id={normalizedInboxId || undefined}
+        data-active={active ? 'true' : undefined}
+        aria-current={active ? 'true' : undefined}
+        onClick={handleOpen}
+        className={cn(
+          'group ello-enter-morph flex h-[34px] w-full cursor-pointer items-center gap-2 rounded-[8px] border px-3 text-left transition-[background-color,border-color,transform] duration-[140ms] ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.992] disabled:cursor-default',
+          active
+            ? 'border-foreground/15 bg-foreground/[0.05]'
+            : 'border-transparent bg-foreground/[0.025] hover:bg-foreground/[0.05]',
+        )}
       >
         <Check
           aria-hidden
           className="size-3.5 shrink-0 text-[var(--success)]"
-          strokeWidth={2.2}
+          strokeWidth={2.4}
         />
-        <span className="min-w-0 flex-1 truncate">
-          已答复 · {title} →{' '}
+        <span
+          title={`${answeredLabel} · ${title} → ${resolvedAnswer}`}
+          className="min-w-0 flex-1 truncate text-[12.5px] text-muted-foreground"
+        >
+          {answeredLabel} · {title} →{' '}
           <span className="font-medium text-foreground">{resolvedAnswer}</span>
         </span>
-        <button
-          type="button"
-          data-testid="needs-you-inline-view-btn"
-          onClick={handleOpen}
-          className="ello-press ml-auto inline-flex h-[22px] shrink-0 items-center rounded-[6px] border border-border bg-secondary px-2 text-[11px] font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
-        >
-          View
-        </button>
-      </div>
+        <ArrowUpRight
+          aria-hidden
+          className={cn(
+            'size-3.5 shrink-0 transition-colors duration-[140ms]',
+            active
+              ? 'text-foreground'
+              : 'text-muted-foreground/65 group-hover:text-foreground',
+          )}
+        />
+      </button>
     );
   }
 
   return (
-    <div
+    <button
+      type="button"
+      disabled={!targetId}
       data-testid="needs-you-inline-prompt"
-      data-item-id={itemId}
+      data-item-id={hasValidWorkItemId ? normalizedItemId : undefined}
+      data-inbox-id={normalizedInboxId || undefined}
+      data-active={active ? 'true' : undefined}
+      aria-current={active ? 'true' : undefined}
+      onClick={handleOpen}
       className={cn(
-        'flex min-h-[34px] items-center gap-2.5 rounded-[8px] border border-transparent bg-transparent px-2.5 py-1.5 transition-colors duration-[120ms] hover:bg-foreground/[0.03]',
-        active && 'border-border bg-foreground/[0.03]',
+        'group flex h-[38px] w-full cursor-pointer items-center gap-2.5 rounded-[8px] border px-3.5 text-left transition-[background-color,border-color,transform] duration-[140ms] ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.992] disabled:cursor-default',
+        active
+          ? 'border-foreground/20 bg-accent dark:border-foreground/16'
+          : 'border-border/80 bg-muted hover:bg-accent dark:border-transparent dark:bg-secondary dark:hover:bg-accent',
       )}
     >
       <span
-        data-testid="needs-you-inline-pill"
-        className="inline-flex h-[20px] shrink-0 items-center rounded-full bg-[var(--warning-surface)] px-2 text-[11.5px] font-semibold whitespace-nowrap text-[var(--warning)]"
+        aria-hidden
+        className="size-[7px] shrink-0 rounded-full bg-[var(--warning-dot)]"
+      />
+      <span
+        data-testid="needs-you-inline-label"
+        className="shrink-0 text-[13px] font-semibold tracking-[-0.005em] whitespace-nowrap text-[var(--warning)]"
       >
         Needs you
       </span>
       <span
         title={title}
-        className="min-w-0 flex-1 truncate text-[13px] text-foreground/90"
+        className="min-w-0 flex-1 truncate text-[13px] font-[450] text-foreground/90"
       >
         {title}
       </span>
-      <button
-        type="button"
-        data-testid="needs-you-inline-open-btn"
-        onClick={handleOpen}
-        className="ello-press inline-flex h-[24px] shrink-0 items-center rounded-[6px] border border-border bg-secondary px-2.5 text-[12px] font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
-      >
-        Open
-      </button>
-    </div>
+      <ArrowUpRight
+        aria-hidden
+        className={cn(
+          'size-3.5 shrink-0 transition-colors duration-[140ms]',
+          active
+            ? 'text-foreground'
+            : 'text-muted-foreground/75 group-hover:text-foreground',
+        )}
+      />
+    </button>
   );
 }

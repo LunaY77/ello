@@ -99,45 +99,85 @@ export function formatSelectedChoiceSummary(
   return trimmedNote || null;
 }
 
-/** 从已决 `choice` 类型 `InboxItem` 中提取人类可读的答复文案。 */
-export function formatChoiceAnswerLabel(
+/** `choice` 决策项已答复态拆分结构：主选答复文案与可选补充说明。 */
+export interface ResolvedChoiceDetail {
+  answer: string;
+  note: string | null;
+}
+
+/** 提取 `choice` 决策项的背景补充上下文（仅在非空且不同于标题时返回）。 */
+export function extractChoiceContext(
+  approval: Pick<InboxItem, 'title' | 'summary' | 'payload'>,
+  questionTitle: string,
+): string | null {
+  const payload = approval.payload as Record<string, unknown>;
+  const rawContext =
+    typeof payload.context === 'string' && payload.context.trim()
+      ? payload.context.trim()
+      : typeof approval.summary === 'string' && approval.summary.trim()
+        ? approval.summary.trim()
+        : '';
+  if (!rawContext || rawContext === questionTitle.trim()) {
+    return null;
+  }
+  return rawContext;
+}
+
+/** 从已决 `choice` 类型 `InboxItem` 中拆分提取所选答案与独立补充说明。 */
+export function extractResolvedChoiceDetail(
   approval: InboxItem,
   status: ApprovalStatus,
-): string | null {
+): ResolvedChoiceDetail | null {
   if (status === 'pending') return null;
   const payload = approval.payload as Record<string, unknown>;
   const options = parseChoiceOptions(payload);
   const res = approval.resolution as Record<string, unknown> | null;
   if (res) {
+    const rawNote =
+      typeof res.note === 'string' && res.note.trim() ? res.note.trim() : null;
     if (Array.isArray(res.selected_option_ids)) {
       const ids = res.selected_option_ids.filter(
         (v): v is string => typeof v === 'string' && v.trim().length > 0,
       );
-      const formatted = formatSelectedChoiceSummary(
-        ids,
-        options,
-        typeof res.note === 'string' ? res.note : null,
-      );
-      if (formatted) return formatted;
+      const labelOnly = formatSelectedChoiceSummary(ids, options, null);
+      if (labelOnly) {
+        return { answer: labelOnly, note: rawNote };
+      }
+      if (rawNote) {
+        return { answer: rawNote, note: null };
+      }
     }
     for (const key of [
       'selected_label',
       'option_label',
       'answer',
-      'note',
       'selected_option_id',
+      'note',
       'decision',
     ]) {
       const value = res[key];
       if (typeof value === 'string' && value.trim()) {
         const trimmed = value.trim();
-        if (key === 'selected_option_id') {
-          const matched = options.find((opt) => opt.id === trimmed);
-          return matched ? matched.label : trimmed;
-        }
-        return trimmed;
+        const answer =
+          key === 'selected_option_id'
+            ? (options.find((opt) => opt.id === trimmed)?.label ?? trimmed)
+            : trimmed;
+        return {
+          answer,
+          note: key === 'note' ? null : rawNote,
+        };
       }
     }
   }
-  return STATUS_TEXT[status];
+  return { answer: STATUS_TEXT[status], note: null };
+}
+
+/** 从已决 `choice` 类型 `InboxItem` 中提取人类可读的答复文案。 */
+export function formatChoiceAnswerLabel(
+  approval: InboxItem,
+  status: ApprovalStatus,
+): string | null {
+  const detail = extractResolvedChoiceDetail(approval, status);
+  if (!detail) return null;
+  return detail.note ? `${detail.answer} · ${detail.note}` : detail.answer;
 }

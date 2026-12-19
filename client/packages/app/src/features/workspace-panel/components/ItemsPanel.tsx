@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { toast } from 'sonner';
 
+import { InboxDecisionDetail } from './InboxDecisionDetail';
 import { ItemDetailView } from './ItemDetailView';
 import {
   formatCompactAge,
@@ -35,7 +36,12 @@ import {
   type WorkItemView,
 } from '@/lib/api';
 import { describeError } from '@/lib/errors';
-import { usePendingItemDetailId, useWorkbenchActions } from '@/store/workbench';
+import {
+  usePendingItemDetailId,
+  useSelectedInboxId,
+  useSelectedItemId,
+  useWorkbenchActions,
+} from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 export interface AutomationSummaryRow {
@@ -101,15 +107,30 @@ export function ItemsPanel({
   });
 
   const [closedExpanded, setClosedExpanded] = useState(false);
+  const storeSelectedItemId = useSelectedItemId();
+  const selectedInboxId = useSelectedInboxId();
   const [selectedId, setSelectedId] = useState<string | null>(
-    initialSelectedId,
+    initialSelectedId ?? storeSelectedItemId,
   );
   const [mutatingId, setMutatingId] = useState<string | null>(null);
   const pendingItemDetailId = usePendingItemDetailId();
-  const setPendingItemDetailId = useWorkbenchActions().setPendingItemDetailId;
+  const { selectItem, selectInbox, setPendingItemDetailId } =
+    useWorkbenchActions();
+
+  // 同步外部（如对话流 NeedsYouInlinePrompt）发起的 selectItem / selectInbox 互斥切换
+  useEffect(() => {
+    if (selectedInboxId) {
+      setSelectedId(null);
+      return;
+    }
+    if (storeSelectedItemId) {
+      setSelectedId(storeSelectedItemId);
+    }
+  }, [selectedInboxId, storeSelectedItemId]);
 
   // 若待查看项不在当前 Bot 的分页列表内（如跨 Bot 子项或 Mission Control 直跳），通过共享 detail query 补拉
-  const activeTargetId = pendingItemDetailId ?? selectedId;
+  const activeTargetId =
+    pendingItemDetailId ?? storeSelectedItemId ?? selectedId;
   const targetMissingFromList =
     Boolean(activeTargetId) &&
     !listQuery.items.some((entry) => entry.id === activeTargetId);
@@ -309,13 +330,32 @@ export function ItemsPanel({
     [handleItemUpdated, mutatingId, pick, queryClient, shell],
   );
 
-  const handleDrillChildItem = useCallback((child: WorkItemView) => {
-    setSelectedId(child.id);
-  }, []);
+  const handleDrillChildItem = useCallback(
+    (child: WorkItemView) => {
+      setSelectedId(child.id);
+      selectItem(child.id);
+    },
+    [selectItem],
+  );
 
-  const handleDrillParentItem = useCallback((parentId: string) => {
-    setSelectedId(parentId);
-  }, []);
+  const handleDrillParentItem = useCallback(
+    (parentId: string) => {
+      setSelectedId(parentId);
+      selectItem(parentId);
+    },
+    [selectItem],
+  );
+
+  if (selectedInboxId) {
+    return (
+      <InboxDecisionDetail
+        inboxId={selectedInboxId}
+        onBack={() => {
+          selectInbox(null);
+        }}
+      />
+    );
+  }
 
   if (selectedContext?.item) {
     const { group, idx, item } = selectedContext;
@@ -340,14 +380,21 @@ export function ItemsPanel({
         stepTotal={group.items.length}
         onBack={() => {
           setSelectedId(null);
+          selectItem(null);
         }}
         onStepPrev={() => {
           const prev = group.items[idx - 1];
-          if (prev) setSelectedId(prev.id);
+          if (prev) {
+            setSelectedId(prev.id);
+            selectItem(prev.id);
+          }
         }}
         onStepNext={() => {
           const next = group.items[idx + 1];
-          if (next) setSelectedId(next.id);
+          if (next) {
+            setSelectedId(next.id);
+            selectItem(next.id);
+          }
         }}
         onItemUpdated={handleItemUpdated}
         onSelectChildItem={handleDrillChildItem}
@@ -416,6 +463,7 @@ export function ItemsPanel({
                             type="button"
                             onClick={() => {
                               setSelectedId(item.id);
+                              selectItem(item.id);
                             }}
                             className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 text-left focus-visible:outline-none"
                           >
