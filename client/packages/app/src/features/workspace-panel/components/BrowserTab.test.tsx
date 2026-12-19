@@ -260,10 +260,51 @@ function installMockElectronBridge() {
     ),
   };
 
+  let currentHostRect = {
+    x: 320,
+    y: 84,
+    left: 320,
+    top: 84,
+    right: 960,
+    bottom: 804,
+    width: 640,
+    height: 720,
+  };
+  const setHostRect = (next: {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  }) => {
+    currentHostRect = {
+      x: next.left,
+      y: next.top,
+      left: next.left,
+      top: next.top,
+      right: next.left + next.width,
+      bottom: next.top + next.height,
+      width: next.width,
+      height: next.height,
+    };
+  };
+  const origGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+    function (this: HTMLElement): DOMRect {
+      if (this.hasAttribute('data-browser-host')) {
+        return {
+          ...currentHostRect,
+          toJSON: () => currentHostRect,
+        };
+      }
+      return origGetBoundingClientRect.call(this);
+    },
+  );
+
   window.elloDesktop = bridge;
   return {
     bridge,
     makeSnap,
+    setHostRect,
     emitCursor: (ev: BrowserAgentCursorEvent) => onCursor?.(ev),
     emitHandoff: (ev: BrowserHandoffEvent) => onHandoff?.(ev),
     emitTabUpdated: (snap: BrowserTabSnapshot) => onTabUpdated?.(snap),
@@ -1011,7 +1052,7 @@ describe('BrowserTab', () => {
   });
 
   it('exits early and hides native WebContentsView when ResizeObserver reports zero width or height', async () => {
-    const { bridge } = installMockElectronBridge();
+    const { bridge, setHostRect } = installMockElectronBridge();
     let observedCallback: ResizeObserverCallback | null = null;
     class MockResizeObserver {
       constructor(cb: ResizeObserverCallback) {
@@ -1039,8 +1080,13 @@ describe('BrowserTab', () => {
         );
       });
 
+      const hostEl = document.querySelector('[data-browser-host]');
+      expect(hostEl).not.toBeNull();
+      setHostRect({ left: 320, top: 84, width: 0, height: 600 });
+
       act(() => {
         const entry = {
+          target: hostEl,
           contentRect: { width: 0, height: 600 },
         } as unknown as ResizeObserverEntry;
         observedCallback?.([entry], {} as ResizeObserver);
@@ -1049,7 +1095,7 @@ describe('BrowserTab', () => {
       await waitFor(() => {
         expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
           'btab_resize01',
-          expect.objectContaining({ visible: false }),
+          { x: 0, y: 0, width: 0, height: 0, visible: false },
         );
       });
     } finally {
@@ -1103,26 +1149,121 @@ describe('BrowserTab', () => {
       await waitFor(() => {
         expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
           'btab_err_resize',
-          expect.objectContaining({ visible: false }),
+          { x: 0, y: 0, width: 0, height: 0, visible: false },
         );
       });
 
       vi.mocked(bridge.setBrowserTabBounds).mockClear();
 
+      const hostEl = document.querySelector('[data-browser-host]');
       act(() => {
         const entry = {
+          target: hostEl,
           contentRect: { width: 480, height: 640 },
         } as unknown as ResizeObserverEntry;
         observedCallback?.([entry], {} as ResizeObserver);
       });
 
+      // 错误态下即使宿主 ResizeObserver 触发，也绝不错误恢复 visible: true
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      });
+      expect(bridge.setBrowserTabBounds).not.toHaveBeenCalledWith(
+        'btab_err_resize',
+        expect.objectContaining({ visible: true }),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('emits updated setBrowserTabBounds when hostEl shifts horizontally on sidebar collapse/expand with unchanged width/height, and zeroes bounds on unmount', async () => {
+    const { bridge, setHostRect } = installMockElectronBridge();
+    const observedElements: Element[] = [];
+    let observedCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        observedCallback = cb;
+      }
+      observe(el: Element) {
+        observedElements.push(el);
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+
+    getPrefsActions().setSidebarCollapsed(false);
+
+    try {
+      const rendered = renderWithProviders(
+        <div data-testid="bots-workspace-pane">
+          <aside data-landmark="sidebar" />
+          <div data-landmark="main">
+            <ControlledBrowserTab
+              sessionId="s1"
+              browserTabId="btab_drift01"
+              initialUrl="http://localhost:5173"
+            />
+          </div>
+        </div>,
+      );
+
       await waitFor(() => {
         expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
-          'btab_err_resize',
-          expect.objectContaining({ visible: false }),
+          'btab_drift01',
+          { x: 320, y: 84, width: 640, height: 720, visible: true },
         );
       });
+
+      // 除 hostEl 自身外，亦必须监听左侧栏与文档根节点等布局容器
+      const sidebarEl = document.querySelector('[data-landmark="sidebar"]');
+      expect(sidebarEl).not.toBeNull();
+      expect(observedElements).toContain(sidebarEl);
+      expect(observedElements).toContain(document.documentElement);
+
+      vi.mocked(bridge.setBrowserTabBounds).mockClear();
+
+      // 模拟左侧栏折叠：hostEl 宽高仍为 640x720，仅 left 从 320 平移至 68
+      setHostRect({ left: 68, top: 84, width: 640, height: 720 });
+      act(() => {
+        getPrefsActions().setSidebarCollapsed(true);
+      });
+
+      await waitFor(() => {
+        expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+          'btab_drift01',
+          { x: 68, y: 84, width: 640, height: 720, visible: true },
+        );
+      });
+
+      // 模拟侧栏展开（仅 sidebar ResizeObserver 触发宽度变化，hostEl 宽高不变仅 left 移回 320）
+      vi.mocked(bridge.setBrowserTabBounds).mockClear();
+      setHostRect({ left: 320, top: 84, width: 640, height: 720 });
+      act(() => {
+        const sidebarEntry = {
+          target: sidebarEl,
+          contentRect: { width: 252, height: 800 },
+        } as unknown as ResizeObserverEntry;
+        observedCallback?.([sidebarEntry], {} as ResizeObserver);
+      });
+
+      await waitFor(() => {
+        expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+          'btab_drift01',
+          { x: 320, y: 84, width: 640, height: 720, visible: true },
+        );
+      });
+
+      // 卸载时立即归零 bounds，绝不残留在对话区上方
+      vi.mocked(bridge.setBrowserTabBounds).mockClear();
+      rendered.unmount();
+      expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+        'btab_drift01',
+        { x: 0, y: 0, width: 0, height: 0, visible: false },
+      );
     } finally {
+      getPrefsActions().setSidebarCollapsed(false);
       vi.unstubAllGlobals();
     }
   });

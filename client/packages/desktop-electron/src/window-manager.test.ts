@@ -700,4 +700,78 @@ describe('WindowManager', () => {
     expect(quitManager.listTabs()).toHaveLength(0);
     expect(quitMock.createdViews).toHaveLength(0);
   });
+
+  it('zeroes cached and native bounds immediately when hidden or zero-sized, and tracks horizontal x shifts without stale coordinates', async () => {
+    const mock = createMockElectronRuntime();
+    const manager = new WindowManager(mock.runtime);
+    await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+
+    await manager.createTab({
+      browserTabId: 'btab_bounds01',
+      url: 'https://example.com',
+      bounds: { x: 320, y: 84, width: 640, height: 720, visible: true },
+    });
+
+    const view = mock.createdViews[0]?.view;
+    expect(view?.getBounds()).toEqual({
+      x: 320,
+      y: 84,
+      width: 640,
+      height: 720,
+    });
+
+    // 仅 x 平移（侧栏收起导致左移），宽高不变时立即更新原生视图坐标
+    const shifted = manager.setTabBounds('btab_bounds01', {
+      x: 68,
+      y: 84,
+      width: 640,
+      height: 720,
+      visible: true,
+    });
+    expect(shifted.visible).toBe(true);
+    expect(shifted.bounds).toEqual({ x: 68, y: 84, width: 640, height: 720 });
+    expect(view?.getBounds()).toEqual({
+      x: 68,
+      y: 84,
+      width: 640,
+      height: 720,
+    });
+
+    // 不可见时必须同步归零缓存与原生视图 bounds，避免滞留旧坐标
+    const hidden = manager.setTabBounds('btab_bounds01', {
+      x: 68,
+      y: 84,
+      width: 640,
+      height: 720,
+      visible: false,
+    });
+    expect(hidden.visible).toBe(false);
+    expect(hidden.bounds).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+    expect(view?.getBounds()).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+    expect(mock.childViews.size).toBe(0);
+
+    // 重新显示后按新坐标重新挂载，且宽/高 <= 0 时同样立即归零摘除
+    const shown = manager.setTabBounds('btab_bounds01', {
+      x: 420,
+      y: 84,
+      width: 540,
+      height: 720,
+      visible: true,
+    });
+    expect(shown.visible).toBe(true);
+    expect(shown.bounds).toEqual({ x: 420, y: 84, width: 540, height: 720 });
+    expect(mock.childViews.size).toBe(1);
+
+    const zeroWidth = manager.setTabBounds('btab_bounds01', {
+      x: 420,
+      y: 84,
+      width: 0,
+      height: 720,
+      visible: true,
+    });
+    expect(zeroWidth.visible).toBe(false);
+    expect(zeroWidth.bounds).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+    expect(view?.getBounds()).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+    expect(mock.childViews.size).toBe(0);
+  });
 });

@@ -1,5 +1,6 @@
 import { fireEvent, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useLocation, useNavigate } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AppRail } from './AppRail';
@@ -8,6 +9,8 @@ import { computeShellLayout } from './layout-math';
 import { PageHeader } from './PageHeader';
 import { TabBar } from './TabBar';
 
+import { isMac } from '@/lib/platform';
+import { resetNavHistoryState } from '@/store/nav-history';
 import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
 import { getPrefsActions, getPrefsState } from '@/store/prefs';
 import { getWorkbenchActions, type MainTab } from '@/store/workbench';
@@ -234,6 +237,8 @@ describe('TabBar (C06)', () => {
 
 describe('AppShell (C05–C06 geometry invariants)', () => {
   beforeEach(() => {
+    resetNavHistoryState();
+    getPrefsActions().setLocale('zh-CN');
     getPrefsActions().setSidebarCollapsed(false);
     getPrefsActions().setSidebarWidth(252);
     getPrefsActions().setRightPanelOpen(false);
@@ -316,6 +321,160 @@ describe('AppShell (C05–C06 geometry invariants)', () => {
     expect(
       screen.getByRole('button', { name: 'Collapse sidebar' }),
     ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Back' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Forward' })).toBeDisabled();
     expect(document.querySelectorAll('main')).toHaveLength(1);
+  });
+
+  it('renders top-left Orca-style back/forward buttons beside sidebar toggle, navigates route history without duplicating entries, and respects input guards', async () => {
+    const user = userEvent.setup();
+
+    function RoutedShellHarness() {
+      const location = useLocation();
+      const navigate = useNavigate();
+      const isBots =
+        location.pathname === '/' ||
+        location.pathname.startsWith('/b/') ||
+        location.pathname.startsWith('/s/');
+
+      return (
+        <AppShell
+          isBotsRoute={isBots}
+          simulateMacTrafficLights
+          viewportWidthOverride={1280}
+          sidebar={() => (
+            <div>
+              <button
+                type="button"
+                onClick={() => {
+                  void navigate('/b/dev-lead');
+                }}
+              >
+                go-bot
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void navigate('/mission-control');
+                }}
+              >
+                go-tasks
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void navigate('/settings/agents?view=skills');
+                }}
+              >
+                go-settings
+              </button>
+            </div>
+          )}
+          nonBotsContent={
+            <div data-testid="non-bots-path">
+              {location.pathname}
+              {location.search}
+            </div>
+          }
+        >
+          <div>
+            <div data-testid="current-path">
+              {location.pathname}
+              {location.search}
+            </div>
+            <input aria-label="draft-input" />
+          </div>
+        </AppShell>
+      );
+    }
+
+    renderWithProviders(<RoutedShellHarness />, { route: '/b/home' });
+
+    const backBtn = screen.getByTestId('top-chrome-nav-back');
+    const forwardBtn = screen.getByTestId('top-chrome-nav-forward');
+    expect(backBtn).toBeDisabled();
+    expect(forwardBtn).toBeDisabled();
+    expect(backBtn.className).toContain('app-no-drag');
+    expect(forwardBtn.className).toContain('app-no-drag');
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/b/home');
+
+    // 正常导航入栈：/b/home -> /b/dev-lead -> /mission-control
+    await user.click(screen.getByRole('button', { name: 'go-bot' }));
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/b/dev-lead');
+    expect(backBtn).toBeEnabled();
+    expect(forwardBtn).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: 'go-tasks' }));
+    expect(screen.getByTestId('non-bots-path')).toHaveTextContent(
+      '/mission-control',
+    );
+
+    // 非 Bots 路由顶栏依然保留后退/前进按钮，点击后退返回 /b/dev-lead
+    const nonBotsBackBtn = screen.getByTestId('top-chrome-nav-back');
+    const nonBotsForwardBtn = screen.getByTestId('top-chrome-nav-forward');
+    expect(nonBotsBackBtn).toBeEnabled();
+    expect(nonBotsForwardBtn).toBeDisabled();
+    await user.click(nonBotsBackBtn);
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/b/dev-lead');
+    expect(screen.getByTestId('top-chrome-nav-back')).toBeEnabled();
+    expect(screen.getByTestId('top-chrome-nav-forward')).toBeEnabled();
+
+    // 在输入框内触发导航快捷键不得误抢路由
+    const input = screen.getByLabelText('draft-input');
+    input.focus();
+    fireEvent.keyDown(input, {
+      key: '[',
+      code: 'BracketLeft',
+      metaKey: true,
+    });
+    fireEvent.keyDown(input, {
+      key: 'ArrowLeft',
+      code: 'ArrowLeft',
+      altKey: true,
+    });
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/b/dev-lead');
+
+    // 在输入框外按历史导航快捷键（macOS ⌘[ / ⌘]，非 macOS Alt+Left / Alt+Right）可精准后退与前进
+    const isMacEnv = isMac();
+    fireEvent.keyDown(window, {
+      key: isMacEnv ? '[' : 'ArrowLeft',
+      code: isMacEnv ? 'BracketLeft' : 'ArrowLeft',
+      metaKey: isMacEnv,
+      altKey: !isMacEnv,
+    });
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/b/home');
+    expect(screen.getByTestId('top-chrome-nav-back')).toBeDisabled();
+    expect(screen.getByTestId('top-chrome-nav-forward')).toBeEnabled();
+
+    fireEvent.keyDown(window, {
+      key: isMacEnv ? ']' : 'ArrowRight',
+      code: isMacEnv ? 'BracketRight' : 'ArrowRight',
+      metaKey: isMacEnv,
+      altKey: !isMacEnv,
+    });
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/b/dev-lead');
+
+    // 点击前进返回 /mission-control，且前进后仍不产生重复条目
+    await user.click(screen.getByTestId('top-chrome-nav-forward'));
+    expect(screen.getByTestId('non-bots-path')).toHaveTextContent(
+      '/mission-control',
+    );
+    expect(screen.getByTestId('top-chrome-nav-forward')).toBeDisabled();
+
+    // 连退两次精确回到初始 /b/home 并禁用后退按钮
+    await user.click(screen.getByTestId('top-chrome-nav-back'));
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/b/dev-lead');
+    await user.click(screen.getByTestId('top-chrome-nav-back'));
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/b/home');
+    expect(screen.getByTestId('top-chrome-nav-back')).toBeDisabled();
+    expect(screen.getByTestId('top-chrome-nav-forward')).toBeEnabled();
+
+    // 从历史中间节点跳往新路径时截断前方栈
+    await user.click(screen.getByRole('button', { name: 'go-settings' }));
+    expect(screen.getByTestId('non-bots-path')).toHaveTextContent(
+      '/settings/agents?view=skills',
+    );
+    expect(screen.getByTestId('top-chrome-nav-back')).toBeEnabled();
+    expect(screen.getByTestId('top-chrome-nav-forward')).toBeDisabled();
   });
 });
