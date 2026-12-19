@@ -272,6 +272,47 @@ describe('workbench-sessions', () => {
       activeDelegationRunning.id,
       activeDelegationPendingInbox.id,
     ]);
+
+    // Regression: when spaceLayout exists (e.g. a non-session Draft/Terminal tab is open so URL stays on `/#/s/<sid>`),
+    // closing an inactive session tab MUST remove it from the left sidebar even if activeSessionId still matches it
+    const layoutWithNonSessionTab = {
+      ...layoutAfterClose,
+      primary: {
+        tabs: [
+          ...layoutAfterClose.primary.tabs,
+          {
+            id: 'term:term-1',
+            kind: 'terminal' as const,
+            terminalId: 'term-1',
+            title: 'Terminal',
+          },
+        ],
+        activeTabId: 'term:term-1',
+      },
+    };
+    const visibleWithStaleRoute = getBotSidebarSessions(
+      SEED_BOT_IDS.devLead,
+      allSessions,
+      {
+        spaceLayout: layoutWithNonSessionTab,
+        activeSessionId: openPrimary.id,
+        pendingInboxSessionIds: new Set([activeDelegationPendingInbox.id]),
+      },
+    );
+    expect(visibleWithStaleRoute.map((s) => s.id)).not.toContain(
+      openPrimary.id,
+    );
+
+    // Cold-start fallback: when spaceLayout does not exist yet, activeSessionId still surfaces the current route session
+    const visibleColdStart = getBotSidebarSessions(
+      SEED_BOT_IDS.devLead,
+      [openPrimary, closedInactive],
+      {
+        spaceLayout: null,
+        activeSessionId: openPrimary.id,
+      },
+    );
+    expect(visibleColdStart.map((s) => s.id)).toEqual([openPrimary.id]);
   });
 
   it('resolves pure delegation source bot name without @ prefix for cross-bot parent or forked sessions', () => {

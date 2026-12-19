@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import { connectToShell } from './connect-helper';
+import { connectToShell, openBotHistoryChat } from './connect-helper';
 import { startFakeShell, type FakeShell } from './fake-shell';
 
 let shell: FakeShell | null = null;
@@ -21,8 +21,7 @@ test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, 
   await page.setViewportSize({ width: 1440, height: 900 });
   await connect(page, shell.url);
 
-  const nav = page.getByRole('navigation', { name: 'Bots' });
-  await nav.getByText('AgentCatalog 权限审查').first().click();
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
   const log = page.getByRole('log', { name: '对话' });
   await expect(log.getByText(/AgentCatalog\.resolve/).first()).toBeVisible();
@@ -121,8 +120,7 @@ test('btw side chat streaming, approval, Add to chat merge, lossless Promote, an
   await page.setViewportSize({ width: 1440, height: 900 });
   await connect(page, shell.url);
 
-  const nav = page.getByRole('navigation', { name: 'Bots' });
-  await nav.getByText('AgentCatalog 权限审查').first().click();
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
   // Open btw side chat from assistant message
   await page.getByRole('button', { name: '从此回复分支' }).first().click();
@@ -156,7 +154,7 @@ test('btw side chat streaming, approval, Add to chat merge, lossless Promote, an
     .getByRole('button', { name: '关闭 AgentCatalog 权限审查' })
     .click();
   await page.getByRole('button', { name: '从此回复分支' }).first().click();
-  await nav.getByText('wt-5-connectors').first().click();
+  await openBotHistoryChat(page, 'Dev Lead', 'wt-5-connectors');
   await page.getByRole('button', { name: '从此回复分支' }).first().click();
   const promoteTab = page.getByTestId('fork-thread-tab');
   const promoteInput = promoteTab.getByTestId('composer-editor');
@@ -214,7 +212,7 @@ test('Bot Home Chat Tidied memory audit & Undo, Hand off dialog (3 strategies), 
   await expect(receipt).toContainText('已撤回上次记忆整理');
 
   // Switch to project session: Continue in terminal + Hand off dialog (3 strategies)
-  await nav.getByText('AgentCatalog 权限审查').first().click();
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
   const termBtn = page.getByTestId('continue-in-terminal-btn');
   await expect(termBtn).toBeVisible();
   await termBtn.click();
@@ -239,8 +237,7 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
   await page.setViewportSize({ width: 1024, height: 720 });
   await connect(page, shell.url);
 
-  const nav = page.getByRole('navigation', { name: 'Bots' });
-  await nav.getByText('AgentCatalog 权限审查').first().click();
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
   // Send a second turn so TurnRail is active (>= 2 turns) when wide, while hidden below 440px center pane
   const primaryComposer = page
@@ -359,8 +356,7 @@ test('sent UserMessage renders leading-symbol-free inline atomic chips without f
   await page.setViewportSize({ width: 1440, height: 900 });
   await connect(page, shell.url);
 
-  const nav = page.getByRole('navigation', { name: 'Bots' });
-  await nav.getByText('AgentCatalog 权限审查').first().click();
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
   await page.evaluate(() => {
     const win = window as unknown as { __copiedText?: string };
@@ -434,8 +430,7 @@ test('clicking interactive file and Bot chips in Assistant Markdown opens CodeBr
   await page.setViewportSize({ width: 1440, height: 900 });
   await connect(page, shell.url);
 
-  const nav = page.getByRole('navigation', { name: 'Bots' });
-  await nav.getByText('AgentCatalog 权限审查').first().click();
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
   // Close right workspace panel first to verify clicking a chip auto-expands it
   await page.getByRole('button', { name: '收起右侧栏' }).click();

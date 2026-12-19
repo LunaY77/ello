@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import { SEED_BOT_IDS } from '../src/testing/fake-seed';
 
-import { connectToShell } from './connect-helper';
+import { connectToShell, openBotHistoryChat } from './connect-helper';
 import { startFakeShell, type FakeShell } from './fake-shell';
 
 let shell: FakeShell | null = null;
@@ -14,8 +14,7 @@ test.afterEach(async () => {
 
 async function connectAndOpenSession(page: Page, url: string) {
   await connectToShell(page, url);
-  const nav = page.getByRole('navigation', { name: 'Bots' });
-  await nav.getByText('AgentCatalog 权限审查').first().click();
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
   const composer = page.getByRole('textbox', { name: '消息' });
   await expect(composer).toBeVisible();
   return composer;

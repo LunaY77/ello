@@ -173,10 +173,12 @@ export function getBotSidebarSessions(
     if (!showArchived && session.archived_at) return false;
     if (unreadOnly && session.unread_count <= 0) return false;
 
-    // 规则 1：当前在工作区打开为标签页（或当前激活/分屏路由）
+    // 规则 1：当前在工作区打开为标签页（或旧分屏路由）；
+    // 仅当该 Bot 尚无工作区布局时才回退匹配 activeSessionId，
+    // 避免用户切到 Draft/Terminal/Browser/File 后点 `×` 关闭非活跃会话标签，却因路由仍停留在 `/#/s/<sid>` 而滞留左栏。
     if (
       openSessionIds.has(session.id) ||
-      session.id === options.activeSessionId ||
+      (!options.spaceLayout && session.id === options.activeSessionId) ||
       session.id === options.splitSessionId
     ) {
       return true;

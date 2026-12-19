@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import { connectToShell } from './connect-helper';
+import { connectToShell, openBotHistoryChat } from './connect-helper';
 import { startFakeShell, type FakeShell } from './fake-shell';
 
 let shell: FakeShell | null = null;
@@ -25,14 +25,17 @@ test('home inbox, @Bot dispatch, and synchronized Bot × Project sidebar', async
   await expect(page.getByTestId('top-chrome-left')).toContainText('Ello');
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await expect(nav.getByText('Dev Lead').first()).toBeVisible();
-  await expect(nav.getByText('AgentCatalog 权限审查').first()).toBeVisible();
 
-  // Open a project conversation and verify synchronized active state in both trees
-  await nav.getByText('AgentCatalog 权限审查').first().click();
+  // Open historical sessions from right-panel Chats -> they appear in left sidebar as open workspace tabs
+  await openBotHistoryChat(page, 'Dev Lead', 'wt-5-connectors');
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
+  await expect(nav.getByText('AgentCatalog 权限审查').first()).toBeVisible();
+  await expect(nav.getByText('wt-5-connectors').first()).toBeVisible();
+
   await expect(page.getByRole('log', { name: '对话' })).toBeVisible();
   await expect(page.getByText(/AgentCatalog\.resolve/).first()).toBeVisible();
 
-  // Right-click conversation row -> verify 9-item menu opens
+  // Right-click open conversation row -> verify context menu opens
   await nav.getByText('wt-5-connectors').first().click({ button: 'right' });
   const menu = page.getByRole('menu');
   await expect(menu.getByRole('menuitem', { name: /重命名/ })).toBeVisible();
@@ -54,8 +57,7 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
   await page.setViewportSize({ width: 1440, height: 900 });
   await connect(page, shell.url);
 
-  const nav = page.getByRole('navigation', { name: 'Bots' });
-  await nav.getByText('AgentCatalog 权限审查').first().click();
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
   // AI reply bottom actions & Composer pre-seeded comment chip
   await expect(

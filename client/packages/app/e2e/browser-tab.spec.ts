@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import { connectToShell } from './connect-helper';
+import { connectToShell, openBotHistoryChat } from './connect-helper';
 import { startFakeShell, type FakeShell } from './fake-shell';
 
 const SAMPLE_PNG_DATA_URL =
@@ -15,9 +15,7 @@ test.afterEach(async () => {
 
 async function connectAndOpenBrowser(page: Page, url: string) {
   await connectToShell(page, url);
-
-  const nav = page.getByRole('navigation', { name: 'Bots' });
-  await nav.getByText('AgentCatalog 权限审查').first().click();
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
   // Open Browser directly in the right split pane alongside the conversation
   await page.getByTestId('space-tab-add-primary').click();
