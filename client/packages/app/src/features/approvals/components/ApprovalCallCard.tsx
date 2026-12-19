@@ -9,6 +9,7 @@ import { Link } from 'react-router';
 
 import { actionView, BASH_DEFAULT_TIMEOUT, headline } from '../model/action';
 import {
+  extractChoiceQuestionTitle,
   extractLinkedWorkItemId,
   formatChoiceAnswerLabel,
 } from '../model/choice';
@@ -22,7 +23,6 @@ import { findApproval, useWatchApprovals } from '../model/use-approvals';
 
 import { ActionDetail } from './ActionDetail';
 import { AnswerButtons } from './AnswerButtons';
-import { InlineChoiceCard } from './InlineChoiceCard';
 import { NeedsYouInlinePrompt } from './NeedsYouInlinePrompt';
 import { ResultBlock } from './ResultBlock';
 import { StatusBadge } from './StatusBadge';
@@ -30,7 +30,7 @@ import { StatusBadge } from './StatusBadge';
 import { CollapsibleRegion } from '@/components/motion';
 import { paths } from '@/config/paths';
 import type { InboxItem } from '@/lib/api';
-import { useSelectedItemId } from '@/store/workbench';
+import { useSelectedInboxId, useSelectedItemId } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 import { timeOfDay } from '@/utils/format';
 
@@ -110,6 +110,7 @@ function Card({
   const [open, setOpen] = useState(false);
   const [resolvedElsewhere, setResolvedElsewhere] = useState(false);
   const selectedItemId = useSelectedItemId();
+  const selectedInboxId = useSelectedInboxId();
   const id = useId();
   const view = actionView(
     approvalToolOf(approval) || tool,
@@ -117,38 +118,24 @@ function Card({
   );
   const status = approvalStatusOf(approval);
 
-  // 决策类（kind === 'choice'）：
-  // - 仅当 payload.item_id 为真实工作项 ID 时收口为极简单行 [Needs you] <标题> [Open] 跳转右栏 ItemDetail；
-  // - 无关联工作项（独立 ello ask）严禁把 linkedItemId 回退为 approval.id（inb_...），在对话流原位渲染就地交互决策卡。
+  // 所有决策类（kind === 'choice'，含关联 witem_... 与独立 inb_...）统一收口为图 9 极简单行
+  // NeedsYouInlinePrompt，并在右侧栏统一作答（有 linkedItemId 打开 ItemDetailView，否则打开 InboxDecisionDetail）。
   if (approval.kind === 'choice') {
     const payload = approval.payload as Record<string, unknown>;
-    const choiceTitle =
-      approval.title ||
-      (typeof payload.question === 'string' && payload.question) ||
-      approval.summary ||
-      headline(view);
+    const choiceTitle = extractChoiceQuestionTitle(approval, headline(view));
     const linkedItemId = extractLinkedWorkItemId(payload);
-    const resolvedAnswer =
-      formatChoiceAnswerLabel(approval, status) ??
-      (resolvedElsewhere ? ALREADY_ANSWERED_TEXT : null);
-    if (linkedItemId) {
-      return (
-        <NeedsYouInlinePrompt
-          itemId={linkedItemId}
-          title={choiceTitle}
-          resolvedAnswer={resolvedAnswer}
-          active={selectedItemId === linkedItemId}
-        />
-      );
-    }
+    const resolvedAnswer = formatChoiceAnswerLabel(approval, status);
     return (
-      <InlineChoiceCard
-        approval={approval}
+      <NeedsYouInlinePrompt
+        itemId={linkedItemId}
+        inboxId={approval.id}
         title={choiceTitle}
         resolvedAnswer={resolvedAnswer}
-        onAlreadyResolved={() => {
-          setResolvedElsewhere(true);
-        }}
+        active={
+          linkedItemId
+            ? selectedItemId === linkedItemId
+            : selectedInboxId === approval.id
+        }
       />
     );
   }

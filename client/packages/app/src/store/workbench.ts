@@ -218,6 +218,8 @@ export interface WorkbenchState {
   rpTabs: PanelTab[];
   activeTab: string;
   selectedItemId: string | null;
+  /** 右栏当前聚焦的独立收件箱决策项 ID（`inb_...`），与 `selectedItemId` 互斥。 */
+  selectedInboxId: string | null;
   botDrill: BotDrillSection;
   soulMode: 'read' | 'edit';
   launcherQuery: string;
@@ -329,6 +331,7 @@ export interface WorkbenchActions {
   toggleRpMax: () => void;
   setActiveTab: (tabId: string) => void;
   selectItem: (itemId: string | null) => void;
+  selectInbox: (inboxId: string | null) => void;
   setRpTabs: (tabs: PanelTab[]) => void;
   openPanelTab: (tab: PanelTab) => void;
   openNewTerminalTab: () => PanelTab;
@@ -801,6 +804,7 @@ function createInitialWorkbenchState(hydrate = true): WorkbenchState {
     rpTabs: [...getPrefsState().workbenchTabs],
     activeTab: 'info',
     selectedItemId: null,
+    selectedInboxId: null,
     botDrill: null,
     soulMode: 'read',
     launcherQuery: '',
@@ -2636,7 +2640,29 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
         }));
       },
       selectItem: (selectedItemId) => {
-        set({ selectedItemId, inspectorTab: 'home' });
+        set(() => ({
+          selectedItemId,
+          ...(selectedItemId
+            ? {
+                selectedInboxId: null,
+                inspectorTab: 'home' as const,
+                botDrill: null,
+              }
+            : {}),
+        }));
+      },
+      selectInbox: (selectedInboxId) => {
+        set(() => ({
+          selectedInboxId,
+          ...(selectedInboxId
+            ? {
+                selectedItemId: null,
+                pendingItemDetailId: null,
+                inspectorTab: 'home' as const,
+                botDrill: null,
+              }
+            : {}),
+        }));
       },
       setRpTabs: (tabs) => {
         const sanitized = sanitizePanelTabs(tabs);
@@ -2867,7 +2893,10 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
         set((state) => ({ mcUrgentJumpSeq: state.mcUrgentJumpSeq + 1 }));
       },
       setPendingItemDetailId: (pendingItemDetailId) => {
-        set({ pendingItemDetailId });
+        set(() => ({
+          pendingItemDetailId,
+          ...(pendingItemDetailId ? { selectedInboxId: null } : {}),
+        }));
       },
       setExpanded: (key, value) => {
         set((state) => ({
@@ -2919,6 +2948,8 @@ export const useRpTabs = () => useWorkbenchStore((s) => s.rpTabs);
 export const useActiveTab = () => useWorkbenchStore((s) => s.activeTab);
 export const useSelectedItemId = () =>
   useWorkbenchStore((s) => s.selectedItemId);
+export const useSelectedInboxId = () =>
+  useWorkbenchStore((s) => s.selectedInboxId);
 export const useBotDrill = () => useWorkbenchStore((s) => s.botDrill);
 export const useSoulMode = () => useWorkbenchStore((s) => s.soulMode);
 export const useLauncherQuery = () => useWorkbenchStore((s) => s.launcherQuery);

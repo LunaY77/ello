@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  extractChoiceContext,
+  extractChoiceQuestionTitle,
   extractLinkedWorkItemId,
+  extractResolvedChoiceDetail,
   formatChoiceAnswerLabel,
   isChoiceMultiSelect,
   isChoiceNoteAllowed,
@@ -85,5 +88,48 @@ describe('choice inbox helpers', () => {
 
     const pending = makeChoiceApproval({ state: 'pending' });
     expect(formatChoiceAnswerLabel(pending, 'pending')).toBeNull();
+    expect(extractResolvedChoiceDetail(item, 'resolved')).toEqual({
+      answer: '受管浏览器',
+      note: '先演示截图',
+    });
+    expect(extractResolvedChoiceDetail(pending, 'pending')).toBeNull();
+  });
+
+  it('extracts optional choice context only when non-empty and distinct from title', () => {
+    const withContext = makeChoiceApproval({
+      title: '是否放行发布？',
+      summary: '全部 48 项冒烟测试通过',
+      payload: { context: '构建产物已就绪' },
+    });
+    expect(extractChoiceContext(withContext, '是否放行发布？')).toBe(
+      '构建产物已就绪',
+    );
+
+    const withSummaryOnly = makeChoiceApproval({
+      title: '是否放行发布？',
+      summary: '全部 48 项冒烟测试通过',
+      payload: {},
+    });
+    expect(extractChoiceContext(withSummaryOnly, '是否放行发布？')).toBe(
+      '全部 48 项冒烟测试通过',
+    );
+
+    const duplicateSummary = makeChoiceApproval({
+      title: '是否放行发布？',
+      summary: '是否放行发布？',
+      payload: {},
+    });
+    expect(extractChoiceContext(duplicateSummary, '是否放行发布？')).toBeNull();
+
+    const longQuestion =
+      '当并行多端发布流水线同时完成 macOS ARM64 DMG、Windows NSIS 与 Storybook 930 态双主题回归后，是否立即放行正式版本并归档当前热环境与构建缓存目录？';
+    const truncated = `${longQuestion.slice(0, 60)}...`;
+    const truncatedItem = makeChoiceApproval({
+      title: truncated,
+      summary: truncated,
+      payload: { question: longQuestion },
+    });
+    expect(extractChoiceQuestionTitle(truncatedItem)).toBe(longQuestion);
+    expect(extractChoiceContext(truncatedItem, longQuestion)).toBeNull();
   });
 });

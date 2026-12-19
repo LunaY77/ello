@@ -61,7 +61,7 @@ function makeTurn(key: string, runId: string, at: string): ApprovalAnchorTurn {
 }
 
 describe('live-approvals selection & placement', () => {
-  it('retains pending session approvals and resolved standalone choices while skipping rendered IDs', () => {
+  it('retains pending session approvals and choice history (including transient refetch overlap) while skipping rendered IDs', () => {
     const pendingChoice = makeInbox({ id: 'inb_pending', state: 'pending' });
     const renderedCmd = makeInbox({
       id: 'inb_rendered',
@@ -72,6 +72,11 @@ describe('live-approvals selection & placement', () => {
       id: 'inb_resolved_choice',
       kind: 'choice',
       state: 'resolved',
+    });
+    const transientHistoryChoice = makeInbox({
+      id: 'inb_transient_choice',
+      kind: 'choice',
+      state: 'pending',
     });
     const resolvedCmd = makeInbox({
       id: 'inb_resolved_cmd',
@@ -87,16 +92,17 @@ describe('live-approvals selection & placement', () => {
       [pendingChoice, renderedCmd, otherSession],
       's_1',
       new Set(['inb_rendered']),
-      [resolvedChoice, resolvedCmd],
+      [resolvedChoice, transientHistoryChoice, resolvedCmd],
     );
 
     expect(selected.map((item) => item.id)).toEqual([
       'inb_pending',
       'inb_resolved_choice',
+      'inb_transient_choice',
     ]);
   });
 
-  it('anchors approvals after their matching run_id turn rather than pinning to the bottom', () => {
+  it('permanently anchors choices to their source turn by run_id or timestamp and keeps only unmatched live-run cmd approvals in tail', () => {
     const turn1 = makeTurn('turn:1', 'run_1', '2026-12-19T08:00:00.000Z');
     const turn2 = makeTurn('turn:2', 'run_2', '2026-12-19T08:02:00.000Z');
 
@@ -110,22 +116,55 @@ describe('live-approvals selection & placement', () => {
       run_id: null,
       created_at: '2026-12-19T08:01:00.000Z',
     });
-    const latestUnmatched = makeInbox({
-      id: 'inb_tail',
+    const standaloneOnLatestTurn = makeInbox({
+      id: 'inb_choice_turn2',
+      kind: 'choice',
       run_id: null,
       created_at: '2026-12-19T08:03:00.000Z',
+    });
+    const liveStreamingCmd = makeInbox({
+      id: 'inb_live_cmd_tail',
+      kind: 'cmd',
+      run_id: 'run_3_streaming',
+      created_at: '2026-12-19T08:04:00.000Z',
     });
 
     const placement = placeSessionApprovals(
       [turn1, turn2],
-      [latestUnmatched, anchoredByTime, anchoredByRun],
+      [liveStreamingCmd, standaloneOnLatestTurn, anchoredByTime, anchoredByRun],
     );
 
     expect(placement.afterTurn.get('turn:1')?.map((item) => item.id)).toEqual([
       'inb_run1',
       'inb_time1',
     ]);
-    expect(placement.afterTurn.get('turn:2')).toBeUndefined();
-    expect(placement.tail.map((item) => item.id)).toEqual(['inb_tail']);
+    // 无 run_id 的 choice 锚定在 turn:2 而非 tail，后续新消息流式输出时不会跳到正文底部
+    expect(placement.afterTurn.get('turn:2')?.map((item) => item.id)).toEqual([
+      'inb_choice_turn2',
+    ]);
+    expect(placement.tail.map((item) => item.id)).toEqual([
+      'inb_live_cmd_tail',
+    ]);
+  });
+
+  it('anchors clock-skewed early choice to the first turn instead of dropping it to the bottom after newer turns', () => {
+    const turn1 = makeTurn('turn:1', 'run_1', '2026-12-19T08:00:02.000Z');
+    const turn2 = makeTurn('turn:2', 'run_2', '2026-12-19T08:05:00.000Z');
+    const slightlyEarlyChoice = makeInbox({
+      id: 'inb_early',
+      kind: 'choice',
+      run_id: null,
+      created_at: '2026-12-19T08:00:00.000Z',
+    });
+
+    const placement = placeSessionApprovals(
+      [turn1, turn2],
+      [slightlyEarlyChoice],
+    );
+
+    expect(placement.afterTurn.get('turn:1')?.map((item) => item.id)).toEqual([
+      'inb_early',
+    ]);
+    expect(placement.tail).toHaveLength(0);
   });
 });
