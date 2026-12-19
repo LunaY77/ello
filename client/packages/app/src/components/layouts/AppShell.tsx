@@ -436,8 +436,11 @@ export function AppShell({
       ? layout.effectiveRightPanelWidth
       : Math.min(layout.maxRightPanelWidth, Math.max(320, prefRightPanelWidth));
 
-  const backLabel = pick({ zh: '后退', en: 'Back' });
-  const forwardLabel = pick({ zh: '前进', en: 'Forward' });
+  // 无障碍名使用「上一页/下一页」（Previous/Next view），避免与内嵌浏览器工具栏「后退/前进」在 Playwright 子串匹配中冲突
+  const backAriaLabel = pick({ zh: '上一页', en: 'Previous view' });
+  const forwardAriaLabel = pick({ zh: '下一页', en: 'Next view' });
+  const backTooltipLabel = pick({ zh: '后退', en: 'Back' });
+  const forwardTooltipLabel = pick({ zh: '前进', en: 'Forward' });
   const backShortcutLabel = mac ? '⌘[' : 'Alt+←';
   const forwardShortcutLabel = mac ? '⌘]' : 'Alt+→';
 
@@ -452,7 +455,7 @@ export function AppShell({
             type="button"
             data-testid="top-chrome-nav-back"
             disabled={!navCanGoBack}
-            aria-label={backLabel}
+            aria-label={backAriaLabel}
             aria-keyshortcuts={mac ? 'Meta+BracketLeft' : 'Alt+ArrowLeft'}
             onClick={handleNavBack}
             className="ello-press app-no-drag inline-flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring enabled:hover:bg-accent enabled:hover:text-foreground disabled:cursor-default disabled:opacity-35"
@@ -461,7 +464,7 @@ export function AppShell({
           </button>
         </TooltipTrigger>
         <TooltipContent side="bottom">
-          {backLabel} {backShortcutLabel}
+          {backTooltipLabel} {backShortcutLabel}
         </TooltipContent>
       </Tooltip>
       <Tooltip>
@@ -470,7 +473,7 @@ export function AppShell({
             type="button"
             data-testid="top-chrome-nav-forward"
             disabled={!navCanGoForward}
-            aria-label={forwardLabel}
+            aria-label={forwardAriaLabel}
             aria-keyshortcuts={mac ? 'Meta+BracketRight' : 'Alt+ArrowRight'}
             onClick={handleNavForward}
             className="ello-press app-no-drag inline-flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring enabled:hover:bg-accent enabled:hover:text-foreground disabled:cursor-default disabled:opacity-35"
@@ -479,7 +482,7 @@ export function AppShell({
           </button>
         </TooltipTrigger>
         <TooltipContent side="bottom">
-          {forwardLabel} {forwardShortcutLabel}
+          {forwardTooltipLabel} {forwardShortcutLabel}
         </TooltipContent>
       </Tooltip>
     </div>

@@ -321,8 +321,10 @@ describe('AppShell (C05–C06 geometry invariants)', () => {
     expect(
       screen.getByRole('button', { name: 'Collapse sidebar' }),
     ).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Back' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Forward' })).toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: 'Previous view' }),
+    ).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Next view' })).toBeDisabled();
     expect(document.querySelectorAll('main')).toHaveLength(1);
   });
 
@@ -392,6 +394,8 @@ describe('AppShell (C05–C06 geometry invariants)', () => {
 
     const backBtn = screen.getByTestId('top-chrome-nav-back');
     const forwardBtn = screen.getByTestId('top-chrome-nav-forward');
+    expect(backBtn).toHaveAccessibleName('上一页');
+    expect(forwardBtn).toHaveAccessibleName('下一页');
     expect(backBtn).toBeDisabled();
     expect(forwardBtn).toBeDisabled();
     expect(backBtn.className).toContain('app-no-drag');

@@ -1156,18 +1156,23 @@ describe('BrowserTab', () => {
       vi.mocked(bridge.setBrowserTabBounds).mockClear();
 
       const hostEl = document.querySelector('[data-browser-host]');
-      act(() => {
-        const entry = {
-          target: hostEl,
-          contentRect: { width: 480, height: 640 },
-        } as unknown as ResizeObserverEntry;
-        observedCallback?.([entry], {} as ResizeObserver);
-      });
+      vi.useFakeTimers();
+      try {
+        act(() => {
+          const entry = {
+            target: hostEl,
+            contentRect: { width: 480, height: 640 },
+          } as unknown as ResizeObserverEntry;
+          observedCallback?.([entry], {} as ResizeObserver);
+        });
 
-      // 错误态下即使宿主 ResizeObserver 触发，也绝不错误恢复 visible: true
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 40));
-      });
+        // 错误态下即使宿主 ResizeObserver 触发并刷过多个 rAF 帧，也绝不错误恢复 visible: true
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(120);
+        });
+      } finally {
+        vi.useRealTimers();
+      }
       expect(bridge.setBrowserTabBounds).not.toHaveBeenCalledWith(
         'btab_err_resize',
         expect.objectContaining({ visible: true }),
