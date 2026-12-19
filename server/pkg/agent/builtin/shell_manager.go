@@ -184,13 +184,29 @@ func (m *ShellManager) StartWithEnv(
 
 // ReadNew optionally writes/closes stdin and returns new output since the last read.
 func (m *ShellManager) ReadNew(ctx context.Context, taskID string, stdinText *string, closeStdin bool, wait time.Duration) (string, *int, error) {
+	out, exitCode, _, err := m.ReadNewWithSecrets(ctx, taskID, stdinText, closeStdin, wait)
+	return out, exitCode, err
+}
+
+// ReadNewWithSecrets atomically reads new output since the last read alongside
+// a defensive snapshot of any allowlisted sensitive env values injected into
+// taskID. Capturing extraSecrets before pruneExited runs guarantees that exited
+// background shells evicted upon read still have their output redacted.
+func (m *ShellManager) ReadNewWithSecrets(
+	ctx context.Context,
+	taskID string,
+	stdinText *string,
+	closeStdin bool,
+	wait time.Duration,
+) (string, *int, []string, error) {
 	sh, ok := m.get(taskID)
 	if !ok {
-		return "", nil, agent.NewError(agent.ErrKindTool, fmt.Sprintf("Task %s is not a background bash command", taskID))
+		return "", nil, nil, agent.NewError(agent.ErrKindTool, fmt.Sprintf("Task %s is not a background bash command", taskID))
 	}
+	secrets := slices.Clone(sh.extraSecrets)
 	if stdinText != nil {
 		if err := sh.writeStdin(*stdinText); err != nil {
-			return "", nil, err
+			return "", nil, secrets, err
 		}
 	}
 	if closeStdin {
@@ -201,7 +217,7 @@ func (m *ShellManager) ReadNew(ctx context.Context, taskID string, stdinText *st
 		defer timer.Stop()
 		select {
 		case <-ctx.Done():
-			return "", nil, ctx.Err()
+			return "", nil, secrets, ctx.Err()
 		case <-sh.done:
 		case <-sh.notify:
 		case <-timer.C:
@@ -211,7 +227,7 @@ func (m *ShellManager) ReadNew(ctx context.Context, taskID string, stdinText *st
 	if exitCode != nil {
 		m.pruneExited()
 	}
-	return out, exitCode, err
+	return out, exitCode, secrets, err
 }
 
 // PruneExited removes completed background shells older than maxAge (or all

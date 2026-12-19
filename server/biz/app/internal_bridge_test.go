@@ -113,16 +113,105 @@ func TestResolveBundledElloCLIPriorityAndSymlinks(t *testing.T) {
 		}
 	}
 
-	// 6. Security rejections for Windows ADS, trailing dot/space, and NUL byte.
+	// 6. Security rejections for Windows ADS, trailing dot/space (final & intermediate),
+	//    relative/bare/traversal paths, reserved device names, PATH separators, and NUL byte.
 	for _, bad := range []string{
+		`ello.exe`,
+		`.\ello.exe`,
+		`bin\ello.exe`,
+		`C:ello.exe`,
+		`\ello.exe`,
+		`C:\opt\..\bin\ello.exe`,
 		`C:\bundle\ello.exe:evil`,
 		`C:\bundle\ello.exe.`,
 		`C:\bundle\ello.exe `,
+		`C:\bundle.\bin\ello.exe`,
+		`C:\bundle \bin\ello.exe`,
+		`C:\bundle\NUL.exe`,
+		`C:\CON\ello.exe`,
+		`C:\evil;inject\ello.exe`,
 		"C:\\bundle\\ello\x00.exe",
 	} {
 		if _, valid := validateCLIPathCandidate(bad, "windows"); valid {
 			t.Fatalf("expected invalid Windows CLI candidate %q to be rejected", bad)
 		}
+	}
+
+	// Valid Windows absolute paths (drive-letter, extended prefix, and UNC) must still pass.
+	for _, good := range []string{
+		`C:\Program Files\Ello\bin\ello.exe`,
+		`\\?\C:\Program Files\Ello\bin\ello.exe`,
+		`\\fileserver\share\bin\ello.exe`,
+	} {
+		if _, valid := validateCLIPathCandidate(good, "windows"); !valid {
+			t.Fatalf("expected valid Windows CLI candidate %q to pass", good)
+		}
+	}
+
+	// POSIX security rejections: bare name, relative path, traversal, trailing space, and ':' in dir.
+	for _, bad := range []string{
+		"ello",
+		"./ello",
+		"bin/ello",
+		"/opt/ello/../bin/ello",
+		"/opt/ello/bin/ello ",
+		" /opt/ello/bin/ello",
+		"/tmp/evil:inject/ello",
+		"/tmp/bin/ello/",
+		"/tmp/bin/ello\x00",
+	} {
+		if _, valid := validateCLIPathCandidate(bad, "darwin"); valid {
+			t.Fatalf("expected invalid POSIX CLI candidate %q to be rejected", bad)
+		}
+	}
+}
+
+func TestResolveBundledElloCLIRejectsRelativeCWDAndUnsafeEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX CWD/colon path test")
+	}
+	tmp := t.TempDir()
+	binA := filepath.Join(tmp, "explicit-bin", "ello")
+	writeFakeExecutable(t, binA, 0o755)
+	cwdDir := filepath.Join(tmp, "cwd-hijack")
+	writeFakeExecutable(t, filepath.Join(cwdDir, "ello"), 0o755)
+	colonDir := filepath.Join(tmp, "evil:inject")
+	colonCLI := filepath.Join(colonDir, "ello")
+	writeFakeExecutable(t, colonCLI, 0o755)
+
+	t.Chdir(cwdDir)
+	for _, badEnvVal := range []string{
+		"./ello",
+		"ello",
+		binA + " ",
+		colonCLI,
+		tmp + "/explicit-bin/../explicit-bin/ello",
+	} {
+		got, ok := resolveBundledElloCLI(func(k string) string {
+			if k == "ELLO_CLI_BIN" {
+				return badEnvVal
+			}
+			return ""
+		}, nil, runtime.GOOS)
+		if ok {
+			t.Fatalf("resolveBundledElloCLI unexpectedly accepted unsafe ELLO_CLI_BIN=%q => %q", badEnvVal, got)
+		}
+	}
+}
+
+func TestApplyBundledElloCLIEnvRejectsPathSeparatorInDir(t *testing.T) {
+	t.Parallel()
+
+	unixEnv := map[string]string{}
+	applyBundledElloCLIEnv(unixEnv, "/tmp/evil:inject/ello", []string{"PATH=/usr/bin:/bin"}, "darwin")
+	if _, injected := unixEnv["PATH"]; injected {
+		t.Fatalf("expected Unix PATH not to be modified when cliDir contains ':', got PATH=%q", unixEnv["PATH"])
+	}
+
+	winEnv := map[string]string{}
+	applyBundledElloCLIEnv(winEnv, `C:\evil;inject\ello.exe`, []string{`Path=C:\Windows\System32`}, "windows")
+	if _, injected := winEnv["PATH"]; injected {
+		t.Fatalf("expected Windows PATH not to be modified when cliDir contains ';', got PATH=%q", winEnv["PATH"])
 	}
 }
 

@@ -47,6 +47,10 @@ func RegisterAll(reg *tool.Registry, deps Dependencies) error {
 	if shells == nil {
 		shells = NewShellManager(WithShellExtraEnv(deps.ExtraEnv, deps.ExtraEnvPass))
 	}
+	var bashOpts []BashOption
+	if deps.ExtraEnv != nil || deps.ExtraEnvPass != nil {
+		bashOpts = append(bashOpts, WithBashExtraEnv(deps.ExtraEnv, deps.ExtraEnvPass))
+	}
 
 	all := []tool.Tool{
 		NewReadTool(deps.WorkDir, fsState),
@@ -54,7 +58,7 @@ func RegisterAll(reg *tool.Registry, deps Dependencies) error {
 		NewEditTool(deps.WorkDir, fsState),
 		NewGlobTool(deps.WorkDir),
 		NewGrepTool(deps.WorkDir),
-		NewBashTool(deps.WorkDir, shells, deps.Redactor, WithBashExtraEnv(deps.ExtraEnv, deps.ExtraEnvPass)),
+		NewBashTool(deps.WorkDir, shells, deps.Redactor, bashOpts...),
 		NewBashOutputTool(shells, deps.Redactor),
 		NewMemoryReadTool(deps.Memory),
 		NewMemoryWriteTool(deps.Memory),

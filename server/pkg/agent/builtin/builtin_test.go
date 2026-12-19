@@ -863,3 +863,151 @@ func TestBashToolExtraEnvAndRedaction(t *testing.T) {
 		t.Fatalf("background bash_output leaked raw allowlisted secret token: %s", bgOut)
 	}
 }
+
+func TestBashOutputToolRedactsSecretEvenWhenPruneExitedEvictsTask(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	secretToken := "pruned_bg_secret_token_987654321"
+
+	var bgCmd string
+	if runtime.GOOS == "windows" {
+		bgCmd = `Write-Output ("LEAK=" + $env:PRUNED_RUN_TOKEN)`
+	} else {
+		bgCmd = `printf 'LEAK=%s\n' "$PRUNED_RUN_TOKEN"`
+	}
+
+	shells := NewShellManager(WithShellExtraEnv(
+		map[string]string{"PRUNED_RUN_TOKEN": secretToken},
+		map[string]struct{}{"PRUNED_RUN_TOKEN": {}},
+	))
+	// Force immediate eviction on the first pruneExited after exit (while keeping
+	// the task in shells until BashOutputTool reads it by setting TTL after wait).
+	redactor := eventbus.NewSecretRedactor()
+	bashT := NewBashTool(dir, shells, redactor)
+	outT := NewBashOutputTool(shells, redactor)
+
+	bgArgs, _ := json.Marshal(map[string]any{"command": bgCmd, "run_in_background": true})
+	bgRes, err := bashT.Execute(context.Background(), bgArgs)
+	if err != nil {
+		t.Fatalf("start background bash: %v", err)
+	}
+	taskID, _ := bgRes.Metadata["task_id"].(string)
+	if taskID == "" {
+		t.Fatalf("expected task_id in metadata: %+v", bgRes.Metadata)
+	}
+
+	sh, ok := shells.get(taskID)
+	if !ok {
+		t.Fatalf("expected background shell %s to be registered", taskID)
+	}
+	// Wait deterministically for the child to exit before forcing TTL eviction on ReadNew.
+	select {
+	case <-sh.done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("background shell %s did not exit in time", taskID)
+	}
+	shells.mu.Lock()
+	shells.exitedTTL = time.Nanosecond
+	shells.mu.Unlock()
+	sh.mu.Lock()
+	sh.exitedAt = time.Now().Add(-time.Minute)
+	sh.mu.Unlock()
+
+	pollArgs, _ := json.Marshal(map[string]any{"task_id": taskID, "timeout": 1})
+	pollRes, err := outT.Execute(context.Background(), pollArgs)
+	if err != nil {
+		t.Fatalf("bash_output Execute: %v", err)
+	}
+	if strings.Contains(pollRes.Content, secretToken) {
+		t.Fatalf("bash_output leaked raw allowlisted token after pruneExited eviction: %s", pollRes.Content)
+	}
+	if !strings.Contains(pollRes.Content, "LEAK=[REDACTED]") {
+		t.Fatalf("expected redacted token output, got: %s", pollRes.Content)
+	}
+	// Confirm pruneExited actually evicted the task during ReadNewWithSecrets.
+	if remaining := shells.ExtraSecrets(taskID); len(remaining) != 0 {
+		t.Fatalf("expected task %s to be evicted by pruneExited, still has secrets=%v", taskID, remaining)
+	}
+}
+
+func TestRegisterAllPreservesPreconfiguredShellManagerEnv(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	secretToken := "precfg_shell_secret_tok_555666"
+
+	var cmdStr string
+	if runtime.GOOS == "windows" {
+		cmdStr = `Write-Output ("PRE=" + $env:PRECFG_MARKER + " TOK=" + $env:PRECFG_RUN_TOKEN)`
+	} else {
+		cmdStr = `printf 'PRE=%s TOK=%s\n' "$PRECFG_MARKER" "$PRECFG_RUN_TOKEN"`
+	}
+
+	shells := NewShellManager(WithShellExtraEnv(
+		map[string]string{
+			"PRECFG_MARKER":    "kept-from-shells",
+			"PRECFG_RUN_TOKEN": secretToken,
+		},
+		map[string]struct{}{"PRECFG_RUN_TOKEN": {}},
+	))
+	redactor := eventbus.NewSecretRedactor()
+	reg, err := tool.NewRegistry()
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	// Omit deps.ExtraEnv and deps.ExtraEnvPass so RegisterAll must preserve shells' config.
+	if err := RegisterAll(reg, Dependencies{
+		WorkDir:  dir,
+		Shells:   shells,
+		Redactor: redactor,
+	}); err != nil {
+		t.Fatalf("RegisterAll: %v", err)
+	}
+
+	bashT, ok := reg.Get("bash")
+	if !ok {
+		t.Fatal("missing bash tool")
+	}
+	outT, ok := reg.Get("bash_output")
+	if !ok {
+		t.Fatal("missing bash_output tool")
+	}
+
+	// Foreground bash must preserve preconfigured shells env and redact token.
+	fgArgs, _ := json.Marshal(map[string]any{"command": cmdStr, "timeout": 15})
+	fgRes, err := bashT.Execute(context.Background(), fgArgs)
+	if err != nil {
+		t.Fatalf("foreground bash: %v", err)
+	}
+	if strings.Contains(fgRes.Content, secretToken) {
+		t.Fatalf("foreground bash leaked raw token: %s", fgRes.Content)
+	}
+	if !strings.Contains(fgRes.Content, "PRE=kept-from-shells TOK=[REDACTED]") {
+		t.Fatalf("foreground bash lost preconfigured Shells env: %s", fgRes.Content)
+	}
+
+	// Background bash must also preserve preconfigured shells env and redact token.
+	bgArgs, _ := json.Marshal(map[string]any{"command": cmdStr, "run_in_background": true})
+	bgRes, err := bashT.Execute(context.Background(), bgArgs)
+	if err != nil {
+		t.Fatalf("background bash: %v", err)
+	}
+	taskID, _ := bgRes.Metadata["task_id"].(string)
+	var bgOut strings.Builder
+	for range 10 {
+		pollArgs, _ := json.Marshal(map[string]any{"task_id": taskID, "timeout": 5})
+		pollRes, pErr := outT.Execute(context.Background(), pollArgs)
+		if pErr != nil {
+			t.Fatalf("bash_output: %v", pErr)
+		}
+		bgOut.WriteString(pollRes.Content)
+		if codePtr, _ := pollRes.Metadata["exit_code"].(*int); codePtr != nil {
+			break
+		}
+	}
+	if strings.Contains(bgOut.String(), secretToken) {
+		t.Fatalf("background bash leaked raw token: %s", bgOut.String())
+	}
+	if !strings.Contains(bgOut.String(), "PRE=kept-from-shells TOK=[REDACTED]") {
+		t.Fatalf("background bash lost preconfigured Shells env: %s", bgOut.String())
+	}
+}

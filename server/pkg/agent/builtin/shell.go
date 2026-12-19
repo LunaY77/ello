@@ -294,12 +294,12 @@ func (t *BashOutputTool) Execute(ctx context.Context, rawArgs json.RawMessage) (
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return tool.Result{}, agent.WrapError(agent.ErrKindTool, "invalid bash_output arguments", err)
 	}
-	out, exitCode, err := t.shells.ReadNew(ctx, args.TaskID, args.Stdin, args.CloseStdin, time.Duration(args.Timeout)*time.Second)
+	out, exitCode, extraSecrets, err := t.shells.ReadNewWithSecrets(ctx, args.TaskID, args.Stdin, args.CloseStdin, time.Duration(args.Timeout)*time.Second)
 	if err != nil {
 		return tool.Result{}, err
 	}
 	if t.redactor != nil && out != "" {
-		out = t.redactor.RedactText(out, t.shells.ExtraSecrets(args.TaskID)...)
+		out = t.redactor.RedactText(out, extraSecrets...)
 	}
 	statusLine := "[running]"
 	summary := "running"

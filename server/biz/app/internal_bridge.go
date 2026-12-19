@@ -78,7 +78,10 @@ func MintRunSubprocessEnv(
 //
 // Resolution priority:
 //  1. Explicit ELLO_CLI_BIN or ELLO_CLI_COMMAND pointing to an existing regular
-//     executable file.
+//     executable file via a strict target-GOOS absolute path (rejecting bare
+//     command names, relative/CWD paths, `..` traversal, Windows ADS / trailing
+//     dot or space on any segment / reserved device names, and parent
+//     directories containing the platform PATH separator).
 //  2. Sibling `ello` / `ello.exe` in filepath.Dir(os.Executable()), falling
 //     back to filepath.EvalSymlinks(exe) so symlinked server launchers still
 //     discover their bundled CLI neighbor.
@@ -89,23 +92,16 @@ func resolveBundledElloCLI(
 ) (string, bool) {
 	if lookupEnv != nil {
 		for _, envKey := range []string{"ELLO_CLI_BIN", "ELLO_CLI_COMMAND"} {
-			raw := strings.TrimSpace(lookupEnv(envKey))
-			if raw == "" {
+			raw := lookupEnv(envKey)
+			if raw == "" || strings.TrimSpace(raw) == "" {
 				continue
 			}
 			cleaned, ok := validateCLIPathCandidate(raw, goos)
 			if !ok {
 				continue
 			}
-			abs, err := filepath.Abs(cleaned)
-			if err != nil {
-				continue
-			}
-			if goos == "windows" {
-				abs = stripWindowsExtendedPrefix(abs)
-			}
-			if isRegularExecutableFile(abs, goos) {
-				return abs, true
+			if isRegularExecutableFile(cleaned, goos) {
+				return cleaned, true
 			}
 		}
 	}
@@ -145,7 +141,9 @@ func resolveBundledElloCLI(
 
 // applyBundledElloCLIEnv exports ELLO_CLI_COMMAND and deduplicated-prepends the
 // CLI's parent directory to PATH using the platform path-list separator (while
-// honoring Windows Path/PATH case-insensitive lookup).
+// honoring Windows Path/PATH case-insensitive lookup). If the CLI parent
+// directory contains the platform PATH separator (':' on Unix, ';' on Windows),
+// PATH is left untouched to prevent injecting extra PATH entries.
 func applyBundledElloCLIEnv(env map[string]string, cliPath string, hostEnviron []string, goos string) {
 	if env == nil || strings.TrimSpace(cliPath) == "" {
 		return
@@ -155,11 +153,12 @@ func applyBundledElloCLIEnv(env map[string]string, cliPath string, hostEnviron [
 	}
 	env["ELLO_CLI_COMMAND"] = cliPath
 	cliDir := cliDirForGOOS(cliPath, goos)
-	if cliDir == "" {
+	sep := pathListSeparatorForGOOS(goos)
+	if cliDir == "" || strings.IndexByte(cliDir, sep) >= 0 {
 		return
 	}
 	existing := lookupHostPath(hostEnviron, goos)
-	env["PATH"] = prependPathDir(existing, cliDir, pathListSeparatorForGOOS(goos), goos == "windows")
+	env["PATH"] = prependPathDir(existing, cliDir, sep, goos == "windows")
 }
 
 func elloCLIBinaryName(goos string) string {
@@ -255,26 +254,96 @@ func normalizePathEntryForCompare(entry string, caseInsensitive bool) string {
 }
 
 func validateCLIPathCandidate(raw, goos string) (string, bool) {
-	if strings.ContainsRune(raw, 0) {
+	if raw == "" || strings.TrimSpace(raw) == "" {
 		return "", false
 	}
-	s := raw
+	if strings.ContainsAny(raw, "\x00\r\n") {
+		return "", false
+	}
 	if goos == "windows" {
-		s = stripWindowsExtendedPrefix(s)
-		// Reject NTFS Alternate Data Streams (colon outside drive prefix "X:").
-		checkColon := s
-		if len(checkColon) >= 2 && checkColon[1] == ':' {
-			checkColon = checkColon[2:]
-		}
-		if strings.ContainsRune(checkColon, ':') {
+		return validateWindowsCLIPathCandidate(raw)
+	}
+	// POSIX: require strict leading '/' absolute path without leading/trailing
+	// whitespace, `..` traversal segments, or PATH separator ':' in parent dir.
+	if !strings.HasPrefix(raw, "/") || strings.HasSuffix(raw, "/") || strings.TrimSpace(raw) != raw {
+		return "", false
+	}
+	for _, seg := range strings.Split(raw[1:], "/") {
+		if seg == ".." {
 			return "", false
 		}
-		// Reject trailing dots or spaces on the final path component.
-		if trimmed := strings.TrimRight(s, `. `); trimmed != s {
+	}
+	cleaned := filepath.Clean(raw)
+	if goos != runtime.GOOS {
+		cleaned = path.Clean(raw)
+	}
+	cliDir := cliDirForGOOS(cleaned, goos)
+	if cliDir == "" || strings.IndexByte(cliDir, pathListSeparatorForGOOS(goos)) >= 0 {
+		return "", false
+	}
+	return cleaned, true
+}
+
+func validateWindowsCLIPathCandidate(raw string) (string, bool) {
+	s := stripWindowsExtendedPrefix(raw)
+	if s == "" || s[0] == ' ' || s[0] == '\t' {
+		return "", false
+	}
+	var remainder string
+	isUNC := false
+	switch {
+	case len(s) >= 3 && isASCIIAlpha(s[0]) && s[1] == ':' && (s[2] == '\\' || s[2] == '/'):
+		remainder = s[3:]
+	case strings.HasPrefix(s, `\\`) && len(s) > 2 && s[2] != '\\' && s[2] != '/':
+		isUNC = true
+		remainder = s[2:]
+	default:
+		// Reject bare names, relative paths, drive-relative ("C:foo"), and root-relative ("\foo").
+		return "", false
+	}
+	if last := s[len(s)-1]; last == '\\' || last == '/' {
+		return "", false
+	}
+	// Reject NTFS Alternate Data Streams (colon outside drive prefix) and Windows PATH separator ';'.
+	if strings.ContainsAny(remainder, ":;") {
+		return "", false
+	}
+	segs := strings.FieldsFunc(remainder, func(r rune) bool { return r == '\\' || r == '/' })
+	if len(segs) == 0 || (isUNC && len(segs) < 3) {
+		return "", false
+	}
+	for _, seg := range segs {
+		if seg == "." || seg == ".." {
+			return "", false
+		}
+		// Reject trailing dots or spaces on BOTH intermediate and final Windows segments.
+		if strings.TrimRight(seg, ". ") != seg {
+			return "", false
+		}
+		if isWindowsReservedDeviceName(seg) {
 			return "", false
 		}
 	}
 	return s, true
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+func isWindowsReservedDeviceName(seg string) bool {
+	base := seg
+	if dot := strings.IndexByte(base, '.'); dot >= 0 {
+		base = base[:dot]
+	}
+	switch strings.ToUpper(base) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	default:
+		return false
+	}
 }
 
 func stripWindowsExtendedPrefix(p string) string {
