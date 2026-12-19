@@ -10,7 +10,12 @@ import { Sidebar } from './Sidebar';
 import type { Bot } from '@/lib/api';
 import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
 import { getPrefsActions, getPrefsState } from '@/store/prefs';
-import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
+import {
+  botSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+  resetWorkbenchState,
+} from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS, SEED_PROJECT_IDS } from '@/testing/fake-seed';
 import {
@@ -59,6 +64,7 @@ function seedBackend(): FakeBackend {
 
 describe('Sidebar (C09-C12 pure Bot-First)', () => {
   beforeEach(() => {
+    resetWorkbenchState();
     useWorkbenchWorktreesStore.getState().reset();
     const prefs = getPrefsActions();
     prefs.setLocale('zh-CN');
@@ -684,6 +690,7 @@ describe('BotRow (deduplicate line 2 bot name)', () => {
 
 describe('Sidebar workbench: BotFolder 4-item menu, inline rename, Move to folder, safe ungroup, zero WorktreeRow, and Bot actions', () => {
   beforeEach(() => {
+    resetWorkbenchState();
     useWorkbenchWorktreesStore.getState().reset();
     const prefs = getPrefsActions();
     prefs.setLocale('zh-CN');
@@ -841,6 +848,11 @@ describe('Sidebar workbench: BotFolder 4-item menu, inline rename, Move to folde
       worktree_id: 'wt-connectors',
       session_kind: 'project',
     });
+    getWorkbenchActions().openSessionTab({
+      botId: SEED_BOT_IDS.devLead,
+      sessionId: 's-branch-chat',
+      title: 'Branch-bound side chat',
+    });
     renderWithProviders(<Sidebar />, {
       shell: createTestShell(backend),
     });
@@ -854,6 +866,95 @@ describe('Sidebar workbench: BotFolder 4-item menu, inline rename, Move to folde
       await screen.findByRole('menuitem', { name: '移交会话…' }),
     ).toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: '在…中打开' })).toBeNull();
+  });
+
+  it('shows active incoming delegation with ArrowDownLeft + pure source bot chip, opens workspace tab on click, and removes closed inactive tabs immediately', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    backend.addSession({
+      id: 's-parent-researcher',
+      title: 'Origin Research',
+      bot_id: SEED_BOT_IDS.researcher,
+      bot_name: '@Researcher',
+      session_kind: 'project',
+    });
+    backend.addSession({
+      id: 's-incoming-delegation',
+      title: '复原 Needs you 单行',
+      bot_id: SEED_BOT_IDS.devLead,
+      parent_session_id: 's-parent-researcher',
+      session_kind: 'delegation',
+      unread_count: 1,
+      active_run: {
+        id: 'd'.repeat(32),
+        status: 'running',
+        started_at: '2026-11-23T09:59:00.000Z',
+      },
+    });
+    backend.addSession({
+      id: 's-open-workspace-chat',
+      title: '工作区已开标签',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_kind: 'project',
+      unread_count: 0,
+    });
+    backend.addSession({
+      id: 's-closed-history-chat',
+      title: '已关闭历史会话',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_kind: 'project',
+      unread_count: 0,
+    });
+
+    getWorkbenchActions().openSessionTab({
+      botId: SEED_BOT_IDS.devLead,
+      sessionId: 's-open-workspace-chat',
+      title: '工作区已开标签',
+    });
+
+    renderWithProviders(<Sidebar />, {
+      shell: createTestShell(backend),
+    });
+
+    // Active incoming delegation renders under target Bot with ArrowDownLeft + compact `← Researcher` chip (zero `@`)
+    const delRow = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        '[data-session-id="s-incoming-delegation"]',
+      );
+      if (!el) throw new Error('incoming delegation row not rendered');
+      return el;
+    });
+    expect(delRow.querySelector('[data-icon="delegation"]')).not.toBeNull();
+    const chip = delRow.querySelector<HTMLElement>(
+      '[data-slot="delegation-source-chip"]',
+    );
+    expect(chip).not.toBeNull();
+    expect(chip?.textContent).toBe('← Researcher');
+    expect(chip?.textContent).not.toContain('@');
+
+    // Open workspace tab is shown; closed inactive history session retreats to right-panel Chats
+    expect(screen.getByText('工作区已开标签')).toBeInTheDocument();
+    expect(screen.queryByText('已关闭历史会话')).toBeNull();
+
+    // Clicking the incoming delegation row opens it as a workspace session tab
+    await user.click(within(delRow).getByRole('link'));
+    expect(
+      getWorkbenchState().spacesByKey[
+        botSpaceKey(SEED_BOT_IDS.devLead)
+      ]?.primary.tabs.some(
+        (t) => t.kind === 'session' && t.sessionId === 's-incoming-delegation',
+      ),
+    ).toBe(true);
+
+    // Closing the inactive workspace tab (`×`) immediately removes it from left sidebar
+    getWorkbenchActions().closeSpaceTab(
+      botSpaceKey(SEED_BOT_IDS.devLead),
+      'primary',
+      'session:s-open-workspace-chat',
+    );
+    await waitFor(() => {
+      expect(screen.queryByText('工作区已开标签')).toBeNull();
+    });
   });
 
   it('supports Bot action menu (Pause, Mute, Archive) and Hide paused bots filter', async () => {

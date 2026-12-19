@@ -854,29 +854,11 @@ function SessionPane({
     );
   }
   const running = isRunningIndicator || activeRunId !== null;
-  if (session && child) {
-    return (
-      <SessionFrame header={header} banner={banner}>
-        <Transcript
-          sessionId={sessionId}
-          transcript={transcript}
-          stepsResult={stepsResult}
-          outgoing={outgoing}
-          runningRunId={activeRunId}
-          drafts={drafts}
-          outbox={NO_OUTBOX}
-          noiseLevel={noiseLevel}
-        />
-        <p className="shrink-0 border-t border-border px-6 py-3 text-center text-xs text-muted-foreground">
-          这是分派出去的子任务会话，要调整请返回父会话继续对话。
-        </p>
-      </SessionFrame>
-    );
-  }
 
   const showOwnerPicker =
     !running &&
     !ctx.isHome &&
+    !child &&
     stepsResult.steps.length === 0 &&
     outgoing.length === 0 &&
     promotedTurns.length === 0 &&

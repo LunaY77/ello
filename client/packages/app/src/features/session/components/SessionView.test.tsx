@@ -154,8 +154,9 @@ describe('SessionView', () => {
     expect(keys[0]).toBe(keys[1]);
   });
 
-  it('hides composer in a child delegation session', async () => {
+  it('renders a full interactive composer in a child delegation session without locking notice', async () => {
     const backend = new FakeBackend();
+    const user = userEvent.setup();
     const parent = backend.addSession({ title: '父会话' });
     const child = backend.addSession({
       title: '子任务',
@@ -163,12 +164,28 @@ describe('SessionView', () => {
       session_kind: 'delegation',
     });
     open(backend, `/s/${child.id}`);
+    const box = await screen.findByRole('textbox', { name: '消息' });
+    expect(box).toBeEnabled();
     expect(
-      await screen.findByText(
+      screen.queryByText(
         '这是分派出去的子任务会话，要调整请返回父会话继续对话。',
       ),
+    ).toBeNull();
+
+    await user.type(box, '请顺便检查边界用例{Enter}');
+    await waitFor(() => {
+      expect(
+        backend.requests.some(
+          (req) =>
+            req.method === 'POST' &&
+            req.path === `/v1/sessions/${child.id}/messages`,
+        ),
+      ).toBe(true);
+    });
+    const log = screen.getByRole('log', { name: '对话' });
+    expect(
+      await within(log).findByText('请顺便检查边界用例'),
     ).toBeInTheDocument();
-    expect(screen.queryByRole('textbox', { name: '消息' })).toBeNull();
   });
 
   it('pages older records automatically', async () => {

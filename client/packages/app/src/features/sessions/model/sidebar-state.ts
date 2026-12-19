@@ -151,13 +151,14 @@ export function sortBots(
 
 /**
  * 折叠单个 Bot 下的会话列表：默认前 5 条；
- * Needs you、running、当前选中与已置顶会话永远豁免折叠。
+ * Needs you、running、当前选中、工作区已打开标签页与已置顶会话永远豁免折叠。
  */
 export function partitionBotSessions(
   sessions: readonly Session[],
   activeSessionId: string | null,
   maxVisible = DEFAULT_VISIBLE_SESSIONS,
   pendingSessionIds?: ReadonlySet<string>,
+  alwaysVisibleSessionIds?: ReadonlySet<string>,
 ): { visible: Session[]; older: Session[] } {
   const exemptIds = new Set<string>();
   for (const s of sessions) {
@@ -166,7 +167,8 @@ export function partitionBotSessions(
       s.id === activeSessionId ||
       isSessionNeedsYou(s) ||
       isSessionRunning(s) ||
-      Boolean(pendingSessionIds?.has(s.id))
+      Boolean(pendingSessionIds?.has(s.id)) ||
+      Boolean(alwaysVisibleSessionIds?.has(s.id))
     ) {
       exemptIds.add(s.id);
     }

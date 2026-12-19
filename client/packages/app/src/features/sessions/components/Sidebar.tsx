@@ -34,8 +34,13 @@ import {
 } from '../model/sidebar-state';
 import {
   botDisplayName,
+  collectOpenBotSessionIds,
+  collectSecondaryBotSessionIds,
   findProject,
-  getBotConversations,
+  getBotSearchableSessions,
+  getBotSidebarSessions,
+  resolveDelegationSourceBotName,
+  sessionDisplayTitle,
 } from '../model/workbench-sessions';
 import { useWorkbenchWorktreesStore } from '../model/workbench-worktrees';
 
@@ -119,6 +124,7 @@ import {
   getWorkbenchActions,
   getWorkbenchState,
   useSidebarFilter,
+  useSpacesByKey,
   useSplitView,
   useWorkbenchActions,
 } from '@/store/workbench';
@@ -279,6 +285,7 @@ export function Sidebar({
   const { t } = useI18n();
 
   const split = useSplitView();
+  const spacesByKey = useSpacesByKey();
   const sidebarFilter = useSidebarFilter();
   const toggleUnreadFilter = useWorkbenchActions().toggleUnreadFilter;
   const toggleArchivedFilter = useWorkbenchActions().toggleArchivedFilter;
@@ -505,14 +512,6 @@ export function Sidebar({
     [bots, wtPrefs.hidePausedBots],
   );
 
-  const sessionsByBot = useMemo(() => {
-    const map = new Map<string, Session[]>();
-    for (const bot of visibleBots) {
-      map.set(bot.id, getBotConversations(bot.id, sessions, sidebarFilter));
-    }
-    return map;
-  }, [sessions, sidebarFilter, visibleBots]);
-
   const pendingInboxSessionIds = useMemo(() => {
     const ids = new Set<string>();
     for (const item of pendingInbox) {
@@ -522,6 +521,60 @@ export function Sidebar({
     }
     return ids;
   }, [pendingInbox]);
+
+  const activeSessionId = route?.kind === 'session' ? route.sessionId : null;
+
+  const sessionsById = useMemo(() => {
+    const map = new Map<string, Session>();
+    for (const s of sessions) {
+      map.set(s.id, s);
+    }
+    return map;
+  }, [sessions]);
+
+  const botsById = useMemo(() => {
+    const map = new Map<string, Bot>();
+    for (const b of bots) {
+      map.set(b.id, b);
+    }
+    return map;
+  }, [bots]);
+
+  const sessionsByBot = useMemo(() => {
+    const map = new Map<string, Session[]>();
+    for (const bot of visibleBots) {
+      map.set(
+        bot.id,
+        getBotSidebarSessions(bot.id, sessions, {
+          filter: sidebarFilter,
+          spaceLayout: spacesByKey[botSpaceKey(bot.id)],
+          activeSessionId,
+          splitSessionId: split?.sessionId ?? null,
+          pendingInboxSessionIds,
+        }),
+      );
+    }
+    return map;
+  }, [
+    activeSessionId,
+    pendingInboxSessionIds,
+    sessions,
+    sidebarFilter,
+    spacesByKey,
+    split?.sessionId,
+    visibleBots,
+  ]);
+
+  const searchableSessionsByBot = useMemo(() => {
+    const map = new Map<string, Session[]>();
+    for (const bot of visibleBots) {
+      map.set(
+        bot.id,
+        getBotSearchableSessions(bot.id, sessions, sidebarFilter),
+      );
+    }
+    return map;
+  }, [sessions, sidebarFilter, visibleBots]);
 
   const attentionByBot = useMemo(() => {
     const map = new Map<string, BotAttentionSummary>();
@@ -535,7 +588,6 @@ export function Sidebar({
     return map;
   }, [dnd, pendingInbox, sessions, visibleBots]);
 
-  const activeSessionId = route?.kind === 'session' ? route.sessionId : null;
   const activeBotId = useMemo(() => {
     if (route?.kind === 'bot') return route.botId;
     if (activeSessionId) {
@@ -560,12 +612,18 @@ export function Sidebar({
     () =>
       filterSidebarByQuery(
         visibleBots,
-        sessionsByBot,
+        searchableSessionsByBot,
         botFolders,
         inlineQuery,
         activeSessionId,
       ),
-    [activeSessionId, botFolders, inlineQuery, sessionsByBot, visibleBots],
+    [
+      activeSessionId,
+      botFolders,
+      inlineQuery,
+      searchableSessionsByBot,
+      visibleBots,
+    ],
   );
 
   const validFolderIds = useMemo(
@@ -648,13 +706,18 @@ export function Sidebar({
         });
         await queryClient.invalidateQueries({ queryKey: queryKeys.sessions() });
         setExpandedBots((prev) => ({ ...prev, [bot.id]: true }));
+        getWorkbenchActions().openSessionTab({
+          botId: bot.id,
+          sessionId: created.id,
+          title: created.title || t('nav.newChat'),
+        });
         navigate(created.id);
         onNavigate?.();
       } catch (error: unknown) {
         toast.error(describeError(error).text);
       }
     },
-    [onNavigate, queryClient, shell, worktrees],
+    [onNavigate, queryClient, shell, t, worktrees],
   );
 
   const handleStartFreshHomeChat = useCallback(
@@ -1542,7 +1605,35 @@ export function Sidebar({
     [bots, refreshAfterMutation, shell, t, teardownBotSpaceResources],
   );
 
-  // 渲染单个 Bot 及其显式 Home 首行与紧凑 Side Chat 列表
+  const handleOpenSessionInWorkspace = useCallback(
+    (bot: Bot, targetSession: Session) => {
+      if (targetSession.session_kind === 'home') {
+        getWorkbenchActions().openHomeTab(bot.id);
+        return;
+      }
+      const spaceKey = botSpaceKey(bot.id);
+      const layout = getWorkbenchState().spacesByKey[spaceKey];
+      const existingSecTab = layout?.secondary?.tabs.find(
+        (tab) => tab.kind === 'session' && tab.sessionId === targetSession.id,
+      );
+      if (existingSecTab) {
+        getWorkbenchActions().selectSpaceTab(
+          spaceKey,
+          'secondary',
+          existingSecTab.id,
+        );
+        return;
+      }
+      getWorkbenchActions().openSessionTab({
+        botId: bot.id,
+        sessionId: targetSession.id,
+        title: sessionDisplayTitle(targetSession, t('nav.newChat')),
+      });
+    },
+    [t],
+  );
+
+  // 渲染单个 Bot 及其显式 Home 首行与工作区打开/活跃委派会话列表
   const renderBotBlock = (
     bot: Bot,
     containerKey: string,
@@ -1551,12 +1642,16 @@ export function Sidebar({
   ) => {
     const inFolder = currentFolderId !== null;
     const homeSession = findBotHomeSession(bot, sessions);
+    const spaceLayout = spacesByKey[botSpaceKey(bot.id)];
+    const openTabSessionIds = collectOpenBotSessionIds(spaceLayout);
+    const secondarySessionIds = collectSecondaryBotSessionIds(spaceLayout);
 
     const botSessionsAll = sessionsByBot.get(bot.id) ?? [];
+    const botSearchableAll = searchableSessionsByBot.get(bot.id) ?? [];
     const matchedSessionIds = searchMatch.matchedSessionIdsByBot.get(bot.id);
     const botSessionsFiltered = (
       searchMatch.active && matchedSessionIds && matchedSessionIds.size > 0
-        ? botSessionsAll.filter((s) => matchedSessionIds.has(s.id))
+        ? botSearchableAll.filter((s) => matchedSessionIds.has(s.id))
         : botSessionsAll
     ).filter((s) => s.id !== homeSession?.id);
 
@@ -1585,6 +1680,7 @@ export function Sidebar({
         activeSessionId,
         undefined,
         pendingInboxSessionIds,
+        openTabSessionIds,
       );
 
     const childCount = (showHomeRow ? 1 : 0) + botSessionsFiltered.length;
@@ -1720,6 +1816,9 @@ export function Sidebar({
                   onHandToBot={(targetSession) => {
                     setHandoffTarget(targetSession);
                   }}
+                  onOpenSession={(targetSession) => {
+                    handleOpenSessionInWorkspace(bot, targetSession);
+                  }}
                   onNavigate={onNavigate}
                 />
               ) : null}
@@ -1734,10 +1833,19 @@ export function Sidebar({
                   inFolder={inFolder}
                   current={isSessionCurrent(session.id)}
                   hasPendingInbox={pendingInboxSessionIds.has(session.id)}
+                  delegationSourceBotName={resolveDelegationSourceBotName(
+                    session,
+                    sessionsById,
+                    botsById,
+                  )}
+                  inSecondarySplit={secondarySessionIds.has(session.id)}
                   onPatchSession={handlePatchSession}
                   onDelete={handleDeleteSession}
                   onHandToBot={(targetSession) => {
                     setHandoffTarget(targetSession);
+                  }}
+                  onOpenSession={(targetSession) => {
+                    handleOpenSessionInWorkspace(bot, targetSession);
                   }}
                   onNavigate={onNavigate}
                 />

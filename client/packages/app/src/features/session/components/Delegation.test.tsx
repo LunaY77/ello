@@ -129,7 +129,7 @@ describe('delegation UI', () => {
     expect(within(row).getByText(/分派失败：没有这个 Agent/)).toBeVisible();
   });
 
-  it('renders child session breadcrumb, no composer, and supports cancel confirmation', async () => {
+  it('renders child session breadcrumb, full interactive composer, and supports cancel confirmation', async () => {
     const backend = new FakeBackend();
     const { child } = delegated(backend);
     const user = userEvent.setup();
@@ -138,14 +138,16 @@ describe('delegation UI', () => {
     expect(
       await within(crumbs).findByRole('link', { name: '整理 PDF' }),
     ).toBeInTheDocument();
-    expect(screen.queryByRole('textbox', { name: '消息' })).toBeNull();
     expect(
-      screen.getByText(
+      await screen.findByRole('textbox', { name: '消息' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(
         '这是分派出去的子任务会话，要调整请返回父会话继续对话。',
       ),
-    ).toBeInTheDocument();
+    ).toBeNull();
 
-    await user.click(await screen.findByRole('button', { name: /^停止/ }));
+    await user.click(await screen.findByRole('button', { name: /^停止：/ }));
     const dialog = screen.getByRole('dialog');
     await user.click(within(dialog).getByRole('button', { name: '停止' }));
     await waitFor(() => {

@@ -1,14 +1,24 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  collectOpenBotSessionIds,
+  collectSecondaryBotSessionIds,
   getBotConversations,
+  getBotSidebarSessions,
   getProjectConversations,
+  isIncomingDelegationSession,
   isSessionArchived,
   isSessionUnread,
+  resolveDelegationSourceBotName,
   sortSessions,
 } from './workbench-sessions';
 
-import { SEED_BOT_IDS, SEED_PROJECT_IDS } from '@/testing/fake-seed';
+import { createDefaultBotSpaceLayout } from '@/store/workbench';
+import {
+  createDefaultBots,
+  SEED_BOT_IDS,
+  SEED_PROJECT_IDS,
+} from '@/testing/fake-seed';
 import { sessionOf } from '@/testing/record-builder';
 
 describe('workbench-sessions', () => {
@@ -119,5 +129,190 @@ describe('workbench-sessions', () => {
         showArchived: true,
       }).map((s) => s.id),
     ).toEqual(['s-arch', 's-read', 's-unread']);
+  });
+
+  it('implements left-sidebar rules 1–3: shows open workspace tabs and active incoming delegations, hides closed inactive sessions to right Chats', () => {
+    const openPrimary = sessionOf({
+      id: 's-open-primary',
+      title: 'Workspace Primary Tab',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_kind: 'project',
+      unread_count: 0,
+      updated_at: '2026-11-23T10:05:00.000Z',
+    });
+    const openSecondary = sessionOf({
+      id: 's-open-secondary',
+      title: 'Workspace Right Split Tab',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_kind: 'project',
+      unread_count: 0,
+      updated_at: '2026-11-23T10:04:00.000Z',
+    });
+    const closedInactive = sessionOf({
+      id: 's-closed-inactive',
+      title: 'Closed History Chat',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_kind: 'project',
+      unread_count: 0,
+      updated_at: '2026-11-23T10:03:00.000Z',
+    });
+    const activeDelegationRunning = sessionOf({
+      id: 's-del-running',
+      title: 'Incoming Mail Task',
+      bot_id: SEED_BOT_IDS.devLead,
+      parent_session_id: 's-from-researcher',
+      session_kind: 'delegation',
+      unread_count: 0,
+      active_run: {
+        id: 'r'.repeat(32),
+        status: 'running',
+        started_at: '2026-11-23T10:02:00.000Z',
+      },
+      updated_at: '2026-11-23T10:02:00.000Z',
+    });
+    const activeDelegationPendingInbox = sessionOf({
+      id: 's-del-inbox',
+      title: 'Pending Decision Handoff',
+      bot_id: SEED_BOT_IDS.devLead,
+      parent_session_id: 's-from-researcher',
+      session_kind: 'delegation',
+      unread_count: 0,
+      updated_at: '2026-11-23T10:01:00.000Z',
+    });
+    const closedInactiveDelegation = sessionOf({
+      id: 's-del-done',
+      title: 'Completed Old Delegation',
+      bot_id: SEED_BOT_IDS.devLead,
+      parent_session_id: 's-from-researcher',
+      session_kind: 'delegation',
+      unread_count: 0,
+      updated_at: '2026-11-23T09:00:00.000Z',
+    });
+
+    const baseLayout = createDefaultBotSpaceLayout(SEED_BOT_IDS.devLead);
+    const spaceLayout = {
+      ...baseLayout,
+      primary: {
+        ...baseLayout.primary,
+        tabs: [
+          ...baseLayout.primary.tabs,
+          {
+            id: `session:${openPrimary.id}`,
+            kind: 'session' as const,
+            sessionId: openPrimary.id,
+            title: openPrimary.title,
+          },
+        ],
+      },
+      secondary: {
+        tabs: [
+          {
+            id: `session:${openSecondary.id}`,
+            kind: 'session' as const,
+            sessionId: openSecondary.id,
+            title: openSecondary.title,
+          },
+        ],
+        activeTabId: `session:${openSecondary.id}`,
+      },
+    };
+
+    const allSessions = [
+      openPrimary,
+      openSecondary,
+      closedInactive,
+      activeDelegationRunning,
+      activeDelegationPendingInbox,
+      closedInactiveDelegation,
+    ];
+
+    expect(Array.from(collectOpenBotSessionIds(spaceLayout))).toEqual([
+      openPrimary.id,
+      openSecondary.id,
+    ]);
+    expect(Array.from(collectSecondaryBotSessionIds(spaceLayout))).toEqual([
+      openSecondary.id,
+    ]);
+
+    const visibleBeforeClose = getBotSidebarSessions(
+      SEED_BOT_IDS.devLead,
+      allSessions,
+      {
+        spaceLayout,
+        pendingInboxSessionIds: new Set([activeDelegationPendingInbox.id]),
+      },
+    );
+    expect(visibleBeforeClose.map((s) => s.id)).toEqual([
+      openPrimary.id,
+      openSecondary.id,
+      activeDelegationRunning.id,
+      activeDelegationPendingInbox.id,
+    ]);
+
+    // Simulate clicking × to close `openPrimary` tab -> retreats to right-panel Chats immediately
+    const layoutAfterClose = {
+      ...spaceLayout,
+      primary: {
+        ...spaceLayout.primary,
+        tabs: spaceLayout.primary.tabs.filter(
+          (t) => t.sessionId !== openPrimary.id,
+        ),
+      },
+    };
+    const visibleAfterClose = getBotSidebarSessions(
+      SEED_BOT_IDS.devLead,
+      allSessions,
+      {
+        spaceLayout: layoutAfterClose,
+        pendingInboxSessionIds: new Set([activeDelegationPendingInbox.id]),
+      },
+    );
+    expect(visibleAfterClose.map((s) => s.id)).toEqual([
+      openSecondary.id,
+      activeDelegationRunning.id,
+      activeDelegationPendingInbox.id,
+    ]);
+  });
+
+  it('resolves pure delegation source bot name without @ prefix for cross-bot parent or forked sessions', () => {
+    const bots = createDefaultBots('2026-11-23T08:00:00.000Z');
+    const botsById = new Map(bots.map((b) => [b.id, b]));
+    const parentSession = sessionOf({
+      id: 's-parent-researcher',
+      bot_id: SEED_BOT_IDS.researcher,
+      bot_name: '@Researcher',
+      title: 'Origin',
+    });
+    const crossBotDelegation = sessionOf({
+      id: 's-child-dev',
+      bot_id: SEED_BOT_IDS.devLead,
+      parent_session_id: parentSession.id,
+      session_kind: 'delegation',
+      title: 'Implement fix',
+    });
+    const sameBotChild = sessionOf({
+      id: 's-same-bot-child',
+      bot_id: SEED_BOT_IDS.researcher,
+      parent_session_id: parentSession.id,
+      session_kind: 'project',
+      title: 'Local subtask',
+    });
+    const sessionsById = new Map(
+      [parentSession, crossBotDelegation, sameBotChild].map((s) => [s.id, s]),
+    );
+
+    const sourceName = resolveDelegationSourceBotName(
+      crossBotDelegation,
+      sessionsById,
+      botsById,
+    );
+    expect(sourceName).toBe('Researcher');
+    expect(sourceName).not.toContain('@');
+    expect(isIncomingDelegationSession(crossBotDelegation, sourceName)).toBe(
+      true,
+    );
+    expect(
+      resolveDelegationSourceBotName(sameBotChild, sessionsById, botsById),
+    ).toBeNull();
   });
 });

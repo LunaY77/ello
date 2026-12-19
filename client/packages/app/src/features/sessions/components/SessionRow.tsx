@@ -1,6 +1,7 @@
 import {
   Archive,
   ArchiveRestore,
+  ArrowDownLeft,
   ArrowRightLeft,
   BellOff,
   CalendarClock,
@@ -8,7 +9,6 @@ import {
   CircleDot,
   Columns2,
   Copy,
-  Hash,
   Home,
   MessageSquare,
   MoreHorizontal,
@@ -25,6 +25,7 @@ import { Link } from 'react-router';
 import { toast } from 'sonner';
 
 import {
+  isIncomingDelegationSession,
   isSessionArchived,
   isSessionUnread,
   sessionDisplayTitle,
@@ -79,20 +80,27 @@ export interface SessionRowProps {
   current: boolean;
   /** 该会话是否存在待处理的非阻塞审批/决策卡（如不带 `--wait` 的 `ello ask`）。 */
   hasPendingInbox?: boolean;
+  /** 其他 Bot 通过 mail / handoff / swarm 传入时的源 Bot 纯名（零 `@` 前缀）。 */
+  delegationSourceBotName?: string | null;
+  /** 该会话是否同时在当前 Bot 工作区右分屏打开（展示极轻 `Columns2` 标识）。 */
+  inSecondarySplit?: boolean;
   now?: number;
   onPatchSession: (session: Session, patch: SessionRowPatch) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onStartFreshHomeChat?: () => void;
   onHandToBot?: (session: Session) => void;
+  onOpenSession?: (session: Session) => void;
   onNavigate?: () => void;
 }
 
 function SessionSourceIcon({
   session,
   current,
+  isDelegation,
 }: {
   session: Session;
   current: boolean;
+  isDelegation: boolean;
 }) {
   const cls = 'size-3 shrink-0 text-muted-foreground/75';
   if (session.session_kind === 'home') {
@@ -112,8 +120,14 @@ function SessionSourceIcon({
       <CalendarClock aria-hidden="true" data-icon="workflow" className={cls} />
     );
   }
-  if (session.session_kind === 'delegation') {
-    return <Hash aria-hidden="true" data-icon="delegation" className={cls} />;
+  if (isDelegation) {
+    return (
+      <ArrowDownLeft
+        aria-hidden="true"
+        data-icon="delegation"
+        className={cls}
+      />
+    );
   }
   return (
     <MessageSquare
@@ -153,11 +167,14 @@ export const SessionRow = memo(function SessionRow({
   inFolder = false,
   current,
   hasPendingInbox = false,
+  delegationSourceBotName,
+  inSecondarySplit = false,
   now,
   onPatchSession,
   onDelete,
   onStartFreshHomeChat,
   onHandToBot,
+  onOpenSession,
   onNavigate,
 }: SessionRowProps) {
   const { t } = useI18n();
@@ -166,6 +183,12 @@ export const SessionRow = memo(function SessionRow({
   const linkRef = useRef<HTMLAnchorElement>(null);
 
   const isHome = session.session_kind === 'home';
+  const cleanDelegationSource =
+    delegationSourceBotName?.trim().replace(/^@+/, '') || null;
+  const isDelegation = isIncomingDelegationSession(
+    session,
+    cleanDelegationSource,
+  );
   const title = sessionDisplayTitle(
     session,
     isHome ? t('session.homeDefaultTitle') : t('nav.newChat'),
@@ -424,13 +447,20 @@ export const SessionRow = memo(function SessionRow({
             ref={linkRef}
             to={routeHref(session.id)}
             aria-current={current ? 'page' : undefined}
-            onClick={() => onNavigate?.()}
+            onClick={() => {
+              onOpenSession?.(session);
+              onNavigate?.();
+            }}
             className={cn(
               'flex h-full min-w-0 flex-1 items-center gap-[5px] rounded-[6px] pr-[6px] text-[12px] outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring',
               inFolder ? 'pl-[14px]' : 'pl-2',
             )}
           >
-            <SessionSourceIcon session={session} current={current} />
+            <SessionSourceIcon
+              session={session}
+              current={current}
+              isDelegation={isDelegation}
+            />
             {dotStatus !== 'idle' ? <StatusDot status={dotStatus} /> : null}
             <span
               className={cn(
@@ -452,6 +482,22 @@ export const SessionRow = memo(function SessionRow({
                 className="inline-flex h-[15px] shrink-0 items-center rounded-[4px] bg-foreground/[0.06] px-1 text-[10px] font-medium text-muted-foreground"
               >
                 Home
+              </span>
+            ) : null}
+            {inSecondarySplit ? (
+              <Columns2
+                aria-hidden="true"
+                data-slot="split-indicator"
+                className="size-[11px] shrink-0 text-muted-foreground/65"
+              />
+            ) : null}
+            {cleanDelegationSource ? (
+              <span
+                data-slot="delegation-source-chip"
+                title={`← ${cleanDelegationSource}`}
+                className="inline-flex h-[15px] max-w-[68px] shrink-0 items-center truncate rounded-[4px] bg-secondary px-[4.5px] text-[10px] font-medium text-muted-foreground"
+              >
+                {`← ${cleanDelegationSource}`}
               </span>
             ) : null}
             {unread && !muted ? (
