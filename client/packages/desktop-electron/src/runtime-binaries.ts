@@ -26,6 +26,10 @@ const ENV_VAR_BY_BINARY: Record<BundledGoBinaryName, readonly string[]> = {
   ello: ['ELLO_CLI_BIN', 'ELLO_BIN'],
 };
 
+function getPlatformPath(platform: NodeJS.Platform): path.PlatformPath {
+  return platform === 'win32' ? path.win32 : path.posix;
+}
+
 /** 将 Node `process.platform` 映射为 Go `GOOS`。 */
 export function nodePlatformToGoOS(platform: NodeJS.Platform): string {
   switch (platform) {
@@ -72,6 +76,7 @@ export function listRuntimeBinaryCandidates(
   options: ResolveRuntimeBinaryOptions = {},
 ): string[] {
   const platform = options.platform ?? process.platform;
+  const pathImpl = getPlatformPath(platform);
   const arch = options.arch ?? process.arch;
   const env = options.env ?? process.env;
   const filename = formatBinaryFilename(name, platform);
@@ -90,22 +95,35 @@ export function listRuntimeBinaryCandidates(
   }
 
   if (options.resourcesPath) {
-    pushUnique(path.join(options.resourcesPath, 'bin', nodeTriple, filename));
+    pushUnique(
+      pathImpl.join(options.resourcesPath, 'bin', nodeTriple, filename),
+    );
     if (platform === 'darwin') {
       pushUnique(
-        path.join(options.resourcesPath, 'bin', 'darwin-universal', filename),
+        pathImpl.join(
+          options.resourcesPath,
+          'bin',
+          'darwin-universal',
+          filename,
+        ),
       );
     }
-    pushUnique(path.join(options.resourcesPath, 'bin', filename));
+    pushUnique(pathImpl.join(options.resourcesPath, 'bin', filename));
   }
 
   if (options.packageRoot) {
     pushUnique(
-      path.join(options.packageRoot, 'resources', 'bin', nodeTriple, filename),
+      pathImpl.join(
+        options.packageRoot,
+        'resources',
+        'bin',
+        nodeTriple,
+        filename,
+      ),
     );
     if (platform === 'darwin') {
       pushUnique(
-        path.join(
+        pathImpl.join(
           options.packageRoot,
           'resources',
           'bin',
@@ -114,14 +132,18 @@ export function listRuntimeBinaryCandidates(
         ),
       );
     }
-    pushUnique(path.join(options.packageRoot, 'resources', 'bin', filename));
+    pushUnique(
+      pathImpl.join(options.packageRoot, 'resources', 'bin', filename),
+    );
   }
 
   if (options.repoRoot) {
-    pushUnique(path.join(options.repoRoot, 'dist', 'bin', goTriple, filename));
+    pushUnique(
+      pathImpl.join(options.repoRoot, 'dist', 'bin', goTriple, filename),
+    );
     if (platform === 'darwin') {
       pushUnique(
-        path.join(
+        pathImpl.join(
           options.repoRoot,
           'dist',
           'bin',
@@ -147,4 +169,151 @@ export function resolveRuntimeBinary(
     }
   }
   return null;
+}
+
+export interface BuildBundledServerEnvOptions extends ResolveRuntimeBinaryOptions {
+  /**
+   * 已定位的 `ello-server` 二进制路径（可选）：
+   * 当标准候选路径中未找到 `ello` 时，回退探测其同目录下的 `ello` / `ello.exe`，
+   * 并将其所在目录去重前置到 `PATH`。
+   */
+  serverBinPath?: string;
+  /** 合并到目标子进程环境的额外覆盖键值（值为 `undefined` 时删除该键）。 */
+  overrides?: Readonly<Record<string, string | undefined>>;
+}
+
+function normalizePathEntryForCompare(
+  entry: string,
+  platform: NodeJS.Platform,
+): string {
+  let trimmed = entry.trim();
+  if (
+    platform === 'win32' &&
+    trimmed.length >= 2 &&
+    trimmed.startsWith('"') &&
+    trimmed.endsWith('"')
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  const pathImpl = getPlatformPath(platform);
+  const normalized = pathImpl.normalize(trimmed);
+  const root = pathImpl.parse(normalized).root;
+  const stripped =
+    normalized.length > root.length
+      ? normalized.replace(/[\\/]+$/, '')
+      : normalized;
+  return platform === 'win32' ? stripped.toLowerCase() : stripped;
+}
+
+function prependUniquePathDir(
+  env: NodeJS.ProcessEnv,
+  binDir: string,
+  platform: NodeJS.Platform,
+): void {
+  const delimiter = getPlatformPath(platform).delimiter;
+
+  let targetKey = 'PATH';
+  const rawValues: string[] = [];
+
+  if (platform === 'win32') {
+    const pathKeys = Object.keys(env).filter((key) => /^path$/i.test(key));
+    if (pathKeys.length > 0) {
+      targetKey = pathKeys.includes('Path') ? 'Path' : (pathKeys[0] ?? 'PATH');
+      for (const key of pathKeys) {
+        const val = env[key];
+        if (typeof val === 'string' && val.length > 0) {
+          rawValues.push(val);
+        }
+        if (key !== targetKey) {
+          Reflect.deleteProperty(env, key);
+        }
+      }
+    }
+  } else {
+    const val = env.PATH;
+    if (typeof val === 'string' && val.length > 0) {
+      rawValues.push(val);
+    }
+  }
+
+  const targetNormalized = normalizePathEntryForCompare(binDir, platform);
+  const remaining: string[] = [];
+  for (const raw of rawValues) {
+    for (const segment of raw.split(delimiter)) {
+      if (!segment.trim()) continue;
+      if (
+        normalizePathEntryForCompare(segment, platform) === targetNormalized
+      ) {
+        continue;
+      }
+      remaining.push(segment);
+    }
+  }
+
+  env[targetKey] = [binDir, ...remaining].join(delimiter);
+}
+
+/**
+ * 构造拉起随包 `ello-server` 时的子进程环境变量（与后端 #294 形成双保险）：
+ * 1. 优先解析随包 `ello` 二进制（未命中时回退探测 `serverBinPath` 同目录的 `ello` / `ello.exe`）；
+ * 2. 若命中随包 `ello`（或存在有效的 `serverBinPath`），将其所在目录去重前置至 `PATH`
+ *    （按目标平台使用 `:` / `;` 分隔符，Windows 兼容并保留 `Path` / `PATH` 大小写键名且消除重复键）；
+ * 3. 若命中真实存在的 `ello` 二进制，同时写入 `ELLO_CLI_BIN`，确保子进程无需依赖宿主机全局安装。
+ */
+export function buildBundledServerEnv(
+  options: BuildBundledServerEnvOptions = {},
+): NodeJS.ProcessEnv {
+  const platform = options.platform ?? process.platform;
+  const pathImpl = getPlatformPath(platform);
+  const fileExists = options.fileExists ?? existsSync;
+
+  const nextEnv: NodeJS.ProcessEnv = { ...(options.env ?? process.env) };
+  if (options.overrides) {
+    for (const [key, value] of Object.entries(options.overrides)) {
+      if (value === undefined) {
+        Reflect.deleteProperty(nextEnv, key);
+      } else {
+        nextEnv[key] = value;
+      }
+    }
+  }
+
+  let cliBin = resolveRuntimeBinary('ello', {
+    platform,
+    arch: options.arch,
+    env: nextEnv,
+    resourcesPath: options.resourcesPath,
+    packageRoot: options.packageRoot,
+    repoRoot: options.repoRoot,
+    fileExists,
+  });
+
+  const trimmedServerBin = options.serverBinPath?.trim() ?? '';
+  if (!cliBin && trimmedServerBin) {
+    const serverDir = pathImpl.dirname(trimmedServerBin);
+    const siblingCli = pathImpl.join(
+      serverDir,
+      formatBinaryFilename('ello', platform),
+    );
+    if (fileExists(siblingCli)) {
+      cliBin = siblingCli;
+    }
+  }
+
+  let binDir: string | null = null;
+  if (cliBin) {
+    binDir = pathImpl.dirname(cliBin);
+  } else if (trimmedServerBin && fileExists(trimmedServerBin)) {
+    binDir = pathImpl.dirname(trimmedServerBin);
+  }
+
+  if (binDir && binDir !== '.') {
+    prependUniquePathDir(nextEnv, binDir, platform);
+  }
+
+  if (cliBin) {
+    nextEnv.ELLO_CLI_BIN = cliBin;
+  }
+
+  return nextEnv;
 }

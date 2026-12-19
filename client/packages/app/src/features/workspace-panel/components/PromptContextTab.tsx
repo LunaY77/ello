@@ -34,11 +34,18 @@ import {
   formatOverviewTokens,
   isImeComposingEvent,
   parsePromptLines,
+  resolveModelContextWindow,
   type PromptContextOverview,
 } from '../model/prompt-context-helpers';
 
 import { Button } from '@/components/ui/button';
-import { queryKeys, useSession, useShell } from '@/features/connection';
+import {
+  queryKeys,
+  useBotDetail,
+  useHarnesses,
+  useSession,
+  useShell,
+} from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import { ApiError, isAbort } from '@/lib/api';
 import { copyText } from '@/lib/clipboard';
@@ -125,8 +132,41 @@ export function PromptContextTab({
 
   const preview = previewQuery.data ?? null;
   const resolvedBotId = session?.bot_id ?? botId ?? preview?.bot_id ?? null;
+  const botDetailQuery = useBotDetail(resolvedBotId);
+  const bot = botDetailQuery.data ?? null;
+  const { harnesses } = useHarnesses();
   const mode: 'session' | 'bot' = normalizedSessionId ? 'session' : 'bot';
   const running = runningOverride ?? Boolean(session?.active_run);
+
+  const effectiveHarnessId =
+    session?.harness_id ??
+    preview?.harness_id ??
+    bot?.default_harness_id ??
+    null;
+
+  // 仅当目标 Harness 与 Bot 默认 Harness 一致（或任一缺失）时，才回退使用 bot.default_model，避免跨 Harness 串模型
+  const botDefaultModelForHarness =
+    !bot?.default_harness_id ||
+    !effectiveHarnessId ||
+    effectiveHarnessId === bot.default_harness_id
+      ? (bot?.default_model ?? null)
+      : null;
+
+  const modelContextWindow = useMemo(
+    () =>
+      resolveModelContextWindow({
+        harnesses,
+        harnessId: effectiveHarnessId,
+        sessionModel: session?.effective_config.model ?? null,
+        botDefaultModel: botDefaultModelForHarness,
+      }),
+    [
+      botDefaultModelForHarness,
+      effectiveHarnessId,
+      harnesses,
+      session?.effective_config.model,
+    ],
+  );
 
   const scopeKey = `${normalizedSessionId ?? ''}:${botId ?? ''}`;
   const [snapshotState, setSnapshotState] = useState<{
@@ -143,10 +183,18 @@ export function PromptContextTab({
         mode,
         sessionContext: session?.context ?? null,
         promptPreview: preview,
+        modelContextWindow,
         running,
         lastNonZeroSnapshot,
       }),
-    [lastNonZeroSnapshot, mode, preview, running, session?.context],
+    [
+      lastNonZeroSnapshot,
+      mode,
+      modelContextWindow,
+      preview,
+      running,
+      session?.context,
+    ],
   );
 
   useEffect(() => {

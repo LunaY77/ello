@@ -420,4 +420,65 @@ describe('PromptContextTab & dual entry points', () => {
       );
     });
   });
+
+  it('Issue #295 regression: pre-Turn-1 session with window=0 resolves model context_window instead of / 1 · 100.0%', async () => {
+    const backend = new FakeBackend();
+    // devLead defaults to claude / Claude Opus 5.5 (200K context_window in seed harnesses)
+    const claudeSession = backend.addSession({
+      title: '首轮前 Claude 会话',
+      bot_id: SEED_BOT_IDS.devLead,
+      project_id: SEED_PROJECT_IDS.ello,
+      harness_id: 'claude',
+      context: {
+        tokens: 0,
+        prev_tokens: 0,
+        window: 0,
+      },
+    });
+
+    const { unmount } = renderWithProviders(
+      <PromptContextTab
+        botId={SEED_BOT_IDS.devLead}
+        sessionId={claudeSession.id}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    const sub = await screen.findByTestId('prompt-context-sub');
+    await waitFor(() => {
+      expect(sub).toHaveTextContent('/ 200.0K ·');
+    });
+    expect(sub).not.toHaveTextContent('/ 1 ·');
+    expect(sub).not.toHaveTextContent('100.0%');
+    unmount();
+
+    // AGY session (Gemini 4 Hydrogen -> 1M context_window in seed harnesses)
+    const agySession = backend.addSession({
+      title: '首轮前 AGY 会话',
+      bot_id: SEED_BOT_IDS.devLead,
+      project_id: SEED_PROJECT_IDS.ello,
+      harness_id: 'agy',
+      context: {
+        tokens: 0,
+        prev_tokens: 0,
+        window: 0,
+      },
+    });
+    agySession.effective_config.model = 'Gemini 4 Hydrogen';
+
+    renderWithProviders(
+      <PromptContextTab
+        botId={SEED_BOT_IDS.devLead}
+        sessionId={agySession.id}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    const agySub = await screen.findByTestId('prompt-context-sub');
+    await waitFor(() => {
+      expect(agySub).toHaveTextContent('/ 1M ·');
+    });
+    expect(agySub).not.toHaveTextContent('/ 1 ·');
+    expect(agySub).not.toHaveTextContent('100.0%');
+  });
 });
