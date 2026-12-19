@@ -1319,3 +1319,94 @@ func TestContextUpdatedSingleEmissionAndCompactBreakdown(t *testing.T) {
 		t.Fatalf("GetSession breakdown mismatch after compact: got=%+v want=%+v", afterCompact.Context.Breakdown, compactEv.Breakdown)
 	}
 }
+
+func TestResolveBotOfferInvokesOnBotOfferResolvedHook(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t, nil, nil)
+
+	var (
+		received    []session.BotOfferResolvedEvent
+		shouldPanic bool
+	)
+	svc, err := session.NewService(session.Options{
+		DB:           fx.db,
+		JournalStore: fx.svc.Journal().Store(),
+		Journal:      fx.svc.Journal(),
+		OnBotOfferResolved: func(_ context.Context, ev session.BotOfferResolvedEvent) {
+			if shouldPanic {
+				panic("simulated notification failure")
+			}
+			received = append(received, ev)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService with OnBotOfferResolved: %v", err)
+	}
+
+	sess, err := svc.CreateSession(ctx, session.CreateRequest{
+		BotID:     fx.botA,
+		HarnessID: harnessPtr(sse.HarnessNative),
+		Title:     "Bot Offer Hook Test",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	offer, err := svc.CreateBotOffer(ctx, sess.ID, fx.botA, nil, session.BotCreateOfferRequest{
+		Name: "qa-bot",
+		Role: "QA Engineer",
+	})
+	if err != nil {
+		t.Fatalf("CreateBotOffer: %v", err)
+	}
+
+	// Resolving as pending must NOT fire the callback.
+	if _, err := svc.ResolveBotOffer(ctx, sess.ID, offer.OfferID, session.ResolveBotOfferRequest{
+		Status: session.BotOfferPending,
+	}); err != nil {
+		t.Fatalf("ResolveBotOffer pending: %v", err)
+	}
+	if len(received) != 0 {
+		t.Fatalf("expected 0 callbacks for pending status, got %d", len(received))
+	}
+
+	// Resolving as created fires the callback with offer + created bot metadata.
+	createdID := "bot_created_qa"
+	createdName := "qa-bot"
+	if _, err := svc.ResolveBotOffer(ctx, sess.ID, offer.OfferID, session.ResolveBotOfferRequest{
+		Status:         session.BotOfferCreated,
+		CreatedBotID:   &createdID,
+		CreatedBotName: &createdName,
+	}); err != nil {
+		t.Fatalf("ResolveBotOffer created: %v", err)
+	}
+	if len(received) != 1 {
+		t.Fatalf("expected 1 callback after created, got %d", len(received))
+	}
+	if received[0].OfferID != offer.OfferID ||
+		received[0].SessionID != sess.ID ||
+		received[0].ProposerBotID != fx.botA ||
+		received[0].Status != session.BotOfferCreated ||
+		received[0].CreatedBotID == nil || *received[0].CreatedBotID != createdID ||
+		received[0].CreatedBotName == nil || *received[0].CreatedBotName != createdName {
+		t.Fatalf("unexpected created hook event: %+v", received[0])
+	}
+
+	// Resolving as dismissed also fires the callback.
+	if _, err := svc.ResolveBotOffer(ctx, sess.ID, offer.OfferID, session.ResolveBotOfferRequest{
+		Status: session.BotOfferDismissed,
+	}); err != nil {
+		t.Fatalf("ResolveBotOffer dismissed: %v", err)
+	}
+	if len(received) != 2 || received[1].Status != session.BotOfferDismissed {
+		t.Fatalf("expected dismissed callback, got %+v", received)
+	}
+
+	// Best-effort isolation: a panicking callback must NEVER fail ResolveBotOffer.
+	shouldPanic = true
+	if _, err := svc.ResolveBotOffer(ctx, sess.ID, offer.OfferID, session.ResolveBotOfferRequest{
+		Status: session.BotOfferDismissed,
+	}); err != nil {
+		t.Fatalf("ResolveBotOffer must succeed even when hook panics, got %v", err)
+	}
+}

@@ -284,6 +284,9 @@ func initBotAndSessionAndHarness(
 			}
 			return b.harnessRegistry.QuotaForUsage(baseCtx)
 		},
+		OnBotOfferResolved: func(cbCtx context.Context, ev sessionsvc.BotOfferResolvedEvent) {
+			notifyBotOfferResolved(cbCtx, b.mailboxSvc, ev)
+		},
 	})
 	if err != nil {
 		return fmt.Errorf("init session service: %w", err)

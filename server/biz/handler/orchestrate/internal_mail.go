@@ -80,6 +80,10 @@ func (h *Handler) InternalMailSend(ctx context.Context, c *app.RequestContext) {
 		WokeSessionID:       res.WokeSessionID,
 		WokeRunID:           res.WokeRunID,
 		DeliveryDisposition: res.DeliveryDisposition,
+		SwarmCreated:        res.SwarmCreated,
+		CreatedSession:      res.CreatedSession,
+		ResolvedToSessionID: res.ResolvedToSessionID,
+		RoutingNote:         res.RoutingNote,
 	})
 }
 
@@ -148,11 +152,16 @@ func (h *Handler) InternalMailAsk(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	pack.OK(c, InternalMailAskResponse{
-		OK:       true,
-		Status:   res.Status,
-		WakeMode: res.WakeMode,
-		Message:  res.Message,
-		Reply:    res.Reply,
+		OK:                         true,
+		Status:                     res.Status,
+		WakeMode:                   res.WakeMode,
+		Message:                    res.Message,
+		Reply:                      res.Reply,
+		TargetState:                res.TargetState,
+		TargetActiveRunID:          res.TargetActiveRunID,
+		TargetPendingApprovalCount: res.TargetPendingApprovalCount,
+		TargetPendingApprovals:     res.TargetPendingApprovals,
+		TargetLastActivityAt:       res.TargetLastActivityAt,
 	})
 }
 

@@ -750,10 +750,11 @@ func (s *Service) prepareSpawnParams(ctx context.Context, in SpawnTaskInput) (sp
 	if err != nil {
 		return spawnPersistParams{}, routing.ResolvedPeerTarget{}, err
 	}
-	workItemID, canTransferOwner, err := s.resolveSpawnWorkItem(ctx, in.Spec.WorkItemID, specJSON, in.CoordinatorBotID, resolvedSwarm)
+	workItemStr, err := s.resolveSpawnWorkItem(ctx, in.Spec.WorkItemID, specJSON, in.CoordinatorBotID, resolvedSwarm)
 	if err != nil {
 		return spawnPersistParams{}, routing.ResolvedPeerTarget{}, err
 	}
+	workItemID := ports.CleanOptionalText(&workItemStr)
 	worktreeMode := in.Spec.WorktreeMode
 	if worktreeMode == "" {
 		worktreeMode = WorktreeModeNewChild
@@ -793,7 +794,6 @@ func (s *Service) prepareSpawnParams(ctx context.Context, in SpawnTaskInput) (sp
 		worktreeID:       effWorktree,
 		worktreeMode:     worktreeMode,
 		workItemID:       workItemID,
-		transferOwner:    canTransferOwner,
 		dependsOnIDs:     cleanStringSlice(in.Spec.DependsOnTaskIDs),
 		policyJSON:       policyJSON,
 		maxAttempts:      maxAttempts,
@@ -1021,13 +1021,18 @@ func (s *Service) hydrateTasks(ctx context.Context, rows []*model.SwarmTask) ([]
 		return []TaskView{}, nil
 	}
 	maps := taskHydrationMaps{
-		sessionBotIDs:    make(map[string]string),
-		botNames:         make(map[string]string),
-		worktreeBranches: make(map[string]string),
+		sessionBotIDs:         make(map[string]string),
+		botNames:              make(map[string]string),
+		worktreeBranches:      make(map[string]string),
+		activeRunStatus:       make(map[string]string),
+		pendingApprovalCounts: make(map[string]int),
+		pendingApprovals:      make(map[string][]PendingApprovalSummary),
+		sessionLastActivity:   make(map[string]string),
 	}
 	missingOriginSIDs := make([]string, 0)
 	botIDSet := make(map[string]struct{})
 	wtIDSet := make(map[string]struct{})
+	assignedSIDSet := make(map[string]struct{})
 	for _, r := range rows {
 		if r.OriginBotID == nil {
 			missingOriginSIDs = append(missingOriginSIDs, r.CoordinatorSessionID)
@@ -1039,6 +1044,9 @@ func (s *Service) hydrateTasks(ctx context.Context, rows []*model.SwarmTask) ([]
 		}
 		if r.WorktreeID != nil {
 			wtIDSet[*r.WorktreeID] = struct{}{}
+		}
+		if r.AssignedSessionID != nil && strings.TrimSpace(*r.AssignedSessionID) != "" {
+			assignedSIDSet[*r.AssignedSessionID] = struct{}{}
 		}
 	}
 	if len(missingOriginSIDs) > 0 {
@@ -1078,12 +1086,125 @@ func (s *Service) hydrateTasks(ctx context.Context, rows []*model.SwarmTask) ([]
 			maps.worktreeBranches[wr.ID] = wr.Branch
 		}
 	}
+	if len(assignedSIDSet) > 0 {
+		if err := s.hydrateAssignedSessionDiagnostics(ctx, mapKeys(assignedSIDSet), &maps); err != nil {
+			return nil, err
+		}
+	}
 	views := make([]TaskView, len(rows))
 	for i, row := range rows {
 		originID, originName, assignedName, wtBranch := maps.resolve(row)
-		views[i] = rowToSwarmTaskView(row, s.redactor, originID, originName, assignedName, wtBranch)
+		runtimeDiag := maps.resolveRuntime(row)
+		views[i] = rowToSwarmTaskView(row, s.redactor, originID, originName, assignedName, wtBranch, runtimeDiag)
 	}
 	return views, nil
+}
+
+// hydrateAssignedSessionDiagnostics batch-queries active runs, pending user
+// approval inbox items, and latest activity timestamps across all assigned
+// Swarm sessions in O(1) SQLite queries (avoiding per-task N+1 lookups).
+func (s *Service) hydrateAssignedSessionDiagnostics(ctx context.Context, sessionIDs []string, maps *taskHydrationMaps) error {
+	recordActivity := func(sid, ts string) {
+		if t := strings.TrimSpace(ts); t != "" && t > maps.sessionLastActivity[sid] {
+			maps.sessionLastActivity[sid] = t
+		}
+	}
+
+	// 1. Batch-load active runs per session.
+	var activeRuns []*model.Run
+	if err := s.db.ReaderDB.WithContext(ctx).
+		Model(&model.Run{}).
+		Select("session_id, status").
+		Where("session_id IN ? AND status IN ?", sessionIDs, []string{"waiting_for_user", "running", "waiting_for_peer", "queued"}).
+		Order("created_at DESC, id DESC").
+		Find(&activeRuns).Error; err != nil {
+		return err
+	}
+	for _, r := range activeRuns {
+		prev := maps.activeRunStatus[r.SessionID]
+		if ports.ActiveRunStatusPriority(r.Status) > ports.ActiveRunStatusPriority(prev) {
+			maps.activeRunStatus[r.SessionID] = r.Status
+		}
+	}
+
+	// 2. Batch-load pending blocking approval cards per session.
+	var pendingInboxes []*model.InboxItem
+	if err := s.db.ReaderDB.WithContext(ctx).
+		Model(&model.InboxItem{}).
+		Select("id, session_id, kind, title, created_at").
+		Where("session_id IN ? AND state = ? AND kind IN ?", sessionIDs, "pending", ports.BlockingApprovalInboxKinds()).
+		Order("created_at ASC, id ASC").
+		Find(&pendingInboxes).Error; err != nil {
+		return err
+	}
+	for _, item := range pendingInboxes {
+		if item.SessionID == nil || *item.SessionID == "" {
+			continue
+		}
+		sid := *item.SessionID
+		maps.pendingApprovalCounts[sid]++
+		if len(maps.pendingApprovals[sid]) < ports.MaxPendingApprovalSummaries {
+			title := item.Title
+			if s.redactor != nil {
+				title = s.redactor.RedactText(title)
+			}
+			maps.pendingApprovals[sid] = append(maps.pendingApprovals[sid], PendingApprovalSummary{
+				ID:        item.ID,
+				Kind:      item.Kind,
+				Title:     title,
+				CreatedAt: item.CreatedAt,
+			})
+		}
+		recordActivity(sid, item.CreatedAt)
+	}
+
+	// 3. Batch-load latest timestamps from sessions, session_nodes, and runs.
+	var sessUpdated []struct {
+		ID        string `gorm:"column:id"`
+		UpdatedAt string `gorm:"column:updated_at"`
+	}
+	if err := s.db.ReaderDB.WithContext(ctx).
+		Table("sessions").
+		Select("id, updated_at").
+		Where("id IN ?", sessionIDs).
+		Find(&sessUpdated).Error; err != nil {
+		return err
+	}
+	for _, row := range sessUpdated {
+		recordActivity(row.ID, row.UpdatedAt)
+	}
+
+	type sessionMaxTS struct {
+		SessionID string `gorm:"column:session_id"`
+		MaxTS     string `gorm:"column:max_ts"`
+	}
+	var nodeMaxes []sessionMaxTS
+	if err := s.db.ReaderDB.WithContext(ctx).
+		Table("session_nodes").
+		Select("session_id, MAX(created_at) AS max_ts").
+		Where("session_id IN ?", sessionIDs).
+		Group("session_id").
+		Find(&nodeMaxes).Error; err != nil {
+		return err
+	}
+	for _, row := range nodeMaxes {
+		recordActivity(row.SessionID, row.MaxTS)
+	}
+
+	var runMaxes []sessionMaxTS
+	if err := s.db.ReaderDB.WithContext(ctx).
+		Table("runs").
+		Select("session_id, MAX(COALESCE(ended_at, started_at, created_at)) AS max_ts").
+		Where("session_id IN ?", sessionIDs).
+		Group("session_id").
+		Find(&runMaxes).Error; err != nil {
+		return err
+	}
+	for _, row := range runMaxes {
+		recordActivity(row.SessionID, row.MaxTS)
+	}
+
+	return nil
 }
 
 func (s *Service) hydrateSingleTask(ctx context.Context, row *model.SwarmTask) (TaskView, error) {
@@ -1099,7 +1220,7 @@ func (s *Service) resolveSpawnWorkItem(
 	explicitID *string,
 	specJSON json.RawMessage,
 	coordinatorBotID, swarmID string,
-) (*string, bool, error) {
+) (string, error) {
 	resolved := ports.CleanOptionalText(explicitID)
 	fromSpec := false
 	if resolved == nil {
@@ -1118,7 +1239,7 @@ func (s *Service) resolveSpawnWorkItem(
 		}
 	}
 	if resolved == nil {
-		return nil, false, nil
+		return "", nil
 	}
 	item, err := s.db.ReaderQuery.WorkItem.WithContext(ctx).
 		Where(s.db.ReaderQuery.WorkItem.ID.Eq(*resolved)).
@@ -1126,23 +1247,23 @@ func (s *Service) resolveSpawnWorkItem(
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			if fromSpec {
-				return nil, false, nil
+				return "", nil
 			}
-			return nil, false, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Work item %q was not found.", *resolved))
+			return "", errno.ResourceNotFound.WithMessage(fmt.Sprintf("Work item %q was not found.", *resolved))
 		}
-		return nil, false, err
+		return "", err
 	}
 	allowed, err := s.coordinatorCanAccessWorkItem(ctx, item, coordinatorBotID, swarmID)
 	if err != nil {
-		return nil, false, err
+		return "", err
 	}
 	if allowed {
-		return resolved, true, nil
+		return *resolved, nil
 	}
 	if fromSpec {
-		return nil, false, nil
+		return "", nil
 	}
-	return nil, false, errno.WorkItemScopeForbidden.WithMessage(
+	return "", errno.WorkItemScopeForbidden.WithMessage(
 		fmt.Sprintf("Bot %q is not authorized to bind work item %q.", coordinatorBotID, *resolved),
 	)
 }

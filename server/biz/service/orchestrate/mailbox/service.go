@@ -76,6 +76,17 @@ func WithMailboxLogger(l *slog.Logger) Option {
 	}
 }
 
+// WithMailboxCoalesceWindow overrides the short per-session batch coalescing
+// window used before waking a target session via RunSchedulerPort. Passing 0
+// disables the wait window while preserving multi-message SQLite batch claims.
+func WithMailboxCoalesceWindow(d time.Duration) Option {
+	return func(s *Service) {
+		if d >= 0 {
+			s.coalesceWindow = d
+		}
+	}
+}
+
 // Service implements persistent Bot-to-Bot messaging, event-driven
 // race-free blocking Ask/Reply wakeup, hop/dedupe/deadlock guards, and Outbox
 // broadcasting.
@@ -89,8 +100,11 @@ type Service struct {
 	hotWaitDefault    time.Duration
 	maxPendingWaiters int
 	maxThreadHops     int
+	coalesceWindow    time.Duration
 
-	waitMu mailboxWaitState
+	waitMu      mailboxWaitState
+	batchMu     sync.Mutex
+	batchCycles map[string]*deliveryBatchCycle
 }
 
 // NewMailboxService constructs a Service backed by db.
@@ -106,7 +120,9 @@ func NewMailboxService(db *dal.DBPair, opts ...Option) (*Service, error) {
 		hotWaitDefault:    DefaultHotWaitTimeout,
 		maxPendingWaiters: DefaultMaxPendingWaiters,
 		maxThreadHops:     DefaultMaxThreadHops,
+		coalesceWindow:    DefaultDeliveryCoalesceWindow,
 		waitMu:            newMailboxWaitState(),
+		batchCycles:       make(map[string]*deliveryBatchCycle),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -141,10 +157,16 @@ func (s *Service) Send(ctx context.Context, in MailSendInput) (*MailSendResult, 
 	if err != nil {
 		return nil, err
 	}
-	resolvedSwarm, err := routing.ResolveCallerSwarmID(ctx, s.db, in.FromSessionID, in.SwarmID, true)
+	boundSwarm, err := routing.FindSwarmIDForSession(ctx, s.db, in.FromSessionID)
 	if err != nil {
 		return nil, err
 	}
+	explicitSwarm := ports.CleanOptionalText(in.SwarmID)
+	resolvedSwarm, err := routing.ResolveCallerSwarmID(ctx, s.db, in.FromSessionID, explicitSwarm, true)
+	if err != nil {
+		return nil, err
+	}
+	swarmCreated := boundSwarm == "" && explicitSwarm == nil
 	target, err := s.router.Resolve(ctx, routing.ResolvePeerOptions{
 		SwarmID:               resolvedSwarm,
 		Target:                in.To,
@@ -156,6 +178,8 @@ func (s *Service) Send(ctx context.Context, in MailSendInput) (*MailSendResult, 
 	if err != nil {
 		return nil, err
 	}
+	resolvedToSID := target.SessionID
+	routingNote := buildMailSendRoutingNote(in.FromBotID, in.FromSessionID, resolvedSwarm, swarmCreated, target)
 
 	threadID := ports.CleanOptionalText(in.ThreadID)
 	hopCount := int64(0)
@@ -176,7 +200,14 @@ func (s *Service) Send(ctx context.Context, in MailSendInput) (*MailSendResult, 
 		return nil, dErr
 	} else if found {
 		disp := "deduplicated"
-		return &MailSendResult{Message: rowToBotMessageView(dup, s.redactor), DeliveryDisposition: &disp}, nil
+		return &MailSendResult{
+			Message:             rowToBotMessageView(dup, s.redactor),
+			DeliveryDisposition: &disp,
+			SwarmCreated:        swarmCreated,
+			CreatedSession:      target.CreatedSession,
+			ResolvedToSessionID: &resolvedToSID,
+			RoutingNote:         routingNote,
+		}, nil
 	}
 
 	awaits := int64(0)
@@ -219,7 +250,53 @@ func (s *Service) Send(ctx context.Context, in MailSendInput) (*MailSendResult, 
 		WokeSessionID:       wokeSID,
 		WokeRunID:           wokeRID,
 		DeliveryDisposition: disp,
+		SwarmCreated:        swarmCreated,
+		CreatedSession:      target.CreatedSession,
+		ResolvedToSessionID: &resolvedToSID,
+		RoutingNote:         routingNote,
 	}, nil
+}
+
+func buildMailSendRoutingNote(
+	fromBotID, fromSessionID, swarmID string,
+	swarmCreated bool,
+	target routing.ResolvedPeerTarget,
+) *string {
+	var note string
+	if target.BotID == fromBotID {
+		switch {
+		case swarmCreated && target.CreatedSession:
+			note = fmt.Sprintf(
+				"Self-targeted message created new swarm %s and isolated delegation session %s (distinct from caller session %s).",
+				swarmID, target.SessionID, fromSessionID,
+			)
+		case target.CreatedSession:
+			note = fmt.Sprintf(
+				"Self-targeted message created isolated delegation session %s in swarm %s (distinct from caller session %s).",
+				target.SessionID, swarmID, fromSessionID,
+			)
+		case target.SessionID != fromSessionID:
+			note = fmt.Sprintf(
+				"Self-targeted message routed to delegation session %s in swarm %s (distinct from caller session %s).",
+				target.SessionID, swarmID, fromSessionID,
+			)
+		default:
+			note = fmt.Sprintf("Message routed directly to caller session %s in swarm %s.", target.SessionID, swarmID)
+		}
+		return &note
+	}
+	switch {
+	case swarmCreated && target.CreatedSession:
+		note = fmt.Sprintf("Created new swarm %s and delegation session %s for bot %s.", swarmID, target.SessionID, target.BotName)
+	case target.CreatedSession:
+		note = fmt.Sprintf("Created delegation session %s for bot %s in swarm %s.", target.SessionID, target.BotName, swarmID)
+	case swarmCreated:
+		note = fmt.Sprintf("Created new swarm %s and routed to session %s (%s).", swarmID, target.SessionID, target.ResolutionScope)
+	}
+	if note == "" {
+		return nil
+	}
+	return &note
 }
 
 // Ask sends a question message to a peer Bot.
@@ -301,20 +378,45 @@ func (s *Service) Ask(ctx context.Context, in MailAskInput) (*MailAskResult, err
 	_, _, _, questionRow = s.deliverViaScheduler(ctx, questionRow)
 
 	if deadlockBroken {
-		return &MailAskResult{
+		res := &MailAskResult{
 			Message:  rowToBotMessageView(questionRow, s.redactor),
 			Status:   MailAskPending,
 			WakeMode: MailWakeColdFallback,
-		}, nil
+		}
+		s.attachTargetDiagnostics(ctx, res, target.SessionID)
+		return res, nil
 	}
 	if !in.Wait || waiter == nil {
-		return &MailAskResult{
+		res := &MailAskResult{
 			Message:  rowToBotMessageView(questionRow, s.redactor),
 			Status:   MailAskPending,
 			WakeMode: MailWakeNone,
-		}, nil
+		}
+		s.attachTargetDiagnostics(ctx, res, target.SessionID)
+		return res, nil
 	}
-	return s.awaitHotReply(ctx, questionRow, waiter, in.Timeout)
+	res, err := s.awaitHotReply(ctx, questionRow, waiter, in.Timeout)
+	if err != nil {
+		return nil, err
+	}
+	if res != nil && res.Status != MailAskReplied {
+		// Use WithoutCancel so cancelled Ask calls still collect SQLite target diagnostics.
+		s.attachTargetDiagnostics(context.WithoutCancel(ctx), res, target.SessionID)
+	}
+	return res, nil
+}
+
+func (s *Service) attachTargetDiagnostics(ctx context.Context, res *MailAskResult, targetSessionID string) {
+	if res == nil || strings.TrimSpace(targetSessionID) == "" {
+		return
+	}
+	diag := s.inspectTargetSessionState(ctx, targetSessionID)
+	st := diag.State
+	res.TargetState = &st
+	res.TargetActiveRunID = diag.ActiveRunID
+	res.TargetPendingApprovalCount = diag.PendingApprovalCount
+	res.TargetPendingApprovals = diag.PendingApprovals
+	res.TargetLastActivityAt = diag.LastActivityAt
 }
 
 // Reply persists a reply to an existing question/handoff/task message, marks

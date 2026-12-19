@@ -301,6 +301,156 @@ func (s *Service) findByDedupeKey(ctx context.Context, dedupeKey string, activeO
 	return row, true, nil
 }
 
+// inspectTargetSessionState aggregates real-time execution and approval state
+// for targetSID from SQLite runs, run_queue_items, inbox_items, session_nodes,
+// and sessions so Ask callers know why a peer has not replied yet.
+func (s *Service) inspectTargetSessionState(ctx context.Context, targetSID string) TargetSessionDiagnostics {
+	diag := TargetSessionDiagnostics{State: "idle"}
+	trimmedSID := strings.TrimSpace(targetSID)
+	if trimmedSID == "" {
+		return diag
+	}
+
+	// 1. Pending blocking user approval cards for the target session.
+	var pendingInbox []*model.InboxItem
+	if err := s.db.ReaderDB.WithContext(ctx).
+		Model(&model.InboxItem{}).
+		Select("id, kind, title, created_at").
+		Where("session_id = ? AND state = ? AND kind IN ?", trimmedSID, "pending", ports.BlockingApprovalInboxKinds()).
+		Order("created_at ASC, id ASC").
+		Find(&pendingInbox).Error; err == nil && len(pendingInbox) > 0 {
+		diag.PendingApprovalCount = len(pendingInbox)
+		capLen := min(len(pendingInbox), ports.MaxPendingApprovalSummaries)
+		diag.PendingApprovals = make([]PendingApprovalSummary, capLen)
+		for i := range capLen {
+			title := pendingInbox[i].Title
+			if s.redactor != nil {
+				title = s.redactor.RedactText(title)
+			}
+			diag.PendingApprovals[i] = PendingApprovalSummary{
+				ID:        pendingInbox[i].ID,
+				Kind:      pendingInbox[i].Kind,
+				Title:     title,
+				CreatedAt: pendingInbox[i].CreatedAt,
+			}
+		}
+	}
+
+	// 2. Active runs for the target session (preferring waiting_for_user / running over queued).
+	var activeRuns []*model.Run
+	_ = s.db.ReaderDB.WithContext(ctx).
+		Model(&model.Run{}).
+		Select("id, status, created_at, started_at, ended_at").
+		Where("session_id = ? AND status IN ?", trimmedSID, []string{"waiting_for_user", "running", "waiting_for_peer", "queued"}).
+		Order("created_at DESC, id DESC").
+		Find(&activeRuns).Error
+
+	activeRun := pickPrimaryActiveRun(activeRuns)
+	if activeRun != nil {
+		id := activeRun.ID
+		diag.ActiveRunID = &id
+	}
+
+	// 3. Queued run_queue_items for the target session.
+	var queuedCount int64
+	_ = s.db.ReaderDB.WithContext(ctx).
+		Model(&model.RunQueueItem{}).
+		Where("session_id = ? AND status = ?", trimmedSID, "queued").
+		Count(&queuedCount).Error
+
+	// 4. Derive canonical target_state.
+	switch {
+	case diag.PendingApprovalCount > 0 || (activeRun != nil && activeRun.Status == "waiting_for_user"):
+		diag.State = "waiting_for_user"
+	case activeRun != nil && activeRun.Status == "running" && (activeRun.StartedAt == nil || strings.TrimSpace(*activeRun.StartedAt) == ""):
+		diag.State = "starting"
+	case activeRun != nil && (activeRun.Status == "running" || activeRun.Status == "waiting_for_peer"):
+		diag.State = "running"
+	case (activeRun != nil && activeRun.Status == "queued") || queuedCount > 0:
+		diag.State = "queued"
+	case s.scheduler != nil:
+		if liveID := strings.TrimSpace(s.scheduler.ActiveRunID(trimmedSID)); liveID != "" {
+			diag.ActiveRunID = &liveID
+			diag.State = "running"
+		}
+	}
+
+	// 5. Aggregate latest activity timestamp across session, nodes, runs, and inbox items.
+	lastActivity := s.querySessionLastActivityAt(ctx, trimmedSID)
+	if lastActivity != "" {
+		diag.LastActivityAt = &lastActivity
+	}
+	return diag
+}
+
+func pickPrimaryActiveRun(runs []*model.Run) *model.Run {
+	var best *model.Run
+	bestRank := -1
+	for _, r := range runs {
+		rank := ports.ActiveRunStatusPriority(r.Status)
+		if rank > bestRank {
+			bestRank = rank
+			best = r
+		}
+	}
+	return best
+}
+
+func (s *Service) querySessionLastActivityAt(ctx context.Context, sessionID string) string {
+	var maxTS string
+	pickMax := func(cand string) {
+		if c := strings.TrimSpace(cand); c != "" && c > maxTS {
+			maxTS = c
+		}
+	}
+
+	var sessRow struct {
+		UpdatedAt string `gorm:"column:updated_at"`
+	}
+	if err := s.db.ReaderDB.WithContext(ctx).
+		Table("sessions").
+		Select("updated_at").
+		Where("id = ?", sessionID).
+		Take(&sessRow).Error; err == nil {
+		pickMax(sessRow.UpdatedAt)
+	}
+
+	var nodeMax struct {
+		MaxTS *string `gorm:"column:max_ts"`
+	}
+	if err := s.db.ReaderDB.WithContext(ctx).
+		Table("session_nodes").
+		Select("MAX(created_at) AS max_ts").
+		Where("session_id = ?", sessionID).
+		Take(&nodeMax).Error; err == nil && nodeMax.MaxTS != nil {
+		pickMax(*nodeMax.MaxTS)
+	}
+
+	var runMax struct {
+		MaxTS *string `gorm:"column:max_ts"`
+	}
+	if err := s.db.ReaderDB.WithContext(ctx).
+		Table("runs").
+		Select("MAX(COALESCE(ended_at, started_at, created_at)) AS max_ts").
+		Where("session_id = ?", sessionID).
+		Take(&runMax).Error; err == nil && runMax.MaxTS != nil {
+		pickMax(*runMax.MaxTS)
+	}
+
+	var inboxMax struct {
+		MaxTS *string `gorm:"column:max_ts"`
+	}
+	if err := s.db.ReaderDB.WithContext(ctx).
+		Table("inbox_items").
+		Select("MAX(COALESCE(resolved_at, created_at)) AS max_ts").
+		Where("session_id = ?", sessionID).
+		Take(&inboxMax).Error; err == nil && inboxMax.MaxTS != nil {
+		pickMax(*inboxMax.MaxTS)
+	}
+
+	return maxTS
+}
+
 func verifyReplyScope(original *model.BotMessage, fromBotID, fromSessionID string, expectedSwarmID *string) error {
 	if expectedSwarmID != nil && strings.TrimSpace(*expectedSwarmID) != "" && original.SwarmID != strings.TrimSpace(*expectedSwarmID) {
 		return errno.SwarmScopeForbidden.WithMessage(

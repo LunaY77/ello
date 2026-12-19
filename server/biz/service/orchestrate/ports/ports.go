@@ -44,6 +44,47 @@ const (
 	WorkflowSourceEvent    WorkflowRunSource = "event"
 )
 
+// PendingApprovalSummary describes a pending user approval blocking a Bot session.
+type PendingApprovalSummary struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	Title     string `json:"title"`
+	CreatedAt string `json:"created_at"`
+}
+
+// MaxPendingApprovalSummaries caps the number of pending approval summaries
+// embedded in a single Swarm task or Mailbox ask diagnostic projection.
+const MaxPendingApprovalSummaries = 20
+
+// BlockingApprovalInboxKinds returns the canonical inbox_items.kind values
+// that block an active Bot session awaiting explicit user action.
+func BlockingApprovalInboxKinds() []string {
+	return []string{
+		"cmd",
+		"choice",
+		"browser_handoff",
+		"browser_write",
+		"computer_foreground",
+	}
+}
+
+// ActiveRunStatusPriority orders active run statuses by diagnostic severity
+// (waiting_for_user > running > waiting_for_peer > queued).
+func ActiveRunStatusPriority(status string) int {
+	switch status {
+	case "waiting_for_user":
+		return 4
+	case "running":
+		return 3
+	case "waiting_for_peer":
+		return 2
+	case "queued":
+		return 1
+	default:
+		return 0
+	}
+}
+
 // CallerScope carries the authenticated internal run token scope across
 // Swarm and Mailbox operations.
 type CallerScope struct {

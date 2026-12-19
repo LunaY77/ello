@@ -143,26 +143,34 @@ func projectPublicSwarmTaskStatus(raw string) TaskStatus {
 	}
 }
 
+// PendingApprovalSummary describes a pending user approval blocking a Swarm task's session.
+type PendingApprovalSummary = ports.PendingApprovalSummary
+
 // TaskView is the redacted read-only projection of a swarm_tasks record.
 type TaskView struct {
-	ID                   string          `json:"id"`
-	SwarmID              string          `json:"swarm_id"`
-	CoordinatorSessionID string          `json:"coordinator_session_id"`
-	OriginBotID          *string         `json:"origin_bot_id,omitempty"`
-	OriginBotName        *string         `json:"origin_bot_name,omitempty"`
-	Title                string          `json:"title"`
-	Spec                 json.RawMessage `json:"spec"`
-	Status               TaskStatus      `json:"status"`
-	ActiveDispatchID     *string         `json:"active_dispatch_id,omitempty"`
-	AssignedBotID        *string         `json:"assigned_bot_id,omitempty"`
-	AssignedBotName      *string         `json:"assigned_bot_name,omitempty"`
-	AssignedSessionID    *string         `json:"assigned_session_id,omitempty"`
-	WorktreeID           *string         `json:"worktree_id,omitempty"`
-	WorktreeBranch       *string         `json:"worktree_branch,omitempty"`
-	Result               json.RawMessage `json:"result,omitempty"`
-	Revision             int64           `json:"revision"`
-	CreatedAt            string          `json:"created_at"`
-	UpdatedAt            string          `json:"updated_at"`
+	ID                   string                   `json:"id"`
+	SwarmID              string                   `json:"swarm_id"`
+	CoordinatorSessionID string                   `json:"coordinator_session_id"`
+	OriginBotID          *string                  `json:"origin_bot_id,omitempty"`
+	OriginBotName        *string                  `json:"origin_bot_name,omitempty"`
+	Title                string                   `json:"title"`
+	Spec                 json.RawMessage          `json:"spec"`
+	Status               TaskStatus               `json:"status"`
+	ActiveDispatchID     *string                  `json:"active_dispatch_id,omitempty"`
+	AssignedBotID        *string                  `json:"assigned_bot_id,omitempty"`
+	AssignedBotName      *string                  `json:"assigned_bot_name,omitempty"`
+	AssignedSessionID    *string                  `json:"assigned_session_id,omitempty"`
+	WorktreeID           *string                  `json:"worktree_id,omitempty"`
+	WorktreeBranch       *string                  `json:"worktree_branch,omitempty"`
+	Result               json.RawMessage          `json:"result,omitempty"`
+	Revision             int64                    `json:"revision"`
+	CreatedAt            string                   `json:"created_at"`
+	UpdatedAt            string                   `json:"updated_at"`
+	WaitingForUser       bool                     `json:"waiting_for_user"`
+	PendingApprovalCount int                      `json:"pending_approval_count"`
+	PendingApprovals     []PendingApprovalSummary `json:"pending_approvals,omitempty"`
+	ActiveRunStatus      *string                  `json:"active_run_status,omitempty"`
+	LastProgressAt       *string                  `json:"last_progress_at,omitempty"`
 }
 
 // DispatchView is the read-only projection of a swarm_dispatches record.
@@ -419,10 +427,22 @@ type linkedWorkItemSyncPatch struct {
 	OwnerBotID  *string `json:"owner_bot_id,omitempty"`
 }
 
+type taskRuntimeDiagnostics struct {
+	waitingForUser       bool
+	pendingApprovalCount int
+	pendingApprovals     []PendingApprovalSummary
+	activeRunStatus      *string
+	lastProgressAt       *string
+}
+
 type taskHydrationMaps struct {
-	sessionBotIDs    map[string]string
-	botNames         map[string]string
-	worktreeBranches map[string]string
+	sessionBotIDs         map[string]string
+	botNames              map[string]string
+	worktreeBranches      map[string]string
+	activeRunStatus       map[string]string
+	pendingApprovalCounts map[string]int
+	pendingApprovals      map[string][]PendingApprovalSummary
+	sessionLastActivity   map[string]string
 }
 
 func (m taskHydrationMaps) resolve(row *model.SwarmTask) (originBotID, originName, assignedName, wtBranch *string) {
@@ -453,7 +473,37 @@ func (m taskHydrationMaps) resolve(row *model.SwarmTask) (originBotID, originNam
 	return originBotID, originName, assignedName, wtBranch
 }
 
-func rowToSwarmTaskView(row *model.SwarmTask, redactor ports.SecretRedactor, originBotID, originName, assignedName, wtBranch *string) TaskView {
+func (m taskHydrationMaps) resolveRuntime(row *model.SwarmTask) taskRuntimeDiagnostics {
+	var diag taskRuntimeDiagnostics
+	lastTS := row.UpdatedAt
+	if row.AssignedSessionID != nil && *row.AssignedSessionID != "" {
+		sid := *row.AssignedSessionID
+		if st, ok := m.activeRunStatus[sid]; ok && st != "" {
+			stCopy := st
+			diag.activeRunStatus = &stCopy
+		}
+		if cnt := m.pendingApprovalCounts[sid]; cnt > 0 {
+			diag.pendingApprovalCount = cnt
+			diag.pendingApprovals = m.pendingApprovals[sid]
+		}
+		if sessTS := m.sessionLastActivity[sid]; sessTS > lastTS {
+			lastTS = sessTS
+		}
+	}
+	diag.waitingForUser = diag.pendingApprovalCount > 0 || (diag.activeRunStatus != nil && *diag.activeRunStatus == "waiting_for_user")
+	if lastTS != "" {
+		tsCopy := lastTS
+		diag.lastProgressAt = &tsCopy
+	}
+	return diag
+}
+
+func rowToSwarmTaskView(
+	row *model.SwarmTask,
+	redactor ports.SecretRedactor,
+	originBotID, originName, assignedName, wtBranch *string,
+	runtimeDiag taskRuntimeDiagnostics,
+) TaskView {
 	spec := ports.RedactJSONObject(ports.ParseStoredJSONObject(row.SpecJSON), redactor)
 	result := ports.ParseOptionalStoredJSONObject(row.ResultJSON)
 	if result != nil {
@@ -482,6 +532,11 @@ func rowToSwarmTaskView(row *model.SwarmTask, redactor ports.SecretRedactor, ori
 		Revision:             row.Revision,
 		CreatedAt:            row.CreatedAt,
 		UpdatedAt:            row.UpdatedAt,
+		WaitingForUser:       runtimeDiag.waitingForUser,
+		PendingApprovalCount: runtimeDiag.pendingApprovalCount,
+		PendingApprovals:     runtimeDiag.pendingApprovals,
+		ActiveRunStatus:      runtimeDiag.activeRunStatus,
+		LastProgressAt:       runtimeDiag.lastProgressAt,
 	}
 }
 

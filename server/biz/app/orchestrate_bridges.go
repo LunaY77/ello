@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	botinbox "github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/connector/core"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
@@ -341,4 +343,67 @@ func (a *workflowExecutorAdapter) Execute(ctx context.Context, req ports.Workflo
 		RunID:     subRes.RunID,
 		Summary:   fmt.Sprintf("Workflow %q dispatched on session %s.", req.WorkflowName, sessID),
 	}, nil
+}
+
+// notifyBotOfferResolved delivers a best-effort non-blocking `status` mailbox
+// receipt to the proposing Bot session whenever a user resolves an inline bot
+// offer as created or dismissed. Failures are logged and never affect
+// ResolveBotOffer's main control-plane flow.
+func notifyBotOfferResolved(ctx context.Context, mailboxSvc *mailbox.Service, ev sessionsvc.BotOfferResolvedEvent) {
+	if mailboxSvc == nil {
+		return
+	}
+	if ev.Status != sessionsvc.BotOfferCreated && ev.Status != sessionsvc.BotOfferDismissed {
+		return
+	}
+	if strings.TrimSpace(ev.SessionID) == "" || strings.TrimSpace(ev.ProposerBotID) == "" {
+		return
+	}
+	payloadBytes, err := json.Marshal(struct {
+		Event          string  `json:"event"`
+		OfferID        string  `json:"offer_id"`
+		Status         string  `json:"status"`
+		CreatedBotID   *string `json:"created_bot_id,omitempty"`
+		CreatedBotName *string `json:"created_bot_name,omitempty"`
+		ResolvedAt     string  `json:"resolved_at"`
+	}{
+		Event:          sessionsvc.BotCreateOfferResolvedCode,
+		OfferID:        ev.OfferID,
+		Status:         string(ev.Status),
+		CreatedBotID:   ev.CreatedBotID,
+		CreatedBotName: ev.CreatedBotName,
+		ResolvedAt:     ev.ResolvedAt,
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "bot offer resolved: failed to marshal status payload",
+			"offer_id", ev.OfferID, "session_id", ev.SessionID, "err", err)
+		return
+	}
+	body := formatBotOfferResolvedBody(ev)
+	if _, err := mailboxSvc.Send(ctx, mailbox.MailSendInput{
+		FromBotID:     ev.ProposerBotID,
+		FromSessionID: ev.SessionID,
+		To:            ev.SessionID,
+		Kind:          mailbox.BotMessageKindStatus,
+		Body:          body,
+		Payload:       payloadBytes,
+		WakeTarget:    false,
+	}); err != nil {
+		slog.WarnContext(ctx, "bot offer resolved: failed to deliver status receipt to proposer mailbox",
+			"offer_id", ev.OfferID, "session_id", ev.SessionID, "proposer_bot_id", ev.ProposerBotID, "err", err)
+	}
+}
+
+func formatBotOfferResolvedBody(ev sessionsvc.BotOfferResolvedEvent) string {
+	if ev.Status == sessionsvc.BotOfferCreated {
+		switch {
+		case ev.CreatedBotName != nil && ev.CreatedBotID != nil:
+			return fmt.Sprintf("Bot offer %s resolved as created: %s (%s).", ev.OfferID, *ev.CreatedBotName, *ev.CreatedBotID)
+		case ev.CreatedBotID != nil:
+			return fmt.Sprintf("Bot offer %s resolved as created (%s).", ev.OfferID, *ev.CreatedBotID)
+		default:
+			return fmt.Sprintf("Bot offer %s resolved as created.", ev.OfferID)
+		}
+	}
+	return fmt.Sprintf("Bot offer %s was dismissed.", ev.OfferID)
 }

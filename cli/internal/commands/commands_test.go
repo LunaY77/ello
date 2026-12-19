@@ -1144,3 +1144,121 @@ func TestControlPlaneDiscoverySecurityGuardIntrospectAndItemEnhancements(t *test
 		t.Fatalf("expected actionable CONNECTION_REFUSED error, got err=%v stderr=%q", connErr, connErrOut)
 	}
 }
+
+func TestMailAndSwarmVisibilityFormattingAndDefaultTimeout(t *testing.T) {
+	if defaultMailHotWaitSeconds != 180.0 {
+		t.Fatalf("defaultMailHotWaitSeconds = %v, want 180.0", defaultMailHotWaitSeconds)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/internal/v1/mail/ask":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":                            true,
+				"status":                        "timeout",
+				"wake_mode":                     "cold_fallback",
+				"message":                       map[string]any{"id": "bmsg_ask_1", "status": "delivered"},
+				"target_state":                  "waiting_for_user",
+				"target_active_run_id":          "run_target_9",
+				"target_pending_approval_count": 1,
+				"target_pending_approvals": []any{
+					map[string]any{
+						"id":         "inb_9",
+						"kind":       "cmd",
+						"title":      "Approve run_command: go test",
+						"created_at": "2026-12-19T08:00:00Z",
+					},
+				},
+				"target_last_activity_at": "2026-12-19T08:00:05Z",
+			})
+		case "/internal/v1/mail/send":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":                     true,
+				"message":                map[string]any{"id": "bmsg_self_1", "swarm_id": "swm_self_1", "status": "pending"},
+				"delivery_disposition":   "silent_persisted",
+				"swarm_created":          true,
+				"created_session":        true,
+				"resolved_to_session_id": "sess_self_deleg_1",
+				"routing_note":           "Self-targeted message created new swarm swm_self_1 and isolated delegation session sess_self_deleg_1.",
+			})
+		case "/internal/v1/swarm/status":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":       true,
+				"swarm_id": "swm_vis_1",
+				"tasks": []any{
+					map[string]any{
+						"id":                     "stask_1",
+						"status":                 "running",
+						"assigned_bot_name":      "DevBot",
+						"title":                  "Run test suite",
+						"waiting_for_user":       true,
+						"pending_approval_count": 1,
+						"pending_approvals": []any{
+							map[string]any{"id": "inb_1", "kind": "cmd", "title": "Approve run_command"},
+						},
+						"active_run_status": "running",
+						"last_progress_at":  "2026-12-19T08:05:00Z",
+					},
+				},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("ELLO_INTERNAL_URL", srv.URL)
+	t.Setenv("ELLO_RUN_TOKEN", "run_tok_vis_1")
+
+	runCLI := func(args []string) (string, string, error) {
+		t.Helper()
+		var outBuf, errBuf bytes.Buffer
+		err := Execute(args, nil, &outBuf, &errBuf)
+		return outBuf.String(), errBuf.String(), err
+	}
+
+	// 1. mail ask --wait --text displays waiting_for_user and pending approval summary.
+	askOut, _, err := runCLI([]string{"mail", "ask", "--to", "DevBot", "--question", "status?", "--wait", "--timeout", "2", "--text"})
+	if err != nil {
+		t.Fatalf("mail ask --text failed: %v", err)
+	}
+	for _, want := range []string{"TARGET_STATE", "waiting_for_user", "TARGET_ACTIVE_RUN_ID", "run_target_9", "TARGET_PENDING_APPROVAL_COUNT", "Approve run_command: go test", "TARGET_LAST_ACTIVITY_AT"} {
+		if !strings.Contains(askOut, want) {
+			t.Fatalf("mail ask --text output missing %q:\n%s", want, askOut)
+		}
+	}
+
+	// 2. mail send --text displays swarm_created, created_session, resolved_to_session_id, and routing_note.
+	sendOut, _, err := runCLI([]string{"mail", "send", "--to", "SelfBot", "--body", "ping", "--text"})
+	if err != nil {
+		t.Fatalf("mail send --text failed: %v", err)
+	}
+	for _, want := range []string{"SWARM_CREATED", "true", "CREATED_SESSION", "RESOLVED_TO_SESSION_ID", "sess_self_deleg_1", "ROUTING_NOTE", "isolated delegation session"} {
+		if !strings.Contains(sendOut, want) {
+			t.Fatalf("mail send --text output missing %q:\n%s", want, sendOut)
+		}
+	}
+
+	// 3. swarm status --text renders table with WAITING_FOR_USER, pending approvals, and LAST_PROGRESS_AT.
+	swarmText, _, err := runCLI([]string{"swarm", "status", "--swarm-id", "swm_vis_1", "--text"})
+	if err != nil {
+		t.Fatalf("swarm status --text failed: %v", err)
+	}
+	for _, want := range []string{"WAITING_FOR_USER", "PENDING_APPROVALS", "LAST_PROGRESS_AT", "stask_1", "DevBot", "1 (cmd: Approve run_command)", "2026-12-19T08:05:00Z"} {
+		if !strings.Contains(swarmText, want) {
+			t.Fatalf("swarm status --text output missing %q:\n%s", want, swarmText)
+		}
+	}
+
+	// 4. swarm status --json preserves structured fields verbatim.
+	swarmJSON, _, err := runCLI([]string{"swarm", "status", "--swarm-id", "swm_vis_1", "--json"})
+	if err != nil {
+		t.Fatalf("swarm status --json failed: %v", err)
+	}
+	for _, want := range []string{`"waiting_for_user": true`, `"pending_approval_count": 1`, `"last_progress_at": "2026-12-19T08:05:00Z"`} {
+		if !strings.Contains(swarmJSON, want) {
+			t.Fatalf("swarm status --json output missing %q:\n%s", want, swarmJSON)
+		}
+	}
+}

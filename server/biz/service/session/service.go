@@ -46,10 +46,13 @@ type Options struct {
 	ElloHome                       string
 	AgyQuotaProvider               func() *QuotaSnapshotForUsage
 	AGYFallbackHostContextProvider func(ctx context.Context) bool
+	OnBotOfferResolved             func(ctx context.Context, ev BotOfferResolvedEvent)
 	Logger                         *slog.Logger
 }
 
-// Service is the unified Session DAG, Run Queue, SSE, Visuals, and Usage facade.
+// Service is the unified Session control-plane facade:
+// session CRUD, DAG records, message compilation, fork/branch/rewind/handover/
+// side-chat workflows, inline bot offers, and Usage FinOps aggregation.
 type Service struct {
 	db                  *dal.DBPair
 	journal             *sessionjournal.Coordinator
@@ -63,6 +66,7 @@ type Service struct {
 	logger              *slog.Logger
 	promptMu            sync.RWMutex
 	agyFallbackProvider func(ctx context.Context) bool
+	onBotOfferResolved  func(ctx context.Context, ev BotOfferResolvedEvent)
 }
 
 // NewService constructs a Service wiring DAL, JSONL v4 Journal, RunScheduler,
@@ -123,6 +127,7 @@ func NewService(opts Options) (*Service, error) {
 		elloHome:            opts.ElloHome,
 		logger:              logger,
 		agyFallbackProvider: opts.AGYFallbackHostContextProvider,
+		onBotOfferResolved:  opts.OnBotOfferResolved,
 	}, nil
 }
 
