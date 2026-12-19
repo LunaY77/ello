@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import { connectToShell } from './connect-helper';
+import { connectToShell, openBotHistoryChat } from './connect-helper';
 import { startFakeShell, type FakeShell } from './fake-shell';
 
 async function resolvePrimaryShortcut(
@@ -43,6 +43,9 @@ test('pure Bot-First sidebar, ⌘K workspace actions, Hand to bot, and D6 delete
     botsSec.getByText('Connectors daemon', { exact: true }),
   ).toBeHidden();
   await expect(botsSec.locator('[data-slot="worktree-row"]')).toHaveCount(0);
+
+  // Open historical side chat via right-panel Chats -> appears under Bot in left sidebar
+  await openBotHistoryChat(page, 'Dev Lead', 'wt-5-connectors');
   await expect(
     botsSec.getByText('wt-5-connectors', { exact: true }),
   ).toBeVisible();
@@ -93,7 +96,7 @@ test('Pure Bot Home / Bot Settings, zero Diff tab, rg Contents search, unified r
   await connect(page, shell.url);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
-  await nav.getByText('AgentCatalog 权限审查').first().click();
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
   // Verify removed Diff tab ("变更") does not appear and pure Bot Home renders
   await expect(
@@ -210,11 +213,7 @@ test('ghostty-web terminal renderer activates cleanly via Settings without xterm
   });
 
   await connect(page, shell.url);
-  await page
-    .getByRole('navigation', { name: 'Bots' })
-    .getByText('AgentCatalog 权限审查')
-    .first()
-    .click();
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
   // Default backend stays on xterm with zero ghostty chunk download
   const terminalShortcut = await resolvePrimaryShortcut(page, 'j');
