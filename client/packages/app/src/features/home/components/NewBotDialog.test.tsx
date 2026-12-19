@@ -64,45 +64,72 @@ describe('NewBotDialog v2.1', () => {
     });
   });
 
-  it('locks web search enabled when engine is switched to Antigravity without gray subtext', async () => {
+  it('allows toggling web search off for Antigravity and submits tools_config.web=false', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
 
     renderWithProviders(<NewBotDialog />, { shell: createTestShell(backend) });
 
     const dialog = await screen.findByRole('dialog');
-    // Turn off web search while on default native engine first
+    // Turn off web search while on default native engine first, then switch engine to Antigravity
     await user.click(within(dialog).getByTestId('new-bot-tools-trigger'));
     const toolsPop1 = await screen.findByTestId('new-bot-tools-popover');
-    const webSwitch = within(toolsPop1).getByRole('switch', {
+    const initialWebSwitch = within(toolsPop1).getByRole('switch', {
       name: '联网搜索',
     });
-    await user.click(webSwitch);
-    expect(webSwitch).toHaveAttribute('aria-checked', 'false');
+    await user.click(initialWebSwitch);
+    expect(initialWebSwitch).toHaveAttribute('aria-checked', 'false');
 
-    // Switch engine to Antigravity via header template switcher -> 深度调研
+    await user.click(within(dialog).getByTestId('new-bot-model-trigger'));
+    const enginePop = await screen.findByTestId('new-bot-engine-popover');
+    await user.click(within(enginePop).getByRole('tab', { name: 'AGY' }));
+    const firstAgyModel = within(enginePop).getAllByRole('option')[0];
+    if (!firstAgyModel) throw new Error('expected at least one AGY model');
+    await user.click(firstAgyModel);
+
+    // Switching engine to AGY preserves web=false instead of forcing it back to true
+    expect(
+      within(dialog).getByTestId('new-bot-tools-trigger'),
+    ).toHaveTextContent('2/3');
+
+    // Switch to the AGY template (深度调研: default web=true, browser=true, terminal=false)
     await user.click(within(dialog).getByTestId('new-bot-template-trigger'));
     const tplPop = await screen.findByTestId('new-bot-template-popover');
     await user.click(within(tplPop).getByRole('option', { name: '深度调研' }));
 
-    // Re-open tools popover and verify locked AGY row
+    // Re-open tools popover: AGY web switch defaults to true, is NOT locked, and can be toggled off
     await user.click(within(dialog).getByTestId('new-bot-tools-trigger'));
-    const lockedRow = await screen.findByTestId('new-bot-tool-web-agy-locked');
-    expect(lockedRow).toHaveAttribute('title', 'Antigravity 内置开启');
-    const lockedSwitch = within(lockedRow).getByRole('switch', {
+    const toolsPop2 = await screen.findByTestId('new-bot-tools-popover');
+    expect(
+      within(toolsPop2).queryByTestId('new-bot-tool-web-agy-locked'),
+    ).toBeNull();
+    const agyWebSwitch = within(toolsPop2).getByRole('switch', {
       name: '联网搜索',
     });
-    expect(lockedSwitch).toBeDisabled();
-    expect(lockedSwitch).toHaveAttribute('aria-checked', 'true');
+    expect(agyWebSwitch).not.toBeDisabled();
+    expect(agyWebSwitch).toHaveAttribute('aria-checked', 'true');
 
-    // Submit and verify tools_config.web is forced true
+    await user.click(agyWebSwitch);
+    expect(agyWebSwitch).toHaveAttribute('aria-checked', 'false');
+
+    // Close popover and submit, verifying tools_config.web is persisted as false
+    await user.click(within(dialog).getByTestId('new-bot-tools-trigger'));
+    expect(
+      within(dialog).getByTestId('new-bot-tools-trigger'),
+    ).toHaveTextContent('1/3');
     await user.click(within(dialog).getByRole('button', { name: /创建 Bot/ }));
+
     await waitFor(() => {
       expect(backend.bots.some((b) => b.name === 'deep-dive')).toBe(true);
     });
     const created = backend.bots.find((b) => b.name === 'deep-dive');
     expect(created?.default_harness_id).toBe('agy');
-    expect(created?.tools_config.web).toBe(true);
+    expect(created?.tools_config).toEqual({
+      web: false,
+      browser: true,
+      terminal: false,
+      computer_use: false,
+    });
   });
 
   it('supports 1-click segmented effort control and prefilled offer submission', async () => {

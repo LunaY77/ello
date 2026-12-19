@@ -159,12 +159,7 @@ function parseBotOfferProposal(raw: unknown): BotCreateOfferProposal | null {
       ? (obj.tools_config as Record<string, unknown>)
       : null;
   const harness = parseHarnessId(obj.default_harness_id);
-  const web =
-    harness === 'agy'
-      ? true
-      : typeof rawTools?.web === 'boolean'
-        ? rawTools.web
-        : true;
+  const web = typeof rawTools?.web === 'boolean' ? rawTools.web : true;
   return {
     name,
     role: typeof obj.role === 'string' ? obj.role : '',

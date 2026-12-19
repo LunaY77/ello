@@ -71,7 +71,6 @@ interface DraftBotForm {
   perm: BotPermissionMode;
   projects: string[];
   tools: { web: boolean; browser: boolean; terminal: boolean };
-  savedWebBeforeAgy: boolean;
   connectorIds: string[];
 }
 
@@ -110,7 +109,6 @@ function createBlankForm(defaultModel = ''): DraftBotForm {
     perm: blank?.perm ?? 'accept_edits',
     projects: [],
     tools: defaultTools,
-    savedWebBeforeAgy: defaultTools.web,
     connectorIds: [],
   };
 }
@@ -141,11 +139,10 @@ function createFormFromOffer(
     perm: p.default_permission_mode ?? 'accept_edits',
     projects: [...(p.project_ids ?? [])],
     tools: {
-      web: engine === 'agy' ? true : rawTools.web,
+      web: rawTools.web,
       browser: rawTools.browser,
       terminal: rawTools.terminal,
     },
-    savedWebBeforeAgy: rawTools.web,
     connectorIds: [...(p.connector_ids ?? [])],
   };
 }
@@ -227,11 +224,7 @@ export function NewBotDialog({
         fast: tpl.fast,
         perm: tpl.perm,
         projects: [],
-        tools: {
-          ...tpl.tools,
-          web: tpl.engine === 'agy' ? true : tpl.tools.web,
-        },
-        savedWebBeforeAgy: tpl.tools.web,
+        tools: { ...tpl.tools },
         connectorIds: [],
       };
     },
@@ -293,23 +286,11 @@ export function NewBotDialog({
 
   const handleSelectEngineModel = useCallback(
     (nextEngine: HarnessId, nextModel: string) => {
-      setForm((prev) => {
-        let nextWeb = prev.tools.web;
-        let nextSavedWeb = prev.savedWebBeforeAgy;
-        if (prev.engine !== 'agy' && nextEngine === 'agy') {
-          nextSavedWeb = prev.tools.web;
-          nextWeb = true;
-        } else if (prev.engine === 'agy' && nextEngine !== 'agy') {
-          nextWeb = prev.savedWebBeforeAgy;
-        }
-        return {
-          ...prev,
-          engine: nextEngine,
-          model: nextModel,
-          tools: { ...prev.tools, web: nextWeb },
-          savedWebBeforeAgy: nextSavedWeb,
-        };
-      });
+      setForm((prev) => ({
+        ...prev,
+        engine: nextEngine,
+        model: nextModel,
+      }));
     },
     [],
   );
@@ -323,16 +304,10 @@ export function NewBotDialog({
 
   const handleToggleTool = useCallback(
     (tool: 'web' | 'browser' | 'terminal') => {
-      setForm((prev) => {
-        if (tool === 'web' && prev.engine === 'agy') return prev;
-        const nextValue = !prev.tools[tool];
-        return {
-          ...prev,
-          tools: { ...prev.tools, [tool]: nextValue },
-          savedWebBeforeAgy:
-            tool === 'web' ? nextValue : prev.savedWebBeforeAgy,
-        };
-      });
+      setForm((prev) => ({
+        ...prev,
+        tools: { ...prev.tools, [tool]: !prev.tools[tool] },
+      }));
     },
     [],
   );
@@ -368,7 +343,7 @@ export function NewBotDialog({
         paused: false,
         project_ids: form.projects,
         tools_config: {
-          web: form.engine === 'agy' ? true : form.tools.web,
+          web: form.tools.web,
           browser: form.tools.browser,
           terminal: form.tools.terminal,
           computer_use: false,

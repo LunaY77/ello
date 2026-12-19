@@ -324,51 +324,21 @@ export function BotInfoDrills({
   }
 
   if (drill === 'tools') {
-    const isAgy = bot.default_harness_id === 'agy';
-    const agyWebTooltip = pick({
-      zh: 'Antigravity 服务端内置联网搜索不支持客户端关闭；如需禁用请切换至 Ello Native、Claude Code 或 Codex。',
-      en: 'Antigravity runs built-in web search on the server and cannot be disabled on the client. Switch to Ello Native, Claude Code, or Codex to turn it off.',
-    });
     return (
       <div className="divide-y divide-border/70 overflow-hidden rounded-lg border border-border bg-card">
         <DrillRow
           icon={<Globe aria-hidden className="size-4" />}
           label={t('bot.tWeb')}
-          hint={
-            isAgy
-              ? pick({
-                  zh: '由 Antigravity 服务端托管',
-                  en: 'Managed by Antigravity server',
-                })
-              : undefined
-          }
           control={
-            isAgy ? (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span
-                    tabIndex={0}
-                    data-testid="bot-tool-web-agy-locked"
-                    className="inline-flex cursor-not-allowed"
-                  >
-                    <Switch checked disabled aria-label={t('bot.tWeb')} />
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent side="left" className="max-w-[260px]">
-                  {agyWebTooltip}
-                </TooltipContent>
-              </Tooltip>
-            ) : (
-              <Switch
-                checked={bot.tools_config.web}
-                aria-label={t('bot.tWeb')}
-                onCheckedChange={(web) => {
-                  void onUpdateBot({
-                    tools_config: { ...bot.tools_config, web },
-                  });
-                }}
-              />
-            )
+            <Switch
+              checked={bot.tools_config.web}
+              aria-label={t('bot.tWeb')}
+              onCheckedChange={(web) => {
+                void onUpdateBot({
+                  tools_config: { ...bot.tools_config, web },
+                });
+              }}
+            />
           }
         />
         <DrillRow
