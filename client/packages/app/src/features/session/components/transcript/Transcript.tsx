@@ -50,6 +50,7 @@ import {
 } from './side-chat-store';
 import { ActivityLine, StepView } from './StepView';
 import type { ProcessNoiseLevel, ReplyQuote } from './transcript-state';
+import { TranscriptErrorBoundary } from './TranscriptErrorBoundary';
 import { TurnRail, type TurnRailItem } from './TurnRail';
 
 import { Breathing } from '@/components/status';
@@ -1029,161 +1030,166 @@ export function Transcript({
                       transform: `translateY(${virtualItem.start}px)`,
                     }}
                   >
-                    {entry.kind === 'leading-outbox' && (
-                      <div className="mb-3">
-                        <OutboxItem row={entry.row} now={clockNow} />
-                      </div>
-                    )}
-                    {entry.kind === 'turn' && (
-                      <TurnView
-                        sessionId={sessionId}
-                        turn={entry.turn}
-                        hasPrevTurn={entry.hasPrevTurn}
-                        runningRunId={runningRunId}
-                        openRun={effectiveOpenRun}
-                        liveDraft={entry.liveDraft}
-                        noiseLevel={noiseLevel}
-                        pendingApprovalIds={pendingApprovalIds}
-                        highlightedStepKey={highlightedStepKey}
-                        placementAfter={placement.after}
-                        clockNow={clockNow}
-                        sentReplies={sentReplies}
-                        onRequestRewind={onRequestRewind}
-                        onEditAndFork={onEditAndFork}
-                        nativeRewindSupported={nativeRewindSupported}
-                        running={running}
-                        branchGroupsByNodeId={branchGroupsByNodeId}
-                        onSelectBranch={onSelectBranch}
-                        onReply={onReply}
-                        onJumpToStep={jumpToStep}
-                        openCommentsTarget={openCommentsTarget}
-                        deliveredClientByInputId={deliveredClientByInputId}
-                        turnChangedFiles={
-                          turnChangedFilesByKey.get(entry.turn.key) ?? []
-                        }
-                        isLatestChangedTurn={
-                          latestChangedTurnKey === entry.turn.key
-                        }
-                        worktrees={bootstrapWorktrees}
-                        worktreeId={worktreeId}
-                        onOwnerCommentsOpenChange={(step, nextOpen) => {
-                          setOpenCommentsTarget((prev) => {
-                            if (nextOpen) {
-                              return {
-                                stepKey: step.key,
-                                inputId: step.inputId ?? undefined,
-                              };
-                            }
-                            return matchesOwnerCommentsTarget(
-                              prev,
-                              step,
-                              deliveredClientByInputId,
-                            )
-                              ? null
-                              : prev;
-                          });
-                        }}
-                      />
-                    )}
-                    {entry.kind === 'tail-outbox' && (
-                      <div className="mt-3">
-                        <OutboxItem row={entry.row} now={clockNow} />
-                      </div>
-                    )}
-                    {entry.kind === 'promoted-turns' && (
-                      <div
-                        data-testid="promoted-side-chat-turns"
-                        className="mt-6 space-y-3 border-t border-border pt-4"
-                      >
-                        <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
-                          <GitFork aria-hidden className="size-3" />
-                          <span>
-                            {t('fork.promotedHeader', {
-                              n: entry.turns.length,
-                            })}
-                          </span>
+                    <TranscriptErrorBoundary
+                      resetKey={`${sessionId}:${entry.key}`}
+                    >
+                      {entry.kind === 'leading-outbox' && (
+                        <div className="mb-3">
+                          <OutboxItem row={entry.row} now={clockNow} />
                         </div>
-                        {entry.turns.map((turn) =>
-                          turn.role === 'user' ? (
-                            <div key={turn.id} className="flex justify-end">
-                              <div className="max-w-[80%] rounded-xl bg-muted px-3 py-2 text-sm text-foreground">
-                                {turn.text}
-                              </div>
-                            </div>
-                          ) : (
-                            <div
-                              key={turn.id}
-                              className="text-base leading-[1.6] text-foreground"
-                            >
-                              <Streamdown>{turn.text}</Streamdown>
-                            </div>
-                          ),
-                        )}
-                      </div>
-                    )}
-                    {entry.kind === 'merged-side-chat' && (
-                      <div className="mt-4">
-                        <MergedSideChatNotice
-                          receipt={entry.receipt}
-                          onInspectSideChat={onInspectSideChat}
-                        />
-                      </div>
-                    )}
-                    {entry.kind === 'draft' && (
-                      <div className="mt-3">
-                        <DraftView
+                      )}
+                      {entry.kind === 'turn' && (
+                        <TurnView
                           sessionId={sessionId}
-                          draft={entry.draft}
-                          startedAt={runStartedAt(steps, entry.draft.runId)}
+                          turn={entry.turn}
+                          hasPrevTurn={entry.hasPrevTurn}
+                          runningRunId={runningRunId}
+                          openRun={effectiveOpenRun}
+                          liveDraft={entry.liveDraft}
                           noiseLevel={noiseLevel}
-                        />
-                      </div>
-                    )}
-                    {entry.kind === 'live-approval' && (
-                      <div
-                        data-testid="transcript-anchored-approval"
-                        data-approval-id={entry.approval.id}
-                        className="mt-3"
-                      >
-                        <ApprovalCallCard
-                          approvalId={entry.approval.id}
-                          tool={approvalToolOf(entry.approval)}
-                          args={approvalArgumentsOf(entry.approval)}
-                        />
-                      </div>
-                    )}
-                    {entry.kind === 'run-error' && (
-                      <div className="mt-3">
-                        <RunErrorCard
-                          errorCode={entry.error.code}
-                          errorMessage={entry.error.message}
-                          at={entry.error.at}
-                        />
-                      </div>
-                    )}
-                    {entry.kind === 'outgoing' && (
-                      <div className="mt-8">
-                        <PendingMessage
-                          item={entry.item}
-                          browserCommentsOpen={
-                            openCommentsTarget?.clientId === entry.item.clientId
+                          pendingApprovalIds={pendingApprovalIds}
+                          highlightedStepKey={highlightedStepKey}
+                          placementAfter={placement.after}
+                          clockNow={clockNow}
+                          sentReplies={sentReplies}
+                          onRequestRewind={onRequestRewind}
+                          onEditAndFork={onEditAndFork}
+                          nativeRewindSupported={nativeRewindSupported}
+                          running={running}
+                          branchGroupsByNodeId={branchGroupsByNodeId}
+                          onSelectBranch={onSelectBranch}
+                          onReply={onReply}
+                          onJumpToStep={jumpToStep}
+                          openCommentsTarget={openCommentsTarget}
+                          deliveredClientByInputId={deliveredClientByInputId}
+                          turnChangedFiles={
+                            turnChangedFilesByKey.get(entry.turn.key) ?? []
                           }
-                          onBrowserCommentsOpenChange={(nextOpen) => {
+                          isLatestChangedTurn={
+                            latestChangedTurnKey === entry.turn.key
+                          }
+                          worktrees={bootstrapWorktrees}
+                          worktreeId={worktreeId}
+                          onOwnerCommentsOpenChange={(step, nextOpen) => {
                             setOpenCommentsTarget((prev) => {
                               if (nextOpen) {
                                 return {
-                                  clientId: entry.item.clientId,
-                                  inputId: entry.item.inputId ?? undefined,
+                                  stepKey: step.key,
+                                  inputId: step.inputId ?? undefined,
                                 };
                               }
-                              return prev?.clientId === entry.item.clientId
+                              return matchesOwnerCommentsTarget(
+                                prev,
+                                step,
+                                deliveredClientByInputId,
+                              )
                                 ? null
                                 : prev;
                             });
                           }}
                         />
-                      </div>
-                    )}
+                      )}
+                      {entry.kind === 'tail-outbox' && (
+                        <div className="mt-3">
+                          <OutboxItem row={entry.row} now={clockNow} />
+                        </div>
+                      )}
+                      {entry.kind === 'promoted-turns' && (
+                        <div
+                          data-testid="promoted-side-chat-turns"
+                          className="mt-6 space-y-3 border-t border-border pt-4"
+                        >
+                          <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+                            <GitFork aria-hidden className="size-3" />
+                            <span>
+                              {t('fork.promotedHeader', {
+                                n: entry.turns.length,
+                              })}
+                            </span>
+                          </div>
+                          {entry.turns.map((turn) =>
+                            turn.role === 'user' ? (
+                              <div key={turn.id} className="flex justify-end">
+                                <div className="max-w-[80%] rounded-xl bg-muted px-3 py-2 text-sm text-foreground">
+                                  {turn.text}
+                                </div>
+                              </div>
+                            ) : (
+                              <div
+                                key={turn.id}
+                                className="text-base leading-[1.6] text-foreground"
+                              >
+                                <Streamdown>{turn.text}</Streamdown>
+                              </div>
+                            ),
+                          )}
+                        </div>
+                      )}
+                      {entry.kind === 'merged-side-chat' && (
+                        <div className="mt-4">
+                          <MergedSideChatNotice
+                            receipt={entry.receipt}
+                            onInspectSideChat={onInspectSideChat}
+                          />
+                        </div>
+                      )}
+                      {entry.kind === 'draft' && (
+                        <div className="mt-3">
+                          <DraftView
+                            sessionId={sessionId}
+                            draft={entry.draft}
+                            startedAt={runStartedAt(steps, entry.draft.runId)}
+                            noiseLevel={noiseLevel}
+                          />
+                        </div>
+                      )}
+                      {entry.kind === 'live-approval' && (
+                        <div
+                          data-testid="transcript-anchored-approval"
+                          data-approval-id={entry.approval.id}
+                          className="mt-3"
+                        >
+                          <ApprovalCallCard
+                            approvalId={entry.approval.id}
+                            tool={approvalToolOf(entry.approval)}
+                            args={approvalArgumentsOf(entry.approval)}
+                          />
+                        </div>
+                      )}
+                      {entry.kind === 'run-error' && (
+                        <div className="mt-3">
+                          <RunErrorCard
+                            errorCode={entry.error.code}
+                            errorMessage={entry.error.message}
+                            at={entry.error.at}
+                          />
+                        </div>
+                      )}
+                      {entry.kind === 'outgoing' && (
+                        <div className="mt-8">
+                          <PendingMessage
+                            item={entry.item}
+                            browserCommentsOpen={
+                              openCommentsTarget?.clientId ===
+                              entry.item.clientId
+                            }
+                            onBrowserCommentsOpenChange={(nextOpen) => {
+                              setOpenCommentsTarget((prev) => {
+                                if (nextOpen) {
+                                  return {
+                                    clientId: entry.item.clientId,
+                                    inputId: entry.item.inputId ?? undefined,
+                                  };
+                                }
+                                return prev?.clientId === entry.item.clientId
+                                  ? null
+                                  : prev;
+                              });
+                            }}
+                          />
+                        </div>
+                      )}
+                    </TranscriptErrorBoundary>
                   </div>
                 );
               })}
@@ -1365,10 +1371,20 @@ function TurnView({
     segment: TurnRenderSegment,
     isFirstInParent: boolean,
   ): ReactNode => {
+    const wrapSegment = (key: string, node: ReactNode): ReactNode => (
+      <TranscriptErrorBoundary
+        key={key}
+        resetKey={`${sessionId}:${turn.key}:${key}`}
+      >
+        {node}
+      </TranscriptErrorBoundary>
+    );
+
     if (segment.kind === 'timeline') {
       const outboxRows = takeOutboxRows(segment.sourceStepKeys);
-      return (
-        <div key={segment.key} className={cn(!isFirstInParent && 'mt-3')}>
+      return wrapSegment(
+        segment.key,
+        <div className={cn(!isFirstInParent && 'mt-3')}>
           <ProcessTimeline
             sessionId={sessionId}
             timelineKey={segment.timelineKey}
@@ -1380,21 +1396,21 @@ function TurnView({
               <OutboxItem row={row} now={clockNow} />
             </div>
           ))}
-        </div>
+        </div>,
       );
     }
 
     if (segment.kind === 'live-text') {
-      return (
+      return wrapSegment(
+        segment.key,
         <div
-          key={segment.key}
           className={cn(
             !isFirstInParent && 'mt-3',
             'w-full max-w-full min-w-0 text-[14px] leading-[1.68] text-foreground',
           )}
         >
           <Markdown text={segment.text} streaming draft sessionId={sessionId} />
-        </div>
+        </div>,
       );
     }
 
@@ -1402,8 +1418,9 @@ function TurnView({
       const approvalId = approvalIdOf(segment.call.metadata);
       const outboxRows = takeOutboxRows([segment.sourceStepKey]);
       if (approvalId === null) return null;
-      return (
-        <div key={segment.key} className={cn(!isFirstInParent && 'mt-3')}>
+      return wrapSegment(
+        segment.key,
+        <div className={cn(!isFirstInParent && 'mt-3')}>
           <ApprovalCallCard
             approvalId={approvalId}
             tool={segment.call.name}
@@ -1414,21 +1431,22 @@ function TurnView({
               <OutboxItem row={row} now={clockNow} />
             </div>
           ))}
-        </div>
+        </div>,
       );
     }
 
     if (segment.kind === 'delegations') {
       const outboxRows = takeOutboxRows(segment.steps.map((step) => step.key));
-      return (
-        <div key={segment.key} className={cn(!isFirstInParent && 'mt-3')}>
+      return wrapSegment(
+        segment.key,
+        <div className={cn(!isFirstInParent && 'mt-3')}>
           <DelegationStreamGroup steps={segment.steps} />
           {outboxRows.map((row) => (
             <div key={`outbox:${row.id}`} className="mt-3">
               <OutboxItem row={row} now={clockNow} />
             </div>
           ))}
-        </div>
+        </div>,
       );
     }
 
@@ -1437,8 +1455,9 @@ function TurnView({
       step.kind === 'owner' && sentReplies
         ? sentReplies[step.input.body.trim()]
         : undefined;
-    return (
-      <div key={step.key} className={cn(!isFirstInParent && 'mt-3')}>
+    return wrapSegment(
+      step.key,
+      <div className={cn(!isFirstInParent && 'mt-3')}>
         <StepView
           step={step}
           sessionId={sessionId}
@@ -1485,7 +1504,7 @@ function TurnView({
             <OutboxItem row={row} now={clockNow} />
           </div>
         ))}
-      </div>
+      </div>,
     );
   };
 
