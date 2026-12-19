@@ -1153,6 +1153,30 @@
         ],
         "type": "object"
       },
+      "BotMemoryIndexDocument": {
+        "description": "BotMemoryIndexDocument represents a Bot's authoritative MEMORY.md content and strong ETag.",
+        "properties": {
+          "bot_id": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "etag": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "bot_id",
+          "content",
+          "etag",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "BotMemoryListView": {
         "description": "BotMemoryListView is returned by GET /v1/bots/{bot_id}/memory.",
         "properties": {
@@ -5596,6 +5620,30 @@
         ],
         "type": "object"
       },
+      "GlobalRulesDocument": {
+        "description": "GlobalRulesDocument represents the host-level $ELLO_HOME/RULES.md content and strong ETag.",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "etag": {
+            "type": "string"
+          },
+          "exists": {
+            "type": "boolean"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "content",
+          "etag",
+          "exists",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "GoogleProtobufValue": {},
       "GrantBotProjectRequest": {
         "description": "GrantBotProjectRequest grants or updates a Bot's access_role on project_id.",
@@ -7781,12 +7829,114 @@
         },
         "type": "object"
       },
+      "PromptPreviewLayer": {
+        "description": "PromptPreviewLayer represents one structured layer of an assembled Bot Host System Prompt.",
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "edit_target": {
+            "type": "string"
+          },
+          "editable": {
+            "type": "boolean"
+          },
+          "etag": {
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "monospace_label": {
+            "type": "boolean"
+          },
+          "tokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "truncated_lines": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "category",
+          "content",
+          "edit_target",
+          "editable",
+          "id",
+          "label",
+          "monospace_label",
+          "tokens"
+        ],
+        "type": "object"
+      },
+      "PromptPreviewView": {
+        "description": "PromptPreviewView is returned by GET /v1/sessions/:sid/prompt-preview and GET /v1/bots/:bot_id/prompt-preview.",
+        "properties": {
+          "bot_id": {
+            "type": "string"
+          },
+          "channel_label": {
+            "type": "string"
+          },
+          "engine_channel": {
+            "type": "string"
+          },
+          "harness_id": {
+            "type": "string"
+          },
+          "layers": {
+            "items": {
+              "$ref": "#/components/schemas/PromptPreviewLayer"
+            },
+            "type": "array"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "total_prompt_tokens": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "bot_id",
+          "channel_label",
+          "engine_channel",
+          "harness_id",
+          "layers",
+          "session_id",
+          "total_prompt_tokens"
+        ],
+        "type": "object"
+      },
       "PtyStatus": {
         "enum": [
           "running",
           "exited"
         ],
         "type": "string"
+      },
+      "PutBotMemoryIndexRequest": {
+        "description": "PutBotMemoryIndexRequest updates a Bot's MEMORY.md under strong ETag optimistic locking.",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "expected_etag": {
+            "type": "string"
+          }
+        },
+        "type": "object"
       },
       "PutBotMemoryTopicRequest": {
         "description": "PutBotMemoryTopicRequest creates or updates a single Bot memory topic.",
@@ -7813,6 +7963,18 @@
       },
       "PutBotSoulRequest": {
         "description": "PutBotSoulRequest updates SOUL.md under strong ETag optimistic locking.",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "expected_etag": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PutGlobalRulesRequest": {
+        "description": "PutGlobalRulesRequest updates $ELLO_HOME/RULES.md under strong ETag optimistic locking.",
         "properties": {
           "content": {
             "type": "string"
@@ -12785,6 +12947,74 @@
         ]
       }
     },
+    "/v1/bots/{bot_id}/memory-index": {
+      "get": {
+        "operationId": "BotService_GetBotMemoryIndex",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotMemoryIndexDocument"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      },
+      "put": {
+        "operationId": "BotService_PutBotMemoryIndex",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutBotMemoryIndexRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotMemoryIndexDocument"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
     "/v1/bots/{bot_id}/memory/tidy": {
       "post": {
         "operationId": "BotService_TriggerBotMemoryTidy",
@@ -13263,6 +13493,36 @@
         },
         "tags": [
           "BotService"
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}/prompt-preview": {
+      "get": {
+        "operationId": "SessionService_GetBotPromptPreview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromptPreviewView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
         ]
       }
     },
@@ -17306,6 +17566,36 @@
         ]
       }
     },
+    "/v1/sessions/{sid}/prompt-preview": {
+      "get": {
+        "operationId": "SessionService_GetSessionPromptPreview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromptPreviewView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
     "/v1/sessions/{sid}/queue": {
       "get": {
         "operationId": "SessionService_ListSessionQueue",
@@ -17881,6 +18171,54 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AppSettingsView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AuthControlPlaneService"
+        ]
+      }
+    },
+    "/v1/settings/global-rules": {
+      "get": {
+        "operationId": "AuthControlPlaneService_GetGlobalRules",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GlobalRulesDocument"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "AuthControlPlaneService"
+        ]
+      },
+      "put": {
+        "operationId": "AuthControlPlaneService_PutGlobalRules",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutGlobalRulesRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GlobalRulesDocument"
                 }
               }
             },
@@ -19981,7 +20319,7 @@
   },
   "tags": [
     {
-      "description": "AuthControlPlaneService exposes the 13 public control-plane routes for\n health, bootstrap, stream tickets, paired devices, Ed25519 pairing, global\n change events, and global settings.",
+      "description": "AuthControlPlaneService exposes the public control-plane routes for\n health, bootstrap, stream tickets, paired devices, Ed25519 pairing, global\n change events, global settings, and host-level RULES.md.",
       "name": "AuthControlPlaneService"
     },
     {
@@ -20008,7 +20346,7 @@
       "name": "OrchestrateService"
     },
     {
-      "description": "SessionService exposes the 26 Session control-plane routes\n plus GET /v1/usage.",
+      "description": "SessionService exposes the public Session control-plane routes,\n structured prompt preview routes, and GET /v1/usage.",
       "name": "SessionService"
     },
     {

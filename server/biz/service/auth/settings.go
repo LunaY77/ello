@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/bytedance/sonic"
@@ -41,19 +43,39 @@ type settingsPatchOutbox struct {
 	Value json.RawMessage `json:"value"`
 }
 
-// SettingsService manages GET /v1/settings and optimistic-locked PATCH /v1/settings
-// directly over SQLite WAL via dal.DBPair.
+// SettingsOption configures optional capabilities on SettingsService.
+type SettingsOption func(*SettingsService)
+
+// WithElloHome configures the canonical $ELLO_HOME data directory used for
+// os.OpenRoot-confined host-level RULES.md reads and writes.
+func WithElloHome(dir string) SettingsOption {
+	return func(s *SettingsService) {
+		s.elloHome = strings.TrimSpace(dir)
+	}
+}
+
+// SettingsService manages GET /v1/settings, optimistic-locked PATCH /v1/settings
+// over SQLite WAL via dal.DBPair, and os.OpenRoot-confined $ELLO_HOME/RULES.md
+// reads and writes under strong ETag optimistic locking.
 type SettingsService struct {
-	db      *dal.DBPair
-	nowFunc func() time.Time
+	db       *dal.DBPair
+	nowFunc  func() time.Time
+	elloHome string
+	rulesMu  sync.Mutex
 }
 
 // NewSettingsService constructs a SettingsService backed by db.
-func NewSettingsService(db *dal.DBPair, nowFunc func() time.Time) *SettingsService {
+func NewSettingsService(db *dal.DBPair, nowFunc func() time.Time, opts ...SettingsOption) *SettingsService {
 	if nowFunc == nil {
 		nowFunc = func() time.Time { return time.Now().UTC() }
 	}
-	return &SettingsService{db: db, nowFunc: nowFunc}
+	s := &SettingsService{db: db, nowFunc: nowFunc}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
 }
 
 func defaultPersistedSettings() persistedSettings {

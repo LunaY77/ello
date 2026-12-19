@@ -84,6 +84,41 @@ func (h *Handler) PutBotSoul(ctx context.Context, c *app.RequestContext) {
 	pack.OK(c, resp)
 }
 
+// GetBotMemoryIndex handles GET /v1/bots/:bot_id/memory-index.
+func (h *Handler) GetBotMemoryIndex(ctx context.Context, c *app.RequestContext) {
+	var req botmodel.GetBotMemoryIndexRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	resp, err := h.memory.ReadMemoryIndex(ctx, req.GetBotId())
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
+// PutBotMemoryIndex handles PUT /v1/bots/:bot_id/memory-index.
+func (h *Handler) PutBotMemoryIndex(ctx context.Context, c *app.RequestContext) {
+	var req botmodel.PutBotMemoryIndexRequest
+	fields, err := pack.BindPatch(c, &req)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	if !fields.Has("content") || fields.IsNull("content") || strings.TrimSpace(req.GetExpectedEtag()) == "" {
+		pack.Error(c, errno.ValidationError.WithMessage("content and non-empty expected_etag are required."))
+		return
+	}
+	resp, err := h.memory.WriteMemoryIndex(ctx, req.GetBotId(), req.GetContent(), req.GetExpectedEtag())
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
 // ListBotMemory handles GET /v1/bots/:bot_id/memory.
 func (h *Handler) ListBotMemory(ctx context.Context, c *app.RequestContext) {
 	var req botmodel.ListBotMemoryRequest

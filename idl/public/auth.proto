@@ -141,6 +141,23 @@ message AppSettingsView {
 // GetSettingsRequest fetches global control-plane preferences.
 message GetSettingsRequest {}
 
+// GetGlobalRulesRequest fetches the host-level $ELLO_HOME/RULES.md document and ETag.
+message GetGlobalRulesRequest {}
+
+// PutGlobalRulesRequest updates $ELLO_HOME/RULES.md under strong ETag optimistic locking.
+message PutGlobalRulesRequest {
+  string content = 1 [(api.body) = "content"];
+  string expected_etag = 2 [(api.body) = "expected_etag"];
+}
+
+// GlobalRulesDocument represents the host-level $ELLO_HOME/RULES.md content and strong ETag.
+message GlobalRulesDocument {
+  string content = 1 [(api.go_tag) = 'json:"content"'];
+  string etag = 2 [(api.go_tag) = 'json:"etag"'];
+  bool exists = 3 [(api.go_tag) = 'json:"exists"'];
+  string updated_at = 4 [(api.go_tag) = 'json:"updated_at"'];
+}
+
 // AppSettingsPatchRequest atomically updates global preferences using expected_revision.
 message AppSettingsPatchRequest {
   int32 expected_revision = 1 [(api.body) = "expected_revision"];
@@ -298,9 +315,9 @@ message StreamEventsRequest {
 // StreamEventsResponse represents the text/event-stream response body of GET /v1/events/stream.
 message StreamEventsResponse {}
 
-// AuthControlPlaneService exposes the 13 public control-plane routes for
+// AuthControlPlaneService exposes the public control-plane routes for
 // health, bootstrap, stream tickets, paired devices, Ed25519 pairing, global
-// change events, and global settings.
+// change events, global settings, and host-level RULES.md.
 service AuthControlPlaneService {
   rpc GetHealth(GetHealthRequest) returns (HealthResponse) {
     option (api.get) = "/v1/health";
@@ -393,6 +410,21 @@ service AuthControlPlaneService {
     option (api.patch) = "/v1/settings";
     option (google.api.http) = {
       patch: "/v1/settings"
+      body: "*"
+    };
+  }
+
+  rpc GetGlobalRules(GetGlobalRulesRequest) returns (GlobalRulesDocument) {
+    option (api.get) = "/v1/settings/global-rules";
+    option (google.api.http) = {
+      get: "/v1/settings/global-rules"
+    };
+  }
+
+  rpc PutGlobalRules(PutGlobalRulesRequest) returns (GlobalRulesDocument) {
+    option (api.put) = "/v1/settings/global-rules";
+    option (google.api.http) = {
+      put: "/v1/settings/global-rules"
       body: "*"
     };
   }

@@ -791,7 +791,7 @@ func TestPublicRoutesOpenAPIContractAndIsolation(t *testing.T) {
 		}
 	}
 
-	// 2. Verify all 47 bot/folder/memory/work-item/inbox public routes exist and
+	// 2. Verify all 51 bot/folder/memory/work-item/inbox public routes exist and
 	// never leak path parameters into requestBody schemas.
 	matchedCount := 0
 	for routePath, genOps := range genDoc.Paths {
@@ -806,8 +806,8 @@ func TestPublicRoutesOpenAPIContractAndIsolation(t *testing.T) {
 			assertOpenAPINoPathParamLeak(t, method, routePath, genDoc.Components.Schemas, genOp)
 		}
 	}
-	if matchedCount != 48 {
-		t.Fatalf("expected 48 public bot/work-item routes in docs/openapi.json, got %d", matchedCount)
+	if matchedCount != 51 {
+		t.Fatalf("expected 51 public bot/work-item routes in docs/openapi.json, got %d", matchedCount)
 	}
 
 	// 3. Verify attachment Range endpoint is also present in docs/openapi.json.

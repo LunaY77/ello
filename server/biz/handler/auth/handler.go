@@ -239,6 +239,36 @@ func (h *Handler) PatchSettings(ctx context.Context, c *app.RequestContext) {
 	pack.OK(c, resp)
 }
 
+// GetGlobalRules handles GET /v1/settings/global-rules.
+func (h *Handler) GetGlobalRules(ctx context.Context, c *app.RequestContext) {
+	resp, err := h.settings.GetGlobalRules(ctx)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
+// PutGlobalRules handles PUT /v1/settings/global-rules.
+func (h *Handler) PutGlobalRules(ctx context.Context, c *app.RequestContext) {
+	var req authmodel.PutGlobalRulesRequest
+	fields, err := pack.BindPatch(c, &req)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	if !fields.Has("content") || fields.IsNull("content") || strings.TrimSpace(req.GetExpectedEtag()) == "" {
+		pack.Error(c, errno.ValidationError.WithMessage("content and non-empty expected_etag are required."))
+		return
+	}
+	resp, err := h.settings.PutGlobalRules(ctx, req.GetContent(), req.GetExpectedEtag())
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
 func resolvePrincipal(ctx context.Context, c *app.RequestContext) (*middleware.Principal, bool) {
 	if p, ok := middleware.PrincipalFromRequest(c); ok && p != nil {
 		return p, true

@@ -133,6 +133,12 @@ func (s *RunScheduler) SetPromptAssembler(a *sessionprompt.Assembler) {
 	s.activeMu.Unlock()
 }
 
+// PromptAssembler returns the currently configured Bot Host System Prompt
+// assembler (or nil when unset).
+func (s *RunScheduler) PromptAssembler() *sessionprompt.Assembler {
+	return s.getPromptAssembler()
+}
+
 func (s *RunScheduler) getPromptAssembler() *sessionprompt.Assembler {
 	if s == nil {
 		return nil

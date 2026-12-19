@@ -356,6 +356,14 @@ type BotFolderView struct {
 	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
+// BotMemoryIndexDocument is an IDL-generated DTO for the Ello CLI.
+type BotMemoryIndexDocument struct {
+	BotId     string `json:"bot_id,omitempty"`
+	Content   string `json:"content,omitempty"`
+	Etag      string `json:"etag,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+}
+
 // BotMemoryListView is an IDL-generated DTO for the Ello CLI.
 type BotMemoryListView struct {
 	BotId         string              `json:"bot_id,omitempty"`
@@ -1456,10 +1464,20 @@ type GetAgyQuotaRequest struct {
 type GetBootstrapRequest struct {
 }
 
+// GetBotMemoryIndexRequest is an IDL-generated DTO for the Ello CLI.
+type GetBotMemoryIndexRequest struct {
+	BotId string `json:"-"`
+}
+
 // GetBotMemoryTopicRequest is an IDL-generated DTO for the Ello CLI.
 type GetBotMemoryTopicRequest struct {
 	BotId string `json:"-"`
 	Topic string `json:"-"`
+}
+
+// GetBotPromptPreviewRequest is an IDL-generated DTO for the Ello CLI.
+type GetBotPromptPreviewRequest struct {
+	BotId string `json:"-"`
 }
 
 // GetBotRequest is an IDL-generated DTO for the Ello CLI.
@@ -1543,6 +1561,10 @@ type GetGitStatusRequest struct {
 	RepoPath string `json:"-"`
 }
 
+// GetGlobalRulesRequest is an IDL-generated DTO for the Ello CLI.
+type GetGlobalRulesRequest struct {
+}
+
 // GetHealthRequest is an IDL-generated DTO for the Ello CLI.
 type GetHealthRequest struct {
 }
@@ -1565,6 +1587,11 @@ type GetProjectMemoryTopicRequest struct {
 // GetProjectRequest is an IDL-generated DTO for the Ello CLI.
 type GetProjectRequest struct {
 	Pid string `json:"-"`
+}
+
+// GetSessionPromptPreviewRequest is an IDL-generated DTO for the Ello CLI.
+type GetSessionPromptPreviewRequest struct {
+	Sid string `json:"-"`
 }
 
 // GetSessionRequest is an IDL-generated DTO for the Ello CLI.
@@ -1884,6 +1911,14 @@ type GitWorktreeListResponse struct {
 	ProjectId   string                `json:"project_id,omitempty"`
 	RepoRelPath string                `json:"repo_rel_path,omitempty"`
 	Items       []GitWorktreeListItem `json:"items,omitempty"`
+}
+
+// GlobalRulesDocument is an IDL-generated DTO for the Ello CLI.
+type GlobalRulesDocument struct {
+	Content   string `json:"content,omitempty"`
+	Etag      string `json:"etag,omitempty"`
+	Exists    bool   `json:"exists,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
 // GrantBotProjectRequest is an IDL-generated DTO for the Ello CLI.
@@ -3860,6 +3895,38 @@ type PromoteSessionRequest struct {
 	ExpectedRevision int64  `json:"expected_revision,omitempty"`
 }
 
+// PromptPreviewLayer is an IDL-generated DTO for the Ello CLI.
+type PromptPreviewLayer struct {
+	Id             string `json:"id,omitempty"`
+	Category       string `json:"category,omitempty"`
+	Label          string `json:"label,omitempty"`
+	MonospaceLabel bool   `json:"monospace_label,omitempty"`
+	Editable       bool   `json:"editable,omitempty"`
+	EditTarget     string `json:"edit_target,omitempty"`
+	Etag           string `json:"etag,omitempty"`
+	Tokens         int64  `json:"tokens,omitempty"`
+	TruncatedLines int32  `json:"truncated_lines,omitempty"`
+	Content        string `json:"content,omitempty"`
+}
+
+// PromptPreviewView is an IDL-generated DTO for the Ello CLI.
+type PromptPreviewView struct {
+	BotId             string               `json:"bot_id,omitempty"`
+	SessionId         string               `json:"session_id,omitempty"`
+	HarnessId         string               `json:"harness_id,omitempty"`
+	EngineChannel     string               `json:"engine_channel,omitempty"`
+	ChannelLabel      string               `json:"channel_label,omitempty"`
+	TotalPromptTokens int64                `json:"total_prompt_tokens,omitempty"`
+	Layers            []PromptPreviewLayer `json:"layers,omitempty"`
+}
+
+// PutBotMemoryIndexRequest is an IDL-generated DTO for the Ello CLI.
+type PutBotMemoryIndexRequest struct {
+	BotId        string `json:"-"`
+	Content      string `json:"content,omitempty"`
+	ExpectedEtag string `json:"expected_etag,omitempty"`
+}
+
 // PutBotMemoryTopicRequest is an IDL-generated DTO for the Ello CLI.
 type PutBotMemoryTopicRequest struct {
 	BotId            string `json:"-"`
@@ -3882,6 +3949,12 @@ type PutBotSoulRequest struct {
 type PutConnectorBotACLRequest struct {
 	Cid   string `json:"-"`
 	BotId string `json:"-"`
+}
+
+// PutGlobalRulesRequest is an IDL-generated DTO for the Ello CLI.
+type PutGlobalRulesRequest struct {
+	Content      string `json:"content,omitempty"`
+	ExpectedEtag string `json:"expected_etag,omitempty"`
 }
 
 // PutProjectMemoryTopicRequest is an IDL-generated DTO for the Ello CLI.
@@ -6303,6 +6376,27 @@ func (c *Client) GetBot(ctx context.Context, req *GetBotRequest) (*BotDetailView
 	return &resp, nil
 }
 
+// GetBotMemoryIndex calls GET /v1/bots/:bot_id/memory-index.
+func (c *Client) GetBotMemoryIndex(ctx context.Context, req *GetBotMemoryIndexRequest) (*BotMemoryIndexDocument, error) {
+	routePath := "/v1/bots/:bot_id/memory-index"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("GetBotMemoryIndex: request with required path parameters is nil")
+	}
+	encodedBotId, err := encodePathParam("bot_id", req.BotId)
+	if err != nil {
+		return nil, fmt.Errorf("GetBotMemoryIndex: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":bot_id", encodedBotId)
+	routePath = strings.ReplaceAll(routePath, "{bot_id}", encodedBotId)
+	var body any
+	var resp BotMemoryIndexDocument
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GetBotMemoryIndex: %w", err)
+	}
+	return &resp, nil
+}
+
 // GetBotMemoryTopic calls GET /v1/bots/:bot_id/memory/:topic.
 func (c *Client) GetBotMemoryTopic(ctx context.Context, req *GetBotMemoryTopicRequest) (*MemoryTopicDetail, error) {
 	routePath := "/v1/bots/:bot_id/memory/:topic"
@@ -6326,6 +6420,27 @@ func (c *Client) GetBotMemoryTopic(ctx context.Context, req *GetBotMemoryTopicRe
 	var resp MemoryTopicDetail
 	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("GetBotMemoryTopic: %w", err)
+	}
+	return &resp, nil
+}
+
+// GetBotPromptPreview calls GET /v1/bots/:bot_id/prompt-preview.
+func (c *Client) GetBotPromptPreview(ctx context.Context, req *GetBotPromptPreviewRequest) (*PromptPreviewView, error) {
+	routePath := "/v1/bots/:bot_id/prompt-preview"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("GetBotPromptPreview: request with required path parameters is nil")
+	}
+	encodedBotId, err := encodePathParam("bot_id", req.BotId)
+	if err != nil {
+		return nil, fmt.Errorf("GetBotPromptPreview: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":bot_id", encodedBotId)
+	routePath = strings.ReplaceAll(routePath, "{bot_id}", encodedBotId)
+	var body any
+	var resp PromptPreviewView
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GetBotPromptPreview: %w", err)
 	}
 	return &resp, nil
 }
@@ -6621,6 +6736,18 @@ func (c *Client) GetGitStatus(ctx context.Context, req *GetGitStatusRequest) (*G
 	return &resp, nil
 }
 
+// GetGlobalRules calls GET /v1/settings/global-rules.
+func (c *Client) GetGlobalRules(ctx context.Context, req *GetGlobalRulesRequest) (*GlobalRulesDocument, error) {
+	routePath := "/v1/settings/global-rules"
+	var query url.Values
+	var body any
+	var resp GlobalRulesDocument
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GetGlobalRules: %w", err)
+	}
+	return &resp, nil
+}
+
 // GetHealth calls GET /v1/health.
 func (c *Client) GetHealth(ctx context.Context, req *GetHealthRequest) (*HealthResponse, error) {
 	routePath := "/v1/health"
@@ -6731,6 +6858,27 @@ func (c *Client) GetSession(ctx context.Context, req *GetSessionRequest) (*Sessi
 	var resp SessionView
 	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("GetSession: %w", err)
+	}
+	return &resp, nil
+}
+
+// GetSessionPromptPreview calls GET /v1/sessions/:sid/prompt-preview.
+func (c *Client) GetSessionPromptPreview(ctx context.Context, req *GetSessionPromptPreviewRequest) (*PromptPreviewView, error) {
+	routePath := "/v1/sessions/:sid/prompt-preview"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("GetSessionPromptPreview: request with required path parameters is nil")
+	}
+	encodedSid, err := encodePathParam("sid", req.Sid)
+	if err != nil {
+		return nil, fmt.Errorf("GetSessionPromptPreview: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":sid", encodedSid)
+	routePath = strings.ReplaceAll(routePath, "{sid}", encodedSid)
+	var body any
+	var resp PromptPreviewView
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GetSessionPromptPreview: %w", err)
 	}
 	return &resp, nil
 }
@@ -9294,6 +9442,30 @@ func (c *Client) PruneProjectWorktrees(ctx context.Context, req *WorktreePruneRe
 	return &resp, nil
 }
 
+// PutBotMemoryIndex calls PUT /v1/bots/:bot_id/memory-index.
+func (c *Client) PutBotMemoryIndex(ctx context.Context, req *PutBotMemoryIndexRequest) (*BotMemoryIndexDocument, error) {
+	routePath := "/v1/bots/:bot_id/memory-index"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("PutBotMemoryIndex: request with required path parameters is nil")
+	}
+	encodedBotId, err := encodePathParam("bot_id", req.BotId)
+	if err != nil {
+		return nil, fmt.Errorf("PutBotMemoryIndex: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":bot_id", encodedBotId)
+	routePath = strings.ReplaceAll(routePath, "{bot_id}", encodedBotId)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp BotMemoryIndexDocument
+	if err := c.tr.DoJSON(ctx, "PUT", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("PutBotMemoryIndex: %w", err)
+	}
+	return &resp, nil
+}
+
 // PutBotMemoryTopic calls PUT /v1/bots/:bot_id/memory/:topic.
 func (c *Client) PutBotMemoryTopic(ctx context.Context, req *PutBotMemoryTopicRequest) (*MemoryTopicDetail, error) {
 	routePath := "/v1/bots/:bot_id/memory/:topic"
@@ -9344,6 +9516,21 @@ func (c *Client) PutBotSoul(ctx context.Context, req *PutBotSoulRequest) (*SoulD
 	var resp SoulDocument
 	if err := c.tr.DoJSON(ctx, "PUT", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("PutBotSoul: %w", err)
+	}
+	return &resp, nil
+}
+
+// PutGlobalRules calls PUT /v1/settings/global-rules.
+func (c *Client) PutGlobalRules(ctx context.Context, req *PutGlobalRulesRequest) (*GlobalRulesDocument, error) {
+	routePath := "/v1/settings/global-rules"
+	var query url.Values
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp GlobalRulesDocument
+	if err := c.tr.DoJSON(ctx, "PUT", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("PutGlobalRules: %w", err)
 	}
 	return &resp, nil
 }

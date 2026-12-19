@@ -688,8 +688,43 @@ message UsageReportResponse {
   repeated UsageLimitItemView limits = 21 [(api.go_tag) = 'json:"limits"'];
 }
 
-// SessionService exposes the 26 Session control-plane routes
-// plus GET /v1/usage.
+// GetSessionPromptPreviewRequest inspects the structured Host System Prompt layers for a session.
+message GetSessionPromptPreviewRequest {
+  string sid = 1 [(api.path) = "sid"];
+}
+
+// GetBotPromptPreviewRequest inspects the structured Host System Prompt layers for a Bot's default configuration.
+message GetBotPromptPreviewRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+}
+
+// PromptPreviewLayer represents one structured layer of an assembled Bot Host System Prompt.
+message PromptPreviewLayer {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string category = 2 [(api.go_tag) = 'json:"category"'];
+  string label = 3 [(api.go_tag) = 'json:"label"'];
+  bool monospace_label = 4 [(api.go_tag) = 'json:"monospace_label"'];
+  bool editable = 5 [(api.go_tag) = 'json:"editable"'];
+  string edit_target = 6 [(api.go_tag) = 'json:"edit_target"'];
+  optional string etag = 7;
+  int64 tokens = 8 [(api.go_tag) = 'json:"tokens"'];
+  optional int32 truncated_lines = 9;
+  string content = 10 [(api.go_tag) = 'json:"content"'];
+}
+
+// PromptPreviewView is returned by GET /v1/sessions/:sid/prompt-preview and GET /v1/bots/:bot_id/prompt-preview.
+message PromptPreviewView {
+  string bot_id = 1 [(api.go_tag) = 'json:"bot_id"'];
+  string session_id = 2 [(api.go_tag) = 'json:"session_id"'];
+  string harness_id = 3 [(api.go_tag) = 'json:"harness_id"'];
+  string engine_channel = 4 [(api.go_tag) = 'json:"engine_channel"'];
+  string channel_label = 5 [(api.go_tag) = 'json:"channel_label"'];
+  int64 total_prompt_tokens = 6 [(api.go_tag) = 'json:"total_prompt_tokens"'];
+  repeated PromptPreviewLayer layers = 7 [(api.go_tag) = 'json:"layers"'];
+}
+
+// SessionService exposes the public Session control-plane routes,
+// structured prompt preview routes, and GET /v1/usage.
 service SessionService {
   rpc ListSessions(ListSessionsRequest) returns (SessionListResponse) {
     option (api.get) = "/v1/sessions";
@@ -890,6 +925,20 @@ service SessionService {
     option (api.get) = "/v1/usage";
     option (google.api.http) = {
       get: "/v1/usage"
+    };
+  }
+
+  rpc GetSessionPromptPreview(GetSessionPromptPreviewRequest) returns (PromptPreviewView) {
+    option (api.get) = "/v1/sessions/:sid/prompt-preview";
+    option (google.api.http) = {
+      get: "/v1/sessions/{sid}/prompt-preview"
+    };
+  }
+
+  rpc GetBotPromptPreview(GetBotPromptPreviewRequest) returns (PromptPreviewView) {
+    option (api.get) = "/v1/bots/:bot_id/prompt-preview";
+    option (google.api.http) = {
+      get: "/v1/bots/{bot_id}/prompt-preview"
     };
   }
 }
