@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 
 	"github.com/bytedance/gopkg/util/gopool"
@@ -14,9 +15,12 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/service/bot/memory"
+	sessionprompt "github.com/LunaY77/ello/server/biz/service/session/prompt"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 // ErrNoRecoverableRun is returned (HTTP 409 NO_RECOVERABLE_RUN) when
@@ -268,6 +272,7 @@ type RunExecRequest struct {
 	Fast            bool
 	PermissionMode  string
 	SystemPrompt    string
+	FirstRunPrompt  string
 	CWD             string
 	BoundaryRoots   []string
 	AllowFullAccess bool
@@ -564,11 +569,20 @@ func (s *RunScheduler) buildRunExecRequest(
 	}
 	toolsPolicy := parseBotToolsPolicy(botRow)
 
-	cwd := ""
-	var boundaryRoots []string
+	var (
+		cwd           string
+		boundaryRoots []string
+		wtBranch      string
+		wtPath        string
+		projID        string
+		projName      string
+		projRootPath  string
+	)
 	if sessRow.WorktreeID != nil {
 		if wt, err := s.db.ReaderQuery.Worktree.WithContext(ctx).Where(s.db.ReaderQuery.Worktree.ID.Eq(*sessRow.WorktreeID)).First(); err == nil {
 			cwd = wt.Path
+			wtBranch = wt.Branch
+			wtPath = wt.Path
 			if wt.Path != "" {
 				boundaryRoots = append(boundaryRoots, wt.Path)
 			}
@@ -577,15 +591,72 @@ func (s *RunScheduler) buildRunExecRequest(
 		}
 	}
 	if sessRow.ProjectID != nil && *sessRow.ProjectID != "" {
-		if p, err := s.db.ReaderQuery.Project.WithContext(ctx).Where(s.db.ReaderQuery.Project.ID.Eq(*sessRow.ProjectID)).First(); err == nil && p.RootPath != "" {
-			if cwd == "" {
-				cwd = p.RootPath
-			}
-			if p.RootPath != cwd {
-				boundaryRoots = append(boundaryRoots, p.RootPath)
+		projID = *sessRow.ProjectID
+		if p, err := s.db.ReaderQuery.Project.WithContext(ctx).Where(s.db.ReaderQuery.Project.ID.Eq(*sessRow.ProjectID)).First(); err == nil {
+			projName = p.Name
+			projRootPath = p.RootPath
+			if p.RootPath != "" {
+				if cwd == "" {
+					cwd = p.RootPath
+				}
+				if p.RootPath != cwd {
+					boundaryRoots = append(boundaryRoots, p.RootPath)
+				}
 			}
 		} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			s.logger.WarnContext(ctx, "failed to load project for run", "project_id", *sessRow.ProjectID, "run_id", active.runID, "error", err)
+		}
+	}
+
+	var (
+		systemPrompt   string
+		firstRunPrompt string
+	)
+	if asm := s.getPromptAssembler(); asm != nil {
+		if cwd == "" && asm.ElloHome() != "" {
+			if botWS := ensureUnboundBotWorkspace(asm.ElloHome(), sessRow.BotID); botWS != "" {
+				cwd = botWS
+				boundaryRoots = append(boundaryRoots, botWS)
+			}
+			if scratch := safefs.ScratchDirFor(asm.ElloHome(), sessRow.ID); scratch != "" {
+				boundaryRoots = append(boundaryRoots, scratch)
+			}
+		}
+		botName := sessRow.BotID
+		botRole := ""
+		if botRow != nil {
+			if strings.TrimSpace(botRow.Name) != "" {
+				botName = botRow.Name
+			}
+			botRole = botRow.Role
+		}
+		assembled, err := asm.Assemble(ctx, sessionprompt.Input{
+			BotID:           sessRow.BotID,
+			BotName:         botName,
+			BotRole:         botRole,
+			SessionID:       sessRow.ID,
+			SessionKind:     sessRow.SessionKind,
+			HarnessID:       active.harnessID,
+			ProjectID:       projID,
+			ProjectName:     projName,
+			ProjectRootPath: projRootPath,
+			WorktreeBranch:  wtBranch,
+			WorktreePath:    wtPath,
+			PermissionMode:  eff.PermissionMode,
+			Tools: sessionprompt.ToolsPolicy{
+				Web:         toolsPolicy.Web,
+				Browser:     toolsPolicy.Browser,
+				Terminal:    toolsPolicy.Terminal,
+				ComputerUse: toolsPolicy.ComputerUse,
+			},
+			FirstRun: s.isFirstRun(ctx, sessRow, active.runID),
+		})
+		if err != nil {
+			s.logger.WarnContext(ctx, "failed to assemble host system prompt for run",
+				"session_id", sessRow.ID, "run_id", active.runID, "error", err)
+		} else {
+			systemPrompt = assembled.PersistentText
+			firstRunPrompt = assembled.FirstRunText
 		}
 	}
 
@@ -604,6 +675,8 @@ func (s *RunScheduler) buildRunExecRequest(
 		Effort:          eff.Effort,
 		Fast:            eff.Fast,
 		PermissionMode:  eff.PermissionMode,
+		SystemPrompt:    systemPrompt,
+		FirstRunPrompt:  firstRunPrompt,
 		CWD:             cwd,
 		BoundaryRoots:   boundaryRoots,
 		AllowFullAccess: eff.PermissionMode == "full_access",
@@ -612,6 +685,60 @@ func (s *RunScheduler) buildRunExecRequest(
 		Inputs:          inputs,
 		EventBus:        s.bus,
 	}
+}
+
+// isFirstRun reports whether sessRow qualifies for Ello's First Run onboarding
+// block: strictly a Bot's Home session with zero persisted assistant messages
+// and zero previously completed runs.
+func (s *RunScheduler) isFirstRun(ctx context.Context, sessRow *model.Session, currentRunID string) bool {
+	if sessRow == nil || sessRow.SessionKind != "home" || s.db == nil {
+		return false
+	}
+	sn := s.db.ReaderQuery.SessionNode
+	assistantCount, err := sn.WithContext(ctx).
+		Where(sn.SessionID.Eq(sessRow.ID), sn.Role.Eq("assistant")).
+		Count()
+	if err != nil {
+		s.logger.WarnContext(ctx, "failed to check assistant history for first-run status",
+			"session_id", sessRow.ID, "error", err)
+		return false
+	}
+	if assistantCount > 0 {
+		return false
+	}
+	r := s.db.ReaderQuery.Run
+	completedCount, err := r.WithContext(ctx).
+		Where(
+			r.SessionID.Eq(sessRow.ID),
+			r.ID.Neq(currentRunID),
+			r.Status.Eq(string(RunStatusCompleted)),
+		).
+		Count()
+	if err != nil {
+		s.logger.WarnContext(ctx, "failed to check completed runs for first-run status",
+			"session_id", sessRow.ID, "error", err)
+		return false
+	}
+	return completedCount == 0
+}
+
+func ensureUnboundBotWorkspace(elloHome, botID string) string {
+	trimmedHome := strings.TrimSpace(elloHome)
+	if trimmedHome == "" {
+		return ""
+	}
+	safeID, err := memory.ValidateSafeSegment(strings.TrimSpace(botID), "bot_id")
+	if err != nil {
+		return ""
+	}
+	sb, err := memory.NewRootSandbox(trimmedHome)
+	if err != nil {
+		return ""
+	}
+	if err := sb.EnsureDir("bots/" + safeID + "/workspace"); err != nil {
+		return ""
+	}
+	return filepath.Join(filepath.Clean(trimmedHome), "bots", safeID, "workspace")
 }
 
 func parseBotToolsPolicy(botRow *model.Bot) RunToolsPolicy {

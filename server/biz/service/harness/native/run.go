@@ -92,7 +92,7 @@ func (a *Adapter) launchHandle(
 		return nil, err
 	}
 
-	systemMsgs := a.buildSystemMessages(ctx, req)
+	systemMsgs := a.buildSystemMessages(ctx, req, redactor)
 	historyMsgs, histErr := a.loadSessionHistory(ctx, req)
 	if histErr != nil {
 		slog.ErrorContext(ctx, "failed to load native session history; aborting run start",
@@ -267,14 +267,29 @@ func (a *Adapter) buildToolRegistry(
 	return reg, nil
 }
 
-func (a *Adapter) buildSystemMessages(ctx context.Context, req core.RunRequest) []agent.Message {
+func (a *Adapter) buildSystemMessages(ctx context.Context, req core.RunRequest, redactor *eventbus.SecretRedactor) []agent.Message {
 	var parts []string
+	hasHostPrompt := false
 	if s := strings.TrimSpace(req.SystemPrompt); s != "" {
 		parts = append(parts, s)
+		hasHostPrompt = true
 	}
-	if a.domain.Memory != nil && req.BotID != "" {
-		if soul, err := a.domain.Memory.ReadSoul(ctx, req.BotID); err == nil && soul != nil && strings.TrimSpace(soul.Content) != "" {
-			parts = append(parts, strings.TrimSpace(soul.Content))
+	if fr := strings.TrimSpace(req.FirstRunPrompt); fr != "" {
+		parts = append(parts, fr)
+	}
+	// When PromptAssembler already populated req.SystemPrompt, SOUL.md is
+	// already included and secret-redacted; never re-read or duplicate raw
+	// SOUL.md. Only standalone callers without a host prompt fall back to
+	// reading SOUL.md (always scrubbed via redactor).
+	if !hasHostPrompt && a.domain.Memory != nil && req.BotID != "" {
+		if soul, err := a.domain.Memory.ReadSoul(ctx, req.BotID); err == nil && soul != nil {
+			soulText := strings.TrimSpace(soul.Content)
+			if redactor != nil {
+				soulText = strings.TrimSpace(redactor.RedactText(soulText))
+			}
+			if soulText != "" {
+				parts = append(parts, soulText)
+			}
 		}
 	}
 	if h := strings.TrimSpace(req.HandoffMarkdown); h != "" {

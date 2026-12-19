@@ -152,7 +152,7 @@ func ValidateRunRequest(req core.RunRequest) error {
 			return err
 		}
 	}
-	if strings.ContainsRune(req.SystemPrompt, '\x00') {
+	if strings.ContainsRune(req.SystemPrompt, '\x00') || strings.ContainsRune(req.FirstRunPrompt, '\x00') {
 		return errno.InvalidRequest.WithMessage("Claude system prompt must not contain NUL bytes.")
 	}
 	return nil
@@ -200,7 +200,7 @@ func (a *Adapter) BuildArgv(req core.RunRequest) []string {
 	if req.PromptSuggestions {
 		argv = append(argv, "--prompt-suggestions=true")
 	}
-	if sp := strings.TrimSpace(req.SystemPrompt); sp != "" && !strings.ContainsRune(sp, '\x00') {
+	if sp := combineClaudeSystemPrompt(req.SystemPrompt, req.FirstRunPrompt); sp != "" && !strings.ContainsRune(sp, '\x00') {
 		// Single-token `--flag=value` ensures Markdown bullets (`- item`) are never parsed as flags.
 		argv = append(argv, "--append-system-prompt="+sp)
 	}
@@ -212,6 +212,19 @@ func (a *Adapter) BuildArgv(req core.RunRequest) []string {
 	}
 	argv = append(argv, buildClaudeToolsFlags(req.ToolsPolicy)...)
 	return argv
+}
+
+func combineClaudeSystemPrompt(persistent, firstRun string) string {
+	p := strings.TrimSpace(persistent)
+	fr := strings.TrimSpace(firstRun)
+	switch {
+	case p != "" && fr != "":
+		return p + "\n\n" + fr
+	case p != "":
+		return p
+	default:
+		return fr
+	}
 }
 
 func buildClaudeToolsFlags(tp core.ToolsPolicy) []string {

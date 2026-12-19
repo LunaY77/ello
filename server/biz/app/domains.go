@@ -194,7 +194,7 @@ func initBotAndSessionAndHarness(
 	redactor *SecretRedactorAdapter,
 	b *domainBundle,
 ) error {
-	if err := initBotServices(dataDir, pair, b); err != nil {
+	if err := initBotServices(ctx, dataDir, pair, b); err != nil {
 		return err
 	}
 	journalStore, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(dataDir, "sessions")})
@@ -267,6 +267,7 @@ func initBotAndSessionAndHarness(
 	if err != nil {
 		return fmt.Errorf("init session service: %w", err)
 	}
+	wireSessionPromptAssembler(sessSvc, dataDir, redactor)
 	b.sessionSvc = sessSvc
 	b.workItemSvc.SetCommentWakePort(&workItemCommentWakeAdapter{sessions: sessSvc})
 	b.sessionHandler = sessionhandler.NewHandler(sessSvc)
@@ -279,11 +280,12 @@ func initBotAndSessionAndHarness(
 	return nil
 }
 
-func initBotServices(dataDir string, pair *dal.DBPair, b *domainBundle) error {
+func initBotServices(ctx context.Context, dataDir string, pair *dal.DBPair, b *domainBundle) error {
 	botsRoot := filepath.Join(dataDir, "bots")
 	if err := os.MkdirAll(botsRoot, 0o755); err != nil {
 		return fmt.Errorf("create bots home dir: %w", err)
 	}
+	reconcileNestedBotStorage(ctx, dataDir, nil)
 	attachRoot := filepath.Join(dataDir, "attachments")
 	if err := os.MkdirAll(attachRoot, 0o755); err != nil {
 		return fmt.Errorf("create attachments dir: %w", err)
@@ -292,16 +294,17 @@ func initBotServices(dataDir string, pair *dal.DBPair, b *domainBundle) error {
 	if err != nil {
 		return fmt.Errorf("init inbox service: %w", err)
 	}
-	memSvc, err := memory.NewService(pair, botsRoot, nil,
+	memSvc, err := memory.NewService(pair, dataDir, nil,
 		memory.WithCandidatePublisher(botsvc.NewInboxCandidatePublisher(inboxSvc)),
 	)
 	if err != nil {
 		return fmt.Errorf("init memory service: %w", err)
 	}
-	botSvc, err := botsvc.NewService(pair, botsRoot, memSvc, nil)
+	botSvc, err := botsvc.NewService(pair, dataDir, memSvc, nil)
 	if err != nil {
 		return fmt.Errorf("init bot service: %w", err)
 	}
+	backfillBotHomeGuidance(ctx, pair, botSvc, nil)
 	folderSvc, err := botsvc.NewFolderService(pair)
 	if err != nil {
 		return fmt.Errorf("init folder service: %w", err)

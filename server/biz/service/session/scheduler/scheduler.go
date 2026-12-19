@@ -28,6 +28,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	sessionjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
+	sessionprompt "github.com/LunaY77/ello/server/biz/service/session/prompt"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -52,13 +53,14 @@ const (
 
 // RunSchedulerOptions configures a RunScheduler instance.
 type RunSchedulerOptions struct {
-	DB            *dal.DBPair
-	Journal       *sessionjournal.Coordinator
-	Runner        RunnerPort
-	Bus           *sse.EventBus
-	Gate          *ConcurrencyGate
-	GitCheckpoint GitCheckpointPort
-	Logger        *slog.Logger
+	DB              *dal.DBPair
+	Journal         *sessionjournal.Coordinator
+	Runner          RunnerPort
+	Bus             *sse.EventBus
+	Gate            *ConcurrencyGate
+	GitCheckpoint   GitCheckpointPort
+	PromptAssembler *sessionprompt.Assembler
+	Logger          *slog.Logger
 }
 
 type activeRunState struct {
@@ -78,13 +80,14 @@ type activeRunState struct {
 // RunScheduler coordinates single-session serial run execution, multi-axis
 // concurrency quotas, Steer/Queue/Interrupt mid-run delivery, and crash recovery.
 type RunScheduler struct {
-	db            *dal.DBPair
-	journal       *sessionjournal.Coordinator
-	runner        RunnerPort
-	bus           *sse.EventBus
-	gate          *ConcurrencyGate
-	gitCheckpoint GitCheckpointPort
-	logger        *slog.Logger
+	db              *dal.DBPair
+	journal         *sessionjournal.Coordinator
+	runner          RunnerPort
+	bus             *sse.EventBus
+	gate            *ConcurrencyGate
+	gitCheckpoint   GitCheckpointPort
+	promptAssembler *sessionprompt.Assembler
+	logger          *slog.Logger
 
 	sessionLocks *keylock.Map[string]
 
@@ -111,11 +114,33 @@ func NewRunScheduler(opts RunSchedulerOptions) *RunScheduler {
 		bus:             opts.Bus,
 		gate:            gate,
 		gitCheckpoint:   opts.GitCheckpoint,
+		promptAssembler: opts.PromptAssembler,
 		logger:          logger,
 		sessionLocks:    keylock.New[string](),
 		activeBySession: make(map[string]*activeRunState),
 		activeByRun:     make(map[string]*activeRunState),
 	}
+}
+
+// SetPromptAssembler configures the Bot Host System Prompt assembler used by
+// buildRunExecRequest when preparing runs across all harnesses.
+func (s *RunScheduler) SetPromptAssembler(a *sessionprompt.Assembler) {
+	if s == nil {
+		return
+	}
+	s.activeMu.Lock()
+	s.promptAssembler = a
+	s.activeMu.Unlock()
+}
+
+func (s *RunScheduler) getPromptAssembler() *sessionprompt.Assembler {
+	if s == nil {
+		return nil
+	}
+	s.activeMu.Lock()
+	a := s.promptAssembler
+	s.activeMu.Unlock()
+	return a
 }
 
 // Gate returns the underlying ConcurrencyGate.

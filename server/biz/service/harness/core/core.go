@@ -248,6 +248,7 @@ type RunRequest struct {
 	Fast              bool
 	PermissionMode    permission.Mode
 	SystemPrompt      string
+	FirstRunPrompt    string
 	HandoffMarkdown   string
 	PromptSuggestions bool
 	Inputs            []scheduler.RunInputItem

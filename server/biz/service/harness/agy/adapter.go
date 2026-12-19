@@ -437,7 +437,7 @@ func (h *agyHandle) execute(ctx context.Context) {
 	defer h.recorder.Discard()
 	defer h.adapter.Pool.Release(h.poolKey, h.client)
 
-	sid, err := h.openOrResumeSession(ctx)
+	sid, isNewSession, nativePromptInjected, err := h.openOrResumeSession(ctx)
 	if err != nil {
 		if ctx.Err() != nil && h.client.IsHealthy() {
 			h.finishCancelled(ctx, "")
@@ -457,10 +457,7 @@ func (h *agyHandle) execute(ctx context.Context) {
 	h.client.RegisterSessionRoutes(sid, h.handleNotification, h.handleACPApproval)
 	defer h.client.UnregisterSessionRoutes(sid)
 
-	prompt := core.RenderRunInputs(h.req.Inputs)
-	if h.req.HandoffMarkdown != "" {
-		prompt = strings.TrimSpace(h.req.HandoffMarkdown + "\n\n" + prompt)
-	}
+	prompt := formatAGYWirePrompt(h.req, isNewSession, nativePromptInjected)
 	res, err := h.client.Prompt(ctx, sid, prompt)
 	h.client.UnregisterSessionRoutes(sid)
 	if err != nil {
@@ -483,45 +480,106 @@ func (h *agyHandle) execute(ctx context.Context) {
 
 // openOrResumeSession prefers resuming an existing ACP session via
 // `session/load` when HarnessRef is provided.
-// Context-preservation invariant: if `session/load` fails, it falls back to
-// `session/new` ONLY when the peer error clearly indicates the session no
-// longer exists (emitting an EventSystemNotice warning). Auth, ToS, network,
-// timeout, or process failures return immediately so conversation context is
-// never silently discarded.
-func (h *agyHandle) openOrResumeSession(ctx context.Context) (string, error) {
+//
+// System prompt & context-preservation invariants:
+//   - When resuming an existing ACP session via `session/load`, host system
+//     prompts are NEVER re-sent (AGY persists the session's `systemPrompt.append`
+//     across `session/load`, and re-sending would duplicate it; fallback peers
+//     already received `<ello_host_context>` on turn 1).
+//   - If `session/load` fails, it falls back to `session/new` ONLY when the peer
+//     error clearly indicates the session no longer exists (emitting an
+//     EventSystemNotice warning). Auth, ToS, network, timeout, or process
+//     failures return immediately so conversation context is never silently
+//     discarded.
+func (h *agyHandle) openOrResumeSession(ctx context.Context) (sessionID string, isNewSession bool, nativePromptInjected bool, err error) {
 	if h.req.HarnessRef != nil && strings.TrimSpace(*h.req.HarnessRef) != "" {
 		ref := strings.TrimSpace(*h.req.HarnessRef)
-		cfgOpts, err := h.client.LoadSession(ctx, ref, h.req.Boundary.CWD)
-		if err == nil {
+		cfgOpts, loadErr := h.client.LoadSession(ctx, ref, h.req.Boundary.CWD)
+		if loadErr == nil {
 			h.adapter.invalidateProbeCacheIfUnhealthy()
 			if cfgErr := h.applySessionConfig(ctx, ref, cfgOpts); cfgErr != nil {
-				return "", cfgErr
+				return "", false, false, cfgErr
 			}
-			return ref, nil
+			return ref, false, false, nil
 		}
-		if !core.IsNotFoundSessionError(err) {
-			return "", err
+		if !core.IsNotFoundSessionError(loadErr) {
+			return "", false, false, loadErr
 		}
 		slog.WarnContext(ctx, "AGY ACP session not found during load; starting fresh session",
 			"session_id", h.req.SessionID,
 			"run_id", h.runID,
 			"acp_session_id", ref,
-			"error", err,
+			"error", loadErr,
 		)
 		core.EmitEvent(h.req, sse.EventSystemNotice, core.SystemNoticeEventPayload{
 			Code:    "HARNESS_SESSION_RECREATED",
 			Message: "Previous AGY session expired or was not found; started a fresh session.",
 		})
 	}
-	sessRes, err := h.client.NewSession(ctx, h.req.Boundary.CWD, h.req.Model)
-	if err != nil {
-		return "", err
+	sessRes, nativeInjected, newErr := h.client.NewSessionWithSystemPrompt(ctx, h.req.Boundary.CWD, h.req.Model, h.req.SystemPrompt)
+	if newErr != nil {
+		return "", false, false, newErr
 	}
 	h.adapter.recordLiveSessionDiscovery(sessRes.AvailableModels, sessRes.ConfigOptions)
 	if cfgErr := h.applySessionConfig(ctx, sessRes.SessionID, sessRes.ConfigOptions); cfgErr != nil {
-		return "", cfgErr
+		return "", false, false, cfgErr
 	}
-	return sessRes.SessionID, nil
+	return sessRes.SessionID, true, nativeInjected, nil
+}
+
+// formatAGYWirePrompt constructs the wire text sent in ACP `session/prompt`.
+//
+// Injection & First Run invariants:
+//   - On resumed sessions (`isNewSession == false`), returns only the user turn
+//     text (with optional handoff) — never re-injecting host context or First Run.
+//   - On new native sessions (`isNewSession && nativePromptInjected`), the
+//     persistent 6 layers are already persisted in `session/new` via
+//     `_meta.antigravity.systemPrompt.append`; if FirstRunPrompt is non-empty,
+//     it is prepended as a one-shot `<ello_first_run>` wire block on turn 1
+//     only so First Run is never baked into AGY's cross-turn system prompt.
+//   - On new fallback sessions (`isNewSession && !nativePromptInjected`),
+//     combines SystemPrompt + FirstRunPrompt inside `<ello_host_context>` ONCE.
+//   - Wire wrappers NEVER mutate persisted `.v4.jsonl` user turns.
+func formatAGYWirePrompt(req core.RunRequest, isNewSession, nativePromptInjected bool) string {
+	prompt := core.RenderRunInputs(req.Inputs)
+	if req.HandoffMarkdown != "" {
+		prompt = strings.TrimSpace(req.HandoffMarkdown + "\n\n" + prompt)
+	}
+	if !isNewSession {
+		return prompt
+	}
+	fr := strings.TrimSpace(req.FirstRunPrompt)
+	if nativePromptInjected {
+		if fr == "" {
+			return prompt
+		}
+		prefix := "<ello_first_run>\n" + fr + "\n</ello_first_run>"
+		if prompt == "" {
+			return prefix
+		}
+		return prefix + "\n\n" + prompt
+	}
+	sp := strings.TrimSpace(req.SystemPrompt)
+	combined := joinPromptSections(sp, fr)
+	if combined == "" {
+		return prompt
+	}
+	prefix := "<ello_host_context>\n" + combined + "\n</ello_host_context>"
+	if prompt == "" {
+		return prefix
+	}
+	return prefix + "\n\n" + prompt
+}
+
+func joinPromptSections(a, b string) string {
+	switch {
+	case a != "" && b != "":
+		return a + "\n\n" + b
+	case a != "":
+		return a
+	default:
+		return b
+	}
 }
 
 func (h *agyHandle) applySessionConfig(ctx context.Context, sessionID string, configOpts []ACPConfigOption) error {
