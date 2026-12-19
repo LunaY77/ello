@@ -49,12 +49,37 @@ type PendingApprovalSummary struct {
 	ID        string `json:"id"`
 	Kind      string `json:"kind"`
 	Title     string `json:"title"`
+	Summary   string `json:"summary,omitempty"`
 	CreatedAt string `json:"created_at"`
 }
 
 // MaxPendingApprovalSummaries caps the number of pending approval summaries
 // embedded in a single Swarm task or Mailbox ask diagnostic projection.
 const MaxPendingApprovalSummaries = 20
+
+// MaxPendingApprovalSummaryRunes caps the redacted summary length embedded in
+// PendingApprovalSummary projections to prevent response bloat.
+const MaxPendingApprovalSummaryRunes = 240
+
+// SanitizePendingApprovalSummary redacts secrets from an inbox item's summary
+// text, collapses multiline whitespace into single spaces, and bounds it to
+// MaxPendingApprovalSummaryRunes Unicode code points (appending "..." when
+// truncated) so approval diagnostics stay compact and safe for coordinators.
+func SanitizePendingApprovalSummary(raw string, redactor SecretRedactor) string {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return ""
+	}
+	if redactor != nil {
+		text = strings.TrimSpace(redactor.RedactText(text))
+	}
+	text = strings.Join(strings.Fields(text), " ")
+	runes := []rune(text)
+	if len(runes) <= MaxPendingApprovalSummaryRunes {
+		return text
+	}
+	return strings.TrimRight(string(runes[:MaxPendingApprovalSummaryRunes-3]), " ") + "..."
+}
 
 // BlockingApprovalInboxKinds returns the canonical inbox_items.kind values
 // that block an active Bot session awaiting explicit user action.

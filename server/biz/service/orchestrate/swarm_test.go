@@ -14,6 +14,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -768,6 +769,8 @@ func TestSwarmStatusHydratesWaitingForUserApprovalsAndLastProgress(t *testing.T)
 	}); err != nil {
 		t.Fatalf("seed active run: %v", err)
 	}
+	longSecretSummary := "Run command: curl -H 'Authorization: Bearer sk-ant-api03-verysecretvalue1234567890abcdef' https://api.example.com/deploy\n" +
+		strings.Repeat("payload-segment-", 20)
 	if err := db.WriterQuery.InboxItem.WithContext(ctx).Create(&model.InboxItem{
 		ID:          "inb_swarm_cmd_1",
 		Kind:        "cmd",
@@ -776,7 +779,7 @@ func TestSwarmStatusHydratesWaitingForUserApprovalsAndLastProgress(t *testing.T)
 		SessionID:   &t1.Target.SessionID,
 		RunID:       &runID,
 		Title:       "Approve run_command: git status",
-		Summary:     "Awaiting approval",
+		Summary:     longSecretSummary,
 		PayloadJSON: `{"tool":"run_command","command_or_args":"git status"}`,
 		Revision:    1,
 		CreatedAt:   started,
@@ -816,6 +819,16 @@ func TestSwarmStatusHydratesWaitingForUserApprovalsAndLastProgress(t *testing.T)
 	}
 	if v1.PendingApprovals[0].ID != "inb_swarm_cmd_1" || v1.PendingApprovals[0].Kind != "cmd" || v1.PendingApprovals[0].Title != "Approve run_command: git status" {
 		t.Fatalf("unexpected t1 pending approval summary: %+v", v1.PendingApprovals[0])
+	}
+	gotSummary := v1.PendingApprovals[0].Summary
+	if gotSummary == "" || !strings.Contains(gotSummary, "Run command: curl") || !strings.HasSuffix(gotSummary, "...") {
+		t.Fatalf("expected bounded command summary with ellipsis, got %q", gotSummary)
+	}
+	if strings.Contains(gotSummary, "sk-ant-api03-verysecretvalue1234567890abcdef") {
+		t.Fatalf("secret leaked into swarm pending approval summary: %q", gotSummary)
+	}
+	if len([]rune(gotSummary)) > ports.MaxPendingApprovalSummaryRunes {
+		t.Fatalf("summary exceeded max rune cap (%d): len=%d summary=%q", ports.MaxPendingApprovalSummaryRunes, len([]rune(gotSummary)), gotSummary)
 	}
 	if v1.ActiveRunStatus == nil || *v1.ActiveRunStatus != "running" {
 		t.Fatalf("expected t1 active_run_status=running, got %v", v1.ActiveRunStatus)

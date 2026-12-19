@@ -13,6 +13,7 @@ message InternalPendingApprovalSummary {
   string kind = 2 [(api.go_tag) = 'json:"kind"'];
   string title = 3 [(api.go_tag) = 'json:"title"'];
   string created_at = 4 [(api.go_tag) = 'json:"created_at"'];
+  string summary = 5 [(api.go_tag) = 'json:"summary,omitempty"'];
 }
 
 // InternalSwarmTaskView is the redacted read-only projection of a Swarm task.

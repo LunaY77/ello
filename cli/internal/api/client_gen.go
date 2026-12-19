@@ -2343,6 +2343,11 @@ type InternalBrowserOpenPayload struct {
 	PreferredHostId      string `json:"preferred_host_id,omitempty"`
 }
 
+// InternalBrowserProfilesPayload is an IDL-generated DTO for the Ello CLI.
+type InternalBrowserProfilesPayload struct {
+	ScopeKind string `json:"scope_kind,omitempty"`
+}
+
 // InternalBrowserSecretRef is an IDL-generated DTO for the Ello CLI.
 type InternalBrowserSecretRef struct {
 	SecretRef string `json:"secret_ref,omitempty"`
@@ -2752,6 +2757,7 @@ type InternalPendingApprovalSummary struct {
 	Kind      string `json:"kind,omitempty"`
 	Title     string `json:"title,omitempty"`
 	CreatedAt string `json:"created_at,omitempty"`
+	Summary   string `json:"summary,omitempty"`
 }
 
 // InternalReleaseWorktreeRequest is an IDL-generated DTO for the Ello CLI.

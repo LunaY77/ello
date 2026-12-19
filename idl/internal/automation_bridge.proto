@@ -59,6 +59,12 @@ message InternalBrowserActionStep {
   optional InternalBrowserActionExtraArgs extra_args = 14 [(api.body) = "extra_args"];
 }
 
+// InternalBrowserProfilesPayload binds the optional JSON body for
+// POST /internal/v1/browser/profiles.
+message InternalBrowserProfilesPayload {
+  optional string scope_kind = 1 [(api.body) = "scope_kind"];
+}
+
 // InternalBrowserTabsPayload binds the JSON body for POST /internal/v1/browser/tabs.
 message InternalBrowserTabsPayload {
   optional string session_id = 1 [(api.body) = "session_id"];
@@ -66,6 +72,8 @@ message InternalBrowserTabsPayload {
 }
 
 // InternalBrowserOpenPayload binds the JSON body for POST /internal/v1/browser/open.
+// When profile_id is empty, the server resolves a default managed profile within
+// the authenticated caller scope.
 message InternalBrowserOpenPayload {
   string profile_id = 1 [(api.body) = "profile_id"];
   string url = 2 [(api.body) = "url"];

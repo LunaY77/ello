@@ -381,14 +381,28 @@ func formatPendingApprovalsSummary(raw any) string {
 		}
 		kind := mapString(obj, "kind")
 		title := mapString(obj, "title")
+		summary := mapString(obj, "summary")
 		id := mapString(obj, "id")
+		var base string
 		switch {
 		case kind != "" && title != "":
-			parts = append(parts, fmt.Sprintf("%s: %s", kind, title))
+			base = fmt.Sprintf("%s: %s", kind, title)
 		case title != "":
-			parts = append(parts, title)
-		case id != "":
-			parts = append(parts, id)
+			base = title
+		case kind != "":
+			base = kind
+		default:
+			base = id
+		}
+		if summary != "" && !strings.EqualFold(summary, title) {
+			if base != "" {
+				base = fmt.Sprintf("%s - %s", base, summary)
+			} else {
+				base = summary
+			}
+		}
+		if base != "" {
+			parts = append(parts, base)
 		}
 	}
 	return strings.Join(parts, "; ")

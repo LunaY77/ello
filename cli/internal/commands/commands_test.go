@@ -836,89 +836,158 @@ func TestItemsUpdateAutoRevisionCreateNeedsYouAndBlockedBy(t *testing.T) {
 
 func TestBrowserProfilesAndOpenErgonomics(t *testing.T) {
 	var (
-		mu           sync.Mutex
-		profilesJSON string
-		lastReq      recordedRequest
+		mu                   sync.Mutex
+		publicProfilesJSON   string
+		internalProfilesJSON string
+		requests             []recordedRequest
+		rejectPublicProfiles bool
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		mu.Lock()
-		lastReq = recordedRequest{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Body: string(raw)}
-		pj := profilesJSON
+		requests = append(requests, recordedRequest{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Body: string(raw)})
+		pubJSON := publicProfilesJSON
+		intJSON := internalProfilesJSON
+		denyPublic := rejectPublicProfiles
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/browser/profiles":
-			_, _ = w.Write([]byte(pj))
+			if denyPublic {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"code":"MISSING_AUTH","message":"Missing authentication credentials."}}`))
+				return
+			}
+			_, _ = w.Write([]byte(pubJSON))
+		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/browser/profiles":
+			_, _ = w.Write([]byte(intJSON))
 		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/browser/open":
-			_, _ = w.Write([]byte(`{"ok":true,"browser_tab_id":"btab_9","url":"https://example.com"}`))
+			_, _ = w.Write([]byte(`{"ok":true,"action":"open","data":{"browser_tab_id":"btab_9","profile_id":"bprof_auto","url":"https://example.com","title":"Example"}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	t.Cleanup(srv.Close)
-	setupBridgeEnv(t, srv.URL)
 
-	// 1. browser profiles lists profiles in JSON and text with optional --scope-kind.
-	mu.Lock()
-	profilesJSON = `{"items":[{"id":"bprof_only","name":"Main","scope_kind":"global","partition_key":"persist:main"}]}`
-	mu.Unlock()
-	outJSON, _, err := runCLI([]string{"browser", "profiles", "--scope-kind", "global"}, nil)
-	if err != nil || !strings.Contains(outJSON, "bprof_only") {
-		t.Fatalf("browser profiles json = (%q, %v)", outJSON, err)
-	}
-	mu.Lock()
-	if lastReq.Path != "/v1/browser/profiles" || !strings.Contains(lastReq.Query, "scope_kind=global") {
-		t.Fatalf("unexpected browser profiles request: %+v", lastReq)
-	}
-	mu.Unlock()
-	outText, _, err := runCLI([]string{"browser", "profiles", "--text"}, nil)
-	if err != nil || !strings.Contains(outText, "bprof_only") || !strings.Contains(outText, "SCOPE_KIND") {
-		t.Fatalf("browser profiles --text = (%q, %v)", outText, err)
+	lastReq := func() recordedRequest {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(requests) == 0 {
+			return recordedRequest{}
+		}
+		return requests[len(requests)-1]
 	}
 
-	// 2. browser open with positional <url> and omitted --profile-id auto-selects sole profile.
-	if _, _, err := runCLI([]string{"browser", "open", "https://example.com"}, nil); err != nil {
-		t.Fatalf("browser open positional + sole profile failed: %v", err)
+	// --- Part A: Scoped Agent Bridge mode (ONLY ELLO_INTERNAL_URL + ELLO_RUN_TOKEN, NO public admin token) ---
+	tmpBridge := t.TempDir()
+	t.Setenv("HOME", tmpBridge)
+	t.Setenv("USERPROFILE", tmpBridge)
+	t.Setenv("ELLO_DATA_DIR", tmpBridge)
+	t.Setenv("ELLO_URL", "")
+	t.Setenv("ELLO_BASE_URL", "")
+	t.Setenv("ELLO_TOKEN", "")
+	t.Setenv("ELLO_API_TOKEN", "")
+	t.Setenv("ELLO_INTERNAL_URL", srv.URL)
+	t.Setenv("ELLO_RUN_TOKEN", "run_tok_browser_1")
+	t.Setenv("ELLO_INTERNAL_TOKEN", "")
+	t.Setenv("ELLO_RUN_AUTH_FILE", "")
+
+	mu.Lock()
+	rejectPublicProfiles = true
+	internalProfilesJSON = `{"ok":true,"action":"profiles","data":{"items":[{"id":"bprof_bot_1","name":"Bot Profile","scope_kind":"bot","owner_id":"bot_1","partition_key":"persist:bprof_bot_1"}]}}`
+	mu.Unlock()
+
+	// 1. Scoped Agent `ello browser profiles` routes to POST /internal/v1/browser/profiles (JSON & --text).
+	outBridgeJSON, errOut, err := runCLI([]string{"browser", "profiles", "--scope-kind", "bot"}, nil)
+	if err != nil || !strings.Contains(outBridgeJSON, "bprof_bot_1") || strings.Contains(errOut, "MISSING_AUTH") {
+		t.Fatalf("bridge browser profiles json = (%q, stderr=%q, err=%v)", outBridgeJSON, errOut, err)
+	}
+	if req := lastReq(); req.Method != http.MethodPost || req.Path != "/internal/v1/browser/profiles" || !strings.Contains(req.Body, `"scope_kind":"bot"`) {
+		t.Fatalf("unexpected bridge browser profiles request: %+v", req)
+	}
+	outBridgeText, _, err := runCLI([]string{"browser", "profiles", "--text"}, nil)
+	if err != nil || !strings.Contains(outBridgeText, "bprof_bot_1") || !strings.Contains(outBridgeText, "SCOPE_KIND") {
+		t.Fatalf("bridge browser profiles --text = (%q, %v)", outBridgeText, err)
+	}
+
+	// 2. Scoped Agent `ello browser open <url>` without --profile-id goes straight to bridge POST /internal/v1/browser/open.
+	mu.Lock()
+	requests = nil
+	mu.Unlock()
+	outOpenJSON, errOut, err := runCLI([]string{"browser", "open", "https://example.com"}, nil)
+	if err != nil || !strings.Contains(outOpenJSON, "btab_9") || strings.Contains(errOut, "MISSING_AUTH") {
+		t.Fatalf("bridge browser open without --profile-id = (%q, stderr=%q, err=%v)", outOpenJSON, errOut, err)
 	}
 	mu.Lock()
-	if lastReq.Path != "/internal/v1/browser/open" || !strings.Contains(lastReq.Body, `"profile_id":"bprof_only"`) || !strings.Contains(lastReq.Body, `"url":"https://example.com"`) {
-		t.Fatalf("unexpected browser open body: %+v", lastReq)
+	if len(requests) != 1 || requests[0].Path != "/internal/v1/browser/open" || !strings.Contains(requests[0].Body, `"profile_id":""`) || !strings.Contains(requests[0].Body, `"url":"https://example.com"`) {
+		t.Fatalf("expected single direct bridge /open request with empty profile_id, got %+v", requests)
 	}
 	mu.Unlock()
+
+	outOpenText, _, err := runCLI([]string{"browser", "open", "https://example.com", "--text"}, nil)
+	if err != nil || !strings.Contains(outOpenText, "BROWSER_TAB_ID") || !strings.Contains(outOpenText, "btab_9") || !strings.Contains(outOpenText, "bprof_auto") {
+		t.Fatalf("bridge browser open --text = (%q, %v)", outOpenText, err)
+	}
 
 	// 3. Reject passing both positional <url> and --url.
 	if _, errOut, err := runCLI([]string{"browser", "open", "https://a.test", "--url", "https://b.test"}, nil); err == nil || !strings.Contains(errOut, "VALIDATION_ERROR") {
 		t.Fatalf("expected VALIDATION_ERROR when both positional url and --url are set, got err=%v stderr=%q", err, errOut)
 	}
 
-	// 4. Multiple profiles with a unique global profile auto-selects the global profile.
+	// --- Part B: Standalone Human CLI mode (no bridge config -> falls back to GET /v1/browser/profiles) ---
+	t.Setenv("ELLO_INTERNAL_URL", "")
+	t.Setenv("ELLO_RUN_TOKEN", "")
+	t.Setenv("ELLO_URL", srv.URL)
+	t.Setenv("ELLO_TOKEN", "admin-tok")
+
 	mu.Lock()
-	profilesJSON = `{"items":[{"id":"bprof_bot","name":"Bot","scope_kind":"bot"},{"id":"bprof_global","name":"Global","scope_kind":"global"}]}`
-	mu.Unlock()
-	if _, _, err := runCLI([]string{"browser", "open", "https://example.org"}, nil); err != nil {
-		t.Fatalf("browser open unique global fallback failed: %v", err)
-	}
-	mu.Lock()
-	if !strings.Contains(lastReq.Body, `"profile_id":"bprof_global"`) {
-		t.Fatalf("expected unique global profile to be selected, got %s", lastReq.Body)
-	}
+	rejectPublicProfiles = false
+	publicProfilesJSON = `{"items":[{"id":"bprof_only","name":"Main","scope_kind":"global","partition_key":"persist:main"}]}`
+	requests = nil
 	mu.Unlock()
 
-	// 5. Multiple ambiguous profiles return structured error listing available profile_ids.
+	outPubJSON, _, err := runCLI([]string{"browser", "profiles", "--scope-kind", "global"}, nil)
+	if err != nil || !strings.Contains(outPubJSON, "bprof_only") {
+		t.Fatalf("standalone browser profiles json = (%q, %v)", outPubJSON, err)
+	}
+	if req := lastReq(); req.Method != http.MethodGet || req.Path != "/v1/browser/profiles" || !strings.Contains(req.Query, "scope_kind=global") {
+		t.Fatalf("unexpected standalone browser profiles request: %+v", req)
+	}
+	outPubText, _, err := runCLI([]string{"browser", "profiles", "--text"}, nil)
+	if err != nil || !strings.Contains(outPubText, "bprof_only") || !strings.Contains(outPubText, "SCOPE_KIND") {
+		t.Fatalf("standalone browser profiles --text = (%q, %v)", outPubText, err)
+	}
+
+	// 4. Standalone auto-select sole profile, unique global profile, ambiguous error, and zero-profile error.
+	if _, _, err := runCLI([]string{"browser", "open", "https://example.com", "--base-url", srv.URL, "--token", "admin-tok"}, nil); err != nil {
+		t.Fatalf("standalone browser open sole profile failed: %v", err)
+	}
+	if req := lastReq(); req.Path != "/internal/v1/browser/open" || !strings.Contains(req.Body, `"profile_id":"bprof_only"`) {
+		t.Fatalf("unexpected standalone browser open body: %+v", req)
+	}
+
 	mu.Lock()
-	profilesJSON = `{"items":[{"id":"bprof_a","name":"Alpha","scope_kind":"project"},{"id":"bprof_b","name":"Beta","scope_kind":"bot"}]}`
+	publicProfilesJSON = `{"items":[{"id":"bprof_bot","name":"Bot","scope_kind":"bot"},{"id":"bprof_global","name":"Global","scope_kind":"global"}]}`
 	mu.Unlock()
-	_, errOut, err := runCLI([]string{"browser", "open", "https://example.net"}, nil)
+	if _, _, err := runCLI([]string{"browser", "open", "https://example.org", "--base-url", srv.URL, "--token", "admin-tok"}, nil); err != nil {
+		t.Fatalf("standalone browser open unique global fallback failed: %v", err)
+	}
+	if req := lastReq(); !strings.Contains(req.Body, `"profile_id":"bprof_global"`) {
+		t.Fatalf("expected unique global profile to be selected, got %s", req.Body)
+	}
+
+	mu.Lock()
+	publicProfilesJSON = `{"items":[{"id":"bprof_a","name":"Alpha","scope_kind":"project"},{"id":"bprof_b","name":"Beta","scope_kind":"bot"}]}`
+	mu.Unlock()
+	_, errOut, err = runCLI([]string{"browser", "open", "https://example.net", "--base-url", srv.URL, "--token", "admin-tok"}, nil)
 	if err == nil || !strings.Contains(errOut, "AMBIGUOUS_BROWSER_PROFILE") || !strings.Contains(errOut, "bprof_a") || !strings.Contains(errOut, "bprof_b") {
 		t.Fatalf("expected AMBIGUOUS_BROWSER_PROFILE listing bprof_a & bprof_b, got err=%v stderr=%q", err, errOut)
 	}
 
-	// 6. Zero profiles return NO_BROWSER_PROFILE.
 	mu.Lock()
-	profilesJSON = `{"items":[]}`
+	publicProfilesJSON = `{"items":[]}`
 	mu.Unlock()
-	_, errOut, err = runCLI([]string{"browser", "open", "https://example.net"}, nil)
+	_, errOut, err = runCLI([]string{"browser", "open", "https://example.net", "--base-url", srv.URL, "--token", "admin-tok"}, nil)
 	if err == nil || !strings.Contains(errOut, "NO_BROWSER_PROFILE") {
 		t.Fatalf("expected NO_BROWSER_PROFILE, got err=%v stderr=%q", err, errOut)
 	}
@@ -1167,6 +1236,7 @@ func TestMailAndSwarmVisibilityFormattingAndDefaultTimeout(t *testing.T) {
 						"id":         "inb_9",
 						"kind":       "cmd",
 						"title":      "Approve run_command: go test",
+						"summary":    "go test -race ./...",
 						"created_at": "2026-12-19T08:00:00Z",
 					},
 				},
@@ -1195,7 +1265,12 @@ func TestMailAndSwarmVisibilityFormattingAndDefaultTimeout(t *testing.T) {
 						"waiting_for_user":       true,
 						"pending_approval_count": 1,
 						"pending_approvals": []any{
-							map[string]any{"id": "inb_1", "kind": "cmd", "title": "Approve run_command"},
+							map[string]any{
+								"id":      "inb_1",
+								"kind":    "cmd",
+								"title":   "Approve run_command",
+								"summary": "git push origin dev",
+							},
 						},
 						"active_run_status": "running",
 						"last_progress_at":  "2026-12-19T08:05:00Z",
@@ -1218,15 +1293,22 @@ func TestMailAndSwarmVisibilityFormattingAndDefaultTimeout(t *testing.T) {
 		return outBuf.String(), errBuf.String(), err
 	}
 
-	// 1. mail ask --wait --text displays waiting_for_user and pending approval summary.
+	// 1. mail ask --wait --text and --json display waiting_for_user and redacted approval summary.
 	askOut, _, err := runCLI([]string{"mail", "ask", "--to", "DevBot", "--question", "status?", "--wait", "--timeout", "2", "--text"})
 	if err != nil {
 		t.Fatalf("mail ask --text failed: %v", err)
 	}
-	for _, want := range []string{"TARGET_STATE", "waiting_for_user", "TARGET_ACTIVE_RUN_ID", "run_target_9", "TARGET_PENDING_APPROVAL_COUNT", "Approve run_command: go test", "TARGET_LAST_ACTIVITY_AT"} {
+	for _, want := range []string{"TARGET_STATE", "waiting_for_user", "TARGET_ACTIVE_RUN_ID", "run_target_9", "TARGET_PENDING_APPROVAL_COUNT", "Approve run_command: go test - go test -race ./...", "TARGET_LAST_ACTIVITY_AT"} {
 		if !strings.Contains(askOut, want) {
 			t.Fatalf("mail ask --text output missing %q:\n%s", want, askOut)
 		}
+	}
+	askJSON, _, err := runCLI([]string{"mail", "ask", "--to", "DevBot", "--question", "status?", "--wait", "--timeout", "2", "--json"})
+	if err != nil {
+		t.Fatalf("mail ask --json failed: %v", err)
+	}
+	if !strings.Contains(askJSON, `"summary": "go test -race ./..."`) {
+		t.Fatalf("mail ask --json output missing approval summary:\n%s", askJSON)
 	}
 
 	// 2. mail send --text displays swarm_created, created_session, resolved_to_session_id, and routing_note.
@@ -1240,23 +1322,23 @@ func TestMailAndSwarmVisibilityFormattingAndDefaultTimeout(t *testing.T) {
 		}
 	}
 
-	// 3. swarm status --text renders table with WAITING_FOR_USER, pending approvals, and LAST_PROGRESS_AT.
+	// 3. swarm status --text renders table with WAITING_FOR_USER, pending approvals with summary, and LAST_PROGRESS_AT.
 	swarmText, _, err := runCLI([]string{"swarm", "status", "--swarm-id", "swm_vis_1", "--text"})
 	if err != nil {
 		t.Fatalf("swarm status --text failed: %v", err)
 	}
-	for _, want := range []string{"WAITING_FOR_USER", "PENDING_APPROVALS", "LAST_PROGRESS_AT", "stask_1", "DevBot", "1 (cmd: Approve run_command)", "2026-12-19T08:05:00Z"} {
+	for _, want := range []string{"WAITING_FOR_USER", "PENDING_APPROVALS", "LAST_PROGRESS_AT", "stask_1", "DevBot", "1 (cmd: Approve run_command - git push origin dev)", "2026-12-19T08:05:00Z"} {
 		if !strings.Contains(swarmText, want) {
 			t.Fatalf("swarm status --text output missing %q:\n%s", want, swarmText)
 		}
 	}
 
-	// 4. swarm status --json preserves structured fields verbatim.
+	// 4. swarm status --json preserves structured fields including approval summary verbatim.
 	swarmJSON, _, err := runCLI([]string{"swarm", "status", "--swarm-id", "swm_vis_1", "--json"})
 	if err != nil {
 		t.Fatalf("swarm status --json failed: %v", err)
 	}
-	for _, want := range []string{`"waiting_for_user": true`, `"pending_approval_count": 1`, `"last_progress_at": "2026-12-19T08:05:00Z"`} {
+	for _, want := range []string{`"waiting_for_user": true`, `"pending_approval_count": 1`, `"summary": "git push origin dev"`, `"last_progress_at": "2026-12-19T08:05:00Z"`} {
 		if !strings.Contains(swarmJSON, want) {
 			t.Fatalf("swarm status --json output missing %q:\n%s", want, swarmJSON)
 		}

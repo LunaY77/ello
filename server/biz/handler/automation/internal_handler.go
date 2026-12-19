@@ -68,6 +68,23 @@ func (h *Handler) HandleInternalBrowser(ctx context.Context, c *app.RequestConte
 	})
 }
 
+// InternalBrowserProfileView is the strictly read-only profile projection
+// returned by POST /internal/v1/browser/profiles. It exposes only non-sensitive
+// metadata and never returns cookies, credentials, or filesystem paths.
+type InternalBrowserProfileView struct {
+	ID           string               `json:"id"`
+	Name         string               `json:"name"`
+	ScopeKind    browser.ProfileScope `json:"scope_kind"`
+	OwnerID      *string              `json:"owner_id"`
+	PartitionKey string               `json:"partition_key"`
+}
+
+// InternalBrowserProfilesData is the data payload returned by
+// POST /internal/v1/browser/profiles.
+type InternalBrowserProfilesData struct {
+	Items []InternalBrowserProfileView `json:"items"`
+}
+
 func (h *Handler) dispatchInternalAction(
 	ctx context.Context,
 	c *app.RequestContext,
@@ -75,6 +92,8 @@ func (h *Handler) dispatchInternalAction(
 	scope *workitem.InternalCallerScope,
 ) (any, error) {
 	switch action {
+	case "profiles":
+		return h.internalProfiles(ctx, c, scope)
 	case "tabs":
 		return h.internalTabs(ctx, c, scope)
 	case "open":
@@ -92,6 +111,36 @@ func (h *Handler) dispatchInternalAction(
 	default:
 		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Unsupported internal browser action %q.", action))
 	}
+}
+
+func (h *Handler) internalProfiles(ctx context.Context, c *app.RequestContext, scope *workitem.InternalCallerScope) (any, error) {
+	var req bridgemodel.InternalBrowserProfilesPayload
+	if _, err := pack.BindOptional(c, &req); err != nil {
+		return nil, err
+	}
+	var scopeFilter *browser.ProfileScope
+	if req.ScopeKind != nil && strings.TrimSpace(*req.ScopeKind) != "" {
+		s := browser.ProfileScope(strings.TrimSpace(*req.ScopeKind))
+		scopeFilter = &s
+	}
+	all, err := h.browser.ListProfiles(ctx, scopeFilter)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]InternalBrowserProfileView, 0, len(all))
+	for _, p := range all {
+		if !profileVisibleToScope(p, scope) {
+			continue
+		}
+		items = append(items, InternalBrowserProfileView{
+			ID:           p.ID,
+			Name:         p.Name,
+			ScopeKind:    p.ScopeKind,
+			OwnerID:      p.OwnerID,
+			PartitionKey: p.PartitionKey,
+		})
+	}
+	return InternalBrowserProfilesData{Items: items}, nil
 }
 
 func (h *Handler) internalTabs(ctx context.Context, c *app.RequestContext, scope *workitem.InternalCallerScope) (any, error) {
@@ -122,9 +171,17 @@ func (h *Handler) internalOpen(ctx context.Context, c *app.RequestContext, scope
 	if err := rejectNullFields(fields, "profile_id", "url", "title", "is_pinned", "is_background_workflow"); err != nil {
 		return nil, err
 	}
+	profileID := strings.TrimSpace(req.GetProfileId())
+	if profileID == "" {
+		resolvedID, resolveErr := h.resolveInternalDefaultProfileID(ctx, scope)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		profileID = resolvedID
+	}
 	sessionID := scope.SessionID
 	return h.browser.CreateTab(ctx, browser.CreateTabInput{
-		ProfileID:            req.GetProfileId(),
+		ProfileID:            profileID,
 		SessionID:            &sessionID,
 		ProjectID:            scope.ProjectID,
 		URL:                  req.GetUrl(),
@@ -135,6 +192,96 @@ func (h *Handler) internalOpen(ctx context.Context, c *app.RequestContext, scope
 		IsBackgroundWorkflow: req.GetIsBackgroundWorkflow(),
 		PreferredHostID:      req.PreferredHostId,
 	})
+}
+
+// profileVisibleToScope reports whether p may be exposed to or auto-selected
+// by an internal Agent run operating under scope. Global and unowned profiles
+// are visible to all runs; bot-scoped and project-scoped profiles with an
+// explicit owner_id are restricted to their owning Bot or Project.
+func profileVisibleToScope(p browser.ProfileView, scope *workitem.InternalCallerScope) bool {
+	if scope == nil {
+		return false
+	}
+	owner := ""
+	if p.OwnerID != nil {
+		owner = strings.TrimSpace(*p.OwnerID)
+	}
+	switch p.ScopeKind {
+	case browser.ProfileScopeGlobal:
+		return true
+	case browser.ProfileScopeBot:
+		return owner == "" || owner == strings.TrimSpace(scope.BotID)
+	case browser.ProfileScopeProject:
+		if owner == "" {
+			return true
+		}
+		return scope.ProjectID != nil && owner == strings.TrimSpace(*scope.ProjectID)
+	default:
+		return false
+	}
+}
+
+// resolveInternalDefaultProfileID selects a default managed browser profile
+// when POST /internal/v1/browser/open omits profile_id. Selection prioritizes:
+//  1. A bot-scoped profile owned by the authenticated Bot.
+//  2. A project-scoped profile owned by the authenticated Project.
+//  3. A global profile (preferring one named or identified as "default").
+//  4. The earliest remaining visible profile.
+func (h *Handler) resolveInternalDefaultProfileID(ctx context.Context, scope *workitem.InternalCallerScope) (string, error) {
+	all, err := h.browser.ListProfiles(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	var (
+		botMatches     []browser.ProfileView
+		projectMatches []browser.ProfileView
+		globalMatches  []browser.ProfileView
+		fallback       []browser.ProfileView
+	)
+	botID := strings.TrimSpace(scope.BotID)
+	projectID := ""
+	if scope.ProjectID != nil {
+		projectID = strings.TrimSpace(*scope.ProjectID)
+	}
+	for _, p := range all {
+		if !profileVisibleToScope(p, scope) {
+			continue
+		}
+		owner := ""
+		if p.OwnerID != nil {
+			owner = strings.TrimSpace(*p.OwnerID)
+		}
+		switch {
+		case p.ScopeKind == browser.ProfileScopeBot && owner != "" && owner == botID:
+			botMatches = append(botMatches, p)
+		case p.ScopeKind == browser.ProfileScopeProject && owner != "" && projectID != "" && owner == projectID:
+			projectMatches = append(projectMatches, p)
+		case p.ScopeKind == browser.ProfileScopeGlobal:
+			globalMatches = append(globalMatches, p)
+		default:
+			fallback = append(fallback, p)
+		}
+	}
+	for _, tier := range [][]browser.ProfileView{botMatches, projectMatches, globalMatches, fallback} {
+		if id := pickPreferredProfile(tier); id != "" {
+			return id, nil
+		}
+	}
+	return "", errno.ResourceNotFound.WithMessage(
+		"No managed browser profiles exist for this run scope; create a browser profile first (e.g. via Settings or POST /v1/browser/profiles) or pass --profile-id explicitly, or use 'ello space browser open <url> --json' for a workspace preview.",
+	)
+}
+
+func pickPreferredProfile(candidates []browser.ProfileView) string {
+	if len(candidates) == 0 {
+		return ""
+	}
+	for _, p := range candidates {
+		if strings.EqualFold(strings.TrimSpace(p.Name), "default") || strings.EqualFold(strings.TrimSpace(p.ID), "default") {
+			return p.ID
+		}
+	}
+	return candidates[0].ID
 }
 
 func (h *Handler) internalSnapshot(ctx context.Context, c *app.RequestContext, scope *workitem.InternalCallerScope) (any, error) {

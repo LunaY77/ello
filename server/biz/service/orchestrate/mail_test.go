@@ -418,6 +418,8 @@ func TestMailboxAskTimeoutPopulatesTargetLiveDiagnostics(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed bob active run: %v", err)
 	}
+	longSecretSummary := "Execute: git push --token sk-proj-supersecretvalue9876543210abcdef\n" +
+		strings.Repeat("arg-chunk-", 30)
 	if err := db.WriterQuery.InboxItem.WithContext(context.Background()).Create(&model.InboxItem{
 		ID:          "inb_diag_cmd_1",
 		Kind:        "cmd",
@@ -426,7 +428,7 @@ func TestMailboxAskTimeoutPopulatesTargetLiveDiagnostics(t *testing.T) {
 		SessionID:   &bob.SessionID,
 		RunID:       &runID,
 		Title:       "Approve run_command: go test ./...",
-		Summary:     "Waiting for user approval",
+		Summary:     longSecretSummary,
 		PayloadJSON: `{"tool":"run_command","command_or_args":"go test ./..."}`,
 		Revision:    1,
 		CreatedAt:   now,
@@ -466,6 +468,16 @@ func TestMailboxAskTimeoutPopulatesTargetLiveDiagnostics(t *testing.T) {
 		}
 		if res.TargetPendingApprovals[0].ID != "inb_diag_cmd_1" || res.TargetPendingApprovals[0].Kind != "cmd" {
 			t.Fatalf("unexpected pending approval summary: %+v", res.TargetPendingApprovals[0])
+		}
+		gotSummary := res.TargetPendingApprovals[0].Summary
+		if gotSummary == "" || !strings.Contains(gotSummary, "Execute: git push") || !strings.HasSuffix(gotSummary, "...") {
+			t.Fatalf("expected bounded command summary with ellipsis, got %q", gotSummary)
+		}
+		if strings.Contains(gotSummary, "sk-proj-supersecretvalue9876543210abcdef") {
+			t.Fatalf("secret leaked into mail ask pending approval summary: %q", gotSummary)
+		}
+		if len([]rune(gotSummary)) > ports.MaxPendingApprovalSummaryRunes {
+			t.Fatalf("summary exceeded max rune cap (%d): len=%d summary=%q", ports.MaxPendingApprovalSummaryRunes, len([]rune(gotSummary)), gotSummary)
 		}
 		if res.TargetLastActivityAt == nil || *res.TargetLastActivityAt == "" {
 			t.Fatalf("expected non-empty target_last_activity_at")
