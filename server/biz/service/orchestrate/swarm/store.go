@@ -51,7 +51,6 @@ type spawnPersistParams struct {
 	worktreeID       *string
 	worktreeMode     WorktreeMode
 	workItemID       *string
-	transferOwner    bool
 	dependsOnIDs     []string
 	policyJSON       *string
 	maxAttempts      int64
@@ -189,7 +188,7 @@ func (s *Service) persistSpawnedTask(ctx context.Context, p spawnPersistParams) 
 
 		events := make([]dal.OutboxEvent, 0, 4)
 		if p.workItemID != nil {
-			wiEv, ok, wiErr := syncLinkedWorkItemInTx(ctx, tx, *p.workItemID, taskID, p.assignedBotID, p.coordinatorBotID, p.transferOwner, now)
+			wiEv, ok, wiErr := syncLinkedWorkItemInTx(ctx, tx, *p.workItemID, taskID, p.assignedBotID, p.coordinatorBotID, now)
 			if wiErr != nil {
 				return nil, wiErr
 			}
@@ -825,7 +824,6 @@ func syncLinkedWorkItemInTx(
 	ctx context.Context,
 	tx *query.Query,
 	workItemID, taskID, assignedBotID, originBotID string,
-	_ bool,
 	now string,
 ) (dal.OutboxEvent, bool, error) {
 	item, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ID.Eq(workItemID)).First()

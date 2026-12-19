@@ -301,16 +301,6 @@ func (s *Service) findByDedupeKey(ctx context.Context, dedupeKey string, activeO
 	return row, true, nil
 }
 
-var blockingApprovalInboxKinds = []string{
-	"cmd",
-	"choice",
-	"browser_handoff",
-	"browser_write",
-	"computer_foreground",
-}
-
-const maxPendingApprovalSummaries = 20
-
 // inspectTargetSessionState aggregates real-time execution and approval state
 // for targetSID from SQLite runs, run_queue_items, inbox_items, session_nodes,
 // and sessions so Ask callers know why a peer has not replied yet.
@@ -326,11 +316,11 @@ func (s *Service) inspectTargetSessionState(ctx context.Context, targetSID strin
 	if err := s.db.ReaderDB.WithContext(ctx).
 		Model(&model.InboxItem{}).
 		Select("id, kind, title, created_at").
-		Where("session_id = ? AND state = ? AND kind IN ?", trimmedSID, "pending", blockingApprovalInboxKinds).
+		Where("session_id = ? AND state = ? AND kind IN ?", trimmedSID, "pending", ports.BlockingApprovalInboxKinds()).
 		Order("created_at ASC, id ASC").
 		Find(&pendingInbox).Error; err == nil && len(pendingInbox) > 0 {
 		diag.PendingApprovalCount = len(pendingInbox)
-		capLen := min(len(pendingInbox), maxPendingApprovalSummaries)
+		capLen := min(len(pendingInbox), ports.MaxPendingApprovalSummaries)
 		diag.PendingApprovals = make([]PendingApprovalSummary, capLen)
 		for i := range capLen {
 			title := pendingInbox[i].Title
@@ -353,7 +343,6 @@ func (s *Service) inspectTargetSessionState(ctx context.Context, targetSID strin
 		Select("id, status, created_at, started_at, ended_at").
 		Where("session_id = ? AND status IN ?", trimmedSID, []string{"waiting_for_user", "running", "waiting_for_peer", "queued"}).
 		Order("created_at DESC, id DESC").
-		Limit(5).
 		Find(&activeRuns).Error
 
 	activeRun := pickPrimaryActiveRun(activeRuns)
@@ -398,28 +387,13 @@ func pickPrimaryActiveRun(runs []*model.Run) *model.Run {
 	var best *model.Run
 	bestRank := -1
 	for _, r := range runs {
-		rank := activeRunStatusRank(r.Status)
+		rank := ports.ActiveRunStatusPriority(r.Status)
 		if rank > bestRank {
 			bestRank = rank
 			best = r
 		}
 	}
 	return best
-}
-
-func activeRunStatusRank(status string) int {
-	switch status {
-	case "waiting_for_user":
-		return 4
-	case "running":
-		return 3
-	case "waiting_for_peer":
-		return 2
-	case "queued":
-		return 1
-	default:
-		return 0
-	}
 }
 
 func (s *Service) querySessionLastActivityAt(ctx context.Context, sessionID string) string {

@@ -144,12 +144,7 @@ func projectPublicSwarmTaskStatus(raw string) TaskStatus {
 }
 
 // PendingApprovalSummary describes a pending user approval blocking a Swarm task's session.
-type PendingApprovalSummary struct {
-	ID        string `json:"id"`
-	Kind      string `json:"kind"`
-	Title     string `json:"title"`
-	CreatedAt string `json:"created_at"`
-}
+type PendingApprovalSummary = ports.PendingApprovalSummary
 
 // TaskView is the redacted read-only projection of a swarm_tasks record.
 type TaskView struct {

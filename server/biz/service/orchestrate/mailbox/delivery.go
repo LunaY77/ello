@@ -16,11 +16,15 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
+const deliveryPersistTimeout = 5 * time.Second
+
 type deliveryBatchResult struct {
 	wokeSID   *string
 	wokeRID   *string
 	disp      *string
 	delivered map[string]*model.BotMessage
+	attempted map[string]struct{}
+	failed    bool
 }
 
 type deliveryBatchCycle struct {
@@ -38,15 +42,20 @@ type deliveryBatchCycle struct {
 //   - At most one leader goroutine waits and claims a batch per to_session_id
 //     at a time; concurrent followers wait on the leader's cycle channel and
 //     receive the shared scheduler result when their message is included.
-//   - If a leader cancels before claiming or if a burst exceeds the per-batch
-//     ceiling (DefaultMaxDeliveryBatchSize), remaining followers seamlessly
-//     start a new cycle so zero messages are dropped.
-//   - A unique-key conflict or already-claimed delivery cleanly reports
-//     "already_delivered" without re-submitting to the scheduler.
-//   - Genuine SQLite/DB errors are logged and reported as "delivery_error"
-//     rather than masquerading as "already_delivered".
-//   - If SubmitMessage fails, every claim row in the batch is atomically
-//     released so a subsequent retry or inbox sweep can deliver the messages.
+//   - If a leader delivers a full batch (DefaultMaxDeliveryBatchSize) that does
+//     not yet include its own triggerRow.ID, it continues draining subsequent
+//     batches until triggerRow.ID itself is delivered, fails, or is already
+//     claimed, never returning another batch's woke_run_id as a false success.
+//   - If a leader's own ctx cancels before or during SubmitMessage, all claimed
+//     rows are released under context.WithoutCancel (5s bounded timeout) and
+//     the cycle is marked aborted so healthy concurrent followers seamlessly
+//     elect a new leader without leaked claims.
+//   - If SubmitMessage fails for a non-cancel reason (e.g., ServerDraining or
+//     scheduler error), claimed rows are released under context.WithoutCancel
+//     and every follower whose message was in the failed batch's attempted set
+//     shares that failure outcome immediately, preventing N-way retry storms.
+//   - Post-submit delivery receipt updates run under context.WithoutCancel (5s)
+//     so transient caller disconnects cannot leave delivered rows pending.
 func (s *Service) deliverViaScheduler(ctx context.Context, row *model.BotMessage) (*string, *string, *string, *model.BotMessage) {
 	if s.scheduler == nil || row.ToSessionID == nil || *row.ToSessionID == "" {
 		return nil, nil, nil, row
@@ -60,7 +69,14 @@ func (s *Service) deliverViaScheduler(ctx context.Context, row *model.BotMessage
 			cycle := &deliveryBatchCycle{done: make(chan struct{})}
 			s.batchCycles[targetSID] = cycle
 			s.batchMu.Unlock()
-			return s.runDeliveryBatchLeader(ctx, targetSID, row, cycle)
+
+			res, outRow, aborted, doneForTrigger := s.runDeliveryBatchLeader(ctx, targetSID, row, cycle)
+			if aborted || doneForTrigger {
+				return res.wokeSID, res.wokeRID, res.disp, outRow
+			}
+			// Batch succeeded for older rows (e.g., >20 backlog) without yet
+			// covering row.ID; continue draining until row.ID is handled.
+			continue
 		}
 		s.batchMu.Unlock()
 
@@ -71,6 +87,11 @@ func (s *Service) deliverViaScheduler(ctx context.Context, row *model.BotMessage
 			}
 			if updated, ok := existing.res.delivered[row.ID]; ok {
 				return existing.res.wokeSID, existing.res.wokeRID, existing.res.disp, updated
+			}
+			if existing.res.failed {
+				if _, wasAttempted := existing.res.attempted[row.ID]; wasAttempted {
+					return existing.res.wokeSID, existing.res.wokeRID, existing.res.disp, row
+				}
 			}
 			// Message was not in the finished batch (e.g., arrived after claim or
 			// exceeded the batch ceiling); check if already claimed or start next batch.
@@ -93,7 +114,7 @@ func (s *Service) runDeliveryBatchLeader(
 	targetSID string,
 	triggerRow *model.BotMessage,
 	cycle *deliveryBatchCycle,
-) (*string, *string, *string, *model.BotMessage) {
+) (deliveryBatchResult, *model.BotMessage, bool, bool) {
 	if s.coalesceWindow > 0 {
 		timer := time.NewTimer(s.coalesceWindow)
 		select {
@@ -103,13 +124,13 @@ func (s *Service) runDeliveryBatchLeader(
 			s.detachBatchCycle(targetSID, cycle)
 			cycle.aborted = true
 			close(cycle.done)
-			return nil, nil, nil, triggerRow
+			return deliveryBatchResult{}, triggerRow, true, true
 		case <-s.waitMu.closedCh:
 			timer.Stop()
 			s.detachBatchCycle(targetSID, cycle)
 			cycle.aborted = true
 			close(cycle.done)
-			return nil, nil, nil, triggerRow
+			return deliveryBatchResult{}, triggerRow, true, true
 		}
 		timer.Stop()
 	}
@@ -118,10 +139,15 @@ func (s *Service) runDeliveryBatchLeader(
 	// after our claim starts a fresh cycle instead of joining a completed one.
 	s.detachBatchCycle(targetSID, cycle)
 
-	res, outRow := s.executeDeliveryBatch(ctx, targetSID, triggerRow)
+	res, outRow, leaderCancelled, doneForTrigger := s.executeDeliveryBatch(ctx, targetSID, triggerRow)
+	if leaderCancelled {
+		cycle.aborted = true
+		close(cycle.done)
+		return deliveryBatchResult{}, triggerRow, true, true
+	}
 	cycle.res = res
 	close(cycle.done)
-	return res.wokeSID, res.wokeRID, res.disp, outRow
+	return res, outRow, false, doneForTrigger
 }
 
 func (s *Service) detachBatchCycle(targetSID string, cycle *deliveryBatchCycle) {
@@ -136,22 +162,31 @@ func (s *Service) executeDeliveryBatch(
 	ctx context.Context,
 	targetSID string,
 	triggerRow *model.BotMessage,
-) (deliveryBatchResult, *model.BotMessage) {
+) (res deliveryBatchResult, outRow *model.BotMessage, leaderCancelled bool, doneForTrigger bool) {
 	batch, alreadyHandled, err := s.claimDeliveryBatch(ctx, targetSID, triggerRow, DefaultMaxDeliveryBatchSize)
 	if err != nil {
+		if isLeaderContextCanceled(ctx, err) {
+			return deliveryBatchResult{}, triggerRow, true, true
+		}
 		s.logger.Error("mailbox: failed to claim delivery batch in SQLite",
 			"message_id", triggerRow.ID, "session_id", targetSID, "err", err)
 		d := "delivery_error"
-		return deliveryBatchResult{disp: &d}, triggerRow
+		return deliveryBatchResult{
+			disp:      &d,
+			attempted: map[string]struct{}{triggerRow.ID: {}},
+			failed:    true,
+		}, triggerRow, false, true
 	}
 	if alreadyHandled || len(batch) == 0 {
 		d := "already_delivered"
-		return deliveryBatchResult{wokeSID: &targetSID, disp: &d}, triggerRow
+		return deliveryBatchResult{wokeSID: &targetSID, disp: &d}, triggerRow, false, true
 	}
 
 	msgIDs := make([]string, len(batch))
+	attempted := make(map[string]struct{}, len(batch))
 	for i, m := range batch {
 		msgIDs[i] = m.ID
+		attempted[m.ID] = struct{}{}
 	}
 	first := batch[0]
 	inputID := "bmsg:" + first.ID
@@ -176,25 +211,29 @@ func (s *Service) executeDeliveryBatch(
 			s.logger.Warn("mailbox: failed to release delivery batch claims after submit error",
 				"message_ids", msgIDs, "session_id", targetSID, "err", relErr)
 		}
+		if !errors.Is(err, errno.ServerDraining) && isLeaderContextCanceled(ctx, err) {
+			return deliveryBatchResult{}, triggerRow, true, true
+		}
 		if errors.Is(err, errno.ServerDraining) {
 			d := "deferred_draining"
-			return deliveryBatchResult{disp: &d}, triggerRow
+			return deliveryBatchResult{disp: &d, attempted: attempted, failed: true}, triggerRow, false, true
 		}
 		s.logger.Warn("mailbox: scheduler submit failed for message batch",
 			"message_ids", msgIDs, "session_id", targetSID, "err", err)
 		d := "failed"
-		return deliveryBatchResult{disp: &d}, triggerRow
+		return deliveryBatchResult{disp: &d, attempted: attempted, failed: true}, triggerRow, false, true
 	}
 
 	opID := resolveDeliveryOpID(first.ID, sub)
 	now := s.db.NowISO()
-	if uErr := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		if _, err := tx.MailboxDelivery.WithContext(ctx).
+	persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), deliveryPersistTimeout)
+	uErr := s.db.WriteTx(persistCtx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if _, err := tx.MailboxDelivery.WithContext(persistCtx).
 			Where(tx.MailboxDelivery.SessionID.Eq(targetSID), tx.MailboxDelivery.MessageID.In(msgIDs...)).
 			UpdateSimple(tx.MailboxDelivery.OperationID.Value(opID)); err != nil {
 			return nil, err
 		}
-		if _, err := tx.BotMessage.WithContext(ctx).
+		if _, err := tx.BotMessage.WithContext(persistCtx).
 			Where(tx.BotMessage.ID.In(msgIDs...), tx.BotMessage.Status.Eq(string(BotMessageStatusPending))).
 			UpdateSimple(
 				tx.BotMessage.Status.Value(string(BotMessageStatusDelivered)),
@@ -203,7 +242,9 @@ func (s *Service) executeDeliveryBatch(
 			return nil, err
 		}
 		return nil, nil
-	}); uErr != nil {
+	})
+	cancelPersist()
+	if uErr != nil {
 		s.logger.Warn("mailbox: failed to update delivery receipt after submit",
 			"message_ids", msgIDs, "session_id", targetSID, "err", uErr)
 	} else {
@@ -220,8 +261,9 @@ func (s *Service) executeDeliveryBatch(
 	for _, m := range batch {
 		deliveredMap[m.ID] = m
 	}
-	outRow := triggerRow
-	if updated, ok := deliveredMap[triggerRow.ID]; ok {
+	outRow = triggerRow
+	updated, triggerIncluded := deliveredMap[triggerRow.ID]
+	if triggerIncluded {
 		outRow = updated
 	}
 	disp := sub.Disposition
@@ -230,7 +272,12 @@ func (s *Service) executeDeliveryBatch(
 		wokeRID:   sub.RunID,
 		disp:      &disp,
 		delivered: deliveredMap,
-	}, outRow
+		attempted: attempted,
+	}, outRow, false, triggerIncluded
+}
+
+func isLeaderContextCanceled(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 func resolveDeliveryOpID(msgID string, sub ports.RunSubmissionResult) string {
@@ -304,8 +351,9 @@ func (s *Service) isDeliveryAlreadyClaimed(ctx context.Context, sessionID, messa
 }
 
 // claimDeliveryBatch atomically selects up to maxBatch pending, wakeable
-// (non-status), unclaimed bot_messages addressed to sessionID and inserts their
-// mailbox_deliveries receipt rows in one SQLite IMMEDIATE write transaction.
+// (non-status), unclaimed bot_messages addressed to sessionID using a single
+// SQLite NOT EXISTS query (immune to starvation by stale pending+claimed rows)
+// and inserts their mailbox_deliveries receipt rows in one IMMEDIATE write tx.
 func (s *Service) claimDeliveryBatch(
 	ctx context.Context,
 	sessionID string,
@@ -333,52 +381,30 @@ func (s *Service) claimDeliveryBatch(
 			return nil, qErr
 		}
 
-		// 2. Collect pending wakeable (non-status) messages for this target session.
-		pendingRows, pErr := tx.BotMessage.WithContext(ctx).
-			Where(
-				tx.BotMessage.ToSessionID.Eq(sessionID),
-				tx.BotMessage.Status.Eq(string(BotMessageStatusPending)),
-				tx.BotMessage.Kind.Neq(string(BotMessageKindStatus)),
-			).
-			Order(tx.BotMessage.CreatedAt.Asc(), tx.BotMessage.ID.Asc()).
-			Limit(maxBatch * 2).
-			Find()
-		if pErr != nil {
-			return nil, pErr
-		}
-		if len(pendingRows) == 0 {
+		// 2. Skip waking if triggerRow was already consumed/delivered/expired.
+		liveTrigger, tErr := tx.BotMessage.WithContext(ctx).
+			Select(tx.BotMessage.Status).
+			Where(tx.BotMessage.ID.Eq(triggerRow.ID)).
+			First()
+		if tErr == nil && liveTrigger.Status != string(BotMessageStatusPending) {
 			alreadyHandled = true
 			return nil, nil
 		}
-
-		candIDs := make([]string, len(pendingRows))
-		for i, r := range pendingRows {
-			candIDs[i] = r.ID
-		}
-		existingDeliveries, dErr := tx.MailboxDelivery.WithContext(ctx).
-			Select(tx.MailboxDelivery.MessageID).
-			Where(
-				tx.MailboxDelivery.SessionID.Eq(sessionID),
-				tx.MailboxDelivery.MessageID.In(candIDs...),
-			).
-			Find()
-		if dErr != nil {
-			return nil, dErr
-		}
-		claimedSet := make(map[string]struct{}, len(existingDeliveries))
-		for _, ed := range existingDeliveries {
-			claimedSet[ed.MessageID] = struct{}{}
+		if tErr != nil && !errors.Is(tErr, gorm.ErrRecordNotFound) {
+			return nil, tErr
 		}
 
-		batch := make([]*model.BotMessage, 0, min(maxBatch, len(pendingRows)))
-		for _, r := range pendingRows {
-			if _, seen := claimedSet[r.ID]; seen {
-				continue
-			}
-			batch = append(batch, r)
-			if len(batch) >= maxBatch {
-				break
-			}
+		// 3. Collect up to maxBatch unclaimed pending wakeable messages directly
+		// in SQLite via NOT EXISTS so stale claimed rows can never starve fresh ones.
+		var batch []*model.BotMessage
+		if pErr := tx.UnderlyingDB().WithContext(ctx).
+			Model(&model.BotMessage{}).
+			Where("to_session_id = ? AND status = ? AND kind <> ?", sessionID, string(BotMessageStatusPending), string(BotMessageKindStatus)).
+			Where("NOT EXISTS (SELECT 1 FROM mailbox_deliveries md WHERE md.session_id = bot_messages.to_session_id AND md.message_id = bot_messages.id)").
+			Order("created_at ASC, id ASC").
+			Limit(maxBatch).
+			Find(&batch).Error; pErr != nil {
+			return nil, pErr
 		}
 		if len(batch) == 0 {
 			alreadyHandled = true
@@ -416,12 +442,16 @@ func isUniqueConstraintError(err error) bool {
 	return strings.Contains(msg, "unique constraint") || strings.Contains(msg, "constraint failed: primary key")
 }
 
+// releaseDeliveryBatch deletes provisional mailbox_deliveries claims under a
+// detached short-timeout context so caller cancellation cannot leak claim rows.
 func (s *Service) releaseDeliveryBatch(ctx context.Context, sessionID string, messageIDs []string) error {
 	if len(messageIDs) == 0 {
 		return nil
 	}
-	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		_, err := tx.MailboxDelivery.WithContext(ctx).
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deliveryPersistTimeout)
+	defer cancel()
+	return s.db.WriteTx(releaseCtx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		_, err := tx.MailboxDelivery.WithContext(releaseCtx).
 			Where(
 				tx.MailboxDelivery.SessionID.Eq(sessionID),
 				tx.MailboxDelivery.MessageID.In(messageIDs...),

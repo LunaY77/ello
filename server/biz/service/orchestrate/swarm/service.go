@@ -750,10 +750,11 @@ func (s *Service) prepareSpawnParams(ctx context.Context, in SpawnTaskInput) (sp
 	if err != nil {
 		return spawnPersistParams{}, routing.ResolvedPeerTarget{}, err
 	}
-	workItemID, canTransferOwner, err := s.resolveSpawnWorkItem(ctx, in.Spec.WorkItemID, specJSON, in.CoordinatorBotID, resolvedSwarm)
+	workItemStr, err := s.resolveSpawnWorkItem(ctx, in.Spec.WorkItemID, specJSON, in.CoordinatorBotID, resolvedSwarm)
 	if err != nil {
 		return spawnPersistParams{}, routing.ResolvedPeerTarget{}, err
 	}
+	workItemID := ports.CleanOptionalText(&workItemStr)
 	worktreeMode := in.Spec.WorktreeMode
 	if worktreeMode == "" {
 		worktreeMode = WorktreeModeNewChild
@@ -793,7 +794,6 @@ func (s *Service) prepareSpawnParams(ctx context.Context, in SpawnTaskInput) (sp
 		worktreeID:       effWorktree,
 		worktreeMode:     worktreeMode,
 		workItemID:       workItemID,
-		transferOwner:    canTransferOwner,
 		dependsOnIDs:     cleanStringSlice(in.Spec.DependsOnTaskIDs),
 		policyJSON:       policyJSON,
 		maxAttempts:      maxAttempts,
@@ -1100,16 +1100,6 @@ func (s *Service) hydrateTasks(ctx context.Context, rows []*model.SwarmTask) ([]
 	return views, nil
 }
 
-var blockingApprovalInboxKinds = []string{
-	"cmd",
-	"choice",
-	"browser_handoff",
-	"browser_write",
-	"computer_foreground",
-}
-
-const maxTaskPendingApprovalSummaries = 20
-
 // hydrateAssignedSessionDiagnostics batch-queries active runs, pending user
 // approval inbox items, and latest activity timestamps across all assigned
 // Swarm sessions in O(1) SQLite queries (avoiding per-task N+1 lookups).
@@ -1132,7 +1122,7 @@ func (s *Service) hydrateAssignedSessionDiagnostics(ctx context.Context, session
 	}
 	for _, r := range activeRuns {
 		prev := maps.activeRunStatus[r.SessionID]
-		if runStatusPriority(r.Status) > runStatusPriority(prev) {
+		if ports.ActiveRunStatusPriority(r.Status) > ports.ActiveRunStatusPriority(prev) {
 			maps.activeRunStatus[r.SessionID] = r.Status
 		}
 	}
@@ -1142,7 +1132,7 @@ func (s *Service) hydrateAssignedSessionDiagnostics(ctx context.Context, session
 	if err := s.db.ReaderDB.WithContext(ctx).
 		Model(&model.InboxItem{}).
 		Select("id, session_id, kind, title, created_at").
-		Where("session_id IN ? AND state = ? AND kind IN ?", sessionIDs, "pending", blockingApprovalInboxKinds).
+		Where("session_id IN ? AND state = ? AND kind IN ?", sessionIDs, "pending", ports.BlockingApprovalInboxKinds()).
 		Order("created_at ASC, id ASC").
 		Find(&pendingInboxes).Error; err != nil {
 		return err
@@ -1153,7 +1143,7 @@ func (s *Service) hydrateAssignedSessionDiagnostics(ctx context.Context, session
 		}
 		sid := *item.SessionID
 		maps.pendingApprovalCounts[sid]++
-		if len(maps.pendingApprovals[sid]) < maxTaskPendingApprovalSummaries {
+		if len(maps.pendingApprovals[sid]) < ports.MaxPendingApprovalSummaries {
 			title := item.Title
 			if s.redactor != nil {
 				title = s.redactor.RedactText(title)
@@ -1217,21 +1207,6 @@ func (s *Service) hydrateAssignedSessionDiagnostics(ctx context.Context, session
 	return nil
 }
 
-func runStatusPriority(status string) int {
-	switch status {
-	case "waiting_for_user":
-		return 4
-	case "running":
-		return 3
-	case "waiting_for_peer":
-		return 2
-	case "queued":
-		return 1
-	default:
-		return 0
-	}
-}
-
 func (s *Service) hydrateSingleTask(ctx context.Context, row *model.SwarmTask) (TaskView, error) {
 	views, err := s.hydrateTasks(ctx, []*model.SwarmTask{row})
 	if err != nil {
@@ -1245,7 +1220,7 @@ func (s *Service) resolveSpawnWorkItem(
 	explicitID *string,
 	specJSON json.RawMessage,
 	coordinatorBotID, swarmID string,
-) (*string, bool, error) {
+) (string, error) {
 	resolved := ports.CleanOptionalText(explicitID)
 	fromSpec := false
 	if resolved == nil {
@@ -1264,7 +1239,7 @@ func (s *Service) resolveSpawnWorkItem(
 		}
 	}
 	if resolved == nil {
-		return nil, false, nil
+		return "", nil
 	}
 	item, err := s.db.ReaderQuery.WorkItem.WithContext(ctx).
 		Where(s.db.ReaderQuery.WorkItem.ID.Eq(*resolved)).
@@ -1272,23 +1247,23 @@ func (s *Service) resolveSpawnWorkItem(
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			if fromSpec {
-				return nil, false, nil
+				return "", nil
 			}
-			return nil, false, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Work item %q was not found.", *resolved))
+			return "", errno.ResourceNotFound.WithMessage(fmt.Sprintf("Work item %q was not found.", *resolved))
 		}
-		return nil, false, err
+		return "", err
 	}
 	allowed, err := s.coordinatorCanAccessWorkItem(ctx, item, coordinatorBotID, swarmID)
 	if err != nil {
-		return nil, false, err
+		return "", err
 	}
 	if allowed {
-		return resolved, true, nil
+		return *resolved, nil
 	}
 	if fromSpec {
-		return nil, false, nil
+		return "", nil
 	}
-	return nil, false, errno.WorkItemScopeForbidden.WithMessage(
+	return "", errno.WorkItemScopeForbidden.WithMessage(
 		fmt.Sprintf("Bot %q is not authorized to bind work item %q.", coordinatorBotID, *resolved),
 	)
 }

@@ -68,12 +68,7 @@ const (
 )
 
 // PendingApprovalSummary describes a pending user approval blocking a target session.
-type PendingApprovalSummary struct {
-	ID        string `json:"id"`
-	Kind      string `json:"kind"`
-	Title     string `json:"title"`
-	CreatedAt string `json:"created_at"`
-}
+type PendingApprovalSummary = ports.PendingApprovalSummary
 
 // TargetSessionDiagnostics summarizes real-time execution and approval state for
 // a target session when a mailbox Ask call returns pending, timeout, cancelled,
