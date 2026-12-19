@@ -1,0 +1,315 @@
+package ai.ello.android.core.model
+
+import com.google.crypto.tink.subtle.Ed25519Sign
+import com.google.crypto.tink.subtle.Ed25519Verify
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.security.GeneralSecurityException
+
+/**
+ * Unit tests for `ello://pair?v=1&...` URI parsing, role/expiry guards,
+ * 128-bit challenge generation, and Tink Ed25519 anti-spoofing verification.
+ */
+class PairingUriAndCryptoTest {
+
+    private fun sampleValidUri(
+        endpoint: String = "http://100.84.12.9:8765",
+        code: String = Base64UrlCodec.encodeNoPad(ByteArray(16) { (it + 1).toByte() }),
+        fp: String = Base64UrlCodec.encodeNoPad(ByteArray(8) { (it + 10).toByte() }),
+        role: String = "u",
+        expiresUnix: Long = 2_000_000_000L,
+        mode: String? = null,
+    ): String {
+        val encodedEndpoint = Base64UrlCodec.encodeNoPad(endpoint.toByteArray(Charsets.UTF_8))
+        val suffix = if (mode != null) "&m=$mode" else ""
+        return "ello://pair?v=1&e=$encodedEndpoint&c=$code&fp=$fp&r=$role&x=$expiresUnix$suffix"
+    }
+
+    @Test
+    fun parsesValidUiClientPairingUri() {
+        val code = Base64UrlCodec.encodeNoPad(ByteArray(16) { (it + 3).toByte() })
+        val fp = Base64UrlCodec.encodeNoPad(ByteArray(8) { (it + 7).toByte() })
+        val uri = sampleValidUri(code = code, fp = fp, expiresUnix = 1_900_000_100L)
+
+        val parsed = PairingUriParser.parse(uri, nowEpochSeconds = 1_900_000_000L).getOrThrow()
+        assertEquals("1", parsed.version)
+        assertEquals("http://100.84.12.9:8765", parsed.endpoint)
+        assertEquals(code, parsed.code)
+        assertEquals(fp, parsed.fingerprint)
+        assertEquals(DeviceRole.UI_CLIENT, parsed.role)
+        assertEquals(1_900_000_100L, parsed.expiresUnix)
+        assertEquals(PairingTransportHint.DIRECT, parsed.transportHint)
+    }
+
+    @Test
+    fun parsesRelayTransportHintWhenPresent() {
+        val uri = sampleValidUri(mode = "r", expiresUnix = 1_900_000_500L)
+        val parsed = PairingUriParser.parse(uri, nowEpochSeconds = 1_900_000_000L).getOrThrow()
+        assertEquals(PairingTransportHint.RELAY, parsed.transportHint)
+    }
+
+    @Test
+    fun rejectsExecutionNodeRoleForAndroidClient() {
+        val uri = sampleValidUri(role = "n", expiresUnix = 1_900_000_500L)
+        val result = PairingUriParser.parse(uri, nowEpochSeconds = 1_900_000_000L)
+        assertTrue(result.isFailure)
+        val error = result.exceptionOrNull()
+        assertTrue(error is PairingUriException.ExecutionNodeRoleNotSupported)
+        assertTrue(error!!.message!!.contains("执行节点"))
+    }
+
+    @Test
+    fun rejectsExpiredPairingUriLocally() {
+        val uri = sampleValidUri(expiresUnix = 1_900_000_000L)
+        val result = PairingUriParser.parse(uri, nowEpochSeconds = 1_900_000_000L)
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull() is PairingUriException.Expired)
+    }
+
+    @Test
+    fun rejectsUnsupportedVersionAndInvalidScheme() {
+        val badScheme = "https://pair?v=1&e=aHR0cDovL2xvY2FsaG9zdDo4NzY1"
+        assertTrue(
+            PairingUriParser.parse(badScheme, nowEpochSeconds = 100L).exceptionOrNull()
+                is PairingUriException.InvalidSchemeOrHost,
+        )
+
+        val badVersion = sampleValidUri().replace("v=1", "v=2")
+        assertTrue(
+            PairingUriParser.parse(badVersion, nowEpochSeconds = 100L).exceptionOrNull()
+                is PairingUriException.UnsupportedVersion,
+        )
+    }
+
+    @Test
+    fun rejectsNonCanonicalBase64UrlMalleableCode() {
+        // 16 bytes -> 22 chars; last char in standard base64url only uses top 2 bits (A, Q, g, w).
+        // Flipping trailing unused bit ('B') must be rejected.
+        val canonicalCode = Base64UrlCodec.encodeNoPad(ByteArray(16) { 0 })
+        assertEquals("AAAAAAAAAAAAAAAAAAAAAA", canonicalCode)
+        val malleableCode = "AAAAAAAAAAAAAAAAAAAAAB"
+        val uri = sampleValidUri(code = malleableCode, expiresUnix = 2_000_000_000L)
+        assertTrue(
+            PairingUriParser.parse(uri, nowEpochSeconds = 100L).exceptionOrNull()
+                is PairingUriException.InvalidCode,
+        )
+    }
+
+    @Test
+    fun generatesValid128BitChallenge() {
+        val challenge = PairingChallengeGenerator.generate()
+        assertEquals(22, challenge.length)
+        val decoded = Base64UrlCodec.decodeNoPad(challenge)
+        assertEquals(16, decoded?.size)
+    }
+
+    @Test
+    fun verifiesValidTinkEd25519ChallengeSignatureAndRejectsTampering() {
+        val keyPair = Ed25519Sign.KeyPair.newKeyPair()
+        val signer = Ed25519Sign(keyPair.privateKey)
+        val serverPublicKeyB64 = Base64UrlCodec.encodeNoPad(keyPair.publicKey)
+        val fingerprint = PairingExchangeCrypto.computePublicKeyFingerprint(keyPair.publicKey)
+        assertEquals(11, fingerprint.length)
+
+        val challenge = PairingChallengeGenerator.generate()
+        val code = Base64UrlCodec.encodeNoPad(ByteArray(16) { (it + 9).toByte() })
+        val serverId = "srv_01JFAKE0000000000000000001"
+        val deviceId = "dev_01JFAKE0000000000000000002"
+
+        val message = PairingExchangeCrypto.buildExchangeMessage(
+            challenge = challenge,
+            serverId = serverId,
+            deviceId = deviceId,
+            code = code,
+        )
+        val signatureB64 = Base64UrlCodec.encodeNoPad(signer.sign(message))
+
+        val validResponse = PairingExchangeResponse(
+            deviceId = deviceId,
+            deviceToken = "ello_dev_01JFAKE0000000000000000002.secret_token_value_12345678901234567890123",
+            role = DeviceRole.UI_CLIENT,
+            scopes = listOf("api:read", "api:write"),
+            serverId = serverId,
+            serverName = "Windows Main Brain",
+            serverPublicKey = serverPublicKeyB64,
+            serverFingerprint = fingerprint,
+            challengeSignature = signatureB64,
+        )
+
+        val tinkVerifier: (ByteArray, ByteArray, ByteArray) -> Boolean = { pub, sig, msg ->
+            try {
+                Ed25519Verify(pub).verify(sig, msg)
+                true
+            } catch (_: GeneralSecurityException) {
+                false
+            }
+        }
+
+        // Valid proof passes
+        assertTrue(
+            PairingExchangeCrypto.verifyExchangeResponse(
+                response = validResponse,
+                expectedFingerprint = fingerprint,
+                challenge = challenge,
+                code = code,
+                verifySignature = tinkVerifier,
+            ),
+        )
+
+        // Tampered challenge fails
+        assertFalse(
+            PairingExchangeCrypto.verifyExchangeResponse(
+                response = validResponse,
+                expectedFingerprint = fingerprint,
+                challenge = PairingChallengeGenerator.generate(),
+                code = code,
+                verifySignature = tinkVerifier,
+            ),
+        )
+
+        // Tampered signature fails
+        val badSigBytes = Base64UrlCodec.decodeNoPad(signatureB64)!!.copyOf()
+        badSigBytes[0] = (badSigBytes[0].toInt() xor 0xFF).toByte()
+        assertFalse(
+            PairingExchangeCrypto.verifyExchangeResponse(
+                response = validResponse.copy(challengeSignature = Base64UrlCodec.encodeNoPad(badSigBytes)),
+                expectedFingerprint = fingerprint,
+                challenge = challenge,
+                code = code,
+                verifySignature = tinkVerifier,
+            ),
+        )
+
+        // Impersonated server keypair (fingerprint mismatch) fails
+        val attackerKeyPair = Ed25519Sign.KeyPair.newKeyPair()
+        val attackerSig = Base64UrlCodec.encodeNoPad(Ed25519Sign(attackerKeyPair.privateKey).sign(message))
+        assertFalse(
+            PairingExchangeCrypto.verifyExchangeResponse(
+                response = validResponse.copy(
+                    serverPublicKey = Base64UrlCodec.encodeNoPad(attackerKeyPair.publicKey),
+                    challengeSignature = attackerSig,
+                ),
+                expectedFingerprint = fingerprint,
+                challenge = challenge,
+                code = code,
+                verifySignature = tinkVerifier,
+            ),
+        )
+
+        // Role and token prefix checks reject execution_node or malformed tokens
+        assertTrue(PairingExchangeCrypto.validateIssuedCredentials(validResponse, DeviceRole.UI_CLIENT))
+        assertFalse(
+            PairingExchangeCrypto.validateIssuedCredentials(
+                validResponse.copy(role = DeviceRole.EXECUTION_NODE),
+                DeviceRole.UI_CLIENT,
+            ),
+        )
+        assertFalse(
+            PairingExchangeCrypto.validateIssuedCredentials(
+                validResponse.copy(deviceToken = "bad_prefix_token"),
+                DeviceRole.UI_CLIENT,
+            ),
+        )
+        assertFalse(
+            PairingExchangeCrypto.validateIssuedCredentials(
+                validResponse.copy(deviceToken = "ello_dev_"),
+                DeviceRole.UI_CLIENT,
+            ),
+        )
+    }
+
+    @Test
+    fun rejectsPairingUriSmugglingUserinfoPortFragmentAndDuplicateQueryParams() {
+        val base = sampleValidUri(expiresUnix = 2_000_000_000L)
+
+        // Userinfo in ello://pair authority
+        val withUserInfo = base.replace("ello://pair?", "ello://attacker@pair?")
+        assertTrue(
+            PairingUriParser.parse(withUserInfo, nowEpochSeconds = 100L).exceptionOrNull()
+                is PairingUriException.InvalidSchemeOrHost,
+        )
+
+        // Unexpected port in ello://pair authority
+        val withPort = base.replace("ello://pair?", "ello://pair:9999?")
+        assertTrue(
+            PairingUriParser.parse(withPort, nowEpochSeconds = 100L).exceptionOrNull()
+                is PairingUriException.InvalidSchemeOrHost,
+        )
+
+        // Fragment smuggling
+        val withFragment = "$base#evil"
+        assertTrue(
+            PairingUriParser.parse(withFragment, nowEpochSeconds = 100L).exceptionOrNull()
+                is PairingUriException.InvalidSchemeOrHost,
+        )
+
+        // Duplicate query parameter trying to override r=n with r=u
+        val duplicateRole = base.replace("&r=u&", "&r=n&r=u&")
+        assertTrue(
+            PairingUriParser.parse(duplicateRole, nowEpochSeconds = 100L).exceptionOrNull()
+                is PairingUriException.DuplicateQueryParameter,
+        )
+    }
+
+    @Test
+    fun rejectsPublicCleartextHttpAndEndpointSmugglingWhileAllowingPrivateAndHttpsEndpoints() {
+        // Endpoint URL smuggling (query, fragment, userinfo, non-root path)
+        val smuggledEndpoints = listOf(
+            "http://100.64.1.1:8765?evil=1",
+            "http://100.64.1.1:8765#frag",
+            "http://user:pass@100.64.1.1:8765",
+            "http://100.64.1.1:8765/injected",
+        )
+        for (bad in smuggledEndpoints) {
+            val res = PairingUriParser.parse(sampleValidUri(endpoint = bad), nowEpochSeconds = 100L)
+            assertTrue("Expected InvalidEndpoint for $bad", res.exceptionOrNull() is PairingUriException.InvalidEndpoint)
+        }
+
+        // Public cleartext HTTP endpoints MUST be rejected
+        val publicCleartext = listOf(
+            "http://8.8.8.8:8765",
+            "http://1.1.1.1:8765",
+            "http://100.128.0.1:8765",
+            "http://172.32.0.1:8765",
+            "http://brain.example.com:8765",
+            "http://evil.ts.net.attacker.com:8765",
+            "http://[2001:4860:4860::8888]:8765",
+            "http://[::ffff:8.8.8.8]:8765",
+            "http://0177.0.0.1:8765",
+            "http://2130706433:8765",
+        )
+        for (bad in publicCleartext) {
+            val res = PairingUriParser.parse(sampleValidUri(endpoint = bad), nowEpochSeconds = 100L)
+            assertTrue(
+                "Expected CleartextPublicEndpointNotAllowed for $bad, got ${res.exceptionOrNull()}",
+                res.exceptionOrNull() is PairingUriException.CleartextPublicEndpointNotAllowed,
+            )
+        }
+
+        // Allowed endpoints: HTTPS public + HTTP loopback / RFC1918 / link-local / ULA / Tailscale
+        val allowed = listOf(
+            "https://brain.example.com:8443",
+            "https://8.8.8.8:8443",
+            "http://127.0.0.1:8765",
+            "http://localhost:8765",
+            "http://[::1]:8765",
+            "http://10.0.0.5:8765",
+            "http://172.16.1.2:8765",
+            "http://192.168.1.10:8765",
+            "http://169.254.1.5:8765",
+            "http://[fe80::1]:8765",
+            "http://[fc00::1]:8765",
+            "http://[fd7a:115c:a1e0::1]:8765",
+            "http://100.64.0.1:8765",
+            "http://100.127.255.254:8765",
+            "http://my-mac.ts.net:8765",
+            "http://my-mac.local:8765",
+        )
+        for (ok in allowed) {
+            val res = PairingUriParser.parse(sampleValidUri(endpoint = ok), nowEpochSeconds = 100L)
+            assertTrue("Expected allowed endpoint $ok, failed with ${res.exceptionOrNull()}", res.isSuccess)
+        }
+    }
+}
