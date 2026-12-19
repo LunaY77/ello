@@ -84,20 +84,34 @@ func TestResolveBundledElloCLIPriorityAndSymlinks(t *testing.T) {
 		t.Fatalf("priority 1b (ELLO_CLI_COMMAND fallback) = (%q, %v), want (%q, true)", got, ok, binB)
 	}
 
-	// 3. Direct sibling of os.Executable().
-	got, ok = resolveBundledElloCLI(noEnv, realExeFn, "darwin")
-	if !ok || got != realCLI {
-		t.Fatalf("priority 2a (direct sibling darwin) = (%q, %v), want (%q, true)", got, ok, realCLI)
+	// 3. Direct sibling of os.Executable() on the host OS, plus pure binary-name mapping.
+	if gotName := elloCLIBinaryName("darwin"); gotName != "ello" {
+		t.Fatalf("elloCLIBinaryName(darwin) = %q, want ello", gotName)
+	}
+	if gotName := elloCLIBinaryName("windows"); gotName != "ello.exe" {
+		t.Fatalf("elloCLIBinaryName(windows) = %q, want ello.exe", gotName)
+	}
+	wantHostSibling := realCLI
+	if runtime.GOOS == "windows" {
+		wantHostSibling = winCLI
+	}
+	got, ok = resolveBundledElloCLI(noEnv, realExeFn, runtime.GOOS)
+	if !ok || got != wantHostSibling {
+		t.Fatalf("priority 2a (direct sibling %s) = (%q, %v), want (%q, true)", runtime.GOOS, got, ok, wantHostSibling)
 	}
 
-	// 4. Windows sibling looks for ello.exe.
+	// 4. Windows sibling looks for ello.exe (IsRegular check works on all host OSes).
 	got, ok = resolveBundledElloCLI(noEnv, realExeFn, "windows")
 	if !ok || got != winCLI {
 		t.Fatalf("priority 2a (direct sibling windows) = (%q, %v), want (%q, true)", got, ok, winCLI)
 	}
 
-	// 5. Symlinked server launcher resolves sibling via filepath.EvalSymlinks.
+	// 5. POSIX execute-bit sibling check and symlinked launcher EvalSymlinks fallback.
 	if runtime.GOOS != "windows" {
+		got, ok = resolveBundledElloCLI(noEnv, realExeFn, "darwin")
+		if !ok || got != realCLI {
+			t.Fatalf("priority 2a (direct sibling darwin) = (%q, %v), want (%q, true)", got, ok, realCLI)
+		}
 		linkDir := filepath.Join(tmp, "launcher-links")
 		if err := os.MkdirAll(linkDir, 0o755); err != nil {
 			t.Fatalf("mkdir linkDir: %v", err)
