@@ -4,13 +4,21 @@ package agy
 // discovery, and model-family folding.
 //
 // Security & compliance invariants:
+//   - Before spawning `agy acp`, background probes verify via `os.OpenRoot` +
+//     per-segment `Lstat` (rejecting symlinks and Windows NTFS reparse points)
+//     that the host home contains at least one non-sensitive AGY initialization
+//     seed file (`~/.gemini/antigravity-cli/{settings.json,cache/onboarding.json,
+//     cache/default_project_id.txt,cache/antigravity-keyring-unavailable}` or
+//     root-level `~/.gemini/{settings.json,cache/antigravity-keyring-unavailable}`).
+//     Fresh or empty-HOME hosts return `authenticated=false` immediately without
+//     launching `agy acp` or triggering host-browser SSO popups.
 //   - Isolated probes spawn `agy acp` in an ephemeral 0700 temp directory with
-//     dedicated `--app-data-dir` and `--gemini-dir`, copying ONLY non-sensitive
-//     read-only seed files (`settings.json`, `cache/antigravity-keyring-unavailable`,
-//     `cache/onboarding.json`, `cache/default_project_id.txt`) from
-//     `~/.gemini/antigravity-cli/` (with fallback to `~/.gemini/`) via os.Lstat
-//     so host `~/.gemini` state and conversation DBs are never mutated and
-//     credentials are never copied or logged.
+//     dedicated `--app-data-dir`, `--gemini-dir`, and non-interactive/no-browser
+//     environment guards (`NO_BROWSER=1`, `BROWSER=false`, `SSH_CONNECTION`,
+//     `SSH_CLIENT`, `SSH_TTY`, with `DISPLAY`/`WAYLAND_DISPLAY` stripped), copying
+//     ONLY non-sensitive read-only seed files via os.Lstat so host `~/.gemini`
+//     state and conversation DBs are never mutated and credentials are never
+//     copied or logged.
 //   - Transient cold-start, network, or generic JSON-RPC `-32000` errors without
 //     confirmed unauthenticated evidence NEVER report or cache `authenticated=false`.
 //   - BuildClientInfo rejects any spoofed Google/Antigravity client name, and
@@ -639,9 +647,69 @@ func (a *Adapter) resolveAgyDiscovery(ctx context.Context, forceRefresh bool) ag
 	}
 }
 
+// agyProbeStrippedGUIEnvNames lists display-server env variables stripped from
+// background ACP discovery subprocesses so desktop open helpers (such as
+// `xdg-open`) are never invoked during silent probing.
+var agyProbeStrippedGUIEnvNames = map[string]struct{}{
+	"DISPLAY":         {},
+	"WAYLAND_DISPLAY": {},
+}
+
+// agyLocalAuthSeedSegments lists non-sensitive read-only local files under a
+// user's home directory whose presence indicates AGY CLI has been initialized
+// or signed in on this host (covering both `agy 1.6+` `~/.gemini/antigravity-cli/`
+// and root-level `~/.gemini/` layouts).
+var agyLocalAuthSeedSegments = [][]string{
+	{".gemini", agyDefaultAppDataDir, "cache", "onboarding.json"},
+	{".gemini", agyDefaultAppDataDir, "cache", "default_project_id.txt"},
+	{".gemini", agyDefaultAppDataDir, "settings.json"},
+	{".gemini", agyDefaultAppDataDir, "cache", "antigravity-keyring-unavailable"},
+	{".gemini", "settings.json"},
+	{".gemini", "cache", "antigravity-keyring-unavailable"},
+}
+
+// buildAgyProbeEnv constructs a sanitized, non-interactive environment for
+// background isolated `agy acp` discovery probes.
+//
+// Security & UX invariants:
+//   - Inherits SanitizeACPEnv filtering (blocks leaked provider API keys and
+//     custom endpoint/proxy overrides).
+//   - Injects non-interactive / SSH-headless markers (`NO_BROWSER=1`,
+//     `BROWSER=false`, `SSH_CONNECTION`, `SSH_CLIENT`, `SSH_TTY`) and strips
+//     `DISPLAY` / `WAYLAND_DISPLAY` so an expired or revoked AGY session
+//     returns JSON-RPC `Authentication required` immediately instead of
+//     launching the host OS browser for SSO login.
+func buildAgyProbeEnv(base []string) []string {
+	env := SanitizeACPEnv(base, map[string]string{
+		"AGY_CLI_DISABLE_AUTO_UPDATE": "true",
+		"NO_BROWSER":                  "1",
+		"BROWSER":                     "false",
+		"SSH_CONNECTION":              "127.0.0.1 1 127.0.0.1 22",
+		"SSH_CLIENT":                  "127.0.0.1 1 22",
+		"SSH_TTY":                     "/dev/null",
+	})
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if _, stripped := agyProbeStrippedGUIEnvNames[strings.ToUpper(k)]; stripped {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
 func (a *Adapter) runIsolatedAgyACPProbe(ctx context.Context) (agyDiscoverySnapshot, bool) {
 	if err := a.Breaker.AssertClosed(); err != nil {
 		return agyDiscoverySnapshot{}, false
+	}
+	srcHome := a.resolveAgyHomeDir()
+	if a.shouldSkipUnseededAgyProbe(srcHome) {
+		slog.DebugContext(ctx, "skipping isolated AGY ACP probe: no local AGY auth seed present")
+		return agyDiscoverySnapshot{authKnown: true, authed: false}, true
 	}
 	appDataDir := fmt.Sprintf("ello-probe-%d-%s", os.Getpid(), randomProbeSuffix())
 	tmpRoot, discoveryGemini, err := a.prepareAgyDiscoveryTempDir(appDataDir)
@@ -651,9 +719,7 @@ func (a *Adapter) runIsolatedAgyACPProbe(ctx context.Context) (agyDiscoverySnaps
 	defer func() { _ = os.RemoveAll(tmpRoot) }()
 
 	extraArgs := []string{"--app-data-dir", appDataDir, "--gemini-dir", discoveryGemini}
-	env := SanitizeACPEnv(core.BaseHostEnv(), map[string]string{
-		"AGY_CLI_DISABLE_AUTO_UPDATE": "true",
-	})
+	env := buildAgyProbeEnv(core.BaseHostEnv())
 
 	probeCtx, cancel := context.WithTimeout(ctx, agyDiscoveryTimeout)
 	defer cancel()
@@ -794,6 +860,102 @@ func isConfirmedAgyAuthMessage(text string) bool {
 	return false
 }
 
+// resolveAgyHomeDir returns the configured HomeDir or falls back to the
+// process user home directory.
+func (a *Adapter) resolveAgyHomeDir() string {
+	if h := strings.TrimSpace(a.homeDir); h != "" {
+		return h
+	}
+	if h, err := os.UserHomeDir(); err == nil {
+		return strings.TrimSpace(h)
+	}
+	return ""
+}
+
+// shouldSkipUnseededAgyProbe reports whether background isolated probing should
+// short-circuit to `authenticated=false` without spawning `agy acp`.
+//
+// Invariants:
+//   - Production adapters always run with `cmdFactory == nil` against the real
+//     host `agy` binary, so the filesystem preflight is always enforced there.
+//   - Explicit in-process OAuth sign-in (`POST /v1/harnesses/agy/auth/login`)
+//     marks SignIn as signed in and bypasses the file check so post-login
+//     discovery immediately succeeds even if credentials live purely in an OS
+//     keyring.
+//   - Synthetic CmdFactories injected by cross-package unit tests run against
+//     mock helper processes and are not blocked by empty temporary homes.
+func (a *Adapter) shouldSkipUnseededAgyProbe(srcHome string) bool {
+	if a.cmdFactory != nil {
+		return false
+	}
+	if a.SignIn != nil {
+		st := a.SignIn.Status()
+		if (st.Authenticated != nil && *st.Authenticated) ||
+			(st.Flow != nil && st.Flow.Phase == SignInSignedIn) {
+			return false
+		}
+	}
+	return !hasLocalAgyAuthSeed(srcHome)
+}
+
+// hasLocalAgyAuthSeed reports whether srcHome contains at least one
+// non-symlink regular AGY initialization/configuration marker under `.gemini/`.
+//
+// Security invariant: inspection uses Go 1.25 `os.OpenRoot` plus per-segment
+// `Lstat` so symlinks and Windows NTFS reparse points/junctions at any path
+// component are rejected, and no credential or token content is ever read,
+// copied, or logged.
+func hasLocalAgyAuthSeed(srcHome string) bool {
+	home := strings.TrimSpace(srcHome)
+	if home == "" {
+		return false
+	}
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = root.Close() }()
+
+	for _, segs := range agyLocalAuthSeedSegments {
+		if isRegularNonSymlinkPath(root, segs...) {
+			return true
+		}
+	}
+	return false
+}
+
+// isRegularNonSymlinkPath verifies that every intermediate segment under root
+// is a real directory (not a symlink or irregular/reparse entry) and that the
+// final segment is a regular file.
+func isRegularNonSymlinkPath(root *os.Root, segments ...string) bool {
+	if root == nil || len(segments) == 0 {
+		return false
+	}
+	cur := ""
+	for i, seg := range segments {
+		if cur == "" {
+			cur = seg
+		} else {
+			cur = filepath.Join(cur, seg)
+		}
+		fi, err := root.Lstat(cur)
+		if err != nil {
+			return false
+		}
+		if fi.Mode()&os.ModeSymlink != 0 || fi.Mode()&os.ModeIrregular != 0 {
+			return false
+		}
+		if i < len(segments)-1 {
+			if !fi.IsDir() {
+				return false
+			}
+			continue
+		}
+		return fi.Mode().IsRegular()
+	}
+	return false
+}
+
 // prepareAgyDiscoveryTempDir creates an isolated 0700 temp directory with
 // `<tmpRoot>/gemini/<appDataDir>` and copies ONLY non-sensitive read-only seed
 // files from `~/.gemini/antigravity-cli/` (falling back to `~/.gemini/`).
@@ -811,12 +973,7 @@ func (a *Adapter) prepareAgyDiscoveryTempDir(appDataDir string) (string, string,
 		_ = os.RemoveAll(tmpRoot)
 		return "", "", err
 	}
-	srcHome := strings.TrimSpace(a.homeDir)
-	if srcHome == "" {
-		if h, hErr := os.UserHomeDir(); hErr == nil {
-			srcHome = h
-		}
-	}
+	srcHome := a.resolveAgyHomeDir()
 	if srcHome != "" {
 		srcGemini := filepath.Join(srcHome, ".gemini")
 		srcAppData := filepath.Join(srcGemini, agyDefaultAppDataDir)
