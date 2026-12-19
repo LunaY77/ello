@@ -105,22 +105,52 @@ export interface ResolvedChoiceDetail {
   note: string | null;
 }
 
-/** 提取 `choice` 决策项的背景补充上下文（仅在非空且不同于标题时返回）。 */
+/**
+ * 提取 `choice` 决策项完整主标题：
+ * 优先使用未截断的 `payload.question`，其次回退至 `approval.title` 与 `approval.summary`。
+ */
+export function extractChoiceQuestionTitle(
+  approval: Pick<InboxItem, 'title' | 'summary' | 'payload'>,
+  fallback = '',
+): string {
+  const payload = approval.payload as Record<string, unknown>;
+  const payloadQuestion =
+    typeof payload.question === 'string' ? payload.question.trim() : '';
+  return (
+    payloadQuestion ||
+    approval.title.trim() ||
+    approval.summary.trim() ||
+    fallback
+  );
+}
+
+/** 提取 `choice` 决策项的背景补充上下文（仅在非空且不与主标题重复时返回）。 */
 export function extractChoiceContext(
   approval: Pick<InboxItem, 'title' | 'summary' | 'payload'>,
   questionTitle: string,
 ): string | null {
   const payload = approval.payload as Record<string, unknown>;
-  const rawContext =
-    typeof payload.context === 'string' && payload.context.trim()
-      ? payload.context.trim()
-      : typeof approval.summary === 'string' && approval.summary.trim()
-        ? approval.summary.trim()
-        : '';
-  if (!rawContext || rawContext === questionTitle.trim()) {
+  const trimmedTitle = questionTitle.trim();
+  const explicitContext =
+    typeof payload.context === 'string' ? payload.context.trim() : '';
+  if (explicitContext) {
+    return explicitContext === trimmedTitle ? null : explicitContext;
+  }
+  const rawSummary =
+    typeof approval.summary === 'string' ? approval.summary.trim() : '';
+  if (!rawSummary) {
     return null;
   }
-  return rawContext;
+  const normalizedTitle = approval.title.trim();
+  if (rawSummary === trimmedTitle || rawSummary === normalizedTitle) {
+    return null;
+  }
+  // 避免超长问题被截断后同时作为 summary 重复出现在上下文区域
+  const summaryBase = rawSummary.replace(/(?:\.\.\.|…)+$/, '').trim();
+  if (summaryBase.length >= 20 && trimmedTitle.startsWith(summaryBase)) {
+    return null;
+  }
+  return rawSummary;
 }
 
 /** 从已决 `choice` 类型 `InboxItem` 中拆分提取所选答案与独立补充说明。 */

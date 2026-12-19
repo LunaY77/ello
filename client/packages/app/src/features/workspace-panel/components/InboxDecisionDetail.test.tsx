@@ -1,3 +1,4 @@
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
   act,
   fireEvent,
@@ -6,6 +7,7 @@ import {
   within,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { InboxDecisionDetail } from './InboxDecisionDetail';
@@ -283,5 +285,154 @@ describe('InboxDecisionDetail & workbench mutual exclusion', () => {
     await user.click(within(detail).getByTestId('inbox-detail-back'));
     expect(await screen.findByTestId('bot-home-header')).toBeInTheDocument();
     expect(screen.queryByTestId('item-detail-view')).toBeNull();
+  });
+
+  it('clears selectedInboxId when switching bots and guards against cross-bot stale inbox hijacking', async () => {
+    const backend = new FakeBackend();
+    const botA = backend.bots[0];
+    const botB = backend.bots[1];
+    if (!botA || !botB) throw new Error('expected at least 2 seed bots');
+
+    const botAChoice = makeStandaloneChoice({
+      id: 'inb_01BOT_A_ONLY',
+      bot_id: botA.id,
+      title: '仅属于 Bot A 的独立决策',
+      payload: {
+        question: '仅属于 Bot A 的独立决策',
+        options: [{ id: 'ok', label: '确认', recommended: true }],
+      },
+    });
+    backend.inbox.unshift(botAChoice);
+    getWorkbenchActions().selectInbox(botAChoice.id);
+
+    const botAId = botA.id;
+    const botBId = botB.id;
+    const shell = createTestShell(backend);
+    function SwitchHarness() {
+      const [activeBotId, setActiveBotId] = useState(botAId);
+      return (
+        <>
+          <button
+            type="button"
+            data-testid="switch-to-bot-b"
+            onClick={() => {
+              setActiveBotId(botBId);
+            }}
+          >
+            Switch Bot B
+          </button>
+          <WorkspacePanel botId={activeBotId} />
+        </>
+      );
+    }
+
+    const user = userEvent.setup();
+    const { unmount } = renderWithProviders(<SwitchHarness />, { shell });
+
+    // 1. Bot A 正常展示其独立决策详情
+    expect(await screen.findByTestId('inbox-detail-title')).toHaveTextContent(
+      '仅属于 Bot A 的独立决策',
+    );
+
+    // 2. 切换右侧栏至 Bot B -> 立即清空 selectedInboxId，展示 Bot B 主页而不被 Bot A 劫持
+    await user.click(screen.getByTestId('switch-to-bot-b'));
+    expect(await screen.findByTestId('bot-home-header')).toBeInTheDocument();
+    expect(screen.queryByTestId('inbox-decision-detail')).toBeNull();
+    await waitFor(() => {
+      expect(getWorkbenchState().selectedInboxId).toBeNull();
+    });
+
+    // 3. 冷挂载兜底：若 store 中已滞留 Bot A 的 selectedInboxId，挂载 Bot B 时 expectedBotId 校验自动退回列表
+    unmount();
+    getWorkbenchActions().selectInbox(botAChoice.id);
+    renderWithProviders(<WorkspacePanel botId={botB.id} />, {
+      shell: createTestShell(backend),
+    });
+    expect(await screen.findByTestId('bot-home-header')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(getWorkbenchState().selectedInboxId).toBeNull();
+    });
+  });
+
+  it('prefers untruncated payload.question over truncated title and avoids duplicating it in context', async () => {
+    const fullQuestion =
+      '当五轮增量快验在 Mac ARM64 与 Windows 双端全部通过且 Storybook 930 态双主题零告警时，请确认是否立即放行正式发版并归档当前热环境？';
+    const truncated = `${fullQuestion.slice(0, 48)}...`;
+    const item = makeStandaloneChoice({
+      id: 'inb_01LONG_QUESTION',
+      title: truncated,
+      summary: truncated,
+      payload: {
+        question: fullQuestion,
+        options: [{ id: 'ship', label: '立即放行', recommended: true }],
+      },
+    });
+
+    renderWithProviders(
+      <InboxDecisionDetail
+        inboxId={item.id}
+        itemOverride={item}
+        onBack={vi.fn()}
+      />,
+      { shell: createTestShell(new FakeBackend()) },
+    );
+
+    expect(await screen.findByTestId('inbox-detail-title')).toHaveTextContent(
+      fullQuestion,
+    );
+    expect(screen.queryByTestId('inbox-detail-context')).toBeNull();
+  });
+
+  it('synchronously patches inbox list cache on resolve so transcript choice row never vanishes', async () => {
+    const backend = new FakeBackend();
+    const choice = makeStandaloneChoice({
+      id: 'inb_01OPTIMISTIC_SYNC',
+      title: '同步回写缓存防闪烁校验？',
+    });
+    backend.inbox.unshift(choice);
+
+    const shell = createTestShell(backend);
+    let capturedClient: QueryClient | null = null;
+    function Harness() {
+      capturedClient = useQueryClient();
+      return <InboxDecisionDetail inboxId={choice.id} onBack={vi.fn()} />;
+    }
+
+    const user = userEvent.setup();
+    renderWithProviders(<Harness />, { shell });
+
+    const detail = await screen.findByTestId('inbox-decision-detail');
+    const qc = capturedClient as QueryClient | null;
+    if (!qc) throw new Error('expected QueryClient');
+
+    // 预先确保 pending 与 history 两个 inbox 列表缓存均包含该待决项
+    act(() => {
+      qc.setQueryData(['inbox', { state: 'pending', limit: 100 }], {
+        pages: [{ items: [choice], has_more: false, next_cursor: null }],
+        pageParams: [null],
+      });
+      qc.setQueryData(['inbox', { limit: 100 }], {
+        pages: [{ items: [choice], has_more: false, next_cursor: null }],
+        pageParams: [null],
+      });
+    });
+
+    await user.click(within(detail).getByTestId('inbox-detail-submit'));
+    await within(detail).findByTestId('inbox-detail-resolved-summary');
+
+    // pending 列表已移除该项，而 history 列表中该项已同步更新为 resolved（零空白帧）
+    const pendingCache = qc.getQueryData<{
+      pages: { items: InboxItem[] }[];
+    }>(['inbox', { state: 'pending', limit: 100 }]);
+    const historyCache = qc.getQueryData<{
+      pages: { items: InboxItem[] }[];
+    }>(['inbox', { limit: 100 }]);
+    expect(
+      pendingCache?.pages[0]?.items.some((entry) => entry.id === choice.id),
+    ).toBe(false);
+    const updatedHistory = historyCache?.pages[0]?.items.find(
+      (entry) => entry.id === choice.id,
+    );
+    expect(updatedHistory?.state).toBe('resolved');
   });
 });

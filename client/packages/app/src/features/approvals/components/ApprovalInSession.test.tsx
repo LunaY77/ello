@@ -1,4 +1,5 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -551,5 +552,81 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     expect(getWorkbenchState().selectedInboxId).toBe('inb_01SOLO_PROMPT');
     expect(getWorkbenchState().selectedItemId).toBeNull();
     expect(onOpen).toHaveBeenCalledWith('inb_01SOLO_PROMPT');
+  });
+
+  it('keeps NeedsYouInlinePrompt mounted without disappearing during the race window where pendingQuery empties before historyQuery refetches', async () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({ title: '竞态防闪烁回归' });
+    const choiceItem: InboxItem = {
+      id: 'inb_01RACE_GUARD',
+      kind: 'choice',
+      state: 'pending',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_id: session.id,
+      run_id: 'run-race-1',
+      title: '竞态窗口内不能从对话流闪烁消失？',
+      summary: '',
+      payload: {
+        question: '竞态窗口内不能从对话流闪烁消失？',
+        options: [{ id: 'ok', label: '确认保持可见', recommended: true }],
+      },
+      resolution: null,
+      created_at: '2026-12-19T08:30:00.000Z',
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    };
+    backend.inbox.unshift(choiceItem);
+    backend.startRun(session.id, 'run-race-1');
+    backend.appendOwnerMessage(session.id, '发起问询');
+    backend.endRun(session.id);
+
+    const shell = createTestShell(backend);
+    let capturedClient: QueryClient | null = null;
+    function Harness() {
+      capturedClient = useQueryClient();
+      return <SessionView sessionId={session.id} />;
+    }
+    const { container } = renderWithProviders(<Harness />, {
+      route: `/s/${session.id}`,
+      shell,
+    });
+
+    // 1. 初始渲染待决单行
+    expect(
+      await screen.findByTestId('needs-you-inline-prompt'),
+    ).toHaveTextContent('竞态窗口内不能从对话流闪烁消失？');
+
+    // 2. 精确复现竞态窗口：pendingQuery 已先清空返回 []，而 historyQuery 仍暂存旧的 state: 'pending'
+    let disappeared = false;
+    const observer = new MutationObserver(() => {
+      const hasPrompt =
+        container.querySelector('[data-testid="needs-you-inline-prompt"]') !==
+          null ||
+        container.querySelector('[data-testid="needs-you-inline-resolved"]') !==
+          null;
+      if (!hasPrompt) {
+        disappeared = true;
+      }
+    });
+    observer.observe(container, { childList: true, subtree: true });
+
+    try {
+      const qc = capturedClient as QueryClient | null;
+      if (!qc) throw new Error('expected QueryClient');
+      act(() => {
+        qc.setQueryData(['inbox', { state: 'pending', limit: 100 }], {
+          pages: [{ items: [], has_more: false, next_cursor: null }],
+          pageParams: [null],
+        });
+      });
+
+      // 给 React 完整提交窗口：use-approvals.ts 保留 historyQuery 中的 choice 项，对话流绝不消失
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(disappeared).toBe(false);
+      expect(screen.getByTestId('needs-you-inline-prompt')).toBeInTheDocument();
+    } finally {
+      observer.disconnect();
+    }
   });
 });

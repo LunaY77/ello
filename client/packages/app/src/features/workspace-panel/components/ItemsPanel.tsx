@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -116,6 +117,20 @@ export function ItemsPanel({
   const pendingItemDetailId = usePendingItemDetailId();
   const { selectItem, selectInbox, setPendingItemDetailId } =
     useWorkbenchActions();
+
+  // 切换 Bot 时立即重置右栏残留的 selectedInboxId（以及无跨 Bot 直跳目标时的 selectedId / selectedItemId），
+  // 防止上一个 Bot 打开的决策详情滞留劫持新 Bot 的右侧栏。
+  const prevBotIdRef = useRef(botId);
+  const isSwitchingBot = prevBotIdRef.current !== botId;
+  useEffect(() => {
+    if (prevBotIdRef.current === botId) return;
+    prevBotIdRef.current = botId;
+    selectInbox(null);
+    if (!pendingItemDetailId) {
+      setSelectedId(null);
+      selectItem(null);
+    }
+  }, [botId, pendingItemDetailId, selectInbox, selectItem]);
 
   // 同步外部（如对话流 NeedsYouInlinePrompt）发起的 selectItem / selectInbox 互斥切换
   useEffect(() => {
@@ -346,10 +361,11 @@ export function ItemsPanel({
     [selectItem],
   );
 
-  if (selectedInboxId) {
+  if (selectedInboxId && !isSwitchingBot) {
     return (
       <InboxDecisionDetail
         inboxId={selectedInboxId}
+        expectedBotId={botId}
         onBack={() => {
           selectInbox(null);
         }}
@@ -357,7 +373,10 @@ export function ItemsPanel({
     );
   }
 
-  if (selectedContext?.item) {
+  if (
+    (!isSwitchingBot || Boolean(pendingItemDetailId)) &&
+    selectedContext?.item
+  ) {
     const { group, idx, item } = selectedContext;
     const parentObj = item.parent_item_id
       ? items.find((entry) => entry.id === item.parent_item_id)

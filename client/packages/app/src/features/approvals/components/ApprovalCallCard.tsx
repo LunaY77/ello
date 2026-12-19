@@ -9,6 +9,7 @@ import { Link } from 'react-router';
 
 import { actionView, BASH_DEFAULT_TIMEOUT, headline } from '../model/action';
 import {
+  extractChoiceQuestionTitle,
   extractLinkedWorkItemId,
   formatChoiceAnswerLabel,
 } from '../model/choice';
@@ -121,11 +122,7 @@ function Card({
   // NeedsYouInlinePrompt，并在右侧栏统一作答（有 linkedItemId 打开 ItemDetailView，否则打开 InboxDecisionDetail）。
   if (approval.kind === 'choice') {
     const payload = approval.payload as Record<string, unknown>;
-    const choiceTitle =
-      approval.title ||
-      (typeof payload.question === 'string' && payload.question) ||
-      approval.summary ||
-      headline(view);
+    const choiceTitle = extractChoiceQuestionTitle(approval, headline(view));
     const linkedItemId = extractLinkedWorkItemId(payload);
     const resolvedAnswer = formatChoiceAnswerLabel(approval, status);
     return (

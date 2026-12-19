@@ -1,7 +1,13 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+  type QueryClient,
+} from '@tanstack/react-query';
 import { ArrowLeft, Check } from 'lucide-react';
 import {
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -17,6 +23,7 @@ import {
   ALREADY_ANSWERED_TEXT,
   approvalStatusOf,
   extractChoiceContext,
+  extractChoiceQuestionTitle,
   extractResolvedChoiceDetail,
   findApproval,
   formatSelectedChoiceSummary,
@@ -39,6 +46,7 @@ import {
   isBotIconName,
   type Bot,
   type InboxItem,
+  type InboxListResponse,
   type InboxResolveRequest,
 } from '@/lib/api';
 import { describeError, isConflict } from '@/lib/errors';
@@ -54,9 +62,70 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return Boolean(target.closest('[contenteditable="true"]'));
 }
 
+/**
+ * 答复成功后同步回写 React Query 中全部 `['inbox']` 列表与详情缓存：
+ * - 从 `state === 'pending'` 列表移除该项；
+ * - 在全量/历史列表中原地替换为最新已答复项（或插入首页头部）；
+ * 彻底杜绝 `pendingQuery` 与 `historyQuery` 异步刷新窗口导致的对话流闪烁或短暂消失。
+ */
+function syncResolvedInboxIntoCache(
+  queryClient: QueryClient,
+  resolvedItem: InboxItem,
+): void {
+  queryClient.setQueryData(queryKeys.inboxItem(resolvedItem.id), resolvedItem);
+  const queries = queryClient.getQueriesData<InfiniteData<InboxListResponse>>({
+    queryKey: ['inbox'],
+  });
+  for (const [key, data] of queries) {
+    if (!data || !Array.isArray(data.pages)) continue;
+    const queryFilter =
+      key.length > 1 && typeof key[1] === 'object' && key[1] !== null
+        ? (key[1] as { state?: string; bot_id?: string })
+        : null;
+    if (
+      queryFilter?.bot_id &&
+      resolvedItem.bot_id &&
+      queryFilter.bot_id !== resolvedItem.bot_id
+    ) {
+      continue;
+    }
+    if (queryFilter?.state === 'pending') {
+      queryClient.setQueryData<InfiniteData<InboxListResponse>>(key, {
+        ...data,
+        pages: data.pages.map((page) => ({
+          ...page,
+          items: page.items.filter((entry) => entry.id !== resolvedItem.id),
+        })),
+      });
+    } else {
+      const exists = data.pages.some((page) =>
+        page.items.some((entry) => entry.id === resolvedItem.id),
+      );
+      const nextPages = exists
+        ? data.pages.map((page) => ({
+            ...page,
+            items: page.items.map((entry) =>
+              entry.id === resolvedItem.id ? resolvedItem : entry,
+            ),
+          }))
+        : data.pages.map((page, index) =>
+            index === 0
+              ? { ...page, items: [resolvedItem, ...page.items] }
+              : page,
+          );
+      queryClient.setQueryData<InfiniteData<InboxListResponse>>(key, {
+        ...data,
+        pages: nextPages,
+      });
+    }
+  }
+}
+
 export interface InboxDecisionDetailProps {
   /** 要展示的独立 `ello ask` 收件箱决策项 ID（`inb_...`）。 */
   inboxId: string;
+  /** 可选当前右侧栏所属 Bot ID；若读取到的记录归属其他 Bot，自动退回列表避免跨 Bot 滞留劫持。 */
+  expectedBotId?: string | null;
   /** 可选直传项（供 Storybook / 单测免拉取或自定义态展示）。 */
   itemOverride?: InboxItem | null;
   /** 点击顶部 `← 返回` 或在非输入焦点下按 `Esc` 关闭详情。 */
@@ -74,6 +143,7 @@ export interface InboxDecisionDetailProps {
  */
 export function InboxDecisionDetail({
   inboxId,
+  expectedBotId = null,
   itemOverride,
   onBack,
   onResolved,
@@ -99,6 +169,15 @@ export function InboxDecisionDetail({
   });
 
   const item = itemOverride ?? detailQuery.data ?? cachedFromLists;
+  const isCrossBotMismatch = Boolean(
+    expectedBotId && item?.bot_id && item.bot_id !== expectedBotId,
+  );
+
+  useEffect(() => {
+    if (isCrossBotMismatch) {
+      onBack();
+    }
+  }, [isCrossBotMismatch, onBack]);
 
   const topReturnBar = (
     <div className="flex h-[34px] shrink-0 items-center justify-between gap-2 px-2.5">
@@ -113,6 +192,10 @@ export function InboxDecisionDetail({
       </button>
     </div>
   );
+
+  if (isCrossBotMismatch) {
+    return null;
+  }
 
   if (!item) {
     const isLoading =
@@ -211,11 +294,10 @@ function InboxDecisionContent({
   const allowNote = isChoiceNoteAllowed(payload);
   const status = approvalStatusOf(item);
 
-  const questionTitle =
-    item.title.trim() ||
-    (typeof payload.question === 'string' && payload.question.trim()) ||
-    item.summary.trim() ||
-    pick({ zh: '待你确认', en: 'Decision needed' });
+  const questionTitle = extractChoiceQuestionTitle(
+    item,
+    pick({ zh: '待你确认', en: 'Decision needed' }),
+  );
   const contextText = extractChoiceContext(item, questionTitle);
 
   const [selectedIds, setSelectedIds] = useState<string[]>(() => {
@@ -303,6 +385,7 @@ function InboxDecisionContent({
       ) {
         setLocalResolved({ answer: ALREADY_ANSWERED_TEXT, note: null });
       } else {
+        syncResolvedInboxIntoCache(queryClient, result.item);
         const answerLabel =
           formatSelectedChoiceSummary(selectedIds, options, null) ??
           (trimmedNote || pick({ zh: '已答复', en: 'Answered' }));

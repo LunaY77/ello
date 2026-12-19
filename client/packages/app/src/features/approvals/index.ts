@@ -5,6 +5,7 @@ export {
 } from './components/NeedsYouInlinePrompt';
 export {
   extractChoiceContext,
+  extractChoiceQuestionTitle,
   extractLinkedWorkItemId,
   extractResolvedChoiceDetail,
   formatChoiceAnswerLabel,
