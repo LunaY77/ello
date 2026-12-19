@@ -687,10 +687,10 @@ func (s *RunScheduler) buildRunExecRequest(
 	}
 }
 
-// isFirstRun reports whether sessRow qualifies for Ello's First Run onboarding
+// IsFirstRun reports whether sessRow qualifies for Ello's First Run onboarding
 // block: strictly a Bot's Home session with zero persisted assistant messages
-// and zero previously completed runs.
-func (s *RunScheduler) isFirstRun(ctx context.Context, sessRow *model.Session, currentRunID string) bool {
+// and zero previously completed runs (excluding excludeRunID when non-empty).
+func (s *RunScheduler) IsFirstRun(ctx context.Context, sessRow *model.Session, excludeRunID string) bool {
 	if sessRow == nil || sessRow.SessionKind != "home" || s.db == nil {
 		return false
 	}
@@ -707,19 +707,24 @@ func (s *RunScheduler) isFirstRun(ctx context.Context, sessRow *model.Session, c
 		return false
 	}
 	r := s.db.ReaderQuery.Run
-	completedCount, err := r.WithContext(ctx).
-		Where(
-			r.SessionID.Eq(sessRow.ID),
-			r.ID.Neq(currentRunID),
-			r.Status.Eq(string(RunStatusCompleted)),
-		).
-		Count()
+	q := r.WithContext(ctx).Where(
+		r.SessionID.Eq(sessRow.ID),
+		r.Status.Eq(string(RunStatusCompleted)),
+	)
+	if strings.TrimSpace(excludeRunID) != "" {
+		q = q.Where(r.ID.Neq(excludeRunID))
+	}
+	completedCount, err := q.Count()
 	if err != nil {
 		s.logger.WarnContext(ctx, "failed to check completed runs for first-run status",
 			"session_id", sessRow.ID, "error", err)
 		return false
 	}
 	return completedCount == 0
+}
+
+func (s *RunScheduler) isFirstRun(ctx context.Context, sessRow *model.Session, currentRunID string) bool {
+	return s.IsFirstRun(ctx, sessRow, currentRunID)
 }
 
 func ensureUnboundBotWorkspace(elloHome, botID string) string {
@@ -741,13 +746,19 @@ func ensureUnboundBotWorkspace(elloHome, botID string) string {
 	return filepath.Join(filepath.Clean(trimmedHome), "bots", safeID, "workspace")
 }
 
-func parseBotToolsPolicy(botRow *model.Bot) RunToolsPolicy {
+// ParseBotToolsPolicy decodes a Bot's tools_config_json onto the canonical
+// default RunToolsPolicy.
+func ParseBotToolsPolicy(botRow *model.Bot) RunToolsPolicy {
 	policy := DefaultRunToolsPolicy()
 	if botRow == nil || strings.TrimSpace(botRow.ToolsConfigJSON) == "" {
 		return policy
 	}
 	_ = json.Unmarshal([]byte(botRow.ToolsConfigJSON), &policy)
 	return policy
+}
+
+func parseBotToolsPolicy(botRow *model.Bot) RunToolsPolicy {
+	return ParseBotToolsPolicy(botRow)
 }
 
 func (s *RunScheduler) finalizeActiveRun(ctx context.Context, active *activeRunState) {

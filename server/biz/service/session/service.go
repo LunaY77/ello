@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 
 	"gorm.io/gen/field"
 	"gorm.io/gorm"
@@ -35,30 +36,33 @@ const (
 
 // Options configures the unified Session control-plane Service.
 type Options struct {
-	DB               *dal.DBPair
-	JournalStore     *daljournal.Store
-	Journal          *sessionjournal.Coordinator
-	Runner           scheduler.RunnerPort
-	Bus              *sse.EventBus
-	Gate             *scheduler.ConcurrencyGate
-	GitCheckpoint    scheduler.GitCheckpointPort
-	ElloHome         string
-	AgyQuotaProvider func() *QuotaSnapshotForUsage
-	Logger           *slog.Logger
+	DB                             *dal.DBPair
+	JournalStore                   *daljournal.Store
+	Journal                        *sessionjournal.Coordinator
+	Runner                         scheduler.RunnerPort
+	Bus                            *sse.EventBus
+	Gate                           *scheduler.ConcurrencyGate
+	GitCheckpoint                  scheduler.GitCheckpointPort
+	ElloHome                       string
+	AgyQuotaProvider               func() *QuotaSnapshotForUsage
+	AGYFallbackHostContextProvider func(ctx context.Context) bool
+	Logger                         *slog.Logger
 }
 
 // Service is the unified Session DAG, Run Queue, SSE, Visuals, and Usage facade.
 type Service struct {
-	db            *dal.DBPair
-	journal       *sessionjournal.Coordinator
-	scheduler     *scheduler.RunScheduler
-	runner        scheduler.RunnerPort
-	bus           *sse.EventBus
-	gitCheckpoint scheduler.GitCheckpointPort
-	visuals       *visuals.VisualScratchService
-	usage         *UsageService
-	elloHome      string
-	logger        *slog.Logger
+	db                  *dal.DBPair
+	journal             *sessionjournal.Coordinator
+	scheduler           *scheduler.RunScheduler
+	runner              scheduler.RunnerPort
+	bus                 *sse.EventBus
+	gitCheckpoint       scheduler.GitCheckpointPort
+	visuals             *visuals.VisualScratchService
+	usage               *UsageService
+	elloHome            string
+	logger              *slog.Logger
+	promptMu            sync.RWMutex
+	agyFallbackProvider func(ctx context.Context) bool
 }
 
 // NewService constructs a Service wiring DAL, JSONL v4 Journal, RunScheduler,
@@ -108,16 +112,17 @@ func NewService(opts Options) (*Service, error) {
 		AgyQuotaProvider: opts.AgyQuotaProvider,
 	})
 	return &Service{
-		db:            opts.DB,
-		journal:       jCoord,
-		scheduler:     sched,
-		runner:        opts.Runner,
-		bus:           bus,
-		gitCheckpoint: opts.GitCheckpoint,
-		visuals:       vis,
-		usage:         usageSvc,
-		elloHome:      opts.ElloHome,
-		logger:        logger,
+		db:                  opts.DB,
+		journal:             jCoord,
+		scheduler:           sched,
+		runner:              opts.Runner,
+		bus:                 bus,
+		gitCheckpoint:       opts.GitCheckpoint,
+		visuals:             vis,
+		usage:               usageSvc,
+		elloHome:            opts.ElloHome,
+		logger:              logger,
+		agyFallbackProvider: opts.AGYFallbackHostContextProvider,
 	}, nil
 }
 

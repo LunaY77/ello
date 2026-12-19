@@ -166,6 +166,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/v1/bots/{bot_id}/memory-index': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['BotService_GetBotMemoryIndex'];
+    put: operations['BotService_PutBotMemoryIndex'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/bots/{bot_id}/memory/tidy': {
     parameters: {
       query?: never;
@@ -305,6 +321,22 @@ export interface paths {
     put: operations['BotService_GrantBotProject'];
     post?: never;
     delete: operations['BotService_RevokeBotProject'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bots/{bot_id}/prompt-preview': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['SessionService_GetBotPromptPreview'];
+    put?: never;
+    post?: never;
+    delete?: never;
     options?: never;
     head?: never;
     patch?: never;
@@ -1629,6 +1661,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/v1/sessions/{sid}/prompt-preview': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['SessionService_GetSessionPromptPreview'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/sessions/{sid}/queue': {
     parameters: {
       query?: never;
@@ -1835,6 +1883,22 @@ export interface paths {
     options?: never;
     head?: never;
     patch: operations['AuthControlPlaneService_PatchSettings'];
+    trace?: never;
+  };
+  '/v1/settings/global-rules': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['AuthControlPlaneService_GetGlobalRules'];
+    put: operations['AuthControlPlaneService_PutGlobalRules'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
     trace?: never;
   };
   '/v1/skills': {
@@ -2834,6 +2898,13 @@ export interface components {
       position: number;
       /** Format: int32 */
       revision: number;
+      updated_at: string;
+    };
+    /** @description BotMemoryIndexDocument represents a Bot's authoritative MEMORY.md content and strong ETag. */
+    BotMemoryIndexDocument: {
+      bot_id: string;
+      content: string;
+      etag: string;
       updated_at: string;
     };
     /** @description BotMemoryListView is returned by GET /v1/bots/{bot_id}/memory. */
@@ -4153,6 +4224,13 @@ export interface components {
       project_id: string;
       repo_rel_path: string;
     };
+    /** @description GlobalRulesDocument represents the host-level $ELLO_HOME/RULES.md content and strong ETag. */
+    GlobalRulesDocument: {
+      content: string;
+      etag: string;
+      exists: boolean;
+      updated_at: string;
+    };
     GoogleProtobufValue: unknown;
     /** @description GrantBotProjectRequest grants or updates a Bot's access_role on project_id. */
     GrantBotProjectRequest: {
@@ -4794,8 +4872,39 @@ export interface components {
       expected_revision?: number | null;
       title?: string | null;
     };
+    /** @description PromptPreviewLayer represents one structured layer of an assembled Bot Host System Prompt. */
+    PromptPreviewLayer: {
+      category: string;
+      content: string;
+      edit_target: string;
+      editable: boolean;
+      etag?: string | null;
+      id: string;
+      label: string;
+      monospace_label: boolean;
+      /** Format: int64 */
+      tokens: number;
+      /** Format: int32 */
+      truncated_lines?: number | null;
+    };
+    /** @description PromptPreviewView is returned by GET /v1/sessions/:sid/prompt-preview and GET /v1/bots/:bot_id/prompt-preview. */
+    PromptPreviewView: {
+      bot_id: string;
+      channel_label: string;
+      engine_channel: string;
+      harness_id: string;
+      layers: components['schemas']['PromptPreviewLayer'][];
+      session_id: string;
+      /** Format: int64 */
+      total_prompt_tokens: number;
+    };
     /** @enum {string} */
     PtyStatus: 'running' | 'exited';
+    /** @description PutBotMemoryIndexRequest updates a Bot's MEMORY.md under strong ETag optimistic locking. */
+    PutBotMemoryIndexRequest: {
+      content?: string;
+      expected_etag?: string;
+    };
     /** @description PutBotMemoryTopicRequest creates or updates a single Bot memory topic. */
     PutBotMemoryTopicRequest: {
       body?: string;
@@ -4806,6 +4915,11 @@ export interface components {
     };
     /** @description PutBotSoulRequest updates SOUL.md under strong ETag optimistic locking. */
     PutBotSoulRequest: {
+      content?: string;
+      expected_etag?: string;
+    };
+    /** @description PutGlobalRulesRequest updates $ELLO_HOME/RULES.md under strong ETag optimistic locking. */
+    PutGlobalRulesRequest: {
       content?: string;
       expected_etag?: string;
     };
@@ -6487,6 +6601,54 @@ export interface operations {
       };
     };
   };
+  BotService_GetBotMemoryIndex: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bot_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BotMemoryIndexDocument'];
+        };
+      };
+    };
+  };
+  BotService_PutBotMemoryIndex: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bot_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['PutBotMemoryIndexRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BotMemoryIndexDocument'];
+        };
+      };
+    };
+  };
   BotService_TriggerBotMemoryTidy: {
     parameters: {
       query?: never;
@@ -6780,6 +6942,28 @@ export interface operations {
           [name: string]: unknown;
         };
         content?: never;
+      };
+    };
+  };
+  SessionService_GetBotPromptPreview: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bot_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PromptPreviewView'];
+        };
       };
     };
   };
@@ -9418,6 +9602,28 @@ export interface operations {
       };
     };
   };
+  SessionService_GetSessionPromptPreview: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        sid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PromptPreviewView'];
+        };
+      };
+    };
+  };
   SessionService_ListSessionQueue: {
     parameters: {
       query?: never;
@@ -9778,6 +9984,50 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['AppSettingsView'];
+        };
+      };
+    };
+  };
+  AuthControlPlaneService_GetGlobalRules: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['GlobalRulesDocument'];
+        };
+      };
+    };
+  };
+  AuthControlPlaneService_PutGlobalRules: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['PutGlobalRulesRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['GlobalRulesDocument'];
         };
       };
     };

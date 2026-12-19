@@ -474,6 +474,26 @@ message SoulDocument {
   string updated_at = 5 [(api.go_tag) = 'json:"updated_at"'];
 }
 
+// GetBotMemoryIndexRequest fetches a Bot's authoritative MEMORY.md document and strong ETag.
+message GetBotMemoryIndexRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+}
+
+// PutBotMemoryIndexRequest updates a Bot's MEMORY.md under strong ETag optimistic locking.
+message PutBotMemoryIndexRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+  string content = 2 [(api.body) = "content"];
+  string expected_etag = 3 [(api.body) = "expected_etag"];
+}
+
+// BotMemoryIndexDocument represents a Bot's authoritative MEMORY.md content and strong ETag.
+message BotMemoryIndexDocument {
+  string bot_id = 1 [(api.go_tag) = 'json:"bot_id"'];
+  string content = 2 [(api.go_tag) = 'json:"content"'];
+  string etag = 3 [(api.go_tag) = 'json:"etag"'];
+  string updated_at = 4 [(api.go_tag) = 'json:"updated_at"'];
+}
+
 // MemoryTopicItem summarizes a single memory topic in list responses.
 message MemoryTopicItem {
   string uri = 1 [(api.go_tag) = 'json:"uri"'];
@@ -1183,6 +1203,21 @@ service BotService {
     option (api.put) = "/v1/bots/:bot_id/soul";
     option (google.api.http) = {
       put: "/v1/bots/{bot_id}/soul"
+      body: "*"
+    };
+  }
+
+  rpc GetBotMemoryIndex(GetBotMemoryIndexRequest) returns (BotMemoryIndexDocument) {
+    option (api.get) = "/v1/bots/:bot_id/memory-index";
+    option (google.api.http) = {
+      get: "/v1/bots/{bot_id}/memory-index"
+    };
+  }
+
+  rpc PutBotMemoryIndex(PutBotMemoryIndexRequest) returns (BotMemoryIndexDocument) {
+    option (api.put) = "/v1/bots/:bot_id/memory-index";
+    option (google.api.http) = {
+      put: "/v1/bots/{bot_id}/memory-index"
       body: "*"
     };
   }

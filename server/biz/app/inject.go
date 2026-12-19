@@ -257,7 +257,7 @@ func wireSubsystems(
 		SecretRegistrar:    redactor,
 		EndpointProvider:   func() string { return pairingEndpoint },
 	})
-	settingsSvc := authsvc.NewSettingsService(pair, nil)
+	settingsSvc := authsvc.NewSettingsService(pair, nil, authsvc.WithElloHome(dataDir))
 	eventsSvc := authsvc.NewEventsService(pair)
 	bootstrapSvc := authsvc.NewBootstrapService(
 		version,
