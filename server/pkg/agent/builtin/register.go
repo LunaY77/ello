@@ -11,10 +11,17 @@ import (
 // Dependencies groups all domain-agnostic inputs needed to assemble the full
 // suite of Ello built-in tools without importing any business package.
 type Dependencies struct {
-	WorkDir         string
-	FileState       *tool.FileState
-	Shells          *ShellManager
-	Redactor        agent.SecretRedactor
+	WorkDir   string
+	FileState *tool.FileState
+	Shells    *ShellManager
+	Redactor  agent.SecretRedactor
+	// ExtraEnv injects caller-supplied environment variables into shell tool
+	// subprocesses after host credential sanitization. Sensitive keys are
+	// dropped unless explicitly allowlisted in ExtraEnvPass.
+	ExtraEnv map[string]string
+	// ExtraEnvPass explicitly allowlists sensitive ExtraEnv keys (such as
+	// single-run scoped credentials) to survive environment sanitization.
+	ExtraEnvPass    map[string]struct{}
 	Memory          MemoryStore
 	Plan            PlanStore
 	Skills          SkillProvider
@@ -38,7 +45,7 @@ func RegisterAll(reg *tool.Registry, deps Dependencies) error {
 	}
 	shells := deps.Shells
 	if shells == nil {
-		shells = NewShellManager()
+		shells = NewShellManager(WithShellExtraEnv(deps.ExtraEnv, deps.ExtraEnvPass))
 	}
 
 	all := []tool.Tool{
@@ -47,7 +54,7 @@ func RegisterAll(reg *tool.Registry, deps Dependencies) error {
 		NewEditTool(deps.WorkDir, fsState),
 		NewGlobTool(deps.WorkDir),
 		NewGrepTool(deps.WorkDir),
-		NewBashTool(deps.WorkDir, shells, deps.Redactor),
+		NewBashTool(deps.WorkDir, shells, deps.Redactor, WithBashExtraEnv(deps.ExtraEnv, deps.ExtraEnvPass)),
 		NewBashOutputTool(shells, deps.Redactor),
 		NewMemoryReadTool(deps.Memory),
 		NewMemoryWriteTool(deps.Memory),

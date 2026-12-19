@@ -106,6 +106,9 @@ func FilterSubprocessEnv(base []string, overrides map[string]string, extraPass m
 		if isEnvKeyBlocked(upper, extraPass) && len(v) >= minBlockedSecretValueLen {
 			blockedValues[v] = struct{}{}
 		}
+		if prevKey, exists := keyByUpper[upper]; exists && prevKey != k {
+			delete(candidates, prevKey)
+		}
 		candidates[k] = v
 		keyByUpper[upper] = k
 	}

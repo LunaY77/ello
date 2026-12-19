@@ -56,3 +56,60 @@ func TestIsSensitiveKeyAndSanitizeEnv(t *testing.T) {
 		t.Fatalf("unexpected sanitized env: %+v", got)
 	}
 }
+
+func TestSanitizeEnvWithExtraPassAndSecretGuards(t *testing.T) {
+	t.Parallel()
+
+	base := []string{
+		"PATH=/usr/bin:/bin",
+		"ELLO_API_TOKEN=master_secret_value_123456",
+		"OPENAI_API_KEY=sk-host-secret-999999",
+		"KEEP_ME=base_val",
+	}
+	extraEnv := map[string]string{
+		"PATH":             "/opt/ello/bin:/usr/bin:/bin",
+		"ELLO_CLI_COMMAND": "/opt/ello/bin/ello",
+		"ELLO_RUN_TOKEN":   "ert_scoped_run_token_abc123",
+		"ELLO_API_TOKEN":   "attempted_override_master",
+		"UNLISTED_TOKEN":   "should_be_stripped",
+		"ALIAS_LEAK_VAR":   "sk-host-secret-999999",
+		"SAFE_EXTRA":       "extra_val",
+	}
+	extraPass := map[string]struct{}{
+		"ELLO_RUN_TOKEN": {},
+		"ELLO_API_TOKEN": {}, // must still be blocked by neverPassKeys
+	}
+	defaults := []string{"PAGER=cat", "CI=true", "GITHUB_TOKEN=should_not_pass_default"}
+
+	out := envguard.SanitizeEnvWithExtraPass(base, extraEnv, extraPass, defaults)
+	got := make(map[string]string, len(out))
+	for _, kv := range out {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok {
+			got[k] = v
+		}
+	}
+
+	if got["PATH"] != "/opt/ello/bin:/usr/bin:/bin" {
+		t.Fatalf("PATH = %q, want prepended PATH", got["PATH"])
+	}
+	if got["ELLO_CLI_COMMAND"] != "/opt/ello/bin/ello" {
+		t.Fatalf("ELLO_CLI_COMMAND = %q, want /opt/ello/bin/ello", got["ELLO_CLI_COMMAND"])
+	}
+	if got["ELLO_RUN_TOKEN"] != "ert_scoped_run_token_abc123" {
+		t.Fatalf("ELLO_RUN_TOKEN = %q, want allowlisted token", got["ELLO_RUN_TOKEN"])
+	}
+	if got["PAGER"] != "cat" || got["CI"] != "true" || got["KEEP_ME"] != "base_val" || got["SAFE_EXTRA"] != "extra_val" {
+		t.Fatalf("unexpected non-sensitive env values: %+v", got)
+	}
+	for _, forbidden := range []string{"ELLO_API_TOKEN", "OPENAI_API_KEY", "UNLISTED_TOKEN", "ALIAS_LEAK_VAR", "GITHUB_TOKEN"} {
+		if v, leaked := got[forbidden]; leaked {
+			t.Fatalf("forbidden env key %s leaked with value %q", forbidden, v)
+		}
+	}
+
+	secrets := envguard.CollectAllowlistedSensitiveValues(extraEnv, extraPass)
+	if len(secrets) != 1 || secrets[0] != "ert_scoped_run_token_abc123" {
+		t.Fatalf("CollectAllowlistedSensitiveValues = %v, want [ert_scoped_run_token_abc123]", secrets)
+	}
+}

@@ -343,7 +343,7 @@ func TestBashToolStripsSensitiveHostEnv(t *testing.T) {
 	}
 	t.Setenv("ELLO_SAFE_NONSECRET_VAR", "visible-value")
 
-	cmd := buildShellCommand(context.Background(), t.TempDir(), "echo ok")
+	cmd := buildShellCommand(context.Background(), t.TempDir(), "echo ok", nil, nil)
 	if cmd.Env == nil {
 		t.Fatal("cmd.Env must never be nil")
 	}
@@ -743,5 +743,123 @@ func TestShellManagerPrunesExitedShells(t *testing.T) {
 	}
 	if pruned := mgr.PruneExited(0); pruned != count {
 		t.Fatalf("PruneExited(0) = %d, want %d", pruned, count)
+	}
+}
+
+func TestBashToolExtraEnvAndRedaction(t *testing.T) {
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "custom-bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("mkdir custom-bin: %v", err)
+	}
+
+	var cmdStr string
+	var bgCmdStr string
+	if runtime.GOOS == "windows" {
+		stubPath := filepath.Join(binDir, "samplecli.cmd")
+		if err := os.WriteFile(stubPath, []byte("@echo off\r\necho samplecli-ok\r\n"), 0o644); err != nil {
+			t.Fatalf("write samplecli.cmd: %v", err)
+		}
+		cmdStr = `samplecli; Write-Output ("CMD=" + $env:SAMPLE_CLI_COMMAND); Write-Output ("TOK=" + $env:SAMPLE_RUN_TOKEN); Write-Output ("BLK=" + $env:UNLISTED_TOKEN); Write-Error ("ERRTOK=" + $env:SAMPLE_RUN_TOKEN)`
+		bgCmdStr = `samplecli; Write-Output ("BGTOK=" + $env:SAMPLE_RUN_TOKEN)`
+	} else {
+		stubPath := filepath.Join(binDir, "samplecli")
+		if err := os.WriteFile(stubPath, []byte("#!/bin/sh\necho samplecli-ok\n"), 0o755); err != nil {
+			t.Fatalf("write samplecli: %v", err)
+		}
+		cmdStr = `samplecli && printf 'CMD=%s\nTOK=%s\nBLK=%s\n' "$SAMPLE_CLI_COMMAND" "$SAMPLE_RUN_TOKEN" "$UNLISTED_TOKEN" && printf 'ERRTOK=%s\n' "$SAMPLE_RUN_TOKEN" >&2`
+		bgCmdStr = `samplecli && printf 'BGTOK=%s\n' "$SAMPLE_RUN_TOKEN"`
+	}
+
+	secretToken := "scoped_tok_secret_value_xyz987"
+	extraEnv := map[string]string{
+		"PATH":               binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"SAMPLE_CLI_COMMAND": filepath.Join(binDir, "samplecli"),
+		"SAMPLE_RUN_TOKEN":   secretToken,
+		"UNLISTED_TOKEN":     "must_not_enter_child_env",
+	}
+	extraPass := map[string]struct{}{
+		"SAMPLE_RUN_TOKEN": {},
+	}
+
+	// Redactor with NO pre-registered secret registry verifies BashTool / BashOutputTool
+	// pass allowlisted sensitive ExtraEnv values into SecretRedactor automatically.
+	redactor := eventbus.NewSecretRedactor()
+	reg, err := tool.NewRegistry()
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	if err := RegisterAll(reg, Dependencies{
+		WorkDir:      dir,
+		Redactor:     redactor,
+		ExtraEnv:     extraEnv,
+		ExtraEnvPass: extraPass,
+	}); err != nil {
+		t.Fatalf("RegisterAll: %v", err)
+	}
+
+	bashT, ok := reg.Get("bash")
+	if !ok {
+		t.Fatal("missing bash tool")
+	}
+	outT, ok := reg.Get("bash_output")
+	if !ok {
+		t.Fatal("missing bash_output tool")
+	}
+
+	// 1. Foreground execution sees prepended PATH binary + ExtraEnv + allowlisted token,
+	//    strips unlisted sensitive env, and redacts token on both stdout and stderr.
+	fgArgs, _ := json.Marshal(map[string]any{"command": cmdStr, "timeout": 15})
+	fgRes, err := bashT.Execute(context.Background(), fgArgs)
+	if err != nil {
+		t.Fatalf("foreground bash failed: %v", err)
+	}
+	if !strings.Contains(fgRes.Content, "samplecli-ok") {
+		t.Fatalf("foreground bash did not resolve bare binary from ExtraEnv PATH: %s", fgRes.Content)
+	}
+	if !strings.Contains(fgRes.Content, "CMD="+filepath.Join(binDir, "samplecli")) {
+		t.Fatalf("foreground bash missing SAMPLE_CLI_COMMAND: %s", fgRes.Content)
+	}
+	if strings.Contains(fgRes.Content, secretToken) {
+		t.Fatalf("foreground bash leaked raw allowlisted secret token: %s", fgRes.Content)
+	}
+	if !strings.Contains(fgRes.Content, "TOK=[REDACTED]") {
+		t.Fatalf("expected foreground stdout token to be present in child and redacted: %s", fgRes.Content)
+	}
+	if !strings.Contains(fgRes.Content, "ERRTOK=[REDACTED]") {
+		t.Fatalf("expected foreground stderr token to be present in child and redacted: %s", fgRes.Content)
+	}
+	if strings.Contains(fgRes.Content, "must_not_enter_child_env") {
+		t.Fatalf("unlisted sensitive token entered child env: %s", fgRes.Content)
+	}
+
+	// 2. Background execution + bash_output also inherits ExtraEnv/ExtraEnvPass and redacts.
+	bgArgs, _ := json.Marshal(map[string]any{"command": bgCmdStr, "run_in_background": true})
+	bgRes, err := bashT.Execute(context.Background(), bgArgs)
+	if err != nil {
+		t.Fatalf("background bash failed: %v", err)
+	}
+	taskID, _ := bgRes.Metadata["task_id"].(string)
+	if taskID == "" {
+		t.Fatalf("expected task_id in background bash metadata: %+v", bgRes.Metadata)
+	}
+	var combined strings.Builder
+	for range 10 {
+		pollArgs, _ := json.Marshal(map[string]any{"task_id": taskID, "timeout": 5})
+		pollRes, pErr := outT.Execute(context.Background(), pollArgs)
+		if pErr != nil {
+			t.Fatalf("bash_output failed: %v", pErr)
+		}
+		combined.WriteString(pollRes.Content)
+		if codePtr, _ := pollRes.Metadata["exit_code"].(*int); codePtr != nil {
+			break
+		}
+	}
+	bgOut := combined.String()
+	if !strings.Contains(bgOut, "samplecli-ok") || !strings.Contains(bgOut, "BGTOK=[REDACTED]") {
+		t.Fatalf("background bash missing expected output/redaction: %s", bgOut)
+	}
+	if strings.Contains(bgOut, secretToken) {
+		t.Fatalf("background bash_output leaked raw allowlisted secret token: %s", bgOut)
 	}
 }

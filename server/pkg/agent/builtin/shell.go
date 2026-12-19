@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"runtime"
@@ -79,20 +80,50 @@ type bashOutputArgs struct {
 	Timeout    int     `json:"timeout"`
 }
 
-// BashTool executes shell commands inside workDir protected by proc.TreeGuard,
-// output caps, timeout reaping, and SecretRedactor scrubbing.
-type BashTool struct {
-	workDir  string
-	shells   *ShellManager
-	redactor agent.SecretRedactor
+// BashOption customizes a BashTool instance.
+type BashOption func(*BashTool)
+
+// WithBashExtraEnv configures domain-agnostic subprocess environment overrides
+// and sensitive-key allowlist entries for foreground and background shell runs.
+// Maps are defensively cloned so later caller mutations cannot race.
+func WithBashExtraEnv(extraEnv map[string]string, extraPass map[string]struct{}) BashOption {
+	return func(t *BashTool) {
+		t.extraEnv = maps.Clone(extraEnv)
+		t.extraEnvPass = maps.Clone(extraPass)
+		t.hasCustomEnv = true
+	}
 }
 
-// NewBashTool constructs a BashTool bound to workDir, optional ShellManager, and optional SecretRedactor.
-func NewBashTool(workDir string, shells *ShellManager, redactor agent.SecretRedactor) *BashTool {
-	if shells == nil {
-		shells = NewShellManager()
+// BashTool executes shell commands inside workDir protected by proc.TreeGuard,
+// output caps, timeout reaping, sanitized extra environment injection, and
+// SecretRedactor scrubbing.
+type BashTool struct {
+	workDir      string
+	shells       *ShellManager
+	redactor     agent.SecretRedactor
+	extraEnv     map[string]string
+	extraEnvPass map[string]struct{}
+	extraSecrets []string
+	hasCustomEnv bool
+}
+
+// NewBashTool constructs a BashTool bound to workDir, optional ShellManager,
+// optional SecretRedactor, and optional BashOption overrides.
+func NewBashTool(workDir string, shells *ShellManager, redactor agent.SecretRedactor, opts ...BashOption) *BashTool {
+	t := &BashTool{workDir: workDir, shells: shells, redactor: redactor}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(t)
+		}
 	}
-	return &BashTool{workDir: workDir, shells: shells, redactor: redactor}
+	if !t.hasCustomEnv && t.shells != nil {
+		t.extraEnv, t.extraEnvPass = t.shells.defaultExtraEnv()
+	}
+	if t.shells == nil {
+		t.shells = NewShellManager(WithShellExtraEnv(t.extraEnv, t.extraEnvPass))
+	}
+	t.extraSecrets = envguard.CollectAllowlistedSensitiveValues(t.extraEnv, t.extraEnvPass)
+	return t
 }
 
 // Name returns "bash".
@@ -135,7 +166,7 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (tool.R
 		return tool.Result{}, agent.WrapError(agent.ErrKindTool, "invalid bash arguments", err)
 	}
 	if args.RunInBackground {
-		taskID, err := t.shells.Start(ctx, t.workDir, args.Command)
+		taskID, err := t.shells.StartWithEnv(ctx, t.workDir, args.Command, t.extraEnv, t.extraEnvPass)
 		if err != nil {
 			return tool.Result{}, err
 		}
@@ -165,7 +196,7 @@ func (t *BashTool) runForeground(ctx context.Context, command string, timeout ti
 
 	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := buildShellCommand(cmdCtx, t.workDir, command)
+	cmd := buildShellCommand(cmdCtx, t.workDir, command, t.extraEnv, t.extraEnvPass)
 	guard.ConfigureCmd(cmd)
 
 	stdoutCap := newHeadTailCapture(shellHeadKeepBytes, shellTailKeepBytes)
@@ -219,7 +250,7 @@ func (t *BashTool) scrub(text string) string {
 	if t.redactor == nil || text == "" {
 		return text
 	}
-	return t.redactor.RedactText(text)
+	return t.redactor.RedactText(text, t.extraSecrets...)
 }
 
 // BashOutputTool reads incremental output (and optionally writes stdin) for a
@@ -268,7 +299,7 @@ func (t *BashOutputTool) Execute(ctx context.Context, rawArgs json.RawMessage) (
 		return tool.Result{}, err
 	}
 	if t.redactor != nil && out != "" {
-		out = t.redactor.RedactText(out)
+		out = t.redactor.RedactText(out, t.shells.ExtraSecrets(args.TaskID)...)
 	}
 	statusLine := "[running]"
 	summary := "running"
@@ -291,13 +322,18 @@ func (t *BashOutputTool) Execute(ctx context.Context, rawArgs json.RawMessage) (
 	}, nil
 }
 
-func buildShellCommand(ctx context.Context, workDir, command string) *exec.Cmd {
+func buildShellCommand(
+	ctx context.Context,
+	workDir, command string,
+	extraEnv map[string]string,
+	extraEnvPass map[string]struct{},
+) *exec.Cmd {
 	shellBin, shellArgs := resolveShellBinary(command)
 	cmd := exec.CommandContext(ctx, shellBin, shellArgs...)
 	if workDir != "" {
 		cmd.Dir = workDir
 	}
-	cmd.Env = envguard.SanitizeEnv(os.Environ(), nonInteractiveEnv)
+	cmd.Env = envguard.SanitizeEnvWithExtraPass(os.Environ(), extraEnv, extraEnvPass, nonInteractiveEnv)
 	return cmd
 }
 
