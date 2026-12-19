@@ -127,7 +127,11 @@ func resolveSingleProjectID(cmd *cobra.Command, rt *cliRuntime, hint string) (st
 	}
 	resp, err := pubClient.ListProjects(cmd.Context(), &api.ListProjectsRequest{Limit: 100})
 	if err != nil {
-		return "", rt.failAPI(err, "Pass --project <project_id> explicitly or check control-plane connectivity.")
+		listHint := "Pass --project <project_id> explicitly or check control-plane connectivity with 'ello doctor'."
+		if rt.hasBridgeConfig(cmd) && rt.resolvePublicToken(cmd) == "" {
+			listHint = "Pass --project <project_id> explicitly (inspect your active scope with 'ello whoami --json'); scoped Agent runs do not hold local_admin credentials for /v1/projects."
+		}
+		return "", rt.failAPI(err, listHint)
 	}
 	if len(resp.Items) == 0 {
 		return "", rt.fail(

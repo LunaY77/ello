@@ -56,6 +56,7 @@ var (
 	WorkItem              *workItem
 	WorkItemComment       *workItemComment
 	WorkItemLink          *workItemLink
+	WorkItemShare         *workItemShare
 	Workflow              *workflow
 	WorkflowRun           *workflowRun
 	Worktree              *worktree
@@ -103,6 +104,7 @@ func SetDefault(db *gorm.DB, opts ...gen.DOOption) {
 	WorkItem = &Q.WorkItem
 	WorkItemComment = &Q.WorkItemComment
 	WorkItemLink = &Q.WorkItemLink
+	WorkItemShare = &Q.WorkItemShare
 	Workflow = &Q.Workflow
 	WorkflowRun = &Q.WorkflowRun
 	Worktree = &Q.Worktree
@@ -151,6 +153,7 @@ func Use(db *gorm.DB, opts ...gen.DOOption) *Query {
 		WorkItem:              newWorkItem(db, opts...),
 		WorkItemComment:       newWorkItemComment(db, opts...),
 		WorkItemLink:          newWorkItemLink(db, opts...),
+		WorkItemShare:         newWorkItemShare(db, opts...),
 		Workflow:              newWorkflow(db, opts...),
 		WorkflowRun:           newWorkflowRun(db, opts...),
 		Worktree:              newWorktree(db, opts...),
@@ -200,6 +203,7 @@ type Query struct {
 	WorkItem              workItem
 	WorkItemComment       workItemComment
 	WorkItemLink          workItemLink
+	WorkItemShare         workItemShare
 	Workflow              workflow
 	WorkflowRun           workflowRun
 	Worktree              worktree
@@ -252,6 +256,7 @@ func (q *Query) clone(db *gorm.DB) *Query {
 		WorkItem:              q.WorkItem.clone(db),
 		WorkItemComment:       q.WorkItemComment.clone(db),
 		WorkItemLink:          q.WorkItemLink.clone(db),
+		WorkItemShare:         q.WorkItemShare.clone(db),
 		Workflow:              q.Workflow.clone(db),
 		WorkflowRun:           q.WorkflowRun.clone(db),
 		Worktree:              q.Worktree.clone(db),
@@ -309,6 +314,7 @@ func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 		WorkItem:              q.WorkItem.replaceDB(db),
 		WorkItemComment:       q.WorkItemComment.replaceDB(db),
 		WorkItemLink:          q.WorkItemLink.replaceDB(db),
+		WorkItemShare:         q.WorkItemShare.replaceDB(db),
 		Workflow:              q.Workflow.replaceDB(db),
 		WorkflowRun:           q.WorkflowRun.replaceDB(db),
 		Worktree:              q.Worktree.replaceDB(db),
@@ -356,6 +362,7 @@ type queryCtx struct {
 	WorkItem              IWorkItemDo
 	WorkItemComment       IWorkItemCommentDo
 	WorkItemLink          IWorkItemLinkDo
+	WorkItemShare         IWorkItemShareDo
 	Workflow              IWorkflowDo
 	WorkflowRun           IWorkflowRunDo
 	Worktree              IWorktreeDo
@@ -403,6 +410,7 @@ func (q *Query) WithContext(ctx context.Context) *queryCtx {
 		WorkItem:              q.WorkItem.WithContext(ctx),
 		WorkItemComment:       q.WorkItemComment.WithContext(ctx),
 		WorkItemLink:          q.WorkItemLink.WithContext(ctx),
+		WorkItemShare:         q.WorkItemShare.WithContext(ctx),
 		Workflow:              q.Workflow.WithContext(ctx),
 		WorkflowRun:           q.WorkflowRun.WithContext(ctx),
 		Worktree:              q.Worktree.WithContext(ctx),

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"os"
 	"sync"
@@ -133,6 +134,7 @@ func (a *App) closeRealtime(ctx context.Context) {
 func (a *App) cleanupResources(ctx context.Context) {
 	a.shutdownOnce.Do(func() {
 		a.closeRealtime(ctx)
+		a.cleanupServerDiscoveryFile()
 		if a.domains != nil {
 			a.domains.closeAll(ctx)
 		}
@@ -143,6 +145,24 @@ func (a *App) cleanupResources(ctx context.Context) {
 			_ = a.shutdownTracer(context.WithoutCancel(ctx))
 		}
 	})
+}
+
+func (a *App) cleanupServerDiscoveryFile() {
+	discPath := a.serverDiscoveryPath()
+	if discPath == "" {
+		return
+	}
+	raw, err := os.ReadFile(discPath)
+	if err != nil {
+		return
+	}
+	var info serverDiscoveryFile
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return
+	}
+	if info.PID == os.Getpid() {
+		_ = os.Remove(discPath)
+	}
 }
 
 func (b *domainBundle) closeRealtime(ctx context.Context) {

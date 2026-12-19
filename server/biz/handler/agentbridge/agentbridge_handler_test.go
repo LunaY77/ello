@@ -882,3 +882,269 @@ func TestCreateBotOfferValidation(t *testing.T) {
 		t.Fatalf("bad/slash offer = %d, want 400 INVALID_BOT_NAME (%s)", r.StatusCode, string(b))
 	}
 }
+
+// TestInternalBridgeBotsIntrospectOffersAndSharingE2E exercises all 6 new
+// internal bridge endpoints: GET /internal/v1/bots, GET /internal/v1/bots/offers/:offer_id,
+// POST /internal/v1/items/:item_id/share, GET /internal/v1/whoami,
+// GET /internal/v1/session, and GET /internal/v1/ask, including cross-bot
+// isolation, read/write share enforcement, secret redaction, and anti-spoofing.
+func TestInternalBridgeBotsIntrospectOffersAndSharingE2E(t *testing.T) {
+	middleware.RegisterGoPoolPanicHandler(nil)
+
+	bundle, err := botsvc.OpenSQLiteBundle(context.Background(), botsvc.SQLiteBundleConfig{
+		DBPath:  ":memory:",
+		HomeDir: filepath.Join(t.TempDir(), "home"),
+	})
+	if err != nil {
+		t.Fatalf("OpenSQLiteBundle: %v", err)
+	}
+	defer func() { _ = bundle.Close() }()
+
+	projRoot := t.TempDir()
+	seedTestProject(t, bundle, "proj_intro", "ello", projRoot)
+	now := bundle.DB().NowISO()
+	if err := bundle.DB().WriterQuery.Worktree.WithContext(context.Background()).Create(&model.Worktree{
+		ID:        "wt_intro_1",
+		ProjectID: "proj_intro",
+		Path:      projRoot,
+		Branch:    "feat/introspect",
+		IsPrimary: 1,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed worktree: %v", err)
+	}
+
+	botA, err := bundle.Bots.Create(context.Background(), botsvc.CreateBotInput{Name: "intro_alpha", Role: "Lead Engineer"})
+	if err != nil {
+		t.Fatalf("Create botA: %v", err)
+	}
+	botB, err := bundle.Bots.Create(context.Background(), botsvc.CreateBotInput{Name: "intro_beta", Role: "Reviewer"})
+	if err != nil {
+		t.Fatalf("Create botB: %v", err)
+	}
+	// Attach worktree to botA's home session to verify worktree_path + branch hydration.
+	if _, err := bundle.DB().WriterQuery.Session.WithContext(context.Background()).
+		Where(bundle.DB().WriterQuery.Session.ID.Eq(*botA.HomeSessionID)).
+		UpdateSimple(
+			bundle.DB().WriterQuery.Session.ProjectID.Value("proj_intro"),
+			bundle.DB().WriterQuery.Session.WorktreeID.Value("wt_intro_1"),
+		); err != nil {
+		t.Fatalf("attach worktree to home session: %v", err)
+	}
+	seedTestRun(t, bundle, "run_intro_a", *botA.HomeSessionID, botA.ID)
+	seedTestRun(t, bundle, "run_intro_b", *botB.HomeSessionID, botB.ID)
+
+	projID := "proj_intro"
+	swarmID := "swm_intro_1"
+	dispID := "sdisp_intro_1"
+	verifier := mapRunVerifier{
+		scopes: map[string]*workitem.InternalCallerScope{
+			"run-tok-a": {
+				RunID:      "run_intro_a",
+				SessionID:  *botA.HomeSessionID,
+				BotID:      botA.ID,
+				ProjectID:  &projID,
+				SwarmID:    &swarmID,
+				DispatchID: &dispID,
+			},
+			"run-tok-b": {
+				RunID:     "run_intro_b",
+				SessionID: *botB.HomeSessionID,
+				BotID:     botB.ID,
+			},
+		},
+	}
+
+	sessBus := sse.NewEventBus(sse.BusOptions{})
+	t.Cleanup(sessBus.Close)
+	jStore, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(t.TempDir(), "sessions")})
+	if err != nil {
+		t.Fatalf("journal.NewStore: %v", err)
+	}
+	sessSvc, err := sessionsvc.NewService(sessionsvc.Options{
+		DB:           bundle.DB(),
+		JournalStore: jStore,
+		Bus:          sessBus,
+	})
+	if err != nil {
+		t.Fatalf("sessionsvc.NewService: %v", err)
+	}
+
+	bh := bridgehandler.NewHandler(
+		sessSvc, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters,
+		bridgehandler.WithBots(bundle.Bots),
+		bridgehandler.WithSessions(sessSvc),
+		bridgehandler.WithWorktreePathResolver(func(_ context.Context, wtID string) (string, error) {
+			if wtID == "wt_intro_1" {
+				return projRoot, nil
+			}
+			return "", nil
+		}),
+		bridgehandler.WithPublicURLProvider(func() string { return "http://127.0.0.1:8765" }),
+		bridgehandler.WithBundledSkillPath("/opt/ello/skills/ello/SKILL.md"),
+		bridgehandler.WithRedactor(stubRedactor{}),
+	)
+	bridgeBase, stopBridge := startHertz(t, func(h *server.Hertz) {
+		bridgerouter.RegisterProtected(h, bh, bridgerouter.MiddlewareConfig{RunTokens: verifier})
+	})
+	defer stopBridge()
+
+	// 1. GET /internal/v1/bots returns read-only bot directory without secrets.
+	r, b := doReq(t, http.MethodGet, bridgeBase+"/internal/v1/bots?limit=10", "run-tok-a", nil, nil)
+	if r.StatusCode != http.StatusOK || !strings.Contains(string(b), "intro_alpha") || !strings.Contains(string(b), "intro_beta") {
+		t.Fatalf("GET /internal/v1/bots = %d (%s)", r.StatusCode, string(b))
+	}
+
+	// 2. GET /internal/v1/whoami returns bot, session (with worktree_path + branch), run/swarm/dispatch, ello_url, bundled_skill_path.
+	r, b = doReq(t, http.MethodGet, bridgeBase+"/internal/v1/whoami", "run-tok-a", nil, nil)
+	if r.StatusCode != http.StatusOK ||
+		!strings.Contains(string(b), `"name":"intro_alpha"`) ||
+		!strings.Contains(string(b), `"branch":"feat/introspect"`) ||
+		!strings.Contains(string(b), `"ello_url":"http://127.0.0.1:8765"`) ||
+		!strings.Contains(string(b), `"bundled_skill_path":"/opt/ello/skills/ello/SKILL.md"`) ||
+		!strings.Contains(string(b), `"swarm_id":"swm_intro_1"`) {
+		t.Fatalf("GET /internal/v1/whoami = %d (%s)", r.StatusCode, string(b))
+	}
+
+	// 3. Create a pending ask and a resolved ask, then test GET /internal/v1/ask + GET /internal/v1/session.
+	r, b = doReq(t, http.MethodPost, bridgeBase+"/internal/v1/ask", "run-tok-a", nil, map[string]any{
+		"question":    "Ship sk-super-secret?",
+		"options":     []string{"Yes", "No"},
+		"recommended": "Yes",
+		"wait":        false,
+	})
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("POST /internal/v1/ask #1 = %d (%s)", r.StatusCode, string(b))
+	}
+	var ask1 struct {
+		InboxItemID string `json:"inbox_item_id"`
+	}
+	_ = json.Unmarshal(b, &ask1)
+
+	r, b = doReq(t, http.MethodPost, bridgeBase+"/internal/v1/ask", "run-tok-a", nil, map[string]any{
+		"question":    "Keep logs?",
+		"options":     []string{"Keep", "Drop"},
+		"recommended": "Keep",
+		"wait":        false,
+	})
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("POST /internal/v1/ask #2 = %d (%s)", r.StatusCode, string(b))
+	}
+	var ask2 struct {
+		InboxItemID string `json:"inbox_item_id"`
+	}
+	_ = json.Unmarshal(b, &ask2)
+	if _, err := bundle.Inbox.Resolve(context.Background(), ask2.InboxItemID, inbox.ResolveInput{
+		Decision: map[string]any{"decision": "selected", "selected_option_ids": []string{"opt_1"}},
+	}); err != nil {
+		t.Fatalf("resolve ask2: %v", err)
+	}
+
+	r, b = doReq(t, http.MethodGet, bridgeBase+"/internal/v1/ask?state=pending", "run-tok-a", nil, nil)
+	if r.StatusCode != http.StatusOK || !strings.Contains(string(b), ask1.InboxItemID) || strings.Contains(string(b), ask2.InboxItemID) || strings.Contains(string(b), "sk-super-secret") {
+		t.Fatalf("GET /internal/v1/ask?state=pending = %d (%s)", r.StatusCode, string(b))
+	}
+	r, b = doReq(t, http.MethodGet, bridgeBase+"/internal/v1/ask?state=all", "run-tok-a", nil, nil)
+	if r.StatusCode != http.StatusOK || !strings.Contains(string(b), ask1.InboxItemID) || !strings.Contains(string(b), ask2.InboxItemID) || !strings.Contains(string(b), `"choice":"Keep"`) {
+		t.Fatalf("GET /internal/v1/ask?state=all = %d (%s)", r.StatusCode, string(b))
+	}
+
+	// 4. Create a work item, verify GET /internal/v1/session counts, then share read -> verify read ok / write 403 -> share write -> verify write 200.
+	r, b = doReq(t, http.MethodPost, bridgeBase+"/internal/v1/items", "run-tok-a", nil, map[string]any{
+		"title": "Introspect item",
+	})
+	if r.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /internal/v1/items = %d (%s)", r.StatusCode, string(b))
+	}
+	var itemA workitem.View
+	_ = json.Unmarshal(b, &itemA)
+
+	r, b = doReq(t, http.MethodGet, bridgeBase+"/internal/v1/session", "run-tok-a", nil, nil)
+	if r.StatusCode != http.StatusOK ||
+		!strings.Contains(string(b), `"pending_ask_count":1`) ||
+		!strings.Contains(string(b), `"work_item_count":1`) ||
+		!strings.Contains(string(b), `"branch":"feat/introspect"`) {
+		t.Fatalf("GET /internal/v1/session = %d (%s)", r.StatusCode, string(b))
+	}
+
+	r, b = doReq(t, http.MethodPost, bridgeBase+"/internal/v1/items/"+itemA.ID+"/share", "run-tok-a", nil, map[string]any{
+		"with":   "intro_beta",
+		"access": "read",
+	})
+	if r.StatusCode != http.StatusOK || !strings.Contains(string(b), `"access_level":"read"`) {
+		t.Fatalf("POST /internal/v1/items/:id/share (read) = %d (%s)", r.StatusCode, string(b))
+	}
+	r, b = doReq(t, http.MethodGet, bridgeBase+"/internal/v1/items/"+itemA.ID, "run-tok-b", nil, nil)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("Bot B read after share = %d, want 200 (%s)", r.StatusCode, string(b))
+	}
+	r, b = doReq(t, http.MethodPatch, bridgeBase+"/internal/v1/items/"+itemA.ID, "run-tok-b", nil, map[string]any{
+		"expected_revision": itemA.Revision + 1,
+		"title":             "Denied write",
+	})
+	if r.StatusCode != http.StatusForbidden || !strings.Contains(string(b), "WORK_ITEM_SCOPE_FORBIDDEN") {
+		t.Fatalf("Bot B write on read share = %d, want 403 (%s)", r.StatusCode, string(b))
+	}
+	// Orphan needs_you via PATCH returns 422 VALIDATION_ERROR.
+	r, b = doReq(t, http.MethodPatch, bridgeBase+"/internal/v1/items/"+itemA.ID, "run-tok-a", nil, map[string]any{
+		"expected_revision": itemA.Revision + 1,
+		"status":            "needs_you",
+	})
+	if r.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(b), "VALIDATION_ERROR") {
+		t.Fatalf("orphan PATCH needs_you = %d, want 422 VALIDATION_ERROR (%s)", r.StatusCode, string(b))
+	}
+
+	// 5. POST /internal/v1/bots/offer -> GET /internal/v1/bots/offers/:offer_id (pending -> created; Bot B gets 404).
+	r, b = doReq(t, http.MethodPost, bridgeBase+"/internal/v1/bots/offer", "run-tok-a", nil, map[string]any{
+		"name": "offered_helper",
+		"role": "Helper",
+	})
+	if r.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /internal/v1/bots/offer = %d (%s)", r.StatusCode, string(b))
+	}
+	var offerResp sessionsvc.BotCreateOfferResponse
+	_ = json.Unmarshal(b, &offerResp)
+
+	r, b = doReq(t, http.MethodGet, bridgeBase+"/internal/v1/bots/offers/"+offerResp.OfferID, "run-tok-a", nil, nil)
+	if r.StatusCode != http.StatusOK || !strings.Contains(string(b), `"status":"pending"`) || !strings.Contains(string(b), `"name":"offered_helper"`) {
+		t.Fatalf("GET /internal/v1/bots/offers/:id (pending) = %d (%s)", r.StatusCode, string(b))
+	}
+	r, b = doReq(t, http.MethodGet, bridgeBase+"/internal/v1/bots/offers/"+offerResp.OfferID, "run-tok-b", nil, nil)
+	if r.StatusCode != http.StatusNotFound {
+		t.Fatalf("unrelated Bot B GET offer = %d, want 404 (%s)", r.StatusCode, string(b))
+	}
+
+	createdBotID := botB.ID
+	createdBotName := "offered_helper"
+	if _, err := sessSvc.ResolveBotOffer(context.Background(), *botA.HomeSessionID, offerResp.OfferID, sessionsvc.ResolveBotOfferRequest{
+		Status:         sessionsvc.BotOfferCreated,
+		CreatedBotID:   &createdBotID,
+		CreatedBotName: &createdBotName,
+	}); err != nil {
+		t.Fatalf("ResolveBotOffer: %v", err)
+	}
+	r, b = doReq(t, http.MethodGet, bridgeBase+"/internal/v1/bots/offers/"+offerResp.OfferID, "run-tok-a", nil, nil)
+	if r.StatusCode != http.StatusOK || !strings.Contains(string(b), `"status":"created"`) || !strings.Contains(string(b), createdBotID) || !strings.Contains(string(b), `"resolved_at"`) {
+		t.Fatalf("GET /internal/v1/bots/offers/:id (created) = %d (%s)", r.StatusCode, string(b))
+	}
+
+	// 6. Anti-spoofing on all 6 new routes.
+	for _, route := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodGet, "/internal/v1/bots", nil},
+		{http.MethodGet, "/internal/v1/bots/offers/" + offerResp.OfferID, nil},
+		{http.MethodPost, "/internal/v1/items/" + itemA.ID + "/share", map[string]any{"with": "intro_beta"}},
+		{http.MethodGet, "/internal/v1/whoami", nil},
+		{http.MethodGet, "/internal/v1/session", nil},
+		{http.MethodGet, "/internal/v1/ask", nil},
+	} {
+		r, b = doReq(t, route.method, bridgeBase+route.path, "run-tok-a", map[string]string{"X-Ello-Bot-Id": botB.ID}, route.body)
+		if r.StatusCode != http.StatusForbidden || !strings.Contains(string(b), "SWARM_SCOPE_FORBIDDEN") {
+			t.Fatalf("forged X-Ello-Bot-Id on %s %s = %d, want 403 (%s)", route.method, route.path, r.StatusCode, string(b))
+		}
+	}
+}

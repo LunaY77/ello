@@ -38,11 +38,12 @@ type botCreateOptions struct {
 func newBotCmd(rt *cliRuntime) *cobra.Command {
 	botCmd := &cobra.Command{
 		Use:   "bot",
-		Short: "List control-plane Bots or propose a new Bot via --offer",
+		Short: "List control-plane Bots, propose a new Bot via --offer, or inspect offer status",
 	}
 	botCmd.AddCommand(
 		newBotListCmd(rt),
 		newBotCreateCmd(rt),
+		newBotOfferCmd(rt),
 	)
 	return botCmd
 }
@@ -54,10 +55,35 @@ func newBotListCmd(rt *cliRuntime) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List Bots from the control-plane API",
+		Short: "List Bots (uses read-only internal bridge in Agent runs, public API in standalone shells)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			const hint = "ello bot list [--folder-id <id>] [--limit 50] [--json|--text]"
+			if limit < 1 || limit > 200 {
+				return rt.failValidation("--limit must be between 1 and 200.", hint)
+			}
+			if rt.hasBridgeConfig(cmd) {
+				client, _, err := rt.bridgeClient(cmd, hint)
+				if err != nil {
+					return err
+				}
+				resp, err := client.InternalListBots(cmd.Context(), &api.InternalListBotsRequest{
+					FolderId: strings.TrimSpace(folderID),
+					Limit:    limit,
+				})
+				if err != nil {
+					return rt.failAPI(err, hint)
+				}
+				if rt.isJSON() {
+					return rt.printer().WriteJSON(resp)
+				}
+				rows := make([][]string, 0, len(resp.Items))
+				for _, item := range resp.Items {
+					rows = append(rows, []string{item.Id, item.Name, item.Role})
+				}
+				return rt.printer().WriteTable([]string{"ID", "NAME", "ROLE"}, rows)
+			}
+
 			client, err := rt.publicClient(cmd, hint)
 			if err != nil {
 				return err
@@ -82,6 +108,62 @@ func newBotListCmd(rt *cliRuntime) *cobra.Command {
 	cmd.Flags().StringVar(&folderID, "folder-id", "", "Filter by folder ID")
 	cmd.Flags().Int32Var(&limit, "limit", 50, "Maximum number of bots to return")
 	return cmd
+}
+
+func newBotOfferCmd(rt *cliRuntime) *cobra.Command {
+	offerCmd := &cobra.Command{
+		Use:   "offer",
+		Short: "Inspect inline Bot creation offer cards",
+	}
+	statusCmd := &cobra.Command{
+		Use:   "status <offer_id>",
+		Short: "Query the status and created Bot metadata of a Bot creation offer",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			const hint = "ello bot offer status <offer_id> [--json|--text]"
+			offerID := strings.TrimSpace(args[0])
+			if offerID == "" {
+				return rt.failValidation("offer_id must not be empty.", hint)
+			}
+			client, _, err := rt.bridgeClient(cmd, hint)
+			if err != nil {
+				return err
+			}
+			resp, err := client.InternalGetBotOffer(cmd.Context(), &api.InternalGetBotOfferRequest{
+				OfferId: offerID,
+			})
+			if err != nil {
+				return rt.failAPI(err, hint)
+			}
+			if rt.isJSON() {
+				return rt.printer().WriteJSON(resp)
+			}
+			pairs := [][2]string{
+				{"OFFER_ID", resp.OfferId},
+				{"STATUS", resp.Status},
+				{"SESSION_ID", resp.SessionId},
+				{"PROPOSER", firstNonEmpty(resp.ProposerBotName, resp.ProposerBotId)},
+			}
+			if resp.Proposal != nil && resp.Proposal.Name != "" {
+				pairs = append(pairs, [2]string{"PROPOSED_NAME", resp.Proposal.Name})
+			}
+			if resp.CreatedBotId != "" {
+				pairs = append(pairs, [2]string{"CREATED_BOT_ID", resp.CreatedBotId})
+			}
+			if resp.CreatedBotName != "" {
+				pairs = append(pairs, [2]string{"CREATED_BOT_NAME", resp.CreatedBotName})
+			}
+			if resp.OfferedAt != "" {
+				pairs = append(pairs, [2]string{"OFFERED_AT", resp.OfferedAt})
+			}
+			if resp.ResolvedAt != "" {
+				pairs = append(pairs, [2]string{"RESOLVED_AT", resp.ResolvedAt})
+			}
+			return rt.printer().WriteKV(pairs)
+		},
+	}
+	offerCmd.AddCommand(statusCmd)
+	return offerCmd
 }
 
 func newBotCreateCmd(rt *cliRuntime) *cobra.Command {

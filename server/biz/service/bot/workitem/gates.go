@@ -38,6 +38,43 @@ func assertLegalTransition(row *model.WorkItem, target Status, force bool) error
 	return nil
 }
 
+// ensurePendingInboxForNeedsYouInTx rejects orphan transitions into "needs_you"
+// when the work item has no linked pending inbox decision card. Callers should
+// use AskNeedsYou / AskOnItem (or 'ello ask') to create the decision card
+// atomically instead of setting status="needs_you" directly.
+func ensurePendingInboxForNeedsYouInTx(ctx context.Context, tx *query.Query, itemID string) error {
+	links, err := tx.WorkItemLink.WithContext(ctx).
+		Where(tx.WorkItemLink.ItemID.Eq(itemID), tx.WorkItemLink.InboxItemID.IsNotNull()).
+		Find()
+	if err != nil {
+		return err
+	}
+	inboxIDs := make([]string, 0, len(links))
+	for _, l := range links {
+		if l.InboxItemID != nil && strings.TrimSpace(*l.InboxItemID) != "" {
+			inboxIDs = append(inboxIDs, *l.InboxItemID)
+		}
+	}
+	if len(inboxIDs) > 0 {
+		cnt, cErr := tx.InboxItem.WithContext(ctx).
+			Where(tx.InboxItem.ID.In(inboxIDs...), tx.InboxItem.State.Eq(string(inbox.StatePending))).
+			Count()
+		if cErr != nil {
+			return cErr
+		}
+		if cnt > 0 {
+			return nil
+		}
+	}
+	return errno.ValidationError.WithMessage(
+		"Cannot transition work item to 'needs_you' without at least one linked pending decision card; use 'ello ask' or AskOnItem instead.",
+	).WithDetails(map[string]string{
+		"item_id": itemID,
+		"field":   "status",
+		"status":  string(StatusNeedsYou),
+	})
+}
+
 // enforceDoneClosingGatesInTx runs the 5 closing gates before transitioning a
 // work item to "done":
 //  1. No open child work items (status NOT IN ('done', 'cancelled')).

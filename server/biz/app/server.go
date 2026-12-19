@@ -64,6 +64,10 @@ func buildPublicServer(
 	idemStore middleware.IdempotencyStore,
 	errWriter io.Writer,
 ) *server.Hertz {
+	if domains != nil && ln != nil {
+		domains.setPublicURL("http://" + ln.Addr().String())
+	}
+
 	peerClassifier := NewNetGuardPeerClassifier(PeerClassifierConfig{
 		Policy: netguard.SourcePolicy{
 			AllowPublic:  opts.AllowPublic,

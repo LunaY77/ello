@@ -2,6 +2,7 @@ package agentbridge
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -276,4 +277,135 @@ func (h *Handler) CreateBotOffer(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	pack.Created(c, resp)
+}
+
+// AskChoicePayloadView decodes the canonical choice Inbox payload JSON for
+// GET /internal/v1/ask listing projections.
+type AskChoicePayloadView struct {
+	Question string               `json:"question"`
+	Options  []inbox.ChoiceOption `json:"options"`
+}
+
+// AskChoiceResolutionView decodes the committed selected_option_ids resolution
+// JSON on a resolved choice Inbox card.
+type AskChoiceResolutionView struct {
+	SelectedOptionIDs []string `json:"selected_option_ids"`
+}
+
+// InternalListAsks handles GET /internal/v1/ask, returning pending or all
+// choice Inbox items scoped to the caller's Bot and Session.
+func (h *Handler) InternalListAsks(ctx context.Context, c *app.RequestContext) {
+	scope, ok := requireCallerScope(ctx, c)
+	if !ok {
+		return
+	}
+	if h == nil || h.inbox == nil {
+		WriteInternalError(c, http.StatusServiceUnavailable, "ASK_PORT_UNAVAILABLE", "Ask inbox port is not configured.", false, nil)
+		return
+	}
+	var req bridgemodel.InternalListAsksRequest
+	if err := pack.Bind(c, &req); err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	limit, err := boundedInt("limit", req.Limit, 50, 1, 200)
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	rawState := strings.ToLower(strings.TrimSpace(req.GetState()))
+	if rawState == "" {
+		rawState = "pending"
+	}
+	var statePtr *inbox.State
+	switch rawState {
+	case "pending":
+		st := inbox.StatePending
+		statePtr = &st
+	case "all":
+		statePtr = nil
+	default:
+		WriteDomainError(c, errno.ValidationError.WithMessage(
+			fmt.Sprintf("Invalid state %q (allowed: pending, all).", rawState),
+		))
+		return
+	}
+	kind := inbox.KindChoice
+	botID := scope.BotID
+	page, err := h.inbox.ListItems(ctx, inbox.ListOptions{
+		Kind:      &kind,
+		State:     statePtr,
+		BotID:     &botID,
+		SessionID: nonEmptyPtr(scope.SessionID),
+		Cursor:    req.GetCursor(),
+		Limit:     limit,
+	})
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	items := make([]*bridgemodel.InternalAskItemView, 0, len(page.Items))
+	for _, it := range page.Items {
+		items = append(items, h.toInternalAskItemView(it))
+	}
+	pack.OK(c, &bridgemodel.InternalListAsksResponse{
+		Items:      items,
+		NextCursor: page.NextCursor,
+		HasMore:    page.HasMore,
+	})
+}
+
+func (h *Handler) toInternalAskItemView(it inbox.ItemView) *bridgemodel.InternalAskItemView {
+	question := it.Title
+	var (
+		opts        = make([]string, 0)
+		recommended *string
+		labelByID   = make(map[string]string)
+	)
+	if len(it.Payload) > 0 {
+		var payload AskChoicePayloadView
+		if err := json.Unmarshal(it.Payload, &payload); err == nil {
+			if strings.TrimSpace(payload.Question) != "" {
+				question = payload.Question
+			}
+			opts = make([]string, 0, len(payload.Options))
+			for _, o := range payload.Options {
+				label := h.redactText(o.Label)
+				opts = append(opts, label)
+				labelByID[o.ID] = label
+				if o.Recommended && recommended == nil {
+					rec := label
+					recommended = &rec
+				}
+			}
+		}
+	}
+	var choicePtr *string
+	if len(it.Resolution) > 0 {
+		var res AskChoiceResolutionView
+		if err := json.Unmarshal(it.Resolution, &res); err == nil && len(res.SelectedOptionIDs) > 0 {
+			resolvedLabels := make([]string, 0, len(res.SelectedOptionIDs))
+			for _, oid := range res.SelectedOptionIDs {
+				if lbl, ok := labelByID[oid]; ok && lbl != "" {
+					resolvedLabels = append(resolvedLabels, lbl)
+				} else if oid != "" {
+					resolvedLabels = append(resolvedLabels, h.redactText(oid))
+				}
+			}
+			if len(resolvedLabels) > 0 {
+				joined := strings.Join(resolvedLabels, ", ")
+				choicePtr = &joined
+			}
+		}
+	}
+	return &bridgemodel.InternalAskItemView{
+		InboxItemId: it.ID,
+		State:       string(it.State),
+		Question:    h.redactText(question),
+		Options:     opts,
+		Recommended: recommended,
+		Choice:      choicePtr,
+		CreatedAt:   it.CreatedAt,
+		ResolvedAt:  it.ResolvedAt,
+	}
 }

@@ -7,6 +7,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 
 	"github.com/cloudwego/hertz/pkg/app/server"
 
@@ -92,7 +94,30 @@ type domainBundle struct {
 	internalAddr     string
 	internalURL      string
 	internalUnixPath string
+	dataDir          string
+	publicURLMu      sync.RWMutex
+	publicURL        string
 	recoveryReport   scheduler.StartupRecoveryReport
+}
+
+func (b *domainBundle) setPublicURL(raw string) {
+	if b == nil {
+		return
+	}
+	normalized := normalizeLoopbackPublicURL(raw)
+	b.publicURLMu.Lock()
+	b.publicURL = normalized
+	b.publicURLMu.Unlock()
+}
+
+func (b *domainBundle) getPublicURL() string {
+	if b == nil {
+		return ""
+	}
+	b.publicURLMu.RLock()
+	u := b.publicURL
+	b.publicURLMu.RUnlock()
+	return u
 }
 
 func assembleDomains(
@@ -106,7 +131,7 @@ func assembleDomains(
 	idemStore middleware.IdempotencyStore,
 	errWriter io.Writer,
 ) (*domainBundle, error) {
-	b := &domainBundle{}
+	b := &domainBundle{dataDir: strings.TrimSpace(dataDir)}
 	ln, boundAddr, internalURL, unixPath, err := InitInternalBridgeListener(opts.InternalAddr)
 	if err != nil {
 		return nil, err
@@ -129,7 +154,7 @@ func assembleDomains(
 		b.closeAll(context.WithoutCancel(ctx))
 		return nil, err
 	}
-	b.internalHertz = buildInternalBridgeServer(opts, b, drain, redactor, idemStore, errWriter)
+	b.internalHertz = buildInternalBridgeServer(opts, pair, b, drain, redactor, idemStore, errWriter)
 	return b, nil
 }
 
@@ -226,7 +251,7 @@ func initBotAndSessionAndHarness(
 		Approval: buildPermissionApprovalBridge(dataDir, b),
 		Redactor: redactor.Redactor(),
 		EnvBuilder: func(runCtx context.Context, req scheduler.RunExecRequest) (map[string]string, map[string]struct{}, func()) {
-			return MintRunSubprocessEnv(runCtx, pair, b.runTokens, b.internalURL, req)
+			return MintRunSubprocessEnv(runCtx, pair, b.runTokens, b.internalURL, req, b.getPublicURL())
 		},
 	}
 

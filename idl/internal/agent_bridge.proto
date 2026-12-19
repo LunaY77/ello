@@ -97,6 +97,129 @@ message AskUserResponse {
   optional string note = 6;
 }
 
+// InternalListAsksRequest lists choice Inbox items scoped to the caller session and Bot.
+message InternalListAsksRequest {
+  string state = 1 [(api.query) = "state"];
+  optional int32 limit = 2 [(api.query) = "limit"];
+  string cursor = 3 [(api.query) = "cursor"];
+}
+
+// InternalAskItemView summarizes one choice Inbox item for agent introspection.
+message InternalAskItemView {
+  string inbox_item_id = 1 [(api.go_tag) = 'json:"inbox_item_id"'];
+  string state = 2 [(api.go_tag) = 'json:"state"'];
+  string question = 3 [(api.go_tag) = 'json:"question"'];
+  repeated string options = 4 [(api.go_tag) = 'json:"options"'];
+  optional string recommended = 5;
+  optional string choice = 6;
+  string created_at = 7 [(api.go_tag) = 'json:"created_at"'];
+  optional string resolved_at = 8;
+}
+
+// InternalListAsksResponse returns paginated choice Inbox items in caller scope.
+message InternalListAsksResponse {
+  repeated InternalAskItemView items = 1 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 2;
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// ============================================================================
+// Internal Bot Directory & Introspection Bridge
+// ============================================================================
+
+// InternalListBotsRequest lists read-only Bot metadata for an active Agent Run.
+message InternalListBotsRequest {
+  string folder_id = 1 [(api.query) = "folder_id"];
+  optional int32 limit = 2 [(api.query) = "limit"];
+  string cursor = 3 [(api.query) = "cursor"];
+}
+
+// InternalBotSummary exposes strictly read-only Bot metadata without secrets.
+message InternalBotSummary {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string name = 2 [(api.go_tag) = 'json:"name"'];
+  string role = 3 [(api.go_tag) = 'json:"role"'];
+  optional string avatar_ref = 4;
+  string default_harness_id = 5 [(api.go_tag) = 'json:"default_harness_id"'];
+  optional string default_model = 6;
+  optional string folder_id = 7;
+}
+
+// InternalListBotsResponse returns keyset-paginated read-only Bot summaries.
+message InternalListBotsResponse {
+  repeated InternalBotSummary items = 1 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 2;
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// InternalWhoAmIRequest fetches authenticated caller identity and workspace context.
+message InternalWhoAmIRequest {}
+
+// InternalWhoAmIBot summarizes the authenticated caller Bot without secrets.
+message InternalWhoAmIBot {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string name = 2 [(api.go_tag) = 'json:"name"'];
+  string role = 3 [(api.go_tag) = 'json:"role"'];
+  string default_harness_id = 4 [(api.go_tag) = 'json:"default_harness_id"'];
+  optional string default_model = 5;
+  string default_permission_mode = 6 [(api.go_tag) = 'json:"default_permission_mode"'];
+}
+
+// InternalWhoAmISession summarizes the active session and bound worktree context.
+message InternalWhoAmISession {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string kind = 2 [(api.go_tag) = 'json:"kind"'];
+  string title = 3 [(api.go_tag) = 'json:"title"'];
+  optional string project_id = 4;
+  optional string worktree_id = 5;
+  optional string worktree_path = 6;
+  optional string branch = 7;
+}
+
+// InternalWhoAmIResponse returns the authenticated Agent Run identity and runtime endpoints.
+message InternalWhoAmIResponse {
+  InternalWhoAmIBot bot = 1 [(api.go_tag) = 'json:"bot"'];
+  InternalWhoAmISession session = 2 [(api.go_tag) = 'json:"session"'];
+  string run_id = 3 [(api.go_tag) = 'json:"run_id"'];
+  optional string swarm_id = 4;
+  optional string dispatch_id = 5;
+  optional string ello_url = 6;
+  optional string bundled_skill_path = 7;
+}
+
+// InternalGetSessionRequest fetches the current session summary for the active Run.
+message InternalGetSessionRequest {}
+
+// InternalSessionActiveRun summarizes the active run inside a session.
+message InternalSessionActiveRun {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string status = 2 [(api.go_tag) = 'json:"status"'];
+  optional string started_at = 3;
+}
+
+// InternalSessionSummaryResponse returns a complete read-only summary of the caller's session.
+message InternalSessionSummaryResponse {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string session_kind = 2 [(api.go_tag) = 'json:"session_kind"'];
+  string bot_id = 3 [(api.go_tag) = 'json:"bot_id"'];
+  string bot_name = 4 [(api.go_tag) = 'json:"bot_name"'];
+  string title = 5 [(api.go_tag) = 'json:"title"'];
+  string harness_id = 6 [(api.go_tag) = 'json:"harness_id"'];
+  optional string project_id = 7;
+  optional string worktree_id = 8;
+  optional string worktree_path = 9;
+  optional string branch = 10;
+  optional InternalSessionActiveRun active_run = 11;
+  int64 queued_count = 12 [(api.go_tag) = 'json:"queued_count"'];
+  int32 pending_inbox_count = 13 [(api.go_tag) = 'json:"pending_inbox_count"'];
+  int32 pending_ask_count = 14 [(api.go_tag) = 'json:"pending_ask_count"'];
+  int32 work_item_count = 15 [(api.go_tag) = 'json:"work_item_count"'];
+  int64 latest_seq = 16 [(api.go_tag) = 'json:"latest_seq"'];
+  int64 unread_count = 17 [(api.go_tag) = 'json:"unread_count"'];
+  string created_at = 18 [(api.go_tag) = 'json:"created_at"'];
+  string updated_at = 19 [(api.go_tag) = 'json:"updated_at"'];
+}
+
 // ============================================================================
 // Internal Bot Creation Offer Bridge
 // ============================================================================
@@ -152,6 +275,25 @@ message InternalBotOfferResponse {
   string status = 8 [(api.go_tag) = 'json:"status"'];
   optional string created_bot_id = 9;
   string offered_at = 10 [(api.go_tag) = 'json:"offered_at"'];
+}
+
+// InternalGetBotOfferRequest fetches the current status of a previously submitted Bot offer.
+message InternalGetBotOfferRequest {
+  string offer_id = 1 [(api.path) = "offer_id"];
+}
+
+// InternalBotOfferStatusResponse reports the current resolution status and created Bot metadata of an offer.
+message InternalBotOfferStatusResponse {
+  string offer_id = 1 [(api.go_tag) = 'json:"offer_id"'];
+  string session_id = 2 [(api.go_tag) = 'json:"session_id"'];
+  string proposer_bot_id = 3 [(api.go_tag) = 'json:"proposer_bot_id"'];
+  string proposer_bot_name = 4 [(api.go_tag) = 'json:"proposer_bot_name"'];
+  string status = 5 [(api.go_tag) = 'json:"status"'];
+  InternalBotCreateOfferProposal proposal = 6 [(api.go_tag) = 'json:"proposal"'];
+  optional string created_bot_id = 7;
+  optional string created_bot_name = 8;
+  string offered_at = 9 [(api.go_tag) = 'json:"offered_at"'];
+  optional string resolved_at = 10;
 }
 
 // ============================================================================
@@ -335,6 +477,23 @@ message InternalAddWorkItemLinkRequest {
   string target_ref = 3 [(api.body) = "target_ref"];
   optional string inbox_item_id = 4 [(api.body) = "inbox_item_id"];
   string label = 5 [(api.body) = "label"];
+}
+
+// InternalShareWorkItemRequest grants another Bot explicit read or write visibility on a work item.
+message InternalShareWorkItemRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  string with = 2 [(api.body) = "with"];
+  string access = 3 [(api.body) = "access"];
+}
+
+// InternalWorkItemShareView reports a persisted cross-Bot work item share grant.
+message InternalWorkItemShareView {
+  string item_id = 1 [(api.go_tag) = 'json:"item_id"'];
+  string bot_id = 2 [(api.go_tag) = 'json:"bot_id"'];
+  string bot_name = 3 [(api.go_tag) = 'json:"bot_name"'];
+  string access_level = 4 [(api.go_tag) = 'json:"access_level"'];
+  optional string granted_by_bot_id = 5;
+  string created_at = 6 [(api.go_tag) = 'json:"created_at"'];
 }
 
 // ============================================================================
@@ -567,9 +726,29 @@ service AgentBridgeService {
     option (api.post) = "/internal/v1/ask";
   }
 
-  // Bot Creation Offer
+  rpc InternalListAsks(InternalListAsksRequest) returns (InternalListAsksResponse) {
+    option (api.get) = "/internal/v1/ask";
+  }
+
+  // Bot Directory, Introspection & Creation Offer
+  rpc InternalListBots(InternalListBotsRequest) returns (InternalListBotsResponse) {
+    option (api.get) = "/internal/v1/bots";
+  }
+
   rpc CreateBotOffer(InternalBotOfferRequest) returns (InternalBotOfferResponse) {
     option (api.post) = "/internal/v1/bots/offer";
+  }
+
+  rpc InternalGetBotOffer(InternalGetBotOfferRequest) returns (InternalBotOfferStatusResponse) {
+    option (api.get) = "/internal/v1/bots/offers/:offer_id";
+  }
+
+  rpc InternalWhoAmI(InternalWhoAmIRequest) returns (InternalWhoAmIResponse) {
+    option (api.get) = "/internal/v1/whoami";
+  }
+
+  rpc InternalGetSession(InternalGetSessionRequest) returns (InternalSessionSummaryResponse) {
+    option (api.get) = "/internal/v1/session";
   }
 
   // Scoped Work Items Bridge
@@ -595,6 +774,10 @@ service AgentBridgeService {
 
   rpc InternalAddWorkItemLink(InternalAddWorkItemLinkRequest) returns (InternalWorkItemLinkView) {
     option (api.post) = "/internal/v1/items/:item_id/links";
+  }
+
+  rpc InternalShareWorkItem(InternalShareWorkItemRequest) returns (InternalWorkItemShareView) {
+    option (api.post) = "/internal/v1/items/:item_id/share";
   }
 
   // Scoped Memory Bridge

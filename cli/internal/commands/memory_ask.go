@@ -244,8 +244,12 @@ func newAskCmd(rt *cliRuntime) *cobra.Command {
 	opts := &askCmdOpts{timeoutSeconds: 300}
 	cmd := &cobra.Command{
 		Use:   "ask",
-		Short: "Send a structured decision question to the owner inbox",
-		Args:  cobra.NoArgs,
+		Short: "Send a structured decision question to the owner inbox or list existing asks",
+		Long: "Send a structured decision question card to the owner's Inbox.\n\n" +
+			"By default the command returns immediately with status=\"pending\" and the created inbox_item_id.\n" +
+			"Pass --wait to block until the owner resolves the card with real-time inline wakeup.\n" +
+			"Note: --timeout ONLY takes effect when combined with --wait; without --wait it has no effect.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runAskCmd(cmd, rt, opts)
 		},
@@ -254,8 +258,67 @@ func newAskCmd(rt *cliRuntime) *cobra.Command {
 	cmd.Flags().StringArrayVar(&opts.options, "option", nil, "Candidate choice option (repeatable)")
 	cmd.Flags().StringVar(&opts.recommended, "recommended", "", "Recommended option matching one of --option")
 	cmd.Flags().StringVar(&opts.note, "note", "", "Additional context note")
-	cmd.Flags().BoolVar(&opts.wait, "wait", false, "Wait for user resolution")
-	cmd.Flags().Float64Var(&opts.timeoutSeconds, "timeout", 300, "Wait timeout in seconds (1-3600)")
+	cmd.Flags().BoolVar(&opts.wait, "wait", false, "Wait for user resolution with real-time inline wakeup")
+	cmd.Flags().Float64Var(&opts.timeoutSeconds, "timeout", 300, "Wait timeout in seconds (1-3600); only takes effect when --wait is set")
+	cmd.AddCommand(newAskListCmd(rt))
+	return cmd
+}
+
+func newAskListCmd(rt *cliRuntime) *cobra.Command {
+	var (
+		state  string
+		limit  int32
+		cursor string
+	)
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List pending or all choice ask cards in the active session/Bot scope",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			const hint = "ello ask list [--state pending|all] [--limit 50] [--json|--text]"
+			normState := strings.ToLower(strings.TrimSpace(state))
+			if normState == "" {
+				normState = "pending"
+			}
+			if normState != "pending" && normState != "all" {
+				return rt.failValidation(fmt.Sprintf("Invalid --state %q (allowed: pending, all).", state), hint)
+			}
+			if limit < 1 || limit > 200 {
+				return rt.failValidation("--limit must be between 1 and 200.", hint)
+			}
+			client, _, err := rt.bridgeClient(cmd, hint)
+			if err != nil {
+				return err
+			}
+			resp, err := client.InternalListAsks(cmd.Context(), &api.InternalListAsksRequest{
+				State:  normState,
+				Limit:  limit,
+				Cursor: cursor,
+			})
+			if err != nil {
+				return rt.failAPI(err, hint)
+			}
+			if rt.isJSON() {
+				return rt.printer().WriteJSON(resp)
+			}
+			rows := make([][]string, 0, len(resp.Items))
+			for _, it := range resp.Items {
+				choice := it.Choice
+				if choice == "" {
+					choice = "-"
+				}
+				rec := it.Recommended
+				if rec == "" {
+					rec = "-"
+				}
+				rows = append(rows, []string{it.InboxItemId, it.State, rec, choice, it.Question})
+			}
+			return rt.printer().WriteTable([]string{"INBOX_ITEM_ID", "STATE", "RECOMMENDED", "CHOICE", "QUESTION"}, rows)
+		},
+	}
+	cmd.Flags().StringVar(&state, "state", "pending", "Filter by ask state: pending|all")
+	cmd.Flags().Int32Var(&limit, "limit", 50, "Maximum ask items to return (1-200)")
+	cmd.Flags().StringVar(&cursor, "cursor", "", "Pagination cursor")
 	return cmd
 }
 

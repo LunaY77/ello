@@ -83,8 +83,8 @@ func TestInternalBridgeRunTokenSubprocessEnvAndIsolation(t *testing.T) {
 	for _, r := range rt.InternalHertz.Routes() {
 		intRoutes[r.Method+" "+normalizeHertzRoute(r.Path)] = struct{}{}
 	}
-	if len(intRoutes) != 36 {
-		t.Fatalf("expected 36 internal routes on internal Hertz engine, got %d", len(intRoutes))
+	if len(intRoutes) != 42 {
+		t.Fatalf("expected 42 internal routes on internal Hertz engine, got %d", len(intRoutes))
 	}
 	if _, ok := pubRoutes["GET /v1/terminals/{param}/ws"]; !ok {
 		t.Fatal("missing PTY WS route GET /v1/terminals/:tid/ws on public Hertz engine")
@@ -92,9 +92,15 @@ func TestInternalBridgeRunTokenSubprocessEnvAndIsolation(t *testing.T) {
 
 	envMap, extraPass, cleanup := MintRunSubprocessEnv(ctx, rt.DB, rt.RunTokens, rt.InternalURL, scheduler.RunExecRequest{
 		RunID: "run_env_1", SessionID: "sess_env_1", BotID: "bot_env_1",
-	})
+	}, rt.BaseURL)
 	if envMap == nil || cleanup == nil {
 		t.Fatal("expected non-nil envMap and cleanup from mintRunSubprocessEnv")
+	}
+	if envMap["ELLO_URL"] != rt.BaseURL {
+		t.Fatalf("expected ELLO_URL=%q in minted subprocess env, got %q", rt.BaseURL, envMap["ELLO_URL"])
+	}
+	if _, hasAPIToken := envMap["ELLO_API_TOKEN"]; hasAPIToken {
+		t.Fatal("MintRunSubprocessEnv must NEVER inject ELLO_API_TOKEN")
 	}
 	filtered := core.FilterSubprocessEnv(
 		[]string{"PATH=/usr/bin", "ELLO_API_TOKEN=master_host_secret_123456"},
@@ -515,8 +521,8 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 			t.Errorf("missing WebSocket route %s on public Hertz engine", wsRoute)
 		}
 	}
-	if len(intRoutes) != 36 {
-		t.Fatalf("expected 36 internal routes on InternalHertz, got %d", len(intRoutes))
+	if len(intRoutes) != 42 {
+		t.Fatalf("expected 42 internal routes on InternalHertz, got %d", len(intRoutes))
 	}
 
 	runCtx, cancelRun := context.WithCancel(ctx)

@@ -45,7 +45,11 @@ func newBrowserProfilesCmd(rt *cliRuntime) *cobra.Command {
 				ScopeKind: strings.TrimSpace(scopeKind),
 			})
 			if err != nil {
-				return rt.failAPI(err, hint)
+				errHint := hint
+				if rt.hasBridgeConfig(cmd) && rt.resolvePublicToken(cmd) == "" {
+					errHint = "Scoped Agent runs do not hold local_admin credentials for GET /v1/browser/profiles; pass --profile-id '<pid>' directly to 'ello browser open' or use 'ello space browser open <url> --json'."
+				}
+				return rt.failAPI(err, errHint)
 			}
 			if rt.isJSON() {
 				return rt.printer().WriteJSON(resp)
@@ -159,7 +163,11 @@ func resolveDefaultBrowserProfileID(cmd *cobra.Command, rt *cliRuntime, hint str
 	}
 	resp, err := pubClient.ListBrowserProfiles(cmd.Context(), &api.ListBrowserProfilesRequest{})
 	if err != nil {
-		return "", rt.failAPI(err, "Pass --profile-id '<pid>' explicitly or check control-plane connectivity with 'ello browser profiles --json'.")
+		profileHint := "Pass --profile-id '<pid>' explicitly or check control-plane connectivity with 'ello doctor'."
+		if rt.hasBridgeConfig(cmd) && rt.resolvePublicToken(cmd) == "" {
+			profileHint = "Pass --profile-id '<pid>' explicitly (scoped Agent runs do not hold local_admin credentials for automatic profile lookup), or use 'ello space browser open <url> --json'."
+		}
+		return "", rt.failAPI(err, profileHint)
 	}
 	if len(resp.Items) == 0 {
 		return "", rt.fail(
