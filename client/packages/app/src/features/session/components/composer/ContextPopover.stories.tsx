@@ -22,6 +22,7 @@ const meta = {
       precision: 'exact',
     },
     onCompact: fn(),
+    onOpenInspector: fn(),
     defaultOpen: true,
   },
   decorators: [

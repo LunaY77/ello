@@ -216,7 +216,7 @@ export class ApiTransport {
 
   /** 发起未在 OpenAPI 生成或需自定义查询/头部的 JSON 请求。 */
   async requestJson<T>(
-    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
     path: string,
     options: {
       body?: unknown;

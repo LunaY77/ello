@@ -51,7 +51,8 @@ export type SpaceTabKind =
   | 'terminal'
   | 'browser'
   | 'file'
-  | 'fork';
+  | 'fork'
+  | 'context';
 
 export type SpaceFileViewMode = 'preview' | 'source' | 'diff';
 
@@ -177,7 +178,7 @@ export interface OpenSessionTabInput {
 }
 
 export interface OpenToolTabInput {
-  kind: 'terminal' | 'browser' | 'file' | 'fork';
+  kind: 'terminal' | 'browser' | 'file' | 'fork' | 'context';
   id?: string;
   title?: string;
   /** 关联来源会话 ID（用于工具标签保留上下文会话）。 */
@@ -268,6 +269,14 @@ export interface WorkbenchActions {
     input: OpenToolTabInput,
     pane?: SpacePaneKey,
   ) => SpaceTab;
+  openContextTab: (
+    botId: string,
+    options?: {
+      sessionId?: string | null;
+      title?: string;
+      pane?: SpacePaneKey;
+    },
+  ) => SpaceTab;
   selectSpaceTab: (
     spaceKey: SpaceKey,
     pane: SpacePaneKey,
@@ -353,6 +362,7 @@ const VALID_SPACE_TAB_KINDS = new Set<SpaceTabKind>([
   'browser',
   'file',
   'fork',
+  'context',
 ]);
 
 const VALID_FILE_VIEW_MODES = new Set<SpaceFileViewMode>([
@@ -395,6 +405,14 @@ export function parseSpaceKey(key: SpaceKey): { kind: 'bot'; id: string } {
 
 export function homeTabId(botId: string): string {
   return `home:${botId}`;
+}
+
+/** 构造「提示词与上下文」原生右侧分屏标签页的幂等唯一 ID。 */
+export function contextTabId(botId: string, sessionId?: string | null): string {
+  const cleanSessionId = sessionId?.trim();
+  return cleanSessionId
+    ? `context:session:${cleanSessionId}`
+    : `context:bot:${botId}`;
 }
 
 export function createHomeTab(botId: string, title = 'Home'): SpaceTab {
@@ -1216,7 +1234,8 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             nextTab.kind === 'file' ||
             nextTab.kind === 'terminal' ||
             nextTab.kind === 'browser' ||
-            nextTab.kind === 'fork';
+            nextTab.kind === 'fork' ||
+            nextTab.kind === 'context';
           const inheritedSessionId = (() => {
             if (
               !isToolPromotion ||
@@ -1499,7 +1518,9 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                 : `browser:${browserTabId ?? String(seq)}`
               : input.kind === 'fork'
                 ? `fork:${String(seq)}`
-                : `file:${filePath ?? 'README.md'}`);
+                : input.kind === 'context'
+                  ? contextTabId(botId, input.sessionId)
+                  : `file:${filePath ?? 'README.md'}`);
         const computedTitle =
           input.title?.trim() ||
           (input.kind === 'terminal'
@@ -1510,7 +1531,9 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                 : 'Browser'
               : input.kind === 'fork'
                 ? 'btw'
-                : basenameOfPath(filePath ?? 'Files'));
+                : input.kind === 'context'
+                  ? '提示词与上下文'
+                  : basenameOfPath(filePath ?? 'Files'));
 
         let resolvedTab: SpaceTab = {
           id: computedId,
@@ -1723,6 +1746,20 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
           };
         });
         return resolvedTab;
+      },
+
+      openContextTab: (botId, options) => {
+        const cleanSessionId = options?.sessionId?.trim() || undefined;
+        return get().actions.openToolTab(
+          botId,
+          {
+            kind: 'context',
+            id: contextTabId(botId, cleanSessionId),
+            title: options?.title?.trim() || '提示词与上下文',
+            ...(cleanSessionId ? { sessionId: cleanSessionId } : {}),
+          },
+          options?.pane ?? 'secondary',
+        );
       },
 
       selectSpaceTab: (spaceKey, pane, tabId) => {

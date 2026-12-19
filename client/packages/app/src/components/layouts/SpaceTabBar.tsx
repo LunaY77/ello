@@ -4,6 +4,7 @@ import {
   Columns2,
   FileCode2,
   Globe,
+  Layers,
   MessageSquare,
   PanelRightOpen,
   Plus,
@@ -111,6 +112,8 @@ function renderTabKindIcon(kind: SpaceTabKind) {
       return <Globe aria-hidden className="size-3.5 shrink-0 opacity-80" />;
     case 'file':
       return <FileCode2 aria-hidden className="size-3.5 shrink-0 opacity-80" />;
+    case 'context':
+      return <Layers aria-hidden className="size-3.5 shrink-0 opacity-80" />;
     case 'session':
     case 'draft':
     default:

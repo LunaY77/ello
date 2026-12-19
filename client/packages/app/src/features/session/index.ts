@@ -5,6 +5,10 @@ export {
   type SessionComposerProps,
 } from './components/composer/Composer';
 export {
+  ContextPopover,
+  type ContextPopoverProps,
+} from './components/composer/ContextPopover';
+export {
   NewSessionView,
   type NewSessionViewProps,
 } from './components/NewSessionView';

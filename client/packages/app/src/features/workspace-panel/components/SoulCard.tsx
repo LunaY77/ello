@@ -1,7 +1,7 @@
 import { cjk } from '@streamdown/cjk';
 import { code } from '@streamdown/code';
 import { useQueryClient } from '@tanstack/react-query';
-import { Check, ExternalLink } from 'lucide-react';
+import { Check, ExternalLink, Layers } from 'lucide-react';
 import {
   Component,
   useCallback,
@@ -14,16 +14,29 @@ import {
 import { toast } from 'sonner';
 import { Streamdown, type StreamdownTranslations } from 'streamdown';
 
+import { isImeComposingEvent } from '../model/prompt-context-helpers';
+
 import { Button } from '@/components/ui/button';
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { queryKeys, useBotSoul, useShell } from '@/features/connection';
+import {
+  queryKeys,
+  useBotDetail,
+  useBotSoul,
+  useShell,
+} from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import { describeError } from '@/lib/errors';
-import { useSoulMode, useWorkbenchActions } from '@/store/workbench';
+import {
+  botSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+  useSoulMode,
+  useWorkbenchActions,
+} from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const PLUGINS = { code, cjk };
@@ -95,6 +108,8 @@ export interface SoulCardProps {
   standalone?: boolean;
   popout?: boolean;
   onPopout?: () => void;
+  /** 可选覆盖「预览完整提示词」点击行为（默认在右侧分屏打开/聚焦「提示词与上下文」Tab）。 */
+  onPreviewPrompt?: () => void;
 }
 
 /** Bot 人格文档卡片：直连 `GET/PUT /v1/bots/{bot_id}/soul`，写时携带 `expected_etag` 防止覆盖冲突。 */
@@ -104,11 +119,13 @@ export function SoulCard({
   standalone = false,
   popout = false,
   onPopout,
+  onPreviewPrompt,
 }: SoulCardProps) {
   const { locale, t } = useI18n();
   const shell = useShell();
   const queryClient = useQueryClient();
   const soulQuery = useBotSoul(botId);
+  const botDetailQuery = useBotDetail(botId);
 
   const soulMode = useSoulMode();
   const setSoulMode = useWorkbenchActions().setSoulMode;
@@ -187,6 +204,9 @@ export function SoulCard({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (isImeComposingEvent(event)) {
+      return;
+    }
     if (
       (event.metaKey || event.ctrlKey) &&
       !event.altKey &&
@@ -199,6 +219,42 @@ export function SoulCard({
       }
     }
   };
+
+  const handlePreviewPrompt = useCallback(() => {
+    if (onPreviewPrompt) {
+      onPreviewPrompt();
+      return;
+    }
+    const wbState = getWorkbenchState();
+    const layout = wbState.spacesByKey[botSpaceKey(botId)];
+    const primaryActive = layout
+      ? (layout.primary.tabs.find(
+          (tab) => tab.id === layout.primary.activeTabId,
+        ) ?? null)
+      : null;
+    const secondaryActive = layout?.secondary
+      ? (layout.secondary.tabs.find(
+          (tab) => tab.id === layout.secondary?.activeTabId,
+        ) ?? null)
+      : null;
+
+    let activeSessionId: string | null = null;
+    if (primaryActive?.kind === 'session' && primaryActive.sessionId) {
+      activeSessionId = primaryActive.sessionId;
+    } else if (primaryActive?.kind === 'home') {
+      activeSessionId = botDetailQuery.data?.home_session_id ?? null;
+    } else if (
+      secondaryActive?.kind === 'session' &&
+      secondaryActive.sessionId
+    ) {
+      activeSessionId = secondaryActive.sessionId;
+    }
+
+    getWorkbenchActions().openContextTab(botId, {
+      sessionId: activeSessionId,
+      title: t('ctx.tabTitle'),
+    });
+  }, [botDetailQuery.data?.home_session_id, botId, onPreviewPrompt, t]);
 
   const handleCancelEdit = () => {
     setDraft(savedText);
@@ -214,8 +270,8 @@ export function SoulCard({
         standalone && 'm-3 h-[calc(100%-24px)]',
       )}
     >
-      <div className="flex min-h-11 items-center gap-2 border-b border-border py-2 pr-2.5 pl-3.5">
-        <span className="font-mono text-xs font-medium text-foreground">
+      <div className="flex min-h-11 items-center gap-1.5 border-b border-border py-2 pr-2 pl-3">
+        <span className="shrink-0 font-mono text-xs font-medium text-foreground">
           SOUL.md
         </span>
 
@@ -224,23 +280,35 @@ export function SoulCard({
             type="button"
             disabled={saving}
             onClick={() => void saveSoul(draft)}
-            className="inline-flex items-center gap-1 rounded-md bg-primary/12 px-2 py-0.5 text-xs font-medium whitespace-nowrap text-link transition-colors hover:bg-primary/20 disabled:opacity-50"
+            className="inline-flex shrink-0 items-center gap-1 rounded-md bg-primary/12 px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap text-link transition-colors hover:bg-primary/20 disabled:opacity-50"
           >
             {t('bot.unsavedSave')}
           </button>
         ) : (
-          <span className="inline-flex items-center gap-1 text-xs whitespace-nowrap text-muted-foreground">
+          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] whitespace-nowrap text-muted-foreground">
             <Check aria-hidden className="size-3 text-success" />
             {t('bot.saved')}
           </span>
         )}
 
-        <span className="flex-1" />
+        <span className="min-w-0 flex-1" />
+
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          data-testid="soul-preview-prompt-btn"
+          onClick={handlePreviewPrompt}
+          className="h-6 shrink-0 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+        >
+          <Layers aria-hidden className="size-3" />
+          <span>{t('ctx.previewFullPrompt')}</span>
+        </Button>
 
         <div
           role="group"
           aria-label="SOUL.md"
-          className="inline-flex items-center rounded-md border border-border bg-muted p-0.5"
+          className="inline-flex shrink-0 items-center rounded-md border border-border bg-muted p-0.5"
         >
           <button
             type="button"
@@ -249,7 +317,7 @@ export function SoulCard({
               handleModeChange('read');
             }}
             className={cn(
-              'h-6 rounded-[5px] px-2.5 text-xs font-medium transition-colors',
+              'h-6 rounded-[5px] px-2 text-xs font-medium transition-colors',
               soulMode === 'read'
                 ? 'bg-card text-foreground'
                 : 'text-muted-foreground hover:text-foreground',
@@ -264,7 +332,7 @@ export function SoulCard({
               handleModeChange('edit');
             }}
             className={cn(
-              'h-6 rounded-[5px] px-2.5 text-xs font-medium transition-colors',
+              'h-6 rounded-[5px] px-2 text-xs font-medium transition-colors',
               soulMode === 'edit'
                 ? 'bg-card text-foreground'
                 : 'text-muted-foreground hover:text-foreground',

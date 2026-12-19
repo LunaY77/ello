@@ -54,6 +54,10 @@ export {
 } from './components/NewTabLauncher';
 export { PrTab, type PrTabProps } from './components/PrTab';
 export {
+  PromptContextTab,
+  type PromptContextTabProps,
+} from './components/PromptContextTab';
+export {
   PtyTerminalPane,
   type PtyTerminalPaneProps,
 } from './components/PtyTerminalPane';

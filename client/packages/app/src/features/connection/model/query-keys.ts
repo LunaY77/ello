@@ -9,6 +9,7 @@ export const queryKeys = {
   health: () => ['health'] as const,
   bootstrap: () => ['bootstrap'] as const,
   settings: () => ['settings'] as const,
+  globalRules: () => ['settings', 'global-rules'] as const,
   harnesses: () => ['harnesses'] as const,
   agyAuth: () => ['harnesses', 'agy', 'auth'] as const,
   agyQuota: () => ['harnesses', 'agy', 'quota'] as const,
@@ -33,6 +34,9 @@ export const queryKeys = {
   botDetail: (botId: string) => ['bot', botId] as const,
   botSoul: (botId: string) => ['bot', botId, 'soul'] as const,
   botMemory: (botId: string) => ['bot', botId, 'memory'] as const,
+  botMemoryIndex: (botId: string) => ['bot', botId, 'memory-index'] as const,
+  botPromptPreview: (botId: string) =>
+    ['bot', botId, 'prompt-preview'] as const,
   botMemoryTopic: (botId: string, topic: string) =>
     ['bot', botId, 'memory', 'topic', topic] as const,
   botMemoryTidyRuns: (botId: string) =>
@@ -85,6 +89,8 @@ export const queryKeys = {
   sessions: (query: Omit<SessionQuery, 'cursor'> = {}) =>
     ['sessions', query] as const,
   session: (sid: string) => ['session', sid] as const,
+  sessionPromptPreview: (sid: string) =>
+    ['session', sid, 'prompt-preview'] as const,
   transcript: (sid: string) => ['transcript', sid] as const,
   sessionQueue: (sid: string) => ['session', sid, 'queue'] as const,
 

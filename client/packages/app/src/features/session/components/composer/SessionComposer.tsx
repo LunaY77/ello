@@ -2119,6 +2119,18 @@ export function SessionComposer({
               running={running}
               breakdown={contextBreakdown ?? ctx.ctxBreakdown}
               compacting={compacting}
+              onOpenInspector={
+                (ctx.bot?.id ?? botId)
+                  ? () => {
+                      const targetBotId = ctx.bot?.id ?? botId;
+                      if (!targetBotId) return;
+                      getWorkbenchActions().openContextTab(targetBotId, {
+                        sessionId,
+                        title: t('ctx.tabTitle'),
+                      });
+                    }
+                  : undefined
+              }
               onCompact={
                 sessionId && shell
                   ? () => {

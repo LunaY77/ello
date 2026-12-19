@@ -1,4 +1,4 @@
-import { Minimize2 } from 'lucide-react';
+import { Layers, Minimize2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { usePaneActive } from '@/components/layouts';
@@ -37,6 +37,8 @@ export interface ContextPopoverProps {
   breakdown?: ContextBreakdown | null;
   compacting?: boolean;
   onCompact?: () => void;
+  /** 点击「查看提示词与上下文」时打开/聚焦右侧工作台原生 Tab。 */
+  onOpenInspector?: () => void;
   /** 仅用于 Storybook/测试默认展开浮层。 */
   defaultOpen?: boolean;
 }
@@ -56,6 +58,7 @@ export function ContextPopover({
   breakdown,
   compacting = false,
   onCompact,
+  onOpenInspector,
   defaultOpen = false,
 }: ContextPopoverProps) {
   const { t } = useI18n();
@@ -164,7 +167,9 @@ export function ContextPopover({
   const compactTotal = formatCompactTokens(stats.totalTokens);
   const maxLabel = formatMaxTokensLabel(stats.maxTokens);
   const summaryLabel = `${t('ctx.title')} ${compactTotal}/${maxLabel}`;
-  const showCompactAction = Boolean(onCompact) && stats.totalTokens > 0;
+  const showCompactAction =
+    !running && Boolean(onCompact) && stats.totalTokens > 0;
+  const showActionsSection = Boolean(onOpenInspector) || showCompactAction;
 
   return (
     <Popover
@@ -287,44 +292,61 @@ export function ContextPopover({
             </p>
           </div>
         ) : (
-          <>
-            <dl className="mt-2.5 flex flex-col gap-1 text-xs">
-              {stats.rows.map((row) => (
-                <div
-                  key={row.key}
-                  className="flex items-center justify-between gap-2"
-                >
-                  <dt className="truncate text-muted-foreground">
-                    {t(row.key)}
-                  </dt>
-                  <dd className="flex shrink-0 items-center gap-2 font-mono text-2xs tabular-nums">
-                    <span className="text-foreground">
-                      {formatExactTokens(row.tokens)}
-                    </span>
-                    <span className="w-10 text-right text-muted-foreground">
-                      {formatExactContextPct(row.pct)}
-                    </span>
-                  </dd>
-                </div>
-              ))}
-            </dl>
-            {showCompactAction && onCompact && (
-              <div className="mt-3 border-t border-border pt-2.5">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={compacting}
-                  onClick={onCompact}
-                  className="h-7 w-full gap-1.5 text-xs"
-                >
-                  <Minimize2 aria-hidden className="size-3.5" />
-                  <span>{t('ctx.compact')}</span>
-                </Button>
+          <dl className="mt-2.5 flex flex-col gap-1 text-xs">
+            {stats.rows.map((row) => (
+              <div
+                key={row.key}
+                className="flex items-center justify-between gap-2"
+              >
+                <dt className="truncate text-muted-foreground">{t(row.key)}</dt>
+                <dd className="flex shrink-0 items-center gap-2 font-mono text-2xs tabular-nums">
+                  <span className="text-foreground">
+                    {formatExactTokens(row.tokens)}
+                  </span>
+                  <span className="w-10 text-right text-muted-foreground">
+                    {formatExactContextPct(row.pct)}
+                  </span>
+                </dd>
               </div>
-            )}
-          </>
+            ))}
+          </dl>
         )}
+
+        {showActionsSection ? (
+          <div className="mt-3 flex flex-col gap-1.5 border-t border-border pt-2.5">
+            {onOpenInspector ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                data-testid="context-open-inspector"
+                onClick={() => {
+                  clearHoverTimers();
+                  pinnedRef.current = false;
+                  setOpen(false);
+                  onOpenInspector();
+                }}
+                className="ello-press h-7 w-full gap-1.5 border border-border bg-accent text-xs font-medium text-foreground hover:bg-accent/80"
+              >
+                <Layers aria-hidden className="size-3.5" />
+                <span>{t('ctx.inspectPrompt')}</span>
+              </Button>
+            ) : null}
+            {showCompactAction && onCompact ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={compacting}
+                onClick={onCompact}
+                className="ello-press h-7 w-full gap-1.5 text-xs"
+              >
+                <Minimize2 aria-hidden className="size-3.5" />
+                <span>{t('ctx.compact')}</span>
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
       </PopoverContent>
     </Popover>
   );

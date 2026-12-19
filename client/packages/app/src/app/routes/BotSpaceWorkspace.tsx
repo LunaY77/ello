@@ -34,6 +34,7 @@ import {
   ForkThreadTab,
   MarkdownRichPreview,
   NewTabLauncher,
+  PromptContextTab,
   TerminalTab,
 } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
@@ -428,6 +429,15 @@ function SpacePaneContent({
       };
       return (
         <ForkThreadTab key={tab.id} tab={forkMeta} fallbackBotId={botId} />
+      );
+    }
+    case 'context': {
+      return (
+        <PromptContextTab
+          key={tab.id}
+          botId={tab.botId ?? botId}
+          sessionId={tab.sessionId ?? null}
+        />
       );
     }
   }
