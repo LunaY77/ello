@@ -674,6 +674,60 @@ describe('Composer (Tiptap Rich Editor)', () => {
     });
   });
 
+  it('sends worktree_id: null instead of leaking old default worktree_id when switching NewSessionView to a project without worktrees', async () => {
+    const backend = new FakeBackend();
+    const devLead = backend.bots.find((b) => b.id === SEED_BOT_IDS.devLead);
+    const firstProject = backend.projects[0];
+    if (!devLead || !firstProject) {
+      throw new Error('expected seed bot and project');
+    }
+    devLead.project_ids = [firstProject.id];
+
+    const emptyProjectId = 'proj_no_worktrees';
+    backend.projects.push({
+      ...firstProject,
+      id: emptyProjectId,
+      name: 'docs-only',
+      root_path: '/tmp/docs-only',
+    });
+
+    const user = userEvent.setup();
+    const shell = createTestShell(backend);
+    renderWithProviders(
+      <NewSessionView lockedBotId={devLead.id} sessionKind="project" />,
+      { shell },
+    );
+
+    const trigger = await screen.findByTestId('composer-worktree-trigger');
+    await waitFor(() => {
+      expect(trigger).toHaveAttribute('data-workspace-bound', 'true');
+    });
+
+    // 在 Footer 切换到没有 worktree 的第二个项目
+    await user.click(trigger);
+    const popover = await screen.findByTestId('composer-worktree-popover');
+    const docsGroup = within(popover)
+      .getByText('docs-only')
+      .closest('div')?.parentElement;
+    if (!docsGroup) throw new Error('expected docs-only project group');
+    await user.click(within(docsGroup).getByRole('button', { name: 'main' }));
+
+    const box = screen.getByRole('textbox', { name: '消息' });
+    await user.type(box, '在新项目开会话{Enter}');
+
+    await waitFor(() => {
+      const createReq = backend.requests.find(
+        (req) => req.method === 'POST' && req.path === '/v1/sessions',
+      );
+      expect(createReq?.body).toMatchObject({
+        bot_id: devLead.id,
+        session_kind: 'project',
+        project_id: emptyProjectId,
+        worktree_id: null,
+      });
+    });
+  });
+
   it('auto-scrolls .ello-composer-editor during left-button drag selection near edges and cleans up RAF on pointerup', () => {
     const rafQueue: Array<{ id: number; cb: FrameRequestCallback }> = [];
     let nextRafId = 1;

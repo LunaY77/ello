@@ -1471,6 +1471,7 @@ export function SessionComposer({
         })
         .then((updated) => {
           queryClient.setQueryData(queryKeys.session(sessionId), updated);
+          setLocalWorktreeOverride(null);
           void queryClient.invalidateQueries({ queryKey: ['sessions'] });
         })
         .catch((err: unknown) => {

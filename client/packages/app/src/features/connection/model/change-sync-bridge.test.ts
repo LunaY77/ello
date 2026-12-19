@@ -204,12 +204,29 @@ describe('ChangeSyncBridge state_changed delta handling', () => {
     expect(patchedConnectors?.items[0]?.connection_state).toBe('connected');
 
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['inbox'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['bots'] });
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: workItemQueryKeys.all(),
     });
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: queryKeys.session(session.id),
     });
+
+    // 独立验证仅收到 inbox state_changed 时也会失效 ['bots']，确保侧栏 pending_inbox_count 实时清零
+    invalidateSpy.mockClear();
+    emit({
+      seq: 7,
+      event: 'entity.changed',
+      entity: 'inbox',
+      entity_id: 'inb_02',
+      op: 'state_changed',
+      revision: 3,
+      payload: { state: 'resolved' },
+      scope: { bot_id: bot.id, session_id: session.id },
+      at: '2026-12-19T00:00:06Z',
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['inbox'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['bots'] });
 
     bridge.stop();
     controller.abort();

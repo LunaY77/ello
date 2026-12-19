@@ -388,6 +388,7 @@ export class ChangeSyncBridge {
         }
         case 'inbox': {
           needsBootstrap = true;
+          needsBots = true;
           void qc.invalidateQueries({ queryKey: ['inbox'] });
           void qc.invalidateQueries({ queryKey: workItemQueryKeys.all() });
           break;

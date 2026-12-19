@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -493,6 +493,78 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     expect(resolvedLine).toHaveTextContent('内置终端 · 先看终端输出');
     expect(screen.queryByTestId('needs-you-inline-view-btn')).toBeNull();
     expect(screen.queryByTestId('needs-you-inline-open-btn')).toBeNull();
+  });
+
+  it('guards InlineChoiceCard note input against IME composition Enter and caps 30-char ULID badge width', async () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({ title: 'IME 与窄宽 ULID 测试' });
+    const longUlid = 'inb_01MA5WQPWR7RW9HCXZ9YYB7YJF';
+    backend.inbox.unshift({
+      id: longUlid,
+      kind: 'choice',
+      state: 'pending',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_id: session.id,
+      run_id: 'run-ime-1',
+      title: '确认是否启用中文输入法组字保护？',
+      summary: '',
+      payload: {
+        question: '确认是否启用中文输入法组字保护？',
+        options: [
+          { id: 'yes', label: '启用保护', recommended: true },
+          { id: 'no', label: '保持现状', recommended: false },
+        ],
+      },
+      resolution: null,
+      created_at: '2026-12-19T08:10:00.000Z',
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    });
+    backend.startRun(session.id, 'run-ime-1');
+    backend.appendOwnerMessage(session.id, '测试组字');
+    backend.endRun(session.id);
+
+    open(backend, session.id);
+
+    const card = await screen.findByTestId('inline-choice-card');
+    const idBadge = within(card).getByTestId('inline-choice-id-badge');
+    expect(idBadge).toHaveAttribute('title', `#${longUlid}`);
+    expect(idBadge).toHaveClass('max-w-[110px]');
+
+    const noteInput = within(card).getByTestId('inline-choice-note');
+    fireEvent.change(noteInput, { target: { value: 'zhongwen' } });
+
+    // 模拟中文 IME 组字确认 Enter（isComposing: true / keyCode: 229）：绝不可误触提交
+    fireEvent.keyDown(noteInput, {
+      key: 'Enter',
+      isComposing: true,
+      keyCode: 229,
+    });
+    expect(
+      backend.requests.filter(
+        (req) =>
+          req.method === 'POST' && req.path === `/v1/inbox/${longUlid}/resolve`,
+      ),
+    ).toHaveLength(0);
+    expect(backend.inbox.find((item) => item.id === longUlid)?.state).toBe(
+      'pending',
+    );
+
+    // 组字结束后的普通 Enter 正常提交并同步刷新 bots 缓存
+    fireEvent.keyDown(noteInput, {
+      key: 'Enter',
+      isComposing: false,
+      keyCode: 13,
+    });
+    await waitFor(() => {
+      expect(backend.inbox.find((item) => item.id === longUlid)?.state).toBe(
+        'resolved',
+      );
+    });
+    expect(
+      await screen.findByTestId('inline-choice-resolved'),
+    ).toHaveTextContent('启用保护 · zhongwen');
   });
 
   it('C20 R5.6: NeedsYouInlinePrompt renders single-line [Needs you] [Open], opens right panel items tab, and converges when resolved', async () => {

@@ -11,8 +11,6 @@ export interface BotAttentionSummary {
   lastActiveAt: string | null;
   latestPreview: string | null;
   avatarStatus: AvatarBadgeStatus;
-  /** 关联最新待处理审批/问询所在的会话 ID（用于精准直达）。 */
-  pendingSessionId?: string | null;
   /** 最新待处理审批/问询标题（用于悬停提示，避免与 planned 工作项混淆）。 */
   pendingTitle?: string | null;
 }
@@ -60,10 +58,6 @@ export function computeBotAttention(
   const p0Suppressed = dnd.enabled && !dnd.allowP0Bypass;
   const needsYouCount = p0Suppressed ? 0 : rawNeedsYou;
   const primaryPendingInbox = botPendingInbox[0] ?? null;
-  const pendingSessionId =
-    needsYouCount > 0
-      ? (primaryPendingInbox?.session_id ?? waitingSessions[0]?.id ?? null)
-      : null;
   const pendingTitle =
     needsYouCount > 0 ? primaryPendingInbox?.title.trim() || null : null;
 
@@ -101,7 +95,6 @@ export function computeBotAttention(
     lastActiveAt,
     latestPreview,
     avatarStatus,
-    pendingSessionId,
     pendingTitle,
   };
 }

@@ -58,6 +58,7 @@ export function InlineChoiceCard({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [localAnswer, setLocalAnswer] = useState<string | null>(null);
+  const composingRef = useRef(false);
   const lockedRef = useRef(false);
   const idempotencyRef = useRef<{ sig: string; key: string } | null>(null);
 
@@ -118,11 +119,13 @@ export function InlineChoiceCard({
         setLocalAnswer(answerSummary);
       }
       void queryClient.invalidateQueries({ queryKey: ['inbox'] });
+      void queryClient.invalidateQueries({ queryKey: ['bots'] });
     } catch (reason) {
       if (isConflict(reason)) {
         idempotencyRef.current = null;
         setLocalAnswer(ALREADY_ANSWERED_TEXT);
         void queryClient.invalidateQueries({ queryKey: ['inbox'] });
+        void queryClient.invalidateQueries({ queryKey: ['bots'] });
         onAlreadyResolved?.();
       } else {
         setError(describeError(reason).text);
@@ -174,8 +177,8 @@ export function InlineChoiceCard({
       data-security-surface="true"
       className="security-surface my-1 flex flex-col gap-3 rounded-[10px] border border-[var(--sec-border)] bg-[var(--sec-surface)] px-4 py-3.5 text-[var(--sec-fg)] shadow-[var(--sec-shadow)]"
     >
-      <div className="flex items-start justify-between gap-2.5">
-        <div className="flex min-w-0 flex-1 items-start gap-2.5">
+      <div className="flex flex-wrap items-start justify-between gap-x-2.5 gap-y-1.5">
+        <div className="flex min-w-0 flex-1 basis-[200px] items-start gap-2.5">
           <span
             aria-hidden
             title={pick({ zh: '等待你的选择', en: 'Waiting for your choice' })}
@@ -187,8 +190,12 @@ export function InlineChoiceCard({
             {title}
           </div>
         </div>
-        <span className="inline-flex h-5 shrink-0 items-center rounded-[5px] border border-[var(--sec-border)] bg-[var(--sec-code-bg)] px-1.5 font-mono text-[11px] font-medium text-[var(--sec-muted)] tabular-nums">
-          #{approval.id}
+        <span
+          title={`#${approval.id}`}
+          data-testid="inline-choice-id-badge"
+          className="inline-flex h-5 max-w-[110px] shrink-0 items-center rounded-[5px] border border-[var(--sec-border)] bg-[var(--sec-code-bg)] px-1.5 font-mono text-[11px] font-medium text-[var(--sec-muted)] tabular-nums"
+        >
+          <span className="truncate">#{approval.id}</span>
         </span>
       </div>
 
@@ -264,7 +271,20 @@ export function InlineChoiceCard({
             onChange={(event) => {
               setNote(event.target.value);
             }}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+            }}
             onKeyDown={(event) => {
+              if (
+                composingRef.current ||
+                event.nativeEvent.isComposing ||
+                event.key === 'Process'
+              ) {
+                return;
+              }
               if (event.key === 'Enter' && !event.shiftKey) {
                 event.preventDefault();
                 void handleSubmit();

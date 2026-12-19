@@ -85,6 +85,7 @@ import {
   useSessions,
   useShell,
 } from '@/features/connection';
+import { resolveDefaultSessionWorkspace } from '@/features/session';
 import {
   destroyPtyEntriesByPrefix,
   usePtyStore,
@@ -636,17 +637,12 @@ export function Sidebar({
   const handleNewBotChat = useCallback(
     async (bot: Bot) => {
       if (!shell) return;
-      const defaultProjectId = bot.project_ids[0] ?? null;
-      const projectWts = defaultProjectId
-        ? worktrees.filter((wt) => wt.project_id === defaultProjectId)
-        : [];
-      const defaultWorktree =
-        projectWts.find((wt) => wt.is_primary) ?? projectWts[0] ?? null;
+      const workspace = resolveDefaultSessionWorkspace({ bot, worktrees });
       try {
         const created = await shell.api.createSession({
           bot_id: bot.id,
-          project_id: defaultProjectId,
-          worktree_id: defaultWorktree?.id ?? null,
+          project_id: workspace.projectId,
+          worktree_id: workspace.worktreeId,
           session_kind: 'project',
           title: '',
         });

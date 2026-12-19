@@ -184,11 +184,17 @@ export function NewSessionView(props: NewSessionViewProps) {
           const boundProjectId =
             resolvedKind === 'home'
               ? null
-              : (meta?.projectId ?? defaultWorkspace.projectId ?? null);
+              : meta?.projectId !== undefined
+                ? meta.projectId
+                : defaultWorkspace.projectId;
           const boundWorktreeId =
             resolvedKind === 'home'
               ? null
-              : (meta?.worktreeId ?? defaultWorkspace.worktreeId ?? null);
+              : meta?.worktreeId !== undefined
+                ? meta.worktreeId
+                : boundProjectId === defaultWorkspace.projectId
+                  ? defaultWorkspace.worktreeId
+                  : null;
           void shell
             .sendNew(
               {
