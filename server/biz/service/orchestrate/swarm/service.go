@@ -1131,7 +1131,7 @@ func (s *Service) hydrateAssignedSessionDiagnostics(ctx context.Context, session
 	var pendingInboxes []*model.InboxItem
 	if err := s.db.ReaderDB.WithContext(ctx).
 		Model(&model.InboxItem{}).
-		Select("id, session_id, kind, title, created_at").
+		Select("id, session_id, kind, title, summary, created_at").
 		Where("session_id IN ? AND state = ? AND kind IN ?", sessionIDs, "pending", ports.BlockingApprovalInboxKinds()).
 		Order("created_at ASC, id ASC").
 		Find(&pendingInboxes).Error; err != nil {
@@ -1152,6 +1152,7 @@ func (s *Service) hydrateAssignedSessionDiagnostics(ctx context.Context, session
 				ID:        item.ID,
 				Kind:      item.Kind,
 				Title:     title,
+				Summary:   ports.SanitizePendingApprovalSummary(item.Summary, s.redactor),
 				CreatedAt: item.CreatedAt,
 			})
 		}

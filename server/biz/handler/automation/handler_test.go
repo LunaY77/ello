@@ -427,3 +427,142 @@ func TestHertzAll15AutomationRoutesE2E(t *testing.T) {
 		t.Fatalf("DELETE profile expected 204, got %d", w.Code)
 	}
 }
+
+func TestInternalBrowserProfilesAndAutoDefaultOpen(t *testing.T) {
+	h := newHertzTestHarness(t)
+	authAdmin := ut.Header{Key: "Authorization", Value: "Bearer admin-tok"}
+	runHdr := ut.Header{Key: "X-Test-Run-Token", Value: "valid-run"}
+
+	// 1. Zero profiles: internal /profiles returns empty items slice; internal /open without
+	//    profile_id returns actionable 404 RESOURCE_NOT_FOUND (never MISSING_AUTH).
+	wEmpty := doReq(h.engine, http.MethodPost, "/internal/v1/browser/profiles", "", runHdr)
+	if wEmpty.Code != http.StatusOK {
+		t.Fatalf("internal /profiles (empty DB) expected 200, got %d body=%s", wEmpty.Code, wEmpty.Body.String())
+	}
+	var emptyResp struct {
+		OK     bool                        `json:"ok"`
+		Action string                      `json:"action"`
+		Data   InternalBrowserProfilesData `json:"data"`
+	}
+	if err := json.Unmarshal(wEmpty.Body.Bytes(), &emptyResp); err != nil || !emptyResp.OK || emptyResp.Action != "profiles" || len(emptyResp.Data.Items) != 0 {
+		t.Fatalf("unexpected empty internal /profiles response: %s (err=%v)", wEmpty.Body.String(), err)
+	}
+
+	wNoProf := doReq(h.engine, http.MethodPost, "/internal/v1/browser/open", `{"url":"http://127.0.0.1:3000/home"}`, runHdr)
+	if wNoProf.Code != http.StatusNotFound || !bytes.Contains(wNoProf.Body.Bytes(), []byte("RESOURCE_NOT_FOUND")) {
+		t.Fatalf("internal /open with zero profiles expected 404 RESOURCE_NOT_FOUND, got %d body=%s", wNoProf.Code, wNoProf.Body.String())
+	}
+	// Explicit JSON null for profile_id still fails strict validation (422).
+	if wNull := doReq(h.engine, http.MethodPost, "/internal/v1/browser/open", `{"profile_id":null,"url":"http://127.0.0.1:3000/home"}`, runHdr); wNull.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("internal /open with profile_id=null expected 422, got %d body=%s", wNull.Code, wNull.Body.String())
+	}
+	// Invalid scope_kind and unknown body keys on /profiles return 422.
+	if wBadScope := doReq(h.engine, http.MethodPost, "/internal/v1/browser/profiles", `{"scope_kind":"bogus"}`, runHdr); wBadScope.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("internal /profiles invalid scope_kind expected 422, got %d body=%s", wBadScope.Code, wBadScope.Body.String())
+	}
+	if wUnknown := doReq(h.engine, http.MethodPost, "/internal/v1/browser/profiles", `{"extra":"nope"}`, runHdr); wUnknown.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("internal /profiles unknown key expected 422, got %d body=%s", wUnknown.Code, wUnknown.Body.String())
+	}
+
+	createProfile := func(body string) {
+		t.Helper()
+		w := doReq(h.engine, http.MethodPost, "/v1/browser/profiles", body, authAdmin)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("POST /v1/browser/profiles (%s) = %d body=%s", body, w.Code, w.Body.String())
+		}
+	}
+
+	// 2. Seed profiles owned by another bot and another project — they must stay hidden
+	//    from this run scope and must never be auto-selected.
+	createProfile(`{"profile_id":"bprof_other_bot","name":"Other Bot","scope_kind":"bot","owner_id":"bot_intruder"}`)
+	createProfile(`{"profile_id":"bprof_other_proj","name":"Other Proj","scope_kind":"project","owner_id":"proj_intruder"}`)
+
+	wHidden := doReq(h.engine, http.MethodPost, "/internal/v1/browser/profiles", `{}`, runHdr)
+	if wHidden.Code != http.StatusOK || bytes.Contains(wHidden.Body.Bytes(), []byte("bprof_other_bot")) || bytes.Contains(wHidden.Body.Bytes(), []byte("bprof_other_proj")) {
+		t.Fatalf("other-scoped profiles leaked into internal /profiles: code=%d body=%s", wHidden.Code, wHidden.Body.String())
+	}
+	if wNoVis := doReq(h.engine, http.MethodPost, "/internal/v1/browser/open", `{"profile_id":"","url":"http://127.0.0.1:3000/home"}`, runHdr); wNoVis.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when only other-scoped profiles exist, got %d body=%s", wNoVis.Code, wNoVis.Body.String())
+	}
+
+	// 3. Seed global first -> global default -> project -> bot, verifying priority at each tier.
+	openDefaultProfile := func(url string) string {
+		t.Helper()
+		w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/open", `{"profile_id":"","url":"`+url+`"}`, runHdr)
+		if w.Code != http.StatusOK {
+			t.Fatalf("internal /open (auto profile) expected 200, got %d body=%s", w.Code, w.Body.String())
+		}
+		var resp struct {
+			OK   bool            `json:"ok"`
+			Data browser.TabView `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || !resp.OK || resp.Data.BrowserTabID == "" {
+			t.Fatalf("decode auto-opened tab: %v body=%s", err, w.Body.String())
+		}
+		return resp.Data.ProfileID
+	}
+
+	createProfile(`{"profile_id":"bprof_global_1","name":"Secondary Global","scope_kind":"global"}`)
+	if got := openDefaultProfile("http://127.0.0.1:3000/g1"); got != "bprof_global_1" {
+		t.Fatalf("auto profile with single global = %q, want bprof_global_1", got)
+	}
+
+	createProfile(`{"profile_id":"bprof_global_def","name":"default","scope_kind":"global"}`)
+	if got := openDefaultProfile("http://127.0.0.1:3000/gdef"); got != "bprof_global_def" {
+		t.Fatalf("auto profile with named default global = %q, want bprof_global_def", got)
+	}
+
+	createProfile(`{"profile_id":"bprof_proj_own","name":"Project Profile","scope_kind":"project","owner_id":"` + h.projectID + `"}`)
+	if got := openDefaultProfile("http://127.0.0.1:3000/proj"); got != "bprof_proj_own" {
+		t.Fatalf("auto profile with project profile = %q, want bprof_proj_own", got)
+	}
+
+	createProfile(`{"profile_id":"bprof_bot_own","name":"Bot Profile","scope_kind":"bot","owner_id":"` + h.botID + `"}`)
+	if got := openDefaultProfile("http://127.0.0.1:3000/bot"); got != "bprof_bot_own" {
+		t.Fatalf("auto profile with bot profile = %q, want bprof_bot_own", got)
+	}
+
+	// 4. Verify internal /profiles returns strictly the 5 safe fields and supports scope_kind filter.
+	wList := doReq(h.engine, http.MethodPost, "/internal/v1/browser/profiles", `{}`, runHdr)
+	if wList.Code != http.StatusOK {
+		t.Fatalf("internal /profiles expected 200, got %d body=%s", wList.Code, wList.Body.String())
+	}
+	var rawEnvelope struct {
+		OK     bool   `json:"ok"`
+		Action string `json:"action"`
+		Data   struct {
+			Items []map[string]any `json:"items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(wList.Body.Bytes(), &rawEnvelope); err != nil || !rawEnvelope.OK || len(rawEnvelope.Data.Items) != 4 {
+		t.Fatalf("expected 4 visible profiles, got err=%v body=%s", err, wList.Body.String())
+	}
+	allowedKeys := map[string]struct{}{
+		"id":            {},
+		"name":          {},
+		"scope_kind":    {},
+		"owner_id":      {},
+		"partition_key": {},
+	}
+	for _, item := range rawEnvelope.Data.Items {
+		if len(item) != len(allowedKeys) {
+			t.Fatalf("internal profile item has unexpected field count: %+v", item)
+		}
+		for k := range item {
+			if _, ok := allowedKeys[k]; !ok {
+				t.Fatalf("internal profile item exposed forbidden field %q: %+v", k, item)
+			}
+		}
+	}
+
+	wFiltered := doReq(h.engine, http.MethodPost, "/internal/v1/browser/profiles", `{"scope_kind":"global"}`, runHdr)
+	if wFiltered.Code != http.StatusOK {
+		t.Fatalf("internal /profiles scope_kind=global expected 200, got %d body=%s", wFiltered.Code, wFiltered.Body.String())
+	}
+	var filteredResp struct {
+		Data InternalBrowserProfilesData `json:"data"`
+	}
+	if err := json.Unmarshal(wFiltered.Body.Bytes(), &filteredResp); err != nil || len(filteredResp.Data.Items) != 2 {
+		t.Fatalf("expected 2 global profiles, got err=%v body=%s", err, wFiltered.Body.String())
+	}
+}

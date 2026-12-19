@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/LunaY77/ello/cli/internal/api"
+	"github.com/LunaY77/ello/cli/internal/transport"
 )
 
 func newBrowserCmd(rt *cliRuntime) *cobra.Command {
@@ -29,6 +31,22 @@ func newBrowserCmd(rt *cliRuntime) *cobra.Command {
 	return browserCmd
 }
 
+type internalBrowserProfileView struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	ScopeKind    string `json:"scope_kind"`
+	OwnerID      string `json:"owner_id,omitempty"`
+	PartitionKey string `json:"partition_key"`
+}
+
+type internalBrowserProfilesEnvelope struct {
+	OK     bool   `json:"ok"`
+	Action string `json:"action"`
+	Data   struct {
+		Items []internalBrowserProfileView `json:"items"`
+	} `json:"data"`
+}
+
 func newBrowserProfilesCmd(rt *cliRuntime) *cobra.Command {
 	var scopeKind string
 	cmd := &cobra.Command{
@@ -37,19 +55,20 @@ func newBrowserProfilesCmd(rt *cliRuntime) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			const hint = "ello browser profiles [--scope-kind global|bot|project] [--json|--text]"
+			trimmedScope := strings.TrimSpace(scopeKind)
+			if rt.hasBridgeConfig(cmd) {
+				return runBridgeBrowserProfiles(cmd, rt, trimmedScope, hint)
+			}
+
 			client, err := rt.publicClient(cmd, hint)
 			if err != nil {
 				return err
 			}
 			resp, err := client.ListBrowserProfiles(cmd.Context(), &api.ListBrowserProfilesRequest{
-				ScopeKind: strings.TrimSpace(scopeKind),
+				ScopeKind: trimmedScope,
 			})
 			if err != nil {
-				errHint := hint
-				if rt.hasBridgeConfig(cmd) && rt.resolvePublicToken(cmd) == "" {
-					errHint = "Scoped Agent runs do not hold local_admin credentials for GET /v1/browser/profiles; pass --profile-id '<pid>' directly to 'ello browser open' or use 'ello space browser open <url> --json'."
-				}
-				return rt.failAPI(err, errHint)
+				return rt.failAPI(err, hint)
 			}
 			if rt.isJSON() {
 				return rt.printer().WriteJSON(resp)
@@ -63,6 +82,41 @@ func newBrowserProfilesCmd(rt *cliRuntime) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&scopeKind, "scope-kind", "", "Optional profile scope filter: global|bot|project")
 	return cmd
+}
+
+// runBridgeBrowserProfiles queries the read-only POST /internal/v1/browser/profiles
+// bridge action so scoped Agent runs can discover safe profile metadata without
+// requiring local_admin public control-plane credentials.
+func runBridgeBrowserProfiles(cmd *cobra.Command, rt *cliRuntime, scopeKind, hint string) error {
+	_, creds, err := rt.bridgeClient(cmd, hint)
+	if err != nil {
+		return err
+	}
+	tr, err := transport.NewClient(transport.Config{
+		BaseURL:      creds.URL,
+		Token:        creds.Token,
+		Headers:      creds.Headers,
+		RequireLocal: true,
+	})
+	if err != nil {
+		return rt.fail("INVALID_BRIDGE_URL", err.Error(), hint, 1, nil)
+	}
+	var envelope internalBrowserProfilesEnvelope
+	payload := &api.InternalBrowserProfilesPayload{ScopeKind: scopeKind}
+	if err := tr.DoJSON(cmd.Context(), http.MethodPost, "/internal/v1/browser/profiles", nil, payload, &envelope); err != nil {
+		return rt.failAPI(err, hint)
+	}
+	if envelope.Data.Items == nil {
+		envelope.Data.Items = []internalBrowserProfileView{}
+	}
+	if rt.isJSON() {
+		return rt.printer().WriteJSON(envelope)
+	}
+	rows := make([][]string, 0, len(envelope.Data.Items))
+	for _, p := range envelope.Data.Items {
+		rows = append(rows, []string{p.ID, p.Name, p.ScopeKind, p.OwnerID, p.PartitionKey})
+	}
+	return rt.printer().WriteTable([]string{"ID", "NAME", "SCOPE_KIND", "OWNER_ID", "PARTITION_KEY"}, rows)
 }
 
 func newBrowserTabsCmd(rt *cliRuntime) *cobra.Command {
@@ -120,7 +174,7 @@ func newBrowserOpenCmd(rt *cliRuntime) *cobra.Command {
 				return rt.failValidation("Target URL must not be empty.", hint)
 			}
 			resolvedProfileID := strings.TrimSpace(profileID)
-			if resolvedProfileID == "" {
+			if resolvedProfileID == "" && !rt.hasBridgeConfig(cmd) {
 				autoID, err := resolveDefaultBrowserProfileID(cmd, rt, hint)
 				if err != nil {
 					return err
@@ -141,7 +195,7 @@ func newBrowserOpenCmd(rt *cliRuntime) *cobra.Command {
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
-			return renderMapOrJSON(rt, resp, "ok", "browser_tab_id", "url", "title")
+			return renderBrowserOpenResult(rt, resp)
 		},
 	}
 	cmd.Flags().StringVar(&profileID, "profile-id", "", "Browser profile ID (auto-selected when a single or unique global/default profile exists)")
@@ -150,6 +204,30 @@ func newBrowserOpenCmd(rt *cliRuntime) *cobra.Command {
 	cmd.Flags().BoolVar(&pinned, "pinned", false, "Pin the opened tab")
 	cmd.Flags().StringVar(&computerTarget, "computer-target", "", "Optional target host policy")
 	return cmd
+}
+
+func renderBrowserOpenResult(rt *cliRuntime, resp map[string]any) error {
+	if rt.isJSON() {
+		return rt.printer().WriteJSON(resp)
+	}
+	pairs := make([][2]string, 0, 5)
+	appendKVIfPresent(&pairs, "OK", resp["ok"])
+	if tabID := firstNonEmpty(mapString(resp, "browser_tab_id"), nestedMapString(resp, "data", "browser_tab_id")); tabID != "" {
+		pairs = append(pairs, [2]string{"BROWSER_TAB_ID", tabID})
+	}
+	if pid := firstNonEmpty(mapString(resp, "profile_id"), nestedMapString(resp, "data", "profile_id")); pid != "" {
+		pairs = append(pairs, [2]string{"PROFILE_ID", pid})
+	}
+	if u := firstNonEmpty(mapString(resp, "url"), nestedMapString(resp, "data", "url")); u != "" {
+		pairs = append(pairs, [2]string{"URL", u})
+	}
+	if t := firstNonEmpty(mapString(resp, "title"), nestedMapString(resp, "data", "title")); t != "" {
+		pairs = append(pairs, [2]string{"TITLE", t})
+	}
+	if len(pairs) == 0 {
+		return rt.printer().WriteJSON(resp)
+	}
+	return rt.printer().WriteKV(pairs)
 }
 
 // resolveDefaultBrowserProfileID queries GET /v1/browser/profiles to pick an

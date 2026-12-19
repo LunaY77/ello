@@ -315,7 +315,7 @@ func (s *Service) inspectTargetSessionState(ctx context.Context, targetSID strin
 	var pendingInbox []*model.InboxItem
 	if err := s.db.ReaderDB.WithContext(ctx).
 		Model(&model.InboxItem{}).
-		Select("id, kind, title, created_at").
+		Select("id, kind, title, summary, created_at").
 		Where("session_id = ? AND state = ? AND kind IN ?", trimmedSID, "pending", ports.BlockingApprovalInboxKinds()).
 		Order("created_at ASC, id ASC").
 		Find(&pendingInbox).Error; err == nil && len(pendingInbox) > 0 {
@@ -331,6 +331,7 @@ func (s *Service) inspectTargetSessionState(ctx context.Context, targetSID strin
 				ID:        pendingInbox[i].ID,
 				Kind:      pendingInbox[i].Kind,
 				Title:     title,
+				Summary:   ports.SanitizePendingApprovalSummary(pendingInbox[i].Summary, s.redactor),
 				CreatedAt: pendingInbox[i].CreatedAt,
 			}
 		}

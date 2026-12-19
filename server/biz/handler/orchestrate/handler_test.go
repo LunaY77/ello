@@ -723,3 +723,76 @@ func TestWriteInternalDomainErrorLogsRedacted5xx(t *testing.T) {
 		t.Fatalf("secret leaked into slog output: %s", logged)
 	}
 }
+
+func TestInternalSwarmStatusAndMailAskExposeRedactedApprovalSummary(t *testing.T) {
+	env := newE2EEnv(t)
+	ctx := context.Background()
+	leadHdr := ut.Header{Key: "X-Test-Run-Token", Value: "lead-run"}
+
+	// 1. Spawn a Swarm task assigned to dev.
+	spawnRec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/spawn",
+		`{"to":"dev","title":"Verify approval summary","dispatch_run":false}`, leadHdr)
+	if spawnRec.Code != http.StatusOK {
+		t.Fatalf("spawn = %d body=%s", spawnRec.Code, spawnRec.Body.String())
+	}
+	var spawnResp InternalSwarmSpawnResponse
+	if err := json.Unmarshal(spawnRec.Body.Bytes(), &spawnResp); err != nil || spawnResp.Task == nil || spawnResp.Task.AssignedSessionID == nil {
+		t.Fatalf("decode spawn response: err=%v body=%s", err, spawnRec.Body.String())
+	}
+	assignedSID := *spawnResp.Task.AssignedSessionID
+
+	// 2. Seed a pending cmd inbox item on the assigned session containing a secret and >240 chars.
+	const leakedSecret = "sk-live-secret-token-9999888877776666"
+	rawSummary := "run_command: deploy --api-key=" + leakedSecret + "\n" + strings.Repeat("flag-data-", 30)
+	now := env.db.NowISO()
+	if err := env.db.WriterQuery.InboxItem.WithContext(ctx).Create(&model.InboxItem{
+		ID:          "inb_http_approval_1",
+		Kind:        "cmd",
+		State:       "pending",
+		BotID:       env.dev.botID,
+		SessionID:   &assignedSID,
+		Title:       "Approve run_command",
+		Summary:     rawSummary,
+		PayloadJSON: `{"tool":"run_command"}`,
+		Revision:    1,
+		CreatedAt:   now,
+	}); err != nil {
+		t.Fatalf("seed inbox item: %v", err)
+	}
+
+	// 3. POST /internal/v1/swarm/status returns redacted, bounded summary.
+	statusRec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/status",
+		`{"swarm_id":"`+spawnResp.SwarmID+`"}`, leadHdr)
+	if statusRec.Code != http.StatusOK {
+		t.Fatalf("swarm status = %d body=%s", statusRec.Code, statusRec.Body.String())
+	}
+	if strings.Contains(statusRec.Body.String(), leakedSecret) {
+		t.Fatalf("secret leaked in POST /internal/v1/swarm/status response: %s", statusRec.Body.String())
+	}
+	var statusResp InternalSwarmStatusResponse
+	if err := json.Unmarshal(statusRec.Body.Bytes(), &statusResp); err != nil || len(statusResp.Tasks) != 1 || len(statusResp.Tasks[0].PendingApprovals) != 1 {
+		t.Fatalf("unexpected swarm status response: err=%v body=%s", err, statusRec.Body.String())
+	}
+	swarmSummary := statusResp.Tasks[0].PendingApprovals[0].Summary
+	if !strings.Contains(swarmSummary, "run_command: deploy") || !strings.HasSuffix(swarmSummary, "...") || len([]rune(swarmSummary)) > ports.MaxPendingApprovalSummaryRunes {
+		t.Fatalf("unexpected swarm approval summary: %q", swarmSummary)
+	}
+
+	// 4. POST /internal/v1/mail/ask (non-blocking against same target session) returns redacted, bounded summary.
+	askRec := doJSON(env.engine, http.MethodPost, "/internal/v1/mail/ask",
+		`{"to":"`+assignedSID+`","question":"Are you blocked?","swarm_id":"`+spawnResp.SwarmID+`","wait":false}`, leadHdr)
+	if askRec.Code != http.StatusOK {
+		t.Fatalf("mail ask = %d body=%s", askRec.Code, askRec.Body.String())
+	}
+	if strings.Contains(askRec.Body.String(), leakedSecret) {
+		t.Fatalf("secret leaked in POST /internal/v1/mail/ask response: %s", askRec.Body.String())
+	}
+	var askResp InternalMailAskResponse
+	if err := json.Unmarshal(askRec.Body.Bytes(), &askResp); err != nil || len(askResp.TargetPendingApprovals) != 1 {
+		t.Fatalf("unexpected mail ask response: err=%v body=%s", err, askRec.Body.String())
+	}
+	askSummary := askResp.TargetPendingApprovals[0].Summary
+	if askSummary != swarmSummary {
+		t.Fatalf("mail ask summary %q != swarm status summary %q", askSummary, swarmSummary)
+	}
+}
