@@ -347,6 +347,11 @@ func (s *Service) updateWorkItemInTx(
 		if err := assertLegalTransition(row, *in.Status, in.Force); err != nil {
 			return nil, err
 		}
+		if *in.Status == StatusNeedsYou {
+			if err := ensurePendingInboxForNeedsYouInTx(ctx, tx, row.ID); err != nil {
+				return nil, err
+			}
+		}
 		if *in.Status == StatusDone {
 			if err := enforceDoneClosingGatesInTx(ctx, tx, s.logger, row, effectiveTaskID, in.Force, in.ForceReason, now); err != nil {
 				return nil, err
@@ -1051,6 +1056,7 @@ func (s *Service) loadItemProjections(
 		Select("d.item_id, d.depends_on_item_id").
 		Joins("JOIN work_items AS up ON up.id = d.depends_on_item_id").
 		Where("d.item_id IN ? AND up.status <> ?", itemIDs, "done").
+		Order("d.created_at ASC, d.depends_on_item_id ASC").
 		Scan(&depPairs).Error; err != nil {
 		return nil, nil, nil, err
 	}

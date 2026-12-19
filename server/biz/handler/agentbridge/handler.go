@@ -1,7 +1,8 @@
-// Package agentbridge implements thin Hertz HTTP handlers for the 21
+// Package agentbridge implements thin Hertz HTTP handlers for the
 // local-only Internal Agent Bridge routes (/internal/v1/ask,
-// /internal/v1/bots/offer, /internal/v1/items/*, /internal/v1/memory/*,
-// /internal/v1/workbench/*, /internal/v1/worktree*).
+// /internal/v1/bots*, /internal/v1/whoami, /internal/v1/session,
+// /internal/v1/items/*, /internal/v1/memory/*, /internal/v1/workbench/*,
+// /internal/v1/worktree*).
 // These routes are physically isolated from public OpenAPI and public routers.
 package agentbridge
 
@@ -14,6 +15,7 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 
+	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	botinbox "github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	botmemory "github.com/LunaY77/ello/server/biz/service/bot/memory"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
@@ -55,29 +57,94 @@ type BotOfferService interface {
 	) (*sessionsvc.BotCreateOfferResponse, error)
 }
 
+// BotDirectoryService provides read-only Bot metadata lookups for the internal
+// agent bridge without exposing credentials or admin mutation methods.
+type BotDirectoryService interface {
+	List(ctx context.Context, opts botsvc.ListBotsOptions) (*botsvc.Page, error)
+	Get(ctx context.Context, botID string) (*botsvc.View, error)
+}
+
+// SessionIntrospectService provides read-only session metadata and JSONL record
+// queries for internal agent introspection and bot offer status lookups.
+type SessionIntrospectService interface {
+	GetSession(ctx context.Context, sessionID string) (*sessionsvc.Response, error)
+	ListSessions(ctx context.Context, req sessionsvc.ListRequest) (*sessionsvc.ListResponse, error)
+	ListRecords(ctx context.Context, sessionID string, req sessionsvc.RecordsRequest) (*sessionsvc.RecordsResponse, error)
+}
+
+// WorktreePathResolver resolves a worktree ID to its local filesystem path.
+type WorktreePathResolver func(ctx context.Context, worktreeID string) (string, error)
+
+// PublicURLProvider returns the live loopback control-plane URL (ELLO_URL).
+type PublicURLProvider func() string
+
 // WorktreeEnvelope wraps internal worktree bridge payloads in {ok: true, data: ...}.
 type WorktreeEnvelope struct {
 	OK   bool `json:"ok"`
 	Data any  `json:"data"`
 }
 
-// Handler wires all 21 local-only Internal Agent Bridge routes to
+// Handler wires all local-only Internal Agent Bridge routes to
 // biz/service/session, biz/service/bot, and biz/service/workspacert via explicit
 // constructor injection.
 type Handler struct {
-	botOffers BotOfferService
-	memory    *botmemory.Service
-	items     *workitem.Service
-	inbox     *botinbox.Service
-	waiters   *botinbox.AskWaiterRegistry
-	workbench *wsworkbench.Service
-	worktrees *wsrt.InternalWorktreeService
-	redactor  SecretRedactor
-	slots     SlotReleaser
+	botOffers        BotOfferService
+	bots             BotDirectoryService
+	sessions         SessionIntrospectService
+	memory           *botmemory.Service
+	items            *workitem.Service
+	inbox            *botinbox.Service
+	waiters          *botinbox.AskWaiterRegistry
+	workbench        *wsworkbench.Service
+	worktrees        *wsrt.InternalWorktreeService
+	worktreePathFn   WorktreePathResolver
+	publicURLFn      PublicURLProvider
+	bundledSkillPath string
+	redactor         SecretRedactor
+	slots            SlotReleaser
 }
 
 // HandlerOption customizes optional dependencies on the Agent Bridge Handler.
 type HandlerOption func(*Handler)
+
+// WithBots attaches a read-only BotDirectoryService for GET /internal/v1/bots
+// and caller identity introspection.
+func WithBots(b BotDirectoryService) HandlerOption {
+	return func(h *Handler) {
+		h.bots = b
+	}
+}
+
+// WithSessions attaches a read-only SessionIntrospectService for session
+// summary, whoami, and bot offer status queries.
+func WithSessions(s SessionIntrospectService) HandlerOption {
+	return func(h *Handler) {
+		h.sessions = s
+	}
+}
+
+// WithWorktreePathResolver attaches a callback resolving worktree IDs to local
+// filesystem paths for whoami and session introspection.
+func WithWorktreePathResolver(fn WorktreePathResolver) HandlerOption {
+	return func(h *Handler) {
+		h.worktreePathFn = fn
+	}
+}
+
+// WithPublicURLProvider attaches a callback returning the live loopback ELLO_URL.
+func WithPublicURLProvider(fn PublicURLProvider) HandlerOption {
+	return func(h *Handler) {
+		h.publicURLFn = fn
+	}
+}
+
+// WithBundledSkillPath configures the local bundled skills/ello path surfaced
+// by GET /internal/v1/whoami.
+func WithBundledSkillPath(p string) HandlerOption {
+	return func(h *Handler) {
+		h.bundledSkillPath = strings.TrimSpace(p)
+	}
+}
 
 // WithRedactor attaches a SecretRedactor to scrub internal bridge text outputs.
 func WithRedactor(r SecretRedactor) HandlerOption {
@@ -122,6 +189,9 @@ func NewHandler(
 		items:     items,
 		inbox:     inbox,
 		waiters:   waiters,
+	}
+	if si, ok := botOffers.(SessionIntrospectService); ok {
+		h.sessions = si
 	}
 	for _, opt := range opts {
 		if opt != nil {

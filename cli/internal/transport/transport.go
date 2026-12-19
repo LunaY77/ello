@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -38,12 +39,63 @@ type APIError struct {
 	Code       string         `json:"code"`
 	Message    string         `json:"message"`
 	Retryable  bool           `json:"retryable"`
+	Endpoint   string         `json:"endpoint,omitempty"`
 	Details    map[string]any `json:"details,omitempty"`
 }
 
 // Error implements the error interface.
 func (e *APIError) Error() string {
 	return fmt.Sprintf("api error %d (%s): %s", e.StatusCode, e.Code, e.Message)
+}
+
+// RequestError describes a network or transport-level failure when dialing
+// or reading from an Ello control-plane or internal bridge endpoint.
+type RequestError struct {
+	Method   string
+	Path     string
+	Endpoint string
+	Kind     string // "connection_refused", "timeout", or "transport"
+	Err      error
+}
+
+// Error implements the error interface.
+func (e *RequestError) Error() string {
+	if e == nil {
+		return "transport error"
+	}
+	return fmt.Sprintf("execute %s %s (%s): %v", e.Method, e.Path, e.Endpoint, e.Err)
+}
+
+// Unwrap exposes the underlying network error for errors.Is/errors.As.
+func (e *RequestError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+func classifyTransportError(err error) string {
+	if err == nil {
+		return "transport"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return "timeout"
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return "connection_refused"
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "connection refused") || strings.Contains(lower, "actively refused") {
+		return "connection_refused"
+	}
+	if strings.Contains(lower, "client.timeout") || strings.Contains(lower, "i/o timeout") {
+		return "timeout"
+	}
+	return "transport"
 }
 
 type apiErrorEnvelope struct {
@@ -62,6 +114,7 @@ type apiErrorEnvelope struct {
 // Client sends authenticated JSON requests over loopback HTTP, HTTPS, or UDS.
 type Client struct {
 	baseURL    string
+	endpoint   string
 	token      string
 	headers    map[string]string
 	httpClient *http.Client
@@ -98,9 +151,10 @@ func NewClient(cfg Config) (*Client, error) {
 			},
 		}
 		return &Client{
-			baseURL: "http://unix",
-			token:   cfg.Token,
-			headers: headers,
+			baseURL:  "http://unix",
+			endpoint: raw,
+			token:    cfg.Token,
+			headers:  headers,
 			httpClient: &http.Client{
 				Transport:     tr,
 				Timeout:       timeout,
@@ -114,10 +168,12 @@ func NewClient(cfg Config) (*Client, error) {
 		return nil, err
 	}
 
+	cleanBase := strings.TrimRight(parsed.String(), "/")
 	return &Client{
-		baseURL: strings.TrimRight(parsed.String(), "/"),
-		token:   cfg.Token,
-		headers: headers,
+		baseURL:  cleanBase,
+		endpoint: cleanBase,
+		token:    cfg.Token,
+		headers:  headers,
 		httpClient: &http.Client{
 			Timeout:       timeout,
 			CheckRedirect: rejectRedirect,
@@ -135,6 +191,7 @@ func (c *Client) WithTimeout(timeout time.Duration) *Client {
 	cloneHTTP.Timeout = timeout
 	return &Client{
 		baseURL:    c.baseURL,
+		endpoint:   c.endpoint,
 		token:      c.token,
 		headers:    c.headers,
 		httpClient: &cloneHTTP,
@@ -343,7 +400,13 @@ func (c *Client) DoJSON(ctx context.Context, method, reqPath string, query url.V
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("execute %s %s: %w", method, reqPath, err)
+		return &RequestError{
+			Method:   method,
+			Path:     reqPath,
+			Endpoint: c.endpoint,
+			Kind:     classifyTransportError(err),
+			Err:      err,
+		}
 	}
 	defer func() {
 		_ = resp.Body.Close()
@@ -355,7 +418,9 @@ func (c *Client) DoJSON(ctx context.Context, method, reqPath string, query url.V
 	}
 
 	if resp.StatusCode >= 400 {
-		return decodeAPIError(resp.StatusCode, rawResp)
+		apiErr := decodeAPIError(resp.StatusCode, rawResp)
+		apiErr.Endpoint = c.endpoint
+		return apiErr
 	}
 	if dst == nil || len(bytes.TrimSpace(rawResp)) == 0 {
 		return nil

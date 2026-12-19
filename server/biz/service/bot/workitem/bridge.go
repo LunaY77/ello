@@ -8,7 +8,9 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -75,11 +77,24 @@ func (s *Service) InternalListItems(ctx context.Context, caller InternalCallerSc
 	if !unscopedParent {
 		if callerSwarmID != "" {
 			db = db.Where(
-				"(owner_bot_id = ? OR origin_bot_id = ? OR swarm_task_id IN (SELECT id FROM swarm_tasks WHERE swarm_id = ?))",
+				"(owner_bot_id = ? OR origin_bot_id = ?"+
+					" OR swarm_task_id IN (SELECT id FROM swarm_tasks WHERE swarm_id = ?)"+
+					" OR id IN (SELECT work_item_id FROM swarm_tasks WHERE work_item_id IS NOT NULL AND (assigned_bot_id = ? OR origin_bot_id = ? OR swarm_id = ?))"+
+					" OR id IN (SELECT item_id FROM work_item_shares WHERE bot_id = ?))",
+				caller.BotID, caller.BotID,
+				callerSwarmID,
 				caller.BotID, caller.BotID, callerSwarmID,
+				caller.BotID,
 			)
 		} else {
-			db = db.Where("(owner_bot_id = ? OR origin_bot_id = ?)", caller.BotID, caller.BotID)
+			db = db.Where(
+				"(owner_bot_id = ? OR origin_bot_id = ?"+
+					" OR id IN (SELECT work_item_id FROM swarm_tasks WHERE work_item_id IS NOT NULL AND (assigned_bot_id = ? OR origin_bot_id = ?))"+
+					" OR id IN (SELECT item_id FROM work_item_shares WHERE bot_id = ?))",
+				caller.BotID, caller.BotID,
+				caller.BotID, caller.BotID,
+				caller.BotID,
+			)
 		}
 	}
 
@@ -137,7 +152,7 @@ func (s *Service) InternalCreateItem(ctx context.Context, caller InternalCallerS
 		if err != nil {
 			return nil, err
 		}
-		if err := s.assertInternalScope(ctx, depRow, caller, false); err != nil {
+		if err := s.assertInternalScope(ctx, depRow, caller, true); err != nil {
 			return nil, err
 		}
 	}
@@ -212,6 +227,100 @@ func (s *Service) InternalAddLink(ctx context.Context, caller InternalCallerScop
 		return nil, err
 	}
 	return s.AddLink(ctx, itemID, in)
+}
+
+// InternalShareItem grants another active Bot explicit read or write access to
+// itemID. Only callers holding write scope on itemID may grant or update shares.
+func (s *Service) InternalShareItem(
+	ctx context.Context,
+	caller InternalCallerScope,
+	itemID, targetBotRef string,
+	accessLevel ShareAccessLevel,
+) (*ShareView, error) {
+	row, err := s.loadReadRow(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.assertInternalScope(ctx, row, caller, false); err != nil {
+		return nil, err
+	}
+	if accessLevel == "" {
+		accessLevel = ShareAccessRead
+	}
+	if accessLevel != ShareAccessRead && accessLevel != ShareAccessWrite {
+		return nil, errno.ValidationError.WithMessage(
+			fmt.Sprintf("Invalid share access_level %q (allowed: read, write).", accessLevel),
+		)
+	}
+	targetBotID, err := s.ResolveOwnerBotID(ctx, targetBotRef)
+	if err != nil {
+		return nil, err
+	}
+	targetBotRow, err := s.db.ReaderQuery.Bot.WithContext(ctx).
+		Select(s.db.ReaderQuery.Bot.ID, s.db.ReaderQuery.Bot.Name).
+		Where(s.db.ReaderQuery.Bot.ID.Eq(targetBotID)).
+		First()
+	if err != nil {
+		return nil, err
+	}
+
+	now := s.db.NowISO()
+	grantedBy := caller.BotID
+	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		item, err := loadWorkItemOr404InTx(ctx, tx, itemID)
+		if err != nil {
+			return nil, err
+		}
+		sh := tx.WorkItemShare
+		existing, findErr := sh.WithContext(ctx).
+			Where(sh.ItemID.Eq(itemID), sh.BotID.Eq(targetBotID)).
+			First()
+		switch {
+		case findErr == nil && existing != nil:
+			if _, err := sh.WithContext(ctx).
+				Where(sh.ItemID.Eq(itemID), sh.BotID.Eq(targetBotID)).
+				UpdateSimple(
+					sh.AccessLevel.Value(string(accessLevel)),
+					sh.GrantedByBotID.Value(grantedBy),
+					sh.CreatedAt.Value(now),
+				); err != nil {
+				return nil, err
+			}
+		case errors.Is(findErr, gorm.ErrRecordNotFound):
+			if err := sh.WithContext(ctx).Create(&model.WorkItemShare{
+				ItemID:         itemID,
+				BotID:          targetBotID,
+				AccessLevel:    string(accessLevel),
+				GrantedByBotID: &grantedBy,
+				CreatedAt:      now,
+			}); err != nil {
+				return nil, err
+			}
+		default:
+			return nil, findErr
+		}
+		return touchWorkItemInTx(ctx, tx, item, now)
+	}); err != nil {
+		return nil, err
+	}
+	return &ShareView{
+		ItemID:         itemID,
+		BotID:          targetBotID,
+		BotName:        targetBotRow.Name,
+		AccessLevel:    accessLevel,
+		GrantedByBotID: &grantedBy,
+		CreatedAt:      now,
+	}, nil
+}
+
+// CountSessionItems returns the number of work items directly associated with sessionID.
+func (s *Service) CountSessionItems(ctx context.Context, sessionID string) (int64, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return 0, nil
+	}
+	return s.db.ReaderQuery.WorkItem.WithContext(ctx).
+		Where(s.db.ReaderQuery.WorkItem.SessionID.Eq(sessionID)).
+		Count()
 }
 
 func (s *Service) loadReadRow(ctx context.Context, itemID string) (*model.WorkItem, error) {
@@ -301,6 +410,20 @@ func (s *Service) hasInternalWriteScope(
 			}
 		}
 	}
+	// Explicit work_item_shares with access_level='write' also confer write scope.
+	shareWriteCnt, sErr := s.db.ReaderQuery.WorkItemShare.WithContext(ctx).
+		Where(
+			s.db.ReaderQuery.WorkItemShare.ItemID.Eq(row.ID),
+			s.db.ReaderQuery.WorkItemShare.BotID.Eq(caller.BotID),
+			s.db.ReaderQuery.WorkItemShare.AccessLevel.Eq(string(ShareAccessWrite)),
+		).
+		Count()
+	if sErr != nil {
+		return false, callerSwarm, sErr
+	}
+	if shareWriteCnt > 0 {
+		return true, callerSwarm, nil
+	}
 	return false, callerSwarm, nil
 }
 
@@ -308,16 +431,17 @@ func (s *Service) assertInternalScope(
 	ctx context.Context,
 	row *model.WorkItem,
 	caller InternalCallerScope,
-	allowChildParentReadonly bool,
+	allowReadOnly bool,
 ) error {
-	allowed, _, err := s.hasInternalWriteScope(ctx, row, caller, "")
+	allowed, callerSwarm, err := s.hasInternalWriteScope(ctx, row, caller, "")
 	if err != nil {
 		return err
 	}
 	if allowed {
 		return nil
 	}
-	if allowChildParentReadonly {
+	if allowReadOnly {
+		// 1. Child->parent readonly visibility.
 		cnt, cErr := s.db.ReaderQuery.WorkItem.WithContext(ctx).
 			Where(
 				s.db.ReaderQuery.WorkItem.ParentItemID.Eq(row.ID),
@@ -327,10 +451,46 @@ func (s *Service) assertInternalScope(
 		if cErr == nil && cnt > 0 {
 			return nil
 		}
+		// 2. Explicit work_item_shares read (or write) grant.
+		shareCnt, shErr := s.db.ReaderQuery.WorkItemShare.WithContext(ctx).
+			Where(
+				s.db.ReaderQuery.WorkItemShare.ItemID.Eq(row.ID),
+				s.db.ReaderQuery.WorkItemShare.BotID.Eq(caller.BotID),
+			).
+			Count()
+		if shErr != nil {
+			return shErr
+		}
+		if shareCnt > 0 {
+			return nil
+		}
+		// 3. Reverse swarm_tasks.work_item_id link for assigned/origin Bot or same Swarm.
+		if ok, rErr := s.hasReverseSwarmTaskReadScope(ctx, row.ID, caller.BotID, callerSwarm); rErr != nil {
+			return rErr
+		} else if ok {
+			return nil
+		}
 	}
 	return errno.WorkItemScopeForbidden.WithMessage(
 		fmt.Sprintf("Bot %q is not authorized to access work item %q.", caller.BotID, row.ID),
 	).WithDetails(map[string]string{"item_id": row.ID, "caller_bot_id": caller.BotID})
+}
+
+func (s *Service) hasReverseSwarmTaskReadScope(
+	ctx context.Context,
+	itemID, callerBotID, callerSwarmID string,
+) (bool, error) {
+	q := s.db.ReaderDB.WithContext(ctx).Model(&model.SwarmTask{}).Where("work_item_id = ?", itemID)
+	if callerSwarmID != "" {
+		q = q.Where("(assigned_bot_id = ? OR origin_bot_id = ? OR swarm_id = ?)", callerBotID, callerBotID, callerSwarmID)
+	} else {
+		q = q.Where("(assigned_bot_id = ? OR origin_bot_id = ?)", callerBotID, callerBotID)
+	}
+	var cnt int64
+	if err := q.Count(&cnt).Error; err != nil {
+		return false, err
+	}
+	return cnt > 0, nil
 }
 
 func isBotOwnerOrOrigin(row *model.WorkItem, botID string) bool {

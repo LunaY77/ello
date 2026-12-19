@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestNewClientHostSafetyGuard(t *testing.T) {
@@ -273,10 +274,50 @@ func TestNewClientRequireLocalAndHeadersAndBridgeErrors(t *testing.T) {
 	}
 	err = c.DoJSON(context.Background(), http.MethodPost, "/internal/v1/swarm/complete", nil, map[string]string{"task_id": "t1"}, nil)
 	var apiErr *APIError
-	if !errors.As(err, &apiErr) || apiErr.Code != "STALE_DISPATCH" || apiErr.StatusCode != http.StatusConflict {
-		t.Fatalf("expected STALE_DISPATCH APIError, got %v", err)
+	if !errors.As(err, &apiErr) || apiErr.Code != "STALE_DISPATCH" || apiErr.StatusCode != http.StatusConflict || apiErr.Endpoint != srv.URL {
+		t.Fatalf("expected STALE_DISPATCH APIError with Endpoint=%q, got %v", srv.URL, err)
 	}
 	if gotRunID != "run_1" || gotBotID != "bot_1" {
 		t.Fatalf("missing scope headers: run=%q bot=%q", gotRunID, gotBotID)
+	}
+}
+
+func TestRequestErrorClassificationAndEndpoint(t *testing.T) {
+	// 1. Closed local port produces RequestError with Kind="connection_refused" and attempted Endpoint.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	closedAddr := "http://" + ln.Addr().String()
+	_ = ln.Close()
+
+	c, err := NewClient(Config{BaseURL: closedAddr, Timeout: 2 * time.Second})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	err = c.DoJSON(context.Background(), http.MethodGet, "/healthz", nil, nil, nil)
+	var trErr *RequestError
+	if !errors.As(err, &trErr) || trErr.Kind != "connection_refused" || trErr.Endpoint != closedAddr {
+		t.Fatalf("expected connection_refused RequestError for %s, got %#v (err=%v)", closedAddr, trErr, err)
+	}
+
+	// 2. Slow server triggers Kind="timeout".
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer slow.Close()
+
+	slowClient, err := NewClient(Config{BaseURL: slow.URL, Timeout: 30 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("NewClient slow: %v", err)
+	}
+	err = slowClient.DoJSON(context.Background(), http.MethodGet, "/healthz", nil, nil, nil)
+	trErr = nil
+	if !errors.As(err, &trErr) || trErr.Kind != "timeout" || trErr.Endpoint != slow.URL {
+		t.Fatalf("expected timeout RequestError for %s, got %#v (err=%v)", slow.URL, trErr, err)
 	}
 }

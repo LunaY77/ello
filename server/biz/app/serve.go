@@ -6,11 +6,24 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
+
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
+
+// serverDiscoveryFile is atomically published to $ELLO_DATA_DIR/run/server.json
+// when ello-server begins accepting traffic and removed on clean shutdown when
+// the recorded PID matches the exiting process.
+type serverDiscoveryFile struct {
+	URL       string `json:"url"`
+	PID       int    `json:"pid"`
+	StartedAt string `json:"started_at"`
+}
 
 // Serve runs both the public Hertz server and the isolated local-only Internal
 // Agent Bridge Hertz server until ctx is cancelled, then performs graceful shutdown.
@@ -90,6 +103,9 @@ func waitListenerAccepting(ctx context.Context, network, addr string, runErrCh <
 }
 
 func (a *App) emitReady() error {
+	if err := a.writeServerDiscoveryFile(); err != nil {
+		return err
+	}
 	ev := ReadyEvent{
 		Event:        "server_listening",
 		Addr:         a.Addr,
@@ -121,4 +137,81 @@ func (a *App) emitReady() error {
 		_, _ = fmt.Fprintf(a.readyWriter, "%s\n", string(raw))
 	}
 	return nil
+}
+
+func (a *App) serverDiscoveryPath() string {
+	if a == nil {
+		return ""
+	}
+	dataDir := ""
+	if a.domains != nil && strings.TrimSpace(a.domains.dataDir) != "" {
+		dataDir = strings.TrimSpace(a.domains.dataDir)
+	} else if strings.TrimSpace(a.TokenPath) != "" {
+		dataDir = filepath.Dir(strings.TrimSpace(a.TokenPath))
+	}
+	if dataDir == "" {
+		return ""
+	}
+	return filepath.Join(dataDir, "run", "server.json")
+}
+
+func (a *App) writeServerDiscoveryFile() error {
+	discPath := a.serverDiscoveryPath()
+	publicURL := normalizeLoopbackPublicURL(a.BaseURL)
+	if discPath == "" || publicURL == "" {
+		return nil
+	}
+	payload := serverDiscoveryFile{
+		URL:       publicURL,
+		PID:       os.Getpid(),
+		StartedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("marshal server discovery file: %w", err)
+	}
+	if err := safefs.ReplaceFileAtomic(discPath, append(raw, '\n'), 0o600, true); err != nil {
+		return fmt.Errorf("publish server discovery file: %w", err)
+	}
+	return nil
+}
+
+// normalizeLoopbackPublicURL converts a bound listener URL (including wildcard
+// hosts 0.0.0.0 or ::) into a dialable loopback URL suitable for local CLI and
+// subprocess discovery. Non-loopback or invalid URLs return "".
+func normalizeLoopbackPublicURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(trimmed), "unix://") {
+		return trimmed
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	host := u.Hostname()
+	port := u.Port()
+	switch {
+	case host == "0.0.0.0":
+		host = "127.0.0.1"
+	case host == "::":
+		host = "::1"
+	case !isLoopbackBindHost(host):
+		return ""
+	}
+	if port != "" {
+		u.Host = net.JoinHostPort(host, port)
+	} else {
+		u.Host = host
+	}
+	u.Scheme = scheme
+	u.RawQuery = ""
+	u.Fragment = ""
+	return strings.TrimRight(u.String(), "/")
 }

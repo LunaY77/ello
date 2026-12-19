@@ -337,7 +337,7 @@ func TestMintRunSubprocessEnvPreservedAcrossAllFourHarnessChains(t *testing.T) {
 	t.Setenv("PATH", minPath)
 	envMap, extraPass, cleanup := MintRunSubprocessEnv(ctx, nil, tokens, "http://127.0.0.1:43120", scheduler.RunExecRequest{
 		RunID: "run_all_harnesses", SessionID: "sess_2", BotID: "bot_2",
-	})
+	}, "http://0.0.0.0:8765")
 	if envMap == nil || cleanup == nil {
 		t.Fatal("MintRunSubprocessEnv returned nil envMap or cleanup")
 	}
@@ -349,6 +349,12 @@ func TestMintRunSubprocessEnvPreservedAcrossAllFourHarnessChains(t *testing.T) {
 	}
 	if envMap["ELLO_CLI_COMMAND"] != cliBin {
 		t.Fatalf("minted ELLO_CLI_COMMAND = %q, want %q", envMap["ELLO_CLI_COMMAND"], cliBin)
+	}
+	if envMap["ELLO_URL"] != "http://127.0.0.1:8765" {
+		t.Fatalf("minted ELLO_URL = %q, want %q", envMap["ELLO_URL"], "http://127.0.0.1:8765")
+	}
+	if _, leaked := envMap["ELLO_API_TOKEN"]; leaked {
+		t.Fatal("MintRunSubprocessEnv must never inject ELLO_API_TOKEN")
 	}
 
 	hostBase := []string{
@@ -384,6 +390,9 @@ func TestMintRunSubprocessEnvPreservedAcrossAllFourHarnessChains(t *testing.T) {
 		}
 		if kv["ELLO_INTERNAL_URL"] != "http://127.0.0.1:43120" {
 			t.Fatalf("%s: ELLO_INTERNAL_URL = %q", name, kv["ELLO_INTERNAL_URL"])
+		}
+		if kv["ELLO_URL"] != "http://127.0.0.1:8765" {
+			t.Fatalf("%s: ELLO_URL = %q, want http://127.0.0.1:8765", name, kv["ELLO_URL"])
 		}
 		for _, forbidden := range []string{"ELLO_API_TOKEN", "OPENAI_API_KEY"} {
 			if _, leaked := kv[forbidden]; leaked {

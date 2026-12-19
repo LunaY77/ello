@@ -110,6 +110,8 @@ func newRootCmdWithRuntime(out, errOut io.Writer) (*cobra.Command, *cliRuntime) 
 		newSwarmCmd(rt),
 		newMailCmd(rt),
 		newWorktreeCmd(rt),
+		newWhoAmICmd(rt),
+		newSessionCmd(rt),
 	)
 	return root, rt
 }

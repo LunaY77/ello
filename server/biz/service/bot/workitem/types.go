@@ -69,6 +69,25 @@ const (
 // LinkKind classifies a work_item_links target reference.
 type LinkKind string
 
+// ShareAccessLevel defines the explicit access granted via work_item_shares.
+type ShareAccessLevel string
+
+// Canonical work item share access levels enforced by ck_work_item_shares_access_level.
+const (
+	ShareAccessRead  ShareAccessLevel = "read"
+	ShareAccessWrite ShareAccessLevel = "write"
+)
+
+// ShareView represents a persisted cross-Bot work item share grant.
+type ShareView struct {
+	ItemID         string           `json:"item_id"`
+	BotID          string           `json:"bot_id"`
+	BotName        string           `json:"bot_name"`
+	AccessLevel    ShareAccessLevel `json:"access_level"`
+	GrantedByBotID *string          `json:"granted_by_bot_id,omitempty"`
+	CreatedAt      string           `json:"created_at"`
+}
+
 // Canonical work item link kinds enforced by ck_work_item_links_kind.
 const (
 	LinkKindSession       LinkKind = "session"

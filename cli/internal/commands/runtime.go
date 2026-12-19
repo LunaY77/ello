@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,6 +60,12 @@ type GlobalFlags struct {
 	DataDir       string
 	JSONMode      bool
 	TextMode      bool
+}
+
+type serverDiscoveryPayload struct {
+	URL       string `json:"url"`
+	PID       int    `json:"pid"`
+	StartedAt string `json:"started_at"`
 }
 
 type runAuthFilePayload struct {
@@ -114,9 +122,73 @@ func (r *cliRuntime) failValidation(message, hint string) error {
 func (r *cliRuntime) failAPI(err error, hint string) error {
 	var apiErr *transport.APIError
 	if errors.As(err, &apiErr) {
-		return r.fail(apiErr.Code, apiErr.Message, hint, 1, apiErr.Details)
+		details := make(map[string]any, len(apiErr.Details)+1)
+		maps.Copy(details, apiErr.Details)
+		if apiErr.Endpoint != "" {
+			if _, exists := details["endpoint"]; !exists {
+				details["endpoint"] = apiErr.Endpoint
+			}
+		}
+		if len(details) == 0 {
+			details = nil
+		}
+		resolvedHint := buildAPIErrorHint(apiErr, hint, r.hasBridgeConfig(nil))
+		return r.fail(apiErr.Code, apiErr.Message, resolvedHint, 1, details)
+	}
+	var trErr *transport.RequestError
+	if errors.As(err, &trErr) {
+		details := map[string]any{
+			"endpoint": trErr.Endpoint,
+			"method":   trErr.Method,
+			"path":     trErr.Path,
+		}
+		if trErr.Err != nil {
+			details["cause"] = trErr.Err.Error()
+		}
+		switch trErr.Kind {
+		case "connection_refused":
+			return r.fail(
+				"CONNECTION_REFUSED",
+				fmt.Sprintf("Could not connect to %s (%s %s): connection refused.", trErr.Endpoint, trErr.Method, trErr.Path),
+				fmt.Sprintf("Verify ello-server is running, run 'ello doctor' to check live endpoint discovery, or set ELLO_URL / --base-url. Usage: %s", hint),
+				1,
+				details,
+			)
+		case "timeout":
+			return r.fail(
+				"REQUEST_TIMEOUT",
+				fmt.Sprintf("Request to %s (%s %s) timed out.", trErr.Endpoint, trErr.Method, trErr.Path),
+				fmt.Sprintf("Check server responsiveness with 'ello doctor' or verify ELLO_URL / --base-url. Usage: %s", hint),
+				1,
+				details,
+			)
+		default:
+			return r.fail(
+				"REQUEST_FAILED",
+				trErr.Error(),
+				fmt.Sprintf("Failed to reach %s. Run 'ello doctor' and verify ELLO_URL / --base-url. Usage: %s", trErr.Endpoint, hint),
+				1,
+				details,
+			)
+		}
 	}
 	return r.fail("REQUEST_FAILED", err.Error(), hint, 1, nil)
+}
+
+func buildAPIErrorHint(apiErr *transport.APIError, baseHint string, inBridgeRun bool) string {
+	if apiErr == nil {
+		return baseHint
+	}
+	if apiErr.Code == "INVALID_RUN_TOKEN" {
+		return fmt.Sprintf("Verify ELLO_RUN_TOKEN and ELLO_INTERNAL_URL with 'ello doctor' or re-run inside an active Ello Agent run. Usage: %s", baseHint)
+	}
+	if apiErr.StatusCode == http.StatusUnauthorized {
+		if inBridgeRun {
+			return fmt.Sprintf("Scoped Agent runs do not hold local_admin credentials for public control-plane routes; prefer internal bridge commands (e.g. 'ello whoami', 'ello bot list', 'ello items ...') or check 'ello doctor'. Usage: %s", baseHint)
+		}
+		return fmt.Sprintf("Authentication failed for %s. Run 'ello doctor' to inspect token status, or pass --token / set ELLO_API_TOKEN. Usage: %s", firstNonEmpty(apiErr.Endpoint, "control plane"), baseHint)
+	}
+	return baseHint
 }
 
 func (r *cliRuntime) dataDir() string {
@@ -140,10 +212,42 @@ func (r *cliRuntime) controlPlaneURL(cmd *cobra.Command) string {
 	if envURL := firstEnv("ELLO_URL", "ELLO_BASE_URL"); envURL != "" {
 		return envURL
 	}
+	if discovered := r.readLiveServerDiscoveryURL(); discovered != "" {
+		return discovered
+	}
 	if strings.TrimSpace(r.flags.BaseURL) != "" {
 		return strings.TrimSpace(r.flags.BaseURL)
 	}
 	return defaultControlPlaneURL
+}
+
+// readLiveServerDiscoveryURL reads $ELLO_DATA_DIR/run/server.json if it is a
+// safe regular file pointing to a valid loopback endpoint owned by a live PID.
+func (r *cliRuntime) readLiveServerDiscoveryURL() string {
+	absDir, err := assertSafeLocalDir(r.dataDir(), true)
+	if err != nil {
+		return ""
+	}
+	discPath := filepath.Join(absDir, "run", "server.json")
+	raw, err := readSafeRegularFile(discPath, maxLocalFileBytes)
+	if err != nil {
+		return ""
+	}
+	var info serverDiscoveryPayload
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return ""
+	}
+	candidate := strings.TrimSpace(info.URL)
+	if candidate == "" || info.PID <= 0 {
+		return ""
+	}
+	if err := transport.ValidateBaseURL(candidate, false, true); err != nil {
+		return ""
+	}
+	if !isProcessAlive(info.PID) {
+		return ""
+	}
+	return candidate
 }
 
 func (r *cliRuntime) resolveTokenPath() (string, error) {
@@ -204,9 +308,11 @@ func (r *cliRuntime) hasBridgeConfig(cmd *cobra.Command) bool {
 func (r *cliRuntime) publicClient(cmd *cobra.Command, hint string) (*api.Client, error) {
 	baseURL := r.controlPlaneURL(cmd)
 	token := r.resolvePublicToken(cmd)
-	// Only auto-load local api.token for loopback or unix socket targets so
-	// local admin credentials are never sent to remote hosts automatically.
-	if token == "" && transport.IsLocalEndpoint(baseURL) {
+	// Security invariant: only auto-load local api.token for loopback/UDS
+	// targets in standalone human sessions. When running inside an Agent Run
+	// (bridge config present) without an explicit --token or ELLO_API_TOKEN,
+	// NEVER read local_admin api.token from disk.
+	if token == "" && !r.hasBridgeConfig(cmd) && transport.IsLocalEndpoint(baseURL) {
 		if diskTok, _, err := r.readLocalToken(); err == nil {
 			token = diskTok
 		}
@@ -310,24 +416,30 @@ func setHeaderIfPresent(dst map[string]string, key, val string) {
 func (r *cliRuntime) bridgeClient(cmd *cobra.Command, hint string) (*api.Client, bridgeCredentials, error) {
 	creds, err := r.resolveBridgeCredentials(cmd)
 	if err != nil {
-		return nil, bridgeCredentials{}, r.fail("MISSING_BRIDGE_CREDENTIALS", err.Error(), hint, 1, nil)
+		return nil, bridgeCredentials{}, r.fail(
+			"MISSING_BRIDGE_CREDENTIALS",
+			err.Error(),
+			fmt.Sprintf("Run 'ello doctor' to inspect bridge environment variables (ELLO_INTERNAL_URL, ELLO_RUN_TOKEN). Usage: %s", hint),
+			1,
+			map[string]any{"required_env": []string{"ELLO_INTERNAL_URL", "ELLO_RUN_TOKEN"}},
+		)
 	}
 	if creds.URL == "" {
 		return nil, bridgeCredentials{}, r.fail(
 			"MISSING_BRIDGE_CREDENTIALS",
 			"ELLO_INTERNAL_URL is not configured in the current run environment.",
-			hint,
+			fmt.Sprintf("This command requires an active Ello Agent Run bridge. Run 'ello doctor' or pass --internal-url / set ELLO_INTERNAL_URL. Usage: %s", hint),
 			1,
-			nil,
+			map[string]any{"missing": "ELLO_INTERNAL_URL"},
 		)
 	}
 	if creds.Token == "" {
 		return nil, bridgeCredentials{}, r.fail(
 			"MISSING_BRIDGE_CREDENTIALS",
 			"ELLO_INTERNAL_TOKEN or ELLO_RUN_TOKEN is not configured in the current run environment.",
-			hint,
+			fmt.Sprintf("This command requires an active Ello Agent Run token. Run 'ello doctor' or pass --internal-token / set ELLO_RUN_TOKEN. Usage: %s", hint),
 			1,
-			nil,
+			map[string]any{"missing": "ELLO_RUN_TOKEN", "endpoint": creds.URL},
 		)
 	}
 	tr, err := transport.NewClient(transport.Config{

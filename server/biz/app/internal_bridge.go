@@ -29,12 +29,17 @@ import (
 
 // MintRunSubprocessEnv mints a single-run token and constructs the isolated
 // environment variables passed into external agent CLI subprocesses.
+//
+// Security invariant: ELLO_URL (loopback public control-plane URL) is injected
+// solely so health/discovery checks hit the live server port; ELLO_API_TOKEN
+// and local admin credentials are NEVER injected or added to extraPass.
 func MintRunSubprocessEnv(
 	ctx context.Context,
 	pair *dal.DBPair,
 	tokens *RunTokenStore,
 	internalURL string,
 	req scheduler.RunExecRequest,
+	publicURLs ...string,
 ) (map[string]string, map[string]struct{}, func()) {
 	if tokens == nil || req.RunID == "" || req.SessionID == "" || req.BotID == "" {
 		return nil, nil, nil
@@ -60,6 +65,11 @@ func MintRunSubprocessEnv(
 		"ELLO_SESSION_ID":   req.SessionID,
 		"ELLO_BOT_ID":       req.BotID,
 		"ELLO_INTERNAL_URL": internalURL,
+	}
+	if len(publicURLs) > 0 {
+		if pubURL := normalizeLoopbackPublicURL(publicURLs[0]); pubURL != "" {
+			env["ELLO_URL"] = pubURL
+		}
 	}
 	if scope.ProjectID != nil && *scope.ProjectID != "" {
 		env["ELLO_PROJECT_ID"] = *scope.ProjectID
@@ -420,20 +430,71 @@ func isLoopbackBindHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+func resolveBundledSkillPath(dataDir string) string {
+	candidates := make([]string, 0, 8)
+	if envPath := strings.TrimSpace(os.Getenv("ELLO_BUNDLED_SKILL_PATH")); envPath != "" {
+		candidates = append(candidates, envPath)
+	}
+	if d := strings.TrimSpace(dataDir); d != "" {
+		candidates = append(candidates, filepath.Join(d, "skills", "ello", "SKILL.md"))
+	}
+	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+		exeDir := filepath.Dir(exe)
+		candidates = append(candidates,
+			filepath.Join(exeDir, "skills", "ello", "SKILL.md"),
+			filepath.Join(exeDir, "..", "skills", "ello", "SKILL.md"),
+			filepath.Join(exeDir, "..", "Resources", "skills", "ello", "SKILL.md"),
+			filepath.Join(exeDir, "..", "resources", "skills", "ello", "SKILL.md"),
+		)
+	}
+	if cwd, err := os.Getwd(); err == nil && strings.TrimSpace(cwd) != "" {
+		candidates = append(candidates, filepath.Join(cwd, "skills", "ello", "SKILL.md"))
+	}
+	for _, cand := range candidates {
+		abs, err := filepath.Abs(cand)
+		if err != nil {
+			continue
+		}
+		if fi, statErr := os.Stat(abs); statErr == nil && fi.Mode().IsRegular() {
+			return abs
+		}
+	}
+	return ""
+}
+
 func buildInternalBridgeServer(
 	opts Options,
+	pair *dal.DBPair,
 	b *domainBundle,
 	drain *DrainState,
 	redactor *SecretRedactorAdapter,
 	idemStore middleware.IdempotencyStore,
 	errWriter io.Writer,
 ) *server.Hertz {
+	wtPathResolver := func(ctx context.Context, worktreeID string) (string, error) {
+		if pair == nil || strings.TrimSpace(worktreeID) == "" {
+			return "", nil
+		}
+		row, err := pair.ReaderQuery.Worktree.WithContext(ctx).
+			Select(pair.ReaderQuery.Worktree.Path).
+			Where(pair.ReaderQuery.Worktree.ID.Eq(worktreeID)).
+			First()
+		if err != nil || row == nil {
+			return "", err
+		}
+		return row.Path, nil
+	}
 	bh := bridgehandler.NewHandler(
 		b.sessionSvc,
 		b.memorySvc,
 		b.workItemSvc,
 		b.inboxSvc,
 		b.askWaiters,
+		bridgehandler.WithBots(b.botSvc),
+		bridgehandler.WithSessions(b.sessionSvc),
+		bridgehandler.WithWorktreePathResolver(wtPathResolver),
+		bridgehandler.WithPublicURLProvider(b.getPublicURL),
+		bridgehandler.WithBundledSkillPath(resolveBundledSkillPath(b.dataDir)),
 		bridgehandler.WithRedactor(redactor),
 		bridgehandler.WithWorkbench(b.workbenchSvc),
 		bridgehandler.WithWorktree(b.internalWorktree),

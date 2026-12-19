@@ -12,14 +12,25 @@ import (
 )
 
 var (
-	validItemPriorities = []string{"p0", "p1", "p2", "p3"}
-	validItemStatuses   = []string{"planned", "in_progress", "needs_you", "waiting", "done", "cancelled"}
+	validItemPriorities  = []string{"p0", "p1", "p2", "p3"}
+	validItemStatuses    = []string{"planned", "in_progress", "needs_you", "waiting", "done", "cancelled"}
+	validItemShareAccess = []string{"read", "write"}
 )
+
+type internalWorkItemUpdateOutput struct {
+	*api.InternalWorkItemView
+	ChangedFields []string `json:"changed_fields"`
+}
+
+type publicWorkItemUpdateOutput struct {
+	*api.WorkItemView
+	ChangedFields []string `json:"changed_fields"`
+}
 
 func newItemsCmd(rt *cliRuntime) *cobra.Command {
 	itemsCmd := &cobra.Command{
 		Use:   "items",
-		Short: "Manage cross-Bot work items (list/show/create/update/done)",
+		Short: "Manage cross-Bot work items (list/show/create/update/done/share)",
 	}
 	itemsCmd.AddCommand(
 		newItemsListCmd(rt),
@@ -27,8 +38,24 @@ func newItemsCmd(rt *cliRuntime) *cobra.Command {
 		newItemsCreateCmd(rt),
 		newItemsUpdateCmd(rt),
 		newItemsDoneCmd(rt),
+		newItemsShareCmd(rt),
 	)
 	return itemsCmd
+}
+
+func normalizeCSVFlags(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		for _, part := range strings.Split(entry, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+	}
+	return out
 }
 
 func formatBlockedBy(ids []string) string {
@@ -38,7 +65,7 @@ func formatBlockedBy(ids []string) string {
 	return strings.Join(ids, ",")
 }
 
-func renderWorkItemMutation(rt *cliRuntime, jsonPayload any, id, status, title string, revision int64) error {
+func renderWorkItemMutation(rt *cliRuntime, jsonPayload any, id, status, title string, revision int64, blockedBy []string) error {
 	if rt.isJSON() {
 		return rt.printer().WriteJSON(jsonPayload)
 	}
@@ -49,7 +76,39 @@ func renderWorkItemMutation(rt *cliRuntime, jsonPayload any, id, status, title s
 	if title != "" {
 		pairs = append(pairs, [2]string{"TITLE", title})
 	}
+	if len(blockedBy) > 0 {
+		pairs = append(pairs, [2]string{"BLOCKED_BY", strings.Join(blockedBy, ", ")})
+	}
 	pairs = append(pairs, [2]string{"REVISION", fmt.Sprintf("%d", revision)})
+	return rt.printer().WriteKV(pairs)
+}
+
+func renderWorkItemUpdate(
+	rt *cliRuntime,
+	jsonPayload any,
+	id, status, priority, owner, title, waitingNote string,
+	revision int64,
+	changedFields []string,
+) error {
+	if rt.isJSON() {
+		return rt.printer().WriteJSON(jsonPayload)
+	}
+	pairs := [][2]string{
+		{"ID", id},
+		{"STATUS", status},
+		{"PRIORITY", priority},
+		{"OWNER", owner},
+		{"TITLE", title},
+	}
+	if strings.TrimSpace(waitingNote) != "" {
+		pairs = append(pairs, [2]string{"WAITING_NOTE", waitingNote})
+	}
+	pairs = append(pairs, [2]string{"REVISION", fmt.Sprintf("%d", revision)})
+	changed := "none"
+	if len(changedFields) > 0 {
+		changed = strings.Join(changedFields, ",")
+	}
+	pairs = append(pairs, [2]string{"CHANGED_FIELDS", changed})
 	return rt.printer().WriteKV(pairs)
 }
 
@@ -238,6 +297,7 @@ func newItemsCreateCmd(rt *cliRuntime) *cobra.Command {
 			if !slices.Contains(validItemStatuses, status) {
 				return rt.failValidation(fmt.Sprintf("Invalid --status %q.", status), hint)
 			}
+			normalizedDeps := normalizeCSVFlags(dependsOn)
 			if rt.hasBridgeConfig(cmd) {
 				client, _, err := rt.bridgeClient(cmd, hint)
 				if err != nil {
@@ -254,12 +314,12 @@ func newItemsCreateCmd(rt *cliRuntime) *cobra.Command {
 					SwarmTaskId:      strings.TrimSpace(swarmTaskID),
 					Priority:         priority,
 					Status:           status,
-					DependsOnItemIds: dependsOn,
+					DependsOnItemIds: normalizedDeps,
 				})
 				if err != nil {
 					return rt.failAPI(err, hint)
 				}
-				return renderWorkItemMutation(rt, resp, resp.Id, resp.Status, resp.Title, resp.Revision)
+				return renderWorkItemMutation(rt, resp, resp.Id, resp.Status, resp.Title, resp.Revision, resp.BlockedByItemIds)
 			}
 
 			client, err := rt.publicClient(cmd, hint)
@@ -277,12 +337,12 @@ func newItemsCreateCmd(rt *cliRuntime) *cobra.Command {
 				SwarmTaskId:      strings.TrimSpace(swarmTaskID),
 				Priority:         priority,
 				Status:           status,
-				DependsOnItemIds: dependsOn,
+				DependsOnItemIds: normalizedDeps,
 			})
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
-			return renderWorkItemMutation(rt, resp, resp.Id, resp.Status, resp.Title, resp.Revision)
+			return renderWorkItemMutation(rt, resp, resp.Id, resp.Status, resp.Title, resp.Revision, resp.BlockedByItemIds)
 		},
 	}
 	cmd.Flags().StringVar(&title, "title", "", "Work item title")
@@ -322,8 +382,13 @@ func updateWorkItem(
 	rt *cliRuntime,
 	itemID string,
 	expectedRev int64,
-	status, owner, title, description, doneMeans, waitingNote, priority, hint string,
+	status, owner, title, description, doneMeans, waitingNote, priority string,
+	changedFields []string,
+	hint string,
 ) error {
+	if changedFields == nil {
+		changedFields = []string{}
+	}
 	if rt.hasBridgeConfig(cmd) {
 		client, _, err := rt.bridgeClient(cmd, hint)
 		if err != nil {
@@ -353,7 +418,11 @@ func updateWorkItem(
 		if err != nil {
 			return rt.failAPI(err, hint)
 		}
-		return renderWorkItemMutation(rt, resp, resp.Id, resp.Status, "", resp.Revision)
+		outPayload := internalWorkItemUpdateOutput{
+			InternalWorkItemView: resp,
+			ChangedFields:        changedFields,
+		}
+		return renderWorkItemUpdate(rt, outPayload, resp.Id, resp.Status, resp.Priority, firstNonEmpty(resp.OwnerBotName, resp.OwnerBotId), resp.Title, resp.WaitingNote, resp.Revision, changedFields)
 	}
 
 	client, err := rt.publicClient(cmd, hint)
@@ -384,7 +453,30 @@ func updateWorkItem(
 	if err != nil {
 		return rt.failAPI(err, hint)
 	}
-	return renderWorkItemMutation(rt, resp, resp.Id, resp.Status, "", resp.Revision)
+	outPayload := publicWorkItemUpdateOutput{
+		WorkItemView:  resp,
+		ChangedFields: changedFields,
+	}
+	return renderWorkItemUpdate(rt, outPayload, resp.Id, resp.Status, resp.Priority, firstNonEmpty(resp.OwnerBotName, resp.OwnerBotId), resp.Title, resp.WaitingNote, resp.Revision, changedFields)
+}
+
+func collectUpdatedItemFields(cmd *cobra.Command) []string {
+	flagMap := [][2]string{
+		{"status", "status"},
+		{"owner", "owner"},
+		{"title", "title"},
+		{"description", "description"},
+		{"done-means", "done_means"},
+		{"waiting-note", "waiting_note"},
+		{"priority", "priority"},
+	}
+	changed := make([]string, 0, len(flagMap))
+	for _, pair := range flagMap {
+		if cmd.Flags().Changed(pair[0]) {
+			changed = append(changed, pair[1])
+		}
+	}
+	return changed
 }
 
 func newItemsUpdateCmd(rt *cliRuntime) *cobra.Command {
@@ -408,17 +500,27 @@ func newItemsUpdateCmd(rt *cliRuntime) *cobra.Command {
 			if itemID == "" {
 				return rt.failValidation("item_id must not be empty.", hint)
 			}
+			if status == "needs_you" {
+				return rt.fail(
+					"INVALID_ARGS",
+					"Cannot transition a work item directly to --status needs_you; orphan needs_you items without a linked decision card are not allowed.",
+					"Use 'ello ask --question \"...\"' (or AskOnItem) to attach a pending decision card and transition the item to needs_you.",
+					2,
+					nil,
+				)
+			}
 			if status != "" && !slices.Contains(validItemStatuses, status) {
 				return rt.failValidation(fmt.Sprintf("Invalid --status %q.", status), hint)
 			}
 			if priority != "" && !slices.Contains(validItemPriorities, priority) {
 				return rt.failValidation(fmt.Sprintf("Invalid --priority %q.", priority), hint)
 			}
-			return updateWorkItem(cmd.Context(), cmd, rt, itemID, expectedRev, status, owner, title, description, doneMeans, waitingNote, priority, hint)
+			changed := collectUpdatedItemFields(cmd)
+			return updateWorkItem(cmd.Context(), cmd, rt, itemID, expectedRev, status, owner, title, description, doneMeans, waitingNote, priority, changed, hint)
 		},
 	}
 	cmd.Flags().Int64Var(&expectedRev, "expected-revision", 0, "Optional expected revision for optimistic lock (auto-fetched if omitted or <= 0)")
-	cmd.Flags().StringVar(&status, "status", "", "Target work item status")
+	cmd.Flags().StringVar(&status, "status", "", "Target work item status (planned|in_progress|waiting|done|cancelled; use 'ello ask' for needs_you)")
 	cmd.Flags().StringVar(&owner, "owner", "", "New owner Bot ID or name")
 	cmd.Flags().StringVar(&title, "title", "", "New work item title")
 	cmd.Flags().StringVar(&description, "description", "", "New work item description")
@@ -443,9 +545,67 @@ func newItemsDoneCmd(rt *cliRuntime) *cobra.Command {
 			if cmd.Flags().Changed("expected-revision") && expectedRev < 1 {
 				return rt.failValidation("--expected-revision must be >= 1.", hint)
 			}
-			return updateWorkItem(cmd.Context(), cmd, rt, itemID, expectedRev, "done", "", "", "", "", "", "", hint)
+			return updateWorkItem(cmd.Context(), cmd, rt, itemID, expectedRev, "done", "", "", "", "", "", "", []string{"status"}, hint)
 		},
 	}
 	cmd.Flags().Int64Var(&expectedRev, "expected-revision", 0, "Expected revision (auto-fetched if omitted)")
+	return cmd
+}
+
+func newItemsShareCmd(rt *cliRuntime) *cobra.Command {
+	var (
+		withBot string
+		access  string
+	)
+	cmd := &cobra.Command{
+		Use:   "share <item_id>",
+		Short: "Share a work item with another Bot (read-only by default, or write)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			const hint = "ello items share <item_id> --with <bot_id_or_name> [--access read|write] [--json|--text]"
+			itemID := strings.TrimSpace(args[0])
+			if itemID == "" {
+				return rt.failValidation("item_id must not be empty.", hint)
+			}
+			target := strings.TrimSpace(withBot)
+			if target == "" {
+				return rt.failValidation("--with is required (target Bot ID or name).", hint)
+			}
+			normAccess := strings.ToLower(strings.TrimSpace(access))
+			if normAccess == "" {
+				normAccess = "read"
+			}
+			if !slices.Contains(validItemShareAccess, normAccess) {
+				return rt.failValidation(fmt.Sprintf("Invalid --access %q (allowed: read, write).", access), hint)
+			}
+			client, _, err := rt.bridgeClient(cmd, hint)
+			if err != nil {
+				return err
+			}
+			resp, err := client.InternalShareWorkItem(cmd.Context(), &api.InternalShareWorkItemRequest{
+				ItemId: itemID,
+				With:   target,
+				Access: normAccess,
+			})
+			if err != nil {
+				return rt.failAPI(err, hint)
+			}
+			if rt.isJSON() {
+				return rt.printer().WriteJSON(resp)
+			}
+			pairs := [][2]string{
+				{"ITEM_ID", resp.ItemId},
+				{"BOT_ID", resp.BotId},
+				{"BOT_NAME", resp.BotName},
+				{"ACCESS_LEVEL", resp.AccessLevel},
+			}
+			if resp.GrantedByBotId != "" {
+				pairs = append(pairs, [2]string{"GRANTED_BY", resp.GrantedByBotId})
+			}
+			return rt.printer().WriteKV(pairs)
+		},
+	}
+	cmd.Flags().StringVar(&withBot, "with", "", "Target Bot ID or name to share with")
+	cmd.Flags().StringVar(&access, "access", "read", "Access level: read|write")
 	return cmd
 }

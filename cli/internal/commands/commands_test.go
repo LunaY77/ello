@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -78,6 +79,16 @@ func writeMockResponse(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/bots":
 		_, _ = w.Write([]byte(`{"items":[{"id":"bot_1","name":"developer","role":"engineer"}]}`))
+	case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/bots":
+		_, _ = w.Write([]byte(`{"items":[{"id":"bot_1","name":"developer","role":"engineer","default_harness_id":"native"}]}`))
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/internal/v1/bots/offers/"):
+		_, _ = w.Write([]byte(`{"offer_id":"off_1","session_id":"sess_1","proposer_bot_id":"bot_1","proposer_bot_name":"developer","status":"created","proposal":{"name":"qa_bot","role":"QA"},"created_bot_id":"bot_2","created_bot_name":"qa_bot","offered_at":"2026-12-19T00:00:00Z","resolved_at":"2026-12-19T00:01:00Z"}`))
+	case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/whoami":
+		_, _ = w.Write([]byte(`{"bot":{"id":"bot_1","name":"developer","role":"engineer","default_harness_id":"native","default_permission_mode":"accept_edits"},"session":{"id":"sess_1","kind":"project","title":"Main","project_id":"proj_1","worktree_id":"wt_1","worktree_path":"/tmp/wt","branch":"feat/307"},"run_id":"run_1","ello_url":"http://127.0.0.1:8765","bundled_skill_path":"/opt/ello/skills/ello/SKILL.md"}`))
+	case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/session":
+		_, _ = w.Write([]byte(`{"id":"sess_1","session_kind":"project","bot_id":"bot_1","bot_name":"developer","title":"Main","harness_id":"native","project_id":"proj_1","worktree_id":"wt_1","worktree_path":"/tmp/wt","branch":"feat/307","queued_count":0,"pending_inbox_count":1,"pending_ask_count":1,"work_item_count":2,"latest_seq":12,"unread_count":0}`))
+	case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/ask":
+		_, _ = w.Write([]byte(`{"items":[{"inbox_item_id":"inb_1","state":"pending","question":"Deploy?","options":["Yes","No"],"recommended":"Yes","created_at":"2026-12-19T00:00:00Z"}]}`))
 	case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/memory/search":
 		_, _ = w.Write([]byte(`{"ok":true,"scope":"bot","items":[{"topic":"arch","scope":"bot","revision":"r1","description":"notes"}]}`))
 	case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/memory/read":
@@ -94,10 +105,12 @@ func writeMockResponse(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/items":
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"id":"witem_2","title":"Created","status":"planned","priority":"p2","revision":1}`))
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/internal/v1/items/") && strings.HasSuffix(r.URL.Path, "/share"):
+		_, _ = w.Write([]byte(`{"item_id":"witem_1","bot_id":"bot_2","bot_name":"reviewer","access_level":"read","granted_by_bot_id":"bot_1","created_at":"2026-12-19T00:00:00Z"}`))
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/internal/v1/items/"):
 		_, _ = w.Write([]byte(`{"id":"witem_1","title":"Ship CLI","status":"in_progress","priority":"p1","owner_bot_name":"developer","revision":4}`))
 	case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/internal/v1/items/"):
-		_, _ = w.Write([]byte(`{"id":"witem_1","title":"Ship CLI","status":"done","revision":5}`))
+		_, _ = w.Write([]byte(`{"id":"witem_1","title":"Ship CLI","status":"done","priority":"p1","owner_bot_name":"developer","waiting_note":"CI","revision":5}`))
 	case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/workbench/list":
 		_, _ = w.Write([]byte(`{"ok":true,"bot_id":"bot_1","session_id":"sess_1","leases":[{"lease_id":"lease_1","level":"run","terminal_ids":["term_1"],"browser_tabs":1}]}`))
 	case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/workbench/terminal/run":
@@ -669,11 +682,18 @@ func TestHelpNeverLeaksTokensFromEnvAndLazyResolutionWorks(t *testing.T) {
 	}
 
 	// Verify lazy env resolution still sends Bearer tokens on actual calls.
-	if _, _, err := runCLI([]string{"bot", "list"}, nil); err != nil {
-		t.Fatalf("bot list with ELLO_API_TOKEN failed: %v", err)
+	// Public commands use ELLO_API_TOKEN; bridge-aware commands (bot list, browser tabs) use ELLO_RUN_TOKEN.
+	if _, _, err := runCLI([]string{"devices", "list"}, nil); err != nil {
+		t.Fatalf("devices list with ELLO_API_TOKEN failed: %v", err)
 	}
 	if got := mb.lastRequest(t).Headers.Get("Authorization"); got != "Bearer secret_api_tok_xyz" {
-		t.Fatalf("expected lazy ELLO_API_TOKEN auth header, got %q", got)
+		t.Fatalf("expected lazy ELLO_API_TOKEN auth header on devices list, got %q", got)
+	}
+	if _, _, err := runCLI([]string{"bot", "list"}, nil); err != nil {
+		t.Fatalf("bot list in bridge env failed: %v", err)
+	}
+	if req := mb.lastRequest(t); req.Path != "/internal/v1/bots" || req.Headers.Get("Authorization") != "Bearer secret_run_tok_xyz" {
+		t.Fatalf("expected bot list in bridge env to call /internal/v1/bots with ELLO_RUN_TOKEN, got %+v", req)
 	}
 	if _, _, err := runCLI([]string{"browser", "tabs"}, nil); err != nil {
 		t.Fatalf("browser tabs with ELLO_RUN_TOKEN failed: %v", err)
@@ -683,8 +703,8 @@ func TestHelpNeverLeaksTokensFromEnvAndLazyResolutionWorks(t *testing.T) {
 	}
 
 	// Verify explicit CLI flags take precedence over environment variables.
-	if _, _, err := runCLI([]string{"bot", "list", "--token", "explicit_api_tok"}, nil); err != nil {
-		t.Fatalf("bot list with explicit --token failed: %v", err)
+	if _, _, err := runCLI([]string{"devices", "list", "--token", "explicit_api_tok"}, nil); err != nil {
+		t.Fatalf("devices list with explicit --token failed: %v", err)
 	}
 	if got := mb.lastRequest(t).Headers.Get("Authorization"); got != "Bearer explicit_api_tok" {
 		t.Fatalf("expected explicit --token precedence, got %q", got)
@@ -1004,4 +1024,123 @@ func TestSpaceCleanupLeaseIDWorktreeFallbackAndMemorySnippet(t *testing.T) {
 		t.Fatalf("unexpected standalone worktree list requests: %+v", requests)
 	}
 	mu.Unlock()
+}
+
+func TestControlPlaneDiscoverySecurityGuardIntrospectAndItemEnhancements(t *testing.T) {
+	mb := newMockBackend(t)
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	t.Setenv("ELLO_DATA_DIR", tmp)
+	t.Setenv("ELLO_HOME", tmp)
+	t.Setenv("ELLO_URL", "")
+	t.Setenv("ELLO_BASE_URL", "")
+	t.Setenv("ELLO_TOKEN", "")
+	t.Setenv("ELLO_API_TOKEN", "")
+	t.Setenv("ELLO_INTERNAL_URL", "")
+	t.Setenv("ELLO_BRIDGE_URL", "")
+	t.Setenv("ELLO_INTERNAL_TOKEN", "")
+	t.Setenv("ELLO_RUN_TOKEN", "")
+	t.Setenv("ELLO_RUN_AUTH_FILE", "")
+
+	// Write local disk api.token and live run/server.json pointing to mb.server.URL.
+	if err := os.WriteFile(filepath.Join(tmp, "api.token"), []byte("disk_local_admin_secret\n"), 0o600); err != nil {
+		t.Fatalf("write api.token: %v", err)
+	}
+	runDir := filepath.Join(tmp, "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatalf("mkdir run dir: %v", err)
+	}
+	liveServerJSON := fmt.Sprintf(`{"url":%q,"pid":%d,"started_at":"2026-12-19T00:00:00Z"}`, mb.server.URL, os.Getpid())
+	if err := os.WriteFile(filepath.Join(runDir, "server.json"), []byte(liveServerJSON), 0o600); err != nil {
+		t.Fatalf("write server.json: %v", err)
+	}
+
+	// 1. Standalone human shell discovers live server.json URL and loads disk api.token.
+	if out, _, err := runCLI([]string{"bot", "list"}, nil); err != nil || !strings.Contains(out, "developer") {
+		t.Fatalf("standalone bot list via server.json = (%q, %v)", out, err)
+	}
+	if req := mb.lastRequest(t); req.Path != "/v1/bots" || req.Headers.Get("Authorization") != "Bearer disk_local_admin_secret" {
+		t.Fatalf("expected standalone /v1/bots with disk api.token, got %+v", req)
+	}
+
+	// 2. Scoped Agent Run (bridge config present, NO ELLO_API_TOKEN):
+	//    - publicClient MUST NOT read disk api.token!
+	//    - bot list routes to /internal/v1/bots with ELLO_RUN_TOKEN!
+	//    - doctor probes ELLO_URL/healthz and reports token = bridge_run_token (scoped agent run)!
+	t.Setenv("ELLO_URL", mb.server.URL)
+	t.Setenv("ELLO_INTERNAL_URL", mb.server.URL)
+	t.Setenv("ELLO_RUN_TOKEN", "scoped_run_tok_999")
+
+	if _, _, err := runCLI([]string{"devices", "list"}, nil); err != nil {
+		t.Fatalf("devices list in mock backend: %v", err)
+	}
+	if auth := mb.lastRequest(t).Headers.Get("Authorization"); auth != "" {
+		t.Fatalf("SECURITY VIOLATION: publicClient auto-loaded disk api.token inside bridge run: Authorization=%q", auth)
+	}
+
+	docOut, _, err := runCLI([]string{"doctor"}, nil)
+	if err != nil ||
+		!strings.Contains(docOut, `"ok": true`) ||
+		!strings.Contains(docOut, "bridge_run_token (scoped agent run)") ||
+		!strings.Contains(docOut, `"name": "internal_bridge"`) {
+		t.Fatalf("doctor in bridge mode = (%q, %v)", docOut, err)
+	}
+
+	// 3. Introspection CLI: whoami, session show, ask list, bot offer status.
+	whoOut, _, err := runCLI([]string{"whoami", "--text"}, nil)
+	if err != nil || !strings.Contains(whoOut, "BOT_NAME") || !strings.Contains(whoOut, "feat/307") || !strings.Contains(whoOut, "BUNDLED_SKILL_PATH") {
+		t.Fatalf("whoami --text = (%q, %v)", whoOut, err)
+	}
+	sessOut, _, err := runCLI([]string{"session", "show", "--text"}, nil)
+	if err != nil || !strings.Contains(sessOut, "PENDING_ASKS") || !strings.Contains(sessOut, "WORK_ITEMS") {
+		t.Fatalf("session show --text = (%q, %v)", sessOut, err)
+	}
+	askListOut, _, err := runCLI([]string{"ask", "list", "--state", "all", "--text"}, nil)
+	if err != nil || !strings.Contains(askListOut, "inb_1") || !strings.Contains(askListOut, "Deploy?") {
+		t.Fatalf("ask list --text = (%q, %v)", askListOut, err)
+	}
+	askHelp, _, err := runCLI([]string{"ask", "--help"}, nil)
+	if err != nil || !strings.Contains(askHelp, "--wait") || !strings.Contains(askHelp, "only takes effect") {
+		t.Fatalf("ask --help should clarify --timeout applies only to --wait:\n%s", askHelp)
+	}
+	offerOut, _, err := runCLI([]string{"bot", "offer", "status", "off_1", "--text"}, nil)
+	if err != nil || !strings.Contains(offerOut, "CREATED_BOT_ID") || !strings.Contains(offerOut, "bot_2") {
+		t.Fatalf("bot offer status --text = (%q, %v)", offerOut, err)
+	}
+
+	// 4. items share, items update --status needs_you guard, items update output with changed_fields, comma --depends-on.
+	shareOut, _, err := runCLI([]string{"items", "share", "witem_1", "--with", "reviewer", "--access", "read", "--text"}, nil)
+	if err != nil || !strings.Contains(shareOut, "ACCESS_LEVEL") || !strings.Contains(shareOut, "read") {
+		t.Fatalf("items share --text = (%q, %v)", shareOut, err)
+	}
+	if _, errOut, err := runCLI([]string{"items", "update", "witem_1", "--status", "needs_you"}, nil); err == nil || !strings.Contains(errOut, `"error_code":"INVALID_ARGS"`) || !strings.Contains(errOut, "ello ask") {
+		t.Fatalf("expected INVALID_ARGS blocking items update --status needs_you, got err=%v stderr=%q", err, errOut)
+	}
+	updJSON, _, err := runCLI([]string{"items", "update", "witem_1", "--expected-revision", "4", "--status", "waiting", "--waiting-note", "CI"}, nil)
+	if err != nil || !strings.Contains(updJSON, `"changed_fields"`) || !strings.Contains(updJSON, `"waiting_note"`) {
+		t.Fatalf("items update json missing changed_fields: %q (err=%v)", updJSON, err)
+	}
+	updText, _, err := runCLI([]string{"items", "update", "witem_1", "--expected-revision", "4", "--priority", "p0", "--text"}, nil)
+	if err != nil || !strings.Contains(updText, "CHANGED_FIELDS") || !strings.Contains(updText, "PRIORITY") || !strings.Contains(updText, "OWNER") {
+		t.Fatalf("items update --text missing summary fields: %q (err=%v)", updText, err)
+	}
+	if _, _, err := runCLI([]string{"items", "create", "--title", "Dep CSV", "--depends-on", "witem_1,witem_2"}, nil); err != nil {
+		t.Fatalf("items create comma depends-on: %v", err)
+	}
+	if req := mb.lastRequest(t); !strings.Contains(req.Body, `"depends_on_item_ids":["witem_1","witem_2"]`) {
+		t.Fatalf("expected comma-split depends_on_item_ids, got %s", req.Body)
+	}
+
+	// 5. Actionable connection refused error includes CONNECTION_REFUSED, attempted endpoint, and ello doctor hint.
+	closedLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen temp port: %v", err)
+	}
+	closedURL := "http://" + closedLn.Addr().String()
+	_ = closedLn.Close()
+	_, connErrOut, connErr := runCLI([]string{"devices", "list", "--base-url", closedURL}, nil)
+	if connErr == nil || !strings.Contains(connErrOut, `"error_code":"CONNECTION_REFUSED"`) || !strings.Contains(connErrOut, closedURL) || !strings.Contains(connErrOut, "ello doctor") {
+		t.Fatalf("expected actionable CONNECTION_REFUSED error, got err=%v stderr=%q", connErr, connErrOut)
+	}
 }

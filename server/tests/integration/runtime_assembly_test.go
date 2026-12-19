@@ -172,11 +172,11 @@ func startAssembledTestServer(t *testing.T) (*app.App, string, func()) {
 	return rt, tmp, cleanup
 }
 
-// TestAssembledServerAll199PublicAnd36InternalOpenAPIContract verifies that the
-// assembled ello-server mounts all 199 public OpenAPI routes and all 36 internal
+// TestAssembledServerAll199PublicAnd42InternalOpenAPIContract verifies that the
+// assembled ello-server mounts all 199+ public OpenAPI routes and all 42 internal
 // Agent Bridge routes with zero /internal/ leakage into OpenAPI specs or the
 // public HTTP listener.
-func TestAssembledServerAll199PublicAnd36InternalOpenAPIContract(t *testing.T) {
+func TestAssembledServerAll199PublicAnd42InternalOpenAPIContract(t *testing.T) {
 	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
 		t.Fatalf("resolve repo root: %v", err)
@@ -236,8 +236,8 @@ func TestAssembledServerAll199PublicAnd36InternalOpenAPIContract(t *testing.T) {
 			t.Errorf("OpenAPI route %s missing on assembled public Hertz engine", op)
 		}
 	}
-	if len(intRoutes) != 36 {
-		t.Fatalf("expected 36 internal routes on assembled InternalHertz, got %d", len(intRoutes))
+	if len(intRoutes) != 42 {
+		t.Fatalf("expected 42 internal routes on assembled InternalHertz, got %d", len(intRoutes))
 	}
 }
 

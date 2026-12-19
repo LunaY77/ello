@@ -248,6 +248,39 @@ func (h *Handler) InternalAddWorkItemLink(ctx context.Context, c *app.RequestCon
 	pack.Created(c, resp)
 }
 
+// InternalShareWorkItem handles POST /internal/v1/items/:item_id/share.
+func (h *Handler) InternalShareWorkItem(ctx context.Context, c *app.RequestContext) {
+	scope, ok := requireCallerScope(ctx, c)
+	if !ok {
+		return
+	}
+	if h == nil || h.items == nil {
+		WriteInternalError(c, http.StatusServiceUnavailable, "WORK_ITEMS_UNAVAILABLE", "WorkItemService is not configured on internal bridge.", true, nil)
+		return
+	}
+	var req bridgemodel.InternalShareWorkItemRequest
+	if err := pack.Bind(c, &req); err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	if strings.TrimSpace(req.GetWith()) == "" {
+		WriteDomainError(c, errno.ValidationError.WithMessage("with (target bot ID or name) is required."))
+		return
+	}
+	resp, err := h.items.InternalShareItem(
+		ctx,
+		*scope,
+		req.GetItemId(),
+		req.GetWith(),
+		workitem.ShareAccessLevel(strings.TrimSpace(req.GetAccess())),
+	)
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
 func firstNonEmptyStrPtr(a, b *string) *string {
 	if a != nil && strings.TrimSpace(*a) != "" {
 		return a

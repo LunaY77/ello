@@ -73,3 +73,18 @@ type ItemDependency struct {
 func (ItemDependency) TableName() string {
 	return "item_dependencies"
 }
+
+// WorkItemShare represents an explicit cross-Bot read or write share grant on
+// a work item in the work_item_shares table.
+type WorkItemShare struct {
+	ItemID         string  `gorm:"column:item_id;primaryKey"`
+	BotID          string  `gorm:"column:bot_id;primaryKey"`
+	AccessLevel    string  `gorm:"column:access_level;not null;default:'read'"`
+	GrantedByBotID *string `gorm:"column:granted_by_bot_id"`
+	CreatedAt      string  `gorm:"column:created_at;not null"`
+}
+
+// TableName returns the SQLite table name for WorkItemShare.
+func (WorkItemShare) TableName() string {
+	return "work_item_shares"
+}

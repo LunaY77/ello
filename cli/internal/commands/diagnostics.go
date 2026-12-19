@@ -78,11 +78,21 @@ func runConfigCheck(cmd *cobra.Command, rt *cliRuntime, ping bool) error {
 	if _, err := assertSafeLocalDir(dataDir, false); err != nil {
 		return rt.fail("INVALID_CONFIG", err.Error(), hint, 1, nil)
 	}
-	_, tokPath, tokErr := rt.readLocalToken()
-	if tokErr != nil && !errors.Is(tokErr, os.ErrNotExist) {
-		return rt.fail("INVALID_CONFIG", tokErr.Error(), hint, 1, nil)
+	var (
+		tokPath      string
+		tokenPresent bool
+	)
+	if rt.hasBridgeConfig(cmd) && token == "" {
+		creds, _ := rt.resolveBridgeCredentials(cmd)
+		tokenPresent = creds.Token != ""
+	} else {
+		var tokErr error
+		_, tokPath, tokErr = rt.readLocalToken()
+		if tokErr != nil && !errors.Is(tokErr, os.ErrNotExist) {
+			return rt.fail("INVALID_CONFIG", tokErr.Error(), hint, 1, nil)
+		}
+		tokenPresent = token != "" || tokErr == nil
 	}
-	tokenPresent := token != "" || tokErr == nil
 
 	result := map[string]any{
 		"ok":             true,
@@ -193,7 +203,15 @@ func collectDoctorChecks(ctx context.Context, cmd *cobra.Command, rt *cliRuntime
 		checks = append(checks, diagnosticCheck{Name: "endpoint", OK: true, Detail: baseURL})
 	}
 
-	checks = append(checks, checkLocalTokenStatus(rt))
+	if rt.hasBridgeConfig(cmd) && token == "" {
+		checks = append(checks, diagnosticCheck{
+			Name:   "token",
+			OK:     true,
+			Detail: "bridge_run_token (scoped agent run)",
+		})
+	} else {
+		checks = append(checks, checkLocalTokenStatus(rt))
+	}
 	checks = append(checks, checkServerHealth(ctx, baseURL))
 	checks = append(checks, checkInternalBridgeEnv(cmd, rt))
 
@@ -268,6 +286,9 @@ func checkInternalBridgeEnv(cmd *cobra.Command, rt *cliRuntime) diagnosticCheck 
 	}
 	if err := transport.ValidateBaseURL(creds.URL, true, true); err != nil {
 		return diagnosticCheck{Name: "internal_bridge", OK: false, Detail: err.Error()}
+	}
+	if creds.Token == "" {
+		return diagnosticCheck{Name: "internal_bridge", OK: false, Detail: "missing ELLO_RUN_TOKEN for " + creds.URL}
 	}
 	return diagnosticCheck{Name: "internal_bridge", OK: true, Detail: creds.URL}
 }
