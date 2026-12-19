@@ -388,6 +388,7 @@ export function PromptContextTab({
               originalContent: fresh.content,
               draft: fresh.content,
               etag: fresh.etag,
+              baseTokens: estimatePromptTokens(fresh.content),
               conflict: false,
             }
           : null,
@@ -408,18 +409,31 @@ export function PromptContextTab({
     shell,
   ]);
 
-  const handleToggleLayer = useCallback((layerId: string) => {
-    setExpandedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(layerId)) {
-        next.delete(layerId);
-        setEditing((cur) => (cur?.layerId === layerId ? null : cur));
-      } else {
-        next.add(layerId);
+  const handleToggleLayer = useCallback(
+    (layerId: string) => {
+      const isCurrentlyOpen = expandedIds.has(layerId);
+      if (isCurrentlyOpen) {
+        if (loadingEditId === layerId) {
+          editLoadAbortRef.current?.abort();
+          editLoadSeqRef.current += 1;
+          setLoadingEditId(null);
+        }
+        if (editing?.layerId === layerId) {
+          setEditing(null);
+        }
       }
-      return next;
-    });
-  }, []);
+      setExpandedIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(layerId)) {
+          next.delete(layerId);
+        } else {
+          next.add(layerId);
+        }
+        return next;
+      });
+    },
+    [editing?.layerId, expandedIds, loadingEditId],
+  );
 
   const handleCopyLayer = useCallback((layer: PromptPreviewLayer) => {
     void copyText(layer.content);

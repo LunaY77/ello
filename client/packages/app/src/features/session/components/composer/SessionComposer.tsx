@@ -88,6 +88,7 @@ import {
 } from '@/lib/composer';
 import { composeSubmissionWithBrowserComments } from '@/lib/desktop';
 import { describeError } from '@/lib/errors';
+import { navigateBot, useRoute } from '@/lib/navigation';
 import {
   type Attachment,
   type ComposerChip,
@@ -524,6 +525,7 @@ export function SessionComposer({
   const shell = useShell();
   const queryClient = useQueryClient();
   const { t } = useI18n();
+  const route = useRoute();
   const paneActive = usePaneActive();
   const sendKeyMode = useSendKeyMode();
   const suggestOptionPrefix = useId();
@@ -2124,10 +2126,21 @@ export function SessionComposer({
                   ? () => {
                       const targetBotId = ctx.bot?.id ?? botId;
                       if (!targetBotId) return;
+                      const resolvedBot =
+                        ctx.bot ?? bots.find((b) => b.id === targetBotId);
+                      const resolvedSessionId =
+                        sessionId ?? resolvedBot?.home_session_id ?? null;
                       getWorkbenchActions().openContextTab(targetBotId, {
-                        sessionId,
+                        sessionId: resolvedSessionId,
                         title: t('ctx.tabTitle'),
                       });
+                      const inTargetBotSpace =
+                        (route?.kind === 'bot' &&
+                          route.botId === targetBotId) ||
+                        route?.kind === 'session';
+                      if (!inTargetBotSpace) {
+                        navigateBot(targetBotId);
+                      }
                     }
                   : undefined
               }

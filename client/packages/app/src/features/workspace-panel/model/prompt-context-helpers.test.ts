@@ -199,7 +199,7 @@ describe('prompt-context-helpers', () => {
     ]);
   });
 
-  it('opens context SpaceTab idempotently in secondary pane for session and bot scopes', () => {
+  it('opens and upgrades context SpaceTab idempotently with at most one context tab per bot space', () => {
     resetWorkbenchState();
     const actions = getWorkbenchActions();
     actions.activateBotSpace('bot_a', 'Home');
@@ -207,6 +207,14 @@ describe('prompt-context-helpers', () => {
     expect(contextTabId('bot_a', 'sess_42')).toBe('context:session:sess_42');
     expect(contextTabId('bot_a', null)).toBe('context:bot:bot_a');
 
+    // Start from bot-level preview (e.g. / or /new)
+    const botTab = actions.openContextTab('bot_a', {
+      sessionId: null,
+      title: '提示词与上下文',
+    });
+    expect(botTab.id).toBe('context:bot:bot_a');
+
+    // Opening a session context tab in the same bot space upgrades in-place without leaving an orphan duplicate
     const tab1 = actions.openContextTab('bot_a', {
       sessionId: 'sess_42',
       title: '提示词与上下文',
@@ -223,13 +231,14 @@ describe('prompt-context-helpers', () => {
     expect(layout?.secondary?.activeTabId).toBe('context:session:sess_42');
     expect(layout?.focusedPane).toBe('secondary');
 
-    const botTab = actions.openContextTab('bot_a', {
+    // Switching back to bot-level or another session still keeps strictly 1 context tab
+    const nextBotTab = actions.openContextTab('bot_a', {
       sessionId: null,
       title: '提示词与上下文',
     });
-    expect(botTab.id).toBe('context:bot:bot_a');
-    expect(
-      getWorkbenchState().spacesByKey[botSpaceKey('bot_a')]?.secondary?.tabs,
-    ).toHaveLength(2);
+    expect(nextBotTab.id).toBe('context:bot:bot_a');
+    const updatedLayout = getWorkbenchState().spacesByKey[botSpaceKey('bot_a')];
+    expect(updatedLayout?.secondary?.tabs).toHaveLength(1);
+    expect(updatedLayout?.secondary?.activeTabId).toBe('context:bot:bot_a');
   });
 });

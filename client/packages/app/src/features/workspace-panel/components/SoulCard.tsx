@@ -178,6 +178,16 @@ export function SoulCard({
           expected_etag: remoteEtag,
         });
         queryClient.setQueryData(queryKeys.botSoul(botId), updated);
+        void Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.botPromptPreview(botId),
+          }),
+          queryClient.invalidateQueries({
+            predicate: (query) =>
+              query.queryKey[0] === 'session' &&
+              query.queryKey[2] === 'prompt-preview',
+          }),
+        ]);
         if (mountedRef.current) {
           setSavedText(updated.content);
           setDraft(updated.content);
@@ -265,12 +275,16 @@ export function SoulCard({
 
   return (
     <div
+      data-testid="soul-card"
       className={cn(
-        'grid grid-rows-[auto_minmax(0,1fr)] overflow-hidden rounded-lg border border-border bg-card',
+        '@container grid grid-rows-[auto_minmax(0,1fr)] overflow-hidden rounded-lg border border-border bg-card',
         standalone && 'm-3 h-[calc(100%-24px)]',
       )}
     >
-      <div className="flex min-h-11 items-center gap-1.5 border-b border-border py-2 pr-2 pl-3">
+      <div
+        data-testid="soul-card-header"
+        className="flex min-h-11 flex-wrap items-center gap-x-1.5 gap-y-1 border-b border-border py-1.5 pr-2 pl-3"
+      >
         <span className="shrink-0 font-mono text-xs font-medium text-foreground">
           SOUL.md
         </span>
@@ -293,17 +307,27 @@ export function SoulCard({
 
         <span className="min-w-0 flex-1" />
 
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          data-testid="soul-preview-prompt-btn"
-          onClick={handlePreviewPrompt}
-          className="h-6 shrink-0 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
-        >
-          <Layers aria-hidden className="size-3" />
-          <span>{t('ctx.previewFullPrompt')}</span>
-        </Button>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              aria-label={t('ctx.previewFullPrompt')}
+              data-testid="soul-preview-prompt-btn"
+              onClick={handlePreviewPrompt}
+              className="h-6 shrink-0 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+            >
+              <Layers aria-hidden className="size-3" />
+              <span className="hidden @[380px]:inline">
+                {t('ctx.previewFullPrompt')}
+              </span>
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom" align="end">
+            {t('ctx.previewFullPrompt')}
+          </TooltipContent>
+        </Tooltip>
 
         <div
           role="group"

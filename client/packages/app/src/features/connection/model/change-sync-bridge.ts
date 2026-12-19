@@ -355,6 +355,15 @@ export class ChangeSyncBridge {
             void qc.invalidateQueries({ queryKey: ['bots'] });
             void qc.invalidateQueries({ queryKey: queryKeys.botDetail(id) });
           }
+          void qc.invalidateQueries({ queryKey: queryKeys.botSoul(id) });
+          void qc.invalidateQueries({ queryKey: queryKeys.botMemoryIndex(id) });
+          void qc.invalidateQueries({
+            queryKey: queryKeys.botPromptPreview(id),
+          });
+          void qc.invalidateQueries({
+            predicate: (q) =>
+              q.queryKey[0] === 'session' && q.queryKey[2] === 'prompt-preview',
+          });
           void qc.invalidateQueries({ queryKey: queryKeys.botFolders() });
           break;
         }
@@ -452,17 +461,33 @@ export class ChangeSyncBridge {
           if (botId) {
             void qc.invalidateQueries({ queryKey: queryKeys.botMemory(botId) });
             void qc.invalidateQueries({
+              queryKey: queryKeys.botMemoryIndex(botId),
+            });
+            void qc.invalidateQueries({
               queryKey: queryKeys.botMemoryTidyRuns(botId),
             });
             void qc.invalidateQueries({ queryKey: queryKeys.botSoul(botId) });
+            void qc.invalidateQueries({
+              queryKey: queryKeys.botPromptPreview(botId),
+            });
           } else {
             void qc.invalidateQueries({ queryKey: ['bot'] });
           }
+          void qc.invalidateQueries({
+            predicate: (q) =>
+              q.queryKey[0] === 'session' && q.queryKey[2] === 'prompt-preview',
+          });
           break;
         }
         case 'settings': {
           needsBootstrap = true;
           void qc.invalidateQueries({ queryKey: queryKeys.settings() });
+          void qc.invalidateQueries({ queryKey: queryKeys.globalRules() });
+          void qc.invalidateQueries({
+            predicate: (q) =>
+              (q.queryKey[0] === 'session' || q.queryKey[0] === 'bot') &&
+              q.queryKey[2] === 'prompt-preview',
+          });
           break;
         }
         case 'harness':

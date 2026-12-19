@@ -229,6 +229,7 @@ export function ContextPopover({
         </button>
       </PopoverTrigger>
       <PopoverContent
+        aria-label={t('ctx.title')}
         side="top"
         align="end"
         sideOffset={8}

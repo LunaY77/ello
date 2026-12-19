@@ -13,11 +13,13 @@ function SoulCardStoryHost({
   mode = 'read',
   standalone = false,
   popout = false,
+  widthPx = 420,
 }: {
   empty?: boolean;
   mode?: 'read' | 'edit';
   standalone?: boolean;
   popout?: boolean;
+  widthPx?: number;
 }) {
   const [shell] = useState(() => {
     const backend = new FakeBackend();
@@ -36,7 +38,10 @@ function SoulCardStoryHost({
       credentials={shell.credentials}
       shellOptions={shell.shellOptions}
     >
-      <div className="h-[520px] w-[420px] max-w-full bg-sidebar p-3">
+      <div
+        style={{ width: `${String(widthPx)}px` }}
+        className="h-[520px] max-w-full bg-sidebar p-3"
+      >
         <SoulCard
           botId={SEED_BOT_IDS.devLead}
           standalone={standalone}
@@ -82,5 +87,13 @@ export const EmptySoul: Story = {
   args: {
     empty: true,
     mode: 'read',
+  },
+};
+
+export const NarrowRightPanel320: Story = {
+  args: {
+    mode: 'read',
+    popout: true,
+    widthPx: 320,
   },
 };

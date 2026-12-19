@@ -1750,16 +1750,125 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
 
       openContextTab: (botId, options) => {
         const cleanSessionId = options?.sessionId?.trim() || undefined;
-        return get().actions.openToolTab(
+        const targetId = contextTabId(botId, cleanSessionId);
+        const title = options?.title?.trim() || '提示词与上下文';
+        const targetPane: SpacePaneKey = options?.pane ?? 'secondary';
+        let resolvedTab: SpaceTab = {
+          id: targetId,
+          kind: 'context',
+          title,
           botId,
-          {
-            kind: 'context',
-            id: contextTabId(botId, cleanSessionId),
-            title: options?.title?.trim() || '提示词与上下文',
-            ...(cleanSessionId ? { sessionId: cleanSessionId } : {}),
-          },
-          options?.pane ?? 'secondary',
-        );
+          ...(cleanSessionId ? { sessionId: cleanSessionId } : {}),
+        };
+
+        commitSpaces((state) => {
+          const { key, layout } = ensureBotSpace(state.spacesByKey, botId);
+
+          // 单 Bot Space 至多保留 1 个「提示词与上下文」Tab：
+          // 无论从 context:bot:<id> 升级至 context:session:<sid> 还是在会话间切换，均原地复用/替换，杜绝孤儿同名双 Tab。
+          const filteredPrimary = layout.primary.tabs.filter(
+            (tab) => tab.kind !== 'context',
+          );
+          const existingPrimaryContext = layout.primary.tabs.find(
+            (tab) => tab.kind === 'context',
+          );
+          const existingSecondaryTabs = layout.secondary?.tabs ?? [];
+          const existingSecondaryIdx = existingSecondaryTabs.findIndex(
+            (tab) => tab.kind === 'context',
+          );
+          const existingContext =
+            existingSecondaryIdx >= 0
+              ? existingSecondaryTabs[existingSecondaryIdx]
+              : existingPrimaryContext;
+
+          if (existingContext) {
+            resolvedTab = {
+              ...existingContext,
+              id: targetId,
+              kind: 'context',
+              title,
+              botId,
+              sessionId: cleanSessionId,
+            };
+          }
+
+          if (targetPane === 'secondary') {
+            const nextPrimary = normalizeBotPrimaryPane(botId, {
+              tabs: filteredPrimary,
+              activeTabId:
+                existingPrimaryContext &&
+                layout.primary.activeTabId === existingPrimaryContext.id
+                  ? homeTabId(botId)
+                  : layout.primary.activeTabId,
+            });
+            const secWithoutOtherContext = existingSecondaryTabs.filter(
+              (tab) => tab.kind !== 'context',
+            );
+            const nextSecTabs =
+              existingSecondaryIdx >= 0
+                ? enforcePaneCap(
+                    [
+                      ...secWithoutOtherContext.slice(0, existingSecondaryIdx),
+                      resolvedTab,
+                      ...secWithoutOtherContext.slice(existingSecondaryIdx),
+                    ],
+                    targetId,
+                  )
+                : enforcePaneCap(
+                    [...secWithoutOtherContext, resolvedTab],
+                    targetId,
+                  );
+            return {
+              activeSpaceKey: key,
+              lastBotSpaceKey: key,
+              spacesByKey: {
+                ...state.spacesByKey,
+                [key]: {
+                  ...layout,
+                  primary: nextPrimary,
+                  secondary: {
+                    tabs: nextSecTabs,
+                    activeTabId: targetId,
+                  },
+                  focusedPane: 'secondary',
+                },
+              },
+            };
+          }
+
+          const secWithoutContext = existingSecondaryTabs.filter(
+            (tab) => tab.kind !== 'context',
+          );
+          const nextSecondary =
+            secWithoutContext.length > 0 && layout.secondary
+              ? {
+                  tabs: secWithoutContext,
+                  activeTabId: secWithoutContext.some(
+                    (tab) => tab.id === layout.secondary?.activeTabId,
+                  )
+                    ? layout.secondary.activeTabId
+                    : (secWithoutContext[0]?.id ?? ''),
+                }
+              : null;
+          const nextPrimary = normalizeBotPrimaryPane(botId, {
+            tabs: [...filteredPrimary, resolvedTab],
+            activeTabId: targetId,
+          });
+          return {
+            activeSpaceKey: key,
+            lastBotSpaceKey: key,
+            spacesByKey: {
+              ...state.spacesByKey,
+              [key]: {
+                ...layout,
+                primary: nextPrimary,
+                secondary: nextSecondary,
+                focusedPane: 'primary',
+              },
+            },
+          };
+        });
+        return resolvedTab;
       },
 
       selectSpaceTab: (spaceKey, pane, tabId) => {

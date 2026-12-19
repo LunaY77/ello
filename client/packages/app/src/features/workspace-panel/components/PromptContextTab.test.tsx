@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,12 +6,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PromptContextTab } from './PromptContextTab';
 import { SoulCard } from './SoulCard';
 
-import { ContextPopover } from '@/features/session';
+import { paths } from '@/config/paths';
+import { Composer, ContextPopover } from '@/features/session';
+import { registerNavigator } from '@/lib/navigation';
 import { getPrefsActions } from '@/store/prefs';
 import {
   botSpaceKey,
   getWorkbenchActions,
   getWorkbenchState,
+  patchWorkbenchState,
   resetWorkbenchState,
 } from '@/store/workbench';
 import {
@@ -206,6 +209,9 @@ describe('PromptContextTab & dual entry points', () => {
     expect(
       screen.queryByTestId('prompt-layer-conflict-global_rules'),
     ).toBeNull();
+    expect(
+      screen.getByTestId('prompt-layer-live-tokens-global_rules'),
+    ).not.toHaveTextContent('0 tok');
 
     await user.type(editor, '\n- Appended rule.');
     await user.click(screen.getByTestId('prompt-layer-save-global_rules'));
@@ -321,5 +327,97 @@ describe('PromptContextTab & dual entry points', () => {
         (tab) => tab.id === 'context:session:sess_active_9',
       ),
     ).toHaveLength(1);
+  });
+
+  it('P1 #1 regression: navigates into target bot space from / and /new and never leaves duplicate context tabs', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const bot = backend.bots[0];
+    if (!bot) throw new Error('expected default bot');
+    const navSpy = vi.fn();
+    const unregister = registerNavigator(navSpy);
+
+    try {
+      for (const route of ['/', '/new']) {
+        navSpy.mockClear();
+        resetWorkbenchState();
+        const { unmount } = renderWithProviders(
+          <Composer sessionId={null} botId={bot.id} onSubmit={vi.fn()} />,
+          { shell: createTestShell(backend), route },
+        );
+
+        const trigger = await screen.findByTestId('context-popover-trigger');
+        await user.click(trigger);
+        const dialog = await screen.findByRole('dialog', { name: 'Context' });
+        expect(dialog).toBeInTheDocument();
+
+        await user.click(screen.getByTestId('context-open-inspector'));
+        expect(navSpy).toHaveBeenCalledWith(paths.bot.getHref(bot.id), {
+          replace: false,
+          state: undefined,
+        });
+
+        // Opening a child session's context tab afterwards upgrades in-place without leaving duplicate tabs
+        getWorkbenchActions().openContextTab(bot.id, {
+          sessionId: 'sess_child_follow',
+          title: '提示词与上下文',
+        });
+        const layout = getWorkbenchState().spacesByKey[botSpaceKey(bot.id)];
+        const contextTabs =
+          layout?.secondary?.tabs.filter((tab) => tab.kind === 'context') ?? [];
+        expect(contextTabs).toHaveLength(1);
+        expect(contextTabs[0]?.id).toBe('context:session:sess_child_follow');
+
+        unmount();
+      }
+    } finally {
+      unregister();
+    }
+  });
+
+  it('P1 #2 regression: saving SOUL.md in SoulCard live-syncs side-by-side PromptContextTab', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const bot = backend.bots[0];
+    if (!bot) throw new Error('expected default bot');
+    const session = backend.addSession({
+      title: '双向同步验证',
+      bot_id: bot.id,
+      project_id: SEED_PROJECT_IDS.ello,
+    });
+    patchWorkbenchState({ soulMode: 'read' });
+
+    renderWithProviders(
+      <div className="flex">
+        <PromptContextTab
+          botId={bot.id}
+          sessionId={session.id}
+          initialExpandedIds={['soul']}
+        />
+        <SoulCard botId={bot.id} />
+      </div>,
+      { shell: createTestShell(backend) },
+    );
+
+    expect(
+      await screen.findByTestId('prompt-layer-content-soul'),
+    ).toHaveTextContent(/开发负责人/);
+
+    const soulCard = screen.getByTestId('soul-card');
+    await user.click(within(soulCard).getByRole('button', { name: '编辑' }));
+    const soulEditor = within(soulCard).getByRole('textbox', {
+      name: 'SOUL.md',
+    });
+    await user.clear(soulEditor);
+    await user.type(soulEditor, '# Edited From SoulCard Side-by-Side');
+    await user.click(
+      within(soulCard).getByRole('button', { name: '未保存 · 保存' }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('prompt-layer-content-soul')).toHaveTextContent(
+        '# Edited From SoulCard Side-by-Side',
+      );
+    });
   });
 });
