@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -1383,6 +1384,179 @@ deltasObserved:
 	for i := range wantPhases {
 		if gotPhases[i] != wantPhases[i] {
 			t.Fatalf("native delta[%d] item_index = %d, want %d (all=%v)", i, gotPhases[i], wantPhases[i], gotPhases)
+		}
+	}
+}
+
+func TestNativeAdapterBashAndSubagentReceiveRunEnvAndRedactToken(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	binDir := filepath.Join(tmp, "bundled-bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("mkdir bundled-bin: %v", err)
+	}
+
+	var stubPath, bashCmd string
+	if runtime.GOOS == "windows" {
+		stubPath = filepath.Join(binDir, "ello.cmd")
+		if err := os.WriteFile(stubPath, []byte("@echo off\r\necho ello-stub-v1\r\n"), 0o644); err != nil {
+			t.Fatalf("write ello.cmd: %v", err)
+		}
+		bashCmd = `ello --version; Write-Output ("CLI=" + $env:ELLO_CLI_COMMAND); Write-Output ("URL=" + $env:ELLO_INTERNAL_URL); Write-Output ("TOK=" + $env:ELLO_RUN_TOKEN)`
+	} else {
+		stubPath = filepath.Join(binDir, "ello")
+		if err := os.WriteFile(stubPath, []byte("#!/bin/sh\necho ello-stub-v1\n"), 0o755); err != nil {
+			t.Fatalf("write ello stub: %v", err)
+		}
+		bashCmd = `ello --version && printf 'CLI=%s\nURL=%s\nTOK=%s\n' "$ELLO_CLI_COMMAND" "$ELLO_INTERNAL_URL" "$ELLO_RUN_TOKEN"`
+	}
+
+	runToken := "ert_native_test_secret_token_987654321"
+	internalURL := "http://127.0.0.1:49991"
+	bashArgsJSON, _ := json.Marshal(map[string]any{"command": bashCmd, "timeout": 15})
+	subArgsJSON, _ := json.Marshal(map[string]any{
+		"role":          "helper",
+		"prompt":        "run bash check",
+		"allowed_tools": []string{"bash"},
+		"max_turns":     3,
+	})
+
+	// Scripted turns:
+	//  Turn 1 (main): call bash
+	//  Turn 2 (main): call spawn_subagent
+	//  Turn 3 (subagent): call bash
+	//  Turn 4 (subagent): return summary
+	//  Turn 5 (main): return final answer
+	script := provider.NewScriptedProvider(
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{ToolCallDelta: &agent.ToolCallDelta{Index: 0, ID: "tc_main_bash", Name: "bash", ArgumentsDelta: string(bashArgsJSON)}},
+				{StopReason: agent.StopReasonToolUse, Done: true},
+			},
+		},
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{ToolCallDelta: &agent.ToolCallDelta{Index: 0, ID: "tc_spawn", Name: "spawn_subagent", ArgumentsDelta: string(subArgsJSON)}},
+				{StopReason: agent.StopReasonToolUse, Done: true},
+			},
+		},
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{ToolCallDelta: &agent.ToolCallDelta{Index: 0, ID: "tc_sub_bash", Name: "bash", ArgumentsDelta: string(bashArgsJSON)}},
+				{StopReason: agent.StopReasonToolUse, Done: true},
+			},
+		},
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{TextDelta: "subagent-done"},
+				{StopReason: agent.StopReasonEndTurn, Done: true},
+			},
+		},
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{TextDelta: "main-done"},
+				{StopReason: agent.StopReasonEndTurn, Done: true},
+			},
+		},
+	)
+
+	redactor := eventbus.NewSecretRedactor()
+	sink := newCapturingSink(redactor)
+	adapter := native.NewAdapter(native.Options{
+		Resolver: provider.StaticResolver{
+			Model: provider.ResolvedModel{
+				Provider: script,
+				Profile: provider.ModelProfile{
+					Name:            "kimi-k3.1-pro",
+					Vendor:          provider.VendorOpenAI,
+					APIModel:        "kimi-k3.1-pro",
+					ContextWindow:   128000,
+					MaxOutputTokens: 4096,
+				},
+			},
+		},
+		Catalog:        &native.ModelCatalog{},
+		DefaultWorkDir: tmp,
+		Redactor:       redactor,
+	})
+
+	h, err := adapter.Start(ctx, core.RunRequest{
+		RunID:          "run_native_env_1",
+		SessionID:      "sess_native_env_1",
+		BotID:          "bot_native_env_1",
+		HarnessID:      sse.HarnessNative,
+		Model:          "kimi-k3.1-pro",
+		PermissionMode: permission.ModeFullAccess,
+		ToolsPolicy:    core.ToolsPolicy{Terminal: true},
+		Inputs:         []scheduler.RunInputItem{{Text: "verify env"}},
+		Boundary: core.ExecutionBoundary{
+			CWD:             tmp,
+			AllowFullAccess: true,
+			Env: map[string]string{
+				"PATH":              binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+				"ELLO_CLI_COMMAND":  stubPath,
+				"ELLO_INTERNAL_URL": internalURL,
+				"ELLO_RUN_TOKEN":    runToken,
+			},
+			ExtraPass: map[string]struct{}{
+				"ELLO_RUN_TOKEN": {},
+			},
+		},
+		EventSink: sink,
+		Approval:  &core.PermissionApprovalBridge{},
+		Redactor:  redactor,
+	})
+	if err != nil {
+		t.Fatalf("adapter.Start: %v", err)
+	}
+	outcome, err := h.Wait(ctx)
+	if err != nil || outcome.Status != scheduler.RunStatusCompleted {
+		t.Fatalf("Wait: outcome=%+v err=%v", outcome, err)
+	}
+
+	// Verify both main bash tool output and subagent bash tool output saw bare `ello`,
+	// ELLO_CLI_COMMAND, ELLO_INTERNAL_URL, and redacted ELLO_RUN_TOKEN.
+	var mainBashOutput string
+	for _, ev := range sink.snapshot() {
+		if strings.Contains(string(ev.Payload), runToken) {
+			t.Fatalf("SSE event %s leaked raw ELLO_RUN_TOKEN: %s", ev.EventType, string(ev.Payload))
+		}
+		if ev.EventType == sse.EventToolFinished {
+			var p core.ToolFinishedEventPayload
+			if uErr := json.Unmarshal(ev.Payload, &p); uErr == nil && p.Name == "bash" {
+				var decoded string
+				if dErr := json.Unmarshal(p.Output, &decoded); dErr == nil {
+					mainBashOutput = decoded
+				} else {
+					mainBashOutput = string(p.Output)
+				}
+			}
+		}
+	}
+	for _, want := range []string{"ello-stub-v1", "CLI=" + stubPath, "URL=" + internalURL, "TOK=[REDACTED]"} {
+		if !strings.Contains(mainBashOutput, want) {
+			t.Fatalf("main bash output missing %q: %s", want, mainBashOutput)
+		}
+	}
+
+	// Inspect the messages sent to Turn 4 (subagent turn after subagent bash tool)
+	// to prove the subagent's bash tool also observed the run env and scrubbed the token.
+	reqs := script.Requests()
+	if len(reqs) < 4 {
+		t.Fatalf("expected >=4 provider requests (main + subagent), got %d", len(reqs))
+	}
+	subToolOut := ""
+	for _, msg := range reqs[3].Messages {
+		if msg.Role == agent.RoleTool {
+			subToolOut += msg.Text()
+		}
+	}
+	if strings.Contains(subToolOut, runToken) {
+		t.Fatalf("subagent bash tool result leaked raw ELLO_RUN_TOKEN: %s", subToolOut)
+	}
+	for _, want := range []string{"ello-stub-v1", "CLI=" + stubPath, "URL=" + internalURL, "TOK=[REDACTED]"} {
+		if !strings.Contains(subToolOut, want) {
+			t.Fatalf("subagent bash output missing %q: %s", want, subToolOut)
 		}
 	}
 }

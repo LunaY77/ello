@@ -236,6 +236,8 @@ func (a *Adapter) buildToolRegistry(
 	if err := builtin.RegisterAll(reg, builtin.Dependencies{
 		WorkDir:        workDir,
 		Redactor:       redactor,
+		ExtraEnv:       req.Boundary.Env,
+		ExtraEnvPass:   req.Boundary.ExtraPass,
 		Memory:         memStore,
 		Plan:           ledger,
 		Skills:         skillLoader,
@@ -1306,8 +1308,13 @@ func (r *nativeSubagentRunner) buildChildRegistry(allowed []string) (*tool.Regis
 		builtin.NewGrepTool(r.workDir),
 	}
 	if r.req.ToolsPolicy.Terminal {
-		shells := builtin.NewShellManager()
-		candidates = append(candidates, builtin.NewBashTool(r.workDir, shells, r.redactor))
+		shells := builtin.NewShellManager(builtin.WithShellExtraEnv(r.req.Boundary.Env, r.req.Boundary.ExtraPass))
+		candidates = append(candidates, builtin.NewBashTool(
+			r.workDir,
+			shells,
+			r.redactor,
+			builtin.WithBashExtraEnv(r.req.Boundary.Env, r.req.Boundary.ExtraPass),
+		))
 	}
 	for _, t := range candidates {
 		if len(allowed) == 0 || slices.Contains(allowed, t.Name()) {
