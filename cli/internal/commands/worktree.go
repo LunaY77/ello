@@ -45,12 +45,47 @@ func newWorktreeListCmd(rt *cliRuntime) *cobra.Command {
 			if limit < 1 || limit > 200 {
 				return rt.failValidation("--limit must be between 1 and 200.", hint)
 			}
-			client, _, err := rt.bridgeClient(cmd, hint)
+			resolvedProjectID := strings.TrimSpace(projectID)
+			if rt.hasBridgeConfig(cmd) {
+				client, creds, err := rt.bridgeClient(cmd, hint)
+				if err != nil {
+					return err
+				}
+				if resolvedProjectID == "" && creds.Headers["X-Ello-Project-Id"] == "" {
+					autoID, err := resolveSingleProjectID(cmd, rt, hint)
+					if err != nil {
+						return err
+					}
+					resolvedProjectID = autoID
+				}
+				resp, err := client.InternalListWorktrees(cmd.Context(), &api.InternalListWorktreesRequest{
+					ProjectId:         resolvedProjectID,
+					HideBotWorkspaces: hideBotWorkspaces,
+					Cursor:            cursor,
+					Limit:             limit,
+				})
+				if err != nil {
+					return rt.failAPI(err, hint)
+				}
+				if rt.isJSON() {
+					return rt.printer().WriteJSON(resp)
+				}
+				return renderMapOrJSON(rt, resp.Data, "project_id", "count")
+			}
+
+			if resolvedProjectID == "" {
+				autoID, err := resolveSingleProjectID(cmd, rt, hint)
+				if err != nil {
+					return err
+				}
+				resolvedProjectID = autoID
+			}
+			pubClient, err := rt.publicClient(cmd, hint)
 			if err != nil {
 				return err
 			}
-			resp, err := client.InternalListWorktrees(cmd.Context(), &api.InternalListWorktreesRequest{
-				ProjectId:         strings.TrimSpace(projectID),
+			resp, err := pubClient.ListProjectWorktrees(cmd.Context(), &api.ListProjectWorktreesRequest{
+				Pid:               resolvedProjectID,
 				HideBotWorkspaces: hideBotWorkspaces,
 				Cursor:            cursor,
 				Limit:             limit,
@@ -61,14 +96,72 @@ func newWorktreeListCmd(rt *cliRuntime) *cobra.Command {
 			if rt.isJSON() {
 				return rt.printer().WriteJSON(resp)
 			}
-			return renderMapOrJSON(rt, resp.Data, "project_id", "count")
+			rows := make([][]string, 0, len(resp.Items))
+			for _, wt := range resp.Items {
+				rows = append(rows, []string{
+					wt.Id,
+					wt.Branch,
+					fmt.Sprintf("%t", wt.IsPrimary),
+					wt.OwnerBotId,
+					wt.Path,
+				})
+			}
+			return rt.printer().WriteTable([]string{"ID", "BRANCH", "PRIMARY", "OWNER_BOT_ID", "PATH"}, rows)
 		},
 	}
-	cmd.Flags().StringVar(&projectID, "project", "", "Project ID (defaults to active Run scope)")
+	cmd.Flags().StringVar(&projectID, "project", "", "Project ID (defaults to active Run scope or the sole registered project)")
 	cmd.Flags().BoolVar(&hideBotWorkspaces, "hide-bot-workspaces", false, "Exclude dedicated Bot workspaces")
 	cmd.Flags().StringVar(&cursor, "cursor", "", "Pagination cursor")
 	cmd.Flags().Int32Var(&limit, "limit", 50, "Maximum worktrees to return (1-200)")
 	return cmd
+}
+
+// resolveSingleProjectID queries GET /v1/projects when --project is omitted
+// outside a project-bound run scope. If exactly one project exists it returns
+// that project's ID; otherwise it returns a structured error listing available
+// project IDs and names.
+func resolveSingleProjectID(cmd *cobra.Command, rt *cliRuntime, hint string) (string, error) {
+	pubClient, err := rt.publicClient(cmd, hint)
+	if err != nil {
+		return "", err
+	}
+	resp, err := pubClient.ListProjects(cmd.Context(), &api.ListProjectsRequest{Limit: 100})
+	if err != nil {
+		return "", rt.failAPI(err, "Pass --project <project_id> explicitly or check control-plane connectivity.")
+	}
+	if len(resp.Items) == 0 {
+		return "", rt.fail(
+			"NO_PROJECTS",
+			"No projects are registered; create a project first or pass --project <project_id>.",
+			hint,
+			1,
+			nil,
+		)
+	}
+	if len(resp.Items) == 1 {
+		return resp.Items[0].Id, nil
+	}
+
+	labels := make([]string, 0, len(resp.Items))
+	details := make([]map[string]string, 0, len(resp.Items))
+	for _, p := range resp.Items {
+		label := p.Id
+		if strings.TrimSpace(p.Name) != "" {
+			label = fmt.Sprintf("%s (%s)", p.Id, p.Name)
+		}
+		labels = append(labels, label)
+		details = append(details, map[string]string{
+			"id":   p.Id,
+			"name": p.Name,
+		})
+	}
+	return "", rt.fail(
+		"AMBIGUOUS_PROJECT",
+		fmt.Sprintf("Multiple projects exist and no --project was specified; specify --project explicitly. Available projects: %s", strings.Join(labels, ", ")),
+		fmt.Sprintf("Pass --project <project_id>, e.g. 'ello worktree list --project %s --json' (available: %s).", resp.Items[0].Id, strings.Join(labels, ", ")),
+		2,
+		map[string]any{"available_projects": details},
+	)
 }
 
 func newWorktreeCreateCmd(rt *cliRuntime) *cobra.Command {

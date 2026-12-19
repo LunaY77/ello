@@ -6,6 +6,7 @@ package commands
 import (
 	"errors"
 	"io"
+	"strings"
 
 	"github.com/spf13/cobra"
 )
@@ -29,8 +30,26 @@ func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
 	if errors.As(err, &exitErr) && exitErr.Reported {
 		return err
 	}
-	_ = rt.printer().WriteError("INVALID_ARGS", err.Error(), "Run 'ello --help' to inspect available commands and flags.")
+	hint := "Run 'ello --help' to inspect available commands and flags."
+	if isUnsupportedWorkflowCommand(args) {
+		hint = "No 'ello workflow' subcommand is implemented yet; manage workflows via the HTTP control-plane API (/v1/workflows) or the Ello desktop UI. Run 'ello --help' for supported subcommands."
+	}
+	_ = rt.printer().WriteError("INVALID_ARGS", err.Error(), hint)
 	return &ExitError{Code: 2, Err: err, Reported: true}
+}
+
+// isUnsupportedWorkflowCommand reports whether the first positional CLI token
+// targets the not-yet-implemented workflow command group so callers get an
+// explicit, non-stub usage hint.
+func isUnsupportedWorkflowCommand(args []string) bool {
+	for _, arg := range args {
+		trimmed := strings.TrimSpace(arg)
+		if trimmed == "" || strings.HasPrefix(trimmed, "-") {
+			continue
+		}
+		return trimmed == "workflow" || trimmed == "workflows"
+	}
+	return false
 }
 
 // NewRootCmd constructs the standalone ello control-plane CLI command tree.
@@ -40,13 +59,13 @@ func NewRootCmd(out, errOut io.Writer) *cobra.Command {
 }
 
 func newRootCmdWithRuntime(out, errOut io.Writer) (*cobra.Command, *cliRuntime) {
+	// Security invariant: never populate credential flags from environment
+	// variables before Cobra flag registration. Cobra prints non-empty flag
+	// defaults in `--help`, which would leak bearer tokens into stdout/logs.
+	// All environment variables are resolved lazily in cliRuntime.
 	flags := &GlobalFlags{
-		BaseURL:       firstNonEmpty(firstEnv("ELLO_URL", "ELLO_BASE_URL"), defaultControlPlaneURL),
-		Token:         firstEnv("ELLO_TOKEN", "ELLO_API_TOKEN"),
-		InternalURL:   firstEnv("ELLO_INTERNAL_URL", "ELLO_BRIDGE_URL"),
-		InternalToken: firstEnv("ELLO_INTERNAL_TOKEN", "ELLO_RUN_TOKEN"),
-		DataDir:       firstEnv("ELLO_DATA_DIR", "ELLO_HOME"),
-		JSONMode:      true,
+		BaseURL:  defaultControlPlaneURL,
+		JSONMode: true,
 	}
 	rt := &cliRuntime{
 		out:    out,
@@ -55,8 +74,11 @@ func newRootCmdWithRuntime(out, errOut io.Writer) (*cobra.Command, *cliRuntime) 
 	}
 
 	root := &cobra.Command{
-		Use:           "ello",
-		Short:         "Ello lightweight control-plane and Agent CLI",
+		Use:   "ello",
+		Short: "Ello lightweight control-plane and Agent CLI",
+		Long: "Ello lightweight control-plane and Agent CLI.\n\n" +
+			"Note: Workflow automation is managed via the HTTP control-plane API (/v1/workflows)\n" +
+			"and desktop UI; there is currently no standalone 'ello workflow' subcommand.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -64,11 +86,11 @@ func newRootCmdWithRuntime(out, errOut io.Writer) (*cobra.Command, *cliRuntime) 
 	root.SetErr(errOut)
 
 	pf := root.PersistentFlags()
-	pf.StringVar(&flags.BaseURL, "base-url", flags.BaseURL, "Control-plane HTTP, HTTPS, or unix:// endpoint")
-	pf.StringVar(&flags.Token, "token", flags.Token, "Bearer token for control-plane authentication")
-	pf.StringVar(&flags.InternalURL, "internal-url", flags.InternalURL, "Local-only Agent Bridge loopback HTTP or unix:// endpoint")
-	pf.StringVar(&flags.InternalToken, "internal-token", flags.InternalToken, "Bearer token for Agent Bridge authentication")
-	pf.StringVar(&flags.DataDir, "data-dir", flags.DataDir, "Local Ello data directory for api.token and config")
+	pf.StringVar(&flags.BaseURL, "base-url", defaultControlPlaneURL, "Control-plane HTTP, HTTPS, or unix:// endpoint [env: ELLO_URL, ELLO_BASE_URL]")
+	pf.StringVar(&flags.Token, "token", "", "Bearer token for control-plane authentication [env: ELLO_API_TOKEN]")
+	pf.StringVar(&flags.InternalURL, "internal-url", "", "Local-only Agent Bridge loopback HTTP or unix:// endpoint [env: ELLO_INTERNAL_URL]")
+	pf.StringVar(&flags.InternalToken, "internal-token", "", "Bearer token for Agent Bridge authentication [env: ELLO_RUN_TOKEN]")
+	pf.StringVar(&flags.DataDir, "data-dir", "", "Local Ello data directory for api.token and config [env: ELLO_DATA_DIR, ELLO_HOME]")
 	pf.BoolVar(&flags.JSONMode, "json", flags.JSONMode, "Emit machine-readable JSON output")
 	pf.BoolVar(&flags.TextMode, "text", false, "Emit plain tabular text output")
 
