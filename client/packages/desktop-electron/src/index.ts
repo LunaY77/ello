@@ -84,11 +84,13 @@ export {
   type ElloDesktopAppOptions,
 } from './main.js';
 export {
+  buildBundledServerEnv,
   formatBinaryFilename,
   listRuntimeBinaryCandidates,
   nodeArchToGoArch,
   nodePlatformToGoOS,
   resolveRuntimeBinary,
+  type BuildBundledServerEnvOptions,
   type BundledGoBinaryName,
   type ResolveRuntimeBinaryOptions,
 } from './runtime-binaries.js';

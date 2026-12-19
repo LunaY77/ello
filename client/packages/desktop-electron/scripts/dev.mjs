@@ -106,15 +106,19 @@ function resolveElectronBinary() {
   return electronPath;
 }
 
-async function resolveOrBuildGoServerBinary() {
+async function loadRuntimeBinaries() {
+  return import(
+    pathToFileURL(resolve(pkgDir, 'dist', 'runtime-binaries.js')).href
+  );
+}
+
+async function resolveOrBuildGoServerBinary(runtimeBinaries) {
   const {
     resolveRuntimeBinary,
     nodePlatformToGoOS,
     nodeArchToGoArch,
     formatBinaryFilename,
-  } = await import(
-    pathToFileURL(resolve(pkgDir, 'dist', 'runtime-binaries.js')).href
-  );
+  } = runtimeBinaries;
 
   const existing = resolveRuntimeBinary('ello-server', {
     packageRoot: pkgDir,
@@ -195,10 +199,22 @@ async function main() {
       headers: { Authorization: `Bearer ${backendToken}` },
     });
   } else if (!noBackend) {
-    const serverBin = await resolveOrBuildGoServerBinary();
+    const runtimeBinaries = await loadRuntimeBinaries();
+    const serverBin = await resolveOrBuildGoServerBinary(runtimeBinaries);
     tempReadyDir = join(tmpdir(), `ello-desktop-dev-${process.pid}`);
     mkdirSync(tempReadyDir, { recursive: true });
     const readyFile = join(tempReadyDir, 'ready.json');
+
+    const serverEnv = runtimeBinaries.buildBundledServerEnv({
+      env: process.env,
+      packageRoot: pkgDir,
+      repoRoot,
+      serverBinPath: serverBin,
+      overrides: {
+        ELLO_HOME: elloHome,
+        ELLO_CORS_ORIGINS: `${appUrl},http://localhost:${appPort}`,
+      },
+    });
 
     console.log(
       `[ello-desktop] starting Go ello-server on ${backendUrl} (data-dir: ${elloHome})`,
@@ -219,11 +235,7 @@ async function main() {
         ],
         {
           cwd: repoRoot,
-          env: {
-            ...process.env,
-            ELLO_HOME: elloHome,
-            ELLO_CORS_ORIGINS: `${appUrl},http://localhost:${appPort}`,
-          },
+          env: serverEnv,
           stdio: 'inherit',
         },
       ),

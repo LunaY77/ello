@@ -1,6 +1,6 @@
 import type { PromptPreviewResponse } from '../api/prompt-preview-api';
 
-import type { SessionContextStats } from '@/lib/api';
+import type { HarnessInfo, SessionContextStats } from '@/lib/api';
 import { DEFAULT_CONTEXT_MAX_TOKENS } from '@/lib/composer';
 
 /** 4px 单色灰阶条在低占比（<28%）时的最小可视映射宽度（%）。 */
@@ -40,6 +40,76 @@ function clampNonNegInt(value: number | undefined | null): number {
     return 0;
   }
   return Math.max(0, Math.round(value));
+}
+
+function positiveFiniteInt(value: number | undefined | null): number | null {
+  if (value === undefined || value === null || !Number.isFinite(value)) {
+    return null;
+  }
+  const rounded = Math.round(value);
+  return rounded > 0 ? rounded : null;
+}
+
+/**
+ * 解析有效的上下文窗口上限（正整数）：
+ * 1. 优先使用后端在会话统计中返回的正数 `sessionWindow`（`> 0`）；
+ * 2. 首轮发送前后端常返回 `window === 0` 或缺失，此时依次回退到当前选中模型在 Harness 目录中的真实 `context_window`（`> 0`）；
+ * 3. 若模型目录尚未就绪或未命中，兜底回退至 `DEFAULT_CONTEXT_MAX_TOKENS`，绝不被钳成 `1`。
+ */
+export function resolveEffectiveContextWindow(input: {
+  sessionWindow?: number | null;
+  modelContextWindow?: number | null;
+}): number {
+  return (
+    positiveFiniteInt(input.sessionWindow) ??
+    positiveFiniteInt(input.modelContextWindow) ??
+    DEFAULT_CONTEXT_MAX_TOKENS
+  );
+}
+
+/**
+ * 从 Harness 探测目录中解析当前会话或 Bot 默认模型的真实 `context_window`（正整数）。
+ * - 优先在目标 Harness 中按 `sessionModel` -> `botDefaultModel` -> 该 Harness 首个模型匹配；
+ * - 若目标 Harness 暂未在目录中出现，按显式模型 ID 跨 Harness 精确匹配；
+ * - 未命中或非正数时返回 `null`。
+ */
+export function resolveModelContextWindow(input: {
+  harnesses: readonly HarnessInfo[];
+  harnessId?: string | null;
+  sessionModel?: string | null;
+  botDefaultModel?: string | null;
+}): number | null {
+  const { harnesses, harnessId, sessionModel, botDefaultModel } = input;
+  const normalizedHarnessId = harnessId?.trim() || null;
+  const harnessInfo = normalizedHarnessId
+    ? harnesses.find((item) => item.harness_id === normalizedHarnessId)
+    : undefined;
+
+  const trimmedSessionModel = sessionModel?.trim() || null;
+  const trimmedBotModel = botDefaultModel?.trim() || null;
+
+  if (harnessInfo) {
+    const matched =
+      (trimmedSessionModel
+        ? harnessInfo.models.find((m) => m.model_id === trimmedSessionModel)
+        : undefined) ??
+      (trimmedBotModel
+        ? harnessInfo.models.find((m) => m.model_id === trimmedBotModel)
+        : undefined) ??
+      harnessInfo.models[0];
+    return positiveFiniteInt(matched?.context_window);
+  }
+
+  for (const candidateModel of [trimmedSessionModel, trimmedBotModel]) {
+    if (!candidateModel) continue;
+    for (const item of harnesses) {
+      const matched = item.models.find((m) => m.model_id === candidateModel);
+      const win = positiveFiniteInt(matched?.context_window);
+      if (win !== null) return win;
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -150,16 +220,24 @@ export function computePromptContextOverview(input: {
   mode: 'session' | 'bot';
   sessionContext?: SessionContextStats | null;
   promptPreview?: PromptPreviewResponse | null;
+  /** 当前会话或 Bot 默认模型在 Harness 目录中的真实 `context_window`（`sessionContext.window <= 0` 或缺失时作为首选回退）。 */
+  modelContextWindow?: number | null;
   running: boolean;
   lastNonZeroSnapshot?: PromptContextOverview | null;
 }): PromptContextOverview {
-  const { mode, sessionContext, promptPreview, running, lastNonZeroSnapshot } =
-    input;
+  const {
+    mode,
+    sessionContext,
+    promptPreview,
+    modelContextWindow,
+    running,
+    lastNonZeroSnapshot,
+  } = input;
 
-  const maxTokens = Math.max(
-    1,
-    clampNonNegInt(sessionContext?.window ?? DEFAULT_CONTEXT_MAX_TOKENS),
-  );
+  const maxTokens = resolveEffectiveContextWindow({
+    sessionWindow: sessionContext?.window,
+    modelContextWindow,
+  });
   const previewPromptTokens = clampNonNegInt(
     promptPreview?.total_prompt_tokens,
   );

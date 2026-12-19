@@ -11,8 +11,12 @@ import {
   isImeComposingEvent,
   MONOCHROME_BAR_LOW_USAGE_FLOOR_PCT,
   parsePromptLines,
+  resolveEffectiveContextWindow,
+  resolveModelContextWindow,
 } from './prompt-context-helpers';
 
+import type { HarnessInfo } from '@/lib/api';
+import { DEFAULT_CONTEXT_MAX_TOKENS } from '@/lib/composer';
 import {
   botSpaceKey,
   contextTabId,
@@ -172,6 +176,131 @@ describe('prompt-context-helpers', () => {
     });
     expect(streaming.totalUsed).toBe(18_400);
     expect(streaming.toolsTokens).toBe(6_800);
+  });
+
+  it('Issue #295 regression: never clamps pre-Turn-1 window=0 to 1 and falls back to modelContextWindow -> DEFAULT_CONTEXT_MAX_TOKENS', () => {
+    const preTurnPreview: PromptPreviewResponse = {
+      ...SAMPLE_PREVIEW,
+      total_prompt_tokens: 2_100,
+    };
+
+    // Pre-Turn-1 with window === 0 + modelContextWindow: 1_000_000 renders 2.1K / 1M · 0.2%
+    const withModelWindow = computePromptContextOverview({
+      mode: 'session',
+      sessionContext: {
+        tokens: 0,
+        prev_tokens: 0,
+        window: 0,
+      },
+      promptPreview: preTurnPreview,
+      modelContextWindow: 1_000_000,
+      running: false,
+    });
+    expect(withModelWindow.totalUsed).toBe(2_100);
+    expect(withModelWindow.maxTokens).toBe(1_000_000);
+    expect(withModelWindow.freeTokens).toBe(997_900);
+    expect(formatOverviewTokens(withModelWindow.totalUsed)).toBe('2.1K');
+    expect(formatOverviewTokens(withModelWindow.maxTokens)).toBe('1M');
+    expect(formatOverviewPct(withModelWindow.usedPct)).toBe('0.2%');
+
+    // Pre-Turn-1 with window === 0 and 200K model window
+    const with200kModel = computePromptContextOverview({
+      mode: 'session',
+      sessionContext: {
+        tokens: 0,
+        prev_tokens: 0,
+        window: 0,
+      },
+      promptPreview: preTurnPreview,
+      modelContextWindow: 200_000,
+      running: false,
+    });
+    expect(with200kModel.maxTokens).toBe(200_000);
+    expect(formatOverviewTokens(with200kModel.maxTokens)).toBe('200.0K');
+    expect(formatOverviewPct(with200kModel.usedPct)).toBe('1.1%');
+
+    // Pre-Turn-1 with window === 0 and no catalog window falls back to DEFAULT_CONTEXT_MAX_TOKENS (never 1)
+    const fallbackDefault = computePromptContextOverview({
+      mode: 'session',
+      sessionContext: {
+        tokens: 0,
+        prev_tokens: 0,
+        window: 0,
+      },
+      promptPreview: preTurnPreview,
+      running: false,
+    });
+    expect(fallbackDefault.maxTokens).toBe(DEFAULT_CONTEXT_MAX_TOKENS);
+    expect(fallbackDefault.maxTokens).toBeGreaterThan(1);
+    expect(formatOverviewPct(fallbackDefault.usedPct)).toBe('0.2%');
+
+    // Positive session window always wins over modelContextWindow
+    expect(
+      resolveEffectiveContextWindow({
+        sessionWindow: 256_000,
+        modelContextWindow: 1_000_000,
+      }),
+    ).toBe(256_000);
+    // Negative / zero / NaN session window falls back cleanly
+    expect(
+      resolveEffectiveContextWindow({
+        sessionWindow: -10,
+        modelContextWindow: 200_000,
+      }),
+    ).toBe(200_000);
+    expect(
+      resolveEffectiveContextWindow({
+        sessionWindow: Number.NaN,
+        modelContextWindow: 0,
+      }),
+    ).toBe(DEFAULT_CONTEXT_MAX_TOKENS);
+
+    // Harness catalog lookup prioritizes session model -> bot default -> harness first model
+    const fakeHarnesses = [
+      {
+        harness_id: 'claude',
+        models: [
+          { model_id: 'claude-opus', context_window: 200_000 },
+          { model_id: 'claude-1m', context_window: 1_000_000 },
+        ],
+      },
+      {
+        harness_id: 'agy',
+        models: [{ model_id: 'gemini-4', context_window: 1_000_000 }],
+      },
+    ] as unknown as readonly HarnessInfo[];
+
+    expect(
+      resolveModelContextWindow({
+        harnesses: fakeHarnesses,
+        harnessId: 'claude',
+        sessionModel: 'claude-1m',
+        botDefaultModel: 'claude-opus',
+      }),
+    ).toBe(1_000_000);
+    expect(
+      resolveModelContextWindow({
+        harnesses: fakeHarnesses,
+        harnessId: 'claude',
+        sessionModel: null,
+        botDefaultModel: 'claude-opus',
+      }),
+    ).toBe(200_000);
+    expect(
+      resolveModelContextWindow({
+        harnesses: fakeHarnesses,
+        harnessId: 'agy',
+        sessionModel: null,
+        botDefaultModel: null,
+      }),
+    ).toBe(1_000_000);
+    expect(
+      resolveModelContextWindow({
+        harnesses: [],
+        harnessId: 'agy',
+        sessionModel: 'gemini-4',
+      }),
+    ).toBeNull();
   });
 
   it('detects Chinese IME composing events and parses prompt lines safely', () => {

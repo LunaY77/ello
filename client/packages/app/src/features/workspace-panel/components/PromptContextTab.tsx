@@ -34,11 +34,18 @@ import {
   formatOverviewTokens,
   isImeComposingEvent,
   parsePromptLines,
+  resolveModelContextWindow,
   type PromptContextOverview,
 } from '../model/prompt-context-helpers';
 
 import { Button } from '@/components/ui/button';
-import { queryKeys, useSession, useShell } from '@/features/connection';
+import {
+  queryKeys,
+  useBotDetail,
+  useHarnesses,
+  useSession,
+  useShell,
+} from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import { ApiError, isAbort } from '@/lib/api';
 import { copyText } from '@/lib/clipboard';
@@ -125,8 +132,33 @@ export function PromptContextTab({
 
   const preview = previewQuery.data ?? null;
   const resolvedBotId = session?.bot_id ?? botId ?? preview?.bot_id ?? null;
+  const botDetailQuery = useBotDetail(resolvedBotId);
+  const bot = botDetailQuery.data ?? null;
+  const { harnesses } = useHarnesses();
   const mode: 'session' | 'bot' = normalizedSessionId ? 'session' : 'bot';
   const running = runningOverride ?? Boolean(session?.active_run);
+
+  const modelContextWindow = useMemo(
+    () =>
+      resolveModelContextWindow({
+        harnesses,
+        harnessId:
+          session?.harness_id ??
+          preview?.harness_id ??
+          bot?.default_harness_id ??
+          null,
+        sessionModel: session?.effective_config.model ?? null,
+        botDefaultModel: bot?.default_model ?? null,
+      }),
+    [
+      bot?.default_harness_id,
+      bot?.default_model,
+      harnesses,
+      preview?.harness_id,
+      session?.effective_config.model,
+      session?.harness_id,
+    ],
+  );
 
   const scopeKey = `${normalizedSessionId ?? ''}:${botId ?? ''}`;
   const [snapshotState, setSnapshotState] = useState<{
@@ -143,10 +175,18 @@ export function PromptContextTab({
         mode,
         sessionContext: session?.context ?? null,
         promptPreview: preview,
+        modelContextWindow,
         running,
         lastNonZeroSnapshot,
       }),
-    [lastNonZeroSnapshot, mode, preview, running, session?.context],
+    [
+      lastNonZeroSnapshot,
+      mode,
+      modelContextWindow,
+      preview,
+      running,
+      session?.context,
+    ],
   );
 
   useEffect(() => {
