@@ -13,6 +13,7 @@ const TOOL_TAB_KINDS: ReadonlySet<SpaceTabKind> = new Set([
   'terminal',
   'browser',
   'fork',
+  'context',
 ]);
 
 function hasBoundWorkspace(

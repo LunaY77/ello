@@ -492,4 +492,18 @@ export class ApiClient {
       { signal },
     );
   }
+
+  /** 发起带统一鉴权、超时与错误映射的 JSON 请求（用于并行交付中尚未进入 `schema.d.ts` 的冻结契约接口）。 */
+  requestJson<T>(
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+    path: string,
+    options?: {
+      body?: unknown;
+      headers?: Record<string, string>;
+      signal?: AbortSignal;
+      notifyUnauthorized?: boolean;
+    },
+  ): Promise<T> {
+    return this.#transport.requestJson<T>(method, path, options);
+  }
 }

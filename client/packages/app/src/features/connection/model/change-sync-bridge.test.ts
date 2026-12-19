@@ -231,4 +231,130 @@ describe('ChangeSyncBridge state_changed delta handling', () => {
     bridge.stop();
     controller.abort();
   });
+
+  it('invalidates bot and session prompt-preview queries on bot, memory, and settings deltas', () => {
+    const backend = new FakeBackend();
+    const bot = backend.bots[0];
+    if (!bot) throw new Error('expected seed bot');
+    const session = backend.addSession({
+      title: '同步预览',
+      bot_id: bot.id,
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(queryKeys.botPromptPreview(bot.id), {
+      total_prompt_tokens: 100,
+    });
+    queryClient.setQueryData(queryKeys.sessionPromptPreview(session.id), {
+      total_prompt_tokens: 100,
+    });
+
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    let activeHandlers: GlobalStreamHandlers | null = null;
+    const controller = new AbortController();
+    const bridge = new ChangeSyncBridge({
+      api: createStubApi((handlers) => {
+        activeHandlers = handlers;
+      }),
+      queryClient,
+      signal: controller.signal,
+      visibility: {
+        hidden: () => false,
+        subscribe: () => () => undefined,
+      },
+      healthInterval: 0,
+      onUnauthorized: vi.fn(),
+    });
+
+    bridge.start();
+    const handlers = activeHandlers as GlobalStreamHandlers | null;
+    if (!handlers) throw new Error('expected active stream handlers');
+
+    const emit = (delta: GlobalDeltaEvent) => {
+      handlers.onFrame({ kind: 'delta', data: delta });
+    };
+
+    // 1. bot delta invalidates botPromptPreview + session prompt-preview
+    emit({
+      seq: 1,
+      event: 'entity.changed',
+      entity: 'bot',
+      entity_id: bot.id,
+      op: 'updated',
+      revision: 2,
+      payload: {},
+      scope: { bot_id: bot.id },
+      at: '2026-12-19T00:00:00Z',
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.botPromptPreview(bot.id),
+    });
+    expect(
+      queryClient.getQueryState(queryKeys.sessionPromptPreview(session.id))
+        ?.isInvalidated,
+    ).toBe(true);
+
+    // 2. memory delta invalidates botMemoryIndex + botPromptPreview + session prompt-preview
+    invalidateSpy.mockClear();
+    queryClient.setQueryData(queryKeys.sessionPromptPreview(session.id), {
+      total_prompt_tokens: 200,
+    });
+    emit({
+      seq: 2,
+      event: 'entity.changed',
+      entity: 'memory',
+      entity_id: bot.id,
+      op: 'updated',
+      revision: 3,
+      payload: {},
+      scope: { bot_id: bot.id },
+      at: '2026-12-19T00:00:01Z',
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.botMemoryIndex(bot.id),
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.botPromptPreview(bot.id),
+    });
+    expect(
+      queryClient.getQueryState(queryKeys.sessionPromptPreview(session.id))
+        ?.isInvalidated,
+    ).toBe(true);
+
+    // 3. settings delta invalidates globalRules + bot & session prompt-preview
+    invalidateSpy.mockClear();
+    queryClient.setQueryData(queryKeys.botPromptPreview(bot.id), {
+      total_prompt_tokens: 300,
+    });
+    queryClient.setQueryData(queryKeys.sessionPromptPreview(session.id), {
+      total_prompt_tokens: 300,
+    });
+    emit({
+      seq: 3,
+      event: 'entity.changed',
+      entity: 'settings',
+      entity_id: 'app',
+      op: 'updated',
+      revision: 4,
+      payload: {},
+      scope: {},
+      at: '2026-12-19T00:00:02Z',
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.globalRules(),
+    });
+    expect(
+      queryClient.getQueryState(queryKeys.botPromptPreview(bot.id))
+        ?.isInvalidated,
+    ).toBe(true);
+    expect(
+      queryClient.getQueryState(queryKeys.sessionPromptPreview(session.id))
+        ?.isInvalidated,
+    ).toBe(true);
+
+    bridge.stop();
+    controller.abort();
+  });
 });
