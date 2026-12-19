@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
 const callerScopeReqKey = "ello.internal_caller_scope"
@@ -123,19 +126,50 @@ func WriteInternalError(c *app.RequestContext, status int, errorCode, message st
 	})
 }
 
-func writeInternalDomainError(c *app.RequestContext, err error) {
+func (h *Handler) writeInternalDomainError(ctx context.Context, c *app.RequestContext, err error) {
 	e := errno.FromError(err)
+	var domainErr errno.ErrNo
+	isDomainErr := errors.As(err, &domainErr)
+	if e.HTTPStatus >= http.StatusInternalServerError || !isDomainErr {
+		rawErr := "<nil>"
+		if err != nil {
+			rawErr = err.Error()
+		}
+		redactedErr := h.redactErrorText(rawErr)
+		reqPath := ""
+		if c != nil {
+			reqPath = string(c.Request.URI().Path())
+		}
+		slog.ErrorContext(
+			ctx,
+			"internal orchestrate bridge error",
+			"path", reqPath,
+			"error_code", e.Key,
+			"http_status", e.HTTPStatus,
+			"error", redactedErr,
+		)
+	}
 	WriteInternalError(c, e.HTTPStatus, e.Key, e.Message, e.Retryable, e.Details)
 }
 
-func requireInternalScope(ctx context.Context, c *app.RequestContext) (*orchports.CallerScope, bool) {
+func (h *Handler) redactErrorText(text string) string {
+	if text == "" {
+		return ""
+	}
+	if h != nil && h.redactor != nil {
+		return h.redactor.RedactText(text)
+	}
+	return eventbus.NewSecretRedactor().RedactText(text)
+}
+
+func (h *Handler) requireInternalScope(ctx context.Context, c *app.RequestContext) (*orchports.CallerScope, bool) {
 	scope, ok := resolveCallerScope(ctx, c)
 	if !ok {
 		WriteInternalError(c, http.StatusUnauthorized, "INVALID_RUN_TOKEN", "Missing, invalid, expired, or revoked ELLO_RUN_TOKEN.", false, nil)
 		return nil, false
 	}
 	if err := assertScopeHeadersMatch(c, scope); err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(ctx, c, err)
 		return nil, false
 	}
 	return scope, true

@@ -388,7 +388,7 @@ func FindSwarmIDForSession(ctx context.Context, db *dal.DBPair, sessionID string
 		Where("coordinator_session_id = ? OR assigned_session_id = ?", sessionID, sessionID).
 		Order("updated_at DESC, id DESC").
 		Limit(1).
-		First(&taskRow).Error
+		Take(&taskRow).Error
 	if err == nil && taskRow.SwarmID != "" {
 		return taskRow.SwarmID, nil
 	}
@@ -406,7 +406,7 @@ func FindSwarmIDForSession(ctx context.Context, db *dal.DBPair, sessionID string
 		Where("swarm_dispatches.session_id = ?", sessionID).
 		Order("swarm_dispatches.started_at DESC, swarm_dispatches.id DESC").
 		Limit(1).
-		First(&dispRow).Error
+		Take(&dispRow).Error
 	if err == nil && dispRow.SwarmID != "" {
 		return dispRow.SwarmID, nil
 	}
@@ -420,7 +420,7 @@ func FindSwarmIDForSession(ctx context.Context, db *dal.DBPair, sessionID string
 		Where("from_session_id = ? OR to_session_id = ?", sessionID, sessionID).
 		Order("created_at DESC, id DESC").
 		Limit(1).
-		First(&msgRow).Error
+		Take(&msgRow).Error
 	if err == nil && msgRow.SwarmID != "" {
 		return msgRow.SwarmID, nil
 	}
@@ -450,9 +450,13 @@ func FindSwarmIDForSession(ctx context.Context, db *dal.DBPair, sessionID string
 // FindSessionForBotInSwarm looks up an active non-archived session belonging to
 // botID inside swarmID across tasks, dispatches, mailbox history, and
 // delegation parent_call_id metadata.
+//
+// SQLite/GORM invariant: queries use Take (never First) with a non-PK projection
+// struct so GORM does not synthesize an implicit "ORDER BY <table>.sid" clause
+// referencing the SELECT alias instead of a physical table column.
 func FindSessionForBotInSwarm(ctx context.Context, db *dal.DBPair, swarmID, botID string) (string, error) {
-	type idRow struct {
-		ID string `gorm:"column:sid"`
+	type sessionIDRow struct {
+		SessionID string `gorm:"column:sid"`
 	}
 	queries := []func() *gorm.DB{
 		func() *gorm.DB {
@@ -502,10 +506,10 @@ func FindSessionForBotInSwarm(ctx context.Context, db *dal.DBPair, swarmID, botI
 		},
 	}
 	for _, build := range queries {
-		var res idRow
-		err := build().First(&res).Error
-		if err == nil && res.ID != "" {
-			return res.ID, nil
+		var res sessionIDRow
+		err := build().Take(&res).Error
+		if err == nil && res.SessionID != "" {
+			return res.SessionID, nil
 		}
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return "", err

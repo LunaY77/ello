@@ -4,7 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -24,6 +28,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
 var (
@@ -545,5 +550,176 @@ func TestInternalSwarmSpawnBatchNestedStrictValidationAndNilGuard(t *testing.T) 
 	rec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/spawn", validBody, leadHdr)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("valid batch spawn = HTTP %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+}
+
+type recordingWakeScheduler struct {
+	mu          sync.Mutex
+	submissions []ports.RunSubmissionRequest
+}
+
+func (s *recordingWakeScheduler) SubmitMessage(_ context.Context, req ports.RunSubmissionRequest) (ports.RunSubmissionResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.submissions = append(s.submissions, req)
+	runID := constants.MustNewPrefixedID(constants.PrefixRun)
+	return ports.RunSubmissionResult{RunID: &runID, Disposition: "started"}, nil
+}
+
+func (s *recordingWakeScheduler) IsRunActive(string) bool { return false }
+
+func (s *recordingWakeScheduler) ActiveRunID(string) string { return "" }
+
+func (s *recordingWakeScheduler) ReleaseLLMSlot(context.Context, string, string, string, string) error {
+	return nil
+}
+
+func (s *recordingWakeScheduler) ReacquireLLMSlot(context.Context, string, string, int) error {
+	return nil
+}
+
+func (s *recordingWakeScheduler) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.submissions)
+}
+
+func TestInternalMailOmittedSwarmBotRoutingWakeAndAskReply(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	lead := seedActor(t, db, "lead-mail", nil, nil)
+	helper := seedActor(t, db, "demo-helper", nil, nil)
+
+	sched := &recordingWakeScheduler{}
+	mailSvc, err := mailbox.NewMailboxService(db, mailbox.WithMailboxScheduler(sched))
+	if err != nil {
+		t.Fatalf("NewMailboxService: %v", err)
+	}
+	t.Cleanup(mailSvc.Close)
+
+	scopes := map[string]*ports.CallerScope{
+		"lead-run": {RunID: "run_lead_mail", SessionID: lead.sessID, BotID: lead.botID},
+	}
+	opt := config.NewOptions(nil)
+	opt.CustomBinder = pack.NewStrictBinder()
+	engine := route.NewEngine(opt)
+	h := NewHandler(Config{Mailbox: mailSvc})
+	orchrouter.RegisterInternal(engine, h, func(reqCtx context.Context, c *app.RequestContext) {
+		if sc, ok := scopes[string(c.GetHeader("X-Test-Run-Token"))]; ok {
+			c.Set(callerScopeReqKey, sc)
+		}
+		c.Next(reqCtx)
+	})
+
+	leadHdr := ut.Header{Key: "X-Test-Run-Token", Value: "lead-run"}
+
+	// 1. Omitted swarm_id + Bot name routing + wake_target=true auto-creates delegation session and wakes it.
+	sendRec := doJSON(engine, http.MethodPost, "/internal/v1/mail/send",
+		`{"to":"demo-helper","kind":"task","body":"Audit README","wake_target":true}`, leadHdr)
+	if sendRec.Code != http.StatusOK {
+		t.Fatalf("POST /internal/v1/mail/send by bot name = %d, want 200: %s", sendRec.Code, sendRec.Body.String())
+	}
+	var sendResp InternalMailSendResponse
+	if err := json.Unmarshal(sendRec.Body.Bytes(), &sendResp); err != nil {
+		t.Fatalf("unmarshal send response: %v", err)
+	}
+	if !sendResp.OK || sendResp.Message.ID == "" || sendResp.Message.SwarmID == "" || sendResp.Message.ToSessionID == nil {
+		t.Fatalf("unexpected send response: %+v", sendResp)
+	}
+	if sendResp.WokeSessionID == nil || *sendResp.WokeSessionID != *sendResp.Message.ToSessionID || sendResp.WokeRunID == nil {
+		t.Fatalf("expected target delegation session to wake, got %+v", sendResp)
+	}
+	if sched.count() != 1 {
+		t.Fatalf("expected 1 scheduler wake, got %d", sched.count())
+	}
+
+	// Verify the auto-created session is a delegation session for demo-helper.
+	delegSess, err := db.ReaderQuery.Session.WithContext(ctx).
+		Where(db.ReaderQuery.Session.ID.Eq(*sendResp.Message.ToSessionID)).
+		First()
+	if err != nil {
+		t.Fatalf("load auto-created delegation session: %v", err)
+	}
+	if delegSess.SessionKind != "delegation" || delegSess.BotID != helper.botID {
+		t.Fatalf("unexpected delegation session: kind=%q bot_id=%q want delegation/%s", delegSess.SessionKind, delegSess.BotID, helper.botID)
+	}
+
+	// 2. Omitted swarm_id + Bot ID routing reuses the same swarm and delegation session.
+	statusRec := doJSON(engine, http.MethodPost, "/internal/v1/mail/send",
+		`{"to":"`+helper.botID+`","kind":"status","body":"FYI status","wake_target":true}`, leadHdr)
+	if statusRec.Code != http.StatusOK {
+		t.Fatalf("POST /internal/v1/mail/send by bot ID = %d, want 200: %s", statusRec.Code, statusRec.Body.String())
+	}
+	var statusResp InternalMailSendResponse
+	if err := json.Unmarshal(statusRec.Body.Bytes(), &statusResp); err != nil {
+		t.Fatalf("unmarshal status response: %v", err)
+	}
+	if statusResp.Message.SwarmID != sendResp.Message.SwarmID || statusResp.Message.ToSessionID == nil || *statusResp.Message.ToSessionID != delegSess.ID {
+		t.Fatalf("expected bot ID route to reuse swarm=%s sess=%s, got %+v", sendResp.Message.SwarmID, delegSess.ID, statusResp.Message)
+	}
+	if sched.count() != 1 {
+		t.Fatalf("status message must stay silent, got wake count %d", sched.count())
+	}
+
+	// 3. Omitted swarm_id + Bot ID mail/ask wakes delegation session, and mail/reply from delegation session succeeds.
+	askRec := doJSON(engine, http.MethodPost, "/internal/v1/mail/ask",
+		`{"to":"`+helper.botID+`","question":"Ready?","wait":false}`, leadHdr)
+	if askRec.Code != http.StatusOK {
+		t.Fatalf("POST /internal/v1/mail/ask = %d, want 200: %s", askRec.Code, askRec.Body.String())
+	}
+	var askResp InternalMailAskResponse
+	if err := json.Unmarshal(askRec.Body.Bytes(), &askResp); err != nil {
+		t.Fatalf("unmarshal ask response: %v", err)
+	}
+	if askResp.Message.ID == "" || askResp.Message.ToSessionID == nil || *askResp.Message.ToSessionID != delegSess.ID {
+		t.Fatalf("unexpected ask response: %+v", askResp)
+	}
+	if sched.count() != 2 {
+		t.Fatalf("expected mail/ask to wake target session (count=2), got %d", sched.count())
+	}
+
+	scopes["helper-deleg-run"] = &ports.CallerScope{
+		RunID:     "run_helper_deleg",
+		SessionID: delegSess.ID,
+		BotID:     helper.botID,
+	}
+	replyRec := doJSON(engine, http.MethodPost, "/internal/v1/mail/reply",
+		`{"reply_to_msg_id":"`+askResp.Message.ID+`","body":"All clear"}`,
+		ut.Header{Key: "X-Test-Run-Token", Value: "helper-deleg-run"})
+	if replyRec.Code != http.StatusOK {
+		t.Fatalf("POST /internal/v1/mail/reply = %d, want 200: %s", replyRec.Code, replyRec.Body.String())
+	}
+}
+
+func TestWriteInternalDomainErrorLogsRedacted5xx(t *testing.T) {
+	var buf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	redactor := eventbus.NewSecretRedactor()
+	const fakeSecret = "sk-supersecretvalue9876543210abcdef"
+
+	h := NewHandler(Config{Redactor: redactor})
+	rc := app.NewContext(0)
+	rc.Request.SetRequestURI("/internal/v1/mail/send")
+
+	h.writeInternalDomainError(context.Background(), rc, errors.New("sqlite3 failure leaking "+fakeSecret))
+
+	if rc.Response.StatusCode() != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rc.Response.StatusCode())
+	}
+	logged := buf.String()
+	if !strings.Contains(logged, `path=/internal/v1/mail/send`) || !strings.Contains(logged, `error_code=INTERNAL_ERROR`) {
+		t.Fatalf("expected structured slog entry with path and error_code, got: %s", logged)
+	}
+	if strings.Contains(logged, fakeSecret) {
+		t.Fatalf("secret leaked into slog output: %s", logged)
 	}
 }

@@ -568,7 +568,9 @@ func ResolveInternalScope(rawScope string, projectID *string) (scope, resolvedPr
 	}
 }
 
-// InternalSearch searches topics visible to the calling Run in the requested scope.
+// InternalSearch searches topics visible to the calling Run in the requested
+// scope across topic names, descriptions, types, and Markdown bodies, returning
+// both structured topic metadata (Items) and matching excerpt snippets (Hits).
 func (s *Service) InternalSearch(
 	ctx context.Context,
 	botID string,
@@ -587,39 +589,108 @@ func (s *Service) InternalSearch(
 	if limit > 50 {
 		limit = 50
 	}
-	var items []TopicItem
+	var (
+		topics []*parsedTopicFile
+		uriFn  func(string) string
+	)
 	if scope == "project" {
-		listing, lErr := s.ListProjectMemory(ctx, pid, "", 200, true)
-		if lErr != nil {
-			return nil, lErr
+		if rErr := s.requireProject(ctx, pid); rErr != nil {
+			return nil, rErr
 		}
-		items = listing.Items
+		memRel, relErr := projectMemRel(pid)
+		if relErr != nil {
+			return nil, relErr
+		}
+		topics, _, err = listTopicsInSandboxDir(s.sandbox, memRel, true)
+		if err != nil {
+			return nil, err
+		}
+		uriFn = func(name string) string { return ProjectURI(pid, name) }
 	} else {
-		listing, lErr := s.ListBotMemory(ctx, botID, "", 200, true)
-		if lErr != nil {
-			return nil, lErr
+		if _, rErr := s.requireBot(ctx, botID); rErr != nil {
+			return nil, rErr
 		}
-		items = listing.Items
+		rootRel, relErr := botRootRel(botID)
+		if relErr != nil {
+			return nil, relErr
+		}
+		topics, _, err = listTopicsInSandboxDir(s.sandbox, rootRel+"/memory", true)
+		if err != nil {
+			return nil, err
+		}
+		uriFn = func(name string) string { return BotURI(botID, name) }
 	}
+
 	needle := strings.ToLower(strings.TrimSpace(queryText))
-	matches := make([]InternalSearchItem, 0, min(len(items), limit))
-	for _, it := range items {
-		haystack := strings.ToLower(it.Name + " " + it.Description + " " + string(it.Type))
-		if needle == "" || strings.Contains(haystack, needle) {
-			matches = append(matches, InternalSearchItem{
-				Topic:       it.Name,
-				Description: it.Description,
-				Type:        string(it.Type),
-				Revision:    it.Revision,
-				URI:         it.URI,
-				Scope:       scope,
-			})
-			if len(matches) >= limit {
-				break
+	matches := make([]InternalSearchItem, 0, min(len(topics), limit))
+	hits := make([]InternalSearchHit, 0, min(len(topics), limit))
+	for _, t := range topics {
+		score, matched := scoreMemoryTopicMatch(t, needle)
+		if !matched {
+			continue
+		}
+		uri := uriFn(t.Name)
+		matches = append(matches, InternalSearchItem{
+			Topic:       t.Name,
+			Description: t.Description,
+			Type:        string(t.Type),
+			Revision:    t.Revision,
+			URI:         uri,
+			Scope:       scope,
+		})
+		hits = append(hits, InternalSearchHit{
+			Path:    uri,
+			Snippet: extractMemorySearchSnippet(t, needle),
+			Score:   score,
+		})
+		if len(matches) >= limit {
+			break
+		}
+	}
+	return &InternalSearchResult{OK: true, Scope: scope, Items: matches, Hits: hits}, nil
+}
+
+func scoreMemoryTopicMatch(t *parsedTopicFile, needle string) (float64, bool) {
+	if needle == "" {
+		return 1.0, true
+	}
+	if strings.Contains(strings.ToLower(t.Name), needle) {
+		return 1.0, true
+	}
+	if strings.Contains(strings.ToLower(t.Description), needle) {
+		return 0.9, true
+	}
+	if strings.Contains(strings.ToLower(string(t.Type)), needle) {
+		return 0.8, true
+	}
+	if strings.Contains(strings.ToLower(t.Body), needle) {
+		return 0.7, true
+	}
+	return 0, false
+}
+
+func extractMemorySearchSnippet(t *parsedTopicFile, needle string) string {
+	const maxRunes = 180
+	if needle != "" {
+		for _, line := range strings.Split(t.Body, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if trimmed != "" && strings.Contains(strings.ToLower(trimmed), needle) {
+				return truncateMemorySnippet(trimmed, maxRunes)
 			}
 		}
 	}
-	return &InternalSearchResult{OK: true, Scope: scope, Items: matches}, nil
+	if desc := strings.TrimSpace(t.Description); desc != "" {
+		return truncateMemorySnippet(desc, maxRunes)
+	}
+	return truncateMemorySnippet(extractMemoryDescription(t.Body, t.Name), maxRunes)
+}
+
+func truncateMemorySnippet(text string, maxRunes int) string {
+	runes := []rune(strings.TrimSpace(text))
+	if len(runes) <= maxRunes {
+		return string(runes)
+	}
+	return string(runes[:maxRunes]) + "..."
 }
 
 // InternalRead reads a full topic visible to the calling Run in the requested scope.

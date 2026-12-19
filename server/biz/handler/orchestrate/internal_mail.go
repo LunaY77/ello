@@ -16,7 +16,7 @@ import (
 
 // InternalMailSend handles POST /internal/v1/mail/send.
 func (h *Handler) InternalMailSend(ctx context.Context, c *app.RequestContext) {
-	scope, ok := requireInternalScope(ctx, c)
+	scope, ok := h.requireInternalScope(ctx, c)
 	if !ok {
 		return
 	}
@@ -27,25 +27,25 @@ func (h *Handler) InternalMailSend(ctx context.Context, c *app.RequestContext) {
 	var req bridgemodel.InternalMailSendRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
 	if err := rejectNullFields(fields, errno.ValidationError, "to", "body", "kind", "payload", "wake_target"); err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
 	if strings.TrimSpace(req.GetTo()) == "" {
-		writeInternalDomainError(c, errno.ValidationError.WithMessage("to is required."))
+		h.writeInternalDomainError(ctx, c, errno.ValidationError.WithMessage("to is required."))
 		return
 	}
 	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmId)
 	if err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
 	payloadRaw, err := structToRawJSON(req.GetPayload())
 	if err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
 	wakeTarget := true
@@ -71,7 +71,7 @@ func (h *Handler) InternalMailSend(ctx context.Context, c *app.RequestContext) {
 		WakeTarget:    wakeTarget,
 	})
 	if err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
 	pack.OK(c, InternalMailSendResponse{
@@ -85,7 +85,7 @@ func (h *Handler) InternalMailSend(ctx context.Context, c *app.RequestContext) {
 
 // InternalMailAsk handles POST /internal/v1/mail/ask.
 func (h *Handler) InternalMailAsk(ctx context.Context, c *app.RequestContext) {
-	scope, ok := requireInternalScope(ctx, c)
+	scope, ok := h.requireInternalScope(ctx, c)
 	if !ok {
 		return
 	}
@@ -96,33 +96,33 @@ func (h *Handler) InternalMailAsk(ctx context.Context, c *app.RequestContext) {
 	var req bridgemodel.InternalMailAskRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
 	if err := rejectNullFields(fields, errno.ValidationError, "to", "question", "payload", "wait"); err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
 	if strings.TrimSpace(req.GetTo()) == "" || strings.TrimSpace(req.GetQuestion()) == "" {
-		writeInternalDomainError(c, errno.ValidationError.WithMessage("to and question are required."))
+		h.writeInternalDomainError(ctx, c, errno.ValidationError.WithMessage("to and question are required."))
 		return
 	}
 	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmId)
 	if err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
 	var timeout time.Duration
 	if req.TimeoutSeconds != nil {
 		if *req.TimeoutSeconds <= 0 || *req.TimeoutSeconds > 3600 {
-			writeInternalDomainError(c, errno.ValidationError.WithMessage("timeout_seconds must be > 0 and <= 3600."))
+			h.writeInternalDomainError(ctx, c, errno.ValidationError.WithMessage("timeout_seconds must be > 0 and <= 3600."))
 			return
 		}
 		timeout = time.Duration(*req.TimeoutSeconds * float64(time.Second))
 	}
 	payloadRaw, err := structToRawJSON(req.GetPayload())
 	if err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
 	tp, ts := extractTraceHeaders(c, req.Traceparent, req.Tracestate)
@@ -144,7 +144,7 @@ func (h *Handler) InternalMailAsk(ctx context.Context, c *app.RequestContext) {
 		Tracestate:    ts,
 	})
 	if err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
 	pack.OK(c, InternalMailAskResponse{
@@ -158,7 +158,7 @@ func (h *Handler) InternalMailAsk(ctx context.Context, c *app.RequestContext) {
 
 // InternalMailInbox handles POST /internal/v1/mail/inbox.
 func (h *Handler) InternalMailInbox(ctx context.Context, c *app.RequestContext) {
-	scope, ok := requireInternalScope(ctx, c)
+	scope, ok := h.requireInternalScope(ctx, c)
 	if !ok {
 		return
 	}
@@ -169,21 +169,21 @@ func (h *Handler) InternalMailInbox(ctx context.Context, c *app.RequestContext) 
 	var req bridgemodel.InternalMailInboxRequest
 	fields, err := bindStrictOptionalObject(c, &req)
 	if err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
 	if err := rejectNullFields(fields, errno.ValidationError, "mark_consumed", "limit"); err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
 	limit, err := validatePageLimit32(req.Limit, 50, 200)
 	if err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
 	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmId)
 	if err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
 	items, err := h.mailbox.Inbox(ctx, mailbox.MailInboxInput{
@@ -194,7 +194,7 @@ func (h *Handler) InternalMailInbox(ctx context.Context, c *app.RequestContext) 
 		Limit:        limit,
 	})
 	if err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
 	pack.OK(c, InternalMailInboxResponse{
@@ -205,7 +205,7 @@ func (h *Handler) InternalMailInbox(ctx context.Context, c *app.RequestContext) 
 
 // InternalMailReply handles POST /internal/v1/mail/reply.
 func (h *Handler) InternalMailReply(ctx context.Context, c *app.RequestContext) {
-	scope, ok := requireInternalScope(ctx, c)
+	scope, ok := h.requireInternalScope(ctx, c)
 	if !ok {
 		return
 	}
@@ -216,25 +216,25 @@ func (h *Handler) InternalMailReply(ctx context.Context, c *app.RequestContext) 
 	var req bridgemodel.InternalMailReplyRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
 	if err := rejectNullFields(fields, errno.ValidationError, "reply_to_msg_id", "body", "payload"); err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
 	if strings.TrimSpace(req.GetReplyToMsgId()) == "" || strings.TrimSpace(req.GetBody()) == "" {
-		writeInternalDomainError(c, errno.ValidationError.WithMessage("reply_to_msg_id and body are required."))
+		h.writeInternalDomainError(ctx, c, errno.ValidationError.WithMessage("reply_to_msg_id and body are required."))
 		return
 	}
 	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmId)
 	if err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
 	payloadRaw, err := structToRawJSON(req.GetPayload())
 	if err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
 	tp, ts := extractTraceHeaders(c, req.Traceparent, req.Tracestate)
@@ -250,7 +250,7 @@ func (h *Handler) InternalMailReply(ctx context.Context, c *app.RequestContext) 
 		Tracestate:      ts,
 	})
 	if err != nil {
-		writeInternalDomainError(c, err)
+		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
 	pack.OK(c, InternalMailReplyResponse{

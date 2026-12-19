@@ -709,7 +709,7 @@ func (s *Service) FileOpen(
 		return nil, err
 	}
 	scratchDir := s.ScratchDirFor(caller.SessionID)
-	resolved, err := resolveConfinedWorkbenchFile(req.Path, []string{wtRoot, scratchDir}, false)
+	resolved, err := resolveConfinedWorkbenchFile(req.Path, s.makePathBounds(wtID, wtRoot, scratchDir), false)
 	if err != nil {
 		return nil, err
 	}

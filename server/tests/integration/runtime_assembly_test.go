@@ -540,3 +540,191 @@ func TestAssembledServerWithRealElloCLIBinary(t *testing.T) {
 		t.Fatalf("unexpected isolated ello github status error payload: err=%v output=%s", uErr, string(ghOut))
 	}
 }
+
+// TestAssembledServerMailWakeWorkItemCommentWakeAndWorkbenchHints verifies the
+// assembled server end-to-end across:
+//  1. Omitted swarm_id mail/send & mail/ask routing by Bot name and Bot ID with
+//     auto-created delegation session and real scheduler wake-up.
+//  2. Public POST /v1/items/:item_id/comments user comment waking the owning
+//     Bot session (and bot comment never self-waking).
+//  3. Unbound-worktree POST /internal/v1/workbench/file/open returning explicit
+//     allowed root hints in message and details.
+func TestAssembledServerMailWakeWorkItemCommentWakeAndWorkbenchHints(t *testing.T) {
+	ctx := context.Background()
+	rt, _, cleanup := startAssembledTestServer(t)
+	defer cleanup()
+
+	doHTTP := func(method, targetURL, token, body string) (int, []byte) {
+		t.Helper()
+		var r io.Reader
+		if body != "" {
+			r = bytes.NewBufferString(body)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, targetURL, r)
+		if err != nil {
+			t.Fatalf("NewRequest %s %s: %v", method, targetURL, err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, targetURL, err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return resp.StatusCode, raw
+	}
+
+	createBot := func(name string) (botID, homeSessionID string) {
+		t.Helper()
+		code, raw := doHTTP(http.MethodPost, rt.BaseURL+"/v1/bots", rt.APIToken,
+			`{"name":"`+name+`","default_harness_id":"native"}`)
+		if code != http.StatusCreated {
+			t.Fatalf("POST /v1/bots (%s) = %d: %s", name, code, string(raw))
+		}
+		var out struct {
+			ID            string `json:"id"`
+			HomeSessionID string `json:"home_session_id"`
+		}
+		if err := json.Unmarshal(raw, &out); err != nil || out.ID == "" || out.HomeSessionID == "" {
+			t.Fatalf("decode bot %s: %v (%s)", name, err, string(raw))
+		}
+		return out.ID, out.HomeSessionID
+	}
+
+	leadID, leadHome := createBot("assembled-lead")
+	helperID, helperHome := createBot("demo-helper")
+
+	leadTok, err := rt.RunTokens.Issue(workitem.InternalCallerScope{
+		RunID:     "run_assembled_lead",
+		SessionID: leadHome,
+		BotID:     leadID,
+	}, app.DefaultRunTokenTTL)
+	if err != nil {
+		t.Fatalf("issue lead run token: %v", err)
+	}
+
+	// 1. Mail send by Bot name omitting swarm_id with wake_target=true -> 200 OK + delegation session + real Run.
+	sendCode, sendRaw := doHTTP(http.MethodPost, rt.InternalURL+"/internal/v1/mail/send", leadTok,
+		`{"to":"demo-helper","kind":"task","body":"Check repo health","wake_target":true}`)
+	if sendCode != http.StatusOK {
+		t.Fatalf("POST /internal/v1/mail/send = %d, want 200: %s", sendCode, string(sendRaw))
+	}
+	var sendOut struct {
+		OK                  bool   `json:"ok"`
+		WokeSessionID       string `json:"woke_session_id"`
+		WokeRunID           string `json:"woke_run_id"`
+		DeliveryDisposition string `json:"delivery_disposition"`
+		Message             struct {
+			ID          string `json:"id"`
+			SwarmID     string `json:"swarm_id"`
+			ToSessionID string `json:"to_session_id"`
+			ToBotID     string `json:"to_bot_id"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(sendRaw, &sendOut); err != nil || !sendOut.OK || sendOut.WokeRunID == "" || sendOut.Message.SwarmID == "" {
+		t.Fatalf("unexpected mail/send output: err=%v raw=%s", err, string(sendRaw))
+	}
+	if sendOut.Message.ToBotID != helperID || sendOut.WokeSessionID != sendOut.Message.ToSessionID {
+		t.Fatalf("unexpected mail/send routing: %+v", sendOut)
+	}
+
+	// Mail ask by Bot ID omitting swarm_id -> 200 OK, and mail reply from delegation session -> 200 OK.
+	askCode, askRaw := doHTTP(http.MethodPost, rt.InternalURL+"/internal/v1/mail/ask", leadTok,
+		`{"to":"`+helperID+`","question":"Health status?","wait":false}`)
+	if askCode != http.StatusOK {
+		t.Fatalf("POST /internal/v1/mail/ask = %d, want 200: %s", askCode, string(askRaw))
+	}
+	var askOut struct {
+		OK      bool `json:"ok"`
+		Message struct {
+			ID          string `json:"id"`
+			SwarmID     string `json:"swarm_id"`
+			ToSessionID string `json:"to_session_id"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(askRaw, &askOut); err != nil || !askOut.OK || askOut.Message.ID == "" {
+		t.Fatalf("unexpected mail/ask output: err=%v raw=%s", err, string(askRaw))
+	}
+	helperDelegTok, err := rt.RunTokens.Issue(workitem.InternalCallerScope{
+		RunID:     "run_assembled_helper",
+		SessionID: askOut.Message.ToSessionID,
+		BotID:     helperID,
+	}, app.DefaultRunTokenTTL)
+	if err != nil {
+		t.Fatalf("issue helper delegation token: %v", err)
+	}
+	replyCode, replyRaw := doHTTP(http.MethodPost, rt.InternalURL+"/internal/v1/mail/reply", helperDelegTok,
+		`{"reply_to_msg_id":"`+askOut.Message.ID+`","body":"Healthy"}`)
+	if replyCode != http.StatusOK {
+		t.Fatalf("POST /internal/v1/mail/reply = %d, want 200: %s", replyCode, string(replyRaw))
+	}
+
+	// 2. Public POST /v1/items + POST /v1/items/:id/comments (user) wakes OwnerBot Home session.
+	itemCode, itemRaw := doHTTP(http.MethodPost, rt.BaseURL+"/v1/items", rt.APIToken,
+		`{"owner_bot_id":"`+helperID+`","title":"Investigate comment wake"}`)
+	if itemCode != http.StatusCreated {
+		t.Fatalf("POST /v1/items = %d, want 201: %s", itemCode, string(itemRaw))
+	}
+	var itemOut struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(itemRaw, &itemOut); err != nil || itemOut.ID == "" {
+		t.Fatalf("decode item: %v (%s)", err, string(itemRaw))
+	}
+
+	var runsBefore int64
+	if err := rt.DB.ReaderDB.Model(&model.Run{}).Where("session_id = ?", helperHome).Count(&runsBefore).Error; err != nil {
+		t.Fatalf("count runs before: %v", err)
+	}
+	cmtCode, cmtRaw := doHTTP(http.MethodPost, rt.BaseURL+"/v1/items/"+itemOut.ID+"/comments", rt.APIToken,
+		`{"author_kind":"user","body":"Please start working on this now."}`)
+	if cmtCode != http.StatusCreated {
+		t.Fatalf("POST /v1/items/:id/comments (user) = %d, want 201: %s", cmtCode, string(cmtRaw))
+	}
+	var runsAfterUser int64
+	if err := rt.DB.ReaderDB.Model(&model.Run{}).Where("session_id = ?", helperHome).Count(&runsAfterUser).Error; err != nil {
+		t.Fatalf("count runs after user comment: %v", err)
+	}
+	if runsAfterUser != runsBefore+1 {
+		t.Fatalf("expected user comment to trigger 1 new run on helper home session %s, before=%d after=%d", helperHome, runsBefore, runsAfterUser)
+	}
+
+	// Bot comment must NEVER self-wake.
+	botCmtCode, botCmtRaw := doHTTP(http.MethodPost, rt.BaseURL+"/v1/items/"+itemOut.ID+"/comments", rt.APIToken,
+		`{"author_kind":"bot","author_bot_id":"`+helperID+`","body":"Working on it."}`)
+	if botCmtCode != http.StatusCreated {
+		t.Fatalf("POST /v1/items/:id/comments (bot) = %d, want 201: %s", botCmtCode, string(botCmtRaw))
+	}
+	var runsAfterBot int64
+	if err := rt.DB.ReaderDB.Model(&model.Run{}).Where("session_id = ?", helperHome).Count(&runsAfterBot).Error; err != nil {
+		t.Fatalf("count runs after bot comment: %v", err)
+	}
+	if runsAfterBot != runsAfterUser {
+		t.Fatalf("bot comment must not trigger a new run: before=%d after=%d", runsAfterUser, runsAfterBot)
+	}
+
+	// 3. Unbound worktree POST /internal/v1/workbench/file/open AGENTS.md returns allowed root hints.
+	wbCode, wbRaw := doHTTP(http.MethodPost, rt.InternalURL+"/internal/v1/workbench/file/open", leadTok,
+		`{"path":"AGENTS.md"}`)
+	if wbCode != http.StatusNotFound {
+		t.Fatalf("POST /internal/v1/workbench/file/open (unbound AGENTS.md) = %d, want 404: %s", wbCode, string(wbRaw))
+	}
+	var wbErr struct {
+		OK        bool              `json:"ok"`
+		ErrorCode string            `json:"error_code"`
+		Message   string            `json:"message"`
+		Details   map[string]string `json:"details"`
+	}
+	if err := json.Unmarshal(wbRaw, &wbErr); err != nil {
+		t.Fatalf("decode workbench error: %v (%s)", err, string(wbRaw))
+	}
+	if wbErr.ErrorCode != "RESOURCE_NOT_FOUND" || wbErr.Details["worktree_bound"] != "false" || wbErr.Details["workspace_root"] == "" || wbErr.Details["scratch_dir"] == "" {
+		t.Fatalf("missing expected workbench root hints: %+v", wbErr)
+	}
+	if !strings.Contains(wbErr.Message, "worktree_bound=false") || !strings.Contains(wbErr.Message, wbErr.Details["workspace_root"]) {
+		t.Fatalf("workbench error message missing root hint: %q", wbErr.Message)
+	}
+}

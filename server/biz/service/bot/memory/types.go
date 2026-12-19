@@ -294,6 +294,14 @@ type UndoTidyResult struct {
 	SkippedModifiedTopics []SkippedModifiedTopic `json:"skipped_modified_topics"`
 }
 
+// InternalSearchHit represents a matched memory snippet returned alongside
+// topic metadata in POST /internal/v1/memory/search.
+type InternalSearchHit struct {
+	Path    string  `json:"path"`
+	Snippet string  `json:"snippet"`
+	Score   float64 `json:"score"`
+}
+
 // InternalSearchItem represents a single topic match returned to internal agent runs.
 type InternalSearchItem struct {
 	Topic       string `json:"topic"`
@@ -309,6 +317,7 @@ type InternalSearchResult struct {
 	OK    bool                 `json:"ok"`
 	Scope string               `json:"scope"`
 	Items []InternalSearchItem `json:"items"`
+	Hits  []InternalSearchHit  `json:"hits,omitempty"`
 }
 
 // InternalReadData holds the strongly typed topic document returned by internal memory read.

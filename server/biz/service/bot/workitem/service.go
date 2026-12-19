@@ -48,6 +48,14 @@ func WithBotNameNormalizer(fn func(string) (string, error)) Option {
 	}
 }
 
+// WithCommentWakePort injects the session wake-up port triggered after a human
+// user commits a comment on a work item.
+func WithCommentWakePort(port CommentWakePort) Option {
+	return func(s *Service) {
+		s.commentWake = port
+	}
+}
+
 // Service manages the full WorkItem state machine, comments, links, bounded DAG
 // dependencies, needs_you interactive questions, done closing gates, internal
 // agent bridge operations, and optional sandboxed attachment Range streaming.
@@ -56,6 +64,15 @@ type Service struct {
 	attachments      *AttachmentStore
 	logger           *slog.Logger
 	normalizeBotName func(string) (string, error)
+	commentWake      CommentWakePort
+}
+
+// SetCommentWakePort attaches or replaces the CommentWakePort used to wake the
+// owning Bot session when a human user posts a work item comment.
+func (s *Service) SetCommentWakePort(port CommentWakePort) {
+	if s != nil {
+		s.commentWake = port
+	}
 }
 
 // NewService constructs a Service backed by db and optional attachmentsDir
@@ -629,7 +646,12 @@ func (s *Service) ListComments(ctx context.Context, itemID, cursor string, limit
 	return &CommentListResponse{Items: items, NextCursor: nextCursor, HasMore: hasMore}, nil
 }
 
-// AddComment appends a comment and touches the parent work item's revision and updated_at.
+// AddComment appends a comment and touches the parent work item's revision and
+// updated_at. When a human user (author_kind == CommentAuthorUser) posts a
+// comment and a CommentWakePort is configured, it wakes the work item's bound
+// session (or falls back to OwnerBotID's active Home session) after commit.
+// Bot and system comments never self-wake, and wake-up failures are logged
+// with WarnContext without rolling back the persisted comment.
 func (s *Service) AddComment(ctx context.Context, itemID string, in CreateCommentInput) (*CommentView, error) {
 	authorKind := in.AuthorKind
 	if authorKind == "" {
@@ -657,6 +679,7 @@ func (s *Service) AddComment(ctx context.Context, itemID string, in CreateCommen
 		return nil, err
 	}
 	now := s.db.NowISO()
+	var itemSnapshot *model.WorkItem
 	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		item, err := loadWorkItemOr404InTx(ctx, tx, itemID)
 		if err != nil {
@@ -672,14 +695,116 @@ func (s *Service) AddComment(ctx context.Context, itemID string, in CreateCommen
 		}); err != nil {
 			return nil, err
 		}
+		cp := *item
+		itemSnapshot = &cp
 		return touchWorkItemInTx(ctx, tx, item, now)
 	}); err != nil {
 		return nil, err
+	}
+	if authorKind == CommentAuthorUser && s.commentWake != nil && itemSnapshot != nil {
+		s.wakeSessionForUserComment(ctx, itemSnapshot, cid, in.Body)
 	}
 	return &CommentView{
 		ID: cid, ItemID: itemID, AuthorKind: authorKind,
 		AuthorBotID: in.AuthorBotID, Body: in.Body, Attachments: attachments, CreatedAt: now,
 	}, nil
+}
+
+func (s *Service) wakeSessionForUserComment(ctx context.Context, item *model.WorkItem, commentID, body string) {
+	sess, ok := s.resolveCommentWakeSession(ctx, item, commentID)
+	if !ok {
+		return
+	}
+	botRow, err := s.db.ReaderQuery.Bot.WithContext(ctx).
+		Where(s.db.ReaderQuery.Bot.ID.Eq(sess.BotID)).
+		First()
+	if err != nil {
+		s.logger.WarnContext(ctx, "workitem: skipping comment wake because target bot could not be loaded",
+			"item_id", item.ID, "comment_id", commentID, "session_id", sess.ID, "bot_id", sess.BotID, "error", err)
+		return
+	}
+	if botRow.ArchivedAt != nil || botRow.Enabled == 0 || botRow.Paused != 0 {
+		s.logger.WarnContext(ctx, "workitem: skipping comment wake because target bot is paused or inactive",
+			"item_id", item.ID, "comment_id", commentID, "session_id", sess.ID, "bot_id", botRow.ID,
+			"paused", botRow.Paused != 0, "enabled", botRow.Enabled != 0, "archived", botRow.ArchivedAt != nil)
+		return
+	}
+	req := CommentWakeRequest{
+		SessionID:   sess.ID,
+		InputID:     "wicmt:" + commentID,
+		Text:        formatUserCommentWakeText(item, commentID, body),
+		SourceKind:  "work_item_comment",
+		TriggerKind: "user",
+	}
+	if err := s.commentWake.WakeSession(ctx, req); err != nil {
+		s.logger.WarnContext(ctx, "workitem: failed to wake session after user comment",
+			"item_id", item.ID, "comment_id", commentID, "session_id", sess.ID, "bot_id", botRow.ID, "error", err)
+	}
+}
+
+func (s *Service) resolveCommentWakeSession(ctx context.Context, item *model.WorkItem, commentID string) (*model.Session, bool) {
+	sessQ := s.db.ReaderQuery.Session
+	if item.SessionID != nil && strings.TrimSpace(*item.SessionID) != "" {
+		targetID := strings.TrimSpace(*item.SessionID)
+		sess, err := sessQ.WithContext(ctx).Where(sessQ.ID.Eq(targetID)).First()
+		if err != nil {
+			s.logger.WarnContext(ctx, "workitem: bound session not found for comment wake",
+				"item_id", item.ID, "comment_id", commentID, "session_id", targetID, "error", err)
+			return nil, false
+		}
+		if sess.ArchivedAt != nil {
+			s.logger.WarnContext(ctx, "workitem: skipping comment wake because bound session is archived",
+				"item_id", item.ID, "comment_id", commentID, "session_id", targetID)
+			return nil, false
+		}
+		return sess, true
+	}
+	ownerBotID := strings.TrimSpace(item.OwnerBotID)
+	if ownerBotID == "" {
+		s.logger.WarnContext(ctx, "workitem: skipping comment wake because item has neither session_id nor owner_bot_id",
+			"item_id", item.ID, "comment_id", commentID)
+		return nil, false
+	}
+	homeSess, err := sessQ.WithContext(ctx).
+		Where(
+			sessQ.BotID.Eq(ownerBotID),
+			sessQ.SessionKind.Eq("home"),
+			sessQ.ArchivedAt.IsNull(),
+		).
+		First()
+	if err != nil {
+		s.logger.WarnContext(ctx, "workitem: owner bot has no active home session for comment wake",
+			"item_id", item.ID, "comment_id", commentID, "owner_bot_id", ownerBotID, "error", err)
+		return nil, false
+	}
+	return homeSess, true
+}
+
+func formatWorkItemShortCode(itemID string) string {
+	trimmed := strings.TrimSpace(itemID)
+	suffix := strings.TrimPrefix(trimmed, constants.PrefixWorkItem)
+	if len(suffix) > 8 {
+		suffix = suffix[len(suffix)-8:]
+	}
+	if suffix == "" {
+		return trimmed
+	}
+	return "WI-" + strings.ToUpper(suffix)
+}
+
+func formatUserCommentWakeText(item *model.WorkItem, commentID, body string) string {
+	shortCode := formatWorkItemShortCode(item.ID)
+	return fmt.Sprintf(
+		"[work_item_comment] item=%s (%s) status=%s title=%q comment_id=%s\nUser comment on work item %s (%q):\n%s",
+		item.ID,
+		shortCode,
+		item.Status,
+		item.Title,
+		commentID,
+		shortCode,
+		item.Title,
+		body,
+	)
 }
 
 // AddLink binds an external resource, session, or inbox card to itemID.
@@ -978,6 +1103,14 @@ func validateCreateWorkItem(in CreateInput) (string, Status, Priority, error) {
 	}
 	if _, ok := validStatuses[status]; !ok {
 		return "", "", "", errno.ValidationError.WithMessage(fmt.Sprintf("Invalid work item status %q.", status))
+	}
+	if status == StatusNeedsYou {
+		return "", "", "", errno.ValidationError.WithMessage(
+			"Cannot create a work item directly in 'needs_you' without a linked decision card; create it as 'planned' or 'in_progress' and use AskNeedsYou.",
+		).WithDetails(map[string]string{
+			"field":  "status",
+			"status": string(StatusNeedsYou),
+		})
 	}
 	priority := in.Priority
 	if priority == "" {

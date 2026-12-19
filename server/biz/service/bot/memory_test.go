@@ -339,3 +339,41 @@ func TestMemoryProjectConcurrencyLockAndTidyStateGuard(t *testing.T) {
 		t.Fatalf("expected %d remaining project topics, got %d", workers/2, len(listView.Items))
 	}
 }
+
+func TestMemoryInternalSearchMatchesBodyAndReturnsSnippets(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDBPair(t)
+	home := t.TempDir()
+
+	memSvc, err := memory.NewService(db, home, nil)
+	if err != nil {
+		t.Fatalf("NewService memory: %v", err)
+	}
+	botSvc, err := NewService(db, home, memSvc, nil)
+	if err != nil {
+		t.Fatalf("NewService bot: %v", err)
+	}
+	b, err := botSvc.Create(ctx, CreateBotInput{Name: "MemSearchBot"})
+	if err != nil {
+		t.Fatalf("Create bot: %v", err)
+	}
+
+	if _, err := memSvc.PutBotTopic(ctx, b.ID, "deploy-runbook", memory.PutTopicInput{
+		Description: "Production release steps",
+		Type:        memory.TypeReference,
+		Body:        "Line 1 overview.\nAlways verify canary-wavelength-42 before promoting traffic.\nLine 3 footer.",
+	}); err != nil {
+		t.Fatalf("PutBotTopic: %v", err)
+	}
+
+	res, err := memSvc.InternalSearch(ctx, b.ID, nil, "canary-wavelength-42", 10, "bot")
+	if err != nil {
+		t.Fatalf("InternalSearch: %v", err)
+	}
+	if len(res.Items) != 1 || res.Items[0].Topic != "deploy-runbook" {
+		t.Fatalf("expected deploy-runbook match in Items, got %+v", res.Items)
+	}
+	if len(res.Hits) != 1 || !strings.Contains(res.Hits[0].Snippet, "canary-wavelength-42") || res.Hits[0].Path != res.Items[0].URI {
+		t.Fatalf("expected matching body snippet in Hits, got %+v", res.Hits)
+	}
+}
