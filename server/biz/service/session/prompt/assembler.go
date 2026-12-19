@@ -135,21 +135,23 @@ type Input struct {
 
 // Options configures a prompt Assembler.
 type Options struct {
-	ElloHome        string
-	MaxMemoryLines  int
-	MaxMemoryTokens int64
-	MaxFileBytes    int
-	Redactor        *eventbus.SecretRedactor
+	ElloHome         string
+	BundledSkillPath string
+	MaxMemoryLines   int
+	MaxMemoryTokens  int64
+	MaxFileBytes     int
+	Redactor         *eventbus.SecretRedactor
 }
 
 // Assembler builds structured Ello Bot Host System Prompts from runtime inputs
 // and os.OpenRoot-confined host markdown files (`RULES.md`, `SOUL.md`, `MEMORY.md`).
 type Assembler struct {
-	elloHome        string
-	maxMemoryLines  int
-	maxMemoryTokens int64
-	maxFileBytes    int
-	redactor        *eventbus.SecretRedactor
+	elloHome         string
+	bundledSkillPath string
+	maxMemoryLines   int
+	maxMemoryTokens  int64
+	maxFileBytes     int
+	redactor         *eventbus.SecretRedactor
 }
 
 var safeBotSegmentRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
@@ -169,11 +171,12 @@ func NewAssembler(opts Options) *Assembler {
 		maxBytes = DefaultMaxFileBytes
 	}
 	return &Assembler{
-		elloHome:        strings.TrimSpace(opts.ElloHome),
-		maxMemoryLines:  maxLines,
-		maxMemoryTokens: maxTokens,
-		maxFileBytes:    maxBytes,
-		redactor:        opts.Redactor,
+		elloHome:         strings.TrimSpace(opts.ElloHome),
+		bundledSkillPath: strings.TrimSpace(opts.BundledSkillPath),
+		maxMemoryLines:   maxLines,
+		maxMemoryTokens:  maxTokens,
+		maxFileBytes:     maxBytes,
+		redactor:         opts.Redactor,
 	}
 }
 
@@ -183,6 +186,19 @@ func (a *Assembler) ElloHome() string {
 		return ""
 	}
 	return a.elloHome
+}
+
+// BundledSkillPath returns the readable absolute path to the materialized
+// official Ello skill document (`$ELLO_HOME/skills/ello/SKILL.md`), falling
+// back to `skills/ello/SKILL.md` when ElloHome is unconfigured.
+func (a *Assembler) BundledSkillPath() string {
+	if a == nil {
+		return FallbackBundledSkillPath
+	}
+	if a.bundledSkillPath != "" {
+		return a.bundledSkillPath
+	}
+	return BundledSkillPath(a.elloHome)
 }
 
 // EngineChannelFor returns the canonical prompt injection channel identifier
@@ -242,7 +258,12 @@ func (a *Assembler) Assemble(ctx context.Context, in Input) (AssembledPrompt, er
 	layers = append(layers, makeLayer("host_runtime", CategoryHostRuntime, "Identity & Runtime Context", false, "", runtimeText, 0))
 
 	// 2. Tools (deliberately before Global Rules, SOUL.md, and MEMORY.md).
-	layers = append(layers, makeLayer("tools", CategoryTools, "Tools", false, "", toolsSectionTemplate, 0))
+	skillDocPath := a.BundledSkillPath()
+	toolsSourcePath := ""
+	if skillDocPath != "" && skillDocPath != FallbackBundledSkillPath {
+		toolsSourcePath = skillDocPath
+	}
+	layers = append(layers, makeLayer("tools", CategoryTools, "Tools", false, toolsSourcePath, renderToolsSection(skillDocPath), 0))
 
 	// 3. Global Rules ($ELLO_HOME/RULES.md — omitted when missing or empty).
 	if rawRules, ok := a.readConfinedText(sb, "RULES.md"); ok {

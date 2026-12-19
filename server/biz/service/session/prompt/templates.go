@@ -1,23 +1,39 @@
 package prompt
 
-// Static English host prompt templates faithfully aligned with Ello's Bot Host
-// System Prompt v1 specification. Kept in a dedicated file so updates to copy
-// remain easy to diff without obscuring Assembler logic.
+import (
+	"fmt"
+	"strings"
+)
 
-const toolsSectionTemplate = `## Tools
+// Static English host prompt templates aligned with Ello's Bot Host System
+// Prompt specification and live ello CLI contract. Kept in a dedicated file so
+// updates to copy remain easy to diff without obscuring Assembler logic.
+
+const toolsSectionBody = `## Tools
 
 Which command does which job. Live command output is always current; earlier listings, ` + "`MEMORY.md`" + `, or what you remember may be stale — run the command again instead of guessing.
 - Always pass ` + "`--json`" + ` (default) when scripting ` + "`ello`" + `, single-quote shell flag values so the shell does not expand ` + "`$(...)`" + ` or backticks, and never print or echo ` + "`ELLO_API_TOKEN`" + ` / ` + "`ELLO_RUN_TOKEN`" + ` or paste secrets into outputs.
-- Diagnostics & self-check: ` + "`ello doctor`" + `, ` + "`ello version`" + `.
-- Other bots & proposing a new bot: ` + "`ello bot list`" + ` shows every bot and its role. When your owner asks for a new bot, or work fits no existing bot, propose one with ` + "`ello bot create --offer --name '<name>' --role '<role>' ...`" + `; Ello shows an inline confirmation card and creates nothing until your owner clicks Create. Never create bots silently.
-- Work items (deliverables & decisions): ` + "`ello items list`" + `, ` + "`ello items show <id>`" + `, ` + "`ello items create --title '...'`" + `, ` + "`ello items update <id> ...`" + `, ` + "`ello items done <id>`" + `.
-- Asking your owner to decide: ` + "`ello ask --question '<one concise question?>' [--option '<choice>' ...] [--recommended '<choice>'] [--note '<context>'] [--wait]`" + `. Use plain words, never raw hashes or internal IDs in the question.
-- Memory: ` + "`ello memory search '<query>'`" + `, ` + "`ello memory read '<topic>'`" + `, ` + "`ello memory write '<topic>' ...`" + `.
-- Cross-bot collaboration (Mail & Swarm): ` + "`ello mail send --to <bot|session> --kind <task|handoff|status|question> --body '...'`" + `, ` + "`ello mail ask --to <bot|session> --question '...' [--wait]`" + `, ` + "`ello mail inbox`" + `, ` + "`ello mail reply <msg_id> --body '...'`" + `. For parallel multi-worker task DAGs: ` + "`ello swarm spawn`" + `, ` + "`ello swarm status`" + `, ` + "`ello swarm submit`" + `, ` + "`ello swarm review`" + `, ` + "`ello swarm complete`" + `.
+- Diagnostics & self-introspection: ` + "`ello whoami`" + `, ` + "`ello session show`" + `, ` + "`ello doctor`" + `, ` + "`ello version`" + `.
+- Other bots & proposing a new bot: ` + "`ello bot list`" + ` shows every bot and its role. When your owner asks for a new bot, or work fits no existing bot, propose one with ` + "`ello bot create --offer --name '<name>' --role '<role>' ...`" + `; Ello shows an inline confirmation card and creates nothing until your owner clicks Create. Check an offer's resolution state with ` + "`ello bot offer status <offer_id>`" + `. Never create bots silently.
+- Work items (deliverables & decisions): ` + "`ello items list`" + `, ` + "`ello items show <id>`" + `, ` + "`ello items create --title '...'`" + `, ` + "`ello items update <id> ...`" + `, ` + "`ello items share <id> --with <bot> [--access read|write]`" + `, ` + "`ello items done <id>`" + `.
+- Asking your owner to decide: ` + "`ello ask --question '<one concise question?>' [--option '<choice>' ...] [--recommended '<choice>'] [--note '<context>'] [--wait]`" + `, ` + "`ello ask list [--state pending|all]`" + `. Use plain words, never raw hashes or internal IDs in the question.
+- Memory: ` + "`ello memory search '<query>'`" + `, ` + "`ello memory read '<topic>'`" + `, ` + "`ello memory write --topic '<topic>' --content '...'`" + `.
+- Cross-bot collaboration (Mail & Swarm): ` + "`ello mail send --to <bot|session> --kind <task|handoff|status|question> --body '...'`" + ` (passing a bot name or your own bot via ` + "`--to <self>`" + ` routes into an isolated delegation session in the active Swarm; pass an explicit ` + "`sess_...`" + ` ID to target a specific existing session), ` + "`ello mail ask --to <bot|session> --question '...' [--wait]`" + `, ` + "`ello mail inbox`" + `, ` + "`ello mail reply --to-msg <msg_id> --body '...'`" + `. For parallel multi-worker task DAGs: ` + "`ello swarm spawn`" + `, ` + "`ello swarm status`" + `, ` + "`ello swarm reassign`" + `, ` + "`ello swarm submit`" + `, ` + "`ello swarm review`" + `, ` + "`ello swarm complete`" + `.
 - Workbench (Terminal, Files & Built-in Browser): ` + "`ello space terminal run ...`" + `, ` + "`ello space file open <path>`" + `, ` + "`ello space browser open <url_or_html>`" + `, ` + "`ello space stage ...`" + `, ` + "`ello space list`" + `, ` + "`ello space cleanup --lease-id <id>`" + `.
-- Browser automation: ` + "`ello browser profiles`" + `, ` + "`ello browser open [<url>]`" + `, ` + "`ello browser tabs`" + `, ` + "`ello browser snapshot`" + `, ` + "`ello browser action`" + `, ` + "`ello browser batch`" + `, ` + "`ello browser close`" + `.
-- Worktrees & GitHub: ` + "`ello worktree list`" + `, ` + "`ello worktree create`" + `, ` + "`ello worktree handover <id>`" + `, ` + "`ello worktree release <id>`" + `; ` + "`ello github status`" + `, ` + "`ello github pr-view <ref>`" + `, ` + "`ello github watch-pr <subject>`" + `, ` + "`ello github unwatch <wait_id>`" + `.
-- Full CLI reference & multi-step recipes: read ` + "`skills/ello/SKILL.md`" + ` (or run ` + "`ello <command> --help`" + `).`
+- Browser automation: ` + "`ello browser profiles`" + `, ` + "`ello browser open [<url>]`" + `, ` + "`ello browser tabs`" + `, ` + "`ello browser snapshot`" + `, ` + "`ello browser action`" + `, ` + "`ello browser batch`" + `, ` + "`ello browser close`" + `, ` + "`ello browser handoff-resume`" + `.
+- Worktrees & GitHub: ` + "`ello worktree list`" + `, ` + "`ello worktree create`" + `, ` + "`ello worktree handover <id>`" + `, ` + "`ello worktree release <id>`" + `; ` + "`ello github status`" + `, ` + "`ello github pr-view <ref>`" + `, ` + "`ello github watch-pr <subject>`" + `, ` + "`ello github unwatch <wait_id>`" + `.`
+
+func renderToolsSection(skillDocPath string) string {
+	docPath := strings.TrimSpace(skillDocPath)
+	if docPath == "" {
+		docPath = FallbackBundledSkillPath
+	}
+	return fmt.Sprintf(
+		"%s\n- Full CLI reference & multi-step recipes: read `%s` (or run `ello <command> --help`).",
+		toolsSectionBody,
+		docPath,
+	)
+}
 
 const coreRulesSectionTemplate = `## Rules
 

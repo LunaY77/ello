@@ -1737,9 +1737,6 @@ func (s *Service) buildOfferProposal(
 	if req.ToolsConfig != nil {
 		tools = *req.ToolsConfig
 	}
-	if inheritedHarness == sse.HarnessAgy {
-		tools.Web = true
-	}
 	projectIDs, err := s.resolveProjectRefs(ctx, req.ProjectIDs)
 	if err != nil {
 		return "", BotCreateOfferProposal{}, err

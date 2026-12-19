@@ -1,10 +1,34 @@
-# Bots, Diagnostics, Work Items, and Owner Decisions
+# Bots, Introspection, Diagnostics, Work Items, and Owner Decisions
 
-Use this reference for environment diagnostics (`doctor`, `config check`, `devices`), Bot inspection and creation proposals (`bot`), cross-Bot Work Item lifecycle (`items`), and interactive owner decision cards (`ask`).
+Use this reference for active-run introspection (`whoami`, `session show`), environment diagnostics (`doctor`, `config check`, `devices`), Bot inspection and creation proposals (`bot list`, `bot create --offer`, `bot offer status`), cross-Bot Work Item lifecycle and sharing (`items`), and interactive owner decision cards (`ask`, `ask list`).
 
 ---
 
-## 1. Diagnostics, Config, and Paired Devices
+## 1. Agent Introspection (`ello whoami`, `ello session show`)
+
+Both commands require **Internal Agent Bridge** credentials and are read-only.
+
+### `ello whoami`
+
+Inspect the current Bot identity, active session binding, run/Swarm context, control-plane URL, and materialized bundled skill path (`bundled_skill_path`).
+
+```bash
+ello whoami [--json|--text]
+```
+
+Returns `bot` (`id`, `name`, `role`, `default_harness_id`, `default_model`, `default_permission_mode`), `session` (`id`, `kind`, `title`, `project_id`, `worktree_id`, `worktree_path`, `branch`), `run_id`, `swarm_id`, `dispatch_id`, `ello_url`, and `bundled_skill_path`.
+
+### `ello session show`
+
+Inspect a full summary of the current session, including workspace/branch binding, active run state, pending approval/question counts, and linked Work Item counts.
+
+```bash
+ello session show [--json|--text]
+```
+
+---
+
+## 2. Diagnostics, Config, and Paired Devices
 
 All commands in this section talk to local configuration or the **Public Control-Plane**.
 
@@ -49,11 +73,11 @@ ello devices revoke '<device_id>' --json
 
 ---
 
-## 2. Bots (`ello bot`)
+## 3. Bots (`ello bot`)
 
-### `ello bot list` (Public Control-Plane)
+### `ello bot list` (Dual-Mode: Bridge or Public Control-Plane)
 
-List registered Bots, optionally filtered by folder.
+List registered Bots, optionally filtered by folder. Inside an active Bot run (when Agent Bridge credentials are present), `ello bot list` automatically calls the read-only bridge endpoint (`GET /internal/v1/bots`); in standalone human terminals it falls back to the Public Control-Plane.
 
 ```bash
 ello bot list [--folder-id '<folder_id>'] [--limit 50] --json
@@ -68,7 +92,7 @@ ello bot list [--folder-id '<folder_id>'] [--limit 50] --json
 
 Propose a new Bot to the user via an interactive confirmation card in the active session.
 
-**Hard rule — never create Bots silently**: Direct Bot creation from the CLI is forbidden. Omitting `--offer` always fails with `OFFER_REQUIRED` (exit code `2`). Bot `--name` must also omit any leading `@` prefix.
+**Hard rule — never create Bots silently**: Direct Bot creation from the CLI is forbidden. Omitting `--offer` always fails with `OFFER_REQUIRED` (exit code `2`). Bot `--name` must also omit any leading `@` prefix. Tool disable flags (`--no-web`, `--no-browser`, `--no-terminal`) and `--tool` allowlists are strictly respected across all engines, including `agy` (when no tool flags are passed, `web`, `browser`, and `terminal` default to enabled).
 
 ```bash
 ello bot create --offer \
@@ -100,11 +124,19 @@ ello bot create --offer \
 | `--no-terminal` | `false` | Disable terminal command capability |
 | `--connector` | `[]` | Repeatable authorized connector ID |
 
+### `ello bot offer status <offer_id>` (Internal Agent Bridge)
+
+Check the resolution state of a previously emitted Bot creation offer card (`pending`, `created`, or `dismissed`), including `created_bot_id`, `created_bot_name`, `offered_at`, and `resolved_at`. Scoped to the proposer Bot or originating session.
+
+```bash
+ello bot offer status '<offer_id>' [--json|--text]
+```
+
 ---
 
-## 3. Work Items (`ello items`)
+## 4. Work Items (`ello items`)
 
-All `ello items` commands are **Dual-Mode**: they use the Internal Agent Bridge when bridge credentials are present, and fall back to the Public Control-Plane otherwise.
+`ello items list|show|create|update|done` are **Dual-Mode** (Internal Agent Bridge when configured, otherwise Public Control-Plane); `ello items share` requires the **Internal Agent Bridge**.
 
 - **Valid statuses**: `planned`, `in_progress`, `needs_you`, `waiting`, `done`, `cancelled`
 - **Valid priorities**: `p0`, `p1`, `p2`, `p3`
@@ -166,7 +198,7 @@ ello items create \
 
 Update fields or status on an existing Work Item.
 
-**Auto-fetched revision**: If `--expected-revision` is omitted (or `<= 0`), `ello` automatically fetches the item's current revision before issuing the update. Pass `--expected-revision <n>` explicitly whenever you need strict optimistic concurrency protection against concurrent edits.
+**Auto-fetched revision**: If `--expected-revision` is omitted (or `<= 0`), `ello` automatically fetches the item's current revision before issuing the update. Pass `--expected-revision <n>` explicitly whenever you need strict optimistic concurrency protection against concurrent edits. Setting `--status needs_you` without a pending decision card is rejected (`422 INVALID_ARGS`); use `ello ask` to request owner input.
 
 ```bash
 ello items update '<item_id>' \
@@ -178,13 +210,26 @@ ello items update '<item_id>' \
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--expected-revision` | `0` | Optional expected revision (`>= 1` for strict optimistic lock; auto-fetched if omitted or `<= 0`) |
-| `--status` | `""` | Target status (`planned\|in_progress\|needs_you\|waiting\|done\|cancelled`) |
+| `--status` | `""` | Target status (`planned\|in_progress\|waiting\|done\|cancelled`; `needs_you` requires an active decision card via `ello ask`) |
 | `--owner` | `""` | New owner Bot ID or name |
 | `--title` | `""` | Updated title |
 | `--description` | `""` | Updated description |
 | `--done-means` | `""` | Updated completion criteria |
 | `--waiting-note` | `""` | Waiting reason note |
 | `--priority` | `""` | `p0`, `p1`, `p2`, `p3` |
+
+### `ello items share <item_id>` (Internal Agent Bridge)
+
+Grant another Bot explicit read or write visibility to a Work Item owned or writable by the caller (in addition to automatic read visibility for Swarm tasks linked via `--work-item`).
+
+```bash
+ello items share '<item_id>' --with '<bot_id_or_name>' [--access read|write] --json
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--with` | `""` | **Required.** Target Bot ID or name |
+| `--access` | `read` | Access level: `read` (`show`/`list` only) or `write` (`update`/comments/links) |
 
 ### `ello items done <item_id>`
 
@@ -196,7 +241,7 @@ ello items done '<item_id>' [--expected-revision 3] --json
 
 ---
 
-## 4. Owner Decision Cards (`ello ask`)
+## 5. Owner Decision Cards (`ello ask`, `ello ask list`)
 
 Requires **Internal Agent Bridge**. Emits a structured decision card into the owner's inbox so the human can choose an option without parsing long prose.
 
@@ -219,10 +264,23 @@ ello ask \
 | `--recommended` | `""` | Recommended choice; if `--option` is provided, must match one option exactly |
 | `--note` | `""` | Concise context note supporting the decision |
 | `--wait` | `false` | Block on the hot path until the owner resolves the card or timeout expires |
-| `--timeout` | `300` | Wait timeout in seconds (`1`–`3600`) |
+| `--timeout` | `300` | Wait timeout in seconds (`1`–`3600`); only takes effect when combined with `--wait` |
+
+### `ello ask list`
+
+List pending or historical `choice` decision cards scoped to the current session/Bot (`inbox_item_id`, `state`, `question`, `options`, `recommended`, `choice`, `created_at`, `resolved_at`).
+
+```bash
+ello ask list [--state pending|all] [--limit 50] [--json|--text]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--state` | `pending` | Filter decision cards: `pending` or `all` |
+| `--limit` | `50` | Maximum decision cards to return |
 
 ### Recommended Pattern: Work Item + Decision Card
 
 1. Track the deliverable in `in_progress` with `ello items create` or `ello items update`.
-2. When blocked on an owner decision, invoke `ello ask --question '...' --option '...' --recommended '...'` (with or without `--wait`).
+2. When blocked on an owner decision, invoke `ello ask --question '...' --option '...' --recommended '...'` (with or without `--wait`), and check unresolved cards with `ello ask list --state pending --json`.
 3. Once resolved, update the Work Item back to `in_progress` or `done`.
