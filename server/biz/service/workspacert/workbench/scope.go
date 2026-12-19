@@ -170,42 +170,149 @@ func (s *Service) validateBrowserURL(rawURL, wtID, wtRoot, scratchDir string) (s
 	if err != nil {
 		return "", err
 	}
-	if err := s.assertBrowserLocalHTMLAllowed(resolved, scratchDir, wtID); err != nil {
+	if err := s.assertBrowserLocalHTMLAllowed(resolved, scratchDir, wtID, wtRoot); err != nil {
 		return "", err
 	}
 	return localPathToFileURI(resolved), nil
 }
 
-func (s *Service) assertBrowserLocalHTMLAllowed(resolved, scratchDir, wtID string) error {
-	if realScratch, err := wsgit.CanonicalizePath(scratchDir); err == nil {
-		if wsgit.IsWithinRoot(realScratch, resolved) {
+// assertBrowserLocalHTMLAllowed enforces that local file:// HTML preview is
+// strictly confined to the caller's bound project worktree.
+//
+// Security invariants:
+//   - Files inside ELLO_CHAT_SCRATCH_DIR (or the service scratch base) are
+//     always rejected.
+//   - Files under ELLO_HOME (s.elloHome, ~/.ello, $ELLO_HOME) are permitted
+//     ONLY when the caller has a bound project worktree (wtID != "") whose
+//     canonical directory resides strictly under
+//     <ELLO_HOME>/worktrees/<project_id>/<worktree_dir>/ and the canonical
+//     target file is a strict descendant of that bound worktree root.
+//   - ELLO_HOME root files (ello.db*, api.token, server_identity.json), run/,
+//     bots/, chat-scratch/, unbound worktrees, and symlink/junction escapes
+//     are unconditionally rejected.
+func (s *Service) assertBrowserLocalHTMLAllowed(resolved, scratchDir, wtID, wtRoot string) error {
+	realResolved, err := wsgit.CanonicalizePath(resolved)
+	if err != nil {
+		return errno.WorkbenchPathForbidden.WithMessage(
+			"Local file:// browser open target path could not be canonicalized.",
+		)
+	}
+	if s.isWithinScratchBoundary(realResolved, scratchDir) {
+		return errno.ValidationError.WithMessage(
+			"Local file:// browser open is not allowed inside ELLO_CHAT_SCRATCH_DIR.",
+		)
+	}
+
+	realWorktreeRoot := canonicalBoundWorktreeRoot(wtID, wtRoot)
+	for _, fh := range s.collectForbiddenElloHomes() {
+		realFH, fErr := wsgit.CanonicalizePath(fh)
+		if fErr != nil || !wsgit.IsWithinRoot(realFH, realResolved) {
+			continue
+		}
+		if !isManagedWorktreeLocalHTML(realFH, realWorktreeRoot, realResolved) {
 			return errno.ValidationError.WithMessage(
-				"Local file:// browser open is not allowed inside ELLO_CHAT_SCRATCH_DIR.",
+				"Local file:// browser open requires an .html file inside a bound project worktree (managed worktrees must reside under ELLO_HOME/worktrees/<project_id>/<worktree>/).",
 			)
 		}
 	}
-	forbiddenHomes := []string{s.elloHome}
-	if home, err := os.UserHomeDir(); err == nil {
-		forbiddenHomes = append(forbiddenHomes, filepath.Join(home, ".ello"))
-	}
-	if envHome := strings.TrimSpace(os.Getenv("ELLO_HOME")); envHome != "" {
-		forbiddenHomes = append(forbiddenHomes, envHome)
-	}
-	for _, fh := range forbiddenHomes {
-		if realFH, err := wsgit.CanonicalizePath(fh); err == nil {
-			if wsgit.IsWithinRoot(realFH, resolved) {
-				return errno.ValidationError.WithMessage(
-					"Local file:// browser open requires an .html file inside a bound project worktree outside ELLO_HOME.",
-				)
-			}
-		}
-	}
-	if wtID == "" {
+
+	if strings.TrimSpace(wtID) == "" || realWorktreeRoot == "" {
 		return errno.ValidationError.WithMessage(
 			"Local file:// browser open requires a bound project worktree.",
 		)
 	}
+	if !isStrictDescendant(realWorktreeRoot, realResolved) {
+		return errno.WorkbenchPathForbidden.WithMessage(
+			"Local file:// browser open target escapes the bound project worktree.",
+		)
+	}
 	return nil
+}
+
+func (s *Service) isWithinScratchBoundary(realResolved, scratchDir string) bool {
+	for _, candidate := range []string{scratchDir, s.scratchBase} {
+		if strings.TrimSpace(candidate) == "" {
+			continue
+		}
+		if realScratch, err := wsgit.CanonicalizePath(candidate); err == nil {
+			if wsgit.IsWithinRoot(realScratch, realResolved) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Service) collectForbiddenElloHomes() []string {
+	homes := make([]string, 0, 3)
+	if strings.TrimSpace(s.elloHome) != "" {
+		homes = append(homes, s.elloHome)
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		homes = append(homes, filepath.Join(home, ".ello"))
+	}
+	if envHome := strings.TrimSpace(os.Getenv("ELLO_HOME")); envHome != "" {
+		homes = append(homes, envHome)
+	}
+	return homes
+}
+
+func canonicalBoundWorktreeRoot(wtID, wtRoot string) string {
+	if strings.TrimSpace(wtID) == "" || strings.TrimSpace(wtRoot) == "" {
+		return ""
+	}
+	realWT, err := wsfiles.ResolveRootReal(wtRoot)
+	if err != nil {
+		return ""
+	}
+	return realWT
+}
+
+// isManagedWorktreeLocalHTML reports whether realResolved is a strict
+// descendant of realWorktreeRoot AND realWorktreeRoot itself is a legitimate
+// managed worktree directory under <realHome>/worktrees/<project_id>/<wt>.
+func isManagedWorktreeLocalHTML(realHome, realWorktreeRoot, realResolved string) bool {
+	if realHome == "" || realWorktreeRoot == "" || realResolved == "" {
+		return false
+	}
+	if !isStrictDescendant(realWorktreeRoot, realResolved) {
+		return false
+	}
+	return isManagedWorktreeRootUnderHome(realHome, realWorktreeRoot)
+}
+
+// isManagedWorktreeRootUnderHome verifies that canonical realWorktreeRoot sits
+// at least two path segments beneath <realHome>/worktrees/
+// (i.e. <realHome>/worktrees/<project_id>/<worktree_dir>[/...]).
+func isManagedWorktreeRootUnderHome(realHome, realWorktreeRoot string) bool {
+	if !wsgit.IsWithinRoot(realHome, realWorktreeRoot) {
+		return false
+	}
+	rel, err := filepath.Rel(wsgit.NormPathKey(realHome), wsgit.NormPathKey(realWorktreeRoot))
+	if err != nil || rel == "" || rel == "." {
+		return false
+	}
+	segs := strings.Split(filepath.ToSlash(rel), "/")
+	if len(segs) < 3 || segs[0] != "worktrees" {
+		return false
+	}
+	for _, seg := range segs {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func isStrictDescendant(root, target string) bool {
+	if root == "" || target == "" {
+		return false
+	}
+	rel, err := filepath.Rel(wsgit.NormPathKey(root), wsgit.NormPathKey(target))
+	if err != nil || rel == "" || rel == "." || rel == ".." {
+		return false
+	}
+	return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // workbenchPathBounds captures the authorized workspace and scratch roots for

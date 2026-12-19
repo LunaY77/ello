@@ -718,7 +718,7 @@ func (s *Service) FileOpen(
 	isHTML := ext == ".html" || ext == ".htm"
 
 	if isHTML && req.Line == nil && (req.Mode == "" || req.Mode == "preview") {
-		if err := s.assertBrowserLocalHTMLAllowed(resolved, scratchDir, wtID); err != nil {
+		if err := s.assertBrowserLocalHTMLAllowed(resolved, scratchDir, wtID, wtRoot); err != nil {
 			return nil, err
 		}
 		fileURI := localPathToFileURI(resolved)
