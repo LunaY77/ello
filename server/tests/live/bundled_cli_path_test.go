@@ -40,7 +40,9 @@ func TestL1BundledElloCLIBareCommandInNativeBash(t *testing.T) {
 			sysRoot,
 			filepath.Join(sysRoot, "System32", "WindowsPowerShell", "v1.0"),
 		}, string(os.PathListSeparator))
-		bashCmd = `ello version --json; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; ello items list --json; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; Write-Output "ITEMS_EXIT=0"; Write-Output ("CLI=" + $env:ELLO_CLI_COMMAND); Write-Output ("TOK=" + $env:ELLO_RUN_TOKEN)`
+		// Use [Console]::WriteLine instead of Write-Output so Windows PowerShell 5.1
+		// under an isolated empty LOCALAPPDATA skips cold ModuleAnalysisCache scans.
+		bashCmd = `ello version --json; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; ello items list --json; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; [Console]::WriteLine('ITEMS_EXIT=0'); [Console]::WriteLine('CLI=' + $env:ELLO_CLI_COMMAND); [Console]::WriteLine('TOK=' + $env:ELLO_RUN_TOKEN)`
 	} else {
 		minPath = "/usr/bin:/bin"
 		// Confirm bare `ello` does NOT exist on minimal PATH before booting ello-server.
@@ -54,7 +56,7 @@ func TestL1BundledElloCLIBareCommandInNativeBash(t *testing.T) {
 
 	toolArgsBytes, err := json.Marshal(map[string]any{
 		"command": bashCmd,
-		"timeout": 20,
+		"timeout": 45,
 	})
 	if err != nil {
 		t.Fatalf("marshal bash args: %v", err)
@@ -199,7 +201,7 @@ func TestL1BundledElloCLIBareCommandInNativeBash(t *testing.T) {
 	}
 
 	// Approve any pending interactive bash Inbox item while waiting for completion.
-	deadline := time.NewTimer(25 * time.Second)
+	deadline := time.NewTimer(55 * time.Second)
 	defer deadline.Stop()
 	poll := time.NewTicker(100 * time.Millisecond)
 	defer poll.Stop()
