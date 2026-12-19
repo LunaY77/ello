@@ -1,14 +1,18 @@
 import { z } from 'zod';
 
-import type { InputContent, ToolOutcome } from '@/lib/api';
+import type { ToolOutcome } from '@/lib/api';
 
-/** 一次工具调用：`function_call` 与它的 `function_call_output` 合在一起；结果还没写入时 output 为 null。 */
+/**
+ * 一次工具调用：`function_call` 与它的 `function_call_output` 合在一起；结果还没写入时 output 为 null。
+ * 运行时 JSONL 的 `output` 除 `string` / `InputContent[]` 外，也可能为结构化对象
+ * （如 `{ exit_code, output }`）或原始值，展示前统一由 `outputText` 安全归一化。
+ */
 export interface ToolCall {
   callId: string;
   /** 调用不在已加载的记录里（只拿到了结果）时为空串。 */
   name: string;
   arguments: string;
-  output: string | InputContent[] | null;
+  output: unknown;
   outcome: ToolOutcome | null;
   metadata: unknown;
 }
@@ -145,6 +149,7 @@ export function toolView(call: ToolCall): ToolView {
 
 /** 跨四引擎（Native / Claude / Agy / Codex）工具名大小写与别名归一化。 */
 export function normalizeToolName(rawName: string): string {
+  if (typeof rawName !== 'string') return '';
   const lower = rawName.trim().toLowerCase();
   switch (lower) {
     case 'bash':
@@ -182,11 +187,12 @@ export function normalizeToolName(rawName: string): string {
 
 function build(call: ToolCall): ToolView {
   const input = parseArgs(call.arguments);
-  const normalizedName = normalizeToolName(call.name);
+  const safeName = typeof call.name === 'string' ? call.name : '';
+  const normalizedName = normalizeToolName(safeName);
   const base = {
     id: call.callId,
-    name: call.name,
-    title: call.name || '工具结果',
+    name: safeName,
+    title: safeName || '工具结果',
     subject: subjectOf(normalizedName, input),
     input,
   };
@@ -242,17 +248,150 @@ function build(call: ToolCall): ToolView {
   };
 }
 
-/** 工具结果的文字：字符串原样，内容块只取文字。 */
-export function outputText(output: ToolCall['output']): string {
-  if (output === null) return '';
-  if (typeof output === 'string') return output;
-  return output
-    .map((part) => (part.type === 'input_text' ? part.text : '[图片]'))
-    .join('\n');
+const OUTPUT_TEXT_KEYS = [
+  'output',
+  'stdout',
+  'text',
+  'content',
+  'message',
+  'result',
+  'error',
+] as const;
+
+/**
+ * 安全序列化任意值为可读 JSON 字符串：防御循环引用、`bigint` 与自定义 `toJSON` 抛错，
+ * 保证任何畸形工具参数或结果都不会击穿 React 渲染树。
+ */
+export function safeStringify(value: unknown, space = 2): string {
+  const seen = new WeakSet<object>();
+  try {
+    const encoded: string | undefined = JSON.stringify(
+      value,
+      (_key, current: unknown) => {
+        if (typeof current === 'bigint') return current.toString();
+        if (current !== null && typeof current === 'object') {
+          if (seen.has(current)) return '[Circular]';
+          seen.add(current);
+        }
+        return current;
+      },
+      space,
+    );
+    return typeof encoded === 'string' ? encoded : '[Unserializable]';
+  } catch {
+    return '[Unserializable]';
+  }
 }
 
-function parseArgs(args: string): unknown {
-  if (!args) return {};
+/**
+ * 格式化工具调用参数为可读字符串：兼容合法 JSON 串、截断非 JSON 串、已解析对象或空值，永不抛异常。
+ */
+export function formatToolArguments(args: unknown): string {
+  if (args === null || args === undefined) return '{}';
+  if (typeof args === 'string') {
+    const trimmed = args.trim();
+    if (!trimmed) return '{}';
+    try {
+      return safeStringify(JSON.parse(trimmed), 2);
+    } catch {
+      // 参数不是合法 JSON（例如模型输出被截断）：原样显示。
+      return args;
+    }
+  }
+  return safeStringify(args, 2);
+}
+
+function formatOutputValue(value: unknown, seen: WeakSet<object>): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value;
+  if (
+    typeof value === 'number' ||
+    typeof value === 'boolean' ||
+    typeof value === 'bigint'
+  ) {
+    return String(value);
+  }
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return '[Circular]';
+    seen.add(value);
+    return value
+      .map((part) => {
+        if (part === null || part === undefined) return '';
+        if (typeof part === 'string') return part;
+        if (typeof part === 'object' && !Array.isArray(part)) {
+          const item = part as Record<string, unknown>;
+          if (item.type === 'input_text' && typeof item.text === 'string') {
+            return item.text;
+          }
+          if (item.type === 'input_image' || item.type === 'image') {
+            return '[图片]';
+          }
+        }
+        return formatOutputValue(part, seen);
+      })
+      .join('\n');
+  }
+  if (typeof value === 'object') {
+    if (seen.has(value)) return '[Circular]';
+    seen.add(value);
+    const record = value as Record<string, unknown>;
+    const exitCode = extractNumericExitCode(record);
+
+    // 优先处理带 stdout/stderr 的命令类对象，避免丢弃 stderr
+    if ('stdout' in record || 'stderr' in record) {
+      const stdoutText =
+        record.stdout !== undefined && record.stdout !== null
+          ? formatOutputValue(record.stdout, seen)
+          : '';
+      const stderrText =
+        record.stderr !== undefined && record.stderr !== null
+          ? formatOutputValue(record.stderr, seen)
+          : '';
+      const combined =
+        stdoutText && stderrText
+          ? `${stdoutText}\nstderr:\n${stderrText}`
+          : stdoutText || stderrText;
+      if (combined) {
+        return exitCode !== null && exitCode !== 0
+          ? `${combined}\n(exit_code: ${exitCode})`
+          : combined;
+      }
+      if (exitCode !== null) return `exit_code: ${exitCode}`;
+    }
+
+    // 常见结构化工具返回（如 `{ exit_code: 0, output: "..." }` / `{ text }` / `{ content }` / `{ message }`）
+    for (const key of OUTPUT_TEXT_KEYS) {
+      const candidate = record[key];
+      if (candidate === undefined || candidate === null) continue;
+      const extracted = formatOutputValue(candidate, seen);
+      if (extracted) {
+        return exitCode !== null && exitCode !== 0
+          ? `${extracted}\n(exit_code: ${exitCode})`
+          : extracted;
+      }
+    }
+
+    if (exitCode !== null) return `exit_code: ${exitCode}`;
+    return safeStringify(value, 2);
+  }
+  if (typeof value === 'symbol') return value.toString();
+  if (typeof value === 'function') {
+    return `[Function ${value.name || 'anonymous'}]`;
+  }
+  return '';
+}
+
+/**
+ * 工具结果的文字归一化：安全处理 string、内容块数组、结构化对象（含 `{ exit_code, output }`）、
+ * 原始值、null/undefined 及循环引用，任何输入绝不抛异常。
+ */
+export function outputText(output: unknown): string {
+  return formatOutputValue(output, new WeakSet<object>());
+}
+
+function parseArgs(args: unknown): unknown {
+  if (args === null || args === undefined || args === '') return {};
+  if (typeof args !== 'string') return args;
   try {
     return JSON.parse(args);
   } catch {
@@ -438,14 +577,26 @@ function builtinView(
       if (r) {
         return { name, input: r.input, output: r.output };
       }
-      if (rawOutput !== null) {
+      if (rawOutput !== null && rawOutput !== undefined) {
+        const rawRecord = RecordSchema.safeParse(rawOutput);
+        const rawStdout =
+          rawRecord.success && typeof rawRecord.data.stdout === 'string'
+            ? rawRecord.data.stdout
+            : null;
+        const rawStderr =
+          rawRecord.success && typeof rawRecord.data.stderr === 'string'
+            ? rawRecord.data.stderr
+            : '';
         return {
           name,
           input: normalizedInput,
           output: {
-            stdout: outputText(rawOutput),
-            stderr: '',
-            exit_code: extractNumericExitCode(metadata) ?? 0,
+            stdout: rawStdout ?? outputText(rawOutput),
+            stderr: rawStderr,
+            exit_code:
+              extractNumericExitCode(metadata) ??
+              extractNumericExitCode(rawOutput) ??
+              0,
           },
         };
       }
