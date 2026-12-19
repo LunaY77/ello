@@ -320,10 +320,11 @@ func TestL1OrchestrateVisibilityAutoShareBatchAndOfferNotify(t *testing.T) {
 				var cmd string
 				if runtime.GOOS == "windows" {
 					cmd = fmt.Sprintf(
-						`$j1 = Start-Job -ScriptBlock { param($e,$t,$id) $env:ELLO_INTERNAL_URL=$e; $env:ELLO_RUN_TOKEN=$t; ello mail reply --to-msg $id --body "batch-reply-1" --json } -ArgumentList $env:ELLO_INTERNAL_URL,$env:ELLO_RUN_TOKEN,"%s"; `+
-							`$j2 = Start-Job -ScriptBlock { param($e,$t,$id) $env:ELLO_INTERNAL_URL=$e; $env:ELLO_RUN_TOKEN=$t; ello mail reply --to-msg $id --body "batch-reply-2" --json } -ArgumentList $env:ELLO_INTERNAL_URL,$env:ELLO_RUN_TOKEN,"%s"; `+
-							`$j3 = Start-Job -ScriptBlock { param($e,$t,$id) $env:ELLO_INTERNAL_URL=$e; $env:ELLO_RUN_TOKEN=$t; ello mail reply --to-msg $id --body "batch-reply-3" --json } -ArgumentList $env:ELLO_INTERNAL_URL,$env:ELLO_RUN_TOKEN,"%s"; `+
-							`Wait-Job $j1,$j2,$j3 | Out-Null; Receive-Job $j1,$j2,$j3`,
+						`$bin = if ($env:ELLO_CLI_COMMAND) { $env:ELLO_CLI_COMMAND } else { (Get-Command ello -ErrorAction Stop).Source }; `+
+							`$specs = @('mail reply --to-msg %s --body "batch-reply-1" --json','mail reply --to-msg %s --body "batch-reply-2" --json','mail reply --to-msg %s --body "batch-reply-3" --json'); `+
+							`$procs = foreach ($a in $specs) { $psi = New-Object System.Diagnostics.ProcessStartInfo; $psi.FileName = $bin; $psi.Arguments = $a; $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; [System.Diagnostics.Process]::Start($psi) }; `+
+							`$readers = foreach ($p in $procs) { [PSCustomObject]@{ Proc = $p; Out = $p.StandardOutput.ReadToEndAsync(); Err = $p.StandardError.ReadToEndAsync() } }; `+
+							`foreach ($r in $readers) { $r.Proc.WaitForExit(); Write-Output $r.Out.GetAwaiter().GetResult(); $e = $r.Err.GetAwaiter().GetResult(); if ($e) { Write-Error $e } }`,
 						matches[0][1], matches[1][1], matches[2][1],
 					)
 				} else {
