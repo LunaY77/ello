@@ -1,0 +1,143 @@
+import { STATUS_TEXT, type ApprovalStatus } from './status';
+
+import type { InboxItem } from '@/lib/api';
+
+/** `choice` 类型决策卡中的单个可选项。 */
+export interface InlineChoiceOption {
+  id: string;
+  label: string;
+  description?: string | null;
+  recommended: boolean;
+}
+
+const INBOX_ID_PREFIX_RE = /^inb[_-]/i;
+
+/**
+ * 严格提取 `payload.item_id` 中绑定的真实工作项 ID：
+ * 绝不回退为 `approval.id`（`inb_...` / `inb-...`），防止独立 `ello ask` 误导 `Open` 跳转查无此项。
+ */
+export function extractLinkedWorkItemId(
+  payload: Record<string, unknown>,
+): string | null {
+  const raw = typeof payload.item_id === 'string' ? payload.item_id.trim() : '';
+  if (!raw || INBOX_ID_PREFIX_RE.test(raw)) {
+    return null;
+  }
+  return raw;
+}
+
+/** 从 `choice` 决策卡 `payload.options` 解析强类型可选项列表（兼容字符串简写与完整对象）。 */
+export function parseChoiceOptions(
+  payload: Record<string, unknown>,
+): InlineChoiceOption[] {
+  const raw = payload.options;
+  if (!Array.isArray(raw)) return [];
+  const options: InlineChoiceOption[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (typeof entry === 'string') {
+      const trimmed = entry.trim();
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      options.push({
+        id: trimmed,
+        label: trimmed,
+        description: null,
+        recommended: false,
+      });
+      continue;
+    }
+    if (typeof entry !== 'object' || entry === null) continue;
+    const obj = entry as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+    const label = typeof obj.label === 'string' ? obj.label.trim() : '';
+    const resolvedId = id || label;
+    const resolvedLabel = label || id;
+    if (!resolvedId || seen.has(resolvedId)) continue;
+    seen.add(resolvedId);
+    options.push({
+      id: resolvedId,
+      label: resolvedLabel,
+      description:
+        typeof obj.description === 'string' && obj.description.trim()
+          ? obj.description.trim()
+          : null,
+      recommended: Boolean(obj.recommended),
+    });
+  }
+  return options;
+}
+
+/** 返回该 `choice` 决策卡是否允许多选。 */
+export function isChoiceMultiSelect(payload: Record<string, unknown>): boolean {
+  return payload.multi_select === true;
+}
+
+/** 返回该 `choice` 决策卡是否允许附带自定义说明（缺省允许，与后端校验保持一致）。 */
+export function isChoiceNoteAllowed(payload: Record<string, unknown>): boolean {
+  return payload.allow_note !== false;
+}
+
+/** 将已选选项 ID 列表与可选备注格式化为用户可读答复摘要。 */
+export function formatSelectedChoiceSummary(
+  selectedOptionIds: readonly string[],
+  options: readonly InlineChoiceOption[],
+  note?: string | null,
+): string | null {
+  const labelById = new Map(options.map((opt) => [opt.id, opt.label]));
+  const labels = selectedOptionIds
+    .map((optId) => optId.trim())
+    .filter(Boolean)
+    .map((optId) => labelById.get(optId) ?? optId);
+  const trimmedNote = typeof note === 'string' ? note.trim() : '';
+  if (labels.length > 0 && trimmedNote) {
+    return `${labels.join('、')} · ${trimmedNote}`;
+  }
+  if (labels.length > 0) {
+    return labels.join('、');
+  }
+  return trimmedNote || null;
+}
+
+/** 从已决 `choice` 类型 `InboxItem` 中提取人类可读的答复文案。 */
+export function formatChoiceAnswerLabel(
+  approval: InboxItem,
+  status: ApprovalStatus,
+): string | null {
+  if (status === 'pending') return null;
+  const payload = approval.payload as Record<string, unknown>;
+  const options = parseChoiceOptions(payload);
+  const res = approval.resolution as Record<string, unknown> | null;
+  if (res) {
+    if (Array.isArray(res.selected_option_ids)) {
+      const ids = res.selected_option_ids.filter(
+        (v): v is string => typeof v === 'string' && v.trim().length > 0,
+      );
+      const formatted = formatSelectedChoiceSummary(
+        ids,
+        options,
+        typeof res.note === 'string' ? res.note : null,
+      );
+      if (formatted) return formatted;
+    }
+    for (const key of [
+      'selected_label',
+      'option_label',
+      'answer',
+      'note',
+      'selected_option_id',
+      'decision',
+    ]) {
+      const value = res[key];
+      if (typeof value === 'string' && value.trim()) {
+        const trimmed = value.trim();
+        if (key === 'selected_option_id') {
+          const matched = options.find((opt) => opt.id === trimmed);
+          return matched ? matched.label : trimmed;
+        }
+        return trimmed;
+      }
+    }
+  }
+  return STATUS_TEXT[status];
+}

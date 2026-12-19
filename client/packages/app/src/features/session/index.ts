@@ -10,6 +10,10 @@ export {
 } from './components/NewSessionView';
 export { SessionHeader } from './components/SessionHeader';
 export { SessionView } from './components/SessionView';
+export {
+  resolveDefaultSessionWorkspace,
+  type DefaultSessionWorkspace,
+} from './model/session-meta';
 export { Markdown } from './components/transcript/Markdown';
 export {
   buildSideChatMergeSummary,

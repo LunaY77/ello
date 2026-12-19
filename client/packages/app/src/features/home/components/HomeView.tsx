@@ -14,11 +14,12 @@ import {
 } from '@/components/ui/dropdown-menu';
 import {
   useBootstrap,
+  useBootstrapWorktrees,
   useBots,
   useProjects,
   useShell,
 } from '@/features/connection';
-import { Composer } from '@/features/session';
+import { Composer, resolveDefaultSessionWorkspace } from '@/features/session';
 import { useI18n } from '@/hooks/use-i18n';
 import { navigate, navigateTo } from '@/lib/navigation';
 import { getOverlaysActions } from '@/store/overlays';
@@ -52,6 +53,7 @@ export function HomeView({
   const shell = useShell();
   const { pick } = useI18n();
   const bootstrapQuery = useBootstrap();
+  const bootstrapWorktrees = useBootstrapWorktrees();
   const botsQuery = useBots();
   const projectsQuery = useProjects();
 
@@ -87,6 +89,17 @@ export function HomeView({
     }
     return bots[0] ?? null;
   }, [bots, selectedBotId]);
+
+  const defaultWorkspace = useMemo(
+    () =>
+      emptyProjectsOverride
+        ? { projectId: null, worktreeId: null }
+        : resolveDefaultSessionWorkspace({
+            bot: activeBot,
+            worktrees: bootstrapWorktrees,
+          }),
+    [activeBot, bootstrapWorktrees, emptyProjectsOverride],
+  );
 
   const isHydrating =
     loadingOverride ||
@@ -188,6 +201,9 @@ export function HomeView({
         {/* 2. Real Tiptap Composer（含 C13 统一收口的底部工作目录/冷启动条） */}
         <Composer
           sessionId={null}
+          botId={activeBot?.id ?? null}
+          defaultProjectId={defaultWorkspace.projectId}
+          defaultWorktreeId={defaultWorkspace.worktreeId}
           flush
           disabled={zeroBots}
           busy={submitting || !activeBot}
@@ -209,13 +225,19 @@ export function HomeView({
             const targetProjectId =
               meta?.projectId !== undefined
                 ? meta.projectId
-                : (projects[0]?.id ?? null);
+                : defaultWorkspace.projectId;
+            const targetWorktreeId =
+              meta?.worktreeId !== undefined
+                ? meta.worktreeId
+                : targetProjectId === defaultWorkspace.projectId
+                  ? defaultWorkspace.worktreeId
+                  : null;
             void shell
               .sendNew(
                 {
                   bot_id: activeBot.id,
                   project_id: targetProjectId,
-                  worktree_id: meta?.worktreeId ?? null,
+                  worktree_id: targetWorktreeId,
                   session_kind: targetProjectId ? 'project' : 'home',
                   title: '',
                   model_override: meta?.modelOverride?.model ?? null,

@@ -21,6 +21,9 @@
   display: flex;
   flex-direction: column;
   gap: 0;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
 }
 
 .ello-tl-header {
@@ -111,7 +114,11 @@
 /* 展开 200ms / 收起 150ms 非对称节奏（Emil 规范 §5） */
 .ello-tl-collapsible {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 1fr;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
   opacity: 1;
   transition-property: grid-template-rows, opacity;
   transition-duration: var(--duration-expand), var(--duration-micro);
@@ -127,6 +134,9 @@
 
 .ello-tl-collapsible-inner {
   overflow: hidden;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
 }
 
 .ello-tl-collapsible[data-collapsed='true'] > .ello-tl-collapsible-inner {
@@ -143,6 +153,10 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
+  width: calc(100% - 6px);
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .ello-tl-rail--compact {
@@ -152,6 +166,8 @@
 .ello-tl-node {
   position: relative;
   min-width: 0;
+  width: 100%;
+  max-width: 100%;
 }
 
 .ello-tl-node::before {
@@ -437,6 +453,9 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
 }
 
 .ello-tl-group-header {
@@ -444,6 +463,7 @@
   align-items: center;
   gap: 6px;
   width: 100%;
+  max-width: 100%;
   min-width: 0;
   height: 24px;
   margin-left: -4px;
@@ -452,6 +472,7 @@
   font-size: 12px;
   color: var(--muted-foreground);
   text-align: left;
+  overflow: hidden;
   transition-property: background-color, color, scale;
   transition-duration: var(--duration-micro);
   transition-timing-function: var(--ease-out);
@@ -486,6 +507,10 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
+  width: calc(100% - 7px);
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .ello-tl-tool-row {
@@ -493,6 +518,7 @@
   align-items: center;
   gap: 7px;
   width: 100%;
+  max-width: 100%;
   min-width: 0;
   height: 24px;
   padding: 0 6px 0 2px;
@@ -500,6 +526,8 @@
   border-radius: 5px;
   font-size: 12px;
   text-align: left;
+  overflow: hidden;
+  box-sizing: border-box;
   transition-property: background-color, color;
   transition-duration: var(--duration-micro);
   transition-timing-function: var(--ease-out);

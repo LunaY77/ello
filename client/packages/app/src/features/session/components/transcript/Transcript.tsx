@@ -14,6 +14,7 @@ import { Streamdown } from 'streamdown';
 import { placeDrafts, visibleDrafts } from '../../model/drafts';
 import {
   collectRenderedApprovalIds,
+  placeSessionApprovals,
   selectUnrenderedSessionApprovals,
 } from '../../model/live-approvals';
 import { placeOutbox, type OutboxRow } from '../../model/outbox-placement';
@@ -62,7 +63,12 @@ import {
 import { queryKeys, useBootstrapWorktrees } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNow } from '@/hooks/use-now';
-import type { Session, SessionBranchGroup, Worktree } from '@/lib/api';
+import type {
+  InboxItem,
+  Session,
+  SessionBranchGroup,
+  Worktree,
+} from '@/lib/api';
 import { draftKey, getComposerDraftsActions } from '@/store/composer-drafts';
 import { type Outgoing, useDeliveredClientMap } from '@/store/connection';
 import { getPrefsActions } from '@/store/prefs';
@@ -171,6 +177,7 @@ type VirtualEntry =
   | { kind: 'merged-side-chat'; key: string; receipt: MergedSideChatReceipt }
   | { kind: 'promoted-turns'; key: string; turns: readonly SideChatTurn[] }
   | { kind: 'draft'; key: string; draft: Draft }
+  | { kind: 'live-approval'; key: string; approval: InboxItem }
   | { kind: 'run-error'; key: string; error: StreamRunError }
   | { kind: 'outgoing'; key: string; item: Outgoing };
 
@@ -348,8 +355,18 @@ export function Transcript({
         approvals.pending.items,
         sessionId,
         renderedApprovalIds,
+        approvals.history.items,
       ),
-    [approvals.pending.items, renderedApprovalIds, sessionId],
+    [
+      approvals.history.items,
+      approvals.pending.items,
+      renderedApprovalIds,
+      sessionId,
+    ],
+  );
+  const pendingLiveApprovalCount = useMemo(
+    () => liveApprovals.filter((item) => item.state === 'pending').length,
+    [liveApprovals],
   );
   const shownDrafts = useMemo(
     () => visibleDrafts(drafts, transcript.records),
@@ -417,6 +434,10 @@ export function Transcript({
     () => placeDrafts(turns, shownDrafts, runningRunId),
     [turns, shownDrafts, runningRunId],
   );
+  const approvalPlacement = useMemo(
+    () => placeSessionApprovals(turns, liveApprovals),
+    [turns, liveApprovals],
+  );
   // 统一活态 Turn 查找（主路径 run.started + 兜底步骤 runId 双保险）
   const liveTurnKey = useMemo(() => {
     if (runningRunId === null) return null;
@@ -466,6 +487,16 @@ export function Transcript({
           list.push({ kind: 'draft', key: `draft:${draft.id}`, draft });
         }
       }
+      const anchoredApprovals = approvalPlacement.afterTurn.get(turn.key);
+      if (anchoredApprovals) {
+        for (const approval of anchoredApprovals) {
+          list.push({
+            kind: 'live-approval',
+            key: `live-approval:${approval.id}`,
+            approval,
+          });
+        }
+      }
     });
     for (const row of placement.tail) {
       list.push({ kind: 'tail-outbox', key: `outbox:${row.id}`, row });
@@ -495,6 +526,13 @@ export function Transcript({
         error: err,
       });
     }
+    for (const approval of approvalPlacement.tail) {
+      list.push({
+        kind: 'live-approval',
+        key: `live-approval:${approval.id}`,
+        approval,
+      });
+    }
     for (const item of outgoing) {
       if (item.inputId !== null && deliveredInputIds.has(item.inputId)) {
         continue;
@@ -509,6 +547,7 @@ export function Transcript({
     liveTurnKey,
     mergedLiveDraft,
     draftPlacement,
+    approvalPlacement,
     promotedTurns,
     sessionId,
     mergedSideChats,
@@ -609,7 +648,7 @@ export function Transcript({
   const { showJump, toBottom, onScroll } = useStickyScroll({
     scrollerRef,
     sessionId,
-    itemCount: entries.length + liveApprovals.length,
+    itemCount: entries.length,
     firstKey: entries[0]?.key ?? null,
     contentVersion: `${virtualizer.getTotalSize()}:${running}:${liveApprovals.length}`,
     canLoadOlder,
@@ -833,7 +872,7 @@ export function Transcript({
     [queryClient, sessionId, steps, t],
   );
 
-  const empty = entries.length === 0 && liveApprovals.length === 0;
+  const empty = entries.length === 0;
   const showTurnRail = !empty && turnRailItems.length >= 2;
   // 流式单状态行不变量：仅当活态 ProcessTimeline 确实可见（show_all，或 hide_successful 下存在可见失败/待审批）
   // 或已有终答正文输出时才隐藏底部 ActivityLine；在 zen / hide_successful 隐藏常规过程且尚无终答时保留 ActivityLine。
@@ -851,7 +890,7 @@ export function Transcript({
     });
     if (standaloneDraftVisible) return true;
 
-    if (noiseLevel === 'hide_successful' && liveApprovals.length > 0) {
+    if (noiseLevel === 'hide_successful' && pendingLiveApprovalCount > 0) {
       return true;
     }
 
@@ -893,10 +932,10 @@ export function Transcript({
     });
   }, [
     effectiveOpenRun,
-    liveApprovals.length,
     liveTurnKey,
     mergedLiveDraft,
     noiseLevel,
+    pendingLiveApprovalCount,
     runningRunId,
     shownDrafts,
     turns,
@@ -1100,6 +1139,19 @@ export function Transcript({
                         />
                       </div>
                     )}
+                    {entry.kind === 'live-approval' && (
+                      <div
+                        data-testid="transcript-anchored-approval"
+                        data-approval-id={entry.approval.id}
+                        className="mt-3"
+                      >
+                        <ApprovalCallCard
+                          approvalId={entry.approval.id}
+                          tool={approvalToolOf(entry.approval)}
+                          args={approvalArgumentsOf(entry.approval)}
+                        />
+                      </div>
+                    )}
                     {entry.kind === 'run-error' && (
                       <div className="mt-3">
                         <RunErrorCard
@@ -1135,21 +1187,6 @@ export function Transcript({
                   </div>
                 );
               })}
-            </div>
-          )}
-          {liveApprovals.length > 0 && (
-            <div
-              data-testid="transcript-live-approvals"
-              className="mt-4 flex flex-col gap-3"
-            >
-              {liveApprovals.map((item) => (
-                <ApprovalCallCard
-                  key={item.id}
-                  approvalId={item.id}
-                  tool={approvalToolOf(item)}
-                  args={approvalArgumentsOf(item)}
-                />
-              ))}
             </div>
           )}
           {running && !hasActiveTraceOrDraftContent && (

@@ -194,6 +194,7 @@ function SpacePaneContent({
           key={tab.id}
           lockedBotId={targetBotId}
           sessionKind="project"
+          defaultWorktreeId={tabCodeWorktreeId}
           draftKeyOverride={`draft:${tab.id}`}
           titleOverride={tab.title}
           onSessionCreated={(session) => {
