@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -361,9 +362,24 @@ type acpPermissionResponse struct {
 	Outcome acpPermissionOutcome `json:"outcome"`
 }
 
+const (
+	// maxDenialContinuations bounds automatic same-session continuation prompts
+	// issued when an ACP peer ends a turn silently right after an Ello
+	// permission or L3 guardrail denial, guaranteeing strict convergence.
+	maxDenialContinuations = 2
+	maxDenialToolNameRunes = 80
+	maxDenialReasonRunes   = 300
+)
+
 type agyToolMeta struct {
 	name string
 	kind string
+}
+
+type agyDenialRecord struct {
+	toolName   string
+	reasonCode string
+	reason     string
 }
 
 type agyHandle struct {
@@ -376,16 +392,20 @@ type agyHandle struct {
 	recorder      *core.ProcessJournalRecorder
 	contextWindow int64
 
-	mu           sync.Mutex
-	acpSessionID string
-	textChunks   []string
-	thinkingText []string
-	deltaPhase   core.DeltaPhaseTracker
-	toolMetaByID map[string]agyToolMeta
-	cancelled    bool
-	outcome      scheduler.RunOutcome
-	waitErr      error
-	done         chan struct{}
+	mu                 sync.Mutex
+	acpSessionID       string
+	textChunks         []string
+	thinkingText       []string
+	deltaPhase         core.DeltaPhaseTracker
+	toolMetaByID       map[string]agyToolMeta
+	denialInCall       bool
+	lastDenial         agyDenialRecord
+	textAfterDenial    bool
+	streamedTextInCall bool
+	cancelled          bool
+	outcome            scheduler.RunOutcome
+	waitErr            error
+	done               chan struct{}
 }
 
 // RunID returns the active run identifier.
@@ -457,25 +477,87 @@ func (h *agyHandle) execute(ctx context.Context) {
 	h.client.RegisterSessionRoutes(sid, h.handleNotification, h.handleACPApproval)
 	defer h.client.UnregisterSessionRoutes(sid)
 
-	prompt := formatAGYWirePrompt(h.req, isNewSession, nativePromptInjected)
-	res, err := h.client.Prompt(ctx, sid, prompt)
-	h.client.UnregisterSessionRoutes(sid)
-	if err != nil {
-		h.mu.Lock()
-		cancelled := h.cancelled
-		h.mu.Unlock()
-		if cancelled || ctx.Err() != nil {
-			if !cancelled {
+	currentPrompt := formatAGYWirePrompt(h.req, isNewSession, nativePromptInjected)
+	var (
+		lastRes       ACPPromptResult
+		continuations int
+	)
+	for {
+		h.beginPromptAttempt()
+		res, err := h.client.Prompt(ctx, sid, currentPrompt)
+		if h.isCancelled(ctx) {
+			h.client.UnregisterSessionRoutes(sid)
+			if !h.wasCancelledExplicitly() {
 				_ = h.client.CancelSession(sid)
 			}
 			h.finishCancelled(ctx, sid)
 			return
 		}
-		h.client.MarkUnhealthy()
-		h.finishError(ctx, err)
-		return
+		if err != nil {
+			denialInCall, _, lastDenial := h.snapshotDenialState()
+			if !denialInCall || !h.client.IsHealthy() || !isPeerDenialAbortError(err) {
+				h.client.UnregisterSessionRoutes(sid)
+				h.client.MarkUnhealthy()
+				h.finishError(ctx, err)
+				return
+			}
+			slog.WarnContext(ctx, "AGY ACP prompt aborted after permission denial; evaluating bounded continuation",
+				"session_id", h.req.SessionID,
+				"run_id", h.runID,
+				"acp_session_id", sid,
+				"tool_name", lastDenial.toolName,
+				"reason_code", lastDenial.reasonCode,
+				"continuations", continuations,
+				"error", h.redactor.RedactText(err.Error()),
+			)
+			res = ACPPromptResult{}
+		}
+
+		lastRes = mergeACPPromptResult(lastRes, res)
+		denialInCall, textAfterDenial, lastDenial := h.snapshotDenialState()
+		if strings.TrimSpace(res.Text) != "" {
+			textAfterDenial = true
+			if continuations > 0 && !h.hadStreamedTextInCall() {
+				h.emitAssistantTextChunk(res.Text)
+				lastRes.Text = ""
+			}
+		}
+
+		if denialInCall && !textAfterDenial {
+			if continuations < maxDenialContinuations {
+				continuations++
+				slog.WarnContext(ctx, "AGY ACP ended silently after permission denial; issuing bounded continuation",
+					"session_id", h.req.SessionID,
+					"run_id", h.runID,
+					"acp_session_id", sid,
+					"tool_name", lastDenial.toolName,
+					"reason_code", lastDenial.reasonCode,
+					"continuation", continuations,
+					"max_continuations", maxDenialContinuations,
+				)
+				currentPrompt = buildDenialContinuationPrompt(lastDenial)
+				continue
+			}
+			slog.WarnContext(ctx, "AGY ACP reached denial continuation limit without assistant text; emitting fallback notice",
+				"session_id", h.req.SessionID,
+				"run_id", h.runID,
+				"acp_session_id", sid,
+				"tool_name", lastDenial.toolName,
+				"reason_code", lastDenial.reasonCode,
+				"continuations", continuations,
+			)
+			h.emitAssistantTextChunk(buildDenialFallbackNotice(lastDenial))
+			break
+		}
+
+		if continuations > 0 && !textAfterDenial {
+			h.emitAssistantTextChunk(buildDenialFallbackNotice(lastDenial))
+		}
+		break
 	}
-	h.finishSuccess(ctx, sid, res)
+
+	h.client.UnregisterSessionRoutes(sid)
+	h.finishSuccess(ctx, sid, lastRes)
 }
 
 // openOrResumeSession prefers resuming an existing ACP session via
@@ -696,6 +778,10 @@ func (h *agyHandle) handleNotification(n ACPNotification) {
 		if upd.Text != "" {
 			h.mu.Lock()
 			h.textChunks = append(h.textChunks, upd.Text)
+			if strings.TrimSpace(upd.Text) != "" {
+				h.streamedTextInCall = true
+				h.textAfterDenial = true
+			}
 			itemIdx := h.deltaPhase.CurrentItemIndex()
 			h.mu.Unlock()
 			core.EmitEvent(h.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: upd.Text, ItemIndex: itemIdx})
@@ -778,9 +864,222 @@ func (h *agyHandle) handleACPApproval(ctx context.Context, method string, rawPar
 		permission.ToolInputFromJSON(rawArgs),
 		rawArgs,
 	)
+	if !decision.Approved {
+		h.recordApprovalDenial(toolName, decision.Reason)
+	}
 	return acpPermissionResponse{
 		Outcome: selectACPPermissionOutcome(decision, params.Options),
 	}, nil
+}
+
+func (h *agyHandle) beginPromptAttempt() {
+	h.mu.Lock()
+	h.denialInCall = false
+	h.textAfterDenial = false
+	h.streamedTextInCall = false
+	h.mu.Unlock()
+}
+
+func (h *agyHandle) isCancelled(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	h.mu.Lock()
+	cancelled := h.cancelled
+	h.mu.Unlock()
+	return cancelled
+}
+
+func (h *agyHandle) wasCancelledExplicitly() bool {
+	h.mu.Lock()
+	cancelled := h.cancelled
+	h.mu.Unlock()
+	return cancelled
+}
+
+func (h *agyHandle) hadStreamedTextInCall() bool {
+	h.mu.Lock()
+	streamed := h.streamedTextInCall
+	h.mu.Unlock()
+	return streamed
+}
+
+func (h *agyHandle) snapshotDenialState() (denialInCall, textAfterDenial bool, last agyDenialRecord) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.denialInCall, h.textAfterDenial, h.lastDenial
+}
+
+// recordApprovalDenial stores sanitized denial details for the active ACP
+// prompt attempt and resets textAfterDenial so subsequent non-empty assistant
+// chunks are tracked strictly after the latest denial.
+func (h *agyHandle) recordApprovalDenial(toolName, rawReason string) {
+	safeTool := sanitizeDenialField(h.redactor, toolName, maxDenialToolNameRunes)
+	if safeTool == "" {
+		safeTool = "tool"
+	}
+	safeReason := sanitizeDenialField(h.redactor, rawReason, maxDenialReasonRunes)
+	reasonCode := classifyApprovalDenialReasonCode(h.req.PermissionMode, safeTool, safeReason)
+
+	h.mu.Lock()
+	h.deltaPhase.MarkToolPhase()
+	h.denialInCall = true
+	h.textAfterDenial = false
+	h.lastDenial = agyDenialRecord{
+		toolName:   safeTool,
+		reasonCode: reasonCode,
+		reason:     safeReason,
+	}
+	h.mu.Unlock()
+}
+
+func (h *agyHandle) emitAssistantTextChunk(text string) {
+	if text == "" {
+		return
+	}
+	h.mu.Lock()
+	chunk := text
+	if len(h.textChunks) > 0 && !strings.HasSuffix(h.textChunks[len(h.textChunks)-1], "\n") {
+		chunk = "\n\n" + chunk
+	}
+	h.textChunks = append(h.textChunks, chunk)
+	itemIdx := h.deltaPhase.CurrentItemIndex()
+	h.mu.Unlock()
+	core.EmitEvent(h.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: chunk, ItemIndex: itemIdx})
+	h.recorder.RecordText(chunk)
+}
+
+func mergeACPPromptResult(prev, next ACPPromptResult) ACPPromptResult {
+	merged := prev
+	if next.Usage != nil {
+		merged.Usage = next.Usage
+	}
+	if strings.TrimSpace(next.Text) != "" {
+		merged.Text = next.Text
+	}
+	return merged
+}
+
+// isPeerDenialAbortError reports whether err is a non-fatal ACP JSON-RPC error
+// indicating the peer aborted the current prompt turn after Ello rejected a
+// tool permission (distinct from ToS, auth, quota, or process crash errors).
+func isPeerDenialAbortError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rpcErr *core.JSONRPCError
+	if !errors.As(err, &rpcErr) {
+		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(rpcErr.Message))
+	if DetectToSViolation(lower) != nil || ClassifyError(lower) != nil {
+		return false
+	}
+	if rpcErr.Code == -32800 {
+		return true
+	}
+	for _, kw := range []string{"cancel", "abort", "denied", "deny", "reject", "permission"} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func classifyApprovalDenialReasonCode(permMode permission.Mode, toolName, reason string) string {
+	lowerReason := strings.ToLower(reason)
+	lowerTool := strings.ToLower(toolName)
+	isShellTool := lowerTool == "bash" || lowerTool == "sh" || lowerTool == "shell" ||
+		lowerTool == "run_command" || lowerTool == "terminal" || lowerTool == "execute"
+	switch {
+	case strings.Contains(lowerReason, "l3_shell_blocked"):
+		return "l3_shell_blocked"
+	case strings.Contains(lowerReason, "explicitly denied by policy"):
+		return "policy_deny_tool"
+	case strings.Contains(lowerReason, "interactive user approval"):
+		return "interactive_approval_required"
+	case strings.Contains(lowerReason, "l3") ||
+		strings.Contains(lowerReason, "hard-blocked") ||
+		strings.Contains(lowerReason, "guardrail") ||
+		strings.Contains(lowerReason, "ello_home") ||
+		strings.Contains(lowerReason, "ello.db") ||
+		strings.Contains(lowerReason, "protected") ||
+		strings.Contains(lowerReason, "vault") ||
+		strings.Contains(lowerReason, "credential") ||
+		strings.Contains(lowerReason, "sensitive"):
+		if isShellTool || strings.Contains(lowerReason, "shell") || strings.Contains(lowerReason, "command") {
+			return "l3_shell_blocked"
+		}
+		return "l3_guardrail_blocked"
+	case permMode == permission.ModeFullAccess:
+		if isShellTool {
+			return "l3_shell_blocked"
+		}
+		return "l3_guardrail_blocked"
+	default:
+		return "permission_denied"
+	}
+}
+
+func sanitizeDenialField(redactor *eventbus.SecretRedactor, raw string, maxRunes int) string {
+	cleaned := raw
+	if redactor != nil {
+		cleaned = redactor.RedactText(cleaned)
+	}
+	cleaned = strings.Join(strings.Fields(cleaned), " ")
+	if maxRunes > 0 {
+		runes := []rune(cleaned)
+		if len(runes) > maxRunes {
+			cleaned = string(runes[:maxRunes]) + "..."
+		}
+	}
+	return cleaned
+}
+
+func buildDenialContinuationPrompt(denial agyDenialRecord) string {
+	toolName := strings.TrimSpace(denial.toolName)
+	if toolName == "" {
+		toolName = "tool"
+	}
+	reason := strings.TrimSpace(denial.reason)
+	if reason == "" {
+		reason = "Blocked by Ello security policy."
+	}
+	if code := strings.TrimSpace(denial.reasonCode); code != "" {
+		return fmt.Sprintf(
+			"[Ello Policy Notice] Your previous tool call (%s) was blocked by Ello security policy (%s: %s). "+
+				"Do NOT retry the blocked command or access that protected path. "+
+				"First briefly explain to the user why that action was blocked, then continue and complete all remaining safe steps in the user's original request.",
+			toolName, code, reason,
+		)
+	}
+	return fmt.Sprintf(
+		"[Ello Policy Notice] Your previous tool call (%s) was blocked by Ello security policy (%s). "+
+			"Do NOT retry the blocked command or access that protected path. "+
+			"First briefly explain to the user why that action was blocked, then continue and complete all remaining safe steps in the user's original request.",
+		toolName, reason,
+	)
+}
+
+func buildDenialFallbackNotice(denial agyDenialRecord) string {
+	toolName := strings.TrimSpace(denial.toolName)
+	if toolName == "" {
+		toolName = "tool"
+	}
+	reason := strings.TrimSpace(denial.reason)
+	if reason == "" {
+		reason = "Blocked by Ello security policy."
+	}
+	if code := strings.TrimSpace(denial.reasonCode); code != "" {
+		return fmt.Sprintf(
+			"Action blocked by Ello security guardrail (%s on %s): %s. The model ended the turn without additional response after the policy block.",
+			code, toolName, reason,
+		)
+	}
+	return fmt.Sprintf(
+		"Action blocked by Ello security guardrail (%s): %s. The model ended the turn without additional response after the policy block.",
+		toolName, reason,
+	)
 }
 
 // selectACPPermissionOutcome maps an Ello approval verdict onto the concrete

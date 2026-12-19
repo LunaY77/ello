@@ -209,3 +209,253 @@ func TestFileOpenErrorsIncludeAllowedRootHints(t *testing.T) {
 		t.Fatalf("WorkbenchPathForbidden message missing root hints: %q", fbErr.Message)
 	}
 }
+
+func TestManagedWorktreeLocalHTMLPreviewSecurity(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	userHome := filepath.Join(tmp, "user-home")
+	elloHome := filepath.Join(tmp, "ello-home")
+	outsideDir := filepath.Join(tmp, "external-repo")
+	outsideEvilDir := filepath.Join(tmp, "outside-secret")
+	t.Setenv("HOME", userHome)
+	t.Setenv("USERPROFILE", userHome)
+	t.Setenv("ELLO_HOME", elloHome)
+
+	managedWT := filepath.Join(elloHome, "worktrees", "proj_managed", "feat-preview-root")
+	otherWT := filepath.Join(elloHome, "worktrees", "proj_managed", "other-branch-root")
+	botDir := filepath.Join(elloHome, "bots", "bot_wt")
+	botWorkspace := filepath.Join(botDir, "workspace")
+	runDir := filepath.Join(elloHome, "run")
+	for _, d := range []string{
+		userHome,
+		filepath.Join(managedWT, "sub"),
+		otherWT,
+		botWorkspace,
+		runDir,
+		outsideDir,
+		outsideEvilDir,
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
+	writeTestFile := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	managedHTML := filepath.Join(managedWT, "preview.html")
+	managedNestedHTML := filepath.Join(managedWT, "sub", "index.html")
+	otherWTHTML := filepath.Join(otherWT, "other.html")
+	topWorktreesHTML := filepath.Join(elloHome, "worktrees", "top.html")
+	projLevelHTML := filepath.Join(elloHome, "worktrees", "proj_managed", "proj.html")
+	botEvilHTML := filepath.Join(botDir, "evil.html")
+	botWSHTML := filepath.Join(botWorkspace, "ws-evil.html")
+	runEvilHTML := filepath.Join(runDir, "run-evil.html")
+	externalHTML := filepath.Join(outsideDir, "preview.html")
+	outsideEvilHTML := filepath.Join(outsideEvilDir, "secret.html")
+	elloDB := filepath.Join(elloHome, "ello.db")
+	elloDBWal := filepath.Join(elloHome, "ello.db-wal")
+	apiToken := filepath.Join(elloHome, "api.token")
+	serverIdentity := filepath.Join(elloHome, "server_identity.json")
+
+	writeTestFile(managedHTML, "<h1>managed preview</h1>")
+	writeTestFile(managedNestedHTML, "<h1>nested preview</h1>")
+	writeTestFile(otherWTHTML, "<h1>other worktree</h1>")
+	writeTestFile(topWorktreesHTML, "<h1>top worktrees</h1>")
+	writeTestFile(projLevelHTML, "<h1>proj level</h1>")
+	writeTestFile(botEvilHTML, "<h1>bot evil</h1>")
+	writeTestFile(botWSHTML, "<h1>bot ws evil</h1>")
+	writeTestFile(runEvilHTML, "<h1>run evil</h1>")
+	writeTestFile(externalHTML, "<h1>external preview</h1>")
+	writeTestFile(outsideEvilHTML, "<h1>outside evil</h1>")
+	writeTestFile(elloDB, "sqlite")
+	writeTestFile(elloDBWal, "sqlite-wal")
+	writeTestFile(apiToken, "secret-token")
+	writeTestFile(serverIdentity, "{}")
+
+	db, err := dal.Open(ctx, dal.Options{Path: filepath.Join(tmp, "wb-managed-html.db")})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	now := db.NowISO()
+	if err := db.WriterDB.Create(&model.Bot{
+		ID: "bot_wt", Name: "wt-bot", NameKey: "wt-bot", DefaultHarnessID: "native", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	if err := db.WriterDB.Create(&model.Project{
+		ID: "proj_managed", Name: "managed-proj", RootPath: outsideDir, IsGitRepo: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed project: %v", err)
+	}
+	for _, wt := range []model.Worktree{
+		{ID: "wt_managed", ProjectID: "proj_managed", Path: managedWT, Branch: "feat/preview", IsPrimary: 0, Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: "wt_other", ProjectID: "proj_managed", Path: otherWT, Branch: "feat/other", IsPrimary: 0, Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: "wt_external", ProjectID: "proj_managed", Path: outsideDir, Branch: "main", IsPrimary: 1, Revision: 1, CreatedAt: now, UpdatedAt: now},
+	} {
+		if err := db.WriterDB.Create(&wt).Error; err != nil {
+			t.Fatalf("seed worktree %s: %v", wt.ID, err)
+		}
+	}
+	projID := "proj_managed"
+	wtManagedID := "wt_managed"
+	wtExternalID := "wt_external"
+	for _, sess := range []model.Session{
+		{ID: "sess_managed", SessionKind: "project", BotID: "bot_wt", ProjectID: &projID, WorktreeID: &wtManagedID, HarnessID: "native", Title: "Managed", Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: "sess_external", SessionKind: "project", BotID: "bot_wt", ProjectID: &projID, WorktreeID: &wtExternalID, HarnessID: "native", Title: "External", Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: "sess_unbound_wt", SessionKind: "home", BotID: "bot_wt", HarnessID: "native", Title: "Home", Revision: 1, CreatedAt: now, UpdatedAt: now},
+	} {
+		if err := db.WriterDB.Create(&sess).Error; err != nil {
+			t.Fatalf("seed session %s: %v", sess.ID, err)
+		}
+	}
+
+	svc := NewService(ServiceConfig{DB: db, ElloHome: elloHome, Redactor: eventbus.NewSecretRedactor()})
+
+	managedCaller := CallerScope{
+		RunID:      "run_m1",
+		SessionID:  "sess_managed",
+		BotID:      "bot_wt",
+		ProjectID:  "proj_managed",
+		WorktreeID: "wt_managed",
+	}
+	externalCaller := CallerScope{
+		RunID:      "run_e1",
+		SessionID:  "sess_external",
+		BotID:      "bot_wt",
+		ProjectID:  "proj_managed",
+		WorktreeID: "wt_external",
+	}
+	unboundCaller := CallerScope{
+		RunID:     "run_u1",
+		SessionID: "sess_unbound_wt",
+		BotID:     "bot_wt",
+	}
+
+	// Positive cases: managed $ELLO_HOME/worktrees/<proj>/<wt> HTML preview via BrowserOpen and FileOpen.
+	for _, target := range []string{"preview.html", "sub/index.html", managedHTML, localPathToFileURI(managedHTML)} {
+		res, openErr := svc.BrowserOpen(ctx, managedCaller, SpaceBrowserOpenRequest{URL: target})
+		if openErr != nil {
+			t.Fatalf("BrowserOpen(%q) in managed worktree failed: %v", target, openErr)
+		}
+		if !res.OK || res.TabKind != "browser" || !strings.HasPrefix(res.URL, "file://") {
+			t.Fatalf("BrowserOpen(%q) unexpected response: %+v", target, res)
+		}
+	}
+	fileRes, err := svc.FileOpen(ctx, managedCaller, SpaceFileOpenRequest{Path: "preview.html"})
+	if err != nil {
+		t.Fatalf("FileOpen(preview.html) in managed worktree failed: %v", err)
+	}
+	if !fileRes.OK || fileRes.TabKind != "browser" || fileRes.URL == nil || !strings.HasPrefix(*fileRes.URL, "file://") {
+		t.Fatalf("FileOpen(preview.html) unexpected response: %+v", fileRes)
+	}
+
+	// Positive case: external project worktree outside ELLO_HOME continues to work.
+	extRes, err := svc.BrowserOpen(ctx, externalCaller, SpaceBrowserOpenRequest{URL: "preview.html"})
+	if err != nil || !extRes.OK {
+		t.Fatalf("BrowserOpen in external worktree failed: (%+v, %v)", extRes, err)
+	}
+
+	// Negative case: scratchDir HTML MUST remain rejected with ValidationError.
+	scratchDir := svc.ScratchDirFor(managedCaller.SessionID)
+	if err := os.MkdirAll(scratchDir, 0o755); err != nil {
+		t.Fatalf("mkdir scratchDir: %v", err)
+	}
+	scratchHTML := filepath.Join(scratchDir, "a.html")
+	writeTestFile(scratchHTML, "<h1>scratch</h1>")
+	if _, err := svc.BrowserOpen(ctx, managedCaller, SpaceBrowserOpenRequest{URL: scratchHTML}); !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("BrowserOpen(scratchDir/a.html) expected ValidationError, got %v", err)
+	}
+
+	// Negative cases: ELLO_HOME sensitive paths, bots/, run/, sibling worktree, and unbound session MUST fail.
+	blockedViaManagedCaller := []string{
+		botEvilHTML,
+		botWSHTML,
+		runEvilHTML,
+		elloDB,
+		elloDBWal,
+		apiToken,
+		serverIdentity,
+		otherWTHTML,
+		topWorktreesHTML,
+		projLevelHTML,
+		outsideEvilHTML,
+		"../other-branch-root/other.html",
+		"../../../bots/bot_wt/evil.html",
+	}
+	for _, target := range blockedViaManagedCaller {
+		if _, err := svc.BrowserOpen(ctx, managedCaller, SpaceBrowserOpenRequest{URL: target}); err == nil {
+			t.Fatalf("BrowserOpen(%q) unexpectedly allowed for managed caller", target)
+		}
+	}
+
+	// Unbound session cannot preview local HTML inside bot workspace or managed worktree.
+	for _, target := range []string{"ws-evil.html", botWSHTML, managedHTML} {
+		if _, err := svc.BrowserOpen(ctx, unboundCaller, SpaceBrowserOpenRequest{URL: target}); err == nil {
+			t.Fatalf("BrowserOpen(%q) unexpectedly allowed for unbound caller", target)
+		}
+	}
+
+	// Stale/unknown WorktreeID (falls back to bots/<id>/workspace) MUST NOT bypass ELLO_HOME check.
+	staleCaller := CallerScope{
+		RunID:      "run_stale",
+		SessionID:  "sess_unbound_wt",
+		BotID:      "bot_wt",
+		WorktreeID: "wt_deleted_missing",
+	}
+	if _, err := svc.BrowserOpen(ctx, staleCaller, SpaceBrowserOpenRequest{URL: "ws-evil.html"}); err == nil {
+		t.Fatal("BrowserOpen unexpectedly allowed stale worktree fallback into bots/<id>/workspace")
+	}
+
+	// Direct invariant checks on assertBrowserLocalHTMLAllowed for shallow/misconfigured roots.
+	directBlocked := []struct {
+		name     string
+		resolved string
+		wtID     string
+		wtRoot   string
+	}{
+		{name: "elloHome root as wtRoot", resolved: botEvilHTML, wtID: "wt_bad", wtRoot: elloHome},
+		{name: "worktrees base as wtRoot", resolved: topWorktreesHTML, wtID: "wt_bad", wtRoot: filepath.Join(elloHome, "worktrees")},
+		{name: "project dir without wt segment", resolved: projLevelHTML, wtID: "wt_bad", wtRoot: filepath.Join(elloHome, "worktrees", "proj_managed")},
+		{name: "bots dir as wtRoot", resolved: botEvilHTML, wtID: "wt_bad", wtRoot: botDir},
+		{name: "run dir as wtRoot", resolved: runEvilHTML, wtID: "wt_bad", wtRoot: runDir},
+		{name: "unbound wtID with managed wtRoot", resolved: managedHTML, wtID: "", wtRoot: managedWT},
+		{name: "sibling worktree escapes bound wtRoot", resolved: otherWTHTML, wtID: "wt_managed", wtRoot: managedWT},
+		{name: "ello.db rejected", resolved: elloDB, wtID: "wt_managed", wtRoot: managedWT},
+		{name: "api.token rejected", resolved: apiToken, wtID: "wt_managed", wtRoot: managedWT},
+		{name: "server_identity.json rejected", resolved: serverIdentity, wtID: "wt_managed", wtRoot: managedWT},
+	}
+	for _, tc := range directBlocked {
+		if err := svc.assertBrowserLocalHTMLAllowed(tc.resolved, scratchDir, tc.wtID, tc.wtRoot); err == nil {
+			t.Fatalf("assertBrowserLocalHTMLAllowed(%s) unexpectedly succeeded", tc.name)
+		}
+	}
+
+	// Symlink escape checks (skip cleanly only if OS denies symlink creation).
+	symToBot := filepath.Join(managedWT, "escape_bot.html")
+	if symErr := os.Symlink(botEvilHTML, symToBot); symErr == nil {
+		symToOutside := filepath.Join(managedWT, "escape_outside.html")
+		if err := os.Symlink(outsideEvilHTML, symToOutside); err != nil {
+			t.Fatalf("symlink outside: %v", err)
+		}
+		symDirToRun := filepath.Join(managedWT, "escape_run_dir")
+		if err := os.Symlink(runDir, symDirToRun); err != nil {
+			t.Fatalf("symlink run dir: %v", err)
+		}
+		for _, escapeTarget := range []string{"escape_bot.html", "escape_outside.html", "escape_run_dir/run-evil.html"} {
+			if _, err := svc.BrowserOpen(ctx, managedCaller, SpaceBrowserOpenRequest{URL: escapeTarget}); err == nil {
+				t.Fatalf("BrowserOpen(%q) unexpectedly allowed symlink escape", escapeTarget)
+			}
+		}
+		for _, directEscape := range []string{symToBot, symToOutside, filepath.Join(symDirToRun, "run-evil.html")} {
+			if err := svc.assertBrowserLocalHTMLAllowed(directEscape, scratchDir, "wt_managed", managedWT); err == nil {
+				t.Fatalf("assertBrowserLocalHTMLAllowed(%q) unexpectedly allowed symlink escape", directEscape)
+			}
+		}
+	}
+}
