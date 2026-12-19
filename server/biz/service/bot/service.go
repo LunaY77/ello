@@ -148,6 +148,13 @@ func (s *Service) Create(ctx context.Context, in CreateBotInput) (*View, error) 
 	if err != nil {
 		return nil, err
 	}
+	if err := s.SyncBotHomeGuidance(ctx, botID, name); err != nil {
+		if rmErr := s.sandbox.RemoveSubtree("bots/" + botID); rmErr != nil {
+			s.logger.WarnContext(ctx, "bot: failed to clean up sandbox directory after AGENTS.md write error",
+				"bot_id", botID, "error", rmErr)
+		}
+		return nil, err
+	}
 
 	now := s.db.NowISO()
 	row := buildNewBotRow(botID, name, nameKey, soulETag, defaults, in, now)
@@ -356,6 +363,12 @@ func (s *Service) Update(ctx context.Context, botID string, in UpdateBotInput) (
 	})
 	if err != nil {
 		return nil, mapBotWriteError(err, newName, in.FolderID)
+	}
+	if newName != "" && updatedRow != nil {
+		if syncErr := s.SyncBotHomeGuidance(ctx, updatedRow.ID, updatedRow.Name); syncErr != nil {
+			s.logger.WarnContext(ctx, "bot: failed to sync AGENTS.md after rename",
+				"bot_id", updatedRow.ID, "name", updatedRow.Name, "error", syncErr)
+		}
 	}
 	views, err := s.hydrateBots(ctx, []*model.Bot{updatedRow})
 	if err != nil {

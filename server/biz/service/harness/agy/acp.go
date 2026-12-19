@@ -154,13 +154,14 @@ type ACPClient struct {
 	rpcTimeout time.Duration
 	stopGrace  time.Duration
 
-	mu               sync.Mutex
-	sinks            map[string]ACPNotificationHandler
-	approvalHandlers map[string]core.RPCRequestHandler
-	earlyBuffer      map[string][]ACPNotification
-	suppressNotify   map[string]int
-	closed           bool
-	unhealthy        bool
+	mu                       sync.Mutex
+	sinks                    map[string]ACPNotificationHandler
+	approvalHandlers         map[string]core.RPCRequestHandler
+	earlyBuffer              map[string][]ACPNotification
+	suppressNotify           map[string]int
+	nativeSystemPromptAppend bool
+	closed                   bool
+	unhealthy                bool
 }
 
 // NewACPClient launches `agy acp` bound to proc.TreeGuard using a detached
@@ -251,7 +252,21 @@ func (c *ACPClient) initialize(ctx context.Context) error {
 	if _, err := ValidateInitializeResult(res); err != nil {
 		return err
 	}
+	if supportsNativeSystemPromptAppend(res) {
+		c.mu.Lock()
+		c.nativeSystemPromptAppend = true
+		c.mu.Unlock()
+	}
 	return nil
+}
+
+// SupportsNativeSystemPromptAppend reports whether the connected ACP server
+// advertised `agentCapabilities._meta.antigravity.systemPrompt.append == true`
+// during the `initialize` handshake.
+func (c *ACPClient) SupportsNativeSystemPromptAppend() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.nativeSystemPromptAppend
 }
 
 // ClearEarlyBuffer discards any buffered pre-route notifications for sessionID
@@ -312,21 +327,43 @@ func (c *ACPClient) UnregisterSessionSink(sessionID string) {
 // NewSession calls ACP `session/new` and returns the strongly-typed session
 // identifier, available model list, and configurable session options.
 func (c *ACPClient) NewSession(ctx context.Context, cwd, model string) (ACPSessionResult, error) {
+	res, _, err := c.NewSessionWithSystemPrompt(ctx, cwd, model, "")
+	return res, err
+}
+
+// NewSessionWithSystemPrompt calls ACP `session/new`, natively passing
+// `_meta.antigravity.systemPrompt.append` when systemPrompt is non-empty and
+// the peer advertised `agentCapabilities._meta.antigravity.systemPrompt.append`.
+// The returned bool reports whether the prompt was injected natively so callers
+// know whether to fall back to first-turn `<ello_host_context>` wrapping.
+func (c *ACPClient) NewSessionWithSystemPrompt(ctx context.Context, cwd, model, systemPrompt string) (ACPSessionResult, bool, error) {
 	callCtx, cancel := context.WithTimeout(ctx, c.rpcTimeout)
 	defer cancel()
-	res, err := c.rpc.Call(callCtx, "session/new", acpNewSessionParams{
+	params := acpNewSessionParams{
 		CWD:        cwd,
 		MCPServers: []json.RawMessage{},
 		Model:      model,
-	})
+	}
+	nativeInjected := false
+	if sp := strings.TrimSpace(systemPrompt); sp != "" && c.SupportsNativeSystemPromptAppend() {
+		params.Meta = &acpSessionMeta{
+			Antigravity: &acpAntigravitySessionMeta{
+				SystemPrompt: &acpSystemPromptMeta{
+					Append: sp,
+				},
+			},
+		}
+		nativeInjected = true
+	}
+	res, err := c.rpc.Call(callCtx, "session/new", params)
 	if err != nil {
-		return ACPSessionResult{}, err
+		return ACPSessionResult{}, false, err
 	}
 	parsed := decodeACPSessionResult(res)
 	if parsed.SessionID == "" {
-		return ACPSessionResult{}, errors.New("ACP session/new returned empty sessionId")
+		return ACPSessionResult{}, false, errors.New("ACP session/new returned empty sessionId")
 	}
-	return parsed, nil
+	return parsed, nativeInjected, nil
 }
 
 // LoadSession resumes an existing ACP sessionId via `session/load` and returns
@@ -535,15 +572,45 @@ type acpInitializeParams struct {
 	ClientCapabilities acpClientCapabilities `json:"clientCapabilities"`
 }
 
+type acpAntigravitySystemPromptCaps struct {
+	Append bool `json:"append"`
+}
+
+type acpAntigravityMetaCaps struct {
+	SystemPrompt *acpAntigravitySystemPromptCaps `json:"systemPrompt"`
+}
+
+type acpAgentCapsMeta struct {
+	Antigravity *acpAntigravityMetaCaps `json:"antigravity"`
+}
+
+type acpAgentCapabilitiesRaw struct {
+	Meta *acpAgentCapsMeta `json:"_meta"`
+}
+
 type acpInitializeResult struct {
-	ProtocolVersion      json.RawMessage `json:"protocolVersion"`
-	ProtocolVersionSnake json.RawMessage `json:"protocol_version"`
+	ProtocolVersion      json.RawMessage          `json:"protocolVersion"`
+	ProtocolVersionSnake json.RawMessage          `json:"protocol_version"`
+	AgentCapabilities    *acpAgentCapabilitiesRaw `json:"agentCapabilities"`
+}
+
+type acpSystemPromptMeta struct {
+	Append string `json:"append,omitempty"`
+}
+
+type acpAntigravitySessionMeta struct {
+	SystemPrompt *acpSystemPromptMeta `json:"systemPrompt,omitempty"`
+}
+
+type acpSessionMeta struct {
+	Antigravity *acpAntigravitySessionMeta `json:"antigravity,omitempty"`
 }
 
 type acpNewSessionParams struct {
 	CWD        string            `json:"cwd"`
 	MCPServers []json.RawMessage `json:"mcpServers"`
 	Model      string            `json:"model,omitempty"`
+	Meta       *acpSessionMeta   `json:"_meta,omitempty"`
 }
 
 type acpLoadSessionParams struct {
@@ -645,6 +712,23 @@ func ValidateInitializeResult(raw json.RawMessage) (int, error) {
 		return 0, errno.HarnessProcessError.WithMessage("invalid ACP initialize result: unsupported protocolVersion")
 	}
 	return pv, nil
+}
+
+// supportsNativeSystemPromptAppend inspects an ACP `initialize` result payload
+// for `agentCapabilities._meta.antigravity.systemPrompt.append == true`.
+func supportsNativeSystemPromptAppend(raw json.RawMessage) bool {
+	if !core.IsJSONObject(raw) {
+		return false
+	}
+	var res acpInitializeResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return false
+	}
+	return res.AgentCapabilities != nil &&
+		res.AgentCapabilities.Meta != nil &&
+		res.AgentCapabilities.Meta.Antigravity != nil &&
+		res.AgentCapabilities.Meta.Antigravity.SystemPrompt != nil &&
+		res.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append
 }
 
 func parseStrictACPProtocolVersion(candidates ...json.RawMessage) int {

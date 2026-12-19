@@ -267,6 +267,7 @@ func initBotAndSessionAndHarness(
 	if err != nil {
 		return fmt.Errorf("init session service: %w", err)
 	}
+	wireSessionPromptAssembler(sessSvc, dataDir, redactor)
 	b.sessionSvc = sessSvc
 	b.sessionHandler = sessionhandler.NewHandler(sessSvc)
 
@@ -291,13 +292,13 @@ func initBotServices(dataDir string, pair *dal.DBPair, b *domainBundle) error {
 	if err != nil {
 		return fmt.Errorf("init inbox service: %w", err)
 	}
-	memSvc, err := memory.NewService(pair, botsRoot, nil,
+	memSvc, err := memory.NewService(pair, dataDir, nil,
 		memory.WithCandidatePublisher(botsvc.NewInboxCandidatePublisher(inboxSvc)),
 	)
 	if err != nil {
 		return fmt.Errorf("init memory service: %w", err)
 	}
-	botSvc, err := botsvc.NewService(pair, botsRoot, memSvc, nil)
+	botSvc, err := botsvc.NewService(pair, dataDir, memSvc, nil)
 	if err != nil {
 		return fmt.Errorf("init bot service: %w", err)
 	}
