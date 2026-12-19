@@ -46,6 +46,9 @@ func (h *Handler) SearchMemory(ctx context.Context, c *app.RequestContext) {
 	for i := range res.Items {
 		res.Items[i].Description = h.redactText(res.Items[i].Description)
 	}
+	for i := range res.Hits {
+		res.Hits[i].Snippet = h.redactText(res.Hits[i].Snippet)
+	}
 	pack.OK(c, res)
 }
 

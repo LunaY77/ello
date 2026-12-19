@@ -268,6 +268,7 @@ func initBotAndSessionAndHarness(
 		return fmt.Errorf("init session service: %w", err)
 	}
 	b.sessionSvc = sessSvc
+	b.workItemSvc.SetCommentWakePort(&workItemCommentWakeAdapter{sessions: sessSvc})
 	b.sessionHandler = sessionhandler.NewHandler(sessSvc)
 
 	report, err := sessSvc.Scheduler().RecoverOnStartup(ctx)

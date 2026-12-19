@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"gorm.io/gorm"
@@ -165,7 +166,7 @@ func (s *Service) validateBrowserURL(rawURL, wtID, wtRoot, scratchDir string) (s
 			fmt.Sprintf("Unsupported browser URL scheme %q.", trimmed[:idx]),
 		)
 	}
-	resolved, err := resolveConfinedWorkbenchFile(trimmed, []string{wtRoot, scratchDir}, true)
+	resolved, err := resolveConfinedWorkbenchFile(trimmed, s.makePathBounds(wtID, wtRoot, scratchDir), true)
 	if err != nil {
 		return "", err
 	}
@@ -207,7 +208,93 @@ func (s *Service) assertBrowserLocalHTMLAllowed(resolved, scratchDir, wtID strin
 	return nil
 }
 
-func resolveConfinedWorkbenchFile(rawPath string, allowedRoots []string, requireHTML bool) (string, error) {
+// workbenchPathBounds captures the authorized workspace and scratch roots for
+// a workbench file resolution so WORKBENCH_PATH_FORBIDDEN and
+// RESOURCE_NOT_FOUND errors always surface actionable boundary hints without
+// exposing secrets or out-of-scope host paths.
+type workbenchPathBounds struct {
+	workspaceRoot string
+	scratchDir    string
+	worktreeBound bool
+}
+
+func (s *Service) makePathBounds(wtID, wtRoot, scratchDir string) workbenchPathBounds {
+	wsRoot := strings.TrimSpace(wtRoot)
+	if wsRoot != "" {
+		if realWS, err := wsfiles.ResolveRootReal(wsRoot); err == nil {
+			wsRoot = realWS
+		}
+	}
+	scDir := strings.TrimSpace(scratchDir)
+	if scDir != "" {
+		if realSC, err := wsfiles.ResolveRootReal(scDir); err == nil {
+			scDir = realSC
+		}
+	}
+	if s != nil && s.redactor != nil {
+		wsRoot = s.redactor.RedactText(wsRoot)
+		scDir = s.redactor.RedactText(scDir)
+	}
+	return workbenchPathBounds{
+		workspaceRoot: wsRoot,
+		scratchDir:    scDir,
+		worktreeBound: strings.TrimSpace(wtID) != "",
+	}
+}
+
+func enrichWorkbenchPathError(err error, bounds workbenchPathBounds) error {
+	if err == nil {
+		return nil
+	}
+	var appErr errno.ErrNo
+	if !errors.As(err, &appErr) {
+		return err
+	}
+	if appErr.Key != errno.WorkbenchPathForbidden.Key && appErr.Key != errno.ResourceNotFound.Key {
+		return err
+	}
+	details := make(map[string]string, len(appErr.Details)+3)
+	for k, v := range appErr.Details {
+		details[k] = v
+	}
+	details["workspace_root"] = bounds.workspaceRoot
+	details["scratch_dir"] = bounds.scratchDir
+	details["worktree_bound"] = strconv.FormatBool(bounds.worktreeBound)
+
+	msg := strings.TrimSpace(appErr.Message)
+	if !strings.Contains(msg, "workspace_root=") {
+		wsDisplay := bounds.workspaceRoot
+		if wsDisplay == "" {
+			wsDisplay = "(none)"
+		}
+		scDisplay := bounds.scratchDir
+		if scDisplay == "" {
+			scDisplay = "(none)"
+		}
+		if bounds.worktreeBound {
+			msg = fmt.Sprintf(
+				"%s Allowed roots (worktree_bound=true): workspace_root=%s, scratch_dir=%s.",
+				msg, wsDisplay, scDisplay,
+			)
+		} else {
+			msg = fmt.Sprintf(
+				"%s No project worktree is bound to this session (worktree_bound=false); allowed roots: workspace_root=%s, scratch_dir=%s.",
+				msg, wsDisplay, scDisplay,
+			)
+		}
+	}
+	return appErr.WithMessage(msg).WithDetails(details)
+}
+
+func resolveConfinedWorkbenchFile(rawPath string, bounds workbenchPathBounds, requireHTML bool) (string, error) {
+	resolved, err := resolveConfinedWorkbenchFileInner(rawPath, []string{bounds.workspaceRoot, bounds.scratchDir}, requireHTML)
+	if err != nil {
+		return "", enrichWorkbenchPathError(err, bounds)
+	}
+	return resolved, nil
+}
+
+func resolveConfinedWorkbenchFileInner(rawPath string, allowedRoots []string, requireHTML bool) (string, error) {
 	cleaned, err := decodeAndValidateWorkbenchRawPath(rawPath)
 	if err != nil {
 		return "", err

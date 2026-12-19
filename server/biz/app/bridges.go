@@ -12,15 +12,59 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
+	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
 	"github.com/LunaY77/ello/server/biz/service/workspace/git"
 	"github.com/LunaY77/ello/server/biz/service/workspacert/workbench"
+	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/tracer"
 )
+
+// workItemCommentWakeAdapter bridges workitem.CommentWakePort to the Session
+// RunScheduler so user comments on a Work Item wake the associated Bot session.
+type workItemCommentWakeAdapter struct {
+	sessions *sessionsvc.Service
+}
+
+var _ workitem.CommentWakePort = (*workItemCommentWakeAdapter)(nil)
+
+// WakeSession submits a user-triggered work item comment turn into the target
+// session scheduler.
+func (a *workItemCommentWakeAdapter) WakeSession(ctx context.Context, req workitem.CommentWakeRequest) error {
+	if a == nil || a.sessions == nil || a.sessions.Scheduler() == nil {
+		return errno.ServiceUnavailable.WithMessage("Session scheduler is not configured.")
+	}
+	inputID := strings.TrimSpace(req.InputID)
+	if inputID == "" {
+		inputID = constants.MustNewPrefixedID(constants.PrefixWorkItemComment)
+	}
+	sourceKind := strings.TrimSpace(req.SourceKind)
+	if sourceKind == "" {
+		sourceKind = "work_item_comment"
+	}
+	triggerKind := strings.TrimSpace(req.TriggerKind)
+	if triggerKind == "" {
+		triggerKind = "user"
+	}
+	_, err := a.sessions.Scheduler().SubmitMessage(
+		ctx,
+		req.SessionID,
+		scheduler.RunInputItem{
+			InputID:    inputID,
+			Text:       req.Text,
+			SourceKind: sourceKind,
+		},
+		scheduler.DeliveryAuto,
+		triggerKind,
+		nil,
+	)
+	return err
+}
 
 // SessionEventBusBridge adapts session.EventBus to workspacert.SessionEventPublisher
 // so WorkbenchService emits workbench.command frames onto the live Session SSE stream.

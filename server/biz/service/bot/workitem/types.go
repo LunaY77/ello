@@ -1,6 +1,27 @@
 package workitem
 
-import "github.com/LunaY77/ello/server/biz/service/bot/inbox"
+import (
+	"context"
+
+	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
+)
+
+// CommentWakeRequest carries the target session and formatted prompt payload
+// dispatched after a human user posts a comment on a work item.
+type CommentWakeRequest struct {
+	SessionID   string
+	InputID     string
+	Text        string
+	SourceKind  string
+	TriggerKind string
+}
+
+// CommentWakePort submits a wake-up turn into a Bot's session scheduler when
+// a user comments on a work item. Implementations must never roll back the
+// already-committed comment if scheduling fails.
+type CommentWakePort interface {
+	WakeSession(ctx context.Context, req CommentWakeRequest) error
+}
 
 // WorkItem hierarchy, DAG, and pagination safety limits.
 const (

@@ -289,3 +289,68 @@ func TestMailboxAskCancelAndMutualDeadlockSynctest(t *testing.T) {
 		}
 	})
 }
+
+func TestMailboxRoutingByBotNameAndIDCreatesDelegationAndWakes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+	sched := newStubScheduler()
+
+	lead := seedBotAndSession(t, db, "lead-route", "native", nil, nil)
+	helper := seedBotAndSession(t, db, "demo-helper", "native", nil, nil)
+
+	mailSvc, err := mailbox.NewMailboxService(db, mailbox.WithMailboxScheduler(sched))
+	if err != nil {
+		t.Fatalf("NewMailboxService: %v", err)
+	}
+	defer mailSvc.Close()
+
+	// Send by Bot name omitting swarm_id with wake_target=true -> creates swarm + delegation session + wakes target.
+	res1, err := mailSvc.Send(ctx, mailbox.MailSendInput{
+		FromSessionID: lead.SessionID,
+		FromBotID:     lead.BotID,
+		To:            "demo-helper",
+		Kind:          mailbox.BotMessageKindTask,
+		Body:          "Inspect build logs",
+		WakeTarget:    true,
+	})
+	if err != nil {
+		t.Fatalf("Send by bot name: %v", err)
+	}
+	if res1.Message.SwarmID == "" || res1.Message.ToSessionID == nil || res1.WokeSessionID == nil {
+		t.Fatalf("expected swarm, delegation session, and wake, got %+v", res1)
+	}
+	delegID := *res1.Message.ToSessionID
+	if delegID == helper.SessionID {
+		t.Fatalf("expected dedicated delegation session distinct from home session %s", helper.SessionID)
+	}
+
+	// Subsequent Ask by Bot ID reuses the same swarm and delegation session.
+	askRes, err := mailSvc.Ask(ctx, mailbox.MailAskInput{
+		FromSessionID: lead.SessionID,
+		FromBotID:     lead.BotID,
+		To:            helper.BotID,
+		Question:      "Any errors found?",
+		Wait:          false,
+	})
+	if err != nil {
+		t.Fatalf("Ask by bot ID: %v", err)
+	}
+	if askRes.Message.SwarmID != res1.Message.SwarmID || askRes.Message.ToSessionID == nil || *askRes.Message.ToSessionID != delegID {
+		t.Fatalf("expected Ask by bot ID to reuse swarm=%s sess=%s, got %+v", res1.Message.SwarmID, delegID, askRes.Message)
+	}
+
+	// Reply from the delegation session marks the question consumed and wakes caller.
+	replyRes, err := mailSvc.Reply(ctx, mailbox.MailReplyInput{
+		FromSessionID: delegID,
+		FromBotID:     helper.BotID,
+		ReplyToMsgID:  askRes.Message.ID,
+		Body:          "Zero errors found",
+	})
+	if err != nil {
+		t.Fatalf("Reply from delegation session: %v", err)
+	}
+	if replyRes.Message.ReplyToMsgID == nil || *replyRes.Message.ReplyToMsgID != askRes.Message.ID {
+		t.Fatalf("unexpected reply message: %+v", replyRes.Message)
+	}
+}

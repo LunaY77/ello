@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -929,5 +930,246 @@ func TestWorkItemMalformedVerificationPolicyFailsClosed(t *testing.T) {
 		Status:           &doneSt,
 	}); !errors.Is(err, errno.WorkItemGateFailed) {
 		t.Fatalf("expected WorkItemGateFailed for malformed swarm task verification_policy_json, got %v", err)
+	}
+}
+
+type recordingCommentWakePort struct {
+	mu      sync.Mutex
+	calls   []workitem.CommentWakeRequest
+	nextErr error
+}
+
+func (p *recordingCommentWakePort) WakeSession(_ context.Context, req workitem.CommentWakeRequest) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls = append(p.calls, req)
+	return p.nextErr
+}
+
+func (p *recordingCommentWakePort) snapshot() []workitem.CommentWakeRequest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]workitem.CommentWakeRequest, len(p.calls))
+	copy(out, p.calls)
+	return out
+}
+
+func TestWorkItemAddCommentWakesSessionAndPreventsSelfWake(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDBPair(t)
+	home := t.TempDir()
+
+	botSvc, err := NewService(db, home, nil, nil)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	ownerBot, err := botSvc.Create(ctx, CreateBotInput{Name: "CommentOwnerBot"})
+	if err != nil {
+		t.Fatalf("Create owner bot: %v", err)
+	}
+	if ownerBot.HomeSessionID == nil || *ownerBot.HomeSessionID == "" {
+		t.Fatal("expected ownerBot to have an active home session")
+	}
+
+	// Create a second dedicated non-home session bound to an item.
+	boundSessID := constants.MustNewPrefixedID(constants.PrefixSession)
+	now := db.NowISO()
+	if err := db.WriterQuery.Session.WithContext(ctx).Create(&model.Session{
+		ID:          boundSessID,
+		SessionKind: "project",
+		BotID:       ownerBot.ID,
+		HarnessID:   "native",
+		Title:       "Bound Work Item Session",
+		Revision:    1,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}); err != nil {
+		t.Fatalf("seed bound session: %v", err)
+	}
+
+	wakePort := &recordingCommentWakePort{}
+	wiSvc, err := workitem.NewService(db, "", nil, workitem.WithCommentWakePort(wakePort))
+	if err != nil {
+		t.Fatalf("NewWorkItemService: %v", err)
+	}
+
+	// 1. Work item with explicit SessionID -> user comment wakes bound SessionID with full context.
+	boundItem, err := wiSvc.CreateItem(ctx, workitem.CreateInput{
+		OwnerBotID: ownerBot.ID,
+		SessionID:  &boundSessID,
+		Title:      "Fix mail routing",
+		Status:     workitem.StatusInProgress,
+	})
+	if err != nil {
+		t.Fatalf("CreateItem bound: %v", err)
+	}
+	if _, err := wiSvc.AddComment(ctx, boundItem.ID, workitem.CreateCommentInput{
+		AuthorKind: workitem.CommentAuthorUser,
+		Body:       "Please add regression tests too.",
+	}); err != nil {
+		t.Fatalf("AddComment user bound: %v", err)
+	}
+	calls := wakePort.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("expected 1 wake call, got %d", len(calls))
+	}
+	if calls[0].SessionID != boundSessID || calls[0].TriggerKind != "user" {
+		t.Fatalf("unexpected wake target: %+v", calls[0])
+	}
+	for _, wantSub := range []string{boundItem.ID, "WI-", "Fix mail routing", "in_progress", "Please add regression tests too."} {
+		if !strings.Contains(calls[0].Text, wantSub) {
+			t.Fatalf("wake text missing %q: %s", wantSub, calls[0].Text)
+		}
+	}
+
+	// 2. Bot and system comments must NEVER self-wake.
+	if _, err := wiSvc.AddComment(ctx, boundItem.ID, workitem.CreateCommentInput{
+		AuthorKind:  workitem.CommentAuthorBot,
+		AuthorBotID: &ownerBot.ID,
+		Body:        "Acknowledged by bot.",
+	}); err != nil {
+		t.Fatalf("AddComment bot: %v", err)
+	}
+	if _, err := wiSvc.AddComment(ctx, boundItem.ID, workitem.CreateCommentInput{
+		AuthorKind: workitem.CommentAuthorSystem,
+		Body:       "System audit note.",
+	}); err != nil {
+		t.Fatalf("AddComment system: %v", err)
+	}
+	if got := len(wakePort.snapshot()); got != 1 {
+		t.Fatalf("bot/system comments must not self-wake; got %d wake calls", got)
+	}
+
+	// 3. Work item without SessionID -> falls back to OwnerBot's active Home session.
+	unboundItem, err := wiSvc.CreateItem(ctx, workitem.CreateInput{
+		OwnerBotID: ownerBot.ID,
+		Title:      "Unbound item fallback",
+	})
+	if err != nil {
+		t.Fatalf("CreateItem unbound: %v", err)
+	}
+	if _, err := wiSvc.AddComment(ctx, unboundItem.ID, workitem.CreateCommentInput{
+		AuthorKind: workitem.CommentAuthorUser,
+		Body:       "Wake home session please.",
+	}); err != nil {
+		t.Fatalf("AddComment user unbound: %v", err)
+	}
+	calls = wakePort.snapshot()
+	if len(calls) != 2 || calls[1].SessionID != *ownerBot.HomeSessionID {
+		t.Fatalf("expected fallback wake to home session %s, got %+v", *ownerBot.HomeSessionID, calls)
+	}
+
+	// 4. Wake failure does NOT roll back the persisted comment.
+	wakePort.nextErr = errors.New("scheduler temporarily busy")
+	if _, err := wiSvc.AddComment(ctx, unboundItem.ID, workitem.CreateCommentInput{
+		AuthorKind: workitem.CommentAuthorUser,
+		Body:       "Comment survives wake failure.",
+	}); err != nil {
+		t.Fatalf("AddComment must succeed even when wake fails: %v", err)
+	}
+	wakePort.nextErr = nil
+	listed, err := wiSvc.ListComments(ctx, unboundItem.ID, "", 10)
+	if err != nil || len(listed.Items) != 2 {
+		t.Fatalf("expected 2 persisted comments after wake failure, got %+v err=%v", listed, err)
+	}
+
+	// 5. Paused bot -> skips wake without rolling back comment.
+	if _, err := db.WriterQuery.Bot.WithContext(ctx).
+		Where(db.WriterQuery.Bot.ID.Eq(ownerBot.ID)).
+		Update(db.WriterQuery.Bot.Paused, 1); err != nil {
+		t.Fatalf("pause bot: %v", err)
+	}
+	beforePaused := len(wakePort.snapshot())
+	if _, err := wiSvc.AddComment(ctx, unboundItem.ID, workitem.CreateCommentInput{
+		AuthorKind: workitem.CommentAuthorUser,
+		Body:       "Comment while bot paused.",
+	}); err != nil {
+		t.Fatalf("AddComment while paused failed: %v", err)
+	}
+	if afterPaused := len(wakePort.snapshot()); afterPaused != beforePaused {
+		t.Fatalf("expected paused bot not to wake: before=%d after=%d", beforePaused, afterPaused)
+	}
+}
+
+func TestWorkItemCreateRejectsOrphanNeedsYouAndListReturnsBlockedBy(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDBPair(t)
+	home := t.TempDir()
+
+	botSvc, err := NewService(db, home, nil, nil)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	b, err := botSvc.Create(ctx, CreateBotInput{Name: "NeedsYouGuardBot"})
+	if err != nil {
+		t.Fatalf("Create bot: %v", err)
+	}
+	wiSvc, err := workitem.NewService(db, "", nil)
+	if err != nil {
+		t.Fatalf("NewWorkItemService: %v", err)
+	}
+
+	// Direct status=needs_you without AskNeedsYou must be rejected with VALIDATION_ERROR.
+	if _, err := wiSvc.CreateItem(ctx, workitem.CreateInput{
+		OwnerBotID: b.ID,
+		Title:      "Orphan needs_you",
+		Status:     workitem.StatusNeedsYou,
+	}); !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("expected ValidationError for direct needs_you creation, got %v", err)
+	}
+
+	// ListItems and InternalListItems both expose blocked_by_item_ids accurately.
+	upstream, err := wiSvc.CreateItem(ctx, workitem.CreateInput{
+		OwnerBotID: b.ID,
+		Title:      "Upstream task",
+	})
+	if err != nil {
+		t.Fatalf("CreateItem upstream: %v", err)
+	}
+	downstream, err := wiSvc.CreateItem(ctx, workitem.CreateInput{
+		OwnerBotID:       b.ID,
+		Title:            "Downstream task",
+		DependsOnItemIDs: []string{upstream.ID},
+	})
+	if err != nil {
+		t.Fatalf("CreateItem downstream: %v", err)
+	}
+
+	pubList, err := wiSvc.ListItems(ctx, workitem.ListOptions{OwnerBotID: &b.ID})
+	if err != nil {
+		t.Fatalf("ListItems: %v", err)
+	}
+	foundDownstream := false
+	for _, it := range pubList.Items {
+		if it.ID == downstream.ID {
+			foundDownstream = true
+			if len(it.BlockedByItemIDs) != 1 || it.BlockedByItemIDs[0] != upstream.ID {
+				t.Fatalf("expected blocked_by_item_ids=[%s], got %v", upstream.ID, it.BlockedByItemIDs)
+			}
+		}
+	}
+	if !foundDownstream {
+		t.Fatalf("downstream item %s not returned in ListItems", downstream.ID)
+	}
+
+	intList, err := wiSvc.InternalListItems(ctx, workitem.InternalCallerScope{
+		RunID:     "run_list_dep",
+		SessionID: *b.HomeSessionID,
+		BotID:     b.ID,
+	}, workitem.ListOptions{})
+	if err != nil {
+		t.Fatalf("InternalListItems: %v", err)
+	}
+	foundInternal := false
+	for _, it := range intList.Items {
+		if it.ID == downstream.ID {
+			foundInternal = true
+			if len(it.BlockedByItemIDs) != 1 || it.BlockedByItemIDs[0] != upstream.ID {
+				t.Fatalf("expected internal blocked_by_item_ids=[%s], got %v", upstream.ID, it.BlockedByItemIDs)
+			}
+		}
+	}
+	if !foundInternal {
+		t.Fatalf("downstream item %s not returned in InternalListItems", downstream.ID)
 	}
 }
