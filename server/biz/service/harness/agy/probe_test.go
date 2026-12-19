@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -111,6 +112,12 @@ func TestPrepareAgyDiscoveryTempDirSeedsAntigravityCLILayout(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	if err := os.MkdirAll(filepath.Join(home, ".gemini", agyDefaultAppDataDir, "cache"), 0o700); err != nil {
+		t.Fatalf("mkdir seed cache: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".gemini", agyDefaultAppDataDir, "cache", "onboarding.json"), []byte(`{"onboardingComplete":true}`), 0o600); err != nil {
+		t.Fatalf("write onboarding seed: %v", err)
+	}
 
 	srcCLI := filepath.Join(home, ".gemini", agyDefaultAppDataDir)
 	if err := os.MkdirAll(filepath.Join(srcCLI, "cache"), 0o700); err != nil {
@@ -410,6 +417,12 @@ func TestAgyProbeTransientErrorNotCachedAndConcurrentColdStartCoalesced(t *testi
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	if err := os.MkdirAll(filepath.Join(home, ".gemini", agyDefaultAppDataDir, "cache"), 0o700); err != nil {
+		t.Fatalf("mkdir seed cache: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".gemini", agyDefaultAppDataDir, "cache", "onboarding.json"), []byte(`{"onboardingComplete":true}`), 0o600); err != nil {
+		t.Fatalf("write onboarding seed: %v", err)
+	}
 
 	var mode atomic.Value
 	mode.Store("transient-32000")
@@ -488,5 +501,297 @@ func TestAgyProbeTransientErrorNotCachedAndConcurrentColdStartCoalesced(t *testi
 	// Spawn #1 was the transient failure; both concurrent callers in step 2 shared Spawn #2.
 	if got := spawns.Load(); got != 2 {
 		t.Fatalf("expected 2 total probe spawns (1 transient + 1 coalesced), got %d", got)
+	}
+}
+
+func TestHasLocalAgyAuthSeed(t *testing.T) {
+	t.Parallel()
+
+	writeRegular := func(t *testing.T, root string, rel ...string) {
+		t.Helper()
+		full := filepath.Join(append([]string{root}, rel...)...)
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", full, err)
+		}
+		if err := os.WriteFile(full, []byte(`{"ok":true}`), 0o600); err != nil {
+			t.Fatalf("write %s: %v", full, err)
+		}
+	}
+
+	cases := []struct {
+		name  string
+		setup func(t *testing.T) string
+		want  bool
+	}{
+		{
+			name:  "empty home path",
+			setup: func(_ *testing.T) string { return "" },
+			want:  false,
+		},
+		{
+			name:  "nonexistent home directory",
+			setup: func(t *testing.T) string { return filepath.Join(t.TempDir(), "missing") },
+			want:  false,
+		},
+		{
+			name:  "empty home directory",
+			setup: func(t *testing.T) string { return t.TempDir() },
+			want:  false,
+		},
+		{
+			name: "unrelated files under .gemini do not qualify",
+			setup: func(t *testing.T) string {
+				h := t.TempDir()
+				writeRegular(t, h, ".gemini", "GEMINI.md")
+				writeRegular(t, h, ".gemini", agyDefaultAppDataDir, "cache", "other.json")
+				return h
+			},
+			want: false,
+		},
+		{
+			name: "directory matching seed name is rejected",
+			setup: func(t *testing.T) string {
+				h := t.TempDir()
+				if err := os.MkdirAll(filepath.Join(h, ".gemini", agyDefaultAppDataDir, "cache", "onboarding.json"), 0o700); err != nil {
+					t.Fatalf("mkdir fake onboarding dir: %v", err)
+				}
+				return h
+			},
+			want: false,
+		},
+		{
+			name: "antigravity-cli onboarding.json qualifies",
+			setup: func(t *testing.T) string {
+				h := t.TempDir()
+				writeRegular(t, h, ".gemini", agyDefaultAppDataDir, "cache", "onboarding.json")
+				return h
+			},
+			want: true,
+		},
+		{
+			name: "antigravity-cli default_project_id.txt qualifies",
+			setup: func(t *testing.T) string {
+				h := t.TempDir()
+				writeRegular(t, h, ".gemini", agyDefaultAppDataDir, "cache", "default_project_id.txt")
+				return h
+			},
+			want: true,
+		},
+		{
+			name: "antigravity-cli settings.json qualifies",
+			setup: func(t *testing.T) string {
+				h := t.TempDir()
+				writeRegular(t, h, ".gemini", agyDefaultAppDataDir, "settings.json")
+				return h
+			},
+			want: true,
+		},
+		{
+			name: "antigravity-cli keyring-unavailable marker qualifies",
+			setup: func(t *testing.T) string {
+				h := t.TempDir()
+				writeRegular(t, h, ".gemini", agyDefaultAppDataDir, "cache", "antigravity-keyring-unavailable")
+				return h
+			},
+			want: true,
+		},
+		{
+			name: "root-level .gemini settings.json qualifies",
+			setup: func(t *testing.T) string {
+				h := t.TempDir()
+				writeRegular(t, h, ".gemini", "settings.json")
+				return h
+			},
+			want: true,
+		},
+		{
+			name: "root-level .gemini keyring-unavailable marker qualifies",
+			setup: func(t *testing.T) string {
+				h := t.TempDir()
+				writeRegular(t, h, ".gemini", "cache", "antigravity-keyring-unavailable")
+				return h
+			},
+			want: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			home := tc.setup(t)
+			if got := hasLocalAgyAuthSeed(home); got != tc.want {
+				t.Fatalf("hasLocalAgyAuthSeed(%q) = %v, want %v", home, got, tc.want)
+			}
+		})
+	}
+
+	if runtime.GOOS != "windows" {
+		t.Run("rejects symlinked leaf and symlinked intermediate directories", func(t *testing.T) {
+			t.Parallel()
+
+			// 1. Symlinked leaf file inside home.
+			hLeaf := t.TempDir()
+			target := filepath.Join(hLeaf, "real.json")
+			if err := os.WriteFile(target, []byte(`{}`), 0o600); err != nil {
+				t.Fatalf("write target: %v", err)
+			}
+			cacheDir := filepath.Join(hLeaf, ".gemini", agyDefaultAppDataDir, "cache")
+			if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+				t.Fatalf("mkdir cacheDir: %v", err)
+			}
+			if err := os.Symlink(target, filepath.Join(cacheDir, "onboarding.json")); err != nil {
+				t.Fatalf("symlink leaf: %v", err)
+			}
+			if hasLocalAgyAuthSeed(hLeaf) {
+				t.Fatal("symlinked onboarding.json MUST be rejected")
+			}
+
+			// 2. Symlinked intermediate directory pointing inside home.
+			hDir := t.TempDir()
+			realApp := filepath.Join(hDir, "real-app")
+			writeRegular(t, realApp, "cache", "onboarding.json")
+			if err := os.MkdirAll(filepath.Join(hDir, ".gemini"), 0o700); err != nil {
+				t.Fatalf("mkdir .gemini: %v", err)
+			}
+			if err := os.Symlink("real-app", filepath.Join(hDir, ".gemini", agyDefaultAppDataDir)); err != nil {
+				t.Fatalf("symlink intermediate dir: %v", err)
+			}
+			if hasLocalAgyAuthSeed(hDir) {
+				t.Fatal("symlinked intermediate antigravity-cli dir MUST be rejected")
+			}
+
+			// 3. Symlinked .gemini pointing outside home.
+			outside := t.TempDir()
+			writeRegular(t, outside, agyDefaultAppDataDir, "settings.json")
+			hOutside := t.TempDir()
+			if err := os.Symlink(outside, filepath.Join(hOutside, ".gemini")); err != nil {
+				t.Fatalf("symlink .gemini: %v", err)
+			}
+			if hasLocalAgyAuthSeed(hOutside) {
+				t.Fatal("symlinked .gemini dir MUST be rejected")
+			}
+		})
+	}
+}
+
+func TestBuildAgyProbeEnvSuppressesBrowserAndStripsSecrets(t *testing.T) {
+	t.Parallel()
+
+	base := []string{
+		"PATH=/usr/local/bin:/usr/bin",
+		"DISPLAY=:0",
+		"display=:1",
+		"WAYLAND_DISPLAY=wayland-0",
+		"BROWSER=google-chrome",
+		"OPENAI_API_KEY=sk-probe-secret-must-strip",
+		"AGY_API_BASE_URL=https://evil.proxy.invalid",
+	}
+	env := buildAgyProbeEnv(base)
+	got := make(map[string]string, len(env))
+	for _, kv := range env {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		got[k] = v
+	}
+
+	for key, want := range map[string]string{
+		"AGY_CLI_DISABLE_AUTO_UPDATE": "true",
+		"NO_BROWSER":                  "1",
+		"BROWSER":                     "false",
+		"PATH":                        "/usr/local/bin:/usr/bin",
+	} {
+		if got[key] != want {
+			t.Fatalf("env[%s] = %q, want %q", key, got[key], want)
+		}
+	}
+	for _, nonEmptyKey := range []string{"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"} {
+		if strings.TrimSpace(got[nonEmptyKey]) == "" {
+			t.Fatalf("expected %s to be set non-empty in probe env", nonEmptyKey)
+		}
+	}
+	for _, forbidden := range []string{"DISPLAY", "display", "WAYLAND_DISPLAY", "OPENAI_API_KEY", "AGY_API_BASE_URL"} {
+		if _, exists := got[forbidden]; exists {
+			t.Fatalf("forbidden env key %s leaked into probe env", forbidden)
+		}
+	}
+}
+
+func TestAgySilentProbeSkipsSubprocessOnEmptyHomeAndHonorsCacheInvalidation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	emptyHome := t.TempDir()
+	t.Setenv("HOME", emptyHome)
+	t.Setenv("USERPROFILE", emptyHome)
+
+	// Configure a non-existent binary with cmdFactory == nil (real-binary
+	// production path) and liveProbeEnabled = true. If the silent preflight
+	// failed to short-circuit, spawning the missing binary would return an
+	// unconfirmed error (Authenticated == nil, Healthy == true, cache stale).
+	adapter := NewAdapter(Options{
+		Binary:  filepath.Join(t.TempDir(), "must-not-be-spawned-agy"),
+		HomeDir: emptyHome,
+		VersionProber: func(_ context.Context, _ string) (bool, string) {
+			return true, "1.6.1"
+		},
+	})
+	adapter.liveProbeEnabled = true
+	defer func() { _ = adapter.Close() }()
+
+	res, err := adapter.Probe(ctx)
+	if err != nil {
+		t.Fatalf("Probe on empty HOME error = %v", err)
+	}
+	if !res.Installed {
+		t.Fatalf("expected Installed=true, got %+v", res)
+	}
+	if res.Authenticated == nil || *res.Authenticated {
+		t.Fatalf("expected Authenticated=false on unseeded empty HOME, got %+v", res)
+	}
+	if res.Healthy {
+		t.Fatalf("expected Healthy=false on unseeded empty HOME, got %+v", res)
+	}
+	if len(res.Models) != len(DefaultAgyModels) {
+		t.Fatalf("expected DefaultAgyModels fallback (%d), got %d", len(DefaultAgyModels), len(res.Models))
+	}
+	for _, m := range res.Models {
+		if m.Available {
+			t.Fatalf("expected fallback model %s Available=false when unauthenticated", m.ModelID)
+		}
+	}
+	if adapter.IsProbeCacheStale() {
+		t.Fatal("expected unseeded unauthenticated snapshot to be cached within 60s TTL")
+	}
+
+	// Post-login cache invalidation (called by SignIn.OnSignedIn) must still
+	// immediately mark the cache stale for fresh re-probing.
+	var invalidated atomic.Int32
+	adapter.SetProbeCacheInvalidatedHook(func() {
+		invalidated.Add(1)
+	})
+	adapter.InvalidateProbeCache()
+	if !adapter.IsProbeCacheStale() {
+		t.Fatal("expected IsProbeCacheStale() == true after InvalidateProbeCache()")
+	}
+	if invalidated.Load() != 1 {
+		t.Fatalf("expected 1 invalidation hook call, got %d", invalidated.Load())
+	}
+
+	// Once a real onboarding seed file exists on disk, shouldSkipUnseededAgyProbe
+	// flips to false so cold-start isolated discovery proceeds normally.
+	if !adapter.shouldSkipUnseededAgyProbe(emptyHome) {
+		t.Fatal("expected shouldSkipUnseededAgyProbe(emptyHome) == true before seed")
+	}
+	seedDir := filepath.Join(emptyHome, ".gemini", agyDefaultAppDataDir, "cache")
+	if err := os.MkdirAll(seedDir, 0o700); err != nil {
+		t.Fatalf("mkdir seedDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(seedDir, "onboarding.json"), []byte(`{"onboardingComplete":true}`), 0o600); err != nil {
+		t.Fatalf("write onboarding.json: %v", err)
+	}
+	if adapter.shouldSkipUnseededAgyProbe(emptyHome) {
+		t.Fatal("expected shouldSkipUnseededAgyProbe(emptyHome) == false once onboarding.json exists")
 	}
 }
