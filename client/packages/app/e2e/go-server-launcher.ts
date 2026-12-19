@@ -760,11 +760,29 @@ test('Go ello-server Reload Replay E2E: Native dialogue + tool call replays afte
         ELLO_OPENAI_MODEL: 'gpt-5.2',
       },
     });
+    const projectDir = join(activeServer.homeDir, 'replay-workspace');
+    mkdirSync(projectDir, { recursive: true });
     writeFileSync(
-      join(activeServer.workDir, 'hello-replay.txt'),
+      join(projectDir, 'hello-replay.txt'),
       'ELLO_REPLAY_TOKEN_42\n',
       'utf8',
     );
+
+    const projResp = await activeServer.apiJson('POST', '/v1/projects', {
+      name: 'go-replay-workspace',
+      root_path: projectDir,
+    });
+    expect(projResp.status).toBe(201);
+    const createdProject = projResp.data as { id: string };
+
+    const wtResp = await activeServer.apiJson(
+      'GET',
+      `/v1/projects/${createdProject.id}/worktrees`,
+    );
+    expect(wtResp.status).toBe(200);
+    const worktrees = (wtResp.data as { items?: Array<{ id: string }> }).items;
+    const primaryWorktreeId = worktrees?.[0]?.id;
+    expect(primaryWorktreeId).toBeTruthy();
 
     const botResp = await activeServer.apiJson('POST', '/v1/bots', {
       name: 'Go Replay Bot',
@@ -772,6 +790,7 @@ test('Go ello-server Reload Replay E2E: Native dialogue + tool call replays afte
       default_harness_id: 'native',
       default_model: 'openai',
       default_permission_mode: 'accept_edits',
+      project_ids: [createdProject.id],
     });
     expect(botResp.status).toBe(201);
     const createdBot = botResp.data as BotCreatePayload;
@@ -779,6 +798,8 @@ test('Go ello-server Reload Replay E2E: Native dialogue + tool call replays afte
     const sessResp = await activeServer.apiJson('POST', '/v1/sessions', {
       bot_id: createdBot.id,
       session_kind: 'project',
+      project_id: createdProject.id,
+      worktree_id: primaryWorktreeId,
       harness_id: 'native',
       title: 'Reload Replay Verification',
     });

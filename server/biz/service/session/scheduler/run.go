@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/service/bot/memory"
 	sessionprompt "github.com/LunaY77/ello/server/biz/service/session/prompt"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/constants"
@@ -272,6 +272,7 @@ type RunExecRequest struct {
 	Fast            bool
 	PermissionMode  string
 	SystemPrompt    string
+	FirstRunPrompt  string
 	CWD             string
 	BoundaryRoots   []string
 	AllowFullAccess bool
@@ -607,7 +608,10 @@ func (s *RunScheduler) buildRunExecRequest(
 		}
 	}
 
-	var systemPrompt string
+	var (
+		systemPrompt   string
+		firstRunPrompt string
+	)
 	if asm := s.getPromptAssembler(); asm != nil {
 		if cwd == "" && asm.ElloHome() != "" {
 			if botWS := ensureUnboundBotWorkspace(asm.ElloHome(), sessRow.BotID); botWS != "" {
@@ -651,7 +655,8 @@ func (s *RunScheduler) buildRunExecRequest(
 			s.logger.WarnContext(ctx, "failed to assemble host system prompt for run",
 				"session_id", sessRow.ID, "run_id", active.runID, "error", err)
 		} else {
-			systemPrompt = assembled.FullText
+			systemPrompt = assembled.PersistentText
+			firstRunPrompt = assembled.FirstRunText
 		}
 	}
 
@@ -671,6 +676,7 @@ func (s *RunScheduler) buildRunExecRequest(
 		Fast:            eff.Fast,
 		PermissionMode:  eff.PermissionMode,
 		SystemPrompt:    systemPrompt,
+		FirstRunPrompt:  firstRunPrompt,
 		CWD:             cwd,
 		BoundaryRoots:   boundaryRoots,
 		AllowFullAccess: eff.PermissionMode == "full_access",
@@ -718,15 +724,21 @@ func (s *RunScheduler) isFirstRun(ctx context.Context, sessRow *model.Session, c
 
 func ensureUnboundBotWorkspace(elloHome, botID string) string {
 	trimmedHome := strings.TrimSpace(elloHome)
-	trimmedBot := strings.TrimSpace(botID)
-	if trimmedHome == "" || trimmedBot == "" || strings.ContainsAny(trimmedBot, `/\`) || safefs.HasUnsafeSegment(trimmedBot) {
+	if trimmedHome == "" {
 		return ""
 	}
-	wsDir := filepath.Join(filepath.Clean(trimmedHome), "bots", trimmedBot, "workspace")
-	if err := os.MkdirAll(wsDir, 0o700); err != nil {
+	safeID, err := memory.ValidateSafeSegment(strings.TrimSpace(botID), "bot_id")
+	if err != nil {
 		return ""
 	}
-	return wsDir
+	sb, err := memory.NewRootSandbox(trimmedHome)
+	if err != nil {
+		return ""
+	}
+	if err := sb.EnsureDir("bots/" + safeID + "/workspace"); err != nil {
+		return ""
+	}
+	return filepath.Join(filepath.Clean(trimmedHome), "bots", safeID, "workspace")
 }
 
 func parseBotToolsPolicy(botRow *model.Bot) RunToolsPolicy {

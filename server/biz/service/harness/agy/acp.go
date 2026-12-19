@@ -572,26 +572,10 @@ type acpInitializeParams struct {
 	ClientCapabilities acpClientCapabilities `json:"clientCapabilities"`
 }
 
-type acpAntigravitySystemPromptCaps struct {
-	Append bool `json:"append"`
-}
-
-type acpAntigravityMetaCaps struct {
-	SystemPrompt *acpAntigravitySystemPromptCaps `json:"systemPrompt"`
-}
-
-type acpAgentCapsMeta struct {
-	Antigravity *acpAntigravityMetaCaps `json:"antigravity"`
-}
-
-type acpAgentCapabilitiesRaw struct {
-	Meta *acpAgentCapsMeta `json:"_meta"`
-}
-
 type acpInitializeResult struct {
-	ProtocolVersion      json.RawMessage          `json:"protocolVersion"`
-	ProtocolVersionSnake json.RawMessage          `json:"protocol_version"`
-	AgentCapabilities    *acpAgentCapabilitiesRaw `json:"agentCapabilities"`
+	ProtocolVersion      json.RawMessage `json:"protocolVersion"`
+	ProtocolVersionSnake json.RawMessage `json:"protocol_version"`
+	AgentCapabilities    json.RawMessage `json:"agentCapabilities"`
 }
 
 type acpSystemPromptMeta struct {
@@ -714,8 +698,10 @@ func ValidateInitializeResult(raw json.RawMessage) (int, error) {
 	return pv, nil
 }
 
-// supportsNativeSystemPromptAppend inspects an ACP `initialize` result payload
-// for `agentCapabilities._meta.antigravity.systemPrompt.append == true`.
+// supportsNativeSystemPromptAppend tolerantly inspects an ACP `initialize`
+// result payload for `agentCapabilities._meta.antigravity.systemPrompt.append == true`.
+// Any schema drift or unexpected JSON type degrades safely to false without
+// ever breaking ValidateInitializeResult or ACP handshake.
 func supportsNativeSystemPromptAppend(raw json.RawMessage) bool {
 	if !core.IsJSONObject(raw) {
 		return false
@@ -724,11 +710,42 @@ func supportsNativeSystemPromptAppend(raw json.RawMessage) bool {
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return false
 	}
-	return res.AgentCapabilities != nil &&
-		res.AgentCapabilities.Meta != nil &&
-		res.AgentCapabilities.Meta.Antigravity != nil &&
-		res.AgentCapabilities.Meta.Antigravity.SystemPrompt != nil &&
-		res.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append
+	metaRaw, ok := extractJSONObjectField(res.AgentCapabilities, "_meta")
+	if !ok {
+		return false
+	}
+	agRaw, ok := extractJSONObjectField(metaRaw, "antigravity")
+	if !ok {
+		return false
+	}
+	spRaw, ok := extractJSONObjectField(agRaw, "systemPrompt")
+	if !ok {
+		return false
+	}
+	appendRaw, ok := extractJSONObjectField(spRaw, "append")
+	if !ok {
+		return false
+	}
+	var supported bool
+	if err := json.Unmarshal(appendRaw, &supported); err != nil {
+		return false
+	}
+	return supported
+}
+
+func extractJSONObjectField(objRaw json.RawMessage, key string) (json.RawMessage, bool) {
+	if !core.IsJSONObject(objRaw) {
+		return nil, false
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(objRaw, &fields); err != nil {
+		return nil, false
+	}
+	val, exists := fields[key]
+	if !exists || len(val) == 0 {
+		return nil, false
+	}
+	return val, true
 }
 
 func parseStrictACPProtocolVersion(candidates ...json.RawMessage) int {

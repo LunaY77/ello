@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
@@ -137,6 +138,15 @@ func TestAssemblerSevenSectionOrderAndMetadata(t *testing.T) {
 	}
 	if !strings.Contains(res.Layers[0].Content, "`web=on`, `browser=on`, `terminal=on`, `computer_use=off`") {
 		t.Fatalf("runtime context missing tools policy flags:\n%s", res.Layers[0].Content)
+	}
+	if strings.Contains(res.PersistentText, "## First Run") {
+		t.Fatalf("PersistentText must exclude ## First Run")
+	}
+	if !strings.Contains(res.FirstRunText, "## First Run") {
+		t.Fatalf("FirstRunText must contain ## First Run when FirstRun=true")
+	}
+	if res.FullText != res.PersistentText+"\n\n"+res.FirstRunText {
+		t.Fatalf("FullText must equal PersistentText + \\n\\n + FirstRunText")
 	}
 }
 
@@ -328,5 +338,47 @@ func TestAssemblerRejectsPathTraversalSymlinkAndRedactsSecrets(t *testing.T) {
 		if strings.Contains(badRes.FullText, "OUTSIDE-SECRET-DATA") {
 			t.Fatalf("bad bot ID %q read outside file", badBotID)
 		}
+	}
+}
+
+func TestAssemblerBoundedUTF8Truncation(t *testing.T) {
+	home := setupTestElloHome(
+		t,
+		"bot_01UTF8",
+		strings.Repeat("中", 20),
+		strings.Repeat("🚀", 10),
+		strings.Repeat("汉", 20),
+	)
+	asm := NewAssembler(Options{
+		ElloHome:     home,
+		MaxFileBytes: 10,
+	})
+	res, err := asm.Assemble(context.Background(), Input{
+		BotID:       "bot_01UTF8",
+		BotName:     "UTF8 Bot",
+		SessionID:   "sess_01UTF8",
+		SessionKind: "home",
+		HarnessID:   sse.HarnessNative,
+	})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	if !utf8.ValidString(res.FullText) {
+		t.Fatalf("assembled FullText contains invalid UTF-8 after truncation")
+	}
+	var rulesLayer, soulLayer *Layer
+	for i := range res.Layers {
+		switch res.Layers[i].Category {
+		case CategoryGlobalRules:
+			rulesLayer = &res.Layers[i]
+		case CategorySoul:
+			soulLayer = &res.Layers[i]
+		}
+	}
+	if rulesLayer == nil || rulesLayer.Content != "## Global Rules\n\n中中中" {
+		t.Fatalf("unexpected truncated rules layer: %+v", rulesLayer)
+	}
+	if soulLayer == nil || !strings.Contains(soulLayer.Content, "## SOUL.md\n\n🚀🚀\n\n") {
+		t.Fatalf("unexpected truncated emoji soul layer: %+v", soulLayer)
 	}
 }

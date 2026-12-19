@@ -171,7 +171,7 @@ func TestRunSchedulerAssemblesPromptAndStopsFirstRunAfterTurnOne(t *testing.T) {
 		t.Fatalf("captured %d requests, want 3", len(reqs))
 	}
 
-	// Assert Turn 1 (Home).
+	// Assert Turn 1 (Home): persistent 6 layers in SystemPrompt, First Run decoupled into FirstRunPrompt.
 	t1 := reqs[0]
 	for _, want := range []string{
 		"You are Prompt Verify Bot, a persistent bot running inside Ello",
@@ -184,12 +184,17 @@ func TestRunSchedulerAssemblesPromptAndStopsFirstRunAfterTurnOne(t *testing.T) {
 		"## MEMORY.md",
 		"Prefers short answers.",
 		"## Rules",
-		"## First Run",
 		"NOT bound to any repository worktree",
 	} {
 		if !strings.Contains(t1.SystemPrompt, want) {
 			t.Fatalf("turn 1 SystemPrompt missing %q", want)
 		}
+	}
+	if strings.Contains(t1.SystemPrompt, "## First Run") {
+		t.Fatalf("turn 1 persistent SystemPrompt must NOT contain ## First Run")
+	}
+	if !strings.Contains(t1.FirstRunPrompt, "## First Run") {
+		t.Fatalf("turn 1 Home session FirstRunPrompt missing ## First Run")
 	}
 	wantBotWS := filepath.Join(tmp, "bots", botID, "workspace")
 	if t1.CWD != wantBotWS {
@@ -198,8 +203,8 @@ func TestRunSchedulerAssemblesPromptAndStopsFirstRunAfterTurnOne(t *testing.T) {
 
 	// Assert Turn 2 (Home) stopped injecting First Run.
 	t2 := reqs[1]
-	if strings.Contains(t2.SystemPrompt, "## First Run") {
-		t.Fatalf("turn 2 Home session must NOT include ## First Run")
+	if strings.Contains(t2.SystemPrompt, "## First Run") || t2.FirstRunPrompt != "" {
+		t.Fatalf("turn 2 Home session must NOT include First Run, got FirstRunPrompt=%q", t2.FirstRunPrompt)
 	}
 	if !strings.Contains(t2.SystemPrompt, "## SOUL.md") || !strings.Contains(t2.SystemPrompt, "## MEMORY.md") {
 		t.Fatalf("turn 2 Home session still needs core host prompt sections")
@@ -207,7 +212,24 @@ func TestRunSchedulerAssemblesPromptAndStopsFirstRunAfterTurnOne(t *testing.T) {
 
 	// Assert Project session Turn 1 never injects First Run.
 	t3 := reqs[2]
-	if strings.Contains(t3.SystemPrompt, "## First Run") {
-		t.Fatalf("project session must never include ## First Run")
+	if strings.Contains(t3.SystemPrompt, "## First Run") || t3.FirstRunPrompt != "" {
+		t.Fatalf("project session must never include First Run, got FirstRunPrompt=%q", t3.FirstRunPrompt)
+	}
+}
+
+func TestEnsureUnboundBotWorkspaceRejectsUnsafeSegments(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	for _, bad := range []string{"", ".", "..", "../escape", "CON", "bot/sub", "bot::$DATA"} {
+		if got := ensureUnboundBotWorkspace(home, bad); got != "" {
+			t.Fatalf("ensureUnboundBotWorkspace(%q) = %q, want empty", bad, got)
+		}
+	}
+	got := ensureUnboundBotWorkspace(home, "bot_01SAFE")
+	want := filepath.Join(home, "bots", "bot_01SAFE", "workspace")
+	if got != want {
+		t.Fatalf("ensureUnboundBotWorkspace valid = %q, want %q", got, want)
 	}
 }

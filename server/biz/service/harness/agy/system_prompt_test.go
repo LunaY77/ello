@@ -45,6 +45,26 @@ func TestSupportsNativeSystemPromptAppend(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "malformed append string degrades safely",
+			raw:  `{"protocolVersion":1,"agentCapabilities":{"_meta":{"antigravity":{"systemPrompt":{"append":"yes"}}}}}`,
+			want: false,
+		},
+		{
+			name: "malformed systemPrompt bool degrades safely",
+			raw:  `{"protocolVersion":1,"agentCapabilities":{"_meta":{"antigravity":{"systemPrompt":true}}}}`,
+			want: false,
+		},
+		{
+			name: "malformed _meta array degrades safely",
+			raw:  `{"protocolVersion":1,"agentCapabilities":{"_meta":[]}}`,
+			want: false,
+		},
+		{
+			name: "malformed agentCapabilities array degrades safely",
+			raw:  `{"protocolVersion":1,"agentCapabilities":[]}`,
+			want: false,
+		},
+		{
 			name: "invalid json",
 			raw:  `not-json`,
 			want: false,
@@ -54,6 +74,12 @@ func TestSupportsNativeSystemPromptAppend(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			if tc.name != "invalid json" {
+				pv, err := ValidateInitializeResult(json.RawMessage(tc.raw))
+				if err != nil || pv != 1 {
+					t.Fatalf("ValidateInitializeResult failed on %s: pv=%d err=%v", tc.name, pv, err)
+				}
+			}
 			if got := supportsNativeSystemPromptAppend(json.RawMessage(tc.raw)); got != tc.want {
 				t.Fatalf("supportsNativeSystemPromptAppend = %v, want %v", got, tc.want)
 			}
@@ -82,7 +108,7 @@ func TestFormatAGYWirePrompt(t *testing.T) {
 			want:           "<ello_host_context>\nYou are Verify Bot.\n</ello_host_context>\n\nWho are you?",
 		},
 		{
-			name: "native injected sends clean user prompt",
+			name: "native injected sends clean user prompt when FirstRunPrompt empty",
 			req: core.RunRequest{
 				SystemPrompt: "You are Verify Bot.",
 				Inputs:       []scheduler.RunInputItem{{Text: "Who are you?"}},
@@ -92,10 +118,33 @@ func TestFormatAGYWirePrompt(t *testing.T) {
 			want:           "Who are you?",
 		},
 		{
-			name: "resumed session never re-wraps host context",
+			name: "native injected attaches one-shot FirstRunPrompt on new session only",
 			req: core.RunRequest{
-				SystemPrompt: "You are Verify Bot.",
-				Inputs:       []scheduler.RunInputItem{{Text: "Follow-up turn"}},
+				SystemPrompt:   "You are Verify Bot.",
+				FirstRunPrompt: "## First Run\nGreet concisely.",
+				Inputs:         []scheduler.RunInputItem{{Text: "Hi"}},
+			},
+			isNew:          true,
+			nativeInjected: true,
+			want:           "<ello_first_run>\n## First Run\nGreet concisely.\n</ello_first_run>\n\nHi",
+		},
+		{
+			name: "fallback combines SystemPrompt and FirstRunPrompt on new session",
+			req: core.RunRequest{
+				SystemPrompt:   "You are Verify Bot.",
+				FirstRunPrompt: "## First Run\nGreet concisely.",
+				Inputs:         []scheduler.RunInputItem{{Text: "Hi"}},
+			},
+			isNew:          true,
+			nativeInjected: false,
+			want:           "<ello_host_context>\nYou are Verify Bot.\n\n## First Run\nGreet concisely.\n</ello_host_context>\n\nHi",
+		},
+		{
+			name: "resumed session never re-wraps host context or FirstRunPrompt",
+			req: core.RunRequest{
+				SystemPrompt:   "You are Verify Bot.",
+				FirstRunPrompt: "## First Run\nGreet concisely.",
+				Inputs:         []scheduler.RunInputItem{{Text: "Follow-up turn"}},
 			},
 			isNew:          false,
 			nativeInjected: false,
@@ -277,13 +326,15 @@ func TestAGYAdapterSystemPromptNativeAndFallbackModes(t *testing.T) {
 		adapter := makeFakeAGYAdapter(t, logFile, true)
 		defer func() { _ = adapter.Close() }()
 
-		// Turn 1: fresh session -> native _meta.antigravity.systemPrompt.append, clean wire prompt.
+		// Turn 1: fresh session -> native _meta.antigravity.systemPrompt.append gets ONLY persistent SystemPrompt;
+		// FirstRunPrompt is delivered as a one-shot <ello_first_run> wire block and NEVER persisted into _meta.
 		h1, err := adapter.Start(ctx, core.RunRequest{
-			RunID:        "run_1",
-			SessionID:    "sess_1",
-			SystemPrompt: "HOST-SYSTEM-PROMPT-V1",
-			Inputs:       []scheduler.RunInputItem{{Text: "Hello turn 1"}},
-			Boundary:     core.ExecutionBoundary{CWD: tmp},
+			RunID:          "run_1",
+			SessionID:      "sess_1",
+			SystemPrompt:   "HOST-SYSTEM-PROMPT-V1",
+			FirstRunPrompt: "## First Run\nOne-shot onboarding.",
+			Inputs:         []scheduler.RunInputItem{{Text: "Hello turn 1"}},
+			Boundary:       core.ExecutionBoundary{CWD: tmp},
 		})
 		if err != nil {
 			t.Fatalf("Start turn 1: %v", err)
@@ -296,7 +347,7 @@ func TestAGYAdapterSystemPromptNativeAndFallbackModes(t *testing.T) {
 			t.Fatalf("turn 1 HarnessRef = %v, want acp_sess_1", out1.HarnessRef)
 		}
 
-		// Turn 2: resumed session -> session/load has NO _meta and NO <ello_host_context>.
+		// Turn 2: resumed session -> session/load has NO _meta, and wire prompt has NO <ello_first_run> / <ello_host_context>.
 		h2, err := adapter.Start(ctx, core.RunRequest{
 			RunID:        "run_2",
 			SessionID:    "sess_1",
@@ -335,14 +386,18 @@ func TestAGYAdapterSystemPromptNativeAndFallbackModes(t *testing.T) {
 			parsedNew.Meta.Antigravity.SystemPrompt.Append != "HOST-SYSTEM-PROMPT-V1" {
 			t.Fatalf("session/new missing native _meta.antigravity.systemPrompt.append: %s", string(newParams))
 		}
+		if strings.Contains(parsedNew.Meta.Antigravity.SystemPrompt.Append, "First Run") {
+			t.Fatalf("session/new _meta must NOT persist First Run: %s", string(newParams))
+		}
 		if strings.Contains(string(loadParams), "systemPrompt") || strings.Contains(string(loadParams), "_meta") {
 			t.Fatalf("session/load must not re-send _meta.antigravity.systemPrompt: %s", string(loadParams))
 		}
 		if len(prompts) != 2 {
 			t.Fatalf("expected 2 session/prompt calls, got %d", len(prompts))
 		}
-		if prompts[0] != "Hello turn 1" || prompts[1] != "Hello turn 2" {
-			t.Fatalf("native mode must keep wire prompts clean, got %q", prompts)
+		wantTurn1 := "<ello_first_run>\n## First Run\nOne-shot onboarding.\n</ello_first_run>\n\nHello turn 1"
+		if prompts[0] != wantTurn1 || prompts[1] != "Hello turn 2" {
+			t.Fatalf("unexpected native wire prompts: got %q", prompts)
 		}
 	})
 

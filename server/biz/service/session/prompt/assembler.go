@@ -24,10 +24,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/agent/compaction"
@@ -81,10 +83,18 @@ type Layer struct {
 }
 
 // AssembledPrompt is the strongly-typed output of Assembler.Assemble.
+//
+// PersistentText contains layers 1–6 (everything that remains valid across
+// multi-turn stateful sessions such as AGY `session/new` and Codex
+// `thread/start`), FirstRunText contains the one-shot First Run onboarding
+// layer when active (empty otherwise), and FullText is the combined prompt
+// used by stateless per-turn harnesses (Native, Claude) and inspection UIs.
 type AssembledPrompt struct {
-	FullText      string  `json:"full_text"`
-	Layers        []Layer `json:"layers"`
-	EngineChannel string  `json:"engine_channel"`
+	FullText       string  `json:"full_text"`
+	PersistentText string  `json:"persistent_text"`
+	FirstRunText   string  `json:"first_run_text,omitempty"`
+	Layers         []Layer `json:"layers"`
+	EngineChannel  string  `json:"engine_channel"`
 }
 
 // TotalTokens returns the sum of BPE token estimates across all layers.
@@ -271,18 +281,26 @@ func (a *Assembler) Assemble(ctx context.Context, in Input) (AssembledPrompt, er
 	layers = append(layers, makeLayer("core_rules", CategoryCoreRules, "Rules", false, "", coreRulesSectionTemplate, 0))
 
 	// 7. Conditional First Run onboarding (Home session before first assistant turn).
+	firstRunText := ""
 	if in.FirstRun {
-		layers = append(layers, makeLayer("first_run", CategoryFirstRun, "First Run", false, "", firstRunSectionTemplate, 0))
+		firstRunText = firstRunSectionTemplate
+		layers = append(layers, makeLayer("first_run", CategoryFirstRun, "First Run", false, "", firstRunText, 0))
 	}
 
-	parts := make([]string, len(layers))
-	for i, l := range layers {
-		parts[i] = l.Content
+	persistentParts := make([]string, 0, len(layers))
+	allParts := make([]string, 0, len(layers))
+	for _, l := range layers {
+		allParts = append(allParts, l.Content)
+		if l.Category != CategoryFirstRun {
+			persistentParts = append(persistentParts, l.Content)
+		}
 	}
 	return AssembledPrompt{
-		FullText:      strings.Join(parts, "\n\n"),
-		Layers:        layers,
-		EngineChannel: EngineChannelFor(in.HarnessID, in.AGYFallbackHostContext),
+		FullText:       strings.Join(allParts, "\n\n"),
+		PersistentText: strings.Join(persistentParts, "\n\n"),
+		FirstRunText:   firstRunText,
+		Layers:         layers,
+		EngineChannel:  EngineChannelFor(in.HarnessID, in.AGYFallbackHostContext),
 	}, nil
 }
 
@@ -314,21 +332,59 @@ func (a *Assembler) readConfinedText(sb *safefs.Sandbox, relSlash string) (strin
 	if sb == nil {
 		return "", false
 	}
-	data, _, err := sb.ReadFile(relSlash)
+	if _, _, err := sb.Resolve(relSlash, false); err != nil {
+		return "", false
+	}
+	f, err := sb.OSRoot().Open(relSlash)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", false
 		}
 		return "", false
 	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil || info.IsDir() || !info.Mode().IsRegular() {
+		return "", false
+	}
+
+	var reader io.Reader = f
+	if a.maxFileBytes > 0 {
+		reader = io.LimitReader(f, int64(a.maxFileBytes)+1)
+	}
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return "", false
+	}
 	if a.maxFileBytes > 0 && len(data) > a.maxFileBytes {
-		data = data[:a.maxFileBytes]
+		data = truncateValidUTF8(data, a.maxFileBytes)
 	}
 	text := normalizeLineEndings(string(data))
 	if a.redactor != nil {
 		text = a.redactor.RedactText(text)
 	}
 	return text, true
+}
+
+// truncateValidUTF8 trims data to at most maxBytes without splitting a
+// multi-byte UTF-8 rune, guaranteeing valid UTF-8 output when the prefix was
+// valid UTF-8.
+func truncateValidUTF8(data []byte, maxBytes int) []byte {
+	if maxBytes <= 0 {
+		return nil
+	}
+	if len(data) <= maxBytes {
+		return data
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(data[cut]) {
+		cut--
+	}
+	for cut > 0 && !utf8.Valid(data[:cut]) {
+		cut--
+	}
+	return data[:cut]
 }
 
 func safeBotSegment(raw string) (string, bool) {

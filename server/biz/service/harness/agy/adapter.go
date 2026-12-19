@@ -528,27 +528,58 @@ func (h *agyHandle) openOrResumeSession(ctx context.Context) (sessionID string, 
 }
 
 // formatAGYWirePrompt constructs the wire text sent in ACP `session/prompt`.
-// When the peer does not advertise native `_meta.antigravity.systemPrompt.append`
-// support and this turn opens a brand-new ACP session with a non-empty
-// SystemPrompt, it prepends `<ello_host_context>...</ello_host_context>` ONCE
-// on the wire without ever mutating persisted `.v4.jsonl` user turns.
+//
+// Injection & First Run invariants:
+//   - On resumed sessions (`isNewSession == false`), returns only the user turn
+//     text (with optional handoff) — never re-injecting host context or First Run.
+//   - On new native sessions (`isNewSession && nativePromptInjected`), the
+//     persistent 6 layers are already persisted in `session/new` via
+//     `_meta.antigravity.systemPrompt.append`; if FirstRunPrompt is non-empty,
+//     it is prepended as a one-shot `<ello_first_run>` wire block on turn 1
+//     only so First Run is never baked into AGY's cross-turn system prompt.
+//   - On new fallback sessions (`isNewSession && !nativePromptInjected`),
+//     combines SystemPrompt + FirstRunPrompt inside `<ello_host_context>` ONCE.
+//   - Wire wrappers NEVER mutate persisted `.v4.jsonl` user turns.
 func formatAGYWirePrompt(req core.RunRequest, isNewSession, nativePromptInjected bool) string {
 	prompt := core.RenderRunInputs(req.Inputs)
 	if req.HandoffMarkdown != "" {
 		prompt = strings.TrimSpace(req.HandoffMarkdown + "\n\n" + prompt)
 	}
-	if !isNewSession || nativePromptInjected {
+	if !isNewSession {
 		return prompt
+	}
+	fr := strings.TrimSpace(req.FirstRunPrompt)
+	if nativePromptInjected {
+		if fr == "" {
+			return prompt
+		}
+		prefix := "<ello_first_run>\n" + fr + "\n</ello_first_run>"
+		if prompt == "" {
+			return prefix
+		}
+		return prefix + "\n\n" + prompt
 	}
 	sp := strings.TrimSpace(req.SystemPrompt)
-	if sp == "" {
+	combined := joinPromptSections(sp, fr)
+	if combined == "" {
 		return prompt
 	}
-	prefix := "<ello_host_context>\n" + sp + "\n</ello_host_context>"
+	prefix := "<ello_host_context>\n" + combined + "\n</ello_host_context>"
 	if prompt == "" {
 		return prefix
 	}
 	return prefix + "\n\n" + prompt
+}
+
+func joinPromptSections(a, b string) string {
+	switch {
+	case a != "" && b != "":
+		return a + "\n\n" + b
+	case a != "":
+		return a
+	default:
+		return b
+	}
 }
 
 func (h *agyHandle) applySessionConfig(ctx context.Context, sessionID string, configOpts []ACPConfigOption) error {

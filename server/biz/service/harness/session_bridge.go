@@ -120,6 +120,7 @@ func (b *SessionRunnerBridge) StartRun(ctx context.Context, req scheduler.RunExe
 		Fast:            req.Fast,
 		PermissionMode:  mode,
 		SystemPrompt:    req.SystemPrompt,
+		FirstRunPrompt:  req.FirstRunPrompt,
 		HandoffMarkdown: req.HandoffMarkdown,
 		Inputs:          req.Inputs,
 		ToolsPolicy:     toolsPolicy,

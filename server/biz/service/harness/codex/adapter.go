@@ -290,7 +290,7 @@ func (h *codexHandle) bootstrapTurn(ctx context.Context) error {
 	if err := h.rpc.Notify("initialized", codexEmptyParams{}); err != nil {
 		return fmt.Errorf("codex initialized notify: %w", err)
 	}
-	threadID, err := h.startOrResumeThread(callCtx)
+	threadID, isNewThread, err := h.startOrResumeThread(callCtx)
 	if err != nil {
 		return err
 	}
@@ -298,10 +298,7 @@ func (h *codexHandle) bootstrapTurn(ctx context.Context) error {
 	h.threadID = threadID
 	h.mu.Unlock()
 
-	prompt := core.RenderRunInputs(h.req.Inputs)
-	if h.req.HandoffMarkdown != "" {
-		prompt = strings.TrimSpace(h.req.HandoffMarkdown + "\n\n" + prompt)
-	}
+	prompt := formatCodexTurnPrompt(h.req, isNewThread)
 	res, err := h.rpc.Call(callCtx, "turn/start", codexTurnStartParams{
 		ThreadID: threadID,
 		Input:    []codexTextInput{{Type: "text", Text: prompt}},
@@ -320,56 +317,80 @@ func (h *codexHandle) bootstrapTurn(ctx context.Context) error {
 }
 
 // startOrResumeThread resumes an existing Codex thread when HarnessRef is set.
-// Context-preservation invariant: if `thread/resume` fails, it falls back to a
-// fresh `thread/start` ONLY when the peer error clearly indicates the thread no
-// longer exists (and emits an EventSystemNotice warning). Auth, network,
-// timeout, or process errors fail fast so conversation history is never
-// silently discarded.
-func (h *codexHandle) startOrResumeThread(ctx context.Context) (string, error) {
+// Context-preservation & First Run invariants:
+//   - `thread/start` persists only the durable SystemPrompt (never FirstRunPrompt)
+//     in `developerInstructions`, so First Run never leaks into resumed turns.
+//   - If `thread/resume` fails, it falls back to a fresh `thread/start` ONLY
+//     when the peer error clearly indicates the thread no longer exists (and
+//     emits an EventSystemNotice warning). Auth, network, timeout, or process
+//     errors fail fast so conversation history is never silently discarded.
+func (h *codexHandle) startOrResumeThread(ctx context.Context) (threadID string, isNewThread bool, err error) {
 	approvalPol, sandbox := ApprovalPolicy(h.req.PermissionMode)
 	if h.req.HarnessRef != nil && strings.TrimSpace(*h.req.HarnessRef) != "" {
 		ref := strings.TrimSpace(*h.req.HarnessRef)
-		res, err := h.rpc.Call(ctx, "thread/resume", codexThreadResumeParams{
+		res, resumeErr := h.rpc.Call(ctx, "thread/resume", codexThreadResumeParams{
 			ThreadID:       ref,
 			CWD:            h.req.Boundary.CWD,
 			ApprovalPolicy: approvalPol,
 			Sandbox:        sandbox,
 		})
-		if err == nil {
+		if resumeErr == nil {
 			if tid := extractCodexThreadID(res); tid != "" {
-				return tid, nil
+				return tid, false, nil
 			}
-			return "", fmt.Errorf("codex thread/resume returned empty threadId")
+			return "", false, fmt.Errorf("codex thread/resume returned empty threadId")
 		}
-		if !core.IsNotFoundSessionError(err) {
-			return "", fmt.Errorf("codex thread/resume %q: %w", ref, err)
+		if !core.IsNotFoundSessionError(resumeErr) {
+			return "", false, fmt.Errorf("codex thread/resume %q: %w", ref, resumeErr)
 		}
 		slog.WarnContext(ctx, "codex thread not found during resume; starting fresh thread",
 			"session_id", h.req.SessionID,
 			"run_id", h.runID,
 			"thread_id", ref,
-			"error", err,
+			"error", resumeErr,
 		)
 		core.EmitEvent(h.req, sse.EventSystemNotice, core.SystemNoticeEventPayload{
 			Code:    "HARNESS_SESSION_RECREATED",
 			Message: "Previous Codex thread expired or was not found; started a fresh thread.",
 		})
 	}
-	res, err := h.rpc.Call(ctx, "thread/start", codexThreadStartParams{
+	res, startErr := h.rpc.Call(ctx, "thread/start", codexThreadStartParams{
 		CWD:                   h.req.Boundary.CWD,
 		ApprovalPolicy:        approvalPol,
 		Sandbox:               sandbox,
 		Model:                 h.req.Model,
 		DeveloperInstructions: strings.TrimSpace(h.req.SystemPrompt),
 	})
-	if err != nil {
-		return "", fmt.Errorf("codex thread/start: %w", err)
+	if startErr != nil {
+		return "", false, fmt.Errorf("codex thread/start: %w", startErr)
 	}
 	tid := extractCodexThreadID(res)
 	if tid == "" {
-		return "", fmt.Errorf("codex thread/start returned empty threadId")
+		return "", false, fmt.Errorf("codex thread/start returned empty threadId")
 	}
-	return tid, nil
+	return tid, true, nil
+}
+
+// formatCodexTurnPrompt builds the wire text for `turn/start`, attaching the
+// one-shot FirstRunPrompt only on a newly started thread without writing it to
+// `.v4.jsonl` or persisting it in thread-level `developerInstructions`.
+func formatCodexTurnPrompt(req core.RunRequest, isNewThread bool) string {
+	prompt := core.RenderRunInputs(req.Inputs)
+	if req.HandoffMarkdown != "" {
+		prompt = strings.TrimSpace(req.HandoffMarkdown + "\n\n" + prompt)
+	}
+	if !isNewThread {
+		return prompt
+	}
+	fr := strings.TrimSpace(req.FirstRunPrompt)
+	if fr == "" {
+		return prompt
+	}
+	prefix := "<ello_first_run>\n" + fr + "\n</ello_first_run>"
+	if prompt == "" {
+		return prefix
+	}
+	return prefix + "\n\n" + prompt
 }
 
 // Steer sends a live turn/steer JSON-RPC call to the active Codex turn.
