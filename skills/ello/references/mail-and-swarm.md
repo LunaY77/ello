@@ -6,10 +6,11 @@ Use this reference for persistent peer-to-peer Bot messaging (`ello mail`) and m
 
 ## 1. Peer Bot Mailbox (`ello mail`)
 
-### Wake-Up Semantics & Collaboration Discipline
+### Wake-Up & Session Routing Semantics
 
 - **`status` NEVER wakes the recipient**: `ello mail send --kind status` (the default kind) is always stored as `silent_persisted` and **never wakes** the target Bot session, even though `--wake` defaults to `true`.
-- **Use actionable kinds to wake a peer**: Pass `--kind task`, `--kind handoff`, or `--kind question` (or use `ello mail ask`) when the recipient must act or answer. Pass `--wake=false` on non-status kinds to persist a message without scheduling a wake-up.
+- **Use actionable kinds to wake a peer**: Pass `--kind handoff`, `--kind task`, or `--kind question` (or use `ello mail ask`) when the recipient must act or answer. Pass `--wake=false` on non-status kinds to persist a message without scheduling a wake-up.
+- **Isolated delegation session routing (including `--to <self>`)**: Passing a Bot name or `bot_id` in `--to` — including your own Bot (`--to '<self>'`) — resolves inside the active Swarm scope and **implicitly creates (or reuses within that Swarm) an isolated `delegation` session** separate from the Bot's Home session, inheriting the caller's project/worktree context. To deliver directly to an existing session without creating a new delegation session, pass an explicit `sess_...` ID in `--to` (must be unbound or in the same Swarm scope), or answer an incoming message with `ello mail reply --to-msg '<msg_id>' --body '...'`.
 - **Avoid chatter loops**: Record routine progress on Work Items (`ello items update`) rather than waking peers with status mail. When replying via `ello mail reply`, answer only what was asked — do not send acknowledgement-only replies.
 
 ### `ello mail send`
@@ -91,6 +92,22 @@ ello mail reply \
 | `--body` | `""` | **Required.** Reply text |
 | `--payload-json` | `""` | Optional JSON object payload |
 | `--swarm-id` | `""` | Optional Swarm ID verification |
+
+### Multi-Step Recipe: Handoff & Reply
+
+1. Hand off work and wake the peer's scoped delegation session:
+   ```bash
+   ello mail send --to 'reviewer' --kind handoff --body 'Review branch feat/306 and report findings.' --json
+   ```
+2. On the recipient side, consume queued messages and answer directly to the originating message ID:
+   ```bash
+   ello mail inbox --consume --json
+   ello mail reply --to-msg 'bmsg_01...' --body 'Approved: all checks passed.' --json
+   ```
+3. To spin up an isolated self-delegated worker session under your own Bot identity without polluting your Home chat:
+   ```bash
+   ello mail send --to '<your-bot-name>' --kind task --body 'Audit docs in an isolated delegation session.' --json
+   ```
 
 ---
 

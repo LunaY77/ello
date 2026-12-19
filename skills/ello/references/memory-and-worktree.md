@@ -139,6 +139,19 @@ ello worktree release '<worktree_id>' [--delete] [--delete-branch] --json
 | `--delete` | `false` | Delete the clean non-primary worktree after releasing lease |
 | `--delete-branch` | `false` | Also delete the local Git branch when deleting the worktree |
 
+### Multi-Step Recipe: Isolated Worktree Lifecycle
+
+1. Create an isolated branch worktree with an exclusive lease:
+   ```bash
+   ello worktree create --branch 'feat/my-task' --base-branch 'dev' --lease-mode exclusive --json
+   ```
+2. Hand over ownership to a reviewer Bot when ready, or release and clean up after merge:
+   ```bash
+   ello worktree handover '<worktree_id>' --to '<reviewer_bot_id>' --instruction 'Verify and review.' --json
+   # Or release lease and remove clean non-primary worktree + branch:
+   ello worktree release '<worktree_id>' --delete --delete-branch --json
+   ```
+
 ---
 
 ## 3. GitHub Status & One-Shot PR Watches (`ello github`)
