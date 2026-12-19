@@ -10,9 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -250,24 +248,6 @@ func (r *cliRuntime) readLiveServerDiscoveryURL() string {
 		return ""
 	}
 	return candidate
-}
-
-func isProcessAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	p, err := os.FindProcess(pid)
-	if err != nil || p == nil {
-		return false
-	}
-	defer func() {
-		_ = p.Release()
-	}()
-	if runtime.GOOS == "windows" {
-		return true
-	}
-	err = p.Signal(syscall.Signal(0))
-	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
 func (r *cliRuntime) resolveTokenPath() (string, error) {

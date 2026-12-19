@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -328,6 +330,64 @@ func TestNormalizeLoopbackPublicURLAndDiscoveryPIDGuard(t *testing.T) {
 	a.cleanupServerDiscoveryFile()
 	if _, err := os.Stat(discPath); err != nil {
 		t.Fatalf("cleanupServerDiscoveryFile must not delete discovery file owned by another PID: %v", err)
+	}
+}
+
+func TestServerDiscoveryRejectsSymlinkedRunDirAndFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlink test; Windows reparse-point coverage lives in pkg/safefs")
+	}
+
+	// Case 1: symlinked run/ directory must be rejected on both write and cleanup,
+	// leaving any target file outside dataDir untouched.
+	dataDir1 := t.TempDir()
+	outsideDir := t.TempDir()
+	outsidePayload := []byte(`{"url":"http://127.0.0.1:18765","pid":` + strconv.Itoa(os.Getpid()) + `,"started_at":"2026-12-19T00:00:00Z"}`)
+	outsideFile := filepath.Join(outsideDir, "server.json")
+	if err := os.WriteFile(outsideFile, outsidePayload, 0o600); err != nil {
+		t.Fatalf("write outside target: %v", err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(dataDir1, "run")); err != nil {
+		t.Fatalf("symlink run dir: %v", err)
+	}
+
+	app1 := &App{BaseURL: "http://127.0.0.1:18765", domains: &domainBundle{dataDir: dataDir1}}
+	if err := app1.writeServerDiscoveryFile(); err == nil {
+		t.Fatal("writeServerDiscoveryFile must reject symlinked run/ directory")
+	}
+	app1.cleanupServerDiscoveryFile()
+	gotOutside, err := os.ReadFile(outsideFile)
+	if err != nil || string(gotOutside) != string(outsidePayload) {
+		t.Fatalf("symlinked run/ cleanup must not touch outside target file: got=%q err=%v", string(gotOutside), err)
+	}
+
+	// Case 2: real run/ directory with symlinked run/server.json must be rejected
+	// on both write and cleanup, leaving both symlink target and symlink untouched.
+	dataDir2 := t.TempDir()
+	runDir2 := filepath.Join(dataDir2, "run")
+	if err := os.MkdirAll(runDir2, 0o700); err != nil {
+		t.Fatalf("mkdir runDir2: %v", err)
+	}
+	victimFile := filepath.Join(outsideDir, "victim.json")
+	if err := os.WriteFile(victimFile, outsidePayload, 0o600); err != nil {
+		t.Fatalf("write victim file: %v", err)
+	}
+	symlinkDisc := filepath.Join(runDir2, "server.json")
+	if err := os.Symlink(victimFile, symlinkDisc); err != nil {
+		t.Fatalf("symlink server.json: %v", err)
+	}
+
+	app2 := &App{BaseURL: "http://127.0.0.1:18765", domains: &domainBundle{dataDir: dataDir2}}
+	if err := app2.writeServerDiscoveryFile(); err == nil {
+		t.Fatal("writeServerDiscoveryFile must reject symlinked run/server.json")
+	}
+	app2.cleanupServerDiscoveryFile()
+	if _, lErr := os.Lstat(symlinkDisc); lErr != nil {
+		t.Fatalf("cleanupServerDiscoveryFile must refuse symlinked server.json instead of unlinking it: %v", lErr)
+	}
+	gotVictim, err := os.ReadFile(victimFile)
+	if err != nil || string(gotVictim) != string(outsidePayload) {
+		t.Fatalf("symlinked server.json must not mutate or remove victim target: got=%q err=%v", string(gotVictim), err)
 	}
 }
 

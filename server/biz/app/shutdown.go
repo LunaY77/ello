@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 
@@ -13,9 +15,13 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	"github.com/LunaY77/ello/server/pkg/constants"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
-const localAdminWSDeviceKey = "__local_admin__"
+const (
+	localAdminWSDeviceKey      = "__local_admin__"
+	maxServerDiscoveryFileSize = 4096
+)
 
 // wsShutdownTracker coordinates graceful shutdown of all WebSocket handlers
 // without any polling ticker: setting closing rejects new upgrades, Hub.CloseAllWS
@@ -152,8 +158,34 @@ func (a *App) cleanupServerDiscoveryFile() {
 	if discPath == "" {
 		return
 	}
-	raw, err := os.ReadFile(discPath)
+	if err := safefs.ValidateSecretFilePath(discPath); err != nil {
+		return
+	}
+	parent := filepath.Dir(discPath)
+	if err := safefs.AssertSafeParentDirChain(parent); err != nil {
+		return
+	}
+	fi, err := os.Lstat(discPath)
 	if err != nil {
+		return
+	}
+	if err := safefs.AssertSafeRegularFile(discPath, fi); err != nil {
+		return
+	}
+	root, err := os.OpenRoot(parent)
+	if err != nil {
+		return
+	}
+	defer func() { _ = root.Close() }()
+
+	baseName := filepath.Base(discPath)
+	f, err := root.Open(baseName)
+	if err != nil {
+		return
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(f, maxServerDiscoveryFileSize+1))
+	_ = f.Close()
+	if readErr != nil || int64(len(raw)) > maxServerDiscoveryFileSize {
 		return
 	}
 	var info serverDiscoveryFile
@@ -161,7 +193,7 @@ func (a *App) cleanupServerDiscoveryFile() {
 		return
 	}
 	if info.PID == os.Getpid() {
-		_ = os.Remove(discPath)
+		_ = root.Remove(baseName)
 	}
 }
 

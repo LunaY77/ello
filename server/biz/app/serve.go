@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 // serverDiscoveryFile is atomically published to $ELLO_DATA_DIR/run/server.json
@@ -159,10 +161,6 @@ func (a *App) writeServerDiscoveryFile() error {
 	if discPath == "" || publicURL == "" {
 		return nil
 	}
-	runDir := filepath.Dir(discPath)
-	if err := os.MkdirAll(runDir, 0o700); err != nil {
-		return fmt.Errorf("create server discovery dir: %w", err)
-	}
 	payload := serverDiscoveryFile{
 		URL:       publicURL,
 		PID:       os.Getpid(),
@@ -172,12 +170,7 @@ func (a *App) writeServerDiscoveryFile() error {
 	if err != nil {
 		return fmt.Errorf("marshal server discovery file: %w", err)
 	}
-	tmpPath := fmt.Sprintf("%s.tmp.%d", discPath, os.Getpid())
-	if err := os.WriteFile(tmpPath, append(raw, '\n'), 0o600); err != nil {
-		return fmt.Errorf("write server discovery temp file: %w", err)
-	}
-	if err := os.Rename(tmpPath, discPath); err != nil {
-		_ = os.Remove(tmpPath)
+	if err := safefs.ReplaceFileAtomic(discPath, append(raw, '\n'), 0o600, true); err != nil {
 		return fmt.Errorf("publish server discovery file: %w", err)
 	}
 	return nil
