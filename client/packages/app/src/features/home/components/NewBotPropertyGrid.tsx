@@ -3,7 +3,6 @@ import {
   ChevronDown,
   Folder,
   Globe,
-  Lock,
   PanelTop,
   Plug,
   Search,
@@ -31,11 +30,6 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover';
 import { Switch } from '@/components/ui/switch';
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
 import type {
   BotPermissionMode,
@@ -83,7 +77,7 @@ const POPOVER_CONTENT_CLASS =
  * - Row 1：`模型`（全宽 `[<HarnessIcon /> 引擎 · 模型 ⌄]`，浮层内 4 引擎分段切换 + 模型列表 + 单行 `快速模式` Switch）
  * - Row 2：`思考强度`（4 档直点分段器 `[ 低 | 中 | 高 | 极高 ]`，零下拉框）+ `执行权限`（纯单行下拉）
  * - Row 3：`能力范围`（`[关联项目]` · `[工具 · N/3]` · `[连接器 · N]`，无连接器时隐藏第三枚）
- * - 全局严格零第二行灰色解释文字；Antigravity 下 `联网搜索` 仅以 `12px` 锁图标 + 置灰开启 Switch + 悬停 Tooltip 表达。
+ * - 全局严格零第二行灰色解释文字；所有引擎下 `联网搜索` 均可自由切换开关。
  */
 export function NewBotPropertyGrid({
   engine,
@@ -117,9 +111,7 @@ export function NewBotPropertyGrid({
     setEngineTab(engine);
   }, [engine]);
 
-  const isAgy = engine === 'agy';
-  const effectiveWeb = isAgy ? true : tools.web;
-  const toolCount = [effectiveWeb, tools.browser, tools.terminal].filter(
+  const toolCount = [tools.web, tools.browser, tools.terminal].filter(
     Boolean,
   ).length;
   const activeEffort = normalizeSegmentedEffort(effort);
@@ -147,8 +139,6 @@ export function NewBotPropertyGrid({
   const projectsPopoverOpen = openPopover === 'projects';
   const toolsPopoverOpen = openPopover === 'tools';
   const connectorsPopoverOpen = openPopover === 'connectors';
-
-  const agyTip = pick(NEW_BOT_COPY.toolWebAgyTip);
 
   return (
     <div
@@ -579,64 +569,30 @@ export function NewBotPropertyGrid({
               className={cn(POPOVER_CONTENT_CLASS, 'w-[222px]')}
             >
               <div className="flex flex-col gap-0.5">
-                {isAgy ? (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <div
-                        data-testid="new-bot-tool-web-agy-locked"
-                        title={agyTip}
-                        className="flex h-[34px] cursor-default items-center justify-between gap-2.5 rounded-[6px] px-2.5"
-                      >
-                        <span className="inline-flex min-w-0 items-center gap-2 text-[12.5px] font-medium text-foreground">
-                          <Globe
-                            aria-hidden="true"
-                            className="size-[13.5px] shrink-0 text-muted-foreground"
-                          />
-                          <span>{pick(NEW_BOT_COPY.toolWeb)}</span>
-                        </span>
-                        <span className="inline-flex shrink-0 items-center gap-1.5">
-                          <Lock
-                            aria-label={agyTip}
-                            className="size-3 text-muted-foreground opacity-80"
-                          />
-                          <Switch
-                            checked={true}
-                            disabled={true}
-                            aria-label={pick(NEW_BOT_COPY.toolWeb)}
-                          />
-                        </span>
-                      </div>
-                    </TooltipTrigger>
-                    <TooltipContent side="right" sideOffset={8}>
-                      {agyTip}
-                    </TooltipContent>
-                  </Tooltip>
-                ) : (
-                  <div
-                    onClick={() => {
+                <div
+                  onClick={() => {
+                    onToggleTool('web');
+                  }}
+                  className="flex h-[34px] cursor-pointer items-center justify-between gap-2.5 rounded-[6px] px-2.5 transition-colors duration-[90ms] pointer-hover:bg-accent"
+                >
+                  <span className="inline-flex min-w-0 items-center gap-2 text-[12.5px] font-medium text-foreground">
+                    <Globe
+                      aria-hidden="true"
+                      className="size-[13.5px] shrink-0 text-muted-foreground"
+                    />
+                    <span>{pick(NEW_BOT_COPY.toolWeb)}</span>
+                  </span>
+                  <Switch
+                    checked={tools.web}
+                    onCheckedChange={() => {
                       onToggleTool('web');
                     }}
-                    className="flex h-[34px] cursor-pointer items-center justify-between gap-2.5 rounded-[6px] px-2.5 transition-colors duration-[90ms] pointer-hover:bg-accent"
-                  >
-                    <span className="inline-flex min-w-0 items-center gap-2 text-[12.5px] font-medium text-foreground">
-                      <Globe
-                        aria-hidden="true"
-                        className="size-[13.5px] shrink-0 text-muted-foreground"
-                      />
-                      <span>{pick(NEW_BOT_COPY.toolWeb)}</span>
-                    </span>
-                    <Switch
-                      checked={effectiveWeb}
-                      onCheckedChange={() => {
-                        onToggleTool('web');
-                      }}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                      }}
-                      aria-label={pick(NEW_BOT_COPY.toolWeb)}
-                    />
-                  </div>
-                )}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                    }}
+                    aria-label={pick(NEW_BOT_COPY.toolWeb)}
+                  />
+                </div>
 
                 <div
                   onClick={() => {

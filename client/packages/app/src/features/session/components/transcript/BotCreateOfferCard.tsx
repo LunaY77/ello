@@ -92,8 +92,7 @@ export function BotCreateOfferCard({
     browser: true,
     terminal: true,
   };
-  const effectiveWeb = engine === 'agy' ? true : rawTools.web;
-  const toolCount = [effectiveWeb, rawTools.browser, rawTools.terminal].filter(
+  const toolCount = [rawTools.web, rawTools.browser, rawTools.terminal].filter(
     Boolean,
   ).length;
 
@@ -161,7 +160,7 @@ export function BotCreateOfferCard({
         paused: false,
         project_ids: proposal.project_ids ?? [],
         tools_config: {
-          web: effectiveWeb,
+          web: rawTools.web,
           browser: rawTools.browser,
           terminal: rawTools.terminal,
           computer_use: false,

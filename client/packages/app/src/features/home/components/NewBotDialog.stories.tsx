@@ -106,7 +106,7 @@ export const TemplatePrefilled: Story = {
   args: { locale: 'zh-CN', initialTemplate: 'dev' },
 };
 
-export const ToolsAntigravityLock: Story = {
+export const ToolsPopover: Story = {
   args: {
     locale: 'zh-CN',
     initialTemplate: 'research',
