@@ -58,15 +58,24 @@ type InternalMailSendResponse struct {
 	WokeSessionID       *string                `json:"woke_session_id,omitempty"`
 	WokeRunID           *string                `json:"woke_run_id,omitempty"`
 	DeliveryDisposition *string                `json:"delivery_disposition,omitempty"`
+	SwarmCreated        bool                   `json:"swarm_created"`
+	CreatedSession      bool                   `json:"created_session"`
+	ResolvedToSessionID *string                `json:"resolved_to_session_id,omitempty"`
+	RoutingNote         *string                `json:"routing_note,omitempty"`
 }
 
 // InternalMailAskResponse is the response envelope for POST /internal/v1/mail/ask.
 type InternalMailAskResponse struct {
-	OK       bool                    `json:"ok"`
-	Status   mailbox.MailAskStatus   `json:"status"`
-	WakeMode mailbox.MailWakeMode    `json:"wake_mode"`
-	Message  mailbox.BotMessageView  `json:"message"`
-	Reply    *mailbox.BotMessageView `json:"reply,omitempty"`
+	OK                         bool                             `json:"ok"`
+	Status                     mailbox.MailAskStatus            `json:"status"`
+	WakeMode                   mailbox.MailWakeMode             `json:"wake_mode"`
+	Message                    mailbox.BotMessageView           `json:"message"`
+	Reply                      *mailbox.BotMessageView          `json:"reply,omitempty"`
+	TargetState                *string                          `json:"target_state,omitempty"`
+	TargetActiveRunID          *string                          `json:"target_active_run_id,omitempty"`
+	TargetPendingApprovalCount int                              `json:"target_pending_approval_count,omitempty"`
+	TargetPendingApprovals     []mailbox.PendingApprovalSummary `json:"target_pending_approvals,omitempty"`
+	TargetLastActivityAt       *string                          `json:"target_last_activity_at,omitempty"`
 }
 
 // InternalMailInboxResponse is the response envelope for POST /internal/v1/mail/inbox.

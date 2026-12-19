@@ -75,3 +75,38 @@ func TestFormatDeliveryText(t *testing.T) {
 		})
 	}
 }
+
+func TestFormatBatchDeliveryText(t *testing.T) {
+	t.Parallel()
+
+	strPtr := func(s string) *string { return &s }
+	m1 := &model.BotMessage{
+		ID:            "bmsg_1",
+		SwarmID:       "swm_1",
+		FromBotID:     "bot_1",
+		FromSessionID: strPtr("sess_1"),
+		Kind:          "reply",
+		PayloadJSON:   `{"body":"first"}`,
+	}
+	m2 := &model.BotMessage{
+		ID:            "bmsg_2",
+		SwarmID:       "swm_1",
+		FromBotID:     "bot_2",
+		FromSessionID: strPtr("sess_2"),
+		Kind:          "reply",
+		PayloadJSON:   `{"body":"second"}`,
+	}
+
+	// Single-item batch MUST stay byte-for-byte identical to formatDeliveryText.
+	if got, want := formatBatchDeliveryText([]*model.BotMessage{m1}), formatDeliveryText(m1); got != want {
+		t.Fatalf("single-item batch = %q, want %q", got, want)
+	}
+
+	gotMulti := formatBatchDeliveryText([]*model.BotMessage{m1, m2})
+	wantMulti := "[mail:batch count=2]\n" +
+		"[mail:reply] from=bot_1 msg_id=bmsg_1 swarm_id=swm_1 from_session_id=sess_1\n{\"body\":\"first\"}\n---\n" +
+		"[mail:reply] from=bot_2 msg_id=bmsg_2 swarm_id=swm_1 from_session_id=sess_2\n{\"body\":\"second\"}"
+	if gotMulti != wantMulti {
+		t.Fatalf("multi-item batch =\n%s\nwant:\n%s", gotMulti, wantMulti)
+	}
+}

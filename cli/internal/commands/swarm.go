@@ -232,7 +232,7 @@ func newSwarmStatusCmd(rt *cliRuntime) *cobra.Command {
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
-			return renderMapOrJSON(rt, resp, "ok", "swarm_id", "total")
+			return renderSwarmStatusResult(rt, resp)
 		},
 	}
 	cmd.Flags().StringVar(&swarmID, "swarm-id", "", "Swarm ID to inspect")
@@ -444,4 +444,58 @@ func newSwarmCompleteCmd(rt *cliRuntime) *cobra.Command {
 	cmd.Flags().StringVar(&summary, "summary", "", "Optional concise summary")
 	cmd.Flags().StringVar(&swarmID, "swarm-id", "", "Optional Swarm ID verification")
 	return cmd
+}
+
+func renderSwarmStatusResult(rt *cliRuntime, resp map[string]any) error {
+	p := rt.printer()
+	if rt.isJSON() {
+		return p.WriteJSON(resp)
+	}
+	rawTasks, ok := resp["tasks"].([]any)
+	if !ok || len(rawTasks) == 0 {
+		return renderMapOrJSON(rt, resp, "ok", "swarm_id", "total")
+	}
+	headers := []string{
+		"TASK_ID",
+		"STATUS",
+		"ASSIGNED",
+		"WAITING_FOR_USER",
+		"PENDING_APPROVALS",
+		"ACTIVE_RUN",
+		"LAST_PROGRESS_AT",
+		"TITLE",
+	}
+	rows := make([][]string, 0, len(rawTasks))
+	for _, entry := range rawTasks {
+		task, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		assigned := firstNonEmpty(mapString(task, "assigned_bot_name"), mapString(task, "assigned_bot_id"), "-")
+		waitingLabel := "no"
+		if waiting, _ := task["waiting_for_user"].(bool); waiting {
+			waitingLabel = "WAITING_FOR_USER"
+		}
+		pendingCnt := mapInt(task, "pending_approval_count")
+		pendingCell := fmt.Sprintf("%d", pendingCnt)
+		if summary := formatPendingApprovalsSummary(task["pending_approvals"]); summary != "" {
+			pendingCell = fmt.Sprintf("%d (%s)", pendingCnt, summary)
+		}
+		activeRun := firstNonEmpty(mapString(task, "active_run_status"), "-")
+		lastProgress := firstNonEmpty(mapString(task, "last_progress_at"), mapString(task, "updated_at"), "-")
+		rows = append(rows, []string{
+			firstNonEmpty(mapString(task, "id"), "-"),
+			firstNonEmpty(mapString(task, "status"), "-"),
+			assigned,
+			waitingLabel,
+			pendingCell,
+			activeRun,
+			lastProgress,
+			mapString(task, "title"),
+		})
+	}
+	if len(rows) == 0 {
+		return renderMapOrJSON(rt, resp, "ok", "swarm_id", "total")
+	}
+	return p.WriteTable(headers, rows)
 }

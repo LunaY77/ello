@@ -1803,6 +1803,18 @@ func (s *Service) ResolveBotOffer(
 			Seq:          node.Seq,
 		})
 	}
+	if s.onBotOfferResolved != nil && (req.Status == BotOfferCreated || req.Status == BotOfferDismissed) {
+		proposerBotID := s.findOfferProposerBotID(ctx, sessionID, cleanOfferID, sessRow.BotID)
+		s.invokeBotOfferResolvedHook(ctx, BotOfferResolvedEvent{
+			OfferID:        cleanOfferID,
+			SessionID:      sessionID,
+			ProposerBotID:  proposerBotID,
+			Status:         req.Status,
+			CreatedBotID:   createdBotID,
+			CreatedBotName: createdBotName,
+			ResolvedAt:     resolvedAt,
+		})
+	}
 	return &ResolveBotOfferResponse{
 		OfferID:             cleanOfferID,
 		SessionID:           sessionID,
@@ -1814,6 +1826,45 @@ func (s *Service) ResolveBotOffer(
 		CreatedBotAvatarRef: createdBotAvatar,
 		ResolvedAt:          resolvedAt,
 	}, nil
+}
+
+func (s *Service) invokeBotOfferResolvedHook(ctx context.Context, ev BotOfferResolvedEvent) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.logger.WarnContext(ctx, "bot offer resolved hook panicked; ignoring best-effort notification",
+				"offer_id", ev.OfferID, "session_id", ev.SessionID, "panic", r)
+		}
+	}()
+	s.onBotOfferResolved(ctx, ev)
+}
+
+func (s *Service) findOfferProposerBotID(ctx context.Context, sessionID, offerID, fallbackBotID string) string {
+	_, recs, err := s.journal.ReadActiveRecords(ctx, sessionID)
+	if err != nil {
+		return fallbackBotID
+	}
+	for i := len(recs) - 1; i >= 0; i-- {
+		rec := recs[i]
+		if rec == nil || rec.Kind != daljournal.KindSystemNotice {
+			continue
+		}
+		var env struct {
+			Code     string `json:"code"`
+			Metadata struct {
+				OfferID       string `json:"offer_id"`
+				ProposerBotID string `json:"proposer_bot_id"`
+			} `json:"metadata"`
+		}
+		if err := json.Unmarshal(rec.Data, &env); err != nil {
+			continue
+		}
+		if env.Code == BotCreateOfferCode && env.Metadata.OfferID == offerID {
+			if pid := strings.TrimSpace(env.Metadata.ProposerBotID); pid != "" {
+				return pid
+			}
+		}
+	}
+	return fallbackBotID
 }
 
 func resolveOfferHarness(reqHarness *sse.HarnessID, botDefault *string, sessionHarness string) sse.HarnessID {

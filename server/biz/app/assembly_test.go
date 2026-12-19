@@ -21,7 +21,9 @@ import (
 	conncore "github.com/LunaY77/ello/server/biz/service/connector/core"
 	"github.com/LunaY77/ello/server/biz/service/connector/github"
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
 	"github.com/LunaY77/ello/server/biz/service/permission"
+	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/configs"
@@ -893,5 +895,99 @@ func TestPermissionApprovalBridgeFullAccessAllowsL2AndHardBlocksL3(t *testing.T)
 	askDec := <-doneCh
 	if askDec.Approved {
 		t.Fatalf("expected cancelled ask-mode approval to deny, got %+v", askDec)
+	}
+}
+
+// TestResolveBotOfferDeliversNonBlockingStatusMailToProposer verifies that
+// resolving an inline bot offer via session.Service.ResolveBotOffer delivers a
+// silent non-blocking status receipt to the proposer session's mailbox without
+// triggering any extra scheduler wake run.
+func TestResolveBotOfferDeliversNonBlockingStatusMailToProposer(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	cfg := DefaultConfig()
+	cfg.Server.Addr = "127.0.0.1:0"
+	cfg.Database.Path = filepath.Join(tmp, "offer-notify.db")
+
+	rt, err := New(ctx, Options{
+		Config:       cfg,
+		DataDir:      tmp,
+		InternalAddr: "127.0.0.1:0",
+		RefusePublic: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+
+	now := rt.DB.NowISO()
+	botID := "bot_offer_proposer"
+	sessID := "sess_offer_proposer"
+	if err := rt.DB.WriterDB.Create(&model.Bot{
+		ID: botID, Name: "OfferProposer", NameKey: "offerproposer",
+		DefaultHarnessID: "native", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed proposer bot: %v", err)
+	}
+	if err := rt.DB.WriterDB.Create(&model.Session{
+		ID: sessID, SessionKind: "home", BotID: botID, HarnessID: "native",
+		Title: "Proposer Home", Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed proposer session: %v", err)
+	}
+
+	offer, err := rt.domains.sessionSvc.CreateBotOffer(ctx, sessID, botID, nil, sessionsvc.BotCreateOfferRequest{
+		Name: "helper-bot",
+		Role: "Helper",
+	})
+	if err != nil {
+		t.Fatalf("CreateBotOffer: %v", err)
+	}
+
+	createdBotID := "bot_helper_created"
+	createdBotName := "helper-bot"
+	if _, err := rt.domains.sessionSvc.ResolveBotOffer(ctx, sessID, offer.OfferID, sessionsvc.ResolveBotOfferRequest{
+		Status:         sessionsvc.BotOfferCreated,
+		CreatedBotID:   &createdBotID,
+		CreatedBotName: &createdBotName,
+	}); err != nil {
+		t.Fatalf("ResolveBotOffer: %v", err)
+	}
+
+	msgs, err := rt.domains.mailboxSvc.Inbox(ctx, mailbox.MailInboxInput{
+		SessionID:    sessID,
+		BotID:        botID,
+		MarkConsumed: false,
+	})
+	if err != nil {
+		t.Fatalf("mailbox Inbox: %v", err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("expected 1 non-blocking status receipt in proposer inbox, got %d", len(msgs))
+	}
+	if msgs[0].Kind != mailbox.BotMessageKindStatus || msgs[0].Status != mailbox.BotMessageStatusPending {
+		t.Fatalf("expected pending status message, got kind=%s status=%s", msgs[0].Kind, msgs[0].Status)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(msgs[0].Payload, &payload); err != nil {
+		t.Fatalf("unmarshal receipt payload: %v", err)
+	}
+	if payload["offer_id"] != offer.OfferID ||
+		payload["status"] != "created" ||
+		payload["created_bot_id"] != createdBotID ||
+		payload["created_bot_name"] != createdBotName {
+		t.Fatalf("unexpected offer status receipt payload: %+v", payload)
+	}
+
+	// Verify zero extra runs were woken for the proposer session.
+	var runCount int64
+	if err := rt.DB.ReaderDB.Model(&model.Run{}).Where("session_id = ?", sessID).Count(&runCount).Error; err != nil {
+		t.Fatalf("count runs: %v", err)
+	}
+	if runCount != 0 {
+		t.Fatalf("expected 0 woken runs for non-blocking status receipt, got %d", runCount)
 	}
 }

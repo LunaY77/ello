@@ -573,6 +573,18 @@ type ResolveBotOfferResponse struct {
 	ResolvedAt          string         `json:"resolved_at"`
 }
 
+// BotOfferResolvedEvent carries the resolved inline bot offer details passed
+// to Options.OnBotOfferResolved for non-blocking proposer notification.
+type BotOfferResolvedEvent struct {
+	OfferID        string
+	SessionID      string
+	ProposerBotID  string
+	Status         BotOfferStatus
+	CreatedBotID   *string
+	CreatedBotName *string
+	ResolvedAt     string
+}
+
 // QuotaLimitBucket carries one external quota bucket for GET /v1/usage limits aggregation.
 type QuotaLimitBucket struct {
 	ID          string

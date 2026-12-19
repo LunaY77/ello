@@ -398,6 +398,11 @@ func (s *Service) persistReassign(
 				return nil, err
 			}
 		}
+		if task.WorkItemID != nil && *task.WorkItemID != "" {
+			if err := ensureWorkItemReadShareByIDInTx(ctx, tx, *task.WorkItemID, target.BotID, in.CallerBotID, now); err != nil {
+				return nil, err
+			}
+		}
 		task.ActiveDispatchID = &newDispID
 		task.AssignedBotID = &target.BotID
 		task.AssignedSessionID = &target.SessionID
@@ -806,48 +811,45 @@ func upsertWorktreeLeaseInTx(ctx context.Context, tx *query.Query, worktreeID, d
 	})
 }
 
+// syncLinkedWorkItemInTx links a newly spawned Swarm task to workItemID.
+//
+// Permission & audit invariant:
+//   - When assignedBotID differs from item.OwnerBotID, ownership stays with the
+//     owner and an idempotent read-only work_item_shares row is granted to
+//     assignedBotID (never downgrading an existing write grant) so the assigned
+//     Bot can read the item via `ello items show` even after task completion or
+//     reassignment while unauthorized writes remain strictly forbidden.
+//   - Only self-assigned tasks (assignedBotID == item.OwnerBotID) bind the
+//     forward work_items.swarm_task_id column if unset.
 func syncLinkedWorkItemInTx(
 	ctx context.Context,
 	tx *query.Query,
 	workItemID, taskID, assignedBotID, originBotID string,
-	transferOwner bool,
+	_ bool,
 	now string,
 ) (dal.OutboxEvent, bool, error) {
 	item, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ID.Eq(workItemID)).First()
 	if err != nil {
 		return dal.OutboxEvent{}, false, err
 	}
-	var (
-		assigns []field.AssignExpr
-		patch   = linkedWorkItemSyncPatch{Status: item.Status, Title: item.Title}
-	)
-	if item.SwarmTaskID == nil {
-		assigns = append(assigns, tx.WorkItem.SwarmTaskID.Value(taskID))
-		patch.SwarmTaskID = &taskID
-	}
-	if transferOwner && assignedBotID != item.OwnerBotID {
-		childCnt, cErr := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ParentItemID.Eq(item.ID)).Count()
-		if cErr != nil {
-			return dal.OutboxEvent{}, false, cErr
+	if assignedBotID != item.OwnerBotID {
+		if sErr := ensureWorkItemReadShareInTx(ctx, tx, item, assignedBotID, originBotID, now); sErr != nil {
+			return dal.OutboxEvent{}, false, sErr
 		}
-		if childCnt == 0 {
-			if item.OriginBotID == nil {
-				orig := originBotID
-				if orig == "" {
-					orig = item.OwnerBotID
-				}
-				assigns = append(assigns, tx.WorkItem.OriginBotID.Value(orig))
-			}
-			assigns = append(assigns, tx.WorkItem.OwnerBotID.Value(assignedBotID))
-			patch.OwnerBotID = &assignedBotID
-			item.OwnerBotID = assignedBotID
-		}
-	}
-	if len(assigns) == 0 {
 		return dal.OutboxEvent{}, false, nil
 	}
-	assigns = append(assigns, tx.WorkItem.UpdatedAt.Value(now))
-	if _, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ID.Eq(item.ID)).UpdateSimple(assigns...); err != nil {
+	if item.SwarmTaskID != nil {
+		return dal.OutboxEvent{}, false, nil
+	}
+	patch := linkedWorkItemSyncPatch{
+		Status:      item.Status,
+		Title:       item.Title,
+		SwarmTaskID: &taskID,
+	}
+	if _, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ID.Eq(item.ID)).UpdateSimple(
+		tx.WorkItem.SwarmTaskID.Value(taskID),
+		tx.WorkItem.UpdatedAt.Value(now),
+	); err != nil {
 		return dal.OutboxEvent{}, false, err
 	}
 	rev := item.Revision
@@ -859,6 +861,54 @@ func syncLinkedWorkItemInTx(
 		Revision: &rev,
 		Patch:    patch,
 	}, true, nil
+}
+
+func ensureWorkItemReadShareByIDInTx(
+	ctx context.Context,
+	tx *query.Query,
+	workItemID, targetBotID, grantedByBotID, now string,
+) error {
+	item, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ID.Eq(workItemID)).First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+	return ensureWorkItemReadShareInTx(ctx, tx, item, targetBotID, grantedByBotID, now)
+}
+
+func ensureWorkItemReadShareInTx(
+	ctx context.Context,
+	tx *query.Query,
+	item *model.WorkItem,
+	targetBotID, grantedByBotID, now string,
+) error {
+	if item == nil || targetBotID == "" || targetBotID == item.OwnerBotID {
+		return nil
+	}
+	sh := tx.WorkItemShare
+	_, err := sh.WithContext(ctx).
+		Where(sh.ItemID.Eq(item.ID), sh.BotID.Eq(targetBotID)).
+		First()
+	if err == nil {
+		// Conflict: preserve existing share without downgrading write -> read.
+		return nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	var grantedBy *string
+	if trimmed := strings.TrimSpace(grantedByBotID); trimmed != "" {
+		grantedBy = &trimmed
+	}
+	return sh.WithContext(ctx).Create(&model.WorkItemShare{
+		ItemID:         item.ID,
+		BotID:          targetBotID,
+		AccessLevel:    "read",
+		GrantedByBotID: grantedBy,
+		CreatedAt:      now,
+	})
 }
 
 func markPreviousDispatchStaleInTx(ctx context.Context, tx *query.Query, task *model.SwarmTask, now string) (*model.SwarmDispatch, bool, error) {

@@ -60,10 +60,31 @@ const (
 
 // Mailbox defaults and safety bounds.
 const (
-	DefaultHotWaitTimeout    = 120 * time.Second
-	DefaultMaxPendingWaiters = 1024
-	DefaultMaxThreadHops     = 6
+	DefaultHotWaitTimeout         = 180 * time.Second
+	DefaultMaxPendingWaiters      = 1024
+	DefaultMaxThreadHops          = 6
+	DefaultDeliveryCoalesceWindow = 80 * time.Millisecond
+	DefaultMaxDeliveryBatchSize   = 20
 )
+
+// PendingApprovalSummary describes a pending user approval blocking a target session.
+type PendingApprovalSummary struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	Title     string `json:"title"`
+	CreatedAt string `json:"created_at"`
+}
+
+// TargetSessionDiagnostics summarizes real-time execution and approval state for
+// a target session when a mailbox Ask call returns pending, timeout, cancelled,
+// or cold_fallback.
+type TargetSessionDiagnostics struct {
+	State                string
+	ActiveRunID          *string
+	PendingApprovalCount int
+	PendingApprovals     []PendingApprovalSummary
+	LastActivityAt       *string
+}
 
 // BotMessageView is the redacted read-only projection of a bot_messages record.
 type BotMessageView struct {
@@ -117,6 +138,10 @@ type MailSendResult struct {
 	WokeSessionID       *string        `json:"woke_session_id,omitempty"`
 	WokeRunID           *string        `json:"woke_run_id,omitempty"`
 	DeliveryDisposition *string        `json:"delivery_disposition,omitempty"`
+	SwarmCreated        bool           `json:"swarm_created"`
+	CreatedSession      bool           `json:"created_session"`
+	ResolvedToSessionID *string        `json:"resolved_to_session_id,omitempty"`
+	RoutingNote         *string        `json:"routing_note,omitempty"`
 }
 
 // MailAskInput captures parameters for Service.Ask.
@@ -139,10 +164,15 @@ type MailAskInput struct {
 
 // MailAskResult summarizes a peer question and optional blocking reply.
 type MailAskResult struct {
-	Message  BotMessageView  `json:"message"`
-	Status   MailAskStatus   `json:"status"`
-	Reply    *BotMessageView `json:"reply,omitempty"`
-	WakeMode MailWakeMode    `json:"wake_mode"`
+	Message                    BotMessageView           `json:"message"`
+	Status                     MailAskStatus            `json:"status"`
+	Reply                      *BotMessageView          `json:"reply,omitempty"`
+	WakeMode                   MailWakeMode             `json:"wake_mode"`
+	TargetState                *string                  `json:"target_state,omitempty"`
+	TargetActiveRunID          *string                  `json:"target_active_run_id,omitempty"`
+	TargetPendingApprovalCount int                      `json:"target_pending_approval_count,omitempty"`
+	TargetPendingApprovals     []PendingApprovalSummary `json:"target_pending_approvals,omitempty"`
+	TargetLastActivityAt       *string                  `json:"target_last_activity_at,omitempty"`
 }
 
 // MailReplyInput captures parameters for Service.Reply.

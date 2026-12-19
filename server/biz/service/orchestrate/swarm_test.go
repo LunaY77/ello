@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -709,5 +710,224 @@ func TestSwarmTaskDispatchHeaderIncludesFromSessionID(t *testing.T) {
 		" from_session_id=" + coord.SessionID
 	if firstLine != wantPrefix {
 		t.Fatalf("swarm dispatch header = %q, want %q", firstLine, wantPrefix)
+	}
+}
+
+func TestSwarmStatusHydratesWaitingForUserApprovalsAndLastProgress(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+
+	coord := seedBotAndSession(t, db, "coord-vis", "native", nil, nil)
+	workerBlocked := seedBotAndSession(t, db, "worker-blocked", "native", nil, nil)
+	workerIdle := seedBotAndSession(t, db, "worker-idle", "native", nil, nil)
+
+	swarmSvc, err := swarm.NewSwarmService(db)
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+
+	t1, err := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		Spec: swarm.SpawnSpec{
+			To:    workerBlocked.BotID,
+			Title: "Blocked on approval",
+		},
+	})
+	if err != nil {
+		t.Fatalf("spawn t1: %v", err)
+	}
+	t2, err := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		SwarmID:              &t1.Task.SwarmID,
+		Spec: swarm.SpawnSpec{
+			To:    workerIdle.BotID,
+			Title: "Idle worker task",
+		},
+	})
+	if err != nil {
+		t.Fatalf("spawn t2: %v", err)
+	}
+
+	// Seed an active run, a pending cmd approval, and a fresh session_node timestamp on t1's assigned session.
+	latestProgressTS := "2099-01-02T03:04:05.000Z"
+	runID := "run_swarm_blocked_1"
+	started := db.NowISO()
+	if err := db.WriterQuery.Run.WithContext(ctx).Create(&model.Run{
+		ID:          runID,
+		SessionID:   t1.Target.SessionID,
+		BotID:       workerBlocked.BotID,
+		HarnessID:   "native",
+		Status:      "running",
+		TriggerKind: "delegation",
+		Priority:    100,
+		CreatedAt:   started,
+		StartedAt:   &started,
+	}); err != nil {
+		t.Fatalf("seed active run: %v", err)
+	}
+	if err := db.WriterQuery.InboxItem.WithContext(ctx).Create(&model.InboxItem{
+		ID:          "inb_swarm_cmd_1",
+		Kind:        "cmd",
+		State:       "pending",
+		BotID:       workerBlocked.BotID,
+		SessionID:   &t1.Target.SessionID,
+		RunID:       &runID,
+		Title:       "Approve run_command: git status",
+		Summary:     "Awaiting approval",
+		PayloadJSON: `{"tool":"run_command","command_or_args":"git status"}`,
+		Revision:    1,
+		CreatedAt:   started,
+	}); err != nil {
+		t.Fatalf("seed pending approval: %v", err)
+	}
+	if err := db.WriterQuery.SessionNode.WithContext(ctx).Create(&model.SessionNode{
+		NodeID:           "node_swarm_prog_1",
+		SessionID:        t1.Target.SessionID,
+		Seq:              1,
+		Kind:             "item",
+		IsOnActiveBranch: 1,
+		CreatedAt:        latestProgressTS,
+	}); err != nil {
+		t.Fatalf("seed session_node: %v", err)
+	}
+
+	snap, err := swarmSvc.Status(ctx, swarm.StatusInput{
+		SwarmID:         &t1.Task.SwarmID,
+		CallerSessionID: coord.SessionID,
+		Limit:           50,
+	})
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if len(snap.Tasks) != 2 {
+		t.Fatalf("expected 2 tasks, got %d", len(snap.Tasks))
+	}
+
+	byID := make(map[string]swarm.TaskView, len(snap.Tasks))
+	for _, tv := range snap.Tasks {
+		byID[tv.ID] = tv
+	}
+	v1 := byID[t1.Task.ID]
+	if !v1.WaitingForUser || v1.PendingApprovalCount != 1 || len(v1.PendingApprovals) != 1 {
+		t.Fatalf("expected t1 waiting_for_user=true with 1 pending approval, got %+v", v1)
+	}
+	if v1.PendingApprovals[0].ID != "inb_swarm_cmd_1" || v1.PendingApprovals[0].Kind != "cmd" || v1.PendingApprovals[0].Title != "Approve run_command: git status" {
+		t.Fatalf("unexpected t1 pending approval summary: %+v", v1.PendingApprovals[0])
+	}
+	if v1.ActiveRunStatus == nil || *v1.ActiveRunStatus != "running" {
+		t.Fatalf("expected t1 active_run_status=running, got %v", v1.ActiveRunStatus)
+	}
+	if v1.LastProgressAt == nil || *v1.LastProgressAt != latestProgressTS {
+		t.Fatalf("expected t1 last_progress_at=%s, got %v", latestProgressTS, v1.LastProgressAt)
+	}
+
+	v2 := byID[t2.Task.ID]
+	if v2.WaitingForUser || v2.PendingApprovalCount != 0 || len(v2.PendingApprovals) != 0 {
+		t.Fatalf("expected t2 not waiting_for_user, got %+v", v2)
+	}
+	if v2.ActiveRunStatus != nil {
+		t.Fatalf("expected t2 active_run_status=nil, got %v", *v2.ActiveRunStatus)
+	}
+	if v2.LastProgressAt == nil || *v2.LastProgressAt == "" {
+		t.Fatalf("expected non-empty t2 last_progress_at")
+	}
+}
+
+func TestSwarmSpawnWithWorkItemAutoGrantsReadShareWithoutDowngradingWrite(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+
+	coord := seedBotAndSession(t, db, "coord-wi", "native", nil, nil)
+	worker := seedBotAndSession(t, db, "worker-wi", "native", nil, nil)
+
+	wiSvc, err := workitem.NewService(db, "", nil)
+	if err != nil {
+		t.Fatalf("workitem.NewService: %v", err)
+	}
+	swarmSvc, err := swarm.NewSwarmService(db)
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+
+	item, err := wiSvc.CreateItem(ctx, workitem.CreateInput{
+		OwnerBotID: coord.BotID,
+		Title:      "Audit Swarm WorkItem Read Share",
+		SessionID:  &coord.SessionID,
+	})
+	if err != nil {
+		t.Fatalf("CreateItem: %v", err)
+	}
+
+	// 1. Spawn a Swarm task linked to item for worker -> auto-grants read share without transferring ownership.
+	spawned, err := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		Spec: swarm.SpawnSpec{
+			To:         worker.BotID,
+			Title:      "Review item",
+			WorkItemID: &item.ID,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Spawn with work_item_id: %v", err)
+	}
+
+	var shareRow model.WorkItemShare
+	if err := db.ReaderDB.WithContext(ctx).
+		Where("item_id = ? AND bot_id = ?", item.ID, worker.BotID).
+		First(&shareRow).Error; err != nil {
+		t.Fatalf("expected auto-created work_item_shares row, got err=%v", err)
+	}
+	if shareRow.AccessLevel != "read" || shareRow.GrantedByBotID == nil || *shareRow.GrantedByBotID != coord.BotID {
+		t.Fatalf("unexpected auto share row: %+v", shareRow)
+	}
+
+	// Verify ownership remained with coord and worker can READ but NOT WRITE via workitem service.
+	workerScope := workitem.InternalCallerScope{
+		RunID:     "run_worker_wi_1",
+		SessionID: spawned.Target.SessionID,
+		BotID:     worker.BotID,
+	}
+	detail, err := wiSvc.InternalGetItem(ctx, workerScope, item.ID)
+	if err != nil || detail.ID != item.ID || detail.OwnerBotID != coord.BotID {
+		t.Fatalf("expected worker readonly get with owner=%s, got detail=%+v err=%v", coord.BotID, detail, err)
+	}
+	if _, err := wiSvc.InternalAddComment(ctx, workerScope, item.ID, "unauthorized write", nil); !errors.Is(err, errno.WorkItemScopeForbidden) {
+		t.Fatalf("expected WorkItemScopeForbidden on worker write, got %v", err)
+	}
+
+	// 2. Upgrade worker's share to 'write', then spawn a second task with same work_item_id -> must NOT downgrade write -> read.
+	coordScope := workitem.InternalCallerScope{
+		RunID:     "run_coord_wi_1",
+		SessionID: coord.SessionID,
+		BotID:     coord.BotID,
+	}
+	if _, err := wiSvc.InternalShareItem(ctx, coordScope, item.ID, worker.BotID, workitem.ShareAccessWrite); err != nil {
+		t.Fatalf("upgrade share to write: %v", err)
+	}
+	if _, err := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		SwarmID:              &spawned.Task.SwarmID,
+		Spec: swarm.SpawnSpec{
+			To:         worker.BotID,
+			Title:      "Follow-up review",
+			WorkItemID: &item.ID,
+		},
+	}); err != nil {
+		t.Fatalf("second Spawn with work_item_id: %v", err)
+	}
+	var afterShare model.WorkItemShare
+	if err := db.ReaderDB.WithContext(ctx).
+		Where("item_id = ? AND bot_id = ?", item.ID, worker.BotID).
+		First(&afterShare).Error; err != nil {
+		t.Fatalf("reload share row: %v", err)
+	}
+	if afterShare.AccessLevel != "write" {
+		t.Fatalf("expected existing write share to be preserved (never downgraded), got %q", afterShare.AccessLevel)
 	}
 }

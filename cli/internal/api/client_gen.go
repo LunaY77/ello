@@ -2635,11 +2635,16 @@ type InternalMailAskRequest struct {
 
 // InternalMailAskResponse is an IDL-generated DTO for the Ello CLI.
 type InternalMailAskResponse struct {
-	Ok       bool                    `json:"ok,omitempty"`
-	Status   string                  `json:"status,omitempty"`
-	WakeMode string                  `json:"wake_mode,omitempty"`
-	Message  *InternalBotMessageView `json:"message,omitempty"`
-	Reply    *InternalBotMessageView `json:"reply,omitempty"`
+	Ok                         bool                             `json:"ok,omitempty"`
+	Status                     string                           `json:"status,omitempty"`
+	WakeMode                   string                           `json:"wake_mode,omitempty"`
+	Message                    *InternalBotMessageView          `json:"message,omitempty"`
+	Reply                      *InternalBotMessageView          `json:"reply,omitempty"`
+	TargetState                string                           `json:"target_state,omitempty"`
+	TargetActiveRunId          string                           `json:"target_active_run_id,omitempty"`
+	TargetPendingApprovalCount int32                            `json:"target_pending_approval_count,omitempty"`
+	TargetPendingApprovals     []InternalPendingApprovalSummary `json:"target_pending_approvals,omitempty"`
+	TargetLastActivityAt       string                           `json:"target_last_activity_at,omitempty"`
 }
 
 // InternalMailInboxRequest is an IDL-generated DTO for the Ello CLI.
@@ -2695,6 +2700,10 @@ type InternalMailSendResponse struct {
 	WokeSessionId       string                  `json:"woke_session_id,omitempty"`
 	WokeRunId           string                  `json:"woke_run_id,omitempty"`
 	DeliveryDisposition string                  `json:"delivery_disposition,omitempty"`
+	SwarmCreated        bool                    `json:"swarm_created,omitempty"`
+	CreatedSession      bool                    `json:"created_session,omitempty"`
+	ResolvedToSessionId string                  `json:"resolved_to_session_id,omitempty"`
+	RoutingNote         string                  `json:"routing_note,omitempty"`
 }
 
 // InternalMemoryReadRequest is an IDL-generated DTO for the Ello CLI.
@@ -2735,6 +2744,14 @@ type InternalMemoryWriteResponse struct {
 	Scope string            `json:"scope,omitempty"`
 	Topic string            `json:"topic,omitempty"`
 	Data  map[string]string `json:"data,omitempty"`
+}
+
+// InternalPendingApprovalSummary is an IDL-generated DTO for the Ello CLI.
+type InternalPendingApprovalSummary struct {
+	Id        string `json:"id,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	Title     string `json:"title,omitempty"`
+	CreatedAt string `json:"created_at,omitempty"`
 }
 
 // InternalReleaseWorktreeRequest is an IDL-generated DTO for the Ello CLI.
@@ -2939,24 +2956,29 @@ type InternalSwarmSubmitResponse struct {
 
 // InternalSwarmTaskView is an IDL-generated DTO for the Ello CLI.
 type InternalSwarmTaskView struct {
-	Id                   string         `json:"id,omitempty"`
-	SwarmId              string         `json:"swarm_id,omitempty"`
-	CoordinatorSessionId string         `json:"coordinator_session_id,omitempty"`
-	OriginBotId          string         `json:"origin_bot_id,omitempty"`
-	OriginBotName        string         `json:"origin_bot_name,omitempty"`
-	Title                string         `json:"title,omitempty"`
-	Spec                 map[string]any `json:"spec,omitempty"`
-	Status               string         `json:"status,omitempty"`
-	ActiveDispatchId     string         `json:"active_dispatch_id,omitempty"`
-	AssignedBotId        string         `json:"assigned_bot_id,omitempty"`
-	AssignedBotName      string         `json:"assigned_bot_name,omitempty"`
-	AssignedSessionId    string         `json:"assigned_session_id,omitempty"`
-	WorktreeId           string         `json:"worktree_id,omitempty"`
-	WorktreeBranch       string         `json:"worktree_branch,omitempty"`
-	Result               map[string]any `json:"result,omitempty"`
-	Revision             int64          `json:"revision,omitempty"`
-	CreatedAt            string         `json:"created_at,omitempty"`
-	UpdatedAt            string         `json:"updated_at,omitempty"`
+	Id                   string                           `json:"id,omitempty"`
+	SwarmId              string                           `json:"swarm_id,omitempty"`
+	CoordinatorSessionId string                           `json:"coordinator_session_id,omitempty"`
+	OriginBotId          string                           `json:"origin_bot_id,omitempty"`
+	OriginBotName        string                           `json:"origin_bot_name,omitempty"`
+	Title                string                           `json:"title,omitempty"`
+	Spec                 map[string]any                   `json:"spec,omitempty"`
+	Status               string                           `json:"status,omitempty"`
+	ActiveDispatchId     string                           `json:"active_dispatch_id,omitempty"`
+	AssignedBotId        string                           `json:"assigned_bot_id,omitempty"`
+	AssignedBotName      string                           `json:"assigned_bot_name,omitempty"`
+	AssignedSessionId    string                           `json:"assigned_session_id,omitempty"`
+	WorktreeId           string                           `json:"worktree_id,omitempty"`
+	WorktreeBranch       string                           `json:"worktree_branch,omitempty"`
+	Result               map[string]any                   `json:"result,omitempty"`
+	Revision             int64                            `json:"revision,omitempty"`
+	CreatedAt            string                           `json:"created_at,omitempty"`
+	UpdatedAt            string                           `json:"updated_at,omitempty"`
+	WaitingForUser       bool                             `json:"waiting_for_user,omitempty"`
+	PendingApprovalCount int32                            `json:"pending_approval_count,omitempty"`
+	PendingApprovals     []InternalPendingApprovalSummary `json:"pending_approvals,omitempty"`
+	ActiveRunStatus      string                           `json:"active_run_status,omitempty"`
+	LastProgressAt       string                           `json:"last_progress_at,omitempty"`
 }
 
 // InternalSwarmVerificationOutcome is an IDL-generated DTO for the Ello CLI.
