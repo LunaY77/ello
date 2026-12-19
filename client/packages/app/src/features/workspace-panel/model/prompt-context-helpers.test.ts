@@ -301,6 +301,60 @@ describe('prompt-context-helpers', () => {
         sessionModel: 'gemini-4',
       }),
     ).toBeNull();
+
+    // Cross-harness isolation: explicit harnessId missing from catalog must return null (never cross-scan other harnesses)
+    const partialHarnesses = [
+      {
+        harness_id: 'claude',
+        models: [
+          { model_id: 'Claude Opus 5.5', context_window: 200_000 },
+          { model_id: 'shared-model', context_window: 200_000 },
+        ],
+      },
+      {
+        harness_id: 'native',
+        models: [{ model_id: 'shared-model', context_window: 1_000_000 }],
+      },
+    ] as unknown as readonly HarnessInfo[];
+
+    expect(
+      resolveModelContextWindow({
+        harnesses: partialHarnesses,
+        harnessId: 'agy',
+        sessionModel: null,
+        botDefaultModel: 'Claude Opus 5.5',
+      }),
+    ).toBeNull();
+    expect(
+      resolveModelContextWindow({
+        harnesses: partialHarnesses,
+        harnessId: 'codex',
+        sessionModel: 'shared-model',
+        botDefaultModel: null,
+      }),
+    ).toBeNull();
+    // Same-named model resolves within its own harness without leaking across harnesses
+    expect(
+      resolveModelContextWindow({
+        harnesses: partialHarnesses,
+        harnessId: 'native',
+        sessionModel: 'shared-model',
+      }),
+    ).toBe(1_000_000);
+    // Fallback to DEFAULT_CONTEXT_MAX_TOKENS when explicit harness is absent from catalog
+    const missingHarnessOverview = computePromptContextOverview({
+      mode: 'session',
+      sessionContext: { tokens: 0, prev_tokens: 0, window: 0 },
+      promptPreview: preTurnPreview,
+      modelContextWindow: resolveModelContextWindow({
+        harnesses: partialHarnesses,
+        harnessId: 'agy',
+        sessionModel: null,
+        botDefaultModel: 'Claude Opus 5.5',
+      }),
+      running: false,
+    });
+    expect(missingHarnessOverview.maxTokens).toBe(DEFAULT_CONTEXT_MAX_TOKENS);
   });
 
   it('detects Chinese IME composing events and parses prompt lines safely', () => {

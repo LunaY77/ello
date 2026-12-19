@@ -138,25 +138,33 @@ export function PromptContextTab({
   const mode: 'session' | 'bot' = normalizedSessionId ? 'session' : 'bot';
   const running = runningOverride ?? Boolean(session?.active_run);
 
+  const effectiveHarnessId =
+    session?.harness_id ??
+    preview?.harness_id ??
+    bot?.default_harness_id ??
+    null;
+
+  // 仅当目标 Harness 与 Bot 默认 Harness 一致（或任一缺失）时，才回退使用 bot.default_model，避免跨 Harness 串模型
+  const botDefaultModelForHarness =
+    !bot?.default_harness_id ||
+    !effectiveHarnessId ||
+    effectiveHarnessId === bot.default_harness_id
+      ? (bot?.default_model ?? null)
+      : null;
+
   const modelContextWindow = useMemo(
     () =>
       resolveModelContextWindow({
         harnesses,
-        harnessId:
-          session?.harness_id ??
-          preview?.harness_id ??
-          bot?.default_harness_id ??
-          null,
+        harnessId: effectiveHarnessId,
         sessionModel: session?.effective_config.model ?? null,
-        botDefaultModel: bot?.default_model ?? null,
+        botDefaultModel: botDefaultModelForHarness,
       }),
     [
-      bot?.default_harness_id,
-      bot?.default_model,
+      botDefaultModelForHarness,
+      effectiveHarnessId,
       harnesses,
-      preview?.harness_id,
       session?.effective_config.model,
-      session?.harness_id,
     ],
   );
 

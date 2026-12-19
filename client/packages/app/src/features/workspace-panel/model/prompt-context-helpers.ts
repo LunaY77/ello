@@ -69,8 +69,9 @@ export function resolveEffectiveContextWindow(input: {
 
 /**
  * 从 Harness 探测目录中解析当前会话或 Bot 默认模型的真实 `context_window`（正整数）。
- * - 优先在目标 Harness 中按 `sessionModel` -> `botDefaultModel` -> 该 Harness 首个模型匹配；
- * - 若目标 Harness 暂未在目录中出现，按显式模型 ID 跨 Harness 精确匹配；
+ * - 若显式指定了 `harnessId`，仅在该 Harness 目录内按 `sessionModel` -> `botDefaultModel` -> 该 Harness 首个模型匹配；
+ *   若目标 Harness 暂未出现在目录中，直接返回 `null`（绝不跨 Harness 扫描错配其他引擎的同名或默认模型）；
+ * - 仅当未指定 `harnessId` 时，才允许按显式模型 ID 跨 Harness 精确匹配；
  * - 未命中或非正数时返回 `null`。
  */
 export function resolveModelContextWindow(input: {
@@ -81,14 +82,16 @@ export function resolveModelContextWindow(input: {
 }): number | null {
   const { harnesses, harnessId, sessionModel, botDefaultModel } = input;
   const normalizedHarnessId = harnessId?.trim() || null;
-  const harnessInfo = normalizedHarnessId
-    ? harnesses.find((item) => item.harness_id === normalizedHarnessId)
-    : undefined;
-
   const trimmedSessionModel = sessionModel?.trim() || null;
   const trimmedBotModel = botDefaultModel?.trim() || null;
 
-  if (harnessInfo) {
+  if (normalizedHarnessId !== null) {
+    const harnessInfo = harnesses.find(
+      (item) => item.harness_id === normalizedHarnessId,
+    );
+    if (!harnessInfo) {
+      return null;
+    }
     const matched =
       (trimmedSessionModel
         ? harnessInfo.models.find((m) => m.model_id === trimmedSessionModel)

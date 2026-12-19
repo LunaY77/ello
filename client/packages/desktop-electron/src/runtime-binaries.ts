@@ -26,6 +26,10 @@ const ENV_VAR_BY_BINARY: Record<BundledGoBinaryName, readonly string[]> = {
   ello: ['ELLO_CLI_BIN', 'ELLO_BIN'],
 };
 
+function getPlatformPath(platform: NodeJS.Platform): path.PlatformPath {
+  return platform === 'win32' ? path.win32 : path.posix;
+}
+
 /** 将 Node `process.platform` 映射为 Go `GOOS`。 */
 export function nodePlatformToGoOS(platform: NodeJS.Platform): string {
   switch (platform) {
@@ -72,6 +76,7 @@ export function listRuntimeBinaryCandidates(
   options: ResolveRuntimeBinaryOptions = {},
 ): string[] {
   const platform = options.platform ?? process.platform;
+  const pathImpl = getPlatformPath(platform);
   const arch = options.arch ?? process.arch;
   const env = options.env ?? process.env;
   const filename = formatBinaryFilename(name, platform);
@@ -90,22 +95,35 @@ export function listRuntimeBinaryCandidates(
   }
 
   if (options.resourcesPath) {
-    pushUnique(path.join(options.resourcesPath, 'bin', nodeTriple, filename));
+    pushUnique(
+      pathImpl.join(options.resourcesPath, 'bin', nodeTriple, filename),
+    );
     if (platform === 'darwin') {
       pushUnique(
-        path.join(options.resourcesPath, 'bin', 'darwin-universal', filename),
+        pathImpl.join(
+          options.resourcesPath,
+          'bin',
+          'darwin-universal',
+          filename,
+        ),
       );
     }
-    pushUnique(path.join(options.resourcesPath, 'bin', filename));
+    pushUnique(pathImpl.join(options.resourcesPath, 'bin', filename));
   }
 
   if (options.packageRoot) {
     pushUnique(
-      path.join(options.packageRoot, 'resources', 'bin', nodeTriple, filename),
+      pathImpl.join(
+        options.packageRoot,
+        'resources',
+        'bin',
+        nodeTriple,
+        filename,
+      ),
     );
     if (platform === 'darwin') {
       pushUnique(
-        path.join(
+        pathImpl.join(
           options.packageRoot,
           'resources',
           'bin',
@@ -114,14 +132,18 @@ export function listRuntimeBinaryCandidates(
         ),
       );
     }
-    pushUnique(path.join(options.packageRoot, 'resources', 'bin', filename));
+    pushUnique(
+      pathImpl.join(options.packageRoot, 'resources', 'bin', filename),
+    );
   }
 
   if (options.repoRoot) {
-    pushUnique(path.join(options.repoRoot, 'dist', 'bin', goTriple, filename));
+    pushUnique(
+      pathImpl.join(options.repoRoot, 'dist', 'bin', goTriple, filename),
+    );
     if (platform === 'darwin') {
       pushUnique(
-        path.join(
+        pathImpl.join(
           options.repoRoot,
           'dist',
           'bin',
@@ -173,7 +195,7 @@ function normalizePathEntryForCompare(
   ) {
     trimmed = trimmed.slice(1, -1).trim();
   }
-  const pathImpl = platform === 'win32' ? path.win32 : path.posix;
+  const pathImpl = getPlatformPath(platform);
   const normalized = pathImpl.normalize(trimmed);
   const root = pathImpl.parse(normalized).root;
   const stripped =
@@ -188,8 +210,7 @@ function prependUniquePathDir(
   binDir: string,
   platform: NodeJS.Platform,
 ): void {
-  const delimiter =
-    platform === 'win32' ? path.win32.delimiter : path.posix.delimiter;
+  const delimiter = getPlatformPath(platform).delimiter;
 
   let targetKey = 'PATH';
   const rawValues: string[] = [];
@@ -243,7 +264,7 @@ export function buildBundledServerEnv(
   options: BuildBundledServerEnvOptions = {},
 ): NodeJS.ProcessEnv {
   const platform = options.platform ?? process.platform;
-  const pathImpl = platform === 'win32' ? path.win32 : path.posix;
+  const pathImpl = getPlatformPath(platform);
   const fileExists = options.fileExists ?? existsSync;
 
   const nextEnv: NodeJS.ProcessEnv = { ...(options.env ?? process.env) };
