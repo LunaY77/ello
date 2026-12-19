@@ -1,4 +1,11 @@
-import { Menu, PanelLeftClose, PanelLeftOpen, PanelRight } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRight,
+} from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -6,7 +13,14 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from 'react';
+import {
+  useInRouterContext,
+  useLocation,
+  useNavigate,
+  useNavigationType,
+} from 'react-router';
 
 import { APP_RAIL_WIDTH, computeShellLayout } from './layout-math';
 import { ResizeHandle } from './ResizeHandle';
@@ -33,7 +47,20 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import { handleTitlebarDoubleClick } from '@/lib/desktop';
 import { ariaShortcut, shortcutText } from '@/lib/keymap';
-import { useDrawerOpen, useOverlaysActions } from '@/store/overlays';
+import { isMac } from '@/lib/platform';
+import {
+  formatNavLocation,
+  getNavHistoryActions,
+  matchNavHistoryShortcut,
+  resetNavHistoryState,
+  useNavCanGoBack,
+  useNavCanGoForward,
+} from '@/store/nav-history';
+import {
+  getOverlaysState,
+  useDrawerOpen,
+  useOverlaysActions,
+} from '@/store/overlays';
 import {
   SIDEBAR_WIDTH,
   usePrefsActions,
@@ -80,6 +107,63 @@ function useViewportWidth(override?: number): number {
     };
   }, [override]);
   return typeof override === 'number' ? override : width;
+}
+
+/**
+ * Router 上下文桥接器：仅在存在 React Router 时挂载，将路由变化同步至 `nav-history` 历史栈，
+ * 并绑定 `⌘[` / `⌘]`（非 macOS 为 `Alt+Left` / `Alt+Right`）全局历史导航快捷键。
+ */
+function AppShellNavHistoryBridge({
+  navigateRef,
+}: {
+  navigateRef: RefObject<((to: string) => void) | null>;
+}) {
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  const routerNavigate = useNavigate();
+
+  useEffect(() => {
+    navigateRef.current = (to: string) => {
+      void routerNavigate(to);
+    };
+    return () => {
+      navigateRef.current = null;
+    };
+  }, [navigateRef, routerNavigate]);
+
+  // 卸载整壳时清空会话级历史栈，保证单测与 Storybook 切换零残留
+  useEffect(() => {
+    return () => {
+      resetNavHistoryState();
+    };
+  }, []);
+
+  const currentPath = formatNavLocation(location);
+  useEffect(() => {
+    getNavHistoryActions().record(currentPath, navigationType);
+  }, [currentPath, navigationType]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (getOverlaysState().dialog !== null) return;
+      const direction = matchNavHistoryShortcut(event, { mac: isMac() });
+      if (!direction) return;
+      event.preventDefault();
+      const target =
+        direction === 'back'
+          ? getNavHistoryActions().stepBack()
+          : getNavHistoryActions().stepForward();
+      if (target) {
+        void routerNavigate(target);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [routerNavigate]);
+
+  return null;
 }
 
 export interface AppShellProps {
@@ -147,6 +231,25 @@ export function AppShell({
   const rpMax = useRpMax();
   const drawer = useDrawerOpen();
   const setDrawer = useOverlaysActions().setDrawer;
+  const inRouter = useInRouterContext();
+  const navCanGoBack = useNavCanGoBack();
+  const navCanGoForward = useNavCanGoForward();
+  const routerNavigateRef = useRef<((to: string) => void) | null>(null);
+  const mac = isMac();
+
+  const handleNavBack = useCallback(() => {
+    const target = getNavHistoryActions().stepBack();
+    if (target) {
+      routerNavigateRef.current?.(target);
+    }
+  }, []);
+
+  const handleNavForward = useCallback(() => {
+    const target = getNavHistoryActions().stepForward();
+    if (target) {
+      routerNavigateRef.current?.(target);
+    }
+  }, []);
 
   const [rightSheetOpen, setRightSheetOpen] = useState(false);
   const [lastActiveSide, setLastActiveSide] = useState<'left' | 'right'>(
@@ -333,9 +436,64 @@ export function AppShell({
       ? layout.effectiveRightPanelWidth
       : Math.min(layout.maxRightPanelWidth, Math.max(320, prefRightPanelWidth));
 
+  // 无障碍名使用「上一页/下一页」（Previous/Next view），避免与内嵌浏览器工具栏「后退/前进」在 Playwright 子串匹配中冲突
+  const backAriaLabel = pick({ zh: '上一页', en: 'Previous view' });
+  const forwardAriaLabel = pick({ zh: '下一页', en: 'Next view' });
+  const backTooltipLabel = pick({ zh: '后退', en: 'Back' });
+  const forwardTooltipLabel = pick({ zh: '前进', en: 'Forward' });
+  const backShortcutLabel = mac ? '⌘[' : 'Alt+←';
+  const forwardShortcutLabel = mac ? '⌘]' : 'Alt+→';
+
+  const navHistoryButtons = (
+    <div
+      data-testid="top-chrome-nav-history"
+      className="flex shrink-0 items-center gap-0.5"
+    >
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            data-testid="top-chrome-nav-back"
+            disabled={!navCanGoBack}
+            aria-label={backAriaLabel}
+            aria-keyshortcuts={mac ? 'Meta+BracketLeft' : 'Alt+ArrowLeft'}
+            onClick={handleNavBack}
+            className="ello-press app-no-drag inline-flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring enabled:hover:bg-accent enabled:hover:text-foreground disabled:cursor-default disabled:opacity-35"
+          >
+            <ArrowLeft aria-hidden className="size-3.5" />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">
+          {backTooltipLabel} {backShortcutLabel}
+        </TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            data-testid="top-chrome-nav-forward"
+            disabled={!navCanGoForward}
+            aria-label={forwardAriaLabel}
+            aria-keyshortcuts={mac ? 'Meta+BracketRight' : 'Alt+ArrowRight'}
+            onClick={handleNavForward}
+            className="ello-press app-no-drag inline-flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring enabled:hover:bg-accent enabled:hover:text-foreground disabled:cursor-default disabled:opacity-35"
+          >
+            <ArrowRight aria-hidden className="size-3.5" />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">
+          {forwardTooltipLabel} {forwardShortcutLabel}
+        </TooltipContent>
+      </Tooltip>
+    </div>
+  );
+
   return (
     <ShellChromeContext.Provider value={chrome}>
       <TopChromeSlotsContext.Provider value={slots}>
+        {inRouter ? (
+          <AppShellNavHistoryBridge navigateRef={routerNavigateRef} />
+        ) : null}
         <a
           href="#composer"
           onClick={(event) => {
@@ -375,29 +533,32 @@ export function AppShell({
                   <span className="truncate text-[12px] font-semibold tracking-tight text-sidebar-foreground">
                     Ello
                   </span>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        data-testid="top-chrome-sidebar-toggle"
-                        aria-label={t('nav.collapseSidebar')}
-                        aria-keyshortcuts={ariaShortcut('app.sidebar')}
-                        onClick={handleToggleSidebarClick}
-                        className="ello-press app-no-drag inline-flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                      >
-                        <PanelLeftClose aria-hidden className="size-4" />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="bottom">
-                      {t('nav.collapseSidebar')} {shortcutText('app.sidebar')}
-                    </TooltipContent>
-                  </Tooltip>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    {navHistoryButtons}
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          data-testid="top-chrome-sidebar-toggle"
+                          aria-label={t('nav.collapseSidebar')}
+                          aria-keyshortcuts={ariaShortcut('app.sidebar')}
+                          onClick={handleToggleSidebarClick}
+                          className="ello-press app-no-drag inline-flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                        >
+                          <PanelLeftClose aria-hidden className="size-4" />
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent side="bottom">
+                        {t('nav.collapseSidebar')} {shortcutText('app.sidebar')}
+                      </TooltipContent>
+                    </Tooltip>
+                  </div>
                 </div>
               ) : (
                 <div
                   data-testid="top-chrome-left"
                   className={cn(
-                    'app-drag-region flex h-full shrink-0 items-center bg-background',
+                    'app-drag-region flex h-full shrink-0 items-center gap-0.5 bg-background',
                     leftZonePadding,
                   )}
                 >
@@ -434,16 +595,23 @@ export function AppShell({
                         : `${t('nav.expandSidebar')} ${shortcutText('app.sidebar')}`}
                     </TooltipContent>
                   </Tooltip>
+                  {navHistoryButtons}
                   <span aria-hidden className="mx-1 h-3.5 w-px bg-border" />
                 </div>
               )
-            ) : showTrafficLightInset ? (
+            ) : (
               <div
                 data-testid="top-chrome-left"
                 onDoubleClick={handleTitlebarDoubleClick}
-                className="app-drag-region h-full w-[76px] shrink-0 bg-background"
-              />
-            ) : null}
+                className={cn(
+                  'app-drag-region flex h-full shrink-0 items-center gap-0.5 bg-background',
+                  leftZonePadding,
+                )}
+              >
+                {navHistoryButtons}
+                <span aria-hidden className="mx-1 h-3.5 w-px bg-border" />
+              </div>
+            )}
 
             {/* Main Zone */}
             <div

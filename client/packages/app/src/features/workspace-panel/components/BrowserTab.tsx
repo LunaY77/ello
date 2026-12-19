@@ -3,6 +3,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import {
+  HIDDEN_BROWSER_BOUNDS,
+  collectObservedLayoutElements,
+  computeNormalizedBounds,
+  createBrowserBoundsSyncScheduler,
+  isLayoutTransitionProperty,
+  type BrowserBoundsSyncScheduler,
+  type BrowserBoundsTuple,
+} from './browser-bounds-sync';
+import {
   createBrowserHandoffApi,
   type BrowserControlOwner,
   type BrowserHandoffApi,
@@ -66,7 +75,17 @@ import {
   useNativeBrowserOccludedCount,
   useOverlaysActions,
 } from '@/store/overlays';
-import { getWorkbenchActions } from '@/store/workbench';
+import {
+  useFontSize,
+  useRightPanelPrefs,
+  useSidebarPrefs,
+} from '@/store/prefs';
+import {
+  getWorkbenchActions,
+  useActiveSpaceKey,
+  useRpMax,
+  useSpaceLayout,
+} from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const EMPTY_BROWSER_COMMENTS: readonly BrowserElementComment[] = [];
@@ -286,6 +305,18 @@ export function BrowserTab({
   const sessionComments =
     sessionDraft.browserComments ?? EMPTY_BROWSER_COMMENTS;
 
+  // 订阅影响浏览器绝对坐标的布局状态（侧栏折叠/宽度、右栏开关/宽度、字号缩放、分屏比例与激活标签）
+  const sidebarPrefs = useSidebarPrefs();
+  const rightPanelPrefs = useRightPanelPrefs();
+  const fontSize = useFontSize();
+  const rpMax = useRpMax();
+  const activeSpaceKey = useActiveSpaceKey();
+  const activeSpaceLayout = useSpaceLayout(activeSpaceKey);
+  const activeSplitRatio = activeSpaceLayout?.splitRatio ?? null;
+  const activeHasSecondary = Boolean(activeSpaceLayout?.secondary);
+  const activePrimaryTabId = activeSpaceLayout?.primary.activeTabId ?? '';
+  const activeSecondaryTabId = activeSpaceLayout?.secondary?.activeTabId ?? '';
+
   const inspectLabels = useMemo<BrowserInspectLabels>(
     () => ({
       placeholder: t('browser.commentPlaceholder'),
@@ -443,26 +474,17 @@ export function BrowserTab({
   }, [nativeViewVisible]);
 
   const recreatingRef = useRef(false);
+  const boundsSchedulerRef = useRef<BrowserBoundsSyncScheduler | null>(null);
 
-  const pushCurrentBounds = useCallback(
-    (visible: boolean) => {
-      const hostEl = hostRef.current;
-      if (!hostEl) return;
+  const dispatchBoundsToDesktop = useCallback(
+    (nextBounds: BrowserBoundsTuple) => {
       if (!isElectronDesktop() || !tabCreatedRef.current) return;
-      const rect = hostEl.getBoundingClientRect();
-      const nextBounds = {
-        x: Math.max(0, Math.round(rect.left)),
-        y: Math.max(0, Math.round(rect.top)),
-        width: Math.max(0, Math.round(rect.width)),
-        height: Math.max(0, Math.round(rect.height)),
-        visible,
-      };
       void syncBrowserTabBounds(browserTabId, nextBounds).catch(
         (err: unknown) => {
           // 若后台隐藏保活池（6-LRU）回收了该视图，再次可见时按保留 URL 自动重建
           const msg = err instanceof Error ? err.message : String(err);
           if (
-            !visible ||
+            !nextBounds.visible ||
             recreatingRef.current ||
             !mountedRef.current ||
             !latestUrlRef.current.trim() ||
@@ -504,15 +526,31 @@ export function BrowserTab({
 
     tabCreatedRef.current = false;
     lastSyncedDesktopUrlRef.current = '';
-    const initialUrl = latestUrlRef.current.trim();
-    const initialVisible =
-      Boolean(initialUrl) &&
+    const isEffectivelyVisible = () =>
+      mountedRef.current &&
       nativeViewVisibleRef.current &&
       !hasActiveDomOverlay() &&
       !occludedRef.current;
 
+    const initialUrl = latestUrlRef.current.trim();
+    const initialVisible = Boolean(initialUrl) && isEffectivelyVisible();
+    const initialBounds = computeNormalizedBounds(
+      hostEl.getBoundingClientRect(),
+      initialVisible,
+    );
+
+    const scheduler = createBrowserBoundsSyncScheduler({
+      measure: () => {
+        const el = hostRef.current;
+        if (!el || !el.isConnected) return null;
+        return el.getBoundingClientRect();
+      },
+      isVisible: isEffectivelyVisible,
+      onBoundsChange: dispatchBoundsToDesktop,
+    });
+    boundsSchedulerRef.current = scheduler;
+
     if (isElectronDesktop() && initialUrl) {
-      const rect = hostEl.getBoundingClientRect();
       tabCreatedRef.current = true;
       lastSyncedDesktopUrlRef.current = initialUrl;
       void createDesktopBrowserTab({
@@ -520,13 +558,7 @@ export function BrowserTab({
         profileId: 'default',
         url: initialUrl,
         allowedLocalRoot: allowedLocalRootRef.current,
-        bounds: {
-          x: Math.max(0, Math.round(rect.left)),
-          y: Math.max(0, Math.round(rect.top)),
-          width: Math.max(0, Math.round(rect.width)),
-          height: Math.max(0, Math.round(rect.height)),
-          visible: initialVisible,
-        },
+        bounds: initialBounds,
       })
         .then((snap) => {
           applyDesktopSnapshot(snap);
@@ -537,33 +569,58 @@ export function BrowserTab({
         .catch(() => undefined);
     }
 
-    pushCurrentBounds(initialVisible);
+    scheduler.syncNow({ visibleOverride: initialVisible });
 
+    // 同时监听 hostEl、关键祖先布局容器、左右伸缩侧栏与 documentElement，
+    // 即使 hostEl 宽高不变仅发生水平/垂直平移（侧栏收起展开/分屏拖移）也能立即触发帧同步。
     let resizeObserver: ResizeObserver | null = null;
-    let resizeRaf: number | null = null;
     if (typeof ResizeObserver !== 'undefined') {
       resizeObserver = new ResizeObserver((entries) => {
-        const rect = entries[0]?.contentRect;
-        if (resizeRaf !== null) {
-          cancelAnimationFrame(resizeRaf);
-        }
-        // 使用 rAF 合并分屏拖拽期间的高频矩形更新，避免主进程 IPC 抖动
-        resizeRaf = requestAnimationFrame(() => {
-          resizeRaf = null;
-          if (!mountedRef.current) return;
-          if (rect && (rect.width === 0 || rect.height === 0)) {
-            pushCurrentBounds(false);
+        if (!mountedRef.current) return;
+        const currentHost = hostRef.current;
+        for (const entry of entries) {
+          if (
+            entry.target === currentHost &&
+            (entry.contentRect.width <= 0 || entry.contentRect.height <= 0)
+          ) {
+            scheduler.hideNow();
             return;
           }
-          pushCurrentBounds(
-            nativeViewVisibleRef.current &&
-              !hasActiveDomOverlay() &&
-              !occludedRef.current,
-          );
-        });
+        }
+        scheduler.scheduleSettle();
       });
-      resizeObserver.observe(hostEl);
+      for (const observedEl of collectObservedLayoutElements(hostEl)) {
+        resizeObserver.observe(observedEl);
+      }
     }
+
+    const onViewportLayoutShift = () => {
+      if (!mountedRef.current) return;
+      scheduler.scheduleSettle();
+    };
+    window.addEventListener('resize', onViewportLayoutShift, { passive: true });
+    window.addEventListener('scroll', onViewportLayoutShift, {
+      capture: true,
+      passive: true,
+    });
+    const visualViewport = window.visualViewport;
+    visualViewport?.addEventListener('resize', onViewportLayoutShift);
+    visualViewport?.addEventListener('scroll', onViewportLayoutShift);
+
+    // 捕获布局类 CSS 过渡（如侧栏 500ms width / 分屏 220ms flex-basis），逐帧跟随坐标直到过渡完成
+    const onTransitionRun = (event: TransitionEvent) => {
+      if (!mountedRef.current) return;
+      if (!isLayoutTransitionProperty(event.propertyName)) return;
+      scheduler.notifyTransitionStart();
+    };
+    const onTransitionEnd = (event: TransitionEvent) => {
+      if (!mountedRef.current) return;
+      if (!isLayoutTransitionProperty(event.propertyName)) return;
+      scheduler.notifyTransitionEnd();
+    };
+    document.addEventListener('transitionrun', onTransitionRun, true);
+    document.addEventListener('transitionend', onTransitionEnd, true);
+    document.addEventListener('transitioncancel', onTransitionEnd, true);
 
     // 监听 DOM 浮层开关，确保下拉菜单/弹窗打开时原生 WebContentsView 立即退让，关闭后立即恢复
     let mutationObserver: MutationObserver | null = null;
@@ -583,22 +640,26 @@ export function BrowserTab({
     }
 
     return () => {
-      if (resizeRaf !== null) {
-        cancelAnimationFrame(resizeRaf);
-      }
+      window.removeEventListener('resize', onViewportLayoutShift);
+      window.removeEventListener('scroll', onViewportLayoutShift, true);
+      visualViewport?.removeEventListener('resize', onViewportLayoutShift);
+      visualViewport?.removeEventListener('scroll', onViewportLayoutShift);
+      document.removeEventListener('transitionrun', onTransitionRun, true);
+      document.removeEventListener('transitionend', onTransitionEnd, true);
+      document.removeEventListener('transitioncancel', onTransitionEnd, true);
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
+      scheduler.dispose();
+      if (boundsSchedulerRef.current === scheduler) {
+        boundsSchedulerRef.current = null;
+      }
       if (isElectronDesktop() && tabCreatedRef.current) {
-        void syncBrowserTabBounds(browserTabId, {
-          x: 0,
-          y: 0,
-          width: 0,
-          height: 0,
-          visible: false,
-        }).catch(() => undefined);
+        void syncBrowserTabBounds(browserTabId, HIDDEN_BROWSER_BOUNDS).catch(
+          () => undefined,
+        );
       }
     };
-  }, [applyDesktopSnapshot, browserTabId, mode, pushCurrentBounds]);
+  }, [applyDesktopSnapshot, browserTabId, dispatchBoundsToDesktop, mode]);
 
   // 当外部复用已有 BrowserTab 并更新 url prop 时，同步驱动原生 WebContentsView 创建或导航，避免地址栏变了但画面停留旧页。
   useEffect(() => {
@@ -612,22 +673,17 @@ export function BrowserTab({
       ? (() => {
           tabCreatedRef.current = true;
           const rect = hostRef.current?.getBoundingClientRect();
+          const initialVisible =
+            nativeViewVisibleRef.current &&
+            !hasActiveDomOverlay() &&
+            !occludedRef.current;
           return createDesktopBrowserTab({
             browserTabId,
             profileId: 'default',
             url: nextUrl,
             allowedLocalRoot: root,
             bounds: rect
-              ? {
-                  x: Math.max(0, Math.round(rect.left)),
-                  y: Math.max(0, Math.round(rect.top)),
-                  width: Math.max(0, Math.round(rect.width)),
-                  height: Math.max(0, Math.round(rect.height)),
-                  visible:
-                    nativeViewVisibleRef.current &&
-                    !hasActiveDomOverlay() &&
-                    !occludedRef.current,
-                }
+              ? computeNormalizedBounds(rect, initialVisible)
               : undefined,
           });
         })()
@@ -660,8 +716,55 @@ export function BrowserTab({
   // 当浮层状态、空状态、错误态或路由激活态（usePaneActive）切换时，实时同步原生视图可见性与最新坐标
   useEffect(() => {
     if (mode !== 'desktop') return;
-    pushCurrentBounds(nativeViewVisible);
-  }, [mode, nativeViewVisible, pushCurrentBounds]);
+    const scheduler = boundsSchedulerRef.current;
+    if (!scheduler) return;
+    if (!nativeViewVisible) {
+      scheduler.hideNow();
+      return;
+    }
+    scheduler.scheduleSettle({ minFrames: 4, stableFrames: 4 });
+  }, [mode, nativeViewVisible]);
+
+  // 原生视图建页/重建就绪后强制刷新一次最新坐标，消除建页异步窗口期内发生的布局偏移
+  useEffect(() => {
+    if (mode !== 'desktop' || tabReadySeq === 0) return;
+    const scheduler = boundsSchedulerRef.current;
+    if (!scheduler) return;
+    scheduler.resetLastSent();
+    if (!nativeViewVisibleRef.current) {
+      scheduler.hideNow({ force: true });
+    } else {
+      scheduler.syncNow({ force: true });
+      scheduler.scheduleSettle({ minFrames: 4, stableFrames: 4 });
+    }
+  }, [mode, tabReadySeq]);
+
+  const showControlBanner =
+    liveHandoff !== null || controlOwner === 'human' || agentActive;
+
+  // 布局 store 状态变化（左侧栏折叠/宽、右侧栏开关/宽、分屏比例、激活标签、子标签条或接管横幅显隐）时主动启动帧同步
+  useEffect(() => {
+    if (mode !== 'desktop' || !nativeViewVisibleRef.current) return;
+    boundsSchedulerRef.current?.scheduleSettle({
+      minFrames: 6,
+      stableFrames: 4,
+    });
+  }, [
+    mode,
+    sidebarPrefs.collapsed,
+    sidebarPrefs.width,
+    rightPanelPrefs.open,
+    rightPanelPrefs.width,
+    fontSize,
+    rpMax,
+    activeSpaceKey,
+    activeSplitRatio,
+    activeHasSecondary,
+    activePrimaryTabId,
+    activeSecondaryTabId,
+    subTabs.length,
+    showControlBanner,
+  ]);
 
   // Subscribe to Electron main process browser events (agent cursor, handoff banner, tab lifecycle, element comments)
   useEffect(() => {
@@ -778,16 +881,12 @@ export function BrowserTab({
                 url: targetUrl,
                 allowedLocalRoot: root,
                 bounds: rect
-                  ? {
-                      x: Math.max(0, Math.round(rect.left)),
-                      y: Math.max(0, Math.round(rect.top)),
-                      width: Math.max(0, Math.round(rect.width)),
-                      height: Math.max(0, Math.round(rect.height)),
-                      visible:
-                        paneActiveRef.current &&
+                  ? computeNormalizedBounds(
+                      rect,
+                      paneActiveRef.current &&
                         !hasActiveDomOverlay() &&
                         !occludedRef.current,
-                    }
+                    )
                   : undefined,
               });
             })()
@@ -1339,9 +1438,6 @@ export function BrowserTab({
       if (mountedRef.current) setHandoffBusy(false);
     }
   };
-
-  const showControlBanner =
-    liveHandoff !== null || controlOwner === 'human' || agentActive;
 
   return (
     <div

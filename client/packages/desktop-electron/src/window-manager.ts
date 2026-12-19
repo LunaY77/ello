@@ -886,7 +886,11 @@ export class WindowManager implements CdpTargetResolver {
     });
   }
 
-  /** 同步渲染器 `ResizeObserver` 上报的 `WebContentsView` 布局位置与可见态。 */
+  /**
+   * 同步渲染器上报的 `WebContentsView` 布局位置与可见态：
+   * - 不可见或宽/高 `<= 0` 时立即将缓存坐标与原生视图双双归零并从窗口摘除，杜绝旧坐标滞留覆盖对话区；
+   * - 可见态在挂载前后显式应用最新整数矩形，避免 macOS 重新挂载时闪现旧坐标帧。
+   */
   setTabBounds(
     browserTabId: string,
     boundsInput: BrowserTabBoundsInput,
@@ -895,28 +899,32 @@ export class WindowManager implements CdpTargetResolver {
     const bounds = sanitizeBounds(boundsInput);
     const shouldShow =
       boundsInput.visible && bounds.width > 0 && bounds.height > 0;
-    tab.bounds = bounds;
+    const effectiveBounds: ElectronRectangle = shouldShow
+      ? bounds
+      : { x: 0, y: 0, width: 0, height: 0 };
+    tab.bounds = effectiveBounds;
     tab.visible = shouldShow;
     if (shouldShow) {
       this.touchTab(tab);
     }
 
     const mainWindow = this.getMainWindow();
-    if (mainWindow) {
-      if (shouldShow && !tab.attachedToWindow) {
+    if (shouldShow) {
+      tab.view.setBounds(effectiveBounds);
+      tab.view.setVisible?.(true);
+      if (mainWindow && !tab.attachedToWindow) {
         mainWindow.contentView.addChildView(tab.view);
         tab.attachedToWindow = true;
-      } else if (!shouldShow && tab.attachedToWindow) {
+      }
+      // 挂载后再次同步 bounds，消除 macOS NSView 首次挂载时的旧 frame 偏移
+      tab.view.setBounds(effectiveBounds);
+    } else {
+      tab.view.setVisible?.(false);
+      tab.view.setBounds(effectiveBounds);
+      if (mainWindow && tab.attachedToWindow) {
         mainWindow.contentView.removeChildView(tab.view);
         tab.attachedToWindow = false;
       }
-    }
-
-    tab.view.setBounds(
-      shouldShow ? bounds : { x: 0, y: 0, width: 0, height: 0 },
-    );
-    tab.view.setVisible?.(shouldShow);
-    if (!shouldShow) {
       this.evictExcessHiddenTabs(browserTabId);
     }
     return this.snapshotTab(tab);
