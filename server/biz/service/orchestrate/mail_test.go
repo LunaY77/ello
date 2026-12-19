@@ -3,6 +3,7 @@ package orchestrate_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -352,5 +353,38 @@ func TestMailboxRoutingByBotNameAndIDCreatesDelegationAndWakes(t *testing.T) {
 	}
 	if replyRes.Message.ReplyToMsgID == nil || *replyRes.Message.ReplyToMsgID != askRes.Message.ID {
 		t.Fatalf("unexpected reply message: %+v", replyRes.Message)
+	}
+
+	// Verify all three scheduled deliveries (Send, Ask, Reply) carry exact from_session_id headers.
+	sched.mu.Lock()
+	subs := append([]string(nil), make([]string, len(sched.submissions))...)
+	for i, s := range sched.submissions {
+		subs[i] = s.Text
+	}
+	sched.mu.Unlock()
+	if len(subs) != 3 {
+		t.Fatalf("expected 3 scheduled mail deliveries (send, ask, reply), got %d", len(subs))
+	}
+	wantHeaders := []struct {
+		label         string
+		kind          string
+		fromBotID     string
+		msgID         string
+		swarmID       string
+		fromSessionID string
+	}{
+		{"send", "task", lead.BotID, res1.Message.ID, res1.Message.SwarmID, lead.SessionID},
+		{"ask", "question", lead.BotID, askRes.Message.ID, askRes.Message.SwarmID, lead.SessionID},
+		{"reply", "reply", helper.BotID, replyRes.Message.ID, replyRes.Message.SwarmID, delegID},
+	}
+	for i, want := range wantHeaders {
+		firstLine := strings.SplitN(subs[i], "\n", 2)[0]
+		expected := "[mail:" + want.kind + "] from=" + want.fromBotID +
+			" msg_id=" + want.msgID +
+			" swarm_id=" + want.swarmID +
+			" from_session_id=" + want.fromSessionID
+		if firstLine != expected {
+			t.Fatalf("%s delivery header = %q, want %q", want.label, firstLine, expected)
+		}
 	}
 }

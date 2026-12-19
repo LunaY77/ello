@@ -16,11 +16,14 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
+	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	conncore "github.com/LunaY77/ello/server/biz/service/connector/core"
 	"github.com/LunaY77/ello/server/biz/service/connector/github"
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
+	"github.com/LunaY77/ello/server/biz/service/permission"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/configs"
 )
 
@@ -692,5 +695,197 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 	}
 	if after := runtime.NumGoroutine(); after > baseGoroutines+10 {
 		t.Fatalf("possible goroutine leak after Shutdown: before=%d after=%d", baseGoroutines, after)
+	}
+}
+
+// TestPermissionApprovalBridgeFullAccessAllowsL2AndHardBlocksL3 verifies that
+// the production PermissionApprovalBridge wired by domains.go enables
+// AllowFullAccess so full_access Bots execute L2 commands without raising
+// interactive Inbox approvals, keeps all L3 guardrails (l3_shell_blocked and
+// l3_ello_db) non-bypassable, and still prompts interactively in ask mode.
+func TestPermissionApprovalBridgeFullAccessAllowsL2AndHardBlocksL3(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	workDir := filepath.Join(tmp, "work")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatalf("mkdir workDir: %v", err)
+	}
+
+	cfg := DefaultConfig()
+	cfg.Server.Addr = "127.0.0.1:0"
+	cfg.Database.Path = filepath.Join(tmp, "ello.db")
+
+	rt, err := New(ctx, Options{
+		Config:       cfg,
+		DataDir:      tmp,
+		InternalAddr: "127.0.0.1:0",
+		RefusePublic: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+
+	now := rt.DB.NowISO()
+	if err := rt.DB.WriterDB.Create(&model.Bot{
+		ID: "bot_perm_1", Name: "perm-bot", NameKey: "perm-bot", DefaultHarnessID: "agy", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	if err := rt.DB.WriterDB.Create(&model.Session{
+		ID: "sess_perm_1", SessionKind: "home", BotID: "bot_perm_1", HarnessID: "agy", Title: "Home", Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	if err := rt.DB.WriterDB.Create(&model.Run{
+		ID: "run_perm_1", SessionID: "sess_perm_1", BotID: "bot_perm_1", HarnessID: "agy", Status: "running", TriggerKind: "user", CreatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed run: %v", err)
+	}
+
+	inboxSvc, err := inbox.NewService(rt.DB, nil)
+	if err != nil {
+		t.Fatalf("inbox.NewService: %v", err)
+	}
+	bridge := buildPermissionApprovalBridge(tmp, &domainBundle{
+		permissionEng: permission.NewEngine(nil, nil),
+		inboxSvc:      inboxSvc,
+		askWaiters:    inbox.NewAskWaiterRegistry(),
+	})
+	if !bridge.Policy.AllowFullAccess {
+		t.Fatal("expected production PermissionApprovalBridge.Policy.AllowFullAccess to be true")
+	}
+	if bridge.Policy.ElloHome != tmp {
+		t.Fatalf("expected ElloHome=%q, got %q", tmp, bridge.Policy.ElloHome)
+	}
+
+	countInboxApprovals := func(t *testing.T) int64 {
+		t.Helper()
+		var n int64
+		if err := rt.DB.ReaderDB.WithContext(ctx).Model(&model.InboxItem{}).
+			Where("kind = ?", inbox.KindCmd).Count(&n).Error; err != nil {
+			t.Fatalf("count inbox approvals: %v", err)
+		}
+		return n
+	}
+
+	protectedDBJSON, err := json.Marshal(filepath.Join(tmp, "ello.db"))
+	if err != nil {
+		t.Fatalf("marshal db path: %v", err)
+	}
+
+	cases := []struct {
+		name         string
+		tool         string
+		rawArgs      string
+		cwd          string
+		wantApproved bool
+	}{
+		{
+			name:         "full_access allows L2 run_command",
+			tool:         "run_command",
+			rawArgs:      `{"command":"echo ok && curl https://example.com"}`,
+			cwd:          workDir,
+			wantApproved: true,
+		},
+		{
+			name:         "full_access allows L2 bash",
+			tool:         "bash",
+			rawArgs:      `{"command":"python3 -c 'print(1)'"}`,
+			cwd:          workDir,
+			wantApproved: true,
+		},
+		{
+			name:         "full_access hard-blocks L3 vault CLI",
+			tool:         "run_command",
+			rawArgs:      `{"command":"op item get secret"}`,
+			cwd:          workDir,
+			wantApproved: false,
+		},
+		{
+			name:         "full_access hard-blocks L3 macOS keychain CLI",
+			tool:         "run_command",
+			rawArgs:      `{"command":"security find-generic-password -s ello"}`,
+			cwd:          workDir,
+			wantApproved: false,
+		},
+		{
+			name:         "full_access hard-blocks L3 ello.db absolute path",
+			tool:         "read_file",
+			rawArgs:      `{"file_path":` + string(protectedDBJSON) + `}`,
+			cwd:          workDir,
+			wantApproved: false,
+		},
+		{
+			name:         "full_access hard-blocks L3 ello.db relative to CWD",
+			tool:         "read_file",
+			rawArgs:      `{"file_path":"./ello.db"}`,
+			cwd:          tmp,
+			wantApproved: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dec, dErr := bridge.Decide(ctx, core.ApprovalRequest{
+				RequestID:      "apr_test",
+				RunID:          "run_perm_1",
+				SessionID:      "sess_perm_1",
+				BotID:          "bot_perm_1",
+				HarnessID:      sse.HarnessAgy,
+				ToolName:       tc.tool,
+				Arguments:      permission.ToolInputFromJSON(json.RawMessage(tc.rawArgs)),
+				RawArguments:   json.RawMessage(tc.rawArgs),
+				PermissionMode: permission.ModeFullAccess,
+				CWD:            tc.cwd,
+			})
+			if dErr != nil {
+				t.Fatalf("Decide error: %v", dErr)
+			}
+			if dec.Approved != tc.wantApproved {
+				t.Fatalf("Decide approved=%v want=%v (reason=%q)", dec.Approved, tc.wantApproved, dec.Reason)
+			}
+			if !tc.wantApproved && strings.TrimSpace(dec.Reason) == "" {
+				t.Fatalf("expected non-empty L3 block reason for %s", tc.name)
+			}
+		})
+	}
+	if got := countInboxApprovals(t); got != 0 {
+		t.Fatalf("expected 0 interactive Inbox approval items under full_access, got %d", got)
+	}
+
+	// Verify ask mode still routes L2 run_command to interactive Inbox approval.
+	askCtx, cancelAsk := context.WithCancel(ctx)
+	doneCh := make(chan core.ApprovalDecision, 1)
+	go func() {
+		dec, _ := bridge.Decide(askCtx, core.ApprovalRequest{
+			RequestID:      "apr_ask_1",
+			RunID:          "run_perm_1",
+			SessionID:      "sess_perm_1",
+			BotID:          "bot_perm_1",
+			HarnessID:      sse.HarnessAgy,
+			ToolName:       "run_command",
+			Arguments:      permission.ToolInputFromJSON(json.RawMessage(`{"command":"echo ok && curl https://example.com"}`)),
+			RawArguments:   json.RawMessage(`{"command":"echo ok && curl https://example.com"}`),
+			PermissionMode: permission.ModeAsk,
+			CWD:            workDir,
+		})
+		doneCh <- dec
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && countInboxApprovals(t) == 0 {
+		runtime.Gosched()
+	}
+	if got := countInboxApprovals(t); got != 1 {
+		cancelAsk()
+		t.Fatalf("expected 1 interactive Inbox approval item under ask mode, got %d", got)
+	}
+	cancelAsk()
+	askDec := <-doneCh
+	if askDec.Approved {
+		t.Fatalf("expected cancelled ask-mode approval to deny, got %+v", askDec)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -667,5 +668,46 @@ func TestSwarmVerifierTimeoutKillsGrandchildPromptly(t *testing.T) {
 	}
 	if elapsed > 4*time.Second {
 		t.Fatalf("expected verifier timeout to reap grandchild promptly (<4s), took %s", elapsed)
+	}
+}
+
+func TestSwarmTaskDispatchHeaderIncludesFromSessionID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+	sched := newStubScheduler()
+
+	coord := seedBotAndSession(t, db, "lead-hdr", "native", nil, nil)
+	worker := seedBotAndSession(t, db, "worker-hdr", "native", nil, nil)
+
+	swarmSvc, err := swarm.NewSwarmService(db, swarm.WithSwarmScheduler(sched))
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+	spawned, err := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		DispatchRun:          true,
+		Spec: swarm.SpawnSpec{
+			To:    worker.BotID,
+			Title: "Header check",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+
+	sched.mu.Lock()
+	defer sched.mu.Unlock()
+	if len(sched.submissions) != 1 {
+		t.Fatalf("expected 1 swarm dispatch submission, got %d", len(sched.submissions))
+	}
+	firstLine := strings.SplitN(sched.submissions[0].Text, "\n", 2)[0]
+	wantPrefix := "[swarm:task] task_id=" + spawned.Task.ID +
+		" dispatch_id=" + spawned.Dispatch.ID +
+		" attempt=1 swarm_id=" + spawned.Task.SwarmID +
+		" from_session_id=" + coord.SessionID
+	if firstLine != wantPrefix {
+		t.Fatalf("swarm dispatch header = %q, want %q", firstLine, wantPrefix)
 	}
 }

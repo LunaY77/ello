@@ -814,10 +814,7 @@ func (s *Service) dispatchToScheduler(
 		d := "skipped"
 		return nil, &d, dispatch
 	}
-	text := fmt.Sprintf(
-		"[swarm:task] task_id=%s dispatch_id=%s attempt=%d swarm_id=%s\nTitle: %s\nSpec: %s",
-		task.ID, dispatch.ID, dispatch.Attempt, task.SwarmID, task.Title, task.SpecJSON,
-	)
+	text := formatSwarmTaskDeliveryText(task, dispatch)
 	sub, err := s.scheduler.SubmitMessage(ctx, ports.RunSubmissionRequest{
 		SessionID:    dispatch.SessionID,
 		InputID:      "sdsp:" + dispatch.ID,
@@ -867,6 +864,20 @@ func (s *Service) dispatchToScheduler(
 	}
 	disp := sub.Disposition
 	return sub.RunID, &disp, dispatch
+}
+
+// formatSwarmTaskDeliveryText renders the `[swarm:task]` wakeup prompt sent to
+// a worker session, appending `from_session_id=<coordinator_session_id>` when
+// non-empty so clients can navigate back to the originating coordinator thread.
+func formatSwarmTaskDeliveryText(task *model.SwarmTask, dispatch *model.SwarmDispatch) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "[swarm:task] task_id=%s dispatch_id=%s attempt=%d swarm_id=%s", task.ID, dispatch.ID, dispatch.Attempt, task.SwarmID)
+	if coordSID := strings.TrimSpace(task.CoordinatorSessionID); coordSID != "" {
+		b.WriteString(" from_session_id=")
+		b.WriteString(coordSID)
+	}
+	fmt.Fprintf(&b, "\nTitle: %s\nSpec: %s", task.Title, task.SpecJSON)
+	return b.String()
 }
 
 func (s *Service) notifyCoordinatorSettled(
