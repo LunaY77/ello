@@ -28,11 +28,16 @@ export function NeedsYouInlinePrompt({
   active = false,
   onOpen,
 }: NeedsYouInlinePromptProps) {
+  const normalizedItemId = itemId.trim();
+  const hasValidWorkItemId =
+    normalizedItemId.length > 0 && !/^inb[_-]/i.test(normalizedItemId);
+
   const handleOpen = () => {
+    if (!hasValidWorkItemId) return;
     getPrefsActions().setRightPanelOpen(true);
     getWorkbenchActions().setActiveTab('items');
-    getWorkbenchActions().selectItem(itemId);
-    onOpen?.(itemId);
+    getWorkbenchActions().selectItem(normalizedItemId);
+    onOpen?.(normalizedItemId);
   };
 
   if (resolvedAnswer) {

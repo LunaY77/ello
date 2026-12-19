@@ -96,7 +96,7 @@ export class Notifier {
 
     if (
       delta.entity === 'run' &&
-      delta.op === 'updated' &&
+      (delta.op === 'updated' || delta.op === 'state_changed') &&
       delta.payload.status === 'completed'
     ) {
       if (!this.#allowed('answer')) return;

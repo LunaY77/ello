@@ -173,7 +173,7 @@ export const TimelineToolRow = memo(function TimelineToolRow({
       data-tool-outcome={tool.status}
       data-tool-failed={isFailed ? 'true' : 'false'}
       data-chevron-slot={needsChevronSlot ? 'true' : 'false'}
-      className="@container"
+      className="@container w-full max-w-full min-w-0"
     >
       {expandable ? (
         <button
@@ -275,7 +275,11 @@ const TimelineToolGroupRow = memo(function TimelineToolGroupRow({
       : '';
 
   return (
-    <div data-testid="timeline-tool-group" data-group-category={group.category}>
+    <div
+      data-testid="timeline-tool-group"
+      data-group-category={group.category}
+      className="w-full max-w-full min-w-0"
+    >
       <button
         type="button"
         aria-expanded={open}

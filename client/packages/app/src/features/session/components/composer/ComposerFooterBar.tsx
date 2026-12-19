@@ -126,13 +126,11 @@ export function ComposerFooterBar({
     () => worktrees.find((wt) => wt.id === selectedWorktreeId) ?? null,
     [selectedWorktreeId, worktrees],
   );
+  // 严禁在当前会话未绑定（selectedProjectId === null && selectedWorktreeId === null）时兜底伪造 projects[0]
   const activeProject = useMemo(() => {
     const pid = activeWorktree?.project_id ?? selectedProjectId;
-    if (pid) {
-      const found = projects.find((p) => p.id === pid);
-      if (found) return found;
-    }
-    return projects[0] ?? null;
+    if (!pid) return null;
+    return projects.find((p) => p.id === pid) ?? null;
   }, [activeWorktree?.project_id, projects, selectedProjectId]);
 
   const activeBranch = useMemo(() => {
@@ -145,8 +143,10 @@ export function ComposerFooterBar({
       const first = worktrees.find((wt) => wt.project_id === activeProject.id);
       if (first?.branch) return first.branch;
     }
-    return 'main';
+    return null;
   }, [activeProject, activeWorktree?.branch, worktrees]);
+
+  const isWorkspaceBound = Boolean(activeProject || activeWorktree);
 
   // 零首帧闪烁守卫：projects 仍在首次加载且无数据时不渲染 0 项目 CTA
   if (projects.length === 0 && projectsPending && !hasProjectsData) {
@@ -283,22 +283,37 @@ export function ComposerFooterBar({
               <button
                 type="button"
                 data-testid="composer-worktree-trigger"
+                data-workspace-bound={isWorkspaceBound ? 'true' : 'false'}
                 title={t('composer.selectWorktree')}
                 className="inline-flex h-6 min-w-0 flex-1 items-center gap-1.5 overflow-hidden rounded-[6px] px-1.5 text-left transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
               >
-                <GitBranch aria-hidden className="size-3 shrink-0" />
-                {activeProject && (
-                  <span className="ello-composer-footer-project shrink-0 truncate font-medium text-foreground/80">
-                    {activeProject.name}
-                    <span className="mx-1 text-muted-foreground">/</span>
-                  </span>
+                {isWorkspaceBound ? (
+                  <>
+                    <GitBranch aria-hidden className="size-3 shrink-0" />
+                    {activeProject && (
+                      <span className="ello-composer-footer-project shrink-0 truncate font-medium text-foreground/80">
+                        {activeProject.name}
+                        <span className="mx-1 text-muted-foreground">/</span>
+                      </span>
+                    )}
+                    <span
+                      data-testid="composer-worktree-branch"
+                      className="min-w-0 truncate font-mono"
+                    >
+                      {activeBranch ?? 'main'}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <FolderGit2 aria-hidden className="size-3 shrink-0" />
+                    <span
+                      data-testid="composer-worktree-unbound"
+                      className="min-w-0 truncate"
+                    >
+                      {t('composer.unboundWorkspace')}
+                    </span>
+                  </>
                 )}
-                <span
-                  data-testid="composer-worktree-branch"
-                  className="min-w-0 truncate font-mono"
-                >
-                  {activeBranch}
-                </span>
               </button>
             </PopoverTrigger>
             <PopoverContent

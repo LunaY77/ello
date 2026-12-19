@@ -46,6 +46,7 @@ import {
   useSessions,
   useShell,
 } from '@/features/connection';
+import { resolveDefaultSessionWorkspace } from '@/features/session';
 import {
   CreateWorktreeDialog,
   type CreateWorktreesInput,
@@ -372,9 +373,15 @@ export function CommandPaletteDialog({
       toast.info(t('home.needBot'));
       return;
     }
+    const workspace = resolveDefaultSessionWorkspace({
+      bot: targetBot,
+      worktrees,
+    });
     try {
       const created = await shell.api.createSession({
         bot_id: targetBot.id,
+        project_id: workspace.projectId,
+        worktree_id: workspace.worktreeId,
         session_kind: 'project',
         title: '',
       });
@@ -383,7 +390,7 @@ export function CommandPaletteDialog({
     } catch (error: unknown) {
       toast.error(describeError(error).text);
     }
-  }, [bots, chip, close, queryClient, shell, t]);
+  }, [bots, chip, close, queryClient, shell, t, worktrees]);
 
   const [focusInputSeq, setFocusInputSeq] = useState(0);
 

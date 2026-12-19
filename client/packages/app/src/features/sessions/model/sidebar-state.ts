@@ -11,6 +11,10 @@ export interface BotAttentionSummary {
   lastActiveAt: string | null;
   latestPreview: string | null;
   avatarStatus: AvatarBadgeStatus;
+  /** 关联最新待处理审批/问询所在的会话 ID（用于精准直达）。 */
+  pendingSessionId?: string | null;
+  /** 最新待处理审批/问询标题（用于悬停提示，避免与 planned 工作项混淆）。 */
+  pendingTitle?: string | null;
 }
 
 /** 文件夹折叠态聚合指标（仅统计组内当前未置顶 Bot，确保收起态与展开态 100% 一致）。 */
@@ -43,17 +47,25 @@ export function computeBotAttention(
   pendingInbox: readonly InboxItem[],
   dnd: NotificationDnd,
 ): BotAttentionSummary {
-  const inboxForBot = pendingInbox.filter(
+  const botPendingInbox = pendingInbox.filter(
     (item) => item.state === 'pending' && item.bot_id === bot.id,
-  ).length;
-  const waitingSessions = botSessions.filter(isSessionNeedsYou).length;
+  );
+  const inboxForBot = botPendingInbox.length;
+  const waitingSessions = botSessions.filter(isSessionNeedsYou);
   const rawNeedsYou = Math.max(
     bot.runtime_summary.pending_inbox_count,
     inboxForBot,
-    waitingSessions,
+    waitingSessions.length,
   );
   const p0Suppressed = dnd.enabled && !dnd.allowP0Bypass;
   const needsYouCount = p0Suppressed ? 0 : rawNeedsYou;
+  const primaryPendingInbox = botPendingInbox[0] ?? null;
+  const pendingSessionId =
+    needsYouCount > 0
+      ? (primaryPendingInbox?.session_id ?? waitingSessions[0]?.id ?? null)
+      : null;
+  const pendingTitle =
+    needsYouCount > 0 ? primaryPendingInbox?.title.trim() || null : null;
 
   const isRunning =
     bot.runtime_summary.active_run_count > 0 ||
@@ -89,6 +101,8 @@ export function computeBotAttention(
     lastActiveAt,
     latestPreview,
     avatarStatus,
+    pendingSessionId,
+    pendingTitle,
   };
 }
 
@@ -150,6 +164,7 @@ export function partitionBotSessions(
   sessions: readonly Session[],
   activeSessionId: string | null,
   maxVisible = DEFAULT_VISIBLE_SESSIONS,
+  pendingSessionIds?: ReadonlySet<string>,
 ): { visible: Session[]; older: Session[] } {
   const exemptIds = new Set<string>();
   for (const s of sessions) {
@@ -157,7 +172,8 @@ export function partitionBotSessions(
       s.pinned ||
       s.id === activeSessionId ||
       isSessionNeedsYou(s) ||
-      isSessionRunning(s)
+      isSessionRunning(s) ||
+      Boolean(pendingSessionIds?.has(s.id))
     ) {
       exemptIds.add(s.id);
     }

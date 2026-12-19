@@ -1,3 +1,7 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
@@ -921,5 +925,54 @@ describe('ProcessTimeline (States A–D)', () => {
     // 可展开已完成项与不可展开运行中项均统一保留 11px Chevron 槽，左图标 deltaX = 0px
     expect(rows[0]).toHaveAttribute('data-chevron-slot', 'true');
     expect(rows[1]).toHaveAttribute('data-chevron-slot', 'true');
+  });
+
+  it('constrains @container tool row wrappers and process-timeline.css rail/batch/row rules to prevent right-edge overflow on long commands', () => {
+    const longCommand =
+      'cd /Users/alandchen/Documents/Code/ello/ello && grep -rn "offer" docs idl cli server/biz client/packages/app/src 2>/dev/null | grep -v node_modules | head -80';
+    const model = buildTimelineModel(
+      [
+        {
+          kind: 'tool',
+          tool: makeTool('long-cmd', {
+            subject: longCommand,
+          }),
+        },
+      ],
+      { live: true, durationMs: 2_000, hasFinalAnswer: false },
+    );
+
+    renderWithProviders(
+      <ProcessTimeline
+        sessionId="s-overflow"
+        timelineKey="run:r-overflow:0"
+        model={model}
+      />,
+    );
+
+    const rowWrapper = screen.getByTestId('timeline-tool-row');
+    expect(rowWrapper).toHaveClass(
+      '@container',
+      'min-w-0',
+      'w-full',
+      'max-w-full',
+    );
+
+    const cssPath = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      './process-timeline.css',
+    );
+    const cssText = readFileSync(cssPath, 'utf8');
+    for (const selector of [
+      '.ello-tl-rail {',
+      '.ello-tl-tool-batch {',
+      '.ello-tl-tool-row {',
+    ]) {
+      const start = cssText.indexOf(selector);
+      expect(start).toBeGreaterThanOrEqual(0);
+      const block = cssText.slice(start, cssText.indexOf('}', start));
+      expect(block).toContain('min-width: 0');
+      expect(block).toContain('max-width: 100%');
+    }
   });
 });

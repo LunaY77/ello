@@ -1,5 +1,7 @@
 import { useMemo } from 'react';
 
+import { resolveDefaultSessionWorkspace } from '../model/session-meta';
+
 import { Composer } from './composer/Composer';
 import { SessionFrame } from './SessionFrame';
 import { PlainHeader } from './SessionHeader';
@@ -7,6 +9,7 @@ import { PendingMessage } from './transcript/PendingMessage';
 
 import {
   ConnectionBanner,
+  useBootstrapWorktrees,
   useBotDetail,
   useBots,
   useSessions,
@@ -21,6 +24,10 @@ export interface NewSessionViewProps {
   lockedBotId?: string;
   /** 显式指定创建会话类型：`home`（主聊）或 `project`（子会话）。 */
   sessionKind?: 'home' | 'project';
+  /** 新建 `project` 会话的优先默认绑定项目 ID（如从当前工作区上下文继承）。 */
+  defaultProjectId?: string | null;
+  /** 新建 `project` 会话的优先默认绑定工作树 ID（如从当前工作区上下文继承）。 */
+  defaultWorktreeId?: string | null;
   /** 隔离每个草稿标签的 Composer 输入草稿键。 */
   draftKeyOverride?: string;
   titleOverride?: string;
@@ -37,6 +44,8 @@ export function NewSessionView(props: NewSessionViewProps) {
   const {
     lockedBotId,
     sessionKind,
+    defaultProjectId = null,
+    defaultWorktreeId = null,
     draftKeyOverride,
     titleOverride,
     onSessionCreated,
@@ -49,6 +58,7 @@ export function NewSessionView(props: NewSessionViewProps) {
     sessionKind === 'home' ||
     (sessionKind === undefined && route?.kind === 'bot');
   const { bots } = useBots({ include_paused: true });
+  const bootstrapWorktrees = useBootstrapWorktrees();
   const botDetailQuery = useBotDetail(routeBotId);
   const homeSessionsQuery = useSessions(
     routeBotId && wantHomeSession
@@ -105,6 +115,26 @@ export function NewSessionView(props: NewSessionViewProps) {
     titleOverride ??
     (wantHomeSession && routeBotId && targetBot ? targetBot.name : '新会话');
 
+  const resolvedKind = sessionKind ?? (wantHomeSession ? 'home' : 'project');
+  const defaultWorkspace = useMemo(
+    () =>
+      resolvedKind === 'project'
+        ? resolveDefaultSessionWorkspace({
+            bot: targetBot,
+            worktrees: bootstrapWorktrees,
+            preferredProjectId: defaultProjectId,
+            preferredWorktreeId: defaultWorktreeId,
+          })
+        : { projectId: null, worktreeId: null },
+    [
+      bootstrapWorktrees,
+      defaultProjectId,
+      defaultWorktreeId,
+      resolvedKind,
+      targetBot,
+    ],
+  );
+
   const resolvedDraftKey =
     draftKeyOverride ?? (routeBotId ? `new:bot:${routeBotId}` : undefined);
 
@@ -135,6 +165,8 @@ export function NewSessionView(props: NewSessionViewProps) {
         key={resolvedDraftKey ?? 'new'}
         sessionId={existingHomeSessionId}
         botId={targetBotId || null}
+        defaultProjectId={defaultWorkspace.projectId}
+        defaultWorktreeId={defaultWorkspace.worktreeId}
         draftKeyOverride={resolvedDraftKey}
         busy={sending || !shell || !targetBotId}
         onSubmit={(text, attachments, meta) => {
@@ -149,16 +181,20 @@ export function NewSessionView(props: NewSessionViewProps) {
               });
             return;
           }
-          const resolvedKind =
-            sessionKind ?? (wantHomeSession ? 'home' : 'project');
+          const boundProjectId =
+            resolvedKind === 'home'
+              ? null
+              : (meta?.projectId ?? defaultWorkspace.projectId ?? null);
+          const boundWorktreeId =
+            resolvedKind === 'home'
+              ? null
+              : (meta?.worktreeId ?? defaultWorkspace.worktreeId ?? null);
           void shell
             .sendNew(
               {
                 bot_id: targetBotId,
-                project_id:
-                  resolvedKind === 'home' ? null : (meta?.projectId ?? null),
-                worktree_id:
-                  resolvedKind === 'home' ? null : (meta?.worktreeId ?? null),
+                project_id: boundProjectId,
+                worktree_id: boundWorktreeId,
                 session_kind: resolvedKind,
                 title: '',
                 model_override: meta?.modelOverride?.model ?? null,

@@ -59,6 +59,12 @@ function patchSessionRecord(
     next.queued_count = patch.queued_count;
   if (typeof patch.bot_id === 'string') next.bot_id = patch.bot_id;
   if (typeof patch.bot_name === 'string') next.bot_name = patch.bot_name;
+  if (typeof patch.project_id === 'string' || patch.project_id === null) {
+    next.project_id = patch.project_id;
+  }
+  if (typeof patch.worktree_id === 'string' || patch.worktree_id === null) {
+    next.worktree_id = patch.worktree_id;
+  }
   if (typeof patch.harness_id === 'string') next.harness_id = patch.harness_id;
   if (typeof patch.ephemeral === 'boolean') next.ephemeral = patch.ephemeral;
   if (typeof patch.archived_at === 'string' || patch.archived_at === null) {
@@ -270,10 +276,11 @@ export class ChangeSyncBridge {
 
     for (const delta of deltas) {
       const { entity, entity_id: id, op, payload, scope, revision } = delta;
+      const isUpdateOp = op === 'updated' || op === 'state_changed';
 
       switch (entity) {
         case 'session': {
-          if (op === 'updated' && Object.keys(payload).length > 0) {
+          if (isUpdateOp && Object.keys(payload).length > 0) {
             qc.setQueryData<Session>(queryKeys.session(id), (prev) =>
               prev ? patchSessionRecord(prev, payload, revision) : prev,
             );
@@ -295,14 +302,19 @@ export class ChangeSyncBridge {
               needsBootstrap = true;
             }
             if (
+              op === 'state_changed' ||
               typeof payload.unread_count === 'number' ||
               typeof payload.last_read_seq === 'number' ||
               typeof payload.latest_seq === 'number' ||
               'archived_at' in payload ||
               typeof payload.muted === 'boolean'
             ) {
-              // 会话未读/已读/归档变更会影响 Bot.runtime_summary.unread_session_count（折叠文件夹聚合徽标）
+              // 会话状态/未读/已读/归档变更会影响 Bot.runtime_summary.unread_session_count（折叠文件夹聚合徽标）
               needsBots = true;
+            }
+            if (op === 'state_changed') {
+              void qc.invalidateQueries({ queryKey: queryKeys.session(id) });
+              void qc.invalidateQueries({ queryKey: ['sessions'] });
             }
           } else if (op === 'deleted') {
             qc.removeQueries({ queryKey: queryKeys.session(id) });
@@ -334,7 +346,7 @@ export class ChangeSyncBridge {
         }
         case 'bot': {
           needsBootstrap = true;
-          if (op === 'updated' && Object.keys(payload).length > 0) {
+          if (isUpdateOp && Object.keys(payload).length > 0) {
             this.#patchPagedLists<Bot>(['bots'], (b) =>
               b.id === id ? patchBotRecord(b, payload, revision) : b,
             );
@@ -396,7 +408,7 @@ export class ChangeSyncBridge {
           break;
         }
         case 'workflow': {
-          if (op === 'updated' && Object.keys(payload).length > 0) {
+          if (isUpdateOp && Object.keys(payload).length > 0) {
             this.#patchPagedLists<Workflow>(['workflows'], (w) =>
               w.id === id ? patchWorkflowRecord(w, payload, revision) : w,
             );
@@ -417,7 +429,7 @@ export class ChangeSyncBridge {
         }
         case 'connector': {
           needsHealth = true;
-          if (op === 'updated' && Object.keys(payload).length > 0) {
+          if (isUpdateOp && Object.keys(payload).length > 0) {
             this.#patchPagedLists<Connector>(['connectors'], (c) =>
               c.id === id ? patchConnectorRecord(c, payload, revision) : c,
             );

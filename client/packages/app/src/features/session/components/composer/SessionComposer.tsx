@@ -431,6 +431,10 @@ export interface SessionComposerProps {
   sessionId: string | null;
   /** 未物化草稿会话所属 Bot ID（确保非首 Bot 新建子会话时解析正确的引擎与模型列表）。 */
   botId?: string | null;
+  /** 未物化草稿会话的默认绑定项目 ID（仅当 `sessionId === null` 时生效，已落库会话严格以数据库为准）。 */
+  defaultProjectId?: string | null;
+  /** 未物化草稿会话的默认绑定工作树 ID（仅当 `sessionId === null` 时生效，已落库会话严格以数据库为准）。 */
+  defaultWorktreeId?: string | null;
   /** 可选草稿存储键覆盖（例如 `/bots/:botId` 独立草稿键）。 */
   draftKeyOverride?: string;
   /** 可选 `@` 提及候选 Bot 列表覆盖。 */
@@ -491,6 +495,8 @@ export interface SessionComposerProps {
 export function SessionComposer({
   sessionId,
   botId = null,
+  defaultProjectId = null,
+  defaultWorktreeId = null,
   draftKeyOverride,
   mentionBots,
   history = [],
@@ -558,9 +564,28 @@ export function SessionComposer({
   );
 
   const bootstrapWorktrees = useBootstrapWorktrees();
-  const primaryWorktreeId = usePrimaryWorktreeId(ctx.project?.id ?? null);
+  const [localWorktreeOverride, setLocalWorktreeOverride] = useState<{
+    projectId: string;
+    worktreeId: string | null;
+  } | null>(null);
+
+  const selectedFooterProjectId =
+    localWorktreeOverride?.projectId ??
+    (sessionId ? (ctx.project?.id ?? null) : defaultProjectId);
+  const primaryWorktreeId = usePrimaryWorktreeId(selectedFooterProjectId);
+  const selectedFooterWorktreeId =
+    localWorktreeOverride !== null
+      ? localWorktreeOverride.worktreeId
+      : sessionId
+        ? (ctx.worktreeId ?? null)
+        : (defaultWorktreeId ?? (defaultProjectId ? primaryWorktreeId : null));
   const effectiveWorktreeId =
-    ctx.worktreeId ?? primaryWorktreeId ?? bootstrapWorktrees[0]?.id ?? null;
+    selectedFooterWorktreeId ??
+    (selectedFooterProjectId
+      ? primaryWorktreeId
+      : !ctx.session
+        ? (bootstrapWorktrees[0]?.id ?? null)
+        : null);
   const treeQuery = useWorktreeTree(
     effectiveWorktreeId,
     '',
@@ -639,10 +664,6 @@ export function SessionComposer({
   const [localQueue, setLocalQueue] = useState<QueuedComposerItem[]>(() =>
     initialQueuedItems ? [...initialQueuedItems] : [],
   );
-  const [localWorktreeOverride, setLocalWorktreeOverride] = useState<{
-    projectId: string;
-    worktreeId: string | null;
-  } | null>(null);
 
   const queue = useMemo<QueuedComposerItem[]>(() => {
     if (shell && sessionId && !initialQueuedItems) {
@@ -1137,12 +1158,8 @@ export function SessionComposer({
         resolvedSegments,
         composed.attachments,
       );
-      const resolvedProjectId =
-        localWorktreeOverride?.projectId ?? ctx.project?.id ?? null;
-      const resolvedWorktreeId =
-        localWorktreeOverride !== null
-          ? localWorktreeOverride.worktreeId
-          : (ctx.worktreeId ?? null);
+      const resolvedProjectId = selectedFooterProjectId;
+      const resolvedWorktreeId = selectedFooterWorktreeId;
 
       if (running && effectiveDelivery === 'queue') {
         for (const att of composed.attachments) {
@@ -1208,18 +1225,17 @@ export function SessionComposer({
       busy,
       clearComposerChips,
       clearDraft,
-      ctx.project?.id,
-      ctx.worktreeId,
       flushDeletedAttachmentCache,
       followUpMode,
       initialQueuedItems,
       key,
       localModelOverride,
-      localWorktreeOverride,
       onSubmit,
       queryClient,
       runStandaloneWorkbenchCommand,
       running,
+      selectedFooterProjectId,
+      selectedFooterWorktreeId,
       serialized,
       sessionId,
       shell,
@@ -1455,8 +1471,10 @@ export function SessionComposer({
         })
         .then((updated) => {
           queryClient.setQueryData(queryKeys.session(sessionId), updated);
+          void queryClient.invalidateQueries({ queryKey: ['sessions'] });
         })
         .catch((err: unknown) => {
+          setLocalWorktreeOverride(null);
           void queryClient.invalidateQueries({
             queryKey: queryKeys.session(sessionId),
           });
@@ -1874,12 +1892,6 @@ export function SessionComposer({
   const showContextStrip =
     sessionComments.length > 0 || externalNonBotChips.length > 0;
   const activeHarnessSpec = harnessCatalog[activeEngine];
-  const selectedFooterProjectId =
-    localWorktreeOverride?.projectId ?? ctx.project?.id ?? null;
-  const selectedFooterWorktreeId =
-    localWorktreeOverride !== null
-      ? localWorktreeOverride.worktreeId
-      : (ctx.worktreeId ?? null);
 
   return (
     <ComposerFrame flush={flush} disabled={disabled}>

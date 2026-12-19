@@ -85,7 +85,9 @@ function changeEventToDelta(item: ChangeEvent): GlobalDeltaEvent {
   const op: GlobalDeltaEvent['op'] =
     item.action === 'created' ||
     item.action === 'updated' ||
-    item.action === 'deleted'
+    item.action === 'deleted' ||
+    item.action === 'revoked' ||
+    item.action === 'state_changed'
       ? item.action
       : 'updated';
   const scope: Record<string, string> = {};

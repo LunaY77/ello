@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { ApiClient } from './client';
 import { ApiError, isAbort, NetworkError } from './errors';
 import { decodeGlobalEvent, decodeSessionStreamEvent, SseParser } from './sse';
 import type { GlobalStreamFrame, SessionStreamFrame } from './types';
 
+import { logger } from '@/lib/logger';
 import { FakeBackend } from '@/testing/fake-backend';
 
 describe('SseParser', () => {
@@ -101,6 +102,44 @@ describe('decodeGlobalEvent & decodeSessionStreamEvent', () => {
         at: '2026-12-02T08:00:00Z',
       },
     });
+  });
+
+  it('decodes Global SSE entity.changed op: state_changed with zero logger warnings', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      const decoded = decodeGlobalEvent({
+        id: '15',
+        event: 'entity.changed',
+        data: JSON.stringify({
+          seq: 15,
+          event: 'entity.changed',
+          entity: 'inbox',
+          entity_id: 'inb_01',
+          op: 'state_changed',
+          revision: 2,
+          payload: { state: 'resolved', outcome: 'selected' },
+          scope: { bot_id: 'bot_1', session_id: 's_1' },
+          at: '2026-12-19T00:00:00Z',
+        }),
+      });
+      expect(decoded).toEqual({
+        kind: 'delta',
+        data: {
+          seq: 15,
+          event: 'entity.changed',
+          entity: 'inbox',
+          entity_id: 'inb_01',
+          op: 'state_changed',
+          revision: 2,
+          payload: { state: 'resolved', outcome: 'selected' },
+          scope: { bot_id: 'bot_1', session_id: 's_1' },
+          at: '2026-12-19T00:00:00Z',
+        },
+      });
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it('decodes multiplexed session stream events and rejects malformed frames', () => {

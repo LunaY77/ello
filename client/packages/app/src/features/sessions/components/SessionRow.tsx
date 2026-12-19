@@ -77,6 +77,8 @@ export interface SessionRowProps {
   /** 是否处于 BotFolderRow 竖线缩进容器内（取消左侧多余 ml-1.5）。 */
   inFolder?: boolean;
   current: boolean;
+  /** 该会话是否存在待处理的非阻塞审批/决策卡（如不带 `--wait` 的 `ello ask`）。 */
+  hasPendingInbox?: boolean;
   now?: number;
   onPatchSession: (session: Session, patch: SessionRowPatch) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
@@ -122,9 +124,12 @@ function SessionSourceIcon({
   );
 }
 
-function resolveSessionDotStatus(session: Session): StatusDotValue {
+function resolveSessionDotStatus(
+  session: Session,
+  hasPendingInbox = false,
+): StatusDotValue {
   const status = session.active_run?.status;
-  if (status === 'waiting_for_user') return 'needs_you';
+  if (status === 'waiting_for_user' || hasPendingInbox) return 'needs_you';
   if (
     status === 'running' ||
     status === 'queued' ||
@@ -147,6 +152,7 @@ export const SessionRow = memo(function SessionRow({
   project,
   inFolder = false,
   current,
+  hasPendingInbox = false,
   now,
   onPatchSession,
   onDelete,
@@ -168,7 +174,7 @@ export const SessionRow = memo(function SessionRow({
   const unread = isSessionUnread(session);
   const muted = session.muted;
   const archived = isSessionArchived(session);
-  const dotStatus = resolveSessionDotStatus(session);
+  const dotStatus = resolveSessionDotStatus(session, hasPendingInbox);
   const branch = session.branch ?? 'main';
   const projectPath = project?.root_path ?? '~';
 

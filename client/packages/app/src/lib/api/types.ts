@@ -714,7 +714,8 @@ export type ChangeEvent = components['schemas']['ChangeEventItem'];
 export type ChangeEventsResponse =
   components['schemas']['ChangeEventsResponse'];
 
-export type DeltaOp = 'created' | 'updated' | 'deleted' | 'revoked';
+export type DeltaOp =
+  'created' | 'updated' | 'deleted' | 'revoked' | 'state_changed';
 
 export interface GlobalDeltaEvent {
   seq: number;

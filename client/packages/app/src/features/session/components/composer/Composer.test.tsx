@@ -4,6 +4,7 @@ import { StrictMode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { IMAGE_MAX_BYTES } from '../../model/images';
+import { NewSessionView } from '../NewSessionView';
 
 import { Composer } from './Composer';
 
@@ -569,5 +570,203 @@ describe('Composer (Tiptap Rich Editor)', () => {
         title: 'sprint-review',
       },
     ]);
+  });
+
+  it('honestly shows unbound workspace in footer when session has null project_id/worktree_id instead of faking projects[0], and persists selection via PATCH', async () => {
+    const backend = new FakeBackend();
+    const unboundSession = backend.addSession({
+      title: '未绑定工作区的会话',
+      project_id: null,
+      worktree_id: null,
+    });
+    const user = userEvent.setup();
+    const shell = createTestShell(backend);
+
+    renderWithProviders(
+      <Composer sessionId={unboundSession.id} onSubmit={vi.fn()} />,
+      { shell },
+    );
+
+    const trigger = await screen.findByTestId('composer-worktree-trigger');
+    expect(trigger).toHaveAttribute('data-workspace-bound', 'false');
+    expect(
+      within(trigger).getByTestId('composer-worktree-unbound'),
+    ).toHaveTextContent('未绑定本地工作目录');
+    expect(
+      within(trigger).queryByTestId('composer-worktree-branch'),
+    ).toBeNull();
+
+    // 点击选择工作区后真实调用 PATCH /v1/sessions/:id 持久化绑定
+    await user.click(trigger);
+    const popover = await screen.findByTestId('composer-worktree-popover');
+    const firstProject = backend.projects[0];
+    const firstWorktree = backend.worktrees.find(
+      (wt) => wt.project_id === firstProject?.id,
+    );
+    if (!firstProject || !firstWorktree) {
+      throw new Error('expected seed project and worktree');
+    }
+    const wtBtn = popover.querySelector<HTMLButtonElement>(
+      `[data-worktree-id="${firstWorktree.id}"]`,
+    );
+    if (!wtBtn) throw new Error('expected worktree option button');
+    await user.click(wtBtn);
+
+    await waitFor(() => {
+      const patchReq = backend.requests.find(
+        (req) =>
+          req.method === 'PATCH' &&
+          req.path === `/v1/sessions/${unboundSession.id}`,
+      );
+      expect(patchReq?.body).toMatchObject({
+        project_id: firstProject.id,
+        worktree_id: firstWorktree.id,
+      });
+    });
+    expect(screen.getByTestId('composer-worktree-trigger')).toHaveAttribute(
+      'data-workspace-bound',
+      'true',
+    );
+    expect(screen.getByTestId('composer-worktree-branch')).toHaveTextContent(
+      firstWorktree.branch,
+    );
+  });
+
+  it('forwards bound bot project_id and primary worktree_id when creating a new project session from NewSessionView', async () => {
+    const backend = new FakeBackend();
+    const devLead = backend.bots.find((b) => b.id === SEED_BOT_IDS.devLead);
+    const firstProject = backend.projects[0];
+    const primaryWorktree = backend.worktrees.find(
+      (wt) => wt.project_id === firstProject?.id && wt.is_primary,
+    );
+    if (!devLead || !firstProject || !primaryWorktree) {
+      throw new Error('expected seed bot, project, and primary worktree');
+    }
+    devLead.project_ids = [firstProject.id];
+
+    const user = userEvent.setup();
+    const shell = createTestShell(backend);
+    renderWithProviders(
+      <NewSessionView lockedBotId={devLead.id} sessionKind="project" />,
+      { shell },
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('composer-worktree-trigger')).toHaveAttribute(
+        'data-workspace-bound',
+        'true',
+      );
+    });
+
+    const box = screen.getByRole('textbox', { name: '消息' });
+    await user.type(box, '检查项目文件{Enter}');
+
+    await waitFor(() => {
+      const createReq = backend.requests.find(
+        (req) => req.method === 'POST' && req.path === '/v1/sessions',
+      );
+      expect(createReq?.body).toMatchObject({
+        bot_id: devLead.id,
+        session_kind: 'project',
+        project_id: firstProject.id,
+        worktree_id: primaryWorktree.id,
+      });
+    });
+  });
+
+  it('auto-scrolls .ello-composer-editor during left-button drag selection near edges and cleans up RAF on pointerup', () => {
+    const rafQueue: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let nextRafId = 1;
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb) => {
+        const id = nextRafId;
+        nextRafId += 1;
+        rafQueue.push({ id, cb });
+        return id;
+      });
+    const cancelSpy = vi
+      .spyOn(window, 'cancelAnimationFrame')
+      .mockImplementation((id) => {
+        const idx = rafQueue.findIndex((item) => item.id === id);
+        if (idx >= 0) rafQueue.splice(idx, 1);
+      });
+
+    try {
+      const { box } = setup();
+      Object.defineProperty(box, 'scrollHeight', {
+        configurable: true,
+        value: 600,
+      });
+      Object.defineProperty(box, 'clientHeight', {
+        configurable: true,
+        value: 200,
+      });
+      box.scrollTop = 100;
+      vi.spyOn(box, 'getBoundingClientRect').mockReturnValue({
+        top: 100,
+        bottom: 300,
+        left: 0,
+        right: 400,
+        width: 400,
+        height: 200,
+        x: 0,
+        y: 100,
+        toJSON: () => ({}),
+      });
+
+      // 按住左键向下拖过底部边界触发向下滚屏
+      fireEvent.pointerDown(box, {
+        button: 0,
+        buttons: 1,
+        pointerId: 1,
+        pointerType: 'mouse',
+        clientY: 200,
+      });
+      fireEvent.pointerMove(window, {
+        button: 0,
+        buttons: 1,
+        pointerId: 1,
+        pointerType: 'mouse',
+        clientY: 320,
+      });
+
+      expect(rafQueue.length).toBeGreaterThan(0);
+      const downFrame = rafQueue.shift();
+      downFrame?.cb(16);
+      expect(box.scrollTop).toBeGreaterThan(100);
+      const afterDown = box.scrollTop;
+
+      // 拖过顶部边界触发向上滚屏
+      fireEvent.pointerMove(window, {
+        button: 0,
+        buttons: 1,
+        pointerId: 1,
+        pointerType: 'mouse',
+        clientY: 80,
+      });
+      const upFrame = rafQueue.shift();
+      upFrame?.cb(32);
+      expect(box.scrollTop).toBeLessThan(afterDown);
+
+      // 松开左键立即销毁 RAF 与监听，后续移动不再滚屏
+      fireEvent.pointerUp(window, { button: 0, pointerId: 1 });
+      const settledScrollTop = box.scrollTop;
+      expect(cancelSpy).toHaveBeenCalled();
+      expect(rafQueue).toHaveLength(0);
+
+      fireEvent.pointerMove(window, {
+        button: 0,
+        buttons: 1,
+        pointerId: 1,
+        pointerType: 'mouse',
+        clientY: 350,
+      });
+      expect(rafQueue).toHaveLength(0);
+      expect(box.scrollTop).toBe(settledScrollTop);
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
   });
 });

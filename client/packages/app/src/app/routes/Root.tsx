@@ -108,12 +108,24 @@ export default function RootRoute() {
   const inboxQuery = useInbox({ state: 'pending', limit: 100 });
   const needsYouItemsQuery = useWorkItems({ status: 'needs_you', limit: 50 });
   const pendingNeedsYouCount = useMemo(() => {
-    const pendingInbox = inboxQuery.items.filter(
+    const pendingInboxItems = inboxQuery.items.filter(
       (item) => item.state === 'pending',
+    );
+    const coveredWorkItemIds = new Set<string>();
+    for (const item of pendingInboxItems) {
+      const payload = item.payload as Record<string, unknown>;
+      const linkedId =
+        typeof payload.item_id === 'string' ? payload.item_id.trim() : '';
+      if (linkedId) coveredWorkItemIds.add(linkedId);
+    }
+    const standaloneNeedsItems = needsYouItemsQuery.items.filter(
+      (wi) =>
+        wi.status === 'needs_you' &&
+        wi.pending_inbox_count === 0 &&
+        !coveredWorkItemIds.has(wi.id),
     ).length;
-    const needsItems = needsYouItemsQuery.items.length;
-    return Math.max(pendingInbox, needsItems);
-  }, [inboxQuery.items, needsYouItemsQuery.items.length]);
+    return pendingInboxItems.length + standaloneNeedsItems;
+  }, [inboxQuery.items, needsYouItemsQuery.items]);
 
   const activeSpaceKey = useActiveSpaceKey();
   const spaces = useSpacesByKey();

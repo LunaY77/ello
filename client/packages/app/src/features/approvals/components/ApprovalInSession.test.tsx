@@ -329,10 +329,12 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     const user = userEvent.setup();
     open(backend, session.id);
 
-    const liveContainer = await screen.findByTestId(
-      'transcript-live-approvals',
+    const anchoredContainer = await screen.findByTestId(
+      'transcript-anchored-approval',
     );
-    const card = await within(liveContainer).findByTestId('approval-call-card');
+    expect(screen.queryByTestId('transcript-live-approvals')).toBeNull();
+    const card =
+      await within(anchoredContainer).findByTestId('approval-call-card');
     expect(card).toHaveClass('security-surface');
     // 大写 "Bash" 归一为命令视图（而非 raw JSON）
     expect(within(card).getByText('运行一条命令')).toBeInTheDocument();
@@ -364,9 +366,9 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       expected_args_hash: 'sha256:echo-hi-live',
     });
 
-    // 审批处理完成后，底部实时挂载区自然退场，不留残影
+    // 审批处理完成后，实时挂载条目自然退场，不留残影
     await waitFor(() => {
-      expect(screen.queryByTestId('transcript-live-approvals')).toBeNull();
+      expect(screen.queryByTestId('transcript-anchored-approval')).toBeNull();
     });
   });
 
@@ -376,7 +378,121 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
 
     await screen.findByRole('region', { name: '等你批准 #inb-cmd-1' });
     expect(screen.getAllByTestId('approval-call-card')).toHaveLength(1);
+    expect(screen.queryByTestId('transcript-anchored-approval')).toBeNull();
+  });
+
+  it('renders standalone ello ask (kind === choice without item_id) inline on monochrome .security-surface, resolves in place without Open button, and anchors after its source turn', async () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({ title: '独立 ello ask 决策演示' });
+    const standaloneChoice: InboxItem = {
+      id: 'inb_01STANDALONE',
+      kind: 'choice',
+      state: 'pending',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_id: session.id,
+      run_id: 'run-ask-1',
+      title: '演示前 3 项已跑通。接下来想体验哪个功能？',
+      summary: '请在聊天流里直接选择',
+      payload: {
+        question: '演示前 3 项已跑通。接下来想体验哪个功能？',
+        options: [
+          { id: 'terminal', label: '内置终端', recommended: false },
+          { id: 'browser', label: '受管浏览器', recommended: true },
+          { id: 'mail', label: '跨 Bot 邮件协作', recommended: false },
+        ],
+      },
+      resolution: null,
+      created_at: '2026-12-19T08:00:05.000Z',
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    };
+    backend.inbox.unshift(standaloneChoice);
+
+    // 构造两轮对话：决策卡归属 run-ask-1（Turn 1），后续还有 Turn 2，验证卡片锚定在 Turn 1 后而非滞留底部
+    backend.startRun(session.id, 'run-ask-1');
+    backend.appendOwnerMessage(session.id, '开始演示');
+    backend.appendItem(session.id, {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: '第一轮演示汇报已完成。' }],
+    });
+    backend.endRun(session.id);
+
+    backend.startRun(session.id, 'run-ask-2');
+    backend.appendOwnerMessage(session.id, '顺便再说一句');
+    backend.appendItem(session.id, {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: '第二轮后续回复正文。' }],
+    });
+    backend.endRun(session.id);
+
+    const user = userEvent.setup();
+    open(backend, session.id);
+
+    // 1. 绝不渲染 NeedsYouInlinePrompt / Open 按钮，不把 inb_01STANDALONE 塞进 selectItem
+    const choiceCard = await screen.findByTestId('inline-choice-card');
+    expect(choiceCard).toHaveClass('security-surface');
+    expect(screen.queryByTestId('needs-you-inline-prompt')).toBeNull();
+    expect(screen.queryByTestId('needs-you-inline-open-btn')).toBeNull();
     expect(screen.queryByTestId('transcript-live-approvals')).toBeNull();
+    expect(getWorkbenchState().selectedItemId).not.toBe('inb_01STANDALONE');
+
+    // 2. 锚定位置：位于 Turn 1 之后、Turn 2 之前
+    const turn1Text = await screen.findByText('第一轮演示汇报已完成。');
+    const turn2Text = await screen.findByText('第二轮后续回复正文。');
+    expect(
+      Boolean(
+        turn1Text.compareDocumentPosition(choiceCard) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(
+      Boolean(
+        choiceCard.compareDocumentPosition(turn2Text) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+
+    // 3. 默认推荐项清晰标注，支持改选、附带说明并提交裁决
+    expect(
+      within(choiceCard).getByTestId('inline-choice-recommended-browser'),
+    ).toHaveTextContent('推荐');
+    await user.click(
+      within(choiceCard).getByTestId('inline-choice-option-terminal'),
+    );
+    await user.type(
+      within(choiceCard).getByTestId('inline-choice-note'),
+      '先看终端输出',
+    );
+    await user.click(within(choiceCard).getByTestId('inline-choice-submit'));
+
+    await waitFor(() => {
+      expect(
+        backend.inbox.find((item) => item.id === 'inb_01STANDALONE')?.state,
+      ).toBe('resolved');
+    });
+    const resolveReq = backend.requests.find(
+      (req) =>
+        req.method === 'POST' &&
+        req.path === '/v1/inbox/inb_01STANDALONE/resolve',
+    );
+    expect(resolveReq?.body).toMatchObject({
+      kind: 'choice',
+      decision: 'selected',
+      selected_option_ids: ['terminal'],
+      note: '先看终端输出',
+      decided_via: 'app',
+      expected_revision: 1,
+    });
+
+    // 4. 答复后原位收敛为安静单行，且不含 Open / View 按钮
+    const resolvedLine = await screen.findByTestId('inline-choice-resolved');
+    expect(resolvedLine).toHaveTextContent('已答复');
+    expect(resolvedLine).toHaveTextContent('内置终端 · 先看终端输出');
+    expect(screen.queryByTestId('needs-you-inline-view-btn')).toBeNull();
+    expect(screen.queryByTestId('needs-you-inline-open-btn')).toBeNull();
   });
 
   it('C20 R5.6: NeedsYouInlinePrompt renders single-line [Needs you] [Open], opens right panel items tab, and converges when resolved', async () => {

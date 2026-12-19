@@ -512,6 +512,16 @@ export function Sidebar({
     return map;
   }, [sessions, sidebarFilter, visibleBots]);
 
+  const pendingInboxSessionIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of pendingInbox) {
+      if (item.state === 'pending' && item.session_id) {
+        ids.add(item.session_id);
+      }
+    }
+    return ids;
+  }, [pendingInbox]);
+
   const attentionByBot = useMemo(() => {
     const map = new Map<string, BotAttentionSummary>();
     for (const bot of visibleBots) {
@@ -626,9 +636,17 @@ export function Sidebar({
   const handleNewBotChat = useCallback(
     async (bot: Bot) => {
       if (!shell) return;
+      const defaultProjectId = bot.project_ids[0] ?? null;
+      const projectWts = defaultProjectId
+        ? worktrees.filter((wt) => wt.project_id === defaultProjectId)
+        : [];
+      const defaultWorktree =
+        projectWts.find((wt) => wt.is_primary) ?? projectWts[0] ?? null;
       try {
         const created = await shell.api.createSession({
           bot_id: bot.id,
+          project_id: defaultProjectId,
+          worktree_id: defaultWorktree?.id ?? null,
           session_kind: 'project',
           title: '',
         });
@@ -640,7 +658,7 @@ export function Sidebar({
         toast.error(describeError(error).text);
       }
     },
-    [onNavigate, queryClient, shell],
+    [onNavigate, queryClient, shell, worktrees],
   );
 
   const handleStartFreshHomeChat = useCallback(
@@ -1566,7 +1584,12 @@ export function Sidebar({
       );
 
     const { visible: visibleSessions, older: olderSessions } =
-      partitionBotSessions(botSessionsFiltered, activeSessionId);
+      partitionBotSessions(
+        botSessionsFiltered,
+        activeSessionId,
+        undefined,
+        pendingInboxSessionIds,
+      );
 
     const childCount = (showHomeRow ? 1 : 0) + botSessionsFiltered.length;
     const isExpanded =
@@ -1690,6 +1713,9 @@ export function Sidebar({
                   context="bot"
                   inFolder={inFolder}
                   current={homeRowCurrent}
+                  hasPendingInbox={pendingInboxSessionIds.has(
+                    visibleHomeSession.id,
+                  )}
                   onPatchSession={handlePatchSession}
                   onDelete={handleDeleteSession}
                   onStartFreshHomeChat={() => {
@@ -1711,6 +1737,7 @@ export function Sidebar({
                   context="bot"
                   inFolder={inFolder}
                   current={isSessionCurrent(session.id)}
+                  hasPendingInbox={pendingInboxSessionIds.has(session.id)}
                   onPatchSession={handlePatchSession}
                   onDelete={handleDeleteSession}
                   onHandToBot={(targetSession) => {
