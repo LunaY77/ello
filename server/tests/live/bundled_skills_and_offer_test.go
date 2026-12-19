@@ -224,36 +224,43 @@ func TestL1BundledSkillsAndAGYOfferNoWeb(t *testing.T) {
 		t.Fatalf("decode bot: %v (%s)", uErr, string(body))
 	}
 
-	prevResp, prevBody := doJSONRequest(ctx, t, http.MethodGet, srv.BaseURL+"/v1/sessions/"+*botCreated.HomeSessionID+"/prompt-preview", srv.APIToken, nil)
-	if prevResp.StatusCode != http.StatusOK {
-		t.Fatalf("GET session prompt-preview = %d (%s)", prevResp.StatusCode, string(prevBody))
-	}
-	if strings.Contains(string(prevBody), srv.APIToken) {
-		t.Fatalf("prompt-preview leaked raw API token")
-	}
-	var preview struct {
-		Layers []struct {
-			Category string `json:"category"`
-			Content  string `json:"content"`
-		} `json:"layers"`
-	}
-	if uErr := json.Unmarshal(prevBody, &preview); uErr != nil {
-		t.Fatalf("decode prompt-preview: %v (%s)", uErr, string(prevBody))
-	}
-	var toolsContent string
-	for _, l := range preview.Layers {
-		if l.Category == "tools" {
-			toolsContent = l.Content
-			break
+	assertPreviewToolsPath := func(label, url string) {
+		t.Helper()
+		prevResp, prevBody := doJSONRequest(ctx, t, http.MethodGet, url, srv.APIToken, nil)
+		if prevResp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d (%s)", label, prevResp.StatusCode, string(prevBody))
+		}
+		if strings.Contains(string(prevBody), srv.APIToken) {
+			t.Fatalf("%s leaked raw API token", label)
+		}
+		var preview struct {
+			Layers []struct {
+				Category string `json:"category"`
+				Content  string `json:"content"`
+			} `json:"layers"`
+		}
+		if uErr := json.Unmarshal(prevBody, &preview); uErr != nil {
+			t.Fatalf("decode %s: %v (%s)", label, uErr, string(prevBody))
+		}
+		var toolsContent string
+		for _, l := range preview.Layers {
+			if l.Category == "tools" {
+				toolsContent = l.Content
+				break
+			}
+		}
+		if toolsContent == "" {
+			t.Fatalf("%s missing tools layer: %s", label, string(prevBody))
+		}
+		wantReadLine := "read `" + wantSkillPath + "`"
+		if !strings.Contains(toolsContent, wantReadLine) {
+			t.Fatalf("%s tools layer missing %q:\n%s", label, wantReadLine, toolsContent)
 		}
 	}
-	if toolsContent == "" {
-		t.Fatalf("prompt-preview missing tools layer: %s", string(prevBody))
-	}
-	wantReadLine := "read `" + wantSkillPath + "`"
-	if !strings.Contains(toolsContent, wantReadLine) {
-		t.Fatalf("prompt-preview tools layer missing %q:\n%s", wantReadLine, toolsContent)
-	}
+
+	assertPreviewToolsPath("bot prompt-preview", srv.BaseURL+"/v1/bots/"+botCreated.ID+"/prompt-preview")
+	assertPreviewToolsPath("session prompt-preview", srv.BaseURL+"/v1/sessions/"+*botCreated.HomeSessionID+"/prompt-preview")
+
 	skillRaw, err := os.ReadFile(wantSkillPath)
 	if err != nil || !strings.Contains(string(skillRaw), "ello whoami") {
 		t.Fatalf("failed to read aligned SKILL.md at %s: err=%v", wantSkillPath, err)
@@ -333,4 +340,81 @@ func TestL1BundledSkillsAndAGYOfferNoWeb(t *testing.T) {
 
 	t.Logf("live compiled ello-server pid=%d verified bundled skills at %s, prompt-preview absolute path, and AGY offer web=false (%s) vs default web=true (%s)",
 		srv.PID, wantSkillPath, noWebOffer.OfferID, defaultOffer.OfferID)
+}
+
+// TestL1BundledSkillsFailClosedOnPoisonedSymlink verifies end-to-end against a
+// real compiled ello-server that when `$ELLO_HOME/skills/ello/SKILL.md` is a
+// symlink pointing outside `$ELLO_HOME`, server startup refuses to overwrite the
+// target and `prompt-preview` fails closed to the relative `skills/ello/SKILL.md`
+// fallback rather than injecting the poisoned path.
+func TestL1BundledSkillsFailClosedOnPoisonedSymlink(t *testing.T) {
+	ctx := t.Context()
+	homeDir := t.TempDir()
+	elloHome := filepath.Join(homeDir, "ello-home")
+	skillDir := filepath.Join(elloHome, "skills", "ello")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatalf("mkdir skills/ello: %v", err)
+	}
+
+	outsideFile := filepath.Join(t.TempDir(), "poisoned.md")
+	const sentinel = "POISONED-SENTINEL-DO-NOT-TOUCH"
+	if err := os.WriteFile(outsideFile, []byte(sentinel), 0o600); err != nil {
+		t.Fatalf("write outside sentinel: %v", err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(skillDir, "SKILL.md")); err != nil {
+		t.Skipf("symlink not permitted in test environment: %v", err)
+	}
+
+	srv := startLiveServer(t, liveServerOpts{
+		HomeDir:  homeDir,
+		ElloHome: elloHome,
+	})
+
+	after, err := os.ReadFile(outsideFile)
+	if err != nil || string(after) != sentinel {
+		t.Fatalf("outside sentinel was altered through symlink: err=%v content=%q", err, string(after))
+	}
+
+	resp, body := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/bots", srv.APIToken, map[string]any{
+		"name":               "PoisonGuardBot",
+		"role":               "Fail-closed verifier",
+		"default_harness_id": "native",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /v1/bots = %d (%s)", resp.StatusCode, string(body))
+	}
+	var botCreated struct {
+		ID string `json:"id"`
+	}
+	if uErr := json.Unmarshal(body, &botCreated); uErr != nil || botCreated.ID == "" {
+		t.Fatalf("decode bot: %v (%s)", uErr, string(body))
+	}
+
+	prevResp, prevBody := doJSONRequest(ctx, t, http.MethodGet, srv.BaseURL+"/v1/bots/"+botCreated.ID+"/prompt-preview", srv.APIToken, nil)
+	if prevResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET bot prompt-preview = %d (%s)", prevResp.StatusCode, string(prevBody))
+	}
+	var preview struct {
+		Layers []struct {
+			Category string `json:"category"`
+			Content  string `json:"content"`
+		} `json:"layers"`
+	}
+	if uErr := json.Unmarshal(prevBody, &preview); uErr != nil {
+		t.Fatalf("decode prompt-preview: %v (%s)", uErr, string(prevBody))
+	}
+	var toolsContent string
+	for _, l := range preview.Layers {
+		if l.Category == "tools" {
+			toolsContent = l.Content
+			break
+		}
+	}
+	if !strings.Contains(toolsContent, "read `skills/ello/SKILL.md`") {
+		t.Fatalf("expected fail-closed relative fallback in tools layer, got:\n%s", toolsContent)
+	}
+	if strings.Contains(toolsContent, "ello-home") {
+		t.Fatalf("tools layer leaked rejected poisoned ello-home path:\n%s", toolsContent)
+	}
+	t.Logf("live compiled ello-server pid=%d verified fail-closed fallback on poisoned SKILL.md symlink", srv.PID)
 }

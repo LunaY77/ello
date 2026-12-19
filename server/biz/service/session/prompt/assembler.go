@@ -260,7 +260,7 @@ func (a *Assembler) Assemble(ctx context.Context, in Input) (AssembledPrompt, er
 	// 2. Tools (deliberately before Global Rules, SOUL.md, and MEMORY.md).
 	skillDocPath := a.BundledSkillPath()
 	toolsSourcePath := ""
-	if a.elloHome != "" || a.bundledSkillPath != "" {
+	if skillDocPath != "" && skillDocPath != FallbackBundledSkillPath {
 		toolsSourcePath = skillDocPath
 	}
 	layers = append(layers, makeLayer("tools", CategoryTools, "Tools", false, toolsSourcePath, renderToolsSection(skillDocPath), 0))

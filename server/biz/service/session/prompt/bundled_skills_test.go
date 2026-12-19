@@ -268,6 +268,98 @@ func TestEnsureBundledSkillsRejectsUnsafePathsAndSymlinks(t *testing.T) {
 	if _, err := EnsureBundledSkills(symlinkedHome); !errors.Is(err, safefs.ErrUnsafePath) {
 		t.Fatalf("symlinked ELLO_HOME = %v, want ErrUnsafePath", err)
 	}
+
+	// Case 4: existing ELLO_HOME nested under a symlinked parent directory must
+	// be rejected before os.Lstat can traverse through the ancestor symlink.
+	outsideExistingHome := filepath.Join(outsideDir, "existing-ello-home")
+	if err := os.MkdirAll(outsideExistingHome, 0o755); err != nil {
+		t.Fatalf("mkdir outside existing home: %v", err)
+	}
+	linkParentBase := t.TempDir()
+	linkParent := filepath.Join(linkParentBase, "link-parent")
+	if err := os.Symlink(outsideDir, linkParent); err != nil {
+		t.Fatalf("symlink parent dir: %v", err)
+	}
+	nestedExistingHome := filepath.Join(linkParent, "existing-ello-home")
+	if _, err := EnsureBundledSkills(nestedExistingHome); !errors.Is(err, safefs.ErrUnsafePath) {
+		t.Fatalf("existing ELLO_HOME under symlinked parent = %v, want ErrUnsafePath", err)
+	}
+	if _, statErr := os.Lstat(filepath.Join(outsideExistingHome, "skills")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected zero writes under outsideExistingHome/skills, stat err=%v", statErr)
+	}
+	if got := BundledSkillPath(nestedExistingHome); got != FallbackBundledSkillPath {
+		t.Fatalf("BundledSkillPath(existing under symlink parent) = %q, want %q", got, FallbackBundledSkillPath)
+	}
+}
+
+func TestAssemblerFailClosedWhenBundledSkillsRejected(t *testing.T) {
+	home := setupTestElloHome(t, "bot_01POISON", "", "# Poison Test Bot\n", "")
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "poisoned.md")
+	const outsideContent = "UNTRUSTED-EXTERNAL-FILE"
+	if err := os.WriteFile(outsideFile, []byte(outsideContent), 0o600); err != nil {
+		t.Fatalf("write outside file: %v", err)
+	}
+	skillDir := filepath.Join(home, "skills", "ello")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatalf("mkdir skills/ello: %v", err)
+	}
+	poisonedLink := filepath.Join(skillDir, "SKILL.md")
+	if err := os.Symlink(outsideFile, poisonedLink); err != nil {
+		t.Skipf("symlink not permitted in test environment: %v", err)
+	}
+
+	if _, err := EnsureBundledSkills(home); !errors.Is(err, safefs.ErrUnsafePath) {
+		t.Fatalf("EnsureBundledSkills(poisoned) = %v, want ErrUnsafePath", err)
+	}
+	wantFallbackFooter := "- Full CLI reference & multi-step recipes: read `" + FallbackBundledSkillPath + "` (or run `ello <command> --help`)."
+
+	for _, tc := range []struct {
+		name string
+		opts Options
+	}{
+		{
+			name: "explicit_wire_fallback",
+			opts: Options{ElloHome: home, BundledSkillPath: FallbackBundledSkillPath},
+		},
+		{
+			name: "implicit_assembler_defense_in_depth",
+			opts: Options{ElloHome: home},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			asm := NewAssembler(tc.opts)
+			res, err := asm.Assemble(context.Background(), Input{
+				BotID:       "bot_01POISON",
+				BotName:     "Poison Test Bot",
+				SessionID:   "sess_01POISON",
+				SessionKind: "home",
+				HarnessID:   sse.HarnessAgy,
+			})
+			if err != nil {
+				t.Fatalf("Assemble: %v", err)
+			}
+			var toolsLayer *Layer
+			for i := range res.Layers {
+				if res.Layers[i].Category == CategoryTools {
+					toolsLayer = &res.Layers[i]
+					break
+				}
+			}
+			if toolsLayer == nil {
+				t.Fatalf("tools layer missing")
+			}
+			if !strings.HasSuffix(toolsLayer.Content, wantFallbackFooter) {
+				t.Fatalf("expected fail-closed tools footer %q, got:\n%s", wantFallbackFooter, toolsLayer.Content)
+			}
+			if strings.Contains(toolsLayer.Content, home) || strings.Contains(toolsLayer.Content, poisonedLink) {
+				t.Fatalf("tools layer leaked rejected poisoned skill path:\n%s", toolsLayer.Content)
+			}
+			if toolsLayer.SourcePath != "" {
+				t.Fatalf("expected empty SourcePath on fallback, got %q", toolsLayer.SourcePath)
+			}
+		})
+	}
 }
 
 func TestAssemblerToolsLayerInjectsBundledSkillPathAndAlignedCommands(t *testing.T) {

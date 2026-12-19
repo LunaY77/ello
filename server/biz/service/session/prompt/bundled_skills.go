@@ -31,19 +31,44 @@ var bundledElloSkillFS embed.FS
 
 // BundledSkillPath returns the canonical absolute path to the materialized
 // official Ello CLI skill document under elloHome, or FallbackBundledSkillPath
-// when elloHome is empty.
+// when elloHome is empty or any path component fails safety validation.
 func BundledSkillPath(elloHome string) string {
 	trimmed := strings.TrimSpace(elloHome)
 	if trimmed == "" {
 		return FallbackBundledSkillPath
 	}
-	if realRoot, err := safefs.ValidateRootDir(trimmed); err == nil {
-		return filepath.Join(realRoot, "skills", "ello", "SKILL.md")
+	if err := safefs.ValidateSecretFilePath(trimmed); err != nil {
+		return FallbackBundledSkillPath
 	}
-	if abs, err := filepath.Abs(trimmed); err == nil {
-		return filepath.Join(filepath.Clean(abs), "skills", "ello", "SKILL.md")
+	absHome, err := filepath.Abs(trimmed)
+	if err != nil {
+		return FallbackBundledSkillPath
 	}
-	return filepath.Join(filepath.Clean(trimmed), "skills", "ello", "SKILL.md")
+	if err := safefs.AssertSafeParentDirChain(filepath.Dir(absHome)); err != nil {
+		return FallbackBundledSkillPath
+	}
+	fi, statErr := os.Lstat(absHome)
+	if statErr == nil {
+		if safefs.AssertNotReparseOrSymlink(absHome, fi) != nil || !fi.IsDir() {
+			return FallbackBundledSkillPath
+		}
+		sb, openErr := safefs.Open(absHome)
+		if openErr != nil {
+			return FallbackBundledSkillPath
+		}
+		defer func() { _ = sb.Close() }()
+		if _, absSkill, resErr := sb.Resolve(path.Join(bundledTargetRoot, "SKILL.md"), false); resErr == nil {
+			return absSkill
+		}
+		return FallbackBundledSkillPath
+	}
+	if !errors.Is(statErr, os.ErrNotExist) {
+		return FallbackBundledSkillPath
+	}
+	if isLink, rErr := safefs.IsSymlinkOrReparsePoint(absHome); rErr == nil && isLink {
+		return FallbackBundledSkillPath
+	}
+	return filepath.Join(filepath.Clean(absHome), "skills", "ello", "SKILL.md")
 }
 
 // EnsureBundledSkills materializes the embedded official Ello skill bundle
@@ -115,6 +140,12 @@ func EnsureBundledSkills(elloHome string) (string, error) {
 }
 
 func ensureSafeRootDir(absHome string) error {
+	// Always validate every existing ancestor before inspecting absHome itself so
+	// an existing directory nested under a symlink or NTFS Directory Junction
+	// parent can never bypass confinement.
+	if err := safefs.AssertSafeParentDirChain(filepath.Dir(absHome)); err != nil {
+		return fmt.Errorf("validate ello home parent chain: %w", err)
+	}
 	fi, err := os.Lstat(absHome)
 	if err == nil {
 		if linkErr := safefs.AssertNotReparseOrSymlink(absHome, fi); linkErr != nil {
@@ -130,9 +161,6 @@ func ensureSafeRootDir(absHome string) error {
 	}
 	if isLink, rErr := safefs.IsSymlinkOrReparsePoint(absHome); rErr == nil && isLink {
 		return fmt.Errorf("%w: ello home is a dangling symlink or junction: %s", safefs.ErrUnsafePath, absHome)
-	}
-	if err := safefs.AssertSafeParentDirChain(filepath.Dir(absHome)); err != nil {
-		return fmt.Errorf("validate ello home parent chain: %w", err)
 	}
 	if err := os.MkdirAll(absHome, bundledDirPerm); err != nil {
 		return fmt.Errorf("create ello home directory: %w", err)
@@ -162,7 +190,7 @@ func ensureSafeSubdir(sb *safefs.Sandbox, relSlash string) error {
 		return fmt.Errorf("mkdir bundled skill directory %q: %w", relSlash, err)
 	}
 	if runtime.GOOS != "windows" {
-		if err := os.Chmod(absDir, bundledDirPerm); err != nil {
+		if err := sb.OSRoot().Chmod(relSlash, bundledDirPerm); err != nil {
 			return fmt.Errorf("chmod bundled skill directory %q: %w", relSlash, err)
 		}
 	}

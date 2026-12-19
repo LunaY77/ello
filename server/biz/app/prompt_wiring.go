@@ -16,11 +16,14 @@ func wireSessionPromptAssembler(sessSvc *sessionsvc.Service, dataDir string, red
 	if sessSvc == nil || sessSvc.Scheduler() == nil {
 		return
 	}
-	var bundledSkillPath string
+	// Fail closed to the relative fallback path whenever bundled skill
+	// materialization is skipped or rejected by path safety checks.
+	bundledSkillPath := sessionprompt.FallbackBundledSkillPath
 	if strings.TrimSpace(dataDir) != "" {
 		skillPath, err := sessionprompt.EnsureBundledSkills(dataDir)
 		if err != nil {
-			slog.Warn("failed to materialize bundled ello skills", "data_dir", dataDir, "err", err)
+			slog.Warn("failed to materialize bundled ello skills; falling back to relative skill path",
+				"data_dir", dataDir, "err", err)
 		} else {
 			bundledSkillPath = skillPath
 		}
