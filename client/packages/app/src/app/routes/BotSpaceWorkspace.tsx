@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Columns2 } from 'lucide-react';
 import {
   useCallback,
@@ -27,20 +27,24 @@ import {
   useBots,
   useSession,
   useSessions,
+  useShell,
 } from '@/features/connection';
 import { NewSessionView, SessionView } from '@/features/session';
 import {
   BrowserTab,
+  destroyPtyEntriesByPrefix,
   ForkThreadTab,
   MarkdownRichPreview,
   NewTabLauncher,
   PromptContextTab,
+  resolveAttachedBackendTerminalId,
   TerminalTab,
+  usePtyStore,
 } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import type { Bot, Session, Worktree } from '@/lib/api';
-import { buildLocalFileUrl } from '@/lib/desktop';
+import { buildLocalFileUrl, type BrowserHandoffEvent } from '@/lib/desktop';
 import { navigate } from '@/lib/navigation';
 import { useRunEndedTreeInvalidation } from '@/lib/workbench/run-ended-tree-sync';
 import { useActiveTabDrag } from '@/lib/workbench/tab-drag-sensor';
@@ -123,7 +127,16 @@ function SpacePaneContent({
   onCreateTab,
 }: SpacePaneContentProps) {
   const { pick } = useI18n();
+  const shell = useShell();
   const wbActions = getWorkbenchActions();
+  const btabQueryId =
+    tab?.kind === 'browser' ? (tab.browserTabId ?? tab.id) : '';
+  const { data: liveBrowserHandoff } = useQuery<BrowserHandoffEvent | null>({
+    queryKey: ['browser-handoff-by-tab', btabQueryId],
+    queryFn: () => null,
+    enabled: false,
+    initialData: null,
+  });
 
   if (!tab) {
     return (
@@ -227,14 +240,46 @@ function SpacePaneContent({
     }
     case 'terminal': {
       const tid = tab.terminalId ?? tab.id;
+      const effectiveBotId = tab.botId ?? botId;
+      const attachedTid = resolveAttachedBackendTerminalId(
+        tab.terminalId,
+        effectiveBotId,
+      );
       return (
         <TerminalTab
           key={tid}
           tabId={tid}
           tabTitle={tab.title}
+          botId={effectiveBotId}
+          backendTerminalId={attachedTid}
+          leaseId={tab.leaseId ?? null}
           sessionId={tabContextSessionId}
           worktreeId={tabTerminalWorktreeId}
           keepAlive
+          onCloseViewOnly={() => {
+            destroyPtyEntriesByPrefix(tid, undefined, {
+              preserveBackend: true,
+            });
+            usePtyStore.getState().closeSession(tid);
+            wbActions.closeSpaceTab(spaceKey, pane, tab.id);
+          }}
+          onStopAndClose={() => {
+            const deletedIds = new Set<string>();
+            destroyPtyEntriesByPrefix(
+              tid,
+              (backendId) => {
+                deletedIds.add(backendId);
+                if (!shell) return;
+                void shell.api.deleteTerminal(backendId).catch(() => undefined);
+              },
+              { preserveBackend: false },
+            );
+            if (attachedTid && !deletedIds.has(attachedTid) && shell) {
+              void shell.api.deleteTerminal(attachedTid).catch(() => undefined);
+            }
+            usePtyStore.getState().closeSession(tid);
+            wbActions.closeSpaceTab(spaceKey, pane, tab.id);
+          }}
           onActiveProcessChange={(active) => {
             wbActions.updateSpaceTab(spaceKey, tab.id, {
               hasActiveProcess: active,
@@ -274,6 +319,7 @@ function SpacePaneContent({
               );
               return;
             }
+            const hasLine = typeof line === 'number' && line > 0;
             wbActions.openToolTab(
               botId,
               {
@@ -282,10 +328,16 @@ function SpacePaneContent({
                 filePath,
                 sessionId: tabContextSessionId ?? undefined,
                 worktreeId: tabCodeWorktreeId ?? undefined,
+                viewMode: hasLine
+                  ? 'source'
+                  : MARKDOWN_EXT_RE.test(filePath)
+                    ? 'preview'
+                    : 'source',
+                revealLine: hasLine ? line : undefined,
               },
               pane,
             );
-            if (typeof line === 'number' && line > 0) {
+            if (hasLine) {
               wbActions.setCodeFlash({
                 file: filePath,
                 start: line,
@@ -312,6 +364,7 @@ function SpacePaneContent({
           draftKeyOverride={browserDraftKey}
           url={effectiveUrl}
           allowedLocalRoot={effectiveRoot}
+          handoff={liveBrowserHandoff ?? null}
           onUrlChange={(nextUrl) => {
             wbActions.updateSpaceTab(spaceKey, tab.id, { url: nextUrl });
           }}
@@ -396,13 +449,19 @@ function SpacePaneContent({
           key={tab.id}
           file={filePath}
           sessionId={tabContextSessionId}
+          draftKeyOverride={browserDraftKey}
           worktreeId={tabCodeWorktreeId}
+          defaultViewMode={tab.viewMode === 'diff' ? 'diff' : 'code'}
           onBindWorktree={onBindWorktree}
           onNavigateFile={handleCodeTreeSelect}
         />
       );
-      if (isMarkdown && tab.viewMode !== undefined) {
-        const mode = tab.viewMode;
+      if (isMarkdown) {
+        const mode =
+          tab.viewMode ??
+          (typeof tab.revealLine === 'number' && tab.revealLine > 0
+            ? 'source'
+            : 'preview');
         return (
           <MarkdownRichPreview
             key={tab.id}

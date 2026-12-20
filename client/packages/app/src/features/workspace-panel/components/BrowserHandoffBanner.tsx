@@ -1,4 +1,4 @@
-import { Check, Hand, KeyRound, ShieldAlert, X } from 'lucide-react';
+import { Check, Hand, X } from 'lucide-react';
 
 import type { BrowserControlOwner } from './browser-handoff-api';
 import { handoffReasonMessageKey } from './browser-types';
@@ -23,7 +23,7 @@ export interface BrowserHandoffBannerProps {
  * 浏览器控制权与原子人工接管提示条（绑定 `control_owner` / `control_epoch`）：
  * 1. Agent 正在操控态（`control_owner === 'agent'` 且 `agentActive`）：渲染安静紧凑状态条与「接管控制」按钮；
  * 2. Agent 请求人工介入（`browser.handoff_required`）或用户主动抢占后（`control_owner === 'human'`）：
- *    采用 Batch 1 `--warning-surface` / `--warning-dot` Token 渲染沉稳提示横幅，提供取消与完成交回 Agent 动作。
+ *    严格使用 `.security-surface` 中性底 + `7px` 暖琥珀圆点（`bg-warning-dot`，零大面积琥珀铺底），提供取消与完成交回 Agent 动作。
  */
 export function BrowserHandoffBanner({
   browserTabId,
@@ -88,10 +88,6 @@ export function BrowserHandoffBanner({
       t('browser.handoffDefaultMsg', { origin: handoff.origin })
     : t('browser.humanControllingDesc');
 
-  const isAuthReason =
-    isRequestedHandoff &&
-    (handoff.reason === 'passkey' || handoff.reason === 'login');
-
   return (
     <section
       role="status"
@@ -105,23 +101,14 @@ export function BrowserHandoffBanner({
       data-browser-tab-id={resolvedTabId}
       data-control-owner="human"
       data-control-epoch={controlEpoch}
-      className="flex min-w-0 flex-wrap items-start justify-between gap-2.5 border-b border-[var(--warning-dot)]/35 bg-[var(--warning-surface)] px-3 py-2"
+      className="security-surface flex min-w-0 flex-wrap items-start justify-between gap-2.5 rounded-none border-x-0 border-t-0 border-b border-border px-3 py-2"
     >
       <div className="flex min-w-[min(100%,200px)] flex-1 items-start gap-2">
         <span
           aria-hidden
-          className="mt-0.5 inline-grid size-6 shrink-0 place-items-center rounded-md bg-[var(--warning-dot)]/15 text-[var(--warning)]"
-        >
-          {isRequestedHandoff ? (
-            isAuthReason ? (
-              <KeyRound className="size-3.5" />
-            ) : (
-              <ShieldAlert className="size-3.5" />
-            )
-          ) : (
-            <Hand className="size-3.5" />
-          )}
-        </span>
+          data-testid="browser-handoff-warning-dot"
+          className="mt-1.5 size-[7px] shrink-0 rounded-full bg-warning-dot"
+        />
 
         <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">

@@ -370,8 +370,11 @@ describe('BrowserTab', () => {
     const urlInput = screen.getByLabelText('页面地址');
     expect(urlInput).toHaveValue('http://localhost:3000');
 
-    // Pure Web mode without headlessSnapshot shows honest guidance & desktop command
+    // Pure Web mode without headlessSnapshot shows honest guidance without dev-only mock command
     expect(screen.getByTestId('browser-web-guidance')).toHaveTextContent(
+      'http://localhost:3000',
+    );
+    expect(screen.getByTestId('browser-web-guidance')).not.toHaveTextContent(
       'pnpm --dir client desktop:dev:mock',
     );
 
@@ -687,6 +690,11 @@ describe('BrowserTab', () => {
     );
 
     const banner = screen.getByTestId('browser-handoff-banner');
+    expect(banner.className).toContain('security-surface');
+    expect(banner.className).not.toContain('warning-surface');
+    expect(
+      within(banner).getByTestId('browser-handoff-warning-dot').className,
+    ).toContain('bg-warning-dot');
     expect(banner).toHaveTextContent('Needs You');
     expect(banner).toHaveTextContent('Passkey / biometric auth');
     expect(banner).toHaveTextContent('https://github.com');

@@ -1,6 +1,7 @@
 import type { SearchAddon } from '@xterm/addon-search';
 import type { Terminal as XTerm } from '@xterm/xterm';
 
+import { usePtyStore } from './pty-store';
 import { resolveXtermTheme } from './pty-theme';
 import {
   createPtyTransport,
@@ -99,13 +100,35 @@ interface InternalPtyPoolEntry {
   createWebglAddon?: () => XtermWebglAddonLike;
   loadGhosttyModule?: () => Promise<GhosttyWebModuleLike>;
   transport: PtyTransport | null;
+  connectAttempted: boolean;
   themeObserver: MutationObserver | null;
   listener: PtyPoolListener | null;
   connectCancelled: boolean;
+  /** 销毁时要求保留后端 PTY 进程（避免在途异步建连 resolve 后误触 onDisconnectPty 杀掉后端进程）。 */
+  preserveBackendOnDestroy: boolean;
   resizeTimer: ReturnType<typeof setTimeout> | null;
   pendingInputs: string[];
   pendingResize: { cols: number; rows: number } | null;
   destroyed: boolean;
+}
+
+function isHttpNotFoundError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'status' in error &&
+    (error as { status?: unknown }).status === 404
+  );
+}
+
+function markEntryNotFound(entry: InternalPtyPoolEntry): void {
+  entry.mode = 'error';
+  entry.runningProcess = null;
+  entry.exitState = { code: 404, reason: 'not_found' };
+  entry.listener?.onModeChange?.('error');
+  entry.listener?.onActiveProcessChange?.(false);
+  entry.listener?.onExit?.(entry.exitState);
+  notifyPoolSubscribers();
 }
 
 const pool = new Map<string, InternalPtyPoolEntry>();
@@ -441,6 +464,43 @@ export function acquirePtyEntry(
     if (options.loadGhosttyModule) {
       existing.loadGhosttyModule = options.loadGhosttyModule;
     }
+    if (!existing.connectAttempted && (options.wsUrl || options.connectPty)) {
+      existing.connectAttempted = true;
+      existing.transport?.dispose();
+      existing.transport = null;
+      if (options.wsUrl) {
+        bootTransport(existing, options.wsUrl);
+      } else if (options.connectPty) {
+        existing.mode = 'connecting';
+        existing.listener?.onModeChange?.('connecting');
+        void options
+          .connectPty()
+          .then((res) => {
+            if (existing.destroyed || existing.connectCancelled) {
+              if (res?.terminalId && !existing.preserveBackendOnDestroy) {
+                existing.onDisconnectPty?.(res.terminalId);
+              }
+              return;
+            }
+            if (res) {
+              existing.backendTerminalId = res.terminalId;
+              bootTransport(existing, res.wsUrl);
+            } else {
+              bootTransport(existing, null);
+            }
+          })
+          .catch((error: unknown) => {
+            if (!existing.destroyed && !existing.connectCancelled) {
+              if (isHttpNotFoundError(error)) {
+                markEntryNotFound(existing);
+              } else {
+                bootTransport(existing, null);
+              }
+            }
+          });
+      }
+      notifyPoolSubscribers();
+    }
     return toSnapshot(existing);
   }
 
@@ -469,9 +529,11 @@ export function acquirePtyEntry(
     createWebglAddon: options.createWebglAddon,
     loadGhosttyModule: options.loadGhosttyModule,
     transport: null,
+    connectAttempted: Boolean(options.wsUrl || options.connectPty),
     themeObserver: null,
     listener: null,
     connectCancelled: false,
+    preserveBackendOnDestroy: false,
     resizeTimer: null,
     pendingInputs: [],
     pendingResize: null,
@@ -487,7 +549,7 @@ export function acquirePtyEntry(
       .connectPty()
       .then((res) => {
         if (entry.destroyed || entry.connectCancelled) {
-          if (res?.terminalId) {
+          if (res?.terminalId && !entry.preserveBackendOnDestroy) {
             entry.onDisconnectPty?.(res.terminalId);
           }
           return;
@@ -499,9 +561,13 @@ export function acquirePtyEntry(
           bootTransport(entry, null);
         }
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (!entry.destroyed && !entry.connectCancelled) {
-          bootTransport(entry, null);
+          if (isHttpNotFoundError(error)) {
+            markEntryNotFound(entry);
+          } else {
+            bootTransport(entry, null);
+          }
         }
       });
   } else {
@@ -650,28 +716,80 @@ export function getPtyEntryRuntime(poolKey: string): {
   };
 }
 
-/** 重启指定终端（退出横幅点击重启时销毁旧连接并在同 poolKey 下重建）。 */
+/** 重启指定终端（退出横幅点击重启时销毁旧连接并在同 poolKey 下重建；若原 PTY 已 4404/需保留后端则跳过 DELETE）。 */
 export function restartPtyEntry(
   poolKey: string,
   options: PtyPoolAcquireOptions,
+  destroyOptions?: DestroyPtyOptions,
 ): PtyPoolSnapshot {
-  destroyPtyEntry(poolKey);
+  destroyPtyEntry(poolKey, undefined, destroyOptions);
   return acquirePtyEntry(poolKey, options);
+}
+
+export interface DestroyPtyOptions {
+  /** 仅释放前端渲染器与 WebSocket 视图，保留后端运行中的 PTY 进程（用于仅关闭标签视图或服务端已回收租约）。 */
+  preserveBackend?: boolean;
+}
+
+function escapeRegExp(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * 识别标签携带的 ID 是否为后端已创建的真实 PTY `terminal_id`（如 `term_01J...`）：
+ * - 剔除前端 `workbench.ts` / `NewTabLauncher` 为新开空白终端合成的本地占位符（`term_${botId}_${seq}`、`term_default_*`、`term:local_*`）；
+ * - 命中真实后端 `term_*` 时，`TerminalTab` 直接建立 WebSocket 附着并重放历史缓冲，绝不调用 `createWorktreeTerminal` 另起空壳。
+ */
+export function resolveAttachedBackendTerminalId(
+  rawId: string | null | undefined,
+  botId?: string | null,
+): string | null {
+  if (!rawId) return null;
+  const trimmed = rawId.trim();
+  if (!trimmed) return null;
+  const cleaned = trimmed.startsWith('term:')
+    ? trimmed.slice('term:'.length).trim()
+    : trimmed;
+  if (!cleaned.startsWith('term_') || cleaned.length <= 5) {
+    return null;
+  }
+  if (
+    /^term_default_[a-z0-9]+$/i.test(cleaned) ||
+    cleaned.startsWith('term_local_')
+  ) {
+    return null;
+  }
+  const cleanBotId = botId?.trim();
+  if (cleanBotId) {
+    const localPlaceholderRe = new RegExp(
+      `^term_${escapeRegExp(cleanBotId)}_[a-z0-9]+$`,
+      'i',
+    );
+    if (localPlaceholderRe.test(cleaned)) {
+      return null;
+    }
+  }
+  return cleaned;
 }
 
 /**
  * 唯一销毁时机（用户主动关标签 / 删除 Bot / 退出 App）：
- * 释放渲染适配器（含 WebGL / WASM 内存）、关闭 WebSocket 并调用后端 `deleteTerminal` 终止 `zsh` 进程。
+ * 释放渲染适配器（含 WebGL / WASM 内存）、关闭 WebSocket；当 `preserveBackend !== true` 时调用后端 `deleteTerminal` 终止进程。
  */
 export function destroyPtyEntry(
   poolKey: string,
   onDeleteBackend?: (terminalId: string) => void,
+  options?: DestroyPtyOptions,
 ): boolean {
   const entry = pool.get(poolKey);
   if (!entry) return false;
   entry.destroyed = true;
   entry.rendererBootSeq += 1;
   entry.connectCancelled = true;
+  if (options?.preserveBackend) {
+    entry.preserveBackendOnDestroy = true;
+    entry.onDisconnectPty = undefined;
+  }
   entry.pendingInputs = [];
   entry.pendingOutputs = [];
   entry.pendingResize = null;
@@ -691,7 +809,7 @@ export function destroyPtyEntry(
 
   const tid = entry.backendTerminalId;
   entry.backendTerminalId = null;
-  if (tid) {
+  if (tid && !options?.preserveBackend) {
     (onDeleteBackend ?? entry.onDisconnectPty)?.(tid);
   }
   pool.delete(poolKey);
@@ -703,17 +821,29 @@ export function destroyPtyEntry(
 export function destroyPtyEntriesByPrefix(
   prefix: string,
   onDeleteBackend?: (terminalId: string) => void,
+  options?: DestroyPtyOptions,
 ): number {
   let count = 0;
   for (const key of [...pool.keys()]) {
     if (key === prefix || key.startsWith(`${prefix}:`)) {
-      if (destroyPtyEntry(key, onDeleteBackend)) {
+      if (destroyPtyEntry(key, onDeleteBackend, options)) {
         count += 1;
       }
     }
   }
   return count;
 }
+
+const LEASE_TERMINAL_CLEANUP_SYMBOL = Symbol.for(
+  'ello.workbench.leaseTerminalCleanup',
+);
+
+// 向全局注册租约终端视图清理钩子（模块一旦加载且存在保活实例即保证已注册），
+// 供 features/connection 的 cleanup_lease 同步释放 pty-pool 与 usePtyStore，避免跨 Feature 反向环依赖。
+Reflect.set(globalThis, LEASE_TERMINAL_CLEANUP_SYMBOL, (tid: string) => {
+  destroyPtyEntriesByPrefix(tid, undefined, { preserveBackend: true });
+  usePtyStore.getState().closeSession(tid);
+});
 
 export function hasPtyActiveProcessByPrefix(prefix: string): boolean {
   for (const [key, entry] of pool) {

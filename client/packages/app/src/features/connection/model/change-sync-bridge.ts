@@ -2,12 +2,14 @@ import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 
 import { queryKeys } from './query-keys';
 import { workItemQueryKeys } from './work-item-queries';
+import { dispatchWorkbenchCommand } from './workbench-command-dispatcher';
 
 import {
   ApiError,
   isAbort,
   watchChanges,
   type ApiClient,
+  type Bootstrap,
   type Bot,
   type Connector,
   type GlobalDeltaEvent,
@@ -31,6 +33,8 @@ export interface ChangeSyncOptions {
   api: ApiClient;
   queryClient: QueryClient;
   signal: AbortSignal;
+  /** 可选初始全局变更游标；缺省读取 `queryClient` 中已缓存的 `bootstrap.latest_change_seq`。 */
+  initialSeq?: number;
   sleep?: Sleep;
   visibility?: Visibility;
   hiddenInterval?: number;
@@ -55,6 +59,20 @@ function patchSessionRecord(
   if (typeof patch.latest_seq === 'number') next.latest_seq = patch.latest_seq;
   if (typeof patch.last_read_seq === 'number')
     next.last_read_seq = patch.last_read_seq;
+  if (typeof patch.mark_read_seq === 'number') {
+    next.last_read_seq = Math.max(next.last_read_seq, patch.mark_read_seq);
+  }
+  if (
+    typeof patch.unread_count !== 'number' &&
+    (typeof patch.last_read_seq === 'number' ||
+      typeof patch.mark_read_seq === 'number' ||
+      typeof patch.latest_seq === 'number')
+  ) {
+    next.unread_count =
+      next.last_read_seq >= next.latest_seq
+        ? 0
+        : Math.max(0, next.latest_seq - next.last_read_seq);
+  }
   if (typeof patch.queued_count === 'number')
     next.queued_count = patch.queued_count;
   if (typeof patch.bot_id === 'string') next.bot_id = patch.bot_id;
@@ -164,8 +182,36 @@ export class ChangeSyncBridge {
 
   start(): void {
     if (this.#watcher) return;
+    const readBootstrapSeq = (): number | undefined => {
+      const cached = this.#opts.queryClient.getQueryData<Bootstrap>(
+        queryKeys.bootstrap(),
+      );
+      return typeof cached?.latest_change_seq === 'number' &&
+        cached.latest_change_seq >= 0
+        ? cached.latest_change_seq
+        : undefined;
+    };
+    const initialSeq = this.#opts.initialSeq ?? readBootstrapSeq();
+    const watchClient: Pick<ApiClient, 'streamGlobalEvents' | 'listChanges'> = {
+      streamGlobalEvents: (after, handlers, signal) =>
+        this.#opts.api.streamGlobalEvents(
+          after ?? readBootstrapSeq(),
+          handlers,
+          signal,
+        ),
+      listChanges: (query, signal) => {
+        const currentAfter = query?.after ?? 0;
+        const resolvedAfter =
+          currentAfter > 0 ? currentAfter : (readBootstrapSeq() ?? 0);
+        return this.#opts.api.listChanges(
+          { ...query, after: resolvedAfter },
+          signal,
+        );
+      },
+    };
     this.#watcher = watchChanges({
-      client: this.#opts.api,
+      client: watchClient,
+      initialSeq,
       sleep: this.#opts.sleep,
       visibility: this.#opts.visibility,
       hiddenInterval: this.#opts.hiddenInterval,
@@ -278,6 +324,66 @@ export class ChangeSyncBridge {
       const { entity, entity_id: id, op, payload, scope, revision } = delta;
       const isUpdateOp = op === 'updated' || op === 'state_changed';
 
+      if (
+        delta.event === 'workbench.command' ||
+        entity === 'workbench' ||
+        entity === 'workbench_command' ||
+        entity === 'workbench.command' ||
+        (entity === 'lease' &&
+          (op === 'revoked' ||
+            op === 'deleted' ||
+            payload.action === 'cleanup_lease'))
+      ) {
+        const sid = scope.session_id;
+        const cachedSession = sid
+          ? qc.getQueryData<Session>(queryKeys.session(sid))
+          : undefined;
+        const fallbackBotId = scope.bot_id ?? cachedSession?.bot_id ?? null;
+        const botsPage = qc.getQueryData<{ items?: Bot[] }>(['bots']);
+        const matchedBot = fallbackBotId
+          ? botsPage?.items?.find((b) => b.id === fallbackBotId)
+          : undefined;
+        const normalizedPayload: Record<string, unknown> =
+          entity === 'lease' && !payload.action
+            ? {
+                ...payload,
+                action: 'cleanup_lease',
+                lease_id: payload.lease_id ?? scope.lease_id ?? id,
+              }
+            : {
+                ...payload,
+                ...(payload.command_id === undefined && id.startsWith('cmd_')
+                  ? { command_id: id }
+                  : {}),
+                ...(payload.lease_id === undefined && scope.lease_id
+                  ? { lease_id: scope.lease_id }
+                  : {}),
+              };
+        const result = dispatchWorkbenchCommand(normalizedPayload, {
+          fallbackBotId,
+          fallbackBotName: matchedBot?.name ?? cachedSession?.bot_name ?? null,
+        });
+        const commandId =
+          typeof normalizedPayload.command_id === 'string'
+            ? normalizedPayload.command_id.trim()
+            : '';
+        if (
+          commandId &&
+          !result.deduped &&
+          typeof this.#opts.api.ackWorkbenchCommand === 'function'
+        ) {
+          void this.#opts.api
+            .ackWorkbenchCommand({
+              command_id: commandId,
+              status: result.applied ? 'layout_applied' : 'ignored',
+            })
+            .catch(() => {
+              // 后端未开启或已超时的回执静默降级，不阻塞全局同步流。
+            });
+        }
+        continue;
+      }
+
       switch (entity) {
         case 'session': {
           if (isUpdateOp && Object.keys(payload).length > 0) {
@@ -301,16 +407,22 @@ export class ChangeSyncBridge {
               needsBots = true;
               needsBootstrap = true;
             }
-            if (
+            const affectsUnreadOrRun =
               op === 'state_changed' ||
               typeof payload.unread_count === 'number' ||
               typeof payload.last_read_seq === 'number' ||
+              typeof payload.mark_read_seq === 'number' ||
               typeof payload.latest_seq === 'number' ||
               'archived_at' in payload ||
-              typeof payload.muted === 'boolean'
-            ) {
-              // 会话状态/未读/已读/归档变更会影响 Bot.runtime_summary.unread_session_count（折叠文件夹聚合徽标）
+              typeof payload.muted === 'boolean';
+            if (affectsUnreadOrRun) {
+              // 会话状态/未读/已读/归档/静音变更会影响 Bot.runtime_summary（unread_session_count / active_run_count）
               needsBots = true;
+              if (scope.bot_id) {
+                void qc.invalidateQueries({
+                  queryKey: queryKeys.botDetail(scope.bot_id),
+                });
+              }
             }
             if (op === 'state_changed') {
               void qc.invalidateQueries({ queryKey: queryKeys.session(id) });
@@ -320,20 +432,29 @@ export class ChangeSyncBridge {
             qc.removeQueries({ queryKey: queryKeys.session(id) });
             this.#filterPagedLists(['sessions'], (s) => s.id !== id);
             needsBots = true;
+            needsBootstrap = true;
           } else {
             void qc.invalidateQueries({ queryKey: ['sessions'] });
             void qc.invalidateQueries({ queryKey: queryKeys.session(id) });
             void qc.invalidateQueries({ queryKey: queryKeys.transcript(id) });
             needsBots = true;
+            needsBootstrap = true;
           }
           break;
         }
         case 'run': {
           needsHealth = true;
+          needsBots = true;
+          needsBootstrap = true;
           const sid = scope.session_id;
           if (sid) {
             void qc.invalidateQueries({ queryKey: queryKeys.session(sid) });
             void qc.invalidateQueries({ queryKey: queryKeys.transcript(sid) });
+          }
+          if (scope.bot_id) {
+            void qc.invalidateQueries({
+              queryKey: queryKeys.botDetail(scope.bot_id),
+            });
           }
           void qc.invalidateQueries({ queryKey: ['sessions'] });
           break;

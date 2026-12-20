@@ -1,6 +1,12 @@
-import { act, fireEvent, screen, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { parseUnifiedDiffPatch } from '../../model/diff';
@@ -10,7 +16,10 @@ import {
 } from '../../model/process-timeline';
 import { buildSteps } from '../../model/steps';
 import { toolView, type ToolCall } from '../../model/tool-view';
-import type { TranscriptState as TranscriptData } from '../../model/use-transcript';
+import {
+  useTranscript,
+  type TranscriptState as TranscriptData,
+} from '../../model/use-transcript';
 import { DiffView } from '../tools/DiffView';
 
 import { AssistantItemRefChip } from './AssistantRefChip';
@@ -26,6 +35,7 @@ import type { ProcessNoiseLevel } from './transcript-state';
 import { TurnRail } from './TurnRail';
 
 import { HarnessIcon } from '@/components/bot-avatar';
+import { useShell } from '@/features/connection';
 import type { RecordLine } from '@/lib/api';
 import { childStatusText, type ChildStatus } from '@/lib/delegation';
 import { composeSubmissionWithBrowserComments } from '@/lib/desktop';
@@ -36,9 +46,18 @@ import type {
   StreamRunError,
   StreamToolItem,
 } from '@/store/stream-buffer';
-import { getWorkbenchState } from '@/store/workbench';
+import {
+  botSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+  resetWorkbenchState,
+} from '@/store/workbench';
+import { FakeBackend } from '@/testing/fake-backend';
 import { demoRecords, RecordBuilder } from '@/testing/record-builder';
-import { renderWithProviders } from '@/testing/RenderWithProviders';
+import {
+  createTestShell,
+  renderWithProviders,
+} from '@/testing/RenderWithProviders';
 
 function loaded(
   records: readonly RecordLine[],
@@ -1767,5 +1786,57 @@ describe('Transcript', () => {
     expect(
       within(expandedTrace).getAllByTestId('timeline-tool-row'),
     ).toHaveLength(2);
+  });
+
+  it('consumes live browser.handoff_required events and renders compact security-surface jump row', async () => {
+    resetWorkbenchState();
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const session = backend.addSession({
+      id: 'sess-browser-handoff',
+      title: 'Browser Handoff',
+    });
+    getWorkbenchActions().activateBotSpace(session.bot_id, 'Dev Lead');
+    backend.appendOwnerMessage(session.id, '触发网页登录接力');
+    const shell = createTestShell(backend);
+
+    function LiveHandoffHarness() {
+      const s = useShell();
+      const transcript = useTranscript(session.id);
+      useEffect(() => s?.openStream(session.id), [s]);
+      return (
+        <Transcript
+          sessionId={session.id}
+          transcript={transcript}
+          outgoing={[]}
+          runningRunId={null}
+        />
+      );
+    }
+
+    renderWithProviders(<LiveHandoffHarness />, { shell });
+    await waitFor(() => {
+      expect(backend.streamConnections(session.id)).toBeGreaterThan(0);
+    });
+
+    backend.emitSessionEvent(session.id, 'browser.handoff_required', {
+      browser_tab_id: 'btab_login_77',
+      reason: 'login',
+      origin: 'https://github.com/login',
+      inbox_item_id: 'inb_bh_77',
+      message: '请完成 GitHub 登录',
+    });
+
+    const handoffRow = await screen.findByTestId(
+      'transcript-browser-handoff-row',
+    );
+    expect(handoffRow.className).toContain('security-surface');
+    expect(handoffRow).toHaveTextContent('请完成 GitHub 登录');
+    await user.click(screen.getByTestId('transcript-browser-handoff-open-btn'));
+    expect(
+      getWorkbenchState().spacesByKey[
+        botSpaceKey(session.bot_id)
+      ]?.secondary?.tabs.some((t) => t.browserTabId === 'btab_login_77'),
+    ).toBe(true);
   });
 });

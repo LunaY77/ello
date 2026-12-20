@@ -74,7 +74,6 @@ import {
   getComposerDraftsState,
 } from '@/store/composer-drafts';
 import { useOutgoingMap } from '@/store/connection';
-import { getPrefsActions } from '@/store/prefs';
 import { useStreamBuffers, useStreamRunErrors } from '@/store/stream-buffer';
 import {
   getWorkbenchActions,
@@ -635,20 +634,52 @@ function SessionPane({
     [queryClient, restoring, sessionId, shell, t],
   );
 
-  const handleInspectSideChat = useCallback((sideChatId: string) => {
-    const thread = getSideChatState().threads[sideChatId];
-    if (!thread) return;
-    getPrefsActions().setRightPanelOpen(true);
-    getWorkbenchActions().openPanelTab({
-      id: thread.id,
-      kind: 'fork',
-      sourceSessionId: thread.sourceSessionId,
-      sourceSeq: thread.sourceSeq,
-      botId: thread.botId ?? undefined,
-      title: thread.title,
-      excerpt: thread.excerpt,
-    });
-  }, []);
+  const handleInspectSideChat = useCallback(
+    (sideChatId: string) => {
+      const threads = Object.values(getSideChatState().threads);
+      const thread = threads.find(
+        (item) => item.id === sideChatId || item.sideSessionId === sideChatId,
+      );
+      const sideSummary = session?.side_chats.find(
+        (item) => item.id === sideChatId,
+      );
+      const resolvedBotId = thread?.botId ?? session?.bot_id ?? null;
+      const tabId = thread?.id ?? `fork:${sessionId}:${sideChatId}`;
+      const resolvedSideSessionId =
+        thread?.sideSessionId ??
+        sideSummary?.id ??
+        (!thread ? sideChatId : undefined);
+      const resolvedTitle =
+        thread?.title ?? sideSummary?.title ?? t('panel.tabFork');
+      const forkTab = {
+        id: tabId,
+        kind: 'fork' as const,
+        sourceSessionId: thread?.sourceSessionId ?? sessionId,
+        sourceSeq: thread?.sourceSeq,
+        sourceNodeId:
+          thread?.sourceNodeId ?? sideSummary?.forked_at_node_id ?? undefined,
+        sideSessionId: resolvedSideSessionId,
+        botId: resolvedBotId ?? undefined,
+        title: resolvedTitle,
+        excerpt: thread?.excerpt,
+      };
+      if (resolvedBotId) {
+        getWorkbenchActions().openToolTab(
+          resolvedBotId,
+          {
+            kind: 'fork',
+            id: tabId,
+            title: resolvedTitle,
+            forkTab,
+          },
+          'secondary',
+        );
+        return;
+      }
+      getWorkbenchActions().openPanelTab(forkTab);
+    },
+    [session?.bot_id, session?.side_chats, sessionId, t],
+  );
 
   const lastEndedStep = useMemo(() => {
     for (let i = stepsResult.steps.length - 1; i >= 0; i -= 1) {
@@ -1073,7 +1104,13 @@ function SessionPane({
                 await shell.send(forked.session.id, text, attachments, {
                   deliveryMode: meta?.deliveryMode,
                   segments: meta?.apiSegments,
+                  codeCommentIds: meta?.codeCommentIds,
                 });
+                if (meta?.codeCommentIds?.length) {
+                  void queryClient.invalidateQueries({
+                    queryKey: queryKeys.codeCommentsRoot(),
+                  });
+                }
                 void queryClient.invalidateQueries({
                   queryKey: ['session-branches', forked.session.id],
                 });
@@ -1088,11 +1125,20 @@ function SessionPane({
             getTranscriptState().recordSentReply(sessionId, text, activeQuote);
             getTranscriptState().setReplyQuote(sessionId, null);
           }
-          void shell?.send(sessionId, text, attachments, {
-            deliveryMode: meta?.deliveryMode,
-            segments: meta?.apiSegments,
-            replyToNodeId: activeQuote?.nodeId ?? null,
-          });
+          void shell
+            ?.send(sessionId, text, attachments, {
+              deliveryMode: meta?.deliveryMode,
+              segments: meta?.apiSegments,
+              replyToNodeId: activeQuote?.nodeId ?? null,
+              codeCommentIds: meta?.codeCommentIds,
+            })
+            .then(() => {
+              if (meta?.codeCommentIds?.length) {
+                void queryClient.invalidateQueries({
+                  queryKey: queryKeys.codeCommentsRoot(),
+                });
+              }
+            });
         }}
       />
 

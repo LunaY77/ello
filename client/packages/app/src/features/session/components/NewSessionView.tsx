@@ -1,4 +1,6 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
+import { toast } from 'sonner';
 
 import { resolveDefaultSessionWorkspace } from '../model/session-meta';
 
@@ -9,6 +11,7 @@ import { PendingMessage } from './transcript/PendingMessage';
 
 import {
   ConnectionBanner,
+  queryKeys,
   useBootstrapWorktrees,
   useBotDetail,
   useBots,
@@ -16,7 +19,9 @@ import {
   useShell,
 } from '@/features/connection';
 import type { Session } from '@/lib/api';
+import { describeError } from '@/lib/errors';
 import { navigate, useRoute } from '@/lib/navigation';
+import type { DraftCodeComment } from '@/store/composer-drafts';
 import { useOutgoingMap } from '@/store/connection';
 
 export interface NewSessionViewProps {
@@ -51,6 +56,7 @@ export function NewSessionView(props: NewSessionViewProps) {
     onSessionCreated,
   } = props;
   const shell = useShell();
+  const queryClient = useQueryClient();
   const route = useRoute();
   const routeBotId =
     lockedBotId ?? (route?.kind === 'bot' ? route.botId : null);
@@ -171,14 +177,53 @@ export function NewSessionView(props: NewSessionViewProps) {
         busy={sending || !shell || !targetBotId}
         onSubmit={(text, attachments, meta) => {
           if (!shell || !targetBotId) return;
-          if (existingHomeSessionId) {
-            void shell
-              .send(existingHomeSessionId, text, attachments, {
-                segments: meta?.apiSegments,
-              })
-              .then(() => {
-                navigate(existingHomeSessionId, true);
+          const draftComments: readonly DraftCodeComment[] =
+            meta?.draftCodeComments ?? [];
+          const persistDraftComments = async (
+            targetSessionId: string,
+          ): Promise<string[]> => {
+            if (draftComments.length === 0) return [];
+            const createdIds: string[] = [];
+            for (const item of draftComments) {
+              const created = await shell.api.createCodeComment({
+                session_id: targetSessionId,
+                worktree_id: item.worktree_id,
+                project_id: item.project_id ?? null,
+                file_path: item.file_path,
+                side: item.side,
+                start_line: item.start_line,
+                end_line: item.end_line,
+                body: item.body,
               });
+              createdIds.push(created.id);
+            }
+            return createdIds;
+          };
+
+          if (existingHomeSessionId) {
+            void (async () => {
+              const createdCommentIds = await persistDraftComments(
+                existingHomeSessionId,
+              );
+              const mergedCommentIds = [
+                ...(meta?.codeCommentIds ?? []),
+                ...createdCommentIds,
+              ];
+              await shell.send(existingHomeSessionId, text, attachments, {
+                segments: meta?.apiSegments,
+                ...(mergedCommentIds.length > 0
+                  ? { codeCommentIds: mergedCommentIds }
+                  : {}),
+              });
+              if (mergedCommentIds.length > 0) {
+                void queryClient.invalidateQueries({
+                  queryKey: queryKeys.codeCommentsRoot(),
+                });
+              }
+              navigate(existingHomeSessionId, true);
+            })().catch((err: unknown) => {
+              toast.error(describeError(err).text);
+            });
             return;
           }
           const boundProjectId =
@@ -195,26 +240,74 @@ export function NewSessionView(props: NewSessionViewProps) {
                 : boundProjectId === defaultWorkspace.projectId
                   ? defaultWorkspace.worktreeId
                   : null;
-          void shell
-            .sendNew(
-              {
-                bot_id: targetBotId,
-                project_id: boundProjectId,
-                worktree_id: boundWorktreeId,
-                session_kind: resolvedKind,
-                title: '',
-                model_override: meta?.modelOverride?.model ?? null,
-                effort_override: meta?.modelOverride?.effort ?? null,
-                fast_override: meta?.modelOverride?.fast ?? null,
-                permission_mode_override: meta?.permissionMode ?? null,
-              },
-              text,
-              attachments,
-              {
+          const createInput = {
+            bot_id: targetBotId,
+            project_id: boundProjectId,
+            worktree_id: boundWorktreeId,
+            session_kind: resolvedKind,
+            title: '',
+            model_override: meta?.modelOverride?.model ?? null,
+            effort_override: meta?.modelOverride?.effort ?? null,
+            fast_override: meta?.modelOverride?.fast ?? null,
+            permission_mode_override: meta?.permissionMode ?? null,
+          };
+
+          // 若草稿态暂存了代码行批注：先创建真实会话，再以真实 session_id 落库批注并关联首条消息发送，彻底规避空 session_id 422。
+          if (draftComments.length > 0) {
+            void (async () => {
+              const createdSession = await shell.api.createSession(
+                createInput,
+                undefined,
+                `sess_${crypto.randomUUID()}`,
+              );
+              queryClient.setQueryData(
+                queryKeys.session(createdSession.id),
+                createdSession,
+              );
+              const createdCommentIds = await persistDraftComments(
+                createdSession.id,
+              );
+              const mergedCommentIds = [
+                ...(meta?.codeCommentIds ?? []),
+                ...createdCommentIds,
+              ];
+              await shell.send(createdSession.id, text, attachments, {
                 segments: meta?.apiSegments,
-              },
-            )
+                ...(mergedCommentIds.length > 0
+                  ? { codeCommentIds: mergedCommentIds }
+                  : {}),
+              });
+              void Promise.all([
+                queryClient.invalidateQueries({ queryKey: ['sessions'] }),
+                queryClient.invalidateQueries({
+                  queryKey: queryKeys.bootstrap(),
+                }),
+                queryClient.invalidateQueries({
+                  queryKey: queryKeys.codeCommentsRoot(),
+                }),
+              ]);
+              if (onSessionCreated) {
+                onSessionCreated(createdSession);
+              } else {
+                navigate(createdSession.id, true);
+              }
+            })().catch((err: unknown) => {
+              toast.error(describeError(err).text);
+            });
+            return;
+          }
+
+          void shell
+            .sendNew(createInput, text, attachments, {
+              segments: meta?.apiSegments,
+              codeCommentIds: meta?.codeCommentIds,
+            })
             .then(({ session }) => {
+              if (meta?.codeCommentIds?.length) {
+                void queryClient.invalidateQueries({
+                  queryKey: queryKeys.codeCommentsRoot(),
+                });
+              }
               if (!session) return;
               if (onSessionCreated) {
                 onSessionCreated(session);

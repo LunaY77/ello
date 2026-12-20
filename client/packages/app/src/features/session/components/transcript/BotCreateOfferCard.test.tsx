@@ -375,4 +375,71 @@ describe('BotCreateOfferCard & steps aggregation', () => {
     expect(editedBot?.default_harness_id).toBe('agy');
     expect(editedBot?.tools_config.web).toBe(false);
   });
+
+  it('renders pending connector_ids and avoids duplicating # Name soul heading when creating offered bot', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const connectorId = backend.connectors[0]?.id ?? 'conn_github';
+    const session = backend.addSession({
+      id: 'sess-offer-connectors',
+      title: 'Bot Offer Verification',
+    });
+
+    const offerLine: RecordLine = {
+      seq: 1,
+      kind: 'system.notice',
+      data: {
+        code: 'bot.create_offer',
+        text: 'Proposed bot.',
+        metadata: {
+          offer_id: 'offer_pending_conn',
+          proposer_bot_id: 'bot_lead',
+          proposer_bot_name: 'lead',
+          status: 'pending',
+          created_bot_id: null,
+          offered_at: '2026-12-20T01:00:00Z',
+          proposal: {
+            name: 'PR 巡检员',
+            role: '巡检 PR 与连接器',
+            avatar_ref: 'preset:shiba',
+            initial_soul: '# PR 巡检员\n\n严格核对 CI 状态。',
+            default_harness_id: 'claude',
+            default_effort: 'medium',
+            default_fast: false,
+            default_permission_mode: 'accept_edits',
+            project_ids: [],
+            tools_config: { web: true, browser: true, terminal: true },
+            connector_ids: [connectorId],
+          },
+        },
+      },
+    };
+    const { steps } = buildSteps([offerLine]);
+    const offerStep = steps[0];
+    if (offerStep?.kind !== 'bot.create_offer') {
+      throw new Error('expected bot.create_offer');
+    }
+
+    const shell = createTestShell(backend);
+    renderWithProviders(
+      <BotCreateOfferCard step={offerStep} sessionId={session.id} />,
+      { shell },
+    );
+
+    expect(await screen.findByTestId('bot-offer-connectors')).toHaveTextContent(
+      /待授权连接器/,
+    );
+
+    await user.click(screen.getByTestId('bot-offer-create'));
+    await waitFor(() => {
+      expect(backend.bots.some((b) => b.name === 'PR 巡检员')).toBe(true);
+    });
+    const createBotReq = backend.requests.find(
+      (r) => r.method === 'POST' && r.path === '/v1/bots',
+    );
+    const submittedSoul = (
+      createBotReq?.body as { initial_soul?: string } | undefined
+    )?.initial_soul;
+    expect(submittedSoul).toBe('# PR 巡检员\n\n严格核对 CI 状态。\n');
+  });
 });

@@ -52,7 +52,6 @@ export {
   NewTabLauncher,
   type NewTabLauncherProps,
 } from './components/NewTabLauncher';
-export { PrTab, type PrTabProps } from './components/PrTab';
 export {
   PromptContextTab,
   type PromptContextTabProps,
@@ -69,6 +68,7 @@ export {
 } from './components/WorkspacePanel';
 export { usePtyStore } from './model/pty-store';
 export {
+  acquirePtyEntry,
   destroyAllPtyEntries,
   destroyPtyEntriesByPrefix,
   destroyPtyEntry,
@@ -77,5 +77,7 @@ export {
   hasPtyActiveProcess,
   hasPtyActiveProcessByPrefix,
   hasPtyPoolEntry,
+  resolveAttachedBackendTerminalId,
   subscribePtyPool,
+  type DestroyPtyOptions,
 } from './model/pty-pool';

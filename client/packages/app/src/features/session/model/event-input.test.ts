@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { eventInput, parseEventInput } from './event-input';
+import { buildSteps } from './steps';
 
 describe('parseEventInput [mail:*] JSON unpacking and originSessionId extraction', () => {
   it('unpacks JSON payloads across reply, question, task, handoff, status, and message mail types', () => {
@@ -114,6 +115,70 @@ describe('parseEventInput [mail:*] JSON unpacking and originSessionId extraction
       fromBotId: 'bot_lead',
       originBotHandle: 'Lead',
       originSessionId: 'sess_hdr_9',
+    });
+  });
+
+  it('unpacks [mail:batch count=N] coalesced mails with per-sender metadata and persists side_chat.merged notices across reload', () => {
+    const rawBatch = [
+      '[mail:batch count=2]',
+      '[mail:reply] from=bot_01JDEV000001 from_session_id=sess_dev_11 msg_id=bmsg_101 swarm_id=swm_9',
+      '{"from_bot_name":"developer","subject":"C5 前端进度","body":"已完成 PTY 附着\\n---\\n附注分割线保留"}',
+      'Reply using: ello mail reply --to bmsg_101',
+      '',
+      '---',
+      '[mail:question] from=researcher from_session_id=sess_res_22 msg_id=bmsg_102 swarm_id=swm_9',
+      '{"question":"请确认 OpenAPI 契约行号"}',
+    ].join('\n');
+
+    const parsed = parseEventInput(rawBatch, 'mailbox');
+    expect(parsed.kind).toBe('delegation.task');
+    expect(parsed.body).not.toContain('[mail:batch');
+    expect(parsed.body).not.toContain('msg_id=');
+    expect(parsed.body).not.toContain('{"');
+    expect(parsed.body).not.toContain('Reply using:');
+    expect(parsed.body).toContain('附注分割线保留');
+
+    const items = parsed.incomingDelegation?.batchItems;
+    expect(items).toHaveLength(2);
+    expect(items?.[0]).toMatchObject({
+      eventType: 'reply',
+      fromBotId: 'bot_01JDEV000001',
+      originBotHandle: 'developer',
+      originSessionId: 'sess_dev_11',
+      subject: 'C5 前端进度',
+    });
+    expect(items?.[1]).toMatchObject({
+      eventType: 'question',
+      originBotHandle: 'researcher',
+      originSessionId: 'sess_res_22',
+      body: '请确认 OpenAPI 契约行号',
+    });
+
+    // Persisted system.notice(side_chat.merged) survives reload in buildSteps
+    const { steps } = buildSteps([
+      {
+        seq: 5,
+        kind: 'system.notice',
+        data: {
+          code: 'side_chat.merged',
+          text: '> 为什么用 WAL？\n\n读写不阻塞。',
+          metadata: {
+            side_chat_session_id: 'sess_btw_42',
+            title: 'WAL 机制旁路',
+            mode: 'summary',
+            turns_merged: 3,
+          },
+        },
+      },
+    ]);
+    expect(steps).toHaveLength(1);
+    expect(steps[0]).toMatchObject({
+      kind: 'side_chat.merged',
+      sideChatId: 'sess_btw_42',
+      title: 'WAL 机制旁路',
+      mode: 'summary',
+      summary: '> 为什么用 WAL？\n\n读写不阻塞。',
+      turnCount: 3,
     });
   });
 });

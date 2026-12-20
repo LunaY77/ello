@@ -1,12 +1,14 @@
 import { QueryClient } from '@tanstack/react-query';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ChangeSyncBridge } from './change-sync-bridge';
 import { queryKeys } from './query-keys';
 import { workItemQueryKeys } from './work-item-queries';
+import { resetProcessedWorkbenchCommands } from './workbench-command-dispatcher';
 
 import type {
   ApiClient,
+  Bootstrap,
   Bot,
   Connector,
   GlobalDeltaEvent,
@@ -15,6 +17,12 @@ import type {
   Session,
   Workflow,
 } from '@/lib/api';
+import {
+  botSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+  resetWorkbenchState,
+} from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 
 function createStubApi(
@@ -48,6 +56,10 @@ function createStubApi(
 }
 
 describe('ChangeSyncBridge state_changed delta handling', () => {
+  beforeEach(() => {
+    resetWorkbenchState();
+    resetProcessedWorkbenchCommands();
+  });
   it('patches cached records and invalidates affected queries when receiving op: state_changed', () => {
     const backend = new FakeBackend();
     const session = backend.addSession({ title: '初始标题' });
@@ -353,6 +365,163 @@ describe('ChangeSyncBridge state_changed delta handling', () => {
       queryClient.getQueryState(queryKeys.sessionPromptPreview(session.id))
         ?.isInvalidated,
     ).toBe(true);
+
+    bridge.stop();
+    controller.abort();
+  });
+
+  it('forwards bootstrap.latest_change_seq to streamGlobalEvents, executes global workbench.command + cleanup_lease, and invalidates bots/bootstrap on run and markRead deltas', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData<Partial<Bootstrap>>(queryKeys.bootstrap(), {
+      latest_change_seq: 42,
+    });
+
+    const streamAfterArgs: Array<number | undefined> = [];
+    const ackSpy = vi.fn(() => Promise.resolve());
+    let activeHandlers: GlobalStreamHandlers | null = null;
+    const stubApi = {
+      streamGlobalEvents: (
+        after: number | undefined,
+        handlers: GlobalStreamHandlers,
+        signal: AbortSignal,
+      ) => {
+        streamAfterArgs.push(after);
+        handlers.onOpen?.();
+        activeHandlers = handlers;
+        return new Promise<void>((resolve) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              resolve();
+            },
+            { once: true },
+          );
+        });
+      },
+      listChanges: () =>
+        Promise.resolve({ items: [], latest_seq: 42, resync_required: false }),
+      ackWorkbenchCommand: ackSpy,
+      health: () => Promise.resolve({ status: 'ok' } as unknown as Health),
+    } as unknown as ApiClient;
+
+    getWorkbenchActions().activateBotSpace('bot_lead', 'Lead');
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const controller = new AbortController();
+    const bridge = new ChangeSyncBridge({
+      api: stubApi,
+      queryClient,
+      signal: controller.signal,
+      visibility: {
+        hidden: () => false,
+        subscribe: () => () => undefined,
+      },
+      healthInterval: 0,
+      onUnauthorized: vi.fn(),
+    });
+
+    bridge.start();
+    expect(streamAfterArgs[0]).toBe(42);
+    const handlers = activeHandlers as GlobalStreamHandlers | null;
+    if (!handlers) throw new Error('expected active stream handlers');
+
+    // 1. Global SSE workbench.command stages tab in background & calls ackWorkbenchCommand
+    handlers.onFrame({
+      kind: 'delta',
+      data: {
+        seq: 43,
+        event: 'workbench.command',
+        entity: 'workbench',
+        entity_id: 'wcmd_global_1',
+        op: 'created',
+        revision: 1,
+        payload: {
+          command_id: 'wcmd_global_1',
+          action: 'open_tab',
+          bot_id: 'bot_worker',
+          bot_name: 'worker',
+          session_id: 'sess_worker_1',
+          tab_kind: 'terminal',
+          terminal_id: 'term_01JWORK',
+          lease_id: 'lease_work_1',
+        },
+        scope: { bot_id: 'bot_worker', session_id: 'sess_worker_1' },
+        at: '2026-12-20T00:00:00Z',
+      },
+    });
+
+    expect(
+      getWorkbenchState().spacesByKey[botSpaceKey('bot_worker')]?.secondary
+        ?.tabs[0]?.terminalId,
+    ).toBe('term_01JWORK');
+    expect(getWorkbenchState().stageReadyNotice?.botId).toBe('bot_worker');
+    expect(ackSpy).toHaveBeenCalledWith({
+      command_id: 'wcmd_global_1',
+      status: 'layout_applied',
+    });
+
+    // 2. Run delta invalidates ['bots'] & bootstrap so active_run_count / unread_count refresh
+    invalidateSpy.mockClear();
+    handlers.onFrame({
+      kind: 'delta',
+      data: {
+        seq: 44,
+        event: 'entity.changed',
+        entity: 'run',
+        entity_id: 'run_1',
+        op: 'state_changed',
+        revision: 2,
+        payload: { status: 'completed' },
+        scope: { bot_id: 'bot_worker', session_id: 'sess_worker_1' },
+        at: '2026-12-20T00:00:01Z',
+      },
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['bots'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.bootstrap(),
+    });
+
+    // 3. Session mark_read_seq / last_read_seq delta patches unread_count in-place and invalidates ['bots'] & botDetail so unread badge clears
+    invalidateSpy.mockClear();
+    handlers.onFrame({
+      kind: 'delta',
+      data: {
+        seq: 45,
+        event: 'entity.changed',
+        entity: 'session',
+        entity_id: 'sess_worker_1',
+        op: 'updated',
+        revision: 3,
+        payload: { last_read_seq: 10, unread_count: 0 },
+        scope: { bot_id: 'bot_worker', session_id: 'sess_worker_1' },
+        at: '2026-12-20T00:00:02Z',
+      },
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['bots'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.botDetail('bot_worker'),
+    });
+
+    // 4. Global lease revoke closes matching lease tabs automatically
+    handlers.onFrame({
+      kind: 'delta',
+      data: {
+        seq: 46,
+        event: 'entity.changed',
+        entity: 'lease',
+        entity_id: 'lease_work_1',
+        op: 'deleted',
+        revision: 1,
+        payload: { lease_id: 'lease_work_1' },
+        scope: { bot_id: 'bot_worker' },
+        at: '2026-12-20T00:00:03Z',
+      },
+    });
+    await Promise.resolve();
+    expect(
+      getWorkbenchState().spacesByKey[botSpaceKey('bot_worker')]?.secondary,
+    ).toBeNull();
 
     bridge.stop();
     controller.abort();

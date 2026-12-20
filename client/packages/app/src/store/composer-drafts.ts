@@ -5,6 +5,25 @@ import { setLruRecord } from '@/utils/lru';
 
 export const MAX_DRAFTS = 100;
 export const NEW_DRAFT = 'new';
+export const DRAFT_CODE_COMMENT_PREFIX = 'draft_cmt_';
+
+/** 判断批注 ID 是否为未物化草稿会话的本地暂存批注（未落库，绝不调用服务端 DELETE）。 */
+export function isDraftCodeCommentId(id: string): boolean {
+  return id.startsWith(DRAFT_CODE_COMMENT_PREFIX);
+}
+
+/** 未物化会话（`sessionId === null`）期间本地暂存的代码行批注，待首条消息创建真实会话后再持久化关联。 */
+export interface DraftCodeComment {
+  id: string;
+  worktree_id: string;
+  project_id?: string | null;
+  file_path: string;
+  side: 'file' | 'old' | 'new';
+  start_line: number;
+  end_line: number;
+  body: string;
+  created_at: string;
+}
 
 /** 输入框或待发消息里的附件：预览可使用 ObjectURL（仅内存）或 data URL。 */
 export interface Attachment {
@@ -47,6 +66,8 @@ export interface ComposerDraft {
   attachments: readonly Attachment[];
   browserComments?: readonly BrowserElementComment[];
   quotes?: readonly ComposerQuoteItem[];
+  /** 未物化会话草稿态暂存的代码行批注列表（随首条消息建会话后落库关联）。 */
+  draftCodeComments?: readonly DraftCodeComment[];
   /** 结构化片段草稿字段（切会话与 Rewind 保活，禁用纯文本降级）。 */
   segments?: readonly ComposerSegment[];
 }
@@ -68,9 +89,11 @@ export const EMPTY_COMPOSER_DRAFT: ComposerDraft = {
   attachments: [],
   browserComments: [],
   quotes: [],
+  draftCodeComments: [],
 };
 
 const EMPTY_CHIPS: ComposerChip[] = [];
+const EMPTY_DRAFT_CODE_COMMENTS: readonly DraftCodeComment[] = [];
 
 /** 草稿的 key：会话 ID，新会话为 `new`。 */
 export function draftKey(sessionId: string | null): string {
@@ -132,6 +155,9 @@ export interface ComposerDraftsActions {
   removeQuote: (key: string, quoteId: string) => void;
   popLastQuote: (key: string) => void;
   clearQuotes: (key: string) => void;
+  addDraftCodeComment: (key: string, comment: DraftCodeComment) => void;
+  removeDraftCodeComment: (key: string, commentId: string) => void;
+  clearDraftCodeComments: (key: string) => void;
   addComposerChip: (key: string, chip: ComposerChip) => void;
   removeComposerChip: (key: string, chipId: string) => void;
   clearComposerChips: (key: string, keepBot?: boolean) => void;
@@ -144,16 +170,7 @@ type ComposerDraftsStore = ComposerDraftsState & {
 function createInitialComposerDraftsState(): ComposerDraftsState {
   return {
     drafts: {},
-    composerChips: {
-      __new__: [
-        {
-          id: 'bot:dev-lead',
-          type: 'bot',
-          label: '@dev-lead',
-          botId: 'dev-lead',
-        },
-      ],
-    },
+    composerChips: {},
   };
 }
 
@@ -313,6 +330,56 @@ const useComposerDraftsStore = create<ComposerDraftsStore>()((set) => ({
         };
       });
     },
+    addDraftCodeComment: (key, comment) => {
+      const trimmedBody = comment.body.trim();
+      if (!trimmedBody) return;
+      set((state) => {
+        const current = state.drafts[key] ?? EMPTY_COMPOSER_DRAFT;
+        const next: ComposerDraft = {
+          ...current,
+          draftCodeComments: [
+            ...(current.draftCodeComments ?? []),
+            { ...comment, body: trimmedBody },
+          ],
+        };
+        return {
+          drafts: setLruRecord(
+            state.drafts,
+            key,
+            next,
+            MAX_DRAFTS,
+            (evicted) => {
+              revokeUnusedUrls(evicted, undefined);
+            },
+          ),
+        };
+      });
+    },
+    removeDraftCodeComment: (key, commentId) => {
+      set((state) => {
+        const current = state.drafts[key];
+        if (!current?.draftCodeComments?.length) return state;
+        const next: ComposerDraft = {
+          ...current,
+          draftCodeComments: current.draftCodeComments.filter(
+            (item) => item.id !== commentId,
+          ),
+        };
+        return {
+          drafts: setLruRecord(state.drafts, key, next, MAX_DRAFTS),
+        };
+      });
+    },
+    clearDraftCodeComments: (key) => {
+      set((state) => {
+        const current = state.drafts[key];
+        if (!current?.draftCodeComments?.length) return state;
+        const next: ComposerDraft = { ...current, draftCodeComments: [] };
+        return {
+          drafts: setLruRecord(state.drafts, key, next, MAX_DRAFTS),
+        };
+      });
+    },
     addComposerChip: (key, chip) => {
       set((state) => {
         const list = state.composerChips[key] ?? [];
@@ -358,6 +425,10 @@ const useComposerDraftsStore = create<ComposerDraftsStore>()((set) => ({
 // ---- 原子 Selector Hooks（TkDodo 范式） ----
 export const useComposerDraft = (key: string) =>
   useComposerDraftsStore((s) => s.drafts[key] ?? EMPTY_COMPOSER_DRAFT);
+export const useDraftCodeComments = (key: string) =>
+  useComposerDraftsStore(
+    (s) => s.drafts[key]?.draftCodeComments ?? EMPTY_DRAFT_CODE_COMMENTS,
+  );
 export const useComposerChips = (key: string) =>
   useComposerDraftsStore((s) => s.composerChips[key] ?? EMPTY_CHIPS);
 export const useComposerDraftsActions = () =>

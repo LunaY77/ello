@@ -1,6 +1,7 @@
 import { cjk } from '@streamdown/cjk';
 import { code } from '@streamdown/code';
-import { Component, memo, useMemo, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { Component, memo, useCallback, useMemo, type ReactNode } from 'react';
 import {
   defaultRehypePlugins,
   defaultRemarkPlugins,
@@ -42,8 +43,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { useBots } from '@/features/connection';
+import { queryKeys, useBots } from '@/features/connection';
+import type { Session } from '@/lib/api';
 import { openLink } from '@/lib/links';
+import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
 
 // 模块顶层：单一进程级 128-bit 随机 nonce 与稳定插件列表，避免 DraftView → StepView 跨实例挂载命中 Streamdown 块缓存时 nonce 失配。
 const MODULE_RENDER_NONCE = generateRandomHex(16);
@@ -211,10 +214,49 @@ export const Markdown = memo(function Markdown({
   draft = false,
   sessionId,
 }: Props) {
+  const queryClient = useQueryClient();
   const displayText = useMemo(
     () =>
       capElloVisualDirectives(holdIncompleteVisualDirective(text, streaming)),
     [streaming, text],
+  );
+  const handleOpenVisualInRightSplit = useCallback(
+    (payload: { file: string; title: string; html: string }) => {
+      const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(payload.html)}`;
+      const currentSession = sessionId
+        ? queryClient.getQueryData<Session>(queryKeys.session(sessionId))
+        : undefined;
+      const wb = getWorkbenchState();
+      const activeSpace = wb.activeSpaceKey ?? wb.lastBotSpaceKey;
+      const fallbackBotId =
+        activeSpace && activeSpace.startsWith('bot:')
+          ? activeSpace.slice(4)
+          : null;
+      const targetBotId = currentSession?.bot_id ?? fallbackBotId;
+      const tabId = `browser:visual:${sessionId ?? 'local'}:${payload.file}`;
+      if (targetBotId) {
+        getWorkbenchActions().openToolTab(
+          targetBotId,
+          {
+            kind: 'browser',
+            id: tabId,
+            browserTabId: `btab_visual_${payload.file.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
+            title: payload.title || payload.file,
+            url: dataUrl,
+            sessionId: sessionId ?? undefined,
+            focus: true,
+          },
+          'secondary',
+        );
+        return;
+      }
+      getWorkbenchActions().openPanelTab({
+        id: tabId,
+        kind: 'browser',
+        title: payload.title || payload.file,
+      });
+    },
+    [queryClient, sessionId],
   );
   const components = useMemo<Components & Record<string, unknown>>(
     () => ({
@@ -261,11 +303,16 @@ export const Markdown = memo(function Markdown({
             : undefined;
         if (!file) return null;
         return (
-          <ElloVisualCard file={file} title={title} sessionId={sessionId} />
+          <ElloVisualCard
+            file={file}
+            title={title}
+            sessionId={sessionId}
+            onOpenInRightSplit={handleOpenVisualInRightSplit}
+          />
         );
       },
     }),
-    [sessionId],
+    [handleOpenVisualInRightSplit, sessionId],
   );
 
   const { bots } = useBots();

@@ -46,7 +46,6 @@ function StatefulPicker(props: ModelPickerPopoverProps) {
     model: props.model,
     effort: props.effort,
     fast: props.fast,
-    ultracode: props.ultracode ?? false,
   });
   const [effortByModel, setEffortByModel] = useState<
     Record<string, ReasoningEffort>
@@ -59,7 +58,6 @@ function StatefulPicker(props: ModelPickerPopoverProps) {
       model={state.model}
       effort={state.effort}
       fast={state.fast}
-      ultracode={state.ultracode}
       effortByModel={effortByModel}
       onChange={(next) => {
         const prevModel = state.model;
@@ -74,7 +72,6 @@ function StatefulPicker(props: ModelPickerPopoverProps) {
           model: next.model,
           effort: next.effort,
           fast: next.fast,
-          ultracode: next.ultracode ?? false,
         }));
         props.onChange(next);
       }}
@@ -91,7 +88,6 @@ const meta = {
     model: 'Gemini 4 Hydrogen',
     effort: 'xhigh',
     fast: false,
-    ultracode: false,
     catalog: SAMPLE_HARNESS_CATALOG,
     onChange: fn(),
     defaultOpen: true,
@@ -119,7 +115,6 @@ export const ClaudeWithFlags: Story = {
     model: 'Claude Opus 5.5',
     effort: 'xhigh',
     fast: true,
-    ultracode: false,
     effortByModel: {
       'claude-opus-5-5': 'xhigh',
       'claude-sonnet-5-5': 'high',

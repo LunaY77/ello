@@ -141,6 +141,7 @@ export type Step =
   | { kind: 'prune'; key: string; turn: false }
   | { kind: 'title'; key: string; turn: false; title: string }
   | HandoffNoticeStep
+  | SideChatMergedStep
   | BotCreateOfferStep
   | CleanupReceiptStep
   | DelegationStep
@@ -199,6 +200,18 @@ export interface HandoffNoticeStep {
   strategy: string | null;
   note: string | null;
   summary: string;
+}
+
+/** 持久化在 `.v4.jsonl` 里的 `btw` 旁路结论回并主会话回执（`system.notice` `code="side_chat.merged"`，刷新不丢失）。 */
+export interface SideChatMergedStep {
+  kind: 'side_chat.merged';
+  key: string;
+  turn: false;
+  sideChatId: string;
+  title: string;
+  mode: 'summary' | 'verbatim_tail';
+  summary: string;
+  turnCount: number;
 }
 
 /** 持久化在 `.v4.jsonl` 中的对话内 Bot 创建提议卡片步骤（聚合同一 `offer_id` 的最新状态）。 */

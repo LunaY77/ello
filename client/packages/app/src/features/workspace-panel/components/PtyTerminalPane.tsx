@@ -48,6 +48,7 @@ import {
   type TerminalRendererAdapter,
 } from '../model/terminal-renderer-adapter';
 
+import { TERMINAL_ATTACH_COPY } from './terminal-attach-copy';
 import { findFileLinksInLine } from './terminal-links';
 import { TerminalExitBanner } from './TerminalExitBanner';
 import { TerminalSearchBar } from './TerminalSearchBar';
@@ -270,6 +271,15 @@ export interface PtyTerminalPaneProps {
   onActiveProcessChange?: (active: boolean, processLabel?: string) => void;
   onClosePane?: () => void;
   closePaneLabel?: string;
+  /** 单窗格附着 Agent PTY 标签页的关闭触发回调（区分仅关视图或停止进程）。 */
+  onCloseAttachedTab?: () => void;
+  closeAttachedTabLabel?: string;
+  /** 当原附着 PTY 返回 WS 4404（已结束/不存在）且用户选择新建工作树终端时触发，切换到新建终端流而非死循环重连旧 ID。 */
+  onRestartFromNotFound?: () => void;
+  /** 当原附着 PTY 不存在（4404）时，当前是否具备可退回新建的工作树上下文。 */
+  canFallbackToNewTerminal?: boolean;
+  /** 当原附着 PTY 不存在（4404）且无工作树可新建时，提供一键关闭视图回调。 */
+  onCloseMissingTab?: () => void;
   errorOverride?: string | null;
   /** 仅供 Storybook / 测试注入初始查找态与退出态，生产默认不传。 */
   initialSearchOpen?: boolean;
@@ -302,13 +312,18 @@ export function PtyTerminalPane({
   onActiveProcessChange,
   onClosePane,
   closePaneLabel,
+  onCloseAttachedTab,
+  closeAttachedTabLabel,
+  onRestartFromNotFound,
+  canFallbackToNewTerminal = true,
+  onCloseMissingTab,
   errorOverride = null,
   initialSearchOpen = false,
   initialSearchQuery = '',
   exitStateOverride = null,
   initialLogs,
 }: PtyTerminalPaneProps) {
-  const { t } = useI18n();
+  const { t, pick } = useI18n();
   const paneActive = usePaneActive();
   const prefersReducedMotion = usePrefersReducedMotion();
   const terminalPrefs = useTerminalPrefs();
@@ -349,11 +364,18 @@ export function PtyTerminalPane({
   const prefersReducedMotionRef = useRef(prefersReducedMotion);
 
   const connectPtyRef = useRef(connectPty);
+  const hasConnectPty = Boolean(connectPty);
   const disconnectPtyRef = useRef(onDisconnectPty);
   const activeProcessCbRef = useRef(onActiveProcessChange);
   const onOpenFileRef = useRef(onOpenFile);
   const onOpenUrlRef = useRef(onOpenUrl);
   const initialLogsRef = useRef(initialLogs);
+  const exitStateRef = useRef<PtyExitInfo | null>(exitState);
+  const preserveBackendOnRestartRef = useRef(false);
+
+  useEffect(() => {
+    exitStateRef.current = exitState;
+  }, [exitState]);
 
   useEffect(() => {
     paneActiveRef.current = paneActive;
@@ -482,21 +504,30 @@ export function PtyTerminalPane({
           setResolvedWsUrl(null);
         }
       })
-      .catch(() => {
-        if (!cancelled) {
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        const status =
+          typeof error === 'object' && error !== null && 'status' in error
+            ? (error as { status?: unknown }).status
+            : undefined;
+        if (status === 404) {
+          setMode('error');
+          setExitState({ code: 404, reason: 'not_found' });
           setResolvedWsUrl(null);
+          return;
         }
+        setResolvedWsUrl(null);
       });
 
     return () => {
       cancelled = true;
       const tid = terminalIdRef.current;
       terminalIdRef.current = null;
-      if (tid) {
+      if (tid && exitStateRef.current?.reason !== 'not_found') {
         disconnectPtyRef.current?.(tid);
       }
     };
-  }, [paneId, poolKey, wsUrl, reconnectSeq]);
+  }, [hasConnectPty, paneId, poolKey, wsUrl, reconnectSeq]);
 
   // Bot Spaces v2 常驻连接池模式：仅 attach/detach DOM 与监听，不销毁 xterm 或后端 zsh 进程
   useEffect(() => {
@@ -558,7 +589,10 @@ export function PtyTerminalPane({
     };
 
     if (reconnectSeq > 0) {
-      restartPtyEntry(poolKey, acquireOptions);
+      const preserveBackend =
+        preserveBackendOnRestartRef.current || !disconnectPtyRef.current;
+      preserveBackendOnRestartRef.current = false;
+      restartPtyEntry(poolKey, acquireOptions, { preserveBackend });
     } else {
       acquirePtyEntry(poolKey, acquireOptions);
     }
@@ -610,7 +644,7 @@ export function PtyTerminalPane({
       adapterRef.current = null;
       transportRef.current = null;
     };
-  }, [branch, cwd, poolKey, reconnectSeq, wsUrl]);
+  }, [branch, cwd, hasConnectPty, poolKey, reconnectSeq, wsUrl]);
 
   useEffect(() => {
     const el = logRef.current;
@@ -926,11 +960,24 @@ export function PtyTerminalPane({
   }, [caseSensitive, fallbackMatchCount, regex, searchQuery, xtermMounted]);
 
   const handleRestart = useCallback(() => {
+    const activeExit = exitStateOverride ?? exitStateRef.current;
+    if (activeExit?.reason === 'not_found') {
+      if (!canFallbackToNewTerminal) {
+        return;
+      }
+      preserveBackendOnRestartRef.current = true;
+      onRestartFromNotFound?.();
+    }
     setExitState(null);
     setMode('mock');
     setReconnectSeq((seq) => seq + 1);
     focusTerminalSurface();
-  }, [focusTerminalSurface]);
+  }, [
+    canFallbackToNewTerminal,
+    exitStateOverride,
+    focusTerminalSurface,
+    onRestartFromNotFound,
+  ]);
 
   const handleCopySelection = useCallback(() => {
     const selected =
@@ -1141,6 +1188,26 @@ export function PtyTerminalPane({
                   {t('term.splitVertical')} ⇧{modPrefix}D
                 </TooltipContent>
               </Tooltip>
+
+              {onCloseAttachedTab ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      data-testid="terminal-attached-close-btn"
+                      aria-label={closeAttachedTabLabel ?? t('term.closePane')}
+                      onClick={onCloseAttachedTab}
+                    >
+                      <X aria-hidden className="size-3.5" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom" align="end">
+                    {closeAttachedTabLabel ?? t('term.closePane')}
+                  </TooltipContent>
+                </Tooltip>
+              ) : null}
             </>
           ) : onClosePane ? (
             <Tooltip>
@@ -1321,8 +1388,44 @@ export function PtyTerminalPane({
         </ContextMenuContent>
       </ContextMenu>
 
-      {/* Bottom footer: ONLY shown when PTY exited or disconnected */}
-      {effectiveExitState ? (
+      {/* Bottom footer: ONLY shown when PTY exited, disconnected, or attached target 4404 ended */}
+      {effectiveExitState?.reason === 'not_found' ? (
+        <div
+          role="status"
+          data-testid="terminal-exit-banner"
+          data-exit-reason="not_found"
+          className="flex min-w-0 items-center justify-between gap-2 overflow-hidden border-t border-border bg-sidebar px-2.5 py-1.5 text-xs"
+        >
+          <span className="min-w-0 flex-1 truncate text-muted-foreground">
+            {pick(TERMINAL_ATTACH_COPY.attachedEndedBanner)}
+          </span>
+          {canFallbackToNewTerminal ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              data-testid="terminal-restart-new-btn"
+              onClick={handleRestart}
+              className="shrink-0"
+            >
+              <RefreshCw aria-hidden className="size-3" />
+              <span>{pick(TERMINAL_ATTACH_COPY.openNewWorktreeTerminal)}</span>
+            </Button>
+          ) : onCloseMissingTab ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              data-testid="terminal-close-missing-btn"
+              onClick={onCloseMissingTab}
+              className="shrink-0"
+            >
+              <X aria-hidden className="size-3" />
+              <span>{pick(TERMINAL_ATTACH_COPY.closeEndedTab)}</span>
+            </Button>
+          ) : null}
+        </div>
+      ) : effectiveExitState ? (
         <TerminalExitBanner
           exitInfo={effectiveExitState}
           onRestart={handleRestart}

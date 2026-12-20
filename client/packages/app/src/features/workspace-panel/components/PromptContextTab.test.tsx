@@ -9,7 +9,7 @@ import { SoulCard } from './SoulCard';
 import { paths } from '@/config/paths';
 import { Composer, ContextPopover } from '@/features/session';
 import { registerNavigator } from '@/lib/navigation';
-import { getPrefsActions } from '@/store/prefs';
+import { getPrefsActions, getPrefsState } from '@/store/prefs';
 import {
   botSpaceKey,
   getWorkbenchActions,
@@ -220,9 +220,10 @@ describe('PromptContextTab & dual entry points', () => {
     });
   });
 
-  it('edits MEMORY.md via /v1/bots/{bot_id}/memory-index and preserves non-zero snapshot while streaming', async () => {
+  it('treats MEMORY.md as a read-only auto-maintained index, guides to right-panel Memory tab, and preserves non-zero snapshot while streaming', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
+    const originalMemoryIndex = backend.memoryIndices[SEED_BOT_IDS.devLead];
     const session = backend.addSession({
       title: '流式记忆测试',
       bot_id: SEED_BOT_IDS.devLead,
@@ -230,6 +231,8 @@ describe('PromptContextTab & dual entry points', () => {
       context: { tokens: 24_000, prev_tokens: 24_000, window: 1_000_000 },
     });
     const shell = createTestShell(backend);
+    getPrefsActions().setRightPanelOpen(false);
+    getWorkbenchActions().setInspectorTab('home');
 
     function StreamingHarness() {
       const [running, setRunning] = useState(false);
@@ -266,18 +269,21 @@ describe('PromptContextTab & dual entry points', () => {
     );
     expect(screen.getByTestId('prompt-context-compact-btn')).toBeDisabled();
 
-    // Edit MEMORY.md via authoritative /memory-index endpoint
-    await user.click(screen.getByTestId('prompt-layer-hover-edit-memory'));
-    const memEditor = await screen.findByTestId('prompt-layer-editor-memory');
-    await user.clear(memEditor);
-    await user.type(memEditor, '# Memory\n- Updated index rule');
-    await user.click(screen.getByTestId('prompt-layer-save-memory'));
+    // MEMORY.md is strictly read-only (no hover/inline edit buttons) and links to right-panel Memory tab
+    expect(
+      screen.getByTestId('prompt-layer-memory-readonly-badge'),
+    ).toHaveTextContent('只读索引');
+    expect(screen.queryByTestId('prompt-layer-hover-edit-memory')).toBeNull();
 
-    await waitFor(() => {
-      expect(backend.memoryIndices[SEED_BOT_IDS.devLead]).toBe(
-        '# Memory\n- Updated index rule',
-      );
-    });
+    await user.click(screen.getByTestId('prompt-layer-toggle-memory'));
+    expect(screen.queryByTestId('prompt-layer-edit-memory')).toBeNull();
+    await user.click(screen.getByTestId('prompt-layer-open-memory-tab'));
+
+    expect(getPrefsState().rightPanel.open).toBe(true);
+    expect(getWorkbenchState().inspectorTab).toBe('memory');
+    expect(backend.memoryIndices[SEED_BOT_IDS.devLead]).toBe(
+      originalMemoryIndex,
+    );
   });
 
   it('wires ContextPopover and SoulCard entry points to open/focus the right workbench context tab', async () => {

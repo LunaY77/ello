@@ -216,4 +216,74 @@ describe('ForkThreadTab (FE-P0-7: Streaming, Approval, Add to chat & Lossless Pr
       ).toBeTruthy();
     });
   });
+
+  it('isolates pre-first-message permission and model overrides from sourceSessionId and applies them only to the newly forked btw session', async () => {
+    const backend = new FakeBackend({
+      onMessage: (sid) => {
+        queueMicrotask(() => {
+          backend.emitSessionEvent(sid, 'text.delta', {
+            text: '旁路隔离回复成功。',
+          });
+          backend.emitSessionEvent(sid, 'run.state', { status: 'completed' });
+        });
+      },
+    });
+    const source = backend.addSession({
+      id: 's-main-isolated',
+      title: '主会话',
+    });
+    const user = userEvent.setup();
+
+    renderWithProviders(
+      <ForkThreadTab
+        tab={{
+          ...SAMPLE_TAB,
+          id: 'fork:s-main-isolated:1',
+          sourceSessionId: source.id,
+        }}
+        fallbackBotId={backend.bots[0]?.id ?? null}
+        chunkDelayMs={0}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    // Before sending the first message, change permission mode in ForkThreadTab's composer
+    const permTrigger = await screen.findByTestId('permission-trigger');
+    await user.click(permTrigger);
+    const permMenu = await screen.findByTestId('permission-menu');
+    const fullAccessItem = permMenu.querySelector<HTMLElement>(
+      '[data-perm-mode="full_access"]',
+    );
+    if (!fullAccessItem) throw new Error('missing full_access menu item');
+    await user.click(fullAccessItem);
+
+    // MUST NOT have mutated the main source session!
+    expect(
+      backend.requests.some(
+        (req) =>
+          req.method === 'PATCH' && req.path === `/v1/sessions/${source.id}`,
+      ),
+    ).toBe(false);
+
+    // Send first message -> creates btw session and patches ONLY the new btw session
+    const input = screen.getByTestId('composer-editor');
+    await user.type(input, '验证首条消息隔离{Enter}');
+    expect(await screen.findByText(/旁路隔离回复成功/)).toBeInTheDocument();
+
+    expect(
+      backend.requests.some(
+        (req) =>
+          req.method === 'PATCH' && req.path === `/v1/sessions/${source.id}`,
+      ),
+    ).toBe(false);
+    const sidePatch = backend.requests.find(
+      (req) =>
+        req.method === 'PATCH' &&
+        req.path.startsWith('/v1/sessions/') &&
+        req.path !== `/v1/sessions/${source.id}`,
+    );
+    expect(sidePatch?.body).toMatchObject({
+      permission_mode_override: 'full_access',
+    });
+  });
 });

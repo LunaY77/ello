@@ -67,6 +67,7 @@ import {
   hasPtyPoolEntry,
   PTY_RESIZE_THROTTLE_MS,
   resizePtyEntryThrottled,
+  resolveAttachedBackendTerminalId,
   sendPtyPoolInput,
   syncPtyEntryPrefs,
 } from './pty-pool';
@@ -812,5 +813,86 @@ describe('attachXtermWebgl & pty-pool WebGL lifecycle', () => {
     expect(onFallbackRenderer).toHaveBeenLastCalledWith('xterm', true);
     expect(consoleErrorSpy).not.toHaveBeenCalled();
     consoleErrorSpy.mockRestore();
+  });
+
+  it('resolves attached backend terminal IDs accurately and supports preserveBackend view-only close', async () => {
+    expect(
+      resolveAttachedBackendTerminalId('term_01J9STAGE99', 'bot_dev'),
+    ).toBe('term_01J9STAGE99');
+    expect(
+      resolveAttachedBackendTerminalId('term:term_stage_1', 'bot_dev'),
+    ).toBe('term_stage_1');
+    expect(
+      resolveAttachedBackendTerminalId('term_bot_dev_m9abc12', 'bot_dev'),
+    ).toBeNull();
+    expect(
+      resolveAttachedBackendTerminalId('term_default_m9abc12', 'bot_dev'),
+    ).toBeNull();
+    expect(
+      resolveAttachedBackendTerminalId('term:local_bot_dev_1', 'bot_dev'),
+    ).toBeNull();
+
+    const onDisconnectPty = vi.fn();
+    acquirePtyEntry('terminal:attached:pane-1', {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      connectPty: () =>
+        Promise.resolve({
+          wsUrl: 'ws://127.0.0.1:8765/v1/terminals/term_01J9STAGE99/ws',
+          terminalId: 'term_01J9STAGE99',
+        }),
+      onDisconnectPty,
+      terminalPrefs: getPrefsState().terminal,
+      supportsXterm: false,
+    });
+    await vi.runOnlyPendingTimersAsync();
+
+    // Closing view only preserves the backend Agent PTY process
+    expect(
+      destroyPtyEntriesByPrefix('terminal:attached', undefined, {
+        preserveBackend: true,
+      }),
+    ).toBe(1);
+    expect(hasPtyPoolEntry('terminal:attached:pane-1')).toBe(false);
+    expect(onDisconnectPty).not.toHaveBeenCalled();
+  });
+
+  it('does not kill backend PTY when preserveBackend destroy races with an in-flight connectPty promise', async () => {
+    const onDisconnectPty = vi.fn();
+    const deferred: {
+      resolve?: (value: { wsUrl: string; terminalId: string }) => void;
+    } = {};
+    const pendingConnect = new Promise<{ wsUrl: string; terminalId: string }>(
+      (resolve) => {
+        deferred.resolve = resolve;
+      },
+    );
+
+    acquirePtyEntry('terminal:inflight:pane-1', {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      connectPty: () => pendingConnect,
+      onDisconnectPty,
+      terminalPrefs: getPrefsState().terminal,
+      supportsXterm: false,
+    });
+
+    // User clicks "Close view only" before stream-ticket / connectPty resolves
+    expect(
+      destroyPtyEntry('terminal:inflight:pane-1', onDisconnectPty, {
+        preserveBackend: true,
+      }),
+    ).toBe(true);
+    expect(hasPtyPoolEntry('terminal:inflight:pane-1')).toBe(false);
+
+    // In-flight connect resolves afterwards -> MUST NOT call onDisconnectPty
+    deferred.resolve?.({
+      wsUrl: 'ws://127.0.0.1:8765/v1/terminals/term_01JINFLIGHT/ws',
+      terminalId: 'term_01JINFLIGHT',
+    });
+    for (let i = 0; i < 4; i += 1) {
+      await Promise.resolve();
+    }
+    expect(onDisconnectPty).not.toHaveBeenCalled();
   });
 });
