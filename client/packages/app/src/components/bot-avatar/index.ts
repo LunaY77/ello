@@ -1,6 +1,7 @@
 export {
   BOT_AVATAR_PRESETS,
   normalizeBotAvatarPresetKey,
+  resolveBotAvatarPresetKeyWithFallback,
   resolveBotAvatarSrc,
   resolveBotAvatarWithFallback,
   type BotAvatarPreset,

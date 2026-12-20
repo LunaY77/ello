@@ -20,7 +20,9 @@ export {
 } from './shell-context';
 export {
   SpaceTabBar,
+  type BackgroundProcessItem,
   type NewSpaceTabAction,
+  type PendingCloseTerminalTarget,
   type SpaceBotMeta,
   type SpaceTabBarProps,
   type SpaceTabDragPayload,

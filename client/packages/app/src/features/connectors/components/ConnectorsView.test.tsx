@@ -247,4 +247,90 @@ describe('ConnectorsView', () => {
       ).toBe(true);
     });
   });
+
+  it('manages GitHub per-Bot ACL policy (All vs Selected bots) and filters audit logs cleanly', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    renderWithProviders(<ConnectorsView />, {
+      shell: createTestShell(backend),
+    });
+
+    await screen.findByRole('article', { name: '飞书' });
+    await user.click(screen.getByRole('button', { name: '添加连接器' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'GitHub' }));
+
+    const ghCard = await screen.findByRole('article', { name: 'GitHub' });
+    await within(ghCard).findByTestId('github-bot-policy-section');
+
+    // Starts in allowlist mode with Switch controls (zero gray explanatory sub-lines)
+    const allowlist = await within(ghCard).findByTestId('github-bot-allowlist');
+    const researcherId = backend.botIdByHandle('Researcher') ?? 'bot_3';
+    const researcherSwitch = within(allowlist).getByTestId(
+      `github-bot-acl-switch-${researcherId}`,
+    );
+    expect(researcherSwitch).toHaveAttribute('data-state', 'unchecked');
+
+    await user.click(researcherSwitch);
+    await waitFor(() => {
+      expect(backend.githubPolicy.allowed_bot_ids).toContain(researcherId);
+    });
+
+    // Switch to All bots hides the per-bot switch list and persists PUT /v1/connectors/github/policy
+    await user.click(within(ghCard).getByTestId('github-policy-mode-all'));
+    await waitFor(() => {
+      expect(backend.githubPolicy.mode).toBe('all');
+    });
+    expect(within(ghCard).queryByTestId('github-bot-allowlist')).toBeNull();
+
+    // Audit table renders seeded rows and filters by outcome ('denied')
+    const auditSection = within(ghCard).getByTestId(
+      'github-audit-logs-section',
+    );
+    await waitFor(() => {
+      expect(
+        within(auditSection).getAllByTestId('github-audit-row'),
+      ).toHaveLength(3);
+    });
+    await user.click(
+      within(auditSection).getByTestId('github-audit-filter-denied'),
+    );
+    await waitFor(() => {
+      const rows = within(auditSection).getAllByTestId('github-audit-row');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toHaveTextContent('pr-comment');
+      expect(rows[0]).toHaveTextContent('已拦截');
+    });
+  });
+
+  it('keeps allowlist fail-closed (empty array) when switching from All bots to Selected bots with no pre-allowed bots', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    backend.githubPolicy = { mode: 'all', allowed_bot_ids: [] };
+    renderWithProviders(<ConnectorsView />, {
+      shell: createTestShell(backend),
+    });
+
+    await screen.findByRole('article', { name: '飞书' });
+    await user.click(screen.getByRole('button', { name: '添加连接器' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'GitHub' }));
+
+    const ghCard = await screen.findByRole('article', { name: 'GitHub' });
+    await within(ghCard).findByTestId('github-bot-policy-section');
+
+    await user.click(
+      within(ghCard).getByTestId('github-policy-mode-allowlist'),
+    );
+    await waitFor(() => {
+      expect(backend.githubPolicy).toEqual({
+        mode: 'allowlist',
+        allowed_bot_ids: [],
+      });
+    });
+    const allowlist = await within(ghCard).findByTestId('github-bot-allowlist');
+    const switches = within(allowlist).getAllByRole('switch');
+    expect(switches.length).toBeGreaterThan(0);
+    for (const sw of switches) {
+      expect(sw).toHaveAttribute('data-state', 'unchecked');
+    }
+  });
 });

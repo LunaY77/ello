@@ -1,8 +1,29 @@
 export { ApprovalCallCard } from './components/ApprovalCallCard';
 export {
+  NeedsYouComposerDockStrip,
   NeedsYouInlinePrompt,
+  SupersededChoicesFoldRow,
+  type DockedNeedsYouItem,
+  type NeedsYouComposerDockStripProps,
   type NeedsYouInlinePromptProps,
+  type SupersededChoiceEntry,
+  type SupersededChoicesFoldRowProps,
 } from './components/NeedsYouInlinePrompt';
+export {
+  SoulEditProposalCard,
+  type SoulEditProposalCardProps,
+} from './components/SoulEditProposalCard';
+export {
+  countUnifiedDiffChanges,
+  extractSoulEditProposalFromInbox,
+  extractSoulEditProposalFromNotice,
+  isSoulEditInboxItem,
+  parseSoulProposalStatus,
+  parseUnifiedDiffLines,
+  type SoulDiffLine,
+  type SoulEditProposalData,
+  type SoulEditProposalStatus,
+} from './model/soul-edit';
 export {
   extractChoiceContext,
   extractChoiceQuestionTitle,
@@ -13,6 +34,8 @@ export {
   isChoiceMultiSelect,
   isChoiceNoteAllowed,
   parseChoiceOptions,
+  resolveChoiceSemanticState,
+  type ChoiceSemanticState,
   type InlineChoiceOption,
   type ResolvedChoiceDetail,
 } from './model/choice';

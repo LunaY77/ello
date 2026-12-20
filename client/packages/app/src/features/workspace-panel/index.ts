@@ -10,6 +10,19 @@ export {
   BotInfoPanel,
   type BotInfoPanelProps,
 } from './components/BotInfoPanel';
+export {
+  BrowserDownloadBanner,
+  BrowserHandoffBanner,
+  type BrowserDownloadBannerProps,
+  type BrowserHandoffBannerProps,
+} from './components/BrowserHandoffBanner';
+export {
+  extractBrowserHandoffAttribution,
+  extractHandoffDomain,
+  formatDownloadBytes,
+  isDownloadHandoffEvent,
+  resolveHandoffReasonLabel,
+} from './components/browser-types';
 export { BrowserTab, type BrowserTabProps } from './components/BrowserTab';
 export {
   ForkThreadTab,
@@ -72,11 +85,13 @@ export {
   destroyAllPtyEntries,
   destroyPtyEntriesByPrefix,
   destroyPtyEntry,
+  getPtyBackendTerminalIdByPrefix,
   getPtyRunningProcessLabel,
   getPtyRunningProcessLabelByPrefix,
   hasPtyActiveProcess,
   hasPtyActiveProcessByPrefix,
   hasPtyPoolEntry,
+  listActivePtyPoolEntries,
   resolveAttachedBackendTerminalId,
   subscribePtyPool,
   type DestroyPtyOptions,

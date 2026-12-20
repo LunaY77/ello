@@ -32,7 +32,7 @@ import {
 import type { TranscriptState as TranscriptData } from '../../model/use-transcript';
 
 import { ChangedFilesCard, type ChangedFileItem } from './ChangedFilesCard';
-import { DelegationStreamGroup } from './Delegation';
+import { DelegationStreamGroup, SessionActivityRunGroup } from './Delegation';
 import { extractDeliverables } from './deliverables';
 import { DraftView } from './DraftView';
 import { Markdown } from './Markdown';
@@ -56,12 +56,24 @@ import { TurnRail, type TurnRailItem } from './TurnRail';
 import { Breathing } from '@/components/status';
 import {
   ApprovalCallCard,
+  SupersededChoicesFoldRow,
   approvalArgumentsOf,
   approvalIdOf,
   approvalToolOf,
+  extractChoiceQuestionTitle,
+  extractLinkedWorkItemId,
+  resolveChoiceSemanticState,
   useWatchApprovals,
+  type SupersededChoiceEntry,
 } from '@/features/approvals';
 import { queryKeys, useBootstrapWorktrees } from '@/features/connection';
+import {
+  extractBrowserHandoffAttribution,
+  extractHandoffDomain,
+  formatDownloadBytes,
+  isDownloadHandoffEvent,
+  resolveHandoffReasonLabel,
+} from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNow } from '@/hooks/use-now';
 import type {
@@ -70,7 +82,7 @@ import type {
   SessionBranchGroup,
   Worktree,
 } from '@/lib/api';
-import type { BrowserHandoffEvent } from '@/lib/desktop';
+import type { AttributedBrowserHandoffEvent } from '@/lib/desktop';
 import { draftKey, getComposerDraftsActions } from '@/store/composer-drafts';
 import { type Outgoing, useDeliveredClientMap } from '@/store/connection';
 import {
@@ -141,6 +153,11 @@ interface Props {
   worktreeId?: string | null;
   /** 可选自定义空态内容（例如新建项目对话的负责 Bot 切换器）。 */
   emptyState?: ReactNode;
+  /**
+   * 为 `true` 时，当前会话活跃的待答 `choice`（Needs you）由 Composer 顶部 34px 轻提示条接管，
+   * 不在滚动时间线中重复渲染，二者严格互斥。
+   */
+  dockPendingChoices?: boolean;
 }
 
 interface Turn {
@@ -183,7 +200,16 @@ type VirtualEntry =
   | { kind: 'promoted-turns'; key: string; turns: readonly SideChatTurn[] }
   | { kind: 'draft'; key: string; draft: Draft }
   | { kind: 'live-approval'; key: string; approval: InboxItem }
-  | { kind: 'browser-handoff'; key: string; handoff: BrowserHandoffEvent }
+  | {
+      kind: 'superseded-choices';
+      key: string;
+      items: readonly SupersededChoiceEntry[];
+    }
+  | {
+      kind: 'browser-handoff';
+      key: string;
+      handoff: AttributedBrowserHandoffEvent;
+    }
   | { kind: 'run-error'; key: string; error: StreamRunError }
   | { kind: 'outgoing'; key: string; item: Outgoing };
 
@@ -321,12 +347,14 @@ export function Transcript({
   jumpHandleRef,
   worktreeId,
   emptyState,
+  dockPendingChoices = false,
 }: Props) {
   // @tanstack/react-virtual 的 useVirtualizer() 返回带内部可变状态的稳定实例方法，
   // 不可由 React Compiler 自动缓存整个 Transcript 函数（子组件 TurnRow/MarkdownMessage 仍正常编译优化）。
   'use no memo';
 
-  const { t, pick } = useI18n();
+  const { t, pick, locale } = useI18n();
+  const lang = locale.startsWith('en') ? 'en' : 'zh';
   const queryClient = useQueryClient();
   const computedSteps = useMemo(
     () => stepsResult ?? buildSteps(transcript.records),
@@ -351,47 +379,70 @@ export function Transcript({
     () => new Set(approvals.pending.items.map((item) => item.id)),
     [approvals.pending.items],
   );
+  const dockedChoiceApprovalIds = useMemo(() => {
+    if (!dockPendingChoices) return new Set<string>();
+    const ids = new Set<string>();
+    for (const item of approvals.pending.items) {
+      if (
+        item.session_id === sessionId &&
+        item.kind === 'choice' &&
+        resolveChoiceSemanticState(item) === 'pending'
+      ) {
+        ids.add(item.id);
+      }
+    }
+    return ids;
+  }, [approvals.pending.items, dockPendingChoices, sessionId]);
   const renderedApprovalIds = useMemo(
     () => collectRenderedApprovalIds(steps),
     [steps],
   );
-  const liveApprovals = useMemo(
-    () =>
-      selectUnrenderedSessionApprovals(
-        approvals.pending.items,
-        sessionId,
-        renderedApprovalIds,
-        approvals.history.items,
-      ),
-    [
-      approvals.history.items,
+  const liveApprovals = useMemo(() => {
+    const selected = selectUnrenderedSessionApprovals(
       approvals.pending.items,
-      renderedApprovalIds,
       sessionId,
-    ],
-  );
+      renderedApprovalIds,
+      approvals.history.items,
+    );
+    if (!dockPendingChoices) return selected;
+    return selected.filter(
+      (item) =>
+        !(
+          item.kind === 'choice' &&
+          resolveChoiceSemanticState(item) === 'pending'
+        ),
+    );
+  }, [
+    approvals.history.items,
+    approvals.pending.items,
+    dockPendingChoices,
+    renderedApprovalIds,
+    sessionId,
+  ]);
   const pendingLiveApprovalCount = useMemo(
     () => liveApprovals.filter((item) => item.state === 'pending').length,
     [liveApprovals],
   );
-  const sseBrowserHandoffsQuery = useQuery<readonly BrowserHandoffEvent[]>({
+  const sseBrowserHandoffsQuery = useQuery<
+    readonly AttributedBrowserHandoffEvent[]
+  >({
     queryKey: ['session', sessionId, 'browser-handoffs'],
     queryFn: () =>
-      queryClient.getQueryData<readonly BrowserHandoffEvent[]>([
+      queryClient.getQueryData<readonly AttributedBrowserHandoffEvent[]>([
         'session',
         sessionId,
         'browser-handoffs',
       ]) ?? [],
     initialData: () =>
-      queryClient.getQueryData<readonly BrowserHandoffEvent[]>([
+      queryClient.getQueryData<readonly AttributedBrowserHandoffEvent[]>([
         'session',
         sessionId,
         'browser-handoffs',
       ]) ?? [],
     staleTime: Number.POSITIVE_INFINITY,
   });
-  const liveBrowserHandoffs = useMemo<BrowserHandoffEvent[]>(() => {
-    const out: BrowserHandoffEvent[] = [];
+  const liveBrowserHandoffs = useMemo<AttributedBrowserHandoffEvent[]>(() => {
+    const out: AttributedBrowserHandoffEvent[] = [];
     const seen = new Set<string>();
     const pendingHandoffInboxIds = new Set<string>();
     const resolvedHandoffInboxIds = new Set<string>();
@@ -419,7 +470,7 @@ export function Transcript({
           ? rawPayload.browser_tab_id.trim()
           : '';
       const rawReason = rawPayload.reason;
-      const reason: BrowserHandoffEvent['reason'] =
+      const reason: AttributedBrowserHandoffEvent['reason'] =
         rawReason === 'passkey' ||
         rawReason === 'captcha' ||
         rawReason === 'login' ||
@@ -435,6 +486,7 @@ export function Transcript({
         rawPayload.message.trim().length > 0
           ? rawPayload.message.trim()
           : item.summary.trim();
+      const attribution = extractBrowserHandoffAttribution(rawPayload);
       const dedupeKey = item.id || browserTabId;
       if (!dedupeKey || seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
@@ -445,6 +497,7 @@ export function Transcript({
         origin,
         inbox_item_id: item.id,
         message,
+        ...attribution,
       });
     }
     for (const evt of sseBrowserHandoffsQuery.data) {
@@ -591,6 +644,49 @@ export function Transcript({
   }, [draftPlacement, liveTurnKey, runningRunId]);
   const entries = useMemo<VirtualEntry[]>(() => {
     const list: VirtualEntry[] = [];
+    const pushApprovalEntries = (
+      items: readonly InboxItem[],
+      scopeKey: string,
+    ) => {
+      let supersededBuf: SupersededChoiceEntry[] = [];
+      const flushSuperseded = () => {
+        if (supersededBuf.length === 0) return;
+        const first = supersededBuf[0];
+        if (first) {
+          list.push({
+            kind: 'superseded-choices',
+            key: `superseded-choices:${scopeKey}:${first.id}`,
+            items: supersededBuf,
+          });
+        }
+        supersededBuf = [];
+      };
+
+      for (const approval of items) {
+        if (approval.kind === 'choice') {
+          const semState = resolveChoiceSemanticState(approval);
+          if (semState === 'superseded' || semState === 'voided') {
+            const payload = approval.payload as Record<string, unknown>;
+            supersededBuf.push({
+              id: approval.id,
+              itemId: extractLinkedWorkItemId(payload),
+              inboxId: approval.id,
+              title: extractChoiceQuestionTitle(approval),
+              state: semState,
+            });
+            continue;
+          }
+        }
+        flushSuperseded();
+        list.push({
+          kind: 'live-approval',
+          key: `live-approval:${approval.id}`,
+          approval,
+        });
+      }
+      flushSuperseded();
+    };
+
     for (const row of placement.leading) {
       list.push({ kind: 'leading-outbox', key: `outbox:${row.id}`, row });
     }
@@ -611,13 +707,7 @@ export function Transcript({
       }
       const anchoredApprovals = approvalPlacement.afterTurn.get(turn.key);
       if (anchoredApprovals) {
-        for (const approval of anchoredApprovals) {
-          list.push({
-            kind: 'live-approval',
-            key: `live-approval:${approval.id}`,
-            approval,
-          });
-        }
+        pushApprovalEntries(anchoredApprovals, turn.key);
       }
     });
     for (const row of placement.tail) {
@@ -648,13 +738,7 @@ export function Transcript({
         error: err,
       });
     }
-    for (const approval of approvalPlacement.tail) {
-      list.push({
-        kind: 'live-approval',
-        key: `live-approval:${approval.id}`,
-        approval,
-      });
-    }
+    pushApprovalEntries(approvalPlacement.tail, 'tail');
     for (const handoff of liveBrowserHandoffs) {
       list.push({
         kind: 'browser-handoff',
@@ -1016,7 +1100,7 @@ export function Transcript({
   );
 
   const handleOpenBrowserHandoff = useCallback(
-    (handoff: BrowserHandoffEvent) => {
+    (handoff: AttributedBrowserHandoffEvent) => {
       const currentSession = queryClient.getQueryData<Session>(
         queryKeys.session(sessionId),
       );
@@ -1077,7 +1161,10 @@ export function Transcript({
       const out = buildDraftTimelineSegments(draft);
       if (out.finalTexts.length > 0) return true;
       if (noiseLevel === 'hide_successful') {
-        return Boolean(out.timeline && out.timeline.abnormalTools.length > 0);
+        return out.segments.some(
+          (seg) =>
+            seg.kind === 'timeline' && seg.model.abnormalTools.length > 0,
+        );
       }
       return false;
     });
@@ -1240,6 +1327,7 @@ export function Transcript({
                           liveDraft={entry.liveDraft}
                           noiseLevel={noiseLevel}
                           pendingApprovalIds={pendingApprovalIds}
+                          dockedChoiceApprovalIds={dockedChoiceApprovalIds}
                           highlightedStepKey={highlightedStepKey}
                           placementAfter={placement.after}
                           clockNow={clockNow}
@@ -1349,53 +1437,132 @@ export function Transcript({
                           />
                         </div>
                       )}
-                      {entry.kind === 'browser-handoff' && (
-                        <div
-                          data-testid="transcript-browser-handoff-row"
-                          data-browser-tab-id={entry.handoff.browser_tab_id}
-                          className="security-surface mt-3 flex min-w-0 items-center justify-between gap-2.5 px-3 py-2 text-xs"
-                        >
-                          <div className="flex min-w-0 flex-1 items-center gap-2">
-                            <span
-                              aria-hidden
-                              className="size-[7px] shrink-0 rounded-full bg-warning-dot"
-                            />
-                            <span className="shrink-0 font-medium text-foreground">
-                              {pick({
-                                zh: '需要人工接管浏览器',
-                                en: 'Browser handoff required',
-                              })}
-                            </span>
-                            {(entry.handoff.message ||
-                              entry.handoff.origin) && (
-                              <span className="min-w-0 truncate text-muted-foreground">
-                                ·{' '}
-                                {entry.handoff.message?.trim() ||
-                                  entry.handoff.origin}
-                              </span>
-                            )}
-                          </div>
-                          <button
-                            type="button"
-                            data-testid="transcript-browser-handoff-open-btn"
-                            onClick={() => {
-                              handleOpenBrowserHandoff(entry.handoff);
-                            }}
-                            className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[6px] border border-border bg-popover px-2 text-2xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
-                          >
-                            <span>
-                              {pick({
-                                zh: '打开内置浏览器',
-                                en: 'Open browser',
-                              })}
-                            </span>
-                            <ArrowUpRight
-                              aria-hidden
-                              className="size-3 shrink-0"
-                            />
-                          </button>
+                      {entry.kind === 'superseded-choices' && (
+                        <div className="mt-2">
+                          <SupersededChoicesFoldRow items={entry.items} />
                         </div>
                       )}
+                      {entry.kind === 'browser-handoff' &&
+                        (() => {
+                          const h = entry.handoff;
+                          const isDownload = isDownloadHandoffEvent(h);
+                          const domain = extractHandoffDomain(h);
+                          const botName =
+                            h.initiated_by_bot_name
+                              ?.trim()
+                              .replace(/^@+/, '') || '';
+                          const triggerAction =
+                            h.trigger_action?.trim() ||
+                            (isDownload ? 'download' : '');
+                          const reasonPhrase = resolveHandoffReasonLabel(
+                            h,
+                            lang,
+                          );
+                          const sizeLabel = formatDownloadBytes(h.size_bytes);
+                          return (
+                            <div
+                              data-testid="transcript-browser-handoff-row"
+                              data-browser-tab-id={h.browser_tab_id}
+                              className="security-surface mt-3 flex min-w-0 items-center justify-between gap-2.5 px-3 py-2 text-xs"
+                            >
+                              <div className="flex min-w-0 flex-1 items-start gap-2">
+                                <span
+                                  aria-hidden
+                                  className="mt-1.5 size-[7px] shrink-0 rounded-full bg-warning-dot"
+                                />
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                                    <span className="shrink-0 font-semibold text-foreground">
+                                      {isDownload
+                                        ? pick({
+                                            zh: '确认下载文件',
+                                            en: 'Confirm file download',
+                                          })
+                                        : pick({
+                                            zh: '需要人工接管浏览器',
+                                            en: 'Browser handoff required',
+                                          })}
+                                    </span>
+                                    {domain ? (
+                                      <span className="truncate font-mono text-[11px] text-muted-foreground">
+                                        {domain}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-muted-foreground">
+                                    {botName ? (
+                                      <>
+                                        <span>
+                                          {pick({ zh: '由', en: 'By' })}{' '}
+                                          <span className="font-medium text-foreground">
+                                            {botName}
+                                          </span>{' '}
+                                          {pick({ zh: '发起', en: '' })}
+                                        </span>
+                                        <span aria-hidden>·</span>
+                                      </>
+                                    ) : null}
+                                    {triggerAction ? (
+                                      <>
+                                        <span className="inline-flex items-center gap-1">
+                                          <span>
+                                            {pick({
+                                              zh: '动作:',
+                                              en: 'Action:',
+                                            })}
+                                          </span>
+                                          <code className="rounded bg-muted px-1 py-0.25 font-mono text-[11px] text-foreground">
+                                            {triggerAction}
+                                          </code>
+                                        </span>
+                                        <span aria-hidden>·</span>
+                                      </>
+                                    ) : null}
+                                    {isDownload && h.filename ? (
+                                      <span className="truncate">
+                                        <span className="font-medium text-foreground">
+                                          {h.filename}
+                                        </span>
+                                        {sizeLabel ? ` ${sizeLabel}` : ''}
+                                      </span>
+                                    ) : (
+                                      <span className="truncate">
+                                        {pick({ zh: '原因: ', en: 'Reason: ' })}
+                                        {reasonPhrase}
+                                        {h.message?.trim() &&
+                                        !/^[A-Z][A-Z0-9_]{2,}$/.test(
+                                          h.message.trim(),
+                                        ) &&
+                                        h.message.trim() !== reasonPhrase
+                                          ? ` · ${h.message.trim()}`
+                                          : ''}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                data-testid="transcript-browser-handoff-open-btn"
+                                onClick={() => {
+                                  handleOpenBrowserHandoff(h);
+                                }}
+                                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[6px] border border-border bg-popover px-2 text-2xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+                              >
+                                <span>
+                                  {pick({
+                                    zh: '打开内置浏览器',
+                                    en: 'Open browser',
+                                  })}
+                                </span>
+                                <ArrowUpRight
+                                  aria-hidden
+                                  className="size-3 shrink-0"
+                                />
+                              </button>
+                            </div>
+                          );
+                        })()}
                       {entry.kind === 'run-error' && (
                         <div className="mt-3">
                           <RunErrorCard
@@ -1490,6 +1657,7 @@ function TurnView({
   liveDraft = null,
   noiseLevel,
   pendingApprovalIds,
+  dockedChoiceApprovalIds,
   highlightedStepKey,
   placementAfter,
   clockNow,
@@ -1519,6 +1687,7 @@ function TurnView({
   liveDraft?: Draft | null;
   noiseLevel: ProcessNoiseLevel;
   pendingApprovalIds: ReadonlySet<string>;
+  dockedChoiceApprovalIds: ReadonlySet<string>;
   highlightedStepKey: string | null;
   placementAfter: Map<string, OutboxRow[]>;
   clockNow: number;
@@ -1660,6 +1829,21 @@ function TurnView({
       const approvalId = approvalIdOf(segment.call.metadata);
       const outboxRows = takeOutboxRows([segment.sourceStepKey]);
       if (approvalId === null) return null;
+      // 运行中活跃 Needs you 已由 Composer 顶部 34px 轻提示条接管，严禁双份重复渲染
+      if (dockedChoiceApprovalIds.has(approvalId)) {
+        return outboxRows.length > 0
+          ? wrapSegment(
+              segment.key,
+              <div>
+                {outboxRows.map((row) => (
+                  <div key={`outbox:${row.id}`} className="mt-3">
+                    <OutboxItem row={row} now={clockNow} />
+                  </div>
+                ))}
+              </div>,
+            )
+          : null;
+      }
       return wrapSegment(
         segment.key,
         <div className={cn(!isFirstInParent && 'mt-3')}>
@@ -1668,6 +1852,21 @@ function TurnView({
             tool={segment.call.name}
             args={segment.call.arguments}
           />
+          {outboxRows.map((row) => (
+            <div key={`outbox:${row.id}`} className="mt-3">
+              <OutboxItem row={row} now={clockNow} />
+            </div>
+          ))}
+        </div>,
+      );
+    }
+
+    if (segment.kind === 'activities') {
+      const outboxRows = takeOutboxRows(segment.steps.map((step) => step.key));
+      return wrapSegment(
+        segment.key,
+        <div className={cn(!isFirstInParent && 'mt-2.5')}>
+          <SessionActivityRunGroup steps={segment.steps} />
           {outboxRows.map((row) => (
             <div key={`outbox:${row.id}`} className="mt-3">
               <OutboxItem row={row} now={clockNow} />

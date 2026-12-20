@@ -14,6 +14,10 @@ import type {
   CleanupProcessVerdict,
   CleanupReceiptStep,
   InputImage,
+  SessionActivityDomain,
+  SessionActivityStep,
+  SessionActivityVerb,
+  SoulEditProposalStep,
   Step,
   StepDeliverableItem,
   StepsResult,
@@ -21,6 +25,10 @@ import type {
 } from './step-types';
 import type { ToolCall } from './tool-view';
 
+import {
+  extractSoulEditProposalFromNotice,
+  parseSoulProposalStatus,
+} from '@/features/approvals';
 import type {
   BotCreateOfferProposal,
   BotOfferStatus,
@@ -46,6 +54,7 @@ interface BuilderState {
   delegations: Delegations;
   pending: Map<string, DelegationLike>;
   botOfferIndices: Map<string, number>;
+  soulProposalIndices: Map<string, number>;
   lastNodeId: string | null;
 }
 
@@ -71,6 +80,7 @@ function createState(): BuilderState {
     delegations: createDelegations(),
     pending: new Map(),
     botOfferIndices: new Map(),
+    soulProposalIndices: new Map(),
     lastNodeId: null,
   };
 }
@@ -98,6 +108,7 @@ function cloneState(prev: BuilderState): BuilderState {
     delegations,
     pending,
     botOfferIndices: new Map(prev.botOfferIndices),
+    soulProposalIndices: new Map(prev.soulProposalIndices),
     lastNodeId: prev.lastNodeId,
   };
 }
@@ -347,6 +358,115 @@ function parseCleanupReceiptStep(
     reason,
     summary,
     processes,
+  };
+}
+
+function parseSessionActivityDomain(
+  raw: unknown,
+): SessionActivityDomain | null {
+  switch (raw) {
+    case 'work_item':
+    case 'mail':
+    case 'swarm':
+    case 'watch':
+    case 'bot_offer':
+    case 'handoff':
+      return raw;
+    default:
+      return null;
+  }
+}
+
+function parseSessionActivityVerb(raw: unknown): SessionActivityVerb | null {
+  switch (raw) {
+    case 'item_updated':
+    case 'asked':
+    case 'handed':
+    case 'spawned':
+    case 'watch_armed':
+    case 'watch_over':
+    case 'watch_cancelled':
+      return raw;
+    default:
+      return null;
+  }
+}
+
+/**
+ * 将 `system.notice (code="session.activity")` 载荷安全解析为强类型结构化活动事件：
+ * - 对 Bot 主体域自动剥离误拼的 `@` 前缀，严格遵守纯 Bot 名铁律；
+ * - 兼容缺省 `activity_id`、`summary`、`call_id` 与时间戳字段；当 `metadata` 内不含时间字段时，
+ *   回退采用外层 `RecordLine.created_at`（对齐真实 Go 服务端规范 envelope）。
+ */
+function parseSessionActivityStep(
+  key: string,
+  seq: number,
+  rawText: unknown,
+  rawMeta: unknown,
+  fallbackAt: string | null = null,
+): SessionActivityStep | null {
+  if (!rawMeta || typeof rawMeta !== 'object') return null;
+  const meta = rawMeta as Record<string, unknown>;
+  const domain = parseSessionActivityDomain(meta.domain);
+  const verb = parseSessionActivityVerb(meta.verb);
+  if (!domain || !verb) return null;
+
+  const str = (field: string): string | null => {
+    const val = meta[field];
+    return typeof val === 'string' && val.trim().length > 0 ? val.trim() : null;
+  };
+  const normalizedFallbackAt =
+    typeof fallbackAt === 'string' && fallbackAt.trim().length > 0
+      ? fallbackAt.trim()
+      : null;
+
+  const entityId = str('entity_id') ?? `act-${seq}`;
+  const rawSubject = str('subject_label') ?? entityId;
+  const isBotSubject =
+    domain === 'mail' || domain === 'swarm' || domain === 'handoff';
+  const subjectLabel = isBotSubject
+    ? rawSubject.replace(/^@+/, '').trim() || rawSubject
+    : rawSubject;
+
+  const rawTargetKind = meta.target_kind;
+  const targetKind: SessionActivityStep['targetKind'] =
+    rawTargetKind === 'work_item' ||
+    rawTargetKind === 'session' ||
+    rawTargetKind === 'url'
+      ? rawTargetKind
+      : domain === 'work_item'
+        ? 'work_item'
+        : null;
+
+  const summary =
+    str('summary') ??
+    (typeof rawText === 'string' && rawText.trim() !== subjectLabel
+      ? rawText.trim()
+      : '');
+  const detailBody =
+    str('detail_body') ??
+    str('body') ??
+    (typeof rawText === 'string' && rawText.trim().length > 0
+      ? rawText.trim()
+      : null);
+
+  return {
+    kind: 'session.activity',
+    key,
+    turn: false,
+    activityId: str('activity_id') ?? `${domain}:${entityId}:${seq}`,
+    domain,
+    verb,
+    entityId,
+    state: str('state'),
+    subjectLabel,
+    summary,
+    targetKind,
+    targetId:
+      str('target_id') ?? (targetKind === 'work_item' ? entityId : null),
+    callId: str('call_id'),
+    detailBody,
+    at: str('at') ?? str('created_at') ?? normalizedFallbackAt,
   };
 }
 
@@ -645,6 +765,80 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
         );
         if (receiptStep) {
           state.steps.push(receiptStep);
+        }
+      } else if (code === 'bot.soul_proposal') {
+        const meta =
+          line.data.metadata && typeof line.data.metadata === 'object'
+            ? line.data.metadata
+            : {};
+        const proposal = extractSoulEditProposalFromNotice(
+          meta,
+          `soul-${line.seq}`,
+          typeof line.data.text === 'string' ? line.data.text : undefined,
+        );
+        if (proposal) {
+          const step: SoulEditProposalStep = {
+            kind: 'bot.soul_proposal',
+            key,
+            turn: false,
+            proposal,
+          };
+          const existingIdx = state.soulProposalIndices.get(
+            proposal.inboxItemId,
+          );
+          if (existingIdx !== undefined) {
+            state.steps[existingIdx] = step;
+          } else {
+            state.soulProposalIndices.set(
+              proposal.inboxItemId,
+              state.steps.length,
+            );
+            state.steps.push(step);
+          }
+        }
+      } else if (code === 'bot.soul_proposal.resolved') {
+        const meta =
+          line.data.metadata && typeof line.data.metadata === 'object'
+            ? line.data.metadata
+            : {};
+        const targetId =
+          typeof meta.inbox_item_id === 'string' && meta.inbox_item_id.trim()
+            ? meta.inbox_item_id.trim()
+            : typeof meta.proposal_id === 'string' && meta.proposal_id.trim()
+              ? meta.proposal_id.trim()
+              : '';
+        const existingIdx = targetId
+          ? state.soulProposalIndices.get(targetId)
+          : undefined;
+        const prevStep =
+          existingIdx !== undefined ? state.steps[existingIdx] : undefined;
+        if (
+          existingIdx !== undefined &&
+          prevStep &&
+          prevStep.kind === 'bot.soul_proposal'
+        ) {
+          const nextStatus = parseSoulProposalStatus(
+            meta.status,
+            meta.decision,
+          );
+          state.steps[existingIdx] = {
+            ...prevStep,
+            proposal: {
+              ...prevStep.proposal,
+              status: nextStatus,
+            },
+          };
+        }
+      } else if (code === 'session.activity') {
+        const activityStep = parseSessionActivityStep(
+          key,
+          line.seq,
+          line.data.text,
+          line.data.metadata,
+          line.created_at ?? null,
+        );
+        if (activityStep) {
+          state.steps.push(activityStep);
         }
       }
       break;

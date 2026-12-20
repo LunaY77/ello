@@ -6,6 +6,7 @@ import {
   buildTimelineModel,
   buildTurnTimelineSegments,
   formatTimelineDuration,
+  isSubstantiveMarkdownText,
   isTurnLiveForRun,
   parseThoughtParagraphs,
   thoughtPreview,
@@ -862,5 +863,204 @@ describe('process-timeline pure model', () => {
     expect(
       segsMerged.filter((s) => s.kind === 'live-text').map((s) => s.text),
     ).toEqual(['最终流式正文']);
+  });
+
+  it('detects substantive markdown text across all 6 deterministic rules while keeping short transition lines as commentary', () => {
+    expect(isSubstantiveMarkdownText('好的，我先排查一下。')).toBe(false);
+    expect(isSubstantiveMarkdownText('正在运行单测，请稍候。')).toBe(false);
+    expect(isSubstantiveMarkdownText('## 一、整体进展\n已完成')).toBe(true);
+    expect(isSubstantiveMarkdownText('```ts\nconst x = 1;\n```')).toBe(true);
+    expect(
+      isSubstantiveMarkdownText('| 列1 | 列2 |\n| --- | --- |\n| a | b |'),
+    ).toBe(true);
+    expect(isSubstantiveMarkdownText('- 第一项\n- 第二项')).toBe(true);
+    expect(isSubstantiveMarkdownText('第一段内容。\n\n第二段内容。')).toBe(
+      true,
+    );
+    expect(isSubstantiveMarkdownText('a'.repeat(181))).toBe(true);
+    expect(isSubstantiveMarkdownText('行1\n行2\n行3\n行4')).toBe(true);
+  });
+
+  it('alternates [Timeline A] -> [Substantive Report] -> [Timeline B] -> [Ending] with single live blue dot invariant in persisted turns and live drafts', () => {
+    const report =
+      '## 阶段验收报告\n\n- 后端门禁全部通过\n- 前端单测 100% 绿灯\n- 性能指标符合预期';
+    const records = new RecordBuilder('s-long-report')
+      .owner('执行验收并总结', 1)
+      .runStarted()
+      .calls({ id: 'r1', name: 'read', args: { file_path: 'README.md' } })
+      .result('r1', 'ok')
+      .text(report)
+      .calls({
+        id: 'b2',
+        name: 'bash',
+        args: { command: 'ello items done item-1' },
+      })
+      .result('b2', 'ok', { stdout: 'done', stderr: '', exit_code: 0 })
+      .text('以上任务已全部归档。')
+      .runEnded()
+      .build();
+
+    const segs = buildTurnTimelineSegments(buildSteps(records).steps, {
+      durationMs: 12_000,
+      live: false,
+    });
+    expect(
+      segs.map((s) => (s.kind === 'step' ? `step:${s.step.kind}` : s.kind)),
+    ).toEqual([
+      'step:owner',
+      'step:run.started',
+      'timeline',
+      'step:text',
+      'timeline',
+      'step:text',
+      'step:run.ended',
+    ]);
+
+    const draft: StreamBuffer = {
+      id: 21,
+      runId: 'run-live-seg',
+      ended: false,
+      baseline: 0,
+      items: [
+        {
+          kind: 'tool',
+          callId: 'c1',
+          name: 'Read',
+          displayTitle: 'Read',
+          argumentsSummary: 'a.ts',
+          outputSummary: 'ok',
+          outcome: 'ok',
+          startedAt: '2026-12-20T00:00:00Z',
+          finishedAt: '2026-12-20T00:00:02Z',
+        },
+        { kind: 'text', itemIndex: 0, text: report },
+        {
+          kind: 'tool',
+          callId: 'c2',
+          name: 'Bash',
+          displayTitle: 'Bash',
+          argumentsSummary: 'ello items done',
+          outputSummary: '',
+          outcome: 'running',
+          startedAt: '2026-12-20T00:00:03Z',
+          finishedAt: null,
+        },
+      ],
+    };
+    const draftOut = buildDraftTimelineSegments(draft, {
+      startedAt: '2026-12-20T00:00:00Z',
+    });
+    expect(draftOut.segments.map((s) => s.kind)).toEqual([
+      'timeline',
+      'live-text',
+      'timeline',
+    ]);
+    const liveTimelines = draftOut.segments.filter(
+      (s) => s.kind === 'timeline' && s.model.live,
+    );
+    expect(liveTimelines).toHaveLength(1);
+    const firstSeg = draftOut.segments[0];
+    expect(firstSeg?.kind === 'timeline' && firstSeg.model.live).toBe(false);
+  });
+
+  it('groups consecutive session.activity notices into activities segment and marks matching bash call superseded in live focus window', () => {
+    const records = new RecordBuilder('s-activity-group')
+      .owner('协调评审并跟踪 PR', 1)
+      .runStarted()
+      .calls({
+        id: 'call_mail_1',
+        name: 'bash',
+        args: { command: 'ello mail ask --to reviewer 请检查 PR #357' },
+      })
+      .result('call_mail_1', 'ok', { stdout: 'sent', stderr: '', exit_code: 0 })
+      .build();
+    const seqBase = (records.at(-1)?.seq ?? 0) + 1;
+    records.push(
+      {
+        seq: seqBase,
+        kind: 'system.notice',
+        data: {
+          code: 'session.activity',
+          text: 'Asked reviewer',
+          metadata: {
+            activity_id: 'act_1',
+            domain: 'mail',
+            verb: 'asked',
+            entity_id: 'msg_1',
+            subject_label: '@reviewer',
+            summary: '请检查 PR #357 差异',
+            call_id: 'call_mail_1',
+          },
+        },
+      },
+      {
+        seq: seqBase + 1,
+        kind: 'system.notice',
+        data: {
+          code: 'session.activity',
+          text: 'Updated work item',
+          metadata: {
+            activity_id: 'act_2',
+            domain: 'work_item',
+            verb: 'item_updated',
+            entity_id: 'wi_1',
+            state: 'waiting',
+            subject_label: '交付 Issue #357',
+            summary: '等待评审',
+            target_kind: 'work_item',
+            target_id: 'wi_1',
+          },
+        },
+      },
+    );
+
+    const segs = buildTurnTimelineSegments(buildSteps(records).steps, {
+      durationMs: 4_000,
+      live: false,
+    });
+    const activitiesSeg = segs.find((s) => s.kind === 'activities');
+    expect(activitiesSeg?.kind).toBe('activities');
+    if (activitiesSeg?.kind === 'activities') {
+      expect(activitiesSeg.steps).toHaveLength(2);
+      expect(activitiesSeg.steps[0]?.subjectLabel).toBe('reviewer');
+    }
+    const timelineSeg = segs.find((s) => s.kind === 'timeline');
+    expect(timelineSeg?.kind).toBe('timeline');
+    if (timelineSeg?.kind === 'timeline') {
+      const focus = buildLiveFocusWindow(timelineSeg.model.nodes);
+      expect(focus.activeTools).toHaveLength(0);
+    }
+  });
+
+  it('falls back to outer RecordLine.created_at when session.activity metadata omits at/created_at', () => {
+    const records = new RecordBuilder('s-activity-ts')
+      .owner('查看后台更新', 1)
+      .runStarted()
+      .build();
+    const seqBase = (records.at(-1)?.seq ?? 0) + 1;
+    records.push({
+      seq: seqBase,
+      kind: 'system.notice',
+      created_at: '2026-12-20T14:42:00Z',
+      data: {
+        code: 'session.activity',
+        text: '工作项更新',
+        metadata: {
+          domain: 'work_item',
+          verb: 'item_updated',
+          entity_id: 'wi_99',
+          state: 'in_progress',
+          subject_label: '桌面端全量回归',
+          summary: '已开始执行',
+        },
+      },
+    });
+
+    const built = buildSteps(records);
+    const activity = built.steps.find((s) => s.kind === 'session.activity');
+    expect(activity?.kind).toBe('session.activity');
+    if (activity?.kind === 'session.activity') {
+      expect(activity.at).toBe('2026-12-20T14:42:00Z');
+    }
   });
 });

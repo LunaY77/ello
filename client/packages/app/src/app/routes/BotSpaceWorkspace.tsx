@@ -45,7 +45,10 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import type { Bot, Session, Worktree } from '@/lib/api';
-import { buildLocalFileUrl, type BrowserHandoffEvent } from '@/lib/desktop';
+import {
+  buildLocalFileUrl,
+  type AttributedBrowserHandoffEvent,
+} from '@/lib/desktop';
 import { navigate } from '@/lib/navigation';
 import { useRunEndedTreeInvalidation } from '@/lib/workbench/run-ended-tree-sync';
 import { useActiveTabDrag } from '@/lib/workbench/tab-drag-sensor';
@@ -132,12 +135,13 @@ function SpacePaneContent({
   const wbActions = getWorkbenchActions();
   const btabQueryId =
     tab?.kind === 'browser' ? (tab.browserTabId ?? tab.id) : '';
-  const { data: liveBrowserHandoff } = useQuery<BrowserHandoffEvent | null>({
-    queryKey: ['browser-handoff-by-tab', btabQueryId],
-    queryFn: () => null,
-    enabled: false,
-    initialData: null,
-  });
+  const { data: liveBrowserHandoff } =
+    useQuery<AttributedBrowserHandoffEvent | null>({
+      queryKey: ['browser-handoff-by-tab', btabQueryId],
+      queryFn: () => null,
+      enabled: false,
+      initialData: null,
+    });
 
   if (!tab) {
     return (

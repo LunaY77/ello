@@ -697,7 +697,8 @@ describe('BrowserTab', () => {
     ).toContain('bg-warning-dot');
     expect(banner).toHaveTextContent('Needs You');
     expect(banner).toHaveTextContent('Passkey / biometric auth');
-    expect(banner).toHaveTextContent('https://github.com');
+    expect(banner).toHaveTextContent('github.com');
+    expect(banner.textContent).not.toContain('https://github.com');
 
     await user.click(screen.getByRole('button', { name: 'Continue Agent' }));
     expect(onContinue).toHaveBeenCalledWith(
@@ -1426,5 +1427,168 @@ describe('BrowserTab', () => {
     ).toHaveLength(0);
 
     unmount();
+  });
+
+  it('displays compact bot/action/reason attribution without raw rule codes and renders BrowserDownloadBanner for agent downloads', async () => {
+    const user = userEvent.setup();
+    const onAllow = vi.fn();
+    const onBlock = vi.fn();
+
+    const { unmount } = renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_pay01"
+        initialUrl="https://billing.stripe.com/checkout"
+        handoff={{
+          browser_tab_id: 'btab_pay01',
+          reason: 'payment',
+          category: 'payment',
+          reason_label: 'RULE_PAYMENT_INTERCEPT_V2',
+          trigger_action: 'click',
+          initiated_by_bot_name: '@coder',
+          domain: 'billing.stripe.com',
+          origin: 'https://billing.stripe.com',
+        }}
+      />,
+    );
+
+    const banner = screen.getByTestId('browser-handoff-banner');
+    expect(banner).toHaveClass('security-surface');
+    expect(banner).toHaveTextContent('coder');
+    expect(banner.textContent).not.toContain('@coder');
+    expect(banner).toHaveTextContent('click');
+    expect(banner).toHaveTextContent('命中支付确认规则');
+    expect(banner.textContent).not.toContain('RULE_PAYMENT_INTERCEPT_V2');
+    unmount();
+
+    renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_dl01"
+        initialUrl="https://github.com/releases"
+        handoff={{
+          browser_tab_id: 'btab_dl01',
+          reason: 'permission',
+          category: 'download',
+          trigger_action: 'download',
+          initiated_by_bot_name: '@coder',
+          domain: 'github.com',
+          origin: 'https://github.com',
+          filename: 'report-2026.csv',
+          size_bytes: 1_468_006,
+        }}
+        onHandoffContinue={onAllow}
+        onHandoffCancel={onBlock}
+      />,
+    );
+
+    const dlBanner = screen.getByTestId('browser-download-banner');
+    expect(dlBanner).toHaveClass('security-surface');
+    expect(dlBanner).toHaveTextContent('确认下载文件');
+    expect(dlBanner).toHaveTextContent('coder');
+    expect(dlBanner).toHaveTextContent('report-2026.csv');
+    expect(dlBanner).toHaveTextContent('1.4 MB');
+    await user.click(screen.getByTestId('browser-download-allow-btn'));
+    expect(onAllow).toHaveBeenCalledTimes(1);
+  });
+
+  it('routes local desktop download allow/block to desktop IPC resolveBrowserDownload and never calls server /resume', async () => {
+    const user = userEvent.setup();
+    const resolveBrowserDownload = vi.fn().mockResolvedValue({
+      ok: true,
+      download_id: 'dl_local_1',
+      decision: 'allow',
+      reason: 'resolved',
+    });
+    const { bridge } = installMockElectronBridge();
+    bridge.resolveBrowserDownload = resolveBrowserDownload;
+
+    const handoffApi: BrowserHandoffApi = {
+      getTab: vi.fn().mockResolvedValue({
+        browser_tab_id: 'btab_dl_ipc',
+        control_owner: 'agent',
+        control_epoch: 0,
+      }),
+      takeover: vi.fn(),
+      resume: vi.fn(),
+    };
+
+    const { unmount } = renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_dl_ipc"
+        initialUrl="https://github.com/releases"
+        handoffApi={handoffApi}
+        handoff={{
+          browser_tab_id: 'btab_dl_ipc',
+          download_id: 'dl_local_1',
+          reason: 'permission',
+          category: 'download',
+          trigger_action: 'download',
+          initiated_by_bot_name: 'coder',
+          domain: 'github.com',
+          origin: 'https://github.com',
+          filename: 'release.tar.gz',
+          size_bytes: 2_048_000,
+          inbox_item_id: null,
+        }}
+      />,
+    );
+
+    await user.click(screen.getByTestId('browser-download-allow-btn'));
+    await waitFor(() => {
+      expect(resolveBrowserDownload).toHaveBeenCalledWith(
+        'btab_dl_ipc',
+        'dl_local_1',
+        'allow',
+      );
+    });
+    expect(handoffApi.resume).not.toHaveBeenCalled();
+    expect(
+      screen.queryByTestId('browser-download-banner'),
+    ).not.toBeInTheDocument();
+    unmount();
+
+    resolveBrowserDownload.mockResolvedValueOnce({
+      ok: true,
+      download_id: 'dl_local_2',
+      decision: 'cancel',
+      reason: 'resolved',
+    });
+
+    renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_dl_ipc"
+        initialUrl="https://github.com/releases"
+        handoffApi={handoffApi}
+        handoff={{
+          browser_tab_id: 'btab_dl_ipc',
+          download_id: 'dl_local_2',
+          reason: 'permission',
+          category: 'download',
+          trigger_action: 'download',
+          initiated_by_bot_name: 'coder',
+          domain: 'github.com',
+          origin: 'https://github.com',
+          filename: 'blocked.bin',
+          size_bytes: 512,
+          inbox_item_id: null,
+        }}
+      />,
+    );
+
+    await user.click(screen.getByTestId('browser-download-block-btn'));
+    await waitFor(() => {
+      expect(resolveBrowserDownload).toHaveBeenCalledWith(
+        'btab_dl_ipc',
+        'dl_local_2',
+        'cancel',
+      );
+    });
+    expect(handoffApi.resume).not.toHaveBeenCalled();
+    expect(
+      screen.queryByTestId('browser-download-banner'),
+    ).not.toBeInTheDocument();
   });
 });

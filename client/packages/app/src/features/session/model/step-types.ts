@@ -1,6 +1,7 @@
 import type { EventInput } from './event-input';
 import type { ToolCall } from './tool-view';
 
+import type { SoulEditProposalData } from '@/features/approvals';
 import type {
   BotCreateOfferProposal,
   BotOfferStatus,
@@ -143,7 +144,9 @@ export type Step =
   | HandoffNoticeStep
   | SideChatMergedStep
   | BotCreateOfferStep
+  | SoulEditProposalStep
   | CleanupReceiptStep
+  | SessionActivityStep
   | DelegationStep
   | {
       /** 追加指令：同一个子会话再追加一件事。卡片在第一次分派那里，这里只留一行指向它。 */
@@ -230,6 +233,14 @@ export interface BotCreateOfferStep {
   offeredAt: string;
 }
 
+/** 持久化在 `.v4.jsonl` 中的 `SOUL.md` 人设变更提议 Diff 审批步骤（按 `inboxItemId` 聚合最新态）。 */
+export interface SoulEditProposalStep {
+  kind: 'bot.soul_proposal';
+  key: string;
+  turn: false;
+  proposal: SoulEditProposalData;
+}
+
 /** 持久化在 `.v4.jsonl` 中的工作台 PGID 租约自动清场回执步骤（`workbench.lease_reclaimed`）。 */
 export interface CleanupReceiptStep {
   kind: 'cleanup.receipt';
@@ -238,6 +249,39 @@ export interface CleanupReceiptStep {
   reason: string;
   summary: string;
   processes: CleanupProcessVerdict[];
+}
+
+/** 统一会话结构化活动流的业务域枚举（对接后端 `system.notice` `code="session.activity"`）。 */
+export type SessionActivityDomain =
+  'work_item' | 'mail' | 'swarm' | 'watch' | 'bot_offer' | 'handoff';
+
+/** 统一会话结构化活动流的动词枚举。 */
+export type SessionActivityVerb =
+  | 'item_updated'
+  | 'asked'
+  | 'handed'
+  | 'spawned'
+  | 'watch_armed'
+  | 'watch_over'
+  | 'watch_cancelled';
+
+/** 持久化在 `.v4.jsonl` 中的统一会话活动事件（单条直显无框单行，连续 >= 2 条折叠为 `N updates`）。 */
+export interface SessionActivityStep {
+  kind: 'session.activity';
+  key: string;
+  turn: false;
+  activityId: string;
+  domain: SessionActivityDomain;
+  verb: SessionActivityVerb;
+  entityId: string;
+  state: string | null;
+  subjectLabel: string;
+  summary: string;
+  targetKind: 'work_item' | 'session' | 'url' | null;
+  targetId: string | null;
+  callId: string | null;
+  detailBody: string | null;
+  at: string | null;
 }
 
 /** `delegate(action="cancel")` 结果里的 `was` 字段。 */

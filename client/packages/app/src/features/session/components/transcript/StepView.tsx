@@ -22,6 +22,7 @@ import {
   DelegationMore,
   DelegationReceipt,
   DelegationStreamRow,
+  SessionActivityStreamRow,
 } from './Delegation';
 import { DeliverablePillsBar } from './DeliverablePillsBar';
 import { Markdown } from './Markdown';
@@ -31,6 +32,7 @@ import type { ProcessNoiseLevel, ReplyQuote } from './transcript-state';
 import { UserMessage } from './UserMessage';
 
 import { Breathing } from '@/components/status';
+import { SoulEditProposalCard } from '@/features/approvals';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNow } from '@/hooks/use-now';
 import type { SessionBranchGroup } from '@/lib/api';
@@ -317,8 +319,14 @@ export const StepView = memo(function StepView({
       );
     case 'bot.create_offer':
       return <BotCreateOfferCard step={step} sessionId={sessionId} />;
+    case 'bot.soul_proposal':
+      return (
+        <SoulEditProposalCard proposal={step.proposal} sessionId={sessionId} />
+      );
     case 'cleanup.receipt':
       return <CleanupReceipt processes={step.processes} />;
+    case 'session.activity':
+      return <SessionActivityStreamRow step={step} />;
     case 'delegation':
       return <DelegationCard step={step} />;
     case 'delegation.more':

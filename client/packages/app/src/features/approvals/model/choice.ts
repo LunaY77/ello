@@ -1,6 +1,74 @@
-import { STATUS_TEXT, type ApprovalStatus } from './status';
+import { approvalStatusOf, STATUS_TEXT, type ApprovalStatus } from './status';
 
 import type { InboxItem } from '@/lib/api';
+
+/**
+ * `choice` 决策项的四态互斥语义：
+ * - `pending`: 等待人类作答
+ * - `answered`: 存在真实人类答复
+ * - `superseded`: 已被更新提问覆盖取代（如 `state === 'ignored'` 或携带 `superseded_by`）
+ * - `voided`: 因工作项强关/撤回/过期而作废
+ */
+export type ChoiceSemanticState =
+  'pending' | 'answered' | 'superseded' | 'voided';
+
+/**
+ * 严格区分 `choice` 决策项的 4 种互斥终态，彻底根除把 `ignored`/`voided` 误标为 `✓ 已答复` 的矛盾展示。
+ */
+export function resolveChoiceSemanticState(
+  approval: Pick<InboxItem, 'state' | 'outcome' | 'payload' | 'resolution'>,
+  status?: ApprovalStatus,
+): ChoiceSemanticState {
+  const effectiveStatus = status ?? approvalStatusOf(approval);
+  if (effectiveStatus === 'pending') return 'pending';
+
+  const payload =
+    typeof approval.payload === 'object'
+      ? (approval.payload as Record<string, unknown>)
+      : {};
+  const res =
+    approval.resolution && typeof approval.resolution === 'object'
+      ? (approval.resolution as Record<string, unknown>)
+      : null;
+
+  const rawOutcome =
+    typeof approval.outcome === 'string' ? approval.outcome.toLowerCase() : '';
+  const resReason =
+    typeof res?.reason === 'string' ? res.reason.toLowerCase() : '';
+  const resStatus =
+    typeof res?.status === 'string' ? res.status.toLowerCase() : '';
+  const payloadState =
+    typeof payload.state === 'string' ? payload.state.toLowerCase() : '';
+
+  if (
+    effectiveStatus === 'expired' ||
+    rawOutcome === 'voided' ||
+    res?.voided === true ||
+    resReason === 'voided' ||
+    resStatus === 'voided' ||
+    payloadState === 'voided'
+  ) {
+    return 'voided';
+  }
+
+  const supersededBy =
+    (typeof payload.superseded_by === 'string' &&
+      payload.superseded_by.trim()) ||
+    (typeof res?.superseded_by === 'string' && res.superseded_by.trim()) ||
+    '';
+  if (
+    effectiveStatus === 'ignored' ||
+    Boolean(supersededBy) ||
+    rawOutcome === 'superseded' ||
+    resReason === 'superseded' ||
+    resStatus === 'superseded' ||
+    payloadState === 'superseded'
+  ) {
+    return 'superseded';
+  }
+
+  return 'answered';
+}
 
 /** `choice` 类型决策卡中的单个可选项。 */
 export interface InlineChoiceOption {
@@ -155,12 +223,12 @@ export function extractChoiceContext(
   return rawSummary;
 }
 
-/** 从已决 `choice` 类型 `InboxItem` 中拆分提取所选答案与独立补充说明。 */
+/** 从已决 `choice` 类型 `InboxItem` 中拆分提取所选答案与独立补充说明（被取代/作废项返回 `null`）。 */
 export function extractResolvedChoiceDetail(
   approval: InboxItem,
   status: ApprovalStatus,
 ): ResolvedChoiceDetail | null {
-  if (status === 'pending') return null;
+  if (resolveChoiceSemanticState(approval, status) !== 'answered') return null;
   const payload = approval.payload as Record<string, unknown>;
   const options = parseChoiceOptions(payload);
   const res = approval.resolution as Record<string, unknown> | null;

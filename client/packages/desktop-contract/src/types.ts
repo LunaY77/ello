@@ -167,12 +167,33 @@ export interface BrowserAgentCursorEvent {
 export type BrowserHandoffReason =
   'passkey' | 'captcha' | 'login' | 'payment' | 'permission' | 'other';
 
+/** 桌面端受控文件下载确认决策（允许继续下载或拦截取消）。 */
+export type DesktopBrowserDownloadDecision = 'allow' | 'cancel';
+
+/** 桌面端受控文件下载确认 IPC 返回结果。 */
+export interface DesktopResolveBrowserDownloadResult {
+  ok: boolean;
+  download_id: string;
+  decision: DesktopBrowserDownloadDecision;
+  reason?: 'resolved' | 'expired' | 'not_found';
+}
+
 export interface BrowserHandoffEvent {
   browser_tab_id: string;
   reason: BrowserHandoffReason;
   origin: string;
   inbox_item_id?: string | null;
   message?: string | null;
+  category?: string | null;
+  reason_label?: string | null;
+  trigger_action?: string | null;
+  trigger_selector?: string | null;
+  initiated_by_bot_id?: string | null;
+  initiated_by_bot_name?: string | null;
+  domain?: string | null;
+  filename?: string | null;
+  size_bytes?: number | null;
+  download_id?: string | null;
 }
 
 /** Electron 桌面原生主题来源（对齐 `nativeTheme.themeSource`）。 */

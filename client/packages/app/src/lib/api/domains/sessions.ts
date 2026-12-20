@@ -22,6 +22,24 @@ import type {
   SessionRecordsResponse,
 } from '../types';
 
+/** `POST /v1/sessions/:sid/queue/:qid/promote` 后端返回的真实投递结果语义。 */
+export type PromoteQueueOutcome =
+  'live_steered' | 'interrupted_and_dispatched' | 'promoted_to_front';
+
+/** 提升排队消息时的可选控制参数。 */
+export interface PromoteQueueItemOptions {
+  /** 为 `true` 时中止当前活跃轮次并立即派发目标队列项（供 `live_steer=false` 引擎显式打断）。 */
+  interrupt?: boolean;
+}
+
+/** 队列置顶/打断发送的窄响应契约（在不改动生成 `schema.d.ts` 的前提下向后兼容可选扩展字段）。 */
+export type PromoteQueueItemResponse = QueueItem & {
+  promote_outcome?: PromoteQueueOutcome;
+  live_steer_supported?: boolean;
+  active_run_interrupted?: boolean;
+  dispatched_run_id?: string;
+};
+
 function recordItemToLine(item: RecordItem): RecordLine {
   return {
     seq: item.seq,
@@ -216,13 +234,23 @@ export function createSessionsApi(transport: ApiTransport) {
     promoteQueueItem: (
       sid: string,
       qid: string,
-      signal?: AbortSignal,
-    ): Promise<QueueItem> => {
-      return transport.unwrap(
-        transport.client.POST('/v1/sessions/{sid}/queue/{qid}/promote', {
-          params: { path: { sid, qid } },
-          signal,
-        }),
+      optionsOrSignal?: PromoteQueueItemOptions | AbortSignal,
+      signalArg?: AbortSignal,
+    ): Promise<PromoteQueueItemResponse> => {
+      const isAbortSignal =
+        optionsOrSignal !== undefined &&
+        typeof (optionsOrSignal as AbortSignal).aborted === 'boolean';
+      const options = isAbortSignal
+        ? undefined
+        : (optionsOrSignal as PromoteQueueItemOptions | undefined);
+      const signal = isAbortSignal
+        ? (optionsOrSignal as AbortSignal)
+        : signalArg;
+      const qs = options?.interrupt ? '?interrupt=true' : '';
+      return transport.requestJson<PromoteQueueItemResponse>(
+        'POST',
+        `/v1/sessions/${encodeURIComponent(sid)}/queue/${encodeURIComponent(qid)}/promote${qs}`,
+        { signal },
       );
     },
 

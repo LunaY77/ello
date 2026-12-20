@@ -1,7 +1,11 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { fn } from 'storybook/test';
 
-import { NeedsYouInlinePrompt } from './NeedsYouInlinePrompt';
+import {
+  NeedsYouComposerDockStrip,
+  NeedsYouInlinePrompt,
+  SupersededChoicesFoldRow,
+} from './NeedsYouInlinePrompt';
 
 const meta = {
   title: 'Approvals/NeedsYouInlinePrompt',
@@ -59,4 +63,58 @@ export const WorstCase360px: Story = {
       </div>
     ),
   ],
+};
+
+/** 连续旧提问折叠条（替代重复的“✓ 已答复 · ... → 已忽略”刷屏卡片）。 */
+export const SupersededFoldRow: Story = {
+  render: () => (
+    <SupersededChoicesFoldRow
+      defaultOpen
+      items={[
+        {
+          id: 'inb_old_1',
+          inboxId: 'inb_old_1',
+          itemId: 'wi_357',
+          title: '是否先验证后端契约再动前端？',
+          state: 'superseded',
+        },
+        {
+          id: 'inb_old_2',
+          inboxId: 'inb_old_2',
+          itemId: 'wi_357',
+          title: '确认本次视觉稿暗色卡片边线对比度',
+          state: 'superseded',
+        },
+        {
+          id: 'inb_old_3',
+          inboxId: 'inb_old_3',
+          itemId: 'wi_357',
+          title: '已作废的历史确认项',
+          state: 'voided',
+        },
+      ]}
+    />
+  ),
+};
+
+/** 运行中吸底 34px 中性 Needs you 轻提示条（零大面积琥珀底）。 */
+export const ComposerDockStrip: Story = {
+  render: () => (
+    <div className="overflow-hidden rounded-xl border border-border bg-card">
+      <NeedsYouComposerDockStrip
+        items={[
+          {
+            id: 'inb_active_1',
+            itemId: 'wi_357',
+            title: '请确认 7 个交互模块视觉验收基线是否放行？',
+          },
+          {
+            id: 'inb_active_2',
+            itemId: 'wi_358',
+            title: '确认 Electron 40 打包签名证书配置',
+          },
+        ]}
+      />
+    </div>
+  ),
 };

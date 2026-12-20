@@ -6,9 +6,11 @@ import { promisify } from 'node:util';
 
 import {
   DESKTOP_IPC_CHANNELS,
+  type DesktopBrowserDownloadDecision,
   type DesktopLogLevel,
   type DesktopReadLocalTextFileRequest,
   type DesktopReadLocalTextFileResult,
+  type DesktopResolveBrowserDownloadResult,
   type DesktopThemeSource,
   type DesktopThemeState,
   type DesktopTitlebarDoubleClickResult,
@@ -1003,6 +1005,33 @@ export function registerDesktopIpcHandlers(
         browserTabId,
         commentId,
         parseInspectLabels(labels),
+      );
+    },
+  );
+
+  register(
+    DESKTOP_IPC_CHANNELS.browserResolveDownload,
+    (
+      _event,
+      browserTabId: unknown,
+      downloadId: unknown,
+      decision: unknown,
+    ): DesktopResolveBrowserDownloadResult => {
+      if (typeof browserTabId !== 'string' || typeof downloadId !== 'string') {
+        throw new Error(
+          'browserResolveDownload requires browserTabId and downloadId',
+        );
+      }
+      if (decision !== 'allow' && decision !== 'cancel') {
+        throw new Error(
+          'browserResolveDownload decision must be "allow" or "cancel"',
+        );
+      }
+      const typedDecision: DesktopBrowserDownloadDecision = decision;
+      return windowManager.resolveBrowserDownload(
+        browserTabId,
+        downloadId,
+        typedDecision,
       );
     },
   );

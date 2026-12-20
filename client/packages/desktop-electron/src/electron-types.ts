@@ -87,6 +87,7 @@ export interface ElectronWebContents {
     getSize?(): { width: number; height: number };
   }>;
   executeJavaScript?(code: string, userGesture?: boolean): Promise<unknown>;
+  downloadURL?(url: string): void;
   send(channel: string, ...args: unknown[]): void;
   on(event: string, listener: (...args: unknown[]) => void): void;
   removeListener(event: string, listener: (...args: unknown[]) => void): void;
@@ -171,11 +172,31 @@ export interface ElectronWebRequest {
   ): void;
 }
 
+/** Electron `session.on('will-download')` 下载条目最小受控接口。 */
+export interface ElectronDownloadItem {
+  getFilename?(): string;
+  getTotalBytes?(): number;
+  getURL?(): string;
+  cancel?(): void;
+  pause?(): void;
+  resume?(): void;
+  isPaused?(): boolean;
+  once?(event: 'done', listener: (event: unknown, state: string) => void): void;
+}
+
 /** Electron `Session` 最小受控接口。 */
 export interface ElectronSession {
   readonly partition?: string;
   readonly protocol?: ElectronProtocol;
   readonly webRequest?: ElectronWebRequest;
+  on?(
+    event: 'will-download',
+    listener: (
+      event: unknown,
+      item: ElectronDownloadItem,
+      webContents: ElectronWebContents,
+    ) => void,
+  ): void;
 }
 
 /** Electron `ipcMain` 最小受控接口。 */

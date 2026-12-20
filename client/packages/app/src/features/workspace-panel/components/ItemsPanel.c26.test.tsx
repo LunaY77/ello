@@ -435,4 +435,61 @@ describe('removed diff tab hydration & Bot Home / Bot Settings / ItemDetail', ()
     });
     expect(await screen.findByTestId('bot-automations-empty')).toBeVisible();
   });
+
+  it('places planned work items in a dedicated "已规划" group between waiting and closed', async () => {
+    const backend = new FakeBackend();
+    const botId = backend.bots[0]?.id ?? SEED_BOT_IDS.devLead;
+    backend.workItems = [
+      makeWorkItem({
+        id: 'wi_prog_1',
+        owner_bot_id: botId,
+        title: '进行中任务',
+        status: 'in_progress',
+      }),
+      makeWorkItem({
+        id: 'wi_wait_1',
+        owner_bot_id: botId,
+        title: '等待中任务',
+        status: 'waiting',
+      }),
+      makeWorkItem({
+        id: 'wi_plan_1',
+        owner_bot_id: botId,
+        title: '排期中的下月需求',
+        status: 'planned',
+      }),
+      makeWorkItem({
+        id: 'wi_done_1',
+        owner_bot_id: botId,
+        title: '已完成任务',
+        status: 'done',
+      }),
+    ];
+
+    const { container } = renderWithProviders(<ItemsPanel botId={botId} />, {
+      shell: createTestShell(backend),
+    });
+
+    await screen.findByText('排期中的下月需求');
+    const plannedGroup = container.querySelector(
+      '[data-items-group="planned"]',
+    );
+    expect(plannedGroup).not.toBeNull();
+    expect(plannedGroup).toHaveTextContent('已规划');
+    expect(plannedGroup).toHaveTextContent('排期中的下月需求');
+    const inProgressGroup = container.querySelector(
+      '[data-items-group="in_progress"]',
+    );
+    expect(inProgressGroup?.textContent).not.toContain('排期中的下月需求');
+
+    const groupKeys = Array.from(
+      container.querySelectorAll('[data-items-group]'),
+    ).map((el) => el.getAttribute('data-items-group'));
+    expect(groupKeys.slice(0, 4)).toEqual([
+      'in_progress',
+      'waiting',
+      'planned',
+      'closed',
+    ]);
+  });
 });

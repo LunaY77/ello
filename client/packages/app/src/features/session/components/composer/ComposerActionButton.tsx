@@ -19,6 +19,8 @@ export interface ComposerActionButtonProps {
   hasContent: boolean;
   canSend: boolean;
   followUpMode: FollowUpDeliveryMode;
+  /** 引擎是否支持运行中热注入；为 `false` 时锁定为中性排队发送钮。 */
+  supportsLiveSteer?: boolean;
   sendKeyMode?: SendKeyMode;
   onSend: () => void;
   onStop: () => void;
@@ -33,11 +35,12 @@ export function ComposerActionButton({
   hasContent,
   canSend,
   followUpMode,
+  supportsLiveSteer = true,
   sendKeyMode = 'enter',
   onSend,
   onStop,
 }: ComposerActionButtonProps) {
-  const { t } = useI18n();
+  const { t, pick } = useI18n();
   const prevRunningRef = useRef(running);
   const runningTransitionAtRef = useRef<number | null>(null);
 
@@ -79,19 +82,40 @@ export function ComposerActionButton({
   }
 
   if (running && hasContent) {
-    const isSteer = followUpMode === 'steer';
+    const effectiveMode: FollowUpDeliveryMode = supportsLiveSteer
+      ? followUpMode
+      : 'queue';
+    const isSteer = effectiveMode === 'steer';
     const actionLabel = isSteer ? t('composer.steer') : t('composer.queue');
-    const hint = isSteer ? t('composer.steerHint') : t('composer.queueHint');
+    const hint = isSteer
+      ? t('composer.steerHint')
+      : supportsLiveSteer
+        ? t('composer.queueHint')
+        : pick({
+            zh:
+              sendKeyMode === 'cmd-enter'
+                ? '加入下一轮排队 (⌘↩)'
+                : '加入下一轮排队 (↩)',
+            en:
+              sendKeyMode === 'cmd-enter'
+                ? 'Queue for next turn (⌘↩)'
+                : 'Queue for next turn (↩)',
+          });
     return (
       <Tooltip>
         <TooltipTrigger asChild>
           <button
             type="button"
-            data-action-mode={followUpMode}
+            data-action-mode={effectiveMode}
             aria-label={actionLabel}
             disabled={!canSend}
             onClick={onSend}
-            className="ello-composer-action-btn ello-composer-steer-btn inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50"
+            className={cn(
+              'ello-composer-action-btn inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50',
+              isSteer
+                ? 'ello-composer-steer-btn'
+                : 'border border-border bg-secondary text-foreground hover:bg-accent',
+            )}
           >
             {isSteer ? (
               <CornerDownRight aria-hidden className="size-3.5 shrink-0" />

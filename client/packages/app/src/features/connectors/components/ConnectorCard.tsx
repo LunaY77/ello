@@ -373,9 +373,9 @@ export function ConnectorCard({
         </div>
       )}
 
-      {/* GitHub dedicated diagnostic panel (zero-config gh, scopes, quota, SSH mappings) */}
+      {/* GitHub dedicated diagnostic, Bot ACL policy & audit log panel */}
       {connector.kind === 'github' && (
-        <GitHubConnectorPanel connector={connector} />
+        <GitHubConnectorPanel connector={connector} bots={bots} />
       )}
 
       {/* Expandable connection configuration + write-only secret + whitelist CRUD */}
@@ -690,34 +690,36 @@ export function ConnectorCard({
         </div>
       )}
 
-      {/* Allowed bots toggle chips */}
-      <div className="grid grid-cols-1 gap-2 border-t border-border px-4 py-3 text-xs sm:grid-cols-[140px_1fr] sm:items-center">
-        <span className="text-muted-foreground">{t('conn.allowBots')}</span>
-        <div className="flex flex-wrap gap-1.5">
-          {bots.map((bot) => {
-            const active = allowedBotIds.includes(bot.id);
-            return (
-              <button
-                key={bot.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => {
-                  onToggleBotAcl(bot.id, active);
-                }}
-                className={cn(
-                  'inline-flex h-7 items-center gap-1 rounded-full border px-2.5 font-sans text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                  active
-                    ? 'border-primary/40 bg-primary/10 font-medium text-foreground'
-                    : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-accent-foreground',
-                )}
-              >
-                <span>{bot.name}</span>
-                {active && <Check className="size-3 text-primary" />}
-              </button>
-            );
-          })}
+      {/* Allowed bots toggle chips (non-GitHub connectors; GitHub uses dedicated Bot ACL policy section) */}
+      {connector.kind !== 'github' && (
+        <div className="grid grid-cols-1 gap-2 border-t border-border px-4 py-3 text-xs sm:grid-cols-[140px_1fr] sm:items-center">
+          <span className="text-muted-foreground">{t('conn.allowBots')}</span>
+          <div className="flex flex-wrap gap-1.5">
+            {bots.map((bot) => {
+              const active = allowedBotIds.includes(bot.id);
+              return (
+                <button
+                  key={bot.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    onToggleBotAcl(bot.id, active);
+                  }}
+                  className={cn(
+                    'inline-flex h-7 items-center gap-1 rounded-full border px-2.5 font-sans text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                    active
+                      ? 'border-primary/40 bg-primary/10 font-medium text-foreground'
+                      : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-accent-foreground',
+                  )}
+                >
+                  <span>{bot.name}</span>
+                  {active && <Check className="size-3 text-primary" />}
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Default reply bot selector */}
       <div className="grid grid-cols-1 gap-2 border-t border-border px-4 py-3 text-xs sm:grid-cols-[140px_1fr] sm:items-center">

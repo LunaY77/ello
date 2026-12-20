@@ -1,5 +1,12 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { Check, FolderGit2, GitBranch, Plus, Square } from 'lucide-react';
+import {
+  Check,
+  FolderGit2,
+  GitBranch,
+  ListEnd,
+  Plus,
+  Square,
+} from 'lucide-react';
 import {
   type MouseEvent,
   useCallback,
@@ -52,6 +59,8 @@ export interface ComposerFooterBarProps {
   running: boolean;
   hasContent: boolean;
   followUpMode: FollowUpDeliveryMode;
+  /** 引擎是否支持运行中热注入；为 `false` 时彻底隐藏假「插队」分段器，原位显示诚实只读排队状态。 */
+  supportsLiveSteer?: boolean;
   queuedCount?: number;
   onSelectWorktree: (projectId: string, worktreeId: string | null) => void;
   onToggleFollowUpMode: () => void;
@@ -78,6 +87,7 @@ export function ComposerFooterBar({
   running,
   hasContent,
   followUpMode,
+  supportsLiveSteer = true,
   queuedCount = 0,
   onSelectWorktree,
   onToggleFollowUpMode,
@@ -262,68 +272,82 @@ export function ComposerFooterBar({
 
   const runningControls = running ? (
     <div className="flex shrink-0 items-center gap-1.5">
-      <div
-        role="group"
-        aria-label={t('composer.followUpDefault')}
-        data-testid="composer-followup-toggle"
-        className="inline-flex h-5 items-center rounded-[5px] border border-border bg-muted/60 p-[1px] text-[10.5px]"
-      >
-        <button
-          type="button"
-          aria-pressed={followUpMode === 'steer'}
-          aria-label={`${t('composer.followUpDefault')}: ${t('composer.steer')}`}
-          data-testid="composer-followup-steer"
-          title={t('composer.steerHint')}
-          onClick={() => {
-            handleChooseFollowUp('steer');
-          }}
-          className={cn(
-            'inline-flex h-4 items-center rounded-[4px] px-1.5 font-medium transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring',
-            followUpMode === 'steer'
-              ? 'bg-background text-foreground shadow-2xs'
-              : 'text-muted-foreground hover:text-foreground',
-          )}
+      {supportsLiveSteer ? (
+        <div
+          role="group"
+          aria-label={t('composer.followUpDefault')}
+          data-testid="composer-followup-toggle"
+          className="inline-flex h-5 items-center rounded-[5px] border border-border bg-muted/60 p-[1px] text-[10.5px]"
         >
-          {t('composer.steer')}
-        </button>
-        <button
-          type="button"
-          aria-pressed={followUpMode === 'queue'}
-          aria-label={`${t('composer.followUpDefault')}: ${t('composer.queue')}`}
-          data-testid="composer-followup-queue"
-          title={t('composer.queueHint')}
-          onClick={() => {
-            handleChooseFollowUp('queue');
-          }}
-          className={cn(
-            'inline-flex h-4 items-center rounded-[4px] px-1.5 font-medium transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring',
-            followUpMode === 'queue'
-              ? 'bg-background text-foreground shadow-2xs'
-              : 'text-muted-foreground hover:text-foreground',
-          )}
+          <button
+            type="button"
+            aria-pressed={followUpMode === 'steer'}
+            aria-label={`${t('composer.followUpDefault')}: ${t('composer.steer')}`}
+            data-testid="composer-followup-steer"
+            title={t('composer.steerHint')}
+            onClick={() => {
+              handleChooseFollowUp('steer');
+            }}
+            className={cn(
+              'inline-flex h-4 items-center rounded-[4px] px-1.5 font-medium transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring',
+              followUpMode === 'steer'
+                ? 'bg-background text-foreground shadow-2xs'
+                : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            {t('composer.steer')}
+          </button>
+          <button
+            type="button"
+            aria-pressed={followUpMode === 'queue'}
+            aria-label={`${t('composer.followUpDefault')}: ${t('composer.queue')}`}
+            data-testid="composer-followup-queue"
+            title={t('composer.queueHint')}
+            onClick={() => {
+              handleChooseFollowUp('queue');
+            }}
+            className={cn(
+              'inline-flex h-4 items-center rounded-[4px] px-1.5 font-medium transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring',
+              followUpMode === 'queue'
+                ? 'bg-background text-foreground shadow-2xs'
+                : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            {t('composer.queue')}
+          </button>
+        </div>
+      ) : (
+        <span
+          data-testid="composer-followup-readonly-queue"
+          className="inline-flex h-5 items-center gap-1 text-[11.5px] text-muted-foreground"
         >
-          {t('composer.queue')}
-        </button>
-      </div>
-      <span
-        data-testid="composer-followup-shortcut-hint"
-        className="ello-composer-footer-hint hidden shrink-0 font-mono text-[10.5px] text-muted-foreground sm:inline"
-      >
-        {queuedCount > 0
-          ? pick({
-              zh: `${recallKeyLabel} 取回编辑`,
-              en: `${recallKeyLabel} edit queued`,
-            })
-          : followUpMode === 'steer'
+          <ListEnd aria-hidden className="size-[11px] shrink-0" />
+          <span>
+            {pick({ zh: '排队（下一轮发送）', en: 'Queue (next turn)' })}
+          </span>
+        </span>
+      )}
+      {supportsLiveSteer || queuedCount > 0 ? (
+        <span
+          data-testid="composer-followup-shortcut-hint"
+          className="ello-composer-footer-hint hidden shrink-0 font-mono text-[10.5px] text-muted-foreground sm:inline"
+        >
+          {queuedCount > 0
             ? pick({
-                zh: `${invertKeyLabel} 排队`,
-                en: `${invertKeyLabel} queue`,
+                zh: `${recallKeyLabel} 取回编辑`,
+                en: `${recallKeyLabel} edit queued`,
               })
-            : pick({
-                zh: `${invertKeyLabel} 插队`,
-                en: `${invertKeyLabel} steer`,
-              })}
-      </span>
+            : followUpMode === 'steer'
+              ? pick({
+                  zh: `${invertKeyLabel} 排队`,
+                  en: `${invertKeyLabel} queue`,
+                })
+              : pick({
+                  zh: `${invertKeyLabel} 插队`,
+                  en: `${invertKeyLabel} steer`,
+                })}
+        </span>
+      ) : null}
       {hasContent && (
         <button
           type="button"

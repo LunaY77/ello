@@ -52,7 +52,7 @@ export interface AutomationSummaryRow {
 }
 
 export type ItemFilterGroup =
-  'all' | 'needs_you' | 'in_progress' | 'waiting' | 'closed';
+  'all' | 'needs_you' | 'in_progress' | 'waiting' | 'planned' | 'closed';
 
 export interface ItemsPanelProps {
   botId: string;
@@ -65,7 +65,7 @@ export interface ItemsPanelProps {
   onNeedsCountChange?: (count: number) => void;
 }
 
-type GroupKey = 'needs_you' | 'in_progress' | 'waiting' | 'closed';
+type GroupKey = 'needs_you' | 'in_progress' | 'waiting' | 'planned' | 'closed';
 
 interface ItemGroup {
   key: GroupKey;
@@ -80,7 +80,7 @@ const EMPTY_AUTOMATIONS: readonly AutomationSummaryRow[] = [];
 /**
  * C26 · 100% 纯净无框分组清单（方案 A+ 定稿）：
  * - 服务端工作项数据 100% 归 TanStack Query（与 MissionControlPage 共享 `workItemQueryKeys` 缓存）
- * - 分组顺序：Needs you → In progress → Waiting → Closed（默认展示最近 5 条，超出缩进 ml-[24px] Show N more）；空分组不渲染
+ * - 分组顺序：Needs you → In progress → Waiting → Planned → Closed（默认展示最近 5 条，超出缩进 ml-[24px] Show N more）；空分组不渲染
  * - 单行 30px BotItemRow：10×10px 状态图标 + #编号 + 单行截断标题 + 右端静息态（可选 2/3 进度微签 + 5px 未读点 + 极短时间）
  * - 开放项 Hover / Focus 原地替换为 ✓ Done / × Cancel 快捷钮
  * - 底部保留 Automations + 安静引导文案
@@ -197,6 +197,7 @@ export function ItemsPanel({
     const needsYou: WorkItemView[] = [];
     const inProgress: WorkItemView[] = [];
     const waiting: WorkItemView[] = [];
+    const planned: WorkItemView[] = [];
     const closed: WorkItemView[] = [];
 
     for (const item of items) {
@@ -206,6 +207,8 @@ export function ItemsPanel({
         needsYou.push(item);
       } else if (item.status === 'waiting') {
         waiting.push(item);
+      } else if (item.status === 'planned') {
+        planned.push(item);
       } else {
         inProgress.push(item);
       }
@@ -226,6 +229,11 @@ export function ItemsPanel({
         key: 'waiting',
         label: pick({ zh: '等待中', en: 'Waiting' }),
         items: waiting,
+      },
+      {
+        key: 'planned',
+        label: pick({ zh: '已规划', en: 'Planned' }),
+        items: planned,
       },
       {
         key: 'closed',

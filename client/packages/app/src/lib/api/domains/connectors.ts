@@ -13,6 +13,51 @@ import type {
   WhitelistMemberInput,
 } from '../types';
 
+/** GitHub 连接器按 Bot 粒度授权模式。 */
+export type GitHubBotPolicyMode = 'all' | 'allowlist';
+
+/** `GET / PUT /v1/connectors/github/policy` 强类型契约。 */
+export interface GitHubConnectorPolicy {
+  mode: GitHubBotPolicyMode;
+  allowed_bot_ids: string[];
+}
+
+/** 连接器调用审计结果枚举。 */
+export type ConnectorAuditOutcome = 'allowed' | 'denied' | 'error';
+
+/** 单条 `gh` CLI 代理调用审计记录。 */
+export interface ConnectorAuditLogItem {
+  id: string;
+  connector_id: string;
+  connector_kind: string;
+  bot_id?: string | null;
+  bot_name: string;
+  session_id?: string | null;
+  run_id?: string | null;
+  operation: string;
+  target_ref: string;
+  outcome: ConnectorAuditOutcome;
+  detail?: string;
+  created_at: string;
+}
+
+/** `GET /v1/connectors/audit-logs` 分页响应结构。 */
+export interface ConnectorAuditLogListResponse {
+  ok?: boolean;
+  items: ConnectorAuditLogItem[];
+  next_cursor?: string | null;
+  has_more: boolean;
+}
+
+/** `GET /v1/connectors/audit-logs` 查询过滤参数。 */
+export interface ConnectorAuditLogQuery {
+  kind?: string;
+  outcome?: ConnectorAuditOutcome;
+  bot_id?: string;
+  cursor?: string | null;
+  limit?: number;
+}
+
 /**
  * 外部渠道连接器（Connectors）、联系人白名单与 Bot ACL 授权接口。
  */
@@ -119,6 +164,45 @@ export function createConnectorsApi(transport: ApiTransport) {
           params: { path: { cid } },
           signal,
         }),
+      );
+    },
+
+    getGitHubConnectorPolicy: (
+      signal?: AbortSignal,
+    ): Promise<GitHubConnectorPolicy> => {
+      return transport.requestJson<GitHubConnectorPolicy>(
+        'GET',
+        '/v1/connectors/github/policy',
+        { signal },
+      );
+    },
+
+    putGitHubConnectorPolicy: (
+      body: GitHubConnectorPolicy,
+      signal?: AbortSignal,
+    ): Promise<GitHubConnectorPolicy> => {
+      return transport.requestJson<GitHubConnectorPolicy>(
+        'PUT',
+        '/v1/connectors/github/policy',
+        { body, signal },
+      );
+    },
+
+    listConnectorAuditLogs: (
+      query: ConnectorAuditLogQuery = {},
+      signal?: AbortSignal,
+    ): Promise<ConnectorAuditLogListResponse> => {
+      const params = new URLSearchParams();
+      if (query.kind) params.set('kind', query.kind);
+      if (query.outcome) params.set('outcome', query.outcome);
+      if (query.bot_id) params.set('bot_id', query.bot_id);
+      if (query.cursor) params.set('cursor', query.cursor);
+      if (query.limit !== undefined) params.set('limit', String(query.limit));
+      const qs = params.toString();
+      return transport.requestJson<ConnectorAuditLogListResponse>(
+        'GET',
+        `/v1/connectors/audit-logs${qs ? `?${qs}` : ''}`,
+        { signal },
       );
     },
 

@@ -397,7 +397,10 @@ export function useSessionQueue(sid: string | null) {
 }
 
 /** 统一收件箱（`GET /v1/inbox` 游标分页）。 */
-export function useInbox(query: Omit<InboxQuery, 'cursor'> = {}) {
+export function useInbox(
+  query: Omit<InboxQuery, 'cursor'> = {},
+  enabled = true,
+) {
   const shell = useShell();
   const result = useInfiniteQuery<InboxListResponse>({
     queryKey: queryKeys.inbox(query),
@@ -415,7 +418,7 @@ export function useInbox(query: Omit<InboxQuery, 'cursor'> = {}) {
     },
     getNextPageParam: (lastPage) =>
       lastPage.has_more ? (lastPage.next_cursor ?? undefined) : undefined,
-    enabled: shell !== null,
+    enabled: shell !== null && enabled,
   });
   const items = useMemo(() => flattenPages<InboxItem>(result), [result]);
   return { ...result, items };
@@ -874,7 +877,11 @@ export function useWorktreePrs(worktreeId: string | null, enabled = true) {
   });
 }
 
-export function useWorktreePorts(worktreeId: string | null, enabled = true) {
+export function useWorktreePorts(
+  worktreeId: string | null,
+  enabled = true,
+  options?: { refetchInterval?: number | false },
+) {
   const shell = useShell();
   const result = useQuery<ListeningPortListResponse>({
     queryKey: queryKeys.worktreePorts(worktreeId ?? ''),
@@ -883,6 +890,7 @@ export function useWorktreePorts(worktreeId: string | null, enabled = true) {
       return shell.api.listWorktreePorts(worktreeId, false, signal);
     },
     enabled: shell !== null && Boolean(worktreeId) && enabled,
+    refetchInterval: options?.refetchInterval ?? false,
   });
   return { ...result, ports: result.data?.items ?? [] };
 }
@@ -890,6 +898,7 @@ export function useWorktreePorts(worktreeId: string | null, enabled = true) {
 export function useWorktreeTerminals(
   worktreeId: string | null,
   enabled = true,
+  options?: { refetchInterval?: number | false },
 ) {
   const shell = useShell();
   const result = useQuery<TerminalListResponse>({
@@ -899,6 +908,7 @@ export function useWorktreeTerminals(
       return shell.api.listWorktreeTerminals(worktreeId, false, signal);
     },
     enabled: shell !== null && Boolean(worktreeId) && enabled,
+    refetchInterval: options?.refetchInterval ?? false,
   });
   return { ...result, terminals: result.data?.items ?? [] };
 }

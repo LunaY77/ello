@@ -656,7 +656,8 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
   const banner = page.getByTestId('browser-handoff-banner');
   await expect(banner).toBeVisible();
   await expect(banner).toContainText('需要你接管');
-  await expect(banner).toContainText('https://github.com');
+  await expect(banner).toContainText('github.com');
+  await expect(banner).not.toContainText('https://github.com');
 
   await page.getByRole('button', { name: '继续执行' }).click();
   await expect(banner).toBeHidden();

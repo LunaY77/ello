@@ -24,6 +24,45 @@ export interface PendingAttachmentItem {
   filename: string;
   contentType: string;
   sizeBytes: number;
+  /** 图片类待发附件的本地预览地址（`URL.createObjectURL` 或 `data:` URL），用于 56×56 缩略图与灯箱放大。 */
+  previewUrl?: string;
+}
+
+const IMAGE_MIME_PREFIX = 'image/';
+
+/** 判断待发附件是否为可预览图片（仅允许光栅安全格式或 `image/*` 预览）。 */
+export function isPreviewableImageAttachment(
+  att: Pick<PendingAttachmentItem, 'contentType' | 'filename'>,
+): boolean {
+  const ct = att.contentType.split(';')[0]?.trim().toLowerCase() ?? '';
+  if (ct === 'image/svg+xml') return false;
+  if (ct.startsWith(IMAGE_MIME_PREFIX)) return true;
+  return /\.(?:png|jpe?g|gif|webp|avif)$/i.test(att.filename);
+}
+
+/** 将字节数格式化为紧凑人类可读体积（如 `42 KB`、`1.4 MB`）。 */
+export function formatAttachmentBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+  if (bytes < 1024) return `${String(Math.round(bytes))} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024)
+    return `${kb >= 10 ? String(Math.round(kb)) : kb.toFixed(1)} KB`;
+  const mb = kb / 1024;
+  return `${mb >= 10 ? String(Math.round(mb)) : mb.toFixed(1)} MB`;
+}
+
+/** 释放单条待发附件持有的 `blob:` 预览 URL（非 blob 地址静默跳过）。 */
+export function revokePendingAttachmentPreview(
+  previewUrl: string | undefined,
+): void {
+  if (
+    previewUrl &&
+    previewUrl.startsWith('blob:') &&
+    typeof URL !== 'undefined' &&
+    typeof URL.revokeObjectURL === 'function'
+  ) {
+    URL.revokeObjectURL(previewUrl);
+  }
 }
 
 export function readFileAsBase64(file: File): Promise<string> {
@@ -49,23 +88,43 @@ export async function uploadAttachmentFiles(
   const uploaded: PendingAttachmentItem[] = [];
   for (const file of files) {
     const dataBase64 = await readFileAsBase64(file);
+    const contentType = file.type || 'application/octet-stream';
+    const filename = file.name || 'attachment.bin';
     const res = await api.requestJson<WorkItemAttachmentPayload>(
       'POST',
       `/v1/items/${encodeURIComponent(itemId)}/attachments`,
       {
         body: {
-          filename: file.name || 'attachment.bin',
-          content_type: file.type || 'application/octet-stream',
+          filename,
+          content_type: contentType,
           data_base64: dataBase64,
         },
         headers: { 'Idempotency-Key': createIdempotencyKey() },
       },
     );
+    let previewUrl: string | undefined;
+    const finalContentType = res.content_type || contentType;
+    if (
+      isPreviewableImageAttachment({
+        contentType: finalContentType,
+        filename: res.filename || filename,
+      })
+    ) {
+      if (
+        typeof URL !== 'undefined' &&
+        typeof URL.createObjectURL === 'function'
+      ) {
+        previewUrl = URL.createObjectURL(file);
+      } else if (dataBase64) {
+        previewUrl = `data:${finalContentType};base64,${dataBase64}`;
+      }
+    }
     uploaded.push({
       uri: res.uri,
       filename: res.filename,
-      contentType: res.content_type,
+      contentType: finalContentType,
       sizeBytes: res.size_bytes,
+      ...(previewUrl ? { previewUrl } : {}),
     });
   }
   return uploaded;
@@ -270,6 +329,65 @@ export interface OpenAskTarget {
   commentId: string;
   ask: ParsedAskPayload;
   comment: WorkItemComment | null;
+}
+
+/** `ItemDetailView` 动态流连续旧提问聚合后的渲染条目。 */
+export type ActivityTimelineEntry =
+  | {
+      kind: 'comment';
+      comment: WorkItemComment;
+      ask: ParsedAskPayload | null;
+    }
+  | {
+      kind: 'superseded-ask-run';
+      id: string;
+      items: readonly {
+        comment: WorkItemComment;
+        ask: ParsedAskPayload;
+      }[];
+      hasVoided: boolean;
+      latestCreatedAt: string;
+    };
+
+/**
+ * 将 `ItemDetailView` 动态流中连续出现的 `superseded` / `voided` 旧提问归并为 `superseded-ask-run`：
+ * - `count >= 2` 自动折叠为单行虚线弱化摘要条（根除连续 7 张重复头像卡片刷屏）；
+ * - `count === 1` 亦归入单元素段以便渲染为 `28px` 无头像极简灰行。
+ */
+export function groupActivityComments(
+  comments: readonly WorkItemComment[],
+  answeredIds: ReadonlySet<string>,
+): ActivityTimelineEntry[] {
+  const entries: ActivityTimelineEntry[] = [];
+  let pendingRun: { comment: WorkItemComment; ask: ParsedAskPayload }[] = [];
+
+  const flushRun = () => {
+    if (pendingRun.length === 0) return;
+    const first = pendingRun[0];
+    const last = pendingRun[pendingRun.length - 1];
+    if (first && last) {
+      entries.push({
+        kind: 'superseded-ask-run',
+        id: `superseded-run:${first.comment.id}`,
+        items: pendingRun,
+        hasVoided: pendingRun.some((entry) => entry.ask.state === 'voided'),
+        latestCreatedAt: last.comment.created_at,
+      });
+    }
+    pendingRun = [];
+  };
+
+  for (const comment of comments) {
+    const ask = extractCommentAsk(comment, answeredIds);
+    if (ask && (ask.state === 'superseded' || ask.state === 'voided')) {
+      pendingRun.push({ comment, ask });
+      continue;
+    }
+    flushRun();
+    entries.push({ kind: 'comment', comment, ask });
+  }
+  flushRun();
+  return entries;
 }
 
 export function findOpenAskComment(

@@ -81,6 +81,9 @@ export const DESKTOP_INVOKE_ROUTES: Readonly<DesktopInvokeMap> =
     browserFocusComment: defineInvokeRoute(
       'ello:desktop:browser:focus-comment',
     ),
+    browserResolveDownload: defineInvokeRoute(
+      'ello:desktop:browser:resolve-download',
+    ),
     readLocalTextFile: defineInvokeRoute('ello:desktop:fs:read-local-text'),
     windowTitlebarDoubleClick: defineInvokeRoute(
       'ello:desktop:window:titlebar-double-click',
@@ -148,6 +151,7 @@ export const DESKTOP_IPC_CHANNELS: DesktopIpcChannels = Object.freeze({
   browserSetInspectMode: DESKTOP_INVOKE_ROUTES.browserSetInspectMode.channel,
   browserSyncComments: DESKTOP_INVOKE_ROUTES.browserSyncComments.channel,
   browserFocusComment: DESKTOP_INVOKE_ROUTES.browserFocusComment.channel,
+  browserResolveDownload: DESKTOP_INVOKE_ROUTES.browserResolveDownload.channel,
   readLocalTextFile: DESKTOP_INVOKE_ROUTES.readLocalTextFile.channel,
   windowTitlebarDoubleClick:
     DESKTOP_INVOKE_ROUTES.windowTitlebarDoubleClick.channel,
@@ -276,6 +280,8 @@ export function createElloDesktopBridge(
       invoke('browserSyncComments', browserTabId, comments, labels),
     focusBrowserComment: (browserTabId, commentId, labels) =>
       invoke('browserFocusComment', browserTabId, commentId, labels),
+    resolveBrowserDownload: (browserTabId, downloadId, decision) =>
+      invoke('browserResolveDownload', browserTabId, downloadId, decision),
     readLocalTextFile: (request) => invoke('readLocalTextFile', request),
     windowTitlebarDoubleClick: () => invoke('windowTitlebarDoubleClick'),
     focusWindow: () => invoke('windowFocus'),
