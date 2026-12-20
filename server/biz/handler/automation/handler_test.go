@@ -410,8 +410,21 @@ func TestHertzAll15AutomationRoutesE2E(t *testing.T) {
 	if w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/batch", `{"browser_tab_id":"`+intTab.BrowserTabID+`","steps":[{"action":"click","cursor":{"x":null,"y":0}}]}`, runHdr); w.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("internal /batch null cursor.x expected 422, got %d body=%s", w.Code, w.Body.String())
 	}
+	// Calling handoff_resume when no handoff is active must return 409 NO_ACTIVE_HANDOFF
+	// without incrementing control_epoch.
+	if w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/handoff_resume", `{"browser_tab_id":"`+intTab.BrowserTabID+`","action":"completed"}`, runHdr); w.Code != http.StatusConflict || !bytes.Contains(w.Body.Bytes(), []byte("NO_ACTIVE_HANDOFF")) {
+		t.Fatalf("internal /handoff_resume without active handoff expected 409 NO_ACTIVE_HANDOFF, got %d body=%s", w.Code, w.Body.String())
+	}
+	// Takeover activates handoff (control_epoch 0 -> 1); blocked action returns 409 BROWSER_HANDOFF_ACTIVE
+	// with full attribution details, and subsequent handoff_resume succeeds (200).
+	if w := doReq(h.engine, http.MethodPost, "/v1/browser/tabs/"+intTab.BrowserTabID+"/handoff/takeover", `{"reason":"manual"}`, authAdmin); w.Code != http.StatusOK {
+		t.Fatalf("takeover internal tab expected 200, got %d body=%s", w.Code, w.Body.String())
+	}
+	if w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/action", `{"browser_tab_id":"`+intTab.BrowserTabID+`","action":"click","selector":"#go"}`, runHdr); w.Code != http.StatusConflict || !bytes.Contains(w.Body.Bytes(), []byte("BROWSER_HANDOFF_ACTIVE")) || !bytes.Contains(w.Body.Bytes(), []byte("reason_label")) {
+		t.Fatalf("internal /action while handoff active expected 409 BROWSER_HANDOFF_ACTIVE with attribution, got %d body=%s", w.Code, w.Body.String())
+	}
 	if w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/handoff_resume", `{"browser_tab_id":"`+intTab.BrowserTabID+`","action":"completed"}`, runHdr); w.Code != http.StatusOK {
-		t.Fatalf("internal /handoff_resume expected 200, got %d body=%s", w.Code, w.Body.String())
+		t.Fatalf("internal /handoff_resume after takeover expected 200, got %d body=%s", w.Code, w.Body.String())
 	}
 	if w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/close", `{"browser_tab_id":"`+intTab.BrowserTabID+`"}`, runHdr); w.Code != http.StatusOK {
 		t.Fatalf("internal /close expected 200, got %d body=%s", w.Code, w.Body.String())

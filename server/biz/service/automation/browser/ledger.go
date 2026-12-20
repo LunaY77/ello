@@ -17,21 +17,22 @@ import (
 // PageLedgerEntry records runtime ownership and human-handoff state for one
 // browser tab identified by browser_tab_id.
 type PageLedgerEntry struct {
-	BrowserTabID       string       `json:"browser_tab_id"`
-	ProfileID          string       `json:"profile_id"`
-	SessionID          *string      `json:"session_id,omitempty"`
-	ProjectID          *string      `json:"project_id,omitempty"`
-	OpenedBy           string       `json:"opened_by"`
-	URL                string       `json:"url"`
-	Title              string       `json:"title"`
-	HostKind           HostKind     `json:"host_kind"`
-	IsPinned           bool         `json:"is_pinned"`
-	HandoffActive      bool         `json:"handoff_active"`
-	HandoffInboxItemID *string      `json:"handoff_inbox_item_id,omitempty"`
-	ControlOwner       ControlOwner `json:"control_owner"`
-	ControlEpoch       int64        `json:"control_epoch"`
-	LastActiveAt       string       `json:"last_active_at"`
-	CreatedAt          string       `json:"created_at"`
+	BrowserTabID       string            `json:"browser_tab_id"`
+	ProfileID          string            `json:"profile_id"`
+	SessionID          *string           `json:"session_id,omitempty"`
+	ProjectID          *string           `json:"project_id,omitempty"`
+	OpenedBy           string            `json:"opened_by"`
+	URL                string            `json:"url"`
+	Title              string            `json:"title"`
+	HostKind           HostKind          `json:"host_kind"`
+	IsPinned           bool              `json:"is_pinned"`
+	HandoffActive      bool              `json:"handoff_active"`
+	HandoffInboxItemID *string           `json:"handoff_inbox_item_id,omitempty"`
+	HandoffDetection   *HandoffDetection `json:"handoff_detection,omitempty"`
+	ControlOwner       ControlOwner      `json:"control_owner"`
+	ControlEpoch       int64             `json:"control_epoch"`
+	LastActiveAt       string            `json:"last_active_at"`
+	CreatedAt          string            `json:"created_at"`
 }
 
 // ToTabView converts a PageLedgerEntry into a public TabView.
@@ -48,6 +49,7 @@ func (e PageLedgerEntry) ToTabView() TabView {
 		OpenedBy:           e.OpenedBy,
 		HandoffActive:      e.HandoffActive,
 		HandoffInboxItemID: ports.CloneStrPtr(e.HandoffInboxItemID),
+		HandoffDetection:   CloneHandoffDetection(e.HandoffDetection),
 		ControlOwner:       e.ControlOwner,
 		ControlEpoch:       e.ControlEpoch,
 		LastActiveAt:       e.LastActiveAt,
@@ -275,6 +277,18 @@ func (l *PageLedger) UpdateMetadata(
 // SetHandoffState transitions handoff_active, control_owner, and increments
 // control_epoch atomically.
 func (l *PageLedger) SetHandoffState(browserTabID string, active bool, inboxItemID *string) (PageLedgerEntry, bool, error) {
+	return l.SetHandoffStateWithDetection(browserTabID, active, inboxItemID, nil)
+}
+
+// SetHandoffStateWithDetection transitions handoff_active, control_owner,
+// stores or clears the active HandoffDetection attribution metadata, and
+// increments control_epoch atomically.
+func (l *PageLedger) SetHandoffStateWithDetection(
+	browserTabID string,
+	active bool,
+	inboxItemID *string,
+	detection *HandoffDetection,
+) (PageLedgerEntry, bool, error) {
 	l.mu.Lock()
 	entry, ok := l.entries[browserTabID]
 	if !ok {
@@ -285,9 +299,11 @@ func (l *PageLedger) SetHandoffState(browserTabID string, active bool, inboxItem
 	if active {
 		entry.ControlOwner = ControlOwnerHuman
 		entry.HandoffInboxItemID = ports.CloneStrPtr(inboxItemID)
+		entry.HandoffDetection = CloneHandoffDetection(detection)
 	} else {
 		entry.ControlOwner = ControlOwnerAgent
 		entry.HandoffInboxItemID = nil
+		entry.HandoffDetection = nil
 	}
 	entry.ControlEpoch++
 	l.entries[browserTabID] = entry
@@ -301,6 +317,13 @@ func (l *PageLedger) SetHandoffState(browserTabID string, active bool, inboxItem
 // SetHumanTakeover atomically switches control_owner to human, activates
 // handoff_active, and increments control_epoch.
 func (l *PageLedger) SetHumanTakeover(browserTabID string) (PageLedgerEntry, bool, error) {
+	return l.SetHumanTakeoverWithDetection(browserTabID, nil)
+}
+
+// SetHumanTakeoverWithDetection atomically switches control_owner to human,
+// activates handoff_active, records attribution detection metadata, and
+// increments control_epoch.
+func (l *PageLedger) SetHumanTakeoverWithDetection(browserTabID string, detection *HandoffDetection) (PageLedgerEntry, bool, error) {
 	l.mu.Lock()
 	entry, ok := l.entries[browserTabID]
 	if !ok {
@@ -309,6 +332,9 @@ func (l *PageLedger) SetHumanTakeover(browserTabID string) (PageLedgerEntry, boo
 	}
 	entry.HandoffActive = true
 	entry.ControlOwner = ControlOwnerHuman
+	if detection != nil {
+		entry.HandoffDetection = CloneHandoffDetection(detection)
+	}
 	entry.ControlEpoch++
 	l.entries[browserTabID] = entry
 	l.mu.Unlock()

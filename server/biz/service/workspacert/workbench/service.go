@@ -22,6 +22,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	wsgit "github.com/LunaY77/ello/server/biz/service/workspace/git"
+	wsports "github.com/LunaY77/ello/server/biz/service/workspacert/ports"
 	wsterm "github.com/LunaY77/ello/server/biz/service/workspacert/terminal"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
@@ -32,10 +33,13 @@ import (
 
 // Default timing and retention limits for Workbench orchestration.
 const (
-	DefaultAckWaitTimeout = 1500 * time.Millisecond
-	DefaultProbeInterval  = 100 * time.Millisecond
-	MaxAckHistory         = 512
-	MaxTailErrorLines     = 40
+	DefaultAckWaitTimeout    = 1500 * time.Millisecond
+	DefaultProbeInterval     = 100 * time.Millisecond
+	MaxAckHistory            = 512
+	MaxTailErrorLines        = 40
+	DefaultTerminalReadLines = wsterm.DefaultReadTailLines
+	MaxTerminalReadLines     = wsterm.MaxReadTailLines
+	maxRetainedTermMeta      = 256
 )
 
 // SessionEventPublisher publishes session-scoped realtime events (such as
@@ -86,6 +90,8 @@ type SpaceTerminalRunRequest struct {
 	WaitPort    *int
 	WaitHTTP    string
 	WaitPattern string
+	WaitExit    bool
+	TailLines   int
 	Timeout     time.Duration
 	Lease       proc.LeaseLevel
 	LeaseID     string
@@ -111,6 +117,10 @@ type SpaceTerminalRunResponse struct {
 	Port           *int            `json:"port"`
 	HTTPStatus     *int            `json:"http_status"`
 	MatchedPattern *string         `json:"matched_pattern"`
+	Exited         bool            `json:"exited,omitempty"`
+	ExitCode       *int            `json:"exit_code,omitempty"`
+	TailOutput     string          `json:"tail_output,omitempty"`
+	LeaseReleased  bool            `json:"lease_released,omitempty"`
 	CommandID      *string         `json:"command_id"`
 	AckStatus      string          `json:"ack_status"`
 }
@@ -121,6 +131,7 @@ type SpaceBrowserOpenRequest struct {
 	Split       string
 	ReuseOrigin bool
 	Focus       bool
+	NoOpen      bool
 	Title       string
 	LeaseID     string
 	Summary     string
@@ -131,14 +142,17 @@ type SpaceBrowserOpenRequest struct {
 
 // SpaceBrowserOpenResponse is returned by POST /internal/v1/workbench/browser/open.
 type SpaceBrowserOpenResponse struct {
-	OK          bool    `json:"ok"`
-	CommandID   string  `json:"command_id"`
-	URL         string  `json:"url"`
-	Pane        string  `json:"pane"`
-	TabKind     string  `json:"tab_kind"`
-	ReuseOrigin bool    `json:"reuse_origin"`
-	LeaseID     *string `json:"lease_id"`
-	AckStatus   string  `json:"ack_status"`
+	OK           bool    `json:"ok"`
+	CommandID    string  `json:"command_id"`
+	URL          string  `json:"url"`
+	Pane         string  `json:"pane"`
+	TabKind      string  `json:"tab_kind"`
+	ReuseOrigin  bool    `json:"reuse_origin"`
+	Reused       bool    `json:"reused"`
+	NoOpen       bool    `json:"no_open,omitempty"`
+	BrowserTabID *string `json:"browser_tab_id,omitempty"`
+	LeaseID      *string `json:"lease_id"`
+	AckStatus    string  `json:"ack_status"`
 }
 
 // SpaceFileOpenRequest configures POST /internal/v1/workbench/file/open.
@@ -182,6 +196,7 @@ type SpaceStageRequest struct {
 	Split       string
 	ReuseOrigin bool
 	Focus       bool
+	NoOpen      bool
 	Title       string
 	Summary     string
 	Cwd         string
@@ -201,6 +216,9 @@ type SpaceStageResponse struct {
 	Pane              string          `json:"pane"`
 	ReadyMS           int64           `json:"ready_ms"`
 	ReusedTerminal    bool            `json:"reused_terminal"`
+	Reused            bool            `json:"reused"`
+	NoOpen            bool            `json:"no_open,omitempty"`
+	BrowserTabID      *string         `json:"browser_tab_id,omitempty"`
 	TerminalCommandID *string         `json:"terminal_command_id"`
 	BrowserCommandID  string          `json:"browser_command_id"`
 	AckStatus         string          `json:"ack_status"`
@@ -215,17 +233,19 @@ type LeaseView struct {
 	RunID       string          `json:"run_id"`
 	ItemID      string          `json:"item_id,omitempty"`
 	TerminalIDs []string        `json:"terminal_ids"`
+	Terminals   []TerminalView  `json:"terminals"`
 	BrowserTabs int             `json:"browser_tabs"`
 	Released    bool            `json:"released"`
 }
 
 // SpaceListResponse is returned by GET /internal/v1/workbench/list.
 type SpaceListResponse struct {
-	OK         bool        `json:"ok"`
-	BotID      string      `json:"bot_id"`
-	SessionID  string      `json:"session_id"`
-	WorktreeID *string     `json:"worktree_id"`
-	Leases     []LeaseView `json:"leases"`
+	OK         bool           `json:"ok"`
+	BotID      string         `json:"bot_id"`
+	SessionID  string         `json:"session_id"`
+	WorktreeID *string        `json:"worktree_id"`
+	Leases     []LeaseView    `json:"leases"`
+	Terminals  []TerminalView `json:"terminals"`
 }
 
 // SpaceCleanupRequest configures POST /internal/v1/workbench/cleanup.
@@ -239,27 +259,28 @@ type SpaceCleanupRequest struct {
 // SpaceCleanupResponse is returned by POST /internal/v1/workbench/cleanup.
 type SpaceCleanupResponse struct {
 	OK     bool               `json:"ok"`
-	Report proc.CleanupReport `json:"report"`
+	Report SpaceCleanupReport `json:"report"`
 }
 
 type workbenchCommandPayload struct {
-	CommandID   string `json:"command_id"`
-	Action      string `json:"action"`
-	BotID       string `json:"bot_id"`
-	BotName     string `json:"bot_name,omitempty"`
-	SessionID   string `json:"session_id,omitempty"`
-	TabKind     string `json:"tab_kind,omitempty"`
-	Pane        string `json:"pane,omitempty"`
-	Focus       bool   `json:"focus"`
-	TerminalID  string `json:"terminal_id,omitempty"`
-	LeaseID     string `json:"lease_id,omitempty"`
-	URL         string `json:"url,omitempty"`
-	ReuseOrigin *bool  `json:"reuse_origin,omitempty"`
-	FilePath    string `json:"file_path,omitempty"`
-	ViewMode    string `json:"view_mode,omitempty"`
-	Line        *int   `json:"line,omitempty"`
-	Title       string `json:"title,omitempty"`
-	Summary     string `json:"summary,omitempty"`
+	CommandID    string `json:"command_id"`
+	Action       string `json:"action"`
+	BotID        string `json:"bot_id"`
+	BotName      string `json:"bot_name,omitempty"`
+	SessionID    string `json:"session_id,omitempty"`
+	TabKind      string `json:"tab_kind,omitempty"`
+	Pane         string `json:"pane,omitempty"`
+	Focus        bool   `json:"focus"`
+	TerminalID   string `json:"terminal_id,omitempty"`
+	BrowserTabID string `json:"browser_tab_id,omitempty"`
+	LeaseID      string `json:"lease_id,omitempty"`
+	URL          string `json:"url,omitempty"`
+	ReuseOrigin  *bool  `json:"reuse_origin,omitempty"`
+	FilePath     string `json:"file_path,omitempty"`
+	ViewMode     string `json:"view_mode,omitempty"`
+	Line         *int   `json:"line,omitempty"`
+	Title        string `json:"title,omitempty"`
+	Summary      string `json:"summary,omitempty"`
 }
 
 // ServiceConfig configures Workbench Service dependencies and timings.
@@ -268,6 +289,8 @@ type ServiceConfig struct {
 	ElloHome         string
 	ScratchBaseDir   string
 	Terminals        *wsterm.Service
+	PortScanner      *wsports.Scanner
+	BrowserOpener    ManagedBrowserOpener
 	Leases           *proc.LeaseManager
 	SessionPublisher SessionEventPublisher
 	GlobalPublisher  GlobalEventPublisher
@@ -284,6 +307,21 @@ type reusableTerminalRef struct {
 	name       string
 }
 
+type workbenchTerminalMeta struct {
+	terminalID    string
+	name          string
+	cmd           string
+	leaseID       string
+	ownerScope    string
+	worktreeID    string
+	startedAt     string
+	declaredPorts []int
+	lastPGID      int
+	exited        bool
+	exitCode      *int
+	lastTail      string
+}
+
 // Service orchestrates the Workbench ack and internal workbench control
 // endpoints with strict caller scope isolation, real TCP/HTTP/regex readiness
 // probing, atomic stage rollback, and 4-level process-tree leases.
@@ -293,6 +331,7 @@ type Service struct {
 	scratchBase   string
 	customScratch bool
 	terminals     *wsterm.Service
+	portScanner   *wsports.Scanner
 	leases        *proc.LeaseManager
 	sessionPub    SessionEventPublisher
 	globalPub     GlobalEventPublisher
@@ -308,9 +347,14 @@ type Service struct {
 	ackHistory map[string]AckRecord
 	ackOrder   []string
 
-	metaMu      sync.Mutex
-	browserTabs map[string]int
-	namedTerms  map[string]reusableTerminalRef // key: ownerScope + "::" + name
+	metaMu        sync.Mutex
+	browserOpener ManagedBrowserOpener
+	browserTabs   map[string]int
+	namedTerms    map[string]reusableTerminalRef // key: ownerScope + "::" + name
+	termMeta      map[string]*workbenchTerminalMeta
+	termOrder     []string
+	probingTerms  map[string]int
+	openedOrigins map[string]map[string]struct{} // key: ownerScope -> origin -> struct{}
 }
 
 // NewService creates a Workbench Service with safe production defaults,
@@ -350,12 +394,17 @@ func NewService(cfg ServiceConfig) *Service {
 	if shellResolver == nil {
 		shellResolver = wsterm.ResolveShell
 	}
-	return &Service{
+	portScanner := cfg.PortScanner
+	if portScanner == nil {
+		portScanner = wsports.NewScanner(wsports.Config{CacheTTL: -1})
+	}
+	svc := &Service{
 		db:            cfg.DB,
 		elloHome:      elloHome,
 		scratchBase:   scratchBase,
 		customScratch: customScratch,
 		terminals:     cfg.Terminals,
+		portScanner:   portScanner,
 		leases:        leases,
 		sessionPub:    cfg.SessionPublisher,
 		globalPub:     cfg.GlobalPublisher,
@@ -364,11 +413,19 @@ func NewService(cfg ServiceConfig) *Service {
 		probeInterval: probeInt,
 		httpClient:    client,
 		shellResolver: shellResolver,
+		browserOpener: cfg.BrowserOpener,
 		ackWaiters:    make(map[string]chan AckRecord),
 		ackHistory:    make(map[string]AckRecord),
 		browserTabs:   make(map[string]int),
 		namedTerms:    make(map[string]reusableTerminalRef),
+		termMeta:      make(map[string]*workbenchTerminalMeta),
+		probingTerms:  make(map[string]int),
+		openedOrigins: make(map[string]map[string]struct{}),
 	}
+	if cfg.Terminals != nil {
+		cfg.Terminals.AddExitHook(svc.handleTerminalExited)
+	}
+	return svc
 }
 
 func newLoopbackProbeHTTPClient() *http.Client {
@@ -476,7 +533,9 @@ func (s *Service) RecordAck(commandID, status string, detail *string) (AckRecord
 	return rec, nil
 }
 
-// ListSpace returns all active leases belonging to caller's (bot_id, session_id) scope.
+// ListSpace returns all active leases and managed terminal states belonging to
+// caller's (bot_id, session_id) scope after automatically reconciling any
+// exited PTY processes whose leases should be released.
 func (s *Service) ListSpace(
 	ctx context.Context,
 	caller CallerScope,
@@ -487,11 +546,16 @@ func (s *Service) ListSpace(
 		return nil, err
 	}
 	ownerScope := workbenchOwnerScope(caller.BotID, caller.SessionID)
-	snaps := s.leases.List(ownerScope, false)
+	// Auto-reconcile exited one-shot/crashed PTY leases before building views.
+	s.ReconcileExitedLeases(ctx, ownerScope)
 
-	s.metaMu.Lock()
+	snaps := s.leases.List(ownerScope, false)
 	views := make([]LeaseView, 0, len(snaps))
 	for _, sn := range snaps {
+		termViews := s.buildTerminalViewsForIDs(ctx, sn.TerminalIDs)
+		s.metaMu.Lock()
+		tabs := s.browserTabs[sn.LeaseID]
+		s.metaMu.Unlock()
 		views = append(views, LeaseView{
 			LeaseID:     sn.LeaseID,
 			Level:       sn.Level,
@@ -500,11 +564,12 @@ func (s *Service) ListSpace(
 			RunID:       sn.RunID,
 			ItemID:      sn.ItemID,
 			TerminalIDs: sn.TerminalIDs,
-			BrowserTabs: s.browserTabs[sn.LeaseID],
+			Terminals:   termViews,
+			BrowserTabs: tabs,
 			Released:    sn.Released,
 		})
 	}
-	s.metaMu.Unlock()
+	allTerminals := s.listScopeTerminalViews(ctx, ownerScope)
 
 	var wtPtr *string
 	if wtID != "" {
@@ -516,12 +581,14 @@ func (s *Service) ListSpace(
 		SessionID:  caller.SessionID,
 		WorktreeID: wtPtr,
 		Leases:     views,
+		Terminals:  allTerminals,
 	}, nil
 }
 
 // Cleanup reclaims either a specific lease_id or all leases owned by caller's
-// (bot_id, session_id) scope, enforcing 403 on cross-scope access and pruning
-// associated browserTabs and namedTerms metadata to prevent map leaks.
+// (bot_id, session_id) scope, enforcing 403 on cross-scope access, scanning
+// real listening ports before/after termination, and returning a snake_case
+// SpaceCleanupReport.
 func (s *Service) Cleanup(
 	ctx context.Context,
 	caller CallerScope,
@@ -532,7 +599,11 @@ func (s *Service) Cleanup(
 	}
 	ownerScope := workbenchOwnerScope(caller.BotID, caller.SessionID)
 	if strings.TrimSpace(req.LeaseID) != "" {
-		report, err := s.leases.ReclaimLease(ctx, req.LeaseID, ownerScope, "cli_cleanup_lease")
+		targets := s.findLeasesByID(req.LeaseID)
+		closedTabs := s.countBrowserTabsForLeases(targets)
+		prePorts := s.scanLeasesListeningPorts(ctx, targets)
+
+		rawReport, err := s.leases.ReclaimLease(ctx, req.LeaseID, ownerScope, "cli_cleanup_lease")
 		if err != nil {
 			if errors.Is(err, proc.ErrLeaseScopeForbidden) {
 				return nil, errno.WorkbenchScopeForbidden.WithMessage(err.Error())
@@ -543,14 +614,19 @@ func (s *Service) Cleanup(
 			}
 			return nil, err
 		}
-		s.finalizeReclaimedLeases(report.LeaseIDs)
+		s.finalizeReclaimedLeases(rawReport.LeaseIDs)
+		report := s.buildSpaceCleanupReport(ctx, rawReport, closedTabs, prePorts)
 		return &SpaceCleanupResponse{OK: true, Report: report}, nil
 	}
 	if req.AllOwned {
 		owned := s.leases.List(ownerScope, false)
-		report := s.leases.ReclaimAllOwned(ctx, ownerScope, "cli_cleanup_all_owned")
+		closedTabs := s.countBrowserTabsForLeases(owned)
+		prePorts := s.scanLeasesListeningPorts(ctx, owned)
+
+		rawReport := s.leases.ReclaimAllOwned(ctx, ownerScope, "cli_cleanup_all_owned")
 		s.purgeScopeMetadata(ownerScope, owned)
-		s.finalizeReclaimedLeases(report.LeaseIDs)
+		s.finalizeReclaimedLeases(rawReport.LeaseIDs)
+		report := s.buildSpaceCleanupReport(ctx, rawReport, closedTabs, prePorts)
 		return &SpaceCleanupResponse{OK: true, Report: report}, nil
 	}
 	return nil, errno.ValidationError.WithMessage("Specify lease_id or all_owned=true.")
@@ -678,6 +754,7 @@ func (s *Service) purgeScopeMetadata(ownerScope string, leases []proc.LeaseSnaps
 			delete(s.namedTerms, k)
 		}
 	}
+	delete(s.openedOrigins, ownerScope)
 }
 
 func (s *Service) emitCommandAndAwaitAck(
@@ -761,8 +838,9 @@ func (s *Service) clearNamedTerm(ownerScope, name, termID string) {
 // BrowserOpen, FileOpen, and Stage
 // ---------------------------------------------------------------------------
 
-// BrowserOpen validates a browser URL (http(s) or bound-worktree local .html)
-// and emits a workbench.command open_tab event.
+// BrowserOpen validates a browser URL (http(s) or bound-worktree local .html),
+// optionally opens or reuses a managed browser tab via ManagedBrowserOpener,
+// and emits a workbench.command open_tab event unless req.NoOpen is true.
 func (s *Service) BrowserOpen(
 	ctx context.Context,
 	caller CallerScope,
@@ -778,17 +856,61 @@ func (s *Service) BrowserOpen(
 		return nil, err
 	}
 	pane := paneForSplit(req.Split)
+	ownerScope := workbenchOwnerScope(caller.BotID, caller.SessionID)
 	var leaseIDPtr *string
 	if strings.TrimSpace(req.LeaseID) != "" {
-		ownerScope := workbenchOwnerScope(caller.BotID, caller.SessionID)
 		if err := s.assertLeaseOwned(req.LeaseID, ownerScope); err != nil {
 			return nil, err
 		}
-		s.metaMu.Lock()
-		s.browserTabs[req.LeaseID]++
-		s.metaMu.Unlock()
 		lid := req.LeaseID
 		leaseIDPtr = &lid
+	}
+
+	if req.NoOpen {
+		return &SpaceBrowserOpenResponse{
+			OK:          true,
+			URL:         safeURL,
+			Pane:        pane,
+			TabKind:     "browser",
+			ReuseOrigin: req.ReuseOrigin,
+			Reused:      false,
+			NoOpen:      true,
+			LeaseID:     leaseIDPtr,
+			AckStatus:   "skipped",
+		}, nil
+	}
+
+	var browserTabID *string
+	reused := false
+	if opener := s.getBrowserOpener(); opener != nil {
+		openRes, oErr := opener.OpenOrReuseTab(ctx, ManagedBrowserOpenInput{
+			URL:         safeURL,
+			ReuseOrigin: req.ReuseOrigin,
+			Title:       req.Title,
+			BotID:       caller.BotID,
+			SessionID:   caller.SessionID,
+			RunID:       caller.RunID,
+			WorktreeID:  wtID,
+			LeaseID:     strings.TrimSpace(req.LeaseID),
+		})
+		if oErr != nil {
+			return nil, oErr
+		}
+		reused = openRes.Reused
+		if tid := strings.TrimSpace(openRes.BrowserTabID); tid != "" {
+			browserTabID = &tid
+		}
+		if u := strings.TrimSpace(openRes.URL); u != "" {
+			safeURL = u
+		}
+	} else {
+		reused = s.trackOpenedOrigin(ownerScope, safeURL, req.ReuseOrigin)
+	}
+
+	if leaseIDPtr != nil && !reused {
+		s.metaMu.Lock()
+		s.browserTabs[*leaseIDPtr]++
+		s.metaMu.Unlock()
 	}
 
 	reuseOrigin := req.ReuseOrigin
@@ -804,19 +926,25 @@ func (s *Service) BrowserOpen(
 		Title:       req.Title,
 		Summary:     req.Summary,
 	}
+	if browserTabID != nil {
+		payload.BrowserTabID = *browserTabID
+	}
 	if leaseIDPtr != nil {
 		payload.LeaseID = *leaseIDPtr
 	}
 	cmdID, ackStatus := s.emitCommandAndAwaitAck(ctx, caller, payload)
 	return &SpaceBrowserOpenResponse{
-		OK:          true,
-		CommandID:   cmdID,
-		URL:         safeURL,
-		Pane:        pane,
-		TabKind:     "browser",
-		ReuseOrigin: req.ReuseOrigin,
-		LeaseID:     leaseIDPtr,
-		AckStatus:   ackStatus,
+		OK:           true,
+		CommandID:    cmdID,
+		URL:          safeURL,
+		Pane:         pane,
+		TabKind:      "browser",
+		ReuseOrigin:  req.ReuseOrigin,
+		Reused:       reused,
+		NoOpen:       false,
+		BrowserTabID: browserTabID,
+		LeaseID:      leaseIDPtr,
+		AckStatus:    ackStatus,
 	}, nil
 }
 
@@ -901,8 +1029,8 @@ func (s *Service) FileOpen(
 }
 
 // Stage atomically launches a terminal service, waits for readiness probes, and
-// opens the preview URL in the workbench browser; any failure rolls back the
-// newly created lease.
+// optionally opens (or reuses) the preview URL in the workbench browser and
+// managed browser tab; any failure rolls back the newly created lease.
 func (s *Service) Stage(
 	ctx context.Context,
 	caller CallerScope,
@@ -916,10 +1044,13 @@ func (s *Service) Stage(
 	if err != nil {
 		return nil, err
 	}
-	scratchDir := s.ScratchDirFor(caller.SessionID)
-	validatedURL, err := s.validateBrowserURL(targetURL, wtID, wtRoot, scratchDir)
-	if err != nil {
-		return nil, err
+	validatedURL := ""
+	if targetURL != "" {
+		scratchDir := s.ScratchDirFor(caller.SessionID)
+		validatedURL, err = s.validateBrowserURL(targetURL, wtID, wtRoot, scratchDir)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	stageLease := req.Lease
@@ -945,6 +1076,25 @@ func (s *Service) Stage(
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	if req.NoOpen {
+		return &SpaceStageResponse{
+			OK:                true,
+			TerminalID:        termRes.TerminalID,
+			PGID:              termRes.PGID,
+			LeaseID:           termRes.LeaseID,
+			LeaseLevel:        termRes.LeaseLevel,
+			URL:               validatedURL,
+			Pane:              paneForSplit(req.Split),
+			ReadyMS:           termRes.ReadyMS,
+			ReusedTerminal:    termRes.Reused,
+			Reused:            false,
+			NoOpen:            true,
+			TerminalCommandID: termRes.CommandID,
+			BrowserCommandID:  "",
+			AckStatus:         termRes.AckStatus,
+		}, nil
 	}
 
 	browserRes, bErr := s.BrowserOpen(ctx, caller, SpaceBrowserOpenRequest{
@@ -977,6 +1127,9 @@ func (s *Service) Stage(
 		Pane:              browserRes.Pane,
 		ReadyMS:           termRes.ReadyMS,
 		ReusedTerminal:    termRes.Reused,
+		Reused:            browserRes.Reused,
+		NoOpen:            false,
+		BrowserTabID:      browserRes.BrowserTabID,
 		TerminalCommandID: termRes.CommandID,
 		BrowserCommandID:  browserRes.CommandID,
 		AckStatus:         browserRes.AckStatus,
@@ -988,7 +1141,8 @@ func (s *Service) Stage(
 // ---------------------------------------------------------------------------
 
 // TerminalRun starts or reuses a managed PTY terminal, attaches a 4-level lease,
-// emits workbench.command, and verifies TCP/HTTP/regex readiness.
+// emits workbench.command, and verifies TCP/HTTP/regex readiness (or waits for
+// natural process exit when req.WaitExit is true).
 func (s *Service) TerminalRun(
 	ctx context.Context,
 	caller CallerScope,
@@ -1026,6 +1180,22 @@ func (s *Service) TerminalRun(
 	if err != nil {
 		return nil, err
 	}
+	// Hold a probe guard while emitCommandAndAwaitAck + waitForProbes/waitForTerminalExit
+	// run so the background PTY exit hook never deletes the terminal before
+	// readiness errors or WaitExit tail output are read.
+	s.beginTerminalProbe(termID)
+	probeEnded := false
+	releaseProbe := func(reconcileIfExited bool) {
+		if probeEnded {
+			return
+		}
+		probeEnded = true
+		s.endTerminalProbe(termID)
+		if reconcileIfExited {
+			s.reconcileTerminalIfExited(ctx, ownerScope, termID)
+		}
+	}
+	defer releaseProbe(false)
 
 	cmdID, ackStatus := s.emitCommandAndAwaitAck(ctx, caller, workbenchCommandPayload{
 		Action:     "open_tab",
@@ -1039,28 +1209,38 @@ func (s *Service) TerminalRun(
 		Title:      termName,
 	})
 
+	if req.WaitExit {
+		exitOut, exitErr := s.waitForTerminalExit(ctx, termID, waitRe, timeout, req.TailLines)
+		if exitErr != nil {
+			return nil, s.rollbackProbeFailure(ctx, ownerScope, leaseSnap.LeaseID, termName, termID, reused, exitErr)
+		}
+		releaseProbe(true)
+		exitCode := exitOut.exitCode
+		leaseReleased := !s.hasActiveLease(ownerScope, leaseSnap.LeaseID)
+		return &SpaceTerminalRunResponse{
+			OK:             true,
+			TerminalID:     termID,
+			PGID:           pgid,
+			Name:           termName,
+			Reused:         reused,
+			LeaseID:        leaseSnap.LeaseID,
+			LeaseLevel:     leaseSnap.Level,
+			ReadyMS:        exitOut.readyMS,
+			MatchedPattern: exitOut.matchedPattern,
+			Exited:         true,
+			ExitCode:       &exitCode,
+			TailOutput:     exitOut.tailOutput,
+			LeaseReleased:  leaseReleased,
+			CommandID:      &cmdID,
+			AckStatus:      ackStatus,
+		}, nil
+	}
+
 	probeOut, probeErr := s.waitForProbes(ctx, termID, req.WaitPort, waitHTTPURL, waitRe, timeout)
 	if probeErr != nil {
-		if !reused {
-			report, _ := s.leases.ReclaimLease(context.WithoutCancel(ctx), leaseSnap.LeaseID, ownerScope, "probe_failed_rollback")
-			s.clearNamedTerm(ownerScope, termName, termID)
-			s.purgeLeaseMetadata(leaseSnap.LeaseID)
-			var eno errno.ErrNo
-			if errors.As(probeErr, &eno) {
-				details := map[string]string{
-					"terminal_id":            termID,
-					"rolled_back":            "true",
-					"rollback_stopped_count": strconv.Itoa(report.StoppedCount),
-					"rollback_failed_count":  strconv.Itoa(report.FailedCount),
-				}
-				for k, v := range eno.Details {
-					details[k] = v
-				}
-				return nil, eno.WithDetails(details)
-			}
-		}
-		return nil, probeErr
+		return nil, s.rollbackProbeFailure(ctx, ownerScope, leaseSnap.LeaseID, termName, termID, reused, probeErr)
 	}
+	releaseProbe(true)
 
 	return &SpaceTerminalRunResponse{
 		OK:             true,
@@ -1077,6 +1257,34 @@ func (s *Service) TerminalRun(
 		CommandID:      &cmdID,
 		AckStatus:      ackStatus,
 	}, nil
+}
+
+func (s *Service) rollbackProbeFailure(
+	ctx context.Context,
+	ownerScope, leaseID, termName, termID string,
+	reused bool,
+	probeErr error,
+) error {
+	if reused {
+		return probeErr
+	}
+	report, _ := s.leases.ReclaimLease(context.WithoutCancel(ctx), leaseID, ownerScope, "probe_failed_rollback")
+	s.clearNamedTerm(ownerScope, termName, termID)
+	s.purgeLeaseMetadata(leaseID)
+	var eno errno.ErrNo
+	if errors.As(probeErr, &eno) {
+		details := map[string]string{
+			"terminal_id":            termID,
+			"rolled_back":            "true",
+			"rollback_stopped_count": strconv.Itoa(report.StoppedCount),
+			"rollback_failed_count":  strconv.Itoa(report.FailedCount),
+		}
+		for k, v := range eno.Details {
+			details[k] = v
+		}
+		return eno.WithDetails(details)
+	}
+	return probeErr
 }
 
 func validateTerminalRunProbeParams(
@@ -1193,6 +1401,7 @@ func (s *Service) acquireOrSpawnWorkbenchTerminal(
 		Cwd:          req.Cwd,
 		Shell:        resolvedShell,
 		Args:         cmdArgs,
+		Command:      req.Cmd,
 		Title:        termName,
 	})
 	if err != nil {
@@ -1206,6 +1415,17 @@ func (s *Service) acquireOrSpawnWorkbenchTerminal(
 		_, _ = s.terminals.DeleteTerminal(context.WithoutCancel(ctx), snap.ID)
 		return "", 0, proc.LeaseSnapshot{}, false, err
 	}
+	s.recordTermMeta(&workbenchTerminalMeta{
+		terminalID:    snap.ID,
+		name:          termName,
+		cmd:           req.Cmd,
+		leaseID:       createdLeaseID,
+		ownerScope:    ownerScope,
+		worktreeID:    effWTID,
+		startedAt:     snap.CreatedAt,
+		declaredPorts: ports,
+		lastPGID:      snap.PGID,
+	})
 	s.recordNamedTerm(ownerScope, termName, createdLeaseID, snap.ID)
 	committed = true
 	return snap.ID, snap.PGID, leaseSnap, false, nil

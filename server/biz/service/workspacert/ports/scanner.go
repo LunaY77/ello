@@ -239,6 +239,21 @@ func (s *Scanner) ScanWorktree(ctx context.Context, worktreeID string, forceRefr
 	return append([]ListeningPort(nil), items...), nil
 }
 
+// ScanPIDListeningPorts performs an uncached, process-tree-scoped scan of
+// active TCP listening sockets owned by roots. Workbench calls this before and
+// after terminating a terminal process group to report genuinely released ports.
+func (s *Scanner) ScanPIDListeningPorts(ctx context.Context, roots []wsterm.RootPIDEntry) []ListeningPort {
+	if s == nil || len(roots) == 0 {
+		return []ListeningPort{}
+	}
+	pidToTerm := s.pidTreeResolver(ctx, roots)
+	if len(pidToTerm) == 0 {
+		return []ListeningPort{}
+	}
+	raw := s.scanListeningSockets(ctx, pidToTerm)
+	return buildListeningPorts("", raw, pidToTerm)
+}
+
 func (s *Scanner) scanListeningSockets(ctx context.Context, pidToTerm map[int]*string) []RawListeningSocket {
 	if s.socketScanner != nil {
 		return s.socketScanner(ctx, pidToTerm)

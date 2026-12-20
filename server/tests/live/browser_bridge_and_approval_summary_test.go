@@ -9,11 +9,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -923,9 +927,11 @@ func TestL1BrowserPermissionsAndInlineApproval(t *testing.T) {
 	}
 
 	decodeBrowserEnvelope := func(t *testing.T, label, raw string) struct {
-		OK     bool   `json:"ok"`
-		Action string `json:"action"`
-		Data   struct {
+		OK        bool   `json:"ok"`
+		ErrorCode string `json:"error_code"`
+		Message   string `json:"message"`
+		Action    string `json:"action"`
+		Data      struct {
 			OK                  bool    `json:"ok"`
 			BrowserTabID        string  `json:"browser_tab_id"`
 			ApprovalRequired    bool    `json:"approval_required"`
@@ -936,9 +942,11 @@ func TestL1BrowserPermissionsAndInlineApproval(t *testing.T) {
 	} {
 		t.Helper()
 		var out struct {
-			OK     bool   `json:"ok"`
-			Action string `json:"action"`
-			Data   struct {
+			OK        bool   `json:"ok"`
+			ErrorCode string `json:"error_code"`
+			Message   string `json:"message"`
+			Action    string `json:"action"`
+			Data      struct {
 				OK                  bool    `json:"ok"`
 				BrowserTabID        string  `json:"browser_tab_id"`
 				ApprovalRequired    bool    `json:"approval_required"`
@@ -1294,16 +1302,16 @@ func TestL1BrowserPermissionsAndInlineApproval(t *testing.T) {
 			t.Fatalf("ask inline approve must succeed directly in same call: %+v\nraw:\n%s", envApprove, gotApproveOut)
 		}
 		envDeny := decodeBrowserEnvelope(t, "ask inline deny", gotDenyOut)
-		if !envDeny.OK || envDeny.Data.OK || envDeny.Data.ApprovalRequired || envDeny.Data.ErrorCode == nil || *envDeny.Data.ErrorCode != "PERMISSION_DENIED" {
-			t.Fatalf("ask inline deny must return PERMISSION_DENIED: %+v\nraw:\n%s", envDeny, gotDenyOut)
+		if envDeny.OK || envDeny.ErrorCode != "PERMISSION_DENIED" || envDeny.Data.OK || envDeny.Data.ApprovalRequired || envDeny.Data.ErrorCode == nil || *envDeny.Data.ErrorCode != "PERMISSION_DENIED" {
+			t.Fatalf("ask inline deny must return top-level ok=false and PERMISSION_DENIED: %+v\nraw:\n%s", envDeny, gotDenyOut)
 		}
 		envSmartLocal := decodeBrowserEnvelope(t, "smart_auto localhost fill", gotSmartLocal)
 		if !envSmartLocal.OK || !envSmartLocal.Data.OK {
 			t.Fatalf("smart_auto localhost fill failed: %+v\nraw:\n%s", envSmartLocal, gotSmartLocal)
 		}
 		envSmartExt := decodeBrowserEnvelope(t, "smart_auto external goto deny", gotSmartExt)
-		if !envSmartExt.OK || envSmartExt.Data.OK || envSmartExt.Data.ErrorCode == nil || *envSmartExt.Data.ErrorCode != "PERMISSION_DENIED" {
-			t.Fatalf("smart_auto external goto deny unexpected: %+v\nraw:\n%s", envSmartExt, gotSmartExt)
+		if envSmartExt.OK || envSmartExt.ErrorCode != "PERMISSION_DENIED" || envSmartExt.Data.OK || envSmartExt.Data.ErrorCode == nil || *envSmartExt.Data.ErrorCode != "PERMISSION_DENIED" {
+			t.Fatalf("smart_auto external goto deny must return top-level ok=false and PERMISSION_DENIED: %+v\nraw:\n%s", envSmartExt, gotSmartExt)
 		}
 
 		// 4) FullAccessBot: fill + batch + external goto succeed with ZERO browser_write inbox cards!
@@ -1505,9 +1513,9 @@ func TestL1BrowserPermissionsAndInlineApproval(t *testing.T) {
 		gotTimedOut := timedOutOut
 		mu.Unlock()
 		envTO := decodeBrowserEnvelope(t, "timed out browser action", gotTimedOut)
-		if !envTO.OK || envTO.Data.OK || !envTO.Data.ApprovalRequired || envTO.Data.ApprovalInboxItemID == nil ||
+		if envTO.OK || envTO.ErrorCode != "APPROVAL_REQUIRED" || envTO.Data.OK || !envTO.Data.ApprovalRequired || envTO.Data.ApprovalInboxItemID == nil ||
 			envTO.Data.ErrorCode == nil || *envTO.Data.ErrorCode != "APPROVAL_REQUIRED" {
-			t.Fatalf("expected structured APPROVAL_REQUIRED after waiter timeout: %+v\nraw:\n%s", envTO, gotTimedOut)
+			t.Fatalf("expected top-level ok=false with structured APPROVAL_REQUIRED after waiter timeout: %+v\nraw:\n%s", envTO, gotTimedOut)
 		}
 		pendingID := *envTO.Data.ApprovalInboxItemID
 		if got := targetPage.fieldValue("#note"); got != "" {
@@ -1557,10 +1565,673 @@ func TestL1BrowserPermissionsAndInlineApproval(t *testing.T) {
 		if env := decodeBrowserEnvelope(t, "single-use retry consume", gotRetry); !env.OK || !env.Data.OK {
 			t.Fatalf("expected single-use retry consume to succeed directly: %+v\nraw:\n%s", env, gotRetry)
 		}
-		if env := decodeBrowserEnvelope(t, "second identical call", gotReplay); !env.OK || env.Data.OK {
-			t.Fatalf("expected second identical call after once-consume to be blocked again: %+v\nraw:\n%s", env, gotReplay)
+		if env := decodeBrowserEnvelope(t, "second identical call", gotReplay); env.OK || env.Data.OK {
+			t.Fatalf("expected second identical call after once-consume to fail with top-level ok=false: %+v\nraw:\n%s", env, gotReplay)
 		}
 
 		t.Logf("L1 subtest 2 passed: server_pid=%d verified waiter timeout (APPROVAL_REQUIRED, card=%s) -> out-of-band approve (resumed_via=none) -> single-use retry consume (page mutated) -> second identical call prompted fresh card=%s", srv.PID, pendingID, newCard.ID)
 	})
+}
+
+func findLocalHeadlessChromeForL1() string {
+	if envBin := strings.TrimSpace(os.Getenv("ELLO_HEADLESS_BROWSER_BIN")); envBin != "" {
+		if fi, err := os.Stat(envBin); err == nil && !fi.IsDir() {
+			return envBin
+		}
+	}
+	var candidates []string
+	switch runtime.GOOS {
+	case "darwin":
+		candidates = []string{
+			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+			"/Applications/Chromium.app/Contents/MacOS/Chromium",
+			"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+		}
+	case "windows":
+		for _, base := range []string{os.Getenv("PROGRAMFILES"), os.Getenv("PROGRAMFILES(X86)"), os.Getenv("LOCALAPPDATA")} {
+			if strings.TrimSpace(base) == "" {
+				continue
+			}
+			candidates = append(candidates,
+				filepath.Join(base, "Google", "Chrome", "Application", "chrome.exe"),
+				filepath.Join(base, "Microsoft", "Edge", "Application", "msedge.exe"),
+			)
+		}
+	default:
+		candidates = []string{"google-chrome", "chromium", "chromium-browser", "microsoft-edge"}
+	}
+	for _, c := range candidates {
+		if strings.ContainsAny(c, `/\`) {
+			if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
+				return c
+			}
+			continue
+		}
+		if found, err := exec.LookPath(c); err == nil && found != "" {
+			return found
+		}
+	}
+	return ""
+}
+
+func buildTinyTCPListenerBinary(t *testing.T, dir string) string {
+	t.Helper()
+	srcPath := filepath.Join(dir, "tcp_listen_helper.go")
+	binName := "tcp_listen_helper"
+	if runtime.GOOS == "windows" {
+		binName += ".exe"
+	}
+	binPath := filepath.Join(dir, binName)
+	const src = `package main
+
+import (
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+)
+
+func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "-fetch-list" {
+		req, err := http.NewRequest(http.MethodGet, os.Getenv("ELLO_INTERNAL_URL")+"/internal/v1/workbench/list", nil)
+		if err != nil {
+			os.Exit(2)
+		}
+		tok := os.Getenv("ELLO_RUN_TOKEN")
+		if tok == "" {
+			tok = os.Getenv("ELLO_INTERNAL_TOKEN")
+		}
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		for _, kv := range [][2]string{
+			{"X-Ello-Run-Id", os.Getenv("ELLO_RUN_ID")},
+			{"X-Ello-Bot-Id", os.Getenv("ELLO_BOT_ID")},
+			{"X-Ello-Session-Id", os.Getenv("ELLO_SESSION_ID")},
+		} {
+			if kv[1] != "" {
+				req.Header.Set(kv[0], kv[1])
+			}
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fetch: %v\n", err)
+			os.Exit(3)
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(os.Stdout, resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			os.Exit(4)
+		}
+		return
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "listen: %v\n", err)
+		os.Exit(2)
+	}
+	defer ln.Close()
+	fmt.Printf("LIVE_LISTEN_PORT=%d\n", ln.Addr().(*net.TCPAddr).Port)
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		_ = c.Close()
+	}
+}
+`
+	if err := os.WriteFile(srcPath, []byte(src), 0o600); err != nil {
+		t.Fatalf("write tcp helper source: %v", err)
+	}
+	cmd := exec.Command("go", "build", "-o", binPath, srcPath)
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build tcp listen helper failed: %v\n%s", err, string(out))
+	}
+	return binPath
+}
+
+// TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases boots a real compiled
+// ello-server + ello CLI in an isolated temporary ELLO_HOME (zero host writes,
+// zero host browser popups, exact PID teardown) and verifies:
+//  1. Real headless Chromium screenshot --out across random-noise canvas pages:
+//     compact metadata, valid PNG on disk, zero payment_checkout false positives.
+//  2. handoff-resume without active handoff returns 409 NO_ACTIVE_HANDOFF with
+//     non-zero CLI exit code and preserves control_epoch unchanged.
+//  3. eval JS exception returns non-zero CLI exit code, top-level ok=false,
+//     real JS ReferenceError detail, and populated effects.console_errors.
+//  4. Download navigation populates effects.downloads with initiated_by_bot_name
+//     without polluting tab.url; genuine payment page triggers handoff with full
+//     attribution and resumable control_epoch transition.
+//  5. Real PTY one-shot command auto-reconciles its lease on exit (0 zombie
+//     leases in space list) and real listening PTY server reports snake_case
+//     SpaceCleanupReport with real released_ports.
+func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
+	ctx := t.Context()
+
+	// Local loopback site with random-noise canvas, attachment download, and checkout page.
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/canvas-noise":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, `<!doctype html><html><head><title>Random Noise Canvas</title></head><body>
+<canvas id="c" width="320" height="240"></canvas>
+<script>
+  const ctx = document.getElementById('c').getContext('2d');
+  const img = ctx.createImageData(320, 240);
+  let seed = 1337;
+  for (let i = 0; i < img.data.length; i += 4) {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    img.data[i] = (seed >> 16) & 255;
+    img.data[i+1] = (seed >> 8) & 255;
+    img.data[i+2] = seed & 255;
+    img.data[i+3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  console.error("live-console-err-355");
+</script>
+</body></html>`)
+		case "/download/report.csv":
+			w.Header().Set("Content-Type", "text/csv")
+			w.Header().Set("Content-Disposition", `attachment; filename="report.csv"`)
+			_, _ = io.WriteString(w, "col1,col2\n1,2\n")
+		case "/checkout":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, `<!doctype html><html><head><title>Checkout Payment</title></head><body>
+<h1>Order Checkout</h1>
+<p>Enter your credit card number and card CVV security code to place order.</p>
+</body></html>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer site.Close()
+
+	hasChrome := findLocalHeadlessChromeForL1() != ""
+	helperDir := t.TempDir()
+	listenerBin := buildTinyTCPListenerBinary(t, helperDir)
+	shotDir := filepath.Join(helperDir, "shots")
+	if err := os.MkdirAll(shotDir, 0o700); err != nil {
+		t.Fatalf("mkdir shotDir: %v", err)
+	}
+
+	var (
+		mu             sync.Mutex
+		turn           int
+		tabID          string
+		gotoCanvasOut  string
+		shotOuts       [3]string
+		resumeIdleOut  string
+		evalErrOut     string
+		downloadOut    string
+		checkoutOut    string
+		blockedOut     string
+		resumeOKOut    string
+		oneShotRunOut  string
+		listAfterOSOut string
+		tcpRunOut      string
+		tcpLeaseID     string
+		tcpPort        int
+		listLiveOut    string
+		cleanupOut     string
+		doneCh         = make(chan struct{})
+		doneOnce       sync.Once
+	)
+
+	toolCallSSE := func(id, callID, cmd string) []byte {
+		args, _ := json.Marshal(map[string]any{"command": cmd, "timeout": 60})
+		b, _ := json.Marshal(map[string]any{
+			"id": id, "object": "chat.completion.chunk", "created": 1, "model": "local/live-355-check",
+			"choices": []map[string]any{{
+				"index": 0,
+				"delta": map[string]any{
+					"role": "assistant",
+					"tool_calls": []map[string]any{{
+						"index": 0, "id": callID, "type": "function",
+						"function": map[string]any{"name": "bash", "arguments": string(args)},
+					}},
+				},
+				"finish_reason": "tool_calls",
+			}},
+		})
+		return b
+	}
+	stopSSE := func(id, text string) []byte {
+		b, _ := json.Marshal(map[string]any{
+			"id": id, "object": "chat.completion.chunk", "created": 1, "model": "local/live-355-check",
+			"choices": []map[string]any{{
+				"index": 0, "delta": map[string]any{"role": "assistant", "content": text}, "finish_reason": "stop",
+			}},
+		})
+		return b
+	}
+	extractToolOutput := func(msgs []struct {
+		Role       string `json:"role"`
+		ToolCallID string `json:"tool_call_id"`
+		Content    any    `json:"content"`
+	}, callID string,
+	) string {
+		for _, m := range msgs {
+			if m.Role != "tool" || m.ToolCallID != callID {
+				continue
+			}
+			if s, ok := m.Content.(string); ok {
+				return s
+			}
+			if raw, err := json.Marshal(m.Content); err == nil {
+				return string(raw)
+			}
+		}
+		return ""
+	}
+	captureExitCmd := func(cmd string) string {
+		if runtime.GOOS == "windows" {
+			return fmt.Sprintf(`%s & echo EXIT_CODE=%%ERRORLEVEL%%`, cmd)
+		}
+		return fmt.Sprintf(`%s; rc=$?; echo "EXIT_CODE=$rc"`, cmd)
+	}
+
+	llmServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var reqPayload struct {
+			Messages []struct {
+				Role       string `json:"role"`
+				ToolCallID string `json:"tool_call_id"`
+				Content    any    `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.Unmarshal(body, &reqPayload)
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		writeChunk := func(chunk []byte) {
+			_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+
+		mu.Lock()
+		turn++
+		curTurn := turn
+		if out := extractToolOutput(reqPayload.Messages, "c_open"); out != "" && tabID == "" {
+			var opened struct {
+				Data struct {
+					BrowserTabID string `json:"browser_tab_id"`
+				} `json:"data"`
+			}
+			if idx := strings.Index(out, "{"); idx >= 0 {
+				_ = json.NewDecoder(strings.NewReader(out[idx:])).Decode(&opened)
+				tabID = opened.Data.BrowserTabID
+			}
+		}
+		if out := extractToolOutput(reqPayload.Messages, "c_goto_canvas"); out != "" {
+			gotoCanvasOut = out
+		}
+		for i := 0; i < 3; i++ {
+			if out := extractToolOutput(reqPayload.Messages, fmt.Sprintf("c_shot_%d", i)); out != "" {
+				shotOuts[i] = out
+			}
+		}
+		if out := extractToolOutput(reqPayload.Messages, "c_resume_idle"); out != "" {
+			resumeIdleOut = out
+		}
+		if out := extractToolOutput(reqPayload.Messages, "c_eval_err"); out != "" {
+			evalErrOut = out
+		}
+		if out := extractToolOutput(reqPayload.Messages, "c_dl"); out != "" {
+			downloadOut = out
+		}
+		if out := extractToolOutput(reqPayload.Messages, "c_checkout"); out != "" {
+			checkoutOut = out
+		}
+		if out := extractToolOutput(reqPayload.Messages, "c_blocked"); out != "" {
+			blockedOut = out
+		}
+		if out := extractToolOutput(reqPayload.Messages, "c_resume_ok"); out != "" {
+			resumeOKOut = out
+		}
+		if out := extractToolOutput(reqPayload.Messages, "c_os_run"); out != "" {
+			oneShotRunOut = out
+		}
+		if out := extractToolOutput(reqPayload.Messages, "c_os_list"); out != "" {
+			listAfterOSOut = out
+		}
+		if out := extractToolOutput(reqPayload.Messages, "c_tcp_run"); out != "" && tcpLeaseID == "" {
+			tcpRunOut = out
+			var tr struct {
+				LeaseID        string `json:"lease_id"`
+				MatchedPattern string `json:"matched_pattern"`
+			}
+			if idx := strings.Index(out, "{"); idx >= 0 {
+				_ = json.NewDecoder(strings.NewReader(out[idx:])).Decode(&tr)
+				tcpLeaseID = tr.LeaseID
+				if strings.HasPrefix(tr.MatchedPattern, "LIVE_LISTEN_PORT=") {
+					if p, pErr := strconv.Atoi(strings.TrimPrefix(tr.MatchedPattern, "LIVE_LISTEN_PORT=")); pErr == nil {
+						tcpPort = p
+					}
+				}
+			}
+		}
+		if out := extractToolOutput(reqPayload.Messages, "c_tcp_list"); out != "" {
+			listLiveOut = out
+		}
+		if out := extractToolOutput(reqPayload.Messages, "c_tcp_clean"); out != "" {
+			cleanupOut = out
+		}
+		tid := tabID
+		lid := tcpLeaseID
+		mu.Unlock()
+
+		// Step sequence: if Chrome is available run full browser + workbench checks;
+		// otherwise run workbench checks cleanly.
+		if !hasChrome {
+			curTurn += 11
+		}
+
+		switch curTurn {
+		case 1:
+			writeChunk(toolCallSSE("i-1", "c_open", fmt.Sprintf(`ello browser open %s/canvas-noise --json`, site.URL)))
+		case 2:
+			writeChunk(toolCallSSE("i-2", "c_goto_canvas",
+				fmt.Sprintf(`ello browser action --tab-id %s --action goto --url "%s/canvas-noise" --json`, tid, site.URL)))
+		case 3, 4, 5:
+			idx := curTurn - 3
+			outFile := filepath.Join(shotDir, fmt.Sprintf("shot-%d.png", idx))
+			writeChunk(toolCallSSE(fmt.Sprintf("i-%d", curTurn), fmt.Sprintf("c_shot_%d", idx),
+				fmt.Sprintf(`ello browser action --tab-id %s --action screenshot --out %q --json`, tid, outFile)))
+		case 6:
+			writeChunk(toolCallSSE("i-6", "c_resume_idle", captureExitCmd(
+				fmt.Sprintf(`ello browser handoff-resume --tab-id %s --action completed --json`, tid))))
+		case 7:
+			writeChunk(toolCallSSE("i-7", "c_eval_err", captureExitCmd(
+				fmt.Sprintf(`ello browser action --tab-id %s --action eval --value "console.error('eval-console-err-355'); nonExistentFn355()" --json`, tid))))
+		case 8:
+			writeChunk(toolCallSSE("i-8", "c_dl",
+				fmt.Sprintf(`ello browser action --tab-id %s --action goto --url "%s/download/report.csv" --json`, tid, site.URL)))
+		case 9:
+			writeChunk(toolCallSSE("i-9", "c_checkout", captureExitCmd(
+				fmt.Sprintf(`ello browser action --tab-id %s --action goto --url "%s/checkout" --json`, tid, site.URL))))
+		case 10:
+			writeChunk(toolCallSSE("i-10", "c_blocked", captureExitCmd(
+				fmt.Sprintf(`ello browser action --tab-id %s --action eval --value "1+1" --json`, tid))))
+		case 11:
+			writeChunk(toolCallSSE("i-11", "c_resume_ok",
+				fmt.Sprintf(`ello browser handoff-resume --tab-id %s --action completed --json`, tid)))
+		case 12:
+			osCmd := `printf 'ONESHOT_L1_OK\n'`
+			if runtime.GOOS == "windows" {
+				osCmd = `echo ONESHOT_L1_OK`
+			}
+			writeChunk(toolCallSSE("i-12", "c_os_run",
+				fmt.Sprintf(`ello space terminal run --name oneshot-l1 --cmd %q --wait-pattern ONESHOT_L1_OK --lease session --json`, osCmd)))
+		case 13:
+			sleepThenList := fmt.Sprintf(`sleep 0.3 && %q -fetch-list`, listenerBin)
+			if runtime.GOOS == "windows" {
+				sleepThenList = fmt.Sprintf(`ping -n 2 127.0.0.1 >nul && %q -fetch-list`, listenerBin)
+			}
+			writeChunk(toolCallSSE("i-13", "c_os_list", sleepThenList))
+		case 14:
+			writeChunk(toolCallSSE("i-14", "c_tcp_run",
+				fmt.Sprintf(`ello space terminal run --name tcp-l1 --cmd %q --wait-pattern "LIVE_LISTEN_PORT=[0-9]+" --lease session --json`, listenerBin)))
+		case 15:
+			writeChunk(toolCallSSE("i-15", "c_tcp_list", fmt.Sprintf(`%q -fetch-list`, listenerBin)))
+		case 16:
+			writeChunk(toolCallSSE("i-16", "c_tcp_clean", fmt.Sprintf(`ello space cleanup --lease-id %s --json`, lid)))
+		default:
+			doneOnce.Do(func() { close(doneCh) })
+			writeChunk(stopSSE("i-done", "issue-355-l1-complete"))
+		}
+	}))
+	defer llmServer.Close()
+
+	homeDir := t.TempDir()
+	elloHome := filepath.Join(homeDir, "ello-home")
+	if err := os.MkdirAll(elloHome, 0o700); err != nil {
+		t.Fatalf("mkdir elloHome: %v", err)
+	}
+	modelsJSON := fmt.Sprintf(`{
+  "default": "local/live-355-check",
+  "base_url": %q,
+  "api_key": "sk-local-live-355-key-123456",
+  "models": [
+    {"id": "local/live-355-check", "name": "Local Live 355 Check", "context": 128000, "output": 4096, "images": false, "efforts": []}
+  ]
+}`, llmServer.URL+"/v1")
+	if err := os.WriteFile(filepath.Join(elloHome, "models.json"), []byte(modelsJSON), 0o600); err != nil {
+		t.Fatalf("write models.json: %v", err)
+	}
+
+	srv := startLiveServer(t, liveServerOpts{
+		HomeDir:  homeDir,
+		ElloHome: elloHome,
+		ExtraEnv: map[string]string{"ELLO_DISABLE_LIVE_HARNESS_PROBE": "1"},
+	})
+
+	// Seed a global browser profile so headless browser open auto-resolves cleanly.
+	profResp, profBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/browser/profiles", srv.APIToken, map[string]any{
+		"name":       "HeadlessL1Profile",
+		"scope_kind": "global",
+	})
+	if profResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create browser profile = %d (%s)", profResp.StatusCode, string(profBody))
+	}
+
+	botResp, botBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/bots", srv.APIToken, map[string]any{
+		"name":                    "Issue355LiveBot",
+		"role":                    "Issue 355 L1 Verifier",
+		"default_harness_id":      "native",
+		"default_model":           "local/live-355-check",
+		"default_permission_mode": "full_access",
+		"tools_config":            map[string]any{"terminal": true, "browser": true},
+	})
+	if botResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create Issue355LiveBot = %d (%s)", botResp.StatusCode, string(botBody))
+	}
+	var createdBot struct {
+		ID            string  `json:"id"`
+		HomeSessionID *string `json:"home_session_id"`
+	}
+	if err := json.Unmarshal(botBody, &createdBot); err != nil || createdBot.HomeSessionID == nil {
+		t.Fatalf("decode bot: %v (%s)", err, string(botBody))
+	}
+
+	msgResp, msgBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/sessions/"+*createdBot.HomeSessionID+"/messages", srv.APIToken, map[string]any{
+		"parts": []map[string]any{{"type": "text", "text": "RUN_ISSUE_355_L1"}},
+	})
+	if msgResp.StatusCode != http.StatusAccepted {
+		t.Fatalf("start Issue 355 L1 run = %d (%s)", msgResp.StatusCode, string(msgBody))
+	}
+
+	select {
+	case <-doneCh:
+	case <-time.After(90 * time.Second):
+		t.Fatalf("timed out waiting for Issue 355 L1 verification\nlogs:\n%s", srv.CombinedLogs())
+	}
+
+	mu.Lock()
+	gotTabID := tabID
+	gotGotoCanvas := gotoCanvasOut
+	gotShots := shotOuts
+	gotResumeIdle := resumeIdleOut
+	gotEvalErr := evalErrOut
+	gotDownload := downloadOut
+	gotCheckout := checkoutOut
+	gotBlocked := blockedOut
+	gotResumeOK := resumeOKOut
+	gotOSRun := oneShotRunOut
+	gotListAfterOS := listAfterOSOut
+	gotTCPRun := tcpRunOut
+	gotTCPPort := tcpPort
+	gotListLive := listLiveOut
+	gotCleanup := cleanupOut
+	mu.Unlock()
+
+	if hasChrome {
+		// 0. Initial goto /canvas-noise captured console.error emitted by page load.
+		if !strings.Contains(gotGotoCanvas, "live-console-err-355") {
+			t.Fatalf("expected page-load console.error in goto /canvas-noise response:\n%s", gotGotoCanvas)
+		}
+
+		// 1. Three consecutive random-noise canvas screenshots: compact JSON, valid PNG, 0 base64, 0 false handoff.
+		for i, rawShot := range gotShots {
+			if strings.Contains(rawShot, "base64,") {
+				t.Fatalf("screenshot[%d] leaked base64 to stdout: %s", i, rawShot)
+			}
+			idx := strings.Index(rawShot, "{")
+			if idx < 0 {
+				t.Fatalf("screenshot[%d] missing JSON output: %q", i, rawShot)
+			}
+			var meta struct {
+				OK        bool   `json:"ok"`
+				SavedPath string `json:"saved_path"`
+				Bytes     int    `json:"bytes"`
+			}
+			if err := json.NewDecoder(strings.NewReader(rawShot[idx:])).Decode(&meta); err != nil || !meta.OK || meta.Bytes < 64 {
+				t.Fatalf("screenshot[%d] unexpected compact metadata: %+v (err=%v raw=%q)", i, meta, err, rawShot)
+			}
+			pngBytes, err := os.ReadFile(meta.SavedPath)
+			if err != nil || len(pngBytes) != meta.Bytes || !bytes.HasPrefix(pngBytes, []byte{0x89, 0x50, 0x4e, 0x47}) {
+				t.Fatalf("screenshot[%d] invalid PNG file %q (len=%d err=%v)", i, meta.SavedPath, len(pngBytes), err)
+			}
+		}
+
+		// 2. handoff-resume without active handoff returned 409 NO_ACTIVE_HANDOFF & non-zero exit code.
+		if !strings.Contains(gotResumeIdle, "NO_ACTIVE_HANDOFF") || strings.Contains(gotResumeIdle, "EXIT_CODE=0") {
+			t.Fatalf("handoff-resume while idle expected non-zero exit + NO_ACTIVE_HANDOFF, got:\n%s", gotResumeIdle)
+		}
+
+		// 3. eval JS exception returned non-zero exit code, top-level ok=false, real JS error detail, and console_errors.
+		if strings.Contains(gotEvalErr, "EXIT_CODE=0") {
+			t.Fatalf("failed eval action must exit non-zero, got:\n%s", gotEvalErr)
+		}
+		var evalEnv struct {
+			OK        bool   `json:"ok"`
+			ErrorCode string `json:"error_code"`
+			Message   string `json:"message"`
+			Data      struct {
+				OK      bool `json:"ok"`
+				Effects struct {
+					ConsoleErrors []string `json:"console_errors"`
+				} `json:"effects"`
+			} `json:"data"`
+		}
+		if idx := strings.Index(gotEvalErr, "{"); idx < 0 || json.NewDecoder(strings.NewReader(gotEvalErr[idx:])).Decode(&evalEnv) != nil {
+			t.Fatalf("decode failed eval JSON: %q", gotEvalErr)
+		}
+		if evalEnv.OK || evalEnv.Data.OK || !strings.Contains(evalEnv.Message, "nonExistentFn355") {
+			t.Fatalf("expected real JS ReferenceError in top-level ok=false envelope, got %+v\nraw:\n%s", evalEnv, gotEvalErr)
+		}
+		if len(evalEnv.Data.Effects.ConsoleErrors) == 0 {
+			t.Fatalf("expected non-empty effects.console_errors, got %+v", evalEnv)
+		}
+
+		// 4. Download goto did NOT pollute tab.url and captured download attribution with initiated_by_bot_name.
+		var dlEnv struct {
+			OK   bool `json:"ok"`
+			Data struct {
+				OK      bool `json:"ok"`
+				Effects struct {
+					URL       string `json:"url"`
+					Downloads []struct {
+						Filename           string `json:"filename"`
+						InitiatedByBotName string `json:"initiated_by_bot_name"`
+					} `json:"downloads"`
+				} `json:"effects"`
+			} `json:"data"`
+		}
+		if idx := strings.Index(gotDownload, "{"); idx < 0 || json.NewDecoder(strings.NewReader(gotDownload[idx:])).Decode(&dlEnv) != nil {
+			t.Fatalf("decode download goto JSON: %q", gotDownload)
+		}
+		if !dlEnv.OK || !dlEnv.Data.OK || len(dlEnv.Data.Effects.Downloads) == 0 ||
+			dlEnv.Data.Effects.Downloads[0].Filename != "report.csv" ||
+			dlEnv.Data.Effects.Downloads[0].InitiatedByBotName != "Issue355LiveBot" {
+			t.Fatalf("expected structured download attribution (report.csv + Issue355LiveBot), got %+v\nraw:\n%s", dlEnv, gotDownload)
+		}
+		if strings.Contains(dlEnv.Data.Effects.URL, "/download/report.csv") {
+			t.Fatalf("download navigation polluted tab URL: got %q", dlEnv.Data.Effects.URL)
+		}
+		// 5. Genuine /checkout triggered payment_checkout handoff with full attribution,
+		//    follow-up action returned BROWSER_HANDOFF_ACTIVE, and handoff-resume succeeded.
+		if !strings.Contains(gotCheckout, "payment_checkout") || !strings.Contains(gotCheckout, "命中支付确认规则") || !strings.Contains(gotCheckout, "Issue355LiveBot") {
+			t.Fatalf("expected payment_checkout handoff with attribution, got:\n%s", gotCheckout)
+		}
+		if !strings.Contains(gotBlocked, "BROWSER_HANDOFF_ACTIVE") || !strings.Contains(gotBlocked, "命中支付确认规则") || strings.Contains(gotBlocked, "EXIT_CODE=0") {
+			t.Fatalf("expected blocked action BROWSER_HANDOFF_ACTIVE with attribution and non-zero exit, got:\n%s", gotBlocked)
+		}
+		if !strings.Contains(gotResumeOK, `"ok": true`) && !strings.Contains(gotResumeOK, `"ok":true`) {
+			t.Fatalf("expected handoff-resume after checkout to succeed, got:\n%s", gotResumeOK)
+		}
+		// Verify final tab control_epoch == 2 (0 -> 1 on checkout handoff -> 2 on resume; NOT incremented by rejected idle resume).
+		tabResp, tabBody := doJSONRequest(ctx, t, http.MethodGet, srv.BaseURL+"/v1/browser/tabs/"+gotTabID, srv.APIToken, nil)
+		if tabResp.StatusCode != http.StatusOK {
+			t.Fatalf("GET tab %s = %d (%s)", gotTabID, tabResp.StatusCode, string(tabBody))
+		}
+		var finalTab struct {
+			ControlEpoch  int64 `json:"control_epoch"`
+			HandoffActive bool  `json:"handoff_active"`
+		}
+		if err := json.Unmarshal(tabBody, &finalTab); err != nil || finalTab.ControlEpoch != 2 || finalTab.HandoffActive {
+			t.Fatalf("expected final control_epoch=2 handoff_active=false, got %+v (%s)", finalTab, string(tabBody))
+		}
+	}
+
+	// 6. Workbench one-shot PTY auto-reconciled its lease (0 active leases, terminal exit_code=0 visible).
+	if !strings.Contains(gotOSRun, "oneshot-l1") {
+		t.Fatalf("unexpected oneshot terminal run output:\n%s", gotOSRun)
+	}
+	var listOS struct {
+		OK        bool  `json:"ok"`
+		Leases    []any `json:"leases"`
+		Terminals []struct {
+			TerminalID string `json:"terminal_id"`
+			Name       string `json:"name"`
+			Cmd        string `json:"cmd"`
+			Alive      bool   `json:"alive"`
+			ExitCode   *int   `json:"exit_code"`
+			StartedAt  string `json:"started_at"`
+		} `json:"terminals"`
+	}
+	if idx := strings.Index(gotListAfterOS, "{"); idx < 0 || json.NewDecoder(strings.NewReader(gotListAfterOS[idx:])).Decode(&listOS) != nil {
+		t.Fatalf("decode space list after oneshot: %q", gotListAfterOS)
+	}
+	if !listOS.OK || len(listOS.Leases) != 0 || len(listOS.Terminals) == 0 || listOS.Terminals[0].Alive || listOS.Terminals[0].ExitCode == nil || *listOS.Terminals[0].ExitCode != 0 {
+		t.Fatalf("expected 0 zombie leases and exited terminal metadata after oneshot, got %+v\nraw:\n%s", listOS, gotListAfterOS)
+	}
+
+	// 7. Real TCP listening PTY server -> space list alive + space cleanup snake_case report with real released_ports.
+	if gotTCPPort <= 0 {
+		t.Fatalf("failed to capture real TCP listening port from space terminal run:\n%s", gotTCPRun)
+	}
+	if !strings.Contains(gotListLive, `"alive": true`) && !strings.Contains(gotListLive, `"alive":true`) {
+		t.Fatalf("expected live terminal in space list, got:\n%s", gotListLive)
+	}
+	var cleanResp struct {
+		OK     bool `json:"ok"`
+		Report struct {
+			CleanedLeases       []string `json:"cleaned_leases"`
+			TerminatedTerminals []string `json:"terminated_terminals"`
+			ClosedTabs          int      `json:"closed_tabs"`
+			ReleasedPorts       []int    `json:"released_ports"`
+			Errors              []string `json:"errors"`
+		} `json:"report"`
+	}
+	if idx := strings.Index(gotCleanup, "{"); idx < 0 || json.NewDecoder(strings.NewReader(gotCleanup[idx:])).Decode(&cleanResp) != nil {
+		t.Fatalf("decode space cleanup JSON: %q", gotCleanup)
+	}
+	if !cleanResp.OK || len(cleanResp.Report.CleanedLeases) != 1 || len(cleanResp.Report.TerminatedTerminals) != 1 || !slices.Contains(cleanResp.Report.ReleasedPorts, gotTCPPort) {
+		t.Fatalf("expected snake_case SpaceCleanupReport with real released port %d, got %+v\nraw:\n%s", gotTCPPort, cleanResp, gotCleanup)
+	}
+	if strings.Contains(gotCleanup, `"LeaseIDs"`) || strings.Contains(gotCleanup, `"ReleasedPorts"`) {
+		t.Fatalf("SpaceCleanupReport leaked PascalCase keys:\n%s", gotCleanup)
+	}
+	// Verify the TCP port is truly closed after cleanup.
+	if conn, dialErr := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", gotTCPPort), 250*time.Millisecond); dialErr == nil {
+		_ = conn.Close()
+		t.Fatalf("TCP port %d remained open after space cleanup", gotTCPPort)
+	}
+
+	t.Logf("L1 Issue #355 passed: server_pid=%d has_chrome=%v tab_id=%s tcp_port=%d released_ports=%v", srv.PID, hasChrome, gotTabID, gotTCPPort, cleanResp.Report.ReleasedPorts)
 }

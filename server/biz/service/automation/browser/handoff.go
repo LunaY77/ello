@@ -32,14 +32,32 @@ const (
 	HandoffManualTakeover            HandoffCategory = "manual_takeover"
 )
 
-// HandoffDetection describes a matched human-handoff boundary event.
+// HandoffDetection describes a matched human-handoff boundary event with
+// end-user readable labels and initiating actor attribution metadata.
 type HandoffDetection struct {
-	Category       HandoffCategory       `json:"category"`
-	InboxReason    string                `json:"inbox_reason"`
-	RealtimeReason RealtimeHandoffReason `json:"realtime_reason"`
-	Origin         string                `json:"origin"`
-	MatchedSignal  string                `json:"matched_signal"`
-	Instruction    string                `json:"instruction"`
+	Category           HandoffCategory       `json:"category"`
+	Reason             string                `json:"reason"`
+	ReasonLabel        string                `json:"reason_label"`
+	InboxReason        string                `json:"inbox_reason"`
+	RealtimeReason     RealtimeHandoffReason `json:"realtime_reason"`
+	Origin             string                `json:"origin"`
+	Domain             string                `json:"domain,omitempty"`
+	TriggerAction      string                `json:"trigger_action,omitempty"`
+	TriggerSelector    string                `json:"trigger_selector,omitempty"`
+	MatchedRule        string                `json:"matched_rule,omitempty"`
+	InitiatedByBotID   string                `json:"initiated_by_bot_id,omitempty"`
+	InitiatedByBotName string                `json:"initiated_by_bot_name,omitempty"`
+	MatchedSignal      string                `json:"matched_signal"`
+	Instruction        string                `json:"instruction"`
+}
+
+// CloneHandoffDetection returns a shallow copy of d, or nil when d is nil.
+func CloneHandoffDetection(d *HandoffDetection) *HandoffDetection {
+	if d == nil {
+		return nil
+	}
+	cp := *d
+	return &cp
 }
 
 // HandoffSignals holds strongly typed driver/host handoff hints extracted from
@@ -50,7 +68,13 @@ type HandoffSignals struct {
 }
 
 // HandoffDetectInput aggregates all inspection channels evaluated by HandoffDetector.
+// When Action is ActionScreenshot, OutputText is unconditionally excluded from
+// text pattern scanning so encoded image payloads never trigger false positives.
 type HandoffDetectInput struct {
+	Action       ActionKind
+	Selector     string
+	BotID        string
+	BotName      string
 	URL          string
 	Title        string
 	SnapshotText string
@@ -62,12 +86,55 @@ type HandoffDetectInput struct {
 type handoffSpec struct {
 	category       HandoffCategory
 	inboxReason    string
+	reasonLabel    string
 	realtimeReason RealtimeHandoffReason
 	instructionFmt string
 	signalKeys     []string
 	signalValues   []string
 	urlPatterns    []*regexp.Regexp
 	textPatterns   []*regexp.Regexp
+}
+
+// dataBase64URIRe matches inline data:<mime>[;params];base64,<payload> URIs so
+// arbitrary binary/image base64 data is stripped before handoff text scanning.
+var dataBase64URIRe = regexp.MustCompile(`(?i)data:[^,\s;]+(?:;[^,\s;]+)*;base64,[A-Za-z0-9+/=_\r\n-]+`)
+
+// StripBase64DataURIs removes inline data:<mime>;base64,... payloads from s so
+// random base64 substrings cannot trigger text-based handoff rules.
+func StripBase64DataURIs(s string) string {
+	if s == "" || !strings.Contains(strings.ToLower(s), "base64,") {
+		return s
+	}
+	return dataBase64URIRe.ReplaceAllString(s, "")
+}
+
+// ExtractDomain extracts the normalized lowercase domain/hostname from rawURL.
+func ExtractDomain(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" || strings.EqualFold(trimmed, "about:blank") {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return ""
+	}
+	if host := strings.ToLower(strings.TrimSpace(parsed.Hostname())); host != "" {
+		return host
+	}
+	if strings.EqualFold(parsed.Scheme, "file") {
+		return "localhost"
+	}
+	return ""
+}
+
+// ReasonLabelForCategory returns the user-facing Chinese reason label for cat.
+func ReasonLabelForCategory(cat HandoffCategory) string {
+	for _, spec := range allHandoffSpecs {
+		if spec.category == cat {
+			return spec.reasonLabel
+		}
+	}
+	return "需要人工介入确认"
 }
 
 func ci(pattern string) *regexp.Regexp {
@@ -78,6 +145,7 @@ var allHandoffSpecs = []handoffSpec{
 	{
 		category:       HandoffPasskeyWebAuthn,
 		inboxReason:    "passkey",
+		reasonLabel:    "需完成通行密钥验证",
 		realtimeReason: RealtimeReasonPasskey,
 		instructionFmt: "Complete Passkey / WebAuthn biometric verification on %s, then click Resume.",
 		signalKeys:     []string{"passkey_request", "passkeyRequest", "webauthn_prompt"},
@@ -91,6 +159,7 @@ var allHandoffSpecs = []handoffSpec{
 	{
 		category:       HandoffOAuthSSO,
 		inboxReason:    "login",
+		reasonLabel:    "需完成单点登录授权",
 		realtimeReason: RealtimeReasonLogin,
 		instructionFmt: "Complete OAuth / SSO sign-in consent on %s, then click Resume.",
 		signalKeys:     []string{"oauth_prompt", "sso_redirect"},
@@ -110,19 +179,23 @@ var allHandoffSpecs = []handoffSpec{
 	{
 		category:       HandoffTwoFactorOTP,
 		inboxReason:    "2fa",
+		reasonLabel:    "需登录或双重认证",
 		realtimeReason: RealtimeReasonLogin,
 		instructionFmt: "Enter your 2FA / OTP verification code on %s, then click Resume.",
 		signalKeys:     []string{"otp_required", "two_factor_prompt"},
 		signalValues:   []string{"2fa", "two_factor_otp", "mfa", "otp", "totp"},
 		urlPatterns:    []*regexp.Regexp{ci(`/(?:2fa|mfa|two-factor|otp|verify-code)(?:/|$|\?)`)},
 		textPatterns: []*regexp.Regexp{
-			ci(`\b(?:two-?factor|2fa|multi-?factor|mfa|authenticator\s+app|one-?time\s+(?:code|passcode|password))\b`),
+			ci(`\b(?:two-?factor\s+(?:auth(?:entication)?|code|verification|login|prompt|required)|multi-?factor\s+(?:auth(?:entication)?|code|verification|login|prompt|required)|authenticator\s+app|one-?time\s+(?:code|passcode|password))\b`),
 			ci(`\b(?:enter\s+(?:the\s+)?6-?digit\s+code|verification\s+code|sms\s+code)\b`),
+			ci(`(?:enter|verify|input|submit|textbox|label|field|prompt|require(?:d|s)?|complete|confirm|code|passcode|token|login|sign\s+in|auth(?:entication)?)[^.\n]{0,40}\b(?:2fa|mfa|otp)\b`),
+			ci(`\b(?:2fa|mfa|otp)\b[^.\n]{0,40}(?:code|passcode|token|pin|verification|verify|auth(?:entication)?|prompt|challenge|required|input|textbox|field)`),
 		},
 	},
 	{
 		category:       HandoffCaptchaTurnstile,
 		inboxReason:    "captcha",
+		reasonLabel:    "需完成人机验证",
 		realtimeReason: RealtimeReasonCaptcha,
 		instructionFmt: "Complete the CAPTCHA / human verification challenge on %s, then click Resume.",
 		signalKeys:     []string{"captcha_detected", "turnstile_challenge"},
@@ -140,6 +213,7 @@ var allHandoffSpecs = []handoffSpec{
 	{
 		category:       HandoffPaymentCheckout,
 		inboxReason:    "payment",
+		reasonLabel:    "命中支付确认规则",
 		realtimeReason: RealtimeReasonPayment,
 		instructionFmt: "Review and confirm payment / checkout details on %s, then click Resume.",
 		signalKeys:     []string{"payment_checkout", "payment_request"},
@@ -150,13 +224,16 @@ var allHandoffSpecs = []handoffSpec{
 			ci(`/(?:checkout|payment|billing/pay|3d-?secure)(?:/|$|\?)`),
 		},
 		textPatterns: []*regexp.Regexp{
-			ci(`\b(?:credit\s+card\s+number|card\s+number|cvv|cvc|3d\s+secure|complete\s+purchase|pay\s+now)\b`),
+			ci(`\b(?:credit\s+card\s+number|card\s+number|3d\s+secure|complete\s+purchase|pay\s+now)\b`),
 			ci(`\b(?:apple\s+pay|google\s+pay|stripe\s+checkout|place\s+order)\b`),
+			ci(`(?:credit|debit|card|payment|billing|checkout|security\s+code|expir(?:y|ation)|textbox|input|label|field|enter|verify)[^.\n]{0,60}\b(?:cvv|cvc)\b`),
+			ci(`\b(?:cvv|cvc)\b[^.\n]{0,60}(?:code|number|digits?|card|credit|debit|payment|expir(?:y|ation)|billing|security|textbox|input|field)`),
 		},
 	},
 	{
 		category:       HandoffFilePicker,
 		inboxReason:    "permission",
+		reasonLabel:    "需选择本地文件",
 		realtimeReason: RealtimeReasonPermission,
 		instructionFmt: "Select the local file in the file picker on %s (or supply an upload path), then click Resume.",
 		signalKeys:     []string{"file_chooser_opened", "fileChooserOpened"},
@@ -166,6 +243,7 @@ var allHandoffSpecs = []handoffSpec{
 	{
 		category:       HandoffOSPermissionNotifications,
 		inboxReason:    "permission",
+		reasonLabel:    "需确认通知权限",
 		realtimeReason: RealtimeReasonPermission,
 		instructionFmt: "Respond to the browser notifications permission prompt on %s, then click Resume.",
 		signalKeys:     []string{"permission_notifications"},
@@ -175,6 +253,7 @@ var allHandoffSpecs = []handoffSpec{
 	{
 		category:       HandoffOSPermissionGeolocation,
 		inboxReason:    "permission",
+		reasonLabel:    "需确认位置权限",
 		realtimeReason: RealtimeReasonPermission,
 		instructionFmt: "Respond to the browser geolocation permission prompt on %s, then click Resume.",
 		signalKeys:     []string{"permission_geolocation"},
@@ -184,6 +263,7 @@ var allHandoffSpecs = []handoffSpec{
 	{
 		category:       HandoffOSPermissionCamera,
 		inboxReason:    "permission",
+		reasonLabel:    "需确认摄像头权限",
 		realtimeReason: RealtimeReasonPermission,
 		instructionFmt: "Respond to the camera access permission prompt on %s, then click Resume.",
 		signalKeys:     []string{"permission_camera"},
@@ -193,6 +273,7 @@ var allHandoffSpecs = []handoffSpec{
 	{
 		category:       HandoffOSPermissionMicrophone,
 		inboxReason:    "permission",
+		reasonLabel:    "需确认麦克风权限",
 		realtimeReason: RealtimeReasonPermission,
 		instructionFmt: "Respond to the microphone access permission prompt on %s, then click Resume.",
 		signalKeys:     []string{"permission_microphone"},
@@ -202,6 +283,7 @@ var allHandoffSpecs = []handoffSpec{
 	{
 		category:       HandoffOSPermissionClipboard,
 		inboxReason:    "permission",
+		reasonLabel:    "需确认剪贴板权限",
 		realtimeReason: RealtimeReasonPermission,
 		instructionFmt: "Respond to the clipboard access permission prompt on %s, then click Resume.",
 		signalKeys:     []string{"permission_clipboard"},
@@ -211,6 +293,7 @@ var allHandoffSpecs = []handoffSpec{
 	{
 		category:       HandoffOSPermissionUSBBluetooth,
 		inboxReason:    "permission",
+		reasonLabel:    "需确认外设连接权限",
 		realtimeReason: RealtimeReasonPermission,
 		instructionFmt: "Approve or dismiss the USB / Bluetooth hardware device chooser on %s, then click Resume.",
 		signalKeys:     []string{"permission_usb", "permission_bluetooth"},
@@ -223,6 +306,7 @@ var allHandoffSpecs = []handoffSpec{
 	{
 		category:       HandoffOSPermissionLocalNetwork,
 		inboxReason:    "permission",
+		reasonLabel:    "需确认本地网络或屏幕共享权限",
 		realtimeReason: RealtimeReasonPermission,
 		instructionFmt: "Respond to the local network / screen sharing permission prompt on %s, then click Resume.",
 		signalKeys:     []string{"permission_local_network", "permission_screen_share"},
@@ -232,6 +316,7 @@ var allHandoffSpecs = []handoffSpec{
 	{
 		category:       HandoffPasswordManagerDialog,
 		inboxReason:    "login",
+		reasonLabel:    "需处理密码管理器弹窗",
 		realtimeReason: RealtimeReasonLogin,
 		instructionFmt: "Handle the password manager / credential autofill dialog on %s, then click Resume.",
 		signalKeys:     []string{"password_manager_dialog", "credential_prompt"},
@@ -244,6 +329,7 @@ var allHandoffSpecs = []handoffSpec{
 	{
 		category:       HandoffLoginWall,
 		inboxReason:    "login",
+		reasonLabel:    "需登录或双重认证",
 		realtimeReason: RealtimeReasonLogin,
 		instructionFmt: "Sign in to %s manually in the browser tab, then click Resume.",
 		signalKeys:     []string{"login_required", "auth_wall"},
@@ -254,6 +340,7 @@ var allHandoffSpecs = []handoffSpec{
 	{
 		category:       HandoffNativeDialogPrint,
 		inboxReason:    "permission",
+		reasonLabel:    "需处理系统打印或外部应用弹窗",
 		realtimeReason: RealtimeReasonPermission,
 		instructionFmt: "Handle the native print or external application launch dialog on %s, then click Resume.",
 		signalKeys:     []string{"blocked_print", "blockedPrint", "external_protocol"},
@@ -263,6 +350,7 @@ var allHandoffSpecs = []handoffSpec{
 	{
 		category:       HandoffCertificateClientAuth,
 		inboxReason:    "permission",
+		reasonLabel:    "需确认客户端证书或安全警告",
 		realtimeReason: RealtimeReasonPermission,
 		instructionFmt: "Select the TLS client certificate or confirm security warning on %s, then click Resume.",
 		signalKeys:     []string{"client_cert_prompt", "certificate_error"},
@@ -272,6 +360,7 @@ var allHandoffSpecs = []handoffSpec{
 	{
 		category:       HandoffManualTakeover,
 		inboxReason:    "other",
+		reasonLabel:    "人工已主动接管当前标签",
 		realtimeReason: RealtimeReasonOther,
 		instructionFmt: "Human control is active on %s; finish your edits and click Resume when ready.",
 		signalKeys:     []string{"manual_takeover", "user_in_control"},
@@ -301,25 +390,56 @@ func (d *HandoffDetector) SupportedCategories() []HandoffCategory {
 }
 
 // Detect evaluates signals, URL, and text content in priority order and returns
-// the first matched HandoffDetection or nil when no boundary is hit.
+// the first matched HandoffDetection enriched with attribution metadata, or nil
+// when no boundary is hit.
+//
+// Invariant: ActionScreenshot outputs and all data:<mime>;base64,... payloads
+// are unconditionally excluded from text regex scanning to prevent random
+// base64 substrings (such as "+cvv+" or "/cvc/") from tripping payment rules.
 func (d *HandoffDetector) Detect(in HandoffDetectInput) *HandoffDetection {
 	origin := ExtractOrigin(in.URL)
 	if hit := d.matchSignals(in.Signals, origin); hit != nil {
-		return hit
+		return applyDetectionAttribution(hit, in)
 	}
 	if hit := d.matchURL(in.URL, origin); hit != nil {
-		return hit
+		return applyDetectionAttribution(hit, in)
+	}
+	outputText := in.OutputText
+	if in.Action == ActionScreenshot {
+		outputText = ""
 	}
 	parts := make([]string, 0, 4)
-	for _, s := range []string{in.Title, in.SnapshotText, in.OutputText, in.ErrorText} {
-		if strings.TrimSpace(s) != "" {
-			parts = append(parts, s)
+	for _, raw := range []string{in.Title, in.SnapshotText, outputText, in.ErrorText} {
+		cleaned := strings.TrimSpace(StripBase64DataURIs(raw))
+		if cleaned != "" {
+			parts = append(parts, cleaned)
 		}
 	}
 	if len(parts) == 0 {
 		return nil
 	}
-	return d.matchText(strings.Join(parts, "\n"), origin)
+	hit := d.matchText(strings.Join(parts, "\n"), origin)
+	if hit == nil {
+		return nil
+	}
+	return applyDetectionAttribution(hit, in)
+}
+
+func applyDetectionAttribution(hit *HandoffDetection, in HandoffDetectInput) *HandoffDetection {
+	if hit == nil {
+		return nil
+	}
+	hit.Domain = ExtractDomain(in.URL)
+	if in.Action != "" {
+		hit.TriggerAction = string(in.Action)
+	}
+	hit.TriggerSelector = strings.TrimSpace(in.Selector)
+	hit.InitiatedByBotID = strings.TrimSpace(in.BotID)
+	hit.InitiatedByBotName = strings.TrimPrefix(strings.TrimSpace(in.BotName), "@")
+	if hit.MatchedRule == "" {
+		hit.MatchedRule = hit.MatchedSignal
+	}
+	return hit
 }
 
 func (d *HandoffDetector) matchSignals(signals HandoffSignals, origin string) *HandoffDetection {
@@ -375,9 +495,12 @@ func (d *HandoffDetector) matchText(combined, origin string) *HandoffDetection {
 func buildDetection(spec handoffSpec, origin, matchedSignal string) *HandoffDetection {
 	return &HandoffDetection{
 		Category:       spec.category,
+		Reason:         spec.inboxReason,
+		ReasonLabel:    spec.reasonLabel,
 		InboxReason:    spec.inboxReason,
 		RealtimeReason: spec.realtimeReason,
 		Origin:         origin,
+		MatchedRule:    matchedSignal,
 		MatchedSignal:  matchedSignal,
 		Instruction:    strings.ReplaceAll(spec.instructionFmt, "%s", origin),
 	}

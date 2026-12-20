@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -29,6 +30,16 @@ import (
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/safefs"
+)
+
+// ErrNoActiveHandoff is returned with HTTP 409 when handoff_resume is invoked
+// on a tab that is not currently in an active human handoff state.
+var ErrNoActiveHandoff = errno.New(
+	40926,
+	"NO_ACTIVE_HANDOFF",
+	http.StatusConflict,
+	false,
+	"Browser tab does not have an active human handoff.",
 )
 
 // ProfileScope identifies the isolation scope of a browser profile.
@@ -123,12 +134,19 @@ type AgentCursorEvent struct {
 // HandoffRequiredEvent is the strongly typed Session SSE payload emitted
 // on browser.handoff_required frames.
 type HandoffRequiredEvent struct {
-	BrowserTabID string                `json:"browser_tab_id"`
-	Reason       RealtimeHandoffReason `json:"reason"`
-	Category     HandoffCategory       `json:"category,omitempty"`
-	Origin       string                `json:"origin"`
-	InboxItemID  string                `json:"inbox_item_id,omitempty"`
-	Message      string                `json:"message"`
+	BrowserTabID       string                `json:"browser_tab_id"`
+	Reason             RealtimeHandoffReason `json:"reason"`
+	ReasonLabel        string                `json:"reason_label,omitempty"`
+	Category           HandoffCategory       `json:"category,omitempty"`
+	Origin             string                `json:"origin"`
+	Domain             string                `json:"domain,omitempty"`
+	TriggerAction      string                `json:"trigger_action,omitempty"`
+	TriggerSelector    string                `json:"trigger_selector,omitempty"`
+	MatchedRule        string                `json:"matched_rule,omitempty"`
+	InitiatedByBotID   string                `json:"initiated_by_bot_id,omitempty"`
+	InitiatedByBotName string                `json:"initiated_by_bot_name,omitempty"`
+	InboxItemID        string                `json:"inbox_item_id,omitempty"`
+	Message            string                `json:"message"`
 }
 
 // RealtimePublisher receives typed browser realtime notifications
@@ -160,21 +178,22 @@ type CreateProfileInput struct {
 
 // TabView is the read-only projection of a controlled browser tab.
 type TabView struct {
-	BrowserTabID       string       `json:"browser_tab_id"`
-	SessionID          *string      `json:"session_id"`
-	ProjectID          *string      `json:"project_id"`
-	ProfileID          string       `json:"profile_id"`
-	URL                string       `json:"url"`
-	Title              string       `json:"title"`
-	HostKind           HostKind     `json:"host_kind"`
-	IsPinned           bool         `json:"is_pinned"`
-	OpenedBy           string       `json:"opened_by"`
-	HandoffActive      bool         `json:"handoff_active"`
-	HandoffInboxItemID *string      `json:"handoff_inbox_item_id"`
-	ControlOwner       ControlOwner `json:"control_owner"`
-	ControlEpoch       int64        `json:"control_epoch"`
-	LastActiveAt       string       `json:"last_active_at"`
-	CreatedAt          string       `json:"created_at"`
+	BrowserTabID       string            `json:"browser_tab_id"`
+	SessionID          *string           `json:"session_id"`
+	ProjectID          *string           `json:"project_id"`
+	ProfileID          string            `json:"profile_id"`
+	URL                string            `json:"url"`
+	Title              string            `json:"title"`
+	HostKind           HostKind          `json:"host_kind"`
+	IsPinned           bool              `json:"is_pinned"`
+	OpenedBy           string            `json:"opened_by"`
+	HandoffActive      bool              `json:"handoff_active"`
+	HandoffInboxItemID *string           `json:"handoff_inbox_item_id"`
+	HandoffDetection   *HandoffDetection `json:"handoff_detection,omitempty"`
+	ControlOwner       ControlOwner      `json:"control_owner"`
+	ControlEpoch       int64             `json:"control_epoch"`
+	LastActiveAt       string            `json:"last_active_at"`
+	CreatedAt          string            `json:"created_at"`
 }
 
 // CreateTabInput captures inputs for opening a new controlled browser tab.
@@ -297,6 +316,17 @@ func (r ActionRequest) BuildSafeAudit(stepIndex *int) SafeActionAudit {
 	return audit
 }
 
+// DownloadEffect records a browser file download triggered during an action
+// along with the initiating Bot attribution metadata.
+type DownloadEffect struct {
+	Filename           string `json:"filename"`
+	URL                string `json:"url"`
+	MimeType           string `json:"mime_type,omitempty"`
+	SizeBytes          int64  `json:"size_bytes,omitempty"`
+	InitiatedByBotID   string `json:"initiated_by_bot_id,omitempty"`
+	InitiatedByBotName string `json:"initiated_by_bot_name,omitempty"`
+}
+
 // ActionEffects summarizes redacted side effects of a browser action.
 type ActionEffects struct {
 	URL             string            `json:"url"`
@@ -305,7 +335,7 @@ type ActionEffects struct {
 	NewTabIDs       []string          `json:"new_tab_ids"`
 	ConsoleErrors   []string          `json:"console_errors"`
 	Dialogs         []string          `json:"dialogs"`
-	Downloads       []string          `json:"downloads"`
+	Downloads       []DownloadEffect  `json:"downloads"`
 	BlockedPrint    bool              `json:"blocked_print"`
 	DeltaSnapshot   *string           `json:"delta_snapshot"`
 	HandoffDetected *HandoffDetection `json:"handoff_detected"`
@@ -322,7 +352,7 @@ func normalizedEffects(e ActionEffects) ActionEffects {
 		e.Dialogs = []string{}
 	}
 	if e.Downloads == nil {
-		e.Downloads = []string{}
+		e.Downloads = []DownloadEffect{}
 	}
 	return e
 }
