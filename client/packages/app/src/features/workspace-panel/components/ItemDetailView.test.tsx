@@ -1,5 +1,6 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useLocation } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ItemDetailView } from './ItemDetailView';
@@ -395,5 +396,98 @@ describe('ItemDetailView unified Needs you & timeline interactions', () => {
     detail.focus();
     fireEvent.keyDown(detail, { key: 'Escape' });
     expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders lightweight Swarm dispatch:<id> status pills and jumps directly to the child session on click', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const childWorkItem = makeDetailWorkItem({
+      id: 'witem_swarm_child_1',
+      parent_item_id: 'witem_swarm_parent_1',
+      depth: 2,
+      owner_bot_id: SEED_BOT_IDS.devLead,
+      owner_bot_name: 'developer-mac',
+      session_id: 'sess_swarm_worker_343',
+      swarm_task_id: 'st_343_worker',
+      title: '完成 HostBridge 同屏联动',
+      status: 'in_progress',
+      pending_inbox_count: 0,
+      pending_inbox_ids: [],
+    });
+    const parentWorkItem = makeDetailWorkItem({
+      id: 'witem_swarm_parent_1',
+      status: 'in_progress',
+      pending_inbox_count: 0,
+      pending_inbox_ids: [],
+      links: [
+        {
+          id: 'lnk_disp_1',
+          item_id: 'witem_swarm_parent_1',
+          link_kind: 'swarm_dispatch',
+          target_ref: 'dispatch:st_343_worker',
+          inbox_item_id: null,
+          label: 'HostBridge 同屏联动',
+          created_at: '2026-12-20T08:05:00.000Z',
+        },
+        {
+          id: 'lnk_disp_direct',
+          item_id: 'witem_swarm_parent_1',
+          link_kind: 'swarm_task',
+          target_ref: 'sess_swarm_review_343',
+          inbox_item_id: null,
+          label: '独立盲审 · completed',
+          created_at: '2026-12-20T08:06:00.000Z',
+        },
+      ],
+    });
+    backend.setWorkItems([parentWorkItem, childWorkItem], {
+      comments: { [parentWorkItem.id]: [] },
+      links: { [parentWorkItem.id]: parentWorkItem.links ?? [] },
+    });
+
+    function LocationProbe() {
+      const loc = useLocation();
+      return <div data-testid="swarm-nav-path">{loc.pathname}</div>;
+    }
+
+    renderWithProviders(
+      <>
+        <LocationProbe />
+        <ItemDetailView
+          item={parentWorkItem}
+          canStepPrev={false}
+          canStepNext={false}
+          onBack={vi.fn()}
+          onStepPrev={vi.fn()}
+          onStepNext={vi.fn()}
+        />
+      </>,
+      { shell: createTestShell(backend) },
+    );
+
+    const swarmSection = await screen.findByTestId('item-swarm-dispatches');
+    expect(swarmSection).toHaveTextContent('Swarm 派发');
+    expect(swarmSection).not.toHaveTextContent('@');
+
+    await waitFor(() => {
+      const workerPill = within(swarmSection).getByTestId(
+        'swarm-dispatch-pill-lnk_disp_1',
+      );
+      expect(workerPill.tagName).toBe('BUTTON');
+      expect(workerPill).toHaveTextContent('developer-mac');
+      expect(workerPill).toHaveTextContent('运行中');
+    });
+
+    const reviewPill = within(swarmSection).getByTestId(
+      'swarm-dispatch-pill-lnk_disp_direct',
+    );
+    expect(reviewPill).toHaveTextContent('已完成');
+
+    await user.click(
+      within(swarmSection).getByTestId('swarm-dispatch-pill-lnk_disp_1'),
+    );
+    expect(screen.getByTestId('swarm-nav-path')).toHaveTextContent(
+      '/s/sess_swarm_worker_343',
+    );
   });
 });

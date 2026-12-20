@@ -12,7 +12,7 @@ import type {
 import {
   isHarnessId,
   type HarnessId,
-  type UsageReport as ApiUsageReport,
+  type UsageReportWithModels as ApiUsageReport,
 } from '@/lib/api';
 import {
   formatResetRelative,
@@ -161,6 +161,74 @@ export function adaptApiUsageReport(api: ApiUsageReport): UsageReport {
           cacheWriteTokens: h.cache_write_tokens,
         }));
 
+  const rawByModel = Array.isArray(api.by_model) ? api.by_model : [];
+  const byModel: UsageModelBreakdown[] = rawByModel
+    .filter(
+      (entry) =>
+        Boolean(entry) &&
+        typeof entry.model === 'string' &&
+        entry.model.trim().length > 0,
+    )
+    .map((entry, idx) => {
+      const harness: HarnessId =
+        entry.harness && isHarnessId(entry.harness)
+          ? entry.harness
+          : (api.harness ?? providers[0]?.harness ?? 'native');
+      const inputTokens =
+        typeof entry.input_tokens === 'number' &&
+        Number.isFinite(entry.input_tokens)
+          ? Math.max(0, entry.input_tokens)
+          : 0;
+      const outputTokens =
+        typeof entry.output_tokens === 'number' &&
+        Number.isFinite(entry.output_tokens)
+          ? Math.max(0, entry.output_tokens)
+          : 0;
+      const cacheReadTokens =
+        typeof entry.cache_read_tokens === 'number' &&
+        Number.isFinite(entry.cache_read_tokens)
+          ? Math.max(0, entry.cache_read_tokens)
+          : typeof entry.cached_tokens === 'number' &&
+              Number.isFinite(entry.cached_tokens)
+            ? Math.max(0, entry.cached_tokens)
+            : 0;
+      const cacheWriteTokens =
+        typeof entry.cache_write_tokens === 'number' &&
+        Number.isFinite(entry.cache_write_tokens)
+          ? Math.max(0, entry.cache_write_tokens)
+          : 0;
+      const costUsd =
+        typeof entry.cost_usd_est === 'number' &&
+        Number.isFinite(entry.cost_usd_est)
+          ? Number(entry.cost_usd_est.toFixed(2))
+          : 0;
+      const cacheSavingsUsd =
+        typeof entry.cache_savings_usd_est === 'number' &&
+        Number.isFinite(entry.cache_savings_usd_est)
+          ? Number(entry.cache_savings_usd_est.toFixed(2))
+          : 0;
+      return {
+        id: `model:${harness}:${entry.model.trim()}:${String(idx)}`,
+        model: entry.model.trim(),
+        harness,
+        botId: api.bot_id ?? 'all',
+        sessions:
+          typeof entry.session_count === 'number' &&
+          Number.isFinite(entry.session_count)
+            ? entry.session_count
+            : typeof entry.run_count === 'number' &&
+                Number.isFinite(entry.run_count)
+              ? entry.run_count
+              : 0,
+        costUsd,
+        cacheSavingsUsd,
+        inputTokens,
+        outputTokens,
+        cacheReadTokens,
+        cacheWriteTokens,
+      };
+    });
+
   const limits: UsageLimitWindow[] = api.limits.map((l) => ({
     id: l.id,
     harness: l.harness ?? null,
@@ -190,6 +258,7 @@ export function adaptApiUsageReport(api: ApiUsageReport): UsageReport {
     daily,
     activity: buildCalendarFromHeatmap(api),
     models,
+    byModel,
     limits,
   };
 }
@@ -207,6 +276,7 @@ export function emptyUsageReport(range: UsageRange = '30d'): UsageReport {
     daily: [],
     activity: { weeks: 0, activeDays: 0, currentStreak: 0, cells: [] },
     models: [],
+    byModel: [],
     limits: [],
   };
 }

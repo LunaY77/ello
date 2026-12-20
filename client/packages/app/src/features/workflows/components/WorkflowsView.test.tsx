@@ -242,4 +242,65 @@ describe('WorkflowsView & NewWorkflowDialog', () => {
       });
     });
   });
+
+  it('renders lightweight Waiting (once) section for once workflows with condition and one-click cancel', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const botId = backend.bots[0]?.id ?? 'bot_lead';
+    backend.workflows.push({
+      id: 'wf_wait_pr_343',
+      name: '监听 PR #343 CI 检查',
+      bot_id: botId,
+      project_id: null,
+      worktree_id: null,
+      trigger_kind: 'event',
+      schedule_expr: 'github.pr_checks_finished',
+      timezone: 'Asia/Shanghai',
+      prompt: '检查 PR #343 CI 结果并推进审查',
+      enabled: true,
+      precheck_cmd: null,
+      precheck_timeout_s: 30,
+      overlap_policy: 'skip',
+      delivery_policy: 'on_non_empty',
+      target_connector_id: null,
+      target_peer_id: null,
+      last_run_id: null,
+      last_status: 'idle',
+      next_fire_at: null,
+      revision: 1,
+      once: true,
+      deadline_at: '2026-12-21T10:00:00.000Z',
+      work_item_id: 'witem_343',
+      created_at: '2026-12-20T01:00:00.000Z',
+      updated_at: '2026-12-20T01:00:00.000Z',
+    });
+
+    renderWithProviders(<WorkflowsView />, {
+      shell: createTestShell(backend),
+    });
+
+    const waitSection = await screen.findByTestId(
+      'workflows-once-waits-section',
+    );
+    expect(waitSection).toHaveTextContent('等待中（一次）');
+    expect(waitSection).toHaveTextContent('监听 PR #343 CI 检查');
+    expect(waitSection).toHaveTextContent('event: github.pr_checks_finished');
+    expect(waitSection).toHaveTextContent('witem_343');
+
+    await user.click(
+      within(waitSection).getByTestId('cancel-once-wait-wf_wait_pr_343'),
+    );
+    await waitFor(() => {
+      expect(
+        backend.requests.some(
+          (req) =>
+            req.method === 'DELETE' &&
+            req.path === '/v1/workflows/wf_wait_pr_343',
+        ),
+      ).toBe(true);
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('workflows-once-waits-section')).toBeNull();
+    });
+  });
 });

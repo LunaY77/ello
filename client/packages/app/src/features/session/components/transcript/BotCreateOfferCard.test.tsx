@@ -442,4 +442,112 @@ describe('BotCreateOfferCard & steps aggregation', () => {
     )?.initial_soul;
     expect(submittedSoul).toBe('# PR 巡检员\n\n严格核对 CI 状态。\n');
   });
+
+  it('supports atomic server-side ResolveBotOffer returning created_bot_id without extra client POST /v1/bots', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const session = backend.addSession({
+      id: 'sess-offer-atomic',
+      title: 'Atomic Offer Verification',
+    });
+
+    const offerLine: RecordLine = {
+      seq: 1,
+      kind: 'system.notice',
+      data: {
+        code: 'bot.create_offer',
+        text: 'Proposed atomic bot.',
+        metadata: {
+          offer_id: 'offer_atomic_01',
+          proposer_bot_id: 'bot_lead',
+          proposer_bot_name: 'lead',
+          status: 'pending',
+          created_bot_id: null,
+          offered_at: '2026-12-20T02:00:00Z',
+          proposal: {
+            name: '原子巡检官',
+            role: '服务端单事务创建测试',
+            avatar_ref: 'preset:shiba',
+            initial_soul: '直接走原子接口创建。',
+            default_harness_id: 'claude',
+            default_effort: 'medium',
+            default_fast: false,
+            default_permission_mode: 'accept_edits',
+            project_ids: [],
+            tools_config: { web: true, browser: true, terminal: true },
+            connector_ids: ['conn_feishu_1', 'conn_github_1'],
+          },
+        },
+      },
+    };
+    const { steps } = buildSteps([offerLine]);
+    const offerStep = steps[0];
+    if (offerStep?.kind !== 'bot.create_offer') {
+      throw new Error('expected bot.create_offer');
+    }
+
+    const baseShell = createTestShell(backend);
+    const baseFetch = baseShell.shellOptions.fetch;
+    const atomicShell = {
+      ...baseShell,
+      shellOptions: {
+        ...baseShell.shellOptions,
+        fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.toString()
+                : input.url;
+          if (
+            init?.method === 'POST' &&
+            url.includes('/bot-offers/offer_atomic_01')
+          ) {
+            return new Response(
+              JSON.stringify({
+                offer_id: 'offer_atomic_01',
+                status: 'created',
+                created_bot_id: 'bot_atomic_created_99',
+                created_bot_name: '原子巡检官',
+                created_bot_avatar_ref: 'preset:shiba',
+                resolved_at: '2026-12-20T02:00:05Z',
+              }),
+              {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              },
+            );
+          }
+          if (!baseFetch) throw new Error('missing baseFetch');
+          return await baseFetch(input, init);
+        },
+      },
+    };
+
+    renderWithProviders(
+      <BotCreateOfferCard step={offerStep} sessionId={session.id} />,
+      { shell: atomicShell },
+    );
+
+    expect(
+      await screen.findByTestId('bot-offer-connector-conn_feishu_1'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId('bot-offer-connector-conn_github_1'),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('bot-offer-create'));
+    await waitFor(() => {
+      expect(screen.getByTestId('bot-create-offer-card')).toHaveAttribute(
+        'data-offer-state',
+        'created',
+      );
+    });
+    expect(
+      backend.requests.some(
+        (r) => r.method === 'POST' && r.path === '/v1/bots',
+      ),
+    ).toBe(false);
+    expect(screen.getByTestId('bot-offer-open-chat')).toBeInTheDocument();
+  });
 });

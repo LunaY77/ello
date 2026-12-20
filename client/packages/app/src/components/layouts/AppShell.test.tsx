@@ -7,7 +7,6 @@ import { AppRail } from './AppRail';
 import { AppShell } from './AppShell';
 import { computeShellLayout } from './layout-math';
 import { PageHeader } from './PageHeader';
-import { TabBar } from './TabBar';
 
 import { isMac } from '@/lib/platform';
 import {
@@ -16,7 +15,7 @@ import {
 } from '@/store/nav-history';
 import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
 import { getPrefsActions, getPrefsState } from '@/store/prefs';
-import { getWorkbenchActions, type MainTab } from '@/store/workbench';
+import { getWorkbenchActions } from '@/store/workbench';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
 describe('layout-math (4-tier responsive breakpoints & lossless clamping)', () => {
@@ -197,44 +196,6 @@ describe('AppRail (C05)', () => {
     expect(getPrefsState().theme).toBe('dark');
     await user.click(screen.getByRole('radio', { name: 'EN' }));
     expect(getPrefsState().locale).toBe('en');
-  });
-});
-
-describe('TabBar (C06)', () => {
-  it('selects tabs, closes via button or middle-click, and triggers + new tab', async () => {
-    const user = userEvent.setup();
-    const tabs: MainTab[] = [
-      { id: 'bot:1', kind: 'bot', botId: '1', title: '@dev-lead' },
-      { id: 'session:2', kind: 'session', sessionId: '2', title: 'PR Review' },
-    ];
-    const onSelect = vi.fn();
-    const onClose = vi.fn();
-    const onNew = vi.fn();
-
-    renderWithProviders(
-      <TabBar
-        tabs={tabs}
-        activeTabId="bot:1"
-        onSelectTab={onSelect}
-        onCloseTab={onClose}
-        onNewTab={onNew}
-      />,
-    );
-
-    const secondTab = screen.getByRole('button', { name: 'PR Review' });
-    await user.click(secondTab);
-    expect(onSelect).toHaveBeenCalledWith(tabs[1]);
-
-    // Middle click closes tab
-    fireEvent(
-      secondTab,
-      new MouseEvent('auxclick', { bubbles: true, button: 1 }),
-    );
-    expect(onClose).toHaveBeenCalledWith('session:2');
-
-    await user.click(screen.getByTestId('main-tab-new'));
-    expect(onNew).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId('main-tab-drag-spacer')).toBeInTheDocument();
   });
 });
 

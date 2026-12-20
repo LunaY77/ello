@@ -3,7 +3,9 @@ import { pureBotName } from './items-helpers';
 import {
   createIdempotencyKey,
   type ApiClient,
+  type SwarmTask,
   type WorkItemComment,
+  type WorkItemLink,
   type WorkItemStatus,
   type WorkItemView,
 } from '@/lib/api';
@@ -517,4 +519,299 @@ export function parseWorkItemAttachmentUri(
   } catch {
     return null;
   }
+}
+
+export type SwarmEntryStatus =
+  | 'queued'
+  | 'running'
+  | 'waiting'
+  | 'needs_you'
+  | 'submitted'
+  | 'done'
+  | 'failed'
+  | 'cancelled';
+
+/** 轻量 Swarm / `dispatch:<id>` 展示条目（内嵌在 `ItemDetailView`，不建独立重型 Swarm 页）。 */
+export interface SwarmDispatchEntry {
+  id: string;
+  ref: string;
+  label: string;
+  botName?: string;
+  status: SwarmEntryStatus;
+  sessionId: string | null;
+  childItem?: WorkItemView;
+}
+
+function normalizeSwarmTaskStatus(task: SwarmTask): SwarmEntryStatus {
+  if (task.waiting_for_user || task.pending_approval_count > 0) {
+    return 'needs_you';
+  }
+  const rawStatus: string = task.status;
+  switch (rawStatus) {
+    case 'pending':
+    case 'queued':
+      return 'queued';
+    case 'running':
+      return 'running';
+    case 'blocked':
+    case 'waiting_for_user':
+    case 'waiting_for_peer':
+      return 'waiting';
+    case 'submitted':
+      return 'submitted';
+    case 'accepted':
+    case 'completed':
+      return 'done';
+    case 'rejected':
+    case 'failed':
+      return 'failed';
+    case 'cancelled':
+      return 'cancelled';
+    default:
+      return 'running';
+  }
+}
+
+function workItemStatusToSwarmStatus(status: WorkItemStatus): SwarmEntryStatus {
+  switch (status) {
+    case 'planned':
+      return 'queued';
+    case 'in_progress':
+      return 'running';
+    case 'needs_you':
+      return 'needs_you';
+    case 'waiting':
+      return 'waiting';
+    case 'done':
+      return 'done';
+    case 'cancelled':
+      return 'cancelled';
+  }
+}
+
+function inferStatusFromLinkLabel(
+  label: string | null | undefined,
+): SwarmEntryStatus {
+  const lower = (label ?? '').toLowerCase();
+  if (/\b(failed|rejected|error)\b|失败/.test(lower)) return 'failed';
+  if (/\b(cancelled|canceled)\b|取消/.test(lower)) return 'cancelled';
+  if (/\b(completed|accepted|done)\b|完成|已通过/.test(lower)) return 'done';
+  if (/\b(submitted|review)\b|待审|提交/.test(lower)) return 'submitted';
+  if (/\b(needs_you|approval|blocked)\b|待确认|待批/.test(lower))
+    return 'needs_you';
+  if (/\b(waiting)\b|等待/.test(lower)) return 'waiting';
+  if (/\b(queued|pending|planned)\b|排队/.test(lower)) return 'queued';
+  return 'running';
+}
+
+function extractDirectSessionId(rawRef: string): string | null {
+  const trimmed = rawRef.trim();
+  if (trimmed.startsWith('session:')) {
+    const id = trimmed.slice('session:'.length).trim();
+    return id || null;
+  }
+  if (trimmed.startsWith('sess_')) {
+    return trimmed;
+  }
+  const sessMatch = /\b(sess_[A-Za-z0-9_-]+)\b/.exec(trimmed);
+  return sessMatch?.[1] ?? null;
+}
+
+/** 从工作项 links 中解析可能绑定的 `swarm_id`（供可选只读 `GET /v1/swarms/{id}/tasks` 补齐状态与子会话）。 */
+export function extractLinkedSwarmId(
+  item: WorkItemView,
+  children: readonly WorkItemView[],
+): string | null {
+  const allLinks: WorkItemLink[] = [
+    ...(item.links ?? []),
+    ...children.flatMap((c) => c.links ?? []),
+  ];
+  for (const link of allLinks) {
+    const ref = link.target_ref.trim();
+    if (ref.startsWith('swm_')) return ref;
+    const swmMatch = /\b(swm_[A-Za-z0-9_-]+)\b/.exec(ref);
+    if (swmMatch?.[1]) return swmMatch[1];
+    const labelMatch = /\b(swm_[A-Za-z0-9_-]+)\b/.exec(link.label);
+    if (labelMatch?.[1]) return labelMatch[1];
+  }
+  return null;
+}
+
+/**
+ * 汇总工作项关联的 `dispatch:<id>` / Swarm 子任务，输出轻量克制的状态标签与直接跳转子会话目标。
+ * 优先级：真实 `SwarmTaskView` > 委派子工作项 > `WorkItemLink`（`swarm_dispatch` / `swarm_task`） > `item.swarm_task_id`。
+ */
+export function extractSwarmDispatches(
+  item: WorkItemView,
+  children: readonly WorkItemView[],
+  swarmTasks: readonly SwarmTask[] = [],
+): SwarmDispatchEntry[] {
+  const entries: SwarmDispatchEntry[] = [];
+  const seenRefs = new Set<string>();
+
+  const taskById = new Map<string, SwarmTask>();
+  const taskByDispatchId = new Map<string, SwarmTask>();
+  for (const task of swarmTasks) {
+    taskById.set(task.id, task);
+    if (task.active_dispatch_id) {
+      taskByDispatchId.set(task.active_dispatch_id, task);
+    }
+  }
+
+  const findChildForRef = (rawRef: string): WorkItemView | undefined => {
+    const bare = rawRef.replace(/^dispatch:/i, '').trim();
+    return children.find(
+      (child) =>
+        child.swarm_task_id === bare ||
+        child.session_id === bare ||
+        (child.links ?? []).some(
+          (l) =>
+            (l.link_kind === 'swarm_dispatch' ||
+              l.link_kind === 'swarm_task') &&
+            (l.target_ref.trim() === rawRef.trim() ||
+              l.target_ref.replace(/^dispatch:/i, '').trim() === bare),
+        ),
+    );
+  };
+
+  const pushEntry = (entry: SwarmDispatchEntry) => {
+    const dedupKey = entry.ref.toLowerCase();
+    if (seenRefs.has(dedupKey)) return;
+    seenRefs.add(dedupKey);
+    entries.push(entry);
+  };
+
+  // 1. 显式 swarm_dispatch / swarm_task links（含 dispatch:<id>）
+  for (const link of item.links ?? []) {
+    if (
+      link.link_kind !== 'swarm_dispatch' &&
+      link.link_kind !== 'swarm_task'
+    ) {
+      continue;
+    }
+    const rawRef = link.target_ref.trim();
+    if (!rawRef) continue;
+    const bare = rawRef.replace(/^dispatch:/i, '').trim();
+    const matchedTask = taskByDispatchId.get(bare) ?? taskById.get(bare);
+    const matchedChild = findChildForRef(rawRef);
+
+    const directSession =
+      matchedTask?.assigned_session_id?.trim() ||
+      matchedChild?.session_id?.trim() ||
+      extractDirectSessionId(rawRef) ||
+      extractDirectSessionId(link.label) ||
+      null;
+
+    const botName = pureBotName(
+      matchedTask?.assigned_bot_name ||
+        matchedChild?.owner_bot_name ||
+        matchedTask?.assigned_bot_id ||
+        undefined,
+    );
+    const status: SwarmEntryStatus = matchedTask
+      ? normalizeSwarmTaskStatus(matchedTask)
+      : matchedChild
+        ? workItemStatusToSwarmStatus(matchedChild.status)
+        : inferStatusFromLinkLabel(link.label);
+
+    const label =
+      matchedTask?.title.trim() ||
+      link.label.trim() ||
+      matchedChild?.title.trim() ||
+      rawRef;
+
+    pushEntry({
+      id: link.id,
+      ref: rawRef,
+      label,
+      ...(botName ? { botName } : {}),
+      status,
+      sessionId: directSession,
+      ...(matchedChild ? { childItem: matchedChild } : {}),
+    });
+  }
+
+  // 2. 带有 swarm_task_id 的委派子工作项（点击直接进入子会话或子项）
+  for (const child of children) {
+    const childSwarmRef =
+      child.swarm_task_id?.trim() ||
+      (child.links ?? [])
+        .find(
+          (l) =>
+            l.link_kind === 'swarm_dispatch' || l.link_kind === 'swarm_task',
+        )
+        ?.target_ref.trim();
+    if (!childSwarmRef) continue;
+    const bare = childSwarmRef.replace(/^dispatch:/i, '').trim();
+    const matchedTask = taskByDispatchId.get(bare) ?? taskById.get(bare);
+    const botName = pureBotName(
+      matchedTask?.assigned_bot_name ||
+        child.owner_bot_name ||
+        child.owner_bot_id,
+    );
+    pushEntry({
+      id: `child:${child.id}`,
+      ref: childSwarmRef,
+      label: matchedTask?.title.trim() || child.title,
+      ...(botName ? { botName } : {}),
+      status: matchedTask
+        ? normalizeSwarmTaskStatus(matchedTask)
+        : workItemStatusToSwarmStatus(child.status),
+      sessionId:
+        matchedTask?.assigned_session_id?.trim() ||
+        child.session_id?.trim() ||
+        null,
+      childItem: child,
+    });
+  }
+
+  // 3. 工作项自身绑定的 swarm_task_id（若未在 links 中出现）
+  const selfTaskId = item.swarm_task_id?.trim();
+  if (selfTaskId) {
+    const matchedTask = taskById.get(selfTaskId);
+    const botName = pureBotName(
+      matchedTask?.assigned_bot_name || item.owner_bot_name || undefined,
+    );
+    pushEntry({
+      id: `self:${selfTaskId}`,
+      ref: matchedTask?.active_dispatch_id
+        ? `dispatch:${matchedTask.active_dispatch_id}`
+        : selfTaskId,
+      label: matchedTask?.title.trim() || selfTaskId,
+      ...(botName ? { botName } : {}),
+      status: matchedTask
+        ? normalizeSwarmTaskStatus(matchedTask)
+        : workItemStatusToSwarmStatus(item.status),
+      sessionId:
+        matchedTask?.assigned_session_id?.trim() ||
+        item.session_id?.trim() ||
+        null,
+    });
+  }
+
+  // 4. 若已知 swarm_id 且拉取到额外活跃任务，补充其余未列出的子任务
+  for (const task of swarmTasks) {
+    const ref = task.active_dispatch_id
+      ? `dispatch:${task.active_dispatch_id}`
+      : task.id;
+    if (
+      seenRefs.has(ref.toLowerCase()) ||
+      seenRefs.has(task.id.toLowerCase())
+    ) {
+      continue;
+    }
+    const botName = pureBotName(
+      task.assigned_bot_name || task.assigned_bot_id || undefined,
+    );
+    pushEntry({
+      id: `task:${task.id}`,
+      ref,
+      label: task.title.trim() || ref,
+      ...(botName ? { botName } : {}),
+      status: normalizeSwarmTaskStatus(task),
+      sessionId: task.assigned_session_id?.trim() || null,
+    });
+  }
+
+  return entries;
 }

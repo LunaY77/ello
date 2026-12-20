@@ -407,6 +407,8 @@ export interface DesktopIpcDependencies {
     url: string | null;
     managedPid: number | null;
   };
+  /** 渲染进程经主进程代理成功访问本机 `ello-server` 时触发，供主进程按需拉起本机 `HostBridgeClient`。 */
+  onLocalServerConnected?: (baseUrl: string) => void;
   showNotification?: (options: {
     id: number;
     title: string;
@@ -488,6 +490,7 @@ export function registerDesktopIpcHandlers(
     onThemeSourceChanged,
     onUnreadBadgeChanged,
     getLocalServerStatus,
+    onLocalServerConnected,
     showNotification,
     onLog,
     execRunner,
@@ -632,7 +635,17 @@ export function registerDesktopIpcHandlers(
       if (!request || typeof request !== 'object') {
         throw new Error('proxyHttp requires request object');
       }
-      return await apiProxy.proxyHttp(request as ProxyHttpRequest);
+      const typedReq = request as ProxyHttpRequest;
+      const response = await apiProxy.proxyHttp(typedReq);
+      if (
+        typedReq.source === 'local' &&
+        typeof typedReq.baseUrl === 'string' &&
+        response.status >= 200 &&
+        response.status < 300
+      ) {
+        onLocalServerConnected?.(typedReq.baseUrl);
+      }
+      return response;
     },
   );
 

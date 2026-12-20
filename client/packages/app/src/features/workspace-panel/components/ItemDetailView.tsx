@@ -1,4 +1,8 @@
-import { type InfiniteData, useQueryClient } from '@tanstack/react-query';
+import {
+  type InfiniteData,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import {
   AlertCircle,
   ArrowLeft,
@@ -39,13 +43,17 @@ import {
   buildHonestRelayChain,
   extractCommentAsk,
   extractCommentReplyQuote,
+  extractLinkedSwarmId,
   extractReadOnlyChecklist,
+  extractSwarmDispatches,
   findOpenAskComment,
   isLegalManualStatusTransition,
   MVP_STATUS_MENU_ITEMS,
   uploadAttachmentFiles,
   type AskOptionItem,
   type PendingAttachmentItem,
+  type SwarmDispatchEntry,
+  type SwarmEntryStatus,
 } from './item-detail-helpers';
 import { ItemDetailViewAskCard } from './ItemDetailViewAskCard';
 import {
@@ -144,6 +152,54 @@ function extractCommand(payload: Record<string, unknown>): string | undefined {
     return payload.command_or_args;
   }
   return undefined;
+}
+
+function swarmStatusMeta(
+  status: SwarmEntryStatus,
+  pick: (labels: { zh: string; en: string }) => string,
+): { label: string; dotClass: string } {
+  switch (status) {
+    case 'running':
+      return {
+        label: pick({ zh: '运行中', en: 'Running' }),
+        dotClass: 'bg-running',
+      };
+    case 'needs_you':
+      return {
+        label: pick({ zh: '待确认', en: 'Needs you' }),
+        dotClass: 'bg-warning-dot',
+      };
+    case 'waiting':
+      return {
+        label: pick({ zh: '等待中', en: 'Waiting' }),
+        dotClass: 'bg-muted-foreground/70',
+      };
+    case 'submitted':
+      return {
+        label: pick({ zh: '已提交', en: 'Submitted' }),
+        dotClass: 'bg-primary',
+      };
+    case 'done':
+      return {
+        label: pick({ zh: '已完成', en: 'Done' }),
+        dotClass: 'bg-success',
+      };
+    case 'failed':
+      return {
+        label: pick({ zh: '失败', en: 'Failed' }),
+        dotClass: 'bg-destructive',
+      };
+    case 'cancelled':
+      return {
+        label: pick({ zh: '已取消', en: 'Cancelled' }),
+        dotClass: 'bg-muted-foreground/50',
+      };
+    case 'queued':
+      return {
+        label: pick({ zh: '排队中', en: 'Queued' }),
+        dotClass: 'bg-muted-foreground/60',
+      };
+  }
 }
 
 function LinkKindIcon({ kind }: { kind: WorkItemLink['link_kind'] }) {
@@ -288,6 +344,28 @@ export function ItemDetailView({
   const dependencies = useMemo(
     () => detailQuery.data?.dependencies ?? [],
     [detailQuery.data?.dependencies],
+  );
+
+  const linkedSwarmId = useMemo(
+    () => extractLinkedSwarmId(item, children),
+    [children, item],
+  );
+  const swarmTasksQuery = useQuery({
+    queryKey: linkedSwarmId
+      ? queryKeys.swarmTasks(linkedSwarmId)
+      : (['swarm', 'none', 'tasks'] as const),
+    queryFn: ({ signal }) =>
+      shell && linkedSwarmId
+        ? shell.api.listSwarmTasks(linkedSwarmId, signal)
+        : Promise.resolve({ items: [], has_more: false, next_cursor: null }),
+    enabled: Boolean(shell && linkedSwarmId),
+    staleTime: 10_000,
+    retry: false,
+  });
+
+  const swarmDispatches = useMemo<SwarmDispatchEntry[]>(
+    () => extractSwarmDispatches(item, children, swarmTasksQuery.data?.items),
+    [children, item, swarmTasksQuery.data?.items],
   );
 
   const [updatingStatus, setUpdatingStatus] = useState(false);
@@ -896,6 +974,19 @@ export function ItemDetailView({
     [submitAnswerOrComment],
   );
 
+  const handleOpenSwarmDispatch = useCallback(
+    (entry: SwarmDispatchEntry) => {
+      if (entry.sessionId) {
+        void navigate(paths.session.getHref(entry.sessionId));
+        return;
+      }
+      if (entry.childItem) {
+        onSelectChildItem?.(entry.childItem);
+      }
+    },
+    [navigate, onSelectChildItem],
+  );
+
   const handleOpenLink = (link: WorkItemLink) => {
     if (link.link_kind === 'github_pr') {
       openPanelTab({
@@ -911,6 +1002,19 @@ export function ItemDetailView({
     }
     if (link.link_kind === 'session' && link.target_ref) {
       void navigate(paths.session.getHref(link.target_ref));
+      return;
+    }
+    if (
+      link.link_kind === 'swarm_dispatch' ||
+      link.link_kind === 'swarm_task'
+    ) {
+      const matched = swarmDispatches.find(
+        (entry) =>
+          entry.id === link.id || entry.ref.trim() === link.target_ref.trim(),
+      );
+      if (matched) {
+        handleOpenSwarmDispatch(matched);
+      }
       return;
     }
     if (link.link_kind === 'browser_tab' || link.link_kind === 'url') {
@@ -995,7 +1099,11 @@ export function ItemDetailView({
   const visibleLinks = useMemo(
     () =>
       (item.links ?? []).filter(
-        (l) => l.link_kind !== 'inbox_item' && l.link_kind !== 'session',
+        (l) =>
+          l.link_kind !== 'inbox_item' &&
+          l.link_kind !== 'session' &&
+          l.link_kind !== 'swarm_dispatch' &&
+          l.link_kind !== 'swarm_task',
       ),
     [item.links],
   );
@@ -1499,6 +1607,84 @@ export function ItemDetailView({
             </>
           ) : null}
         </dl>
+
+        {/* Lightweight restrained Swarm / dispatch:<id> status pills with direct child-session jump */}
+        {swarmDispatches.length > 0 ? (
+          <section
+            data-testid="item-swarm-dispatches"
+            className="flex flex-col gap-1.5 rounded-[9px] border border-border bg-foreground/[0.02] px-2.5 py-2"
+          >
+            <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+              <Sparkles aria-hidden className="size-3 shrink-0" />
+              <span>{pick({ zh: 'Swarm 派发', en: 'Swarm dispatches' })}</span>
+              <span className="font-mono tabular-nums">
+                {swarmDispatches.length}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {swarmDispatches.map((entry) => {
+                const statusMeta = swarmStatusMeta(entry.status, pick);
+                const clickable = Boolean(entry.sessionId || entry.childItem);
+                const pillContent = (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        'size-1.5 shrink-0 rounded-full',
+                        statusMeta.dotClass,
+                      )}
+                    />
+                    {entry.botName ? (
+                      <span className="shrink-0 font-medium text-foreground">
+                        {entry.botName}
+                      </span>
+                    ) : null}
+                    <span className="min-w-0 truncate">{entry.label}</span>
+                    <span className="shrink-0 text-[10.5px] text-muted-foreground">
+                      {statusMeta.label}
+                    </span>
+                    {entry.sessionId ? (
+                      <ArrowUpRight
+                        aria-hidden="true"
+                        className="size-3 shrink-0 text-muted-foreground"
+                      />
+                    ) : null}
+                  </>
+                );
+                if (clickable) {
+                  return (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      data-testid={`swarm-dispatch-pill-${entry.id}`}
+                      title={
+                        entry.sessionId
+                          ? `${entry.ref} -> ${entry.sessionId}`
+                          : entry.ref
+                      }
+                      onClick={() => {
+                        handleOpenSwarmDispatch(entry);
+                      }}
+                      className="inline-flex h-6 max-w-full items-center gap-1.5 rounded-[6px] border border-border bg-secondary px-2 text-[11.5px] text-foreground transition-colors hover:border-[var(--input)] hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                    >
+                      {pillContent}
+                    </button>
+                  );
+                }
+                return (
+                  <span
+                    key={entry.id}
+                    data-testid={`swarm-dispatch-pill-${entry.id}`}
+                    title={entry.ref}
+                    className="inline-flex h-6 max-w-full items-center gap-1.5 rounded-[6px] border border-dashed border-border px-2 text-[11.5px] text-muted-foreground"
+                  >
+                    {pillContent}
+                  </span>
+                );
+              })}
+            </div>
+          </section>
+        ) : null}
 
         {/* Honest Click-to-Jump Collaboration Relay Strip (auto-hidden when single-bot) */}
         {showPanelRelayCard || showDrawerRelayCard ? (

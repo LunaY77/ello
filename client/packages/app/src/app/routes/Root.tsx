@@ -58,6 +58,7 @@ import {
   destroyPtyEntriesByPrefix,
   getPtyRunningProcessLabelByPrefix,
   hasPtyActiveProcessByPrefix,
+  resolveAttachedBackendTerminalId,
   StageReadyBanner,
   usePtyStore,
   WorkspacePanel,
@@ -440,13 +441,43 @@ export default function RootRoute() {
     : lastBotsSessionId;
 
   const destroyTabResources = useCallback(
-    (tab: SpaceTab) => {
+    (
+      tab: SpaceTab,
+      options?: { forceStopBackend?: boolean; spaceBotId?: string | null },
+    ) => {
       if (tab.kind === 'terminal') {
         const tid = tab.terminalId ?? tab.id;
-        destroyPtyEntriesByPrefix(tid, (backendId) => {
-          if (!shell) return;
-          void shell.api.deleteTerminal(backendId).catch(() => undefined);
-        });
+        const effectiveBotId = tab.botId ?? options?.spaceBotId ?? null;
+        const attachedTid = resolveAttachedBackendTerminalId(
+          tab.terminalId,
+          effectiveBotId,
+        );
+        const shouldPreserveBackend =
+          Boolean(attachedTid) && !options?.forceStopBackend;
+
+        if (shouldPreserveBackend) {
+          // 附着态 Agent PTY 对齐 TerminalTab 保活语义：仅关闭本地前端视图，绝不误发 DELETE 杀掉后台仍在运行的 Agent 终端
+          destroyPtyEntriesByPrefix(tid, undefined, { preserveBackend: true });
+        } else {
+          const deletedIds = new Set<string>();
+          destroyPtyEntriesByPrefix(
+            tid,
+            (backendId) => {
+              deletedIds.add(backendId);
+              if (!shell) return;
+              void shell.api.deleteTerminal(backendId).catch(() => undefined);
+            },
+            { preserveBackend: false },
+          );
+          if (
+            options?.forceStopBackend &&
+            attachedTid &&
+            !deletedIds.has(attachedTid) &&
+            shell
+          ) {
+            void shell.api.deleteTerminal(attachedTid).catch(() => undefined);
+          }
+        }
         usePtyStore.getState().closeSession(tid);
       } else if (tab.kind === 'browser' && isElectronDesktop()) {
         const btabId = tab.browserTabId ?? tab.id;
@@ -472,8 +503,17 @@ export default function RootRoute() {
   );
 
   const finalizeCloseSpaceTab = useCallback(
-    (spaceKey: SpaceKey, pane: SpacePaneKey, tab: SpaceTab) => {
-      destroyTabResources(tab);
+    (
+      spaceKey: SpaceKey,
+      pane: SpacePaneKey,
+      tab: SpaceTab,
+      options?: { forceStopBackend?: boolean },
+    ) => {
+      const spaceBotId = parseSpaceKey(spaceKey).id;
+      destroyTabResources(tab, {
+        forceStopBackend: options?.forceStopBackend,
+        spaceBotId,
+      });
       getWorkbenchActions().closeSpaceTab(spaceKey, pane, tab.id);
       if (pane === 'primary') {
         const layout = getWorkbenchState().spacesByKey[spaceKey];
@@ -499,6 +539,18 @@ export default function RootRoute() {
 
       if (target.kind === 'terminal') {
         const tid = target.terminalId ?? target.id;
+        const spaceBotId = parseSpaceKey(targetSpaceKey).id;
+        const attachedTid = resolveAttachedBackendTerminalId(
+          target.terminalId,
+          target.botId ?? spaceBotId,
+        );
+        // 附着态 Agent PTY 外层标签点 × 直接按保活语义仅关视图（preserveBackend: true），不阻断也不误杀后台 Agent 终端
+        if (attachedTid) {
+          finalizeCloseSpaceTab(targetSpaceKey, pane, target, {
+            forceStopBackend: false,
+          });
+          return;
+        }
         const ptySession = usePtyStore
           .getState()
           .sessions.find((s) => s.id === tid);

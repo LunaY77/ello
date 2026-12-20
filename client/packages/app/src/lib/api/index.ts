@@ -20,6 +20,7 @@ export {
   type SseFrame,
 } from './sse';
 export * from './types';
+export type { UsageByModelItem, UsageReportWithModels } from './domains/system';
 export * from './work-items';
 export * from './workbench-contract';
 export {

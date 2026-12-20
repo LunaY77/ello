@@ -1048,6 +1048,11 @@ export const MESSAGES = {
     'Terminal "{name}" has a running process. Closing stops the process and clears its history.',
   ],
   'term.closeActiveConfirm': ['终止并关闭', 'Stop & close'],
+  'term.closeViewOnly': ['仅关闭视图', 'Close view only'],
+  'term.closeAttachedDesc': [
+    '终端“{name}”已附着到后台 Agent 会话。仅关闭视图会保留后台进程继续运行，终止并关闭则会结束该终端进程。',
+    'Terminal "{name}" is attached to a background Agent session. Closing the view keeps it running in the background; stopping terminates the process.',
+  ],
   'term.emptyTitle': ['没有打开的终端', 'No open terminals'],
   'term.emptyDesc': [
     '创建一个新的交互式 PTY 终端以运行测试、构建或调试服务。',
@@ -1121,9 +1126,11 @@ export const MESSAGES = {
   'usage.tokensByType': ['按类型 Tokens', 'Tokens by type'],
   'usage.breakdown': ['明细排行', 'Breakdown'],
   'usage.breakdownBot': ['按 Bot', 'Bot'],
+  'usage.breakdownModel': ['按模型', 'Model'],
   'usage.breakdownProvider': ['按引擎', 'Provider'],
   'usage.breakdownDay': ['按日', 'Day'],
   'usage.colBot': ['Bot', 'Bot'],
+  'usage.colModel': ['模型', 'Model'],
   'usage.colProvider': ['引擎', 'Provider'],
   'usage.colDay': ['日期', 'Day'],
   'usage.colCost': ['参考估算费用', 'Est. cost'],

@@ -19,6 +19,7 @@ import {
   type Watcher,
   type Workflow,
 } from '@/lib/api';
+import { closeDesktopBrowserTab, isElectronDesktop } from '@/lib/desktop';
 import { describeError } from '@/lib/errors';
 import { logger } from '@/lib/logger';
 import {
@@ -26,6 +27,12 @@ import {
   getConnectionState,
   type OfflineReason,
 } from '@/store/connection';
+import {
+  extractBotIdFromSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+  type SpaceKey,
+} from '@/store/workbench';
 
 export type ChangeListener = (deltas: GlobalDeltaEvent[] | 'reset') => void;
 
@@ -538,8 +545,13 @@ export class ChangeSyncBridge {
           void qc.invalidateQueries({ queryKey: workItemQueryKeys.all() });
           break;
         }
-        case 'workflow': {
-          if (isUpdateOp && Object.keys(payload).length > 0) {
+        case 'workflow':
+        case 'once_wait': {
+          if (
+            entity === 'workflow' &&
+            isUpdateOp &&
+            Object.keys(payload).length > 0
+          ) {
             this.#patchPagedLists<Workflow>(['workflows'], (w) =>
               w.id === id ? patchWorkflowRecord(w, payload, revision) : w,
             );
@@ -655,6 +667,117 @@ export class ChangeSyncBridge {
           needsHealth = true;
           void qc.invalidateQueries({ queryKey: queryKeys.hosts() });
           void qc.invalidateQueries({ queryKey: queryKeys.devices() });
+          break;
+        }
+        case 'browser': {
+          const browserTabId =
+            typeof payload.browser_tab_id === 'string' &&
+            payload.browser_tab_id.startsWith('btab_')
+              ? payload.browser_tab_id
+              : id.startsWith('btab_')
+                ? id
+                : '';
+          if (!browserTabId) break;
+          const wbState = getWorkbenchState();
+          const wbActions = getWorkbenchActions();
+
+          if (op === 'deleted') {
+            if (isElectronDesktop()) {
+              void closeDesktopBrowserTab(browserTabId).catch(() => undefined);
+            }
+            for (const spaceKey of Object.keys(
+              wbState.spacesByKey,
+            ) as SpaceKey[]) {
+              const layout = wbState.spacesByKey[spaceKey];
+              if (!layout) continue;
+              for (const tab of layout.primary.tabs) {
+                if (
+                  tab.kind === 'browser' &&
+                  tab.browserTabId === browserTabId
+                ) {
+                  wbActions.closeSpaceTab(spaceKey, 'primary', tab.id);
+                }
+              }
+              for (const tab of layout.secondary?.tabs ?? []) {
+                if (
+                  tab.kind === 'browser' &&
+                  tab.browserTabId === browserTabId
+                ) {
+                  wbActions.closeSpaceTab(spaceKey, 'secondary', tab.id);
+                }
+              }
+            }
+            break;
+          }
+
+          const rawUrl =
+            typeof payload.url === 'string' ? payload.url.trim() : '';
+          const effectiveUrl =
+            rawUrl && rawUrl.toLowerCase() !== 'about:blank' ? rawUrl : '';
+          const rawTitle =
+            typeof payload.title === 'string' ? payload.title.trim() : '';
+
+          let updatedExisting = false;
+          for (const spaceKey of Object.keys(
+            wbState.spacesByKey,
+          ) as SpaceKey[]) {
+            const layout = wbState.spacesByKey[spaceKey];
+            if (!layout) continue;
+            const existingTab = [
+              ...layout.primary.tabs,
+              ...(layout.secondary?.tabs ?? []),
+            ].find(
+              (tab) =>
+                tab.kind === 'browser' && tab.browserTabId === browserTabId,
+            );
+            if (existingTab) {
+              wbActions.updateSpaceTab(spaceKey, existingTab.id, {
+                ...(effectiveUrl ? { url: effectiveUrl } : {}),
+                ...(rawTitle ? { title: rawTitle } : {}),
+              });
+              updatedExisting = true;
+            }
+          }
+
+          if (!updatedExisting && (op === 'created' || Boolean(effectiveUrl))) {
+            const sid = scope.session_id;
+            const cachedSession = sid
+              ? qc.getQueryData<Session>(queryKeys.session(sid))
+              : undefined;
+            const cachedBootstrap = qc.getQueryData<Bootstrap>(
+              queryKeys.bootstrap(),
+            );
+            const fallbackBotId =
+              scope.bot_id ??
+              cachedSession?.bot_id ??
+              extractBotIdFromSpaceKey(wbState.activeSpaceKey) ??
+              extractBotIdFromSpaceKey(wbState.lastBotSpaceKey) ??
+              cachedBootstrap?.bots[0]?.id ??
+              null;
+            if (fallbackBotId) {
+              const botsPage = qc.getQueryData<{ items?: Bot[] }>(['bots']);
+              const matchedBot = botsPage?.items?.find(
+                (b) => b.id === fallbackBotId,
+              );
+              dispatchWorkbenchCommand(
+                {
+                  action: 'open_tab',
+                  bot_id: fallbackBotId,
+                  tab_kind: 'browser',
+                  browser_tab_id: browserTabId,
+                  ...(effectiveUrl ? { url: effectiveUrl } : {}),
+                  ...(rawTitle ? { title: rawTitle } : {}),
+                  pane: 'secondary',
+                  focus: true,
+                },
+                {
+                  fallbackBotId,
+                  fallbackBotName:
+                    matchedBot?.name ?? cachedSession?.bot_name ?? null,
+                },
+              );
+            }
+          }
           break;
         }
         default:

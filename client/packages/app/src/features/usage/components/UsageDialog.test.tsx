@@ -232,4 +232,89 @@ describe('UsageDialog (T3 Code layout + Contribution Activity Heatmap)', () => {
     expect(screen.getByText('Used 22% · 78% remaining')).toBeInTheDocument();
     expect(screen.getByText('2 / 4 concurrent runs')).toBeInTheDocument();
   });
+
+  it('shows Model breakdown toggle and per-model cost/token rows when byModel data is present', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(
+      <UsageDialog
+        reportOverride={{
+          ...emptyUsageReport('30d'),
+          totalSessions: 8,
+          netSpendUsd: 4.5,
+          cacheSavingsUsd: 0.9,
+          tokens: {
+            input: 80_000,
+            output: 20_000,
+            cacheRead: 30_000,
+            cacheWrite: 0,
+            total: 130_000,
+          },
+          providers: [
+            {
+              harness: 'claude',
+              sessions: 8,
+              costUsd: 4.5,
+              costShare: 1,
+              tokens: 130_000,
+              tokenShare: 1,
+            },
+          ],
+          models: [
+            {
+              id: 'bot:dev',
+              model: 'Dev Lead',
+              harness: 'claude',
+              botId: 'bot_dev',
+              sessions: 8,
+              costUsd: 4.5,
+              cacheSavingsUsd: 0.9,
+              inputTokens: 80_000,
+              outputTokens: 20_000,
+              cacheReadTokens: 30_000,
+              cacheWriteTokens: 0,
+            },
+          ],
+          byModel: [
+            {
+              id: 'model:claude:claude-sonnet-4-6:0',
+              model: 'claude-sonnet-4-6',
+              harness: 'claude',
+              botId: 'all',
+              sessions: 6,
+              costUsd: 3.5,
+              cacheSavingsUsd: 0.7,
+              inputTokens: 60_000,
+              outputTokens: 15_000,
+              cacheReadTokens: 25_000,
+              cacheWriteTokens: 0,
+            },
+            {
+              id: 'model:codex:gpt-5.4:1',
+              model: 'gpt-5.4',
+              harness: 'codex',
+              botId: 'all',
+              sessions: 2,
+              costUsd: 1.0,
+              cacheSavingsUsd: 0.2,
+              inputTokens: 20_000,
+              outputTokens: 5_000,
+              cacheReadTokens: 5_000,
+              cacheWriteTokens: 0,
+            },
+          ],
+        }}
+      />,
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    const modelBtn = within(dialog).getByTestId('usage-breakdown-model');
+    expect(modelBtn).toHaveTextContent('按模型');
+    await user.click(modelBtn);
+    expect(modelBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(
+      within(dialog).getByRole('columnheader', { name: '模型' }),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText('claude-sonnet-4-6')).toBeInTheDocument();
+    expect(within(dialog).getByText('gpt-5.4')).toBeInTheDocument();
+  });
 });

@@ -34,6 +34,27 @@ import type {
 
 export const HOST_HEALTHZ_TIMEOUT_MS = 1_500;
 
+/** `/v1/usage` 可选扩展桶：按真实模型维度的用量与参考费用聚合（不修改生成的 `schema.d.ts`）。 */
+export interface UsageByModelItem {
+  model: string;
+  harness?: string;
+  run_count?: number;
+  session_count?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  cached_tokens?: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
+  total_tokens?: number;
+  cost_usd_est?: number;
+  cache_savings_usd_est?: number;
+}
+
+/** 对 `UsageReport` 的窄可选扩展类型，兼容支持 `by_model` 的新旧控制面版本。 */
+export type UsageReportWithModels = UsageReport & {
+  by_model?: UsageByModelItem[];
+};
+
 function looksLikeFilesystemRoot(raw: string): boolean {
   const trimmed = raw.trim();
   return (
@@ -262,7 +283,7 @@ export function createSystemApi(transport: ApiTransport) {
     getUsage: (
       query: UsageQuery = {},
       signal?: AbortSignal,
-    ): Promise<UsageReport> => {
+    ): Promise<UsageReportWithModels> => {
       return transport.unwrap(
         transport.client.GET('/v1/usage', { params: { query }, signal }),
       );

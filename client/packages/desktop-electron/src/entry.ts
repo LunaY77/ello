@@ -39,6 +39,8 @@ async function bootstrap(): Promise<void> {
     process.env.ELLO_DESKTOP_DISABLE_SINGLE_INSTANCE !== '1';
   const prewarmBrowserPool = process.env.ELLO_DESKTOP_DISABLE_PREWARM !== '1';
   const manageLocalServer = !isManagedServerDisabledByEnv(process.env);
+  const autoConnectLocalHostBridge =
+    process.env.ELLO_DESKTOP_DISABLE_HOST_BRIDGE !== '1';
 
   const runtime = loadElectronRuntime();
   const desktopApp = createElloDesktopApp({
@@ -47,6 +49,7 @@ async function bootstrap(): Promise<void> {
     preloadPath,
     hostBridgeUrl: process.env.ELLO_HOST_BRIDGE_URL?.trim() || undefined,
     hostBridgeTicket: process.env.ELLO_HOST_BRIDGE_TICKET?.trim() || undefined,
+    autoConnectLocalHostBridge,
     enableTray,
     enableSingleInstanceLock,
     prewarmBrowserPool,
