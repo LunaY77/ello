@@ -33,22 +33,3 @@ type BrowserTab struct {
 func (BrowserTab) TableName() string {
 	return "browser_tabs"
 }
-
-// PageAnnotation represents a row in the page_annotations table (DB-022).
-type PageAnnotation struct {
-	ID           string  `gorm:"column:id;primaryKey"`
-	SessionID    string  `gorm:"column:session_id;not null"`
-	BrowserTabID *string `gorm:"column:browser_tab_id"`
-	Intent       string  `gorm:"column:intent;not null;default:'change'"`
-	Priority     string  `gorm:"column:priority;not null;default:'normal'"`
-	PayloadJSON  string  `gorm:"column:payload_json;not null"`
-	Status       string  `gorm:"column:status;not null;default:'draft'"`
-	Revision     int64   `gorm:"column:revision;not null;default:1"`
-	CreatedAt    string  `gorm:"column:created_at;not null"`
-	UpdatedAt    string  `gorm:"column:updated_at;not null"`
-}
-
-// TableName returns the SQLite table name for PageAnnotation.
-func (PageAnnotation) TableName() string {
-	return "page_annotations"
-}

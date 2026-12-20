@@ -81,12 +81,12 @@ func (u *UsageService) GetUsage(ctx context.Context, q UsageQuery) (*UsageReport
 	heatmapStartISO := dal.FormatISO(heatmapStart)
 	querySince := min(windowStartISO, heatmapStartISO)
 
-	runs, botsByID, err := u.loadRunsAndBots(ctx, querySince, windowEndISO, q.BotID, q.Harness)
+	runs, botsByID, sessionsByID, err := u.loadRunsBotsAndSessions(ctx, querySince, windowEndISO, q.BotID, q.Harness)
 	if err != nil {
 		return nil, err
 	}
 
-	acc := accumulateUsageRuns(runs, todayUTC, windowStartISO, heatmapStartISO)
+	acc := accumulateUsageRuns(runs, botsByID, sessionsByID, todayUTC, windowStartISO, heatmapStartISO)
 	heatmapDays, activeDays, streak := buildUsageHeatmap(heatmapStart, todayUTC, acc.heatmap)
 	var botFilter *string
 	if q.BotID != "" {
@@ -116,6 +116,7 @@ func (u *UsageService) GetUsage(ctx context.Context, q UsageQuery) (*UsageReport
 		SessionCount:       int64(len(acc.total.sessions)),
 		ByBot:              buildUsageByBot(acc.byBot, botsByID),
 		ByHarness:          buildUsageByHarness(acc.byHarness, acc.total),
+		ByModel:            buildUsageByModel(acc.byModel),
 		DailySeries:        buildUsageDailySeries(todayUTC, seriesDays, acc.daily),
 		HeatmapDays:        heatmapDays,
 		ActiveDays:         activeDays,
@@ -124,11 +125,11 @@ func (u *UsageService) GetUsage(ctx context.Context, q UsageQuery) (*UsageReport
 	}, nil
 }
 
-func (u *UsageService) loadRunsAndBots(
+func (u *UsageService) loadRunsBotsAndSessions(
 	ctx context.Context,
 	sinceISO, untilISO, botID string,
 	harness sse.HarnessID,
-) ([]*model.Run, map[string]*model.Bot, error) {
+) ([]*model.Run, map[string]*model.Bot, map[string]*model.Session, error) {
 	r := u.db.ReaderQuery.Run
 	rq := r.WithContext(ctx).Where(r.CreatedAt.Gte(sinceISO), r.CreatedAt.Lte(untilISO))
 	if botID != "" {
@@ -139,17 +140,39 @@ func (u *UsageService) loadRunsAndBots(
 	}
 	runs, err := rq.Order(r.CreatedAt.Asc(), r.ID.Asc()).Find()
 	if err != nil {
-		return nil, nil, fmt.Errorf("query runs for usage: %w", err)
+		return nil, nil, nil, fmt.Errorf("query runs for usage: %w", err)
 	}
 	bots, err := u.db.ReaderQuery.Bot.WithContext(ctx).Find()
 	if err != nil {
-		return nil, nil, fmt.Errorf("query bots for usage: %w", err)
+		return nil, nil, nil, fmt.Errorf("query bots for usage: %w", err)
 	}
 	byID := make(map[string]*model.Bot, len(bots))
 	for _, b := range bots {
 		byID[b.ID] = b
 	}
-	return runs, byID, nil
+	sessIDs := make([]string, 0, len(runs))
+	seenSess := make(map[string]struct{}, len(runs))
+	for _, run := range runs {
+		if _, ok := seenSess[run.SessionID]; !ok {
+			seenSess[run.SessionID] = struct{}{}
+			sessIDs = append(sessIDs, run.SessionID)
+		}
+	}
+	sessionsByID := make(map[string]*model.Session, len(sessIDs))
+	if len(sessIDs) > 0 {
+		sq := u.db.ReaderQuery.Session
+		sessRows, sErr := sq.WithContext(ctx).
+			Select(sq.ID, sq.ModelOverride).
+			Where(sq.ID.In(sessIDs...)).
+			Find()
+		if sErr != nil {
+			return nil, nil, nil, fmt.Errorf("query sessions for usage: %w", sErr)
+		}
+		for _, s := range sessRows {
+			sessionsByID[s.ID] = s
+		}
+	}
+	return runs, byID, sessionsByID, nil
 }
 
 func (u *UsageService) buildUsageLimits() []UsageLimitItem {
@@ -225,15 +248,19 @@ func resolveUsageWindow(w UsageWindow) (time.Duration, int, error) {
 }
 
 type storedUsagePayload struct {
+	Model            string          `json:"model"`
+	ModelID          string          `json:"model_id"`
 	InputTokens      json.RawMessage `json:"input_tokens"`
 	PromptTokens     json.RawMessage `json:"prompt_tokens"`
 	OutputTokens     json.RawMessage `json:"output_tokens"`
 	CompletionTokens json.RawMessage `json:"completion_tokens"`
 	CacheReadTokens  json.RawMessage `json:"cache_read_tokens"`
+	CachedTokens     json.RawMessage `json:"cached_tokens"`
 	CacheWriteTokens json.RawMessage `json:"cache_write_tokens"`
 }
 
 type parsedUsageTokens struct {
+	model      string
 	input      int64
 	output     int64
 	cacheRead  int64
@@ -264,10 +291,19 @@ func parseRunUsageTokens(usageJSON *string) parsedUsageTokens {
 	if isMissingOrNullJSON(payload.OutputTokens) {
 		out = parseNonNegJSONInt64(payload.CompletionTokens)
 	}
+	cacheRead := parseNonNegJSONInt64(payload.CacheReadTokens)
+	if isMissingOrNullJSON(payload.CacheReadTokens) {
+		cacheRead = parseNonNegJSONInt64(payload.CachedTokens)
+	}
+	modelName := strings.TrimSpace(payload.Model)
+	if modelName == "" {
+		modelName = strings.TrimSpace(payload.ModelID)
+	}
 	return parsedUsageTokens{
+		model:      modelName,
 		input:      inp,
 		output:     out,
-		cacheRead:  parseNonNegJSONInt64(payload.CacheReadTokens),
+		cacheRead:  cacheRead,
 		cacheWrite: parseNonNegJSONInt64(payload.CacheWriteTokens),
 	}
 }
@@ -354,19 +390,32 @@ func newDayAcc() *dayAcc {
 	}
 }
 
+type modelBucketKey struct {
+	model   string
+	harness sse.HarnessID
+}
+
 type usageAccumulators struct {
 	total     *bucketAcc
 	byBot     map[string]*bucketAcc
 	byHarness map[sse.HarnessID]*bucketAcc
+	byModel   map[modelBucketKey]*bucketAcc
 	daily     map[string]*dayAcc
 	heatmap   map[string]*bucketAcc
 }
 
-func accumulateUsageRuns(runs []*model.Run, todayUTC time.Time, windowStartISO, heatmapStartISO string) *usageAccumulators {
+func accumulateUsageRuns(
+	runs []*model.Run,
+	botsByID map[string]*model.Bot,
+	sessionsByID map[string]*model.Session,
+	todayUTC time.Time,
+	windowStartISO, heatmapStartISO string,
+) *usageAccumulators {
 	acc := &usageAccumulators{
 		total:     newBucketAcc(),
 		byBot:     make(map[string]*bucketAcc),
 		byHarness: make(map[sse.HarnessID]*bucketAcc),
+		byModel:   make(map[modelBucketKey]*bucketAcc),
 		daily:     make(map[string]*dayAcc),
 		heatmap:   make(map[string]*bucketAcc),
 	}
@@ -381,6 +430,8 @@ func accumulateUsageRuns(runs []*model.Run, todayUTC time.Time, windowStartISO, 
 			acc.total.add(run, tok)
 			getOrCreateBucket(acc.byBot, run.BotID).add(run, tok)
 			getOrCreateBucket(acc.byHarness, hid).add(run, tok)
+			modelName := resolveRunModelName(tok, run, sessionsByID, botsByID)
+			getOrCreateBucket(acc.byModel, modelBucketKey{model: modelName, harness: hid}).add(run, tok)
 			dAcc, ok := acc.daily[dayKey]
 			if !ok {
 				dAcc = newDayAcc()
@@ -394,6 +445,31 @@ func accumulateUsageRuns(runs []*model.Run, todayUTC time.Time, windowStartISO, 
 		}
 	}
 	return acc
+}
+
+// resolveRunModelName determines the effective model identifier for a run,
+// preferring the exact model persisted inside usage_json and falling back to
+// the session's model_override, the Bot's default_model, or "default".
+func resolveRunModelName(
+	tok parsedUsageTokens,
+	run *model.Run,
+	sessionsByID map[string]*model.Session,
+	botsByID map[string]*model.Bot,
+) string {
+	if tok.model != "" {
+		return tok.model
+	}
+	if sess := sessionsByID[run.SessionID]; sess != nil && sess.ModelOverride != nil {
+		if m := strings.TrimSpace(*sess.ModelOverride); m != "" {
+			return m
+		}
+	}
+	if bot := botsByID[run.BotID]; bot != nil && bot.DefaultModel != nil {
+		if m := strings.TrimSpace(*bot.DefaultModel); m != "" {
+			return m
+		}
+	}
+	return "default"
 }
 
 func getOrCreateBucket[K comparable](m map[K]*bucketAcc, key K) *bucketAcc {
@@ -497,6 +573,51 @@ func buildUsageByHarness(byHarnessAcc map[sse.HarnessID]*bucketAcc, total *bucke
 				return -1
 			}
 			return 1
+		}
+		return strings.Compare(string(a.Harness), string(b.Harness))
+	})
+	return items
+}
+
+func buildUsageByModel(byModelAcc map[modelBucketKey]*bucketAcc) []UsageByModelItem {
+	items := make([]UsageByModelItem, 0, len(byModelAcc))
+	for key, acc := range byModelAcc {
+		items = append(items, UsageByModelItem{
+			Model:              key.model,
+			Harness:            key.harness,
+			RunCount:           acc.runCount,
+			SessionCount:       int64(len(acc.sessions)),
+			InputTokens:        acc.inputTokens,
+			OutputTokens:       acc.outputTokens,
+			CachedTokens:       acc.cacheRead + acc.cacheWrite,
+			CacheReadTokens:    acc.cacheRead,
+			CacheWriteTokens:   acc.cacheWrite,
+			TotalTokens:        acc.totalTokens(),
+			CostUSDEst:         roundTo6(acc.costUSD),
+			CacheSavingsUSDEst: roundTo6(acc.cacheSavingsUSD),
+		})
+	}
+	slices.SortFunc(items, func(a, b UsageByModelItem) int {
+		if a.CostUSDEst != b.CostUSDEst {
+			if a.CostUSDEst > b.CostUSDEst {
+				return -1
+			}
+			return 1
+		}
+		if a.TotalTokens != b.TotalTokens {
+			if a.TotalTokens > b.TotalTokens {
+				return -1
+			}
+			return 1
+		}
+		if a.RunCount != b.RunCount {
+			if a.RunCount > b.RunCount {
+				return -1
+			}
+			return 1
+		}
+		if c := strings.Compare(a.Model, b.Model); c != 0 {
+			return c
 		}
 		return strings.Compare(string(a.Harness), string(b.Harness))
 	})

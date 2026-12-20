@@ -402,7 +402,7 @@ func buildCompletedOutcome(
 	hasChanges := false
 	if res != nil {
 		text = redactor.RedactText(res.Text, extraSecrets...)
-		usage = toSessionRunUsage(res.Usage)
+		usage = toSessionRunUsage(res.Usage, modelName)
 		hasChanges = detectChangedFiles(res.Messages)
 	}
 	costUSD, savingsUSD := core.EstimateRunCostUSD(sse.HarnessNative, modelName, usage)
@@ -433,7 +433,7 @@ func buildCancelledOutcome(
 	if raw := fwd.pendingPartialText(); raw != "" {
 		partialText = redactor.RedactText(raw, extraSecrets...)
 	}
-	usage := toSessionRunUsage(state.Usage)
+	usage := toSessionRunUsage(state.Usage, modelName)
 	costUSD, savingsUSD := core.EstimateRunCostUSD(sse.HarnessNative, modelName, usage)
 	return scheduler.RunOutcome{
 		Status:             scheduler.RunStatusCancelled,
@@ -462,7 +462,7 @@ func buildFailedOutcome(
 	if raw := fwd.pendingPartialText(); raw != "" {
 		partialText = redactor.RedactText(raw, extraSecrets...)
 	}
-	usage := toSessionRunUsage(state.Usage)
+	usage := toSessionRunUsage(state.Usage, modelName)
 	costUSD, savingsUSD := core.EstimateRunCostUSD(sse.HarnessNative, modelName, usage)
 	c := code
 	m := msg
@@ -495,8 +495,9 @@ func (a *Adapter) loadSessionContextTokens(ctx context.Context, sessionID string
 	return row.ContextTokens
 }
 
-func toSessionRunUsage(u agent.UsageTotals) *scheduler.RunUsage {
+func toSessionRunUsage(u agent.UsageTotals, modelName string) *scheduler.RunUsage {
 	return &scheduler.RunUsage{
+		Model:            strings.TrimSpace(modelName),
 		InputTokens:      int64(u.InputTokens),
 		OutputTokens:     int64(u.OutputTokens),
 		CacheReadTokens:  int64(u.CachedTokens),

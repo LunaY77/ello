@@ -293,6 +293,7 @@ func initBotAndSessionAndHarness(
 			}
 			return b.harnessRegistry.QuotaForUsage(baseCtx)
 		},
+		BotOfferCreator: &botOfferCreatorAdapter{bundle: b},
 		OnBotOfferResolved: func(cbCtx context.Context, ev sessionsvc.BotOfferResolvedEvent) {
 			notifyBotOfferResolved(cbCtx, b.mailboxSvc, ev)
 		},
@@ -302,6 +303,7 @@ func initBotAndSessionAndHarness(
 	}
 	wireSessionPromptAssembler(sessSvc, dataDir, redactor)
 	b.sessionSvc = sessSvc
+	b.botSvc.SetRunCanceller(sessSvc.CancelSessionRun)
 	b.slotCoord = newRunSlotCoordinator(pair, sessSvc)
 	b.workItemSvc.SetCommentWakePort(&workItemCommentWakeAdapter{sessions: sessSvc})
 	b.sessionHandler = sessionhandler.NewHandler(sessSvc)
@@ -353,6 +355,8 @@ func initBotServices(ctx context.Context, dataDir string, pair *dal.DBPair, b *d
 	b.workItemSvc = itemSvc
 	b.inboxSvc = inboxSvc
 	b.askWaiters = inbox.NewAskWaiterRegistry()
+	b.botSvc.SetAskWaiters(b.askWaiters)
+	b.workItemSvc.SetAskWaiters(b.askWaiters)
 	return nil
 }
 

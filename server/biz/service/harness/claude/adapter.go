@@ -548,6 +548,7 @@ func (h *claudeHandle) buildFinalOutcome(ctx context.Context, exitCode int, read
 	h.mu.Unlock()
 
 	usage := &scheduler.RunUsage{
+		Model:            strings.TrimSpace(h.req.Model),
 		InputTokens:      h.state.InputTokens(),
 		OutputTokens:     h.state.OutputTokens(),
 		CacheReadTokens:  h.state.CacheReadTokens(),

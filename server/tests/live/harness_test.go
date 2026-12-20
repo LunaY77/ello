@@ -431,17 +431,18 @@ func ensureEmptyGitConfig(t *testing.T, homeDir string) string {
 
 func isolatedEnvMap(homeDir, elloHome string) map[string]string {
 	return map[string]string{
-		"HOME":                homeDir,
-		"USERPROFILE":         homeDir,
-		"ELLO_HOME":           elloHome,
-		"ELLO_DATA_DIR":       elloHome,
-		"XDG_CONFIG_HOME":     filepath.Join(homeDir, ".config"),
-		"XDG_DATA_HOME":       filepath.Join(homeDir, ".local", "share"),
-		"XDG_CACHE_HOME":      filepath.Join(homeDir, ".cache"),
-		"APPDATA":             filepath.Join(homeDir, "AppData", "Roaming"),
-		"LOCALAPPDATA":        filepath.Join(homeDir, "AppData", "Local"),
-		"GIT_CONFIG_NOSYSTEM": "1",
-		"GIT_CONFIG_GLOBAL":   emptyGitConfigPath(homeDir),
+		"HOME":                            homeDir,
+		"USERPROFILE":                     homeDir,
+		"ELLO_HOME":                       elloHome,
+		"ELLO_DATA_DIR":                   elloHome,
+		"XDG_CONFIG_HOME":                 filepath.Join(homeDir, ".config"),
+		"XDG_DATA_HOME":                   filepath.Join(homeDir, ".local", "share"),
+		"XDG_CACHE_HOME":                  filepath.Join(homeDir, ".cache"),
+		"APPDATA":                         filepath.Join(homeDir, "AppData", "Roaming"),
+		"LOCALAPPDATA":                    filepath.Join(homeDir, "AppData", "Local"),
+		"GIT_CONFIG_NOSYSTEM":             "1",
+		"GIT_CONFIG_GLOBAL":               emptyGitConfigPath(homeDir),
+		"ELLO_DISABLE_LIVE_HARNESS_PROBE": "1",
 	}
 }
 

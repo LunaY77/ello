@@ -2978,7 +2978,35 @@ export interface components {
       fail: boolean;
     };
     /** @enum {string} */
-    BotOfferStatus: 'pending' | 'created' | 'dismissed';
+    BotOfferAction: 'accept' | 'approve' | 'dismiss' | 'reopen';
+    /**
+     * @description BotOfferProposalOverride carries optional overrides applied on top of the
+     *      original Bot creation proposal when approving an offer atomically on the server.
+     */
+    BotOfferProposalOverride: {
+      avatar_ref?: string | null;
+      connector_ids?: string[];
+      default_effort?: string | null;
+      default_fast?: boolean | null;
+      default_harness_id?: string | null;
+      default_model?: string | null;
+      default_permission_mode?: string | null;
+      initial_soul?: string | null;
+      name?: string | null;
+      project_ids?: string[];
+      role?: string | null;
+      tools_config?:
+        components['schemas']['BotOfferToolsConfigOverride'] | null;
+    };
+    /** @enum {string} */
+    BotOfferStatus: 'pending' | 'created' | 'accepted' | 'dismissed';
+    /** @description BotOfferToolsConfigOverride specifies optional per-tool toggles when resolving a Bot offer. */
+    BotOfferToolsConfigOverride: {
+      browser?: boolean | null;
+      computer_use?: boolean | null;
+      terminal?: boolean | null;
+      web?: boolean | null;
+    };
     /** @description BotPage returns a cursor-paginated slice of Bots. */
     BotPage: {
       has_more: boolean;
@@ -3219,7 +3247,9 @@ export interface components {
     /** @description BrowserHandoffResumeResponse is returned by POST /v1/browser/tabs/:browser_tab_id/handoff/resume. */
     BrowserHandoffResumeResponse: {
       resolved_inbox_item_id?: string | null;
+      session_woken?: boolean | null;
       tab: components['schemas']['BrowserTabView'];
+      wake_run_id?: string | null;
     };
     /** @description BrowserHandoffTakeoverResponse is returned by POST /v1/browser/tabs/:browser_tab_id/handoff/takeover. */
     BrowserHandoffTakeoverResponse: {
@@ -5049,12 +5079,32 @@ export interface components {
       /** Format: int32 */
       rows?: number;
     };
-    /** @description ResolveBotOfferRequest resolves an inline Bot creation offer card. */
+    /**
+     * @description ResolveBotOfferRequest resolves an inline Bot creation offer card.
+     *      Callers may supply either legacy status (+ optional created_bot_id) or
+     *      action ("accept" | "approve" | "dismiss" | "reopen") with optional proposal overrides.
+     */
     ResolveBotOfferRequest: {
+      action?: components['schemas']['BotOfferAction'] | null;
+      avatar_ref?: string | null;
+      connector_ids?: string[];
       created_bot_avatar_ref?: string | null;
       created_bot_id?: string | null;
       created_bot_name?: string | null;
-      status?: components['schemas']['BotOfferStatus'];
+      default_effort?: string | null;
+      default_fast?: boolean | null;
+      default_harness_id?: string | null;
+      default_model?: string | null;
+      default_permission_mode?: string | null;
+      initial_soul?: string | null;
+      name?: string | null;
+      override_proposal?:
+        components['schemas']['BotOfferProposalOverride'] | null;
+      project_ids?: string[];
+      role?: string | null;
+      status?: components['schemas']['BotOfferStatus'] | null;
+      tools_config?:
+        components['schemas']['BotOfferToolsConfigOverride'] | null;
     };
     /** @description ResolveBotOfferResponse returns the persisted bot offer resolution metadata. */
     ResolveBotOfferResponse: {
@@ -5067,7 +5117,9 @@ export interface components {
       /** Format: int64 */
       seq: number;
       session_id: string;
+      session_woken?: boolean | null;
       status: components['schemas']['BotOfferStatus'];
+      wake_run_id?: string | null;
     };
     /** @description ResolveInboxItemRequest submits a discriminated-union resolution for a pending Inbox card. */
     ResolveInboxItemRequest: {
@@ -5849,6 +5901,31 @@ export interface components {
       /** Format: int64 */
       total_tokens: number;
     };
+    /** @description UsageByModelItemView aggregates FinOps totals for one (model, harness) pair. */
+    UsageByModelItemView: {
+      /** Format: int64 */
+      cache_read_tokens: number;
+      /** Format: double */
+      cache_savings_usd_est: number;
+      /** Format: int64 */
+      cache_write_tokens: number;
+      /** Format: int64 */
+      cached_tokens: number;
+      /** Format: double */
+      cost_usd_est: number;
+      harness: components['schemas']['HarnessId'];
+      /** Format: int64 */
+      input_tokens: number;
+      model: string;
+      /** Format: int64 */
+      output_tokens: number;
+      /** Format: int64 */
+      run_count: number;
+      /** Format: int64 */
+      session_count: number;
+      /** Format: int64 */
+      total_tokens: number;
+    };
     /** @description UsageDailyPointView represents one UTC calendar day in GET /v1/usage daily_series. */
     UsageDailyPointView: {
       /** Format: int64 */
@@ -5911,6 +5988,7 @@ export interface components {
       bot_id?: string | null;
       by_bot: components['schemas']['UsageByBotItemView'][];
       by_harness: components['schemas']['UsageByHarnessItemView'][];
+      by_model?: components['schemas']['UsageByModelItemView'][];
       /** Format: int64 */
       cache_read_tokens: number;
       /** Format: double */

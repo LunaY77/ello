@@ -72,7 +72,7 @@ func (p *hostBridgeEventPublisher) PublishToolDelta(ev hbhub.ToolDeltaEvent) {
 	)
 }
 
-// browserRealtimeBridge publishes strongly-typed browser and design events onto
+// browserRealtimeBridge publishes strongly-typed browser events onto
 // Global SSE and Session SSE streams.
 type browserRealtimeBridge struct {
 	hub     *realtime.Hub
@@ -94,19 +94,6 @@ func (b *browserRealtimeBridge) PublishBrowserTabUpdated(_ context.Context, op s
 		scope["project_id"] = *payload.ProjectID
 	}
 	_ = b.hub.Bus().PublishNamed("browser.tab_updated", "browser", payload.BrowserTabID, op, nil, payload, scope, 0)
-}
-
-// PublishDesignAnnotationsChanged broadcasts a design.annotations_changed event on Global SSE.
-func (b *browserRealtimeBridge) PublishDesignAnnotationsChanged(_ context.Context, op string, payload browser.DesignAnnotationsChangedEvent) {
-	if b == nil || b.hub == nil || b.hub.Bus() == nil {
-		return
-	}
-	rev := payload.Revision
-	scope := map[string]string{"session_id": payload.SessionID}
-	if payload.BrowserTabID != nil && *payload.BrowserTabID != "" {
-		scope["browser_tab_id"] = *payload.BrowserTabID
-	}
-	_ = b.hub.Bus().PublishNamed("design.annotations_changed", "design", payload.AnnotationID, op, &rev, payload, scope, 0)
 }
 
 // PublishBrowserAgentCursor broadcasts a browser.agent_cursor frame on Session SSE.
@@ -135,6 +122,93 @@ func (b *browserRealtimeBridge) PublishBrowserHandoffRequired(
 		return
 	}
 	_, _ = b.sessBus.Publish(sessionID, sse.EventBrowserHandoffRequired, sse.NormalizeHarnessID(string(harness)), runID, payload)
+}
+
+// browserHandoffSessionWaker bridges automation/ports.HandoffSessionWaker to
+// session.Service so resuming a browser tab handoff wakes the linked session
+// when it is currently idle.
+type browserHandoffSessionWaker struct {
+	db       *dal.DBPair
+	sessions *sessionsvc.Service
+}
+
+var _ autoports.HandoffSessionWaker = (*browserHandoffSessionWaker)(nil)
+
+// WakeIfIdle checks whether req.SessionID belongs to an active unpaused Bot
+// and has no in-flight run, submitting an approval_resume turn to continue
+// browser automation when idle.
+func (w *browserHandoffSessionWaker) WakeIfIdle(
+	ctx context.Context,
+	req autoports.HandoffResumeWakeRequest,
+) (bool, *string, error) {
+	if w == nil || w.db == nil || w.sessions == nil || w.sessions.Scheduler() == nil {
+		return false, nil, nil
+	}
+	sid := strings.TrimSpace(req.SessionID)
+	if sid == "" {
+		return false, nil, nil
+	}
+	sessRow, err := w.db.ReaderQuery.Session.WithContext(ctx).
+		Where(w.db.ReaderQuery.Session.ID.Eq(sid)).
+		First()
+	if err != nil || sessRow == nil || sessRow.ArchivedAt != nil {
+		return false, nil, nil
+	}
+	botRow, err := w.db.ReaderQuery.Bot.WithContext(ctx).
+		Where(w.db.ReaderQuery.Bot.ID.Eq(sessRow.BotID)).
+		First()
+	if err != nil || botRow == nil || botRow.ArchivedAt != nil || botRow.Paused != 0 {
+		return false, nil, nil
+	}
+	if w.sessions.Scheduler().ActiveRunID(sid) != nil {
+		return false, nil, nil
+	}
+	r := w.db.ReaderQuery.Run
+	activeCnt, err := r.WithContext(ctx).
+		Where(
+			r.SessionID.Eq(sid),
+			r.Status.In(
+				string(scheduler.RunStatusQueued),
+				string(scheduler.RunStatusRunning),
+				string(scheduler.RunStatusWaitingForUser),
+				string(scheduler.RunStatusWaitingForPeer),
+			),
+		).
+		Count()
+	if err != nil || activeCnt > 0 {
+		return false, nil, err
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "[System Receipt: Browser Handoff Resumed]\nHuman handoff completed on browser tab %s", req.BrowserTabID)
+	if strings.TrimSpace(req.URL) != "" {
+		fmt.Fprintf(&b, " (%s)", strings.TrimSpace(req.URL))
+	}
+	fmt.Fprintf(&b, ". Control has returned to agent (control_epoch=%d).", req.ControlEpoch)
+	if req.Note != nil && strings.TrimSpace(*req.Note) != "" {
+		fmt.Fprintf(&b, "\nOwner note: %s", strings.TrimSpace(*req.Note))
+	}
+	b.WriteString("\nContinue your browser workflow on this tab.")
+
+	subRes, err := w.sessions.Scheduler().SubmitMessage(
+		ctx,
+		sid,
+		scheduler.RunInputItem{
+			InputID:    fmt.Sprintf("browser_handoff_resume:%s:%d", req.BrowserTabID, req.ControlEpoch),
+			Text:       b.String(),
+			SourceKind: "browser_handoff_resume",
+		},
+		scheduler.DeliveryAuto,
+		"approval_resume",
+		nil,
+	)
+	if err != nil {
+		return false, nil, err
+	}
+	if subRes.Disposition == scheduler.DispositionStarted && subRes.RunID != nil {
+		return true, sse.CloneStringPtr(subRes.RunID), nil
+	}
+	return false, nil, nil
 }
 
 // onlineHostBridgeAdapter bridges hostbridge.Bridge to auth.OnlineHostProvider

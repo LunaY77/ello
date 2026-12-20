@@ -697,10 +697,10 @@ func TestBuildAgyProbeEnvSuppressesBrowserAndStripsSecrets(t *testing.T) {
 	}
 
 	for key, want := range map[string]string{
-		"AGY_CLI_DISABLE_AUTO_UPDATE": "true",
-		"NO_BROWSER":                  "1",
-		"BROWSER":                     "false",
-		"PATH":                        "/usr/local/bin:/usr/bin",
+		"AGY_CLI_DISABLE_AUTO_UPDATE":     "true",
+		"AGY_CLI_NONINTERACTIVE_HEADLESS": "1",
+		"NO_BROWSER":                      "1",
+		"BROWSER":                         "false",
 	} {
 		if got[key] != want {
 			t.Fatalf("env[%s] = %q, want %q", key, got[key], want)
@@ -716,6 +716,315 @@ func TestBuildAgyProbeEnvSuppressesBrowserAndStripsSecrets(t *testing.T) {
 			t.Fatalf("forbidden env key %s leaked into probe env", forbidden)
 		}
 	}
+
+	if runtime.GOOS == "windows" {
+		if got["PATH"] != "/usr/local/bin:/usr/bin" {
+			t.Fatalf("windows PATH = %q, want %q", got["PATH"], "/usr/local/bin:/usr/bin")
+		}
+	} else {
+		pathEntries := filepath.SplitList(got["PATH"])
+		if len(pathEntries) < 3 {
+			t.Fatalf("expected no-browser shim dir prepended to PATH, got %q", got["PATH"])
+		}
+		shimDir := pathEntries[0]
+		if rest := strings.Join(pathEntries[1:], string(os.PathListSeparator)); rest != "/usr/local/bin:/usr/bin" {
+			t.Fatalf("expected remaining PATH /usr/local/bin:/usr/bin, got %q", rest)
+		}
+		dirInfo, err := os.Stat(shimDir)
+		if err != nil {
+			t.Fatalf("stat shimDir %s: %v", shimDir, err)
+		}
+		if dirInfo.Mode().Perm() != 0o500 {
+			t.Fatalf("shimDir perm = %04o, want 0500 (read-only)", dirInfo.Mode().Perm())
+		}
+		for _, binName := range []string{"open", "xdg-open"} {
+			shimPath := filepath.Join(shimDir, binName)
+			fi, sErr := os.Stat(shimPath)
+			if sErr != nil {
+				t.Fatalf("stat shim %s: %v", shimPath, sErr)
+			}
+			if fi.Mode().Perm() != 0o755 {
+				t.Fatalf("shim %s perm = %04o, want 0755", binName, fi.Mode().Perm())
+			}
+			content, rErr := os.ReadFile(shimPath)
+			if rErr != nil {
+				t.Fatalf("read shim %s: %v", shimPath, rErr)
+			}
+			if string(content) != "#!/bin/sh\nexit 0\n" {
+				t.Fatalf("shim %s content = %q, want %q", binName, string(content), "#!/bin/sh\nexit 0\n")
+			}
+			// Execute each shim via PATH lookup inside sh to prove macOS /usr/bin/open
+			// is shadowed at the OS level and exits 0 without launching a browser.
+			cmd := exec.Command("/bin/sh", "-c", fmt.Sprintf("command -v %s && %s https://accounts.google.com/o/oauth2/auth", binName, binName))
+			cmd.Env = []string{"PATH=" + got["PATH"]}
+			out, runErr := cmd.CombinedOutput()
+			if runErr != nil {
+				t.Fatalf("exec intercepted %s failed: %v (%s)", binName, runErr, string(out))
+			}
+			if resolved := strings.TrimSpace(string(out)); resolved != shimPath {
+				t.Fatalf("command -v %s = %q, want shim %q", binName, resolved, shimPath)
+			}
+		}
+
+		// Calling buildAgyProbeEnv again must reuse the same process-wide shim dir
+		// and never double-prepend it if PATH already starts with shimDir.
+		env2 := buildAgyProbeEnv([]string{"PATH=" + got["PATH"]})
+		var path2 string
+		for _, kv := range env2 {
+			if k, v, ok := strings.Cut(kv, "="); ok && k == "PATH" {
+				path2 = v
+				break
+			}
+		}
+		if path2 != got["PATH"] {
+			t.Fatalf("expected process-wide shim reuse without duplicate prefix, got %q vs %q", path2, got["PATH"])
+		}
+	}
+
+	// Explicit user sign-in (`SanitizeACPEnv`) MUST NOT inherit silent headless
+	// probe guards or the no-browser PATH shim.
+	loginEnv := SanitizeACPEnv(base, nil)
+	for _, kv := range loginEnv {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if k == "AGY_CLI_NONINTERACTIVE_HEADLESS" {
+			t.Fatalf("SanitizeACPEnv for explicit login must not set AGY_CLI_NONINTERACTIVE_HEADLESS")
+		}
+		if k == "PATH" && v != "/usr/local/bin:/usr/bin" {
+			t.Fatalf("SanitizeACPEnv for explicit login must keep unmodified PATH, got %q", v)
+		}
+	}
+}
+
+func writeAgySpyExecutable(t *testing.T, dir, argsLogPath, envLogPath string) string {
+	t.Helper()
+	usageJSON := `{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Pro","buckets":[{"id":"gemini-pro-5h","name":"5h","window":"5h","remaining_fraction":0.8}]}]}}}`
+	if runtime.GOOS == "windows" {
+		p := filepath.Join(dir, "fake-agy.cmd")
+		script := fmt.Sprintf(
+			"@echo off\r\necho %%*>>\"%s\"\r\nset>>\"%s\"\r\nif \"%%1\"==\"--version\" (\r\n  echo 1.6.1\r\n  exit /b 0\r\n)\r\necho %s\r\nexit /b 0\r\n",
+			argsLogPath, envLogPath, usageJSON,
+		)
+		if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+			t.Fatalf("write windows spy script: %v", err)
+		}
+		return p
+	}
+	p := filepath.Join(dir, "fake-agy")
+	script := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$*" >> %q
+env > %q
+if [ "$1" = "--version" ]; then
+  printf '1.6.1\n'
+  exit 0
+fi
+printf '%%s\n' '%s'
+exit 0
+`, argsLogPath, envLogPath, usageJSON)
+	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+		t.Fatalf("write posix spy script: %v", err)
+	}
+	if err := os.Chmod(p, 0o755); err != nil {
+		t.Fatalf("chmod posix spy script: %v", err)
+	}
+	return p
+}
+
+func TestDefaultAgyUsageProbeSkipsUnseededEmptyHomeWithoutSubprocess(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	t.Setenv("ELLO_DISABLE_LIVE_HARNESS_PROBE", "")
+	t.Setenv("DISPLAY", ":0")
+
+	spyDir := t.TempDir()
+	argsLog := filepath.Join(spyDir, "args.log")
+	envLog := filepath.Join(spyDir, "env.log")
+	spyBin := writeAgySpyExecutable(t, spyDir, argsLog, envLog)
+
+	// 1. Unseeded empty HOME MUST short-circuit inside defaultAgyUsageProbe
+	//    with zero subprocess spawns and classify as missing_credentials.
+	emptyHome := t.TempDir()
+	t.Setenv("HOME", emptyHome)
+	t.Setenv("USERPROFILE", emptyHome)
+
+	unseeded := NewAdapter(Options{
+		Binary:  spyBin,
+		HomeDir: emptyHome,
+	})
+	defer func() { _ = unseeded.Close() }()
+
+	snap, err := unseeded.Quota.Get(ctx)
+	if err != nil {
+		t.Fatalf("unseeded Quota.Get error = %v", err)
+	}
+	if snap.Status != QuotaStatusMissingCredentials {
+		t.Fatalf("unseeded Quota.Get status = %q, want %q (err=%v)", snap.Status, QuotaStatusMissingCredentials, snap.ErrorMessage)
+	}
+	if snap.ErrorMessage == nil || !strings.Contains(*snap.ErrorMessage, "unauthenticated: no local AGY auth seed") {
+		t.Fatalf("unseeded Quota.Get error_message = %v, want unauthenticated seed message", snap.ErrorMessage)
+	}
+	if limits := unseeded.Quota.ToUsageLimits(ctx); limits != nil {
+		t.Fatalf("expected nil ToUsageLimits on unseeded HOME, got %+v", limits)
+	}
+	if _, statErr := os.Stat(argsLog); !os.IsNotExist(statErr) {
+		raw, _ := os.ReadFile(argsLog)
+		t.Fatalf("expected zero subprocesses on unseeded HOME, but spy ran with args: %s", string(raw))
+	}
+
+	// 2. Seeded HOME runs defaultAgyUsageProbe with hardened buildAgyProbeEnv
+	//    (AGY_CLI_NONINTERACTIVE_HEADLESS=1, DISPLAY stripped, no-browser PATH shim).
+	seededHome := t.TempDir()
+	seedCache := filepath.Join(seededHome, ".gemini", agyDefaultAppDataDir, "cache")
+	if err := os.MkdirAll(seedCache, 0o700); err != nil {
+		t.Fatalf("mkdir seed cache: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(seedCache, "onboarding.json"), []byte(`{"onboardingComplete":true}`), 0o600); err != nil {
+		t.Fatalf("write onboarding seed: %v", err)
+	}
+
+	seeded := NewAdapter(Options{
+		Binary:  spyBin,
+		HomeDir: seededHome,
+	})
+	defer func() { _ = seeded.Close() }()
+
+	snap2, err := seeded.Quota.Get(ctx)
+	if err != nil {
+		t.Fatalf("seeded Quota.Get error = %v", err)
+	}
+	if snap2.Status != QuotaStatusOK || len(snap2.Buckets) != 1 || snap2.Buckets[0].UsedPercent != 20 {
+		t.Fatalf("seeded Quota.Get unexpected snapshot: %+v", snap2)
+	}
+	if limits := seeded.Quota.ToUsageLimits(ctx); limits == nil || len(limits.Buckets) != 1 || limits.Buckets[0].UsedPercent != 20 {
+		t.Fatalf("seeded ToUsageLimits unexpected result: %+v", limits)
+	}
+	rawEnv, err := os.ReadFile(envLog)
+	if err != nil {
+		t.Fatalf("read spy env log: %v", err)
+	}
+	envText := string(rawEnv)
+	for _, wantLine := range []string{
+		"AGY_CLI_NONINTERACTIVE_HEADLESS=1",
+		"NO_BROWSER=1",
+		"BROWSER=false",
+		"SSH_CONNECTION=",
+	} {
+		if !strings.Contains(envText, wantLine) {
+			t.Fatalf("expected %q in defaultAgyUsageProbe subprocess env:\n%s", wantLine, envText)
+		}
+	}
+	if strings.Contains(envText, "\nDISPLAY=") || strings.HasPrefix(envText, "DISPLAY=") {
+		t.Fatalf("DISPLAY must be stripped from defaultAgyUsageProbe env:\n%s", envText)
+	}
+	if runtime.GOOS != "windows" {
+		shimDir := ensureAgyNoBrowserShimDir()
+		if shimDir == "" || !strings.Contains(envText, "PATH="+shimDir) {
+			t.Fatalf("expected PATH prefixed with no-browser shim %q in defaultAgyUsageProbe env:\n%s", shimDir, envText)
+		}
+	}
+}
+
+func TestAgyEnvDisableLiveHarnessProbeSuppressesACPAndQuota(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	cases := []struct {
+		name             string
+		envVal           string
+		disableLiveProbe bool
+	}{
+		{name: "env=1", envVal: "1"},
+		{name: "env=true", envVal: "true"},
+		{name: "env=TRUE with whitespace", envVal: " TRUE "},
+		{name: "option DisableLiveProbe=true", envVal: "", disableLiveProbe: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ELLO_DISABLE_LIVE_HARNESS_PROBE", tc.envVal)
+
+			seededHome := t.TempDir()
+			seedCache := filepath.Join(seededHome, ".gemini", agyDefaultAppDataDir, "cache")
+			if err := os.MkdirAll(seedCache, 0o700); err != nil {
+				t.Fatalf("mkdir seed cache: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(seedCache, "onboarding.json"), []byte(`{"onboardingComplete":true}`), 0o600); err != nil {
+				t.Fatalf("write onboarding seed: %v", err)
+			}
+			t.Setenv("HOME", seededHome)
+			t.Setenv("USERPROFILE", seededHome)
+
+			spyDir := t.TempDir()
+			argsLog := filepath.Join(spyDir, "args.log")
+			envLog := filepath.Join(spyDir, "env.log")
+			spyBin := writeAgySpyExecutable(t, spyDir, argsLog, envLog)
+
+			adapter := NewAdapter(Options{
+				Binary:           spyBin,
+				HomeDir:          seededHome,
+				DisableLiveProbe: tc.disableLiveProbe,
+			})
+			defer func() { _ = adapter.Close() }()
+
+			if adapter.liveProbeEnabled {
+				t.Fatalf("expected liveProbeEnabled=false for %s", tc.name)
+			}
+
+			probeRes, err := adapter.Probe(ctx)
+			if err != nil {
+				t.Fatalf("Probe error = %v", err)
+			}
+			if !probeRes.Installed {
+				t.Fatalf("expected spy binary Installed=true, got %+v", probeRes)
+			}
+
+			snapGet, err := adapter.Quota.Get(ctx)
+			if err != nil {
+				t.Fatalf("Quota.Get error = %v", err)
+			}
+			if snapGet.Status != QuotaStatusUnavailable || len(snapGet.Buckets) != 0 {
+				t.Fatalf("Quota.Get = %+v, want status=unavailable with 0 buckets", snapGet)
+			}
+
+			snapRef, err := adapter.Quota.Refresh(ctx)
+			if err != nil {
+				t.Fatalf("Quota.Refresh error = %v", err)
+			}
+			if snapRef.Status != QuotaStatusUnavailable || len(snapRef.Buckets) != 0 {
+				t.Fatalf("Quota.Refresh = %+v, want status=unavailable with 0 buckets", snapRef)
+			}
+
+			if limits := adapter.Quota.ToUsageLimits(ctx); limits != nil {
+				t.Fatalf("ToUsageLimits = %+v, want nil when live probe disabled", limits)
+			}
+
+			rawArgs, _ := os.ReadFile(argsLog)
+			argsText := string(rawArgs)
+			if strings.Contains(argsText, "acp") || strings.Contains(argsText, "/usage") {
+				t.Fatalf("expected zero live acp or /usage subprocesses when disabled, got invocations:\n%s", argsText)
+			}
+		})
+	}
+
+	// Explicit injected QuotaProbeFunc continues to work even when ELLO_DISABLE_LIVE_HARNESS_PROBE=1.
+	t.Run("injected QuotaProbeFunc still runs when env disables live probe", func(t *testing.T) {
+		t.Setenv("ELLO_DISABLE_LIVE_HARNESS_PROBE", "1")
+		adapter := NewAdapter(Options{
+			Binary: "agy",
+			QuotaProbeFunc: func(_ context.Context) ([]byte, error) {
+				return []byte(`{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"AGY","buckets":[{"id":"b1","name":"5h","window":"5h","remaining_fraction":0.5}]}]}}}`), nil
+			},
+		})
+		defer func() { _ = adapter.Close() }()
+
+		snap, err := adapter.Quota.Get(ctx)
+		if err != nil || snap.Status != QuotaStatusOK || len(snap.Buckets) != 1 || snap.Buckets[0].UsedPercent != 50 {
+			t.Fatalf("expected injected QuotaProbeFunc to succeed, got snap=%+v err=%v", snap, err)
+		}
+	})
 }
 
 func TestAgySilentProbeSkipsSubprocessOnEmptyHomeAndHonorsCacheInvalidation(t *testing.T) {

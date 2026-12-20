@@ -439,3 +439,109 @@ func TestVisualsHTMLTokenizerEdgeCases(t *testing.T) {
 		t.Fatalf("expected remote URL not hydrated in LocalImages")
 	}
 }
+
+func TestUsageReportByModelAggregation(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t, nil, nil)
+
+	overrideModel := "claude-sonnet-4-6"
+	sessOverride, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID:         fx.botA,
+		HarnessID:     harnessPtr(sse.HarnessClaude),
+		ModelOverride: &overrideModel,
+		Title:         "Model Override Session",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession override: %v", err)
+	}
+	sessExplicit, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID:     fx.botB,
+		HarnessID: harnessPtr(sse.HarnessNative),
+		Title:     "Explicit Model Session",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession explicit: %v", err)
+	}
+
+	nowISO := dal.FormatISO(time.Now().UTC())
+	// 1. Explicit model field in usage_json (2 runs aggregated into one bucket).
+	uKimi1 := `{"model":"kimi-code-cn/k3.1-pro","input_tokens":1000,"output_tokens":400,"cache_read_tokens":300,"cache_write_tokens":50}`
+	uKimi2 := `{"model_id":"kimi-code-cn/k3.1-pro","input_tokens":500,"output_tokens":200,"cached_tokens":100}`
+	// 2. Missing model in usage_json falls back to session.model_override ("claude-sonnet-4-6").
+	uClaude := `{"input_tokens":800,"output_tokens":300,"cache_read_tokens":400,"cache_write_tokens":100}`
+	// 3. Missing model in usage_json and session falls back to bot.default_model ("gpt-5.4").
+	uFallback := `{"input_tokens":100,"output_tokens":50}`
+
+	if err := fx.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		for _, r := range []*model.Run{
+			{
+				ID: "run_bm_1", SessionID: sessExplicit.ID, BotID: fx.botB,
+				HarnessID: string(sse.HarnessNative), Status: string(scheduler.RunStatusCompleted),
+				TriggerKind: "user", Priority: scheduler.PriorityInteractive,
+				UsageJSON: &uKimi1, CostUSDEst: 0.04, CacheSavingsUSDEst: 0.005,
+				StartedAt: &nowISO, EndedAt: &nowISO, CreatedAt: nowISO,
+			},
+			{
+				ID: "run_bm_2", SessionID: sessExplicit.ID, BotID: fx.botB,
+				HarnessID: string(sse.HarnessNative), Status: string(scheduler.RunStatusCompleted),
+				TriggerKind: "user", Priority: scheduler.PriorityInteractive,
+				UsageJSON: &uKimi2, CostUSDEst: 0.02, CacheSavingsUSDEst: 0.002,
+				StartedAt: &nowISO, EndedAt: &nowISO, CreatedAt: nowISO,
+			},
+			{
+				ID: "run_bm_3", SessionID: sessOverride.ID, BotID: fx.botA,
+				HarnessID: string(sse.HarnessClaude), Status: string(scheduler.RunStatusCompleted),
+				TriggerKind: "user", Priority: scheduler.PriorityInteractive,
+				UsageJSON: &uClaude, CostUSDEst: 0.12, CacheSavingsUSDEst: 0.015,
+				StartedAt: &nowISO, EndedAt: &nowISO, CreatedAt: nowISO,
+			},
+			{
+				ID: "run_bm_4", SessionID: sessExplicit.ID, BotID: fx.botB,
+				HarnessID: string(sse.HarnessCodex), Status: string(scheduler.RunStatusCompleted),
+				TriggerKind: "user", Priority: scheduler.PriorityInteractive,
+				UsageJSON: &uFallback, CostUSDEst: 0.01,
+				StartedAt: &nowISO, EndedAt: &nowISO, CreatedAt: nowISO,
+			},
+		} {
+			if err := tx.Run.WithContext(ctx).Create(r); err != nil {
+				return nil, err
+			}
+		}
+		return nil, nil
+	}); err != nil {
+		t.Fatalf("seed by_model runs: %v", err)
+	}
+
+	report, err := fx.svc.GetUsage(ctx, session.UsageQuery{Window: session.UsageWindow7d})
+	if err != nil {
+		t.Fatalf("GetUsage: %v", err)
+	}
+	if len(report.ByModel) != 3 {
+		t.Fatalf("expected 3 by_model buckets, got %d: %+v", len(report.ByModel), report.ByModel)
+	}
+	// Sorted descending by CostUSDEst: claude-sonnet-4-6 (0.12) > kimi-code-cn/k3.1-pro (0.06) > default (0.01).
+	if report.ByModel[0].Model != "claude-sonnet-4-6" || report.ByModel[0].Harness != sse.HarnessClaude ||
+		report.ByModel[0].RunCount != 1 || report.ByModel[0].InputTokens != 800 || report.ByModel[0].OutputTokens != 300 ||
+		report.ByModel[0].CachedTokens != 500 || report.ByModel[0].CostUSDEst != 0.12 {
+		t.Fatalf("unexpected top by_model bucket: %+v", report.ByModel[0])
+	}
+	if report.ByModel[1].Model != "kimi-code-cn/k3.1-pro" || report.ByModel[1].Harness != sse.HarnessNative ||
+		report.ByModel[1].RunCount != 2 || report.ByModel[1].InputTokens != 1500 || report.ByModel[1].OutputTokens != 600 ||
+		report.ByModel[1].CachedTokens != 450 || report.ByModel[1].CacheReadTokens != 400 ||
+		report.ByModel[1].CacheWriteTokens != 50 || report.ByModel[1].CostUSDEst != 0.06 {
+		t.Fatalf("unexpected second by_model bucket: %+v", report.ByModel[1])
+	}
+	if report.ByModel[2].Model != "gpt-5.4" || report.ByModel[2].Harness != sse.HarnessCodex ||
+		report.ByModel[2].RunCount != 1 || report.ByModel[2].CostUSDEst != 0.01 {
+		t.Fatalf("unexpected third by_model bucket: %+v", report.ByModel[2])
+	}
+
+	// Harness filter must scope by_model to that harness only.
+	filtered, err := fx.svc.GetUsage(ctx, session.UsageQuery{Window: session.UsageWindow7d, Harness: sse.HarnessNative})
+	if err != nil {
+		t.Fatalf("GetUsage filtered: %v", err)
+	}
+	if len(filtered.ByModel) != 1 || filtered.ByModel[0].Model != "kimi-code-cn/k3.1-pro" {
+		t.Fatalf("expected 1 filtered by_model bucket, got %+v", filtered.ByModel)
+	}
+}

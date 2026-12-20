@@ -12,6 +12,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
+	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
@@ -24,6 +25,88 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/tracer"
 )
+
+// botOfferCreatorAdapter bridges session.BotOfferCreatorPort to bot.Service and
+// connector/core.Manager so accepting a Bot creation offer atomically creates
+// the Bot, authorizes its requested connector ACLs, and rolls back the Bot if
+// any connector authorization fails.
+type botOfferCreatorAdapter struct {
+	bundle *domainBundle
+}
+
+var _ sessionsvc.BotOfferCreatorPort = (*botOfferCreatorAdapter)(nil)
+
+// CreateBotForOffer creates the proposed Bot and grants every requested
+// connector_bot_acl entry, rolling back the newly created Bot on grant failure.
+func (a *botOfferCreatorAdapter) CreateBotForOffer(
+	ctx context.Context,
+	in sessionsvc.AtomicBotOfferCreateInput,
+) (*sessionsvc.AtomicBotOfferCreatedBot, error) {
+	if a == nil || a.bundle == nil || a.bundle.botSvc == nil {
+		return nil, errno.ServiceUnavailable.WithMessage("Bot service is not configured.")
+	}
+	if len(in.ConnectorIDs) > 0 {
+		if a.bundle.connectorMgr == nil {
+			return nil, errno.ServiceUnavailable.WithMessage("Connector manager is not configured.")
+		}
+		for _, cid := range in.ConnectorIDs {
+			if _, err := a.bundle.connectorMgr.Get(ctx, cid); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	var initialSoul *string
+	if trimmed := strings.TrimSpace(in.InitialSoul); trimmed != "" {
+		formatted := trimmed + "\n"
+		if !strings.HasPrefix(trimmed, "# ") && !strings.HasPrefix(trimmed, "#\t") {
+			formatted = fmt.Sprintf("# %s\n\n%s\n", in.Name, trimmed)
+		}
+		initialSoul = &formatted
+	}
+	role := strings.TrimSpace(in.Role)
+	if role == "" {
+		role = in.Name
+	}
+	created, err := a.bundle.botSvc.Create(ctx, botsvc.CreateBotInput{
+		Name:                  in.Name,
+		Role:                  role,
+		AvatarRef:             in.AvatarRef,
+		DefaultHarnessID:      string(in.DefaultHarnessID),
+		DefaultModel:          in.DefaultModel,
+		DefaultEffort:         in.DefaultEffort,
+		DefaultFast:           in.DefaultFast,
+		DefaultPermissionMode: in.DefaultPermissionMode,
+		ToolsConfig: &botsvc.ToolsConfig{
+			Web:         in.ToolsConfig.Web,
+			Browser:     in.ToolsConfig.Browser,
+			Terminal:    in.ToolsConfig.Terminal,
+			ComputerUse: in.ComputerUse,
+		},
+		ProjectIDs:  in.ProjectIDs,
+		InitialSoul: initialSoul,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	for _, cid := range in.ConnectorIDs {
+		if _, grantErr := a.bundle.connectorMgr.GrantBotACL(ctx, cid, created.ID); grantErr != nil {
+			// Roll back the newly created Bot so no partially-authorized Bot remains.
+			_, _ = a.bundle.botSvc.Delete(context.WithoutCancel(ctx), created.ID, botsvc.DeleteBotOptions{
+				Mode:               botsvc.DeleteHard,
+				AllowOrphanArchive: true,
+			})
+			return nil, grantErr
+		}
+	}
+
+	return &sessionsvc.AtomicBotOfferCreatedBot{
+		BotID:     created.ID,
+		BotName:   created.Name,
+		AvatarRef: cloneOptionalString(created.AvatarRef),
+	}, nil
+}
 
 // workItemCommentWakeAdapter bridges workitem.CommentWakePort to the Session
 // RunScheduler so user comments on a Work Item wake the associated Bot session.

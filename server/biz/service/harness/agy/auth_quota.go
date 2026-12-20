@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -837,6 +838,8 @@ type QuotaOptions struct {
 	Binary           string
 	CmdFactory       core.CommandFactory
 	ProbeFunc        UsageProbeFunc
+	SkipUnseededFn   func() bool
+	Disabled         bool
 	Breaker          *CircuitBreaker
 	LoginRevisionFn  func() int64
 	Redactor         *eventbus.SecretRedactor
@@ -853,6 +856,7 @@ type QuotaOptions struct {
 // `golang.org/x/sync/singleflight` deduplication, and login-revision race protection.
 type QuotaPoller struct {
 	probeFn         UsageProbeFunc
+	disabled        bool
 	breaker         *CircuitBreaker
 	loginRevisionFn func() int64
 	redactor        *eventbus.SecretRedactor
@@ -887,10 +891,21 @@ func NewQuotaPoller(opts QuotaOptions) *QuotaPoller {
 		if bin == "" {
 			bin = "agy"
 		}
-		probeFn = defaultAgyUsageProbe(bin, opts.CmdFactory)
+		skipUnseededFn := opts.SkipUnseededFn
+		if skipUnseededFn == nil && opts.CmdFactory == nil {
+			skipUnseededFn = func() bool {
+				home, err := os.UserHomeDir()
+				if err != nil {
+					return true
+				}
+				return !hasLocalAgyAuthSeed(home)
+			}
+		}
+		probeFn = defaultAgyUsageProbe(bin, opts.CmdFactory, skipUnseededFn)
 	}
 	return &QuotaPoller{
 		probeFn:         probeFn,
+		disabled:        opts.Disabled,
 		breaker:         opts.Breaker,
 		loginRevisionFn: opts.LoginRevisionFn,
 		redactor:        core.DefaultRedactor(opts.Redactor),
@@ -911,13 +926,16 @@ func positiveOrDefault(d, fallback time.Duration) time.Duration {
 	return fallback
 }
 
-func defaultAgyUsageProbe(binary string, factory core.CommandFactory) UsageProbeFunc {
+func defaultAgyUsageProbe(binary string, factory core.CommandFactory, skipUnseededFn func() bool) UsageProbeFunc {
 	return func(ctx context.Context) ([]byte, error) {
+		if skipUnseededFn != nil && skipUnseededFn() {
+			return nil, errors.New("unauthenticated: no local AGY auth seed")
+		}
 		argv := []string{"-p", "/usage", "--output-format", "json", "--print-timeout", "20s"}
 		if err := AssertNotToollessProxyArgv(argv); err != nil {
 			return nil, err
 		}
-		env := SanitizeACPEnv(core.BaseHostEnv(), nil)
+		env := buildAgyProbeEnv(core.BaseHostEnv())
 		probeCtx, cancel := context.WithTimeout(ctx, agyUsageTimeout)
 		defer cancel()
 		stdout, stderr, code, err := core.RunGuardedCommandOutput(
@@ -937,6 +955,9 @@ func defaultAgyUsageProbe(binary string, factory core.CommandFactory) UsageProbe
 // Get returns the cached AGY quota snapshot, coalescing concurrent refreshes
 // via singleflight when uncached or past the 5-minute debounce window.
 func (p *QuotaPoller) Get(ctx context.Context) (QuotaSnapshot, error) {
+	if p.disabled {
+		return QuotaSnapshot{Status: QuotaStatusUnavailable, Buckets: []QuotaBucket{}}, nil
+	}
 	now := p.clock()
 	curRev := p.currentLoginRev()
 
@@ -958,6 +979,9 @@ func (p *QuotaPoller) Get(ctx context.Context) (QuotaSnapshot, error) {
 // Refresh forces a quota refresh subject to the 30-second force-refresh guard
 // (bypassed automatically after a login-revision bump) with singleflight deduplication.
 func (p *QuotaPoller) Refresh(ctx context.Context) (QuotaSnapshot, error) {
+	if p.disabled {
+		return QuotaSnapshot{Status: QuotaStatusUnavailable, Buckets: []QuotaBucket{}}, nil
+	}
 	now := p.clock()
 	curRev := p.currentLoginRev()
 
@@ -1011,8 +1035,13 @@ func (p *QuotaPoller) InvalidateOnSignIn() {
 	p.flight.Forget("quota")
 }
 
-// ToUsageLimits adapts AGY quota buckets into *session.QuotaSnapshotForUsage for GET /v1/usage.
+// ToUsageLimits adapts AGY quota buckets into *session.QuotaSnapshotForUsage
+// for GET /v1/usage. Unseeded homes and disabled live probes short-circuit
+// immediately inside Get without spawning a host subprocess.
 func (p *QuotaPoller) ToUsageLimits(ctx context.Context) *session.QuotaSnapshotForUsage {
+	if p == nil {
+		return nil
+	}
 	snap, err := p.Get(ctx)
 	if err != nil || len(snap.Buckets) == 0 {
 		return nil

@@ -1,6 +1,6 @@
 package model
 
-// AllModels returns zero-value instances for all 44 Ello control-plane GORM
+// AllModels returns zero-value instances for all 43 Ello control-plane GORM
 // entity structs in deterministic domain order. It is consumed by cmd/gen and
 // schema verification tests.
 func AllModels() []any {
@@ -48,10 +48,9 @@ func AllModels() []any {
 		Workflow{},
 		WorkflowRun{},
 		OnceWait{},
-		// Browser (3)
+		// Browser (2)
 		BrowserProfile{},
 		BrowserTab{},
-		PageAnnotation{},
 		// GitHub Snapshots (1)
 		GitHubObjectSnapshot{},
 		// Devices & Pairing (2)

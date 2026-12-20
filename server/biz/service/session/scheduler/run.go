@@ -329,13 +329,14 @@ type RunExecRequest struct {
 	EventBus                *sse.EventBus
 }
 
-// RunUsage holds token counts reported by a completed run.
+// RunUsage holds token counts and resolved model identity reported by a completed run.
 type RunUsage struct {
-	InputTokens      int64 `json:"input_tokens"`
-	OutputTokens     int64 `json:"output_tokens"`
-	CacheReadTokens  int64 `json:"cache_read_tokens"`
-	CacheWriteTokens int64 `json:"cache_write_tokens"`
-	ReasoningTokens  int64 `json:"reasoning_tokens,omitempty"`
+	Model            string `json:"model,omitempty"`
+	InputTokens      int64  `json:"input_tokens"`
+	OutputTokens     int64  `json:"output_tokens"`
+	CacheReadTokens  int64  `json:"cache_read_tokens"`
+	CacheWriteTokens int64  `json:"cache_write_tokens"`
+	ReasoningTokens  int64  `json:"reasoning_tokens,omitempty"`
 }
 
 // RunOutcome summarizes the terminal result of an executed run.
@@ -569,6 +570,9 @@ func (s *RunScheduler) invokeRunner(
 	}
 
 	outcome, waitErr := handle.Wait(ctx)
+	if outcome.Usage != nil && strings.TrimSpace(outcome.Usage.Model) == "" && strings.TrimSpace(req.Model) != "" {
+		outcome.Usage.Model = strings.TrimSpace(req.Model)
+	}
 	if waitErr != nil {
 		// Preserve partial AssistantText, HarnessRef, Usage, HasFileChanges, and
 		// ContextTokens collected before cancellation or failure so terminal

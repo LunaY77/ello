@@ -428,13 +428,15 @@ func (h *Handler) internalHandoffResume(ctx context.Context, c *app.RequestConte
 	if strings.TrimSpace(via) == "" {
 		via = "agent_cli"
 	}
-	tab, resolvedID, err := h.browser.ResumeHandoff(
-		ctx, req.GetBrowserTabId(), req.GetAction(), req.Note, req.ExpectedArgsHash, via,
+	return h.browser.ResumeHandoff(
+		ctx,
+		req.GetBrowserTabId(),
+		req.GetAction(),
+		req.Note,
+		req.ExpectedArgsHash,
+		via,
+		req.ExpectedControlEpoch,
 	)
-	if err != nil {
-		return nil, err
-	}
-	return browser.HandoffResumeResponse{Tab: tab, ResolvedInboxItemID: resolvedID}, nil
 }
 
 func internalSecretRefToDomain(ref *bridgemodel.InternalBrowserSecretRef) *autoports.SecretRef {

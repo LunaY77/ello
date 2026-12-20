@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/LunaY77/ello/server/biz/service/harness/agy"
@@ -66,6 +67,9 @@ func (h *bridgedRunHandle) ForceKill(ctx context.Context) error {
 func (h *bridgedRunHandle) Wait(ctx context.Context) (scheduler.RunOutcome, error) {
 	defer h.runCleanup()
 	out, err := h.inner.Wait(ctx)
+	if out.Usage != nil && strings.TrimSpace(out.Usage.Model) == "" && strings.TrimSpace(h.modelID) != "" {
+		out.Usage.Model = strings.TrimSpace(h.modelID)
+	}
 	if out.CostUSDEst == 0 && out.Usage != nil {
 		out.CostUSDEst, out.CacheSavingsUSDEst = core.EstimateRunCostUSD(h.harnessID, h.modelID, out.Usage)
 	}

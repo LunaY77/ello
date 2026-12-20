@@ -1,8 +1,7 @@
 // Package browser implements Ello's browser automation control plane:
 // isolated browser profiles, tab ownership ledger, single and batched action
 // execution, bounded LRU unified-diff accessibility snapshots, 18-category
-// human-handoff boundary detection, headless browser pool fallback, and design
-// mode page annotations.
+// human-handoff boundary detection, and headless browser pool fallback.
 //
 // Security & Concurrency Invariants:
 //   - All browser identifiers use the canonical browser_tab_id (btab_*) contract;
@@ -110,18 +109,6 @@ type TabUpdatedEvent struct {
 	Status       string       `json:"status,omitempty"`
 }
 
-// DesignAnnotationsChangedEvent is the strongly typed Global SSE payload
-// emitted on design.annotations_changed notifications.
-type DesignAnnotationsChangedEvent struct {
-	AnnotationID string  `json:"annotation_id"`
-	SessionID    string  `json:"session_id"`
-	BrowserTabID *string `json:"browser_tab_id,omitempty"`
-	Intent       string  `json:"intent"`
-	Priority     string  `json:"priority"`
-	Status       string  `json:"status"`
-	Revision     int64   `json:"revision"`
-}
-
 // AgentCursorEvent is the strongly typed Session SSE payload emitted on
 // browser.agent_cursor frames.
 type AgentCursorEvent struct {
@@ -143,11 +130,10 @@ type HandoffRequiredEvent struct {
 	Message      string                `json:"message"`
 }
 
-// RealtimePublisher receives typed browser and design realtime notifications
+// RealtimePublisher receives typed browser realtime notifications
 // for broadcast onto Global SSE and Session SSE streams.
 type RealtimePublisher interface {
 	PublishBrowserTabUpdated(ctx context.Context, op string, payload TabUpdatedEvent)
-	PublishDesignAnnotationsChanged(ctx context.Context, op string, payload DesignAnnotationsChangedEvent)
 	PublishBrowserAgentCursor(ctx context.Context, sessionID string, harness sse.HarnessID, runID *string, payload AgentCursorEvent)
 	PublishBrowserHandoffRequired(ctx context.Context, sessionID string, harness sse.HarnessID, runID *string, payload HandoffRequiredEvent)
 }
@@ -455,41 +441,6 @@ func (c ExecutionContext) Normalized() (ExecutionContext, error) {
 	return out, nil
 }
 
-// PageAnnotationView is the read-only projection of a Design Mode page annotation.
-type PageAnnotationView struct {
-	ID           string          `json:"id"`
-	SessionID    string          `json:"session_id"`
-	BrowserTabID *string         `json:"browser_tab_id"`
-	Intent       string          `json:"intent"`
-	Priority     string          `json:"priority"`
-	Payload      json.RawMessage `json:"payload"`
-	Status       string          `json:"status"`
-	Revision     int64           `json:"revision"`
-	CreatedAt    string          `json:"created_at"`
-	UpdatedAt    string          `json:"updated_at"`
-}
-
-// CreateAnnotationInput captures validated inputs for creating a page annotation.
-type CreateAnnotationInput struct {
-	SessionID    string
-	BrowserTabID *string
-	Intent       string
-	Priority     string
-	Payload      json.RawMessage
-}
-
-// UpdateAnnotationInput captures partial updates for a page annotation with
-// optimistic concurrency revision checks.
-type UpdateAnnotationInput struct {
-	ExpectedRevision  int64
-	Intent            *string
-	Priority          *string
-	Payload           json.RawMessage
-	Status            *string
-	BrowserTabID      *string
-	ClearBrowserTabID bool
-}
-
 // HTTP response envelopes shared with biz/handler/automation.
 
 // ProfileListResponse is the JSON envelope for GET /v1/browser/profiles.
@@ -511,6 +462,8 @@ type HandoffTakeoverResponse struct {
 type HandoffResumeResponse struct {
 	Tab                 TabView `json:"tab"`
 	ResolvedInboxItemID *string `json:"resolved_inbox_item_id"`
+	SessionWoken        *bool   `json:"session_woken,omitempty"`
+	WakeRunID           *string `json:"wake_run_id,omitempty"`
 }
 
 // InternalBrowserCloseData is returned inside data for POST /internal/v1/browser/close.

@@ -535,14 +535,55 @@ message HandoverSessionView {
   bool active_run_interrupted = 11 [(api.go_tag) = 'json:"active_run_interrupted"'];
 }
 
+// BotOfferToolsConfigOverride specifies optional per-tool toggles when resolving a Bot offer.
+message BotOfferToolsConfigOverride {
+  optional bool web = 1 [(api.body) = "web"];
+  optional bool browser = 2 [(api.body) = "browser"];
+  optional bool terminal = 3 [(api.body) = "terminal"];
+  optional bool computer_use = 4 [(api.body) = "computer_use"];
+}
+
+// BotOfferProposalOverride carries optional overrides applied on top of the
+// original Bot creation proposal when approving an offer atomically on the server.
+message BotOfferProposalOverride {
+  optional string name = 1 [(api.body) = "name"];
+  optional string role = 2 [(api.body) = "role"];
+  optional string avatar_ref = 3 [(api.body) = "avatar_ref"];
+  optional string initial_soul = 4 [(api.body) = "initial_soul"];
+  optional string default_harness_id = 5 [(api.body) = "default_harness_id"];
+  optional string default_model = 6 [(api.body) = "default_model"];
+  optional string default_effort = 7 [(api.body) = "default_effort"];
+  optional bool default_fast = 8 [(api.body) = "default_fast"];
+  optional string default_permission_mode = 9 [(api.body) = "default_permission_mode"];
+  repeated string project_ids = 10 [(api.body) = "project_ids"];
+  optional BotOfferToolsConfigOverride tools_config = 11 [(api.body) = "tools_config"];
+  repeated string connector_ids = 12 [(api.body) = "connector_ids"];
+}
+
 // ResolveBotOfferRequest resolves an inline Bot creation offer card.
+// Callers may supply either legacy status (+ optional created_bot_id) or
+// action ("accept" | "approve" | "dismiss" | "reopen") with optional proposal overrides.
 message ResolveBotOfferRequest {
   string sid = 1 [(api.path) = "sid"];
   string offer_id = 2 [(api.path) = "offer_id"];
-  string status = 3 [(api.body) = "status"];
+  optional string status = 3 [(api.body) = "status"];
   optional string created_bot_id = 4 [(api.body) = "created_bot_id"];
   optional string created_bot_name = 5 [(api.body) = "created_bot_name"];
   optional string created_bot_avatar_ref = 6 [(api.body) = "created_bot_avatar_ref"];
+  optional string action = 7 [(api.body) = "action"];
+  optional BotOfferProposalOverride override_proposal = 8 [(api.body) = "override_proposal"];
+  optional string name = 9 [(api.body) = "name"];
+  optional string role = 10 [(api.body) = "role"];
+  optional string avatar_ref = 11 [(api.body) = "avatar_ref"];
+  optional string initial_soul = 12 [(api.body) = "initial_soul"];
+  optional string default_harness_id = 13 [(api.body) = "default_harness_id"];
+  optional string default_model = 14 [(api.body) = "default_model"];
+  optional string default_effort = 15 [(api.body) = "default_effort"];
+  optional bool default_fast = 16 [(api.body) = "default_fast"];
+  optional string default_permission_mode = 17 [(api.body) = "default_permission_mode"];
+  repeated string project_ids = 18 [(api.body) = "project_ids"];
+  optional BotOfferToolsConfigOverride tools_config = 19 [(api.body) = "tools_config"];
+  repeated string connector_ids = 20 [(api.body) = "connector_ids"];
 }
 
 // ResolveBotOfferResponse returns the persisted bot offer resolution metadata.
@@ -556,6 +597,8 @@ message ResolveBotOfferResponse {
   optional string created_bot_name = 7;
   optional string created_bot_avatar_ref = 8;
   string resolved_at = 9 [(api.go_tag) = 'json:"resolved_at"'];
+  optional bool session_woken = 10;
+  optional string wake_run_id = 11;
 }
 
 // ============================================================================
@@ -625,6 +668,22 @@ message UsageByHarnessItemView {
   double token_share = 12 [(api.go_tag) = 'json:"token_share"'];
 }
 
+// UsageByModelItemView aggregates FinOps totals for one (model, harness) pair.
+message UsageByModelItemView {
+  string model = 1 [(api.go_tag) = 'json:"model"'];
+  string harness = 2 [(api.go_tag) = 'json:"harness"'];
+  int64 run_count = 3 [(api.go_tag) = 'json:"run_count"'];
+  int64 session_count = 4 [(api.go_tag) = 'json:"session_count"'];
+  int64 input_tokens = 5 [(api.go_tag) = 'json:"input_tokens"'];
+  int64 output_tokens = 6 [(api.go_tag) = 'json:"output_tokens"'];
+  int64 cached_tokens = 7 [(api.go_tag) = 'json:"cached_tokens"'];
+  int64 cache_read_tokens = 8 [(api.go_tag) = 'json:"cache_read_tokens"'];
+  int64 cache_write_tokens = 9 [(api.go_tag) = 'json:"cache_write_tokens"'];
+  int64 total_tokens = 10 [(api.go_tag) = 'json:"total_tokens"'];
+  double cost_usd_est = 11 [(api.go_tag) = 'json:"cost_usd_est"'];
+  double cache_savings_usd_est = 12 [(api.go_tag) = 'json:"cache_savings_usd_est"'];
+}
+
 // UsageDailyPointView represents one UTC calendar day in GET /v1/usage daily_series.
 message UsageDailyPointView {
   string date = 1 [(api.go_tag) = 'json:"date"'];
@@ -686,6 +745,7 @@ message UsageReportResponse {
   int32 active_days = 19 [(api.go_tag) = 'json:"active_days"'];
   int32 current_streak = 20 [(api.go_tag) = 'json:"current_streak"'];
   repeated UsageLimitItemView limits = 21 [(api.go_tag) = 'json:"limits"'];
+  repeated UsageByModelItemView by_model = 22 [(api.go_tag) = 'json:"by_model,omitempty"'];
 }
 
 // GetSessionPromptPreviewRequest inspects the structured Host System Prompt layers for a session.

@@ -106,7 +106,9 @@ func NewAdapter(opts Options) *Adapter {
 		detailed = core.DefaultDetailedVersionProber(opts.CmdFactory)
 		prober = core.DefaultVersionProber(opts.CmdFactory)
 	}
-	liveProbeEnabled := !opts.DisableLiveProbe && (opts.VersionProber == nil || opts.CmdFactory != nil)
+	disableLiveProbe := opts.DisableLiveProbe || isLiveHarnessProbeDisabledByEnv()
+	liveProbeEnabled := !disableLiveProbe && (opts.VersionProber == nil || opts.CmdFactory != nil)
+	quotaDisabled := !liveProbeEnabled && opts.QuotaProbeFunc == nil && opts.CmdFactory == nil
 	redactor := core.DefaultRedactor(opts.Redactor)
 	breaker := NewCircuitBreaker(opts.Clock)
 
@@ -141,9 +143,13 @@ func NewAdapter(opts Options) *Adapter {
 	})
 
 	adapter.Quota = NewQuotaPoller(QuotaOptions{
-		Binary:          bin,
-		CmdFactory:      opts.CmdFactory,
-		ProbeFunc:       opts.QuotaProbeFunc,
+		Binary:     bin,
+		CmdFactory: opts.CmdFactory,
+		ProbeFunc:  opts.QuotaProbeFunc,
+		SkipUnseededFn: func() bool {
+			return adapter.shouldSkipUnseededAgyProbe(adapter.resolveAgyHomeDir())
+		},
+		Disabled:        quotaDisabled,
 		Breaker:         breaker,
 		LoginRevisionFn: adapter.Pool.LoginRevision,
 		Redactor:        redactor,
@@ -166,6 +172,18 @@ func NewAdapter(opts Options) *Adapter {
 	})
 
 	return adapter
+}
+
+// isLiveHarnessProbeDisabledByEnv reports whether
+// ELLO_DISABLE_LIVE_HARNESS_PROBE is set to "1" or "true" (case-insensitive),
+// suppressing live background AGY ACP discovery and `/usage` quota probes.
+func isLiveHarnessProbeDisabledByEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ELLO_DISABLE_LIVE_HARNESS_PROBE"))) {
+	case "1", "true":
+		return true
+	default:
+		return false
+	}
 }
 
 // ID returns session.HarnessAgy.
@@ -1256,6 +1274,7 @@ func (h *agyHandle) finishSuccess(ctx context.Context, sid string, res ACPPrompt
 	var usage *scheduler.RunUsage
 	if res.Usage != nil {
 		usage = &scheduler.RunUsage{
+			Model:           strings.TrimSpace(h.req.Model),
 			InputTokens:     core.ParsePositiveJSONInt64(res.Usage.InputTokens, res.Usage.InputTokensSnake),
 			OutputTokens:    core.ParsePositiveJSONInt64(res.Usage.OutputTokens, res.Usage.OutputTokensSnake),
 			CacheReadTokens: core.ParsePositiveJSONInt64(res.Usage.CacheReadTokens, res.Usage.CacheReadTokensSnake),

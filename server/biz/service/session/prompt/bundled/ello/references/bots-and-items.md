@@ -102,6 +102,7 @@ ello bot create --offer \
   --effort medium \
   --perm accept_edits \
   --project '<project_id>' \
+  --connector '<connector_id>' \
   --json
 ```
 
@@ -126,7 +127,7 @@ ello bot create --offer \
 
 ### `ello bot offer status <offer_id>` (Internal Agent Bridge)
 
-Check the resolution state of a previously emitted Bot creation offer card (`pending`, `created`, or `dismissed`), including `created_bot_id`, `created_bot_name`, `offered_at`, and `resolved_at`. Scoped to the proposer Bot or originating session.
+Check the resolution state of a previously emitted Bot creation offer card (`pending`, `accepted`, `created`, or `dismissed`), including `created_bot_id`, `created_bot_name`, `proposal.connector_ids`, `offered_at`, and `resolved_at`. Scoped to the proposer Bot or originating session.
 
 ```bash
 ello bot offer status '<offer_id>' [--json|--text]

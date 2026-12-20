@@ -887,7 +887,7 @@ func notifyBotOfferResolved(ctx context.Context, mailboxSvc *mailbox.Service, ev
 	if mailboxSvc == nil {
 		return
 	}
-	if ev.Status != sessionsvc.BotOfferCreated && ev.Status != sessionsvc.BotOfferDismissed {
+	if ev.Status != sessionsvc.BotOfferCreated && ev.Status != sessionsvc.BotOfferAccepted && ev.Status != sessionsvc.BotOfferDismissed {
 		return
 	}
 	if strings.TrimSpace(ev.SessionID) == "" || strings.TrimSpace(ev.ProposerBotID) == "" {
@@ -929,14 +929,14 @@ func notifyBotOfferResolved(ctx context.Context, mailboxSvc *mailbox.Service, ev
 }
 
 func formatBotOfferResolvedBody(ev sessionsvc.BotOfferResolvedEvent) string {
-	if ev.Status == sessionsvc.BotOfferCreated {
+	if ev.Status == sessionsvc.BotOfferCreated || ev.Status == sessionsvc.BotOfferAccepted {
 		switch {
 		case ev.CreatedBotName != nil && ev.CreatedBotID != nil:
-			return fmt.Sprintf("Bot offer %s resolved as created: %s (%s).", ev.OfferID, *ev.CreatedBotName, *ev.CreatedBotID)
+			return fmt.Sprintf("Bot offer %s resolved as %s: %s (%s).", ev.OfferID, ev.Status, *ev.CreatedBotName, *ev.CreatedBotID)
 		case ev.CreatedBotID != nil:
-			return fmt.Sprintf("Bot offer %s resolved as created (%s).", ev.OfferID, *ev.CreatedBotID)
+			return fmt.Sprintf("Bot offer %s resolved as %s (%s).", ev.OfferID, ev.Status, *ev.CreatedBotID)
 		default:
-			return fmt.Sprintf("Bot offer %s resolved as created.", ev.OfferID)
+			return fmt.Sprintf("Bot offer %s resolved as %s.", ev.OfferID, ev.Status)
 		}
 	}
 	return fmt.Sprintf("Bot offer %s was dismissed.", ev.OfferID)

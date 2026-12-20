@@ -70,6 +70,25 @@ type InboxStore interface {
 	Resolve(ctx context.Context, itemID string, in inbox.ResolveInput) (*inbox.ResolutionResult, error)
 }
 
+// HandoffResumeWakeRequest carries tab and resolution context used to wake an
+// idle session after a human hands browser control back to the agent.
+type HandoffResumeWakeRequest struct {
+	SessionID       string
+	BrowserTabID    string
+	URL             string
+	Title           string
+	Action          string
+	Note            *string
+	ControlEpoch    int64
+	ResolvedInboxID *string
+}
+
+// HandoffSessionWaker wakes an idle session linked to a browser tab after
+// human handoff completion so the Bot automatically continues browser work.
+type HandoffSessionWaker interface {
+	WakeIfIdle(ctx context.Context, req HandoffResumeWakeRequest) (woken bool, runID *string, err error)
+}
+
 // PermissionEvaluator abstracts the unified four-level permission policy engine.
 type PermissionEvaluator interface {
 	Decide(
