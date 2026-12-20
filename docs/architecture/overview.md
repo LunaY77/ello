@@ -1,6 +1,6 @@
 # 系统总览与宏观架构
 
-本篇定义 Ello 的全系统进程拓扑、服务发现机制、44 表控制库与 JSONL v4 双存储分工、组合根生命周期及跨进程容灾边界。核心源码位于 `server/cmd/{ello-server,ello-node}/`、`server/biz/{app,dal,service}/`、`server/pkg/agent/`、`cli/` 与 `client/packages/{app,desktop-contract,desktop-electron}/`。关联阅读：[工程规范与门禁](engineering.md) · [控制面架构](../backend/control-plane.md) · [Agent 执行循环](../kernel/agent-loop.md) · [启动连接与多机节点](../product/01-startup-connection-and-multihost.md)。
+本篇定义 Ello 的全系统进程拓扑、服务发现机制、43 表控制库与 JSONL v4 双存储分工、组合根生命周期及跨进程容灾边界。核心源码位于 `server/cmd/{ello-server,ello-node}/`、`server/biz/{app,dal,service}/`、`server/pkg/agent/`、`cli/` 与 `client/packages/{app,desktop-contract,desktop-electron}/`。关联阅读：[工程规范与门禁](engineering.md) · [控制面架构](../backend/control-plane.md) · [Agent 执行循环](../kernel/agent-loop.md) · [启动连接与多机节点](../product/01-startup-connection-and-multihost.md)。
 
 ---
 
@@ -50,7 +50,7 @@ flowchart TB
         Services["11 个领域服务（server/biz/service/）\n(auth / automation / bot / connector / harness / hostbridge / orchestrate / permission / session / workspace / workspacert)"]
         Harnesses["4 大执行引擎（biz/service/harness/）\n(native / claude / codex / agy)"]
         AgentPkg["领域无关 Agent 工具箱（server/pkg/agent/）\n(loop / provider / tool / builtin 17 工具 / compaction / mcp / skill)"]
-        DAL[("SQLite WAL 显式双池（server/biz/dal/）\nWriterDB(1) + ReaderDB(4) · 44 张表 · goose · ChangeEvent Outbox")]
+        DAL[("SQLite WAL 显式双池（server/biz/dal/）\nWriterDB(1) + ReaderDB(4) · 43 张表 · goose · ChangeEvent Outbox")]
         JSONL[("会话 DAG 正文（server/biz/dal/journal/）\n~/.ello/sessions/{session_id}.v4.jsonl")]
         Obs["log/slog + SecretRedactor + OpenTelemetry / Langfuse v4"]
 
@@ -105,9 +105,9 @@ flowchart TB
 
 ---
 
-## 3. 控制库 44 张表全景模型与双存储分工
+## 3. 控制库 43 张表全景模型与双存储分工
 
-### 3.1 控制库核心实体关系图（44 张表主干）
+### 3.1 控制库核心实体关系图（43 张表主干）
 
 ```mermaid
 erDiagram
@@ -154,7 +154,7 @@ erDiagram
 
 | 存储层 | 物理载体与连接模型 | 记录范围 | 核心不变量 |
 | :--- | :--- | :--- | :--- |
-| **控制面数据库** | `~/.ello/ello.db`（`ncruces/go-sqlite3/gormlite` WAL 显式双池：`WriterDB(1)` + `ReaderDB(4)`，共 **44 张表**，`goose` 嵌入式迁移） | Bot 与文件夹、项目/Worktree、会话头指针与 `session_nodes` 偏移索引、单活 Run 与队列、3 层工作项树与 `work_item_shares`、审批 `inbox_items`、Swarm/邮箱、工作流/`once_waits`、连接器/Outbox、浏览器配置档/标签、配对设备、`change_events`、`idempotency_keys`、`app_settings` | 所有写操作必须经不可重入的 `DBPair.WriteTx`（`BEGIN IMMEDIATE`）同事务写入 `change_events`，提交后在 `writePublishMu` 锁内按 `seq` 严格单调有序推送给 `realtime.Hub`（详见 [数据库 Schema 与双池机制](../backend/database-schema-and-migrations.md)） |
+| **控制面数据库** | `~/.ello/ello.db`（`ncruces/go-sqlite3/gormlite` WAL 显式双池：`WriterDB(1)` + `ReaderDB(4)`，共 **43 张表**，`goose` 嵌入式迁移） | Bot 与文件夹、项目/Worktree、会话头指针与 `session_nodes` 偏移索引、单活 Run 与队列、3 层工作项树与 `work_item_shares`、审批 `inbox_items`、Swarm/邮箱、工作流/`once_waits`、连接器/Outbox、浏览器配置档/标签、配对设备、`change_events`、`idempotency_keys`、`app_settings` | 所有写操作必须经不可重入的 `DBPair.WriteTx`（`BEGIN IMMEDIATE`）同事务写入 `change_events`，提交后在 `writePublishMu` 锁内按 `seq` 严格单调有序推送给 `realtime.Hub`（详见 [数据库 Schema 与双池机制](../backend/database-schema-and-migrations.md)） |
 | **会话正文存储** | `~/.ello/sessions/<session_id>.v4.jsonl`（追加式 JSONL v4；外部引擎调试流另存 `.raw.jsonl`） | `session.created`、对话/推理/工具调用 `item`、`run.started` / `run.ended`、`compaction`、`prune`、`session.updated`、`rewind.applied` / `rewind.restored`、`system.notice` | 已落盘字节永不原地改写；通过 `session_nodes.(byte_offset, byte_length)` + `(*os.File).ReadAt` 实现 **O(k)** 免锁随机读取；流式增量走内存 `SSEBus` 不落盘（详见 [JSONL v4 日志与上下文压缩](../kernel/journal-and-compaction.md)） |
 
 ### 3.3 `~/.ello`（`$ELLO_HOME`）标准运行时目录树
