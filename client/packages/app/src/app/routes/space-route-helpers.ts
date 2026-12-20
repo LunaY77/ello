@@ -67,8 +67,16 @@ export function resolveWorkspaceContextSessionId(params: {
   if (focused?.kind === 'session' && focused.sessionId) {
     return focused.sessionId;
   }
+  // 未物化的新建子会话草稿标签严格返回 null，绝不回退至 homeSessionId，避免分屏代码批注或工具动作错绑进 Home 会话。
+  if (focused?.kind === 'draft') {
+    return null;
+  }
 
   if (focused && TOOL_TAB_KINDS.has(focused.kind)) {
+    // 分屏对侧当前激活的是未物化草稿子会话时，工具标签必须与其保持草稿态隔离，不回退到已有 Home 或其他旧会话。
+    if (otherActive?.kind === 'draft') {
+      return null;
+    }
     if (focused.sessionId) {
       return focused.sessionId;
     }
@@ -87,6 +95,9 @@ export function resolveWorkspaceContextSessionId(params: {
       visited.add(cursorReturnId);
       const origin = tabById.get(cursorReturnId);
       if (!origin) break;
+      if (origin.kind === 'draft') {
+        return null;
+      }
       if (origin.kind === 'session' && origin.sessionId) {
         return origin.sessionId;
       }
@@ -143,6 +154,9 @@ export function resolveWorkspaceContextSessionId(params: {
     return homeSessionId;
   }
 
+  if (primaryActiveTab?.kind === 'draft') {
+    return null;
+  }
   if (primaryActiveTab?.kind === 'session' && primaryActiveTab.sessionId) {
     return primaryActiveTab.sessionId;
   }
@@ -259,6 +273,7 @@ export function resolveCompanionChatDraftKey(params: {
   pane: SpacePaneKey;
   primaryActiveTab: SpaceTab | null;
   secondaryActiveTab: SpaceTab | null;
+  allTabs?: readonly SpaceTab[];
   botId: string | null;
   homeSessionId: string | null;
   contextSessionId: string | null;
@@ -267,10 +282,12 @@ export function resolveCompanionChatDraftKey(params: {
     pane,
     primaryActiveTab,
     secondaryActiveTab,
+    allTabs = [],
     botId,
     homeSessionId,
     contextSessionId,
   } = params;
+  const selfTab = pane === 'secondary' ? secondaryActiveTab : primaryActiveTab;
   const partnerTab =
     pane === 'secondary' ? primaryActiveTab : secondaryActiveTab;
   const partnerKey = resolveChatTabDraftKey(partnerTab, botId, homeSessionId);
@@ -282,6 +299,22 @@ export function resolveCompanionChatDraftKey(params: {
     homeSessionId,
   );
   if (primaryKey) return primaryKey;
+
+  // 单栏模式下从草稿子会话打开的工具标签（沿 returnTabId 回溯）保持绑定原草稿键。
+  if (selfTab?.returnTabId && allTabs.length > 0) {
+    const tabById = new Map(allTabs.map((t) => [t.id, t]));
+    let cursor: string | undefined = selfTab.returnTabId;
+    const visited = new Set<string>([selfTab.id]);
+    for (let hop = 0; hop < 4 && cursor; hop += 1) {
+      if (visited.has(cursor)) break;
+      visited.add(cursor);
+      const origin = tabById.get(cursor);
+      if (!origin) break;
+      const originKey = resolveChatTabDraftKey(origin, botId, homeSessionId);
+      if (originKey) return originKey;
+      cursor = origin.returnTabId;
+    }
+  }
 
   if (contextSessionId) return draftKey(contextSessionId);
   if (homeSessionId) return draftKey(homeSessionId);

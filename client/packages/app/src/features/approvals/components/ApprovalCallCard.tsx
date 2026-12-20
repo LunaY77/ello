@@ -90,6 +90,15 @@ export function ApprovalCallCard({
   return <Card approval={approval} tool={tool} args={args} />;
 }
 
+/**
+ * 窄栏卡片内将超长审批 ID（如 30 字符 ULID `inb_01MA9...`）收拢为前缀 + 末 6 位短码，
+ * 完整 ID 仍通过 `title` 与 `aria-label` 暴露，避免右侧徽标在窄宽下挤压左侧标题逐字竖排。
+ */
+function formatCompactApprovalId(id: string): string {
+  if (id.length <= 14) return `#${id}`;
+  return `#${id.slice(0, 4)}…${id.slice(-6)}`;
+}
+
 function decidedViaLabel(approval: InboxItem): string | null {
   const res = approval.resolution as { decided_via?: unknown } | null;
   if (!res || typeof res.decided_via !== 'string' || !res.decided_via) {
@@ -147,8 +156,8 @@ function Card({
         data-security-surface="true"
         className="security-surface my-1 flex flex-col gap-3 rounded-[10px] border border-[var(--sec-border)] bg-[var(--sec-surface)] px-4 py-3.5 text-[var(--sec-fg)] shadow-[var(--sec-shadow)]"
       >
-        <div className="flex items-start justify-between gap-2.5">
-          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+        <div className="flex flex-wrap items-start justify-between gap-x-2.5 gap-y-1.5">
+          <div className="flex min-w-[min(100%,148px)] flex-1 items-start gap-2.5">
             <span
               aria-hidden
               title="等待你的确认"
@@ -167,9 +176,16 @@ function Card({
               )}
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-1.5 pt-0.5 text-[11px] text-[var(--sec-muted)]">
-            <span className="inline-flex h-5 items-center rounded-[5px] border border-[var(--sec-border)] bg-[var(--sec-code-bg)] px-1.5 font-mono text-[11px] font-medium text-[var(--sec-muted)] tabular-nums">
-              #{approval.id}
+          <div className="ml-auto flex shrink-0 items-center gap-1.5 pt-0.5 text-[11px] text-[var(--sec-muted)]">
+            <span
+              data-testid="approval-id-badge"
+              title={`#${approval.id}`}
+              aria-label={`#${approval.id}`}
+              className="inline-flex h-5 max-w-[96px] items-center rounded-[5px] border border-[var(--sec-border)] bg-[var(--sec-code-bg)] px-1.5 font-mono text-[11px] font-medium text-[var(--sec-muted)] tabular-nums"
+            >
+              <span className="truncate">
+                {formatCompactApprovalId(approval.id)}
+              </span>
             </span>
             {bashTimeout !== null && (
               <span className="font-mono tabular-nums">{bashTimeout}s</span>
@@ -257,7 +273,13 @@ function Card({
               {ALREADY_ANSWERED_TEXT}
             </span>
           )}
-          <span className="hidden @[420px]:inline">#{approval.id}</span>
+          <span
+            title={`#${approval.id}`}
+            aria-label={`#${approval.id}`}
+            className="hidden max-w-[96px] truncate @[420px]:inline"
+          >
+            {formatCompactApprovalId(approval.id)}
+          </span>
           {via && <span className="hidden @[420px]:inline">{via}</span>}
           {resolvedTime && <span>{resolvedTime}</span>}
           <span className="font-sans">

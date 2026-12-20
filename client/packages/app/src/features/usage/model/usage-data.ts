@@ -170,10 +170,9 @@ export function adaptApiUsageReport(api: ApiUsageReport): UsageReport {
         entry.model.trim().length > 0,
     )
     .map((entry, idx) => {
-      const harness: HarnessId =
-        entry.harness && isHarnessId(entry.harness)
-          ? entry.harness
-          : (api.harness ?? providers[0]?.harness ?? 'native');
+      const harness: HarnessId = isHarnessId(entry.harness)
+        ? entry.harness
+        : (api.harness ?? providers[0]?.harness ?? 'native');
       const inputTokens =
         typeof entry.input_tokens === 'number' &&
         Number.isFinite(entry.input_tokens)

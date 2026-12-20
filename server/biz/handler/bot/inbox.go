@@ -224,8 +224,20 @@ func buildKindSpecificDecision(kind inbox.Kind, req *botmodel.ResolveInboxItemRe
 		}
 		return inbox.BrowserHandoffResolutionDecision{Kind: string(kind), Action: req.GetAction()}, nil
 	case inbox.KindBrowserWrite, inbox.KindComputerForeground:
-		if err := rejectDisallowedFields(fields, "decision"); err != nil {
+		if err := rejectDisallowedFields(fields, "decision", "remember_scope"); err != nil {
 			return nil, err
+		}
+		if fields.Has("remember_scope") {
+			if fields.IsNull("remember_scope") || req.RememberScope == nil {
+				return nil, errno.ValidationError.WithMessage(`field "remember_scope" must not be null.`)
+			}
+			// High-risk browser/foreground approvals never allow persistent auto-approval
+			// scopes ("session"/"project"/"always"); accept only omitted, "", or "once".
+			if *req.RememberScope != "" && *req.RememberScope != "once" {
+				return nil, errno.ValidationError.WithMessage(
+					fmt.Sprintf("High-risk %s approval does not allow persistent remember_scope %q; only \"once\" or omitted is permitted.", kind, *req.RememberScope),
+				)
+			}
 		}
 		return inbox.AllowDenyResolutionDecision{Kind: string(kind), Decision: req.GetDecision()}, nil
 	default:

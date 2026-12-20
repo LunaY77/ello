@@ -703,14 +703,23 @@ export function Sidebar({
   // --- Bot 操作 ---
 
   const handleOpenBotHome = useCallback(
-    (bot: Bot) => {
-      getWorkbenchActions().openHomeTab(bot.id);
+    (bot: Bot, options?: { openNeedsYou?: boolean }) => {
+      const wb = getWorkbenchActions();
+      wb.openHomeTab(bot.id);
       const homeSession = findBotHomeSession(bot, sessions);
       const homeSessionId = homeSession?.id ?? bot.home_session_id ?? null;
       if (homeSessionId) {
         navigate(homeSessionId);
       } else {
         navigateBot(bot.id);
+      }
+      if (options?.openNeedsYou) {
+        // 含待处理项时同步展开右侧栏并切至「主页」Tab，清除旧详情钻取使 Needs you 待办置顶立即可见。
+        wb.selectItem(null);
+        wb.selectInbox(null);
+        wb.setBotDrill(null);
+        wb.setInspectorTab('home');
+        getPrefsActions().setRightPanelOpen(true);
       }
       onNavigate?.();
     },
@@ -1801,7 +1810,9 @@ export function Sidebar({
             }));
           }}
           onOpenHome={() => {
-            handleOpenBotHome(bot);
+            handleOpenBotHome(bot, {
+              openNeedsYou: attention.needsYouCount > 0,
+            });
           }}
           onNewChat={() => {
             void handleNewBotChat(bot);

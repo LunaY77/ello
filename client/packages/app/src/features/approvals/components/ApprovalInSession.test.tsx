@@ -633,4 +633,126 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       observer.disconnect();
     }
   });
+
+  it('omits remember_scope when resolving browser_write and computer_foreground approvals and compacts 30-char ULID badge with full title tooltip', async () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({ title: '高危浏览器与前台审批回归' });
+    const browserId = 'inb_01MA95K2F7V9W3X8Y4Z6ABCDEF';
+    const computerId = 'inb_01MA95K2F7V9W3X8Y4Z6GHIJKL';
+
+    backend.inbox.unshift(
+      {
+        id: browserId,
+        kind: 'browser_write',
+        state: 'pending',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: session.id,
+        run_id: 'run-risk-1',
+        title:
+          '在受管浏览器执行写入点击 https://staging.example.com/checkout/confirm',
+        summary: 'Click #submit',
+        payload: {
+          browser_tab_id: 'btab_risk_1',
+          origin: 'https://staging.example.com',
+          action_summary: 'Click #submit',
+          action_args: { selector: '#submit' },
+        },
+        resolution: null,
+        args_hash: 'e'.repeat(64),
+        created_at: '2026-12-20T08:00:00.000Z',
+        resolved_at: null,
+        expires_at: null,
+        revision: 1,
+      },
+      {
+        id: computerId,
+        kind: 'computer_foreground',
+        state: 'pending',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: session.id,
+        run_id: 'run-risk-1',
+        title: '前置切窗执行点击',
+        summary: 'Bring Safari foreground',
+        payload: {
+          app_name: 'Safari',
+          bundle_id: 'com.apple.Safari',
+          action_summary: 'Bring Safari foreground',
+          action_args: {},
+        },
+        resolution: null,
+        args_hash: 'f'.repeat(64),
+        created_at: '2026-12-20T08:00:01.000Z',
+        resolved_at: null,
+        expires_at: null,
+        revision: 2,
+      },
+    );
+
+    backend.startRun(session.id, 'run-risk-1');
+    backend.appendOwnerMessage(session.id, '执行浏览器提交和窗口切换');
+    backend.endRun(session.id);
+
+    const user = userEvent.setup();
+    open(backend, session.id);
+
+    const browserCard = await screen.findByRole('region', {
+      name: `等你批准 #${browserId}`,
+    });
+    // 30 字符 ULID 徽标紧凑展示并在 title/aria-label 保留完整 ID
+    const badge = within(browserCard).getByTestId('approval-id-badge');
+    expect(badge).toHaveTextContent('#inb_…ABCDEF');
+    expect(badge).toHaveAttribute('title', `#${browserId}`);
+    expect(badge).toHaveAttribute('aria-label', `#${browserId}`);
+    expect(badge.className).toContain('max-w-[96px]');
+
+    await user.click(
+      within(browserCard).getByRole('button', { name: `允许 #${browserId}` }),
+    );
+    await waitFor(() => {
+      expect(backend.inbox.find((item) => item.id === browserId)?.state).toBe(
+        'resolved',
+      );
+    });
+    const browserReq = backend.requests.find(
+      (req) =>
+        req.method === 'POST' && req.path === `/v1/inbox/${browserId}/resolve`,
+    );
+    const browserBody = browserReq?.body as Record<string, unknown> | undefined;
+    expect(browserBody).toMatchObject({
+      kind: 'browser_write',
+      decision: 'allow',
+      decided_via: 'app',
+      expected_revision: 1,
+      expected_args_hash: 'e'.repeat(64),
+    });
+    expect(browserBody && 'remember_scope' in browserBody).toBe(false);
+
+    const computerCard = await screen.findByRole('region', {
+      name: `等你批准 #${computerId}`,
+    });
+    await user.click(
+      within(computerCard).getByRole('button', {
+        name: `拒绝 #${computerId}`,
+      }),
+    );
+    await waitFor(() => {
+      expect(backend.inbox.find((item) => item.id === computerId)?.state).toBe(
+        'rejected',
+      );
+    });
+    const computerReq = backend.requests.find(
+      (req) =>
+        req.method === 'POST' && req.path === `/v1/inbox/${computerId}/resolve`,
+    );
+    const computerBody = computerReq?.body as
+      Record<string, unknown> | undefined;
+    expect(computerBody).toMatchObject({
+      kind: 'computer_foreground',
+      decision: 'deny',
+      decided_via: 'app',
+      expected_revision: 2,
+      expected_args_hash: 'f'.repeat(64),
+    });
+    expect(computerBody && 'remember_scope' in computerBody).toBe(false);
+  });
 });

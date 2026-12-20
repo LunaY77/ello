@@ -291,6 +291,17 @@ var unsafeActiveExts = map[string]struct{}{
 	".mjs":   {},
 }
 
+// safeRasterImageMIMEs lists the non-scriptable raster image MIME types
+// permitted after verifying real file magic bytes via http.DetectContentType.
+var safeRasterImageMIMEs = map[string]struct{}{
+	"image/png":    {},
+	"image/jpeg":   {},
+	"image/gif":    {},
+	"image/webp":   {},
+	"image/bmp":    {},
+	"image/x-icon": {},
+}
+
 func sanitizeUploadFilename(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	trimmed = strings.ReplaceAll(trimmed, "\\", "/")
@@ -353,6 +364,23 @@ func classifySafeUploadMIME(filename, declaredContentType string, data []byte) s
 		strings.HasSuffix(mediaBase, "/xml") ||
 		strings.HasSuffix(mediaBase, "+xml") {
 		return "application/octet-stream"
+	}
+	// Any image/* classification (from extension, sniffing, or declared header)
+	// must match real raster image magic bytes; spoofed .png/.jpg payloads are
+	// downgraded to application/octet-stream.
+	if strings.HasPrefix(mediaBase, "image/") {
+		if len(data) == 0 {
+			return "application/octet-stream"
+		}
+		sniffed, _, err := mime.ParseMediaType(http.DetectContentType(data))
+		if err != nil {
+			return "application/octet-stream"
+		}
+		sniffedBase := strings.ToLower(strings.TrimSpace(sniffed))
+		if _, ok := safeRasterImageMIMEs[sniffedBase]; !ok {
+			return "application/octet-stream"
+		}
+		return sniffedBase
 	}
 	return detected
 }

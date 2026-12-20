@@ -432,6 +432,11 @@ export const BotRow = memo(function BotRow({
               {/* 第 2 行：Needs you 优先暖琥珀副文案，否则去重后的最新摘要或角色简介（绝不重复印出 Bot 名） */}
               {(attention.needsYouCount > 0 || secondarySubtitle) && (
                 <span
+                  data-testid={
+                    attention.needsYouCount > 0
+                      ? 'bot-row-needs-you'
+                      : undefined
+                  }
                   title={
                     attention.needsYouCount > 0
                       ? (attention.pendingTitle ?? undefined)

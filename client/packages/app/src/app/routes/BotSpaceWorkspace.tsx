@@ -172,7 +172,15 @@ function SpacePaneContent({
       : null) ?? codeWorktreePath;
   const tabTerminalWorktreeId =
     tabWorktreeValid && tab.worktreeId ? tab.worktreeId : terminalWorktreeId;
-  const tabContextSessionId = tab.sessionId ?? contextSessionId;
+  // 草稿子会话标签（tab.kind === 'draft'）以及与草稿子会话配对的工具分屏标签（browserDraftKey 以 draft: 开头）
+  // 严格保持 tabContextSessionId 为 null，绝不回退至 Home 会话导致分屏代码批注或工具动作污染 Home。
+  const isCompanionDraftTool =
+    (tab.kind === 'file' || tab.kind === 'browser') &&
+    browserDraftKey.startsWith('draft:');
+  const tabContextSessionId =
+    tab.kind === 'draft' || isCompanionDraftTool
+      ? null
+      : (tab.sessionId ?? contextSessionId);
 
   switch (tab.kind) {
     case 'home': {
@@ -667,17 +675,24 @@ export function BotSpaceWorkspace({
     ],
   );
 
+  const allSpaceTabs = useMemo(
+    () => [...layout.primary.tabs, ...(layout.secondary?.tabs ?? [])],
+    [layout.primary.tabs, layout.secondary?.tabs],
+  );
+
   const primaryBrowserDraftKey = useMemo(
     () =>
       resolveCompanionChatDraftKey({
         pane: 'primary',
         primaryActiveTab,
         secondaryActiveTab,
+        allTabs: allSpaceTabs,
         botId,
         homeSessionId,
         contextSessionId,
       }),
     [
+      allSpaceTabs,
       botId,
       contextSessionId,
       homeSessionId,
@@ -691,11 +706,13 @@ export function BotSpaceWorkspace({
         pane: 'secondary',
         primaryActiveTab,
         secondaryActiveTab,
+        allTabs: allSpaceTabs,
         botId,
         homeSessionId,
         contextSessionId,
       }),
     [
+      allSpaceTabs,
       botId,
       contextSessionId,
       homeSessionId,

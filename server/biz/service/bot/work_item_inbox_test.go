@@ -713,7 +713,9 @@ func TestInboxJSONNullRejectionAndCanonicalArgsHash(t *testing.T) {
 		{"memory_candidate edit_accept null edited_body", inbox.KindMemoryCandidate, json.RawMessage(`{}`), `{"kind":"memory_candidate","action":"edit_accept","edited_body":null}`},
 		{"browser_handoff null action", inbox.KindBrowserHandoff, json.RawMessage(`{}`), `{"kind":"browser_handoff","action":null}`},
 		{"browser_write null decision", inbox.KindBrowserWrite, json.RawMessage(`{}`), `{"kind":"browser_write","decision":null}`},
+		{"browser_write null remember_scope", inbox.KindBrowserWrite, json.RawMessage(`{}`), `{"kind":"browser_write","decision":"allow","remember_scope":null}`},
 		{"computer_foreground null decision", inbox.KindComputerForeground, json.RawMessage(`{}`), `{"kind":"computer_foreground","decision":null}`},
+		{"computer_foreground null remember_scope", inbox.KindComputerForeground, json.RawMessage(`{}`), `{"kind":"computer_foreground","decision":"allow","remember_scope":null}`},
 	}
 	for _, tc := range invalidResolutions {
 		t.Run("resolution/"+tc.name, func(t *testing.T) {
@@ -721,6 +723,25 @@ func TestInboxJSONNullRejectionAndCanonicalArgsHash(t *testing.T) {
 				t.Fatalf("expected InboxInvalidResolution for %s, got %v", tc.raw, err)
 			}
 		})
+	}
+
+	for _, k := range []inbox.Kind{inbox.KindBrowserWrite, inbox.KindComputerForeground} {
+		for _, validRaw := range []string{
+			`{"kind":"` + string(k) + `","decision":"allow"}`,
+			`{"kind":"` + string(k) + `","decision":"allow","remember_scope":""}`,
+			`{"kind":"` + string(k) + `","decision":"allow","remember_scope":"once"}`,
+			`{"kind":"` + string(k) + `","decision":"deny","remember_scope":"once"}`,
+		} {
+			if _, _, _, err := inbox.ValidateAndNormalizeResolution(k, json.RawMessage(`{}`), json.RawMessage(validRaw), nil); err != nil {
+				t.Fatalf("expected valid resolution for %s: %v", validRaw, err)
+			}
+		}
+		for _, badScope := range []string{"session", "always", "project"} {
+			badRaw := `{"kind":"` + string(k) + `","decision":"allow","remember_scope":"` + badScope + `"}`
+			if _, _, _, err := inbox.ValidateAndNormalizeResolution(k, json.RawMessage(`{}`), json.RawMessage(badRaw), nil); !errors.Is(err, errno.ValidationError) {
+				t.Fatalf("expected ValidationError for %s, got %v", badRaw, err)
+			}
+		}
 	}
 
 	// ComputeArgsHash must sort nested object keys identically and never HTML-escape && / >.

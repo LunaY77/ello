@@ -1045,4 +1045,75 @@ describe('Sidebar workbench: BotFolder 4-item menu, inline rename, Move to folde
       expect(backend.bots).toHaveLength(0);
     });
   });
+
+  it('opens right panel to Home tab (clearing stale item drill) when clicking a BotRow with Needs you pending items and never nests buttons', async () => {
+    const user = userEvent.setup();
+    const backend = seedBackend();
+    // Ensure Dev Lead has a pending Needs you item while Daily Brief has 0
+    backend.inbox = [
+      {
+        id: 'inb_needs_you_sidebar',
+        kind: 'choice',
+        state: 'pending',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: null,
+        run_id: null,
+        title: '确认发布窗口',
+        summary: '请选择发布时间',
+        payload: { question: '确认发布窗口？', options: [] },
+        resolution: null,
+        created_at: '2026-12-20T09:00:00.000Z',
+        resolved_at: null,
+        expires_at: null,
+        revision: 1,
+      },
+    ];
+    for (const bot of backend.bots) {
+      bot.runtime_summary = {
+        ...bot.runtime_summary,
+        pending_inbox_count: bot.id === SEED_BOT_IDS.devLead ? 1 : 0,
+      };
+    }
+
+    // Start with right panel collapsed and pointing at settings + stale selected item
+    getPrefsActions().setRightPanelOpen(false);
+    const wb = getWorkbenchActions();
+    wb.selectItem('witem_stale_99');
+    wb.setInspectorTab('settings');
+
+    renderWithProviders(<Sidebar />, {
+      shell: createTestShell(backend),
+    });
+
+    const devLeadRow = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        `[data-bot-id="${SEED_BOT_IDS.devLead}"]`,
+      );
+      if (!el) throw new Error('devLead row not found');
+      return el;
+    });
+    // Strictly forbid nested <button> inside <button>
+    expect(devLeadRow.querySelector('button button')).toBeNull();
+
+    const needsPrompt = within(devLeadRow).getByTestId('bot-row-needs-you');
+    expect(needsPrompt).toHaveTextContent('待处理');
+    await user.click(needsPrompt);
+
+    expect(getPrefsState().rightPanel.open).toBe(true);
+    expect(getWorkbenchState().inspectorTab).toBe('home');
+    expect(getWorkbenchState().selectedItemId).toBeNull();
+    expect(getWorkbenchState().selectedInboxId).toBeNull();
+
+    // Clicking a Bot without Needs you keeps right panel collapsed
+    getPrefsActions().setRightPanelOpen(false);
+    wb.setInspectorTab('memory');
+    const dailyBriefRow = document.querySelector<HTMLElement>(
+      `[data-bot-id="${SEED_BOT_IDS.dailyBrief}"]`,
+    );
+    if (!dailyBriefRow) throw new Error('dailyBrief row not found');
+    expect(within(dailyBriefRow).queryByTestId('bot-row-needs-you')).toBeNull();
+    await user.click(within(dailyBriefRow).getByText('Daily Brief'));
+    expect(getPrefsState().rightPanel.open).toBe(false);
+    expect(getWorkbenchState().inspectorTab).toBe('memory');
+  });
 });

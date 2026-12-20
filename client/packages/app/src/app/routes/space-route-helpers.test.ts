@@ -302,4 +302,91 @@ describe('space-route-helpers', () => {
       }),
     ).toBe('sess_home_unbound');
   });
+
+  it('returns null contextSessionId when active or companion pane is a draft sub-session so draft comments never leak into Home', () => {
+    const homeTab = {
+      id: 'home:bot_dev',
+      kind: 'home' as const,
+      pinned: true,
+      title: 'Home',
+      botId: 'bot_dev',
+    };
+    const draftTab = {
+      id: 'draft:bot_dev:1',
+      kind: 'draft' as const,
+      title: '新子会话',
+      botId: 'bot_dev',
+    };
+    const fileTab = {
+      id: 'file:README.md',
+      kind: 'file' as const,
+      title: 'README.md',
+      filePath: 'README.md',
+      worktreeId: 'wt_repo_1',
+    };
+
+    // 1) Primary focused on draft tab -> strictly null (must NOT fall back to homeSessionId)
+    const primaryDraftLayout: BotSpaceLayout = {
+      primary: { tabs: [homeTab, draftTab], activeTabId: draftTab.id },
+      secondary: { tabs: [fileTab], activeTabId: fileTab.id },
+      splitRatio: 0.5,
+      focusedPane: 'primary',
+    };
+    expect(
+      resolveWorkspaceContextSessionId({
+        layout: primaryDraftLayout,
+        primaryActiveTab: draftTab,
+        secondaryActiveTab: fileTab,
+        lastActiveSessionId: 'sess_home_dev',
+        homeSessionId: 'sess_home_dev',
+      }),
+    ).toBeNull();
+
+    // 2) Secondary focused on split CodeBrowserPanel while primary is draft -> strictly null
+    const secondaryFileLayout: BotSpaceLayout = {
+      ...primaryDraftLayout,
+      focusedPane: 'secondary',
+    };
+    expect(
+      resolveWorkspaceContextSessionId({
+        layout: secondaryFileLayout,
+        primaryActiveTab: draftTab,
+        secondaryActiveTab: fileTab,
+        lastActiveSessionId: 'sess_home_dev',
+        homeSessionId: 'sess_home_dev',
+      }),
+    ).toBeNull();
+
+    // 3) Single-pane file tab opened from draft via returnTabId -> null context & draft key preserved
+    const singlePaneFileTab = { ...fileTab, returnTabId: draftTab.id };
+    const singlePaneLayout: BotSpaceLayout = {
+      primary: {
+        tabs: [homeTab, draftTab, singlePaneFileTab],
+        activeTabId: singlePaneFileTab.id,
+      },
+      secondary: null,
+      splitRatio: 0.5,
+      focusedPane: 'primary',
+    };
+    expect(
+      resolveWorkspaceContextSessionId({
+        layout: singlePaneLayout,
+        primaryActiveTab: singlePaneFileTab,
+        secondaryActiveTab: null,
+        lastActiveSessionId: null,
+        homeSessionId: 'sess_home_dev',
+      }),
+    ).toBeNull();
+    expect(
+      resolveCompanionChatDraftKey({
+        pane: 'primary',
+        primaryActiveTab: singlePaneFileTab,
+        secondaryActiveTab: null,
+        allTabs: singlePaneLayout.primary.tabs,
+        botId: 'bot_dev',
+        homeSessionId: 'sess_home_dev',
+        contextSessionId: null,
+      }),
+    ).toBe('draft:draft:bot_dev:1');
+  });
 });
