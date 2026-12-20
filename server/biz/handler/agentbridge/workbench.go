@@ -2,7 +2,9 @@ package agentbridge
 
 import (
 	"context"
+	"math"
 	"net/http"
+	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
 
@@ -58,6 +60,11 @@ func (h *Handler) InternalWorkbenchTerminalRun(ctx context.Context, c *app.Reque
 		WriteDomainError(c, errno.ValidationError.WithMessage("cmd is required."))
 		return
 	}
+	tailLines, err := boundedInt("tail_lines", req.TailLines, 0, 0, workbench.MaxTerminalReadLines)
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
 	resp, err := svc.TerminalRun(ctx, toWorkbenchCallerScope(scope), workbench.SpaceTerminalRunRequest{
 		Cmd:         req.GetCmd(),
 		Name:        req.GetName(),
@@ -65,6 +72,8 @@ func (h *Handler) InternalWorkbenchTerminalRun(ctx context.Context, c *app.Reque
 		WaitPort:    intPtrFromInt32(req.WaitPort),
 		WaitHTTP:    req.GetWaitHttp(),
 		WaitPattern: req.GetWaitPattern(),
+		WaitExit:    boolWithDefault(req.WaitExit, false),
+		TailLines:   tailLines,
 		Timeout:     durationFromOptionalSeconds(req.TimeoutSeconds),
 		Lease:       proc.LeaseLevel(req.GetLease()),
 		LeaseID:     req.GetLeaseId(),
@@ -81,6 +90,180 @@ func (h *Handler) InternalWorkbenchTerminalRun(ctx context.Context, c *app.Reque
 		return
 	}
 	pack.OK(c, resp)
+}
+
+// InternalWorkbenchTerminalRead handles GET /internal/v1/workbench/terminal/read.
+func (h *Handler) InternalWorkbenchTerminalRead(ctx context.Context, c *app.RequestContext) {
+	scope, ok := requireCallerScope(ctx, c)
+	if !ok {
+		return
+	}
+	svc, ok := h.requireWorkbenchService(c)
+	if !ok {
+		return
+	}
+	var req bridgemodel.InternalWorkbenchTerminalReadRequest
+	if err := pack.Bind(c, &req); err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	termID := strings.TrimSpace(req.GetTerminalId())
+	if termID == "" {
+		WriteDomainError(c, errno.ValidationError.WithMessage("terminal_id is required."))
+		return
+	}
+	lines, err := boundedInt("lines", req.Lines, workbench.DefaultTerminalReadLines, 1, workbench.MaxTerminalReadLines)
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	probeLines := lines
+	if lines < workbench.MaxTerminalReadLines {
+		probeLines = lines + 1
+	}
+	resp, err := svc.TerminalRead(ctx, toWorkbenchCallerScope(scope), workbench.SpaceTerminalReadRequest{
+		TerminalID: termID,
+		Lines:      probeLines,
+		BotID:      req.GetBotId(),
+		SessionID:  req.GetSessionId(),
+		WorktreeID: req.GetWorktreeId(),
+	})
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	output, truncated := clipTerminalTailLines(resp.TailOutput, lines)
+	pack.OK(c, &bridgemodel.InternalWorkbenchTerminalReadResponse{
+		Ok:         resp.OK,
+		TerminalId: resp.TerminalID,
+		Name:       resp.Name,
+		Cmd:        resp.Cmd,
+		Alive:      resp.Alive,
+		Pgid:       clampIntToInt32(resp.PGID),
+		ExitCode:   int32PtrFromInt(resp.ExitCode),
+		Ports:      intSliceToInt32(resp.Ports),
+		TailOutput: output,
+		Output:     output,
+		Truncated:  truncated,
+		LeaseId:    nonEmptyPtr(resp.LeaseID),
+		StartedAt:  resp.StartedAt,
+	})
+}
+
+// InternalWorkbenchTerminalWait handles POST /internal/v1/workbench/terminal/wait.
+func (h *Handler) InternalWorkbenchTerminalWait(ctx context.Context, c *app.RequestContext) {
+	scope, ok := requireCallerScope(ctx, c)
+	if !ok {
+		return
+	}
+	svc, ok := h.requireWorkbenchService(c)
+	if !ok {
+		return
+	}
+	var req bridgemodel.InternalWorkbenchTerminalWaitRequest
+	fields, err := pack.BindPatch(c, &req)
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	termID := strings.TrimSpace(req.GetTerminalId())
+	if !fields.Has("terminal_id") || termID == "" {
+		WriteDomainError(c, errno.ValidationError.WithMessage("terminal_id is required."))
+		return
+	}
+	timeoutPtr, err := resolveWorkbenchWaitTimeout(req.TimeoutSec, req.TimeoutSeconds)
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	lines, err := resolveWorkbenchWaitLines(req.TailLines, req.Lines)
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	resp, err := svc.TerminalWait(ctx, toWorkbenchCallerScope(scope), workbench.SpaceTerminalWaitRequest{
+		TerminalID:  termID,
+		WaitPort:    intPtrFromInt32(req.WaitPort),
+		WaitHTTP:    req.GetWaitHttp(),
+		WaitPattern: req.GetWaitPattern(),
+		WaitExit:    boolWithDefault(req.WaitExit, false),
+		Timeout:     durationFromOptionalSeconds(timeoutPtr),
+		Lines:       lines,
+		BotID:       req.GetBotId(),
+		SessionID:   req.GetSessionId(),
+		WorktreeID:  req.GetWorktreeId(),
+	})
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	pack.OK(c, &bridgemodel.InternalWorkbenchTerminalWaitResponse{
+		Ok:             resp.OK,
+		TerminalId:     resp.TerminalID,
+		Name:           resp.Name,
+		Matched:        true,
+		Alive:          resp.Alive,
+		Exited:         resp.Exited,
+		ExitCode:       int32PtrFromInt(resp.ExitCode),
+		ReadyMs:        resp.ReadyMS,
+		Port:           int32PtrFromInt(resp.Port),
+		HttpStatus:     int32PtrFromInt(resp.HTTPStatus),
+		MatchedPattern: resp.MatchedPattern,
+		TailOutput:     resp.TailOutput,
+		Output:         resp.TailOutput,
+		LeaseId:        nonEmptyPtr(resp.LeaseID),
+		LeaseReleased:  resp.LeaseReleased,
+	})
+}
+
+// InternalWorkbenchTerminalKill handles POST /internal/v1/workbench/terminal/kill.
+func (h *Handler) InternalWorkbenchTerminalKill(ctx context.Context, c *app.RequestContext) {
+	scope, ok := requireCallerScope(ctx, c)
+	if !ok {
+		return
+	}
+	svc, ok := h.requireWorkbenchService(c)
+	if !ok {
+		return
+	}
+	var req bridgemodel.InternalWorkbenchTerminalKillRequest
+	fields, err := pack.BindPatch(c, &req)
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	termID := strings.TrimSpace(req.GetTerminalId())
+	if !fields.Has("terminal_id") || termID == "" {
+		WriteDomainError(c, errno.ValidationError.WithMessage("terminal_id is required."))
+		return
+	}
+	resp, err := svc.TerminalKill(ctx, toWorkbenchCallerScope(scope), workbench.SpaceTerminalKillRequest{
+		TerminalID: termID,
+		Grace:      durationFromOptionalSeconds(req.GraceSeconds),
+		BotID:      req.GetBotId(),
+		SessionID:  req.GetSessionId(),
+		WorktreeID: req.GetWorktreeId(),
+	})
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	releasedLeases := []string{}
+	if resp.LeaseReleased && strings.TrimSpace(resp.LeaseID) != "" {
+		releasedLeases = []string{resp.LeaseID}
+	}
+	pack.OK(c, &bridgemodel.InternalWorkbenchTerminalKillResponse{
+		Ok:               resp.OK,
+		TerminalId:       resp.TerminalID,
+		Name:             resp.Name,
+		Killed:           resp.Killed,
+		Pgid:             clampIntToInt32(resp.PGID),
+		ExitCode:         int32PtrFromInt(resp.ExitCode),
+		LeaseId:          nonEmptyPtr(resp.LeaseID),
+		LeaseReleased:    resp.LeaseReleased,
+		ReleasedLeaseIds: releasedLeases,
+		ReleasedPorts:    intSliceToInt32(resp.ReleasedPorts),
+	})
 }
 
 // InternalWorkbenchBrowserOpen handles POST /internal/v1/workbench/browser/open.
@@ -108,6 +291,7 @@ func (h *Handler) InternalWorkbenchBrowserOpen(ctx context.Context, c *app.Reque
 		Split:       req.GetSplit(),
 		ReuseOrigin: boolWithDefault(req.ReuseOrigin, true),
 		Focus:       boolWithDefault(req.Focus, true),
+		NoOpen:      boolWithDefault(req.NoOpen, false),
 		Title:       req.GetTitle(),
 		LeaseID:     req.GetLeaseId(),
 		Summary:     req.GetSummary(),
@@ -198,6 +382,7 @@ func (h *Handler) InternalWorkbenchStage(ctx context.Context, c *app.RequestCont
 		Split:       req.GetSplit(),
 		ReuseOrigin: boolWithDefault(req.ReuseOrigin, true),
 		Focus:       boolWithDefault(req.Focus, true),
+		NoOpen:      boolWithDefault(req.NoOpen, false),
 		Title:       req.GetTitle(),
 		Summary:     req.GetSummary(),
 		Cwd:         req.GetCwd(),
@@ -261,4 +446,69 @@ func (h *Handler) InternalWorkbenchCleanup(ctx context.Context, c *app.RequestCo
 		return
 	}
 	pack.OK(c, resp)
+}
+
+func clipTerminalTailLines(raw string, limit int) (output string, truncated bool) {
+	if raw == "" {
+		return "", false
+	}
+	lines := strings.Split(raw, "\n")
+	if limit < workbench.MaxTerminalReadLines && len(lines) > limit {
+		return strings.Join(lines[len(lines)-limit:], "\n"), true
+	}
+	if limit >= workbench.MaxTerminalReadLines && len(lines) >= workbench.MaxTerminalReadLines {
+		return raw, true
+	}
+	return raw, false
+}
+
+func resolveWorkbenchWaitTimeout(timeoutSec, timeoutSeconds *float64) (*float64, error) {
+	if timeoutSec != nil && timeoutSeconds != nil && *timeoutSec != *timeoutSeconds {
+		return nil, errno.ValidationError.WithMessage("Specify either timeout_sec or timeout_seconds, not conflicting values.")
+	}
+	chosen := timeoutSec
+	if chosen == nil {
+		chosen = timeoutSeconds
+	}
+	if chosen != nil && (*chosen <= 0 || *chosen > 300) {
+		return nil, errno.ValidationError.WithMessage("timeout_sec must be between 0.5 and 300 seconds.")
+	}
+	return chosen, nil
+}
+
+func resolveWorkbenchWaitLines(tailLines, lines *int32) (int, error) {
+	if tailLines != nil && lines != nil && *tailLines != *lines {
+		return 0, errno.ValidationError.WithMessage("Specify either tail_lines or lines, not conflicting values.")
+	}
+	chosen := tailLines
+	if chosen == nil {
+		chosen = lines
+	}
+	return boundedInt("tail_lines", chosen, workbench.DefaultTerminalReadLines, 1, workbench.MaxTerminalReadLines)
+}
+
+func clampIntToInt32(v int) int32 {
+	if v > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	if v < math.MinInt32 {
+		return math.MinInt32
+	}
+	return int32(v)
+}
+
+func int32PtrFromInt(v *int) *int32 {
+	if v == nil {
+		return nil
+	}
+	n := clampIntToInt32(*v)
+	return &n
+}
+
+func intSliceToInt32(vals []int) []int32 {
+	out := make([]int32, len(vals))
+	for i, v := range vals {
+		out[i] = clampIntToInt32(v)
+	}
+	return out
 }

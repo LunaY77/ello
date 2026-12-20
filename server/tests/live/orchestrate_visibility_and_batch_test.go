@@ -23,8 +23,9 @@ import (
 // ELLO_HOME to verify all five end-to-end scenarios:
 //  1. `mail send --to <self>` reports `swarm_created: true`, `created_session: true`,
 //     `resolved_to_session_id`, and `routing_note`.
-//  2. `ResolveBotOffer` (`created`) delivers a non-blocking `status` receipt to
-//     the proposer's `ello mail inbox` without waking any extra run.
+//  2. `ResolveBotOffer` (`created`) persists `bot.create_offer.resolved` on the
+//     proposer session journal without polluting `ello mail inbox` with a
+//     self-sent `status` bot_message.
 //  3. `swarm spawn --work-item` auto-grants read-only `work_item_shares` so the
 //     assigned Bot succeeds on `ello items show` while `ello items update` is
 //     rejected with `WORK_ITEM_SCOPE_FORBIDDEN`.
@@ -495,16 +496,24 @@ func TestL1OrchestrateVisibilityAutoShareBatchAndOfferNotify(t *testing.T) {
 	}
 	close(offerResolvedCh)
 
-	// Confirm SelfBot reads the non-blocking status receipt on its next turn.
+	// Confirm SelfBot's inbox has ZERO self-sent offer status pollution while
+	// the session journal records the canonical `bot.create_offer.resolved` notice.
 	sendUserMsg(selfHomeSID, "SCENARIO_SELF_AND_OFFER_CHECK_INBOX")
 	waitCh(selfDoneCh, "SelfBot inbox check after offer resolve")
 
 	mu.Lock()
 	gotSelfInbox := selfInboxOut
 	mu.Unlock()
-	for _, want := range []string{offerJSON.OfferID, `"kind": "status"`, `"created"`, `"bot_offer_live_312"`, `"OfferHelper312"`} {
-		if !strings.Contains(gotSelfInbox, want) {
-			t.Fatalf("Scenario 2 failed: proposer inbox missing %q:\n%s", want, gotSelfInbox)
+	if strings.Contains(gotSelfInbox, offerJSON.OfferID) || strings.Contains(gotSelfInbox, `"kind": "status"`) || strings.Contains(gotSelfInbox, `"kind":"status"`) {
+		t.Fatalf("Scenario 2 failed: proposer inbox unexpectedly polluted by bot offer status receipt:\n%s", gotSelfInbox)
+	}
+	selfRecResp, selfRecBody := doJSONRequest(ctx, t, http.MethodGet, srv.BaseURL+"/v1/sessions/"+selfHomeSID+"/records", srv.APIToken, nil)
+	if selfRecResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/sessions/%s/records = %d (%s)", selfHomeSID, selfRecResp.StatusCode, string(selfRecBody))
+	}
+	for _, want := range []string{"bot.create_offer.resolved", offerJSON.OfferID, "bot_offer_live_312", "OfferHelper312"} {
+		if !strings.Contains(string(selfRecBody), want) {
+			t.Fatalf("Scenario 2 failed: proposer session records missing %q:\n%s", want, string(selfRecBody))
 		}
 	}
 
@@ -649,5 +658,5 @@ func TestL1OrchestrateVisibilityAutoShareBatchAndOfferNotify(t *testing.T) {
 		t.Fatalf("Scenario 5 failed: persisted BatchCoord records missing [mail:batch count=3]:\n%s", string(recBody))
 	}
 
-	t.Logf("L1 live compiled ello-server pid=%d + ello CLI verified all 5 scenarios (self-send swarm_created, offer status receipt, swarm --work-item readonly share, swarm status & mail ask waiting_for_user diagnostics, and 3-reply single coalesced batch wake)", srv.PID)
+	t.Logf("L1 live compiled ello-server pid=%d + ello CLI verified all 5 scenarios (self-send swarm_created, offer zero-inbox-pollution session notice, swarm --work-item readonly share, swarm status & mail ask waiting_for_user diagnostics, and 3-reply single coalesced batch wake)", srv.PID)
 }

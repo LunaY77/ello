@@ -20,7 +20,7 @@ import (
 	botinbox "github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/biz/service/connector/core"
-	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
+	"github.com/LunaY77/ello/server/biz/service/connector/github"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	sessionjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
@@ -544,6 +544,7 @@ func (a *workflowDeliveryAdapter) Deliver(ctx context.Context, req ports.Workflo
 type workflowExecutorAdapter struct {
 	db       *dal.DBPair
 	sessions *sessionsvc.Service
+	activity sessionjournal.ActivityPublisher
 }
 
 var _ ports.WorkflowExecutorPort = (*workflowExecutorAdapter)(nil)
@@ -558,6 +559,9 @@ func (a *workflowExecutorAdapter) Execute(ctx context.Context, req ports.Workflo
 	sessID, err := a.resolveOrCreateExecutionSession(ctx, req)
 	if err != nil {
 		return ports.WorkflowExecutionOutcome{}, err
+	}
+	if strings.HasPrefix(req.WorkflowName, "once-wait:") {
+		a.emitOnceWaitOverActivity(ctx, sessID, req)
 	}
 	if req.OnSessionCreated != nil {
 		if err := req.OnSessionCreated(ctx, sessID, nil); err != nil {
@@ -879,65 +883,109 @@ func summaryIndicatesAlert(summary string) bool {
 	return false
 }
 
-// notifyBotOfferResolved delivers a best-effort non-blocking `status` mailbox
-// receipt to the proposing Bot session whenever a user resolves an inline bot
-// offer as created or dismissed. Failures are logged and never affect
-// ResolveBotOffer's main control-plane flow.
-func notifyBotOfferResolved(ctx context.Context, mailboxSvc *mailbox.Service, ev sessionsvc.BotOfferResolvedEvent) {
-	if mailboxSvc == nil {
+// emitOnceWaitOverActivity records a terminal watch_over session.activity
+// notice on the originating session when a once_wait wakes it up due to a
+// matched event or deadline expiry.
+func (a *workflowExecutorAdapter) emitOnceWaitOverActivity(
+	ctx context.Context,
+	sessionID string,
+	req ports.WorkflowExecutionRequest,
+) {
+	if a == nil || a.activity == nil {
 		return
 	}
-	if ev.Status != sessionsvc.BotOfferCreated && ev.Status != sessionsvc.BotOfferAccepted && ev.Status != sessionsvc.BotOfferDismissed {
+	cleanSID := strings.TrimSpace(sessionID)
+	waitID := strings.TrimSpace(req.WorkflowID)
+	if cleanSID == "" || waitID == "" {
 		return
 	}
-	if strings.TrimSpace(ev.SessionID) == "" || strings.TrimSpace(ev.ProposerBotID) == "" {
-		return
+	var waitRow *model.OnceWait
+	if a.db != nil {
+		if row, err := a.db.ReaderQuery.OnceWait.WithContext(ctx).
+			Where(a.db.ReaderQuery.OnceWait.ID.Eq(waitID)).
+			First(); err == nil && row != nil {
+			waitRow = row
+		}
 	}
-	payloadBytes, err := json.Marshal(struct {
-		Event          string  `json:"event"`
-		OfferID        string  `json:"offer_id"`
-		Status         string  `json:"status"`
-		CreatedBotID   *string `json:"created_bot_id,omitempty"`
-		CreatedBotName *string `json:"created_bot_name,omitempty"`
-		ResolvedAt     string  `json:"resolved_at"`
-	}{
-		Event:          sessionsvc.BotCreateOfferResolvedCode,
-		OfferID:        ev.OfferID,
-		Status:         string(ev.Status),
-		CreatedBotID:   ev.CreatedBotID,
-		CreatedBotName: ev.CreatedBotName,
-		ResolvedAt:     ev.ResolvedAt,
-	})
-	if err != nil {
-		slog.WarnContext(ctx, "bot offer resolved: failed to marshal status payload",
-			"offer_id", ev.OfferID, "session_id", ev.SessionID, "err", err)
-		return
-	}
-	body := formatBotOfferResolvedBody(ev)
-	if _, err := mailboxSvc.Send(ctx, mailbox.MailSendInput{
-		FromBotID:     ev.ProposerBotID,
-		FromSessionID: ev.SessionID,
-		To:            ev.SessionID,
-		Kind:          mailbox.BotMessageKindStatus,
-		Body:          body,
-		Payload:       payloadBytes,
-		WakeTarget:    false,
-	}); err != nil {
-		slog.WarnContext(ctx, "bot offer resolved: failed to deliver status receipt to proposer mailbox",
-			"offer_id", ev.OfferID, "session_id", ev.SessionID, "proposer_bot_id", ev.ProposerBotID, "err", err)
+	subjectLabel, targetKind, targetID := describeOnceWaitActivityTarget(waitRow, waitID, cleanSID)
+	summary := resolveOnceWaitTriggerSummary(waitRow, req)
+	if _, err := a.activity.PublishActivity(ctx, cleanSID, sessionjournal.SessionActivityEvent{
+		ActivityID:   "watch:" + waitID,
+		Domain:       sessionjournal.ActivityDomainWatch,
+		Verb:         sessionjournal.ActivityVerbWatchOver,
+		EntityID:     waitID,
+		State:        "done",
+		SubjectLabel: subjectLabel,
+		Summary:      summary,
+		TargetKind:   targetKind,
+		TargetID:     targetID,
+	}, nil); err != nil {
+		slog.WarnContext(ctx, "once_wait: failed to publish watch_over session.activity",
+			"wait_id", waitID, "session_id", cleanSID, "err", err)
 	}
 }
 
-func formatBotOfferResolvedBody(ev sessionsvc.BotOfferResolvedEvent) string {
-	if ev.Status == sessionsvc.BotOfferCreated || ev.Status == sessionsvc.BotOfferAccepted {
-		switch {
-		case ev.CreatedBotName != nil && ev.CreatedBotID != nil:
-			return fmt.Sprintf("Bot offer %s resolved as %s: %s (%s).", ev.OfferID, ev.Status, *ev.CreatedBotName, *ev.CreatedBotID)
-		case ev.CreatedBotID != nil:
-			return fmt.Sprintf("Bot offer %s resolved as %s (%s).", ev.OfferID, ev.Status, *ev.CreatedBotID)
-		default:
-			return fmt.Sprintf("Bot offer %s resolved as %s.", ev.OfferID, ev.Status)
+func describeOnceWaitActivityTarget(
+	row *model.OnceWait,
+	fallbackID, sessionID string,
+) (subjectLabel string, targetKind sessionjournal.ActivityTargetKind, targetID string) {
+	if row != nil {
+		if strings.TrimSpace(row.EventFilterJSON) != "" {
+			var filter struct {
+				Host    string `json:"host"`
+				Subject string `json:"subject"`
+			}
+			if json.Unmarshal([]byte(row.EventFilterJSON), &filter) == nil && strings.TrimSpace(filter.Subject) != "" {
+				if parsed, err := github.ParseGitHubRef(filter.Subject, filter.Host, "pr"); err == nil {
+					return fmt.Sprintf("PR %s/%s#%d", parsed.Owner, parsed.Repo, parsed.Number),
+						sessionjournal.ActivityTargetURL,
+						fmt.Sprintf("https://%s/%s/%s/pull/%d", parsed.Host, parsed.Owner, parsed.Repo, parsed.Number)
+				}
+				return "PR " + strings.TrimSpace(filter.Subject), sessionjournal.ActivityTargetSession, sessionID
+			}
+		}
+		if row.WorkItemID != nil && strings.TrimSpace(*row.WorkItemID) != "" {
+			wid := strings.TrimSpace(*row.WorkItemID)
+			return fallbackID, sessionjournal.ActivityTargetWorkItem, wid
 		}
 	}
-	return fmt.Sprintf("Bot offer %s was dismissed.", ev.OfferID)
+	return fallbackID, sessionjournal.ActivityTargetSession, sessionID
+}
+
+func resolveOnceWaitTriggerSummary(row *model.OnceWait, req ports.WorkflowExecutionRequest) string {
+	if row != nil && row.OutcomeJSON != nil && strings.TrimSpace(*row.OutcomeJSON) != "" {
+		var outcome struct {
+			EventType string `json:"event_type"`
+			Reason    string `json:"reason"`
+		}
+		if json.Unmarshal([]byte(*row.OutcomeJSON), &outcome) == nil {
+			if et := strings.TrimSpace(outcome.EventType); et != "" {
+				return et
+			}
+			if reason := strings.TrimSpace(outcome.Reason); reason != "" {
+				return reason
+			}
+		}
+	}
+	if len(req.EventPayload) > 0 {
+		var ev struct {
+			EventType string `json:"event_type"`
+			Reason    string `json:"reason"`
+		}
+		if json.Unmarshal(req.EventPayload, &ev) == nil {
+			if et := strings.TrimSpace(ev.EventType); et != "" {
+				return et
+			}
+			if reason := strings.TrimSpace(ev.Reason); reason != "" {
+				return reason
+			}
+		}
+	}
+	if req.EventName != nil && strings.TrimSpace(*req.EventName) != "" {
+		return strings.TrimSpace(*req.EventName)
+	}
+	if row != nil && strings.TrimSpace(row.State) == "expired" {
+		return "deadline_expired"
+	}
+	return "triggered"
 }

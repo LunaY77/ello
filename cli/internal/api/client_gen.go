@@ -3508,18 +3508,22 @@ type InternalWorkbenchBrowserOpenRequest struct {
 	BotId       string `json:"bot_id,omitempty"`
 	SessionId   string `json:"session_id,omitempty"`
 	WorktreeId  string `json:"worktree_id,omitempty"`
+	NoOpen      bool   `json:"no_open,omitempty"`
 }
 
 // InternalWorkbenchBrowserOpenResponse is an IDL-generated DTO for the Ello CLI.
 type InternalWorkbenchBrowserOpenResponse struct {
-	Ok          bool   `json:"ok,omitempty"`
-	CommandId   string `json:"command_id,omitempty"`
-	Url         string `json:"url,omitempty"`
-	Pane        string `json:"pane,omitempty"`
-	TabKind     string `json:"tab_kind,omitempty"`
-	ReuseOrigin bool   `json:"reuse_origin,omitempty"`
-	LeaseId     string `json:"lease_id,omitempty"`
-	AckStatus   string `json:"ack_status,omitempty"`
+	Ok           bool   `json:"ok,omitempty"`
+	CommandId    string `json:"command_id,omitempty"`
+	Url          string `json:"url,omitempty"`
+	Pane         string `json:"pane,omitempty"`
+	TabKind      string `json:"tab_kind,omitempty"`
+	ReuseOrigin  bool   `json:"reuse_origin,omitempty"`
+	LeaseId      string `json:"lease_id,omitempty"`
+	AckStatus    string `json:"ack_status,omitempty"`
+	Reused       bool   `json:"reused,omitempty"`
+	NoOpen       bool   `json:"no_open,omitempty"`
+	BrowserTabId string `json:"browser_tab_id,omitempty"`
 }
 
 // InternalWorkbenchCleanupRequest is an IDL-generated DTO for the Ello CLI.
@@ -3564,15 +3568,16 @@ type InternalWorkbenchFileOpenResponse struct {
 
 // InternalWorkbenchLeaseView is an IDL-generated DTO for the Ello CLI.
 type InternalWorkbenchLeaseView struct {
-	LeaseId     string   `json:"lease_id,omitempty"`
-	Level       string   `json:"level,omitempty"`
-	BotId       string   `json:"bot_id,omitempty"`
-	SessionId   string   `json:"session_id,omitempty"`
-	RunId       string   `json:"run_id,omitempty"`
-	ItemId      string   `json:"item_id,omitempty"`
-	TerminalIds []string `json:"terminal_ids,omitempty"`
-	BrowserTabs int32    `json:"browser_tabs,omitempty"`
-	Released    bool     `json:"released,omitempty"`
+	LeaseId     string                          `json:"lease_id,omitempty"`
+	Level       string                          `json:"level,omitempty"`
+	BotId       string                          `json:"bot_id,omitempty"`
+	SessionId   string                          `json:"session_id,omitempty"`
+	RunId       string                          `json:"run_id,omitempty"`
+	ItemId      string                          `json:"item_id,omitempty"`
+	TerminalIds []string                        `json:"terminal_ids,omitempty"`
+	BrowserTabs int32                           `json:"browser_tabs,omitempty"`
+	Released    bool                            `json:"released,omitempty"`
+	Terminals   []InternalWorkbenchTerminalView `json:"terminals,omitempty"`
 }
 
 // InternalWorkbenchListRequest is an IDL-generated DTO for the Ello CLI.
@@ -3583,11 +3588,12 @@ type InternalWorkbenchListRequest struct {
 
 // InternalWorkbenchListResponse is an IDL-generated DTO for the Ello CLI.
 type InternalWorkbenchListResponse struct {
-	Ok         bool                         `json:"ok,omitempty"`
-	BotId      string                       `json:"bot_id,omitempty"`
-	SessionId  string                       `json:"session_id,omitempty"`
-	WorktreeId string                       `json:"worktree_id,omitempty"`
-	Leases     []InternalWorkbenchLeaseView `json:"leases,omitempty"`
+	Ok         bool                            `json:"ok,omitempty"`
+	BotId      string                          `json:"bot_id,omitempty"`
+	SessionId  string                          `json:"session_id,omitempty"`
+	WorktreeId string                          `json:"worktree_id,omitempty"`
+	Leases     []InternalWorkbenchLeaseView    `json:"leases,omitempty"`
+	Terminals  []InternalWorkbenchTerminalView `json:"terminals,omitempty"`
 }
 
 // InternalWorkbenchStageRequest is an IDL-generated DTO for the Ello CLI.
@@ -3611,6 +3617,7 @@ type InternalWorkbenchStageRequest struct {
 	BotId          string  `json:"bot_id,omitempty"`
 	SessionId      string  `json:"session_id,omitempty"`
 	WorktreeId     string  `json:"worktree_id,omitempty"`
+	NoOpen         bool    `json:"no_open,omitempty"`
 }
 
 // InternalWorkbenchStageResponse is an IDL-generated DTO for the Ello CLI.
@@ -3627,6 +3634,58 @@ type InternalWorkbenchStageResponse struct {
 	TerminalCommandId string `json:"terminal_command_id,omitempty"`
 	BrowserCommandId  string `json:"browser_command_id,omitempty"`
 	AckStatus         string `json:"ack_status,omitempty"`
+	Reused            bool   `json:"reused,omitempty"`
+	NoOpen            bool   `json:"no_open,omitempty"`
+	BrowserTabId      string `json:"browser_tab_id,omitempty"`
+}
+
+// InternalWorkbenchTerminalKillRequest is an IDL-generated DTO for the Ello CLI.
+type InternalWorkbenchTerminalKillRequest struct {
+	TerminalId   string  `json:"terminal_id,omitempty"`
+	GraceSeconds float64 `json:"grace_seconds,omitempty"`
+	BotId        string  `json:"bot_id,omitempty"`
+	SessionId    string  `json:"session_id,omitempty"`
+	WorktreeId   string  `json:"worktree_id,omitempty"`
+}
+
+// InternalWorkbenchTerminalKillResponse is an IDL-generated DTO for the Ello CLI.
+type InternalWorkbenchTerminalKillResponse struct {
+	Ok               bool     `json:"ok,omitempty"`
+	TerminalId       string   `json:"terminal_id,omitempty"`
+	Name             string   `json:"name,omitempty"`
+	Killed           bool     `json:"killed,omitempty"`
+	Pgid             int32    `json:"pgid,omitempty"`
+	ExitCode         int32    `json:"exit_code,omitempty"`
+	LeaseId          string   `json:"lease_id,omitempty"`
+	LeaseReleased    bool     `json:"lease_released,omitempty"`
+	ReleasedLeaseIds []string `json:"released_lease_ids,omitempty"`
+	ReleasedPorts    []int32  `json:"released_ports,omitempty"`
+}
+
+// InternalWorkbenchTerminalReadRequest is an IDL-generated DTO for the Ello CLI.
+type InternalWorkbenchTerminalReadRequest struct {
+	TerminalId string `json:"-"`
+	Lines      int32  `json:"-"`
+	BotId      string `json:"-"`
+	SessionId  string `json:"-"`
+	WorktreeId string `json:"-"`
+}
+
+// InternalWorkbenchTerminalReadResponse is an IDL-generated DTO for the Ello CLI.
+type InternalWorkbenchTerminalReadResponse struct {
+	Ok         bool    `json:"ok,omitempty"`
+	TerminalId string  `json:"terminal_id,omitempty"`
+	Name       string  `json:"name,omitempty"`
+	Cmd        string  `json:"cmd,omitempty"`
+	Alive      bool    `json:"alive,omitempty"`
+	Pgid       int32   `json:"pgid,omitempty"`
+	ExitCode   int32   `json:"exit_code,omitempty"`
+	Ports      []int32 `json:"ports,omitempty"`
+	TailOutput string  `json:"tail_output,omitempty"`
+	Output     string  `json:"output,omitempty"`
+	Truncated  bool    `json:"truncated,omitempty"`
+	LeaseId    string  `json:"lease_id,omitempty"`
+	StartedAt  string  `json:"started_at,omitempty"`
 }
 
 // InternalWorkbenchTerminalRunRequest is an IDL-generated DTO for the Ello CLI.
@@ -3647,6 +3706,8 @@ type InternalWorkbenchTerminalRunRequest struct {
 	BotId          string  `json:"bot_id,omitempty"`
 	SessionId      string  `json:"session_id,omitempty"`
 	WorktreeId     string  `json:"worktree_id,omitempty"`
+	WaitExit       bool    `json:"wait_exit,omitempty"`
+	TailLines      int32   `json:"tail_lines,omitempty"`
 }
 
 // InternalWorkbenchTerminalRunResponse is an IDL-generated DTO for the Ello CLI.
@@ -3664,6 +3725,58 @@ type InternalWorkbenchTerminalRunResponse struct {
 	MatchedPattern string `json:"matched_pattern,omitempty"`
 	CommandId      string `json:"command_id,omitempty"`
 	AckStatus      string `json:"ack_status,omitempty"`
+	Exited         bool   `json:"exited,omitempty"`
+	ExitCode       int32  `json:"exit_code,omitempty"`
+	TailOutput     string `json:"tail_output,omitempty"`
+	LeaseReleased  bool   `json:"lease_released,omitempty"`
+}
+
+// InternalWorkbenchTerminalView is an IDL-generated DTO for the Ello CLI.
+type InternalWorkbenchTerminalView struct {
+	TerminalId string  `json:"terminal_id,omitempty"`
+	Name       string  `json:"name,omitempty"`
+	Cmd        string  `json:"cmd,omitempty"`
+	Alive      bool    `json:"alive,omitempty"`
+	Pgid       int32   `json:"pgid,omitempty"`
+	ExitCode   int32   `json:"exit_code,omitempty"`
+	Ports      []int32 `json:"ports,omitempty"`
+	LeaseId    string  `json:"lease_id,omitempty"`
+	StartedAt  string  `json:"started_at,omitempty"`
+}
+
+// InternalWorkbenchTerminalWaitRequest is an IDL-generated DTO for the Ello CLI.
+type InternalWorkbenchTerminalWaitRequest struct {
+	TerminalId     string  `json:"terminal_id,omitempty"`
+	WaitPattern    string  `json:"wait_pattern,omitempty"`
+	WaitPort       int32   `json:"wait_port,omitempty"`
+	WaitHttp       string  `json:"wait_http,omitempty"`
+	WaitExit       bool    `json:"wait_exit,omitempty"`
+	TimeoutSec     float64 `json:"timeout_sec,omitempty"`
+	TimeoutSeconds float64 `json:"timeout_seconds,omitempty"`
+	TailLines      int32   `json:"tail_lines,omitempty"`
+	Lines          int32   `json:"lines,omitempty"`
+	BotId          string  `json:"bot_id,omitempty"`
+	SessionId      string  `json:"session_id,omitempty"`
+	WorktreeId     string  `json:"worktree_id,omitempty"`
+}
+
+// InternalWorkbenchTerminalWaitResponse is an IDL-generated DTO for the Ello CLI.
+type InternalWorkbenchTerminalWaitResponse struct {
+	Ok             bool   `json:"ok,omitempty"`
+	TerminalId     string `json:"terminal_id,omitempty"`
+	Name           string `json:"name,omitempty"`
+	Matched        bool   `json:"matched,omitempty"`
+	Alive          bool   `json:"alive,omitempty"`
+	Exited         bool   `json:"exited,omitempty"`
+	ExitCode       int32  `json:"exit_code,omitempty"`
+	ReadyMs        int64  `json:"ready_ms,omitempty"`
+	Port           int32  `json:"port,omitempty"`
+	HttpStatus     int32  `json:"http_status,omitempty"`
+	MatchedPattern string `json:"matched_pattern,omitempty"`
+	TailOutput     string `json:"tail_output,omitempty"`
+	Output         string `json:"output,omitempty"`
+	LeaseId        string `json:"lease_id,omitempty"`
+	LeaseReleased  bool   `json:"lease_released,omitempty"`
 }
 
 // InternalWorktreeResponse is an IDL-generated DTO for the Ello CLI.
@@ -9064,6 +9177,51 @@ func (c *Client) InternalWorkbenchStage(ctx context.Context, req *InternalWorkbe
 	return &resp, nil
 }
 
+// InternalWorkbenchTerminalKill calls POST /internal/v1/workbench/terminal/kill.
+func (c *Client) InternalWorkbenchTerminalKill(ctx context.Context, req *InternalWorkbenchTerminalKillRequest) (*InternalWorkbenchTerminalKillResponse, error) {
+	routePath := "/internal/v1/workbench/terminal/kill"
+	var query url.Values
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp InternalWorkbenchTerminalKillResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalWorkbenchTerminalKill: %w", err)
+	}
+	return &resp, nil
+}
+
+// InternalWorkbenchTerminalRead calls GET /internal/v1/workbench/terminal/read.
+func (c *Client) InternalWorkbenchTerminalRead(ctx context.Context, req *InternalWorkbenchTerminalReadRequest) (*InternalWorkbenchTerminalReadResponse, error) {
+	routePath := "/internal/v1/workbench/terminal/read"
+	var query url.Values
+	if req != nil {
+		query = make(url.Values)
+		if req.TerminalId != "" {
+			query.Set("terminal_id", req.TerminalId)
+		}
+		if req.Lines != 0 {
+			query.Set("lines", strconv.FormatInt(int64(req.Lines), 10))
+		}
+		if req.BotId != "" {
+			query.Set("bot_id", req.BotId)
+		}
+		if req.SessionId != "" {
+			query.Set("session_id", req.SessionId)
+		}
+		if req.WorktreeId != "" {
+			query.Set("worktree_id", req.WorktreeId)
+		}
+	}
+	var body any
+	var resp InternalWorkbenchTerminalReadResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalWorkbenchTerminalRead: %w", err)
+	}
+	return &resp, nil
+}
+
 // InternalWorkbenchTerminalRun calls POST /internal/v1/workbench/terminal/run.
 func (c *Client) InternalWorkbenchTerminalRun(ctx context.Context, req *InternalWorkbenchTerminalRunRequest) (*InternalWorkbenchTerminalRunResponse, error) {
 	routePath := "/internal/v1/workbench/terminal/run"
@@ -9075,6 +9233,21 @@ func (c *Client) InternalWorkbenchTerminalRun(ctx context.Context, req *Internal
 	var resp InternalWorkbenchTerminalRunResponse
 	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("InternalWorkbenchTerminalRun: %w", err)
+	}
+	return &resp, nil
+}
+
+// InternalWorkbenchTerminalWait calls POST /internal/v1/workbench/terminal/wait.
+func (c *Client) InternalWorkbenchTerminalWait(ctx context.Context, req *InternalWorkbenchTerminalWaitRequest) (*InternalWorkbenchTerminalWaitResponse, error) {
+	routePath := "/internal/v1/workbench/terminal/wait"
+	var query url.Values
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp InternalWorkbenchTerminalWaitResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalWorkbenchTerminalWait: %w", err)
 	}
 	return &resp, nil
 }

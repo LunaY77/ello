@@ -454,6 +454,17 @@ func (s *Service) AskOnWorkItem(
 	if err != nil {
 		return nil, err
 	}
+	if targetSID := resolveActivitySessionID(caller.SessionID, views[0].SessionID); targetSID != "" {
+		s.emitWorkItemActivity(
+			ctx,
+			targetSID,
+			optionalNonEmptyPtr(caller.RunID),
+			views[0].ID,
+			views[0].Title,
+			StatusNeedsYou,
+			strings.TrimSpace(question),
+		)
+	}
 	return &AskOnWorkItemResult{
 		Item:      views[0],
 		Comment:   rowToCommentView(persistedComment),
@@ -503,8 +514,11 @@ func (s *Service) CancelAsk(
 	now := s.db.NowISO()
 
 	var (
-		workItemID *string
-		updatedRow *model.InboxItem
+		workItemID        *string
+		updatedRow        *model.InboxItem
+		movedToInProgress bool
+		resumedItemTitle  string
+		resumedItemSID    *string
 	)
 	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		row, rErr := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(cleanID)).First()
@@ -633,6 +647,9 @@ func (s *Service) CancelAsk(
 						); uErr != nil {
 						return nil, uErr
 					}
+					movedToInProgress = true
+					resumedItemTitle = wi.Title
+					resumedItemSID = wi.SessionID
 					events = append(events, dal.OutboxEvent{
 						Entity:   "work_item",
 						Action:   dal.ChangeActionStateChanged,
@@ -655,6 +672,19 @@ func (s *Service) CancelAsk(
 			Outcome:    inbox.OutcomeDismissed,
 			Resolution: json.RawMessage(resBytes),
 		})
+	}
+	if movedToInProgress && workItemID != nil {
+		if targetSID := resolveActivitySessionID(caller.SessionID, resumedItemSID); targetSID != "" {
+			s.emitWorkItemActivity(
+				ctx,
+				targetSID,
+				optionalNonEmptyPtr(caller.RunID),
+				*workItemID,
+				resumedItemTitle,
+				StatusInProgress,
+				fmt.Sprintf("Ask cancelled (%s)", cleanReason),
+			)
+		}
 	}
 	return &CancelAskResult{
 		InboxItemID: cleanID,
@@ -785,6 +815,7 @@ type askAnswerExecution struct {
 	resolutionRes *inbox.ResolutionResult
 	inboxID       string
 	itemSnapshot  *model.WorkItem
+	prevStatus    Status
 	question      string
 	selectedLabel string
 	replyText     string
@@ -1115,6 +1146,7 @@ func (s *Service) executeAskAnswer(
 			}
 		}
 
+		prevStatus := Status(itemRow.Status)
 		wiEvents, updatedItem, err := transitionWorkItemAfterAskClosedInTx(ctx, tx, itemRow, resolvedInboxID, isDismissed, now)
 		if err != nil {
 			return nil, err
@@ -1126,6 +1158,7 @@ func (s *Service) executeAskAnswer(
 			resolutionRes: resResult,
 			inboxID:       resolvedInboxID,
 			itemSnapshot:  &cp,
+			prevStatus:    prevStatus,
 			question:      askPayload.Question,
 			selectedLabel: selectedLabel,
 			replyText:     customNote,
@@ -1137,6 +1170,19 @@ func (s *Service) executeAskAnswer(
 	})
 	if err != nil {
 		return nil, err
+	}
+	if out != nil && out.itemSnapshot != nil && Status(out.itemSnapshot.Status) != out.prevStatus {
+		if targetSID := resolveActivitySessionID("", out.itemSnapshot.SessionID); targetSID != "" {
+			s.emitWorkItemActivity(
+				ctx,
+				targetSID,
+				nil,
+				out.itemSnapshot.ID,
+				out.itemSnapshot.Title,
+				Status(out.itemSnapshot.Status),
+				workItemTransitionSummary(out.prevStatus, Status(out.itemSnapshot.Status), out.itemSnapshot.WaitingNote),
+			)
+		}
 	}
 	return out, nil
 }

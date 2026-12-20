@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"golang.org/x/text/cases"
@@ -31,6 +32,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -56,6 +58,14 @@ func WithCommentWakePort(port CommentWakePort) Option {
 	}
 }
 
+// WithActivityPublisher injects the session.activity publisher used to record
+// work item creation and status transitions in the originating session timeline.
+func WithActivityPublisher(pub sessjournal.ActivityPublisher) Option {
+	return func(s *Service) {
+		s.activity = pub
+	}
+}
+
 // Service manages the full WorkItem state machine, comments, links, bounded DAG
 // dependencies, needs_you interactive questions, done closing gates, internal
 // agent bridge operations, and optional sandboxed attachment Range streaming.
@@ -66,6 +76,117 @@ type Service struct {
 	normalizeBotName func(string) (string, error)
 	commentWake      CommentWakePort
 	waiters          *inbox.AskWaiterRegistry
+
+	activityMu sync.RWMutex
+	activity   sessjournal.ActivityPublisher
+}
+
+// SetActivityPublisher attaches or replaces the session.activity publisher used
+// to record work item creation and status transitions in the session timeline.
+func (s *Service) SetActivityPublisher(pub sessjournal.ActivityPublisher) {
+	if s == nil {
+		return
+	}
+	s.activityMu.Lock()
+	s.activity = pub
+	s.activityMu.Unlock()
+}
+
+func (s *Service) activityPublisher() sessjournal.ActivityPublisher {
+	if s == nil {
+		return nil
+	}
+	s.activityMu.RLock()
+	pub := s.activity
+	s.activityMu.RUnlock()
+	return pub
+}
+
+func (s *Service) emitWorkItemActivity(
+	ctx context.Context,
+	sessionID string,
+	runID *string,
+	itemID, title string,
+	status Status,
+	summary string,
+) {
+	pub := s.activityPublisher()
+	cleanSID := strings.TrimSpace(sessionID)
+	cleanItemID := strings.TrimSpace(itemID)
+	if pub == nil || cleanSID == "" || cleanItemID == "" {
+		return
+	}
+	if strings.TrimSpace(summary) == "" {
+		summary = workItemStatusSummary(status, nil)
+	}
+	if _, err := pub.PublishActivity(ctx, cleanSID, sessjournal.SessionActivityEvent{
+		ActivityID:   "work_item:" + cleanItemID,
+		Domain:       sessjournal.ActivityDomainWorkItem,
+		Verb:         sessjournal.ActivityVerbItemUpdated,
+		EntityID:     cleanItemID,
+		State:        string(status),
+		SubjectLabel: title,
+		Summary:      summary,
+		TargetKind:   sessjournal.ActivityTargetWorkItem,
+		TargetID:     cleanItemID,
+	}, runID); err != nil {
+		s.logger.WarnContext(ctx, "workitem: failed to publish session.activity notice",
+			"session_id", cleanSID, "item_id", cleanItemID, "state", status, "err", err)
+	}
+}
+
+func resolveActivitySessionID(callerSID string, itemSID *string) string {
+	if s := strings.TrimSpace(callerSID); s != "" {
+		return s
+	}
+	if itemSID != nil {
+		return strings.TrimSpace(*itemSID)
+	}
+	return ""
+}
+
+func optionalNonEmptyPtr(raw string) *string {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" {
+		return nil
+	}
+	return &cleaned
+}
+
+func workItemStatusSummary(status Status, waitingNote *string) string {
+	switch status {
+	case StatusPlanned:
+		return "Planned"
+	case StatusInProgress:
+		return "In progress"
+	case StatusWaiting:
+		if waitingNote != nil && strings.TrimSpace(*waitingNote) != "" {
+			return "Waiting: " + strings.TrimSpace(*waitingNote)
+		}
+		return "Waiting"
+	case StatusNeedsYou:
+		return "Needs you"
+	case StatusDone:
+		return "Done"
+	case StatusCancelled:
+		return "Cancelled"
+	default:
+		return string(status)
+	}
+}
+
+func workItemCreateSummary(status Status, waitingNote *string) string {
+	return "Created (" + workItemStatusSummary(status, waitingNote) + ")"
+}
+
+func workItemTransitionSummary(prev, next Status, waitingNote *string) string {
+	if next == StatusWaiting && waitingNote != nil && strings.TrimSpace(*waitingNote) != "" {
+		return "Waiting: " + strings.TrimSpace(*waitingNote)
+	}
+	if prev != "" && prev != next {
+		return fmt.Sprintf("%s -> %s", workItemStatusSummary(prev, nil), workItemStatusSummary(next, nil))
+	}
+	return workItemStatusSummary(next, waitingNote)
 }
 
 // SetCommentWakePort attaches or replaces the CommentWakePort used to wake the
@@ -163,6 +284,10 @@ func (s *Service) ReadAttachmentBase64(ctx context.Context, itemID, filename str
 // CreateItem creates a work item inside BEGIN IMMEDIATE, enforcing tree depth
 // <= 3 and acyclic initial dependencies.
 func (s *Service) CreateItem(ctx context.Context, in CreateInput) (*View, error) {
+	return s.createItem(ctx, in, "", "")
+}
+
+func (s *Service) createItem(ctx context.Context, in CreateInput, callerSessionID, callerRunID string) (*View, error) {
 	title, status, priority, err := validateCreateWorkItem(in)
 	if err != nil {
 		return nil, err
@@ -233,7 +358,19 @@ func (s *Service) CreateItem(ctx context.Context, in CreateInput) (*View, error)
 	if err != nil {
 		return nil, err
 	}
-	return &views[0], nil
+	view := &views[0]
+	if targetSID := resolveActivitySessionID(callerSessionID, view.SessionID); targetSID != "" {
+		s.emitWorkItemActivity(
+			ctx,
+			targetSID,
+			optionalNonEmptyPtr(callerRunID),
+			view.ID,
+			view.Title,
+			view.Status,
+			workItemCreateSummary(view.Status, view.WaitingNote),
+		)
+	}
+	return view, nil
 }
 
 // GetItem fetches a work item with hydrated children, dependencies, and links.
@@ -346,6 +483,10 @@ func (s *Service) ListItems(ctx context.Context, opts ListOptions) (*ListRespons
 // marking an already-done item as done) return the current view without
 // incrementing revision.
 func (s *Service) UpdateItem(ctx context.Context, itemID string, in UpdateInput) (*View, error) {
+	return s.updateItem(ctx, itemID, in, "", "")
+}
+
+func (s *Service) updateItem(ctx context.Context, itemID string, in UpdateInput, callerSessionID, callerRunID string) (*View, error) {
 	if err := validateUpdateWorkItem(in); err != nil {
 		return nil, err
 	}
@@ -355,17 +496,21 @@ func (s *Service) UpdateItem(ctx context.Context, itemID string, in UpdateInput)
 	}
 	var (
 		updatedRow   *model.WorkItem
+		prevStatus   Status
+		didChange    bool
 		cancelledIDs []string
 		lastErr      error
 	)
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		now := s.db.NowISO()
 		err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-			row, extraEvs, dismissedIDs, changed, txErr := s.updateWorkItemInTx(ctx, tx, itemID, in, now)
+			row, oldStatus, extraEvs, dismissedIDs, changed, txErr := s.updateWorkItemInTx(ctx, tx, itemID, in, now)
 			if txErr != nil {
 				return nil, txErr
 			}
 			updatedRow = row
+			prevStatus = oldStatus
+			didChange = changed
 			cancelledIDs = dismissedIDs
 			if !changed {
 				return nil, nil
@@ -400,7 +545,21 @@ func (s *Service) UpdateItem(ctx context.Context, itemID string, in UpdateInput)
 	if err != nil {
 		return nil, err
 	}
-	return &views[0], nil
+	view := &views[0]
+	if didChange && view.Status != prevStatus {
+		if targetSID := resolveActivitySessionID(callerSessionID, view.SessionID); targetSID != "" {
+			s.emitWorkItemActivity(
+				ctx,
+				targetSID,
+				optionalNonEmptyPtr(callerRunID),
+				view.ID,
+				view.Title,
+				view.Status,
+				workItemTransitionSummary(prevStatus, view.Status, view.WaitingNote),
+			)
+		}
+	}
+	return view, nil
 }
 
 func (s *Service) updateWorkItemInTx(
@@ -409,22 +568,22 @@ func (s *Service) updateWorkItemInTx(
 	itemID string,
 	in UpdateInput,
 	now string,
-) (*model.WorkItem, []dal.OutboxEvent, []string, bool, error) {
+) (*model.WorkItem, Status, []dal.OutboxEvent, []string, bool, error) {
 	row, err := loadWorkItemOr404InTx(ctx, tx, itemID)
 	if err != nil {
-		return nil, nil, nil, false, err
+		return nil, "", nil, nil, false, err
 	}
 	if !in.AutoRevision && row.Revision != in.ExpectedRevision {
-		return nil, nil, nil, false, errno.RevisionConflict.WithMessage(
+		return nil, "", nil, nil, false, errno.RevisionConflict.WithMessage(
 			fmt.Sprintf("Work item %q revision mismatch: expected %d, current %d.", itemID, in.ExpectedRevision, row.Revision),
 		)
 	}
+	prevStatus := Status(row.Status)
 	// Short-circuit empty updates and idempotent duplicate transitions (such as
 	// setting an already-done item to done) without bumping revision.
 	if !hasEffectiveWorkItemChange(row, in) {
-		return row, nil, nil, false, nil
+		return row, prevStatus, nil, nil, false, nil
 	}
-	prevStatus := Status(row.Status)
 	effectiveTaskID := row.SwarmTaskID
 	if in.SetSwarmTaskID {
 		effectiveTaskID = in.SwarmTaskID
@@ -435,16 +594,16 @@ func (s *Service) updateWorkItemInTx(
 	)
 	if in.Status != nil && string(*in.Status) != row.Status {
 		if err := assertLegalTransition(row, *in.Status, in.Force, in.AllowReopen); err != nil {
-			return nil, nil, nil, false, err
+			return nil, "", nil, nil, false, err
 		}
 		if *in.Status == StatusNeedsYou {
 			if err := ensurePendingInboxForNeedsYouInTx(ctx, tx, row.ID); err != nil {
-				return nil, nil, nil, false, err
+				return nil, "", nil, nil, false, err
 			}
 		}
 		if *in.Status == StatusDone {
 			if err := enforceDoneClosingGatesInTx(ctx, tx, s.logger, row, effectiveTaskID, in.Force, in.ForceReason, now); err != nil {
-				return nil, nil, nil, false, err
+				return nil, "", nil, nil, false, err
 			}
 		}
 		var voidReason string
@@ -459,7 +618,7 @@ func (s *Service) updateWorkItemInTx(
 		if voidReason != "" {
 			evs, ids, vErr := supersedeOrVoidOpenAsksInTx(ctx, tx, row.ID, AskStateVoided, voidReason, now)
 			if vErr != nil {
-				return nil, nil, nil, false, vErr
+				return nil, "", nil, nil, false, vErr
 			}
 			extraEvents = append(extraEvents, evs...)
 			dismissedIDs = ids
@@ -467,7 +626,7 @@ func (s *Service) updateWorkItemInTx(
 		if isTerminalStatus(prevStatus) && *in.Status == StatusInProgress {
 			cid, cErr := constants.NewPrefixedID(constants.PrefixWorkItemComment)
 			if cErr != nil {
-				return nil, nil, nil, false, cErr
+				return nil, "", nil, nil, false, cErr
 			}
 			if err := tx.WorkItemComment.WithContext(ctx).Create(&model.WorkItemComment{
 				ID:              cid,
@@ -478,7 +637,7 @@ func (s *Service) updateWorkItemInTx(
 				AttachmentsJSON: "[]",
 				CreatedAt:       now,
 			}); err != nil {
-				return nil, nil, nil, false, err
+				return nil, "", nil, nil, false, err
 			}
 		}
 	}
@@ -490,11 +649,11 @@ func (s *Service) updateWorkItemInTx(
 		optPtr(in.SetSessionID, in.SessionID),
 		optPtr(in.SetSwarmTaskID, in.SwarmTaskID),
 	); err != nil {
-		return nil, nil, nil, false, err
+		return nil, "", nil, nil, false, err
 	}
 	if in.SetParentItemID && !equalStrPtr(in.ParentItemID, row.ParentItemID) {
 		if err := reparentWorkItemInTx(ctx, tx, row, in.ParentItemID, now); err != nil {
-			return nil, nil, nil, false, err
+			return nil, "", nil, nil, false, err
 		}
 	}
 	prevRevision := row.Revision
@@ -524,14 +683,14 @@ func (s *Service) updateWorkItemInTx(
 			wi.UpdatedAt.Value(now),
 		)
 	if err != nil {
-		return nil, nil, nil, false, err
+		return nil, "", nil, nil, false, err
 	}
 	if upd.RowsAffected == 0 {
-		return nil, nil, nil, false, errno.RevisionConflict.WithMessage(
+		return nil, "", nil, nil, false, errno.RevisionConflict.WithMessage(
 			fmt.Sprintf("Concurrent modification on work item %q.", itemID),
 		)
 	}
-	return row, extraEvents, dismissedIDs, true, nil
+	return row, prevStatus, extraEvents, dismissedIDs, true, nil
 }
 
 func hasEffectiveWorkItemChange(row *model.WorkItem, in UpdateInput) bool {
@@ -809,6 +968,17 @@ func (s *Service) AskNeedsYou(ctx context.Context, itemID string, in AskNeedsYou
 	views, err := s.hydrateWorkItems(ctx, []*model.WorkItem{updatedItem})
 	if err != nil {
 		return nil, err
+	}
+	if targetSID := resolveActivitySessionID("", views[0].SessionID); targetSID != "" {
+		s.emitWorkItemActivity(
+			ctx,
+			targetSID,
+			nil,
+			views[0].ID,
+			views[0].Title,
+			StatusNeedsYou,
+			strings.TrimSpace(in.Question),
+		)
 	}
 	return &AskNeedsYouResult{
 		Item:      views[0],
