@@ -1,126 +1,119 @@
-# 数据库 Schema（43 张业务表）、SQLite WAL 双池与 `goose` 管理
+# 数据库 Schema（44 张控制表）、SQLite WAL 双池与 `goose` 迁移
 
-> **Agent 速查卡**
-> - **源码入口**：`server/biz/dal/`（`init.go`、`tx.go`、`repo_*.go`、`journal/`、`migrations/00001_init.sql`、`model/`、`query/`）与 `server/cmd/gen/main.go`
-> - **关键数据表 / 工具**：43 张 SQLite 表（`00001_init.sql`）、32 种带前缀 ULID 命名空间（`server/pkg/constants/constants.go`）；运行 `bash server/script/gen_dal.sh` 自动重新生成 `gorm/gen` 模型与查询代码
-> - **不可违反的边界**：严禁引入 `gorm.io/plugin/dbresolver`，必须显式使用 `DBPair.WriterDB(1)` 与 `DBPair.ReaderDB(4)`；`WriteTx` 严格禁止重入（防止单写连接自锁），也禁止在写事务内做网络请求、子进程调用或大文件 IO（超过 `100ms` 触发慢事务告警）；所有 DAL 查询必传 `.WithContext(ctx)`
-> - **核心验证命令**：`cd server && CGO_ENABLED=0 go test -count=1 ./biz/dal/...`
+本篇定义控制面 SQLite 数据库 `ello.db` 的纯 Go WAL 显式读写双池架构、`WriteTx` 不可重入事务与 `SetOnCommittedChange` 有序事件广播协议、全部 **44 张表**的分域职责与约束不变量，以及 `goose` 嵌入式迁移与 `gorm/gen` 代码生成规范。源码位于 `server/biz/dal/`、`server/biz/dal/migrations/` 与 `server/cmd/gen/`。关联阅读：[系统总览](../architecture/overview.md) · [控制面架构](./control-plane.md) · [实时流与 WS 协议](./realtime-streaming-protocols.md) · [JSONL v4 日志与压缩](../kernel/journal-and-compaction.md)。
 
 ---
 
-## 1. 零 CGo SQLite WAL 显式双池（`DBPair`）
+## 1. 纯 Go SQLite WAL 显式读写双池（`dal.DBPair`）
 
-在单进程多协程环境下，SQLite 若共享默认连接池或混合读写，极易触发 `SQLITE_BUSY` 升级死锁；若在写事务中阻塞等待慢 IO，则会拖垮所有并发写入。`server/biz/dal/init.go` 使用纯 Go 的 `ncruces/go-sqlite3/gormlite`（`CGO_ENABLED=0`）显式拆分两个物理连接池：
+在单进程高并发协程场景下，若多个读写操作共用同一个 `*sql.DB` 连接池：一方面两个读升级写事务同时争抢锁会立即触发无法通过 `busy_timeout` 自愈的 `SQLITE_BUSY` 升级死锁；另一方面慢查询或未隔离的写连接会互相阻塞。`server/biz/dal/` 基于零 CGo 的 **`ncruces/go-sqlite3/gormlite`**（`CGO_ENABLED=0`），在物理连接层显式拆分为 `WriterDB` 与 `ReaderDB`（严禁使用隐式切库的 `gorm.io/plugin/dbresolver`）：
 
-| 连接池 | 最大连接数 | 核心 SQLite 参数 | 职责范围 |
-| :--- | :--- | :--- | :--- |
-| **`WriterDB`** | **`1`**（严格单写连接） | `_pragma=journal_mode(WAL)`、`_txlock=immediate`、`_pragma=busy_timeout(5000)`、`_pragma=synchronous(NORMAL)`、`_pragma=foreign_keys(ON)`、`_pragma=cache_size(-64000)`、`_pragma=temp_store(MEMORY)` | 所有写操作，统一通过 `DBPair.WriteTx` / `WriteTxWithEvents` 执行 |
-| **`ReaderDB`** | **`4`**（可配置） | `_pragma=query_only(ON)`、`_pragma=busy_timeout(5000)`、`_pragma=foreign_keys(ON)`、`_pragma=cache_size(-64000)`、`_pragma=temp_store(MEMORY)` | 所有只读查询，免锁 WAL 快照读，不会被并发写阻塞 |
+| 物理连接池 | `MaxOpenConns` / `MaxIdleConns` | 核心连接 DSN 与 PRAGMA 参数 | 并发行为与职责 |
+| :--- | :---: | :--- | :--- |
+| **`WriterDB`** | **`1` / `1`**（严格单写连接） | `_pragma=journal_mode(WAL)`、`_txlock=immediate`、`_pragma=busy_timeout(5000)`、`_pragma=synchronous(NORMAL)`、`_pragma=foreign_keys(ON)`、`_pragma=cache_size(-64000)`、`_pragma=temp_store(MEMORY)` | 承接全进程所有写事务；`_txlock=immediate` 保证事务开启瞬间即拿写锁，彻底消灭读升级死锁 |
+| **`ReaderDB`** | **`4` / `4`**（支持 YAML 调整 `>= 1`） | `_pragma=query_only(ON)`、`_pragma=busy_timeout(5000)`、`_pragma=foreign_keys(ON)`、`_pragma=cache_size(-64000)`、`_pragma=temp_store(MEMORY)` | 承接所有只读查询（`db.ReaderQuery.*`）；基于 WAL 多版本快照免锁并发读取，与活跃写事务互不阻塞；误走 `ReaderDB` 执行写 SQL 会被 SQLite 内核直接拦截报错 |
 
-GORM 初始化固定开启 `TranslateError: true`，将底层唯一约束、外键约束等错误转换为标准 GORM 错误便于 `pkg/errno` 精确映射。
+底层连接安全细节：
+- **SQLite URI 保留字符编码**：`formatSQLiteURI` 对磁盘路径中的 `%`、`?`、`#` 严格执行百分号转义（`%25`、`%3F`、`%23`），防止特殊目录名截断 DSN 查询参数导致 `foreign_keys(ON)` 或 `query_only(ON)` 静默失效；
+- **并行单测命名内存库隔离**：当路径传入 `:memory:` 时，自动分配进程内单调递增的独立 `memdb` VFS 名称（如 `/memdb_1`），使同一 `DBPair` 的 `WriterDB` 与 `ReaderDB` 共享同一内存库，而多个并行单测实例之间物理完全隔离；
+- **开启 `TranslateError: true`**：统一把底层外键冲突与唯一索引冲突翻译为标准 GORM 错误供 `pkg/errno` 精确映射。
 
 ---
 
-## 2. `WriteTx` 事务边界与 `SetOnCommittedChange` 单源 Outbox
+## 2. `WriteTx` 不可重入事务与 `SetOnCommittedChange` 有序广播
+
+若业务服务在写完数据库后各自异步发 SSE 通知，高并发下极易发生“后提交的事务先推到前端”或“事务已回滚却发出了幽灵通知”的顺序错乱。`DBPair.WriteTx` 通过外层互斥锁 `writePublishMu` 将 **「业务落库 + `change_events` 同事务写入 + 提交后同步推送」** 绑定为严格有序流水线：
 
 ```mermaid
 sequenceDiagram
-    participant Svc as "领域 Service"
-    participant DBPair as "dal.DBPair (writePublishMu)"
-    participant SQLite as "WriterDB (BEGIN IMMEDIATE)"
-    participant Hub as "realtime.Hub (GlobalEventBus)"
+    autonumber
+    participant Svc as 领域 Service
+    participant Pair as dal.DBPair (writePublishMu)
+    participant Writer as WriterDB (MaxOpenConns=1)
+    participant Hub as realtime.Hub (GlobalEventBus)
 
-    Svc->>DBPair: "WriteTx(ctx, fn)"
-    DBPair->>DBPair: "加内部写发布锁 (保证提交与推送 seq 严格同序)"
-    DBPair->>SQLite: "BEGIN IMMEDIATE"
-    Svc->>SQLite: "执行业务 SQL 写入，返回 []OutboxEvent"
-    DBPair->>SQLite: "同事务插入 change_events，拿到自增 seq"
-    DBPair->>SQLite: "COMMIT"
-    alt 提交成功且耗时尚在阈值内
-        DBPair->>Hub: "同步回调 onCommittedChange(*model.ChangeEvent)"
-    else 耗时 > slow_tx_warn_ms (默认 100ms)
-        DBPair->>DBPair: "输出结构化慢事务告警并触发 OnSlowTx"
+    Svc->>Pair: WriteTx(ctx, func(tx *query.Query) ([]OutboxEvent, error))
+    Pair->>Pair: 获取 writePublishMu.Lock() (串行化提交与事件发布顺序)
+    Pair->>Writer: BEGIN IMMEDIATE (带 ctx 超时绑定)
+    Svc->>Writer: 通过入参 tx 执行业务表增删改，返回 []OutboxEvent
+    loop 遍历每个 OutboxEvent
+        Pair->>Writer: 校验 Entity/EntityID/Action 并插入 change_events 分配单调自增 seq
     end
-    DBPair->>DBPair: "释放 writePublishMu"
+    Pair->>Writer: COMMIT
+    opt 事务总耗时超过 slow_tx_warn_ms (默认 100ms)
+        Pair->>Pair: 打印结构化告警 event_name=db_slow_transaction
+    end
+    loop 按刚才提交的 change_events.seq 严格升序
+        Pair->>Hub: 同步回调 onCommittedChange(row)
+        Note over Hub: 若为 device deleted 则立即跨全通道 4401 踢线，随后脱敏推入 GlobalEventBus
+    end
+    Pair->>Pair: 释放 writePublishMu.Unlock()
 ```
 
-关键并发不变量（`server/biz/dal/tx.go`）：
-1. **严格不可重入**：`WriterDB` 固定为 1 条连接且外层持有 `writePublishMu`。`WriteTx` 回调内必须只使用入参 `tx *query.Query` 执行 SQL，**绝不能在回调里再次调用 `WriteTx`、`WriteTxWithEvents` 或任何内部自开写事务的方法**。
-2. **提交顺序与广播顺序严格一致**：`DBPair.SetOnCommittedChange(fn)` 注册的回调在 SQLite `COMMIT` 成功后、释放 `writePublishMu` 前同步执行，保证推送到 Global SSE 总线的 `change_events.seq` 绝对单调递增且不会出现乱序或已回滚的脏事件。回调函数同样禁止反向调用 `DBPair` 写方法。
-3. **100ms 慢事务守卫**：默认 `slow_tx_warn_ms = 100`。写事务内只允许纯内存计算和 SQL 读写，严禁跨网络调用模型 API、等待子进程或同步读写大文件。
+### 四条事务并发硬红线
+
+1. **`WriteTx` 绝对禁止嵌套重入**：因为 `WriterDB` 物理连接数固定为 `1` 且外层握有不可重入的 `sync.Mutex`（`writePublishMu`），`WriteTx` 回调内部必须**只使用回调入参 `tx *query.Query`** 读写数据；若在回调内再次调用 `db.WriteTx`、`db.WriteTxWithEvents` 或任何内部自开写事务的仓储方法，当前协程会立即自锁直到 `ctx` 超时。
+2. **`onCommittedChange` 观察者禁止反向写库**：回调在持有 `writePublishMu` 期间同步运行以保证 `GlobalEventBus` 收到的 `seq` 100% 单调无乱序，因此观察者只允许做内存环形缓冲入队与非阻塞通知，严禁反向调用 `DBPair` 写方法。
+3. **100ms 纯内存+SQL 事务纪律**：默认 `slow_tx_warn_ms = 100`。写事务开启期间严禁发起外部 HTTP/LLM 请求、等待子进程退出或执行大文件磁盘拷贝；一切重 IO 必须在进入 `WriteTx` 前或退出 `WriteTx` 后执行。
+4. **时间戳比较强制经 `dal.ParseISO`**：全库时间戳统一采用 UTC 毫秒 ISO-8601（`2006-01-02T15:04:05.000Z`）；与外部传入的不带小数秒 RFC3339 字符串做过期比较时，必须调用 `dal.ParseISO` 解析为 `time.Time`（因为在 ASCII 字典序中 `'Z' > '.'`，直接按字符串比较会判反）。
 
 ---
 
-## 3. 43 张 SQLite 表分域总览（`00001_init.sql`）
+## 3. 全库 44 张 SQLite 控制表分域总览
 
-全仓主键采用 32 种带稳定前缀的时间排序 ULID（定义于 `server/pkg/constants/constants.go`），天然按创建时间字典序递增且避免暴露内部自增序号；时间戳统一为 UTC ISO 8601（`...Z`）。
+控制库共包含 **44 张业务与系统表**（定义于 `00001_init.sql` 与 `00002_work_item_shares.sql`），实体主键统一采用 `server/pkg/constants/` 定义的带业务前缀时间排序 ULID（如 `bot_<ULID>`、`sess_<ULID>`、`witem_<ULID>`），天然支持按创建时间排序且不在 API 中暴露易遍历的自增整数。各领域完整业务状态机请查阅对应的 `docs/product/01..13-*.md`：
 
-| 分域 | 表名（共 43 张） | 主键前缀 / 键形态 | 核心职责 |
-| :--- | :--- | :--- | :--- |
-| **Bot 与记忆 (4)** | `bot_folders`、`bots`、`bot_projects`、`memory_tidy_runs` | `bfld_`、`bot_`、`(bot_id, project_id)`、`mtr_` | 单层 Bot 文件夹（`ON DELETE SET NULL` 解散不删 Bot）、Bot 配置与默认引擎、项目授权、记忆整理任务 |
-| **工作区与评审 (4)** | `projects`、`worktrees`、`retired_worktree_names`、`code_comments` | `proj_`、`wt_`、`(project_id, name)`、`cmt_` | 仓库注册、隔离 Git Worktree 状态与休眠、回收名称记录、行级代码批注 |
-| **会话与运行 (6)** | `sessions`、`session_nodes`、`session_rewinds`、`session_harness_threads`、`runs`、`run_queue_items` | `sess_`、`nd_`、`rw_`、`(session_id, harness_id)`、`run_`、`rq_` | 会话元数据、DAG 节点索引、Rewind 审计、跨引擎原生线程位点、单活 Run 状态机、排队/转向队列 |
-| **统一收件箱 (1)** | `inbox_items` | `inb_` | 人工审批、提问与失败告警的唯一状态源（含 `args_hash` 防篡改校验） |
-| **工作项与依赖 (4)** | `work_items`、`work_item_comments`、`work_item_links`、`item_dependencies` | `witem_`、`wicmt_`、`wilnk_`、`(item_id, depends_on_item_id)` | 跨 Bot 工作项树（深度 ≤ 3）、评论、资源关联与 DAG 依赖边 |
-| **Swarm 与邮箱 (7)** | `swarm_tasks`、`swarm_dispatches`、`worktree_leases`、`verification_receipts`、`swarm_telemetry_summaries`、`bot_messages`、`mailbox_deliveries` | `stask_`、`sdsp_`、`wt_id`、`vrc_`、`swarm_id`、`bmsg_`、`(message_id, recipient_bot_id)` | Swarm 任务与 `active_dispatch_id` Fencing、Worktree 租约、验收回执、汇总遥测、Bot 邮箱与投递记录 |
-| **工作流与等待 (3)** | `workflows`、`workflow_runs`、`once_waits` | `wf_`、`wfr_`、`wait_` | 定时/事件工作流定义、执行历史与一次性事件/截止时间等待器 |
-| **外部渠道 (5)** | `connectors`、`connector_whitelist`、`connector_bot_acl`、`connector_routes`、`outbox_items` | `conn_`、复合键、`obx_` | 连接器实例（仅存密钥引用）、联系人白名单、Bot 级 ACL、路由映射与可靠外发重试队列 |
-| **浏览器与 GitHub (4)** | `browser_profiles`、`browser_tabs`、`page_annotations`、`github_object_snapshots` | `bprof_`、`btab_`、`pann_`、`ghs_` | 持久化浏览器配置档、受管标签页、页面批注与 GitHub PR/Issue 快照缓存 |
-| **设备认证与系统 (5)** | `paired_devices`、`pairing_sessions`、`change_events`、`idempotency_keys`、`app_settings` | `dev_`、`pair_`、自增 `seq`、复合幂等键、`key` | 远端客户端与 `ello-node` 配对记录、全局增量变更日志、接口幂等缓存与持久化设置 |
+| 业务分域 | 表名清单（合计 44 张） | 主键前缀 / 复合键 | 核心存储职责与关键演进字段 | 关联纵向规范 |
+| :--- | :--- | :--- | :--- | :--- |
+| **1. Bot、分组与记忆整理 (4)** | `bot_folders`<br>`bots`<br>`bot_projects`<br>`memory_tidy_runs` | `bfld_`<br>`bot_`<br>`(bot_id, project_id)`<br>`mtr_` | 单层文件夹（解散 `ON DELETE SET NULL` 不删 Bot）、Bot 身份与唯一 `paused` 状态及引擎/权限/工具配置、多项目 M:N 绑定、记忆整理任务快照与撤回记录 | [02 壳层与侧栏](../product/02-app-shell-sidebar-and-navigation.md)<br>[04 Bot 生命周期](../product/04-bots-offer-and-inspector.md)<br>[11 两层记忆](../product/11-layered-memory-and-tidying.md) |
+| **2. 工作区与代码批注 (4)** | `projects`<br>`worktrees`<br>`retired_worktree_names`<br>`code_comments` | `proj_`<br>`wt_`<br>`(project_id, dir_basename)`<br>`cmt_` | 本地/克隆 Git 仓库注册、隔离 Git Worktree（看板状态、`active\|sleeping` 休眠态与 `owner_bot_id`）、已回收工作树目录名防撞表、行级代码批注（`open -> sent -> resolved`） | [08 分屏工作台、代码与终端](../product/08-bot-spaces-code-and-terminal.md) |
+| **3. 会话、DAG 索引与运行调度 (6)** | `sessions`<br>`session_nodes`<br>`session_rewinds`<br>`session_harness_threads`<br>`runs`<br>`run_queue_items` | `sess_`<br>`nd_`<br>`rw_`<br>`(session_id, harness_id)`<br>`run_`<br>`rq_` | 四类会话与 `btw` 元数据（含 `active_head_node_id`、`latest_seq`、`last_read_seq`、`muted`）、`.v4.jsonl` 字节偏移 `(byte_offset, byte_length)` 索引、时光倒流审计、跨引擎原生引用 `native_ref` 与 `synced_up_to_node_id` 节点锚点、单活 Run 状态与 Token/费用统计、排队与转向输入队列 | [03 未读与通知](../product/03-unread-dnd-and-notifications.md)<br>[05 四类会话与上下文](../product/05-sessions-composer-and-context.md) |
+| **4. 审批与交互收件箱 (1)** | `inbox_items` | `inb_` | 工具风险审批（`cmd / browser_write / computer_foreground`，带 `args_hash` 防篡改）、工作项提问联动（`choice`，支持关联 `work_item_id`/`comment_id` 与无预设开放提问）、浏览器接力（`browser_handoff`）与记忆候选（`memory_candidate`） | [07 三层权限与审批](../product/07-permissions-and-inline-approvals.md) |
+| **5. 工作项树、拍板与共享 (5)** | `work_items`<br>`work_item_comments`<br>`work_item_links`<br>`item_dependencies`<br>**`work_item_shares`** | `witem_`<br>`wicmt_`<br>`wilnk_`<br>`(item_id, depends_on_item_id)`<br>`(item_id, bot_id)` | 最多 3 层工作项树、时间线评论与结构化 `Needs you` 提问扩展（`kind`: `comment\|ask\|answer\|status_change`、`ask_json`、`reply_to_comment_id`、`plain` 普通补充评论标记，目标定稿态扩展字段）、会话/PR/Swarm 资源链接、DAG 前置依赖边、跨 Bot `read\|write` 协办共享授权 | [06 工作项、`Needs you` 与总控台](../product/06-work-items-needs-you-and-mission-control.md) |
+| **6. Swarm 编排与跨 Bot 邮箱 (7)** | `swarm_tasks`<br>`swarm_dispatches`<br>`worktree_leases`<br>`verification_receipts`<br>`swarm_telemetry_summaries`<br>`bot_messages`<br>`mailbox_deliveries` | `stask_`<br>`sdsp_`<br>`(worktree_id, holder_key)`<br>`vrc_`<br>`swarm_id`<br>`bmsg_`<br>`(session_id, message_id)` | Swarm 任务 DAG 与 `active_dispatch_id` 围栏、Worker 派发尝试记录、独占/共享工作树租约、独立校验回执、Swarm 汇总统计、跨 Bot 邮件及按目标会话去重的邮件投递追踪 | [10 跨 Bot 邮箱与 Swarm](../product/10-mailbox-and-swarm-orchestration.md) |
+| **7. 工作流与一次性等待 (3)** | `workflows`<br>`workflow_runs`<br>`once_waits` | `wf_`<br>`wfr_`<br>`wait_` | Cron / Interval / Event 自动化定义（含 `precheck_cmd` 与重叠策略）、真实完赛耗时与投递历史、一次性事件/截止时间等待器（如 `ello github watch-pr`，支持回到原会话唤醒） | [12 工作流与连接器](../product/12-workflows-and-connectors.md) |
+| **8. 外部渠道与可靠外发 (5)** | `connectors`<br>`connector_whitelist`<br>`connector_bot_acl`<br>`connector_routes`<br>`outbox_items` | `conn_`<br>`(connector_id, peer_id)`<br>`(connector_id, bot_id)`<br>`(connector_id, peer_id, bot_id)`<br>`obx_` | 飞书/GitHub 连接器实例（密文存 `secret_ref`）、入站白名单、Bot 访问控制表、外部对端与目标 Bot 到 Ello 会话的三元复合键路由映射、带退避重试与 `uncertain` 人工兜底的外发队列 | [12 工作流与连接器](../product/12-workflows-and-connectors.md) |
+| **9. 浏览器与外部对象快照 (4)** | `browser_profiles`<br>`browser_tabs`<br>`page_annotations`<br>`github_object_snapshots` | `bprof_`<br>`btab_`<br>`pann_`<br>`ghs_` | 持久化 Cookie 配置档（默认自动初始化 `default`）、受管标签页与归属控制元数据、历史页面批注表（注：现网网页圈选采用轻量内存草稿+截图随消息直发，该表按定稿规划清理下线）、GitHub PR/Issue ETag 缓存快照 | [09 内置浏览器与接力](../product/09-builtin-browser-and-handoff.md)<br>[12 工作流与连接器](../product/12-workflows-and-connectors.md) |
+| **10. 设备配对与系统控制 (5)** | `paired_devices`<br>`pairing_sessions`<br>`change_events`<br>`idempotency_keys`<br>`app_settings` | `dev_`<br>`pair_`<br>自增 `seq` (`INTEGER`)<br>`idem_key`<br>`key` | 已配对客户端与 `ello-node` 凭据哈希及角色、短期 Ed25519 配对会话、Global Delta SSE 单调递增变更事件流、HTTP 写接口幂等响应缓存（以复合作用域派生的 `idem_key` 为主键）、跨端同步全局设置与 DND 偏好 | [01 启动连接与多机](../product/01-startup-connection-and-multihost.md)<br>[13 全局设置与用量](../product/13-settings-and-usage.md) |
 
-### 核心表关系图
+---
 
-```mermaid
-erDiagram
-    bot_folders ||--o{ bots : "ON DELETE SET NULL"
-    bots ||--o{ bot_projects : "授权项目"
-    projects ||--o{ bot_projects : "关联 Bot"
-    projects ||--o{ worktrees : "隔离目录"
-    worktrees ||--o{ code_comments : "行级批注"
-    bots ||--o{ sessions : "归属 Bot"
-    worktrees ||--o{ sessions : "工作目录"
-    sessions ||--o{ session_nodes : "DAG 节点"
-    sessions ||--o{ session_harness_threads : "引擎线程位点"
-    sessions ||--o{ runs : "单活部分唯一索引"
-    sessions ||--o{ run_queue_items : "排队/转向"
-    sessions ||--o{ inbox_items : "挂起审批"
+## 4. 数据库层核心防错约束与级联设计
 
-    bots ||--o{ work_items : "负责人"
-    work_items ||--o{ work_items : "父子层级(深<=3)"
-    work_items ||--o{ work_item_comments : "评论"
-    work_items ||--o{ work_item_links : "资源关联"
-    work_items ||--o{ item_dependencies : "依赖 DAG"
+Ello 将高危并发不变量直接下沉为 SQLite 内核级部分唯一索引（Partial Unique Index）、`CHECK` 约束与显式外键策略，不依赖应用层“先查后插”的脆弱判断：
 
-    swarm_tasks ||--o{ swarm_dispatches : "Fencing 派发"
-    swarm_tasks ||--o{ worktree_leases : "独占租约"
-    swarm_tasks ||--o{ verification_receipts : "校验回执"
-    bot_messages ||--o{ mailbox_deliveries : "投递追踪"
+1. **单会话单活跃 Run 部分唯一索引（`uq_runs_one_active_per_session`）**：
+   - `runs` 表在 `session_id` 上建立部分唯一索引 `WHERE status IN ('running', 'waiting_for_user', 'waiting_for_peer')`（不含排队态 `queued`，允许后续消息进入 `queued` 排队），从存储引擎层根除同一会话并发双跑竞态。
+2. **单 Bot 唯一未归档 `Home` 会话部分唯一索引（`uq_sessions_bot_home`）**：
+   - `sessions` 表通过 `ON sessions (bot_id) WHERE session_kind = 'home' AND archived_at IS NULL` 保证每个 `bot_id` 在同一时刻至多存在一条活跃 `session_kind = 'home'` 主会话；重置主会话在同一 `WriteTx` 内归档旧主会话并创建新主会话。
+3. **Swarm 过期回写围栏（Fencing）**：
+   - `swarm_tasks.active_dispatch_id` 指向当前唯一合法的 `swarm_dispatches.id`；超时改派新 Worker 后，旧 Worker 迟到的 `submit/complete` 在写事务内核对失败立即拒为 `409 STALE_DISPATCH`。
+4. **DAG 防自环与层级约束**：
+   - `item_dependencies` 强制 `CHECK (item_id <> depends_on_item_id)` 配合服务层有界图遍历阻断循环依赖；`work_items` 强制 `depth IN (1, 2, 3)`。
+5. **规范变更动作枚举**：
+   - `change_events` 强制 `ck_change_events_action CHECK (action IN ('created', 'updated', 'deleted', 'state_changed'))`。
+6. **精确外键级联与安全删除**：
+   - `bots.folder_id`、`work_item_shares.granted_by_bot_id`、`work_item_links.inbox_item_id` 使用 `ON DELETE SET NULL`（解散文件夹或撤销授权人绝不误删主体数据）；
+   - `work_item_shares.item_id` / `bot_id`、`session_nodes.session_id` 使用 `ON DELETE CASCADE` 自动清理从属索引；
+   - 删除参与过 Swarm 或邮箱通信的 Bot 时，服务层在单次 `WriteTx` 内统一完成 `work_items / worktrees / swarm_dispatches / bot_messages` 的资产转交或孤儿清理后再删除 `bots` 行，杜绝 `ON DELETE RESTRICT` 外键 `500` 报错。
 
-    workflows ||--o{ workflow_runs : "触发历史"
-    connectors ||--o{ connector_routes : "会话路由"
-    connectors ||--o{ outbox_items : "外发队列"
-    browser_profiles ||--o{ browser_tabs : "受管标签页"
-    browser_tabs ||--o{ page_annotations : "页面批注"
+---
+
+## 5. `goose` 嵌入式迁移与 `gorm/gen` 演进规程
+
+所有 SQL 迁移脚本位于 `server/biz/dal/migrations/`，通过 `embed.go`（`//go:embed *.sql`）直接编译进 `ello-server` 二进制，运行时无需挂载外部 SQL 目录。
+
+### 5.1 新增或演进表结构的标准 4 步
+
+1. **编写双向递增迁移脚本**：在 `server/biz/dal/migrations/` 下新建递增序号文件（如 `00003_<feature>.sql`），同时提供 `-- +goose Up` 与 `-- +goose Down` 语句块，**严禁篡改已合入主干的历史编号 `.sql` 文件**；
+2. **同步手工模型并重新生成强类型查询器**：先在手工维护的 `server/biz/dal/model/*.go` 中新增或更新对应结构体并注册至 `model.AllModels()`，再运行 `bash server/script/gen_dal.sh`（调用 `server/cmd/gen` 读取 `model.AllModels()`，仅自动生成 `server/biz/dal/query/` 下的 `*.gen.go` 与 `gen.go`，不会自动生成 `biz/dal/model/*.go`），**严禁手改 `server/biz/dal/query/*.gen.go` 生成物**；
+3. **验证迁移往返与外键完整性**：运行 `cd server && CGO_ENABLED=0 go test -race -count=1 ./biz/dal/...`，自动覆盖 `MigrateUp -> VerifyForeignKeys -> MigrateDown -> MigrateUp` 全周期测试；
+4. **所有查询强制透传 `ctx`**：业务层调用生成查询器时一律书写 `tx.WorkItem.WithContext(ctx)...` 或 `db.ReaderQuery.Session.WithContext(ctx)...`，确保请求取消与超时能立即中断底层 SQLite 操作。
+
+### 5.2 运行期 WAL 在线备份铁律
+
+SQLite WAL 模式下，最新已提交事务的数据页可能仍驻留在伴生文件 `ello.db-wal` 与共享内存索引 `ello.db-shm` 中。**严禁在 `ello-server` 运行期间用 `cp` 直接拷贝单个 `ello.db` 文件**（会导致备份库损坏或丢失最近提交）；在线热备必须执行原子备份命令：
+
+```bash
+sqlite3 ~/.ello/ello.db ".backup '/path/to/ello-backup.db'"
 ```
-
----
-
-## 4. 关键数据库约束与防错设计
-
-- **`runs` 单活部分唯一索引**：强制同一 `session_id` 在数据库层最多只能存在一条处于 `running` / `waiting_for_user` / `waiting_for_peer` 的活跃 Run，从根源消除同一会话双跑竞态。
-- **`sessions` 单 Home 会话部分唯一索引**：保证每个 Bot 最多只有一个未归档的 `home` 会话。
-- **`swarm_dispatches` 唯一约束与 Fencing**：配合 `swarm_tasks.active_dispatch_id`，确保过期派发无法覆盖最新结果。
-- **`item_dependencies` 防自环约束**：数据库 `CHECK (item_id <> depends_on_item_id)` 配合 Service 层有界遍历环检测，彻底杜绝循环依赖。
-- **`change_events.action` 约束**：`ck_change_events_action` 强制仅允许 `created`、`updated`、`deleted`、`state_changed` 四种规范动作。
-- **安全外键级联策略**：`bots.folder_id` 与 `work_item_links.inbox_item_id` 使用 `ON DELETE SET NULL`（解散文件夹绝不误删 Bot）；`work_items.parent_item_id` 使用 `ON DELETE RESTRICT` 防止孤立子工作项。
-
----
-
-## 5. `goose` 嵌入式 Schema 管理与 WAL 备份须知
-
-- **嵌入式 SQL 版本管理**：全部 SQL 脚本经 `server/biz/dal/migrations/embed.go` 通过 `//go:embed *.sql` 编译进 `ello-server` 二进制。启动控制面或执行 `ello-server db migrate --db <path>` 时自动通过 `pressly/goose/v3` 升级并运行 `PRAGMA foreign_key_check`。
-- **更新 Schema 的标准流程**：
-  1. 在 `server/biz/dal/migrations/` 下新增递增编号的 SQL 文件（不改已发布的旧脚本）；
-  2. 运行 `bash server/script/gen_dal.sh`（调用 `server/cmd/gen`）重新生成 `server/biz/dal/model/` 与 `server/biz/dal/query/`；
-  3. 运行 `cd server && CGO_ENABLED=0 go test -count=1 ./biz/dal/...` 验证空库建表、外键完整与查询类型匹配。
-- **WAL 在线备份避坑**：运行期热提交暂存在 `ello.db-wal` 与 `ello.db-shm` 中，**不要在服务运行时直接复制单个 `ello.db` 文件**。应先停服完整复制主库与伴生文件，或使用 SQLite 在线备份命令 `sqlite3 ello.db ".backup '/path/to/backup.db'"`。

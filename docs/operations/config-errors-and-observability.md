@@ -1,121 +1,157 @@
-# 配置体系、错误码、可观测性与部署
+# 配置加载、五位错误码、全链路脱敏与可观测性
 
-> **Agent 速查卡**
-> - **源码入口**：`server/pkg/configs/configs.go`、`server/conf/{dev,prod,test}.yaml`、`server/biz/app/options.go`、`server/pkg/errno/{errno,codes}.go`、`server/pkg/eventbus/{redactor,redaction_patterns,span_redactor}.go`、`server/pkg/tracer/{tracer,exporters,health,scores}.go`
-> - **权威契约与部署模板**：HTTP 错误响应信封与可观测接口以 [`docs/openapi.json`](../openapi.json) 为准；托管模板见 [Docker](../../deploy/docker/README.md)、[macOS launchd](../../deploy/launchd/README.md)、[Linux systemd](../../deploy/systemd/README.md) 与 [Magpie 插件](../../integrations/magpie/README.md)
-> - **不可违反的边界**：YAML 配置校验强制 `writer_max_open_conns == 1`、`sse_heartbeat_interval_ms > 0`；全部 96 项控制面错误经 `pkg/errno` 统一转为安全 JSON 信封，绝不向客户端泄露内部堆栈或密钥；所有日志、SSE 帧与 OTel Span 属性必须经 `SecretRedactor` 脱敏
-> - **验证命令**：`cd server && CGO_ENABLED=0 go test -count=1 ./pkg/configs/... ./pkg/errno/... ./pkg/eventbus/... ./pkg/tracer/...`
+本篇定义 `ello-server` 的分层配置加载优先级与统一 `~/.ello` / `18421` 默认约定、`server/pkg/errno/` 96 项五位结构化错误码信封、`SecretRedactor` 与 `SpanAttributeRedactor` 全链路凭据擦除机制，以及零默认开销的 OpenTelemetry / Langfuse v4 追踪与常驻部署方案。源码位于 `server/pkg/{configs,errno,eventbus,tracer}/`、`server/conf/`、`server/biz/{app,middleware}/`、`deploy/` 与 `integrations/magpie/`。关联阅读：[系统总览](../architecture/overview.md) · [控制面架构](../backend/control-plane.md) · [启动连接与多机节点](../product/01-startup-connection-and-multihost.md) · [全局设置与用量](../product/13-settings-and-usage.md)。
 
 ---
 
-## 1. 分层配置系统（YAML + 环境变量 + 命令行标志）
+## 1. 分层配置体系与全端统一默认约定
 
-控制面配置由 `server/pkg/configs/configs.go` 与 `server/biz/app/options.go` 统一加载，按 **命令行标志 > 进程环境变量 > YAML 配置文件（`--config` / `ELLO_CONFIG`） > 内置安全默认值** 合并，并在启动前执行强校验。
+控制面配置由 `server/pkg/configs/` 与 `server/biz/app/` 统一解析，严格按 **`命令行标志（CLI Flags） > 进程环境变量（Env） > YAML 配置文件（--config / ELLO_CONFIG） > 内置安全默认值`** 四级优先级合并，并在打开数据库或绑定端口前执行 `Config.Validate()` 启动强校验。
 
-### 1.1 `server/conf/prod.yaml` 完整参考
+### 1.1 全端统一路径与端口基准
+
+为确保 Electron 桌面端自动托管、`ello-server` 独立守护进程与 `ello` CLI 零配置协同，三端统一收敛至同一组默认基准：
+- **默认数据根目录**：**`~/.ello`**（保存 `ello.db`、`api.token`、`connector.key`、`server_identity.json`、`run/server.json`、`models.json`、`bots/`、`projects/`、`worktrees/`、`sessions/`、`skills/`、`traces/`）；
+- **默认公开监听地址**：**`127.0.0.1:18421`**（监听就绪后原子写入 `~/.ello/run/server.json`，多 Worktree 并行测试可传 `127.0.0.1:0` 动态分配空闲端口）；
+- **默认内部桥接地址**：**`127.0.0.1:0`**（或 `unix://<path>`，`0600` 权限，严格限制本机回环）。
+
+### 1.2 标准 YAML 配置结构与启动强校验不变量
 
 ```yaml
 server:
-  addr: "127.0.0.1:18421"          # 监听地址（支持 127.0.0.1:0 动态端口）
+  addr: "127.0.0.1:18421"          # 必填非空；未开 --allow-public 时严禁绑定公网网卡
   mode: "prod"                     # dev | prod | test
-  sse_heartbeat_interval_ms: 15000 # 必填 > 0，跨平台 SSE : ping 心跳间隔
-  read_timeout_ms: 30000           # HTTP 读超时（毫秒）
-  write_timeout_ms: 0              # 0 表示不限制长流写出
-  max_body_bytes: 10485760         # 全局默认请求体上限（10 MiB）
+  sse_heartbeat_interval_ms: 15000 # 强校验 > 0：跨平台 Global/Session SSE ': ping' 写错断连探测间隔
+  read_timeout_ms: 30000           # 常规 HTTP 请求读超时（毫秒）
+  write_timeout_ms: 0              # 固定 0：不截断长周期 SSE 与流式响应写出
+  max_body_bytes: 10485760         # 全局默认请求体上限 10 MiB（宿主产物路由独立覆写为 50 MiB）
 
 database:
-  path: "./data/ello.db"           # SQLite 控制库路径
-  writer_max_open_conns: 1         # 强约束：SQLite WAL 写池必须严格为 1
-  reader_max_open_conns: 4         # 强约束：>= 1，只读并发快照池
+  path: "~/.ello/ello.db"          # 必填非空（传 --data-dir 时默认派生为 <data-dir>/ello.db）
+  writer_max_open_conns: 1         # 强校验 == 1：SQLite WAL 写连接池物理单连接硬约束，改大直接拒绝启动
+  reader_max_open_conns: 4         # 强校验 >= 1：SQLite WAL 免锁只读快照连接池容量
   busy_timeout_ms: 5000            # SQLite 锁等待超时（毫秒）
-  slow_tx_warn_ms: 100             # 写事务超过阈值触发慢事务告警
+  slow_tx_warn_ms: 100             # WriteTx 超过该阈值输出 db_slow_transaction 结构化慢事务告警
 
 telemetry:
-  service_name: "ello-server"      # OTel service.name
-  otlp_endpoint: ""                # 留空默认不启用 OTLP 导出（零开销）
+  service_name: "ello-server"      # OpenTelemetry resource service.name
+  otlp_endpoint: ""                # 留空默认启用 ExporterNone（零 SDK 协程与内存分配开销）
 ```
 
-### 1.2 常用环境变量与命令行覆盖
+### 1.3 命令行标志与环境变量覆盖对照表
 
-| 命令行标志 | 对应环境变量 | 作用 |
+| 命令行标志 | 对应环境变量 | 生效范围与安全规则 |
 | :--- | :--- | :--- |
-| `--config` | `ELLO_CONFIG` | 指定 YAML 配置文件路径 |
-| `--db` | `ELLO_DB_PATH` | 覆盖 SQLite 数据库文件路径 |
-| `--data-dir` | `ELLO_DATA_DIR` / `ELLO_HOME` | 指定运行时数据目录（`api.token`、`server_identity.json`、`sessions/`、`bots/`） |
-| `--addr` | `ELLO_SERVER_ADDR` | 覆盖公开 Hertz 监听地址 |
-| `--internal-addr` | `ELLO_INTERNAL_ADDR` | 覆盖本机 Internal Agent Bridge 地址（仅回环或 `unix://`） |
-| `--token` | `ELLO_API_TOKEN` | 覆盖本机管理员 Bearer Token |
-| `--ready-file` | — | 启动就绪后原子写入实际监听端口与地址（供桌面端与 E2E 探测） |
-| `--json` | — | 所有 `ello-server` / `ello` / `ello-node` 子命令输出机器可读 JSON |
-
-模型与渠道密钥只通过环境变量注入（例如 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY`、`ELLO_FEISHU_APP_SECRET`、`LANGFUSE_SECRET_KEY`），绝不写入 YAML 或提交进 Git。
+| `--data-dir` | `ELLO_DATA_DIR`、`ELLO_HOME` | 运行时数据根目录（默认 `~/.ello`） |
+| `--config` | `ELLO_CONFIG` | 指定 YAML 配置文件路径；显式传入但文件不存在时直接报错退出，不静默吞错 |
+| `--db` | `ELLO_DB_PATH` | 显式覆盖 SQLite `ello.db` 文件路径（单测支持 `:memory:` 命名隔离内存库） |
+| `--addr` | `ELLO_SERVER_ADDR` | 覆盖公开控制面监听地址（如 `127.0.0.1:18421` 或 `127.0.0.1:0`） |
+| `--internal-addr` | `ELLO_INTERNAL_ADDR` | 覆盖本机 Internal Agent Bridge 地址（非回环地址启动即拒） |
+| `--token` | `ELLO_API_TOKEN`（CLI 另兼容 `ELLO_TOKEN`） | 覆盖本机 `local_admin` Bearer Token |
+| `--pairing-endpoint` | `ELLO_PAIRING_ENDPOINT` | 覆盖生成 `ello://pair?v=1...` 二维码/配对链接时内嵌的可达地址（如 Tailscale MagicDNS 地址） |
+| `--allow-public` / `--refuse-public` | — | 控制是否允许非私网/非回环 IP 访问（`--refuse-public` 默认 `true` 且优先级高于 `--allow-public`） |
+| `--ready-file` | — | 双监听均进入可连接态后，以临时文件 rename 方式原子写入 `ReadyEvent` JSON |
+| —（仅环境变量） | `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY`、`DEEPSEEK_API_KEY`、`LANGFUSE_PUBLIC_KEY`、`LANGFUSE_SECRET_KEY`、`LANGFUSE_BASE_URL` | 上游模型与追踪密钥**严禁写入 YAML 配置文件**；仅通过进程环境或加密凭据库按需读取 |
 
 ---
 
-## 2. 统一错误码体系（`server/pkg/errno/` · 共 96 项）
+## 2. `pkg/errno` 五位结构化错误码体系（共 96 项）
 
-所有业务错误使用 `errno.ErrNo` 定义，由 `server/biz/middleware/middleware.go` 的 `WriteError`（以及 `pack.Error`）统一输出规范 JSON 信封，并在 `429 RATE_LIMITED` 时自动附带 `Retry-After` 响应头：
+控制面严禁向 HTTP 客户端裸抛 Go 原始 `error.Error()` 或内部 SQL 报错文本。所有业务与协议异常统一收敛为 `server/pkg/errno/` 中的 **96 项强类型 `errno.ErrNo`**（每项绑定唯一 5 位数字编号、稳定字符串 `code`、标准 HTTP 状态码与布尔 `retryable` 属性），由 `middleware.WriteError` / `pack.Error` 序列化为统一信封：
 
 ```json
 {
   "error": {
-    "code": "REVISION_CONFLICT",
-    "message": "Resource was modified concurrently; refresh and retry.",
+    "code": "ETAG_CONFLICT",
+    "message": "File was modified on disk; reload the latest content before saving.",
     "retryable": true,
-    "details": {}
+    "details": {
+      "current_etag": "\"sha256:9f86d081884c7d659a2feaa0c55ad015...\""
+    }
   }
 }
 ```
 
-### 核心错误码分组速查（全量 96 项定义于 `server/pkg/errno/codes.go`）
+> 当返回 `429 RATE_LIMITED` 时，响应中间件自动同步写入标准 HTTP `Retry-After` 头；领域无关内核 `server/pkg/agent` 产生的 `*agent.RuntimeError`（如认证失败、限流、上下文溢出、工具超时）在 `biz/service/harness/` 边界统一翻译为对应的 `errno.ErrNo`。
 
-| 类别 | 代表错误码（`Key`） | 典型 HTTP | 可重试 | 典型场景 |
+### 分域错误码契约速查表
+
+| 编号段与分域 | 核心错误码 `code` 代表项 | HTTP 状态码 | `retryable` | 触发边界与前端/CLI 标准处理动作 |
 | :--- | :--- | :---: | :---: | :--- |
-| **通用与请求校验** | `INVALID_REQUEST`、`VALIDATION_ERROR`、`PAYLOAD_TOO_LARGE`、`RATE_LIMITED`、`INTERNAL_ERROR`、`SERVICE_UNAVAILABLE` | `400` / `413` / `422` / `429` / `500` / `503` | 视类别 | `StrictBinder` 字段/类型校验失败、请求体超限、限流或服务排水 |
-| **认证、配对与权限** | `UNAUTHORIZED`、`MISSING_AUTH`、`PAIRING_CODE_INVALID`、`FORBIDDEN`、`HARD_BLOCKED_L3`、`TOS_VIOLATION`、`WORK_ITEM_SCOPE_FORBIDDEN` | `401` / `403` | 否 | Token/票据无效、设备被吊销、命中 L3 安全硬红线、Agy ToS 熔断、跨作用域越权 |
-| **并发冲突与乐观锁** | `CONFLICT`、`REVISION_CONFLICT`、`ETAG_CONFLICT`、`IDEMPOTENCY_CONFLICT`、`DIFF_STALE`、`RUN_ACTIVE`、`STALE_DISPATCH` | `409` | 除幂等与过期派发外可重试 | 并发修改版本过期、文件 ETag 冲突、Diff 过期、会话已有活跃 Run、Swarm 过期回写 |
-| **资源与工作项约束** | `RESOURCE_NOT_FOUND`、`ITEM_TREE_DEPTH_EXCEEDED`、`ITEM_DEPENDENCY_CYCLE`、`ITEM_HIERARCHY_CYCLE` | `400` / `404` / `409` | 否 | 实体不存在、工作项嵌套超 3 层或存在依赖环 |
-| **工作区、Git 与工作流** | `GIT_ERROR`、`WORKFLOW_CLI_COMPLIANCE_VIOLATION`、`WORKFLOW_INVALID_SCHEDULE` | `400` / `422` | 否 | Git 子进程失败、个人订阅制外部 CLI 高频/并行违规、Cron 非法 |
-| **宿主桥接与浏览器** | `DESKTOP_HOST_UNAVAILABLE`、`BROWSER_HANDOFF_ACTIVE`、`BROWSER_EXPECTED_URL_MISMATCH`、`BROWSER_DRIVER_ERROR` | `409` / `502` / `503` | 视类别（`DESKTOP_HOST_UNAVAILABLE` / `BROWSER_DRIVER_ERROR` 可重试） | 无在线桌面宿主执行 `computer_*`、浏览器处于人工接力中、标签页 URL 不匹配或驱动执行失败（注：`browser.handoff_required` 为单会话 SSE 事件，而非 HTTP 错误码） |
+| **`400xx / 413xx / 415xx / 422xx`<br>请求与契约校验** | `INVALID_REQUEST`、`INVALID_PROFILE_ID`、`SYMLINK_NOT_ALLOWED`、`PAYLOAD_TOO_LARGE`、`VISUAL_UNSUPPORTED_MEDIA`、`VALIDATION_ERROR` | `400` / `413` / `415` / `422` | `false` | `StrictBinder` 检出未知字段、Body 篡改路由参数、配置档 ID 非法、体积超限或路径命中软链/Junction；调用方应按提示修正参数 |
+| **`401xx / 403xx`<br>认证、配对、沙箱与合规红线** | `UNAUTHORIZED`、`MISSING_AUTH`、`PAIRING_CODE_INVALID`、`FORBIDDEN`、`WORK_ITEM_SCOPE_FORBIDDEN`、`WORKBENCH_PATH_FORBIDDEN`、`PATH_ACCESS_DENIED`、`HARD_BLOCKED_L3`、`TOS_VIOLATION` | `401` / `403` | `false` | Token/流票据失效、配对码无效或已过期（统一返回 `40103 PAIRING_CODE_INVALID`）、跨 Bot 越权写工作项、工作台路径逃逸沙箱（`40312`）、L3 安全护栏拦截或 AGY ToS 熔断；**严禁自动盲目重试** |
+| **`404xx`<br>资源定位** | `RESOURCE_NOT_FOUND`、`MEMORY_NOT_FOUND`、`SWARM_TARGET_NOT_FOUND` | `404` | `false` | 目标会话、节点、工作项、终端、记忆条目或 Swarm 任务/目标 Bot 不存在 |
+| **`409xx`（可重试）<br>并发乐观锁与活跃互斥** | `REVISION_CONFLICT`、`ETAG_CONFLICT`、`RUN_ACTIVE`、`MEMORY_CONFLICT`、`CONNECTOR_STATE_ERROR`、`WORKFLOW_OVERLAP_SKIPPED` | `409` | `true` | `revision` / 文件 `ETag` / 记忆文件发生并发修改或会话当前已有活跃 Run；刷新最新快照或等待当前 Run 结束后重试 |
+| **`409xx`（不可直接重试）<br>状态机围栏、基线过期与幂等冲突** | `CONFLICT`、`IDEMPOTENCY_CONFLICT`、`DIFF_STALE`（`40925`）、`STALE_DISPATCH`、`WORKSPACE_CONFLICT`、`WORKTREE_DIRTY`、`BROWSER_HANDOFF_ACTIVE`、`BROWSER_EXPECTED_URL_MISMATCH` | `409` | `false` | 同一 `Idempotency-Key` 参数冲突、Diff 基线已陈旧需重新拉取最新工作区改动、`STALE_DISPATCH` 旧 Worker 已被改派或受管标签页正处于人工接力期；禁止用原载荷原样重放 |
+| **`400xx / 409xx / 422xx`<br>工作项树、结项门禁与工作流规则** | `ITEM_TREE_DEPTH_EXCEEDED`、`ITEM_DEPENDENCY_CYCLE`、`ITEM_HIERARCHY_CYCLE`、`WORK_ITEM_GATE_FAILED`（`40916`）、`WORK_ITEM_ILLEGAL_TRANSITION`、`WORKFLOW_INVALID_SCHEDULE`、`WORKFLOW_CLI_COMPLIANCE_VIOLATION` | `400` / `409` / `422` | `false` | 工作项超过 3 层、存在依赖环、未通过结项门禁（`WORK_ITEM_GATE_FAILED`，人类可通过 `--force --reason` 审计强关）或定时频率违反订阅 CLI 保护策略 |
+| **`429xx / 502xx / 503xx / 504xx`<br>限流、排水、宿主离线与瞬态驱动故障** | `RATE_LIMITED`、`HARNESS_QUOTA_EXCEEDED`、`BROWSER_DRIVER_ERROR`、`DELIVERY_FAILED`、`WORKBENCH_PROBE_FAILED`、`SERVICE_UNAVAILABLE`、`SERVER_DRAINING`（`50302`）、`MODEL_UNAVAILABLE`、`DESKTOP_HOST_UNAVAILABLE`、`SEARCH_TIMEOUT` | `429` / `502` / `503` / `504` | `true` | 命中限流/配额、`DrainState` 优雅停机拦截新写入（`503 SERVER_DRAINING`）、目标宿主离线或浏览器驱动瞬态异常；按 `Retry-After` 或指数退避重试 |
+| **`500xx / 502xx`<br>非瞬态内部异常与外部子进程崩溃** | `INTERNAL_ERROR`（`50001`）、`HARNESS_PROCESS_ERROR`（`50203`） | `500` / `502` | `false` | 服务端未预期内部错误或外部 CLI 子进程异常非零退出；不自动盲目重放，保留脱敏诊断信息供用户或编排器决策 |
 
-领域无关工具箱 `server/pkg/agent/errors.go` 另维护独立错误类别（配置、认证、限流、超时、上下文溢出、工具失败、取消），在 `biz/service/harness` 边界统一映射为控制面 `errno.ErrNo`。
-
----
-
-## 3. 结构化日志与全链路脱敏
-
-- **标准 `log/slog` + 请求上下文**：Hertz 中间件为每条请求分配 `X-Request-ID` 并透传 W3C `traceparent` / `tracestate`，在日志中串联 `request_id`、`trace_id`、`session_id`、`run_id`、`bot_id`。
-- **Panic 防护与脱敏**：
-  - HTTP 入口经 `mw.RecoveryWithHook` 捕获异常；异步协程池在启动期注册 `gopool.SetPanicHandler`，任何协程异常都不会击穿整个守护进程；
-  - 所有异常堆栈、日志文本、外发 SSE 帧与 OTel Span 属性均经 `server/pkg/eventbus/redactor.go`（`SecretRedactor` + `SpanRedactor`）实时脱敏，屏蔽动态注册密钥与高危凭据特征。
+> **领域局部扩展错误码说明**：除 `server/pkg/errno/codes.go` 集中注册的 96 项主表错误码外，个别领域子包定义了相同 `errno.ErrNo` 结构的协议专有错误码——例如会话崩溃恢复无挂起任务时的 `NO_RECOVERABLE_RUN`（`biz/service/session/scheduler`，HTTP `409`，`retryable: false`），以及远端执行中途节点断连时的 `HOST_DISCONNECTED`（`50305`，`biz/service/hostbridge/protocol`，HTTP `503`，`retryable: true`，保留已回传的脱敏流分片）。
 
 ---
 
-## 4. OpenTelemetry 追踪与 Langfuse v4 集成
+## 3. `SecretRedactor` 与 `SpanAttributeRedactor` 全链路脱敏
 
-`server/pkg/tracer/` 结合 `github.com/hertz-contrib/obs-opentelemetry/tracing` 提供低开销全链路追踪：
+为确保任何运行时凭据在正常日志、SSE 广播、OpenTelemetry 追踪乃至意外 `panic` 堆栈中均达到**零明文落盘与零明文外发**，`server/pkg/eventbus/` 构建了两级共享脱敏引擎：
 
-- **三种导出模式（`tracer.ExporterKind`）**：
-  - `none`（默认）：零外部导出开销；
-  - `file`：将脱敏后的 Span 写入本地 JSONL 文件（`$ELLO_HOME/traces/`）；
-  - `langfuse`：通过 OTLP/HTTP 对接本地或远端 Langfuse v4（本地一键启停：`make langfuse-up` / `make langfuse-down`，仅暴露 `127.0.0.1:3000`），并支持 `scores.go` 异步上报运行评分（失败静默降级，绝不阻断业务）。
-- **三种内容脱敏策略（`tracer.ContentPolicy`）**：`none`、`metadata`（默认，仅结构、状态、模型名与 Token/耗时）与 `full`（附脱敏后输入输出）。
-- **导出健康检查**：通过 `GET /v1/observability/status` 实时查询导出器状态、`exported_spans`、`failed_exports`、`dropped_spans` 与 `last_error`，也可使用 `ello-server telemetry export` 离线导出追踪数据。
+```mermaid
+flowchart LR
+    Sources["全进程五类输出源\n1. HTTP Panic Recovery\n2. gopool 异步协程 Panic\n3. log/slog 结构化日志\n4. Global & Session SSE 帧\n5. OTel Span 属性与工具输入输出"]
+
+    subgraph Engine["server/pkg/eventbus 脱敏核心"]
+        Dyn["动态运行时密钥注册表\n• 启动加载的 api.token / connector.key\n• RunTokenStore 每次签发的 ert_* 令牌\n• 连接器与模型运行时凭据"]
+        Pat["静态高危特征正则集\n• Authorization: Bearer / Basic 头\n• sk-* / AIza* 等厂商 API Key\n• PEM 私钥块与 URL userinfo 密码"]
+        KeyMask["结构化敏感键名掩码\n(SpanAttributeRedactor & JSON Key Sentinel)\ntoken / secret / password / api_key / cookie"]
+    end
+
+    Sinks["安全外部出口\n客户端响应 / 终端 stderr / ~/.ello/traces/*.jsonl / Langfuse v4"]
+
+    Sources --> Engine
+    Dyn --- Pat --- KeyMask
+    Engine -->|"统一替换为 [REDACTED] 并保持合法 JSON 转义"| Sinks
+```
+
+关键脱敏不变量：
+- **签发即登记**：`NewRunTokenStore` 通过 `WithRunTokenSecretRegistrar` 与主 `SecretRedactor` 绑定；单次 `ELLO_RUN_TOKEN` 在内存中生成并返回给调用方**之前**，其原文已写入动态脱敏字典，即使子进程把自己的环境变量打印到 `stdout`，流经 `BashTool`、Session SSE 与 JSONL v4 时也会被立即抹除。
+- **零 SDK 耦合的 `SpanAttributeRedactor`**：专门针对 OpenTelemetry 属性设计（不反向依赖 OTel 重型 SDK 包），对敏感键名直接整值（含 `[]string` 切片元素）替换为掩码，对 JSON 字符串形式的 `ToolArguments` 与 `ToolResult` 先反序列化按字段深度清洗再重编码，防止结构化工具参数夹带明文密钥进入追踪系统。
+
+---
+
+## 4. OpenTelemetry 链路追踪、Langfuse v4 与常驻部署
+
+### 4.1 零默认开销的三模追踪架构（`server/pkg/tracer/`）
+
+`tracer.Init` 根据配置自动选择导出器；**当未配置任何导出端点（默认 `ExporterNone`）时，完全不初始化 OTel SDK `TracerProvider` 与后台批处理协程**，`tracer.StartSpan` 直接走全局零分配 No-op 快路径，对生产单机运行保持零性能损耗：
+
+| 导出模式（`ExporterKind`） | 激活条件 | 底层行为与排障用途 |
+| :--- | :--- | :--- |
+| **`none`**（默认） | `otlp_endpoint`、`LANGFUSE_*` 与 `FileDir` 均为空 | 零内存分配、零后台协程开销 |
+| **`file`** | 配置本地追踪目录（`~/.ello/traces/`） | 将经过 `SpanAttributeRedactor` 清洗的 Span 实时写入本地 JSONL 文件，适合纯离线环境诊断长链路耗时 |
+| **`langfuse`** | 配置 `telemetry.otlp_endpoint` 或 `LANGFUSE_BASE_URL` + `LANGFUSE_PUBLIC_KEY` + `LANGFUSE_SECRET_KEY` | 通过 OTLP/HTTP Batcher 对接 Langfuse v4（本地可通过 `make langfuse-up` 一键拉起 `127.0.0.1:3000` 容器），并由 `server/pkg/tracer/` 异步上报会话/运行质量评分（上报失败静默记录健康计数，绝不阻塞业务请求） |
+
+三种内容记录策略（`tracer.ContentPolicy`）：
+- `none`：仅记录 Span 拓扑、状态码与耗时；
+- `metadata`（**默认推荐**）：记录引擎 ID、模型名、首字延迟（TTFT）、各类 Token 计数、工具名、审批耗时与重试次数，不含提示词正文；
+- `full`：在 `metadata` 基础上附加经过 `SpanAttributeRedactor` 全量脱敏后的输入提示词、模型输出与工具参数/结果。
+
+### 4.2 端到端 Span 层次与健康自检
 
 ```mermaid
 flowchart TD
-    HTTP["Hertz HTTP Span (obs-opentelemetry)\nW3C traceparent 透传"] --> RUN["harness.run\nharness_id / session_id / run_id"]
-    RUN --> LLM1["provider.stream (Turn 1)\nmodel / ttft_ms / token usage"]
-    RUN --> TOOL1["tool.execute (read / grep / bash / mcp)\ntool_name / approval / duration_ms"]
-    RUN --> MAIL["mailbox.wait / mailbox.resume\n(释放引擎并发槽)"]
-    RUN --> LLM2["provider.stream (Turn 2)\n最终响应"]
-    WF["workflow.run (定时 / 事件触发)"] -. "父级链路" .-> RUN
+    Root["Hertz HTTP / Workflow 入口 Span\n(hertz-contrib/obs-opentelemetry · W3C traceparent 透传)"] --> Run["harness.run\n(bot_id / session_id / run_id / harness_id / permission_mode)"]
+    Run --> Turn1["provider.stream (Turn 1)\n(model / ttft_ms / input_tokens / cached_tokens / output_tokens)"]
+    Run --> Tool["tool.execute (read / edit / bash / mcp__*)\n(tool_name / outcome / approval_wait_ms / duration_ms)"]
+    Run --> Wait["slot.release_wait (ask --wait / mail ask --wait)\n(释放引擎并发槽等待人类拍板或同伴回复)"]
+    Run --> Turn2["provider.stream (Turn 2)\n(续接推理与最终输出)"]
 ```
 
----
+运维健康检查接口与离线导出：
+- **在线探针**：`GET /v1/observability/status` 实时返回脱敏后的追踪器状态（当前 `exporter`、`content_policy`、已净化的 `langfuse_base_url`，以及 `ExportHealth` 累计的 `exported_spans / failed_exports / dropped_spans / last_error`）；
+- **离线报表导出**：`ello-server telemetry export --format json|jsonl|csv --since 2026-12-01 --until 2026-12-20 --output report.jsonl` 直接以只读方式从 SQLite 导出指定窗口内的脱敏运行与成本明细。
 
-## 5. 部署模板与外围集成
+### 4.3 常驻部署模板与外围集成参考
 
-- **Docker（`deploy/docker/`）**：提供容器镜像与本地 Langfuse v4 Compose 编排（`compose.langfuse.yaml`），见 [deploy/docker/README.md](../../deploy/docker/README.md)。
-- **macOS `launchd` / Linux `systemd`**：见 [deploy/launchd/README.md](../../deploy/launchd/README.md) 与 [deploy/systemd/README.md](../../deploy/systemd/README.md)，托管 `ello-server serve` 或远端 `ello-node start` 常驻运行。
-- **Magpie 模型切换插件（`integrations/magpie/`）**：纯 JavaScript ESM 模块（`make magpie-check` 执行 `node --test`），通过更新 `models.json` 与控制面联动切换模型清单，详见 [integrations/magpie/README.md](../../integrations/magpie/README.md)。
+- **Docker 与本地 Langfuse v4（`deploy/docker/`）**：提供容器化运行镜像构建及仅绑定回环 `127.0.0.1:3000` 的 `compose.langfuse.yaml` 本地观测栈；
+- **macOS `launchd` 与 Linux `systemd`（`deploy/launchd/`、`deploy/systemd/`）**：提供开机自启、崩溃自动拉起与标准日志轮转模板，适用于无人值守主控机（`ello-server serve`）或跨主机执行节点（`ello-node start`）；
+- **Magpie 模型清单联动（`integrations/magpie/`）**：轻量 ESM 集成模块，通过原子更新 `~/.ello/models.json` 与控制面实时同步外部模型路由清单。

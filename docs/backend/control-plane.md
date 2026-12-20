@@ -1,148 +1,120 @@
-# `ello-server` 控制面架构（Control Plane）
+# `ello-server` 控制面装配、中间件与路由架构
 
-> **Agent 速查卡**
-> - **源码入口**：`server/cmd/ello-server/`（`main.go`、`cli.go`、`telemetry.go`）、`server/biz/app/`（`inject.go`、`server.go`、`serve.go`、`domains.go`、`domains_extended.go`、`internal_bridge.go`、`shutdown.go`）、`server/biz/middleware/`、`server/biz/pack/pack.go`
-> - **关键数据表 / API**：公开 HTTP/SSE 契约以 `docs/openapi.json`（**154 条路径 / 201 个操作 / 0 `/internal/` 路径**）为准；3 条 WebSocket 端点（`WS /v1/ws`、`WS /v1/terminals/:tid/ws`、`WS /v1/hosts/bridge`）及 `/v1/events/cancel` 挂载于公开 Hertz 实例，详见 [实时流与 WS 协议](./realtime-streaming-protocols.md)
-> - **不可违反的边界**：全平台统一使用 Hertz `standard.NewTransporter`（Windows 禁用 `netpoll`）；公开监听绝不挂载 `/internal/v1/*`；所有写事务必须经 `dal.DBPair.WriteTx` 原子写入 `change_events` 并通过 `SetOnCommittedChange` 有序广播；停机时先置 `DrainState` 拒绝新写入（`503`），再原子关闭 WS、回收子进程并逆序释放资源
-> - **专题索引**：[数据库与 Schema](./database-schema-and-migrations.md) · [实时流与 WS](./realtime-streaming-protocols.md) · [多 Bot、Swarm 与工作流](./bots-swarm-and-workflows.md) · [工作区与 PTY](./workspace-and-pty.md) · [多引擎执行协议](./harness-protocols.md) · [浏览器与宿主桥接](./browser-and-host-bridge.md) · [本机 Internal Agent Bridge](./internal-agent-bridge.md) · [权限与收件箱](./permissions-and-inbox.md) · [外部渠道连接器](./connectors.md)
-> - **核心验证命令**：`cd server && CGO_ENABLED=0 go test -count=1 ./biz/app/... ./tests/integration/...`
+本篇阐述控制面守护进程 `ello-server` 的薄命令入口、构造器依赖注入（DI）组合根、无轮询 `DrainState` 优雅停机、Hertz 安全中间件链、`pack.NewStrictBinder()` 反走私参数绑定及 11 个强类型路由域。源码位于 `server/cmd/ello-server/` 与 `server/biz/{app,router,handler,middleware,pack}/`。关联阅读：[系统总览与宏观架构](../architecture/overview.md) · [数据库 Schema 与双池](../backend/database-schema-and-migrations.md) · [实时流与 WebSocket 协议](./realtime-streaming-protocols.md) · [本机 Internal Agent Bridge](./internal-agent-bridge.md)。
 
 ---
 
-## 1. 薄入口与 `server/biz/app` 组合根装配
+## 1. `cmd/ello-server` 薄入口与 `biz/app` 构造器 DI 组合根
 
-为避免数据库连接池、WebSocket 管理器、调度器与 HTTP 路由散落在全局 `init()` 中导致初始化失控或停机泄漏，`server/cmd/ello-server/main.go` 保持不足 30 行的薄入口，把版本信息和标准 I/O 直接交给 `app.NewCLI(...)`；整个进程对象的装配与生命周期全部集中在 **`server/biz/app/`**。
+为杜绝包级 `init()` 隐式副作用与全局可变 Handler 单例导致并发测试串扰或停机泄漏，控制面严格分离**命令行解析入口**与**进程对象图装配**：
 
-### 三层运行架构
+- **`server/cmd/ello-server/`（薄 Cobra 入口）**：
+  - `main.go` 保持极薄（由 `archcheck` 机械限制 `<= 120` 行），仅负责把编译期注入的版本号与标准输入输出流转交给同包的 `newCLI(version, stdout, stderr)`；
+  - 仅暴露守护进程与离线直连 SQLite 的 5 组运维命令，不含日常业务交互命令（日常交互统一归零服务端依赖的 `ello` CLI）：
 
-| 架构层次 | 对应模块 | 核心职责 | 深入专题 |
-| :--- | :--- | :--- | :--- |
-| **入口与传输层** | 公开 Hertz 实例 + 本机 Internal Agent Bridge + `biz/middleware/` + `biz/pack/` | 承接前端与 `ello` CLI 的 `/v1/*`（154 条 OpenAPI 路径 + 3 条 WS + `/healthz` + `/v1/events/cancel`）以及外部 Agent 子进程的 36 条 `/internal/v1/*` 回呼；统一完成严格 JSON 绑定、鉴权、网络边界校验、请求体限制与幂等保护 | [实时流与 WS](./realtime-streaming-protocols.md)、[Internal Agent Bridge](./internal-agent-bridge.md) |
-| **领域编排层** | `server/biz/router/*` + `server/biz/handler/*` + `server/biz/service/*` | 11 个强类型 DI 路由与 Handler（10 个公开域 + 1 个内部桥接域）配合 11 个领域服务：多 Bot 与文件夹、WorkItem、Swarm 与邮箱、Run 调度与 4 Harness 适配、权限 AST 引擎、收件箱、工作区 Git/文件/PTY、工作流与外部渠道 | [多 Bot 与工作流](./bots-swarm-and-workflows.md)、[多引擎执行协议](./harness-protocols.md)、[工作区与 PTY](./workspace-and-pty.md) |
-| **基础设施层** | `server/biz/dal/` + `server/pkg/` | `DBPair`（`WriterDB(1)` + `ReaderDB(4)` SQLite WAL 双池）、`goose` 嵌入式 Schema、JSONL v4 会话日志、领域无关 `pkg/agent/`、`SecretRedactor`、`pkg/pty`、`pkg/watcher`、`pkg/proc` 与 OpenTelemetry / Langfuse v4 | [数据库与 Schema](./database-schema-and-migrations.md)、[配置与可观测性](../operations/config-errors-and-observability.md) |
+| `ello-server` 子命令 | 运行模式 | 核心职责与关键标志 |
+| :--- | :--- | :--- |
+| `ello-server serve` | 常驻双监听守护进程 | 启动公开控制面（默认 `127.0.0.1:18421`）与本机 Internal Agent Bridge（默认 `127.0.0.1:0` 或 `unix://`）；支持 `--data-dir`（统一默认 `~/.ello`）、`--addr`、`--internal-addr`、`--ready-file`、`--allow-public` / `--refuse-public` |
+| `ello-server db migrate` | 离线直连 SQLite | 对目标库执行嵌入式 `goose` 迁移并强制运行 `PRAGMA foreign_key_check`，支持 `--json` |
+| `ello-server devices list \| revoke` | 离线直连 SQLite（`--offline=true`） | 在守护进程未启动或紧急止血场景下直接读写 `paired_devices` 查看或吊销设备凭据 |
+| `ello-server telemetry export` | 离线只读导出 | 按 `--since` / `--until` 时间窗将脱敏后的 Run、Token 用量、估算费用与评分导出为 `json \| jsonl \| csv` |
+| `ello-server version` | 纯内存元数据 | 输出构建版本号（支持 `--json`） |
 
-### `ello-server` 子命令职责
-
-`ello-server` 仅承载控制面守护进程与直连 SQLite 的本地运维命令（不含日常交互式 CLI 命令，日常交互统一由零依赖的独立 `ello` 二进制提供）：
-
-- `ello-server serve`：启动公开 Hertz 监听（默认 `127.0.0.1:18421`，支持 `127.0.0.1:0` 动态端口与 `--ready-file` 就绪通知文件）及独立的本机 Internal Agent Bridge 监听；
-- `ello-server db migrate`：直接对目标 SQLite 文件执行嵌入式 `goose` Schema 升级并校验 `PRAGMA foreign_key_check`；
-- `ello-server devices list | revoke`：离线或本地直连数据库查看与吊销已配对设备；
-- `ello-server telemetry export`：导出结构化可观测数据；
-- `ello-server version`：打印编译期注入的版本号（支持全局 `--json` 输出）。
+- **`server/biz/app/`（唯一组合根）**：
+  - 通过 `app.New(ctx, opts)` 按确定性拓扑顺序实例化配置、密钥文件（`api.token`、`connector.key`、`server_identity.json`，全部经 `pkg/safefs` 校验祖先链无软链/Junction 并以 `0600` 保护）、`dal.DBPair`、11 个业务域 Service、11 个 DI Handler 以及两套物理隔离的 `*server.Hertz` 实例；
+  - 跨业务域协作（如工作流触发会话调度、邮箱释放并发槽、设备吊销跨通道踢线）统一在 `server/biz/app/` 组合根内以窄接口桥接器显式接线，消除服务包之间的循环依赖。
 
 ---
 
-## 2. 启动流程与有序优雅停机
+## 2. 确定性启动序列与无轮询 `DrainState` 优雅停机
 
-### 2.1 启动阶段与失败回滚
-
-`app.New(...)` 与 `App.Serve(ctx)` 按确定顺序完成启动：
-1. 读取 YAML 配置（`--config` / `ELLO_CONFIG`，默认回退内置开发配置）并应用 `--db`、`--data-dir`、`--addr` 等环境变量与命令行覆盖；
-2. 注册全局 `gopool.SetPanicHandler`、初始化 `SecretRedactor` 与 OpenTelemetry 追踪导出器；
-3. 加载或原子生成本地管理凭据 `api.token` 与实例身份 `server_identity.json`；
-4. 打开 `dal.DBPair`，执行 `goose` 建表/升级及 `PRAGMA foreign_key_check`，校验外键完整；
-5. 通过构造器注入依次组装 11 个领域服务与 `realtime.Hub`，向 `DBPair.SetOnCommittedChange` 注册全局 Outbox 事件广播回调并从 `change_events` 对齐最新 `seq`；
-6. 启动前执行崩溃恢复（回收遗留子进程组租约、对账未结束的 Run 与 JSONL 会话日志），再同时拉起公开 Hertz 服务与本机 Internal Agent Bridge 服务，并在监听就绪后写入 `--ready-file`。
+在多引擎子进程、活跃 PTY 终端、WebSocket 隧道与 SQLite WAL 写事务并存的单进程守护模型下，粗暴退出会留下孤儿进程组或半截写事务；而在停机阶段使用 `time.Ticker` 轮询等待连接排空又会拖慢重启速度并引入竞态。`App.Serve(ctx)` 与 `App.Shutdown(ctx)` 采用全事件驱动的确定性状态机：
 
 ```mermaid
 stateDiagram-v2
-    [*] --> initializing
-    initializing --> recovering : "配置加载 + DBPair 就绪 + 11 域构造器装配"
-    recovering --> serving : "子进程租约回收 + Run/JSONL 对账 + 双监听就绪"
-    initializing --> failed : "配置/建表/监听失败 -> 释放已建资源"
-    serving --> draining : "收到 SIGTERM / SIGINT"
-    draining --> stopped : "拒新写(503) -> 关 WS/SSE -> 停调度/PTY/连接器 -> 关 DBPair -> 刷 OTel"
-    stopped --> [*]
+    [*] --> Initializing: app.New(ctx, opts)
+    Initializing --> Recovering: YAML/Env 校验 + 0600 凭据就绪 + DBPair goose 迁移 + 11 域 DI 装配
+    Initializing --> Failed: 配置非法 / 外键校验失败 / 端口监听拒绝 -> 逆序释放已建句柄
+
+    Recovering --> StartingListeners: EnsureBundledSkills + RecoverOnStartup() 对齐遗留 Run 与队列
+    StartingListeners --> Serving: 双监听 Dial 探活通过并原子发布 ~/.ello/run/server.json 与 --ready-file
+
+    Serving --> Draining: 收到 SIGINT / SIGTERM 或监听异常退出 (5s 有界停机上下文)
+    Draining --> ClosingRealtime: 1. DrainState.SetDraining(true) 拦截新写请求返回 503 SERVER_DRAINING
+    ClosingRealtime --> ReclaimingSubsystems: 2. 取消全部 SSE 流，三路 WS 网关一次性发 1001 关闭帧并 WaitGroup 等待
+    ReclaimingSubsystems --> PersistingFlush: 3. 核验 PID 清理 run/server.json，停工作流/连接器/租约/PTY/引擎并清空 RunTokenStore
+    PersistingFlush --> Stopped: 4. 关闭 ReaderDB 与 WriterDB -> Flush OpenTelemetry Spans
+    Stopped --> [*]
 ```
 
-### 2.2 无轮询优雅停机（`server/biz/app/shutdown.go`）
+### 无轮询停机四项并发不变量（`server/biz/app/`）
 
-收到 `SIGTERM` / `SIGINT` 后，`App.Shutdown(ctx)` 按严格顺序执行清理：
-1. **开启 `DrainState`**：写路径中间件立即拒绝新写请求（返回 `503 SERVICE_UNAVAILABLE`），避免停机期间继续产生脏状态；
-2. **原子关闭全部 WebSocket 连接**：`wsShutdownTracker` 通过 `atomic.Bool` 拒绝新握手升级，调用 `Hub.CloseAllWS(1001, "Server shutting down")` 一次性下发关闭帧并直接等待 `sync.WaitGroup` / `ctx` 完成（零 `time.NewTicker` 轮询）；
-3. **停止公开与内部 Hertz 服务器**：取消活跃 SSE 流，排空正在响应的请求；
-4. **终止后台任务与外部子进程**：停止工作流调度器、外部渠道连接器、文件监听、HostBridge 通道与活跃 PTY/Harness 进程组（按进程组或 Windows Job Object 精准回收）；
-5. **关闭数据库与刷盘遥测**：关闭 `ReaderDB` 与 `WriterDB`，最后 flush OpenTelemetry Span 导出器。
+1. **写流量前置挡板（`DrainState`）**：`Shutdown` 第一步原子置位 `Drain.SetDraining(true)`。控制面写路由中间件检测到排水态后立即返回 **`503 SERVER_DRAINING`（`50302`）**，确保后续连接排空与进程树回收期间不再产生新的数据库变更或子进程派生。
+2. **零轮询 WebSocket 排空（`wsShutdownTracker`）**：通过 `atomic.Bool` 同步拦截所有新握手（含正处于认证中途的升级请求，直接回 `1001 Going Away`），调用 `Hub.CloseAllWS(1001)`、`PTYWSGateway.Shutdown` 与 `HostBridge.Close` 在锁外一次性广播关闭控制帧，并直接阻塞在 `sync.WaitGroup` 与停机 `ctx.Done()` 上，**全链路零 `time.Sleep` / 零轮询定时器**。
+3. **防误删服务发现文件**：`cleanupServerDiscoveryFile` 在 `os.OpenRoot` 沙箱内读取 `~/.ello/run/server.json`（限长 `4096` 字节并拒绝软链/非常规文件），**仅当文件内记录的 `pid == os.Getpid()` 时才执行删除**，绝不误删新拉起的守护进程实例。
+4. **`sync.Once` 幂等兜底**：`cleanupResources` 由 `shutdownOnce` 保护，无论是正常信号退出还是启动中途某个监听器绑定失败触发回滚，所有子进程组（POSIX `PGID` / Windows Job Object）、UDS 套接字文件与数据库连接池均保证且仅被释放一次。
 
 ---
 
-## 3. 中间件链路、严格绑定与 11 域 DI 路由
+## 3. Hertz 公开中间件链与网络边界防护
 
-### 3.1 Hertz 公开中间件链（`server/biz/app/server.go`）
-
-公开 Hertz 实例统一启用 `standard.NewTransporter`、`server.WithCustomBinder(pack.NewStrictBinder())` 与 `server.WithStreamBody(true)`，请求从外到内依次经过：
-
-1. **`mw.RecoveryWithHook`**：捕获 Handler 异常，经 `SecretRedactor` 脱敏记录堆栈后向客户端返回安全 `500 INTERNAL_ERROR`；
-2. **`mw.RequestID`**：透传或生成 `X-Request-ID`，自动剔除控制字符防止响应头注入；
-3. **`mw.NewOTelTracing`**：解析与传播 W3C `traceparent` / `tracestate` 链路上下文；
-4. **`mw.NetworkBoundary`**：基于 `pkg/netguard` 校验来源网络策略（默认仅回环，可按策略允许 Tailscale WhoIs 或公网访问）；
-5. **`loopbackCORSMiddleware`**：处理本地开发跨域与 `Authorization` / `Idempotency-Key` / `Last-Event-ID` 等请求头放行；
-6. **`mw.BodyLimit`**：执行全局默认请求体大小限制（默认 `10MB`，超限返回 `413 PAYLOAD_TOO_LARGE`），并为 `POST /v1/hosts/:host_id/artifacts` 挂载路由级大包覆写；
-7. **路由级中间件（`RegisterProtected`）**：由生成路由按需挂载 `mw.Auth`（本地管理员 Token / 设备 Token / 一次性流票据）、`mw.RequireRole`、`DrainCheck` 与 `mw.Idempotency`。
-
-### 3.2 `server/biz/pack/` 严格绑定
-
-所有 Handler 统一通过 `pack.Bind(c, &req)`、`pack.BindPatch(c, &req)` 或 `pack.BindOptional(c, &req)` 绑定参数：
-- 启用 `DisallowUnknownFields` 拒绝未声明字段，并校验 JSON 尾随字节；
-- 禁止通过 JSON body 覆盖 path/query 参数；
-- `pack.BindPatch` 返回 `pack.FieldSet`，让 PATCH 处理器能够精确区分“客户端未传字段”与“显式传 `null` 清空字段”；
-- 所有绑定与校验错误统一归一为 `422 VALIDATION_ERROR`。
-
-### 3.3 11 个强类型 DI 路由域（`server/biz/router/*`）
-
-| 域分组 | 路由包 | 典型职责 |
-| :--- | :--- | :--- |
-| **认证与系统** | `auth` | `/v1/health`、`/v1/bootstrap`、设备配对与吊销、流票据签发、全局事件流与增量补偿、应用设置 |
-| **Bot、收件箱与工作项** | `bot` | Bot CRUD 与项目授权、单层 `bot_folders`、记忆读写与整理、`inbox_items` 审批、`work_items` 树与依赖 |
-| **会话与运行** | `session` | 会话创建/查询/归档、消息收发、排队与转向、压缩、Rewind/Restore、分叉/交接、用量统计与单会话 SSE |
-| **执行引擎与技能** | `harness` | 4 种 Harness 状态与配额探测、多来源 Skill 扫描、可观测查询与评分 |
-| **多 Bot 协作与工作流** | `orchestrate` | Swarm 任务派发/改派/评审/完成、Bot 邮箱消息、定时/事件工作流与一次性等待（`once_waits`） |
-| **工作区与 Git** | `workspace` | 项目注册、Git Worktree 生命周期与休眠、Git 状态/Diff/Hunk 暂存/提交/PR 视图 |
-| **工作区运行时** | `workspacert` | 路径沙箱文件读写（强 ETag）、ripgrep 检索、行级代码批注、PTY 终端管理、端口扫描与工作台控制 |
-| **受管浏览器与自动化** | `automation` | 浏览器配置档、受管标签页、快照与操作批处理、页面批注与桌面自动化 |
-| **宿主桥接** | `hostbridge` | 执行主机注册、状态查询、文件产物中转与 `WS /v1/hosts/bridge` 隧道 |
-| **外部渠道** | `connector` | 连接器配置与启停、白名单与 Bot ACL、路由映射、Outbox 查询与飞书/GitHub 集成 |
-| **本机内部桥接（独立监听）** | `agentbridge` | 36 条 `/internal/v1/*` 路由，仅绑定本机回环或 `0600` UDS，严禁暴露到公开端口与 OpenAPI |
-
----
-
-## 4. 消息发送与实时同步主链路
+公开控制面 Hertz 实例在全平台统一强制绑定 **`standard.NewTransporter`**（禁用 Windows 不兼容的 `netpoll`）、开启 `server.WithStreamBody(true)`，请求从外向内依次穿过 7 层防线：
 
 ```mermaid
-sequenceDiagram
-    participant Client as "前端 / ello CLI"
-    participant Hertz as "公开 Hertz (/v1/*)"
-    participant DB as "DBPair (WriterDB + Outbox)"
-    participant Hub as "realtime.Hub & Session SSEBus"
-    participant Sched as "Session Scheduler / Harness"
-
-    Client->>Hertz: "POST /v1/auth/stream-ticket (Bearer)"
-    Hertz-->>Client: "200 {ticket: 'stk_...' (30s 一次性)}"
-    Client->>Hub: "GET /v1/events/stream?ticket=stk_... (Last-Event-ID)"
-    Client->>Hub: "GET /v1/sessions/{sid}/stream"
-    Client->>Hertz: "POST /v1/sessions/{sid}/messages (Idempotency-Key)"
-    Hertz->>DB: "WriteTx (BEGIN IMMEDIATE) 落库并追加 change_events"
-    DB-->>Hub: "SetOnCommittedChange 按 seq 严格有序推送"
-    Hertz-->>Client: "202 Accepted (run_id / queue_id)"
-    Hertz->>Sched: "调度目标 Harness 执行 Run"
-    Sched-->>Hub: "Session SSE: run.state / text.delta / tool.* / approval.*"
-    Hub-->>Client: "实时流式渲染（附 15s : ping 心跳）"
+flowchart LR
+    Req["入站 HTTP / SSE / WS 请求"] --> M1["1. RecoveryWithHook\n捕获 Panic + SecretRedactor 脱敏写日志 -> 500"]
+    M1 --> M2["2. RequestID\n校验/签发 X-Request-ID (剥离控制字符防头注入)"]
+    M2 --> M3["3. NewOTelTracing\n传播 W3C traceparent / tracestate"]
+    M3 --> M4["4. NetworkBoundary\npkg/netguard 校验回环 / Tailscale WhoIs / 公网开关"]
+    M4 --> M5["5. loopbackCORSMiddleware\n受控放行本地与桌面端跨域头"]
+    M5 --> M6["6. BodyLimit\n全局默认 10 MiB (413) · 宿主产物路由覆写 50 MiB"]
+    M6 --> M7["7. 路由级安全链\nAuth -> RequireRole -> DrainCheck -> Idempotency"]
+    M7 --> Handler["DI Handler (pack.StrictBinder)"]
 ```
 
-### 最小 `curl` 联调样例
+关键安全细节：
+- **默认回环封闭（`NetworkBoundary`）**：默认 `--refuse-public=true`，仅放行本机回环（`127.0.0.1` / `::1` / UDS）及受策略允许的私网/Tailscale 节点；未显式传入 `--allow-public` 时尝试绑定 `0.0.0.0` 或公网网卡会在启动期直接被 `ValidateListenAddress` 拦截退出。
+- **角色最小权限隔离（`RequireRole`）**：公开控制面管理接口严格限定 `RoleLocalAdmin`（本机 `api.token`）与 `RoleUIClient`（已配对桌面/移动客户端）；无状态远端执行节点所持有的 `execution_node` 设备凭据仅允许接入 `WS /v1/hosts/bridge` 与产物上传，尝试访问交互终端或控制面管理路由一律拒为 `403 FORBIDDEN`（WS 关闭码 `4403`）。
+- **写操作幂等缓存（`Idempotency`）**：对携带 `Idempotency-Key` 的写请求在 `idempotency_keys` 表按请求指纹校验并缓存响应；相同键但请求体哈希不一致时立即返回 `409 IDEMPOTENCY_CONFLICT`。
 
-```bash
-export ELLO_URL="http://127.0.0.1:18421"
-export ELLO_TOKEN="$(cat ~/.ello/api.token)"
+---
 
-# 1. 健康检查
-curl -sS "$ELLO_URL/healthz"
+## 4. `pack.NewStrictBinder()` 反走私绑定机制
 
-# 2. 换取 30s 一次性流票据（避免主 Token 进入 SSE URL）
-TICKET=$(curl -sS -X POST -H "Authorization: Bearer $ELLO_TOKEN" \
-  "$ELLO_URL/v1/auth/stream-ticket" | jq -r '.ticket')
+Go 标准库 `encoding/json` 即使开启 `DisallowUnknownFields()`，其结构体字段名匹配依然是**大小写不敏感**的；同时常规 Web 框架默认允许 JSON Body 中的同名字段静默覆盖 URL Path（如 `:bot_id`）或 Header 参数，极易造成权限校验绕过（参数走私）。
 
-# 3. 订阅全局增量事件流（-N 禁用缓冲）
-curl -sS -N "$ELLO_URL/v1/events/stream?ticket=$TICKET&after=0"
-```
+`server/biz/pack/` 实现自定义 `StrictBinder` 并强制全仓 11 个 Handler 域统一通过 `pack.Bind`、`pack.BindPatch` 或 `pack.BindOptional` 解码：
+
+| 绑定入口 | 适用 HTTP 方法 | 核心校验与返回契约 |
+| :--- | :--- | :--- |
+| `pack.Bind(c, &req)` | `POST` / `PUT` / `GET` | 依次绑定 Path、Query、Header；若目标 DTO 含 JSON Body 字段，强制校验非空紧凑 JSON 对象并拒绝未知键、伪装路径键与尾随垃圾字节 |
+| `pack.BindPatch(c, &req)` | `PATCH` | 完成 `Bind` 全部严格校验后，额外返回顶层键集合 `pack.FieldSet`，供 Handler 通过 `fields.Has("key")` 与 `fields.IsNull("key")` 精确区分 **“客户端未传该字段（保持原值）”** 与 **“客户端显式传 `null`（清空字段）”** |
+| `pack.BindOptional(c, &req)` | 可选请求体动作端点 | 请求体为空或字面量 `null` 时仅绑定并校验 Path/Query/Header；请求体非空时自动升级执行完整 `BindPatch` |
+
+四条反走私硬规则：
+1. **禁止 Body 覆盖路由参数**：`inspectBodyFields` 反射扫描 DTO 标签，凡带 `path`、`query` 或 `header` 标签（且无 `form` 标签）的导出字段一律划入大小写不敏感的 `forbidden` 集合；只要 JSON Body 中出现同名（含任意大小写变体）键，立即拒为 **`422 VALIDATION_ERROR`**。
+2. **顶层键严格区分大小写**：在交给 `json.Decoder` 前，先核对顶层键是否 100% 精确命中 `allowed` 集合，彻底堵死利用大小写差异绕过字段过滤的行为。
+3. **禁止多段拼接尾随 Token**：解码首个 JSON 对象后再次执行 `dec.Decode(&struct{}{})`，若未立即返回 `io.EOF`（例如夹带第二段 `{...}`），直接返回 `422 VALIDATION_ERROR`。
+4. **关闭松散零值转换**：固定 `LooseZeroMode = false`，防止空字符串静默转为数值 `0` 或布尔 `false`。
+
+---
+
+## 5. 11 个强类型生成式 DI 路由域全景
+
+所有路由均由 `server/cmd/idlgen` 从 `idl/{public,internal}/*.proto` 自动生成强类型接口与注册函数（零全局单例），具体业务状态机与前后端交互详见对应的 `docs/product/` 纵向定稿规范：
+
+| # | 路由与 Handler 域 | 挂载监听器 | 基础设施与核心接口范围 | 对应纵向业务规范 |
+| :-: | :--- | :--- | :--- | :--- |
+| 1 | `auth` | 公开 Hertz (`/v1/*`) | `/v1/health`、`/v1/bootstrap`、Ed25519 设备配对与在线吊销、30s `stream-ticket` 签发、Global SSE 与 `changes` 补偿、全局设置 | [01 启动连接与多机](../product/01-startup-connection-and-multihost.md) · [13 全局设置与用量](../product/13-settings-and-usage.md) |
+| 2 | `bot` | 公开 Hertz (`/v1/*`) | Bot 生命周期（活跃/`paused`/安全删除转交）、单层 `bot_folders`、两层记忆与整理、`inbox_items` 决议、3 层 `work_items` 树与 `Needs you` 答复 | [04 Bot 生命周期与检查器](../product/04-bots-offer-and-inspector.md) · [06 工作项与总控台](../product/06-work-items-needs-you-and-mission-control.md) · [11 两层记忆体系](../product/11-layered-memory-and-tidying.md) |
+| 3 | `session` | 公开 Hertz (`/v1/*`) | 四类会话与 `btw` 旁路、多模态消息与队列转向、`PromptContextTab` 预览、`/compact` 压缩、`Rewind/Restore`、用量聚合与单会话 SSE | [05 四类会话与上下文](../product/05-sessions-composer-and-context.md) · [03 未读与桌面通知](../product/03-unread-dnd-and-notifications.md) |
+| 4 | `harness` | 公开 Hertz (`/v1/*`) | 四大执行引擎健康探测、AGY 登录与配额查询、五级 `SKILL.md` 扫描、OTel 可观测状态与运行评分 | [多引擎执行协议](./harness-protocols.md) · [13 全局设置与用量](../product/13-settings-and-usage.md) |
+| 5 | `orchestrate` | 公开 Hertz (`/v1/*`) | Swarm 任务与派发查询、Bot 邮箱记录、Cron/Interval/Event 工作流管理与 `once_waits` 一次性等待列表/取消 | [10 跨 Bot 邮箱与 Swarm](../product/10-mailbox-and-swarm-orchestration.md) · [12 工作流与连接器](../product/12-workflows-and-connectors.md) |
+| 6 | `workspace` | 公开 Hertz (`/v1/*`) | 本地目录浏览、项目注册与克隆、Git Worktree 生命周期与休眠、结构化 Git Diff / Hunk 暂存 / 提交 / PR 摘要 | [08 分屏工作台、代码与终端](../product/08-bot-spaces-code-and-terminal.md) |
+| 7 | `workspacert` | 公开 Hertz (`/v1/*`) | `os.Root` 沙箱文件读写（强 ETag）、`rg` 代码搜索、行级 `code_comments`、真 PTY 终端管理、监听端口发现与工作台铺场 | [08 分屏工作台、代码与终端](../product/08-bot-spaces-code-and-terminal.md) |
+| 8 | `automation` | 公开 Hertz (`/v1/*`) | 受管浏览器配置档（自动初始化 `default`）、标签页控制、语义快照与批处理、`control_epoch` 人工接力 `takeover/resume` | [09 内置浏览器与人工接力](../product/09-builtin-browser-and-handoff.md) |
+| 9 | `hostbridge` | 公开 Hertz (`/v1/*`) | 在线执行宿主列表、最大 `50 MiB` 远端产物上传下载与 `WS /v1/hosts/bridge` JSON-RPC 2.0 双向隧道 | [实时流与 WS 协议](./realtime-streaming-protocols.md) · [01 启动连接与多机](../product/01-startup-connection-and-multihost.md) |
+| 10 | `connector` | 公开 Hertz (`/v1/*`) | 飞书与 GitHub 连接器配置启停、联系人白名单、Bot ACL、会话路由表、Webhook 接入与 `outbox_items` 重试队列 | [12 工作流与连接器](../product/12-workflows-and-connectors.md) |
+| 11 | `agentbridge` | **独立本机内部监听** | **42 条 `/internal/v1/*` 路由**（仅绑 `127.0.0.1:0` 或 `0600` UDS，凭单 Run `ELLO_RUN_TOKEN` 鉴权，零公开暴露） | [本机 Internal Agent Bridge](./internal-agent-bridge.md) |
+
+> 公开监听器在 10 个生成路由域之外额外挂载 3 个底层基础端点：无鉴权存活探针 `GET /healthz`、SSE 显式断流端点 `POST /v1/events/cancel`，以及两路公开 WebSocket 升级端点 `GET /v1/ws` 与 `GET /v1/terminals/:tid/ws`。

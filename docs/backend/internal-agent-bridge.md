@@ -1,99 +1,123 @@
-# 本机 Internal Agent Bridge 与独立 `ello` CLI
+# 本机 Internal Agent Bridge 与零依赖 `ello` CLI 架构
 
-> **Agent 速查卡**
-> - **源码入口**：`idl/internal/*.proto`（4 份内部契约）、`server/biz/app/internal_bridge.go`、`server/biz/app/run_token_store.go`、`server/biz/router/agentbridge/`、`server/biz/handler/agentbridge/`、`cli/`（独立模块：`cmd/ello/main.go`、`internal/{api,commands,output,transport}`）
-> - **关键协议与规模**：独立的本机内部 Hertz 监听器承载 **36 条 `/internal/v1/*` 路由**（0 条泄漏至公开端口与 `docs/openapi.json`）；零 `server/` 依赖的独立 `ello` 二进制内置 **48 条可执行子命令**
-> - **不可违反的边界**：Internal Agent Bridge 严禁绑定公网地址（仅限回环地址默认 `127.0.0.1:0` 或 `0600` 权限 `unix://` UDS）；每个子进程仅获发单 Run 专属 `ELLO_RUN_TOKEN`，Run 结束立即吊销；绝不向子进程透传主控 `ELLO_API_TOKEN`；`cli/go.mod` 严禁依赖 `server/`，且不含 `serve` 或 `db migrate`
-> - **核心验证命令**：`cd cli && CGO_ENABLED=0 go test -count=1 ./...` 与 `cd server && CGO_ENABLED=0 go test -count=1 ./biz/handler/agentbridge/... ./biz/app/...`
+本篇定义外部与内置 Agent 运行期安全回调控制面的双层物理隔离架构：独立回环监听器上的 **42 条 `/internal/v1/*` 内部路由**、单次 Run 专属 `ELLO_RUN_TOKEN`（`ert_*`）签发与最小环境变量注入表、`SlotReleaser` 同步等待期并发槽释放协议，以及零服务端依赖的独立 `ello` CLI（17 命令组 / 54 条可执行子命令）与自纠错错误信封。源码位于 `idl/internal/*.proto`、`server/biz/app/`、`server/biz/{router,handler}/agentbridge/` 与 `cli/`。关联阅读：[控制面架构](./control-plane.md) · [多引擎执行协议](./harness-protocols.md) · [跨 Bot 邮箱与 Swarm 编排](../product/10-mailbox-and-swarm-orchestration.md)。
 
 ---
 
-## 1. 为什么物理隔离 Internal Agent Bridge 与独立 `ello` CLI
+## 1. 双层物理隔离架构与越权阻断
 
-如果直接把主控 `ELLO_API_TOKEN` 交给外部 CLI 子进程（Claude / Codex / Agy），任何受 Prompt Injection 影响的命令都可以修改全局设置、删除其他 Bot 或跨项目偷看记忆。
+当 Claude Code、Codex 或 Antigravity 子进程在工作区内执行不可信代码与外部页面内容时，若把主控制面管理员凭据 `api.token` 暴露给子进程，一旦遭遇提示词注入，子进程即可篡改全局设置、越权读取其他 Bot 私有记忆或吊销设备。Ello 从监听端口与二进制客户端两端同时实施物理隔离：
 
-Ello 通过两层物理隔离彻底消除越权面：
-1. **独立的本机 Internal Agent Bridge 监听（`server/biz/app/internal_bridge.go`）**：
-   - 与公开 `/v1/*` Hertz 引擎完全分离，仅挂载 `agentbridge` 域的 36 条 `/internal/v1/*` 路由，绝不出现在公开端口与 `docs/openapi.json` 中；
-   - 默认监听 `127.0.0.1:0`（操作系统动态分配空闲回环端口），也支持显式指定 `unix://<path>`（Unix 平台自动 `chmod 0600`）；若配置为非回环地址（如 `0.0.0.0`），启动阶段直接报错拒绝。
-2. **零服务端依赖的独立 `ello` CLI（`cli/` 模块）**：
-   - 独立维护 `cli/go.mod`，仅依赖 `github.com/spf13/cobra` 与 Go 标准库 `net/http`（支持回环 HTTP 与 `unix://` UDS，由 `cli/internal/transport/` 实现），零 `server/` / GORM / SQLite / Hertz 依赖；
-   - 客户端层同样强制校验桥接地址必须为回环或 UDS，拒绝将 `ELLO_RUN_TOKEN` 发往外部网络。
+```mermaid
+flowchart LR
+    subgraph Subproc["Agent 运行期子进程 (Claude / Codex / AGY / Native Bash)"]
+        Env["最小隔离环境\nELLO_INTERNAL_URL + ELLO_RUN_TOKEN (ert_*)\nELLO_CLI_COMMAND + ELLO_URL (无 api.token)"]
+        ElloBin["独立 ello 二进制 (cli/ · 零 server/ 依赖)\n强制校验 RequireLocal + 禁自动读磁盘 api.token"]
+        Env --> ElloBin
+    end
+
+    subgraph Daemon["ello-server 守护进程 (server/biz/app/)"]
+        InternalHertz["独立 Internal Agent Bridge Hertz\n默认 127.0.0.1:0 或 0600 unix://\n42 条 /internal/v1/* 路由 · BindModeLoopback"]
+        PublicHertz["公开控制面 Hertz (127.0.0.1:18421)\n158 条 /v1/* 路径 / 207 个操作 · 0 条 /internal/"]
+        TokStore["RunTokenStore (SHA-256 哈希内存表)\n绑定不可变 {RunID, SessionID, BotID, ProjectID}"]
+        Services["受作用域约束的领域服务\n(workitem / memory / mailbox / swarm / workbench / browser)"]
+    end
+
+    ElloBin -->|"Bearer ert_* + X-Ello-* 作用域头"| InternalHertz
+    InternalHertz -->|"VerifyRunToken"| TokStore
+    InternalHertz --> Services
+    ElloBin -.->|"仅探活或显式公开参数时访问"| PublicHertz
+```
+
+三项核心隔离不变量：
+1. **独立 Hertz 实例与强制回环绑定**：Internal Agent Bridge 运行在独立的 `*server.Hertz` 与 `net.Listener` 上（默认 `127.0.0.1:0` 动态端口，或父目录 `0700` + 套接字 `0600` 的 `unix://<path>`），中间件锁死 `netguard.BindModeLoopback`，拒绝任何局域网、Tailscale 或公网连接；公开端口与 `docs/openapi.json` 由 `archcheck` 机械保证 **`0` 条 `/internal/` 路径**。
+2. **Agent 运行期禁止自动读取本机管理员 `api.token`**：`ello` CLI 在检测到当前环境存在桥接配置（`ELLO_INTERNAL_URL`、`ELLO_RUN_TOKEN` 或 `ELLO_RUN_AUTH_FILE`）时，`publicClient` **严格禁止从 `~/.ello/api.token` 自动读取本地管理员凭据**，防止子进程借公开接口提权。
+3. **客户端双向回环校验**：`cli/internal/transport` 对所有桥接请求强制开启 `RequireLocal: true`，一旦 `ELLO_INTERNAL_URL` 被篡改为远端主机地址，客户端在发出数据包前直接本地拦截报错，绝不外泄 `ELLO_RUN_TOKEN`。
 
 ---
 
-## 2. 单 Run 临时令牌与子进程最小环境注入
+## 2. 单 Run 临时令牌、最小环境注入与 `ELLO_RUN_AUTH_FILE`
 
-每次外部引擎启动 Run 时，`app.MintRunSubprocessEnv` 向 `RunTokenStore` 签发高熵一次性 `ELLO_RUN_TOKEN` 并绑定不可变 `InternalCallerScope`（`RunID`、`SessionID`、`BotID`、`ProjectID`），仅向子进程注入最小运行环境变量：
+每次启动 Agent Run 时，`app.MintRunSubprocessEnv` 向内存 `RunTokenStore` 申请一枚 `256-bit` 密码学随机令牌 `ert_<base64url>`（服务端仅存 `SHA-256` 摘要，默认最大寿命 `6h`，签发瞬间自动登记进 `SecretRedactor` 防日志外泄），并在 Run 退出、取消或强杀时通过 `cleanupRunHandle` 的 `sync.Once` 立即执行 `Revoke` 作废。
 
-| 环境变量 | 作用 | 生命周期与边界 |
+### 子进程环境注入与凭据解析真值表
+
+| 变量名 | 注入来源 / 别名 | 精确取值与安全边界 |
 | :--- | :--- | :--- |
-| `ELLO_INTERNAL_URL` | 本机桥接地址（`http://127.0.0.1:<port>` 或 `unix://<path>`） | 仅本机可达 |
-| `ELLO_RUN_TOKEN` | 单次 Run 专属临时凭据 | Run 进入任何终态立即 `Revoke`，停机时全量清空 |
-| `ELLO_RUN_ID` | 当前执行 ID（`run_<ULID>`） | 绑定审计与子进程身份核验 |
-| `ELLO_SESSION_ID` | 当前所属会话 ID（`sess_<ULID>`） | 限制会话级操作作用域 |
-| `ELLO_BOT_ID` | 当前执行 Bot ID（`bot_<ULID>`） | 强制校验记忆/工作项/邮箱/Swarm 归属权限 |
-| `ELLO_PROJECT_ID` | 当前会话关联项目 ID（存在时注入） | 限制项目级记忆与工作区操作范围 |
+| **`ELLO_INTERNAL_URL`** | `MintRunSubprocessEnv`（兼容别名 `ELLO_BRIDGE_URL`） | 本机内部桥接监听地址（`http://127.0.0.1:<port>` 或 `unix://<path>`） |
+| **`ELLO_RUN_TOKEN`** | `RunTokenStore.Issue`（兼容别名 `ELLO_INTERNAL_TOKEN`） | `ert_*` 单次运行令牌，唯一列入 `ExtraEnvPass` 允许穿过 `envguard` 清洗的敏感键；绑定不可变 `{RunID, SessionID, BotID, ProjectID, SwarmID?, DispatchID?}` |
+| **`ELLO_URL`** | `normalizeLoopbackPublicURL` | 当前 `ello-server` 的本机回环公开地址（如 `http://127.0.0.1:18421`，通配监听 `0.0.0.0` 自动归一化为 `127.0.0.1`）；仅供 `ello doctor` 等无特权发现探活使用，**绝不附带 `ELLO_API_TOKEN`** |
+| **`ELLO_CLI_COMMAND`** & **`PATH`** | `resolveBundledElloCLI` | 自动定位随包同目录或显式 `ELLO_CLI_BIN` 指定的正规可执行 `ello`（Windows 为 `ello.exe`）绝对路径（拒绝相对路径、`..`、NTFS ADS、段尾点空格、保留设备名及含路径分隔符 `:`/`;` 的目录），设置 `ELLO_CLI_COMMAND` 并去重前置到子进程 `PATH`，免除用户手工配置全局 `PATH` |
+| **`ELLO_RUN_ID` / `ELLO_SESSION_ID` / `ELLO_BOT_ID`** | `MintRunSubprocessEnv` | 当前运行、会话与 Bot 标识；CLI 请求桥接时同步编码为 `X-Ello-Run-Id / X-Ello-Session-Id / X-Ello-Bot-Id` 请求头供服务端与令牌内绑定作用域交叉核验 |
+| **`ELLO_PROJECT_ID` / `ELLO_DISPATCH_ID`** | 按需注入 | 会话绑定了项目或处于活跃 Swarm 派发时注入（同步携带 `X-Ello-Project-Id` / `X-Ello-Dispatch-Id`；若携带了与令牌不一致的作用域头直接拒为 `403`） |
+| **`ELLO_RUN_AUTH_FILE`** | 本地沙箱凭据文件兜底 | 当宿主环境不便直接传递多个环境变量时，`ello` CLI 支持从 `ELLO_RUN_AUTH_FILE` 指向的本地常规 JSON 文件（限 `<= 256 KiB`，经 `pathguard` 拒绝 UNC、软链与 `..` 穿越）按需加载 `{internal_url, run_token, run_id, session_id, bot_id, project_id, dispatch_id, traceparent, tracestate}` |
+
+---
+
+## 3. `SlotReleaser` 同步等待期并发槽释放协议
+
+个人订阅制外部 CLI 引擎受严格并发槽保护（如 `claude <= 2`、`agy <= 2`、`codex <= 3`）。当 Agent 在子进程内执行阻塞式协作命令——例如 `ello ask --wait` 等待人类在工作项上拍板，或 `ello mail ask --wait`（默认超时 **`180s`**）同步等待同伴 Bot 答复时，如果继续死占着引擎并发槽不放，两个外部引擎 Bot 互相或同时向第 3 个同引擎 Bot 发起 `--wait` 提问就会把并发槽占满，导致被提问方永远拿不到槽位启动，形成**跨 Bot 并发槽活锁**。
+
+`agentbridge.SlotReleaser` 与调度器协同通过“挂起让槽 → 唤醒重获”消除该死锁：
 
 ```mermaid
 sequenceDiagram
-    participant App as "ello-server (MintRunSubprocessEnv)"
-    participant Store as "RunTokenStore"
-    participant Sub as "外部子进程 (运行 ello ask --wait)"
-    participant Bridge as "Internal Agent Bridge (/internal/v1/ask)"
-    participant Inbox as "InboxService"
+    autonumber
+    participant Sub as Bot A 子进程 (ello ask --wait / ello mail ask --wait)
+    participant Bridge as Internal Agent Bridge Handler
+    participant Gate as SlotReleaser (RunScheduler ConcurrencyGate)
+    participant Target as 人类用户 (ItemDetailView) / 同伴 Bot B
 
-    App->>Store: "Issue(InternalCallerScope, TTL) -> ELLO_RUN_TOKEN"
-    App->>Sub: "拉起子进程（清洗敏感环境 + 仅注入最小 Run 环境）"
-    Sub->>Bridge: "POST /internal/v1/ask (Bearer ELLO_RUN_TOKEN)"
-    Bridge->>Store: "Verify(token) -> 解析不可变 Scope"
-    Bridge->>Inbox: "落库 choice 待办 -> Run 切 waiting_for_user 并释放并发槽"
-    Note over Inbox: 人类用户在 UI/IM 选择选项并确认
-    Inbox-->>Bridge: "唤醒并返回选择结果"
-    Bridge-->>Sub: "200 JSON 响应"
-    Sub-->>App: "子进程退出"
-    App->>Store: "cleanup(): Revoke(token) 立即作废"
+    Sub->>Bridge: POST /internal/v1/ask (wait=true) 或 /internal/v1/mail/ask (wait=true)
+    Bridge->>Bridge: 预先注册 Waiter 通道 + WriteTx 落库提问或邮件
+    Bridge->>Gate: ReleaseSlot(ctx, callerScope, waitID)
+    Note over Gate: Run 切为 waiting_for_user 或 waiting_for_peer 并临时归还并发槽，同伴 Bot B 立即获槽启动
+    Target-->>Bridge: 提交拍板答案 或 Bot B 调用 ello mail reply
+    Bridge->>Gate: defer ReacquireSlot(reacquireCtx, callerScope, waitID)
+    Note over Gate: 重新获取引擎并发槽并将 Run 状态切回 running
+    Bridge-->>Sub: 200 JSON 返回答案载荷，子进程继续向下执行
 ```
 
 ---
 
-## 3. 36 条 `/internal/v1/*` 内部契约与 `ello` 48 条可执行子命令全景
+## 4. 全部 42 条 `/internal/v1/*` 内部路由与 54 条 `ello` 子命令全景
 
-### 3.1 4 份内部 Protobuf（36 条路由）
+### 4.1 4 份内部 Protobuf 契约（共 42 条路由）
 
-| IDL 文件 | 路由数 | 覆盖的 `/internal/v1/*` 能力 |
+| 内部契约文件 | 路由数 | 精确 HTTP 方法与 `/internal/v1/*` 路径清单 |
 | :--- | :---: | :--- |
-| `idl/internal/agent_bridge.proto` | **21** | `ask`（1）、`bots/offer`（1）、`items` CRUD/评论/链接（6）、`memory` 检索/读/写（3）、`workbench` 浏览器/文件/终端/暂存/列表/清理（6）、`worktree` 列表/创建/释放/移交（4） |
-| `idl/internal/automation_bridge.proto` | **1** | `POST /internal/v1/browser/:action`（统一承接标签页、打开、快照、动作、批处理、关闭与人工接力恢复） |
-| `idl/internal/connector_bridge.proto` | **4** | `github/status`、`github/pr`、`POST github/watch-pr`、`DELETE github/watch-pr/:wait_id` |
-| `idl/internal/orchestrate_bridge.proto` | **10** | `swarm`（`spawn`/`status`/`reassign`/`complete`/`submit`/`review`，6 条）与 `mail`（`send`/`ask`/`inbox`/`reply`，4 条） |
+| **`idl/internal/agent_bridge.proto`** | **27** | • **自省与 Bot 提案 (5)**：`GET /whoami`、`GET /session`、`GET /bots`、`POST /bots/offer`、`GET /bots/offers/:offer_id`<br>• **提问拍板 (2)**：`POST /ask`（支持 `item_id` 与 `--wait`）、`GET /ask`<br>• **工作项与共享 (7)**：`GET /items`、`POST /items`、`GET /items/:item_id`、`PATCH /items/:item_id`、`POST /items/:item_id/comments`、`POST /items/:item_id/links`、`POST /items/:item_id/share`<br>• **两层记忆 (3)**：`POST /memory/read`、`POST /memory/search`、`POST /memory/write`（仅 `bot \| project` 两层）<br>• **Bot Space 自动铺场 (6)**：`POST /workbench/browser/open`、`POST /workbench/file/open`、`POST /workbench/terminal/run`、`POST /workbench/stage`、`GET /workbench/list`、`POST /workbench/cleanup`<br>• **Git Worktree 协作 (4)**：`GET /worktree`、`POST /worktree/create`、`POST /worktree/handover`、`POST /worktree/release` |
+| **`idl/internal/automation_bridge.proto`** | **1** | • **受管浏览器统一动作入口 (1)**：`POST /browser/:action`（分发 `profiles`、`tabs`、`open`、`snapshot`、`action`、`batch`、`close`、`handoff-resume`） |
+| **`idl/internal/connector_bridge.proto`** | **4** | • **GitHub 诊断与按需 PR 监听 (4)**：`GET /github/status`、`GET /github/pr`、`POST /github/watch-pr`、`DELETE /github/watch-pr/:wait_id` |
+| **`idl/internal/orchestrate_bridge.proto`** | **10** | • **Swarm 任务编排 (6)**：`POST /swarm/spawn`、`POST /swarm/status`、`POST /swarm/reassign`、`POST /swarm/submit`、`POST /swarm/review`、`POST /swarm/complete`<br>• **跨 Bot 邮箱 (4)**：`POST /mail/send`、`POST /mail/ask`、`POST /mail/inbox`、`POST /mail/reply` |
 
-### 3.2 独立 `ello` CLI 48 条可执行子命令分组（`cli/internal/commands/`）
+### 4.2 独立 `ello` CLI 17 命令组 / 54 条可执行子命令分类表
 
-`ello` 同时面向本机人类用户（对接 `/v1/*`）与外部 Agent 子进程（对接 `/internal/v1/*`），全量共 48 条带 `RunE` 的可执行子命令：
+`cli/` 编译产出的独立 `ello` 二进制刻意剔除了 `serve` 与 `db migrate`，共注册 **17 个顶层命令组、54 条可执行子命令**，按凭据通道分为三类：
 
-| 命令组 | 子命令清单 | 目标通道 |
+| 通道分类 | 命令组与完整可执行子命令清单 | 鉴权与寻址行为 |
 | :--- | :--- | :--- |
-| **基础与诊断（6）** | `version`、`token`、`config check`、`doctor`、`devices list`、`devices revoke <device_id>` | 本地配置 / 公开 `/v1/*` |
-| **Bot 管理（2）** | `bot list`、`bot create` | 公开 `/v1/*` / 内部 `bots/offer` |
-| **记忆与提问（4）** | `memory search`、`memory read`、`memory write`、`ask` | `/internal/v1/memory/*`、`/internal/v1/ask` |
-| **工作项（5）** | `items list`、`items show <item_id>`、`items create`、`items update <item_id>`、`items done <item_id>` | `/internal/v1/items/*` |
-| **工作树与工作台（10）** | `worktree list`、`worktree create`、`worktree release <worktree_id>`、`worktree handover <worktree_id>`、`space terminal run`、`space browser open`、`space file open`、`space stage`、`space list`、`space cleanup` | `/internal/v1/worktree/*`、`/internal/v1/workbench/*` |
-| **受管浏览器（7）** | `browser tabs`、`browser open`、`browser snapshot`、`browser action`、`browser batch`、`browser close`、`browser handoff-resume` | `/internal/v1/browser/:action` |
-| **Swarm 与邮箱（10）** | `swarm spawn`、`swarm status`、`swarm reassign`、`swarm submit`、`swarm review`、`swarm complete`、`mail send`、`mail ask`、`mail inbox`、`mail reply` | `/internal/v1/swarm/*`、`/internal/v1/mail/*` |
-| **GitHub 集成（4）** | `github status`、`github pr-view <ref>`、`github watch-pr <subject>`、`github unwatch <wait_id>` | `/internal/v1/github/*` |
+| **本地与公开控制面（6 条）** | `version`、`token`、`config check`、`doctor`、`devices list`、`devices revoke <id>` | 优先读 `~/.ello/run/server.json` 发现本机 `18421` 活跃端点；独立人类终端下自动读取 `~/.ello/api.token` 访问公开 `/v1/*` |
+| **双模自适应（5 条）** | `bot list`、`bot create`（人类直建 vs Agent `--offer`）、`bot offer status <offer_id>`、`worktree list`、`browser profiles` | 处于 Agent Run 环境（`hasBridgeConfig == true`）时优先走 `/internal/v1/*`；独立人类终端下自动回退公开 `/v1/*` |
+| **Internal Bridge 专属（43 条）** | • **自省 (2)**：`whoami`、`session show`<br>• **提问与记忆 (5)**：`ask`、`ask list`、`memory search`、`memory read`、`memory write`<br>• **工作项 (6)**：`items list`、`items show`、`items create`、`items update`、`items done`、`items share`<br>• **工作树写操作 (3)**：`worktree create`、`worktree release`、`worktree handover`<br>• **工作台铺场 (6)**：`space terminal run`、`space browser open`、`space file open`、`space stage`、`space list`、`space cleanup`<br>• **浏览器操控 (7)**：`browser tabs`、`browser open`、`browser snapshot`、`browser action`、`browser batch`、`browser close`、`browser handoff-resume`<br>• **Swarm 编排 (6)**：`swarm spawn`、`swarm status`、`swarm reassign`、`swarm submit`、`swarm review`、`swarm complete`<br>• **跨 Bot 邮箱 (4)**：`mail send`、`mail ask`、`mail inbox`、`mail reply`<br>• **GitHub 协作 (4)**：`github status`、`github pr-view`、`github watch-pr`、`github unwatch` | 强制要求本机 `ELLO_INTERNAL_URL` + `ELLO_RUN_TOKEN`（或 `ELLO_RUN_AUTH_FILE`），缺省返回 `MISSING_BRIDGE_CREDENTIALS` 引导提示 |
 
 ---
 
-## 4. 面向 Agent 自纠错的结构化输出与路径防线
+## 5. `cli/` 零依赖自纠错错误信封与安全准则
 
-- **结构化 JSON 优先（`cli/internal/output/output.go`）**：默认支持 `--json` 机器可读输出，非 TTY 环境自动关闭颜色与进度装饰；业务参数校验失败时由 `runtime.go` 发出 `VALIDATION_ERROR`（Cobra 命令行标志解析失败则由 `root.go` 发出 `INVALID_ARGS`），统一以非零退出码返回带精准 `usage_hint` 的错误包，帮助模型一次修正参数：
-  ```json
-  {
-    "ok": false,
-    "error_code": "VALIDATION_ERROR",
-    "message": "query is required",
-    "usage_hint": "ello memory search --query '<keywords>' [--scope bot|project|personal] [--limit 10] --json"
-  }
-  ```
-- **跨平台本地路径保护（`cli/internal/commands/pathguard*.go`）**：涉及本地工作区或配置路径的 CLI 命令内置与服务端一致的路径安全检查（拒绝 NTFS Junction 越界、扩展前缀绕过与非法控制字符）。
+为了让外部大模型子进程在传错命令行参数或遇到权限冲突时无需盲猜即可单轮自愈，`cli/internal/output/` 与 `cli/internal/commands/` 遵守 4 条硬性输出与安全约定：
+
+1. **默认机器可读 JSON 与非 TTY 零转义污染**：`--json` 默认开启（人类交互可加 `--text` 切换对齐表格）；`DetectTTY` 自动检测字符设备，管道或非 TTY 环境下彻底禁用 ANSI 颜色与装饰分隔线。
+2. **统一 `stderr` 结构化 `ErrorEnvelope` 与明确退出码**：
+   - 命令行语法或本地参数校验失败返回退出码 **`2`**（`INVALID_ARGS` 或 `VALIDATION_ERROR`）；服务端业务错误或网络不可达返回退出码 **`1`**（透传服务端 `error.code` 或 `CONNECTION_REFUSED / REQUEST_TIMEOUT`）；
+   - 所有错误均向 `stderr` 输出带精确修正语法提示 `usage_hint` 的 JSON 信封（例如误敲未实现的 `ello workflow` 时明确提示改用 `/v1/workflows` 或桌面工作流页）：
+   ```json
+   {
+     "ok": false,
+     "error_code": "VALIDATION_ERROR",
+     "message": "scope must be bot or project",
+     "usage_hint": "ello memory write --name '<topic>' --description '<summary>' --type <user|feedback|project|reference> [--scope bot|project] --body '<markdown>' --json"
+   }
+   ```
+3. **惰性凭据解析防 `--help` 泄密**：Cobra 在打印 `--help` 时会把非空的 Flag 默认值直接印到 `stdout`。因此 `--token` 与 `--internal-token` 注册时默认值固定为空字符串 `""`，所有环境变量与文件凭据一律在命令真正执行时由 `cliRuntime` 惰性读取。
+4. **客户端同构路径护栏（`cli/internal/commands/`）**：凡涉及读取本地参数文件、`ELLO_RUN_AUTH_FILE` 或校验工作区目录，CLI 本地直接执行与服务端同构的 Windows 扩展前缀剥离、NTFS Junction 检测与目录穿越拦截。
