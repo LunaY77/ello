@@ -152,6 +152,31 @@ func (s *Service) unregisterPoller(p *WatchPoller) {
 	s.watchMu.Unlock()
 }
 
+// hasActiveConnectorPollerForHost reports whether any running non-fallback
+// GitHub connector poller is already registered for host, allowing the local
+// gh_cli fallback poller to back off and avoid duplicate polling.
+func (s *Service) hasActiveConnectorPollerForHost(host string) bool {
+	if s == nil {
+		return false
+	}
+	wantHost := strings.ToLower(strings.TrimSpace(host))
+	if wantHost == "" {
+		wantHost = "github.com"
+	}
+	s.watchMu.Lock()
+	defer s.watchMu.Unlock()
+	for p := range s.activePoller {
+		if p == nil || p.cfg.IsLocalFallback {
+			continue
+		}
+		pHost := strings.ToLower(strings.TrimSpace(p.cfg.Host))
+		if pHost == "" || pHost == wantHost {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Service) wakePollers() {
 	if s == nil {
 		return

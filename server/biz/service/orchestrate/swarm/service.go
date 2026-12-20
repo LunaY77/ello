@@ -1099,14 +1099,15 @@ func (s *Service) notifyCoordinatorSettled(
 		opID = *sub.RunID
 	}
 	deliveredAt := s.db.NowISO()
-	if uErr := s.db.WriteTx(context.WithoutCancel(ctx), func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		_ = tx.MailboxDelivery.WithContext(ctx).Create(&model.MailboxDelivery{
+	compCtx := context.WithoutCancel(ctx)
+	if uErr := s.db.WriteTx(compCtx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		_ = tx.MailboxDelivery.WithContext(compCtx).Create(&model.MailboxDelivery{
 			SessionID:   task.CoordinatorSessionID,
 			MessageID:   msgID,
 			OperationID: opID,
 			DeliveredAt: deliveredAt,
 		})
-		if _, err := tx.BotMessage.WithContext(ctx).
+		if _, err := tx.BotMessage.WithContext(compCtx).
 			Where(tx.BotMessage.ID.Eq(msgID), tx.BotMessage.Status.Eq("pending")).
 			UpdateSimple(
 				tx.BotMessage.Status.Value("delivered"),

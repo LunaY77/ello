@@ -18,6 +18,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/service/automation/browser"
 	autoports "github.com/LunaY77/ello/server/biz/service/automation/ports"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	conncore "github.com/LunaY77/ello/server/biz/service/connector/core"
 	"github.com/LunaY77/ello/server/biz/service/connector/feishu"
 	"github.com/LunaY77/ello/server/biz/service/connector/github"
@@ -28,6 +29,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 )
 
 type stubFeishuLoopbackAPI struct {
@@ -467,6 +469,36 @@ func TestAppBridgesSwarmWorktreeSlotReleaseWorkflowTrustFeishuBrowserAndOnlineHo
 		t.Fatal("timed out waiting for Feishu outbound assistant reply")
 	}
 
+	// Wait until outbox_items has persisted status=sent + ExternalIDs ("om_reply_1")
+	// so SendMessage signaling sentCh cannot race DeliverItem persistence under -race.
+	outboxDeadline := time.Now().Add(5 * time.Second)
+	outboxPersisted := false
+	for time.Now().Before(outboxDeadline) {
+		var obRow model.OutboxItem
+		if qErr := rt.DB.ReaderDB.
+			Where("connector_id = ? AND peer_id = ? AND status = ?", fsConn.ID, "ou_owner_327", string(conncore.OutboxStatusSent)).
+			Order("created_at DESC").
+			First(&obRow).Error; qErr == nil && strings.Contains(obRow.PayloadJSON, "om_reply_1") {
+			outboxPersisted = true
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !outboxPersisted {
+		t.Fatal("timed out waiting for Feishu outbox_items ExternalIDs persistence")
+	}
+
+	// Verify PeerID isolation on quoted-reply lookup and no empty-botID dirty cache key.
+	if crossPeerSID := rt.domains.inboundBridge.lookupSessionForExternalMessage(ctx, fsConn.ID, "ou_other_peer", "om_reply_1"); crossPeerSID != "" {
+		t.Fatalf("expected cross-peer lookup to be isolated, got session %q", crossPeerSID)
+	}
+	rt.domains.inboundBridge.mu.Lock()
+	_, hasEmptyBotKey := rt.domains.inboundBridge.peerBotToSession.Get(peerBotCacheKey(fsConn.ID, "ou_owner_327", ""))
+	rt.domains.inboundBridge.mu.Unlock()
+	if hasEmptyBotKey {
+		t.Fatal("peerBotToSession must not store empty botID keys")
+	}
+
 	// Send quoted reply referencing om_reply_1 (without @mention or DefaultBotID) -> routes to same session!
 	if err := feishuRunner.onFrame(ctx, feishu.InboundFrame{
 		SenderOpenID: "ou_owner_327",
@@ -486,8 +518,6 @@ func TestAppBridgesSwarmWorktreeSlotReleaseWorkflowTrustFeishuBrowserAndOnlineHo
 	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for Feishu quoted follow-up reply")
 	}
-
-	_ = mailbox.BotMessageKindQuestion
 }
 
 // TestRunSlotCoordinatorReleasesAndReacquiresUnderQuota verifies that an active
@@ -518,8 +548,6 @@ func TestRunSlotCoordinatorReleasesAndReacquiresUnderQuota(t *testing.T) {
 
 	// Drive a two-bot peer ask+reply under a tight ConcurrencyGate through live
 	// SessionRunnerBridge + Internal Agent Bridge HTTP routes.
-	callerWaiting := make(chan struct{})
-	replyDone := make(chan struct{})
 	now := rt.DB.NowISO()
 	for _, b := range []model.Bot{
 		{ID: "bot_slot_a", Name: "SlotCaller", NameKey: "slotcaller", DefaultHarnessID: "native", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now},
@@ -565,7 +593,6 @@ func TestRunSlotCoordinatorReleasesAndReacquiresUnderQuota(t *testing.T) {
 	}
 	rt.DB.WriterDB.Model(&model.Bot{}).Where("id IN ?", []string{"bot_slot_a", "bot_slot_b"}).Update("default_model", "local/slot")
 
-	_, _ = callerWaiting, replyDone
 	if _, err := rt.Sessions.Scheduler().SubmitMessage(ctx, sessA.ID, scheduler.RunInputItem{
 		InputID: "inp_slot_1", Text: "start caller", SourceKind: "app",
 	}, scheduler.DeliveryAuto, "user", nil); err != nil {
@@ -687,4 +714,323 @@ func runCallerSlotAskOnce(
 		return
 	}
 	askResultCh <- res
+}
+
+// TestRunSlotCoordinatorCancelledWhileWaitingPreservesOtherRunPermit verifies
+// that cancelling Run A while it is in waiting_for_user never triggers a
+// double-release on ConcurrencyGate that would steal Run B's active slot, and
+// that a cancelled ReacquireSlot call cleans up coordinator state without blocking.
+func TestRunSlotCoordinatorCancelledWhileWaitingPreservesOtherRunPermit(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	installOfflineGHStub(t, tmp)
+
+	inLLMCh := make(chan struct{})
+	unblockLLM := make(chan struct{})
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case inLLMCh <- struct{}{}:
+		default:
+		}
+		select {
+		case <-unblockLLM:
+		case <-r.Context().Done():
+		}
+		w.WriteHeader(http.StatusRequestTimeout)
+	}))
+	defer func() {
+		close(unblockLLM)
+		llmSrv.Close()
+	}()
+
+	modelsJSON := fmt.Sprintf(`{"default":"local/cancel-slot","base_url":%q,"api_key":"sk-cancel-slot-123","models":[{"id":"local/cancel-slot","name":"CancelSlot","context":32000,"output":2048}]}`, llmSrv.URL+"/v1")
+	if err := os.WriteFile(filepath.Join(tmp, "models.json"), []byte(modelsJSON), 0o600); err != nil {
+		t.Fatalf("write models.json: %v", err)
+	}
+
+	cfg := DefaultConfig()
+	cfg.Server.Addr = "127.0.0.1:0"
+	cfg.Database.Path = filepath.Join(tmp, "slot-cancel.db")
+
+	rt, err := New(ctx, Options{
+		Config:       cfg,
+		DataDir:      tmp,
+		InternalAddr: "127.0.0.1:0",
+		RefusePublic: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+
+	now := rt.DB.NowISO()
+	if err := rt.DB.WriterDB.Create(&model.Bot{
+		ID: "bot_cancel_a", Name: "CancelA", NameKey: "cancela",
+		DefaultHarnessID: "native", DefaultModel: strPtr327("local/cancel-slot"),
+		Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	sessA, err := rt.Sessions.CreateSession(ctx, sessionsvc.CreateRequest{BotID: "bot_cancel_a", Title: "CancelA"}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	gate := rt.Sessions.Scheduler().Gate()
+	otherPermit, err := gate.Acquire(ctx, "run_other_b", "bot_other_b", sse.HarnessNative, scheduler.PriorityInteractive, false)
+	if err != nil {
+		t.Fatalf("Acquire otherPermit: %v", err)
+	}
+	otherReleased := false
+	defer func() {
+		if !otherReleased {
+			gate.Release(otherPermit)
+		}
+	}()
+
+	subRes, err := rt.Sessions.Scheduler().SubmitMessage(ctx, sessA.ID, scheduler.RunInputItem{
+		InputID: "inp_cancel_wait_1", Text: "wait for user then cancel", SourceKind: "app",
+	}, scheduler.DeliveryAuto, "user", nil)
+	if err != nil || subRes.RunID == nil {
+		t.Fatalf("SubmitMessage = (%+v, %v)", subRes, err)
+	}
+	select {
+	case <-inLLMCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for Run A to enter LLM stream")
+	}
+
+	scopeA := workitem.InternalCallerScope{
+		RunID:     *subRes.RunID,
+		SessionID: sessA.ID,
+		BotID:     "bot_cancel_a",
+	}
+	if err := rt.domains.slotCoord.ReleaseSlot(ctx, scopeA, "ask_cancel_1"); err != nil {
+		t.Fatalf("ReleaseSlot: %v", err)
+	}
+	if snap := gate.Snapshot(); snap.ActiveGlobal != 1 || snap.ActiveByBot["bot_other_b"] != 1 || snap.ActiveByHarness[sse.HarnessNative] != 1 {
+		t.Fatalf("while Run A waiting_for_user, snapshot = %+v, want ActiveGlobal=1 bot_other_b=1 native=1", snap)
+	}
+
+	// Cancel Run A while it is waiting_for_user; executeRun's defer Release must be an idempotent no-op.
+	if _, _, err := rt.Sessions.Scheduler().StopSession(ctx, sessA.ID); err != nil {
+		t.Fatalf("StopSession: %v", err)
+	}
+	if err := rt.Sessions.Scheduler().WaitActiveRun(ctx, sessA.ID); err != nil {
+		t.Fatalf("WaitActiveRun: %v", err)
+	}
+
+	// Cancelled ReacquireSlot must return immediately without blocking and clean up slotCoord.released.
+	cancelledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	_ = rt.domains.slotCoord.ReacquireSlot(cancelledCtx, scopeA, "ask_cancel_1")
+
+	rt.domains.slotCoord.mu.Lock()
+	_, stillTracked := rt.domains.slotCoord.released[*subRes.RunID]
+	rt.domains.slotCoord.mu.Unlock()
+	if stillTracked {
+		t.Fatalf("expected slotCoord.released[%s] to be cleaned up after cancelled ReacquireSlot", *subRes.RunID)
+	}
+
+	// Run B's permit counters must remain completely intact!
+	snap := gate.Snapshot()
+	if snap.ActiveGlobal != 1 || snap.ActiveByBot["bot_other_b"] != 1 || snap.ActiveByHarness[sse.HarnessNative] != 1 {
+		t.Fatalf("after Run A cancelled while waiting, snapshot = %+v, want ActiveGlobal=1 bot_other_b=1 native=1", snap)
+	}
+
+	gate.Release(otherPermit)
+	otherReleased = true
+	if snap := gate.Snapshot(); snap.ActiveGlobal != 0 || len(snap.ActiveByBot) != 0 || len(snap.ActiveByHarness) != 0 {
+		t.Fatalf("after releasing otherPermit, snapshot = %+v, want all zero", snap)
+	}
+}
+
+// TestFeishuQueuedMessagesReturnOrderedDistinctReplies verifies that when a
+// second Feishu message arrives while Turn 1 is still running (entering
+// DispositionQueued), awaitSubmittedTurnCompletion waits for the promoted Run 2
+// instead of binding to the active Run 1, delivering [ANSWER_ONE, ANSWER_TWO].
+func TestFeishuQueuedMessagesReturnOrderedDistinctReplies(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	installOfflineGHStub(t, tmp)
+
+	turn1Entered := make(chan struct{})
+	releaseTurn1 := make(chan struct{})
+	var turn1Once, releaseOnce sync.Once
+	unblockTurn1 := func() { releaseOnce.Do(func() { close(releaseTurn1) }) }
+
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		body := string(raw)
+		reply := "ANSWER_ONE"
+		if strings.Contains(body, "MSG_TWO") {
+			reply = "ANSWER_TWO"
+		} else {
+			turn1Once.Do(func() { close(turn1Entered) })
+			select {
+			case <-releaseTurn1:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		chunk := fmt.Sprintf(`{"id":"c1","object":"chat.completion.chunk","created":1,"model":"local/queue-feishu","choices":[{"index":0,"delta":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, reply)
+		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
+	}))
+	defer func() {
+		unblockTurn1()
+		llmSrv.Close()
+	}()
+
+	modelsJSON := fmt.Sprintf(`{"default":"local/queue-feishu","base_url":%q,"api_key":"sk-queue-feishu-123","models":[{"id":"local/queue-feishu","name":"QueueFeishu","context":32000,"output":2048}]}`, llmSrv.URL+"/v1")
+	if err := os.WriteFile(filepath.Join(tmp, "models.json"), []byte(modelsJSON), 0o600); err != nil {
+		t.Fatalf("write models.json: %v", err)
+	}
+
+	cfg := DefaultConfig()
+	cfg.Server.Addr = "127.0.0.1:0"
+	cfg.Database.Path = filepath.Join(tmp, "feishu-queue.db")
+
+	rt, err := New(ctx, Options{
+		Config:       cfg,
+		DataDir:      tmp,
+		InternalAddr: "127.0.0.1:0",
+		RefusePublic: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+
+	now := rt.DB.NowISO()
+	if err := rt.DB.WriterDB.Create(&model.Bot{
+		ID: "bot_queue_327", Name: "QueueBot", NameKey: "queuebot",
+		DefaultHarnessID: "native", DefaultModel: strPtr327("local/queue-feishu"),
+		Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+
+	feishuAPI := &stubFeishuLoopbackAPI{sentCh: make(chan string, 4)}
+	feishuRunner := &stubFeishuRunner{readyCh: make(chan struct{})}
+	if err := feishu.RegisterFeishuAdapter(rt.Connectors.Adapters(), &feishu.AdapterFactory{
+		APIFactory: func(_, _, _ string) feishu.API { return feishuAPI },
+		Runner:     feishuRunner,
+	}, true); err != nil {
+		t.Fatalf("override feishu factory: %v", err)
+	}
+
+	appID := "cli_feishu_queue"
+	appSec := "sec_feishu_queue_123"
+	fsConn, err := rt.Connectors.Create(ctx, conncore.CreateInput{
+		Kind:      feishu.KindFeishu,
+		Name:      "FeishuQueue",
+		Enabled:   true,
+		AppID:     &appID,
+		AppSecret: &appSec,
+	})
+	if err != nil {
+		t.Fatalf("Create connector: %v", err)
+	}
+	if _, err := rt.Connectors.UpsertWhitelistMember(ctx, fsConn.ID, conncore.WhitelistMemberInput{
+		PeerID: "ou_queue_user", PeerKind: conncore.PeerKindDM, DisplayName: "QueueUser",
+	}); err != nil {
+		t.Fatalf("UpsertWhitelistMember: %v", err)
+	}
+	if _, err := rt.Connectors.GrantBotACL(ctx, fsConn.ID, "bot_queue_327"); err != nil {
+		t.Fatalf("GrantBotACL: %v", err)
+	}
+	if _, err := rt.Connectors.Start(ctx, fsConn.ID); err != nil {
+		t.Fatalf("Start connector: %v", err)
+	}
+	<-feishuRunner.readyCh
+
+	// Send MSG_ONE and wait until Turn 1 is actively streaming inside the LLM.
+	if err := feishuRunner.onFrame(ctx, feishu.InboundFrame{
+		SenderOpenID: "ou_queue_user",
+		MessageID:    "om_q_1",
+		MessageType:  "text",
+		ChatType:     "p2p",
+		Content:      `{"text":"@QueueBot，MSG_ONE"}`,
+	}); err != nil {
+		t.Fatalf("onFrame MSG_ONE: %v", err)
+	}
+	select {
+	case <-turn1Entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for MSG_ONE to enter LLM stream")
+	}
+
+	// Send MSG_TWO while Turn 1 is still active so MSG_TWO enters DispositionQueued.
+	if err := feishuRunner.onFrame(ctx, feishu.InboundFrame{
+		SenderOpenID: "ou_queue_user",
+		MessageID:    "om_q_2",
+		MessageType:  "text",
+		ChatType:     "p2p",
+		Content:      `{"text":"@QueueBot：MSG_TWO"}`,
+	}); err != nil {
+		t.Fatalf("onFrame MSG_TWO: %v", err)
+	}
+	unblockTurn1()
+
+	got := make([]string, 0, 2)
+	for range 2 {
+		select {
+		case reply := <-feishuAPI.sentCh:
+			got = append(got, reply)
+		case <-time.After(10 * time.Second):
+			t.Fatalf("timed out waiting for 2 Feishu replies, got %v", got)
+		}
+	}
+	if len(got) != 2 || got[0] != "ANSWER_ONE" || got[1] != "ANSWER_TWO" {
+		t.Fatalf("Feishu queued replies = %v, want [ANSWER_ONE ANSWER_TWO]", got)
+	}
+}
+
+// TestMatchMentionedAllowedBotUTF8BoundariesAndEmailGuard verifies UTF-8 rune
+// mention boundary parsing for CJK punctuation/text and email false-positive prevention.
+func TestMatchMentionedAllowedBotUTF8BoundariesAndEmailGuard(t *testing.T) {
+	t.Parallel()
+
+	allowed := []*model.Bot{
+		{ID: "bot_work", Name: "Work327", NameKey: "work327"},
+		{ID: "bot_cjk", Name: "小助手", NameKey: "小助手"},
+	}
+
+	cases := []struct {
+		name      string
+		text      string
+		wantBotID string
+	}{
+		{name: "cjk_fullwidth_comma", text: "@Work327，你好", wantBotID: "bot_work"},
+		{name: "cjk_fullwidth_colon", text: "@Work327：查一下PR", wantBotID: "bot_work"},
+		{name: "space_followed_by_cjk", text: "@Work327 帮我看下", wantBotID: "bot_work"},
+		{name: "cjk_prefix_and_comma", text: "请问@Work327，帮我看看", wantBotID: "bot_work"},
+		{name: "english_period", text: "@Work327. Please check", wantBotID: "bot_work"},
+		{name: "cjk_bot_name_fullwidth_comma", text: "@小助手，你好", wantBotID: "bot_cjk"},
+		{name: "email_simple_rejected", text: "alice@work327", wantBotID: ""},
+		{name: "email_dot_rejected", text: "dev.ops@work327", wantBotID: ""},
+		{name: "email_plus_rejected", text: "bob+tag@work327 please ignore", wantBotID: ""},
+		{name: "email_then_real_mention", text: "contact alice@work327 or @Work327，谢谢", wantBotID: "bot_work"},
+		{name: "handle_underscore_suffix_rejected", text: "@Work327_v2 帮我看下", wantBotID: ""},
+		{name: "handle_hyphen_suffix_rejected", text: "@Work327-dev 帮我看下", wantBotID: ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := matchMentionedAllowedBot(tc.text, allowed)
+			gotID := ""
+			if got != nil {
+				gotID = got.ID
+			}
+			if gotID != tc.wantBotID {
+				t.Fatalf("matchMentionedAllowedBot(%q) = %q, want %q", tc.text, gotID, tc.wantBotID)
+			}
+		})
+	}
 }

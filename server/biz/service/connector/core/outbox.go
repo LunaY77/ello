@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -90,6 +91,22 @@ type Outbox struct {
 	lookup   OutboxAdapterLookup
 	cfg      OutboxConfig
 	redactor SecretRedactor
+
+	hookMu                sync.RWMutex
+	onExternalMessageSent func(connectorID, peerID, sessionID, externalMsgID string)
+}
+
+// SetOnExternalMessageSent registers an optional callback invoked immediately
+// whenever an outbound chunk receives an ExternalMessageID from its adapter
+// (both on immediate delivery and background retries) so conversation routers
+// can map quoted replies before persistProgress completes.
+func (o *Outbox) SetOnExternalMessageSent(fn func(connectorID, peerID, sessionID, externalMsgID string)) {
+	if o == nil {
+		return
+	}
+	o.hookMu.Lock()
+	o.onExternalMessageSent = fn
+	o.hookMu.Unlock()
 }
 
 // NewOutbox constructs an Outbox over db and adapter lookup.
@@ -337,7 +354,16 @@ func (o *Outbox) sendChunks(
 		}
 		payload.SentCount = idx + 1
 		if receipt.ExternalMessageID != nil && *receipt.ExternalMessageID != "" {
-			payload.ExternalIDs = append(payload.ExternalIDs, *receipt.ExternalMessageID)
+			extID := strings.TrimSpace(*receipt.ExternalMessageID)
+			payload.ExternalIDs = append(payload.ExternalIDs, extID)
+			if row.SessionID != nil && strings.TrimSpace(*row.SessionID) != "" {
+				o.hookMu.RLock()
+				cb := o.onExternalMessageSent
+				o.hookMu.RUnlock()
+				if cb != nil {
+					cb(row.ConnectorID, row.PeerID, strings.TrimSpace(*row.SessionID), extID)
+				}
+			}
 		}
 		payload.SendingAt = nil
 		priorSending = false

@@ -91,7 +91,7 @@ func TestInternalWorkbenchAndWorktree10RoutesEndToEnd(t *testing.T) {
 	primaryWT := wts.GetItems()[0].GetId()
 
 	now := db.NowISO()
-	b1, b2, sid := "bot_wb1", "bot_wb2", "sess_wb1"
+	b1, b2, sid, sid2 := "bot_wb1", "bot_wb2", "sess_wb1", "sess_wb2"
 	for _, b := range []*model.Bot{
 		{ID: b1, Name: "wb-owner", NameKey: "wb-owner", DefaultHarnessID: "native", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now},
 		{ID: b2, Name: "wb-target", NameKey: "wb-target", DefaultHarnessID: "native", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now},
@@ -101,11 +101,13 @@ func TestInternalWorkbenchAndWorktree10RoutesEndToEnd(t *testing.T) {
 		}
 	}
 	pid := proj.GetId()
-	if err := db.WriterDB.Create(&model.Session{
-		ID: sid, SessionKind: "project", BotID: b1, ProjectID: &pid, WorktreeID: &primaryWT, HarnessID: "native",
-		Title: "wb", Revision: 1, CreatedAt: now, UpdatedAt: now,
-	}).Error; err != nil {
-		t.Fatalf("seed session: %v", err)
+	for _, sess := range []*model.Session{
+		{ID: sid, SessionKind: "project", BotID: b1, ProjectID: &pid, WorktreeID: &primaryWT, HarnessID: "native", Title: "wb", Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: sid2, SessionKind: "project", BotID: b2, ProjectID: &pid, WorktreeID: &primaryWT, HarnessID: "native", Title: "wb2", Revision: 1, CreatedAt: now, UpdatedAt: now},
+	} {
+		if err := db.WriterDB.Create(sess).Error; err != nil {
+			t.Fatalf("seed session: %v", err)
+		}
 	}
 
 	terms := terminal.NewService(terminal.ServiceConfig{DB: db})
@@ -118,7 +120,13 @@ func TestInternalWorkbenchAndWorktree10RoutesEndToEnd(t *testing.T) {
 		RunID: "run_wb1", SessionID: sid, BotID: b1, ProjectID: &pid,
 	}, app.DefaultRunTokenTTL)
 	if err != nil {
-		t.Fatalf("Issue token: %v", err)
+		t.Fatalf("Issue token b1: %v", err)
+	}
+	runTok2, err := tokens.Issue(workitem.InternalCallerScope{
+		RunID: "run_wb2", SessionID: sid2, BotID: b2, ProjectID: &pid,
+	}, app.DefaultRunTokenTTL)
+	if err != nil {
+		t.Fatalf("Issue token b2: %v", err)
 	}
 
 	h := bridgehandler.NewHandler(nil, nil, nil, nil, nil,
@@ -210,9 +218,16 @@ func TestInternalWorkbenchAndWorktree10RoutesEndToEnd(t *testing.T) {
 	}); rec.Code != http.StatusOK {
 		t.Fatalf("POST /internal/v1/worktree/handover = %d %s", rec.Code, rec.Body.String())
 	}
+	// After handover, previous owner b1 no longer owns or holds a lease -> 403 FORBIDDEN.
 	if rec = doReq(http.MethodPost, "/internal/v1/worktree/release", runTok, nil, map[string]any{
 		"worktree_id": newWTID, "delete_worktree": true, "delete_branch": true,
+	}); rec.Code != http.StatusForbidden {
+		t.Fatalf("previous owner POST /internal/v1/worktree/release = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+	// New owner b2 holds the handed-over worktree and can release and delete it cleanly.
+	if rec = doReq(http.MethodPost, "/internal/v1/worktree/release", runTok2, nil, map[string]any{
+		"worktree_id": newWTID, "delete_worktree": true, "delete_branch": true,
 	}); rec.Code != http.StatusOK {
-		t.Fatalf("POST /internal/v1/worktree/release = %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("new owner POST /internal/v1/worktree/release = %d %s", rec.Code, rec.Body.String())
 	}
 }

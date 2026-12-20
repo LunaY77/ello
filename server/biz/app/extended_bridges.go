@@ -11,9 +11,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"unicode"
+	"unicode/utf8"
 
 	"github.com/bytedance/gopkg/util/gopool"
+	lru "github.com/hashicorp/golang-lru/v2"
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
@@ -255,6 +256,8 @@ func (a *connectorAuthModeAdapter) ResolveAuthMode(_ context.Context, harnessID 
 	}
 }
 
+const connectorSessionCacheCap = 4096
+
 // connectorInboundWorkflowBridge dispatches validated connector inbound
 // messages both to matching event workflows and to conversational Bot sessions
 // (e.g. Feishu DM/group chat), delivering assistant replies back via Outbox.
@@ -272,8 +275,8 @@ type connectorInboundWorkflowBridge struct {
 	nextWaiterID        uint64
 	activeCancels       map[uint64]context.CancelFunc
 	wg                  sync.WaitGroup
-	inboundMsgToSession map[string]string
-	peerBotToSession    map[string]string
+	inboundMsgToSession *lru.Cache[string, string]
+	peerBotToSession    *lru.Cache[string, string]
 }
 
 var _ core.InboundSink = (*connectorInboundWorkflowBridge)(nil)
@@ -287,6 +290,8 @@ func newConnectorInboundWorkflowBridge(
 	authResolver core.AuthModeResolver,
 	drain *DrainState,
 ) *connectorInboundWorkflowBridge {
+	msgCache, _ := lru.New[string, string](connectorSessionCacheCap)
+	peerCache, _ := lru.New[string, string](connectorSessionCacheCap)
 	return &connectorInboundWorkflowBridge{
 		db:                  db,
 		engine:              engine,
@@ -296,8 +301,8 @@ func newConnectorInboundWorkflowBridge(
 		authResolver:        authResolver,
 		drain:               drain,
 		activeCancels:       make(map[uint64]context.CancelFunc),
-		inboundMsgToSession: make(map[string]string),
-		peerBotToSession:    make(map[string]string),
+		inboundMsgToSession: msgCache,
+		peerBotToSession:    peerCache,
 	}
 }
 
@@ -471,7 +476,7 @@ func (b *connectorInboundWorkflowBridge) resolveTargetBotAndQuotedSession(
 ) (*model.Bot, string) {
 	if msg.ReplyToID != nil && strings.TrimSpace(*msg.ReplyToID) != "" {
 		replyID := strings.TrimSpace(*msg.ReplyToID)
-		if sid := b.lookupSessionForExternalMessage(ctx, connRow.ID, replyID); sid != "" {
+		if sid := b.lookupSessionForExternalMessage(ctx, connRow.ID, msg.PeerID, replyID); sid != "" {
 			s := b.db.ReaderQuery.Session
 			if sessRow, err := s.WithContext(ctx).Where(s.ID.Eq(sid)).First(); err == nil && sessRow != nil && sessRow.ArchivedAt == nil {
 				if bot, ok := botsByID[sessRow.BotID]; ok {
@@ -493,16 +498,43 @@ func (b *connectorInboundWorkflowBridge) resolveTargetBotAndQuotedSession(
 	return nil, ""
 }
 
-func (b *connectorInboundWorkflowBridge) lookupSessionForExternalMessage(ctx context.Context, connectorID, externalMsgID string) string {
+func externalMessageCacheKey(connectorID, peerID, externalMsgID string) string {
+	return strings.TrimSpace(connectorID) + "\x00" + strings.TrimSpace(peerID) + "\x00" + strings.TrimSpace(externalMsgID)
+}
+
+func peerBotCacheKey(connectorID, peerID, botID string) string {
+	return strings.TrimSpace(connectorID) + "\x00" + strings.TrimSpace(peerID) + "\x00" + strings.TrimSpace(botID)
+}
+
+// RecordExternalMessageSession caches the (connectorID, peerID, externalMsgID) -> sessionID
+// association as soon as an outbound message receives an external ID so rapid quoted replies
+// resolve to the right conversation without racing SQLite outbox persistence.
+func (b *connectorInboundWorkflowBridge) RecordExternalMessageSession(connectorID, peerID, sessionID, externalMsgID string) {
+	if b == nil {
+		return
+	}
+	b.recordSessionMapping(connectorID, peerID, "", externalMsgID, sessionID)
+}
+
+func (b *connectorInboundWorkflowBridge) lookupSessionForExternalMessage(ctx context.Context, connectorID, peerID, externalMsgID string) string {
+	cleanPeer := strings.TrimSpace(peerID)
+	cleanExtID := strings.TrimSpace(externalMsgID)
+	if cleanExtID == "" {
+		return ""
+	}
+	cacheKey := externalMessageCacheKey(connectorID, cleanPeer, cleanExtID)
 	b.mu.Lock()
-	cached := b.inboundMsgToSession[connectorID+":"+externalMsgID]
+	var cached string
+	if b.inboundMsgToSession != nil {
+		cached, _ = b.inboundMsgToSession.Get(cacheKey)
+	}
 	b.mu.Unlock()
 	if cached != "" {
 		return cached
 	}
 	o := b.db.ReaderQuery.OutboxItem
 	items, err := o.WithContext(ctx).
-		Where(o.ConnectorID.Eq(connectorID), o.SessionID.IsNotNull()).
+		Where(o.ConnectorID.Eq(connectorID), o.PeerID.Eq(cleanPeer), o.SessionID.IsNotNull()).
 		Order(o.CreatedAt.Desc(), o.ID.Desc()).
 		Limit(100).
 		Find()
@@ -520,16 +552,25 @@ func (b *connectorInboundWorkflowBridge) lookupSessionForExternalMessage(ctx con
 		if uErr := json.Unmarshal([]byte(item.PayloadJSON), &payload); uErr != nil {
 			continue
 		}
-		if payload.ReplyTo != nil && strings.TrimSpace(*payload.ReplyTo) == externalMsgID {
-			return strings.TrimSpace(*item.SessionID)
+		if payload.ReplyTo != nil && strings.TrimSpace(*payload.ReplyTo) == cleanExtID {
+			sid := strings.TrimSpace(*item.SessionID)
+			b.recordSessionMapping(connectorID, cleanPeer, "", cleanExtID, sid)
+			return sid
 		}
-		if slices.Contains(payload.ExternalIDs, externalMsgID) {
-			return strings.TrimSpace(*item.SessionID)
+		if slices.Contains(payload.ExternalIDs, cleanExtID) {
+			sid := strings.TrimSpace(*item.SessionID)
+			b.recordSessionMapping(connectorID, cleanPeer, "", cleanExtID, sid)
+			return sid
 		}
 	}
 	return ""
 }
 
+// matchMentionedAllowedBot resolves an @Bot mention in text using UTF-8 rune
+// boundaries: email-like tokens (e.g. alice@work327) are rejected by inspecting
+// the rune preceding '@', while CJK punctuation and text immediately after the
+// bot name (e.g. "@Work327，你好" or "@Work327：查一下PR") cleanly terminate the
+// handle.
 func matchMentionedAllowedBot(text string, allowedBots []*model.Bot) *model.Bot {
 	if !strings.Contains(text, "@") || len(allowedBots) == 0 {
 		return nil
@@ -550,7 +591,17 @@ func matchMentionedAllowedBot(text string, allowedBots []*model.Bot) *model.Bot 
 			idx := strings.Index(lowerText, token)
 			for idx >= 0 {
 				end := idx + len(token)
-				if end == len(lowerText) || !isBotHandleContinuation(rune(lowerText[end])) {
+				validPrefix := true
+				if idx > 0 {
+					prevRune, _ := utf8.DecodeLastRuneInString(lowerText[:idx])
+					validPrefix = !isBotMentionEmailPrefixChar(prevRune)
+				}
+				validSuffix := true
+				if end < len(lowerText) {
+					nextRune, _ := utf8.DecodeRuneInString(lowerText[end:])
+					validSuffix = !isBotHandleContinuation(nextRune)
+				}
+				if validPrefix && validSuffix {
 					return bot
 				}
 				nextRel := strings.Index(lowerText[end:], token)
@@ -564,8 +615,18 @@ func matchMentionedAllowedBot(text string, allowedBots []*model.Bot) *model.Bot 
 	return nil
 }
 
+func isBotMentionEmailPrefixChar(r rune) bool {
+	return (r >= 'a' && r <= 'z') ||
+		(r >= 'A' && r <= 'Z') ||
+		(r >= '0' && r <= '9') ||
+		r == '_' || r == '.' || r == '-' || r == '+'
+}
+
 func isBotHandleContinuation(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' || r == '.'
+	return (r >= 'a' && r <= 'z') ||
+		(r >= 'A' && r <= 'Z') ||
+		(r >= '0' && r <= '9') ||
+		r == '-' || r == '_'
 }
 
 func resolveInboundPeerKind(msg core.InboundMessage, whitelist []*model.ConnectorWhitelist) core.PeerKind {
@@ -598,9 +659,12 @@ func (b *connectorInboundWorkflowBridge) resolveOrCreateConnectorSession(
 	if quotedSID != "" {
 		return quotedSID, nil
 	}
-	peerKey := connRow.ID + ":" + msg.PeerID + ":" + targetBot.ID
+	peerKey := peerBotCacheKey(connRow.ID, msg.PeerID, targetBot.ID)
 	b.mu.Lock()
-	cachedSID := b.peerBotToSession[peerKey]
+	var cachedSID string
+	if b.peerBotToSession != nil {
+		cachedSID, _ = b.peerBotToSession.Get(peerKey)
+	}
 	b.mu.Unlock()
 	s := b.db.ReaderQuery.Session
 	if cachedSID != "" {
@@ -628,10 +692,16 @@ func (b *connectorInboundWorkflowBridge) resolveOrCreateConnectorSession(
 }
 
 func (b *connectorInboundWorkflowBridge) recordSessionMapping(connectorID, peerID, botID, messageID, sessionID string) {
+	cleanSID := strings.TrimSpace(sessionID)
+	if cleanSID == "" {
+		return
+	}
 	b.mu.Lock()
-	b.peerBotToSession[connectorID+":"+peerID+":"+botID] = sessionID
-	if strings.TrimSpace(messageID) != "" {
-		b.inboundMsgToSession[connectorID+":"+strings.TrimSpace(messageID)] = sessionID
+	if cleanBot := strings.TrimSpace(botID); cleanBot != "" && b.peerBotToSession != nil {
+		b.peerBotToSession.Add(peerBotCacheKey(connectorID, peerID, cleanBot), cleanSID)
+	}
+	if cleanMsg := strings.TrimSpace(messageID); cleanMsg != "" && b.inboundMsgToSession != nil {
+		b.inboundMsgToSession.Add(externalMessageCacheKey(connectorID, peerID, cleanMsg), cleanSID)
 	}
 	b.mu.Unlock()
 }

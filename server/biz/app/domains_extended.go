@@ -185,8 +185,9 @@ func initConnectorDomain(
 	b.connectorOutbox = core.NewOutbox(pair, connMgr, core.OutboxConfig{}, redactor.Redactor())
 	b.githubSvc = ghSvc
 	b.localGHPoller = github.NewWatchPoller(ghSvc, github.WatchPollerConfig{
-		AuthMode: github.GitHubAuthCLI,
-		OnEvent:  onGitHubEvent,
+		AuthMode:        github.GitHubAuthCLI,
+		IsLocalFallback: true,
+		OnEvent:         onGitHubEvent,
 	})
 	return nil
 }
@@ -233,6 +234,9 @@ func initOrchestrateDomain(
 		drain,
 	)
 	b.connectorMgr.SetInboundSink(b.inboundBridge)
+	if b.connectorOutbox != nil {
+		b.connectorOutbox.SetOnExternalMessageSent(b.inboundBridge.RecordExternalMessageSession)
+	}
 	b.swarmSvc = swarmSvc
 	b.mailboxSvc = mailboxSvc
 	b.workflowEngine = wfEngine

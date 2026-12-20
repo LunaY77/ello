@@ -153,13 +153,15 @@ func (c *runSlotCoordinator) reacquire(ctx context.Context, runID string) error 
 	if !ok {
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if !c.isInMemoryRunActive(entry.sessionID, cleanRunID) {
 		return nil
 	}
 
-	reacqCtx := context.WithoutCancel(ctx)
 	newPermit, err := gate.Acquire(
-		reacqCtx,
+		ctx,
 		entry.permit.RunID,
 		entry.permit.BotID,
 		entry.permit.HarnessID,
@@ -173,7 +175,7 @@ func (c *runSlotCoordinator) reacquire(ctx context.Context, runID string) error 
 		gate.Release(newPermit)
 		return nil
 	}
-	c.transitionWaitingRunStatus(reacqCtx, cleanRunID, entry.sessionID, entry.permit.BotID, entry.permit.HarnessID, entry.waitStatus, string(scheduler.RunStatusRunning))
+	c.transitionWaitingRunStatus(ctx, cleanRunID, entry.sessionID, entry.permit.BotID, entry.permit.HarnessID, entry.waitStatus, string(scheduler.RunStatusRunning))
 	return nil
 }
 
@@ -583,8 +585,13 @@ func (a *workflowExecutorAdapter) Execute(ctx context.Context, req ports.Workflo
 	if err != nil {
 		return ports.WorkflowExecutionOutcome{}, err
 	}
-	if req.OnSessionCreated != nil && subRes.RunID != nil {
-		_ = req.OnSessionCreated(ctx, sessID, subRes.RunID)
+	isQueuedSubmission := subRes.Disposition == scheduler.DispositionQueued || subRes.Disposition == scheduler.DispositionInterrupting
+	var initialBoundRunID *string
+	if !isQueuedSubmission && subRes.RunID != nil {
+		initialBoundRunID = subRes.RunID
+	}
+	if req.OnSessionCreated != nil {
+		_ = req.OnSessionCreated(ctx, sessID, initialBoundRunID)
 	}
 
 	finalRun, summary, waitErr := awaitSubmittedTurnCompletion(ctx, a.db, a.sessions, sessID, subRes, sub)
@@ -595,10 +602,10 @@ func (a *workflowExecutorAdapter) Execute(ctx context.Context, req ports.Workflo
 	if finalRun != nil && finalRun.ID != "" {
 		idCopy := finalRun.ID
 		finalRunID = &idCopy
-		if req.OnSessionCreated != nil && (subRes.RunID == nil || *subRes.RunID != idCopy) {
+		if req.OnSessionCreated != nil && (initialBoundRunID == nil || *initialBoundRunID != idCopy) {
 			_ = req.OnSessionCreated(ctx, sessID, finalRunID)
 		}
-	} else {
+	} else if !isQueuedSubmission {
 		finalRunID = subRes.RunID
 	}
 
@@ -668,9 +675,17 @@ func awaitSubmittedTurnCompletion(
 	if db == nil || sessions == nil {
 		return nil, "", nil
 	}
-	targetRunID := ""
+	var targetRunID, prevRunID string
+	isQueued := subRes.Disposition == scheduler.DispositionQueued || subRes.Disposition == scheduler.DispositionInterrupting
 	if subRes.RunID != nil {
-		targetRunID = strings.TrimSpace(*subRes.RunID)
+		trimmed := strings.TrimSpace(*subRes.RunID)
+		if isQueued {
+			// For queued/interrupting submissions, subRes.RunID identifies the
+			// currently running predecessor run, NOT the queued turn's future run.
+			prevRunID = trimmed
+		} else {
+			targetRunID = trimmed
+		}
 	}
 	queueItemID := ""
 	if subRes.QueueItemID != nil {
@@ -690,7 +705,7 @@ func awaitSubmittedTurnCompletion(
 			return nil, "", err
 		}
 		if targetRunID == "" && queueItemID != "" {
-			resolvedRunID, cancelled, qErr := lookupPromotedQueueRunID(ctx, db, sessionID, queueItemID)
+			resolvedRunID, cancelled, qErr := lookupPromotedQueueRunID(ctx, db, sessionID, queueItemID, prevRunID)
 			if qErr != nil {
 				return nil, "", qErr
 			}
@@ -722,7 +737,7 @@ func awaitSubmittedTurnCompletion(
 			if wErr := sessions.Scheduler().WaitActiveRun(ctx, sessionID); wErr != nil {
 				return nil, "", wErr
 			}
-			if targetRunID == "" {
+			if targetRunID == "" && queueItemID == "" {
 				return nil, "", nil
 			}
 			continue
@@ -736,7 +751,11 @@ func awaitSubmittedTurnCompletion(
 	}
 }
 
-func lookupPromotedQueueRunID(ctx context.Context, db *dal.DBPair, sessionID, queueItemID string) (runID string, cancelled bool, err error) {
+func lookupPromotedQueueRunID(
+	ctx context.Context,
+	db *dal.DBPair,
+	sessionID, queueItemID, prevRunID string,
+) (runID string, cancelled bool, err error) {
 	q := db.ReaderQuery.RunQueueItem
 	item, qErr := q.WithContext(ctx).Where(q.ID.Eq(queueItemID)).First()
 	if qErr != nil {
@@ -751,12 +770,33 @@ func lookupPromotedQueueRunID(ctx context.Context, db *dal.DBPair, sessionID, qu
 	case string(scheduler.QueueStatusQueued), string(scheduler.QueueStatusSteering):
 		return "", false, nil
 	default:
-		// Consumed or injected: locate the latest run created at or after item.CreatedAt.
+		// First try an exact 1-to-1 lookup via session_nodes(session_id, input_id)
+		// written when the scheduler promotes or injects the queued item.
+		if cleanInputID := strings.TrimSpace(item.InputID); cleanInputID != "" {
+			sn := db.ReaderQuery.SessionNode
+			nodeQuery := sn.WithContext(ctx).Where(
+				sn.SessionID.Eq(sessionID),
+				sn.InputID.Eq(cleanInputID),
+				sn.RunID.IsNotNull(),
+			)
+			if prevRunID != "" && item.Status != string(scheduler.QueueStatusInjected) {
+				nodeQuery = nodeQuery.Where(sn.RunID.Neq(prevRunID))
+			}
+			if nodeRow, nErr := nodeQuery.Order(sn.Seq.Desc()).First(); nErr == nil && nodeRow != nil && nodeRow.RunID != nil {
+				if trimmed := strings.TrimSpace(*nodeRow.RunID); trimmed != "" {
+					return trimmed, false, nil
+				}
+			}
+		}
+
+		// Fallback: locate the earliest run created at or after item.CreatedAt,
+		// explicitly excluding the predecessor run that was active when queued.
 		r := db.ReaderQuery.Run
-		row, rErr := r.WithContext(ctx).
-			Where(r.SessionID.Eq(sessionID), r.CreatedAt.Gte(item.CreatedAt)).
-			Order(r.CreatedAt.Desc(), r.ID.Desc()).
-			First()
+		runQuery := r.WithContext(ctx).Where(r.SessionID.Eq(sessionID), r.CreatedAt.Gte(item.CreatedAt))
+		if prevRunID != "" && item.Status != string(scheduler.QueueStatusInjected) {
+			runQuery = runQuery.Where(r.ID.Neq(prevRunID))
+		}
+		row, rErr := runQuery.Order(r.CreatedAt.Asc(), r.ID.Asc()).First()
 		if rErr != nil {
 			if errors.Is(rErr, gorm.ErrRecordNotFound) {
 				return "", false, nil

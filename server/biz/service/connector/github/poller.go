@@ -28,14 +28,15 @@ const (
 // WatchPollerConfig configures on-demand conditional ETag polling for armed
 // GitHub once_waits when no recent webhook push is active.
 type WatchPollerConfig struct {
-	Host           string
-	AuthMode       AuthMode
-	AccountBinding *AccountBinding
-	Secrets        core.SecretStore
-	SecretRef      *string
-	AppID          string
-	InstallationID string
-	OnEvent        EventCallback
+	Host            string
+	AuthMode        AuthMode
+	AccountBinding  *AccountBinding
+	Secrets         core.SecretStore
+	SecretRef       *string
+	AppID           string
+	InstallationID  string
+	IsLocalFallback bool
+	OnEvent         EventCallback
 
 	MinInterval          time.Duration
 	MaxInterval          time.Duration
@@ -201,6 +202,9 @@ func (p *WatchPoller) PollOnce(ctx context.Context) time.Duration {
 	for key := range armedTargets {
 		if ctx.Err() != nil {
 			return p.cfg.IdleCheckInterval
+		}
+		if p.cfg.IsLocalFallback && p.svc.hasActiveConnectorPollerForHost(key.host) {
+			continue
 		}
 		if p.svc.HasRecentWebhook(key.host, key.subject, now, p.cfg.WebhookFreshDuration) {
 			continue

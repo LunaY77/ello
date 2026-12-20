@@ -246,8 +246,47 @@ func TestWatchPRBotNameDedupeAndOnDemandETagPoller(t *testing.T) {
 		t.Fatalf("changed poll delay = %s, want reset to 15s", delay3)
 	}
 	evMu.Lock()
-	defer evMu.Unlock()
-	if len(events) != 1 || events[0].EventType != "github.ci_passed" || events[0].Subject != "LunaY77/ello#327" || events[0].Source != "polling" {
-		t.Fatalf("expected synthesized github.ci_passed polling event, got %+v", events)
+	gotEvents := append([]github.NormalizedEvent(nil), events...)
+	evMu.Unlock()
+	if len(gotEvents) != 1 || gotEvents[0].EventType != "github.ci_passed" || gotEvents[0].Subject != "LunaY77/ello#327" || gotEvents[0].Source != "polling" {
+		t.Fatalf("expected synthesized github.ci_passed polling event, got %+v", gotEvents)
+	}
+
+	// 7. Local fallback poller backs off whenever a non-fallback connector poller
+	// is actively running for the same host, preventing duplicate API traffic.
+	connPoller := github.NewWatchPoller(ghSvc, github.WatchPollerConfig{
+		Host:              hostAddr,
+		AuthMode:          github.GitHubAuthPAT,
+		Secrets:           secrets,
+		SecretRef:         &patRef,
+		MinInterval:       10 * time.Minute,
+		MaxInterval:       10 * time.Minute,
+		IdleCheckInterval: 10 * time.Minute,
+		Clock:             clock,
+	})
+	connPoller.Start(ctx)
+	t.Cleanup(connPoller.Stop)
+	fallbackPoller := github.NewWatchPoller(ghSvc, github.WatchPollerConfig{
+		Host:              hostAddr,
+		AuthMode:          github.GitHubAuthPAT,
+		Secrets:           secrets,
+		SecretRef:         &patRef,
+		IsLocalFallback:   true,
+		MinInterval:       15 * time.Second,
+		MaxInterval:       60 * time.Second,
+		IdleCheckInterval: 5 * time.Second,
+		Clock:             clock,
+	})
+	callsBeforeFallback := httpCalls.Load()
+	advanceClock(1 * time.Minute)
+	fallbackPoller.PollOnce(ctx)
+	if got := httpCalls.Load(); got != callsBeforeFallback {
+		t.Fatalf("expected local fallback poller to back off while connector poller is active (calls %d -> %d)", callsBeforeFallback, got)
+	}
+	connPoller.Stop()
+	advanceClock(1 * time.Minute)
+	fallbackPoller.PollOnce(ctx)
+	if got := httpCalls.Load(); got <= callsBeforeFallback {
+		t.Fatalf("expected local fallback poller to resume after connector poller stopped (calls %d -> %d)", callsBeforeFallback, got)
 	}
 }
