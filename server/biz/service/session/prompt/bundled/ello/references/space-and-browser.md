@@ -6,11 +6,11 @@ Use this reference to run leased PTY terminals, open workspace files, stage dev 
 
 ## 1. Space Workbench (`ello space`)
 
-All `ello space` subcommands require **Internal Agent Bridge** credentials. Every spawned process group is bound to a lease (`run`, `session`, `acceptance`, or `manual`) so background servers can be tracked and cleanly torn down without orphan processes.
+All `ello space` subcommands require **Internal Agent Bridge** credentials. Every spawned process group is bound to one of four lease tiers (`run`, `session`, `acceptance`, or `manual`) so background servers are automatically reclaimed upon lease expiry and temporary Space tabs close cleanly without orphan processes.
 
 ### `ello space terminal run`
 
-Launch a command inside a managed PTY with optional readiness probes (TCP port, HTTP probe, or output regex).
+Launch a command inside a managed PTY (which the desktop `TerminalTab` attaches to directly by `terminal_id` with history replay) with optional readiness probes (TCP port, HTTP probe, or output regex).
 
 ```bash
 ello space terminal run \
@@ -59,7 +59,7 @@ ello space file open 'skills/ello/SKILL.md' --line 1 --mode preview --split righ
 
 ### `ello space browser open`
 
-Open an `http(s)` URL or local `.html` file inside the Bot Space embedded browser pane. Accepts a positional `<target>` or `--url`.
+Open an `http(s)` URL or a confined workspace / `~/.ello/worktrees/` local `.html` file inside the Bot Space embedded browser pane. Accepts a positional `<target>` or `--url`.
 
 ```bash
 ello space browser open 'http://127.0.0.1:5173' --reuse-origin=true --focus=true --json
@@ -67,17 +67,17 @@ ello space browser open 'http://127.0.0.1:5173' --reuse-origin=true --focus=true
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `[target]` / `--url` | `""` | **Required** (either positional or `--url`). Target URL or local `.html` path |
+| `[target]` / `--url` | `""` | **Required** (either positional or `--url`). Target URL or confined local `.html` path |
 | `--split` | `right` | Pane split: `right`, `current` |
 | `--reuse-origin` | `true` | Reuse an existing tab on the same origin |
 | `--focus` | `true` | Focus the opened browser tab |
 | `--title` | `""` | Optional tab title |
 | `--lease-id` | `""` | Optional associated lease ID |
-| `--summary` | `""` | Optional readiness summary for background staging |
+| `--summary` | `""` | Optional readiness summary shown in cross-Space `StageReadyBanner` |
 
 ### `ello space stage`
 
-Atomically start a service in a leased PTY, wait for readiness, and open the target URL in the Space embedded browser.
+Atomically start a service in a leased PTY, wait for readiness, and open the target URL in the Space embedded browser (broadcasting over Global SSE so background staging surfaces `StageReadyBanner` even when the owner is viewing another Bot Space). Defaults `--lease` to `acceptance` so the preview server stays alive after the current run finishes.
 
 ```bash
 ello space stage \
@@ -90,7 +90,7 @@ ello space stage \
   --json
 ```
 
-Supports all `space terminal run` flags (`--cmd`, `--name`, `--reuse`, `--wait-port`, `--wait-http`, `--wait-pattern`, `--timeout`, `--lease`, `--item-id`, `--split`, `--focus`, `--cwd`) plus `--url`, `--reuse-origin` (default `true`), `--title`, and `--summary` (`--focus` defaults to `true` on `stage`).
+Supports all `space terminal run` flags (`--cmd`, `--name`, `--reuse`, `--wait-port`, `--wait-http`, `--wait-pattern`, `--timeout`, `--lease` [defaults to `acceptance` on `stage`], `--item-id`, `--split`, `--focus`, `--cwd`) plus `--url` (pass explicitly or derive from `--wait-port` / `--wait-http`), `--reuse-origin` (default `true`), `--title`, and `--summary` (`--focus` defaults to `true` on `stage`).
 
 ### `ello space list`
 
@@ -102,7 +102,7 @@ ello space list --json
 
 ### `ello space cleanup`
 
-Terminate leased process groups and verify cleanup. Always clean up verification leases before ending a task.
+Terminate leased process groups, close their temporary Space tabs, and verify cleanup. Always clean up verification leases before ending a task.
 
 ```bash
 # Clean up a specific lease (--lease is a backwards-compatible alias for --lease-id)
@@ -122,22 +122,22 @@ ello space cleanup --all-owned --json
 
 ## 2. Managed Browser Automation (`ello browser`)
 
-`ello browser profiles` uses the **Public Control-Plane**; all other `ello browser` subcommands require the **Internal Agent Bridge**.
+`ello browser profiles` is **Dual-Mode** (uses Internal Agent Bridge inside an active Bot run, otherwise falls back to the Public Control-Plane); all other `ello browser` subcommands require the **Internal Agent Bridge**. When the Electron desktop app is online on the local `HostBridge`, `ello browser` drives the visible `BrowserTab` (`WebContentsView`) co-screen; when offline, it automatically falls back to the server's headless browser pool.
 
-### `ello browser profiles` (Public Control-Plane)
+### `ello browser profiles` (Dual-Mode: Bridge or Public Control-Plane)
 
-List available managed browser profiles and their scope (`global`, `bot`, `project`).
+List available managed browser profiles (including the server-initialized `default` profile) and their scope (`global`, `bot`, `project`). Inside an active Bot run, calls the read-only bridge action `POST /internal/v1/browser/profiles`; in standalone terminals, falls back to `GET /v1/browser/profiles`.
 
 ```bash
-ello browser profiles [--scope-kind global|bot|project] --json
+ello browser profiles [--scope-kind global|bot|project] [--json|--text]
 ```
 
 ### `ello browser open`
 
 Open a new controlled browser tab (`btab_...`).
 
-- **Positional URL or `--url`**: Pass either `ello browser open 'https://...'` or `--url 'https://...'` (not both). Defaults to `about:blank` if omitted.
-- **Automatic profile selection**: If `--profile-id` is omitted, `ello` queries `/v1/browser/profiles` and picks the sole profile, or the unique `global` profile, or the unique `default` profile. If none exist (`NO_BROWSER_PROFILE`) or multiple are ambiguous (`AMBIGUOUS_BROWSER_PROFILE`), it fails with the list of available profile IDs.
+- **Positional URL or `--url`**: Pass either `ello browser open 'https://...'` or `--url 'https://...'` (not both). Defaults to `about:blank` when omitted (explicitly passing an empty or whitespace-only URL is rejected by the CLI).
+- **Automatic profile resolution**: When `--profile-id` is omitted inside an active Agent Bridge run, `ello-server` automatically resolves the default profile in scope (such as the initialized `default` profile); in standalone mode outside a Bridge run, `ello` queries `/v1/browser/profiles` and selects the unambiguous default profile.
 
 ```bash
 ello browser open 'http://127.0.0.1:5173' --title 'Local App' --json
@@ -147,8 +147,8 @@ ello browser open 'http://127.0.0.1:5173' --profile-id '<profile_id>' --pinned -
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `[url]` / `--url` | `about:blank` | Initial URL (positional or `--url`, mutually exclusive) |
-| `--profile-id` | `""` | Browser profile ID (auto-selected when unambiguous) |
+| `[url]` / `--url` | `about:blank` | Initial URL (positional or `--url`, mutually exclusive; explicit empty strings are rejected) |
+| `--profile-id` | `""` | Browser profile ID (auto-resolved when omitted) |
 | `--title` | `""` | Optional tab title |
 | `--pinned` | `false` | Pin the opened tab |
 | `--computer-target` | `""` | Optional target host policy |

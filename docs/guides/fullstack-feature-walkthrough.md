@@ -1,99 +1,98 @@
-# 全栈开发实战：一条消息的全链路与新增功能 8 步走
+# 全栈开发实战：端到端消息链路与新功能交付流程
 
-> **Agent 速查卡**
-> - **源码入口**：契约 `idl/public/*.proto`；服务端 `server/biz/{dal,service,handler,router,pack,app}`；独立 CLI `cli/internal/`；前端 `client/packages/app/src/{lib/api,features,store}`；两份假后端 `client/packages/app/src/testing/fake-backend.ts` 与 `client/packages/app/scripts/fake-backend.ts`
-> - **核心职责**：串讲一条用户消息如何穿越前端、Go 控制面、双通道 SSE 与 SQLite/JSONL 最终落盘；给出新增全栈功能的 8 步标准流程与排障方法
-> - **不可违反的边界**：修改公开接口必须从 `idl/public/*.proto` 出发，执行 `make openapi`（`bash server/script/gen_idl.sh`）并重新生成前端 `schema.d.ts`；新增端点须同步更新单测与 E2E 两份 `fake-backend`；严禁在 `DBPair.WriteTx` 写事务内调用大模型或外部网络
-> - **相关文档**：[控制面与服务架构](../backend/control-plane.md) · [前端与桌面端架构](../frontend/client-architecture.md) · [配置、错误码与可观测性](../operations/config-errors-and-observability.md) · [研发与测试 SOP](../sop/development-and-qa.md)
-> - **验证命令**：`make check && make app-go-e2e`
+本文档拆解一条请求穿过前端、Hertz 控制面、SQLite 双池、四引擎运行时与双通道 SSE 的完整执行路径，并给出按 `IDL -> ello-server -> ello CLI -> Electron/Web GUI` 顺序交付全栈功能的标准工程步骤。
+- **源码目录**：`idl/{public,internal}/`、`server/biz/{dal,service,handler,router,pack,app}/`、`cli/internal/`、`client/packages/app/src/`
+- **关联文档**：[控制面与服务架构](../backend/control-plane.md) · [前端数据流与实时同步](../frontend/data-flow-and-realtime-sync.md) · [研发与测试 SOP](../sop/development-and-qa.md)
 
 ---
 
-## 1. 一条消息的全链路：从按下回车到落盘同步
+## 1. 一条消息的端到端执行时序
 
-在 Web 或 Electron 界面提交一条消息后，请求穿过控制面、调度器、执行引擎与双通道 SSE，最终由落盘记录替换前端流式草稿：
+为了在高频流式输出下同时保障“低延迟打字机体验”、“断线重连零丢字”与“SQLite 单写锁零阻塞”，Ello 将**元数据变更广播（Global Delta SSE）**、**高频生成流（Per-Session SSE）** 与 **终态落盘对账（JSONL v4）** 严格解耦：
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant UI as "React 19 UI (Composer / Transcript)"
-    participant API as "Hertz /v1/sessions/:sid/messages (StrictBinder)"
-    participant Svc as "SessionService & Scheduler"
-    participant DB as "DBPair (WriterDB + Outbox) & JSONL v4"
-    participant Harness as "Native (pkg/agent) / Claude / Codex / Agy"
-    participant SSE as "双通道 SSE (Global Delta + Session Stream)"
+    participant API as "Hertz /v1/sessions/:sid/messages"
+    participant Svc as "session/scheduler & service"
+    participant DB as "DBPair (WriterDB) + .v4.jsonl"
+    participant Engine as "Harness (native / claude / codex / agy)"
+    participant GlobalSSE as "Global Delta SSE (/v1/events/stream)"
+    participant SessSSE as "Per-Session SSE (/v1/sessions/:sid/stream)"
 
-    UI->>UI: "以 UUID 作为 Idempotency-Key 插入待发状态"
+    UI->>UI: "生成 UUID 作为 Idempotency-Key 写入本地待发态"
     UI->>API: "POST /v1/sessions/:sid/messages (Bearer + traceparent)"
-    API->>Svc: "pack.Bind -> 校验会话状态与权限"
-    Svc->>DB: "WriteTx 写入节点与 change_events + 追加 .v4.jsonl"
-    Svc->>Harness: "获取引擎并发槽并启动 Run"
+    API->>Svc: "pack.Bind (StrictBinder) -> 校验幂等键、会话与三层权限"
+    Svc->>DB: "WriteTx 落盘输入元数据与 change_events + 追加 .v4.jsonl"
+    DB-->>GlobalSSE: "事务提交后 SetOnCommittedChange 按单调 seq 广播"
+    GlobalSSE-->>UI: "ChangeSyncBridge 增量更新 session / bot 状态"
+    Svc->>Engine: "申请 ConcurrencyGate 槽位并异步拉起 Run"
     API-->>UI: "202 Accepted (run_id / queue_item_id)"
 
-    par 通道一: Global Delta SSE (/v1/events/stream)
-        DB-->>SSE: "SetOnCommittedChange 按 seq 推送实体增量"
-        SSE-->>UI: "ChangeSyncBridge 精准 patch / invalidate QueryClient"
-    and 通道二: Per-Session SSE (/v1/sessions/:sid/stream)
-        loop 模型流式输出与工具调用
-            Harness-->>SSE: "text.delta / thinking.delta / tool.* / approval.*"
-            SSE-->>UI: "写入 store/stream-buffer 逐字渲染"
-        end
+    loop 模型流式生成、工具调用或内联审批
+        Engine-->>SessSSE: "推送 text.delta / thinking.delta / tool.* / approval.*"
+        SessSSE-->>UI: "写入 store/stream-buffer 驱动实时渲染"
     end
 
-    Harness-->>Svc: "Run 到达终态 (completed / failed / cancelled)"
-    Svc->>DB: "WriteTx 更新 Run 终态 + 写 .v4.jsonl + Outbox"
-    DB-->>SSE: "广播终态增量与 run.state"
-    SSE-->>UI: "失效 transcript，用落盘记录整步替换临时草稿"
+    Engine-->>Svc: "Run 进入终态 (completed / failed / cancelled)"
+    Svc->>DB: "WriteTx 更新 runs 终态 + 写 .v4.jsonl + 发 Outbox"
+    Svc-->>SessSSE: "广播 run.state 终态帧"
+    SessSSE-->>UI: "失效 transcript 查询，拉取落盘记录整步替换临时草稿"
 ```
 
-关键设计直觉：
-1. **双通道解耦**：Global Delta SSE 负责低频元数据同步与断线补偿（`/v1/events/changes`），Per-Session SSE 承载高频文本与工具流，两者互不阻塞且均带 15 秒 `: ping\n\n` 心跳。
-2. **草稿与落盘分离**：流式增量写进内存 `store/stream-buffer.ts`，Run 终态后再拉取落盘记录整步替换，避免重复消息或断流残影。
+**核心工程不变量**：
+1. **写事务严禁包裹慢 IO**：`DBPair.WriteTx` 持有 SQLite 唯一写连接（`_txlock=immediate`），只执行毫秒级 SQL 与构建 `[]dal.OutboxEvent`；大模型请求、子进程启停与外部 HTTP 一律在事务外执行。
+2. **提交后单点有序广播**：`change_events` 在同一 `WriteTx` 内原子落表，仅在 SQLite `COMMIT` 成功后由 `DBPair.SetOnCommittedChange` 在发布锁内按 `seq` 递增推送，杜绝脏读与乱序。
+3. **流式草稿与落盘记录严格分层**：流式增量仅存于内存 `store/stream-buffer.ts`；一旦收到终态或重同步信号，前端以 `GET /v1/sessions/:sid/records` 的 JSONL v4 落盘记录整步替换内存草稿，消除重影与残缺帧。
 
 ---
 
-## 2. 新增全栈功能的 8 步标准流程
+## 2. 新增全栈功能的 8 步标准链路
 
-以“为 Bot 或 Session 新增带持久化和前端展示的字段/接口”为例：
+所有跨端新能力统一遵循 **无头内核先行、CLI 能力对等、薄 GUI 投影** 原则，禁止在前端 React / Zustand 中堆砌私有业务状态机：
 
-| 步骤 | 目标位置 | 核心动作 | 常见踩坑 |
+| 步骤 | 作用层与目录 | 标准工程动作 | 关键防坑检查 |
 | :-: | :--- | :--- | :--- |
-| **1. Schema 与 DAL** | `server/biz/dal/migrations/` + `bash server/script/gen_dal.sh` | 新增编号递增的 `goose` SQL 脚本，运行 `gen_dal.sh` 生成 `biz/dal/{model,query}` | 切勿修改已发布的旧 SQL；加索引后确认 `PRAGMA foreign_key_check` 通过 |
-| **2. Protobuf 契约** | `idl/public/<domain>.proto` | 在对应公开 `.proto` 定义请求/响应 DTO 与 HTTP 路由注解 | 公开接口严禁放进 `idl/internal/`；需要 PATCH 区分省略与 `null` 时使用 `pack.BindPatch` |
-| **3. 生成路由、OpenAPI 与 CLI** | `bash server/script/gen_idl.sh`（或 `make openapi`） | 一键生成 `server/biz/{model,router}/*/routes_gen.go`、`docs/openapi.json` 与 `cli/internal/api/` | 连续运行两次必须零 `git diff`；严禁手改 `routes_gen.go` 与 `docs/openapi.json` |
-| **4. 实现 Service 与薄 Handler** | `server/biz/service/<domain>/`、`server/biz/handler/<domain>/` | 在 `DBPair.WriteTx` 内完成写库并返回 `[]dal.OutboxEvent`；Handler 只做 `pack.Bind` → 调 Service → `pack.OK/Error` | 漏返 `OutboxEvent` 会导致前端不自动刷新；写事务内禁止网络/子进程慢 IO；单文件不超过 500 行 |
-| **5. 生成前端强类型** | `client/packages/app/src/lib/api/schema.d.ts` | 执行 `pnpm --dir client --filter @ello/app gen:api` | 严禁手改 `schema.d.ts` |
-| **6. 同步两份 Fake Backend** | `client/packages/app/src/testing/fake-backend.ts` 与 `client/packages/app/scripts/fake-backend.ts` | 为单测与离线 E2E/Storybook 同步补齐新路由与默认数据 | 只改一份会导致单测全绿但 Playwright 离线冒烟 404 |
-| **7. 接入前端 Query 与实时同步** | `client/packages/app/src/features/` & `ChangeSyncBridge` | 编写 TanStack Query Hook、中英双语 UI、五态 Story，并把步骤 4 的实体变更映射到对应 Query Key 失效 | 记得处理 `expected_revision` 乐观锁与 `409 REVISION_CONFLICT` 提示 |
-| **8. 分层门禁验证** | 见下方命令清单 | 依次跑通 Go 架构门禁、全仓离线检查、Storybook 与 Go 全栈 E2E | 先离线再全栈，避免直接跑高耗时真模型测试 |
+| **1. 数据库迁移与 DAL** | `server/biz/dal/migrations/` + `bash server/script/gen_dal.sh` | 新增递增编号的 `goose` SQL 文件，执行 `gen_dal.sh` 重新生成 `biz/dal/{model,query}` | 严禁修改已合入的历史迁移文件；外键级联策略须兼顾 Bot 删除/资产转交 |
+| **2. Protobuf 契约定义** | `idl/public/<domain>.proto`（或内部桥接 `idl/internal/*.proto`） | 定义强类型请求/响应 Message 与 HTTP 路由注解 | 公开接口严禁放入 `idl/internal/`；局部更新 PATCH 需配合 `pack.BindPatch` 区分“省略字段”与显式清空 |
+| **3. 生成路由、OpenAPI 与 CLI DTO** | `make openapi`（底层调用 `bash server/script/gen_idl.sh`） | 一键生成 `server/biz/{model,router}/*/routes_gen.go`、`docs/openapi.json` 与 `cli/internal/api/` | 连续执行两次必须 100% 幂等（零 `git diff`）；`docs/openapi.json` 必须零 `/internal/` 路径；严禁手改生成文件 |
+| **4. 实现高内聚 Service 与薄 Handler** | `server/biz/service/<domain>/`、`server/biz/handler/<domain>/`、`server/biz/app/` | 按业务子域组织内聚子包（文件长度以 800–1,000 行为软参考，不搞机械碎片拆分，写清包头注释与并发/安全不变量）；Handler 仅做 `pack.Bind` → 调 Service → `pack.OK/Error`（Handler 层严禁 `map[string]any`） | 状态变更必须在 `WriteTx` 返回对应 `dal.OutboxEvent`，否则前端与多端无法收到增量推送 |
+| **5. 补齐 `ello` CLI 子命令** | `cli/internal/commands/`（同步 `skills/ello/` 与 `bundled/ello/`） | 基于 `cli/internal/api/` 暴露默认 `--json`（兼顾 `--text` 与非 TTY 洁净输出）的 CLI 命令；若涉及 Agent 技能手册，同步更新双份 `skills/ello` | `cli/go.mod` 严禁依赖 `server/`；错误输出统一遵循 `{ok: false, error_code, message, usage_hint}` |
+| **6. 生成前端强类型并同步假后端** | `client/packages/app/src/lib/api/schema.d.ts` + 两份 `fake-backend.ts` | 运行 `pnpm --dir client --filter @ello/app gen:api`，并同步更新 `src/testing/fake-backend.ts`（单测用）与 `scripts/fake-backend.ts`（离线 E2E/Storybook 用） | 严禁手改 `schema.d.ts`；漏改任一份 `fake-backend.ts` 会导致 Vitest 与离线 Playwright 行为分叉 |
+| **7. 接入前端 Query、SSE 与双语 UI** | `client/packages/app/src/features/<domain>/` & `change-sync-bridge.ts` | 在 `src/lib/api/domains/` 封装强类型调用，在 `ChangeSyncBridge` 注册实体 `patch` / `invalidate` 规则，按 [`DESIGN.md`](../../DESIGN.md) 编写语义 Token 样式、中英双语字典与五态 Story | 服务端实体禁止复制进 Zustand；修改操作须携带 `expected_revision` / `expected_etag` 并处理 `409` 冲突提示；严禁硬编码颜色值 |
+| **8. 执行分级门禁与真实二进制实测** | 仓库根目录 & `server/` & `client/` | 跑通 `make check`、Storybook 巡检以及基于真实编译 `ello-server` 的 L1/L2/L3 验证 | 涉及 HTTP/SSE/WS/Harness/Runtime 的改动严禁仅凭 Mock 放行，必须在隔离 `ELLO_HOME` 下实测编译产物并精确按 PID 清场 |
 
-### 步骤 8 常用验证命令
+---
+
+## 3. 代码生成与本地验证命令速查
 
 ```bash
-# 1. Go 架构隔离 + lint + 格式化 + 全量单测
+# 1. 契约生成与零漂移校验（连跑两次确认 git status 干净）
+make openapi
+pnpm --dir client --filter @ello/app gen:api
+
+# 2. Go 架构防线 + 双模块 golangci-lint v2 + 全量单测（含 bundled/ello 一致性校验）
 make go-check
 
-# 2. 前端类型检查 + ESLint + Prettier + Vitest + 构建
+# 3. 前端类型检查 + ESLint + Prettier + Vitest + 桌面端与应用包构建
 make client-check
 
-# 3. Storybook 10 双主题渲染与 a11y 巡检（涉及 UI 时必跑）
+# 4. Storybook 10 双主题渲染与 axe-core 无障碍自动巡检（UI 改动必跑）
 make storybook-check
 
-# 4. 离线 Playwright 冒烟（fake-backend）
-./scripts/run-smoke.sh
-
-# 5. 编译版 Go ello-server 全栈 E2E（零外部模型费用）
+# 5. L1/L3 真实编译版 ello-server + Playwright 全栈联调回归（隔离 ELLO_HOME、零模型费用）
 make app-go-e2e
-# 或：./scripts/run-fullstack-smoke.sh
+./scripts/run-fullstack-smoke.sh
 
-# 6. 真模型端到端验收（改动模型/工具/流式解析时按需运行）
-./scripts/run-live.sh app-live
+# 6. L2 真模型端到端实测（涉及 Harness / Agent Loop / Prompt / 流式解析时按需执行）
+ELLO_LIVE_LLM=1 ./scripts/run-live.sh app-live
 ```
 
 ---
 
-## 3. 联调排障 3 步定位法
+## 4. 跨端联调排障定位法
 
-1. **检查请求头与错误信封**：每次响应均带 `X-Request-ID`，异常响应返回标准 `{"error": {"code", "message", "retryable", "details"}}`（96 项 `pkg/errno` 错误码见 [配置、错误码与可观测性](../operations/config-errors-and-observability.md)）。
-2. **核对控制面状态与可观测健康**：通过 `curl -sS http://127.0.0.1:18421/healthz` 与 `GET /v1/observability/status` 检查服务健康、导出器状态与最近错误信息。
-3. **串联 W3C `traceparent` 与 Langfuse**：开启 OTLP 导出后，按请求返回的 `trace_id` 在 Langfuse v4 查看完整的 Hertz → Scheduler → Provider / Tool Span 树与耗时分布。
+1. **核查响应头与结构化错误信封**：`ello-server` 每个 HTTP 响应均携带 `X-Request-ID`，业务失败统一返回 `{"error": {"code", "message", "retryable", "details"}}`（完整五位错误码表见 [配置、错误码与可观测性](../operations/config-errors-and-observability.md)）。
+2. **定位缓存未刷新问题**：若数据库已更新但界面未变化，按顺序检查：① `WriteTx` 是否返回了对应 `EntityType` 的 `dal.OutboxEvent`；② `GET /v1/events/changes?after=0` 能否查到最新 `seq`；③ `change-sync-bridge.ts` 是否将该 `entity_type` 映射到了目标 `queryKeys`。
+3. **追踪跨层耗时与模型调用**：开启 OTLP 导出（`make langfuse-up`）后，前端请求注入的 W3C `traceparent` 会贯穿 Hertz Handler、Run Scheduler、Harness 子进程与 Tool 执行，可在 Langfuse v4 按 `trace_id` 检视完整调用树。

@@ -1,14 +1,15 @@
 # Scoped Memory, Git Worktrees, and GitHub PR Watches
 
-Use this reference to search, read, and update scoped Ello Memory (`ello memory`), manage isolated Git worktrees (`ello worktree`), inspect or watch GitHub PRs (`ello github`), and understand current workflow automation boundaries.
+Use this reference to search, read, and update two-tier Ello Memory (`ello memory`), manage isolated Git worktrees (`ello worktree`), inspect or watch GitHub PRs (`ello github`), and understand current workflow automation boundaries.
 
 ---
 
-## 1. Scoped Memory (`ello memory`)
+## 1. Two-Tier Scoped Memory (`ello memory`)
 
 All `ello memory` commands require **Internal Agent Bridge** credentials.
 
-- **Valid scopes**: `bot` (default), `project`, `personal`.
+- **Valid scopes (two-tier model)**: `bot` (default, per-Bot durable memory) and `project` (shared repository conventions visible to Bots bound to that project). Cross-Bot global user rules belong in `RULES.md` (there is no `personal` memory scope).
+- **Read-only `MEMORY.md` index**: `MEMORY.md` is a system-maintained read-only index automatically rebuilt from individual topic files. Always read and write named topic files through `ello memory` rather than manually editing `MEMORY.md`.
 - **Memory hygiene**: Store durable decisions, conventions, and verified facts — never bearer tokens, passwords, or transient task status (use `ello items` for task state). Read a topic before updating it and pass `--expected-revision` to prevent overwriting concurrent updates.
 
 ### `ello memory search`
@@ -24,7 +25,7 @@ ello memory search --query 'worktree lease' --scope project --limit 10 --json
 | Flag | Default | Description |
 | --- | --- | --- |
 | `[query]` / `--query`, `-q` | `""` | **Required** (positional or flag, mutually exclusive). Search keywords |
-| `--scope` | `bot` | `bot`, `project`, `personal` |
+| `--scope` | `bot` | `bot` or `project` |
 | `--limit` | `10` | Maximum results to return (`1`–`50`) |
 
 ### `ello memory read`
@@ -40,7 +41,7 @@ ello memory read --topic 'release-process' --scope project --json
 | Flag | Default | Description |
 | --- | --- | --- |
 | `[topic]` / `--topic`, `-t` | `""` | **Required** (positional or flag, mutually exclusive). Topic name |
-| `--scope` | `bot` | `bot`, `project`, `personal` |
+| `--scope` | `bot` | `bot` or `project` |
 
 ### `ello memory write`
 
@@ -60,7 +61,7 @@ ello memory write \
 | `--topic`, `-t` | `""` | **Required.** Target memory topic name |
 | `--content`, `-c` | `""` | **Required.** Markdown content to write |
 | `--expected-revision` | `""` | Optional expected revision for optimistic locking |
-| `--scope` | `bot` | `bot`, `project`, `personal` |
+| `--scope` | `bot` | `bot` or `project` |
 
 ---
 
@@ -183,7 +184,7 @@ ello github pr-view 'owner/repo#284' [--host 'github.com'] [--refresh] --json
 
 ### `ello github watch-pr <owner/repo#n>`
 
-Register an event-driven one-shot PR watch with bounded auto-fix attempts instead of polling in a loop.
+Register an event-driven one-shot PR watch (backed by GitHub webhooks or on-demand `ETag 304` polling in local `gh_cli` mode, waking back into the originating session) with bounded auto-fix attempts instead of polling in a shell loop.
 
 ```bash
 ello github watch-pr 'owner/repo#284' \
@@ -221,6 +222,6 @@ ello github unwatch '<wait_id>' --json
 There is currently **no `ello workflow` (or `ello workflows`) CLI subcommand**. Invoking `ello workflow ...` returns `INVALID_ARGS` (exit code `2`) with a hint pointing callers to the supported surfaces:
 
 - **HTTP control-plane API**: `/v1/workflows`
-- **Ello desktop UI**: Workflow management panel
+- **Ello desktop UI**: Workflow management panel (including the one-shot waiting tab)
 
 Never invent `ello workflow` subcommands or flags when guiding users or automating tasks.
