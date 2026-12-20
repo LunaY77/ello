@@ -67,9 +67,13 @@ func TestControlPlaneCLICommandsAndGuardrails(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/bots/offer":
 			_, _ = w.Write([]byte(`{"offer_id":"off_2","session_id":"sess_1","proposer_bot_id":"bot_1","status":"pending","proposal":{"name":"qa2","role":"QA","tools_config":{"web":false,"browser":false,"terminal":false}},"offered_at":"2026-12-21T00:00:00Z"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/bots":
-			_, _ = w.Write([]byte(`{"items":[{"id":"bot_target","name":"helper","role":"Helper"}]}`))
-		case r.Method == http.MethodDelete && r.URL.Path == "/v1/bots/bot_target":
-			w.WriteHeader(http.StatusNoContent)
+			if r.URL.Query().Get("cursor") == "cur_page_2" {
+				_, _ = w.Write([]byte(`{"items":[{"id":"bot_01DISP","name":"bot_disposable","role":"Temp"}],"has_more":false}`))
+			} else {
+				_, _ = w.Write([]byte(`{"items":[{"id":"bot_target","name":"helper","role":"Helper"}],"next_cursor":"cur_page_2","has_more":true}`))
+			}
+		case r.Method == http.MethodDelete && (r.URL.Path == "/v1/bots/bot_target" || r.URL.Path == "/v1/bots/bot_01DISP"):
+			_, _ = w.Write([]byte(`{"bot_id":"` + strings.TrimPrefix(r.URL.Path, "/v1/bots/") + `","mode":"archive","bot_archived":true,"hard_deleted":false}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/items/witem_1/comments":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"id":"wicmt_1","work_item_id":"witem_1","body":"comment body","created_at":"2026-12-21T00:00:00Z"}`))
@@ -305,4 +309,24 @@ func TestControlPlaneCLICommandsAndGuardrails(t *testing.T) {
 		t.Fatalf("bot delete (host) failed: %v (stderr=%s)", err, stderr)
 	}
 	assertJSONHasOKTrue(t, out)
+
+	// Bot name prefixed with "bot_" must resolve across paginated ListBots instead of being treated as a raw ID.
+	out, stderr, err = runCLI([]string{"bot", "delete", "bot_disposable", "--yes", "--json"}, nil)
+	if err != nil {
+		t.Fatalf("bot delete bot_disposable (host) failed: %v (stderr=%s)", err, stderr)
+	}
+	delDisp := assertJSONHasOKTrue(t, out)
+	if delDisp["bot_id"] != "bot_01DISP" {
+		t.Fatalf("expected bot_disposable to resolve to bot_01DISP, got %+v", delDisp)
+	}
+
+	// Exact Bot ID lookup still resolves directly across pages.
+	out, stderr, err = runCLI([]string{"bot", "delete", "bot_01DISP", "--yes", "--json"}, nil)
+	if err != nil {
+		t.Fatalf("bot delete by exact ID failed: %v (stderr=%s)", err, stderr)
+	}
+	delByID := assertJSONHasOKTrue(t, out)
+	if delByID["bot_id"] != "bot_01DISP" {
+		t.Fatalf("expected exact ID bot_01DISP, got %+v", delByID)
+	}
 }

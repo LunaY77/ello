@@ -432,20 +432,38 @@ func newBotDeleteCmd(rt *cliRuntime) *cobra.Command {
 
 func resolvePublicBotID(cmd *cobra.Command, client *api.Client, idOrName string) (string, error) {
 	cleaned := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(idOrName), "@"))
-	if strings.HasPrefix(cleaned, "bot_") {
-		return cleaned, nil
+	if cleaned == "" {
+		return "", fmt.Errorf("bot %q was not found", idOrName)
 	}
-	page, err := client.ListBots(cmd.Context(), &api.ListBotsRequest{
-		IncludeArchived: true,
-		Limit:           200,
-	})
-	if err != nil {
-		return "", err
-	}
-	for _, b := range page.Items {
-		if b.Id == cleaned || strings.EqualFold(b.Name, cleaned) {
-			return b.Id, nil
+	const maxPages = 50
+	var (
+		cursor    string
+		nameMatch string
+	)
+	for range maxPages {
+		page, err := client.ListBots(cmd.Context(), &api.ListBotsRequest{
+			IncludeArchived: true,
+			Cursor:          cursor,
+			Limit:           200,
+		})
+		if err != nil {
+			return "", err
 		}
+		for _, b := range page.Items {
+			if b.Id == cleaned {
+				return b.Id, nil
+			}
+			if nameMatch == "" && strings.EqualFold(b.Name, cleaned) {
+				nameMatch = b.Id
+			}
+		}
+		if !page.HasMore || strings.TrimSpace(page.NextCursor) == "" || page.NextCursor == cursor {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	if nameMatch != "" {
+		return nameMatch, nil
 	}
 	return "", fmt.Errorf("bot %q was not found", idOrName)
 }

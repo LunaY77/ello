@@ -243,7 +243,8 @@ func TestSoulShowProposeApproveRejectAndConflict(t *testing.T) {
 		waitCh <- waitOut{status: r.StatusCode, body: b}
 	}()
 
-	// Poll Inbox for the newly created pending soul_edit card.
+	// Wait until the pending soul_edit card is persisted AND the blocking
+	// waiter has released the LLM concurrency slot before resolving.
 	var pendingSoulID string
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -254,7 +255,7 @@ func TestSoulShowProposeApproveRejectAndConflict(t *testing.T) {
 			Kind:  &kind,
 			Limit: 10,
 		})
-		if lErr == nil && len(page.Items) > 0 {
+		if lErr == nil && len(page.Items) > 0 && env.slots.released.Load() >= 1 {
 			pendingSoulID = page.Items[0].ID
 			break
 		}
@@ -360,16 +361,16 @@ func TestBrowserHandoffPayloadEightAttributionFields(t *testing.T) {
 	env := setupControlPlaneBridgeEnv(t, false)
 	ctx := context.Background()
 
-	// 1. Legacy 4-field payload remains valid.
-	legacyRaw := json.RawMessage(`{"browser_tab_id":"tab_1","origin":"https://example.com","reason":"captcha","instruction":"Solve captcha"}`)
+	// 1. Minimal 4-field payload remains valid.
+	minimalRaw := json.RawMessage(`{"browser_tab_id":"tab_1","origin":"https://example.com","reason":"captcha","instruction":"Solve captcha"}`)
 	if _, err := env.bundle.Inbox.CreateItem(ctx, inbox.CreateItemInput{
 		Kind:    inbox.KindBrowserHandoff,
 		BotID:   env.botA.ID,
-		Title:   "Legacy handoff",
+		Title:   "Minimal handoff",
 		Summary: "CAPTCHA",
-		Payload: legacyRaw,
+		Payload: minimalRaw,
 	}); err != nil {
-		t.Fatalf("legacy 4-field browser_handoff failed: %v", err)
+		t.Fatalf("minimal 4-field browser_handoff failed: %v", err)
 	}
 
 	// 2. Extended payload with all 8 optional non-null string attribution fields succeeds.
@@ -582,7 +583,47 @@ func TestWorkItemMemoryAskOfferAndProjectsBridgeEnhancements(t *testing.T) {
 	}
 	resp, _ = doReq(t, http.MethodDelete, env.bridgeBase+"/internal/v1/items/"+createdItem.ID, "run-tok-a", nil, nil)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("owner botA delete = %d", resp.StatusCode)
+		t.Fatalf("originator botA delete = %d", resp.StatusCode)
+	}
+
+	// Human-created item assigned to botA (origin_bot_id == nil) MUST NOT be deletable over internal bridge.
+	resp, body = doReq(t, http.MethodPost, env.pubBase+"/v1/items", "admin-tok", nil, map[string]any{
+		"title":        "Human assigned task",
+		"owner_bot_id": env.botA.ID,
+		"priority":     "p0",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("human create work item = %d (%s)", resp.StatusCode, string(body))
+	}
+	var humanItem struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(body, &humanItem)
+	resp, body = doReq(t, http.MethodDelete, env.bridgeBase+"/internal/v1/items/"+humanItem.ID, "run-tok-a", nil, nil)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "WORK_ITEM_SCOPE_FORBIDDEN") {
+		t.Fatalf("assigned botA must NOT delete human-created work item, got %d (%s)", resp.StatusCode, string(body))
+	}
+
+	// Cross-Bot delegated item created by botB and owned by botA MUST NOT be deletable by botA,
+	// while originator botB CAN delete it.
+	resp, body = doReq(t, http.MethodPost, env.bridgeBase+"/internal/v1/items", "run-tok-b", nil, map[string]any{
+		"title": "Delegated from botB to botA",
+		"owner": env.botA.ID,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("botB create delegated item = %d (%s)", resp.StatusCode, string(body))
+	}
+	var delegatedItem struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(body, &delegatedItem)
+	resp, body = doReq(t, http.MethodDelete, env.bridgeBase+"/internal/v1/items/"+delegatedItem.ID, "run-tok-a", nil, nil)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "WORK_ITEM_SCOPE_FORBIDDEN") {
+		t.Fatalf("assigned botA must NOT delete botB-originated work item, got %d (%s)", resp.StatusCode, string(body))
+	}
+	resp, body = doReq(t, http.MethodDelete, env.bridgeBase+"/internal/v1/items/"+delegatedItem.ID, "run-tok-b", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("originator botB delete delegated item = %d (%s)", resp.StatusCode, string(body))
 	}
 
 	// --- Memory enhancements ---

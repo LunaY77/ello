@@ -1,6 +1,6 @@
-// Package inbox manages approval and intervention cards across all 7 canonical
+// Package inbox manages approval and intervention cards across all 8 canonical
 // kinds (cmd, choice, fail, memory_candidate, browser_handoff, browser_write,
-// and computer_foreground).
+// computer_foreground, and soul_edit).
 //
 // Security and concurrency invariants:
 //   - Every created card payload is strictly validated (rejecting unknown keys,

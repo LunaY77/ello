@@ -333,16 +333,17 @@ func (s *Service) InternalCheckReadScope(ctx context.Context, caller InternalCal
 	return s.assertInternalScope(ctx, row, caller, true)
 }
 
-// InternalDeleteItem deletes a work item strictly owned or created by caller.BotID.
-// Shared collaborators or swarm peers cannot delete another Bot's work item.
+// InternalDeleteItem deletes a work item strictly originated by caller.BotID.
+// Human-created items (origin_bot_id == nil), items delegated from another Bot,
+// and shared collaborator items cannot be deleted over the internal Agent Bridge.
 func (s *Service) InternalDeleteItem(ctx context.Context, caller InternalCallerScope, itemID string) error {
 	row, err := s.loadReadRow(ctx, itemID)
 	if err != nil {
 		return err
 	}
-	if !isBotOwnerOrOrigin(row, caller.BotID) {
+	if row.OriginBotID == nil || *row.OriginBotID != caller.BotID {
 		return errno.WorkItemScopeForbidden.WithMessage(
-			fmt.Sprintf("Bot %q can only delete work items it owns or created.", caller.BotID),
+			fmt.Sprintf("Bot %q can only delete work items it originated.", caller.BotID),
 		).WithDetails(map[string]string{"item_id": row.ID, "caller_bot_id": caller.BotID})
 	}
 	return s.DeleteItem(ctx, itemID, false)

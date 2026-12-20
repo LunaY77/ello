@@ -330,7 +330,7 @@ func (h *Handler) InternalUnshareWorkItem(ctx context.Context, c *app.RequestCon
 }
 
 // InternalDeleteWorkItem handles DELETE /internal/v1/items/:item_id, strictly
-// restricted to work items owned or created by the calling Bot.
+// restricted to work items originated by the calling Bot.
 func (h *Handler) InternalDeleteWorkItem(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireCallerScope(ctx, c)
 	if !ok {
