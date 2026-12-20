@@ -39,14 +39,14 @@ ello mail send \
 
 ### `ello mail ask`
 
-Ask a peer Bot a question with optional hot-path waiting. If a mutual wait cycle (`A -> B -> A`) is detected, the server automatically downgrades to `cold_fallback` to prevent deadlocks.
+Ask a peer Bot a question with optional hot-path waiting (`--wait` releases the caller's concurrency slot while waiting so peer Bots never deadlock on engine slot caps). If a mutual wait cycle (`A -> B -> A`) is detected, the server automatically downgrades to `cold_fallback` to prevent deadlocks.
 
 ```bash
 ello mail ask \
   --to 'researcher' \
   --question 'Which branch holds the latest CLI ergonomics fixes?' \
   --wait \
-  --timeout 120 \
+  --timeout 180 \
   --json
 ```
 
@@ -55,7 +55,7 @@ ello mail ask \
 | `--to` | `""` | **Required.** Target Bot name, `bot_id`, or `session_id` |
 | `--question` | `""` | **Required.** Question text |
 | `--wait` | `false` | Wait for the peer's reply on the hot path |
-| `--timeout` | `120` | Hot-path wait timeout in seconds (`1`–`3600`) |
+| `--timeout` | `180` | Hot-path wait timeout in seconds (`1`–`3600`); only takes effect when combined with `--wait` |
 | `--payload-json` | `""` | Optional JSON object context payload |
 | `--swarm-id` | `""` | Optional Swarm ID |
 | `--thread-id` | `""` | Optional discussion thread ID |
@@ -113,7 +113,7 @@ ello mail reply \
 
 ## 2. Multi-Bot Swarm (`ello swarm`)
 
-Swarm tracks tasks (`stask_...`) with monotonic fencing tokens (`dispatch_id`) so reassigned or stale workers cannot overwrite newer attempts, and supports structured verification receipts (`vrc_...`).
+Swarm tracks tasks (`stask_...`) with monotonic fencing tokens (`dispatch_id`) so reassigned or stale workers cannot overwrite newer attempts, advances ready DAG downstream tasks automatically, wakes the Coordinator upon settlement, and supports structured verification receipts (`vrc_...`).
 
 ### `ello swarm spawn`
 
@@ -166,7 +166,7 @@ printf 'bots-and-items\nmail-and-swarm\n' \
 
 ### `ello swarm status`
 
-Query Swarm tasks, active dispatches, and aggregate counts.
+Query Swarm tasks, active dispatches, target blocking diagnostics (`waiting_for_user`, `pending_approvals`), and aggregate counts.
 
 ```bash
 ello swarm status [--swarm-id '<swarm_id>'] [--status pending|running|blocked|completed|failed|cancelled] [--limit 100] --json
