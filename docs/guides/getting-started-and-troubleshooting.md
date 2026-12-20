@@ -2,7 +2,7 @@
 
 本文档说明 Ello 本地开发环境的工具链要求、三二进制（`ello-server`、`ello`、`ello-node`）源码构建、Electron 桌面端自动服务发现与托管启动机制、四引擎接入方式及高频故障排查路径。
 - **源码目录**：`server/cmd/{ello-server,ello-node}/`、`server/biz/app/`、`server/script/`、`cli/cmd/ello/`、`client/packages/desktop-electron/`
-- **关联文档**：[系统总览](../architecture/overview.md) · [Electron 桌面端实现]( ../frontend/desktop-electron.md) · [配置、错误码与可观测性](../operations/config-errors-and-observability.md) · [启动、连接与多机节点规范](../product/01-startup-connection-and-multihost.md)
+- **关联文档**：[系统总览](../architecture/overview.md) · [Electron 桌面端实现](../frontend/desktop-electron.md) · [配置、错误码与可观测性](../operations/config-errors-and-observability.md) · [启动、连接与多机节点规范](../product/01-startup-connection-and-multihost.md)
 
 ---
 

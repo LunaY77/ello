@@ -88,8 +88,8 @@
 | | `--warning-dot` | `#d97706` | `#f59e0b` | `6–10px` 待拍板微点、`in_progress` 半圆图标、吸底回复提示点 |
 | | `--warning-surface` | `color-mix(in srgb, var(--warning-dot) 11%, var(--background))` | `color-mix(in srgb, var(--warning-dot) 12%, var(--background))` | **严格限用于高度 `<= 20px` 的微胶囊与高权限小徽标** |
 | | `--destructive` / `--destructive-foreground` | `#c81e1e` / `#ffffff` | `#ff7b7b` / `#1a0505` | 运行失败、停止任务、危险删除按钮 |
-| **Diff** | `--diff-add-bg` / `--diff-add-fg` / `--diff-add-word` | `#ecf7ef` / `#146c35` / `#c8ecd3` | `#102618` / `#6ee7a0` / `#1c472d` | 代码差异新增行与词级高亮 |
-| | `--diff-del-bg` / `--diff-del-fg` / `--diff-del-word` | `#fdeeef` / `#b42323` / `#f6c9cc` | `#301316` / `#fca5a5` / `#5c2026` | 代码差异删除行与词级高亮 |
+| **Diff** | `--diff-add-bg` / `--diff-add-fg` / `--diff-add-word` | `#e8f8ed` / `#146c35` / `#b5e5c5` | `#143320` / `#6ee7a0` / `#215736` | 代码差异新增行与词级高亮 |
+| | `--diff-del-bg` / `--diff-del-fg` / `--diff-del-word` | `#fdebec` / `#b42323` / `#f6bcc1` | `#3d181c` / `#fca5a5` / `#6e242b` | 代码差异删除行与词级高亮 |
 | **语法** | `--hl-kw` / `--hl-str` / `--hl-fn` / `--hl-cls` / `--hl-com` / `--hl-num` | `#6a3fd1` / `#17784a` / `#1f5fbf` / `#0f7385` / `#7d8597` / `#b0306b` | `#b7a6ff` / `#8fd6a8` / `#7fc3ff` / `#8ad8e6` / `#6c7486` / `#f0a3c4` | 代码阅读器词法着色；Markdown 代码块采用 Shiki `['github-light', 'github-dark']` |
 | **遮罩** | `--overlay` | `rgb(15 16 18 / 0.32)` | `rgb(4 5 8 / 0.62)` | 居中模态弹窗背景遮罩 |
 

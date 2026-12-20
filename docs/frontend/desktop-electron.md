@@ -55,7 +55,7 @@ flowchart LR
   end
 
   subgraph NativeViews["原生浏览器视口池（WebContentsView）"]
-    View["persist:ello-profile-<id>（默认 default）"]
+    View["persist:ello-profile-{id}（默认 default）"]
     Inspect["inspect-script.ts（Closed Shadow DOM + 随机 Nonce）"]
     View --- Inspect
   end
