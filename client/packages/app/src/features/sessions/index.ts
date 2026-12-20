@@ -13,6 +13,12 @@ export {
   DeleteBotDialog,
   type DeleteBotDialogProps,
 } from './components/DeleteBotDialog';
+export { SESSIONS_COPY } from './components/sessions-copy';
+export {
+  deleteBotWithPolicy,
+  markBotUnreadSessionsRead,
+  teardownBotSpaceResources,
+} from './model/bot-delete';
 export {
   SessionHandoverDialog,
   type SessionHandoverDialogProps,

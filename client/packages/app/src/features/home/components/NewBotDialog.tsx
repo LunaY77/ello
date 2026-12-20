@@ -113,6 +113,32 @@ function createBlankForm(defaultModel = ''): DraftBotForm {
   };
 }
 
+function stripMatchingLeadingH1(rawSoul: string, botName: string): string {
+  const trimmed = rawSoul.trim();
+  if (!trimmed) return '';
+  const newlineIdx = trimmed.indexOf('\n');
+  const firstLine = (
+    newlineIdx >= 0 ? trimmed.slice(0, newlineIdx) : trimmed
+  ).trim();
+  if (!firstLine.startsWith('# ')) return rawSoul;
+  const headingText = firstLine.slice(2).trim();
+  if (headingText.toLowerCase() !== botName.trim().toLowerCase()) {
+    return rawSoul;
+  }
+  return newlineIdx >= 0 ? trimmed.slice(newlineIdx + 1).trimStart() : '';
+}
+
+function buildInitialSoulDocument(botName: string, rawSoul: string): string {
+  const trimmed = rawSoul.trim();
+  if (!trimmed) {
+    return `# ${botName}\n\n`;
+  }
+  if (/^#\s+\S/.test(trimmed)) {
+    return `${trimmed}\n`;
+  }
+  return `# ${botName}\n\n${trimmed}\n`;
+}
+
 function createFormFromOffer(
   draft: NewBotOfferDraft,
   fallbackModel: (engine: HarnessId) => string,
@@ -131,7 +157,7 @@ function createFormFromOffer(
     avatar: p.avatar_ref ?? undefined,
     name: p.name,
     role: p.role ?? '',
-    soul: p.initial_soul ?? '',
+    soul: stripMatchingLeadingH1(p.initial_soul ?? '', p.name),
     engine,
     model: p.default_model ?? fallbackModel(engine),
     effort: p.default_effort ?? 'medium',
@@ -168,7 +194,7 @@ export function NewBotDialog({
 
   const shell = useShell();
   const queryClient = useQueryClient();
-  const { bots } = useBots();
+  const { bots } = useBots({ include_paused: true, include_archived: true });
   const { projects } = useProjects();
   const { connectors } = useConnectors();
   const { harnesses } = useHarnesses();
@@ -348,9 +374,7 @@ export function NewBotDialog({
           terminal: form.tools.terminal,
           computer_use: false,
         },
-        initial_soul: form.soul.trim()
-          ? `# ${check.name}\n\n${form.soul.trim()}\n`
-          : `# ${check.name}\n\n`,
+        initial_soul: buildInitialSoulDocument(check.name, form.soul),
       });
       if (form.connectorIds.length > 0) {
         await Promise.allSettled(

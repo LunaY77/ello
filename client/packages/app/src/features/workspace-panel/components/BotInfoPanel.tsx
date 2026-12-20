@@ -15,6 +15,7 @@ import { toast } from 'sonner';
 
 import { BotChatsPanel } from './BotChatsPanel';
 import { BotInfoDrills } from './BotInfoDrills';
+import { BOT_INFO_COPY } from './BotInfoPanelCopy';
 import { BotSettingsView } from './BotSettingsView';
 import { pureBotName } from './items-helpers';
 import {
@@ -40,17 +41,26 @@ import {
   queryKeys,
   useBootstrapWorktrees,
   useBotDetail,
+  useBotMemory,
   useBots,
   useConnectors,
   useProjects,
+  useSessions,
   useShell,
   useWorkflows,
 } from '@/features/connection';
-import { DeleteBotDialog } from '@/features/sessions';
+import {
+  DeleteBotDialog,
+  deleteBotWithPolicy,
+  SESSIONS_COPY,
+  teardownBotSpaceResources,
+} from '@/features/sessions';
 import { useI18n } from '@/hooks/use-i18n';
 import {
+  ApiError,
   isBotColorToken,
   isBotIconName,
+  type Bot,
   type Connector,
   type MemoryTopicItem,
   type UpdateBotInput,
@@ -58,7 +68,6 @@ import {
 import { copyText } from '@/lib/clipboard';
 import { describeError } from '@/lib/errors';
 import {
-  getWorkbenchActions,
   useBotDrill,
   useSelectedInboxId,
   useSelectedItemId,
@@ -77,7 +86,7 @@ export interface BotInfoPanelProps {
 }
 
 /**
- * C26 · 100% 纯净 Bot Home + 原地钻取 Bot Settings（方案 A+ 定稿）：
+ * 100% 纯净 Bot Home + 原地钻取 Bot Settings：
  * - Sticky 极简顶栏：32×32px 头像（仅 needs_you / running 显右下角同心状态点）+ 纯名（零 @ 前缀）+ 状态副标题 + 严格 3 枚 icon-sm 钮（筛选 / 设置 / 更多）
  * - 主体：无框分组清单（Needs you → In progress → Waiting → Closed + Automations）
  * - 点击 ⚙️ 原地钻取 BotSettingsView，Esc / ⌘[ / ‹ 返回并归焦至 ⚙️
@@ -89,16 +98,22 @@ export function BotInfoPanel({
   initialSettingsOpen = false,
   onNeedsCountChange,
 }: BotInfoPanelProps) {
-  const { t, pick } = useI18n();
+  const { pick } = useI18n();
   const shell = useShell();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
   const botDetailQuery = useBotDetail(botId);
+  const botMemoryQuery = useBotMemory(botId);
   const { bots } = useBots({ include_paused: true });
   const { projects } = useProjects();
   const { connectors } = useConnectors();
   const { workflows } = useWorkflows({ bot_id: botId });
+  const { sessions: botSessions } = useSessions({
+    bot_id: botId,
+    include_home: true,
+    limit: 50,
+  });
   const worktrees = useBootstrapWorktrees();
 
   const botDrill = useBotDrill();
@@ -118,6 +133,27 @@ export function BotInfoPanel({
 
   const settingsBtnRef = useRef<HTMLButtonElement>(null);
   const mountedRef = useRef(true);
+  const botRef = useRef<Bot | null>(bot);
+  const latestRevisionRef = useRef<number>(bot?.revision ?? 1);
+  const trackedBotIdRef = useRef<string>(botId);
+  const mutationQueueRef = useRef<Promise<void>>(Promise.resolve());
+
+  if (trackedBotIdRef.current !== botId) {
+    trackedBotIdRef.current = botId;
+    botRef.current = bot;
+    latestRevisionRef.current = bot?.revision ?? 1;
+    mutationQueueRef.current = Promise.resolve();
+  } else if (
+    bot &&
+    (!botRef.current ||
+      botRef.current.id !== botId ||
+      bot.revision >= botRef.current.revision)
+  ) {
+    botRef.current = bot;
+    if (bot.revision > latestRevisionRef.current) {
+      latestRevisionRef.current = bot.revision;
+    }
+  }
 
   useEffect(() => {
     mountedRef.current = true;
@@ -151,23 +187,92 @@ export function BotInfoPanel({
     ]);
   }, [botId, queryClient]);
 
+  const enqueueBotRevisionMutation = useCallback(
+    (execute: (currentBot: Bot, expectedRevision: number) => Promise<Bot>) => {
+      const nextTask = mutationQueueRef.current.then(async () => {
+        const currentBot = botRef.current;
+        if (!shell || !currentBot) return;
+        const expected = Math.max(
+          latestRevisionRef.current,
+          currentBot.revision,
+        );
+        try {
+          const updated = await execute(currentBot, expected);
+          latestRevisionRef.current = updated.revision;
+          botRef.current = updated;
+          await invalidateBot();
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 409) {
+            try {
+              const fresh = await shell.api.getBot(currentBot.id);
+              latestRevisionRef.current = fresh.revision;
+              botRef.current = fresh;
+              const retried = await execute(fresh, fresh.revision);
+              latestRevisionRef.current = retried.revision;
+              botRef.current = retried;
+              await invalidateBot();
+              return;
+            } catch (retryErr) {
+              if (mountedRef.current) {
+                toast.error(describeError(retryErr).text);
+              }
+              await invalidateBot();
+              return;
+            }
+          }
+          if (mountedRef.current) {
+            toast.error(describeError(err).text);
+          }
+        }
+      });
+      mutationQueueRef.current = nextTask.catch(() => undefined);
+      return nextTask;
+    },
+    [invalidateBot, shell],
+  );
+
   const updateBot = useCallback(
     async (patch: Omit<UpdateBotInput, 'expected_revision'>) => {
-      if (!shell || !bot) return;
-      try {
-        await shell.api.updateBot(bot.id, {
+      if (!shell) return;
+      await enqueueBotRevisionMutation((currentBot, expectedRevision) =>
+        shell.api.updateBot(currentBot.id, {
           ...patch,
-          expected_revision: bot.revision,
-        });
-        await invalidateBot();
-      } catch (err) {
-        if (mountedRef.current) {
-          toast.error(describeError(err).text);
-        }
-      }
+          expected_revision: expectedRevision,
+        }),
+      );
     },
-    [bot, invalidateBot, shell],
+    [enqueueBotRevisionMutation, shell],
   );
+
+  const togglePause = useCallback(async () => {
+    if (!shell) return;
+    await enqueueBotRevisionMutation(async (currentBot, expectedRevision) => {
+      const currentlyPaused = currentBot.paused || !currentBot.enabled;
+      const updated = currentlyPaused
+        ? await shell.api.resumeBot(currentBot.id, expectedRevision)
+        : await shell.api.pauseBot(currentBot.id, expectedRevision);
+      if (mountedRef.current) {
+        const cleanName = pureBotName(updated.name);
+        toast(
+          pick(
+            currentlyPaused
+              ? SESSIONS_COPY.resumedToast(cleanName)
+              : SESSIONS_COPY.pausedToast(cleanName),
+          ),
+        );
+      }
+      return updated;
+    });
+  }, [enqueueBotRevisionMutation, pick, shell]);
+
+  const toggleMute = useCallback(async () => {
+    if (!shell) return;
+    await enqueueBotRevisionMutation((currentBot, expectedRevision) =>
+      currentBot.muted
+        ? shell.api.unmuteBot(currentBot.id, expectedRevision)
+        : shell.api.muteBot(currentBot.id, expectedRevision),
+    );
+  }, [enqueueBotRevisionMutation, shell]);
 
   const toggleProject = useCallback(
     async (projectId: string, currentlyLinked: boolean) => {
@@ -177,29 +282,6 @@ export function BotInfoPanel({
           await shell.api.revokeBotProject(bot.id, projectId);
         } else {
           await shell.api.grantBotProject(bot.id, projectId, 'member');
-        }
-        await invalidateBot();
-      } catch (err) {
-        if (mountedRef.current) {
-          toast.error(describeError(err).text);
-        }
-      }
-    },
-    [bot, invalidateBot, shell],
-  );
-
-  const bindProject = useCallback(
-    async (nextProjectId: string | null) => {
-      if (!shell || !bot) return;
-      const existing = bot.project_ids;
-      try {
-        for (const prevId of existing) {
-          if (prevId !== nextProjectId) {
-            await shell.api.revokeBotProject(bot.id, prevId);
-          }
-        }
-        if (nextProjectId && !existing.includes(nextProjectId)) {
-          await shell.api.grantBotProject(bot.id, nextProjectId, 'member');
         }
         await invalidateBot();
       } catch (err) {
@@ -249,6 +331,9 @@ export function BotInfoPanel({
           queryClient.invalidateQueries({
             queryKey: queryKeys.botDetail(bot.id),
           }),
+          queryClient.invalidateQueries({
+            queryKey: ['bots', 'memory-index', bot.id],
+          }),
         ]);
       } catch (err) {
         if (mountedRef.current) {
@@ -259,43 +344,35 @@ export function BotInfoPanel({
     [bot, queryClient, shell],
   );
 
-  const handleArchiveBot = async (targetBotId: string) => {
-    if (shell) {
-      await shell.api.deleteBot(targetBotId, { mode: 'archive' });
-      await invalidateBot();
-    }
-    getWorkbenchActions().removeBotSpace(targetBotId);
-    if (mountedRef.current) {
-      toast.success(
-        t('bot.archivedToast', { id: pureBotName(bot?.name ?? targetBotId) }),
-      );
-      void navigate(paths.root.getHref());
-    }
-  };
-
   const handleHardDeleteBot = async (
     targetBotId: string,
     reassignToBotId: string,
   ) => {
+    const deletedName = pureBotName(bot?.name ?? targetBotId);
     if (shell) {
-      await shell.api.deleteBot(targetBotId, {
-        mode: 'hard',
-        reassign_to_bot_id: reassignToBotId || null,
-      });
+      await deleteBotWithPolicy(shell.api, targetBotId, reassignToBotId);
+      teardownBotSpaceResources(targetBotId, shell.api);
       await Promise.all([
         invalidateBot(),
         queryClient.invalidateQueries({ queryKey: queryKeys.sessionsRoot() }),
       ]);
+    } else {
+      teardownBotSpaceResources(targetBotId, null);
     }
-    getWorkbenchActions().removeBotSpace(targetBotId);
     const targetBot = bots.find((b) => b.id === reassignToBotId);
     if (mountedRef.current) {
-      toast.success(
-        t('bot.hardDeletedToast', {
-          id: pureBotName(bot?.name ?? targetBotId),
-          target: pureBotName(targetBot?.name ?? reassignToBotId),
-        }),
-      );
+      if (reassignToBotId) {
+        toast.success(
+          pick(
+            SESSIONS_COPY.deletedReassignToast(
+              deletedName,
+              pureBotName(targetBot?.name ?? reassignToBotId),
+            ),
+          ),
+        );
+      } else {
+        toast.success(pick(SESSIONS_COPY.deletedOrphanToast(deletedName)));
+      }
       void navigate(paths.root.getHref());
     }
   };
@@ -345,29 +422,37 @@ export function BotInfoPanel({
   }
 
   const displayName = pureBotName(bot.name);
-  const memoryTopicCount = botDetailQuery.data?.memory_stats.topic_count ?? 0;
+  const isPaused = bot.paused || !bot.enabled;
+  const isRunning =
+    bot.runtime_summary.active_run_count > 0 ||
+    botSessions.some((s) => {
+      const st = s.active_run?.status;
+      return st === 'running' || st === 'queued' || st === 'waiting_for_peer';
+    });
+  const memoryTopicCount =
+    botMemoryQuery.data?.items.length ??
+    botDetailQuery.data?.memory_stats.topic_count ??
+    0;
   const boundProject = projects.find((p) => bot.project_ids.includes(p.id));
   const workspacePath =
     worktrees.find((w) => w.project_id === boundProject?.id)?.path ??
     boundProject?.root_path ??
     `~/.ello/bots/${bot.id}`;
 
+  const activeAutomationsCount = automations.filter((a) => a.enabled).length;
   const statusSubtitle =
     needsYouCount > 0
-      ? pick({
-          zh: `${String(needsYouCount)} 项待你处理`,
-          en: `${String(needsYouCount)} needs you`,
-        })
-      : !bot.enabled
-        ? pick({ zh: '已暂停', en: 'Paused' })
-        : automations.some((a) => a.enabled)
-          ? pick({
-              zh: `空闲 · ${String(automations.filter((a) => a.enabled).length)} 条自动化运行中`,
-              en: `Idle · ${String(automations.filter((a) => a.enabled).length)} active automations`,
-            })
-          : pick({ zh: '空闲', en: 'Idle' });
+      ? pick(BOT_INFO_COPY.statusNeedsYou(needsYouCount))
+      : isRunning
+        ? pick(BOT_INFO_COPY.statusRunning)
+        : isPaused
+          ? pick(BOT_INFO_COPY.statusPaused)
+          : activeAutomationsCount > 0
+            ? pick(BOT_INFO_COPY.statusIdleAutomations(activeAutomationsCount))
+            : pick(BOT_INFO_COPY.statusIdle);
 
   const showNeedsDot = needsYouCount > 0;
+  const showRunningDot = !showNeedsDot && isRunning;
   const effectiveMode: InspectorTab =
     mode ?? (settingsOpen ? 'settings' : 'home');
 
@@ -375,7 +460,7 @@ export function BotInfoPanel({
     return (
       <BotChatsPanel
         botId={bot.id}
-        botName={pureBotName(bot.name)}
+        botName={displayName}
         homeSessionId={bot.home_session_id}
       />
     );
@@ -469,7 +554,8 @@ export function BotInfoPanel({
             onRequestModeChange?.('memory');
           }}
           onUpdateBot={updateBot}
-          onBindProject={bindProject}
+          onTogglePause={togglePause}
+          onToggleMute={toggleMute}
           onToggleProject={toggleProject}
           onToggleConnector={toggleConnector}
           onDeleteMemoryTopic={deleteMemoryTopic}
@@ -482,12 +568,9 @@ export function BotInfoPanel({
           bot={bot}
           allBots={bots}
           ownedWorktreeCount={
-            worktrees.filter((w) =>
-              w.project_id ? bot.project_ids.includes(w.project_id) : false,
-            ).length
+            worktrees.filter((w) => w.owner_bot_id === bot.id).length
           }
           onOpenChange={setDeleteDialogOpen}
-          onArchive={handleArchiveBot}
           onHardDelete={handleHardDeleteBot}
         />
       </>
@@ -499,7 +582,7 @@ export function BotInfoPanel({
       data-testid="bot-home-header"
       className="sticky top-0 z-10 flex shrink-0 items-center gap-2.5 bg-card px-3 pt-3 pb-2"
     >
-      {/* 32×32px avatar with concentric 8×8px status dot only when needs_you > 0 */}
+      {/* 32×32px avatar with concentric 8×8px status dot for needs_you / running */}
       <div className="relative size-8 shrink-0">
         <div className="size-8 overflow-hidden rounded-[8px] ring-1 ring-foreground/[0.10] ring-inset">
           <BotAvatar
@@ -517,6 +600,13 @@ export function BotInfoPanel({
             title={pick({ zh: '待你处理', en: 'Needs you' })}
             data-testid="bot-home-avatar-dot"
             className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-card bg-warning-dot"
+          />
+        ) : showRunningDot ? (
+          <span
+            aria-hidden="true"
+            title={pick(BOT_INFO_COPY.statusRunning)}
+            data-testid="bot-home-avatar-dot"
+            className="absolute -right-0.5 -bottom-0.5 size-2.5 animate-breathe rounded-full border-2 border-card bg-running"
           />
         ) : null}
       </div>
@@ -612,10 +702,10 @@ export function BotInfoPanel({
           <DropdownMenuContent align="end" className="w-48">
             <DropdownMenuItem
               onClick={() => {
-                void updateBot({ enabled: !bot.enabled });
+                void togglePause();
               }}
             >
-              {bot.enabled ? (
+              {!isPaused ? (
                 <>
                   <Pause aria-hidden className="size-3.5" />
                   <span>{pick({ zh: '暂停 Bot', en: 'Pause bot' })}</span>
@@ -629,7 +719,7 @@ export function BotInfoPanel({
             </DropdownMenuItem>
             <DropdownMenuItem
               onClick={() => {
-                void updateBot({ muted: !bot.muted });
+                void toggleMute();
               }}
             >
               <BellOff aria-hidden className="size-3.5" />

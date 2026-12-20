@@ -957,14 +957,31 @@ describe('Sidebar workbench: BotFolder 4-item menu, inline rename, Move to folde
     });
   });
 
-  it('supports Bot action menu (Pause, Mute, Archive) and Hide paused bots filter', async () => {
+  it('supports Bot action menu (Pause, Mark read, Hard Delete with reassignment & single-bot orphan delete) and Hide paused bots filter', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
+    backend.addSession({
+      id: 's-daily-unread',
+      bot_id: SEED_BOT_IDS.dailyBrief,
+      session_kind: 'project',
+      title: 'Unread Digest',
+      latest_seq: 3,
+      last_read_seq: 0,
+      unread_count: 3,
+    });
+
     renderWithProviders(<Sidebar />, {
       shell: createTestShell(backend),
     });
 
     expect(await screen.findByText('QA Watch')).toBeInTheDocument();
+
+    // Mark single Bot unread sessions as read from context menu
+    fireEvent.contextMenu(screen.getByText('Daily Brief'));
+    await user.click(await screen.findByRole('menuitem', { name: '标为已读' }));
+    await waitFor(() => {
+      expect(backend.session('s-daily-unread')?.unread_count).toBe(0);
+    });
 
     fireEvent.contextMenu(screen.getByText('Dev Lead'));
     await user.click(await screen.findByRole('menuitem', { name: '暂停 Bot' }));
@@ -984,19 +1001,48 @@ describe('Sidebar workbench: BotFolder 4-item menu, inline rename, Move to folde
     });
     await user.keyboard('{Escape}');
 
+    // Single-step hard delete (no half-baked archive option)
     fireEvent.contextMenu(screen.getByText('Daily Brief'));
     await user.click(
       await screen.findByRole('menuitem', { name: '删除 Bot…' }),
     );
     const dialog = await screen.findByRole('dialog');
-    await user.click(within(dialog).getByRole('button', { name: '下一步' }));
+    expect(
+      within(dialog).queryByRole('button', { name: '确认停用归档' }),
+    ).toBeNull();
     await user.click(
-      within(dialog).getByRole('button', { name: '确认停用归档' }),
+      within(dialog).getByRole('button', { name: '确认删除并移交' }),
     );
     await waitFor(() => {
-      expect(
-        backend.bots.find((b) => b.id === SEED_BOT_IDS.dailyBrief)?.archived_at,
-      ).not.toBeNull();
+      expect(backend.bots.some((b) => b.id === SEED_BOT_IDS.dailyBrief)).toBe(
+        false,
+      );
+    });
+  });
+
+  it('allows deleting the last remaining Bot via allow_orphan_archive without deadlocking', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    backend.bots = backend.bots.filter((b) => b.id === SEED_BOT_IDS.devLead);
+
+    renderWithProviders(<Sidebar />, {
+      shell: createTestShell(backend),
+    });
+
+    expect(await screen.findByText('Dev Lead')).toBeInTheDocument();
+    fireEvent.contextMenu(screen.getByText('Dev Lead'));
+    await user.click(
+      await screen.findByRole('menuitem', { name: '删除 Bot…' }),
+    );
+    const dialog = await screen.findByRole('dialog');
+    const confirmBtn = within(dialog).getByRole('button', {
+      name: '确认彻底删除',
+    });
+    expect(confirmBtn).not.toBeDisabled();
+    await user.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(backend.bots).toHaveLength(0);
     });
   });
 });

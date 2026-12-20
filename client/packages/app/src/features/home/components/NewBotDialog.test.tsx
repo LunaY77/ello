@@ -182,4 +182,38 @@ describe('NewBotDialog v2.1', () => {
     expect(getOverlaysState().dialog).toBeNull();
     expect(getOverlaysState().newBotOfferDraft).toBeNull();
   });
+
+  it('validates duplicate names against paused bots and avoids duplicate H1 heading in SOUL.md', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+
+    // QA Watch is seeded with paused: true in FakeBackend
+    renderWithProviders(<NewBotDialog />, { shell: createTestShell(backend) });
+
+    const dialog = await screen.findByRole('dialog');
+    const nameInput = within(dialog).getByLabelText('名称');
+    await user.type(nameInput, 'QA Watch');
+    await user.click(within(dialog).getByRole('button', { name: /创建 Bot/ }));
+
+    // Rejected before submission because paused bots are included in name check
+    expect(backend.bots.filter((b) => b.name === 'QA Watch')).toHaveLength(1);
+
+    await user.clear(nameInput);
+    await user.type(nameInput, 'custom-heading-bot');
+    const soulInput = within(dialog).getByLabelText('人设与指令');
+    await user.type(soulInput, '# Custom Heading\n\nFollow strict gates.');
+    await user.click(within(dialog).getByRole('button', { name: /创建 Bot/ }));
+
+    await waitFor(() => {
+      expect(backend.bots.some((b) => b.name === 'custom-heading-bot')).toBe(
+        true,
+      );
+    });
+    const created = backend.bots.find((b) => b.name === 'custom-heading-bot');
+    expect(created).toBeDefined();
+    if (!created) return;
+    expect(backend.souls[created.id]).toBe(
+      '# Custom Heading\n\nFollow strict gates.\n',
+    );
+  });
 });

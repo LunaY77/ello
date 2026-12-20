@@ -1,14 +1,11 @@
 import {
-  Activity,
-  BookOpen,
   Bot as BotIcon,
   Brain,
   ChevronLeft,
   ChevronRight,
-  Eye,
   Folder,
   Laptop,
-  Moon,
+  Pause,
   Plug,
   Share2,
   Shield,
@@ -30,6 +27,7 @@ import { permLabelKey, validateBotName } from '../model/panel-helpers';
 
 import { BotAgentPicker } from './BotAgentPicker';
 import { BotInfoDrills } from './BotInfoDrills';
+import { BOT_INFO_COPY } from './BotInfoPanelCopy';
 import { pureBotName } from './items-helpers';
 import { SoulCard } from './SoulCard';
 
@@ -40,13 +38,6 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { useI18n } from '@/hooks/use-i18n';
 import {
@@ -117,39 +108,26 @@ function SettingsDrillRow({
 function SettingsControlRow({
   icon,
   label,
-  subtitle,
   valueText,
   control,
 }: {
   icon?: ReactNode;
   label: string;
-  subtitle?: string;
   valueText?: string;
   control: ReactNode;
 }) {
   return (
-    <div
-      className={`flex min-h-[38px] gap-2.5 px-3 py-2 text-[12.5px] text-foreground ${
-        subtitle ? 'items-start' : 'items-center'
-      }`}
-    >
+    <div className="flex min-h-[38px] items-center gap-2.5 px-3 py-2 text-[12.5px] text-foreground">
       {icon ? (
         <span
           aria-hidden
-          className={`inline-flex size-[15px] shrink-0 items-center justify-center text-muted-foreground ${
-            subtitle ? 'mt-0.5' : ''
-          }`}
+          className="inline-flex size-[15px] shrink-0 items-center justify-center text-muted-foreground"
         >
           {icon}
         </span>
       ) : null}
       <div className="min-w-0 flex-1">
         <div className="truncate">{label}</div>
-        {subtitle ? (
-          <div className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
-            {subtitle}
-          </div>
-        ) : null}
       </div>
       <div className="flex shrink-0 items-center gap-2">
         {valueText ? (
@@ -161,12 +139,6 @@ function SettingsControlRow({
       </div>
     </div>
   );
-}
-
-function formatPatrolEvery(sec: number): string {
-  if (sec < 60) return `${String(sec)}s`;
-  if (sec < 3600) return `${String(Math.round(sec / 60))}m`;
-  return `${String(Math.round(sec / 3600))}h`;
 }
 
 export interface BotSettingsViewProps {
@@ -182,7 +154,10 @@ export interface BotSettingsViewProps {
   onUpdateBot: (
     patch: Omit<UpdateBotInput, 'expected_revision'>,
   ) => Promise<void>;
-  onBindProject: (projectId: string | null) => Promise<void>;
+  onTogglePause?: () => Promise<void>;
+  onToggleMute?: () => Promise<void>;
+  /** 历史兼容保留；项目绑定已统一收敛为多选 `projects` 钻取页。 */
+  onBindProject?: (projectId: string | null) => Promise<void>;
   onToggleProject: (
     projectId: string,
     currentlyLinked: boolean,
@@ -203,7 +178,8 @@ export function BotSettingsView({
   onBackToHome,
   onPopoutSoul,
   onUpdateBot,
-  onBindProject,
+  onTogglePause,
+  onToggleMute,
   onToggleProject,
   onToggleConnector,
   onDeleteMemoryTopic,
@@ -212,6 +188,7 @@ export function BotSettingsView({
   const { t, pick } = useI18n();
   const rootRef = useRef<HTMLDivElement>(null);
   const displayName = pureBotName(bot.name);
+  const isPaused = bot.paused || !bot.enabled;
 
   const [avatarOpen, setAvatarOpen] = useState(false);
   const [nameDraft, setNameDraft] = useState(displayName);
@@ -351,9 +328,17 @@ export function BotSettingsView({
     bot.tools_config.web,
     bot.tools_config.browser,
     bot.tools_config.terminal,
-    bot.tools_config.computer_use,
   ].filter(Boolean).length;
-  const boundProjectId = bot.project_ids[0] ?? '__none__';
+
+  const linkedProjects = projects.filter((p) => bot.project_ids.includes(p.id));
+  const linkedProjectSummary =
+    bot.project_ids.length === 0
+      ? pick(BOT_INFO_COPY.linkedProjectsNone)
+      : linkedProjects.length === 1 && bot.project_ids.length === 1
+        ? (linkedProjects[0]?.name ?? '1')
+        : linkedProjects.length > 0 && linkedProjects[0]
+          ? `${linkedProjects[0].name} +${String(bot.project_ids.length - 1)}`
+          : String(bot.project_ids.length);
 
   const whoCanAskLabel =
     bot.who_can_ask === 'owner_only'
@@ -557,107 +542,40 @@ export function BotSettingsView({
               }}
             />
             <SettingsControlRow
-              icon={<Activity className="size-3.5" />}
-              label={t('bot.active')}
+              icon={<Pause className="size-3.5" />}
+              label={t('bot.pause')}
               control={
                 <Switch
-                  checked={bot.enabled}
-                  aria-label={t('bot.active')}
-                  onCheckedChange={(enabled) => {
-                    void onUpdateBot({ enabled });
+                  checked={isPaused}
+                  aria-label={t('bot.pause')}
+                  onCheckedChange={(nextPaused) => {
+                    if (onTogglePause) {
+                      void onTogglePause();
+                    } else {
+                      void onUpdateBot({
+                        paused: nextPaused,
+                        enabled: !nextPaused,
+                      });
+                    }
                   }}
                 />
               }
             />
           </SettingsGroup>
 
-          {/* 2. Project */}
+          {/* 2. Project (multi-select drill-in) */}
           <SettingsGroup title={pick({ zh: '项目', en: 'Project' })}>
-            <SettingsControlRow
+            <SettingsDrillRow
               icon={<Folder className="size-3.5" />}
-              label={pick({ zh: '绑定项目', en: 'Bound project' })}
-              subtitle={pick({
-                zh: '可选，不绑定则保持独立运行。',
-                en: 'Optional. Leave unset to keep standalone.',
-              })}
-              control={
-                <Select
-                  value={boundProjectId}
-                  onValueChange={(next) => {
-                    void onBindProject(next === '__none__' ? null : next);
-                  }}
-                >
-                  <SelectTrigger
-                    size="sm"
-                    aria-label={pick({ zh: '绑定项目', en: 'Bound project' })}
-                    className="h-7 min-w-[132px] bg-card text-[11.5px]"
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="__none__" className="text-xs">
-                      {pick({ zh: '无（独立）', en: 'None (standalone)' })}
-                    </SelectItem>
-                    {projects.map((proj) => (
-                      <SelectItem
-                        key={proj.id}
-                        value={proj.id}
-                        className="text-xs"
-                      >
-                        {proj.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              }
+              label={t('bot.linkedProj')}
+              value={linkedProjectSummary}
+              onClick={() => {
+                onSetBotDrill('projects');
+              }}
             />
           </SettingsGroup>
 
-          {/* 3. Schedule */}
-          <SettingsGroup title={t('bot.schedGroup')}>
-            <SettingsControlRow
-              icon={<Moon className="size-3.5" />}
-              label={pick({ zh: '记忆整理', en: 'Memory upkeep' })}
-              valueText={
-                bot.mem_tidy_config.enabled
-                  ? t('bot.nightly')
-                  : pick({ zh: '关闭', en: 'Off' })
-              }
-              control={
-                <Switch
-                  checked={bot.mem_tidy_config.enabled}
-                  aria-label={pick({ zh: '记忆整理', en: 'Memory upkeep' })}
-                  onCheckedChange={(enabled) => {
-                    void onUpdateBot({
-                      mem_tidy_config: { ...bot.mem_tidy_config, enabled },
-                    });
-                  }}
-                />
-              }
-            />
-            <SettingsControlRow
-              icon={<Eye className="size-3.5" />}
-              label={pick({ zh: '定时巡检', en: 'Look around' })}
-              valueText={
-                bot.patrol_config.enabled
-                  ? formatPatrolEvery(bot.patrol_config.every_sec)
-                  : pick({ zh: '关闭', en: 'Off' })
-              }
-              control={
-                <Switch
-                  checked={bot.patrol_config.enabled}
-                  aria-label={pick({ zh: '定时巡检', en: 'Look around' })}
-                  onCheckedChange={(enabled) => {
-                    void onUpdateBot({
-                      patrol_config: { ...bot.patrol_config, enabled },
-                    });
-                  }}
-                />
-              }
-            />
-          </SettingsGroup>
-
-          {/* 4. Soul and memory */}
+          {/* 3. Soul and memory */}
           <SettingsGroup title={t('bot.soulMem')}>
             <SettingsDrillRow
               icon={<Smile className="size-3.5" />}
@@ -679,7 +597,7 @@ export function BotSettingsView({
             />
           </SettingsGroup>
 
-          {/* 5. Access */}
+          {/* 4. Access */}
           <SettingsGroup title={t('bot.access')}>
             <SettingsDrillRow
               icon={<Plug className="size-3.5" />}
@@ -698,14 +616,6 @@ export function BotSettingsView({
               }}
             />
             <SettingsDrillRow
-              icon={<BookOpen className="size-3.5" />}
-              label={t('bot.skills')}
-              value={String(bot.allowed_skills.length)}
-              onClick={() => {
-                onSetBotDrill('skills');
-              }}
-            />
-            <SettingsDrillRow
               icon={<Wrench className="size-3.5" />}
               label={t('bot.tools')}
               value={String(toolCount)}
@@ -715,20 +625,20 @@ export function BotSettingsView({
             />
           </SettingsGroup>
 
-          {/* 6. Notifications */}
+          {/* 5. Notifications */}
           <SettingsGroup title={t('bot.notifGroup')}>
             <SettingsControlRow
               label={t('bot.muteNotif')}
-              subtitle={pick({
-                zh: '停止发送系统通知，未读标记仍会保留。',
-                en: 'Stop sending system notifications. Unread indicators still appear.',
-              })}
               control={
                 <Switch
                   checked={bot.muted}
                   aria-label={t('bot.muteNotif')}
-                  onCheckedChange={(muted) => {
-                    void onUpdateBot({ muted });
+                  onCheckedChange={(nextMuted) => {
+                    if (onToggleMute) {
+                      void onToggleMute();
+                    } else {
+                      void onUpdateBot({ muted: nextMuted });
+                    }
                   }}
                 />
               }

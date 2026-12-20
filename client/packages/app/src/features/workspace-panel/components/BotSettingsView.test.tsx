@@ -141,4 +141,82 @@ describe('BotSettingsView & BotInfoDrills AGY tools_config.web', () => {
     const toolsRow = await screen.findByRole('button', { name: /工具/ });
     expect(toolsRow).toHaveTextContent('2');
   });
+
+  it('unifies Pause bot switch, hides unimplemented fake schedule/skills rows, excludes computer_use from toolCount, and drills into multi-project selection', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const base = makeAgyBot(backend, true);
+    const multiProjBot: Bot = {
+      ...base,
+      paused: true,
+      project_ids: ['proj-1', 'proj-2'],
+      tools_config: {
+        web: true,
+        browser: false,
+        terminal: true,
+        computer_use: true,
+      },
+    };
+    const onSetBotDrill = vi.fn();
+    const onTogglePause = vi.fn(() => Promise.resolve());
+    const noop = vi.fn(() => Promise.resolve());
+
+    const seedProj = backend.projects[0];
+    if (!seedProj) throw new Error('expected seeded project in FakeBackend');
+
+    renderWithProviders(
+      <BotSettingsView
+        bot={multiProjBot}
+        allBots={[multiProjBot]}
+        projects={[
+          {
+            ...seedProj,
+            id: 'proj-1',
+            name: 'ello-core',
+            root_path: '/code/ello-core',
+          },
+          {
+            ...seedProj,
+            id: 'proj-2',
+            name: 'ello-desktop',
+            root_path: '/code/ello-desktop',
+          },
+        ]}
+        connectors={[]}
+        memoryTopicCount={3}
+        botDrill={null}
+        onSetBotDrill={onSetBotDrill}
+        onBackToHome={vi.fn()}
+        onPopoutSoul={vi.fn()}
+        onUpdateBot={noop}
+        onTogglePause={onTogglePause}
+        onToggleProject={noop}
+        onToggleConnector={noop}
+        onDeleteMemoryTopic={noop}
+        onRequestDelete={vi.fn()}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    // Unified Pause bot switch reflects paused=true
+    const pauseSwitch = await screen.findByRole('switch', { name: '暂停 Bot' });
+    expect(pauseSwitch).toHaveAttribute('aria-checked', 'true');
+    await user.click(pauseSwitch);
+    expect(onTogglePause).toHaveBeenCalledTimes(1);
+
+    // Hidden fake settings must not render
+    expect(screen.queryByRole('switch', { name: '记忆整理' })).toBeNull();
+    expect(screen.queryByRole('switch', { name: '定时巡检' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^技能/ })).toBeNull();
+
+    // Tools count counts only [web, browser, terminal] (2), ignoring computer_use=true
+    const toolsRow = screen.getByRole('button', { name: /工具/ });
+    expect(toolsRow).toHaveTextContent('2');
+
+    // Multi-project drill-in displays "ello-core +1" and opens 'projects' drill
+    const projectsRow = screen.getByRole('button', { name: /关联项目/ });
+    expect(projectsRow).toHaveTextContent('ello-core +1');
+    await user.click(projectsRow);
+    expect(onSetBotDrill).toHaveBeenCalledWith('projects');
+  });
 });

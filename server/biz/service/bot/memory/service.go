@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 
 	"gorm.io/gorm"
@@ -403,6 +404,10 @@ func (s *Service) PutBotTopic(ctx context.Context, botID, topic string, in PutTo
 		Maintenance: in.Maintenance,
 	}, in.ExpectedRevision, false)
 	if wErr == nil {
+		if rmErr := s.sandbox.RemoveRegularFile(rootRel + "/memory/inferred/" + topic + ".md"); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			s.logger.WarnContext(ctx, "memory: failed to clean up promoted inferred topic file",
+				"bot_id", botID, "topic", topic, "error", rmErr)
+		}
 		_, wErr = rebuildIndexInSandboxDir(s.sandbox, rootRel+"/memory", rootRel+"/"+MemoryIndexFilename)
 	}
 	unlock()
@@ -497,6 +502,9 @@ func (s *Service) PutProjectTopic(ctx context.Context, projectID, topic string, 
 	if err := s.requireProject(ctx, projectID); err != nil {
 		return nil, err
 	}
+	if err := ValidateTopicName(topic); err != nil {
+		return nil, err
+	}
 	memRel, err := projectMemRel(projectID)
 	if err != nil {
 		return nil, err
@@ -549,7 +557,7 @@ func (s *Service) DeleteProjectTopic(ctx context.Context, projectID, topic, expe
 // "personal" is rejected (never downgraded), "project" requires an active
 // projectID in the Run token scope, and "bot" (or empty) targets Bot memory.
 func ResolveInternalScope(rawScope string, projectID *string) (scope, resolvedProjectID string, err error) {
-	s := strings.TrimSpace(rawScope)
+	s := strings.ToLower(strings.TrimSpace(rawScope))
 	if s == "" {
 		s = "bot"
 	}
@@ -564,7 +572,7 @@ func ResolveInternalScope(rawScope string, projectID *string) (scope, resolvedPr
 	case "personal":
 		return "", "", errno.InvalidRequest.WithMessage("Memory scope 'personal' is not supported; use 'bot' or 'project'.")
 	default:
-		return "", "", errno.InvalidRequest.WithMessage(fmt.Sprintf("Unsupported memory scope: %q", s))
+		return "", "", errno.InvalidRequest.WithMessage(fmt.Sprintf("Unsupported memory scope: %q", strings.TrimSpace(rawScope)))
 	}
 }
 

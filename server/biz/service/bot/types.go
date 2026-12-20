@@ -2,6 +2,7 @@ package bot
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
 
@@ -250,6 +251,11 @@ type DeleteBotResult struct {
 	ArchivedSessionCount     int64      `json:"archived_session_count"`
 }
 
+// RunCanceller terminates any in-flight runtime execution (such as active
+// harness subprocesses and scheduler goroutines) bound to sessionID before
+// ForceStop resets a Bot's Home Chat.
+type RunCanceller func(ctx context.Context, sessionID string) error
+
 // HomeSessionResetInput configures atomic rotation of a Bot's Home Chat.
 type HomeSessionResetInput struct {
 	ExpectedRevision *int64
@@ -257,6 +263,9 @@ type HomeSessionResetInput struct {
 	// Waiters optionally overrides the service's AskWaiterRegistry so blocked
 	// POST /internal/v1/ask --wait callers wake immediately after ForceStop commits.
 	Waiters *inbox.AskWaiterRegistry
+	// RunCanceller optionally overrides the service's RunCanceller hook to stop
+	// live session runs before committing a forced Home Chat reset.
+	RunCanceller RunCanceller
 }
 
 // SessionOverridesView mirrors SessionOverrides in docs/openapi.json.
@@ -516,17 +525,34 @@ type runCancelledPatch struct {
 }
 
 type botTogglePatch struct {
-	field string
-	value bool
+	field         string
+	value         bool
+	syncCompanion bool
+	companionKey  string
+	companionVal  bool
 }
 
-// MarshalJSON emits a single-key JSON object matching the toggled Bot flag.
+// MarshalJSON emits the toggled Bot flag (and its synchronized companion flag
+// when paused and enabled transition together).
 func (p botTogglePatch) MarshalJSON() ([]byte, error) {
 	w := newJSONObjectBuilder()
 	if err := w.writeField(p.field, p.value); err != nil {
 		return nil, err
 	}
+	if p.syncCompanion && p.companionKey != "" {
+		if err := w.writeField(p.companionKey, p.companionVal); err != nil {
+			return nil, err
+		}
+	}
 	return w.bytes(), nil
+}
+
+type workItemResetPatch struct {
+	Status string `json:"status"`
+}
+
+type runQueueClearedPatch struct {
+	Status string `json:"status"`
 }
 
 type botProjectAccessEntry struct {
