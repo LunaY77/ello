@@ -1,3 +1,7 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { CdpWsProxy } from './cdp-proxy.js';
@@ -7,6 +11,7 @@ import {
   JSONRPC_INVALID_PARAMS,
   JSONRPC_METHOD_NOT_FOUND,
 } from './host-bridge-client.js';
+import { buildLocalHostBridgeUrl, createElloDesktopApp } from './main.js';
 import { FakeWebSocket, createMockElectronRuntime } from './test-helpers.js';
 import { WindowManager } from './window-manager.js';
 
@@ -186,6 +191,325 @@ describe('HostBridgeClient', () => {
 
     client.dispose();
     expect(client.isConnected).toBe(false);
+    await cdpProxy.close();
+  });
+
+  it('executes server browser.action and browser.snapshot RPCs on WebContentsView, tracks lease_epoch, and sends host.unregister on dispose', async () => {
+    vi.useFakeTimers();
+    const mock = createMockElectronRuntime();
+    const windowManager = new WindowManager(mock.runtime);
+    await windowManager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+    const cdpProxy = new CdpWsProxy(windowManager);
+    await cdpProxy.start();
+
+    const sockets: FakeWebSocket[] = [];
+    const lookupTabUrl = vi.fn((tabId: string) =>
+      Promise.resolve(
+        tabId === 'btab_auto01' ? 'https://example.com/app' : null,
+      ),
+    );
+
+    const client = new HostBridgeClient({
+      bridgeUrl: 'ws://127.0.0.1:18421/v1/hosts/bridge',
+      ticket: 'one-time-ticket',
+      hostId: 'desktop_darwin',
+      displayName: 'Ello Desktop',
+      heartbeatIntervalMs: 5_000,
+      autoReconnect: false,
+      windowManager,
+      cdpProxy,
+      lookupTabUrl,
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    client.connect();
+    const ws = sockets[0];
+    expect(ws).toBeDefined();
+    ws?.simulateOpen();
+
+    // Verify strict Go protocol.RegisterParams shape
+    const regFrame = JSON.parse(ws?.sent[0] ?? '{}') as {
+      id: string;
+      method: string;
+      params: Record<string, unknown>;
+    };
+    expect(regFrame.method).toBe('host.register');
+    expect(regFrame.params.node_kind).toBe('desktop');
+    expect(regFrame.params.transport).toBe('direct');
+    expect(regFrame.params.cdp_ws_url).toBeUndefined();
+
+    // Acknowledge register with lease_epoch = 7
+    ws?.simulateMessage({
+      jsonrpc: '2.0',
+      id: regFrame.id,
+      result: {
+        host_id: 'desktop_darwin',
+        connection_id: 'hbws_1',
+        capabilities: ['webview_browser'],
+        status: 'registered',
+        lease_epoch: 7,
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Server ping -> pong
+    ws?.simulateMessage({ type: 'ping' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(JSON.parse(ws?.sent.at(-1) ?? '{}')).toEqual({ type: 'pong' });
+
+    // Heartbeat carries lease_epoch = 7
+    vi.advanceTimersByTime(5_000);
+    const hbFrame = JSON.parse(ws?.sent.at(-1) ?? '{}') as {
+      method: string;
+      params: { lease_epoch?: number };
+    };
+    expect(hbFrame.method).toBe('host.heartbeat');
+    expect(hbFrame.params.lease_epoch).toBe(7);
+
+    // browser.snapshot auto-materializes tab using lookupTabUrl and returns fail-closed ok=true payload
+    ws?.simulateMessage({
+      jsonrpc: '2.0',
+      id: 'srv-snap-1',
+      method: 'browser.snapshot',
+      params: {
+        browser_tab_id: 'btab_auto01',
+        profile_id: 'default',
+        delta: false,
+        interactive_only: true,
+        compact: true,
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lookupTabUrl).toHaveBeenCalledWith('btab_auto01');
+    const snapResp = JSON.parse(ws?.sent.at(-1) ?? '{}') as {
+      id: string;
+      result: { ok: boolean; url: string; snapshot: string };
+    };
+    expect(snapResp.id).toBe('srv-snap-1');
+    expect(snapResp.result.ok).toBe(true);
+    expect(snapResp.result.url).toBe('https://example.com/app');
+    expect(typeof snapResp.result.snapshot).toBe('string');
+
+    // browser.action goto navigates the existing same-screen WebContentsView
+    ws?.simulateMessage({
+      jsonrpc: '2.0',
+      id: 'srv-act-goto',
+      method: 'browser.action',
+      params: {
+        browser_tab_id: 'btab_auto01',
+        profile_id: 'default',
+        action: 'goto',
+        url: 'https://example.com/next',
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const gotoResp = JSON.parse(ws?.sent.at(-1) ?? '{}') as {
+      id: string;
+      result: { ok: boolean; navigated: boolean; url: string };
+    };
+    expect(gotoResp.id).toBe('srv-act-goto');
+    expect(gotoResp.result.ok).toBe(true);
+    expect(gotoResp.result.navigated).toBe(true);
+    expect(gotoResp.result.url).toBe('https://example.com/next');
+
+    // Mock executeJavaScript for click/fill on the real WebContents instance
+    const tabWc = windowManager.getTabWebContents('btab_auto01');
+    expect(tabWc).not.toBeNull();
+    if (tabWc) {
+      tabWc.executeJavaScript = vi.fn(() =>
+        Promise.resolve({
+          ok: true,
+          output: 'Clicked @e1',
+          cursor: { x: 100, y: 60, label: '@e1' },
+        }),
+      );
+    }
+
+    ws?.simulateMessage({
+      jsonrpc: '2.0',
+      id: 'srv-act-click',
+      method: 'browser.action',
+      params: {
+        browser_tab_id: 'btab_auto01',
+        profile_id: 'default',
+        action: 'click',
+        ref: '@e1',
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const clickResp = JSON.parse(ws?.sent.at(-1) ?? '{}') as {
+      id: string;
+      result: { ok: boolean; output: string };
+    };
+    expect(clickResp.id).toBe('srv-act-click');
+    expect(clickResp.result.ok).toBe(true);
+    expect(clickResp.result.output).toBe('Clicked @e1');
+
+    // browser.action screenshot captures PNG dataUrl
+    ws?.simulateMessage({
+      jsonrpc: '2.0',
+      id: 'srv-act-shot',
+      method: 'browser.action',
+      params: {
+        browser_tab_id: 'btab_auto01',
+        profile_id: 'default',
+        action: 'screenshot',
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const shotResp = JSON.parse(ws?.sent.at(-1) ?? '{}') as {
+      id: string;
+      result: { ok: boolean; output: string };
+    };
+    expect(shotResp.id).toBe('srv-act-shot');
+    expect(shotResp.result.ok).toBe(true);
+    expect(shotResp.result.output).toMatch(/^data:image\/png;base64,/);
+
+    // dispose() sends host.unregister notification with lease_epoch = 7
+    client.dispose();
+    const unregFrame = JSON.parse(ws?.sent.at(-1) ?? '{}') as {
+      method: string;
+      params: { host_id: string; lease_epoch?: number; reason: string };
+    };
+    expect(unregFrame.method).toBe('host.unregister');
+    expect(unregFrame.params.host_id).toBe('desktop_darwin');
+    expect(unregFrame.params.lease_epoch).toBe(7);
+    expect(unregFrame.params.reason).toBe('desktop_shutdown');
+
+    await cdpProxy.close();
+  });
+
+  it('auto-connects local HostBridgeClient with fresh stream ticket when local ello-server is discovered', async () => {
+    expect(buildLocalHostBridgeUrl('http://127.0.0.1:18421')).toBe(
+      'ws://127.0.0.1:18421/v1/hosts/bridge',
+    );
+    expect(buildLocalHostBridgeUrl('https://evil.example.com:8443')).toBeNull();
+
+    const tempHome = mkdtempSync(path.join(tmpdir(), 'ello-hb-auto-'));
+    try {
+      const runDir = path.join(tempHome, 'run');
+      mkdirSync(runDir, { recursive: true });
+      writeFileSync(path.join(runDir, 'api.token'), 'local-secret-tok', 'utf8');
+      writeFileSync(
+        path.join(runDir, 'server.json'),
+        JSON.stringify({
+          url: 'http://127.0.0.1:19421',
+          pid: process.pid,
+          started_at: new Date().toISOString(),
+        }),
+        'utf8',
+      );
+
+      const mock = createMockElectronRuntime();
+      const sockets: FakeWebSocket[] = [];
+      const fetchMock = vi.fn((input: string | URL | Request) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        if (url.includes('/v1/auth/stream-ticket?channel=host_bridge')) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ ticket: 'fresh-hb-ticket' }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }
+        return Promise.resolve(new Response('{}', { status: 404 }));
+      }) as unknown as typeof fetch;
+
+      const appHandle = createElloDesktopApp({
+        appUrl: 'http://127.0.0.1:4198',
+        elloHome: tempHome,
+        autoConnectLocalHostBridge: true,
+        hostBridgeFetchImpl: fetchMock,
+        runtime: mock.runtime,
+        webSocketFactory: (url) => {
+          const ws = new FakeWebSocket(url);
+          sockets.push(ws);
+          return ws;
+        },
+      });
+
+      await appHandle.start();
+      await vi.waitFor(() => {
+        expect(appHandle.hostBridge).not.toBeNull();
+        expect(sockets).toHaveLength(1);
+        expect(sockets[0]?.url).toBe(
+          'ws://127.0.0.1:19421/v1/hosts/bridge?ticket=fresh-hb-ticket',
+        );
+      });
+      await appHandle.dispose();
+    } finally {
+      rmSync(tempHome, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed with SCREENSHOT_TOO_LARGE when screenshot remains above the 2 MiB WS frame budget', async () => {
+    const mock = createMockElectronRuntime();
+    const windowManager = new WindowManager(mock.runtime);
+    await windowManager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+    await windowManager.createTab({
+      browserTabId: 'btab_huge_shot',
+      profileId: 'default',
+      url: 'https://example.com/huge',
+    });
+
+    const hugeDataUrl = `data:image/png;base64,${'A'.repeat(1_600_000)}`;
+    vi.spyOn(windowManager, 'captureTabScreenshotResult').mockResolvedValue({
+      url: 'https://example.com/huge',
+      title: 'Huge Page',
+      dataUrl: hugeDataUrl,
+      width: 3840,
+      height: 2160,
+    });
+    vi.spyOn(windowManager, 'getLease').mockReturnValue(null);
+
+    const cdpProxy = new CdpWsProxy(windowManager);
+    await cdpProxy.start();
+    const sockets: FakeWebSocket[] = [];
+    const client = new HostBridgeClient({
+      bridgeUrl: 'ws://127.0.0.1:18421/v1/hosts/bridge',
+      ticket: 't',
+      hostId: 'desktop_darwin',
+      autoReconnect: false,
+      windowManager,
+      cdpProxy,
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+    client.connect();
+    const ws = sockets[0];
+    ws?.simulateOpen();
+    ws?.simulateMessage({
+      jsonrpc: '2.0',
+      id: 'srv-huge-shot',
+      method: 'browser.action',
+      params: {
+        browser_tab_id: 'btab_huge_shot',
+        action: 'screenshot',
+      },
+    });
+    await vi.waitFor(() => {
+      const resp = ws?.sent
+        .map((raw) => JSON.parse(raw) as { id?: string; result?: unknown })
+        .find((frame) => frame.id === 'srv-huge-shot');
+      expect(resp?.result).toMatchObject({
+        ok: false,
+        error_code: 'SCREENSHOT_TOO_LARGE',
+      });
+    });
+
+    client.dispose();
     await cdpProxy.close();
   });
 });

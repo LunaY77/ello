@@ -87,6 +87,7 @@ export {
   type WebSocketLike,
 } from './host-bridge-client.js';
 export {
+  buildLocalHostBridgeUrl,
   createElloDesktopApp,
   type ElloDesktopAppHandle,
   type ElloDesktopAppOptions,

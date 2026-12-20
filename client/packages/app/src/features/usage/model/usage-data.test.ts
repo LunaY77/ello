@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { adaptApiUsageReport, emptyUsageReport } from './usage-data';
 
-import type { UsageReport as ApiUsageReport } from '@/lib/api';
+import type { UsageReportWithModels as ApiUsageReport } from '@/lib/api';
 
 function sampleApiUsage(
   overrides: Partial<ApiUsageReport> = {},
@@ -89,5 +89,42 @@ describe('adaptApiUsageReport (honest reference cost & Bot breakdown)', () => {
     expect(report.breakdownDimension).toBe('provider');
     expect(report.models.map((m) => m.model)).toEqual(['claude', 'codex']);
     expect(emptyUsageReport('7d').breakdownDimension).toBe('bot');
+  });
+
+  it('maps optional /v1/usage by_model breakdown buckets cleanly when present', () => {
+    const report = adaptApiUsageReport(
+      sampleApiUsage({
+        by_model: [
+          {
+            model: 'claude-sonnet-4-6',
+            harness: 'claude',
+            run_count: 14,
+            input_tokens: 70_000,
+            output_tokens: 12_000,
+            cached_tokens: 30_000,
+            cost_usd_est: 3.45,
+          },
+          {
+            model: 'gpt-5.4',
+            harness: 'codex',
+            run_count: 5,
+            input_tokens: 20_000,
+            output_tokens: 4_000,
+            cached_tokens: 10_000,
+            cost_usd_est: 0.92,
+          },
+        ],
+      }),
+    );
+    expect(report.byModel).toHaveLength(2);
+    expect(report.byModel?.[0]).toMatchObject({
+      model: 'claude-sonnet-4-6',
+      harness: 'claude',
+      costUsd: 3.45,
+      inputTokens: 70_000,
+      outputTokens: 12_000,
+      cacheReadTokens: 30_000,
+    });
+    expect(report.byModel?.[1]?.model).toBe('gpt-5.4');
   });
 });

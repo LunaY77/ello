@@ -31,7 +31,7 @@ import {
   useShell,
 } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import type { BotOfferStatus, HarnessId } from '@/lib/api';
+import { ApiError, type BotOfferStatus, type HarnessId } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { navigateBot } from '@/lib/navigation';
 import { getOverlaysActions } from '@/store/overlays';
@@ -152,63 +152,102 @@ export function BotCreateOfferCard({
     if (!shell || busy) return;
     setBusy(true);
     try {
-      const created = await shell.api.createBot({
-        name: proposal.name,
-        role: proposal.role?.trim() || proposal.name,
-        icon: 'spark',
-        color: 'indigo',
-        avatar_ref: proposal.avatar_ref ?? null,
-        default_harness_id: engine,
-        default_model: proposal.default_model ?? null,
-        default_effort: proposal.default_effort ?? 'medium',
-        default_fast: proposal.default_fast ?? false,
-        default_permission_mode: perm,
-        computer_target: 'local',
-        who_can_ask: 'owner_only',
-        allowed_skills: [],
-        enabled: true,
-        muted: false,
-        paused: false,
-        project_ids: proposal.project_ids ?? [],
-        tools_config: {
-          web: rawTools.web,
-          browser: rawTools.browser,
-          terminal: rawTools.terminal,
-          computer_use: false,
-        },
-        initial_soul: (() => {
-          const trimmedSoul = proposal.initial_soul?.trim() ?? '';
-          if (!trimmedSoul) return `# ${proposal.name}\n\n`;
-          if (/^#\s+/.test(trimmedSoul)) return `${trimmedSoul}\n`;
-          return `# ${proposal.name}\n\n${trimmedSoul}\n`;
-        })(),
-      });
-      const connectorIds = proposal.connector_ids ?? [];
-      if (connectorIds.length > 0) {
-        await Promise.allSettled(
-          connectorIds.map((cid) =>
-            shell.api.grantConnectorBotAcl(cid, created.id),
-          ),
+      let finalBotId: string | null = null;
+      let finalBotName: string | null = null;
+      let finalBotAvatarRef: string | null = null;
+      let shouldFallbackLegacy = false;
+
+      try {
+        // 优先单次调用服务端原子批准契约（`action: 'accept'`，绝不预写 `status: 'created'`）：
+        // - 升级后端（单事务原子创建）会建 Bot + 授予 `connector_ids` ACL + 落盘 `accepted` + 空闲唤醒并返回 `created_bot_id`；
+        // - 旧版后端（严格 JSON 绑定）会在业务逻辑前零副作用返回 HTTP 400/422，仅此时才走分步降级；
+        // - 409 Conflict / 5xx / 网络错误等直接抛给外层 toast 并保留 `pending`，绝不双写或损毁 Offer 状态。
+        const atomicResolved = await shell.api.resolveBotOffer(
+          sessionId,
+          step.offerId,
+          { action: 'accept' },
         );
+        finalBotId = atomicResolved.created_bot_id?.trim() || null;
+        finalBotName = atomicResolved.created_bot_name?.trim() || null;
+        finalBotAvatarRef = atomicResolved.created_bot_avatar_ref ?? null;
+      } catch (atomicError: unknown) {
+        if (
+          atomicError instanceof ApiError &&
+          (atomicError.status === 400 || atomicError.status === 422)
+        ) {
+          shouldFallbackLegacy = true;
+        } else {
+          throw atomicError;
+        }
       }
+
+      if (shouldFallbackLegacy) {
+        const created = await shell.api.createBot({
+          name: proposal.name,
+          role: proposal.role?.trim() || proposal.name,
+          icon: 'spark',
+          color: 'indigo',
+          avatar_ref: proposal.avatar_ref ?? null,
+          default_harness_id: engine,
+          default_model: proposal.default_model ?? null,
+          default_effort: proposal.default_effort ?? 'medium',
+          default_fast: proposal.default_fast ?? false,
+          default_permission_mode: perm,
+          computer_target: 'local',
+          who_can_ask: 'owner_only',
+          allowed_skills: [],
+          enabled: true,
+          muted: false,
+          paused: false,
+          project_ids: proposal.project_ids ?? [],
+          tools_config: {
+            web: rawTools.web,
+            browser: rawTools.browser,
+            terminal: rawTools.terminal,
+            computer_use: false,
+          },
+          initial_soul: (() => {
+            const trimmedSoul = proposal.initial_soul?.trim() ?? '';
+            if (!trimmedSoul) return `# ${proposal.name}\n\n`;
+            if (/^#\s+/.test(trimmedSoul)) return `${trimmedSoul}\n`;
+            return `# ${proposal.name}\n\n${trimmedSoul}\n`;
+          })(),
+        });
+        const connectorIds = proposal.connector_ids ?? [];
+        if (connectorIds.length > 0) {
+          await Promise.allSettled(
+            connectorIds.map((cid) =>
+              shell.api.grantConnectorBotAcl(cid, created.id),
+            ),
+          );
+        }
+        await shell.api.resolveBotOffer(sessionId, step.offerId, {
+          status: 'created',
+          created_bot_id: created.id,
+          created_bot_name: created.name,
+          created_bot_avatar_ref: created.avatar_ref ?? null,
+        });
+        finalBotId = created.id;
+        finalBotName = created.name;
+        finalBotAvatarRef = created.avatar_ref ?? null;
+      }
+
+      const resolvedName = finalBotName || proposal.name;
       setOptimistic({
         status: 'created',
-        createdBotId: created.id,
-        createdBotName: created.name,
-        createdBotAvatarRef: created.avatar_ref ?? null,
-      });
-      await shell.api.resolveBotOffer(sessionId, step.offerId, {
-        status: 'created',
-        created_bot_id: created.id,
-        created_bot_name: created.name,
-        created_bot_avatar_ref: created.avatar_ref ?? null,
+        createdBotId: finalBotId,
+        createdBotName: resolvedName,
+        createdBotAvatarRef: finalBotAvatarRef,
       });
       void queryClient.invalidateQueries({ queryKey: queryKeys.bots() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() });
       void queryClient.invalidateQueries({
         queryKey: queryKeys.transcript(sessionId),
       });
-      toast(`${pick(BOT_OFFER_COPY.createdToastPrefix)} ${created.name}`);
+      if ((proposal.connector_ids ?? []).length > 0) {
+        void queryClient.invalidateQueries({ queryKey: ['connectors'] });
+      }
+      toast(`${pick(BOT_OFFER_COPY.createdToastPrefix)} ${resolvedName}`);
     } catch (error: unknown) {
       setOptimistic(null);
       toast.error(describeError(error).text);
@@ -436,16 +475,27 @@ export function BotCreateOfferCard({
             {connectorItems.length > 0 && (
               <span
                 data-testid="bot-offer-connectors"
-                className="inline-flex h-6 items-center gap-1.5 rounded-[6px] border border-border bg-popover px-2 text-[11.5px] font-medium whitespace-nowrap text-foreground"
+                className="inline-flex flex-wrap items-center gap-1.5"
               >
-                <Plug
-                  aria-hidden="true"
-                  className="size-3 shrink-0 text-muted-foreground"
-                />
-                <span>
-                  {pick(BOT_OFFER_COPY.connectorsPending)} ·{' '}
-                  {connectorItems.map((item) => item.label).join(', ')}
-                </span>
+                {connectorItems.map((item) => (
+                  <span
+                    key={item.id}
+                    data-testid={`bot-offer-connector-${item.id}`}
+                    className="inline-flex h-6 items-center gap-1.5 rounded-[6px] border border-border bg-popover px-2 text-[11.5px] font-medium whitespace-nowrap text-foreground"
+                  >
+                    <Plug
+                      aria-hidden="true"
+                      className="size-3 shrink-0 text-muted-foreground"
+                    />
+                    <span className="text-muted-foreground">
+                      {pick(BOT_OFFER_COPY.connectorsPending)}
+                    </span>
+                    <span aria-hidden="true" className="text-muted-foreground">
+                      ·
+                    </span>
+                    <span>{item.label}</span>
+                  </span>
+                ))}
               </span>
             )}
           </div>

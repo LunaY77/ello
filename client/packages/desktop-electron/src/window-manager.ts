@@ -1402,13 +1402,18 @@ export class WindowManager implements CdpTargetResolver {
           : await wc.capturePage();
         const png = image.toPNG();
         const size = image.getSize?.();
-        return {
-          png,
-          width: size?.width ?? fallbackWidth,
-          height: size?.height ?? fallbackHeight,
-        };
+        const width = size?.width ?? fallbackWidth;
+        const height = size?.height ?? fallbackHeight;
+        // 隐藏或尚未挂载到窗口的 WebContentsView 可能返回 0x0 空图像，触发 CDP 兜底截图。
+        if (
+          png.length > 0 &&
+          (size === undefined || (width > 0 && height > 0))
+        ) {
+          return { png, width, height };
+        }
+        throw new Error('capturePage returned empty image');
       } catch (captureErr) {
-        // macOS 锁屏/后台 Space 下 `capturePage` 可能报 display surface 不可用，临时租用 CDP 降级到 Page.captureScreenshot 保障零中断。
+        // macOS 锁屏/后台 Space 或未挂载视图下 `capturePage` 不可用时，临时租用 CDP 降级到 Page.captureScreenshot 保障零中断。
         let res: { data?: unknown } | null;
         const consumerId = `screenshot-${randomBytes(4).toString('hex')}`;
         let acquired = false;
@@ -1671,6 +1676,33 @@ export class WindowManager implements CdpTargetResolver {
   /** 列出全部活跃标签页快照。 */
   listTabs(): BrowserTabSnapshot[] {
     return [...this.tabs.values()].map((tab) => this.snapshotTab(tab));
+  }
+
+  /** 判断指定 `browserTabId` 是否已存在活跃 `WebContentsView`。 */
+  hasTab(browserTabId: string): boolean {
+    const tab = this.tabs.get(browserTabId);
+    const wc = tab ? getWebContentsSafe(tab.view) : undefined;
+    return Boolean(tab && wc && !isWebContentsDestroyed(wc));
+  }
+
+  /** 获取单个活跃标签页快照（不存在或已销毁时返回 `null`）。 */
+  getTabSnapshot(browserTabId: string): BrowserTabSnapshot | null {
+    const tab = this.tabs.get(browserTabId);
+    const wc = tab ? getWebContentsSafe(tab.view) : undefined;
+    if (!tab || !wc || isWebContentsDestroyed(wc)) {
+      return null;
+    }
+    return this.snapshotTab(tab);
+  }
+
+  /** 获取单个活跃标签页的底层 `WebContents`（仅供主进程 `HostBridge` 内部调用）。 */
+  getTabWebContents(browserTabId: string) {
+    const tab = this.tabs.get(browserTabId);
+    const wc = tab ? getWebContentsSafe(tab.view) : undefined;
+    if (!tab || !wc || isWebContentsDestroyed(wc)) {
+      return null;
+    }
+    return wc;
   }
 
   /** 实现 `CdpTargetResolver.listTabIds`。 */

@@ -25,5 +25,4 @@ export {
   type SpaceTabBarProps,
   type SpaceTabDragPayload,
 } from './SpaceTabBar';
-export { TabBar, type TabBarProps } from './TabBar';
 export { useMacTrafficLightInset } from './use-mac-traffic-lights';

@@ -2,7 +2,7 @@ import type { HarnessId, UsageWindow } from '@/lib/api';
 
 export type UsageRange = UsageWindow;
 export type UsageViewTab = 'cost' | 'tokens' | 'limits';
-export type UsageBreakdownMode = 'bot' | 'day';
+export type UsageBreakdownMode = 'bot' | 'model' | 'day';
 export type UsageBreakdownDimension = 'bot' | 'provider';
 
 export interface UsageProviderSummary {
@@ -88,5 +88,7 @@ export interface UsageReport {
   daily: UsageDailyPoint[];
   activity: UsageActivityCalendar;
   models: UsageModelBreakdown[];
+  /** 可选按模型明细（仅当后端 `/v1/usage` 返回 `by_model` 时填充）。 */
+  byModel?: UsageModelBreakdown[];
   limits: UsageLimitWindow[];
 }

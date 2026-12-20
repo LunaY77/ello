@@ -46,6 +46,13 @@ export interface ElloDesktopAppOptions {
   elloHome?: string;
   hostBridgeUrl?: string;
   hostBridgeTicket?: string;
+  /**
+   * 当连上本机 `ello-server` 且未显式指定 `hostBridgeUrl` 时，是否自动建立桌面 `HostBridgeClient`
+   * 连接至本机 `/v1/hosts/bridge`（默认跟随 `manageLocalServer`，生产主入口 `entry.ts` 默认开启）。
+   */
+  autoConnectLocalHostBridge?: boolean;
+  /** 可选覆盖本机 HostBridge 签发一次性流票据及标签 URL 查询所用的 `fetch` 实现（供单测注入）。 */
+  hostBridgeFetchImpl?: typeof fetch;
   enableTray?: boolean;
   enableSingleInstanceLock?: boolean;
   /**
@@ -86,6 +93,96 @@ export interface ElloDesktopAppHandle {
 }
 
 const WINDOW_THEME_CACHE_FILENAME = 'window-theme.json';
+
+function isLoopbackBridgeHost(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase();
+  if (lower === 'localhost' || lower === '::1' || lower === '[::1]') {
+    return true;
+  }
+  const parts = lower.split('.');
+  if (parts.length !== 4) return false;
+  for (const part of parts) {
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(part)) return false;
+    const value = Number(part);
+    if (value < 0 || value > 255) return false;
+  }
+  return Number(parts[0]) === 127;
+}
+
+/** 将本机回环 HTTP 端点转换为 `WS /v1/hosts/bridge` 地址；非回环地址拒绝自动连接。 */
+export function buildLocalHostBridgeUrl(httpBaseUrl: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(httpBaseUrl.trim());
+  } catch {
+    return null;
+  }
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    !isLoopbackBridgeHost(parsed.hostname)
+  ) {
+    return null;
+  }
+  const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${wsProto}//${parsed.host}/v1/hosts/bridge`;
+}
+
+async function requestLocalHostBridgeTicket(
+  httpBaseUrl: string,
+  tokenStore: DesktopTokenStore,
+  fetchImpl: typeof fetch,
+): Promise<string | null> {
+  let token: string;
+  try {
+    token = tokenStore.readLocalToken();
+  } catch {
+    return null;
+  }
+  const origin = new URL(httpBaseUrl).origin;
+  const res = await fetchImpl(
+    `${origin}/v1/auth/stream-ticket?channel=host_bridge`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    },
+  );
+  if (!res.ok) {
+    return null;
+  }
+  const payload = (await res.json()) as { ticket?: unknown };
+  return typeof payload.ticket === 'string' && payload.ticket.trim()
+    ? payload.ticket.trim()
+    : null;
+}
+
+async function lookupLocalBrowserTabUrl(
+  httpBaseUrl: string,
+  browserTabId: string,
+  tokenStore: DesktopTokenStore,
+  fetchImpl: typeof fetch,
+): Promise<string | null> {
+  let token: string;
+  try {
+    token = tokenStore.readLocalToken();
+  } catch {
+    return null;
+  }
+  const origin = new URL(httpBaseUrl).origin;
+  const res = await fetchImpl(
+    `${origin}/v1/browser/tabs/${encodeURIComponent(browserTabId)}`,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    },
+  );
+  if (!res.ok) {
+    return null;
+  }
+  const payload = (await res.json()) as { url?: unknown };
+  return typeof payload.url === 'string' && payload.url.trim()
+    ? payload.url.trim()
+    : null;
+}
 
 function readPersistedThemeSource(
   userDataDir: string,
@@ -186,6 +283,10 @@ export function createElloDesktopApp(
 
   let startupThemeSource: DesktopThemeSource | undefined;
   let hostBridge: HostBridgeClient | null = null;
+  let hostBridgeConnectPromise: Promise<void> | null = null;
+  const autoConnectLocalBridge =
+    options.autoConnectLocalHostBridge ?? Boolean(options.manageLocalServer);
+  const bridgeFetchImpl = options.hostBridgeFetchImpl ?? globalThis.fetch;
 
   let unregisterIpc: (() => void) | null = null;
   let unsubscribeTabClosed: (() => void) | null = null;
@@ -194,6 +295,61 @@ export function createElloDesktopApp(
   let disposePromise: Promise<void> | null = null;
   let disposeFinished = false;
   const isDisposed = (): boolean => disposed;
+
+  const ensureLocalHostBridgeConnected = (
+    httpBaseUrl: string,
+  ): Promise<void> => {
+    if (isDisposed() || options.hostBridgeUrl || !autoConnectLocalBridge) {
+      return Promise.resolve();
+    }
+    const bridgeUrl = buildLocalHostBridgeUrl(httpBaseUrl);
+    if (!bridgeUrl) {
+      return Promise.resolve();
+    }
+    if (hostBridge && hostBridge.endpointUrl === bridgeUrl) {
+      return Promise.resolve();
+    }
+    if (hostBridgeConnectPromise) {
+      return hostBridgeConnectPromise;
+    }
+    const normalizedHttpOrigin = new URL(httpBaseUrl.trim()).origin;
+    hostBridgeConnectPromise = (async () => {
+      const { HostBridgeClient: HostBridgeClientCtor } =
+        await import('./host-bridge-client.js');
+      if (isDisposed()) return;
+      if (hostBridge && hostBridge.endpointUrl === bridgeUrl) {
+        return;
+      }
+      hostBridge?.dispose();
+      const client = new HostBridgeClientCtor({
+        bridgeUrl,
+        hostId: `desktop_${platform}`,
+        displayName: 'Ello Desktop',
+        ticketProvider: () =>
+          requestLocalHostBridgeTicket(
+            normalizedHttpOrigin,
+            tokenStore,
+            bridgeFetchImpl,
+          ),
+        lookupTabUrl: (tabId) =>
+          lookupLocalBrowserTabUrl(
+            normalizedHttpOrigin,
+            tabId,
+            tokenStore,
+            bridgeFetchImpl,
+          ),
+        windowManager,
+        cdpProxy,
+        webSocketFactory: options.webSocketFactory,
+        onLog: options.onLog,
+      });
+      hostBridge = client;
+      client.connect();
+    })().finally(() => {
+      hostBridgeConnectPromise = null;
+    });
+    return hostBridgeConnectPromise;
+  };
 
   const ensureMainWindow = async () => {
     const backgroundColor = resolveStartupBackgroundColor(
@@ -314,6 +470,9 @@ export function createElloDesktopApp(
         const discovered = tokenStore.readLocalServerDiscovery();
         return { url: discovered?.url ?? null, managedPid: null };
       },
+      onLocalServerConnected: (baseUrl) => {
+        void ensureLocalHostBridgeConnected(baseUrl).catch(() => undefined);
+      },
       showNotification: runtime.showNotification
         ? (notifyOpts) => {
             runtime.showNotification?.(notifyOpts);
@@ -346,7 +505,7 @@ export function createElloDesktopApp(
 
     await ensureMainWindow();
 
-    // 仅在配置了远端宿主桥接地址时按需懒加载 `HostBridgeClient`（17.5 KB），减轻本地冷启动解析开销。
+    // 显式配置了远端宿主桥接地址时按需连接；否则若本机 ello-server 已就绪，自动建立桌面 HostBridgeClient 连接实现同屏浏览器联动。
     if (options.hostBridgeUrl && !isDisposed()) {
       const { HostBridgeClient: HostBridgeClientCtor } =
         await import('./host-bridge-client.js');
@@ -357,8 +516,18 @@ export function createElloDesktopApp(
           windowManager,
           cdpProxy,
           webSocketFactory: options.webSocketFactory,
+          onLog: options.onLog,
         });
         hostBridge.connect();
+      }
+    } else if (autoConnectLocalBridge && !isDisposed()) {
+      const srv = managedServer.getStatus();
+      const discoveredUrl =
+        srv.mode === 'managed' || srv.mode === 'external'
+          ? srv.url
+          : (tokenStore.readLocalServerDiscovery()?.url ?? null);
+      if (discoveredUrl) {
+        await ensureLocalHostBridgeConnected(discoveredUrl);
       }
     }
 
