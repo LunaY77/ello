@@ -507,3 +507,163 @@ func TestComputerExecuteActionPIDOnlyBlocksL3Response(t *testing.T) {
 		}
 	}
 }
+
+func TestComputerForegroundInlineWaiterApprovalDenyTimeoutAndSingleUseConsume(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	dbPair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("open sqlite db: %v", err)
+	}
+	t.Cleanup(func() { _ = dbPair.Close() })
+	botID, sessionID, _ := seedTestFixtures(t, dbPair)
+
+	inboxSvc, err := inbox.NewService(dbPair, nil)
+	if err != nil {
+		t.Fatalf("new inbox service: %v", err)
+	}
+	waiters := inbox.NewAskWaiterRegistry()
+	dispatcher := newFakeHostDispatcher()
+	dispatcher.registerHost(t, "mac_waiter", []protocol.Capability{protocol.CapabilityMacOSComputerUse}, "", "darwin")
+	dispatcher.callFunc = func(_ context.Context, _, _ string, _ any) (json.RawMessage, error) {
+		return json.RawMessage(`{"ok":true,"effect":"confirmed","route":"ax_direct","delivery_mode":"foreground","summary":"clicked"}`), nil
+	}
+
+	svc := computer.NewComputerService(computer.ServiceConfig{
+		ElloHome:    tmp,
+		Dispatcher:  dispatcher,
+		Permissions: permission.NewEngine(nil, nil),
+		Inbox:       inboxSvc,
+		Waiters:     waiters,
+		Redactor:    eventbus.NewSecretRedactor(),
+		LookupEnv:   func(string) (string, bool) { return "1", true },
+	})
+
+	waitPending := func(exclude map[string]struct{}) inbox.ItemView {
+		t.Helper()
+		st := inbox.StatePending
+		kd := inbox.KindComputerForeground
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			page, err := inboxSvc.ListItems(ctx, inbox.ListOptions{
+				State:     &st,
+				Kind:      &kd,
+				SessionID: &sessionID,
+				Limit:     50,
+			})
+			if err == nil {
+				for _, it := range page.Items {
+					if _, skip := exclude[it.ID]; !skip {
+						return it
+					}
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for pending computer_foreground card")
+		return inbox.ItemView{}
+	}
+
+	notes := "Notes"
+	req := computer.ActionRequest{
+		Action:       computer.ComputerActionClick,
+		App:          &notes,
+		DeliveryMode: computer.DeliveryForeground,
+	}
+	waitExec := computer.ExecutionContext{
+		BotID:                 botID,
+		SessionID:             &sessionID,
+		SessionPermissionMode: permission.ModeAcceptEdits,
+		CallerKey:             "caller_waiter",
+		WaitForApproval:       true,
+	}
+
+	// 1. Inline approve wakes and executes in the same request.
+	type compOutcome struct {
+		res computer.ActionResult
+		err error
+	}
+	ch1 := make(chan compOutcome, 1)
+	go func() {
+		res, e := svc.ExecuteAction(ctx, req, waitExec)
+		ch1 <- compOutcome{res: res, err: e}
+	}()
+	card1 := waitPending(nil)
+	res1, err := inboxSvc.Resolve(ctx, card1.ID, inbox.ResolveInput{
+		Decision:            "allow",
+		ExpectedArgsHash:    card1.ArgsHash,
+		RequireHighRiskHash: true,
+	})
+	if err != nil {
+		t.Fatalf("resolve card1 allow: %v", err)
+	}
+	if !waiters.Notify(card1.ID, res1) {
+		t.Fatalf("expected waiter registered for %s", card1.ID)
+	}
+	out1 := <-ch1
+	if out1.err != nil || !out1.res.OK || out1.res.ApprovalRequired {
+		t.Fatalf("expected inline-approved computer action to succeed, got res=%+v err=%v", out1.res, out1.err)
+	}
+
+	// 2. Inline deny wakes with PERMISSION_DENIED (ApprovalRequired=false).
+	ch2 := make(chan compOutcome, 1)
+	go func() {
+		res, e := svc.ExecuteAction(ctx, req, waitExec)
+		ch2 <- compOutcome{res: res, err: e}
+	}()
+	card2 := waitPending(map[string]struct{}{card1.ID: {}})
+	res2, err := inboxSvc.Resolve(ctx, card2.ID, inbox.ResolveInput{
+		Decision:            "deny",
+		ExpectedArgsHash:    card2.ArgsHash,
+		RequireHighRiskHash: true,
+	})
+	if err != nil {
+		t.Fatalf("resolve card2 deny: %v", err)
+	}
+	waiters.Notify(card2.ID, res2)
+	out2 := <-ch2
+	if out2.err != nil || out2.res.OK || out2.res.ApprovalRequired || out2.res.ErrorCode == nil || *out2.res.ErrorCode != "PERMISSION_DENIED" {
+		t.Fatalf("expected PERMISSION_DENIED on human deny, got res=%+v err=%v", out2.res, out2.err)
+	}
+
+	// 3. Timeout -> pending dedup -> out-of-band approve -> single-use consume -> next call creates new card.
+	timeoutExec := waitExec
+	timeoutExec.ApprovalWaitTimeout = 40 * time.Millisecond
+	tRes, err := svc.ExecuteAction(ctx, req, timeoutExec)
+	if err != nil || tRes.OK || !tRes.ApprovalRequired || tRes.ApprovalInboxItemID == nil || tRes.ErrorCode == nil || *tRes.ErrorCode != "APPROVAL_REQUIRED" {
+		t.Fatalf("expected APPROVAL_REQUIRED on timeout, got res=%+v err=%v", tRes, err)
+	}
+	pendingID := *tRes.ApprovalInboxItemID
+
+	nonBlockExec := waitExec
+	nonBlockExec.WaitForApproval = false
+	dedupRes, err := svc.ExecuteAction(ctx, req, nonBlockExec)
+	if err != nil || dedupRes.ApprovalInboxItemID == nil || *dedupRes.ApprovalInboxItemID != pendingID {
+		t.Fatalf("expected pending dedup to reuse %s, got res=%+v err=%v", pendingID, dedupRes, err)
+	}
+
+	item, err := inboxSvc.GetItem(ctx, pendingID)
+	if err != nil {
+		t.Fatalf("get pending item: %v", err)
+	}
+	if _, err := inboxSvc.Resolve(ctx, pendingID, inbox.ResolveInput{
+		Decision:            "allow",
+		ExpectedArgsHash:    item.ArgsHash,
+		RequireHighRiskHash: true,
+	}); err != nil {
+		t.Fatalf("resolve pending out-of-band: %v", err)
+	}
+
+	retryRes, err := svc.ExecuteAction(ctx, req, waitExec)
+	if err != nil || !retryRes.OK {
+		t.Fatalf("expected single-use consumption retry to succeed, got res=%+v err=%v", retryRes, err)
+	}
+
+	replayRes, err := svc.ExecuteAction(ctx, req, nonBlockExec)
+	if err != nil || replayRes.OK || !replayRes.ApprovalRequired || replayRes.ApprovalInboxItemID == nil || *replayRes.ApprovalInboxItemID == pendingID {
+		t.Fatalf("expected fresh card after single-use consumption, got res=%+v err=%v", replayRes, err)
+	}
+}

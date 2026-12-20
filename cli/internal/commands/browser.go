@@ -6,11 +6,21 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/LunaY77/ello/cli/internal/api"
 	"github.com/LunaY77/ello/cli/internal/transport"
+)
+
+// browserApprovalWaitTimeout reserves a 5-minute interactive approval window
+// on internal browser action/batch requests so human review of browser_write
+// cards does not trigger premature 30s client timeouts.
+const (
+	browserApprovalWaitTimeout = 5 * time.Minute
+	browserBatchDefaultStepMS  = 15000
+	browserBatchMaxActionWait  = 10 * time.Minute
 )
 
 func newBrowserCmd(rt *cliRuntime) *cobra.Command {
@@ -386,7 +396,8 @@ func newBrowserActionCmd(rt *cliRuntime) *cobra.Command {
 			if strings.TrimSpace(secretRef) != "" {
 				req.SecretRef = &api.BrowserSecretRef{SecretRef: strings.TrimSpace(secretRef)}
 			}
-			client, _, err := rt.bridgeClient(cmd, hint)
+			actionTimeout := time.Duration(timeoutMS) * time.Millisecond
+			client, _, err := rt.bridgeClientWithTimeout(cmd, hint, browserApprovalWaitTimeout+actionTimeout+waitTimeoutBuffer)
 			if err != nil {
 				return err
 			}
@@ -430,7 +441,8 @@ func newBrowserBatchCmd(rt *cliRuntime) *cobra.Command {
 			if err != nil {
 				return rt.failValidation(err.Error(), hint)
 			}
-			client, _, err := rt.bridgeClient(cmd, hint)
+			batchTimeout := browserApprovalWaitTimeout + estimateBatchExecutionTimeout(stepsRaw) + waitTimeoutBuffer
+			client, _, err := rt.bridgeClientWithTimeout(cmd, hint, batchTimeout)
 			if err != nil {
 				return err
 			}
@@ -466,6 +478,28 @@ func parseBrowserStepsJSON(raw string) (json.RawMessage, error) {
 		return nil, fmt.Errorf("--steps-json must contain at least one action object")
 	}
 	return json.RawMessage(bytes.TrimSpace([]byte(trimmed))), nil
+}
+
+func estimateBatchExecutionTimeout(stepsRaw json.RawMessage) time.Duration {
+	var steps []struct {
+		TimeoutMS int `json:"timeout_ms"`
+	}
+	if err := json.Unmarshal(stepsRaw, &steps); err != nil || len(steps) == 0 {
+		return time.Duration(browserBatchDefaultStepMS) * time.Millisecond
+	}
+	var totalMS int64
+	for _, st := range steps {
+		ms := st.TimeoutMS
+		if ms <= 0 {
+			ms = browserBatchDefaultStepMS
+		}
+		totalMS += int64(ms)
+	}
+	dur := time.Duration(totalMS) * time.Millisecond
+	if dur > browserBatchMaxActionWait {
+		return browserBatchMaxActionWait
+	}
+	return dur
 }
 
 func newBrowserCloseCmd(rt *cliRuntime) *cobra.Command {

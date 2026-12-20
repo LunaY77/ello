@@ -24,6 +24,7 @@ type ServiceConfig struct {
 	Dispatcher     ports.HostBridgeDispatcher
 	Permissions    ports.PermissionEvaluator
 	Inbox          ports.InboxStore
+	Waiters        *botinbox.AskWaiterRegistry
 	SecretResolver ports.SecretResolver
 	Redactor       *eventbus.SecretRedactor
 	ScreenBounds   *ScreenRegionBounds
@@ -40,6 +41,8 @@ type Service struct {
 	dispatcher     ports.HostBridgeDispatcher
 	permissions    ports.PermissionEvaluator
 	inbox          ports.InboxStore
+	waiters        *botinbox.AskWaiterRegistry
+	approvals      *ports.ApprovalCoordinator
 	secretResolver ports.SecretResolver
 	redactor       *eventbus.SecretRedactor
 	screenBounds   *ScreenRegionBounds
@@ -76,6 +79,8 @@ func NewComputerService(cfg ServiceConfig) *Service {
 		dispatcher:     cfg.Dispatcher,
 		permissions:    cfg.Permissions,
 		inbox:          cfg.Inbox,
+		waiters:        cfg.Waiters,
+		approvals:      ports.NewApprovalCoordinator(clock),
 		secretResolver: cfg.SecretResolver,
 		redactor:       redactor,
 		screenBounds:   cfg.ScreenBounds,
@@ -204,7 +209,7 @@ func (s *Service) CaptureSnapshot(
 	if err := s.preflightComputerRead(req.Validate(), ports.DerefStr(req.App), ports.DerefStr(req.BundleID), normCtx, "computer.snapshot", "snapshot"); err != nil {
 		return SnapshotResult{}, err
 	}
-	allowed, _, denyReason, err := s.checkApprovalGate(
+	outcome, err := s.checkApprovalGate(
 		ctx, "computer_state", ports.FirstNonEmpty(ports.DerefStr(req.App), ports.DerefStr(req.BundleID), "Window"),
 		ports.FirstNonEmpty(ports.DerefStr(req.BundleID), ports.DerefStr(req.App), "window"),
 		false, false, "Read accessibility snapshot", req, normCtx,
@@ -213,9 +218,12 @@ func (s *Service) CaptureSnapshot(
 		s.recordAudit(normCtx, "computer.snapshot", "snapshot", "", "blocked", err, nil)
 		return SnapshotResult{}, err
 	}
-	if !allowed {
+	if !outcome.Allowed {
 		code := "PERMISSION_DENIED"
-		msg := ports.FirstNonEmpty(denyReason, "Computer snapshot requires approval or was denied.")
+		if outcome.ApprovalRequired {
+			code = "APPROVAL_REQUIRED"
+		}
+		msg := ports.FirstNonEmpty(outcome.Reason, "Computer snapshot requires approval or was denied.")
 		return SnapshotResult{
 			OK: false, Driver: "cua-driver", AppName: req.App, BundleID: req.BundleID, WindowID: req.WindowID,
 			Elements: []SnapshotElement{}, ErrorCode: &code, ErrorMessage: &msg,
@@ -301,7 +309,7 @@ func (s *Service) CaptureScreenshot(
 	if requiresFG {
 		toolName = "computer_foreground"
 	}
-	allowed, approvalID, denyReason, err := s.checkApprovalGate(
+	outcome, err := s.checkApprovalGate(
 		ctx, toolName, ports.FirstNonEmpty(ports.DerefStr(req.App), ports.DerefStr(req.BundleID), "Desktop"),
 		ports.FirstNonEmpty(ports.DerefStr(req.BundleID), ports.DerefStr(req.App), "desktop"),
 		requiresFG, false, fmt.Sprintf("Capture %s screenshot", scope), req, normCtx,
@@ -310,15 +318,15 @@ func (s *Service) CaptureScreenshot(
 		s.recordAudit(normCtx, "computer.screenshot", "screenshot", "", "blocked", err, nil)
 		return ScreenshotResult{}, err
 	}
-	if !allowed {
+	if !outcome.Allowed {
 		code := "PERMISSION_DENIED"
-		if approvalID != nil {
+		if outcome.ApprovalRequired {
 			code = "APPROVAL_REQUIRED"
 		}
-		msg := ports.FirstNonEmpty(denyReason, "Computer screenshot requires approval or was denied.")
+		msg := ports.FirstNonEmpty(outcome.Reason, "Computer screenshot requires approval or was denied.")
 		return ScreenshotResult{
 			OK: false, Driver: "cua-driver", Scope: scope, AppName: req.App, BundleID: req.BundleID, WindowID: req.WindowID,
-			ApprovalRequired: approvalID != nil, ApprovalInboxItemID: approvalID,
+			ApprovalRequired: outcome.ApprovalRequired, ApprovalInboxItemID: outcome.ApprovalInboxItemID,
 			ErrorCode: &code, ErrorMessage: &msg,
 		}, nil
 	}
@@ -394,7 +402,7 @@ func (s *Service) ExecuteAction(
 		toolName = "computer_foreground"
 	}
 	summary := fmt.Sprintf("computer %s on %s (scope=%s, delivery=%s)", req.Action, targetLabel, req.EffectiveScope(), req.EffectiveDeliveryMode())
-	allowed, approvalID, denyReason, err := s.checkApprovalGate(
+	outcome, err := s.checkApprovalGate(
 		ctx, toolName, ports.FirstNonEmpty(ports.DerefStr(req.App), targetLabel), ports.FirstNonEmpty(ports.DerefStr(req.BundleID), targetLabel),
 		requiresFG, true, summary, req.BuildSafeAudit(), normCtx,
 	)
@@ -402,9 +410,13 @@ func (s *Service) ExecuteAction(
 		s.recordAudit(normCtx, "computer.action", string(req.Action), "", "blocked", err, auditArgs)
 		return ActionResult{}, err
 	}
-	if !allowed {
-		s.recordAudit(normCtx, "computer.action", string(req.Action), "", "approval_required", nil, auditArgs)
-		return approvalBlockedComputerResult(req, approvalID, denyReason), nil
+	if !outcome.Allowed {
+		auditOutcome := "denied"
+		if outcome.ApprovalRequired {
+			auditOutcome = "approval_required"
+		}
+		s.recordAudit(normCtx, "computer.action", string(req.Action), "", auditOutcome, nil, auditArgs)
+		return approvalBlockedComputerResult(req, outcome.ApprovalRequired, outcome.ApprovalInboxItemID, outcome.Reason), nil
 	}
 
 	// Layer 1: Honest capability routing (macos_computer_use required; offline -> 503).
@@ -639,8 +651,9 @@ func (s *Service) resolveComputerSecret(ctx context.Context, ref *ports.SecretRe
 }
 
 // checkApprovalGate enforces Fail-Closed Layer 3 HITL approval: a nil
-// PermissionEvaluator always denies, and an ASK decision creates a
-// computer_foreground Inbox card and blocks execution until approved.
+// PermissionEvaluator always denies, and an ASK decision delegates to
+// ApprovalCoordinator for single-use approved consumption, pending dedup,
+// and optional inline AskWaiterRegistry blocking.
 func (s *Service) checkApprovalGate(
 	ctx context.Context,
 	tool, appName, bundleID string,
@@ -648,9 +661,13 @@ func (s *Service) checkApprovalGate(
 	summary string,
 	safeArgs any,
 	execCtx ExecutionContext,
-) (bool, *string, string, error) {
+) (ports.ApprovalOutcome, error) {
 	if s.permissions == nil {
-		return false, nil, "Permission evaluator is not configured (fail-closed).", nil
+		return ports.ApprovalOutcome{
+			Allowed:          false,
+			ApprovalRequired: false,
+			Reason:           "Permission evaluator is not configured (fail-closed).",
+		}, nil
 	}
 	writeFlag := isWrite
 	decision, err := s.permissions.Enforce(
@@ -668,20 +685,24 @@ func (s *Service) checkApprovalGate(
 		execCtx.BotPermissionMode,
 	)
 	if err != nil {
-		return false, nil, "", err
+		return ports.ApprovalOutcome{}, err
 	}
 	if decision.Action == permission.ActionAllow {
-		return true, nil, "", nil
+		return ports.ApprovalOutcome{Allowed: true}, nil
 	}
 	if decision.Action == permission.ActionDeny {
-		return false, nil, decision.Reason, nil
+		return ports.ApprovalOutcome{Allowed: false, ApprovalRequired: false, Reason: decision.Reason}, nil
 	}
 	if s.inbox == nil {
-		return false, nil, "HITL inbox store is not configured (fail-closed).", nil
+		return ports.ApprovalOutcome{
+			Allowed:          false,
+			ApprovalRequired: false,
+			Reason:           "HITL inbox store is not configured (fail-closed).",
+		}, nil
 	}
 	argsRaw, err := json.Marshal(safeArgs)
 	if err != nil {
-		return false, nil, "", fmt.Errorf("encode computer_foreground args: %w", err)
+		return ports.ApprovalOutcome{}, fmt.Errorf("encode computer_foreground args: %w", err)
 	}
 	reqFG := requiresForeground
 	payloadRaw, err := json.Marshal(struct {
@@ -698,22 +719,20 @@ func (s *Service) checkApprovalGate(
 		ActionArgs:         argsRaw,
 	})
 	if err != nil {
-		return false, nil, "", fmt.Errorf("encode computer_foreground payload: %w", err)
+		return ports.ApprovalOutcome{}, fmt.Errorf("encode computer_foreground payload: %w", err)
 	}
-	item, err := s.inbox.CreateItem(ctx, botinbox.CreateItemInput{
-		Kind:      botinbox.KindComputerForeground,
-		BotID:     execCtx.BotID,
-		SessionID: execCtx.SessionID,
-		RunID:     execCtx.RunID,
-		Title:     fmt.Sprintf("Approve computer action on %s", appName),
-		Summary:   summary,
-		Payload:   payloadRaw,
+	return s.approvals.Evaluate(ctx, s.inbox, s.waiters, ports.ApprovalRequest{
+		Kind:            botinbox.KindComputerForeground,
+		BotID:           execCtx.BotID,
+		SessionID:       execCtx.SessionID,
+		RunID:           execCtx.RunID,
+		Title:           fmt.Sprintf("Approve computer action on %s", appName),
+		Summary:         summary,
+		Payload:         payloadRaw,
+		DenyReason:      decision.Reason,
+		WaitForApproval: execCtx.WaitForApproval,
+		WaitTimeout:     execCtx.ApprovalWaitTimeout,
 	})
-	if err != nil {
-		return false, nil, "", err
-	}
-	id := item.ID
-	return false, &id, decision.Reason, nil
 }
 
 func (s *Service) translateRPCError(err error, action string, extraSecrets []string) error {
@@ -1023,13 +1042,16 @@ func sanitizeSnapshotElements(redactor *eventbus.SecretRedactor, raw []SnapshotE
 	return out
 }
 
-func approvalBlockedComputerResult(req ActionRequest, approvalID *string, denyReason string) ActionResult {
+func approvalBlockedComputerResult(req ActionRequest, approvalRequired bool, approvalID *string, denyReason string) ActionResult {
 	code := "PERMISSION_DENIED"
-	if approvalID != nil {
+	if approvalRequired {
 		code = "APPROVAL_REQUIRED"
 	}
 	msg := ports.FirstNonEmpty(denyReason, "Computer action requires approval or was denied.")
 	hint := "Wait for user approval in Inbox before retrying."
+	if !approvalRequired {
+		hint = "User denied or policy blocked this computer action."
+	}
 	return ActionResult{
 		OK:       false,
 		Driver:   "cua-driver",
@@ -1045,7 +1067,7 @@ func approvalBlockedComputerResult(req ActionRequest, approvalID *string, denyRe
 			DeliveryMode: string(req.EffectiveDeliveryMode()),
 			FollowUpHint: &hint,
 		},
-		ApprovalRequired:    approvalID != nil,
+		ApprovalRequired:    approvalRequired,
 		ApprovalInboxItemID: approvalID,
 		ErrorCode:           &code,
 		ErrorMessage:        &msg,

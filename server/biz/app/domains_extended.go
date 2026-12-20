@@ -4,13 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	hertzapp "github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 
 	"github.com/LunaY77/ello/server/biz/dal"
+	dalmodel "github.com/LunaY77/ello/server/biz/dal/model"
 	autohandler "github.com/LunaY77/ello/server/biz/handler/automation"
 	connhandler "github.com/LunaY77/ello/server/biz/handler/connector"
 	hbhandler "github.com/LunaY77/ello/server/biz/handler/hostbridge"
@@ -24,6 +28,7 @@ import (
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
 	"github.com/LunaY77/ello/server/biz/service/automation/browser"
 	"github.com/LunaY77/ello/server/biz/service/automation/computer"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/biz/service/connector/core"
 	"github.com/LunaY77/ello/server/biz/service/connector/feishu"
 	"github.com/LunaY77/ello/server/biz/service/connector/github"
@@ -33,6 +38,8 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/routing"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
+	"github.com/LunaY77/ello/server/biz/service/permission"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 )
 
 func initExtendedDomains(
@@ -91,6 +98,7 @@ func initAutomationDomain(
 		HeadlessPool:         pool,
 		Permissions:          b.permissionEng,
 		Inbox:                b.inboxSvc,
+		Waiters:              b.askWaiters,
 		SessionBus:           b.sessionSvc.Bus(),
 		Realtime:             rtBridge,
 		SessionWaker:         &browserHandoffSessionWaker{db: pair, sessions: b.sessionSvc},
@@ -113,6 +121,7 @@ func initAutomationDomain(
 		Dispatcher:  b.hostBridge,
 		Permissions: b.permissionEng,
 		Inbox:       b.inboxSvc,
+		Waiters:     b.askWaiters,
 		Redactor:    redactor.Redactor(),
 	})
 
@@ -299,6 +308,7 @@ func mountExtendedPublicRouters(
 
 func mountExtendedInternalRouters(
 	ih *server.Hertz,
+	pair *dal.DBPair,
 	domains *domainBundle,
 	drain *DrainState,
 	redactor *SecretRedactorAdapter,
@@ -314,8 +324,10 @@ func mountExtendedInternalRouters(
 	orchrouter.RegisterInternal(ih, orchHandler, internalAuthMW...)
 
 	autoHandler := autohandler.NewHandler(autohandler.Config{
-		Browser:  domains.browserSvc,
-		Computer: domains.computerSvc,
+		Browser:                    domains.browserSvc,
+		Computer:                   domains.computerSvc,
+		ResolveInternalExecContext: makeInternalAutomationExecContextResolver(pair, domains.dataDir),
+		ApprovalWaitTimeout:        resolveBrowserApprovalWaitTimeout(),
 	})
 	autorouter.RegisterInternalProtected(ih, autoHandler, internalAuthMW...)
 
@@ -326,4 +338,98 @@ func mountExtendedInternalRouters(
 		Redactor:     redactor.Redactor(),
 	})
 	connrouter.RegisterInternal(ih, connHandler, internalAuthMW...)
+}
+
+// makeInternalAutomationExecContextResolver resolves live Session > Bot > Global
+// permission tiers and computer_target defaults for internal Agent Bridge
+// browser actions, enabling full_access and smart_auto policies without leaking
+// DAL dependencies into biz/handler/automation.
+func makeInternalAutomationExecContextResolver(
+	pair *dal.DBPair,
+	dataDir string,
+) autohandler.InternalExecContextResolver {
+	return func(ctx context.Context, scope *workitem.InternalCallerScope) autohandler.InternalExecContextResolved {
+		globalPerm := scheduler.ReadGlobalDefaultPermissionMode(ctx, pair)
+		var (
+			sessRow *dalmodel.Session
+			botRow  *dalmodel.Bot
+		)
+		if pair != nil && scope != nil {
+			if sid := strings.TrimSpace(scope.SessionID); sid != "" {
+				if row, err := pair.ReaderQuery.Session.WithContext(ctx).
+					Where(pair.ReaderQuery.Session.ID.Eq(sid)).First(); err == nil {
+					sessRow = row
+				}
+			}
+			if bid := strings.TrimSpace(scope.BotID); bid != "" {
+				if row, err := pair.ReaderQuery.Bot.WithContext(ctx).
+					Where(pair.ReaderQuery.Bot.ID.Eq(bid)).First(); err == nil {
+					botRow = row
+				}
+			}
+		}
+
+		safeSess := sessRow
+		if safeSess == nil {
+			safeSess = &dalmodel.Session{}
+		}
+		eff := scheduler.ResolveEffectiveConfig(safeSess, botRow, globalPerm)
+
+		sessionMode := permission.ModeInherit
+		if sessRow != nil && sessRow.PermissionModeOverride != nil {
+			if m := parseConcretePermissionMode(*sessRow.PermissionModeOverride); m != "" {
+				sessionMode = m
+			}
+		}
+		botMode := permission.ModeInherit
+		if botRow != nil {
+			if m := parseConcretePermissionMode(botRow.DefaultPermissionMode); m != "" {
+				botMode = m
+			}
+		}
+
+		var compTarget *string
+		if ct := strings.TrimSpace(eff.ComputerTarget); ct != "" {
+			compTarget = &ct
+		}
+		return autohandler.InternalExecContextResolved{
+			SessionPermissionMode: sessionMode,
+			BotPermissionMode:     botMode,
+			PermissionPolicy: permission.Policy{
+				ElloHome:        dataDir,
+				DefaultMode:     permission.Mode(globalPerm),
+				AllowFullAccess: true,
+			},
+			ComputerTarget: compTarget,
+		}
+	}
+}
+
+func parseConcretePermissionMode(raw string) permission.Mode {
+	switch permission.Mode(strings.TrimSpace(raw)) {
+	case permission.ModeAsk, permission.ModeAcceptEdits, permission.ModeSmartAuto, permission.ModeFullAccess:
+		return permission.Mode(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
+// resolveBrowserApprovalWaitTimeout parses an optional bounded millisecond
+// override (ELLO_BROWSER_APPROVAL_WAIT_TIMEOUT_MS) for internal browser
+// approval waits; unset or invalid values return 0 so autohandler applies its
+// 5-minute default.
+func resolveBrowserApprovalWaitTimeout() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("ELLO_BROWSER_APPROVAL_WAIT_TIMEOUT_MS"))
+	if raw == "" {
+		return 0
+	}
+	ms, err := strconv.Atoi(raw)
+	if err != nil || ms < 100 {
+		return 0
+	}
+	const maxWaitMS = 30 * 60 * 1000
+	if ms > maxWaitMS {
+		ms = maxWaitMS
+	}
+	return time.Duration(ms) * time.Millisecond
 }

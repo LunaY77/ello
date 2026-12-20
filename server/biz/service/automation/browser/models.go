@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/LunaY77/ello/server/biz/service/automation/ports"
 	"github.com/LunaY77/ello/server/biz/service/permission"
@@ -413,6 +414,14 @@ type ExecutionContext struct {
 	PreferredHostID       *string
 	Harness               sse.HarnessID
 	Actor                 string
+	// WaitForApproval instructs browser_write approval gates to block inline
+	// on AskWaiterRegistry (when configured) until the human approves/denies
+	// or ctx is cancelled, instead of immediately returning APPROVAL_REQUIRED.
+	WaitForApproval bool
+	// ApprovalWaitTimeout caps how long an inline approval waiter blocks before
+	// discarding the waiter and returning APPROVAL_REQUIRED with the pending card.
+	// Zero inherits ctx's deadline without adding an extra cap.
+	ApprovalWaitTimeout time.Duration
 }
 
 // Normalized returns a copy of c populated with safe defaults.

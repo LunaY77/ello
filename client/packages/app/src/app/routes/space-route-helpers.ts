@@ -77,6 +77,16 @@ export function resolveWorkspaceContextSessionId(params: {
     if (otherActive?.kind === 'draft') {
       return null;
     }
+    // 右分屏文件查看器标签（kind === 'file'）在分屏配对场景下始终跟随对侧当前激活的主对话上下文，
+    // 避免首次从 Home 打开文件后切到新建已物化侧聊时，点击代码分屏导致批注仍回落到旧的 focused.sessionId。
+    if (focused.kind === 'file') {
+      if (otherActive?.kind === 'session' && otherActive.sessionId) {
+        return otherActive.sessionId;
+      }
+      if (otherActive?.kind === 'home') {
+        return homeSessionId;
+      }
+    }
     if (focused.sessionId) {
       return focused.sessionId;
     }
@@ -319,4 +329,30 @@ export function resolveCompanionChatDraftKey(params: {
   if (contextSessionId) return draftKey(contextSessionId);
   if (homeSessionId) return draftKey(homeSessionId);
   return botId ? `new:bot:${botId}` : draftKey(null);
+}
+
+/**
+ * 解析单个标签页应绑定的上下文会话 ID。
+ * - 草稿标签（`draft`）以及与草稿子会话配对的工具分屏标签（`file`/`browser`，`companionDraftKey` 以 `draft:` 开头）
+ *   严格返回 `null`，避免草稿态批注或工具动作污染 `Home` 会话；
+ * - 文件查看器标签（`file`）始终跟随当前工作区激活主对话上下文 `contextSessionId`，
+ *   不优先取首次打开文件时固化在 `tab.sessionId` 上的旧会话 ID（避免从 `Home` 开文件后切到已物化侧聊时批注仍发回 `Home`）；
+ * - 其余工具标签优先保留自身 `tab.sessionId`，缺失时回退 `contextSessionId`。
+ */
+export function resolveTabContextSessionId(params: {
+  tab: Pick<SpaceTab, 'kind' | 'sessionId'>;
+  contextSessionId: string | null;
+  companionDraftKey: string;
+}): string | null {
+  const { tab, contextSessionId, companionDraftKey } = params;
+  const isCompanionDraftTool =
+    (tab.kind === 'file' || tab.kind === 'browser') &&
+    companionDraftKey.startsWith('draft:');
+  if (tab.kind === 'draft' || isCompanionDraftTool) {
+    return null;
+  }
+  if (tab.kind === 'file') {
+    return contextSessionId;
+  }
+  return tab.sessionId ?? contextSessionId;
 }

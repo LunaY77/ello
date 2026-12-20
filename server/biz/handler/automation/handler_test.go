@@ -24,6 +24,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/biz/service/permission"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
@@ -564,5 +565,218 @@ func TestInternalBrowserProfilesAndAutoDefaultOpen(t *testing.T) {
 	}
 	if err := json.Unmarshal(wFiltered.Body.Bytes(), &filteredResp); err != nil || len(filteredResp.Data.Items) != 2 {
 		t.Fatalf("expected 2 global profiles, got err=%v body=%s", err, wFiltered.Body.String())
+	}
+}
+
+func TestInternalBrowserThreeTierPermissionsAndInlineApproval(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	ctx := context.Background()
+	dbPair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = dbPair.Close() })
+
+	now := dbPair.NowISO()
+	botID, sessionID := "bot_perm3", "sess_perm3"
+	if err := dbPair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
+			ID: botID, Name: "perm3-bot", NameKey: "perm3-bot", Role: "worker",
+			DefaultPermissionMode: "full_access",
+			ComputerTarget:        "cloud",
+			ToolsConfigJSON:       "{}", AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}",
+			MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		if err := tx.Session.WithContext(ctx).Create(&model.Session{
+			ID: sessionID, SessionKind: "home", BotID: botID, HarnessID: "native", Title: "perm3-sess", CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		if err := tx.Run.WithContext(ctx).Create(&model.Run{
+			ID: "run_perm3", SessionID: sessionID, BotID: botID, HarnessID: "native",
+			Status: "running", TriggerKind: "user", CreatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}); err != nil {
+		t.Fatalf("seed db: %v", err)
+	}
+
+	inboxSvc, err := inbox.NewService(dbPair, nil)
+	if err != nil {
+		t.Fatalf("inbox svc: %v", err)
+	}
+	waiters := inbox.NewAskWaiterRegistry()
+	redactor := eventbus.NewSecretRedactor()
+	runner := &stubRunner{
+		fn: func(_ []string, _ []byte) (browser.SubprocessResult, error) {
+			return browser.SubprocessResult{ExitCode: 0, Stdout: `{"ok":true,"output":"real-write-ok","url":"http://127.0.0.1:3000/page"}`}, nil
+		},
+	}
+	driver := browser.NewHeadlessDriver("agent-browser", runner, redactor)
+	pool := browser.NewHeadlessBrowserPool(tmp, driver, browser.HeadlessBrowserPoolConfig{}, nil)
+	browserSvc, err := browser.NewBrowserService(browser.ServiceConfig{
+		DB:           dbPair,
+		Driver:       driver,
+		HeadlessPool: pool,
+		Permissions:  permission.NewEngine(nil, nil),
+		Inbox:        inboxSvc,
+		Waiters:      waiters,
+		Redactor:     redactor,
+	})
+	if err != nil {
+		t.Fatalf("browser svc: %v", err)
+	}
+	if err := browserSvc.EnsureDefaultProfile(ctx); err != nil {
+		t.Fatalf("ensure default profile: %v", err)
+	}
+
+	opt := config.NewOptions(nil)
+	opt.CustomBinder = pack.NewStrictBinder()
+	engine := route.NewEngine(opt)
+
+	h := NewHandler(Config{
+		Browser: browserSvc,
+		ResolveInternalExecContext: func(rctx context.Context, scope *workitem.InternalCallerScope) InternalExecContextResolved {
+			globalPerm := scheduler.ReadGlobalDefaultPermissionMode(rctx, dbPair)
+			sessRow, _ := dbPair.ReaderQuery.Session.WithContext(rctx).Where(dbPair.ReaderQuery.Session.ID.Eq(scope.SessionID)).First()
+			botRow, _ := dbPair.ReaderQuery.Bot.WithContext(rctx).Where(dbPair.ReaderQuery.Bot.ID.Eq(scope.BotID)).First()
+			eff := scheduler.ResolveEffectiveConfig(sessRow, botRow, globalPerm)
+			sessMode := permission.ModeInherit
+			if sessRow != nil && sessRow.PermissionModeOverride != nil && *sessRow.PermissionModeOverride != "" {
+				sessMode = permission.Mode(*sessRow.PermissionModeOverride)
+			}
+			botMode := permission.ModeInherit
+			if botRow != nil && botRow.DefaultPermissionMode != "" {
+				botMode = permission.Mode(botRow.DefaultPermissionMode)
+			}
+			ct := eff.ComputerTarget
+			return InternalExecContextResolved{
+				SessionPermissionMode: sessMode,
+				BotPermissionMode:     botMode,
+				PermissionPolicy: permission.Policy{
+					ElloHome:        tmp,
+					DefaultMode:     permission.Mode(globalPerm),
+					AllowFullAccess: true,
+				},
+				ComputerTarget: &ct,
+			}
+		},
+	})
+	autorouter.RegisterInternalProtected(engine, h, func(rctx context.Context, c *app.RequestContext) {
+		SetInternalCallerScope(c, &workitem.InternalCallerScope{
+			RunID:     "run_perm3",
+			SessionID: sessionID,
+			BotID:     botID,
+		})
+		c.Next(rctx)
+	})
+
+	// Open a tab (inherits bot computer_target=headless).
+	wOpen := doReq(engine, http.MethodPost, "/internal/v1/browser/open", `{"url":"http://127.0.0.1:3000/page"}`)
+	if wOpen.Code != http.StatusOK {
+		t.Fatalf("internal /open expected 200, got %d body=%s", wOpen.Code, wOpen.Body.String())
+	}
+	var opened struct {
+		OK   bool            `json:"ok"`
+		Data browser.TabView `json:"data"`
+	}
+	if err := json.Unmarshal(wOpen.Body.Bytes(), &opened); err != nil || !opened.OK {
+		t.Fatalf("decode open: %v body=%s", err, wOpen.Body.String())
+	}
+	tabID := opened.Data.BrowserTabID
+
+	countInbox := func() int {
+		t.Helper()
+		page, err := inboxSvc.ListItems(ctx, inbox.ListOptions{SessionID: &sessionID, Limit: 50})
+		if err != nil {
+			t.Fatalf("list inbox: %v", err)
+		}
+		return len(page.Items)
+	}
+
+	// 1. Bot full_access (Session inherit) -> fill/click/goto + batch bypass approval with 0 inbox items.
+	for _, body := range []string{
+		`{"browser_tab_id":"` + tabID + `","action":"fill","selector":"#name","value":"alice"}`,
+		`{"browser_tab_id":"` + tabID + `","action":"click","selector":"#submit"}`,
+		`{"browser_tab_id":"` + tabID + `","action":"goto","url":"https://example.com/landing"}`,
+	} {
+		w := doReq(engine, http.MethodPost, "/internal/v1/browser/action", body)
+		if w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte(`"ok":true`)) || bytes.Contains(w.Body.Bytes(), []byte(`"approval_required":true`)) {
+			t.Fatalf("full_access action %s failed: code=%d body=%s", body, w.Code, w.Body.String())
+		}
+	}
+	wBatch := doReq(engine, http.MethodPost, "/internal/v1/browser/batch", `{"browser_tab_id":"`+tabID+`","steps":[{"action":"fill","selector":"#a","value":"1"},{"action":"click","selector":"#go"}]}`)
+	if wBatch.Code != http.StatusOK || !bytes.Contains(wBatch.Body.Bytes(), []byte(`"completed_steps":2`)) {
+		t.Fatalf("full_access batch failed: code=%d body=%s", wBatch.Code, wBatch.Body.String())
+	}
+	if cnt := countInbox(); cnt != 0 {
+		t.Fatalf("full_access must create 0 inbox items, got %d", cnt)
+	}
+
+	// 2. Session override smart_auto (overriding Bot full_access):
+	//    localhost write auto-allows; external write triggers L2 approval (and inline waiter approves!).
+	if err := dbPair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		_, uErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessionID)).
+			Update(tx.Session.PermissionModeOverride, "smart_auto")
+		return nil, uErr
+	}); err != nil {
+		t.Fatalf("set session smart_auto: %v", err)
+	}
+	// Localhost tab write succeeds with 0 inbox cards.
+	if w := doReq(engine, http.MethodPost, "/internal/v1/browser/action",
+		`{"browser_tab_id":"`+tabID+`","action":"fill","selector":"#local","value":"ok"}`); w.Code != http.StatusOK || bytes.Contains(w.Body.Bytes(), []byte(`"approval_required":true`)) {
+		t.Fatalf("smart_auto localhost fill should auto-allow, got code=%d body=%s", w.Code, w.Body.String())
+	}
+	if cnt := countInbox(); cnt != 0 {
+		t.Fatalf("smart_auto localhost fill must create 0 inbox items, got %d", cnt)
+	}
+
+	// External goto under smart_auto triggers L2 browser_write card and blocks inline until approved.
+	extCh := make(chan *ut.ResponseRecorder, 1)
+	go func() {
+		extCh <- doReq(engine, http.MethodPost, "/internal/v1/browser/action",
+			`{"browser_tab_id":"`+tabID+`","action":"goto","url":"https://example.com/ext"}`)
+	}()
+
+	var extCard inbox.ItemView
+	deadline := time.Now().Add(5 * time.Second)
+	pendingState := inbox.StatePending
+	for time.Now().Before(deadline) {
+		select {
+		case early := <-extCh:
+			t.Fatalf("external smart_auto goto returned early without waiting: code=%d body=%s", early.Code, early.Body.String())
+		default:
+		}
+		page, err := inboxSvc.ListItems(ctx, inbox.ListOptions{State: &pendingState, SessionID: &sessionID, Limit: 20})
+		if err == nil && len(page.Items) > 0 {
+			extCard = page.Items[0]
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if extCard.ID == "" {
+		t.Fatalf("expected external smart_auto goto to create a pending browser_write card")
+	}
+	resExt, err := inboxSvc.Resolve(ctx, extCard.ID, inbox.ResolveInput{
+		Decision:            "allow",
+		ExpectedArgsHash:    extCard.ArgsHash,
+		RequireHighRiskHash: true,
+	})
+	if err != nil {
+		t.Fatalf("resolve external card: %v", err)
+	}
+	if !waiters.Notify(extCard.ID, resExt) {
+		t.Fatalf("expected active inline waiter on %s", extCard.ID)
+	}
+	wExt := <-extCh
+	if wExt.Code != http.StatusOK || !bytes.Contains(wExt.Body.Bytes(), []byte(`"output":"real-write-ok"`)) {
+		t.Fatalf("expected inline-approved external goto to execute and return ok, got code=%d body=%s", wExt.Code, wExt.Body.String())
 	}
 }

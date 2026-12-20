@@ -33,6 +33,7 @@ type ServiceConfig struct {
 	HeadlessPool         *HeadlessBrowserPool
 	Permissions          ports.PermissionEvaluator
 	Inbox                ports.InboxStore
+	Waiters              *botinbox.AskWaiterRegistry
 	SessionBus           *sse.EventBus
 	Realtime             RealtimePublisher
 	SessionWaker         ports.HandoffSessionWaker
@@ -56,6 +57,8 @@ type Service struct {
 	headlessPool         *HeadlessBrowserPool
 	permissions          ports.PermissionEvaluator
 	inbox                ports.InboxStore
+	waiters              *botinbox.AskWaiterRegistry
+	approvals            *ports.ApprovalCoordinator
 	sessionBus           *sse.EventBus
 	realtime             RealtimePublisher
 	sessionWaker         ports.HandoffSessionWaker
@@ -118,6 +121,8 @@ func NewBrowserService(cfg ServiceConfig) (*Service, error) {
 		headlessPool:         pool,
 		permissions:          perms,
 		inbox:                cfg.Inbox,
+		waiters:              cfg.Waiters,
+		approvals:            ports.NewApprovalCoordinator(nil),
 		sessionBus:           cfg.SessionBus,
 		realtime:             cfg.Realtime,
 		sessionWaker:         cfg.SessionWaker,

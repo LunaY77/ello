@@ -62,11 +62,12 @@ type SecretResolver interface {
 	Resolve(ctx context.Context, ref SecretRef) (string, error)
 }
 
-// InboxStore abstracts Inbox card creation and resolution for browser handoff,
-// browser write approval, and computer foreground approval flows.
+// InboxStore abstracts Inbox card creation, listing, lookup, and resolution
+// for browser handoff, browser write approval, and computer foreground approval flows.
 type InboxStore interface {
 	CreateItem(ctx context.Context, in inbox.CreateItemInput) (*inbox.ItemView, error)
 	GetItem(ctx context.Context, itemID string) (*inbox.ItemView, error)
+	ListItems(ctx context.Context, opts inbox.ListOptions) (*inbox.Page, error)
 	Resolve(ctx context.Context, itemID string, in inbox.ResolveInput) (*inbox.ResolutionResult, error)
 }
 
