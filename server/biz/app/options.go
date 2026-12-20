@@ -1,3 +1,5 @@
+// Package app wires the Hertz HTTP/SSE/WS servers, Internal Agent Bridge,
+// SQLite DAL, domain services, and lifecycle orchestration for ello-server.
 package app
 
 import (
@@ -11,6 +13,7 @@ import (
 	"sync/atomic"
 
 	"github.com/LunaY77/ello/server/pkg/configs"
+	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/netguard"
 )
 
@@ -67,11 +70,13 @@ type ReadyEvent struct {
 	Version      string `json:"version"`
 }
 
-// DefaultConfig returns a valid baseline server configuration.
+// DefaultConfig returns a valid baseline server configuration listening on
+// 127.0.0.1:18421 and persisting SQLite state under ~/.ello/ello.db (or
+// ELLO_DATA_DIR / ELLO_HOME when configured).
 func DefaultConfig() *configs.Config {
 	return &configs.Config{
 		Server: configs.ServerConfig{
-			Addr:                   "127.0.0.1:18421",
+			Addr:                   constants.DefaultListenAddr,
 			Mode:                   "dev",
 			SSEHeartbeatIntervalMS: 15000,
 			ReadTimeoutMS:          30000,
@@ -79,7 +84,7 @@ func DefaultConfig() *configs.Config {
 			MaxBodyBytes:           10 * 1024 * 1024,
 		},
 		Database: configs.DatabaseConfig{
-			Path:               "./data/ello.db",
+			Path:               constants.DefaultDatabasePath(),
 			WriterMaxOpenConns: 1,
 			ReaderMaxOpenConns: 4,
 			BusyTimeoutMS:      5000,
@@ -91,8 +96,23 @@ func DefaultConfig() *configs.Config {
 	}
 }
 
+func isDefaultHomeDBPlaceholder(rawPath string) bool {
+	trimmed := strings.TrimSpace(rawPath)
+	return trimmed == constants.DefaultHomeDatabasePath || trimmed == `~\.ello\ello.db`
+}
+
+func firstNonEmptyOptionEnv(keys ...string) string {
+	for _, key := range keys {
+		if val := strings.TrimSpace(os.Getenv(key)); val != "" {
+			return val
+		}
+	}
+	return ""
+}
+
 // LoadEffectiveConfig loads cfgPath if present (or falls back to DefaultConfig
-// when not explicitly required) and applies dbPath/dataDir overrides.
+// when not explicitly required), resolves home-relative paths (~/.ello/ello.db),
+// and applies explicit or environment dbPath / dataDir overrides.
 func LoadEffectiveConfig(cfgPath, dbPath, dataDir string, explicitConfig bool) (*configs.Config, error) {
 	var cfg *configs.Config
 	if _, err := os.Stat(cfgPath); err == nil {
@@ -107,10 +127,26 @@ func LoadEffectiveConfig(cfgPath, dbPath, dataDir string, explicitConfig bool) (
 		cfg = DefaultConfig()
 	}
 
-	if dbPath != "" {
-		cfg.Database.Path = dbPath
-	} else if dataDir != "" && !explicitConfig {
-		cfg.Database.Path = filepath.Join(dataDir, "ello.db")
+	rawCfgDBPath := strings.TrimSpace(cfg.Database.Path)
+	effectiveDBPath := strings.TrimSpace(dbPath)
+	if effectiveDBPath == "" {
+		effectiveDBPath = strings.TrimSpace(os.Getenv("ELLO_DB_PATH"))
+	}
+	effectiveDataDir := strings.TrimSpace(dataDir)
+	if effectiveDataDir == "" {
+		effectiveDataDir = firstNonEmptyOptionEnv("ELLO_DATA_DIR", "ELLO_HOME")
+	}
+
+	switch {
+	case effectiveDBPath != "":
+		cfg.Database.Path = constants.ExpandHomePath(effectiveDBPath)
+	case effectiveDataDir != "" && (!explicitConfig || isDefaultHomeDBPlaceholder(rawCfgDBPath)):
+		cfg.Database.Path = filepath.Join(
+			constants.ExpandHomePath(effectiveDataDir),
+			constants.DefaultDatabaseFileName,
+		)
+	default:
+		cfg.Database.Path = constants.ExpandHomePath(rawCfgDBPath)
 	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -138,24 +174,25 @@ func ValidateListenAddress(addr string, allowPublic, refusePublic bool) error {
 	return nil
 }
 
-// ResolvePaths computes dataDir, identityPath, and tokenPath from opts.
+// ResolvePaths computes dataDir, identityPath, and tokenPath from opts,
+// defaulting to ~/.ello (or ELLO_DATA_DIR / ELLO_HOME) without CWD drift.
 func ResolvePaths(opts Options) (dataDir, identityPath, tokenPath string) {
-	dataDir = strings.TrimSpace(opts.DataDir)
+	dataDir = constants.ExpandHomePath(strings.TrimSpace(opts.DataDir))
 	if dataDir == "" {
 		if opts.Config != nil {
-			if dbPath := strings.TrimSpace(opts.Config.Database.Path); dbPath != "" && dbPath != ":memory:" {
+			if dbPath := constants.ExpandHomePath(opts.Config.Database.Path); dbPath != "" && dbPath != ":memory:" {
 				dataDir = filepath.Dir(dbPath)
 			}
 		}
 		if dataDir == "" {
-			dataDir = "./data"
+			dataDir = constants.DefaultDataDir()
 		}
 	}
-	identityPath = strings.TrimSpace(opts.IdentityPath)
+	identityPath = constants.ExpandHomePath(strings.TrimSpace(opts.IdentityPath))
 	if identityPath == "" {
 		identityPath = filepath.Join(dataDir, "server_identity.json")
 	}
-	tokenPath = strings.TrimSpace(opts.TokenPath)
+	tokenPath = constants.ExpandHomePath(strings.TrimSpace(opts.TokenPath))
 	if tokenPath == "" {
 		tokenPath = filepath.Join(dataDir, "api.token")
 	}

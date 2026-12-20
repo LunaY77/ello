@@ -9,7 +9,12 @@ import {
   type DesktopLogLevel,
   type DesktopReadLocalTextFileRequest,
   type DesktopReadLocalTextFileResult,
+  type DesktopThemeSource,
+  type DesktopThemeState,
   type DesktopTitlebarDoubleClickResult,
+  type DesktopUnreadBadgeRequest,
+  type DesktopUnreadBadgeResult,
+  type DesktopWindowFocusResult,
   type OpenInTarget,
 } from '@ello/desktop-contract';
 
@@ -22,14 +27,17 @@ import type {
   ProxyTokenSource,
 } from './api-proxy.js';
 import type { CdpWsProxy } from './cdp-proxy.js';
-import type {
-  ElectronApp,
-  ElectronBeforeQuitEvent,
-  ElectronIpcMain,
-  ElectronPowerSaveBlocker,
-  ElectronRectangle,
-  ElectronShell,
-  ElectronSystemPreferences,
+import {
+  DARK_WINDOW_BACKGROUND_COLOR,
+  resolveStartupBackgroundColor,
+  type ElectronApp,
+  type ElectronBeforeQuitEvent,
+  type ElectronIpcMain,
+  type ElectronNativeTheme,
+  type ElectronPowerSaveBlocker,
+  type ElectronRectangle,
+  type ElectronShell,
+  type ElectronSystemPreferences,
 } from './electron-types.js';
 import type {
   BrowserSyncedCommentPin,
@@ -134,6 +142,8 @@ const SENSITIVE_BASENAME_PATTERNS = [
   /^\.env(?:\.|$)/i,
   /^\.(?:npmrc|pypirc|netrc|git-credentials|htpasswd)$/i,
   /\.(?:pem|key|p12|pfx|jks|keystore|kdbx|keychain(?:-db)?)$/i,
+  /^ello\.db(?:-(?:wal|shm|journal))?$/i,
+  /^(?:server_identity\.json|connector\.key)$/i,
   /(?:^|[._-])(?:id_rsa|id_ed25519|id_dsa|id_ecdsa|credentials?|secrets?|api\.token|master\.key|private[_-]?key)(?:[._-]|$)/i,
   /^(?:shadow|passwd|sudoers)$/i,
 ];
@@ -162,7 +172,11 @@ export function readSafeLocalTextFile(
   if (isSensitiveLocalPath(normalized)) {
     throw new Error('Refused to read sensitive credential or key file');
   }
-  const realPath = realpathSync(normalized);
+  const resolveReal =
+    typeof realpathSync.native === 'function'
+      ? realpathSync.native
+      : realpathSync;
+  const realPath = resolveReal(normalized);
   if (isSensitiveLocalPath(realPath)) {
     throw new Error('Refused to read sensitive credential or key file');
   }
@@ -386,6 +400,13 @@ export interface DesktopIpcDependencies {
   tokenStore?: DesktopTokenStore;
   apiProxy?: DesktopApiProxy;
   systemPreferences?: ElectronSystemPreferences;
+  nativeTheme?: ElectronNativeTheme;
+  onThemeSourceChanged?: (themeSource: DesktopThemeSource) => void;
+  onUnreadBadgeChanged?: (badge: DesktopUnreadBadgeResult) => void;
+  getLocalServerStatus?: () => {
+    url: string | null;
+    managedPid: number | null;
+  };
   showNotification?: (options: {
     id: number;
     title: string;
@@ -417,6 +438,37 @@ function parseOptionalProfileId(raw: unknown): string | undefined {
   return raw;
 }
 
+/** 校验 `nativeTheme.themeSource` 主题枚举（`'system' | 'light' | 'dark'`）。 */
+export function validateThemeSource(raw: unknown): DesktopThemeSource {
+  if (raw === 'system' || raw === 'light' || raw === 'dark') {
+    return raw;
+  }
+  throw new Error(`Unsupported desktop themeSource: "${String(raw)}"`);
+}
+
+/** 计算 macOS Dock 角标文本：`>99` 显示 `'99+'`，`count > 0` 显示数字，无未读但有 `Needs you` 显示 `'•'`，否则清空。 */
+export function formatUnreadBadgeText(
+  count: number,
+  hasNeedsYou: boolean,
+): string {
+  if (count > 99) return '99+';
+  if (count > 0) return String(count);
+  return hasNeedsYou ? '•' : '';
+}
+
+/** 计算带未读数或 `Needs you` 提醒的桌面窗口标题。 */
+export function formatUnreadWindowTitle(
+  count: number,
+  hasNeedsYou: boolean,
+  baseTitle = 'Ello',
+): string {
+  const cleanBase = baseTitle.trim() || 'Ello';
+  if (count > 99) return `(99+) ${cleanBase}`;
+  if (count > 0) return `(${String(count)}) ${cleanBase}`;
+  if (hasNeedsYou) return `(•) ${cleanBase}`;
+  return cleanBase;
+}
+
 /** 注册全部受控主进程 IPC 处理器，返回清理函数。 */
 export function registerDesktopIpcHandlers(
   deps: DesktopIpcDependencies,
@@ -432,12 +484,21 @@ export function registerDesktopIpcHandlers(
     tokenStore,
     apiProxy,
     systemPreferences,
+    nativeTheme,
+    onThemeSourceChanged,
+    onUnreadBadgeChanged,
+    getLocalServerStatus,
     showNotification,
     onLog,
     execRunner,
     platform,
     homeDirectory,
   } = deps;
+
+  let currentThemeSource: DesktopThemeSource =
+    nativeTheme?.themeSource ?? 'dark';
+  let currentUnreadCount = 0;
+  let currentHasNeedsYou = false;
 
   const registeredChannels: string[] = [];
   const register = (
@@ -500,12 +561,20 @@ export function registerDesktopIpcHandlers(
     return { ok: true };
   });
 
-  register(DESKTOP_IPC_CHANNELS.getState, () => ({
-    platform: platform ?? process.platform,
-    keepAwake: keepAwake.enabled,
-    quitHold: quitHold.isEnabled,
-    tabs: windowManager.listTabs(),
-  }));
+  register(DESKTOP_IPC_CHANNELS.getState, () => {
+    const srv = getLocalServerStatus?.();
+    return {
+      platform: platform ?? process.platform,
+      keepAwake: keepAwake.enabled,
+      quitHold: quitHold.isEnabled,
+      tabs: windowManager.listTabs(),
+      themeSource: nativeTheme?.themeSource ?? currentThemeSource,
+      unreadCount: currentUnreadCount,
+      hasNeedsYou: currentHasNeedsYou,
+      localServerUrl: srv?.url ?? null,
+      managedServerPid: srv?.managedPid ?? null,
+    };
+  });
 
   register(DESKTOP_IPC_CHANNELS.localApiPort, () => {
     if (tokenStore) {
@@ -968,6 +1037,81 @@ export function registerDesktopIpcHandlers(
       }
       win.maximize?.();
       return { action: 'maximize' };
+    },
+  );
+
+  // 窗口唤起置顶聚焦辅助通道
+  register(DESKTOP_IPC_CHANNELS.windowFocus, (): DesktopWindowFocusResult => ({
+    ok: true,
+    focused: windowManager.showAndFocusMainWindow(),
+  }));
+
+  // 原生主题同步与窗口背景色更新通道（防首帧/缩放白屏）
+  register(
+    DESKTOP_IPC_CHANNELS.setThemeSource,
+    (_event, rawTheme: unknown): DesktopThemeState => {
+      const themeSource = validateThemeSource(rawTheme);
+      currentThemeSource = themeSource;
+      if (nativeTheme) {
+        nativeTheme.themeSource = themeSource;
+      }
+      const backgroundColor = resolveStartupBackgroundColor(
+        themeSource,
+        nativeTheme,
+      );
+      const shouldUseDarkColors =
+        backgroundColor === DARK_WINDOW_BACKGROUND_COLOR;
+      windowManager.setMainWindowBackgroundColor(backgroundColor);
+      onThemeSourceChanged?.(themeSource);
+      return {
+        themeSource,
+        shouldUseDarkColors,
+        backgroundColor,
+      };
+    },
+  );
+
+  // 未读计数与 Needs you 角标同步通道（macOS Dock badge + 跨平台 badgeCount + 窗口标题）
+  register(
+    DESKTOP_IPC_CHANNELS.setUnreadBadge,
+    (_event, rawRequest: unknown): DesktopUnreadBadgeResult => {
+      if (!rawRequest || typeof rawRequest !== 'object') {
+        throw new Error('setUnreadBadge requires a request object');
+      }
+      const req = rawRequest as Partial<DesktopUnreadBadgeRequest>;
+      if (typeof req.count !== 'number' || !Number.isFinite(req.count)) {
+        throw new Error('setUnreadBadge requires a finite numeric count');
+      }
+      const safeCount = Math.max(0, Math.floor(req.count));
+      const safeNeedsYou = Boolean(req.hasNeedsYou);
+      const baseTitle =
+        typeof req.title === 'string' && req.title.trim()
+          ? req.title.trim()
+          : 'Ello';
+      const badgeText = formatUnreadBadgeText(safeCount, safeNeedsYou);
+      const windowTitle = formatUnreadWindowTitle(
+        safeCount,
+        safeNeedsYou,
+        baseTitle,
+      );
+
+      currentUnreadCount = safeCount;
+      currentHasNeedsYou = safeNeedsYou;
+
+      // 先调用跨平台 setBadgeCount，再在支持 app.dock 的 macOS 上覆盖写入精确文本（如 '99+' 或 '•'）
+      app.setBadgeCount?.(safeCount);
+      app.dock?.setBadge?.(badgeText);
+      windowManager.setMainWindowTitle(windowTitle);
+
+      const result: DesktopUnreadBadgeResult = {
+        ok: true,
+        count: safeCount,
+        hasNeedsYou: safeNeedsYou,
+        badgeText,
+        windowTitle,
+      };
+      onUnreadBadgeChanged?.(result);
+      return result;
     },
   );
 

@@ -97,6 +97,9 @@ describe('@ello/desktop-contract', () => {
     );
     await bridge.readLocalTextFile({ filePath: '/tmp/SKILL.md' });
     await bridge.windowTitlebarDoubleClick();
+    await bridge.focusWindow();
+    await bridge.setThemeSource('dark');
+    await bridge.setUnreadBadge({ count: 3, hasNeedsYou: true });
 
     expect(invoked).toEqual([
       { channel: DESKTOP_IPC_CHANNELS.localApiPort, args: [] },
@@ -114,6 +117,18 @@ describe('@ello/desktop-contract', () => {
       {
         channel: DESKTOP_IPC_CHANNELS.windowTitlebarDoubleClick,
         args: [],
+      },
+      {
+        channel: DESKTOP_IPC_CHANNELS.windowFocus,
+        args: [],
+      },
+      {
+        channel: DESKTOP_IPC_CHANNELS.setThemeSource,
+        args: ['dark'],
+      },
+      {
+        channel: DESKTOP_IPC_CHANNELS.setUnreadBadge,
+        args: [{ count: 3, hasNeedsYou: true }],
       },
     ]);
 

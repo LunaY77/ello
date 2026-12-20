@@ -175,11 +175,53 @@ export interface BrowserHandoffEvent {
   message?: string | null;
 }
 
+/** Electron 桌面原生主题来源（对齐 `nativeTheme.themeSource`）。 */
+export type DesktopThemeSource = 'system' | 'light' | 'dark';
+
+/** 桌面主题与首帧背景色同步结果。 */
+export interface DesktopThemeState {
+  themeSource: DesktopThemeSource;
+  shouldUseDarkColors: boolean;
+  backgroundColor: string;
+}
+
+/**
+ * 桌面未读角标与窗口标题未读提示同步请求：
+ * - `count`：未静音的未读会话数；
+ * - `hasNeedsYou`：是否存在待人类拍板的 P0 `Needs you` 项；
+ * - `title`：可选的基础窗口标题（缺省 `'Ello'`）。
+ */
+export interface DesktopUnreadBadgeRequest {
+  count: number;
+  hasNeedsYou?: boolean;
+  title?: string;
+}
+
+/** 桌面未读角标同步结果。 */
+export interface DesktopUnreadBadgeResult {
+  ok: true;
+  count: number;
+  hasNeedsYou: boolean;
+  badgeText: string;
+  windowTitle: string;
+}
+
+/** 桌面主窗口唤起与聚焦结果。 */
+export interface DesktopWindowFocusResult {
+  ok: true;
+  focused: boolean;
+}
+
 export interface DesktopShellState {
   platform: string;
   keepAwake: boolean;
   quitHold: boolean;
   tabs: BrowserTabSnapshot[];
+  themeSource?: DesktopThemeSource;
+  unreadCount?: number;
+  hasNeedsYou?: boolean;
+  localServerUrl?: string | null;
+  managedServerPid?: number | null;
 }
 
 export interface DesktopQuitHoldPromptEvent {

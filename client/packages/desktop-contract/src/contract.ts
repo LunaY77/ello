@@ -17,7 +17,12 @@ import type {
   DesktopReadLocalTextFileRequest,
   DesktopReadLocalTextFileResult,
   DesktopShellState,
+  DesktopThemeSource,
+  DesktopThemeState,
   DesktopTitlebarDoubleClickResult,
+  DesktopUnreadBadgeRequest,
+  DesktopUnreadBadgeResult,
+  DesktopWindowFocusResult,
   OpenInTarget,
   ProxyHttpRequest,
   ProxyHttpResponse,
@@ -204,6 +209,21 @@ export interface DesktopInvokeMap {
     [],
     DesktopTitlebarDoubleClickResult
   >;
+  windowFocus: DesktopInvokeRoute<
+    'ello:desktop:window:focus',
+    [],
+    DesktopWindowFocusResult
+  >;
+  setThemeSource: DesktopInvokeRoute<
+    'ello:desktop:set-theme-source',
+    [theme: DesktopThemeSource],
+    DesktopThemeState
+  >;
+  setUnreadBadge: DesktopInvokeRoute<
+    'ello:desktop:set-unread-badge',
+    [request: DesktopUnreadBadgeRequest],
+    DesktopUnreadBadgeResult
+  >;
 }
 
 /** 全部受控主进程推送事件 IPC 契约映射表（唯一事实源）。 */
@@ -367,6 +387,11 @@ export interface ElloDesktopBridge {
     request: DesktopReadLocalTextFileRequest,
   ): Promise<DesktopReadLocalTextFileResult>;
   windowTitlebarDoubleClick(): Promise<DesktopTitlebarDoubleClickResult>;
+  focusWindow?(): Promise<DesktopWindowFocusResult>;
+  setThemeSource?(theme: DesktopThemeSource): Promise<DesktopThemeState>;
+  setUnreadBadge?(
+    request: DesktopUnreadBadgeRequest,
+  ): Promise<DesktopUnreadBadgeResult>;
   onAgentCursor(
     listener: (payload: BrowserAgentCursorEvent) => void,
   ): () => void;

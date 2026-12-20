@@ -12,7 +12,11 @@ import type {
   BrowserTabSnapshot,
   DesktopLogLevel,
   DesktopReadLocalTextFileResult,
+  DesktopThemeSource,
+  DesktopThemeState,
   DesktopTitlebarDoubleClickResult,
+  DesktopUnreadBadgeRequest,
+  DesktopUnreadBadgeResult,
   ElloDesktopBridge,
   OpenInOutcome,
   OpenInTarget,
@@ -29,7 +33,7 @@ export interface ProxyFetchOptions {
   timeoutMs?: number;
 }
 
-const DEFAULT_LOCAL_API_PORT = 8765;
+export const DEFAULT_LOCAL_API_PORT = 18421;
 
 /** 剥离 Electron IPC `Error invoking remote method '...'` 原始前缀，避免向用户暴露内部通道堆栈。 */
 export function sanitizeDesktopIpcErrorMessage(raw: string): string {
@@ -78,7 +82,7 @@ export function isElectronDesktop(): boolean {
   return getElectronDesktopBridge() !== null;
 }
 
-/** 读取本机 `$ELLO_HOME/config.toml` 中 `[api].port`；非桌面环境或读取异常时回退 `8765`。 */
+/** 从本机 `$ELLO_HOME/run/server.json` 探测活跃服务端口；非桌面环境或未发现时回退 `18421`。 */
 export async function getLocalApiPort(): Promise<number> {
   const bridge = getElectronDesktopBridge();
   if (!bridge || typeof bridge.getLocalApiPort !== 'function') {
@@ -599,6 +603,103 @@ export async function desktopSetQuitHold(enabled: boolean): Promise<boolean> {
   if (!bridge) return false;
   const res = await bridge.setQuitHold(enabled);
   return res.enabled;
+}
+
+/** 计算未读数字与 P0 `Needs you` 对应的角标文本。 */
+export function formatUnreadBadgeText(
+  count: number,
+  hasNeedsYou = false,
+): string {
+  const safeCount =
+    typeof count === 'number' && Number.isFinite(count)
+      ? Math.max(0, Math.floor(count))
+      : 0;
+  if (safeCount > 99) return '99+';
+  if (safeCount > 0) return String(safeCount);
+  return hasNeedsYou ? '•' : '';
+}
+
+/** 计算带未读数或 P0 `Needs you` 提示的窗口标题文本。 */
+export function formatUnreadWindowTitle(
+  count: number,
+  hasNeedsYou = false,
+  baseTitle = 'Ello',
+): string {
+  const cleanBase = baseTitle.trim() || 'Ello';
+  const safeCount =
+    typeof count === 'number' && Number.isFinite(count)
+      ? Math.max(0, Math.floor(count))
+      : 0;
+  if (safeCount > 99) return `(99+) ${cleanBase}`;
+  if (safeCount > 0) return `(${String(safeCount)}) ${cleanBase}`;
+  if (hasNeedsYou) return `(•) ${cleanBase}`;
+  return cleanBase;
+}
+
+/** 同步桌面端 `nativeTheme.themeSource` 与原生窗口背景色（防白屏闪烁）；纯 Web 环境返回 null。 */
+export async function desktopSetThemeSource(
+  themeSource: DesktopThemeSource,
+): Promise<DesktopThemeState | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.setThemeSource !== 'function') {
+    return null;
+  }
+  try {
+    return await bridge.setThemeSource(themeSource);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 同步桌面端未读会话数与 P0 `Needs you` 角标（macOS `app.dock.setBadge`、跨平台 `app.setBadgeCount` 与窗口标题）；
+ * 纯 Web 环境下同步更新 `document.title` 并返回 null。
+ */
+export async function desktopSetUnreadBadge(
+  request: DesktopUnreadBadgeRequest,
+): Promise<DesktopUnreadBadgeResult | null> {
+  const safeCount =
+    typeof request.count === 'number' && Number.isFinite(request.count)
+      ? Math.max(0, Math.floor(request.count))
+      : 0;
+  const safeNeedsYou = Boolean(request.hasNeedsYou);
+  const windowTitle = formatUnreadWindowTitle(
+    safeCount,
+    safeNeedsYou,
+    request.title,
+  );
+  if (typeof document !== 'undefined') {
+    document.title = windowTitle;
+  }
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.setUnreadBadge !== 'function') {
+    return null;
+  }
+  try {
+    return await bridge.setUnreadBadge({
+      count: safeCount,
+      hasNeedsYou: safeNeedsYou,
+      ...(request.title !== undefined ? { title: request.title } : {}),
+    });
+  } catch {
+    return null;
+  }
+}
+
+export const setUnreadBadge = desktopSetUnreadBadge;
+
+/** 唤起、取消最小化并置顶聚焦桌面主窗口；纯 Web 环境返回 false。 */
+export async function desktopFocusWindow(): Promise<boolean> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.focusWindow !== 'function') {
+    return false;
+  }
+  try {
+    const res = await bridge.focusWindow();
+    return res.focused;
+  } catch {
+    return false;
+  }
 }
 
 /** 创建或同步桌面原生 `WebContentsView` 标签页；纯 Web 环境返回 null。 */

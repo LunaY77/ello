@@ -1,3 +1,14 @@
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
 import { describe, expect, it } from 'vitest';
 
 import { DESKTOP_IPC_CHANNELS } from './desktop-ipc.js';
@@ -6,12 +17,15 @@ import {
   parseInspectConsoleMessage,
   type BrowserElementCommentPayload,
 } from './inspect-script.js';
+import { createElloDesktopApp } from './main.js';
 import { createMockElectronRuntime } from './test-helpers.js';
 import {
   WindowManager,
   buildProfilePartitionKey,
   isErrAborted,
   isForbiddenLocalRoot,
+  isLocalFileUrlAllowed,
+  normalizeAllowedLocalRoot,
   sanitizeBounds,
   sanitizeBrowserUserAgent,
   validateBrowserNavigationUrl,
@@ -590,9 +604,36 @@ describe('WindowManager', () => {
       true,
     );
 
-    // Windows 路径下的敏感凭据目录应拦截，普通工作区目录与前缀相似目录应放行
+    // Windows 路径下的敏感凭据目录与 .ello 控制面应拦截，受管工作树 .ello/worktrees/<proj>/<wt> 应精准放行
     expect(isForbiddenLocalRoot('C:\\Users\\Alice\\.ssh', winHome)).toBe(true);
     expect(isForbiddenLocalRoot('C:\\Users\\Alice\\.ello', winHome)).toBe(true);
+    expect(
+      isForbiddenLocalRoot('C:\\Users\\Alice\\.ello\\api.token', winHome),
+    ).toBe(true);
+    expect(
+      isForbiddenLocalRoot('C:\\Users\\Alice\\.ello\\ello.db', winHome),
+    ).toBe(true);
+    expect(
+      isForbiddenLocalRoot('C:\\Users\\Alice\\.ello\\worktrees', winHome),
+    ).toBe(true);
+    expect(
+      isForbiddenLocalRoot(
+        'C:\\Users\\Alice\\.ello\\worktrees\\proj_1',
+        winHome,
+      ),
+    ).toBe(true);
+    expect(
+      isForbiddenLocalRoot(
+        'C:\\Users\\Alice\\.ello\\worktrees\\proj_1\\wt_1',
+        winHome,
+      ),
+    ).toBe(false);
+    expect(
+      isForbiddenLocalRoot(
+        'C:\\Users\\Alice\\.ello\\worktrees\\proj_1\\wt_1\\index.html',
+        winHome,
+      ),
+    ).toBe(false);
     expect(
       isForbiddenLocalRoot('C:\\Users\\Alice\\projects\\ello', winHome),
     ).toBe(false);
@@ -618,7 +659,7 @@ describe('WindowManager', () => {
       true,
     );
 
-    // `\\?\` 形态的 $ELLO_HOME 及其子目录同样应被拦截
+    // `\\?\` 形态的 $ELLO_HOME 控制面子目录应被拦截，仅 worktrees/<proj>/<wt> 子树放行
     const prevElloHome = process.env.ELLO_HOME;
     try {
       process.env.ELLO_HOME = '\\\\?\\C:\\custom\\ello-state';
@@ -629,6 +670,12 @@ describe('WindowManager', () => {
         isForbiddenLocalRoot('\\\\?\\c:\\custom\\ello-state\\run', winHome),
       ).toBe(true);
       expect(
+        isForbiddenLocalRoot(
+          '\\\\?\\c:\\custom\\ello-state\\worktrees\\proj_1\\wt_1',
+          winHome,
+        ),
+      ).toBe(false);
+      expect(
         isForbiddenLocalRoot('C:\\custom\\ello-state-other\\repo', winHome),
       ).toBe(false);
     } finally {
@@ -637,6 +684,168 @@ describe('WindowManager', () => {
       } else {
         process.env.ELLO_HOME = prevElloHome;
       }
+    }
+  });
+
+  it('allows realpath-verified $ELLO_HOME/worktrees/<proj>/<wt>/ local HTML preview while strictly blocking $ELLO_HOME control-plane files and symlink/junction escapes', async () => {
+    const fakeUserHome = mkdtempSync(path.join(tmpdir(), 'ello-wt-home-'));
+    const customElloHome = path.join(fakeUserHome, '.ello');
+    const prevElloHome = process.env.ELLO_HOME;
+    process.env.ELLO_HOME = customElloHome;
+
+    try {
+      // 构造完整的 $ELLO_HOME 控制面敏感文件与受管工作树结构
+      const managedWt = path.join(
+        customElloHome,
+        'worktrees',
+        'proj_demo',
+        'wt_preview',
+      );
+      mkdirSync(path.join(managedWt, 'assets'), { recursive: true });
+      mkdirSync(path.join(customElloHome, 'run'), { recursive: true });
+      mkdirSync(path.join(customElloHome, 'bots', 'bot_1'), {
+        recursive: true,
+      });
+      mkdirSync(path.join(customElloHome, 'sessions', 'sess_1'), {
+        recursive: true,
+      });
+      mkdirSync(path.join(customElloHome, 'traces'), { recursive: true });
+
+      const indexHtml = path.join(managedWt, 'index.html');
+      const styleCss = path.join(managedWt, 'assets', 'style.css');
+      const apiToken = path.join(customElloHome, 'api.token');
+      const elloDb = path.join(customElloHome, 'ello.db');
+      const elloDbWal = path.join(customElloHome, 'ello.db-wal');
+      const serverIdentity = path.join(customElloHome, 'server_identity.json');
+      const runServerJson = path.join(customElloHome, 'run', 'server.json');
+      const botSoul = path.join(customElloHome, 'bots', 'bot_1', 'SOUL.md');
+      const sessionLog = path.join(
+        customElloHome,
+        'sessions',
+        'sess_1',
+        'events.jsonl',
+      );
+      const traceFile = path.join(customElloHome, 'traces', 'span.json');
+
+      writeFileSync(indexHtml, '<!doctype html><h1>Managed Worktree</h1>');
+      writeFileSync(styleCss, 'body { color: #111; }');
+      writeFileSync(apiToken, 'super-secret-admin-token\n');
+      writeFileSync(elloDb, 'sqlite-bytes');
+      writeFileSync(elloDbWal, 'sqlite-wal-bytes');
+      writeFileSync(serverIdentity, '{"private_key":"secret"}');
+      writeFileSync(runServerJson, '{"url":"http://127.0.0.1:18421","pid":1}');
+      writeFileSync(botSoul, '# Secret Bot Soul');
+      writeFileSync(sessionLog, '{"secret":"transcript"}');
+      writeFileSync(traceFile, '{"trace":"span"}');
+
+      // 构造指向 $ELLO_HOME/bots 的重解析点/目录符号链接逃逸，以及指向 api.token 的文件符号链接逃逸
+      const junctionToBots = path.join(managedWt, 'linked-bots');
+      symlinkSync(
+        path.join(customElloHome, 'bots'),
+        junctionToBots,
+        process.platform === 'win32' ? 'junction' : undefined,
+      );
+      const symlinkToToken = path.join(managedWt, 'stolen-token.html');
+      let hasTokenSymlink = false;
+      try {
+        symlinkSync(apiToken, symlinkToToken);
+        hasTokenSymlink = true;
+      } catch {
+        hasTokenSymlink = false;
+      }
+
+      // 1. 正向验证：受管工作树根与内部 HTML / 静态资源均被允许
+      const authorizedRoot = normalizeAllowedLocalRoot(managedWt, fakeUserHome);
+      const indexUrl = pathToFileURL(indexHtml).toString();
+      const cssUrl = pathToFileURL(styleCss).toString();
+      expect(
+        validateBrowserNavigationUrl(indexUrl, {
+          allowedLocalRoot: authorizedRoot,
+          homeDirectory: fakeUserHome,
+        }),
+      ).toBe(indexUrl);
+      expect(isLocalFileUrlAllowed(cssUrl, authorizedRoot, fakeUserHome)).toBe(
+        true,
+      );
+
+      // 真实通过 WindowManager.createTab + session.webRequest.onBeforeRequest 验证放行与拦截
+      const mock = createMockElectronRuntime();
+      const manager = new WindowManager(mock.runtime, {
+        homeDirectory: fakeUserHome,
+      });
+      await manager.createMainWindow({ appUrl: 'http://127.0.0.1:5173' });
+      const snap = await manager.createTab({
+        browserTabId: 'btab_managed_wt',
+        url: indexUrl,
+        allowedLocalRoot: managedWt,
+      });
+      expect(snap.url).toBe(indexUrl);
+
+      // 2. 反向验证：$ELLO_HOME 根、worktrees 父目录与全部控制面子目录均不可授权为 allowedLocalRoot
+      for (const forbiddenDir of [
+        fakeUserHome,
+        customElloHome,
+        path.join(customElloHome, 'worktrees'),
+        path.join(customElloHome, 'worktrees', 'proj_demo'),
+        path.join(customElloHome, 'run'),
+        path.join(customElloHome, 'bots'),
+        path.join(customElloHome, 'bots', 'bot_1'),
+        path.join(customElloHome, 'sessions'),
+        path.join(customElloHome, 'traces'),
+        junctionToBots,
+      ]) {
+        expect(() =>
+          normalizeAllowedLocalRoot(forbiddenDir, fakeUserHome),
+        ).toThrow(/Refused to authorize sensitive local directory/);
+      }
+
+      // 3. 反向验证：从已授权的受管工作树导航或子资源加载任何控制面敏感文件 / 符号链接逃逸均被严拦
+      const forbiddenFiles = [
+        apiToken,
+        elloDb,
+        elloDbWal,
+        serverIdentity,
+        runServerJson,
+        botSoul,
+        sessionLog,
+        traceFile,
+        path.join(junctionToBots, 'bot_1', 'SOUL.md'),
+        ...(hasTokenSymlink ? [symlinkToToken] : []),
+      ];
+      const guard = mock.beforeRequestListeners.get(
+        'persist:ello-profile-default',
+      );
+      const tabWcId = mock.createdViews[0]?.webContents.id;
+      expect(guard).toBeDefined();
+      expect(tabWcId).toBeDefined();
+
+      for (const badFile of forbiddenFiles) {
+        const badUrl = pathToFileURL(badFile).toString();
+        expect(
+          isLocalFileUrlAllowed(badUrl, authorizedRoot, fakeUserHome),
+        ).toBe(false);
+        await expect(
+          manager.navigate('btab_managed_wt', badUrl, managedWt),
+        ).rejects.toThrow(/outside authorized workspace root/);
+
+        let guardDecision: { cancel?: boolean } = {};
+        guard?.(
+          { url: badUrl, resourceType: 'subFrame', webContentsId: tabWcId },
+          (decision) => {
+            guardDecision = decision;
+          },
+        );
+        expect(guardDecision.cancel).toBe(true);
+      }
+
+      manager.disposeAllTabs();
+    } finally {
+      if (prevElloHome === undefined) {
+        delete process.env.ELLO_HOME;
+      } else {
+        process.env.ELLO_HOME = prevElloHome;
+      }
+      rmSync(fakeUserHome, { recursive: true, force: true });
     }
   });
 
@@ -773,5 +982,162 @@ describe('WindowManager', () => {
     expect(zeroWidth.bounds).toEqual({ x: 0, y: 0, width: 0, height: 0 });
     expect(view?.getBounds()).toEqual({ x: 0, y: 0, width: 0, height: 0 });
     expect(mock.childViews.size).toBe(0);
+  });
+
+  it('blocks macOS APFS and Windows uppercase path bypasses and propagates explicit elloHome option without env reliance', async () => {
+    const sandboxDir = mkdtempSync(path.join(tmpdir(), 'ello-apfs-case-'));
+    const fakeUserHome = path.join(sandboxDir, 'UserHome');
+    const customElloHome = path.join(sandboxDir, 'CustomElloState');
+    mkdirSync(fakeUserHome, { recursive: true });
+
+    const prevElloHome = process.env.ELLO_HOME;
+    const prevElloDataDir = process.env.ELLO_DATA_DIR;
+    delete process.env.ELLO_HOME;
+    delete process.env.ELLO_DATA_DIR;
+
+    try {
+      const botDir = path.join(customElloHome, 'bots', 'bot_rev');
+      const runDir = path.join(customElloHome, 'run');
+      const wtDir = path.join(
+        customElloHome,
+        'worktrees',
+        'proj_rev',
+        'wt_rev',
+      );
+      mkdirSync(botDir, { recursive: true });
+      mkdirSync(runDir, { recursive: true });
+      mkdirSync(wtDir, { recursive: true });
+
+      const botSoul = path.join(botDir, 'SOUL.md');
+      const apiToken = path.join(customElloHome, 'api.token');
+      const indexHtml = path.join(wtDir, 'index.html');
+      writeFileSync(botSoul, 'TOP_SECRET_BOT_SOUL');
+      writeFileSync(apiToken, 'secret-token');
+      writeFileSync(indexHtml, '<!doctype html><h1>Case Safe</h1>');
+
+      // 1. 系统敏感根目录与用户主目录大写变体在 darwin / win32 语义下一律严拦
+      for (const upperSysPath of [
+        '/SYSTEM',
+        '/SYSTEM/LIBRARY',
+        '/PRIVATE/ETC',
+        '/PRIVATE/ETC/passwd',
+        '/ETC/hosts',
+        '/VAR/DB',
+        '/PRIVATE/VAR/DB',
+        '/VAR/root',
+        '/PRIVATE/VAR/ROOT',
+        fakeUserHome.toUpperCase(),
+      ]) {
+        expect(
+          isForbiddenLocalRoot(upperSysPath, fakeUserHome, {
+            elloHome: customElloHome,
+            platform: 'darwin',
+          }),
+        ).toBe(true);
+      }
+
+      // 2. 脱离环境变量仅靠 options.elloHome 注入时，大写 <UPPER($ELLO_HOME)>/BOTS/... 等控制面路径一律严拦
+      const upperElloHome = customElloHome.toUpperCase();
+      const upperBotDir = path.join(upperElloHome, 'BOTS', 'bot_rev');
+      const upperRunDir = path.join(upperElloHome, 'RUN');
+      const upperWtParent = path.join(upperElloHome, 'WORKTREES', 'proj_rev');
+      const upperManagedWt = path.join(
+        upperElloHome,
+        'WORKTREES',
+        'PROJ_REV',
+        'WT_REV',
+      );
+
+      for (const blockedCandidate of [
+        customElloHome,
+        upperElloHome,
+        botDir,
+        upperBotDir,
+        upperRunDir,
+        upperWtParent,
+      ]) {
+        expect(
+          isForbiddenLocalRoot(blockedCandidate, fakeUserHome, {
+            elloHome: customElloHome,
+            platform: 'darwin',
+          }),
+        ).toBe(true);
+      }
+      expect(
+        isForbiddenLocalRoot(upperManagedWt, fakeUserHome, {
+          elloHome: customElloHome,
+          platform: 'darwin',
+        }),
+      ).toBe(false);
+
+      // 3. 在真实大小写不敏感文件系统（macOS APFS / Windows NTFS）上验证 realpathSync.native 规范化后拦截
+      if (process.platform === 'darwin' || process.platform === 'win32') {
+        expect(() =>
+          normalizeAllowedLocalRoot(upperBotDir, fakeUserHome, {
+            elloHome: customElloHome,
+            platform: process.platform,
+          }),
+        ).toThrow(/Refused to authorize sensitive local directory/);
+        expect(
+          isLocalFileUrlAllowed(
+            pathToFileURL(path.join(upperBotDir, 'SOUL.md')).toString(),
+            wtDir,
+            fakeUserHome,
+            { elloHome: customElloHome, platform: process.platform },
+          ),
+        ).toBe(false);
+      }
+
+      // 4. 验证 createElloDesktopApp 将 options.elloHome 透传至 WindowManager（无 process.env.ELLO_HOME）
+      const mock = createMockElectronRuntime();
+      const appHandle = createElloDesktopApp({
+        runtime: mock.runtime,
+        platform: 'darwin',
+        elloHome: customElloHome,
+        appUrl: 'http://127.0.0.1:4198',
+        enableSingleInstanceLock: false,
+        enableTray: false,
+      });
+      await appHandle.start();
+
+      await expect(
+        appHandle.windowManager.createTab({
+          browserTabId: 'btab_ello_opt_block',
+          url: pathToFileURL(botSoul).toString(),
+          allowedLocalRoot: botDir,
+        }),
+      ).rejects.toThrow(/Refused to authorize sensitive local directory/);
+
+      if (process.platform === 'darwin' || process.platform === 'win32') {
+        await expect(
+          appHandle.windowManager.createTab({
+            browserTabId: 'btab_apfs_upper_block',
+            url: pathToFileURL(path.join(upperBotDir, 'SOUL.md')).toString(),
+            allowedLocalRoot: upperBotDir,
+          }),
+        ).rejects.toThrow(/Refused to authorize sensitive local directory/);
+      }
+
+      const okSnap = await appHandle.windowManager.createTab({
+        browserTabId: 'btab_ello_opt_allow',
+        url: pathToFileURL(indexHtml).toString(),
+        allowedLocalRoot: wtDir,
+      });
+      expect(okSnap.url).toBe(pathToFileURL(indexHtml).toString());
+
+      await appHandle.dispose();
+    } finally {
+      if (prevElloHome === undefined) {
+        delete process.env.ELLO_HOME;
+      } else {
+        process.env.ELLO_HOME = prevElloHome;
+      }
+      if (prevElloDataDir === undefined) {
+        delete process.env.ELLO_DATA_DIR;
+      } else {
+        process.env.ELLO_DATA_DIR = prevElloDataDir;
+      }
+      rmSync(sandboxDir, { recursive: true, force: true });
+    }
   });
 });

@@ -18,7 +18,7 @@ const noBackend = args.has('--no-backend');
 const appPort = Number(process.env.ELLO_DEV_APP_PORT ?? 5173);
 const appUrl = `http://127.0.0.1:${appPort}`;
 const backendPort = Number(
-  process.env.ELLO_DEV_API_PORT ?? process.env.FAKE_BACKEND_PORT ?? 8765,
+  process.env.ELLO_DEV_API_PORT ?? process.env.FAKE_BACKEND_PORT ?? 18421,
 );
 const backendToken = process.env.FAKE_BACKEND_TOKEN ?? 'dev-token';
 const backendUrl = `http://127.0.0.1:${backendPort}`;
@@ -286,7 +286,9 @@ async function main() {
   const electronEnv = { ...process.env };
   delete electronEnv.ELECTRON_RUN_AS_NODE;
   electronEnv.ELLO_DESKTOP_APP_URL = appUrl;
-  if (!useMock && !noBackend) {
+  if (useMock || noBackend) {
+    electronEnv.ELLO_DESKTOP_DISABLE_MANAGED_SERVER = '1';
+  } else {
     electronEnv.ELLO_HOME = elloHome;
   }
 
