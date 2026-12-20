@@ -13,13 +13,14 @@ import {
 } from '@ello/desktop-contract';
 
 import { ElectronDebuggerLease, type CdpTargetResolver } from './cdp-proxy.js';
-import type {
-  ElectronBrowserWindow,
-  ElectronRectangle,
-  ElectronRuntime,
-  ElectronSession,
-  ElectronWebContentsView,
-  ElectronWindowCloseEvent,
+import {
+  resolveStartupBackgroundColor,
+  type ElectronBrowserWindow,
+  type ElectronRectangle,
+  type ElectronRuntime,
+  type ElectronSession,
+  type ElectronWebContentsView,
+  type ElectronWindowCloseEvent,
 } from './electron-types.js';
 import { attachElloVisualFrameGuard } from './visual-frame-guard.js';
 import {
@@ -91,12 +92,15 @@ function normalizeTabUrl(url: string | null | undefined): string {
   return url;
 }
 
-const FORBIDDEN_LOCAL_SEGMENTS_RE =
-  /^(\.ello|\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.secrets|keychains?)$/i;
+const ALWAYS_FORBIDDEN_LOCAL_SEGMENTS_RE =
+  /^(\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.secrets|keychains?)$/i;
+const ELLO_SEGMENT_RE = /^\.ello$/i;
 const SENSITIVE_LOCAL_FILE_PATTERNS = [
   /^\.env(?:\.|$)/i,
   /^\.(?:npmrc|pypirc|netrc|git-credentials|htpasswd)$/i,
   /\.(?:pem|key|p12|pfx|jks|keystore|kdbx|keychain(?:-db)?)$/i,
+  /^ello\.db(?:-(?:wal|shm|journal))?$/i,
+  /^(?:server_identity\.json|connector\.key)$/i,
   /(?:^|[._-])(?:id_rsa|id_ed25519|id_dsa|id_ecdsa|credentials?|secrets?|api\.token|master\.key|private[_-]?key)(?:[._-]|$)/i,
   /^(?:shadow|passwd|sudoers)$/i,
 ];
@@ -159,31 +163,6 @@ function canonicalizeLocalPath(rawPath: string): string {
   );
 }
 
-function isPathInsideRoot(targetPath: string, rootPath: string): boolean {
-  const cleanTarget = stripWindowsExtendedPrefix(targetPath);
-  const cleanRoot = stripWindowsExtendedPrefix(rootPath);
-  if (isWindowsStylePath(cleanTarget) || isWindowsStylePath(cleanRoot)) {
-    const normTarget = path.win32.normalize(cleanTarget);
-    const normRoot = path.win32.normalize(cleanRoot);
-    const rel = path.win32.relative(normRoot, normTarget);
-    if (!rel) return true;
-    return (
-      rel !== '..' &&
-      !rel.startsWith(`..${path.win32.sep}`) &&
-      !path.win32.isAbsolute(rel)
-    );
-  }
-  const normTarget = path.posix.normalize(cleanTarget.replaceAll('\\', '/'));
-  const normRoot = path.posix.normalize(cleanRoot.replaceAll('\\', '/'));
-  const rel = path.posix.relative(normRoot, normTarget);
-  if (!rel) return true;
-  return (
-    rel !== '..' &&
-    !rel.startsWith(`..${path.posix.sep}`) &&
-    !path.posix.isAbsolute(rel)
-  );
-}
-
 function safeRealpath(rawPath: string): string | null {
   try {
     return realpathSync(rawPath);
@@ -202,14 +181,111 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
+function relativeSegmentsInsideRoot(
+  targetPath: string,
+  rootPath: string,
+): string[] | null {
+  const cleanTarget = stripWindowsExtendedPrefix(targetPath);
+  const cleanRoot = stripWindowsExtendedPrefix(rootPath);
+  if (isWindowsStylePath(cleanTarget) || isWindowsStylePath(cleanRoot)) {
+    const normTarget = path.win32.normalize(cleanTarget);
+    const normRoot = path.win32.normalize(cleanRoot);
+    const rel = path.win32.relative(normRoot, normTarget);
+    if (!rel) return [];
+    if (
+      rel === '..' ||
+      rel.startsWith(`..${path.win32.sep}`) ||
+      path.win32.isAbsolute(rel)
+    ) {
+      return null;
+    }
+    return rel.split(path.win32.sep).filter(Boolean);
+  }
+  const normTarget = path.posix.normalize(cleanTarget.replaceAll('\\', '/'));
+  const normRoot = path.posix.normalize(cleanRoot.replaceAll('\\', '/'));
+  const rel = path.posix.relative(normRoot, normTarget);
+  if (!rel) return [];
+  if (
+    rel === '..' ||
+    rel.startsWith(`..${path.posix.sep}`) ||
+    path.posix.isAbsolute(rel)
+  ) {
+    return null;
+  }
+  return rel.split(path.posix.sep).filter(Boolean);
+}
+
+function isPathInsideRoot(targetPath: string, rootPath: string): boolean {
+  return relativeSegmentsInsideRoot(targetPath, rootPath) !== null;
+}
+
+function resolveCandidateElloHomes(
+  homeDirectory: string,
+  isWindowsTarget: boolean,
+): string[] {
+  const candidates: string[] = [];
+  const pushUnique = (raw: string | undefined) => {
+    const trimmed = raw?.trim();
+    if (!trimmed) return;
+    const stripped = stripWindowsExtendedPrefix(trimmed);
+    const resolved =
+      safeRealpath(trimmed) ??
+      (isWindowsStylePath(stripped) || stripped.startsWith('/')
+        ? stripped
+        : path.resolve(stripped));
+    if (!candidates.includes(resolved)) {
+      candidates.push(resolved);
+    }
+  };
+
+  if (homeDirectory.trim()) {
+    const realHome = safeRealpath(homeDirectory) ?? homeDirectory;
+    const useWin = isWindowsTarget || isWindowsStylePath(realHome);
+    pushUnique(
+      useWin
+        ? path.win32.join(stripWindowsExtendedPrefix(realHome), '.ello')
+        : path.posix.join(realHome.replaceAll('\\', '/'), '.ello'),
+    );
+  }
+  pushUnique(process.env.ELLO_DATA_DIR);
+  pushUnique(process.env.ELLO_HOME);
+  return candidates;
+}
+
+function isAllowedManagedWorktreeRelSegments(
+  relSegments: readonly string[],
+  isWindowsTarget: boolean,
+): boolean {
+  if (relSegments.length < 3) {
+    return false;
+  }
+  const first = relSegments[0] ?? '';
+  const isWorktreesDir = isWindowsTarget
+    ? first.toLowerCase() === 'worktrees'
+    : first === 'worktrees';
+  if (!isWorktreesDir) {
+    return false;
+  }
+  return !relSegments
+    .slice(1)
+    .some(
+      (seg) => !seg || seg === '.' || seg === '..' || ELLO_SEGMENT_RE.test(seg),
+    );
+}
+
 /**
- * 判断真实路径是否命中敏感目录或敏感系统根（`~/.ello`、`~/.ssh`、`~/.aws`、`$ELLO_HOME`、`/etc`、用户主目录根、文件系统根等）。
+ * 判断真实路径是否命中敏感目录或敏感系统根：
+ * - 严拦文件系统根、用户主目录根、系统目录（`/etc`、`C:\Windows` 等）与 `.ssh`/`.gnupg`/`.aws` 等凭据目录；
+ * - 对 `~/.ello` / `$ELLO_HOME` / `$ELLO_DATA_DIR`，100% 严拦根目录及 `ello.db*`、`api.token`、`server_identity.json`、
+ *   `run/`、`bots/`、`sessions/`、`traces/`、`worktrees/` 父目录等全部控制面路径，
+ *   仅在经 `realpathSync` 消除符号链接/重解析点逃逸后精准放行 `<realpath($ELLO_HOME)>/worktrees/<project>/<wt>/` 受管工作树子树。
  */
 export function isForbiddenLocalRoot(
   resolvedPath: string,
   homeDirectory: string = homedir(),
 ): boolean {
-  const normalized = canonicalizeLocalPath(resolvedPath);
+  const effectiveTarget = safeRealpath(resolvedPath) ?? resolvedPath;
+  const normalized = canonicalizeLocalPath(effectiveTarget);
   if (normalized === '/' || /^[a-zA-Z]:$/.test(normalized)) {
     return true;
   }
@@ -217,7 +293,7 @@ export function isForbiddenLocalRoot(
   const realHome = safeRealpath(homeDirectory) ?? homeDirectory;
   const normalizedHome = realHome ? canonicalizeLocalPath(realHome) : '';
   const isWindowsPath =
-    isWindowsStylePath(resolvedPath) || isWindowsStylePath(realHome);
+    isWindowsStylePath(effectiveTarget) || isWindowsStylePath(realHome);
   if (
     normalizedHome &&
     (isWindowsPath
@@ -246,24 +322,39 @@ export function isForbiddenLocalRoot(
   }
 
   const segments = normalized.split('/').filter(Boolean);
-  if (segments.some((seg) => FORBIDDEN_LOCAL_SEGMENTS_RE.test(seg))) {
+  if (segments.some((seg) => ALWAYS_FORBIDDEN_LOCAL_SEGMENTS_RE.test(seg))) {
     return true;
   }
 
-  const envElloHome = process.env.ELLO_HOME?.trim();
-  if (envElloHome) {
-    const strippedEnv = stripWindowsExtendedPrefix(envElloHome);
-    const realElloHome =
-      safeRealpath(envElloHome) ??
-      (isWindowsStylePath(strippedEnv) || strippedEnv.startsWith('/')
-        ? strippedEnv
-        : path.resolve(strippedEnv));
-    if (
-      isPathInsideRoot(resolvedPath, realElloHome) ||
-      isPathInsideRoot(realElloHome, resolvedPath)
-    ) {
+  let matchedManagedWorktree = false;
+  const candidateElloHomes = resolveCandidateElloHomes(
+    homeDirectory,
+    isWindowsPath,
+  );
+  for (const elloHome of candidateElloHomes) {
+    // 禁止将 $ELLO_HOME 本身或其祖先目录授权为本地访问根
+    if (relativeSegmentsInsideRoot(elloHome, effectiveTarget) !== null) {
       return true;
     }
+    const relSegments = relativeSegmentsInsideRoot(effectiveTarget, elloHome);
+    if (relSegments !== null) {
+      if (
+        !isAllowedManagedWorktreeRelSegments(
+          relSegments,
+          isWindowsPath || isWindowsStylePath(elloHome),
+        )
+      ) {
+        return true;
+      }
+      matchedManagedWorktree = true;
+    }
+  }
+
+  if (
+    !matchedManagedWorktree &&
+    segments.some((seg) => ELLO_SEGMENT_RE.test(seg))
+  ) {
+    return true;
   }
 
   return false;
@@ -643,11 +734,12 @@ export class WindowManager implements CdpTargetResolver {
     };
   }
 
-  /** 创建并加载承载 `@ello/app` 的主窗口（支持开发 `appUrl` 与生产 `distHtmlPath`）。 */
+  /** 创建并加载承载 `@ello/app` 的主窗口（支持开发 `appUrl` 与生产 `distHtmlPath`，首帧预设匹配主题的 `backgroundColor` 防闪白）。 */
   async createMainWindow(options: {
     appUrl?: string;
     distHtmlPath?: string;
     preloadPath?: string;
+    backgroundColor?: string;
     width?: number;
     height?: number;
     minWidth?: number;
@@ -657,14 +749,19 @@ export class WindowManager implements CdpTargetResolver {
       this.showAndFocusMainWindow();
       return this.mainWindow;
     }
+    const backgroundColor =
+      options.backgroundColor ??
+      resolveStartupBackgroundColor(undefined, this.runtime.nativeTheme);
     const win = this.runtime.createBrowserWindow({
       width: options.width ?? 1200,
       height: options.height ?? 800,
       minWidth: options.minWidth ?? 720,
       minHeight: options.minHeight ?? 480,
+      backgroundColor,
       preloadPath: options.preloadPath,
       platform: this.platform,
     });
+    win.setBackgroundColor?.(backgroundColor);
     this.mainWindow = win;
     const detachVisualFrameGuard = attachElloVisualFrameGuard(win.webContents);
 
@@ -695,15 +792,30 @@ export class WindowManager implements CdpTargetResolver {
     return win;
   }
 
-  /** 显示、取消最小化并聚焦主窗口。 */
-  showAndFocusMainWindow(): void {
+  /** 显示、取消最小化并置顶聚焦主窗口；主窗口存在且未销毁时返回 `true`。 */
+  showAndFocusMainWindow(): boolean {
     const win = this.getMainWindow();
-    if (!win) return;
+    if (!win) return false;
+    if (this.platform === 'darwin') {
+      void this.runtime.app.dock?.show?.();
+    }
+    this.runtime.app.focus?.({ steal: true });
     if (win.isMinimized?.()) {
       win.restore?.();
     }
     win.show?.();
     win.focus?.();
+    return true;
+  }
+
+  /** 动态同步主窗口背景色，防止运行期亮暗切换后缩放窗口闪白。 */
+  setMainWindowBackgroundColor(backgroundColor: string): void {
+    this.getMainWindow()?.setBackgroundColor?.(backgroundColor);
+  }
+
+  /** 更新主窗口原生标题栏/任务栏标题文本。 */
+  setMainWindowTitle(title: string): void {
+    this.getMainWindow()?.setTitle?.(title);
   }
 
   /** 返回当前主窗口实例（未创建或已销毁时返回 null）。 */

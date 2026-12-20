@@ -1,5 +1,14 @@
 import { createRequire } from 'node:module';
 
+import {
+  createElloTrayNativeImage,
+  type MinimalNativeImageFactory,
+} from './tray-icon.js';
+
+/** 暗色与亮色主题对应的首帧窗口背景色，消除冷启动与调整窗口尺寸时的白屏闪烁。 */
+export const DARK_WINDOW_BACKGROUND_COLOR = '#0a0a0b';
+export const LIGHT_WINDOW_BACKGROUND_COLOR = '#ffffff';
+
 /** 屏幕逻辑像素矩形，用于同步 `WebContentsView` 布局边界。 */
 export interface ElectronRectangle {
   x: number;
@@ -109,6 +118,9 @@ export interface ElectronBrowserWindow {
   readonly contentView: ElectronContentView;
   loadURL(url: string): Promise<void>;
   loadFile?(filePath: string): Promise<void>;
+  setBackgroundColor?(backgroundColor: string): void;
+  setTitle?(title: string): void;
+  getTitle?(): string;
   show?(): void;
   hide?(): void;
   focus?(): void;
@@ -221,7 +233,21 @@ export interface ElectronSafeStorage {
 
 /** Electron 系统托盘最小受控接口。 */
 export interface ElectronTrayHandle {
+  setToolTip?(tooltip: string): void;
   destroy(): void;
+}
+
+/** Electron `nativeTheme` 最小受控接口。 */
+export interface ElectronNativeTheme {
+  themeSource: 'system' | 'light' | 'dark';
+  readonly shouldUseDarkColors: boolean;
+}
+
+/** Electron macOS `app.dock` 最小受控接口。 */
+export interface ElectronDock {
+  setBadge?(text: string): void;
+  getBadge?(): string;
+  show?(): Promise<void> | void;
 }
 
 /** Electron `before-quit` 事件接口。 */
@@ -233,6 +259,9 @@ export interface ElectronBeforeQuitEvent {
 export interface ElectronApp {
   whenReady(): Promise<void>;
   quit(): void;
+  focus?(options?: { steal?: boolean }): void;
+  setBadgeCount?(count?: number): boolean;
+  dock?: ElectronDock;
   requestSingleInstanceLock?(): boolean;
   getPath?(name: 'userData' | 'home'): string;
   on(
@@ -266,6 +295,7 @@ export interface ElectronRuntime {
   shell: ElectronShell;
   safeStorage?: ElectronSafeStorage;
   systemPreferences?: ElectronSystemPreferences;
+  nativeTheme?: ElectronNativeTheme;
   protocol?: ElectronProtocol;
   session: {
     fromPartition(partition: string): ElectronSession;
@@ -275,6 +305,7 @@ export interface ElectronRuntime {
     height: number;
     minWidth?: number;
     minHeight?: number;
+    backgroundColor?: string;
     preloadPath?: string;
     platform?: NodeJS.Platform;
   }): ElectronBrowserWindow;
@@ -300,6 +331,7 @@ interface RawElectronModule {
   shell: ElectronShell;
   safeStorage?: ElectronSafeStorage;
   systemPreferences?: ElectronSystemPreferences;
+  nativeTheme?: ElectronNativeTheme;
   protocol?: ElectronProtocol;
   session: {
     fromPartition(partition: string): ElectronSession;
@@ -325,9 +357,26 @@ interface RawElectronModule {
   }) & {
     isSupported(): boolean;
   };
-  nativeImage?: {
-    createEmpty(): unknown;
-  };
+  nativeImage?: MinimalNativeImageFactory;
+}
+
+/** 根据给定主题源与 `nativeTheme` 状态计算匹配的首帧窗口背景色。 */
+export function resolveStartupBackgroundColor(
+  themeSource: 'system' | 'light' | 'dark' | undefined,
+  nativeTheme?: Pick<
+    ElectronNativeTheme,
+    'themeSource' | 'shouldUseDarkColors'
+  >,
+): string {
+  const effectiveSource = themeSource ?? nativeTheme?.themeSource ?? 'dark';
+  if (effectiveSource === 'light') {
+    return LIGHT_WINDOW_BACKGROUND_COLOR;
+  }
+  if (effectiveSource === 'dark') {
+    return DARK_WINDOW_BACKGROUND_COLOR;
+  }
+  const useDark = nativeTheme ? nativeTheme.shouldUseDarkColors : true;
+  return useDark ? DARK_WINDOW_BACKGROUND_COLOR : LIGHT_WINDOW_BACKGROUND_COLOR;
 }
 
 /** 在真实 Electron 主进程中按需加载运行时；纯 Node 环境调用时给出明确错误。 */
@@ -355,6 +404,7 @@ export function loadElectronRuntime(): ElectronRuntime {
     shell: mod.shell,
     safeStorage: mod.safeStorage,
     systemPreferences: mod.systemPreferences,
+    nativeTheme: mod.nativeTheme,
     protocol: mod.protocol,
     session: mod.session,
     createBrowserWindow: ({
@@ -362,15 +412,20 @@ export function loadElectronRuntime(): ElectronRuntime {
       height,
       minWidth = 720,
       minHeight = 480,
+      backgroundColor,
       preloadPath,
       platform = process.platform,
     }) => {
+      const resolvedBg =
+        backgroundColor ??
+        resolveStartupBackgroundColor(undefined, mod.nativeTheme);
       const options: Record<string, unknown> = {
         title: 'Ello',
         width,
         height,
         minWidth,
         minHeight,
+        backgroundColor: resolvedBg,
         show: true,
         webPreferences: {
           contextIsolation: true,
@@ -399,7 +454,11 @@ export function loadElectronRuntime(): ElectronRuntime {
         return null;
       }
       try {
-        const tray = new mod.Tray(mod.nativeImage.createEmpty());
+        const trayIcon = createElloTrayNativeImage(
+          mod.nativeImage,
+          process.platform,
+        );
+        const tray = new mod.Tray(trayIcon);
         tray.setToolTip('Ello');
         const menu = mod.Menu.buildFromTemplate([
           { label: '显示 Ello', click: onShow },
@@ -409,6 +468,9 @@ export function loadElectronRuntime(): ElectronRuntime {
         tray.setContextMenu(menu);
         tray.on('click', onShow);
         return {
+          setToolTip: (tip: string) => {
+            tray.setToolTip(tip);
+          },
           destroy: () => {
             tray.destroy();
           },

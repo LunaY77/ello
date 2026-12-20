@@ -78,6 +78,9 @@ describe('preload & main bootstrap', () => {
     await api.saveRemoteToken('remote-secret');
     await api.showNotification(1, 'Ello', 'Done');
     await api.desktopLog('info', 'boot');
+    await api.setThemeSource('dark');
+    await api.setUnreadBadge({ count: 2, hasNeedsYou: true });
+    await api.focusWindow();
 
     expect(invoked.map((entry) => entry.channel)).toEqual([
       DESKTOP_IPC_CHANNELS.localApiPort,
@@ -91,6 +94,9 @@ describe('preload & main bootstrap', () => {
       DESKTOP_IPC_CHANNELS.remoteTokenSave,
       DESKTOP_IPC_CHANNELS.notificationShow,
       DESKTOP_IPC_CHANNELS.desktopLog,
+      DESKTOP_IPC_CHANNELS.setThemeSource,
+      DESKTOP_IPC_CHANNELS.setUnreadBadge,
+      DESKTOP_IPC_CHANNELS.windowFocus,
     ]);
 
     const handoffs: unknown[] = [];

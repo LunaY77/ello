@@ -380,8 +380,19 @@ export interface MockElectronRuntimeHandle {
     nextId: number;
   };
   quitCalls: number;
+  appFocusCalls: number;
+  badgeCount: number;
+  dockBadgeText: string;
+  dockShowCalls: number;
+  trayTooltip: string;
   mainWindowVisible: boolean;
   mainWindowFocusCount: number;
+  mainWindowBackgroundColor: string;
+  mainWindowTitle: string;
+  nativeThemeState: {
+    themeSource: 'system' | 'light' | 'dark';
+    shouldUseDarkColors: boolean;
+  };
   beforeRequestListeners: Map<
     string,
     (
@@ -399,6 +410,7 @@ export interface MockElectronRuntimeHandle {
 
 export function createMockElectronRuntime(options?: {
   userDataDir?: string;
+  systemDark?: boolean;
 }): MockElectronRuntimeHandle {
   const ipcHandlers = new Map<
     string,
@@ -428,9 +440,28 @@ export function createMockElectronRuntime(options?: {
     nextId: 1,
   };
   let quitCalls = 0;
+  let appFocusCalls = 0;
+  let badgeCount = 0;
+  let dockBadgeText = '';
+  let dockShowCalls = 0;
+  let trayTooltip = 'Ello';
   let mainWebContents: MockWebContents | null = null;
   let mainWindowVisible = true;
   let mainWindowFocusCount = 0;
+  let mainWindowBackgroundColor = '#0a0a0b';
+  let mainWindowTitle = 'Ello';
+  const systemDark = options?.systemDark ?? true;
+  const nativeThemeState: {
+    themeSource: 'system' | 'light' | 'dark';
+    shouldUseDarkColors: boolean;
+  } = {
+    themeSource: 'system',
+    get shouldUseDarkColors() {
+      if (this.themeSource === 'dark') return true;
+      if (this.themeSource === 'light') return false;
+      return systemDark;
+    },
+  };
   let mainWindowListeners = new Map<
     string,
     Set<(...args: unknown[]) => void>
@@ -460,6 +491,22 @@ export function createMockElectronRuntime(options?: {
     whenReady: () => Promise.resolve(),
     quit: () => {
       quitCalls += 1;
+    },
+    focus: () => {
+      appFocusCalls += 1;
+    },
+    setBadgeCount: (count = 0) => {
+      badgeCount = count;
+      return true;
+    },
+    dock: {
+      setBadge: (text: string) => {
+        dockBadgeText = text;
+      },
+      getBadge: () => dockBadgeText,
+      show: () => {
+        dockShowCalls += 1;
+      },
     },
     requestSingleInstanceLock: () => singleInstanceLockResult,
     getPath: (name) =>
@@ -548,6 +595,7 @@ export function createMockElectronRuntime(options?: {
     powerSaveBlocker,
     shell,
     safeStorage,
+    nativeTheme: nativeThemeState,
     session: {
       fromPartition: (partition) => {
         createdPartitions.push(partition);
@@ -565,10 +613,12 @@ export function createMockElectronRuntime(options?: {
         };
       },
     },
-    createBrowserWindow: () => {
+    createBrowserWindow: (winOpts) => {
       const wc = createMockWebContents();
       mainWebContents = wc;
       mainWindowVisible = true;
+      mainWindowBackgroundColor = winOpts.backgroundColor ?? '#0a0a0b';
+      mainWindowTitle = 'Ello';
       let destroyed = false;
       mainWindowListeners = new Map<
         string,
@@ -590,6 +640,13 @@ export function createMockElectronRuntime(options?: {
         loadFile: async (filePath) => {
           await wc.loadURL(`file://${filePath}`);
         },
+        setBackgroundColor: (bg) => {
+          mainWindowBackgroundColor = bg;
+        },
+        setTitle: (nextTitle) => {
+          mainWindowTitle = nextTitle;
+        },
+        getTitle: () => mainWindowTitle,
         show: () => {
           mainWindowVisible = true;
         },
@@ -647,6 +704,9 @@ export function createMockElectronRuntime(options?: {
     createTray: () => {
       trayCreatedCount += 1;
       return {
+        setToolTip: (tip: string) => {
+          trayTooltip = tip;
+        },
         destroy: () => {
           trayDestroyedCount += 1;
         },
@@ -684,12 +744,34 @@ export function createMockElectronRuntime(options?: {
     get quitCalls() {
       return quitCalls;
     },
+    get appFocusCalls() {
+      return appFocusCalls;
+    },
+    get badgeCount() {
+      return badgeCount;
+    },
+    get dockBadgeText() {
+      return dockBadgeText;
+    },
+    get dockShowCalls() {
+      return dockShowCalls;
+    },
+    get trayTooltip() {
+      return trayTooltip;
+    },
     get mainWindowVisible() {
       return mainWindowVisible;
     },
     get mainWindowFocusCount() {
       return mainWindowFocusCount;
     },
+    get mainWindowBackgroundColor() {
+      return mainWindowBackgroundColor;
+    },
+    get mainWindowTitle() {
+      return mainWindowTitle;
+    },
+    nativeThemeState,
     setSingleInstanceLockResult: (acquired: boolean) => {
       singleInstanceLockResult = acquired;
     },

@@ -19,8 +19,11 @@ import type { ElectronSafeStorage } from './electron-types.js';
 /** 与旧 Tauri 壳保持一致的 Token 最大字节数上限（4096B）。 */
 export const MAX_TOKEN_BYTES = 4096;
 
-/** 本机 Ello API 服务默认监听端口。 */
-export const DEFAULT_LOCAL_API_PORT = 8765;
+/** 本机 Ello API 服务默认监听端口（全端统一 18421）。 */
+export const DEFAULT_LOCAL_API_PORT = 18421;
+
+/** 本机 Ello API 服务默认回环端点。 */
+export const DEFAULT_LOCAL_API_URL = `http://127.0.0.1:${DEFAULT_LOCAL_API_PORT}`;
 
 /** v5 -> v6 平滑迁移遗留单远端连接的固定书签 ID，用于安全读取旧版 `remote-token.enc`。 */
 export const LEGACY_REMOTE_PROFILE_ID = 'host_legacy_remote';
@@ -28,7 +31,15 @@ export const LEGACY_REMOTE_PROFILE_ID = 'host_legacy_remote';
 const PROFILE_ID_SAFE_PATTERN = /^[A-Za-z0-9_-]{1,96}$/;
 const WINDOWS_RESERVED_DEVICE_NAME_PATTERN =
   /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$/i;
-const MAX_CONFIG_TOML_BYTES = 256 * 1024;
+const MAX_SERVER_DISCOVERY_BYTES = 64 * 1024;
+
+/** `$ELLO_HOME/run/server.json` 解析出的本机活跃服务发现记录。 */
+export interface LocalServerDiscoveryRecord {
+  url: string;
+  port: number;
+  pid: number;
+  startedAt?: string;
+}
 
 /**
  * 严格校验多主机书签 ID：
@@ -64,130 +75,6 @@ export function validateToken(raw: string): string {
   return trimmed;
 }
 
-/** 计算本机服务 Token 文件路径：优先 `$ELLO_HOME/run/api.token`，否则 `~/.ello/run/api.token`。 */
-export function resolveLocalTokenPath(
-  elloHome: string | undefined = process.env.ELLO_HOME,
-  homeDirectory: string | undefined = homedir(),
-): string | null {
-  const custom = elloHome?.trim();
-  const root = custom
-    ? custom
-    : homeDirectory
-      ? path.join(homeDirectory, '.ello')
-      : null;
-  if (!root) return null;
-  return path.join(root, 'run', 'api.token');
-}
-
-/** 计算本机配置文件路径：优先 `$ELLO_HOME/config.toml`，否则 `~/.ello/config.toml`。 */
-export function resolveLocalConfigPath(
-  elloHome: string | undefined = process.env.ELLO_HOME,
-  homeDirectory: string | undefined = homedir(),
-): string | null {
-  const custom = elloHome?.trim();
-  const root = custom
-    ? custom
-    : homeDirectory
-      ? path.join(homeDirectory, '.ello')
-      : null;
-  if (!root) return null;
-  return path.join(root, 'config.toml');
-}
-
-/** 从 TOML 文本解析 `[api].port`（也兼容顶层 `api.port`）；缺失或越界时返回 null。 */
-export function parseApiPortFromToml(content: string): number | null {
-  let section = '';
-  for (const rawLine of content.split(/\r?\n/)) {
-    // 去掉行尾注释（端口和表头本身不带引号）
-    const noComment = rawLine.replace(/#.*$/, '').trim();
-    if (!noComment) continue;
-
-    const sectionMatch = /^\[\s*([^\]]+?)\s*\]$/.exec(noComment);
-    if (sectionMatch?.[1]) {
-      section = sectionMatch[1].trim();
-      continue;
-    }
-
-    const kvMatch =
-      section === 'api'
-        ? /^port\s*=\s*([0-9_]+)$/.exec(noComment)
-        : section === ''
-          ? /^api\.port\s*=\s*([0-9_]+)$/.exec(noComment)
-          : null;
-    if (kvMatch?.[1]) {
-      const parsed = Number.parseInt(kvMatch[1].replace(/_/g, ''), 10);
-      if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
-        return parsed;
-      }
-      return null;
-    }
-  }
-  return null;
-}
-
-/**
- * 安全读取 `$ELLO_HOME/config.toml` 中的 `[api].port`，缺失、不可读或非法时回退 `8765`。
- */
-export function readLocalApiPort(options?: {
-  elloHome?: string;
-  homeDirectory?: string;
-}): number {
-  const configPath = resolveLocalConfigPath(
-    options?.elloHome ?? process.env.ELLO_HOME,
-    options?.homeDirectory ?? homedir(),
-  );
-  if (!configPath) return DEFAULT_LOCAL_API_PORT;
-
-  let stat;
-  try {
-    stat = lstatSync(configPath);
-  } catch {
-    return DEFAULT_LOCAL_API_PORT;
-  }
-  if (
-    stat.isSymbolicLink() ||
-    !stat.isFile() ||
-    stat.size <= 0 ||
-    stat.size > MAX_CONFIG_TOML_BYTES
-  ) {
-    return DEFAULT_LOCAL_API_PORT;
-  }
-
-  let fd: number;
-  try {
-    fd = openSync(
-      configPath,
-      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
-    );
-  } catch {
-    return DEFAULT_LOCAL_API_PORT;
-  }
-
-  try {
-    const opened = fstatSync(fd);
-    if (
-      !opened.isFile() ||
-      opened.size <= 0 ||
-      opened.size > MAX_CONFIG_TOML_BYTES
-    ) {
-      return DEFAULT_LOCAL_API_PORT;
-    }
-    const buf = Buffer.alloc(opened.size);
-    let offset = 0;
-    while (offset < buf.length) {
-      const read = readSync(fd, buf, offset, buf.length - offset, null);
-      if (read === 0) break;
-      offset += read;
-    }
-    const text = new TextDecoder('utf-8').decode(buf.subarray(0, offset));
-    return parseApiPortFromToml(text) ?? DEFAULT_LOCAL_API_PORT;
-  } catch {
-    return DEFAULT_LOCAL_API_PORT;
-  } finally {
-    closeSync(fd);
-  }
-}
-
 function isErrnoCode(err: unknown, code: string): boolean {
   return (
     typeof err === 'object' &&
@@ -195,6 +82,265 @@ function isErrnoCode(err: unknown, code: string): boolean {
     'code' in err &&
     (err as { code?: unknown }).code === code
   );
+}
+
+function isLoopbackDiscoveryHostname(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase();
+  if (lower === 'localhost' || lower === '::1' || lower === '[::1]') {
+    return true;
+  }
+  const parts = lower.split('.');
+  if (parts.length !== 4) return false;
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(part)) return false;
+    const value = Number(part);
+    if (value < 0 || value > 255) return false;
+    octets.push(value);
+  }
+  return octets[0] === 127;
+}
+
+/** 解析本机 Ello 数据根目录：优先显式 `elloHome` -> `ELLO_DATA_DIR` / `ELLO_HOME` -> `~/.ello`。 */
+export function resolveElloHomeDir(
+  elloHome?: string,
+  homeDirectory: string | undefined = homedir(),
+): string | null {
+  if (elloHome !== undefined) {
+    const custom = elloHome.trim();
+    if (custom) return custom;
+    return homeDirectory ? path.join(homeDirectory, '.ello') : null;
+  }
+  const envRoot =
+    process.env.ELLO_DATA_DIR?.trim() || process.env.ELLO_HOME?.trim();
+  if (envRoot) return envRoot;
+  return homeDirectory ? path.join(homeDirectory, '.ello') : null;
+}
+
+/** 计算本机服务 Token 文件路径：优先 `$ELLO_HOME/run/api.token`，否则 `~/.ello/run/api.token`。 */
+export function resolveLocalTokenPath(
+  elloHome?: string,
+  homeDirectory: string | undefined = homedir(),
+): string | null {
+  const root = resolveElloHomeDir(elloHome, homeDirectory);
+  if (!root) return null;
+  return path.join(root, 'run', 'api.token');
+}
+
+/** 计算本机服务发现文件路径：优先 `$ELLO_HOME/run/server.json`，否则 `~/.ello/run/server.json`。 */
+export function resolveServerDiscoveryPath(
+  elloHome?: string,
+  homeDirectory: string | undefined = homedir(),
+): string | null {
+  const root = resolveElloHomeDir(elloHome, homeDirectory);
+  if (!root) return null;
+  return path.join(root, 'run', 'server.json');
+}
+
+/** 检测给定本机 PID 是否真实存活（`kill(pid, 0)` 返回 `EPERM` 亦视为存活）。 */
+export function isProcessAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return isErrnoCode(err, 'EPERM');
+  }
+}
+
+/**
+ * 解析并严格校验 `run/server.json` 文本：
+ * - 仅接受指向本机回环地址（`127.0.0.0/8` / `localhost` / `::1`）的 `http(s)` 根 URL，防止伪造发现文件将本机 `api.token` 导向外部主机；
+ * - 要求正整数 `pid` 与合法端口 `1..65535`。
+ */
+export function parseServerDiscoveryJson(
+  content: string,
+): LocalServerDiscoveryRecord | null {
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(content);
+  } catch {
+    return null;
+  }
+  if (
+    !parsedJson ||
+    typeof parsedJson !== 'object' ||
+    Array.isArray(parsedJson)
+  ) {
+    return null;
+  }
+  const record = parsedJson as {
+    url?: unknown;
+    pid?: unknown;
+    started_at?: unknown;
+  };
+  if (
+    typeof record.pid !== 'number' ||
+    !Number.isSafeInteger(record.pid) ||
+    record.pid <= 0
+  ) {
+    return null;
+  }
+  if (typeof record.url !== 'string') {
+    return null;
+  }
+  const rawUrl = record.url.trim();
+  if (
+    !rawUrl ||
+    rawUrl.includes('?') ||
+    rawUrl.includes('#') ||
+    rawUrl.includes('\\')
+  ) {
+    return null;
+  }
+
+  let urlObj: URL;
+  try {
+    urlObj = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') {
+    return null;
+  }
+  if (
+    urlObj.username ||
+    urlObj.password ||
+    urlObj.search !== '' ||
+    urlObj.hash !== '' ||
+    (urlObj.pathname !== '/' && urlObj.pathname !== '')
+  ) {
+    return null;
+  }
+  if (!isLoopbackDiscoveryHostname(urlObj.hostname)) {
+    return null;
+  }
+
+  const port = urlObj.port
+    ? Number.parseInt(urlObj.port, 10)
+    : urlObj.protocol === 'https:'
+      ? 443
+      : 80;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return null;
+  }
+
+  const startedAt =
+    typeof record.started_at === 'string' && record.started_at.trim()
+      ? record.started_at.trim()
+      : undefined;
+
+  return {
+    url: urlObj.origin,
+    port,
+    pid: record.pid,
+    ...(startedAt ? { startedAt } : {}),
+  };
+}
+
+/**
+ * 安全读取 `$ELLO_HOME/run/server.json` 并校验记录的 PID 真实存活：
+ * - 严格拒绝符号链接 / Windows NTFS Junction（覆盖 `<elloHome>`、`run/` 与 `server.json`）；
+ * - 以 `O_NOFOLLOW` 打开并做 `dev`/`ino` 校验；
+ * - 文件缺失、格式非法或对应 PID 已退出时返回 `null`。
+ */
+export function readLocalServerDiscovery(options?: {
+  elloHome?: string;
+  homeDirectory?: string;
+  isPidAlive?: (pid: number) => boolean;
+}): LocalServerDiscoveryRecord | null {
+  const discoveryPath = resolveServerDiscoveryPath(
+    options?.elloHome,
+    options?.homeDirectory ?? homedir(),
+  );
+  if (!discoveryPath) return null;
+
+  const runDir = path.dirname(discoveryPath);
+  const elloRoot = path.dirname(runDir);
+  try {
+    const rootStat = lstatSync(elloRoot);
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+      return null;
+    }
+    const runStat = lstatSync(runDir);
+    if (runStat.isSymbolicLink() || !runStat.isDirectory()) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
+  let beforeStat;
+  try {
+    beforeStat = lstatSync(discoveryPath);
+  } catch {
+    return null;
+  }
+  if (
+    beforeStat.isSymbolicLink() ||
+    !beforeStat.isFile() ||
+    beforeStat.size <= 0 ||
+    beforeStat.size > MAX_SERVER_DISCOVERY_BYTES
+  ) {
+    return null;
+  }
+
+  let fd: number;
+  try {
+    fd = openSync(
+      discoveryPath,
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
+  } catch {
+    return null;
+  }
+
+  try {
+    const opened = fstatSync(fd);
+    if (
+      !opened.isFile() ||
+      opened.size <= 0 ||
+      opened.size > MAX_SERVER_DISCOVERY_BYTES ||
+      (process.platform !== 'win32' &&
+        (opened.dev !== beforeStat.dev || opened.ino !== beforeStat.ino))
+    ) {
+      return null;
+    }
+    const buf = Buffer.alloc(opened.size);
+    let offset = 0;
+    while (offset < buf.length) {
+      const bytesRead = readSync(fd, buf, offset, buf.length - offset, null);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(
+      buf.subarray(0, offset),
+    );
+    const parsed = parseServerDiscoveryJson(text);
+    if (!parsed) return null;
+    const checkAlive = options?.isPidAlive ?? isProcessAlive;
+    if (!checkAlive(parsed.pid)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * 从 `$ELLO_HOME/run/server.json` 解析本机活跃 `ello-server` 端口；未发现或进程已退出时统一回退 `18421`。
+ */
+export function readLocalApiPort(options?: {
+  elloHome?: string;
+  homeDirectory?: string;
+  isPidAlive?: (pid: number) => boolean;
+}): number {
+  return readLocalServerDiscovery(options)?.port ?? DEFAULT_LOCAL_API_PORT;
 }
 
 /**
@@ -342,21 +488,28 @@ export class DesktopTokenStore {
 
   /** 读取本机服务 Token（优先 `$ELLO_HOME/run/api.token`，不存在时回退 `$ELLO_HOME/api.token`）。 */
   readLocalToken(): string {
-    const elloHome = this.elloHome ?? process.env.ELLO_HOME;
     const homeDir = this.homeDirectory ?? homedir();
-    const tokenPath = resolveLocalTokenPath(elloHome, homeDir);
+    const tokenPath = resolveLocalTokenPath(this.elloHome, homeDir);
     if (!tokenPath) {
       throw new Error('找不到用户目录');
+    }
+    const rootDir = path.dirname(path.dirname(tokenPath));
+    try {
+      const rootStat = lstatSync(rootDir);
+      if (rootStat.isSymbolicLink()) {
+        throw new Error(`${tokenPath} 是符号链接，不读取`);
+      }
+    } catch (err) {
+      if (!isErrnoCode(err, 'ENOENT')) {
+        throw err;
+      }
     }
     try {
       return readLocalTokenFile(tokenPath);
     } catch (err) {
       const cause = err instanceof Error ? err.cause : undefined;
       if (isErrnoCode(cause, 'ENOENT')) {
-        const directTokenPath = path.join(
-          path.dirname(path.dirname(tokenPath)),
-          'api.token',
-        );
+        const directTokenPath = path.join(rootDir, 'api.token');
         try {
           return readLocalTokenFile(directTokenPath);
         } catch (directErr) {
@@ -371,11 +524,23 @@ export class DesktopTokenStore {
     }
   }
 
-  /** 读取本机 `$ELLO_HOME/config.toml` 中 `[api].port`，缺失时回退 8765。 */
-  readLocalApiPort(): number {
-    return readLocalApiPort({
-      elloHome: this.elloHome ?? process.env.ELLO_HOME,
+  /** 读取 `$ELLO_HOME/run/server.json` 中存活的本机服务发现记录；不存在或已退出时返回 `null`。 */
+  readLocalServerDiscovery(
+    isPidAlive?: (pid: number) => boolean,
+  ): LocalServerDiscoveryRecord | null {
+    return readLocalServerDiscovery({
+      elloHome: this.elloHome,
       homeDirectory: this.homeDirectory ?? homedir(),
+      isPidAlive,
+    });
+  }
+
+  /** 从 `$ELLO_HOME/run/server.json` 解析本机活跃服务端口，缺失时回退 `18421`。 */
+  readLocalApiPort(isPidAlive?: (pid: number) => boolean): number {
+    return readLocalApiPort({
+      elloHome: this.elloHome,
+      homeDirectory: this.homeDirectory ?? homedir(),
+      isPidAlive,
     });
   }
 

@@ -20,10 +20,12 @@ import {
   DesktopTokenStore,
   LEGACY_REMOTE_PROFILE_ID,
   MAX_TOKEN_BYTES,
-  parseApiPortFromToml,
+  parseServerDiscoveryJson,
   readLocalApiPort,
+  readLocalServerDiscovery,
   readLocalTokenFile,
   resolveLocalTokenPath,
+  resolveServerDiscoveryPath,
   validateProfileId,
   validateToken,
 } from './token-store.js';
@@ -281,40 +283,107 @@ describe('DesktopTokenStore & local token security', () => {
     chmodSync(userDataDir, 0o700);
   });
 
-  it('discovers [api].port from $ELLO_HOME/config.toml and falls back to 8765 safely', () => {
+  it('discovers live local server endpoint from $ELLO_HOME/run/server.json and defaults to 18421', () => {
+    expect(DEFAULT_LOCAL_API_PORT).toBe(18421);
+    expect(resolveServerDiscoveryPath('/custom/ello', '/Users/alice')).toBe(
+      path.join('/custom/ello', 'run', 'server.json'),
+    );
+    expect(resolveServerDiscoveryPath('   ', '/Users/alice')).toBe(
+      path.join('/Users/alice', '.ello', 'run', 'server.json'),
+    );
+
     expect(
-      parseApiPortFromToml(
-        '[models]\nport = 1111\n\n[api]\nport = 18765 # dev\n',
+      parseServerDiscoveryJson(
+        JSON.stringify({
+          url: 'http://127.0.0.1:19421',
+          pid: 4242,
+          started_at: '2026-12-20T01:00:00Z',
+        }),
       ),
-    ).toBe(18765);
-    expect(parseApiPortFromToml('api.port = 9123\n')).toBe(9123);
-    expect(parseApiPortFromToml('[api]\nport = 99999\n')).toBeNull();
-    expect(parseApiPortFromToml('[api]\nhost = "127.0.0.1"\n')).toBeNull();
+    ).toEqual({
+      url: 'http://127.0.0.1:19421',
+      port: 19421,
+      pid: 4242,
+      startedAt: '2026-12-20T01:00:00Z',
+    });
 
-    const root = createTempDir('ello-port-');
-    // 缺失 config.toml 时回退 8765
-    expect(readLocalApiPort({ elloHome: root })).toBe(DEFAULT_LOCAL_API_PORT);
+    // 严拒非回环地址、内嵌凭据、查询参数、子路径或非法 PID
+    expect(
+      parseServerDiscoveryJson(
+        JSON.stringify({ url: 'https://evil.example.com:18421', pid: 4242 }),
+      ),
+    ).toBeNull();
+    expect(
+      parseServerDiscoveryJson(
+        JSON.stringify({ url: 'http://user:pw@127.0.0.1:18421', pid: 4242 }),
+      ),
+    ).toBeNull();
+    expect(
+      parseServerDiscoveryJson(
+        JSON.stringify({ url: 'http://127.0.0.1:18421/sub', pid: 4242 }),
+      ),
+    ).toBeNull();
+    expect(
+      parseServerDiscoveryJson(
+        JSON.stringify({ url: 'http://127.0.0.1:18421', pid: 0 }),
+      ),
+    ).toBeNull();
 
-    // 存在有效 [api].port 时返回真实端口
+    const root = createTempDir('ello-disc-');
+    // 缺失 run/server.json 时统一回退 18421（即使残留旧 config.toml 亦彻底忽略）
     writeFileSync(
       path.join(root, 'config.toml'),
-      '[api]\nport = 19234\n',
+      '[api]\nport = 8765\n',
       'utf8',
+    );
+    expect(readLocalServerDiscovery({ elloHome: root })).toBeNull();
+    expect(readLocalApiPort({ elloHome: root })).toBe(18421);
+
+    const runDir = path.join(root, 'run');
+    mkdirSync(runDir, { recursive: true });
+    const discFile = path.join(runDir, 'server.json');
+    writeFileSync(
+      discFile,
+      JSON.stringify({
+        url: 'http://127.0.0.1:19234',
+        pid: process.pid,
+        started_at: '2026-12-20T02:00:00Z',
+      }),
+      'utf8',
+    );
+
+    // PID 存活时返回真实发现地址与端口
+    expect(readLocalServerDiscovery({ elloHome: root })?.url).toBe(
+      'http://127.0.0.1:19234',
     );
     expect(readLocalApiPort({ elloHome: root })).toBe(19234);
 
-    // 符号链接 config.toml 拒绝读取并回退 8765
-    const linkHome = createTempDir('ello-port-link-');
+    // PID 已死亡时忽略陈旧 server.json 并回退 18421
+    expect(
+      readLocalServerDiscovery({ elloHome: root, isPidAlive: () => false }),
+    ).toBeNull();
+    expect(readLocalApiPort({ elloHome: root, isPidAlive: () => false })).toBe(
+      18421,
+    );
+
+    // 符号链接 server.json 或符号链接/junction run 目录一律拒绝并回退 18421
+    const linkHome = createTempDir('ello-disc-link-');
+    mkdirSync(path.join(linkHome, 'run'), { recursive: true });
     if (
-      tryCreateFileSymlink(
-        path.join(root, 'config.toml'),
-        path.join(linkHome, 'config.toml'),
-      )
+      tryCreateFileSymlink(discFile, path.join(linkHome, 'run', 'server.json'))
     ) {
-      expect(readLocalApiPort({ elloHome: linkHome })).toBe(
-        DEFAULT_LOCAL_API_PORT,
-      );
+      expect(readLocalServerDiscovery({ elloHome: linkHome })).toBeNull();
+      expect(readLocalApiPort({ elloHome: linkHome })).toBe(18421);
     }
+
+    const junctionHome = createTempDir('ello-disc-junc-');
+    symlinkSync(
+      runDir,
+      path.join(junctionHome, 'run'),
+      process.platform === 'win32' ? 'junction' : undefined,
+    );
+    expect(readLocalServerDiscovery({ elloHome: junctionHome })).toBeNull();
+    expect(readLocalApiPort({ elloHome: junctionHome })).toBe(18421);
   });
 
   it('isolates per-profile safeStorage tokens, supports legacy migration fallback, and blocks path traversal profileIds', () => {

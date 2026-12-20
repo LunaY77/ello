@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 
@@ -316,4 +317,200 @@ export function buildBundledServerEnv(
   }
 
   return nextEnv;
+}
+
+const LOGIN_ENV_START_MARKER = '__ELLO_LOGIN_SHELL_ENV_START__';
+const LOGIN_ENV_END_MARKER = '__ELLO_LOGIN_SHELL_ENV_END__';
+const DEFAULT_LOGIN_SHELL_TIMEOUT_MS = 3_000;
+
+export interface CaptureLoginShellEnvOptions {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  shellOverride?: string | null;
+  timeoutMs?: number;
+  /** 禁用缓存并强制重新探测（单测使用）。 */
+  skipCache?: boolean;
+  /** 可选自定义登录 Shell 探测执行器（供单测确定性注入）。 */
+  shellProbeRunner?: (
+    shell: string,
+    env: NodeJS.ProcessEnv,
+    timeoutMs: number,
+  ) => Promise<NodeJS.ProcessEnv | null>;
+}
+
+const cachedLoginShellEnvs = new Map<string, Promise<NodeJS.ProcessEnv>>();
+
+/** 清空登录 Shell 环境探测缓存（仅用于单元测试隔离）。 */
+export function resetLoginShellEnvCacheForTests(): void {
+  cachedLoginShellEnvs.clear();
+}
+
+/** 解析 POSIX 登录 Shell 输出的 `\0` 分隔环境变量块。 */
+export function parsePosixLoginShellEnv(
+  output: Buffer,
+): NodeJS.ProcessEnv | null {
+  const startMarker = Buffer.from(`\0${LOGIN_ENV_START_MARKER}\0`, 'utf8');
+  const endMarker = Buffer.from(`\0${LOGIN_ENV_END_MARKER}\0`, 'utf8');
+  const start = output.indexOf(startMarker);
+  if (start === -1) return null;
+  const bodyStart = start + startMarker.length;
+  const end = output.indexOf(endMarker, bodyStart);
+  if (end === -1) return null;
+
+  const entries = output.subarray(bodyStart, end).toString('utf8').split('\0');
+  const parsed: NodeJS.ProcessEnv = {};
+  for (const entry of entries) {
+    const eqIdx = entry.indexOf('=');
+    if (eqIdx > 0) {
+      parsed[entry.slice(0, eqIdx)] = entry.slice(eqIdx + 1);
+    }
+  }
+  return Object.keys(parsed).length > 0 ? parsed : null;
+}
+
+function defaultPosixShellProbeRunner(
+  shell: string,
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+): Promise<NodeJS.ProcessEnv | null> {
+  const command = `printf '\\0${LOGIN_ENV_START_MARKER}\\0'; /usr/bin/env -0; printf '\\0${LOGIN_ENV_END_MARKER}\\0'`;
+  return new Promise((resolve) => {
+    let settled = false;
+    const chunks: Buffer[] = [];
+    let child;
+    try {
+      child = spawn(shell, ['-ilc', command], {
+        env,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch {
+      resolve(null);
+      return;
+    }
+
+    const finish = (result: NodeJS.ProcessEnv | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      finish(null);
+    }, timeoutMs);
+
+    child.stdout.on('data', (chunk: Buffer | string) => {
+      chunks.push(
+        typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk,
+      );
+    });
+    child.stdout.on('error', () => {
+      finish(null);
+    });
+    child.on('error', () => {
+      finish(null);
+    });
+    child.on('close', () => {
+      finish(parsePosixLoginShellEnv(Buffer.concat(chunks)));
+    });
+  });
+}
+
+function mergeCapturedLoginEnv(
+  captured: NodeJS.ProcessEnv,
+  baseEnv: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): NodeJS.ProcessEnv {
+  const delimiter = getPlatformPath(platform).delimiter;
+  const merged: NodeJS.ProcessEnv = { ...baseEnv, ...captured };
+
+  // 登录 Shell PATH 优先（确保发现 Homebrew / ~/.local/bin 下的 claude / codex / agy / gh），
+  // 同时保留当前进程 PATH 中尚未包含的条目，杜绝丢失启动路径。
+  const seenNormalized = new Set<string>();
+  const combinedPathSegments: string[] = [];
+  for (const rawPath of [captured.PATH, baseEnv.PATH]) {
+    if (typeof rawPath !== 'string' || !rawPath) continue;
+    for (const seg of rawPath.split(delimiter)) {
+      const trimmed = seg.trim();
+      if (!trimmed) continue;
+      const norm = normalizePathEntryForCompare(trimmed, platform);
+      if (seenNormalized.has(norm)) continue;
+      seenNormalized.add(norm);
+      combinedPathSegments.push(trimmed);
+    }
+  }
+  if (combinedPathSegments.length > 0) {
+    merged.PATH = combinedPathSegments.join(delimiter);
+  }
+
+  // 显式传入当前进程的 ELLO_* 覆盖变量优先级始终高于用户 Shell rc 文件
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (key.startsWith('ELLO_') && value !== undefined) {
+      merged[key] = value;
+    }
+  }
+
+  return merged;
+}
+
+/**
+ * 捕获用户登录 Shell 环境（尤其在 macOS / Linux Finder / Dock 启动 GUI 时补齐 `PATH`，
+ * 以便托管 `ello-server` 正常发现 `claude` / `codex` / `agy` / `gh` 等外部 CLI）。
+ * Windows 或探测超时/失败时安全回退到当前进程环境副本，绝不阻塞桌面启动。
+ */
+export async function captureLoginShellEnv(
+  options: CaptureLoginShellEnvOptions = {},
+): Promise<NodeJS.ProcessEnv> {
+  const platform = options.platform ?? process.platform;
+  const baseEnv: NodeJS.ProcessEnv = { ...(options.env ?? process.env) };
+  if (platform === 'win32') {
+    return baseEnv;
+  }
+
+  const shell =
+    options.shellOverride !== undefined
+      ? options.shellOverride
+      : baseEnv.SHELL?.trim() ||
+        (platform === 'darwin' ? '/bin/zsh' : '/bin/bash');
+  if (!shell) {
+    return baseEnv;
+  }
+
+  const timeoutMs = Math.max(
+    200,
+    options.timeoutMs ?? DEFAULT_LOGIN_SHELL_TIMEOUT_MS,
+  );
+  const runner = options.shellProbeRunner ?? defaultPosixShellProbeRunner;
+  const useCache =
+    !options.skipCache &&
+    options.env === undefined &&
+    options.shellProbeRunner === undefined;
+
+  if (useCache) {
+    const cached = cachedLoginShellEnvs.get(shell);
+    if (cached) {
+      const resolved = await cached;
+      return mergeCapturedLoginEnv(resolved, baseEnv, platform);
+    }
+  }
+
+  const probePromise = runner(shell, baseEnv, timeoutMs).then(
+    (captured) => captured ?? baseEnv,
+    () => baseEnv,
+  );
+
+  if (useCache) {
+    cachedLoginShellEnvs.set(shell, probePromise);
+  }
+
+  const captured = await probePromise;
+  if (captured === baseEnv) {
+    return { ...baseEnv };
+  }
+  return mergeCapturedLoginEnv(captured, baseEnv, platform);
 }

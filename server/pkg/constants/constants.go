@@ -2,7 +2,12 @@
 // and WebSocket close codes shared across Ello server packages.
 package constants
 
-import "time"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
 
 // Prefixed ULID namespaces aligned 1:1 with Ello control-plane entities.
 const (
@@ -44,11 +49,73 @@ const (
 // required for cross-platform (especially Windows) disconnect detection.
 const DefaultSSEHeartbeatInterval = 15 * time.Second
 
-// Default network listening port and loopback endpoint shared across control-plane services.
+// Default network listening address, port, loopback endpoint, and user data
+// directory constants shared across control-plane services.
 const (
 	DefaultListenPort       = 18421
+	DefaultListenAddr       = "127.0.0.1:18421"
 	DefaultLoopbackEndpoint = "http://127.0.0.1:18421"
+	DefaultHomeDirName      = ".ello"
+	DefaultDatabaseFileName = "ello.db"
+	DefaultHomeDatabasePath = "~/.ello/ello.db"
 )
+
+// ResolveUserHomeDir resolves the current user's home directory across POSIX
+// and Windows environments, returning "" only when no home directory is configured.
+func ResolveUserHomeDir() string {
+	if home, err := os.UserHomeDir(); err == nil {
+		if trimmed := strings.TrimSpace(home); trimmed != "" {
+			return trimmed
+		}
+	}
+	for _, envKey := range []string{"HOME", "USERPROFILE"} {
+		if val := strings.TrimSpace(os.Getenv(envKey)); val != "" {
+			return val
+		}
+	}
+	return ""
+}
+
+// ExpandHomePath expands a leading "~" or "~/..." ("~\\...") prefix against
+// ResolveUserHomeDir(), returning trimmed paths without home prefixes unchanged.
+func ExpandHomePath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == ":memory:" {
+		return trimmed
+	}
+	if trimmed == "~" {
+		if home := ResolveUserHomeDir(); home != "" {
+			return home
+		}
+		return trimmed
+	}
+	if strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) {
+		if home := ResolveUserHomeDir(); home != "" {
+			return filepath.Join(home, trimmed[2:])
+		}
+	}
+	return trimmed
+}
+
+// DefaultDataDir resolves the default Ello runtime data directory, honoring
+// ELLO_DATA_DIR and ELLO_HOME overrides before defaulting to ~/.ello.
+func DefaultDataDir() string {
+	for _, envKey := range []string{"ELLO_DATA_DIR", "ELLO_HOME"} {
+		if dir := strings.TrimSpace(os.Getenv(envKey)); dir != "" {
+			return ExpandHomePath(dir)
+		}
+	}
+	if home := ResolveUserHomeDir(); home != "" {
+		return filepath.Join(home, DefaultHomeDirName)
+	}
+	return filepath.Join(".", DefaultHomeDirName)
+}
+
+// DefaultDatabasePath resolves the default SQLite database file path (~/.ello/ello.db)
+// under DefaultDataDir().
+func DefaultDatabasePath() string {
+	return filepath.Join(DefaultDataDir(), DefaultDatabaseFileName)
+}
 
 // WebSocket close codes enforced across Terminal WS and HostBridge WS.
 const (

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 import { loadElectronRuntime } from './electron-types.js';
 import { createElloDesktopApp } from './main.js';
+import { isManagedServerDisabledByEnv } from './managed-server.js';
 
 const DEFAULT_DEV_APP_URL = 'http://127.0.0.1:5173';
 
@@ -12,6 +13,10 @@ const DEFAULT_DEV_APP_URL = 'http://127.0.0.1:5173';
  */
 async function bootstrap(): Promise<void> {
   const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  const packageRoot = path.resolve(currentDir, '..');
+  const repoRoot = path.resolve(packageRoot, '..', '..', '..');
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string })
+    .resourcesPath;
   const preloadPath = path.join(currentDir, 'preload-entry.cjs');
 
   const envAppUrl = process.env.ELLO_DESKTOP_APP_URL?.trim();
@@ -33,6 +38,7 @@ async function bootstrap(): Promise<void> {
   const enableSingleInstanceLock =
     process.env.ELLO_DESKTOP_DISABLE_SINGLE_INSTANCE !== '1';
   const prewarmBrowserPool = process.env.ELLO_DESKTOP_DISABLE_PREWARM !== '1';
+  const manageLocalServer = !isManagedServerDisabledByEnv(process.env);
 
   const runtime = loadElectronRuntime();
   const desktopApp = createElloDesktopApp({
@@ -44,6 +50,10 @@ async function bootstrap(): Promise<void> {
     enableTray,
     enableSingleInstanceLock,
     prewarmBrowserPool,
+    manageLocalServer,
+    resourcesPath,
+    packageRoot,
+    repoRoot,
     runtime,
   });
 
@@ -60,8 +70,14 @@ async function bootstrap(): Promise<void> {
     return;
   }
 
+  const serverStatus = desktopApp.managedServer.getStatus();
+  const serverNote =
+    serverStatus.mode === 'managed' || serverStatus.mode === 'external'
+      ? `${serverStatus.mode}:${serverStatus.url}(pid=${String(serverStatus.pid)})`
+      : `${serverStatus.mode}:${serverStatus.reason}`;
+
   console.info(
-    `[ello-desktop] ready (cdpPort=${result.cdpPort}, source=${appUrl ?? distHtmlPath ?? 'unknown'})`,
+    `[ello-desktop] ready (cdpPort=${String(result.cdpPort)}, server=${serverNote}, source=${appUrl ?? distHtmlPath ?? 'unknown'})`,
   );
 }
 

@@ -85,6 +85,9 @@ export const DESKTOP_INVOKE_ROUTES: Readonly<DesktopInvokeMap> =
     windowTitlebarDoubleClick: defineInvokeRoute(
       'ello:desktop:window:titlebar-double-click',
     ),
+    windowFocus: defineInvokeRoute('ello:desktop:window:focus'),
+    setThemeSource: defineInvokeRoute('ello:desktop:set-theme-source'),
+    setUnreadBadge: defineInvokeRoute('ello:desktop:set-unread-badge'),
   });
 
 /** 全部受控主进程推送事件 IPC 路由注册表（与 `DesktopEventMap` 编译期双向锁死）。 */
@@ -148,6 +151,9 @@ export const DESKTOP_IPC_CHANNELS: DesktopIpcChannels = Object.freeze({
   readLocalTextFile: DESKTOP_INVOKE_ROUTES.readLocalTextFile.channel,
   windowTitlebarDoubleClick:
     DESKTOP_INVOKE_ROUTES.windowTitlebarDoubleClick.channel,
+  windowFocus: DESKTOP_INVOKE_ROUTES.windowFocus.channel,
+  setThemeSource: DESKTOP_INVOKE_ROUTES.setThemeSource.channel,
+  setUnreadBadge: DESKTOP_INVOKE_ROUTES.setUnreadBadge.channel,
   eventAgentCursor: DESKTOP_EVENT_ROUTES.eventAgentCursor.channel,
   eventHandoffRequired: DESKTOP_EVENT_ROUTES.eventHandoffRequired.channel,
   eventTabUpdated: DESKTOP_EVENT_ROUTES.eventTabUpdated.channel,
@@ -186,7 +192,7 @@ export interface CreateDesktopBridgeOptions {
  */
 export function createElloDesktopBridge(
   options: CreateDesktopBridgeOptions,
-): ElloDesktopBridge {
+): Required<ElloDesktopBridge> {
   const { ipcRenderer, platform, webFrame } = options;
 
   const invoke = <K extends DesktopInvokeKey>(
@@ -211,7 +217,7 @@ export function createElloDesktopBridge(
     };
   };
 
-  const bridge: ElloDesktopBridge = {
+  const bridge: Required<ElloDesktopBridge> = {
     isElectron: true,
     platform,
     setZoomFactor: (factor) => {
@@ -272,6 +278,9 @@ export function createElloDesktopBridge(
       invoke('browserFocusComment', browserTabId, commentId, labels),
     readLocalTextFile: (request) => invoke('readLocalTextFile', request),
     windowTitlebarDoubleClick: () => invoke('windowTitlebarDoubleClick'),
+    focusWindow: () => invoke('windowFocus'),
+    setThemeSource: (theme) => invoke('setThemeSource', theme),
+    setUnreadBadge: (request) => invoke('setUnreadBadge', request),
     onAgentCursor: (listener) => subscribe('eventAgentCursor', listener),
     onHandoffRequired: (listener) =>
       subscribe('eventHandoffRequired', listener),

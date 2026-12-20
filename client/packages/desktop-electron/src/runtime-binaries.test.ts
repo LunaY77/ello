@@ -1,15 +1,54 @@
+import { EventEmitter } from 'node:events';
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import type { ChildProcess } from 'node:child_process';
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
+import { ManagedElloServerSupervisor } from './managed-server.js';
 import {
   buildBundledServerEnv,
+  captureLoginShellEnv,
   formatBinaryFilename,
   listRuntimeBinaryCandidates,
   nodeArchToGoArch,
   nodePlatformToGoOS,
+  parsePosixLoginShellEnv,
+  resetLoginShellEnvCacheForTests,
   resolveRuntimeBinary,
 } from './runtime-binaries.js';
+
+const tempDirs: string[] = [];
+const httpServers: Server[] = [];
+
+afterEach(async () => {
+  resetLoginShellEnvCacheForTests();
+  while (httpServers.length > 0) {
+    const srv = httpServers.pop();
+    if (srv) {
+      await new Promise<void>((resolve) => {
+        srv.close(() => {
+          resolve();
+        });
+      });
+    }
+  }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
 
 describe('runtime-binaries', () => {
   it('maps Node platform and arch identifiers to Go targets', () => {
@@ -243,6 +282,216 @@ describe('runtime-binaries', () => {
 
       expect(env.PATH).toBe('/bundled/bin');
       expect(env.ELLO_CLI_BIN).toBe(cliBin);
+    });
+  });
+
+  describe('captureLoginShellEnv & ManagedElloServerSupervisor', () => {
+    it('parses POSIX login shell env dump, prioritizes login PATH for claude/codex/agy/gh, and preserves ELLO_* overrides', async () => {
+      const framed = Buffer.from(
+        'banner noise\0__ELLO_LOGIN_SHELL_ENV_START__\0PATH=/opt/homebrew/bin:/Users/alice/.local/bin:/usr/bin\0ELLO_HOME=/rc/ignored\0GH_CONFIG_DIR=/Users/alice/.config/gh\0\0__ELLO_LOGIN_SHELL_ENV_END__\0trailing',
+        'utf8',
+      );
+      expect(parsePosixLoginShellEnv(framed)).toEqual({
+        PATH: '/opt/homebrew/bin:/Users/alice/.local/bin:/usr/bin',
+        ELLO_HOME: '/rc/ignored',
+        GH_CONFIG_DIR: '/Users/alice/.config/gh',
+      });
+
+      const merged = await captureLoginShellEnv({
+        platform: 'darwin',
+        skipCache: true,
+        env: {
+          SHELL: '/bin/zsh',
+          PATH: '/usr/bin:/bin:/custom/gui-only',
+          ELLO_HOME: '/explicit/ello-home',
+        },
+        shellProbeRunner: () =>
+          Promise.resolve({
+            PATH: '/opt/homebrew/bin:/Users/alice/.local/bin:/usr/bin',
+            ELLO_HOME: '/from-zshrc',
+          }),
+      });
+
+      expect(merged.PATH).toBe(
+        '/opt/homebrew/bin:/Users/alice/.local/bin:/usr/bin:/bin:/custom/gui-only',
+      );
+      expect(merged.ELLO_HOME).toBe('/explicit/ello-home');
+    });
+
+    it('attaches to live external ello-server via run/server.json + /healthz and never kills external PID on stop()', async () => {
+      const elloHome = mkdtempSync(path.join(tmpdir(), 'ello-ext-srv-'));
+      tempDirs.push(elloHome);
+      mkdirSync(path.join(elloHome, 'run'), { recursive: true });
+
+      const srv = createServer((req, res) => {
+        if (req.url === '/healthz') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      httpServers.push(srv);
+      await new Promise<void>((resolve) => {
+        srv.listen(0, '127.0.0.1', () => {
+          resolve();
+        });
+      });
+      const addr = srv.address();
+      if (!addr || typeof addr === 'string') {
+        throw new Error('Expected bound TCP port');
+      }
+      const externalUrl = `http://127.0.0.1:${String(addr.port)}`;
+
+      writeFileSync(
+        path.join(elloHome, 'run', 'server.json'),
+        JSON.stringify({
+          url: externalUrl,
+          pid: 77889,
+          started_at: '2026-12-20T01:00:00Z',
+        }),
+        'utf8',
+      );
+
+      let spawnCalled = false;
+      const supervisor = new ManagedElloServerSupervisor({
+        elloHome,
+        env: {},
+        isPidAlive: (pid) => pid === 77889,
+        spawnProcess: (() => {
+          spawnCalled = true;
+          throw new Error('Must not spawn when external server is healthy');
+        }) as unknown as typeof import('node:child_process').spawn,
+      });
+
+      const status = await supervisor.ensureStarted();
+      expect(status).toEqual({
+        mode: 'external',
+        url: externalUrl,
+        port: addr.port,
+        pid: 77889,
+      });
+      expect(spawnCalled).toBe(false);
+
+      // stop() 绝不杀外部守护进程，外部服务仍保持在线
+      await supervisor.stop();
+      const postStopRes = await fetch(`${externalUrl}/healthz`);
+      expect(postStopRes.status).toBe(200);
+    });
+
+    it('spawns managed ello-server on 127.0.0.1:18421 when not running and sends graceful SIGTERM only to owned child on stop()', async () => {
+      const elloHome = mkdtempSync(path.join(tmpdir(), 'ello-mgd-srv-'));
+      tempDirs.push(elloHome);
+
+      const srv = createServer((req, res) => {
+        if (req.url === '/healthz') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      httpServers.push(srv);
+      await new Promise<void>((resolve) => {
+        srv.listen(0, '127.0.0.1', () => {
+          resolve();
+        });
+      });
+      const addr = srv.address();
+      if (!addr || typeof addr === 'string') {
+        throw new Error('Expected bound TCP port');
+      }
+      const boundUrl = `http://127.0.0.1:${String(addr.port)}`;
+
+      let spawnedArgs: readonly string[] = [];
+      let spawnedEnv: NodeJS.ProcessEnv | undefined;
+      const receivedSignals: string[] = [];
+
+      const fakeChild = new EventEmitter() as ChildProcess & {
+        exitCode: number | null;
+        signalCode: NodeJS.Signals | null;
+        pid: number;
+      };
+      fakeChild.stdout = new PassThrough();
+      fakeChild.stderr = new PassThrough();
+      fakeChild.exitCode = null;
+      fakeChild.signalCode = null;
+      fakeChild.pid = 54321;
+      fakeChild.kill = (signal?: NodeJS.Signals | number) => {
+        const sigName: NodeJS.Signals =
+          typeof signal === 'string' ? signal : 'SIGTERM';
+        receivedSignals.push(sigName);
+        fakeChild.signalCode = sigName;
+        setImmediate(() => {
+          fakeChild.emit('exit', null, sigName);
+        });
+        return true;
+      };
+
+      const supervisor = new ManagedElloServerSupervisor({
+        elloHome,
+        platform: 'darwin',
+        arch: 'arm64',
+        env: { ELLO_SERVER_BIN: '/bundled/bin/ello-server' },
+        fileExists: (p) =>
+          p === '/bundled/bin/ello-server' || p === '/bundled/bin/ello',
+        isPidAlive: (pid) => pid === 54321 && fakeChild.signalCode === null,
+        resolveLoginEnv: () =>
+          Promise.resolve({
+            PATH: '/opt/homebrew/bin:/usr/bin',
+          }),
+        spawnProcess: ((
+          _cmd: string,
+          args: readonly string[],
+          opts: { env?: NodeJS.ProcessEnv },
+        ) => {
+          spawnedArgs = args;
+          spawnedEnv = opts.env;
+          const readyIdx = args.indexOf('--ready-file');
+          const readyFile = readyIdx >= 0 ? args[readyIdx + 1] : undefined;
+          mkdirSync(path.join(elloHome, 'run'), { recursive: true });
+          writeFileSync(
+            path.join(elloHome, 'run', 'server.json'),
+            JSON.stringify({ url: boundUrl, pid: 54321 }),
+            'utf8',
+          );
+          if (readyFile) {
+            writeFileSync(
+              readyFile,
+              JSON.stringify({ event: 'server_listening', url: boundUrl }),
+              'utf8',
+            );
+          }
+          return fakeChild;
+        }) as unknown as typeof import('node:child_process').spawn,
+      });
+
+      const status = await supervisor.ensureStarted();
+      expect(status).toEqual({
+        mode: 'managed',
+        url: boundUrl,
+        port: addr.port,
+        pid: 54321,
+        binaryPath: '/bundled/bin/ello-server',
+      });
+      const canonicalElloHome = realpathSync(elloHome);
+      expect(spawnedArgs.slice(0, 7)).toEqual([
+        'serve',
+        '--addr',
+        '127.0.0.1:18421',
+        '--internal-addr',
+        '127.0.0.1:0',
+        '--data-dir',
+        canonicalElloHome,
+      ]);
+      expect(spawnedEnv?.PATH).toBe('/bundled/bin:/opt/homebrew/bin:/usr/bin');
+      expect(spawnedEnv?.ELLO_CLI_BIN).toBe('/bundled/bin/ello');
+      expect(spawnedEnv?.ELLO_HOME).toBe(canonicalElloHome);
+
+      await supervisor.stop();
+      expect(receivedSignals).toEqual(['SIGTERM']);
     });
   });
 });
