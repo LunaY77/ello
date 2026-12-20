@@ -57,8 +57,9 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 		// concurrent Resolve/Reset calls occurring immediately after commit
 		// always find and wake this waiter without any lost-wakeup window.
 		if h.waiters != nil {
-			waitCh = h.waiters.Register(preItemID)
-			defer h.waiters.Discard(preItemID)
+			var cancelWaiter func()
+			waitCh, cancelWaiter = h.waiters.RegisterWithCancel(preItemID)
+			defer cancelWaiter()
 		}
 	}
 

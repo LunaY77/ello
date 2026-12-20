@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"time"
 
 	"gorm.io/gen/field"
 	"gorm.io/gorm"
@@ -44,6 +45,7 @@ type ServiceConfig struct {
 	HandoffDetector      *HandoffDetector
 	AllowedFileRoots     []string
 	AllowedRootsProvider func(ctx context.Context) []string
+	Clock                func() time.Time
 	Logger               *slog.Logger
 }
 
@@ -122,7 +124,7 @@ func NewBrowserService(cfg ServiceConfig) (*Service, error) {
 		permissions:          perms,
 		inbox:                cfg.Inbox,
 		waiters:              cfg.Waiters,
-		approvals:            ports.NewApprovalCoordinator(nil),
+		approvals:            ports.NewApprovalCoordinator(cfg.Clock),
 		sessionBus:           cfg.SessionBus,
 		realtime:             cfg.Realtime,
 		sessionWaker:         cfg.SessionWaker,

@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,6 +14,7 @@ import (
 
 	hertzapp "github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
+	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	dalmodel "github.com/LunaY77/ello/server/biz/dal/model"
@@ -356,15 +359,23 @@ func makeInternalAutomationExecContextResolver(
 		)
 		if pair != nil && scope != nil {
 			if sid := strings.TrimSpace(scope.SessionID); sid != "" {
-				if row, err := pair.ReaderQuery.Session.WithContext(ctx).
-					Where(pair.ReaderQuery.Session.ID.Eq(sid)).First(); err == nil {
+				row, err := pair.ReaderQuery.Session.WithContext(ctx).
+					Where(pair.ReaderQuery.Session.ID.Eq(sid)).First()
+				if err == nil {
 					sessRow = row
+				} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+					slog.WarnContext(ctx, "internal automation permission resolver failed to load session",
+						"session_id", sid, "bot_id", scope.BotID, "error", err)
 				}
 			}
 			if bid := strings.TrimSpace(scope.BotID); bid != "" {
-				if row, err := pair.ReaderQuery.Bot.WithContext(ctx).
-					Where(pair.ReaderQuery.Bot.ID.Eq(bid)).First(); err == nil {
+				row, err := pair.ReaderQuery.Bot.WithContext(ctx).
+					Where(pair.ReaderQuery.Bot.ID.Eq(bid)).First()
+				if err == nil {
 					botRow = row
+				} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+					slog.WarnContext(ctx, "internal automation permission resolver failed to load bot",
+						"session_id", scope.SessionID, "bot_id", bid, "error", err)
 				}
 			}
 		}

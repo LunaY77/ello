@@ -321,7 +321,7 @@ func (s *Service) ExecuteBatch(
 	}
 	mu.Unlock()
 
-	blockedRes, blocked, err := s.preflightBatchPermissions(ctx, tab, batchReq, normCtx)
+	blockedRes, consumedIDs, blocked, err := s.preflightBatchPermissions(ctx, tab, batchReq, normCtx)
 	if err != nil {
 		return BatchResult{}, err
 	}
@@ -334,6 +334,7 @@ func (s *Service) ExecuteBatch(
 		if step.SecretRef != nil {
 			sec, _, sErr := s.resolveSecretAtBoundary(ctx, step.SecretRef)
 			if sErr != nil {
+				s.releaseConsumedApprovals(consumedIDs)
 				return BatchResult{}, sErr
 			}
 			resolvedSecrets[i] = sec
@@ -725,13 +726,25 @@ func (s *Service) tryDesktopBatchStep(
 
 // --- Permissions, Handoff Pause, Cursor & Redaction Guards ---
 
+// preflightBatchPermissions evaluates permissions for every batch step using a
+// single shared approval-wait deadline (capped at execCtx.ApprovalWaitTimeout
+// so multi-step waits stay within the single CLI HTTP timeout) and rolls back
+// tentative single-use consumptions whenever any later step aborts before
+// execution begins.
 func (s *Service) preflightBatchPermissions(
 	ctx context.Context,
 	tab TabView,
 	batchReq BatchRequest,
 	execCtx ExecutionContext,
-) (BatchResult, bool, error) {
+) (BatchResult, []string, bool, error) {
 	runningURL := tab.URL
+	consumedIDs := make([]string, 0, len(batchReq.Steps))
+	hasWaitBudget := execCtx.WaitForApproval && execCtx.ApprovalWaitTimeout > 0
+	var waitDeadline time.Time
+	if hasWaitBudget {
+		waitDeadline = time.Now().Add(execCtx.ApprovalWaitTimeout)
+	}
+
 	for i, step := range batchReq.Steps {
 		stepURL := runningURL
 		if step.URL != nil && strings.TrimSpace(*step.URL) != "" {
@@ -741,23 +754,51 @@ func (s *Service) preflightBatchPermissions(
 		if isWrite {
 			toolName = "browser_batch"
 		}
+		stepExecCtx := execCtx
+		if hasWaitBudget {
+			remaining := time.Until(waitDeadline)
+			if remaining <= 0 {
+				// Batch approval budget exhausted: check existing approvals or
+				// create/reuse pending card non-blockingly so we return cleanly
+				// within the single HTTP timeout budget.
+				stepExecCtx.WaitForApproval = false
+				stepExecCtx.ApprovalWaitTimeout = 0
+			} else {
+				stepExecCtx.ApprovalWaitTimeout = remaining
+			}
+		}
+
 		idx := i
 		outcome, err := s.checkBrowserPermission(
 			ctx, tab, toolName, isWrite, stepURL, step.BuildSafeAudit(&idx),
 			fmt.Sprintf("batch[%d] %s on %s", i, step.Action, ExtractOrigin(stepURL)),
-			selectTargetPointer(step), execCtx,
+			selectTargetPointer(step), stepExecCtx,
 		)
 		if err != nil {
-			return BatchResult{}, false, err
+			s.releaseConsumedApprovals(consumedIDs)
+			return BatchResult{}, nil, false, err
 		}
 		if !outcome.Allowed {
-			return permissionDeniedBatchResult(tab, batchReq, i, step.Action, outcome.ApprovalRequired, outcome.ApprovalInboxItemID, outcome.Reason), true, nil
+			s.releaseConsumedApprovals(consumedIDs)
+			return permissionDeniedBatchResult(tab, batchReq, i, step.Action, outcome.ApprovalRequired, outcome.ApprovalInboxItemID, outcome.Reason), nil, true, nil
+		}
+		if outcome.ConsumedInboxItemID != "" {
+			consumedIDs = append(consumedIDs, outcome.ConsumedInboxItemID)
 		}
 		if step.Action == ActionGoto && step.URL != nil {
 			runningURL = *step.URL
 		}
 	}
-	return BatchResult{}, false, nil
+	return BatchResult{}, consumedIDs, false, nil
+}
+
+func (s *Service) releaseConsumedApprovals(ids []string) {
+	if s.approvals == nil {
+		return
+	}
+	for _, id := range ids {
+		s.approvals.Release(id)
+	}
 }
 
 func (s *Service) checkBrowserPermission(

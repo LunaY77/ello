@@ -15,6 +15,12 @@ import (
 const (
 	approvalScanPageLimit = 200
 	approvalScanMaxPages  = 5
+
+	// DefaultApprovalReplayWindow bounds how long a resolved and approved Inbox
+	// card stays eligible for single-use timeout-retry consumption. The in-memory
+	// consumed map evicts entries on the exact same horizon so evicted entries
+	// can never be replayed from SQLite, keeping memory strictly bounded.
+	DefaultApprovalReplayWindow = 15 * time.Minute
 )
 
 // ApprovalRequest describes an approval Inbox card evaluated by
@@ -35,11 +41,14 @@ type ApprovalRequest struct {
 // ApprovalOutcome reports the fail-closed outcome of an approval gate check.
 // When Allowed is false, ApprovalRequired distinguishes a pending/timed-out
 // approval card (APPROVAL_REQUIRED) from an explicit rejection or missing store
-// (PERMISSION_DENIED).
+// (PERMISSION_DENIED). ConsumedInboxItemID is populated only when Evaluate
+// transitioned an approved Inbox item into the consumed state (allowing callers
+// such as multi-step batch preflight to Release it on pre-execution abort).
 type ApprovalOutcome struct {
 	Allowed             bool
 	ApprovalRequired    bool
 	ApprovalInboxItemID *string
+	ConsumedInboxItemID string
 	Reason              string
 }
 
@@ -48,46 +57,99 @@ type ApprovalOutcome struct {
 // through inbox.AskWaiterRegistry for automation write/foreground gates.
 //
 // Concurrency and security invariants:
-//   - Consumed item IDs are recorded atomically under mu so each approved card
-//     satisfies at most one action execution ("once" semantics), blocking
-//     replay across retries or concurrent callers.
-//   - Waiter channels are registered in AskWaiterRegistry BEFORE creating a new
-//     Inbox card or re-reading a reused pending card's live state, eliminating
-//     lost-wakeup races when a human approves immediately.
-//   - On ctx.Done() while awaiting human input, the waiter is discarded cleanly
-//     without marking the item consumed, leaving the pending card intact for
-//     later resolution and single-use retry consumption.
+//   - Consumed item IDs are recorded atomically with timestamps under mu and
+//     pruned past replayWindow on every locked access so memory stays strictly
+//     bounded.
+//   - Timeout-retry consumption accepts ONLY cards whose ResolvedAt is valid,
+//     no earlier than startedAt (blocking cross-restart replay of historical
+//     SQLite approvals), and within replayWindow of clock() (matching consumed
+//     retention so evicted entries can never be replayed).
+//   - Waiter channels are registered with exact-handle cancellation
+//     (RegisterWithCancel) BEFORE creating a new Inbox card or re-reading a
+//     reused pending card's live state, eliminating both lost-wakeup races and
+//     concurrent-waiter discard clobbering.
+//   - Multi-step preflight callers may call Release(itemID) to roll back
+//     tentative consumption when a later step aborts before execution begins.
 type ApprovalCoordinator struct {
-	mu       sync.Mutex
-	consumed map[string]struct{}
-	clock    func() time.Time
+	mu           sync.Mutex
+	consumed     map[string]time.Time
+	clock        func() time.Time
+	startedAt    time.Time
+	replayWindow time.Duration
 }
 
-// NewApprovalCoordinator constructs an ApprovalCoordinator with an optional clock.
+// NewApprovalCoordinator constructs an ApprovalCoordinator with an optional
+// clock and DefaultApprovalReplayWindow.
 func NewApprovalCoordinator(clock func() time.Time) *ApprovalCoordinator {
+	return NewApprovalCoordinatorWithWindow(clock, DefaultApprovalReplayWindow)
+}
+
+// NewApprovalCoordinatorWithWindow constructs an ApprovalCoordinator using a
+// custom replay window (falling back to DefaultApprovalReplayWindow if <= 0).
+func NewApprovalCoordinatorWithWindow(clock func() time.Time, replayWindow time.Duration) *ApprovalCoordinator {
 	if clock == nil {
 		clock = func() time.Time { return time.Now().UTC() }
 	}
+	if replayWindow <= 0 {
+		replayWindow = DefaultApprovalReplayWindow
+	}
 	return &ApprovalCoordinator{
-		consumed: make(map[string]struct{}),
-		clock:    clock,
+		consumed:     make(map[string]time.Time),
+		clock:        clock,
+		startedAt:    clock().UTC(),
+		replayWindow: replayWindow,
 	}
 }
 
-// TryConsume atomically marks itemID as consumed and returns true only on the
-// first call for that itemID.
+// TryConsume atomically marks itemID as consumed at the current clock time and
+// returns true only if itemID was not already marked consumed.
 func (c *ApprovalCoordinator) TryConsume(itemID string) bool {
 	trimmed := strings.TrimSpace(itemID)
 	if trimmed == "" {
 		return false
 	}
+	now := c.clock().UTC()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.pruneExpiredLocked(now)
 	if _, exists := c.consumed[trimmed]; exists {
 		return false
 	}
-	c.consumed[trimmed] = struct{}{}
+	c.consumed[trimmed] = now
 	return true
+}
+
+// Release rolls back a tentative consumption recorded by TryConsume when a
+// multi-step preflight aborts before any step executes.
+func (c *ApprovalCoordinator) Release(itemID string) {
+	trimmed := strings.TrimSpace(itemID)
+	if trimmed == "" {
+		return
+	}
+	now := c.clock().UTC()
+	c.mu.Lock()
+	c.pruneExpiredLocked(now)
+	delete(c.consumed, trimmed)
+	c.mu.Unlock()
+}
+
+// ConsumedCount prunes expired consumption entries and returns the number of
+// currently retained consumed item IDs.
+func (c *ApprovalCoordinator) ConsumedCount() int {
+	now := c.clock().UTC()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pruneExpiredLocked(now)
+	return len(c.consumed)
+}
+
+func (c *ApprovalCoordinator) pruneExpiredLocked(now time.Time) {
+	cutoff := now.Add(-c.replayWindow)
+	for id, consumedAt := range c.consumed {
+		if consumedAt.Before(cutoff) {
+			delete(c.consumed, id)
+		}
+	}
 }
 
 // Evaluate enforces single-use approval consumption, pending-card reuse, and
@@ -115,13 +177,17 @@ func (c *ApprovalCoordinator) Evaluate(
 		return ApprovalOutcome{}, fmt.Errorf("compute approval args_hash: %w", err)
 	}
 
-	// 1. Timeout-retry fallback: consume an existing approved card for this exact
-	//    (bot, session, kind, args_hash) at most once.
+	// 1. Timeout-retry fallback: consume an existing recently-approved card
+	//    resolved during this coordinator's lifetime at most once.
 	if consumedID, err := c.tryConsumeExistingApproved(ctx, store, req.Kind, req.BotID, req.SessionID, argsHash); err != nil {
 		return ApprovalOutcome{}, err
 	} else if consumedID != "" {
 		id := consumedID
-		return ApprovalOutcome{Allowed: true, ApprovalInboxItemID: &id}, nil
+		return ApprovalOutcome{
+			Allowed:             true,
+			ApprovalInboxItemID: &id,
+			ConsumedInboxItemID: consumedID,
+		}, nil
 	}
 
 	// 2. Pending deduplication: reuse an existing non-expired pending card for the
@@ -141,15 +207,17 @@ func (c *ApprovalCoordinator) Evaluate(
 	}
 
 	// 3. No reusable card exists: allocate an ID and pre-register the inline waiter
-	//    BEFORE persisting the pending card so an immediate Resolve never loses wakeup.
+	//    with exact-handle cancellation BEFORE persisting the pending card so an
+	//    immediate Resolve never loses wakeup and teardown never clobbers peers.
 	itemID, err := constants.NewPrefixedID(constants.PrefixInboxItem)
 	if err != nil {
 		return ApprovalOutcome{}, fmt.Errorf("allocate approval inbox item id: %w", err)
 	}
 	var ch <-chan *inbox.ResolutionResult
 	if req.WaitForApproval && waiters != nil {
-		ch = waiters.Register(itemID)
-		defer waiters.Discard(itemID)
+		var cancelWaiter func()
+		ch, cancelWaiter = waiters.RegisterWithCancel(itemID)
+		defer cancelWaiter()
 	}
 
 	item, err := store.CreateItem(ctx, inbox.CreateItemInput{
@@ -195,9 +263,10 @@ func (c *ApprovalCoordinator) reusePendingCard(
 	}
 
 	// Register BEFORE re-checking live DB state so any Resolve racing with reuse
-	// either lands in ch or is observed directly via GetItem below.
-	ch := waiters.Register(existingID)
-	defer waiters.Discard(existingID)
+	// either lands in ch or is observed directly via GetItem below. Using
+	// RegisterWithCancel guarantees timeout/cancel removes only our own handle.
+	ch, cancelWaiter := waiters.RegisterWithCancel(existingID)
+	defer cancelWaiter()
 
 	live, err := store.GetItem(ctx, existingID)
 	if err != nil {
@@ -210,8 +279,12 @@ func (c *ApprovalCoordinator) reusePendingCard(
 		}
 		return true, c.awaitWaiter(ctx, existingID, ch, req.DenyReason, req.WaitTimeout), nil
 	case inbox.StateResolved:
-		if live.Outcome != nil && *live.Outcome == inbox.OutcomeApproved && c.TryConsume(existingID) {
-			return true, ApprovalOutcome{Allowed: true, ApprovalInboxItemID: &id}, nil
+		if c.isEligibleForReplay(*live, c.clock().UTC()) && c.TryConsume(existingID) {
+			return true, ApprovalOutcome{
+				Allowed:             true,
+				ApprovalInboxItemID: &id,
+				ConsumedInboxItemID: existingID,
+			}, nil
 		}
 		return false, ApprovalOutcome{}, nil
 	case inbox.StateRejected:
@@ -255,7 +328,11 @@ func (c *ApprovalCoordinator) awaitWaiter(
 				}
 			}
 			if c.TryConsume(itemID) {
-				return ApprovalOutcome{Allowed: true, ApprovalInboxItemID: &id}
+				return ApprovalOutcome{
+					Allowed:             true,
+					ApprovalInboxItemID: &id,
+					ConsumedInboxItemID: itemID,
+				}
 			}
 			return ApprovalOutcome{
 				Allowed:             false,
@@ -294,12 +371,36 @@ func (c *ApprovalCoordinator) tryConsumeExistingApproved(
 	argsHash string,
 ) (string, error) {
 	resolvedState := inbox.StateResolved
+	now := c.clock().UTC()
 	return c.scanMatchingItem(ctx, store, resolvedState, kind, botID, sessionID, argsHash, func(item inbox.ItemView) bool {
-		if item.State != inbox.StateResolved || item.Outcome == nil || *item.Outcome != inbox.OutcomeApproved {
+		if !c.isEligibleForReplay(item, now) {
 			return false
 		}
 		return c.TryConsume(item.ID)
 	})
+}
+
+func (c *ApprovalCoordinator) isEligibleForReplay(item inbox.ItemView, now time.Time) bool {
+	if item.State != inbox.StateResolved || item.Outcome == nil || *item.Outcome != inbox.OutcomeApproved {
+		return false
+	}
+	if item.ResolvedAt == nil || strings.TrimSpace(*item.ResolvedAt) == "" {
+		return false
+	}
+	resolvedAt, err := parseISOTimestamp(*item.ResolvedAt)
+	if err != nil {
+		return false
+	}
+	// Reject cards resolved before this coordinator started to prevent cross-restart
+	// replay after in-memory consumed state resets.
+	if resolvedAt.Before(c.startedAt) {
+		return false
+	}
+	// Reject cards older than the bounded replay window matching consumed eviction.
+	if now.Sub(resolvedAt) > c.replayWindow {
+		return false
+	}
+	return true
 }
 
 func (c *ApprovalCoordinator) findReusablePending(
@@ -367,15 +468,23 @@ func (c *ApprovalCoordinator) isExpired(expiresAt *string) bool {
 	if expiresAt == nil || strings.TrimSpace(*expiresAt) == "" {
 		return false
 	}
-	raw := strings.TrimSpace(*expiresAt)
-	parsed, err := time.Parse(time.RFC3339Nano, raw)
+	parsed, err := parseISOTimestamp(*expiresAt)
 	if err != nil {
-		parsed, err = time.Parse(time.RFC3339, raw)
+		return false
+	}
+	return !parsed.After(c.clock().UTC())
+}
+
+func parseISOTimestamp(raw string) (time.Time, error) {
+	trimmed := strings.TrimSpace(raw)
+	parsed, err := time.Parse(time.RFC3339Nano, trimmed)
+	if err != nil {
+		parsed, err = time.Parse(time.RFC3339, trimmed)
 		if err != nil {
-			return false
+			return time.Time{}, err
 		}
 	}
-	return !parsed.UTC().After(c.clock().UTC())
+	return parsed.UTC(), nil
 }
 
 func matchesApprovalScope(item inbox.ItemView, botID string, sessionID *string) bool {
