@@ -1020,7 +1020,7 @@ func startAssembledHTTPAppWithMockLLM(t *testing.T, llmHandler http.HandlerFunc)
 
 	cfg := DefaultConfig()
 	cfg.Server.Addr = "127.0.0.1:0"
-	cfg.Database.Path = filepath.Join(tmp, "assembled-wave2.db")
+	cfg.Database.Path = filepath.Join(tmp, "assembled-runtime.db")
 	rt, err := New(ctx, Options{
 		Config:       cfg,
 		DataDir:      tmp,

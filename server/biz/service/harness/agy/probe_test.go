@@ -1025,6 +1025,35 @@ func TestAgyEnvDisableLiveHarnessProbeSuppressesACPAndQuota(t *testing.T) {
 			t.Fatalf("expected injected QuotaProbeFunc to succeed, got snap=%+v err=%v", snap, err)
 		}
 	})
+
+	// Explicit injected mock CmdFactory is exempted from ELLO_DISABLE_LIVE_HARNESS_PROBE=1
+	// so unit tests exercising mock ACP subprocess discovery remain unaffected.
+	t.Run("injected CmdFactory still runs mock ACP probe when env disables live probe", func(t *testing.T) {
+		t.Setenv("ELLO_DISABLE_LIVE_HARNESS_PROBE", "1")
+		adapter := NewAdapter(Options{
+			Binary:  "agy",
+			HomeDir: t.TempDir(),
+			VersionProber: func(_ context.Context, _ string) (bool, string) {
+				return true, "1.6.1"
+			},
+			CmdFactory: agyUnitProbeCmdFactory("ok-with-delay"),
+		})
+		defer func() { _ = adapter.Close() }()
+
+		if !adapter.liveProbeEnabled {
+			t.Fatal("expected liveProbeEnabled=true when mock CmdFactory is injected")
+		}
+		res, err := adapter.Probe(ctx)
+		if err != nil {
+			t.Fatalf("Probe with injected CmdFactory error = %v", err)
+		}
+		if !res.Healthy || res.Authenticated == nil || !*res.Authenticated {
+			t.Fatalf("expected healthy authenticated ProbeResult from mock CmdFactory, got %+v", res)
+		}
+		if len(res.Models) != 1 || res.Models[0].ModelID != "claude-sonnet-5-5" {
+			t.Fatalf("expected mock discovered model claude-sonnet-5-5, got %+v", res.Models)
+		}
+	})
 }
 
 func TestAgySilentProbeSkipsSubprocessOnEmptyHomeAndHonorsCacheInvalidation(t *testing.T) {

@@ -312,72 +312,95 @@ func (s *Service) resolveBotOfferAtomically(
 	targetStatus BotOfferStatus,
 	req ResolveBotOfferRequest,
 ) (*ResolveBotOfferResponse, error) {
-	unlock := s.lockOffer(sessRow.ID, offerID)
-	offerState, err := s.loadBotOfferState(ctx, sessRow.ID, offerID)
-	if err != nil {
-		unlock()
-		return nil, err
-	}
-	if offerState.offer == nil {
-		unlock()
-		return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot offer %q was not found in session %q.", offerID, sessRow.ID))
-	}
-	// Terminal-state idempotency guard: concurrent double-clicks or retries
-	// return the already-created Bot without spawning duplicates.
-	if offerState.resolved != nil &&
-		(offerState.resolved.Status == string(BotOfferAccepted) || offerState.resolved.Status == string(BotOfferCreated)) &&
-		offerState.resolved.CreatedBotID != nil && strings.TrimSpace(*offerState.resolved.CreatedBotID) != "" {
-		unlock()
-		woken := false
-		var nodeID string
-		var seq int64
-		if offerState.resolvedNode != nil {
-			nodeID = offerState.resolvedNode.NodeID
-			seq = offerState.resolvedNode.Seq
-		}
-		return &ResolveBotOfferResponse{
-			OfferID:             offerID,
-			SessionID:           sessRow.ID,
-			NodeID:              nodeID,
-			Seq:                 seq,
-			Status:              BotOfferStatus(offerState.resolved.Status),
-			CreatedBotID:        sse.CloneStringPtr(offerState.resolved.CreatedBotID),
-			CreatedBotName:      sse.CloneStringPtr(offerState.resolved.CreatedBotName),
-			CreatedBotAvatarRef: sse.CloneStringPtr(offerState.resolved.CreatedBotAvatarRef),
-			ResolvedAt:          offerState.resolved.ResolvedAt,
-			SessionWoken:        &woken,
-		}, nil
-	}
-
-	creator := s.getBotOfferCreator()
-	if creator == nil {
-		unlock()
-		return nil, errno.ServiceUnavailable.WithMessage("Atomic bot offer creation port is not configured.")
-	}
-	createIn, err := s.mergeOfferCreateInput(ctx, offerState.offer.Proposal, req.Override)
-	if err != nil {
-		unlock()
-		return nil, err
-	}
-	created, err := creator.CreateBotForOffer(ctx, createIn)
-	if err != nil {
-		unlock()
-		return nil, err
-	}
-
-	createdID := created.BotID
-	createdName := created.BotName
-	resp, err := s.persistBotOfferResolution(
-		ctx, sessRow, offerID, targetStatus,
-		&createdID, &createdName, sse.CloneStringPtr(created.AvatarRef),
-		offerState.offer.ProposerBotID,
+	var (
+		resp         *ResolveBotOfferResponse
+		created      *AtomicBotOfferCreatedBot
+		connectorIDs []string
+		shouldWake   bool
+		resolveErr   error
 	)
-	unlock()
-	if err != nil {
-		return nil, err
+
+	func() {
+		unlock := s.lockOffer(sessRow.ID, offerID)
+		defer unlock()
+
+		offerState, err := s.loadBotOfferState(ctx, sessRow.ID, offerID)
+		if err != nil {
+			resolveErr = err
+			return
+		}
+		if offerState.offer == nil {
+			resolveErr = errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot offer %q was not found in session %q.", offerID, sessRow.ID))
+			return
+		}
+		// Terminal-state idempotency guard: concurrent double-clicks or retries
+		// return the already-created Bot without spawning duplicates.
+		if offerState.resolved != nil &&
+			(offerState.resolved.Status == string(BotOfferAccepted) || offerState.resolved.Status == string(BotOfferCreated)) &&
+			offerState.resolved.CreatedBotID != nil && strings.TrimSpace(*offerState.resolved.CreatedBotID) != "" {
+			woken := false
+			var nodeID string
+			var seq int64
+			if offerState.resolvedNode != nil {
+				nodeID = offerState.resolvedNode.NodeID
+				seq = offerState.resolvedNode.Seq
+			}
+			resp = &ResolveBotOfferResponse{
+				OfferID:             offerID,
+				SessionID:           sessRow.ID,
+				NodeID:              nodeID,
+				Seq:                 seq,
+				Status:              BotOfferStatus(offerState.resolved.Status),
+				CreatedBotID:        sse.CloneStringPtr(offerState.resolved.CreatedBotID),
+				CreatedBotName:      sse.CloneStringPtr(offerState.resolved.CreatedBotName),
+				CreatedBotAvatarRef: sse.CloneStringPtr(offerState.resolved.CreatedBotAvatarRef),
+				ResolvedAt:          offerState.resolved.ResolvedAt,
+				SessionWoken:        &woken,
+			}
+			return
+		}
+
+		creator := s.getBotOfferCreator()
+		if creator == nil {
+			resolveErr = errno.ServiceUnavailable.WithMessage("Atomic bot offer creation port is not configured.")
+			return
+		}
+		createIn, err := s.mergeOfferCreateInput(ctx, offerState.offer.Proposal, req.Override)
+		if err != nil {
+			resolveErr = err
+			return
+		}
+		createdBot, err := creator.CreateBotForOffer(ctx, createIn)
+		if err != nil {
+			resolveErr = err
+			return
+		}
+
+		createdID := createdBot.BotID
+		createdName := createdBot.BotName
+		persisted, err := s.persistBotOfferResolution(
+			ctx, sessRow, offerID, targetStatus,
+			&createdID, &createdName, sse.CloneStringPtr(createdBot.AvatarRef),
+			offerState.offer.ProposerBotID,
+		)
+		if err != nil {
+			resolveErr = err
+			return
+		}
+
+		resp = persisted
+		created = createdBot
+		connectorIDs = createIn.ConnectorIDs
+		shouldWake = true
+	}()
+	if resolveErr != nil {
+		return nil, resolveErr
+	}
+	if !shouldWake {
+		return resp, nil
 	}
 
-	woken, wakeRunID := s.wakeIdleSessionAfterBotOfferAccept(ctx, sessRow, offerID, created, createIn.ConnectorIDs)
+	woken, wakeRunID := s.wakeIdleSessionAfterBotOfferAccept(ctx, sessRow, offerID, created, connectorIDs)
 	resp.SessionWoken = &woken
 	resp.WakeRunID = wakeRunID
 	return resp, nil

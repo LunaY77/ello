@@ -106,7 +106,7 @@ func NewAdapter(opts Options) *Adapter {
 		detailed = core.DefaultDetailedVersionProber(opts.CmdFactory)
 		prober = core.DefaultVersionProber(opts.CmdFactory)
 	}
-	disableLiveProbe := opts.DisableLiveProbe || isLiveHarnessProbeDisabledByEnv()
+	disableLiveProbe := opts.DisableLiveProbe || (isLiveHarnessProbeDisabledByEnv() && opts.CmdFactory == nil)
 	liveProbeEnabled := !disableLiveProbe && (opts.VersionProber == nil || opts.CmdFactory != nil)
 	quotaDisabled := !liveProbeEnabled && opts.QuotaProbeFunc == nil && opts.CmdFactory == nil
 	redactor := core.DefaultRedactor(opts.Redactor)

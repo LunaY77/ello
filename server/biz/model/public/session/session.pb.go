@@ -4754,7 +4754,7 @@ func (x *BotOfferProposalOverride) GetConnectorIds() []string {
 }
 
 // ResolveBotOfferRequest resolves an inline Bot creation offer card.
-// Callers may supply either legacy status (+ optional created_bot_id) or
+// Callers may supply either explicit status (+ optional created_bot_id) or
 // action ("accept" | "approve" | "dismiss" | "reopen") with optional proposal overrides.
 type ResolveBotOfferRequest struct {
 	state         protoimpl.MessageState

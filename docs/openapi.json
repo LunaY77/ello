@@ -8419,7 +8419,7 @@
         "type": "object"
       },
       "ResolveBotOfferRequest": {
-        "description": "ResolveBotOfferRequest resolves an inline Bot creation offer card.\n Callers may supply either legacy status (+ optional created_bot_id) or\n action (\"accept\" | \"approve\" | \"dismiss\" | \"reopen\") with optional proposal overrides.",
+        "description": "ResolveBotOfferRequest resolves an inline Bot creation offer card.\n Callers may supply either explicit status (+ optional created_bot_id) or\n action (\"accept\" | \"approve\" | \"dismiss\" | \"reopen\") with optional proposal overrides.",
         "properties": {
           "action": {
             "allOf": [
