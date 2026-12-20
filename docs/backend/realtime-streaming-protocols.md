@@ -1,115 +1,231 @@
-# 实时流与 WebSocket 通信协议（SSE + WS）
+# 实时流与 WebSocket 通信协议（Global/Session SSE + 3 路 WS）
 
-> **Agent 速查卡**
-> - **源码入口**：`server/biz/handler/realtime/`（`realtime.go`、`global_bus.go`、`sse_stream.go`、`pty_ws.go`、`pty_ws_stream.go`、`pty_frames.go`、`ws_shutdown.go`）、`server/biz/service/session/`（`sse_bus.go`、`sse_events.go`、`sse_subscription.go`）、`server/biz/service/auth/stream_ticket.go`、`server/pkg/eventbus/`
-> - **关键数据表 / API**：`change_events`；`POST /v1/auth/stream-ticket`、`GET /v1/events/stream`、`POST /v1/events/cancel`、`GET /v1/events/changes`、`GET /v1/sessions/:sid/stream`、`WS /v1/ws`、`WS /v1/terminals/:tid/ws`、`WS /v1/hosts/bridge`
-> - **不可违反的边界**：浏览器端 SSE/WS 严禁把长效 Bearer Token 暴露在 URL Query 中（必须先换 30 秒一次性 `stream-ticket`）；全平台 SSE 必须启用 **15 秒 `: ping\n\n` 心跳写错断连检测** + 显式 `/v1/events/cancel`；所有 WS 统一使用 `adaptor.HertzHandler` + `gorilla/websocket`；所有外发 SSE 帧必须经 `SecretRedactor` 脱敏
-> - **核心验证命令**：`cd server && CGO_ENABLED=0 go test -count=1 ./biz/handler/realtime/... ./biz/service/session/...`
+本篇完整定义 Ello 控制面的实时传输协议栈：30 秒一次性流票据鉴权、Global Delta SSE 增量同步帧、Per-Session SSE 全部 20 种流式事件契约、3 条双向 WebSocket（`/v1/ws`、`/v1/terminals/:tid/ws`、`/v1/hosts/bridge` JSON-RPC 2.0）帧格式与关闭码，以及递归 JSON 安全的 `SecretRedactor` 实时脱敏管线。源码位于 `server/biz/handler/realtime/`、`server/biz/service/session/sse/`、`server/biz/service/auth/`、`server/biz/service/hostbridge/{hub,protocol}/` 与 `server/pkg/eventbus/`。关联阅读：[控制面架构](./control-plane.md) · [前端数据流与实时同步](../frontend/data-flow-and-realtime-sync.md) · [分屏工作台与真终端](../product/08-bot-spaces-code-and-terminal.md) · [内置浏览器与人工接力](../product/09-builtin-browser-and-handoff.md)。
 
 ---
 
-## 1. 流鉴权机制：30 秒一次性短票据与角色范围
+## 1. 30 秒短票据流鉴权与跨全通道 `4401` 在线踢线
 
-浏览器的原生 `EventSource` 与 `WebSocket` API 无法附加自定义 `Authorization: Bearer` 请求头。若直接把主控制面 Token 放进 URL 查询参数，代理日志、浏览器历史和抓包工具都会留存敏感凭据。
+浏览器原生 `EventSource` 与 `WebSocket` 建连 API 不支持自定义 `Authorization` 请求头；若将长期有效的 `api.token` 或配对设备 Token 拼入 URL Query，极易在日志、历史记录与抓包中泄露主凭据。Ello 提供**双轨握手鉴权 + 角色通道隔离 + 毫秒级吊销踢线**：
 
-`server/biz/service/auth/stream_ticket.go` 与 `server/biz/middleware/auth.go` 提供双通道校验：
-1. **浏览器推荐通道（一次性短票据）**：客户端先携带 `Authorization: Bearer <token>` 请求 `POST /v1/auth/stream-ticket`，服务端签发带作用域（如 `events` / `session` / `terminal`）的 `stk_*` 票据：
-   - 有效期 **30 秒**，进程内有界容量，满时按 FIFO 淘汰最旧项；
-   - 建连时原子消费并立即作废，**单次有效不可重放**。
-2. **CLI / 桌面主进程 / 测试通道**：支持在请求头中直接传 `Authorization: Bearer <token>`（本机管理员 Token 或配对设备 Token），服务端以常量时间比对校验。
-3. **标准 WS 关闭码（`server/pkg/constants/constants.go`）**：
-   - `1001`：服务端进入 `DrainState` 正在优雅停机；
-   - `4401`：鉴权失败或已配对设备被吊销（服务端主动踢出该设备所有活跃连接）；
-   - `4403`：角色权限不足；
-   - `4404`（`WSCloseTerminalNotFound`，定义于 `server/biz/handler/realtime/pty_ws.go`）：目标终端不存在。
+### 1.1 双轨鉴权与通道作用域绑定
+
+1. **渲染层短票据通道（`POST /v1/auth/stream-ticket`）**：
+   - 客户端先用 `Authorization: Bearer <token>` 换取带 `channel` 作用域（`events`、`session`、`terminal`）的短票据 `stk_<random>`；
+   - **硬性不变量**：有效期严格 **`30 秒`**，进程内有界容量（满时 FIFO 淘汰最旧未消费票据），**建连握手时原子校验 `channel` 并立即销毁，单次有效绝不可重放**；
+   - 随后携带 `?ticket=stk_...` 发起 SSE 或 WebSocket 建连。
+2. **原生头直连通道（CLI / Electron 主进程 / `ello-node`）**：
+   - 直接在 HTTP 升级或 SSE 请求头携带 `Authorization: Bearer <token>`，服务端以常量时间比对校验；
+   - **防伪造身份铁律**：凡经过认证的 WebSocket 连接一律由服务端自增分配唯一 `connID`，并从已验签凭据提取真实 `DeviceID` 与 `Role`，**无条件忽略 URL Query 中任何不可信的 `?device_id=` 或 `?conn_id=` 参数**。
+
+### 1.2 标准 WebSocket 关闭码与在线吊销联动
+
+| WS 关闭码 | 常量语义 | 触发条件与客户端标准响应 |
+| :---: | :--- | :--- |
+| **`1000`** | `WSCloseNormal` | 正常会话结束（如终端子进程退出并下发完 `exit` 帧后优雅关闭） |
+| **`1001`** | `WSCloseGoingAway` | 服务端进入 `DrainState` 正在优雅停机，或心跳 Ping 写失败；客户端应进入退避重连 |
+| **`4401`** | `WSCloseDeviceRevoked` | **凭据无效/票据过期，或已配对设备被在线吊销**；客户端必须立即停止自动重连、清空本地缓存并返回配对连接页 |
+| **`4403`** | `WSCloseForbidden` | **角色越权**（例如 `execution_node` 节点尝试附着交互式终端 `/v1/terminals/:tid/ws`，或非宿主凭据尝试接入 `/v1/hosts/bridge`） |
+| **`4404`** | `WSCloseTerminalNotFound` | `/v1/terminals/:tid/ws` 请求的 `terminal_id` 不存在或已销毁 |
+
+**跨通道同步踢线（`multiRevocationNotifier`）**：当管理员吊销某台设备（`WriteTx` 提交 `entity="device", action="deleted"`）时，提交后回调立即触发 `KickDevice(deviceID, 4401, "Device revoked")`，在**不持有各网关内部互斥锁跨 `Close()` 调用**的前提下，同步向 `/v1/ws`、`/v1/terminals/:tid/ws`、`/v1/hosts/bridge` 发送 `4401` 关闭帧，并一并切断该设备名下所有活跃 Global SSE 订阅流。
 
 ---
 
 ## 2. 通道一：Global Delta SSE（`GET /v1/events/stream`）
 
-全局增量通道由 `realtime.GlobalEventBus`（`server/biz/handler/realtime/global_bus.go`）与 `DBPair.SetOnCommittedChange` 直接串联，避免多标签页轮询数据库：
+全局控制面变更流由 `DBPair.SetOnCommittedChange` 与 `realtime.GlobalEventBus` 直接驱动，向前端各工作台同步多实体增量状态及跨工作台自动铺场指令。
 
-- **强有序数据源**：每当 `DBPair.WriteTx` 提交包含 `change_events` 的写事务，写发布锁内立即按 `seq` 单调递增把行推送到 `GlobalEventBus`；进程重启时自动从数据库读取最新 `seq` 播种总线游标。
-- **内存窗口与 15 秒心跳**：默认内存环形重放缓冲保留最新事件，单订阅者通道有界防内存堆积；SSE 写入基于 Hertz 内置 `pkg/protocol/sse`，每隔 **15 秒**（`constants.DefaultSSEHeartbeatInterval`）发送 `: ping\n\n` 注释帧，一旦底层 TCP 写错立即感知客户端断连并回收订阅（跨 Windows / macOS / Linux 一致可靠）。
-- **显式取消路由（`POST /v1/events/cancel`）**：支持客户端主动通知服务端立即终止指定 `stream_id`，避免半开连接在网关或本地代理后长时间驻留。
-- **断线恢复与补偿查询（`GET /v1/events/changes?after=<seq>&limit=200`）**：
-  - 当客户端携带的 `Last-Event-ID`（或 `after`）超出内存环形窗口、大于服务端最新 `seq`、格式非法，或慢消费者触发队列溢出时，流会下发 `event: resync_required`；
-  - 客户端随后调用 `GET /v1/events/changes` 经 `ReaderDB` 免锁快照分页补齐缺失变更；若数据库也已清理早期记录（响应 `resync_required: true`），则回退拉取 `GET /v1/bootstrap` 全量重建缓存。
+### 2.1 容量参数、心跳检测与慢消费者无死锁驱逐
+
+- **环形缓冲与队列**：内存重放环默认保留最新 **`1024` 帧**（`defaultMaxReplay`），单订阅者缓冲通道 **`256` 帧**（`defaultSubscriberQueueSize`）；启动时从 SQLite `change_events` 最大 `seq` 播种初始游标 `SeedSeq`。
+- **跨平台 15 秒写错断连检测**：每隔 **`15 秒`** 写出标准 SSE 注释帧 `: ping\n\n`；底层 socket 一旦返回写错误立即感知半开连接并回收订阅协程。同时提供 `POST /v1/events/cancel`（返回 `{"cancelled":true,"stream_id":"..."}`）供客户端切主机或卸载时主动断流。
+- **非重入锁外驱逐不变量**：当某个慢客户端 `256` 帧缓冲满时，`PublishNamed` 先在 `b.mu` 锁内将其移出 `subscribers` 表，**释放 `b.mu` 后**再排空一格塞入 `resync_required(reason="slow_consumer")` 并调用 `sub.Close`，彻底杜绝 `Close -> removeSubscriber` 反向抢锁死锁。
+
+### 2.2 线级 SSE 帧结构与断线补偿状态机
+
+**1. 正常增量帧（带单调递增 `id: <seq>`）**：
+`event` 按实体类型映射为 `entity.changed`（默认）、`device.created`、`device.updated`、`device.revoked`、`swarm.task_updated`、`swarm.dispatch_updated`、`bot.message_created`、`bot.message_consumed` 或跨工作台铺场联动事件：
+
+```text
+id: 1052
+event: entity.changed
+data: {"seq":1052,"event":"entity.changed","entity":"work_item","entity_id":"witem_01J...","op":"state_changed","revision":4,"payload":{"db_seq":1052,"status":"needs_you"},"scope":{"bot_id":"bot_01J...","session_id":"sess_01J..."},"at":"2026-12-20T09:30:00.120Z"}
+```
+
+**2. 游标失效重同步指令帧（严禁带 `id:` 行，防止污染客户端 `Last-Event-ID`）**：
+当重连携带的 `Last-Event-ID` 命中 `invalid_cursor`、`cursor_ahead`、`cursor_evicted` 或运行期触发 `slow_consumer` 时下发：
+
+```text
+event: resync_required
+data: {"event":"resync_required","reason":"cursor_evicted","requested_seq":120,"oldest_available_seq":512,"latest_seq":1535,"at":"2026-12-20T09:30:05.000Z"}
+```
 
 ```mermaid
 sequenceDiagram
-    participant Client as "前端客户端"
-    participant API as "Hertz (/v1/auth, /v1/events)"
-    participant Hub as "realtime.Hub (GlobalEventBus)"
-    participant DB as "SQLite (change_events)"
+    autonumber
+    participant UI as "前端 ChangeSyncBridge"
+    participant Hertz as "公开 Hertz (/v1/auth, /v1/events)"
+    participant Bus as "realtime.GlobalEventBus (1024 环)"
+    participant Reader as "SQLite ReaderDB (change_events)"
 
-    Client->>API: "POST /v1/auth/stream-ticket (Bearer)"
-    API-->>Client: "200 {ticket: 'stk_...', expires_at}"
-    Client->>Hub: "GET /v1/events/stream?ticket=stk_... (Last-Event-ID: 1050)"
+    UI->>Hertz: "POST /v1/auth/stream-ticket {channel: 'events'}"
+    Hertz-->>UI: "200 {ticket: 'stk_...', expires_at}"
+    UI->>Bus: "GET /v1/events/stream?ticket=stk_... (Header Last-Event-ID: 1050)"
 
-    alt 游标位于内存重放窗口内
-        Hub-->>Client: "重放 1051..latest_seq + 实时增量 + 15s : ping 心跳"
+    alt 1050 位于内存 1024 环形窗口内
+        Bus-->>UI: "顺序重放 1051..latest_seq + 实时增量 + 每 15s ': ping\\n\\n'"
     else cursor_evicted / cursor_ahead / invalid_cursor / slow_consumer
-        Hub-->>Client: "event: resync_required {reason}"
-        Client->>API: "GET /v1/events/changes?after=1050&limit=200"
-        API->>DB: "ReaderDB 免锁快照分页查询"
-        API-->>Client: "{items, latest_seq, has_more, resync_required}"
-        alt resync_required = false
-            Client->>Client: "按 seq 顺序合入前端缓存"
-        else resync_required = true
-            Client->>API: "GET /v1/bootstrap 全量重建前端状态"
+        Bus-->>UI: "event: resync_required (无 id: 行)"
+        UI->>Hertz: "GET /v1/events/changes?after=1050&limit=200"
+        Hertz->>Reader: "免锁 WAL 快照分页读取"
+        Reader-->>UI: "{items, latest_seq, has_more, resync_required}"
+        alt 数据库仍保留完整区间 (resync_required == false)
+            UI->>UI: "按 seq 幂等推进 TanStack Query 缓存"
+        else 早期变更已归档清理 (resync_required == true)
+            UI->>Hertz: "GET /v1/bootstrap 全量刷新基础状态"
         end
     end
 ```
 
 ---
 
-## 3. 通道二：Per-Session SSE（`GET /v1/sessions/:sid/stream`）
+## 3. 通道二：Per-Session 多路复用 SSE（`GET /v1/sessions/:sid/stream`）
 
-单会话流式输出（模型打字机增量、思考过程、工具输出、审批卡片与工作台指令）频率极高，因此与全局通道物理隔离，由 `server/biz/service/session/sse_bus.go` 独立维护：
+高频对话打字机流与全局通道物理隔离，由 `server/biz/service/session/sse/` 独立维护：
 
-- **容量参数**：单会话环形重放缓冲 **`512`** 条（`DefaultSessionReplayCapacity`），全局最多同时追踪 **`1024`** 个活跃会话（`DefaultMaxTrackedSessions`），单订阅者队列上限 **`256`** 条（`DefaultSubscriberQueueSize`），同样启用 15 秒 `: ping\n\n` 心跳。
-- **游标错配原因（`ResyncReason`）**：`cursor_evicted`、`cursor_ahead`、`invalid_cursor`。
+- **0ms 首包刷新握手**：`StreamSSE` 在完成 `Subscribe` 挂载订阅者后，**立即同步发出 `: connected\n\n` 注释帧**，确保客户端 `onOpen` 零延迟收到 HTTP `200` 响应头，且绝不漏掉建连瞬间并发产生的首条模型分片。
+- **有界内存与空闲会话 LRU 淘汰**：单会话重放环容量 **`512` 帧**，单订阅者队列 **`256` 帧**，全局最多驻留 **`1024` 个会话通道**（超出上限时按 LRU 自动回收订阅数为 `0` 的空闲通道），每 `15s` 发送 `: ping\n\n`。
+- **非 HTML 转义规范 JSON**：统一使用 `SetEscapeHTML(false)` 编码，保证代码片段中的 `<`、`>`、`&` 原样传输不被转义为 `\u003c`。
 
-### 全部 20 种规范单会话事件（`server/biz/service/session/sse_events.go`）
+### 3.1 单会话 `StreamEvent` 统一信封
 
-| 事件名（`event`） | 分类 | 典型用途 |
-| :--- | :--- | :--- |
-| `run.state` | 运行生命周期 | 推送 `run_id` 与运行状态变迁（`queued` / `running` / `waiting_for_user` / `waiting_for_peer` / `completed` / `failed` / `cancelled` / `interrupted`） |
-| `text.delta` | 内容流 | 模型正文增量文本片段（实时流式渲染） |
-| `thinking.delta` | 内容流 | 模型推理思考过程增量片段 |
-| `tool.started` | 工具调用 | 工具开始执行，携带 `call_id`、`tool_name` 与脱敏参数摘要 |
-| `tool.delta` | 工具调用 | 长时间运行工具（如 Shell 命令）的流式输出增量 |
-| `tool.finished` | 工具调用 | 工具结束状态、耗时与脱敏输出摘要 |
-| `approval.requested` | 审批交互 | 挂起待审批的 `inbox_item_id`、目标动作与风险说明（内联审批卡） |
-| `approval.resolved` | 审批交互 | 人类完成审批决议后实时更新对话流与审批卡状态 |
-| `context.updated` | 上下文预算 | 当前 Token 占用、上下文分布与压缩状态刷新 |
-| `subagent.started` | 子代理协作 | 子代理启动通知与元数据 |
-| `subagent.progress` | 子代理协作 | 子代理阶段性执行进度 |
-| `subagent.completed` | 子代理协作 | 子代理结束结果与摘要 |
-| `queue.updated` | 队列与转向 | `run_queue_items` 排队、插队转向（`steer`）或取消变更 |
-| `browser.agent_cursor` | 受管浏览器 | 携带 `browser_tab_id` 与坐标，驱动浏览器面板虚拟光标 |
-| `browser.handoff_required` | 受管浏览器 | 携带 `browser_tab_id`、`reason`、`origin` 与 `inbox_item_id`，请求人工接管 |
-| `workbench.command` | 工作台联动 | 由 `SessionEventBusBridge` 发出，通知前端切换文件、终端或浏览器面板 |
-| `suggestion.generated` | 交互辅助 | 本轮对话结束后生成的后续建议操作 |
-| `system.notice` | 系统提示 | 系统级运行提示（如引擎切换、上下文压缩摘要提示） |
-| `error` | 异常上报 | 脱敏后的结构化错误码与用户可读文案 |
-| `resync_required` | 断线重同步 | 提示客户端重新拉取会话消息与运行状态 |
+```json
+{
+  "seq": 42,
+  "event": "tool.started",
+  "session_id": "sess_01JEXAMPLE0000000000000000",
+  "harness": "native",
+  "run_id": "run_01JEXAMPLE0000000000000001",
+  "payload": {
+    "call_id": "call_01",
+    "tool_name": "edit",
+    "summary": "server/biz/app/serve.go"
+  },
+  "at": "2026-12-20T09:31:12.004Z"
+}
+```
+
+### 3.2 全部 20 种规范单会话事件契约真值表
+
+| # | `event` 名称 | 所属类别 | `payload` 核心字段结构与校验不变量 |
+| :-: | :--- | :--- | :--- |
+| 1 | `run.state` | 运行状态 | `{"status": "queued\|running\|waiting_for_user\|waiting_for_peer\|completed\|failed\|cancelled\|interrupted"}` |
+| 2 | `text.delta` | 模型输出流 | 模型可见回复增量分片（流式渲染草稿，不逐帧写库） |
+| 3 | `thinking.delta` | 模型输出流 | 模型推理思考增量分片 |
+| 4 | `tool.started` | 工具生命周期 | 工具调用启动通知，含 `call_id`、工具名、展示标题与脱敏参数摘要 |
+| 5 | `tool.delta` | 工具生命周期 | 长耗时工具（如前台 Shell / 远端命令）运行期增量输出片段 |
+| 6 | `tool.finished` | 工具生命周期 | 工具调用结算结果，含 `call_id`、`outcome`（`success\|retry\|failed`）、耗时与脱敏输出摘要 |
+| 7 | `approval.requested` | 内联审批 | 挂起待决审批单，携带 `inbox_item_id`、工具名、命令/路径参数与风险等级 |
+| 8 | `approval.resolved` | 内联审批 | 人类完成允许/本会话允许/拒绝决议，驱动对话流审批卡实时闭合 |
+| 9 | `context.updated` | 上下文透视 | `{tokens, prev_tokens?, window, context_tokens, context_window, breakdown?: {precision, system_prompt, system_tools, skills, memory_files, messages, autocompact_buffer, free_space}, kind?, trigger?, tokens_before?, tokens_after?, pruned?}` |
+| 10 | `subagent.started` | 子代理协作 | 深度受限子代理启动通知（含 `subagent_id`、`role`） |
+| 11 | `subagent.progress` | 子代理协作 | 子代理轮次与工具执行阶段进度 |
+| 12 | `subagent.completed` | 子代理协作 | 子代理汇总结论、总轮次与 Token 消耗 |
+| 13 | `queue.updated` | 排队与转向 | `{queue_item_id, status, delivery_mode, position}`，反映 `run_queue_items` 入队、插队转向或取消 |
+| 14 | `browser.agent_cursor` | 受管浏览器 | **强校验必填精确小写 `browser_tab_id`**（严禁废弃别名 `browser_page_id`），携带目标元素/坐标驱动桌面同屏虚拟光标 |
+| 15 | `browser.handoff_required` | 受管浏览器 | **强校验必填精确小写 `browser_tab_id` 与枚举 `reason`**（仅允许 `passkey \| captcha \| login \| payment \| permission \| other`），通知用户人工接管登录/验证码 |
+| 16 | `workbench.command` | 工作台铺场 | 携带 `action`（打开文件/终端/浏览器或 `cleanup_lease` 清场）、`terminal_id`、`url`、`lease` 等指令联动 Bot Space 标签栏 |
+| 17 | `suggestion.generated` | 交互辅助 | 单轮完成后推送的后续快捷追问建议 |
+| 18 | `system.notice` | 系统时间线 | 时间线结构化通知（如 `bot.create_offer`、`bot.create_offer.resolved`、引擎切换、旁路合并） |
+| 19 | `error` | 异常上报 | `{"code": "<ERRNO_KEY>", "message": "<脱敏可读错误说明>"}` |
+| 20 | `resync_required` | 断线重同步 | 无 `id:` 行：`{event: "resync_required", session_id, reason: "cursor_evicted\|cursor_ahead\|invalid_cursor", requested_seq, oldest_available_seq, latest_seq, at}` |
 
 ---
 
-## 4. 通道三：双向 WebSocket（`adaptor.HertzHandler` + `gorilla/websocket`）
+## 4. 通道三：3 条双向 WebSocket 完整帧协议
 
-所有双向长连接统一经 Hertz 内置 `pkg/common/adaptor.HertzHandler` 桥接到 `github.com/gorilla/websocket`（`64KB` 读写缓冲），绝不使用已废弃的 `hertz-contrib/websocket`：
+全部 WebSocket 端点统一通过 Hertz 官方 `adaptor.HertzHandler` 桥接至 **`github.com/gorilla/websocket`**（读写缓冲区各 `64 KiB`）。
 
-1. **设备与事件通道（`GET /v1/ws`）**：支持绑定 `device_id`；当管理员通过 `ello-server devices revoke` 或 `/v1/devices/:id/revoke` 吊销设备时，`Hub.KickDevice(deviceID)` 立即以 `4401` 关闭该设备名下所有活跃 WebSocket 连接。
-2. **PTY 终端通道（`GET /v1/terminals/:tid/ws`）**：由 `pty_ws.go` / `pty_frames.go` 处理，建连后重放环形历史缓冲（binary 帧），实时双向透传终端字节流与 JSON 控制帧（`resize` / `signal` / `input` / `exit` / `error`），详见 [工作区、Git 与 PTY 终端](./workspace-and-pty.md)。
-3. **宿主桥接通道（`GET /v1/hosts/bridge`）**：承载 Electron 桌面端与远端无状态执行节点 `ello-node` 的双向 JSON-RPC 2.0 隧道，详见 [受管浏览器、宿主桥接与无状态节点](./browser-and-host-bridge.md)。
+### 4.1 设备在线与控制通道（`WS /v1/ws`）
+
+- **鉴权作用域**：`channel = "events"`，要求 `RoleLocalAdmin` 或 `RoleUIClient`。
+- **连接职责**：维护已配对桌面端/移动端的实时在线状态（登记于 `Hub.wsByDev[deviceID]`），支持 `>= 64 KiB` 双向文本/二进制保活回显；一旦设备被吊销，服务端立即主动下发 `4401` 关闭帧强制下线。
+
+### 4.2 交互式真 PTY 终端通道（`WS /v1/terminals/:tid/ws`）
+
+由 `realtime.PTYWSGateway` 驱动，支持人类终端页签按 `terminal_id` 真实附着到用户新建或 Agent `ello space terminal run / stage` 拉起的后端 PTY 进程，完整重放历史画面并实时接管交互：
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant TermUI as "前端 TerminalTab (xterm.js / ghostty-web)"
+    participant GW as "PTYWSGateway (/v1/terminals/:tid/ws)"
+    participant PTY as "workspacert/terminal & pkg/pty"
+
+    TermUI->>GW: "WS 升级握手 (?ticket=stk_... channel='terminal' 或 Bearer)"
+    Note over GW: 认证失败关 4401 · execution_node 角色关 4403 · 终端不存在关 4404
+    GW->>PTY: "AttachClient() + Subscribe() 获取环形历史快照"
+    loop 按 16 KiB 分块发送
+        GW-->>TermUI: "[Binary Frame] 历史终端字节流重放"
+    end
+    GW-->>TermUI: "[Text JSON] {\"type\":\"replay_done\",\"terminal_id\":\"term_...\",\"cols\":120,\"rows\":36,\"status\":\"running\"}"
+    GW-->>TermUI: "[Text JSON] {\"type\":\"process\",\"active\":true,\"label\":\"pnpm dev\"}"
+
+    par 双向全双工循环 (每 30s WS Ping / 10s Pong 超时 · 入站上限 256 KiB)
+        TermUI->>GW: "[Binary / 纯文本] 或 JSON {\"type\":\"input\"|\"resize\"|\"signal\"|\"ping\"}"
+        GW->>PTY: "Write / Resize(cols,rows) / SendSignal(SIGINT...)"
+    and 实时输出与 250ms 前台进程状态感知
+        PTY-->>GW: "stdout/stderr 流 & 前台子进程变化"
+        GW-->>TermUI: "[Binary Frame] 实时输出 / [Text JSON] {\"type\":\"process\",...}"
+    end
+
+    PTY-->>GW: "进程退出 (ExitCode)"
+    GW-->>TermUI: "[Text JSON] {\"type\":\"exit\",\"code\":0}"
+    Note over GW,TermUI: 发送 1000 Close 控制帧 + 40ms 有界排空对端帧防 Windows TCP RST 丢包
+```
+
+**终端 WebSocket 双向帧契约表**：
+
+| 方向 | 帧类型 | JSON `type` / 格式 | 字段结构与语义 |
+| :--- | :---: | :--- | :--- |
+| **服务端 → 客户端** | `Binary` | 原始字节流 | 建连初期按 `16 KiB` 分片重放环形缓冲历史，随后实时推送 PTY 输出字节 |
+| **服务端 → 客户端** | `Text (JSON)` | `replay_done` | `{"type":"replay_done","terminal_id":"term_...","cols":120,"rows":36,"status":"running"}`，通知前端历史重放完毕、对齐行列尺寸 |
+| **服务端 → 客户端** | `Text (JSON)` | `process` | `{"type":"process","active":true,"label":"vite"}`（无活跃子进程时 `{"type":"process","active":false}`），建连首帧及运行期每 `250ms` 变化时推送 |
+| **服务端 → 客户端** | `Text (JSON)` | `exit` | `{"type":"exit","code":0}`，PTY 进程退出码；发出后服务端执行 `40ms` RFC 6455 读排空握手再关 TCP，防止 Windows 回环 `RST` 抹掉刚发出的 `exit` 帧 |
+| **服务端 → 客户端** | `Text (JSON)` | `pong` / `error` | `{"type":"pong"}` 响应应用层心跳；`{"type":"error","code":"INVALID_INPUT\|INVALID_RESIZE\|INVALID_SIGNAL\|INVALID_FRAME","message":"..."}` 报告控制帧格式错误且不断开终端连接 |
+| **客户端 → 服务端** | `Binary` / `Text` | 原始字节或非 `{` 开头文本 | 直接写入 PTY `stdin`（单帧上限 `256 KiB`） |
+| **客户端 → 服务端** | `Text (JSON)` | `input` | `{"type":"input","data":"ls -la\n"}`（专门用于安全输入以 `{` 开头的字面量文本，避免被当成控制帧） |
+| **客户端 → 服务端** | `Text (JSON)` | `resize` | `{"type":"resize","cols":140,"rows":42}`（`cols`、`rows` 必须为正整数） |
+| **客户端 → 服务端** | `Text (JSON)` | `signal` | `{"type":"signal","signal":"SIGINT"}`（大小写自动归一化，向终端进程投递信号） |
+| **客户端 → 服务端** | `Text (JSON)` | `ping` / `pong` | 应用层保活探测与应答（叠加协议层 `30s` WebSocket Ping 控制帧 + `10s` Pong 超时） |
+
+### 4.3 宿主桥接双向 JSON-RPC 2.0 隧道（`WS /v1/hosts/bridge`）
+
+本机 Electron 40 桌面端（提供 `webview_browser` 同屏操控能力）与远端无状态执行节点 `ello-node`（提供跨主机文件/进程执行能力）共享同一套基于 **JSON-RPC 2.0**（`server/biz/service/hostbridge/protocol/`）的多路复用隧道：
+
+- **传输参数与租约代次（`LeaseEpoch`）**：宿主每 **`15s`** 发送心跳，超过 **`45s`** 未续期判定失活，单次 RPC 默认超时 **`30s`**，单主控默认最多同时挂载 **`16` 台**宿主；每次 `host.register` 分配单调递增 `lease_epoch`，旧连接延迟到达的心跳、流分片或注销帧因 `lease_epoch` 过期自动忽略；JSON-RPC `id` 通过 `"s:<str>"` / `"n:<int64>"` 前缀隔离映射，彻底消除字符串 `"1"` 与整数 `1` 的响应串线。
+
+**`WS /v1/hosts/bridge` 核心 JSON-RPC 2.0 方法契约表**：
+
+| 呼叫方向 | `method` 名称 | 类型 | 请求 `params` 核心字段 | 响应 `result` / 机制说明 |
+| :--- | :--- | :---: | :--- | :--- |
+| **宿主 → 服务端** | `host.register` | Request | `{host_id, capabilities[], cdp_ws_url?, lease?, node_kind: "desktop\|headless_node", os?, arch?, display_name?, transport: "direct\|relay"}` | `{host_id, connection_id, capabilities, status, connected_at, lease_epoch, node_kind, transport}`；能力枚举严格限定 8 项：`webview_browser`、`design_mode`、`macos_computer_use`、`windows_computer_use`、`linux_shell`、`docker_ops`、`local_git`、`local_fs` |
+| **宿主 → 服务端** | `host.heartbeat` | Request | `{host_id, lease_epoch?, capabilities?, cdp_ws_url?, active_tab_count?, active_jobs?, at?}` | `{ok: true, host_id, lease_epoch, last_heartbeat_at}` |
+| **宿主 → 服务端** | `host.unregister` | Request | `{host_id, lease_epoch?, reason?}` | `{ok: true, host_id, lease_epoch}`，主动优雅下线 |
+| **服务端 ↔ 桌面宿主** | `browser.action` / `browser.snapshot` / `browser.event` | Request & Notify | 目标标签页动作、无障碍语义快照拉取及桌面端页面状态上报（`{event, payload}`） | 实现本机桌面在线时 `ello browser *` 优先同屏操控用户可见的 `BrowserTab`（离线自动回退服务端无头池） |
+| **服务端 → 远端节点** | `host.exec.start` | Request | `{call_id, idempotency_key, capability, action, args: {argv?, command?, path?}, cwd?, env_overrides?, timeout_sec (<=3600), stream?, max_inline_bytes?}` | `{accepted: true, pid_group?, deduplicated}`，按 `idempotency_key` 防网络抖动重复拉起命令 |
+| **远端节点 → 服务端** | `host.exec.chunk` | Notify | `{call_id, lease_epoch, seq (>=1), stream: "stdout\|stderr\|progress", data}` | 实时回传远端执行流式分片 |
+| **远端节点 → 服务端** | `host.exec.finish` | Notify | `{call_id, lease_epoch, status: "ok\|error\|cancelled\|timeout", exit_code?, result?, artifacts[]?, duration_ms}` | **大小分流产物机制**：`<= 256 KiB` 小产物以 Base64 + `SHA-256` 内联；`> 256 KiB`（上限 **`50 MiB`**）大产物先走 `POST /v1/hosts/:host_id/artifacts` 上传，仅在通知帧中回传 `artifact_id` |
+| **服务端 → 远端节点** | `host.exec.cancel` | Request | `{call_id, reason?}` | `{call_id, status: "cancelling\|ok\|cancelled\|not_found...", already_finished, exit_code?}`；若执行中途节点掉线，服务端保留已收到的脱敏分片并返回 `503 HOST_DISCONNECTED` |
+
+> 标准 JSON-RPC 2.0 错误帧：未知方法返回 `-32601`、参数校验失败返回 `-32602`、非法帧返回 `-32600`、宿主内部执行异常返回 `-32603`。
 
 ---
 
-## 5. `SecretRedactor` 实时脱敏管线
+## 5. 递归 JSON 安全的 `SecretRedactor` 实时脱敏管线
 
-`server/pkg/eventbus/redactor.go` 与 `redaction_patterns.go` 为所有外发 SSE 帧、日志与 OpenTelemetry Span 提供统一脱敏防线：
-- **动态密钥登记表**：自动匹配已注册的运行时凭据（如 `ELLO_API_TOKEN`、单 Run `ELLO_RUN_TOKEN`、连接器密钥、模型 API Key、Langfuse 凭据）；
-- **静态高危特征规则**：识别常见 Bearer Token、API Key 前缀（如 `sk-*`、`AIza*`）及 PEM 私钥块并替换为脱敏占位符，确保异常栈与工具输出不会将明文密钥泄露给前端或追踪后台。
+若直接对已序列化的整段 JSON 字符串做正则替换，当密钥本身或替换过程涉及引号与转义字符时，极易破坏 JSON 语法导致前端 SSE 解析崩溃。`sse.RedactEventPayload` 与 `eventbus.SecretRedactor` 采用**语法树级递归脱敏**：
+
+1. **键名敏感探测与值双重擦除**：遍历 JSON 对象每一层（最大递归深度 `maxRedactJSONDepth = 32`，超深直接收敛为 `"[REDACTED]"`），先用单字符哨兵探测键名是否命中敏感字段（如 `token`、`api_key`、`secret`、`password`、`authorization`），命中则整值掩码；未命中则对字符串值运行动态运行时密钥表（主 `api.token`、在途 `ert_*` `ELLO_RUN_TOKEN`、连接器与模型密钥）与静态高危特征规则（`sk-*`、`AIza*`、Bearer 头、PEM 私钥块）擦除。
+2. **规范重编码保证 100% 合法 JSON**：每一个脱敏后的字符串均通过 `MarshalCanonicalJSONBytes` 重新完成标准 JSON 转义编码，保证推出的每一帧 Global SSE 与 Session SSE 永远是语法合法的紧凑 JSON 对象。
