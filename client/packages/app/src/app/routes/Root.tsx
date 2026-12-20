@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import {
   useCallback,
   useEffect,
@@ -12,6 +13,13 @@ import { syncRouteToTab, useGlobalShortcuts } from '../use-global-shortcuts';
 
 import { BotSpaceWorkspace } from './BotSpaceWorkspace';
 import { resolveSessionRouteOwnership } from './space-route-helpers';
+import {
+  buildTerminalRuntimeIndex,
+  reconcileBackgroundProcesses,
+  resolveActiveSpaceWorktreeId,
+  resolveTerminalRuntimeInfo,
+  type ActiveOpenTerminalTabInput,
+} from './terminal-reconciliation';
 
 import {
   AppRail,
@@ -25,14 +33,18 @@ import {
 } from '@/components/layouts';
 import { isBotsWorkspaceRoute, paths } from '@/config/paths';
 import {
+  queryKeys,
   ShellStatus,
   useBootstrap,
+  useBootstrapWorktrees,
   useBotDetail,
   useBots,
   useInbox,
   useSession,
   useSessions,
   useShell,
+  useWorktreePorts,
+  useWorktreeTerminals,
 } from '@/features/connection';
 import {
   AddProjectDialog,
@@ -97,12 +109,14 @@ export default function RootRoute() {
   useGlobalShortcuts();
   const { pick } = useI18n();
   const shell = useShell();
+  const queryClient = useQueryClient();
   const location = useLocation();
   const outlet = useOutlet();
   const route = useRoute();
   const isBotsRoute = isBotsWorkspaceRoute(route?.kind);
 
   const { data: bootstrap } = useBootstrap();
+  const bootstrapWorktrees = useBootstrapWorktrees();
   const { bots: allBots } = useBots({ include_paused: true });
 
   // 桌面端连上控制面后即时将 keep_awake（防休眠）与 quit_hold（长按 ⌘Q 退出）同步至 Electron 主进程
@@ -532,6 +546,104 @@ export default function RootRoute() {
     [destroyTabResources],
   );
 
+  const activeSpaceBotEntity = useMemo(() => {
+    if (!parsedSpace) return null;
+    return (
+      (routeBotDetail?.id === parsedSpace.id ? routeBotDetail : null) ??
+      allBots.find((b) => b.id === parsedSpace.id) ??
+      null
+    );
+  }, [allBots, parsedSpace, routeBotDetail]);
+
+  const activeSpaceWorktreeId = useMemo(
+    () =>
+      resolveActiveSpaceWorktreeId({
+        layout: activeSpaceLayout,
+        routeSessionWorktreeId: routeSession?.worktree_id ?? null,
+        bot: activeSpaceBotEntity,
+        bootstrapWorktrees,
+      }),
+    [
+      activeSpaceBotEntity,
+      activeSpaceLayout,
+      bootstrapWorktrees,
+      routeSession?.worktree_id,
+    ],
+  );
+
+  const hasTrackedSpaceTerminal = useMemo(() => {
+    if (pendingCloseTerminal) return true;
+    if (
+      resolvedSpaceKey &&
+      (detachedBgBySpace[resolvedSpaceKey]?.length ?? 0) > 0
+    ) {
+      return true;
+    }
+    if (!activeSpaceLayout) return false;
+    const allTabs = [
+      ...activeSpaceLayout.primary.tabs,
+      ...(activeSpaceLayout.secondary?.tabs ?? []),
+    ];
+    return allTabs.some((tab) => tab.kind === 'terminal');
+  }, [
+    activeSpaceLayout,
+    detachedBgBySpace,
+    pendingCloseTerminal,
+    resolvedSpaceKey,
+  ]);
+
+  const worktreeTerminalsQuery = useWorktreeTerminals(
+    activeSpaceWorktreeId,
+    isBotsRoute && Boolean(activeSpaceWorktreeId),
+    { refetchInterval: hasTrackedSpaceTerminal ? 5_000 : false },
+  );
+  const worktreePortsQuery = useWorktreePorts(
+    activeSpaceWorktreeId,
+    isBotsRoute && Boolean(activeSpaceWorktreeId),
+    { refetchInterval: hasTrackedSpaceTerminal ? 5_000 : false },
+  );
+
+  const terminalRuntimeIndex = useMemo(
+    () =>
+      buildTerminalRuntimeIndex(
+        worktreeTerminalsQuery.terminals,
+        worktreePortsQuery.ports,
+      ),
+    [worktreePortsQuery.ports, worktreeTerminalsQuery.terminals],
+  );
+
+  const invalidateActiveWorktreeRuntime = useCallback(() => {
+    if (!activeSpaceWorktreeId) return;
+    void queryClient.invalidateQueries({
+      queryKey: queryKeys.worktreeTerminals(activeSpaceWorktreeId),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: queryKeys.worktreePorts(activeSpaceWorktreeId),
+    });
+  }, [activeSpaceWorktreeId, queryClient]);
+
+  // 当后端终端列表已对账且确认某些「仅关标签」终端自然退出时，同步清理内存态避免过期条目滞留
+  useEffect(() => {
+    if (!resolvedSpaceKey || !worktreeTerminalsQuery.isFetched) return;
+    setDetachedBgBySpace((prev) => {
+      const current = prev[resolvedSpaceKey];
+      if (!current || current.length === 0) return prev;
+      const alive = current.filter((item) => {
+        const meta = resolveTerminalRuntimeInfo(
+          terminalRuntimeIndex,
+          item.terminalId,
+        );
+        return Boolean(meta.snapshot && meta.isRunning !== false);
+      });
+      if (alive.length === current.length) return prev;
+      return { ...prev, [resolvedSpaceKey]: alive };
+    });
+  }, [
+    resolvedSpaceKey,
+    terminalRuntimeIndex,
+    worktreeTerminalsQuery.isFetched,
+  ]);
+
   const handleRequestCloseSpaceTab = useCallback(
     (pane: SpacePaneKey, tabId: string, spaceKeyOverride?: SpaceKey) => {
       const targetSpaceKey = spaceKeyOverride ?? resolvedSpaceKey;
@@ -549,6 +661,12 @@ export default function RootRoute() {
           target.terminalId,
           target.botId ?? spaceBotId,
         );
+        const backendTerminalId =
+          attachedTid ?? getPtyBackendTerminalIdByPrefix(tid);
+        const runtimeMeta = resolveTerminalRuntimeInfo(
+          terminalRuntimeIndex,
+          backendTerminalId ?? tid,
+        );
         const ptySession = usePtyStore
           .getState()
           .sessions.find((s) => s.id === tid);
@@ -556,25 +674,34 @@ export default function RootRoute() {
           (p) => p.hasActiveProcess,
         );
         const hasPoolActive = hasPtyActiveProcessByPrefix(tid);
+        const hasBackendActive = Boolean(
+          runtimeMeta.isRunning &&
+          (runtimeMeta.snapshot?.has_active_foreground_process ||
+            (runtimeMeta.snapshot?.active_process_count ?? 0) > 0 ||
+            runtimeMeta.ports.length > 0),
+        );
         const hasLiveLease = Boolean(target.leaseId);
         if (
           runningInStore ||
           hasPoolActive ||
+          hasBackendActive ||
           target.hasActiveProcess ||
           hasLiveLease
         ) {
           const procLabel =
             runningInStore?.processLabel ??
             getPtyRunningProcessLabelByPrefix(tid) ??
+            runtimeMeta.commandLabel ??
             target.title;
-          const backendTerminalId =
-            attachedTid ?? getPtyBackendTerminalIdByPrefix(tid);
           setPendingCloseTerminal({
             spaceKey: targetSpaceKey,
             pane,
             tab: target,
             commandLabel: procLabel,
-            backendTerminalId,
+            backendTerminalId:
+              backendTerminalId ?? runtimeMeta.snapshot?.id ?? null,
+            pid: runtimeMeta.pid,
+            ports: runtimeMeta.ports,
           });
           return;
         }
@@ -589,7 +716,7 @@ export default function RootRoute() {
 
       finalizeCloseSpaceTab(targetSpaceKey, pane, target);
     },
-    [finalizeCloseSpaceTab, resolvedSpaceKey],
+    [finalizeCloseSpaceTab, resolvedSpaceKey, terminalRuntimeIndex],
   );
 
   const handleCloseTerminalViewOnly = useCallback(() => {
@@ -622,6 +749,16 @@ export default function RootRoute() {
     const { spaceKey, pane, tab, backendTerminalId } = pendingCloseTerminal;
     const tid = backendTerminalId ?? tab.terminalId ?? tab.id;
     finalizeCloseSpaceTab(spaceKey, pane, tab, { forceStopBackend: true });
+    if (shell && backendTerminalId) {
+      void shell.api
+        .deleteTerminal(backendTerminalId)
+        .catch(() => undefined)
+        .finally(() => {
+          invalidateActiveWorktreeRuntime();
+        });
+    } else {
+      invalidateActiveWorktreeRuntime();
+    }
     setDetachedBgBySpace((prev) => {
       const current = prev[spaceKey];
       if (!current) return prev;
@@ -631,7 +768,12 @@ export default function RootRoute() {
       };
     });
     setPendingCloseTerminal(null);
-  }, [finalizeCloseSpaceTab, pendingCloseTerminal]);
+  }, [
+    finalizeCloseSpaceTab,
+    invalidateActiveWorktreeRuntime,
+    pendingCloseTerminal,
+    shell,
+  ]);
 
   const activeSpaceBackgroundProcesses = useMemo<
     BackgroundProcessItem[]
@@ -639,8 +781,8 @@ export default function RootRoute() {
     if (!resolvedSpaceKey || !activeSpaceLayout || ptyPoolVersion < 0) {
       return [];
     }
-    const items: BackgroundProcessItem[] = [];
-    const seenTerminalIds = new Set<string>();
+    const openActiveTabs: ActiveOpenTerminalTabInput[] = [];
+    const openTerminalBackendIds = new Set<string>();
     const panes: Array<{ pane: SpacePaneKey; tabs: readonly SpaceTab[] }> = [
       { pane: 'primary', tabs: activeSpaceLayout.primary.tabs },
       ...(activeSpaceLayout.secondary
@@ -656,52 +798,75 @@ export default function RootRoute() {
       for (const tab of tabs) {
         if (tab.kind !== 'terminal') continue;
         const tid = tab.terminalId ?? tab.id;
-        const ptySession = ptyStoreSessions.find((s) => s.id === tid);
-        const runningPane = ptySession?.panes.find((p) => p.hasActiveProcess);
-        const poolActive = hasPtyActiveProcessByPrefix(tid);
-        if (
-          !runningPane &&
-          !poolActive &&
-          !tab.hasActiveProcess &&
-          !tab.leaseId
-        ) {
-          continue;
-        }
         const backendId =
           resolveAttachedBackendTerminalId(
             tab.terminalId,
             tab.botId ?? parsedSpace?.id ?? null,
           ) ??
           getPtyBackendTerminalIdByPrefix(tid) ??
-          tid;
-        seenTerminalIds.add(backendId);
-        seenTerminalIds.add(tid);
-        items.push({
-          id: tab.id,
-          terminalId: backendId,
-          tabId: tab.id,
+          (terminalRuntimeIndex.byId.has(tid) ? tid : null);
+        if (backendId) {
+          openTerminalBackendIds.add(backendId);
+        }
+        openTerminalBackendIds.add(tid);
+
+        const ptySession = ptyStoreSessions.find((s) => s.id === tid);
+        const runningPane = ptySession?.panes.find((p) => p.hasActiveProcess);
+        const poolActive = hasPtyActiveProcessByPrefix(tid);
+        const runtimeMeta = resolveTerminalRuntimeInfo(
+          terminalRuntimeIndex,
+          backendId ?? tid,
+        );
+        const backendActive = Boolean(
+          runtimeMeta.isRunning &&
+          (runtimeMeta.snapshot?.has_active_foreground_process ||
+            (runtimeMeta.snapshot?.active_process_count ?? 0) > 0 ||
+            runtimeMeta.ports.length > 0),
+        );
+        if (
+          !runningPane &&
+          !poolActive &&
+          !backendActive &&
+          !tab.hasActiveProcess &&
+          !tab.leaseId
+        ) {
+          continue;
+        }
+        openActiveTabs.push({
           pane,
-          label:
+          tab,
+          localTid: tid,
+          backendTerminalId: backendId,
+          localLabel:
             runningPane?.processLabel ??
             getPtyRunningProcessLabelByPrefix(tid) ??
+            runtimeMeta.commandLabel ??
             tab.title,
-          hasOpenTab: true,
         });
       }
     }
-    for (const detached of detachedBgBySpace[resolvedSpaceKey] ?? []) {
-      if (seenTerminalIds.has(detached.terminalId)) continue;
-      seenTerminalIds.add(detached.terminalId);
-      items.push(detached);
-    }
-    return items;
+
+    return reconcileBackgroundProcesses({
+      openActiveTabs,
+      openTerminalBackendIds,
+      detachedItems: detachedBgBySpace[resolvedSpaceKey] ?? [],
+      backendTerminals: worktreeTerminalsQuery.terminals,
+      backendPorts: worktreePortsQuery.ports,
+      backendLoaded:
+        Boolean(activeSpaceWorktreeId) && worktreeTerminalsQuery.isFetched,
+    });
   }, [
     activeSpaceLayout,
+    activeSpaceWorktreeId,
     detachedBgBySpace,
     parsedSpace?.id,
     ptyPoolVersion,
     ptyStoreSessions,
     resolvedSpaceKey,
+    terminalRuntimeIndex,
+    worktreePortsQuery.ports,
+    worktreeTerminalsQuery.isFetched,
+    worktreeTerminalsQuery.terminals,
   ]);
 
   const handleFocusBackgroundProcess = useCallback(
@@ -717,6 +882,7 @@ export default function RootRoute() {
           kind: 'terminal',
           title: item.label,
           terminalId: item.terminalId,
+          worktreeId: activeSpaceWorktreeId ?? undefined,
         },
         'secondary',
       );
@@ -736,12 +902,18 @@ export default function RootRoute() {
         };
       });
     },
-    [handleSelectSpaceTab, parsedSpace, resolvedSpaceKey],
+    [
+      activeSpaceWorktreeId,
+      handleSelectSpaceTab,
+      parsedSpace,
+      resolvedSpaceKey,
+    ],
   );
 
   const handleStopBackgroundProcess = useCallback(
     (item: BackgroundProcessItem) => {
       if (!resolvedSpaceKey) return;
+      const deletedIds = new Set<string>();
       if (item.hasOpenTab && item.tabId && item.pane) {
         const layout = getWorkbenchState().spacesByKey[resolvedSpaceKey];
         const paneState =
@@ -756,20 +928,23 @@ export default function RootRoute() {
         destroyPtyEntriesByPrefix(
           item.terminalId,
           (backendId) => {
+            deletedIds.add(backendId);
             if (!shell) return;
             void shell.api.deleteTerminal(backendId).catch(() => undefined);
           },
           { preserveBackend: false },
         );
-        if (
-          shell &&
-          resolveAttachedBackendTerminalId(
-            item.terminalId,
-            parsedSpace?.id ?? null,
-          )
-        ) {
-          void shell.api.deleteTerminal(item.terminalId).catch(() => undefined);
-        }
+      }
+      // 对「仅关标签」或刷新恢复的后端终端显式发送 DELETE 并刷新工作树终端/端口缓存
+      if (shell && !deletedIds.has(item.terminalId)) {
+        void shell.api
+          .deleteTerminal(item.terminalId)
+          .catch(() => undefined)
+          .finally(() => {
+            invalidateActiveWorktreeRuntime();
+          });
+      } else {
+        invalidateActiveWorktreeRuntime();
       }
       setDetachedBgBySpace((prev) => {
         const current = prev[resolvedSpaceKey];
@@ -782,7 +957,12 @@ export default function RootRoute() {
         };
       });
     },
-    [finalizeCloseSpaceTab, parsedSpace?.id, resolvedSpaceKey, shell],
+    [
+      finalizeCloseSpaceTab,
+      invalidateActiveWorktreeRuntime,
+      resolvedSpaceKey,
+      shell,
+    ],
   );
 
   const handleStopAllBackgroundProcesses = useCallback(() => {
@@ -976,19 +1156,35 @@ export default function RootRoute() {
     keptWorkspaceTree
   );
 
-  const pendingCloseTerminalProp = useMemo<PendingCloseTerminalTarget | null>(
-    () =>
-      pendingCloseTerminal && pendingCloseTerminal.spaceKey === resolvedSpaceKey
-        ? {
-            pane: pendingCloseTerminal.pane,
-            tabId: pendingCloseTerminal.tab.id,
-            commandLabel: pendingCloseTerminal.commandLabel,
-            pid: pendingCloseTerminal.pid,
-            ports: pendingCloseTerminal.ports,
-          }
-        : null,
-    [pendingCloseTerminal, resolvedSpaceKey],
-  );
+  const pendingCloseTerminalProp =
+    useMemo<PendingCloseTerminalTarget | null>(() => {
+      if (
+        !pendingCloseTerminal ||
+        pendingCloseTerminal.spaceKey !== resolvedSpaceKey
+      ) {
+        return null;
+      }
+      const runtimeMeta = resolveTerminalRuntimeInfo(
+        terminalRuntimeIndex,
+        pendingCloseTerminal.backendTerminalId ??
+          pendingCloseTerminal.tab.terminalId ??
+          pendingCloseTerminal.tab.id,
+      );
+      const mergedPorts =
+        runtimeMeta.ports.length > 0
+          ? runtimeMeta.ports
+          : pendingCloseTerminal.ports;
+      return {
+        pane: pendingCloseTerminal.pane,
+        tabId: pendingCloseTerminal.tab.id,
+        commandLabel:
+          pendingCloseTerminal.commandLabel ||
+          runtimeMeta.commandLabel ||
+          pendingCloseTerminal.tab.title,
+        pid: runtimeMeta.pid ?? pendingCloseTerminal.pid,
+        ports: mergedPorts,
+      };
+    }, [pendingCloseTerminal, resolvedSpaceKey, terminalRuntimeIndex]);
 
   const spaceTabBarNode =
     resolvedSpaceKey && parsedSpace && activeSpaceLayout ? (

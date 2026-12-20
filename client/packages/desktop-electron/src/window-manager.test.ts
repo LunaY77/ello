@@ -1141,7 +1141,7 @@ describe('WindowManager', () => {
     }
   });
 
-  it('intercepts agent-triggered will-download events and emits attributed download handoff to renderer', async () => {
+  it('pauses agent-triggered will-download, emits download_id, supports allow/cancel resolution, and cleans up on tab close', async () => {
     const mock = createMockElectronRuntime();
     const manager = new WindowManager(mock.runtime);
     await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
@@ -1161,6 +1161,9 @@ describe('WindowManager', () => {
     expect(tabWc).toBeDefined();
     if (!tabWc) return;
 
+    // 1. Agent download pauses item (does not immediately cancel), emits download_id, and resumes on allow
+    let paused = false;
+    let resumed = false;
     let cancelled = false;
     mock.triggerWillDownload(
       'persist:ello-profile-default',
@@ -1169,6 +1172,12 @@ describe('WindowManager', () => {
         getTotalBytes: () => 1_468_006,
         getURL: () =>
           'https://github.com/LunaY77/ello/releases/report-2026.csv',
+        pause: () => {
+          paused = true;
+        },
+        resume: () => {
+          resumed = true;
+        },
         cancel: () => {
           cancelled = true;
         },
@@ -1176,12 +1185,15 @@ describe('WindowManager', () => {
       tabWc,
     );
 
-    expect(cancelled).toBe(true);
+    expect(paused).toBe(true);
+    expect(cancelled).toBe(false);
     const mainWc = mock.getMainWebContents();
     const handoffMsg = mainWc?.sentMessages.find(
       (m) => m.channel === DESKTOP_IPC_CHANNELS.eventHandoffRequired,
     );
-    expect(handoffMsg?.args[0]).toMatchObject({
+    const payload = handoffMsg?.args[0] as
+      { download_id?: string; [k: string]: unknown } | undefined;
+    expect(payload).toMatchObject({
       browser_tab_id: 'btab_dl_guard',
       category: 'download',
       trigger_action: 'download',
@@ -1191,5 +1203,77 @@ describe('WindowManager', () => {
       filename: 'report-2026.csv',
       size_bytes: 1_468_006,
     });
+    expect(typeof payload?.download_id).toBe('string');
+    const firstDownloadId = payload?.download_id ?? '';
+    expect(firstDownloadId.startsWith('dl_')).toBe(true);
+
+    // Cross-tab resolution is rejected
+    expect(
+      manager.resolveBrowserDownload('btab_other', firstDownloadId, 'allow'),
+    ).toMatchObject({ ok: false, reason: 'not_found' });
+    expect(resumed).toBe(false);
+
+    // Legitimate allow resumes item and consumes single-use entry
+    expect(
+      manager.resolveBrowserDownload('btab_dl_guard', firstDownloadId, 'allow'),
+    ).toEqual({
+      ok: true,
+      download_id: firstDownloadId,
+      decision: 'allow',
+      reason: 'resolved',
+    });
+    expect(resumed).toBe(true);
+    expect(cancelled).toBe(false);
+    expect(
+      manager.resolveBrowserDownload('btab_dl_guard', firstDownloadId, 'allow'),
+    ).toMatchObject({ ok: false, reason: 'not_found' });
+
+    // 2. Second download cancelled explicitly via resolveBrowserDownload('cancel')
+    let secondCancelled = false;
+    mock.triggerWillDownload(
+      'persist:ello-profile-default',
+      {
+        getFilename: () => 'malware.bin',
+        getTotalBytes: () => 4096,
+        getURL: () => 'https://github.com/LunaY77/ello/releases/malware.bin',
+        pause: () => undefined,
+        resume: () => undefined,
+        cancel: () => {
+          secondCancelled = true;
+        },
+      },
+      tabWc,
+    );
+    const secondPayload = mainWc?.sentMessages
+      .filter((m) => m.channel === DESKTOP_IPC_CHANNELS.eventHandoffRequired)
+      .at(-1)?.args[0] as { download_id?: string } | undefined;
+    expect(
+      manager.resolveBrowserDownload(
+        'btab_dl_guard',
+        secondPayload?.download_id ?? '',
+        'cancel',
+      ),
+    ).toMatchObject({ ok: true, decision: 'cancel', reason: 'resolved' });
+    expect(secondCancelled).toBe(true);
+
+    // 3. Pending download is automatically cancelled when its browser tab closes
+    let orphanCancelled = false;
+    mock.triggerWillDownload(
+      'persist:ello-profile-default',
+      {
+        getFilename: () => 'orphan.zip',
+        getTotalBytes: () => 1024,
+        getURL: () => 'https://github.com/LunaY77/ello/releases/orphan.zip',
+        pause: () => undefined,
+        resume: () => undefined,
+        cancel: () => {
+          orphanCancelled = true;
+        },
+      },
+      tabWc,
+    );
+    expect(orphanCancelled).toBe(false);
+    manager.destroyTab('btab_dl_guard');
+    expect(orphanCancelled).toBe(true);
   });
 });

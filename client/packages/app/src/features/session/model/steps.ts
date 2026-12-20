@@ -395,13 +395,15 @@ function parseSessionActivityVerb(raw: unknown): SessionActivityVerb | null {
 /**
  * 将 `system.notice (code="session.activity")` 载荷安全解析为强类型结构化活动事件：
  * - 对 Bot 主体域自动剥离误拼的 `@` 前缀，严格遵守纯 Bot 名铁律；
- * - 兼容缺省 `activity_id`、`summary`、`call_id` 与时间戳字段。
+ * - 兼容缺省 `activity_id`、`summary`、`call_id` 与时间戳字段；当 `metadata` 内不含时间字段时，
+ *   回退采用外层 `RecordLine.created_at`（对齐真实 Go 服务端规范 envelope）。
  */
 function parseSessionActivityStep(
   key: string,
   seq: number,
   rawText: unknown,
   rawMeta: unknown,
+  fallbackAt: string | null = null,
 ): SessionActivityStep | null {
   if (!rawMeta || typeof rawMeta !== 'object') return null;
   const meta = rawMeta as Record<string, unknown>;
@@ -413,6 +415,10 @@ function parseSessionActivityStep(
     const val = meta[field];
     return typeof val === 'string' && val.trim().length > 0 ? val.trim() : null;
   };
+  const normalizedFallbackAt =
+    typeof fallbackAt === 'string' && fallbackAt.trim().length > 0
+      ? fallbackAt.trim()
+      : null;
 
   const entityId = str('entity_id') ?? `act-${seq}`;
   const rawSubject = str('subject_label') ?? entityId;
@@ -460,7 +466,7 @@ function parseSessionActivityStep(
       str('target_id') ?? (targetKind === 'work_item' ? entityId : null),
     callId: str('call_id'),
     detailBody,
-    at: str('at') ?? str('created_at'),
+    at: str('at') ?? str('created_at') ?? normalizedFallbackAt,
   };
 }
 
@@ -829,6 +835,7 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
           line.seq,
           line.data.text,
           line.data.metadata,
+          line.created_at ?? null,
         );
         if (activityStep) {
           state.steps.push(activityStep);

@@ -1031,4 +1031,36 @@ describe('process-timeline pure model', () => {
       expect(focus.activeTools).toHaveLength(0);
     }
   });
+
+  it('falls back to outer RecordLine.created_at when session.activity metadata omits at/created_at', () => {
+    const records = new RecordBuilder('s-activity-ts')
+      .owner('查看后台更新', 1)
+      .runStarted()
+      .build();
+    const seqBase = (records.at(-1)?.seq ?? 0) + 1;
+    records.push({
+      seq: seqBase,
+      kind: 'system.notice',
+      created_at: '2026-12-20T14:42:00Z',
+      data: {
+        code: 'session.activity',
+        text: '工作项更新',
+        metadata: {
+          domain: 'work_item',
+          verb: 'item_updated',
+          entity_id: 'wi_99',
+          state: 'in_progress',
+          subject_label: '桌面端全量回归',
+          summary: '已开始执行',
+        },
+      },
+    });
+
+    const built = buildSteps(records);
+    const activity = built.steps.find((s) => s.kind === 'session.activity');
+    expect(activity?.kind).toBe('session.activity');
+    if (activity?.kind === 'session.activity') {
+      expect(activity.at).toBe('2026-12-20T14:42:00Z');
+    }
+  });
 });

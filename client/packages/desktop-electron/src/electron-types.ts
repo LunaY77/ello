@@ -87,6 +87,7 @@ export interface ElectronWebContents {
     getSize?(): { width: number; height: number };
   }>;
   executeJavaScript?(code: string, userGesture?: boolean): Promise<unknown>;
+  downloadURL?(url: string): void;
   send(channel: string, ...args: unknown[]): void;
   on(event: string, listener: (...args: unknown[]) => void): void;
   removeListener(event: string, listener: (...args: unknown[]) => void): void;
@@ -179,6 +180,8 @@ export interface ElectronDownloadItem {
   cancel?(): void;
   pause?(): void;
   resume?(): void;
+  isPaused?(): boolean;
+  once?(event: 'done', listener: (event: unknown, state: string) => void): void;
 }
 
 /** Electron `Session` 最小受控接口。 */

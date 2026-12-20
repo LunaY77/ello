@@ -3958,7 +3958,22 @@ export class FakeBackend {
       }
       const now = this.stamp();
       if ((item.kind as string) === 'soul_edit') {
-        const rawDecision = (body as { decision?: string }).decision;
+        const rawKind = (body as { kind?: unknown }).kind;
+        if (rawKind !== 'soul_edit') {
+          return jsonErr(
+            422,
+            'VALIDATION_ERROR',
+            `Unsupported or missing inbox kind "${typeof rawKind === 'string' ? rawKind : ''}".`,
+          );
+        }
+        const rawDecision = (body as { decision?: unknown }).decision;
+        if (rawDecision !== 'allow' && rawDecision !== 'deny') {
+          return jsonErr(
+            422,
+            'VALIDATION_ERROR',
+            `Unsupported soul_edit decision "${typeof rawDecision === 'string' ? rawDecision : ''}".`,
+          );
+        }
         const allowed = rawDecision === 'allow';
         item.state = allowed ? 'resolved' : 'rejected';
         item.outcome = allowed ? 'approved' : 'denied';

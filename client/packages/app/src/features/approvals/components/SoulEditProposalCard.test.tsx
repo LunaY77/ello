@@ -96,12 +96,15 @@ describe('SoulEditProposalCard', () => {
 
     await waitFor(() => {
       expect(
-        backend.requests.some(
-          (req) =>
+        backend.requests.some((req) => {
+          const body = req.body as { kind?: string; decision?: string } | null;
+          return (
             req.method === 'POST' &&
             req.path === '/v1/inbox/inb_soul_edit_1/resolve' &&
-            (req.body as { decision?: string } | null)?.decision === 'allow',
-        ),
+            body?.kind === 'soul_edit' &&
+            body.decision === 'allow'
+          );
+        }),
       ).toBe(true);
     });
 
@@ -147,5 +150,105 @@ describe('SoulEditProposalCard', () => {
     expect(
       await screen.findByTestId('soul-edit-proposal-resolved'),
     ).toHaveTextContent('已拒绝更新 coder 的 SOUL.md');
+  });
+
+  it('hydrates unified_diff from InboxItem when system.notice metadata omits unified_diff (pending & resolved history)', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    backend.inbox.push({
+      id: 'inb_soul_hydrate_1',
+      kind: 'soul_edit' as never,
+      state: 'pending',
+      bot_id: 'bot_coder',
+      session_id: 'ses_1',
+      run_id: 'run_1',
+      title: 'Update SOUL.md',
+      summary: '固化本地门禁纪律',
+      payload: {
+        inbox_item_id: 'inb_soul_hydrate_1',
+        bot_id: 'bot_coder',
+        bot_name: 'coder',
+        base_sha256: 'base_aaa',
+        proposed_sha256: 'prop_bbb',
+        old_content: '# coder\n- Skip local checks.\n',
+        proposed_content: '# coder\n+Always run full checks.\n',
+        unified_diff: [
+          '@@ -1,2 +1,2 @@',
+          ' # coder',
+          '-Skip local checks.',
+          '+Always run full checks.',
+        ].join('\n'),
+        added_lines: 1,
+        removed_lines: 1,
+        reason: '固化本地门禁纪律',
+      },
+      resolution: null,
+      created_at: backend.stamp(),
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    });
+
+    // Real Go backend system.notice(code="bot.soul_proposal") omits unified_diff
+    const noticeOnlyProposal: SoulEditProposalData = {
+      inboxItemId: 'inb_soul_hydrate_1',
+      botId: 'bot_coder',
+      botName: 'coder',
+      baseSha256: 'base_aaa',
+      proposedSha256: 'prop_bbb',
+      unifiedDiff: '',
+      addedLines: 1,
+      removedLines: 1,
+      reason: '固化本地门禁纪律',
+      status: 'pending',
+    };
+
+    renderWithProviders(
+      <SoulEditProposalCard proposal={noticeOnlyProposal} sessionId="ses_1" />,
+      { shell: createTestShell(backend) },
+    );
+
+    // Hydrated from GET /v1/inbox/inb_soul_hydrate_1 instead of rendering "暂无差异内容"
+    const viewport = await screen.findByTestId('soul-diff-viewport');
+    expect(viewport).toHaveTextContent('Always run full checks.');
+    expect(screen.queryByText('暂无差异内容')).not.toBeInTheDocument();
+
+    // Approve -> collapses to 34px row with kind="soul_edit" verified
+    await user.click(screen.getByTestId('soul-proposal-approve-btn'));
+    expect(
+      await screen.findByTestId('soul-edit-proposal-resolved'),
+    ).toHaveTextContent('已批准更新 coder 的 SOUL.md (+1 -1)');
+
+    // Expanding collapsed historical row still displays hydrated diff
+    await user.click(screen.getByTestId('soul-edit-resolved-toggle'));
+    expect(screen.getByTestId('soul-diff-viewport')).toHaveTextContent(
+      'Always run full checks.',
+    );
+
+    // Verify fake-backend strictly rejects soul_edit resolve missing kind with HTTP 422
+    backend.inbox.push({
+      id: 'inb_soul_422_check',
+      kind: 'soul_edit' as never,
+      state: 'pending',
+      bot_id: 'bot_coder',
+      session_id: 'ses_1',
+      run_id: 'run_1',
+      title: 'Update SOUL.md',
+      summary: '',
+      payload: { bot_id: 'bot_coder', unified_diff: '' },
+      resolution: null,
+      created_at: backend.stamp(),
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    });
+    const res422 = await backend.handle({
+      method: 'POST',
+      path: '/v1/inbox/inb_soul_422_check/resolve',
+      query: new URLSearchParams(),
+      body: { decision: 'allow' },
+      authorization: `Bearer ${backend.token}`,
+    });
+    expect(res422.status).toBe(422);
   });
 });

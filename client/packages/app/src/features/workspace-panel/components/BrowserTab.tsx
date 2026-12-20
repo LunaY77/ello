@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { Plus, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
@@ -22,6 +23,7 @@ import {
   createBrowserSubTabId,
   deriveLocalDevServers,
   formatCompactHost,
+  isDownloadHandoffEvent,
   parseBrowserAddress,
   type BrowserLoadError,
   type BrowserRenderMode,
@@ -50,6 +52,7 @@ import {
   localPathFromFileUrl,
   navigateDesktopBrowserTab,
   reloadDesktopBrowserTab,
+  resolveDesktopBrowserDownload,
   setDesktopBrowserInspectMode,
   stopDesktopBrowserTab,
   subscribeDesktopBrowserEvents,
@@ -222,7 +225,8 @@ export function BrowserTab({
   onOpenTerminal,
   onHeadlessElementSelect,
 }: BrowserTabProps) {
-  const { t } = useI18n();
+  const { t, pick } = useI18n();
+  const queryClient = useQueryClient();
   const paneActive = usePaneActive();
   const { boot, credentials } = useConnection();
 
@@ -1344,6 +1348,13 @@ export function BrowserTab({
     }
   };
 
+  const clearLocalHandoffCache = useCallback(() => {
+    queryClient.setQueryData<AttributedBrowserHandoffEvent | null>(
+      ['browser-handoff-by-tab', browserTabId],
+      null,
+    );
+  }, [browserTabId, queryClient]);
+
   const handleHandoffContinue = async () => {
     if (handoffBusyRef.current) return;
     if (!liveHandoff && controlOwner !== 'human') return;
@@ -1354,9 +1365,43 @@ export function BrowserTab({
         await onHandoffContinue(liveHandoff);
         if (mountedRef.current) {
           setLiveHandoff(null);
+          clearLocalHandoffCache();
           setControlOwner('agent');
           setControlEpoch((prev) => prev + 1);
           toast.success(t('browser.handoffResumed'));
+        }
+        return;
+      }
+
+      // 本地 Electron `will-download` 拦截无服务端接管记录，必须走受控桌面 IPC 续传，严禁误调服务端 /resume
+      if (
+        liveHandoff &&
+        isDownloadHandoffEvent(liveHandoff) &&
+        !liveHandoff.inbox_item_id
+      ) {
+        const result = liveHandoff.download_id
+          ? await resolveDesktopBrowserDownload(
+              browserTabId,
+              liveHandoff.download_id,
+              'allow',
+            )
+          : null;
+        if (mountedRef.current) {
+          setLiveHandoff(null);
+          clearLocalHandoffCache();
+          setControlOwner('agent');
+          if (result && !result.ok) {
+            toast.info(
+              pick({
+                zh: '该下载确认已过期，请重新触发下载',
+                en: 'Download confirmation expired; trigger download again',
+              }),
+            );
+          } else {
+            toast.success(
+              pick({ zh: '已允许继续下载', en: 'Download allowed' }),
+            );
+          }
         }
         return;
       }
@@ -1373,6 +1418,7 @@ export function BrowserTab({
           toast.info(t('browser.handoffConflictSynced'));
         } else {
           setLiveHandoff(null);
+          clearLocalHandoffCache();
           toast.success(t('browser.handoffResumed'));
         }
         return;
@@ -1380,6 +1426,7 @@ export function BrowserTab({
 
       if (mountedRef.current) {
         setLiveHandoff(null);
+        clearLocalHandoffCache();
         setControlOwner('agent');
         setControlEpoch((prev) => prev + 1);
         toast.success(t('browser.handoffResumed'));
@@ -1404,8 +1451,31 @@ export function BrowserTab({
         await onHandoffCancel(liveHandoff);
         if (mountedRef.current) {
           setLiveHandoff(null);
+          clearLocalHandoffCache();
           setControlOwner('agent');
           toast(t('browser.handoffCancelled'));
+        }
+        return;
+      }
+
+      // 本地 Electron `will-download` 拦截取消必须走受控桌面 IPC 清理，严禁误调服务端 /resume
+      if (
+        liveHandoff &&
+        isDownloadHandoffEvent(liveHandoff) &&
+        !liveHandoff.inbox_item_id
+      ) {
+        if (liveHandoff.download_id) {
+          await resolveDesktopBrowserDownload(
+            browserTabId,
+            liveHandoff.download_id,
+            'cancel',
+          );
+        }
+        if (mountedRef.current) {
+          setLiveHandoff(null);
+          clearLocalHandoffCache();
+          setControlOwner('agent');
+          toast(pick({ zh: '已拦截该文件下载', en: 'Download blocked' }));
         }
         return;
       }
@@ -1422,6 +1492,7 @@ export function BrowserTab({
           toast.info(t('browser.handoffConflictSynced'));
         } else {
           setLiveHandoff(null);
+          clearLocalHandoffCache();
           toast(t('browser.handoffCancelled'));
         }
         return;
@@ -1429,6 +1500,7 @@ export function BrowserTab({
 
       if (mountedRef.current) {
         setLiveHandoff(null);
+        clearLocalHandoffCache();
         setControlOwner('agent');
         toast(t('browser.handoffCancelled'));
       }

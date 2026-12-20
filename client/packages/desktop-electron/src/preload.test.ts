@@ -81,6 +81,7 @@ describe('preload & main bootstrap', () => {
     await api.setThemeSource('dark');
     await api.setUnreadBadge({ count: 2, hasNeedsYou: true });
     await api.focusWindow();
+    await api.resolveBrowserDownload('btab_01', 'dl_1', 'allow');
 
     expect(invoked.map((entry) => entry.channel)).toEqual([
       DESKTOP_IPC_CHANNELS.localApiPort,
@@ -97,6 +98,7 @@ describe('preload & main bootstrap', () => {
       DESKTOP_IPC_CHANNELS.setThemeSource,
       DESKTOP_IPC_CHANNELS.setUnreadBadge,
       DESKTOP_IPC_CHANNELS.windowFocus,
+      DESKTOP_IPC_CHANNELS.browserResolveDownload,
     ]);
 
     const handoffs: unknown[] = [];

@@ -11,11 +11,13 @@ import type {
   BrowserSyncedCommentPin,
   BrowserTabBounds,
   BrowserTabSnapshot,
+  DesktopBrowserDownloadDecision,
   DesktopLogLevel,
   DesktopNotificationClickEvent,
   DesktopQuitHoldPromptEvent,
   DesktopReadLocalTextFileRequest,
   DesktopReadLocalTextFileResult,
+  DesktopResolveBrowserDownloadResult,
   DesktopShellState,
   DesktopThemeSource,
   DesktopThemeState,
@@ -198,6 +200,15 @@ export interface DesktopInvokeMap {
     'ello:desktop:browser:focus-comment',
     [browserTabId: string, commentId: string, labels?: BrowserInspectLabels],
     { focused: boolean }
+  >;
+  browserResolveDownload: DesktopInvokeRoute<
+    'ello:desktop:browser:resolve-download',
+    [
+      browserTabId: string,
+      downloadId: string,
+      decision: DesktopBrowserDownloadDecision,
+    ],
+    DesktopResolveBrowserDownloadResult
   >;
   readLocalTextFile: DesktopInvokeRoute<
     'ello:desktop:fs:read-local-text',
@@ -383,6 +394,11 @@ export interface ElloDesktopBridge {
     commentId: string,
     labels?: BrowserInspectLabels,
   ): Promise<{ focused: boolean }>;
+  resolveBrowserDownload?(
+    browserTabId: string,
+    downloadId: string,
+    decision: DesktopBrowserDownloadDecision,
+  ): Promise<DesktopResolveBrowserDownloadResult>;
   readLocalTextFile(
     request: DesktopReadLocalTextFileRequest,
   ): Promise<DesktopReadLocalTextFileResult>;

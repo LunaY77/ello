@@ -301,4 +301,36 @@ describe('ConnectorsView', () => {
       expect(rows[0]).toHaveTextContent('已拦截');
     });
   });
+
+  it('keeps allowlist fail-closed (empty array) when switching from All bots to Selected bots with no pre-allowed bots', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    backend.githubPolicy = { mode: 'all', allowed_bot_ids: [] };
+    renderWithProviders(<ConnectorsView />, {
+      shell: createTestShell(backend),
+    });
+
+    await screen.findByRole('article', { name: '飞书' });
+    await user.click(screen.getByRole('button', { name: '添加连接器' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'GitHub' }));
+
+    const ghCard = await screen.findByRole('article', { name: 'GitHub' });
+    await within(ghCard).findByTestId('github-bot-policy-section');
+
+    await user.click(
+      within(ghCard).getByTestId('github-policy-mode-allowlist'),
+    );
+    await waitFor(() => {
+      expect(backend.githubPolicy).toEqual({
+        mode: 'allowlist',
+        allowed_bot_ids: [],
+      });
+    });
+    const allowlist = await within(ghCard).findByTestId('github-bot-allowlist');
+    const switches = within(allowlist).getAllByRole('switch');
+    expect(switches.length).toBeGreaterThan(0);
+    for (const sw of switches) {
+      expect(sw).toHaveAttribute('data-state', 'unchecked');
+    }
+  });
 });

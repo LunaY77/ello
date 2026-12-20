@@ -10,12 +10,15 @@ import {
   type BrowserTabBounds,
   type BrowserTabLoadError,
   type BrowserTabSnapshot,
+  type DesktopBrowserDownloadDecision,
+  type DesktopResolveBrowserDownloadResult,
 } from '@ello/desktop-contract';
 
 import { ElectronDebuggerLease, type CdpTargetResolver } from './cdp-proxy.js';
 import {
   resolveStartupBackgroundColor,
   type ElectronBrowserWindow,
+  type ElectronDownloadItem,
   type ElectronRectangle,
   type ElectronRuntime,
   type ElectronSession,
@@ -695,6 +698,22 @@ export class WindowManager implements CdpTargetResolver {
   private readonly tabOpQueues = new Map<string, Promise<unknown>>();
   private readonly guardedPartitions = new Set<string>();
   private readonly downloadGuardedPartitions = new Set<string>();
+  private readonly pendingDownloads = new Map<
+    string,
+    {
+      downloadId: string;
+      browserTabId: string;
+      item: ElectronDownloadItem;
+      url: string;
+      paused: boolean;
+      createdAt: number;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  private readonly oneTimeDownloadBypass = new Map<
+    string,
+    { url: string; expiresAt: number }
+  >();
   private readonly onTabClosedCallbacks = new Set<
     (browserTabId: string) => void
   >();
@@ -786,9 +805,99 @@ export class WindowManager implements CdpTargetResolver {
   }
 
   /**
+   * 清理单条挂起的 Agent 下载上下文；`cancelItem=true` 时同步中止底层 `DownloadItem`。
+   */
+  private clearPendingDownload(downloadId: string, cancelItem: boolean): void {
+    const entry = this.pendingDownloads.get(downloadId);
+    if (!entry) return;
+    this.pendingDownloads.delete(downloadId);
+    clearTimeout(entry.timer);
+    if (cancelItem) {
+      entry.item.cancel?.();
+    }
+  }
+
+  /** 关闭指定浏览器标签时，自动中止并清理其全部未确认的 Agent 下载上下文。 */
+  private cancelPendingDownloadsForTab(browserTabId: string): void {
+    this.oneTimeDownloadBypass.delete(browserTabId);
+    for (const [downloadId, entry] of [...this.pendingDownloads.entries()]) {
+      if (entry.browserTabId === browserTabId) {
+        this.clearPendingDownload(downloadId, true);
+      }
+    }
+  }
+
+  /** 关窗/退出时中止并清理全部未确认的 Agent 下载上下文与 TTL 定时器。 */
+  private cancelAllPendingDownloads(): void {
+    this.oneTimeDownloadBypass.clear();
+    for (const downloadId of [...this.pendingDownloads.keys()]) {
+      this.clearPendingDownload(downloadId, true);
+    }
+  }
+
+  /**
+   * 处理渲染进程来自 `BrowserDownloadBanner` 的人工确认决策：
+   * - 校验 `downloadId` 归属 `browserTabId` 且尚未过期（一次性消费，杜绝跨标签伪造或重复触发）；
+   * - `allow`：优先对挂起的 `DownloadItem` 调用 `resume()` 原地续传（保留 POST/鉴权上下文），
+   *   在无 `pause/resume` 的环境下则以一次性放行令牌经 `webContents.downloadURL` 触发下载；
+   * - `cancel`：立即调用 `item.cancel()` 中止并清理临时状态。
+   */
+  resolveBrowserDownload(
+    browserTabId: string,
+    downloadId: string,
+    decision: DesktopBrowserDownloadDecision,
+  ): DesktopResolveBrowserDownloadResult {
+    const cleanTabId = browserTabId.trim();
+    const cleanDownloadId = downloadId.trim();
+    const pending = this.pendingDownloads.get(cleanDownloadId);
+    if (!pending || pending.browserTabId !== cleanTabId) {
+      return {
+        ok: false,
+        download_id: cleanDownloadId,
+        decision,
+        reason: 'not_found',
+      };
+    }
+
+    this.pendingDownloads.delete(cleanDownloadId);
+    clearTimeout(pending.timer);
+
+    if (decision === 'cancel') {
+      pending.item.cancel?.();
+      return {
+        ok: true,
+        download_id: cleanDownloadId,
+        decision: 'cancel',
+        reason: 'resolved',
+      };
+    }
+
+    if (pending.paused) {
+      pending.item.resume?.();
+    } else if (pending.url) {
+      const tab = this.tabs.get(cleanTabId);
+      const wc = tab ? getWebContentsSafe(tab.view) : undefined;
+      if (wc && !isWebContentsDestroyed(wc) && wc.downloadURL) {
+        this.oneTimeDownloadBypass.set(cleanTabId, {
+          url: pending.url,
+          expiresAt: Date.now() + AGENT_DOWNLOAD_ATTRIBUTION_WINDOW_MS,
+        });
+        wc.downloadURL(pending.url);
+      }
+    }
+    return {
+      ok: true,
+      download_id: cleanDownloadId,
+      decision: 'allow',
+      reason: 'resolved',
+    };
+  }
+
+  /**
    * 在隔离分区注册 `will-download` 拦截钩子：
-   * 当最近 15s 内存在 Agent 驱动的点击/跳转动作触发下载时，立即中止无人值守落盘并通过
-   * `eventHandoffRequired` 向渲染进程广播结构化归属与文件元数据（触发 Bot、动作、域名、文件名、大小）。
+   * 当最近 15s 内存在 Agent 驱动的点击/跳转动作触发下载时，先暂停下载并保留带 `download_id`
+   * 与 TTL 定时器的待确认上下文（无 `pause` 能力时降级为取消 + URL 一次性放行令牌），
+   * 再通过 `eventHandoffRequired` 向渲染进程广播结构化归属与文件元数据，交由用户显式允许或拦截。
    */
   private ensurePartitionDownloadGuard(
     partitionKey: string,
@@ -797,6 +906,8 @@ export class WindowManager implements CdpTargetResolver {
     if (this.downloadGuardedPartitions.has(partitionKey)) return;
     if (typeof session.on !== 'function') return;
     this.downloadGuardedPartitions.add(partitionKey);
+
+    const PENDING_DOWNLOAD_TTL_MS = 5 * 60 * 1000;
 
     session.on('will-download', (_event, item, webContents) => {
       let ownerTab: ManagedBrowserTab | undefined;
@@ -812,7 +923,20 @@ export class WindowManager implements CdpTargetResolver {
           break;
         }
       }
-      if (!ownerTab || !ownerTab.lastAgentAction) return;
+      if (!ownerTab) return;
+
+      const rawUrl = item.getURL?.() || ownerTab.lastUrl || '';
+
+      // 消费用户点击「允许下载」后由降级路径颁发的一次性放行令牌，直接放行该次下载。
+      const bypass = this.oneTimeDownloadBypass.get(ownerTab.browserTabId);
+      if (bypass) {
+        this.oneTimeDownloadBypass.delete(ownerTab.browserTabId);
+        if (Date.now() <= bypass.expiresAt && bypass.url === rawUrl) {
+          return;
+        }
+      }
+
+      if (!ownerTab.lastAgentAction) return;
       if (
         Date.now() - ownerTab.lastAgentAction.recordedAt >
         AGENT_DOWNLOAD_ATTRIBUTION_WINDOW_MS
@@ -820,9 +944,35 @@ export class WindowManager implements CdpTargetResolver {
         return;
       }
 
-      // 中止 Agent 无人值守静默下载，交由用户通过 BrowserDownloadBanner 明确放行或拦截。
-      item.cancel?.();
-      const rawUrl = item.getURL?.() || ownerTab.lastUrl || '';
+      const downloadId = `dl_${randomBytes(6).toString('hex')}`;
+      const canPauseAndResume =
+        typeof item.pause === 'function' && typeof item.resume === 'function';
+      if (canPauseAndResume) {
+        item.pause?.();
+      } else {
+        item.cancel?.();
+      }
+
+      const timer = setTimeout(() => {
+        this.clearPendingDownload(downloadId, true);
+      }, PENDING_DOWNLOAD_TTL_MS);
+      if (typeof timer.unref === 'function') {
+        timer.unref();
+      }
+
+      this.pendingDownloads.set(downloadId, {
+        downloadId,
+        browserTabId: ownerTab.browserTabId,
+        item,
+        url: rawUrl,
+        paused: canPauseAndResume,
+        createdAt: Date.now(),
+        timer,
+      });
+      item.once?.('done', () => {
+        this.clearPendingDownload(downloadId, false);
+      });
+
       let domain = '';
       let origin = rawUrl || ownerTab.lastUrl || 'unknown';
       try {
@@ -843,6 +993,7 @@ export class WindowManager implements CdpTargetResolver {
 
       this.sendToRenderer(DESKTOP_IPC_CHANNELS.eventHandoffRequired, {
         browser_tab_id: ownerTab.browserTabId,
+        download_id: downloadId,
         reason: 'permission',
         category: 'download',
         reason_label: '触发文件下载',
@@ -1768,6 +1919,7 @@ export class WindowManager implements CdpTargetResolver {
   destroyTab(browserTabId: string): boolean {
     const tab = this.tabs.get(browserTabId);
     if (!tab) return false;
+    this.cancelPendingDownloadsForTab(browserTabId);
     this.tabs.delete(browserTabId);
     this.releaseOrDestroyTabViewOnly(tab, !this.quitting);
     for (const cb of this.onTabClosedCallbacks) {
@@ -1782,6 +1934,7 @@ export class WindowManager implements CdpTargetResolver {
     const prevQuitting = this.quitting;
     this.quitting = true;
     try {
+      this.cancelAllPendingDownloads();
       for (const browserTabId of [...this.tabs.keys()]) {
         this.destroyTab(browserTabId);
       }

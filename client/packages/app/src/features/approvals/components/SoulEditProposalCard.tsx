@@ -1,9 +1,11 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Check, ChevronRight, RefreshCw, X } from 'lucide-react';
 import { useEffect, useId, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 
 import {
+  extractSoulEditProposalFromInbox,
+  isSoulEditInboxItem,
   parseUnifiedDiffLines,
   type SoulDiffLine,
   type SoulEditProposalData,
@@ -14,7 +16,11 @@ import { CollapsibleRegion } from '@/components/motion';
 import { Button } from '@/components/ui/button';
 import { queryKeys, useShell } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import { createIdempotencyKey } from '@/lib/api';
+import {
+  createIdempotencyKey,
+  type InboxItem,
+  type InboxListResponse,
+} from '@/lib/api';
 import { describeError, isConflict } from '@/lib/errors';
 import { cn } from '@/utils/cn';
 
@@ -141,7 +147,9 @@ function UnifiedDiffViewport({
  * `SOUL.md` 人设变更提议 Diff 审批确认卡：
  * - 严格挂载 `.security-surface` 中性底 + `7px bg-warning-dot`（零大面积琥珀铺底）；
  * - 展示纯 Bot 名微芯片（零 `@` 前缀）、`+N -M` 变更统计、可选 `变更原因` 行与嵌入式 Unified Diff 视口；
- * - 批准/拒绝调用 `POST /v1/inbox/:inbox_id/resolve`（`{ decision: 'allow' | 'deny' }`），
+ * - 当会话流 `bot.soul_proposal` 通知不含完整 `unified_diff` 时，自动从 Inbox 缓存或 `GET /v1/inbox/:id`
+ *   回填 `unifiedDiff`、`oldContent`、`proposedContent` 与最新终态，确保待审批态与已坍缩回看态均完整呈现差异；
+ * - 批准/拒绝调用 `POST /v1/inbox/:inbox_id/resolve`（`{ kind: 'soul_edit', decision: 'allow' | 'deny' }`），
  *   遇 409 版本冲突展示原位刷新条，处理完成后以 `.ello-enter-morph` 平滑坍缩为 `34px` 单行并支持展开回看历史 Diff。
  */
 export function SoulEditProposalCard({
@@ -167,17 +175,80 @@ export function SoulEditProposalCard({
   const [diffExpanded, setDiffExpanded] = useState(defaultDiffExpanded);
   const [resolvedOpen, setResolvedOpen] = useState(defaultResolvedExpanded);
 
+  const needsInboxHydration =
+    !proposal.unifiedDiff.trim() && Boolean(proposal.inboxItemId.trim());
+
+  const cachedInboxItem = useMemo<InboxItem | undefined>(() => {
+    if (!needsInboxHydration) return undefined;
+    const listEntries = queryClient.getQueriesData<InboxListResponse>({
+      queryKey: ['inbox'],
+    });
+    for (const [, data] of listEntries) {
+      const found = data?.items.find(
+        (entry) => entry.id === proposal.inboxItemId,
+      );
+      if (found) return found;
+    }
+    return undefined;
+  }, [needsInboxHydration, proposal.inboxItemId, queryClient]);
+
+  const hydratedInboxQuery = useQuery<InboxItem | null>({
+    queryKey: ['inbox', 'item', proposal.inboxItemId],
+    queryFn: ({ signal }) => {
+      if (!shell) return Promise.resolve(null);
+      return shell.api
+        .getInboxItem(proposal.inboxItemId, signal)
+        .catch(() => null);
+    },
+    enabled: shell !== null && needsInboxHydration,
+    placeholderData: cachedInboxItem,
+    staleTime: 10_000,
+    retry: false,
+  });
+
+  const hydratedInboxItem = hydratedInboxQuery.data ?? cachedInboxItem ?? null;
+
+  const effectiveProposal = useMemo<SoulEditProposalData>(() => {
+    if (!hydratedInboxItem || !isSoulEditInboxItem(hydratedInboxItem)) {
+      return proposal;
+    }
+    const fromInbox = extractSoulEditProposalFromInbox(hydratedInboxItem);
+    const mergedUnifiedDiff = proposal.unifiedDiff.trim()
+      ? proposal.unifiedDiff
+      : fromInbox.unifiedDiff;
+    return {
+      ...proposal,
+      botId: proposal.botId || fromInbox.botId,
+      botName: proposal.botName || fromInbox.botName,
+      baseSha256: proposal.baseSha256 || fromInbox.baseSha256,
+      proposedSha256: proposal.proposedSha256 || fromInbox.proposedSha256,
+      oldContent: proposal.oldContent ?? fromInbox.oldContent,
+      proposedContent: proposal.proposedContent ?? fromInbox.proposedContent,
+      unifiedDiff: mergedUnifiedDiff,
+      addedLines:
+        proposal.addedLines > 0 ? proposal.addedLines : fromInbox.addedLines,
+      removedLines:
+        proposal.removedLines > 0
+          ? proposal.removedLines
+          : fromInbox.removedLines,
+      reason: proposal.reason ?? fromInbox.reason,
+      status:
+        proposal.status !== 'pending' ? proposal.status : fromInbox.status,
+    };
+  }, [hydratedInboxItem, proposal]);
+
   useEffect(() => {
     setOptimisticStatus(null);
-  }, [proposal.status, proposal.inboxItemId]);
+  }, [effectiveProposal.status, effectiveProposal.inboxItemId]);
 
   const effectiveStatus: SoulEditProposalStatus =
-    optimisticStatus ?? proposal.status;
+    optimisticStatus ?? effectiveProposal.status;
   const pureBotName =
-    proposal.botName.trim().replace(/^@+/, '') || proposal.botId;
+    effectiveProposal.botName.trim().replace(/^@+/, '') ||
+    effectiveProposal.botId;
   const diffLines = useMemo(
-    () => parseUnifiedDiffLines(proposal.unifiedDiff),
-    [proposal.unifiedDiff],
+    () => parseUnifiedDiffLines(effectiveProposal.unifiedDiff),
+    [effectiveProposal.unifiedDiff],
   );
   const canToggleExpand = diffLines.length > DIFF_COLLAPSE_LINE_THRESHOLD;
 
@@ -186,10 +257,10 @@ export function SoulEditProposalCard({
       queryClient.invalidateQueries({ queryKey: ['inbox'] }),
       queryClient.invalidateQueries({ queryKey: queryKeys.bots() }),
       queryClient.invalidateQueries({
-        queryKey: queryKeys.botDetail(proposal.botId),
+        queryKey: queryKeys.botDetail(effectiveProposal.botId),
       }),
       queryClient.invalidateQueries({
-        queryKey: queryKeys.botSoul(proposal.botId),
+        queryKey: queryKeys.botSoul(effectiveProposal.botId),
       }),
       ...(sessionId
         ? [
@@ -213,9 +284,9 @@ export function SoulEditProposalCard({
       } else if (shell) {
         await shell.api.requestJson(
           'POST',
-          `/v1/inbox/${encodeURIComponent(proposal.inboxItemId)}/resolve`,
+          `/v1/inbox/${encodeURIComponent(effectiveProposal.inboxItemId)}/resolve`,
           {
-            body: { decision },
+            body: { kind: 'soul_edit', decision },
             headers: { 'Idempotency-Key': createIdempotencyKey() },
           },
         );
@@ -263,8 +334,8 @@ export function SoulEditProposalCard({
     const isApproved = effectiveStatus === 'approved';
     const summaryText = isApproved
       ? pick({
-          zh: `已批准更新 ${pureBotName} 的 SOUL.md (+${String(proposal.addedLines)} -${String(proposal.removedLines)})`,
-          en: `Approved SOUL.md update for ${pureBotName} (+${String(proposal.addedLines)} -${String(proposal.removedLines)})`,
+          zh: `已批准更新 ${pureBotName} 的 SOUL.md (+${String(effectiveProposal.addedLines)} -${String(effectiveProposal.removedLines)})`,
+          en: `Approved SOUL.md update for ${pureBotName} (+${String(effectiveProposal.addedLines)} -${String(effectiveProposal.removedLines)})`,
         })
       : pick({
           zh: `已拒绝更新 ${pureBotName} 的 SOUL.md`,
@@ -276,7 +347,7 @@ export function SoulEditProposalCard({
         aria-label={summaryText}
         data-testid="soul-edit-proposal-resolved"
         data-proposal-status={effectiveStatus}
-        data-inbox-id={proposal.inboxItemId}
+        data-inbox-id={effectiveProposal.inboxItemId}
         className="ello-enter-morph my-1 flex flex-col gap-1"
       >
         <button
@@ -340,7 +411,7 @@ export function SoulEditProposalCard({
       data-testid="soul-edit-proposal-card"
       data-security-surface="true"
       data-proposal-status="pending"
-      data-inbox-id={proposal.inboxItemId}
+      data-inbox-id={effectiveProposal.inboxItemId}
       className="security-surface my-1 rounded-[10px] border border-[var(--sec-border)] bg-[var(--sec-surface)] px-4 py-3.5 text-[var(--sec-fg)] shadow-[var(--sec-shadow)]"
     >
       {/* Header row */}
@@ -367,22 +438,24 @@ export function SoulEditProposalCard({
           className="ml-auto flex shrink-0 items-center gap-1.5 font-mono text-[11.5px] font-medium tabular-nums"
         >
           <span className="text-[var(--diff-add-fg)]">
-            +{proposal.addedLines}
+            +{effectiveProposal.addedLines}
           </span>
           <span className="text-[var(--diff-del-fg)]">
-            -{proposal.removedLines}
+            -{effectiveProposal.removedLines}
           </span>
         </div>
       </div>
 
       {/* Optional reason line (max 2 lines, frameless) */}
-      {proposal.reason ? (
+      {effectiveProposal.reason ? (
         <p
           data-testid="soul-proposal-reason"
           className="mt-2 line-clamp-2 text-[12.5px] leading-[1.5] text-[var(--sec-muted)]"
         >
           <span>{pick({ zh: '变更原因：', en: 'Reason: ' })}</span>
-          <span className="text-[var(--sec-fg)]/90">{proposal.reason}</span>
+          <span className="text-[var(--sec-fg)]/90">
+            {effectiveProposal.reason}
+          </span>
         </p>
       ) : null}
 

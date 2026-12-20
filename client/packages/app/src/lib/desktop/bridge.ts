@@ -10,8 +10,10 @@ import type {
   BrowserSyncedCommentPin,
   BrowserTabBounds,
   BrowserTabSnapshot,
+  DesktopBrowserDownloadDecision,
   DesktopLogLevel,
   DesktopReadLocalTextFileResult,
+  DesktopResolveBrowserDownloadResult,
   DesktopThemeSource,
   DesktopThemeState,
   DesktopTitlebarDoubleClickResult,
@@ -914,6 +916,30 @@ export async function readDesktopLocalTextFile(
   }
   try {
     return await bridge.readLocalTextFile({ filePath });
+  } catch (error) {
+    throw normalizeBridgeError(error);
+  }
+}
+
+/**
+ * 决策由 Electron `will-download` 挂起的 Agent 触发文件下载（允许续传或取消拦截）；
+ * 纯 Web 环境或旧版桥接不支持时返回 `null`。
+ */
+export async function resolveDesktopBrowserDownload(
+  browserTabId: string,
+  downloadId: string,
+  decision: DesktopBrowserDownloadDecision,
+): Promise<DesktopResolveBrowserDownloadResult | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.resolveBrowserDownload !== 'function') {
+    return null;
+  }
+  try {
+    return await bridge.resolveBrowserDownload(
+      browserTabId,
+      downloadId,
+      decision,
+    );
   } catch (error) {
     throw normalizeBridgeError(error);
   }

@@ -233,12 +233,7 @@ export function BrowserHandoffBanner({
 
   // Mode 3: Agent requested handoff (Passkey/2FA/CAPTCHA/Payment) OR human took over control
   const isRequestedHandoff = handoff !== null;
-  const domain = isRequestedHandoff
-    ? handoff.domain?.trim() ||
-      (handoff.origin && handoff.origin !== 'unknown'
-        ? handoff.origin.trim()
-        : '')
-    : '';
+  const domain = isRequestedHandoff ? extractHandoffDomain(handoff) : '';
   const botName = isRequestedHandoff
     ? handoff.initiated_by_bot_name?.trim().replace(/^@+/, '') || ''
     : '';

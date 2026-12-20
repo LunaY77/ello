@@ -877,7 +877,11 @@ export function useWorktreePrs(worktreeId: string | null, enabled = true) {
   });
 }
 
-export function useWorktreePorts(worktreeId: string | null, enabled = true) {
+export function useWorktreePorts(
+  worktreeId: string | null,
+  enabled = true,
+  options?: { refetchInterval?: number | false },
+) {
   const shell = useShell();
   const result = useQuery<ListeningPortListResponse>({
     queryKey: queryKeys.worktreePorts(worktreeId ?? ''),
@@ -886,6 +890,7 @@ export function useWorktreePorts(worktreeId: string | null, enabled = true) {
       return shell.api.listWorktreePorts(worktreeId, false, signal);
     },
     enabled: shell !== null && Boolean(worktreeId) && enabled,
+    refetchInterval: options?.refetchInterval ?? false,
   });
   return { ...result, ports: result.data?.items ?? [] };
 }
@@ -893,6 +898,7 @@ export function useWorktreePorts(worktreeId: string | null, enabled = true) {
 export function useWorktreeTerminals(
   worktreeId: string | null,
   enabled = true,
+  options?: { refetchInterval?: number | false },
 ) {
   const shell = useShell();
   const result = useQuery<TerminalListResponse>({
@@ -902,6 +908,7 @@ export function useWorktreeTerminals(
       return shell.api.listWorktreeTerminals(worktreeId, false, signal);
     },
     enabled: shell !== null && Boolean(worktreeId) && enabled,
+    refetchInterval: options?.refetchInterval ?? false,
   });
   return { ...result, terminals: result.data?.items ?? [] };
 }

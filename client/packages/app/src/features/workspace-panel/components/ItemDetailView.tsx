@@ -415,6 +415,9 @@ export function ItemDetailView({
   >(() => new Set());
   const pendingAttachmentsRef = useRef<PendingAttachmentItem[]>([]);
   pendingAttachmentsRef.current = pendingAttachments;
+  const mountedRef = useRef(true);
+  const activeItemIdRef = useRef(item.id);
+  activeItemIdRef.current = item.id;
   const [highlightedCommentId, setHighlightedCommentId] = useState<
     string | null
   >(null);
@@ -478,13 +481,16 @@ export function ItemDetailView({
       revokePendingAttachmentPreview(att.previewUrl);
     }
     setPendingAttachments([]);
+    setUploadingCount(0);
     if (mode === 'panel') {
       rootRef.current?.focus();
     }
   }, [initialItem.id, mode]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (highlightTimerRef.current !== null) {
         window.clearTimeout(highlightTimerRef.current);
       }
@@ -755,14 +761,30 @@ export function ItemDetailView({
     async (files: FileList | File[] | null) => {
       if (!files || files.length === 0 || !shell) return;
       const list = Array.from(files);
+      const targetItemId = item.id;
       setUploadingCount((prev) => prev + list.length);
       try {
-        const uploaded = await uploadAttachmentFiles(shell.api, item.id, list);
+        const uploaded = await uploadAttachmentFiles(
+          shell.api,
+          targetItemId,
+          list,
+        );
+        // 异步上传完成前若已切换工作项或卸载组件，立即回收 blob: 预览 URL 并丢弃结果防串单
+        if (!mountedRef.current || activeItemIdRef.current !== targetItemId) {
+          for (const att of uploaded) {
+            revokePendingAttachmentPreview(att.previewUrl);
+          }
+          return;
+        }
         setPendingAttachments((prev) => [...prev, ...uploaded]);
       } catch (err) {
-        toast.error(describeError(err).text);
+        if (mountedRef.current && activeItemIdRef.current === targetItemId) {
+          toast.error(describeError(err).text);
+        }
       } finally {
-        setUploadingCount((prev) => Math.max(0, prev - list.length));
+        if (mountedRef.current && activeItemIdRef.current === targetItemId) {
+          setUploadingCount((prev) => Math.max(0, prev - list.length));
+        }
       }
     },
     [item.id, shell],

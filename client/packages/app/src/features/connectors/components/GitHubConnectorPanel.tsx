@@ -204,15 +204,10 @@ export function GitHubConnectorPanel({
 
   const handlePolicyModeChange = (nextMode: GitHubBotPolicyMode) => {
     if (nextMode === policy.mode) return;
-    const nextAllowed =
-      nextMode === 'allowlist' && policy.allowed_bot_ids.length === 0
-        ? connector.allowed_bot_ids.length > 0
-          ? [...connector.allowed_bot_ids]
-          : bots.slice(0, 1).map((b) => b.id)
-        : [...policy.allowed_bot_ids];
+    // 最小权限原则（fail-closed）：切到「指定 Bot」时沿用当前策略白名单，空集合保持 `[]` 由用户显式开启
     void commitPolicy({
       mode: nextMode,
-      allowed_bot_ids: nextAllowed,
+      allowed_bot_ids: [...policy.allowed_bot_ids],
     });
   };
 

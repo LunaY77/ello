@@ -100,6 +100,7 @@ describe('@ello/desktop-contract', () => {
     await bridge.focusWindow();
     await bridge.setThemeSource('dark');
     await bridge.setUnreadBadge({ count: 3, hasNeedsYou: true });
+    await bridge.resolveBrowserDownload('btab_1', 'dl_abc123', 'allow');
 
     expect(invoked).toEqual([
       { channel: DESKTOP_IPC_CHANNELS.localApiPort, args: [] },
@@ -129,6 +130,10 @@ describe('@ello/desktop-contract', () => {
       {
         channel: DESKTOP_IPC_CHANNELS.setUnreadBadge,
         args: [{ count: 3, hasNeedsYou: true }],
+      },
+      {
+        channel: DESKTOP_IPC_CHANNELS.browserResolveDownload,
+        args: ['btab_1', 'dl_abc123', 'allow'],
       },
     ]);
 
