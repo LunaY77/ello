@@ -47,6 +47,21 @@ type browserWriteInboxPayload struct {
 }
 
 type browserHandoffInboxPayload struct {
+	Reason             string          `json:"reason"`
+	BrowserTabID       string          `json:"browser_tab_id"`
+	Origin             string          `json:"origin"`
+	Instruction        string          `json:"instruction"`
+	Category           HandoffCategory `json:"category,omitempty"`
+	ReasonLabel        string          `json:"reason_label,omitempty"`
+	TriggerAction      string          `json:"trigger_action,omitempty"`
+	TriggerSelector    string          `json:"trigger_selector,omitempty"`
+	MatchedRule        string          `json:"matched_rule,omitempty"`
+	InitiatedByBotID   string          `json:"initiated_by_bot_id,omitempty"`
+	InitiatedByBotName string          `json:"initiated_by_bot_name,omitempty"`
+	Domain             string          `json:"domain,omitempty"`
+}
+
+type baseBrowserHandoffInboxPayload struct {
 	Reason       string `json:"reason"`
 	BrowserTabID string `json:"browser_tab_id"`
 	Origin       string `json:"origin"`
@@ -140,14 +155,18 @@ func (s *Service) executeActionUnderLock(
 		return ActionResult{}, s.scrubError(err, resolvedSecret, hasSecret)
 	}
 
+	botName := s.lookupBotName(ctx, execCtx.BotID)
 	effects := driverOutputToEffects(driverOut)
+	effects.Downloads = attributeDownloads(effects.Downloads, execCtx.BotID, botName)
 	if driverOut.Snapshot != nil {
 		diff := s.snapshots.ComputeDelta(tab.BrowserTabID, *driverOut.Snapshot, req.EffectiveDelta())
 		effects.DeltaSnapshot = &diff.Text
 	}
 
-	effectiveURL := s.resolveEffectiveURL(driverOut.URL, req, tab.URL)
+	effectiveURL := s.resolveEffectiveURL(driverOut, req, tab.URL)
 	effectiveTitle := ports.FirstNonEmpty(driverOut.Title, tab.Title)
+	effects.URL = effectiveURL
+	effects.Title = effectiveTitle
 	if _, err := s.UpdateTab(ctx, tab.BrowserTabID, UpdateTabInput{
 		URL:      &effectiveURL,
 		Title:    &effectiveTitle,
@@ -156,12 +175,22 @@ func (s *Service) executeActionUnderLock(
 		return ActionResult{}, err
 	}
 
+	// Never feed screenshot payloads or inline base64 data URIs into handoff
+	// text detection so random image bytes cannot trigger payment false positives.
+	outputForDetect := ""
+	if req.Action != ActionScreenshot {
+		outputForDetect = StripBase64DataURIs(driverOut.Output)
+	}
 	detection := s.handoffDetector.Detect(HandoffDetectInput{
+		Action:       req.Action,
+		Selector:     ports.DerefStr(selectTargetPointer(req)),
+		BotID:        execCtx.BotID,
+		BotName:      botName,
 		URL:          effectiveURL,
 		Title:        effectiveTitle,
-		SnapshotText: ports.DerefStr(driverOut.Snapshot),
-		OutputText:   driverOut.Output,
-		ErrorText:    ports.DerefStr(driverOut.ErrorMessage),
+		SnapshotText: StripBase64DataURIs(ports.DerefStr(driverOut.Snapshot)),
+		OutputText:   outputForDetect,
+		ErrorText:    StripBase64DataURIs(ports.DerefStr(driverOut.ErrorMessage)),
 		Signals:      driverOut.Signals,
 	})
 	if detection != nil {
@@ -276,7 +305,7 @@ type batchAccumulator struct {
 	anyNavigated      bool
 	consoleErrors     []string
 	dialogs           []string
-	downloads         []string
+	downloads         []DownloadEffect
 	blockedPrint      bool
 	lastDeltaSnapshot *string
 	finalDetection    *HandoffDetection
@@ -348,7 +377,7 @@ func (s *Service) ExecuteBatch(
 		results:       make([]BatchStepResult, 0, len(batchReq.Steps)),
 		consoleErrors: []string{},
 		dialogs:       []string{},
-		downloads:     []string{},
+		downloads:     []DownloadEffect{},
 	}
 	bail := batchReq.EffectiveBail()
 	for i, step := range batchReq.Steps {
@@ -465,20 +494,30 @@ func (s *Service) recordBatchStep(
 		stepDelta = &diff.Text
 		acc.lastDeltaSnapshot = &diff.Text
 	}
-	acc.latestURL = s.resolveEffectiveURL(raw.URL, step, acc.latestURL)
+	botName := s.lookupBotName(ctx, execCtx.BotID)
+	stepDownloads := attributeDownloads(raw.Downloads, execCtx.BotID, botName)
+	acc.latestURL = s.resolveEffectiveURL(batchStepToDriverOutput(raw), step, acc.latestURL)
 	acc.latestTitle = ports.FirstNonEmpty(raw.Title, acc.latestTitle)
 	acc.anyNavigated = acc.anyNavigated || raw.Navigated
 	acc.consoleErrors = append(acc.consoleErrors, raw.ConsoleErrors...)
 	acc.dialogs = append(acc.dialogs, raw.Dialogs...)
-	acc.downloads = append(acc.downloads, raw.Downloads...)
+	acc.downloads = append(acc.downloads, stepDownloads...)
 	acc.blockedPrint = acc.blockedPrint || raw.BlockedPrint
 
+	outputForDetect := ""
+	if step.Action != ActionScreenshot {
+		outputForDetect = StripBase64DataURIs(raw.Output)
+	}
 	detection := s.handoffDetector.Detect(HandoffDetectInput{
+		Action:       step.Action,
+		Selector:     ports.DerefStr(selectTargetPointer(step)),
+		BotID:        execCtx.BotID,
+		BotName:      botName,
 		URL:          acc.latestURL,
 		Title:        acc.latestTitle,
-		SnapshotText: ports.DerefStr(raw.Snapshot),
-		OutputText:   raw.Output,
-		ErrorText:    ports.DerefStr(raw.ErrorMessage),
+		SnapshotText: StripBase64DataURIs(ports.DerefStr(raw.Snapshot)),
+		OutputText:   outputForDetect,
+		ErrorText:    StripBase64DataURIs(ports.DerefStr(raw.ErrorMessage)),
 		Signals:      raw.Signals,
 	})
 	stepEffects := normalizedEffects(ActionEffects{
@@ -487,7 +526,7 @@ func (s *Service) recordBatchStep(
 		Navigated:       raw.Navigated,
 		ConsoleErrors:   raw.ConsoleErrors,
 		Dialogs:         raw.Dialogs,
-		Downloads:       raw.Downloads,
+		Downloads:       stepDownloads,
 		BlockedPrint:    raw.BlockedPrint,
 		DeltaSnapshot:   stepDelta,
 		HandoffDetected: detection,
@@ -876,30 +915,74 @@ func (s *Service) pauseForHandoff(
 	detection *HandoffDetection,
 	execCtx ExecutionContext,
 ) (*string, error) {
+	if detection.Reason == "" {
+		detection.Reason = detection.InboxReason
+	}
+	if detection.ReasonLabel == "" {
+		detection.ReasonLabel = ReasonLabelForCategory(detection.Category)
+	}
+	if detection.Domain == "" {
+		detection.Domain = ExtractDomain(ports.FirstNonEmpty(detection.Origin, tab.URL))
+	}
+	if detection.InitiatedByBotID == "" {
+		detection.InitiatedByBotID = strings.TrimSpace(execCtx.BotID)
+	}
+	if detection.InitiatedByBotName == "" && detection.InitiatedByBotID != "" {
+		detection.InitiatedByBotName = s.lookupBotName(ctx, detection.InitiatedByBotID)
+	}
+	if detection.MatchedRule == "" {
+		detection.MatchedRule = detection.MatchedSignal
+	}
+
 	sessionID := execCtx.SessionID
 	if sessionID == nil {
 		sessionID = tab.SessionID
 	}
 	var inboxID *string
 	if s.inbox != nil {
-		payloadRaw, err := json.Marshal(browserHandoffInboxPayload{
-			Reason:       detection.InboxReason,
-			BrowserTabID: tab.BrowserTabID,
-			Origin:       detection.Origin,
-			Instruction:  fmt.Sprintf("[%s] %s", detection.Category, detection.Instruction),
+		instruction := fmt.Sprintf("[%s] %s", detection.Category, detection.Instruction)
+		fullPayload, err := json.Marshal(browserHandoffInboxPayload{
+			Reason:             detection.InboxReason,
+			BrowserTabID:       tab.BrowserTabID,
+			Origin:             detection.Origin,
+			Instruction:        instruction,
+			Category:           detection.Category,
+			ReasonLabel:        detection.ReasonLabel,
+			TriggerAction:      detection.TriggerAction,
+			TriggerSelector:    detection.TriggerSelector,
+			MatchedRule:        detection.MatchedRule,
+			InitiatedByBotID:   detection.InitiatedByBotID,
+			InitiatedByBotName: detection.InitiatedByBotName,
+			Domain:             detection.Domain,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("encode browser_handoff payload: %w", err)
 		}
-		item, err := s.inbox.CreateItem(ctx, inbox.CreateItemInput{
+		createIn := inbox.CreateItemInput{
 			Kind:      inbox.KindBrowserHandoff,
 			BotID:     execCtx.BotID,
 			SessionID: sessionID,
 			RunID:     execCtx.RunID,
 			Title:     fmt.Sprintf("Human handoff required (%s)", detection.Category),
 			Summary:   detection.Instruction,
-			Payload:   payloadRaw,
-		})
+			Payload:   fullPayload,
+		}
+		item, err := s.inbox.CreateItem(ctx, createIn)
+		if err != nil && errors.Is(err, errno.InboxInvalidPayload) {
+			// Backward-compatible single fallback when the inbox validator on
+			// an older merge baseline only accepts the 4 required handoff keys.
+			baseRaw, mErr := json.Marshal(baseBrowserHandoffInboxPayload{
+				Reason:       detection.InboxReason,
+				BrowserTabID: tab.BrowserTabID,
+				Origin:       detection.Origin,
+				Instruction:  instruction,
+			})
+			if mErr != nil {
+				return nil, fmt.Errorf("encode fallback browser_handoff payload: %w", mErr)
+			}
+			createIn.Payload = baseRaw
+			item, err = s.inbox.CreateItem(ctx, createIn)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -907,16 +990,23 @@ func (s *Service) pauseForHandoff(
 		inboxID = &id
 	}
 
-	if _, _, err := s.ledger.SetHandoffState(tab.BrowserTabID, true, inboxID); err != nil {
+	if _, _, err := s.ledger.SetHandoffStateWithDetection(tab.BrowserTabID, true, inboxID, detection); err != nil {
 		return nil, err
 	}
 	ev := HandoffRequiredEvent{
-		BrowserTabID: tab.BrowserTabID,
-		Reason:       detection.RealtimeReason,
-		Category:     detection.Category,
-		Origin:       detection.Origin,
-		InboxItemID:  ports.DerefStr(inboxID),
-		Message:      detection.Instruction,
+		BrowserTabID:       tab.BrowserTabID,
+		Reason:             detection.RealtimeReason,
+		ReasonLabel:        detection.ReasonLabel,
+		Category:           detection.Category,
+		Origin:             detection.Origin,
+		Domain:             detection.Domain,
+		TriggerAction:      detection.TriggerAction,
+		TriggerSelector:    detection.TriggerSelector,
+		MatchedRule:        detection.MatchedRule,
+		InitiatedByBotID:   detection.InitiatedByBotID,
+		InitiatedByBotName: detection.InitiatedByBotName,
+		InboxItemID:        ports.DerefStr(inboxID),
+		Message:            detection.Instruction,
 	}
 	if sessionID != nil && strings.TrimSpace(*sessionID) != "" {
 		if s.sessionBus != nil {
@@ -1005,14 +1095,78 @@ func (s *Service) scrubError(err error, secret string, hasSecret bool) error {
 	return errno.BrowserDriverError.WithMessage(ports.SanitizeText(s.redactor, err.Error(), extra))
 }
 
-func (s *Service) resolveEffectiveURL(driverURL string, req ActionRequest, fallbackURL string) string {
-	if driverURL != "" {
-		return driverURL
+// resolveEffectiveURL determines the tab's canonical URL after an action while
+// refusing to pollute tab.URL when navigation aborted/failed or converted into
+// a file download.
+func (s *Service) resolveEffectiveURL(driverOut DriverOutput, req ActionRequest, fallbackURL string) string {
+	requestedRedacted := ""
+	if req.URL != nil && strings.TrimSpace(*req.URL) != "" {
+		requestedRedacted = RedactURL(s.redactor, *req.URL)
 	}
-	if req.Action == ActionGoto && req.URL != nil {
-		return RedactURL(s.redactor, *req.URL)
+	if !driverOut.OK {
+		if driverOut.URL != "" &&
+			!isDownloadURL(driverOut.URL, driverOut.Downloads) &&
+			(req.Action != ActionGoto || requestedRedacted == "" || driverOut.URL != requestedRedacted) {
+			return driverOut.URL
+		}
+		return fallbackURL
+	}
+	if len(driverOut.Downloads) > 0 {
+		if driverOut.URL != "" && !isDownloadURL(driverOut.URL, driverOut.Downloads) &&
+			(req.Action != ActionGoto || driverOut.Navigated) {
+			return driverOut.URL
+		}
+		return fallbackURL
+	}
+	if driverOut.URL != "" {
+		return driverOut.URL
+	}
+	if req.Action == ActionGoto && requestedRedacted != "" {
+		return requestedRedacted
 	}
 	return fallbackURL
+}
+
+func isDownloadURL(candidate string, downloads []DownloadEffect) bool {
+	trimmed := strings.TrimSpace(candidate)
+	if trimmed == "" {
+		return false
+	}
+	for _, dl := range downloads {
+		if strings.TrimSpace(dl.URL) != "" && strings.EqualFold(trimmed, strings.TrimSpace(dl.URL)) {
+			return true
+		}
+	}
+	return false
+}
+
+func attributeDownloads(downloads []DownloadEffect, botID, botName string) []DownloadEffect {
+	if len(downloads) == 0 {
+		return []DownloadEffect{}
+	}
+	out := make([]DownloadEffect, len(downloads))
+	cleanBotID := strings.TrimSpace(botID)
+	cleanBotName := strings.TrimPrefix(strings.TrimSpace(botName), "@")
+	for i, dl := range downloads {
+		if dl.InitiatedByBotID == "" {
+			dl.InitiatedByBotID = cleanBotID
+		}
+		if dl.InitiatedByBotName == "" {
+			dl.InitiatedByBotName = cleanBotName
+		}
+		out[i] = dl
+	}
+	return out
+}
+
+func batchStepToDriverOutput(step DriverBatchStepOutput) DriverOutput {
+	return DriverOutput{
+		OK:        step.OK,
+		URL:       step.URL,
+		Title:     step.Title,
+		Navigated: step.Navigated,
+		Downloads: step.Downloads,
+	}
 }
 
 func (s *Service) buildHandoffPausedActionResult(
@@ -1088,15 +1242,50 @@ func expectURLMismatchErr(tabID, expected, actual string) error {
 		})
 }
 
+func activeHandoffDetectionForTab(tab TabView) *HandoffDetection {
+	if tab.HandoffDetection != nil {
+		cp := CloneHandoffDetection(tab.HandoffDetection)
+		if cp.Reason == "" {
+			cp.Reason = cp.InboxReason
+		}
+		if cp.ReasonLabel == "" {
+			cp.ReasonLabel = ReasonLabelForCategory(cp.Category)
+		}
+		if cp.Domain == "" {
+			cp.Domain = ExtractDomain(ports.FirstNonEmpty(cp.Origin, tab.URL))
+		}
+		return cp
+	}
+	botID := strings.TrimPrefix(tab.OpenedBy, "bot:")
+	if botID == tab.OpenedBy {
+		botID = ""
+	}
+	return &HandoffDetection{
+		Category:         HandoffManualTakeover,
+		Reason:           "other",
+		ReasonLabel:      ReasonLabelForCategory(HandoffManualTakeover),
+		InboxReason:      "other",
+		RealtimeReason:   RealtimeReasonOther,
+		Origin:           ExtractOrigin(tab.URL),
+		Domain:           ExtractDomain(tab.URL),
+		TriggerAction:    "takeover",
+		MatchedRule:      "manual:takeover",
+		MatchedSignal:    "manual:takeover",
+		InitiatedByBotID: botID,
+		Instruction:      "Tab is paused awaiting human handoff completion.",
+	}
+}
+
 func handoffBlockedActionResult(tab TabView, action ActionKind) ActionResult {
 	code := "BROWSER_HANDOFF_ACTIVE"
 	msg := "Tab is paused awaiting human handoff completion."
+	det := activeHandoffDetectionForTab(tab)
 	return ActionResult{
 		BrowserTabID:       tab.BrowserTabID,
 		Action:             action,
 		OK:                 false,
 		HostKind:           tab.HostKind,
-		Effects:            normalizedEffects(ActionEffects{}),
+		Effects:            normalizedEffects(ActionEffects{URL: tab.URL, Title: tab.Title, HandoffDetected: det}),
 		PausedForHandoff:   true,
 		HandoffInboxItemID: ports.CloneStrPtr(tab.HandoffInboxItemID),
 		ErrorCode:          &code,
@@ -1121,6 +1310,7 @@ func handoffBlockedBatchResult(
 	}
 	code := "BROWSER_HANDOFF_ACTIVE"
 	msg := "Tab is paused awaiting human handoff completion."
+	det := activeHandoffDetectionForTab(tab)
 	return BatchResult{
 		BrowserTabID:       tab.BrowserTabID,
 		HostKind:           tab.HostKind,
@@ -1134,7 +1324,7 @@ func handoffBlockedBatchResult(
 		ErrorCode:          &code,
 		ErrorMessage:       &msg,
 		Results:            prior,
-		FinalEffects:       normalizedEffects(ActionEffects{}),
+		FinalEffects:       normalizedEffects(ActionEffects{URL: tab.URL, Title: tab.Title, HandoffDetected: det}),
 	}
 }
 

@@ -344,7 +344,7 @@ func (h *Handler) internalAction(ctx context.Context, c *app.RequestContext, sco
 		return nil, err
 	}
 	if res.ErrorCode != nil && *res.ErrorCode == "BROWSER_HANDOFF_ACTIVE" {
-		return nil, handoffActiveErr(tabID, res.ErrorMessage, res.HandoffInboxItemID)
+		return nil, handoffActiveErr(tabID, res.ErrorMessage, res.HandoffInboxItemID, res.Effects.HandoffDetected)
 	}
 	return res, nil
 }
@@ -398,7 +398,7 @@ func (h *Handler) internalBatch(ctx context.Context, c *app.RequestContext, scop
 		return nil, err
 	}
 	if res.ErrorCode != nil && *res.ErrorCode == "BROWSER_HANDOFF_ACTIVE" {
-		return nil, handoffActiveErr(tabID, res.ErrorMessage, res.HandoffInboxItemID)
+		return nil, handoffActiveErr(tabID, res.ErrorMessage, res.HandoffInboxItemID, res.FinalEffects.HandoffDetected)
 	}
 	return res, nil
 }

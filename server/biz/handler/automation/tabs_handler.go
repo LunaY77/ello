@@ -179,7 +179,7 @@ func (h *Handler) ExecuteBrowserTabAction(ctx context.Context, c *app.RequestCon
 		return
 	}
 	if res.ErrorCode != nil && *res.ErrorCode == "BROWSER_HANDOFF_ACTIVE" {
-		pack.Error(c, handoffActiveErr(tabID, res.ErrorMessage, res.HandoffInboxItemID))
+		pack.Error(c, handoffActiveErr(tabID, res.ErrorMessage, res.HandoffInboxItemID, res.Effects.HandoffDetected))
 		return
 	}
 	pack.OK(c, res)
@@ -216,7 +216,7 @@ func (h *Handler) ExecuteBrowserTabBatch(ctx context.Context, c *app.RequestCont
 		return
 	}
 	if res.ErrorCode != nil && *res.ErrorCode == "BROWSER_HANDOFF_ACTIVE" {
-		pack.Error(c, handoffActiveErr(tabID, res.ErrorMessage, res.HandoffInboxItemID))
+		pack.Error(c, handoffActiveErr(tabID, res.ErrorMessage, res.HandoffInboxItemID, res.FinalEffects.HandoffDetected))
 		return
 	}
 	pack.OK(c, res)

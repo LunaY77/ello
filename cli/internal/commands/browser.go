@@ -2,9 +2,14 @@ package commands
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -81,7 +86,14 @@ func newBrowserProfilesCmd(rt *cliRuntime) *cobra.Command {
 				return rt.failAPI(err, hint)
 			}
 			if rt.isJSON() {
-				return rt.printer().WriteJSON(resp)
+				items := resp.Items
+				if items == nil {
+					items = []api.BrowserProfileView{}
+				}
+				return rt.printer().WriteJSON(map[string]any{
+					"ok":    true,
+					"items": items,
+				})
 			}
 			rows := make([][]string, 0, len(resp.Items))
 			for _, p := range resp.Items {
@@ -119,6 +131,7 @@ func runBridgeBrowserProfiles(cmd *cobra.Command, rt *cliRuntime, scopeKind, hin
 	if envelope.Data.Items == nil {
 		envelope.Data.Items = []internalBrowserProfileView{}
 	}
+	envelope.OK = true
 	if rt.isJSON() {
 		return rt.printer().WriteJSON(envelope)
 	}
@@ -151,6 +164,10 @@ func newBrowserTabsCmd(rt *cliRuntime) *cobra.Command {
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
+			if resp == nil {
+				resp = map[string]any{}
+			}
+			resp["ok"] = true
 			return renderMapOrJSON(rt, resp, "ok", "count")
 		},
 	}
@@ -217,6 +234,10 @@ func newBrowserOpenCmd(rt *cliRuntime) *cobra.Command {
 }
 
 func renderBrowserOpenResult(rt *cliRuntime, resp map[string]any) error {
+	if resp == nil {
+		resp = map[string]any{}
+	}
+	resp["ok"] = true
 	if rt.isJSON() {
 		return rt.printer().WriteJSON(resp)
 	}
@@ -340,6 +361,10 @@ func newBrowserSnapshotCmd(rt *cliRuntime) *cobra.Command {
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
+			if resp == nil {
+				resp = map[string]any{}
+			}
+			resp["ok"] = true
 			return renderMapOrJSON(rt, resp, "ok", "browser_tab_id", "url", "title")
 		},
 	}
@@ -362,6 +387,7 @@ func newBrowserActionCmd(rt *cliRuntime) *cobra.Command {
 		secretRef string
 		key       string
 		expectURL string
+		outPath   string
 		timeoutMS int
 	)
 	cmd := &cobra.Command{
@@ -369,19 +395,29 @@ func newBrowserActionCmd(rt *cliRuntime) *cobra.Command {
 		Short: "Execute a single controlled browser action",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello browser action --tab-id 'btab_...' --action click|fill|goto|... [--ref '@e1'] [--selector '<css>'] [--value '<text>'] --json"
+			const hint = "ello browser action --tab-id 'btab_...' --action click|fill|goto|screenshot|... [--ref '@e1'] [--selector '<css>'] [--value '<text>'] [--out '<file>'] --json"
 			if strings.TrimSpace(tabID) == "" {
 				return rt.failValidation("--tab-id is required.", hint)
 			}
-			if strings.TrimSpace(action) == "" {
+			trimmedAction := strings.TrimSpace(action)
+			if trimmedAction == "" {
 				return rt.failValidation("--action is required.", hint)
+			}
+			trimmedOut := strings.TrimSpace(outPath)
+			if trimmedOut != "" {
+				if !strings.EqualFold(trimmedAction, "screenshot") {
+					return rt.failValidation("--out is only supported when --action is screenshot.", hint)
+				}
+				if err := validateLocalFilePath(trimmedOut); err != nil {
+					return rt.failValidation(fmt.Sprintf("Invalid --out path: %v", err), hint)
+				}
 			}
 			if timeoutMS < 100 || timeoutMS > 120000 {
 				return rt.failValidation("--timeout-ms must be between 100 and 120000.", hint)
 			}
 			req := &api.BrowserActionRequest{
 				BrowserTabID: strings.TrimSpace(tabID),
-				Action:       strings.TrimSpace(action),
+				Action:       trimmedAction,
 				URL:          strings.TrimSpace(targetURL),
 				Ref:          strings.TrimSpace(ref),
 				Selector:     selector,
@@ -405,18 +441,29 @@ func newBrowserActionCmd(rt *cliRuntime) *cobra.Command {
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
+			if failed, errCode, errMsg := inspectBrowserActionFailure(resp); failed {
+				return renderBrowserFailureResult(rt, resp, errCode, errMsg)
+			}
+			if trimmedOut != "" {
+				return writeBrowserScreenshotOut(rt, resp, trimmedOut, hint)
+			}
+			if resp == nil {
+				resp = map[string]any{}
+			}
+			resp["ok"] = true
 			return renderMapOrJSON(rt, resp, "ok", "browser_tab_id", "action", "status", "url")
 		},
 	}
 	cmd.Flags().StringVar(&tabID, "tab-id", "", "Unified browser tab ID (btab_...)")
-	cmd.Flags().StringVar(&action, "action", "", "Browser action: goto|click|fill|type|press|scroll|...")
+	cmd.Flags().StringVar(&action, "action", "", "Browser action: goto|click|fill|type|press|scroll|screenshot|...")
 	cmd.Flags().StringVar(&targetURL, "url", "", "Navigation URL for goto")
 	cmd.Flags().StringVar(&ref, "ref", "", "Snapshot element ref (e.g. @e1)")
 	cmd.Flags().StringVar(&selector, "selector", "", "CSS selector")
-	cmd.Flags().StringVar(&value, "value", "", "Text value for fill/type")
+	cmd.Flags().StringVar(&value, "value", "", "Text value for fill/type/eval")
 	cmd.Flags().StringVar(&secretRef, "secret-ref", "", "Credential handle for fill/type")
 	cmd.Flags().StringVar(&key, "key", "", "Key name for press action")
 	cmd.Flags().StringVar(&expectURL, "expect-url", "", "Expected current URL guard")
+	cmd.Flags().StringVar(&outPath, "out", "", "Write decoded screenshot bytes directly to file and print compact metadata")
 	cmd.Flags().IntVar(&timeoutMS, "timeout-ms", 15000, "Action timeout in milliseconds (100-120000)")
 	return cmd
 }
@@ -455,6 +502,13 @@ func newBrowserBatchCmd(rt *cliRuntime) *cobra.Command {
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
+			if failed, errCode, errMsg := inspectBrowserBatchFailure(resp); failed {
+				return renderBrowserFailureResult(rt, resp, errCode, errMsg)
+			}
+			if resp == nil {
+				resp = map[string]any{}
+			}
+			resp["ok"] = true
 			return renderMapOrJSON(rt, resp, "ok", "browser_tab_id", "completed_steps")
 		},
 	}
@@ -463,6 +517,242 @@ func newBrowserBatchCmd(rt *cliRuntime) *cobra.Command {
 	cmd.Flags().BoolVar(&bail, "bail", true, "Abort remaining steps on first failure")
 	cmd.Flags().StringVar(&expectURL, "expect-url", "", "Expected current URL guard")
 	return cmd
+}
+
+func inspectBrowserActionFailure(resp map[string]any) (bool, string, string) {
+	if resp == nil {
+		return false, "", ""
+	}
+	data, _ := resp["data"].(map[string]any)
+	topFailed := false
+	if v, ok := resp["ok"].(bool); ok && !v {
+		topFailed = true
+	}
+	dataFailed := false
+	if data != nil {
+		if v, ok := data["ok"].(bool); ok && !v {
+			dataFailed = true
+		}
+	}
+	if !topFailed && !dataFailed {
+		return false, "", ""
+	}
+	errCode := firstNonEmpty(
+		mapString(data, "error_code"),
+		mapString(resp, "error_code"),
+		"BROWSER_ACTION_FAILED",
+	)
+	errMsg := firstNonEmpty(
+		mapString(data, "error_message"),
+		mapString(data, "message"),
+		mapString(resp, "error_message"),
+		mapString(resp, "message"),
+		"Browser action failed.",
+	)
+	return true, errCode, errMsg
+}
+
+func inspectBrowserBatchFailure(resp map[string]any) (bool, string, string) {
+	if resp == nil {
+		return false, "", ""
+	}
+	data, _ := resp["data"].(map[string]any)
+	topFailed := false
+	if v, ok := resp["ok"].(bool); ok && !v {
+		topFailed = true
+	}
+	dataFailed := false
+	if data != nil {
+		if v, ok := data["ok"].(bool); ok && !v {
+			dataFailed = true
+		}
+	}
+	var stepCode, stepMsg string
+	stepFailed := false
+	if data != nil {
+		var rawSteps []any
+		if results, ok := data["results"].([]any); ok {
+			rawSteps = results
+		} else if steps, ok := data["steps"].([]any); ok {
+			rawSteps = steps
+		}
+		for _, rawStep := range rawSteps {
+			stepMap, ok := rawStep.(map[string]any)
+			if !ok {
+				continue
+			}
+			if sOK, hasOK := stepMap["ok"].(bool); hasOK && !sOK {
+				stepFailed = true
+				stepCode = firstNonEmpty(stepCode, mapString(stepMap, "error_code"))
+				stepMsg = firstNonEmpty(stepMsg, mapString(stepMap, "error_message"), mapString(stepMap, "message"))
+				break
+			}
+		}
+	}
+	if !topFailed && !dataFailed && !stepFailed {
+		return false, "", ""
+	}
+	errCode := firstNonEmpty(
+		mapString(data, "error_code"),
+		stepCode,
+		mapString(resp, "error_code"),
+		"BROWSER_BATCH_FAILED",
+	)
+	errMsg := firstNonEmpty(
+		mapString(data, "error_message"),
+		stepMsg,
+		mapString(data, "message"),
+		mapString(resp, "error_message"),
+		mapString(resp, "message"),
+		"Browser batch failed.",
+	)
+	return true, errCode, errMsg
+}
+
+func renderBrowserFailureResult(rt *cliRuntime, resp map[string]any, errCode, errMsg string) error {
+	out := make(map[string]any, len(resp)+3)
+	for k, v := range resp {
+		out[k] = v
+	}
+	out["ok"] = false
+	out["error_code"] = errCode
+	out["message"] = errMsg
+	if rt.isJSON() {
+		if err := rt.printer().WriteJSON(out); err != nil {
+			return err
+		}
+	} else {
+		pairs := [][2]string{
+			{"OK", "false"},
+			{"ERROR_CODE", errCode},
+			{"MESSAGE", errMsg},
+		}
+		if tabID := firstNonEmpty(mapString(out, "browser_tab_id"), nestedMapString(out, "data", "browser_tab_id")); tabID != "" {
+			pairs = append(pairs, [2]string{"BROWSER_TAB_ID", tabID})
+		}
+		if err := rt.printer().WriteKV(pairs); err != nil {
+			return err
+		}
+	}
+	return &ExitError{
+		Code:     1,
+		Err:      fmt.Errorf("%s: %s", errCode, errMsg),
+		Reported: true,
+	}
+}
+
+func writeBrowserScreenshotOut(rt *cliRuntime, resp map[string]any, outPath, hint string) error {
+	rawOutput := firstNonEmpty(
+		nestedMapString(resp, "data", "output"),
+		mapString(resp, "output"),
+	)
+	decoded, err := decodeScreenshotBase64(rawOutput)
+	if err != nil {
+		return rt.fail("INVALID_SCREENSHOT_DATA", err.Error(), hint, 1, nil)
+	}
+	savedPath, err := writeSafeScreenshotFile(outPath, decoded)
+	if err != nil {
+		return rt.fail("SCREENSHOT_WRITE_FAILED", err.Error(), hint, 1, nil)
+	}
+	if rt.isJSON() {
+		return rt.printer().WriteJSON(map[string]any{
+			"ok":         true,
+			"saved_path": savedPath,
+			"bytes":      len(decoded),
+		})
+	}
+	return rt.printer().WriteKV([][2]string{
+		{"OK", "true"},
+		{"SAVED_PATH", savedPath},
+		{"BYTES", strconv.Itoa(len(decoded))},
+	})
+}
+
+func decodeScreenshotBase64(raw string) ([]byte, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, errors.New("screenshot response contained empty output")
+	}
+	payload := trimmed
+	if strings.HasPrefix(strings.ToLower(trimmed), "data:") {
+		idx := strings.Index(trimmed, ",")
+		if idx < 0 {
+			return nil, errors.New("malformed screenshot data URI")
+		}
+		meta := strings.ToLower(trimmed[:idx])
+		if !strings.Contains(meta, ";base64") {
+			return nil, errors.New("screenshot data URI is not base64 encoded")
+		}
+		payload = strings.TrimSpace(trimmed[idx+1:])
+	}
+	decoded, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		decoded, err = base64.RawStdEncoding.DecodeString(payload)
+		if err != nil {
+			return nil, fmt.Errorf("decode screenshot base64: %w", err)
+		}
+	}
+	if len(decoded) == 0 {
+		return nil, errors.New("decoded screenshot payload is empty")
+	}
+	return decoded, nil
+}
+
+func writeSafeScreenshotFile(path string, data []byte) (string, error) {
+	if err := validateLocalFilePath(path); err != nil {
+		return "", err
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve output path: %w", err)
+	}
+	parentDir := filepath.Dir(absPath)
+	if err := assertSafeParentDirs(parentDir); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(parentDir, 0o755); err != nil {
+		return "", fmt.Errorf("create output directory: %w", err)
+	}
+	if err := assertSafeParentDirs(parentDir); err != nil {
+		return "", err
+	}
+	if fi, err := os.Lstat(absPath); err == nil {
+		if err := assertNotReparseOrSymlink(absPath, fi); err != nil {
+			return "", err
+		}
+		if fi.IsDir() {
+			return "", fmt.Errorf("output path is a directory: %s", path)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+
+	tmpFile, err := os.CreateTemp(parentDir, ".ello-shot-*.tmp")
+	if err != nil {
+		return "", fmt.Errorf("create temp screenshot file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		return "", fmt.Errorf("write screenshot bytes: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return "", fmt.Errorf("close screenshot file: %w", err)
+	}
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		return "", fmt.Errorf("chmod screenshot file: %w", err)
+	}
+	if err := os.Rename(tmpPath, absPath); err != nil {
+		return "", fmt.Errorf("commit screenshot file: %w", err)
+	}
+	cleanupTmp = false
+	return absPath, nil
 }
 
 func parseBrowserStepsJSON(raw string) (json.RawMessage, error) {
@@ -527,6 +817,10 @@ func newBrowserCloseCmd(rt *cliRuntime) *cobra.Command {
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
+			if resp == nil {
+				resp = map[string]any{}
+			}
+			resp["ok"] = true
 			return renderMapOrJSON(rt, resp, "ok", "browser_tab_id", "closed")
 		},
 	}
@@ -565,6 +859,10 @@ func newBrowserHandoffResumeCmd(rt *cliRuntime) *cobra.Command {
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
+			if resp == nil {
+				resp = map[string]any{}
+			}
+			resp["ok"] = true
 			return renderMapOrJSON(rt, resp, "ok", "browser_tab_id", "status", "action")
 		},
 	}

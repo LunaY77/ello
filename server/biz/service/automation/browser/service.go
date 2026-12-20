@@ -675,7 +675,30 @@ func (s *Service) TakeoverHandoff(
 		mu.Unlock()
 		return TabView{}, err
 	}
-	if _, _, err := s.ledger.SetHumanTakeover(validID); err != nil {
+	takeoverReason := strings.TrimSpace(ports.DerefStr(reason))
+	if takeoverReason == "" {
+		takeoverReason = "other"
+	}
+	botID := strings.TrimPrefix(tab.OpenedBy, "bot:")
+	if botID == tab.OpenedBy {
+		botID = ""
+	}
+	takeoverDet := &HandoffDetection{
+		Category:           HandoffManualTakeover,
+		Reason:             takeoverReason,
+		ReasonLabel:        ReasonLabelForCategory(HandoffManualTakeover),
+		InboxReason:        "other",
+		RealtimeReason:     RealtimeReasonOther,
+		Origin:             ExtractOrigin(tab.URL),
+		Domain:             ExtractDomain(tab.URL),
+		TriggerAction:      "takeover",
+		MatchedRule:        "manual:takeover",
+		MatchedSignal:      "manual:takeover",
+		InitiatedByBotID:   botID,
+		InitiatedByBotName: s.lookupBotName(ctx, botID),
+		Instruction:        fmt.Sprintf("Human control is active on %s; finish your edits and click Resume when ready.", ExtractOrigin(tab.URL)),
+	}
+	if _, _, err := s.ledger.SetHumanTakeoverWithDetection(validID, takeoverDet); err != nil {
 		mu.Unlock()
 		return TabView{}, err
 	}
@@ -734,6 +757,16 @@ func (s *Service) ResumeHandoff(
 	if err != nil {
 		mu.Unlock()
 		return HandoffResumeResponse{}, err
+	}
+	if !tab.HandoffActive && tab.ControlOwner == ControlOwnerAgent {
+		mu.Unlock()
+		return HandoffResumeResponse{}, ErrNoActiveHandoff.
+			WithMessage(fmt.Sprintf("Browser tab %q does not have an active human handoff.", validID)).
+			WithDetails(map[string]string{
+				"browser_tab_id": validID,
+				"control_owner":  string(tab.ControlOwner),
+				"control_epoch":  strconv.FormatInt(tab.ControlEpoch, 10),
+			})
 	}
 	if err := checkControlEpochMatch(validID, tab.ControlEpoch, expectedControlEpoch); err != nil {
 		mu.Unlock()
@@ -1004,6 +1037,19 @@ func profileRowToView(row *model.BrowserProfile) ProfileView {
 	}
 }
 
+func (s *Service) lookupBotName(ctx context.Context, botID string) string {
+	trimmed := strings.TrimSpace(botID)
+	if trimmed == "" || s == nil || s.db == nil {
+		return ""
+	}
+	row, err := s.db.ReaderQuery.Bot.WithContext(ctx).
+		Where(s.db.ReaderQuery.Bot.ID.Eq(trimmed)).First()
+	if err != nil || row == nil {
+		return ""
+	}
+	return strings.TrimPrefix(strings.TrimSpace(row.Name), "@")
+}
+
 func tabRowToView(row *model.BrowserTab, entry *PageLedgerEntry) TabView {
 	view := TabView{
 		BrowserTabID: row.ID,
@@ -1024,6 +1070,7 @@ func tabRowToView(row *model.BrowserTab, entry *PageLedgerEntry) TabView {
 		view.OpenedBy = entry.OpenedBy
 		view.HandoffActive = entry.HandoffActive
 		view.HandoffInboxItemID = ports.CloneStrPtr(entry.HandoffInboxItemID)
+		view.HandoffDetection = CloneHandoffDetection(entry.HandoffDetection)
 		view.ControlOwner = entry.ControlOwner
 		view.ControlEpoch = entry.ControlEpoch
 	}

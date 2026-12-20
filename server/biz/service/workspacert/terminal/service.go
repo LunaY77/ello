@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -14,17 +15,25 @@ import (
 	"time"
 
 	"github.com/bytedance/gopkg/util/gopool"
+	"github.com/charmbracelet/x/ansi"
 	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
+	"github.com/LunaY77/ello/server/pkg/proc"
 	"github.com/LunaY77/ello/server/pkg/pty"
 )
 
 const (
 	// PrefixTerminal is the ID prefix for managed PTY terminal sessions.
-	PrefixTerminal             = "term_"
+	PrefixTerminal = "term_"
+	// DefaultReadTailLines is the default number of recent lines returned by ReadTailOutput.
+	DefaultReadTailLines = 100
+	// MaxReadTailLines is the hard upper bound on lines returned by ReadTailOutput.
+	MaxReadTailLines = 2000
+
 	maxRetainedExitedTerminals = 32
 )
 
@@ -102,8 +111,12 @@ type CreateInput struct {
 	Rows         int
 	Shell        string
 	Args         []string
-	Title        string
-	Env          map[string]string
+	// Command records the logical command string launched in the terminal (for
+	// example, the shell script passed to Workbench TerminalRun). When empty,
+	// CreateTerminal derives a display command from Args or Shell.
+	Command string
+	Title   string
+	Env     map[string]string
 }
 
 // ListResponse is the response DTO for GET /v1/worktrees/{wid}/terminals.
@@ -141,6 +154,7 @@ type ManagedTerminal struct {
 	worktreeID string
 	cwd        string
 	shell      string
+	command    string
 	title      string
 	createdAt  string
 	managed    *pty.ManagedSession
@@ -156,6 +170,19 @@ func (t *ManagedTerminal) ID() string { return t.id }
 
 // WorktreeID returns the owning worktree identifier.
 func (t *ManagedTerminal) WorktreeID() string { return t.worktreeID }
+
+// Command returns the logical command string associated with this terminal.
+func (t *ManagedTerminal) Command() string { return t.command }
+
+// Title returns the display title assigned to this terminal.
+func (t *ManagedTerminal) Title() string { return t.title }
+
+// CreatedAt returns the RFC3339/ISO-8601 UTC creation timestamp.
+func (t *ManagedTerminal) CreatedAt() string { return t.createdAt }
+
+// Done returns a channel that closes once PTY output draining and process exit
+// supervision have finished.
+func (t *ManagedTerminal) Done() <-chan struct{} { return t.managed.Done() }
 
 // PID returns the root shell OS process identifier (0 when unavailable).
 func (t *ManagedTerminal) PID() int { return t.managed.Session.PID() }
@@ -342,6 +369,7 @@ type Service struct {
 
 	mu        sync.Mutex
 	terminals map[string]*ManagedTerminal
+	exitHooks []func(terminalID string)
 	draining  bool
 	wg        sync.WaitGroup
 }
@@ -391,6 +419,17 @@ func NewService(cfg ServiceConfig) *Service {
 // DefaultShell returns the configured default shell override, if any.
 func (s *Service) DefaultShell() string {
 	return s.defaultShell
+}
+
+// AddExitHook registers a callback invoked asynchronously (never under s.mu)
+// whenever a managed PTY terminal exits naturally or after termination.
+func (s *Service) AddExitHook(fn func(terminalID string)) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.mu.Lock()
+	s.exitHooks = append(s.exitHooks, fn)
+	s.mu.Unlock()
 }
 
 // IsDraining reports whether Close has been initiated on Service.
@@ -460,11 +499,17 @@ func (s *Service) CreateTerminal(ctx context.Context, in CreateInput) (*Snapshot
 		return nil, fmt.Errorf("create pty terminal: %w", err)
 	}
 
+	displayCmd := strings.TrimSpace(in.Command)
+	if displayCmd == "" {
+		displayCmd = deriveDisplayCommand(resolvedShell, in.Args)
+	}
+
 	term := &ManagedTerminal{
 		id:         tid,
 		worktreeID: in.WorktreeID,
 		cwd:        resolvedCwd,
 		shell:      resolvedShell,
+		command:    displayCmd,
 		title:      title,
 		createdAt:  dal.FormatISO(s.clock()),
 		managed:    managed,
@@ -504,11 +549,32 @@ func (s *Service) watchTerminalExit(term *ManagedTerminal) {
 	if stillTracked {
 		s.pruneExitedLocked()
 	}
+	hooks := slices.Clone(s.exitHooks)
 	s.mu.Unlock()
 
 	if stillTracked {
 		s.emitTerminalEvent("updated", term)
 	}
+	// Invoke exit hooks outside s.mu so listeners (such as Workbench lease
+	// reconciliation) can safely inspect or clean up terminals without deadlock.
+	for _, fn := range hooks {
+		fn(term.id)
+	}
+}
+
+func deriveDisplayCommand(resolvedShell string, args []string) string {
+	for i := 0; i < len(args)-1; i++ {
+		switch strings.ToLower(strings.TrimSpace(args[i])) {
+		case "-c", "/c", "-command":
+			if cmd := strings.TrimSpace(args[i+1]); cmd != "" {
+				return cmd
+			}
+		}
+	}
+	if len(args) > 0 {
+		return strings.TrimSpace(resolvedShell + " " + strings.Join(args, " "))
+	}
+	return resolvedShell
 }
 
 func (s *Service) pruneExitedLocked() {
@@ -641,6 +707,97 @@ func (s *Service) SignalTerminal(ctx context.Context, terminalID, rawSignal stri
 		Signal:   norm,
 		Terminal: term.Snapshot(ctx),
 	}, nil
+}
+
+// ReadTailOutput reads the last maxLines lines from terminalID's bounded PTY
+// ring buffer, stripping ANSI escape sequences and redacting secrets via
+// redactor. Values <= 0 default to DefaultReadTailLines (100); values above
+// MaxReadTailLines (2000) are clamped to 2000.
+func (s *Service) ReadTailOutput(terminalID string, maxLines int, redactor *eventbus.SecretRedactor) (string, error) {
+	term, err := s.GetManagedTerminal(terminalID)
+	if err != nil {
+		return "", err
+	}
+	return FormatTailOutput(term.RingBuffer().Snapshot(true), maxLines, redactor), nil
+}
+
+// FormatTailOutput normalizes raw PTY scrollback bytes into at most maxLines
+// ANSI-stripped, secret-redacted lines (default 100, hard cap 2000).
+func FormatTailOutput(raw []byte, maxLines int, redactor *eventbus.SecretRedactor) string {
+	limit := maxLines
+	if limit <= 0 {
+		limit = DefaultReadTailLines
+	}
+	if limit > MaxReadTailLines {
+		limit = MaxReadTailLines
+	}
+	cleaned := ansi.Strip(string(raw))
+	cleaned = strings.ReplaceAll(cleaned, "\r\n", "\n")
+	cleaned = strings.ReplaceAll(cleaned, "\r", "\n")
+	if redactor != nil {
+		cleaned = redactor.Redact(cleaned)
+	}
+	rawLines := strings.Split(cleaned, "\n")
+	// Drop trailing blank lines introduced by a terminating newline while
+	// preserving interior output lines and ordering.
+	for len(rawLines) > 0 && strings.TrimSpace(rawLines[len(rawLines)-1]) == "" {
+		rawLines = rawLines[:len(rawLines)-1]
+	}
+	if len(rawLines) == 0 {
+		return ""
+	}
+	if len(rawLines) > limit {
+		rawLines = rawLines[len(rawLines)-limit:]
+	}
+	for i := range rawLines {
+		rawLines[i] = strings.TrimRight(rawLines[i], " \t")
+	}
+	return strings.Join(rawLines, "\n")
+}
+
+// KillTerminal gracefully terminates terminalID's entire process group (POSIX
+// SIGTERM -> grace -> SIGKILL; Windows Job Object termination), waits for PTY
+// teardown to record the final exit code, removes the terminal from active
+// tracking, and returns the exited Snapshot.
+func (s *Service) KillTerminal(ctx context.Context, terminalID string, grace time.Duration) (*Snapshot, error) {
+	term, err := s.GetManagedTerminal(terminalID)
+	if err != nil {
+		return nil, err
+	}
+	if grace <= 0 {
+		grace = proc.DefaultTermGrace
+	}
+
+	if term.Status() == "running" {
+		pid := term.PID()
+		terminatedByGuard := false
+		if pid > 1 {
+			if guard, gErr := proc.NewTreeGuard(); gErr == nil {
+				if aErr := guard.Attach(pid); aErr == nil {
+					_, _ = guard.Terminate(ctx, grace)
+					terminatedByGuard = true
+				} else {
+					_ = guard.CloseWithoutKill()
+				}
+			}
+		}
+		if !terminatedByGuard && term.Status() == "running" {
+			_ = term.SendSignal(pty.SignalTERM)
+		}
+	}
+
+	s.mu.Lock()
+	delete(s.terminals, terminalID)
+	s.mu.Unlock()
+
+	// Closing via ptyMgr.Delete closes the PTY master and waits for superviseLoop
+	// to drain trailing output and record the final exit code.
+	_ = s.ptyMgr.Delete(terminalID)
+	if s.portInvalidator != nil {
+		s.portInvalidator(term.worktreeID)
+	}
+	s.emitTerminalEvent("deleted", term)
+	return term.Snapshot(ctx), nil
 }
 
 // DeleteTerminal terminates and removes terminalID outside the lock.

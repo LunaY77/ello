@@ -80,7 +80,7 @@ type DriverOutput struct {
 	Snapshot      *string
 	ConsoleErrors []string
 	Dialogs       []string
-	Downloads     []string
+	Downloads     []DownloadEffect
 	NewTabIDs     []string
 	BlockedPrint  bool
 	Signals       HandoffSignals
@@ -99,7 +99,7 @@ type DriverBatchStepOutput struct {
 	Snapshot      *string
 	ConsoleErrors []string
 	Dialogs       []string
-	Downloads     []string
+	Downloads     []DownloadEffect
 	BlockedPrint  bool
 	Signals       HandoffSignals
 	ErrorCode     *string
@@ -280,10 +280,13 @@ func buildCleanDriverEnv(parentEnv []string) []string {
 }
 
 // HeadlessDriver wraps the local agent-browser CLI over CDP or isolated
-// headless profiles while scrubbing all outputs through SecretRedactor.
+// headless profiles (with an automatic built-in headless Chromium CDP fallback
+// when the default external CLI binary is not installed) while scrubbing all
+// outputs through SecretRedactor.
 type HeadlessDriver struct {
 	binary         string
 	runner         CommandRunner
+	cdp            *cdpHeadlessManager
 	redactor       *eventbus.SecretRedactor
 	defaultTimeout time.Duration
 }
@@ -293,17 +296,44 @@ func NewHeadlessDriver(binary string, runner CommandRunner, redactor *eventbus.S
 	if strings.TrimSpace(binary) == "" {
 		binary = defaultDriverBinary
 	}
+	var cdpMgr *cdpHeadlessManager
 	if runner == nil {
 		runner = NewProcCommandRunner()
+		if binary == defaultDriverBinary {
+			cdpMgr = newCDPHeadlessManager(redactor)
+		}
 	}
 	if redactor == nil {
 		redactor = eventbus.NewSecretRedactor()
 	}
+	if cdpMgr != nil {
+		cdpMgr.redactor = redactor
+	}
 	return &HeadlessDriver{
 		binary:         binary,
 		runner:         runner,
+		cdp:            cdpMgr,
 		redactor:       redactor,
 		defaultTimeout: defaultDriverTimeout,
+	}
+}
+
+func (d *HeadlessDriver) shouldUseNativeCDP(cdpWSURL, profileDir string) bool {
+	if d.cdp == nil || cdpWSURL != "" || strings.TrimSpace(profileDir) == "" {
+		return false
+	}
+	if strings.TrimSpace(os.Getenv("ELLO_BROWSER_CDP_FALLBACK")) == "0" {
+		return false
+	}
+	_, err := exec.LookPath(d.binary)
+	return err != nil
+}
+
+// ReleaseProfileDir closes any persistent native headless Chromium process
+// attached to profileDir.
+func (d *HeadlessDriver) ReleaseProfileDir(profileDir string) {
+	if d != nil && d.cdp != nil && strings.TrimSpace(profileDir) != "" {
+		d.cdp.releaseProfileDir(profileDir)
 	}
 }
 
@@ -346,6 +376,16 @@ func (d *HeadlessDriver) ExecuteAction(
 		if err := validateDriverURLArg("expect_url", *req.ExpectURL, true); err != nil {
 			return DriverOutput{}, err
 		}
+	}
+	if err := validateDriverActionRequest(req, hasSecret); err != nil {
+		return DriverOutput{}, err
+	}
+	if d.shouldUseNativeCDP(cdpWSURL, profileDir) {
+		out, err := d.cdp.executeAction(ctx, profileDir, req, resolvedSecret, hasSecret)
+		if err != nil {
+			return DriverOutput{}, d.redactErr(err, resolvedSecret, hasSecret)
+		}
+		return out, nil
 	}
 	base := d.BuildBaseArgv(cdpWSURL, profileDir, true, headless)
 	subcmd, stdinData, err := buildActionSubcommand(req, resolvedSecret, hasSecret)
@@ -408,6 +448,33 @@ func (d *HeadlessDriver) ExecuteBatch(
 			return nil, err
 		}
 	}
+	if d.shouldUseNativeCDP(cdpWSURL, profileDir) {
+		for i, step := range steps {
+			_, hasSec := resolvedSecrets[i]
+			if i == 0 && expectURL != nil && *expectURL != "" && step.ExpectURL == nil {
+				step.ExpectURL = expectURL
+			}
+			if err := validateDriverActionRequest(step, hasSec); err != nil {
+				return nil, err
+			}
+		}
+		out := make([]DriverBatchStepOutput, 0, len(steps))
+		for i, step := range steps {
+			sec, hasSec := resolvedSecrets[i]
+			if i == 0 && expectURL != nil && *expectURL != "" && step.ExpectURL == nil {
+				step.ExpectURL = expectURL
+			}
+			stepOut, err := d.cdp.executeAction(ctx, profileDir, step, sec, hasSec)
+			if err != nil {
+				return nil, d.redactErr(err, sec, hasSec)
+			}
+			out = append(out, driverOutputToBatchStep(i, stepOut))
+			if !stepOut.OK && bail {
+				break
+			}
+		}
+		return out, nil
+	}
 	argv := append(d.BuildBaseArgv(cdpWSURL, profileDir, true, headless), "batch")
 	if bail {
 		argv = append(argv, "--bail")
@@ -448,9 +515,18 @@ func (d *HeadlessDriver) ExecuteBatch(
 	return parseBatchResult(d.redactor, res, len(steps), extraSecrets)
 }
 
-// Close terminates any active driver subprocesses.
+// Close terminates any active driver subprocesses and native headless sessions.
 func (d *HeadlessDriver) Close(ctx context.Context) error {
-	return d.runner.Close(ctx)
+	var firstErr error
+	if d.cdp != nil {
+		if err := d.cdp.closeAll(ctx); err != nil {
+			firstErr = err
+		}
+	}
+	if err := d.runner.Close(ctx); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	return firstErr
 }
 
 func (d *HeadlessDriver) redactErr(err error, secret string, hasSecret bool) error {
@@ -590,6 +666,50 @@ func appendBeforeTerminator(subcmd []string, flags ...string) []string {
 	return append(subcmd, flags...)
 }
 
+// validateDriverActionRequest enforces uniform fail-closed URL, selector,
+// direction, dialog, and CLI-flag-injection checks across BOTH the native CDP
+// backend and the external CLI driver.
+func validateDriverActionRequest(req ActionRequest, hasSecret bool) error {
+	target := targetSelector(req)
+	if err := validateDriverArg("selector", target); err != nil {
+		return err
+	}
+	if req.ExpectURL != nil && *req.ExpectURL != "" {
+		if err := validateDriverURLArg("expect_url", *req.ExpectURL, true); err != nil {
+			return err
+		}
+	}
+	switch req.Action {
+	case ActionGoto:
+		if req.URL == nil || strings.TrimSpace(*req.URL) == "" {
+			return errno.ValidationError.WithMessage("'goto' action requires non-empty 'url'.")
+		}
+		return validateDriverURLArg("url", *req.URL, false)
+	case ActionFill, ActionType:
+		if !hasSecret {
+			return validateDriverArg("value", ports.DerefStr(req.Value))
+		}
+	case ActionSelect, ActionUpload:
+		return validateDriverArg("value", ports.DerefStr(req.Value))
+	case ActionPress:
+		key := ports.FirstNonEmpty(ports.DerefStr(req.Key), ports.DerefStr(req.Value), "Enter")
+		return validateDriverArg("key", key)
+	case ActionScroll:
+		rawDir := ""
+		if req.ExtraArgs != nil {
+			rawDir = req.ExtraArgs.Direction
+		}
+		_, err := validateDriverDirection(rawDir)
+		return err
+	case ActionDialog:
+		_, err := validateDriverDialogAction(ports.DerefStr(req.Value))
+		return err
+	case ActionEval:
+		return validateDriverArg("value", ports.DerefStr(req.Value))
+	}
+	return nil
+}
+
 func buildActionSubcommand(req ActionRequest, resolvedSecret string, hasSecret bool) ([]string, []byte, error) {
 	target := targetSelector(req)
 	if err := validateDriverArg("selector", target); err != nil {
@@ -703,41 +823,46 @@ func targetSelector(req ActionRequest) string {
 // Fail-closed JSON wire response parsing for headless CLI and desktop RPC.
 
 type wireDriverOutput struct {
-	OK             *bool                      `json:"ok"`
-	Output         string                     `json:"output"`
-	Text           string                     `json:"text"`
-	Content        string                     `json:"content"`
-	URL            string                     `json:"url"`
-	Title          string                     `json:"title"`
-	Navigated      bool                       `json:"navigated"`
-	Snapshot       *string                    `json:"snapshot"`
-	Delta          *string                    `json:"delta"`
-	ConsoleErrors  []string                   `json:"console_errors"`
-	ConsoleErrAlt  []string                   `json:"consoleErrors"`
-	Dialogs        []string                   `json:"dialogs"`
-	Popups         []string                   `json:"popups"`
-	Downloads      []string                   `json:"downloads"`
-	NewTabIDs      []string                   `json:"new_tab_ids"`
-	NewTabsAlt     []string                   `json:"newTabs"`
-	BlockedPrint   bool                       `json:"blocked_print"`
-	BlockedPrtAlt  bool                       `json:"blockedPrint"`
-	Signals        map[string]json.RawMessage `json:"signals"`
-	ErrorCode      string                     `json:"error_code"`
-	Error          string                     `json:"error"`
-	ErrorMessage   string                     `json:"error_message"`
-	Index          *int                       `json:"index"`
-	Results        json.RawMessage            `json:"results"`
-	PasskeyReq     json.RawMessage            `json:"passkey_request"`
-	PasskeyReqAlt  json.RawMessage            `json:"passkeyRequest"`
-	FileChooser    json.RawMessage            `json:"file_chooser_opened"`
-	FileChooserAlt json.RawMessage            `json:"fileChooserOpened"`
-	PermPrompt     json.RawMessage            `json:"permission_prompt"`
-	PermPromptAlt  json.RawMessage            `json:"permissionPrompt"`
-	ExtProtocol    json.RawMessage            `json:"external_protocol"`
-	ClientCert     json.RawMessage            `json:"client_cert_prompt"`
-	ManualTakeover json.RawMessage            `json:"manual_takeover"`
-	PwdManager     json.RawMessage            `json:"password_manager_dialog"`
-	HandoffCat     json.RawMessage            `json:"handoff_category"`
+	OK                  *bool                      `json:"ok"`
+	Output              string                     `json:"output"`
+	Text                string                     `json:"text"`
+	Content             string                     `json:"content"`
+	URL                 string                     `json:"url"`
+	Title               string                     `json:"title"`
+	Navigated           bool                       `json:"navigated"`
+	Snapshot            *string                    `json:"snapshot"`
+	Delta               *string                    `json:"delta"`
+	ConsoleErrors       []string                   `json:"console_errors"`
+	ConsoleErrAlt       []string                   `json:"consoleErrors"`
+	PageErrors          []string                   `json:"page_errors"`
+	PageErrorsAlt       []string                   `json:"pageErrors"`
+	Dialogs             []string                   `json:"dialogs"`
+	Popups              []string                   `json:"popups"`
+	Downloads           []json.RawMessage          `json:"downloads"`
+	NewTabIDs           []string                   `json:"new_tab_ids"`
+	NewTabsAlt          []string                   `json:"newTabs"`
+	BlockedPrint        bool                       `json:"blocked_print"`
+	BlockedPrtAlt       bool                       `json:"blockedPrint"`
+	Signals             map[string]json.RawMessage `json:"signals"`
+	ErrorCode           string                     `json:"error_code"`
+	Error               string                     `json:"error"`
+	ErrorMessage        string                     `json:"error_message"`
+	ExceptionDetails    json.RawMessage            `json:"exception_details"`
+	ExceptionDetailsAlt json.RawMessage            `json:"exceptionDetails"`
+	Exception           json.RawMessage            `json:"exception"`
+	Index               *int                       `json:"index"`
+	Results             json.RawMessage            `json:"results"`
+	PasskeyReq          json.RawMessage            `json:"passkey_request"`
+	PasskeyReqAlt       json.RawMessage            `json:"passkeyRequest"`
+	FileChooser         json.RawMessage            `json:"file_chooser_opened"`
+	FileChooserAlt      json.RawMessage            `json:"fileChooserOpened"`
+	PermPrompt          json.RawMessage            `json:"permission_prompt"`
+	PermPromptAlt       json.RawMessage            `json:"permissionPrompt"`
+	ExtProtocol         json.RawMessage            `json:"external_protocol"`
+	ClientCert          json.RawMessage            `json:"client_cert_prompt"`
+	ManualTakeover      json.RawMessage            `json:"manual_takeover"`
+	PwdManager          json.RawMessage            `json:"password_manager_dialog"`
+	HandoffCat          json.RawMessage            `json:"handoff_category"`
 }
 
 // parseDriverPayload decodes headless CLI stdout strictly as a JSON object.
@@ -773,6 +898,10 @@ func parseDriverPayload(
 			code := "DRIVER_NONZERO_EXIT"
 			out.ErrorCode = &code
 		}
+		if (out.ErrorMessage == nil || isGenericEvalException(*out.ErrorMessage)) && strings.TrimSpace(res.Stderr) != "" {
+			m := ports.SanitizeText(redactor, strings.TrimSpace(res.Stderr), extraSecrets)
+			out.ErrorMessage = &m
+		}
 	}
 	return out, nil
 }
@@ -790,7 +919,7 @@ func nonZeroDriverFailure(redactor *eventbus.SecretRedactor, res SubprocessResul
 		Output:        cleanOut,
 		ConsoleErrors: []string{},
 		Dialogs:       []string{},
-		Downloads:     []string{},
+		Downloads:     []DownloadEffect{},
 		NewTabIDs:     []string{},
 		ErrorCode:     &code,
 		ErrorMessage:  &msg,
@@ -892,14 +1021,11 @@ func wireToDriverOutput(
 		c := strings.TrimSpace(w.ErrorCode)
 		errCode = &c
 	}
-	if rawErr := ports.FirstNonEmpty(w.Error, w.ErrorMessage); rawErr != "" {
-		m := ports.SanitizeText(redactor, rawErr, extraSecrets)
+	if resolvedErr := extractWireErrorMessage(w); resolvedErr != "" {
+		m := ports.SanitizeText(redactor, resolvedErr, extraSecrets)
 		errMsg = &m
 	}
-	consoleErrs := w.ConsoleErrors
-	if len(consoleErrs) == 0 {
-		consoleErrs = w.ConsoleErrAlt
-	}
+	consoleErrs := mergeUniqueErrors(w.ConsoleErrors, w.ConsoleErrAlt, w.PageErrors, w.PageErrorsAlt)
 	dialogs := w.Dialogs
 	if len(dialogs) == 0 {
 		dialogs = w.Popups
@@ -920,13 +1046,159 @@ func wireToDriverOutput(
 		Snapshot:      snap,
 		ConsoleErrors: ports.SanitizeSlice(redactor, consoleErrs, extraSecrets),
 		Dialogs:       ports.SanitizeSlice(redactor, dialogs, extraSecrets),
-		Downloads:     ports.SanitizeSlice(redactor, w.Downloads, extraSecrets),
+		Downloads:     parseWireDownloads(redactor, w.Downloads, extraSecrets),
 		NewTabIDs:     newTabs,
 		BlockedPrint:  w.BlockedPrint || w.BlockedPrtAlt,
 		Signals:       extractHandoffSignals(w),
 		ErrorCode:     errCode,
 		ErrorMessage:  errMsg,
 	}
+}
+
+func isGenericEvalException(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	return lower == "" || lower == "eval exception" || lower == "uncaught" || lower == "script failed to execute"
+}
+
+func extractWireErrorMessage(w wireDriverOutput) string {
+	detail := extractStructuredExceptionDetail(w.ExceptionDetails)
+	if detail == "" {
+		detail = extractStructuredExceptionDetail(w.ExceptionDetailsAlt)
+	}
+	if detail == "" {
+		detail = extractStructuredExceptionDetail(w.Exception)
+	}
+	rawErr := ports.FirstNonEmpty(w.ErrorMessage, w.Error)
+	if detail != "" && (isGenericEvalException(rawErr) || len(detail) > len(rawErr)) {
+		return detail
+	}
+	return ports.FirstNonEmpty(rawErr, detail)
+}
+
+func extractStructuredExceptionDetail(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var asStr string
+	if json.Unmarshal(trimmed, &asStr) == nil {
+		return strings.TrimSpace(asStr)
+	}
+	var obj struct {
+		Text        string `json:"text"`
+		Message     string `json:"message"`
+		Description string `json:"description"`
+		Exception   *struct {
+			Description string `json:"description"`
+			Value       any    `json:"value"`
+			ClassName   string `json:"className"`
+		} `json:"exception"`
+	}
+	if json.Unmarshal(trimmed, &obj) != nil {
+		return ""
+	}
+	if obj.Exception != nil {
+		if desc := firstNonEmptyLine(obj.Exception.Description); desc != "" {
+			return desc
+		}
+		if obj.Exception.Value != nil {
+			if valStr := strings.TrimSpace(fmt.Sprint(obj.Exception.Value)); valStr != "" && valStr != "<nil>" {
+				if obj.Exception.ClassName != "" && !strings.Contains(valStr, obj.Exception.ClassName) {
+					return obj.Exception.ClassName + ": " + valStr
+				}
+				return valStr
+			}
+		}
+	}
+	if desc := firstNonEmptyLine(obj.Description); desc != "" {
+		return desc
+	}
+	if msg := strings.TrimSpace(obj.Message); msg != "" {
+		return msg
+	}
+	return strings.TrimSpace(obj.Text)
+}
+
+func firstNonEmptyLine(s string) string {
+	for _, line := range strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func mergeUniqueErrors(groups ...[]string) []string {
+	seen := make(map[string]struct{}, 8)
+	out := make([]string, 0, 8)
+	for _, grp := range groups {
+		for _, item := range grp {
+			trimmed := strings.TrimSpace(item)
+			if trimmed == "" {
+				continue
+			}
+			if _, ok := seen[trimmed]; ok {
+				continue
+			}
+			seen[trimmed] = struct{}{}
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func parseWireDownloads(redactor *eventbus.SecretRedactor, rawItems []json.RawMessage, extraSecrets []string) []DownloadEffect {
+	if len(rawItems) == 0 {
+		return []DownloadEffect{}
+	}
+	out := make([]DownloadEffect, 0, len(rawItems))
+	for _, raw := range rawItems {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			continue
+		}
+		var dl DownloadEffect
+		if trimmed[0] == '{' && json.Unmarshal(trimmed, &dl) == nil {
+			dl.Filename = ports.SanitizeText(redactor, strings.TrimSpace(dl.Filename), extraSecrets)
+			dl.URL = ports.SanitizeText(redactor, strings.TrimSpace(dl.URL), extraSecrets)
+			dl.MimeType = ports.SanitizeText(redactor, strings.TrimSpace(dl.MimeType), extraSecrets)
+			dl.InitiatedByBotID = strings.TrimSpace(dl.InitiatedByBotID)
+			dl.InitiatedByBotName = strings.TrimPrefix(strings.TrimSpace(dl.InitiatedByBotName), "@")
+			if dl.Filename == "" && dl.URL != "" {
+				dl.Filename = inferFilenameFromURL(dl.URL)
+			}
+			if dl.Filename != "" || dl.URL != "" {
+				out = append(out, dl)
+			}
+			continue
+		}
+		var plain string
+		if json.Unmarshal(trimmed, &plain) == nil {
+			cleaned := ports.SanitizeText(redactor, strings.TrimSpace(plain), extraSecrets)
+			if cleaned == "" {
+				continue
+			}
+			item := DownloadEffect{Filename: cleaned}
+			if strings.Contains(cleaned, "://") {
+				item.URL = cleaned
+				item.Filename = inferFilenameFromURL(cleaned)
+			}
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func inferFilenameFromURL(rawURL string) string {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return filepath.Base(rawURL)
+	}
+	base := filepath.Base(strings.TrimRight(parsed.Path, "/"))
+	if base == "" || base == "." || base == "/" {
+		return "download"
+	}
+	return base
 }
 
 func extractHandoffSignals(w wireDriverOutput) HandoffSignals {
@@ -1167,15 +1439,20 @@ func (p *HeadlessBrowserPool) ExecuteSnapshot(
 	return p.driver.ExecuteSnapshot(ctx, "", lease.profileDir, true, delta, interactiveOnly, compact, selector)
 }
 
-// ReleaseProfile evicts the in-memory lease for profileID.
+// ReleaseProfile evicts the in-memory lease for profileID and closes any
+// native headless session attached to its profile directory.
 func (p *HeadlessBrowserPool) ReleaseProfile(profileID string) error {
 	safeID, err := ValidateProfileID(profileID)
 	if err != nil {
 		return err
 	}
 	p.mu.Lock()
+	lease, had := p.leases[safeID]
 	delete(p.leases, safeID)
 	p.mu.Unlock()
+	if had && lease != nil && p.driver != nil {
+		p.driver.ReleaseProfileDir(lease.profileDir)
+	}
 	return nil
 }
 
@@ -1210,17 +1487,26 @@ func (p *HeadlessBrowserPool) acquireLease(profileID string) (*profileLease, err
 		p.mu.Unlock()
 		if err := p.verifyProfileDirSafe(existing.profileDir, true); err != nil {
 			p.mu.Lock()
-			delete(p.leases, safeID)
+			if cur, still := p.leases[safeID]; still && cur == existing {
+				delete(p.leases, safeID)
+			}
 			p.mu.Unlock()
+			if p.driver != nil {
+				p.driver.ReleaseProfileDir(existing.profileDir)
+			}
 			return nil, err
 		}
 		return existing, nil
 	}
-	p.evictStaleLocked()
+	evictedDirs := p.evictStaleLocked()
 	if len(p.leases) >= p.maxProfiles {
-		p.evictOldestLocked()
+		if dir := p.evictOldestLocked(); dir != "" {
+			evictedDirs = append(evictedDirs, dir)
+		}
 	}
 	p.mu.Unlock()
+
+	p.releaseProfileDirs(evictedDirs)
 
 	profileDir := filepath.Join(p.profilesRoot, safeID)
 	if err := p.verifyProfileDirSafe(profileDir, false); err != nil {
@@ -1233,14 +1519,24 @@ func (p *HeadlessBrowserPool) acquireLease(profileID string) (*profileLease, err
 		return nil, err
 	}
 
+	var lateEvicted []string
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.closed {
+		p.mu.Unlock()
 		return nil, errno.BrowserDriverError.WithMessage("Headless browser pool is closed.")
 	}
 	if existing, ok := p.leases[safeID]; ok {
 		existing.touch(p.clock())
+		p.mu.Unlock()
 		return existing, nil
+	}
+	if len(p.leases) >= p.maxProfiles {
+		lateEvicted = append(lateEvicted, p.evictStaleLocked()...)
+		if len(p.leases) >= p.maxProfiles {
+			if dir := p.evictOldestLocked(); dir != "" {
+				lateEvicted = append(lateEvicted, dir)
+			}
+		}
 	}
 	lease := &profileLease{
 		profileID:  safeID,
@@ -1248,21 +1544,39 @@ func (p *HeadlessBrowserPool) acquireLease(profileID string) (*profileLease, err
 	}
 	lease.touch(p.clock())
 	p.leases[safeID] = lease
+	p.mu.Unlock()
+
+	p.releaseProfileDirs(lateEvicted)
 	return lease, nil
 }
 
-func (p *HeadlessBrowserPool) evictStaleLocked() {
-	now := p.clock()
-	for id, lease := range p.leases {
-		if now.Sub(lease.lastUsedTime()) >= p.idleTTL && lease.mu.TryLock() {
-			lease.mu.Unlock()
-			delete(p.leases, id)
+func (p *HeadlessBrowserPool) releaseProfileDirs(dirs []string) {
+	if p.driver == nil || len(dirs) == 0 {
+		return
+	}
+	for _, dir := range dirs {
+		if strings.TrimSpace(dir) != "" {
+			p.driver.ReleaseProfileDir(dir)
 		}
 	}
 }
 
-func (p *HeadlessBrowserPool) evictOldestLocked() {
+func (p *HeadlessBrowserPool) evictStaleLocked() []string {
+	now := p.clock()
+	var evicted []string
+	for id, lease := range p.leases {
+		if now.Sub(lease.lastUsedTime()) >= p.idleTTL && lease.mu.TryLock() {
+			lease.mu.Unlock()
+			delete(p.leases, id)
+			evicted = append(evicted, lease.profileDir)
+		}
+	}
+	return evicted
+}
+
+func (p *HeadlessBrowserPool) evictOldestLocked() string {
 	var oldestID string
+	var oldestDir string
 	var oldestTime time.Time
 	for id, lease := range p.leases {
 		if !lease.mu.TryLock() {
@@ -1272,12 +1586,14 @@ func (p *HeadlessBrowserPool) evictOldestLocked() {
 		usedAt := lease.lastUsedTime()
 		if oldestID == "" || usedAt.Before(oldestTime) {
 			oldestID = id
+			oldestDir = lease.profileDir
 			oldestTime = usedAt
 		}
 	}
 	if oldestID != "" {
 		delete(p.leases, oldestID)
 	}
+	return oldestDir
 }
 
 // verifyProfileDirSafe walks from profileDir up through profilesRoot to elloHome

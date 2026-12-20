@@ -69,6 +69,13 @@ type probeOutcome struct {
 	matchedPattern *string
 }
 
+type exitProbeOutcome struct {
+	readyMS        int64
+	exitCode       int
+	matchedPattern *string
+	tailOutput     string
+}
+
 type probeState struct {
 	waitPort    *int
 	waitHTTPURL string
@@ -325,4 +332,127 @@ func extractTailLines(raw []byte, redactor *eventbus.SecretRedactor, limit int) 
 		lines = lines[len(lines)-limit:]
 	}
 	return lines
+}
+
+// waitForTerminalExit waits until terminalID exits naturally (or timeout /
+// context cancellation), draining output through the PTY ring buffer and
+// returning the process exit code alongside ANSI-stripped, redacted tail_output.
+func (s *Service) waitForTerminalExit(
+	ctx context.Context,
+	terminalID string,
+	waitPattern *regexp.Regexp,
+	timeout time.Duration,
+	tailLines int,
+) (exitProbeOutcome, error) {
+	term, err := s.terminals.GetManagedTerminal(terminalID)
+	if err != nil {
+		return exitProbeOutcome{}, err
+	}
+	sub := term.Subscribe()
+	defer sub.Cancel()
+
+	start := time.Now()
+	deadline := start.Add(timeout)
+	acc := newBoundedTailBuffer(maxProbeAccBytes)
+	acc.write(sub.Replay)
+
+	var matchedPat *string
+	checkPattern := func() {
+		if matchedPat == nil && waitPattern != nil && acc.length() > 0 {
+			if m := matchOutputPattern(acc.bytes(), waitPattern); m != "" {
+				matchedPat = &m
+			}
+		}
+	}
+
+	ticker := time.NewTicker(s.probeInterval)
+	defer ticker.Stop()
+
+	for {
+		exited, exitCode := drainProbeEvents(sub.Events, acc)
+		checkPattern()
+		if exited || term.Status() == "exited" {
+			return s.finishExitWait(ctx, term, terminalID, start, deadline, exitCode, waitPattern, matchedPat, acc.bytes(), tailLines)
+		}
+		if time.Now().After(deadline) {
+			return exitProbeOutcome{}, s.probeTimeoutErr(terminalID, timeout, acc.bytes(), term.RingBuffer())
+		}
+		select {
+		case <-ctx.Done():
+			return exitProbeOutcome{}, ctx.Err()
+		case ev, ok := <-sub.Events:
+			if !ok {
+				code := 0
+				if c, ex := term.ExitCode(); ex {
+					code = c
+				}
+				return s.finishExitWait(ctx, term, terminalID, start, deadline, code, waitPattern, matchedPat, acc.bytes(), tailLines)
+			}
+			if len(ev.Output) > 0 {
+				acc.write(ev.Output)
+				checkPattern()
+			}
+			if ev.Exited {
+				return s.finishExitWait(ctx, term, terminalID, start, deadline, ev.ExitCode, waitPattern, matchedPat, acc.bytes(), tailLines)
+			}
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *Service) finishExitWait(
+	ctx context.Context,
+	term *wsterm.ManagedTerminal,
+	terminalID string,
+	start, deadline time.Time,
+	fallbackCode int,
+	waitPattern *regexp.Regexp,
+	matchedPat *string,
+	accBytes []byte,
+	tailLines int,
+) (exitProbeOutcome, error) {
+	// Wait briefly for superviseLoop to finish draining trailing PTY bytes into
+	// the ring buffer and recording the final exit code.
+	drainWait := min(2*time.Second, max(200*time.Millisecond, time.Until(deadline)))
+	timer := time.NewTimer(drainWait)
+	select {
+	case <-term.Done():
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+	timer.Stop()
+
+	code := fallbackCode
+	if c, ok := term.ExitCode(); ok {
+		code = c
+	}
+	raw := accBytes
+	if ring := term.RingBuffer(); ring != nil {
+		if snap := ring.Snapshot(true); len(snap) > 0 {
+			raw = snap
+		}
+	}
+	// Re-check waitPattern against the final drained buffer so trailing output
+	// emitted immediately before exit is never missed.
+	if waitPattern != nil && matchedPat == nil && len(raw) > 0 {
+		if m := matchOutputPattern(raw, waitPattern); m != "" {
+			matchedPat = &m
+		}
+	}
+	tail := wsterm.FormatTailOutput(raw, tailLines, s.redactor)
+	if waitPattern != nil && matchedPat == nil {
+		return exitProbeOutcome{}, errno.WorkbenchProbeFailed.WithMessage(
+			fmt.Sprintf("Process exited (exit_code=%d) without matching wait_pattern %q.", code, waitPattern.String()),
+		).WithDetails(map[string]string{
+			"terminal_id": terminalID,
+			"exit_code":   strconv.Itoa(code),
+			"tail_output": tail,
+		})
+	}
+	return exitProbeOutcome{
+		readyMS:        max(int64(0), time.Since(start).Milliseconds()),
+		exitCode:       code,
+		matchedPattern: matchedPat,
+		tailOutput:     tail,
+	}, nil
 }

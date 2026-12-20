@@ -596,6 +596,9 @@ func resolveStageTargetURL(req SpaceStageRequest) (string, error) {
 		}
 		return fmt.Sprintf("http://127.0.0.1:%d%s", *req.WaitPort, suffix), nil
 	}
+	if req.NoOpen {
+		return "", nil
+	}
 	return "", errno.ValidationError.WithMessage("stage requires url, wait_port, or full http(s):// wait_http.")
 }
 

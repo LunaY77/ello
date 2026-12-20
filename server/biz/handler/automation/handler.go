@@ -196,7 +196,7 @@ func rejectNullFields(fields pack.FieldSet, keys ...string) error {
 	return nil
 }
 
-func handoffActiveErr(tabID string, msg, inboxID *string) error {
+func handoffActiveErr(tabID string, msg, inboxID *string, det *browser.HandoffDetection) error {
 	text := "Tab is paused awaiting human handoff completion."
 	if msg != nil && strings.TrimSpace(*msg) != "" {
 		text = *msg
@@ -204,6 +204,37 @@ func handoffActiveErr(tabID string, msg, inboxID *string) error {
 	details := map[string]string{"browser_tab_id": tabID}
 	if inboxID != nil && *inboxID != "" {
 		details["handoff_inbox_item_id"] = *inboxID
+	}
+	if det != nil {
+		if det.Category != "" {
+			details["category"] = string(det.Category)
+		}
+		if reason := strings.TrimSpace(det.Reason); reason != "" {
+			details["reason"] = reason
+		} else if det.InboxReason != "" {
+			details["reason"] = det.InboxReason
+		}
+		if det.ReasonLabel != "" {
+			details["reason_label"] = det.ReasonLabel
+		}
+		if det.TriggerAction != "" {
+			details["trigger_action"] = det.TriggerAction
+		}
+		if det.TriggerSelector != "" {
+			details["trigger_selector"] = det.TriggerSelector
+		}
+		if det.MatchedRule != "" {
+			details["matched_rule"] = det.MatchedRule
+		}
+		if det.InitiatedByBotID != "" {
+			details["initiated_by_bot_id"] = det.InitiatedByBotID
+		}
+		if det.InitiatedByBotName != "" {
+			details["initiated_by_bot_name"] = det.InitiatedByBotName
+		}
+		if det.Domain != "" {
+			details["domain"] = det.Domain
+		}
 	}
 	return errno.BrowserHandoffActive.WithMessage(text).WithDetails(details)
 }
