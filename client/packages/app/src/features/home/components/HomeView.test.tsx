@@ -7,7 +7,6 @@ import { resetBootRestoreGuard } from '../model/boot-restore';
 import { AddProjectDialog } from './AddProjectDialog';
 import { CommandPaletteDialog } from './CommandPaletteDialog';
 import { HomeView } from './HomeView';
-import { MissionControlView } from './MissionControlView';
 import { NewBotDialog } from './NewBotDialog';
 
 import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
@@ -54,15 +53,30 @@ describe('HomeView (C08) & MissionControl & Workbench Dialogs', () => {
     );
   });
 
-  it('disables Composer and shows create-first-bot + add-repo strip on 0-bot / 0-project cold start', async () => {
+  it('disables Composer and renders minimalist skippable 3-step readiness card on 0-bot cold start', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
+    backend.harnesses = backend.harnesses.map((h) => ({
+      ...h,
+      healthy: false,
+      authenticated: false,
+    }));
     renderWithProviders(
       <HomeView explicitNew emptyBotsOverride emptyProjectsOverride />,
       { shell: createTestShell(backend) },
     );
 
-    const createBotBtn = await screen.findByTestId('home-create-first-bot');
+    const card = await screen.findByTestId('home-readiness-card');
+    expect(card).toBeInTheDocument();
+    expect(
+      screen.getByTestId('home-readiness-step-engine'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId('home-readiness-step-workspace'),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('home-readiness-step-bot')).toBeInTheDocument();
+
+    const createBotBtn = screen.getByTestId('home-create-first-bot');
     expect(createBotBtn).toBeInTheDocument();
     expect(screen.getByTestId('composer-editor')).toHaveAttribute(
       'aria-disabled',
@@ -72,39 +86,29 @@ describe('HomeView (C08) & MissionControl & Workbench Dialogs', () => {
       screen.getByTestId('composer-zero-projects-strip'),
     ).toBeInTheDocument();
 
-    await user.click(screen.getByTestId('composer-add-project'));
-    expect(getOverlaysState().dialog).toBe('add-project');
-  });
-
-  it('resolves pending Needs you inbox items inside MissionControlView', async () => {
-    const user = userEvent.setup();
-    const backend = new FakeBackend({
-      now: () => new Date('2026-11-23T10:00:00.000Z'),
-    });
-    renderWithProviders(<MissionControlView />, {
-      shell: createTestShell(backend),
-    });
-
-    expect(await screen.findByText('推送分支并创建 PR')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: '允许' }));
-    await waitFor(() => {
-      expect(screen.queryByText('推送分支并创建 PR')).toBeNull();
-    });
-    const cmdResolveReq = backend.requests.find(
-      (req) =>
-        req.method === 'POST' && /^\/v1\/inbox\/[^/]+\/resolve$/.test(req.path),
-    );
-    expect(cmdResolveReq).toBeDefined();
-    expect(cmdResolveReq?.body).toMatchObject({
-      kind: 'cmd',
-      decision: 'allow',
-      decided_via: 'app',
-      expected_args_hash: 'sha256:push-pr',
-    });
+    // Per-step skip works for step 1 & step 2
+    await user.click(screen.getByTestId('home-readiness-skip-engine'));
     expect(
-      cmdResolveReq?.headers?.['idempotency-key'] ??
-        cmdResolveReq?.headers?.['Idempotency-Key'],
-    ).toBeTruthy();
+      screen.queryByTestId('home-readiness-skip-engine'),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('home-readiness-skip-workspace'));
+    expect(
+      screen.queryByTestId('home-readiness-skip-workspace'),
+    ).not.toBeInTheDocument();
+
+    // Step 1 CTA opens Settings -> Engines
+    await user.click(screen.getByTestId('home-readiness-open-engines'));
+    expect(getOverlaysState().settingsTab).toBe('engines');
+
+    // Step 2 CTA opens Add Project dialog
+    await user.click(screen.getByTestId('home-readiness-add-workspace'));
+    expect(getOverlaysState().dialog).toBe('add-project');
+    getOverlaysActions().openDialog(null);
+
+    // Dismissing readiness card falls back to minimalist Create first Bot trigger
+    await user.click(screen.getByTestId('home-readiness-dismiss'));
+    expect(screen.queryByTestId('home-readiness-card')).toBeNull();
+    expect(screen.getByTestId('home-create-first-bot')).toBeInTheDocument();
   });
 
   it('filters and executes keyboard navigation in CommandPaletteDialog', async () => {

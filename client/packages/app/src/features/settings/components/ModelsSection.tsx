@@ -1,5 +1,4 @@
 import { useMemo, useState } from 'react';
-import { toast } from 'sonner';
 
 import {
   matchesSettingsQuery,
@@ -24,30 +23,19 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
-import {
-  queryKeys,
-  useHarnesses,
-  useSettings,
-  useShell,
-} from '@/features/connection';
+import { useHarnesses } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import { formatContextWindow, HARNESS_UI_META } from '@/lib/composer';
-import { describeError } from '@/lib/errors';
 
 const ALL_HARNESSES = '__all__';
-const UNSET_FALLBACK = '__unset__';
 
 /** C31 · 模型配置：统一迁入 SettingsGroup，支持 28px ui/select 筛选与超 5 行平滑截断。 */
 export function ModelsSection() {
   const { pick } = useI18n();
-  const shell = useShell();
   const { harnesses, isLoading, isError, refetch } = useHarnesses();
-  const { data: settings } = useSettings();
   const { query, sectionMatched } = useSettingsSearch();
   const [harnessFilter, setHarnessFilter] = useState<string>(ALL_HARNESSES);
   const [retrying, setRetrying] = useState(false);
-  const [savingFallback, setSavingFallback] = useState(false);
-  const [fallbackError, setFallbackError] = useState<string | null>(null);
 
   const allModels = useMemo(
     () =>
@@ -78,20 +66,6 @@ export function ModelsSection() {
     );
   }, [allModels, harnessFilter, query, sectionMatched]);
 
-  const fallbackOptions = useMemo(() => {
-    const seen = new Set<string>();
-    const options: { id: string; label: string }[] = [];
-    for (const { model } of allModels) {
-      if (!model.available || seen.has(model.model_id)) continue;
-      seen.add(model.model_id);
-      options.push({
-        id: model.model_id,
-        label: model.display_name || model.model_id,
-      });
-    }
-    return options;
-  }, [allModels]);
-
   const handleRetry = async () => {
     if (retrying) return;
     setRetrying(true);
@@ -101,37 +75,6 @@ export function ModelsSection() {
       setRetrying(false);
     }
   };
-
-  const handleFallbackChange = async (nextValue: string) => {
-    if (!shell || savingFallback) return;
-    const target = nextValue === UNSET_FALLBACK ? null : nextValue;
-    setSavingFallback(true);
-    setFallbackError(null);
-    try {
-      const rev =
-        settings?.revision ?? (await shell.api.getSettings()).revision;
-      const updated = await shell.api.patchSettings({
-        fallback_model: target,
-        expected_revision: rev,
-      });
-      shell.queryClient.setQueryData(queryKeys.settings(), updated);
-    } catch (error) {
-      const message = describeError(error).text;
-      setFallbackError(message);
-      toast.error(message);
-    } finally {
-      setSavingFallback(false);
-    }
-  };
-
-  const currentFallback = settings?.fallback_model ?? null;
-  const fallbackInvalid = Boolean(
-    currentFallback &&
-    allModels.length > 0 &&
-    !allModels.some(
-      ({ model }) => model.model_id === currentFallback && model.available,
-    ),
-  );
 
   return (
     <div className="flex flex-col gap-5">
@@ -182,75 +125,6 @@ export function ModelsSection() {
                 <span className="font-mono text-[13px] font-medium text-foreground tabular-nums">
                   {allModels.length}
                 </span>
-              }
-            />
-            <SettingsRow
-              title={pick({ zh: '全局备选模型', en: 'Global fallback model' })}
-              description={
-                fallbackError ? (
-                  <span
-                    role="alert"
-                    className="text-[11px] text-[var(--destructive)]"
-                  >
-                    {fallbackError}
-                  </span>
-                ) : fallbackInvalid ? (
-                  <span
-                    role="alert"
-                    className="text-[11px] text-[var(--destructive)]"
-                  >
-                    {pick({
-                      zh: '当前备选模型在已探测目录中不可用，请重新选择。',
-                      en: 'Current fallback model is unavailable in probed catalog.',
-                    })}
-                  </span>
-                ) : (
-                  pick({
-                    zh: '主模型不可用时自动降级使用的全局兜底模型',
-                    en: 'Fallback model used when the primary model is unavailable',
-                  })
-                )
-              }
-              control={
-                fallbackOptions.length > 0 && shell ? (
-                  <Select
-                    value={currentFallback ?? UNSET_FALLBACK}
-                    disabled={savingFallback}
-                    onValueChange={(value) => {
-                      void handleFallbackChange(value);
-                    }}
-                  >
-                    <SelectTrigger
-                      size="sm"
-                      aria-label={pick({
-                        zh: '全局备选模型',
-                        en: 'Global fallback model',
-                      })}
-                      aria-invalid={
-                        fallbackInvalid || Boolean(fallbackError) || undefined
-                      }
-                      className="max-w-[220px]"
-                    >
-                      <SelectValue
-                        placeholder={pick({ zh: '未设置', en: 'Not set' })}
-                      />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={UNSET_FALLBACK}>
-                        {pick({ zh: '未设置', en: 'Not set' })}
-                      </SelectItem>
-                      {fallbackOptions.map((opt) => (
-                        <SelectItem key={opt.id} value={opt.id}>
-                          {opt.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                ) : (
-                  <span className="font-mono text-[12px] text-muted-foreground">
-                    {currentFallback ?? pick({ zh: '未设置', en: 'Not set' })}
-                  </span>
-                )
               }
             />
           </SettingsGroup>

@@ -16,6 +16,7 @@ import {
   type RefObject,
 } from 'react';
 import {
+  NavigationType,
   useInRouterContext,
   useLocation,
   useNavigate,
@@ -45,16 +46,21 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
+import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { handleTitlebarDoubleClick } from '@/lib/desktop';
 import { ariaShortcut, shortcutText } from '@/lib/keymap';
 import { isMac } from '@/lib/platform';
 import {
   formatNavLocation,
   getNavHistoryActions,
+  getNavHistoryState,
+  isLiveNavPath,
   matchNavHistoryShortcut,
+  matchNavMouseButton,
   resetNavHistoryState,
   useNavCanGoBack,
   useNavCanGoForward,
+  type NavTraversalPlan,
 } from '@/store/nav-history';
 import {
   getOverlaysState,
@@ -109,27 +115,49 @@ function useViewportWidth(override?: number): number {
   return typeof override === 'number' ? override : width;
 }
 
+function readBrowserHistoryIndex(): number | null {
+  if (typeof window === 'undefined') return null;
+  const idx = (window.history.state as { idx?: unknown } | null)?.idx;
+  return typeof idx === 'number' && Number.isFinite(idx) ? idx : null;
+}
+
 /**
  * Router 上下文桥接器：仅在存在 React Router 时挂载，将路由变化同步至 `nav-history` 历史栈，
- * 并绑定 `⌘[` / `⌘]`（非 macOS 为 `Alt+Left` / `Alt+Right`）全局历史导航快捷键。
+ * 绑定 `⌘[` / `⌘]`（非 macOS 为 `Alt+Left` / `Alt+Right`）与鼠标前进/后退侧键，
+ * 并优先使用原生 `history.go(delta)` / `replace` 步进杜绝与鼠标侧键产生历史栈倒置。
  */
 function AppShellNavHistoryBridge({
-  navigateRef,
+  traverseRef,
 }: {
-  navigateRef: RefObject<((to: string) => void) | null>;
+  traverseRef: RefObject<((plan: NavTraversalPlan) => void) | null>;
 }) {
   const location = useLocation();
   const navigationType = useNavigationType();
   const routerNavigate = useNavigate();
 
+  const executeTraversal = useCallback(
+    (plan: NavTraversalPlan) => {
+      if (!plan.target) return;
+      const currentIdx = readBrowserHistoryIndex();
+      if (currentIdx !== null && plan.targetHistoryIdx !== null) {
+        const delta = plan.targetHistoryIdx - currentIdx;
+        if (delta !== 0) {
+          void routerNavigate(delta);
+          return;
+        }
+      }
+      // MemoryRouter 或无 history.state.idx 环境：使用 replace 跳转，绝不压入多余 PUSH 条目造成侧键倒置
+      void routerNavigate(plan.target, { replace: true });
+    },
+    [routerNavigate],
+  );
+
   useEffect(() => {
-    navigateRef.current = (to: string) => {
-      void routerNavigate(to);
-    };
+    traverseRef.current = executeTraversal;
     return () => {
-      navigateRef.current = null;
+      traverseRef.current = null;
     };
-  }, [navigateRef, routerNavigate]);
+  }, [executeTraversal, traverseRef]);
 
   // 卸载整壳时清空会话级历史栈，保证单测与 Storybook 切换零残留
   useEffect(() => {
@@ -140,8 +168,26 @@ function AppShellNavHistoryBridge({
 
   const currentPath = formatNavLocation(location);
   useEffect(() => {
-    getNavHistoryActions().record(currentPath, navigationType);
-  }, [currentPath, navigationType]);
+    const prevIndex = getNavHistoryState().index;
+    getNavHistoryActions().record(
+      currentPath,
+      navigationType,
+      readBrowserHistoryIndex(),
+    );
+    // 若浏览器原生 POP 落在了已删除的 Bot / Session 上，自动顺着同一方向跳过失效条目
+    if (navigationType === NavigationType.Pop) {
+      const snap = getNavHistoryState();
+      if (!isLiveNavPath(currentPath, snap.liveCatalog)) {
+        const movedForward = snap.index > prevIndex;
+        const skipPlan = movedForward
+          ? getNavHistoryActions().stepForwardPlan()
+          : getNavHistoryActions().stepBackPlan();
+        if (skipPlan.target) {
+          executeTraversal(skipPlan);
+        }
+      }
+    }
+  }, [currentPath, executeTraversal, navigationType]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -149,19 +195,32 @@ function AppShellNavHistoryBridge({
       const direction = matchNavHistoryShortcut(event, { mac: isMac() });
       if (!direction) return;
       event.preventDefault();
-      const target =
+      const plan =
         direction === 'back'
-          ? getNavHistoryActions().stepBack()
-          : getNavHistoryActions().stepForward();
-      if (target) {
-        void routerNavigate(target);
-      }
+          ? getNavHistoryActions().stepBackPlan()
+          : getNavHistoryActions().stepForwardPlan();
+      executeTraversal(plan);
     };
+
+    const onMouseSideButton = (event: MouseEvent) => {
+      if (getOverlaysState().dialog !== null) return;
+      const direction = matchNavMouseButton(event);
+      if (!direction) return;
+      event.preventDefault();
+      const plan =
+        direction === 'back'
+          ? getNavHistoryActions().stepBackPlan()
+          : getNavHistoryActions().stepForwardPlan();
+      executeTraversal(plan);
+    };
+
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('mouseup', onMouseSideButton);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mouseup', onMouseSideButton);
     };
-  }, [routerNavigate]);
+  }, [executeTraversal]);
 
   return null;
 }
@@ -234,20 +293,22 @@ export function AppShell({
   const inRouter = useInRouterContext();
   const navCanGoBack = useNavCanGoBack();
   const navCanGoForward = useNavCanGoForward();
-  const routerNavigateRef = useRef<((to: string) => void) | null>(null);
+  const routerTraverseRef = useRef<((plan: NavTraversalPlan) => void) | null>(
+    null,
+  );
   const mac = isMac();
 
   const handleNavBack = useCallback(() => {
-    const target = getNavHistoryActions().stepBack();
-    if (target) {
-      routerNavigateRef.current?.(target);
+    const plan = getNavHistoryActions().stepBackPlan();
+    if (plan.target) {
+      routerTraverseRef.current?.(plan);
     }
   }, []);
 
   const handleNavForward = useCallback(() => {
-    const target = getNavHistoryActions().stepForward();
-    if (target) {
-      routerNavigateRef.current?.(target);
+    const plan = getNavHistoryActions().stepForwardPlan();
+    if (plan.target) {
+      routerTraverseRef.current?.(plan);
     }
   }, []);
 
@@ -323,6 +384,13 @@ export function AppShell({
       rpMax,
       lastActiveSide,
     ],
+  );
+
+  // 拖拽左右分隔条或窄屏打开抽屉期间对称避让 Electron 原生 WebContentsView，杜绝拖拽指针被原生层吞掉
+  useNativeBrowserOcclusion(
+    draggingLeft ||
+      draggingRight ||
+      (layout.narrow && (drawer || rightSheetOpen)),
   );
 
   // <768px 左右 Sheet 严格互斥
@@ -492,7 +560,7 @@ export function AppShell({
     <ShellChromeContext.Provider value={chrome}>
       <TopChromeSlotsContext.Provider value={slots}>
         {inRouter ? (
-          <AppShellNavHistoryBridge navigateRef={routerNavigateRef} />
+          <AppShellNavHistoryBridge traverseRef={routerTraverseRef} />
         ) : null}
         <a
           href="#composer"
@@ -557,6 +625,7 @@ export function AppShell({
               ) : (
                 <div
                   data-testid="top-chrome-left"
+                  onDoubleClick={handleTitlebarDoubleClick}
                   className={cn(
                     'app-drag-region flex h-full shrink-0 items-center gap-0.5 bg-background',
                     leftZonePadding,

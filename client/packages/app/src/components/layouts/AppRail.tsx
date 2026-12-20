@@ -32,6 +32,7 @@ import {
 } from '@/components/ui/tooltip';
 import { isBotsWorkspaceRoute, paths, type Route } from '@/config/paths';
 import { useI18n } from '@/hooks/use-i18n';
+import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { shortcutText } from '@/lib/keymap';
 import { navigateTo } from '@/lib/navigation';
 import { isDesktop } from '@/lib/platform';
@@ -40,6 +41,7 @@ import {
   getPrefsState,
   type Theme,
   useDndPrefs,
+  useIsDndActive,
   usePrefsActions,
   useTheme,
 } from '@/store/prefs';
@@ -98,9 +100,13 @@ export function AppRail({
   const theme = useTheme();
   const setTheme = usePrefsActions().setTheme;
   const dnd = useDndPrefs();
+  const dndActive = useIsDndActive();
 
   const [moreOpen, setMoreOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+
+  // 左侧轨弹出层打开期间避让 Electron 原生浏览器 WebContentsView
+  useNativeBrowserOcclusion(moreOpen || accountOpen);
 
   const activeId = deriveActiveRailId(route);
   const [focusedId, setFocusedId] = useState<RailItemId | null>(null);
@@ -111,7 +117,7 @@ export function AppRail({
   >({});
 
   const showNeedsYouDot =
-    pendingNeedsYouCount > 0 && (!dnd.enabled || dnd.allowP0Bypass);
+    pendingNeedsYouCount > 0 && (!dndActive || dnd.allowP0Bypass);
   const cappedCount = formatNeedsYouCount(pendingNeedsYouCount);
 
   const go = useCallback(
@@ -211,7 +217,7 @@ export function AppRail({
                 event.currentTarget.blur();
                 const saved = getPrefsState().lastActiveRoute;
                 const target =
-                  saved && /^\/(b|g|s)\/[^/?#]+/.test(saved)
+                  saved && /^\/(b|s)\/[^/?#]+/.test(saved)
                     ? saved
                     : paths.newChat.getHref();
                 go(target);

@@ -1,5 +1,5 @@
 import { Check, ChevronsUpDown, Plus } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import { useConnection } from '../model/context';
 
@@ -10,6 +10,10 @@ import {
 } from '@/components/ui/popover';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
+import {
+  HOST_HEALTHZ_TIMEOUT_MS,
+  probeHostHealthz,
+} from '@/lib/api/domains/system';
 import { useConnectionPhase } from '@/store/connection';
 import {
   deriveDefaultHostName,
@@ -20,7 +24,7 @@ import {
 } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
-export type HostVisualStatus = 'live' | 'connecting' | 'offline';
+export type HostVisualStatus = 'live' | 'connecting' | 'probing' | 'offline';
 
 export interface HostSwitcherProps {
   /** 仅用于 Storybook/测试默认展开弹出面板。 */
@@ -29,14 +33,18 @@ export interface HostSwitcherProps {
   profilesOverride?: readonly SavedHostProfile[];
   /** 仅用于 Storybook/测试覆盖激活主机 ID。 */
   activeProfileIdOverride?: string | null;
-  /** 仅用于 Storybook/测试覆盖每个主机的三态展示（`live` / `connecting` / `offline`）。 */
+  /** 仅用于 Storybook/测试覆盖每个主机的展示态（`live` / `connecting` / `probing` / `offline`）。 */
   statusByProfileId?: Readonly<Record<string, HostVisualStatus>>;
+  /** 仅用于测试注入自定义 `/healthz` 探测 `fetch`。 */
+  probeFetchOverride?: typeof fetch;
   className?: string;
 }
 
 function statusDotClass(status: HostVisualStatus): string {
   if (status === 'live') return 'bg-[var(--success)]';
-  if (status === 'connecting') return 'bg-[var(--input)]';
+  if (status === 'connecting' || status === 'probing') {
+    return 'bg-[var(--input)]';
+  }
   return 'bg-[var(--destructive)]';
 }
 
@@ -51,6 +59,7 @@ export function HostSwitcher({
   profilesOverride,
   activeProfileIdOverride,
   statusByProfileId,
+  probeFetchOverride,
   className,
 }: HostSwitcherProps) {
   const { pick } = useI18n();
@@ -59,6 +68,9 @@ export function HostSwitcher({
   const storedProfiles = useHostProfiles();
   const storedActiveId = useActiveHostProfileId();
   const [open, setOpen] = useState(defaultOpen);
+  const [probedStatusById, setProbedStatusById] = useState<
+    Readonly<Record<string, HostVisualStatus>>
+  >({});
 
   useNativeBrowserOcclusion(open);
 
@@ -91,6 +103,43 @@ export function HostSwitcher({
   const activeProfile =
     profiles.find((p) => p.id === activeId) ?? profiles[0] ?? null;
 
+  // 展开主机菜单时对所有非当前激活且未由外部覆盖的主机并发轻探 GET /healthz（1.5s 超时），彻底清除假绿点
+  useEffect(() => {
+    if (!open || !activeProfile) return;
+    const targets = profiles.filter(
+      (p) =>
+        p.id !== activeProfile.id && statusByProfileId?.[p.id] === undefined,
+    );
+    if (targets.length === 0) return;
+
+    const controller = new AbortController();
+    setProbedStatusById((prev) => {
+      const next: Record<string, HostVisualStatus> = { ...prev };
+      for (const target of targets) {
+        next[target.id] = 'probing';
+      }
+      return next;
+    });
+
+    for (const target of targets) {
+      void probeHostHealthz(target.baseUrl, {
+        timeoutMs: HOST_HEALTHZ_TIMEOUT_MS,
+        signal: controller.signal,
+        fetchFn: probeFetchOverride,
+      }).then((ok) => {
+        if (controller.signal.aborted) return;
+        setProbedStatusById((prev) => ({
+          ...prev,
+          [target.id]: ok ? 'live' : 'offline',
+        }));
+      });
+    }
+
+    return () => {
+      controller.abort();
+    };
+  }, [activeProfile, open, probeFetchOverride, profiles, statusByProfileId]);
+
   const activeVisualStatus: HostVisualStatus = useMemo(() => {
     const override = activeProfile
       ? statusByProfileId?.[activeProfile.id]
@@ -103,6 +152,7 @@ export function HostSwitcher({
 
   const statusWord = (status: HostVisualStatus): string => {
     if (status === 'live') return pick({ zh: '在线', en: 'Online' });
+    if (status === 'probing') return pick({ zh: '探测中', en: 'Probing' });
     if (status === 'connecting')
       return pick({ zh: '连接中', en: 'Connecting' });
     return pick({ zh: '离线', en: 'Offline' });
@@ -180,7 +230,9 @@ export function HostSwitcher({
               const isActive = profile.id === activeProfile.id;
               const rowStatus: HostVisualStatus =
                 statusByProfileId?.[profile.id] ??
-                (isActive ? activeVisualStatus : 'live');
+                (isActive
+                  ? activeVisualStatus
+                  : (probedStatusById[profile.id] ?? 'probing'));
               return (
                 <button
                   key={profile.id}

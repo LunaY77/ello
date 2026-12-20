@@ -1,5 +1,5 @@
 import { act, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { NotificationSinkContext } from '../model/context';
 import { openNotifyTarget } from '../model/open-target';
@@ -13,7 +13,8 @@ import type {
   SystemNotification,
 } from '@/lib/notify';
 import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
-import { getPrefsActions } from '@/store/prefs';
+import { getPrefsActions, getPrefsState } from '@/store/prefs';
+import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -57,6 +58,10 @@ async function started(backend: FakeBackend) {
 }
 
 describe('NotificationHost with Global Delta SSE', () => {
+  beforeEach(() => {
+    location.hash = '';
+  });
+
   it('notifies when a run completes and navigates to that session on click', async () => {
     const { backend, session, sink } = setup();
     await started(backend);
@@ -66,11 +71,31 @@ describe('NotificationHost with Global Delta SSE', () => {
       expect(sink.shown).toHaveLength(1);
     });
     expect(sink.shown[0]).toMatchObject({
-      title: '整理发票',
-      body: '任务已完成',
+      title: 'Dev Lead · 整理发票',
+      body: '已完成「整理发票」',
     });
     sink.clicks[0]?.();
     expect(location.hash).toBe(`#/s/${session.id}`);
+  });
+
+  it('opens right panel work item detail and jumps directly to session when clicking a work-item notification', async () => {
+    const { backend } = setup();
+    await started(backend);
+    getPrefsActions().setRightPanelOpen(false);
+    getWorkbenchActions().setPendingItemDetailId(null);
+
+    act(() => {
+      openNotifyTarget({
+        kind: 'approvals',
+        botId: backend.bots[0]?.id ?? 'bot_1',
+        sessionId: 's-target-work',
+        workItemId: 'wi-529',
+      });
+    });
+
+    expect(getPrefsState().rightPanel.open).toBe(true);
+    expect(getWorkbenchState().pendingItemDetailId).toBe('wi-529');
+    expect(location.hash).toBe('#/s/s-target-work');
   });
 
   it('closes an open overlay before jumping, so the session is not covered', async () => {
@@ -134,11 +159,12 @@ describe('NotificationHost with Global Delta SSE', () => {
     });
 
     it.each([
-      [{ kind: 'messages' }, '#/'],
-      [{ kind: 'approvals' }, '#/'],
+      [{ kind: 'messages' }, '#/mission-control'],
+      [{ kind: 'approvals' }, '#/mission-control'],
     ] as const)(
-      'a %j notification closes the drawer too',
+      'a %j notification closes the drawer and jumps to mission-control instead of blank root',
       async (target, hash) => {
+        getPrefsActions().setLastActiveRoute(null);
         const { backend } = narrow();
         await started(backend);
         act(() => {

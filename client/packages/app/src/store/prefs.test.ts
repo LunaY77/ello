@@ -253,6 +253,36 @@ describe('notification prefs', () => {
     expect(prefs.getPrefsState().terminal.shellMode).toBe('system');
     expect(prefs.getPrefsState().terminal.customShellPath).toBe('');
   });
+
+  it('uses default port 18421, computes unified 08:00 tomorrow morning DND ISO, and auto-expires untilIso via fake timers', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = new Date('2026-12-20T22:30:00.000Z');
+      vi.setSystemTime(now);
+      const { prefs } = await freshStores();
+
+      expect(prefs.DEFAULT_BASE_URL).toBe('http://127.0.0.1:18421');
+
+      const tomorrow8 = new Date(prefs.untilTomorrowMorningIso(now));
+      expect(tomorrow8.getHours()).toBe(8);
+      expect(tomorrow8.getMinutes()).toBe(0);
+      expect(tomorrow8.getTime()).toBeGreaterThan(now.getTime());
+
+      // Timed DND for 10 minutes auto-resets enabled=false & untilIso=null upon expiry
+      const untilIso = new Date(now.getTime() + 10 * 60_000).toISOString();
+      prefs.getPrefsActions().setDnd({ enabled: true, untilIso });
+      expect(prefs.isDndActive(prefs.getPrefsState().notifications)).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(10 * 60_000 + 50);
+      expect(prefs.getPrefsState().notifications.dnd.enabled).toBe(false);
+      expect(prefs.getPrefsState().notifications.dnd.untilIso).toBeNull();
+      expect(prefs.isDndActive(prefs.getPrefsState().notifications)).toBe(
+        false,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('prefs v5 -> v6 multi-host upgrade', () => {

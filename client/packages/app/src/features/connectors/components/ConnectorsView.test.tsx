@@ -16,79 +16,96 @@ describe('ConnectorsView', () => {
     getPrefsActions().setLocale('zh-CN');
   });
 
-  it('renders QQ and Feishu cards, expands QQ config, updates mode and endpoint', async () => {
+  it('removes ghost QQ/Slack/Webhook presets and cards, exposing only registered GitHub and Feishu adapters', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     renderWithProviders(<ConnectorsView />, {
       shell: createTestShell(backend),
     });
 
-    const qqCard = await screen.findByRole('article', { name: 'QQ' });
-    const feishuCard = screen.getByRole('article', { name: '飞书' });
-    expect(qqCard).toHaveTextContent('OneBot v11');
+    const feishuCard = await screen.findByRole('article', { name: '飞书' });
     expect(feishuCard).toHaveTextContent('长连接');
+    // Legacy/ghost QQ card must never be rendered
+    expect(screen.queryByRole('article', { name: 'QQ' })).toBeNull();
     expect(
       screen.getByText(/引用某条消息或 @Bot 时会自动交给对应 Bot/),
     ).toBeInTheDocument();
 
-    // Expand QQ connection config
-    await user.click(within(qqCard).getByRole('button', { name: '连接配置' }));
-    expect(within(qqCard).getByText('2 人')).toBeInTheDocument();
-
-    // Switch to Reverse WS
-    const revBtn = within(qqCard).getByRole('button', { name: '反向 WS' });
-    await user.click(revBtn);
-    await waitFor(() => {
-      expect(revBtn).toHaveAttribute('aria-pressed', 'true');
-    });
-    expect(backend.connectors[0]?.transport_mode).toBe('reverse');
-
-    // Edit endpoint and blur
-    const epInput = within(qqCard).getByLabelText('地址');
-    await user.clear(epInput);
-    await user.type(epInput, 'ws://127.0.0.1:4002');
-    await user.tab();
-
-    await waitFor(() => {
-      expect(backend.connectors[0]?.endpoint).toBe('ws://127.0.0.1:4002');
-    });
+    // Add Connector menu offers ONLY GitHub and Feishu
+    await user.click(screen.getByRole('button', { name: '添加连接器' }));
+    expect(
+      await screen.findByRole('menuitem', { name: 'GitHub' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('menuitem', { name: 'Feishu' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'QQ' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Slack' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Webhook' })).toBeNull();
   });
 
-  it('toggles allowed bot chips, changes default reply bot, and adds a connector', async () => {
+  it('supports DM and Group whitelist entries, toggles allowed bot chips, and updates default reply bot on Feishu', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     renderWithProviders(<ConnectorsView />, {
       shell: createTestShell(backend),
     });
 
-    const qqCard = await screen.findByRole('article', { name: 'QQ' });
+    const feishuCard = await screen.findByRole('article', { name: '飞书' });
 
-    // Toggle QA Watch chip on QQ
-    const qaChip = within(qqCard).getByRole('button', { name: 'QA Watch' });
-    expect(qaChip).toHaveAttribute('aria-pressed', 'false');
+    // Toggle QA Watch chip on Feishu
+    const qaChip = within(feishuCard).getByRole('button', { name: 'QA Watch' });
+    const wasPressed = qaChip.getAttribute('aria-pressed') === 'true';
     await user.click(qaChip);
     await waitFor(() => {
-      expect(qaChip).toHaveAttribute('aria-pressed', 'true');
+      expect(qaChip).toHaveAttribute('aria-pressed', String(!wasPressed));
     });
 
     // Change default reply bot via dropdown
     await user.click(
-      within(qqCard).getByRole('button', { name: /QQ 默认回复的 Bot/ }),
+      within(feishuCard).getByRole('button', { name: /飞书 默认回复的 Bot/ }),
     );
     await user.click(
       await screen.findByRole('menuitem', { name: 'Researcher' }),
     );
     await waitFor(() => {
-      expect(backend.connectors[0]?.default_bot_id).toBe(
-        backend.botIdByHandle('Researcher'),
-      );
+      expect(
+        backend.connectors.find((c) => c.kind === 'feishu')?.default_bot_id,
+      ).toBe(backend.botIdByHandle('Researcher'));
     });
 
-    // Add a new connector from dropdown
-    await user.click(screen.getByRole('button', { name: '添加连接器' }));
-    await user.click(await screen.findByRole('menuitem', { name: 'Slack' }));
+    // Expand config and add a Group whitelist entry (peer_kind: 'group')
+    await user.click(
+      within(feishuCard).getByRole('button', { name: '连接配置' }),
+    );
+    const kindGroup = within(feishuCard).getByRole('group', {
+      name: '白名单会话类型',
+    });
+    await user.click(within(kindGroup).getByRole('button', { name: '群聊' }));
+    await user.type(
+      within(feishuCard).getByLabelText('白名单联系人 ID'),
+      'oc_feishu_group_329',
+    );
+    await user.type(
+      within(feishuCard).getByLabelText('白名单备注名'),
+      '研发协同群',
+    );
+    await user.click(
+      within(feishuCard).getByRole('button', { name: '加入白名单' }),
+    );
+
+    await waitFor(() => {
+      const wlReq = backend.requests.find(
+        (req) => req.method === 'POST' && /\/whitelist$/.test(req.path),
+      );
+      expect(wlReq?.body).toMatchObject({
+        peer_id: 'oc_feishu_group_329',
+        display_name: '研发协同群',
+        peer_kind: 'group',
+      });
+    });
     expect(
-      await screen.findByRole('article', { name: 'Slack' }),
+      await within(feishuCard).findByText('研发协同群'),
     ).toBeInTheDocument();
   });
 
@@ -153,7 +170,7 @@ describe('ConnectorsView', () => {
       shell: createTestShell(backend),
     });
 
-    await screen.findByRole('article', { name: 'QQ' });
+    await screen.findByRole('article', { name: '飞书' });
     await user.click(screen.getByRole('button', { name: '添加连接器' }));
     await user.click(await screen.findByRole('menuitem', { name: 'GitHub' }));
 
@@ -170,7 +187,7 @@ describe('ConnectorsView', () => {
       within(ghCard).getByText('(github-work→github.com)'),
     ).toBeInTheDocument();
 
-    // Expand config -> GitHub uses gh_uid placeholder instead of QQ/open_id
+    // Expand config -> GitHub uses gh_uid placeholder
     await user.click(within(ghCard).getByRole('button', { name: '连接配置' }));
     expect(
       within(ghCard).getByPlaceholderText('gh_uid:<数字 ID>'),

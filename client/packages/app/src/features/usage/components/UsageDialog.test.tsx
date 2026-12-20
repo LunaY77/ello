@@ -33,10 +33,22 @@ describe('UsageDialog (T3 Code layout + Contribution Activity Heatmap)', () => {
     expect(within(dialog).queryByText(/C 费用/)).toBeNull();
     expect(within(dialog).queryByText(/Shortcuts:/i)).toBeNull();
 
-    // Daily cost chart + GitHub-style Activity heatmap grid
+    // Daily cost chart + GitHub-style Activity heatmap grid + honest Reference est. cost label
     expect(
       await within(dialog).findByRole('img', { name: '每日费用' }),
     ).toBeInTheDocument();
+    expect(within(dialog).getAllByText('参考估算费用').length).toBeGreaterThan(
+      0,
+    );
+    expect(
+      within(dialog).getByRole('button', { name: '按 Bot' }),
+    ).toHaveAttribute('aria-pressed', 'true');
+    expect(
+      within(dialog).getByRole('columnheader', { name: 'Bot' }),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole('columnheader', { name: '模型' }),
+    ).toBeNull();
     const heatmap = within(dialog).getByRole('grid', { name: '活跃度' });
     expect(within(heatmap).getAllByRole('gridcell').length).toBeGreaterThan(0);
 
@@ -133,7 +145,7 @@ describe('UsageDialog (T3 Code layout + Contribution Activity Heatmap)', () => {
           totalSessions: 0,
           netSpendUsd: 0,
           cacheSavingsUsd: 0,
-          costByType: { inputUsd: 0, cacheReadUsd: 0, outputUsd: 0 },
+          breakdownDimension: 'bot',
           tokens: {
             input: 0,
             output: 0,

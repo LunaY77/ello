@@ -9,6 +9,7 @@ import {
   getNavHistoryActions,
   getNavHistoryState,
   matchNavHistoryShortcut,
+  matchNavMouseButton,
   normalizeNavPath,
   recordNavLocation,
   resetNavHistoryState,
@@ -229,6 +230,47 @@ describe('nav-history (pure logic)', () => {
         { ...base, metaKey: true, keyCode: 229 },
         { mac: true },
       ),
+    ).toBeNull();
+  });
+
+  it('skips deleted Bots and Sessions during back/forward traversal and computes browser history delta without stack inversion', () => {
+    const actions = getNavHistoryActions();
+    actions.record('/b/bot-live', 'PUSH', 0);
+    actions.record('/s/sess-deleted', 'PUSH', 1);
+    actions.record('/b/bot-deleted', 'PUSH', 2);
+    actions.record('/mission-control', 'PUSH', 3);
+
+    actions.setLiveCatalog({
+      validBotIds: new Set(['bot-live']),
+      validSessionIds: new Set(['sess-live']),
+    });
+
+    const backPlan = actions.stepBackPlan();
+    expect(backPlan).toEqual({
+      target: '/b/bot-live',
+      targetHistoryIdx: 0,
+    });
+    actions.record('/b/bot-live', 'POP', 0);
+    expect(canStepBack(getNavHistoryState())).toBe(false);
+    expect(canStepForward(getNavHistoryState())).toBe(true);
+
+    const fwdPlan = actions.stepForwardPlan();
+    expect(fwdPlan).toEqual({
+      target: '/mission-control',
+      targetHistoryIdx: 3,
+    });
+
+    expect(matchNavMouseButton({ button: 3, defaultPrevented: false })).toBe(
+      'back',
+    );
+    expect(matchNavMouseButton({ button: 4, defaultPrevented: false })).toBe(
+      'forward',
+    );
+    expect(
+      matchNavMouseButton({ button: 3, defaultPrevented: true }),
+    ).toBeNull();
+    expect(
+      matchNavMouseButton({ button: 0, defaultPrevented: false }),
     ).toBeNull();
   });
 });

@@ -6,13 +6,12 @@ import { TerminalSection } from './TerminalSection';
 
 import { getPrefsActions } from '@/store/prefs';
 
-function SeedCustomShellError() {
+function SeedCustomFontAndScrollback() {
   useEffect(() => {
     getPrefsActions().setTerminalPrefs({
-      shellMode: 'custom',
-      customShellPath: '/bin/zsh --bad arg',
-      shellArgsMode: 'custom',
-      customShellArgs: '-l -i',
+      fontFamily: 'custom',
+      customFontFamily: 'Berkeley Mono',
+      scrollback: 12000,
     });
     return () => {
       getPrefsActions().resetTerminalPrefs();
@@ -49,11 +48,11 @@ export const Default: Story = {
   ],
 };
 
-export const CustomShellError: Story = {
+export const CustomFontAndScrollback: Story = {
   decorators: [
     (Story) => (
       <SettingsStoryBoundary>
-        <SeedCustomShellError />
+        <SeedCustomFontAndScrollback />
         <Story />
       </SettingsStoryBoundary>
     ),

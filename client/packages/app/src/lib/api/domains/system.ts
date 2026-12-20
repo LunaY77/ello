@@ -1,4 +1,4 @@
-import type { ApiTransport } from '../transport';
+import { normalizeBaseUrl, type ApiTransport } from '../transport';
 import type {
   AgyAuthCancelRequest,
   AgyAuthCompleteRequest,
@@ -25,11 +25,68 @@ import type {
   PairingExchangeResponse,
   RunScoreRequest,
   RunScoreResponse,
+  SkillDescriptor,
   SkillListResponse,
   StreamTicket,
   UsageQuery,
   UsageReport,
 } from '../types';
+
+export const HOST_HEALTHZ_TIMEOUT_MS = 1_500;
+
+function looksLikeFilesystemRoot(raw: string): boolean {
+  const trimmed = raw.trim();
+  return (
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('~') ||
+    /^[A-Za-z]:[\\/]/.test(trimmed)
+  );
+}
+
+/**
+ * 并发轻探指定主机的免鉴权 `GET /healthz` 存活端点（默认 1.5s 超时）：
+ * - 返回 `true` 表示主机在线且返回 2xx；
+ * - 超时、断网、拒绝连接或非 2xx 均安全返回 `false`，绝不抛出未捕获异常。
+ */
+export async function probeHostHealthz(
+  baseUrl: string,
+  options: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    fetchFn?: typeof fetch;
+  } = {},
+): Promise<boolean> {
+  const fetchImpl =
+    options.fetchFn ??
+    (typeof globalThis.fetch === 'function' ? globalThis.fetch : null);
+  if (!fetchImpl) return false;
+  if (options.signal?.aborted) return false;
+
+  const timeoutMs = options.timeoutMs ?? HOST_HEALTHZ_TIMEOUT_MS;
+  const controller = new AbortController();
+  const onParentAbort = () => {
+    controller.abort();
+  };
+  options.signal?.addEventListener('abort', onParentAbort, { once: true });
+  const timer = setTimeout(() => {
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    const endpoint = `${normalizeBaseUrl(baseUrl)}/healthz`;
+    const response = await fetchImpl(endpoint, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    return response.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onParentAbort);
+  }
+}
 
 /**
  * 系统引导、健康检查、全局设置、引擎探针、技能目录、用量、可观测性与增量变更接口。
@@ -160,14 +217,45 @@ export function createSystemApi(transport: ApiTransport) {
     listSkills: (
       query: {
         harness_id?: HarnessId;
+        source?: SkillDescriptor['source'];
+        bot_root?: string;
+        project_root?: string;
         bot_id?: string;
         project_id?: string;
         q?: string;
       } = {},
       signal?: AbortSignal,
     ): Promise<SkillListResponse> => {
-      return transport.unwrap(
-        transport.client.GET('/v1/skills', { params: { query }, signal }),
+      const params = new URLSearchParams();
+      if (query.harness_id) params.set('harness_id', query.harness_id);
+      if (query.source) params.set('source', query.source);
+      if (query.q) params.set('q', query.q);
+
+      const botRoot =
+        query.bot_root?.trim() ||
+        (query.bot_id && looksLikeFilesystemRoot(query.bot_id)
+          ? query.bot_id.trim()
+          : '');
+      if (botRoot) params.set('bot_root', botRoot);
+      if (query.bot_id && !looksLikeFilesystemRoot(query.bot_id)) {
+        params.set('bot_id', query.bot_id.trim());
+      }
+
+      const projectRoot =
+        query.project_root?.trim() ||
+        (query.project_id && looksLikeFilesystemRoot(query.project_id)
+          ? query.project_id.trim()
+          : '');
+      if (projectRoot) params.set('project_root', projectRoot);
+      if (query.project_id && !looksLikeFilesystemRoot(query.project_id)) {
+        params.set('project_id', query.project_id.trim());
+      }
+
+      const qs = params.toString();
+      return transport.requestJson<SkillListResponse>(
+        'GET',
+        `/v1/skills${qs ? `?${qs}` : ''}`,
+        { signal },
       );
     },
 

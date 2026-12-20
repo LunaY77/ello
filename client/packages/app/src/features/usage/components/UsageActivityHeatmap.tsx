@@ -58,7 +58,7 @@ function levelBackground(level: UsageActivityCell['level']): string {
   }
 }
 
-/** GitHub 风格 Contribution 活跃度热力图（7 行 × 36 周），全语义 Token 驱动，支持悬停与键盘聚焦单日详情。 */
+/** GitHub 风格 Contribution 活跃度热力图（7 行 × 44 周 / 308 天），全语义 Token 驱动，支持悬停与键盘聚焦单日详情。 */
 export function UsageActivityHeatmap({ calendar }: UsageActivityHeatmapProps) {
   const { locale, t } = useI18n();
   const [hoveredCell, setHoveredCell] = useState<UsageActivityCell | null>(

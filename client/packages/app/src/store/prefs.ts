@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 
@@ -12,7 +13,7 @@ const VERSION = 6;
 export type Theme = 'system' | 'light' | 'dark';
 export const FONT_SIZE = { min: 12, max: 18, default: 14 } as const;
 export type SendKeyMode = 'enter' | 'cmd-enter';
-export const DEFAULT_BASE_URL = 'http://127.0.0.1:8765';
+export const DEFAULT_BASE_URL = 'http://127.0.0.1:18421';
 export const SIDEBAR_WIDTH = { min: 200, max: 360, default: 252 } as const;
 export const RIGHT_PANEL_WIDTH = { min: 320, max: 760, default: 440 } as const;
 export const MC_DRAWER_WIDTH = { min: 300, max: 680, default: 380 } as const;
@@ -150,6 +151,69 @@ export interface NotificationPrefs {
   dnd: NotificationDnd;
   preset: NotificationPreset;
   tiers: NotificationTiers;
+}
+
+/** 将 `HH:MM` 解析为自午夜起的分钟数；非法格式返回 `null`。 */
+export function parseDndTimeToMinutes(hhmm: string): number | null {
+  const match = /^(\d{2}):(\d{2})$/.exec(hhmm.trim());
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return h * 60 + m;
+}
+
+/**
+ * 判断给定时间点是否处于定时免打扰窗口内：
+ * - 跨午夜（`start > end`，如 `23:00 – 08:00`）：`now >= start || now < end`
+ * - 同日（`start < end`）：`now >= start && now < end`
+ * - 起止相同或格式非法：始终返回 `false`
+ */
+export function isInDndSchedule(
+  start: string,
+  end: string,
+  now: Date = new Date(),
+): boolean {
+  const s = parseDndTimeToMinutes(start);
+  const e = parseDndTimeToMinutes(end);
+  if (s === null || e === null || s === e) return false;
+  const current = now.getHours() * 60 + now.getMinutes();
+  return s > e ? current >= s || current < e : current >= s && current < e;
+}
+
+/** 统一计算「至明早 08:00」截止时刻的 ISO 字符串（状态栏与通知设置页共用单一时间口径）。 */
+export function untilTomorrowMorningIso(now: Date = new Date()): string {
+  const target = new Date(now.getTime());
+  target.setDate(target.getDate() + 1);
+  target.setHours(8, 0, 0, 0);
+  return target.toISOString();
+}
+
+/**
+ * 统一判定当前是否处于生效的免打扰（DND）状态：
+ * 1. 手动长开（`dnd.enabled && dnd.untilIso === null`）-> 生效；
+ * 2. 倒计时免打扰（`dnd.enabled && dnd.untilIso` 未过期）-> 生效；已过期则自动视为失效；
+ * 3. 定时免打扰（`dnd.schedule.enabled` 且命中当日/跨午夜窗口）-> 生效。
+ */
+export function isDndActive(
+  prefsOrDnd: NotificationPrefs | NotificationDnd,
+  now: Date = new Date(),
+): boolean {
+  const dnd = 'dnd' in prefsOrDnd ? prefsOrDnd.dnd : prefsOrDnd;
+  if (dnd.enabled) {
+    if (dnd.untilIso === null) return true;
+    const untilMs = Date.parse(dnd.untilIso);
+    if (Number.isFinite(untilMs) && now.getTime() < untilMs) {
+      return true;
+    }
+  }
+  if (
+    dnd.schedule.enabled &&
+    isInDndSchedule(dnd.schedule.start, dnd.schedule.end, now)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export type TerminalShellMode = 'system' | 'custom';
@@ -1367,6 +1431,99 @@ export const useNotificationPrefs = () => usePrefsStore((s) => s.notifications);
 export const useDndPrefs = () => usePrefsStore((s) => s.notifications.dnd);
 export const useTerminalPrefs = () => usePrefsStore((s) => s.terminal);
 export const usePrefsActions = () => usePrefsStore((s) => s.actions);
+
+const MAX_TIMEOUT_MS = 2_147_483_647;
+let dndExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearDndExpiryTimer(): void {
+  if (dndExpiryTimer !== null) {
+    clearTimeout(dndExpiryTimer);
+    dndExpiryTimer = null;
+  }
+}
+
+/** 若倒计时免打扰 `untilIso` 已到期则自动复位为关闭，否则挂起精确到期定时器。 */
+export function syncDndExpiryTimer(nowMs: number = Date.now()): void {
+  clearDndExpiryTimer();
+  const dnd = usePrefsStore.getState().notifications.dnd;
+  if (!dnd.enabled || !dnd.untilIso) return;
+  const untilMs = Date.parse(dnd.untilIso);
+  if (!Number.isFinite(untilMs) || untilMs <= nowMs) {
+    usePrefsStore.getState().actions.setDnd({ enabled: false, untilIso: null });
+    return;
+  }
+  const delay = Math.min(untilMs - nowMs, MAX_TIMEOUT_MS);
+  dndExpiryTimer = setTimeout(() => {
+    dndExpiryTimer = null;
+    syncDndExpiryTimer();
+  }, delay);
+}
+
+usePrefsStore.subscribe((state, prevState) => {
+  if (
+    state.notifications.dnd.enabled !== prevState.notifications.dnd.enabled ||
+    state.notifications.dnd.untilIso !== prevState.notifications.dnd.untilIso
+  ) {
+    syncDndExpiryTimer();
+  }
+});
+syncDndExpiryTimer();
+
+/**
+ * 响应式读取统一免打扰生效态：
+ * - 自动响应手动开关、`untilIso` 倒计时到期以及 `schedule` 跨分钟切换。
+ */
+export function useIsDndActive(): boolean {
+  const dnd = useDndPrefs();
+  const [, setTick] = useState(0);
+
+  useEffect(() => {
+    syncDndExpiryTimer();
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const now = Date.now();
+
+    if (dnd.enabled && dnd.untilIso) {
+      const untilMs = Date.parse(dnd.untilIso);
+      if (Number.isFinite(untilMs) && untilMs > now) {
+        timers.push(
+          setTimeout(
+            () => {
+              syncDndExpiryTimer();
+              setTick((v) => v + 1);
+            },
+            Math.min(untilMs - now + 5, MAX_TIMEOUT_MS),
+          ),
+        );
+      }
+    }
+
+    let scheduleTimer: ReturnType<typeof setTimeout> | null = null;
+    const armNextMinute = () => {
+      const currentMs = Date.now();
+      const msToNextMinute = 60_000 - (currentMs % 60_000) + 10;
+      scheduleTimer = setTimeout(() => {
+        setTick((v) => v + 1);
+        armNextMinute();
+      }, msToNextMinute);
+    };
+    if (dnd.schedule.enabled) {
+      armNextMinute();
+    }
+
+    return () => {
+      for (const timer of timers) clearTimeout(timer);
+      if (scheduleTimer !== null) clearTimeout(scheduleTimer);
+    };
+  }, [
+    dnd.enabled,
+    dnd.schedule.enabled,
+    dnd.schedule.end,
+    dnd.schedule.start,
+    dnd.untilIso,
+  ]);
+
+  return isDndActive(dnd);
+}
 
 /** 非 React 场景读取偏好快照与稳定 actions。 */
 export const getPrefsState = (): PrefsStore => usePrefsStore.getState();

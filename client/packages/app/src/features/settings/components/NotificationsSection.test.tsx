@@ -128,10 +128,13 @@ describe('Notifications page (C32)', () => {
     expect(screen.queryByText('系统允许通知。')).toBeNull();
   });
 
-  it('syncs 4-way presets with P0/P1/P2 switches and switches to custom on manual toggle', async () => {
+  it('syncs 4-way presets with P0/P1 switches, hides fake P2 proactive row, and switches to custom on manual toggle', async () => {
     const user = userEvent.setup();
     render(sinkWith('granted'));
     await screen.findByText('系统允许通知。');
+
+    // Unwired P2 proactive fake row must remain hidden
+    expect(screen.queryByTestId('notify-tier-p2-row')).toBeNull();
 
     // Select P0 Only preset
     await user.click(screen.getByRole('button', { name: '仅紧急' }));

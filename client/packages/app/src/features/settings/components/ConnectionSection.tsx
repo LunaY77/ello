@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import { AddDeviceModal } from './AddDeviceModal';
 import { DevicesPanel } from './DevicesPanel';
@@ -17,6 +17,10 @@ import type {
   DeviceView,
   PairingCodeResponse,
 } from '@/lib/api';
+import {
+  HOST_HEALTHZ_TIMEOUT_MS,
+  probeHostHealthz,
+} from '@/lib/api/domains/system';
 import { useConnectionPhase, useHealth } from '@/store/connection';
 import {
   deriveDefaultHostName,
@@ -38,7 +42,9 @@ function formatHostPort(rawUrl: string): string {
 
 function dotClass(status: HostVisualStatus): string {
   if (status === 'live') return 'bg-[var(--success)]';
-  if (status === 'connecting') return 'bg-[var(--input)]';
+  if (status === 'connecting' || status === 'probing') {
+    return 'bg-[var(--input)]';
+  }
   return 'bg-[var(--destructive)]';
 }
 
@@ -53,6 +59,8 @@ export interface ConnectionSectionProps {
   currentDeviceIdOverride?: string | null;
   /** 仅用于 Storybook/测试覆盖每个主机状态圆点。 */
   statusByProfileId?: Readonly<Record<string, HostVisualStatus>>;
+  /** 仅用于测试注入自定义 `/healthz` 探测 `fetch`。 */
+  probeFetchOverride?: typeof fetch;
   /** 仅用于 Storybook/测试固定相对时间基准毫秒戳。 */
   nowMsOverride?: number;
   /** 仅用于 Storybook 默认打开「添加设备」弹窗。 */
@@ -74,6 +82,7 @@ export function ConnectionSection({
   profilesOverride,
   currentDeviceIdOverride,
   statusByProfileId,
+  probeFetchOverride,
   nowMsOverride,
   defaultAddDeviceOpen = false,
   initialCodeOverride,
@@ -86,6 +95,9 @@ export function ConnectionSection({
   const storedProfiles = useHostProfiles();
   const activeProfile = useActiveHostProfile();
   const [addDeviceOpen, setAddDeviceOpen] = useState(defaultAddDeviceOpen);
+  const [probedStatusById, setProbedStatusById] = useState<
+    Readonly<Record<string, HostVisualStatus>>
+  >({});
 
   const profiles = useMemo<readonly SavedHostProfile[]>(() => {
     if (profilesOverride) return profilesOverride;
@@ -106,6 +118,58 @@ export function ConnectionSection({
     }
     return [];
   }, [boot, profilesOverride, storedProfiles]);
+
+  const resolvedActiveHostId =
+    boot.kind === 'ready'
+      ? (activeProfile?.id ??
+        boot.connection.profileId ??
+        profiles[0]?.id ??
+        HOST_PROFILE_ID_LOCAL)
+      : null;
+
+  // 进入连接设置页时对所有非当前激活且未由外部覆盖的主机并发轻探 GET /healthz（1.5s 超时）
+  useEffect(() => {
+    if (boot.kind !== 'ready' || !resolvedActiveHostId) return;
+    const targets = profiles.filter(
+      (p) =>
+        p.id !== resolvedActiveHostId &&
+        statusByProfileId?.[p.id] === undefined,
+    );
+    if (targets.length === 0) return;
+
+    const controller = new AbortController();
+    setProbedStatusById((prev) => {
+      const next: Record<string, HostVisualStatus> = { ...prev };
+      for (const target of targets) {
+        next[target.id] = 'probing';
+      }
+      return next;
+    });
+
+    for (const target of targets) {
+      void probeHostHealthz(target.baseUrl, {
+        timeoutMs: HOST_HEALTHZ_TIMEOUT_MS,
+        signal: controller.signal,
+        fetchFn: probeFetchOverride,
+      }).then((ok) => {
+        if (controller.signal.aborted) return;
+        setProbedStatusById((prev) => ({
+          ...prev,
+          [target.id]: ok ? 'live' : 'offline',
+        }));
+      });
+    }
+
+    return () => {
+      controller.abort();
+    };
+  }, [
+    boot.kind,
+    probeFetchOverride,
+    profiles,
+    resolvedActiveHostId,
+    statusByProfileId,
+  ]);
 
   if (boot.kind === 'loading') {
     return (
@@ -282,7 +346,17 @@ export function ConnectionSection({
             const isCurrent = profile.id === activeHostId;
             const rowStatus: HostVisualStatus =
               statusByProfileId?.[profile.id] ??
-              (isCurrent ? activeStatus : 'live');
+              (isCurrent
+                ? activeStatus
+                : (probedStatusById[profile.id] ?? 'probing'));
+            const rowStatusLabel =
+              rowStatus === 'live'
+                ? pick({ zh: '在线', en: 'Online' })
+                : rowStatus === 'probing'
+                  ? pick({ zh: '探测中', en: 'Probing' })
+                  : rowStatus === 'connecting'
+                    ? pick({ zh: '连接中', en: 'Connecting' })
+                    : pick({ zh: '离线', en: 'Offline' });
             return (
               <li
                 key={profile.id}
@@ -292,6 +366,7 @@ export function ConnectionSection({
                 <div className="flex min-w-0 flex-1 items-center gap-[9px]">
                   <span
                     aria-hidden="true"
+                    data-host-status={rowStatus}
                     className={cn(
                       'size-[7px] shrink-0 rounded-full',
                       dotClass(rowStatus),
@@ -305,7 +380,17 @@ export function ConnectionSection({
                   </span>
                 </div>
 
-                <div className="flex shrink-0 items-center">
+                <div className="flex shrink-0 items-center gap-2">
+                  <span
+                    className={cn(
+                      'text-[11px]',
+                      rowStatus === 'offline'
+                        ? 'text-[var(--destructive)]'
+                        : 'text-muted-foreground',
+                    )}
+                  >
+                    {rowStatusLabel}
+                  </span>
                   {isCurrent ? (
                     <span
                       data-testid={`saved-host-current-${profile.id}`}

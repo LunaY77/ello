@@ -45,7 +45,7 @@ export const SHORTCUTS = {
   },
   'app.right-panel': {
     id: 'app.right-panel',
-    chord: { key: '\\' },
+    chord: { key: 'l' },
     label: '展开或收起右侧栏',
     group: 'global',
   },
@@ -55,10 +55,16 @@ export const SHORTCUTS = {
     label: '最大化或还原右侧栏',
     group: 'global',
   },
+  'app.split-pane': {
+    id: 'app.split-pane',
+    chord: { key: '\\' },
+    label: '开启或收起双栏分屏',
+    group: 'global',
+  },
   'app.terminal': {
     id: 'app.terminal',
     chord: { key: 'j' },
-    label: '在右侧工作区打开或收起终端',
+    label: '打开或收起工作区终端',
     group: 'global',
   },
   'app.usage': {

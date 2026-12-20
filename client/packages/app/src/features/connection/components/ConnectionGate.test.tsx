@@ -19,7 +19,12 @@ import { HostSwitcher } from './HostSwitcher';
 import type { PairingExchangeResponse } from '@/lib/api';
 import type { ElloDesktopBridge, ProxyHttpRequest } from '@/lib/desktop';
 import { getOverlaysState } from '@/store/overlays';
-import { getPrefsActions, getPrefsState, resetPrefsState } from '@/store/prefs';
+import {
+  DEFAULT_BASE_URL,
+  getPrefsActions,
+  getPrefsState,
+  resetPrefsState,
+} from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -73,7 +78,7 @@ describe('ConnectionGate multi-host / pairing / 401 flows', () => {
     expect(await screen.findByText('主界面')).toBeInTheDocument();
     expect(getPrefsState().connection).toMatchObject({
       source: 'local',
-      baseUrl: TEST_BASE_URL,
+      baseUrl: DEFAULT_BASE_URL,
     });
   });
 
@@ -133,7 +138,7 @@ describe('ConnectionGate multi-host / pairing / 401 flows', () => {
     expect(sent.length).toBeGreaterThan(0);
     expect(sent.some((request) => request.url.startsWith(REMOTE))).toBe(false);
     expect(
-      sent.every((request) => request.url.startsWith(`${TEST_BASE_URL}/`)),
+      sent.every((request) => request.url.startsWith(`${DEFAULT_BASE_URL}/`)),
     ).toBe(true);
   });
 
@@ -781,9 +786,9 @@ describe('ConnectionGate multi-host / pairing / 401 flows', () => {
     await user.click(screen.getByTestId('sidebar-host-switcher-trigger'));
     await user.click(await screen.findByTestId('host-switcher-add-btn'));
 
-    // 非 Electron 环境下，回环配对主机绝不劫持「本机服务」，应回落到默认本地地址 127.0.0.1:8765
+    // 非 Electron 环境下，回环配对主机绝不劫持「本机服务」，应回落到默认本地地址 127.0.0.1:18421
     const localBtn = await screen.findByTestId('connect-local-btn');
-    expect(localBtn).toHaveTextContent('127.0.0.1:8765');
+    expect(localBtn).toHaveTextContent('127.0.0.1:18421');
     expect(localBtn).not.toHaveTextContent('127.0.0.1:18805');
 
     // 手动填写路径仍可正常连接自定义地址
