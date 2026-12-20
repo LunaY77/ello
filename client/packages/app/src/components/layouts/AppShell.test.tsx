@@ -1,4 +1,4 @@
-import { fireEvent, screen } from '@testing-library/react';
+import { act, fireEvent, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useLocation, useNavigate } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,7 +10,10 @@ import { PageHeader } from './PageHeader';
 import { TabBar } from './TabBar';
 
 import { isMac } from '@/lib/platform';
-import { resetNavHistoryState } from '@/store/nav-history';
+import {
+  getNavHistoryActions,
+  resetNavHistoryState,
+} from '@/store/nav-history';
 import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
 import { getPrefsActions, getPrefsState } from '@/store/prefs';
 import { getWorkbenchActions, type MainTab } from '@/store/workbench';
@@ -480,5 +483,98 @@ describe('AppShell (C05–C06 geometry invariants)', () => {
     );
     expect(screen.getByTestId('top-chrome-nav-back')).toBeEnabled();
     expect(screen.getByTestId('top-chrome-nav-forward')).toBeDisabled();
+  });
+
+  it('skips deleted Bots/Sessions on back/forward, handles mouse side buttons, and maximizes on collapsed top-left double-click', async () => {
+    const user = userEvent.setup();
+    const windowTitlebarDoubleClick = vi
+      .fn()
+      .mockResolvedValue({ action: 'zoom' });
+    const prevDesktop = (window as { elloDesktop?: unknown }).elloDesktop;
+    (window as { elloDesktop?: unknown }).elloDesktop = {
+      isElectron: true,
+      windowTitlebarDoubleClick,
+    };
+
+    try {
+      function LiveCatalogHarness() {
+        const location = useLocation();
+        const navigate = useNavigate();
+        const isBots =
+          location.pathname.startsWith('/b/') ||
+          location.pathname.startsWith('/s/');
+        return (
+          <AppShell
+            isBotsRoute={isBots}
+            viewportWidthOverride={1280}
+            sidebar={() => (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigate('/s/dead-sess');
+                  }}
+                >
+                  go-dead-sess
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigate('/mission-control');
+                  }}
+                >
+                  go-mc
+                </button>
+              </div>
+            )}
+            nonBotsContent={
+              <div data-testid="non-bots-loc">{location.pathname}</div>
+            }
+          >
+            <div data-testid="bots-loc">{location.pathname}</div>
+          </AppShell>
+        );
+      }
+
+      renderWithProviders(<LiveCatalogHarness />, { route: '/b/live-bot' });
+      await user.click(screen.getByRole('button', { name: 'go-dead-sess' }));
+      await user.click(screen.getByRole('button', { name: 'go-mc' }));
+      expect(screen.getByTestId('non-bots-loc')).toHaveTextContent(
+        '/mission-control',
+      );
+
+      // Mark /s/dead-sess as deleted; mouse button 3 (Back) jumps straight to /b/live-bot
+      getNavHistoryActions().setLiveCatalog({
+        validBotIds: new Set(['live-bot']),
+        validSessionIds: new Set(),
+      });
+      fireEvent(
+        window,
+        new MouseEvent('mouseup', { bubbles: true, button: 3 }),
+      );
+      expect(screen.getByTestId('bots-loc')).toHaveTextContent('/b/live-bot');
+
+      // Mouse button 4 (Forward) skips /s/dead-sess and lands on /mission-control
+      fireEvent(
+        window,
+        new MouseEvent('mouseup', { bubbles: true, button: 4 }),
+      );
+      expect(screen.getByTestId('non-bots-loc')).toHaveTextContent(
+        '/mission-control',
+      );
+
+      // Collapsed Bots top-left zone double-click invokes desktop windowTitlebarDoubleClick
+      fireEvent(
+        window,
+        new MouseEvent('mouseup', { bubbles: true, button: 3 }),
+      );
+      act(() => {
+        getPrefsActions().setSidebarCollapsed(true);
+      });
+      fireEvent.doubleClick(screen.getByTestId('top-chrome-left'));
+      expect(windowTitlebarDoubleClick).toHaveBeenCalledTimes(1);
+    } finally {
+      (window as { elloDesktop?: unknown }).elloDesktop = prevDesktop;
+    }
   });
 });

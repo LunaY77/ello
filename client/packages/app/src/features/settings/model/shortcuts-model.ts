@@ -29,8 +29,12 @@ const GLOBAL_LABELS: Record<ShortcutId, { zh: string; en: string }> = {
     zh: '最大化或还原右侧栏',
     en: 'Maximize or restore side panel',
   },
+  'app.split-pane': {
+    zh: '开启或收起双栏分屏',
+    en: 'Toggle split view',
+  },
   'app.terminal': {
-    zh: '在右侧工作区打开或收起终端',
+    zh: '打开或收起工作区终端',
     en: 'Toggle workspace terminal',
   },
   'app.usage': { zh: '打开用量与成本分析', en: 'Open usage & cost analytics' },
@@ -146,20 +150,69 @@ export function useShortcutGroups(): {
       },
     ];
 
-    const globalRows: ShortcutRowItem[] = SHORTCUT_ENTRIES.filter(
-      ([id, shortcut]) => {
+    const modPrefix = mac ? '⌘' : 'Ctrl+';
+    const extraWorkspaceRows: ShortcutRowItem[] = [
+      {
+        id: 'nav.back',
+        title: pick({ zh: '后退上一视图', en: 'Navigate back' }),
+        keys: mac ? '⌘[' : 'Alt+←',
+      },
+      {
+        id: 'nav.forward',
+        title: pick({ zh: '前进下一视图', en: 'Navigate forward' }),
+        keys: mac ? '⌘]' : 'Alt+→',
+      },
+      {
+        id: 'space.new-tab',
+        title: pick({ zh: '新建子会话标签页', en: 'New sub-session tab' }),
+        keys: `${modPrefix}T`,
+      },
+      {
+        id: 'space.close-tab',
+        title: pick({ zh: '关闭当前标签页', en: 'Close active tab' }),
+        keys: `${modPrefix}W`,
+      },
+      {
+        id: 'workspace.select-by-index',
+        title: pick({
+          zh: '切换侧栏第 1–9 个 Bot 工作区',
+          en: 'Select Bot workspace 1–9',
+        }),
+        keys: `${modPrefix}1–9`,
+      },
+      {
+        id: 'space.switch-tab',
+        title: pick({
+          zh: '切换当前分屏第 1–9 个标签页',
+          en: 'Select tab 1–9 in active pane',
+        }),
+        keys: mac ? '⌃1–9' : 'Alt+1–9',
+      },
+      {
+        id: 'app.focus-cycle',
+        title: pick({
+          zh: '跨区域循环切换焦点',
+          en: 'Cycle focus across landmarks',
+        }),
+        keys: 'F6 / ⇧F6',
+      },
+    ];
+
+    const globalRows: ShortcutRowItem[] = [
+      ...SHORTCUT_ENTRIES.filter(([id, shortcut]) => {
         if (shortcut.group !== 'global') return false;
         if (shortcut.desktopOnly && !desktop) return false;
         // 桌面端仅保留 ⌘N（`app.new-session-desktop`），隐藏浏览器回退键 `app.new-session`，彻底消除重复项
         if (desktop && id === 'app.new-session') return false;
         if (!desktop && id === 'app.new-session-desktop') return false;
         return true;
-      },
-    ).map(([id]) => ({
-      id,
-      title: pick(GLOBAL_LABELS[id]),
-      keys: shortcutText(id, mac),
-    }));
+      }).map(([id]) => ({
+        id,
+        title: pick(GLOBAL_LABELS[id]),
+        keys: shortcutText(id, mac),
+      })),
+      ...extraWorkspaceRows,
+    ];
 
     return { composerRows, globalRows };
   }, [desktop, mac, pick, sendKeyMode]);

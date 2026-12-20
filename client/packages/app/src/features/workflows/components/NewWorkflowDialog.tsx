@@ -19,7 +19,12 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { useBots, useConnectors, useShell } from '@/features/connection';
+import {
+  useBots,
+  useConnectorWhitelist,
+  useConnectors,
+  useShell,
+} from '@/features/connection';
 import { useI18n, type MessageKey } from '@/hooks/use-i18n';
 import type { Workflow, WorkflowTriggerKind } from '@/lib/api';
 import { describeError, isConflict } from '@/lib/errors';
@@ -37,6 +42,24 @@ const PRESET_OPTIONS: readonly {
   { value: 'monday', key: 'wf.monday' },
   { value: 'friday', key: 'wf.friday' },
 ];
+
+const DEFAULT_WORKFLOW_EVENT = 'github.ci_failed';
+
+/** 后端真实发射的 10 类工作流事件（`server/biz/service/connector/`）。 */
+const WORKFLOW_EVENT_OPTIONS = [
+  'github.ci_failed',
+  'github.ci_passed',
+  'github.ci_finished',
+  'github.pr_conflicted',
+  'github.pr_merged',
+  'github.pr_closed',
+  'github.pr_review_submitted',
+  'github.pr_review_comment',
+  'github.issue_comment',
+  'connector.message',
+] as const;
+
+const REGISTERED_CONNECTOR_KINDS = new Set(['github', 'feishu']);
 
 function presetToCron(preset: SchedulePreset, time: string): string {
   const [hRaw = '09', mRaw = '00'] = time.split(':');
@@ -112,10 +135,8 @@ export function WorkflowEditorDialog({
   const [precheckCmd, setPrecheckCmd] = useState('');
   const [botId, setBotId] = useState('');
   const [toConnectorId, setToConnectorId] = useState<string>('__in_app__');
+  const [targetPeerId, setTargetPeerId] = useState('');
   const [submitting, setSubmitting] = useState(false);
-
-  const initialDefaultConnectorId = connectors[0]?.id ?? '__in_app__';
-  const initialDefaultConnectorRef = { current: initialDefaultConnectorId };
 
   useEffect(() => {
     if (!open) return;
@@ -130,12 +151,18 @@ export function WorkflowEditorDialog({
       } else {
         setPreset('custom');
         setTime('09:00');
-        setCustomExpr(workflow.schedule_expr ?? '');
+        setCustomExpr(
+          workflow.schedule_expr ??
+            (workflow.trigger_kind === 'event'
+              ? DEFAULT_WORKFLOW_EVENT
+              : '3600'),
+        );
       }
       setPrompt(workflow.prompt);
       setPrecheckCmd(workflow.precheck_cmd ?? '');
       setBotId(workflow.bot_id);
       setToConnectorId(workflow.target_connector_id ?? '__in_app__');
+      setTargetPeerId(workflow.target_peer_id ?? '');
     } else {
       setName('');
       setTriggerKind('cron');
@@ -145,7 +172,8 @@ export function WorkflowEditorDialog({
       setPrompt('');
       setPrecheckCmd('');
       setBotId('');
-      setToConnectorId(initialDefaultConnectorRef.current);
+      setToConnectorId('__in_app__');
+      setTargetPeerId('');
     }
     // 仅在弹窗打开或切换编辑目标时重置表单，避免异步 refetch connectors 清空用户输入
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -155,8 +183,17 @@ export function WorkflowEditorDialog({
   const selectedBot = bots.find((b) => b.id === effectiveBotId);
   const effectiveConnectorId =
     toConnectorId === '__in_app__' ? '' : toConnectorId;
-  const selectedConnector = connectors.find(
+  const selectableConnectors = connectors.filter(
+    (item) =>
+      REGISTERED_CONNECTOR_KINDS.has(item.kind) ||
+      item.id === workflow?.target_connector_id,
+  );
+  const selectedConnector = selectableConnectors.find(
     (item) => item.id === effectiveConnectorId,
+  );
+  const { members: whitelistMembers } = useConnectorWhitelist(
+    effectiveConnectorId,
+    Boolean(open && effectiveConnectorId),
   );
 
   const triggerKindLabels: Record<WorkflowTriggerKind, string> = {
@@ -182,8 +219,11 @@ export function WorkflowEditorDialog({
           : triggerKind === 'interval'
             ? customExpr.trim() || '3600'
             : triggerKind === 'event'
-              ? customExpr.trim() || 'git.push'
+              ? customExpr.trim() || DEFAULT_WORKFLOW_EVENT
               : null;
+      const normalizedPeerId = effectiveConnectorId
+        ? targetPeerId.trim() || null
+        : null;
 
       if (workflow) {
         await shell.api.updateWorkflow(workflow.id, {
@@ -193,6 +233,7 @@ export function WorkflowEditorDialog({
           prompt: prompt.trim() || trimmed,
           precheck_cmd: precheckCmd.trim() || null,
           target_connector_id: effectiveConnectorId || null,
+          target_peer_id: normalizedPeerId,
           expected_revision: workflow.revision,
         });
         await shell.queryClient.invalidateQueries({ queryKey: ['workflows'] });
@@ -208,6 +249,7 @@ export function WorkflowEditorDialog({
           precheck_cmd: precheckCmd.trim() || null,
           precheck_timeout_s: 30,
           target_connector_id: effectiveConnectorId || null,
+          target_peer_id: normalizedPeerId,
           delivery_policy: 'on_non_empty',
           overlap_policy: 'skip',
           timezone:
@@ -287,7 +329,8 @@ export function WorkflowEditorDialog({
                       onClick={() => {
                         setTriggerKind(kind);
                         if (kind === 'interval') setCustomExpr('3600');
-                        if (kind === 'event') setCustomExpr('pr.failed');
+                        if (kind === 'event')
+                          setCustomExpr(DEFAULT_WORKFLOW_EVENT);
                         if (kind === 'cron') setCustomExpr('0 9 * * *');
                       }}
                       className={cn(
@@ -372,17 +415,69 @@ export function WorkflowEditorDialog({
               </div>
             )}
 
-            {(triggerKind === 'interval' || triggerKind === 'event') && (
+            {triggerKind === 'interval' && (
               <Input
                 value={customExpr}
                 onChange={(event) => {
                   setCustomExpr(event.target.value);
                 }}
-                placeholder={
-                  triggerKind === 'interval' ? '3600 (seconds)' : 'pr.failed'
-                }
+                aria-label={pick({
+                  zh: '间隔秒数',
+                  en: 'Interval seconds',
+                })}
+                placeholder="3600 (seconds)"
                 className="mt-1 font-mono text-xs"
               />
+            )}
+
+            {triggerKind === 'event' && (
+              <div className="mt-1 flex items-center gap-2">
+                <Input
+                  value={customExpr}
+                  onChange={(event) => {
+                    setCustomExpr(event.target.value);
+                  }}
+                  aria-label={pick({
+                    zh: '触发事件名',
+                    en: 'Event name',
+                  })}
+                  placeholder={DEFAULT_WORKFLOW_EVENT}
+                  className="flex-1 font-mono text-xs"
+                />
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      aria-label={pick({
+                        zh: '选择系统事件',
+                        en: 'Choose event',
+                      })}
+                      className="shrink-0 gap-1 text-xs"
+                    >
+                      <span>{pick({ zh: '预设事件', en: 'Events' })}</span>
+                      <ChevronDown className="size-3.5 text-muted-foreground" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="min-w-56">
+                    {WORKFLOW_EVENT_OPTIONS.map((evt) => (
+                      <DropdownMenuItem
+                        key={evt}
+                        onSelect={() => {
+                          setCustomExpr(evt);
+                        }}
+                        className="justify-between font-mono text-xs"
+                      >
+                        <span>{evt}</span>
+                        {customExpr.trim() === evt && (
+                          <Check className="size-3.5 text-primary" />
+                        )}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
             )}
           </div>
 
@@ -490,6 +585,7 @@ export function WorkflowEditorDialog({
                   <DropdownMenuItem
                     onSelect={() => {
                       setToConnectorId('__in_app__');
+                      setTargetPeerId('');
                     }}
                     className="justify-between text-xs"
                   >
@@ -498,7 +594,7 @@ export function WorkflowEditorDialog({
                       <Check className="size-3.5 text-primary" />
                     )}
                   </DropdownMenuItem>
-                  {connectors.map((connector) => (
+                  {selectableConnectors.map((connector) => (
                     <DropdownMenuItem
                       key={connector.id}
                       onSelect={() => {
@@ -516,6 +612,48 @@ export function WorkflowEditorDialog({
               </DropdownMenu>
             </div>
           </div>
+
+          {effectiveConnectorId !== '' && (
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="wf-target-peer">
+                {pick({ zh: '接收人 ID', en: 'Target peer ID' })}
+              </Label>
+              <Input
+                id="wf-target-peer"
+                value={targetPeerId}
+                onChange={(event) => {
+                  setTargetPeerId(event.target.value);
+                }}
+                placeholder={
+                  selectedConnector?.kind === 'github'
+                    ? 'owner/repo#42'
+                    : 'ou_xxx / oc_xxx'
+                }
+                className="font-mono text-xs"
+              />
+              {whitelistMembers.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {whitelistMembers.map((member) => (
+                    <button
+                      key={member.peer_id}
+                      type="button"
+                      onClick={() => {
+                        setTargetPeerId(member.peer_id);
+                      }}
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-2xs transition-colors',
+                        targetPeerId.trim() === member.peer_id
+                          ? 'border-primary/40 bg-primary/10 font-medium text-foreground'
+                          : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-accent-foreground',
+                      )}
+                    >
+                      <span>{member.display_name || member.peer_id}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           <DialogFooter className="mt-2">
             <Button

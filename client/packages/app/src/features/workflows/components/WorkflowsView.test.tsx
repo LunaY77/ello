@@ -143,4 +143,103 @@ describe('WorkflowsView & NewWorkflowDialog', () => {
 
     expect(await screen.findByText('还没有工作流')).toBeInTheDocument();
   });
+
+  it('uses real github.* event defaults, submits target_peer_id for external connectors, and navigates to run session_id from drawer', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const firstWf = backend.workflows[0];
+    if (!firstWf) throw new Error('missing seeded workflow');
+    backend.workflowRuns[firstWf.id] = [
+      {
+        id: 'wfr_jump_1',
+        workflow_id: firstWf.id,
+        session_id: 'sess_wf_target_329',
+        run_id: 'run_wf_1',
+        status: 'prechecking',
+        trigger_source: 'event',
+        precheck_exit: null,
+        precheck_output: null,
+        delivery_status: null,
+        duration_ms: 42,
+        error_message: null,
+        started_at: '2026-12-20T01:00:00.000Z',
+        ended_at: null,
+      },
+      {
+        id: 'wfr_queued_2',
+        workflow_id: firstWf.id,
+        session_id: null,
+        run_id: null,
+        status: 'queued',
+        trigger_source: 'manual',
+        precheck_exit: null,
+        precheck_output: null,
+        delivery_status: null,
+        duration_ms: null,
+        error_message: null,
+        started_at: '2026-12-20T00:58:00.000Z',
+        ended_at: null,
+      },
+    ];
+
+    renderWithProviders(
+      <>
+        <WorkflowsView />
+        <NewWorkflowDialog />
+      </>,
+      { shell: createTestShell(backend) },
+    );
+
+    const list = await screen.findByRole('list', { name: '工作流' });
+    const firstRow = within(list).getAllByRole('listitem')[0];
+    if (!firstRow) throw new Error('missing first workflow row');
+
+    // Open run history drawer -> localizes prechecking & queued and jumps to session_id
+    await user.click(
+      within(firstRow).getByRole('button', { name: '运行历史' }),
+    );
+    expect(await within(firstRow).findByText('前置检查中')).toBeInTheDocument();
+    expect(within(firstRow).getByText('排队中')).toBeInTheDocument();
+    await user.click(screen.getByTestId('workflow-run-session-wfr_jump_1'));
+    expect(window.location.hash).toBe('#/s/sess_wf_target_329');
+
+    // Open NewWorkflowDialog -> defaults to In-app only; switching to Event defaults to github.ci_failed
+    await user.click(screen.getByRole('button', { name: '新建工作流' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.type(within(dialog).getByLabelText('名称'), 'CI 失败飞书告警');
+
+    await user.click(within(dialog).getByRole('button', { name: '事件' }));
+    const eventInput = within(dialog).getByLabelText('触发事件名');
+    expect(eventInput).toHaveValue('github.ci_failed');
+
+    // Pick another real backend event from preset dropdown
+    await user.click(
+      within(dialog).getByRole('button', { name: '选择系统事件' }),
+    );
+    await user.click(
+      await screen.findByRole('menuitem', { name: 'github.pr_conflicted' }),
+    );
+    expect(eventInput).toHaveValue('github.pr_conflicted');
+
+    // Choose Feishu connector (ghost QQ is filtered out) and fill target_peer_id
+    await user.click(within(dialog).getByRole('button', { name: '发送到' }));
+    expect(screen.queryByRole('menuitem', { name: 'QQ' })).toBeNull();
+    await user.click(await screen.findByRole('menuitem', { name: '飞书' }));
+
+    const peerInput = await within(dialog).findByLabelText('接收人 ID');
+    await user.type(peerInput, 'oc_ci_alerts_group');
+    await user.click(within(dialog).getByRole('button', { name: '创建' }));
+
+    await waitFor(() => {
+      const createReq = backend.requests.find(
+        (r) => r.method === 'POST' && r.path === '/v1/workflows',
+      );
+      expect(createReq?.body).toMatchObject({
+        name: 'CI 失败飞书告警',
+        trigger_kind: 'event',
+        schedule_expr: 'github.pr_conflicted',
+        target_peer_id: 'oc_ci_alerts_group',
+      });
+    });
+  });
 });

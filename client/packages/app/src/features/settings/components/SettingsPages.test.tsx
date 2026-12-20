@@ -6,6 +6,7 @@ import { AgentsSection } from './AgentsSection';
 import { validateConnectionUrl } from './connection-validation';
 import { ConnectionSection } from './ConnectionSection';
 import { EnginesSection } from './EnginesSection';
+import { GeneralSection } from './GeneralSection';
 import { ModelsSection } from './ModelsSection';
 import { SettingsPage } from './SettingsPage';
 import { ShortcutsDialog } from './ShortcutsDialog';
@@ -17,9 +18,12 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { ApiClient } from '@/lib/api';
+import { SHORTCUTS, shortcutText } from '@/lib/keymap';
 import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
 import { getPrefsActions, getPrefsState } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
+import { SEED_PROJECT_IDS } from '@/testing/fake-seed';
 import {
   createTestShell,
   renderWithProviders,
@@ -560,35 +564,66 @@ describe('SettingsPage (C29 + C30)', () => {
     });
   });
 
-  it('persists default workspace selection across remounts and deduplicates ShortcutsDialog rows', async () => {
+  it('hides unwired defaultWorkspaceId badge, requires cancel-focused confirmation before deleting a Worktree, and deduplicates Orca-aligned ShortcutsDialog rows', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
-    localStorage.clear();
+    backend.worktrees.push({
+      id: 'wt_cleanup_329',
+      project_id: SEED_PROJECT_IDS.ello,
+      repo_rel_path: '',
+      display_name: 'wt-cleanup-329',
+      branch: 'fix/cleanup-329',
+      path: '/tmp/wt-cleanup-329',
+      is_primary: false,
+      kanban_status: 'in_progress',
+      sleep_state: 'active',
+      linked_refs: [],
+      notes_md: '',
+      revision: 1,
+      created_at: '2026-12-01T00:00:00.000Z',
+      updated_at: '2026-12-01T00:00:00.000Z',
+    });
 
     const first = renderWithProviders(<WorkspacesSection />, {
       shell: createTestShell(backend),
     });
     expect(await screen.findByText('ello')).toBeInTheDocument();
-    const secondProject = backend.projects[1];
-    if (secondProject) {
-      const row = screen.getByTestId(`workspace-row-${secondProject.id}`);
-      await user.click(within(row).getByRole('button', { expanded: false }));
-      await user.click(
-        await within(row).findByRole('button', { name: '设为默认' }),
-      );
-      expect(within(row).getByText('默认')).toBeInTheDocument();
-      first.unmount();
+    const row = screen.getByTestId(`workspace-row-${SEED_PROJECT_IDS.ello}`);
+    await user.click(within(row).getByRole('button', { expanded: false }));
 
-      renderWithProviders(<WorkspacesSection />, {
-        shell: createTestShell(backend),
-      });
-      const remountedRow = await screen.findByTestId(
-        `workspace-row-${secondProject.id}`,
-      );
-      expect(within(remountedRow).getByText('默认')).toBeInTheDocument();
-    } else {
-      first.unmount();
-    }
+    // Unwired defaultWorkspaceId button/badge must NOT appear
+    expect(within(row).queryByRole('button', { name: '设为默认' })).toBeNull();
+
+    // Deleting a secondary worktree opens cancel-focused confirmation dialog first
+    const removeWtBtn = await within(row).findByRole('button', {
+      name: '移除工作树 wt-cleanup-329',
+    });
+    await user.click(removeWtBtn);
+    const confirmDialog = await screen.findByRole('dialog');
+    const cancelBtn = within(confirmDialog).getByRole('button', {
+      name: '取消',
+    });
+    expect(document.activeElement).toBe(cancelBtn);
+    await user.click(
+      within(confirmDialog).getByRole('button', { name: '确认移除' }),
+    );
+    await waitFor(() => {
+      expect(
+        backend.requests.some(
+          (req) =>
+            req.method === 'DELETE' &&
+            req.path === '/v1/worktrees/wt_cleanup_329',
+        ),
+      ).toBe(true);
+    });
+    first.unmount();
+
+    // Orca-aligned keymap: right-panel = Cmd/Ctrl+L, split-pane = Cmd/Ctrl+\ (zero collision)
+    expect(SHORTCUTS['app.right-panel'].chord.key).toBe('l');
+    expect(SHORTCUTS['app.split-pane'].chord.key).toBe('\\');
+    expect(shortcutText('app.right-panel')).not.toBe(
+      shortcutText('app.split-pane'),
+    );
 
     getPrefsActions().setSendKeyMode('cmd-enter');
     getOverlaysActions().openDialog('shortcuts');
@@ -596,5 +631,113 @@ describe('SettingsPage (C29 + C30)', () => {
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getAllByText('新会话')).toHaveLength(1);
     expect(within(dialog).getByText('插入换行')).toBeInTheDocument();
+    expect(within(dialog).getByText('后退上一视图')).toBeInTheDocument();
+    expect(within(dialog).getByText('前进下一视图')).toBeInTheDocument();
+    expect(
+      within(dialog).getByText('切换侧栏第 1–9 个 Bot 工作区'),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText('切换当前分屏第 1–9 个标签页'),
+    ).toBeInTheDocument();
+  });
+
+  it('wires desktop keep_awake and quit_hold switches without gray subtitles, hides unwired fallback_model, and sends bot_root/project_root to listSkills', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const setKeepAwake = vi.fn().mockResolvedValue({ keepAwake: true });
+    const setQuitHold = vi.fn().mockResolvedValue({ quitHold: true });
+    const prevDesktop = (window as { elloDesktop?: unknown }).elloDesktop;
+    (window as { elloDesktop?: unknown }).elloDesktop = {
+      isElectron: true,
+      setKeepAwake,
+      setQuitHold,
+    };
+
+    try {
+      const shell = createTestShell(backend);
+      const view = renderWithProviders(<GeneralSection desktopOverride />, {
+        shell,
+      });
+
+      const keepAwakeRow = await screen.findByTestId('general-keep-awake-row');
+      const quitHoldRow = screen.getByTestId('general-quit-hold-row');
+      // Owner UI rule: newly added switch rows must have zero gray subtitle lines
+      expect(
+        keepAwakeRow.firstElementChild?.querySelector('.text-muted-foreground'),
+      ).toBeNull();
+      expect(
+        quitHoldRow.firstElementChild?.querySelector('.text-muted-foreground'),
+      ).toBeNull();
+
+      // If PATCH /v1/settings fails, desktopSetKeepAwake must NOT be called (avoid main-process/server drift)
+      backend.failNext(
+        (r) => r.method === 'PATCH' && r.path === '/v1/settings',
+        'network',
+      );
+      await user.click(screen.getByTestId('general-keep-awake-switch'));
+      await waitFor(() => {
+        expect(
+          backend.requests.some(
+            (r) =>
+              r.method === 'PATCH' &&
+              r.path === '/v1/settings' &&
+              (r.body as { keep_awake?: boolean }).keep_awake === true,
+          ),
+        ).toBe(true);
+      });
+      expect(setKeepAwake).not.toHaveBeenCalledWith(true);
+
+      // Succeeding PATCH syncs updated keep_awake to Electron main process
+      await user.click(screen.getByTestId('general-keep-awake-switch'));
+      await waitFor(() => {
+        expect(setKeepAwake).toHaveBeenCalledWith(true);
+      });
+
+      await user.click(screen.getByTestId('general-quit-hold-switch'));
+      await waitFor(() => {
+        expect(setQuitHold).toHaveBeenCalledWith(true);
+        expect(
+          backend.requests.some(
+            (r) =>
+              r.method === 'PATCH' &&
+              r.path === '/v1/settings' &&
+              (r.body as { quit_hold?: boolean }).quit_hold === true,
+          ),
+        ).toBe(true);
+      });
+      view.unmount();
+
+      // ModelsSection hides unwired global fallback_model
+      const modelsView = renderWithProviders(<ModelsSection />, {
+        shell: createTestShell(backend),
+      });
+      await screen.findByText('已探测引擎数');
+      expect(screen.queryByText(/备选模型|Fallback model/i)).toBeNull();
+      modelsView.unmount();
+
+      // listSkills sends bot_root & project_root
+      const api = new ApiClient(
+        {
+          baseUrl: 'http://127.0.0.1:18421',
+          token: backend.token,
+        },
+        backend.fetch,
+      );
+      await api.listSkills({
+        bot_root: '/Users/demo/.ello/bots/coder',
+        project_root: '/Users/demo/code/ello',
+      });
+      const skillsReq = backend.requests.find((r) =>
+        r.path.startsWith('/v1/skills'),
+      );
+      expect(skillsReq?.query.get('bot_root')).toBe(
+        '/Users/demo/.ello/bots/coder',
+      );
+      expect(skillsReq?.query.get('project_root')).toBe(
+        '/Users/demo/code/ello',
+      );
+    } finally {
+      (window as { elloDesktop?: unknown }).elloDesktop = prevDesktop;
+    }
   });
 });

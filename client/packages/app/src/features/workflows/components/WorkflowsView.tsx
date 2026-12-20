@@ -1,6 +1,7 @@
 import {
   AlertCircle,
   ArrowRight,
+  ArrowUpRight,
   Check,
   History,
   Loader2,
@@ -37,6 +38,7 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import type { Workflow, WorkflowRun } from '@/lib/api';
 import { describeError, isConflict } from '@/lib/errors';
+import { navigate } from '@/lib/navigation';
 import { useOverlaysActions } from '@/store/overlays';
 import { cn } from '@/utils/cn';
 import { formatCompactAge, relativeAgo } from '@/utils/format';
@@ -46,6 +48,16 @@ function formatRunStatus(
   pick: (labels: { zh: string; en: string }) => string,
 ): { label: string; className: string } {
   switch (status) {
+    case 'queued':
+      return {
+        label: pick({ zh: '排队中', en: 'Queued' }),
+        className: 'bg-muted text-muted-foreground',
+      };
+    case 'prechecking':
+      return {
+        label: pick({ zh: '前置检查中', en: 'Checking' }),
+        className: 'bg-muted text-foreground',
+      };
     case 'running':
       return {
         label: pick({ zh: '运行中', en: 'Running' }),
@@ -64,11 +76,6 @@ function formatRunStatus(
     case 'skipped_precheck':
       return {
         label: pick({ zh: '检查未满足已跳过', en: 'Skipped by check' }),
-        className: 'bg-muted text-muted-foreground',
-      };
-    default:
-      return {
-        label: pick({ zh: '空闲', en: 'Idle' }),
         className: 'bg-muted text-muted-foreground',
       };
   }
@@ -152,6 +159,20 @@ function WorkflowRunsDrawer({ wfId }: { wfId: string }) {
               )}
             </div>
             <div className="flex items-center gap-2 font-mono text-muted-foreground tabular-nums">
+              {run.session_id && (
+                <button
+                  type="button"
+                  data-testid={`workflow-run-session-${run.id}`}
+                  onClick={() => {
+                    if (!run.session_id) return;
+                    navigate(run.session_id);
+                  }}
+                  className="inline-flex items-center gap-0.5 font-sans text-2xs font-medium text-foreground underline-offset-2 hover:underline"
+                >
+                  <span>{pick({ zh: '查看会话', en: 'Open session' })}</span>
+                  <ArrowUpRight aria-hidden="true" className="size-3" />
+                </button>
+              )}
               {run.duration_ms !== null && run.duration_ms !== undefined && (
                 <span>{run.duration_ms}ms</span>
               )}
@@ -373,6 +394,12 @@ export function WorkflowsView() {
                           className="size-3 shrink-0 opacity-70"
                         />
                         <span>{targetLabel}</span>
+                        {workflow.target_connector_id &&
+                          workflow.target_peer_id && (
+                            <span className="font-mono text-2xs text-muted-foreground">
+                              ({workflow.target_peer_id})
+                            </span>
+                          )}
                       </div>
                     </div>
 

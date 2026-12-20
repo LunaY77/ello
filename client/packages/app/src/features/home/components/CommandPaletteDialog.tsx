@@ -1,18 +1,23 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  BarChart3,
   BellOff,
+  CalendarClock,
   Folder,
   FolderPlus,
   GitBranch,
   GitBranchPlus,
   Globe,
   Home,
+  Keyboard,
   LayoutGrid,
   MessageSquare,
   MessageSquarePlus,
   Moon,
+  Plug,
   Plus,
   Search,
+  Server,
   Settings,
   Sun,
   X,
@@ -46,6 +51,7 @@ import {
   useSessions,
   useShell,
 } from '@/features/connection';
+import { useWorkItems } from '@/features/mission-control';
 import { resolveDefaultSessionWorkspace } from '@/features/session';
 import {
   CreateWorktreeDialog,
@@ -57,7 +63,12 @@ import type { Bot, NestedRepoInfo, Project, Session } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { navigate, navigateBot, navigateTo } from '@/lib/navigation';
 import { useDialog, useOverlaysActions } from '@/store/overlays';
-import { useDndPrefs, usePrefsActions } from '@/store/prefs';
+import {
+  getPrefsActions,
+  useIsDndActive,
+  usePrefsActions,
+} from '@/store/prefs';
+import { getWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 type PaletteGroup =
@@ -117,16 +128,20 @@ export function CommandPaletteDialog({
   const { data: bootstrap } = useBootstrap();
   const worktrees = useBootstrapWorktrees();
   const { items: pendingInbox } = useInbox({ state: 'pending', limit: 30 });
+  const { items: needsYouWorkItems } = useWorkItems({
+    status: 'needs_you',
+    limit: 30,
+  });
   const { sessions: cachedSessions } = useSessions({
     include_archived: true,
     include_home: true,
     limit: 50,
   });
 
-  const { locale, setLocale, t } = useI18n();
+  const { locale, setLocale, t, pick } = useI18n();
   const resolvedTheme = useResolvedTheme();
   const setTheme = usePrefsActions().setTheme;
-  const dnd = useDndPrefs();
+  const dndActive = useIsDndActive();
   const setDnd = usePrefsActions().setDnd;
 
   const [query, setQuery] = useState('');
@@ -290,14 +305,21 @@ export function CommandPaletteDialog({
   }, [createWtOpen, selectedCreateProject, shell]);
 
   const handleOpenProject = useCallback(
-    async (projectId: string, defaultBotId: string | null | undefined) => {
+    async (
+      projectId: string,
+      defaultBotId: string | null | undefined,
+      specificWorktreeId?: string | null,
+    ) => {
       close();
-      const latest = cachedSessions.find(
-        (session) =>
-          session.session_kind === 'project' &&
-          !session.archived_at &&
-          session.project_id === projectId,
-      );
+      const latest = cachedSessions.find((session) => {
+        if (session.session_kind !== 'project' || session.archived_at) {
+          return false;
+        }
+        if (specificWorktreeId) {
+          return session.worktree_id === specificWorktreeId;
+        }
+        return session.project_id === projectId;
+      });
       if (latest) {
         navigate(latest.id);
         return;
@@ -309,15 +331,18 @@ export function CommandPaletteDialog({
         return;
       }
       const projSummary = bootstrap?.projects.find((p) => p.id === projectId);
-      const primaryWt =
-        projSummary?.worktrees.find((w) => w.is_primary) ??
-        projSummary?.worktrees[0] ??
-        null;
+      const targetWorktreeId =
+        specificWorktreeId !== undefined
+          ? specificWorktreeId
+          : ((
+              projSummary?.worktrees.find((w) => w.is_primary) ??
+              projSummary?.worktrees[0]
+            )?.id ?? null);
       try {
         const created = await shell.api.createSession({
           bot_id: targetBotId,
           project_id: projectId,
-          worktree_id: primaryWt?.id ?? null,
+          worktree_id: targetWorktreeId,
           session_kind: 'project',
           title: '',
         });
@@ -400,8 +425,6 @@ export function CommandPaletteDialog({
     }
   }, [focusInputSeq, open]);
 
-  const dndEnabled = dnd.enabled;
-
   // 组装 5 大有序分组
   const items = useMemo<PaletteItem[]>(() => {
     const q = query.trim().toLowerCase();
@@ -449,28 +472,74 @@ export function CommandPaletteDialog({
       return result;
     }
 
-    // 1. Needs you（仅存在待处理项时置顶）
+    // 1. Needs you（仅存在待处理项时置顶，合并 Inbox、独立 Needs you 工作项与等待用户输入会话）
     const seenNeedsYou = new Set<string>();
+    const coveredWorkItemIds = new Set<string>();
     for (const item of pendingInbox) {
+      const payload = item.payload as Record<string, unknown>;
+      const linkedWorkItemId =
+        typeof payload.item_id === 'string' && payload.item_id.trim()
+          ? payload.item_id.trim()
+          : null;
+      if (linkedWorkItemId) coveredWorkItemIds.add(linkedWorkItemId);
       if (chip?.kind === 'bot' && item.bot_id !== chip.bot.id) continue;
+      const botLabel = botLabelById.get(item.bot_id) ?? '';
       const label =
         item.title.trim() || item.summary.trim() || t('palette.needsYou');
-      const hay = `${label} ${item.summary}`.toLowerCase();
+      const hay = `${label} ${item.summary} ${botLabel}`.toLowerCase();
       if (q && !hay.includes(q)) continue;
       if (item.session_id) seenNeedsYou.add(item.session_id);
       result.push({
         id: `inbox:${item.id}`,
         group: 'needs_you',
         label,
-        subtitle: item.summary || undefined,
+        subtitle: item.summary || botLabel || undefined,
         timestamp: item.created_at,
         icon: <StatusDot status="needs_you" />,
         onSelect: () => {
           close();
           if (item.session_id) {
+            const wbActions = getWorkbenchActions();
+            getPrefsActions().setRightPanelOpen(true);
+            wbActions.setInspectorTab('home');
+            if (linkedWorkItemId) {
+              wbActions.setPendingItemDetailId(linkedWorkItemId);
+            } else {
+              wbActions.selectInbox(item.id);
+            }
             navigate(item.session_id);
           } else {
-            navigateTo(paths.root.getHref());
+            navigateTo(paths.missionControl.getHref());
+          }
+        },
+      });
+    }
+    for (const wi of needsYouWorkItems) {
+      if (wi.status !== 'needs_you') continue;
+      if (wi.pending_inbox_count > 0 || coveredWorkItemIds.has(wi.id)) continue;
+      if (chip?.kind === 'bot' && wi.owner_bot_id !== chip.bot.id) continue;
+      const botLabel = botLabelById.get(wi.owner_bot_id) ?? wi.owner_bot_name;
+      const label = wi.title.trim() || t('palette.needsYou');
+      const hay = `${label} ${wi.description} ${botLabel}`.toLowerCase();
+      if (q && !hay.includes(q)) continue;
+      if (wi.session_id) seenNeedsYou.add(wi.session_id);
+      result.push({
+        id: `workitem:${wi.id}`,
+        group: 'needs_you',
+        label,
+        subtitle: botLabel || undefined,
+        timestamp: wi.updated_at,
+        icon: <StatusDot status="needs_you" />,
+        onSelect: () => {
+          close();
+          if (wi.session_id) {
+            const wbActions = getWorkbenchActions();
+            getPrefsActions().setRightPanelOpen(true);
+            wbActions.setInspectorTab('home');
+            wbActions.setPendingItemDetailId(wi.id);
+            navigate(wi.session_id);
+          } else {
+            navigateTo(paths.missionControl.getHref());
           }
         },
       });
@@ -586,7 +655,9 @@ export function CommandPaletteDialog({
         const label = wt.display_name || wt.name || wt.branch;
         const hay = `${label} ${wt.branch} ${wt.path}`.toLowerCase();
         if (q && !hay.includes(q)) continue;
-        const linked = cachedSessions.find((s) => s.worktree_id === wt.id);
+        const linked = cachedSessions.find(
+          (s) => !s.archived_at && s.worktree_id === wt.id,
+        );
         result.push({
           id: `wt:${wt.id}`,
           group: 'workspaces',
@@ -603,7 +674,7 @@ export function CommandPaletteDialog({
             if (linked) {
               navigate(linked.id);
             } else {
-              void handleOpenProject(wt.project_id, wt.owner_bot_id);
+              void handleOpenProject(wt.project_id, wt.owner_bot_id, wt.id);
             }
           },
         });
@@ -677,7 +748,77 @@ export function CommandPaletteDialog({
         ),
         onSelect: () => {
           close();
-          navigateTo(paths.root.getHref());
+          navigateTo(paths.missionControl.getHref());
+        },
+      },
+      {
+        id: 'cmd:automations',
+        label: pick({ zh: '打开自动化工作流', en: 'Open Automations' }),
+        icon: (
+          <CalendarClock
+            aria-hidden="true"
+            className="size-3.5 text-muted-foreground"
+          />
+        ),
+        onSelect: () => {
+          close();
+          navigateTo(paths.workflows.getHref());
+        },
+      },
+      {
+        id: 'cmd:connectors',
+        label: pick({ zh: '打开连接器', en: 'Open Connectors' }),
+        icon: (
+          <Plug aria-hidden="true" className="size-3.5 text-muted-foreground" />
+        ),
+        onSelect: () => {
+          close();
+          navigateTo(paths.connectors.getHref());
+        },
+      },
+      {
+        id: 'cmd:usage',
+        label: pick({ zh: '打开用量与成本', en: 'Open Usage & Cost' }),
+        icon: (
+          <BarChart3
+            aria-hidden="true"
+            className="size-3.5 text-muted-foreground"
+          />
+        ),
+        onSelect: () => {
+          close();
+          openDialog('usage');
+        },
+      },
+      {
+        id: 'cmd:shortcuts',
+        label: pick({ zh: '键盘快捷键', en: 'Keyboard Shortcuts' }),
+        icon: (
+          <Keyboard
+            aria-hidden="true"
+            className="size-3.5 text-muted-foreground"
+          />
+        ),
+        onSelect: () => {
+          close();
+          openDialog('shortcuts');
+        },
+      },
+      {
+        id: 'cmd:hosts',
+        label: pick({
+          zh: '切换或添加服务主机',
+          en: 'Switch or Add Server Host',
+        }),
+        icon: (
+          <Server
+            aria-hidden="true"
+            className="size-3.5 text-muted-foreground"
+          />
+        ),
+        onSelect: () => {
+          close();
+          openSettings('connections');
         },
       },
       {
@@ -726,8 +867,8 @@ export function CommandPaletteDialog({
           />
         ),
         onSelect: () => {
-          const next = !dndEnabled;
-          setDnd({ enabled: next });
+          const next = !dndActive;
+          setDnd({ enabled: next, untilIso: null });
           toast(t(next ? 'palette.dndOn' : 'palette.dndOff'));
           close();
         },
@@ -761,15 +902,17 @@ export function CommandPaletteDialog({
     cachedSessions,
     chip,
     close,
-    dndEnabled,
+    dndActive,
     effectiveSessions,
     handleOpenProject,
     handleQuickNewChat,
     handleTriggerCreateWorktree,
     locale,
+    needsYouWorkItems,
     openDialog,
     openSettings,
     pendingInbox,
+    pick,
     projects,
     query,
     resolvedTheme,

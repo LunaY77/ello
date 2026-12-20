@@ -131,6 +131,7 @@ export function adaptApiUsageReport(api: ApiUsageReport): UsageReport {
   }));
 
   const byBot = api.by_bot;
+  const breakdownDimension = byBot.length > 0 ? 'bot' : 'provider';
   const models: UsageModelBreakdown[] =
     byBot.length > 0
       ? byBot.map((b) => ({
@@ -172,35 +173,12 @@ export function adaptApiUsageReport(api: ApiUsageReport): UsageReport {
     resetsIn: formatResetRelative(l.resets_at),
   }));
 
-  // 按实际 token 权重切分三类成本估算条（总和严格等于 netSpendUsd）
-  const tokenDenom =
-    api.input_tokens + api.cache_read_tokens * 0.15 + api.output_tokens * 3;
-  const inputUsd =
-    tokenDenom > 0
-      ? Number(((netSpendUsd * api.input_tokens) / tokenDenom).toFixed(2))
-      : 0;
-  const cacheReadUsd =
-    tokenDenom > 0
-      ? Number(
-          ((netSpendUsd * api.cache_read_tokens * 0.15) / tokenDenom).toFixed(
-            2,
-          ),
-        )
-      : 0;
-  const outputUsd = Number(
-    Math.max(0, netSpendUsd - inputUsd - cacheReadUsd).toFixed(2),
-  );
-
   return {
     range: api.window,
     totalSessions: api.session_count,
     netSpendUsd,
     cacheSavingsUsd,
-    costByType: {
-      inputUsd,
-      cacheReadUsd,
-      outputUsd,
-    },
+    breakdownDimension,
     tokens: {
       input: api.input_tokens,
       output: api.output_tokens,
@@ -223,7 +201,7 @@ export function emptyUsageReport(range: UsageRange = '30d'): UsageReport {
     totalSessions: 0,
     netSpendUsd: 0,
     cacheSavingsUsd: 0,
-    costByType: { inputUsd: 0, cacheReadUsd: 0, outputUsd: 0 },
+    breakdownDimension: 'bot',
     tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
     providers: [],
     daily: [],

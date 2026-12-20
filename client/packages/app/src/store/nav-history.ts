@@ -15,6 +15,18 @@ export const MAX_NAV_HISTORY_ENTRIES = 100;
 
 export type NavLocationAction = 'PUSH' | 'REPLACE' | 'POP';
 
+export interface NavLiveCatalog {
+  /** 已加载的有效 Bot ID 集合；`null` 表示尚未水合，默认视为存活。 */
+  readonly validBotIds: ReadonlySet<string> | null;
+  /** 已加载的有效会话 ID 集合；`null` 表示尚未水合，默认视为存活。 */
+  readonly validSessionIds: ReadonlySet<string> | null;
+}
+
+export const EMPTY_NAV_LIVE_CATALOG: NavLiveCatalog = Object.freeze({
+  validBotIds: null,
+  validSessionIds: null,
+});
+
 export interface NavHistorySnapshot {
   /** 已访问的有序规范化路径列表。 */
   readonly entries: readonly string[];
@@ -22,12 +34,15 @@ export interface NavHistorySnapshot {
   readonly index: number;
   /** 本栈主动触发回退/前进后等待路由落地的目标路径。 */
   readonly pendingTraversalTarget: string | null;
+  /** 与 `entries` 一一对应的浏览器 `window.history.state.idx`（可选，用于对齐原生侧键 `POP` 步进避免栈倒置）。 */
+  readonly historyIndices?: readonly (number | null)[];
 }
 
 export const INITIAL_NAV_HISTORY_SNAPSHOT: NavHistorySnapshot = Object.freeze({
   entries: [],
   index: -1,
   pendingTraversalTarget: null,
+  historyIndices: [],
 });
 
 /** 规范化路由路径（保留查询串与片断，去除非根路径多余尾斜杠）。 */
@@ -66,14 +81,90 @@ export function formatNavLocation(location: {
   );
 }
 
-/** 当前是否可后退。 */
-export function canStepBack(state: NavHistorySnapshot): boolean {
-  return state.index > 0 && state.entries.length > 1;
+/**
+ * 判断某条历史路径对应的目标实体是否仍然存活（对齐 Orca `isLiveEntry`）：
+ * - 非实体全页视图（`/`、`/new`、`/mission-control`、`/workflows`、`/connectors`、`/settings/*`）恒视为存活；
+ * - `/b/:botId` 与 `/s/:sessionId` 在目录已水合后校验实体是否仍存在，已删除的实体在后退/前进时自动跳过。
+ */
+export function isLiveNavPath(
+  rawPath: string,
+  catalog: NavLiveCatalog = EMPTY_NAV_LIVE_CATALOG,
+): boolean {
+  const normalized = normalizeNavPath(rawPath);
+  const pathname = normalized.split(/[?#]/)[0] ?? '/';
+  const botMatch = /^\/b\/([^/]+)$/.exec(pathname);
+  if (botMatch?.[1]) {
+    if (!catalog.validBotIds) return true;
+    try {
+      return catalog.validBotIds.has(decodeURIComponent(botMatch[1]));
+    } catch {
+      return catalog.validBotIds.has(botMatch[1]);
+    }
+  }
+  const sessionMatch = /^\/s\/([^/]+)$/.exec(pathname);
+  if (sessionMatch?.[1]) {
+    if (!catalog.validSessionIds) return true;
+    try {
+      return catalog.validSessionIds.has(decodeURIComponent(sessionMatch[1]));
+    } catch {
+      return catalog.validSessionIds.has(sessionMatch[1]);
+    }
+  }
+  return true;
 }
 
-/** 当前是否可前进。 */
-export function canStepForward(state: NavHistorySnapshot): boolean {
-  return state.index >= 0 && state.index < state.entries.length - 1;
+/** 查找当前指针之前最近一条仍存活的历史索引；无可用项返回 `null`。 */
+export function findPrevLiveNavIndex(
+  state: NavHistorySnapshot,
+  catalog: NavLiveCatalog = EMPTY_NAV_LIVE_CATALOG,
+): number | null {
+  if (state.index <= 0 || state.entries.length <= 1) return null;
+  for (let i = state.index - 1; i >= 0; i -= 1) {
+    const candidate = state.entries[i];
+    if (candidate && isLiveNavPath(candidate, catalog)) {
+      return i;
+    }
+  }
+  return null;
+}
+
+/** 查找当前指针之后最近一条仍存活的历史索引；无可用项返回 `null`。 */
+export function findNextLiveNavIndex(
+  state: NavHistorySnapshot,
+  catalog: NavLiveCatalog = EMPTY_NAV_LIVE_CATALOG,
+): number | null {
+  if (state.index < 0 || state.index >= state.entries.length - 1) return null;
+  for (let i = state.index + 1; i < state.entries.length; i += 1) {
+    const candidate = state.entries[i];
+    if (candidate && isLiveNavPath(candidate, catalog)) {
+      return i;
+    }
+  }
+  return null;
+}
+
+/** 当前是否可后退（自动忽略已删除实体）。 */
+export function canStepBack(
+  state: NavHistorySnapshot,
+  catalog: NavLiveCatalog = EMPTY_NAV_LIVE_CATALOG,
+): boolean {
+  return findPrevLiveNavIndex(state, catalog) !== null;
+}
+
+/** 当前是否可前进（自动忽略已删除实体）。 */
+export function canStepForward(
+  state: NavHistorySnapshot,
+  catalog: NavLiveCatalog = EMPTY_NAV_LIVE_CATALOG,
+): boolean {
+  return findNextLiveNavIndex(state, catalog) !== null;
+}
+
+function alignedHistoryIndices(state: NavHistorySnapshot): (number | null)[] {
+  const raw = state.historyIndices;
+  if (raw && raw.length === state.entries.length) {
+    return [...raw];
+  }
+  return state.entries.map((_, i) => raw?.[i] ?? null);
 }
 
 /**
@@ -83,16 +174,22 @@ export function recordNavLocation(
   state: NavHistorySnapshot,
   rawPath: string,
   action: NavLocationAction = 'PUSH',
+  browserHistoryIdx: number | null = null,
 ): NavHistorySnapshot {
   const path = normalizeNavPath(rawPath);
+  const indices = alignedHistoryIndices(state);
 
   // 1. 消费本栈主动发起的 back/forward 跳转：指针已就位，绝不重复入栈
   if (state.pendingTraversalTarget !== null) {
     if (state.pendingTraversalTarget === path) {
+      if (browserHistoryIdx !== null && state.index >= 0) {
+        indices[state.index] = browserHistoryIdx;
+      }
       return {
         entries: state.entries,
         index: state.index,
         pendingTraversalTarget: null,
+        historyIndices: indices,
       };
     }
     // 路由发生了重定向或用户抢先跳往其它页面：清除挂起标记并按实际落地路径更新
@@ -101,9 +198,11 @@ export function recordNavLocation(
         entries: state.entries,
         index: state.index,
         pendingTraversalTarget: null,
+        historyIndices: indices,
       },
       path,
       action,
+      browserHistoryIdx,
     );
   }
 
@@ -113,11 +212,22 @@ export function recordNavLocation(
       entries: [path],
       index: 0,
       pendingTraversalTarget: null,
+      historyIndices: [browserHistoryIdx],
     };
   }
 
   // 3. 连续同路径去重
   if (state.entries[state.index] === path) {
+    if (
+      browserHistoryIdx !== null &&
+      indices[state.index] !== browserHistoryIdx
+    ) {
+      indices[state.index] = browserHistoryIdx;
+      return {
+        ...state,
+        historyIndices: indices,
+      };
+    }
     return state;
   }
 
@@ -125,101 +235,172 @@ export function recordNavLocation(
   if (action === 'REPLACE') {
     const nextEntries = [...state.entries];
     nextEntries[state.index] = path;
+    indices[state.index] = browserHistoryIdx ?? indices[state.index] ?? null;
     // 若替换后与前一条完全一致，折叠连续重复项
     if (state.index > 0 && nextEntries[state.index - 1] === path) {
       nextEntries.splice(state.index, 1);
+      if (browserHistoryIdx !== null) {
+        indices[state.index - 1] = browserHistoryIdx;
+      }
+      indices.splice(state.index, 1);
       return {
         entries: nextEntries,
         index: state.index - 1,
         pendingTraversalTarget: null,
+        historyIndices: indices,
       };
     }
     return {
       entries: nextEntries,
       index: state.index,
       pendingTraversalTarget: null,
+      historyIndices: indices,
     };
   }
 
-  // 5. POP（例如浏览器/鼠标侧键前进后退）：若命中相邻条目直接移动指针
+  // 5. POP（例如浏览器/鼠标侧键前进后退）：优先按精确 browserHistoryIdx 或相邻槽位同步移动指针，避免栈倒置
   if (action === 'POP') {
+    if (browserHistoryIdx !== null) {
+      const exactIdx = indices.findIndex(
+        (idx, slot) =>
+          idx === browserHistoryIdx && state.entries[slot] === path,
+      );
+      if (exactIdx >= 0) {
+        return {
+          entries: state.entries,
+          index: exactIdx,
+          pendingTraversalTarget: null,
+          historyIndices: indices,
+        };
+      }
+    }
     if (state.index > 0 && state.entries[state.index - 1] === path) {
+      if (browserHistoryIdx !== null) {
+        indices[state.index - 1] = browserHistoryIdx;
+      }
       return {
         entries: state.entries,
         index: state.index - 1,
         pendingTraversalTarget: null,
+        historyIndices: indices,
       };
     }
     if (
       state.index + 1 < state.entries.length &&
       state.entries[state.index + 1] === path
     ) {
+      if (browserHistoryIdx !== null) {
+        indices[state.index + 1] = browserHistoryIdx;
+      }
       return {
         entries: state.entries,
         index: state.index + 1,
         pendingTraversalTarget: null,
+        historyIndices: indices,
       };
+    }
+    // 跨越多步的 POP（如跳过已删条目后落点）：向前后扫描最近匹配槽位
+    for (let offset = 2; offset < state.entries.length; offset += 1) {
+      const backSlot = state.index - offset;
+      if (backSlot >= 0 && state.entries[backSlot] === path) {
+        if (browserHistoryIdx !== null) indices[backSlot] = browserHistoryIdx;
+        return {
+          entries: state.entries,
+          index: backSlot,
+          pendingTraversalTarget: null,
+          historyIndices: indices,
+        };
+      }
+      const fwdSlot = state.index + offset;
+      if (fwdSlot < state.entries.length && state.entries[fwdSlot] === path) {
+        if (browserHistoryIdx !== null) indices[fwdSlot] = browserHistoryIdx;
+        return {
+          entries: state.entries,
+          index: fwdSlot,
+          pendingTraversalTarget: null,
+          historyIndices: indices,
+        };
+      }
     }
   }
 
   // 6. 常规 PUSH：截断前方历史并压入新路径，超上限时裁剪最早条目
   const base = state.entries.slice(0, state.index + 1);
+  const baseIndices = indices.slice(0, state.index + 1);
   base.push(path);
+  baseIndices.push(browserHistoryIdx);
   const trimmed =
     base.length > MAX_NAV_HISTORY_ENTRIES
       ? base.slice(base.length - MAX_NAV_HISTORY_ENTRIES)
       : base;
+  const trimmedIndices =
+    baseIndices.length > MAX_NAV_HISTORY_ENTRIES
+      ? baseIndices.slice(baseIndices.length - MAX_NAV_HISTORY_ENTRIES)
+      : baseIndices;
 
   return {
     entries: trimmed,
     index: trimmed.length - 1,
     pendingTraversalTarget: null,
+    historyIndices: trimmedIndices,
   };
 }
 
-/** 纯函数：向后退一步，返回更新后的状态与目标路径（边界不可退时 `target: null`）。 */
-export function stepBackNavHistory(state: NavHistorySnapshot): {
+export interface NavStepResult {
   state: NavHistorySnapshot;
   target: string | null;
-} {
-  if (!canStepBack(state)) {
-    return { state, target: null };
+  targetHistoryIdx: number | null;
+}
+
+/** 纯函数：向后退到最近存活条目，返回更新后的状态与目标路径（边界不可退时 `target: null`）。 */
+export function stepBackNavHistory(
+  state: NavHistorySnapshot,
+  catalog: NavLiveCatalog = EMPTY_NAV_LIVE_CATALOG,
+): NavStepResult {
+  const nextIndex = findPrevLiveNavIndex(state, catalog);
+  if (nextIndex === null) {
+    return { state, target: null, targetHistoryIdx: null };
   }
-  const nextIndex = state.index - 1;
   const target = state.entries[nextIndex] ?? null;
   if (!target) {
-    return { state, target: null };
+    return { state, target: null, targetHistoryIdx: null };
   }
+  const indices = alignedHistoryIndices(state);
   return {
     state: {
       entries: state.entries,
       index: nextIndex,
       pendingTraversalTarget: target,
+      historyIndices: indices,
     },
     target,
+    targetHistoryIdx: indices[nextIndex] ?? null,
   };
 }
 
-/** 纯函数：向前进一步，返回更新后的状态与目标路径（边界不可进时 `target: null`）。 */
-export function stepForwardNavHistory(state: NavHistorySnapshot): {
-  state: NavHistorySnapshot;
-  target: string | null;
-} {
-  if (!canStepForward(state)) {
-    return { state, target: null };
+/** 纯函数：向前进到最近存活条目，返回更新后的状态与目标路径（边界不可进时 `target: null`）。 */
+export function stepForwardNavHistory(
+  state: NavHistorySnapshot,
+  catalog: NavLiveCatalog = EMPTY_NAV_LIVE_CATALOG,
+): NavStepResult {
+  const nextIndex = findNextLiveNavIndex(state, catalog);
+  if (nextIndex === null) {
+    return { state, target: null, targetHistoryIdx: null };
   }
-  const nextIndex = state.index + 1;
   const target = state.entries[nextIndex] ?? null;
   if (!target) {
-    return { state, target: null };
+    return { state, target: null, targetHistoryIdx: null };
   }
+  const indices = alignedHistoryIndices(state);
   return {
     state: {
       entries: state.entries,
       index: nextIndex,
       pendingTraversalTarget: target,
+      historyIndices: indices,
     },
     target,
+    targetHistoryIdx: indices[nextIndex] ?? null,
   };
 }
 
@@ -326,68 +507,123 @@ export function matchNavHistoryShortcut(
   return null;
 }
 
+/** 识别鼠标前进/后退侧键（`button === 3` 后退、`button === 4` 前进）。 */
+export function matchNavMouseButton(event: {
+  readonly button: number;
+  readonly defaultPrevented?: boolean;
+}): 'back' | 'forward' | null {
+  if (event.defaultPrevented) return null;
+  if (event.button === 3) return 'back';
+  if (event.button === 4) return 'forward';
+  return null;
+}
+
+export interface NavTraversalPlan {
+  readonly target: string | null;
+  readonly targetHistoryIdx: number | null;
+}
+
 interface NavHistoryActions {
-  record: (path: string, action?: NavLocationAction) => void;
+  record: (
+    path: string,
+    action?: NavLocationAction,
+    browserHistoryIdx?: number | null,
+  ) => void;
+  setLiveCatalog: (catalog: NavLiveCatalog) => void;
   stepBack: () => string | null;
   stepForward: () => string | null;
+  stepBackPlan: () => NavTraversalPlan;
+  stepForwardPlan: () => NavTraversalPlan;
   reset: () => void;
 }
 
 interface NavHistoryStore extends NavHistorySnapshot {
+  liveCatalog: NavLiveCatalog;
   actions: NavHistoryActions;
 }
 
 const useNavHistoryStore = create<NavHistoryStore>()((set, get) => ({
   ...INITIAL_NAV_HISTORY_SNAPSHOT,
+  liveCatalog: EMPTY_NAV_LIVE_CATALOG,
   actions: {
-    record: (path, action = 'PUSH') => {
+    record: (path, action = 'PUSH', browserHistoryIdx = null) => {
       set((state) => {
-        const next = recordNavLocation(state, path, action);
+        const next = recordNavLocation(state, path, action, browserHistoryIdx);
         if (
           next.entries === state.entries &&
           next.index === state.index &&
-          next.pendingTraversalTarget === state.pendingTraversalTarget
+          next.pendingTraversalTarget === state.pendingTraversalTarget &&
+          next.historyIndices === state.historyIndices
         ) {
           return state;
         }
         return next;
       });
     },
-    stepBack: () => {
-      const current = get();
-      const { state: next, target } = stepBackNavHistory(current);
-      if (target !== null) {
-        set(next);
-      }
-      return target;
+    setLiveCatalog: (liveCatalog) => {
+      set({ liveCatalog });
     },
-    stepForward: () => {
+    stepBack: () => get().actions.stepBackPlan().target,
+    stepForward: () => get().actions.stepForwardPlan().target,
+    stepBackPlan: () => {
       const current = get();
-      const { state: next, target } = stepForwardNavHistory(current);
+      const {
+        state: next,
+        target,
+        targetHistoryIdx,
+      } = stepBackNavHistory(current, current.liveCatalog);
       if (target !== null) {
         set(next);
       }
-      return target;
+      return { target, targetHistoryIdx };
+    },
+    stepForwardPlan: () => {
+      const current = get();
+      const {
+        state: next,
+        target,
+        targetHistoryIdx,
+      } = stepForwardNavHistory(current, current.liveCatalog);
+      if (target !== null) {
+        set(next);
+      }
+      return { target, targetHistoryIdx };
     },
     reset: () => {
-      set(INITIAL_NAV_HISTORY_SNAPSHOT);
+      set({
+        ...INITIAL_NAV_HISTORY_SNAPSHOT,
+        liveCatalog: EMPTY_NAV_LIVE_CATALOG,
+      });
     },
   },
 }));
 
 export const useNavCanGoBack = () =>
-  useNavHistoryStore((state) => canStepBack(state));
+  useNavHistoryStore((state) => canStepBack(state, state.liveCatalog));
 
 export const useNavCanGoForward = () =>
-  useNavHistoryStore((state) => canStepForward(state));
+  useNavHistoryStore((state) => canStepForward(state, state.liveCatalog));
 
 export const useNavHistoryActions = () =>
   useNavHistoryStore((state) => state.actions);
 
-export const getNavHistoryState = (): NavHistorySnapshot => {
-  const { entries, index, pendingTraversalTarget } =
-    useNavHistoryStore.getState();
-  return { entries, index, pendingTraversalTarget };
+export const getNavHistoryState = (): NavHistorySnapshot & {
+  liveCatalog: NavLiveCatalog;
+} => {
+  const {
+    entries,
+    index,
+    pendingTraversalTarget,
+    historyIndices,
+    liveCatalog,
+  } = useNavHistoryStore.getState();
+  return {
+    entries,
+    index,
+    pendingTraversalTarget,
+    historyIndices,
+    liveCatalog,
+  };
 };
 
 export const getNavHistoryActions = (): NavHistoryActions =>
