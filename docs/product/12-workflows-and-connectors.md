@@ -229,14 +229,14 @@ erDiagram
 ello github status [--require-workflow-scope] [--json|--text]
 
 # 2. 查看 PR 综合快照（状态、冲突性、CI 汇总、未解决评审线程数，默认启用 ETag 缓存）
-ello github pr-view LunaY77/ello#321 [--refresh] [--json|--text]
+ello github pr-view owner/repo#42 [--refresh] [--json|--text]
 
 # 3. 挂载一次性 PR 状态变更等待（本地无 Webhook 时自动走按需 ETag 304 免配额轮询，唤醒回原会话）
-ello github watch-pr LunaY77/ello#321 \
+ello github watch-pr owner/repo#42 \
   --for 2h \
   --item witem_01JFD... \
   --max-fix 2 \
-  --prompt 'PR #321 状态已变更，请先通过 ello github pr-view 核查 CI 与评审结论。' \
+  --prompt 'PR #42 状态已变更，请先通过 ello github pr-view 核查 CI 与评审结论。' \
   --json
 
 # 4. 主动取消未触发的 PR 监听

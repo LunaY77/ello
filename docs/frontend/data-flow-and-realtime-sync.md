@@ -12,7 +12,7 @@
 
 ```mermaid
 flowchart LR
-  Proto["idl/public/*.proto\n(10 个公开业务域契约)"] -->|"make openapi\n(gen_idl.sh)"| OpenAPI["docs/openapi.json\n(158 路径 / 207 操作 / 0 internal)"]
+  Proto["idl/public/*.proto\n(10 个公开业务域契约)"] -->|"make openapi\n(gen_idl.sh)"| OpenAPI["docs/openapi.json\n(159 路径 / 208 操作 / 0 internal)"]
   OpenAPI -->|"pnpm --filter @ello/app gen:api\n(openapi-typescript)"| Schema["src/lib/api/schema.d.ts\n(编译期只读生成文件)"]
   Schema --> Client["openapi-fetch ApiClient\n(src/lib/api/client.ts & domains/*)"]
   Client --> Zod["Zod 4 运行时校验层\n(SSE 帧 / 错误信封 / 动态载荷)"]

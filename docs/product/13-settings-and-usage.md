@@ -6,7 +6,7 @@
 
 在配置存储与统计口径上，遵循两项硬边界：
 - **本机偏好 vs 服务端跨端配置**：纯客户端展示与交互习惯（主题、语言、字号缩放、终端渲染器与排版、发送快捷键）持久化在本机 `localStorage('ello.prefs')` 并在首帧同步注入 Electron 主进程；关乎控制面运行时行为与多端一致性的配置（重启自动续跑、全局默认权限、Git 剥离 AI 署名、防休眠与长按退出、通知免打扰与单 Bot 静音、设备配对与引擎认证）统一持久化在服务端 SQLite（`app_settings(key="global")` 等表）并经 Global Delta SSE 同步。
-- **零假开关原则**：界面只展示前后端已真实打通的设置项；对尚未接入后台调度器或底层不支持的装饰性控件（如每晚自动整理、定时巡检、定时免打扰时段、`proactive` 通知、终端自定义 Shell 启动参数、`ultracode` 等）一律从现网界面移除或隐藏，绝不留点击无实际效果的假开关。
+- **零假开关原则**：界面只展示前后端已真实打通的设置项；对尚未接入后台调度器或底层不支持的装饰性控件（如每晚自动整理、定时巡检、`proactive` 通知、终端自定义 Shell 启动参数、`ultracode` 等）一律从现网界面移除或隐藏，绝不留点击无实际效果的假开关。
 
 **功能范围**：
 - **本次覆盖**：`SettingsPage` 左侧 12 个分区的精确真值行为与存储分工、暗色/浅色首帧零闪白启动链路、对齐 Orca 的全局快捷键注册表与作用域隔离、四引擎探活与 AGY 登录/配额熔断、`UsageDialog` 真实 Token 聚合 + `by_model` 内置参考单价估算费用 + 44 周（308 天）活跃热力图、以及实时并发槽位与 AGY 外部配额监控（`Limits` 页）。
@@ -130,12 +130,12 @@ erDiagram
 | 2 | `appearance` 外观与语言 | 本机 `ello.prefs` + Electron 主进程 | 主题、语言、字号（`12–18px`）、界面密度 → `theme-boot.js`、`nativeTheme.themeSource`、建窗初始 `backgroundColor`、`setZoomFactor` | — |
 | 3 | `terminal` 终端 | 本机 `ello.prefs` | 字体、字号、行高、光标、滚动缓冲（`500–50,000`）、选中复制、渲染器（`xterm` / `ghostty-web`，明确标注 `ghostty` 不适用项） | 隐藏未接后端的自定义 Shell 路径与启动参数 4 项控件 |
 | 4 | `workspaces` 工作目录 | 服务端 `projects` / `worktrees` | 添加本地仓库、异步克隆轮询、隔离 Worktree 创建与带确认弹窗的安全删除 | 移除无消费方的本地 `defaultWorkspaceId` |
-| 5 | `shortcuts` 快捷键 | 只读命令注册表 | 对齐 Orca 统一 `app-commands` 与视图作用域隔离（消除 `⌘\` 分屏与右栏折叠抢键，完整列出 `⌘T`/`⌘W`/`⌘1–9`/`⌘D`/`⇧⌘D`/`⌘J` 切换） | — |
+| 5 | `shortcuts` 快捷键 | 只读快捷键数据源（`useShortcutGroups`） | 与 `⌘/` 弹窗共用数据源，按当前可见路由作用域严格隔离（`⌘L` 右侧栏、`⌘⇧M` 右侧栏最大化、`⌘\` 双栏分屏、`⌘T` 新建子会话、`⌘J` 终端对称开关、`⌘W` 关标签、`⌘1–9` 切 Bot、`⌃1–9` / `Alt+1–9` 切标签、`⌘[` / `⌘]` / `Alt+←` / `Alt+→` 历史导航，详见 `02` 规范） | — |
 | 6 | `search` 联网搜索 | 服务端只读探测 | 诚实只读展示宿主 `GEMINI_API_KEY` / `DEEPSEEK_API_KEY` 环境变量就绪状态 | 无假输入框或假测试按钮 |
 | 7 | `engines` 引擎管理 | 服务端 `/v1/harnesses*` | 四引擎安装与健康探活、AGY Google OAuth 登录/取消/登出与计费熔断重置 | — |
 | 8 | `models` 模型配置 | 服务端 `/v1/harnesses` | 展示各引擎本机真实探测到的可用模型与思考强度支持矩阵（`fast` 仅在真实支持的模型上展示） | 移除空壳 `ultracode` 与不生效的全局 `fallback_model` |
 | 9 | `agents` Bots 与技能 | 服务端 `bots` + `/v1/skills` | Bot 启停（单一 `paused` 态）与新建；`GET /v1/skills` 统一按 `bot_id`/`project_id` 解析三级技能并真实执行 `bot.allowed_skills` 过滤 | 隐藏 Bot 内未接定时器的每晚整理与定时巡检开关 |
-| 10 | `notifications` 通知 | 服务端 `app_settings("global")` + `bots.muted` | 通知总开关、P0/P1 级别、手动/倒计时免打扰（`dnd.enabled` + `allowP0Bypass`）、窗口聚焦静默与单 Bot 静音 → 跨端同步并真实接入 Electron `Notifier` 与 macOS Dock 角标 | 删除 `bots.notify_prefs_json` 死列；隐藏未做调度的定时勿扰时段与 `proactive` |
+| 10 | `notifications` 通知 | 服务端 `app_settings("global")` + `bots.muted` | 通知总开关、P0/P1 级别、手动/倒计时/跨午夜定时免打扰（`dnd.enabled` + `dnd.schedule` + `allowP0Bypass`）、窗口聚焦静默与单 Bot 静音 → 跨端同步并真实接入 Electron `Notifier` 与 macOS Dock 角标 | 删除 `bots.notify_prefs_json` 死列；移除无后台调度的 `proactive` 开关 |
 | 11 | `connections` 连接 | 本机 `safeStorage` + 服务端 `paired_devices` | 主机书签切换（展开时真实轻探 `/healthz` 显示在线/离线，移除假绿点）、`ello://pair` Ed25519 扫码配对、设备重命名与即时 `4401` 吊销踢线 | — |
 | 12 | `status` 服务状态 | 服务端 `/v1/health` + `/v1/observability/status` | 守护进程版本、运行时长、注入真实 `OnlineHosts` 后的 `desktop_host_online` 与设备 `capabilities`、OTel/Langfuse 导出健康度 | — |
 
@@ -143,7 +143,7 @@ erDiagram
 
 1. **单一全局设置存储键不变量**：所有服务端全局偏好统一序列化在 `app_settings` 表 `key = "global"` 单行 JSON 中，并由同一个 `SettingsStore` 提供强类型读写与乐观锁校验，禁止任何模块私自查询散落的独立行 Key。
 2. **暗色首帧零闪白不变量**：Electron 主进程创建 `BrowserWindow` 前必须先读取持久化的主题偏好同步设置 `backgroundColor` 与 `nativeTheme.themeSource`，Web 渲染层在 `<head>` 同步执行 `theme-boot.js` 后再挂载首屏，确保冷启动从第 1 帧起无白光闪烁。
-3. **快捷键作用域隔离不变量**：全局快捷键统一经单一命令注册表按当前活跃路由与焦点上下文分发——非 `Bot Space` 路由（如总控台、工作流、连接器、设置页）下严禁触发隐藏在后台保活的 `Bot Space` 分屏或标签关闭命令；`⌘\` 与分屏快捷键物理分离、互不抢占。
+3. **快捷键作用域隔离不变量**：全局快捷键统一按当前活跃路由与焦点上下文分发——非 `Bot Space` 路由（如总控台、工作流、连接器、设置页）下严禁触发隐藏在后台保活的 `Bot Space` 分屏或标签关闭命令；右侧栏（`⌘L`）与双栏分屏（`⌘\`）物理分离、互不抢占。
 4. **用量真实口径不变量**：`GET /v1/usage` 的所有 Token 与估算费用必须 100% 源自 `runs` 表持久化记录（包含中途取消或失败前已上报消耗的运行），前端严禁按客户端写死权重伪造输入/缓存/输出费用拆分，也严禁将 `by_bot` 数据填入 `Model` 列。
 
 ---
