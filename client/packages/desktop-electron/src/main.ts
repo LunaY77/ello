@@ -153,6 +153,7 @@ export function createElloDesktopApp(
   const platform = options.platform ?? process.platform;
   const windowManager = new WindowManager(runtime, {
     platform,
+    elloHome: options.elloHome,
     maxIdlePooledViews: options.maxIdlePooledViews,
   });
   const cdpProxy = new CdpWsProxy(windowManager);
@@ -259,6 +260,8 @@ export function createElloDesktopApp(
 
     runtime.app.on('second-instance', handleSecondInstance);
     await runtime.app.whenReady();
+    // 必须在 ensureStarted() 之前注册 before-quit，确保托管子进程在 /healthz 就绪前的启动窗口期退出也能被优雅回收。
+    runtime.app.on('before-quit', handleBeforeQuit);
 
     startupThemeSource = readPersistedThemeSource(userDataDir);
     if (startupThemeSource && runtime.nativeTheme) {
@@ -268,8 +271,14 @@ export function createElloDesktopApp(
     if (options.manageLocalServer && !isDisposed()) {
       await managedServer.ensureStarted();
     }
+    if (isDisposed()) {
+      return { cdpPort: 0, acquiredLock: true };
+    }
 
     const { port } = await cdpProxy.start();
+    if (isDisposed()) {
+      return { cdpPort: 0, acquiredLock: true };
+    }
 
     unsubscribeTabClosed = windowManager.onTabClosed((browserTabId) => {
       cdpProxy.disconnectTab(browserTabId);
@@ -315,7 +324,6 @@ export function createElloDesktopApp(
       platform,
     });
 
-    runtime.app.on('before-quit', handleBeforeQuit);
     runtime.app.on('window-all-closed', handleWindowAllClosed);
     runtime.app.on('activate', handleActivate);
 

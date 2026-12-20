@@ -109,6 +109,9 @@ const FORBIDDEN_SYSTEM_ROOTS = [
   '/private/etc',
   '/System',
   '/var/db',
+  '/private/var/db',
+  '/var/root',
+  '/private/var/root',
   '/proc',
   '/sys',
 ];
@@ -163,9 +166,23 @@ function canonicalizeLocalPath(rawPath: string): string {
   );
 }
 
+/** 本地路径安全校验附加配置（支持显式注入隔离 `elloHome` 与目标平台语义）。 */
+export interface LocalPathGuardOptions {
+  elloHome?: string;
+  platform?: NodeJS.Platform;
+}
+
+function resolveNativeRealpath(rawPath: string): string {
+  const nativeFn =
+    typeof realpathSync.native === 'function'
+      ? realpathSync.native
+      : realpathSync;
+  return nativeFn(rawPath);
+}
+
 function safeRealpath(rawPath: string): string | null {
   try {
-    return realpathSync(rawPath);
+    return resolveNativeRealpath(rawPath);
   } catch {
     return null;
   }
@@ -181,9 +198,23 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
+function isCaseInsensitivePathPlatform(
+  targetPath: string,
+  otherPath: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return (
+    platform === 'darwin' ||
+    platform === 'win32' ||
+    isWindowsStylePath(targetPath) ||
+    isWindowsStylePath(otherPath)
+  );
+}
+
 function relativeSegmentsInsideRoot(
   targetPath: string,
   rootPath: string,
+  platform: NodeJS.Platform = process.platform,
 ): string[] | null {
   const cleanTarget = stripWindowsExtendedPrefix(targetPath);
   const cleanRoot = stripWindowsExtendedPrefix(rootPath);
@@ -201,29 +232,42 @@ function relativeSegmentsInsideRoot(
     }
     return rel.split(path.win32.sep).filter(Boolean);
   }
-  const normTarget = path.posix.normalize(cleanTarget.replaceAll('\\', '/'));
-  const normRoot = path.posix.normalize(cleanRoot.replaceAll('\\', '/'));
-  const rel = path.posix.relative(normRoot, normTarget);
-  if (!rel) return [];
-  if (
-    rel === '..' ||
-    rel.startsWith(`..${path.posix.sep}`) ||
-    path.posix.isAbsolute(rel)
-  ) {
+
+  const normTarget = canonicalizeLocalPath(cleanTarget);
+  const normRoot = canonicalizeLocalPath(cleanRoot);
+  const caseInsensitive = isCaseInsensitivePathPlatform(
+    cleanTarget,
+    cleanRoot,
+    platform,
+  );
+  const cmpTarget = caseInsensitive ? normTarget.toLowerCase() : normTarget;
+  const cmpRoot = caseInsensitive ? normRoot.toLowerCase() : normRoot;
+  if (cmpTarget === cmpRoot) {
+    return [];
+  }
+  const rootPrefix = cmpRoot === '/' ? '/' : `${cmpRoot}/`;
+  if (!cmpTarget.startsWith(rootPrefix)) {
     return null;
   }
-  return rel.split(path.posix.sep).filter(Boolean);
+  return normTarget.slice(rootPrefix.length).split('/').filter(Boolean);
 }
 
-function isPathInsideRoot(targetPath: string, rootPath: string): boolean {
-  return relativeSegmentsInsideRoot(targetPath, rootPath) !== null;
+function isPathInsideRoot(
+  targetPath: string,
+  rootPath: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return relativeSegmentsInsideRoot(targetPath, rootPath, platform) !== null;
 }
 
 function resolveCandidateElloHomes(
   homeDirectory: string,
   isWindowsTarget: boolean,
+  options?: LocalPathGuardOptions,
 ): string[] {
+  const platform = options?.platform ?? process.platform;
   const candidates: string[] = [];
+  const seenKeys = new Set<string>();
   const pushUnique = (raw: string | undefined) => {
     const trimmed = raw?.trim();
     if (!trimmed) return;
@@ -233,7 +277,16 @@ function resolveCandidateElloHomes(
       (isWindowsStylePath(stripped) || stripped.startsWith('/')
         ? stripped
         : path.resolve(stripped));
-    if (!candidates.includes(resolved)) {
+    const canonical = canonicalizeLocalPath(resolved);
+    const key =
+      platform === 'darwin' ||
+      platform === 'win32' ||
+      isWindowsTarget ||
+      isWindowsStylePath(resolved)
+        ? canonical.toLowerCase()
+        : canonical;
+    if (!seenKeys.has(key)) {
+      seenKeys.add(key);
       candidates.push(resolved);
     }
   };
@@ -247,6 +300,7 @@ function resolveCandidateElloHomes(
         : path.posix.join(realHome.replaceAll('\\', '/'), '.ello'),
     );
   }
+  pushUnique(options?.elloHome);
   pushUnique(process.env.ELLO_DATA_DIR);
   pushUnique(process.env.ELLO_HOME);
   return candidates;
@@ -254,13 +308,13 @@ function resolveCandidateElloHomes(
 
 function isAllowedManagedWorktreeRelSegments(
   relSegments: readonly string[],
-  isWindowsTarget: boolean,
+  caseInsensitive: boolean,
 ): boolean {
   if (relSegments.length < 3) {
     return false;
   }
   const first = relSegments[0] ?? '';
-  const isWorktreesDir = isWindowsTarget
+  const isWorktreesDir = caseInsensitive
     ? first.toLowerCase() === 'worktrees'
     : first === 'worktrees';
   if (!isWorktreesDir) {
@@ -278,39 +332,51 @@ function isAllowedManagedWorktreeRelSegments(
  * - 严拦文件系统根、用户主目录根、系统目录（`/etc`、`C:\Windows` 等）与 `.ssh`/`.gnupg`/`.aws` 等凭据目录；
  * - 对 `~/.ello` / `$ELLO_HOME` / `$ELLO_DATA_DIR`，100% 严拦根目录及 `ello.db*`、`api.token`、`server_identity.json`、
  *   `run/`、`bots/`、`sessions/`、`traces/`、`worktrees/` 父目录等全部控制面路径，
- *   仅在经 `realpathSync` 消除符号链接/重解析点逃逸后精准放行 `<realpath($ELLO_HOME)>/worktrees/<project>/<wt>/` 受管工作树子树。
+ *   仅在经 `realpathSync.native` 消除符号链接/重解析点与 APFS 大小写伪装后精准放行 `<realpath($ELLO_HOME)>/worktrees/<project>/<wt>/` 受管工作树子树。
  */
 export function isForbiddenLocalRoot(
   resolvedPath: string,
   homeDirectory: string = homedir(),
+  options?: LocalPathGuardOptions,
 ): boolean {
+  const platform = options?.platform ?? process.platform;
   const effectiveTarget = safeRealpath(resolvedPath) ?? resolvedPath;
   const normalized = canonicalizeLocalPath(effectiveTarget);
   if (normalized === '/' || /^[a-zA-Z]:$/.test(normalized)) {
     return true;
   }
 
+  const normalizedLower = normalized.toLowerCase();
   const realHome = safeRealpath(homeDirectory) ?? homeDirectory;
   const normalizedHome = realHome ? canonicalizeLocalPath(realHome) : '';
   const isWindowsPath =
     isWindowsStylePath(effectiveTarget) || isWindowsStylePath(realHome);
+  const caseInsensitive = isCaseInsensitivePathPlatform(
+    effectiveTarget,
+    realHome,
+    platform,
+  );
   if (
     normalizedHome &&
-    (isWindowsPath
-      ? normalized.toLowerCase() === normalizedHome.toLowerCase()
+    (caseInsensitive
+      ? normalizedLower === normalizedHome.toLowerCase()
       : normalized === normalizedHome)
   ) {
     return true;
   }
 
   for (const sysRoot of FORBIDDEN_SYSTEM_ROOTS) {
-    if (normalized === sysRoot || normalized.startsWith(`${sysRoot}/`)) {
+    const sysLower = sysRoot.toLowerCase();
+    if (
+      normalizedLower === sysLower ||
+      normalizedLower.startsWith(`${sysLower}/`)
+    ) {
       return true;
     }
   }
 
   if (/^[a-zA-Z]:\//.test(normalized)) {
-    const winSubPath = normalized.slice(3).toLowerCase();
+    const winSubPath = normalizedLower.slice(3);
     for (const winSysRoot of FORBIDDEN_WINDOWS_SYSTEM_ROOTS) {
       if (
         winSubPath === winSysRoot ||
@@ -330,18 +396,25 @@ export function isForbiddenLocalRoot(
   const candidateElloHomes = resolveCandidateElloHomes(
     homeDirectory,
     isWindowsPath,
+    options,
   );
   for (const elloHome of candidateElloHomes) {
     // 禁止将 $ELLO_HOME 本身或其祖先目录授权为本地访问根
-    if (relativeSegmentsInsideRoot(elloHome, effectiveTarget) !== null) {
+    if (
+      relativeSegmentsInsideRoot(elloHome, effectiveTarget, platform) !== null
+    ) {
       return true;
     }
-    const relSegments = relativeSegmentsInsideRoot(effectiveTarget, elloHome);
+    const relSegments = relativeSegmentsInsideRoot(
+      effectiveTarget,
+      elloHome,
+      platform,
+    );
     if (relSegments !== null) {
       if (
         !isAllowedManagedWorktreeRelSegments(
           relSegments,
-          isWindowsPath || isWindowsStylePath(elloHome),
+          caseInsensitive || isWindowsStylePath(elloHome),
         )
       ) {
         return true;
@@ -366,8 +439,9 @@ export function isForbiddenLocalRoot(
 function isSensitiveLocalFilePath(
   resolvedFilePath: string,
   homeDirectory: string = homedir(),
+  options?: LocalPathGuardOptions,
 ): boolean {
-  if (isForbiddenLocalRoot(resolvedFilePath, homeDirectory)) {
+  if (isForbiddenLocalRoot(resolvedFilePath, homeDirectory, options)) {
     return true;
   }
   const normalized = canonicalizeLocalPath(resolvedFilePath);
@@ -378,12 +452,13 @@ function isSensitiveLocalFilePath(
 /**
  * 校验并规范化浏览器 Tab 允许访问的本地工作区根目录：
  * - 拒绝空值、控制字符、不存在路径与非目录；
- * - 经 `realpathSync` 消除符号链接伪装；
+ * - 经 `realpathSync.native` 消除符号链接与大小写伪装；
  * - 严拒 `~/.ello`、`~/.ssh`、`~/.aws`、`$ELLO_HOME`、用户主目录根与系统配置目录。
  */
 export function normalizeAllowedLocalRoot(
   rawRoot: string,
   homeDirectory: string = homedir(),
+  options?: LocalPathGuardOptions,
 ): string {
   const trimmed = rawRoot.trim();
   if (!trimmed || hasControlChar(trimmed)) {
@@ -391,12 +466,12 @@ export function normalizeAllowedLocalRoot(
       'allowedLocalRoot must be a valid non-empty directory path',
     );
   }
-  const resolved = realpathSync(trimmed);
+  const resolved = resolveNativeRealpath(trimmed);
   const stat = lstatSync(resolved);
   if (!stat.isDirectory()) {
     throw new Error('allowedLocalRoot must point to an existing directory');
   }
-  if (isForbiddenLocalRoot(resolved, homeDirectory)) {
+  if (isForbiddenLocalRoot(resolved, homeDirectory, options)) {
     throw new Error(
       `Refused to authorize sensitive local directory: "${rawRoot}"`,
     );
@@ -405,12 +480,13 @@ export function normalizeAllowedLocalRoot(
 }
 
 /**
- * 校验本地 `file://` URL 是否在指定 `allowedLocalRoot` 安全围栏内（含 `realpathSync` 防符号链接逃逸与敏感凭据拦截）。
+ * 校验本地 `file://` URL 是否在指定 `allowedLocalRoot` 安全围栏内（含 `realpathSync.native` 防符号链接/大小写逃逸与敏感凭据拦截）。
  */
 export function isLocalFileUrlAllowed(
   rawUrl: string,
   allowedLocalRoot: string | null,
   homeDirectory: string = homedir(),
+  options?: LocalPathGuardOptions,
 ): boolean {
   if (!allowedLocalRoot) return false;
   let parsed: URL;
@@ -430,10 +506,15 @@ export function isLocalFileUrlAllowed(
   }
   const realTarget = safeRealpath(localPath);
   if (!realTarget) return false;
-  if (isSensitiveLocalFilePath(realTarget, homeDirectory)) {
+  const realAllowedRoot = safeRealpath(allowedLocalRoot) ?? allowedLocalRoot;
+  if (isSensitiveLocalFilePath(realTarget, homeDirectory, options)) {
     return false;
   }
-  return isPathInsideRoot(realTarget, allowedLocalRoot);
+  return isPathInsideRoot(
+    realTarget,
+    realAllowedRoot,
+    options?.platform ?? process.platform,
+  );
 }
 
 /** 校验并构造 Electron 隔离会话分区键：`persist:ello-profile-<profileId>`。 */
@@ -460,7 +541,12 @@ export function buildProfilePartitionKey(profileId: string): {
  */
 export function validateBrowserNavigationUrl(
   rawUrl: string,
-  options?: { allowedLocalRoot?: string | null; homeDirectory?: string },
+  options?: {
+    allowedLocalRoot?: string | null;
+    homeDirectory?: string;
+    elloHome?: string;
+    platform?: NodeJS.Platform;
+  },
 ): string {
   const trimmed = rawUrl.trim();
   if (!trimmed) {
@@ -483,8 +569,23 @@ export function validateBrowserNavigationUrl(
       );
     }
     const homeDir = options?.homeDirectory ?? homedir();
-    const normalizedRoot = normalizeAllowedLocalRoot(rawRoot, homeDir);
-    if (!isLocalFileUrlAllowed(parsed.toString(), normalizedRoot, homeDir)) {
+    const guardOpts: LocalPathGuardOptions = {
+      elloHome: options?.elloHome,
+      platform: options?.platform,
+    };
+    const normalizedRoot = normalizeAllowedLocalRoot(
+      rawRoot,
+      homeDir,
+      guardOpts,
+    );
+    if (
+      !isLocalFileUrlAllowed(
+        parsed.toString(),
+        normalizedRoot,
+        homeDir,
+        guardOpts,
+      )
+    ) {
       throw new Error(
         `Refused to open local file outside authorized workspace root: "${rawUrl}"`,
       );
@@ -569,6 +670,7 @@ export class WindowManager implements CdpTargetResolver {
   private readonly runtime: ElectronRuntime;
   private readonly platform: NodeJS.Platform;
   private readonly homeDirectory: string;
+  private readonly elloHome?: string;
   private readonly maxHiddenKeepAliveTabs: number;
   private readonly webContentsPool: WebContentsViewPool;
   private inspectScriptModule: InspectScriptModule | null = null;
@@ -590,6 +692,7 @@ export class WindowManager implements CdpTargetResolver {
     options?: {
       platform?: NodeJS.Platform;
       homeDirectory?: string;
+      elloHome?: string;
       maxHiddenKeepAliveTabs?: number;
       maxIdlePooledViews?: number;
       webContentsPool?: WebContentsViewPool;
@@ -598,6 +701,7 @@ export class WindowManager implements CdpTargetResolver {
     this.runtime = runtime;
     this.platform = options?.platform ?? process.platform;
     this.homeDirectory = options?.homeDirectory ?? homedir();
+    this.elloHome = options?.elloHome?.trim() || undefined;
     this.maxHiddenKeepAliveTabs = Math.max(
       1,
       Math.floor(options?.maxHiddenKeepAliveTabs ?? MAX_HIDDEN_KEEP_ALIVE_TABS),
@@ -637,6 +741,13 @@ export class WindowManager implements CdpTargetResolver {
   /** 返回底层 `WebContentsView` 预热复用池统计快照。 */
   getWebContentsPoolStats(): WebContentsViewPoolStats {
     return this.webContentsPool.getStats();
+  }
+
+  private pathGuardOptions(): LocalPathGuardOptions {
+    return {
+      elloHome: this.elloHome,
+      platform: this.platform,
+    };
   }
 
   /**
@@ -687,6 +798,7 @@ export class WindowManager implements CdpTargetResolver {
           details.url,
           ownerTab.allowedLocalRoot,
           this.homeDirectory,
+          this.pathGuardOptions(),
         );
         callback({ cancel: !allowed });
       },
@@ -871,7 +983,11 @@ export class WindowManager implements CdpTargetResolver {
     }
 
     const normalizedLocalRoot = options?.allowedLocalRoot?.trim()
-      ? normalizeAllowedLocalRoot(options.allowedLocalRoot, this.homeDirectory)
+      ? normalizeAllowedLocalRoot(
+          options.allowedLocalRoot,
+          this.homeDirectory,
+          this.pathGuardOptions(),
+        )
       : null;
 
     if (this.quitting) {
@@ -903,6 +1019,7 @@ export class WindowManager implements CdpTargetResolver {
           const nextUrl = validateBrowserNavigationUrl(options.url, {
             allowedLocalRoot: effectiveRoot,
             homeDirectory: this.homeDirectory,
+            ...this.pathGuardOptions(),
           });
           const currentUrl =
             normalizeTabUrl(getWebContentsSafe(existing.view)?.getURL()) ||
@@ -926,6 +1043,7 @@ export class WindowManager implements CdpTargetResolver {
         ? validateBrowserNavigationUrl(rawInitialUrl, {
             allowedLocalRoot: normalizedLocalRoot,
             homeDirectory: this.homeDirectory,
+            ...this.pathGuardOptions(),
           })
         : '';
       const session = this.runtime.session.fromPartition(partitionKey);
@@ -1051,11 +1169,16 @@ export class WindowManager implements CdpTargetResolver {
     const tab = this.requireTab(browserTabId);
     this.touchTab(tab);
     const normalizedRoot = allowedLocalRoot?.trim()
-      ? normalizeAllowedLocalRoot(allowedLocalRoot, this.homeDirectory)
+      ? normalizeAllowedLocalRoot(
+          allowedLocalRoot,
+          this.homeDirectory,
+          this.pathGuardOptions(),
+        )
       : tab.allowedLocalRoot;
     const validUrl = validateBrowserNavigationUrl(rawUrl, {
       allowedLocalRoot: normalizedRoot,
       homeDirectory: this.homeDirectory,
+      ...this.pathGuardOptions(),
     });
     if (normalizedRoot) {
       tab.allowedLocalRoot = normalizedRoot;
@@ -1163,6 +1286,7 @@ export class WindowManager implements CdpTargetResolver {
         validateBrowserNavigationUrl(initialUrl, {
           allowedLocalRoot: existing.allowedLocalRoot,
           homeDirectory: this.homeDirectory,
+          ...this.pathGuardOptions(),
         });
       }
 
@@ -1249,6 +1373,7 @@ export class WindowManager implements CdpTargetResolver {
         const validUrl = validateBrowserNavigationUrl(preservedUrl, {
           allowedLocalRoot: existing.allowedLocalRoot,
           homeDirectory: this.homeDirectory,
+          ...this.pathGuardOptions(),
         });
         existing.lastUrl = validUrl;
         await this.loadUrlSafe(existing, validUrl);
@@ -1594,6 +1719,7 @@ export class WindowManager implements CdpTargetResolver {
         const validUrl = validateBrowserNavigationUrl(url, {
           allowedLocalRoot: tab.allowedLocalRoot,
           homeDirectory: this.homeDirectory,
+          ...this.pathGuardOptions(),
         });
         void this.navigate(
           tab.browserTabId,
@@ -1625,6 +1751,7 @@ export class WindowManager implements CdpTargetResolver {
           targetUrl,
           tab.allowedLocalRoot,
           this.homeDirectory,
+          this.pathGuardOptions(),
         )
       ) {
         first?.preventDefault?.();

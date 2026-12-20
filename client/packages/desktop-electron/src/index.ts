@@ -199,4 +199,5 @@ export {
   type BrowserTabBoundsInput,
   type BrowserTabLoadError,
   type BrowserTabSnapshot,
+  type LocalPathGuardOptions,
 } from './window-manager.js';

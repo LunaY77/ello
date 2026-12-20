@@ -101,16 +101,13 @@ function isLoopbackDiscoveryHostname(hostname: string): boolean {
   return octets[0] === 127;
 }
 
-/** 解析本机 Ello 数据根目录：优先显式 `elloHome` -> `ELLO_DATA_DIR` / `ELLO_HOME` -> `~/.ello`。 */
+/** 解析本机 Ello 数据根目录：优先显式非空 `elloHome` -> `ELLO_DATA_DIR` / `ELLO_HOME` -> `~/.ello`。 */
 export function resolveElloHomeDir(
   elloHome?: string,
   homeDirectory: string | undefined = homedir(),
 ): string | null {
-  if (elloHome !== undefined) {
-    const custom = elloHome.trim();
-    if (custom) return custom;
-    return homeDirectory ? path.join(homeDirectory, '.ello') : null;
-  }
+  const custom = elloHome?.trim();
+  if (custom) return custom;
   const envRoot =
     process.env.ELLO_DATA_DIR?.trim() || process.env.ELLO_HOME?.trim();
   if (envRoot) return envRoot;

@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -14,6 +15,7 @@ import type { ChildProcess } from 'node:child_process';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { createElloDesktopApp } from './main.js';
 import { ManagedElloServerSupervisor } from './managed-server.js';
 import {
   buildBundledServerEnv,
@@ -26,6 +28,8 @@ import {
   resetLoginShellEnvCacheForTests,
   resolveRuntimeBinary,
 } from './runtime-binaries.js';
+import { createMockElectronRuntime } from './test-helpers.js';
+import { resolveElloHomeDir } from './token-store.js';
 
 const tempDirs: string[] = [];
 const httpServers: Server[] = [];
@@ -490,8 +494,207 @@ describe('runtime-binaries', () => {
       expect(spawnedEnv?.ELLO_CLI_BIN).toBe('/bundled/bin/ello');
       expect(spawnedEnv?.ELLO_HOME).toBe(canonicalElloHome);
 
+      // 顺序二次调用 ensureStarted() 必须幂等保持 mode='managed'，绝不误覆盖为 external 或重复 spawn
+      const secondStatus = await supervisor.ensureStarted();
+      expect(secondStatus).toEqual(status);
+      expect(supervisor.hasOwnedProcess()).toBe(true);
+
       await supervisor.stop();
       expect(receivedSignals).toEqual(['SIGTERM']);
+      expect(supervisor.hasOwnedProcess()).toBe(false);
+    });
+
+    it('falls through empty ELLO_DATA_DIR="" to ELLO_HOME without split-brain fallback to ~/.ello', async () => {
+      const fakeUserHome = mkdtempSync(path.join(tmpdir(), 'ello-fake-home-'));
+      const isolatedHome = mkdtempSync(path.join(tmpdir(), 'ello-iso-home-'));
+      tempDirs.push(fakeUserHome, isolatedHome);
+
+      const prevDataDir = process.env.ELLO_DATA_DIR;
+      const prevElloHome = process.env.ELLO_HOME;
+      process.env.ELLO_DATA_DIR = '   ';
+      process.env.ELLO_HOME = isolatedHome;
+      try {
+        expect(resolveElloHomeDir('', fakeUserHome)).toBe(isolatedHome);
+        expect(resolveElloHomeDir(undefined, fakeUserHome)).toBe(isolatedHome);
+      } finally {
+        if (prevDataDir === undefined) {
+          delete process.env.ELLO_DATA_DIR;
+        } else {
+          process.env.ELLO_DATA_DIR = prevDataDir;
+        }
+        if (prevElloHome === undefined) {
+          delete process.env.ELLO_HOME;
+        } else {
+          process.env.ELLO_HOME = prevElloHome;
+        }
+      }
+
+      const srv = createServer((req, res) => {
+        if (req.url === '/healthz') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      httpServers.push(srv);
+      await new Promise<void>((resolve) => {
+        srv.listen(0, '127.0.0.1', () => {
+          resolve();
+        });
+      });
+      const addr = srv.address();
+      if (!addr || typeof addr === 'string') {
+        throw new Error('Expected bound TCP port');
+      }
+      const boundUrl = `http://127.0.0.1:${String(addr.port)}`;
+
+      let spawnedArgs: readonly string[] = [];
+      let spawnedEnv: NodeJS.ProcessEnv | undefined;
+      const fakeChild = new EventEmitter() as ChildProcess & {
+        exitCode: number | null;
+        signalCode: NodeJS.Signals | null;
+        pid: number;
+      };
+      fakeChild.stdout = new PassThrough();
+      fakeChild.stderr = new PassThrough();
+      fakeChild.exitCode = null;
+      fakeChild.signalCode = null;
+      fakeChild.pid = 65432;
+      fakeChild.kill = (signal?: NodeJS.Signals | number) => {
+        const sigName: NodeJS.Signals =
+          typeof signal === 'string' ? signal : 'SIGTERM';
+        fakeChild.signalCode = sigName;
+        setImmediate(() => {
+          fakeChild.emit('exit', null, sigName);
+        });
+        return true;
+      };
+
+      const supervisor = new ManagedElloServerSupervisor({
+        elloHome: '   ',
+        homeDirectory: fakeUserHome,
+        platform: 'darwin',
+        arch: 'arm64',
+        env: {
+          ELLO_DATA_DIR: '',
+          ELLO_HOME: isolatedHome,
+          ELLO_SERVER_BIN: '/bundled/bin/ello-server',
+        },
+        fileExists: (p) => p === '/bundled/bin/ello-server',
+        isPidAlive: (pid) => pid === 65432 && fakeChild.signalCode === null,
+        resolveLoginEnv: () => Promise.resolve({ PATH: '/usr/bin' }),
+        spawnProcess: ((
+          _cmd: string,
+          args: readonly string[],
+          opts: { env?: NodeJS.ProcessEnv },
+        ) => {
+          spawnedArgs = args;
+          spawnedEnv = opts.env;
+          const readyIdx = args.indexOf('--ready-file');
+          const readyFile = readyIdx >= 0 ? args[readyIdx + 1] : undefined;
+          mkdirSync(path.join(isolatedHome, 'run'), { recursive: true });
+          writeFileSync(
+            path.join(isolatedHome, 'run', 'server.json'),
+            JSON.stringify({ url: boundUrl, pid: 65432 }),
+            'utf8',
+          );
+          if (readyFile) {
+            writeFileSync(
+              readyFile,
+              JSON.stringify({ event: 'server_listening', url: boundUrl }),
+              'utf8',
+            );
+          }
+          return fakeChild;
+        }) as unknown as typeof import('node:child_process').spawn,
+      });
+
+      const status = await supervisor.ensureStarted();
+      expect(status.mode).toBe('managed');
+      const canonicalIsolated = realpathSync.native(isolatedHome);
+      expect(spawnedArgs[spawnedArgs.indexOf('--data-dir') + 1]).toBe(
+        canonicalIsolated,
+      );
+      expect(spawnedEnv?.ELLO_HOME).toBe(canonicalIsolated);
+      expect(spawnedEnv?.ELLO_DATA_DIR).toBe(canonicalIsolated);
+      expect(existsSync(path.join(fakeUserHome, '.ello'))).toBe(false);
+
+      await supervisor.stop();
+    });
+
+    it('registers managedChild immediately after spawn so before-quit/stop() before /healthz ready cleanly terminates the child', async () => {
+      const elloHome = mkdtempSync(path.join(tmpdir(), 'ello-preready-'));
+      tempDirs.push(elloHome);
+
+      const receivedSignals: string[] = [];
+      let notifySpawned: (() => void) | null = null;
+      const spawnedPromise = new Promise<void>((resolve) => {
+        notifySpawned = resolve;
+      });
+
+      const fakeChild = new EventEmitter() as ChildProcess & {
+        exitCode: number | null;
+        signalCode: NodeJS.Signals | null;
+        pid: number;
+      };
+      fakeChild.stdout = new PassThrough();
+      fakeChild.stderr = new PassThrough();
+      fakeChild.exitCode = null;
+      fakeChild.signalCode = null;
+      fakeChild.pid = 99123;
+      fakeChild.kill = (signal?: NodeJS.Signals | number) => {
+        const sigName: NodeJS.Signals =
+          typeof signal === 'string' ? signal : 'SIGTERM';
+        receivedSignals.push(sigName);
+        fakeChild.signalCode = sigName;
+        setImmediate(() => {
+          fakeChild.emit('exit', null, sigName);
+        });
+        return true;
+      };
+
+      const mock = createMockElectronRuntime();
+      const appHandle = createElloDesktopApp({
+        runtime: mock.runtime,
+        platform: 'darwin',
+        elloHome,
+        appUrl: 'http://127.0.0.1:4198',
+        enableSingleInstanceLock: false,
+        enableTray: false,
+        manageLocalServer: true,
+        managedServerOptions: {
+          arch: 'arm64',
+          env: { ELLO_SERVER_BIN: '/bundled/bin/ello-server' },
+          fileExists: (p) => p === '/bundled/bin/ello-server',
+          resolveLoginEnv: () => Promise.resolve({ PATH: '/usr/bin' }),
+          // 不写 readyFile，模拟子进程刚 spawn 完尚未到达 /healthz 就绪窗口期
+          spawnProcess: (() => {
+            setImmediate(() => {
+              notifySpawned?.();
+            });
+            return fakeChild;
+          }) as unknown as typeof import('node:child_process').spawn,
+        },
+      });
+
+      const startPromise = appHandle.start();
+      await spawnedPromise;
+
+      // 在 /healthz 尚未就绪时已登记托管句柄，触发 before-quit 必须 preventDefault 并发送且仅发送一次 SIGTERM
+      expect(appHandle.managedServer.hasOwnedProcess()).toBe(true);
+      const quitDecision = mock.triggerBeforeQuit();
+      expect(quitDecision.prevented).toBe(true);
+
+      await startPromise;
+      await appHandle.dispose();
+      expect(receivedSignals).toEqual(['SIGTERM']);
+      expect(appHandle.managedServer.hasOwnedProcess()).toBe(false);
+      expect(appHandle.managedServer.getStatus()).toEqual({
+        mode: 'skipped',
+        reason: 'disposed',
+      });
     });
   });
 });

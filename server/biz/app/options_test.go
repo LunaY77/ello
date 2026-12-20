@@ -51,6 +51,23 @@ func TestDefaultConfigAndResolvePathsUnifyHomeElloWithoutCWDDrift(t *testing.T) 
 	if memDataDir != wantDataDir {
 		t.Fatalf("ResolvePaths(:memory:) dataDir = %q, want %q", memDataDir, wantDataDir)
 	}
+
+	// ExpandHomePath normalizes forward slashes and redundant dot/slash segments
+	// into clean OS-native paths while preserving "" and ":memory:" verbatim.
+	slashInput := filepath.ToSlash(filepath.Join(fakeHome, "nested", "sub")) + "//../ello.db"
+	wantCleaned := filepath.Join(fakeHome, "nested", "ello.db")
+	if got := constants.ExpandHomePath(slashInput); got != wantCleaned {
+		t.Fatalf("ExpandHomePath(%q) = %q, want %q", slashInput, got, wantCleaned)
+	}
+	if got := constants.ExpandHomePath(`~\win-sub\ello.db`); got != filepath.Join(fakeHome, "win-sub", "ello.db") {
+		t.Fatalf("ExpandHomePath(win tilde) = %q, want %q", got, filepath.Join(fakeHome, "win-sub", "ello.db"))
+	}
+	if got := constants.ExpandHomePath(":memory:"); got != ":memory:" {
+		t.Fatalf("ExpandHomePath(:memory:) = %q, want :memory:", got)
+	}
+	if got := constants.ExpandHomePath("   "); got != "" {
+		t.Fatalf("ExpandHomePath(blank) = %q, want empty", got)
+	}
 }
 
 func TestLoadEffectiveConfigPrecedenceAndYAMLTemplates(t *testing.T) {

@@ -172,7 +172,11 @@ export function readSafeLocalTextFile(
   if (isSensitiveLocalPath(normalized)) {
     throw new Error('Refused to read sensitive credential or key file');
   }
-  const realPath = realpathSync(normalized);
+  const resolveReal =
+    typeof realpathSync.native === 'function'
+      ? realpathSync.native
+      : realpathSync;
+  const realPath = resolveReal(normalized);
   if (isSensitiveLocalPath(realPath)) {
     throw new Error('Refused to read sensitive credential or key file');
   }

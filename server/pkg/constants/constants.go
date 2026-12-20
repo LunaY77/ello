@@ -77,7 +77,8 @@ func ResolveUserHomeDir() string {
 }
 
 // ExpandHomePath expands a leading "~" or "~/..." ("~\\...") prefix against
-// ResolveUserHomeDir(), returning trimmed paths without home prefixes unchanged.
+// ResolveUserHomeDir() and normalizes non-memory file paths into clean
+// OS-native separators across POSIX and Windows.
 func ExpandHomePath(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == ":memory:" {
@@ -85,16 +86,20 @@ func ExpandHomePath(raw string) string {
 	}
 	if trimmed == "~" {
 		if home := ResolveUserHomeDir(); home != "" {
-			return home
+			return filepath.Clean(filepath.FromSlash(home))
 		}
-		return trimmed
+		return filepath.Clean(filepath.FromSlash(trimmed))
 	}
 	if strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) {
 		if home := ResolveUserHomeDir(); home != "" {
-			return filepath.Join(home, trimmed[2:])
+			subPath := strings.ReplaceAll(trimmed[2:], `\`, "/")
+			return filepath.Join(
+				filepath.Clean(filepath.FromSlash(home)),
+				filepath.FromSlash(subPath),
+			)
 		}
 	}
-	return trimmed
+	return filepath.Clean(filepath.FromSlash(trimmed))
 }
 
 // DefaultDataDir resolves the default Ello runtime data directory, honoring

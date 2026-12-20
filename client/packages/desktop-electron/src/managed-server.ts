@@ -22,8 +22,15 @@ import {
   DEFAULT_LOCAL_API_PORT,
   parseServerDiscoveryJson,
   readLocalServerDiscovery,
-  resolveElloHomeDir,
 } from './token-store.js';
+
+function resolveNativeRealpath(rawPath: string): string {
+  const nativeFn =
+    typeof realpathSync.native === 'function'
+      ? realpathSync.native
+      : realpathSync;
+  return nativeFn(rawPath);
+}
 
 const DEFAULT_LISTEN_ADDR = `127.0.0.1:${DEFAULT_LOCAL_API_PORT}`;
 const DEFAULT_INTERNAL_ADDR = '127.0.0.1:0';
@@ -205,6 +212,10 @@ function tryReadReadyUrl(readyFile: string): string | null {
  */
 export class ManagedElloServerSupervisor {
   private readonly options: ManagedElloServerOptions;
+  private readonly terminatingChildren = new WeakMap<
+    ChildProcess,
+    Promise<void>
+  >();
   private managedChild: ChildProcess | null = null;
   private startupPromise: Promise<ManagedServerStatus> | null = null;
   private stopped = false;
@@ -222,7 +233,7 @@ export class ManagedElloServerSupervisor {
     return this.status;
   }
 
-  /** 当前是否持有由本实例亲自拉起且仍在运行的托管 `ello-server` 子进程。 */
+  /** 当前是否持有由本实例亲自拉起且仍在运行的托管 `ello-server` 子进程（含 `/healthz` 就绪前窗口期）。 */
   hasOwnedProcess(): boolean {
     return (
       this.managedChild !== null &&
@@ -235,10 +246,13 @@ export class ManagedElloServerSupervisor {
     return this.stopped;
   }
 
-  /** 确保本机 `ello-server` 可用（优先复用已运行守护进程，缺失时托管拉起）。 */
+  /** 确保本机 `ello-server` 可用（若已持有存活托管子进程则幂等返回，否则优先复用外部守护进程、缺失时托管拉起）。 */
   ensureStarted(): Promise<ManagedServerStatus> {
     if (this.stopped) {
       this.status = { mode: 'skipped', reason: 'disposed' };
+      return Promise.resolve(this.status);
+    }
+    if (this.hasOwnedProcess() && this.status.mode === 'managed') {
       return Promise.resolve(this.status);
     }
     if (!this.startupPromise) {
@@ -250,11 +264,16 @@ export class ManagedElloServerSupervisor {
   }
 
   /**
-   * 停止由当前实例托管拉起的 `ello-server` 子进程。
+   * 停止由当前实例托管拉起的 `ello-server` 子进程（含刚 `spawn` 尚未通过 `/healthz` 的启动期子进程）。
    * 若当前附着的是外部已运行守护进程（`mode === 'external'`），仅断开引用，绝不向外部 PID 发信号。
    */
   async stop(): Promise<void> {
     this.stopped = true;
+    const inFlightChild = this.managedChild;
+    if (inFlightChild) {
+      this.managedChild = null;
+      await this.terminateOwnedChild(inFlightChild);
+    }
     if (this.startupPromise) {
       try {
         await this.startupPromise;
@@ -333,13 +352,17 @@ export class ManagedElloServerSupervisor {
 
     const homeDirectory = this.options.homeDirectory ?? homedir();
     const elloHomeInput =
-      this.options.elloHome ??
-      env.ELLO_DATA_DIR?.trim() ??
-      env.ELLO_HOME?.trim();
+      this.options.elloHome?.trim() ||
+      env.ELLO_DATA_DIR?.trim() ||
+      env.ELLO_HOME?.trim() ||
+      undefined;
+    const resolvedElloHome =
+      elloHomeInput ??
+      (homeDirectory.trim() ? path.join(homeDirectory, '.ello') : null);
 
     // 1. 优先复用 $ELLO_HOME/run/server.json 中存活且 /healthz 可达的本机服务
     const existing = await this.tryAttachExternalServer(
-      elloHomeInput,
+      resolvedElloHome ?? undefined,
       homeDirectory,
     );
     if (existing) {
@@ -372,7 +395,6 @@ export class ManagedElloServerSupervisor {
       return this.status;
     }
 
-    const resolvedElloHome = resolveElloHomeDir(elloHomeInput, homeDirectory);
     if (!resolvedElloHome) {
       this.status = {
         mode: 'skipped',
@@ -395,7 +417,7 @@ export class ManagedElloServerSupervisor {
         mkdirSync(resolvedElloHome, { recursive: true, mode: 0o700 });
       }
       try {
-        canonicalElloHome = realpathSync(resolvedElloHome);
+        canonicalElloHome = resolveNativeRealpath(resolvedElloHome);
       } catch {
         canonicalElloHome = resolvedElloHome;
       }
@@ -441,6 +463,11 @@ export class ManagedElloServerSupervisor {
       this.options.internalAddr?.trim() ||
       env.ELLO_INTERNAL_ADDR?.trim() ||
       DEFAULT_INTERNAL_ADDR;
+
+    if (this.isStopped()) {
+      this.status = { mode: 'skipped', reason: 'disposed' };
+      return this.status;
+    }
 
     const readyDir = mkdtempSync(path.join(tmpdir(), 'ello-desktop-ready-'));
     const readyFile = path.join(readyDir, 'ready.json');
@@ -493,6 +520,14 @@ export class ManagedElloServerSupervisor {
       return this.status;
     }
 
+    // spawn 成功后立即登记托管句柄，确保在 /healthz 就绪前触发 before-quit / stop() 也能精准回收子进程。
+    this.managedChild = child;
+    child.once('exit', () => {
+      if (this.managedChild === child) {
+        this.managedChild = null;
+      }
+    });
+
     // 持续排空 stdout/stderr，避免长跑守护进程因 64KB 管道缓冲满而阻塞挂起
     child.stdout?.on('data', () => undefined);
     child.stdout?.on('error', () => undefined);
@@ -514,6 +549,9 @@ export class ManagedElloServerSupervisor {
     try {
       while (Date.now() < deadline) {
         if (this.isStopped()) {
+          if (this.managedChild === child) {
+            this.managedChild = null;
+          }
           await this.terminateOwnedChild(child);
           this.status = { mode: 'skipped', reason: 'disposed' };
           return this.status;
@@ -552,16 +590,13 @@ export class ManagedElloServerSupervisor {
                 ? Number.parseInt(parsedUrl.port, 10)
                 : DEFAULT_LOCAL_API_PORT);
             if (this.isStopped()) {
+              if (this.managedChild === child) {
+                this.managedChild = null;
+              }
               await this.terminateOwnedChild(child);
               this.status = { mode: 'skipped', reason: 'disposed' };
               return this.status;
             }
-            this.managedChild = child;
-            child.once('exit', () => {
-              if (this.managedChild === child) {
-                this.managedChild = null;
-              }
-            });
             this.status = {
               mode: 'managed',
               url: parsedUrl.origin,
@@ -584,11 +619,19 @@ export class ManagedElloServerSupervisor {
         `Timed out after ${String(readyTimeoutMs)}ms waiting for managed ello-server readiness`,
       );
     } catch (err) {
+      if (this.managedChild === child) {
+        this.managedChild = null;
+      }
       await this.terminateOwnedChild(child);
+
+      if (this.isStopped()) {
+        this.status = { mode: 'skipped', reason: 'disposed' };
+        return this.status;
+      }
 
       // 若并发存在另一实例率先抢占了端口并发布了有效 run/server.json，无缝复用外部实例
       const concurrent = await this.tryAttachExternalServer(
-        resolvedElloHome,
+        canonicalElloHome,
         homeDirectory,
       );
       if (concurrent) {
@@ -622,16 +665,27 @@ export class ManagedElloServerSupervisor {
     }
   }
 
-  private async terminateOwnedChild(child: ChildProcess): Promise<void> {
+  private terminateOwnedChild(child: ChildProcess): Promise<void> {
     if (
       child.exitCode !== null ||
       child.signalCode !== null ||
       typeof child.pid !== 'number' ||
       child.pid <= 0
     ) {
-      return;
+      return Promise.resolve();
     }
+    const existing = this.terminatingChildren.get(child);
+    if (existing) {
+      return existing;
+    }
+    const promise = this.runTerminateOwnedChild(child).finally(() => {
+      this.terminatingChildren.delete(child);
+    });
+    this.terminatingChildren.set(child, promise);
+    return promise;
+  }
 
+  private async runTerminateOwnedChild(child: ChildProcess): Promise<void> {
     const shutdownTimeoutMs = Math.max(
       100,
       this.options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS,
