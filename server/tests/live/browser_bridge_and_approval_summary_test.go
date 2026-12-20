@@ -1834,9 +1834,12 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 	}
 	captureExitCmd := func(cmd string) string {
 		if runtime.GOOS == "windows" {
-			return fmt.Sprintf(`%s & echo EXIT_CODE=%%ERRORLEVEL%%`, cmd)
+			return fmt.Sprintf(`%s; Write-Output ("EXIT_CODE=" + $LASTEXITCODE)`, cmd)
 		}
 		return fmt.Sprintf(`%s; rc=$?; echo "EXIT_CODE=$rc"`, cmd)
+	}
+	psQuote := func(s string) string {
+		return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 	}
 
 	llmServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1955,8 +1958,12 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 		case 3, 4, 5:
 			idx := curTurn - 3
 			outFile := filepath.Join(shotDir, fmt.Sprintf("shot-%d.png", idx))
+			outArg := fmt.Sprintf("%q", outFile)
+			if runtime.GOOS == "windows" {
+				outArg = psQuote(outFile)
+			}
 			writeChunk(toolCallSSE(fmt.Sprintf("i-%d", curTurn), fmt.Sprintf("c_shot_%d", idx),
-				fmt.Sprintf(`ello browser action --tab-id %s --action screenshot --out %q --json`, tid, outFile)))
+				fmt.Sprintf(`ello browser action --tab-id %s --action screenshot --out %s --json`, tid, outArg)))
 		case 6:
 			writeChunk(toolCallSSE("i-6", "c_resume_idle", captureExitCmd(
 				fmt.Sprintf(`ello browser handoff-resume --tab-id %s --action completed --json`, tid))))
@@ -1985,23 +1992,35 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 			writeChunk(toolCallSSE("i-14", "c_resume_ok",
 				fmt.Sprintf(`ello browser handoff-resume --tab-id %s --action completed --json`, tid)))
 		case 15:
-			osCmd := `printf 'ONESHOT_L1_OK\n'`
 			if runtime.GOOS == "windows" {
-				osCmd = `echo ONESHOT_L1_OK`
+				writeChunk(toolCallSSE("i-15", "c_os_run",
+					`ello space terminal run --name oneshot-l1 --cmd "Write-Output 'ONESHOT_L1_OK'" --wait-pattern ONESHOT_L1_OK --lease session --json`))
+			} else {
+				writeChunk(toolCallSSE("i-15", "c_os_run",
+					fmt.Sprintf(`ello space terminal run --name oneshot-l1 --cmd %q --wait-pattern ONESHOT_L1_OK --lease session --json`, `printf 'ONESHOT_L1_OK\n'`)))
 			}
-			writeChunk(toolCallSSE("i-15", "c_os_run",
-				fmt.Sprintf(`ello space terminal run --name oneshot-l1 --cmd %q --wait-pattern ONESHOT_L1_OK --lease session --json`, osCmd)))
 		case 16:
 			sleepThenList := fmt.Sprintf(`sleep 0.3 && %q -fetch-list`, listenerBin)
 			if runtime.GOOS == "windows" {
-				sleepThenList = fmt.Sprintf(`ping -n 2 127.0.0.1 >nul && %q -fetch-list`, listenerBin)
+				sleepThenList = fmt.Sprintf(`Start-Sleep -Milliseconds 400; & %s -fetch-list`, psQuote(listenerBin))
 			}
 			writeChunk(toolCallSSE("i-16", "c_os_list", sleepThenList))
 		case 17:
-			writeChunk(toolCallSSE("i-17", "c_tcp_run",
-				fmt.Sprintf(`ello space terminal run --name tcp-l1 --cmd %q --wait-pattern "LIVE_LISTEN_PORT=[0-9]+" --lease session --json`, listenerBin)))
+			if runtime.GOOS == "windows" {
+				// Inner PTY runs PowerShell: invoke compiled helper via '&' call operator.
+				inner := fmt.Sprintf(`& %s`, psQuote(listenerBin))
+				writeChunk(toolCallSSE("i-17", "c_tcp_run",
+					fmt.Sprintf(`ello space terminal run --name tcp-l1 --cmd "%s" --wait-pattern "LIVE_LISTEN_PORT=[0-9]+" --lease session --json`, inner)))
+			} else {
+				writeChunk(toolCallSSE("i-17", "c_tcp_run",
+					fmt.Sprintf(`ello space terminal run --name tcp-l1 --cmd %q --wait-pattern "LIVE_LISTEN_PORT=[0-9]+" --lease session --json`, listenerBin)))
+			}
 		case 18:
-			writeChunk(toolCallSSE("i-18", "c_tcp_list", fmt.Sprintf(`%q -fetch-list`, listenerBin)))
+			fetchCmd := fmt.Sprintf(`%q -fetch-list`, listenerBin)
+			if runtime.GOOS == "windows" {
+				fetchCmd = fmt.Sprintf(`& %s -fetch-list`, psQuote(listenerBin))
+			}
+			writeChunk(toolCallSSE("i-18", "c_tcp_list", fetchCmd))
 		case 19:
 			writeChunk(toolCallSSE("i-19", "c_tcp_clean", fmt.Sprintf(`ello space cleanup --lease-id %s --json`, lid)))
 		default:
@@ -2071,7 +2090,7 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 
 	select {
 	case <-doneCh:
-	case <-time.After(90 * time.Second):
+	case <-time.After(150 * time.Second):
 		t.Fatalf("timed out waiting for Issue 355 L1 verification\nlogs:\n%s", srv.CombinedLogs())
 	}
 

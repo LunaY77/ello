@@ -3,7 +3,6 @@ package terminal
 import (
 	"context"
 	"fmt"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -66,9 +65,16 @@ func TestServiceReadTailOutputExitHookAndKillTerminal(t *testing.T) {
 	}
 
 	// 1. One-shot command triggers exit hook and retains redacted tail output.
+	shellLower := strings.ToLower(shellBasename(resolvedShell))
 	oneShotCmd := "echo LINE_ONE && echo SECRET_tok_abc123456789"
-	if runtime.GOOS == "windows" {
+	sleepCmd := "sleep 30"
+	switch shellLower {
+	case "pwsh.exe", "powershell.exe", "pwsh", "powershell":
+		oneShotCmd = "Write-Output 'LINE_ONE'; Write-Output 'SECRET_tok_abc123456789'"
+		sleepCmd = "Start-Sleep -Seconds 30"
+	case "cmd.exe", "cmd":
 		oneShotCmd = "echo LINE_ONE & echo SECRET_tok_abc123456789"
+		sleepCmd = "ping -n 30 127.0.0.1 >nul"
 	}
 	snap1, err := svc.CreateTerminal(ctx, CreateInput{
 		WorktreeID:   "wt_ops_1",
@@ -101,10 +107,6 @@ func TestServiceReadTailOutputExitHookAndKillTerminal(t *testing.T) {
 	}
 
 	// 2. KillTerminal gracefully terminates a long-running process group.
-	sleepCmd := "sleep 30"
-	if runtime.GOOS == "windows" {
-		sleepCmd = "ping -n 30 127.0.0.1 >nul"
-	}
 	snap2, err := svc.CreateTerminal(ctx, CreateInput{
 		WorktreeID:   "wt_ops_1",
 		WorktreePath: wtDir,

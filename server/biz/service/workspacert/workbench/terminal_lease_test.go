@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,37 +48,79 @@ func TestHelperListenProcess(t *testing.T) {
 	}
 }
 
-func buildTestHelperListenCmd(t *testing.T) string {
+type testShellCmds struct {
+	kind string // "powershell", "cmd", or "posix"
+}
+
+func newTestShellCmds(t *testing.T, defaultShell string) testShellCmds {
+	t.Helper()
+	resolved, err := wsterm.ResolveShell("", defaultShell)
+	if err != nil {
+		t.Fatalf("ResolveShell: %v", err)
+	}
+	norm := strings.ReplaceAll(resolved, `\`, "/")
+	base := norm
+	if idx := strings.LastIndex(norm, "/"); idx >= 0 {
+		base = norm[idx+1:]
+	}
+	switch strings.ToLower(base) {
+	case "pwsh.exe", "powershell.exe", "pwsh", "powershell":
+		return testShellCmds{kind: "powershell"}
+	case "cmd.exe", "cmd":
+		return testShellCmds{kind: "cmd"}
+	default:
+		return testShellCmds{kind: "posix"}
+	}
+}
+
+func (s testShellCmds) listenHelper(t *testing.T) string {
 	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
 	}
-	if runtime.GOOS == "windows" {
+	switch s.kind {
+	case "powershell":
+		escaped := strings.ReplaceAll(exe, "'", "''")
+		return fmt.Sprintf("$env:ELLO_WB_TEST_LISTEN_HELPER='1'; & '%s' '-test.run=^TestHelperListenProcess$'", escaped)
+	case "cmd":
 		return fmt.Sprintf(`set ELLO_WB_TEST_LISTEN_HELPER=1 && "%s" -test.run=^TestHelperListenProcess$`, exe)
+	default:
+		return fmt.Sprintf(`ELLO_WB_TEST_LISTEN_HELPER=1 %q -test.run=^TestHelperListenProcess$`, exe)
 	}
-	return fmt.Sprintf(`ELLO_WB_TEST_LISTEN_HELPER=1 %q -test.run=^TestHelperListenProcess$`, exe)
 }
 
-func buildOneShotCmd(msg string, exitCode int) string {
-	if runtime.GOOS == "windows" {
-		return fmt.Sprintf(`echo %s & exit /b %d`, msg, exitCode)
+func (s testShellCmds) oneShot(msg string, exitCode int) string {
+	switch s.kind {
+	case "powershell":
+		return fmt.Sprintf("Write-Output '%s'; exit %d", msg, exitCode)
+	case "cmd":
+		return fmt.Sprintf("echo %s & exit %d", msg, exitCode)
+	default:
+		return fmt.Sprintf("printf '%s\\n'; exit %d", msg, exitCode)
 	}
-	return fmt.Sprintf(`printf '%s\n'; exit %d`, msg, exitCode)
 }
 
-func buildDelayedOneShotCmd(msg string) string {
-	if runtime.GOOS == "windows" {
-		return fmt.Sprintf(`ping -n 2 127.0.0.1 >nul & echo %s`, msg)
+func (s testShellCmds) delayedOneShot(msg string) string {
+	switch s.kind {
+	case "powershell":
+		return fmt.Sprintf("Start-Sleep -Milliseconds 150; Write-Output '%s'", msg)
+	case "cmd":
+		return fmt.Sprintf("ping -n 2 127.0.0.1 >nul & echo %s", msg)
+	default:
+		return fmt.Sprintf("sleep 0.15; printf '%s\\n'", msg)
 	}
-	return fmt.Sprintf(`sleep 0.15; printf '%s\n'`, msg)
 }
 
-func buildKeepAliveCmd(marker string) string {
-	if runtime.GOOS == "windows" {
-		return fmt.Sprintf(`echo %s & ping -n 30 127.0.0.1 >nul`, marker)
+func (s testShellCmds) keepAlive(marker string) string {
+	switch s.kind {
+	case "powershell":
+		return fmt.Sprintf("Write-Output '%s'; Start-Sleep -Seconds 30", marker)
+	case "cmd":
+		return fmt.Sprintf("echo %s & ping -n 30 127.0.0.1 >nul", marker)
+	default:
+		return fmt.Sprintf("printf '%s\\n'; sleep 30", marker)
 	}
-	return fmt.Sprintf(`printf '%s\n'; sleep 30`, marker)
 }
 
 func TestWorkbenchTerminalReadWaitKillAndAutoLeaseReconcile(t *testing.T) {
@@ -90,6 +131,7 @@ func TestWorkbenchTerminalReadWaitKillAndAutoLeaseReconcile(t *testing.T) {
 
 	termSvc := wsterm.NewService(wsterm.ServiceConfig{})
 	defer func() { _ = termSvc.Close() }()
+	sh := newTestShellCmds(t, termSvc.DefaultShell())
 
 	reg := eventbus.NewInMemorySecretRegistry(0, 0, "wb_read_secret_424242")
 	redactor := eventbus.NewSecretRedactor(eventbus.WithRegistry(reg))
@@ -116,7 +158,7 @@ func TestWorkbenchTerminalReadWaitKillAndAutoLeaseReconcile(t *testing.T) {
 	// 1. TerminalRun(WaitExit=true): waits for one-shot script to exit naturally
 	//    (including non-zero exit code 3), returns redacted tail_output, and auto-releases lease.
 	waitExitRes, err := wb.TerminalRun(ctx, caller, SpaceTerminalRunRequest{
-		Cmd:      buildOneShotCmd("BUILD_OK_wb_read_secret_424242", 3),
+		Cmd:      sh.oneShot("BUILD_OK_wb_read_secret_424242", 3),
 		Name:     "build-oneshot",
 		WaitExit: true,
 		Timeout:  10 * time.Second,
@@ -139,14 +181,14 @@ func TestWorkbenchTerminalReadWaitKillAndAutoLeaseReconcile(t *testing.T) {
 	//     and WaitExit with an unmatched WaitPattern must fail with WorkbenchProbeFailed.
 	badPort := 54321
 	if _, err := wb.TerminalRun(ctx, caller, SpaceTerminalRunRequest{
-		Cmd:      buildOneShotCmd("NOOP", 0),
+		Cmd:      sh.oneShot("NOOP", 0),
 		WaitExit: true,
 		WaitPort: &badPort,
 	}); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected ValidationError for TerminalRun WaitExit+WaitPort, got %v", err)
 	}
 	if _, err := wb.TerminalRun(ctx, caller, SpaceTerminalRunRequest{
-		Cmd:      buildOneShotCmd("NOOP", 0),
+		Cmd:      sh.oneShot("NOOP", 0),
 		WaitExit: true,
 		WaitHTTP: "http://127.0.0.1:54321/health",
 	}); !errors.Is(err, errno.ValidationError) {
@@ -160,7 +202,7 @@ func TestWorkbenchTerminalReadWaitKillAndAutoLeaseReconcile(t *testing.T) {
 		t.Fatalf("expected ValidationError for TerminalWait WaitExit+WaitPort, got %v", err)
 	}
 	if _, err := wb.TerminalRun(ctx, caller, SpaceTerminalRunRequest{
-		Cmd:         buildOneShotCmd("ONLY_OTHER_TEXT", 0),
+		Cmd:         sh.oneShot("ONLY_OTHER_TEXT", 0),
 		Name:        "unmatched-wait-exit",
 		WaitExit:    true,
 		WaitPattern: "MUST_MATCH_THIS_REGEX",
@@ -196,7 +238,7 @@ func TestWorkbenchTerminalReadWaitKillAndAutoLeaseReconcile(t *testing.T) {
 	// 2. Async one-shot command without WaitExit: TerminalWait(WaitExit=true) waits for exit,
 	//    and ListSpace shows 0 active zombie leases while exposing rich TerminalView fields.
 	asyncRes, err := wb.TerminalRun(ctx, caller, SpaceTerminalRunRequest{
-		Cmd:   buildDelayedOneShotCmd("ASYNC_DONE_MARKER"),
+		Cmd:   sh.delayedOneShot("ASYNC_DONE_MARKER"),
 		Name:  "async-script",
 		Lease: proc.LeaseLevelSession,
 	})
@@ -238,7 +280,7 @@ func TestWorkbenchTerminalReadWaitKillAndAutoLeaseReconcile(t *testing.T) {
 	//    - ListSpace shows active lease + rich TerminalView (alive=true, pgid>0, cmd, started_at, ports)
 	//    - TerminalKill gracefully stops process group, releases lease, and reports real released_ports.
 	listenRun, err := wb.TerminalRun(ctx, caller, SpaceTerminalRunRequest{
-		Cmd:         buildTestHelperListenCmd(t),
+		Cmd:         sh.listenHelper(t),
 		Name:        "real-tcp-srv",
 		WaitPattern: `LISTENING_PORT=\d+`,
 		Timeout:     15 * time.Second,
@@ -304,6 +346,7 @@ func TestWorkbenchSpaceCleanupReportSnakeCaseAndRealReleasedPorts(t *testing.T) 
 
 	termSvc := wsterm.NewService(wsterm.ServiceConfig{})
 	defer func() { _ = termSvc.Close() }()
+	sh := newTestShellCmds(t, termSvc.DefaultShell())
 
 	wb := NewService(ServiceConfig{
 		ElloHome:      tmp,
@@ -318,7 +361,7 @@ func TestWorkbenchSpaceCleanupReportSnakeCaseAndRealReleasedPorts(t *testing.T) 
 	}
 
 	runRes, err := wb.TerminalRun(ctx, caller, SpaceTerminalRunRequest{
-		Cmd:         buildTestHelperListenCmd(t),
+		Cmd:         sh.listenHelper(t),
 		Name:        "cleanup-tcp-srv",
 		WaitPattern: `LISTENING_PORT=\d+`,
 		Timeout:     15 * time.Second,
@@ -423,6 +466,7 @@ func TestWorkbenchStageAndBrowserOpenManagedBrowserOpenerAndNoOpen(t *testing.T)
 
 	termSvc := wsterm.NewService(wsterm.ServiceConfig{})
 	defer func() { _ = termSvc.Close() }()
+	sh := newTestShellCmds(t, termSvc.DefaultShell())
 
 	sessPub := &recordingSessionPub{}
 	opener := &fakeManagedBrowserOpener{}
@@ -459,7 +503,7 @@ func TestWorkbenchStageAndBrowserOpenManagedBrowserOpenerAndNoOpen(t *testing.T)
 	// 1. Stage with NoOpen=true starts terminal without calling ManagedBrowserOpener
 	//    or emitting a browser open_tab command.
 	noOpenStage, err := wb.Stage(ctx, caller, SpaceStageRequest{
-		Cmd:         buildKeepAliveCmd("STAGE_NO_OPEN_OK"),
+		Cmd:         sh.keepAlive("STAGE_NO_OPEN_OK"),
 		Name:        "bg-service",
 		WaitPattern: "STAGE_NO_OPEN_OK",
 		NoOpen:      true,
@@ -483,7 +527,7 @@ func TestWorkbenchStageAndBrowserOpenManagedBrowserOpenerAndNoOpen(t *testing.T)
 
 	// 2. Stage with NoOpen=false invokes ManagedBrowserOpener and returns real BrowserTabID + Reused=false.
 	stage1, err := wb.Stage(ctx, caller, SpaceStageRequest{
-		Cmd:         buildKeepAliveCmd("STAGE_NO_OPEN_OK"),
+		Cmd:         sh.keepAlive("STAGE_NO_OPEN_OK"),
 		Name:        "bg-service",
 		Reuse:       true,
 		URL:         "http://127.0.0.1:5173/home",

@@ -42,6 +42,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -54,8 +55,9 @@ import (
 )
 
 const (
-	// cdpStartupTimeout caps waiting for Chromium to emit its DevTools WS URL.
-	cdpStartupTimeout = 15 * time.Second
+	// cdpStartupTimeout caps waiting for Chromium to emit its DevTools WS URL
+	// or write DevToolsActivePort (30s accommodates cold starts on CI VMs).
+	cdpStartupTimeout = 30 * time.Second
 	// cdpReadLimitBytes allows high-DPI PNG screenshot responses up to 32 MiB.
 	cdpReadLimitBytes = 32 << 20
 	// cdpNavLoadTimeout caps waiting for Page.loadEventFired after navigation.
@@ -310,7 +312,8 @@ func startCDPSession(
 	}
 
 	// Headless launch flags:
-	//   --headless=new / --disable-gpu: zero visible host browser windows.
+	//   --headless=new / --disable-gpu / --disable-dev-shm-usage: zero visible
+	//     host browser windows and safe shared-memory sizing on Linux CI VMs.
 	//   --use-mock-keychain / --password-store=basic: avoid macOS Keychain &
 	//     Linux Secret Service stalls when HOME is an isolated directory.
 	//   --proxy-bypass-list=<-loopback>: never route local test/preview traffic
@@ -320,6 +323,7 @@ func startCDPSession(
 	args := []string{
 		"--headless=new",
 		"--disable-gpu",
+		"--disable-dev-shm-usage",
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--disable-background-networking",
@@ -333,8 +337,19 @@ func startCDPSession(
 		"--remote-debugging-port=0",
 		"--remote-debugging-address=127.0.0.1",
 		"--user-data-dir=" + profileDir,
-		"about:blank",
 	}
+	if linuxNeedsNoSandbox() {
+		// Linux hosts where AppArmor or container policies disable unprivileged
+		// user namespaces cannot bootstrap Chromium's zygote sandbox. Never add
+		// these flags on macOS or Windows.
+		args = append(args, "--no-sandbox", "--disable-setuid-sandbox")
+	}
+	args = append(args, "about:blank")
+
+	// Clear any stale DevToolsActivePort file from a prior run in this profileDir
+	// before launching so DevToolsActivePort polling only accepts the new process.
+	_ = os.Remove(filepath.Join(profileDir, "DevToolsActivePort"))
+
 	cmd := exec.Command(chromeBin, args...)
 	cmd.Env = buildCleanDriverEnv(os.Environ())
 	guard.ConfigureCmd(cmd)
@@ -363,7 +378,7 @@ func startCDPSession(
 		_ = cmd.Wait()
 	}()
 
-	browserWSURL, err := readDevToolsWSURL(ctx, stderrPipe, cdpStartupTimeout)
+	browserWSURL, err := readDevToolsWSURL(ctx, stderrPipe, profileDir, cdpStartupTimeout)
 	if err != nil {
 		_, _ = guard.Terminate(context.WithoutCancel(ctx), defaultProcessStopGrace)
 		<-waitDone
@@ -429,10 +444,38 @@ func startCDPSession(
 	return s, nil
 }
 
-// readDevToolsWSURL parses the loopback DevTools WebSocket endpoint from
-// Chromium's stderr stream and continues draining stderr in the background so
-// Chromium never blocks on a full OS pipe buffer.
-func readDevToolsWSURL(ctx context.Context, r io.ReadCloser, timeout time.Duration) (string, error) {
+// linuxNeedsNoSandbox reports whether the current Linux host restricts
+// unprivileged user namespaces (for example Ubuntu 23.10+/24.04 AppArmor,
+// Docker containers, or GitHub Actions runners) so Chromium needs --no-sandbox.
+// Always returns false on macOS and Windows.
+func linuxNeedsNoSandbox() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("GITHUB_ACTIONS")), "true") {
+		return true
+	}
+	if _, err := os.Stat("/.dockerenv"); err == nil {
+		return true
+	}
+	if raw, err := os.ReadFile("/proc/sys/kernel/apparmor_restrict_unprivileged_userns"); err == nil {
+		if strings.TrimSpace(string(raw)) == "1" {
+			return true
+		}
+	}
+	if raw, err := os.ReadFile("/proc/sys/kernel/unprivileged_userns_clone"); err == nil {
+		if strings.TrimSpace(string(raw)) == "0" {
+			return true
+		}
+	}
+	return false
+}
+
+// readDevToolsWSURL discovers the loopback DevTools WebSocket endpoint either
+// from Chromium's stderr stream or from <profileDir>/DevToolsActivePort
+// (handling buffered stderr on Windows CI), while continuing to drain stderr
+// in the background so Chromium never blocks on a full OS pipe buffer.
+func readDevToolsWSURL(ctx context.Context, r io.ReadCloser, profileDir string, timeout time.Duration) (string, error) {
 	urlCh := make(chan string, 1)
 	errCh := make(chan error, 1)
 	go func() {
@@ -443,7 +486,10 @@ func readDevToolsWSURL(ctx context.Context, r io.ReadCloser, timeout time.Durati
 		for scanner.Scan() {
 			line := scanner.Text()
 			if m := devToolsListeningRe.FindStringSubmatch(line); len(m) > 1 {
-				urlCh <- m[1]
+				select {
+				case urlCh <- m[1]:
+				default:
+				}
 				_, _ = io.Copy(io.Discard, r)
 				return
 			}
@@ -454,18 +500,66 @@ func readDevToolsWSURL(ctx context.Context, r io.ReadCloser, timeout time.Durati
 		errCh <- fmt.Errorf("DevTools endpoint not reported (stderr=%q)", strings.Join(tail, " | "))
 	}()
 
+	activePortPath := ""
+	if strings.TrimSpace(profileDir) != "" {
+		activePortPath = filepath.Join(profileDir, "DevToolsActivePort")
+	}
+
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
-	select {
-	case wsURL := <-urlCh:
-		return wsURL, nil
-	case err := <-errCh:
-		return "", err
-	case <-timer.C:
-		return "", fmt.Errorf("timed out after %s waiting for DevTools endpoint", timeout)
-	case <-ctx.Done():
-		return "", ctx.Err()
+	poll := time.NewTicker(100 * time.Millisecond)
+	defer poll.Stop()
+
+	for {
+		select {
+		case wsURL := <-urlCh:
+			return wsURL, nil
+		case <-poll.C:
+			if activePortPath != "" {
+				if wsURL, ok := readDevToolsActivePortFile(activePortPath); ok {
+					return wsURL, nil
+				}
+			}
+		case err := <-errCh:
+			if activePortPath != "" {
+				if wsURL, ok := readDevToolsActivePortFile(activePortPath); ok {
+					return wsURL, nil
+				}
+			}
+			return "", err
+		case <-timer.C:
+			if activePortPath != "" {
+				if wsURL, ok := readDevToolsActivePortFile(activePortPath); ok {
+					return wsURL, nil
+				}
+			}
+			return "", fmt.Errorf("timed out after %s waiting for DevTools endpoint", timeout)
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
 	}
+}
+
+func readDevToolsActivePortFile(path string) (string, bool) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	return parseDevToolsActivePort(string(raw))
+}
+
+func parseDevToolsActivePort(content string) (string, bool) {
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	if len(lines) < 2 {
+		return "", false
+	}
+	portStr := strings.TrimSpace(lines[0])
+	wsPath := strings.TrimSpace(lines[1])
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 || !strings.HasPrefix(wsPath, "/devtools/browser/") {
+		return "", false
+	}
+	return fmt.Sprintf("ws://127.0.0.1:%d%s", port, wsPath), true
 }
 
 // resolveCDPPageWSURL polls the loopback DevTools /json/list endpoint with
