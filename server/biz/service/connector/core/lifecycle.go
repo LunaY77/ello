@@ -17,6 +17,48 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
+// StartEnabled attempts to connect every persisted connector with enabled=1
+// during daemon startup, logging and persisting individual adapter failures
+// without aborting startup for healthy connectors.
+func (m *Manager) StartEnabled(ctx context.Context) int {
+	if m == nil || m.db == nil || m.IsDraining() {
+		return 0
+	}
+	c := m.db.ReaderQuery.Connector
+	rows, err := c.WithContext(ctx).
+		Where(c.Enabled.Eq(1)).
+		Order(c.CreatedAt.Asc(), c.ID.Asc()).
+		Find()
+	if err != nil {
+		slog.Warn("connector startup scan failed", "err", err)
+		return 0
+	}
+	started := 0
+	for _, row := range rows {
+		if ctx.Err() != nil || m.IsDraining() {
+			break
+		}
+		unlock := m.lockConnector(row.ID)
+		live, lErr := m.requireConnector(ctx, row.ID)
+		if lErr != nil || live.Enabled == 0 || m.isRunning(row.ID) {
+			unlock()
+			continue
+		}
+		startErr := m.startAdapterUnlocked(ctx, live)
+		unlock()
+		if startErr != nil {
+			slog.Warn("enabled connector failed to auto-start on boot",
+				"connector_id", row.ID,
+				"kind", row.Kind,
+				"err", startErr,
+			)
+			continue
+		}
+		started++
+	}
+	return started
+}
+
 // Start hot-starts a connector adapter, updates persisted connection state,
 // and returns the refreshed view. Starting an already active connector returns
 // errno.ConnectorStateError; starting a disabled connector returns errno.ConnectorInvalidConfig.

@@ -18,11 +18,13 @@ import (
 	"github.com/cloudwego/hertz/pkg/network/standard"
 
 	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
 	bridgehandler "github.com/LunaY77/ello/server/biz/handler/agentbridge"
 	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	agentbridgerouter "github.com/LunaY77/ello/server/biz/router/agentbridge"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/routing"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/pkg/netguard"
 )
@@ -54,6 +56,7 @@ func MintRunSubprocessEnv(
 			Where(pair.ReaderQuery.Session.ID.Eq(req.SessionID)).First(); err == nil && sRow != nil {
 			scope.ProjectID = sRow.ProjectID
 		}
+		populateRunSwarmAndDispatchScope(ctx, pair, &scope)
 	}
 	tok, err := tokens.Issue(scope, DefaultRunTokenTTL)
 	if err != nil {
@@ -74,12 +77,64 @@ func MintRunSubprocessEnv(
 	if scope.ProjectID != nil && *scope.ProjectID != "" {
 		env["ELLO_PROJECT_ID"] = *scope.ProjectID
 	}
+	if scope.SwarmID != nil && *scope.SwarmID != "" {
+		env["ELLO_SWARM_ID"] = *scope.SwarmID
+	}
+	if scope.DispatchID != nil && *scope.DispatchID != "" {
+		env["ELLO_DISPATCH_ID"] = *scope.DispatchID
+	}
 	if cliPath, ok := resolveBundledElloCLI(os.Getenv, os.Executable, runtime.GOOS); ok {
 		applyBundledElloCLIEnv(env, cliPath, os.Environ(), runtime.GOOS)
 	}
 	extraPass := map[string]struct{}{"ELLO_RUN_TOKEN": {}}
 	cleanup := func() { tokens.Revoke(tok) }
 	return env, extraPass, cleanup
+}
+
+func populateRunSwarmAndDispatchScope(ctx context.Context, pair *dal.DBPair, scope *workitem.InternalCallerScope) {
+	if pair == nil || scope == nil {
+		return
+	}
+	var dispRow *model.SwarmDispatch
+	if runRow, err := pair.ReaderQuery.Run.WithContext(ctx).
+		Select(pair.ReaderQuery.Run.DispatchID).
+		Where(pair.ReaderQuery.Run.ID.Eq(scope.RunID)).
+		First(); err == nil && runRow != nil && runRow.DispatchID != nil && strings.TrimSpace(*runRow.DispatchID) != "" {
+		dispID := strings.TrimSpace(*runRow.DispatchID)
+		if d, dErr := pair.ReaderQuery.SwarmDispatch.WithContext(ctx).
+			Where(pair.ReaderQuery.SwarmDispatch.ID.Eq(dispID)).
+			First(); dErr == nil && d != nil {
+			dispRow = d
+		}
+	}
+	if dispRow == nil {
+		var candidates []*model.SwarmDispatch
+		if err := pair.ReaderDB.WithContext(ctx).
+			Table("swarm_dispatches").
+			Joins("JOIN swarm_tasks ON swarm_tasks.id = swarm_dispatches.task_id AND swarm_tasks.active_dispatch_id = swarm_dispatches.id").
+			Where("swarm_dispatches.session_id = ? AND swarm_dispatches.status = ?", scope.SessionID, "running").
+			Order("swarm_dispatches.started_at DESC, swarm_dispatches.id DESC").
+			Limit(1).
+			Find(&candidates).Error; err == nil && len(candidates) > 0 {
+			dispRow = candidates[0]
+		}
+	}
+	if dispRow != nil {
+		dID := dispRow.ID
+		scope.DispatchID = &dID
+		if taskRow, err := pair.ReaderQuery.SwarmTask.WithContext(ctx).
+			Select(pair.ReaderQuery.SwarmTask.SwarmID).
+			Where(pair.ReaderQuery.SwarmTask.ID.Eq(dispRow.TaskID)).
+			First(); err == nil && taskRow != nil && strings.TrimSpace(taskRow.SwarmID) != "" {
+			swID := strings.TrimSpace(taskRow.SwarmID)
+			scope.SwarmID = &swID
+			return
+		}
+	}
+	if swID, err := routing.FindSwarmIDForSession(ctx, pair, scope.SessionID); err == nil && strings.TrimSpace(swID) != "" {
+		cleaned := strings.TrimSpace(swID)
+		scope.SwarmID = &cleaned
+	}
 }
 
 // resolveBundledElloCLI locates the companion `ello` (or `ello.exe` on Windows)
@@ -498,6 +553,7 @@ func buildInternalBridgeServer(
 		bridgehandler.WithRedactor(redactor),
 		bridgehandler.WithWorkbench(b.workbenchSvc),
 		bridgehandler.WithWorktree(b.internalWorktree),
+		bridgehandler.WithSlotReleaser(b.slotCoord),
 	)
 
 	maxBody := opts.Config.Server.MaxBodyBytes

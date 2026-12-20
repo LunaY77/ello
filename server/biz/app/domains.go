@@ -87,6 +87,9 @@ type domainBundle struct {
 	connectorMgr     *core.Manager
 	connectorOutbox  *core.Outbox
 	githubSvc        *github.Service
+	localGHPoller    *github.WatchPoller
+	inboundBridge    *connectorInboundWorkflowBridge
+	slotCoord        *runSlotCoordinator
 	ptyWSGateway     *realtime.PTYWSGateway
 	runTokens        *RunTokenStore
 	internalHertz    *server.Hertz
@@ -146,7 +149,7 @@ func assembleDomains(
 		b.closeAll(context.WithoutCancel(ctx))
 		return nil, err
 	}
-	if err := initBotAndSessionAndHarness(ctx, opts, dataDir, pair, redactor, b); err != nil {
+	if err := initBotAndSessionAndHarness(ctx, opts, dataDir, pair, hub, redactor, b); err != nil {
 		b.closeAll(context.WithoutCancel(ctx))
 		return nil, err
 	}
@@ -216,6 +219,7 @@ func initBotAndSessionAndHarness(
 	opts Options,
 	dataDir string,
 	pair *dal.DBPair,
+	hub *realtime.Hub,
 	redactor *SecretRedactorAdapter,
 	b *domainBundle,
 ) error {
@@ -259,12 +263,17 @@ func initBotAndSessionAndHarness(
 		HeartbeatInterval: opts.Config.Server.SSEHeartbeatInterval(),
 		Redactor:          redactor.Redactor(),
 	})
+	var globalPub workbench.GlobalEventPublisher
+	if hub != nil && hub.Bus() != nil {
+		globalPub = globalEventBusAdapter{bus: hub.Bus()}
+	}
 	b.workbenchSvc = workbench.NewService(workbench.ServiceConfig{
 		DB:               pair,
 		ElloHome:         dataDir,
 		Terminals:        b.terminalSvc,
 		Leases:           proc.NewLeaseManager(),
 		SessionPublisher: &SessionEventBusBridge{Bus: sessBus},
+		GlobalPublisher:  globalPub,
 		Redactor:         redactor.Redactor(),
 	})
 
@@ -293,6 +302,7 @@ func initBotAndSessionAndHarness(
 	}
 	wireSessionPromptAssembler(sessSvc, dataDir, redactor)
 	b.sessionSvc = sessSvc
+	b.slotCoord = newRunSlotCoordinator(pair, sessSvc)
 	b.workItemSvc.SetCommentWakePort(&workItemCommentWakeAdapter{sessions: sessSvc})
 	b.sessionHandler = sessionhandler.NewHandler(sessSvc)
 

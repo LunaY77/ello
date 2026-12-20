@@ -96,11 +96,18 @@ func (h *Handler) InternalGitHubWatchPR(ctx context.Context, c *app.RequestConte
 		h.writeInternalDomainError(c, errno.GitHubValidationError.WithMessage("subject is required."))
 		return
 	}
-	// Prevent callers from registering watches on behalf of another bot.
+	// Allow --bot as caller Bot ID or Bot Name/@Name, while strictly rejecting
+	// watches targeting any bot outside the authenticated caller scope.
 	targetBotID := scope.BotID
-	if req.Bot != nil && strings.TrimSpace(*req.Bot) != "" && strings.TrimSpace(*req.Bot) != scope.BotID {
-		h.writeInternalDomainError(c, errno.GitHubForbiddenOperation.WithMessage("Cannot register watch-pr for a different bot than the authenticated scope."))
-		return
+	if req.Bot != nil && strings.TrimSpace(*req.Bot) != "" {
+		rawBot := strings.TrimSpace(*req.Bot)
+		if rawBot != scope.BotID {
+			resolvedID, rErr := h.github.ResolveBotIdentifier(ctx, rawBot)
+			if rErr != nil || resolvedID != scope.BotID {
+				h.writeInternalDomainError(c, errno.GitHubForbiddenOperation.WithMessage("Cannot register watch-pr for a different bot than the authenticated scope."))
+				return
+			}
+		}
 	}
 
 	timeoutSec := conngh.DefaultWatchPRTimeoutSeconds

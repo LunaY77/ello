@@ -176,9 +176,13 @@ func (h *Handler) InternalWorkbenchStage(ctx context.Context, c *app.RequestCont
 		WriteDomainError(c, err)
 		return
 	}
-	if !fields.Has("cmd") || !fields.Has("url") {
-		WriteDomainError(c, errno.ValidationError.WithMessage("cmd and url are required."))
+	if !fields.Has("cmd") {
+		WriteDomainError(c, errno.ValidationError.WithMessage("cmd is required."))
 		return
+	}
+	stageLease := proc.LeaseLevel(req.GetLease())
+	if !fields.Has("lease") || stageLease == "" {
+		stageLease = proc.LeaseLevelAcceptance
 	}
 	resp, err := svc.Stage(ctx, toWorkbenchCallerScope(scope), workbench.SpaceStageRequest{
 		Cmd:         req.GetCmd(),
@@ -189,7 +193,7 @@ func (h *Handler) InternalWorkbenchStage(ctx context.Context, c *app.RequestCont
 		WaitPattern: req.GetWaitPattern(),
 		URL:         req.GetUrl(),
 		Timeout:     durationFromOptionalSeconds(req.TimeoutSeconds),
-		Lease:       proc.LeaseLevel(req.GetLease()),
+		Lease:       stageLease,
 		ItemID:      req.GetItemId(),
 		Split:       req.GetSplit(),
 		ReuseOrigin: boolWithDefault(req.ReuseOrigin, true),

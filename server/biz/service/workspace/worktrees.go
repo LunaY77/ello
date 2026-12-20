@@ -1132,6 +1132,9 @@ func (s *Service) HandoverWorktree(
 		if sErr != nil {
 			return nil, sErr
 		}
+		if lErr := syncWorktreeLeasesOnHandoverTx(ctx, tx, wt.ID, transferred, now); lErr != nil {
+			return nil, lErr
+		}
 		events = append(events, dal.OutboxEvent{
 			Entity:   "worktree",
 			Action:   dal.ChangeActionUpdated,
@@ -1211,4 +1214,72 @@ func transferWorktreeSessionsTx(
 		})
 	}
 	return events, nil
+}
+
+// syncWorktreeLeasesOnHandoverTx clears stale or previous-owner worktree leases
+// when a worktree is handed over to a new Bot. If active project sessions were
+// transferred to the target Bot and an active exclusive lease previously
+// existed, ownership of a clean session-scoped exclusive lease is transferred
+// to the primary transferred session so neither old dispatches nor orphaned
+// previous-owner leases trigger HTTP 409 conflicts.
+func syncWorktreeLeasesOnHandoverTx(
+	ctx context.Context,
+	tx *query.Query,
+	worktreeID string,
+	transferred []string,
+	now string,
+) error {
+	l := tx.WorktreeLease
+	existing, err := l.WithContext(ctx).Where(l.WorktreeID.Eq(worktreeID)).Find()
+	if err != nil {
+		return fmt.Errorf("load worktree leases for handover: %w", err)
+	}
+	if len(existing) == 0 {
+		return nil
+	}
+	transferredSet := make(map[string]struct{}, len(transferred))
+	for _, sid := range transferred {
+		transferredSet[sid] = struct{}{}
+	}
+
+	hadActiveExclusive := false
+	hasTransferredSessionLease := false
+	keysToDelete := make([]string, 0, len(existing))
+	for _, row := range existing {
+		expired := row.ExpiresAt != nil && strings.TrimSpace(*row.ExpiresAt) != "" && *row.ExpiresAt <= now
+		if expired {
+			keysToDelete = append(keysToDelete, row.HolderKey)
+			continue
+		}
+		if row.Mode == "exclusive" {
+			hadActiveExclusive = true
+		}
+		if row.HolderDispatchID == nil && row.HolderSessionID != nil {
+			if _, ok := transferredSet[*row.HolderSessionID]; ok && row.HolderKey == "session:"+*row.HolderSessionID {
+				hasTransferredSessionLease = true
+				continue
+			}
+		}
+		keysToDelete = append(keysToDelete, row.HolderKey)
+	}
+	if len(keysToDelete) > 0 {
+		if _, err := l.WithContext(ctx).
+			Where(l.WorktreeID.Eq(worktreeID), l.HolderKey.In(keysToDelete...)).
+			Delete(); err != nil {
+			return fmt.Errorf("release previous-owner worktree leases: %w", err)
+		}
+	}
+	if hadActiveExclusive && !hasTransferredSessionLease && len(transferred) > 0 {
+		primarySID := transferred[0]
+		if err := l.WithContext(ctx).Create(&model.WorktreeLease{
+			WorktreeID:      worktreeID,
+			HolderKey:       "session:" + primarySID,
+			HolderSessionID: &primarySID,
+			Mode:            "exclusive",
+			AcquiredAt:      now,
+		}); err != nil {
+			return fmt.Errorf("transfer worktree lease to %q: %w", primarySID, err)
+		}
+	}
+	return nil
 }

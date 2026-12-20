@@ -199,6 +199,7 @@ type WorkflowExecutionRequest struct {
 	WorkflowRunID    string
 	BotID            string
 	HarnessID        string
+	SessionID        *string
 	Prompt           string
 	TriggerSource    WorkflowRunSource
 	WorkflowName     string

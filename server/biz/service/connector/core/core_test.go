@@ -247,3 +247,76 @@ func TestOutboxAbortsCorruptPayloadAndProcessesDueRetries(t *testing.T) {
 		t.Fatalf("future item after ProcessDueRetries = (%+v, %v), want status=pending", gotFuture, err)
 	}
 }
+
+func TestRevokeDefaultBotACLClearsDefaultBotIDAndStartEnabled(t *testing.T) {
+	ctx := context.Background()
+	db := openCoreTestDB(t)
+	reg := core.NewAdapterRegistry()
+	okAdapter := &failingConnectAdapter{kind: "ok_kind", connectErr: nil}
+	badAdapter := &failingConnectAdapter{kind: "bad_kind", connectErr: errors.New("offline")}
+	if err := reg.Register(&stubFactory{kind: "ok_kind", adapter: okAdapter}, true); err != nil {
+		t.Fatalf("Register ok_kind: %v", err)
+	}
+	if err := reg.Register(&stubFactory{kind: "bad_kind", adapter: badAdapter}, true); err != nil {
+		t.Fatalf("Register bad_kind: %v", err)
+	}
+	mgr, err := core.NewManager(db, reg, core.WithMasterKey([]byte("acl-revoke-test-key")))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	now := db.NowISO()
+	if err := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		return nil, tx.Bot.WithContext(ctx).Create(&model.Bot{
+			ID: "bot_def_1", Name: "DefBot", NameKey: "defbot", DefaultHarnessID: "native",
+			WhoCanAsk: "owner_only", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+		})
+	}); err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+
+	defBot := "bot_def_1"
+	connOK, err := mgr.Create(ctx, core.CreateInput{
+		Kind:         "ok_kind",
+		Name:         "EnabledOK",
+		Enabled:      true,
+		DefaultBotID: &defBot,
+	})
+	if err != nil {
+		t.Fatalf("Create connOK: %v", err)
+	}
+	if _, err := mgr.GrantBotACL(ctx, connOK.ID, defBot); err != nil {
+		t.Fatalf("GrantBotACL: %v", err)
+	}
+	if _, err := mgr.Create(ctx, core.CreateInput{
+		Kind:    "bad_kind",
+		Name:    "EnabledBad",
+		Enabled: true,
+	}); err != nil {
+		t.Fatalf("Create EnabledBad: %v", err)
+	}
+	if _, err := mgr.Create(ctx, core.CreateInput{
+		Kind:    "ok_kind",
+		Name:    "DisabledSkip",
+		Enabled: false,
+	}); err != nil {
+		t.Fatalf("Create DisabledSkip: %v", err)
+	}
+
+	// Revoking ACL for the active DefaultBotID must atomically clear default_bot_id.
+	if err := mgr.RevokeBotACL(ctx, connOK.ID, defBot); err != nil {
+		t.Fatalf("RevokeBotACL: %v", err)
+	}
+	afterRevoke, err := mgr.Get(ctx, connOK.ID)
+	if err != nil {
+		t.Fatalf("Get after RevokeBotACL: %v", err)
+	}
+	if afterRevoke.DefaultBotID != nil {
+		t.Fatalf("expected DefaultBotID cleared to nil after revoking its ACL, got %v", *afterRevoke.DefaultBotID)
+	}
+
+	// StartEnabled must start enabled healthy connectors while isolating failing ones.
+	if started := mgr.StartEnabled(ctx); started != 1 {
+		t.Fatalf("StartEnabled = %d, want 1", started)
+	}
+}

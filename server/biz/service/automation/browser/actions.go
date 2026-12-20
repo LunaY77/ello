@@ -67,7 +67,7 @@ func (s *Service) ExecuteAction(
 	if err != nil {
 		return ActionResult{}, err
 	}
-	if err := req.Validate(s.allowedFileRoots); err != nil {
+	if err := req.Validate(s.effectiveAllowedRoots(ctx)); err != nil {
 		return ActionResult{}, err
 	}
 	normCtx, err := execCtx.Normalized()
@@ -295,7 +295,7 @@ func (s *Service) ExecuteBatch(
 	if err != nil {
 		return BatchResult{}, err
 	}
-	if err := batchReq.Validate(s.allowedFileRoots); err != nil {
+	if err := batchReq.Validate(s.effectiveAllowedRoots(ctx)); err != nil {
 		return BatchResult{}, err
 	}
 	normCtx, err := execCtx.Normalized()

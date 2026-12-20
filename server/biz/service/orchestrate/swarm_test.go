@@ -708,6 +708,7 @@ func TestSwarmTaskDispatchHeaderIncludesFromSessionID(t *testing.T) {
 	wantPrefix := "[swarm:task] task_id=" + spawned.Task.ID +
 		" dispatch_id=" + spawned.Dispatch.ID +
 		" attempt=1 swarm_id=" + spawned.Task.SwarmID +
+		" from=lead-hdr from_bot_id=" + coord.BotID +
 		" from_session_id=" + coord.SessionID
 	if firstLine != wantPrefix {
 		t.Fatalf("swarm dispatch header = %q, want %q", firstLine, wantPrefix)
@@ -942,5 +943,207 @@ func TestSwarmSpawnWithWorkItemAutoGrantsReadShareWithoutDowngradingWrite(t *tes
 	}
 	if afterShare.AccessLevel != "write" {
 		t.Fatalf("expected existing write share to be preserved (never downgraded), got %q", afterShare.AccessLevel)
+	}
+}
+
+type failingExternalWorktreePort struct {
+	failOnDispatch string
+}
+
+func (f *failingExternalWorktreePort) CreateChildWorktree(_ context.Context, _ string, _ *string, _, _ string) (string, error) {
+	return "wt_child_stub", nil
+}
+
+func (f *failingExternalWorktreePort) AcquireLease(_ context.Context, _, holderDispatchID, _, _ string) error {
+	if f.failOnDispatch != "" && (f.failOnDispatch == "*" || holderDispatchID == f.failOnDispatch) {
+		return errno.WorkspaceConflict.WithMessage("simulated external lease conflict")
+	}
+	return nil
+}
+
+func (f *failingExternalWorktreePort) ReleaseDispatchLeases(_ context.Context, _ string) error {
+	return nil
+}
+
+func TestSwarmDAGAutoAdvanceCoordinatorWakeStatusProjectionAndReassignRollback(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+	sched := newStubScheduler()
+	wtPort := &failingExternalWorktreePort{}
+
+	coord := seedBotAndSession(t, db, "coord-dag", "native", nil, nil)
+	workerA := seedBotAndSession(t, db, "worker-dag-a", "native", nil, nil)
+	workerB := seedBotAndSession(t, db, "worker-dag-b", "native", nil, nil)
+	reviewer := seedBotAndSession(t, db, "reviewer-dag", "native", nil, nil)
+
+	now := db.NowISO()
+	projDir := t.TempDir()
+	if err := db.WriterQuery.Project.WithContext(ctx).Create(&model.Project{
+		ID: "proj_dag_1", Name: "dag-proj", RootPath: projDir, IsGitRepo: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed project: %v", err)
+	}
+	if err := db.WriterQuery.Worktree.WithContext(ctx).Create(&model.Worktree{
+		ID: "wt_dag_1", ProjectID: "proj_dag_1", Path: projDir, Branch: "main", IsPrimary: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed worktree: %v", err)
+	}
+
+	swarmSvc, err := swarm.NewSwarmService(
+		db,
+		swarm.WithSwarmScheduler(sched),
+		swarm.WithSwarmWorktreePort(wtPort),
+	)
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+
+	wtID := "wt_dag_1"
+	upTask, err := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		DispatchRun:          true,
+		Spec: swarm.SpawnSpec{
+			To:           workerA.BotID,
+			Title:        "Upstream task",
+			WorktreeID:   &wtID,
+			WorktreeMode: swarm.WorktreeModeExistingExclusive,
+		},
+	})
+	if err != nil {
+		t.Fatalf("spawn upstream: %v", err)
+	}
+
+	downTask, err := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		SwarmID:              &upTask.Task.SwarmID,
+		DispatchRun:          true,
+		Spec: swarm.SpawnSpec{
+			To:               workerB.BotID,
+			Title:            "Downstream auto-advance task",
+			DependsOnTaskIDs: []string{upTask.Task.ID},
+		},
+	})
+	if err != nil {
+		t.Fatalf("spawn downstream: %v", err)
+	}
+	if downTask.Task.Status != swarm.SwarmTaskPending {
+		t.Fatalf("downstream initial status = %q, want pending", downTask.Task.Status)
+	}
+
+	// Reassign external lease conflict must roll back cleanly, keeping upTask on workerA.
+	wtPort.failOnDispatch = "*"
+	if _, rErr := swarmSvc.Reassign(ctx, swarm.ReassignTaskInput{
+		TaskID:          upTask.Task.ID,
+		To:              workerB.BotID,
+		CallerSessionID: coord.SessionID,
+		CallerBotID:     coord.BotID,
+		WorktreeID:      &wtID,
+		DispatchRun:     true,
+	}); !errors.Is(rErr, errno.WorkspaceConflict) {
+		t.Fatalf("expected WorkspaceConflict on reassign failure, got %v", rErr)
+	}
+	wtPort.failOnDispatch = ""
+	restoredRow, err := db.ReaderQuery.SwarmTask.WithContext(ctx).
+		Where(db.ReaderQuery.SwarmTask.ID.Eq(upTask.Task.ID)).First()
+	if err != nil || restoredRow.ActiveDispatchID == nil || *restoredRow.ActiveDispatchID != upTask.Dispatch.ID {
+		t.Fatalf("expected active_dispatch_id %q restored after reassign lease rollback, got %+v (%v)", upTask.Dispatch.ID, restoredRow, err)
+	}
+
+	// Complete upstream: must auto-dispatch downstream onto scheduler AND wake coordinator!
+	if _, err := swarmSvc.Complete(ctx, swarm.CompleteTaskInput{
+		TaskID:          upTask.Task.ID,
+		DispatchID:      upTask.Dispatch.ID,
+		Status:          swarm.SwarmTaskCompleted,
+		CallerSessionID: upTask.Target.SessionID,
+		CallerBotID:     workerA.BotID,
+	}); err != nil {
+		t.Fatalf("Complete upstream: %v", err)
+	}
+
+	afterDown, err := db.ReaderQuery.SwarmTask.WithContext(ctx).
+		Where(db.ReaderQuery.SwarmTask.ID.Eq(downTask.Task.ID)).First()
+	if err != nil || afterDown.Status != string(swarm.SwarmTaskRunning) {
+		t.Fatalf("expected downstream auto-advanced to running, got %+v (%v)", afterDown, err)
+	}
+
+	sched.mu.Lock()
+	var sawDownstreamDispatch, sawCoordSettledWake bool
+	for _, sub := range sched.submissions {
+		if sub.SessionID == downTask.Target.SessionID && strings.Contains(sub.Text, "task_id="+downTask.Task.ID) {
+			sawDownstreamDispatch = true
+		}
+		if sub.SessionID == coord.SessionID && strings.HasPrefix(sub.Text, "[mail:reply]") && strings.Contains(sub.Text, upTask.Task.ID) {
+			sawCoordSettledWake = true
+		}
+	}
+	sched.mu.Unlock()
+	if !sawDownstreamDispatch {
+		t.Fatal("expected downstream task to be auto-dispatched to scheduler when upstream completed")
+	}
+	if !sawCoordSettledWake {
+		t.Fatal("expected coordinator session to receive [mail:reply] settled wakeup")
+	}
+
+	// Verify status filter projection alignment:
+	// awaiting_verification projects as "running"; ready projects as "pending".
+	revPolicy, _ := json.Marshal(map[string]any{
+		"command":                    "echo ok",
+		"require_independent_review": true,
+		"reviewer_bot_id":            reviewer.BotID,
+	})
+	gatedTask, err := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		SwarmID:              &upTask.Task.SwarmID,
+		DispatchRun:          false,
+		Spec: swarm.SpawnSpec{
+			To:                 workerA.BotID,
+			Title:              "Gated review task",
+			WorktreeID:         &wtID,
+			WorktreeMode:       swarm.WorktreeModeExistingExclusive,
+			VerificationPolicy: revPolicy,
+		},
+	})
+	if err != nil {
+		t.Fatalf("spawn gatedTask: %v", err)
+	}
+	handoffRaw, _ := json.Marshal(map[string]any{
+		"schema_version":   "1.0",
+		"task_id":          gatedTask.Task.ID,
+		"dispatch_id":      gatedTask.Dispatch.ID,
+		"summary":          "Ready for review",
+		"changed_files":    []any{},
+		"unresolved_risks": []string{},
+	})
+	if _, err := swarmSvc.Submit(ctx, swarm.SubmitTaskInput{
+		TaskID:          gatedTask.Task.ID,
+		DispatchID:      gatedTask.Dispatch.ID,
+		HandoffPayload:  handoffRaw,
+		CallerSessionID: gatedTask.Target.SessionID,
+		CallerBotID:     workerA.BotID,
+	}); err != nil {
+		t.Fatalf("Submit gatedTask: %v", err)
+	}
+
+	runningFilter := swarm.SwarmTaskRunning
+	snapRunning, err := swarmSvc.Status(ctx, swarm.StatusInput{
+		SwarmID:         &upTask.Task.SwarmID,
+		CallerSessionID: coord.SessionID,
+		Status:          &runningFilter,
+	})
+	if err != nil {
+		t.Fatalf("Status(--status running): %v", err)
+	}
+	foundAwaitingInRunning := false
+	for _, tk := range snapRunning.Tasks {
+		if tk.ID == gatedTask.Task.ID {
+			foundAwaitingInRunning = true
+		}
+	}
+	if !foundAwaitingInRunning {
+		t.Fatalf("expected awaiting_verification task %s to be returned by --status running, got %+v", gatedTask.Task.ID, snapRunning.Tasks)
 	}
 }

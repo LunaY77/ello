@@ -407,7 +407,9 @@ func (a *Adapter) handleFrame(ctx context.Context, rt core.RuntimeContext, frame
 			return nil
 		}
 	}
-	if rt.Config.DefaultBotID != nil && *rt.Config.DefaultBotID != "" && rt.IsBotAllowed != nil {
+	hasExplicitRoutingHint := (inbound.ReplyToID != nil && strings.TrimSpace(*inbound.ReplyToID) != "") ||
+		strings.Contains(inbound.Text, "@")
+	if !hasExplicitRoutingHint && rt.Config.DefaultBotID != nil && *rt.Config.DefaultBotID != "" && rt.IsBotAllowed != nil {
 		botAllowed, err := rt.IsBotAllowed(ctx, *rt.Config.DefaultBotID)
 		if err != nil {
 			a.dedupe.Remove(inbound.MessageID)

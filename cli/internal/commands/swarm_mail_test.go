@@ -1,0 +1,141 @@
+package commands
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func TestSwarmMailStageAndGitHubFlagsAndReadableTextOutput(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		requests []recordedRequest
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		requests = append(requests, recordedRequest{
+			Method: r.Method,
+			Path:   r.URL.Path,
+			Body:   string(raw),
+		})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/internal/v1/swarm/spawn":
+			_, _ = w.Write([]byte(`{"ok":true,"swarm_id":"swm_327","task":{"id":"stask_327","swarm_id":"swm_327","status":"running","assigned_bot_name":"Worker327","worktree_id":"wt_327","title":"Ship 327"},"dispatch":{"id":"sdsp_327","attempt":1}}`))
+		case "/internal/v1/swarm/reassign":
+			_, _ = w.Write([]byte(`{"ok":true,"task":{"id":"stask_327","swarm_id":"swm_327","status":"running","assigned_bot_id":"bot_new"},"dispatch":{"id":"sdsp_328","attempt":2},"delivery_disposition":"started"}`))
+		case "/internal/v1/swarm/submit":
+			_, _ = w.Write([]byte(`{"ok":true,"data":{"verdict":"verified_completed","task":{"id":"stask_327","status":"completed"},"dispatch":{"id":"sdsp_327"},"receipt":{"id":"vrc_327","exit_code":0}}}`))
+		case "/internal/v1/swarm/review":
+			_, _ = w.Write([]byte(`{"ok":true,"data":{"verdict":"verified_completed","task":{"id":"stask_327","status":"completed"},"dispatch":{"id":"sdsp_327"},"receipt":{"id":"vrc_327","independent_verdict":"approved"}}}`))
+		case "/internal/v1/swarm/complete":
+			_, _ = w.Write([]byte(`{"ok":true,"task":{"id":"stask_327","swarm_id":"swm_327","status":"completed"},"dispatch":{"id":"sdsp_327","attempt":1}}`))
+		case "/internal/v1/mail/inbox":
+			_, _ = w.Write([]byte(`{"ok":true,"items":[{"id":"bmsg_327","kind":"question","status":"delivered","from_bot_id":"bot_peer","swarm_id":"swm_327","payload":{"question":"Ready?"}}]}`))
+		case "/internal/v1/mail/reply":
+			_, _ = w.Write([]byte(`{"ok":true,"message":{"id":"bmsg_328","reply_to_msg_id":"bmsg_327","swarm_id":"swm_327","status":"delivered"},"woke_session_id":"sess_peer","delivery_disposition":"started"}`))
+		case "/internal/v1/workbench/stage":
+			_, _ = w.Write([]byte(`{"ok":true,"terminal_id":"term_327","lease_id":"lease_327","url":"http://127.0.0.1:5173","ack_status":"no_subscriber"}`))
+		default:
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}
+	}))
+	defer srv.Close()
+
+	tmp := setupBridgeEnv(t, srv.URL)
+	handoffPath := filepath.Join(tmp, "handoff.json")
+	if err := os.WriteFile(handoffPath, []byte(`{"schema_version":"1.0","task_id":"stask_327","dispatch_id":"sdsp_327","summary":"done"}`), 0o600); err != nil {
+		t.Fatalf("write handoff.json: %v", err)
+	}
+
+	// 1. Single swarm spawn with --worktree-mode, --depends-on, --verification-policy, --max-attempts, and --text output.
+	spawnOut, _, err := runCLI([]string{
+		"swarm", "spawn",
+		"--to", "Worker327",
+		"--title", "Ship 327",
+		"--worktree-mode", "existing_exclusive",
+		"--depends-on", "stask_up_1,stask_up_2",
+		"--verification-policy", `{"command":"go test ./..."}`,
+		"--max-attempts", "3",
+		"--text",
+	}, nil)
+	if err != nil {
+		t.Fatalf("swarm spawn --text: %v", err)
+	}
+	for _, want := range []string{"SWARM_ID", "swm_327", "TASK_ID", "stask_327", "DISPATCH_ID", "sdsp_327", "Worker327", "wt_327"} {
+		if !strings.Contains(spawnOut, want) {
+			t.Fatalf("swarm spawn --text missing %q:\n%s", want, spawnOut)
+		}
+	}
+	mu.Lock()
+	spawnBody := requests[len(requests)-1].Body
+	mu.Unlock()
+	for _, wantJSON := range []string{`"worktree_mode":"existing_exclusive"`, `"depends_on_task_ids":["stask_up_1","stask_up_2"]`, `"verification_policy":{"command":"go test ./..."}`, `"max_attempts":3`} {
+		if !strings.Contains(spawnBody, wantJSON) {
+			t.Fatalf("swarm spawn request body missing %q:\n%s", wantJSON, spawnBody)
+		}
+	}
+
+	// 2. Batch swarm spawn (--stdin-lines) propagates --work-item and new flags.
+	_, _, err = runCLI([]string{
+		"swarm", "spawn",
+		"--to", "Worker327",
+		"--work-item", "witem_batch_327",
+		"--worktree-mode", "new_child",
+		"--max-attempts", "2",
+		"--stdin-lines",
+	}, strings.NewReader("slice-a\nslice-b\n"))
+	if err != nil {
+		t.Fatalf("batch swarm spawn: %v", err)
+	}
+	mu.Lock()
+	batchBody := requests[len(requests)-1].Body
+	mu.Unlock()
+	if strings.Count(batchBody, `"work_item_id":"witem_batch_327"`) != 2 || strings.Count(batchBody, `"worktree_mode":"new_child"`) != 2 {
+		t.Fatalf("batch swarm spawn did not propagate work_item_id/worktree_mode to items:\n%s", batchBody)
+	}
+
+	// 3. Readable --text output for reassign, submit, review, complete, mail inbox, and mail reply.
+	reassignOut, _, err := runCLI([]string{"swarm", "reassign", "--task", "stask_327", "--to", "bot_new", "--text"}, nil)
+	if err != nil || !strings.Contains(reassignOut, "sdsp_328") || !strings.Contains(reassignOut, "stask_327") {
+		t.Fatalf("swarm reassign --text = (%q, %v)", reassignOut, err)
+	}
+	submitOut, _, err := runCLI([]string{"swarm", "submit", "--task", "stask_327", "--handoff-file", handoffPath, "--text"}, nil)
+	if err != nil || !strings.Contains(submitOut, "verified_completed") || !strings.Contains(submitOut, "vrc_327") {
+		t.Fatalf("swarm submit --text = (%q, %v)", submitOut, err)
+	}
+	reviewOut, _, err := runCLI([]string{"swarm", "review", "--task", "stask_327", "--receipt", "vrc_327", "--verdict", "approved", "--text"}, nil)
+	if err != nil || !strings.Contains(reviewOut, "approved") || !strings.Contains(reviewOut, "stask_327") {
+		t.Fatalf("swarm review --text = (%q, %v)", reviewOut, err)
+	}
+	completeOut, _, err := runCLI([]string{"swarm", "complete", "--task", "stask_327", "--text"}, nil)
+	if err != nil || !strings.Contains(completeOut, "completed") || !strings.Contains(completeOut, "sdsp_327") {
+		t.Fatalf("swarm complete --text = (%q, %v)", completeOut, err)
+	}
+	inboxOut, _, err := runCLI([]string{"mail", "inbox", "--text"}, nil)
+	if err != nil || !strings.Contains(inboxOut, "bmsg_327") || !strings.Contains(inboxOut, "Ready?") {
+		t.Fatalf("mail inbox --text = (%q, %v)", inboxOut, err)
+	}
+	replyOut, _, err := runCLI([]string{"mail", "reply", "--to-msg", "bmsg_327", "--body", "All set", "--text"}, nil)
+	if err != nil || !strings.Contains(replyOut, "bmsg_328") || !strings.Contains(replyOut, "bmsg_327") {
+		t.Fatalf("mail reply --text = (%q, %v)", replyOut, err)
+	}
+
+	// 4. ello space stage without --url defaults lease to acceptance.
+	if _, _, err := runCLI([]string{"space", "stage", "--cmd", "python3 -m http.server 5173", "--wait-port", "5173"}, nil); err != nil {
+		t.Fatalf("space stage without --url: %v", err)
+	}
+	mu.Lock()
+	stageBody := requests[len(requests)-1].Body
+	mu.Unlock()
+	if !strings.Contains(stageBody, `"lease":"acceptance"`) {
+		t.Fatalf("expected space stage default lease=acceptance, got:\n%s", stageBody)
+	}
+}
