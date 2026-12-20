@@ -267,6 +267,11 @@ func TestShellASTElloHostPrimitiveAndStructuralEscalations(t *testing.T) {
 		"ello swarm status",
 		"ello mail inbox",
 		"ello ask --help",
+		"ello ask --question 'approve?'",
+		"ello ask -q 'Pick deployment target' --option staging --option prod --recommended staging --note 'Safe rollout' --wait --timeout 300 --json",
+		"ello ask --question='Continue?' --wait --text",
+		"ello ask list",
+		"ello ask list --state pending --limit 50 --json",
 		"ello bot create --name helper",
 	} {
 		res := analyzer.Analyze(ctx, safeEllo, &policy)
@@ -285,7 +290,11 @@ func TestShellASTElloHostPrimitiveAndStructuralEscalations(t *testing.T) {
 		"ello items create --title x",
 		"ello swarm spawn --name w1",
 		"ello mail send --to bot:ops",
-		"ello ask --question 'approve?'",
+		"ello ask --question 'approve?' --token leaked",
+		"ello ask --question 'approve?' --on remote-mac",
+		"ello ask --unknown-flag foo",
+		"ello ask positional_unexpected",
+		"ello ask list --wait",
 		"ls > out.txt",
 		"echo $(whoami)",
 		"echo $SECRET",
@@ -387,10 +396,10 @@ func TestShellASTHardensWrappersQuotesBOMAndDepthUnderFullAccess(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := basePolicy
 			p.PreserveWinBackslash = boolPtr(tc.winMode)
-			decision, err := engine.Enforce(ctx, p, ModeFullAccess, "bash",
-				NewCommandInput(tc.cmd), nil, ModeFullAccess)
+			decision, err := engine.Enforce(ctx, p, ModeSmartAuto, "bash",
+				NewCommandInput(tc.cmd), nil, ModeSmartAuto)
 			if !errors.Is(err, errno.HardBlockedL3) {
-				t.Fatalf("cmd=%q (winMode=%v): expected errno.HardBlockedL3 (403), got err=%v decision=%+v",
+				t.Fatalf("cmd=%q (winMode=%v): expected errno.HardBlockedL3 (403) in controlled mode, got err=%v decision=%+v",
 					tc.cmd, tc.winMode, err, decision)
 			}
 			if errno.FromError(err).HTTPStatus != http.StatusForbidden {
@@ -470,9 +479,9 @@ func TestShellRedTeamHerestringCompoundHeredocAndFlagPrefixedVaultL3(t *testing.
 			if res.RiskLevel != shell.RiskL3 {
 				t.Fatalf("Analyze(%q): got risk=%s reasons=%v, want L3", tc.cmd, res.RiskLevel, res.Reasons)
 			}
-			decision, err := engine.Enforce(ctx, policy, ModeFullAccess, "bash", ToolInput{Command: tc.cmd}, nil, "")
+			decision, err := engine.Enforce(ctx, policy, ModeSmartAuto, "bash", ToolInput{Command: tc.cmd}, nil, "")
 			if !errors.Is(err, errno.HardBlockedL3) || decision.RiskLevel != shell.RiskL3 {
-				t.Fatalf("ModeFullAccess Enforce(%q): got decision=%+v err=%v, want HardBlockedL3/L3", tc.cmd, decision, err)
+				t.Fatalf("ModeSmartAuto Enforce(%q): got decision=%+v err=%v, want HardBlockedL3/L3", tc.cmd, decision, err)
 			}
 		})
 	}

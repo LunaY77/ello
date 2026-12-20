@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -15,9 +16,11 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/session"
+	sessionjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/biz/service/session/visuals"
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 type fakeRunHandle struct {
@@ -804,5 +807,688 @@ func TestSchedulerCancelAndFailurePreservePartialOutcome(t *testing.T) {
 	}
 	if !foundFailPartial {
 		t.Fatalf("expected partial assistant text persisted on waitErr, got %+v", recs2.Items)
+	}
+}
+
+func TestCodeCommentBatchThreeTierPermissionsExternalContextAndApprovalResume(t *testing.T) {
+	ctx := context.Background()
+	runner := newFakeRunnerPort(true)
+	runner.caps.NativeRewindAnyNode = true
+	fx := newTestFixture(t, runner, nil)
+	t.Setenv("HOME", fx.tmpDir)
+	t.Setenv("USERPROFILE", fx.tmpDir)
+	t.Setenv("ELLO_HOME", fx.tmpDir)
+
+	if err := os.MkdirAll(filepath.Join(fx.wtPath, "pkg"), 0o755); err != nil {
+		t.Fatalf("mkdir wt pkg: %v", err)
+	}
+	srcFile := filepath.Join(fx.wtPath, "pkg", "calc.go")
+	if err := os.WriteFile(srcFile, []byte("package pkg\n\nfunc Add(a, b int) int {\n\treturn a - b\n}\n"), 0o600); err != nil {
+		t.Fatalf("write calc.go: %v", err)
+	}
+
+	// 1. Seed global default_permission_mode = "smart_auto" & continue_threads_after_restart = true in "global" JSON.
+	now := fx.db.NowISO()
+	if err := fx.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.AppSetting.WithContext(ctx).Create(&model.AppSetting{
+			Key:       "global",
+			ValueJSON: `{"default_permission_mode":"smart_auto","continue_threads_after_restart":true,"default_delivery_mode":"steer"}`,
+			Revision:  1,
+			UpdatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		// Set botB (Codex) to inherit from global.
+		if _, err := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(fx.botB)).Update(tx.Bot.DefaultPermissionMode, "inherit"); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}); err != nil {
+		t.Fatalf("seed global settings: %v", err)
+	}
+
+	// Create Codex session on botB (DefaultPermissionMode="inherit") -> inherits global "smart_auto".
+	codexHarness := sse.HarnessCodex
+	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID:       fx.botB,
+		SessionKind: session.KindProject,
+		ProjectID:   &fx.projID,
+		WorktreeID:  &fx.wtID,
+		HarnessID:   &codexHarness,
+		Title:       "Codex 326 Session",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if sess.EffectiveConfig.PermissionMode != "smart_auto" {
+		t.Fatalf("expected inherited global smart_auto, got %q", sess.EffectiveConfig.PermissionMode)
+	}
+
+	// Override session permission mode to full_access, then restore "inherit".
+	fullMode := "full_access"
+	patched, err := fx.svc.PatchSession(ctx, sess.ID, session.PatchRequest{
+		ExpectedRevision:       sess.Revision,
+		PermissionModeOverride: session.OptionalField[string]{Set: true, Value: &fullMode},
+	})
+	if err != nil || patched.EffectiveConfig.PermissionMode != "full_access" {
+		t.Fatalf("expected session override full_access, got %+v err=%v", patched, err)
+	}
+	inheritMode := "inherit"
+	restoredPerm, err := fx.svc.PatchSession(ctx, sess.ID, session.PatchRequest{
+		ExpectedRevision:       patched.Revision,
+		PermissionModeOverride: session.OptionalField[string]{Set: true, Value: &inheritMode},
+	})
+	if err != nil || restoredPerm.Overrides.PermissionMode != nil || restoredPerm.EffectiveConfig.PermissionMode != "smart_auto" {
+		t.Fatalf("expected 'inherit' patch to clear override and restore smart_auto, got %+v err=%v", restoredPerm, err)
+	}
+
+	// 2. Seed an open code_comment and send message with code_comment_batch.
+	commentID := "ccom_326_1"
+	if err := fx.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		return nil, tx.CodeComment.WithContext(ctx).Create(&model.CodeComment{
+			ID: commentID, SessionID: sess.ID, ProjectID: fx.projID, WorktreeID: fx.wtID,
+			FilePath: "pkg/calc.go", StartLine: 3, EndLine: 5, Side: "file",
+			Body: "Subtraction bug in Add()", Status: "open", Revision: 1,
+			CreatedAt: now, UpdatedAt: now,
+		})
+	}); err != nil {
+		t.Fatalf("seed code_comment: %v", err)
+	}
+
+	codexRef := "codex_thread_326"
+	runner.mu.Lock()
+	runner.autoReply = &scheduler.RunOutcome{
+		Status:        scheduler.RunStatusCompleted,
+		AssistantText: "Fixed Add()",
+		HarnessRef:    &codexRef,
+		ContextTokens: 4200,
+	}
+	runner.mu.Unlock()
+
+	send1, err := fx.svc.SendMessage(ctx, sess.ID, session.MessageIngressRequest{
+		Segments: textSegments("Please fix these review comments"),
+		Parts: []json.RawMessage{
+			json.RawMessage(`{"type":"code_comment_batch","comment_ids":["` + commentID + `"]}`),
+		},
+	}, "")
+	if err != nil {
+		t.Fatalf("SendMessage with code_comment_batch: %v", err)
+	}
+	if strings.Contains(send1.RenderedText, "return a - b") {
+		t.Fatalf("RenderedText should stay concise without code dump, got %q", send1.RenderedText)
+	}
+	<-runner.calledCh
+	<-runner.startedCh
+	if err := fx.svc.Scheduler().WaitActiveRun(ctx, sess.ID); err != nil {
+		t.Fatalf("WaitActiveRun 1: %v", err)
+	}
+
+	req1 := runner.lastRequest()
+	for _, want := range []string{"<code_comments", "pkg/calc.go", "return a - b", "Subtraction bug in Add()"} {
+		if !strings.Contains(req1.Inputs[0].Text, want) {
+			t.Fatalf("expanded code_comment_batch missing %q in model input:\n%s", want, req1.Inputs[0].Text)
+		}
+	}
+	ccRow, err := fx.db.ReaderQuery.CodeComment.WithContext(ctx).Where(fx.db.ReaderQuery.CodeComment.ID.Eq(commentID)).First()
+	if err != nil || ccRow.Status != "sent" {
+		t.Fatalf("expected code_comment status='sent', got %+v err=%v", ccRow, err)
+	}
+
+	// 3. Fork btw side-chat, verify MergeSideChat blocks while side-chat run is active, then merges & injects once.
+	forkedBtw, err := fx.svc.ForkSession(ctx, sess.ID, session.ForkRequest{Mode: session.ForkModeBtw})
+	if err != nil {
+		t.Fatalf("ForkSession btw: %v", err)
+	}
+	runner.mu.Lock()
+	runner.autoReply = nil
+	runner.mu.Unlock()
+
+	if _, err := fx.svc.SendMessage(ctx, forkedBtw.Session.ID, session.MessageIngressRequest{
+		Segments: textSegments("Side exploration"),
+	}, ""); err != nil {
+		t.Fatalf("SendMessage btw: %v", err)
+	}
+	btwHandle := <-runner.startedCh
+	<-runner.calledCh
+
+	if _, mErr := fx.svc.MergeSideChat(ctx, sess.ID, forkedBtw.Session.ID, session.MergeSideChatRequest{}); !errors.Is(mErr, errno.RunActive) {
+		t.Fatalf("expected MergeSideChat to reject active side-chat run with errno.RunActive, got %v", mErr)
+	}
+	btwHandle.releaseCh <- scheduler.RunOutcome{Status: scheduler.RunStatusCompleted, AssistantText: "Side answer: use safefs.Open"}
+	if err := fx.svc.Scheduler().WaitActiveRun(ctx, forkedBtw.Session.ID); err != nil {
+		t.Fatalf("WaitActiveRun btw: %v", err)
+	}
+
+	conclusion := "BTW_MERGED_CONCLUSION_MARKER"
+	if _, err := fx.svc.MergeSideChat(ctx, sess.ID, forkedBtw.Session.ID, session.MergeSideChatRequest{
+		Mode:       sessionjournal.SideChatMergeSummary,
+		Conclusion: &conclusion,
+	}); err != nil {
+		t.Fatalf("MergeSideChat: %v", err)
+	}
+
+	runner.mu.Lock()
+	runner.autoReply = &scheduler.RunOutcome{
+		Status:        scheduler.RunStatusCompleted,
+		AssistantText: "Turn 2 reply",
+		HarnessRef:    &codexRef,
+		ContextTokens: 6400,
+	}
+	runner.mu.Unlock()
+
+	send2, err := fx.svc.SendMessage(ctx, sess.ID, session.MessageIngressRequest{
+		Segments: textSegments("Turn 2 after btw merge"),
+	}, "")
+	if err != nil {
+		t.Fatalf("SendMessage 2: %v", err)
+	}
+	<-runner.calledCh
+	<-runner.startedCh
+	if err := fx.svc.Scheduler().WaitActiveRun(ctx, sess.ID); err != nil {
+		t.Fatalf("WaitActiveRun 2: %v", err)
+	}
+	req2 := runner.lastRequest()
+	if !strings.Contains(req2.HandoffMarkdown, "BTW_MERGED_CONCLUSION_MARKER") {
+		t.Fatalf("expected Turn 2 HandoffMarkdown to contain btw conclusion, got %q", req2.HandoffMarkdown)
+	}
+
+	// 4. Rewind Turn 2 on Codex: ignores pending inbox item with Outbox event, recalculates ContextTokens,
+	//    and sets RollbackTurns=1 + FallbackHandoffMarkdown on the next Codex run!
+	pendingInboxID := "ibx_rewind_326"
+	if err := fx.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		return nil, tx.InboxItem.WithContext(ctx).Create(&model.InboxItem{
+			ID: pendingInboxID, Kind: "cmd", State: "pending", BotID: fx.botB,
+			SessionID: &sess.ID, RunID: send2.RunID, Title: "Approve cmd",
+			Summary: "rm -rf build", PayloadJSON: `{"tool":"bash"}`,
+			Revision: 1, CreatedAt: fx.db.NowISO(),
+		})
+	}); err != nil {
+		t.Fatalf("seed pending inbox: %v", err)
+	}
+
+	rwResp, err := fx.svc.RewindSession(ctx, sess.ID, session.RewindRequest{
+		BeforeNodeID: *send2.NodeID,
+	})
+	if err != nil || rwResp.HarnessContextResetRequired {
+		t.Fatalf("expected Codex non-zero-turn rewind without full reset, got %+v err=%v", rwResp, err)
+	}
+	ibAfterRw, err := fx.db.ReaderQuery.InboxItem.WithContext(ctx).Where(fx.db.ReaderQuery.InboxItem.ID.Eq(pendingInboxID)).First()
+	if err != nil || ibAfterRw.State != "ignored" || ibAfterRw.Revision != 2 {
+		t.Fatalf("expected rewound inbox item state='ignored' rev=2, got %+v err=%v", ibAfterRw, err)
+	}
+	var inboxOutboxCount int64
+	if err := fx.db.ReaderDB.WithContext(ctx).Model(&model.ChangeEvent{}).
+		Where("entity = 'inbox' AND entity_id = ?", pendingInboxID).
+		Count(&inboxOutboxCount).Error; err != nil || inboxOutboxCount != 1 {
+		t.Fatalf("expected 1 Outbox event for ignored inbox item, got count=%d err=%v", inboxOutboxCount, err)
+	}
+
+	if _, err := fx.svc.SendMessage(ctx, sess.ID, session.MessageIngressRequest{
+		Segments: textSegments("Turn 2b after rewind"),
+	}, ""); err != nil {
+		t.Fatalf("SendMessage 2b: %v", err)
+	}
+	<-runner.calledCh
+	<-runner.startedCh
+	if err := fx.svc.Scheduler().WaitActiveRun(ctx, sess.ID); err != nil {
+		t.Fatalf("WaitActiveRun 2b: %v", err)
+	}
+	req2b := runner.lastRequest()
+	if req2b.RollbackTurns != 1 || !strings.Contains(req2b.FallbackHandoffMarkdown, "Subtraction bug in Add()") {
+		t.Fatalf("expected RollbackTurns=1 and pre-rewind FallbackHandoffMarkdown, got rollback=%d fb=%q",
+			req2b.RollbackTurns, req2b.FallbackHandoffMarkdown)
+	}
+
+	// 5. CompactSession on external harness sets HarnessRefStale=1 and feeds compacted summary on next run.
+	compactResp, err := fx.svc.CompactSession(ctx, sess.ID, session.CompactSessionRequest{})
+	if err != nil || !compactResp.Compacted {
+		t.Fatalf("CompactSession: resp=%+v err=%v", compactResp, err)
+	}
+	if _, err := fx.svc.SendMessage(ctx, sess.ID, session.MessageIngressRequest{
+		Segments: textSegments("Turn 3 after compact"),
+	}, ""); err != nil {
+		t.Fatalf("SendMessage 3: %v", err)
+	}
+	<-runner.calledCh
+	<-runner.startedCh
+	if err := fx.svc.Scheduler().WaitActiveRun(ctx, sess.ID); err != nil {
+		t.Fatalf("WaitActiveRun 3: %v", err)
+	}
+	req3 := runner.lastRequest()
+	if req3.HarnessRef != nil || !strings.Contains(req3.HandoffMarkdown, "Compacted Conversation Summary") {
+		t.Fatalf("expected nil HarnessRef and Compacted Conversation Summary after /compact, got ref=%v handoff=%q",
+			req3.HarnessRef, req3.HandoffMarkdown)
+	}
+
+	// 6. Cross-Bot HandoverSession(fork_new_session) injects handoff.received into target external harness first run.
+	handoverResp, err := fx.svc.HandoverSession(ctx, sess.ID, session.HandoverRequest{
+		TargetBotID:   fx.botA,
+		HarnessPolicy: session.HandoverForkNewSession,
+	})
+	if err != nil {
+		t.Fatalf("HandoverSession: %v", err)
+	}
+	<-runner.calledCh
+	<-runner.startedCh
+	if err := fx.svc.Scheduler().WaitActiveRun(ctx, handoverResp.Session.ID); err != nil {
+		t.Fatalf("WaitActiveRun handover: %v", err)
+	}
+	reqHandover := runner.lastRequest()
+	if !strings.Contains(reqHandover.HandoffMarkdown, "Handoff Pack") {
+		t.Fatalf("expected Handoff Pack in target session first run, got %q", reqHandover.HandoffMarkdown)
+	}
+
+	// 7. RecoverOnStartup reads "global" continue_threads_after_restart=true, resets steering queue items,
+	//    holds sessions with pending startup approval cards, and spawns approval_resume once approved!
+	orphanSess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID:       fx.botA,
+		SessionKind: session.KindProject,
+		ProjectID:   &fx.projID,
+		WorktreeID:  &fx.wtID,
+		Title:       "Orphan Approval Session",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession orphan: %v", err)
+	}
+	autoSess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID:       fx.botB,
+		SessionKind: session.KindProject,
+		ProjectID:   &fx.projID,
+		WorktreeID:  &fx.wtID,
+		Title:       "Auto Resume Session",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession auto: %v", err)
+	}
+	orphanRunID := "run_orphan_326"
+	orphanInboxID := "ibx_orphan_326"
+	if err := fx.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.Run.WithContext(ctx).Create(&model.Run{
+			ID: orphanRunID, SessionID: orphanSess.ID, BotID: fx.botA, HarnessID: "claude",
+			Status: string(scheduler.RunStatusRunning), TriggerKind: "user", Priority: 100, CreatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		if err := tx.InboxItem.WithContext(ctx).Create(&model.InboxItem{
+			ID: orphanInboxID, Kind: "cmd", State: "pending", BotID: fx.botA,
+			SessionID: &orphanSess.ID, RunID: &orphanRunID, Title: "Approve bash",
+			Summary: "python3 deploy.py", PayloadJSON: `{"tool":"bash","command_or_args":{"command":"python3 deploy.py"}}`,
+			Revision: 1, CreatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		if err := tx.Run.WithContext(ctx).Create(&model.Run{
+			ID: "run_auto_326", SessionID: autoSess.ID, BotID: fx.botB, HarnessID: "codex",
+			Status: string(scheduler.RunStatusRunning), TriggerKind: "user", Priority: 100, CreatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		return nil, tx.RunQueueItem.WithContext(ctx).Create(&model.RunQueueItem{
+			ID: "rq_steer_326", SessionID: autoSess.ID, DeliveryMode: "steer",
+			Status: string(scheduler.QueueStatusSteering), InputID: "inp_q_326",
+			PayloadJSON: `{"input_id":"inp_q_326","text":"Drained from stranded steering"}`,
+			Position:    1, TriggerKind: "user", Priority: 100, CreatedAt: now, UpdatedAt: now,
+		})
+	}); err != nil {
+		t.Fatalf("seed startup recovery rows: %v", err)
+	}
+
+	report, err := fx.svc.Scheduler().RecoverOnStartup(ctx)
+	if err != nil {
+		t.Fatalf("RecoverOnStartup: %v", err)
+	}
+	if !report.ContinueThreadsAfterRestart {
+		t.Fatalf("expected ContinueThreadsAfterRestart=true from global settings, got %+v", report)
+	}
+	<-runner.calledCh
+	<-runner.startedCh
+	if err := fx.svc.Scheduler().WaitActiveRun(ctx, autoSess.ID); err != nil {
+		t.Fatalf("WaitActiveRun autoSess: %v", err)
+	}
+	// orphanSess must NOT have been auto-resumed yet while orphanInboxID is still pending.
+	if fx.svc.Scheduler().ActiveRunID(orphanSess.ID) != nil {
+		t.Fatal("orphanSess should wait until pending approval card is resolved")
+	}
+
+	// Resolve orphanInboxID as approved -> watcher triggers approval_resume run automatically!
+	approvedJSON := `{"outcome":"approved","decision":"approve","remember_scope":"session"}`
+	if err := fx.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		_, uErr := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(orphanInboxID)).UpdateSimple(
+			tx.InboxItem.State.Value("resolved"),
+			tx.InboxItem.ResolutionJSON.Value(approvedJSON),
+			tx.InboxItem.ResolvedAt.Value(fx.db.NowISO()),
+			tx.InboxItem.Revision.Value(2),
+		)
+		return nil, uErr
+	}); err != nil {
+		t.Fatalf("resolve orphan inbox item: %v", err)
+	}
+
+	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelWait()
+	var resumedReq scheduler.RunExecRequest
+	select {
+	case resumedReq = <-runner.calledCh:
+		<-runner.startedCh
+	case <-waitCtx.Done():
+		t.Fatal("timed out waiting for orphan approval_resume run wakeup")
+	}
+	if resumedReq.SessionID != orphanSess.ID || !strings.Contains(resumedReq.Inputs[0].Text, "python3 deploy.py") {
+		t.Fatalf("unexpected approval_resume request: %+v", resumedReq)
+	}
+	if err := fx.svc.Scheduler().WaitActiveRun(ctx, orphanSess.ID); err != nil {
+		t.Fatalf("WaitActiveRun orphanSess: %v", err)
+	}
+	var approvalRuns []*model.Run
+	if err := fx.db.ReaderDB.WithContext(ctx).
+		Where("session_id = ? AND trigger_kind = 'approval_resume'", orphanSess.ID).
+		Find(&approvalRuns).Error; err != nil || len(approvalRuns) != 1 {
+		t.Fatalf("expected 1 approval_resume run in DB, got len=%d err=%v", len(approvalRuns), err)
+	}
+}
+
+func TestCodexRewindRollbackWatermarkPreservedAfterFailedStartRun(t *testing.T) {
+	ctx := context.Background()
+	runner := newFakeRunnerPort(false)
+	runner.caps.NativeRewindAnyNode = true
+	codexRef := "codex_thr_watermark_1"
+	runner.autoReply = &scheduler.RunOutcome{
+		Status:        scheduler.RunStatusCompleted,
+		AssistantText: "codex turn ok",
+		HarnessRef:    &codexRef,
+	}
+	fx := newTestFixture(t, runner, nil)
+	t.Setenv("HOME", fx.tmpDir)
+	t.Setenv("USERPROFILE", fx.tmpDir)
+	t.Setenv("ELLO_HOME", fx.tmpDir)
+
+	codexHarness := sse.HarnessCodex
+	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID:       fx.botB,
+		SessionKind: session.KindProject,
+		ProjectID:   &fx.projID,
+		WorktreeID:  &fx.wtID,
+		HarnessID:   &codexHarness,
+		Title:       "Codex Rollback Watermark Retry",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	// Complete two turns on codex_thr_watermark_1.
+	if _, err := fx.svc.SendMessage(ctx, sess.ID, session.MessageIngressRequest{
+		Segments: textSegments("Turn 1 keep"),
+	}, ""); err != nil {
+		t.Fatalf("SendMessage(Turn 1): %v", err)
+	}
+	<-runner.calledCh
+	<-runner.startedCh
+	if err := fx.svc.Scheduler().WaitActiveRun(ctx, sess.ID); err != nil {
+		t.Fatalf("WaitActiveRun(Turn 1): %v", err)
+	}
+
+	send2, err := fx.svc.SendMessage(ctx, sess.ID, session.MessageIngressRequest{
+		Segments: textSegments("Turn 2 discard"),
+	}, "")
+	if err != nil || send2.NodeID == nil {
+		t.Fatalf("SendMessage(Turn 2): resp=%+v err=%v", send2, err)
+	}
+	<-runner.calledCh
+	<-runner.startedCh
+	if err := fx.svc.Scheduler().WaitActiveRun(ctx, sess.ID); err != nil {
+		t.Fatalf("WaitActiveRun(Turn 2): %v", err)
+	}
+
+	// Rewind before Turn 2 -> discards 1 user turn.
+	if _, err := fx.svc.RewindSession(ctx, sess.ID, session.RewindRequest{BeforeNodeID: *send2.NodeID}); err != nil {
+		t.Fatalf("RewindSession: %v", err)
+	}
+
+	// Attempt 1 after Rewind: StartRun fails before Codex executes thread/rollback.
+	runner.mu.Lock()
+	runner.startErr = errors.New("codex app-server launch failed")
+	runner.mu.Unlock()
+	if _, err := fx.svc.SendMessage(ctx, sess.ID, session.MessageIngressRequest{
+		Segments: textSegments("Turn 3 first attempt fails"),
+	}, ""); err != nil {
+		t.Fatalf("SendMessage attempt 1: %v", err)
+	}
+	reqFail := <-runner.calledCh
+	if reqFail.RollbackTurns != 1 {
+		t.Fatalf("attempt 1 expected RollbackTurns=1, got %d", reqFail.RollbackTurns)
+	}
+	if err := fx.svc.Scheduler().WaitActiveRun(ctx, sess.ID); err != nil {
+		t.Fatalf("WaitActiveRun attempt 1: %v", err)
+	}
+
+	// Attempt 2 retry: failed prior run MUST NOT have consumed the rollback watermark.
+	runner.mu.Lock()
+	runner.startErr = nil
+	runner.autoReply = &scheduler.RunOutcome{
+		Status:            scheduler.RunStatusCompleted,
+		AssistantText:     "codex retry ok",
+		HarnessRef:        &codexRef,
+		RollbackCommitted: true,
+	}
+	runner.mu.Unlock()
+	if _, err := fx.svc.SendMessage(ctx, sess.ID, session.MessageIngressRequest{
+		Segments: textSegments("Turn 3 retry succeeds"),
+	}, ""); err != nil {
+		t.Fatalf("SendMessage attempt 2: %v", err)
+	}
+	reqRetry := <-runner.calledCh
+	<-runner.startedCh
+	if reqRetry.RollbackTurns != 1 {
+		t.Fatalf("retry after failed StartRun lost pending rollback turns: got RollbackTurns=%d, want 1", reqRetry.RollbackTurns)
+	}
+	if strings.TrimSpace(reqRetry.FallbackHandoffMarkdown) == "" {
+		t.Fatal("expected non-empty FallbackHandoffMarkdown on retry carrying RollbackTurns=1")
+	}
+	if err := fx.svc.Scheduler().WaitActiveRun(ctx, sess.ID); err != nil {
+		t.Fatalf("WaitActiveRun attempt 2: %v", err)
+	}
+
+	// Attempt 3 after successful rollback/run: watermark is now consumed -> RollbackTurns == 0.
+	if _, err := fx.svc.SendMessage(ctx, sess.ID, session.MessageIngressRequest{
+		Segments: textSegments("Turn 4 clean"),
+	}, ""); err != nil {
+		t.Fatalf("SendMessage attempt 3: %v", err)
+	}
+	reqAfter := <-runner.calledCh
+	<-runner.startedCh
+	if reqAfter.RollbackTurns != 0 {
+		t.Fatalf("expected RollbackTurns=0 after committed rollback run, got %d", reqAfter.RollbackTurns)
+	}
+	if err := fx.svc.Scheduler().WaitActiveRun(ctx, sess.ID); err != nil {
+		t.Fatalf("WaitActiveRun attempt 3: %v", err)
+	}
+}
+
+func TestOrphanApprovalWatcherAndResumeSessionIdempotentSingleRun(t *testing.T) {
+	ctx := context.Background()
+	runner := newFakeRunnerPort(false)
+	runner.autoReply = &scheduler.RunOutcome{
+		Status:        scheduler.RunStatusCompleted,
+		AssistantText: "single approval resume ok",
+	}
+	fx := newTestFixture(t, runner, nil)
+	t.Setenv("HOME", fx.tmpDir)
+	t.Setenv("USERPROFILE", fx.tmpDir)
+	t.Setenv("ELLO_HOME", fx.tmpDir)
+
+	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID:       fx.botA,
+		SessionKind: session.KindProject,
+		ProjectID:   &fx.projID,
+		WorktreeID:  &fx.wtID,
+		Title:       "Orphan Approval Concurrency",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	now := fx.db.NowISO()
+	orphanRunID := "run_orphan_race_1"
+	orphanInboxID := "ibx_orphan_race_1"
+	if err := fx.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.Run.WithContext(ctx).Create(&model.Run{
+			ID: orphanRunID, SessionID: sess.ID, BotID: fx.botA, HarnessID: "native",
+			Status: string(scheduler.RunStatusRunning), TriggerKind: "user", Priority: 100, CreatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		return nil, tx.InboxItem.WithContext(ctx).Create(&model.InboxItem{
+			ID: orphanInboxID, Kind: "cmd", State: "pending", BotID: fx.botA,
+			SessionID: &sess.ID, RunID: &orphanRunID, Title: "Approve deploy",
+			Summary: "python3 deploy.py", PayloadJSON: `{"tool":"bash","command_or_args":{"command":"python3 deploy.py"}}`,
+			Revision: 1, CreatedAt: now,
+		})
+	}); err != nil {
+		t.Fatalf("seed orphan run and inbox: %v", err)
+	}
+
+	if _, err := fx.svc.Scheduler().RecoverOnStartup(ctx); err != nil {
+		t.Fatalf("RecoverOnStartup: %v", err)
+	}
+
+	// Mark the approval card resolved as approved.
+	approvedJSON := `{"kind":"cmd","decision":"allow","outcome":"approved","remember_scope":"session"}`
+	if err := fx.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		_, uErr := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(orphanInboxID)).UpdateSimple(
+			tx.InboxItem.State.Value("resolved"),
+			tx.InboxItem.ResolutionJSON.Value(approvedJSON),
+			tx.InboxItem.ResolvedAt.Value(fx.db.NowISO()),
+			tx.InboxItem.Revision.Value(2),
+		)
+		return nil, uErr
+	}); err != nil {
+		t.Fatalf("resolve orphan inbox card: %v", err)
+	}
+
+	resolvedRow, err := fx.db.ReaderQuery.InboxItem.WithContext(ctx).
+		Where(fx.db.ReaderQuery.InboxItem.ID.Eq(orphanInboxID)).First()
+	if err != nil {
+		t.Fatalf("load resolved inbox row: %v", err)
+	}
+
+	// Race watcher wakeup, ResumeSession, and direct ResumeAfterApproval concurrently.
+	startGate := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		<-startGate
+		fx.svc.Scheduler().NotifyInboxChanged()
+	}()
+	go func() {
+		defer wg.Done()
+		<-startGate
+		_, _ = fx.svc.ResumeSession(ctx, sess.ID, scheduler.ResumeSessionRequest{})
+	}()
+	go func() {
+		defer wg.Done()
+		<-startGate
+		_, _ = fx.svc.Scheduler().ResumeAfterApproval(ctx, resolvedRow)
+	}()
+	close(startGate)
+	wg.Wait()
+
+	// Wait for the single triggered approval_resume run to start and complete.
+	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelWait()
+	select {
+	case <-runner.calledCh:
+		<-runner.startedCh
+	case <-waitCtx.Done():
+		t.Fatal("timed out waiting for approval_resume run")
+	}
+	if err := fx.svc.Scheduler().WaitActiveRun(ctx, sess.ID); err != nil {
+		t.Fatalf("WaitActiveRun: %v", err)
+	}
+
+	// A late duplicate ResumeAfterApproval after run completion must be rejected cleanly.
+	if _, dupErr := fx.svc.Scheduler().ResumeAfterApproval(ctx, resolvedRow); !errors.Is(dupErr, scheduler.ErrNoRecoverableRun) {
+		t.Fatalf("expected ErrNoRecoverableRun on late duplicate ResumeAfterApproval, got %v", dupErr)
+	}
+	fx.svc.Scheduler().NotifyInboxChanged()
+
+	// Confirm strictly ONE approval_resume run exists and runner was invoked exactly once.
+	runner.mu.Lock()
+	gotStarts := len(runner.requests)
+	runner.mu.Unlock()
+	if gotStarts != 1 {
+		t.Fatalf("expected runner.StartRun called exactly once, got %d", gotStarts)
+	}
+	var approvalRuns []*model.Run
+	if err := fx.db.ReaderDB.WithContext(ctx).
+		Where("session_id = ? AND trigger_kind = 'approval_resume'", sess.ID).
+		Find(&approvalRuns).Error; err != nil || len(approvalRuns) != 1 {
+		t.Fatalf("expected exactly 1 approval_resume run in DB, got %d (err=%v)", len(approvalRuns), err)
+	}
+}
+
+func TestSecondCompactUsesLatestCompactionWindowForTokensBefore(t *testing.T) {
+	ctx := context.Background()
+	runner := newFakeRunnerPort(false)
+	runner.autoReply = &scheduler.RunOutcome{
+		Status:        scheduler.RunStatusCompleted,
+		AssistantText: "short ack",
+	}
+	fx := newTestFixture(t, runner, nil)
+	t.Setenv("HOME", fx.tmpDir)
+	t.Setenv("USERPROFILE", fx.tmpDir)
+	t.Setenv("ELLO_HOME", fx.tmpDir)
+
+	sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID:       fx.botA,
+		SessionKind: session.KindProject,
+		ProjectID:   &fx.projID,
+		WorktreeID:  &fx.wtID,
+		Title:       "Second Compact Window Tokens",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	// Turn 1 has a large payload (~1200+ tokens); Turn 2 is short.
+	hugeTurn1 := strings.Repeat("verbose architecture analysis sentence with distinct detail. ", 180)
+	for _, msg := range []string{hugeTurn1, "Turn 2 short follow-up"} {
+		if _, err := fx.svc.SendMessage(ctx, sess.ID, session.MessageIngressRequest{
+			Segments: textSegments(msg),
+		}, ""); err != nil {
+			t.Fatalf("SendMessage: %v", err)
+		}
+		<-runner.calledCh
+		<-runner.startedCh
+		if err := fx.svc.Scheduler().WaitActiveRun(ctx, sess.ID); err != nil {
+			t.Fatalf("WaitActiveRun: %v", err)
+		}
+	}
+
+	comp1, err := fx.svc.CompactSession(ctx, sess.ID, session.CompactSessionRequest{})
+	if err != nil || !comp1.Compacted {
+		t.Fatalf("first CompactSession: resp=%+v err=%v", comp1, err)
+	}
+
+	// Add short Turn 3, then run a second manual /compact.
+	if _, err := fx.svc.SendMessage(ctx, sess.ID, session.MessageIngressRequest{
+		Segments: textSegments("Turn 3 short follow-up"),
+	}, ""); err != nil {
+		t.Fatalf("SendMessage turn 3: %v", err)
+	}
+	<-runner.calledCh
+	<-runner.startedCh
+	if err := fx.svc.Scheduler().WaitActiveRun(ctx, sess.ID); err != nil {
+		t.Fatalf("WaitActiveRun turn 3: %v", err)
+	}
+
+	comp2, err := fx.svc.CompactSession(ctx, sess.ID, session.CompactSessionRequest{})
+	if err != nil || !comp2.Compacted {
+		t.Fatalf("second CompactSession: resp=%+v err=%v", comp2, err)
+	}
+	// Second compaction's TokensBefore must reflect the effective post-comp1
+	// window rather than re-counting the compacted-away huge Turn 1.
+	if comp2.TokensBefore >= comp1.TokensBefore {
+		t.Fatalf("second compact inflated TokensBefore from pre-compaction turns: comp2.TokensBefore=%d >= comp1.TokensBefore=%d (comp1.TokensAfter=%d)",
+			comp2.TokensBefore, comp1.TokensBefore, comp1.TokensAfter)
 	}
 }

@@ -6,7 +6,9 @@ package native
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +25,7 @@ import (
 	"github.com/LunaY77/ello/server/pkg/agent/builtin"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
 	"github.com/LunaY77/ello/server/pkg/constants"
+	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
@@ -176,16 +179,18 @@ func buildNativeApprovalHook(req core.RunRequest, redactor *eventbus.SecretRedac
 			rawArgs = areq.Arguments
 		}
 		approvalReq := core.ApprovalRequest{
-			RequestID:      requestID,
-			RunID:          req.RunID,
-			SessionID:      req.SessionID,
-			BotID:          req.BotID,
-			HarnessID:      sse.HarnessNative,
-			ToolName:       areq.ToolName,
-			Arguments:      toolInput,
-			RawArguments:   rawArgs,
-			PermissionMode: req.PermissionMode,
-			CWD:            req.Boundary.CWD,
+			RequestID:       requestID,
+			RunID:           req.RunID,
+			SessionID:       req.SessionID,
+			BotID:           req.BotID,
+			HarnessID:       sse.HarnessNative,
+			ToolName:        areq.ToolName,
+			Arguments:       toolInput,
+			RawArguments:    rawArgs,
+			PermissionMode:  req.PermissionMode,
+			CWD:             req.Boundary.CWD,
+			Roots:           slices.Clone(req.Boundary.Roots),
+			AllowFullAccess: req.Boundary.AllowFullAccess,
 		}
 		if pre, handled := precheckPermissionBridge(ctx, bridge, approvalReq); handled {
 			if pre.Approved {
@@ -254,13 +259,7 @@ func precheckPermissionBridge(ctx context.Context, bridge core.ApprovalBridge, r
 	if !ok || pb == nil || pb.Engine == nil {
 		return core.ApprovalDecision{}, false
 	}
-	policy := pb.Policy
-	if policy.CWD == "" && req.CWD != "" {
-		policy.CWD = req.CWD
-	}
-	if len(policy.AllowedRoots) == 0 && req.CWD != "" {
-		policy.AllowedRoots = []string{req.CWD}
-	}
+	policy := pb.EffectivePolicy(req)
 	decision, err := pb.Engine.Decide(ctx, policy, req.PermissionMode, req.ToolName, req.Arguments, nil, "")
 	if err != nil {
 		return core.ApprovalDecision{Approved: false, Reason: err.Error()}, true
@@ -271,6 +270,9 @@ func precheckPermissionBridge(ctx context.Context, bridge core.ApprovalBridge, r
 	case permission.ActionHardBlockedL3, permission.ActionDeny:
 		return core.ApprovalDecision{Approved: false, Reason: decision.Reason}, true
 	case permission.ActionAsk:
+		if pb.MatchPreApproved(req, policy) {
+			return core.ApprovalDecision{Approved: true, Reason: "Approved via remembered session rule."}, true
+		}
 		return core.ApprovalDecision{}, false
 	default:
 		return core.ApprovalDecision{Approved: false, Reason: decision.Reason}, true
@@ -310,7 +312,8 @@ type botMemoryBridge struct {
 	projectID string
 }
 
-// List returns visible Bot memory topic summaries.
+// List returns visible Bot memory topic summaries and, when projectID is bound,
+// shared project memory topic summaries tagged with Scope="project".
 func (m *botMemoryBridge) List(ctx context.Context) ([]builtin.MemoryEntry, error) {
 	if m.svc == nil || m.botID == "" {
 		return nil, agent.NewError(agent.ErrKindTool, "bot memory service is not available")
@@ -319,7 +322,7 @@ func (m *botMemoryBridge) List(ctx context.Context) ([]builtin.MemoryEntry, erro
 	if err != nil {
 		return nil, err
 	}
-	out := make([]builtin.MemoryEntry, 0, len(list.Items))
+	out := make([]builtin.MemoryEntry, 0, len(list.Items)+8)
 	for _, it := range list.Items {
 		out = append(out, builtin.MemoryEntry{
 			Name:        it.Name,
@@ -330,6 +333,20 @@ func (m *botMemoryBridge) List(ctx context.Context) ([]builtin.MemoryEntry, erro
 			UpdatedAt:   it.UpdatedAt,
 		})
 	}
+	if strings.TrimSpace(m.projectID) != "" {
+		if projList, pErr := m.svc.ListProjectMemory(ctx, m.projectID, "", 200, true); pErr == nil && projList != nil {
+			for _, it := range projList.Items {
+				out = append(out, builtin.MemoryEntry{
+					Name:        it.Name,
+					Type:        string(it.Type),
+					Description: it.Description,
+					Revision:    it.Revision,
+					Scope:       "project",
+					UpdatedAt:   it.UpdatedAt,
+				})
+			}
+		}
+	}
 	return out, nil
 }
 
@@ -337,19 +354,39 @@ func (m *botMemoryBridge) Read(ctx context.Context, name string) (builtin.Memory
 	if m.svc == nil || m.botID == "" {
 		return builtin.MemoryEntry{}, agent.NewError(agent.ErrKindTool, "bot memory service is not available")
 	}
-	detail, err := m.svc.GetBotTopic(ctx, m.botID, name)
-	if err != nil {
-		return builtin.MemoryEntry{}, err
+	trimmed := strings.TrimSpace(name)
+	if topic, hasProjPrefix := strings.CutPrefix(trimmed, "project:"); hasProjPrefix {
+		if strings.TrimSpace(m.projectID) == "" {
+			return builtin.MemoryEntry{}, agent.NewError(agent.ErrKindTool, "project memory scope requires a session bound to a project")
+		}
+		detail, err := m.svc.GetProjectTopic(ctx, m.projectID, strings.TrimSpace(topic))
+		if err != nil {
+			return builtin.MemoryEntry{}, err
+		}
+		return toBuiltinMemoryEntry(detail, "project"), nil
 	}
+	detail, err := m.svc.GetBotTopic(ctx, m.botID, trimmed)
+	if err == nil && detail != nil {
+		return toBuiltinMemoryEntry(detail, "global"), nil
+	}
+	if strings.TrimSpace(m.projectID) != "" && (errors.Is(err, errno.MemoryNotFound) || errors.Is(err, errno.ResourceNotFound)) {
+		if projDetail, pErr := m.svc.GetProjectTopic(ctx, m.projectID, trimmed); pErr == nil && projDetail != nil {
+			return toBuiltinMemoryEntry(projDetail, "project"), nil
+		}
+	}
+	return builtin.MemoryEntry{}, err
+}
+
+func toBuiltinMemoryEntry(detail *memory.TopicDetail, scope string) builtin.MemoryEntry {
 	return builtin.MemoryEntry{
 		Name:        detail.Name,
 		Type:        string(detail.Type),
 		Description: detail.Description,
 		Revision:    detail.Revision,
-		Scope:       "global",
+		Scope:       scope,
 		UpdatedAt:   detail.UpdatedAt,
 		Body:        detail.Body,
-	}, nil
+	}
 }
 
 func (m *botMemoryBridge) Write(ctx context.Context, input builtin.MemoryWriteInput) (builtin.MemoryWriteResult, error) {
@@ -370,7 +407,10 @@ func (m *botMemoryBridge) Write(ctx context.Context, input builtin.MemoryWriteIn
 		detail *memory.TopicDetail
 		err    error
 	)
-	if input.Scope == "project" && m.projectID != "" {
+	if input.Scope == "project" {
+		if strings.TrimSpace(m.projectID) == "" {
+			return builtin.MemoryWriteResult{}, agent.NewError(agent.ErrKindTool, "project memory scope requires a session bound to a project")
+		}
 		detail, err = m.svc.PutProjectTopic(ctx, m.projectID, input.Name, put)
 	} else {
 		detail, err = m.svc.PutBotTopic(ctx, m.botID, input.Name, put)
@@ -389,16 +429,33 @@ func (m *botMemoryBridge) Write(ctx context.Context, input builtin.MemoryWriteIn
 	}, nil
 }
 
-// Delete removes a Bot memory topic after optimistic revision verification.
+// Delete removes a Bot or project memory topic after optimistic revision verification.
 func (m *botMemoryBridge) Delete(ctx context.Context, name, expectedRevision string) (builtin.MemoryWriteResult, error) {
 	if m.svc == nil || m.botID == "" {
 		return builtin.MemoryWriteResult{}, agent.NewError(agent.ErrKindTool, "bot memory service is not available")
 	}
-	if err := m.svc.DeleteBotTopic(ctx, m.botID, name, expectedRevision); err != nil {
+	trimmed := strings.TrimSpace(name)
+	if topic, hasProjPrefix := strings.CutPrefix(trimmed, "project:"); hasProjPrefix {
+		if strings.TrimSpace(m.projectID) == "" {
+			return builtin.MemoryWriteResult{}, agent.NewError(agent.ErrKindTool, "project memory scope requires a session bound to a project")
+		}
+		cleanTopic := strings.TrimSpace(topic)
+		if err := m.svc.DeleteProjectTopic(ctx, m.projectID, cleanTopic, expectedRevision); err != nil {
+			return builtin.MemoryWriteResult{}, err
+		}
+		return builtin.MemoryWriteResult{Name: cleanTopic, Operation: "deleted"}, nil
+	}
+	err := m.svc.DeleteBotTopic(ctx, m.botID, trimmed, expectedRevision)
+	if err != nil && strings.TrimSpace(m.projectID) != "" && (errors.Is(err, errno.MemoryNotFound) || errors.Is(err, errno.ResourceNotFound)) {
+		if pErr := m.svc.DeleteProjectTopic(ctx, m.projectID, trimmed, expectedRevision); pErr == nil {
+			return builtin.MemoryWriteResult{Name: trimmed, Operation: "deleted"}, nil
+		}
+	}
+	if err != nil {
 		return builtin.MemoryWriteResult{}, err
 	}
 	return builtin.MemoryWriteResult{
-		Name:      name,
+		Name:      trimmed,
 		Operation: "deleted",
 	}, nil
 }

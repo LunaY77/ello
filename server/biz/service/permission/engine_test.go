@@ -57,11 +57,22 @@ func TestPermissionEngineModeResolutionAndMatrix(t *testing.T) {
 		t.Fatalf("expected full_access disabled fallback to ask, got %+v", dFullDisabled)
 	}
 
-	// accept_edits allows L1 workspace edit but asks for L1 shell.
+	// accept_edits allows L1 workspace edit (including Codex file_edit) inside AllowedRoots,
+	// asks for out-of-root file_edit, and asks for L1 shell.
 	dEdit, err := engine.Decide(ctx, basePolicy, ModeAcceptEdits, "edit_file",
 		NewPathInput(filepath.Join(worktree, "notes.txt")), nil, ModeInherit)
 	if err != nil || dEdit.Action != ActionAllow || dEdit.RiskLevel != shell.RiskL1 {
 		t.Fatalf("expected accept_edits allow L1 edit, got %+v err=%v", dEdit, err)
+	}
+	dCodexEdit, err := engine.Decide(ctx, basePolicy, ModeAcceptEdits, "file_edit",
+		NewPathInput(filepath.Join(worktree, "notes.txt")), nil, ModeInherit)
+	if err != nil || dCodexEdit.Action != ActionAllow || dCodexEdit.Category != CategoryWorkspaceFileEdit {
+		t.Fatalf("expected accept_edits allow Codex file_edit, got %+v err=%v", dCodexEdit, err)
+	}
+	dCodexEditOutside, err := engine.Decide(ctx, basePolicy, ModeAcceptEdits, "file_edit",
+		NewPathInput(filepath.Join(filepath.Dir(worktree), "outside.txt")), nil, ModeInherit)
+	if err != nil || dCodexEditOutside.Action != ActionAsk || dCodexEditOutside.Category != CategoryOutOfRootAccess {
+		t.Fatalf("expected accept_edits ask on out-of-root file_edit, got %+v err=%v", dCodexEditOutside, err)
 	}
 	dShellAsk, err := engine.Decide(ctx, basePolicy, ModeAcceptEdits, "bash",
 		NewCommandInput("git status"), nil, ModeInherit)
@@ -150,9 +161,9 @@ func TestPermissionEngineEnforceHardBlocksL3With403(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			decision, err := engine.Enforce(ctx, policy, ModeFullAccess, tc.tool, tc.args, tc.meta, ModeFullAccess)
+			decision, err := engine.Enforce(ctx, policy, ModeSmartAuto, tc.tool, tc.args, tc.meta, ModeSmartAuto)
 			if !errors.Is(err, errno.HardBlockedL3) {
-				t.Fatalf("expected errno.HardBlockedL3, got err=%v decision=%+v", err, decision)
+				t.Fatalf("expected errno.HardBlockedL3 in controlled mode, got err=%v decision=%+v", err, decision)
 			}
 			errNo := errno.FromError(err)
 			if errNo.HTTPStatus != http.StatusForbidden {
@@ -160,6 +171,12 @@ func TestPermissionEngineEnforceHardBlocksL3With403(t *testing.T) {
 			}
 			if decision.Action != ActionHardBlockedL3 || decision.RiskLevel != shell.RiskL3 {
 				t.Fatalf("expected HARD_BLOCKED_L3 / L3, got %+v", decision)
+			}
+
+			// Under true full_access (AllowFullAccess=true), all non-handoff tool calls auto-allow with zero L3 block.
+			fullDec, fullErr := engine.Enforce(ctx, policy, ModeFullAccess, tc.tool, tc.args, tc.meta, ModeFullAccess)
+			if fullErr != nil || fullDec.Action != ActionAllow {
+				t.Fatalf("expected true full_access auto-allow for %s, got dec=%+v err=%v", tc.name, fullDec, fullErr)
 			}
 		})
 	}
@@ -260,7 +277,7 @@ func TestToolInputRejectsJSONNullAndNonStrings(t *testing.T) {
 
 func TestToolInputCaseShadowingAndL3Protection(t *testing.T) {
 	worktree, elloHome, policy := setupTestWorkspace(t)
-	policy.DefaultMode = ModeFullAccess
+	policy.DefaultMode = ModeSmartAuto
 	policy.AllowFullAccess = true
 	engine := NewEngine(nil, nil)
 	ctx := context.Background()
@@ -285,7 +302,7 @@ func TestToolInputCaseShadowingAndL3Protection(t *testing.T) {
 	for _, tc := range shellCases {
 		t.Run(tc.name, func(t *testing.T) {
 			ti := ToolInputFromJSON(json.RawMessage(tc.raw))
-			dec, err := engine.Decide(ctx, policy, ModeFullAccess, "bash", ti, nil, "")
+			dec, err := engine.Decide(ctx, policy, ModeSmartAuto, "bash", ti, nil, "")
 			if err != nil {
 				t.Fatalf("Decide returned unexpected error: %v", err)
 			}
@@ -319,7 +336,7 @@ func TestToolInputCaseShadowingAndL3Protection(t *testing.T) {
 	for _, tc := range pathCases {
 		t.Run(tc.name, func(t *testing.T) {
 			ti := ToolInputFromJSON(json.RawMessage(tc.raw))
-			dec, err := engine.Decide(ctx, policy, ModeFullAccess, "read_file", ti, nil, "")
+			dec, err := engine.Decide(ctx, policy, ModeSmartAuto, "read_file", ti, nil, "")
 			if err != nil {
 				t.Fatalf("Decide returned unexpected error: %v", err)
 			}

@@ -169,6 +169,7 @@ type ObservabilityOptions struct {
 // Langfuse forwarding.
 type ObservabilityService struct {
 	db              *dal.DBPair
+	dataDir         string
 	auditFilePath   string
 	health          *tracer.ExportHealth
 	scoresClient    *tracer.LangfuseScoresClient
@@ -199,12 +200,14 @@ func NewObservabilityService(opts ObservabilityOptions) *ObservabilityService {
 	if clock == nil {
 		clock = func() time.Time { return time.Now().UTC() }
 	}
+	dataDir := strings.TrimSpace(opts.DataDir)
 	var auditPath string
-	if dir := strings.TrimSpace(opts.DataDir); dir != "" {
-		auditPath = filepath.Join(dir, "observability", "run_scores.jsonl")
+	if dataDir != "" {
+		auditPath = filepath.Join(dataDir, "observability", "run_scores.jsonl")
 	}
 	return &ObservabilityService{
 		db:              opts.DB,
+		dataDir:         dataDir,
 		auditFilePath:   auditPath,
 		health:          health,
 		scoresClient:    opts.ScoresClient,
@@ -218,6 +221,66 @@ func NewObservabilityService(opts ObservabilityOptions) *ObservabilityService {
 		capacity:        capLimit,
 		records:         make([]RunScoreAuditRecord, 0, 32),
 	}
+}
+
+// ResolveSkillScopeRoots translates optional `bot_id` and `project_id` query
+// identifiers on GET /v1/skills into validated absolute `bot_root` and
+// `project_root` directories using SQLite metadata and the configured ELLO_HOME.
+func (s *ObservabilityService) ResolveSkillScopeRoots(
+	ctx context.Context,
+	botID, projectID string,
+) (botRoot, projectRoot string, err error) {
+	if s == nil {
+		return "", "", nil
+	}
+	if trimmedBot := strings.TrimSpace(botID); trimmedBot != "" {
+		if err := validateSafeScopeID("bot_id", trimmedBot); err != nil {
+			return "", "", err
+		}
+		if s.db != nil {
+			bTbl := s.db.ReaderQuery.Bot
+			if _, qErr := bTbl.WithContext(ctx).Where(bTbl.ID.Eq(trimmedBot)).First(); qErr != nil {
+				if errors.Is(qErr, gorm.ErrRecordNotFound) {
+					return "", "", errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q not found.", trimmedBot))
+				}
+				return "", "", qErr
+			}
+		}
+		if s.dataDir != "" {
+			if absData, absErr := filepath.Abs(s.dataDir); absErr == nil {
+				botRoot = filepath.Join(absData, "bots", trimmedBot)
+			}
+		}
+	}
+	if trimmedProj := strings.TrimSpace(projectID); trimmedProj != "" {
+		if err := validateSafeScopeID("project_id", trimmedProj); err != nil {
+			return "", "", err
+		}
+		if s.db != nil {
+			pTbl := s.db.ReaderQuery.Project
+			proj, qErr := pTbl.WithContext(ctx).Where(pTbl.ID.Eq(trimmedProj)).First()
+			if qErr != nil {
+				if errors.Is(qErr, gorm.ErrRecordNotFound) {
+					return "", "", errno.ResourceNotFound.WithMessage(fmt.Sprintf("Project %q not found.", trimmedProj))
+				}
+				return "", "", qErr
+			}
+			projectRoot = strings.TrimSpace(proj.RootPath)
+		}
+	}
+	return botRoot, projectRoot, nil
+}
+
+func validateSafeScopeID(label, raw string) error {
+	if raw == "." || raw == ".." || strings.ContainsAny(raw, `/\:`) || utf8.RuneCountInString(raw) > maxRunIDRunes {
+		return errno.ValidationError.WithMessage(fmt.Sprintf("Invalid %s.", label))
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return errno.ValidationError.WithMessage(fmt.Sprintf("Invalid %s.", label))
+		}
+	}
+	return nil
 }
 
 // GetStatus returns sanitized tracing configuration, deep-link template, and

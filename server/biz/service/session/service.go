@@ -234,7 +234,7 @@ func (s *Service) createSessionInner(ctx context.Context, req CreateRequest) (*R
 		ModelOverride:          sse.CloneStringPtr(req.ModelOverride),
 		EffortOverride:         sse.CloneStringPtr(req.EffortOverride),
 		FastOverride:           fastOverride,
-		PermissionModeOverride: sse.CloneStringPtr(req.PermissionModeOverride),
+		PermissionModeOverride: normalizePermissionModeOverride(req.PermissionModeOverride),
 		ComputerTargetOverride: sse.CloneStringPtr(req.ComputerTargetOverride),
 		Revision:               1,
 		CreatedAt:              now,
@@ -593,6 +593,12 @@ func (s *Service) sendMessageInner(ctx context.Context, sessionID string, req Me
 	if err != nil {
 		return nil, err
 	}
+	if len(compiled.CodeCommentIDs) > 0 {
+		if cErr := s.markCodeCommentsSent(ctx, compiled.CodeCommentIDs); cErr != nil {
+			s.logger.WarnContext(ctx, "failed to transition attached code comments to sent",
+				"session_id", sessionID, "error", cErr)
+		}
+	}
 	return &MessageIngressResponse{
 		SessionID:     sessionID,
 		Disposition:   sub.Disposition,
@@ -729,7 +735,7 @@ func (s *Service) CompactSession(ctx context.Context, sessionID string, req Comp
 		return nil, err
 	}
 	harnessID := sse.NormalizeHarnessID(sessRow.HarnessID)
-	itemRecs, estTokens, err := s.loadActiveItemRecords(ctx, sessionID)
+	itemNodes, itemRecs, estTokens, err := s.loadActiveItemNodesAndRecords(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -745,15 +751,14 @@ func (s *Service) CompactSession(ctx context.Context, sessionID string, req Comp
 		}, nil
 	}
 
+	firstKeptNodeID, keptTailTokens := selectCompactionFirstKeptTurn(itemNodes, itemRecs)
 	summary := buildCompactionSummaryText(sessionID, itemRecs, req.Instructions)
-	lastItem := itemRecs[len(itemRecs)-1]
-	cpNode, err := s.journal.AppendCompaction(ctx, sessionID, summary, lastItem.NodeID, tokensBefore)
+	cpNode, err := s.journal.AppendCompaction(ctx, sessionID, summary, firstKeptNodeID, tokensBefore)
 	if err != nil {
 		return nil, err
 	}
 	summaryTokens := max(int64(1), sessionjournal.EstimateTokenCount(summary))
-	lastItemTokens := sessionjournal.EstimateTokenCount(string(lastItem.Data))
-	tokensAfter := min(tokensBefore, summaryTokens+lastItemTokens)
+	tokensAfter := min(tokensBefore, summaryTokens+keptTailTokens)
 	breakdown := buildCompactedContextBreakdown(sessRow, tokensAfter)
 	newRev, err := s.commitCompactionTx(ctx, sessionID, cpNode.NodeID, tokensBefore, tokensAfter, breakdown)
 	if err != nil {
@@ -788,20 +793,108 @@ func (s *Service) CompactSession(ctx context.Context, sessionID string, req Comp
 
 // --- Internal helpers & scope validation ---
 
-func (s *Service) loadActiveItemRecords(ctx context.Context, sessionID string) ([]*daljournal.Record, int64, error) {
-	_, recs, err := s.journal.ReadActiveRecords(ctx, sessionID)
+func (s *Service) loadActiveItemNodesAndRecords(
+	ctx context.Context,
+	sessionID string,
+) ([]*model.SessionNode, []*daljournal.Record, int64, error) {
+	nodes, recs, err := s.journal.ReadActiveRecords(ctx, sessionID)
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, 0, err
 	}
-	itemRecs := make([]*daljournal.Record, 0, len(recs))
+	// Scope active item scanning and token estimation to the effective context
+	// window starting from the latest KindCompaction checkpoint (if present) so
+	// repeated manual /compact calls never re-count already compacted turns.
+	startIdx := 0
 	var estTokens int64
-	for _, r := range recs {
-		if r != nil && r.Kind == daljournal.KindItem {
-			itemRecs = append(itemRecs, r)
-			estTokens += sessionjournal.EstimateTokenCount(string(r.Data))
+	latestCompIdx := -1
+	for i := len(recs) - 1; i >= 0; i-- {
+		if recs[i] != nil && recs[i].Kind == daljournal.KindCompaction {
+			latestCompIdx = i
+			break
 		}
 	}
-	return itemRecs, estTokens, nil
+	if latestCompIdx >= 0 {
+		var comp struct {
+			Summary         string `json:"summary"`
+			FirstKeptNodeID string `json:"first_kept_node_id"`
+		}
+		if json.Unmarshal(recs[latestCompIdx].Data, &comp) == nil {
+			if summary := strings.TrimSpace(comp.Summary); summary != "" {
+				estTokens += sessionjournal.EstimateTokenCount(summary)
+			}
+			startIdx = latestCompIdx + 1
+			if target := strings.TrimSpace(comp.FirstKeptNodeID); target != "" {
+				for i, n := range nodes {
+					if n != nil && n.NodeID == target {
+						startIdx = i
+						break
+					}
+				}
+			}
+		} else {
+			startIdx = latestCompIdx + 1
+		}
+	}
+
+	itemNodes := make([]*model.SessionNode, 0, len(recs)-startIdx)
+	itemRecs := make([]*daljournal.Record, 0, len(recs)-startIdx)
+	for i := startIdx; i < len(recs); i++ {
+		r := recs[i]
+		if r == nil || r.Kind != daljournal.KindItem {
+			continue
+		}
+		var node *model.SessionNode
+		if i < len(nodes) {
+			node = nodes[i]
+		}
+		itemNodes = append(itemNodes, node)
+		itemRecs = append(itemRecs, r)
+		estTokens += sessionjournal.EstimateTokenCount(string(r.Data))
+	}
+	return itemNodes, itemRecs, estTokens, nil
+}
+
+// selectCompactionFirstKeptTurn picks a tool-pair-safe user-turn boundary to
+// preserve verbatim after compaction. When at least two user turns exist, it
+// keeps the latest complete user turn (`User -> ToolCalls -> Assistant`); when
+// only a single user turn exists, it returns `""` so the entire completed turn
+// is replaced by the checkpoint summary.
+func selectCompactionFirstKeptTurn(
+	itemNodes []*model.SessionNode,
+	itemRecs []*daljournal.Record,
+) (firstKeptNodeID string, keptTailTokens int64) {
+	userIndices := make([]int, 0, 8)
+	for i, rec := range itemRecs {
+		isUser := false
+		if i < len(itemNodes) && itemNodes[i] != nil && itemNodes[i].Role != nil {
+			isUser = *itemNodes[i].Role == "user"
+		} else if rec != nil {
+			var env struct {
+				Item *sessionjournal.StoredJournalItem `json:"item"`
+			}
+			if json.Unmarshal(rec.Data, &env) == nil && env.Item != nil {
+				isUser = env.Item.Role == "user" || env.Item.Type == "user_message"
+			}
+		}
+		if isUser {
+			userIndices = append(userIndices, i)
+		}
+	}
+	if len(userIndices) < 2 {
+		return "", 0
+	}
+	cutIdx := userIndices[len(userIndices)-1]
+	nodeID := itemRecs[cutIdx].NodeID
+	if cutIdx < len(itemNodes) && itemNodes[cutIdx] != nil && itemNodes[cutIdx].NodeID != "" {
+		nodeID = itemNodes[cutIdx].NodeID
+	}
+	var tailTokens int64
+	for i := cutIdx; i < len(itemRecs); i++ {
+		if itemRecs[i] != nil {
+			tailTokens += sessionjournal.EstimateTokenCount(string(itemRecs[i].Data))
+		}
+	}
+	return nodeID, tailTokens
 }
 
 func buildCompactionSummaryText(sessionID string, itemRecs []*daljournal.Record, instructions *string) string {
@@ -865,6 +958,10 @@ func (s *Service) commitCompactionTx(
 			tx.Session.ContextTokens.Value(tokensAfter),
 			tx.Session.Revision.Value(newRev),
 			tx.Session.UpdatedAt.Value(now),
+		}
+		if sse.NormalizeHarnessID(live.HarnessID) != sse.HarnessNative &&
+			live.HarnessRef != nil && strings.TrimSpace(*live.HarnessRef) != "" {
+			assigns = append(assigns, tx.Session.HarnessRefStale.Value(1))
 		}
 		if breakdown != nil {
 			if raw, mErr := json.Marshal(breakdown); mErr == nil {
@@ -1151,14 +1248,80 @@ func appendOverridePatchAssigns(
 		}
 	}
 	if req.PermissionModeOverride.Set {
-		assigns = append(assigns, nullableStringAssign(sess.PermissionModeOverride, req.PermissionModeOverride.Value))
-		patch["permission_mode_override"] = mustRawJSON(req.PermissionModeOverride.Value)
+		normPerm := normalizePermissionModeOverride(req.PermissionModeOverride.Value)
+		assigns = append(assigns, nullableStringAssign(sess.PermissionModeOverride, normPerm))
+		patch["permission_mode_override"] = mustRawJSON(normPerm)
 	}
 	if req.ComputerTargetOverride.Set {
 		assigns = append(assigns, nullableStringAssign(sess.ComputerTargetOverride, req.ComputerTargetOverride.Value))
 		patch["computer_target_override"] = mustRawJSON(req.ComputerTargetOverride.Value)
 	}
 	return assigns
+}
+
+func normalizePermissionModeOverride(raw *string) *string {
+	if raw == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*raw)
+	if trimmed == "" || strings.EqualFold(trimmed, "inherit") {
+		return nil
+	}
+	return &trimmed
+}
+
+type codeCommentSentPatch struct {
+	FilePath  string `json:"file_path"`
+	Status    string `json:"status"`
+	BatchSent bool   `json:"batch_sent"`
+}
+
+func (s *Service) markCodeCommentsSent(ctx context.Context, commentIDs []string) error {
+	if s.db == nil || len(commentIDs) == 0 {
+		return nil
+	}
+	now := s.db.NowISO()
+	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		cc := tx.CodeComment
+		rows, err := cc.WithContext(ctx).Where(cc.ID.In(commentIDs...)).Find()
+		if err != nil {
+			return nil, err
+		}
+		events := make([]dal.OutboxEvent, 0, len(rows))
+		for _, row := range rows {
+			if row == nil || row.Status != "open" {
+				continue
+			}
+			nextRev := row.Revision + 1
+			if _, uErr := cc.WithContext(ctx).
+				Where(cc.ID.Eq(row.ID), cc.Status.Eq("open")).
+				UpdateSimple(
+					cc.Status.Value("sent"),
+					cc.Revision.Value(nextRev),
+					cc.UpdatedAt.Value(now),
+				); uErr != nil {
+				return nil, uErr
+			}
+			revCopy := nextRev
+			events = append(events, dal.OutboxEvent{
+				Entity:   "code_comment",
+				Action:   dal.ChangeActionUpdated,
+				EntityID: row.ID,
+				Scope: map[string]string{
+					"project_id":  row.ProjectID,
+					"worktree_id": row.WorktreeID,
+					"session_id":  row.SessionID,
+				},
+				Revision: &revCopy,
+				Patch: codeCommentSentPatch{
+					FilePath:  row.FilePath,
+					Status:    "sent",
+					BatchSent: true,
+				},
+			})
+		}
+		return events, nil
+	})
 }
 
 func mustRawJSON(v any) json.RawMessage {

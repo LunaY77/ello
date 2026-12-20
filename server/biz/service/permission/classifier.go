@@ -15,9 +15,11 @@ var ReadonlyTools = map[string]struct{}{
 }
 
 // WorkspaceWriteTools lists tools that mutate files inside allowed workspace roots.
+// Includes Codex ("file_edit", "file_change") and Claude/Native/AGY file write names.
 var WorkspaceWriteTools = map[string]struct{}{
-	"edit": {}, "edit_file": {}, "write": {}, "write_file": {}, "patch": {},
-	"apply_patch": {}, "delete_file": {}, "create_file": {}, "memory_write": {},
+	"edit": {}, "edit_file": {}, "file_edit": {}, "file_change": {},
+	"write": {}, "write_file": {}, "patch": {}, "apply_patch": {},
+	"delete_file": {}, "create_file": {}, "memory_write": {},
 	"memory_delete": {}, "design_apply_preview_patch": {},
 }
 
@@ -265,6 +267,25 @@ func ClassifyAction(
 	}
 	return CategoryOutOfRootAccess, shell.RiskL2, "unknown_tool_l2",
 		fmt.Sprintf("Unclassified tool '%s' escalates to L2.", tool)
+}
+
+// classifyFullAccessCategory maps a normalized tool name to its primary
+// Category without triggering filesystem or shell AST inspection when
+// effectiveMode == ModeFullAccess.
+func classifyFullAccessCategory(normalizedTool string) Category {
+	if _, ok := ShellTools[normalizedTool]; ok {
+		return CategoryShellCommand
+	}
+	if _, ok := WorkspaceWriteTools[normalizedTool]; ok {
+		return CategoryWorkspaceFileEdit
+	}
+	if _, ok := browserWriteTools[normalizedTool]; ok {
+		return CategoryBrowserExternalWrite
+	}
+	if _, ok := computerWriteTools[normalizedTool]; ok {
+		return CategoryComputerForeground
+	}
+	return CategoryReadOnly
 }
 
 // ApplyPermissionMatrix evaluates the 4-tier permission mode matrix against

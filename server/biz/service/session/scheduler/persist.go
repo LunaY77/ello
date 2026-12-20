@@ -38,12 +38,13 @@ type runStartedRecordData struct {
 }
 
 type runEndedRecordData struct {
-	RunID        string    `json:"run_id"`
-	At           string    `json:"at"`
-	Status       string    `json:"status"`
-	Usage        *RunUsage `json:"usage,omitempty"`
-	ErrorCode    *string   `json:"error_code,omitempty"`
-	ErrorMessage *string   `json:"error_message,omitempty"`
+	RunID             string    `json:"run_id"`
+	At                string    `json:"at"`
+	Status            string    `json:"status"`
+	Usage             *RunUsage `json:"usage,omitempty"`
+	RollbackCommitted bool      `json:"rollback_committed,omitempty"`
+	ErrorCode         *string   `json:"error_code,omitempty"`
+	ErrorMessage      *string   `json:"error_message,omitempty"`
 }
 
 type userTurnMetadata struct {
@@ -179,12 +180,13 @@ func (s *RunScheduler) persistTerminalOutcome(
 	if s.journal != nil {
 		rid := active.runID
 		if _, err := s.journal.AppendRunLifecycleRecord(ctx, sessRow.ID, daljournal.KindRunEnded, &rid, runEndedRecordData{
-			RunID:        active.runID,
-			At:           now,
-			Status:       string(outcome.Status),
-			Usage:        outcome.Usage,
-			ErrorCode:    outcome.ErrorCode,
-			ErrorMessage: outcome.ErrorMessage,
+			RunID:             active.runID,
+			At:                now,
+			Status:            string(outcome.Status),
+			Usage:             outcome.Usage,
+			RollbackCommitted: outcome.RollbackCommitted,
+			ErrorCode:         outcome.ErrorCode,
+			ErrorMessage:      outcome.ErrorMessage,
 		}); err != nil {
 			s.logger.ErrorContext(ctx, "failed to append run.ended control record",
 				"run_id", active.runID,
@@ -525,6 +527,20 @@ func (s *RunScheduler) AssertNoActiveRun(ctx context.Context, sessionID string) 
 }
 
 func (s *RunScheduler) readBoolSetting(ctx context.Context, key string, fallback bool) bool {
+	if s.db == nil {
+		return fallback
+	}
+	if globalRow, err := s.db.Settings().Get(ctx, "global"); err == nil && globalRow != nil && globalRow.ValueJSON != "" {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal([]byte(globalRow.ValueJSON), &fields) == nil {
+			if rawVal, ok := fields[key]; ok {
+				var b bool
+				if json.Unmarshal(rawVal, &b) == nil {
+					return b
+				}
+			}
+		}
+	}
 	row, err := s.db.Settings().Get(ctx, key)
 	if err != nil || row == nil {
 		return fallback

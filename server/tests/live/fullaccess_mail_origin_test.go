@@ -18,15 +18,13 @@ import (
 )
 
 // TestL1FullAccessAndMailOriginHeader compiles real ello-server and ello
-// binaries and verifies both Issue #298 fixes end-to-end against a live daemon:
-//  1. A Bot configured in full_access mode executes an L2 bash command
-//     (`ello mail send ... --wake`) with zero interactive Inbox approval items,
-//     while an L3 vault command (`op item get secret`) on the same run is still
-//     hard-blocked without creating an Inbox prompt.
-//  2. The cross-Bot `[mail:task]` wakeup delivered to the recipient's delegation
-//     session carries the exact `from_session_id=<senderHomeSessionID>` token in
-//     its header both in the live `/v1/sessions/:sid/records` journal and in the
-//     recipient's received turn prompt.
+// binaries and verifies end-to-end against a live daemon:
+//  1. A Bot configured in full_access mode executes both L2 (`ello mail send ... --wake`)
+//     and previously host-blocked commands (`op item get secret`) with zero
+//     interactive Inbox prompts and zero secondary host L3 blocks.
+//  2. A Bot configured in controlled mode (`smart_auto`) still hard-blocks L3
+//     vault commands (`op item get secret`) without creating an Inbox prompt,
+//     and the cross-Bot `[mail:task]` wakeup carries `from_session_id=<senderHomeSessionID>`.
 func TestL1FullAccessAndMailOriginHeader(t *testing.T) {
 	ctx := t.Context()
 
@@ -55,13 +53,15 @@ func TestL1FullAccessAndMailOriginHeader(t *testing.T) {
 	var (
 		mu                  sync.Mutex
 		senderTurns         int
+		receiverTurns       int
 		l2ToolOut           string
-		l3ToolOut           string
+		fullAccessL3Out     string
+		controlledL3Out     string
 		receiverUserPrompts []string
 		senderDoneCh        = make(chan struct{})
 		senderDoneOnce      sync.Once
-		receiverPromptCh    = make(chan struct{})
-		receiverPromptOnce  sync.Once
+		receiverDoneCh      = make(chan struct{})
+		receiverDoneOnce    sync.Once
 	)
 
 	llmServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -94,12 +94,51 @@ func TestL1FullAccessAndMailOriginHeader(t *testing.T) {
 
 		if isReceiverTurn {
 			mu.Lock()
-			receiverUserPrompts = append(receiverUserPrompts, latestUserText)
+			receiverTurns++
+			rxTurn := receiverTurns
+			if rxTurn == 1 {
+				receiverUserPrompts = append(receiverUserPrompts, latestUserText)
+			}
+			for _, m := range reqPayload.Messages {
+				if m.Role == "tool" && m.ToolCallID == "call_rx_controlled_l3" {
+					if s, ok := m.Content.(string); ok {
+						controlledL3Out = s
+					} else if raw, mErr := json.Marshal(m.Content); mErr == nil {
+						controlledL3Out = string(raw)
+					}
+				}
+			}
 			mu.Unlock()
-			receiverPromptOnce.Do(func() { close(receiverPromptCh) })
 
-			chunk := `{"id":"chatcmpl-live-298-rx","object":"chat.completion.chunk","created":1,"model":"local/live-298-check","choices":[{"index":0,"delta":{"role":"assistant","content":"receiver-ack"},"finish_reason":"stop"}]}`
-			_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
+			var rxChunk []byte
+			if rxTurn == 1 {
+				rxChunk, _ = json.Marshal(map[string]any{
+					"id":      "chatcmpl-live-298-rx-1",
+					"object":  "chat.completion.chunk",
+					"created": 1,
+					"model":   "local/live-298-check",
+					"choices": []map[string]any{{
+						"index": 0,
+						"delta": map[string]any{
+							"role": "assistant",
+							"tool_calls": []map[string]any{{
+								"index": 0,
+								"id":    "call_rx_controlled_l3",
+								"type":  "function",
+								"function": map[string]any{
+									"name":      "bash",
+									"arguments": string(l3ArgsBytes),
+								},
+							}},
+						},
+						"finish_reason": "tool_calls",
+					}},
+				})
+			} else {
+				rxChunk = []byte(`{"id":"chatcmpl-live-298-rx-2","object":"chat.completion.chunk","created":2,"model":"local/live-298-check","choices":[{"index":0,"delta":{"role":"assistant","content":"receiver-ack"},"finish_reason":"stop"}]}`)
+				receiverDoneOnce.Do(func() { close(receiverDoneCh) })
+			}
+			_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", rxChunk)
 			if flusher != nil {
 				flusher.Flush()
 			}
@@ -123,7 +162,7 @@ func TestL1FullAccessAndMailOriginHeader(t *testing.T) {
 			case "call_live_298_l2":
 				l2ToolOut = contentStr
 			case "call_live_298_l3":
-				l3ToolOut = contentStr
+				fullAccessL3Out = contentStr
 			}
 		}
 		mu.Unlock()
@@ -243,7 +282,7 @@ func TestL1FullAccessAndMailOriginHeader(t *testing.T) {
 	}
 
 	senderBotID, senderHomeSID := createBot("SenderFullAccessBot", "full_access")
-	_, _ = createBot("ReceiverOriginBot", "ask")
+	_, _ = createBot("ReceiverOriginBot", "smart_auto")
 
 	sendResp, sendBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/sessions/"+senderHomeSID+"/messages", srv.APIToken, map[string]any{
 		"parts": []map[string]any{
@@ -263,15 +302,15 @@ func TestL1FullAccessAndMailOriginHeader(t *testing.T) {
 		case <-ch:
 		case <-timer.C:
 			mu.Lock()
-			turns, l2Out, l3Out := senderTurns, l2ToolOut, l3ToolOut
+			turns, l2Out, faOut, ctrlOut := senderTurns, l2ToolOut, fullAccessL3Out, controlledL3Out
 			rxPrompts := append([]string(nil), receiverUserPrompts...)
 			mu.Unlock()
-			t.Fatalf("timed out waiting for %s (senderTurns=%d l2Out=%q l3Out=%q rxPrompts=%q)\nserver logs:\n%s",
-				label, turns, l2Out, l3Out, rxPrompts, srv.CombinedLogs())
+			t.Fatalf("timed out waiting for %s (senderTurns=%d l2Out=%q fullAccessOut=%q controlledOut=%q rxPrompts=%q)\nserver logs:\n%s",
+				label, turns, l2Out, faOut, ctrlOut, rxPrompts, srv.CombinedLogs())
 		}
 	}
 	waitDone(senderDoneCh, "sender full_access run completion")
-	waitDone(receiverPromptCh, "receiver mailbox wakeup")
+	waitDone(receiverDoneCh, "receiver smart_auto run completion")
 
 	// 1. Assert ZERO interactive cmd Inbox approval items were ever created.
 	inResp, inBody := doJSONRequest(ctx, t, http.MethodGet, srv.BaseURL+"/v1/inbox", srv.APIToken, nil)
@@ -294,19 +333,24 @@ func TestL1FullAccessAndMailOriginHeader(t *testing.T) {
 		}
 	}
 
-	// 2. Assert L2 `ello mail send` succeeded and L3 `op item get secret` was hard-blocked.
+	// 2. Assert full_access executed without host L3 denial while controlled mode (smart_auto) hard-blocked L3.
 	mu.Lock()
 	gotL2Out := l2ToolOut
-	gotL3Out := l3ToolOut
+	gotFullAccessL3Out := fullAccessL3Out
+	gotControlledL3Out := controlledL3Out
 	gotRxPrompts := append([]string(nil), receiverUserPrompts...)
 	mu.Unlock()
 
 	if !strings.Contains(gotL2Out, "MAIL_SEND_EXIT=0") {
 		t.Fatalf("expected L2 mail send under full_access to succeed, got:\n%s", gotL2Out)
 	}
-	l3Lower := strings.ToLower(gotL3Out)
-	if !strings.Contains(l3Lower, "denied") && !strings.Contains(l3Lower, "blocked") && !strings.Contains(l3Lower, "l3") && !strings.Contains(l3Lower, "vault") {
-		t.Fatalf("expected L3 vault command to be hard-blocked under full_access, got:\n%s", gotL3Out)
+	faLower := strings.ToLower(gotFullAccessL3Out)
+	if strings.Contains(faLower, "hard-blocked l3") || strings.Contains(faLower, "approval policy") {
+		t.Fatalf("expected full_access NOT to be host-blocked by L3 guardrail, got:\n%s", gotFullAccessL3Out)
+	}
+	ctrlLower := strings.ToLower(gotControlledL3Out)
+	if !strings.Contains(ctrlLower, "denied") && !strings.Contains(ctrlLower, "blocked") && !strings.Contains(ctrlLower, "l3") && !strings.Contains(ctrlLower, "vault") {
+		t.Fatalf("expected L3 vault command to be hard-blocked under controlled smart_auto mode, got:\n%s", gotControlledL3Out)
 	}
 
 	// 3. Parse the created delegation session ID from `ello mail send --json` output

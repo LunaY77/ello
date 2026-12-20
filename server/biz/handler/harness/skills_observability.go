@@ -16,12 +16,35 @@ import (
 	"github.com/LunaY77/ello/server/pkg/tracer"
 )
 
-// ListSkills handles GET /v1/skills.
+// ListSkills handles GET /v1/skills, accepting both direct `bot_root` /
+// `project_root` filesystem parameters and `bot_id` / `project_id` entity IDs.
 func (h *Handler) ListSkills(ctx context.Context, c *app.RequestContext) {
 	var req harnessmodel.ListSkillsRequest
 	if err := pack.Bind(c, &req); err != nil {
 		pack.Error(c, err)
 		return
+	}
+	projectRoot := req.GetProjectRoot()
+	botRoot := req.GetBotRoot()
+	var lookupBotID, lookupProjectID string
+	if botRoot == "" {
+		lookupBotID = strings.TrimSpace(c.Query("bot_id"))
+	}
+	if projectRoot == "" {
+		lookupProjectID = strings.TrimSpace(c.Query("project_id"))
+	}
+	if (lookupBotID != "" || lookupProjectID != "") && h.observability != nil {
+		resolvedBot, resolvedProject, err := h.observability.ResolveSkillScopeRoots(ctx, lookupBotID, lookupProjectID)
+		if err != nil {
+			pack.Error(c, err)
+			return
+		}
+		if botRoot == "" {
+			botRoot = resolvedBot
+		}
+		if projectRoot == "" {
+			projectRoot = resolvedProject
+		}
 	}
 	svc := h.skills
 	if svc == nil {
@@ -30,8 +53,8 @@ func (h *Handler) ListSkills(ctx context.Context, c *app.RequestContext) {
 	resp, err := svc.ListSkills(ctx, skills.SkillListQuery{
 		HarnessID:   req.GetHarnessId(),
 		Source:      req.GetSource(),
-		ProjectRoot: req.GetProjectRoot(),
-		BotRoot:     req.GetBotRoot(),
+		ProjectRoot: projectRoot,
+		BotRoot:     botRoot,
 		Query:       req.GetQ(),
 	})
 	if err != nil {

@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/LunaY77/ello/server/biz/dal/journal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
 	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
@@ -133,9 +135,12 @@ func (a *Adapter) launchHandle(
 		cancel: cancel,
 		done:   make(chan struct{}),
 	}
-	userInput := mergeNativeInputs(req)
+	userMsg, userInput := prepareNativeTurnInput(req)
+	if userMsg != nil {
+		runState.Append(*userMsg)
+	}
 	gopool.CtxGo(runCtx, func() {
-		a.executeRun(runCtx, handle, eng, runState, forwarder, req, modelName, userInput, redactor)
+		a.executeRun(runCtx, handle, eng, runState, compactor, forwarder, req, modelName, userInput, redactor)
 	})
 	return handle, nil
 }
@@ -145,6 +150,7 @@ func (a *Adapter) executeRun(
 	handle *nativeRunHandle,
 	eng *loop.Engine,
 	runState *loop.RunState,
+	compactor *compaction.Compactor,
 	forwarder *nativeEventForwarder,
 	req core.RunRequest,
 	modelName string,
@@ -171,20 +177,21 @@ func (a *Adapter) executeRun(
 	extraSecrets := a.dynamicSecretsSnapshot()
 	switch {
 	case err == nil:
-		outcome = buildCompletedOutcome(res, forwarder, redactor, extraSecrets)
+		outcome = buildCompletedOutcome(res, forwarder, modelName, redactor, extraSecrets)
 	case errors.Is(err, context.Canceled) || agent.IsKind(err, agent.ErrKindCancelled):
-		outcome = buildCancelledOutcome(runState, forwarder, redactor, extraSecrets)
+		outcome = buildCancelledOutcome(runState, forwarder, modelName, redactor, extraSecrets)
 	default:
 		code := classifyAgentErrorCode(err)
 		safeMsg := redactor.RedactText(err.Error(), extraSecrets...)
 		core.EmitEvent(req, sse.EventError, core.ErrorEventPayload{Code: code, Message: safeMsg})
-		outcome = buildFailedOutcome(runState, forwarder, redactor, extraSecrets, code, safeMsg)
+		outcome = buildFailedOutcome(runState, forwarder, modelName, redactor, extraSecrets, code, safeMsg)
 	}
 
 	persisted, persistErr := a.persistRunJournalItems(
 		context.WithoutCancel(runCtx),
 		req,
 		runState,
+		compactor,
 		modelName,
 		outcome.HasFileChanges,
 		redactor,
@@ -216,15 +223,14 @@ func (a *Adapter) buildToolRegistry(
 	}
 	var memStore builtin.MemoryStore
 	if a.domain.Memory != nil && req.BotID != "" {
-		memStore = &botMemoryBridge{svc: a.domain.Memory, botID: req.BotID}
+		memStore = &botMemoryBridge{svc: a.domain.Memory, botID: req.BotID, projectID: req.ProjectID}
 	}
-	skillSources := make([]skill.SourceDir, 0, 4)
-	if a.skills != nil {
-		for _, rootPath := range a.skills.RootPaths() {
-			skillSources = append(skillSources, skill.SourceDir{Level: skill.LevelUser, Dir: rootPath})
-		}
+	skillSources := a.buildSkillSources(req, workDir)
+	var allowedSkills []string
+	if len(req.AllowedSkills) > 0 {
+		allowedSkills = slices.Clone(req.AllowedSkills)
 	}
-	skillLoader := skill.NewLoader(skillSources, nil)
+	skillLoader := skill.NewLoader(skillSources, allowedSkills)
 	subRunner := &nativeSubagentRunner{
 		req:      req,
 		provider: resolved.Provider,
@@ -267,6 +273,36 @@ func (a *Adapter) buildToolRegistry(
 		reg.Unregister("bash_output")
 	}
 	return reg, nil
+}
+
+func (a *Adapter) buildSkillSources(req core.RunRequest, workDir string) []skill.SourceDir {
+	skillSources := make([]skill.SourceDir, 0, 10)
+	if a.skills != nil {
+		for _, rootPath := range a.skills.RootPaths() {
+			skillSources = append(skillSources, skill.SourceDir{Level: skill.LevelUser, Dir: rootPath})
+		}
+	}
+	if a.elloHome != "" && isSafeSingleSegment(req.BotID) {
+		botDir := filepath.Join(a.elloHome, "bots", req.BotID)
+		skillSources = append(skillSources,
+			skill.SourceDir{Level: skill.LevelUser, Dir: filepath.Join(botDir, "skills")},
+			skill.SourceDir{Level: skill.LevelUser, Dir: botDir},
+		)
+	}
+	if trimmedWork := strings.TrimSpace(workDir); trimmedWork != "" {
+		skillSources = append(skillSources,
+			skill.SourceDir{Level: skill.LevelProject, Dir: filepath.Join(trimmedWork, ".ello", "skills")},
+			skill.SourceDir{Level: skill.LevelProject, Dir: filepath.Join(trimmedWork, ".agents", "skills")},
+			skill.SourceDir{Level: skill.LevelProject, Dir: filepath.Join(trimmedWork, ".claude", "skills")},
+			skill.SourceDir{Level: skill.LevelProject, Dir: filepath.Join(trimmedWork, ".codex", "skills")},
+		)
+	}
+	return skillSources
+}
+
+func isSafeSingleSegment(id string) bool {
+	trimmed := strings.TrimSpace(id)
+	return trimmed != "" && trimmed != "." && trimmed != ".." && !strings.ContainsAny(trimmed, `/\:`)
 }
 
 func (a *Adapter) buildSystemMessages(ctx context.Context, req core.RunRequest, redactor *eventbus.SecretRedactor) []agent.Message {
@@ -357,6 +393,7 @@ func (h *nativeRunHandle) Wait(ctx context.Context) (scheduler.RunOutcome, error
 func buildCompletedOutcome(
 	res *loop.Result,
 	fwd *nativeEventForwarder,
+	modelName string,
 	redactor *eventbus.SecretRedactor,
 	extraSecrets []string,
 ) scheduler.RunOutcome {
@@ -368,22 +405,26 @@ func buildCompletedOutcome(
 		usage = toSessionRunUsage(res.Usage)
 		hasChanges = detectChangedFiles(res.Messages)
 	}
+	costUSD, savingsUSD := core.EstimateRunCostUSD(sse.HarnessNative, modelName, usage)
 	ctxTokens, ctxWindow, breakdown, ctxEmitted := fwd.latestContextSnapshot()
 	return scheduler.RunOutcome{
-		Status:           scheduler.RunStatusCompleted,
-		AssistantText:    text,
-		ContextEmitted:   ctxEmitted,
-		Usage:            usage,
-		ContextTokens:    ctxTokens,
-		ContextWindow:    ctxWindow,
-		ContextBreakdown: breakdown,
-		HasFileChanges:   hasChanges,
+		Status:             scheduler.RunStatusCompleted,
+		AssistantText:      text,
+		ContextEmitted:     ctxEmitted,
+		Usage:              usage,
+		CostUSDEst:         costUSD,
+		CacheSavingsUSDEst: savingsUSD,
+		ContextTokens:      ctxTokens,
+		ContextWindow:      ctxWindow,
+		ContextBreakdown:   breakdown,
+		HasFileChanges:     hasChanges,
 	}
 }
 
 func buildCancelledOutcome(
 	state *loop.RunState,
 	fwd *nativeEventForwarder,
+	modelName string,
 	redactor *eventbus.SecretRedactor,
 	extraSecrets []string,
 ) scheduler.RunOutcome {
@@ -392,21 +433,26 @@ func buildCancelledOutcome(
 	if raw := fwd.pendingPartialText(); raw != "" {
 		partialText = redactor.RedactText(raw, extraSecrets...)
 	}
+	usage := toSessionRunUsage(state.Usage)
+	costUSD, savingsUSD := core.EstimateRunCostUSD(sse.HarnessNative, modelName, usage)
 	return scheduler.RunOutcome{
-		Status:           scheduler.RunStatusCancelled,
-		AssistantText:    partialText,
-		ContextEmitted:   ctxEmitted,
-		Usage:            toSessionRunUsage(state.Usage),
-		ContextTokens:    ctxTokens,
-		ContextWindow:    ctxWindow,
-		ContextBreakdown: breakdown,
-		HasFileChanges:   detectChangedFiles(state.History),
+		Status:             scheduler.RunStatusCancelled,
+		AssistantText:      partialText,
+		ContextEmitted:     ctxEmitted,
+		Usage:              usage,
+		CostUSDEst:         costUSD,
+		CacheSavingsUSDEst: savingsUSD,
+		ContextTokens:      ctxTokens,
+		ContextWindow:      ctxWindow,
+		ContextBreakdown:   breakdown,
+		HasFileChanges:     detectChangedFiles(state.History),
 	}
 }
 
 func buildFailedOutcome(
 	state *loop.RunState,
 	fwd *nativeEventForwarder,
+	modelName string,
 	redactor *eventbus.SecretRedactor,
 	extraSecrets []string,
 	code, msg string,
@@ -416,19 +462,23 @@ func buildFailedOutcome(
 	if raw := fwd.pendingPartialText(); raw != "" {
 		partialText = redactor.RedactText(raw, extraSecrets...)
 	}
+	usage := toSessionRunUsage(state.Usage)
+	costUSD, savingsUSD := core.EstimateRunCostUSD(sse.HarnessNative, modelName, usage)
 	c := code
 	m := msg
 	return scheduler.RunOutcome{
-		Status:           scheduler.RunStatusFailed,
-		AssistantText:    partialText,
-		ContextEmitted:   ctxEmitted,
-		Usage:            toSessionRunUsage(state.Usage),
-		ContextTokens:    ctxTokens,
-		ContextWindow:    ctxWindow,
-		ContextBreakdown: breakdown,
-		HasFileChanges:   detectChangedFiles(state.History),
-		ErrorCode:        &c,
-		ErrorMessage:     &m,
+		Status:             scheduler.RunStatusFailed,
+		AssistantText:      partialText,
+		ContextEmitted:     ctxEmitted,
+		Usage:              usage,
+		CostUSDEst:         costUSD,
+		CacheSavingsUSDEst: savingsUSD,
+		ContextTokens:      ctxTokens,
+		ContextWindow:      ctxWindow,
+		ContextBreakdown:   breakdown,
+		HasFileChanges:     detectChangedFiles(state.History),
+		ErrorCode:          &c,
+		ErrorMessage:       &m,
 	}
 }
 
@@ -464,6 +514,35 @@ func detectChangedFiles(messages []agent.Message) bool {
 	return false
 }
 
+// prepareNativeTurnInput constructs either a multimodal agent.Message (when
+// req.Inputs contains `input_image` attachments) or a merged plain-text prompt
+// string for loop.Engine.Run.
+func prepareNativeTurnInput(req core.RunRequest) (*agent.Message, string) {
+	images := core.ExtractRunInputImages(req.Inputs, req.ScratchDir)
+	text := mergeNativeInputs(req)
+	if len(images) == 0 {
+		return nil, text
+	}
+	parts := make([]agent.ContentPart, 0, len(images)+1)
+	if text != "" {
+		parts = append(parts, agent.ContentPart{Type: agent.PartTypeText, Text: text})
+	}
+	for _, img := range images {
+		parts = append(parts, agent.ContentPart{
+			Type:      agent.PartTypeImage,
+			MediaType: img.MediaType,
+			Data:      img.Data,
+			ImageURL:  img.DataURL,
+		})
+	}
+	msg := agent.Message{
+		Role:  agent.RoleUser,
+		Parts: parts,
+		RunID: req.RunID,
+	}
+	return &msg, ""
+}
+
 func mergeNativeInputs(req core.RunRequest) string {
 	parts := make([]string, 0, len(req.Inputs))
 	for _, inp := range req.Inputs {
@@ -496,8 +575,25 @@ type storedRecordItemMeta struct {
 }
 
 type storedRecordPart struct {
-	Text    json.RawMessage `json:"text"`
-	Refusal json.RawMessage `json:"refusal"`
+	Type         string          `json:"type"`
+	Text         json.RawMessage `json:"text"`
+	Refusal      json.RawMessage `json:"refusal"`
+	ExpandedText json.RawMessage `json:"expanded_text"`
+}
+
+type storedCompactionRecord struct {
+	Summary         string `json:"summary"`
+	FirstKeptNodeID string `json:"first_kept_node_id"`
+	TokensBefore    int64  `json:"tokens_before"`
+}
+
+type storedSystemNoticeRecord struct {
+	Code       string          `json:"code"`
+	Text       string          `json:"text"`
+	Metadata   json.RawMessage `json:"metadata"`
+	NoticeType string          `json:"notice_type"`
+	Summary    string          `json:"summary"`
+	Details    json.RawMessage `json:"details"`
 }
 
 func (a *Adapter) loadSessionHistory(ctx context.Context, req core.RunRequest) ([]agent.Message, error) {
@@ -506,7 +602,11 @@ func (a *Adapter) loadSessionHistory(ctx context.Context, req core.RunRequest) (
 	}
 	sn := a.db.ReaderQuery.SessionNode
 	nodes, err := sn.WithContext(ctx).
-		Where(sn.SessionID.Eq(req.SessionID), sn.IsOnActiveBranch.Eq(1), sn.Kind.Eq(journal.KindItem)).
+		Where(
+			sn.SessionID.Eq(req.SessionID),
+			sn.IsOnActiveBranch.Eq(1),
+			sn.Kind.In(journal.KindItem, journal.KindSystemNotice, journal.KindCompaction),
+		).
 		Order(sn.Seq.Asc()).
 		Find()
 	if err != nil {
@@ -534,6 +634,18 @@ func (a *Adapter) loadSessionHistory(ctx context.Context, req core.RunRequest) (
 	if len(nodes) == 0 {
 		return nil, nil
 	}
+
+	var checkpointMsg *agent.Message
+	nodes, checkpointMsg, err = a.applyLatestCompactionWindow(ctx, req.SessionID, nodes)
+	if err != nil {
+		return nil, err
+	}
+	if len(nodes) == 0 {
+		if checkpointMsg != nil {
+			return []agent.Message{*checkpointMsg}, nil
+		}
+		return nil, nil
+	}
 	locs := make([]journal.Location, 0, len(nodes))
 	for _, n := range nodes {
 		locs = append(locs, journal.LocationFromNode(n))
@@ -542,13 +654,81 @@ func (a *Adapter) loadSessionHistory(ctx context.Context, req core.RunRequest) (
 	if err != nil {
 		return nil, fmt.Errorf("read session journal batch: %w", err)
 	}
-	return recordsToAgentMessages(records), nil
+	msgs := recordsToAgentMessages(nodes, records)
+	if checkpointMsg != nil {
+		out := make([]agent.Message, 0, 1+len(msgs))
+		out = append(out, *checkpointMsg)
+		out = append(out, msgs...)
+		return out, nil
+	}
+	return msgs, nil
+}
+
+// applyLatestCompactionWindow locates the latest KindCompaction node on the
+// active branch, renders its checkpoint summary message, and slices nodes down
+// to the kept tail starting at FirstKeptNodeID (or strictly after the
+// compaction record when FirstKeptNodeID is empty or absent).
+func (a *Adapter) applyLatestCompactionWindow(
+	ctx context.Context,
+	sessionID string,
+	nodes []*model.SessionNode,
+) ([]*model.SessionNode, *agent.Message, error) {
+	latestCompIdx := -1
+	for i := len(nodes) - 1; i >= 0; i-- {
+		if nodes[i].Kind == journal.KindCompaction {
+			latestCompIdx = i
+			break
+		}
+	}
+	if latestCompIdx < 0 {
+		return nodes, nil, nil
+	}
+	compNode := nodes[latestCompIdx]
+	recs, err := a.journal.ReadBatch(ctx, sessionID, []journal.Location{journal.LocationFromNode(compNode)})
+	if err != nil {
+		return nil, nil, fmt.Errorf("read compaction checkpoint record: %w", err)
+	}
+	var compData storedCompactionRecord
+	if len(recs) > 0 && recs[0] != nil && len(recs[0].Data) > 0 {
+		_ = json.Unmarshal(recs[0].Data, &compData)
+	}
+
+	var cpMsg *agent.Message
+	if summary := strings.TrimSpace(compData.Summary); summary != "" {
+		rendered := compaction.Checkpoint{
+			Summary:         summary,
+			FirstKeptNodeID: compData.FirstKeptNodeID,
+			TokensBefore:    int(compData.TokensBefore),
+		}.Render()
+		m := agent.NewUserMessage(rendered)
+		m.ID = compNode.NodeID
+		cpMsg = &m
+	}
+
+	startIdx := latestCompIdx + 1
+	if targetID := strings.TrimSpace(compData.FirstKeptNodeID); targetID != "" {
+		for i, n := range nodes {
+			if n.NodeID == targetID {
+				startIdx = i
+				break
+			}
+		}
+	}
+	kept := make([]*model.SessionNode, 0, max(0, len(nodes)-startIdx))
+	for i := startIdx; i < len(nodes); i++ {
+		if nodes[i].Kind == journal.KindCompaction {
+			continue
+		}
+		kept = append(kept, nodes[i])
+	}
+	return kept, cpMsg, nil
 }
 
 func (a *Adapter) persistRunJournalItems(
 	ctx context.Context,
 	req core.RunRequest,
 	state *loop.RunState,
+	compactor *compaction.Compactor,
 	defaultModel string,
 	hasFileChanges bool,
 	redactor *eventbus.SecretRedactor,
@@ -559,6 +739,25 @@ func (a *Adapter) persistRunJournalItems(
 	rid := req.RunID
 	assistantPersisted := false
 	var firstErr error
+	if compactor != nil {
+		if cp := compactor.Checkpoint(); cp != nil && strings.TrimSpace(cp.Summary) != "" {
+			safeSummary := redactor.RedactText(cp.Summary)
+			if _, cErr := a.journalCoord.AppendCompaction(
+				ctx,
+				req.SessionID,
+				safeSummary,
+				cp.FirstKeptNodeID,
+				int64(cp.TokensBefore),
+			); cErr != nil {
+				slog.ErrorContext(ctx, "failed to persist native in-run compaction checkpoint",
+					"session_id", req.SessionID,
+					"run_id", req.RunID,
+					"error", cErr,
+				)
+				firstErr = cErr
+			}
+		}
+	}
 	for _, msg := range state.History {
 		if msg.RunID != req.RunID {
 			continue
@@ -739,11 +938,15 @@ func toJournalItemUsage(u *agent.Usage) *sessjournal.ItemUsage {
 	}
 }
 
-func recordsToAgentMessages(records []*journal.Record) []agent.Message {
+func recordsToAgentMessages(nodes []*model.SessionNode, records []*journal.Record) []agent.Message {
 	history := make([]agent.Message, 0, len(records))
 	knownCalls := make(map[string]string, 8)
-	for _, rec := range records {
-		history = appendStoredRecordToHistory(history, knownCalls, rec)
+	for i, rec := range records {
+		nodeID := ""
+		if i < len(nodes) && nodes[i] != nil {
+			nodeID = nodes[i].NodeID
+		}
+		history = appendStoredRecordToHistory(history, knownCalls, nodeID, rec)
 	}
 	return history
 }
@@ -751,39 +954,138 @@ func recordsToAgentMessages(records []*journal.Record) []agent.Message {
 func appendStoredRecordToHistory(
 	history []agent.Message,
 	knownCalls map[string]string,
+	nodeID string,
 	rec *journal.Record,
 ) []agent.Message {
-	if rec == nil || rec.Kind != journal.KindItem || len(rec.Data) == 0 {
+	if rec == nil || len(rec.Data) == 0 {
+		return history
+	}
+	if rec.Kind == journal.KindSystemNotice {
+		return appendStoredSystemNotice(history, nodeID, rec.Data)
+	}
+	if rec.Kind != journal.KindItem {
 		return history
 	}
 	var env storedRecordItemEnvelope
 	if err := json.Unmarshal(rec.Data, &env); err != nil || env.Item == nil {
 		return history
 	}
+	beforeLen := len(history)
 	switch env.Item.Type {
 	case "message", "user_message", "assistant_message":
-		return appendStoredDialogueMessage(history, env.Item)
+		history = appendStoredDialogueMessage(history, env.Item)
 	case "function_call":
-		return appendStoredFunctionCall(history, knownCalls, env.Item)
+		history = appendStoredFunctionCall(history, knownCalls, env.Item)
 	case "function_call_output":
-		return appendStoredFunctionOutput(history, knownCalls, env.Item, env.Meta)
-	default:
+		history = appendStoredFunctionOutput(history, knownCalls, env.Item, env.Meta)
+	}
+	if len(history) > beforeLen && nodeID != "" && history[len(history)-1].ID == "" {
+		history[len(history)-1].ID = nodeID
+	}
+	return history
+}
+
+func appendStoredSystemNotice(history []agent.Message, nodeID string, raw json.RawMessage) []agent.Message {
+	var notice storedSystemNoticeRecord
+	if err := json.Unmarshal(raw, &notice); err != nil {
 		return history
 	}
+	body := formatContextNoticeBody(notice)
+	if body == "" {
+		return history
+	}
+	msg := agent.NewUserMessage(body)
+	msg.ID = nodeID
+	return append(history, msg)
+}
+
+func formatContextNoticeBody(notice storedSystemNoticeRecord) string {
+	nt := core.FirstNonEmpty(strings.TrimSpace(notice.Code), strings.TrimSpace(notice.NoticeType))
+	switch nt {
+	case "side_chat.merged", "handoff.received", "handoff.pack", "session.handover":
+	default:
+		return ""
+	}
+	primaryText := core.FirstNonEmpty(strings.TrimSpace(notice.Text), strings.TrimSpace(notice.Summary))
+	rawMeta := notice.Metadata
+	if len(rawMeta) == 0 {
+		rawMeta = notice.Details
+	}
+	var detailFields map[string]json.RawMessage
+	if len(rawMeta) > 0 && rawMeta[0] == '{' {
+		_ = json.Unmarshal(rawMeta, &detailFields)
+	}
+	for _, key := range []string{"handoff_markdown", "markdown", "conclusion", "summary"} {
+		if rawVal, ok := detailFields[key]; ok {
+			var s string
+			if err := json.Unmarshal(rawVal, &s); err == nil && strings.TrimSpace(s) != "" {
+				if nt == "side_chat.merged" && primaryText != "" && s != primaryText {
+					return fmt.Sprintf("<system-context type=%q>\n%s\n%s\n</system-context>", nt, primaryText, strings.TrimSpace(s))
+				}
+				return fmt.Sprintf("<system-context type=%q>\n%s\n</system-context>", nt, strings.TrimSpace(s))
+			}
+		}
+	}
+	if primaryText != "" {
+		return fmt.Sprintf("<system-context type=%q>\n%s\n</system-context>", nt, primaryText)
+	}
+	return ""
 }
 
 func appendStoredDialogueMessage(history []agent.Message, item *storedRecordItemBody) []agent.Message {
+	isUser := item.Role == "user" || item.Type == "user_message"
+	isAssistant := item.Role == "assistant" || item.Type == "assistant_message"
+	if !isUser && !isAssistant {
+		return history
+	}
+	if isUser {
+		if parts, hasImages := extractStoredUserContentParts(item.Content); hasImages {
+			return append(history, agent.Message{
+				Role:  agent.RoleUser,
+				Parts: parts,
+			})
+		}
+	}
 	text := extractStoredRecordText(item.Content)
 	if text == "" {
 		return history
 	}
-	if item.Role == "user" || item.Type == "user_message" {
+	if isUser {
 		return append(history, agent.NewUserMessage(text))
 	}
-	if item.Role == "assistant" || item.Type == "assistant_message" {
-		return append(history, agent.NewAssistantMessage(text))
+	return append(history, agent.NewAssistantMessage(text))
+}
+
+func extractStoredUserContentParts(raw json.RawMessage) ([]agent.ContentPart, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil, false
 	}
-	return history
+	var elems []json.RawMessage
+	if err := json.Unmarshal(trimmed, &elems); err != nil {
+		return nil, false
+	}
+	parts := make([]agent.ContentPart, 0, len(elems))
+	hasImages := false
+	for _, elem := range elems {
+		if img, ok := core.ParseRawImagePart(elem, ""); ok {
+			hasImages = true
+			parts = append(parts, agent.ContentPart{
+				Type:      agent.PartTypeImage,
+				MediaType: img.MediaType,
+				Data:      img.Data,
+				ImageURL:  img.DataURL,
+			})
+			continue
+		}
+		if txt := extractSingleStoredPartText(elem); txt != "" {
+			parts = append(parts, agent.ContentPart{
+				Type: agent.PartTypeText,
+				Text: txt,
+			})
+		}
+	}
+	return parts, hasImages
 }
 
 func appendStoredFunctionCall(
@@ -842,14 +1144,7 @@ func extractStoredRecordText(raw json.RawMessage) string {
 		}
 		parts := make([]string, 0, len(elems))
 		for _, elem := range elems {
-			var p storedRecordPart
-			if err := json.Unmarshal(elem, &p); err != nil {
-				continue
-			}
-			var txt string
-			if err := json.Unmarshal(p.Text, &txt); err == nil && txt != "" {
-				parts = append(parts, txt)
-			} else if err := json.Unmarshal(p.Refusal, &txt); err == nil && txt != "" {
+			if txt := extractSingleStoredPartText(elem); txt != "" {
 				parts = append(parts, txt)
 			}
 		}
@@ -857,6 +1152,24 @@ func extractStoredRecordText(raw json.RawMessage) string {
 	default:
 		return ""
 	}
+}
+
+func extractSingleStoredPartText(elem json.RawMessage) string {
+	var p storedRecordPart
+	if err := json.Unmarshal(elem, &p); err != nil {
+		return ""
+	}
+	var txt string
+	if err := json.Unmarshal(p.Text, &txt); err == nil && txt != "" {
+		return txt
+	}
+	if err := json.Unmarshal(p.ExpandedText, &txt); err == nil && txt != "" {
+		return txt
+	}
+	if err := json.Unmarshal(p.Refusal, &txt); err == nil && txt != "" {
+		return txt
+	}
+	return ""
 }
 
 // --- Native SSE Event Forwarder & Subagent Runner ---

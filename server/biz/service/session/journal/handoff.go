@@ -62,8 +62,9 @@ type storedJournalItemEnvelope struct {
 }
 
 type storedContentPart struct {
-	Text    json.RawMessage `json:"text"`
-	Refusal json.RawMessage `json:"refusal"`
+	Text         json.RawMessage `json:"text"`
+	Refusal      json.RawMessage `json:"refusal"`
+	ExpandedText json.RawMessage `json:"expanded_text"`
 }
 
 type portableTurn struct {
@@ -207,6 +208,8 @@ func ExtractContentText(raw json.RawMessage) string {
 			}
 			if txt, ok := sse.ExtractStrictJSONString(part.Text); ok && txt != "" {
 				parts = append(parts, txt)
+			} else if exp, ok := sse.ExtractStrictJSONString(part.ExpandedText); ok && exp != "" {
+				parts = append(parts, exp)
 			} else if ref, ok := sse.ExtractStrictJSONString(part.Refusal); ok && ref != "" {
 				parts = append(parts, ref)
 			}

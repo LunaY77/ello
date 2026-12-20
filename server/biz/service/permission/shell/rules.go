@@ -24,8 +24,8 @@ var WrapperExecutables = map[string]struct{}{
 	"doas": {}, "time": {}, "nice": {}, "timeout": {}, "stdbuf": {}, "ionice": {},
 }
 
-// L3 hard-blocked credential, password manager, keychain, and OS privacy CLIs.
-// These are non-bypassable even when effective permission mode is full_access.
+// L3 hard-blocked credential, password manager, keychain, and OS privacy CLIs
+// enforced across controlled permission modes (ask / accept_edits / smart_auto).
 var (
 	l3CLIExecutables = map[string]struct{}{
 		"tccutil":       {},
@@ -116,7 +116,27 @@ var (
 		"swarm":    {"status": {}, "--help": {}, "-h": {}},
 		"items":    {"list": {}, "show": {}, "--help": {}, "-h": {}},
 		"mail":     {"inbox": {}, "--help": {}, "-h": {}},
-		"ask":      {"--help": {}, "-h": {}},
+	}
+	safeElloAskValueFlags = map[string]struct{}{
+		"-q":            {},
+		"--question":    {},
+		"--option":      {},
+		"--recommended": {},
+		"--note":        {},
+		"--item":        {},
+		"--timeout":     {},
+	}
+	safeElloAskListValueFlags = map[string]struct{}{
+		"--state":  {},
+		"--limit":  {},
+		"--cursor": {},
+	}
+	safeElloAskBoolFlags = map[string]struct{}{
+		"--wait": {},
+		"--json": {},
+		"--text": {},
+		"--help": {},
+		"-h":     {},
 	}
 	dangerousElloFlags = map[string]struct{}{
 		"-o": {}, "-f": {}, "--on": {}, "--output": {}, "--file": {},
@@ -452,6 +472,9 @@ func IsSafeElloHostPrimitive(cmds []ParsedCommand, ops []string, hasSubshell boo
 	if len(cmd.Argv) < 3 || !isControlledElloExecutable(cmd.Argv[0], elloHome) {
 		return false
 	}
+	if cmd.Argv[1] == "ask" {
+		return isSafeElloAskInvocation(cmd.Argv[2:])
+	}
 	allowedActions, ok := safeElloSubcommandActions[cmd.Argv[1]]
 	if !ok {
 		return false
@@ -460,6 +483,57 @@ func IsSafeElloHostPrimitive(cmds []ParsedCommand, ops []string, hasSubshell boo
 		return false
 	}
 	return !hasDangerousElloFlag(cmd.Argv[2:])
+}
+
+// isSafeElloAskInvocation validates `ello ask ...` and `ello ask list ...`
+// invocations against their explicit safe flag sets so structured owner
+// decision cards run as L0 primitives without spurious L2 command prompts,
+// while rejecting unknown flags, dangerous token/routing flags, or stray args.
+func isSafeElloAskInvocation(args []string) bool {
+	if len(args) == 0 || hasDangerousElloFlag(args) {
+		return false
+	}
+	valueFlags := safeElloAskValueFlags
+	boolFlags := safeElloAskBoolFlags
+	idx := 0
+	if args[0] == "list" {
+		valueFlags = safeElloAskListValueFlags
+		idx = 1
+	}
+	for idx < len(args) {
+		arg := args[idx]
+		if !strings.HasPrefix(arg, "-") || arg == "-" || arg == "--" {
+			return false
+		}
+		if strings.HasPrefix(arg, "-q") && !strings.HasPrefix(arg, "--") && len(arg) > 2 {
+			if _, ok := valueFlags["-q"]; !ok {
+				return false
+			}
+			idx++
+			continue
+		}
+		flagName, _, hasEq := strings.Cut(arg, "=")
+		if _, isBool := boolFlags[flagName]; isBool {
+			if args[0] == "list" && flagName == "--wait" {
+				return false
+			}
+			idx++
+			continue
+		}
+		if _, isVal := valueFlags[flagName]; isVal {
+			if hasEq {
+				idx++
+				continue
+			}
+			if idx+1 >= len(args) {
+				return false
+			}
+			idx += 2
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func isControlledElloExecutable(rawArgv0, elloHome string) bool {

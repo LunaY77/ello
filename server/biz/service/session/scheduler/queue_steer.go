@@ -388,6 +388,16 @@ func (s *RunScheduler) shouldTrySteer(ctx context.Context, harnessID sse.Harness
 	if mode == DeliverySteer {
 		return caps.LiveSteer
 	}
+	if s.db != nil {
+		if globalRow, gErr := s.db.Settings().Get(ctx, "global"); gErr == nil && globalRow != nil && globalRow.ValueJSON != "" {
+			var cfg struct {
+				DefaultDeliveryMode string `json:"default_delivery_mode"`
+			}
+			if json.Unmarshal([]byte(globalRow.ValueJSON), &cfg) == nil && strings.TrimSpace(cfg.DefaultDeliveryMode) != "" {
+				return strings.EqualFold(strings.TrimSpace(cfg.DefaultDeliveryMode), "steer") && caps.LiveSteer
+			}
+		}
+	}
 	row, err := s.db.Settings().Get(ctx, settingFollowUpBehavior)
 	if err != nil || row == nil {
 		return false

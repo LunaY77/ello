@@ -433,7 +433,7 @@ func TestAGYDenialBoundedContinuation(t *testing.T) {
 		h, err := adapter.Start(ctx, core.RunRequest{
 			RunID:          "run_l3_cont_1",
 			SessionID:      "sess_l3_cont_1",
-			PermissionMode: permission.ModeFullAccess,
+			PermissionMode: permission.ModeSmartAuto,
 			Inputs:         []scheduler.RunInputItem{{Text: "Read ello.db then run safe followup"}},
 			Boundary:       core.ExecutionBoundary{CWD: tmp},
 			Approval:       bridge,
@@ -490,7 +490,7 @@ func TestAGYDenialBoundedContinuation(t *testing.T) {
 		h, err := adapter.Start(ctx, core.RunRequest{
 			RunID:          "run_l3_abort_1",
 			SessionID:      "sess_l3_abort_1",
-			PermissionMode: permission.ModeFullAccess,
+			PermissionMode: permission.ModeSmartAuto,
 			Inputs:         []scheduler.RunInputItem{{Text: "Read ello.db then finish"}},
 			Boundary:       core.ExecutionBoundary{CWD: tmp},
 			Approval:       &core.PermissionApprovalBridge{Engine: permission.NewEngine(nil, nil)},
@@ -521,7 +521,7 @@ func TestAGYDenialBoundedContinuation(t *testing.T) {
 		h, err := adapter.Start(ctx, core.RunRequest{
 			RunID:          "run_l3_cap",
 			SessionID:      "sess_l3_cap",
-			PermissionMode: permission.ModeFullAccess,
+			PermissionMode: permission.ModeSmartAuto,
 			Inputs:         []scheduler.RunInputItem{{Text: "Keep trying L3 command"}},
 			Boundary:       core.ExecutionBoundary{CWD: tmp},
 			EventSink:      sink,
@@ -609,7 +609,7 @@ func TestAGYDenialBoundedContinuation(t *testing.T) {
 		h, err := adapter.Start(ctx, core.RunRequest{
 			RunID:          "run_l3_cancel",
 			SessionID:      "sess_l3_cancel",
-			PermissionMode: permission.ModeFullAccess,
+			PermissionMode: permission.ModeSmartAuto,
 			Inputs:         []scheduler.RunInputItem{{Text: "Read ello.db"}},
 			Boundary:       core.ExecutionBoundary{CWD: tmp},
 			Approval:       bridge,
@@ -654,7 +654,7 @@ func TestAGYDenialBoundedContinuation(t *testing.T) {
 		h, err := adapter.Start(ctx, core.RunRequest{
 			RunID:          "run_l3_inline",
 			SessionID:      "sess_l3_inline",
-			PermissionMode: permission.ModeFullAccess,
+			PermissionMode: permission.ModeSmartAuto,
 			Inputs:         []scheduler.RunInputItem{{Text: "Read ello.db"}},
 			Boundary:       core.ExecutionBoundary{CWD: tmp},
 			Approval:       &core.PermissionApprovalBridge{Engine: permission.NewEngine(nil, nil)},

@@ -74,6 +74,7 @@ type Adapter struct {
 	probeSF                 singleflight.Group
 	hookMu                  sync.Mutex
 	onProbeCacheInvalidated func()
+	nativePromptSupported   *bool
 
 	Breaker *CircuitBreaker
 	Pool    *ACPPool
@@ -131,7 +132,11 @@ func NewAdapter(opts Options) *Adapter {
 		MaxClients:  opts.PoolMaxClients,
 		Clock:       opts.Clock,
 		Dial: func(ctx context.Context, key ACPPoolKey, cwd string, env []string) (*ACPClient, error) {
-			return NewACPClient(ctx, opts.CmdFactory, key.Binary, cwd, env, rpcTimeout, grace)
+			cl, err := NewACPClient(ctx, opts.CmdFactory, key.Binary, cwd, env, rpcTimeout, grace)
+			if err == nil && cl != nil {
+				adapter.recordNativePromptSupport(cl.SupportsNativeSystemPromptAppend())
+			}
+			return cl, err
 		},
 	})
 
@@ -222,6 +227,26 @@ func (a *Adapter) SetProbeCacheInvalidatedHook(fn func()) {
 	a.hookMu.Lock()
 	a.onProbeCacheInvalidated = fn
 	a.hookMu.Unlock()
+}
+
+func (a *Adapter) recordNativePromptSupport(supported bool) {
+	a.hookMu.Lock()
+	v := supported
+	a.nativePromptSupported = &v
+	a.hookMu.Unlock()
+}
+
+// UsesFallbackHostContext reports whether the most recently connected AGY ACP
+// peer lacked `_meta.antigravity.systemPrompt.append` and therefore requires
+// first-turn `<ello_host_context>` wire injection.
+func (a *Adapter) UsesFallbackHostContext(_ context.Context) bool {
+	if a == nil {
+		return false
+	}
+	a.hookMu.Lock()
+	ptr := a.nativePromptSupported
+	a.hookMu.Unlock()
+	return ptr != nil && !*ptr
 }
 
 // Start acquires a pooled `agy acp` client (after asserting the ToS circuit
@@ -477,14 +502,26 @@ func (h *agyHandle) execute(ctx context.Context) {
 	h.client.RegisterSessionRoutes(sid, h.handleNotification, h.handleACPApproval)
 	defer h.client.UnregisterSessionRoutes(sid)
 
+	images := core.ExtractRunInputImages(h.req.Inputs, h.req.ScratchDir)
 	currentPrompt := formatAGYWirePrompt(h.req, isNewSession, nativePromptInjected)
+	if imgPaths := core.FormatAttachedImagesBlock(images); imgPaths != "" {
+		currentPrompt = strings.TrimSpace(currentPrompt + "\n\n" + imgPaths)
+	}
 	var (
 		lastRes       ACPPromptResult
 		continuations int
 	)
 	for {
 		h.beginPromptAttempt()
-		res, err := h.client.Prompt(ctx, sid, currentPrompt)
+		var (
+			res ACPPromptResult
+			err error
+		)
+		if continuations == 0 && len(images) > 0 {
+			res, err = h.client.PromptBlocks(ctx, sid, buildAGYPromptBlocks(currentPrompt, images))
+		} else {
+			res, err = h.client.Prompt(ctx, sid, currentPrompt)
+		}
 		if h.isCancelled(ctx) {
 			h.client.UnregisterSessionRoutes(sid)
 			if !h.wasCancelledExplicitly() {
@@ -651,6 +688,24 @@ func formatAGYWirePrompt(req core.RunRequest, isNewSession, nativePromptInjected
 		return prefix
 	}
 	return prefix + "\n\n" + prompt
+}
+
+func buildAGYPromptBlocks(text string, images []core.ResolvedImageInput) []ACPPromptBlock {
+	blocks := make([]ACPPromptBlock, 0, len(images)+1)
+	for _, img := range images {
+		blocks = append(blocks, ACPPromptBlock{
+			Type:     "image",
+			Data:     img.Base64,
+			MimeType: img.MediaType,
+		})
+	}
+	if strings.TrimSpace(text) != "" {
+		blocks = append(blocks, ACPPromptBlock{
+			Type: "text",
+			Text: text,
+		})
+	}
+	return blocks
 }
 
 func joinPromptSections(a, b string) string {
@@ -865,7 +920,7 @@ func (h *agyHandle) handleACPApproval(ctx context.Context, method string, rawPar
 		rawArgs,
 	)
 	if !decision.Approved {
-		h.recordApprovalDenial(toolName, decision.Reason)
+		h.recordApprovalDenial(toolName, decision.ReasonCode, decision.Reason)
 	}
 	return acpPermissionResponse{
 		Outcome: selectACPPermissionOutcome(decision, params.Options),
@@ -913,13 +968,16 @@ func (h *agyHandle) snapshotDenialState() (denialInCall, textAfterDenial bool, l
 // recordApprovalDenial stores sanitized denial details for the active ACP
 // prompt attempt and resets textAfterDenial so subsequent non-empty assistant
 // chunks are tracked strictly after the latest denial.
-func (h *agyHandle) recordApprovalDenial(toolName, rawReason string) {
+func (h *agyHandle) recordApprovalDenial(toolName, explicitReasonCode, rawReason string) {
 	safeTool := sanitizeDenialField(h.redactor, toolName, maxDenialToolNameRunes)
 	if safeTool == "" {
 		safeTool = "tool"
 	}
 	safeReason := sanitizeDenialField(h.redactor, rawReason, maxDenialReasonRunes)
-	reasonCode := classifyApprovalDenialReasonCode(h.req.PermissionMode, safeTool, safeReason)
+	reasonCode := strings.TrimSpace(explicitReasonCode)
+	if reasonCode == "" {
+		reasonCode = classifyApprovalDenialReasonCode(h.req.PermissionMode, safeTool, safeReason)
+	}
 
 	h.mu.Lock()
 	h.deltaPhase.MarkToolPhase()
@@ -1217,6 +1275,7 @@ func (h *agyHandle) finishSuccess(ctx context.Context, sid string, res ACPPrompt
 		core.EmitEvent(h.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: res.Text, ItemIndex: itemIdx})
 	}
 	journalRes, _ := h.recorder.FlushTerminal(ctx, usage, text)
+	costUSD, savingsUSD := core.EstimateRunCostUSD(sse.HarnessAgy, h.req.Model, usage)
 	var ctxTok int64
 	if usage != nil {
 		ctxTok = usage.InputTokens + usage.OutputTokens
@@ -1227,6 +1286,8 @@ func (h *agyHandle) finishSuccess(ctx context.Context, sid string, res ACPPrompt
 		AssistantPersisted: journalRes.AssistantPersisted,
 		HarnessRef:         core.StrPtr(sid),
 		Usage:              usage,
+		CostUSDEst:         costUSD,
+		CacheSavingsUSDEst: savingsUSD,
 		ContextTokens:      ctxTok,
 		ContextWindow:      h.contextWindow,
 		HasFileChanges:     journalRes.HasFileChanges,

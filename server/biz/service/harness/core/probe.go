@@ -148,13 +148,27 @@ func MarshalCanonicalJSON(v any) ([]byte, error) {
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
-// RenderRunInputs flattens structured session.RunInputItem entries into plain prompt text.
+// RenderRunInputs flattens structured session.RunInputItem entries into prompt
+// text, emitting a concise image placeholder when an input carries only
+// multimodal `input_image` attachments without accompanying user text.
 func RenderRunInputs(inputs []scheduler.RunInputItem) string {
 	chunks := make([]string, 0, len(inputs))
+	imageCount := 0
 	for _, item := range inputs {
 		if t := strings.TrimSpace(item.Text); t != "" {
 			chunks = append(chunks, t)
 		}
+		for _, rawPart := range item.Parts {
+			if _, ok := ParseRawImagePart(rawPart, ""); ok {
+				imageCount++
+			}
+		}
+	}
+	if len(chunks) == 0 && imageCount > 0 {
+		if imageCount == 1 {
+			return "[Attached image]"
+		}
+		return fmt.Sprintf("[Attached %d images]", imageCount)
 	}
 	return strings.Join(chunks, "\n\n")
 }

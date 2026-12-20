@@ -252,24 +252,26 @@ type codexHandle struct {
 	rpcTimeout    time.Duration
 	contextWindow int64
 
-	mu             sync.Mutex
-	threadID       string
-	turnID         string
-	textChunks     []string
-	thinkingChunks []string
-	deltaPhase     core.DeltaPhaseTracker
-	inputTokens    int64
-	outputTokens   int64
-	cacheRead      int64
-	contextTokens  int64
-	terminalErr    error
-	turnCompleted  bool
-	cancelled      bool
-	outcome        scheduler.RunOutcome
-	waitErr        error
-	turnOnce       sync.Once
-	turnDone       chan struct{}
-	done           chan struct{}
+	mu                 sync.Mutex
+	threadID           string
+	turnID             string
+	useFallbackHandoff bool
+	rollbackCommitted  bool
+	textChunks         []string
+	thinkingChunks     []string
+	deltaPhase         core.DeltaPhaseTracker
+	inputTokens        int64
+	outputTokens       int64
+	cacheRead          int64
+	contextTokens      int64
+	terminalErr        error
+	turnCompleted      bool
+	cancelled          bool
+	outcome            scheduler.RunOutcome
+	waitErr            error
+	turnOnce           sync.Once
+	turnDone           chan struct{}
+	done               chan struct{}
 }
 
 // RunID returns the active run identifier.
@@ -296,12 +298,14 @@ func (h *codexHandle) bootstrapTurn(ctx context.Context) error {
 	}
 	h.mu.Lock()
 	h.threadID = threadID
+	useFallbackHandoff := h.useFallbackHandoff
 	h.mu.Unlock()
 
-	prompt := formatCodexTurnPrompt(h.req, isNewThread)
+	images := core.ExtractRunInputImages(h.req.Inputs, h.req.ScratchDir)
+	prompt := formatCodexTurnPrompt(h.req, isNewThread, useFallbackHandoff, images)
 	res, err := h.rpc.Call(callCtx, "turn/start", codexTurnStartParams{
 		ThreadID: threadID,
-		Input:    []codexTextInput{{Type: "text", Text: prompt}},
+		Input:    buildCodexTurnInputs(prompt, images),
 		Model:    h.req.Model,
 		Effort:   h.req.Effort,
 	})
@@ -335,24 +339,56 @@ func (h *codexHandle) startOrResumeThread(ctx context.Context) (threadID string,
 			Sandbox:        sandbox,
 		})
 		if resumeErr == nil {
-			if tid := extractCodexThreadID(res); tid != "" {
+			tid := extractCodexThreadID(res)
+			if tid == "" {
+				return "", false, fmt.Errorf("codex thread/resume returned empty threadId")
+			}
+			if h.req.RollbackTurns > 0 {
+				if _, rbErr := h.rpc.Call(ctx, "thread/rollback", codexThreadRollbackParams{
+					ThreadID: tid,
+					NumTurns: h.req.RollbackTurns,
+				}); rbErr == nil {
+					h.mu.Lock()
+					h.rollbackCommitted = true
+					h.mu.Unlock()
+					return tid, false, nil
+				} else {
+					slog.WarnContext(ctx, "codex thread/rollback unsupported or failed; recreating thread with pre-rewind context",
+						"session_id", h.req.SessionID,
+						"run_id", h.runID,
+						"thread_id", tid,
+						"num_turns", h.req.RollbackTurns,
+						"error", rbErr,
+					)
+					h.mu.Lock()
+					h.useFallbackHandoff = true
+					h.mu.Unlock()
+					core.EmitEvent(h.req, sse.EventSystemNotice, core.SystemNoticeEventPayload{
+						Code:    "HARNESS_REWIND_RECREATED",
+						Message: "Codex thread rollback was unavailable; started a fresh thread with pre-rewind context summary.",
+					})
+				}
+			} else {
 				return tid, false, nil
 			}
-			return "", false, fmt.Errorf("codex thread/resume returned empty threadId")
+		} else {
+			if !core.IsNotFoundSessionError(resumeErr) {
+				return "", false, fmt.Errorf("codex thread/resume %q: %w", ref, resumeErr)
+			}
+			h.mu.Lock()
+			h.useFallbackHandoff = true
+			h.mu.Unlock()
+			slog.WarnContext(ctx, "codex thread not found during resume; starting fresh thread",
+				"session_id", h.req.SessionID,
+				"run_id", h.runID,
+				"thread_id", ref,
+				"error", resumeErr,
+			)
+			core.EmitEvent(h.req, sse.EventSystemNotice, core.SystemNoticeEventPayload{
+				Code:    "HARNESS_SESSION_RECREATED",
+				Message: "Previous Codex thread expired or was not found; started a fresh thread.",
+			})
 		}
-		if !core.IsNotFoundSessionError(resumeErr) {
-			return "", false, fmt.Errorf("codex thread/resume %q: %w", ref, resumeErr)
-		}
-		slog.WarnContext(ctx, "codex thread not found during resume; starting fresh thread",
-			"session_id", h.req.SessionID,
-			"run_id", h.runID,
-			"thread_id", ref,
-			"error", resumeErr,
-		)
-		core.EmitEvent(h.req, sse.EventSystemNotice, core.SystemNoticeEventPayload{
-			Code:    "HARNESS_SESSION_RECREATED",
-			Message: "Previous Codex thread expired or was not found; started a fresh thread.",
-		})
 	}
 	res, startErr := h.rpc.Call(ctx, "thread/start", codexThreadStartParams{
 		CWD:                   h.req.Boundary.CWD,
@@ -368,16 +404,33 @@ func (h *codexHandle) startOrResumeThread(ctx context.Context) (threadID string,
 	if tid == "" {
 		return "", false, fmt.Errorf("codex thread/start returned empty threadId")
 	}
+	if h.req.RollbackTurns > 0 {
+		h.mu.Lock()
+		h.rollbackCommitted = true
+		h.mu.Unlock()
+	}
 	return tid, true, nil
 }
 
 // formatCodexTurnPrompt builds the wire text for `turn/start`, attaching the
 // one-shot FirstRunPrompt only on a newly started thread without writing it to
 // `.v4.jsonl` or persisting it in thread-level `developerInstructions`.
-func formatCodexTurnPrompt(req core.RunRequest, isNewThread bool) string {
+// When useFallbackHandoff is true (thread/rollback failed and a fresh thread
+// was created), FallbackHandoffMarkdown is preserved and deduplicated alongside
+// any incremental HandoffMarkdown (e.g. merged btw conclusions).
+func formatCodexTurnPrompt(
+	req core.RunRequest,
+	isNewThread bool,
+	useFallbackHandoff bool,
+	images []core.ResolvedImageInput,
+) string {
 	prompt := core.RenderRunInputs(req.Inputs)
-	if req.HandoffMarkdown != "" {
-		prompt = strings.TrimSpace(req.HandoffMarkdown + "\n\n" + prompt)
+	if imgPaths := core.FormatAttachedImagesBlock(images); imgPaths != "" {
+		prompt = strings.TrimSpace(prompt + "\n\n" + imgPaths)
+	}
+	handoff := mergeCodexHandoffMarkdown(req.HandoffMarkdown, req.FallbackHandoffMarkdown, useFallbackHandoff)
+	if handoff != "" {
+		prompt = strings.TrimSpace(handoff + "\n\n" + prompt)
 	}
 	if !isNewThread {
 		return prompt
@@ -393,10 +446,52 @@ func formatCodexTurnPrompt(req core.RunRequest, isNewThread bool) string {
 	return prefix + "\n\n" + prompt
 }
 
+func mergeCodexHandoffMarkdown(deltaRaw, fallbackRaw string, useFallback bool) string {
+	delta := strings.TrimSpace(deltaRaw)
+	if !useFallback {
+		return delta
+	}
+	fallback := strings.TrimSpace(fallbackRaw)
+	switch {
+	case fallback == "":
+		return delta
+	case delta == "":
+		return fallback
+	case fallback == delta || strings.Contains(fallback, delta):
+		return fallback
+	case strings.Contains(delta, fallback):
+		return delta
+	default:
+		return fallback + "\n\n" + delta
+	}
+}
+
+func buildCodexTurnInputs(prompt string, images []core.ResolvedImageInput) []any {
+	if len(images) == 0 {
+		return []any{codexTextInput{Type: "text", Text: prompt}}
+	}
+	inputs := make([]any, 0, len(images)+1)
+	if strings.TrimSpace(prompt) != "" {
+		inputs = append(inputs, codexTextInput{Type: "text", Text: prompt})
+	}
+	for _, img := range images {
+		if strings.TrimSpace(img.LocalPath) != "" {
+			inputs = append(inputs, codexLocalImageInput{Type: "localImage", Path: img.LocalPath})
+		} else {
+			inputs = append(inputs, codexImageURLInput{Type: "image", URL: img.DataURL})
+		}
+	}
+	return inputs
+}
+
 // Steer sends a live turn/steer JSON-RPC call to the active Codex turn.
 func (h *codexHandle) Steer(ctx context.Context, item scheduler.RunInputItem) (bool, error) {
+	images := core.ExtractRunInputImages([]scheduler.RunInputItem{item}, h.req.ScratchDir)
 	text := strings.TrimSpace(item.Text)
-	if text == "" {
+	if imgPaths := core.FormatAttachedImagesBlock(images); imgPaths != "" {
+		text = strings.TrimSpace(text + "\n\n" + imgPaths)
+	}
+	if text == "" && len(images) == 0 {
 		return false, nil
 	}
 	h.mu.Lock()
@@ -410,7 +505,7 @@ func (h *codexHandle) Steer(ctx context.Context, item scheduler.RunInputItem) (b
 	_, err := h.rpc.Call(callCtx, "turn/steer", codexTurnSteerParams{
 		ThreadID: tid,
 		TurnID:   turnID,
-		Input:    []codexTextInput{{Type: "text", Text: text}},
+		Input:    buildCodexTurnInputs(text, images),
 	})
 	if err != nil {
 		return false, err
@@ -495,9 +590,11 @@ func (h *codexHandle) buildOutcome(ctx context.Context, exitCode int, waitErr er
 	}
 	ctxTokens := h.contextTokens
 	ctxWin := h.contextWindow
+	rollbackCommitted := h.rollbackCommitted
 	h.mu.Unlock()
 
 	journalRes, _ := h.recorder.FlushTerminal(ctx, usage, text)
+	costUSD, savingsUSD := core.EstimateRunCostUSD(sse.HarnessCodex, h.req.Model, usage)
 
 	outcome := scheduler.RunOutcome{
 		Status:             scheduler.RunStatusCompleted,
@@ -505,9 +602,12 @@ func (h *codexHandle) buildOutcome(ctx context.Context, exitCode int, waitErr er
 		AssistantPersisted: journalRes.AssistantPersisted,
 		HarnessRef:         core.StrPtr(tid),
 		Usage:              usage,
+		CostUSDEst:         costUSD,
+		CacheSavingsUSDEst: savingsUSD,
 		ContextTokens:      ctxTokens,
 		ContextWindow:      ctxWin,
 		HasFileChanges:     journalRes.HasFileChanges,
+		RollbackCommitted:  rollbackCommitted,
 	}
 	if cancelled || ctx.Err() != nil {
 		outcome.Status = scheduler.RunStatusCancelled

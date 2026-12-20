@@ -80,6 +80,14 @@ func TestHelperProcess(t *testing.T) {
 		runAgyLoginMock(false, true)
 	case "agy-usage-real":
 		runAgyUsageRealMock()
+	case "claude-multimodal":
+		runClaudeMultimodalMock()
+	case "codex-multimodal-rollback":
+		runCodexMultimodalRollbackMock(false)
+	case "codex-rollback-unsupported":
+		runCodexMultimodalRollbackMock(true)
+	case "agy-multimodal":
+		runAgyMultimodalMock()
 	default:
 		os.Exit(2)
 	}
@@ -935,6 +943,149 @@ func runAgyACPPermOptionsMock() {
 				})
 				writeOut(map[string]any{"jsonrpc": "2.0", "id": promptID, "result": map[string]any{"stopReason": "end_turn"}})
 			}(sid, id, rpcID)
+		}
+	}
+}
+
+func runClaudeMultimodalMock() {
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	if !sc.Scan() {
+		os.Exit(1)
+	}
+	rawLine := sc.Text()
+	hasImageBlock := strings.Contains(rawLine, `"type":"image"`) && strings.Contains(rawLine, `"media_type":"image/png"`)
+	reply := fmt.Sprintf("CLAUDE_IMAGE_BLOCK=%v", hasImageBlock)
+	emitJSONLine(map[string]any{
+		"type":       "system",
+		"subtype":    "init",
+		"session_id": "claude_mm_sess_1",
+	})
+	emitJSONLine(map[string]any{
+		"type":       "result",
+		"subtype":    "success",
+		"session_id": "claude_mm_sess_1",
+		"result":     reply,
+		"usage": map[string]any{
+			"input_tokens":                1200,
+			"output_tokens":               300,
+			"cache_read_input_tokens":     400,
+			"cache_creation_input_tokens": 100,
+		},
+	})
+}
+
+func runCodexMultimodalRollbackMock(rejectRollback bool) {
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	var methods []string
+	var rollbackTurns int
+	for sc.Scan() {
+		var frame map[string]any
+		if json.Unmarshal(sc.Bytes(), &frame) != nil {
+			continue
+		}
+		method, _ := frame["method"].(string)
+		id := frame["id"]
+		if method != "" {
+			methods = append(methods, method)
+		}
+		params, _ := frame["params"].(map[string]any)
+		switch method {
+		case "initialize":
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"userAgent": "codex-mock"}})
+		case "thread/resume":
+			tid, _ := params["threadId"].(string)
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"threadId": tid}})
+		case "thread/rollback":
+			if rejectRollback {
+				emitJSONLine(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      id,
+					"error":   map[string]any{"code": -32601, "message": "Method thread/rollback not found"},
+				})
+				continue
+			}
+			if n, ok := params["numTurns"].(float64); ok {
+				rollbackTurns = int(n)
+			}
+			tid, _ := params["threadId"].(string)
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"threadId": tid}})
+		case "thread/start":
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"threadId": "codex_fresh_thread"}})
+		case "turn/start":
+			rawParams, _ := json.Marshal(params)
+			hasLocalImage := strings.Contains(string(rawParams), `"type":"localImage"`)
+			summary := fmt.Sprintf("METHODS=%s|ROLLBACK=%d|LOCAL_IMAGE=%v|PROMPT=%s",
+				strings.Join(methods, ","), rollbackTurns, hasLocalImage, string(rawParams))
+			emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"turnId": "turn_mm_1"}})
+			emitJSONLine(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "thread/tokenUsage/updated",
+				"params": map[string]any{
+					"inputTokens":       2000,
+					"outputTokens":      500,
+					"cachedInputTokens": 800,
+				},
+			})
+			emitJSONLine(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "item/agentMessage/delta",
+				"params":  map[string]any{"delta": summary},
+			})
+			emitJSONLine(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "turn/completed",
+				"params":  map[string]any{"turn": map[string]any{"status": "completed"}},
+			})
+		}
+	}
+}
+
+func runAgyMultimodalMock() {
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		var frame map[string]any
+		if json.Unmarshal(sc.Bytes(), &frame) != nil {
+			continue
+		}
+		method, _ := frame["method"].(string)
+		id := frame["id"]
+		params, _ := frame["params"].(map[string]any)
+		switch method {
+		case "initialize":
+			emitJSONLine(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      id,
+				"result":  map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{}},
+			})
+		case "session/new":
+			emitJSONLine(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      id,
+				"result":  map[string]any{"sessionId": "agy_mm_sess_1"},
+			})
+		case "session/prompt":
+			rawParams, _ := json.Marshal(params)
+			hasImg := strings.Contains(string(rawParams), `"type":"image"`) && strings.Contains(string(rawParams), `"mimeType":"image/png"`)
+			emitJSONLine(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      id,
+				"result": map[string]any{
+					"stopReason": "end_turn",
+					"text":       fmt.Sprintf("AGY_IMAGE_BLOCK=%v", hasImg),
+					"usage": map[string]any{
+						"inputTokens":     1500,
+						"outputTokens":    400,
+						"cacheReadTokens": 500,
+					},
+				},
+			})
+		default:
+			if id != nil {
+				emitJSONLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}})
+			}
 		}
 	}
 }
