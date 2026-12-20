@@ -15,6 +15,7 @@ type InternalServiceHandler interface {
 	InternalGitHubPRView(ctx context.Context, c *app.RequestContext)
 	InternalGitHubStatus(ctx context.Context, c *app.RequestContext)
 	InternalGitHubWatchPR(ctx context.Context, c *app.RequestContext)
+	InternalListGitHubAudit(ctx context.Context, c *app.RequestContext)
 }
 
 // RegisterInternal mounts all InternalConnectorService routes onto r with optional common middleware.
@@ -39,6 +40,7 @@ func RegisterInternalWithMiddleware(
 		chain = append(chain, fn)
 		r.Handle(httpMethod, routePath, chain...)
 	}
+	mount("GET", "/internal/v1/github/audit", "InternalListGitHubAudit", h.InternalListGitHubAudit)
 	mount("GET", "/internal/v1/github/pr", "InternalGitHubPRView", h.InternalGitHubPRView)
 	mount("GET", "/internal/v1/github/status", "InternalGitHubStatus", h.InternalGitHubStatus)
 	mount("POST", "/internal/v1/github/watch-pr", "InternalGitHubWatchPR", h.InternalGitHubWatchPR)

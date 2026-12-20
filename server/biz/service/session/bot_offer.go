@@ -18,6 +18,42 @@ import (
 
 // --- Inline bot creation offers ---
 
+type systemNoticeSSEPayload struct {
+	Code     string `json:"code"`
+	Text     string `json:"text"`
+	NodeID   string `json:"node_id"`
+	Seq      int64  `json:"seq"`
+	Metadata any    `json:"metadata,omitempty"`
+}
+
+// EmitSystemNotice appends a structured system.notice record to sessionID's
+// JSONL v4 journal and broadcasts the corresponding SSE event on EventBus.
+func (s *Service) EmitSystemNotice(
+	ctx context.Context,
+	sessionID, code, text string,
+	metadata any,
+	runID *string,
+) (string, int64, error) {
+	sessRow, err := s.requireSession(ctx, sessionID)
+	if err != nil {
+		return "", 0, err
+	}
+	node, err := s.journal.AppendNotice(ctx, sessionID, code, text, metadata, runID)
+	if err != nil {
+		return "", 0, err
+	}
+	if s.bus != nil && !s.bus.IsClosed() {
+		_, _ = s.bus.Publish(sessionID, sse.EventSystemNotice, sse.NormalizeHarnessID(sessRow.HarnessID), runID, systemNoticeSSEPayload{
+			Code:     code,
+			Text:     text,
+			NodeID:   node.NodeID,
+			Seq:      node.Seq,
+			Metadata: metadata,
+		})
+	}
+	return node.NodeID, node.Seq, nil
+}
+
 type botCreateOfferNoticeMeta struct {
 	OfferID         string                 `json:"offer_id"`
 	ProposerBotID   string                 `json:"proposer_bot_id"`
@@ -136,6 +172,12 @@ func (s *Service) CreateBotOffer(
 	if err != nil {
 		return nil, err
 	}
+	// Pre-validate case-insensitive duplicate Bot name so proposing an already
+	// existing Bot name fails immediately with 409 CONFLICT instead of deferring
+	// the conflict until owner acceptance.
+	if err := s.assertBotNameAvailable(ctx, validated.name); err != nil {
+		return nil, err
+	}
 	sessRow, err := s.requireSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -179,6 +221,64 @@ func (s *Service) CreateBotOffer(
 		Status:          BotOfferPending,
 		OfferedAt:       offeredAt,
 	}, nil
+}
+
+// BotOfferCancelled is the canonical status for an offer withdrawn by its proposer.
+const BotOfferCancelled BotOfferStatus = "cancelled"
+
+// assertBotNameAvailable checks whether an unarchived Bot with the same
+// case-insensitive name_key already exists and returns 409 CONFLICT if taken.
+func (s *Service) assertBotNameAvailable(ctx context.Context, cleanName string) error {
+	b := s.db.ReaderQuery.Bot
+	cnt, err := b.WithContext(ctx).
+		Where(b.NameKey.Eq(strings.ToLower(cleanName)), b.ArchivedAt.IsNull()).
+		Count()
+	if err != nil {
+		return fmt.Errorf("check duplicate bot name %q: %w", cleanName, err)
+	}
+	if cnt > 0 {
+		return errno.Conflict.WithMessage(
+			fmt.Sprintf("Bot name %q already exists.", cleanName),
+		).WithDetails(map[string]string{"name": cleanName})
+	}
+	return nil
+}
+
+// CancelBotOffer withdraws a pending inline bot creation offer proposed in
+// sessionID by callerBotID, appending a bot.create_offer.resolved notice with
+// status="cancelled" and broadcasting it over EventBus.
+func (s *Service) CancelBotOffer(
+	ctx context.Context,
+	sessionID, offerID, callerBotID, reason string,
+) (*ResolveBotOfferResponse, error) {
+	cleanOfferID := strings.TrimSpace(offerID)
+	if cleanOfferID == "" {
+		return nil, errno.ValidationError.WithMessage("offer_id must not be empty.")
+	}
+	sessRow, err := s.requireSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	unlock := s.lockOffer(sessRow.ID, cleanOfferID)
+	defer unlock()
+
+	state, err := s.loadBotOfferState(ctx, sessRow.ID, cleanOfferID)
+	if err != nil {
+		return nil, err
+	}
+	if state.offer == nil {
+		return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot offer %q was not found in session %q.", cleanOfferID, sessRow.ID))
+	}
+	if callerBotID != "" && state.offer.ProposerBotID != "" && state.offer.ProposerBotID != callerBotID {
+		return nil, errno.Forbidden.WithMessage(fmt.Sprintf("Bot %q cannot cancel offer %q proposed by another bot.", callerBotID, cleanOfferID))
+	}
+	if state.resolved != nil && strings.TrimSpace(state.resolved.Status) != "" && state.resolved.Status != string(BotOfferPending) {
+		return nil, errno.Conflict.WithMessage(
+			fmt.Sprintf("Bot offer %q is already in terminal state %q and cannot be cancelled.", cleanOfferID, state.resolved.Status),
+		)
+	}
+	_ = strings.TrimSpace(reason)
+	return s.persistBotOfferResolution(ctx, sessRow, cleanOfferID, BotOfferCancelled, nil, nil, nil, state.offer.ProposerBotID)
 }
 
 func (s *Service) buildOfferProposal(

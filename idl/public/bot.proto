@@ -472,6 +472,7 @@ message SoulDocument {
   string etag = 3 [(api.go_tag) = 'json:"etag"'];
   string revision = 4 [(api.go_tag) = 'json:"revision"'];
   string updated_at = 5 [(api.go_tag) = 'json:"updated_at"'];
+  optional string sha256 = 6;
 }
 
 // GetBotMemoryIndexRequest fetches a Bot's authoritative MEMORY.md document and strong ETag.
@@ -864,6 +865,7 @@ message WorkItemDetailView {
   repeated WorkItemLinkView links = 29 [(api.go_tag) = 'json:"links"'];
   optional GitHubLinkSnapshotView github_pr_snapshot = 30;
   optional WorkItemAskView active_ask = 31;
+  repeated WorkItemCommentView comments = 32 [(api.go_tag) = 'json:"comments,omitempty"'];
 }
 
 // ListWorkItemsRequest filters and paginates cross-Bot work items.
@@ -1078,6 +1080,7 @@ message ResolveInboxItemRequest {
   optional int64 expected_revision = 10 [(api.body) = "expected_revision"];
   optional string decided_via = 11 [(api.body) = "decided_via"];
   optional string note = 12 [(api.body) = "note"];
+  optional bool force = 13 [(api.body) = "force"];
 }
 
 // InboxResolveResponse is returned by POST /v1/inbox/{item_id}/resolve.

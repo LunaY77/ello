@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,7 +17,7 @@ import (
 	"strings"
 )
 
-// Kind identifies one of the 7 canonical approval/intervention card kinds.
+// Kind identifies one of the 8 canonical approval/intervention card kinds.
 type Kind string
 
 // Canonical Inbox approval card kinds enforced by ck_inbox_items_kind.
@@ -28,7 +29,20 @@ const (
 	KindBrowserHandoff     Kind = "browser_handoff"
 	KindBrowserWrite       Kind = "browser_write"
 	KindComputerForeground Kind = "computer_foreground"
+	KindSoulEdit           Kind = "soul_edit"
 )
+
+// SoulProposalNoticeCode is the session system.notice code emitted when a Bot
+// proposes a SOUL.md diff edit for owner approval.
+const SoulProposalNoticeCode = "bot.soul_proposal"
+
+// SoulProposalResolvedNoticeCode is the session system.notice code emitted when
+// the owner approves or rejects a pending SOUL.md diff proposal.
+const SoulProposalResolvedNoticeCode = "bot.soul_proposal.resolved"
+
+// NoticeEmitter appends a system.notice record to a session journal and
+// broadcasts the matching SSE event without coupling package inbox to session.
+type NoticeEmitter func(ctx context.Context, sessionID, code, text string, metadata any, runID *string) (nodeID string, seq int64, err error)
 
 // State represents the lifecycle state of an inbox_items row.
 type State string
@@ -179,9 +193,9 @@ type AskUserResult struct {
 	WorkItemID       string   `json:"work_item_id,omitempty"`
 	CommentID        string   `json:"comment_id,omitempty"`
 	Status           string   `json:"status"`
-	Approved         *bool    `json:"approved"`
-	Choice           *string  `json:"choice"`
-	Note             *string  `json:"note"`
+	Approved         *bool    `json:"approved,omitempty"`
+	Choice           *string  `json:"choice,omitempty"`
+	Note             *string  `json:"note,omitempty"`
 	SelectedOptionID *string  `json:"selected_option_id,omitempty"`
 	SelectedLabel    *string  `json:"selected_label,omitempty"`
 	ReplyText        *string  `json:"reply_text,omitempty"`
@@ -228,6 +242,49 @@ type AllowDenyResolutionDecision struct {
 	Decision string `json:"decision"`
 }
 
+// SoulEditPayload is the canonical payload persisted on kind="soul_edit" inbox cards.
+type SoulEditPayload struct {
+	BotID           string  `json:"bot_id"`
+	BotName         string  `json:"bot_name"`
+	BaseSHA256      string  `json:"base_sha256"`
+	ProposedSHA256  string  `json:"proposed_sha256"`
+	OldContent      string  `json:"old_content"`
+	ProposedContent string  `json:"proposed_content"`
+	UnifiedDiff     string  `json:"unified_diff"`
+	AddedLines      int     `json:"added_lines"`
+	RemovedLines    int     `json:"removed_lines"`
+	Reason          *string `json:"reason,omitempty"`
+}
+
+// SoulEditResolutionDecision is the typed decision payload for a "soul_edit" inbox card.
+type SoulEditResolutionDecision struct {
+	Kind     string  `json:"kind"`
+	Decision string  `json:"decision,omitempty"`
+	Action   string  `json:"action,omitempty"`
+	Force    bool    `json:"force,omitempty"`
+	Note     *string `json:"note,omitempty"`
+}
+
+// SoulProposalNoticeMeta is the metadata payload attached to bot.soul_proposal
+// session system.notice entries.
+type SoulProposalNoticeMeta struct {
+	InboxItemID    string  `json:"inbox_item_id"`
+	BotID          string  `json:"bot_id"`
+	BotName        string  `json:"bot_name"`
+	BaseSHA256     string  `json:"base_sha256"`
+	ProposedSHA256 string  `json:"proposed_sha256"`
+	AddedLines     int     `json:"added_lines"`
+	RemovedLines   int     `json:"removed_lines"`
+	Reason         *string `json:"reason,omitempty"`
+}
+
+// SoulEditResolutionMeta decodes the stored resolution JSON for a resolved
+// kind="soul_edit" inbox item.
+type SoulEditResolutionMeta struct {
+	NewSHA256 *string `json:"new_sha256,omitempty"`
+	Note      *string `json:"note,omitempty"`
+}
+
 // SystemDismissedResolution is the canonical resolution payload stored when the
 // system dismisses a pending Inbox card (e.g. during home session reset).
 type SystemDismissedResolution struct {
@@ -254,17 +311,54 @@ type StatePatch struct {
 // resolved "choice" ResolutionResult, supporting both preset option selection
 // and open-ended free-form text/attachment replies.
 type ChoiceOutcomeDetail struct {
-	Approved         bool
-	Choice           string
-	Note             string
-	SelectedOptionID string
-	SelectedLabel    string
-	ReplyText        string
-	Attachments      []string
+	Approved           bool
+	HasBooleanApproval bool
+	BooleanApproved    bool
+	Choice             string
+	Note               string
+	SelectedOptionID   string
+	SelectedLabel      string
+	ReplyText          string
+	Attachments        []string
+}
+
+var (
+	affirmativeOptionLabels = map[string]struct{}{
+		"yes": {}, "approve": {}, "approved": {}, "allow": {}, "confirm": {}, "ok": {}, "true": {},
+		"同意": {}, "批准": {}, "确认": {}, "是": {}, "允许": {},
+	}
+	negativeOptionLabels = map[string]struct{}{
+		"no": {}, "reject": {}, "rejected": {}, "deny": {}, "denied": {}, "cancel": {}, "false": {},
+		"拒绝": {}, "否": {}, "取消": {}, "不允许": {},
+	}
+)
+
+func classifyBooleanChoiceOptions(opts []ChoiceOption, selectedLabel string) (isBoolean, approved bool) {
+	if len(opts) != 2 {
+		return false, false
+	}
+	var hasYes, hasNo bool
+	for _, opt := range opts {
+		norm := strings.ToLower(strings.TrimSpace(opt.Label))
+		if _, ok := affirmativeOptionLabels[norm]; ok {
+			hasYes = true
+		}
+		if _, ok := negativeOptionLabels[norm]; ok {
+			hasNo = true
+		}
+	}
+	if !hasYes || !hasNo {
+		return false, false
+	}
+	selNorm := strings.ToLower(strings.TrimSpace(selectedLabel))
+	_, selYes := affirmativeOptionLabels[selNorm]
+	return true, selYes
 }
 
 // ExtractChoiceOutcomeDetail extracts full structured answer details from a
-// resolved "choice" ResolutionResult.
+// resolved "choice" ResolutionResult. For free-form text replies without a
+// selected preset option, Choice remains empty and the reply is stored solely
+// in ReplyText (avoiding duplicate copies across Choice, Note, and ReplyText).
 func ExtractChoiceOutcomeDetail(res *ResolutionResult) ChoiceOutcomeDetail {
 	if res == nil {
 		return ChoiceOutcomeDetail{}
@@ -282,32 +376,38 @@ func ExtractChoiceOutcomeDetail(res *ResolutionResult) ChoiceOutcomeDetail {
 			slog.Warn("inbox: failed to decode choice resolution", "item_id", res.Item.ID, "error", err)
 		}
 	}
-	out.Note = dec.Note
-	out.ReplyText = dec.Note
+	trimmedNote := strings.TrimSpace(dec.Note)
+	out.ReplyText = trimmedNote
 	if len(dec.Attachments) > 0 {
 		out.Attachments = append([]string(nil), dec.Attachments...)
+	}
+	var stored choicePayload
+	if len(res.Item.Payload) > 0 {
+		if err := json.Unmarshal(res.Item.Payload, &stored); err != nil {
+			slog.Warn("inbox: failed to decode stored choice payload", "item_id", res.Item.ID, "error", err)
+		}
 	}
 	if len(dec.SelectedOptionIDs) > 0 && dec.SelectedOptionIDs[0] != "" {
 		optID := dec.SelectedOptionIDs[0]
 		out.SelectedOptionID = optID
 		out.SelectedLabel = optID
 		out.Choice = optID
-		var stored choicePayload
-		if len(res.Item.Payload) > 0 {
-			if err := json.Unmarshal(res.Item.Payload, &stored); err != nil {
-				slog.Warn("inbox: failed to decode stored choice payload", "item_id", res.Item.ID, "error", err)
-			} else {
-				for _, opt := range stored.Options {
-					if opt.ID == optID && opt.Label != "" {
-						out.SelectedLabel = opt.Label
-						out.Choice = opt.Label
-						break
-					}
-				}
+		for _, opt := range stored.Options {
+			if opt.ID == optID && opt.Label != "" {
+				out.SelectedLabel = opt.Label
+				out.Choice = opt.Label
+				break
 			}
 		}
-	} else if strings.TrimSpace(dec.Note) != "" {
-		out.Choice = strings.TrimSpace(dec.Note)
+		// Keep Note only when it supplements an option selection without matching the label.
+		if trimmedNote != "" && !strings.EqualFold(trimmedNote, strings.TrimSpace(out.SelectedLabel)) {
+			out.Note = trimmedNote
+		}
+		if res.Item.State == StateResolved {
+			isBool, boolVal := classifyBooleanChoiceOptions(stored.Options, out.SelectedLabel)
+			out.HasBooleanApproval = isBool
+			out.BooleanApproved = boolVal
+		}
 	}
 	return out
 }
@@ -568,4 +668,13 @@ type browserHandoffResolutionNormalized struct {
 	Action  string            `json:"action"`
 	Note    *string           `json:"note,omitempty"`
 	Outcome ResolutionOutcome `json:"outcome"`
+}
+
+type soulEditResolutionNormalized struct {
+	Kind      string            `json:"kind"`
+	Decision  string            `json:"decision"`
+	Force     bool              `json:"force,omitempty"`
+	NewSHA256 *string           `json:"new_sha256,omitempty"`
+	Note      *string           `json:"note,omitempty"`
+	Outcome   ResolutionOutcome `json:"outcome"`
 }

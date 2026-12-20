@@ -15,7 +15,10 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/network/standard"
 
+	connbridgemodel "github.com/LunaY77/ello/server/biz/model/connectorbridge"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
+	botmodel "github.com/LunaY77/ello/server/biz/model/public/bot"
+	sessionmodel "github.com/LunaY77/ello/server/biz/model/public/session"
 	wsmodel "github.com/LunaY77/ello/server/biz/model/public/workspace"
 	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -345,5 +348,225 @@ func TestFieldSetIsNull(t *testing.T) {
 		if fs.IsNull(key) {
 			t.Fatalf("expected IsNull(%q)=false", key)
 		}
+	}
+}
+
+type noHeaderTagQueryReq struct {
+	Host   string `query:"host" json:"host"`
+	Origin string `query:"origin" json:"origin"`
+	Accept string `query:"accept" json:"accept"`
+	Range  string `query:"range" json:"range"`
+}
+
+type embeddedHeaderCarrier struct {
+	IdempotencyKey string `header:"Idempotency-Key" json:"idempotency_key"`
+}
+
+type embeddedHeaderReq struct {
+	embeddedHeaderCarrier
+	Host string `query:"host" json:"host"`
+}
+
+func TestHeaderBindingIsolation(t *testing.T) {
+	base := startPackTestServer(t, func(h *server.Hertz) {
+		h.GET("/internal/github/pr", func(_ context.Context, c *app.RequestContext) {
+			var req connbridgemodel.InternalGitHubPRRequest
+			if err := pack.Bind(c, &req); err != nil {
+				pack.Error(c, err)
+				return
+			}
+			pack.OK(c, map[string]any{
+				"ref":     req.GetRef(),
+				"host":    req.GetHost(),
+				"refresh": req.GetRefresh(),
+			})
+		})
+		h.GET("/no-header-bind", func(_ context.Context, c *app.RequestContext) {
+			var req noHeaderTagQueryReq
+			if err := pack.Bind(c, &req); err != nil {
+				pack.Error(c, err)
+				return
+			}
+			pack.OK(c, req)
+		})
+		h.POST("/no-header-optional", func(_ context.Context, c *app.RequestContext) {
+			var req noHeaderTagQueryReq
+			if _, err := pack.BindOptional(c, &req); err != nil {
+				pack.Error(c, err)
+				return
+			}
+			pack.OK(c, req)
+		})
+		h.GET("/items/:item_id/attachments/:filename", func(_ context.Context, c *app.RequestContext) {
+			var req botmodel.GetWorkItemAttachmentRequest
+			if err := pack.Bind(c, &req); err != nil {
+				pack.Error(c, err)
+				return
+			}
+			pack.OK(c, map[string]string{
+				"item_id":  req.GetItemId(),
+				"filename": req.GetFilename(),
+				"range":    req.GetRange(),
+			})
+		})
+		h.POST("/embedded-header", func(_ context.Context, c *app.RequestContext) {
+			var req embeddedHeaderReq
+			if _, err := pack.BindOptional(c, &req); err != nil {
+				pack.Error(c, err)
+				return
+			}
+			pack.OK(c, map[string]string{
+				"idempotency_key": req.IdempotencyKey,
+				"host":            req.Host,
+			})
+		})
+	})
+
+	doReq := func(method, path string, headers map[string]string) (int, []byte) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(context.Background(), method, base+path, nil)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, raw
+	}
+
+	// 1. InternalGitHubPRRequest: HTTP Host header (127.0.0.1:<port>) must NOT overwrite query:"host".
+	st, raw := doReq(http.MethodGet, "/internal/github/pr?ref=LunaY77/ello%23354", nil)
+	if st != http.StatusOK {
+		t.Fatalf("GET /internal/github/pr = %d %s", st, string(raw))
+	}
+	var prOut struct {
+		Ref  string `json:"ref"`
+		Host string `json:"host"`
+	}
+	if err := json.Unmarshal(raw, &prOut); err != nil {
+		t.Fatalf("unmarshal prOut: %v", err)
+	}
+	if prOut.Ref != "LunaY77/ello#354" || prOut.Host != "" {
+		t.Fatalf("expected ref=LunaY77/ello#354 and empty host (unpolluted by HTTP Host header), got %+v", prOut)
+	}
+
+	st, raw = doReq(http.MethodGet, "/internal/github/pr?ref=LunaY77/ello%23354&host=github.example.com", nil)
+	if st != http.StatusOK {
+		t.Fatalf("GET /internal/github/pr with explicit host = %d %s", st, string(raw))
+	}
+	if err := json.Unmarshal(raw, &prOut); err != nil {
+		t.Fatalf("unmarshal explicit host prOut: %v", err)
+	}
+	if prOut.Host != "github.example.com" {
+		t.Fatalf("expected explicit query host=github.example.com, got %q", prOut.Host)
+	}
+
+	// 2. Host, Origin, Accept, Range headers must NOT pollute structs without header tags
+	//    across both Bind and BindOptional.
+	pollutingHeaders := map[string]string{
+		"Origin": "https://evil.example.com",
+		"Accept": "application/xml",
+		"Range":  "bytes=0-99",
+	}
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{method: http.MethodGet, path: "/no-header-bind"},
+		{method: http.MethodPost, path: "/no-header-optional"},
+	} {
+		t.Run(tc.method+"_"+tc.path, func(t *testing.T) {
+			code, body := doReq(tc.method, tc.path, pollutingHeaders)
+			if code != http.StatusOK {
+				t.Fatalf("%s %s = %d %s", tc.method, tc.path, code, string(body))
+			}
+			var got noHeaderTagQueryReq
+			if err := json.Unmarshal(body, &got); err != nil {
+				t.Fatalf("unmarshal noHeaderTagQueryReq: %v", err)
+			}
+			if got.Host != "" || got.Origin != "" || got.Accept != "" || got.Range != "" {
+				t.Fatalf("HTTP headers polluted struct without header tags: %+v", got)
+			}
+		})
+	}
+
+	// 3. Explicit header tags (both direct and embedded) MUST still bind properly.
+	st, raw = doReq(http.MethodGet, "/items/item_1/attachments/report.png", map[string]string{
+		"Range": "bytes=0-127",
+	})
+	if st != http.StatusOK || !bytes.Contains(raw, []byte(`"range":"bytes=0-127"`)) {
+		t.Fatalf("explicit Range header binding failed: %d %s", st, string(raw))
+	}
+
+	st, raw = doReq(http.MethodPost, "/embedded-header?host=ghe.corp", map[string]string{
+		"Idempotency-Key": "idem_embed_1",
+	})
+	if st != http.StatusOK || !bytes.Contains(raw, []byte(`"idempotency_key":"idem_embed_1"`)) {
+		t.Fatalf("embedded header binding failed: %d %s", st, string(raw))
+	}
+}
+
+func TestAllOptionalProtoBodyAllowsEmptyBody(t *testing.T) {
+	base := startPackTestServer(t, func(h *server.Hertz) {
+		h.POST("/sessions/:sid/queue/:qid/promote", func(_ context.Context, c *app.RequestContext) {
+			var req sessionmodel.PromoteSessionQueueItemRequest
+			if err := pack.Bind(c, &req); err != nil {
+				pack.Error(c, err)
+				return
+			}
+			pack.OK(c, map[string]any{
+				"sid":                  req.GetSid(),
+				"qid":                  req.GetQid(),
+				"interrupt":            req.GetInterrupt(),
+				"interrupt_active_run": req.GetInterruptActiveRun(),
+			})
+		})
+	})
+
+	doPost := func(path, body string) (int, []byte) {
+		t.Helper()
+		var r io.Reader
+		if body != "" {
+			r = bytes.NewBufferString(body)
+		}
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, base+path, r)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, raw
+	}
+
+	// Empty body succeeds when every body field is proto3 optional.
+	code, raw := doPost("/sessions/sess_1/queue/q_1/promote?interrupt=true", "")
+	if code != http.StatusOK || !bytes.Contains(raw, []byte(`"sid":"sess_1"`)) || !bytes.Contains(raw, []byte(`"interrupt":true`)) || !bytes.Contains(raw, []byte(`"interrupt_active_run":false`)) {
+		t.Fatalf("empty optional body failed: %d %s", code, string(raw))
+	}
+	// Explicit JSON body still binds and rejects unknown fields / null.
+	code, raw = doPost("/sessions/sess_1/queue/q_1/promote", `{"interrupt_active_run":true}`)
+	if code != http.StatusOK || !bytes.Contains(raw, []byte(`"interrupt_active_run":true`)) {
+		t.Fatalf("explicit optional body failed: %d %s", code, string(raw))
+	}
+	code, raw = doPost("/sessions/sess_1/queue/q_1/promote", `{"unknown":true}`)
+	if code != http.StatusUnprocessableEntity {
+		t.Fatalf("unknown field expected 422, got %d %s", code, string(raw))
+	}
+	code, raw = doPost("/sessions/sess_1/queue/q_1/promote", `null`)
+	if code != http.StatusUnprocessableEntity {
+		t.Fatalf("literal null body expected 422, got %d %s", code, string(raw))
 	}
 }

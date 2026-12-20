@@ -15,8 +15,10 @@ type ServiceHandler interface {
 	DeleteConnector(ctx context.Context, c *app.RequestContext)
 	GetConnector(ctx context.Context, c *app.RequestContext)
 	GetConnectorGitHubStatus(ctx context.Context, c *app.RequestContext)
+	GetGitHubPolicy(ctx context.Context, c *app.RequestContext)
 	GrantConnectorBotACLPost(ctx context.Context, c *app.RequestContext)
 	GrantConnectorBotACLPut(ctx context.Context, c *app.RequestContext)
+	ListConnectorAuditLogs(ctx context.Context, c *app.RequestContext)
 	ListConnectorBotACL(ctx context.Context, c *app.RequestContext)
 	ListConnectorWhitelist(ctx context.Context, c *app.RequestContext)
 	ListConnectors(ctx context.Context, c *app.RequestContext)
@@ -28,6 +30,7 @@ type ServiceHandler interface {
 	StartConnector(ctx context.Context, c *app.RequestContext)
 	StopConnector(ctx context.Context, c *app.RequestContext)
 	UpdateConnector(ctx context.Context, c *app.RequestContext)
+	UpdateGitHubPolicy(ctx context.Context, c *app.RequestContext)
 	UpsertConnectorWhitelistMember(ctx context.Context, c *app.RequestContext)
 }
 
@@ -55,6 +58,9 @@ func RegisterWithMiddleware(
 	}
 	mount("GET", "/v1/connectors", "ListConnectors", h.ListConnectors)
 	mount("POST", "/v1/connectors", "CreateConnector", h.CreateConnector)
+	mount("GET", "/v1/connectors/audit-logs", "ListConnectorAuditLogs", h.ListConnectorAuditLogs)
+	mount("GET", "/v1/connectors/github/policy", "GetGitHubPolicy", h.GetGitHubPolicy)
+	mount("PUT", "/v1/connectors/github/policy", "UpdateGitHubPolicy", h.UpdateGitHubPolicy)
 	mount("DELETE", "/v1/connectors/:cid", "DeleteConnector", h.DeleteConnector)
 	mount("GET", "/v1/connectors/:cid", "GetConnector", h.GetConnector)
 	mount("PATCH", "/v1/connectors/:cid", "UpdateConnector", h.UpdateConnector)

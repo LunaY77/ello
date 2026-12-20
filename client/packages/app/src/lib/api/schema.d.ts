@@ -600,6 +600,38 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/v1/connectors/audit-logs': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['ConnectorService_ListConnectorAuditLogs'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/connectors/github/policy': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['ConnectorService_GetGitHubPolicy'];
+    put: operations['ConnectorService_UpdateGitHubPolicy'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/connectors/{cid}': {
     parameters: {
       query?: never;
@@ -3431,6 +3463,27 @@ export interface components {
     };
     /** @enum {string} */
     ComputerTarget: 'local' | 'cloud';
+    /** @description ConnectorAuditLogListResponse returns keyset-paginated connector invocation audit entries. */
+    ConnectorAuditLogListResponse: {
+      has_more: boolean;
+      items: components['schemas']['ConnectorAuditLogView'][];
+      next_cursor?: string | null;
+    };
+    /** @description ConnectorAuditLogView represents one persisted connector invocation audit entry. */
+    ConnectorAuditLogView: {
+      bot_id: string;
+      bot_name: string;
+      connector_id?: string | null;
+      connector_kind: string;
+      created_at: string;
+      detail: string;
+      id: string;
+      operation: string;
+      outcome: string;
+      run_id?: string | null;
+      session_id?: string | null;
+      target_ref?: string | null;
+    };
     /** @description ConnectorBotACLEntryView represents an authorized (connector_id, bot_id) binding. */
     ConnectorBotACLEntryView: {
       bot_id: string;
@@ -4118,6 +4171,15 @@ export interface components {
       | 'copied'
       | 'typechanged'
       | 'unmerged';
+    /** @description GitHubAccessPolicyView describes the per-Bot GitHub credential access policy. */
+    GitHubAccessPolicyView: {
+      allowed_bot_ids: string[];
+      connector_id: string;
+      mode: string;
+      /** Format: int64 */
+      revision: number;
+      updated_at: string;
+    };
     /** @description GitHubAccountBinding binds a project to a specific GitHub host and account. */
     GitHubAccountBinding: {
       host: string;
@@ -4995,15 +5057,19 @@ export interface components {
       'queued' | 'steering' | 'injected' | 'consumed' | 'cancelled';
     /** @description QueueItemView represents one queued or steering input item. */
     QueueItemView: {
+      active_run_interrupted?: boolean | null;
       created_at: string;
       delivery_mode: components['schemas']['QueueDeliveryMode'];
+      dispatched_run_id?: string | null;
       id: string;
       input_id: string;
+      live_steer_supported?: boolean | null;
       parts: {
         [key: string]: unknown;
       }[];
       /** Format: int64 */
       position: number;
+      promote_outcome?: string | null;
       segments: {
         [key: string]: unknown;
       }[];
@@ -5130,6 +5196,7 @@ export interface components {
       expected_args_hash?: string | null;
       /** Format: int64 */
       expected_revision?: number | null;
+      force?: boolean | null;
       kind?: string;
       note?: string | null;
       remember_scope?: string | null;
@@ -5525,6 +5592,7 @@ export interface components {
       content: string;
       etag: string;
       revision: string;
+      sha256?: string | null;
       updated_at: string;
     };
     /** @description StopSessionView reports the outcome of stopping or cancelling a session run. */
@@ -5623,6 +5691,7 @@ export interface components {
       active_process_count: number;
       /** Format: int32 */
       attached_clients: number;
+      bot_id?: string | null;
       /** Format: int32 */
       cols: number;
       created_at: string;
@@ -5634,12 +5703,16 @@ export interface components {
         components['schemas']['ForegroundProcessView'] | null;
       has_active_foreground_process: boolean;
       id: string;
+      lease_id?: string | null;
+      lease_level?: string | null;
+      listening_ports?: number[];
       /** Format: int32 */
       pgid: number;
       /** Format: int32 */
       pid: number;
       /** Format: int32 */
       rows: number;
+      session_id?: string | null;
       shell: string;
       status: components['schemas']['PtyStatus'];
       title: string;
@@ -5799,6 +5872,11 @@ export interface components {
       name?: string | null;
       secret_ref?: string | null;
       transport_mode?: components['schemas']['ConnectorTransportMode'] | null;
+    };
+    /** @description UpdateGitHubPolicyRequest updates the per-Bot GitHub credential access policy. */
+    UpdateGitHubPolicyRequest: {
+      allowed_bot_ids?: string[];
+      mode?: string;
     };
     /** @description UpdateWorkItemRequest applies optimistic-locked updates to a work item. */
     UpdateWorkItemRequest: {
@@ -6081,6 +6159,7 @@ export interface components {
       blocked_by_item_ids: string[];
       children: components['schemas']['WorkItemView'][];
       closed_at?: string | null;
+      comments?: components['schemas']['WorkItemCommentView'][];
       created_at: string;
       dependencies: components['schemas']['WorkItemDependencyView'][];
       /** Format: int64 */
@@ -7753,6 +7832,77 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['ConnectorView'];
+        };
+      };
+    };
+  };
+  ConnectorService_ListConnectorAuditLogs: {
+    parameters: {
+      query?: {
+        kind?: string | null;
+        cid?: string | null;
+        bot_id?: string | null;
+        outcome?: string | null;
+        cursor?: string | null;
+        limit?: number | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ConnectorAuditLogListResponse'];
+        };
+      };
+    };
+  };
+  ConnectorService_GetGitHubPolicy: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['GitHubAccessPolicyView'];
+        };
+      };
+    };
+  };
+  ConnectorService_UpdateGitHubPolicy: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['UpdateGitHubPolicyRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['GitHubAccessPolicyView'];
         };
       };
     };
@@ -9878,7 +10028,10 @@ export interface operations {
   };
   SessionService_PromoteSessionQueueItem: {
     parameters: {
-      query?: never;
+      query?: {
+        interrupt?: boolean | null;
+        interrupt_active_run?: boolean | null;
+      };
       header?: never;
       path: {
         sid: string;

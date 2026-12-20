@@ -470,6 +470,201 @@ func (s *Service) AskOnWorkItem(
 	}, nil
 }
 
+// CancelAsk atomically cancels a pending choice Inbox ask card created by
+// caller.BotID, marking the inbox card as ignored, voiding its work_item ask
+// comment, transitioning the bound work item back to in_progress when no other
+// pending inbox items remain, and waking any blocked inline waiters.
+func (s *Service) CancelAsk(
+	ctx context.Context,
+	caller InternalCallerScope,
+	inboxItemID string,
+	reason *string,
+	waiters *inbox.AskWaiterRegistry,
+) (*CancelAskResult, error) {
+	cleanID := strings.TrimSpace(inboxItemID)
+	if cleanID == "" {
+		return nil, errno.ValidationError.WithMessage("inbox_item_id is required.")
+	}
+	cleanReason := "cancelled_by_bot"
+	var reasonOut *string
+	if reason != nil && strings.TrimSpace(*reason) != "" {
+		cleanReason = strings.TrimSpace(*reason)
+		r := cleanReason
+		reasonOut = &r
+	}
+	resBytes, err := inbox.MarshalCanonicalJSON(inbox.SystemDismissedResolution{
+		Outcome: inbox.OutcomeDismissed,
+		Reason:  cleanReason,
+	})
+	if err != nil {
+		return nil, err
+	}
+	resStr := string(resBytes)
+	now := s.db.NowISO()
+
+	var (
+		workItemID *string
+		updatedRow *model.InboxItem
+	)
+	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		row, rErr := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(cleanID)).First()
+		if rErr != nil {
+			if errors.Is(rErr, gorm.ErrRecordNotFound) {
+				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Ask inbox item %q was not found.", cleanID))
+			}
+			return nil, rErr
+		}
+		if row.Kind != string(inbox.KindChoice) {
+			return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Inbox item %q is not a choice ask.", cleanID))
+		}
+		if row.BotID != caller.BotID {
+			return nil, errno.WorkItemScopeForbidden.WithMessage(
+				fmt.Sprintf("Bot %q cannot cancel ask %q belonging to another bot.", caller.BotID, cleanID),
+			)
+		}
+		if row.State != string(inbox.StatePending) {
+			return nil, errno.InboxAlreadyResolved.WithMessage(
+				fmt.Sprintf("Ask %q is already in terminal state %q.", cleanID, row.State),
+			)
+		}
+
+		nextRev := row.Revision + 1
+		if _, uErr := tx.InboxItem.WithContext(ctx).
+			Where(tx.InboxItem.ID.Eq(cleanID), tx.InboxItem.State.Eq(string(inbox.StatePending))).
+			UpdateSimple(
+				tx.InboxItem.State.Value(string(inbox.StateIgnored)),
+				tx.InboxItem.ResolutionJSON.Value(resStr),
+				tx.InboxItem.DecidedVia.Value("agent_cli"),
+				tx.InboxItem.ResolvedAt.Value(now),
+				tx.InboxItem.Revision.Value(nextRev),
+			); uErr != nil {
+			return nil, uErr
+		}
+		via := "agent_cli"
+		row.State = string(inbox.StateIgnored)
+		row.ResolutionJSON = &resStr
+		row.DecidedVia = &via
+		row.ResolvedAt = &now
+		row.Revision = nextRev
+		updatedRow = row
+
+		scope := map[string]string{"bot_id": row.BotID}
+		if row.SessionID != nil {
+			scope["session_id"] = *row.SessionID
+		}
+		events := []dal.OutboxEvent{{
+			Entity:   "inbox",
+			Action:   dal.ChangeActionStateChanged,
+			EntityID: cleanID,
+			Scope:    scope,
+			Revision: &nextRev,
+			Patch:    inbox.StatePatch{State: inbox.StateIgnored, Outcome: inbox.OutcomeDismissed, DecidedVia: "agent_cli", Reason: cleanReason},
+		}}
+
+		// Sync bound work item ask comment & status if linked.
+		var linkedWI string
+		var payloadMeta struct {
+			WorkItemID string `json:"work_item_id"`
+			ItemID     string `json:"item_id"`
+		}
+		_ = json.Unmarshal([]byte(row.PayloadJSON), &payloadMeta)
+		if payloadMeta.WorkItemID != "" {
+			linkedWI = payloadMeta.WorkItemID
+		} else if payloadMeta.ItemID != "" {
+			linkedWI = payloadMeta.ItemID
+		} else if lnk, lErr := tx.WorkItemLink.WithContext(ctx).
+			Where(tx.WorkItemLink.InboxItemID.Eq(cleanID)).First(); lErr == nil && lnk != nil {
+			linkedWI = lnk.ItemID
+		}
+		if linkedWI != "" {
+			wiCopy := linkedWI
+			workItemID = &wiCopy
+			askCmts, _ := tx.WorkItemComment.WithContext(ctx).
+				Where(tx.WorkItemComment.ItemID.Eq(linkedWI), tx.WorkItemComment.Kind.Eq(string(CommentKindAsk))).
+				Find()
+			for _, cmt := range askCmts {
+				ask := parseAskJSON(cmt.AskJSON, cmt.ID)
+				if ask != nil && ask.InboxItemID == cleanID && ask.State == AskStateOpen {
+					ask.State = AskStateVoided
+					if b, mErr := inbox.EncodeJSONNoEscape(ask); mErr == nil {
+						sVal := string(b)
+						_, _ = tx.WorkItemComment.WithContext(ctx).
+							Where(tx.WorkItemComment.ID.Eq(cmt.ID)).
+							Update(tx.WorkItemComment.AskJSON, sVal)
+					}
+				}
+			}
+			if wi, wiErr := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ID.Eq(linkedWI)).First(); wiErr == nil && wi.Status == string(StatusNeedsYou) {
+				otherLinks, _ := tx.WorkItemLink.WithContext(ctx).
+					Where(tx.WorkItemLink.ItemID.Eq(linkedWI), tx.WorkItemLink.InboxItemID.IsNotNull()).
+					Find()
+				otherPending := false
+				for _, l := range otherLinks {
+					if l.InboxItemID != nil && *l.InboxItemID != cleanID {
+						if cnt, cErr := tx.InboxItem.WithContext(ctx).
+							Where(tx.InboxItem.ID.Eq(*l.InboxItemID), tx.InboxItem.State.Eq(string(inbox.StatePending))).
+							Count(); cErr == nil && cnt > 0 {
+							otherPending = true
+							break
+						}
+					}
+				}
+				if !otherPending {
+					cid, cErr := constants.NewPrefixedID(constants.PrefixWorkItemComment)
+					if cErr == nil {
+						_ = tx.WorkItemComment.WithContext(ctx).Create(&model.WorkItemComment{
+							ID:              cid,
+							ItemID:          linkedWI,
+							AuthorKind:      string(CommentAuthorSystem),
+							Kind:            string(CommentKindStatusChange),
+							Body:            fmt.Sprintf("Ask cancelled (%s).", cleanReason),
+							AttachmentsJSON: "[]",
+							CreatedAt:       now,
+						})
+					}
+					wiRev := wi.Revision + 1
+					if _, uErr := tx.WorkItem.WithContext(ctx).
+						Where(tx.WorkItem.ID.Eq(linkedWI)).
+						UpdateSimple(
+							tx.WorkItem.Status.Value(string(StatusInProgress)),
+							tx.WorkItem.ClosedAt.Null(),
+							tx.WorkItem.Revision.Value(wiRev),
+							tx.WorkItem.UpdatedAt.Value(now),
+						); uErr != nil {
+						return nil, uErr
+					}
+					events = append(events, dal.OutboxEvent{
+						Entity:   "work_item",
+						Action:   dal.ChangeActionStateChanged,
+						EntityID: linkedWI,
+						Scope:    workItemScope(wi),
+						Revision: &wiRev,
+						Patch:    workItemPatch{Status: string(StatusInProgress), Title: wi.Title, OwnerBotID: wi.OwnerBotID},
+					})
+				}
+			}
+		}
+		return events, nil
+	}); err != nil {
+		return nil, err
+	}
+
+	if waiters != nil && updatedRow != nil {
+		waiters.Notify(cleanID, &inbox.ResolutionResult{
+			Item:       inbox.RowToView(updatedRow),
+			Outcome:    inbox.OutcomeDismissed,
+			Resolution: json.RawMessage(resBytes),
+		})
+	}
+	return &CancelAskResult{
+		InboxItemID: cleanID,
+		State:       string(inbox.StateIgnored),
+		WorkItemID:  workItemID,
+		Reason:      reasonOut,
+		ResolvedAt:  &now,
+	}, nil
+}
+
 func supersedeOrVoidOpenAsksInTx(
 	ctx context.Context,
 	tx *query.Query,

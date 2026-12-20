@@ -106,6 +106,12 @@ func ComputeETag(data []byte) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
+// ComputeSHA256 returns the full 64-hex SHA-256 digest of data.
+func ComputeSHA256(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
 // ComputeTopicRevision returns the 12-hex SHA-256 optimistic-lock revision for a topic file.
 func ComputeTopicRevision(data []byte) string {
 	sum := sha256.Sum256(data)
@@ -123,12 +129,13 @@ func DefaultSoulContent(name, role string) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// SoulDocument represents a Bot's SOUL.md content and strong ETag.
+// SoulDocument represents a Bot's SOUL.md content, full SHA-256 digest, and strong ETag.
 type SoulDocument struct {
 	BotID     string `json:"bot_id"`
 	Content   string `json:"content"`
 	ETag      string `json:"etag"`
 	Revision  string `json:"revision"`
+	SHA256    string `json:"sha256,omitempty"`
 	UpdatedAt string `json:"updated_at"`
 }
 
@@ -369,6 +376,23 @@ type InternalWriteResult struct {
 	Scope string            `json:"scope"`
 	Topic string            `json:"topic"`
 	Data  InternalWriteData `json:"data"`
+}
+
+// InternalListResult is returned by GET /internal/v1/memory.
+type InternalListResult struct {
+	OK         bool                 `json:"ok"`
+	Scope      string               `json:"scope"`
+	Items      []InternalSearchItem `json:"items"`
+	NextCursor *string              `json:"next_cursor,omitempty"`
+	HasMore    bool                 `json:"has_more"`
+}
+
+// InternalDeleteResult is returned by POST /internal/v1/memory/delete.
+type InternalDeleteResult struct {
+	OK      bool   `json:"ok"`
+	Scope   string `json:"scope"`
+	Topic   string `json:"topic"`
+	Deleted bool   `json:"deleted"`
 }
 
 // Redact scrubs string fields in Data using fn.

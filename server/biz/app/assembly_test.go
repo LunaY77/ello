@@ -89,8 +89,8 @@ func TestInternalBridgeRunTokenSubprocessEnvAndIsolation(t *testing.T) {
 	for _, r := range rt.InternalHertz.Routes() {
 		intRoutes[r.Method+" "+normalizeHertzRoute(r.Path)] = struct{}{}
 	}
-	if len(intRoutes) != 42 {
-		t.Fatalf("expected 42 internal routes on internal Hertz engine, got %d", len(intRoutes))
+	if len(intRoutes) != 54 {
+		t.Fatalf("expected 54 internal routes on internal Hertz engine, got %d", len(intRoutes))
 	}
 	if _, ok := pubRoutes["GET /v1/terminals/{param}/ws"]; !ok {
 		t.Fatal("missing PTY WS route GET /v1/terminals/:tid/ws on public Hertz engine")
@@ -519,16 +519,16 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 			}
 		}
 	}
-	if expectedPublic != 208 {
-		t.Fatalf("expected 208 public routes in docs/openapi.json, got %d", expectedPublic)
+	if expectedPublic != 211 {
+		t.Fatalf("expected 211 public routes in docs/openapi.json, got %d", expectedPublic)
 	}
 	for _, wsRoute := range []string{"GET /v1/ws", "GET /v1/hosts/bridge", "GET /v1/terminals/{param}/ws"} {
 		if _, ok := pubRoutes[wsRoute]; !ok {
 			t.Errorf("missing WebSocket route %s on public Hertz engine", wsRoute)
 		}
 	}
-	if len(intRoutes) != 42 {
-		t.Fatalf("expected 42 internal routes on InternalHertz, got %d", len(intRoutes))
+	if len(intRoutes) != 54 {
+		t.Fatalf("expected 54 internal routes on InternalHertz, got %d", len(intRoutes))
 	}
 
 	runCtx, cancelRun := context.WithCancel(ctx)

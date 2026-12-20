@@ -95,6 +95,30 @@ func NewGitHubService(
 	}
 }
 
+// CheckBotAccess evaluates the per-Bot GitHub credential policy using this service's DB.
+func (s *Service) CheckBotAccess(ctx context.Context, botID string) (core.GitHubAccessCheckResult, error) {
+	if s == nil {
+		return core.GitHubAccessCheckResult{Allowed: true, Mode: core.GitHubPolicyModeAll}, nil
+	}
+	return core.CheckGitHubBotAccess(ctx, s.db, botID)
+}
+
+// RecordAuditLog records a GitHub bridge invocation audit entry using this service's DB.
+func (s *Service) RecordAuditLog(ctx context.Context, redactor core.SecretRedactor, in core.AuditLogInput) error {
+	if s == nil {
+		return nil
+	}
+	return core.RecordAuditLog(ctx, s.db, redactor, in)
+}
+
+// ListAuditLogs queries paginated connector audit logs using this service's DB.
+func (s *Service) ListAuditLogs(ctx context.Context, filter core.AuditLogFilter) (*core.AuditLogPage, error) {
+	if s == nil || s.db == nil {
+		return nil, errno.ServiceUnavailable.WithMessage("Connector storage is not configured.")
+	}
+	return core.ListAuditLogs(ctx, s.db, filter)
+}
+
 // RecordWebhookDelivery notes that a verified webhook updated (host, subject)
 // at atTime so on-demand polling suppresses redundant REST checks while live
 // webhooks are delivering updates.
@@ -215,6 +239,14 @@ func (s *Service) ResolveBotIdentifier(ctx context.Context, raw string) (string,
 		return "", err
 	}
 	return row.ID, nil
+}
+
+// DB exposes the underlying dual-pool database pair for policy and audit queries.
+func (s *Service) DB() *dal.DBPair {
+	if s == nil {
+		return nil
+	}
+	return s.db
 }
 
 // Auth returns the underlying GhAuthService.

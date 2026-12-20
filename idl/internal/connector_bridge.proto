@@ -158,6 +158,37 @@ message InternalGitHubCancelWatchResponse {
   optional string consumed_at = 9;
 }
 
+// InternalGitHubAuditLogView represents one GitHub bridge audit log entry scoped to the caller Bot.
+message InternalGitHubAuditLogView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  optional string connector_id = 2;
+  string connector_kind = 3 [(api.go_tag) = 'json:"connector_kind"'];
+  string bot_id = 4 [(api.go_tag) = 'json:"bot_id"'];
+  string bot_name = 5 [(api.go_tag) = 'json:"bot_name"'];
+  optional string session_id = 6;
+  optional string run_id = 7;
+  string operation = 8 [(api.go_tag) = 'json:"operation"'];
+  optional string target_ref = 9;
+  string outcome = 10 [(api.go_tag) = 'json:"outcome"'];
+  string detail = 11 [(api.go_tag) = 'json:"detail"'];
+  string created_at = 12 [(api.go_tag) = 'json:"created_at"'];
+}
+
+// InternalListGitHubAuditRequest paginates GitHub audit logs strictly for the caller Bot.
+message InternalListGitHubAuditRequest {
+  string outcome = 1 [(api.query) = "outcome"];
+  string cursor = 2 [(api.query) = "cursor"];
+  optional int32 limit = 3 [(api.query) = "limit"];
+}
+
+// InternalListGitHubAuditResponse returns paginated GitHub audit logs for the caller Bot.
+message InternalListGitHubAuditResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  repeated InternalGitHubAuditLogView items = 2 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 3;
+  bool has_more = 4 [(api.go_tag) = 'json:"has_more"'];
+}
+
 // InternalConnectorService exposes local-only Internal Agent Bridge GitHub
 // routes under /internal/v1/github.
 service InternalConnectorService {
@@ -175,5 +206,9 @@ service InternalConnectorService {
 
   rpc InternalGitHubCancelWatchPR(InternalGitHubCancelWatchPRRequest) returns (InternalGitHubCancelWatchResponse) {
     option (api.delete) = "/internal/v1/github/watch-pr/:wait_id";
+  }
+
+  rpc InternalListGitHubAudit(InternalListGitHubAuditRequest) returns (InternalListGitHubAuditResponse) {
+    option (api.get) = "/internal/v1/github/audit";
   }
 }

@@ -321,3 +321,112 @@ func (h *Handler) resolveGitHubAdapter(ctx context.Context, cid string) (*conngh
 	}
 	return gh, func() { _ = adapter.Disconnect(context.WithoutCancel(ctx)) }, nil
 }
+
+// GetGitHubPolicy handles GET /v1/connectors/github/policy.
+func (h *Handler) GetGitHubPolicy(ctx context.Context, c *app.RequestContext) {
+	if h.manager == nil {
+		h.writeError(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
+		return
+	}
+	var req connmodel.GetGitHubPolicyRequest
+	if err := pack.Bind(c, &req); err != nil {
+		h.writeError(c, err)
+		return
+	}
+	policy, err := h.manager.GetGitHubPolicy(ctx)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	pack.OK(c, toGitHubAccessPolicyView(policy))
+}
+
+// UpdateGitHubPolicy handles PUT /v1/connectors/github/policy.
+func (h *Handler) UpdateGitHubPolicy(ctx context.Context, c *app.RequestContext) {
+	if h.manager == nil {
+		h.writeError(c, errno.ServiceUnavailable.WithMessage("Connector manager is not configured."))
+		return
+	}
+	if h.checkDraining() {
+		h.writeError(c, errno.ServerDraining)
+		return
+	}
+	var req connmodel.UpdateGitHubPolicyRequest
+	fields, err := pack.BindPatch(c, &req)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	if err := rejectNullFields(fields, errno.ValidationError, "mode"); err != nil {
+		h.writeError(c, err)
+		return
+	}
+	policy, err := h.manager.UpdateGitHubPolicy(ctx, req.GetMode(), req.GetAllowedBotIds())
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	pack.OK(c, toGitHubAccessPolicyView(policy))
+}
+
+// ListConnectorAuditLogs handles GET /v1/connectors/audit-logs.
+func (h *Handler) ListConnectorAuditLogs(ctx context.Context, c *app.RequestContext) {
+	var req connmodel.ListConnectorAuditLogsRequest
+	if err := pack.Bind(c, &req); err != nil {
+		h.writeError(c, err)
+		return
+	}
+	limit, err := validatePageLimit32(req.Limit)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	page, err := h.listConnectorAuditLogs(ctx, conncore.AuditLogFilter{
+		Kind:        req.GetKind(),
+		ConnectorID: req.GetCid(),
+		BotID:       req.GetBotId(),
+		Outcome:     req.GetOutcome(),
+		Cursor:      req.GetCursor(),
+		Limit:       limit,
+	})
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	items := make([]*connmodel.ConnectorAuditLogView, 0, len(page.Items))
+	for _, it := range page.Items {
+		items = append(items, &connmodel.ConnectorAuditLogView{
+			Id:            it.ID,
+			ConnectorId:   it.ConnectorID,
+			ConnectorKind: it.ConnectorKind,
+			BotId:         it.BotID,
+			BotName:       it.BotName,
+			SessionId:     it.SessionID,
+			RunId:         it.RunID,
+			Operation:     it.Operation,
+			TargetRef:     it.TargetRef,
+			Outcome:       it.Outcome,
+			Detail:        it.Detail,
+			CreatedAt:     it.CreatedAt,
+		})
+	}
+	pack.OK(c, &connmodel.ConnectorAuditLogListResponse{
+		Items:      items,
+		NextCursor: page.NextCursor,
+		HasMore:    page.HasMore,
+	})
+}
+
+func toGitHubAccessPolicyView(p *conncore.GitHubAccessPolicy) *connmodel.GitHubAccessPolicyView {
+	allowed := p.AllowedBotIDs
+	if allowed == nil {
+		allowed = []string{}
+	}
+	return &connmodel.GitHubAccessPolicyView{
+		ConnectorId:   p.ConnectorID,
+		Mode:          p.Mode,
+		AllowedBotIds: allowed,
+		Revision:      p.Revision,
+		UpdatedAt:     p.UpdatedAt,
+	}
+}

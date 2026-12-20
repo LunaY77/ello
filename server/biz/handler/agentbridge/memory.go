@@ -114,3 +114,68 @@ func (h *Handler) WriteMemory(ctx context.Context, c *app.RequestContext) {
 	res.Redact(h.redactText)
 	pack.OK(c, res)
 }
+
+// ListMemory handles GET /internal/v1/memory, returning paginated memory topics
+// visible to the calling Run in bot or project scope.
+func (h *Handler) ListMemory(ctx context.Context, c *app.RequestContext) {
+	scope, ok := requireCallerScope(ctx, c)
+	if !ok {
+		return
+	}
+	if h == nil || h.memory == nil {
+		WriteInternalError(c, http.StatusServiceUnavailable, "MEMORY_PORT_UNAVAILABLE", "Memory backend port is not configured.", false, nil)
+		return
+	}
+	var req bridgemodel.InternalMemoryListRequest
+	if err := pack.Bind(c, &req); err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	limit, err := boundedInt("limit", req.Limit, 50, 1, 200)
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	res, err := h.memory.InternalList(ctx, scope.BotID, scope.ProjectID, req.GetScope(), req.GetCursor(), limit)
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	for i := range res.Items {
+		res.Items[i].Description = h.redactText(res.Items[i].Description)
+	}
+	pack.OK(c, res)
+}
+
+// DeleteMemory handles POST /internal/v1/memory/delete, removing a memory topic
+// in bot or project scope with optional expected_revision CAS.
+func (h *Handler) DeleteMemory(ctx context.Context, c *app.RequestContext) {
+	scope, ok := requireCallerScope(ctx, c)
+	if !ok {
+		return
+	}
+	if h == nil || h.memory == nil {
+		WriteInternalError(c, http.StatusServiceUnavailable, "MEMORY_PORT_UNAVAILABLE", "Memory backend port is not configured.", false, nil)
+		return
+	}
+	var req bridgemodel.InternalMemoryDeleteRequest
+	if err := pack.Bind(c, &req); err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	topic := req.GetTopic()
+	if strings.TrimSpace(topic) == "" || utf8.RuneCountInString(topic) > 256 {
+		WriteDomainError(c, errno.ValidationError.WithMessage("topic length must be between 1 and 256 characters."))
+		return
+	}
+	if req.ExpectedRevision != nil && strings.TrimSpace(*req.ExpectedRevision) == "" {
+		WriteDomainError(c, errno.ValidationError.WithMessage("expected_revision must not be empty when provided."))
+		return
+	}
+	res, err := h.memory.InternalDelete(ctx, scope.BotID, scope.ProjectID, topic, req.ExpectedRevision, req.GetScope())
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	pack.OK(c, res)
+}

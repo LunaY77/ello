@@ -57,11 +57,12 @@ type BotOfferService interface {
 	) (*sessionsvc.BotCreateOfferResponse, error)
 }
 
-// BotDirectoryService provides read-only Bot metadata lookups for the internal
-// agent bridge without exposing credentials or admin mutation methods.
+// BotDirectoryService provides read-only Bot metadata and SOUL.md lookups for
+// the internal agent bridge without exposing credentials or admin mutations.
 type BotDirectoryService interface {
 	List(ctx context.Context, opts botsvc.ListBotsOptions) (*botsvc.Page, error)
 	Get(ctx context.Context, botID string) (*botsvc.View, error)
+	GetSoul(ctx context.Context, botID string) (*botmemory.SoulDocument, error)
 }
 
 // SessionIntrospectService provides read-only session metadata and JSONL record
@@ -196,6 +197,16 @@ func NewHandler(
 	for _, opt := range opts {
 		if opt != nil {
 			opt(h)
+		}
+	}
+	if h.inbox != nil {
+		type noticeEmitterProvider interface {
+			EmitSystemNotice(ctx context.Context, sessionID, code, text string, metadata any, runID *string) (string, int64, error)
+		}
+		if provider, ok := h.sessions.(noticeEmitterProvider); ok {
+			h.inbox.SetNoticeEmitter(provider.EmitSystemNotice)
+		} else if provider, ok := h.botOffers.(noticeEmitterProvider); ok {
+			h.inbox.SetNoticeEmitter(provider.EmitSystemNotice)
 		}
 	}
 	return h

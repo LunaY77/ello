@@ -81,12 +81,22 @@ func NewStrictBinder() binding.Binder {
 	return &strictBinder{Binder: binding.NewDefaultBinder(cfg)}
 }
 
-// Bind runs native path/query/header binding and strict JSON body decoding.
+// Bind runs native path/query binding, optional explicit header binding, and strict JSON body decoding.
+// Hertz's default BindHeader falls back to Go field names (such as Host) even when a struct
+// has no `header:"..."` tags, which would let HTTP headers silently overwrite query/body fields.
+// Therefore BindHeader is invoked only when v recursively declares an explicit header tag.
 func (b *strictBinder) Bind(req *protocol.Request, v any, params param.Params) error {
-	if err := errors.Join(b.BindPath(req, v, params), b.BindQuery(req, v), b.BindHeader(req, v)); err != nil {
+	bindErrs := []error{b.BindPath(req, v, params), b.BindQuery(req, v)}
+	if hasHeaderTag(v) {
+		bindErrs = append(bindErrs, b.BindHeader(req, v))
+	}
+	if err := errors.Join(bindErrs...); err != nil {
 		return err
 	}
-	if allowed, forbidden := inspectBodyFields(v); len(allowed) > 0 {
+	if allowed, forbidden, allOptional := inspectBodyFields(v); len(allowed) > 0 {
+		if allOptional && len(bytes.TrimSpace(req.Body())) == 0 {
+			return nil
+		}
 		return decodeStrictJSON(req.Body(), v, allowed, forbidden)
 	}
 	return nil
@@ -108,18 +118,63 @@ func BindPatch(c *app.RequestContext, req any) (FieldSet, error) {
 	return parseFieldSet(c.Request.Body())
 }
 
-// BindOptional binds path, query, and header fields and, when a non-empty JSON
+// BindOptional binds path, query, and explicit header fields and, when a non-empty JSON
 // body (other than literal null) is provided, runs strict JSON body decoding
 // and returns the explicit top-level JSON key set.
 func BindOptional(c *app.RequestContext, req any) (FieldSet, error) {
 	trimmed := bytes.TrimSpace(c.Request.Body())
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		if err := errors.Join(c.BindPath(req), c.BindQuery(req), c.BindHeader(req), c.Validate(req)); err != nil {
+		bindErrs := []error{c.BindPath(req), c.BindQuery(req)}
+		if hasHeaderTag(req) {
+			bindErrs = append(bindErrs, c.BindHeader(req))
+		}
+		bindErrs = append(bindErrs, c.Validate(req))
+		if err := errors.Join(bindErrs...); err != nil {
 			return nil, normalizeBindErr(err)
 		}
 		return FieldSet{}, nil
 	}
 	return BindPatch(c, req)
+}
+
+// hasHeaderTag reports whether v (or any nested/embedded struct reachable from v)
+// declares at least one exported field with an explicit non-ignored `header:"..."` tag.
+func hasHeaderTag(v any) bool {
+	if v == nil {
+		return false
+	}
+	return typeHasHeaderTag(reflect.TypeOf(v), make(map[reflect.Type]bool))
+}
+
+func typeHasHeaderTag(t reflect.Type, visited map[reflect.Type]bool) bool {
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == nil || t.Kind() != reflect.Struct {
+		return false
+	}
+	if visited[t] {
+		return false
+	}
+	visited[t] = true
+
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if !f.IsExported() && !f.Anonymous {
+			continue
+		}
+		if tag := strings.TrimSpace(f.Tag.Get("header")); tag != "" && tag != "-" {
+			return true
+		}
+		ft := f.Type
+		for ft.Kind() == reflect.Pointer {
+			ft = ft.Elem()
+		}
+		if ft.Kind() == reflect.Struct && typeHasHeaderTag(ft, visited) {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeBindErr(err error) error {
@@ -167,18 +222,20 @@ func parseFieldSet(raw []byte) (FieldSet, error) {
 	return fields, nil
 }
 
-// inspectBodyFields returns the exact allowed top-level JSON body field names
-// and the lowercased forbidden (path/query/header-only) field names for v.
-func inspectBodyFields(v any) (allowed, forbidden FieldSet) {
+// inspectBodyFields returns the exact allowed top-level JSON body field names,
+// the lowercased forbidden (path/query/header-only) field names for v, and
+// whether every allowed body field is declared as a proto3 optional pointer.
+func inspectBodyFields(v any) (allowed, forbidden FieldSet, allOptional bool) {
 	t := reflect.TypeOf(v)
 	for t != nil && t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 	if t == nil || t.Kind() != reflect.Struct {
-		return nil, nil
+		return nil, nil, false
 	}
 	allowed = FieldSet{}
 	forbidden = FieldSet{}
+	allOptional = true
 	for i := range t.NumField() {
 		f := t.Field(i)
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
@@ -189,7 +246,14 @@ func inspectBodyFields(v any) (allowed, forbidden FieldSet) {
 			forbidden[strings.ToLower(name)] = nil
 		} else {
 			allowed[name] = nil
+			isProtoOptional := f.Type.Kind() == reflect.Pointer && strings.Contains(f.Tag.Get("protobuf"), ",oneof")
+			if !isProtoOptional {
+				allOptional = false
+			}
 		}
 	}
-	return allowed, forbidden
+	if len(allowed) == 0 {
+		allOptional = false
+	}
+	return allowed, forbidden, allOptional
 }

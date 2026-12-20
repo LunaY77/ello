@@ -823,6 +823,29 @@ type CompactSessionView struct {
 	Revision         int64  `json:"revision,omitempty"`
 }
 
+// ConnectorAuditLogListResponse is an IDL-generated DTO for the Ello CLI.
+type ConnectorAuditLogListResponse struct {
+	Items      []ConnectorAuditLogView `json:"items,omitempty"`
+	NextCursor string                  `json:"next_cursor,omitempty"`
+	HasMore    bool                    `json:"has_more,omitempty"`
+}
+
+// ConnectorAuditLogView is an IDL-generated DTO for the Ello CLI.
+type ConnectorAuditLogView struct {
+	Id            string `json:"id,omitempty"`
+	ConnectorId   string `json:"connector_id,omitempty"`
+	ConnectorKind string `json:"connector_kind,omitempty"`
+	BotId         string `json:"bot_id,omitempty"`
+	BotName       string `json:"bot_name,omitempty"`
+	SessionId     string `json:"session_id,omitempty"`
+	RunId         string `json:"run_id,omitempty"`
+	Operation     string `json:"operation,omitempty"`
+	TargetRef     string `json:"target_ref,omitempty"`
+	Outcome       string `json:"outcome,omitempty"`
+	Detail        string `json:"detail,omitempty"`
+	CreatedAt     string `json:"created_at,omitempty"`
+}
+
 // ConnectorBotACLEntryView is an IDL-generated DTO for the Ello CLI.
 type ConnectorBotACLEntryView struct {
 	ConnectorId string `json:"connector_id,omitempty"`
@@ -1591,6 +1614,10 @@ type GetGitDiffRequest struct {
 	IncludeHunks bool   `json:"-"`
 }
 
+// GetGitHubPolicyRequest is an IDL-generated DTO for the Ello CLI.
+type GetGitHubPolicyRequest struct {
+}
+
 // GetGitStatusRequest is an IDL-generated DTO for the Ello CLI.
 type GetGitStatusRequest struct {
 	Wid      string `json:"-"`
@@ -1796,6 +1823,15 @@ type GitDiscardResult struct {
 	RepoPath            string           `json:"repo_path,omitempty"`
 	BackupCheckpointRef string           `json:"backup_checkpoint_ref,omitempty"`
 	Status              *GitStatusResult `json:"status,omitempty"`
+}
+
+// GitHubAccessPolicyView is an IDL-generated DTO for the Ello CLI.
+type GitHubAccessPolicyView struct {
+	ConnectorId   string   `json:"connector_id,omitempty"`
+	Mode          string   `json:"mode,omitempty"`
+	AllowedBotIds []string `json:"allowed_bot_ids,omitempty"`
+	Revision      int64    `json:"revision,omitempty"`
+	UpdatedAt     string   `json:"updated_at,omitempty"`
 }
 
 // GitHubAccountBinding is an IDL-generated DTO for the Ello CLI.
@@ -2259,6 +2295,7 @@ type InternalBotOfferStatusResponse struct {
 	CreatedBotName  string                          `json:"created_bot_name,omitempty"`
 	OfferedAt       string                          `json:"offered_at,omitempty"`
 	ResolvedAt      string                          `json:"resolved_at,omitempty"`
+	RawStatus       string                          `json:"raw_status,omitempty"`
 }
 
 // InternalBotOfferToolsConfig is an IDL-generated DTO for the Ello CLI.
@@ -2266,6 +2303,18 @@ type InternalBotOfferToolsConfig struct {
 	Web      bool `json:"web,omitempty"`
 	Browser  bool `json:"browser,omitempty"`
 	Terminal bool `json:"terminal,omitempty"`
+}
+
+// InternalBotSoulResponse is an IDL-generated DTO for the Ello CLI.
+type InternalBotSoulResponse struct {
+	Ok        bool   `json:"ok,omitempty"`
+	BotId     string `json:"bot_id,omitempty"`
+	BotName   string `json:"bot_name,omitempty"`
+	Content   string `json:"content,omitempty"`
+	Sha256    string `json:"sha256,omitempty"`
+	Etag      string `json:"etag,omitempty"`
+	Revision  string `json:"revision,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
 // InternalBotSummary is an IDL-generated DTO for the Ello CLI.
@@ -2412,6 +2461,28 @@ type InternalBrowserTabsPayload struct {
 	ProjectId string `json:"project_id,omitempty"`
 }
 
+// InternalCancelAskRequest is an IDL-generated DTO for the Ello CLI.
+type InternalCancelAskRequest struct {
+	InboxItemId string `json:"-"`
+	Reason      string `json:"reason,omitempty"`
+}
+
+// InternalCancelAskResponse is an IDL-generated DTO for the Ello CLI.
+type InternalCancelAskResponse struct {
+	Ok          bool   `json:"ok,omitempty"`
+	InboxItemId string `json:"inbox_item_id,omitempty"`
+	State       string `json:"state,omitempty"`
+	WorkItemId  string `json:"work_item_id,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+	ResolvedAt  string `json:"resolved_at,omitempty"`
+}
+
+// InternalCancelBotOfferRequest is an IDL-generated DTO for the Ello CLI.
+type InternalCancelBotOfferRequest struct {
+	OfferId string `json:"-"`
+	Reason  string `json:"reason,omitempty"`
+}
+
 // InternalCreateWorkItemRequest is an IDL-generated DTO for the Ello CLI.
 type InternalCreateWorkItemRequest struct {
 	IdempotencyKey   string   `json:"-"`
@@ -2445,13 +2516,37 @@ type InternalCreateWorktreeRequest struct {
 	LeaseMode        string   `json:"lease_mode,omitempty"`
 }
 
+// InternalDeleteWorkItemRequest is an IDL-generated DTO for the Ello CLI.
+type InternalDeleteWorkItemRequest struct {
+	ItemId string `json:"-"`
+}
+
+// InternalDeleteWorkItemResponse is an IDL-generated DTO for the Ello CLI.
+type InternalDeleteWorkItemResponse struct {
+	Ok      bool   `json:"ok,omitempty"`
+	ItemId  string `json:"item_id,omitempty"`
+	Deleted bool   `json:"deleted,omitempty"`
+}
+
 // InternalGetBotOfferRequest is an IDL-generated DTO for the Ello CLI.
 type InternalGetBotOfferRequest struct {
 	OfferId string `json:"-"`
 }
 
+// InternalGetBotSoulRequest is an IDL-generated DTO for the Ello CLI.
+type InternalGetBotSoulRequest struct {
+}
+
 // InternalGetSessionRequest is an IDL-generated DTO for the Ello CLI.
 type InternalGetSessionRequest struct {
+}
+
+// InternalGetWorkItemAttachmentRequest is an IDL-generated DTO for the Ello CLI.
+type InternalGetWorkItemAttachmentRequest struct {
+	ItemId       string `json:"-"`
+	AttachmentId string `json:"-"`
+	Range        string `json:"-"`
+	Encoding     string `json:"-"`
 }
 
 // InternalGetWorkItemRequest is an IDL-generated DTO for the Ello CLI.
@@ -2481,6 +2576,22 @@ type InternalGhScopeCheck struct {
 type InternalGitHubAccountBinding struct {
 	Host string `json:"host,omitempty"`
 	User string `json:"user,omitempty"`
+}
+
+// InternalGitHubAuditLogView is an IDL-generated DTO for the Ello CLI.
+type InternalGitHubAuditLogView struct {
+	Id            string `json:"id,omitempty"`
+	ConnectorId   string `json:"connector_id,omitempty"`
+	ConnectorKind string `json:"connector_kind,omitempty"`
+	BotId         string `json:"bot_id,omitempty"`
+	BotName       string `json:"bot_name,omitempty"`
+	SessionId     string `json:"session_id,omitempty"`
+	RunId         string `json:"run_id,omitempty"`
+	Operation     string `json:"operation,omitempty"`
+	TargetRef     string `json:"target_ref,omitempty"`
+	Outcome       string `json:"outcome,omitempty"`
+	Detail        string `json:"detail,omitempty"`
+	CreatedAt     string `json:"created_at,omitempty"`
 }
 
 // InternalGitHubCancelWatchPRRequest is an IDL-generated DTO for the Ello CLI.
@@ -2633,6 +2744,18 @@ type InternalListAsksResponse struct {
 	HasMore    bool                  `json:"has_more,omitempty"`
 }
 
+// InternalListBotOffersRequest is an IDL-generated DTO for the Ello CLI.
+type InternalListBotOffersRequest struct {
+	Status string `json:"-"`
+	Limit  int32  `json:"-"`
+}
+
+// InternalListBotOffersResponse is an IDL-generated DTO for the Ello CLI.
+type InternalListBotOffersResponse struct {
+	Ok    bool                             `json:"ok,omitempty"`
+	Items []InternalBotOfferStatusResponse `json:"items,omitempty"`
+}
+
 // InternalListBotsRequest is an IDL-generated DTO for the Ello CLI.
 type InternalListBotsRequest struct {
 	FolderId string `json:"-"`
@@ -2645,6 +2768,35 @@ type InternalListBotsResponse struct {
 	Items      []InternalBotSummary `json:"items,omitempty"`
 	NextCursor string               `json:"next_cursor,omitempty"`
 	HasMore    bool                 `json:"has_more,omitempty"`
+}
+
+// InternalListGitHubAuditRequest is an IDL-generated DTO for the Ello CLI.
+type InternalListGitHubAuditRequest struct {
+	Outcome string `json:"-"`
+	Cursor  string `json:"-"`
+	Limit   int32  `json:"-"`
+}
+
+// InternalListGitHubAuditResponse is an IDL-generated DTO for the Ello CLI.
+type InternalListGitHubAuditResponse struct {
+	Ok         bool                         `json:"ok,omitempty"`
+	Items      []InternalGitHubAuditLogView `json:"items,omitempty"`
+	NextCursor string                       `json:"next_cursor,omitempty"`
+	HasMore    bool                         `json:"has_more,omitempty"`
+}
+
+// InternalListProjectsRequest is an IDL-generated DTO for the Ello CLI.
+type InternalListProjectsRequest struct {
+	Cursor string `json:"-"`
+	Limit  int32  `json:"-"`
+}
+
+// InternalListProjectsResponse is an IDL-generated DTO for the Ello CLI.
+type InternalListProjectsResponse struct {
+	Ok         bool                     `json:"ok,omitempty"`
+	Items      []InternalProjectSummary `json:"items,omitempty"`
+	NextCursor string                   `json:"next_cursor,omitempty"`
+	HasMore    bool                     `json:"has_more,omitempty"`
 }
 
 // InternalListWorkItemsRequest is an IDL-generated DTO for the Ello CLI.
@@ -2752,6 +2904,37 @@ type InternalMailSendResponse struct {
 	RoutingNote         string                  `json:"routing_note,omitempty"`
 }
 
+// InternalMemoryDeleteRequest is an IDL-generated DTO for the Ello CLI.
+type InternalMemoryDeleteRequest struct {
+	Topic            string `json:"topic,omitempty"`
+	ExpectedRevision string `json:"expected_revision,omitempty"`
+	Scope            string `json:"scope,omitempty"`
+}
+
+// InternalMemoryDeleteResponse is an IDL-generated DTO for the Ello CLI.
+type InternalMemoryDeleteResponse struct {
+	Ok      bool   `json:"ok,omitempty"`
+	Scope   string `json:"scope,omitempty"`
+	Topic   string `json:"topic,omitempty"`
+	Deleted bool   `json:"deleted,omitempty"`
+}
+
+// InternalMemoryListRequest is an IDL-generated DTO for the Ello CLI.
+type InternalMemoryListRequest struct {
+	Scope  string `json:"-"`
+	Cursor string `json:"-"`
+	Limit  int32  `json:"-"`
+}
+
+// InternalMemoryListResponse is an IDL-generated DTO for the Ello CLI.
+type InternalMemoryListResponse struct {
+	Ok         bool                       `json:"ok,omitempty"`
+	Scope      string                     `json:"scope,omitempty"`
+	Items      []InternalMemorySearchItem `json:"items,omitempty"`
+	NextCursor string                     `json:"next_cursor,omitempty"`
+	HasMore    bool                       `json:"has_more,omitempty"`
+}
+
 // InternalMemoryReadRequest is an IDL-generated DTO for the Ello CLI.
 type InternalMemoryReadRequest struct {
 	Topic string `json:"topic,omitempty"`
@@ -2799,6 +2982,41 @@ type InternalPendingApprovalSummary struct {
 	Title     string `json:"title,omitempty"`
 	CreatedAt string `json:"created_at,omitempty"`
 	Summary   string `json:"summary,omitempty"`
+}
+
+// InternalProjectSummary is an IDL-generated DTO for the Ello CLI.
+type InternalProjectSummary struct {
+	Id         string `json:"id,omitempty"`
+	Name       string `json:"name,omitempty"`
+	RootPath   string `json:"root_path,omitempty"`
+	AccessRole string `json:"access_role,omitempty"`
+}
+
+// InternalProposeBotSoulEditRequest is an IDL-generated DTO for the Ello CLI.
+type InternalProposeBotSoulEditRequest struct {
+	ProposedContent string  `json:"proposed_content,omitempty"`
+	Reason          string  `json:"reason,omitempty"`
+	Wait            bool    `json:"wait,omitempty"`
+	TimeoutSeconds  float64 `json:"timeout_seconds,omitempty"`
+}
+
+// InternalProposeBotSoulEditResponse is an IDL-generated DTO for the Ello CLI.
+type InternalProposeBotSoulEditResponse struct {
+	Ok             bool   `json:"ok,omitempty"`
+	InboxItemId    string `json:"inbox_item_id,omitempty"`
+	Status         string `json:"status,omitempty"`
+	BotId          string `json:"bot_id,omitempty"`
+	BotName        string `json:"bot_name,omitempty"`
+	BaseSha256     string `json:"base_sha256,omitempty"`
+	ProposedSha256 string `json:"proposed_sha256,omitempty"`
+	UnifiedDiff    string `json:"unified_diff,omitempty"`
+	AddedLines     int32  `json:"added_lines,omitempty"`
+	RemovedLines   int32  `json:"removed_lines,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+	Approved       bool   `json:"approved,omitempty"`
+	Note           string `json:"note,omitempty"`
+	NewSha256      string `json:"new_sha256,omitempty"`
+	UpdatedAt      string `json:"updated_at,omitempty"`
 }
 
 // InternalReleaseWorktreeRequest is an IDL-generated DTO for the Ello CLI.
@@ -3038,6 +3256,20 @@ type InternalSwarmVerificationOutcome struct {
 	PromotedTaskIds []string                         `json:"promoted_task_ids,omitempty"`
 }
 
+// InternalUnshareWorkItemRequest is an IDL-generated DTO for the Ello CLI.
+type InternalUnshareWorkItemRequest struct {
+	ItemId string `json:"-"`
+	BotId  string `json:"-"`
+}
+
+// InternalUnshareWorkItemResponse is an IDL-generated DTO for the Ello CLI.
+type InternalUnshareWorkItemResponse struct {
+	Ok       bool   `json:"ok,omitempty"`
+	ItemId   string `json:"item_id,omitempty"`
+	BotId    string `json:"bot_id,omitempty"`
+	Unshared bool   `json:"unshared,omitempty"`
+}
+
 // InternalUpdateWorkItemRequest is an IDL-generated DTO for the Ello CLI.
 type InternalUpdateWorkItemRequest struct {
 	ItemId           string `json:"-"`
@@ -3126,6 +3358,18 @@ type InternalWorkItemAskView struct {
 	State       string                          `json:"state,omitempty"`
 }
 
+// InternalWorkItemAttachmentResponse is an IDL-generated DTO for the Ello CLI.
+type InternalWorkItemAttachmentResponse struct {
+	Ok           bool   `json:"ok,omitempty"`
+	ItemId       string `json:"item_id,omitempty"`
+	AttachmentId string `json:"attachment_id,omitempty"`
+	Filename     string `json:"filename,omitempty"`
+	Uri          string `json:"uri,omitempty"`
+	ContentType  string `json:"content_type,omitempty"`
+	SizeBytes    int64  `json:"size_bytes,omitempty"`
+	DataBase64   string `json:"data_base64,omitempty"`
+}
+
 // InternalWorkItemCommentView is an IDL-generated DTO for the Ello CLI.
 type InternalWorkItemCommentView struct {
 	Id               string                   `json:"id,omitempty"`
@@ -3180,6 +3424,7 @@ type InternalWorkItemDetailView struct {
 	Dependencies      []InternalWorkItemDependencyView `json:"dependencies,omitempty"`
 	Links             []InternalWorkItemLinkView       `json:"links,omitempty"`
 	ActiveAsk         *InternalWorkItemAskView         `json:"active_ask,omitempty"`
+	Comments          []InternalWorkItemCommentView    `json:"comments,omitempty"`
 }
 
 // InternalWorkItemLinkView is an IDL-generated DTO for the Ello CLI.
@@ -3505,6 +3750,16 @@ type ListCodeCommentsRequest struct {
 	Status     string `json:"-"`
 	Cursor     string `json:"-"`
 	Limit      int32  `json:"-"`
+}
+
+// ListConnectorAuditLogsRequest is an IDL-generated DTO for the Ello CLI.
+type ListConnectorAuditLogsRequest struct {
+	Kind    string `json:"-"`
+	Cid     string `json:"-"`
+	BotId   string `json:"-"`
+	Outcome string `json:"-"`
+	Cursor  string `json:"-"`
+	Limit   int32  `json:"-"`
 }
 
 // ListConnectorBotACLRequest is an IDL-generated DTO for the Ello CLI.
@@ -4143,8 +4398,10 @@ type ProjectReposResponse struct {
 
 // PromoteSessionQueueItemRequest is an IDL-generated DTO for the Ello CLI.
 type PromoteSessionQueueItemRequest struct {
-	Sid string `json:"-"`
-	Qid string `json:"-"`
+	Sid                string `json:"-"`
+	Qid                string `json:"-"`
+	Interrupt          bool   `json:"-"`
+	InterruptActiveRun bool   `json:"interrupt_active_run,omitempty"`
 }
 
 // PromoteSessionRequest is an IDL-generated DTO for the Ello CLI.
@@ -4229,18 +4486,22 @@ type PutProjectMemoryTopicRequest struct {
 
 // QueueItemView is an IDL-generated DTO for the Ello CLI.
 type QueueItemView struct {
-	Id           string           `json:"id,omitempty"`
-	SessionId    string           `json:"session_id,omitempty"`
-	DeliveryMode string           `json:"delivery_mode,omitempty"`
-	Status       string           `json:"status,omitempty"`
-	InputId      string           `json:"input_id,omitempty"`
-	SourceKind   string           `json:"source_kind,omitempty"`
-	Text         string           `json:"text,omitempty"`
-	Parts        []map[string]any `json:"parts,omitempty"`
-	Segments     []map[string]any `json:"segments,omitempty"`
-	Position     int64            `json:"position,omitempty"`
-	CreatedAt    string           `json:"created_at,omitempty"`
-	UpdatedAt    string           `json:"updated_at,omitempty"`
+	Id                   string           `json:"id,omitempty"`
+	SessionId            string           `json:"session_id,omitempty"`
+	DeliveryMode         string           `json:"delivery_mode,omitempty"`
+	Status               string           `json:"status,omitempty"`
+	InputId              string           `json:"input_id,omitempty"`
+	SourceKind           string           `json:"source_kind,omitempty"`
+	Text                 string           `json:"text,omitempty"`
+	Parts                []map[string]any `json:"parts,omitempty"`
+	Segments             []map[string]any `json:"segments,omitempty"`
+	Position             int64            `json:"position,omitempty"`
+	CreatedAt            string           `json:"created_at,omitempty"`
+	UpdatedAt            string           `json:"updated_at,omitempty"`
+	PromoteOutcome       string           `json:"promote_outcome,omitempty"`
+	LiveSteerSupported   bool             `json:"live_steer_supported,omitempty"`
+	ActiveRunInterrupted bool             `json:"active_run_interrupted,omitempty"`
+	DispatchedRunId      string           `json:"dispatched_run_id,omitempty"`
 }
 
 // ReadWorktreeFileRequest is an IDL-generated DTO for the Ello CLI.
@@ -4394,6 +4655,7 @@ type ResolveInboxItemRequest struct {
 	ExpectedRevision  int64    `json:"expected_revision,omitempty"`
 	DecidedVia        string   `json:"decided_via,omitempty"`
 	Note              string   `json:"note,omitempty"`
+	Force             bool     `json:"force,omitempty"`
 }
 
 // ResolvedBotMentionView is an IDL-generated DTO for the Ello CLI.
@@ -4795,6 +5057,7 @@ type SoulDocument struct {
 	Etag      string `json:"etag,omitempty"`
 	Revision  string `json:"revision,omitempty"`
 	UpdatedAt string `json:"updated_at,omitempty"`
+	Sha256    string `json:"sha256,omitempty"`
 }
 
 // StartConnectorRequest is an IDL-generated DTO for the Ello CLI.
@@ -4920,6 +5183,11 @@ type TerminalSnapshotView struct {
 	AttachedClients            int32                  `json:"attached_clients,omitempty"`
 	CreatedAt                  string                 `json:"created_at,omitempty"`
 	ExitedAt                   string                 `json:"exited_at,omitempty"`
+	LeaseId                    string                 `json:"lease_id,omitempty"`
+	LeaseLevel                 string                 `json:"lease_level,omitempty"`
+	BotId                      string                 `json:"bot_id,omitempty"`
+	SessionId                  string                 `json:"session_id,omitempty"`
+	ListeningPorts             []int32                `json:"listening_ports,omitempty"`
 }
 
 // TidyDiffSummary is an IDL-generated DTO for the Ello CLI.
@@ -5080,6 +5348,12 @@ type UpdateConnectorRequest struct {
 	ClearEncryptKey  bool           `json:"clear_encrypt_key,omitempty"`
 	Config           map[string]any `json:"config,omitempty"`
 	DefaultBotId     string         `json:"default_bot_id,omitempty"`
+}
+
+// UpdateGitHubPolicyRequest is an IDL-generated DTO for the Ello CLI.
+type UpdateGitHubPolicyRequest struct {
+	Mode          string   `json:"mode,omitempty"`
+	AllowedBotIds []string `json:"allowed_bot_ids,omitempty"`
 }
 
 // UpdateWorkItemRequest is an IDL-generated DTO for the Ello CLI.
@@ -5345,6 +5619,7 @@ type WorkItemDetailView struct {
 	Links             []WorkItemLinkView       `json:"links,omitempty"`
 	GithubPrSnapshot  *GitHubLinkSnapshotView  `json:"github_pr_snapshot,omitempty"`
 	ActiveAsk         *WorkItemAskView         `json:"active_ask,omitempty"`
+	Comments          []WorkItemCommentView    `json:"comments,omitempty"`
 }
 
 // WorkItemLinkView is an IDL-generated DTO for the Ello CLI.
@@ -6314,6 +6589,21 @@ func (c *Client) DeleteConnector(ctx context.Context, req *DeleteConnectorReques
 	return &resp, nil
 }
 
+// DeleteMemory calls POST /internal/v1/memory/delete.
+func (c *Client) DeleteMemory(ctx context.Context, req *InternalMemoryDeleteRequest) (*InternalMemoryDeleteResponse, error) {
+	routePath := "/internal/v1/memory/delete"
+	var query url.Values
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp InternalMemoryDeleteResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("DeleteMemory: %w", err)
+	}
+	return &resp, nil
+}
+
 // DeleteProject calls DELETE /v1/projects/:pid.
 func (c *Client) DeleteProject(ctx context.Context, req *DeleteProjectRequest) (*WorkspaceEmptyResponse, error) {
 	routePath := "/v1/projects/:pid"
@@ -7048,6 +7338,18 @@ func (c *Client) GetGitDiff(ctx context.Context, req *GetGitDiffRequest) (*GitDi
 	var resp GitDiffResult
 	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("GetGitDiff: %w", err)
+	}
+	return &resp, nil
+}
+
+// GetGitHubPolicy calls GET /v1/connectors/github/policy.
+func (c *Client) GetGitHubPolicy(ctx context.Context, req *GetGitHubPolicyRequest) (*GitHubAccessPolicyView, error) {
+	routePath := "/v1/connectors/github/policy"
+	var query url.Values
+	var body any
+	var resp GitHubAccessPolicyView
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GetGitHubPolicy: %w", err)
 	}
 	return &resp, nil
 }
@@ -7949,6 +8251,54 @@ func (c *Client) InternalAddWorkItemLink(ctx context.Context, req *InternalAddWo
 	return &resp, nil
 }
 
+// InternalCancelAsk calls POST /internal/v1/ask/:inbox_item_id/cancel.
+func (c *Client) InternalCancelAsk(ctx context.Context, req *InternalCancelAskRequest) (*InternalCancelAskResponse, error) {
+	routePath := "/internal/v1/ask/:inbox_item_id/cancel"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("InternalCancelAsk: request with required path parameters is nil")
+	}
+	encodedInboxItemId, err := encodePathParam("inbox_item_id", req.InboxItemId)
+	if err != nil {
+		return nil, fmt.Errorf("InternalCancelAsk: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":inbox_item_id", encodedInboxItemId)
+	routePath = strings.ReplaceAll(routePath, "{inbox_item_id}", encodedInboxItemId)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp InternalCancelAskResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalCancelAsk: %w", err)
+	}
+	return &resp, nil
+}
+
+// InternalCancelBotOffer calls POST /internal/v1/bots/offers/:offer_id/cancel.
+func (c *Client) InternalCancelBotOffer(ctx context.Context, req *InternalCancelBotOfferRequest) (*InternalBotOfferStatusResponse, error) {
+	routePath := "/internal/v1/bots/offers/:offer_id/cancel"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("InternalCancelBotOffer: request with required path parameters is nil")
+	}
+	encodedOfferId, err := encodePathParam("offer_id", req.OfferId)
+	if err != nil {
+		return nil, fmt.Errorf("InternalCancelBotOffer: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":offer_id", encodedOfferId)
+	routePath = strings.ReplaceAll(routePath, "{offer_id}", encodedOfferId)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp InternalBotOfferStatusResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalCancelBotOffer: %w", err)
+	}
+	return &resp, nil
+}
+
 // InternalCreateWorkItem calls POST /internal/v1/items.
 func (c *Client) InternalCreateWorkItem(ctx context.Context, req *InternalCreateWorkItemRequest) (*InternalWorkItemView, error) {
 	routePath := "/internal/v1/items"
@@ -7979,6 +8329,27 @@ func (c *Client) InternalCreateWorktree(ctx context.Context, req *InternalCreate
 	return &resp, nil
 }
 
+// InternalDeleteWorkItem calls DELETE /internal/v1/items/:item_id.
+func (c *Client) InternalDeleteWorkItem(ctx context.Context, req *InternalDeleteWorkItemRequest) (*InternalDeleteWorkItemResponse, error) {
+	routePath := "/internal/v1/items/:item_id"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("InternalDeleteWorkItem: request with required path parameters is nil")
+	}
+	encodedItemId, err := encodePathParam("item_id", req.ItemId)
+	if err != nil {
+		return nil, fmt.Errorf("InternalDeleteWorkItem: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":item_id", encodedItemId)
+	routePath = strings.ReplaceAll(routePath, "{item_id}", encodedItemId)
+	var body any
+	var resp InternalDeleteWorkItemResponse
+	if err := c.tr.DoJSON(ctx, "DELETE", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalDeleteWorkItem: %w", err)
+	}
+	return &resp, nil
+}
+
 // InternalGetBotOffer calls GET /internal/v1/bots/offers/:offer_id.
 func (c *Client) InternalGetBotOffer(ctx context.Context, req *InternalGetBotOfferRequest) (*InternalBotOfferStatusResponse, error) {
 	routePath := "/internal/v1/bots/offers/:offer_id"
@@ -7996,6 +8367,18 @@ func (c *Client) InternalGetBotOffer(ctx context.Context, req *InternalGetBotOff
 	var resp InternalBotOfferStatusResponse
 	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("InternalGetBotOffer: %w", err)
+	}
+	return &resp, nil
+}
+
+// InternalGetBotSoul calls GET /internal/v1/bots/soul.
+func (c *Client) InternalGetBotSoul(ctx context.Context, req *InternalGetBotSoulRequest) (*InternalBotSoulResponse, error) {
+	routePath := "/internal/v1/bots/soul"
+	var query url.Values
+	var body any
+	var resp InternalBotSoulResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalGetBotSoul: %w", err)
 	}
 	return &resp, nil
 }
@@ -8029,6 +8412,39 @@ func (c *Client) InternalGetWorkItem(ctx context.Context, req *InternalGetWorkIt
 	var resp InternalWorkItemDetailView
 	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("InternalGetWorkItem: %w", err)
+	}
+	return &resp, nil
+}
+
+// InternalGetWorkItemAttachment calls GET /internal/v1/items/:item_id/attachments/:attachment_id.
+func (c *Client) InternalGetWorkItemAttachment(ctx context.Context, req *InternalGetWorkItemAttachmentRequest) (*InternalWorkItemAttachmentResponse, error) {
+	routePath := "/internal/v1/items/:item_id/attachments/:attachment_id"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("InternalGetWorkItemAttachment: request with required path parameters is nil")
+	}
+	encodedItemId, err := encodePathParam("item_id", req.ItemId)
+	if err != nil {
+		return nil, fmt.Errorf("InternalGetWorkItemAttachment: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":item_id", encodedItemId)
+	routePath = strings.ReplaceAll(routePath, "{item_id}", encodedItemId)
+	encodedAttachmentId, err := encodePathParam("attachment_id", req.AttachmentId)
+	if err != nil {
+		return nil, fmt.Errorf("InternalGetWorkItemAttachment: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":attachment_id", encodedAttachmentId)
+	routePath = strings.ReplaceAll(routePath, "{attachment_id}", encodedAttachmentId)
+	if req != nil {
+		query = make(url.Values)
+		if req.Encoding != "" {
+			query.Set("encoding", req.Encoding)
+		}
+	}
+	var body any
+	var resp InternalWorkItemAttachmentResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalGetWorkItemAttachment: %w", err)
 	}
 	return &resp, nil
 }
@@ -8150,6 +8566,27 @@ func (c *Client) InternalListAsks(ctx context.Context, req *InternalListAsksRequ
 	return &resp, nil
 }
 
+// InternalListBotOffers calls GET /internal/v1/bots/offers.
+func (c *Client) InternalListBotOffers(ctx context.Context, req *InternalListBotOffersRequest) (*InternalListBotOffersResponse, error) {
+	routePath := "/internal/v1/bots/offers"
+	var query url.Values
+	if req != nil {
+		query = make(url.Values)
+		if req.Status != "" {
+			query.Set("status", req.Status)
+		}
+		if req.Limit != 0 {
+			query.Set("limit", strconv.FormatInt(int64(req.Limit), 10))
+		}
+	}
+	var body any
+	var resp InternalListBotOffersResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalListBotOffers: %w", err)
+	}
+	return &resp, nil
+}
+
 // InternalListBots calls GET /internal/v1/bots.
 func (c *Client) InternalListBots(ctx context.Context, req *InternalListBotsRequest) (*InternalListBotsResponse, error) {
 	routePath := "/internal/v1/bots"
@@ -8170,6 +8607,51 @@ func (c *Client) InternalListBots(ctx context.Context, req *InternalListBotsRequ
 	var resp InternalListBotsResponse
 	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("InternalListBots: %w", err)
+	}
+	return &resp, nil
+}
+
+// InternalListGitHubAudit calls GET /internal/v1/github/audit.
+func (c *Client) InternalListGitHubAudit(ctx context.Context, req *InternalListGitHubAuditRequest) (*InternalListGitHubAuditResponse, error) {
+	routePath := "/internal/v1/github/audit"
+	var query url.Values
+	if req != nil {
+		query = make(url.Values)
+		if req.Outcome != "" {
+			query.Set("outcome", req.Outcome)
+		}
+		if req.Cursor != "" {
+			query.Set("cursor", req.Cursor)
+		}
+		if req.Limit != 0 {
+			query.Set("limit", strconv.FormatInt(int64(req.Limit), 10))
+		}
+	}
+	var body any
+	var resp InternalListGitHubAuditResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalListGitHubAudit: %w", err)
+	}
+	return &resp, nil
+}
+
+// InternalListProjects calls GET /internal/v1/projects.
+func (c *Client) InternalListProjects(ctx context.Context, req *InternalListProjectsRequest) (*InternalListProjectsResponse, error) {
+	routePath := "/internal/v1/projects"
+	var query url.Values
+	if req != nil {
+		query = make(url.Values)
+		if req.Cursor != "" {
+			query.Set("cursor", req.Cursor)
+		}
+		if req.Limit != 0 {
+			query.Set("limit", strconv.FormatInt(int64(req.Limit), 10))
+		}
+	}
+	var body any
+	var resp InternalListProjectsResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalListProjects: %w", err)
 	}
 	return &resp, nil
 }
@@ -8290,6 +8772,21 @@ func (c *Client) InternalMailSend(ctx context.Context, req *InternalMailSendRequ
 	var resp InternalMailSendResponse
 	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("InternalMailSend: %w", err)
+	}
+	return &resp, nil
+}
+
+// InternalProposeBotSoulEdit calls POST /internal/v1/bots/soul/propose.
+func (c *Client) InternalProposeBotSoulEdit(ctx context.Context, req *InternalProposeBotSoulEditRequest) (*InternalProposeBotSoulEditResponse, error) {
+	routePath := "/internal/v1/bots/soul/propose"
+	var query url.Values
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp InternalProposeBotSoulEditResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalProposeBotSoulEdit: %w", err)
 	}
 	return &resp, nil
 }
@@ -8419,6 +8916,33 @@ func (c *Client) InternalSwarmSubmit(ctx context.Context, req *InternalSwarmSubm
 	var resp InternalSwarmSubmitResponse
 	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("InternalSwarmSubmit: %w", err)
+	}
+	return &resp, nil
+}
+
+// InternalUnshareWorkItem calls DELETE /internal/v1/items/:item_id/share/:bot_id.
+func (c *Client) InternalUnshareWorkItem(ctx context.Context, req *InternalUnshareWorkItemRequest) (*InternalUnshareWorkItemResponse, error) {
+	routePath := "/internal/v1/items/:item_id/share/:bot_id"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("InternalUnshareWorkItem: request with required path parameters is nil")
+	}
+	encodedItemId, err := encodePathParam("item_id", req.ItemId)
+	if err != nil {
+		return nil, fmt.Errorf("InternalUnshareWorkItem: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":item_id", encodedItemId)
+	routePath = strings.ReplaceAll(routePath, "{item_id}", encodedItemId)
+	encodedBotId, err := encodePathParam("bot_id", req.BotId)
+	if err != nil {
+		return nil, fmt.Errorf("InternalUnshareWorkItem: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":bot_id", encodedBotId)
+	routePath = strings.ReplaceAll(routePath, "{bot_id}", encodedBotId)
+	var body any
+	var resp InternalUnshareWorkItemResponse
+	if err := c.tr.DoJSON(ctx, "DELETE", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalUnshareWorkItem: %w", err)
 	}
 	return &resp, nil
 }
@@ -8795,6 +9319,39 @@ func (c *Client) ListCodeComments(ctx context.Context, req *ListCodeCommentsRequ
 	return &resp, nil
 }
 
+// ListConnectorAuditLogs calls GET /v1/connectors/audit-logs.
+func (c *Client) ListConnectorAuditLogs(ctx context.Context, req *ListConnectorAuditLogsRequest) (*ConnectorAuditLogListResponse, error) {
+	routePath := "/v1/connectors/audit-logs"
+	var query url.Values
+	if req != nil {
+		query = make(url.Values)
+		if req.Kind != "" {
+			query.Set("kind", req.Kind)
+		}
+		if req.Cid != "" {
+			query.Set("cid", req.Cid)
+		}
+		if req.BotId != "" {
+			query.Set("bot_id", req.BotId)
+		}
+		if req.Outcome != "" {
+			query.Set("outcome", req.Outcome)
+		}
+		if req.Cursor != "" {
+			query.Set("cursor", req.Cursor)
+		}
+		if req.Limit != 0 {
+			query.Set("limit", strconv.FormatInt(int64(req.Limit), 10))
+		}
+	}
+	var body any
+	var resp ConnectorAuditLogListResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("ListConnectorAuditLogs: %w", err)
+	}
+	return &resp, nil
+}
+
 // ListConnectorBotACL calls GET /v1/connectors/:cid/bot-acl.
 func (c *Client) ListConnectorBotACL(ctx context.Context, req *ListConnectorBotACLRequest) (*ConnectorBotACLListResponse, error) {
 	routePath := "/v1/connectors/:cid/bot-acl"
@@ -8995,6 +9552,30 @@ func (c *Client) ListInboxItems(ctx context.Context, req *ListInboxItemsRequest)
 	var resp InboxListResponse
 	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("ListInboxItems: %w", err)
+	}
+	return &resp, nil
+}
+
+// ListMemory calls GET /internal/v1/memory.
+func (c *Client) ListMemory(ctx context.Context, req *InternalMemoryListRequest) (*InternalMemoryListResponse, error) {
+	routePath := "/internal/v1/memory"
+	var query url.Values
+	if req != nil {
+		query = make(url.Values)
+		if req.Scope != "" {
+			query.Set("scope", req.Scope)
+		}
+		if req.Cursor != "" {
+			query.Set("cursor", req.Cursor)
+		}
+		if req.Limit != 0 {
+			query.Set("limit", strconv.FormatInt(int64(req.Limit), 10))
+		}
+	}
+	var body any
+	var resp InternalMemoryListResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("ListMemory: %w", err)
 	}
 	return &resp, nil
 }
@@ -9876,7 +10457,16 @@ func (c *Client) PromoteSessionQueueItem(ctx context.Context, req *PromoteSessio
 	}
 	routePath = strings.ReplaceAll(routePath, ":qid", encodedQid)
 	routePath = strings.ReplaceAll(routePath, "{qid}", encodedQid)
+	if req != nil {
+		query = make(url.Values)
+		if req.Interrupt {
+			query.Set("interrupt", "true")
+		}
+	}
 	var body any
+	if req != nil {
+		body = req
+	}
 	var resp QueueItemView
 	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("PromoteSessionQueueItem: %w", err)
@@ -11095,6 +11685,21 @@ func (c *Client) UpdateConnector(ctx context.Context, req *UpdateConnectorReques
 	var resp ConnectorView
 	if err := c.tr.DoJSON(ctx, "PATCH", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("UpdateConnector: %w", err)
+	}
+	return &resp, nil
+}
+
+// UpdateGitHubPolicy calls PUT /v1/connectors/github/policy.
+func (c *Client) UpdateGitHubPolicy(ctx context.Context, req *UpdateGitHubPolicyRequest) (*GitHubAccessPolicyView, error) {
+	routePath := "/v1/connectors/github/policy"
+	var query url.Values
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp GitHubAccessPolicyView
+	if err := c.tr.DoJSON(ctx, "PUT", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("UpdateGitHubPolicy: %w", err)
 	}
 	return &resp, nil
 }

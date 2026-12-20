@@ -105,6 +105,31 @@ func (h *Handler) ResolveInboxItem(ctx context.Context, c *app.RequestContext) {
 		pack.OK(c, view)
 		return
 	}
+	if kind == inbox.KindSoulEdit {
+		res, rErr := h.inbox.ResolveSoulEdit(ctx, itemID, in, func(applyCtx context.Context, payload inbox.SoulEditPayload, force bool) (string, error) {
+			if h.memory == nil {
+				return "", errno.ServiceUnavailable.WithMessage("Memory service is not configured for SOUL.md updates.")
+			}
+			doc, wErr := h.memory.WriteSoulBySHA256(applyCtx, payload.BotID, payload.ProposedContent, payload.BaseSHA256, force)
+			if wErr != nil {
+				return "", wErr
+			}
+			return doc.SHA256, nil
+		})
+		if rErr != nil {
+			pack.Error(c, rErr)
+			return
+		}
+		resumedVia := "none"
+		if h.waiters != nil && h.waiters.Notify(itemID, res) {
+			resumedVia = "inline"
+		}
+		pack.OK(c, inbox.ResolveView{
+			ResolutionResult: *res,
+			ResumedVia:       resumedVia,
+		})
+		return
+	}
 	res, err := h.inbox.Resolve(ctx, itemID, in)
 	if err != nil {
 		pack.Error(c, err)
@@ -240,6 +265,20 @@ func buildKindSpecificDecision(kind inbox.Kind, req *botmodel.ResolveInboxItemRe
 			}
 		}
 		return inbox.AllowDenyResolutionDecision{Kind: string(kind), Decision: req.GetDecision()}, nil
+	case inbox.KindSoulEdit:
+		if err := rejectDisallowedFields(fields, "decision", "action", "force"); err != nil {
+			return nil, err
+		}
+		if fields.Has("force") && fields.IsNull("force") {
+			return nil, errno.ValidationError.WithMessage(`field "force" must not be null.`)
+		}
+		return inbox.SoulEditResolutionDecision{
+			Kind:     string(kind),
+			Decision: req.GetDecision(),
+			Action:   req.GetAction(),
+			Force:    req.GetForce(),
+			Note:     req.Note,
+		}, nil
 	default:
 		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Unsupported or missing inbox kind %q.", kind))
 	}
