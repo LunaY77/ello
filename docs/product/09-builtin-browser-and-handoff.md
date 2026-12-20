@@ -105,14 +105,14 @@ sequenceDiagram
 
 ## 4. 核心领域模型与字段关系
 
-### 4.1 实体关联结构
+### 4.1 存储结构（SQLite 控制表 + 本地 JSON 页面控制权记录 `PageLedger`）
 
 ```mermaid
 erDiagram
     BROWSER_PROFILES ||--o{ BROWSER_TABS : "1:N Cookie/Storage 分区隔离"
     SESSIONS ||--o{ BROWSER_TABS : "1:N 会话关联标签"
     PROJECTS ||--o{ BROWSER_TABS : "1:N 项目关联标签"
-    BROWSER_TABS ||--|| PAGE_LEDGER_ENTRIES : "1:1 控制权与接力持久化记录"
+    BROWSER_TABS ||--|| PAGE_LEDGER_ENTRIES : "1:1 本地持久化 JSON 控制权记录"
 
     BROWSER_PROFILES {
         string id PK "启动自动初始化 default"
@@ -134,17 +134,17 @@ erDiagram
         string last_active_at
     }
     PAGE_LEDGER_ENTRIES {
-        string browser_tab_id PK "主键 & FK 指向 browser_tabs.id"
-        string created_by "human | agent"
-        string owner_bot_id
+        string browser_tab_id PK "本地持久化 JSON 主键 (对应 browser_tabs.id)"
+        string profile_id
+        string opened_by "user 或 bot:{bot_id}"
+        int handoff_active "布尔标记: 当前是否处于人工接力态"
+        string handoff_inbox_item_id "关联待办项 ID (可空)"
         string control_owner "agent | human"
         int control_epoch "单调递增乐观锁版本号"
-        string handoff_reason "passkey | captcha | login | payment | permission | other"
-        string handoff_origin
     }
 ```
 
-> **模型清理说明**：原 `00001_init.sql` 中零 HTTP 路由的 `page_annotations` 表废弃下线，网页元素批注统一采用前端会话级内存草稿（`BrowserElementComment`）加局部裁剪图随消息直发，避免维护一套不落地的双轨持久化接口。
+> **存储形态与模型清理说明**：`browser_profiles` 与 `browser_tabs` 为 SQLite 表；`PageLedgerEntry` 为服务端本地持久化 JSON 文件记录（启动调用 `ledger.Load()` 恢复标签 `opened_by` 归属、`handoff_active` 与 `control_epoch` 状态，而 `reason` 与 `origin` 仅作为实时 `browser.handoff_required` SSE 事件载荷字段下发）。原 `00001_init.sql` 中零 HTTP 路由的 `page_annotations` 表废弃下线，网页元素批注统一采用前端会话级内存草稿（`BrowserElementComment`）加局部裁剪图随消息直发。
 
 ### 4.2 关键字段与动作枚举
 
@@ -159,7 +159,7 @@ erDiagram
 
 1. **禁止触碰反爬与验证码红线**：当检测到 CAPTCHA、人机验证门禁（Cloudflare Turnstile / reCAPTCHA / hCaptcha）、Passkey 或 2FA 时，Agent 严禁尝试点击验证框、计算挑战或换缓存绕过，必须 100% 切换至 `handoff_required` 交由人类在可见视图内完成。
 2. **本地 `file://` 单次解码与受管目录白名单**：`file://` URL 只允许执行**单次**百分号解码并剥离扩展路径前缀，仅放行已注册项目目录与 `~/.ello/worktrees/` 受管工作树下的静态 `.html`/`.htm` 及同目录静态资源；无条件拦截 `$ELLO_HOME` 下其他目录（`api.token`、SQLite 库、`bots/`）、宿主机 `~/.ssh` / `~/.claude` / `~/.codex`、目录外符号链接/Junction，并在 Electron `WebContentsView` 层阻断 `file://` 页面向外发起跨源或任意本地路径 `fetch`/`XHR`。
-3. **标签归属与控制权串行互斥**：每张标签的状态变更受 `PageLedger.TabMutex` 串行保护；`created_by = 'human'` 的标签永久禁止被 Agent 调用 `close` 关闭；`control_owner = 'human'` 期间一切来自 Agent 的 `action` / `batch` 请求直接拒绝。
+3. **标签归属与控制权串行互斥**：每张标签的状态变更受 `PageLedger.TabMutex` 串行保护，`opened_by` 严格区分 `"user"`（人类手动打开）与 `"bot:<bot_id>"`（Bot 打开）；`opened_by = 'user'` 的标签永久禁止被 Agent 调用 `close` 关闭；`control_owner = 'human'` 期间一切来自 Agent 的 `action` / `batch` 请求直接拒绝。
 4. **凭据零回显脱敏**：`--secret-ref` 引用的密码或密钥绝不拼入命令行 `argv`、绝不写入操作回执或错误详情；无障碍语义快照对 `input[type="password"]` 及敏感凭据域强制执行掩码替换。
 
 ---

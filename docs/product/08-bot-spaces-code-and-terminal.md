@@ -18,7 +18,7 @@
 
 ### 2.1 粘性 `Home` 多标签栏、双栏分屏与代码 Diff 批注
 
-![Bot Space 左右双栏分屏：左栏为主会话与代码批注胶囊，右栏为带目录树的代码审阅与差异视图](./assets/p08-bot-space-split-code-diff.png)
+![Bot Space 左右双栏分屏：左栏为主会话与代码批注胶囊，右栏为代码审阅与差异批注视图](./assets/p08-bot-space-split-code-diff.png)
 
 1. **三段式顶栏导航（`SpaceTabBar`）**：
    - **左端粘性 `Home`**：主分屏最左侧固定钉住该 Bot 的 `Home` 主会话标签（无关闭按钮、点击左侧栏同名 Bot 永不重复开新 `Home` 标签、横向滚动时不滚走）。
@@ -100,7 +100,7 @@ sequenceDiagram
     Server->>PTY: 创建受管 PTY (term_ULID, 剥离宿主敏感环境变量) + 绑定 Lease(acceptance, TTL=2h)
     Server->>PTY: 轮询本机回环 TCP/HTTP 就绪探针 (失败则立即回滚杀进程树)
     PTY-->>Server: 探活通过 (PID, port=5173, 写入 128KiB 环形缓冲)
-    Server-->>SSE: 广播 workbench.command (action="stage", bot_id, session_id, lease_id, terminal_id, url)
+    Server-->>SSE: 广播 workbench.command (action="open_tab", tab_kind="terminal"|"browser", bot_id, session_id, lease_id, terminal_id, url)
     Server-->>Agent: 返回 lease_id, terminal_id, resolved_url
 
     SSE-->>UI: workbench-command-dispatcher 按 HashRouter 当前路由分发
@@ -159,7 +159,7 @@ erDiagram
     }
     WORKTREE_LEASES {
         string worktree_id PK "联合主键 & FK 指向 worktrees.id"
-        string holder_key PK "dispatch_{id} 或 session_{id}"
+        string holder_key PK "dispatch:{id} 或 session:{id}"
         string holder_dispatch_id FK
         string holder_session_id FK
         string mode "exclusive | shared_readonly"
@@ -205,7 +205,7 @@ erDiagram
 ### 5.1 Internal Agent Bridge（供运行期 Bot 调用）
 
 - **工作台铺场与清场**：
-  - `POST /internal/v1/workbench/stage`：请求 `{ cmd: string, url?: string, wait_port?: int, wait_http?: string, wait_pattern?: string, timeout_sec?: float, lease?: "acceptance" | "session" | "run" | "manual", item_id?: string, split?: "right" | "current", reuse_origin?: bool, focus?: bool, title?: string, summary?: string, cwd?: string }`（省略 `url` 时由 `wait_port` 或 `wait_http` 自动推导；`lease` 缺省为 `"acceptance"`）。
+  - `POST /internal/v1/workbench/stage`：请求 `{ cmd: string, url?: string, wait_port?: int, wait_http?: string, wait_pattern?: string, timeout_seconds?: float, lease?: "acceptance" | "session" | "run" | "manual", item_id?: string, split?: "right" | "current", reuse_origin?: bool, focus?: bool, title?: string, summary?: string, cwd?: string }`（省略 `url` 时由 `wait_port` 或 `wait_http` 自动推导；`lease` 缺省为 `"acceptance"`）。
   - `POST /internal/v1/workbench/terminal/run`：启动受管 PTY 并下发 `terminal_id`（`lease` 缺省为 `"run"`，`reuse` 前后端统一默认 `false`）。
   - `POST /internal/v1/workbench/file/open`：打开工作区文件（支持 `line` 与 `mode: "preview" | "source" | "diff"`）。
   - `POST /internal/v1/workbench/browser/open`：在分屏打开受管预览地址或工作树本地 `.html`。
@@ -229,7 +229,7 @@ erDiagram
 ### 5.3 实时同步事件
 
 - **Global Delta SSE（`GET /v1/events/stream`）**：
-  - 统一投递 `workbench.command` 事件（含 `stage`、`open_terminal`、`open_file`、`open_browser`、`cleanup_lease`），携带 `command_id`、`bot_id`、`session_id`、`lease_id`、`terminal_id`、`split`、`focus` 与 `summary`；前端处理后回调 `POST /v1/workbench/ack` 记录送达回执。
+  - 统一投递 `workbench.command` 事件（合法 `action` 枚举为 `open_tab` 配合 `tab_kind: "terminal" | "browser" | "file"`、`close_tab`、`focus_tab`、`toggle_split`、`cleanup_lease`），携带 `command_id`、`bot_id`、`session_id`、`lease_id`、`terminal_id`、`pane`、`focus` 与 `summary`；前端处理后回调 `POST /v1/workbench/ack` 记录送达回执。
   - `code_comment`、`project`、`worktree` 变更均经 Outbox 发射实体增量事件，驱动多窗口与分屏实时刷新。
 
 ### 5.4 `ello` CLI 契约

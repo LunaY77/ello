@@ -87,7 +87,7 @@ sequenceDiagram
     participant UI as Electron UI (Workflows & Transcript)
 
     Note over Agent,GH: 链路 A：本地无公网 Webhook 下的 ello github watch-pr 按需轮询与原会话唤醒
-    Agent->>Server: POST /internal/v1/github/watch-pr (subject="LunaY77/ello#321", for="2h", item_id)
+    Agent->>Server: POST /internal/v1/github/watch-pr (subject="LunaY77/ello#321", timeout_seconds=7200, item_id)
     Server->>Server: 解析 Bot 名称或 ID -> 幂等写入 once_waits(state="armed", owner_session_id)
     Server-->>UI: Global SSE 更新 once_wait，工作流页「等待中（一次）」实时可见
 
@@ -181,9 +181,9 @@ erDiagram
 
 | 事件 / 字段 | 合法枚举值 | 安全与触发语义 |
 | :--- | :--- | :--- |
-| `github.*` 事件族 | `github.pr.opened`, `github.pr.synchronize`, `github.pr.merged`, `github.pr.closed`, `github.pr_review.submitted`, `github.pr_review_comment.created`, `github.issue_comment.created`, `github.check_suite.completed`, `github.workflow_run.completed` | 同时由 HMAC 验签 Webhook 与本地按需 `ETag 304` 快照比对器统一产出 |
+| `github.*` 事件族 | `github.ci_passed`, `github.ci_failed`, `github.ci_finished`, `github.pr_conflicted`, `github.pr_merged`, `github.pr_closed`, `github.pr_review_submitted`, `github.pr_review_comment`, `github.issue_comment` | 同时由 HMAC 验签 Webhook 与本地按需 `ETag 304` 快照比对器统一产出 |
 | `connector.message` | 飞书白名单放行入站消息 | 默认触发双向 Bot 对话路由，同时可供显式订阅该事件的自动化工作流消费 |
-| `actor_level` | `owner \| collaborator \| other` | 非 `owner` 外部访客触发 Webhook 或消息时，强制在输入首部拼入 `[Ello trust: actor_level=... untrusted external payload]` 隔离提示词注入 |
+| `actor_level` | `system \| owner \| member \| other` | 按触发者身份注入信任头；其中 `actor_level=other`（非白名单外部访客）强制注入禁止执行改码/派单/Shell 命令的不可信数据隔离指令 |
 
 ### 4.3 核心领域不变量
 

@@ -81,8 +81,8 @@ sequenceDiagram
     else 新建或 revision 匹配
         Server->>FS: 原子写临时文件并 rename 替换 {topic}.md (含 YAML Frontmatter)
         Server->>FS: 扫描同目录全部 *.md Frontmatter，全量确定性重建只读 MEMORY.md 索引并重算 16-hex ETag
-        Server->>DB: 提交变更事件 (bot_memory 或 project_memory)
-        DB-->>SSE: 广播记忆变更事件
+        Server->>DB: 提交变更事件 (entity="memory")
+        DB-->>SSE: 广播 memory 增量事件
         SSE-->>Caller: 实时刷新右栏 Topic 列表与同屏 PromptContextTab 的 MEMORY.md 层预览
     end
 ```
@@ -137,7 +137,7 @@ erDiagram
 | 文件 / 字段 | 类型与格式 | 约束与工程语义 |
 | :--- | :--- | :--- |
 | `SOUL.md` / `RULES.md` | Markdown + `16-hex` `ETag` | 最大体积 **`256 KiB`**（超限直接返回 `413` / `422`，禁止静默截断）；更新必传 `expected_etag` |
-| `MEMORY.md` | 系统生成只读 Markdown | 首行固定写入只读生成声明注释，按 `type` 分组列出 `- [<topic>](memory/<topic>.md): <description>`；任何 Topic 增删改与 `undo` 后自动全量重建 |
+| `MEMORY.md` | 系统生成只读 Markdown | 首行固定写入只读生成声明注释，按 `topic` 名称字典序输出 `- [<topic>](<topic>.md) — <description>`；任何 Topic 增删改与 `undo` 后自动全量确定性重建 |
 | `topic` | `^[a-z0-9][a-z0-9_-]{0,63}$` | 仅允许小写字母、数字、连字符与下划线；硬拒 `memory`、`soul`、`index`、`inferred`、`snapshots` 5 个保留词 |
 | `type` | `user \| feedback \| project \| reference` | 分别对应用户背景偏好、纠偏纪律反馈、项目架构上下文与外部资料索引 |
 | `maintenance` | `auto \| manual` | `manual` 主题在记忆整理中严格只读跳过，回执统一记 `reason = "maintenance_manual"` |
@@ -157,7 +157,7 @@ erDiagram
 
 - **`POST /internal/v1/memory/search`**：请求 `{ scope: "bot" | "project", query: string, limit?: int }`（`1..50`），返回匹配 Topic 摘要、相关度片段与 `revision`。
 - **`POST /internal/v1/memory/read`**：请求 `{ scope: "bot" | "project", topic: string }`，返回完整 Frontmatter 元数据、正文与 `revision`。
-- **`POST /internal/v1/memory/write`**：请求 `{ scope: "bot" | "project", topic: string, type?: string, description?: string, body: string, maintenance?: "auto" | "manual", expected_revision?: string }`，写入或更新 Topic 并自动重建对应 `MEMORY.md`。
+- **`POST /internal/v1/memory/write`**：请求 `{ scope: "bot" | "project", topic: string, content: string, expected_revision?: string }`（内部桥接接口以 `content` 传递含可选 YAML Frontmatter 的完整 Markdown 文本；公开控制面 `PUT /v1/bots/:bot_id/memory/:topic` 则采用结构化 `type` / `description` / `body` / `maintenance` 字段），写入或更新 Topic 并自动重建对应 `MEMORY.md`。
 - Native 引擎内置工具 `memory_search`、`memory_read`、`memory_write` 参数与上述两层契约 1:1 对齐，并完整注入当前会话关联的 `project_id`。
 
 ### 5.2 Public Control Plane（供桌面端 / Web UI 调用）
@@ -178,7 +178,7 @@ erDiagram
 ### 5.3 实时同步事件
 
 - **Global Delta SSE（`GET /v1/events/stream`）**：
-  - `SOUL.md`、`RULES.md`、Topic 增删改、整理完结/撤回及候选记忆确认分别发射 `bot`、`settings`、`bot_memory`、`project_memory`、`memory_tidy_run`、`inbox` 增量事件，驱动右栏检查器与同屏 `PromptContextTab` 零刷新同步。
+  - `SOUL.md`、`RULES.md`、Topic 增删改、整理完结/撤回及候选记忆确认分别发射 `bot`、`settings`、`memory`（通过 `scope.bot_id` / `scope.project_id` 定位作用域）、`memory_tidy`、`inbox` 增量事件，驱动右栏检查器与同屏 `PromptContextTab` 零刷新同步。
 
 ### 5.4 `ello` CLI 契约
 
@@ -191,14 +191,11 @@ ello memory search --scope project --query 'OpenAPI 契约' [--json|--text]
 ello memory read --scope bot --topic lease-reclaim-rules [--json|--text]
 ello memory read --scope project --topic cli-parity-contract [--json|--text]
 
-# 3. 写入或按 expected_revision 安全更新主题记忆（自动触发只读 MEMORY.md 索引重建）
+# 3. 写入或按 expected_revision 安全更新主题记忆（--content 携带含 YAML Frontmatter 的 Markdown，自动重建只读 MEMORY.md）
 ello memory write \
   --scope project \
   --topic cli-parity-contract \
-  --type project \
-  --description 'CLI 与 GUI 能力对等及错误信封约定' \
-  --maintenance auto \
-  --content '所有 CLI 子命令默认输出 --json，错误统一写往 stderr 并附 usage_hint。' \
+  --content $'---\ntype: project\ndescription: CLI 与 GUI 能力对等及错误信封约定\nmaintenance: auto\n---\n所有 CLI 子命令默认输出 --json，错误统一写往 stderr 并附 usage_hint。' \
   [--expected-revision 9f3c1a2b4d8e] \
   --json
 ```

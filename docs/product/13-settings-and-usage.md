@@ -177,9 +177,9 @@ erDiagram
 # 1. 全链路环境与服务自检（校验 ~/.ello 数据目录、18421 端点、令牌、健康度、Internal Bridge 与 Git）
 ello doctor [--json|--text]
 
-# 2. 校验服务端配置文件合法性，或导出历史用量与运行指标供外部审计
-ello config check [--config ~/.ello/config.yaml] [--json|--text]
-ello-server telemetry export --format jsonl --since 2026-12-01T00:00:00Z --output ./usage-runs.jsonl
+# 2. 校验 CLI 控制面/内部桥端点安全性、本地令牌与服务连通性；或导出历史用量运行指标供外部审计
+ello config check [--base-url <url>] [--internal-url <url>] [--data-dir <dir>] [--ping] [--json|--text]
+ello-server --config ~/.ello/config.yaml telemetry export --format jsonl --since 2026-12-01T00:00:00Z --output ./usage-runs.jsonl
 
 # 3. 在线或停机离线状态下查看与应急吊销已配对设备
 ello devices list [--json|--text]

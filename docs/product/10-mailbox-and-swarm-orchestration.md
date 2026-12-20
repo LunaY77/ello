@@ -78,7 +78,7 @@ sequenceDiagram
     participant Peer as Bot B Delegation Session
     participant UI as Electron UI (DelegationStreamRow)
 
-    Caller->>Server: POST /internal/v1/mail/ask (to="researcher", question, wait=true, timeout=180)
+    Caller->>Server: POST /internal/v1/mail/ask (to="researcher", question, wait=true, timeout_seconds=180)
     Server->>Server: 环路检测 (若自问自答或 A->B->A 互等则直接降级返回 async pending)
     Server->>DB: 写入 bot_messages(kind="question", awaits_answer=1, hop_count+1 <= 6)
     Server->>Server: 80ms 合批窗口聚合同一目标会话待唤醒邮件 (单批 <= 20 条, 记入 mailbox_deliveries)
@@ -119,7 +119,7 @@ erDiagram
 
     SWARM_TASKS {
         string id PK "stask_*"
-        string swarm_id "swm_*"
+        string swarm_id "swarm_*"
         string coordinator_session_id FK
         string title
         string status "pending | ready | running | awaiting_verification | blocked | completed | failed | cancelled"
@@ -202,7 +202,7 @@ erDiagram
   - `POST /internal/v1/mail/inbox`：按 `swarm_id` 拉取收件箱并支持 `consume=true` 批量标为已读。
   - `POST /internal/v1/mail/reply`：仅允许原收件 Bot/会话对 `awaits_answer=1` 的消息回信。
 - **Swarm 编排接口**：
-  - `POST /internal/v1/swarm/spawn`：支持单任务与批量任务数组（`items[]` <= 100），完整接收 `work_item_id`、`worktree_id`、`worktree_mode`（`inherit` / `exclusive` / `new_child` / `shared_readonly`）、`depends_on_task_ids`、`verification_policy`、`max_attempts` 与 `dispatch_run`。
+  - `POST /internal/v1/swarm/spawn`：支持单任务与批量任务数组（`items[]` <= 100），完整接收 `work_item_id`、`worktree_id`、`worktree_mode`（`new_child` / `existing_shared_readonly` / `existing_exclusive`）、`depends_on_task_ids`、`verification_policy`、`max_attempts` 与 `dispatch_run`。
   - `POST /internal/v1/swarm/status`：返回任务清单、统计计数及每个活跃任务的实时运行态与阻塞审批诊断（`--status` 过滤自动对齐对外状态枚举，查询 `pending` 含内部 `ready`，查询 `running` 含 `awaiting_verification`）。
   - `POST /internal/v1/swarm/reassign`：原子作废旧派发、迁移工作树租约并唤醒新执行者。
   - `POST /internal/v1/swarm/submit`：校验 `<= 4 KiB` 结构化交接单并执行干净工作区校验命令生成 `vrc_*` 回执。
@@ -244,12 +244,12 @@ ello swarm spawn \
   --work-item witem_01JFD... \
   --worktree-mode new_child \
   --depends-on stask_01JFC... \
-  --verification-policy-json '{"command":["go","test","-race","./biz/service/workspacert/..."],"require_review":true}' \
+  --verification-policy-json '{"command":"go test -race ./biz/service/workspacert/...","require_clean_git":true,"require_independent_review":true}' \
   --max-attempts 3 \
   --json
 
 # 4. 巡检任务进展与阻塞点、超时改派、提交结构化交接单与独立复审
-ello swarm status [--swarm-id swm_...] [--status running] [--json|--text]
+ello swarm status [--swarm-id swarm_...] [--status running] [--json|--text]
 ello swarm reassign --task stask_01JFD... --to developer --reason '原会话长时间等待外部响应' --json
 ello swarm submit --task stask_01JFD... --handoff-file ./handoff.json --json
 ello swarm review --task stask_01JFD... --receipt vrc_01JFD... --verdict approved --notes '单测与竞态检查通过' --json
