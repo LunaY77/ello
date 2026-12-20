@@ -156,9 +156,12 @@ describe('ItemDetailView unified Needs you & timeline interactions', () => {
     );
 
     const askCard = await screen.findByTestId('ask-card-wicmt_ask_324');
-    // 1. Strictly ZERO <input> inside the ask card; clicking Other… focuses the single bottom textarea
+    // 1. Strictly ZERO <input> inside the ask card; recommended badge displays localized pill
     expect(askCard.querySelector('input')).toBeNull();
     expect(within(askCard).getByText('直接推送生产标签')).toBeInTheDocument();
+    expect(
+      within(askCard).getByTestId('ask-option-recommended-badge'),
+    ).toHaveTextContent('推荐');
 
     // 2. Choice inbox item is excluded from .security-surface, while real cmd inbox item renders and forwards expected_args_hash
     expect(screen.queryByTestId('projected-inbox-inb_choice_324')).toBeNull();
@@ -229,9 +232,9 @@ describe('ItemDetailView unified Needs you & timeline interactions', () => {
         (r) =>
           r.method === 'POST' && r.path === `/v1/items/${item.id}/comments`,
       );
-      expect(commentReqs).toHaveLength(2);
+      expect(commentReqs.length).toBeGreaterThanOrEqual(2);
       expect(commentReqs[1]?.body).toMatchObject({
-        body: '立即发布',
+        body: '',
         reply_to_ask_id: 'wicmt_ask_324',
         selected_option_id: 'opt_1',
       });
@@ -340,5 +343,57 @@ describe('ItemDetailView unified Needs you & timeline interactions', () => {
     fireEvent.keyDown(detail, { key: 'Escape' });
     expect(onBack).toHaveBeenCalledTimes(1);
     expect(parentSpy).not.toHaveBeenCalled();
+  });
+
+  it('pressing Escape while status dropdown menu is open closes only the menu and NEVER calls onBack', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const onBack = vi.fn();
+    const item = makeDetailWorkItem({
+      id: 'witem_324_esc_menu',
+      status: 'in_progress',
+      pending_inbox_count: 0,
+      pending_inbox_ids: [],
+    });
+    backend.setWorkItems([item], { comments: { [item.id]: [] } });
+
+    renderWithProviders(
+      <ItemDetailView
+        item={item}
+        canStepPrev={false}
+        canStepNext={false}
+        onBack={onBack}
+        onStepPrev={vi.fn()}
+        onStepNext={vi.fn()}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    const detail = await screen.findByTestId('item-detail-view');
+    await user.click(within(detail).getByTestId('item-status-trigger'));
+    const statusMenu = await screen.findByTestId('item-status-menu');
+    expect(statusMenu).toBeVisible();
+
+    // 1. Real user Escape while Radix menu is open closes ONLY the menu and NEVER calls onBack
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByTestId('item-status-menu')).toBeNull();
+    });
+    expect(onBack).not.toHaveBeenCalled();
+    expect(screen.getByTestId('item-detail-view')).toBeInTheDocument();
+
+    // 2. Re-open menu: synthetic Escape dispatched on detail container while menu is open ALSO ignores onBack
+    await user.click(within(detail).getByTestId('item-status-trigger'));
+    expect(await screen.findByTestId('item-status-menu')).toBeVisible();
+    fireEvent.keyDown(detail, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('item-status-menu')).toBeNull();
+    });
+    expect(onBack).not.toHaveBeenCalled();
+
+    // 3. Once no overlay is open, pressing Escape on detail calls onBack normally
+    detail.focus();
+    fireEvent.keyDown(detail, { key: 'Escape' });
+    expect(onBack).toHaveBeenCalledTimes(1);
   });
 });

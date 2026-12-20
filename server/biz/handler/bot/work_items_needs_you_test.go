@@ -225,4 +225,87 @@ func TestPublicWorkItemNeedsYouCommentsAttachmentsAndReopen(t *testing.T) {
 	if reopenResp.StatusCode != http.StatusOK {
 		t.Fatalf("PATCH human reopen done -> in_progress = %d (%s)", reopenResp.StatusCode, string(reopenBody))
 	}
+
+	// 7. Preset option answer with empty body returns 201 and keeps resolution.note absent (no "Staging · Staging").
+	ask2Res, err := env.bundle.Items.AskOnWorkItem(context.Background(), workitem.InternalCallerScope{
+		BotID:     botA.ID,
+		SessionID: *botA.HomeSessionID,
+		RunID:     "run_http_2",
+	}, workitem.AskOnWorkItemInput{
+		ItemID:   &created.ID,
+		Question: "Pick rollout env?",
+		Options: []workitem.AskOption{
+			{ID: "opt_1", Label: "Staging", Recommended: true},
+			{ID: "opt_2", Label: "Prod"},
+		},
+	}, env.bundle.Waiters)
+	if err != nil {
+		t.Fatalf("AskOnWorkItem ask2: %v", err)
+	}
+	ansEmptyBodyResp, ansEmptyBody := doReq(t, http.MethodPost, env.baseURL+"/v1/items/"+created.ID+"/comments", env.token, nil, map[string]any{
+		"reply_to_ask_id":    ask2Res.Comment.ID,
+		"selected_option_id": "opt_1",
+		"body":               "",
+	})
+	if ansEmptyBodyResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST preset answer with empty body = %d (%s)", ansEmptyBodyResp.StatusCode, string(ansEmptyBody))
+	}
+	var ansEmptyView struct {
+		Body string `json:"body"`
+	}
+	if err := json.Unmarshal(ansEmptyBody, &ansEmptyView); err != nil || ansEmptyView.Body != "Staging" {
+		t.Fatalf("expected answer body 'Staging', got %+v (%s)", ansEmptyView, string(ansEmptyBody))
+	}
+	inb2Resp, inb2Body := doReq(t, http.MethodGet, env.baseURL+"/v1/inbox/"+ask2Res.InboxItem.ID, env.token, nil, nil)
+	if inb2Resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET resolved choice inbox = %d (%s)", inb2Resp.StatusCode, string(inb2Body))
+	}
+	var inb2View struct {
+		State      string `json:"state"`
+		Resolution struct {
+			Note *string `json:"note"`
+		} `json:"resolution"`
+	}
+	if err := json.Unmarshal(inb2Body, &inb2View); err != nil || inb2View.State != "resolved" || (inb2View.Resolution.Note != nil && *inb2View.Resolution.Note != "") {
+		t.Fatalf("expected resolved inbox with empty/nil note, got %+v (%s)", inb2View, string(inb2Body))
+	}
+
+	// 8. Force-done on a needs_you item via HTTP PATCH clears active_ask, closes choice inbox, and wakes waiter.
+	waitCh := env.bundle.Waiters.Register("inb_http_force_done")
+	defer env.bundle.Waiters.Discard("inb_http_force_done")
+	ask3Res, err := env.bundle.Items.AskOnWorkItem(context.Background(), workitem.InternalCallerScope{
+		BotID:     botA.ID,
+		SessionID: *botA.HomeSessionID,
+		RunID:     "run_http_3",
+	}, workitem.AskOnWorkItemInput{
+		PreInboxItemID: "inb_http_force_done",
+		ItemID:         &created.ID,
+		Question:       "Confirm emergency bypass?",
+		Options:        []workitem.AskOption{{ID: "opt_1", Label: "Yes"}},
+	}, env.bundle.Waiters)
+	if err != nil {
+		t.Fatalf("AskOnWorkItem ask3: %v", err)
+	}
+	forceResp, forceBody := doReq(t, http.MethodPatch, env.baseURL+"/v1/items/"+created.ID, env.token, nil, map[string]any{
+		"expected_revision": ask3Res.Item.Revision,
+		"status":            "done",
+		"force":             true,
+		"force_reason":      "Emergency close by owner",
+	})
+	if forceResp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH force-done = %d (%s)", forceResp.StatusCode, string(forceBody))
+	}
+	var forceView struct {
+		Status            string          `json:"status"`
+		PendingInboxCount int             `json:"pending_inbox_count"`
+		ActiveAsk         json.RawMessage `json:"active_ask"`
+	}
+	if err := json.Unmarshal(forceBody, &forceView); err != nil || forceView.Status != "done" || forceView.PendingInboxCount != 0 || (len(forceView.ActiveAsk) > 0 && string(forceView.ActiveAsk) != "null") {
+		t.Fatalf("expected force-done response with status=done, pending_inbox_count=0, active_ask=null, got %+v (%s)", forceView, string(forceBody))
+	}
+	select {
+	case <-waitCh:
+	default:
+		t.Fatalf("expected HTTP PATCH force-done to immediately wake blocked ask waiter")
+	}
 }

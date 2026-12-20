@@ -188,10 +188,10 @@ export function ItemDetailViewAskCard({
                   </span>
                   {isRecommended ? (
                     <span
-                      aria-label="Recommended"
-                      className="mt-0.5 shrink-0 text-link"
+                      data-testid="ask-option-recommended-badge"
+                      className="mt-0.5 inline-flex h-[18px] shrink-0 items-center rounded-full border border-border bg-secondary px-1.5 text-[10.5px] font-medium text-foreground"
                     >
-                      ★
+                      {pick(ITEM_DETAIL_COPY.recommendedBadge)}
                     </span>
                   ) : null}
                 </button>

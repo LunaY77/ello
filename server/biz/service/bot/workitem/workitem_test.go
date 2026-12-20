@@ -601,4 +601,108 @@ func TestNeedsYouUnifiedLifecycleScopeAndGates(t *testing.T) {
 	if err != nil || reopenedRoot.Status != workitem.StatusInProgress || reopenedRoot.ClosedAt != nil {
 		t.Fatalf("expected human AllowReopen=true to reopen root -> in_progress, got %+v err=%v", reopenedRoot, err)
 	}
+
+	// 9. Force done on a needs_you item MUST void open asks, close pending choice inbox items, and wake blocked waiters.
+	waitChForceDone := waiters.Register("inb_force_done_1")
+	defer waiters.Discard("inb_force_done_1")
+	forceAsk, err := fx.svc.AskOnWorkItem(ctx, callerA, workitem.AskOnWorkItemInput{
+		PreInboxItemID: "inb_force_done_1",
+		ItemID:         &reopenedRoot.ID,
+		Question:       "Need owner sign-off before forced close?",
+		Options: []workitem.AskOption{
+			{ID: "opt_1", Label: "Wait"},
+			{ID: "opt_2", Label: "Close"},
+		},
+	}, waiters)
+	if err != nil || forceAsk.Item.Status != workitem.StatusNeedsYou || forceAsk.Item.ActiveAsk == nil {
+		t.Fatalf("AskOnWorkItem for force-done test failed: %+v err=%v", forceAsk, err)
+	}
+	forceCloseReason := "Owner overrode pending question"
+	forcedClosed, err := fx.svc.UpdateItem(ctx, reopenedRoot.ID, workitem.UpdateInput{
+		ExpectedRevision: forceAsk.Item.Revision,
+		Status:           &stDone,
+		Force:            true,
+		ForceReason:      &forceCloseReason,
+		Waiters:          waiters,
+	})
+	if err != nil || forcedClosed.Status != workitem.StatusDone || forcedClosed.ActiveAsk != nil || forcedClosed.PendingInboxCount != 0 {
+		t.Fatalf("expected force-done to clear active_ask and pending_inbox_count, got %+v err=%v", forcedClosed, err)
+	}
+	select {
+	case wakeRes := <-waitChForceDone:
+		if wakeRes != nil {
+			t.Fatalf("expected nil dismissed wake signal on force-done, got %+v", wakeRes)
+		}
+	default:
+		t.Fatalf("expected force-done on needs_you item to immediately wake blocked waiter")
+	}
+	forceInb, err := fx.inbSvc.GetItem(ctx, forceAsk.InboxItem.ID)
+	if err != nil || forceInb.State != inbox.StateIgnored {
+		t.Fatalf("expected linked choice inbox item state=ignored after force-done, got %+v err=%v", forceInb, err)
+	}
+
+	// 10. Manual transition out of needs_you (e.g. needs_you -> in_progress) also voids open asks and wakes waiters,
+	// and answering a preset option with identical label text in body deduplicates resolution_json.note.
+	manualItem, err := fx.svc.CreateItem(ctx, workitem.CreateInput{OwnerBotID: fx.botA, Title: "Manual exit & dedup check"})
+	if err != nil {
+		t.Fatalf("CreateItem manualItem: %v", err)
+	}
+	waitChManual := waiters.Register("inb_manual_exit_1")
+	defer waiters.Discard("inb_manual_exit_1")
+	manualAsk, err := fx.svc.AskOnWorkItem(ctx, callerA, workitem.AskOnWorkItemInput{
+		PreInboxItemID: "inb_manual_exit_1",
+		ItemID:         &manualItem.ID,
+		Question:       "Pick mode",
+		Options:        []workitem.AskOption{{ID: "opt_1", Label: "Staging"}},
+	}, waiters)
+	if err != nil {
+		t.Fatalf("AskOnWorkItem manualAsk: %v", err)
+	}
+	manualExited, err := fx.svc.UpdateItem(ctx, manualItem.ID, workitem.UpdateInput{
+		ExpectedRevision: manualAsk.Item.Revision,
+		Status:           &stInProg,
+		Waiters:          waiters,
+	})
+	if err != nil || manualExited.ActiveAsk != nil || manualExited.PendingInboxCount != 0 {
+		t.Fatalf("expected manual exit from needs_you to void open ask, got %+v err=%v", manualExited, err)
+	}
+	select {
+	case <-waitChManual:
+	default:
+		t.Fatalf("expected manual exit from needs_you to wake blocked waiter")
+	}
+
+	// Verify same-label body is deduplicated out of resolution_json.note.
+	waitChDedup := waiters.Register("inb_dedup_note_1")
+	defer waiters.Discard("inb_dedup_note_1")
+	dedupAsk, err := fx.svc.AskOnWorkItem(ctx, callerA, workitem.AskOnWorkItemInput{
+		PreInboxItemID: "inb_dedup_note_1",
+		ItemID:         &manualItem.ID,
+		Question:       "Choose deployment target",
+		Options:        []workitem.AskOption{{ID: "opt_1", Label: "Staging", Recommended: true}},
+	}, waiters)
+	if err != nil {
+		t.Fatalf("AskOnWorkItem dedupAsk: %v", err)
+	}
+	dedupAns, err := fx.svc.AddComment(ctx, manualItem.ID, workitem.CreateCommentInput{
+		AuthorKind:       workitem.CommentAuthorUser,
+		Body:             "Staging",
+		ReplyToAskID:     &dedupAsk.Comment.ID,
+		SelectedOptionID: strPtr("opt_1"),
+		Waiters:          waiters,
+	})
+	if err != nil || dedupAns.Body != "Staging" {
+		t.Fatalf("expected deduplicated answer body 'Staging', got %+v err=%v", dedupAns, err)
+	}
+	select {
+	case res := <-waitChDedup:
+		detail := inbox.ExtractChoiceOutcomeDetail(res)
+		if detail.SelectedLabel != "Staging" || detail.Note != "" {
+			t.Fatalf("expected empty note when body duplicates option label, got %+v", detail)
+		}
+	default:
+		t.Fatalf("expected dedup answer to wake waiter")
+	}
 }
+
+func strPtr(v string) *string { return &v }

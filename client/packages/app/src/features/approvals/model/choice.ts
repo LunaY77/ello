@@ -173,7 +173,9 @@ export function extractResolvedChoiceDetail(
       );
       const labelOnly = formatSelectedChoiceSummary(ids, options, null);
       if (labelOnly) {
-        return { answer: labelOnly, note: rawNote };
+        const dedupedNote =
+          rawNote && rawNote.trim() !== labelOnly.trim() ? rawNote : null;
+        return { answer: labelOnly, note: dedupedNote };
       }
       if (rawNote) {
         return { answer: rawNote, note: null };
@@ -194,9 +196,13 @@ export function extractResolvedChoiceDetail(
           key === 'selected_option_id'
             ? (options.find((opt) => opt.id === trimmed)?.label ?? trimmed)
             : trimmed;
+        const dedupedNote =
+          key === 'note' || !rawNote || rawNote.trim() === answer.trim()
+            ? null
+            : rawNote;
         return {
           answer,
-          note: key === 'note' ? null : rawNote,
+          note: dedupedNote,
         };
       }
     }

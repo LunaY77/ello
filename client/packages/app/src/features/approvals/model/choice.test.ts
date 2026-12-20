@@ -96,6 +96,22 @@ describe('choice inbox helpers', () => {
       note: '先演示截图',
     });
     expect(extractResolvedChoiceDetail(pending, 'pending')).toBeNull();
+
+    // Deduplicates identical note matching the selected option label (no "受管浏览器 · 受管浏览器")
+    const dupNoteItem = makeChoiceApproval({
+      state: 'resolved',
+      resolution: {
+        kind: 'choice',
+        decision: 'selected',
+        selected_option_ids: ['browser'],
+        note: '受管浏览器',
+      },
+    });
+    expect(extractResolvedChoiceDetail(dupNoteItem, 'resolved')).toEqual({
+      answer: '受管浏览器',
+      note: null,
+    });
+    expect(formatChoiceAnswerLabel(dupNoteItem, 'resolved')).toBe('受管浏览器');
   });
 
   it('extracts optional choice context only when non-empty and distinct from title', () => {

@@ -76,4 +76,8 @@ export const ITEM_DETAIL_COPY = {
     zh: '已暂停',
     en: 'Paused',
   },
+  recommendedBadge: {
+    zh: '推荐',
+    en: 'Recommended',
+  },
 } as const;

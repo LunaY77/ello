@@ -901,7 +901,7 @@ func (s *Service) executeAskAnswer(
 					n := customNote
 					notePtr = &n
 				}
-				normBytes, _ := inbox.MarshalCanonicalJSON(map[string]any{
+				normBytes, normErr := inbox.MarshalCanonicalJSON(map[string]any{
 					"kind":                "choice",
 					"decision":            "selected",
 					"selected_option_ids": selIDs,
@@ -909,6 +909,9 @@ func (s *Service) executeAskAnswer(
 					"note":                notePtr,
 					"outcome":             string(inbox.OutcomeSelected),
 				})
+				if normErr != nil {
+					return nil, normErr
+				}
 				resResult = &inbox.ResolutionResult{
 					Item:       inbox.ItemView{ID: resolvedInboxID, Kind: inbox.KindChoice, State: inbox.StateResolved},
 					Outcome:    inbox.OutcomeSelected,
@@ -1141,6 +1144,11 @@ func normalizeAskAnswerDecision(
 			return inbox.ChoiceResolutionDecision{}, "", "", "", nil, false,
 				errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Selected option %q is not present in ask options.", candidate))
 		}
+	}
+	// Strip redundant note when a caller echoes the exact preset option label
+	// into body/note alongside selected_option_id.
+	if selectedLabel != "" && strings.TrimSpace(customNote) == strings.TrimSpace(selectedLabel) {
+		customNote = ""
 	}
 
 	if selectedOptID == "" && customNote == "" && len(attachments) == 0 {

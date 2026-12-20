@@ -1272,6 +1272,7 @@ func OpenSQLiteBundle(ctx context.Context, cfg SQLiteBundleConfig) (*SQLiteBundl
 	}
 	waiters := inbox.NewAskWaiterRegistry()
 	botSvc.SetAskWaiters(waiters)
+	itemSvc.SetAskWaiters(waiters)
 	return &SQLiteBundle{
 		db:      pair,
 		Bots:    botSvc,

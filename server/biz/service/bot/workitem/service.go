@@ -407,8 +407,17 @@ func (s *Service) updateWorkItemInTx(
 				return nil, nil, nil, err
 			}
 		}
-		if *in.Status == StatusCancelled {
-			evs, ids, vErr := supersedeOrVoidOpenAsksInTx(ctx, tx, row.ID, AskStateVoided, "work_item_cancelled", now)
+		var voidReason string
+		switch {
+		case *in.Status == StatusCancelled:
+			voidReason = "work_item_cancelled"
+		case *in.Status == StatusDone && in.Force:
+			voidReason = "work_item_force_done"
+		case prevStatus == StatusNeedsYou && *in.Status != StatusNeedsYou:
+			voidReason = fmt.Sprintf("work_item_status_changed_to_%s", *in.Status)
+		}
+		if voidReason != "" {
+			evs, ids, vErr := supersedeOrVoidOpenAsksInTx(ctx, tx, row.ID, AskStateVoided, voidReason, now)
 			if vErr != nil {
 				return nil, nil, nil, vErr
 			}

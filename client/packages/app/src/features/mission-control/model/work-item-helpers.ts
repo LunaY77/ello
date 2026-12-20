@@ -415,7 +415,7 @@ export function evaluateKeyboardGuard(
   event: KeyboardEvent,
   ctx: KeyboardGuardContext,
 ): KeyboardGuardResult {
-  if (!ctx.paneActive) return { allowed: false };
+  if (!ctx.paneActive || event.defaultPrevented) return { allowed: false };
 
   const isBareBKey =
     (event.key === 'b' || event.key === 'B') &&

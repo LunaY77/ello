@@ -110,6 +110,34 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return Boolean(target.closest('[contenteditable="true"]'));
 }
 
+const OPEN_OVERLAY_SELECTOR =
+  '[role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"]';
+
+function hasOpenInteractiveOverlay(target: EventTarget | null): boolean {
+  if (
+    target instanceof Element &&
+    Boolean(
+      target.closest(
+        `${OPEN_OVERLAY_SELECTOR}, [data-radix-popper-content-wrapper]`,
+      ),
+    )
+  ) {
+    return true;
+  }
+  if (document.querySelector(OPEN_OVERLAY_SELECTOR)) {
+    return true;
+  }
+  const poppers = document.querySelectorAll(
+    '[data-radix-popper-content-wrapper]',
+  );
+  for (const popper of poppers) {
+    if (!popper.querySelector('[data-slot="tooltip-content"]')) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function extractCommand(payload: Record<string, unknown>): string | undefined {
   if (typeof payload.command === 'string') return payload.command;
   if (typeof payload.command_or_args === 'string') {
@@ -304,6 +332,7 @@ export function ItemDetailView({
   >(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const suppressEscapeOnceRef = useRef(false);
   const descRef = useRef<HTMLParagraphElement>(null);
   const replyInputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -678,6 +707,7 @@ export function ItemDetailView({
       text: string;
       replyToAskId?: string;
       selectedOptionId?: string;
+      selectedOptionLabel?: string;
       plainOverride?: boolean;
     }) => {
       const trimmed = params.text.trim();
@@ -709,24 +739,47 @@ export function ItemDetailView({
 
       setSubmittingReply(true);
       try {
-        const created = await shell.api.createWorkItemComment(
-          item.id,
-          {
-            body: effectiveBody,
-            author_kind: 'user',
-            attachments: attachmentUris,
-            ...(params.replyToAskId
-              ? {
-                  reply_to_ask_id: params.replyToAskId,
-                  ...(effectiveSelectedId
-                    ? { selected_option_id: effectiveSelectedId }
-                    : {}),
-                }
-              : {}),
-            ...(isPlainWhileOpenAsk ? { plain: true } : {}),
-          },
-          { idempotencyKey: createIdempotencyKey() },
-        );
+        const buildCommentPayload = (bodyText: string) => ({
+          body: bodyText,
+          author_kind: 'user' as const,
+          attachments: attachmentUris,
+          ...(params.replyToAskId
+            ? {
+                reply_to_ask_id: params.replyToAskId,
+                ...(effectiveSelectedId
+                  ? { selected_option_id: effectiveSelectedId }
+                  : {}),
+              }
+            : {}),
+          ...(isPlainWhileOpenAsk ? { plain: true } : {}),
+        });
+
+        let created;
+        try {
+          created = await shell.api.createWorkItemComment(
+            item.id,
+            buildCommentPayload(effectiveBody),
+            { idempotencyKey: createIdempotencyKey() },
+          );
+        } catch (firstErr) {
+          // Mock FakeBackend still requires non-empty body (error code A0005);
+          // real ello-server accepts body="" alongside selected_option_id directly.
+          if (
+            firstErr instanceof ApiError &&
+            firstErr.status === 422 &&
+            firstErr.code === 'A0005' &&
+            effectiveBody === '' &&
+            params.selectedOptionLabel
+          ) {
+            created = await shell.api.createWorkItemComment(
+              item.id,
+              buildCommentPayload(params.selectedOptionLabel),
+              { idempotencyKey: createIdempotencyKey() },
+            );
+          } else {
+            throw firstErr;
+          }
+        }
         queryClient.setQueryData<InfiniteData<WorkItemCommentListResponse>>(
           workItemQueryKeys.comments(item.id),
           (prev) => {
@@ -834,9 +887,10 @@ export function ItemDetailView({
         return;
       }
       void submitAnswerOrComment({
-        text: option.label,
+        text: '',
         replyToAskId: askCommentId,
         selectedOptionId: option.id,
+        selectedOptionLabel: option.label,
       });
     },
     [submitAnswerOrComment],
@@ -870,21 +924,31 @@ export function ItemDetailView({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Escape') {
+      if (
+        event.defaultPrevented ||
+        suppressEscapeOnceRef.current ||
+        (event.target instanceof Node &&
+          rootRef.current !== null &&
+          !rootRef.current.contains(event.target)) ||
+        hasOpenInteractiveOverlay(event.target)
+      ) {
+        suppressEscapeOnceRef.current = false;
+        return;
+      }
+      event.preventDefault();
       event.stopPropagation();
+      event.nativeEvent.stopPropagation();
       if (
         document.activeElement === replyInputRef.current &&
         (replyDraft.trim().length > 0 || pendingAttachments.length > 0)
       ) {
-        event.preventDefault();
         replyInputRef.current?.blur();
         return;
       }
       if (isEditableTarget(event.target)) {
-        event.preventDefault();
         (event.target as HTMLElement).blur();
         return;
       }
-      event.preventDefault();
       onBack();
       return;
     }
@@ -919,9 +983,10 @@ export function ItemDetailView({
       if (option) {
         event.preventDefault();
         void submitAnswerOrComment({
-          text: option.label,
+          text: '',
           replyToAskId: openAsk.commentId,
           selectedOptionId: option.id,
+          selectedOptionLabel: option.label,
         });
       }
     }
@@ -1101,6 +1166,13 @@ export function ItemDetailView({
             <DropdownMenuContent
               align="start"
               data-testid="item-status-menu"
+              onEscapeKeyDown={(event) => {
+                event.stopPropagation();
+                suppressEscapeOnceRef.current = true;
+                window.setTimeout(() => {
+                  suppressEscapeOnceRef.current = false;
+                }, 0);
+              }}
               className="w-[184px] rounded-[10px] border border-border bg-popover p-1 shadow-popover"
             >
               {MVP_STATUS_MENU_ITEMS.map((entry) => {
