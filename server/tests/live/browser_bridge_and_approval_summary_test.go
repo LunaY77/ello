@@ -5,6 +5,7 @@ package live_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -786,11 +787,19 @@ func resolveHighRiskInboxItem(
 	return resp.StatusCode, parsed.ResumedVia, raw
 }
 
-func shellJSONArg(raw string) string {
+// browserBatchCmd formats an `ello browser batch` shell command that passes
+// rawJSON cleanly across POSIX shells, PowerShell 7.3+ (Standard/Windows native
+// argument passing), and legacy Windows PowerShell 5.1 / 7.0-7.2 without
+// embedding double quotes or backslashes inside PowerShell -Command text.
+func browserBatchCmd(tabID, rawJSON string) string {
 	if runtime.GOOS == "windows" {
-		return `'` + strings.ReplaceAll(raw, `"`, `\"`) + `'`
+		b64 := base64.StdEncoding.EncodeToString([]byte(rawJSON))
+		return fmt.Sprintf(
+			`$s = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('%s')); if ([string]$PSNativeCommandArgumentPassing -notin @('Standard','Windows')) { $s = $s.Replace([string][char]34, ([string][char]92 + [string][char]34)) }; ello browser batch --tab-id %s --steps-json $s --json`,
+			b64, tabID,
+		)
 	}
-	return `'` + raw + `'`
+	return fmt.Sprintf(`ello browser batch --tab-id %s --steps-json '%s' --json`, tabID, rawJSON)
 }
 
 // TestL1BrowserPermissionsAndInlineApproval launches real compiled ello-server
@@ -1136,8 +1145,7 @@ func TestL1BrowserPermissionsAndInlineApproval(t *testing.T) {
 				case 2:
 					writeChunk(toolCallSSE("c-f2", "call_fa_fill", fmt.Sprintf(`ello browser action --tab-id %s --action fill --selector "#note" --value "full-access-direct" --json`, tid)))
 				case 3:
-					steps := shellJSONArg(`[{"action":"click","selector":"#submit"}]`)
-					writeChunk(toolCallSSE("c-f3", "call_fa_batch", fmt.Sprintf(`ello browser batch --tab-id %s --steps-json %s --json`, tid, steps)))
+					writeChunk(toolCallSSE("c-f3", "call_fa_batch", browserBatchCmd(tid, `[{"action":"click","selector":"#submit"}]`)))
 				case 4:
 					writeChunk(toolCallSSE("c-f4", "call_fa_goto", fmt.Sprintf(`ello browser action --tab-id %s --action goto --url "https://example.com/fullaccess" --json`, tid)))
 				default:
