@@ -189,9 +189,9 @@ func TestHeadlessBrowserPoolEvictionAndDeadSessionCloseGuards(t *testing.T) {
 	driver.cdp.sessions[cleanC] = newClosedFakeCDPSession(guardDead, true)
 	driver.cdp.mu.Unlock()
 
-	// Use an empty PATH and bogus overrides so no real Chrome launches during this unit test.
-	t.Setenv("ELLO_HEADLESS_BROWSER_BIN", filepath.Join(tmp, "no-such-chrome"))
-	t.Setenv("ELLO_CHROME_BIN", filepath.Join(tmp, "no-such-chrome"))
+	// Stub browser discovery so this offline unit test deterministically exercises
+	// dead-session teardown without launching a host Chrome process.
+	driver.cdp.findBinary = func() (string, bool) { return "", false }
 	_, _ = driver.cdp.getOrStartSession(ctx, cleanC)
 
 	if guardDead.terminateCalls.Load() != 1 {
@@ -374,4 +374,92 @@ func TestReadDevToolsWSURLFallbackToActivePortFile(t *testing.T) {
 		t.Fatalf("readDevToolsWSURL = %q, want %q", got, want)
 	}
 	_ = pw.Close()
+}
+
+func TestFindHeadlessChromeBinaryWindowsDiscovery(t *testing.T) {
+	noLookPath := func(string) (string, error) { return "", exec.ErrNotFound }
+	envOf := func(m map[string]string) func(string) string {
+		upper := make(map[string]string, len(m))
+		for k, v := range m {
+			upper[strings.ToUpper(k)] = v
+		}
+		return func(k string) string {
+			return upper[strings.ToUpper(k)]
+		}
+	}
+	execSet := func(paths ...string) func(string) bool {
+		allowed := make(map[string]struct{}, len(paths))
+		for _, p := range paths {
+			allowed[strings.ToLower(p)] = struct{}{}
+		}
+		return func(p string) bool {
+			_, ok := allowed[strings.ToLower(p)]
+			return ok
+		}
+	}
+
+	t.Run("stripped env falls back to fixed standard Chrome path", func(t *testing.T) {
+		const fixedChrome = `C:\Program Files\Google\Chrome\Application\chrome.exe`
+		got, ok := findHeadlessChromeBinaryWith("windows", envOf(nil), execSet(fixedChrome), noLookPath)
+		if !ok || got != fixedChrome {
+			t.Fatalf("got (%q, %v), want (%q, true)", got, ok, fixedChrome)
+		}
+	})
+
+	t.Run("stripped env falls back to fixed standard Edge x86 path", func(t *testing.T) {
+		const fixedEdge = `C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`
+		got, ok := findHeadlessChromeBinaryWith("windows", envOf(nil), execSet(fixedEdge), noLookPath)
+		if !ok || got != fixedEdge {
+			t.Fatalf("got (%q, %v), want (%q, true)", got, ok, fixedEdge)
+		}
+	})
+
+	t.Run("CHROMEWEBDRIVER never selects chromedriver.exe and falls through to Chrome", func(t *testing.T) {
+		const (
+			driverBin   = `C:\SeleniumWebDrivers\ChromeDriver\chromedriver.exe`
+			fixedChrome = `C:\Program Files (x86)\Google\Chrome\Application\chrome.exe`
+		)
+		got, ok := findHeadlessChromeBinaryWith(
+			"windows",
+			envOf(map[string]string{"CHROMEWEBDRIVER": `C:\SeleniumWebDrivers\ChromeDriver`}),
+			execSet(driverBin, fixedChrome),
+			noLookPath,
+		)
+		if !ok || got != fixedChrome {
+			t.Fatalf("got (%q, %v), want (%q, true)", got, ok, fixedChrome)
+		}
+	})
+
+	t.Run("CHROMEWEBDRIVER sibling chrome.exe is accepted", func(t *testing.T) {
+		const bundledChrome = `D:\runners\chrome\chrome.exe`
+		got, ok := findHeadlessChromeBinaryWith(
+			"windows",
+			envOf(map[string]string{"CHROMEWEBDRIVER": `D:\runners\chrome`}),
+			execSet(bundledChrome),
+			noLookPath,
+		)
+		if !ok || got != bundledChrome {
+			t.Fatalf("got (%q, %v), want (%q, true)", got, ok, bundledChrome)
+		}
+	})
+
+	t.Run("explicit ELLO_HEADLESS_BROWSER_BIN overrides ELLO_CHROME_BIN and standard paths", func(t *testing.T) {
+		const (
+			primary = `D:\custom\chrome.exe`
+			alias   = `D:\alias\chrome.exe`
+			fixed   = `C:\Program Files\Google\Chrome\Application\chrome.exe`
+		)
+		got, ok := findHeadlessChromeBinaryWith(
+			"windows",
+			envOf(map[string]string{
+				"ELLO_HEADLESS_BROWSER_BIN": primary,
+				"ELLO_CHROME_BIN":           alias,
+			}),
+			execSet(primary, alias, fixed),
+			noLookPath,
+		)
+		if !ok || got != primary {
+			t.Fatalf("got (%q, %v), want (%q, true)", got, ok, primary)
+		}
+	})
 }

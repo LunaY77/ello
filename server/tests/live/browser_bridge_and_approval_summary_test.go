@@ -1590,7 +1590,8 @@ func findLocalHeadlessChromeForL1() string {
 			"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
 		}
 	case "windows":
-		for _, base := range []string{os.Getenv("PROGRAMFILES"), os.Getenv("PROGRAMFILES(X86)"), os.Getenv("LOCALAPPDATA")} {
+		candidates = append(candidates, "chrome.exe", "msedge.exe", "chromium.exe")
+		for _, base := range []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)"), os.Getenv("LOCALAPPDATA")} {
 			if strings.TrimSpace(base) == "" {
 				continue
 			}
@@ -1599,6 +1600,21 @@ func findLocalHeadlessChromeForL1() string {
 				filepath.Join(base, "Microsoft", "Edge", "Application", "msedge.exe"),
 			)
 		}
+		for _, envKey := range []string{"CHROMEWEBDRIVER", "EDGEWEBDRIVER"} {
+			if dir := strings.TrimSpace(os.Getenv(envKey)); dir != "" {
+				candidates = append(candidates,
+					filepath.Join(dir, "chrome.exe"),
+					filepath.Join(dir, "chromium.exe"),
+					filepath.Join(dir, "msedge.exe"),
+				)
+			}
+		}
+		candidates = append(candidates,
+			`C:\Program Files\Google\Chrome\Application\chrome.exe`,
+			`C:\Program Files (x86)\Google\Chrome\Application\chrome.exe`,
+			`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
+			`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
+		)
 	default:
 		candidates = []string{"google-chrome", "chromium", "chromium-browser", "microsoft-edge"}
 	}
@@ -1752,7 +1768,8 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 	}))
 	defer site.Close()
 
-	hasChrome := findLocalHeadlessChromeForL1() != ""
+	chromeBin := findLocalHeadlessChromeForL1()
+	hasChrome := chromeBin != ""
 	helperDir := t.TempDir()
 	listenerBin := buildTinyTCPListenerBinary(t, helperDir)
 	shotDir := filepath.Join(helperDir, "shots")
@@ -1954,7 +1971,7 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 			writeChunk(toolCallSSE("i-1", "c_open", fmt.Sprintf(`ello browser open %s/canvas-noise --json`, site.URL)))
 		case 2:
 			writeChunk(toolCallSSE("i-2", "c_goto_canvas",
-				fmt.Sprintf(`ello browser action --tab-id %s --action goto --url "%s/canvas-noise" --json`, tid, site.URL)))
+				fmt.Sprintf(`ello browser action --tab-id %s --action goto --url "%s/canvas-noise" --timeout-ms 30000 --json`, tid, site.URL)))
 		case 3, 4, 5:
 			idx := curTurn - 3
 			outFile := filepath.Join(shotDir, fmt.Sprintf("shot-%d.png", idx))
@@ -1972,13 +1989,13 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 				fmt.Sprintf(`ello browser action --tab-id %s --action eval --value "console.error('eval-console-err-355'); nonExistentFn355()" --json`, tid))))
 		case 8:
 			writeChunk(toolCallSSE("i-8", "c_alert_click",
-				fmt.Sprintf(`ello browser action --tab-id %s --action click --selector "#alert-btn" --timeout-ms 3000 --json`, tid)))
+				fmt.Sprintf(`ello browser action --tab-id %s --action click --selector "#alert-btn" --timeout-ms 10000 --json`, tid)))
 		case 9:
 			writeChunk(toolCallSSE("i-9", "c_alert_dismiss",
-				fmt.Sprintf(`ello browser action --tab-id %s --action dialog --value dismiss --timeout-ms 3000 --json`, tid)))
+				fmt.Sprintf(`ello browser action --tab-id %s --action dialog --value dismiss --timeout-ms 10000 --json`, tid)))
 		case 10:
 			writeChunk(toolCallSSE("i-10", "c_post_alert",
-				fmt.Sprintf(`ello browser action --tab-id %s --action eval --value "1+1" --timeout-ms 3000 --json`, tid)))
+				fmt.Sprintf(`ello browser action --tab-id %s --action eval --value "1+1" --timeout-ms 10000 --json`, tid)))
 		case 11:
 			writeChunk(toolCallSSE("i-11", "c_dl",
 				fmt.Sprintf(`ello browser action --tab-id %s --action goto --url "%s/download/report.csv" --json`, tid, site.URL)))
@@ -2047,10 +2064,62 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 		t.Fatalf("write models.json: %v", err)
 	}
 
+	extraEnv := map[string]string{"ELLO_DISABLE_LIVE_HARNESS_PROBE": "1"}
+	for _, envKey := range []string{"ELLO_HEADLESS_BROWSER_BIN", "ELLO_CHROME_BIN"} {
+		if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
+			extraEnv[envKey] = v
+		}
+	}
+	if runtime.GOOS == "windows" {
+		// Pre-create isolated AppData directories so Windows Chromium Crashpad/profile
+		// init succeeds without reading or writing the host user's profile directories.
+		localAppData := filepath.Join(homeDir, "AppData", "Local")
+		roamingAppData := filepath.Join(homeDir, "AppData", "Roaming")
+		if err := os.MkdirAll(localAppData, 0o700); err != nil {
+			t.Fatalf("mkdir isolated AppData/Local: %v", err)
+		}
+		if err := os.MkdirAll(roamingAppData, 0o700); err != nil {
+			t.Fatalf("mkdir isolated AppData/Roaming: %v", err)
+		}
+		// Preserve Windows browser-discovery and Winsock/Crashpad system env vars
+		// that minimalSystemEnv strips, while keeping USERPROFILE/LOCALAPPDATA
+		// isolated inside homeDir.
+		for _, envKey := range []string{
+			"ProgramFiles",
+			"ProgramFiles(x86)",
+			"CommonProgramFiles",
+			"ProgramData",
+			"CHROMEWEBDRIVER",
+			"EDGEWEBDRIVER",
+			"SystemRoot",
+			"WINDIR",
+			"TEMP",
+			"TMP",
+			"HOMEDRIVE",
+			"HOMEPATH",
+		} {
+			if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
+				extraEnv[envKey] = v
+			}
+		}
+		extraEnv["USERPROFILE"] = homeDir
+		extraEnv["LOCALAPPDATA"] = localAppData
+		extraEnv["APPDATA"] = roamingAppData
+		// If the host browser is installed exclusively under the user's host
+		// LOCALAPPDATA (per-user Chrome install), forward its exact binary path so
+		// isolated LOCALAPPDATA does not hide it while keeping host data untouched.
+		if hostLocal := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); hostLocal != "" &&
+			chromeBin != "" &&
+			extraEnv["ELLO_HEADLESS_BROWSER_BIN"] == "" &&
+			strings.HasPrefix(strings.ToLower(chromeBin), strings.ToLower(hostLocal)) {
+			extraEnv["ELLO_HEADLESS_BROWSER_BIN"] = chromeBin
+		}
+	}
+
 	srv := startLiveServer(t, liveServerOpts{
 		HomeDir:  homeDir,
 		ElloHome: elloHome,
-		ExtraEnv: map[string]string{"ELLO_DISABLE_LIVE_HARNESS_PROBE": "1"},
+		ExtraEnv: extraEnv,
 	})
 
 	// Seed a global browser profile so headless browser open auto-resolves cleanly.

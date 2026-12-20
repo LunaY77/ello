@@ -75,7 +75,8 @@ var devToolsListeningRe = regexp.MustCompile(`DevTools listening on (ws://127\.0
 // cdpHeadlessManager supervises persistent headless Chromium sessions keyed by
 // canonical profile directory path.
 type cdpHeadlessManager struct {
-	redactor *eventbus.SecretRedactor
+	redactor   *eventbus.SecretRedactor
+	findBinary func() (string, bool)
 
 	mu       sync.Mutex
 	sessions map[string]*cdpSession
@@ -193,7 +194,11 @@ func (m *cdpHeadlessManager) getOrStartSession(ctx context.Context, profileDir s
 		_ = stale.close(context.WithoutCancel(ctx))
 	}
 
-	chromeBin, ok := findHeadlessChromeBinary()
+	findBin := m.findBinary
+	if findBin == nil {
+		findBin = findHeadlessChromeBinary
+	}
+	chromeBin, ok := findBin()
 	if !ok {
 		return nil, errno.BrowserDriverError.WithMessage(
 			"Neither 'agent-browser' nor a local Chromium/Chrome executable was found for headless execution.",
@@ -230,17 +235,29 @@ func (m *cdpHeadlessManager) getOrStartSession(ctx context.Context, profileDir s
 
 // findHeadlessChromeBinary locates a local Chromium-compatible browser binary.
 // Explicit overrides check ELLO_HEADLESS_BROWSER_BIN first and ELLO_CHROME_BIN
-// as a backwards-compatible alias before probing standard platform install paths.
+// as a backwards-compatible alias before probing PATH, platform env directories,
+// and standard fixed OS install paths (including stripped-env Windows fallbacks).
 func findHeadlessChromeBinary() (string, bool) {
+	return findHeadlessChromeBinaryWith(runtime.GOOS, os.Getenv, isExecutableFile, exec.LookPath)
+}
+
+// findHeadlessChromeBinaryWith is the pure, unit-testable implementation of
+// local Chromium/Chrome/Edge discovery across macOS, Windows, and Linux.
+func findHeadlessChromeBinaryWith(
+	goos string,
+	getenv func(string) string,
+	isExec func(string) bool,
+	lookPath func(string) (string, error),
+) (string, bool) {
 	for _, envKey := range []string{"ELLO_HEADLESS_BROWSER_BIN", "ELLO_CHROME_BIN"} {
-		if custom := strings.TrimSpace(os.Getenv(envKey)); custom != "" {
-			if isExecutableFile(custom) {
+		if custom := strings.TrimSpace(getenv(envKey)); custom != "" {
+			if isExec(custom) {
 				return custom, true
 			}
 		}
 	}
 	var candidates []string
-	switch runtime.GOOS {
+	switch goos {
 	case "darwin":
 		candidates = []string{
 			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -251,15 +268,7 @@ func findHeadlessChromeBinary() (string, bool) {
 			"chromium",
 		}
 	case "windows":
-		candidates = []string{"chrome.exe", "msedge.exe", "chromium.exe"}
-		for _, envKey := range []string{"PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"} {
-			if base := strings.TrimSpace(os.Getenv(envKey)); base != "" {
-				candidates = append(candidates,
-					filepath.Join(base, "Google", "Chrome", "Application", "chrome.exe"),
-					filepath.Join(base, "Microsoft", "Edge", "Application", "msedge.exe"),
-				)
-			}
-		}
+		candidates = windowsHeadlessBrowserCandidates(getenv)
 	default:
 		candidates = []string{
 			"chromium",
@@ -271,16 +280,113 @@ func findHeadlessChromeBinary() (string, bool) {
 	}
 	for _, cand := range candidates {
 		if strings.ContainsAny(cand, `/\`) {
-			if isExecutableFile(cand) {
+			if isExec(cand) {
 				return cand, true
 			}
 			continue
 		}
-		if found, err := exec.LookPath(cand); err == nil && found != "" {
+		if found, err := lookPath(cand); err == nil && found != "" {
 			return found, true
 		}
 	}
 	return "", false
+}
+
+// windowsHeadlessBrowserCandidates builds the ordered, case-insensitively
+// deduplicated Windows browser candidate list: PATH executables, env-derived
+// ProgramFiles/LOCALAPPDATA paths, CHROMEWEBDRIVER/EDGEWEBDRIVER sibling browser
+// checks (never accepting chromedriver.exe/msedgedriver.exe), and fixed standard
+// install paths so headless discovery still succeeds under stripped daemon envs.
+func windowsHeadlessBrowserCandidates(getenv func(string) string) []string {
+	seen := make(map[string]struct{}, 24)
+	var out []string
+	add := func(cand string) {
+		trimmed := strings.TrimSpace(cand)
+		if trimmed == "" {
+			return
+		}
+		key := strings.ToLower(trimmed)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, trimmed)
+	}
+
+	add("chrome.exe")
+	add("msedge.exe")
+	add("chromium.exe")
+
+	for _, envKey := range []string{"ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"} {
+		if base := strings.TrimSpace(getenv(envKey)); base != "" {
+			add(winJoinPath(base, "Google", "Chrome", "Application", "chrome.exe"))
+			add(winJoinPath(base, "Microsoft", "Edge", "Application", "msedge.exe"))
+			add(winJoinPath(base, "Chromium", "Application", "chrome.exe"))
+		}
+	}
+
+	// Probe CHROMEWEBDRIVER / EDGEWEBDRIVER without ever treating WebDriver
+	// executables (chromedriver.exe / msedgedriver.exe) as the browser binary.
+	for _, envKey := range []string{"CHROMEWEBDRIVER", "EDGEWEBDRIVER"} {
+		raw := strings.TrimSpace(getenv(envKey))
+		if raw == "" {
+			continue
+		}
+		norm := strings.TrimRight(strings.ReplaceAll(raw, "/", `\`), `\`)
+		base := strings.ToLower(winPathBase(norm))
+		switch base {
+		case "chrome.exe", "chromium.exe", "msedge.exe":
+			add(norm)
+		default:
+			dir := norm
+			if strings.HasSuffix(base, ".exe") {
+				if idx := strings.LastIndexByte(norm, '\\'); idx > 0 {
+					dir = norm[:idx]
+				}
+			}
+			add(winJoinPath(dir, "chrome.exe"))
+			add(winJoinPath(dir, "chromium.exe"))
+			add(winJoinPath(dir, "msedge.exe"))
+		}
+	}
+
+	// Fixed Windows standard installation paths fallback for minimal/stripped
+	// service environments where ProgramFiles / LOCALAPPDATA are omitted.
+	drives := make([]string, 0, 2)
+	if sysDrive := strings.TrimRight(strings.TrimSpace(getenv("SystemDrive")), `\/`); sysDrive != "" {
+		drives = append(drives, sysDrive)
+	}
+	drives = append(drives, "C:")
+	for _, drive := range drives {
+		add(winJoinPath(drive, "Program Files", "Google", "Chrome", "Application", "chrome.exe"))
+		add(winJoinPath(drive, "Program Files (x86)", "Google", "Chrome", "Application", "chrome.exe"))
+		add(winJoinPath(drive, "Program Files (x86)", "Microsoft", "Edge", "Application", "msedge.exe"))
+		add(winJoinPath(drive, "Program Files", "Microsoft", "Edge", "Application", "msedge.exe"))
+	}
+	return out
+}
+
+func winJoinPath(base string, elems ...string) string {
+	b := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(base), "/", `\`), `\`)
+	parts := make([]string, 0, len(elems)+1)
+	if b != "" {
+		parts = append(parts, b)
+	}
+	for _, e := range elems {
+		cleaned := strings.Trim(strings.ReplaceAll(strings.TrimSpace(e), "/", `\`), `\`)
+		if cleaned != "" {
+			parts = append(parts, cleaned)
+		}
+	}
+	return strings.Join(parts, `\`)
+}
+
+func winPathBase(p string) string {
+	trimmed := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(p), "/", `\`), `\`)
+	if idx := strings.LastIndexByte(trimmed, '\\'); idx >= 0 {
+		return trimmed[idx+1:]
+	}
+	return trimmed
 }
 
 func isExecutableFile(p string) bool {
