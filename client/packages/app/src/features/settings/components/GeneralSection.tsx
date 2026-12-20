@@ -17,7 +17,11 @@ import {
 import { Switch } from '@/components/ui/switch';
 import { queryKeys, useSettings, useShell } from '@/features/connection';
 import { useI18n, type MessageKey } from '@/hooks/use-i18n';
-import type { AppSettingsPatch, SessionPermissionMode } from '@/lib/api';
+import type {
+  AppSettings,
+  AppSettingsPatch,
+  SessionPermissionMode,
+} from '@/lib/api';
 import {
   desktopSetKeepAwake,
   desktopSetQuitHold,
@@ -125,8 +129,8 @@ export function GeneralSection({ desktopOverride }: GeneralSectionProps) {
 
   const patchSettings = async (
     patch: Omit<AppSettingsPatch, 'expected_revision'>,
-  ) => {
-    if (!shell || saving) return;
+  ): Promise<AppSettings | null> => {
+    if (!shell || saving) return null;
     setSaving(true);
     try {
       const rev =
@@ -139,6 +143,7 @@ export function GeneralSection({ desktopOverride }: GeneralSectionProps) {
       void shell.queryClient.invalidateQueries({
         queryKey: queryKeys.bootstrap(),
       });
+      return updated;
     } catch (error) {
       if (isConflict(error)) {
         await refetch();
@@ -151,6 +156,7 @@ export function GeneralSection({ desktopOverride }: GeneralSectionProps) {
       } else {
         toast.error(describeError(error).text);
       }
+      return null;
     } finally {
       setSaving(false);
     }
@@ -354,8 +360,15 @@ export function GeneralSection({ desktopOverride }: GeneralSectionProps) {
                     en: 'Prevent system sleep',
                   })}
                   onCheckedChange={(checked) => {
-                    void desktopSetKeepAwake(checked).catch(() => undefined);
-                    void patchSettings({ keep_awake: checked });
+                    void patchSettings({ keep_awake: checked }).then(
+                      (updated) => {
+                        if (updated) {
+                          void desktopSetKeepAwake(updated.keep_awake).catch(
+                            () => undefined,
+                          );
+                        }
+                      },
+                    );
                   }}
                 />
               }
@@ -378,8 +391,15 @@ export function GeneralSection({ desktopOverride }: GeneralSectionProps) {
                     en: `Hold ${mac ? '⌘Q' : 'Ctrl+Q'} to quit`,
                   })}
                   onCheckedChange={(checked) => {
-                    void desktopSetQuitHold(checked).catch(() => undefined);
-                    void patchSettings({ quit_hold: checked });
+                    void patchSettings({ quit_hold: checked }).then(
+                      (updated) => {
+                        if (updated) {
+                          void desktopSetQuitHold(updated.quit_hold).catch(
+                            () => undefined,
+                          );
+                        }
+                      },
+                    );
                   }}
                 />
               }

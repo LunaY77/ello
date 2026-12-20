@@ -131,13 +131,20 @@ function parseDigitShortcutIndex(event: KeyboardEvent): number | null {
 
 function getVisibleSidebarBotIds(): string[] {
   if (typeof document === 'undefined') return [];
-  const rows = document.querySelectorAll<HTMLElement>(
-    '[data-landmark="sidebar"] [data-bot-id]',
+  const sidebar = document.querySelector<HTMLElement>(
+    '[data-landmark="sidebar"]',
   );
+  if (!sidebar) return [];
+  // 仅当侧栏外层祖先（如非 Bots 路由保活容器或全局遮罩）被置 inert 时拦截；
+  // 允许侧栏自身处于收起态（inert）时仍按序命中目标 Bot，以便 ⌘1–9 / Ctrl+1–9 自动展开侧栏并切换。
+  if (sidebar.parentElement?.closest('[inert]')) return [];
+
+  const rows = sidebar.querySelectorAll<HTMLElement>('[data-bot-id]');
   const ids: string[] = [];
   const seen = new Set<string>();
   for (const row of rows) {
-    if (row.closest('[inert]')) continue;
+    const inertHost = row.closest('[inert]');
+    if (inertHost && inertHost !== sidebar) continue;
     const botId = row.getAttribute('data-bot-id')?.trim();
     if (botId && !seen.has(botId)) {
       seen.add(botId);
@@ -327,7 +334,7 @@ export function useGlobalShortcuts(): void {
             actions.selectSpaceTab(activeKey, targetPane, existing.id);
             return true;
           }
-          actions.openToolTab(
+          const createdTab = actions.openToolTab(
             parsed.id,
             {
               kind: 'terminal',
@@ -335,6 +342,11 @@ export function useGlobalShortcuts(): void {
             },
             focusedPane,
           );
+          if (focusedActiveTab && focusedActiveTab.kind !== 'terminal') {
+            actions.updateSpaceTab(activeKey, createdTab.id, {
+              returnTabId: focusedActiveTab.id,
+            });
+          }
           return true;
         },
       ],

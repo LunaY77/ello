@@ -669,9 +669,13 @@ describe('SettingsPage (C29 + C30)', () => {
         quitHoldRow.firstElementChild?.querySelector('.text-muted-foreground'),
       ).toBeNull();
 
+      // If PATCH /v1/settings fails, desktopSetKeepAwake must NOT be called (avoid main-process/server drift)
+      backend.failNext(
+        (r) => r.method === 'PATCH' && r.path === '/v1/settings',
+        'network',
+      );
       await user.click(screen.getByTestId('general-keep-awake-switch'));
       await waitFor(() => {
-        expect(setKeepAwake).toHaveBeenCalledWith(true);
         expect(
           backend.requests.some(
             (r) =>
@@ -680,6 +684,13 @@ describe('SettingsPage (C29 + C30)', () => {
               (r.body as { keep_awake?: boolean }).keep_awake === true,
           ),
         ).toBe(true);
+      });
+      expect(setKeepAwake).not.toHaveBeenCalledWith(true);
+
+      // Succeeding PATCH syncs updated keep_awake to Electron main process
+      await user.click(screen.getByTestId('general-keep-awake-switch'));
+      await waitFor(() => {
+        expect(setKeepAwake).toHaveBeenCalledWith(true);
       });
 
       await user.click(screen.getByTestId('general-quit-hold-switch'));

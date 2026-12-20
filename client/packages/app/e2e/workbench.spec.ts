@@ -123,7 +123,7 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
       .getByText('每日技术早报', { exact: true }),
   ).toBeVisible();
   await page.getByTestId('rail-connectors').click();
-  await expect(nonBotsMain.getByText(/OneBot v11/)).toBeVisible();
+  await expect(nonBotsMain.getByText(/长连接/)).toBeVisible();
   await page.getByTestId('rail-account').click();
   await page.getByRole('radio', { name: 'EN', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Connectors' })).toBeVisible();

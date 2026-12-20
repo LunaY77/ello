@@ -313,6 +313,16 @@ export function HomeView({
                   </span>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="home-readiness-skip-bot"
+                    onClick={() => {
+                      setReadinessDismissed(true);
+                    }}
+                    className="rounded-[5px] px-1.5 py-0.5 text-[11.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  >
+                    {pick({ zh: '跳过', en: 'Skip' })}
+                  </button>
                   <Button
                     type="button"
                     size="xs"

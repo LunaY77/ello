@@ -7,6 +7,7 @@ import { openNotifyTarget } from '../model/open-target';
 import { NotificationHost } from './NotificationHost';
 
 import { AppShell } from '@/components/layouts';
+import { queryKeys } from '@/features/connection';
 import type {
   NotificationPermission,
   NotificationSink,
@@ -209,5 +210,140 @@ describe('NotificationHost with Global Delta SSE', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('requests tail records with after_seq on long sessions (Go ascending pagination) and respects fresh server-side session.muted', async () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({ title: '长会话分页验证' });
+    const shell = createTestShell(backend);
+    const innerFetch = shell.shellOptions.fetch;
+    if (!innerFetch) throw new Error('missing fetch');
+
+    // Simulate real Go ello-server ReadNodesPage ascending pagination:
+    // - without after_seq, returns oldest seq 1..limit;
+    // - with after_seq, returns seq > after_seq in ascending order (and supports has_more chasing).
+    const allRecords = Array.from({ length: 85 }, (_, idx) => {
+      const seq = idx + 1;
+      return {
+        seq,
+        kind: 'item',
+        data: {
+          item: {
+            type: 'message',
+            role: 'assistant',
+            content: [
+              {
+                type: 'output_text',
+                text:
+                  seq === 85
+                    ? '第 85 条最新尾部真实回复'
+                    : `历史旧回复 #${seq}`,
+              },
+            ],
+          },
+          meta: { run_id: 'run-long', at: '2026-12-20T01:00:00.000Z' },
+        },
+      };
+    });
+
+    const recordQueries: { after_seq: string | null; limit: string | null }[] =
+      [];
+    let serverMuted = false;
+
+    shell.shellOptions.fetch = async (input, init) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url,
+      );
+      if (url.pathname === `/v1/sessions/${session.id}`) {
+        const res = await innerFetch(input, init);
+        const body = (await res.json()) as Record<string, unknown>;
+        // Intentionally report latest_seq = 55 to verify both after_seq = 25 AND has_more_after chasing to 85
+        return new Response(
+          JSON.stringify({
+            ...body,
+            latest_seq: 55,
+            muted: serverMuted,
+          }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json; charset=utf-8' },
+          },
+        );
+      }
+      if (url.pathname === `/v1/sessions/${session.id}/records`) {
+        const afterRaw = url.searchParams.get('after_seq');
+        const limitRaw = url.searchParams.get('limit');
+        recordQueries.push({ after_seq: afterRaw, limit: limitRaw });
+        const limit = Number.parseInt(limitRaw ?? '50', 10) || 50;
+        const afterSeq = afterRaw !== null ? Number.parseInt(afterRaw, 10) : -1;
+        // Go ReadNodesPage strictly returns ASC starting from seq > afterSeq
+        const filtered =
+          afterRaw !== null
+            ? allRecords.filter((r) => r.seq > afterSeq)
+            : allRecords;
+        const slice = filtered.slice(0, limit);
+        const hasMore = filtered.length > limit;
+        return new Response(
+          JSON.stringify({
+            session_id: session.id,
+            items: slice,
+            has_more: hasMore,
+            next_cursor: hasMore ? String(slice.at(-1)?.seq ?? 0) : null,
+            head_seq: 85,
+          }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json; charset=utf-8' },
+          },
+        );
+      }
+      return innerFetch(input, init);
+    };
+
+    const sink = new FakeSink();
+    renderWithProviders(
+      <NotificationSinkContext.Provider value={sink}>
+        <NotificationHost isForeground={() => false} />
+        <p>ready</p>
+      </NotificationSinkContext.Provider>,
+      { shell },
+    );
+
+    await started(backend);
+    getPrefsActions().setNotification('answer', true);
+
+    backend.startRun(session.id, 'run-long-1');
+    backend.endRun(session.id, 'completed');
+
+    await waitFor(() => {
+      expect(sink.shown).toHaveLength(1);
+    });
+    // First page must jump to after_seq = 55 - 30 = 25, then chase has_more_after -> after_seq = 75 to reach seq 85
+    expect(recordQueries[0]).toEqual({ after_seq: '25', limit: '50' });
+    expect(recordQueries[1]).toEqual({ after_seq: '75', limit: '50' });
+    expect(sink.shown[0]?.body).toBe('第 85 条最新尾部真实回复');
+
+    // Now mark session muted on server while cached session is stale (muted: false):
+    // fresh getSession must suppress notification and avoid extra /records fetches
+    const queriesBeforeMuted = recordQueries.length;
+    serverMuted = true;
+    // Ensure cache holds stale unmuted snapshot before event arrives
+    expect(queryKeys.session(session.id)).toBeDefined();
+    backend.startRun(session.id, 'run-long-muted');
+    backend.endRun(session.id, 'completed');
+
+    await waitFor(() => {
+      expect(
+        backend.requests.filter(
+          (r) => r.method === 'GET' && r.path === `/v1/sessions/${session.id}`,
+        ).length,
+      ).toBeGreaterThanOrEqual(2);
+    });
+    expect(sink.shown).toHaveLength(1);
+    expect(recordQueries.length).toBe(queriesBeforeMuted);
   });
 });

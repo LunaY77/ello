@@ -105,8 +105,8 @@ describe('HomeView (C08) & MissionControl & Workbench Dialogs', () => {
     expect(getOverlaysState().dialog).toBe('add-project');
     getOverlaysActions().openDialog(null);
 
-    // Dismissing readiness card falls back to minimalist Create first Bot trigger
-    await user.click(screen.getByTestId('home-readiness-dismiss'));
+    // Step 3 also exposes uniform Skip control that cleanly dismisses readiness card
+    await user.click(screen.getByTestId('home-readiness-skip-bot'));
     expect(screen.queryByTestId('home-readiness-card')).toBeNull();
     expect(screen.getByTestId('home-create-first-bot')).toBeInTheDocument();
   });
