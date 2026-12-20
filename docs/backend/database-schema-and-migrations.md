@@ -81,7 +81,7 @@ sequenceDiagram
 `00005_connector_audit_logs.sql` 以 `NO TRANSACTION` 配合 `PRAGMA foreign_keys = OFF` + `BEGIN IMMEDIATE` 原子完成两项 Schema 演进：
 
 1. **新增 `connector_audit_logs` 表（第 44 张表）**：
-   - 核心字段：`id`（`TEXT PRIMARY KEY NOT NULL`，前缀 `caud_`）、`connector_id`（外键关联 `connectors(id) ON DELETE SET NULL`）、`connector_kind`（如 `github`）、`bot_id`、`bot_name`、`session_id`、`run_id`、`operation`（如 `status`、`pr.view`、`watch_pr`、`unwatch`）、`target_ref`（如 `LunaY77/ello#363`）、`outcome`（`CHECK (outcome IN ('allowed', 'denied', 'error'))`）、`detail` 与 `created_at`。
+   - 核心字段：`id`（`TEXT PRIMARY KEY NOT NULL`，前缀 `caud_`）、`connector_id`（外键关联 `connectors(id) ON DELETE SET NULL`）、`connector_kind`（如 `github`）、`bot_id`、`bot_name`、`session_id`、`run_id`、`operation`（如 `github.status`、`github.pr_view`、`github.watch_pr`、`github.unwatch_pr`）、`target_ref`（如 `LunaY77/ello#363`）、`outcome`（`CHECK (outcome IN ('allowed', 'denied', 'error'))`）、`detail` 与 `created_at`。
    - 四条倒序分页索引：
      - `idx_connector_audit_logs_created (created_at DESC, id DESC)`：全局时间倒序翻页；
      - `idx_connector_audit_logs_bot_created (bot_id, created_at DESC, id DESC)`：按 Bot 筛选与 Agent 自身审计自查；

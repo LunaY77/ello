@@ -18,7 +18,7 @@ cp config.example.yaml config.yaml
 - **宿主机或容器内网关**：如果通过 OpenAI 兼容网关访问模型，网关在 Linux 宿主机时可将 `OPENAI_BASE_URL` 指向 `http://host.docker.internal:3425/v1`（样例已映射 `host-gateway`）。注意只监听 `127.0.0.1` 的宿主机网关无法从 Docker bridge 到达，应监听容器网桥地址并仅放行受信容器，切勿改成公网监听；网关在另一容器时让两个服务加入同一受信网络并使用网关服务名与容器端口。
 - **外部渠道连接器（飞书等）**：不在 `config.yaml` 中静态声明渠道。服务启动后，通过桌面端「连接器」页面或 `POST /v1/connectors` 热创建与管理（飞书应用权限要求见 [Mac 部署](../launchd/README.md)）。
 - **外部 CLI Harness 说明**：默认镜像不预装 Claude Code / Codex / Agy 等外部 CLI。原生引擎（`native`）与 `ello-server serve` 控制面开箱即用；如需在容器内调用外部 CLI，请基于本镜像构建包含对应二进制的派生镜像。
-- **数据库与自动迁移**：控制面使用 SQLite WAL（43 张表），启动时自动执行内置 `goose` 迁移，并强制单写连接池（`writer_max_open_conns: 1`）与多读连接池（`reader_max_open_conns: 4`）。升级前请先备份数据卷。
+- **数据库与自动迁移**：控制面使用 SQLite WAL（44 张表），启动时自动执行内置 `goose` 迁移，并强制单写连接池（`writer_max_open_conns: 1`）与多读连接池（`reader_max_open_conns: 4`）。升级前请先备份数据卷。
 
 ```sh
 docker compose build

@@ -186,7 +186,7 @@ erDiagram
         string bot_name
         string session_id
         string run_id
-        string operation "status | pr.view | watch_pr | unwatch"
+        string operation "github.status | github.pr_view | github.watch_pr | github.unwatch_pr"
         string target_ref "如 owner/repo#number"
         string outcome "allowed | denied | error"
         string detail

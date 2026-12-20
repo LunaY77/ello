@@ -114,7 +114,7 @@ sequenceDiagram
    ```json
    {
      "ok": false,
-     "error_code": "VALIDATION_ERROR",
+     "error_code": "INVALID_REQUEST",
      "message": "Memory scope 'personal' is not supported; use 'bot' or 'project'.",
      "usage_hint": "ello memory write --topic '<topic>' (--content '<md>' | --content-file <path> | --stdin) [--expected-revision '<rev>'] [--scope bot|project] --json"
    }

@@ -37,7 +37,7 @@
 
 1. **`SOUL.md` Diff 审批卡（`SoulEditProposalCard`）**：
    - 运行中的 Bot 需要修订自身人设时，先用 `ello bot soul show` 读取当前正文与 SHA-256 摘要，再通过 `ello bot soul propose-edit` 提交新全文与修改理由；控制面计算标准 Unified Diff 与 `+added / -removed` 行数，写入 `inbox_items (kind = 'soul_edit')` 并在当前会话插入 `system.notice (code = 'bot.soul_proposal')`。
-   - 对话流原位渲染 `SoulEditProposalCard`：顶部展示 Bot 纯名、修改理由与增删行统计；Diff 预览区自带行号（超过 `10` 行默认折叠，支持一键展开查看完整 Diff）；底部提供 **「批准更新」** 与 **「拒绝」**，点击后调用 `POST /v1/inbox/:inbox_id/resolve`（`{ kind: "soul_edit", decision: "allow" | "deny" }`）。
+   - 对话流原位渲染 `SoulEditProposalCard`：顶部展示 Bot 纯名、修改理由与增删行统计；Diff 预览区自带行号（超过 `10` 行默认折叠，支持一键展开查看完整 Diff）；底部提供 **「批准并更新 SOUL.md」** 与 **「拒绝」**，点击后调用 `POST /v1/inbox/:inbox_id/resolve`（`{ kind: "soul_edit", decision: "allow" | "deny" }`）。
    - 批准时控制面校验 `base_sha256` 一致后原子落盘 `SOUL.md` 并更新 `bots.soul_revision`（若期间已被其他编辑改写则返回 `409` 并在卡片原位弹出刷新提示条）；审批完成后卡片以平滑过渡坍缩为 **`34px`** 单行记录（如 `已批准更新 <Bot> 的 SOUL.md (+N -M)` 或 `已拒绝更新 <Bot> 的 SOUL.md`），点击仍可随时展开回看历史只读 Diff。
 2. **双入口打开唯一 `PromptContextTab`**：
    - 点击右栏 `SOUL.md` 卡片右上角「预览完整提示词」或点击输入框底部上下文进度胶囊（`ContextPopover` →「查看完整上下文」），均在当前 Bot Space 右分屏打开（或原地复用）唯一的 `PromptContextTab` 标签。
