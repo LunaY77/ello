@@ -438,17 +438,78 @@ describe('HostBridgeClient', () => {
       });
 
       await appHandle.start();
-      // Wait one microtask tick for async ticketProvider resolution
-      await new Promise((resolve) => setTimeout(resolve, 10));
-
-      expect(appHandle.hostBridge).not.toBeNull();
-      expect(sockets).toHaveLength(1);
-      expect(sockets[0]?.url).toBe(
-        'ws://127.0.0.1:19421/v1/hosts/bridge?ticket=fresh-hb-ticket',
-      );
+      await vi.waitFor(() => {
+        expect(appHandle.hostBridge).not.toBeNull();
+        expect(sockets).toHaveLength(1);
+        expect(sockets[0]?.url).toBe(
+          'ws://127.0.0.1:19421/v1/hosts/bridge?ticket=fresh-hb-ticket',
+        );
+      });
       await appHandle.dispose();
     } finally {
       rmSync(tempHome, { recursive: true, force: true });
     }
+  });
+
+  it('fails closed with SCREENSHOT_TOO_LARGE when screenshot remains above the 2 MiB WS frame budget', async () => {
+    const mock = createMockElectronRuntime();
+    const windowManager = new WindowManager(mock.runtime);
+    await windowManager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+    await windowManager.createTab({
+      browserTabId: 'btab_huge_shot',
+      profileId: 'default',
+      url: 'https://example.com/huge',
+    });
+
+    const hugeDataUrl = `data:image/png;base64,${'A'.repeat(1_600_000)}`;
+    vi.spyOn(windowManager, 'captureTabScreenshotResult').mockResolvedValue({
+      url: 'https://example.com/huge',
+      title: 'Huge Page',
+      dataUrl: hugeDataUrl,
+      width: 3840,
+      height: 2160,
+    });
+    vi.spyOn(windowManager, 'getLease').mockReturnValue(null);
+
+    const cdpProxy = new CdpWsProxy(windowManager);
+    await cdpProxy.start();
+    const sockets: FakeWebSocket[] = [];
+    const client = new HostBridgeClient({
+      bridgeUrl: 'ws://127.0.0.1:18421/v1/hosts/bridge',
+      ticket: 't',
+      hostId: 'desktop_darwin',
+      autoReconnect: false,
+      windowManager,
+      cdpProxy,
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+    client.connect();
+    const ws = sockets[0];
+    ws?.simulateOpen();
+    ws?.simulateMessage({
+      jsonrpc: '2.0',
+      id: 'srv-huge-shot',
+      method: 'browser.action',
+      params: {
+        browser_tab_id: 'btab_huge_shot',
+        action: 'screenshot',
+      },
+    });
+    await vi.waitFor(() => {
+      const resp = ws?.sent
+        .map((raw) => JSON.parse(raw) as { id?: string; result?: unknown })
+        .find((frame) => frame.id === 'srv-huge-shot');
+      expect(resp?.result).toMatchObject({
+        ok: false,
+        error_code: 'SCREENSHOT_TOO_LARGE',
+      });
+    });
+
+    client.dispose();
+    await cdpProxy.close();
   });
 });

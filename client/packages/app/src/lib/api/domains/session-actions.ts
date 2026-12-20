@@ -23,6 +23,22 @@ import type {
   StopSessionResponse,
 } from '../types';
 
+/** 原子审批/决议动作枚举（对齐后端单事务 `ResolveBotOffer`，不修改生成的 `schema.d.ts`）。 */
+export type BotOfferResolveAction = 'accept' | 'approve' | 'dismiss' | 'reopen';
+
+/** 对 `ResolveBotOfferRequest` 的窄可选扩展：支持传入 `action` 触发服务端单事务原子创建。 */
+export type ResolveBotOfferRequestCompat = ResolveBotOfferRequest & {
+  action?: BotOfferResolveAction;
+};
+
+/** 对 `ResolveBotOfferResponse` 的窄可选扩展：兼容后端单事务原子创建返回的 `status: "accepted"`。 */
+export type ResolveBotOfferResponseCompat = Omit<
+  ResolveBotOfferResponse,
+  'status'
+> & {
+  status?: ResolveBotOfferResponse['status'] | 'accepted';
+};
+
 /**
  * 会话运行控制与分支编排接口：
  * 停止/取消/恢复/压缩、Rewind/Restore、Fork/分支列表、Side Chat 晋升与合并、以及 Handover 交接。
@@ -204,15 +220,13 @@ export function createSessionActionsApi(transport: ApiTransport) {
     resolveBotOffer: (
       sid: string,
       offerId: string,
-      body: ResolveBotOfferRequest,
+      body: ResolveBotOfferRequestCompat,
       signal?: AbortSignal,
-    ): Promise<ResolveBotOfferResponse> => {
-      return transport.unwrap(
-        transport.client.POST('/v1/sessions/{sid}/bot-offers/{offer_id}', {
-          params: { path: { sid, offer_id: offerId } },
-          body,
-          signal,
-        }),
+    ): Promise<ResolveBotOfferResponseCompat> => {
+      return transport.requestJson<ResolveBotOfferResponseCompat>(
+        'POST',
+        `/v1/sessions/${encodeURIComponent(sid)}/bot-offers/${encodeURIComponent(offerId)}`,
+        { body, signal },
       );
     },
   };

@@ -3596,11 +3596,16 @@ export class FakeBackend {
     if (sub === 'bot-offers' && subId && req.method === 'POST') {
       const offerId = decodeURIComponent(subId);
       const body = (req.body ?? {}) as {
+        action?: string;
         status?: 'pending' | 'created' | 'dismissed';
         created_bot_id?: string | null;
         created_bot_name?: string | null;
         created_bot_avatar_ref?: string | null;
       };
+      // 对齐旧版 dev 控制面严格绑定行为：未传 status 且传入 action 时零副作用返回 422。
+      if (body.action !== undefined && !body.status) {
+        return jsonErr(422, 'VALIDATION_ERROR', 'json: unknown field "action"');
+      }
       const status = body.status ?? 'pending';
       const resolvedAt = this.stamp();
       const seq = this.appendRecord(sid, {

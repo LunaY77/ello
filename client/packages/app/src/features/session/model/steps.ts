@@ -103,6 +103,7 @@ function cloneState(prev: BuilderState): BuilderState {
 }
 
 function parseOfferStatus(raw: unknown): BotOfferStatus {
+  if (raw === 'accepted') return 'created';
   return raw === 'created' || raw === 'dismissed' || raw === 'pending'
     ? raw
     : 'pending';

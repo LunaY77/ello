@@ -31,7 +31,7 @@ import {
   useShell,
 } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import type { BotOfferStatus, HarnessId } from '@/lib/api';
+import { ApiError, type BotOfferStatus, type HarnessId } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { navigateBot } from '@/lib/navigation';
 import { getOverlaysActions } from '@/store/overlays';
@@ -152,19 +152,36 @@ export function BotCreateOfferCard({
     if (!shell || busy) return;
     setBusy(true);
     try {
-      // 优先对接服务端单事务原子 ResolveBotOffer（自动建 Bot + 授予 connector_ids + 空闲唤醒）；
-      // 若当前控制面尚未升级原子创建（返回 created_bot_id 为空），平滑兼容既有分步创建链路。
-      const atomicResolved = await shell.api.resolveBotOffer(
-        sessionId,
-        step.offerId,
-        { status: 'created' },
-      );
+      let finalBotId: string | null = null;
+      let finalBotName: string | null = null;
+      let finalBotAvatarRef: string | null = null;
+      let shouldFallbackLegacy = false;
 
-      let finalBotId = atomicResolved.created_bot_id?.trim() || null;
-      let finalBotName = atomicResolved.created_bot_name?.trim() || null;
-      let finalBotAvatarRef = atomicResolved.created_bot_avatar_ref ?? null;
+      try {
+        // 优先单次调用服务端原子批准契约（`action: 'accept'`，绝不预写 `status: 'created'`）：
+        // - 升级后端（单事务原子创建）会建 Bot + 授予 `connector_ids` ACL + 落盘 `accepted` + 空闲唤醒并返回 `created_bot_id`；
+        // - 旧版后端（严格 JSON 绑定）会在业务逻辑前零副作用返回 HTTP 400/422，仅此时才走分步降级；
+        // - 409 Conflict / 5xx / 网络错误等直接抛给外层 toast 并保留 `pending`，绝不双写或损毁 Offer 状态。
+        const atomicResolved = await shell.api.resolveBotOffer(
+          sessionId,
+          step.offerId,
+          { action: 'accept' },
+        );
+        finalBotId = atomicResolved.created_bot_id?.trim() || null;
+        finalBotName = atomicResolved.created_bot_name?.trim() || null;
+        finalBotAvatarRef = atomicResolved.created_bot_avatar_ref ?? null;
+      } catch (atomicError: unknown) {
+        if (
+          atomicError instanceof ApiError &&
+          (atomicError.status === 400 || atomicError.status === 422)
+        ) {
+          shouldFallbackLegacy = true;
+        } else {
+          throw atomicError;
+        }
+      }
 
-      if (!finalBotId) {
+      if (shouldFallbackLegacy) {
         const created = await shell.api.createBot({
           name: proposal.name,
           role: proposal.role?.trim() || proposal.name,

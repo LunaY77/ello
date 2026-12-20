@@ -752,7 +752,11 @@ export class HostBridgeClient {
   private sendSuccessResponse(id: string | number, result: unknown): void {
     const socket = this.ws;
     if (!socket || !this.connected) return;
-    socket.send(JSON.stringify({ jsonrpc: '2.0', id, result }));
+    try {
+      socket.send(JSON.stringify({ jsonrpc: '2.0', id, result }));
+    } catch {
+      // socket may close concurrently while async RPC completes
+    }
   }
 
   private sendErrorResponse(
@@ -762,8 +766,12 @@ export class HostBridgeClient {
   ): void {
     const socket = this.ws;
     if (!socket || !this.connected) return;
-    socket.send(
-      JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } }),
-    );
+    try {
+      socket.send(
+        JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } }),
+      );
+    } catch {
+      // socket may close concurrently while async RPC rejects
+    }
   }
 }

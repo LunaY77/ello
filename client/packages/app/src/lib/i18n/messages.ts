@@ -1048,11 +1048,6 @@ export const MESSAGES = {
     'Terminal "{name}" has a running process. Closing stops the process and clears its history.',
   ],
   'term.closeActiveConfirm': ['终止并关闭', 'Stop & close'],
-  'term.closeViewOnly': ['仅关闭视图', 'Close view only'],
-  'term.closeAttachedDesc': [
-    '终端“{name}”已附着到后台 Agent 会话。仅关闭视图会保留后台进程继续运行，终止并关闭则会结束该终端进程。',
-    'Terminal "{name}" is attached to a background Agent session. Closing the view keeps it running in the background; stopping terminates the process.',
-  ],
   'term.emptyTitle': ['没有打开的终端', 'No open terminals'],
   'term.emptyDesc': [
     '创建一个新的交互式 PTY 终端以运行测试、构建或调试服务。',

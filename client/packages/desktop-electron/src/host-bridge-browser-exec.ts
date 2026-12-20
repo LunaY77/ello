@@ -596,38 +596,60 @@ export async function executeHostBridgeBrowserSnapshot(
   });
 }
 
+const BRIDGE_JPEG_FALLBACK_QUALITIES = [80, 50, 30] as const;
+
+type BoundedScreenshotResult =
+  | { ok: true; captured: BrowserScreenshotResult }
+  | { ok: false; code: 'SCREENSHOT_TOO_LARGE'; message: string };
+
 async function captureBoundedScreenshotForBridge(
   windowManager: WindowManager,
   browserTabId: string,
-): Promise<BrowserScreenshotResult> {
+): Promise<BoundedScreenshotResult> {
   const captured = await windowManager.captureTabScreenshotResult(browserTabId);
   if (captured.dataUrl.length <= MAX_INLINE_SCREENSHOT_DATA_URL_CHARS) {
-    return captured;
+    return { ok: true, captured };
   }
-  // 高分屏 PNG 超出 2 MiB WebSocket 帧安全余量时，经受控 CDP 降级为 JPEG(quality=80) 保障零断连。
+  // 高分屏 PNG 超出 2 MiB WebSocket 帧安全余量时，经受控 CDP 逐级降质为 JPEG(80 -> 50 -> 30)；
+  // 若降质后仍超限或 CDP 不可用，绝不把超限原 PNG 发回 WS（避免触发服务端 ReadLimit 断连），而是显式报错。
   const lease = windowManager.getLease(browserTabId);
-  if (!lease) {
-    return captured;
-  }
-  const consumerId = `hb-shot-${String(Date.now())}`;
-  try {
-    lease.acquire(consumerId);
-    const res = (await lease.sendCommand('Page.captureScreenshot', {
-      format: 'jpeg',
-      quality: 80,
-    })) as { data?: unknown } | null;
-    if (res && typeof res.data === 'string' && res.data.length > 0) {
-      return {
-        ...captured,
-        dataUrl: `data:image/jpeg;base64,${res.data}`,
-      };
+  if (lease) {
+    const consumerId = `hb-shot-${String(Date.now())}`;
+    let acquired = false;
+    try {
+      lease.acquire(consumerId);
+      acquired = true;
+      for (const quality of BRIDGE_JPEG_FALLBACK_QUALITIES) {
+        const res = (await lease.sendCommand('Page.captureScreenshot', {
+          format: 'jpeg',
+          quality,
+        })) as { data?: unknown } | null;
+        if (res && typeof res.data === 'string' && res.data.length > 0) {
+          const dataUrl = `data:image/jpeg;base64,${res.data}`;
+          if (dataUrl.length <= MAX_INLINE_SCREENSHOT_DATA_URL_CHARS) {
+            return {
+              ok: true,
+              captured: {
+                ...captured,
+                dataUrl,
+              },
+            };
+          }
+        }
+      }
+    } catch {
+      // CDP 降质失败时 fall through 至下方结构化 SCREENSHOT_TOO_LARGE，严禁回传超限原图。
+    } finally {
+      if (acquired) {
+        lease.release(consumerId);
+      }
     }
-  } catch {
-    // 若 CDP 不可用则返回原 PNG 结果，由调用方兜底处理。
-  } finally {
-    lease.release(consumerId);
   }
-  return captured;
+  return {
+    ok: false,
+    code: 'SCREENSHOT_TOO_LARGE',
+    message: `Captured screenshot exceeds HostBridge 2 MiB frame safety budget (${String(captured.dataUrl.length)} chars > ${String(MAX_INLINE_SCREENSHOT_DATA_URL_CHARS)} chars even after JPEG compression).`,
+  };
 }
 
 /**
@@ -698,10 +720,14 @@ export async function executeHostBridgeBrowserAction(
   );
 
   if (action === 'screenshot') {
-    const captured = await captureBoundedScreenshotForBridge(
+    const shotResult = await captureBoundedScreenshotForBridge(
       deps.windowManager,
       browserTabId,
     );
+    if (!shotResult.ok) {
+      return buildErrorOutput(tabSnap, shotResult.code, shotResult.message);
+    }
+    const { captured } = shotResult;
     return buildSuccessOutput(tabSnap, {
       output: captured.dataUrl,
       url: captured.url || tabSnap.url,
