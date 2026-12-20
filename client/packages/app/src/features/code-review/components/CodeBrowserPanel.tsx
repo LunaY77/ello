@@ -598,12 +598,18 @@ export function CodeBrowserPanel({
 
       // 未物化草稿态（sessionId === null）：服务端 code_comments.session_id 为 NOT NULL，
       // 严禁发送缺 session_id 的 POST /v1/code-comments（会触发 422），改为本地草稿暂存，待首条消息建会话后再持久化关联。
+      const targetWorktreeId = activeWorktreeId ?? effectiveWorktreeId;
+      const targetProjectId =
+        sessionProjectId ??
+        bootstrapWorktrees.find((wt) => wt.id === targetWorktreeId)
+          ?.project_id ??
+        null;
       if (!normalizedSessionId) {
         const draftId = `${DRAFT_CODE_COMMENT_PREFIX}${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
         getComposerDraftsActions().addDraftCodeComment(activeSessionKey, {
           id: draftId,
-          worktree_id: effectiveWorktreeId,
-          project_id: sessionProjectId ?? null,
+          worktree_id: targetWorktreeId,
+          project_id: targetProjectId,
           file_path: file,
           side: commentSide,
           start_line: editing.start,
@@ -623,8 +629,8 @@ export function CodeBrowserPanel({
       try {
         await shell.api.createCodeComment({
           session_id: normalizedSessionId,
-          worktree_id: effectiveWorktreeId,
-          project_id: sessionProjectId ?? null,
+          worktree_id: targetWorktreeId,
+          project_id: targetProjectId,
           file_path: file,
           side: commentSide,
           start_line: editing.start,
@@ -645,6 +651,8 @@ export function CodeBrowserPanel({
     },
     [
       activeSessionKey,
+      activeWorktreeId,
+      bootstrapWorktrees,
       editing,
       effectiveWorktreeId,
       file,

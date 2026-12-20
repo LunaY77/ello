@@ -705,4 +705,65 @@ func TestNeedsYouUnifiedLifecycleScopeAndGates(t *testing.T) {
 	}
 }
 
+func TestAttachmentUploadImageMagicByteVerification(t *testing.T) {
+	ctx := context.Background()
+	store, err := workitem.NewAttachmentStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAttachmentStore: %v", err)
+	}
+
+	pngMagic := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R'}
+	jpegMagic := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00}
+	gifMagic := []byte("GIF89a\x01\x00\x01\x00\x00\x00\x00;")
+	webpMagic := []byte("RIFF\x1a\x00\x00\x00WEBPVP8 \x0e\x00\x00\x00")
+	bmpMagic := []byte{'B', 'M', 0x36, 0x00, 0x00, 0x00}
+	icoMagic := []byte{0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x10, 0x10}
+
+	cases := []struct {
+		name       string
+		filename   string
+		declaredCT string
+		data       []byte
+		wantMIME   string
+	}{
+		{"real png", "shot.png", "image/png", pngMagic, "image/png"},
+		{"real jpeg", "photo.jpg", "image/jpeg", jpegMagic, "image/jpeg"},
+		{"real gif", "anim.gif", "", gifMagic, "image/gif"},
+		{"real webp", "hero.webp", "", webpMagic, "image/webp"},
+		{"real bmp", "scan.bmp", "", bmpMagic, "image/bmp"},
+		{"real ico", "fav.ico", "", icoMagic, "image/x-icon"},
+		{"jpeg bytes with png ext uses real magic", "disguised.png", "image/png", jpegMagic, "image/jpeg"},
+		{"spoofed png carrying plain text", "fake.png", "image/png", []byte("not really a png"), "application/octet-stream"},
+		{"spoofed jpg carrying html", "fake.jpg", "image/jpeg", []byte("<html><script>alert(1)</script></html>"), "application/octet-stream"},
+		{"spoofed png carrying svg", "fake.png", "image/png", []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`), "application/octet-stream"},
+		{"spoofed bin declaring image/png", "payload.bin", "image/png", []byte{0x00, 0x01, 0x02, 0x03, 0x04}, "application/octet-stream"},
+		{"svg ext with real png bytes stays downgraded", "icon.svg", "image/png", pngMagic, "application/octet-stream"},
+		{"html ext stays downgraded", "page.html", "text/html", []byte("<h1>hi</h1>"), "application/octet-stream"},
+		{"js ext stays downgraded", "app.js", "application/javascript", []byte("console.log(1)"), "application/octet-stream"},
+		{"xml ext stays downgraded", "data.xml", "application/xml", []byte("<root/>"), "application/octet-stream"},
+		{"plain text preserved", "notes.txt", "text/plain", []byte("hello world"), "text/plain; charset=utf-8"},
+		{"markdown preserved", "readme.md", "", []byte("# Title\nbody"), "text/plain; charset=utf-8"},
+		{"json preserved", "spec.json", "application/json", []byte(`{"ok":true}`), "application/json"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			view, saveErr := store.Save(ctx, "witem_mime_test", tc.filename, tc.declaredCT, tc.data)
+			if saveErr != nil {
+				t.Fatalf("Save(%s): %v", tc.filename, saveErr)
+			}
+			if view.ContentType != tc.wantMIME {
+				t.Fatalf("Save(%s) ContentType = %q, want %q", tc.filename, view.ContentType, tc.wantMIME)
+			}
+			readView, readErr := store.ReadBase64(ctx, "witem_mime_test", view.Filename)
+			if readErr != nil {
+				t.Fatalf("ReadBase64(%s): %v", view.Filename, readErr)
+			}
+			if readView.ContentType != tc.wantMIME {
+				t.Fatalf("ReadBase64(%s) ContentType = %q, want %q", view.Filename, readView.ContentType, tc.wantMIME)
+			}
+		})
+	}
+}
+
 func strPtr(v string) *string { return &v }

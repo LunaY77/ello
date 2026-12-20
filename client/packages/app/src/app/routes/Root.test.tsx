@@ -1,7 +1,8 @@
-import { screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import { BotSpaceWorkspace } from './BotSpaceWorkspace';
 import RootRoute from './Root';
 
 import {
@@ -10,6 +11,7 @@ import {
   hasPtyPoolEntry,
   usePtyStore,
 } from '@/features/workspace-panel';
+import { getComposerDraftsActions } from '@/store/composer-drafts';
 import { getPrefsActions, getPrefsState } from '@/store/prefs';
 import {
   botSpaceKey,
@@ -18,7 +20,7 @@ import {
   resetWorkbenchState,
 } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
-import { SEED_BOT_IDS } from '@/testing/fake-seed';
+import { SEED_BOT_IDS, SEED_WORKTREE_IDS } from '@/testing/fake-seed';
 import {
   createTestShell,
   renderWithProviders,
@@ -95,5 +97,137 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
           r.method === 'DELETE' && r.path === `/v1/terminals/${attachedTermId}`,
       ),
     ).toBe(false);
+  });
+
+  it('stages split CodeBrowserPanel comments onto a draft sub-session instead of Home and persists them onto the new sub-session on first message submit', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const botId = SEED_BOT_IDS.devLead;
+    const devLead = backend.bots.find((b) => b.id === botId);
+    if (!devLead?.home_session_id) {
+      throw new Error(
+        'expected seeded devLead bot with existing home_session_id',
+      );
+    }
+    const homeSessionId = devLead.home_session_id;
+    const sampleFile = 'python/ello/agents/__init__.py';
+
+    const wb = getWorkbenchActions();
+    wb.openHomeTab(botId);
+    const draftTab = wb.openDraftTab(botId, '新子会话', 'primary');
+    getComposerDraftsActions().clearDraft(`draft:${draftTab.id}`);
+    wb.openToolTab(
+      botId,
+      {
+        kind: 'file',
+        title: '__init__.py',
+        filePath: sampleFile,
+        worktreeId: SEED_WORKTREE_IDS.elloMain,
+        // 模拟极端情况：即使代码标签此前残留了 Home 的 sessionId，与草稿子会话配对时也绝不能错绑进 Home
+        sessionId: homeSessionId,
+      },
+      'secondary',
+    );
+    const spaceKey = botSpaceKey(botId);
+    const layout = getWorkbenchState().spacesByKey[spaceKey];
+    if (!layout) throw new Error('expected space layout');
+
+    renderWithProviders(
+      <BotSpaceWorkspace
+        spaceKey={spaceKey}
+        spaceKind="bot"
+        botId={botId}
+        layout={layout}
+        onFocusPane={() => {}}
+        onMoveTabAcrossPanes={() => {}}
+        onCreateTab={() => {}}
+        onSetSplitRatio={() => {}}
+        onResetSplitRatio={() => {}}
+      />,
+      {
+        route: `/b/${botId}`,
+        shell: createTestShell(backend),
+      },
+    );
+
+    const secondaryPane = screen.getByTestId('space-pane-secondary');
+    const line14 = await waitFor(() => {
+      const el = secondaryPane.querySelector<HTMLElement>(
+        '.code-line[data-line="14"]',
+      );
+      if (!el) throw new Error('line 14 not mounted');
+      return el;
+    });
+
+    // 1. 在右分屏添加代码批注：必须进入草稿暂存区，绝不向 Home 会话 POST /v1/code-comments
+    fireEvent.pointerDown(line14, { button: 0 });
+    fireEvent.pointerUp(window);
+    await user.click(
+      within(secondaryPane).getByRole('button', { name: '批注' }),
+    );
+    const commentEditor =
+      within(secondaryPane).getByPlaceholderText('写下批注…');
+    await user.type(commentEditor, '新子会话专属代码批注');
+    await user.click(
+      within(secondaryPane).getByRole('button', { name: '保存' }),
+    );
+
+    expect(
+      await within(secondaryPane).findByText('新子会话专属代码批注'),
+    ).toBeInTheDocument();
+    expect(
+      backend.requests.filter(
+        (r) => r.method === 'POST' && r.path === '/v1/code-comments',
+      ),
+    ).toHaveLength(0);
+    expect(
+      backend.codeComments.some(
+        (c) =>
+          c.session_id === homeSessionId && c.body === '新子会话专属代码批注',
+      ),
+    ).toBe(false);
+
+    // 2. 在左分屏新建子会话草稿发送首条消息：必须建新 project 会话并把批注落盘关联到新子会话
+    const primaryPane = screen.getByTestId('space-pane-primary');
+    const sendBtn = await waitFor(() => {
+      const btn = within(primaryPane).getByRole('button', { name: '发送' });
+      expect(btn).toBeEnabled();
+      return btn;
+    });
+    await user.click(sendBtn);
+
+    await waitFor(() => {
+      expect(
+        backend.requests.some(
+          (r) => r.method === 'POST' && r.path === '/v1/code-comments',
+        ),
+      ).toBe(true);
+    });
+
+    const createSessionReq = backend.requests.find(
+      (r) => r.method === 'POST' && r.path === '/v1/sessions',
+    );
+    expect(createSessionReq?.body).toMatchObject({
+      bot_id: botId,
+      session_kind: 'project',
+    });
+
+    const createdComment = backend.codeComments.find(
+      (c) => c.body === '新子会话专属代码批注',
+    );
+    expect(createdComment).toBeDefined();
+    expect(createdComment?.session_id).not.toBe(homeSessionId);
+
+    const sendMsgReq = backend.requests.find(
+      (r) =>
+        r.method === 'POST' &&
+        r.path === `/v1/sessions/${createdComment?.session_id}/messages`,
+    );
+    const sendMsgBody = sendMsgReq?.body as
+      { parts?: Array<{ type?: string; comment_ids?: string[] }> } | undefined;
+    expect(sendMsgBody?.parts).toContainEqual({
+      type: 'code_comment_batch',
+      comment_ids: [createdComment?.id],
+    });
   });
 });

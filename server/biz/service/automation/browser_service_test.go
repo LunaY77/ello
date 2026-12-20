@@ -469,6 +469,159 @@ func TestNavigationURLSecurityMatrix(t *testing.T) {
 	}
 }
 
+func TestNavigationURLAncestorSymlinkAndInteriorEscape(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlink ancestor test; Windows NTFS junctions are covered in browser_junction_windows_test.go")
+	}
+	baseDir := t.TempDir()
+	realHome := filepath.Join(baseDir, "real_home")
+	worktreesRoot := filepath.Join(realHome, "worktrees")
+	wtDir := filepath.Join(worktreesRoot, "proj", "wt1")
+	if err := os.MkdirAll(wtDir, 0o755); err != nil {
+		t.Fatalf("mkdir wtDir: %v", err)
+	}
+	indexFile := filepath.Join(wtDir, "index.html")
+	if err := os.WriteFile(indexFile, []byte("<h1>hello</h1>"), 0o644); err != nil {
+		t.Fatalf("write index.html: %v", err)
+	}
+	// Sibling sensitive file outside worktreesRoot (simulating $ELLO_HOME/ello.db).
+	secretDB := filepath.Join(realHome, "ello.db")
+	if err := os.WriteFile(secretDB, []byte("sqlite-secret"), 0o600); err != nil {
+		t.Fatalf("write ello.db: %v", err)
+	}
+	// Ancestor symlink simulating macOS /tmp -> /private/tmp.
+	aliasHome := filepath.Join(baseDir, "alias_home")
+	if err := os.Symlink(realHome, aliasHome); err != nil {
+		t.Fatalf("symlink aliasHome: %v", err)
+	}
+	aliasWorktreesRoot := filepath.Join(aliasHome, "worktrees")
+	aliasIndexFile := filepath.Join(aliasWorktreesRoot, "proj", "wt1", "index.html")
+
+	toFileURI := func(p string) string {
+		return "file:///" + strings.TrimPrefix(filepath.ToSlash(p), "/")
+	}
+
+	// 1. Legitimate managed files MUST pass across real/alias root combinations.
+	for _, tc := range []struct {
+		name  string
+		uri   string
+		roots []string
+	}{
+		{"alias URI with canonical root", toFileURI(aliasIndexFile), []string{worktreesRoot}},
+		{"canonical URI with alias root", toFileURI(indexFile), []string{aliasWorktreesRoot}},
+		{"alias URI with alias root", toFileURI(aliasIndexFile), []string{aliasWorktreesRoot}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := browser.ValidateNavigationURL(tc.uri, tc.roots, false); err != nil {
+				t.Fatalf("expected managed local file:// allowed (%s), got %v", tc.uri, err)
+			}
+		})
+	}
+
+	// 2. Also verify actual macOS /tmp -> /private/tmp when /tmp is a symlink.
+	if fi, err := os.Lstat("/tmp"); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		macTmpDir, err := os.MkdirTemp("/tmp", "ello-browser-url-*")
+		if err != nil {
+			t.Fatalf("MkdirTemp under /tmp: %v", err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(macTmpDir) })
+		macWT := filepath.Join(macTmpDir, "worktrees", "p", "w")
+		if err := os.MkdirAll(macWT, 0o755); err != nil {
+			t.Fatalf("mkdir macWT: %v", err)
+		}
+		macHTML := filepath.Join(macWT, "index.html")
+		if err := os.WriteFile(macHTML, []byte("<h1>mac</h1>"), 0o644); err != nil {
+			t.Fatalf("write macHTML: %v", err)
+		}
+		realMacRoot, err := filepath.EvalSymlinks(filepath.Join(macTmpDir, "worktrees"))
+		if err != nil {
+			t.Fatalf("EvalSymlinks macTmpDir: %v", err)
+		}
+		aliasMacRoot := filepath.Join(macTmpDir, "worktrees")
+		if err := browser.ValidateNavigationURL(toFileURI(macHTML), []string{realMacRoot}, false); err != nil {
+			t.Fatalf("macOS /tmp URI against /private/tmp root failed: %v", err)
+		}
+		realMacHTML := filepath.Join(realMacRoot, "p", "w", "index.html")
+		if err := browser.ValidateNavigationURL(toFileURI(realMacHTML), []string{aliasMacRoot}, false); err != nil {
+			t.Fatalf("macOS /private/tmp URI against /tmp root failed: %v", err)
+		}
+	}
+
+	// 3. Worktree-interior symlink escapes MUST remain strictly blocked (403).
+	evilFileLink := filepath.Join(wtDir, "evil_db.html")
+	if err := os.Symlink(secretDB, evilFileLink); err != nil {
+		t.Fatalf("symlink evil_db.html: %v", err)
+	}
+	evilEtcLink := filepath.Join(wtDir, "evil_passwd.html")
+	if err := os.Symlink("/etc/passwd", evilEtcLink); err != nil {
+		t.Fatalf("symlink evil_passwd.html: %v", err)
+	}
+	evilDirLink := filepath.Join(wtDir, "evil_dir")
+	if err := os.Symlink(realHome, evilDirLink); err != nil {
+		t.Fatalf("symlink evil_dir: %v", err)
+	}
+	loopLink := filepath.Join(wtDir, "loop_root")
+	if err := os.Symlink(worktreesRoot, loopLink); err != nil {
+		t.Fatalf("symlink loop_root: %v", err)
+	}
+	danglingLink := filepath.Join(wtDir, "dangling_link")
+	if err := os.Symlink(filepath.Join(baseDir, "nonexistent_outside"), danglingLink); err != nil {
+		t.Fatalf("symlink dangling_link: %v", err)
+	}
+
+	blockedCases := []struct {
+		name    string
+		uri     string
+		roots   []string
+		wantErr error
+	}{
+		{
+			name:    "interior symlink to ello.db via alias path",
+			uri:     toFileURI(filepath.Join(aliasWorktreesRoot, "proj", "wt1", "evil_db.html")),
+			roots:   []string{worktreesRoot},
+			wantErr: errno.SymlinkNotAllowed,
+		},
+		{
+			name:    "interior symlink to /etc/passwd via alias path",
+			uri:     toFileURI(filepath.Join(aliasWorktreesRoot, "proj", "wt1", "evil_passwd.html")),
+			roots:   []string{worktreesRoot},
+			wantErr: errno.SymlinkNotAllowed,
+		},
+		{
+			name:    "interior dir symlink escaping to $ELLO_HOME/ello.db",
+			uri:     toFileURI(filepath.Join(aliasWorktreesRoot, "proj", "wt1", "evil_dir", "ello.db")),
+			roots:   []string{worktreesRoot},
+			wantErr: errno.SymlinkNotAllowed,
+		},
+		{
+			name:    "interior self-loop symlink back to worktreesRoot",
+			uri:     toFileURI(filepath.Join(aliasWorktreesRoot, "proj", "wt1", "loop_root", "proj", "wt1", "index.html")),
+			roots:   []string{worktreesRoot},
+			wantErr: errno.SymlinkNotAllowed,
+		},
+		{
+			name:    "interior dangling symlink",
+			uri:     toFileURI(filepath.Join(aliasWorktreesRoot, "proj", "wt1", "dangling_link", "leak.html")),
+			roots:   []string{worktreesRoot},
+			wantErr: errno.SymlinkNotAllowed,
+		},
+		{
+			name:    "direct sibling $ELLO_HOME/ello.db via alias path",
+			uri:     toFileURI(filepath.Join(aliasHome, "ello.db")),
+			roots:   []string{worktreesRoot},
+			wantErr: errno.PathAccessDenied,
+		},
+	}
+	for _, tc := range blockedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := browser.ValidateNavigationURL(tc.uri, tc.roots, false)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("ValidateNavigationURL(%q) = %v, want %v", tc.uri, err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestAll18HandoffCategoriesAndLifecycle(t *testing.T) {
 	detector := browser.NewHandoffDetector()
 	if got := len(detector.SupportedCategories()); got != 18 {

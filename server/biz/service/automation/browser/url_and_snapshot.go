@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 
@@ -95,19 +96,22 @@ func validateWorkspaceFileURL(rawURI string, allowedRoots []string) error {
 	}
 	localPath, err := netguard.ValidateFileURI(rawURI, netguard.FileURIOptions{
 		AllowRemoteHost: false,
-		AllowedRoots:    allowedRoots,
 	})
 	if err != nil {
 		return errno.PathAccessDenied.WithMessage(fmt.Sprintf("Unsafe local file:// URL: %v", err))
 	}
-	matchedRoot, relPath, ok := matchAllowedRoot(localPath, allowedRoots)
+	canonRoot, relPath, ok := matchAllowedRoot(localPath, allowedRoots)
 	if !ok {
 		return errno.PathAccessDenied.WithMessage("Local file:// URL is outside allowed workspace roots.")
 	}
-	if err := assertNoReparseChain(filepath.FromSlash(localPath), matchedRoot); err != nil {
+	canonicalTarget := canonRoot
+	if relPath != "" && relPath != "." {
+		canonicalTarget = filepath.Join(canonRoot, relPath)
+	}
+	if err := assertNoReparseChain(canonicalTarget, canonRoot); err != nil {
 		return err
 	}
-	return verifyFileContainedInRoot(matchedRoot, relPath)
+	return verifyFileContainedInRoot(canonRoot, relPath)
 }
 
 func hasForbiddenRawFilePattern(rawURI string) bool {
@@ -125,22 +129,126 @@ func hasForbiddenRawFilePattern(rawURI string) bool {
 	return strings.HasPrefix(rest, "////") || strings.HasPrefix(rest, `//\\`) || strings.HasPrefix(rest, `/\`)
 }
 
+type normalizedAllowedRoot struct {
+	raw   string
+	canon string
+}
+
+// matchAllowedRoot matches localSlashPath against allowedRoots while normalizing
+// OS-level ancestor symlinks (such as macOS /tmp -> /private/tmp and /var -> /private/var).
+// Matching always stops at the shallowest ancestor resolving to a canonical root
+// so any symlink or junction inside the workspace root remains in relPath and is
+// strictly rejected by assertNoReparseChain and verifyFileContainedInRoot.
 func matchAllowedRoot(localSlashPath string, roots []string) (string, string, bool) {
 	targetNative := filepath.Clean(filepath.FromSlash(localSlashPath))
+	normalized := make([]normalizedAllowedRoot, 0, len(roots))
 	for _, root := range roots {
 		cleanRoot := filepath.Clean(safefs.StripExtendedPrefix(strings.TrimSpace(root)))
 		if cleanRoot == "" || cleanRoot == "." {
 			continue
 		}
-		if sameOrSubPath(targetNative, cleanRoot) {
-			rel, err := filepath.Rel(cleanRoot, targetNative)
+		canonRoot := canonicalizeExistingPrefix(cleanRoot)
+		normalized = append(normalized, normalizedAllowedRoot{
+			raw:   cleanRoot,
+			canon: canonRoot,
+		})
+	}
+	for _, entry := range normalized {
+		if rel, ok := relativeIfWithinRoot(targetNative, entry.canon); ok {
+			return entry.canon, rel, true
+		}
+		if rel, ok := relativeIfWithinRoot(targetNative, entry.raw); ok {
+			return entry.canon, rel, true
+		}
+	}
+
+	// Top-down ancestor scan: resolves system ancestor symlinks (e.g. /tmp -> /private/tmp)
+	// before any interior worktree path component is ever touched.
+	for _, prefix := range topDownPathPrefixes(targetNative) {
+		if _, err := os.Lstat(prefix); err != nil {
+			break
+		}
+		resolved, ok := resolveCanonicalExistingPath(prefix)
+		if !ok {
+			continue
+		}
+		for _, entry := range normalized {
+			if !samePathEqual(resolved, entry.canon) {
+				continue
+			}
+			rel, err := filepath.Rel(prefix, targetNative)
 			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 				continue
 			}
-			return cleanRoot, rel, true
+			return entry.canon, rel, true
 		}
 	}
 	return "", "", false
+}
+
+func relativeIfWithinRoot(target, root string) (string, bool) {
+	if !sameOrSubPath(target, root) {
+		return "", false
+	}
+	rel, err := filepath.Rel(root, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return rel, true
+}
+
+func resolveCanonicalExistingPath(p string) (string, bool) {
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return filepath.Clean(safefs.StripExtendedPrefix(resolved)), true
+	}
+	if resolved, ok := safefs.ResolveReparseTarget(p); ok {
+		return filepath.Clean(safefs.StripExtendedPrefix(resolved)), true
+	}
+	return "", false
+}
+
+// canonicalizeExistingPrefix resolves symlinks on the deepest existing prefix
+// of p and re-attaches any non-existent trailing path segments unchanged.
+func canonicalizeExistingPrefix(p string) string {
+	cur := filepath.Clean(safefs.StripExtendedPrefix(p))
+	var revTail []string
+	for cur != "" && cur != "." {
+		if _, err := os.Lstat(cur); err == nil {
+			if resolved, ok := resolveCanonicalExistingPath(cur); ok {
+				slices.Reverse(revTail)
+				out := resolved
+				for _, seg := range revTail {
+					out = filepath.Join(out, seg)
+				}
+				return filepath.Clean(out)
+			}
+			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		revTail = append(revTail, filepath.Base(cur))
+		cur = parent
+	}
+	return filepath.Clean(safefs.StripExtendedPrefix(p))
+}
+
+func topDownPathPrefixes(cleanPath string) []string {
+	var prefixes []string
+	cur := cleanPath
+	for cur != "" && cur != "." {
+		prefixes = append(prefixes, cur)
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	slices.Reverse(prefixes)
+	return prefixes
 }
 
 func sameOrSubPath(target, root string) bool {
@@ -156,15 +264,15 @@ func assertNoReparseChain(targetPath, stopRoot string) error {
 	cur := filepath.Clean(targetPath)
 	cleanStop := filepath.Clean(stopRoot)
 	for cur != "" && cur != "." {
+		if samePathEqual(cur, cleanStop) {
+			break
+		}
 		isLink, err := safefs.IsSymlinkOrReparsePoint(cur)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return errno.PathAccessDenied.WithMessage(fmt.Sprintf("Inspect local file:// path failed: %v", err))
 		}
 		if isLink {
 			return errno.SymlinkNotAllowed.WithMessage("Symbolic links and NTFS junctions are forbidden in file:// URLs.")
-		}
-		if samePathEqual(cur, cleanStop) {
-			break
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {

@@ -728,16 +728,22 @@ func validateCmdResolution(raw json.RawMessage) (State, ResolutionOutcome, json.
 
 func validateAllowDenyResolution(kind Kind, raw json.RawMessage) (State, ResolutionOutcome, json.RawMessage, error) {
 	var r struct {
-		Kind     string  `json:"kind"`
-		Decision string  `json:"decision"`
-		Note     *string `json:"note,omitempty"`
+		Kind          string  `json:"kind"`
+		Decision      string  `json:"decision"`
+		RememberScope string  `json:"remember_scope,omitempty"`
+		Note          *string `json:"note,omitempty"`
 	}
 	fields, err := decodeStrictJSONObject(raw, &r)
 	if err != nil {
 		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid %s resolution: %v", kind, err))
 	}
-	if err := rejectNullFields(fields, "kind", "decision"); err != nil {
+	if err := rejectNullFields(fields, "kind", "decision", "remember_scope"); err != nil {
 		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid %s resolution: %v", kind, err))
+	}
+	if r.RememberScope != "" && r.RememberScope != "once" {
+		return "", "", nil, errno.ValidationError.WithMessage(
+			fmt.Sprintf("High-risk %s approval does not allow persistent remember_scope %q; only \"once\" or omitted is permitted.", kind, r.RememberScope),
+		)
 	}
 	if r.Decision != "allow" && r.Decision != "deny" {
 		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("%s resolution decision must be 'allow' or 'deny'.", kind))

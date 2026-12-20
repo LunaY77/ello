@@ -1138,3 +1138,108 @@ func TestPutMemoryTopicLengthValidation(t *testing.T) {
 		}
 	}
 }
+
+// TestInboxHighRiskBrowserWriteAndComputerForegroundRememberScope verifies that
+// browser_write and computer_foreground approvals accept omitted, empty, or
+// "once" remember_scope while strictly rejecting persistent scopes ("session",
+// "project", "always") and explicit null with 422 VALIDATION_ERROR.
+func TestInboxHighRiskBrowserWriteAndComputerForegroundRememberScope(t *testing.T) {
+	env := startBotTestServer(t)
+	defer env.cleanup()
+
+	botView, err := env.bundle.Bots.Create(context.Background(), botsvc.CreateBotInput{Name: "risk_scope_bot"})
+	if err != nil {
+		t.Fatalf("Create bot: %v", err)
+	}
+
+	kinds := []struct {
+		kind    inbox.Kind
+		payload json.RawMessage
+	}{
+		{
+			kind:    inbox.KindBrowserWrite,
+			payload: json.RawMessage(`{"browser_tab_id":"btab_1","origin":"https://example.com","action_summary":"Click submit","action_args":{"selector":"#submit"}}`),
+		},
+		{
+			kind:    inbox.KindComputerForeground,
+			payload: json.RawMessage(`{"app_name":"Safari","bundle_id":"com.apple.Safari","action_summary":"Bring window to front","action_args":{}}`),
+		},
+	}
+
+	newItem := func(k inbox.Kind, payload json.RawMessage) *inbox.ItemView {
+		t.Helper()
+		item, cErr := env.bundle.Inbox.CreateItem(context.Background(), inbox.CreateItemInput{
+			Kind:    k,
+			BotID:   botView.ID,
+			Title:   "High-risk approval " + string(k),
+			Summary: "Needs confirmation",
+			Payload: payload,
+		})
+		if cErr != nil {
+			t.Fatalf("CreateItem(%s): %v", k, cErr)
+		}
+		return item
+	}
+
+	for _, entry := range kinds {
+		// 1. Reject persistent scopes and explicit null with 422 VALIDATION_ERROR.
+		item := newItem(entry.kind, entry.payload)
+		for idx, badScope := range []any{"session", "always", "project", nil} {
+			body := map[string]any{
+				"kind":               string(entry.kind),
+				"decision":           "allow",
+				"remember_scope":     badScope,
+				"expected_args_hash": *item.ArgsHash,
+				"expected_revision":  item.Revision,
+				"decided_via":        "app",
+			}
+			r, b := doReq(t, http.MethodPost, env.baseURL+"/v1/inbox/"+item.ID+"/resolve", env.token, map[string]string{
+				"Idempotency-Key": "reject-" + string(entry.kind) + "-" + string(rune('a'+idx)),
+			}, body)
+			if r.StatusCode != http.StatusUnprocessableEntity {
+				t.Fatalf("%s remember_scope=%v: got %d, want 422 (%s)", entry.kind, badScope, r.StatusCode, string(b))
+			}
+		}
+
+		// 2. Accept omitted remember_scope (allow & deny), empty "", and "once".
+		validCases := []struct {
+			name     string
+			decision string
+			wantOut  string
+			hasScope bool
+			scope    string
+		}{
+			{name: "omitted_allow", decision: "allow", wantOut: "approved", hasScope: false},
+			{name: "omitted_deny", decision: "deny", wantOut: "denied", hasScope: false},
+			{name: "empty_scope_allow", decision: "allow", wantOut: "approved", hasScope: true, scope: ""},
+			{name: "once_scope_allow", decision: "allow", wantOut: "approved", hasScope: true, scope: "once"},
+			{name: "once_scope_deny", decision: "deny", wantOut: "denied", hasScope: true, scope: "once"},
+		}
+		for _, tc := range validCases {
+			it := newItem(entry.kind, entry.payload)
+			body := map[string]any{
+				"kind":               string(entry.kind),
+				"decision":           tc.decision,
+				"expected_args_hash": *it.ArgsHash,
+				"expected_revision":  it.Revision,
+				"decided_via":        "app",
+			}
+			if tc.hasScope {
+				body["remember_scope"] = tc.scope
+			}
+			r, b := doReq(t, http.MethodPost, env.baseURL+"/v1/inbox/"+it.ID+"/resolve", env.token, map[string]string{
+				"Idempotency-Key": "ok-" + string(entry.kind) + "-" + tc.name,
+			}, body)
+			if r.StatusCode != http.StatusOK {
+				t.Fatalf("%s/%s: got %d, want 200 (%s)", entry.kind, tc.name, r.StatusCode, string(b))
+			}
+			var resolved struct {
+				Outcome string `json:"outcome"`
+			}
+			mustUnmarshal(t, b, &resolved)
+			if resolved.Outcome != tc.wantOut {
+				t.Fatalf("%s/%s: outcome=%q want %q", entry.kind, tc.name, resolved.Outcome, tc.wantOut)
+			}
+		}
+	}
+}
