@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/bytedance/gopkg/util/gopool"
@@ -17,8 +18,9 @@ import (
 )
 
 const (
-	maxMemoryTopicDescriptionRunes = 120
-	maxMemoryTopicBodyRunes        = 8000
+	maxMemoryTopicDescriptionRunes     = 120
+	maxMemoryTopicBodyRunes            = 8000
+	defaultBackgroundMemoryTidyTimeout = 60 * time.Second
 )
 
 func buildMemoryTopicPutInput(
@@ -155,8 +157,10 @@ func (h *Handler) TriggerBotMemoryTidy(ctx context.Context, c *app.RequestContex
 	memSvc := h.memory
 	runID := prepared.ID
 	botID := prepared.BotID
-	bgCtx := context.WithoutCancel(ctx)
-	gopool.CtxGo(bgCtx, func() {
+	baseCtx := context.WithoutCancel(ctx)
+	gopool.CtxGo(baseCtx, func() {
+		bgCtx, cancel := context.WithTimeout(baseCtx, defaultBackgroundMemoryTidyTimeout)
+		defer cancel()
 		if _, execErr := memSvc.ExecuteAutoTidy(bgCtx, runID); execErr != nil {
 			slog.ErrorContext(bgCtx, "bot handler: background memory tidy execution failed",
 				"bot_id", botID, "tidy_run_id", runID, "error", execErr)

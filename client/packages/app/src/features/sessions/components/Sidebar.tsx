@@ -1070,8 +1070,8 @@ export function Sidebar({
   const handleMarkFolderRead = useCallback(
     async (folder: BotFolderView) => {
       if (!shell) return;
-      const folderMembers = visibleBots.filter(
-        (b) => b.folder_id === folder.id,
+      const folderMembers = bots.filter(
+        (b) => !b.archived_at && b.folder_id === folder.id,
       );
       const hasPinnedMember = folderMembers.some((b) => pinnedSet.has(b.id));
       try {
@@ -1102,15 +1102,7 @@ export function Sidebar({
         toast.error(describeError(error).text);
       }
     },
-    [
-      pinnedSet,
-      queryClient,
-      refreshAfterMutation,
-      sessions,
-      shell,
-      t,
-      visibleBots,
-    ],
+    [bots, pinnedSet, queryClient, refreshAfterMutation, sessions, shell, t],
   );
 
   const handleUngroupFolder = useCallback(

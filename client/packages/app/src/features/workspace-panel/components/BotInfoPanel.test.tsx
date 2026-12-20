@@ -164,4 +164,82 @@ describe('BotInfoPanel lifecycle, revision serialization & topic memory CRUD', (
       );
     });
   });
+
+  it('approves real backend memory_candidate payloads using full proposed_diff and summary, writes topic before resolving, and avoids 404 GET probes', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const fullProposedDiff = [
+      '- Always use compact markdown tables when summarizing multi-track release status.',
+      '- Preserve exact commit SHAs and link every modified file path directly.',
+    ].join('\n');
+    const realSummary = 'Use compact markdown tables in release summaries';
+
+    backend.inbox.push({
+      id: 'inb_real_backend_cand',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_id: 'home-dev-lead',
+      kind: 'memory_candidate',
+      state: 'pending',
+      title: 'Review inferred memory: compact-tables-pref',
+      summary: realSummary,
+      payload: {
+        bot_id: SEED_BOT_IDS.devLead,
+        topic_name: 'compact-tables-pref',
+        proposed_diff: fullProposedDiff,
+        confidence: 0.72,
+        source_session_id: 'home-dev-lead',
+      },
+      revision: 1,
+      created_at: '2026-12-20T05:00:00.000Z',
+    });
+
+    renderWithProviders(
+      <BotInfoPanel botId={SEED_BOT_IDS.devLead} mode="memory" />,
+      { shell: createTestShell(backend) },
+    );
+
+    await user.click(await screen.findByTestId('bot-memory-tab-topics'));
+    const candidateBox = await screen.findByTestId(
+      'bot-memory-candidate-inb_real_backend_cand',
+    );
+
+    // Card renders real summary instead of generic English title
+    expect(candidateBox).toHaveTextContent(realSummary);
+    expect(candidateBox).not.toHaveTextContent('Review inferred memory:');
+
+    backend.requests.length = 0;
+    await user.click(
+      within(candidateBox).getByRole('button', { name: '批准' }),
+    );
+
+    await waitFor(() => {
+      expect(
+        backend.inbox.find((i) => i.id === 'inb_real_backend_cand')?.state,
+      ).toBe('resolved');
+    });
+
+    const savedTopic = backend.memoryTopics[SEED_BOT_IDS.devLead]?.find(
+      (t) => t.name === 'compact-tables-pref',
+    );
+    expect(savedTopic).toBeDefined();
+    expect(savedTopic?.description).toBe(realSummary);
+    expect(savedTopic?.body).toBe(fullProposedDiff);
+
+    // Verify no 404 GET probe for the new topic and PUT occurs strictly before inbox resolve
+    const topicPath = `/v1/bots/${SEED_BOT_IDS.devLead}/memory/compact-tables-pref`;
+    const resolvePath = '/v1/inbox/inb_real_backend_cand/resolve';
+    expect(
+      backend.requests.some(
+        (req) => req.method === 'GET' && req.path === topicPath,
+      ),
+    ).toBe(false);
+    const putIdx = backend.requests.findIndex(
+      (req) => req.method === 'PUT' && req.path === topicPath,
+    );
+    const resolveIdx = backend.requests.findIndex(
+      (req) => req.method === 'POST' && req.path === resolvePath,
+    );
+    expect(putIdx).toBeGreaterThanOrEqual(0);
+    expect(resolveIdx).toBeGreaterThan(putIdx);
+  });
 });

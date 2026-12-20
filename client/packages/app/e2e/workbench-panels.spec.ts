@@ -69,7 +69,7 @@ test('pure Bot-First sidebar, ⌘K workspace actions, Hand to bot, and D6 delete
   await handDialog.getByTestId('handover-confirm-btn').click();
   await expect(handDialog).toBeHidden();
 
-  // Bot context menu -> D6 Two-Step Delete modal (Archive recommended vs Hard delete & reassign)
+  // Bot context menu -> single-step hard delete modal (no half-baked archive option)
   await botsSec.getByText('QA Watch').click({ button: 'right' });
   const menu = page.getByRole('menu');
   await expect(menu.getByRole('menuitem', { name: '恢复 Bot' })).toBeVisible();
@@ -80,10 +80,13 @@ test('pure Bot-First sidebar, ⌘K workspace actions, Hand to bot, and D6 delete
 
   const deleteDialog = page.getByRole('dialog');
   await expect(
-    deleteDialog.getByRole('radio', { name: /停用归档（推荐）/ }),
-  ).toBeChecked();
-  await deleteDialog.getByRole('button', { name: '下一步' }).click();
-  await deleteDialog.getByRole('button', { name: '确认停用归档' }).click();
+    deleteDialog.getByRole('button', { name: '确认停用归档' }),
+  ).toHaveCount(0);
+  await expect(
+    deleteDialog.getByRole('button', { name: '取消' }),
+  ).toBeFocused();
+  await expect(deleteDialog.getByLabel('资产移交目标 Bot')).toBeVisible();
+  await deleteDialog.getByRole('button', { name: '确认删除并移交' }).click();
   await expect(deleteDialog).toBeHidden();
   await expect(botsSec.getByText('QA Watch')).toBeHidden();
 });

@@ -34,12 +34,11 @@ import {
   useShell,
 } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import {
-  ApiError,
-  type Bot,
-  type InboxItem,
-  type MemoryTopicDetail,
-  type MemoryTopicItem,
+import type {
+  Bot,
+  InboxItem,
+  MemoryTopicDetail,
+  MemoryTopicItem,
 } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 
@@ -110,14 +109,16 @@ function extractCandidateFields(item: InboxItem): {
   const rawDesc =
     typeof payload.description === 'string' && payload.description.trim()
       ? payload.description.trim()
-      : item.title.trim() || item.summary.trim() || topic;
+      : item.summary.trim() || item.title.trim() || topic;
   const description = rawDesc.slice(0, 120);
   const rawBody =
-    typeof payload.body === 'string' && payload.body.trim()
-      ? payload.body.trim()
-      : typeof payload.content === 'string' && payload.content.trim()
-        ? payload.content.trim()
-        : item.summary.trim() || description;
+    typeof payload.proposed_diff === 'string' && payload.proposed_diff.trim()
+      ? payload.proposed_diff.trim()
+      : typeof payload.body === 'string' && payload.body.trim()
+        ? payload.body.trim()
+        : typeof payload.content === 'string' && payload.content.trim()
+          ? payload.content.trim()
+          : item.summary.trim() || description;
   return {
     topic,
     type,
@@ -342,22 +343,29 @@ export function BotInfoDrillsMemory({
     if (!shell || resolvingCandidateId) return;
     setResolvingCandidateId(item.id);
     try {
-      await shell.api.resolveInboxItem(item.id, {
-        kind: 'memory_candidate',
-        action: decision,
-      });
       if (decision === 'accept') {
         const parsed = extractCandidateFields(item);
-        let alreadyWritten = false;
-        try {
-          await shell.api.getBotMemoryTopic(bot.id, parsed.topic);
-          alreadyWritten = true;
-        } catch (lookupErr) {
-          if (!(lookupErr instanceof ApiError && lookupErr.status === 404)) {
-            throw lookupErr;
-          }
-        }
-        if (!alreadyWritten) {
+        const existingSummary = topics.find((t) => t.name === parsed.topic);
+        if (existingSummary) {
+          const existing = await shell.api.getBotMemoryTopic(
+            bot.id,
+            parsed.topic,
+          );
+          const trimmedExisting = existing.body.trim();
+          const trimmedIncoming = parsed.body.trim();
+          const mergedBody = !trimmedExisting
+            ? trimmedIncoming
+            : trimmedExisting.includes(trimmedIncoming)
+              ? trimmedExisting
+              : `${trimmedExisting}\n${trimmedIncoming}`.slice(0, 8000);
+          await shell.api.putBotMemoryTopic(bot.id, parsed.topic, {
+            description: existing.description || parsed.description,
+            type: existing.type,
+            body: mergedBody,
+            maintenance: existing.maintenance,
+            expected_revision: existing.revision,
+          });
+        } else {
           await shell.api.putBotMemoryTopic(bot.id, parsed.topic, {
             description: parsed.description,
             type: parsed.type,
@@ -366,6 +374,10 @@ export function BotInfoDrillsMemory({
           });
         }
       }
+      await shell.api.resolveInboxItem(item.id, {
+        kind: 'memory_candidate',
+        action: decision,
+      });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.inbox() }),
         refreshMemoryQueries(),
@@ -972,9 +984,9 @@ export function BotInfoDrillsMemory({
                       </span>
                     </div>
                     <p className="mt-0.5 text-xs leading-relaxed text-foreground/85">
-                      {candidate.title || parsed.description}
+                      {parsed.description}
                     </p>
-                    {parsed.body && parsed.body !== candidate.title ? (
+                    {parsed.body && parsed.body !== parsed.description ? (
                       <p className="mt-0.5 line-clamp-2 font-mono text-[11px] text-muted-foreground">
                         {parsed.body}
                       </p>

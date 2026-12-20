@@ -138,13 +138,21 @@ export function BotInfoPanel({
   const trackedBotIdRef = useRef<string>(botId);
   const mutationQueueRef = useRef<Promise<void>>(Promise.resolve());
 
-  botRef.current = bot;
   if (trackedBotIdRef.current !== botId) {
     trackedBotIdRef.current = botId;
+    botRef.current = bot;
     latestRevisionRef.current = bot?.revision ?? 1;
     mutationQueueRef.current = Promise.resolve();
-  } else if (bot && bot.revision > latestRevisionRef.current) {
-    latestRevisionRef.current = bot.revision;
+  } else if (
+    bot &&
+    (!botRef.current ||
+      botRef.current.id !== botId ||
+      bot.revision >= botRef.current.revision)
+  ) {
+    botRef.current = bot;
+    if (bot.revision > latestRevisionRef.current) {
+      latestRevisionRef.current = bot.revision;
+    }
   }
 
   useEffect(() => {
