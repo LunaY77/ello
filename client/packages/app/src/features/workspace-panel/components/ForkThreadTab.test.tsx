@@ -217,7 +217,7 @@ describe('ForkThreadTab (FE-P0-7: Streaming, Approval, Add to chat & Lossless Pr
     });
   });
 
-  it('Issue #328: isolates pre-first-message permission/model overrides from sourceSessionId and applies them only to the newly forked btw session', async () => {
+  it('isolates pre-first-message permission and model overrides from sourceSessionId and applies them only to the newly forked btw session', async () => {
     const backend = new FakeBackend({
       onMessage: (sid) => {
         queueMicrotask(() => {

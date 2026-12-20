@@ -29,6 +29,7 @@ import { ComposerQuoteChipsBar } from './ComposerQuoteChip';
 import { ComposerCard, ComposerFrame, ComposerToolbar } from './ComposerShell';
 import { ComposerSuggestPopover } from './ComposerSuggestPopover';
 import { ContextPopover } from './ContextPopover';
+import { mergeExternalChipsIntoApiSegments } from './file-quote-segments';
 import { suggestOptionDomId } from './flyout-position';
 import { ModelPickerPopover, type ModelSelection } from './ModelPickerPopover';
 import { isHumanComposerQueueItem } from './queue-filter';
@@ -93,13 +94,16 @@ import {
   type Attachment,
   type ComposerChip,
   type ComposerDraft as Draft,
+  type DraftCodeComment,
   composeTextWithQuotes,
   draftKey,
   EMPTY_COMPOSER_DRAFT as EMPTY_DRAFT,
   getComposerDraftsState,
+  isDraftCodeCommentId,
   useComposerChips,
   useComposerDraft,
   useComposerDraftsActions,
+  useDraftCodeComments,
 } from '@/store/composer-drafts';
 import { getPrefsActions, useSendKeyMode } from '@/store/prefs';
 import { getWorkbenchActions } from '@/store/workbench';
@@ -428,8 +432,10 @@ function mapQueueItemToComposer(
 }
 
 export interface SessionComposerSubmitMeta extends ComposerSubmitMeta {
-  /** 随本条消息原子提交的待发送代码行批注 ID 列表（`code_comment_batch`）。 */
+  /** 随本条消息原子提交的已落库代码行批注 ID 列表（`code_comment_batch`）。 */
   codeCommentIds?: string[];
+  /** 未物化草稿态（`sessionId === null`）暂存的本地代码行批注，由上层建会话后先落库再关联发送。 */
+  draftCodeComments?: readonly DraftCodeComment[];
 }
 export interface SessionComposerProps {
   /** 新会话为 null。 */
@@ -589,22 +595,35 @@ export function SessionComposer({
         ? (bootstrapWorktrees[0]?.id ?? null)
         : null);
   const { comments: rawCodeComments } = useCodeComments(
-    sessionId
-      ? { session_id: sessionId, status: 'open' }
-      : effectiveWorktreeId
-        ? { worktree_id: effectiveWorktreeId, status: 'open' }
-        : {},
-    Boolean(sessionId || effectiveWorktreeId),
+    sessionId ? { session_id: sessionId, status: 'open' } : {},
+    Boolean(sessionId),
   );
-  const sessionComments = useMemo(
-    () =>
-      sessionId
-        ? rawCodeComments
-        : rawCodeComments.filter(
-            (comment) => !comment.session_id || comment.session_id === 's-demo',
-          ),
-    [rawCodeComments, sessionId],
-  );
+  const draftCodeComments = useDraftCodeComments(key);
+  const sessionComments = useMemo<readonly CodeComment[]>(() => {
+    if (sessionId) {
+      return rawCodeComments;
+    }
+    return draftCodeComments.map((item): CodeComment => ({
+      id: item.id,
+      session_id: '',
+      worktree_id: item.worktree_id,
+      project_id: item.project_id ?? '',
+      file_path: item.file_path,
+      side: item.side,
+      start_line: item.start_line,
+      end_line: item.end_line,
+      body: item.body,
+      status: 'open',
+      commit_sha: null,
+      revision: 1,
+      anchor: {
+        kind: 'code_line',
+        uri: `file://${item.file_path}#L${item.start_line}${item.end_line !== item.start_line ? `-L${item.end_line}` : ''}`,
+      },
+      created_at: item.created_at,
+      updated_at: item.created_at,
+    }));
+  }, [draftCodeComments, rawCodeComments, sessionId]);
   const treeQuery = useWorktreeTree(
     effectiveWorktreeId,
     '',
@@ -627,6 +646,9 @@ export function SessionComposer({
   const clearBrowserComments = useComposerDraftsActions().clearBrowserComments;
   const removeQuote = useComposerDraftsActions().removeQuote;
   const popLastQuote = useComposerDraftsActions().popLastQuote;
+  const addDraftCodeComment = useComposerDraftsActions().addDraftCodeComment;
+  const removeDraftCodeComment =
+    useComposerDraftsActions().removeDraftCodeComment;
   const browserComments = draft.browserComments ?? [];
   const quotes = draft.quotes ?? [];
   const rawChips = useComposerChips(key);
@@ -1169,16 +1191,21 @@ export function SessionComposer({
           chip.type !== 'bot' &&
           !(chip.type === 'note' && commentNoteKeys.has(chip.id)),
       );
-      const codeCommentIds = sessionComments.map((comment) => comment.id);
+      const serverCodeCommentIds = sessionComments
+        .filter((comment) => !isDraftCodeCommentId(comment.id))
+        .map((comment) => comment.id);
+      const pendingDraftCodeComments = !sessionId
+        ? (latestDraft.draftCodeComments ?? [])
+        : [];
+      const hasCodeComments =
+        serverCodeCommentIds.length > 0 || pendingDraftCodeComments.length > 0;
       const draftReady =
         currentDoc.hasContent ||
         latestDraft.attachments.length > 0 ||
         latestBrowserComments.length > 0 ||
         latestQuotes.length > 0 ||
         latestExternalChips.length > 0;
-      const contentReady = running
-        ? draftReady
-        : draftReady || codeCommentIds.length > 0;
+      const contentReady = running ? draftReady : draftReady || hasCodeComments;
       if (!contentReady || busy) return;
 
       // C14 发送前门禁：若存在未重绑的失效 `image_ref`，阻断发送并聚焦首个失效芯片
@@ -1204,7 +1231,7 @@ export function SessionComposer({
         latestDraft.attachments.length === 0 &&
         latestBrowserComments.length === 0 &&
         latestQuotes.length === 0 &&
-        codeCommentIds.length === 0 &&
+        !hasCodeComments &&
         latestExternalChips.length === 0 &&
         currentDoc.segments.length === 1 &&
         currentDoc.segments[0]?.type === 'slash_command'
@@ -1224,42 +1251,19 @@ export function SessionComposer({
       const basePlainText = segmentsToPlainText(
         currentDoc.segments.filter((seg) => seg.type !== 'image_ref'),
       );
-      const chipTextRefs: string[] = [];
-      const chipFileSegments: ComposerSegment[] = [];
-      for (const chip of latestExternalChips) {
-        if (chip.type === 'file') {
-          const fileRef = chip.id.startsWith('file:')
-            ? chip.id.slice('file:'.length).trim()
-            : chip.label.replace(/^@+/, '').trim();
-          if (!fileRef) continue;
-          const tokenText = `@${fileRef}`;
-          if (
-            !basePlainText.includes(fileRef) &&
-            !chipTextRefs.includes(tokenText)
-          ) {
-            chipTextRefs.push(tokenText);
-          }
-          const alreadyHasFileSeg = currentDoc.segments.some(
-            (seg) => seg.type === 'file_mention' && seg.path === fileRef,
-          );
-          if (!alreadyHasFileSeg) {
-            chipFileSegments.push({
-              type: 'file_mention',
-              path: fileRef,
-              label: chip.label.replace(/^@+/, '') || fileRef,
-            });
-          }
-        } else {
-          const label = chip.label.trim();
-          if (
-            label &&
-            !basePlainText.includes(label) &&
-            !chipTextRefs.includes(label)
-          ) {
-            chipTextRefs.push(label);
-          }
-        }
-      }
+      const resolvedEditorSegments = resolveImageRefSegments(
+        currentDoc.segments,
+        latestDraft.attachments,
+      );
+      const editorApiSegments = composerSegmentsToApiSegments(
+        resolvedEditorSegments,
+        latestDraft.attachments,
+      );
+      const { chipTextRefs, apiSegments } = mergeExternalChipsIntoApiSegments(
+        latestExternalChips,
+        basePlainText,
+        editorApiSegments,
+      );
 
       const chipPrefix = chipTextRefs.join(' ');
       const submissionPlainText = chipPrefix
@@ -1276,12 +1280,8 @@ export function SessionComposer({
         latestDraft.attachments,
         latestBrowserComments,
       );
-      const mergedDocSegments: readonly ComposerSegment[] =
-        chipFileSegments.length > 0
-          ? [...chipFileSegments, ...currentDoc.segments]
-          : currentDoc.segments;
       const resolvedSegments = resolveImageRefSegments(
-        mergedDocSegments,
+        currentDoc.segments,
         composed.attachments,
       );
 
@@ -1293,10 +1293,6 @@ export function SessionComposer({
           : followUpMode
         : undefined;
 
-      const apiSegments = composerSegmentsToApiSegments(
-        resolvedSegments,
-        composed.attachments,
-      );
       const resolvedProjectId = selectedFooterProjectId;
       const resolvedWorktreeId = selectedFooterWorktreeId;
 
@@ -1309,14 +1305,16 @@ export function SessionComposer({
             .send(sessionId, composed.text, composed.attachments, {
               deliveryMode: 'queue',
               segments: apiSegments,
-              ...(codeCommentIds.length > 0 ? { codeCommentIds } : {}),
+              ...(serverCodeCommentIds.length > 0
+                ? { codeCommentIds: serverCodeCommentIds }
+                : {}),
             })
             .then(() =>
               Promise.all([
                 queryClient.invalidateQueries({
                   queryKey: queryKeys.sessionQueue(sessionId),
                 }),
-                ...(codeCommentIds.length > 0
+                ...(serverCodeCommentIds.length > 0
                   ? [
                       queryClient.invalidateQueries({
                         queryKey: queryKeys.codeCommentsRoot(),
@@ -1360,7 +1358,12 @@ export function SessionComposer({
         modelOverride: localModelOverride ?? undefined,
         projectId: resolvedProjectId,
         worktreeId: resolvedWorktreeId,
-        ...(codeCommentIds.length > 0 ? { codeCommentIds } : {}),
+        ...(serverCodeCommentIds.length > 0
+          ? { codeCommentIds: serverCodeCommentIds }
+          : {}),
+        ...(pendingDraftCodeComments.length > 0
+          ? { draftCodeComments: pendingDraftCodeComments }
+          : {}),
       });
       editorRef.current?.clear();
       clearDraft(key);
@@ -1688,6 +1691,28 @@ export function SessionComposer({
   };
 
   const handleDeleteComment = (comment: CodeComment) => {
+    if (isDraftCodeCommentId(comment.id)) {
+      removeDraftCodeComment(key, comment.id);
+      toast.success(t('cmt.remove'), {
+        action: {
+          label: t('common.undo'),
+          onClick: () => {
+            addDraftCodeComment(key, {
+              id: comment.id,
+              worktree_id: comment.worktree_id,
+              project_id: comment.project_id || null,
+              file_path: comment.file_path,
+              side: comment.side,
+              start_line: comment.start_line,
+              end_line: comment.end_line,
+              body: comment.body,
+              created_at: comment.created_at,
+            });
+          },
+        },
+      });
+      return;
+    }
     if (!shell) return;
     void shell.api
       .deleteCodeComment(comment.id)
@@ -2161,7 +2186,7 @@ export function SessionComposer({
             {sessionComments.length > 0 && (
               <CommentChipPopover
                 comments={sessionComments}
-                onDelete={shell ? handleDeleteComment : undefined}
+                onDelete={shell || !sessionId ? handleDeleteComment : undefined}
               />
             )}
             {externalNonBotChips.map((chip) => (

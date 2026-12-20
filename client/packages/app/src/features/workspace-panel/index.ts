@@ -68,6 +68,7 @@ export {
 } from './components/WorkspacePanel';
 export { usePtyStore } from './model/pty-store';
 export {
+  acquirePtyEntry,
   destroyAllPtyEntries,
   destroyPtyEntriesByPrefix,
   destroyPtyEntry,

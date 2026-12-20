@@ -637,7 +637,7 @@ describe('TerminalTab & C24 minimalist terminal', () => {
     }
   });
 
-  it('Issue #328: attaches directly to backendTerminalId without calling createWorktreeTerminal and differentiates Close View Only vs Stop Process & Close', async () => {
+  it('attaches directly to backendTerminalId without calling createWorktreeTerminal, never kills backend PTY on unmount, and differentiates Close View Only vs Stop Process & Close', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     const testShell = createTestShell(backend);
@@ -720,13 +720,15 @@ describe('TerminalTab & C24 minimalist terminal', () => {
     const dialog1 = await screen.findByRole('dialog');
     expect(dialog1).toBeInTheDocument();
 
-    // Choice 1: Close View Only -> calls onCloseViewOnly and NEVER calls deleteTerminal
+    // Choice 1: Close View Only -> calls onCloseViewOnly and NEVER calls deleteTerminal (even after unmount!)
     await user.click(within(dialog1).getByTestId('terminal-close-view-only'));
     expect(onCloseViewOnly).toHaveBeenCalledTimes(1);
     expect(deleteTerminalCalls).toEqual([]);
     unmount();
+    await Promise.resolve();
+    expect(deleteTerminalCalls).toEqual([]);
 
-    // Choice 2: Stop Process & Close -> calls deleteTerminal + onStopAndClose
+    // Choice 2: Stop Process & Close -> explicitly calls DELETE + onStopAndClose
     renderWithProviders(
       <TerminalTab
         sessionId="s-acl"
@@ -747,5 +749,95 @@ describe('TerminalTab & C24 minimalist terminal', () => {
     await waitFor(() => {
       expect(deleteTerminalCalls).toHaveLength(1);
     });
+  });
+
+  it('shows ended banner on 4404 missing attached PTY and falls back to creating a new worktree terminal without sending DELETE', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const testShell = createTestShell(backend);
+    const createTerminalCalls: string[] = [];
+    const deleteTerminalCalls: string[] = [];
+    let streamTicketAttempts = 0;
+    const baseFetch = testShell.backend.fetch;
+    testShell.shellOptions = {
+      ...testShell.shellOptions,
+      fetch: async (input, init) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        const method = (
+          init?.method ?? (input instanceof Request ? input.method : 'GET')
+        ).toUpperCase();
+        if (
+          method === 'POST' &&
+          url.includes('/v1/worktrees/') &&
+          url.endsWith('/terminals')
+        ) {
+          createTerminalCalls.push(url);
+          return new Response(
+            JSON.stringify({
+              id: 'term_01JFRESH99',
+              worktree_id: 'wt-ello-main',
+              status: 'running',
+            }),
+            { status: 201, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (method === 'POST' && url.includes('/stream-ticket')) {
+          streamTicketAttempts += 1;
+          if (streamTicketAttempts === 1) {
+            return new Response(
+              JSON.stringify({
+                error: {
+                  code: 'RESOURCE_NOT_FOUND',
+                  message: 'Terminal not found',
+                },
+              }),
+              { status: 404, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              ticket: 'ticket_fresh_99',
+              expires_at: '2026-12-20T12:00:00Z',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (method === 'DELETE' && url.includes('/v1/terminals/')) {
+          deleteTerminalCalls.push(url);
+          return new Response(JSON.stringify({ deleted: false }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return baseFetch(input, init);
+      },
+    };
+
+    renderWithProviders(
+      <TerminalTab
+        sessionId="s-acl"
+        tabId="term:term_01JMISSING404"
+        backendTerminalId="term_01JMISSING404"
+        botId="dev-lead"
+        worktreeId="wt-ello-main"
+      />,
+      { shell: testShell },
+    );
+
+    const exitBanner = await screen.findByTestId('terminal-exit-banner');
+    expect(exitBanner).toHaveAttribute('data-exit-reason', 'not_found');
+    expect(exitBanner).toHaveTextContent(/原附着终端会话已结束或不存在/);
+    expect(createTerminalCalls).toEqual([]);
+
+    await user.click(screen.getByTestId('terminal-restart-new-btn'));
+    await waitFor(() => {
+      expect(createTerminalCalls).toHaveLength(1);
+    });
+    expect(deleteTerminalCalls).toEqual([]);
   });
 });

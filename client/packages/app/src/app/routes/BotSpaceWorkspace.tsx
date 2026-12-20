@@ -264,14 +264,19 @@ function SpacePaneContent({
             wbActions.closeSpaceTab(spaceKey, pane, tab.id);
           }}
           onStopAndClose={() => {
+            const deletedIds = new Set<string>();
             destroyPtyEntriesByPrefix(
               tid,
               (backendId) => {
+                deletedIds.add(backendId);
                 if (!shell) return;
                 void shell.api.deleteTerminal(backendId).catch(() => undefined);
               },
               { preserveBackend: false },
             );
+            if (attachedTid && !deletedIds.has(attachedTid) && shell) {
+              void shell.api.deleteTerminal(attachedTid).catch(() => undefined);
+            }
             usePtyStore.getState().closeSession(tid);
             wbActions.closeSpaceTab(spaceKey, pane, tab.id);
           }}

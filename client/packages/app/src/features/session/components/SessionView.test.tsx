@@ -2,9 +2,10 @@ import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useEffect } from 'react';
 import { Route, Routes, useNavigate, useParams } from 'react-router';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { NewSessionView } from './NewSessionView';
+import { SessionHeader } from './SessionHeader';
 import { SessionView } from './SessionView';
 import { getSideChatState } from './transcript/side-chat-store';
 import { getTranscriptState } from './transcript/transcript-state';
@@ -12,9 +13,18 @@ import { getTranscriptState } from './transcript/transcript-state';
 import { Toaster } from '@/components/ui/sonner';
 import { ConnectionBanner } from '@/features/connection';
 import { registerNavigator } from '@/lib/navigation';
-import { draftKey, getComposerDraftsState } from '@/store/composer-drafts';
+import {
+  draftKey,
+  getComposerDraftsActions,
+  getComposerDraftsState,
+} from '@/store/composer-drafts';
 import { getPrefsActions, getPrefsState } from '@/store/prefs';
-import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
+import {
+  botSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+  resetWorkbenchState,
+} from '@/store/workbench';
 import { FakeBackend, type FakeRequest } from '@/testing/fake-backend';
 import { SEED_BOT_IDS, SEED_PROJECT_IDS } from '@/testing/fake-seed';
 import {
@@ -674,5 +684,133 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
       const updated = backend.session(session.id);
       expect(updated?.bot_id).toBe(SEED_BOT_IDS.qaWatch);
     });
+  });
+
+  it('hides handoff trigger on empty Home session and opens secondary terminal without opening right inspector or fabricating CLI resume commands', async () => {
+    resetWorkbenchState();
+    getPrefsActions().setRightPanelOpen(false);
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+
+    const emptyHome = backend.addSession({
+      id: 'sess-empty-home',
+      title: 'Home',
+      session_kind: 'home',
+      latest_seq: 0,
+    });
+    const { unmount: unmountEmptyHome } = renderWithProviders(
+      <SessionHeader session={emptyHome} />,
+      { shell },
+    );
+    expect(screen.queryByTestId('handoff-trigger')).toBeNull();
+    unmountEmptyHome();
+
+    const cliSession = backend.addSession({
+      id: 'sess-cli-resume',
+      title: 'CLI 接力',
+      cli_resume_command: 'claude --resume ext_conv_99',
+    });
+    const { unmount: unmountCli } = renderWithProviders(
+      <SessionHeader session={cliSession} />,
+      { shell },
+    );
+    await user.click(screen.getByTestId('continue-in-terminal-btn'));
+    expect(getPrefsState().rightPanel.open).toBe(false);
+    expect(
+      getWorkbenchState().spacesByKey[botSpaceKey(cliSession.bot_id)]?.secondary
+        ?.tabs[0]?.kind,
+    ).toBe('terminal');
+    unmountCli();
+
+    const clipboardSpy = vi
+      .spyOn(navigator.clipboard, 'writeText')
+      .mockResolvedValue(undefined);
+    const noCliResumeSession = backend.addSession({
+      id: 'sess-no-cli-cmd',
+      title: '无外部 CLI 命令的项目会话',
+      worktree_id: 'wt-ello-main',
+      cli_resume_command: null,
+    });
+    renderWithProviders(<SessionHeader session={noCliResumeSession} />, {
+      shell,
+    });
+    await user.click(screen.getByTestId('continue-in-terminal-btn'));
+    expect(clipboardSpy).not.toHaveBeenCalled();
+    expect(getPrefsState().rightPanel.open).toBe(false);
+    clipboardSpy.mockRestore();
+  });
+
+  it('materializes new session before persisting staged draft code comments and sends linked code_comment_batch', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+    const onSessionCreated = vi.fn();
+    const draftStorageKey = 'draft:new-project-comment';
+
+    getComposerDraftsActions().addDraftCodeComment(draftStorageKey, {
+      id: 'draft_cmt_local_1',
+      worktree_id: 'wt-ello-main',
+      project_id: SEED_PROJECT_IDS.ello,
+      file_path: 'README.md',
+      side: 'file',
+      start_line: 1,
+      end_line: 3,
+      body: '草稿首条消息落库后再关联批注',
+      created_at: '2026-12-20T05:00:00Z',
+    });
+
+    renderWithProviders(
+      <NewSessionView
+        lockedBotId={SEED_BOT_IDS.devLead}
+        sessionKind="project"
+        defaultProjectId={SEED_PROJECT_IDS.ello}
+        defaultWorktreeId="wt-ello-main"
+        draftKeyOverride={draftStorageKey}
+        onSessionCreated={onSessionCreated}
+      />,
+      { shell },
+    );
+
+    const sendBtn = await waitFor(() => {
+      const btn = screen.getByRole('button', { name: '发送' });
+      expect(btn).toBeEnabled();
+      return btn;
+    });
+    await user.click(sendBtn);
+
+    await waitFor(() => {
+      expect(onSessionCreated).toHaveBeenCalledTimes(1);
+    });
+    const createdSession = onSessionCreated.mock.calls[0]?.[0] as {
+      id: string;
+    };
+    const commentPost = backend.requests.find(
+      (r) => r.method === 'POST' && r.path === '/v1/code-comments',
+    );
+    expect(commentPost).toBeDefined();
+    expect((commentPost?.body as Record<string, unknown>).session_id).toBe(
+      createdSession.id,
+    );
+
+    const msgPost = backend.requests.find(
+      (r) =>
+        r.method === 'POST' &&
+        r.path === `/v1/sessions/${createdSession.id}/messages`,
+    );
+    expect(msgPost).toBeDefined();
+    const parts = (
+      msgPost?.body as {
+        parts?: Array<{ type: string; comment_ids?: string[] }>;
+      }
+    ).parts;
+    expect(parts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'code_comment_batch',
+          comment_ids: [expect.any(String)],
+        }),
+      ]),
+    );
   });
 });

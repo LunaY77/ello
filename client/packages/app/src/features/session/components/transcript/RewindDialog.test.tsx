@@ -144,4 +144,20 @@ describe('RewindDialog & RewindRestoreBanner (FE-P0-6 / D4)', () => {
       rewind_id: 'rw_server_42',
     });
   });
+
+  it('displays scope boundary notice clarifying cross-bot tasks and work items are not reverted', () => {
+    renderWithProviders(
+      <RewindDialog
+        open
+        onOpenChange={() => undefined}
+        messageText="测试回退消息"
+        discardedCount={2}
+        hasFileChangesAfter={false}
+        onConfirm={() => undefined}
+      />,
+    );
+    expect(screen.getByTestId('rewind-scope-boundary-hint')).toHaveTextContent(
+      /不会撤销已发出的跨 Bot 任务或已创建的工作项/,
+    );
+  });
 });

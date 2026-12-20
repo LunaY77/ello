@@ -119,6 +119,8 @@ export function TerminalTab({
   const [pendingClose, setPendingClose] = useState<PendingClosePane | null>(
     null,
   );
+  // 若后端附着的 PTY 返回 4404 已结束且用户选择新建工作树终端，则记录已脱离的旧 ID，平滑切换为新建工作树终端。
+  const [detachedTid, setDetachedTid] = useState<string | null>(null);
   const cancelCloseBtnRef = useRef<HTMLButtonElement>(null);
 
   const resolvedTabId = tabId ?? activeSessionId ?? 'terminal:1';
@@ -158,12 +160,16 @@ export function TerminalTab({
         : resolveAttachedBackendTerminalId(tabId, botId ?? session?.bot_id),
     [backendTerminalId, botId, session?.bot_id, tabId],
   );
+  const activeAttachedTerminalId =
+    attachedTerminalId && detachedTid !== attachedTerminalId
+      ? attachedTerminalId
+      : null;
 
   const connectAttachedPty = useCallback(async () => {
-    if (!shell || !attachedTerminalId) return null;
-    const wsUrl = await shell.api.buildTerminalWsUrl(attachedTerminalId);
-    return { wsUrl, terminalId: attachedTerminalId };
-  }, [attachedTerminalId, shell]);
+    if (!shell || !activeAttachedTerminalId) return null;
+    const wsUrl = await shell.api.buildTerminalWsUrl(activeAttachedTerminalId);
+    return { wsUrl, terminalId: activeAttachedTerminalId };
+  }, [activeAttachedTerminalId, shell]);
 
   const connectNewPty = useCallback(async () => {
     if (!shell || !effectiveWorktreeId) return null;
@@ -262,7 +268,7 @@ export function TerminalTab({
     paneIndex: number,
     sessionName: string,
   ) => {
-    const isAttachedPane = paneIndex === 0 && Boolean(attachedTerminalId);
+    const isAttachedPane = paneIndex === 0 && Boolean(activeAttachedTerminalId);
     if (pane.hasActiveProcess || isAttachedPane) {
       setPendingClose({
         kind: 'pane',
@@ -309,18 +315,23 @@ export function TerminalTab({
 
   const confirmPendingClose = () => {
     if (!pendingClose) return;
-    if (pendingClose.kind === 'attached-tab' && onStopAndClose) {
-      setPendingClose(null);
-      onStopAndClose();
-      return;
+    if (pendingClose.kind === 'attached-tab') {
+      if (!keepAlive && activeAttachedTerminalId && shell) {
+        handleDisconnectPty(activeAttachedTerminalId);
+      }
+      if (onStopAndClose) {
+        setPendingClose(null);
+        onStopAndClose();
+        return;
+      }
     }
     if (
       !keepAlive &&
       pendingClose.isAttachedPty &&
-      attachedTerminalId &&
+      activeAttachedTerminalId &&
       shell
     ) {
-      handleDisconnectPty(attachedTerminalId);
+      handleDisconnectPty(activeAttachedTerminalId);
     }
     destroyPaneIfPooled(pendingClose.sessionId, pendingClose.paneId, false);
     closePane(pendingClose.sessionId, pendingClose.paneId);
@@ -400,7 +411,7 @@ export function TerminalTab({
           >
             {activeSession.panes.map((pane, paneIndex) => {
               const isAttachedPrimaryPane =
-                paneIndex === 0 && Boolean(attachedTerminalId);
+                paneIndex === 0 && Boolean(activeAttachedTerminalId);
               const paneConnectPty =
                 !shell || offlineMock
                   ? undefined
@@ -409,6 +420,10 @@ export function TerminalTab({
                     : effectiveWorktreeId
                       ? connectNewPty
                       : undefined;
+              // 附着态首窗格绝不在普通组件 unmount 时自动调用 deleteTerminal；仅用户显式点击「停止进程并关闭」时终止后端 PTY。
+              const paneDisconnectPty = isAttachedPrimaryPane
+                ? undefined
+                : handleDisconnectPty;
               const canCloseAttachedOuterTab =
                 !isSplit &&
                 isAttachedPrimaryPane &&
@@ -428,7 +443,7 @@ export function TerminalTab({
                     isSplit={isSplit}
                     active={activeSession.activePaneId === pane.id}
                     connectPty={paneConnectPty}
-                    onDisconnectPty={handleDisconnectPty}
+                    onDisconnectPty={paneDisconnectPty}
                     onOpenFile={handleOpenFile}
                     onOpenUrl={handleOpenUrl}
                     onFocus={() => {
@@ -475,6 +490,17 @@ export function TerminalTab({
                     closeAttachedTabLabel={pick(
                       TERMINAL_ATTACH_COPY.closeAttachedBtn,
                     )}
+                    onRestartFromNotFound={
+                      isAttachedPrimaryPane
+                        ? () => {
+                            if (activeAttachedTerminalId) {
+                              setDetachedTid(activeAttachedTerminalId);
+                            }
+                          }
+                        : undefined
+                    }
+                    canFallbackToNewTerminal={Boolean(effectiveWorktreeId)}
+                    onCloseMissingTab={onCloseViewOnly}
                     errorOverride={errorOverride}
                     initialSearchOpen={
                       activeSession.activePaneId === pane.id

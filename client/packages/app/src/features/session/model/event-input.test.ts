@@ -118,7 +118,7 @@ describe('parseEventInput [mail:*] JSON unpacking and originSessionId extraction
     });
   });
 
-  it('Issue #328: unpacks [mail:batch count=N] coalesced mails with per-sender metadata and persists side_chat.merged notices across reload', () => {
+  it('unpacks [mail:batch count=N] coalesced mails with per-sender metadata and persists side_chat.merged notices across reload', () => {
     const rawBatch = [
       '[mail:batch count=2]',
       '[mail:reply] from=bot_01JDEV000001 from_session_id=sess_dev_11 msg_id=bmsg_101 swarm_id=swm_9',

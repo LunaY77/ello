@@ -1,6 +1,7 @@
 import type { SearchAddon } from '@xterm/addon-search';
 import type { Terminal as XTerm } from '@xterm/xterm';
 
+import { usePtyStore } from './pty-store';
 import { resolveXtermTheme } from './pty-theme';
 import {
   createPtyTransport,
@@ -103,10 +104,31 @@ interface InternalPtyPoolEntry {
   themeObserver: MutationObserver | null;
   listener: PtyPoolListener | null;
   connectCancelled: boolean;
+  /** 销毁时要求保留后端 PTY 进程（避免在途异步建连 resolve 后误触 onDisconnectPty 杀掉后端进程）。 */
+  preserveBackendOnDestroy: boolean;
   resizeTimer: ReturnType<typeof setTimeout> | null;
   pendingInputs: string[];
   pendingResize: { cols: number; rows: number } | null;
   destroyed: boolean;
+}
+
+function isHttpNotFoundError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'status' in error &&
+    (error as { status?: unknown }).status === 404
+  );
+}
+
+function markEntryNotFound(entry: InternalPtyPoolEntry): void {
+  entry.mode = 'error';
+  entry.runningProcess = null;
+  entry.exitState = { code: 404, reason: 'not_found' };
+  entry.listener?.onModeChange?.('error');
+  entry.listener?.onActiveProcessChange?.(false);
+  entry.listener?.onExit?.(entry.exitState);
+  notifyPoolSubscribers();
 }
 
 const pool = new Map<string, InternalPtyPoolEntry>();
@@ -455,7 +477,7 @@ export function acquirePtyEntry(
           .connectPty()
           .then((res) => {
             if (existing.destroyed || existing.connectCancelled) {
-              if (res?.terminalId) {
+              if (res?.terminalId && !existing.preserveBackendOnDestroy) {
                 existing.onDisconnectPty?.(res.terminalId);
               }
               return;
@@ -467,9 +489,13 @@ export function acquirePtyEntry(
               bootTransport(existing, null);
             }
           })
-          .catch(() => {
+          .catch((error: unknown) => {
             if (!existing.destroyed && !existing.connectCancelled) {
-              bootTransport(existing, null);
+              if (isHttpNotFoundError(error)) {
+                markEntryNotFound(existing);
+              } else {
+                bootTransport(existing, null);
+              }
             }
           });
       }
@@ -507,6 +533,7 @@ export function acquirePtyEntry(
     themeObserver: null,
     listener: null,
     connectCancelled: false,
+    preserveBackendOnDestroy: false,
     resizeTimer: null,
     pendingInputs: [],
     pendingResize: null,
@@ -522,7 +549,7 @@ export function acquirePtyEntry(
       .connectPty()
       .then((res) => {
         if (entry.destroyed || entry.connectCancelled) {
-          if (res?.terminalId) {
+          if (res?.terminalId && !entry.preserveBackendOnDestroy) {
             entry.onDisconnectPty?.(res.terminalId);
           }
           return;
@@ -534,9 +561,13 @@ export function acquirePtyEntry(
           bootTransport(entry, null);
         }
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (!entry.destroyed && !entry.connectCancelled) {
-          bootTransport(entry, null);
+          if (isHttpNotFoundError(error)) {
+            markEntryNotFound(entry);
+          } else {
+            bootTransport(entry, null);
+          }
         }
       });
   } else {
@@ -685,12 +716,13 @@ export function getPtyEntryRuntime(poolKey: string): {
   };
 }
 
-/** 重启指定终端（退出横幅点击重启时销毁旧连接并在同 poolKey 下重建）。 */
+/** 重启指定终端（退出横幅点击重启时销毁旧连接并在同 poolKey 下重建；若原 PTY 已 4404/需保留后端则跳过 DELETE）。 */
 export function restartPtyEntry(
   poolKey: string,
   options: PtyPoolAcquireOptions,
+  destroyOptions?: DestroyPtyOptions,
 ): PtyPoolSnapshot {
-  destroyPtyEntry(poolKey);
+  destroyPtyEntry(poolKey, undefined, destroyOptions);
   return acquirePtyEntry(poolKey, options);
 }
 
@@ -754,6 +786,10 @@ export function destroyPtyEntry(
   entry.destroyed = true;
   entry.rendererBootSeq += 1;
   entry.connectCancelled = true;
+  if (options?.preserveBackend) {
+    entry.preserveBackendOnDestroy = true;
+    entry.onDisconnectPty = undefined;
+  }
   entry.pendingInputs = [];
   entry.pendingOutputs = [];
   entry.pendingResize = null;
@@ -797,6 +833,17 @@ export function destroyPtyEntriesByPrefix(
   }
   return count;
 }
+
+const LEASE_TERMINAL_CLEANUP_SYMBOL = Symbol.for(
+  'ello.workbench.leaseTerminalCleanup',
+);
+
+// 向全局注册租约终端视图清理钩子（模块一旦加载且存在保活实例即保证已注册），
+// 供 features/connection 的 cleanup_lease 同步释放 pty-pool 与 usePtyStore，避免跨 Feature 反向环依赖。
+Reflect.set(globalThis, LEASE_TERMINAL_CLEANUP_SYMBOL, (tid: string) => {
+  destroyPtyEntriesByPrefix(tid, undefined, { preserveBackend: true });
+  usePtyStore.getState().closeSession(tid);
+});
 
 export function hasPtyActiveProcessByPrefix(prefix: string): boolean {
   for (const [key, entry] of pool) {

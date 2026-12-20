@@ -475,4 +475,54 @@ describe('Markdown interactive file, directory, and Bot reference chips', () => 
       { path: 'src/app.ts', lines: '10-20' },
     ]);
   });
+
+  it('wires onOpenInRightSplit for ::ello-visual cards so visuals open in right split browser tab', async () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({
+      id: 'sess-visual-split',
+      title: 'Visual Split',
+    });
+    const shell = createTestShell(backend);
+    const baseFetch = shell.backend.fetch;
+    shell.shellOptions = {
+      ...shell.shellOptions,
+      fetch: async (input, init) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        if (url.includes(`/v1/sessions/${session.id}/visuals/chart.html`)) {
+          return new Response(
+            JSON.stringify({
+              filename: 'chart.html',
+              html: '<div>chart</div>',
+              revision: 'rev1',
+              has_local_images: false,
+              local_images: {},
+            }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            },
+          );
+        }
+        return baseFetch(input, init);
+      },
+    };
+
+    renderWithProviders(
+      <Markdown
+        text={'::ello-visual{file="chart.html" title="趋势图"}'}
+        streaming={false}
+        sessionId={session.id}
+      />,
+      { shell },
+    );
+
+    expect(
+      await screen.findByTestId('ello-visual-open-split'),
+    ).toBeInTheDocument();
+  });
 });

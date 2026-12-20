@@ -6,6 +6,13 @@ import {
 } from './workbench-command-dispatcher';
 
 import {
+  acquirePtyEntry,
+  destroyAllPtyEntries,
+  hasPtyPoolEntry,
+  usePtyStore,
+} from '@/features/workspace-panel';
+import { getPrefsState } from '@/store/prefs';
+import {
   botSpaceKey,
   getWorkbenchActions,
   getWorkbenchState,
@@ -130,12 +137,34 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    destroyAllPtyEntries();
+    usePtyStore.getState().reset();
   });
 
-  it('Issue #328: resolves HashRouter routes (#/mission-control, #/workflows, #/b/:botId), deduplicates command_id, and supports cleanup_lease across spaces', () => {
+  it('resolves HashRouter routes (#/, #/mission-control, #/workflows, #/b/:botId), deduplicates command_id, and releases keepAlive PTY pool resources on cleanup_lease', async () => {
     getWorkbenchActions().activateBotSpace('bot_dev', 'Dev');
 
+    // Home route #/ MUST stage in background and raise StageReadyBanner even if activeSpaceKey still holds bot:bot_dev
+    vi.stubGlobal('window', {
+      location: { pathname: '/', hash: '#/' },
+    });
+    const homeRes = dispatchWorkbenchCommand({
+      command_id: 'cmd_hash_home_0',
+      action: 'open_tab',
+      bot_id: 'bot_dev',
+      bot_name: '@dev',
+      tab_kind: 'browser',
+      pane: 'secondary',
+      url: 'http://127.0.0.1:5173/home-check',
+      title: 'Home Check',
+      lease_id: 'lease_home_0',
+    });
+    expect(homeRes.applied).toBe(true);
+    expect(homeRes.backgroundStaged).toBe(true);
+    expect(getWorkbenchState().stageReadyNotice?.botName).toBe('dev');
+
     // User stays on activeSpaceKey = bot:bot_dev, but HashRouter navigated to #/mission-control -> MUST stage in background and raise StageReadyBanner!
+    getWorkbenchActions().dismissStageReadyNotice();
     vi.stubGlobal('window', {
       location: { pathname: '/', hash: '#/mission-control' },
     });
@@ -165,7 +194,7 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
     expect(dupRes.applied).toBe(false);
     expect(dupRes.deduped).toBe(true);
 
-    // Same for #/workflows
+    // Same for #/workflows with a leased terminal tab backed by a keepAlive PTY pool entry
     getWorkbenchActions().dismissStageReadyNotice();
     vi.stubGlobal('window', {
       location: { pathname: '/index.html', hash: '#/workflows' },
@@ -181,15 +210,40 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
     expect(wfRes.backgroundStaged).toBe(true);
     expect(getWorkbenchState().stageReadyNotice).not.toBeNull();
 
-    // Global cleanup_lease without bot_id closes leased tabs across all Bot Spaces
+    // Seed keepAlive pty-pool + usePtyStore entry matching leased terminal tab
+    const onDisconnectPty = vi.fn();
+    usePtyStore.getState().ensureSession('term_01JWF', 'WF Terminal');
+    acquirePtyEntry('term_01JWF:pane-1', {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      connectPty: () =>
+        Promise.resolve({
+          wsUrl: 'ws://127.0.0.1:8765/v1/terminals/term_01JWF/ws',
+          terminalId: 'term_01JWF',
+        }),
+      onDisconnectPty,
+      terminalPrefs: getPrefsState().terminal,
+      supportsXterm: false,
+    });
+    await Promise.resolve();
+    expect(hasPtyPoolEntry('term_01JWF:pane-1')).toBe(true);
+
+    // Global cleanup_lease without bot_id closes leased tabs AND releases pty-pool + usePtyStore without killing backend PTY
     const cleanRes = dispatchWorkbenchCommand({
       command_id: 'cmd_clean_global',
       action: 'cleanup_lease',
       lease_id: 'lease_mc_1',
     });
     expect(cleanRes.applied).toBe(true);
+    expect(hasPtyPoolEntry('term_01JWF:pane-1')).toBe(false);
     expect(
-      getWorkbenchState().spacesByKey[botSpaceKey('bot_dev')]?.secondary,
-    ).toBeNull();
+      usePtyStore.getState().sessions.some((s) => s.id === 'term_01JWF'),
+    ).toBe(false);
+    expect(onDisconnectPty).not.toHaveBeenCalled();
+    expect(
+      getWorkbenchState().spacesByKey[
+        botSpaceKey('bot_dev')
+      ]?.secondary?.tabs.some((t) => t.leaseId === 'lease_mc_1'),
+    ).toBe(false);
   });
 });

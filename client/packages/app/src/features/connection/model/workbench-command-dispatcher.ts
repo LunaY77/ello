@@ -1,3 +1,4 @@
+import { closeDesktopBrowserTab, isElectronDesktop } from '@/lib/desktop';
 import {
   botSpaceKey,
   getWorkbenchActions,
@@ -6,6 +7,20 @@ import {
   type SpaceKey,
   type SpacePaneKey,
 } from '@/store/workbench';
+
+const LEASE_TERMINAL_CLEANUP_SYMBOL = Symbol.for(
+  'ello.workbench.leaseTerminalCleanup',
+);
+
+function cleanupLeasedTerminalResources(tid: string): void {
+  const handler: unknown = Reflect.get(
+    globalThis,
+    LEASE_TERMINAL_CLEANUP_SYMBOL,
+  );
+  if (typeof handler === 'function') {
+    (handler as (terminalId: string) => void)(tid);
+  }
+}
 
 export interface WorkbenchCommandPayload {
   command_id?: string;
@@ -113,9 +128,9 @@ export function resolveCurrentWorkbenchRoutePath(
 
 /**
  * 判断当前路由是否正停留在目标 `botId` 的 Bot Space 工作台内：
- * - `/mission-control`、`/workflows`、`/connectors`、`/settings`、`/new`（及旧别名 `/tasks`、`/automations`）均不在任何 Bot Space；
+ * - 首页 `'/'`（`HomeView`）与全局页 `/mission-control`、`/workflows`、`/connectors`、`/settings`、`/new`（及旧别名 `/tasks`、`/automations`）均不在任何 Bot Space；
  * - `/b/:routeBotId` 必须与目标 `botId` 精确一致；
- * - 其余工作台路由（如 `/s/:sessionId` 或已激活空间的 `/`）按 `activeSpaceKey === bot:${botId}` 判定。
+ * - 会话路由 `/s/:sessionId` 等工作台内路径按 `activeSpaceKey === bot:${botId}` 判定。
  */
 export function isViewingTargetBotSpace(
   routePath: string,
@@ -124,6 +139,7 @@ export function isViewingTargetBotSpace(
 ): boolean {
   const targetSpaceKey = botSpaceKey(targetBotId);
   if (
+    routePath === '/' ||
     routePath === '/mission-control' ||
     routePath.startsWith('/mission-control/') ||
     routePath === '/workflows' ||
@@ -218,6 +234,13 @@ export function dispatchWorkbenchCommand(
         for (const tab of allTabs) {
           if (tab.leaseId === leaseId) {
             closedAny = true;
+            if (tab.kind === 'terminal') {
+              const tid = tab.terminalId ?? tab.id;
+              cleanupLeasedTerminalResources(tid);
+            } else if (tab.kind === 'browser' && isElectronDesktop()) {
+              const btabId = tab.browserTabId ?? tab.id;
+              void closeDesktopBrowserTab(btabId).catch(() => undefined);
+            }
             context.onBeforeCloseLeaseTab?.(tab);
           }
         }

@@ -370,7 +370,7 @@ describe('ChangeSyncBridge state_changed delta handling', () => {
     controller.abort();
   });
 
-  it('Issue #328: forwards bootstrap.latest_change_seq to streamGlobalEvents, executes global workbench.command + cleanup_lease, and invalidates bots/bootstrap on run & markRead deltas', async () => {
+  it('forwards bootstrap.latest_change_seq to streamGlobalEvents, executes global workbench.command + cleanup_lease, and invalidates bots/bootstrap on run and markRead deltas', async () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });

@@ -24,4 +24,16 @@ export const TERMINAL_ATTACH_COPY = {
     zh: '停止进程并关闭',
     en: 'Stop process & close',
   },
+  attachedEndedBanner: {
+    zh: '原附着终端会话已结束或不存在',
+    en: 'Original attached terminal session has ended',
+  },
+  openNewWorktreeTerminal: {
+    zh: '新建工作树终端',
+    en: 'New worktree terminal',
+  },
+  closeEndedTab: {
+    zh: '关闭标签',
+    en: 'Close tab',
+  },
 } as const satisfies Record<string, LocalizedText>;

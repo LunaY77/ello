@@ -65,7 +65,14 @@ import { useI18n } from '@/hooks/use-i18n';
 import type { CodeComment } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { isMac } from '@/lib/platform';
-import { draftKey, getComposerDraftsActions } from '@/store/composer-drafts';
+import {
+  DRAFT_CODE_COMMENT_PREFIX,
+  draftKey,
+  getComposerDraftsActions,
+  isDraftCodeCommentId,
+  useDraftCodeComments,
+  type DraftCodeComment,
+} from '@/store/composer-drafts';
 import {
   useCodeFlash,
   useCodeTreeOpen,
@@ -209,12 +216,16 @@ export function CodeBrowserPanel({
     { path: displayFilePath, include_hunks: true },
     Boolean(activeWorktreeId && displayFilePath && !fileQuery.isReadOnlyLocal),
   );
+  const normalizedSessionId =
+    sessionId && sessionId !== '__new__' ? sessionId : null;
+  const activeSessionKey = draftKeyOverride ?? draftKey(normalizedSessionId);
+  const draftCodeComments = useDraftCodeComments(activeSessionKey);
   const commentsQuery = useCodeComments(
     {
-      session_id: sessionId ?? undefined,
+      session_id: normalizedSessionId ?? undefined,
       worktree_id: activeWorktreeId ?? undefined,
     },
-    Boolean(activeWorktreeId || sessionId),
+    Boolean(normalizedSessionId),
   );
 
   const codeTreeOpen = useCodeTreeOpen();
@@ -249,7 +260,6 @@ export function CodeBrowserPanel({
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   const workspaceFile = fileQuery.data ?? null;
-  const activeSessionKey = draftKeyOverride ?? draftKey(sessionId);
   const modKey = isMac() ? '⌘' : 'Ctrl+';
 
   // Observe panel width for narrow overlay drawer (< 460px), with zero-size early exit.
@@ -444,32 +454,62 @@ export function CodeBrowserPanel({
     return set;
   }, [fileDiffEntry]);
 
+  const visibleComments = useMemo<readonly CodeComment[]>(() => {
+    if (normalizedSessionId) {
+      return commentsQuery.comments;
+    }
+    return draftCodeComments.map((item: DraftCodeComment): CodeComment => ({
+      id: item.id,
+      session_id: '',
+      worktree_id: item.worktree_id,
+      project_id: item.project_id ?? '',
+      file_path: item.file_path,
+      side: item.side,
+      start_line: item.start_line,
+      end_line: item.end_line,
+      body: item.body,
+      status: 'open',
+      commit_sha: null,
+      revision: 1,
+      anchor: {
+        kind: 'code_line',
+        uri: `file://${item.file_path}#L${item.start_line}${item.end_line !== item.start_line ? `-L${item.end_line}` : ''}`,
+      },
+      created_at: item.created_at,
+      updated_at: item.created_at,
+    }));
+  }, [commentsQuery.comments, draftCodeComments, normalizedSessionId]);
+
   const commentsByEndLine = useMemo(() => {
     const map = new Map<number, CodeComment[]>();
-    for (const comment of commentsQuery.comments) {
+    for (const comment of visibleComments) {
       if (comment.file_path !== file) continue;
-      if (sessionId && comment.session_id !== sessionId) continue;
+      if (normalizedSessionId && comment.session_id !== normalizedSessionId) {
+        continue;
+      }
       if (comment.side === 'old') continue;
       const bucket = map.get(comment.end_line) ?? [];
       bucket.push(comment);
       map.set(comment.end_line, bucket);
     }
     return map;
-  }, [commentsQuery.comments, file, sessionId]);
+  }, [file, normalizedSessionId, visibleComments]);
 
   const diffCommentsBySide = useMemo(() => {
     const additions = new Map<number, CodeComment[]>();
     const deletions = new Map<number, CodeComment[]>();
-    for (const comment of commentsQuery.comments) {
+    for (const comment of visibleComments) {
       if (comment.file_path !== file) continue;
-      if (sessionId && comment.session_id !== sessionId) continue;
+      if (normalizedSessionId && comment.session_id !== normalizedSessionId) {
+        continue;
+      }
       const target = comment.side === 'old' ? deletions : additions;
       const bucket = target.get(comment.end_line) ?? [];
       bucket.push(comment);
       target.set(comment.end_line, bucket);
     }
     return { additions, deletions };
-  }, [commentsQuery.comments, file, sessionId]);
+  }, [file, normalizedSessionId, visibleComments]);
 
   const selBounds = useMemo(() => {
     if (!selection) return null;
@@ -548,28 +588,49 @@ export function CodeBrowserPanel({
 
   const handleSaveComment = useCallback(
     async (text: string) => {
-      if (!editing || !shell || !effectiveWorktreeId || submitting) return;
+      if (!editing || !effectiveWorktreeId || submitting) return;
       const commentSide: CodeComment['side'] =
         editing.diffSide === 'deletions'
           ? 'old'
           : editing.diffSide === 'additions'
             ? 'new'
             : 'file';
-      const normalizedSessionId =
-        sessionId && sessionId !== '__new__' ? sessionId : undefined;
-      const commentPayload = {
-        ...(normalizedSessionId ? { session_id: normalizedSessionId } : {}),
-        worktree_id: effectiveWorktreeId,
-        project_id: sessionProjectId ?? null,
-        file_path: file,
-        side: commentSide,
-        start_line: editing.start,
-        end_line: editing.end,
-        body: text,
-      };
+
+      // 未物化草稿态（sessionId === null）：服务端 code_comments.session_id 为 NOT NULL，
+      // 严禁发送缺 session_id 的 POST /v1/code-comments（会触发 422），改为本地草稿暂存，待首条消息建会话后再持久化关联。
+      if (!normalizedSessionId) {
+        const draftId = `${DRAFT_CODE_COMMENT_PREFIX}${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+        getComposerDraftsActions().addDraftCodeComment(activeSessionKey, {
+          id: draftId,
+          worktree_id: effectiveWorktreeId,
+          project_id: sessionProjectId ?? null,
+          file_path: file,
+          side: commentSide,
+          start_line: editing.start,
+          end_line: editing.end,
+          body: text,
+          created_at: new Date().toISOString(),
+        });
+        setEditing(null);
+        setSelection(null);
+        setDiffSelection(null);
+        toast.success(t('cmt.saved'));
+        return;
+      }
+
+      if (!shell) return;
       setSubmitting(true);
       try {
-        await shell.api.createCodeComment(commentPayload);
+        await shell.api.createCodeComment({
+          session_id: normalizedSessionId,
+          worktree_id: effectiveWorktreeId,
+          project_id: sessionProjectId ?? null,
+          file_path: file,
+          side: commentSide,
+          start_line: editing.start,
+          end_line: editing.end,
+          body: text,
+        });
         await queryClient.invalidateQueries({
           queryKey: queryKeys.codeCommentsRoot(),
         });
@@ -583,11 +644,12 @@ export function CodeBrowserPanel({
       setSubmitting(false);
     },
     [
+      activeSessionKey,
       editing,
       effectiveWorktreeId,
       file,
+      normalizedSessionId,
       queryClient,
-      sessionId,
       sessionProjectId,
       shell,
       submitting,
@@ -597,6 +659,10 @@ export function CodeBrowserPanel({
 
   const handleDeleteComment = useCallback(
     async (id: string) => {
+      if (isDraftCodeCommentId(id)) {
+        getComposerDraftsActions().removeDraftCodeComment(activeSessionKey, id);
+        return;
+      }
       if (!shell || deletingId) return;
       setDeletingId(id);
       try {
@@ -609,7 +675,7 @@ export function CodeBrowserPanel({
       }
       setDeletingId(null);
     },
-    [deletingId, queryClient, shell],
+    [activeSessionKey, deletingId, queryClient, shell],
   );
 
   const runHunkMutation = useCallback(

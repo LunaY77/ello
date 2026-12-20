@@ -563,7 +563,7 @@ describe('CodeBrowserPanel', () => {
     });
   });
 
-  it('Issue #328: omits __new__ when saving code comments on draft session (sessionId=null) and delivers codeCommentIds + selection file quotes on Composer submit', async () => {
+  it('stages draft code comments locally without calling POST /v1/code-comments until session creation and serializes multi-line selection quotes into structured start_line/end_line segments', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     const onSubmit = vi.fn();
@@ -595,8 +595,12 @@ describe('CodeBrowserPanel', () => {
       if (!el) throw new Error('missing line 14');
       return el;
     });
+    const line16 = region.querySelector<HTMLElement>(
+      '.code-line[data-line="16"]',
+    );
+    if (!line16) throw new Error('missing line 16');
 
-    // 1. Add a code comment while sessionId is null -> request omits session_id (never '__new__')
+    // 1. Add a code comment while sessionId is null -> staged locally (ZERO POST /v1/code-comments that would 422 on real backend!)
     fireEvent.pointerDown(line14, { button: 0 });
     fireEvent.pointerUp(window);
     await user.click(screen.getByRole('button', { name: '批注' }));
@@ -604,28 +608,20 @@ describe('CodeBrowserPanel', () => {
     await user.type(editor, '无会话草稿态代码批注');
     await user.click(screen.getByRole('button', { name: '保存' }));
 
-    const createReq = await waitFor(() => {
-      const found = backend.requests.find(
+    expect(
+      backend.requests.filter(
         (req) => req.method === 'POST' && req.path === '/v1/code-comments',
-      );
-      if (!found) throw new Error('missing POST /v1/code-comments');
-      return found;
-    });
-    const reqBody = createReq.body as Record<string, unknown>;
-    expect(reqBody.session_id).toBeUndefined();
-    expect(reqBody.worktree_id).toBe(SEED_WORKTREE_IDS.elloMain);
+      ),
+    ).toHaveLength(0);
+    expect(screen.getByText('无会话草稿态代码批注')).toBeInTheDocument();
 
-    const createdComment = backend.codeComments.find(
-      (c) => c.body === '无会话草稿态代码批注',
-    );
-    expect(createdComment).toBeDefined();
-
-    // 2. Also quote L14 via Quote button
+    // 2. Also quote multi-line range L14-16 via Quote button
     fireEvent.pointerDown(line14, { button: 0 });
+    fireEvent.pointerEnter(line16);
     fireEvent.pointerUp(window);
     await user.click(screen.getByRole('button', { name: '引用' }));
 
-    // 3. Without typing any text in editor, Send button is enabled and forwards both codeCommentIds and file quote!
+    // 3. Send button is enabled even without editor text and emits structured start_line/end_line + draftCodeComments
     const sendBtn = await waitFor(() => {
       const btn = screen.getByRole('button', { name: '发送' });
       expect(btn).toBeEnabled();
@@ -639,15 +635,32 @@ describe('CodeBrowserPanel', () => {
       unknown,
       {
         codeCommentIds?: string[];
+        draftCodeComments?: Array<{
+          file_path: string;
+          start_line: number;
+          end_line: number;
+          body: string;
+        }>;
         apiSegments?: Array<Record<string, unknown>>;
       },
     ];
-    expect(submittedText).toContain(`@${SAMPLE_FILE}#L14`);
-    expect(submittedMeta.codeCommentIds).toEqual(
-      createdComment ? [createdComment.id] : [],
-    );
-    expect(submittedMeta.apiSegments).toEqual(
-      expect.arrayContaining([{ type: 'file', path: `${SAMPLE_FILE}#L14` }]),
-    );
+    expect(submittedText).toContain(`@${SAMPLE_FILE}#L14-L16`);
+    expect(submittedMeta.codeCommentIds).toBeUndefined();
+    expect(submittedMeta.draftCodeComments).toEqual([
+      expect.objectContaining({
+        file_path: SAMPLE_FILE,
+        start_line: 14,
+        end_line: 14,
+        body: '无会话草稿态代码批注',
+      }),
+    ]);
+    expect(submittedMeta.apiSegments).toEqual([
+      {
+        type: 'file',
+        path: SAMPLE_FILE,
+        start_line: 14,
+        end_line: 16,
+      },
+    ]);
   });
 });
