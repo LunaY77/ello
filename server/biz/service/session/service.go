@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"gorm.io/gen/field"
 	"gorm.io/gorm"
@@ -46,6 +47,7 @@ type Options struct {
 	ElloHome                       string
 	AgyQuotaProvider               func() *QuotaSnapshotForUsage
 	AGYFallbackHostContextProvider func(ctx context.Context) bool
+	BotOfferCreator                BotOfferCreatorPort
 	OnBotOfferResolved             func(ctx context.Context, ev BotOfferResolvedEvent)
 	Logger                         *slog.Logger
 }
@@ -65,7 +67,10 @@ type Service struct {
 	elloHome            string
 	logger              *slog.Logger
 	promptMu            sync.RWMutex
+	offerLocksMu        sync.Mutex
+	offerLocks          map[string]*sync.Mutex
 	agyFallbackProvider func(ctx context.Context) bool
+	botOfferCreator     BotOfferCreatorPort
 	onBotOfferResolved  func(ctx context.Context, ev BotOfferResolvedEvent)
 }
 
@@ -126,9 +131,29 @@ func NewService(opts Options) (*Service, error) {
 		usage:               usageSvc,
 		elloHome:            opts.ElloHome,
 		logger:              logger,
+		offerLocks:          make(map[string]*sync.Mutex),
 		agyFallbackProvider: opts.AGYFallbackHostContextProvider,
+		botOfferCreator:     opts.BotOfferCreator,
 		onBotOfferResolved:  opts.OnBotOfferResolved,
 	}, nil
+}
+
+// SetBotOfferCreator attaches or replaces the BotOfferCreatorPort used for
+// atomic server-side Bot creation when a user accepts an inline Bot offer.
+func (s *Service) SetBotOfferCreator(creator BotOfferCreatorPort) {
+	if s == nil {
+		return
+	}
+	s.promptMu.Lock()
+	s.botOfferCreator = creator
+	s.promptMu.Unlock()
+}
+
+func (s *Service) getBotOfferCreator() BotOfferCreatorPort {
+	s.promptMu.RLock()
+	creator := s.botOfferCreator
+	s.promptMu.RUnlock()
+	return creator
 }
 
 // Bus returns the single-session SSE event bus.
@@ -701,6 +726,28 @@ func (s *Service) StopSession(ctx context.Context, sessionID string) (*StopSessi
 // CancelSession aliases StopSession (POST /v1/sessions/{sid}/cancel).
 func (s *Service) CancelSession(ctx context.Context, sessionID string) (*StopSessionResponse, error) {
 	return s.StopSession(ctx, sessionID)
+}
+
+const forceStopWaitTimeout = 5 * time.Second
+
+// CancelSessionRun cancels any active run on sessionID and waits up to a
+// bounded grace timeout for the active run goroutine and harness subprocess to
+// exit cleanly. Its signature matches bot.RunCanceller directly so app wiring
+// can pass s.CancelSessionRun to botSvc.SetRunCanceller.
+func (s *Service) CancelSessionRun(ctx context.Context, sessionID string) error {
+	if s == nil || s.scheduler == nil {
+		return nil
+	}
+	resp, err := s.StopSession(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if resp != nil && resp.Stopped {
+		waitCtx, cancel := context.WithTimeout(ctx, forceStopWaitTimeout)
+		defer cancel()
+		_ = s.scheduler.WaitActiveRun(waitCtx, sessionID)
+	}
+	return nil
 }
 
 // ResumeSession resumes an interrupted session (POST /v1/sessions/{sid}/resume).

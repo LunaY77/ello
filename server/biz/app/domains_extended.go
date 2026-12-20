@@ -93,6 +93,7 @@ func initAutomationDomain(
 		Inbox:                b.inboxSvc,
 		SessionBus:           b.sessionSvc.Bus(),
 		Realtime:             rtBridge,
+		SessionWaker:         &browserHandoffSessionWaker{db: pair, sessions: b.sessionSvc},
 		SecretResolver:       &browserConnectorSecretAdapter{bundle: b},
 		Redactor:             redactor.Redactor(),
 		Ledger:               ledger,

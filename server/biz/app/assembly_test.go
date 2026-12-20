@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,6 +18,8 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
+	"github.com/LunaY77/ello/server/biz/service/automation/browser"
+	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	conncore "github.com/LunaY77/ello/server/biz/service/connector/core"
@@ -989,5 +993,465 @@ func TestResolveBotOfferDeliversNonBlockingStatusMailToProposer(t *testing.T) {
 	}
 	if runCount != 0 {
 		t.Fatalf("expected 0 woken runs for non-blocking status receipt, got %d", runCount)
+	}
+}
+
+func startAssembledHTTPAppWithMockLLM(t *testing.T, llmHandler http.HandlerFunc) (*App, string) {
+	t.Helper()
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	llmSrv := httptest.NewServer(llmHandler)
+	t.Cleanup(llmSrv.Close)
+
+	modelsJSON := fmt.Sprintf(`{
+  "default": "local/test-assembly-model",
+  "base_url": %q,
+  "api_key": "sk-assembly-local-key-123456",
+  "models": [
+    {"id": "local/test-assembly-model", "name": "Test Assembly Model", "context": 128000, "output": 4096, "images": false, "efforts": []}
+  ]
+}`, llmSrv.URL+"/v1")
+	if err := os.WriteFile(filepath.Join(tmp, "models.json"), []byte(modelsJSON), 0o600); err != nil {
+		t.Fatalf("write models.json: %v", err)
+	}
+
+	cfg := DefaultConfig()
+	cfg.Server.Addr = "127.0.0.1:0"
+	cfg.Database.Path = filepath.Join(tmp, "assembled-runtime.db")
+	rt, err := New(ctx, Options{
+		Config:       cfg,
+		DataDir:      tmp,
+		InternalAddr: "127.0.0.1:0",
+		RefusePublic: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+
+	runCtx, cancelRun := context.WithCancel(ctx)
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- rt.Serve(runCtx) }()
+	t.Cleanup(func() {
+		cancelRun()
+		if sErr := <-serveDone; sErr != nil {
+			t.Errorf("rt.Serve returned error: %v", sErr)
+		}
+	})
+
+	for range 100 {
+		resp, gErr := http.Get(rt.BaseURL + "/healthz")
+		if gErr == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return rt, tmp
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for assembled app /healthz")
+	return nil, ""
+}
+
+func doAssembledJSON(t *testing.T, method, url, token string, body any) (int, []byte) {
+	t.Helper()
+	var rdr io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal request body: %v", err)
+		}
+		rdr = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(context.Background(), method, url, rdr)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("do %s %s: %v", method, url, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	rawResp, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, rawResp
+}
+
+// TestForceStopHomeSessionResetCancelsRealActiveRun verifies that domains.go
+// wires botSvc.SetRunCanceller(sessionSvc.CancelSessionRun) so resetting a
+// Bot's Home Chat with force_stop=true immediately cancels the live active run.
+func TestForceStopHomeSessionResetCancelsRealActiveRun(t *testing.T) {
+	runStarted := make(chan struct{})
+	runCancelled := make(chan struct{})
+	var startOnce, cancelOnce sync.Once
+
+	rt, _ := startAssembledHTTPAppWithMockLLM(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		_, _ = io.WriteString(w, "data: {\"id\":\"cmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"local/test-assembly-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"working...\"},\"finish_reason\":null}]}\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		startOnce.Do(func() { close(runStarted) })
+		<-r.Context().Done()
+		cancelOnce.Do(func() { close(runCancelled) })
+	})
+
+	ctx := context.Background()
+	modelID := "local/test-assembly-model"
+	botView, err := rt.domains.botSvc.Create(ctx, botsvc.CreateBotInput{
+		Name:                  "ForceStopBot",
+		Role:                  "Force Stop Verifier",
+		DefaultHarnessID:      "native",
+		DefaultModel:          &modelID,
+		DefaultPermissionMode: "full_access",
+	})
+	if err != nil || botView.HomeSessionID == nil {
+		t.Fatalf("create bot: view=%+v err=%v", botView, err)
+	}
+	oldHomeSID := *botView.HomeSessionID
+
+	status, body := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/sessions/"+oldHomeSID+"/messages", rt.APIToken, map[string]any{
+		"parts": []map[string]any{{"type": "text", "text": "hold stream open"}},
+	})
+	if status != http.StatusAccepted {
+		t.Fatalf("POST messages = %d (%s)", status, string(body))
+	}
+
+	select {
+	case <-runStarted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for active run to start")
+	}
+
+	// force_stop=false must fail with 409 HOME_SESSION_BUSY.
+	busyStatus, busyBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/bots/"+botView.ID+"/home-session/reset", rt.APIToken, map[string]any{
+		"force_stop": false,
+	})
+	if busyStatus != http.StatusConflict || !strings.Contains(string(busyBody), "HOME_SESSION_BUSY") {
+		t.Fatalf("expected 409 HOME_SESSION_BUSY, got %d (%s)", busyStatus, string(busyBody))
+	}
+
+	// force_stop=true must immediately cancel the live active run and rotate the Home Chat.
+	resetStatus, resetBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/bots/"+botView.ID+"/home-session/reset", rt.APIToken, map[string]any{
+		"force_stop": true,
+	})
+	if resetStatus != http.StatusOK {
+		t.Fatalf("POST home-session/reset force_stop=true = %d (%s)", resetStatus, string(resetBody))
+	}
+
+	select {
+	case <-runCancelled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("expected force_stop home reset to cancel in-flight run immediately")
+	}
+
+	var resetResp struct {
+		ArchivedSessionID string `json:"archived_session_id"`
+		Session           struct {
+			ID string `json:"id"`
+		} `json:"session"`
+	}
+	if err := json.Unmarshal(resetBody, &resetResp); err != nil {
+		t.Fatalf("decode reset response: %v (%s)", err, string(resetBody))
+	}
+	if resetResp.ArchivedSessionID != oldHomeSID || resetResp.Session.ID == "" || resetResp.Session.ID == oldHomeSID {
+		t.Fatalf("unexpected reset response: %+v", resetResp)
+	}
+	if activeID := rt.Sessions.Scheduler().ActiveRunID(oldHomeSID); activeID != nil {
+		t.Fatalf("expected no active run remaining on archived home session %s, got %s", oldHomeSID, *activeID)
+	}
+}
+
+// TestAtomicBotOfferAcceptCreatesBotGrantsConnectorsAndWakesIdleSession verifies
+// that POST /v1/sessions/:sid/bot-offers/:offer_id with action="accept" and no
+// pre-supplied created_bot_id atomically creates the Bot with overrides, grants
+// connector_bot_acl, marks the offer accepted idempotently, wakes the idle
+// originating session, and rolls back Bot creation when connector ACL fails.
+func TestAtomicBotOfferAcceptCreatesBotGrantsConnectorsAndWakesIdleSession(t *testing.T) {
+	wakeReceived := make(chan string, 2)
+	rt, tmp := startAssembledHTTPAppWithMockLLM(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		select {
+		case wakeReceived <- string(raw):
+		default:
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"id\":\"cmpl-wake\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"local/test-assembly-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"continuing with new bot\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":25}}\n\ndata: [DONE]\n\n")
+	})
+
+	ctx := context.Background()
+	modelID := "local/test-assembly-model"
+	proposer, err := rt.domains.botSvc.Create(ctx, botsvc.CreateBotInput{
+		Name:                  "OfferLeader",
+		Role:                  "Coordinator",
+		DefaultHarnessID:      "native",
+		DefaultModel:          &modelID,
+		DefaultPermissionMode: "full_access",
+	})
+	if err != nil || proposer.HomeSessionID == nil {
+		t.Fatalf("create proposer bot: %v", err)
+	}
+	homeSID := *proposer.HomeSessionID
+
+	// Seed a real project and Feishu connector for binding & ACL verification.
+	projDir := filepath.Join(tmp, "offer-repo")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatalf("mkdir offer-repo: %v", err)
+	}
+	projID := "proj_offer_atomic"
+	now := rt.DB.NowISO()
+	if err := rt.DB.WriterDB.Create(&model.Project{
+		ID: projID, Name: "offer-repo", RootPath: projDir, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed project: %v", err)
+	}
+	appID := "cli_atomic_1"
+	appSecret := "sec_atomic_1"
+	tm := conncore.TransportWebsocket
+	conn, err := rt.Connectors.Create(ctx, conncore.CreateInput{
+		Kind:          "feishu",
+		Name:          "Team Feishu",
+		Enabled:       false,
+		TransportMode: &tm,
+		AppID:         &appID,
+		AppSecret:     &appSecret,
+	})
+	if err != nil {
+		t.Fatalf("CreateConnector: %v", err)
+	}
+
+	// 1. Unknown connector_id must be rejected at offer creation time.
+	if _, err := rt.Sessions.CreateBotOffer(ctx, homeSID, proposer.ID, nil, sessionsvc.BotCreateOfferRequest{
+		Name:         "BadConnBot",
+		Role:         "Invalid",
+		ConnectorIDs: []string{"conn_does_not_exist"},
+	}); err == nil {
+		t.Fatal("expected CreateBotOffer with nonexistent connector_id to fail")
+	}
+
+	// 2. Valid offer with connector_ids and project_ids.
+	offer, err := rt.Sessions.CreateBotOffer(ctx, homeSID, proposer.ID, nil, sessionsvc.BotCreateOfferRequest{
+		Name:         "ProposedHelper",
+		Role:         "Initial Role",
+		InitialSoul:  "Help verify deployments.",
+		ProjectIDs:   []string{projID},
+		ConnectorIDs: []string{conn.ID},
+	})
+	if err != nil {
+		t.Fatalf("CreateBotOffer: %v", err)
+	}
+	if len(offer.Proposal.ConnectorIDs) != 1 || offer.Proposal.ConnectorIDs[0] != conn.ID {
+		t.Fatalf("expected connector_ids persisted in offer proposal, got %+v", offer.Proposal.ConnectorIDs)
+	}
+
+	// 3. Atomic accept with optional override fields creates Bot, grants ACL, and wakes idle session.
+	accStatus, accBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/sessions/"+homeSID+"/bot-offers/"+offer.OfferID, rt.APIToken, map[string]any{
+		"action": "accept",
+		"name":   "AtomicRecruit",
+		"role":   "Overridden Role",
+	})
+	if accStatus != http.StatusOK {
+		t.Fatalf("POST bot-offers atomic accept = %d (%s)", accStatus, string(accBody))
+	}
+	var accResp struct {
+		OfferID        string  `json:"offer_id"`
+		Status         string  `json:"status"`
+		CreatedBotID   *string `json:"created_bot_id"`
+		CreatedBotName *string `json:"created_bot_name"`
+		SessionWoken   *bool   `json:"session_woken"`
+		WakeRunID      *string `json:"wake_run_id"`
+	}
+	if err := json.Unmarshal(accBody, &accResp); err != nil {
+		t.Fatalf("decode atomic accept response: %v (%s)", err, string(accBody))
+	}
+	if accResp.Status != "accepted" || accResp.CreatedBotID == nil || *accResp.CreatedBotID == "" ||
+		accResp.CreatedBotName == nil || *accResp.CreatedBotName != "AtomicRecruit" ||
+		accResp.SessionWoken == nil || !*accResp.SessionWoken || accResp.WakeRunID == nil || *accResp.WakeRunID == "" {
+		t.Fatalf("unexpected atomic accept response: %+v (%s)", accResp, string(accBody))
+	}
+
+	// Verify created Bot + project grant + connector ACL.
+	createdBot, err := rt.domains.botSvc.Get(ctx, *accResp.CreatedBotID)
+	if err != nil || createdBot.Role != "Overridden Role" || len(createdBot.ProjectIDs) != 1 || createdBot.ProjectIDs[0] != projID {
+		t.Fatalf("created bot mismatch: bot=%+v err=%v", createdBot, err)
+	}
+	allowed, err := rt.Connectors.IsBotAllowed(ctx, conn.ID, createdBot.ID)
+	if err != nil || !allowed {
+		t.Fatalf("expected connector ACL granted for %s on %s, got allowed=%v err=%v", createdBot.ID, conn.ID, allowed, err)
+	}
+
+	// Verify idle session received the wake prompt.
+	select {
+	case payload := <-wakeReceived:
+		if !strings.Contains(payload, offer.OfferID) || !strings.Contains(payload, createdBot.ID) {
+			t.Fatalf("expected wake turn payload to include offer_id and created_bot_id, got %s", payload)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for idle session wake run after atomic bot offer accept")
+	}
+
+	// 4. Re-sending action="accept" must be idempotent (same Bot ID, no duplicate Bot, no duplicate wake).
+	dupStatus, dupBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/sessions/"+homeSID+"/bot-offers/"+offer.OfferID, rt.APIToken, map[string]any{
+		"action": "accept",
+	})
+	if dupStatus != http.StatusOK {
+		t.Fatalf("duplicate atomic accept = %d (%s)", dupStatus, string(dupBody))
+	}
+	var dupResp struct {
+		CreatedBotID *string `json:"created_bot_id"`
+		SessionWoken *bool   `json:"session_woken"`
+	}
+	if err := json.Unmarshal(dupBody, &dupResp); err != nil {
+		t.Fatalf("decode duplicate accept: %v", err)
+	}
+	if dupResp.CreatedBotID == nil || *dupResp.CreatedBotID != *accResp.CreatedBotID ||
+		dupResp.SessionWoken == nil || *dupResp.SessionWoken {
+		t.Fatalf("expected idempotent duplicate accept returning %s without wake, got %+v", *accResp.CreatedBotID, dupResp)
+	}
+
+	// 5. Rollback safety: when GrantBotACL fails ToS compliance (personal-subscription harness on
+	// connector with group peer), the newly created Bot must be rolled back with zero orphan rows.
+	if _, err := rt.Connectors.UpsertWhitelistMember(ctx, conn.ID, conncore.WhitelistMemberInput{
+		PeerID:   "oc_external_group",
+		PeerKind: conncore.PeerKindGroup,
+	}); err != nil {
+		t.Fatalf("UpsertWhitelistMember group peer: %v", err)
+	}
+	claudeH := sse.HarnessClaude
+	tosOffer, err := rt.Sessions.CreateBotOffer(ctx, homeSID, proposer.ID, nil, sessionsvc.BotCreateOfferRequest{
+		Name:             "RollbackBot",
+		Role:             "Should rollback",
+		DefaultHarnessID: &claudeH,
+		ConnectorIDs:     []string{conn.ID},
+	})
+	if err != nil {
+		t.Fatalf("CreateBotOffer tosOffer: %v", err)
+	}
+	failStatus, failBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/sessions/"+homeSID+"/bot-offers/"+tosOffer.OfferID, rt.APIToken, map[string]any{
+		"action": "accept",
+	})
+	if failStatus != http.StatusForbidden {
+		t.Fatalf("expected 403 ToS rollback failure, got %d (%s)", failStatus, string(failBody))
+	}
+	if _, lookupErr := rt.domains.botSvc.GetByName(ctx, "RollbackBot"); lookupErr == nil {
+		t.Fatal("expected RollbackBot to be rolled back after connector ACL failure")
+	}
+}
+
+// TestBrowserHandoffResumeEpochCheckAndIdleSessionWake verifies that
+// POST /v1/browser/tabs/:tab_id/handoff/resume rejects stale expected_control_epoch
+// with HTTP 409, resolves the linked browser_handoff inbox item, returns control
+// to agent, and automatically wakes the linked idle session.
+func TestBrowserHandoffResumeEpochCheckAndIdleSessionWake(t *testing.T) {
+	wakeReceived := make(chan string, 2)
+	rt, _ := startAssembledHTTPAppWithMockLLM(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		select {
+		case wakeReceived <- string(raw):
+		default:
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"id\":\"cmpl-handoff\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"local/test-assembly-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"browser resumed\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	})
+
+	ctx := context.Background()
+	modelID := "local/test-assembly-model"
+	botView, err := rt.domains.botSvc.Create(ctx, botsvc.CreateBotInput{
+		Name:                  "BrowserHandoffBot",
+		Role:                  "Browser Worker",
+		DefaultHarnessID:      "native",
+		DefaultModel:          &modelID,
+		DefaultPermissionMode: "full_access",
+	})
+	if err != nil || botView.HomeSessionID == nil {
+		t.Fatalf("create browser bot: %v", err)
+	}
+	homeSID := *botView.HomeSessionID
+
+	tab, err := rt.domains.browserSvc.CreateTab(ctx, browser.CreateTabInput{
+		ProfileID: browser.DefaultProfileID,
+		SessionID: &homeSID,
+		URL:       "https://github.com/login",
+		Title:     "Sign in",
+		OpenedBy:  "bot:" + botView.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateTab: %v", err)
+	}
+	inbItem, err := rt.domains.inboxSvc.CreateItem(ctx, inbox.CreateItemInput{
+		Kind:      inbox.KindBrowserHandoff,
+		BotID:     botView.ID,
+		SessionID: &homeSID,
+		Title:     "Complete login on github.com",
+		Payload:   json.RawMessage(fmt.Sprintf(`{"browser_tab_id":%q,"reason":"login","origin":"https://github.com","instruction":"Complete GitHub login and click Resume."}`, tab.BrowserTabID)),
+	})
+	if err != nil {
+		t.Fatalf("CreateItem browser_handoff: %v", err)
+	}
+	entry, ok, err := rt.domains.browserSvc.Ledger().SetHandoffState(tab.BrowserTabID, true, &inbItem.ID)
+	if err != nil || !ok {
+		t.Fatalf("SetHandoffState: ok=%v err=%v", ok, err)
+	}
+
+	// 1. Stale expected_control_epoch returns HTTP 409 without resolving inbox or waking session.
+	staleStatus, staleBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/browser/tabs/"+tab.BrowserTabID+"/handoff/resume", rt.APIToken, map[string]any{
+		"action":                 "completed",
+		"expected_control_epoch": entry.ControlEpoch + 7,
+	})
+	if staleStatus != http.StatusConflict {
+		t.Fatalf("expected 409 on stale expected_control_epoch, got %d (%s)", staleStatus, string(staleBody))
+	}
+	stillPending, err := rt.domains.inboxSvc.GetItem(ctx, inbItem.ID)
+	if err != nil || stillPending.State != inbox.StatePending {
+		t.Fatalf("expected inbox item still pending after 409, got %+v err=%v", stillPending, err)
+	}
+
+	// 2. Matching expected_control_epoch resolves inbox item, switches control to agent, and wakes idle session.
+	okStatus, okBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/browser/tabs/"+tab.BrowserTabID+"/handoff/resume", rt.APIToken, map[string]any{
+		"action":                 "completed",
+		"note":                   "2FA finished",
+		"expected_control_epoch": entry.ControlEpoch,
+	})
+	if okStatus != http.StatusOK {
+		t.Fatalf("POST handoff/resume = %d (%s)", okStatus, string(okBody))
+	}
+	var resResp struct {
+		Tab struct {
+			ControlOwner  string `json:"control_owner"`
+			ControlEpoch  int64  `json:"control_epoch"`
+			HandoffActive bool   `json:"handoff_active"`
+		} `json:"tab"`
+		ResolvedInboxItemID *string `json:"resolved_inbox_item_id"`
+		SessionWoken        *bool   `json:"session_woken"`
+		WakeRunID           *string `json:"wake_run_id"`
+	}
+	if err := json.Unmarshal(okBody, &resResp); err != nil {
+		t.Fatalf("decode handoff/resume response: %v (%s)", err, string(okBody))
+	}
+	if resResp.Tab.ControlOwner != "agent" || resResp.Tab.HandoffActive || resResp.Tab.ControlEpoch != entry.ControlEpoch+1 ||
+		resResp.ResolvedInboxItemID == nil || *resResp.ResolvedInboxItemID != inbItem.ID ||
+		resResp.SessionWoken == nil || !*resResp.SessionWoken || resResp.WakeRunID == nil || *resResp.WakeRunID == "" {
+		t.Fatalf("unexpected handoff/resume response: %+v (%s)", resResp, string(okBody))
+	}
+	resolvedItem, err := rt.domains.inboxSvc.GetItem(ctx, inbItem.ID)
+	if err != nil || resolvedItem.State != inbox.StateResolved {
+		t.Fatalf("expected browser_handoff inbox item resolved, got %+v err=%v", resolvedItem, err)
+	}
+
+	select {
+	case wakePayload := <-wakeReceived:
+		if !strings.Contains(wakePayload, tab.BrowserTabID) || !strings.Contains(wakePayload, "2FA finished") {
+			t.Fatalf("expected browser handoff wake prompt to include tab ID and note, got %s", wakePayload)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for idle session wake run after browser handoff resume")
 	}
 }

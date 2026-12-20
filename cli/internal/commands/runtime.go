@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -54,6 +56,7 @@ func (e *ExitError) Unwrap() error {
 // GlobalFlags holds CLI flags shared across all ello subcommands.
 type GlobalFlags struct {
 	BaseURL       string
+	URL           string
 	Token         string
 	InternalURL   string
 	InternalToken string
@@ -64,6 +67,8 @@ type GlobalFlags struct {
 
 type serverDiscoveryPayload struct {
 	URL       string `json:"url"`
+	Host      string `json:"host,omitempty"`
+	Port      int    `json:"port,omitempty"`
 	PID       int    `json:"pid"`
 	StartedAt string `json:"started_at"`
 }
@@ -209,6 +214,9 @@ func (r *cliRuntime) controlPlaneURL(cmd *cobra.Command) string {
 	if cmd != nil && cmd.Flags().Changed("base-url") {
 		return strings.TrimSpace(r.flags.BaseURL)
 	}
+	if explicitURL := strings.TrimSpace(r.flags.URL); explicitURL != "" {
+		return explicitURL
+	}
 	if envURL := firstEnv("ELLO_URL", "ELLO_BASE_URL"); envURL != "" {
 		return envURL
 	}
@@ -221,8 +229,9 @@ func (r *cliRuntime) controlPlaneURL(cmd *cobra.Command) string {
 	return defaultControlPlaneURL
 }
 
-// readLiveServerDiscoveryURL reads $ELLO_DATA_DIR/run/server.json if it is a
-// safe regular file pointing to a valid loopback endpoint owned by a live PID.
+// readLiveServerDiscoveryURL reads $ELLO_DATA_DIR/run/server.json (defaulting
+// to $ELLO_HOME/run/server.json or ~/.ello/run/server.json) if it is a safe
+// regular file pointing to a valid loopback endpoint owned by a live PID.
 func (r *cliRuntime) readLiveServerDiscoveryURL() string {
 	absDir, err := assertSafeLocalDir(r.dataDir(), true)
 	if err != nil {
@@ -237,8 +246,21 @@ func (r *cliRuntime) readLiveServerDiscoveryURL() string {
 	if err := json.Unmarshal(raw, &info); err != nil {
 		return ""
 	}
+	if info.PID <= 0 {
+		return ""
+	}
 	candidate := strings.TrimSpace(info.URL)
-	if candidate == "" || info.PID <= 0 {
+	if candidate == "" && info.Port > 0 && info.Port <= 65535 {
+		host := strings.TrimSpace(info.Host)
+		switch host {
+		case "", "0.0.0.0":
+			host = "127.0.0.1"
+		case "::":
+			host = "::1"
+		}
+		candidate = "http://" + net.JoinHostPort(host, strconv.Itoa(info.Port))
+	}
+	if candidate == "" {
 		return ""
 	}
 	if err := transport.ValidateBaseURL(candidate, false, true); err != nil {

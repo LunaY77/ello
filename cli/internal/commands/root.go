@@ -87,6 +87,8 @@ func newRootCmdWithRuntime(out, errOut io.Writer) (*cobra.Command, *cliRuntime) 
 
 	pf := root.PersistentFlags()
 	pf.StringVar(&flags.BaseURL, "base-url", defaultControlPlaneURL, "Control-plane HTTP, HTTPS, or unix:// endpoint [env: ELLO_URL, ELLO_BASE_URL]")
+	pf.StringVar(&flags.URL, "url", "", "Alias for --base-url when not shadowed by a subcommand-local --url flag")
+	_ = pf.MarkHidden("url")
 	pf.StringVar(&flags.Token, "token", "", "Bearer token for control-plane authentication [env: ELLO_API_TOKEN]")
 	pf.StringVar(&flags.InternalURL, "internal-url", "", "Local-only Agent Bridge loopback HTTP or unix:// endpoint [env: ELLO_INTERNAL_URL]")
 	pf.StringVar(&flags.InternalToken, "internal-token", "", "Bearer token for Agent Bridge authentication [env: ELLO_RUN_TOKEN]")

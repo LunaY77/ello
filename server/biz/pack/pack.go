@@ -57,6 +57,20 @@ func (f FieldSet) IsNull(key string) bool {
 	return ok && bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 }
 
+// Nested parses a nested JSON object field into a child FieldSet so handlers
+// can distinguish omitted nested keys from explicit empty arrays or nulls.
+func (f FieldSet) Nested(key string) FieldSet {
+	raw, ok := f[key]
+	if !ok {
+		return nil
+	}
+	sub, err := parseFieldSet(raw)
+	if err != nil {
+		return nil
+	}
+	return sub
+}
+
 type strictBinder struct{ binding.Binder }
 
 // NewStrictBinder returns a Hertz binder enforcing strict JSON body decoding.

@@ -12,13 +12,17 @@ package agy
 //     root-level `~/.gemini/{settings.json,cache/antigravity-keyring-unavailable}`).
 //     Fresh or empty-HOME hosts return `authenticated=false` immediately without
 //     launching `agy acp` or triggering host-browser SSO popups.
-//   - Isolated probes spawn `agy acp` in an ephemeral 0700 temp directory with
-//     dedicated `--app-data-dir`, `--gemini-dir`, and non-interactive/no-browser
-//     environment guards (`NO_BROWSER=1`, `BROWSER=false`, `SSH_CONNECTION`,
-//     `SSH_CLIENT`, `SSH_TTY`, with `DISPLAY`/`WAYLAND_DISPLAY` stripped), copying
-//     ONLY non-sensitive read-only seed files via os.Lstat so host `~/.gemini`
-//     state and conversation DBs are never mutated and credentials are never
-//     copied or logged.
+//   - Isolated probes (`agy acp` and `agy -p /usage`) run with non-interactive,
+//     no-browser environment guards (`AGY_CLI_NONINTERACTIVE_HEADLESS=1`,
+//     `NO_BROWSER=1`, `BROWSER=false`, `SSH_CONNECTION`, `SSH_CLIENT`,
+//     `SSH_TTY`, with `DISPLAY`/`WAYLAND_DISPLAY` stripped, and on non-Windows
+//     platforms a process-wide read-only temp shim directory containing 0755
+//     no-op `open` and `xdg-open` scripts prepended to `PATH`). `agy acp`
+//     probes additionally run inside an ephemeral 0700 temp directory with
+//     dedicated `--app-data-dir` and `--gemini-dir`, copying ONLY non-sensitive
+//     read-only seed files via os.Lstat so host `~/.gemini` state and
+//     conversation DBs are never mutated and credentials are never copied or
+//     logged.
 //   - Transient cold-start, network, or generic JSON-RPC `-32000` errors without
 //     confirmed unauthenticated evidence NEVER report or cache `authenticated=false`.
 //   - BuildClientInfo rejects any spoofed Google/Antigravity client name, and
@@ -38,6 +42,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -668,25 +673,117 @@ var agyLocalAuthSeedSegments = [][]string{
 	{".gemini", "cache", "antigravity-keyring-unavailable"},
 }
 
+var (
+	agyNoBrowserShimMu  sync.Mutex
+	agyNoBrowserShimDir string
+)
+
+const agyNoBrowserShimScript = "#!/bin/sh\nexit 0\n"
+
+// ensureAgyNoBrowserShimDir lazily creates and reuses a process-wide read-only
+// temporary directory containing executable 0755 no-op `open` and `xdg-open`
+// shims on non-Windows platforms. Prepending this directory to PATH physically
+// blocks silent background probes (`agy acp` and `agy -p /usage`) from opening
+// the host OS browser on macOS or Linux without affecting user-initiated
+// `POST /v1/harnesses/agy/auth/login`.
+func ensureAgyNoBrowserShimDir() string {
+	if runtime.GOOS == "windows" {
+		return ""
+	}
+	agyNoBrowserShimMu.Lock()
+	defer agyNoBrowserShimMu.Unlock()
+
+	if agyNoBrowserShimDir != "" && hasValidNoBrowserShims(agyNoBrowserShimDir) {
+		return agyNoBrowserShimDir
+	}
+
+	dir, err := os.MkdirTemp("", "ello-agy-nobrowser-*")
+	if err != nil {
+		return ""
+	}
+	for _, name := range []string{"open", "xdg-open"} {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(agyNoBrowserShimScript), 0o755); err != nil {
+			_ = os.RemoveAll(dir)
+			return ""
+		}
+		if err := os.Chmod(p, 0o755); err != nil {
+			_ = os.RemoveAll(dir)
+			return ""
+		}
+	}
+	// Lock the shim directory to read+traverse-only (0500) for the owner so
+	// child processes can resolve and execute the shims without modifying them.
+	_ = os.Chmod(dir, 0o500)
+	agyNoBrowserShimDir = dir
+	return dir
+}
+
+func hasValidNoBrowserShims(dir string) bool {
+	for _, name := range []string{"open", "xdg-open"} {
+		fi, err := os.Lstat(filepath.Join(dir, name))
+		if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o111 == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func prependPathDir(env []string, dir string) []string {
+	if dir == "" {
+		return env
+	}
+	sep := string(os.PathListSeparator)
+	found := false
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok && k == "PATH" {
+			if !found {
+				found = true
+				switch {
+				case v == "":
+					out = append(out, "PATH="+dir)
+				case v == dir || strings.HasPrefix(v, dir+sep):
+					out = append(out, kv)
+				default:
+					out = append(out, "PATH="+dir+sep+v)
+				}
+			}
+			continue
+		}
+		out = append(out, kv)
+	}
+	if !found {
+		out = append(out, "PATH="+dir)
+	}
+	return out
+}
+
 // buildAgyProbeEnv constructs a sanitized, non-interactive environment for
-// background isolated `agy acp` discovery probes.
+// background silent AGY probes (`runIsolatedAgyACPProbe` and
+// `defaultAgyUsageProbe`). It is NEVER used by explicit user-initiated
+// `POST /v1/harnesses/agy/auth/login`.
 //
 // Security & UX invariants:
 //   - Inherits SanitizeACPEnv filtering (blocks leaked provider API keys and
 //     custom endpoint/proxy overrides).
-//   - Injects non-interactive / SSH-headless markers (`NO_BROWSER=1`,
-//     `BROWSER=false`, `SSH_CONNECTION`, `SSH_CLIENT`, `SSH_TTY`) and strips
-//     `DISPLAY` / `WAYLAND_DISPLAY` so an expired or revoked AGY session
-//     returns JSON-RPC `Authentication required` immediately instead of
-//     launching the host OS browser for SSO login.
+//   - Injects non-interactive / SSH-headless markers
+//     (`AGY_CLI_NONINTERACTIVE_HEADLESS=1`, `NO_BROWSER=1`, `BROWSER=false`,
+//     `SSH_CONNECTION`, `SSH_CLIENT`, `SSH_TTY`) and strips `DISPLAY` /
+//     `WAYLAND_DISPLAY`.
+//   - On non-Windows platforms, prepends the process-wide read-only no-op
+//     `open` / `xdg-open` shim directory to `PATH`, providing OS-level hard
+//     blocking so background probes can never pop up a host browser SSO page.
 func buildAgyProbeEnv(base []string) []string {
 	env := SanitizeACPEnv(base, map[string]string{
-		"AGY_CLI_DISABLE_AUTO_UPDATE": "true",
-		"NO_BROWSER":                  "1",
-		"BROWSER":                     "false",
-		"SSH_CONNECTION":              "127.0.0.1 1 127.0.0.1 22",
-		"SSH_CLIENT":                  "127.0.0.1 1 22",
-		"SSH_TTY":                     "/dev/null",
+		"AGY_CLI_DISABLE_AUTO_UPDATE":     "true",
+		"AGY_CLI_NONINTERACTIVE_HEADLESS": "1",
+		"NO_BROWSER":                      "1",
+		"BROWSER":                         "false",
+		"SSH_CONNECTION":                  "127.0.0.1 1 127.0.0.1 22",
+		"SSH_CLIENT":                      "127.0.0.1 1 22",
+		"SSH_TTY":                         "/dev/null",
 	})
 	out := make([]string, 0, len(env))
 	for _, kv := range env {
@@ -698,6 +795,9 @@ func buildAgyProbeEnv(base []string) []string {
 			continue
 		}
 		out = append(out, kv)
+	}
+	if shimDir := ensureAgyNoBrowserShimDir(); shimDir != "" {
+		out = prependPathDir(out, shimDir)
 	}
 	return out
 }

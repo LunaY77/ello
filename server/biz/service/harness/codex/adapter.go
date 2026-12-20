@@ -584,6 +584,7 @@ func (h *codexHandle) buildOutcome(ctx context.Context, exitCode int, waitErr er
 	text := strings.Join(h.textChunks, "")
 	tid := h.threadID
 	usage := &scheduler.RunUsage{
+		Model:           strings.TrimSpace(h.req.Model),
 		InputTokens:     h.inputTokens,
 		OutputTokens:    h.outputTokens,
 		CacheReadTokens: h.cacheRead,

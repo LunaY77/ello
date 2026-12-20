@@ -77,6 +77,7 @@ type liveServerOpts struct {
 	MaxBodyBytes   int64
 	SSEHeartbeatMS int
 	ExtraArgs      []string
+	ExtraEnv       map[string]string
 }
 
 type lockedBuffer struct {
@@ -178,12 +179,17 @@ func startRealElloServer(t *testing.T, opts liveServerOpts) *liveServer {
 	args = append(args, opts.ExtraArgs...)
 
 	cmd := exec.Command(binPath, args...)
-	if opts.HomeDir != "" {
-		cmd.Env = replaceEnvVars(os.Environ(), map[string]string{
-			"HOME":        opts.HomeDir,
-			"USERPROFILE": opts.HomeDir,
-		})
+	envOverrides := map[string]string{
+		"ELLO_DISABLE_LIVE_HARNESS_PROBE": "1",
 	}
+	if opts.HomeDir != "" {
+		envOverrides["HOME"] = opts.HomeDir
+		envOverrides["USERPROFILE"] = opts.HomeDir
+	}
+	for k, v := range opts.ExtraEnv {
+		envOverrides[k] = v
+	}
+	cmd.Env = replaceEnvVars(os.Environ(), envOverrides)
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatalf("StdoutPipe: %v", err)

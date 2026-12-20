@@ -131,7 +131,6 @@ type recordingRealtimePublisher struct {
 	mu         sync.Mutex
 	tabEvents  []browser.TabUpdatedEvent
 	tabOps     []string
-	annEvents  []browser.DesignAnnotationsChangedEvent
 	cursorEvs  []browser.AgentCursorEvent
 	handoffEvs []browser.HandoffRequiredEvent
 }
@@ -140,12 +139,6 @@ func (p *recordingRealtimePublisher) PublishBrowserTabUpdated(_ context.Context,
 	p.mu.Lock()
 	p.tabEvents = append(p.tabEvents, payload)
 	p.tabOps = append(p.tabOps, op)
-	p.mu.Unlock()
-}
-
-func (p *recordingRealtimePublisher) PublishDesignAnnotationsChanged(_ context.Context, _ string, payload browser.DesignAnnotationsChangedEvent) {
-	p.mu.Lock()
-	p.annEvents = append(p.annEvents, payload)
 	p.mu.Unlock()
 }
 
@@ -161,12 +154,26 @@ func (p *recordingRealtimePublisher) PublishBrowserHandoffRequired(_ context.Con
 	p.mu.Unlock()
 }
 
+type recordingSessionWaker struct {
+	mu       sync.Mutex
+	requests []ports.HandoffResumeWakeRequest
+}
+
+func (w *recordingSessionWaker) WakeIfIdle(_ context.Context, req ports.HandoffResumeWakeRequest) (bool, *string, error) {
+	w.mu.Lock()
+	w.requests = append(w.requests, req)
+	w.mu.Unlock()
+	rid := "run_woken_browser"
+	return true, &rid, nil
+}
+
 type browserTestEnv struct {
 	db         *dal.DBPair
 	svc        *browser.Service
 	inbox      *botinbox.Service
 	sessionBus *sse.EventBus
 	realtime   *recordingRealtimePublisher
+	waker      *recordingSessionWaker
 	dispatcher *fakeHostDispatcher
 	runner     *fakeCommandRunner
 	tmpDir     string
@@ -209,6 +216,7 @@ func newBrowserTestEnv(t *testing.T, secrets map[string]string) *browserTestEnv 
 	pool := browser.NewHeadlessBrowserPool(tmp, driver, browser.HeadlessBrowserPoolConfig{MaxProfiles: 4, IdleTTL: time.Minute}, nil)
 	dispatcher := newFakeHostDispatcher()
 	rt := &recordingRealtimePublisher{}
+	waker := &recordingSessionWaker{}
 
 	var resolver ports.SecretResolver
 	if secrets != nil {
@@ -224,6 +232,7 @@ func newBrowserTestEnv(t *testing.T, secrets map[string]string) *browserTestEnv 
 		Inbox:            inboxSvc,
 		SessionBus:       sessionBus,
 		Realtime:         rt,
+		SessionWaker:     waker,
 		SecretResolver:   resolver,
 		Redactor:         redactor,
 		AllowedFileRoots: []string{rootDir},
@@ -237,6 +246,7 @@ func newBrowserTestEnv(t *testing.T, secrets map[string]string) *browserTestEnv 
 		inbox:      inboxSvc,
 		sessionBus: sessionBus,
 		realtime:   rt,
+		waker:      waker,
 		dispatcher: dispatcher,
 		runner:     runner,
 		tmpDir:     tmp,
@@ -572,17 +582,60 @@ func TestAll18HandoffCategoriesAndLifecycle(t *testing.T) {
 		t.Fatalf("expected BROWSER_HANDOFF_ACTIVE, got %+v", blockedRes)
 	}
 
-	// Resume resolves Inbox item and restores agent control.
-	resumed, resolvedID, err := env.svc.ResumeHandoff(ctx, tab.BrowserTabID, "completed", nil, nil, "app")
+	// Stale expected_control_epoch must fail with 409 RevisionConflict without
+	// resolving the inbox item or waking the session.
+	pausedTab, err := env.svc.GetTab(ctx, tab.BrowserTabID)
+	if err != nil {
+		t.Fatalf("get paused tab: %v", err)
+	}
+	staleEpoch := pausedTab.ControlEpoch + 99
+	if _, err := env.svc.ResumeHandoff(ctx, tab.BrowserTabID, "completed", nil, nil, "app", &staleEpoch); !errors.Is(err, errno.RevisionConflict) {
+		t.Fatalf("expected RevisionConflict on stale expected_control_epoch, got %v", err)
+	}
+	if len(env.waker.requests) != 0 {
+		t.Fatalf("stale resume must not wake session, got %+v", env.waker.requests)
+	}
+
+	// Matching expected_control_epoch resolves Inbox item, restores agent control,
+	// increments control_epoch, and wakes the linked idle session.
+	matchEpoch := pausedTab.ControlEpoch
+	resumedResp, err := env.svc.ResumeHandoff(ctx, tab.BrowserTabID, "completed", nil, nil, "app", &matchEpoch)
 	if err != nil {
 		t.Fatalf("resume handoff: %v", err)
 	}
-	if resumed.HandoffActive || resumed.ControlOwner != browser.ControlOwnerAgent || resolvedID == nil || *resolvedID != *res.HandoffInboxItemID {
-		t.Fatalf("unexpected resumed state: tab=%+v resolved=%v", resumed, resolvedID)
+	resumed := resumedResp.Tab
+	resolvedID := resumedResp.ResolvedInboxItemID
+	if resumed.HandoffActive || resumed.ControlOwner != browser.ControlOwnerAgent || resumed.ControlEpoch != pausedTab.ControlEpoch+1 || resolvedID == nil || *resolvedID != *res.HandoffInboxItemID {
+		t.Fatalf("unexpected resumed state: resp=%+v", resumedResp)
+	}
+	if resumedResp.SessionWoken == nil || !*resumedResp.SessionWoken || resumedResp.WakeRunID == nil || *resumedResp.WakeRunID != "run_woken_browser" {
+		t.Fatalf("expected session woken on completed resume, got resp=%+v", resumedResp)
+	}
+	if len(env.waker.requests) != 1 || env.waker.requests[0].SessionID != env.sessionID || env.waker.requests[0].ControlEpoch != resumed.ControlEpoch {
+		t.Fatalf("unexpected waker requests: %+v", env.waker.requests)
 	}
 	inboxItem, err := env.inbox.GetItem(ctx, *resolvedID)
 	if err != nil || inboxItem.State != botinbox.StateResolved {
 		t.Fatalf("expected inbox item resolved, got %+v err=%v", inboxItem, err)
+	}
+
+	// Manual takeover enforces expected_control_epoch; cancel resume must NOT wake session.
+	badTakeoverEpoch := resumed.ControlEpoch + 5
+	if _, err := env.svc.TakeoverHandoff(ctx, tab.BrowserTabID, nil, nil, &badTakeoverEpoch); !errors.Is(err, errno.RevisionConflict) {
+		t.Fatalf("expected RevisionConflict on stale takeover epoch, got %v", err)
+	}
+	goodTakeoverEpoch := resumed.ControlEpoch
+	takenTab, err := env.svc.TakeoverHandoff(ctx, tab.BrowserTabID, nil, nil, &goodTakeoverEpoch)
+	if err != nil || takenTab.ControlOwner != browser.ControlOwnerHuman || takenTab.ControlEpoch != resumed.ControlEpoch+1 {
+		t.Fatalf("takeover handoff with matching epoch failed: tab=%+v err=%v", takenTab, err)
+	}
+	cancelEpoch := takenTab.ControlEpoch
+	cancelResp, err := env.svc.ResumeHandoff(ctx, tab.BrowserTabID, "cancel", nil, nil, "app", &cancelEpoch)
+	if err != nil || cancelResp.Tab.ControlOwner != browser.ControlOwnerAgent {
+		t.Fatalf("cancel resume failed: resp=%+v err=%v", cancelResp, err)
+	}
+	if len(env.waker.requests) != 1 {
+		t.Fatalf("cancel resume must not wake session, got %d wakes", len(env.waker.requests))
 	}
 }
 
@@ -711,56 +764,16 @@ func TestSnapshotDeltaAndDesignAnnotations(t *testing.T) {
 	if err != nil || !third.IsDelta || !strings.Contains(third.Snapshot, "[ref=e3]") {
 		t.Fatalf("third snapshot expected delta with [ref=e3], got %+v err=%v", third, err)
 	}
-
-	// Design page annotations CRUD + SQL NULL clear + single-source Outbox broadcast.
-	var designOutboxCount int
-	env.db.SetOnCommittedChange(func(ev *model.ChangeEvent) {
-		if ev.Entity == "design" {
-			designOutboxCount++
-		}
-	})
-	ann, err := env.svc.CreateAnnotation(ctx, browser.CreateAnnotationInput{
-		SessionID:    env.sessionID,
-		BrowserTabID: &tab.BrowserTabID,
-		Intent:       "change",
-		Priority:     "high",
-		Payload:      json.RawMessage(`{"anchor":{"selector":"#cta"},"comment":"Tighten spacing"}`),
-	})
-	if err != nil || ann.Revision != 1 {
-		t.Fatalf("create annotation: %+v err=%v", ann, err)
-	}
-	updatedAnn, err := env.svc.UpdateAnnotation(ctx, ann.ID, browser.UpdateAnnotationInput{
-		ExpectedRevision:  1,
-		ClearBrowserTabID: true,
-	})
-	if err != nil || updatedAnn.Revision != 2 || updatedAnn.BrowserTabID != nil {
-		t.Fatalf("update annotation clear tab_id: %+v err=%v", updatedAnn, err)
-	}
-	if _, err := env.svc.UpdateAnnotation(ctx, ann.ID, browser.UpdateAnnotationInput{ExpectedRevision: 1}); !errors.Is(err, errno.RevisionConflict) {
-		t.Fatalf("expected RevisionConflict on stale revision, got %v", err)
-	}
-	if err := env.svc.DeleteAnnotation(ctx, ann.ID); err != nil {
-		t.Fatalf("delete annotation: %v", err)
-	}
-	if designOutboxCount != 3 {
-		t.Fatalf("expected 3 committed design outbox events, got %d", designOutboxCount)
-	}
-	if len(env.realtime.annEvents) != 0 {
-		t.Fatalf("expected 0 duplicate manual design.annotations_changed broadcasts, got %d", len(env.realtime.annEvents))
-	}
 }
 
 func TestSingleOutboxAndSingleSessionSSEPublish(t *testing.T) {
 	env := newBrowserTestEnv(t, nil)
 	ctx := context.Background()
 
-	var browserOutbox, designOutbox int
+	var browserOutbox int
 	env.db.SetOnCommittedChange(func(ev *model.ChangeEvent) {
-		switch ev.Entity {
-		case "browser":
+		if ev.Entity == "browser" {
 			browserOutbox++
-		case "design":
-			designOutbox++
 		}
 	})
 
@@ -786,26 +799,14 @@ func TestSingleOutboxAndSingleSessionSSEPublish(t *testing.T) {
 	if _, err := env.svc.UpdateTab(ctx, tab.BrowserTabID, browser.UpdateTabInput{Title: &newTitle}); err != nil {
 		t.Fatalf("update tab: %v", err)
 	}
-	ann, err := env.svc.CreateAnnotation(ctx, browser.CreateAnnotationInput{
-		SessionID:    env.sessionID,
-		BrowserTabID: &tab.BrowserTabID,
-		Intent:       "change",
-		Payload:      json.RawMessage(`{"anchor":{"selector":"#x"},"comment":"check"}`),
-	})
-	if err != nil {
-		t.Fatalf("create annotation: %v", err)
-	}
-	if err := env.svc.DeleteAnnotation(ctx, ann.ID); err != nil {
-		t.Fatalf("delete annotation: %v", err)
-	}
 
 	// Verify DB mutations emitted exactly once via Outbox and zero duplicate manual broadcasts.
-	if browserOutbox != 3 || designOutbox != 2 {
-		t.Fatalf("expected outbox counts browser=3 design=2, got browser=%d design=%d", browserOutbox, designOutbox)
+	if browserOutbox != 3 {
+		t.Fatalf("expected outbox count browser=3, got browser=%d", browserOutbox)
 	}
-	if len(env.realtime.tabEvents) != 0 || len(env.realtime.annEvents) != 0 {
-		t.Fatalf("expected 0 duplicate manual broadcasts for DB mutations, got tab=%d ann=%d",
-			len(env.realtime.tabEvents), len(env.realtime.annEvents))
+	if len(env.realtime.tabEvents) != 0 {
+		t.Fatalf("expected 0 duplicate manual broadcasts for DB mutations, got tab=%d",
+			len(env.realtime.tabEvents))
 	}
 
 	// Verify Session SSE cursor & handoff emit once via SessionBus without duplicate RealtimePublisher calls.

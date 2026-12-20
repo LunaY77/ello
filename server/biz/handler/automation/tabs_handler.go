@@ -274,7 +274,7 @@ func (h *Handler) TakeoverBrowserTabHandoff(ctx context.Context, c *app.RequestC
 		pack.Error(c, errno.ValidationError.WithMessage("note exceeds maximum length of 1000."))
 		return
 	}
-	tab, err := h.browser.TakeoverHandoff(ctx, req.GetBrowserTabId(), req.Reason, req.Note)
+	tab, err := h.browser.TakeoverHandoff(ctx, req.GetBrowserTabId(), req.Reason, req.Note, req.ExpectedControlEpoch)
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -297,14 +297,20 @@ func (h *Handler) ResumeBrowserTabHandoff(ctx context.Context, c *app.RequestCon
 		pack.Error(c, err)
 		return
 	}
-	tab, resolvedID, err := h.browser.ResumeHandoff(
-		ctx, req.GetBrowserTabId(), req.GetAction(), req.Note, req.ExpectedArgsHash, req.GetDecidedVia(),
+	resp, err := h.browser.ResumeHandoff(
+		ctx,
+		req.GetBrowserTabId(),
+		req.GetAction(),
+		req.Note,
+		req.ExpectedArgsHash,
+		req.GetDecidedVia(),
+		req.ExpectedControlEpoch,
 	)
 	if err != nil {
 		pack.Error(c, err)
 		return
 	}
-	pack.OK(c, browser.HandoffResumeResponse{Tab: tab, ResolvedInboxItemID: resolvedID})
+	pack.OK(c, resp)
 }
 
 func publicActionToDomain(req *automodel.ExecuteBrowserTabActionRequest) (browser.ActionRequest, browser.ExecutionContext) {

@@ -142,6 +142,7 @@ message InternalBrowserHandoffResumePayload {
   optional string note = 3 [(api.body) = "note"];
   optional string expected_args_hash = 4 [(api.body) = "expected_args_hash"];
   string decided_via = 5 [(api.body) = "decided_via"];
+  optional int64 expected_control_epoch = 6 [(api.body) = "expected_control_epoch"];
 }
 
 // InternalAutomationService exposes the local-only Agent Bridge browser

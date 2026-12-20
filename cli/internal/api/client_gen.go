@@ -420,6 +420,30 @@ type BotNotifyPrefs struct {
 	Fail bool `json:"fail,omitempty"`
 }
 
+// BotOfferProposalOverride is an IDL-generated DTO for the Ello CLI.
+type BotOfferProposalOverride struct {
+	Name                  string                       `json:"name,omitempty"`
+	Role                  string                       `json:"role,omitempty"`
+	AvatarRef             string                       `json:"avatar_ref,omitempty"`
+	InitialSoul           string                       `json:"initial_soul,omitempty"`
+	DefaultHarnessId      string                       `json:"default_harness_id,omitempty"`
+	DefaultModel          string                       `json:"default_model,omitempty"`
+	DefaultEffort         string                       `json:"default_effort,omitempty"`
+	DefaultFast           bool                         `json:"default_fast,omitempty"`
+	DefaultPermissionMode string                       `json:"default_permission_mode,omitempty"`
+	ProjectIds            []string                     `json:"project_ids,omitempty"`
+	ToolsConfig           *BotOfferToolsConfigOverride `json:"tools_config,omitempty"`
+	ConnectorIds          []string                     `json:"connector_ids,omitempty"`
+}
+
+// BotOfferToolsConfigOverride is an IDL-generated DTO for the Ello CLI.
+type BotOfferToolsConfigOverride struct {
+	Web         bool `json:"web,omitempty"`
+	Browser     bool `json:"browser,omitempty"`
+	Terminal    bool `json:"terminal,omitempty"`
+	ComputerUse bool `json:"computer_use,omitempty"`
+}
+
 // BotPage is an IDL-generated DTO for the Ello CLI.
 type BotPage struct {
 	Items      []BotView `json:"items,omitempty"`
@@ -639,6 +663,8 @@ type BrowserHandoffDetection struct {
 type BrowserHandoffResumeResponse struct {
 	Tab                 *BrowserTabView `json:"tab,omitempty"`
 	ResolvedInboxItemId string          `json:"resolved_inbox_item_id,omitempty"`
+	SessionWoken        bool            `json:"session_woken,omitempty"`
+	WakeRunId           string          `json:"wake_run_id,omitempty"`
 }
 
 // BrowserHandoffTakeoverResponse is an IDL-generated DTO for the Ello CLI.
@@ -2339,11 +2365,12 @@ type InternalBrowserDispatchResponse struct {
 
 // InternalBrowserHandoffResumePayload is an IDL-generated DTO for the Ello CLI.
 type InternalBrowserHandoffResumePayload struct {
-	BrowserTabId     string `json:"browser_tab_id,omitempty"`
-	Action           string `json:"action,omitempty"`
-	Note             string `json:"note,omitempty"`
-	ExpectedArgsHash string `json:"expected_args_hash,omitempty"`
-	DecidedVia       string `json:"decided_via,omitempty"`
+	BrowserTabId         string `json:"browser_tab_id,omitempty"`
+	Action               string `json:"action,omitempty"`
+	Note                 string `json:"note,omitempty"`
+	ExpectedArgsHash     string `json:"expected_args_hash,omitempty"`
+	DecidedVia           string `json:"decided_via,omitempty"`
+	ExpectedControlEpoch int64  `json:"expected_control_epoch,omitempty"`
 }
 
 // InternalBrowserOpenPayload is an IDL-generated DTO for the Ello CLI.
@@ -4316,12 +4343,26 @@ type ResizeTerminalRequest struct {
 
 // ResolveBotOfferRequest is an IDL-generated DTO for the Ello CLI.
 type ResolveBotOfferRequest struct {
-	Sid                 string `json:"-"`
-	OfferId             string `json:"-"`
-	Status              string `json:"status,omitempty"`
-	CreatedBotId        string `json:"created_bot_id,omitempty"`
-	CreatedBotName      string `json:"created_bot_name,omitempty"`
-	CreatedBotAvatarRef string `json:"created_bot_avatar_ref,omitempty"`
+	Sid                   string                       `json:"-"`
+	OfferId               string                       `json:"-"`
+	Status                string                       `json:"status,omitempty"`
+	CreatedBotId          string                       `json:"created_bot_id,omitempty"`
+	CreatedBotName        string                       `json:"created_bot_name,omitempty"`
+	CreatedBotAvatarRef   string                       `json:"created_bot_avatar_ref,omitempty"`
+	Action                string                       `json:"action,omitempty"`
+	OverrideProposal      *BotOfferProposalOverride    `json:"override_proposal,omitempty"`
+	Name                  string                       `json:"name,omitempty"`
+	Role                  string                       `json:"role,omitempty"`
+	AvatarRef             string                       `json:"avatar_ref,omitempty"`
+	InitialSoul           string                       `json:"initial_soul,omitempty"`
+	DefaultHarnessId      string                       `json:"default_harness_id,omitempty"`
+	DefaultModel          string                       `json:"default_model,omitempty"`
+	DefaultEffort         string                       `json:"default_effort,omitempty"`
+	DefaultFast           bool                         `json:"default_fast,omitempty"`
+	DefaultPermissionMode string                       `json:"default_permission_mode,omitempty"`
+	ProjectIds            []string                     `json:"project_ids,omitempty"`
+	ToolsConfig           *BotOfferToolsConfigOverride `json:"tools_config,omitempty"`
+	ConnectorIds          []string                     `json:"connector_ids,omitempty"`
 }
 
 // ResolveBotOfferResponse is an IDL-generated DTO for the Ello CLI.
@@ -4335,6 +4376,8 @@ type ResolveBotOfferResponse struct {
 	CreatedBotName      string `json:"created_bot_name,omitempty"`
 	CreatedBotAvatarRef string `json:"created_bot_avatar_ref,omitempty"`
 	ResolvedAt          string `json:"resolved_at,omitempty"`
+	SessionWoken        bool   `json:"session_woken,omitempty"`
+	WakeRunId           string `json:"wake_run_id,omitempty"`
 }
 
 // ResolveInboxItemRequest is an IDL-generated DTO for the Ello CLI.
@@ -5132,6 +5175,22 @@ type UsageByHarnessItemView struct {
 	TokenShare         float64 `json:"token_share,omitempty"`
 }
 
+// UsageByModelItemView is an IDL-generated DTO for the Ello CLI.
+type UsageByModelItemView struct {
+	Model              string  `json:"model,omitempty"`
+	Harness            string  `json:"harness,omitempty"`
+	RunCount           int64   `json:"run_count,omitempty"`
+	SessionCount       int64   `json:"session_count,omitempty"`
+	InputTokens        int64   `json:"input_tokens,omitempty"`
+	OutputTokens       int64   `json:"output_tokens,omitempty"`
+	CachedTokens       int64   `json:"cached_tokens,omitempty"`
+	CacheReadTokens    int64   `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens   int64   `json:"cache_write_tokens,omitempty"`
+	TotalTokens        int64   `json:"total_tokens,omitempty"`
+	CostUsdEst         float64 `json:"cost_usd_est,omitempty"`
+	CacheSavingsUsdEst float64 `json:"cache_savings_usd_est,omitempty"`
+}
+
 // UsageDailyPointView is an IDL-generated DTO for the Ello CLI.
 type UsageDailyPointView struct {
 	Date               string             `json:"date,omitempty"`
@@ -5193,6 +5252,7 @@ type UsageReportResponse struct {
 	ActiveDays         int32                    `json:"active_days,omitempty"`
 	CurrentStreak      int32                    `json:"current_streak,omitempty"`
 	Limits             []UsageLimitItemView     `json:"limits,omitempty"`
+	ByModel            []UsageByModelItemView   `json:"by_model,omitempty"`
 }
 
 // WorkItemAskOptionView is an IDL-generated DTO for the Ello CLI.

@@ -19,8 +19,9 @@ import (
 	"github.com/LunaY77/ello/server/pkg/constants"
 )
 
-// expected44Tables lists all 44 canonical Ello control-plane SQLite tables.
-var expected44Tables = []string{
+// expected43Tables lists all 43 canonical Ello control-plane SQLite tables
+// after migration 00004 drops the unused page_annotations table.
+var expected43Tables = []string{
 	"app_settings",
 	"bot_folders",
 	"bot_messages",
@@ -42,7 +43,6 @@ var expected44Tables = []string{
 	"memory_tidy_runs",
 	"once_waits",
 	"outbox_items",
-	"page_annotations",
 	"paired_devices",
 	"pairing_sessions",
 	"projects",
@@ -67,12 +67,12 @@ var expected44Tables = []string{
 	"worktrees",
 }
 
-// TestMigration44TablesUpDownRoundTripAndColumnAlignment validates:
-// 1. Exactly the 44 canonical tables exist.
+// TestMigration43TablesUpDownRoundTripAndColumnAlignment validates:
+// 1. Exactly the 43 canonical tables exist (and page_annotations has been dropped).
 // 2. Every GORM entity in model.AllModels() matches SQLite PRAGMA table_info columns 1:1.
 // 3. PRAGMA foreign_key_check reports 0 violations.
-// 4. goose Down cleanly drops all 44 tables and goose Up cleanly restores them.
-func TestMigration44TablesUpDownRoundTripAndColumnAlignment(t *testing.T) {
+// 4. goose Down cleanly drops all tables and goose Up cleanly restores the 43 tables.
+func TestMigration43TablesUpDownRoundTripAndColumnAlignment(t *testing.T) {
 	ctx := context.Background()
 	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
 	if err != nil {
@@ -83,17 +83,17 @@ func TestMigration44TablesUpDownRoundTripAndColumnAlignment(t *testing.T) {
 	}()
 
 	gotTables := listUserTables(ctx, t, pair.WriterSQL())
-	if len(gotTables) != 44 {
-		t.Fatalf("expected exactly 44 tables, got %d: %v", len(gotTables), gotTables)
+	if len(gotTables) != 43 {
+		t.Fatalf("expected exactly 43 tables, got %d: %v", len(gotTables), gotTables)
 	}
-	if strings.Join(gotTables, ",") != strings.Join(expected44Tables, ",") {
-		t.Fatalf("table set mismatch:\ngot:  %v\nwant: %v", gotTables, expected44Tables)
+	if strings.Join(gotTables, ",") != strings.Join(expected43Tables, ",") {
+		t.Fatalf("table set mismatch:\ngot:  %v\nwant: %v", gotTables, expected43Tables)
 	}
 
 	// Verify 1:1 column alignment between model.AllModels() and SQLite PRAGMA table_info.
 	allModels := model.AllModels()
-	if len(allModels) != 44 {
-		t.Fatalf("expected 44 models in model.AllModels(), got %d", len(allModels))
+	if len(allModels) != 43 {
+		t.Fatalf("expected 43 models in model.AllModels(), got %d", len(allModels))
 	}
 	for _, m := range allModels {
 		tabler, ok := m.(schema.Tabler)
@@ -112,10 +112,10 @@ func TestMigration44TablesUpDownRoundTripAndColumnAlignment(t *testing.T) {
 		t.Fatalf("PRAGMA foreign_key_check failed after initial Up: %v", err)
 	}
 
-	// Verify all 44 tables enforce NOT NULL on every primary key column
+	// Verify all 43 tables enforce NOT NULL on every primary key column
 	// (preventing SQLite's default nullable TEXT PRIMARY KEY footgun) and
 	// reject inserting NULL into app_settings.key.
-	for _, tbl := range expected44Tables {
+	for _, tbl := range expected43Tables {
 		assertPrimaryKeysNotNull(ctx, t, pair.WriterSQL(), tbl)
 	}
 	if _, nullErr := pair.WriterSQL().ExecContext(
@@ -125,7 +125,7 @@ func TestMigration44TablesUpDownRoundTripAndColumnAlignment(t *testing.T) {
 		t.Fatal("expected SQLite NOT NULL constraint error when inserting NULL primary key into app_settings, got nil")
 	}
 
-	// Verify goose Down drops all 44 tables cleanly.
+	// Verify goose Down drops all tables cleanly.
 	if err := dal.MigrateDown(ctx, pair.WriterSQL()); err != nil {
 		t.Fatalf("MigrateDown failed: %v", err)
 	}
@@ -134,12 +134,12 @@ func TestMigration44TablesUpDownRoundTripAndColumnAlignment(t *testing.T) {
 		t.Fatalf("expected 0 user tables after MigrateDown, got %v", afterDown)
 	}
 
-	// Verify goose Up restores all 44 tables cleanly.
+	// Verify goose Up restores all 43 tables cleanly.
 	if err := dal.MigrateUp(ctx, pair.WriterSQL()); err != nil {
 		t.Fatalf("re-MigrateUp failed: %v", err)
 	}
 	afterReUp := listUserTables(ctx, t, pair.WriterSQL())
-	if strings.Join(afterReUp, ",") != strings.Join(expected44Tables, ",") {
+	if strings.Join(afterReUp, ",") != strings.Join(expected43Tables, ",") {
 		t.Fatalf("table set mismatch after Down->Up round-trip: %v", afterReUp)
 	}
 	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
@@ -193,7 +193,6 @@ func TestAll43TablesCRUDAndConstraints(t *testing.T) {
 	waitID := constants.MustNewPrefixedID(constants.PrefixOnceWait)
 	profID := constants.MustNewPrefixedID(constants.PrefixBrowserProfile)
 	tabID := constants.MustNewPrefixedID(constants.PrefixBrowserTab)
-	annID := constants.MustNewPrefixedID(constants.PrefixPageAnnotation)
 	ghID := constants.MustNewPrefixedID(constants.PrefixGitHubSnapshot)
 	devID := constants.MustNewPrefixedID(constants.PrefixDevice)
 	pairID := constants.MustNewPrefixedID(constants.PrefixPairingSession)
@@ -352,17 +351,13 @@ func TestAll43TablesCRUDAndConstraints(t *testing.T) {
 		EventType: "github.pr_merged", DeadlineAt: "2099-01-01T00:00:00.000Z", CreatedAt: now,
 	}))
 
-	// 8. browser_profiles, browser_tabs, page_annotations
+	// 8. browser_profiles, browser_tabs
 	must("browser_profiles", q.BrowserProfile.WithContext(ctx).Create(&model.BrowserProfile{
 		ID: profID, Name: "Global", ScopeKind: "global", PartitionKey: "persist:global", CreatedAt: now,
 	}))
 	must("browser_tabs", q.BrowserTab.WithContext(ctx).Create(&model.BrowserTab{
 		ID: tabID, SessionID: &sessID, ProjectID: &projID, ProfileID: profID,
 		LastActiveAt: now, CreatedAt: now,
-	}))
-	must("page_annotations", q.PageAnnotation.WithContext(ctx).Create(&model.PageAnnotation{
-		ID: annID, SessionID: sessID, BrowserTabID: &tabID,
-		PayloadJSON: `{"anchor":{"kind":"dom","uri":"http://localhost"}}`, CreatedAt: now, UpdatedAt: now,
 	}))
 
 	// 9. github_object_snapshots
@@ -393,7 +388,7 @@ func TestAll43TablesCRUDAndConstraints(t *testing.T) {
 	}))
 
 	// Verify every single one of the 43 tables has >= 1 row via ReaderDB and 0 FK violations.
-	for _, tbl := range expected44Tables {
+	for _, tbl := range expected43Tables {
 		var count int64
 		if err := pair.ReaderDB.WithContext(ctx).Raw(fmt.Sprintf("SELECT COUNT(*) FROM %s", tbl)).Scan(&count).Error; err != nil {
 			t.Fatalf("count rows in %s: %v", tbl, err)
@@ -656,7 +651,6 @@ var _ = func(q *query.Query) {
 	_ = q.MemoryTidyRun
 	_ = q.OnceWait
 	_ = q.OutboxItem
-	_ = q.PageAnnotation
 	_ = q.PairedDevice
 	_ = q.PairingSession
 	_ = q.Project

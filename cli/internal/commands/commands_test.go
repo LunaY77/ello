@@ -84,7 +84,7 @@ func writeMockResponse(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/internal/v1/bots/offers/"):
 		_, _ = w.Write([]byte(`{"offer_id":"off_1","session_id":"sess_1","proposer_bot_id":"bot_1","proposer_bot_name":"developer","status":"created","proposal":{"name":"qa_bot","role":"QA"},"created_bot_id":"bot_2","created_bot_name":"qa_bot","offered_at":"2026-12-19T00:00:00Z","resolved_at":"2026-12-19T00:01:00Z"}`))
 	case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/whoami":
-		_, _ = w.Write([]byte(`{"bot":{"id":"bot_1","name":"developer","role":"engineer","default_harness_id":"native","default_permission_mode":"accept_edits"},"session":{"id":"sess_1","kind":"project","title":"Main","project_id":"proj_1","worktree_id":"wt_1","worktree_path":"/tmp/wt","branch":"feat/307"},"run_id":"run_1","ello_url":"http://127.0.0.1:8765","bundled_skill_path":"/opt/ello/skills/ello/SKILL.md"}`))
+		_, _ = w.Write([]byte(`{"bot":{"id":"bot_1","name":"developer","role":"engineer","default_harness_id":"native","default_permission_mode":"accept_edits"},"session":{"id":"sess_1","kind":"project","title":"Main","project_id":"proj_1","worktree_id":"wt_1","worktree_path":"/tmp/wt","branch":"feat/307"},"run_id":"run_1","ello_url":"http://127.0.0.1:18421","bundled_skill_path":"/opt/ello/skills/ello/SKILL.md"}`))
 	case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/session":
 		_, _ = w.Write([]byte(`{"id":"sess_1","session_kind":"project","bot_id":"bot_1","bot_name":"developer","title":"Main","harness_id":"native","project_id":"proj_1","worktree_id":"wt_1","worktree_path":"/tmp/wt","branch":"feat/307","queued_count":0,"pending_inbox_count":1,"pending_ask_count":1,"work_item_count":2,"latest_seq":12,"unread_count":0}`))
 	case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/ask":
@@ -1342,5 +1342,113 @@ func TestMailAndSwarmVisibilityFormattingAndDefaultTimeout(t *testing.T) {
 		if !strings.Contains(swarmJSON, want) {
 			t.Fatalf("swarm status --json output missing %q:\n%s", want, swarmJSON)
 		}
+	}
+}
+
+func TestCLIEndpointDiscoveryAndDefault18421Fallback(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	t.Setenv("ELLO_DATA_DIR", "")
+	t.Setenv("ELLO_HOME", "")
+	t.Setenv("ELLO_URL", "")
+	t.Setenv("ELLO_BASE_URL", "")
+	t.Setenv("ELLO_TOKEN", "")
+	t.Setenv("ELLO_API_TOKEN", "")
+	t.Setenv("ELLO_INTERNAL_URL", "")
+	t.Setenv("ELLO_BRIDGE_URL", "")
+	t.Setenv("ELLO_INTERNAL_TOKEN", "")
+	t.Setenv("ELLO_RUN_TOKEN", "")
+	t.Setenv("ELLO_RUN_AUTH_FILE", "")
+
+	// 1. Without server.json or env vars, default endpoint falls back to http://127.0.0.1:18421.
+	out, errOut, err := runCLI([]string{"config", "check", "--json"}, nil)
+	if err != nil {
+		t.Fatalf("config check default fallback failed: err=%v stderr=%s", err, errOut)
+	}
+	var cfgResp struct {
+		OK      bool   `json:"ok"`
+		BaseURL string `json:"base_url"`
+	}
+	if uErr := json.Unmarshal([]byte(out), &cfgResp); uErr != nil || !cfgResp.OK || cfgResp.BaseURL != "http://127.0.0.1:18421" {
+		t.Fatalf("expected default fallback http://127.0.0.1:18421, got err=%v out=%s", uErr, out)
+	}
+
+	// 2. Live ~/.ello/run/server.json is automatically discovered when ELLO_HOME/ELLO_URL are unset.
+	mb := newMockBackend(t)
+	defaultRunDir := filepath.Join(homeDir, ".ello", "run")
+	if err := os.MkdirAll(defaultRunDir, 0o700); err != nil {
+		t.Fatalf("mkdir ~/.ello/run: %v", err)
+	}
+	liveJSON := fmt.Sprintf(`{"url":%q,"pid":%d,"started_at":"2026-12-20T00:00:00Z"}`, mb.server.URL, os.Getpid())
+	if err := os.WriteFile(filepath.Join(defaultRunDir, "server.json"), []byte(liveJSON), 0o600); err != nil {
+		t.Fatalf("write ~/.ello/run/server.json: %v", err)
+	}
+	out, errOut, err = runCLI([]string{"config", "check", "--ping", "--json"}, nil)
+	if err != nil {
+		t.Fatalf("config check via ~/.ello/run/server.json failed: err=%v stderr=%s", err, errOut)
+	}
+	if !strings.Contains(out, mb.server.URL) || !strings.Contains(out, `"server_reachable": true`) {
+		t.Fatalf("expected discovered ~/.ello/run/server.json URL %q, got %s", mb.server.URL, out)
+	}
+
+	// 3. Explicit --url alias overrides server.json discovery without shadowing subcommand --url flags.
+	out, errOut, err = runCLI([]string{"config", "check", "--url", "http://127.0.0.1:18499", "--json"}, nil)
+	if err != nil {
+		t.Fatalf("config check --url override failed: err=%v stderr=%s", err, errOut)
+	}
+	if !strings.Contains(out, `"base_url": "http://127.0.0.1:18499"`) {
+		t.Fatalf("expected --url override http://127.0.0.1:18499, got %s", out)
+	}
+
+	// 4. ELLO_HOME/run/server.json supports port-only payload and takes precedence over ~/.ello.
+	customHome := t.TempDir()
+	customRunDir := filepath.Join(customHome, "run")
+	if err := os.MkdirAll(customRunDir, 0o700); err != nil {
+		t.Fatalf("mkdir custom ELLO_HOME/run: %v", err)
+	}
+	portOnlyJSON := fmt.Sprintf(`{"port":18555,"pid":%d,"started_at":"2026-12-20T00:00:00Z"}`, os.Getpid())
+	if err := os.WriteFile(filepath.Join(customRunDir, "server.json"), []byte(portOnlyJSON), 0o600); err != nil {
+		t.Fatalf("write custom ELLO_HOME/run/server.json: %v", err)
+	}
+	t.Setenv("ELLO_HOME", customHome)
+	out, errOut, err = runCLI([]string{"config", "check", "--json"}, nil)
+	if err != nil {
+		t.Fatalf("config check ELLO_HOME port discovery failed: err=%v stderr=%s", err, errOut)
+	}
+	if !strings.Contains(out, `"base_url": "http://127.0.0.1:18555"`) {
+		t.Fatalf("expected ELLO_HOME/run/server.json port discovery http://127.0.0.1:18555, got %s", out)
+	}
+
+	// 5. Stale/dead PID in run/server.json falls back cleanly to http://127.0.0.1:18421.
+	staleJSON := `{"url":"http://127.0.0.1:19999","pid":99999999,"started_at":"2026-12-20T00:00:00Z"}`
+	if err := os.WriteFile(filepath.Join(customRunDir, "server.json"), []byte(staleJSON), 0o600); err != nil {
+		t.Fatalf("write stale server.json: %v", err)
+	}
+	out, errOut, err = runCLI([]string{"config", "check", "--json"}, nil)
+	if err != nil {
+		t.Fatalf("config check stale PID fallback failed: err=%v stderr=%s", err, errOut)
+	}
+	if !strings.Contains(out, `"base_url": "http://127.0.0.1:18421"`) {
+		t.Fatalf("expected stale PID fallback http://127.0.0.1:18421, got %s", out)
+	}
+
+	// 6. Repeatable --connector flag on ello bot create --offer sends connector_ids intact.
+	t.Setenv("ELLO_INTERNAL_URL", mb.server.URL)
+	t.Setenv("ELLO_RUN_TOKEN", "run-tok-conn-test")
+	if _, errOut, err := runCLI([]string{
+		"bot", "create", "--offer",
+		"--name", "ConnBot",
+		"--role", "Connector helper",
+		"--connector", "conn_feishu_1",
+		"--connector", "conn_github_2",
+		"--json",
+	}, nil); err != nil {
+		t.Fatalf("bot create --offer --connector failed: err=%v stderr=%s", err, errOut)
+	}
+	lastReq := mb.lastRequest(t)
+	if lastReq.Path != "/internal/v1/bots/offer" ||
+		!strings.Contains(lastReq.Body, `"connector_ids":["conn_feishu_1","conn_github_2"]`) {
+		t.Fatalf("expected connector_ids in offer request body, got path=%s body=%s", lastReq.Path, lastReq.Body)
 	}
 }

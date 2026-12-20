@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 
 	"gorm.io/gen/field"
@@ -34,6 +35,7 @@ type ServiceConfig struct {
 	Inbox                ports.InboxStore
 	SessionBus           *sse.EventBus
 	Realtime             RealtimePublisher
+	SessionWaker         ports.HandoffSessionWaker
 	SecretResolver       ports.SecretResolver
 	Redactor             *eventbus.SecretRedactor
 	Ledger               *PageLedger
@@ -46,7 +48,7 @@ type ServiceConfig struct {
 
 // Service orchestrates browser profiles, tabs, ownership ledger,
 // single/batch actions, incremental snapshots, 18-category human handoff,
-// headless fallback, and design page annotations.
+// and headless fallback.
 type Service struct {
 	db                   *dal.DBPair
 	dispatcher           ports.HostBridgeDispatcher
@@ -56,6 +58,7 @@ type Service struct {
 	inbox                ports.InboxStore
 	sessionBus           *sse.EventBus
 	realtime             RealtimePublisher
+	sessionWaker         ports.HandoffSessionWaker
 	secretResolver       ports.SecretResolver
 	redactor             *eventbus.SecretRedactor
 	ledger               *PageLedger
@@ -117,6 +120,7 @@ func NewBrowserService(cfg ServiceConfig) (*Service, error) {
 		inbox:                cfg.Inbox,
 		sessionBus:           cfg.SessionBus,
 		realtime:             cfg.Realtime,
+		sessionWaker:         cfg.SessionWaker,
 		secretResolver:       cfg.SecretResolver,
 		redactor:             redactor,
 		ledger:               ledger,
@@ -638,15 +642,29 @@ func (s *Service) CloseTab(ctx context.Context, browserTabID, actor string, forc
 // --- Handoff Lifecycle & Host Events ---
 
 // TakeoverHandoff atomically switches tab control_owner to human, enables
-// handoff_active, increments control_epoch, and broadcasts browser.tab_updated.
-func (s *Service) TakeoverHandoff(ctx context.Context, browserTabID string, reason, note *string) (TabView, error) {
+// handoff_active, increments control_epoch (after validating optional
+// expectedControlEpoch), and broadcasts browser.tab_updated.
+func (s *Service) TakeoverHandoff(
+	ctx context.Context,
+	browserTabID string,
+	reason, note *string,
+	expectedControlEpoch *int64,
+) (TabView, error) {
 	validID, err := ValidateBrowserTabID(browserTabID)
 	if err != nil {
 		return TabView{}, err
 	}
+	if err := validateExpectedControlEpoch(expectedControlEpoch); err != nil {
+		return TabView{}, err
+	}
 	mu := s.ledger.TabMutex(validID)
 	mu.Lock()
-	if _, err := s.GetTab(ctx, validID); err != nil {
+	tab, err := s.GetTab(ctx, validID)
+	if err != nil {
+		mu.Unlock()
+		return TabView{}, err
+	}
+	if err := checkControlEpochMatch(validID, tab.ControlEpoch, expectedControlEpoch); err != nil {
 		mu.Unlock()
 		return TabView{}, err
 	}
@@ -674,9 +692,11 @@ func (s *Service) TakeoverHandoff(ctx context.Context, browserTabID string, reas
 	return refreshed, nil
 }
 
-// ResumeHandoff resolves any pending browser_handoff Inbox item linked to the
-// tab, restores agent ownership, increments control_epoch, and broadcasts
-// browser.tab_updated.
+// ResumeHandoff validates optional expectedControlEpoch (returning HTTP 409 on
+// mismatch), resolves any pending browser_handoff Inbox item linked to the tab,
+// restores agent ownership, increments control_epoch, broadcasts
+// browser.tab_updated, and automatically wakes the linked session when idle so
+// the Bot resumes its browser workflow.
 func (s *Service) ResumeHandoff(
 	ctx context.Context,
 	browserTabID string,
@@ -684,14 +704,18 @@ func (s *Service) ResumeHandoff(
 	note *string,
 	expectedArgsHash *string,
 	decidedVia string,
-) (TabView, *string, error) {
+	expectedControlEpoch *int64,
+) (HandoffResumeResponse, error) {
 	validID, err := ValidateBrowserTabID(browserTabID)
 	if err != nil {
-		return TabView{}, nil, err
+		return HandoffResumeResponse{}, err
 	}
 	normAction, err := normalizeHandoffResumeAction(action)
 	if err != nil {
-		return TabView{}, nil, err
+		return HandoffResumeResponse{}, err
+	}
+	if err := validateExpectedControlEpoch(expectedControlEpoch); err != nil {
+		return HandoffResumeResponse{}, err
 	}
 	if strings.TrimSpace(decidedVia) == "" {
 		decidedVia = "app"
@@ -702,42 +726,105 @@ func (s *Service) ResumeHandoff(
 	tab, err := s.GetTab(ctx, validID)
 	if err != nil {
 		mu.Unlock()
-		return TabView{}, nil, err
+		return HandoffResumeResponse{}, err
 	}
-	resolvedID, hasResolved, err := s.resolvePendingHandoffInbox(ctx, tab.HandoffInboxItemID, normAction, note, expectedArgsHash, decidedVia)
+	if err := checkControlEpochMatch(validID, tab.ControlEpoch, expectedControlEpoch); err != nil {
+		mu.Unlock()
+		return HandoffResumeResponse{}, err
+	}
+	resolvedID, hasResolved, err := s.resolvePendingHandoffInbox(ctx, tab, normAction, note, expectedArgsHash, decidedVia)
 	if err != nil {
 		mu.Unlock()
-		return TabView{}, nil, err
+		return HandoffResumeResponse{}, err
 	}
 	if _, _, err := s.ledger.SetHandoffState(validID, false, nil); err != nil {
 		mu.Unlock()
-		return TabView{}, nil, err
+		return HandoffResumeResponse{}, err
 	}
 	refreshed, err := s.GetTab(ctx, validID)
 	mu.Unlock()
 	if err != nil {
-		return TabView{}, nil, err
+		return HandoffResumeResponse{}, err
 	}
 
 	s.broadcastTabUpdated(ctx, dal.ChangeActionUpdated, refreshed, "resumed")
-	if !hasResolved {
-		return refreshed, nil, nil
+
+	var resolvedPtr *string
+	if hasResolved {
+		resolvedPtr = &resolvedID
 	}
-	return refreshed, &resolvedID, nil
+
+	woken := false
+	var wakeRunID *string
+	if normAction == "completed" && s.sessionWaker != nil && refreshed.SessionID != nil && strings.TrimSpace(*refreshed.SessionID) != "" {
+		didWake, runID, wakeErr := s.sessionWaker.WakeIfIdle(ctx, ports.HandoffResumeWakeRequest{
+			SessionID:       strings.TrimSpace(*refreshed.SessionID),
+			BrowserTabID:    refreshed.BrowserTabID,
+			URL:             refreshed.URL,
+			Title:           refreshed.Title,
+			Action:          normAction,
+			Note:            note,
+			ControlEpoch:    refreshed.ControlEpoch,
+			ResolvedInboxID: resolvedPtr,
+		})
+		if wakeErr != nil {
+			s.logger.WarnContext(ctx, "browser handoff resume failed to wake idle session",
+				"browser_tab_id", refreshed.BrowserTabID,
+				"session_id", *refreshed.SessionID,
+				"error", wakeErr,
+			)
+		} else {
+			woken = didWake
+			wakeRunID = runID
+		}
+	}
+
+	return HandoffResumeResponse{
+		Tab:                 refreshed,
+		ResolvedInboxItemID: resolvedPtr,
+		SessionWoken:        &woken,
+		WakeRunID:           wakeRunID,
+	}, nil
+}
+
+func validateExpectedControlEpoch(expected *int64) error {
+	if expected != nil && *expected < 0 {
+		return errno.ValidationError.WithMessage("expected_control_epoch must be >= 0.")
+	}
+	return nil
+}
+
+func checkControlEpochMatch(tabID string, current int64, expected *int64) error {
+	if expected == nil || current == *expected {
+		return nil
+	}
+	return errno.RevisionConflict.WithMessage(
+		fmt.Sprintf("Browser tab %q control_epoch mismatch: expected %d, current %d.", tabID, *expected, current),
+	).WithDetails(map[string]string{
+		"browser_tab_id":         tabID,
+		"expected_control_epoch": strconv.FormatInt(*expected, 10),
+		"current_control_epoch":  strconv.FormatInt(current, 10),
+	})
 }
 
 func (s *Service) resolvePendingHandoffInbox(
 	ctx context.Context,
-	inboxItemID *string,
+	tab TabView,
 	action string,
 	note *string,
 	expectedArgsHash *string,
 	decidedVia string,
 ) (string, bool, error) {
-	if inboxItemID == nil || strings.TrimSpace(*inboxItemID) == "" {
+	id := ""
+	if tab.HandoffInboxItemID != nil {
+		id = strings.TrimSpace(*tab.HandoffInboxItemID)
+	}
+	if id == "" {
+		id = s.findPendingHandoffInboxID(ctx, tab.BrowserTabID, tab.SessionID)
+	}
+	if id == "" {
 		return "", false, nil
 	}
-	id := strings.TrimSpace(*inboxItemID)
 	if s.inbox == nil {
 		s.logger.WarnContext(ctx, "handoff resume skipped inbox resolution because inbox store is unconfigured", "inbox_item_id", id)
 		return "", false, nil
@@ -762,6 +849,35 @@ func (s *Service) resolvePendingHandoffInbox(
 		return "", false, err
 	}
 	return res.Item.ID, true, nil
+}
+
+// findPendingHandoffInboxID scans pending browser_handoff inbox items for the
+// tab's session as a fallback when the ledger entry has no cached inbox ID.
+func (s *Service) findPendingHandoffInboxID(ctx context.Context, browserTabID string, sessionID *string) string {
+	if s.db == nil || sessionID == nil || strings.TrimSpace(*sessionID) == "" {
+		return ""
+	}
+	ib := s.db.ReaderQuery.InboxItem
+	rows, err := ib.WithContext(ctx).
+		Where(
+			ib.Kind.Eq(string(botinbox.KindBrowserHandoff)),
+			ib.State.Eq(string(botinbox.StatePending)),
+			ib.SessionID.Eq(strings.TrimSpace(*sessionID)),
+		).
+		Order(ib.CreatedAt.Desc()).
+		Find()
+	if err != nil {
+		return ""
+	}
+	for _, row := range rows {
+		var payload struct {
+			BrowserTabID string `json:"browser_tab_id"`
+		}
+		if json.Unmarshal([]byte(row.PayloadJSON), &payload) == nil && payload.BrowserTabID == browserTabID {
+			return row.ID
+		}
+	}
+	return ""
 }
 
 // HandleHostEvent processes inbound browser.event JSON-RPC notifications from a
@@ -789,204 +905,11 @@ func (s *Service) HandleHostEvent(ctx context.Context, eventName string, payload
 		_, err := s.UpdateTab(ctx, ev.BrowserTabID, UpdateTabInput{URL: ev.URL, Title: ev.Title})
 		return err
 	case "handoff.takeover":
-		_, err := s.TakeoverHandoff(ctx, ev.BrowserTabID, ev.Reason, nil)
+		_, err := s.TakeoverHandoff(ctx, ev.BrowserTabID, ev.Reason, nil, nil)
 		return err
 	default:
 		return nil
 	}
-}
-
-// --- Design Mode Page Annotations ---
-
-type designOutboxScope struct {
-	SessionID string `json:"session_id"`
-}
-
-type designOutboxPatch struct {
-	BrowserTabID *string `json:"browser_tab_id,omitempty"`
-	Intent       string  `json:"intent,omitempty"`
-	Status       string  `json:"status,omitempty"`
-}
-
-// CreateAnnotation validates payload anchor fields and persists a
-// page_annotations row with atomic design Outbox emission.
-func (s *Service) CreateAnnotation(ctx context.Context, in CreateAnnotationInput) (PageAnnotationView, error) {
-	if strings.TrimSpace(in.SessionID) == "" {
-		return PageAnnotationView{}, errno.ValidationError.WithMessage("session_id must not be empty.")
-	}
-	if in.BrowserTabID != nil && strings.TrimSpace(*in.BrowserTabID) != "" {
-		validTabID, err := ValidateBrowserTabID(*in.BrowserTabID)
-		if err != nil {
-			return PageAnnotationView{}, err
-		}
-		in.BrowserTabID = &validTabID
-	}
-	if err := validateAnnotationPayload(in.Payload); err != nil {
-		return PageAnnotationView{}, err
-	}
-	intent := ports.FirstNonEmpty(strings.TrimSpace(in.Intent), "change")
-	priority := ports.FirstNonEmpty(strings.TrimSpace(in.Priority), "normal")
-
-	aid, err := constants.NewPrefixedID(constants.PrefixPageAnnotation)
-	if err != nil {
-		return PageAnnotationView{}, fmt.Errorf("generate page annotation id: %w", err)
-	}
-	now := s.db.NowISO()
-	rev := int64(1)
-	row := &model.PageAnnotation{
-		ID:           aid,
-		SessionID:    strings.TrimSpace(in.SessionID),
-		BrowserTabID: ports.CloneStrPtr(in.BrowserTabID),
-		Intent:       intent,
-		Priority:     priority,
-		PayloadJSON:  string(in.Payload),
-		Status:       "draft",
-		Revision:     rev,
-		CreatedAt:    now,
-		UpdatedAt:    now,
-	}
-
-	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		if cErr := tx.PageAnnotation.WithContext(ctx).Create(row); cErr != nil {
-			return nil, cErr
-		}
-		return []dal.OutboxEvent{{
-			Entity:   "design",
-			Action:   dal.ChangeActionCreated,
-			EntityID: aid,
-			Scope:    designOutboxScope{SessionID: row.SessionID},
-			Revision: &rev,
-			Patch:    designOutboxPatch{BrowserTabID: row.BrowserTabID, Intent: intent, Status: "draft"},
-		}}, nil
-	})
-	if err != nil {
-		return PageAnnotationView{}, err
-	}
-	return annotationRowToView(row), nil
-}
-
-// UpdateAnnotation updates a page annotation with optimistic revision locking,
-// GORM Gen UpdateSimple + col.Null() for nullable browser_tab_id, and records a
-// design Outbox event.
-func (s *Service) UpdateAnnotation(ctx context.Context, annotationID string, in UpdateAnnotationInput) (PageAnnotationView, error) {
-	if len(in.Payload) > 0 {
-		if err := validateAnnotationPayload(in.Payload); err != nil {
-			return PageAnnotationView{}, err
-		}
-	}
-	if in.BrowserTabID != nil && strings.TrimSpace(*in.BrowserTabID) != "" {
-		validTabID, err := ValidateBrowserTabID(*in.BrowserTabID)
-		if err != nil {
-			return PageAnnotationView{}, err
-		}
-		in.BrowserTabID = &validTabID
-	}
-
-	now := s.db.NowISO()
-	var updated *model.PageAnnotation
-	err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		existing, gErr := tx.PageAnnotation.WithContext(ctx).Where(tx.PageAnnotation.ID.Eq(annotationID)).First()
-		if gErr != nil {
-			if errors.Is(gErr, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Page annotation %q was not found.", annotationID))
-			}
-			return nil, gErr
-		}
-		if existing.Revision != in.ExpectedRevision {
-			return nil, errno.RevisionConflict.WithMessage(fmt.Sprintf("Page annotation %q revision mismatch.", annotationID))
-		}
-		nextRev := existing.Revision + 1
-		assigns := buildAnnotationUpdateAssigns(tx, in, nextRev, now)
-		res, uErr := tx.PageAnnotation.WithContext(ctx).
-			Where(tx.PageAnnotation.ID.Eq(annotationID), tx.PageAnnotation.Revision.Eq(in.ExpectedRevision)).
-			UpdateSimple(assigns...)
-		if uErr != nil {
-			return nil, uErr
-		}
-		if res.RowsAffected == 0 {
-			return nil, errno.RevisionConflict.WithMessage(fmt.Sprintf("Concurrent update on page annotation %q.", annotationID))
-		}
-		reloaded, rErr := tx.PageAnnotation.WithContext(ctx).Where(tx.PageAnnotation.ID.Eq(annotationID)).First()
-		if rErr != nil {
-			return nil, rErr
-		}
-		updated = reloaded
-		return []dal.OutboxEvent{{
-			Entity:   "design",
-			Action:   dal.ChangeActionUpdated,
-			EntityID: annotationID,
-			Scope:    designOutboxScope{SessionID: reloaded.SessionID},
-			Revision: &reloaded.Revision,
-			Patch:    designOutboxPatch{BrowserTabID: reloaded.BrowserTabID, Intent: reloaded.Intent, Status: reloaded.Status},
-		}}, nil
-	})
-	if err != nil {
-		return PageAnnotationView{}, err
-	}
-	return annotationRowToView(updated), nil
-}
-
-// DeleteAnnotation deletes a page annotation and records a design Outbox event.
-func (s *Service) DeleteAnnotation(ctx context.Context, annotationID string) error {
-	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		existing, gErr := tx.PageAnnotation.WithContext(ctx).Where(tx.PageAnnotation.ID.Eq(annotationID)).First()
-		if gErr != nil {
-			if errors.Is(gErr, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Page annotation %q was not found.", annotationID))
-			}
-			return nil, gErr
-		}
-		if _, dErr := tx.PageAnnotation.WithContext(ctx).Where(tx.PageAnnotation.ID.Eq(annotationID)).Delete(); dErr != nil {
-			return nil, dErr
-		}
-		return []dal.OutboxEvent{{
-			Entity:   "design",
-			Action:   dal.ChangeActionDeleted,
-			EntityID: annotationID,
-			Scope:    designOutboxScope{SessionID: existing.SessionID},
-		}}, nil
-	})
-}
-
-func buildAnnotationUpdateAssigns(tx *query.Query, in UpdateAnnotationInput, nextRev int64, now string) []field.AssignExpr {
-	assigns := make([]field.AssignExpr, 0, 7)
-	assigns = append(assigns, tx.PageAnnotation.Revision.Value(nextRev), tx.PageAnnotation.UpdatedAt.Value(now))
-	if in.Intent != nil {
-		assigns = append(assigns, tx.PageAnnotation.Intent.Value(*in.Intent))
-	}
-	if in.Priority != nil {
-		assigns = append(assigns, tx.PageAnnotation.Priority.Value(*in.Priority))
-	}
-	if len(in.Payload) > 0 {
-		assigns = append(assigns, tx.PageAnnotation.PayloadJSON.Value(string(in.Payload)))
-	}
-	if in.Status != nil {
-		assigns = append(assigns, tx.PageAnnotation.Status.Value(*in.Status))
-	}
-	if in.ClearBrowserTabID {
-		assigns = append(assigns, tx.PageAnnotation.BrowserTabID.Null())
-	} else if in.BrowserTabID != nil {
-		assigns = append(assigns, tx.PageAnnotation.BrowserTabID.Value(*in.BrowserTabID))
-	}
-	return assigns
-}
-
-func validateAnnotationPayload(raw json.RawMessage) error {
-	if len(raw) == 0 || !json.Valid(raw) {
-		return errno.ValidationError.WithMessage("Page annotation payload must be a valid JSON object.")
-	}
-	if err := RejectBrowserPageIDJSON(raw); err != nil {
-		return err
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
-		return errno.ValidationError.WithMessage("Page annotation payload must be a valid JSON object.")
-	}
-	anchor, ok := fields["anchor"]
-	if !ok || len(anchor) == 0 || anchor[0] != '{' {
-		return errno.ValidationError.WithMessage("Page annotation payload requires an 'anchor' JSON object.")
-	}
-	return nil
 }
 
 // --- Internal Helpers ---
@@ -1098,21 +1021,6 @@ func tabRowToView(row *model.BrowserTab, entry *PageLedgerEntry) TabView {
 		view.ControlEpoch = entry.ControlEpoch
 	}
 	return view
-}
-
-func annotationRowToView(row *model.PageAnnotation) PageAnnotationView {
-	return PageAnnotationView{
-		ID:           row.ID,
-		SessionID:    row.SessionID,
-		BrowserTabID: ports.CloneStrPtr(row.BrowserTabID),
-		Intent:       row.Intent,
-		Priority:     row.Priority,
-		Payload:      json.RawMessage(row.PayloadJSON),
-		Status:       row.Status,
-		Revision:     row.Revision,
-		CreatedAt:    row.CreatedAt,
-		UpdatedAt:    row.UpdatedAt,
-	}
 }
 
 func boolToInt64(v bool) int64 {

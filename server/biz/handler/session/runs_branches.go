@@ -242,21 +242,174 @@ func (h *Handler) ResolveBotOffer(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	if !fields.Has("status") || strings.TrimSpace(req.GetStatus()) == "" {
-		pack.Error(c, errno.ValidationError.WithMessage("status is required."))
+	hasAction := fields.Has("action") && strings.TrimSpace(req.GetAction()) != ""
+	hasStatus := fields.Has("status") && strings.TrimSpace(req.GetStatus()) != ""
+	if !hasAction && !hasStatus {
+		pack.Error(c, errno.ValidationError.WithMessage("Either action or status is required."))
 		return
 	}
+	override := buildBotOfferOverride(&req, fields)
 	resp, err := h.svc.ResolveBotOffer(ctx, req.GetSid(), req.GetOfferId(), sessionsvc.ResolveBotOfferRequest{
+		Action:              req.GetAction(),
 		Status:              sessionsvc.BotOfferStatus(req.GetStatus()),
 		CreatedBotID:        req.CreatedBotId,
 		CreatedBotName:      req.CreatedBotName,
 		CreatedBotAvatarRef: req.CreatedBotAvatarRef,
+		Override:            override,
 	})
 	if err != nil {
 		pack.Error(c, err)
 		return
 	}
 	pack.OK(c, resp)
+}
+
+func buildBotOfferOverride(
+	req *sessionmodel.ResolveBotOfferRequest,
+	fields pack.FieldSet,
+) *sessionsvc.BotOfferProposalOverride {
+	if req == nil {
+		return nil
+	}
+	ov := &sessionsvc.BotOfferProposalOverride{}
+	var anySet bool
+
+	if nested := req.OverrideProposal; nested != nil {
+		nestedFields := fields.Nested("override_proposal")
+		if nested.Name != nil {
+			ov.Name = nested.Name
+			anySet = true
+		}
+		if nested.Role != nil {
+			ov.Role = nested.Role
+			anySet = true
+		}
+		if nested.AvatarRef != nil {
+			ov.AvatarRef = nested.AvatarRef
+			anySet = true
+		}
+		if nested.InitialSoul != nil {
+			ov.InitialSoul = nested.InitialSoul
+			anySet = true
+		}
+		if nested.DefaultHarnessId != nil {
+			h := sse.HarnessID(*nested.DefaultHarnessId)
+			ov.DefaultHarnessID = &h
+			anySet = true
+		}
+		if nested.DefaultModel != nil {
+			ov.DefaultModel = nested.DefaultModel
+			anySet = true
+		}
+		if nested.DefaultEffort != nil {
+			ov.DefaultEffort = nested.DefaultEffort
+			anySet = true
+		}
+		if nested.DefaultFast != nil {
+			ov.DefaultFast = nested.DefaultFast
+			anySet = true
+		}
+		if nested.DefaultPermissionMode != nil {
+			ov.DefaultPermissionMode = nested.DefaultPermissionMode
+			anySet = true
+		}
+		if nestedFields.Has("project_ids") {
+			ov.HasProjectIDs = true
+			ov.ProjectIDs = nested.GetProjectIds()
+			anySet = true
+		}
+		if nestedFields.Has("connector_ids") {
+			ov.HasConnectorIDs = true
+			ov.ConnectorIDs = nested.GetConnectorIds()
+			anySet = true
+		}
+		if nested.ToolsConfig != nil {
+			ov.ToolsConfig = mergeBotOfferToolsOverride(ov.ToolsConfig, nested.ToolsConfig)
+			anySet = true
+		}
+	}
+
+	// Flat optional override fields take precedence when supplied directly on the body.
+	if req.Name != nil {
+		ov.Name = req.Name
+		anySet = true
+	}
+	if req.Role != nil {
+		ov.Role = req.Role
+		anySet = true
+	}
+	if req.AvatarRef != nil {
+		ov.AvatarRef = req.AvatarRef
+		anySet = true
+	}
+	if req.InitialSoul != nil {
+		ov.InitialSoul = req.InitialSoul
+		anySet = true
+	}
+	if req.DefaultHarnessId != nil {
+		h := sse.HarnessID(*req.DefaultHarnessId)
+		ov.DefaultHarnessID = &h
+		anySet = true
+	}
+	if req.DefaultModel != nil {
+		ov.DefaultModel = req.DefaultModel
+		anySet = true
+	}
+	if req.DefaultEffort != nil {
+		ov.DefaultEffort = req.DefaultEffort
+		anySet = true
+	}
+	if req.DefaultFast != nil {
+		ov.DefaultFast = req.DefaultFast
+		anySet = true
+	}
+	if req.DefaultPermissionMode != nil {
+		ov.DefaultPermissionMode = req.DefaultPermissionMode
+		anySet = true
+	}
+	if fields.Has("project_ids") {
+		ov.HasProjectIDs = true
+		ov.ProjectIDs = req.GetProjectIds()
+		anySet = true
+	}
+	if fields.Has("connector_ids") {
+		ov.HasConnectorIDs = true
+		ov.ConnectorIDs = req.GetConnectorIds()
+		anySet = true
+	}
+	if req.ToolsConfig != nil {
+		ov.ToolsConfig = mergeBotOfferToolsOverride(ov.ToolsConfig, req.ToolsConfig)
+		anySet = true
+	}
+	if !anySet {
+		return nil
+	}
+	return ov
+}
+
+func mergeBotOfferToolsOverride(
+	dst *sessionsvc.BotOfferToolsOverride,
+	src *sessionmodel.BotOfferToolsConfigOverride,
+) *sessionsvc.BotOfferToolsOverride {
+	if src == nil {
+		return dst
+	}
+	if dst == nil {
+		dst = &sessionsvc.BotOfferToolsOverride{}
+	}
+	if src.Web != nil {
+		dst.Web = src.Web
+	}
+	if src.Browser != nil {
+		dst.Browser = src.Browser
+	}
+	if src.Terminal != nil {
+		dst.Terminal = src.Terminal
+	}
+	if src.ComputerUse != nil {
+		dst.ComputerUse = src.ComputerUse
+	}
+	return dst
 }
 
 // GetUsage handles GET /v1/usage.

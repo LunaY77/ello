@@ -328,6 +328,8 @@ message ResumeBrowserTabHandoffRequest {
 message BrowserHandoffResumeResponse {
   BrowserTabView tab = 1 [(api.go_tag) = 'json:"tab"'];
   optional string resolved_inbox_item_id = 2;
+  optional bool session_woken = 3;
+  optional string wake_run_id = 4;
 }
 
 // AutomationService exposes all 14 public browser profile, tab, action, batch,

@@ -38,7 +38,6 @@ var (
 	MemoryTidyRun         *memoryTidyRun
 	OnceWait              *onceWait
 	OutboxItem            *outboxItem
-	PageAnnotation        *pageAnnotation
 	PairedDevice          *pairedDevice
 	PairingSession        *pairingSession
 	Project               *project
@@ -86,7 +85,6 @@ func SetDefault(db *gorm.DB, opts ...gen.DOOption) {
 	MemoryTidyRun = &Q.MemoryTidyRun
 	OnceWait = &Q.OnceWait
 	OutboxItem = &Q.OutboxItem
-	PageAnnotation = &Q.PageAnnotation
 	PairedDevice = &Q.PairedDevice
 	PairingSession = &Q.PairingSession
 	Project = &Q.Project
@@ -135,7 +133,6 @@ func Use(db *gorm.DB, opts ...gen.DOOption) *Query {
 		MemoryTidyRun:         newMemoryTidyRun(db, opts...),
 		OnceWait:              newOnceWait(db, opts...),
 		OutboxItem:            newOutboxItem(db, opts...),
-		PageAnnotation:        newPageAnnotation(db, opts...),
 		PairedDevice:          newPairedDevice(db, opts...),
 		PairingSession:        newPairingSession(db, opts...),
 		Project:               newProject(db, opts...),
@@ -185,7 +182,6 @@ type Query struct {
 	MemoryTidyRun         memoryTidyRun
 	OnceWait              onceWait
 	OutboxItem            outboxItem
-	PageAnnotation        pageAnnotation
 	PairedDevice          pairedDevice
 	PairingSession        pairingSession
 	Project               project
@@ -238,7 +234,6 @@ func (q *Query) clone(db *gorm.DB) *Query {
 		MemoryTidyRun:         q.MemoryTidyRun.clone(db),
 		OnceWait:              q.OnceWait.clone(db),
 		OutboxItem:            q.OutboxItem.clone(db),
-		PageAnnotation:        q.PageAnnotation.clone(db),
 		PairedDevice:          q.PairedDevice.clone(db),
 		PairingSession:        q.PairingSession.clone(db),
 		Project:               q.Project.clone(db),
@@ -296,7 +291,6 @@ func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 		MemoryTidyRun:         q.MemoryTidyRun.replaceDB(db),
 		OnceWait:              q.OnceWait.replaceDB(db),
 		OutboxItem:            q.OutboxItem.replaceDB(db),
-		PageAnnotation:        q.PageAnnotation.replaceDB(db),
 		PairedDevice:          q.PairedDevice.replaceDB(db),
 		PairingSession:        q.PairingSession.replaceDB(db),
 		Project:               q.Project.replaceDB(db),
@@ -344,7 +338,6 @@ type queryCtx struct {
 	MemoryTidyRun         IMemoryTidyRunDo
 	OnceWait              IOnceWaitDo
 	OutboxItem            IOutboxItemDo
-	PageAnnotation        IPageAnnotationDo
 	PairedDevice          IPairedDeviceDo
 	PairingSession        IPairingSessionDo
 	Project               IProjectDo
@@ -392,7 +385,6 @@ func (q *Query) WithContext(ctx context.Context) *queryCtx {
 		MemoryTidyRun:         q.MemoryTidyRun.WithContext(ctx),
 		OnceWait:              q.OnceWait.WithContext(ctx),
 		OutboxItem:            q.OutboxItem.WithContext(ctx),
-		PageAnnotation:        q.PageAnnotation.WithContext(ctx),
 		PairedDevice:          q.PairedDevice.WithContext(ctx),
 		PairingSession:        q.PairingSession.WithContext(ctx),
 		Project:               q.Project.WithContext(ctx),

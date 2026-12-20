@@ -10,6 +10,7 @@
 package session
 
 import (
+	"context"
 	"encoding/json"
 
 	"github.com/LunaY77/ello/server/biz/service/session/journal"
@@ -67,6 +68,7 @@ type BotOfferStatus string
 const (
 	BotOfferPending   BotOfferStatus = "pending"
 	BotOfferCreated   BotOfferStatus = "created"
+	BotOfferAccepted  BotOfferStatus = "accepted"
 	BotOfferDismissed BotOfferStatus = "dismissed"
 )
 
@@ -552,12 +554,75 @@ type BotCreateOfferResponse struct {
 	OfferedAt       string                 `json:"offered_at"`
 }
 
+// BotOfferToolsOverride captures optional per-tool toggle overrides when
+// atomically approving an inline Bot creation offer on the server.
+type BotOfferToolsOverride struct {
+	Web         *bool `json:"web,omitempty"`
+	Browser     *bool `json:"browser,omitempty"`
+	Terminal    *bool `json:"terminal,omitempty"`
+	ComputerUse *bool `json:"computer_use,omitempty"`
+}
+
+// BotOfferProposalOverride captures optional proposal fields overridden by the
+// user when atomically approving an inline Bot creation offer.
+type BotOfferProposalOverride struct {
+	Name                  *string                `json:"name,omitempty"`
+	Role                  *string                `json:"role,omitempty"`
+	AvatarRef             *string                `json:"avatar_ref,omitempty"`
+	InitialSoul           *string                `json:"initial_soul,omitempty"`
+	DefaultHarnessID      *sse.HarnessID         `json:"default_harness_id,omitempty"`
+	DefaultModel          *string                `json:"default_model,omitempty"`
+	DefaultEffort         *string                `json:"default_effort,omitempty"`
+	DefaultFast           *bool                  `json:"default_fast,omitempty"`
+	DefaultPermissionMode *string                `json:"default_permission_mode,omitempty"`
+	HasProjectIDs         bool                   `json:"-"`
+	ProjectIDs            []string               `json:"project_ids,omitempty"`
+	ToolsConfig           *BotOfferToolsOverride `json:"tools_config,omitempty"`
+	HasConnectorIDs       bool                   `json:"-"`
+	ConnectorIDs          []string               `json:"connector_ids,omitempty"`
+}
+
+// AtomicBotOfferCreateInput is passed to BotOfferCreatorPort to atomically
+// create a Bot and grant all requested connector ACLs when an offer is accepted.
+type AtomicBotOfferCreateInput struct {
+	Name                  string
+	Role                  string
+	AvatarRef             *string
+	InitialSoul           string
+	DefaultHarnessID      sse.HarnessID
+	DefaultModel          *string
+	DefaultEffort         string
+	DefaultFast           bool
+	DefaultPermissionMode string
+	ProjectIDs            []string
+	ToolsConfig           BotOfferToolsConfig
+	ComputerUse           bool
+	ConnectorIDs          []string
+}
+
+// AtomicBotOfferCreatedBot holds the persisted Bot identity returned after
+// atomic server-side Bot offer approval.
+type AtomicBotOfferCreatedBot struct {
+	BotID     string
+	BotName   string
+	AvatarRef *string
+}
+
+// BotOfferCreatorPort abstracts atomic Bot creation and connector ACL granting
+// for server-side Bot Offer approval without coupling session to bot or connector
+// domain packages.
+type BotOfferCreatorPort interface {
+	CreateBotForOffer(ctx context.Context, in AtomicBotOfferCreateInput) (*AtomicBotOfferCreatedBot, error)
+}
+
 // ResolveBotOfferRequest defines parameters for POST /v1/sessions/{sid}/bot-offers/{offer_id}.
 type ResolveBotOfferRequest struct {
-	Status              BotOfferStatus `json:"status"`
-	CreatedBotID        *string        `json:"created_bot_id,omitempty"`
-	CreatedBotName      *string        `json:"created_bot_name,omitempty"`
-	CreatedBotAvatarRef *string        `json:"created_bot_avatar_ref,omitempty"`
+	Action              string                    `json:"action,omitempty"`
+	Status              BotOfferStatus            `json:"status,omitempty"`
+	CreatedBotID        *string                   `json:"created_bot_id,omitempty"`
+	CreatedBotName      *string                   `json:"created_bot_name,omitempty"`
+	CreatedBotAvatarRef *string                   `json:"created_bot_avatar_ref,omitempty"`
+	Override            *BotOfferProposalOverride `json:"override_proposal,omitempty"`
 }
 
 // ResolveBotOfferResponse is returned after persisting a bot offer resolution.
@@ -571,6 +636,8 @@ type ResolveBotOfferResponse struct {
 	CreatedBotName      *string        `json:"created_bot_name"`
 	CreatedBotAvatarRef *string        `json:"created_bot_avatar_ref"`
 	ResolvedAt          string         `json:"resolved_at"`
+	SessionWoken        *bool          `json:"session_woken,omitempty"`
+	WakeRunID           *string        `json:"wake_run_id,omitempty"`
 }
 
 // BotOfferResolvedEvent carries the resolved inline bot offer details passed
@@ -637,6 +704,22 @@ type UsageByHarnessItem struct {
 	TokenShare         float64       `json:"token_share"`
 }
 
+// UsageByModelItem aggregates FinOps totals for a single (model, harness) pair.
+type UsageByModelItem struct {
+	Model              string        `json:"model"`
+	Harness            sse.HarnessID `json:"harness"`
+	RunCount           int64         `json:"run_count"`
+	SessionCount       int64         `json:"session_count"`
+	InputTokens        int64         `json:"input_tokens"`
+	OutputTokens       int64         `json:"output_tokens"`
+	CachedTokens       int64         `json:"cached_tokens"`
+	CacheReadTokens    int64         `json:"cache_read_tokens"`
+	CacheWriteTokens   int64         `json:"cache_write_tokens"`
+	TotalTokens        int64         `json:"total_tokens"`
+	CostUSDEst         float64       `json:"cost_usd_est"`
+	CacheSavingsUSDEst float64       `json:"cache_savings_usd_est"`
+}
+
 // UsageDailyPoint represents one UTC calendar day in GET /v1/usage daily_series.
 type UsageDailyPoint struct {
 	Date               string             `json:"date"`
@@ -693,6 +776,7 @@ type UsageReportResponse struct {
 	SessionCount       int64                `json:"session_count"`
 	ByBot              []UsageByBotItem     `json:"by_bot"`
 	ByHarness          []UsageByHarnessItem `json:"by_harness"`
+	ByModel            []UsageByModelItem   `json:"by_model"`
 	DailySeries        []UsageDailyPoint    `json:"daily_series"`
 	HeatmapDays        []UsageHeatmapDay    `json:"heatmap_days"`
 	ActiveDays         int                  `json:"active_days"`
