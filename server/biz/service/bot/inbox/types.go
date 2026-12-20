@@ -94,9 +94,14 @@ type ChoiceInboxInput struct {
 	BotID       string
 	SessionID   *string
 	RunID       *string
+	ItemID      *string
+	WorkItemID  *string
+	CommentID   *string
 	Title       string
 	Summary     string
 	Question    string
+	Context     *string
+	Recommended *string
 	MultiSelect bool
 	Options     []ChoiceOption
 	AllowNote   bool
@@ -169,12 +174,18 @@ type ResolveView struct {
 
 // AskUserResult is the response returned by POST /internal/v1/ask.
 type AskUserResult struct {
-	OK          bool    `json:"ok"`
-	InboxItemID string  `json:"inbox_item_id"`
-	Status      string  `json:"status"`
-	Approved    *bool   `json:"approved"`
-	Choice      *string `json:"choice"`
-	Note        *string `json:"note"`
+	OK               bool     `json:"ok"`
+	InboxItemID      string   `json:"inbox_item_id"`
+	WorkItemID       string   `json:"work_item_id,omitempty"`
+	CommentID        string   `json:"comment_id,omitempty"`
+	Status           string   `json:"status"`
+	Approved         *bool    `json:"approved"`
+	Choice           *string  `json:"choice"`
+	Note             *string  `json:"note"`
+	SelectedOptionID *string  `json:"selected_option_id,omitempty"`
+	SelectedLabel    *string  `json:"selected_label,omitempty"`
+	ReplyText        *string  `json:"reply_text,omitempty"`
+	Attachments      []string `json:"attachments,omitempty"`
 }
 
 // CmdResolutionDecision is the typed decision payload for a "cmd" inbox card.
@@ -189,6 +200,7 @@ type ChoiceResolutionDecision struct {
 	Kind              string   `json:"kind"`
 	Decision          *string  `json:"decision,omitempty"`
 	SelectedOptionIDs []string `json:"selected_option_ids,omitempty"`
+	Attachments       []string `json:"attachments,omitempty"`
 }
 
 // FailResolutionDecision is the typed decision payload for a "fail" inbox card.
@@ -238,26 +250,48 @@ type StatePatch struct {
 	Reason     string            `json:"reason,omitempty"`
 }
 
-// ExtractChoiceOutcome reads the resolved approval state, human-readable choice
-// label, and optional note from a resolved "choice" ResolutionResult.
-func ExtractChoiceOutcome(res *ResolutionResult) (approved bool, choice, note string) {
+// ChoiceOutcomeDetail holds the parsed answer components extracted from a
+// resolved "choice" ResolutionResult, supporting both preset option selection
+// and open-ended free-form text/attachment replies.
+type ChoiceOutcomeDetail struct {
+	Approved         bool
+	Choice           string
+	Note             string
+	SelectedOptionID string
+	SelectedLabel    string
+	ReplyText        string
+	Attachments      []string
+}
+
+// ExtractChoiceOutcomeDetail extracts full structured answer details from a
+// resolved "choice" ResolutionResult.
+func ExtractChoiceOutcomeDetail(res *ResolutionResult) ChoiceOutcomeDetail {
 	if res == nil {
-		return false, "", ""
+		return ChoiceOutcomeDetail{}
 	}
-	approved = res.Item.State == StateResolved
+	out := ChoiceOutcomeDetail{
+		Approved: res.Item.State == StateResolved,
+	}
 	var dec struct {
 		SelectedOptionIDs []string `json:"selected_option_ids"`
 		Note              string   `json:"note"`
+		Attachments       []string `json:"attachments"`
 	}
 	if len(res.Resolution) > 0 {
 		if err := json.Unmarshal(res.Resolution, &dec); err != nil {
 			slog.Warn("inbox: failed to decode choice resolution", "item_id", res.Item.ID, "error", err)
 		}
 	}
-	note = dec.Note
+	out.Note = dec.Note
+	out.ReplyText = dec.Note
+	if len(dec.Attachments) > 0 {
+		out.Attachments = append([]string(nil), dec.Attachments...)
+	}
 	if len(dec.SelectedOptionIDs) > 0 && dec.SelectedOptionIDs[0] != "" {
 		optID := dec.SelectedOptionIDs[0]
-		choice = optID
+		out.SelectedOptionID = optID
+		out.SelectedLabel = optID
+		out.Choice = optID
 		var stored choicePayload
 		if len(res.Item.Payload) > 0 {
 			if err := json.Unmarshal(res.Item.Payload, &stored); err != nil {
@@ -265,14 +299,24 @@ func ExtractChoiceOutcome(res *ResolutionResult) (approved bool, choice, note st
 			} else {
 				for _, opt := range stored.Options {
 					if opt.ID == optID && opt.Label != "" {
-						choice = opt.Label
+						out.SelectedLabel = opt.Label
+						out.Choice = opt.Label
 						break
 					}
 				}
 			}
 		}
+	} else if strings.TrimSpace(dec.Note) != "" {
+		out.Choice = strings.TrimSpace(dec.Note)
 	}
-	return approved, choice, note
+	return out
+}
+
+// ExtractChoiceOutcome reads the resolved approval state, human-readable choice
+// label, and optional note from a resolved "choice" ResolutionResult.
+func ExtractChoiceOutcome(res *ResolutionResult) (approved bool, choice, note string) {
+	detail := ExtractChoiceOutcomeDetail(res)
+	return detail.Approved, detail.Choice, detail.Note
 }
 
 type canonicalKV struct {
@@ -499,6 +543,7 @@ type choiceResolutionNormalized struct {
 	Kind              string            `json:"kind"`
 	Decision          string            `json:"decision,omitempty"`
 	SelectedOptionIDs []string          `json:"selected_option_ids"`
+	Attachments       []string          `json:"attachments,omitempty"`
 	Note              *string           `json:"note,omitempty"`
 	Outcome           ResolutionOutcome `json:"outcome"`
 }

@@ -1,0 +1,399 @@
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { ItemDetailView } from './ItemDetailView';
+
+import type { InboxItem, WorkItemCommentView, WorkItemView } from '@/lib/api';
+import { getPrefsActions } from '@/store/prefs';
+import { FakeBackend } from '@/testing/fake-backend';
+import { SEED_BOT_IDS } from '@/testing/fake-seed';
+import {
+  createTestShell,
+  renderWithProviders,
+} from '@/testing/RenderWithProviders';
+
+function makeDetailWorkItem(
+  overrides: Partial<WorkItemView> = {},
+): WorkItemView {
+  const now = '2026-12-20T08:00:00.000Z';
+  return {
+    id: 'witem_324_main',
+    parent_item_id: null,
+    depth: 1,
+    owner_bot_id: SEED_BOT_IDS.devLead,
+    owner_bot_name: 'developer',
+    origin_bot_id: null,
+    origin_bot_name: null,
+    project_id: 'proj_1',
+    worktree_id: null,
+    worktree_branch: null,
+    session_id: 'sess_324',
+    swarm_task_id: null,
+    title: '统一 Needs you 与 WorkItem 时间线',
+    description: '全栈消除双轨决策卡，打通单吸底答复栏。',
+    done_means: 'Tier 3 门禁与双二进制实证全绿',
+    status: 'needs_you',
+    waiting_note: null,
+    priority: 'p1',
+    pending_inbox_count: 1,
+    pending_inbox_ids: ['inb_choice_324'],
+    blocked_by_item_ids: [],
+    progress: {
+      total: 0,
+      done: 0,
+      in_progress: 0,
+      needs_you: 0,
+      waiting: 0,
+      cancelled: 0,
+    },
+    revision: 2,
+    created_at: now,
+    updated_at: now,
+    closed_at: null,
+    ...overrides,
+  };
+}
+
+describe('ItemDetailView unified Needs you & timeline interactions', () => {
+  beforeEach(() => {
+    HTMLElement.prototype.hasPointerCapture = () => false;
+    HTMLElement.prototype.releasePointerCapture = () => undefined;
+    HTMLElement.prototype.scrollIntoView = () => undefined;
+    localStorage.clear();
+    getPrefsActions().setLocale('zh-CN');
+  });
+
+  it('renders timeline ask card without duplicate inline input, filters choice out of .security-surface, supports x plain comment vs option click, and Shift+click prefill', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const item = makeDetailWorkItem({
+      pending_inbox_count: 2,
+      pending_inbox_ids: ['inb_choice_324', 'inb_cmd_324'],
+    });
+    const choiceInbox: InboxItem = {
+      id: 'inb_choice_324',
+      kind: 'choice',
+      state: 'pending',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_id: 'sess_324',
+      title: '确认发布策略？',
+      summary: '',
+      payload: {
+        work_item_id: item.id,
+        question: '确认发布策略？',
+        options: [
+          { id: 'opt_1', label: '立即发布', recommended: true },
+          { id: 'opt_2', label: '暂缓观察', recommended: false },
+        ],
+      },
+      resolution: null,
+      created_at: '2026-12-20T08:00:00.000Z',
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    };
+    const cmdInbox: InboxItem = {
+      id: 'inb_cmd_324',
+      kind: 'cmd',
+      state: 'pending',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_id: 'sess_324',
+      title: '执行发版脚本',
+      summary: '',
+      payload: { command: './scripts/release.sh' },
+      args_hash: 'sha256:release-script',
+      resolution: null,
+      created_at: '2026-12-20T08:00:01.000Z',
+      resolved_at: null,
+      expires_at: null,
+      revision: 3,
+    };
+    const askComment: WorkItemCommentView = {
+      id: 'wicmt_ask_324',
+      item_id: item.id,
+      author_kind: 'bot',
+      author_bot_id: SEED_BOT_IDS.devLead,
+      kind: 'ask',
+      body: '预检全部通过，请确认发布策略。',
+      ask: {
+        comment_id: 'wicmt_ask_324',
+        inbox_item_id: 'inb_choice_324',
+        question: '确认发布策略？',
+        options: [
+          {
+            id: 'opt_1',
+            label: '立即发布',
+            description: '直接推送生产标签',
+            recommended: true,
+          },
+          {
+            id: 'opt_2',
+            label: '暂缓观察',
+            description: '保留候选环境 24h',
+            recommended: false,
+          },
+        ],
+        recommended: 'opt_1',
+        state: 'open',
+      },
+      created_at: '2026-12-20T08:00:00.000Z',
+    };
+
+    backend.setWorkItems([item], { comments: { [item.id]: [askComment] } });
+    backend.inbox.unshift(choiceInbox, cmdInbox);
+
+    renderWithProviders(
+      <ItemDetailView
+        item={item}
+        canStepPrev={false}
+        canStepNext={false}
+        onBack={vi.fn()}
+        onStepPrev={vi.fn()}
+        onStepNext={vi.fn()}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    const askCard = await screen.findByTestId('ask-card-wicmt_ask_324');
+    // 1. Strictly ZERO <input> inside the ask card; recommended badge displays localized pill
+    expect(askCard.querySelector('input')).toBeNull();
+    expect(within(askCard).getByText('直接推送生产标签')).toBeInTheDocument();
+    expect(
+      within(askCard).getByTestId('ask-option-recommended-badge'),
+    ).toHaveTextContent('推荐');
+
+    // 2. Choice inbox item is excluded from .security-surface, while real cmd inbox item renders and forwards expected_args_hash
+    expect(screen.queryByTestId('projected-inbox-inb_choice_324')).toBeNull();
+    const projectedCmd = await screen.findByTestId(
+      'projected-inbox-inb_cmd_324',
+    );
+    expect(projectedCmd).toHaveClass('security-surface');
+    await user.click(
+      within(projectedCmd).getByRole('button', { name: '允许本次' }),
+    );
+    await waitFor(() => {
+      const resolveReq = backend.requests.find(
+        (r) =>
+          r.method === 'POST' && r.path === '/v1/inbox/inb_cmd_324/resolve',
+      );
+      expect(resolveReq?.body).toMatchObject({
+        kind: 'cmd',
+        decision: 'allow',
+        expected_revision: 3,
+        expected_args_hash: 'sha256:release-script',
+      });
+    });
+
+    // 3. Clicking Other… focuses the single bottom reply textarea
+    const replyBox = screen.getByRole('textbox', { name: '添加评论' });
+    await user.click(screen.getByTestId('ask-other-btn-wicmt_ask_324'));
+    await waitFor(() => {
+      expect(document.activeElement).toBe(replyBox);
+    });
+
+    // 4. Clicking x on Replying to strip switches to plain comment mode (sends plain: true without reply_to_ask_id)
+    expect(screen.getByTestId('replying-to-strip')).toBeInTheDocument();
+    await user.click(screen.getByTestId('dismiss-reply-strip-btn'));
+    expect(screen.queryByTestId('replying-to-strip')).toBeNull();
+
+    await user.type(replyBox, '先补一条普通备注{Enter}');
+    await waitFor(() => {
+      const commentReqs = backend.requests.filter(
+        (r) =>
+          r.method === 'POST' && r.path === `/v1/items/${item.id}/comments`,
+      );
+      expect(commentReqs).toHaveLength(1);
+      expect(commentReqs[0]?.body).toMatchObject({
+        body: '先补一条普通备注',
+        plain: true,
+      });
+      expect(commentReqs[0]?.body).not.toHaveProperty('reply_to_ask_id');
+    });
+    // Open ask card remains open!
+    expect(screen.getByTestId('needs-you-pill')).toBeInTheDocument();
+
+    // 5. Re-attach reply target, Shift+click option 2 prefills bottom box, then click option 1 submits formal answer
+    await user.click(screen.getByTestId('reattach-reply-target-btn'));
+    expect(screen.getByTestId('replying-to-strip')).toBeInTheDocument();
+
+    const opt2Btn = askCard.querySelector(
+      '[data-ask-option="2"]',
+    ) as HTMLButtonElement;
+    fireEvent.click(opt2Btn, { shiftKey: true });
+    expect(replyBox).toHaveValue('暂缓观察 — ');
+
+    const opt1Btn = askCard.querySelector(
+      '[data-ask-option="1"]',
+    ) as HTMLButtonElement;
+    await user.click(opt1Btn);
+    await waitFor(() => {
+      const commentReqs = backend.requests.filter(
+        (r) =>
+          r.method === 'POST' && r.path === `/v1/items/${item.id}/comments`,
+      );
+      expect(commentReqs.length).toBeGreaterThanOrEqual(2);
+      expect(commentReqs[1]?.body).toMatchObject({
+        body: '',
+        reply_to_ask_id: 'wicmt_ask_324',
+        selected_option_id: 'opt_1',
+      });
+    });
+
+    // Ask card collapses in-place to 已答复 确认发布策略？
+    await waitFor(() => {
+      expect(screen.getByTestId('ask-card-wicmt_ask_324')).toHaveAttribute(
+        'data-ask-state',
+        'answered',
+      );
+    });
+  });
+
+  it('hides sub-item input at depth === 3, disables illegal status transitions, offers Force Done on WORK_ITEM_GATE_FAILED, and stops Escape propagation', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const onBack = vi.fn();
+    const parentSpy = vi.fn();
+
+    const grandchild = makeDetailWorkItem({
+      id: 'witem_324_d3',
+      parent_item_id: 'witem_324_d2',
+      depth: 3,
+      status: 'in_progress',
+      pending_inbox_count: 0,
+      pending_inbox_ids: [],
+      blocked_by_item_ids: ['witem_dep_1'],
+      progress: {
+        total: 1,
+        done: 0,
+        in_progress: 1,
+        needs_you: 0,
+        waiting: 0,
+        cancelled: 0,
+      },
+    });
+    backend.setWorkItems([grandchild], { comments: { [grandchild.id]: [] } });
+
+    renderWithProviders(
+      <div onKeyDown={parentSpy}>
+        <ItemDetailView
+          item={grandchild}
+          canStepPrev={false}
+          canStepNext={false}
+          onBack={onBack}
+          onStepPrev={vi.fn()}
+          onStepNext={vi.fn()}
+        />
+      </div>,
+      { shell: createTestShell(backend) },
+    );
+
+    const detail = await screen.findByTestId('item-detail-view');
+    // depth === 3 hides quick add sub-item input
+    expect(within(detail).queryByPlaceholderText('添加子步骤…')).toBeNull();
+    // Blocked-by row renders
+    expect(
+      within(detail).getByTestId('item-blocked-by-row'),
+    ).toBeInTheDocument();
+
+    // Open status menu: needs_you is disabled when there is no open ask
+    await user.click(within(detail).getByTestId('item-status-trigger'));
+    const statusMenu = await screen.findByTestId('item-status-menu');
+    const needsYouMenuItem = within(statusMenu).getByRole('menuitem', {
+      name: '待你处理',
+    });
+    expect(needsYouMenuItem).toHaveAttribute('data-disabled');
+
+    // Simulate WORK_ITEM_GATE_FAILED on Done -> opens Force Done reason box -> submits force + force_reason
+    backend.failNext(
+      (req) =>
+        req.method === 'PATCH' && req.path === `/v1/items/${grandchild.id}`,
+      {
+        status: 409,
+        code: 'WORK_ITEM_GATE_FAILED',
+        message: 'upstream dependency witem_dep_1 is not done',
+      },
+    );
+    await user.click(
+      within(statusMenu).getByRole('menuitem', { name: '已完成' }),
+    );
+
+    const forcePrompt = await screen.findByTestId('force-done-prompt');
+    expect(forcePrompt).toHaveTextContent('upstream dependency witem_dep_1');
+    await user.type(
+      screen.getByTestId('force-done-reason-input'),
+      '紧急人工放行关闭',
+    );
+    await user.click(screen.getByTestId('force-done-confirm-btn'));
+
+    await waitFor(() => {
+      const patchReqs = backend.requests.filter(
+        (r) => r.method === 'PATCH' && r.path === `/v1/items/${grandchild.id}`,
+      );
+      expect(patchReqs.at(-1)?.body).toMatchObject({
+        status: 'done',
+        force: true,
+        force_reason: '紧急人工放行关闭',
+      });
+    });
+
+    // Escape triggers onBack once and stops propagation to parent wrapper
+    parentSpy.mockClear();
+    detail.focus();
+    fireEvent.keyDown(detail, { key: 'Escape' });
+    expect(onBack).toHaveBeenCalledTimes(1);
+    expect(parentSpy).not.toHaveBeenCalled();
+  });
+
+  it('pressing Escape while status dropdown menu is open closes only the menu and NEVER calls onBack', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const onBack = vi.fn();
+    const item = makeDetailWorkItem({
+      id: 'witem_324_esc_menu',
+      status: 'in_progress',
+      pending_inbox_count: 0,
+      pending_inbox_ids: [],
+    });
+    backend.setWorkItems([item], { comments: { [item.id]: [] } });
+
+    renderWithProviders(
+      <ItemDetailView
+        item={item}
+        canStepPrev={false}
+        canStepNext={false}
+        onBack={onBack}
+        onStepPrev={vi.fn()}
+        onStepNext={vi.fn()}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    const detail = await screen.findByTestId('item-detail-view');
+    await user.click(within(detail).getByTestId('item-status-trigger'));
+    const statusMenu = await screen.findByTestId('item-status-menu');
+    expect(statusMenu).toBeVisible();
+
+    // 1. Real user Escape while Radix menu is open closes ONLY the menu and NEVER calls onBack
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByTestId('item-status-menu')).toBeNull();
+    });
+    expect(onBack).not.toHaveBeenCalled();
+    expect(screen.getByTestId('item-detail-view')).toBeInTheDocument();
+
+    // 2. Re-open menu: synthetic Escape dispatched on detail container while menu is open ALSO ignores onBack
+    await user.click(within(detail).getByTestId('item-status-trigger'));
+    expect(await screen.findByTestId('item-status-menu')).toBeVisible();
+    fireEvent.keyDown(detail, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('item-status-menu')).toBeNull();
+    });
+    expect(onBack).not.toHaveBeenCalled();
+
+    // 3. Once no overlay is open, pressing Escape on detail calls onBack normally
+    detail.focus();
+    fireEvent.keyDown(detail, { key: 'Escape' });
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+});

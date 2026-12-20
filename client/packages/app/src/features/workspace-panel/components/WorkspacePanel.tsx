@@ -9,7 +9,6 @@ import { useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 import { BotInfoPanel } from './BotInfoPanel';
-import { InboxDecisionDetail } from './InboxDecisionDetail';
 
 import { useTopChromeSlots } from '@/components/layouts';
 import {
@@ -23,7 +22,6 @@ import { shortcutText } from '@/lib/keymap';
 import { usePrefsActions } from '@/store/prefs';
 import {
   useInspectorTab,
-  useSelectedInboxId,
   useWorkbenchActions,
   type InspectorTab,
 } from '@/store/workbench';
@@ -44,8 +42,7 @@ export interface WorkspacePanelProps {
 export function WorkspacePanel({ botId }: WorkspacePanelProps) {
   const { t, pick } = useI18n();
   const inspectorTab = useInspectorTab();
-  const selectedInboxId = useSelectedInboxId();
-  const { setInspectorTab, selectInbox } = useWorkbenchActions();
+  const { setInspectorTab } = useWorkbenchActions();
   const toggleRightPanel = usePrefsActions().toggleRightPanel;
   const { rightHeaderSlot, isBotsRoute, narrow } = useTopChromeSlots();
   const usePortalHeader = Boolean(isBotsRoute && !narrow && rightHeaderSlot);
@@ -171,13 +168,6 @@ export function WorkspacePanel({ botId }: WorkspacePanelProps) {
             mode={inspectorTab}
             onRequestModeChange={setInspectorTab}
             onNeedsCountChange={setHomeNeedsCount}
-          />
-        ) : selectedInboxId ? (
-          <InboxDecisionDetail
-            inboxId={selectedInboxId}
-            onBack={() => {
-              selectInbox(null);
-            }}
           />
         ) : (
           <div className="flex h-full items-center justify-center p-6 text-xs text-muted-foreground">

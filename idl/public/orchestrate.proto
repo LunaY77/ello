@@ -11,6 +11,15 @@ option go_package = "public/orchestrate";
 // OrchestrateEmptyResponse represents an empty HTTP 204 No Content response.
 message OrchestrateEmptyResponse {}
 
+// PendingApprovalSummary describes a pending user approval blocking a Swarm task session.
+message PendingApprovalSummary {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string kind = 2 [(api.go_tag) = 'json:"kind"'];
+  string title = 3 [(api.go_tag) = 'json:"title"'];
+  optional string summary = 4;
+  string created_at = 5 [(api.go_tag) = 'json:"created_at"'];
+}
+
 // SwarmTaskView is the redacted read-only projection of a Swarm task.
 message SwarmTaskView {
   string id = 1 [(api.go_tag) = 'json:"id"'];
@@ -31,6 +40,11 @@ message SwarmTaskView {
   int64 revision = 16 [(api.go_tag) = 'json:"revision"'];
   string created_at = 17 [(api.go_tag) = 'json:"created_at"'];
   string updated_at = 18 [(api.go_tag) = 'json:"updated_at"'];
+  bool waiting_for_user = 19 [(api.go_tag) = 'json:"waiting_for_user"'];
+  int32 pending_approval_count = 20 [(api.go_tag) = 'json:"pending_approval_count"'];
+  repeated PendingApprovalSummary pending_approvals = 21 [(api.go_tag) = 'json:"pending_approvals,omitempty"'];
+  optional string active_run_status = 22;
+  optional string last_progress_at = 23;
 }
 
 // ListSwarmTasksRequest queries paginated tasks for a Swarm.

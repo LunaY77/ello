@@ -66,6 +66,57 @@ const (
 	CommentAuthorSystem CommentAuthorKind = "system"
 )
 
+// CommentKind classifies a work_item_comments timeline entry.
+type CommentKind string
+
+// Canonical work item comment kinds enforced by ck_work_item_comments_kind.
+const (
+	CommentKindComment      CommentKind = "comment"
+	CommentKindAsk          CommentKind = "ask"
+	CommentKindAnswer       CommentKind = "answer"
+	CommentKindStatusChange CommentKind = "status_change"
+)
+
+// AskState represents the lifecycle state of a work item ask comment.
+type AskState string
+
+// Canonical ask lifecycle states stored in work_item_comments.ask_json.
+const (
+	AskStateOpen       AskState = "open"
+	AskStateAnswered   AskState = "answered"
+	AskStateSuperseded AskState = "superseded"
+	AskStateVoided     AskState = "voided"
+)
+
+// AskOption describes one preset selectable option inside an AskPayload.
+type AskOption struct {
+	ID          string  `json:"id"`
+	Label       string  `json:"label"`
+	Description *string `json:"description,omitempty"`
+	Recommended bool    `json:"recommended"`
+}
+
+// AskPayload is the structured question payload persisted on kind="ask"
+// comments and projected onto View.ActiveAsk while state == "open".
+type AskPayload struct {
+	CommentID   string      `json:"comment_id"`
+	InboxItemID string      `json:"inbox_item_id"`
+	Question    string      `json:"question"`
+	Options     []AskOption `json:"options"`
+	Recommended *string     `json:"recommended,omitempty"`
+	State       AskState    `json:"state"`
+}
+
+// AttachmentView describes a persisted work item attachment.
+type AttachmentView struct {
+	ItemID      string  `json:"item_id"`
+	Filename    string  `json:"filename"`
+	URI         string  `json:"uri"`
+	ContentType string  `json:"content_type"`
+	SizeBytes   int64   `json:"size_bytes"`
+	DataBase64  *string `json:"data_base64,omitempty"`
+}
+
 // LinkKind classifies a work_item_links target reference.
 type LinkKind string
 
@@ -172,17 +223,22 @@ type View struct {
 	CreatedAt         string          `json:"created_at"`
 	UpdatedAt         string          `json:"updated_at"`
 	ClosedAt          *string         `json:"closed_at,omitempty"`
+	ActiveAsk         *AskPayload     `json:"active_ask,omitempty"`
 }
 
 // CommentView represents a single work_item_comments entry.
 type CommentView struct {
-	ID          string            `json:"id"`
-	ItemID      string            `json:"item_id"`
-	AuthorKind  CommentAuthorKind `json:"author_kind"`
-	AuthorBotID *string           `json:"author_bot_id,omitempty"`
-	Body        string            `json:"body"`
-	Attachments []string          `json:"attachments"`
-	CreatedAt   string            `json:"created_at"`
+	ID               string            `json:"id"`
+	ItemID           string            `json:"item_id"`
+	AuthorKind       CommentAuthorKind `json:"author_kind"`
+	AuthorBotID      *string           `json:"author_bot_id,omitempty"`
+	Kind             CommentKind       `json:"kind"`
+	Body             string            `json:"body"`
+	Attachments      []string          `json:"attachments"`
+	Ask              *AskPayload       `json:"ask,omitempty"`
+	ReplyToCommentID *string           `json:"reply_to_comment_id,omitempty"`
+	ReplyToQuestion  *string           `json:"reply_to_question,omitempty"`
+	CreatedAt        string            `json:"created_at"`
 }
 
 // LinkView represents a single work_item_links entry.
@@ -266,6 +322,8 @@ type UpdateInput struct {
 	SwarmTaskID      *string
 	Force            bool
 	ForceReason      *string
+	AllowReopen      bool
+	Waiters          *inbox.AskWaiterRegistry
 }
 
 // ListOptions configures filtered, keyset-paginated work item queries.
@@ -281,12 +339,36 @@ type ListOptions struct {
 	Limit        int
 }
 
-// CreateCommentInput captures parameters for appending a comment.
+// CreateCommentInput captures parameters for appending a comment or answering an ask.
 type CreateCommentInput struct {
-	AuthorKind  CommentAuthorKind
-	AuthorBotID *string
-	Body        string
-	Attachments []string
+	AuthorKind       CommentAuthorKind
+	AuthorBotID      *string
+	Body             string
+	Attachments      []string
+	ReplyToAskID     *string
+	SelectedOptionID *string
+	Plain            bool
+	DecidedVia       string
+	Waiters          *inbox.AskWaiterRegistry
+}
+
+// AskOnWorkItemInput configures a unified internal Needs you ask operation
+// (either attaching to an existing scoped work item or auto-creating one).
+type AskOnWorkItemInput struct {
+	PreInboxItemID string
+	ItemID         *string
+	Question       string
+	Note           *string
+	Options        []AskOption
+	Recommended    *string
+}
+
+// AskOnWorkItemResult summarizes the persisted work item, ask comment, and choice inbox card.
+type AskOnWorkItemResult struct {
+	Item      View           `json:"item"`
+	Comment   CommentView    `json:"comment"`
+	InboxItem inbox.ItemView `json:"inbox_item"`
+	Link      LinkView       `json:"link"`
 }
 
 // CreateLinkInput captures parameters for binding a resource link.

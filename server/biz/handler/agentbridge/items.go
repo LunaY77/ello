@@ -189,6 +189,7 @@ func (h *Handler) InternalUpdateWorkItem(ctx context.Context, c *app.RequestCont
 		SessionID:        req.SessionId,
 		SetSwarmTaskID:   fields.Has("swarm_task_id"),
 		SwarmTaskID:      req.SwarmTaskId,
+		Waiters:          h.waiters,
 	})
 	if err != nil {
 		WriteDomainError(c, err)

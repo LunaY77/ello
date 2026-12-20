@@ -13,17 +13,19 @@ export interface InlineChoiceOption {
 const INBOX_ID_PREFIX_RE = /^inb[_-]/i;
 
 /**
- * 严格提取 `payload.item_id` 中绑定的真实工作项 ID：
- * 绝不回退为 `approval.id`（`inb_...` / `inb-...`），防止独立 `ello ask` 误导 `Open` 跳转查无此项。
+ * 严格提取 `payload.work_item_id` 或 `payload.item_id` 中绑定的真实工作项 ID：
+ * 绝不回退为 `approval.id`（`inb_...` / `inb-...`），确保所有 `Needs you` 100% 路由至 `ItemDetailView`。
  */
 export function extractLinkedWorkItemId(
   payload: Record<string, unknown>,
 ): string | null {
-  const raw = typeof payload.item_id === 'string' ? payload.item_id.trim() : '';
-  if (!raw || INBOX_ID_PREFIX_RE.test(raw)) {
-    return null;
+  for (const key of ['work_item_id', 'item_id'] as const) {
+    const raw = typeof payload[key] === 'string' ? payload[key].trim() : '';
+    if (raw && !INBOX_ID_PREFIX_RE.test(raw)) {
+      return raw;
+    }
   }
-  return raw;
+  return null;
 }
 
 /** 从 `choice` 决策卡 `payload.options` 解析强类型可选项列表（兼容字符串简写与完整对象）。 */
@@ -171,7 +173,9 @@ export function extractResolvedChoiceDetail(
       );
       const labelOnly = formatSelectedChoiceSummary(ids, options, null);
       if (labelOnly) {
-        return { answer: labelOnly, note: rawNote };
+        const dedupedNote =
+          rawNote && rawNote.trim() !== labelOnly.trim() ? rawNote : null;
+        return { answer: labelOnly, note: dedupedNote };
       }
       if (rawNote) {
         return { answer: rawNote, note: null };
@@ -192,9 +196,13 @@ export function extractResolvedChoiceDetail(
           key === 'selected_option_id'
             ? (options.find((opt) => opt.id === trimmed)?.label ?? trimmed)
             : trimmed;
+        const dedupedNote =
+          key === 'note' || !rawNote || rawNote.trim() === answer.trim()
+            ? null
+            : rawNote;
         return {
           answer,
-          note: key === 'note' ? null : rawNote,
+          note: dedupedNote,
         };
       }
     }

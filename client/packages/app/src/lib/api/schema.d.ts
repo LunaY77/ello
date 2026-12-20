@@ -1131,6 +1131,22 @@ export interface paths {
     patch: operations['BotService_UpdateWorkItem'];
     trace?: never;
   };
+  '/v1/items/{item_id}/attachments': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['BotService_UploadWorkItemAttachment'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/items/{item_id}/attachments/{filename}': {
     parameters: {
       query?: never;
@@ -2561,12 +2577,15 @@ export interface components {
       started_at?: string | null;
       status: components['schemas']['RunStatus'];
     };
-    /** @description AddWorkItemCommentRequest appends a comment to a work item. */
+    /** @description AddWorkItemCommentRequest appends a comment or ask answer to a work item. */
     AddWorkItemCommentRequest: {
       attachments?: string[];
       author_bot_id?: string | null;
       author_kind?: components['schemas']['WorkItemCommentAuthorKind'];
       body?: string;
+      plain?: boolean | null;
+      reply_to_ask_id?: string | null;
+      selected_option_id?: string | null;
     };
     /** @description AddWorkItemDependencyRequest adds a directed dependency edge. */
     AddWorkItemDependencyRequest: {
@@ -4744,6 +4763,14 @@ export interface components {
     };
     /** @enum {string} */
     PeerKind: 'dm' | 'group';
+    /** @description PendingApprovalSummary describes a pending user approval blocking a Swarm task session. */
+    PendingApprovalSummary: {
+      created_at: string;
+      id: string;
+      kind: string;
+      summary?: string | null;
+      title: string;
+    };
     /** @description PrCheckItem represents one CI check status entry on a Pull Request. */
     PrCheckItem: {
       name: string;
@@ -5101,6 +5128,8 @@ export interface components {
       action?: string;
       decided_via?: components['schemas']['InboxDecidedVia'];
       expected_args_hash?: string | null;
+      /** Format: int64 */
+      expected_control_epoch?: number | null;
       note?: string | null;
     };
     /** @enum {string} */
@@ -5484,14 +5513,19 @@ export interface components {
     /** @description SwarmTaskView is the redacted read-only projection of a Swarm task. */
     SwarmTaskView: {
       active_dispatch_id?: string | null;
+      active_run_status?: string | null;
       assigned_bot_id?: string | null;
       assigned_bot_name?: string | null;
       assigned_session_id?: string | null;
       coordinator_session_id: string;
       created_at: string;
       id: string;
+      last_progress_at?: string | null;
       origin_bot_id?: string | null;
       origin_bot_name?: string | null;
+      /** Format: int32 */
+      pending_approval_count: number;
+      pending_approvals?: components['schemas']['PendingApprovalSummary'][];
       result?: {
         [key: string]: unknown;
       } | null;
@@ -5504,11 +5538,14 @@ export interface components {
       swarm_id: string;
       title: string;
       updated_at: string;
+      waiting_for_user: boolean;
       worktree_branch?: string | null;
       worktree_id?: string | null;
     };
     /** @description TakeoverBrowserTabHandoffRequest transfers control of a tab to a human operator. */
     TakeoverBrowserTabHandoffRequest: {
+      /** Format: int64 */
+      expected_control_epoch?: number | null;
       note?: string | null;
       reason?: string | null;
     };
@@ -5717,6 +5754,8 @@ export interface components {
       done_means?: string | null;
       /** Format: int64 */
       expected_revision?: number;
+      force?: boolean | null;
+      force_reason?: string | null;
       owner_bot_id?: string | null;
       parent_item_id?: string | null;
       priority?: components['schemas']['WorkItemPriority'] | null;
@@ -5747,6 +5786,12 @@ export interface components {
       timezone?: string | null;
       trigger_kind?: components['schemas']['WorkflowTriggerKind'] | null;
       worktree_id?: string | null;
+    };
+    /** @description UploadWorkItemAttachmentRequest uploads a comment image or file attachment to a work item. */
+    UploadWorkItemAttachmentRequest: {
+      content_type?: string | null;
+      data_base64?: string | null;
+      filename?: string | null;
     };
     /** @description UpsertConnectorWhitelistRequest adds or updates a whitelisted peer entry. */
     UpsertConnectorWhitelistRequest: {
@@ -5898,6 +5943,32 @@ export interface components {
     UsageWindow: '24h' | '7d' | '30d' | '90d';
     /** @enum {string} */
     WhoCanAskMode: 'owner_only' | 'whitelist' | 'any_connector_peer';
+    /** @description WorkItemAskOptionView describes a single preset choice inside a Needs you ask comment. */
+    WorkItemAskOptionView: {
+      description?: string | null;
+      id: string;
+      label: string;
+      recommended: boolean;
+    };
+    /** @description WorkItemAskView is the structured question payload embedded on kind="ask" comments and projected on WorkItemView.active_ask. */
+    WorkItemAskView: {
+      comment_id: string;
+      inbox_item_id: string;
+      options: components['schemas']['WorkItemAskOptionView'][];
+      question: string;
+      recommended?: string | null;
+      state: string;
+    };
+    /** @description WorkItemAttachmentView describes a persisted work item attachment ready to reference in comments. */
+    WorkItemAttachmentView: {
+      content_type: string;
+      data_base64?: string | null;
+      filename: string;
+      item_id: string;
+      /** Format: int64 */
+      size_bytes: number;
+      uri: string;
+    };
     /** @enum {string} */
     WorkItemCommentAuthorKind: 'user' | 'bot' | 'system';
     /** @description WorkItemCommentListResponse returns keyset-paginated comments. */
@@ -5908,6 +5979,7 @@ export interface components {
     };
     /** @description WorkItemCommentView represents a single work_item_comments entry. */
     WorkItemCommentView: {
+      ask?: components['schemas']['WorkItemAskView'] | null;
       attachments: string[];
       author_bot_id?: string | null;
       author_kind: components['schemas']['WorkItemCommentAuthorKind'];
@@ -5915,6 +5987,9 @@ export interface components {
       created_at: string;
       id: string;
       item_id: string;
+      kind?: string | null;
+      reply_to_comment_id?: string | null;
+      reply_to_question?: string | null;
     };
     /** @description WorkItemDependencyView represents a single directed dependency edge. */
     WorkItemDependencyView: {
@@ -5924,6 +5999,7 @@ export interface components {
     };
     /** @description WorkItemDetailView extends WorkItemView with children, dependencies, and links. */
     WorkItemDetailView: {
+      active_ask?: components['schemas']['WorkItemAskView'] | null;
       blocked_by_item_ids: string[];
       children: components['schemas']['WorkItemView'][];
       closed_at?: string | null;
@@ -6013,6 +6089,7 @@ export interface components {
       | 'cancelled';
     /** @description WorkItemView is the canonical read-only projection of a work_items record. */
     WorkItemView: {
+      active_ask?: components['schemas']['WorkItemAskView'] | null;
       blocked_by_item_ids: string[];
       closed_at?: string | null;
       created_at: string;
@@ -8562,10 +8639,37 @@ export interface operations {
       };
     };
   };
+  BotService_UploadWorkItemAttachment: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['UploadWorkItemAttachmentRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorkItemAttachmentView'];
+        };
+      };
+    };
+  };
   BotService_GetWorkItemAttachment: {
     parameters: {
       query?: {
         range?: string | null;
+        encoding?: string | null;
       };
       header?: never;
       path: {

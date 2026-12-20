@@ -2,6 +2,8 @@ package bot
 
 import (
 	"context"
+	"encoding/base64"
+	"io"
 	"strings"
 	"unicode/utf8"
 
@@ -135,6 +137,10 @@ func (h *Handler) UpdateWorkItem(ctx context.Context, c *app.RequestContext) {
 		SessionID:        req.SessionId,
 		SetSwarmTaskID:   fields.Has("swarm_task_id"),
 		SwarmTaskID:      req.SwarmTaskId,
+		Force:            boolOrDefault(req.Force, false),
+		ForceReason:      req.ForceReason,
+		AllowReopen:      true,
+		Waiters:          h.waiters,
 	})
 	if err != nil {
 		pack.Error(c, err)
@@ -185,16 +191,79 @@ func (h *Handler) AddWorkItemComment(ctx context.Context, c *app.RequestContext)
 		return
 	}
 	resp, err := h.items.AddComment(ctx, req.GetItemId(), workitem.CreateCommentInput{
-		AuthorKind:  workitem.CommentAuthorKind(req.GetAuthorKind()),
-		AuthorBotID: req.AuthorBotId,
-		Body:        req.GetBody(),
-		Attachments: req.GetAttachments(),
+		AuthorKind:       workitem.CommentAuthorKind(req.GetAuthorKind()),
+		AuthorBotID:      req.AuthorBotId,
+		Body:             req.GetBody(),
+		Attachments:      req.GetAttachments(),
+		ReplyToAskID:     req.ReplyToAskId,
+		SelectedOptionID: req.SelectedOptionId,
+		Plain:            boolOrDefault(req.Plain, false),
+		DecidedVia:       "app",
+		Waiters:          h.waiters,
 	})
 	if err != nil {
 		pack.Error(c, err)
 		return
 	}
 	pack.Created(c, resp)
+}
+
+// UploadWorkItemAttachment handles POST /v1/items/:item_id/attachments,
+// accepting either standard multipart/form-data ("file") or JSON base64 payloads.
+func (h *Handler) UploadWorkItemAttachment(ctx context.Context, c *app.RequestContext) {
+	ct := strings.ToLower(strings.TrimSpace(string(c.Request.Header.ContentType())))
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		itemID := strings.TrimSpace(c.Param("item_id"))
+		fh, err := c.FormFile("file")
+		if err != nil || fh == nil {
+			pack.Error(c, errno.ValidationError.WithMessage("multipart form field 'file' is required."))
+			return
+		}
+		f, err := fh.Open()
+		if err != nil {
+			pack.Error(c, errno.ValidationError.WithMessage("failed to open uploaded attachment."))
+			return
+		}
+		defer func() { _ = f.Close() }()
+		data, err := io.ReadAll(io.LimitReader(f, workitem.MaxAttachmentSizeBytes+1))
+		if err != nil {
+			pack.Error(c, errno.ValidationError.WithMessage("failed to read uploaded attachment."))
+			return
+		}
+		partCT := fh.Header.Get("Content-Type")
+		view, err := h.items.SaveAttachment(ctx, itemID, fh.Filename, partCT, data)
+		if err != nil {
+			pack.Error(c, err)
+			return
+		}
+		pack.OK(c, view)
+		return
+	}
+
+	var req botmodel.UploadWorkItemAttachmentRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	rawB64 := strings.TrimSpace(req.GetDataBase64())
+	if rawB64 == "" {
+		pack.Error(c, errno.ValidationError.WithMessage("data_base64 is required when uploading JSON attachment."))
+		return
+	}
+	if idx := strings.Index(rawB64, ";base64,"); idx >= 0 && strings.HasPrefix(rawB64, "data:") {
+		rawB64 = rawB64[idx+len(";base64,"):]
+	}
+	data, err := base64.StdEncoding.DecodeString(rawB64)
+	if err != nil {
+		pack.Error(c, errno.ValidationError.WithMessage("data_base64 is not valid base64."))
+		return
+	}
+	view, err := h.items.SaveAttachment(ctx, req.GetItemId(), req.GetFilename(), req.GetContentType(), data)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, view)
 }
 
 // AddWorkItemDependency handles POST /v1/items/:item_id/dependencies (HTTP 201 Created).

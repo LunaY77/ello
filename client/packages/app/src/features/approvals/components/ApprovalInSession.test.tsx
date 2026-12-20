@@ -389,9 +389,9 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     expect(screen.queryByTestId('transcript-anchored-approval')).toBeNull();
   });
 
-  it('renders standalone ello ask (kind === choice without item_id) as single-line NeedsYouInlinePrompt anchored after its source turn, opens right-sidebar InboxDecisionDetail, and converges in place when resolved', async () => {
+  it('renders auto-bound ello ask (kind === choice with work_item_id) as single-line NeedsYouInlinePrompt anchored after its source turn, opens right-sidebar ItemDetailView via selectItem, and converges in place when resolved', async () => {
     const backend = new FakeBackend();
-    const session = backend.addSession({ title: '独立 ello ask 决策演示' });
+    const session = backend.addSession({ title: '独立 ello ask 自动建单演示' });
     const standaloneChoice: InboxItem = {
       id: 'inb_01STANDALONE',
       kind: 'choice',
@@ -402,6 +402,7 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       title: '演示前 3 项已跑通。接下来想体验哪个功能？',
       summary: '请在右栏直接选择',
       payload: {
+        work_item_id: 'witem_01AUTO_ASK',
         question: '演示前 3 项已跑通。接下来想体验哪个功能？',
         options: [
           { id: 'terminal', label: '内置终端', recommended: false },
@@ -466,12 +467,13 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       ),
     ).toBe(true);
 
-    // 3. 点击整行打开右栏，选中 selectedInboxId（不污染 selectedItemId）
+    // 3. 点击整行打开右栏，切回 Home 并选中绑定的 WorkItem（绝不设置 selectedInboxId）
     await user.click(promptRow);
     expect(getPrefsState().rightPanel.open).toBe(true);
     expect(getWorkbenchState().activeTab).toBe('info');
-    expect(getWorkbenchState().selectedInboxId).toBe('inb_01STANDALONE');
-    expect(getWorkbenchState().selectedItemId).toBeNull();
+    expect(getWorkbenchState().inspectorTab).toBe('home');
+    expect(getWorkbenchState().selectedItemId).toBe('witem_01AUTO_ASK');
+    expect(getWorkbenchState().selectedInboxId).toBeNull();
     expect(promptRow).toHaveAttribute('data-active', 'true');
 
     // 4. 在右栏答复后，原位收敛为安静单行 ✓ 已答复 · <标题> → <答案>，且仍锚定在 Turn 1 与 Turn 2 之间
@@ -504,14 +506,14 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       ),
     ).toBe(true);
 
-    // 点击已答复单行仍可在右栏回看决策记录
+    // 点击已答复单行仍可在右栏打开对应 WorkItem 详情回看决策记录
     resetWorkbenchState();
     await user.click(resolvedRow);
-    expect(getWorkbenchState().selectedInboxId).toBe('inb_01STANDALONE');
-    expect(getWorkbenchState().selectedItemId).toBeNull();
+    expect(getWorkbenchState().selectedItemId).toBe('witem_01AUTO_ASK');
+    expect(getWorkbenchState().selectedInboxId).toBeNull();
   });
 
-  it('NeedsYouInlinePrompt routes linked WorkItem to selectItem and standalone inbox to selectInbox, and renders resolved row clickable', async () => {
+  it('NeedsYouInlinePrompt always routes to right-panel Home / ItemDetailView and never sets selectedInboxId', async () => {
     const user = userEvent.setup();
     const onOpen = vi.fn();
     const { unmount } = renderWithProviders(
@@ -531,6 +533,7 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     await user.click(prompt);
     expect(getPrefsState().rightPanel.open).toBe(true);
     expect(getWorkbenchState().activeTab).toBe('info');
+    expect(getWorkbenchState().inspectorTab).toBe('home');
     expect(getWorkbenchState().selectedItemId).toBe('item-188');
     expect(getWorkbenchState().selectedInboxId).toBeNull();
     expect(onOpen).toHaveBeenCalledWith('item-188');
@@ -539,6 +542,7 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     onOpen.mockClear();
     renderWithProviders(
       <NeedsYouInlinePrompt
+        itemId="witem_01SOLO_PROMPT"
         inboxId="inb_01SOLO_PROMPT"
         title="是否保留热环境？"
         resolvedAnswer="确认直接合入"
@@ -549,9 +553,9 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     expect(resolved).toHaveTextContent('已答复');
     expect(resolved).toHaveTextContent('确认直接合入');
     await user.click(resolved);
-    expect(getWorkbenchState().selectedInboxId).toBe('inb_01SOLO_PROMPT');
-    expect(getWorkbenchState().selectedItemId).toBeNull();
-    expect(onOpen).toHaveBeenCalledWith('inb_01SOLO_PROMPT');
+    expect(getWorkbenchState().selectedItemId).toBe('witem_01SOLO_PROMPT');
+    expect(getWorkbenchState().selectedInboxId).toBeNull();
+    expect(onOpen).toHaveBeenCalledWith('witem_01SOLO_PROMPT');
   });
 
   it('keeps NeedsYouInlinePrompt mounted without disappearing during the race window where pendingQuery empties before historyQuery refetches', async () => {

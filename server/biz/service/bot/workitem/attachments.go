@@ -2,7 +2,9 @@ package workitem
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -14,7 +16,11 @@ import (
 	"strings"
 
 	"github.com/LunaY77/ello/server/biz/service/bot/memory"
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
+
+// MaxAttachmentSizeBytes caps uploaded work-item comment attachments at 20 MiB.
+const MaxAttachmentSizeBytes = 20 << 20
 
 // AttachmentStore serves work-item attachments (including video .mp4 streams
 // for mobile playback) strictly through Go 1.25 os.OpenRoot (backed by
@@ -273,4 +279,162 @@ func detectAttachmentContentType(relPath string) string {
 func computeAttachmentETag(relPath string, size, mtimeNano int64) string {
 	h := sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%d", relPath, size, mtimeNano)))
 	return fmt.Sprintf(`"%s"`, hex.EncodeToString(h[:])[:16])
+}
+
+var unsafeActiveExts = map[string]struct{}{
+	".svg":   {},
+	".html":  {},
+	".htm":   {},
+	".xhtml": {},
+	".xml":   {},
+	".js":    {},
+	".mjs":   {},
+}
+
+func sanitizeUploadFilename(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	trimmed = strings.ReplaceAll(trimmed, "\\", "/")
+	if idx := strings.LastIndex(trimmed, "/"); idx >= 0 {
+		trimmed = trimmed[idx+1:]
+	}
+	var b strings.Builder
+	for _, r := range trimmed {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+		case r == '.' || r == '-' || r == '_':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	cleaned := strings.Trim(b.String(), ". _")
+	if cleaned == "" {
+		cleaned = "attachment.bin"
+	}
+	if len(cleaned) > 96 {
+		ext := filepath.Ext(cleaned)
+		if len(ext) > 16 {
+			ext = ext[:16]
+		}
+		base := strings.TrimSuffix(cleaned, ext)
+		if len(base) > 80 {
+			base = base[:80]
+		}
+		cleaned = strings.Trim(base, ". _") + ext
+	}
+	return cleaned
+}
+
+func classifySafeUploadMIME(filename, declaredContentType string, data []byte) string {
+	ext := strings.ToLower(filepath.Ext(filename))
+	if _, unsafeExt := unsafeActiveExts[ext]; unsafeExt {
+		return "application/octet-stream"
+	}
+	detected := detectAttachmentContentType(filename)
+	if detected == "application/octet-stream" && len(data) > 0 {
+		sniffed, _, err := mime.ParseMediaType(http.DetectContentType(data))
+		if err == nil && sniffed != "" {
+			detected = sniffed
+		}
+	}
+	if strings.TrimSpace(declaredContentType) != "" && detected == "application/octet-stream" {
+		if parsed, _, err := mime.ParseMediaType(declaredContentType); err == nil && parsed != "" {
+			detected = strings.ToLower(parsed)
+		}
+	}
+	mediaBase := strings.ToLower(detected)
+	if idx := strings.IndexByte(mediaBase, ';'); idx >= 0 {
+		mediaBase = strings.TrimSpace(mediaBase[:idx])
+	}
+	if strings.Contains(mediaBase, "svg") ||
+		strings.Contains(mediaBase, "html") ||
+		strings.Contains(mediaBase, "javascript") ||
+		strings.HasSuffix(mediaBase, "/xml") ||
+		strings.HasSuffix(mediaBase, "+xml") {
+		return "application/octet-stream"
+	}
+	return detected
+}
+
+// Save uploads and persists a bounded work item attachment inside the os.OpenRoot
+// sandbox under <itemID>/<token>-<safeFilename>.
+func (s *AttachmentStore) Save(
+	ctx context.Context,
+	itemID, rawFilename, contentType string,
+	data []byte,
+) (*AttachmentView, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, errno.ValidationError.WithMessage("Attachment file content must not be empty.")
+	}
+	if len(data) > MaxAttachmentSizeBytes {
+		return nil, errno.ValidationError.WithMessage(
+			fmt.Sprintf("Attachment exceeds maximum size of %d bytes.", MaxAttachmentSizeBytes),
+		)
+	}
+	safeItemID, err := memory.ValidateSafeSegment(itemID, "item_id")
+	if err != nil {
+		return nil, err
+	}
+	cleanName := sanitizeUploadFilename(rawFilename)
+	var tok [4]byte
+	if _, err := rand.Read(tok[:]); err != nil {
+		return nil, fmt.Errorf("generate attachment prefix: %w", err)
+	}
+	storedName := hex.EncodeToString(tok[:]) + "-" + cleanName
+	if _, err := memory.ValidateSafeSegment(storedName, "filename"); err != nil {
+		return nil, err
+	}
+	if err := s.sandbox.EnsureDir(safeItemID); err != nil {
+		return nil, err
+	}
+	relPath := safeItemID + "/" + storedName
+	if _, err := s.sandbox.WriteFileAtomic(relPath, data); err != nil {
+		return nil, err
+	}
+	effectiveCT := classifySafeUploadMIME(storedName, contentType, data)
+	return &AttachmentView{
+		ItemID:      safeItemID,
+		Filename:    storedName,
+		URI:         "/v1/items/" + safeItemID + "/attachments/" + storedName,
+		ContentType: effectiveCT,
+		SizeBytes:   int64(len(data)),
+	}, nil
+}
+
+// ReadBase64 reads a sandboxed work item attachment and returns its metadata
+// together with standard base64-encoded content for authenticated SPA previews.
+func (s *AttachmentStore) ReadBase64(ctx context.Context, itemID, filename string) (*AttachmentView, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	safeItemID, err := memory.ValidateSafeSegment(itemID, "item_id")
+	if err != nil {
+		return nil, err
+	}
+	safeFile, err := memory.ValidateSafeSegment(filename, "filename")
+	if err != nil {
+		return nil, err
+	}
+	relPath := safeItemID + "/" + safeFile
+	data, _, exists, err := s.sandbox.ReadRegularFile(relPath)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Attachment %q was not found.", safeFile))
+	}
+	encoded := base64.StdEncoding.EncodeToString(data)
+	effectiveCT := classifySafeUploadMIME(safeFile, "", data)
+	return &AttachmentView{
+		ItemID:      safeItemID,
+		Filename:    safeFile,
+		URI:         "/v1/items/" + safeItemID + "/attachments/" + safeFile,
+		ContentType: effectiveCT,
+		SizeBytes:   int64(len(data)),
+		DataBase64:  &encoded,
+	}, nil
 }

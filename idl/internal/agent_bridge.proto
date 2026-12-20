@@ -85,9 +85,10 @@ message AskUserRequest {
   optional string note = 4 [(api.body) = "note"];
   bool wait = 5 [(api.body) = "wait"];
   optional double timeout_seconds = 6 [(api.body) = "timeout_seconds"];
+  optional string item_id = 7 [(api.body) = "item_id"];
 }
 
-// AskUserResponse returns the created or resolved choice Inbox card state.
+// AskUserResponse returns the created or resolved choice Inbox card and bound work item state.
 message AskUserResponse {
   bool ok = 1 [(api.go_tag) = 'json:"ok"'];
   string inbox_item_id = 2 [(api.go_tag) = 'json:"inbox_item_id"'];
@@ -95,6 +96,12 @@ message AskUserResponse {
   optional bool approved = 4;
   optional string choice = 5;
   optional string note = 6;
+  string work_item_id = 7 [(api.go_tag) = 'json:"work_item_id"'];
+  string comment_id = 8 [(api.go_tag) = 'json:"comment_id"'];
+  optional string selected_option_id = 9;
+  optional string selected_label = 10;
+  optional string reply_text = 11;
+  repeated string attachments = 12 [(api.go_tag) = 'json:"attachments,omitempty"'];
 }
 
 // InternalListAsksRequest lists choice Inbox items scoped to the caller session and Bot.
@@ -114,6 +121,9 @@ message InternalAskItemView {
   optional string choice = 6;
   string created_at = 7 [(api.go_tag) = 'json:"created_at"'];
   optional string resolved_at = 8;
+  string work_item_id = 9 [(api.go_tag) = 'json:"work_item_id"'];
+  string comment_id = 10 [(api.go_tag) = 'json:"comment_id"'];
+  optional string reply_text = 11;
 }
 
 // InternalListAsksResponse returns paginated choice Inbox items in caller scope.
@@ -310,6 +320,24 @@ message InternalWorkItemProgressSummary {
   int32 cancelled = 6 [(api.go_tag) = 'json:"cancelled"'];
 }
 
+// InternalWorkItemAskOptionView describes one selectable ask option in internal bridge projections.
+message InternalWorkItemAskOptionView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string label = 2 [(api.go_tag) = 'json:"label"'];
+  optional string description = 3;
+  bool recommended = 4 [(api.go_tag) = 'json:"recommended"'];
+}
+
+// InternalWorkItemAskView mirrors WorkItemAskView for internal Agent Bridge responses.
+message InternalWorkItemAskView {
+  string comment_id = 1 [(api.go_tag) = 'json:"comment_id"'];
+  string inbox_item_id = 2 [(api.go_tag) = 'json:"inbox_item_id"'];
+  string question = 3 [(api.go_tag) = 'json:"question"'];
+  repeated InternalWorkItemAskOptionView options = 4 [(api.go_tag) = 'json:"options"'];
+  optional string recommended = 5;
+  string state = 6 [(api.go_tag) = 'json:"state"'];
+}
+
 // InternalWorkItemView mirrors WorkItemView for internal Agent Bridge responses.
 message InternalWorkItemView {
   string id = 1 [(api.go_tag) = 'json:"id"'];
@@ -338,6 +366,7 @@ message InternalWorkItemView {
   string created_at = 24 [(api.go_tag) = 'json:"created_at"'];
   string updated_at = 25 [(api.go_tag) = 'json:"updated_at"'];
   optional string closed_at = 26;
+  optional InternalWorkItemAskView active_ask = 27;
 }
 
 // InternalWorkItemCommentView mirrors WorkItemCommentView for internal Agent Bridge responses.
@@ -349,6 +378,10 @@ message InternalWorkItemCommentView {
   string body = 5 [(api.go_tag) = 'json:"body"'];
   repeated string attachments = 6 [(api.go_tag) = 'json:"attachments"'];
   string created_at = 7 [(api.go_tag) = 'json:"created_at"'];
+  optional string kind = 8;
+  optional InternalWorkItemAskView ask = 9;
+  optional string reply_to_comment_id = 10;
+  optional string reply_to_question = 11;
 }
 
 // InternalWorkItemLinkView mirrors WorkItemLinkView for internal Agent Bridge responses.
@@ -400,6 +433,7 @@ message InternalWorkItemDetailView {
   repeated InternalWorkItemView children = 27 [(api.go_tag) = 'json:"children"'];
   repeated InternalWorkItemDependencyView dependencies = 28 [(api.go_tag) = 'json:"dependencies"'];
   repeated InternalWorkItemLinkView links = 29 [(api.go_tag) = 'json:"links"'];
+  optional InternalWorkItemAskView active_ask = 30;
 }
 
 // InternalListWorkItemsRequest lists work items visible inside the caller Run scope.

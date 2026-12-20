@@ -747,6 +747,24 @@ message WorkItemProgressSummary {
   int32 cancelled = 6 [(api.go_tag) = 'json:"cancelled"'];
 }
 
+// WorkItemAskOptionView describes a single preset choice inside a Needs you ask comment.
+message WorkItemAskOptionView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string label = 2 [(api.go_tag) = 'json:"label"'];
+  optional string description = 3;
+  bool recommended = 4 [(api.go_tag) = 'json:"recommended"'];
+}
+
+// WorkItemAskView is the structured question payload embedded on kind="ask" comments and projected on WorkItemView.active_ask.
+message WorkItemAskView {
+  string comment_id = 1 [(api.go_tag) = 'json:"comment_id"'];
+  string inbox_item_id = 2 [(api.go_tag) = 'json:"inbox_item_id"'];
+  string question = 3 [(api.go_tag) = 'json:"question"'];
+  repeated WorkItemAskOptionView options = 4 [(api.go_tag) = 'json:"options"'];
+  optional string recommended = 5;
+  string state = 6 [(api.go_tag) = 'json:"state"'];
+}
+
 // WorkItemView is the canonical read-only projection of a work_items record.
 message WorkItemView {
   string id = 1 [(api.go_tag) = 'json:"id"'];
@@ -776,6 +794,7 @@ message WorkItemView {
   string updated_at = 25 [(api.go_tag) = 'json:"updated_at"'];
   optional string closed_at = 26;
   optional GitHubLinkSnapshotView github_pr_snapshot = 27;
+  optional WorkItemAskView active_ask = 28;
 }
 
 // WorkItemCommentView represents a single work_item_comments entry.
@@ -787,6 +806,10 @@ message WorkItemCommentView {
   string body = 5 [(api.go_tag) = 'json:"body"'];
   repeated string attachments = 6 [(api.go_tag) = 'json:"attachments"'];
   string created_at = 7 [(api.go_tag) = 'json:"created_at"'];
+  optional string kind = 8;
+  optional WorkItemAskView ask = 9;
+  optional string reply_to_comment_id = 10;
+  optional string reply_to_question = 11;
 }
 
 // WorkItemLinkView represents a single work_item_links entry.
@@ -840,6 +863,7 @@ message WorkItemDetailView {
   repeated WorkItemDependencyView dependencies = 28 [(api.go_tag) = 'json:"dependencies"'];
   repeated WorkItemLinkView links = 29 [(api.go_tag) = 'json:"links"'];
   optional GitHubLinkSnapshotView github_pr_snapshot = 30;
+  optional WorkItemAskView active_ask = 31;
 }
 
 // ListWorkItemsRequest filters and paginates cross-Bot work items.
@@ -902,6 +926,8 @@ message UpdateWorkItemRequest {
   optional string worktree_id = 12 [(api.body) = "worktree_id"];
   optional string session_id = 13 [(api.body) = "session_id"];
   optional string swarm_task_id = 14 [(api.body) = "swarm_task_id"];
+  optional bool force = 15 [(api.body) = "force"];
+  optional string force_reason = 16 [(api.body) = "force_reason"];
 }
 
 // DeleteWorkItemRequest deletes a work item (with optional force=true).
@@ -924,7 +950,7 @@ message WorkItemCommentListResponse {
   bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
 }
 
-// AddWorkItemCommentRequest appends a comment to a work item.
+// AddWorkItemCommentRequest appends a comment or ask answer to a work item.
 message AddWorkItemCommentRequest {
   string item_id = 1 [(api.path) = "item_id"];
   string idempotency_key = 2 [(api.header) = "Idempotency-Key"];
@@ -932,6 +958,9 @@ message AddWorkItemCommentRequest {
   optional string author_bot_id = 4 [(api.body) = "author_bot_id"];
   string body = 5 [(api.body) = "body"];
   repeated string attachments = 6 [(api.body) = "attachments"];
+  optional string reply_to_ask_id = 7 [(api.body) = "reply_to_ask_id"];
+  optional string selected_option_id = 8 [(api.body) = "selected_option_id"];
+  optional bool plain = 9 [(api.body) = "plain"];
 }
 
 // AddWorkItemDependencyRequest adds a directed dependency edge.
@@ -961,11 +990,30 @@ message DeleteWorkItemLinkRequest {
   string link_id = 2 [(api.path) = "link_id"];
 }
 
+// UploadWorkItemAttachmentRequest uploads a comment image or file attachment to a work item.
+message UploadWorkItemAttachmentRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  optional string filename = 2 [(api.body) = "filename"];
+  optional string content_type = 3 [(api.body) = "content_type"];
+  optional string data_base64 = 4 [(api.body) = "data_base64"];
+}
+
+// WorkItemAttachmentView describes a persisted work item attachment ready to reference in comments.
+message WorkItemAttachmentView {
+  string item_id = 1 [(api.go_tag) = 'json:"item_id"'];
+  string filename = 2 [(api.go_tag) = 'json:"filename"'];
+  string uri = 3 [(api.go_tag) = 'json:"uri"'];
+  string content_type = 4 [(api.go_tag) = 'json:"content_type"'];
+  int64 size_bytes = 5 [(api.go_tag) = 'json:"size_bytes"'];
+  optional string data_base64 = 6;
+}
+
 // GetWorkItemAttachmentRequest streams a work item attachment with HTTP Range support (200/206/416).
 message GetWorkItemAttachmentRequest {
   string item_id = 1 [(api.path) = "item_id"];
   string filename = 2 [(api.path) = "filename"];
   string range = 3 [(api.header) = "Range"];
+  optional string encoding = 4 [(api.query) = "encoding"];
 }
 
 // ============================================================================
@@ -1391,6 +1439,14 @@ service BotService {
     option (api.delete) = "/v1/items/:item_id/links/:link_id";
     option (google.api.http) = {
       delete: "/v1/items/{item_id}/links/{link_id}"
+    };
+  }
+
+  rpc UploadWorkItemAttachment(UploadWorkItemAttachmentRequest) returns (WorkItemAttachmentView) {
+    option (api.post) = "/v1/items/:item_id/attachments";
+    option (google.api.http) = {
+      post: "/v1/items/{item_id}/attachments"
+      body: "*"
     };
   }
 

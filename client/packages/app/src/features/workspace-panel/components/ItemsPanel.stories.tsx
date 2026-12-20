@@ -408,3 +408,168 @@ export const ItemDetailWorstCaseConflict360px: Story = {
     },
   },
 };
+
+/** 11. 原生结构化提问时间线（含选项副标题、已被取代旧问、已答复折叠与引用回复） */
+export const ItemDetailStructuredAskTimeline: Story = {
+  args: {
+    initialSelectedId: 'wi_324_ask',
+    setup: (backend) => {
+      seedStoryBackend(backend, {
+        items: [
+          makeItem({
+            id: 'wi_324_ask',
+            depth: 2,
+            parent_item_id: 'wi_183',
+            parent_title: '共创定稿：Ello 特色 Bot Home & ItemDetail 方案',
+            blocked_by_item_ids: ['wi_179'],
+            status: 'needs_you',
+            active_ask: {
+              comment_id: 'cmt_ask_open',
+              inbox_item_id: 'inb_324_open',
+              question: '确认本轮迁移在哪个存储引擎上执行？',
+              options: [
+                {
+                  id: 'opt_1',
+                  label: 'SQLite WAL 单写多读',
+                  description: '零外部依赖，支持 BEGIN IMMEDIATE 原子 Outbox',
+                  recommended: true,
+                },
+                {
+                  id: 'opt_2',
+                  label: '内存临时库',
+                  description: '仅用于单测沙箱回归',
+                  recommended: false,
+                },
+              ],
+              recommended: 'opt_1',
+              state: 'open',
+            },
+          }),
+        ],
+        children: [],
+        comments: {
+          wi_324_ask: [
+            {
+              id: 'cmt_ask_old',
+              item_id: 'wi_324_ask',
+              author_kind: 'bot',
+              author_bot_id: SEED_BOT_IDS.devLead,
+              kind: 'ask',
+              body: '',
+              ask: {
+                comment_id: 'cmt_ask_old',
+                inbox_item_id: 'inb_324_old',
+                question: '是否先备份旧表快照？',
+                options: [{ id: 'opt_1', label: '是', recommended: true }],
+                state: 'answered',
+              },
+              created_at: '2026-12-20T07:50:00.000Z',
+            },
+            {
+              id: 'cmt_ans_old',
+              item_id: 'wi_324_ask',
+              author_kind: 'user',
+              kind: 'answer',
+              body: '是 — 已完成快照归档',
+              reply_to_comment_id: 'cmt_ask_old',
+              reply_to_question: '是否先备份旧表快照？',
+              created_at: '2026-12-20T07:52:00.000Z',
+            },
+            {
+              id: 'cmt_ask_superseded',
+              item_id: 'wi_324_ask',
+              author_kind: 'bot',
+              author_bot_id: SEED_BOT_IDS.devLead,
+              kind: 'ask',
+              body: '',
+              ask: {
+                comment_id: 'cmt_ask_superseded',
+                inbox_item_id: 'inb_324_sup',
+                question: '旧版连接池参数确认',
+                options: [],
+                state: 'superseded',
+              },
+              created_at: '2026-12-20T07:55:00.000Z',
+            },
+            {
+              id: 'cmt_ask_open',
+              item_id: 'wi_324_ask',
+              author_kind: 'bot',
+              author_bot_id: SEED_BOT_IDS.devLead,
+              kind: 'ask',
+              body: '已完成迁移脚本干跑验证。',
+              ask: {
+                comment_id: 'cmt_ask_open',
+                inbox_item_id: 'inb_324_open',
+                question: '确认本轮迁移在哪个存储引擎上执行？',
+                options: [
+                  {
+                    id: 'opt_1',
+                    label: 'SQLite WAL 单写多读',
+                    description: '零外部依赖，支持 BEGIN IMMEDIATE 原子 Outbox',
+                    recommended: true,
+                  },
+                  {
+                    id: 'opt_2',
+                    label: '内存临时库',
+                    description: '仅用于单测沙箱回归',
+                    recommended: false,
+                  },
+                ],
+                recommended: 'opt_1',
+                state: 'open',
+              },
+              created_at: NOW,
+            },
+          ],
+        },
+      });
+    },
+  },
+};
+
+/** 12. 开放式无预设选项提问（options: []，引导聚焦唯一吸底输入框或附件作答） */
+export const ItemDetailOpenEndedAsk: Story = {
+  args: {
+    initialSelectedId: 'wi_324_open_ended',
+    setup: (backend) => {
+      seedStoryBackend(backend, {
+        items: [
+          makeItem({
+            id: 'wi_324_open_ended',
+            status: 'needs_you',
+            progress: {
+              total: 0,
+              done: 0,
+              in_progress: 0,
+              needs_you: 0,
+              waiting: 0,
+              cancelled: 0,
+            },
+          }),
+        ],
+        children: [],
+        comments: {
+          wi_324_open_ended: [
+            {
+              id: 'cmt_open_ended',
+              item_id: 'wi_324_open_ended',
+              author_kind: 'bot',
+              author_bot_id: SEED_BOT_IDS.devLead,
+              kind: 'ask',
+              body: '请提供期望的正式发版版本号或上传验收截图。',
+              ask: {
+                comment_id: 'cmt_open_ended',
+                inbox_item_id: 'inb_open_ended',
+                question: '正式版 Release Tag 命名是什么？',
+                options: [],
+                state: 'open',
+              },
+              created_at: NOW,
+            },
+          ],
+        },
+      });
+    },
+  },
+};

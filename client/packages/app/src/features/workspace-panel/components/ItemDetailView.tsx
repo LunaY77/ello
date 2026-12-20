@@ -25,20 +25,33 @@ import {
   useMemo,
   useRef,
   useState,
+  type ClipboardEvent,
+  type DragEvent,
   type KeyboardEvent,
   type MouseEvent,
 } from 'react';
 import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
 
+import { ITEM_DETAIL_COPY } from './item-detail-copy';
 import {
   botInitials,
   buildHonestRelayChain,
+  extractCommentAsk,
+  extractCommentReplyQuote,
   extractReadOnlyChecklist,
   findOpenAskComment,
+  isLegalManualStatusTransition,
   MVP_STATUS_MENU_ITEMS,
-  parseCommentAttachment,
+  uploadAttachmentFiles,
+  type AskOptionItem,
+  type PendingAttachmentItem,
 } from './item-detail-helpers';
+import { ItemDetailViewAskCard } from './ItemDetailViewAskCard';
+import {
+  CommentAttachmentsList,
+  PendingAttachmentStrip,
+} from './ItemDetailViewAttachments';
 import {
   computeChildrenProgress,
   formatCompactAge,
@@ -95,6 +108,34 @@ function isEditableTarget(target: EventTarget | null): boolean {
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (target.isContentEditable) return true;
   return Boolean(target.closest('[contenteditable="true"]'));
+}
+
+const OPEN_OVERLAY_SELECTOR =
+  '[role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"]';
+
+function hasOpenInteractiveOverlay(target: EventTarget | null): boolean {
+  if (
+    target instanceof Element &&
+    Boolean(
+      target.closest(
+        `${OPEN_OVERLAY_SELECTOR}, [data-radix-popper-content-wrapper]`,
+      ),
+    )
+  ) {
+    return true;
+  }
+  if (document.querySelector(OPEN_OVERLAY_SELECTOR)) {
+    return true;
+  }
+  const poppers = document.querySelectorAll(
+    '[data-radix-popper-content-wrapper]',
+  );
+  for (const popper of poppers) {
+    if (!popper.querySelector('[data-slot="tooltip-content"]')) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function extractCommand(payload: Record<string, unknown>): string | undefined {
@@ -240,8 +281,19 @@ export function ItemDetailView({
   const loadingComments =
     commentsQuery.isLoading || commentsQuery.isFetchingNextPage;
   const inboxItems = useWorkItemPendingInboxQueries(item.pending_inbox_ids);
+  const securityInboxItems = useMemo(
+    () => inboxItems.filter((entry) => entry.kind !== 'choice'),
+    [inboxItems],
+  );
+  const dependencies = useMemo(
+    () => detailQuery.data?.dependencies ?? [],
+    [detailQuery.data?.dependencies],
+  );
 
   const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [forceDoneOpen, setForceDoneOpen] = useState(false);
+  const [forceDoneReason, setForceDoneReason] = useState('');
+  const [forceDoneGateMsg, setForceDoneGateMsg] = useState<string | null>(null);
   const [togglingChildId, setTogglingChildId] = useState<string | null>(null);
   const [newSubTitle, setNewSubTitle] = useState('');
   const [creatingSub, setCreatingSub] = useState(false);
@@ -257,24 +309,33 @@ export function ItemDetailView({
     Record<string, string>
   >({});
 
-  // Ask / Reply interaction state
+  // Ask / Reply / Attachment interaction state
   const [answeredAskIds, setAnsweredAskIds] = useState<Set<string>>(
     () => new Set(),
   );
   const [expandedAnsweredIds, setExpandedAnsweredIds] = useState<Set<string>>(
     () => new Set(),
   );
-  const [otherDraft, setOtherDraft] = useState('');
+  const [prefilledOption, setPrefilledOption] = useState<{
+    id: string;
+    prefix: string;
+  } | null>(null);
   const [replyDraft, setReplyDraft] = useState('');
   const [replyStripHidden, setReplyStripHidden] = useState(false);
   const [submittingReply, setSubmittingReply] = useState(false);
+  const [pendingAttachments, setPendingAttachments] = useState<
+    PendingAttachmentItem[]
+  >([]);
+  const [uploadingAttachments, setUploadingAttachments] = useState(false);
   const [highlightedCommentId, setHighlightedCommentId] = useState<
     string | null
   >(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const suppressEscapeOnceRef = useRef(false);
   const descRef = useRef<HTMLParagraphElement>(null);
   const replyInputRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const commentRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const highlightTimerRef = useRef<number | null>(null);
 
@@ -318,9 +379,13 @@ export function ItemDetailView({
     setDescExpanded(false);
     setReplyStripHidden(false);
     setConflictNotice(null);
+    setForceDoneOpen(false);
+    setForceDoneReason('');
+    setForceDoneGateMsg(null);
     setAnsweredAskIds(new Set());
     setExpandedAnsweredIds(new Set());
-    setOtherDraft('');
+    setPrefilledOption(null);
+    setPendingAttachments([]);
     if (mode === 'panel') {
       rootRef.current?.focus();
     }
@@ -373,7 +438,10 @@ export function ItemDetailView({
   }, []);
 
   const handleStatusChange = useCallback(
-    async (nextStatus: WorkItemStatus) => {
+    async (
+      nextStatus: WorkItemStatus,
+      forceOpts?: { force: true; reason: string },
+    ) => {
       if (nextStatus === item.status || updatingStatus || !shell) return;
       setUpdatingStatus(true);
       setConflictNotice(null);
@@ -381,10 +449,26 @@ export function ItemDetailView({
         const updated = await shell.api.patchWorkItem(item.id, {
           status: nextStatus,
           expected_revision: item.revision,
+          ...(forceOpts
+            ? { force: true, force_reason: forceOpts.reason.trim() }
+            : {}),
         });
+        setForceDoneOpen(false);
+        setForceDoneReason('');
+        setForceDoneGateMsg(null);
         syncDetailCache(updated);
         onItemUpdated?.(updated);
       } catch (err) {
+        if (
+          nextStatus === 'done' &&
+          !forceOpts &&
+          err instanceof ApiError &&
+          err.code === 'WORK_ITEM_GATE_FAILED'
+        ) {
+          setForceDoneGateMsg(describeError(err).text);
+          setForceDoneOpen(true);
+          return;
+        }
         const isConflict =
           err instanceof ApiError &&
           (err.status === 409 || err.code === 'REVISION_CONFLICT');
@@ -492,29 +576,38 @@ export function ItemDetailView({
   ) => {
     if (resolvingInboxId || !shell) return;
     setResolvingInboxId(inboxItem.id);
+    const trimmedDenyNote =
+      decision === 'deny' && denyReason?.trim() ? denyReason.trim() : undefined;
+    const commonGuards = {
+      decided_via: 'app' as const,
+      expected_revision: inboxItem.revision,
+      expected_args_hash: inboxItem.args_hash ?? undefined,
+      note: trimmedDenyNote,
+    };
     const payload: InboxResolveRequest =
       inboxItem.kind === 'browser_write'
-        ? { kind: 'browser_write', decision, decided_via: 'app' }
+        ? { kind: 'browser_write', decision, ...commonGuards }
         : inboxItem.kind === 'computer_foreground'
-          ? { kind: 'computer_foreground', decision, decided_via: 'app' }
+          ? { kind: 'computer_foreground', decision, ...commonGuards }
           : {
               kind: 'cmd',
               decision,
               remember_scope: rememberScope,
-              decided_via: 'app',
+              ...commonGuards,
             };
     try {
       await shell.api.resolveInboxItem(inboxItem.id, payload);
-      if (decision === 'deny' && denyReason?.trim()) {
+      if (trimmedDenyNote) {
         await shell.api
           .createWorkItemComment(
             item.id,
             {
               body: pick({
-                zh: `拒绝原因：${denyReason.trim()}`,
-                en: `Denial reason: ${denyReason.trim()}`,
+                zh: `拒绝原因：${trimmedDenyNote}`,
+                en: `Denial reason: ${trimmedDenyNote}`,
               }),
               author_kind: 'user',
+              plain: true,
             },
             { idempotencyKey: createIdempotencyKey() },
           )
@@ -559,21 +652,134 @@ export function ItemDetailView({
   };
 
   const openAsk = useMemo(
-    () => findOpenAskComment(comments, answeredAskIds),
-    [answeredAskIds, comments],
+    () => findOpenAskComment(comments, answeredAskIds, item.active_ask),
+    [answeredAskIds, comments, item.active_ask],
   );
 
+  const handleFilesSelected = useCallback(
+    async (files: FileList | File[] | null) => {
+      if (!files || files.length === 0 || !shell) return;
+      const list = Array.from(files);
+      setUploadingAttachments(true);
+      try {
+        const uploaded = await uploadAttachmentFiles(shell.api, item.id, list);
+        setPendingAttachments((prev) => [...prev, ...uploaded]);
+      } catch (err) {
+        toast.error(describeError(err).text);
+      } finally {
+        setUploadingAttachments(false);
+      }
+    },
+    [item.id, shell],
+  );
+
+  const handleReplyPaste = useCallback(
+    (event: ClipboardEvent<HTMLTextAreaElement>) => {
+      const { files } = event.clipboardData;
+      if (files.length > 0) {
+        event.preventDefault();
+        void handleFilesSelected(files);
+      }
+    },
+    [handleFilesSelected],
+  );
+
+  const handleDockDrop = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      const { files } = event.dataTransfer;
+      if (files.length > 0) {
+        event.preventDefault();
+        void handleFilesSelected(files);
+      }
+    },
+    [handleFilesSelected],
+  );
+
+  const focusBottomReplyForAsk = useCallback(() => {
+    setReplyStripHidden(false);
+    requestAnimationFrame(() => {
+      replyInputRef.current?.focus();
+    });
+  }, []);
+
   const submitAnswerOrComment = useCallback(
-    async (text: string, replyToAskId?: string, _replyToQuestion?: string) => {
-      const trimmed = text.trim();
-      if (!trimmed || submittingReply || !shell) return;
+    async (params: {
+      text: string;
+      replyToAskId?: string;
+      selectedOptionId?: string;
+      selectedOptionLabel?: string;
+      plainOverride?: boolean;
+    }) => {
+      const trimmed = params.text.trim();
+      const attachmentUris = pendingAttachments.map((att) => att.uri);
+      if (
+        (!trimmed && !params.selectedOptionId && attachmentUris.length === 0) ||
+        submittingReply ||
+        uploadingAttachments ||
+        !shell
+      ) {
+        return;
+      }
+
+      let effectiveSelectedId = params.selectedOptionId;
+      let effectiveBody = trimmed;
+      if (
+        !effectiveSelectedId &&
+        params.replyToAskId &&
+        prefilledOption &&
+        trimmed.startsWith(prefilledOption.prefix.trim())
+      ) {
+        effectiveSelectedId = prefilledOption.id;
+        effectiveBody = trimmed.slice(prefilledOption.prefix.length).trim();
+      }
+
+      const isPlainWhileOpenAsk = Boolean(
+        params.plainOverride ?? (!params.replyToAskId && openAsk),
+      );
+
       setSubmittingReply(true);
       try {
-        const created = await shell.api.createWorkItemComment(
-          item.id,
-          { body: trimmed, author_kind: 'user' },
-          { idempotencyKey: createIdempotencyKey() },
-        );
+        const buildCommentPayload = (bodyText: string) => ({
+          body: bodyText,
+          author_kind: 'user' as const,
+          attachments: attachmentUris,
+          ...(params.replyToAskId
+            ? {
+                reply_to_ask_id: params.replyToAskId,
+                ...(effectiveSelectedId
+                  ? { selected_option_id: effectiveSelectedId }
+                  : {}),
+              }
+            : {}),
+          ...(isPlainWhileOpenAsk ? { plain: true } : {}),
+        });
+
+        let created;
+        try {
+          created = await shell.api.createWorkItemComment(
+            item.id,
+            buildCommentPayload(effectiveBody),
+            { idempotencyKey: createIdempotencyKey() },
+          );
+        } catch (firstErr) {
+          // Mock FakeBackend still requires non-empty body (error code A0005);
+          // real ello-server accepts body="" alongside selected_option_id directly.
+          if (
+            firstErr instanceof ApiError &&
+            firstErr.status === 422 &&
+            firstErr.code === 'A0005' &&
+            effectiveBody === '' &&
+            params.selectedOptionLabel
+          ) {
+            created = await shell.api.createWorkItemComment(
+              item.id,
+              buildCommentPayload(params.selectedOptionLabel),
+              { idempotencyKey: createIdempotencyKey() },
+            );
+          } else {
+            throw firstErr;
+          }
+        }
         queryClient.setQueryData<InfiniteData<WorkItemCommentListResponse>>(
           workItemQueryKeys.comments(item.id),
           (prev) => {
@@ -605,49 +811,87 @@ export function ItemDetailView({
           },
         );
         invalidateWorkItemQueries(queryClient, item.id);
-        if (replyToAskId) {
+        if (params.replyToAskId) {
           setAnsweredAskIds((prev) => {
             const next = new Set(prev);
-            next.add(replyToAskId);
+            next.add(params.replyToAskId ?? '');
             return next;
           });
-          if (item.status === 'needs_you') {
-            void handleStatusChange('in_progress');
+          void queryClient.invalidateQueries({ queryKey: queryKeys.inbox() });
+          try {
+            const latest = await shell.api.getWorkItem(item.id);
+            if (created.kind !== 'answer' && latest.status === 'needs_you') {
+              const patched = await shell.api.patchWorkItem(item.id, {
+                status: 'in_progress',
+                expected_revision: latest.revision,
+              });
+              syncDetailCache(patched, latest.children);
+              onItemUpdated?.(patched);
+            } else {
+              syncDetailCache(latest, latest.children);
+              onItemUpdated?.(latest);
+            }
+          } catch {
+            invalidateWorkItemQueries(queryClient, item.id);
           }
         }
         setReplyDraft('');
-        setOtherDraft('');
+        setPrefilledOption(null);
+        setPendingAttachments([]);
       } catch (err) {
-        toast.error(describeError(err).text);
+        if (
+          params.replyToAskId &&
+          err instanceof ApiError &&
+          (err.status === 409 || err.code === 'INBOX_ALREADY_RESOLVED')
+        ) {
+          toast.warning(pick(ITEM_DETAIL_COPY.askAlreadyHandled));
+          invalidateWorkItemQueries(queryClient, item.id);
+          void queryClient.invalidateQueries({ queryKey: queryKeys.inbox() });
+        } else {
+          toast.error(describeError(err).text);
+        }
       } finally {
         setSubmittingReply(false);
       }
     },
     [
-      handleStatusChange,
       item.id,
-      item.status,
+      onItemUpdated,
+      openAsk,
+      pendingAttachments,
+      pick,
+      prefilledOption,
       queryClient,
       shell,
       submittingReply,
+      syncDetailCache,
+      uploadingAttachments,
     ],
   );
 
   const handleOptionClick = useCallback(
     (
       event: MouseEvent<HTMLButtonElement>,
-      optionLabel: string,
+      option: AskOptionItem,
       askCommentId: string,
-      askQuestion: string,
+      _askQuestion: string,
     ) => {
       if (event.shiftKey || event.altKey) {
-        setReplyDraft(`${optionLabel} — `);
+        const prefix = `${option.label} — `;
+        setPrefilledOption({ id: option.id, prefix });
+        setReplyDraft(prefix);
+        setReplyStripHidden(false);
         requestAnimationFrame(() => {
           replyInputRef.current?.focus();
         });
         return;
       }
-      void submitAnswerOrComment(optionLabel, askCommentId, askQuestion);
+      void submitAnswerOrComment({
+        text: '',
+        replyToAskId: askCommentId,
+        selectedOptionId: option.id,
+        selectedOptionLabel: option.label,
+      });
     },
     [submitAnswerOrComment],
   );
@@ -681,10 +925,23 @@ export function ItemDetailView({
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Escape') {
       if (
-        document.activeElement === replyInputRef.current &&
-        replyDraft.trim().length > 0
+        event.defaultPrevented ||
+        suppressEscapeOnceRef.current ||
+        (event.target instanceof Node &&
+          rootRef.current !== null &&
+          !rootRef.current.contains(event.target)) ||
+        hasOpenInteractiveOverlay(event.target)
       ) {
-        event.preventDefault();
+        suppressEscapeOnceRef.current = false;
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      event.nativeEvent.stopPropagation();
+      if (
+        document.activeElement === replyInputRef.current &&
+        (replyDraft.trim().length > 0 || pendingAttachments.length > 0)
+      ) {
         replyInputRef.current?.blur();
         return;
       }
@@ -692,7 +949,6 @@ export function ItemDetailView({
         (event.target as HTMLElement).blur();
         return;
       }
-      event.preventDefault();
       onBack();
       return;
     }
@@ -715,17 +971,23 @@ export function ItemDetailView({
       return;
     }
 
-    // 1–9 quick select on active Needs you ask card
+    // 1–9 quick select on active Needs you ask card (N+1 focuses bottom reply box)
     if (openAsk && /^[1-9]$/.test(event.key)) {
       const idx = Number.parseInt(event.key, 10) - 1;
+      if (idx === openAsk.ask.options.length) {
+        event.preventDefault();
+        focusBottomReplyForAsk();
+        return;
+      }
       const option = openAsk.ask.options[idx];
       if (option) {
         event.preventDefault();
-        void submitAnswerOrComment(
-          option.label,
-          openAsk.comment.id,
-          openAsk.ask.question,
-        );
+        void submitAnswerOrComment({
+          text: '',
+          replyToAskId: openAsk.commentId,
+          selectedOptionId: option.id,
+          selectedOptionLabel: option.label,
+        });
       }
     }
   };
@@ -904,19 +1166,34 @@ export function ItemDetailView({
             <DropdownMenuContent
               align="start"
               data-testid="item-status-menu"
+              onEscapeKeyDown={(event) => {
+                event.stopPropagation();
+                suppressEscapeOnceRef.current = true;
+                window.setTimeout(() => {
+                  suppressEscapeOnceRef.current = false;
+                }, 0);
+              }}
               className="w-[184px] rounded-[10px] border border-border bg-popover p-1 shadow-popover"
             >
               {MVP_STATUS_MENU_ITEMS.map((entry) => {
                 const isCurrent = entry.key === item.status;
+                const isAllowed = isLegalManualStatusTransition(
+                  item.status,
+                  entry.key,
+                  Boolean(openAsk),
+                );
                 return (
                   <DropdownMenuItem
                     key={entry.key}
+                    disabled={!isAllowed}
                     onClick={() => {
+                      if (!isAllowed) return;
                       void handleStatusChange(entry.key);
                     }}
                     className={cn(
                       'flex h-[29px] cursor-pointer items-center gap-2 rounded-[6px] px-2 text-[12.5px]',
                       isCurrent ? 'text-muted-foreground' : 'text-foreground',
+                      !isAllowed && 'cursor-not-allowed opacity-45',
                     )}
                   >
                     <span className="inline-flex w-[15px] justify-center">
@@ -998,6 +1275,68 @@ export function ItemDetailView({
             <span className="min-w-0 flex-1 leading-snug">
               {conflictNotice}
             </span>
+          </div>
+        ) : null}
+
+        {forceDoneOpen ? (
+          <div
+            role="region"
+            data-testid="force-done-prompt"
+            className="space-y-2 rounded-[9px] border border-border bg-foreground/[0.03] p-2.5 text-xs text-foreground"
+          >
+            <div className="flex items-start gap-1.5">
+              <AlertCircle
+                aria-hidden
+                className="mt-0.5 size-3.5 shrink-0 text-warning"
+              />
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="font-medium text-foreground">
+                  {pick(ITEM_DETAIL_COPY.forceDoneBanner)}
+                </p>
+                {forceDoneGateMsg ? (
+                  <p className="text-[11px] text-muted-foreground">
+                    {forceDoneGateMsg}
+                  </p>
+                ) : null}
+              </div>
+            </div>
+            <input
+              type="text"
+              data-testid="force-done-reason-input"
+              value={forceDoneReason}
+              onChange={(event) => {
+                setForceDoneReason(event.target.value);
+              }}
+              placeholder={pick(ITEM_DETAIL_COPY.forceDoneReasonPlaceholder)}
+              className="h-7 w-full rounded-[6px] border border-border bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-[var(--input)] focus:outline-none"
+            />
+            <div className="flex items-center justify-end gap-1.5">
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  setForceDoneOpen(false);
+                  setForceDoneReason('');
+                }}
+              >
+                {pick(ITEM_DETAIL_COPY.cancelAction)}
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                disabled={!forceDoneReason.trim() || updatingStatus}
+                data-testid="force-done-confirm-btn"
+                onClick={() => {
+                  void handleStatusChange('done', {
+                    force: true,
+                    reason: forceDoneReason.trim(),
+                  });
+                }}
+              >
+                {pick(ITEM_DETAIL_COPY.forceDoneConfirm)}
+              </Button>
+            </div>
           </div>
         ) : null}
 
@@ -1109,6 +1448,54 @@ export function ItemDetailView({
                 {pick({ zh: '完成标准', en: 'Done means' })}
               </dt>
               <dd className="min-w-0 text-foreground">{item.done_means}</dd>
+            </>
+          ) : null}
+
+          {item.blocked_by_item_ids.length > 0 ? (
+            <>
+              <dt className="self-start pt-0.5 text-muted-foreground">
+                {pick(ITEM_DETAIL_COPY.blockedByLabel)}
+              </dt>
+              <dd
+                data-testid="item-blocked-by-row"
+                className="flex flex-wrap items-center gap-1"
+              >
+                {item.blocked_by_item_ids.map((depId) => (
+                  <button
+                    key={depId}
+                    type="button"
+                    onClick={() => {
+                      onSelectParentItem?.(depId);
+                    }}
+                    className="inline-flex h-5 items-center rounded-[5px] border border-border bg-secondary px-1.5 font-mono text-[11px] text-warning hover:bg-accent"
+                  >
+                    {formatWorkItemNum(depId)}
+                  </button>
+                ))}
+              </dd>
+            </>
+          ) : dependencies.length > 0 ? (
+            <>
+              <dt className="self-start pt-0.5 text-muted-foreground">
+                {pick(ITEM_DETAIL_COPY.dependsOnLabel)}
+              </dt>
+              <dd
+                data-testid="item-depends-on-row"
+                className="flex flex-wrap items-center gap-1"
+              >
+                {dependencies.map((dep) => (
+                  <button
+                    key={dep.depends_on_item_id}
+                    type="button"
+                    onClick={() => {
+                      onSelectParentItem?.(dep.depends_on_item_id);
+                    }}
+                    className="inline-flex h-5 items-center rounded-[5px] border border-border bg-secondary px-1.5 font-mono text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                  >
+                    {formatWorkItemNum(dep.depends_on_item_id)}
+                  </button>
+                ))}
+              </dd>
             </>
           ) : null}
         </dl>
@@ -1357,8 +1744,8 @@ export function ItemDetailView({
               })}
             </div>
 
-            {/* Quick add sub-item row: only in panel mode (drawer is strictly form-free) */}
-            {!isDrawer ? (
+            {/* Quick add sub-item row: only in panel mode when depth < 3 (depth === 3 is max tree depth) */}
+            {!isDrawer && item.depth < 3 ? (
               <div className="flex items-center gap-1.5 px-1.5 pt-0.5">
                 <Plus
                   aria-hidden
@@ -1431,10 +1818,10 @@ export function ItemDetailView({
           </section>
         ) : null}
 
-        {/* Projected pending security approvals (.security-surface -> POST /v1/inbox/{id}/resolve) */}
-        {inboxItems.length > 0 ? (
+        {/* Projected pending security approvals (.security-surface -> POST /v1/inbox/{id}/resolve; choice excluded) */}
+        {securityInboxItems.length > 0 ? (
           <div className="space-y-2">
-            {inboxItems.map((inboxItem) => {
+            {securityInboxItems.map((inboxItem) => {
               const command = extractCommand(inboxItem.payload);
               const busy = resolvingInboxId === inboxItem.id;
               return (
@@ -1735,7 +2122,8 @@ export function ItemDetailView({
           ) : (
             <div className="flex flex-col gap-[7px]">
               {comments.map((comment) => {
-                const meta = parseCommentAttachment(comment.attachments_json);
+                const askPayload = extractCommentAsk(comment, answeredAskIds);
+                const replyQuote = extractCommentReplyQuote(comment);
                 const resolvedBotName = comment.author_bot_id
                   ? botNameById.get(comment.author_bot_id)
                   : undefined;
@@ -1779,195 +2167,39 @@ export function ItemDetailView({
                   );
                 }
 
-                // Card 3 & 5: Bot Ask card (open Needs you OR collapsed Answered)
-                if (meta?.ask) {
-                  const isAnswered =
-                    Boolean(meta.ask.answered) ||
-                    answeredAskIds.has(comment.id);
+                // Card 3 & 5: Bot Ask card (open Needs you / collapsed Answered / Superseded / Voided)
+                if (askPayload) {
                   const isExpanded = expandedAnsweredIds.has(comment.id);
-
-                  if (isAnswered && !isExpanded) {
-                    return (
-                      <div
-                        key={comment.id}
-                        ref={(node) => {
-                          if (node) commentRefs.current.set(comment.id, node);
-                          else commentRefs.current.delete(comment.id);
-                        }}
-                        className={cn(
-                          'rounded-[11px] border border-border bg-foreground/[0.02] px-3 py-2 transition-colors',
-                          isHighlighted && 'border-[var(--ring)]',
-                        )}
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          {renderBotAvatar(
-                            comment.author_bot_id ?? item.owner_bot_id,
-                            authorName,
-                            20,
-                          )}
-                          <strong className="min-w-0 truncate text-[12.5px] font-medium text-foreground">
-                            {authorName}
-                          </strong>
-                          <span className="ml-auto shrink-0 text-[11px] text-muted-foreground tabular-nums">
-                            <RelativeTime value={comment.created_at} />
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setExpandedAnsweredIds((prev) => {
-                              const next = new Set(prev);
-                              next.add(comment.id);
-                              return next;
-                            });
-                          }}
-                          className="mt-1 text-left text-[12.5px] text-muted-foreground hover:text-foreground"
-                        >
-                          {pick({ zh: '已答复', en: 'Answered' })}{' '}
-                          <strong className="font-medium text-foreground">
-                            {meta.ask.question}
-                          </strong>
-                        </button>
-                      </div>
-                    );
-                  }
-
                   return (
-                    <div
+                    <ItemDetailViewAskCard
                       key={comment.id}
-                      data-testid={`ask-card-${comment.id}`}
-                      ref={(node) => {
+                      comment={comment}
+                      ask={askPayload}
+                      authorName={authorName}
+                      avatarNode={renderBotAvatar(
+                        comment.author_bot_id ?? item.owner_bot_id,
+                        authorName,
+                        20,
+                      )}
+                      isExpanded={isExpanded}
+                      isHighlighted={isHighlighted}
+                      submittingReply={submittingReply}
+                      replyStripHidden={replyStripHidden}
+                      onToggleExpand={(cid, expand) => {
+                        setExpandedAnsweredIds((prev) => {
+                          const next = new Set(prev);
+                          if (expand) next.add(cid);
+                          else next.delete(cid);
+                          return next;
+                        });
+                      }}
+                      onOptionClick={handleOptionClick}
+                      onFocusBottomReply={focusBottomReplyForAsk}
+                      registerRef={(node) => {
                         if (node) commentRefs.current.set(comment.id, node);
                         else commentRefs.current.delete(comment.id);
                       }}
-                      className={cn(
-                        'rounded-[11px] border border-border bg-foreground/[0.03] px-3 py-2.5 transition-colors',
-                        isHighlighted && 'border-[var(--ring)]',
-                      )}
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        {renderBotAvatar(
-                          comment.author_bot_id ?? item.owner_bot_id,
-                          authorName,
-                          20,
-                        )}
-                        <strong className="min-w-0 truncate text-[12.5px] font-medium text-foreground">
-                          {authorName}
-                        </strong>
-                        {!isAnswered ? (
-                          <span
-                            data-testid="needs-you-pill"
-                            className="inline-flex h-[18px] shrink-0 items-center gap-1.5 rounded-full bg-warning/15 px-2 text-[11px] font-semibold text-warning"
-                          >
-                            <span
-                              aria-hidden
-                              className="size-1.5 rounded-full bg-warning-dot"
-                            />
-                            {pick({ zh: '待你处理', en: 'Needs you' })}
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setExpandedAnsweredIds((prev) => {
-                                const next = new Set(prev);
-                                next.delete(comment.id);
-                                return next;
-                              });
-                            }}
-                            className="shrink-0 text-[11px] text-muted-foreground hover:text-foreground"
-                          >
-                            {pick({ zh: '收起', en: 'Collapse' })}
-                          </button>
-                        )}
-                        <span className="ml-auto shrink-0 text-[11px] text-muted-foreground tabular-nums">
-                          <RelativeTime value={comment.created_at} />
-                        </span>
-                      </div>
-
-                      {comment.body ? (
-                        <p className="mt-1.5 text-[12.5px] leading-relaxed whitespace-pre-wrap text-muted-foreground">
-                          {comment.body}
-                        </p>
-                      ) : null}
-
-                      {meta.ask.question ? (
-                        <div className="mt-1.5 text-[12.5px] font-semibold text-foreground">
-                          {meta.ask.question}
-                        </div>
-                      ) : null}
-
-                      {!isAnswered && meta.ask.options.length > 0 ? (
-                        <div className="mt-2 flex flex-col gap-0.5 rounded-[9px] border border-border bg-foreground/[0.035] p-1">
-                          {meta.ask.options.map((opt, optIdx) => (
-                            <button
-                              key={`${comment.id}-opt-${String(optIdx)}`}
-                              type="button"
-                              data-ask-option={String(optIdx + 1)}
-                              onClick={(event) => {
-                                handleOptionClick(
-                                  event,
-                                  opt.label,
-                                  comment.id,
-                                  meta.ask?.question ?? '',
-                                );
-                              }}
-                              className={cn(
-                                'flex min-h-[31px] w-full items-center gap-2 rounded-[6px] px-2 py-1 text-left text-[12.5px] text-foreground transition-colors hover:bg-accent/70 focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none',
-                                opt.recommended &&
-                                  'border border-border bg-popover',
-                              )}
-                            >
-                              <span className="inline-flex size-[18px] shrink-0 items-center justify-center rounded-[4px] border border-border bg-muted text-[10.5px] text-muted-foreground tabular-nums">
-                                {optIdx + 1}
-                              </span>
-                              <span className="min-w-0 flex-1">
-                                {opt.label}
-                              </span>
-                              {opt.recommended ? (
-                                <span
-                                  aria-label="Recommended"
-                                  className="shrink-0 text-link"
-                                >
-                                  ★
-                                </span>
-                              ) : null}
-                            </button>
-                          ))}
-
-                          {/* Inline Other… row */}
-                          <div className="flex min-h-[31px] items-center gap-2 rounded-[6px] px-2 py-1">
-                            <span className="inline-flex size-[18px] shrink-0 items-center justify-center rounded-[4px] border border-border bg-muted text-[10.5px] text-muted-foreground tabular-nums">
-                              {meta.ask.options.length + 1}
-                            </span>
-                            <input
-                              type="text"
-                              value={otherDraft}
-                              onChange={(event) => {
-                                setOtherDraft(event.target.value);
-                              }}
-                              onKeyDown={(event) => {
-                                if (
-                                  event.key === 'Enter' &&
-                                  !event.nativeEvent.isComposing &&
-                                  otherDraft.trim()
-                                ) {
-                                  event.preventDefault();
-                                  void submitAnswerOrComment(
-                                    otherDraft,
-                                    comment.id,
-                                    meta.ask?.question ?? '',
-                                  );
-                                }
-                              }}
-                              placeholder={pick({ zh: '其他…', en: 'Other…' })}
-                              aria-label={pick({ zh: '其他…', en: 'Other…' })}
-                              className="min-w-0 flex-1 border-none bg-transparent text-[12px] text-foreground placeholder:text-muted-foreground focus:outline-none"
-                            />
-                          </div>
-                        </div>
-                      ) : null}
-                    </div>
+                    />
                   );
                 }
 
@@ -2005,13 +2237,14 @@ export function ItemDetailView({
                       </span>
                     </div>
 
-                    {meta?.replyToCommentId ? (
+                    {replyQuote ? (
                       <button
                         type="button"
+                        data-testid={`reply-quote-${replyQuote.replyToCommentId}`}
                         onClick={() => {
-                          if (meta.replyToCommentId) {
-                            scrollToAndHighlightComment(meta.replyToCommentId);
-                          }
+                          scrollToAndHighlightComment(
+                            replyQuote.replyToCommentId,
+                          );
                         }}
                         className="mt-1 inline-flex max-w-full items-center gap-1 text-[11.5px] text-muted-foreground hover:text-foreground"
                       >
@@ -2020,15 +2253,19 @@ export function ItemDetailView({
                           className="size-3 shrink-0"
                         />
                         <span className="truncate">
-                          {meta.replyToLabel ||
+                          {replyQuote.replyToLabel ||
                             pick({ zh: '引用消息', en: 'Quoted message' })}
                         </span>
                       </button>
                     ) : null}
 
-                    <p className="mt-1.5 text-[12.5px] leading-relaxed whitespace-pre-wrap text-foreground">
-                      {comment.body}
-                    </p>
+                    {comment.body ? (
+                      <p className="mt-1.5 text-[12.5px] leading-relaxed whitespace-pre-wrap text-foreground">
+                        {comment.body}
+                      </p>
+                    ) : null}
+
+                    <CommentAttachmentsList attachments={comment.attachments} />
                   </div>
                 );
               })}
@@ -2054,7 +2291,27 @@ export function ItemDetailView({
 
       {/* Sticky Bottom Conversational Reply Dock */}
       <div className="shrink-0 border-t border-border bg-card px-2.5 pt-1.5 pb-2.5">
-        <div className="flex flex-col gap-1.5 rounded-[11px] border border-border bg-popover px-2 pt-1.5 pb-1.5 focus-within:border-[var(--input)]">
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          data-testid="item-attachment-file-input"
+          onChange={(event) => {
+            void handleFilesSelected(event.target.files);
+            event.target.value = '';
+          }}
+          className="hidden"
+        />
+        <div
+          data-testid="item-reply-dock"
+          onDragOver={(event) => {
+            if (event.dataTransfer.types.includes('Files')) {
+              event.preventDefault();
+            }
+          }}
+          onDrop={handleDockDrop}
+          className="flex flex-col gap-1.5 rounded-[11px] border border-border bg-popover px-2 pt-1.5 pb-1.5 focus-within:border-[var(--input)]"
+        >
           {showReplyStrip && openAsk ? (
             <div
               data-testid="replying-to-strip"
@@ -2067,7 +2324,7 @@ export function ItemDetailView({
               <button
                 type="button"
                 onClick={() => {
-                  scrollToAndHighlightComment(openAsk.comment.id);
+                  scrollToAndHighlightComment(openAsk.commentId);
                 }}
                 className="min-w-0 flex-1 truncate text-left hover:text-foreground"
               >
@@ -2078,12 +2335,14 @@ export function ItemDetailView({
               </button>
               <button
                 type="button"
+                data-testid="dismiss-reply-strip-btn"
                 aria-label={pick({
                   zh: '隐藏回复提示',
                   en: 'Hide reply target',
                 })}
                 onClick={() => {
                   setReplyStripHidden(true);
+                  setPrefilledOption(null);
                 }}
                 className="inline-flex size-5 shrink-0 items-center justify-center rounded hover:bg-accent hover:text-foreground"
               >
@@ -2092,10 +2351,21 @@ export function ItemDetailView({
             </div>
           ) : null}
 
+          <PendingAttachmentStrip
+            attachments={pendingAttachments}
+            uploading={uploadingAttachments}
+            onRemove={(uri) => {
+              setPendingAttachments((prev) =>
+                prev.filter((att) => att.uri !== uri),
+              );
+            }}
+          />
+
           <textarea
             ref={replyInputRef}
             aria-label={pick({ zh: '添加评论', en: 'Add comment' })}
             value={replyDraft}
+            onPaste={handleReplyPaste}
             onChange={(event) => {
               setReplyDraft(event.target.value);
             }}
@@ -2104,21 +2374,23 @@ export function ItemDetailView({
                 event.key === 'Enter' &&
                 !event.shiftKey &&
                 !event.nativeEvent.isComposing &&
-                replyDraft.trim()
+                (replyDraft.trim() || pendingAttachments.length > 0)
               ) {
                 event.preventDefault();
-                void submitAnswerOrComment(
-                  replyDraft,
-                  showReplyStrip ? openAsk?.comment.id : undefined,
-                  showReplyStrip ? openAsk?.ask.question : undefined,
-                );
+                void submitAnswerOrComment({
+                  text: replyDraft,
+                  replyToAskId: showReplyStrip ? openAsk?.commentId : undefined,
+                  plainOverride: Boolean(openAsk && replyStripHidden),
+                });
               }
             }}
             rows={1}
             placeholder={
               showReplyStrip
                 ? t('itemDetail.replyOrPickPlaceholder')
-                : t('itemDetail.addCommentPlaceholder')
+                : openAsk && replyStripHidden
+                  ? pick(ITEM_DETAIL_COPY.plainCommentPlaceholder)
+                  : t('itemDetail.addCommentPlaceholder')
             }
             className="w-full resize-none border-none bg-transparent px-1 py-0.5 text-[12.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
           />
@@ -2128,14 +2400,11 @@ export function ItemDetailView({
               type="button"
               variant="ghost"
               size="icon-xs"
+              disabled={uploadingAttachments || submittingReply}
+              data-testid="add-attachment-btn"
               aria-label={pick({ zh: '添加附件', en: 'Add attachment' })}
               onClick={() => {
-                toast(
-                  pick({
-                    zh: '暂不支持附件上传',
-                    en: 'Attachments coming soon',
-                  }),
-                );
+                fileInputRef.current?.click();
               }}
               className="text-muted-foreground hover:text-foreground"
             >
@@ -2170,14 +2439,21 @@ export function ItemDetailView({
               </Button>
               <button
                 type="button"
-                disabled={!replyDraft.trim() || submittingReply}
+                data-testid="submit-reply-btn"
+                disabled={
+                  (!replyDraft.trim() && pendingAttachments.length === 0) ||
+                  submittingReply ||
+                  uploadingAttachments
+                }
                 aria-label={pick({ zh: '发送', en: 'Send' })}
                 onClick={() => {
-                  void submitAnswerOrComment(
-                    replyDraft,
-                    showReplyStrip ? openAsk?.comment.id : undefined,
-                    showReplyStrip ? openAsk?.ask.question : undefined,
-                  );
+                  void submitAnswerOrComment({
+                    text: replyDraft,
+                    replyToAskId: showReplyStrip
+                      ? openAsk?.commentId
+                      : undefined,
+                    plainOverride: Boolean(openAsk && replyStripHidden),
+                  });
                 }}
                 className="inline-flex size-[26px] shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-opacity disabled:cursor-default disabled:opacity-35"
               >

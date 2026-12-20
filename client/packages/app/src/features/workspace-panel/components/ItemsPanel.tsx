@@ -10,7 +10,6 @@ import {
 } from 'react';
 import { toast } from 'sonner';
 
-import { InboxDecisionDetail } from './InboxDecisionDetail';
 import { ItemDetailView } from './ItemDetailView';
 import {
   formatCompactAge,
@@ -39,7 +38,6 @@ import {
 import { describeError } from '@/lib/errors';
 import {
   usePendingItemDetailId,
-  useSelectedInboxId,
   useSelectedItemId,
   useWorkbenchActions,
 } from '@/store/workbench';
@@ -109,7 +107,6 @@ export function ItemsPanel({
 
   const [closedExpanded, setClosedExpanded] = useState(false);
   const storeSelectedItemId = useSelectedItemId();
-  const selectedInboxId = useSelectedInboxId();
   const [selectedId, setSelectedId] = useState<string | null>(
     initialSelectedId ?? storeSelectedItemId,
   );
@@ -118,8 +115,8 @@ export function ItemsPanel({
   const { selectItem, selectInbox, setPendingItemDetailId } =
     useWorkbenchActions();
 
-  // 切换 Bot 时立即重置右栏残留的 selectedInboxId（以及无跨 Bot 直跳目标时的 selectedId / selectedItemId），
-  // 防止上一个 Bot 打开的决策详情滞留劫持新 Bot 的右侧栏。
+  // 切换 Bot 时立即清空残留选择（无跨 Bot 直跳目标时重置 selectedId / selectedItemId），
+  // 防止上一个 Bot 打开的工作项详情滞留劫持新 Bot 的右侧栏。
   const prevBotIdRef = useRef(botId);
   const isSwitchingBot = prevBotIdRef.current !== botId;
   useEffect(() => {
@@ -132,16 +129,12 @@ export function ItemsPanel({
     }
   }, [botId, pendingItemDetailId, selectInbox, selectItem]);
 
-  // 同步外部（如对话流 NeedsYouInlinePrompt）发起的 selectItem / selectInbox 互斥切换
+  // 同步外部（如对话流 NeedsYouInlinePrompt 或 MissionControl）发起的 selectItem 切换
   useEffect(() => {
-    if (selectedInboxId) {
-      setSelectedId(null);
-      return;
-    }
     if (storeSelectedItemId) {
       setSelectedId(storeSelectedItemId);
     }
-  }, [selectedInboxId, storeSelectedItemId]);
+  }, [storeSelectedItemId]);
 
   // 若待查看项不在当前 Bot 的分页列表内（如跨 Bot 子项或 Mission Control 直跳），通过共享 detail query 补拉
   const activeTargetId =
@@ -360,18 +353,6 @@ export function ItemsPanel({
     },
     [selectItem],
   );
-
-  if (selectedInboxId && !isSwitchingBot) {
-    return (
-      <InboxDecisionDetail
-        inboxId={selectedInboxId}
-        expectedBotId={botId}
-        onBack={() => {
-          selectInbox(null);
-        }}
-      />
-    );
-  }
 
   if (
     (!isSwitchingBot || Boolean(pendingItemDetailId)) &&

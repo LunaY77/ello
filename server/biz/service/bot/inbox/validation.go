@@ -24,7 +24,12 @@ type cmdPayload struct {
 }
 
 type choicePayload struct {
+	ItemID      *string        `json:"item_id,omitempty"`
+	WorkItemID  *string        `json:"work_item_id,omitempty"`
+	CommentID   *string        `json:"comment_id,omitempty"`
 	Question    string         `json:"question"`
+	Context     *string        `json:"context,omitempty"`
+	Recommended *string        `json:"recommended,omitempty"`
 	MultiSelect bool           `json:"multi_select"`
 	Options     []ChoiceOption `json:"options"`
 	AllowNote   *bool          `json:"allow_note,omitempty"`
@@ -320,6 +325,17 @@ func validateCmdPayload(raw json.RawMessage) (json.RawMessage, error) {
 	return MarshalCanonicalJSON(p)
 }
 
+func normalizeOptionalChoiceID(raw *string) *string {
+	if raw == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*raw)
+	if trimmed == "" {
+		return nil
+	}
+	return &trimmed
+}
+
 func validateChoicePayload(raw json.RawMessage) (json.RawMessage, error) {
 	var p choicePayload
 	fields, err := decodeStrictJSONObject(raw, &p)
@@ -332,8 +348,11 @@ func validateChoicePayload(raw json.RawMessage) (json.RawMessage, error) {
 	if err := validateChoiceOptionRawEntries(fields); err != nil {
 		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid choice payload: %v", err))
 	}
-	if strings.TrimSpace(p.Question) == "" || len(p.Options) == 0 {
-		return nil, errno.InboxInvalidPayload.WithMessage("choice payload requires question and at least one option.")
+	if strings.TrimSpace(p.Question) == "" {
+		return nil, errno.InboxInvalidPayload.WithMessage("choice payload requires a non-empty question.")
+	}
+	if p.Options == nil {
+		p.Options = []ChoiceOption{}
 	}
 	seen := make(map[string]struct{}, len(p.Options))
 	for _, opt := range p.Options {
@@ -344,6 +363,14 @@ func validateChoicePayload(raw json.RawMessage) (json.RawMessage, error) {
 			return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Duplicate choice option id %q.", opt.ID))
 		}
 		seen[opt.ID] = struct{}{}
+	}
+	p.ItemID = normalizeOptionalChoiceID(p.ItemID)
+	p.WorkItemID = normalizeOptionalChoiceID(p.WorkItemID)
+	p.CommentID = normalizeOptionalChoiceID(p.CommentID)
+	if p.WorkItemID != nil && p.ItemID == nil {
+		p.ItemID = p.WorkItemID
+	} else if p.ItemID != nil && p.WorkItemID == nil {
+		p.WorkItemID = p.ItemID
 	}
 	if p.AllowNote == nil {
 		t := true
@@ -736,16 +763,20 @@ func validateChoiceResolution(raw, storedPayload json.RawMessage) (State, Resolu
 		Kind              string   `json:"kind"`
 		Decision          string   `json:"decision,omitempty"`
 		SelectedOptionIDs []string `json:"selected_option_ids,omitempty"`
+		Attachments       []string `json:"attachments,omitempty"`
 		Note              *string  `json:"note,omitempty"`
 	}
 	fields, err := decodeStrictJSONObject(raw, &r)
 	if err != nil {
 		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid choice resolution: %v", err))
 	}
-	if err := rejectNullFields(fields, "kind", "decision", "selected_option_ids"); err != nil {
+	if err := rejectNullFields(fields, "kind", "decision", "selected_option_ids", "attachments"); err != nil {
 		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid choice resolution: %v", err))
 	}
 	if err := rejectNonStringArrayElements(fields, "selected_option_ids"); err != nil {
+		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid choice resolution: %v", err))
+	}
+	if err := rejectNonStringArrayElements(fields, "attachments"); err != nil {
 		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid choice resolution: %v", err))
 	}
 	if r.Decision == "" {
@@ -755,7 +786,7 @@ func validateChoiceResolution(raw, storedPayload json.RawMessage) (State, Resolu
 		return "", "", nil, errno.InboxInvalidResolution.WithMessage("choice resolution decision must be 'selected' or 'dismissed'.")
 	}
 	if r.Decision == "selected" {
-		if err := validateSelectedChoiceOptions(r.SelectedOptionIDs, r.Note, storedPayload); err != nil {
+		if err := validateSelectedChoiceOptions(r.SelectedOptionIDs, r.Note, r.Attachments, storedPayload); err != nil {
 			return "", "", nil, err
 		}
 	}
@@ -770,6 +801,7 @@ func validateChoiceResolution(raw, storedPayload json.RawMessage) (State, Resolu
 		Kind:              r.Kind,
 		Decision:          r.Decision,
 		SelectedOptionIDs: r.SelectedOptionIDs,
+		Attachments:       r.Attachments,
 		Note:              r.Note,
 		Outcome:           outcome,
 	})
@@ -779,13 +811,24 @@ func validateChoiceResolution(raw, storedPayload json.RawMessage) (State, Resolu
 	return state, outcome, json.RawMessage(out), nil
 }
 
-func validateSelectedChoiceOptions(selected []string, note *string, storedPayload json.RawMessage) error {
-	if len(selected) == 0 {
-		return errno.InboxInvalidResolution.WithMessage("At least one option must be selected when resolving a 'choice' item.")
-	}
+func validateSelectedChoiceOptions(selected []string, note *string, attachments []string, storedPayload json.RawMessage) error {
 	var payload choicePayload
 	if err := json.Unmarshal(storedPayload, &payload); err != nil {
 		return errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Corrupted stored choice payload: %v", err))
+	}
+	allowNote := true
+	if payload.AllowNote != nil {
+		allowNote = *payload.AllowNote
+	}
+	hasNote := note != nil && strings.TrimSpace(*note) != ""
+	if hasNote && !allowNote {
+		return errno.InboxInvalidResolution.WithMessage("Notes are not permitted for this 'choice' item.")
+	}
+	if len(selected) == 0 {
+		if !hasNote && len(attachments) == 0 {
+			return errno.InboxInvalidResolution.WithMessage("At least one selected option, free-form reply note, or attachment is required when resolving a 'choice' item.")
+		}
+		return nil
 	}
 	if !payload.MultiSelect && len(selected) > 1 {
 		return errno.InboxInvalidResolution.WithMessage("Multiple options selected for a single-select 'choice' item.")
@@ -798,13 +841,6 @@ func validateSelectedChoiceOptions(selected []string, note *string, storedPayloa
 		if _, ok := validIDs[optID]; !ok {
 			return errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Selected option id %q is not present in choice options.", optID))
 		}
-	}
-	allowNote := true
-	if payload.AllowNote != nil {
-		allowNote = *payload.AllowNote
-	}
-	if note != nil && strings.TrimSpace(*note) != "" && !allowNote {
-		return errno.InboxInvalidResolution.WithMessage("Notes are not permitted for this 'choice' item.")
 	}
 	return nil
 }

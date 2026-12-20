@@ -30,7 +30,7 @@ import { StatusBadge } from './StatusBadge';
 import { CollapsibleRegion } from '@/components/motion';
 import { paths } from '@/config/paths';
 import type { InboxItem } from '@/lib/api';
-import { useSelectedInboxId, useSelectedItemId } from '@/store/workbench';
+import { useSelectedItemId } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 import { timeOfDay } from '@/utils/format';
 
@@ -110,7 +110,6 @@ function Card({
   const [open, setOpen] = useState(false);
   const [resolvedElsewhere, setResolvedElsewhere] = useState(false);
   const selectedItemId = useSelectedItemId();
-  const selectedInboxId = useSelectedInboxId();
   const id = useId();
   const view = actionView(
     approvalToolOf(approval) || tool,
@@ -118,8 +117,8 @@ function Card({
   );
   const status = approvalStatusOf(approval);
 
-  // 所有决策类（kind === 'choice'，含关联 witem_... 与独立 inb_...）统一收口为图 9 极简单行
-  // NeedsYouInlinePrompt，并在右侧栏统一作答（有 linkedItemId 打开 ItemDetailView，否则打开 InboxDecisionDetail）。
+  // 所有决策类（kind === 'choice'，含显式关联与自动建单的工作项）统一收口为极简单行
+  // NeedsYouInlinePrompt，点击 100% 路由至右侧栏 ItemDetailView 时间线提问卡。
   if (approval.kind === 'choice') {
     const payload = approval.payload as Record<string, unknown>;
     const choiceTitle = extractChoiceQuestionTitle(approval, headline(view));
@@ -131,11 +130,7 @@ function Card({
         inboxId={approval.id}
         title={choiceTitle}
         resolvedAnswer={resolvedAnswer}
-        active={
-          linkedItemId
-            ? selectedItemId === linkedItemId
-            : selectedInboxId === approval.id
-        }
+        active={Boolean(linkedItemId && selectedItemId === linkedItemId)}
       />
     );
   }
