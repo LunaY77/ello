@@ -32,16 +32,41 @@ import (
 )
 
 // Coordinator synchronizes append-only JSONL v4 journal files with SQLite
-// session_nodes byte-offset indexes and session head pointers.
+// session_nodes byte-offset indexes, session head pointers, and optional live
+// session.activity SSE broadcasts.
 type Coordinator struct {
 	db       *dal.DBPair
 	store    *daljournal.Store
 	appendMu sync.Mutex
+
+	busMu sync.RWMutex
+	bus   *sse.EventBus
 }
 
 // NewCoordinator constructs a Coordinator backed by db and store.
 func NewCoordinator(db *dal.DBPair, store *daljournal.Store) *Coordinator {
 	return &Coordinator{db: db, store: store}
+}
+
+// SetEventBus attaches or replaces the session SSE EventBus used by
+// PublishActivity to broadcast newly appended session.activity notices in real time.
+func (j *Coordinator) SetEventBus(bus *sse.EventBus) {
+	if j == nil {
+		return
+	}
+	j.busMu.Lock()
+	j.bus = bus
+	j.busMu.Unlock()
+}
+
+func (j *Coordinator) eventBus() *sse.EventBus {
+	if j == nil {
+		return nil
+	}
+	j.busMu.RLock()
+	bus := j.bus
+	j.busMu.RUnlock()
+	return bus
 }
 
 // Store returns the underlying append-only JSONL v4 journal Store.
@@ -326,7 +351,7 @@ func (j *Coordinator) AppendNotice(
 	metadata any,
 	runID *string,
 ) (*model.SessionNode, error) {
-	raw, err := json.Marshal(journalNoticeRecordData{
+	raw, err := sse.MarshalCanonicalJSONBytes(journalNoticeRecordData{
 		Code:     code,
 		Text:     text,
 		Metadata: metadata,
@@ -341,7 +366,7 @@ func (j *Coordinator) AppendNotice(
 		TokenEstimate:  EstimateTokenCount(text),
 		OnActiveBranch: true,
 		AdvanceHead:    true,
-		Data:           raw,
+		Data:           json.RawMessage(raw),
 	})
 }
 

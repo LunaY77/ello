@@ -125,9 +125,59 @@ func (s *RunScheduler) DeleteQueueItem(ctx context.Context, sessionID, queueItem
 	return cancelled, nil
 }
 
+// PromoteOutcome describes the concrete scheduling outcome of promoting a queued item.
+type PromoteOutcome string
+
+// Canonical outcomes returned by PromoteQueueItemWithOptions.
+const (
+	PromoteOutcomeLiveSteered              PromoteOutcome = "live_steered"
+	PromoteOutcomePromotedToFront          PromoteOutcome = "promoted_to_front"
+	PromoteOutcomeInterruptedAndDispatched PromoteOutcome = "interrupted_and_dispatched"
+	PromoteOutcomeDispatchedImmediately    PromoteOutcome = "dispatched_immediately"
+)
+
+// PromoteQueueOptions customizes PromoteQueueItemWithOptions behavior.
+type PromoteQueueOptions struct {
+	Interrupt bool
+}
+
+// PromoteQueueResult carries the updated RunQueueItem along with honest
+// live-steer capability and active-run interruption metadata.
+type PromoteQueueResult struct {
+	Item                 *model.RunQueueItem
+	Outcome              PromoteOutcome
+	LiveSteerSupported   *bool
+	ActiveRunInterrupted bool
+}
+
 // PromoteQueueItem moves queueItemID to the front of the queue and either
 // steers the live run (if supported) or immediately starts a run when idle.
 func (s *RunScheduler) PromoteQueueItem(ctx context.Context, sessionID, queueItemID string) (*model.RunQueueItem, error) {
+	res, err := s.PromoteQueueItemWithOptions(ctx, sessionID, queueItemID, PromoteQueueOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return res.Item, nil
+}
+
+// PromoteQueueItemWithOptions moves queueItemID to the front of the queue
+// (`position = first - 1`) and dispatches it according to opts.Interrupt and
+// the active harness's LiveSteer capability:
+//   - Active run + opts.Interrupt == true: sets drainQueueOnExit=true and
+//     cancels the active run so the scheduler immediately starts a fresh turn
+//     for queueItemID (`promote_outcome = "interrupted_and_dispatched"`,
+//     `active_run_interrupted = true`).
+//   - Active run + opts.Interrupt == false: attempts live steering when
+//     Capabilities.LiveSteer is true (`promote_outcome = "live_steered"`,
+//     `live_steer_supported = true`); when LiveSteer is false or live steering
+//     is unavailable, leaves the item promoted at the front for the next turn
+//     (`promote_outcome = "promoted_to_front"`, `live_steer_supported = false`).
+//   - Idle session: consumes and dispatches queueItemID immediately.
+func (s *RunScheduler) PromoteQueueItemWithOptions(
+	ctx context.Context,
+	sessionID, queueItemID string,
+	opts PromoteQueueOptions,
+) (*PromoteQueueResult, error) {
 	unlock := s.LockSession(sessionID)
 	defer unlock()
 
@@ -154,11 +204,48 @@ func (s *RunScheduler) PromoteQueueItem(ctx context.Context, sessionID, queueIte
 	active := s.activeBySession[sessionID]
 	s.activeMu.Unlock()
 	if active != nil {
-		if s.runner != nil && s.runner.Capabilities(active.harnessID).LiveSteer {
-			return s.tryLiveSteerLocked(ctx, sessRow, active, promoted, inputItem)
+		liveSteer := s.runner != nil && s.runner.Capabilities(active.harnessID).LiveSteer
+		if opts.Interrupt {
+			s.publishQueueUpdated(sessRow, promoted)
+			active.mu.Lock()
+			active.drainQueueOnExit = true
+			active.mu.Unlock()
+			s.cancelActiveRun(ctx, active)
+			ls := liveSteer
+			return &PromoteQueueResult{
+				Item:                 promoted,
+				Outcome:              PromoteOutcomeInterruptedAndDispatched,
+				LiveSteerSupported:   &ls,
+				ActiveRunInterrupted: true,
+			}, nil
+		}
+		if liveSteer {
+			updated, steerErr := s.tryLiveSteerLocked(ctx, sessRow, active, promoted, inputItem)
+			if steerErr != nil {
+				return nil, steerErr
+			}
+			if updated.Status == string(QueueStatusInjected) {
+				supported := true
+				return &PromoteQueueResult{
+					Item:               updated,
+					Outcome:            PromoteOutcomeLiveSteered,
+					LiveSteerSupported: &supported,
+				}, nil
+			}
+			supported := false
+			return &PromoteQueueResult{
+				Item:               updated,
+				Outcome:            PromoteOutcomePromotedToFront,
+				LiveSteerSupported: &supported,
+			}, nil
 		}
 		s.publishQueueUpdated(sessRow, promoted)
-		return promoted, nil
+		supported := false
+		return &PromoteQueueResult{
+			Item:               promoted,
+			Outcome:            PromoteOutcomePromotedToFront,
+			LiveSteerSupported: &supported,
+		}, nil
 	}
 
 	consumed, runID, err := s.consumeQueuedItemLocked(ctx, sessRow, promoted)
@@ -169,7 +256,12 @@ func (s *RunScheduler) PromoteQueueItem(ctx context.Context, sessionID, queueIte
 		s.rollbackConsumedQueueItemLocked(ctx, sessRow, consumed.ID, err)
 		return nil, err
 	}
-	return consumed, nil
+	liveSteer := s.runner != nil && s.runner.Capabilities(sse.NormalizeHarnessID(sessRow.HarnessID)).LiveSteer
+	return &PromoteQueueResult{
+		Item:               consumed,
+		Outcome:            PromoteOutcomeDispatchedImmediately,
+		LiveSteerSupported: &liveSteer,
+	}, nil
 }
 
 // CancelPendingQueueLocked cancels all pending queue items for sessionID while

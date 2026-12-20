@@ -233,11 +233,15 @@ func (s *Service) executeDeliveryBatch(
 			UpdateSimple(tx.MailboxDelivery.OperationID.Value(opID)); err != nil {
 			return nil, err
 		}
+		// Mark messages already injected into the target session's dialogue
+		// stream (woken or queued onto its run scheduler) as consumed so
+		// `ello mail inbox` only surfaces unread async messages.
 		if _, err := tx.BotMessage.WithContext(persistCtx).
 			Where(tx.BotMessage.ID.In(msgIDs...), tx.BotMessage.Status.Eq(string(BotMessageStatusPending))).
 			UpdateSimple(
-				tx.BotMessage.Status.Value(string(BotMessageStatusDelivered)),
+				tx.BotMessage.Status.Value(string(BotMessageStatusConsumed)),
 				tx.BotMessage.DeliveredAt.Value(now),
+				tx.BotMessage.ConsumedAt.Value(now),
 			); err != nil {
 			return nil, err
 		}
@@ -250,9 +254,10 @@ func (s *Service) executeDeliveryBatch(
 	} else {
 		for _, m := range batch {
 			if m.Status == string(BotMessageStatusPending) {
-				m.Status = string(BotMessageStatusDelivered)
+				m.Status = string(BotMessageStatusConsumed)
 				ts := now
 				m.DeliveredAt = &ts
+				m.ConsumedAt = &ts
 			}
 		}
 	}

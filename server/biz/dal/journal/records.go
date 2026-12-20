@@ -145,11 +145,13 @@ func EncodeLine(r Record) ([]byte, error) {
 	}
 	r.Data = compactData.Bytes()
 
-	raw, err := json.Marshal(r)
-	if err != nil {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(r); err != nil {
 		return nil, fmt.Errorf("marshal journal v4 record: %w", err)
 	}
-	return NormalizeLine(raw)
+	return NormalizeLine(buf.Bytes())
 }
 
 // NormalizeLine trims trailing CR/LF characters, rejects embedded newlines,

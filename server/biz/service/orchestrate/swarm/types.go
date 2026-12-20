@@ -6,10 +6,35 @@ package swarm
 
 import (
 	"encoding/json"
+	"net/http"
+	"strings"
 
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/routing"
+	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+// Swarm-specific structured domain errors returned across internal/public routes.
+var (
+	// ErrSwarmTargetTerminalDisabled is returned (HTTP 422) when spawning onto
+	// a Bot with tools_config.terminal == false without spec.allow_no_terminal=true.
+	ErrSwarmTargetTerminalDisabled = errno.New(
+		42205,
+		"SWARM_TARGET_TERMINAL_DISABLED",
+		http.StatusUnprocessableEntity,
+		false,
+		"Target bot has terminal execution disabled.",
+	)
+	// ErrTaskAlreadyTerminal is returned (HTTP 409) when attempting to report
+	// progress or complete a Swarm task that has already reached a terminal state.
+	ErrTaskAlreadyTerminal = errno.New(
+		40927,
+		"TASK_ALREADY_TERMINAL",
+		http.StatusConflict,
+		false,
+		"Swarm task is already in a terminal state.",
+	)
 )
 
 // TaskStatus represents the persisted lifecycle state of a swarm_tasks row.
@@ -32,6 +57,7 @@ type DispatchStatus string
 
 // Canonical swarm_dispatches status values.
 const (
+	SwarmDispatchPending       DispatchStatus = "pending"
 	SwarmDispatchRunning       DispatchStatus = "running"
 	SwarmDispatchCompleted     DispatchStatus = "completed"
 	SwarmDispatchFailed        DispatchStatus = "failed"
@@ -77,14 +103,21 @@ var terminalSwarmTaskStatuses = map[TaskStatus]struct{}{
 
 var legalSwarmTaskTransitions = map[TaskStatus]map[TaskStatus]struct{}{
 	SwarmTaskPending: {
-		SwarmTaskReady:     {},
-		SwarmTaskRunning:   {},
-		SwarmTaskCancelled: {},
+		SwarmTaskReady:                {},
+		SwarmTaskRunning:              {},
+		SwarmTaskAwaitingVerification: {},
+		SwarmTaskBlocked:              {},
+		SwarmTaskCompleted:            {},
+		SwarmTaskFailed:               {},
+		SwarmTaskCancelled:            {},
 	},
 	SwarmTaskReady: {
-		SwarmTaskRunning:   {},
-		SwarmTaskBlocked:   {},
-		SwarmTaskCancelled: {},
+		SwarmTaskRunning:              {},
+		SwarmTaskAwaitingVerification: {},
+		SwarmTaskBlocked:              {},
+		SwarmTaskCompleted:            {},
+		SwarmTaskFailed:               {},
+		SwarmTaskCancelled:            {},
 	},
 	SwarmTaskRunning: {
 		SwarmTaskAwaitingVerification: {},
@@ -163,6 +196,7 @@ type TaskView struct {
 	WorktreeID           *string                  `json:"worktree_id,omitempty"`
 	WorktreeBranch       *string                  `json:"worktree_branch,omitempty"`
 	Result               json.RawMessage          `json:"result,omitempty"`
+	ProgressSummary      *string                  `json:"progress_summary,omitempty"`
 	Revision             int64                    `json:"revision"`
 	CreatedAt            string                   `json:"created_at"`
 	UpdatedAt            string                   `json:"updated_at"`
@@ -175,17 +209,18 @@ type TaskView struct {
 
 // DispatchView is the read-only projection of a swarm_dispatches record.
 type DispatchView struct {
-	ID          string         `json:"id"`
-	TaskID      string         `json:"task_id"`
-	RunID       *string        `json:"run_id,omitempty"`
-	SessionID   string         `json:"session_id"`
-	BotID       string         `json:"bot_id"`
-	Attempt     int64          `json:"attempt"`
-	Status      DispatchStatus `json:"status"`
-	Traceparent *string        `json:"traceparent,omitempty"`
-	Tracestate  *string        `json:"tracestate,omitempty"`
-	StartedAt   string         `json:"started_at"`
-	EndedAt     *string        `json:"ended_at,omitempty"`
+	ID           string         `json:"id"`
+	TaskID       string         `json:"task_id"`
+	RunID        *string        `json:"run_id,omitempty"`
+	SessionID    string         `json:"session_id"`
+	BotID        string         `json:"bot_id"`
+	Attempt      int64          `json:"attempt"`
+	Status       DispatchStatus `json:"status"`
+	ProgressNote *string        `json:"progress_note,omitempty"`
+	Traceparent  *string        `json:"traceparent,omitempty"`
+	Tracestate   *string        `json:"tracestate,omitempty"`
+	StartedAt    string         `json:"started_at"`
+	EndedAt      *string        `json:"ended_at,omitempty"`
 }
 
 // VerificationReceiptView is the read-only projection of a verification_receipts record.
@@ -439,6 +474,7 @@ type taskHydrationMaps struct {
 	sessionBotIDs         map[string]string
 	botNames              map[string]string
 	worktreeBranches      map[string]string
+	dispatchProgressNotes map[string]string
 	activeRunStatus       map[string]string
 	pendingApprovalCounts map[string]int
 	pendingApprovals      map[string][]PendingApprovalSummary
@@ -501,7 +537,7 @@ func (m taskHydrationMaps) resolveRuntime(row *model.SwarmTask) taskRuntimeDiagn
 func rowToSwarmTaskView(
 	row *model.SwarmTask,
 	redactor ports.SecretRedactor,
-	originBotID, originName, assignedName, wtBranch *string,
+	originBotID, originName, assignedName, wtBranch, dispatchProgress *string,
 	runtimeDiag taskRuntimeDiagnostics,
 ) TaskView {
 	spec := ports.RedactJSONObject(ports.ParseStoredJSONObject(row.SpecJSON), redactor)
@@ -509,6 +545,7 @@ func rowToSwarmTaskView(
 	if result != nil {
 		result = ports.RedactJSONObject(result, redactor)
 	}
+	progressSummary := resolveTaskProgressSummary(dispatchProgress, result, redactor)
 	resolvedOrigin := originBotID
 	if resolvedOrigin == nil {
 		resolvedOrigin = row.OriginBotID
@@ -529,6 +566,7 @@ func rowToSwarmTaskView(
 		WorktreeID:           row.WorktreeID,
 		WorktreeBranch:       wtBranch,
 		Result:               result,
+		ProgressSummary:      progressSummary,
 		Revision:             row.Revision,
 		CreatedAt:            row.CreatedAt,
 		UpdatedAt:            row.UpdatedAt,
@@ -540,19 +578,57 @@ func rowToSwarmTaskView(
 	}
 }
 
-func rowToSwarmDispatchView(row *model.SwarmDispatch) DispatchView {
+func resolveTaskProgressSummary(dispatchProgress *string, redactedResult json.RawMessage, redactor ports.SecretRedactor) *string {
+	if dispatchProgress != nil {
+		if trimmed := strings.TrimSpace(*dispatchProgress); trimmed != "" {
+			if redactor != nil {
+				trimmed = redactor.RedactText(trimmed)
+			}
+			return &trimmed
+		}
+	}
+	if len(redactedResult) > 0 {
+		var body struct {
+			Summary string `json:"summary"`
+		}
+		if json.Unmarshal(redactedResult, &body) == nil {
+			if trimmed := strings.TrimSpace(body.Summary); trimmed != "" {
+				return &trimmed
+			}
+		}
+	}
+	return nil
+}
+
+func rowToSwarmDispatchView(row *model.SwarmDispatch, redactor ports.SecretRedactor, taskStatus ...TaskStatus) DispatchView {
+	st := DispatchStatus(row.Status)
+	if st == SwarmDispatchRunning && row.RunID == nil && len(taskStatus) > 0 {
+		if taskStatus[0] == SwarmTaskPending || taskStatus[0] == SwarmTaskReady {
+			st = SwarmDispatchPending
+		}
+	}
+	var progressNote *string
+	if row.ProgressNote != nil {
+		if trimmed := strings.TrimSpace(*row.ProgressNote); trimmed != "" {
+			if redactor != nil {
+				trimmed = redactor.RedactText(trimmed)
+			}
+			progressNote = &trimmed
+		}
+	}
 	return DispatchView{
-		ID:          row.ID,
-		TaskID:      row.TaskID,
-		RunID:       row.RunID,
-		SessionID:   row.SessionID,
-		BotID:       row.BotID,
-		Attempt:     row.Attempt,
-		Status:      DispatchStatus(row.Status),
-		Traceparent: row.Traceparent,
-		Tracestate:  row.Tracestate,
-		StartedAt:   row.StartedAt,
-		EndedAt:     row.EndedAt,
+		ID:           row.ID,
+		TaskID:       row.TaskID,
+		RunID:        row.RunID,
+		SessionID:    row.SessionID,
+		BotID:        row.BotID,
+		Attempt:      row.Attempt,
+		Status:       st,
+		ProgressNote: progressNote,
+		Traceparent:  row.Traceparent,
+		Tracestate:   row.Tracestate,
+		StartedAt:    row.StartedAt,
+		EndedAt:      row.EndedAt,
 	}
 }
 
