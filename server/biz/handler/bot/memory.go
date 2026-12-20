@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"unicode/utf8"
@@ -153,9 +154,13 @@ func (h *Handler) TriggerBotMemoryTidy(ctx context.Context, c *app.RequestContex
 	}
 	memSvc := h.memory
 	runID := prepared.ID
+	botID := prepared.BotID
 	bgCtx := context.WithoutCancel(ctx)
 	gopool.CtxGo(bgCtx, func() {
-		_, _ = memSvc.ExecutePreparedTidy(bgCtx, runID, memory.TidyPlan{})
+		if _, execErr := memSvc.ExecuteAutoTidy(bgCtx, runID); execErr != nil {
+			slog.ErrorContext(bgCtx, "bot handler: background memory tidy execution failed",
+				"bot_id", botID, "tidy_run_id", runID, "error", execErr)
+		}
 	})
 	pack.JSON(c, http.StatusAccepted, memory.TidyTriggerView{
 		TidyRunID: prepared.ID,

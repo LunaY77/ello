@@ -25,6 +25,11 @@ const (
 	tidyManifestFilename  = "manifest.json"
 	tidyTopicsDirname     = "topics"
 	tidySnapshotDirPrefix = "tidy-"
+
+	// ReasonManualMaintenance is the canonical skip reason_code recorded when
+	// Memory Tidy leaves a maintenance="manual" topic untouched, matching the
+	// frontend MemoryTidyReceipt audit view.
+	ReasonManualMaintenance = "manual_maintenance"
 )
 
 type tidySnapshotManifest struct {
@@ -466,14 +471,14 @@ func (s *Service) applyTidyMutations(
 
 	for _, t := range topicsBefore {
 		if t.Maintenance == MaintenanceManual {
-			skip(t.Name, "maintenance_manual")
+			skip(t.Name, ReasonManualMaintenance)
 		}
 	}
 
 	for _, d := range plan.Adds {
 		if existing, ok := byName[d.Name]; ok {
 			if existing.Maintenance == MaintenanceManual {
-				skip(d.Name, "maintenance_manual")
+				skip(d.Name, ReasonManualMaintenance)
 			} else {
 				skip(d.Name, "already_exists")
 			}
@@ -500,7 +505,7 @@ func (s *Service) applyTidyMutations(
 			continue
 		}
 		if existing.Maintenance == MaintenanceManual {
-			skip(d.Name, "maintenance_manual")
+			skip(d.Name, ReasonManualMaintenance)
 			continue
 		}
 		beforeRev := existing.Revision
@@ -538,7 +543,7 @@ func (s *Service) applyTidyMutations(
 			continue
 		}
 		if existing.Maintenance == MaintenanceManual {
-			skip(name, "maintenance_manual")
+			skip(name, ReasonManualMaintenance)
 			continue
 		}
 		beforeRev := existing.Revision
@@ -755,14 +760,20 @@ func (s *Service) undoTidyFilesLocked(
 			restoredTopics = append(restoredTopics, entry.URI)
 		}
 
-		if _, err := rebuildIndexInSandboxDir(s.sandbox, memRel, ""); err != nil {
-			return nil, nil, nil, err
+		if len(skipped) > 0 {
+			if _, err := rebuildIndexInSandboxDir(s.sandbox, memRel, rootRel+"/"+MemoryIndexFilename); err != nil {
+				return nil, nil, nil, err
+			}
+			return restoredTopics, deletedTopics, skipped, nil
 		}
 	}
 
 	restoreBytes := snapMemBytes
 	if !manifest.MemoryMD.Existed {
 		restoreBytes = []byte(DefaultMemoryIndexContent)
+	}
+	if _, err := s.sandbox.WriteFileAtomic(rootRel+"/memory/"+MemoryIndexFilename, restoreBytes); err != nil {
+		return nil, nil, nil, err
 	}
 	if _, err := s.sandbox.WriteFileAtomic(rootRel+"/"+MemoryIndexFilename, restoreBytes); err != nil {
 		return nil, nil, nil, err

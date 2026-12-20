@@ -54,11 +54,12 @@ var (
 // optimistic concurrency, Home Chat rotation, project authorization, and safe
 // deletion policies.
 type Service struct {
-	db      *dal.DBPair
-	sandbox *memory.RootSandbox
-	memory  *memory.Service
-	waiters *inbox.AskWaiterRegistry
-	logger  *slog.Logger
+	db           *dal.DBPair
+	sandbox      *memory.RootSandbox
+	memory       *memory.Service
+	waiters      *inbox.AskWaiterRegistry
+	runCanceller RunCanceller
+	logger       *slog.Logger
 }
 
 // NewService constructs a Bot Service backed by db and homeDir.
@@ -100,6 +101,15 @@ func NewService(db *dal.DBPair, homeDir string, memSvc *memory.Service, logger *
 func (s *Service) SetAskWaiters(waiters *inbox.AskWaiterRegistry) {
 	if s != nil {
 		s.waiters = waiters
+	}
+}
+
+// SetRunCanceller attaches an optional RunCanceller hook so ResetHomeSession
+// with ForceStop=true terminates live active runs and subprocesses before
+// rotating the Home Chat.
+func (s *Service) SetRunCanceller(fn RunCanceller) {
+	if s != nil {
+		s.runCanceller = fn
 	}
 }
 
@@ -239,7 +249,7 @@ func (s *Service) List(ctx context.Context, opts ListBotsOptions) (*Page, error)
 		db = db.Where("archived_at IS NULL")
 	}
 	if !includePaused {
-		db = db.Where("paused = 0")
+		db = db.Where("paused = 0 AND enabled <> 0")
 	}
 	if opts.FolderID != nil && strings.TrimSpace(*opts.FolderID) != "" {
 		db = db.Where("folder_id = ?", strings.TrimSpace(*opts.FolderID))
@@ -419,17 +429,25 @@ func (s *Service) setToggleFlag(ctx context.Context, botID, flagName string, val
 			}
 		}
 		nextRev := targetRev + 1
-		flagAssign := tx.Bot.Muted.Value(boolToInt64(value))
+		assigns := []field.AssignExpr{
+			tx.Bot.Revision.Value(nextRev),
+			tx.Bot.UpdatedAt.Value(now),
+		}
+		patch := botTogglePatch{field: flagName, value: value}
 		if flagName == "paused" {
-			flagAssign = tx.Bot.Paused.Value(boolToInt64(value))
+			assigns = append(assigns,
+				tx.Bot.Paused.Value(boolToInt64(value)),
+				tx.Bot.Enabled.Value(boolToInt64(!value)),
+			)
+			patch.syncCompanion = true
+			patch.companionKey = "enabled"
+			patch.companionVal = !value
+		} else {
+			assigns = append(assigns, tx.Bot.Muted.Value(boolToInt64(value)))
 		}
 		res, err := tx.Bot.WithContext(ctx).
 			Where(tx.Bot.ID.Eq(botID), tx.Bot.Revision.Eq(targetRev)).
-			UpdateSimple(
-				flagAssign,
-				tx.Bot.Revision.Value(nextRev),
-				tx.Bot.UpdatedAt.Value(now),
-			)
+			UpdateSimple(assigns...)
 		if err != nil {
 			return nil, err
 		}
@@ -447,7 +465,7 @@ func (s *Service) setToggleFlag(ctx context.Context, botID, flagName string, val
 			EntityID: botID,
 			Scope:    map[string]string{"bot_id": botID},
 			Revision: &nextRev,
-			Patch:    botTogglePatch{field: flagName, value: value},
+			Patch:    patch,
 		}}, nil
 	})
 	if err != nil {
@@ -693,14 +711,14 @@ func buildNewBotRow(botID, name, nameKey, soulETag string, d normalizedBotDefaul
 	if skills == nil {
 		skills = []string{}
 	}
-	enabled := true
-	if in.Enabled != nil {
-		enabled = *in.Enabled
-	}
 	paused := false
-	if in.Paused != nil {
+	switch {
+	case in.Paused != nil:
 		paused = *in.Paused
+	case in.Enabled != nil:
+		paused = !(*in.Enabled)
 	}
+	enabled := !paused
 	muted := false
 	if in.Muted != nil {
 		muted = *in.Muted
@@ -915,6 +933,16 @@ func buildBotUpdatePlan(in UpdateBotInput) (botUpdatePlan, string, error) {
 		}
 		plan.whoCanAsk = in.WhoCanAsk
 	}
+	switch {
+	case in.Paused != nil:
+		syncedEnabled := !(*in.Paused)
+		plan.paused = in.Paused
+		plan.enabled = &syncedEnabled
+	case in.Enabled != nil:
+		syncedPaused := !(*in.Enabled)
+		plan.enabled = in.Enabled
+		plan.paused = &syncedPaused
+	}
 	if in.SetFolderID && in.FolderID == nil && in.FolderPosition == nil {
 		zero := int64(0)
 		plan.folderPosition = &zero
@@ -1069,7 +1097,7 @@ func (s *Service) loadHydrationData(ctx context.Context, botIDs []string, m *bot
 	var runCounts []countRow
 	if err := s.db.ReaderDB.WithContext(ctx).Model(&model.Run{}).
 		Select("bot_id, COUNT(*) AS cnt").
-		Where("bot_id IN ? AND status IN ?", botIDs, []string{"running", "waiting_for_user"}).
+		Where("bot_id IN ? AND status IN ?", botIDs, []string{"running", "waiting_for_user", "waiting_for_peer"}).
 		Group("bot_id").Scan(&runCounts).Error; err != nil {
 		return fmt.Errorf("hydrate active runs: %w", err)
 	}
@@ -1091,7 +1119,7 @@ func (s *Service) loadHydrationData(ctx context.Context, botIDs []string, m *bot
 	var unreadCounts []countRow
 	if err := s.db.ReaderDB.WithContext(ctx).Model(&model.Session{}).
 		Select("bot_id, COUNT(*) AS cnt").
-		Where("bot_id IN ? AND archived_at IS NULL AND ephemeral = 0 AND latest_seq > last_read_seq", botIDs).
+		Where("bot_id IN ? AND archived_at IS NULL AND ephemeral = 0 AND muted = 0 AND latest_seq > last_read_seq", botIDs).
 		Group("bot_id").Scan(&unreadCounts).Error; err != nil {
 		return fmt.Errorf("hydrate unread sessions: %w", err)
 	}
@@ -1160,8 +1188,9 @@ func assembleBotView(row *model.Bot, m *botHydrationMaps) View {
 	if ts, ok := m.lastActiveAt[row.ID]; ok && ts != "" {
 		lastActive = &ts
 	}
+	isPaused := row.Paused != 0 || row.Enabled == 0
 	var nextSched *string
-	if row.Enabled != 0 && row.Paused == 0 && row.ArchivedAt == nil {
+	if !isPaused && row.ArchivedAt == nil {
 		if ts, ok := m.nextScheduled[row.ID]; ok && ts != "" {
 			nextSched = &ts
 		}
@@ -1174,8 +1203,8 @@ func assembleBotView(row *model.Bot, m *botHydrationMaps) View {
 		Icon:                  row.Icon,
 		Color:                 row.Color,
 		AvatarRef:             row.AvatarRef,
-		Enabled:               row.Enabled != 0,
-		Paused:                row.Paused != 0,
+		Enabled:               !isPaused,
+		Paused:                isPaused,
 		Muted:                 row.Muted != 0,
 		ArchivedAt:            row.ArchivedAt,
 		DefaultHarnessID:      row.DefaultHarnessID,

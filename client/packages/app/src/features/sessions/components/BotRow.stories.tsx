@@ -63,6 +63,7 @@ const meta = {
     onTogglePin: fn(),
     onMoveToFolder: fn(),
     onOpenSettings: fn(),
+    onMarkAllRead: fn(),
     onTogglePause: fn(),
     onToggleMute: fn(),
     onDeleteBot: fn(),
@@ -129,7 +130,7 @@ export const ResetHomeBusy409Dialog: Story = {
       <BotRow {...args} />
       <ResetHomeChatDialog
         open
-        botHandle={args.bot.name}
+        botName={args.bot.name}
         activeRunCount={1}
         pendingInboxCount={2}
         submitting={false}

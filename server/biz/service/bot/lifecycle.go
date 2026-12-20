@@ -156,7 +156,7 @@ func checkHardDeletePreconditionsInTx(ctx context.Context, tx *query.Query, botI
 		return nil, errno.RevisionConflict.WithMessage(fmt.Sprintf("Bot %q revision conflict.", botID))
 	}
 	activeRuns, err := tx.Run.WithContext(ctx).
-		Where(tx.Run.BotID.Eq(botID), tx.Run.Status.In("running", "waiting_for_user")).
+		Where(tx.Run.BotID.Eq(botID), tx.Run.Status.In("running", "waiting_for_user", "waiting_for_peer")).
 		Count()
 	if err != nil {
 		return nil, fmt.Errorf("count active runs: %w", err)
@@ -292,6 +292,18 @@ func reassignBotOwnedResourcesInTx(ctx context.Context, tx *query.Query, botID, 
 	if _, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.OwnerBotID.Eq(botID)).Update(tx.WorkItem.OwnerBotID, targetBotID); err != nil {
 		return err
 	}
+	// Transfer Swarm dispatches and Mailbox messages (both ON DELETE RESTRICT)
+	// so Bots that participated in orchestration or mailbox communication can be
+	// safely hard-deleted without foreign-key constraint failures.
+	if _, err := tx.SwarmDispatch.WithContext(ctx).Where(tx.SwarmDispatch.BotID.Eq(botID)).Update(tx.SwarmDispatch.BotID, targetBotID); err != nil {
+		return err
+	}
+	if _, err := tx.BotMessage.WithContext(ctx).Where(tx.BotMessage.FromBotID.Eq(botID)).Update(tx.BotMessage.FromBotID, targetBotID); err != nil {
+		return err
+	}
+	if _, err := tx.BotMessage.WithContext(ctx).Where(tx.BotMessage.ToBotID.Eq(botID)).Update(tx.BotMessage.ToBotID, targetBotID); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -346,6 +358,14 @@ func (s *Service) hardDeleteOrphanArchive(ctx context.Context, botID string, exp
 		}
 		tombName := "deleted-" + suffix
 		tombKey := caseFoldString(tombName)
+		if collision, cErr := tx.Bot.WithContext(ctx).
+			Where(tx.Bot.NameKey.Eq(tombKey), tx.Bot.ID.Neq(existing.ID)).
+			Count(); cErr != nil {
+			return nil, cErr
+		} else if collision > 0 {
+			tombName = "deleted-" + strings.ToLower(existing.ID)
+			tombKey = caseFoldString(tombName)
+		}
 		nextRev := existing.Revision + 1
 		if _, err := tx.Bot.WithContext(ctx).
 			Where(tx.Bot.ID.Eq(existing.ID)).
@@ -416,6 +436,15 @@ func botHasHistoricalAuditInTx(ctx context.Context, tx *query.Query, botID strin
 	if cnt, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.OwnerBotID.Eq(botID)).Count(); err != nil || cnt > 0 {
 		return cnt > 0, err
 	}
+	if cnt, err := tx.SwarmDispatch.WithContext(ctx).Where(tx.SwarmDispatch.BotID.Eq(botID)).Count(); err != nil || cnt > 0 {
+		return cnt > 0, err
+	}
+	if cnt, err := tx.BotMessage.WithContext(ctx).
+		Where(tx.BotMessage.FromBotID.Eq(botID)).
+		Or(tx.BotMessage.ToBotID.Eq(botID)).
+		Count(); err != nil || cnt > 0 {
+		return cnt > 0, err
+	}
 	nonEmptySess, err := tx.Session.WithContext(ctx).
 		Where(tx.Session.BotID.Eq(botID)).
 		Where(tx.Session.WithContext(ctx).Where(tx.Session.SessionKind.Neq("home")).Or(tx.Session.LatestSeq.Gt(0))).
@@ -425,13 +454,36 @@ func botHasHistoricalAuditInTx(ctx context.Context, tx *query.Query, botID strin
 
 // ---- Home Session Rotation ----
 
-// ResetHomeSession atomically archives botID's current active Home Chat and
-// creates a fresh Home Chat inside BEGIN IMMEDIATE, enforcing optimistic locking
-// and busy checks unless ForceStop is true.
+// homeResetSystemComment is the canonical system timeline note recorded when a
+// forced Home Chat reset voids pending user questions and transitions linked
+// needs_you work items back to in_progress.
+const homeResetSystemComment = "主会话已重置，原提问已作废"
+
+var homeBusyRunStatuses = []string{
+	"running",
+	"waiting_for_user",
+	"waiting_for_peer",
+	"queued",
+}
+
+// ResetHomeSession atomically archives botID's current active Home Chat (plus
+// any unarchived btw side threads forked from it) and creates a fresh Home Chat
+// inside BEGIN IMMEDIATE, enforcing optimistic locking and busy checks unless
+// ForceStop is true.
 func (s *Service) ResetHomeSession(ctx context.Context, botID string, in HomeSessionResetInput) (*HomeSessionResetResult, error) {
 	if in.ExpectedRevision != nil && *in.ExpectedRevision < 1 {
 		return nil, errno.ValidationError.WithMessage("expected_revision must be >= 1.")
 	}
+	canceller := in.RunCanceller
+	if canceller == nil {
+		canceller = s.runCanceller
+	}
+	if in.ForceStop && canceller != nil {
+		if err := s.cancelHomeRunsBeforeReset(ctx, botID, in.ExpectedRevision, canceller); err != nil {
+			return nil, err
+		}
+	}
+
 	newSessionID, err := constants.NewPrefixedID(constants.PrefixSession)
 	if err != nil {
 		return nil, fmt.Errorf("generate home session id: %w", err)
@@ -481,6 +533,74 @@ func (s *Service) ResetHomeSession(ctx context.Context, botID string, in HomeSes
 	}, nil
 }
 
+func (s *Service) cancelHomeRunsBeforeReset(
+	ctx context.Context,
+	botID string,
+	expectedRev *int64,
+	canceller RunCanceller,
+) error {
+	bRow, err := s.db.ReaderQuery.Bot.WithContext(ctx).Where(s.db.ReaderQuery.Bot.ID.Eq(botID)).First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
+		}
+		return err
+	}
+	if bRow.ArchivedAt != nil {
+		return errno.BotArchived.WithMessage(fmt.Sprintf("Archived bot %q cannot reset home session.", botID))
+	}
+	oldHome, err := s.db.ReaderQuery.Session.WithContext(ctx).
+		Where(
+			s.db.ReaderQuery.Session.BotID.Eq(botID),
+			s.db.ReaderQuery.Session.SessionKind.Eq("home"),
+			s.db.ReaderQuery.Session.ArchivedAt.IsNull(),
+		).
+		First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Home session for bot %q was not found.", botID))
+		}
+		return err
+	}
+	if expectedRev != nil && oldHome.Revision != *expectedRev {
+		return errno.RevisionConflict.WithMessage(
+			fmt.Sprintf("Home session %q revision mismatch: expected %d, current %d.", oldHome.ID, *expectedRev, oldHome.Revision),
+		)
+	}
+
+	sessionIDs := []string{oldHome.ID}
+	btwChildren, err := findUnarchivedBtwSessions(ctx, s.db.ReaderQuery, oldHome.ID)
+	if err == nil {
+		for _, child := range btwChildren {
+			sessionIDs = append(sessionIDs, child.ID)
+		}
+	}
+	for _, sid := range sessionIDs {
+		if cErr := canceller(ctx, sid); cErr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			s.logger.WarnContext(ctx, "bot: run canceller returned error during force home reset",
+				"bot_id", botID, "session_id", sid, "error", cErr)
+		}
+	}
+	return nil
+}
+
+func findUnarchivedBtwSessions(ctx context.Context, q *query.Query, homeSessionID string) ([]*model.Session, error) {
+	return q.Session.WithContext(ctx).
+		Where(
+			q.Session.SessionKind.Eq("btw"),
+			q.Session.ArchivedAt.IsNull(),
+		).
+		Where(
+			q.Session.WithContext(ctx).
+				Where(q.Session.ParentSessionID.Eq(homeSessionID)).
+				Or(q.Session.ForkedFromSessionID.Eq(homeSessionID)),
+		).
+		Find()
+}
+
 func rotateHomeSessionInTx(
 	ctx context.Context,
 	tx *query.Query,
@@ -516,6 +636,10 @@ func rotateHomeSessionInTx(
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
+	btwEvents, err := archiveLinkedBtwSessionsInTx(ctx, tx, bRow.ID, oldHome.ID, in.ForceStop, now)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
 
 	nextOldRev := oldHome.Revision + 1
 	res, err := tx.Session.WithContext(ctx).
@@ -545,8 +669,9 @@ func rotateHomeSessionInTx(
 		return nil, nil, nil, nil, err
 	}
 	newRev := int64(1)
-	events := make([]dal.OutboxEvent, 0, len(clearEvents)+2)
+	events := make([]dal.OutboxEvent, 0, len(clearEvents)+len(btwEvents)+2)
 	events = append(events, clearEvents...)
+	events = append(events, btwEvents...)
 	events = append(events,
 		dal.OutboxEvent{
 			Entity: "session", Action: dal.ChangeActionStateChanged, EntityID: oldHome.ID,
@@ -570,7 +695,7 @@ func checkAndClearHomeBusyInTx(
 	now string,
 ) ([]dal.OutboxEvent, []*inbox.ResolutionResult, error) {
 	activeRuns, err := tx.Run.WithContext(ctx).
-		Where(tx.Run.SessionID.Eq(sessionID), tx.Run.Status.In("running", "waiting_for_user", "queued")).
+		Where(tx.Run.SessionID.Eq(sessionID), tx.Run.Status.In(homeBusyRunStatuses...)).
 		Find()
 	if err != nil {
 		return nil, nil, err
@@ -582,17 +707,22 @@ func checkAndClearHomeBusyInTx(
 		return nil, nil, err
 	}
 	if (len(activeRuns) > 0 || len(pendingItems) > 0) && !forceStop {
+		details := map[string]string{"session_id": sessionID}
+		if len(activeRuns) > 0 {
+			details["active_run_id"] = activeRuns[0].ID
+		}
 		return nil, nil, ErrHomeSessionBusy.WithMessage(
 			fmt.Sprintf("Home session %q has an active run or pending inbox items.", sessionID),
-		).WithDetails(map[string]string{"session_id": sessionID})
+		).WithDetails(details)
 	}
 	if !forceStop {
 		return nil, nil, nil
 	}
-	events := make([]dal.OutboxEvent, 0, len(activeRuns)+len(pendingItems))
+
+	events := make([]dal.OutboxEvent, 0, len(activeRuns)+len(pendingItems)+4)
 	if len(activeRuns) > 0 {
 		if _, err := tx.Run.WithContext(ctx).
-			Where(tx.Run.SessionID.Eq(sessionID), tx.Run.Status.In("running", "waiting_for_user", "queued")).
+			Where(tx.Run.SessionID.Eq(sessionID), tx.Run.Status.In(homeBusyRunStatuses...)).
 			UpdateSimple(tx.Run.Status.Value("cancelled"), tx.Run.EndedAt.Value(now)); err != nil {
 			return nil, nil, err
 		}
@@ -607,53 +737,324 @@ func checkAndClearHomeBusyInTx(
 		}
 	}
 
-	var results []*inbox.ResolutionResult
-	if len(pendingItems) > 0 {
-		resBytes, err := inbox.MarshalCanonicalJSON(inbox.SystemDismissedResolution{
-			Outcome: inbox.OutcomeDismissed,
-			Reason:  "home_session_reset",
-		})
-		if err != nil {
-			return nil, nil, fmt.Errorf("marshal home reset inbox resolution: %w", err)
+	queueEvents, err := clearSessionQueueInTx(ctx, tx, sessionID)
+	if err != nil {
+		return nil, nil, err
+	}
+	events = append(events, queueEvents...)
+
+	results, inboxEvents, voidedInboxIDs, payloadWorkItemIDs, err := voidPendingInboxItemsInTx(ctx, tx, sessionID, pendingItems, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	events = append(events, inboxEvents...)
+
+	itemEvents, err := revertNeedsYouWorkItemsOnResetInTx(ctx, tx, sessionID, voidedInboxIDs, payloadWorkItemIDs, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	events = append(events, itemEvents...)
+
+	return events, results, nil
+}
+
+func clearSessionQueueInTx(ctx context.Context, tx *query.Query, sessionID string) ([]dal.OutboxEvent, error) {
+	rows, err := tx.RunQueueItem.WithContext(ctx).
+		Where(tx.RunQueueItem.SessionID.Eq(sessionID)).
+		Find()
+	if err != nil {
+		return nil, fmt.Errorf("list run queue items for session %q: %w", sessionID, err)
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	if _, err := tx.RunQueueItem.WithContext(ctx).
+		Where(tx.RunQueueItem.SessionID.Eq(sessionID)).
+		Delete(); err != nil {
+		return nil, fmt.Errorf("clear run queue items for session %q: %w", sessionID, err)
+	}
+	events := make([]dal.OutboxEvent, 0, len(rows))
+	for _, row := range rows {
+		if row.Status != "queued" && row.Status != "steering" {
+			continue
 		}
-		resStr := string(resBytes)
-		resRaw := json.RawMessage(resBytes)
-		via := "system"
-		results = make([]*inbox.ResolutionResult, 0, len(pendingItems))
-		for _, row := range pendingItems {
-			nextRev := row.Revision + 1
-			if _, err := tx.InboxItem.WithContext(ctx).
-				Where(tx.InboxItem.ID.Eq(row.ID), tx.InboxItem.State.Eq(string(inbox.StatePending))).
-				UpdateSimple(
-					tx.InboxItem.State.Value(string(inbox.StateIgnored)),
-					tx.InboxItem.ResolutionJSON.Value(resStr),
-					tx.InboxItem.DecidedVia.Value(via),
-					tx.InboxItem.ResolvedAt.Value(now),
-					tx.InboxItem.Revision.Value(nextRev),
-				); err != nil {
-				return nil, nil, err
+		events = append(events, dal.OutboxEvent{
+			Entity:   "run_queue",
+			Action:   dal.ChangeActionDeleted,
+			EntityID: row.ID,
+			Scope:    map[string]string{"session_id": sessionID},
+			Patch:    runQueueClearedPatch{Status: "cancelled"},
+		})
+	}
+	return events, nil
+}
+
+func archiveLinkedBtwSessionsInTx(
+	ctx context.Context,
+	tx *query.Query,
+	botID, homeSessionID string,
+	forceStop bool,
+	now string,
+) ([]dal.OutboxEvent, error) {
+	btwChildren, err := findUnarchivedBtwSessions(ctx, tx, homeSessionID)
+	if err != nil || len(btwChildren) == 0 {
+		return nil, err
+	}
+	events := make([]dal.OutboxEvent, 0, len(btwChildren)*2)
+	for _, child := range btwChildren {
+		if forceStop {
+			activeChildRuns, rErr := tx.Run.WithContext(ctx).
+				Where(tx.Run.SessionID.Eq(child.ID), tx.Run.Status.In(homeBusyRunStatuses...)).
+				Find()
+			if rErr != nil {
+				return nil, rErr
 			}
-			row.State = string(inbox.StateIgnored)
-			row.ResolutionJSON = &resStr
-			row.DecidedVia = &via
-			row.ResolvedAt = &now
-			row.Revision = nextRev
-			events = append(events, dal.OutboxEvent{
-				Entity:   "inbox",
-				Action:   dal.ChangeActionStateChanged,
-				EntityID: row.ID,
-				Scope:    map[string]string{"bot_id": row.BotID, "session_id": sessionID},
-				Revision: &nextRev,
-				Patch:    inbox.StatePatch{State: inbox.StateIgnored, Outcome: inbox.OutcomeDismissed, Reason: "home_session_reset"},
-			})
-			results = append(results, &inbox.ResolutionResult{
-				Item:       inbox.RowToView(row),
-				Outcome:    inbox.OutcomeDismissed,
-				Resolution: resRaw,
-			})
+			if len(activeChildRuns) > 0 {
+				if _, uErr := tx.Run.WithContext(ctx).
+					Where(tx.Run.SessionID.Eq(child.ID), tx.Run.Status.In(homeBusyRunStatuses...)).
+					UpdateSimple(tx.Run.Status.Value("cancelled"), tx.Run.EndedAt.Value(now)); uErr != nil {
+					return nil, uErr
+				}
+				for _, r := range activeChildRuns {
+					events = append(events, dal.OutboxEvent{
+						Entity:   "run",
+						Action:   dal.ChangeActionStateChanged,
+						EntityID: r.ID,
+						Scope:    map[string]string{"bot_id": botID, "session_id": child.ID},
+						Patch:    runCancelledPatch{Status: "cancelled", EndedAt: now, Reason: "home_session_reset"},
+					})
+				}
+			}
+			qEvents, qErr := clearSessionQueueInTx(ctx, tx, child.ID)
+			if qErr != nil {
+				return nil, qErr
+			}
+			events = append(events, qEvents...)
+		}
+
+		nextRev := child.Revision + 1
+		if _, err := tx.Session.WithContext(ctx).
+			Where(tx.Session.ID.Eq(child.ID), tx.Session.ArchivedAt.IsNull()).
+			UpdateSimple(
+				tx.Session.ArchivedAt.Value(now),
+				tx.Session.Revision.Value(nextRev),
+				tx.Session.UpdatedAt.Value(now),
+			); err != nil {
+			return nil, err
+		}
+		events = append(events, dal.OutboxEvent{
+			Entity:   "session",
+			Action:   dal.ChangeActionStateChanged,
+			EntityID: child.ID,
+			Scope:    map[string]string{"bot_id": botID, "session_id": child.ID},
+			Revision: &nextRev,
+			Patch:    sessionArchivedPatch{ArchivedAt: now},
+		})
+	}
+	return events, nil
+}
+
+func voidPendingInboxItemsInTx(
+	ctx context.Context,
+	tx *query.Query,
+	sessionID string,
+	pendingItems []*model.InboxItem,
+	now string,
+) ([]*inbox.ResolutionResult, []dal.OutboxEvent, []string, []string, error) {
+	if len(pendingItems) == 0 {
+		return nil, nil, nil, nil, nil
+	}
+	resBytes, err := inbox.MarshalCanonicalJSON(inbox.SystemDismissedResolution{
+		Outcome: inbox.OutcomeDismissed,
+		Reason:  "home_session_reset",
+	})
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("marshal home reset inbox resolution: %w", err)
+	}
+	resStr := string(resBytes)
+	resRaw := json.RawMessage(resBytes)
+	via := "system"
+	results := make([]*inbox.ResolutionResult, 0, len(pendingItems))
+	events := make([]dal.OutboxEvent, 0, len(pendingItems))
+	voidedIDs := make([]string, 0, len(pendingItems))
+	var payloadItemIDs []string
+
+	for _, row := range pendingItems {
+		nextRev := row.Revision + 1
+		if _, err := tx.InboxItem.WithContext(ctx).
+			Where(tx.InboxItem.ID.Eq(row.ID), tx.InboxItem.State.Eq(string(inbox.StatePending))).
+			UpdateSimple(
+				tx.InboxItem.State.Value(string(inbox.StateIgnored)),
+				tx.InboxItem.ResolutionJSON.Value(resStr),
+				tx.InboxItem.DecidedVia.Value(via),
+				tx.InboxItem.ResolvedAt.Value(now),
+				tx.InboxItem.Revision.Value(nextRev),
+			); err != nil {
+			return nil, nil, nil, nil, err
+		}
+		row.State = string(inbox.StateIgnored)
+		row.ResolutionJSON = &resStr
+		row.DecidedVia = &via
+		row.ResolvedAt = &now
+		row.Revision = nextRev
+		voidedIDs = append(voidedIDs, row.ID)
+		if linkedID := extractWorkItemIDFromInboxPayload(row.PayloadJSON); linkedID != "" {
+			payloadItemIDs = append(payloadItemIDs, linkedID)
+		}
+		events = append(events, dal.OutboxEvent{
+			Entity:   "inbox",
+			Action:   dal.ChangeActionStateChanged,
+			EntityID: row.ID,
+			Scope:    map[string]string{"bot_id": row.BotID, "session_id": sessionID},
+			Revision: &nextRev,
+			Patch:    inbox.StatePatch{State: inbox.StateIgnored, Outcome: inbox.OutcomeDismissed, Reason: "home_session_reset"},
+		})
+		results = append(results, &inbox.ResolutionResult{
+			Item:       inbox.RowToView(row),
+			Outcome:    inbox.OutcomeDismissed,
+			Resolution: resRaw,
+		})
+	}
+	return results, events, voidedIDs, payloadItemIDs, nil
+}
+
+func extractWorkItemIDFromInboxPayload(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed[0] != '{' {
+		return ""
+	}
+	var payload struct {
+		ItemID     string `json:"item_id"`
+		WorkItemID string `json:"work_item_id"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
+		return ""
+	}
+	if id := strings.TrimSpace(payload.WorkItemID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(payload.ItemID)
+}
+
+func revertNeedsYouWorkItemsOnResetInTx(
+	ctx context.Context,
+	tx *query.Query,
+	sessionID string,
+	voidedInboxIDs, payloadWorkItemIDs []string,
+	now string,
+) ([]dal.OutboxEvent, error) {
+	candidateIDs := make(map[string]struct{})
+	for _, id := range payloadWorkItemIDs {
+		if id != "" {
+			candidateIDs[id] = struct{}{}
 		}
 	}
-	return events, results, nil
+
+	sessionItems, err := tx.WorkItem.WithContext(ctx).
+		Select(tx.WorkItem.ID).
+		Where(tx.WorkItem.SessionID.Eq(sessionID), tx.WorkItem.Status.Eq("needs_you")).
+		Find()
+	if err != nil {
+		return nil, err
+	}
+	for _, wi := range sessionItems {
+		candidateIDs[wi.ID] = struct{}{}
+	}
+
+	sessionLinks, err := tx.WorkItemLink.WithContext(ctx).
+		Select(tx.WorkItemLink.ItemID).
+		Where(tx.WorkItemLink.LinkKind.Eq("session"), tx.WorkItemLink.TargetRef.Eq(sessionID)).
+		Find()
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range sessionLinks {
+		candidateIDs[l.ItemID] = struct{}{}
+	}
+
+	if len(voidedInboxIDs) > 0 {
+		inboxLinks, lErr := tx.WorkItemLink.WithContext(ctx).
+			Select(tx.WorkItemLink.ItemID).
+			Where(
+				tx.WorkItemLink.WithContext(ctx).
+					Where(tx.WorkItemLink.InboxItemID.In(voidedInboxIDs...)).
+					Or(tx.WorkItemLink.LinkKind.Eq("inbox_item"), tx.WorkItemLink.TargetRef.In(voidedInboxIDs...)),
+			).
+			Find()
+		if lErr != nil {
+			return nil, lErr
+		}
+		for _, l := range inboxLinks {
+			candidateIDs[l.ItemID] = struct{}{}
+		}
+	}
+
+	if len(candidateIDs) == 0 {
+		return nil, nil
+	}
+	ids := make([]string, 0, len(candidateIDs))
+	for id := range candidateIDs {
+		ids = append(ids, id)
+	}
+	rows, err := tx.WorkItem.WithContext(ctx).
+		Where(tx.WorkItem.ID.In(ids...), tx.WorkItem.Status.Eq("needs_you")).
+		Find()
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+
+	events := make([]dal.OutboxEvent, 0, len(rows))
+	for _, row := range rows {
+		nextRev := row.Revision + 1
+		uRes, uErr := tx.WorkItem.WithContext(ctx).
+			Where(tx.WorkItem.ID.Eq(row.ID), tx.WorkItem.Status.Eq("needs_you")).
+			UpdateSimple(
+				tx.WorkItem.Status.Value("in_progress"),
+				tx.WorkItem.ClosedAt.Null(),
+				tx.WorkItem.Revision.Value(nextRev),
+				tx.WorkItem.UpdatedAt.Value(now),
+			)
+		if uErr != nil {
+			return nil, uErr
+		}
+		if uRes.RowsAffected == 0 {
+			continue
+		}
+		commentID, cErr := constants.NewPrefixedID(constants.PrefixWorkItemComment)
+		if cErr != nil {
+			return nil, cErr
+		}
+		if err := tx.WorkItemComment.WithContext(ctx).Create(&model.WorkItemComment{
+			ID:              commentID,
+			ItemID:          row.ID,
+			AuthorKind:      "system",
+			AuthorBotID:     nil,
+			Body:            homeResetSystemComment,
+			AttachmentsJSON: "[]",
+			CreatedAt:       now,
+		}); err != nil {
+			return nil, err
+		}
+		scope := map[string]string{
+			"bot_id":  row.OwnerBotID,
+			"item_id": row.ID,
+		}
+		if row.ProjectID != nil && *row.ProjectID != "" {
+			scope["project_id"] = *row.ProjectID
+		}
+		if row.SessionID != nil && *row.SessionID != "" {
+			scope["session_id"] = *row.SessionID
+		}
+		events = append(events, dal.OutboxEvent{
+			Entity:   "work_item",
+			Action:   dal.ChangeActionStateChanged,
+			EntityID: row.ID,
+			Scope:    scope,
+			Revision: &nextRev,
+			Patch:    workItemResetPatch{Status: "in_progress"},
+		})
+	}
+	return events, nil
 }
 
 func buildSessionView(sess *model.Session, bRow *model.Bot) SessionView {

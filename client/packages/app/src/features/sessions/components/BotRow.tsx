@@ -1,6 +1,7 @@
 import {
   BellOff,
   Check,
+  CheckCheck,
   ChevronRight,
   Copy,
   Folder,
@@ -87,6 +88,7 @@ export interface BotRowProps {
   onMoveToFolder: (folderId: string | null) => void;
   onNewFolderAndMove?: () => void;
   onOpenSettings: () => void;
+  onMarkAllRead?: () => void;
   onTogglePause: () => void;
   onToggleMute: () => void;
   onDeleteBot: () => void;
@@ -121,6 +123,7 @@ export const BotRow = memo(function BotRow({
   onMoveToFolder,
   onNewFolderAndMove,
   onOpenSettings,
+  onMarkAllRead,
   onTogglePause,
   onToggleMute,
   onDeleteBot,
@@ -130,7 +133,8 @@ export const BotRow = memo(function BotRow({
 
   const hasChildren = childCount > 0;
   const effectiveFolderId = currentFolderId ?? bot.folder_id ?? null;
-  const isDimmed = !bot.enabled || bot.paused;
+  const isPaused = !bot.enabled || bot.paused;
+  const isDimmed = isPaused;
   const hasUnmutedUnread = !bot.muted && attention.unreadCount > 0;
   const displayName = botDisplayName(bot);
   const botPath = `~/.ello/bots/${bot.id}`;
@@ -254,12 +258,26 @@ export const BotRow = memo(function BotRow({
           </SubContent>
         </Sub>
         <Sep />
+        {onMarkAllRead ? (
+          <Item
+            disabled={attention.unreadCount === 0}
+            data-testid={`bot-menu-mark-read-${bot.id}`}
+            onSelect={() => {
+              if (attention.unreadCount > 0) {
+                onMarkAllRead();
+              }
+            }}
+          >
+            <CheckCheck aria-hidden="true" />
+            {t('bot.markRead')}
+          </Item>
+        ) : null}
         <CheckboxItem checked={bot.muted} onSelect={onToggleMute}>
           {t('bot.muteNotif')}
         </CheckboxItem>
         <Item onSelect={onTogglePause}>
-          {bot.paused ? <Play /> : <Pause />}
-          {t(bot.paused ? 'bot.resume' : 'bot.pause')}
+          {isPaused ? <Play /> : <Pause />}
+          {t(isPaused ? 'bot.resume' : 'bot.pause')}
         </Item>
         <Item onSelect={onOpenSettings}>
           <Settings />

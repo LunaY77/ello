@@ -13,7 +13,10 @@ import { useI18n } from '@/hooks/use-i18n';
 
 export interface ResetHomeChatDialogProps {
   open: boolean;
-  botHandle: string;
+  /** Bot 纯展示名（零 `@` 前缀）。 */
+  botName?: string;
+  /** 兼容旧调用方的展示名字段（内部统一剥离前导 `@`）。 */
+  botHandle?: string;
   activeRunCount: number;
   pendingInboxCount: number;
   submitting: boolean;
@@ -23,11 +26,12 @@ export interface ResetHomeChatDialogProps {
 }
 
 /**
- * C11：`POST /v1/bots/{bot_id}/home-session/reset` 返回 `409 HOME_SESSION_BUSY` 时的二次确认弹层。
+ * `POST /v1/bots/{bot_id}/home-session/reset` 返回 `409 HOME_SESSION_BUSY` 时的二次确认弹层。
  * 默认键盘焦点落于「取消」按钮防误触；确认按钮使用防抖动 loading 态触发 `force_stop: true`。
  */
 export function ResetHomeChatDialog({
   open,
+  botName,
   botHandle,
   activeRunCount,
   pendingInboxCount,
@@ -38,6 +42,7 @@ export function ResetHomeChatDialog({
 }: ResetHomeChatDialogProps) {
   const { t } = useI18n();
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const displayName = (botName ?? botHandle ?? '').trim().replace(/^@+/, '');
 
   return (
     <Dialog
@@ -58,7 +63,7 @@ export function ResetHomeChatDialog({
         <DialogHeader>
           <DialogTitle>{t('bot.freshHomeBusyTitle')}</DialogTitle>
           <DialogDescription>
-            @{botHandle} ·{' '}
+            {displayName ? `${displayName} · ` : ''}
             {t('bot.freshHomeBusyBody', {
               runs: String(activeRunCount),
               approvals: String(pendingInboxCount),

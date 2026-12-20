@@ -1,7 +1,13 @@
 import type { SidebarWorktree } from './workbench-worktrees';
 
 import type { AvatarBadgeStatus } from '@/components/status';
-import type { Bot, BotFolderView, InboxItem, Session } from '@/lib/api';
+import type {
+  Bot,
+  BotFolderView,
+  InboxItem,
+  Session,
+  WorkItemView,
+} from '@/lib/api';
 import type { NotificationDnd, SidebarSortMode } from '@/store/prefs';
 
 export interface BotAttentionSummary {
@@ -13,6 +19,11 @@ export interface BotAttentionSummary {
   avatarStatus: AvatarBadgeStatus;
   /** 最新待处理审批/问询标题（用于悬停提示，避免与 planned 工作项混淆）。 */
   pendingTitle?: string | null;
+}
+
+export interface ComputeBotAttentionOptions {
+  /** 当前端会话列表已全量加载（无下一页分页）时，直接以实时会话列表为准计算未静音未读会话数。 */
+  allSessionsLoaded?: boolean;
 }
 
 /** 文件夹折叠态聚合指标（仅统计组内当前未置顶 Bot，确保收起态与展开态 100% 一致）。 */
@@ -38,41 +49,95 @@ function isSessionRunning(session: Session): boolean {
   );
 }
 
+function isActiveUnreadSession(session: Session): boolean {
+  return !session.archived_at && !session.ephemeral && session.unread_count > 0;
+}
+
 /** 计算单个 Bot 在侧栏的注意力摘要（遵循 C03 优先级：Needs you > Running > Unread > Idle）。 */
 export function computeBotAttention(
   bot: Bot,
   botSessions: readonly Session[],
   pendingInbox: readonly InboxItem[],
   dnd: NotificationDnd,
+  needsYouWorkItems: readonly WorkItemView[] = [],
+  options?: ComputeBotAttentionOptions,
 ): BotAttentionSummary {
   const botPendingInbox = pendingInbox.filter(
     (item) => item.state === 'pending' && item.bot_id === bot.id,
   );
   const inboxForBot = botPendingInbox.length;
-  const waitingSessions = botSessions.filter(isSessionNeedsYou);
-  const rawNeedsYou = Math.max(
+  const pendingInboxIdSet = new Set(botPendingInbox.map((item) => item.id));
+  const inboxLinkedWorkItemIds = new Set<string>();
+  for (const inboxItem of botPendingInbox) {
+    const rawItemId =
+      inboxItem.payload.item_id ?? inboxItem.payload.work_item_id;
+    if (typeof rawItemId === 'string' && rawItemId) {
+      inboxLinkedWorkItemIds.add(rawItemId);
+    }
+  }
+
+  const botNeedsYouItems = needsYouWorkItems.filter(
+    (item) => item.status === 'needs_you' && item.owner_bot_id === bot.id,
+  );
+  const standaloneWorkItemCount = botNeedsYouItems.filter((item) => {
+    if (inboxLinkedWorkItemIds.has(item.id)) return false;
+    const itemInboxIds = item.pending_inbox_ids;
+    if (itemInboxIds.some((id) => pendingInboxIdSet.has(id))) return false;
+    if (
+      botPendingInbox.length === 0 &&
+      bot.runtime_summary.pending_inbox_count > 0 &&
+      (item.pending_inbox_count > 0 || itemInboxIds.length > 0)
+    ) {
+      return false;
+    }
+    return true;
+  }).length;
+
+  const baseInboxCount = Math.max(
     bot.runtime_summary.pending_inbox_count,
     inboxForBot,
+  );
+  const waitingSessions = botSessions.filter(isSessionNeedsYou);
+  const rawNeedsYou = Math.max(
+    baseInboxCount + standaloneWorkItemCount,
     waitingSessions.length,
+    botNeedsYouItems.length,
   );
   const p0Suppressed = dnd.enabled && !dnd.allowP0Bypass;
   const needsYouCount = p0Suppressed ? 0 : rawNeedsYou;
   const primaryPendingInbox = botPendingInbox[0] ?? null;
+  const primaryNeedsYouItem = botNeedsYouItems[0] ?? null;
   const pendingTitle =
-    needsYouCount > 0 ? primaryPendingInbox?.title.trim() || null : null;
+    needsYouCount > 0
+      ? primaryPendingInbox?.title.trim() ||
+        primaryNeedsYouItem?.title.trim() ||
+        null
+      : null;
 
   const isRunning =
     bot.runtime_summary.active_run_count > 0 ||
     botSessions.some(isSessionRunning);
 
-  const sessionUnreadTotal = botSessions.reduce(
-    (sum, s) => sum + (s.muted ? 0 : Math.max(0, s.unread_count)),
+  // 未读统一按「未静音未读会话数」统计（绝不混入单会话消息条数 unread_count）。
+  const unmutedUnreadSessions = botSessions.filter(
+    (s) => !s.muted && isActiveUnreadSession(s),
+  ).length;
+  const mutedUnreadSessions = botSessions.filter(
+    (s) => s.muted && isActiveUnreadSession(s),
+  ).length;
+  const serverUnreadSessions = Math.max(
     0,
-  );
-  const unreadCount = Math.max(
     bot.runtime_summary.unread_session_count,
-    sessionUnreadTotal,
   );
+  const unreadCount =
+    botSessions.length === 0
+      ? serverUnreadSessions
+      : options?.allSessionsLoaded
+        ? unmutedUnreadSessions
+        : Math.max(
+            unmutedUnreadSessions,
+            Math.max(0, serverUnreadSessions - mutedUnreadSessions),
+          );
 
   let lastActiveAt: string | null = bot.runtime_summary.last_active_at ?? null;
   let latestPreview: string | null = null;

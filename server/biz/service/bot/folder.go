@@ -339,8 +339,8 @@ func (s *FolderService) DeleteFolder(ctx context.Context, folderID string) error
 	})
 }
 
-// MarkAllRead marks all unread non-ephemeral sessions belonging to unarchived
-// bots in folderID as read.
+// MarkAllRead marks all unmuted unread non-ephemeral sessions belonging to
+// unarchived bots in folderID as read.
 func (s *FolderService) MarkAllRead(ctx context.Context, folderID string) (*MarkBotFolderReadResult, error) {
 	now := s.db.NowISO()
 	marked := 0
@@ -368,6 +368,7 @@ func (s *FolderService) MarkAllRead(ctx context.Context, folderID string) (*Mark
 				tx.Session.BotID.In(botIDs...),
 				tx.Session.ArchivedAt.IsNull(),
 				tx.Session.Ephemeral.Eq(0),
+				tx.Session.Muted.Eq(0),
 				tx.Session.LatestSeq.GtCol(tx.Session.LastReadSeq),
 			).
 			Find()
